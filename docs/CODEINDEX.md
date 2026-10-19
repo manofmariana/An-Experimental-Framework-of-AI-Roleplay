@@ -135,7 +135,7 @@
 | 路径 | 职责 | IO | 依赖方向 |
 |---|---|---|---|
 | `safeSegment.ts` | 路径段安全校验（防目录穿越） | 无 | 纯函数 |
-| `formula.ts` | 世界包公式求值器：小型数学表达式语言（数字/标识符/+ − * / ^/括号/一元负号/函数 ln·exp·sqrt·abs·tanh·sigmoid·clamp·min·max/骰子项 NdM）编译为可复用闭包；解析期报语法/未知函数错，未知变量求值期报错；骰子经结构化 `(face)=>number` 注入（不 import ports） | 无 | 纯函数 |
+| `formula.ts` | 世界包公式求值器：小型数学表达式语言（数字/标识符/+ − * / ^/括号/一元负号与逻辑非/函数 ln·exp·sqrt·abs·tanh·sigmoid·clamp·min·max·floor·ceil·round/骰子项 NdM/比较/逻辑运算符（真值 1/0、&&/|| 短路））编译为可复用闭包；解析期报语法/未知函数错，未知变量求值期报错；骰子经结构化 `(face)=>number` 注入（不 import ports） | 无 | 纯函数 |
 
 ## src/server/
 

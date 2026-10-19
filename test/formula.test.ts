@@ -91,4 +91,101 @@ describe("公式求值器", () => {
   it("未知变量求值期抛出（消息带变量名）", () => {
     assert.throws(() => compileFormula("a + 1").evaluate({}, noRoll), /变量 "a" 未提供/);
   });
+
+  it("比较运算符：六种与优先级（算术/幂高于比较，比较高于逻辑）", () => {
+    const ev = (s: string): number => compileFormula(s).evaluate({}, noRoll);
+    assert.equal(ev("1 + 2 > 2"), 1);
+    assert.equal(ev("2 ^ 2 >= 4"), 1);
+    assert.equal(ev("-1 < 0"), 1);
+    assert.equal(ev("1 == 1"), 1);
+    assert.equal(ev("1 != 2"), 1);
+    assert.equal(ev("3 <= 2"), 0);
+    assert.equal(ev("3 > 2"), 1);
+    assert.equal(ev("2 < 1"), 0);
+    assert.equal(ev("0 == 0 || 0"), 1); // (0 == 0) || 0
+  });
+
+  it("逻辑优先级与真值：非 0 且非 NaN 为真", () => {
+    const ev = (s: string): number => compileFormula(s).evaluate({}, noRoll);
+    assert.equal(ev("0 || 3 && 2"), 1); // 0 || (3 && 2)
+    assert.equal(ev("0 && 1"), 0);
+    assert.equal(ev("0/0 && 1"), 0); // NaN 为假
+    assert.equal(ev("0/0 || 1"), 1);
+    assert.equal(ev("2 && 0"), 0);
+    assert.equal(ev("-1 && 2"), 1);
+  });
+
+  it("短路不消费骰子", () => {
+    assert.equal(compileFormula("0 && 2d6").evaluate({}, noRoll), 0);
+    assert.equal(compileFormula("1 || 2d6").evaluate({}, noRoll), 1);
+    // 短路也不访问右项的变量
+    assert.equal(compileFormula("0 && missing").evaluate({}, noRoll), 0);
+    assert.equal(compileFormula("1 || missing").evaluate({}, noRoll), 1);
+    const { roll, faces } = queueDice([4, 5]);
+    assert.equal(compileFormula("1 && 2d6").evaluate({}, roll), 1); // 逻辑结果恒为 1/0
+    assert.deepEqual(faces, [6, 6]);
+  });
+
+  it("条件骰序：短路使骰子按条件消费", () => {
+    const first = queueDice([2]);
+    assert.equal(compileFormula("d6 > 3 && d20 > 10").evaluate({}, first.roll), 0);
+    assert.deepEqual(first.faces, [6]);
+    const both = queueDice([5, 15]);
+    assert.equal(compileFormula("d6 > 3 && d20 > 10").evaluate({}, both.roll), 1);
+    assert.deepEqual(both.faces, [6, 20]);
+  });
+
+  it("取整函数：floor/ceil/round（含负数与四舍五入）", () => {
+    const ev = (s: string): number => compileFormula(s).evaluate({}, noRoll);
+    assert.equal(ev("floor(2.7)"), 2);
+    assert.equal(ev("floor(-2.1)"), -3);
+    assert.equal(ev("ceil(2.1)"), 3);
+    assert.equal(ev("ceil(-2.1)"), -2);
+    assert.equal(ev("round(2.4)"), 2);
+    assert.equal(ev("round(2.5)"), 3);
+    assert.equal(ev("round(-2.5)"), -2);
+    assert.throws(() => compileFormula("floor(1, 2)"), /函数 floor 需要 1 个参数/);
+  });
+
+  it("比较运算符不可连写", () => {
+    assert.throws(() => compileFormula("1 < 2 < 3"), /不可连写/);
+    assert.throws(() => compileFormula("1 == 2 == 3"), /不可连写/);
+  });
+
+  it("! 优先级高于比较：!a == b 为 (!a) == b", () => {
+    const ev = (s: string, scope: Record<string, number> = {}): number =>
+      compileFormula(s).evaluate(scope, noRoll);
+    assert.equal(ev("!1 == 0"), 1);
+    assert.equal(ev("!0"), 1);
+    assert.equal(ev("!2"), 0);
+    assert.equal(ev("!(1 > 2)"), 1);
+    assert.equal(ev("!a == b", { a: 2, b: 1 }), 0); // (!2) == 1 = 0，而非 !(2 == 1) = 1
+  });
+
+  it("函数实参与括号内可写完整表达式（含比较与逻辑）", () => {
+    assert.equal(compileFormula("clamp(3 > 2, 0, 1)").evaluate({}, noRoll), 1);
+    assert.equal(compileFormula("(1 > 2) + 1").evaluate({}, noRoll), 1);
+  });
+
+  it("裸 floor 仍是变量：仅标识符后紧跟括号才是函数调用", () => {
+    const f = compileFormula("floor + 1");
+    assert.deepEqual(f.variables, ["floor"]);
+    assert.equal(f.evaluate({ floor: 2 }, noRoll), 3);
+    assert.equal(compileFormula("floor * 2").evaluate({ floor: 3 }, noRoll), 6);
+  });
+
+  it("单 = 报错并提示 ==；单 & / | 仍报无法识别", () => {
+    assert.throws(
+      () => compileFormula("1 = 1"),
+      (e: Error) => e.message.includes('无法识别的字符 "="') && e.message.includes('"=="'),
+    );
+    assert.throws(() => compileFormula("1 & 2"), /无法识别的字符/);
+    assert.throws(() => compileFormula("1 | 2"), /无法识别的字符/);
+  });
+
+  it("variables 收集全部标识符（含比较与逻辑右侧，短路不影响收集）", () => {
+    assert.deepEqual(compileFormula("a && (b || c)").variables, ["a", "b", "c"]);
+    assert.deepEqual(compileFormula("x < y || z != w").variables, ["x", "y", "z", "w"]);
+    assert.deepEqual(compileFormula("0 && nope").variables, ["nope"]);
+  });
 });

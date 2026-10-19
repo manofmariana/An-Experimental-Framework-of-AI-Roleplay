@@ -1,13 +1,19 @@
 /**
- * 世界包公式求值器：小型数学表达式语言（数字/标识符/+ − * / ^/括号/一元负号/
- * 函数 ln·exp·sqrt·abs·tanh·sigmoid·clamp·min·max/骰子项 NdM）编译为可复用闭包。
+ * 世界包公式求值器：小型数学表达式语言（数字/标识符/+ − * / ^/括号/一元负号与逻辑非/
+ * 函数 ln·exp·sqrt·abs·tanh·sigmoid·clamp·min·max·floor·ceil·round/骰子项 NdM/
+ * 比较 == != < <= > >=/逻辑 && ||）编译为可复用闭包。
  * 解析期报语法/未知函数错（消息带表达式原文），未知变量求值期报错；
  * 骰子经结构化 `(face)=>number` 注入（不 import ports）。纯函数零 IO。
  *
- * 优先级（高→低）：函数字面/括号/骰子项 → ^（右结合）→ 一元负号 → * / → + −。
- * 一元负号优先级低于 ^：-x^2 = -(x^2)（数学惯例）；^ 右操作数允许一元负号：2^-2 = 1/4。
+ * 优先级（高→低）：函数调用/括号/骰子项 → ^（右结合）→ 一元 − 与 ! → * / → + − →
+ * 比较（== != < <= > >=）→ && → ||。一元运算符低于 ^：-x^2 = -(x^2)（数学惯例）；
+ * ^ 右操作数允许一元运算：2^-2 = 1/4。一元 ! 高于比较：!a == b = (!a) == b，
+ * 否定比较须写 !(a == b)。比较运算符不可连写（1 < 2 < 3 为语法错误）。
+ * 比较与逻辑运算结果恒为 1（真）/ 0（假）；真值 = 数值非 0 且非 NaN。
+ * && 与 || 短路：假 && 右项、真 || 右项不求值，且短路时不消费骰子。
  * 骰子项 NdM / dM（N 省略 = 1；N/M 为正整数字面量）= N 个 M 面骰求和，
- * 求值按表达式从左到右逐骰消费注入的 DiceLike。
+ * 求值按表达式从左到右逐骰消费注入的 DiceLike；短路使消费顺序变为条件性
+ * （例：d6 > 3 && d20 > 10 在首骰不大于 3 时只消费一颗骰子）。
  */
 
 /** 骰子端口（结构化本地类型，与 ports 的 DicePort 同形但不 import——shared 不依赖 src）。 */
@@ -19,7 +25,7 @@ export interface CompiledFormula {
   readonly expr: string;
   /** 表达式引用的标识符去重列表（按首次出现顺序） */
   readonly variables: readonly string[];
-  /** 求值：scope 缺变量抛错；含骰子项时 roll 必填（按从左到右逐骰消费）。 */
+  /** 求值：scope 缺变量抛错；含骰子项时 roll 必填（从左到右逐骰消费，短路时右侧骰子不消费）。 */
   evaluate(scope: Record<string, number>, roll?: DiceLike): number;
 }
 
@@ -73,7 +79,15 @@ function tokenize(expr: string): Token[] {
       i += ident.length;
       continue;
     }
-    if ("+-*/^(),".includes(ch)) {
+    // 双字符运算符先匹配，避免 != 被拆成 ! 与 =
+    const two = rest.slice(0, 2);
+    if (two === "&&" || two === "||" || two === "==" || two === "!=" || two === "<=" || two === ">=") {
+      tokens.push({ kind: "op", op: two });
+      i += 2;
+      continue;
+    }
+    if (ch === "=") fail(`无法识别的字符 "="（相等比较请用 "=="）`);
+    if ("+-*/^(),<>!".includes(ch)) {
       tokens.push({ kind: "op", op: ch });
       i++;
       continue;
@@ -88,13 +102,27 @@ function tokenize(expr: string): Token[] {
 // 语法（递归下降；优先级见文件头）
 // ---------------------------------------------------------------------------
 
+type CmpOp = "==" | "!=" | "<" | "<=" | ">" | ">=";
+type LogicOp = "&&" | "||";
+
 type Node =
   | { kind: "num"; value: number }
   | { kind: "var"; name: string }
   | { kind: "dice"; n: number; m: number }
   | { kind: "neg"; arg: Node }
+  | { kind: "not"; arg: Node }
   | { kind: "bin"; op: "+" | "-" | "*" | "/" | "^"; l: Node; r: Node }
+  | { kind: "cmp"; op: CmpOp; l: Node; r: Node }
+  | { kind: "logic"; op: LogicOp; l: Node; r: Node }
   | { kind: "call"; fn: string; args: Node[] };
+
+/** 比较运算符集合（用于连写检测与类型收窄）。 */
+const CMP_OPS: readonly CmpOp[] = ["==", "!=", "<", "<=", ">", ">="];
+
+const isCmpOp = (op: string): op is CmpOp => (CMP_OPS as readonly string[]).includes(op);
+
+/** 真值判定：数值非 0 且非 NaN 为真。 */
+const truthy = (value: number): boolean => value !== 0 && !Number.isNaN(value);
 
 /** 函数库：arity = 定参个数；"variadic" = 可变参（至少 1 个）。 */
 const FUNCTIONS: Record<string, { arity: number | "variadic"; fn: (...args: number[]) => number }> = {
@@ -107,6 +135,9 @@ const FUNCTIONS: Record<string, { arity: number | "variadic"; fn: (...args: numb
   clamp: { arity: 3, fn: (x, lo, hi) => Math.min(hi, Math.max(lo, x)) },
   min: { arity: "variadic", fn: (...args) => Math.min(...args) },
   max: { arity: "variadic", fn: (...args) => Math.max(...args) },
+  floor: { arity: 1, fn: Math.floor },
+  ceil: { arity: 1, fn: Math.ceil },
+  round: { arity: 1, fn: Math.round },
 };
 
 function parse(expr: string, tokens: Token[]): Node {
@@ -135,7 +166,7 @@ function parse(expr: string, tokens: Token[]): Node {
         const args: Node[] = [];
         if (!(peek().kind === "op" && (peek() as { op: string }).op === ")")) {
           for (;;) {
-            args.push(parseAddSub());
+            args.push(parseExpr());
             const sep = peek();
             if (sep.kind === "op" && sep.op === ",") { pos++; continue; }
             break;
@@ -153,7 +184,7 @@ function parse(expr: string, tokens: Token[]): Node {
     }
     if (t.kind === "op" && t.op === "(") {
       pos++;
-      const inner = parseAddSub();
+      const inner = parseExpr();
       expectOp(")");
       return inner;
     }
@@ -176,6 +207,10 @@ function parse(expr: string, tokens: Token[]): Node {
     if (t.kind === "op" && t.op === "-") {
       pos++;
       return { kind: "neg", arg: parseUnary() };
+    }
+    if (t.kind === "op" && t.op === "!") {
+      pos++;
+      return { kind: "not", arg: parseUnary() };
     }
     return parsePower();
   };
@@ -202,7 +237,45 @@ function parse(expr: string, tokens: Token[]): Node {
     }
   };
 
-  const root = parseAddSub();
+  // 比较非结合：只允许一个比较运算符，连写视为语法错误
+  const parseCompare = (): Node => {
+    const left = parseAddSub();
+    const t = peek();
+    if (t.kind === "op" && isCmpOp(t.op)) {
+      pos++;
+      const right = parseAddSub();
+      const next = peek();
+      if (next.kind === "op" && isCmpOp(next.op)) fail("比较运算符不可连写，请用括号");
+      return { kind: "cmp", op: t.op, l: left, r: right };
+    }
+    return left;
+  };
+
+  const parseAnd = (): Node => {
+    let left = parseCompare();
+    for (;;) {
+      const t = peek();
+      if (t.kind === "op" && t.op === "&&") {
+        pos++;
+        left = { kind: "logic", op: "&&", l: left, r: parseCompare() };
+      } else return left;
+    }
+  };
+
+  const parseOr = (): Node => {
+    let left = parseAnd();
+    for (;;) {
+      const t = peek();
+      if (t.kind === "op" && t.op === "||") {
+        pos++;
+        left = { kind: "logic", op: "||", l: left, r: parseAnd() };
+      } else return left;
+    }
+  };
+
+  const parseExpr = (): Node => parseOr();
+
+  const root = parseExpr();
   if (peek().kind !== "eof") fail("表达式末尾有多余内容");
   return root;
 }
@@ -225,9 +298,12 @@ export function compileFormula(expr: string): CompiledFormula {
         if (!seen.has(node.name)) { seen.add(node.name); variables.push(node.name); }
         break;
       case "neg":
+      case "not":
         collect(node.arg);
         break;
       case "bin":
+      case "cmp":
+      case "logic":
         collect(node.l);
         collect(node.r);
         break;
@@ -259,6 +335,32 @@ export function compileFormula(expr: string): CompiledFormula {
       }
       case "neg":
         return -evalNode(node.arg, scope, roll);
+      case "not":
+        return truthy(evalNode(node.arg, scope, roll)) ? 0 : 1;
+      case "cmp": {
+        // 两侧均求值后比较，结果 1/0
+        const l = evalNode(node.l, scope, roll);
+        const r = evalNode(node.r, scope, roll);
+        switch (node.op) {
+          case "==": return l === r ? 1 : 0;
+          case "!=": return l !== r ? 1 : 0;
+          case "<": return l < r ? 1 : 0;
+          case "<=": return l <= r ? 1 : 0;
+          case ">": return l > r ? 1 : 0;
+          case ">=": return l >= r ? 1 : 0;
+        }
+        break;
+      }
+      case "logic": {
+        // 短路：假 && 与真 || 不消费右项的骰子
+        const l = evalNode(node.l, scope, roll);
+        if (node.op === "&&") {
+          if (!truthy(l)) return 0;
+          return truthy(evalNode(node.r, scope, roll)) ? 1 : 0;
+        }
+        if (truthy(l)) return 1;
+        return truthy(evalNode(node.r, scope, roll)) ? 1 : 0;
+      }
       case "bin": {
         // 左先右后：骰子项按表达式从左到右消费骰子端口
         const l = evalNode(node.l, scope, roll);
