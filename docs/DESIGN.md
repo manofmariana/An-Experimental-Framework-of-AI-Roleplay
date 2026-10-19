@@ -228,7 +228,7 @@ ST 式结构 = **单上下文、单人格、全知视角的文本拼接**：
 ### 5.2 变量库
 
 - `world.json`：`{world: 纯变量树}`——含 time 系统分支实例（时间锚五末端 + periods 时段表）与作者世界变量树；clock 由 world.time 锚派生不落盘；GM deltas 拒写 world.time（调度经 setClock 专用通道）。
-- `sys.json`（第五根）：`{schema_version, tagRegistry, varsTemplate, varsTags, cycles_since_gm, gm_trigger, gm_trigger_batch, pipeline:{seq, working_set, current}}`——档内结构三件套 + 数值规则注册表 + 程序计数键（经 `sys.*` VarChange 通道落账）+ 步边界 pipeline；schema_version 是全档唯一盖章点。pipeline 永不进入 activation 的 world 快照。
+- `sys.json`（第五根）：`{schema_version, tagRegistry, varsTemplate, varsTags, effectsRegistry, progression, cycles_since_gm, gm_trigger, gm_trigger_batch, pipeline:{seq, working_set, current}}`——档内结构三件套 + 数值规则注册表 + 进度配置 + 程序计数键（经 `sys.*` VarChange 通道落账）+ 步边界 pipeline；schema_version 是全档唯一盖章点。pipeline 永不进入 activation 的 world 快照。
 - `characters.json`：`{characters:{cid: CharacterState}}` 单文件，C0 与 NPC 同构——cid/name/gender/age/personality/reaction/location/timer/group/initiative/level/omniscience/isPlayer/appearance/relations/long_term_memory/systemTags/vars（**cid = 自身 CID 字符串，建角时物化（= manifest.id），系统只读**（deltas/varWrite 拒写，与调度字段同口径），投影视图呈 characters 根 `cid` 末端）；**level = 容器 `{current, upgraded}`**（current 当前等级 / upgraded 已兑现奖励的等级账本）；appearance = 在场位（程序维护，vars 源在场性过滤的输入）；relations = `{cid, name?, impression?}[]` 数组；vars = 变量树：末端 `{value, tags, formula?}` 外壳；角色根保留名 attachtags = 固有 TAG 末端、tags = union 从动池（terms 含 cid/location/channel 系统字段常驻项））。角色只注入自己的角色面板（路径占位符），GM 注入全体角色面板。
 
 ### 5.3 存档（Generation 布局，统一 schema_version）

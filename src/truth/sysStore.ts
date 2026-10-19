@@ -19,6 +19,7 @@ import { z } from "zod";
 import { parseTagRegistry, type TagRegistry } from "../tags/registry.js";
 import { buildDerivedPlan } from "../vars/derived.js";
 import { parseEffectsRegistry, type EffectsRegistry } from "../vars/effects.js";
+import { compileProgression, type CompiledProgression } from "../vars/progression.js";
 import {
   parseVarsTags,
   parseVarsTemplate,
@@ -60,6 +61,7 @@ export const SysFileSchema = z.object({
   varsTemplate: z.unknown(),
   varsTags: z.object({ world: z.unknown(), character: z.unknown() }).strict(),
   effectsRegistry: z.unknown(),
+  progression: z.unknown(),
   cycles_since_gm: z.number(),
   gm_trigger: z.boolean(),
   gm_trigger_batch: z.number().nullable(),
@@ -73,6 +75,8 @@ export interface ParsedSys {
   template: VarsTemplate;
   varsTags: { world: VarsTagsNode; character: VarsTagsNode };
   effectsRegistry: EffectsRegistry;
+  /** 进度配置（世界包 progression.json 档内副本；null = 无升级机制） */
+  progression: CompiledProgression | null;
   cycles_since_gm: number;
   gm_trigger: boolean;
   gm_trigger_batch: number | null;
@@ -85,6 +89,7 @@ const SysParseSchema = z.object({
   varsTemplate: z.unknown(),
   varsTags: z.object({ world: z.unknown(), character: z.unknown() }).strict(),
   effectsRegistry: z.unknown().default({ patterns: {} }),
+  progression: z.unknown().default(null),
   cycles_since_gm: z.number().default(0),
   gm_trigger: z.boolean().default(false),
   gm_trigger_batch: z.number().nullable().default(null),
@@ -97,6 +102,8 @@ export function parseSys(raw: unknown): ParsedSys {
   // 先解析数值规则注册表：含 scan 绑定的模板需要它作为编译上下文
   const effectsRegistry = parseEffectsRegistry(parsed.effectsRegistry);
   const template = parseVarsTemplate(parsed.varsTemplate, effectsRegistry);
+  // 进度配置在模板之后解析（expPath 需按作者变量声明校验）
+  const progression = parsed.progression === null ? null : compileProgression(parsed.progression, template);
   // 成环闸：双根各建一次从动计划，成环即拒（装配/续档/直编共用本出口）
   buildDerivedPlan(template.world);
   buildDerivedPlan(template.character);
@@ -108,6 +115,7 @@ export function parseSys(raw: unknown): ParsedSys {
       character: parseVarsTags(parsed.varsTags.character, template.character),
     },
     effectsRegistry,
+    progression,
     cycles_since_gm: parsed.cycles_since_gm,
     gm_trigger: parsed.gm_trigger,
     gm_trigger_batch: parsed.gm_trigger_batch,
@@ -121,6 +129,8 @@ export interface SysStructs {
   varsTags: { world?: unknown; character?: unknown };
   /** 数值规则注册表原始形状（parseSys 严格解析）。 */
   effectsRegistry: unknown;
+  /** 进度配置原始形状（null = 无升级机制；parseSys 严格解析）。 */
+  progression: unknown;
 }
 
 // ---------------------------------------------------------------------------
@@ -181,6 +191,7 @@ export class SysStore {
       varsTemplate: this.data.varsTemplate,
       varsTags: this.data.varsTags,
       effectsRegistry: this.data.effectsRegistry,
+      progression: this.data.progression,
     };
   }
 

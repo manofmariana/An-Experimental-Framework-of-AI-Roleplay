@@ -89,7 +89,7 @@ export class SessionHarness {
   setupWorld(
     worldId: string,
     specs: CharSpec[],
-    opts?: { varsTemplate?: unknown; effects?: unknown; actions?: unknown; world?: unknown },
+    opts?: { varsTemplate?: unknown; effects?: unknown; actions?: unknown; world?: unknown; progression?: unknown },
   ): void {
     const dir = path.join(this.assetsDir, worldId);
     fs.mkdirSync(path.join(dir, "characters"), { recursive: true });
@@ -122,6 +122,10 @@ export class SessionHarness {
     fs.writeFileSync(path.join(dir, "vars-template.json"), JSON.stringify(opts?.varsTemplate ?? TEST_VARS_TEMPLATE_RAW, null, 2) + "\n");
     fs.writeFileSync(path.join(dir, "vars-tags.json"), JSON.stringify({ world: {}, character: {} }, null, 2) + "\n");
     fs.writeFileSync(path.join(dir, "effects.json"), JSON.stringify(opts?.effects ?? { patterns: {} }, null, 2) + "\n");
+    // 进度配置（可选世界包文件，缺省 = 无升级机制）
+    if (opts?.progression !== undefined) {
+      fs.writeFileSync(path.join(dir, "progression.json"), JSON.stringify(opts.progression, null, 2) + "\n");
+    }
     // 动作定义（可选世界包文件，缺省空表；装配时按档内模板解析校验）
     fs.writeFileSync(path.join(dir, "actions.json"), JSON.stringify(opts?.actions ?? { actions: {} }, null, 2) + "\n");
     // 初始 world 变量树（可选世界包文件；缺省 = 仅代码缺省 time 分支）

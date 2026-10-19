@@ -105,7 +105,15 @@ function loadVarsPackFiles(worldDir: string): SysStructs {
     varsTemplate: read("vars-template.json"),
     varsTags: read("vars-tags.json") as { world: unknown; character: unknown },
     effectsRegistry: readEffectsFile(worldDir) ?? { patterns: {} },
+    progression: readProgressionFile(worldDir),
   };
+}
+
+/** 进度配置（世界包 progression.json；可选，缺文件 = null = 无升级机制）。 */
+function readProgressionFile(worldDir: string): unknown {
+  const file = path.join(worldDir, "progression.json");
+  if (!fs.existsSync(file)) return null;
+  return JSON.parse(readText(file));
 }
 
 /**

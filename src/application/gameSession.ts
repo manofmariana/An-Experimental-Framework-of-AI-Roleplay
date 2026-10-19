@@ -73,6 +73,7 @@ import type { VarChange } from "../truth/varChanges.js";
 import { diffStateTrees } from "../truth/varDiff.js";
 import { applyVarDeltas, cascadeDerived, varWriteDepsOf } from "../truth/varWrite.js";
 import { normalizeInstance, readTerminal, validateSystemTags } from "../vars/tree.js";
+import { levelForExp } from "../vars/progression.js";
 import { DisposedSessionError } from "../truth/validation/errors.js";
 import {
   appendDirectives,
@@ -680,6 +681,8 @@ export class GameSession {
     const invitation = this.invitationCtx(truth, cid, cmd.invitation);
     try {
       const setup = applyScheduleSetup(truth, cmd.setup);
+      // 进度同步（经验 → 等级）与调度 setup 同段落账，回溯可逆
+      setup.push(...this.syncProgressLevels(truth));
       // 邀请应答激活：timer 置当前时钟弹出（立即到期；setup 段 before = 邀请前值，拒绝时据此还原）
       if (invitation !== undefined) setup.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
       const pkg = this.parsePlayerInput(input) ?? { inner: input, dialogue: input };
@@ -742,6 +745,8 @@ export class GameSession {
     const seq = this.startStep();
     const invitation = this.invitationCtx(truth, cid, cmd.invitation);
     const setup = applyScheduleSetup(truth, cmd.setup);
+    // 进度同步（经验 → 等级）与调度 setup 同段落账，回溯可逆
+    setup.push(...this.syncProgressLevels(truth));
     // 邀请应答激活：timer 置当前时钟弹出（立即到期；setup 段 before = 邀请前值，拒绝时据此还原）
     if (invitation !== undefined) setup.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
     const kind = `character:${cid}`;
@@ -1003,6 +1008,32 @@ export class GameSession {
   // 突发事件（Incident）：命中评估编排 + 突发步
   // 评估 = 常规 GM 步（narrativity=skip）及其正文步结束后的标准动作，incident 步后不评估。
   // -------------------------------------------------------------------------
+
+  // -------------------------------------------------------------------------
+  // 进度同步：经验 → 等级（行动者步开始，随 setup 段落账）
+  // -------------------------------------------------------------------------
+
+  /**
+   * 按档内进度配置把累计经验物化为等级：`level.current = 曲线反查(exp)`，
+   * 值变才写 VarChange；`downgrade=regrant` 时降级把 `level.upgraded` 一并下调。
+   * 无进度配置或无经验模式（纯事件式等级）= 空。
+   */
+  private syncProgressLevels(truth: TruthStores): VarChange[] {
+    const parsed = parseSys(truth.sys.saveData());
+    const cfg = parsed.progression;
+    if (cfg === null || cfg.expVarsPath === undefined || cfg.curve === undefined) return [];
+    const changes: VarChange[] = [];
+    for (const [cid, state] of Object.entries(truth.characters.all())) {
+      const exp = readTerminal(state.vars, parsed.template.character, cfg.expVarsPath);
+      if (typeof exp !== "number" || !Number.isFinite(exp)) continue;
+      const level = levelForExp(cfg.curve, exp);
+      if (level !== state.level.current) changes.push(truth.characters.writeRaw(cid, "level.current", level));
+      if (cfg.downgrade === "regrant" && level < state.level.upgraded) {
+        changes.push(truth.characters.writeRaw(cid, "level.upgraded", level));
+      }
+    }
+    return changes;
+  }
 
   /**
    * 被裁决组的错位度 D（良恶/程度判定自变量；常规 GM = 前台组）：

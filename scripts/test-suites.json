@@ -45,7 +45,8 @@
     "test/tags.test.ts",
     "test/vars.test.ts",
     "test/effectsScan.test.ts",
-    "test/systemChar.test.ts"
+    "test/systemChar.test.ts",
+    "test/progression.test.ts"
   ],
   "contract": [
     "test/template.test.ts",
@@ -95,7 +96,8 @@
     "test/sessionCoordinator.test.ts",
     "test/configService.test.ts",
     "test/incidentFlow.test.ts",
-    "test/derivedCascade.test.ts"
+    "test/derivedCascade.test.ts",
+    "test/progressionFlow.test.ts"
   ],
   "integration": [
     "test/serverApi.test.ts",

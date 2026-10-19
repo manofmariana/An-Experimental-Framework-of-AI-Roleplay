@@ -173,6 +173,7 @@ export function buildSysStructsRaw(overrides?: Record<string, unknown>): Record<
     varsTemplate: TEST_VARS_TEMPLATE_RAW,
     varsTags: { world: {}, character: {} },
     effectsRegistry: { patterns: {} },
+    progression: null,
     ...overrides,
   };
 }
