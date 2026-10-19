@@ -559,7 +559,7 @@ describe("动作定义编辑（actions 第八真相文件直编）", () => {
     varsTemplate: {
       ...TEST_VARS_TEMPLATE_RAW,
       world: { children: { ...TEST_VARS_TEMPLATE_RAW.world.children, actions: { array: { type: "action" } } } },
-      types: { action: { children: { id: "string", name: "string", description: "string" } } },
+      types: { action: { children: { id: "string", name: "string", description: "string", group: "boolean" } } },
     },
     world: buildWorldActionsTree(["drain"]),
   });

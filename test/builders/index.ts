@@ -81,6 +81,7 @@ export const ACTION_VARS_TEMPLATE_RAW = {
         id: "string",
         name: "string",
         description: "string",
+        group: "boolean",
       },
     },
   },
@@ -98,12 +99,14 @@ export function buildActionVarsTemplate(): VarsTemplate {
 export function buildWorldActionsTree(
   ids: readonly string[],
   tagsById: Record<string, { name: string; level: number }[]> = {},
+  groupById: Record<string, boolean> = {},
 ): Record<string, unknown> {
   return {
     actions: ids.map((id) => ({
       id: { value: id, tags: tagsById[id] ?? [] },
       name: { value: id, tags: [] },
       description: { value: `${id} 动作`, tags: [] },
+      group: { value: groupById[id] ?? false, tags: [] },
     })),
   };
 }

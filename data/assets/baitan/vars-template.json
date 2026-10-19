@@ -136,7 +136,8 @@
       "children": {
         "id": "string",
         "name": "string",
-        "description": "string"
+        "description": "string",
+        "group": "boolean"
       }
     }
   }

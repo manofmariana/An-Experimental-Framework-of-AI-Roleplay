@@ -3,7 +3,8 @@
     {
       "id": { "value": "attack", "tags": [] },
       "name": { "value": "攻击", "tags": [] },
-      "description": { "value": "对单个目标造成伤害", "tags": [] }
+      "description": { "value": "对单个目标造成伤害", "tags": [] },
+      "group": { "value": false, "tags": [] }
     }
   ]
 }

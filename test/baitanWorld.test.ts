@@ -33,7 +33,7 @@ describe("白滩镇统一角色数据", () => {
     assert.equal(item.effects, "string");
     assert.equal("buffs" in item, false);
     assert.deepEqual(raw.world.children.actions, { array: { type: "action" } });
-    assert.deepEqual(Object.keys(raw.types.action.children), ["id", "name", "description"]);
+    assert.deepEqual(Object.keys(raw.types.action.children), ["id", "name", "description", "group"]);
 
     const parsed = parseVarsTemplate(raw);
     const itemDecl = parsed.types.item;
@@ -63,9 +63,14 @@ describe("白滩镇统一角色数据", () => {
     assert.equal(attack.effects[0]?.op, "-=");
     assert.equal(parsed.raw.actions["attack"]?.notice, "{actor} 攻击了 {target}");
 
-    // world.json 初始世界树：attack 目录条目（id/name/description 全末端外壳）
+    // world.json 初始世界树：attack 目录条目（id/name/description/group 全末端外壳）
     const world = JSON.parse(fs.readFileSync(path.join(dir, "world.json"), "utf8")) as {
-      actions?: { id: { value: string }; name: { value: string }; description: { value: string } }[];
+      actions?: {
+        id: { value: string };
+        name: { value: string };
+        description: { value: string };
+        group: { value: boolean };
+      }[];
     };
     assert.ok(Array.isArray(world.actions), "world.json 必须有 actions 数组");
     assert.deepEqual(
@@ -73,8 +78,9 @@ describe("白滩镇统一角色数据", () => {
         id: entry.id.value,
         name: entry.name.value,
         description: entry.description.value,
+        group: entry.group.value,
       })),
-      [{ id: "attack", name: "攻击", description: "对单个目标造成伤害" }],
+      [{ id: "attack", name: "攻击", description: "对单个目标造成伤害", group: false }],
     );
     assert.deepEqual(
       world.actions!.map((entry) => entry.id.value),

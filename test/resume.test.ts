@@ -86,7 +86,7 @@ describe("resumeGameSession 新版存档", () => {
       varsTemplate: {
         ...TEST_VARS_TEMPLATE_RAW,
         world: { children: { ...TEST_VARS_TEMPLATE_RAW.world.children, actions: { array: { type: "action" } } } },
-        types: { action: { children: { id: "string", name: "string", description: "string" } } },
+        types: { action: { children: { id: "string", name: "string", description: "string", group: "boolean" } } },
       },
       world: buildWorldActionsTree(["drain"]),
     });

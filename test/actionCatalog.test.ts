@@ -40,7 +40,7 @@ const REGISTRY = parseTagRegistry({
 });
 
 function worldOf(
-  entries: { id: string; tags?: { name: string; level: number }[]; name?: unknown; description?: unknown }[],
+  entries: { id: string; tags?: { name: string; level: number }[]; group?: boolean; name?: unknown; description?: unknown }[],
   extras: Record<string, unknown> = {},
 ): Record<string, unknown> {
   return {
@@ -48,6 +48,7 @@ function worldOf(
       id: { value: entry.id, tags: entry.tags ?? [] },
       name: { value: entry.name ?? entry.id, tags: [] },
       description: { value: entry.description ?? `${entry.id} 动作`, tags: [] },
+      group: { value: entry.group ?? false, tags: [] },
     })),
     ...extras,
   };
@@ -125,11 +126,15 @@ describe("readActionCatalog（目录读取与形状）", () => {
 });
 
 describe("assertActionCatalogConsistency（目录 × 定义）", () => {
-  const catalogOf = (ids: string[]) => readActionCatalog(worldOf(ids.map((id) => ({ id }))), TEMPLATE);
+  const catalogOf = (ids: string[], groupById: Record<string, boolean> = {}) =>
+    readActionCatalog(worldOf(ids.map((id) => ({ id, group: groupById[id] ?? false }))), TEMPLATE);
 
   it("定义与目录 id 集合完全一致 → 通过；两边都空 → 通过", () => {
     assert.doesNotThrow(() =>
-      assertActionCatalogConsistency({ attack: {}, guard: {} }, catalogOf(["attack", "guard"])),
+      assertActionCatalogConsistency(
+        { attack: { target: "single" }, guard: { target: "single" } },
+        catalogOf(["attack", "guard"]),
+      ),
     );
     assert.doesNotThrow(() => assertActionCatalogConsistency({}, catalogOf([])));
     assert.doesNotThrow(() => assertActionCatalogConsistency({}, readActionCatalog({}, TEMPLATE)));
@@ -137,23 +142,38 @@ describe("assertActionCatalogConsistency（目录 × 定义）", () => {
 
   it("定义非空但目录缺省 → 拒装", () => {
     assert.throws(
-      () => assertActionCatalogConsistency({ attack: {} }, readActionCatalog({}, TEMPLATE)),
+      () => assertActionCatalogConsistency({ attack: { target: "single" } }, readActionCatalog({}, TEMPLATE)),
       /动作目录缺失/,
     );
   });
 
   it("目录多出 / 缺少定义 id → 拒装（多/少都拒）", () => {
     assert.throws(
-      () => assertActionCatalogConsistency({ attack: {} }, catalogOf(["attack", "guard"])),
+      () => assertActionCatalogConsistency({ attack: { target: "single" } }, catalogOf(["attack", "guard"])),
       /目录多出 \[guard\]，缺少 \[\]/,
     );
     assert.throws(
-      () => assertActionCatalogConsistency({ attack: {}, guard: {} }, catalogOf(["attack"])),
+      () =>
+        assertActionCatalogConsistency(
+          { attack: { target: "single" }, guard: { target: "single" } },
+          catalogOf(["attack"]),
+        ),
       /目录多出 \[\]，缺少 \[guard\]/,
     );
     assert.throws(
       () => assertActionCatalogConsistency({}, catalogOf(["attack"])),
       /actions\.json 为空但 world\.actions 仍有条目/,
+    );
+  });
+
+  it("目录 group 与定义 target 不一致 → 拒装", () => {
+    assert.throws(
+      () =>
+        assertActionCatalogConsistency(
+          { attack: { target: "group" } },
+          catalogOf(["attack"], { attack: false }),
+        ),
+      /attack 的目录 group=false，定义 target=group/,
     );
   });
 });

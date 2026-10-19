@@ -162,7 +162,7 @@ _Avoid_: 模型自选模板；按对象分占位符注册表
 _Avoid_: 把动作当独立命令/独立步；动作与 leave/contact 等标记同现
 
 **Action Catalog（动作目录）**:
-世界变量树的约定子树 `world.actions`（结构化数组，元素 `id/name/description`）；元素 `id` 末端的 tags（含 condition）是可见性闸，按角色读者有效 TAG 集求值——不可见 = 看不到也不能选/不能用。与 actions.json 定义按 id 关联并在装配/提交时交叉校验（id 集合多/少都拒）；角色 activation 的 world_snapshot 按读者过滤目录，玩家动作面板的 `visible` 同口径。消耗/门槛（如 MP>50）用 TAG condition 表达，不设专门机制。
+世界变量树的约定子树 `world.actions`（结构化数组，元素 `id/name/description/group`；`group` 布尔 = false 单体 / true 群体，与定义的 target 交叉校验）；元素 `id` 末端的 tags（含 condition）是可见性闸，按角色读者有效 TAG 集求值——不可见 = 看不到也不能选/不能用。与 actions.json 定义按 id 关联并在装配/提交时交叉校验（id 集合多/少都拒）；角色 activation 的 world_snapshot 按读者过滤目录，玩家动作面板的 `visible` 同口径。消耗/门槛（如 MP>50）用 TAG condition 表达，不设专门机制。
 _Avoid_: 把目录当机械定义（公式/效果只在 actions.json）；在提示词里原样 dump 未过滤目录
 
 **Status Bar（状态栏）**:

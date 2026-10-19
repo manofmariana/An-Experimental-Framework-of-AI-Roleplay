@@ -47,7 +47,7 @@ const ACTION_TEMPLATE = {
     },
   },
   types: {
-    action: { children: { id: "string", name: "string", description: "string" } },
+    action: { children: { id: "string", name: "string", description: "string", group: "boolean" } },
   },
 };
 
@@ -137,7 +137,7 @@ function setupWorld(worldId: string, specs: Parameters<typeof h.setupWorld>[1]):
   h.setupWorld(worldId, specs, {
     varsTemplate: ACTION_TEMPLATE,
     actions: ACTIONS,
-    world: buildWorldActionsTree(Object.keys(ACTIONS.actions), WORLD_TAGS),
+    world: buildWorldActionsTree(Object.keys(ACTIONS.actions), WORLD_TAGS, { barrage: true }),
   });
 }
 

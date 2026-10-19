@@ -20,11 +20,13 @@ import { readTerminal, type TagMount } from "../vars/tree.js";
 import { parseSys } from "./sysStore.js";
 import type { TruthStores } from "./stores.js";
 
-/** 目录条目：动作定义 id 的关联键 + 展示字段 + id 末端 TAG 挂载（可见性输入）。 */
+/** 目录条目：动作定义 id 的关联键 + 展示字段 + 群体标志 + id 末端 TAG 挂载（可见性输入）。 */
 export interface ActionCatalogEntry {
   id: string;
   name: string;
   description: string;
+  /** false = 单体，true = 群体（与 actions.json 的 target 交叉校验）。 */
+  group: boolean;
   tags: TagMount[];
 }
 
@@ -74,6 +76,7 @@ export function readActionCatalog(world: Record<string, unknown>, template: Vars
     const id = readTerminal(element, elementDecl, "id");
     const name = readTerminal(element, elementDecl, "name");
     const description = readTerminal(element, elementDecl, "description");
+    const group = readTerminal(element, elementDecl, "group");
     if (typeof id !== "string" || id.trim() === "") {
       throw new Error(`${at} 的 id 必须是非空字符串`);
     }
@@ -83,10 +86,13 @@ export function readActionCatalog(world: Record<string, unknown>, template: Vars
     if (typeof description !== "string" || description.trim() === "") {
       throw new Error(`${at} 的 description 必须是非空字符串`);
     }
+    if (typeof group !== "boolean") {
+      throw new Error(`${at} 的 group 必须是布尔（false = 单体，true = 群体）`);
+    }
     if (entries.has(id)) throw new Error(`world.actions 目录 id 重复: ${id}`);
     const rawTags = readTerminal(element, elementDecl, "id.tags");
     const tags = Array.isArray(rawTags) ? (rawTags as TagMount[]) : [];
-    const entry: ActionCatalogEntry = { id, name, description, tags: [...tags] };
+    const entry: ActionCatalogEntry = { id, name, description, group, tags: [...tags] };
     entries.set(id, entry);
     list.push(entry);
   }
@@ -98,7 +104,7 @@ export function readActionCatalog(world: Record<string, unknown>, template: Vars
  * 定义为空时目录可缺省/为空（有残留条目 = 不一致，拒装）。
  */
 export function assertActionCatalogConsistency(
-  definitions: Readonly<Record<string, unknown>>,
+  definitions: Readonly<Record<string, { target: "single" | "group" }>>,
   catalog: ActionCatalog,
 ): void {
   const definitionIds = Object.keys(definitions);
@@ -117,6 +123,16 @@ export function assertActionCatalogConsistency(
     throw new Error(
       `动作目录与定义不一致：目录多出 [${extra.join(", ")}]，缺少 [${missing.join(", ")}]`,
     );
+  }
+  for (const [id, definition] of Object.entries(definitions)) {
+    const entry = catalog.entries.get(id);
+    if (entry === undefined) continue;
+    const expectGroup = definition.target === "group";
+    if (entry.group !== expectGroup) {
+      throw new Error(
+        `动作目录与定义不一致：${id} 的目录 group=${entry.group}，定义 target=${definition.target}`,
+      );
+    }
   }
 }
 
