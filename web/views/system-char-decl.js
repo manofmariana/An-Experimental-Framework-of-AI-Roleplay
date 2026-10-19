@@ -22,7 +22,7 @@ export const SYSTEM_CHAR_DECLS = {
   age: "string",
   personality: "string",
   reaction: "number",
-  level: "number",
+  level: { children: { current: "number", upgraded: "number" } },
   omniscience: "number",
   location: { children: { name: "string", level: "number" } },
   initiative: { children: { value: "number", group: "number" } },

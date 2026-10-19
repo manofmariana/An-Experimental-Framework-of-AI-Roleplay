@@ -1013,13 +1013,13 @@ export class GameSession {
     const gids = [...new Set(roundCids.map((cid) => chars[cid]?.group ?? 0).filter((g) => g !== 0))].sort((a, b) => a - b);
     if (gids.length === 0) {
       const state = chars[roundCids[0]!]!;
-      return mismatchD(this.incidentConfig, state.location.level, [state.level]);
+      return mismatchD(this.incidentConfig, state.location.level, [state.level.current]);
     }
     const gid = gids[0]!;
     const members = Object.keys(chars).filter((cid) => chars[cid]!.group === gid).sort();
     const gl = groupLocation(this.simChars(truth), gid);
     const located = members.find((cid) => chars[cid]!.location.name === gl) ?? members[0]!;
-    return mismatchD(this.incidentConfig, chars[located]!.location.level, members.map((cid) => chars[cid]!.level));
+    return mismatchD(this.incidentConfig, chars[located]!.location.level, members.map((cid) => chars[cid]!.level.current));
   }
 
   /**
@@ -1051,7 +1051,7 @@ export class GameSession {
         cids: members,
         locationName,
         locationLevel: chars[located]!.location.level,
-        memberLevels: members.map((cid) => chars[cid]!.level),
+        memberLevels: members.map((cid) => chars[cid]!.level.current),
         remainingMinutes: Math.min(...members.map((cid) => chars[cid]!.timer!)) - clock,
       });
     }

@@ -176,7 +176,7 @@ function renderIncidentTarget(truth: TruthStores, hit: IncidentHit): string {
   const members = hit.group.cids
     .map((cid) => {
       const state = truth.characters.get(cid);
-      return `- @${cid}（${state.name}，level ${state.level}）`;
+      return `- @${cid}（${state.name}，level ${state.level.current}）`;
     })
     .join("\n");
   return [

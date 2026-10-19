@@ -48,7 +48,7 @@ export const SYSTEM_CHAR_CHILDREN: Readonly<Record<string, DeclNode>> = {
   age: terminal("string"),
   personality: terminal("string"),
   reaction: terminal("number"),
-  level: terminal("number"),
+  level: container({ current: terminal("number"), upgraded: terminal("number") }),
   omniscience: terminal("number"),
   location: container({ name: terminal("string"), level: terminal("number") }),
   initiative: container({ value: terminal("number"), group: terminal("number") }),
@@ -84,7 +84,7 @@ export interface CharacterProjectionInput {
   age: string;
   personality: string;
   reaction: number;
-  level: number;
+  level: { current: number; upgraded: number };
   omniscience: number;
   location: { name: string; level: number };
   initiative: { value: number; group: number } | null;
@@ -123,7 +123,10 @@ export function projectCharacterTree(state: CharacterProjectionInput): InstanceN
     age: shell(state.age, "age"),
     personality: shell(state.personality, "personality"),
     reaction: shell(state.reaction, "reaction"),
-    level: shell(state.level, "level"),
+    level: {
+      current: shell(state.level.current, "level.current"),
+      upgraded: shell(state.level.upgraded, "level.upgraded"),
+    },
     omniscience: shell(state.omniscience, "omniscience"),
     location: {
       name: shell(state.location.name, "location.name"),

@@ -672,10 +672,10 @@ describe("var-decl-model：系统声明分支并入", () => {
   it("作者 formula 可绑系统 number 末端 / union attach 项可指系统容器或数组（与服务端并入后解析口径一致）", () => {
     const t = makeTemplate();
     const m = modelOf(t);
-    m.setDeclFormula("character", "str", { expr: "level * 2", binds: { level: "level" } });
+    m.setDeclFormula("character", "str", { expr: "lv * 2", binds: { lv: "level.current" } });
     assert.deepEqual((t.character.children as any).str, {
       valueType: "number",
-      formula: { expr: "level * 2", binds: { level: "level" } },
+      formula: { expr: "lv * 2", binds: { lv: "level.current" } },
     });
     m.setDeclFormula("character", "tags", { op: "union", terms: [{ attach: ["gear", "location", "relations"] }] });
     assert.deepEqual((t.character.children as any).tags.formula, { op: "union", terms: [{ attach: ["gear", "location", "relations"] }] });

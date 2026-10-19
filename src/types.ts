@@ -92,6 +92,13 @@ export const LocationSchema = z.object({
 });
 export type Location = z.infer<typeof LocationSchema>;
 
+/** 角色等级容器：current = 当前等级（事实，可 delta 写）；upgraded = 已兑现奖励的等级（机制账本）。 */
+export const LevelSchema = z.object({
+  current: z.number(),
+  upgraded: z.number(),
+}).strict();
+export type CharacterLevel = z.infer<typeof LevelSchema>;
+
 /** 相对时间偏移（仅 GM 裁决包 durations；程序 到期时刻 = 世界时钟 + spanToMinutes(span)）。 */
 export const SpanSchema = z.object({
   y: z.number().int().finite().optional(),

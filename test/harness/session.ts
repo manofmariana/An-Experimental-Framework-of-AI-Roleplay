@@ -138,7 +138,7 @@ export class SessionHarness {
         personality: `${spec.name}谨慎。`,
         initial_memories: [`${spec.name}的记忆`],
         location: { name: spec.location ?? "loc_A", level: spec.locationLevel ?? 1 },
-        level: spec.level ?? 1,
+        level: { current: spec.level ?? 1, upgraded: spec.level ?? 1 },
         timer: spec.timer === undefined ? 0 : spec.timer,
         isPlayer: spec.isPlayer === true,
         vars: spec.vars ?? { attachtags: ["aud", "vis"] }, // 测试世界角色默认可听可视（感知 TAG = 内容侧持有）

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { CharacterManifest } from "../agents/character.js";
-import { InitiativeSchema, LocationSchema, PLAYER_CID, type RelationUpdate } from "../types.js";
+import { InitiativeSchema, LevelSchema, LocationSchema, PLAYER_CID, type RelationUpdate } from "../types.js";
 import { evalTagsPool } from "../vars/derived.js";
 import type { ContainerDecl } from "../vars/template.js";
 import { isTerminalInstance, normalizeInstance, TagMountSchema, type InstanceNode, type TerminalInstance } from "../vars/tree.js";
@@ -23,7 +23,8 @@ export const CharacterStateSchema = z.object({
   acted: z.boolean(),
   /** 本回合已使用过自定义动作（每轮一次；与 acted 同点复位，默认 false） */
   action_used: z.boolean().default(false),
-  level: z.number(),
+  /** 等级容器：current 当前等级 / upgraded 已兑现奖励的等级（账本；机制唯一写） */
+  level: LevelSchema,
   /** 全知权重（0-6；恒定系统字段，不开放白名单写通道） */
   omniscience: z.number().int().min(0).max(6).default(0),
   isPlayer: z.boolean(), relations: RelationsDataSchema,

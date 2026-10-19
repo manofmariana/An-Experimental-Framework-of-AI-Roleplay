@@ -14,7 +14,7 @@ const manifest = (id = "C1001", isPlayer = false): CharacterManifest =>
     personality: "寡言谨慎。",
     location: { name: "灯塔", level: 1 },
     timer: 60,
-    level: 2,
+    level: { current: 2, upgraded: 2 },
     isPlayer,
     initial_memories: ["记忆"],
   });

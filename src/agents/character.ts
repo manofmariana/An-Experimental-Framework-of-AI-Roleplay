@@ -4,7 +4,7 @@ import { validateTemplate } from "../compile/template.js";
 import type { Display } from "../display.js";
 import type { ChatPort } from "../llm/chatPort.js";
 import { PROMPT_MATRIX, type PromptsStore } from "../truth/promptsStore.js";
-import { DecisionPackageSchema, InitiativeSchema, LocationSchema, type DecisionPackage } from "../types.js";
+import { DecisionPackageSchema, InitiativeSchema, LevelSchema, LocationSchema, type DecisionPackage } from "../types.js";
 import { extractJson } from "./json.js";
 import { runStructuredActivation } from "./structuredActivation.js";
 
@@ -14,7 +14,7 @@ export const CharacterManifestSchema = z.object({
   timer: z.number().int().finite().nonnegative().nullable(),
   group: z.number().default(0), initiative: InitiativeSchema.nullable().default(null),
   channel: z.number().nullable().default(null), acted: z.boolean().default(false),
-  level: z.number(),
+  level: LevelSchema,
   /** 全知权重（0-6；恒定系统字段，不开放写通道） */
   omniscience: z.number().int().min(0).max(6).default(0),
   isPlayer: z.boolean(),

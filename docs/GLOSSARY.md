@@ -28,7 +28,7 @@ _Avoid_: 仅指 NPC；通用 `changes` 字段
 角色变量，标记该角色当前由玩家操控；`await_player` 一律按 isPlayer 判定，不硬编码 CID——为切换扮演对象、多人操控角色预留。
 
 **Character Level（角色等级）**:
-角色必备变量（number，无上限，取决于世界观设计）；与地点等级（Location Level）的错位（对数比，见 Incident）是突发事件命中评估与良恶/程度判定的自变量。与 TAG 的挂载等级（TAG Level，1-7）无关，是两条独立轴。
+角色必备变量容器 `{current, upgraded}`——`current` 是当前等级（number，无上限，取决于世界观设计；事实字段，可经 delta 写）；`upgraded` 是"已兑现奖励的等级"账本（机制唯一写，开局 = current）。与地点等级（Location Level）的错位（对数比，见 Incident）是突发事件命中评估与良恶/程度判定的自变量。与 TAG 的挂载等级（TAG Level，1-7）无关，是两条独立轴。
 _Avoid_: 裸"等级"——三义词必须区分：角色等级 / 地点等级 / 挂载等级
 
 **Location（地点）**:

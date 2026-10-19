@@ -75,7 +75,7 @@ export const TEST_PLACEHOLDER_OVERRIDES: Record<string, unknown> = {
       {
         kind: "entry",
         pass: {
-          template: "{characters[*].name}（{characters[*].cid}）地点：{characters[*].location.name}｜等级：{characters[*].level}",
+          template: "{characters[*].name}（{characters[*].cid}）地点：{characters[*].location.name}｜等级：{characters[*].level.current}",
         },
         separator: "\n\n",
       },
@@ -242,7 +242,7 @@ export function buildManifest(overrides: Partial<CharacterManifest> & { id: stri
     initiative: null,
     channel: null,
     acted: false,
-    level: 1,
+    level: { current: 1, upgraded: 1 },
     omniscience: 0,
     isPlayer: false,
     relations: [],
@@ -269,7 +269,7 @@ export function buildCharacterState(overrides?: Partial<CharacterState>): Charac
     channel: null,
     acted: false,
     action_used: false,
-    level: 1,
+    level: { current: 1, upgraded: 1 },
     omniscience: 0,
     isPlayer: false,
     relations: [],

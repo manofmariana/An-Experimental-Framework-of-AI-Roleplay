@@ -68,6 +68,7 @@ async function renderSetCharacters(host, ctx) {
     add("locationName", "初始地点名"); fields.locationName.value = source.location?.name ?? "";
     add("locationLevel", "地点等级"); fields.locationLevel.value = String(source.location?.level ?? 1);
     add("timer", "初始 timer 偏移（分钟；留空为 null）"); add("reaction", "反应"); add("level", "角色等级");
+    fields.level.value = String(source.level?.current ?? 1);
     add("attachtags", "固定标签（每行一个名称）", true); add("initial_memories", "初始记忆（每行一条）", true);
     // 固有 TAG 读写 vars.attachtags：无等级纯名数组（string_list 对象侧集合），每行一个纯名
     fields.attachtags.value = (source.vars?.attachtags ?? []).join("\n");
@@ -80,11 +81,12 @@ async function renderSetCharacters(host, ctx) {
         return;
       }
       const { tags: _legacyTags, ...base } = source; // 顶层 tags 已废除，不进 payload
+      const levelValue = Number(fields.level.value) || 1;
       const manifest = {
         ...base, id, name: fields.name.value.trim(), gender: fields.gender.value.trim(), age: fields.age.value.trim(),
         personality: fields.personality.value.trim(), location: { name: fields.locationName.value.trim(), level: Number(fields.locationLevel.value) || 1 },
         timer: fields.timer.value.trim() === "" ? null : Number(fields.timer.value), reaction: Number(fields.reaction.value) || 0,
-        level: Number(fields.level.value) || 1, initial_memories: lines("initial_memories"), relations: source.relations ?? [],
+        level: { current: levelValue, upgraded: source.level?.upgraded ?? levelValue }, initial_memories: lines("initial_memories"), relations: source.relations ?? [],
         vars: { ...(source.vars ?? {}), attachtags },
       };
       try { const response = await api(ctx.characterUrl(id), "PUT", manifest); status.textContent = ` ${response.note}`; }

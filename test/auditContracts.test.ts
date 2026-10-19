@@ -42,7 +42,7 @@ const manifest = (id: string, isPlayer = false, timer: number | null = 0): Chara
   initiative: null,
   channel: null,
   acted: false,
-  level: 1,
+  level: { current: 1, upgraded: 1 },
   omniscience: 0,
   isPlayer,
   relations: [],

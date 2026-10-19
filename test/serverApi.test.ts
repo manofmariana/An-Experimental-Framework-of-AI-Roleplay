@@ -299,7 +299,7 @@ describe("角色 manifest API/前端往返契约", () => {
     const base = {
       name: "玩家", gender: "未设定", age: "未设定", personality: "谨慎。", reaction: 0,
       location: { name: "起点", level: 1 }, timer: 0, group: 0, initiative: null, channel: null, acted: false,
-      level: 1, omniscience: 0, relations: [], initial_memories: [], vars: {},
+      level: { current: 1, upgraded: 1 }, omniscience: 0, relations: [], initial_memories: [], vars: {},
     };
     fs.writeFileSync(path.join(worldDir, "player.json"), JSON.stringify({ ...base, id: "C0", isPlayer: true }));
     fs.writeFileSync(path.join(worldDir, "characters", "C1001.json"), JSON.stringify({ ...base, id: "C1001", name: "甲", isPlayer: false }));
@@ -311,7 +311,7 @@ describe("角色 manifest API/前端往返契约", () => {
     const player = {
       id: "C0", name: "玩家", gender: "未设定", age: "未设定", personality: "谨慎。", reaction: 0,
       location: { name: "起点", level: 1 }, timer: 0, group: 0, initiative: null, channel: null, acted: false,
-      level: 1, omniscience: 0, isPlayer: true, relations: [], initial_memories: [], vars: {},
+      level: { current: 1, upgraded: 1 }, omniscience: 0, isPlayer: true, relations: [], initial_memories: [], vars: {},
     };
     assert.deepEqual(validateCharacterManifestForPath("C0", JSON.parse(JSON.stringify(player))), player);
     assert.throws(() => validateCharacterManifestForPath("C1001", player), /路径 id/);
@@ -322,7 +322,7 @@ describe("角色 manifest API/前端往返契约", () => {
   it("统一字段 parse→JSON→parse 不丢失，前端表单包含结构化 location 与保留字段", () => {
     const manifest = CharacterManifestSchema.parse({
       id: "C1001", name: "林雾", gender: "女", age: "26", personality: "谨慎。", reaction: 5,
-      location: { name: "塔顶", level: 2 }, timer: 30, group: 0, initiative: null, channel: null, acted: false, level: 1,
+      location: { name: "塔顶", level: 2 }, timer: 30, group: 0, initiative: null, channel: null, acted: false, level: { current: 1, upgraded: 1 },
       omniscience: 0, isPlayer: false, relations: [], initial_memories: ["记忆"],
       // 固有 TAG 写在 vars.attachtags（string_list 纯名集合；简写：数组即末端值）
       vars: { attachtags: ["灯塔"] },

@@ -33,7 +33,7 @@ function state(overrides?: Partial<CharacterProjectionInput>): CharacterProjecti
     age: "26",
     personality: "谨慎。",
     reaction: 5,
-    level: 1,
+    level: { current: 1, upgraded: 1 },
     omniscience: 0,
     location: { name: "灯塔", level: 2 },
     initiative: null,
