@@ -1,11 +1,14 @@
 /**
- * 动作定义（world.actions 元素）：形状契约 + 编译与语义校验。
+ * 动作定义（世界树与角色树的约定子树）：形状契约 + 编译与语义校验。
  *
- * 动作定义住在世界变量树的约定子树 `world.actions`——结构化数组，每个元素就是一份
- * 完整定义，严格键 = id / name / description / group / target / inputs / formulas /
- * effects / notice（多一个键、少一个键都拒）。`group` 是目录侧的同类标志：
- * false = 单体、true = 群体，必须与 `target` 的 single/group 一致；`id` 与 `name`
- * 在公共作用域内各自唯一。`id` 末端的外壳 tags 是该动作的可见性挂载（truth/actionCatalog）。
+ * 动作定义住在变量树的两处约定子树——公共 = `world.actions`，私有 =
+ * `characters.{cid}.vars.actions`；两处都是结构化数组，每个元素就是一份完整定义，
+ * 严格键 = id / name / description / group / target / inputs / formulas / effects /
+ * notice（多一个键、少一个键都拒）。`group` 是目录侧的同类标志：false = 单体、
+ * true = 群体，必须与 `target` 的 single/group 一致。`id` 与 `name` 在各自来源内唯一；
+ * 执行者可见作用域内 `name` 还不得与公共定义重名（私有不得覆盖公共，跨角色私有可同名，
+ * 见 assertActionScopeNameUnique / compileActionScopes）。公共元素 `id` 末端的外壳 tags
+ * 是该动作的可见性挂载（truth/actionCatalog）；私有元素恒对属主可见。
  *
  * 元素按档内变量模板解码：inputs / effects 是嵌套结构化数组（元素内 field 为末端外壳），
  * formulas 是 string_list 末端（数组元素内的嵌套数组由模板解析支持）。解码后过
@@ -29,8 +32,8 @@
  * - role ≠ {target} 的效果一次性执行，expr 闭包 ⊆ 一次性 input 名 ∪ onceFormula 的结果
  *   别名（result 别名仅在 result1 为 onceFormula 时可用）。
  *
- * 本模块不实现执行（无投骰/落账）；编译产物供执行链消费。目录可见性求值在
- * truth/actionCatalog.ts（按当前世界树元素现算，不做双源对拍）。
+ * 本模块不实现执行（无投骰/落账）；编译产物供执行链消费。执行者作用域目录（公共可见 ∪
+ * 私有）与可见性求值在 truth/actionCatalog.ts（按当前树内元素现算，不做双源对拍）。
  */
 import { z } from "zod";
 import { compileFormula, type CompiledFormula } from "../shared/formula.js";
@@ -156,18 +159,28 @@ export interface CompiledAction {
   notice: string;
 }
 
-/** 世界树动作编译产物：按 id 的编译定义 + 原始定义 + 目录条目（含 id 末端 TAG 挂载）。 */
+/** 世界树/角色树动作编译产物：按 id 的编译定义 + 原始定义 + 目录条目（含 id 末端 TAG 挂载）。 */
 export interface CompiledActionSet {
-  /** world 实例是否携带 actions 键。 */
+  /** 来源树是否携带 actions 键。 */
   present: boolean;
-  /** 世界树顺序的目录条目。 */
+  /** 树内顺序的目录条目。 */
   entries: readonly ActionCatalogEntry[];
   /** 按 id 索引的目录条目（执行期二次校验用）。 */
   byId: ReadonlyMap<string, ActionCatalogEntry>;
   /** 按 id 的编译产物。 */
   definitions: Readonly<Record<string, CompiledAction>>;
+  /** 按名称的编译产物（执行期解析；来源内名字唯一）。 */
+  byName: ReadonlyMap<string, CompiledAction>;
   /** 按 id 的原始定义（GET /api/actions 的编辑器/面板数据源）。 */
   raw: Readonly<Record<string, ActionDefinition>>;
+}
+
+/** 整档动作作用域编译产物：公共定义集 + 各角色私有定义集（名字冲突已校验）。 */
+export interface CompiledActionScopes {
+  /** 公共定义（world.actions）。 */
+  publicSet: CompiledActionSet;
+  /** 按 CID 的私有定义（characters.{cid}.vars.actions；无私有 = 空集）。 */
+  byCharacter: ReadonlyMap<string, CompiledActionSet>;
 }
 
 // ---------------------------------------------------------------------------
@@ -465,52 +478,57 @@ function compileDefinition(definition: ActionDefinition, template: VarsTemplate)
 // ---------------------------------------------------------------------------
 
 function emptyActionSet(present: boolean): CompiledActionSet {
-  return { present, entries: [], byId: new Map(), definitions: {}, raw: {} };
+  return { present, entries: [], byId: new Map(), definitions: {}, byName: new Map(), raw: {} };
 }
 
-/** world.actions 元素声明（模板未声明 / 不是数组 = 拒装）。 */
-function actionElementDecl(template: VarsTemplate, allowMissing: boolean): ContainerDecl | null {
+/**
+ * 模板中的动作元素声明（`<根>.actions` 必须是结构化数组）；未声明 = null。
+ * at 只用于报错定位（world.actions / characters.{cid}.vars.actions）。
+ */
+function declaredActionElementDecl(
+  template: VarsTemplate,
+  root: "world" | "character",
+  at: string,
+): ContainerDecl | null {
   let decl: DeclNode;
   try {
-    decl = template.resolve("world", "actions");
+    decl = template.resolve(root, "actions");
   } catch {
-    if (allowMissing) return null;
-    throw new Error("world.actions 目录未在变量模板中声明");
+    return null;
   }
-  if (decl.kind !== "array") throw new Error("变量模板中的 world.actions 必须是结构化数组");
+  if (decl.kind !== "array") throw new Error(`${at} 在变量模板中必须是结构化数组`);
   return decl.element;
 }
 
 /**
- * 按元素数组编译动作定义（world.actions 的现算入口）。
- * 元素可接受外壳形或简写（按档内模板 normalize）；每个元素必须是完整九键定义。
- * 校验 id/name 唯一、group ↔ target 一致、公式/路径口径；返回编译产物 + 目录条目。
+ * 按元素数组编译动作定义：每个元素必须是完整九键定义（接受外壳形或简写，按档内模板
+ * normalize）；校验来源内 id/name 唯一、group ↔ target 一致、公式/路径口径；返回编译
+ * 产物 + 目录条目。at = 错误定位前缀（"world.actions" / "characters.C1001.vars.actions"）。
  */
-export function compileActionElements(
+function compileElements(
   elements: readonly unknown[],
   template: VarsTemplate,
+  at: string,
+  elementDecl: ContainerDecl,
 ): CompiledActionSet {
-  if (!Array.isArray(elements)) throw new Error("world.actions 必须是数组");
-  if (elements.length === 0) return emptyActionSet(true);
-  const elementDecl = actionElementDecl(template, false)!;
-
   const entries: ActionCatalogEntry[] = [];
   const byId = new Map<string, ActionCatalogEntry>();
   const definitions: Record<string, CompiledAction> = {};
+  const byName = new Map<string, CompiledAction>();
   const raw: Record<string, ActionDefinition> = {};
   const nameOwner = new Map<string, string>();
 
   for (const [index, element] of elements.entries()) {
-    const at = `world.actions[${index}]`;
-    const decoded = decodeActionElement(element, elementDecl, template, at);
+    const elementAt = `${at}[${index}]`;
+    const decoded = decodeActionElement(element, elementDecl, template, elementAt);
     const { definition, tags } = decoded;
     if (byId.has(definition.id)) {
-      throw new Error(`world.actions 目录 id 重复: ${definition.id}`);
+      throw new Error(`${at} 目录 id 重复: ${definition.id}`);
     }
     const holder = nameOwner.get(definition.name);
     if (holder !== undefined) {
       throw new Error(
-        `world.actions 动作 name 重复: "${definition.name}"（${holder} 与 ${definition.id}；公共作用域内必须唯一）`,
+        `${at} 动作 name 重复: "${definition.name}"（${holder} 与 ${definition.id}；同一来源内必须唯一）`,
       );
     }
     nameOwner.set(definition.name, definition.id);
@@ -522,16 +540,35 @@ export function compileActionElements(
       tags,
     });
     entries.push(byId.get(definition.id)!);
-    definitions[definition.id] = compileDefinition(definition, template);
+    const compiled = compileDefinition(definition, template);
+    definitions[definition.id] = compiled;
+    byName.set(definition.name, compiled);
     raw[definition.id] = definition;
   }
 
-  return { present: true, entries, byId, definitions, raw };
+  return { present: true, entries, byId, definitions, byName, raw };
+}
+
+/**
+ * 按元素数组编译公共动作定义（world.actions 的现算入口）。
+ * 元素可接受外壳形或简写（按档内模板 normalize）；每个元素必须是完整九键定义。
+ * 校验 id/name 唯一、group ↔ target 一致、公式/路径口径；返回编译产物 + 目录条目。
+ */
+export function compileActionElements(
+  elements: readonly unknown[],
+  template: VarsTemplate,
+): CompiledActionSet {
+  if (!Array.isArray(elements)) throw new Error("world.actions 必须是数组");
+  if (elements.length === 0) return emptyActionSet(true);
+  const elementDecl = declaredActionElementDecl(template, "world", "world.actions");
+  if (elementDecl === null) throw new Error("world.actions 目录未在变量模板中声明");
+  return compileElements(elements, template, "world.actions", elementDecl);
 }
 
 /**
  * 从世界实例树读取并编译 world.actions（装配/续档/整代校验/动作执行共用）。
- * 缺键 = 空动作集（present=false）。
+ * 缺键 = 空动作集（present=false）；空数组只校验声明形态（声明存在但类型不是
+ * 结构化数组 = 拒装）。
  */
 export function compileWorldActions(
   world: Record<string, unknown>,
@@ -541,11 +578,65 @@ export function compileWorldActions(
   if (rawElements === undefined) return emptyActionSet(false);
   if (!Array.isArray(rawElements)) throw new Error("world.actions 必须是数组");
   if (rawElements.length === 0) {
-    // 空数组也校验模板声明形态（声明存在但类型不是结构化数组 = 拒装）
-    actionElementDecl(template, true);
+    declaredActionElementDecl(template, "world", "world.actions");
     return emptyActionSet(true);
   }
   return compileActionElements(rawElements, template);
+}
+
+/**
+ * 从角色变量树读取并编译私有动作定义（characters.{cid}.vars.actions）。
+ * 缺键 = 空动作集（present=false）；带键但模板未声明 / 不是结构化数组 = 拒装
+ * （"有实例无声明 = 拒绝"的既有纪律）。
+ */
+export function compileCharacterActions(
+  vars: Record<string, unknown>,
+  template: VarsTemplate,
+  at: string,
+): CompiledActionSet {
+  const rawElements = vars["actions"];
+  if (rawElements === undefined) return emptyActionSet(false);
+  if (!Array.isArray(rawElements)) throw new Error(`${at} 必须是数组`);
+  const elementDecl = declaredActionElementDecl(template, "character", at);
+  if (elementDecl === null) throw new Error(`${at} 目录未在变量模板中声明`);
+  if (rawElements.length === 0) return emptyActionSet(true);
+  return compileElements(rawElements, template, at, elementDecl);
+}
+
+/**
+ * 执行者可见作用域的名字唯一闸：私有定义名不得与公共定义名相同（同名时私有本可覆盖
+ * 公共，但正常情况一律拒绝；不同角色的私有之间可同名）。at = 私有来源定位。
+ */
+export function assertActionScopeNameUnique(
+  publicSet: CompiledActionSet,
+  privateSet: CompiledActionSet,
+  at: string,
+): void {
+  for (const name of privateSet.byName.keys()) {
+    if (publicSet.byName.has(name)) {
+      throw new Error(`${at} 的动作名 "${name}" 与公共动作重名（执行者可见作用域内名字必须唯一）`);
+    }
+  }
+}
+
+/**
+ * 整档动作作用域编译（装配/续档/整代提交同一口径）：公共 world.actions + 每个角色的
+ * 私有 vars.actions，逐角色校验私有与公共的名字冲突；任何形状/语义违规即抛错。
+ */
+export function compileActionScopes(
+  world: Record<string, unknown>,
+  characters: Readonly<Record<string, { vars: Record<string, unknown> }>>,
+  template: VarsTemplate,
+): CompiledActionScopes {
+  const publicSet = compileWorldActions(world, template);
+  const byCharacter = new Map<string, CompiledActionSet>();
+  for (const [cid, state] of Object.entries(characters)) {
+    const at = `characters.${cid}.vars.actions`;
+    const privateSet = compileCharacterActions(state.vars, template, at);
+    assertActionScopeNameUnique(publicSet, privateSet, at);
+    byCharacter.set(cid, privateSet);
+  }
+  return { publicSet, byCharacter };
 }
 
 /**

@@ -62,7 +62,7 @@ describe("MarkerSchema（六标记）", () => {
       { type: "recall", target: "@C0" },
       { type: "contact", channel: "电话", targets: ["C1001", "@C1002"] },
       { type: "confirm" },
-      { type: "action", actionId: "attack", targetIds: ["C1001", "@C1002"] },
+      { type: "action", action: "攻击", targetIds: ["C1001", "@C1002"] },
     ]) {
       const pkg = DecisionPackageSchema.parse({ ...base, markers: [marker] });
       assert.equal(pkg.markers!.length, 1);
@@ -105,14 +105,14 @@ describe("MarkerSchema（六标记）", () => {
 
 describe("ActionMarker（动作标记）", () => {
   const base = { action: "x", inner: "x" };
-  const actionMarker = { type: "action", actionId: "attack", targetIds: ["C1001"] };
+  const actionMarker = { type: "action", action: "攻击", targetIds: ["C1001"] };
 
-  it("形状：actionId 非空、targetIds 至少 1 且为严格 CID 或 @CID", () => {
+  it("形状：action（动作名）非空、targetIds 至少 1 且为严格 CID 或 @CID", () => {
     for (const marker of [actionMarker, { ...actionMarker, targetIds: ["@C0", "C1001"] }]) {
       assert.deepEqual(MarkerSchema.parse(marker), marker);
     }
     for (const marker of [
-      { ...actionMarker, actionId: "" },
+      { ...actionMarker, action: "" },
       { ...actionMarker, targetIds: [] },
       { ...actionMarker, targetIds: ["player"] },
       { ...actionMarker, targetIds: ["c1001"] },

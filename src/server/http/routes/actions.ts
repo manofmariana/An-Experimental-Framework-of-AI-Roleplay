@@ -1,17 +1,18 @@
 /**
  * actions 域路由（动作定义只读视图）。
  *
- * 动作定义 = 世界变量树的 `world.actions` 元素，定义随变量树落账、经状态编辑器维护；
- * 本路由不再提供整表写入口（PUT 一律 400 并说明）。
+ * 动作定义 = 变量树的约定子树：公共 `world.actions` + 私有 `characters.{cid}.vars.actions`；
+ * 定义随变量树落账、经状态编辑器维护；本路由不提供整表写入口（PUT 一律 400 并说明）。
  *
  * GET 双模式（与 prompts 同判据）：
- * - 有活跃会话 → 读会话当前 world 树（元素现算编译）：actions = 按 id 的完整定义、
- *   visible = 同一目录按玩家 TAG/condition 过滤后的动作 id、mode = "session"；
+ * - 有活跃会话 → 玩家作用域目录（公共条目按玩家 TAG/condition 过滤 ∪ 自己的私有条目，
+ *   私有恒可见）的完整定义数组、mode = "session"；
  * - 无活跃会话 → 读世界包基线 world.json（?set= 定位包，缺省 DEFAULT_WORLD_SET，
  *   包不存在 → WORLD_SET_NOT_FOUND 404；缺 world.json/缺 actions = 空动作表），
  *   按包内 vars-template + effects.json 解析模板后 normalize + 编译；
- *   visible = 全部目录 id（无玩家读者可过滤）、mode = "pack"。
+ *   actions = 全部公共定义（无玩家读者可过滤）、mode = "pack"。
  *
+ * 数组按目录顺序给出（不做 id 键化：公私 id 只在各自来源内唯一，键化会丢失同名 id 的条目）。
  * 校验失败一律 400 零副作用。
  */
 import { DEFAULT_WORLD_SET } from "../../../config.js";
@@ -28,18 +29,15 @@ import { parseVarsTemplate, type VarsTemplate } from "../../../vars/template.js"
 import { ApiError, validate } from "../errors.js";
 import type { ApiDeps, Route } from "../router.js";
 
-/** 包基线动作视图：world.json 按包内模板 normalize 后现算编译。 */
+/** 包基线动作视图：world.json 按包内模板 normalize 后现算编译（全部公共定义，目录顺序）。 */
 export function readPackActions(
   worldDir: string,
   template: VarsTemplate,
-): { actions: Record<string, ActionDefinition>; visible: string[] } {
+): { actions: ActionDefinition[] } {
   const raw = readWorldInstanceFile(worldDir) ?? {};
   const normalized = normalizeInstance(raw, template.world, "world") as Record<string, unknown>;
   const compiled = compileWorldActions(normalized, template);
-  return {
-    actions: { ...compiled.raw },
-    visible: compiled.entries.map((entry) => entry.id),
-  };
+  return { actions: compiled.entries.map((entry) => compiled.raw[entry.id]!) };
 }
 
 /**
@@ -60,10 +58,10 @@ export function actionRoutes(deps: ApiDeps): Route[] {
       method: "GET",
       pattern: "/api/actions",
       handler: ({ url }) => {
-        // 档内模式：定义与可见集都来自活跃会话的 world 树
+        // 档内模式：定义与可见集都来自活跃会话的玩家作用域
         const active = deps.coordinator.actionsView();
         if (active !== null) {
-          return { actions: active.actions, visible: active.visible, mode: "session" };
+          return { actions: active.actions, mode: "session" };
         }
         // 包基线模式：?set= 定位世界包；world.json 缺失/无 actions = 空动作表
         const worldDir = resolveWorldDir(
@@ -73,7 +71,7 @@ export function actionRoutes(deps: ApiDeps): Route[] {
         );
         const template = validate(() => packActionsTemplate(worldDir));
         const pack = validate(() => readPackActions(worldDir, template));
-        return { actions: pack.actions, visible: pack.visible, mode: "pack" };
+        return { actions: pack.actions, mode: "pack" };
       },
     },
     {

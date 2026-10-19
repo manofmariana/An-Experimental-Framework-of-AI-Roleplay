@@ -15,7 +15,7 @@ export interface ActionPanelAvailability {
 
 export interface ActionMarkerPayload {
   type: "action";
-  actionId: string;
+  action: string;
   targetIds: string[];
 }
 
@@ -39,13 +39,10 @@ export function actionPanelAvailability(
 
 export function targetSelectionValid(target: string, selectedIds: readonly string[] | undefined): boolean;
 
-export function visibleActionEntries(
-  actions: unknown,
-  visible: readonly string[] | undefined,
-): [string, any][];
+export function actionEntries(actions: unknown): any[];
 
 export function buildActionMarker(
-  actionId: string,
+  actionName: string,
   target: string,
   selectedIds: readonly string[] | undefined,
 ): ActionMarkerPayload | null;

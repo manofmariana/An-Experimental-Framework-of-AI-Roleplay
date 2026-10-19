@@ -44,7 +44,7 @@ import { resolveUserDirectories } from "../resources/userDirectories.js";
 import { packPromptsDir, readEffectsFile, readWorldInstanceFile } from "../resources/worldRepository.js";
 import { compileIncidentConfig, type IncidentConfig } from "../scheduler/incident.js";
 import { safeSegment } from "../shared/safeSegment.js";
-import { compileWorldActions } from "../truth/actionsStore.js";
+import { compileActionScopes } from "../truth/actionsStore.js";
 import { ArchiveStore } from "../truth/archive.js";
 import { CharactersStore, type CharacterState } from "../truth/charactersStore.js";
 import { EventsStore } from "../truth/events.js";
@@ -52,6 +52,7 @@ import { GenerationRepository } from "../truth/generationRepository.js";
 import { Lorebook } from "../truth/lorebook.js";
 import { LoreStore } from "../truth/loreStore.js";
 import { PROMPT_TEMPLATE_IDS, PromptsStore } from "../truth/promptsStore.js";
+import { compileAllCharacterSkills } from "../truth/skillsStore.js";
 import { parseSys, SysStore, type ParsedSys, type SysStructs } from "../truth/sysStore.js";
 import { cascadeDerived, varWriteDepsOf } from "../truth/varWrite.js";
 import { WorldStore } from "../truth/worldStore.js";
@@ -311,9 +312,12 @@ export function createGameSession(
     promptsStore = PromptsStore.initFrom(packTemplates, packPlaceholders);
   }
   characters.ensurePlayer(playerInitial, startMinutes, parsedSys.template.characterVars);
-  // world.actions 元素加载期完整编译（严格九键/id·name 唯一/group↔target/公式与路径口径）：
+  // 动作定义（公共 world.actions + 各角色私有 vars.actions）加载期完整编译（严格九键/
+  // 来源内 id·name 唯一/私有×公共名字唯一/group↔target/公式与路径口径）与技能声明校验：
   // 新档与续档同一口径，违规即拒装
-  compileWorldActions(world.world, parsedSys.template);
+  const allCharacters = characters.all();
+  compileActionScopes(world.world, allCharacters, parsedSys.template);
+  compileAllCharacterSkills(allCharacters, parsedSys.template);
 
   // 无状态 activation：三个调用规则各持对应 kind 的 ChatPort + 档内 PromptsStore（每轮
   // 激活读档内模板副本与占位符目录），单一 CharacterActivation

@@ -75,7 +75,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
       case "recall": return `召回 ${m.target}`;
       case "contact": return `联系（${m.channel}）${m.targets.join("、")}`;
       case "confirm": return "确认";
-      case "action": return `动作：${m.actionId}`;
+      case "action": return `动作：${m.action}`;
       default: return m.type;
     }
   }

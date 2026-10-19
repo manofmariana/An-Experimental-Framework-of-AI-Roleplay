@@ -27,8 +27,28 @@ import type { InstanceNode } from "../../src/vars/tree.js";
  * 测试变量模板原始形状：world 根 children 覆盖测试用到的世界变量
  * （region.fog/region.harbor.fog/omen/A/hp/fresh）；character 根 = attachtags
  * （固有 TAG 末端，string_list 纯名集合）+ tags（string_list 池，union terms =
- * 自身 attachtags ∪ cid/location/channel 系统字段常驻项，与出厂基线同形）。
+ * 自身 attachtags ∪ cid/location/channel 系统字段常驻项，与出厂基线同形）+
+ * actions/skills（私有动作与技能的结构化数组声明；实例可缺省）。
  */
+const ACTION_TYPE_CHILDREN = {
+  id: "string",
+  name: "string",
+  description: "string",
+  group: "boolean",
+  target: "string",
+  inputs: { array: { children: { name: "string", path: "string" } } },
+  formulas: "string_list",
+  effects: { array: { children: { path: "string", op: "string", expr: "string" } } },
+  notice: "string",
+};
+
+const SKILL_TYPE_CHILDREN = {
+  name: "string",
+  describe: "string",
+  effects: "string",
+  attachtags: "string_list",
+};
+
 export const TEST_VARS_TEMPLATE_RAW = {
   world: {
     children: {
@@ -55,7 +75,13 @@ export const TEST_VARS_TEMPLATE_RAW = {
           ],
         },
       },
+      actions: { array: { type: "action" } },
+      skills: { array: { type: "skill" } },
     },
+  },
+  types: {
+    action: { children: ACTION_TYPE_CHILDREN },
+    skill: { children: SKILL_TYPE_CHILDREN },
   },
 };
 
@@ -102,7 +128,8 @@ export const TEST_PLACEHOLDER_OVERRIDES: Record<string, unknown> = {
   },
 };/**
  * 带动作目录声明的测试变量模板（world.actions 结构化数组 + action 类型）：
- * world 根沿用 TEST_VARS_TEMPLATE_RAW 的测试变量，character 根相同。
+ * world 根沿用 TEST_VARS_TEMPLATE_RAW 的测试变量，character 根与 types 相同
+ * （character.actions/skills 声明随 TEST 模板提供）。
  */
 export const ACTION_VARS_TEMPLATE_RAW = {
   world: {
@@ -112,23 +139,7 @@ export const ACTION_VARS_TEMPLATE_RAW = {
     },
   },
   character: TEST_VARS_TEMPLATE_RAW.character,
-  types: {
-    action: {
-      children: {
-        id: "string",
-        name: "string",
-        description: "string",
-        group: "boolean",
-        target: "string",
-        inputs: { array: { children: { name: "string", path: "string" } } },
-        formulas: "string_list",
-        effects: {
-          array: { children: { path: "string", op: "string", expr: "string" } },
-        },
-        notice: "string",
-      },
-    },
-  },
+  types: TEST_VARS_TEMPLATE_RAW.types,
 };
 
 /** 解析后的动作测试模板（world.actions 定义声明）。 */
@@ -175,6 +186,21 @@ export function buildWorldActionsTree(
     actions: ids.map((id) =>
       buildActionElement(minimalActionDefinition(id, groupById[id] ?? false), tagsById[id] ?? []),
     ),
+  };
+}
+
+/** 技能元素（四键；characters.{cid}.vars.skills 夹具；describe/effects 缺省空串、attachtags 缺省空）。 */
+export function buildSkillElement(skill: {
+  name: string;
+  describe?: string;
+  effects?: string;
+  attachtags?: string[];
+}): Record<string, unknown> {
+  return {
+    name: skill.name,
+    describe: skill.describe ?? "",
+    effects: skill.effects ?? "",
+    attachtags: skill.attachtags ?? [],
   };
 }
 

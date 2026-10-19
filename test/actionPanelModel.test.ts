@@ -3,19 +3,19 @@ import { describe, it } from "node:test";
 import {
   actionConflictMarkers,
   actionConflictReason,
+  actionEntries,
   actionPanelAvailability,
   buildActionMarker,
   characterChoices,
   phaseWaitReason,
   playerCidOf,
   targetSelectionValid,
-  visibleActionEntries,
 } from "../web/views/actions-panel-model.js";
 
 // ---------------------------------------------------------------------------
 // 游玩页动作面板纯逻辑（unit 零 IO）：玩家 CID / 目标候选（含玩家）/ 可用性闸
 // （玩家回合 + 非 interrupted + 未 action_used + 无流式 + 无突发评估 + 无冲突标记）/
-// 目标形态（single 恰好 1、group ≥1）/ action marker 构造 / visible 顺序。
+// 目标形态（single 恰好 1、group ≥1）/ action marker 构造（按动作名）/ 动作条目顺序。
 // ---------------------------------------------------------------------------
 
 const CHARACTERS = {
@@ -134,32 +134,39 @@ describe("targetSelectionValid / buildActionMarker", () => {
     assert.equal(targetSelectionValid("unknown", ["C0"]), false);
   });
 
-  it("marker 构造：目标合法才产出唯一 action 标记", () => {
-    assert.deepEqual(buildActionMarker("attack", "single", ["C1001"]), {
+  it("marker 构造：目标合法才产出唯一 action 标记，字段为动作名（不是 id）", () => {
+    assert.deepEqual(buildActionMarker("攻击", "single", ["C1001"]), {
       type: "action",
-      actionId: "attack",
+      action: "攻击",
       targetIds: ["C1001"],
     });
-    assert.equal(buildActionMarker("attack", "single", []), null);
-    assert.equal(buildActionMarker("attack", "single", ["C0", "C1001"]), null);
+    assert.equal(buildActionMarker("攻击", "single", []), null);
+    assert.equal(buildActionMarker("攻击", "single", ["C0", "C1001"]), null);
     assert.equal(buildActionMarker("", "single", ["C0"]), null);
-    assert.deepEqual(buildActionMarker("barrage", "group", ["C0", "C1001"]), {
+    assert.deepEqual(buildActionMarker("横扫", "group", ["C0", "C1001"]), {
       type: "action",
-      actionId: "barrage",
+      action: "横扫",
       targetIds: ["C0", "C1001"],
     });
   });
 });
 
-describe("visibleActionEntries（可见集合顺序）", () => {
-  const actions = { attack: { name: "攻击" }, guard: { name: "防御" }, unused: { name: "未列" } };
+describe("actionEntries（动作定义数组顺序）", () => {
+  const actions = [
+    { id: "attack", name: "攻击" },
+    { id: "guard", name: "防御" },
+    null,
+    { id: "unused", name: "未列" },
+  ];
 
-  it("按 visible 顺序出条目；未列出的定义跳过；缺定义的 id 跳过", () => {
-    assert.deepEqual(visibleActionEntries(actions, ["guard", "attack", "missing"]), [
-      ["guard", actions.guard],
-      ["attack", actions.attack],
+  it("按后端目录顺序出条目；非对象条目跳过；非数组 = 空", () => {
+    assert.deepEqual(actionEntries(actions), [
+      { id: "attack", name: "攻击" },
+      { id: "guard", name: "防御" },
+      { id: "unused", name: "未列" },
     ]);
-    assert.deepEqual(visibleActionEntries(actions, []), []);
-    assert.deepEqual(visibleActionEntries(null, ["attack"]), []);
+    assert.deepEqual(actionEntries([]), []);
+    assert.deepEqual(actionEntries(null), []);
+    assert.deepEqual(actionEntries({ attack: { name: "攻击" } }), []);
   });
 });

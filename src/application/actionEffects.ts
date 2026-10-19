@@ -4,12 +4,15 @@
  * 动作不再是独立命令/独立步骤：玩家、NPC 与编辑重放都经 planActorDecision 在**该步内**
  * 结算，与该步台词/内心/relations/acted 同一批 StepChanges、一次提交。
  *
+ * 标记按**名称**指向动作定义（私有优先于公共；私有名不得与公共名相同，冲突在编译期
+ * 拒绝）。执行者作用域 = 公共可见定义 ∪ 自己的私有定义（truth/actionCatalog.readActionScope）。
+ *
  * 结算顺序（与决策规划器一致）：执行期二次校验（动作存在 / 目标形态与存在性 / 目录可见性 /
  * action_used）→ 输入取值（{actor}/{target} 代入实际 CID，绝对真值路径）→ 公式求值
  * （一次性公式只算一次；逐目标公式用该目标的输入各投各的骰）→ effects 落账（逐目标段先于
  * 一次性段，统一经 applyVarDeltas）→ action_used 置位 → 工作集动作通知（id 按 actor 区分）。
  *
- * 可见性 = world.actions 元素 id 末端 tags 按演员 TAG/condition 求值（truth/actionCatalog）；
+ * 可见性 = 公共定义 id 末端 tags 按演员 TAG/condition 求值；私有定义对属主恒可见；
  * 不可见 = 决策解析失败（该步拒绝/重试）。动作通知文案在结算时渲染并随 result.action 留存，
  * 供历史/工作集投影重建，不重新读取定义。
  */
@@ -26,10 +29,14 @@ import { actionNoticeEntryOf, appendNotices } from "../truth/workingSet.js";
 import { readTerminal } from "../vars/tree.js";
 import type { ActionMarker } from "../types.js";
 
-/** 动作结算依赖（GameSession 每步现建：档内编译定义 + 世界目录 + 注册表 + 写值依赖）。 */
+/** 动作结算依赖（GameSession 每步现建：执行者作用域定义 + 公共目录 + 注册表 + 写值依赖）。 */
 export interface ActionRuntime {
-  definitions: Readonly<Record<string, CompiledAction>>;
+  /** 按名称的行动定义（公共可见 ∪ 自己的私有，私有优先）。 */
+  definitions: ReadonlyMap<string, CompiledAction>;
+  /** 公共目录（按 id；执行期可见性二次校验——私有定义不在其中）。 */
   catalog: ActionCatalog;
+  /** 私有定义名集（恒可见，跳过 TAG 求值）。 */
+  privateNames: ReadonlySet<string>;
   registry: TagRegistry;
   deps: VarWriteDeps;
 }
@@ -95,14 +102,17 @@ export function executeActionMarker(
   },
 ): ActionExecutionResult {
   const { actor, marker, runtime, rollDice } = params;
-  const action = runtime.definitions[marker.actionId];
-  if (action === undefined) throw new Error(`动作不存在: ${marker.actionId}`);
-  const entry = runtime.catalog.entries.get(marker.actionId);
-  if (entry === undefined) throw new Error(`动作目录缺少条目: ${marker.actionId}`);
+  const action = runtime.definitions.get(marker.action);
+  if (action === undefined) throw new Error(`动作不存在: ${marker.action}`);
   const actorState = truth.characters.get(actor);
   if (actorState.action_used) throw new Error("本回合已使用过动作");
-  if (!isActionVisibleTo(truth, actor, entry, runtime.registry)) {
-    throw new Error(`动作 "${action.name}" 对当前角色不可见`);
+  // 私有定义对属主恒可见；公共定义执行期二次求值 id 末端 TAG/condition
+  if (!runtime.privateNames.has(action.name)) {
+    const entry = runtime.catalog.entries.get(action.id);
+    if (entry === undefined) throw new Error(`动作目录缺少条目: ${action.id}`);
+    if (!isActionVisibleTo(truth, actor, entry, runtime.registry)) {
+      throw new Error(`动作 "${action.name}" 对当前角色不可见`);
+    }
   }
   const targets = resolveTargets(truth, action, marker.targetIds);
 

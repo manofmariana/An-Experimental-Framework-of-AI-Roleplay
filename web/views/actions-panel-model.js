@@ -2,7 +2,8 @@
  * 游玩页动作面板纯逻辑（零 DOM 零网络，node:test 可直接 import）。
  *
  * 面板不是"执行动作"，而是**把一条动作定义附加到本次行动**：
- * - 可见集合 = GET /api/actions 的 visible（后端已按玩家 TAG/condition 过滤目录）；
+ * - 动作集合 = GET /api/actions 的 actions（后端已按玩家作用域过滤：公共可见 ∪ 自己的私有）；
+ * - 每条定义以 `name` 标识（执行者作用域内唯一），面板显示与 marker 都用 name；
  * - 选中动作后按 target 形态选目标：single = 恰好 1；group = ≥1；
  * - getMarker（view 层）产出 DecisionPackage.markers 的唯一 action 标记；无选择/目标不全 = null。
  *
@@ -109,21 +110,18 @@ export function targetSelectionValid(target, selectedIds) {
   return false;
 }
 
-/** 可见动作条目（visible 顺序 → [id, definition]；定义缺失的 id 跳过）。 */
-export function visibleActionEntries(actions, visible) {
-  const table = actions !== null && typeof actions === "object" ? actions : {};
-  const ids = Array.isArray(visible) ? visible : [];
-  return ids
-    .filter((id) => typeof id === "string" && Object.hasOwn(table, id))
-    .map((id) => [id, table[id]]);
+/** 动作定义数组（GET /api/actions 的 actions 原样；数组按目录顺序，非对象条目跳过）。 */
+export function actionEntries(actions) {
+  if (!Array.isArray(actions)) return [];
+  return actions.filter((definition) => definition !== null && typeof definition === "object");
 }
 
 /**
- * 构造 DecisionPackage 的 action 标记（目标不合法/动作 id 空 = null）。
- * 唯一 action 标记由调用方并入 markers。
+ * 构造 DecisionPackage 的 action 标记（目标不合法/动作名为空 = null）。
+ * action 字段 = 动作名（执行者可见作用域内唯一）；唯一 action 标记由调用方并入 markers。
  */
-export function buildActionMarker(actionId, target, selectedIds) {
-  if (typeof actionId !== "string" || actionId === "") return null;
+export function buildActionMarker(actionName, target, selectedIds) {
+  if (typeof actionName !== "string" || actionName === "") return null;
   if (!targetSelectionValid(target, selectedIds)) return null;
-  return { type: "action", actionId, targetIds: [...selectedIds] };
+  return { type: "action", action: actionName, targetIds: [...selectedIds] };
 }

@@ -11,6 +11,7 @@ import {
   buildEvent,
   buildLoreEntry,
   buildSaveSet,
+  buildSkillElement,
   buildSysFile,
   buildWorldTree,
 } from "./builders/index.js";
@@ -287,6 +288,71 @@ describe("validateSaveSet（actions 语义闸）", () => {
     expectInvariant(
       actionSave([{ ...definition, formulas: [] }]),
       /actions 语义校验失败.*定义形状非法/,
+    );
+  });
+
+  /** 角色带额外变量子树（私有动作/技能；tags 池沿用 buildCharacterState 的物化值）。 */
+  function characterWithVars(vars: Record<string, unknown>, isPlayer = true): ReturnType<typeof buildCharacterState> {
+    const state = buildCharacterState({ isPlayer });
+    return { ...state, vars: { ...(state.vars as Record<string, unknown>), ...vars } };
+  }
+
+  it("私有动作与公共同名 → invariant（跨角色私有同名不在此校验）", () => {
+    expectInvariant(
+      actionSave([definition], {
+        characters: { C0: characterWithVars({ actions: [buildActionElement({ ...definition, id: "copy" })] }) },
+      }),
+      /actions 语义校验失败.*characters\.C0\.vars\.actions 的动作名 "吸取" 与公共动作重名/,
+    );
+  });
+
+  it("私有动作形状/语义非法 → invariant（与公共同一口径）", () => {
+    expectInvariant(
+      actionSave([definition], {
+        characters: {
+          C0: characterWithVars({
+            actions: [buildActionElement({ ...definition, id: "copy", name: "私货", formulas: ["hp + missing"] })],
+          }),
+        },
+      }),
+      /actions 语义校验失败.*未声明的标识符 "missing"/,
+    );
+  });
+
+  it("私有实例带键但模板未声明 actions → invariant", () => {
+    const noActionsTemplate = JSON.parse(JSON.stringify(ACTION_VARS_TEMPLATE_RAW)) as {
+      character: { children: Record<string, unknown> };
+    };
+    delete noActionsTemplate.character.children["actions"];
+    expectInvariant(
+      actionSave([], {
+        world: { ...buildWorldTree() },
+        sys: buildSysFile({ varsTemplate: noActionsTemplate }),
+        characters: {
+          C0: characterWithVars({ actions: [buildActionElement({ ...definition, id: "copy", name: "私货" })] }),
+        },
+      }),
+      /actions 语义校验失败.*characters\.C0\.vars\.actions 目录未在变量模板中声明/,
+    );
+  });
+
+  it("技能数组：按档内模板解码、角色内名唯一 → invariant", () => {
+    assert.doesNotThrow(() =>
+      validateSaveSet(
+        actionSave([definition], {
+          characters: { C0: characterWithVars({ skills: [buildSkillElement({ name: "火球" })] }) },
+        }),
+      ),
+    );
+    expectInvariant(
+      actionSave([definition], {
+        characters: {
+          C0: characterWithVars({
+            skills: [buildSkillElement({ name: "火球" }), buildSkillElement({ name: "火球" })],
+          }),
+        },
+      }),
+      /skills 语义校验失败.*技能名重复: "火球"/,
     );
   });
 });

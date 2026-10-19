@@ -136,7 +136,7 @@ export class SessionCoordinator {
     return this.session?.snapshot().prompts ?? null;
   }
 
-  /** 活跃会话动作视图（world.actions 定义 + 按玩家可见性过滤的目录 id 集；GET /api/actions 档内模式）。无会话 = null。 */
+  /** 活跃会话动作视图（玩家作用域定义数组：公共可见 ∪ 自己的私有；GET /api/actions 档内模式）。无会话 = null。 */
   actionsView(): ReturnType<GameSession["actionsView"]> | null {
     return this.session?.actionsView() ?? null;
   }

@@ -142,16 +142,17 @@ export const InitiativeSchema = z.object({
 export type Initiative = z.infer<typeof InitiativeSchema>;
 
 /**
- * 动作标记：把世界变量树 world.actions 中的一条动作定义附加到本轮决策。
+ * 动作标记：把执行者作用域内（公共可见 ∪ 自己的私有）的一条动作定义附加到本轮决策。
  * 动作在决策规划器内与台词/内心/relations 同批结算（效果落账、action_used 置位、
- * 工作集动作通知），不产生独立步骤；执行期按演员 TAG 二次校验目录可见性。
+ * 工作集动作通知），不产生独立步骤；按名称解析（私有优先），执行期按演员 TAG
+ * 二次校验公共定义的可见性（私有定义恒可见）。
  * 至多一个，且只能与 gm_request 共存（决策包级约束）。
  */
 export const ActionMarkerSchema = z
   .object({
     type: z.literal("action"),
-    /** 动作定义 id（world.actions 元素 id） */
-    actionId: z.string().min(1),
+    /** 动作名（执行者可见作用域内唯一；公共与私有同名在编译期被拒绝） */
+    action: z.string().min(1),
     /** 目标 CID 集（至少 1；按动作 target 形态再校验 single = 恰好 1 / group = ≥1） */
     targetIds: z.array(z.string().regex(CID_PATTERN)).min(1),
   })

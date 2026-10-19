@@ -214,7 +214,7 @@ describe("玩家一步内结算 action 标记（与台词同 commit）", () => {
     assert.equal(session.pipelineInfo.phase, "await_player");
 
     await session.handlePlayerInput(
-      playerActionPackage([{ type: "action", actionId: "attack", targetIds: ["C1001"] }]),
+      playerActionPackage([{ type: "action", action: "攻击", targetIds: ["C1001"] }]),
     );
 
     assert.equal(statOf(session, "C1001", "HP"), 12, "atk10 - def2 = 8；HP 20-8=12");
@@ -263,7 +263,7 @@ describe("玩家一步内结算 action 标记（与台词同 commit）", () => {
     await session.handlePlayerInput(
       playerActionPackage([
         { type: "gm_request" },
-        { type: "action", actionId: "attack", targetIds: ["C1001"] },
+        { type: "action", action: "攻击", targetIds: ["C1001"] },
       ]),
     );
     assert.equal(statOf(session, "C1001", "HP"), 12);
@@ -287,7 +287,7 @@ describe("NPC 一步内结算 action 标记", () => {
       {
         action: "攻击玩家",
         inner: "敌意",
-        markers: [{ type: "action", actionId: "attack", targetIds: ["C0"] }],
+        markers: [{ type: "action", action: "攻击", targetIds: ["C0"] }],
       },
     ];
 
@@ -321,7 +321,7 @@ describe("目标形态：single 恰好 1 / group 多目标", () => {
     session.setPauseOptions(PLAY_PAUSE);
     await session.handlePlayerInput(
       playerActionPackage([
-        { type: "action", actionId: "barrage", targetIds: ["C1001", "C1002", "C1001"] },
+        { type: "action", action: "横扫", targetIds: ["C1001", "C1002", "C1001"] },
       ]),
     );
     assert.equal(statOf(session, "C1001", "HP"), 12, "10-2=8；HP 20-8=12");
@@ -345,7 +345,7 @@ describe("目标形态：single 恰好 1 / group 多目标", () => {
     await assert.rejects(
       () =>
         session.handlePlayerInput(
-          playerActionPackage([{ type: "action", actionId: "attack", targetIds: ["C1001", "C0"] }]),
+          playerActionPackage([{ type: "action", action: "攻击", targetIds: ["C1001", "C0"] }]),
         ),
       /需要恰好 1 个目标（target = "single"）/,
     );
@@ -369,7 +369,7 @@ describe("执行期拒绝：不可见 / 不存在 / 输入缺失（零副作用�
     await assert.rejects(
       () =>
         session.handlePlayerInput(
-          playerActionPackage([{ type: "action", actionId: "secret", targetIds: ["C1001"] }]),
+          playerActionPackage([{ type: "action", action: "秘技", targetIds: ["C1001"] }]),
         ),
       /动作 "秘技" 对当前角色不可见/,
     );
@@ -389,15 +389,15 @@ describe("执行期拒绝：不可见 / 不存在 / 输入缺失（零副作用�
     await assert.rejects(
       () =>
         session.handlePlayerInput(
-          playerActionPackage([{ type: "action", actionId: "nope", targetIds: ["C1001"] }]),
+          playerActionPackage([{ type: "action", action: "不存在的动作", targetIds: ["C1001"] }]),
         ),
-      /动作不存在: nope/,
+      /动作不存在: 不存在的动作/,
     );
     assert.equal(session.revision, revision);
     await assert.rejects(
       () =>
         session.handlePlayerInput(
-          playerActionPackage([{ type: "action", actionId: "missingInput", targetIds: ["C1001"] }]),
+          playerActionPackage([{ type: "action", action: "缺输入", targetIds: ["C1001"] }]),
         ),
       /取不到有限数值/,
     );
@@ -417,7 +417,7 @@ describe("编辑含 action 的步 = 重投", () => {
     });
     session.setPauseOptions(PLAY_PAUSE);
     await session.handlePlayerInput(
-      playerActionPackage([{ type: "action", actionId: "attack", targetIds: ["C1001"] }]),
+      playerActionPackage([{ type: "action", action: "攻击", targetIds: ["C1001"] }]),
     );
     assert.equal(statOf(session, "C1001", "HP"), 12);
 
@@ -426,7 +426,7 @@ describe("编辑含 action 的步 = 重投", () => {
         action: "重击",
         inner: "加重力道",
         dialogue: "再来！",
-        markers: [{ type: "action", actionId: "heavy", targetIds: ["C1001"] }],
+        markers: [{ type: "action", action: "重击", targetIds: ["C1001"] }],
       }),
     );
     assert.equal(statOf(session, "C1001", "HP"), 2, "旧 8 点反转后重击 10*2-2=18：20-18=2");
@@ -472,7 +472,7 @@ describe("回溯：动作效应与通知随步骤一并复原", () => {
 
     session.setPauseOptions({ everyStep: true, beforeGm: false, afterGm: false, afterProse: false });
     await session.handlePlayerInput(
-      playerActionPackage([{ type: "action", actionId: "attack", targetIds: ["C1001"] }]),
+      playerActionPackage([{ type: "action", action: "攻击", targetIds: ["C1001"] }]),
     );
     assert.equal(statOf(session, "C1001", "HP"), 12);
     assert.equal(charState(session, "C0").action_used, true);
@@ -500,7 +500,7 @@ describe("baitan 示例动作（真实世界包）", () => {
     session.setPauseOptions(PLAY_PAUSE);
     assert.equal(session.pipelineInfo.phase, "await_player");
     const view = session.actionsView();
-    assert.ok(view.visible.includes("attack"), "玩家面板可见 attack");
+    assert.ok(view.actions.some((definition) => definition.name === "攻击"), "玩家面板可见 attack");
     assert.equal(session.snapshot().world["actions"] instanceof Array, true, "world.json 初始世界树已加载");
 
     await session.handlePlayerInput(
@@ -508,7 +508,7 @@ describe("baitan 示例动作（真实世界包）", () => {
         action: "攻击林雾",
         inner: "必须问清楚灯塔的事",
         dialogue: "得罪了。",
-        markers: [{ type: "action", actionId: "attack", targetIds: ["C1001"] }],
+        markers: [{ type: "action", action: "攻击", targetIds: ["C1001"] }],
       }),
     );
 
@@ -538,7 +538,7 @@ describe("baitan 示例动作（真实世界包）", () => {
       {
         action: "攻击林凡",
         inner: "警惕外来者",
-        markers: [{ type: "action", actionId: "attack", targetIds: ["C0"] }],
+        markers: [{ type: "action", action: "攻击", targetIds: ["C0"] }],
       },
     ];
 

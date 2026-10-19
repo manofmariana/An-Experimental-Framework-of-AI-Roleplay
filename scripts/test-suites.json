@@ -91,6 +91,7 @@
     "test/markerNotices.test.ts",
     "test/directive.test.ts",
     "test/actionExecution.test.ts",
+    "test/privateActions.test.ts",
     "test/sessionCoordinator.test.ts",
     "test/configService.test.ts",
     "test/incidentFlow.test.ts",

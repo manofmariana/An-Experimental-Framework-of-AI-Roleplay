@@ -80,8 +80,8 @@ function mockRes(): { res: ServerResponse; out: { status: number; text: string }
 }
 
 interface StubOptions {
-  /** GET 档内模式的动作视图；null/省略 = 无活跃会话（包基线模式）。 */
-  actionsView?: { actions: Record<string, ActionDefinition>; visible: string[] } | null;
+  /** GET 档内模式的动作视图（玩家作用域定义数组）；null/省略 = 无活跃会话（包基线模式）。 */
+  actionsView?: { actions: ActionDefinition[] } | null;
   onDirectEdit?: (payload: unknown) => void | Promise<void>;
   onMarkStale?: () => void;
 }
@@ -125,38 +125,45 @@ function stubDeps(assetsDir: string, opts: StubOptions): ApiDeps {
 }
 
 describe("GET /api/actions（双模式）", () => {
-  it("有活跃会话：返回 world.actions 定义 + 可见 id + mode=session", async () => {
+  it("有活跃会话：返回玩家作用域定义数组 + mode=session", async () => {
     const assets = makeAssets("w");
     const handle = createApiHandler(
-      stubDeps(assets, { actionsView: { actions: { attack: ATTACK }, visible: ["attack"] } }),
+      stubDeps(assets, { actionsView: { actions: [ATTACK] } }),
     );
     const { res, out } = mockRes();
     assert.equal(await handle(mockReq("GET", "/api/actions"), res), true);
     assert.equal(out.status, 200);
-    const body = JSON.parse(out.text) as { ok: true; data: { actions: unknown; visible: string[]; mode: string } };
+    const body = JSON.parse(out.text) as { ok: true; data: { actions: unknown; mode: string } };
     assert.equal(body.ok, true);
     assert.deepEqual(body.data, {
-      actions: { attack: ATTACK },
-      visible: ["attack"],
+      actions: [ATTACK],
       mode: "session",
     });
   });
 
-  it("档内 visible 按玩家可见性过滤（定义全量供面板）", async () => {
+  it("档内 actions 原样按玩家作用域给出（数组顺序 = 公共可见在前、私有在后）", async () => {
     const assets = makeAssets("w");
+    const privateAction: ActionDefinition = {
+      ...ATTACK,
+      id: "sneak",
+      name: "潜行",
+    };
     const handle = createApiHandler(
       stubDeps(assets, {
-        actionsView: { actions: { attack: ATTACK, secret: ATTACK }, visible: ["attack"] },
+        actionsView: { actions: [ATTACK, privateAction] },
       }),
     );
     const { res, out } = mockRes();
     await handle(mockReq("GET", "/api/actions"), res);
-    const data = (JSON.parse(out.text) as { data: { actions: Record<string, unknown>; visible: string[] } }).data;
-    assert.deepEqual(Object.keys(data.actions), ["attack", "secret"], "面板拿到全部定义");
-    assert.deepEqual(data.visible, ["attack"], "游玩面板只拿可见 id");
+    const data = (JSON.parse(out.text) as { data: { actions: ActionDefinition[] } }).data;
+    assert.deepEqual(
+      data.actions.map((definition) => definition.name),
+      ["攻击", "潜行"],
+      "面板按数组顺序取条目（名字是 marker 的定位键）",
+    );
   });
 
-  it("无活跃会话：读世界包 world.json 经模板编译（?set= 定位）+ mode=pack；visible = 全部目录 id；缺文件 = 空动作表", async () => {
+  it("无活跃会话：读世界包 world.json 经模板编译（?set= 定位）+ mode=pack；定义数组按目录顺序；缺文件 = 空动作表", async () => {
     const root = tempDir("airp-actions-pack-");
     for (const [setId, world] of [
       ["with-actions", { actions: [buildActionElement(ATTACK)] }],
@@ -176,15 +183,14 @@ describe("GET /api/actions（双模式）", () => {
     await handle(mockReq("GET", "/api/actions?set=with-actions"), first.res);
     assert.equal(first.out.status, 200);
     assert.deepEqual(JSON.parse(first.out.text).data, {
-      actions: { attack: ATTACK },
-      visible: ["attack"],
+      actions: [ATTACK],
       mode: "pack",
     });
 
     const second = mockRes();
     await handle(mockReq("GET", "/api/actions?set=empty"), second.res);
     assert.equal(second.out.status, 200);
-    assert.deepEqual(JSON.parse(second.out.text).data, { actions: {}, visible: [], mode: "pack" });
+    assert.deepEqual(JSON.parse(second.out.text).data, { actions: [], mode: "pack" });
   });
 
   it("包基线 world.actions 定义非法：400（不返回半成品）", async () => {
@@ -215,7 +221,7 @@ describe("PUT /api/actions（已停用）", () => {
     const assets = makeAssets("w", { actions: [buildActionElement(ATTACK)] });
     const handle = createApiHandler(
       stubDeps(assets, {
-        actionsView: { actions: { attack: ATTACK }, visible: ["attack"] },
+        actionsView: { actions: [ATTACK] },
         onDirectEdit: () => {
           edited += 1;
         },

@@ -56,8 +56,8 @@ import {
 } from "../scheduler/incident.js";
 import { InvitationProjection, type InvitationStepView } from "../scheduler/invitations.js";
 import { groupLocation, type SimChar } from "../scheduler/simulator.js";
-import { compileWorldActions, type ActionDefinition } from "../truth/actionsStore.js";
-import { isActionVisibleTo } from "../truth/actionCatalog.js";
+import type { ActionDefinition } from "../truth/actionsStore.js";
+import { readActionScope } from "../truth/actionCatalog.js";
 import { ArchiveStore, buildArchiveEntry, type ArchiveEntry } from "../truth/archive.js";
 import { CharactersStore, CharacterStateSchema, type CharacterState } from "../truth/charactersStore.js";
 import { CommitExecutor, type CommitReason } from "../truth/commitExecutor.js";
@@ -622,13 +622,17 @@ export class GameSession {
     }
   }
 
-  /** 动作结算运行时（按当前真相现建）：world.actions 现算编译 + 目录条目 + 注册表 + 写值依赖。 */
-  private actionRuntime(truth: TruthStores): ActionRuntime {
+  /**
+   * 动作结算运行时（按当前真相现建）：执行者作用域定义（公共可见 ∪ 自己的私有，按名称）+
+   * 公共目录 + 注册表 + 写值依赖。
+   */
+  private actionRuntime(truth: TruthStores, actor: string): ActionRuntime {
     const parsed = parseSys(truth.sys.saveData());
-    const compiled = compileWorldActions(truth.world.world, parsed.template);
+    const scope = readActionScope(truth, actor, parsed);
     return {
-      definitions: compiled.definitions,
-      catalog: { entries: compiled.byId, list: compiled.entries, present: compiled.present },
+      definitions: scope.definitions,
+      catalog: scope.publicCatalog,
+      privateNames: scope.privateNames,
       registry: parsed.tagRegistry,
       deps: varWriteDepsOf(parsed, new Set(Object.keys(truth.characters.all()))),
     };
@@ -651,7 +655,7 @@ export class GameSession {
       cid,
       pkg,
       ...(invitation !== undefined ? { invitation } : {}),
-      ...(hasAction ? { actionRuntime: this.actionRuntime(truth) } : {}),
+      ...(hasAction ? { actionRuntime: this.actionRuntime(truth, cid) } : {}),
       ...(hasUpgrade ? { upgradeRuntime: this.upgradeRuntime(truth) } : {}),
       rollDice: this.rollDice,
     });
@@ -1627,22 +1631,17 @@ export class GameSession {
   }
 
   /**
-   * 动作面板的只读视图：
-   * - actions = world.actions 元素解码后的完整定义（按 id 索引；游玩面板取 name/description/target）；
-   * - visible = 同一目录按玩家角色 TAG/condition 过滤后的动作 id（可选集）。
+   * 动作面板的只读视图（玩家作用域）：
+   * - actions = 玩家可见目录（公共按玩家 TAG/condition 过滤 ∪ 自己的私有条目，私有恒可见）
+   *   的完整定义，按目录顺序；面板按 name 显示、发 marker 时用 name。
    */
   actionsView(): {
-    actions: Record<string, ActionDefinition>;
-    visible: string[];
+    actions: ActionDefinition[];
   } {
     const truth = this.liveTruth();
     const parsed = parseSys(truth.sys.saveData());
-    const compiled = compileWorldActions(truth.world.world, parsed.template);
     const player = this.playerCid(truth);
-    const visible = compiled.entries
-      .filter((entry) => isActionVisibleTo(truth, player, entry, parsed.tagRegistry))
-      .map((entry) => entry.id);
-    return { actions: { ...compiled.raw }, visible };
+    return { actions: [...readActionScope(truth, player, parsed).raw] };
   }
 
   // -------------------------------------------------------------------------

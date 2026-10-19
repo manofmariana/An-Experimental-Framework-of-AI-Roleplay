@@ -9,8 +9,9 @@
  * 与文件 codec 同一入口，保证任何外部可观察到的 Generation 都过同一套校验。
  *
  * v1 检查项全部提取自现状不变量；规则/UI/schema 引用闭包校验待对应实体存在后再补。
- * 动作定义（world.actions 元素）按档内变量模板做一次完整编译（严格九键/公式闭包/路径口径/
- * group ↔ target）。
+ * 动作定义（公共 world.actions + 各角色私有 vars.actions）按档内变量模板做一次完整编译
+ * （严格九键/公式闭包/路径口径/group ↔ target/作用域名字唯一）；技能数组（vars.skills）
+ * 按档内模板解码并校验角色内名字唯一。
  * 玩家模型不写死 C0：多个 isPlayer:true 合法（建档期恰一玩家检查是创建规则，
  * 留在 charactersStore.fromManifests，不是存档不变量）。
  *
@@ -21,7 +22,8 @@ import { evalTagsPool } from "../../vars/derived.js";
 import { parseEffectsRegistry } from "../../vars/effects.js";
 import { parseVarsTemplate, type VarsTemplate } from "../../vars/template.js";
 import { isTerminalInstance, type InstanceNode } from "../../vars/tree.js";
-import { compileWorldActions } from "../actionsStore.js";
+import { compileActionScopes } from "../actionsStore.js";
+import { compileAllCharacterSkills } from "../skillsStore.js";
 import { isDirectiveEntry, isNoticeEntry } from "../workingSet.js";
 import { SaveLoadError } from "./errors.js";
 
@@ -152,14 +154,26 @@ function checkTagsPools(save: SaveSet, template: VarsTemplate): void {
 }
 
 /**
- * ⑧ actions：world.actions 元素按档内模板完整编译一次——严格九键、id/name 唯一、
- * group ↔ target 一致、公式闭包、路径口径、时间分支与通配禁用。失败 = 拒绝提交/加载。
+ * ⑧ actions：公共 world.actions + 各角色私有 vars.actions 按档内模板完整编译——严格九键、
+ * 来源内 id/name 唯一、私有名不得与公共名重名（跨角色私有可同名）、group ↔ target 一致、
+ * 公式闭包、路径口径、时间分支与通配禁用。失败 = 拒绝提交/加载。
  */
 function checkActions(save: SaveSet, template: VarsTemplate): void {
   try {
-    compileWorldActions(save.world, template);
+    compileActionScopes(save.world, save.characters, template);
   } catch (error) {
     invariant(`actions 语义校验失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/**
+ * ⑨ skills：角色 vars.skills 按档内模板解码（有实例无声明 = 拒），角色内 name 唯一。
+ */
+function checkSkills(save: SaveSet, template: VarsTemplate): void {
+  try {
+    compileAllCharacterSkills(save.characters, template);
+  } catch (error) {
+    invariant(`skills 语义校验失败：${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -175,7 +189,7 @@ function parseSaveTemplate(save: SaveSet): VarsTemplate {
 /**
  * 整档语义校验（可提交态）。任一违规即抛 SaveLoadError("invariant")，消息带具体违规项；
  * 通过则返回 void。检查顺序 = 上列编号顺序（pipeline → archive → events → 引用 → 角色表 →
- * lore → tags 池 → actions）。
+ * lore → tags 池 → actions → skills）。
  */
 export function validateSaveSet(save: SaveSet): void {
   checkPipeline(save);
@@ -187,4 +201,5 @@ export function validateSaveSet(save: SaveSet): void {
   const template = parseSaveTemplate(save);
   checkTagsPools(save, template);
   checkActions(save, template);
+  checkSkills(save, template);
 }

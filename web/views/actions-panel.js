@@ -1,25 +1,25 @@
 /**
  * 游玩页动作面板 view（折叠 details）：可见动作列表 + 目标选择 + 清除选择 + 面板错误行。
  *
- * 面板不再发送任何命令，也不"执行"动作：它把一条 world.actions 动作定义**附加到本次行动**
- * （DecisionPackage.markers 的唯一 action 标记），由 play.js 在主发送时并入决策包。
+ * 面板不再发送任何命令，也不"执行"动作：它把执行者作用域内的一条动作定义**附加到本次行动**
+ * （DecisionPackage.markers 的唯一 action 标记，按动作名指定），由 play.js 在主发送时并入决策包。
  *
  * 数据源与状态所有权：
- * - 可见动作 = GET /api/actions 的 {actions, visible}（后端按玩家 TAG/condition 过滤目录）；
+ * - 动作集合 = GET /api/actions 的 {actions}（后端已按玩家作用域过滤：公共可见 ∪ 自己的私有）；
  * - 角色/phase/action_used/待发标记 = 注入的 getState / getMarkers（store 与输入区只读口）；
- * - 局部态 = 当前选中动作 id + 已选目标（切换动作清空目标）+ 面板错误行。
+ * - 局部态 = 当前选中动作名（作用域内唯一）+ 已选目标（切换动作清空）+ 面板错误行。
  *
  * 可用性（判据在 actions-panel-model）：仅玩家回合、非 interrupted、未 action_used、
  * 无流式在途、无突发评估挂起，且输入区未选 leave/contact/recall/confirm（与 action 互斥）。
  * 选中/清除经 onSelectionChange 通知编排层，用于反向禁用输入区的冲突标记按钮。
  */
 import {
+  actionEntries,
   actionPanelAvailability,
   buildActionMarker,
   characterChoices,
   playerCidOf,
   targetSelectionValid,
-  visibleActionEntries,
 } from "./actions-panel-model.js";
 
 /**
@@ -30,12 +30,10 @@ import {
  * @param {(selected: boolean) => void} [deps.onSelectionChange] 选中态变化（编排层联动输入区）
  */
 export function createActionsPanel({ el, getState, getMarkers, onSelectionChange }) {
-  /** 可见动作定义表（GET /api/actions 的 actions 原样）。 */
+  /** 可见动作定义数组（GET /api/actions 的 actions 原样）。 */
   let actions = null;
-  /** 可见动作 id 顺序（GET /api/actions 的 visible）。 */
-  let visible = [];
-  /** 当前选中动作 id（null = 未附加动作）。 */
-  let selectedId = null;
+  /** 当前选中动作名（null = 未附加动作）。 */
+  let selectedName = null;
   /** 当前选中动作的目标 CID（切换动作清空）。 */
   let selectedTargets = [];
   /** 面板错误行。 */
@@ -51,16 +49,21 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
   }
 
   function notify() {
-    if (typeof onSelectionChange === "function") onSelectionChange(selectedId !== null);
+    if (typeof onSelectionChange === "function") onSelectionChange(selectedName !== null);
+  }
+
+  function entries() {
+    return actionEntries(actions);
   }
 
   function selectedDefinition() {
-    return selectedId !== null && actions !== null ? actions[selectedId] : undefined;
+    if (selectedName === null) return undefined;
+    return entries().find((definition) => definition.name === selectedName);
   }
 
-  function renderTargetControl(actionId, definition, availability) {
+  function renderTargetControl(definition, availability) {
     const wrap = el("div", "action-targets");
-    if (selectedId !== actionId || !availability.enabled) return wrap;
+    if (selectedName !== definition.name || !availability.enabled) return wrap;
     const choices = characterChoices(getState().characters);
     if (definition.target === "single") {
       const select = document.createElement("select");
@@ -104,18 +107,18 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
     return wrap;
   }
 
-  function renderAction(actionId, definition, availability) {
-    const block = el("div", selectedId === actionId ? "action-block selected" : "action-block");
+  function renderAction(definition, availability) {
+    const block = el("div", selectedName === definition.name ? "action-block selected" : "action-block");
     const head = el("label", "action-head");
     const radio = document.createElement("input");
     radio.type = "radio";
     radio.name = "action-marker-select";
-    radio.checked = selectedId === actionId;
+    radio.checked = selectedName === definition.name;
     radio.disabled = !availability.enabled;
     radio.onchange = () => {
       if (!radio.checked) return;
-      if (selectedId !== actionId) selectedTargets = [];
-      selectedId = actionId;
+      if (selectedName !== definition.name) selectedTargets = [];
+      selectedName = definition.name;
       error = "";
       notify();
       render();
@@ -123,9 +126,9 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
     head.append(radio, el("span", "action-name", definition.name));
     block.appendChild(head);
     block.appendChild(el("div", "action-desc muted", definition.description));
-    block.appendChild(renderTargetControl(actionId, definition, availability));
+    block.appendChild(renderTargetControl(definition, availability));
 
-    if (selectedId === actionId && availability.enabled) {
+    if (selectedName === definition.name && availability.enabled) {
       const targetValid = targetSelectionValid(definition.target, selectedTargets);
       block.appendChild(
         el(
@@ -159,16 +162,16 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
     if (actions === null) {
       body.appendChild(el("div", "muted", "（动作载入中…）"));
     } else {
-      const entries = visibleActionEntries(actions, visible);
-      if (entries.length === 0) body.appendChild(el("div", "muted", "（当前没有可用动作）"));
-      for (const [actionId, definition] of entries) {
-        body.appendChild(renderAction(actionId, definition, availability));
+      const list = entries();
+      if (list.length === 0) body.appendChild(el("div", "muted", "（当前没有可用动作）"));
+      for (const definition of list) {
+        body.appendChild(renderAction(definition, availability));
       }
-      if (selectedId !== null && availability.enabled) {
+      if (selectedName !== null && availability.enabled) {
         const clear = el("button", "act action-clear", "清除动作选择");
         clear.type = "button";
         clear.onclick = () => {
-          selectedId = null;
+          selectedName = null;
           selectedTargets = [];
           error = "";
           notify();
@@ -186,12 +189,11 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
       render();
       return root;
     },
-    /** 动作定义与可见集合整体替换（GET 后调用）；选中按可见集合剪枝。 */
-    setActions(nextActions, nextVisible) {
-      actions = nextActions !== null && typeof nextActions === "object" ? nextActions : {};
-      visible = Array.isArray(nextVisible) ? [...nextVisible] : [];
-      if (selectedId !== null && (!visible.includes(selectedId) || !Object.hasOwn(actions, selectedId))) {
-        selectedId = null;
+    /** 动作定义数组整体替换（GET 后调用）；选中按集合剪枝。 */
+    setActions(nextActions) {
+      actions = Array.isArray(nextActions) ? nextActions : [];
+      if (selectedName !== null && selectedDefinition() === undefined) {
+        selectedName = null;
         selectedTargets = [];
         notify();
       }
@@ -206,8 +208,7 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
     /** 会话切换：清空选中/错误/待取状态，等待重新取数。 */
     reset() {
       actions = null;
-      visible = [];
-      selectedId = null;
+      selectedName = null;
       selectedTargets = [];
       error = "";
       notify();
@@ -219,17 +220,17 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
     },
     /** 是否有选中的动作（含目标未选全的状态：编排层据此阻止发送）。 */
     hasSelection() {
-      return selectedId !== null;
+      return selectedName !== null;
     },
     /** 当前 selection 的 action 标记（无选择或目标不合法 = null）。 */
     getMarker() {
       const definition = selectedDefinition();
       if (definition === undefined) return null;
-      return buildActionMarker(selectedId, definition.target, selectedTargets);
+      return buildActionMarker(definition.name, definition.target, selectedTargets);
     },
     /** 发送成功后清空选择（发送失败由编排层保留）。 */
     resetAfterSend() {
-      selectedId = null;
+      selectedName = null;
       selectedTargets = [];
       notify();
       render();

@@ -247,7 +247,7 @@ async function refreshActions() {
   try {
     const data = await api("/api/actions");
     if (S().runId !== runId) return; // 晚到弃写（会话已切换）
-    actionsView.setActions(data?.actions ?? {}, data?.visible ?? []);
+    actionsView.setActions(data?.actions ?? []);
   } catch (err) {
     if (S().runId !== runId) return;
     actionsView.setError(`动作列表加载失败：${err.message}`);

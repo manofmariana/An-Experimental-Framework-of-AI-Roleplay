@@ -120,6 +120,16 @@
       },
       "weapons": {
         "children": {}
+      },
+      "actions": {
+        "array": {
+          "type": "action"
+        }
+      },
+      "skills": {
+        "array": {
+          "type": "skill"
+        }
       }
     }
   },
@@ -159,6 +169,14 @@
           }
         },
         "notice": "string"
+      }
+    },
+    "skill": {
+      "children": {
+        "name": "string",
+        "describe": "string",
+        "effects": "string",
+        "attachtags": "string_list"
       }
     }
   }
