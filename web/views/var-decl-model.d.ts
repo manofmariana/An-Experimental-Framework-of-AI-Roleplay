@@ -13,9 +13,17 @@ export interface UnionSysFlags {
   channel: boolean;
 }
 
+/** scan 绑定的原始声明形状（视图只读判别用；内部各字段由服务端模板解析校验）。 */
+export interface ScanBindDecl {
+  scan: { source: string[]; pattern: string; target: string; base: string; op?: "sum" | "count" };
+}
+
+/** formula bind 值：同根 number 末端路径，或 scan 绑定（只读，不在 WebUI 编辑）。 */
+export type BindValue = string | ScanBindDecl;
+
 /** formula 结构化视图（expr 公式 / union 内置算子：attach 项路径序接 + sys 项勾选态）。 */
 export type FormulaView =
-  | { kind: "expr"; expr: string; binds: Record<string, string> }
+  | { kind: "expr"; expr: string; binds: Record<string, BindValue>; hasScan: boolean }
   | { kind: "union"; paths: string[]; sys: UnionSysFlags; hasAttach: boolean };
 
 /** formula 写入形状（null = 清空）。 */
@@ -140,6 +148,8 @@ export function classifyRawDecl(raw: unknown): any;
 export function defaultValueFor(valueType: ValueType): unknown;
 export function validateBaseName(name: string): void;
 export function formulaViewOf(raw: unknown): FormulaView | null;
+/** 原始 formula 是否含 scan 绑定（binds 任一值为 {scan:{...}} 对象）。 */
+export function formulaHasScan(raw: unknown): boolean;
 export function collectTypeRefs(raw: unknown, out: string[]): void;
 export function splitVarPath(path: string): string[];
 export function isIndexSegment(seg: string): boolean;

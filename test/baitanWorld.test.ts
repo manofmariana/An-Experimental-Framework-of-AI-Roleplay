@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { CharacterManifestSchema } from "../src/agents/character.js";
 import { resolveWorldDir } from "../src/config.js";
+import { parseVarsTemplate } from "../src/vars/template.js";
 import { defaultWorldTimeInstance, readWorldTime, renderTimeHeader } from "../src/vars/systemWorld.js";
 
 describe("白滩镇统一角色数据", () => {
@@ -22,5 +23,18 @@ describe("白滩镇统一角色数据", () => {
   it("lores.json 已删除 npc_laozhou（条目 = 全末端外壳，tags 落在 content 末端）", () => {
     const entries = JSON.parse(fs.readFileSync(path.join(resolveWorldDir("baitan"), "lores.json"), "utf8")) as { id: { value: string } }[];
     assert.equal(entries.some((entry) => entry.id.value === "npc_laozhou"), false);
+  });
+  it("vars-template 的 item 类型 = describe/effects 两段文本（无 buffs 子结构），可被 parseVarsTemplate 解析", () => {
+    const raw = JSON.parse(fs.readFileSync(path.join(resolveWorldDir("baitan"), "vars-template.json"), "utf8"));
+    const item = raw.types.item.children;
+    assert.deepEqual(Object.keys(item), ["count", "name", "describe", "effects", "attachtags"]);
+    assert.equal(item.describe, "string");
+    assert.equal(item.effects, "string");
+    assert.equal("buffs" in item, false);
+
+    const parsed = parseVarsTemplate(raw);
+    const itemDecl = parsed.types.item;
+    assert.ok(itemDecl !== undefined);
+    assert.deepEqual(Object.keys(itemDecl.children), ["count", "name", "describe", "effects", "attachtags"]);
   });
 });

@@ -12,6 +12,9 @@
  * - formula 声明编辑：简写升级完整形 / 清空、expr/union 校验、character 根
  *   attachtags/tags 模板契约保护；类型声明内末端 formula 编辑（路径以类型根为基准，
  *   数组层经 [*] 段）；
+ * - 含 scan 绑定的公式只读保护：视图 hasScan 标记 + binds 原样浅拷贝、无关编辑不丢
+ *   scan 字段、setDeclFormula/setTypeDeclFormula 编辑与清空一律拒（纵深：新写入的
+ *   binds 含 scan 同口径拒）；
  * - getTemplate 返回编辑后的模板工作副本本体；
  * - 系统声明分支并入：character 根视图 = 系统分支（system 标记 + 全操作禁）+ 作者
  *   子树原序；系统路径写操作全拒且副本不波及；保存载荷不含系统分支；character 根
@@ -21,6 +24,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   createVarDeclModel,
+  formulaHasScan,
   type DeclArrayNode,
   type DeclContainerNode,
   type DeclTerminalNode,
@@ -68,6 +72,52 @@ function makeTemplate() {
     types: {
       item: { children: { count: "number", note: "string", parts: { array: { type: "part" } } } },
       part: { children: { w: "number" } },
+    },
+  };
+}
+
+/**
+ * 含 scan 绑定的模板：世界根 hp = expr（base 路径 + scan 绑定，source 指向同根 string
+ * 末端）；类型区 item.score 同构（以类型根为基准）。
+ */
+function makeScanTemplate() {
+  return {
+    world: {
+      children: {
+        base: "number",
+        desc: "string",
+        hp: {
+          valueType: "number",
+          formula: {
+            expr: "base + bonus",
+            binds: {
+              base: "base",
+              bonus: { scan: { source: ["desc"], pattern: "stat_mod", target: "HP", base: "base" } },
+            },
+          },
+        },
+      },
+    },
+    character: {
+      children: {
+        attachtags: "string_list",
+        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+      },
+    },
+    types: {
+      item: {
+        children: {
+          count: "number",
+          note: "string",
+          score: {
+            valueType: "number",
+            formula: {
+              expr: "count + bonus",
+              binds: { bonus: { scan: { source: ["note"], pattern: "stat_mod", target: "HP", base: "count" } } },
+            },
+          },
+        },
+      },
     },
   };
 }
@@ -135,7 +185,7 @@ describe("var-decl-model：视图模型", () => {
       hasAttach: true,
     });
     const dbl = childAt(view, "double_str") as DeclTerminalNode;
-    assert.deepEqual(dbl.formula, { kind: "expr", expr: "str * 2", binds: { str: "str" } });
+    assert.deepEqual(dbl.formula, { kind: "expr", expr: "str * 2", binds: { str: "str" }, hasScan: false });
     assert.equal((childAt(view, "mood") as DeclTerminalNode).canDelete, true);
   });
 
@@ -406,7 +456,7 @@ describe("var-decl-model：类型内 formula 编辑", () => {
     const item = view.children[0] as TypeRootNode;
     const count = childAt(item, "count") as TypeDeclTerminalNode;
     assert.equal(count.derived, true);
-    assert.deepEqual(count.formula, { kind: "expr", expr: "w + 1", binds: { w: "parts[*].w" } });
+    assert.deepEqual(count.formula, { kind: "expr", expr: "w + 1", binds: { w: "parts[*].w" }, hasScan: false });
 
     m.setTypeDeclFormula("item", "count", null);
     assert.deepEqual((t.types as any).item.children.count, { valueType: "number" });
@@ -442,6 +492,83 @@ describe("var-decl-model：类型内 formula 编辑", () => {
     assert.throws(() => m.setTypeDeclFormula("item", "parts[*].w", { expr: "1" }), /请到类型/);
     assert.throws(() => m.setTypeDeclFormula("item", "nosuch", { expr: "1" }), /不可解析/);
     assert.throws(() => m.setTypeDeclFormula("nosuch", "count", { expr: "1" }), /未声明/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 含 scan 绑定的公式只读保护（scan 内部形状由服务端解析校验，模型只挡编辑）
+// ---------------------------------------------------------------------------
+
+describe("var-decl-model：含 scan 绑定的公式只读保护", () => {
+  it("视图公式带 hasScan 标记，binds 保持原始 scan 对象（不转换）", () => {
+    const m = modelOf(makeScanTemplate());
+    const hp = childAt(m.buildRootView("world"), "hp") as DeclTerminalNode;
+    assert.equal(hp.derived, true);
+    const formula = hp.formula;
+    assert.equal(formula?.kind, "expr");
+    if (formula === null || formula.kind !== "expr") throw new Error("hp 应呈现 expr 公式视图");
+    assert.equal(formula.hasScan, true);
+    assert.equal(formula.expr, "base + bonus");
+    assert.equal(formula.binds.base, "base");
+    assert.deepEqual(formula.binds.bonus, {
+      scan: { source: ["desc"], pattern: "stat_mod", target: "HP", base: "base" },
+    });
+  });
+
+  it("formulaHasScan：scan 绑定 = true；纯路径 / union / 不可判别 = false", () => {
+    assert.equal(formulaHasScan({ expr: "1", binds: { a: { scan: {} } } }), true);
+    assert.equal(formulaHasScan({ expr: "1", binds: { a: "base" } }), false);
+    assert.equal(formulaHasScan({ op: "union", terms: [] }), false);
+    assert.equal(formulaHasScan(null), false);
+    assert.equal(formulaHasScan("x"), false);
+  });
+
+  it("无关编辑后 getTemplate 仍逐字段保留 scan 绑定", () => {
+    const t = makeScanTemplate();
+    const m = modelOf(t);
+    const before = (t.world.children as any).hp.formula.binds.bonus;
+    m.addDecl("world", "", { name: "gold", valueType: "number" });
+    const after = (m.getTemplate().world.children as any).hp.formula.binds.bonus;
+    assert.equal(after, before);
+    assert.deepEqual(after, { scan: { source: ["desc"], pattern: "stat_mod", target: "HP", base: "base" } });
+  });
+
+  it("setDeclFormula 对该末端（合法字符串公式 / null 清空）一律抛 scan 只读错误且副本不变", () => {
+    const t = makeScanTemplate();
+    const m = modelOf(t);
+    const before = JSON.stringify(t);
+    assert.throws(() => m.setDeclFormula("world", "hp", { expr: "1", binds: {} }), /含数值规则扫描绑定/);
+    assert.throws(() => m.setDeclFormula("world", "hp", null), /含数值规则扫描绑定/);
+    assert.equal(JSON.stringify(t), before);
+  });
+
+  it("setTypeDeclFormula 对类型内含 scan 的末端同样抛错且副本不变", () => {
+    const t = makeScanTemplate();
+    const m = modelOf(t);
+    const before = JSON.stringify(t);
+    assert.throws(() => m.setTypeDeclFormula("item", "score", { expr: "1", binds: {} }), /含数值规则扫描绑定/);
+    assert.throws(() => m.setTypeDeclFormula("item", "score", null), /含数值规则扫描绑定/);
+    assert.equal(JSON.stringify(t), before);
+  });
+
+  it("纵深防护：新写入公式的 binds 内出现 scan 对象同样拒（不落成字符串路径）", () => {
+    const m = modelOf(makeTemplate());
+    assert.throws(
+      () =>
+        m.setDeclFormula("world", "hp", {
+          expr: "x + 1",
+          binds: { x: { scan: { source: ["loc.name"] } } },
+        } as never),
+      /含数值规则扫描绑定/,
+    );
+    assert.throws(
+      () =>
+        m.setTypeDeclFormula("item", "count", {
+          expr: "x + 1",
+          binds: { x: { scan: { source: ["note"] } } },
+        } as never),
+      /含数值规则扫描绑定/,
+    );
   });
 });
 

@@ -35,7 +35,7 @@
 
 **WebUI**：动作面板 = 游玩页折叠面板（新组件，web/ 无现成折叠先例）；动作编辑器 = 配置页 CRUD 形态（单表单 + 列表行内编辑），公式直编 + 校验回显；inputs/effects 路径输入复用占位符引用级联菜单（variables 根），不手打。
 
-**baitan 机械迁移**：`types.item.buffs` 收敛为单文本字段；stats max 从动公式等数值内容由人类设计。
+**baitan 内容**：物品类型 = `describe` + `effects` 两段文本；stats max 从动公式等数值内容由人类设计（框架不预设）。
 
 出口：攻击动作端到端（落盘 + 注入 + GM 转写）；buff 扫描聚合端到端（装备 effects 文本 → stats max 从动）。
 

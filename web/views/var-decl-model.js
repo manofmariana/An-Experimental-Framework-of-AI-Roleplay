@@ -7,7 +7,7 @@
  *
  * 同时是声明树共享原语的唯一出处（var-tree-model / vars-tags-model 复用）：
  * VALUE_TYPES / defaultValueFor / isPlainObject / classifyRawDecl / validateBaseName /
- * formulaViewOf / collectTypeRefs / splitVarPath / isIndexSegment。
+ * formulaViewOf / formulaHasScan / collectTypeRefs / splitVarPath / isIndexSegment。
  *
  * 声明节点形态：末端（字符串简写 / {valueType, formula?}）/ 容器（{children}）/
  * 结构化数组（{array: {type} 引用类型 | {array: {children}} 内联元素结构；元素根不得
@@ -36,9 +36,11 @@
  * - setDeclFormula：末端 formula 声明编辑/清空（expr + binds 仅 number 末端，
  *   binds 值 = 同根 number 末端路径；union 仅 string_list 末端，terms = attach 子树
  *   路径项 + sys 系统字段项（仅 character 根、不重复）；character 根 attachtags 不得
- *   挂 formula、tags 必须保持 union）；
+ *   挂 formula、tags 必须保持 union；末端已有含 scan 绑定的 formula = 只读，编辑/清空
+ *   一律拒并提示到 JSON 直编）；
  * - setTypeDeclFormula：类型声明内末端 formula 编辑/清空（binds/paths 以类型根为
- *   基准校验与展示；引用类型数组元素内的末端不开放，到其类型上编辑）。
+ *   基准校验与展示；引用类型数组元素内的末端不开放，到其类型上编辑；含 scan 绑定的
+ *   formula 同样只读拒写）。
  */
 
 import { SYSTEM_CHAR_DECLS, SYSTEM_CHAR_KEYS, SYSTEM_CHAR_TYPES } from "./system-char-decl.js";
@@ -53,6 +55,9 @@ const CHAR_ROOT_REQUIRED = new Set(["attachtags", "tags"]);
 
 /** 公式标识符合法性（binds 键）。 */
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** 含 scan 绑定的公式只读保护提示（编辑/清空一律拒，改到 JSON 直编）。 */
+const SCAN_READONLY_MSG = "含数值规则扫描绑定的公式请在 JSON 中直接编辑";
 
 // ---------------------------------------------------------------------------
 // 共享原语（var-tree-model / vars-tags-model 复用）
@@ -113,9 +118,27 @@ export function validateBaseName(name) {
 const SYS_TERM_NAMES = ["cid", "location", "channel"];
 
 /**
+ * 单个 bind 值是否为数值规则扫描绑定（对象且带 scan 键；内部形状不在此校验——
+ * 那是服务端模板解析的职责，前端只做只读判别）。
+ */
+function isScanBind(bind) {
+  return isPlainObject(bind) && Object.hasOwn(bind, "scan");
+}
+
+/**
+ * 原始 formula 是否含数值规则扫描绑定（binds 任一值为 scan 绑定）。
+ * 供视图标记与写入只读保护复用；不可判别 = false。
+ */
+export function formulaHasScan(raw) {
+  if (!isPlainObject(raw) || !isPlainObject(raw.binds)) return false;
+  return Object.values(raw.binds).some(isScanBind);
+}
+
+/**
  * formula 原始声明 → 结构化视图（expr / union；不可判别 = null）。
  * union 视图扁平化：paths = 全部 attach 项路径序接，sys = 三个系统字段项勾选态，
  * hasAttach = 含至少一个 attach 项（编辑器按「一个 attach 块 + 三个 sys 勾选」重写 terms）。
+ * expr 视图的 binds 保持原始浅拷贝（scan 绑定不转换，仅以 hasScan 标记只读）。
  */
 export function formulaViewOf(raw) {
   if (!isPlainObject(raw)) return null;
@@ -134,7 +157,12 @@ export function formulaViewOf(raw) {
     return { kind: "union", paths, sys, hasAttach };
   }
   if (typeof raw.expr === "string") {
-    return { kind: "expr", expr: raw.expr, binds: isPlainObject(raw.binds) ? { ...raw.binds } : {} };
+    return {
+      kind: "expr",
+      expr: raw.expr,
+      binds: isPlainObject(raw.binds) ? { ...raw.binds } : {},
+      hasScan: formulaHasScan(raw),
+    };
   }
   return null;
 }
@@ -435,6 +463,7 @@ export function createVarDeclModel({ template }) {
       const binds = isPlainObject(formula.binds) ? formula.binds : {};
       for (const [ident, p] of Object.entries(binds)) {
         if (!IDENT_RE.test(ident)) throw new Error(`binds 键 "${ident}" 不是合法标识符`);
+        if (isScanBind(p)) throw new Error(SCAN_READONLY_MSG);
         if (typeof p !== "string" || p.trim() === "") throw new Error(`binds "${ident}" 的路径为空`);
         const target = resolveInType(typeName, p);
         if (target === null || target.kind !== "terminal" || target.valueType !== "number") {
@@ -533,6 +562,7 @@ export function createVarDeclModel({ template }) {
       const binds = isPlainObject(formula.binds) ? formula.binds : {};
       for (const [ident, p] of Object.entries(binds)) {
         if (!IDENT_RE.test(ident)) throw new Error(`binds 键 "${ident}" 不是合法标识符`);
+        if (isScanBind(p)) throw new Error(SCAN_READONLY_MSG);
         if (typeof p !== "string" || p.trim() === "") throw new Error(`binds "${ident}" 的路径为空`);
         const target = resolveDeclPath(root, p);
         if (target === null || target.info.kind !== "terminal" || target.info.valueType !== "number") {
@@ -542,6 +572,15 @@ export function createVarDeclModel({ template }) {
       return;
     }
     throw new Error('formula 须为 {expr, binds?} 或 {op: "union", terms} 或 null');
+  }
+
+  /**
+   * 末端现有 formula 的只读保护：含 scan 绑定即拒写（formula = null 同样拒，
+   * 防止编辑器把 scan 绑定整段清空丢失）；扫描绑定请在 JSON 中直接编辑。
+   */
+  function assertFormulaWritable(rawDecl) {
+    const existing = isPlainObject(rawDecl) ? rawDecl.formula : undefined;
+    if (formulaHasScan(existing)) throw new Error(SCAN_READONLY_MSG);
   }
 
   // ---- 对外接口 -------------------------------------------------------------
@@ -722,12 +761,14 @@ export function createVarDeclModel({ template }) {
      * 值 = 同根 number 末端路径），union 仅 string_list 末端（terms = attach 同根
      * 容器/数组路径项 + sys 系统字段项，sys 仅 character 根且不重复）；character 根
      * attachtags 不得挂 formula、tags 必须保持 union（模板契约保护）；系统分支路径
-     * 拒写（显示注入，不落模板）。
+     * 拒写（显示注入，不落模板）；末端现有 formula 含 scan 绑定 = 只读拒写（请在 JSON
+     * 中直接编辑）。
      */
     setDeclFormula(root, path, formula) {
       assertNotSystemDecl(root, path);
       const r = resolveDeclPath(root, path);
       if (r === null || r.info.kind !== "terminal") throw new Error(`路径 "${path}" 不是已声明的末端`);
+      assertFormulaWritable(r.raw);
       if (root === "character" && path === "attachtags" && formula !== null) {
         throw new Error("character 根 attachtags 不得携带 formula（模板契约）");
       }
@@ -750,10 +791,11 @@ export function createVarDeclModel({ template }) {
     /**
      * 类型声明内末端 formula 编辑/清空（formula = null 清空；binds/attach 路径以类型根为
      * 基准校验——界面提示「类型内公式路径以类型为根」；服务端 rebase 已有，无需改）。
-     * 引用类型数组元素内的末端不开放（到其类型上编辑）。
+     * 引用类型数组元素内的末端不开放（到其类型上编辑）；现有 formula 含 scan 绑定 = 只读拒写。
      */
     setTypeDeclFormula(typeName, path, formula) {
       const r = typeDeclTerminalAt(typeName, path);
+      assertFormulaWritable(r.raw);
       validateTypeFormula(typeName, r.info.valueType, formula);
       if (formula === null) {
         if (isPlainObject(r.raw)) delete r.raw.formula;

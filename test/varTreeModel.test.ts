@@ -12,7 +12,8 @@
  *   写入、relations 元素字段、long_term_memory）；系统调度字段拒写；
  * - 外壳 tags：全部末端可编——系统末端写 systemTags 侧车（数组层键 = `键[下标]`，
  *   relations 元素删除顺带重映射）、vars 末端写外壳；
- * - 从动判定：声明带 formula / 实例外壳带 formula 均只读且出结构化 formula 只读标注；
+ * - 从动判定：声明带 formula / 实例外壳带 formula 均只读且出结构化 formula 只读标注
+ *   （含 scan 绑定的公式视图带 hasScan 标记）；
  * - vars 末端写值：外壳改写 / 无实例物化 / 简写物化 / 从动拒写 / valueType 校验；
  * - attachtags/tags 池 = string_list 纯名集合（值编辑走 string[] 校验）；
  * - 附加来源 tags 合并显示（sys.varsTags 读取期合并的只读 attachTags：节点级级联/
@@ -182,12 +183,12 @@ describe("var-tree-model：视图模型", () => {
     const luck = terminalOf(world, "luck"); // 实例 formula
     assert.equal(luck.derived, true);
     assert.match(luck.formulaText!, /1 \+ 1/);
-    assert.deepEqual(luck.formula, { kind: "expr", expr: "1 + 1", binds: {} });
+    assert.deepEqual(luck.formula, { kind: "expr", expr: "1 + 1", binds: {}, hasScan: false });
 
     const char = m.buildTree("C1001");
     const dbl = terminalOf(char, "double_str"); // 声明 formula
     assert.equal(dbl.derived, true);
-    assert.deepEqual(dbl.formula, { kind: "expr", expr: "str * 2", binds: { str: "str" } });
+    assert.deepEqual(dbl.formula, { kind: "expr", expr: "str * 2", binds: { str: "str" }, hasScan: false });
 
     const tags = terminalOf(char, "tags"); // union 从动
     assert.equal(tags.derived, true);
@@ -196,6 +197,28 @@ describe("var-tree-model：视图模型", () => {
       paths: [],
       sys: { cid: false, location: false, channel: false },
       hasAttach: true,
+    });
+  });
+
+  it("含 scan 绑定的 formula 视图带 hasScan 标记（只读保护；不在此编辑器编辑）", () => {
+    const working = makeWorking();
+    (working.sys.varsTemplate.world.children as any).debuff = {
+      valueType: "number",
+      formula: {
+        expr: "base + bonus",
+        binds: {
+          base: "hp",
+          bonus: { scan: { source: ["loc.name"], pattern: "stat_mod", target: "HP", base: "hp" } },
+        },
+      },
+    };
+    const node = terminalOf(modelOf(working).buildTree("world"), "debuff");
+    assert.equal(node.derived, true);
+    assert.equal(node.formula?.kind, "expr");
+    if (node.formula === null || node.formula.kind !== "expr") throw new Error("debuff 应呈现 expr 公式视图");
+    assert.equal(node.formula.hasScan, true);
+    assert.deepEqual(node.formula.binds.bonus, {
+      scan: { source: ["loc.name"], pattern: "stat_mod", target: "HP", base: "hp" },
     });
   });
 

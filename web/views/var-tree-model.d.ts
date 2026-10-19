@@ -15,9 +15,17 @@ export interface TagMount {
   level: number;
 }
 
+/** scan 绑定的原始声明形状（视图只读标注用；内部各字段由服务端模板解析校验）。 */
+export interface ScanBindDecl {
+  scan: { source: string[]; pattern: string; target: string; base: string; op?: "sum" | "count" };
+}
+
+/** formula bind 值：同根 number 末端路径，或 scan 绑定（只读展示，不在此编辑器编辑）。 */
+export type BindValue = string | ScanBindDecl;
+
 /** formula 结构化只读标注（expr 公式 / union 内置算子：attach 项路径序接 + sys 项勾选态）。 */
 export type FormulaView =
-  | { kind: "expr"; expr: string; binds: Record<string, string> }
+  | { kind: "expr"; expr: string; binds: Record<string, BindValue>; hasScan: boolean }
   | { kind: "union"; paths: string[]; sys: { cid: boolean; location: boolean; channel: boolean }; hasAttach: boolean };
 
 interface NodeBase {

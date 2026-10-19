@@ -184,6 +184,10 @@ _Avoid_: 把整段物品描述都当效果；对未匹配文本报错
 世界包 `effects.json` → 新会话拷入 `sys.json` 的 effectsRegistry（规则书随存档盖章，存档版本 19）。条目 = `{regex, flags?}`，须含 stat/op/value 命名捕获组；flags 仅空或 "i"。规则唯一出处是世界包，运行期只读档内副本；含 scan 绑定的模板缺注册表即拒装。
 _Avoid_: 运行期读世界包实时规则；把效果语法硬编码进代码
 
+**Describe / Effects（描述与效果文本）**:
+物品类型的两段文本末端：`describe` = 给人/GM 看的描述（注入只读它，省 token）；`effects` = 给 **Scan Bind** 扫的文本（程序只读它）。两者都是普通 string 末端，扫描只依赖模板声明的路径、不依赖字段名之外的结构。示例包 baitan 的 item 按此形态。
+_Avoid_: 把效果写成结构化数值字典；在 effects 里放需要注入给读者的正文
+
 ## Relationships
 
 - **Sync Group** 是派生状态：程序按 **Character** 变量机械划分（timer+location 一致自动成组；**Invitation** 可跨地点并入）并指派保稳 id；**Group = {组编号， 组位置}**，组位置绑定先攻最高者 CID，组不持有任何变量

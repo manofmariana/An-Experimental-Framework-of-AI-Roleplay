@@ -121,16 +121,9 @@
       "children": {
         "count": "number",
         "name": "string",
-        "attachtags": "string_list",
-        "buffs": {
-          "children": {
-            "hp": "string",
-            "mp": "string",
-            "atk": "string",
-            "def": "string",
-            "pen": "number"
-          }
-        }
+        "describe": "string",
+        "effects": "string",
+        "attachtags": "string_list"
       }
     }
   }

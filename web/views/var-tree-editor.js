@@ -221,11 +221,18 @@ export function createVarTreeEditor({ el, model, scrollHost, onEdit }) {
     return el("span", "vte-readonly", String(node.value));
   }
 
+  /** bind 值是否为 scan 绑定（对象且带 scan 键；只读标注用，不校验内部形状）。 */
+  function isScanBind(p) {
+    return typeof p === "object" && p !== null && !Array.isArray(p) && Object.hasOwn(p, "scan");
+  }
+
   /** formula 只读标注文本。 */
   function formulaLabel(f) {
     if (f === null) return "";
     if (f.kind === "expr") {
-      const binds = Object.entries(f.binds).map(([k, p]) => `${k}=${p}`).join("，");
+      const binds = Object.entries(f.binds)
+        .map(([k, p]) => `${k}=${isScanBind(p) ? `scan(${p.scan.pattern})` : p}`)
+        .join("，");
       return `ƒ ${f.expr}${binds ? `（${binds}）` : ""}`;
     }
     const parts = [];

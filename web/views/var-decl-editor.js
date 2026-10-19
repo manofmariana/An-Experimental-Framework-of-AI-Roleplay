@@ -36,11 +36,21 @@ const KIND_OPTIONS = [
   ["arrayInline", "结构化数组（内联结构）"],
 ];
 
+/** 含 scan 绑定的公式只读保护提示（表单不开放 scan 编辑，改到 JSON 直编）。 */
+const SCAN_READONLY_MSG = "含数值规则扫描绑定的公式请在 JSON 中直接编辑";
+
+/** bind 值是否为 scan 绑定（对象且带 scan 键；仅展示与只读判别，不校验内部形状）。 */
+function isScanBind(p) {
+  return typeof p === "object" && p !== null && !Array.isArray(p) && Object.hasOwn(p, "scan");
+}
+
 /** formula 可读表达式文本。 */
 function formulaLabel(f) {
   if (f === null) return "";
   if (f.kind === "expr") {
-    const binds = Object.entries(f.binds).map(([k, p]) => `${k}=${p}`).join("，");
+    const binds = Object.entries(f.binds)
+      .map(([k, p]) => `${k}=${isScanBind(p) ? `scan(${p.scan.pattern})` : p}`)
+      .join("，");
     return `ƒ ${f.expr}${binds ? `（${binds}）` : ""}`;
   }
   const parts = [];
@@ -329,6 +339,10 @@ export function createVarDeclEditor({ el, model }) {
     if (!node.system) {
       btns.push(
         iconBtn("ƒ", "编辑 formula 声明（选「无」清空）", () => {
+          if (node.formula !== null && node.formula.hasScan) {
+            errEl.textContent = SCAN_READONLY_MSG;
+            return;
+          }
           formulaForm = {
             target: "decl",
             path: node.path,
@@ -475,6 +489,10 @@ export function createVarDeclEditor({ el, model }) {
       }
       btns.push(
         iconBtn("ƒ", "编辑 formula 声明（路径以类型为根；选「无」清空）", () => {
+          if (node.formula != null && node.formula.hasScan) {
+            errEl.textContent = SCAN_READONLY_MSG;
+            return;
+          }
           formulaForm = {
             target: "type",
             typeName: node.typeName,
