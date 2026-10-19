@@ -27,6 +27,8 @@ export const CharacterStateSchema = z.object({
   level: LevelSchema,
   /** 可分配点数账本（已发未花；机制维护） */
   bonus: z.number().default(0),
+  /** 本次可分配点数（bonus + 未兑现等级额度；机制在步开始/结算时维护） */
+  pending: z.number().default(0),
   /** 全知权重（0-6；恒定系统字段，不开放白名单写通道） */
   omniscience: z.number().int().min(0).max(6).default(0),
   isPlayer: z.boolean(), relations: RelationsDataSchema,
@@ -45,7 +47,7 @@ export const CharactersFileSchema = z.object({
 });
 export type CharactersFile = z.infer<typeof CharactersFileSchema>;
 
-const CHARACTER_VAR_KEYS = ["timer", "group", "initiative", "channel", "acted", "action_used", "level", "bonus", "location"] as const;
+const CHARACTER_VAR_KEYS = ["timer", "group", "initiative", "channel", "acted", "action_used", "level", "bonus", "pending", "location"] as const;
 export type CharacterVarPatch = Partial<Pick<CharacterState, (typeof CHARACTER_VAR_KEYS)[number]>>;
 
 /**
@@ -70,7 +72,7 @@ function fromManifest(manifest: CharacterManifest, startMinutes: number, charact
     timer: manifest.timer === null ? null : startMinutes + manifest.timer,
     group: manifest.group, initiative: manifest.initiative, channel: manifest.channel, acted: manifest.acted,
     action_used: false,
-    level: manifest.level, bonus: 0, omniscience: manifest.omniscience, isPlayer: manifest.isPlayer, relations: manifest.relations,
+    level: manifest.level, bonus: 0, pending: 0, omniscience: manifest.omniscience, isPlayer: manifest.isPlayer, relations: manifest.relations,
     appearance: false,
     long_term_memory: [...manifest.initial_memories], systemTags: {}, vars,
   };

@@ -273,6 +273,7 @@ export function buildCharacterState(overrides?: Partial<CharacterState>): Charac
     action_used: false,
     level: { current: 1, upgraded: 1 },
     bonus: 0,
+    pending: 0,
     omniscience: 0,
     isPlayer: false,
     relations: [],

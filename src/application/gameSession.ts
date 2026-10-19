@@ -103,6 +103,7 @@ import {
 import { planActorDecision, type ActorInvitationContext } from "./actorEffects.js";
 import type { ActionRuntime } from "./actionEffects.js";
 import type { UpgradeRuntime } from "./upgradeEffects.js";
+import { availablePoints } from "./upgradeEffects.js";
 import { ProjectionBuilder, remoteCidsOf } from "./activationContexts.js";
 import { planGmAdjudication } from "./gmEffects.js";
 import {
@@ -1044,13 +1045,11 @@ export class GameSession {
       if (typeof exp !== "number" || !Number.isFinite(exp)) continue;
       const level = levelForExp(cfg.curve, exp);
       let upgraded = state.level.upgraded;
-      let changed = false;
-      if (level !== state.level.current) changed = true;
-      if (cfg.downgrade === "regrant" && level < upgraded) {
-        upgraded = level;
-        changed = true;
+      if (cfg.downgrade === "regrant" && level < upgraded) upgraded = level;
+      const pending = availablePoints(cfg, state.bonus, { current: level, upgraded });
+      if (level !== state.level.current || upgraded !== state.level.upgraded || pending !== state.pending) {
+        changes.push(...truth.characters.setVars(cid, { level: { current: level, upgraded }, pending }));
       }
-      if (changed) changes.push(...truth.characters.setVars(cid, { level: { current: level, upgraded } }));
     }
     return changes;
   }

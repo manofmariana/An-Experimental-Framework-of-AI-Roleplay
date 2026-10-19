@@ -48,6 +48,7 @@ import { createActionsPanel } from "../views/actions-panel.js";
 import { createPlayInput } from "../views/play-input.js";
 import { createPlayStream } from "../views/play-stream.js";
 import { openStateEditor } from "../views/state-editor.js";
+import { openUpgradePanel } from "../views/upgrade-panel.js";
 
 // ---------------------------------------------------------------------------
 // 装配：store ← transport → protocol；transport 独占 socket，protocol 路由下行。
@@ -182,6 +183,63 @@ let editStateBtn = null;
 let sideView = "events";
 /** 动作定义已取数的 runId（首次 snapshot / run 变化时重新 GET /api/actions） */
 let actionsRunId = null;
+/** 进度视图（GET /api/progression；无配置 = null）与待发送的 upgrade marker */
+let progressionInfo = null;
+let pendingUpgrade = null;
+let upgradeBtn = null;
+
+/** 进度视图取数：run 变化 / 每次提交后刷新（pending 随等级与结算变化）。 */
+async function refreshProgression() {
+  const runId = S().runId;
+  if (runId === null) {
+    progressionInfo = null;
+    pendingUpgrade = null;
+    refreshUpgradeButton();
+    return;
+  }
+  try {
+    const data = await api("/api/progression");
+    if (S().runId !== runId) return; // 晚到弃写（会话已切换）
+    progressionInfo = data?.enabled === true ? data : null;
+    if (progressionInfo === null || progressionInfo.player === null) pendingUpgrade = null;
+  } catch {
+    if (S().runId !== runId) return;
+    progressionInfo = null;
+  }
+  refreshUpgradeButton();
+}
+
+/** 升级按钮：有可分配点数（或已有待发送加点）时显示。 */
+function refreshUpgradeButton() {
+  if (upgradeBtn === null) return;
+  const player = progressionInfo?.player ?? null;
+  const pending = player?.pending ?? 0;
+  const planned = pendingUpgrade === null ? 0 : pendingUpgrade.allocations.reduce((sum, item) => sum + item.points, 0);
+  if (pendingUpgrade !== null && pending < planned) pendingUpgrade = null; // 余额已变：待发加点作废
+  const canUpgrade = progressionInfo?.enabled === true && player !== null && pending > 0;
+  if (!canUpgrade && pendingUpgrade === null) {
+    upgradeBtn.style.display = "none";
+    return;
+  }
+  upgradeBtn.style.display = "";
+  upgradeBtn.textContent = pendingUpgrade === null ? `升级（${pending} 点）` : `待发送升级：${planned} 点（修改）`;
+}
+
+/** 打开加点 modal；确认后把 marker 挂到下一次发送。 */
+function openUpgradeDialog() {
+  const player = progressionInfo?.player ?? null;
+  if (progressionInfo?.enabled !== true || player === null || player.pending <= 0) return;
+  openUpgradePanel({
+    el,
+    data: { ...player, perPoint: progressionInfo.perPoint },
+    mountModal: (overlay) => document.body.appendChild(overlay),
+    trackModal,
+    onConfirm: (allocations) => {
+      pendingUpgrade = { type: "upgrade", allocations };
+      refreshUpgradeButton();
+    },
+  });
+}
 
 /** 动作定义取数：runId 变化时重取；晚到应答按捕获的 runId 弃写。 */
 async function refreshActions() {
@@ -263,6 +321,7 @@ function onStoreChange(state, meta) {
       // runId 变化信号 → transient 统一 reset + 会话 modal 统一关闭（保留 sideView/pauseState）
       inputView.resetTransient();
       closeSessionModals();
+      pendingUpgrade = null;
     }
     runIdEl.textContent = `会话：${state.runId}`;
     streamView.clearStream(); // 全量替换：清流区后按历史重渲
@@ -281,6 +340,7 @@ function onStoreChange(state, meta) {
     } else {
       actionsView.refresh();
     }
+    void refreshProgression();
     return;
   }
   if (meta.type === "transition") {
@@ -294,6 +354,7 @@ function onStoreChange(state, meta) {
     if (changed.editedResult) streamView.onEditedResult(changed.editedResult);
     updatePermission();
     actionsView.refresh(); // 动作计次（action_used）/phase 随提交变化
+    void refreshProgression(); // 等级/可分配点数随提交变化
     return;
   }
   if (meta.type === "streaming") {
@@ -371,11 +432,17 @@ const doSend = () => {
   if (actionsView.hasSelection() && actionsView.getMarker() === null) return;
   const marker = actionsView.getMarker();
   let payloadText = text;
-  if (marker !== null) {
-    // 并入决策包 markers（action 至多一个；输入区互斥保证无 leave/contact/recall/confirm）
+  if (marker !== null || pendingUpgrade !== null) {
+    // 并入决策包 markers（action/upgrade 各至多一个；输入区互斥保证无 leave/contact/recall/confirm）
     const pkg = JSON.parse(text);
-    const markers = Array.isArray(pkg.markers) ? pkg.markers.filter((m) => m?.type !== "action") : [];
-    pkg.markers = [...markers, marker];
+    const kept = Array.isArray(pkg.markers)
+      ? pkg.markers.filter((m) => m?.type !== "action" && m?.type !== "upgrade")
+      : [];
+    pkg.markers = [
+      ...kept,
+      ...(marker !== null ? [marker] : []),
+      ...(pendingUpgrade !== null ? [pendingUpgrade] : []),
+    ];
     payloadText = JSON.stringify(pkg);
   }
   // 写作指令捆绑主提交：先行入队（单 socket 保序，先于本轮 GM/正文生效）；清空归 clearAfterSend
@@ -389,6 +456,9 @@ const doSend = () => {
   sent
     .then(() => {
       actionsView.resetAfterSend();
+      pendingUpgrade = null;
+      refreshUpgradeButton();
+      void refreshProgression();
       refreshSend();
     })
     .catch(() => {});
@@ -484,7 +554,11 @@ export function renderPlay() {
   };
   sendBtn = el("button", "act", "发送");
   sendBtn.onclick = doSend;
-  bar.append(stopBtn, continueBtn, sendBtn);
+  upgradeBtn = el("button", "act", "升级");
+  upgradeBtn.style.display = "none";
+  upgradeBtn.title = "有可分配点数时可用：加点会并入下一次发送";
+  upgradeBtn.onclick = openUpgradeDialog;
+  bar.append(stopBtn, continueBtn, sendBtn, upgradeBtn);
   inputArea.appendChild(bar);
   phaseHint = el("div", "muted");
 

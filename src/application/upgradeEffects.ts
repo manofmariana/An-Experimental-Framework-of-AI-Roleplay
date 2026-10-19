@@ -63,6 +63,7 @@ export function executeUpgradeMarker(
     ...draft.characters.setVars(cid, {
       level: { current: state.level.current, upgraded: state.level.current },
       bonus: available - spent,
+      pending: available - spent,
     }),
   );
   return {
@@ -118,4 +119,60 @@ export function isAllocatable(stores: TruthStores, cid: string, target: string, 
   } catch {
     return false;
   }
+}
+
+/** 可加点属性（面板枚举）：target = stats 下相对路径，origin/max/current 为实例当前值。 */
+export interface AllocatableAttribute {
+  target: string;
+  origin: number;
+  max?: number;
+  current?: number;
+}
+
+/** 枚举 `stats` 子树下所有名为 origin 的 number 末端（有实例才列出；数组分支跳过）。 */
+export function collectAllocatable(template: ContainerDecl, instance: unknown): AllocatableAttribute[] {
+  const stats = template.children["stats"];
+  if (stats === undefined || stats.kind !== "container") return [];
+  const root = isPlainRecord(instance) ? instance["stats"] : undefined;
+  const out: AllocatableAttribute[] = [];
+  walk(stats, root, [], out);
+  return out;
+}
+
+function walk(
+  node: ContainerDecl,
+  instance: unknown,
+  trail: readonly string[],
+  out: AllocatableAttribute[],
+): void {
+  const record = isPlainRecord(instance) ? instance : {};
+  for (const [key, child] of Object.entries(node.children)) {
+    const childInst = record[key];
+    if (child.kind === "container") {
+      walk(child, childInst, [...trail, key], out);
+      continue;
+    }
+    if (key !== "origin" || child.kind !== "terminal" || child.valueType !== "number") continue;
+    if (trail.length === 0) continue;
+    const origin = terminalNumber(childInst);
+    if (origin === undefined) continue;
+    const max = terminalNumber(record["max"]);
+    const current = terminalNumber(record["current"]);
+    out.push({
+      target: trail.join("."),
+      origin,
+      ...(max === undefined ? {} : { max }),
+      ...(current === undefined ? {} : { current }),
+    });
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function terminalNumber(value: unknown): number | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const raw = value["value"];
+  return typeof raw === "number" ? raw : undefined;
 }

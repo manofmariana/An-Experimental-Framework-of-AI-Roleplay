@@ -103,6 +103,11 @@ describe("进度同步：经验 → 等级", () => {
     assert.deepEqual(h.charState(session, "C0").level, { current: 10, upgraded: 1 });
     const pool = (h.charState(session, "C1001").vars["tags"] as { value: string[] }).value;
     assert.ok(pool.includes("升级"), "有未兑现等级 → 升级 TAG 入池");
+    const prompt = h.calls
+      .filter((call) => call.agent.startsWith("character:"))
+      .map((call) => call.messages.map((message) => message.content).join("\n"))
+      .join("\n");
+    assert.ok(prompt.includes("可分配点数"), "升级语法随 pending 注入角色提示词");
   });
 
   it("无 progression.json = 无升级机制：经验照存，等级不变", async () => {

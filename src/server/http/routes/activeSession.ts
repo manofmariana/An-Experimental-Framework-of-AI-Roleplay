@@ -19,6 +19,9 @@
  * （前端据此判双模式：有 = 档内模式，无 = 世界包基线模式）。
  */
 import type { DirectEditPayload } from "../../../application/sessionCoordinator.js";
+import { collectAllocatable } from "../../../application/upgradeEffects.js";
+import type { CharacterState } from "../../../truth/charactersStore.js";
+import { parseSys } from "../../../truth/sysStore.js";
 import { ApiError, toApiError } from "../errors.js";
 import { parseJsonBody, readBody } from "../response.js";
 import type { ApiDeps, Route } from "../router.js";
@@ -81,6 +84,39 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
           varsTemplate: sys.varsTemplate,
           varsTags: sys.varsTags,
           tagRegistry: sys.tagRegistry,
+          baseRevision: deps.coordinator.currentRevision,
+        };
+      },
+    },
+    {
+      method: "GET",
+      pattern: "/api/progression",
+      handler: () => {
+        const sys = deps.coordinator.activeSys();
+        if (sys === null) throw new ApiError(404, "NO_ACTIVE_SESSION", "当前无活跃会话");
+        const parsed = parseSys(sys);
+        const snapshot = deps.coordinator.query("snapshot");
+        const characters = (snapshot.state as unknown as { characters: Record<string, CharacterState> }).characters;
+        const player = Object.values(characters).find((state) => state.isPlayer) ?? null;
+        if (parsed.progression === null) {
+          return { enabled: false, player: null, baseRevision: deps.coordinator.currentRevision };
+        }
+        const cfg = parsed.progression;
+        return {
+          enabled: true,
+          pointsPerLevel: cfg.pointsPerLevel,
+          perPoint: cfg.perPoint,
+          downgrade: cfg.downgrade,
+          player:
+            player === null
+              ? null
+              : {
+                  cid: player.cid,
+                  level: player.level,
+                  bonus: player.bonus,
+                  pending: player.pending,
+                  attributes: collectAllocatable(parsed.template.characterVars, player.vars),
+                },
           baseRevision: deps.coordinator.currentRevision,
         };
       },

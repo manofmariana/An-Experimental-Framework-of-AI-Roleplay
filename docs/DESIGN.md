@@ -130,7 +130,8 @@ ST 式结构 = **单上下文、单人格、全知视角的文本拼接**：
 
 - **等级容器**：角色 `level = {current, upgraded}`（系统字段）——`current` 当前等级（事实，可经 delta 写），`upgraded` 已兑现奖励的等级账本（机制唯一写，开局 = current）。Incident 错位度读 `level.current`；世界包角色文件写完整容器。
 - **经验与曲线**：经验是作者变量（模板声明）；世界包 `progression.json`（可选，档内副本 = `sys.progression`）声明 `expPath`（`characters.{cid}.vars.<路径>`，装配期解析到作者 number 末端）与分段曲线 `[{untilLevel, perLevel}]`（起始 1 级 0 经验；untilLevel 严格递增、null 只能末段；一级一阈值 = 每段一级）。每个行动者步开始按曲线反查把 `level.current` 物化为 VarChange（同 setup 段落账）；`downgrade=regrant` 时降级把 `upgraded` 一并下调。无配置 = 经验不被消费。
-- **点数账本**：角色 `bonus`（系统字段，已发未花，开局 0）——配置 `pointsPerLevel` / `perPoint`；发放与扣除由升级结算写入（机制唯一写）。
+- **点数账本**：角色 `bonus`（系统字段，已发未花，开局 0）与 `pending`（本次可分配点数 = `bonus + max(0, current − upgraded) × pointsPerLevel`，机制在步开始/结算时维护）——配置 `pointsPerLevel` / `perPoint`；结算由升级标记触发（见 §3.6 下一段）。
+- **升级标记与面板**：DecisionPackage 的 `upgrade` 标记 `{allocations:[{target, points}]}`（target = `stats` 下相对路径、正整数点数，至多一个、可与任何其它标记共存）在 planner 内**先于动作**结算：校验总额 ≤ pending → 各属性 `origin += points × perPoint` → 账本 `bonus = pending − spent`、`upgraded = current`；非法整步拒绝。`GET /api/progression` 供游玩页面板（配置 + 玩家视图 + 可加点属性枚举），确认后把标记并入下一次发送（不另发命令）。`pending` 末端在 > 0 时挂「升级」TAG，角色模板的升级语法段据此只在有可分配点数时注入。
 - **升级 TAG**：角色 tags 池 union 的 `{sys: "upgradable"}` 项在 `level.current > level.upgraded` 时把固定系统 TAG「升级」并入池；提示词按该记号匹配注入升级语法。
 - **写权**：事实类系统字段 `level.current`（数值运算）与 `location`（整体 `=`，name 非空/level 非负）开放给 GM deltas，写后重算 tags 池；`level.upgraded`、`bonus` 与调度不变量（timer/group/initiative/acted/channel 等）走程序专用通道。
 

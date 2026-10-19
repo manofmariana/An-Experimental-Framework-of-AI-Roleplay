@@ -37,7 +37,7 @@ import {
 
 /** 系统声明分支键序（= character 根视图呈现序前缀）。 */
 const SYSTEM_KEYS = [
-  "cid", "name", "gender", "age", "personality", "reaction", "level", "bonus", "omniscience",
+  "cid", "name", "gender", "age", "personality", "reaction", "level", "bonus", "pending", "omniscience",
   "location", "initiative", "relations", "long_term_memory",
   "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance",
 ];

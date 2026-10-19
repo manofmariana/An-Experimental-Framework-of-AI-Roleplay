@@ -37,7 +37,7 @@ import type {
 } from "../compile/render.js";
 import type { IncidentHit } from "../scheduler/incident.js";
 import { groupLocation } from "../scheduler/simulator.js";
-import { FAPPEAR_LEVEL, FAPPEAR_TAG, FORCE_OMNISCIENT_TAG, type TagCategory } from "../tags/registry.js";
+import { FAPPEAR_LEVEL, FAPPEAR_TAG, FORCE_OMNISCIENT_TAG, UPGRADE_TAG, type TagCategory } from "../tags/registry.js";
 import { evaluateTagFilter, MAX_OMNISCIENCE_WEIGHT, type ReaderScope } from "../tags/evaluate.js";
 import type { CharacterState } from "../truth/charactersStore.js";
 
@@ -504,7 +504,12 @@ class Projection implements RenderHost {
     const characters = Object.fromEntries(
       this.sortedStates().map(([cid, state]) => {
         const attach = resolveAttachTags(sys.varsTags.character, sys.template.character, { categories, ownerCid: cid });
-        const tree = mergeAttachMounts(projectCharacterTree(state), attach);
+        const tree = mergeAttachMounts(projectCharacterTree(state), attach) as Record<string, unknown>;
+        // 可分配点数末端挂「升级」TAG：仅当读者池持有该 TAG（= 有可分配点数）时该路径可见
+        const pending = tree["pending"];
+        if (state.pending > 0 && isTerminalInstance(pending)) {
+          tree["pending"] = { value: pending.value, tags: [...pending.tags, { name: UPGRADE_TAG, level: 1 }] };
+        }
         return [cid, state.appearance || cid === selfCid ? tree : withBackgroundMount(tree)];
       }),
     );

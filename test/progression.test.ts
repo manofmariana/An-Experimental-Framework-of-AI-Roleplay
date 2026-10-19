@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { compileProgression, expForLevel, levelForExp } from "../src/vars/progression.js";
+import { collectAllocatable } from "../src/application/upgradeEffects.js";
 import { parseVarsTemplate, type VarsTemplate } from "../src/vars/template.js";
 import { TEST_VARS_TEMPLATE_RAW } from "./builders/index.js";
 
@@ -20,6 +21,12 @@ function templateWithExp(): VarsTemplate {
   };
   raw.character.children["exp"] = "number";
   raw.character.children["profile"] = { children: { age: "number" } };
+  raw.character.children["stats"] = {
+    children: {
+      HP: { children: { origin: "number", max: "number", current: "number" } },
+      magic: { children: { fire: { children: { origin: "number" } } } },
+    },
+  };
   return parseVarsTemplate(raw);
 }
 
@@ -70,6 +77,23 @@ describe("经验曲线：累计阈值分段反查", () => {
   it("非有限经验拒绝；负数按 0 处理", () => {
     assert.throws(() => levelForExp(CURVE, Number.NaN), /有限数值/);
     assert.equal(levelForExp(CURVE, -50), 1);
+  });
+});
+
+describe("可加点属性枚举", () => {
+  it("只列 stats 下名为 origin 的 number 末端（有实例），带 max/current 同层值", () => {
+    const tpl = templateWithExp();
+    const instance = {
+      stats: {
+        HP: { origin: { value: 10, tags: [] }, max: { value: 20, tags: [] }, current: { value: 15, tags: [] } },
+        magic: { fire: { origin: { value: 3, tags: [] } } },
+      },
+    };
+    assert.deepEqual(collectAllocatable(tpl.characterVars, instance), [
+      { target: "HP", origin: 10, max: 20, current: 15 },
+      { target: "magic.fire", origin: 3 },
+    ]);
+    assert.deepEqual(collectAllocatable(tpl.characterVars, {}), []);
   });
 });
 
