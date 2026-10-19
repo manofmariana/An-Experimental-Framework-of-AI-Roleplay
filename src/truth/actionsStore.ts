@@ -1,7 +1,7 @@
 /**
  * 自定义动作定义（actions.json 第八真相文件）：形状契约 + 加载期语义校验 + 纯内存容器。
  *
- * 文件形状 = {actions: {actionId: 定义}}，定义只允许 name/description/target/inputs/formula/
+ * 文件形状 = {actions: {actionId: 定义}}，定义只允许 name/description/target/inputs/formulas/
  * effects/notice 七个键（strict）。本模块分两层：
  * - ActionsFileSchema 只做形状（未知键/类型/非空字符串/枚举）；
  * - parseActionsFile 编译公式并校验路径口径（形状通过后执行）。
@@ -14,10 +14,17 @@
  * 不支持字面 CID；路径终点必须是 number 末端；时间系统分支只能经调度时钟推进；
  * 通配下标 [*] 不接受（执行期一次性落账，必须指向具体末端）。
  *
- * 公式闭包：formula 引用的标识符 ⊆ inputs 名集合；effects.expr（缺省 "result"）
- * 引用的标识符 ⊆ inputs 名集合 ∪ {result}。骰子项 NdM 由公式求值器原生支持。
+ * formulas = 非空公式数组（按序求值）：第 i 项结果标识符 = result{i}（1 起），
+ * result 是 result1 的别名；inputs 的 name 不得占用 result / result<数字>。
+ * 公式闭包：每个公式引用的标识符 ⊆ inputs 名集合。
  *
- * 本模块不实现执行（无投骰/落账）；编译产物供下一步执行链消费。
+ * 静态分类（供执行链决定"逐目标"还是"一次性"）：onceFormula = 不含骰子项 **且**
+ * 未引用任何 role 为 {target} 的 input——其结果对全部目标相同。effects.expr 缺省 "result"：
+ * - role = {target} 的效果逐目标执行，expr 闭包 ⊆ 全部 input 名 ∪ 全部结果别名；
+ * - role ≠ {target} 的效果一次性执行，expr 闭包 ⊆ 一次性 input 名 ∪ onceFormula 的结果
+ *   别名（result 别名仅在 result1 为 onceFormula 时可用）。
+ *
+ * 本模块不实现执行（无投骰/落账）；编译产物供执行链消费。
  */
 import { z } from "zod";
 import { compileFormula, type CompiledFormula } from "../shared/formula.js";
@@ -48,7 +55,7 @@ export const ActionInputSchema = z
   })
   .strict();
 
-/** 数值效果：expr 缺省 = "result"（公式求值结果）。 */
+/** 数值效果：expr 缺省 = "result"（第 1 条公式的求值结果）。 */
 export const ActionEffectSchema = z
   .object({
     path: z.string().min(1),
@@ -57,14 +64,14 @@ export const ActionEffectSchema = z
   })
   .strict();
 
-/** 单个动作定义（七键，strict）。 */
+/** 单个动作定义（七键，strict；formulas 非空）。 */
 export const ActionDefinitionSchema = z
   .object({
     name: z.string().min(1),
     description: z.string().min(1),
     target: z.enum(ACTION_TARGETS),
     inputs: z.array(ActionInputSchema),
-    formula: z.string().min(1),
+    formulas: z.array(z.string().min(1)).min(1),
     effects: z.array(ActionEffectSchema),
     notice: z.string().min(1),
   })
@@ -91,6 +98,14 @@ export function emptyActionsFile(): ActionsFile {
 /** 公式引用的合法标识符名形。 */
 const INPUT_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+/** 结果标识符保留名形（result / result<数字>）：inputs 不得占用。 */
+const RESULT_NAME_PATTERN = /^result(?:\d+)?$/;
+
+/** 第 index 项公式（0 起）的结果标识符。 */
+export function actionResultName(index: number): string {
+  return `result${index + 1}`;
+}
+
 /** 路径绑定的解析口：root 决定执行期按世界根还是角色作者子树取值。 */
 export interface ActionPathBinding {
   /** 路径原文（占位段保留，执行期代入实际 CID） */
@@ -108,7 +123,7 @@ export interface CompiledActionInput extends ActionPathBinding {
   name: string;
 }
 
-/** 编译后的效果绑定。 */
+/** 编译后的效果绑定（expr 缺省按 result 编译）。 */
 export interface CompiledActionEffect extends ActionPathBinding {
   op: ActionEffectOp;
   expr: CompiledFormula;
@@ -121,7 +136,10 @@ export interface CompiledAction {
   description: string;
   target: ActionTarget;
   inputs: readonly CompiledActionInput[];
-  formula: CompiledFormula;
+  /** 按序求值的公式（第 i 项结果标识符 = result{i}，1 起） */
+  formulas: readonly CompiledFormula[];
+  /** 与 formulas 同序：该公式是否为一次性（不含骰子且不引用目标输入） */
+  onceFormulas: readonly boolean[];
   effects: readonly CompiledActionEffect[];
   notice: string;
 }
@@ -239,8 +257,25 @@ function assertClosure(compiled: CompiledFormula, allowed: ReadonlySet<string>, 
 }
 
 /**
- * 解析并校验 actions.json：先过形状闸，再逐定义编译公式、校验输入名与路径口径。
- * 任何违规 = 抛错（装配/续档/提交前拒装或拒绝提交）。
+ * 一次性效果闭包闸：引用集合必须 ⊆ 一次性 input 名 ∪ onceFormula 结果别名。
+ * 越界一律报"不能引用目标输入/目标相关结果"（含普通输入越界：该输入只属于逐目标执行）。
+ */
+function assertOnceEffectClosure(
+  compiled: CompiledFormula,
+  allowed: ReadonlySet<string>,
+  at: string,
+): void {
+  for (const variable of compiled.variables) {
+    if (allowed.has(variable)) continue;
+    throw new Error(
+      `${at} 的 expr 一次性效果不能引用目标输入/目标相关结果（"${variable}"；表达式：${compiled.expr}）`,
+    );
+  }
+}
+
+/**
+ * 解析并校验 actions.json：先过形状闸，再逐定义编译公式、校验输入名与路径口径、
+ * 分类一次性公式、按效果角色分派闭包。任何违规 = 抛错（装配/续档/提交前拒装或拒绝提交）。
  */
 export function parseActionsFile(raw: unknown, template: VarsTemplate): ParsedActionsFile {
   const parsed = ActionsFileSchema.parse(raw);
@@ -255,6 +290,9 @@ export function parseActionsFile(raw: unknown, template: VarsTemplate): ParsedAc
       if (!INPUT_NAME_PATTERN.test(input.name)) {
         throw new Error(`${inputAt} 的 name "${input.name}" 不是合法标识符`);
       }
+      if (RESULT_NAME_PATTERN.test(input.name)) {
+        throw new Error(`${inputAt} 的 name "${input.name}" 是结果保留名（result / result<数字>）`);
+      }
       if (inputNames.has(input.name)) {
         throw new Error(`${inputAt} 的 name "${input.name}" 在定义内重复`);
       }
@@ -265,15 +303,46 @@ export function parseActionsFile(raw: unknown, template: VarsTemplate): ParsedAc
       });
     }
 
-    const formula = compileAt(definition.formula, `${at} 的 formula`);
-    assertClosure(formula, inputNames, `${at} 的 formula`);
+    const formulas = definition.formulas.map((text, index) =>
+      compileAt(text, `${at} 的 formulas[${index}]`),
+    );
+    for (const [index, formula] of formulas.entries()) {
+      assertClosure(formula, inputNames, `${at} 的 formulas[${index}]`);
+    }
 
-    const allowedExprNames = new Set([...inputNames, "result"]);
+    // 一次性分类：无骰子且不引用任何目标输入 → 结果对全部目标相同；
+    // target = none 时只有一次执行，全部公式天然一次性（骰子也只投一次）
+    const targetInputNames = new Set(
+      inputs.filter((input) => input.role === "{target}").map((input) => input.name),
+    );
+    const onceFormulas =
+      definition.target === "none"
+        ? formulas.map(() => true)
+        : formulas.map(
+            (formula) => !formula.hasDice && !formula.variables.some((name) => targetInputNames.has(name)),
+          );
+    const onceInputNames = new Set(
+      inputs.filter((input) => input.role !== "{target}").map((input) => input.name),
+    );
+    const allResultNames = new Set<string>(formulas.map((_formula, index) => actionResultName(index)));
+    allResultNames.add("result");
+    const onceResultNames = new Set<string>();
+    for (const [index, once] of onceFormulas.entries()) {
+      if (once) onceResultNames.add(actionResultName(index));
+    }
+    if (onceFormulas[0] === true) onceResultNames.add("result");
+
+    const targetEffectAllowed = new Set([...inputNames, ...allResultNames]);
+    const onceEffectAllowed = new Set([...onceInputNames, ...onceResultNames]);
     const effects: CompiledActionEffect[] = definition.effects.map((effect, index) => {
       const effectAt = `${at} 的 effects[${index}]`;
       const binding = resolveActionPath(effect.path, template, definition.target, effectAt);
       const expr = compileAt(effect.expr ?? "result", `${effectAt} 的 expr`);
-      assertClosure(expr, allowedExprNames, `${effectAt} 的 expr`);
+      if (binding.role === "{target}") {
+        assertClosure(expr, targetEffectAllowed, `${effectAt} 的 expr`);
+      } else {
+        assertOnceEffectClosure(expr, onceEffectAllowed, `${effectAt} 的 expr`);
+      }
       return { op: effect.op, expr, ...binding };
     });
 
@@ -283,13 +352,27 @@ export function parseActionsFile(raw: unknown, template: VarsTemplate): ParsedAc
       description: definition.description,
       target: definition.target,
       inputs,
-      formula,
+      formulas,
+      onceFormulas,
       effects,
       notice: definition.notice,
     };
   }
 
   return { raw: parsed, compiled };
+}
+
+/**
+ * 动作通知文案：notice 模板里的 {actor} → 演员名、{target} → 「、」连接的目标名
+ * （无目标 = "无目标"）；模板不含占位符时原样返回。纯函数供执行与投影重建共用。
+ */
+export function renderActionNotice(
+  template: string,
+  actorName: string,
+  targetNames: readonly string[],
+): string {
+  const targetText = targetNames.length === 0 ? "无目标" : targetNames.join("、");
+  return template.split("{actor}").join(actorName).split("{target}").join(targetText);
 }
 
 // ---------------------------------------------------------------------------

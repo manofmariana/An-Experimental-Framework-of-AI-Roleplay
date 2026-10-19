@@ -8,9 +8,10 @@
  * 字段 A 追加 频道@2 + 手段 {A@3, V@3}（同级取或，工具双向对称）；字段 B 追加 地点@2。
  *
  * 通知条目 = {id, author:"system", notice, tags}：标记（gm_request/leave/recall/contact）
- * 的程序生成注入镜像；载荷纯结构化参数、无文本（文案由投影层机械组装 + 占位符模板渲染）。
- * id 同 type 固定复用（临时内容、昙花一现——同类型后来者居上）；生命周期随工作集清算。
- * 标记机制本身（触发 GM/邀请投影）与通知条目并行，互不替代。
+ * 与自定义动作（action）的程序生成注入镜像；标记载荷纯结构化参数、无文本（文案由投影层
+ * 机械组装 + 占位符模板渲染），动作载荷另携动作身份与已渲染文案（演员名/目标名已替换，
+ * 不含定义、公式、骰点）。id 同 type 固定复用（临时内容、昙花一现——同类型后来者居上）；
+ * 生命周期随工作集清算。标记机制本身（触发 GM/邀请投影）与通知条目并行，互不替代。
  *
  * 指令条目 = {id, author, directive:{mode:"god"|"writing", text}, tags}：玩家元层指令
  * （上帝 = 对世界/剧情、写作 = 对正文文风/写法）的内容单元；author = 主控角色 cid。
@@ -33,21 +34,49 @@ export const WorkingSetSpeechEntrySchema = z.object({
 export type WorkingSetSpeechEntry = z.infer<typeof WorkingSetSpeechEntrySchema>;
 
 /** 通知条目 type 封闭枚举（随标记/动作种类增长；confirm 不在内——它是应答本身）。 */
-export const WORKING_SET_NOTICE_TYPES = ["gm_request", "leave", "recall", "contact"] as const;
+export const WORKING_SET_NOTICE_TYPES = ["gm_request", "leave", "recall", "contact", "action"] as const;
 export type WorkingSetNoticeType = (typeof WORKING_SET_NOTICE_TYPES)[number];
 
-/** 通知载荷：纯结构化参数，无文本。 */
-export const WorkingSetNoticeSchema = z
+/** 非动作通知的 type 集（动作通知另带 actionId/actionName/text 三键，schema 分开校验）。 */
+const MARKER_NOTICE_TYPES = ["gm_request", "leave", "recall", "contact"] as const;
+
+/** 通知载荷公共字段：行为者 + 途径文本 + 目标集。 */
+const noticeCommonFields = {
+  /** 行为者 CID（标记作者 / 动作执行者） */
+  actor: z.string(),
+  /** 途径文本（contact；如 电话/视频） */
+  means: z.string().optional(),
+  /** 目标 CID 集（recall/contact/action；无目标 = 空数组） */
+  targets: z.array(z.string()),
+};
+
+/** 动作通知载荷：动作定义身份 + 已渲染文案（不含定义/公式/骰点）。 */
+export const ActionNoticeSchema = z
   .object({
-    type: z.enum(WORKING_SET_NOTICE_TYPES),
-    /** 行为者 CID（标记作者） */
-    actor: z.string(),
-    /** 途径文本（contact；如 电话/视频） */
-    means: z.string().optional(),
-    /** 目标 CID 集（recall/contact；无目标 = 空数组） */
-    targets: z.array(z.string()),
+    type: z.literal("action"),
+    ...noticeCommonFields,
+    /** 动作定义 id（回放/通知重建用） */
+    actionId: z.string().optional(),
+    /** 动作显示名 */
+    actionName: z.string().optional(),
+    /** 已渲染文案（演员名与目标名已替换） */
+    text: z.string().optional(),
   })
   .strict();
+
+/** 标记通知载荷：纯结构化参数，无文本。 */
+const MarkerNoticeSchema = z
+  .object({
+    type: z.enum(MARKER_NOTICE_TYPES),
+    ...noticeCommonFields,
+  })
+  .strict();
+
+/** 通知载荷（按 type 判别：动作通知独有三键，标记通知不得携带）。 */
+export const WorkingSetNoticeSchema = z.discriminatedUnion("type", [
+  ActionNoticeSchema,
+  MarkerNoticeSchema,
+]);
 export type WorkingSetNotice = z.infer<typeof WorkingSetNoticeSchema>;
 
 export const WorkingSetNoticeEntrySchema = z
@@ -148,6 +177,28 @@ export function noticeTagsOf(notice: WorkingSetNotice): TagMountRef[] {
 }
 
 /**
+ * 动作通知条目构造（纯函数）：id 固定 notice:action，author = system，
+ * 载荷 = 动作身份 + 已渲染文案；TAG 挂载走焊死映射（动作 = {vis@1}）。
+ */
+export function actionNoticeEntryOf(params: {
+  actor: string;
+  targets: readonly string[];
+  actionId: string;
+  actionName: string;
+  text: string;
+}): WorkingSetNoticeEntry {
+  const notice: WorkingSetNotice = {
+    type: "action",
+    actor: params.actor,
+    targets: [...params.targets],
+    actionId: params.actionId,
+    actionName: params.actionName,
+    text: params.text,
+  };
+  return { id: noticeIdOf("action"), author: "system", notice, tags: noticeTagsOf(notice) };
+}
+
+/**
  * 标记 → 通知条目（纯函数；confirm 不生成）。载荷镜像标记本身（目标归一化、不含未知目标
  * 校验——校验归标记执行层；纯函数保证规划器落账与投影重建同源同结果）。
  */
@@ -228,6 +279,8 @@ export function renderNoticeText(notice: WorkingSetNotice): string {
       return `【系统通知】@${notice.actor} 召回了 ${notice.targets.map((t) => `@${t}`).join("、")}`;
     case "contact":
       return `【系统通知】@${notice.actor} 通过「${notice.means ?? ""}」联系 ${notice.targets.map((t) => `@${t}`).join("、")}`;
+    case "action":
+      return `【行动】${notice.text ?? notice.actionName ?? ""}`;
   }
 }
 

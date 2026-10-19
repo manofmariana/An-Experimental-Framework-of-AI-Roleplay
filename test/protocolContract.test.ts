@@ -69,6 +69,7 @@ describe("web/protocol.js buildCommand × 服务端 schema 对拍", () => {
   const VALID_FIELDS: Record<string, Record<string, unknown>> = {
     player_input: { text: "我推开门。" },
     directive: { mode: "god", text: "让雾散一刻钟" },
+    perform_action: { actionId: "attack", targetIds: ["C1001"] },
     continue: {},
     rollback: { targetSeq: 3 },
     rollback_and_continue: { targetSeq: 4 },

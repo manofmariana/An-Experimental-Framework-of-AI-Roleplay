@@ -52,7 +52,7 @@ export function cycleCountOf(truth: TruthStores): number {
 
 /**
  * 轮首步的调度落账：时钟跳转到弹出时刻 + 维护性变更（周期计数 X+1、后台/周期完成
- * acted 清零、前台组成员在场位置位）——产出 StepChanges.setup 段，回溯天然可逆。
+ * acted + action_used 清零、前台组成员在场位置位）——产出 StepChanges.setup 段，回溯天然可逆。
  */
 export function applyScheduleSetup(truth: TruthStores, setup: ScheduleSetup): VarChange[] {
   const changes: VarChange[] = [];
@@ -63,7 +63,13 @@ export function applyScheduleSetup(truth: TruthStores, setup: ScheduleSetup): Va
   if (setup.cycleIncrement) {
     changes.push(truth.sys.writeRaw("cycles_since_gm", cycleCountOf(truth) + 1));
   }
-  for (const cid of setup.actedClears) changes.push(...truth.characters.setVars(cid, { acted: false }));
+  for (const cid of setup.actedClears) {
+    changes.push(...truth.characters.setVars(cid, { acted: false }));
+    // 动作计次与 acted 同点复位（值未变不产生额外 VarChange）
+    if (truth.characters.get(cid).action_used) {
+      changes.push(...truth.characters.setVars(cid, { action_used: false }));
+    }
+  }
   for (const cid of setup.foreground) changes.push(...setAppearance(truth, cid, true));
   return changes;
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { projectWorkingSet, type ProjectionStep } from "../src/application/workingSetProjection.js";
-import { isNoticeEntry, type WorkingSetSpeechEntry } from "../src/truth/workingSet.js";
+import { actionNoticeEntryOf, isNoticeEntry, type WorkingSetSpeechEntry } from "../src/truth/workingSet.js";
 import { buildDecision } from "./builders/index.js";
 import { DecisionPackageSchema, type DecisionPackage } from "../src/types.js";
 
@@ -106,5 +106,55 @@ describe("projectWorkingSet（三切片表驱动）", () => {
       { cid: "C0", decision: d1 },
       { cid: "C1001", decision: d2 },
     ]);
+  });
+});
+
+describe("projectWorkingSet（动作通知条目重建）", () => {
+  /** action 步（执行链刚落盘的 result 形状）。 */
+  function aStep(actionId: string, text: string, targets: string[]): ProjectionStep {
+    return {
+      kind: "action",
+      result: {
+        actionId,
+        actionName: actionId === "attack" ? "攻击" : "推进",
+        actor: "C0",
+        targets,
+        results: [[1]],
+        effects: [],
+        noticeText: text,
+      },
+    };
+  }
+
+  it("action 步从 result 的动作身份与已渲染文案重建通知条目（不重新读定义）", () => {
+    const step = aStep("attack", "玩家 对 甲 使用了攻击", ["C1001"]);
+    const ws = projectWorkingSet([pStep(d1), step], PLAYER);
+    assert.deepEqual(ws, [
+      { cid: "C0", decision: d1 },
+      actionNoticeEntryOf({
+        actor: "C0",
+        targets: ["C1001"],
+        actionId: "attack",
+        actionName: "攻击",
+        text: "玩家 对 甲 使用了攻击",
+      }),
+    ]);
+    assert.equal(isNoticeEntry(ws[1]!), true);
+  });
+
+  it("边界之后的多个 action 步：同 ID notice:action 后来者居上；回滚切片不含步则不留条目", () => {
+    const first = aStep("attack", "玩家 对 甲 使用了攻击", ["C1001"]);
+    const second = aStep("drain", "玩家 推进了世界", []);
+    const ws = projectWorkingSet([GM, first, second], PLAYER);
+    assert.equal(ws.length, 1);
+    assert.equal(isNoticeEntry(ws[0]!), true);
+    assert.equal((ws[0] as { id: string }).id, "notice:action");
+    assert.equal(projectWorkingSet([GM, first], PLAYER).length, 1);
+    assert.deepEqual(projectWorkingSet([GM], PLAYER), []);
+  });
+
+  it("result 残缺（缺 actionId/actor/noticeText）→ 跳过而非抛错", () => {
+    const ws = projectWorkingSet([{ kind: "action", result: { actionId: "x" } }], PLAYER);
+    assert.deepEqual(ws, []);
   });
 });

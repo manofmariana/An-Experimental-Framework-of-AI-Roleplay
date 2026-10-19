@@ -25,6 +25,8 @@ export interface CompiledFormula {
   readonly expr: string;
   /** 表达式引用的标识符去重列表（按首次出现顺序） */
   readonly variables: readonly string[];
+  /** 是否含骰子项（静态判定：短路分支里的骰子也算，不按求值时的实际消费计） */
+  readonly hasDice: boolean;
   /** 求值：scope 缺变量抛错；含骰子项时 roll 必填（从左到右逐骰消费，短路时右侧骰子不消费）。 */
   evaluate(scope: Record<string, number>, roll?: DiceLike): number;
 }
@@ -292,10 +294,14 @@ export function compileFormula(expr: string): CompiledFormula {
   const root = parse(expr, tokenize(expr));
   const variables: string[] = [];
   const seen = new Set<string>();
+  let hasDice = false;
   const collect = (node: Node): void => {
     switch (node.kind) {
       case "var":
         if (!seen.has(node.name)) { seen.add(node.name); variables.push(node.name); }
+        break;
+      case "dice":
+        hasDice = true;
         break;
       case "neg":
       case "not":
@@ -379,5 +385,5 @@ export function compileFormula(expr: string): CompiledFormula {
     }
   };
 
-  return { expr, variables, evaluate: (scope, roll) => evalNode(root, scope, roll) };
+  return { expr, variables, hasDice, evaluate: (scope, roll) => evalNode(root, scope, roll) };
 }

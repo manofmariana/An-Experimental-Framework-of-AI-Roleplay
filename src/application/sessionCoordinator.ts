@@ -56,6 +56,7 @@ export interface DirectEditPayload {
 export type SessionCommand =
   | { type: "player_input"; text: string; baseRevision?: number }
   | { type: "directive"; mode: DirectiveMode; text: string; baseRevision?: number }
+  | { type: "perform_action"; actionId: string; targetIds?: string[]; baseRevision?: number }
   | { type: "continue"; baseRevision?: number }
   | { type: "rollback"; targetSeq: number; baseRevision?: number }
   | { type: "rollback_and_continue"; targetSeq: number; baseRevision?: number }
@@ -69,8 +70,9 @@ export type SessionCommand =
 export type SessionCommandResult<C extends SessionCommand> =
   C extends { type: "player_input" } ? string
     : C extends { type: "new_session" } ? string
-      : C extends { type: "load_session" } ? { runId: string; history: HistoryPayload }
-        : void;
+      : C extends { type: "perform_action" } ? number
+        : C extends { type: "load_session" } ? { runId: string; history: HistoryPayload }
+          : void;
 
 /** 一致 query 返回映射（snapshot = 单 revision 一致快照）。 */
 export interface QueryResultMap {
@@ -277,6 +279,15 @@ export class SessionCoordinator {
           if (this.session === null) throw new Error("没有活跃会话：请先开始会话再提交指令");
           this.checkRevision(this.session, cmd.baseRevision);
           this.session.submitDirective(cmd.mode, cmd.text);
+        }) as Promise<R>;
+      case "perform_action":
+        // 动作执行不调 LLM：同 direct_edit 走裸队列（不置 busy；串行队列即空闲闸），
+        // GameSession.performAction 自查相位/计次；返回提交后的 revision
+        return this.enqueue(async () => {
+          const session = this.ensure();
+          this.checkRevision(session, cmd.baseRevision);
+          await session.performAction(cmd.actionId, cmd.targetIds);
+          return session.revision;
         }) as Promise<R>;
       case "continue":
         return this.runOnSession(cmd, async (s) => {

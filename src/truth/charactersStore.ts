@@ -21,6 +21,8 @@ export const CharacterStateSchema = z.object({
   channel: z.number().nullable(),
   /** 已行动位（行动顺序表：行动置位、周期完成/后台重置清零） */
   acted: z.boolean(),
+  /** 本回合已使用过自定义动作（每轮一次；与 acted 同点复位，默认 false） */
+  action_used: z.boolean().default(false),
   level: z.number(),
   /** 全知权重（0-6；恒定系统字段，不开放白名单写通道） */
   omniscience: z.number().int().min(0).max(6).default(0),
@@ -40,7 +42,7 @@ export const CharactersFileSchema = z.object({
 });
 export type CharactersFile = z.infer<typeof CharactersFileSchema>;
 
-const CHARACTER_VAR_KEYS = ["timer", "group", "initiative", "channel", "acted", "level", "location"] as const;
+const CHARACTER_VAR_KEYS = ["timer", "group", "initiative", "channel", "acted", "action_used", "level", "location"] as const;
 export type CharacterVarPatch = Partial<Pick<CharacterState, (typeof CHARACTER_VAR_KEYS)[number]>>;
 
 /**
@@ -63,6 +65,7 @@ function fromManifest(manifest: CharacterManifest, startMinutes: number, charact
     reaction: manifest.reaction, location: manifest.location,
     timer: manifest.timer === null ? null : startMinutes + manifest.timer,
     group: manifest.group, initiative: manifest.initiative, channel: manifest.channel, acted: manifest.acted,
+    action_used: false,
     level: manifest.level, omniscience: manifest.omniscience, isPlayer: manifest.isPlayer, relations: manifest.relations,
     appearance: false,
     long_term_memory: [...manifest.initial_memories], systemTags: {}, vars,
@@ -159,7 +162,7 @@ export class CharactersStore {
   }
 
   /**
-   * 系统字段白名单写通道（timer/group/initiative/channel/acted/level/location）。
+   * 系统字段白名单写通道（timer/group/initiative/channel/acted/action_used/level/location）。
    * location/channel 变更后重算该角色 tags 池（池经 union sys 项常驻这两项；cid 不可变，
    * 其余键不影响池）：值变才经 writeRaw 写回并追加池的 VarChange（回溯随批覆盖），
    * 不变不追加；未持有模板（characterDecl 缺省）时跳过重算，存档安全网在提交边界兜底。

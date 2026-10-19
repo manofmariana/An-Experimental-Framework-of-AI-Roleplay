@@ -45,6 +45,8 @@ export const ClientCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("player_input"), text: z.string().min(1), ...requestIdField, ...runIdField, ...baseRevisionField }).strict(),
   /** 玩家元层指令（god = 上帝/对世界与剧情，writing = 写作/对正文文风写法）；需有活跃会话（不自动建会话） */
   z.object({ type: z.literal("directive"), mode: z.enum(["god", "writing"]), text: z.string().min(1), ...requestIdField, ...runIdField, ...baseRevisionField }).strict(),
+  /** 执行自定义动作（actionId = 档内动作定义 id；targetIds 按动作 target 形态给 0/1/多目标） */
+  z.object({ type: z.literal("perform_action"), actionId: z.string().min(1), targetIds: z.array(z.string().min(1)).optional(), ...requestIdField, ...runIdField, ...baseRevisionField }).strict(),
   /** 继续：按 pipeline 当前进度接着跑 */
   z.object({ type: z.literal("continue"), ...requestIdField, ...runIdField, ...baseRevisionField }).strict(),
   /** 回溯：回到第 targetSeq 步刚完成的位置（丢弃其后内容） */

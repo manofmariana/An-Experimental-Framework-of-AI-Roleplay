@@ -5,7 +5,7 @@
  * - 视图模型：世界树滤 time 系统分支、实例简写读出、未声明键 unknown 呈现；
  * - 角色树 = 系统声明分支投影 + vars 实例树（同一棵树不分区）：系统分支值从类型化
  *   字段读出（timer/channel null 原样、initiative null = 容器无实例、relations =
- *   结构化数组按下标投影），系统只读收窄为 {acted, group, channel, timer, isPlayer, appearance}；
+ *   结构化数组按下标投影），系统只读收窄为 {acted, action_used, group, channel, timer, isPlayer, appearance}；
  * - 结构化数组：可折叠分支、元素增删（按元素结构物化空元素/按下标摘除）、元素内
  *   字段经 `键[下标]` 路径写值（嵌套数组递归）；
  * - 系统末端写值：回写类型化字段（omniscience 钳制 0-6、initiative null 两值齐全整体
@@ -229,7 +229,7 @@ describe("var-tree-model：视图模型", () => {
     assert.deepEqual(keys, [
       "cid", "name", "gender", "age", "personality", "reaction", "level", "omniscience",
       "location", "initiative", "relations", "long_term_memory",
-      "acted", "group", "channel", "timer", "isPlayer", "appearance",
+      "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance",
       "attachtags", "tags", "mood", "str", "double_str", "gear",
     ]);
     assert.ok(tree.children.every((n) => n.key !== "vars" && n.key !== "systemTags"));
@@ -243,7 +243,7 @@ describe("var-tree-model：视图模型", () => {
     assert.deepEqual(terminalOf(tree, "long_term_memory").value, ["记忆一", "记忆二"]);
 
     // 系统调度字段 + cid：system 徽记（值只读）；timer 有值、channel null 原样
-    for (const key of ["cid", "acted", "group", "channel", "timer", "isPlayer", "appearance"]) {
+    for (const key of ["cid", "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance"]) {
       assert.equal(terminalOf(tree, key).system, true, key);
     }
     assert.equal(terminalOf(tree, "timer").value, 120);

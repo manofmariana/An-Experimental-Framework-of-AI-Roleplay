@@ -71,6 +71,16 @@ describe("公式求值器", () => {
     assert.deepEqual(single.faces, [6]);
   });
 
+  it("hasDice：含 NdM/dM 为 true，纯数字与变量为 false（短路分支里的骰子也算）", () => {
+    assert.equal(compileFormula("2d6 + 1").hasDice, true);
+    assert.equal(compileFormula("d20").hasDice, true);
+    assert.equal(compileFormula("d6 > 3 && d20 > 10").hasDice, true);
+    assert.equal(compileFormula("0 && 2d6").hasDice, true, "静态判定不看短路是否实际消费");
+    assert.equal(compileFormula("3").hasDice, false);
+    assert.equal(compileFormula("atk - def").hasDice, false);
+    assert.equal(compileFormula("ln(x) + clamp(y, 0, 1)").hasDice, false);
+  });
+
   it("含骰子项但未给骰子端口 → 求值期报错", () => {
     assert.throws(() => compileFormula("2d6").evaluate({}), /骰子项 2d6 需要骰子端口/);
   });

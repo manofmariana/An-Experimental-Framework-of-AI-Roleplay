@@ -184,6 +184,7 @@ export function buildCharacterState(overrides?: Partial<CharacterState>): Charac
     initiative: null,
     channel: null,
     acted: false,
+    action_used: false,
     level: 1,
     omniscience: 0,
     isPlayer: false,

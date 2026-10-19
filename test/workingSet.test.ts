@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  actionNoticeEntryOf,
   appendNotices,
   isNoticeEntry,
   noticesOfMarkers,
@@ -9,6 +10,7 @@ import {
   renderSpeech,
   speechEntryTagsOf,
   WorkingSetEntrySchema,
+  WorkingSetNoticeSchema,
   type WorkingSetEntry,
   type WorkingSetNoticeEntry,
 } from "../src/truth/workingSet.js";
@@ -124,5 +126,54 @@ describe("通知条目与焊死映射挂载派生（纯函数）", () => {
     const speech = renderSpeech(withNotice);
     assert.ok(!speech.includes("系统通知"), "正文取材不含系统通知");
     assert.equal(renderNoticeText({ type: "recall", actor: "C0", targets: ["C1001"] }), "【系统通知】@C0 召回了 @C1001");
+  });
+});
+
+describe("动作通知条目（type: action）", () => {
+  it("actionNoticeEntryOf：id 固定 notice:action、tags = {vis@1}、载荷带动作身份与文案；过 codec", () => {
+    const entry = actionNoticeEntryOf({
+      actor: "C0",
+      targets: ["C1001"],
+      actionId: "attack",
+      actionName: "攻击",
+      text: "玩家 对 甲 使用了攻击",
+    });
+    assert.deepEqual(entry, {
+      id: "notice:action",
+      author: "system",
+      notice: {
+        type: "action",
+        actor: "C0",
+        targets: ["C1001"],
+        actionId: "attack",
+        actionName: "攻击",
+        text: "玩家 对 甲 使用了攻击",
+      },
+      tags: [{ name: "vis", level: 1 }],
+    });
+    assert.deepEqual(WorkingSetEntrySchema.parse(entry), entry);
+    assert.equal(renderNoticeText(entry.notice), "【行动】玩家 对 甲 使用了攻击");
+  });
+
+  it("schema 按 type 判别：actionId/actionName/text 只允许出现在 action 通知", () => {
+    assert.doesNotThrow(() =>
+      WorkingSetNoticeSchema.parse({ type: "leave", actor: "C0", targets: [] }),
+    );
+    assert.throws(() =>
+      WorkingSetNoticeSchema.parse({ type: "leave", actor: "C0", targets: [], actionId: "x" }),
+    );
+    assert.throws(() =>
+      WorkingSetNoticeSchema.parse({ type: "action", actor: "C0", targets: [], extra: 1 }),
+    );
+  });
+
+  it("同 ID 后来者居上：动作通知复用 notice:action", () => {
+    const first = actionNoticeEntryOf({ actor: "C0", targets: ["C1001"], actionId: "attack", actionName: "攻击", text: "一" });
+    const second = actionNoticeEntryOf({ actor: "C0", targets: [], actionId: "drain", actionName: "推进", text: "二" });
+    const merged = appendNotices([first], [second]);
+    assert.equal(merged.length, 1);
+    const notice = (merged[0] as WorkingSetNoticeEntry).notice;
+    assert.equal(notice.type, "action");
+    assert.equal(notice.type === "action" ? notice.text : undefined, "二");
   });
 });

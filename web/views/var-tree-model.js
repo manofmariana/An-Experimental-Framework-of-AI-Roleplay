@@ -13,7 +13,7 @@
  *   按下标摘除），元素内字段按元素结构递归渲染；元素自身无 tags 挂载位；
  * - 数组元素路径用 `键[下标]` 语法（如 items[0].name；通配 [*] 只出现在附加来源
  *   合并的查询变体中）；
- * - 系统只读收窄为 {cid, acted, group, channel, timer, isPlayer, appearance}（「系统」徽记）；
+ * - 系统只读收窄为 {cid, acted, action_used, group, channel, timer, isPlayer, appearance}（「系统」徽记）；
  *   全部末端（含系统字段）外壳 tags 可编辑——系统末端写 systemTags 侧车（数组层
  *   侧车键 = `键[下标]` 路径，relations 元素删除时按下标重映射）、vars 末端写外壳；
  * - 从动末端 = 声明带 formula 或实例外壳带 formula：值只读，formula 出结构化只读标注；
@@ -62,7 +62,7 @@ export const WORLD_SCOPE = "world";
 const WORLD_PROGRAM_KEYS = new Set(["time"]);
 
 /** 角色系统只读字段（徽记「系统」；值走专用通道不开放编辑——cid 建角物化后恒定）。 */
-export const CHAR_SYSTEM_FIELDS = ["cid", "acted", "group", "channel", "timer", "isPlayer", "appearance"];
+export const CHAR_SYSTEM_FIELDS = ["cid", "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance"];
 
 /** omniscience 前端钳制范围（0-6 整数）。 */
 const OMNISCIENCE_CLAMP = { min: 0, max: 6 };
@@ -467,6 +467,7 @@ export function createVarTreeModel({ world, characters, sys }) {
       relations,
       long_term_memory: shell(Array.isArray(c.long_term_memory) ? c.long_term_memory : [], "long_term_memory"),
       acted: shell(c.acted, "acted"),
+      action_used: shell(c.action_used ?? false, "action_used"),
       group: shell(c.group, "group"),
       channel: shell(c.channel ?? null, "channel"),
       timer: shell(c.timer ?? null, "timer"),

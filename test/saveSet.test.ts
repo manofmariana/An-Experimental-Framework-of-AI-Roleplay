@@ -229,7 +229,7 @@ describe("validateSaveSet（actions 语义闸）", () => {
     description: "按世界 HP 结算",
     target: "none",
     inputs: [{ name: "hp", path: "world.hp" }],
-    formula: "hp - 1",
+    formulas: ["hp - 1"],
     effects: [{ path: "world.hp", op: "=", expr: "result" }],
     notice: "世界 HP 变化",
   };
@@ -240,14 +240,14 @@ describe("validateSaveSet（actions 语义闸）", () => {
 
   it("公式引用未声明标识符 → invariant", () => {
     const save = buildSaveSet({
-      actions: { actions: { drain: { ...definition, formula: "hp + missing" } } },
+      actions: { actions: { drain: { ...definition, formulas: ["hp + missing"] } } },
     });
     expectInvariant(save, /actions 语义校验失败.*未声明的标识符 "missing"/);
   });
 
   it("路径不可解析 → invariant", () => {
     const save = buildSaveSet({
-      actions: { actions: { drain: { ...definition, inputs: [{ name: "hp", path: "world.nope" }], formula: "hp" } } },
+      actions: { actions: { drain: { ...definition, inputs: [{ name: "hp", path: "world.nope" }], formulas: ["hp"] } } },
     });
     expectInvariant(save, /actions 语义校验失败.*不可解析/);
   });

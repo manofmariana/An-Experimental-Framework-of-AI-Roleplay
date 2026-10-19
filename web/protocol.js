@@ -22,6 +22,7 @@
 const COMMAND_FIELDS = {
   player_input: ["text"],
   directive: ["mode", "text"],
+  perform_action: ["actionId", "targetIds"],
   continue: [],
   rollback: ["targetSeq"],
   rollback_and_continue: ["targetSeq"],

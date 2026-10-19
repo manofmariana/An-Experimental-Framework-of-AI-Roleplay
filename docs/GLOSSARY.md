@@ -157,7 +157,7 @@ _Avoid_: 按对象分注册表/取数逻辑散落在 activation
 _Avoid_: 模型自选模板；按对象分占位符注册表
 
 **Action（自定义动作）**:
-（存储已落地，执行链未实现）数值规则的纯机械执行单元：投骰（DicePort）→ compileFormula 求值 → VarChange 落盘，**发送即落盘、不经 GM 裁决、不消耗回合**。契约 = {name, description, target: none|character|characters, inputs[{name, path}], formula, effects[{path, op: =|+=|-=, expr?}], notice}，档内副本 = 第八真相文件 actions.json（世界包可选，缺文件 = 空动作表）；`inputs` 的 path 与 effects 的 path 都是绝对真值路径（`world.…` / `characters.{actor|target}.vars.…`），formula 与 effects.expr 加载时编译并做闭包校验（expr 缺省 `result`）。执行时按目标逐个求值（characters = 一个或多个），执行产生工作集通知条目（type:"action"），GM 不见定义/公式/骰点。每轮限一次（action_used 计次，acted 同家族）。
+数值规则的纯机械执行单元：投骰（DicePort）→ compileFormula 求值 → VarChange 落盘，**发送即落盘、不经 GM 裁决、不消耗回合**。契约 = {name, description, target: none|character|characters, inputs[{name, path}], formulas[], effects[{path, op: =|+=|-=, expr?}], notice}，档内副本 = 第八真相文件 actions.json（世界包可选，缺文件 = 空动作表）；`inputs` 的 path 与 effects 的 path 都是绝对真值路径（`world.…` / `characters.{actor|target}.vars.…`），formulas 与 effects.expr 加载时编译并做闭包校验（第 i 个公式结果标识符 = result{i}，1 起；`result` 是 result1 的别名；expr 缺省 `result`）。公式静态分类：onceFormula = 不含骰子且不引用 `{target}` 输入（target=none 时只有一次执行，全部公式一次性）；逐目标效果（path 含 `{target}`）可用全部输入与全部结果别名，一次性效果（`{actor}`/world）只能用一次性输入与 onceFormula 的结果别名。执行时按目标逐个求值（characters = 一个或多个，各投各的骰；onceFormula 只算一次），执行产生工作集通知条目（type:"action"），GM 不见定义/公式/骰点。每轮限一次（action_used 计次，acted 同家族，同点复位）。
 _Avoid_: 动作内嵌判断层（要裁决走 gm_request 标记）
 
 **Status Bar（状态栏）**:

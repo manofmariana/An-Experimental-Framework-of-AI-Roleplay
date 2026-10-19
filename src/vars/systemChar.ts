@@ -3,7 +3,7 @@
  * 出边——template.ts 解析期并入本模块常量，反向运行时会成环）。
  *
  * 角色顶层字段（cid/name/gender/age/personality/reaction/level/omniscience/location/
- * initiative/relations/long_term_memory + 调度字段 acted/group/channel/timer/isPlayer/appearance）
+ * initiative/relations/long_term_memory + 调度字段 acted/action_used/group/channel/timer/isPlayer/appearance）
  * 与 vars 树呈现为同一棵树的标准末端：本模块持有系统声明子树（代码常量，不进世界包
  * 模板文件），parseVarsTemplate 解析时并入 character 根（与世界作者声明同名 = 拒装），
  * 物理布局不变（调度器继续消费类型化字段）。cid 与调度字段的声明节点带 system 元数据
@@ -59,6 +59,8 @@ export const SYSTEM_CHAR_CHILDREN: Readonly<Record<string, DeclNode>> = {
   } satisfies ArrayDecl,
   long_term_memory: terminal("string_list"),
   acted: terminal("boolean", true),
+  /** 本回合已使用过自定义动作（每轮一次；与 acted 同点复位） */
+  action_used: terminal("boolean", true),
   group: terminal("number", true),
   channel: terminal("number", true),
   timer: terminal("number", true),
@@ -89,6 +91,8 @@ export interface CharacterProjectionInput {
   relations: ReadonlyArray<{ cid: string; name?: string | undefined; impression?: string | undefined }>;
   long_term_memory: readonly string[];
   acted: boolean;
+  /** 本回合已使用过自定义动作（每轮一次；与 acted 同点复位） */
+  action_used: boolean;
   group: number;
   channel: number | null;
   timer: number | null;
@@ -132,6 +136,7 @@ export function projectCharacterTree(state: CharacterProjectionInput): InstanceN
     })),
     long_term_memory: shell([...state.long_term_memory], "long_term_memory"),
     acted: shell(state.acted, "acted"),
+    action_used: shell(state.action_used, "action_used"),
     group: shell(state.group, "group"),
     channel: shell(state.channel, "channel"),
     timer: shell(state.timer, "timer"),

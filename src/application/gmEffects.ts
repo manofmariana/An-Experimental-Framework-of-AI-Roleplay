@@ -70,9 +70,18 @@ export function planGmAdjudication(draft: TruthStores, ctx: GmAdjudicationContex
     draft.sys.writeRaw("cycles_since_gm", 0),
     draft.sys.writeRaw("gm_trigger", false),
   );
-  // 本轮被结算的成员转入后台：acted 清零（先攻值不重投，回前台时行动状态已重置）+ 在场位复位
+  // 本轮被结算的成员转入后台：acted 清零（先攻值不重投，回前台时行动状态已重置）+ 在场位复位；
+  // 动作计次与 acted 同点复位（值未变不产生额外 VarChange）
   for (const t of pkg.durations) {
-    if (t.cid in known) changes.push(...draft.characters.setVars(t.cid, { acted: false }));
+    if (t.cid in known) {
+      const actionUsed = draft.characters.all()[t.cid]?.action_used === true;
+      changes.push(
+        ...draft.characters.setVars(t.cid, {
+          acted: false,
+          ...(actionUsed ? { action_used: false } : {}),
+        }),
+      );
+    }
     changes.push(...setAppearance(draft, t.cid, false));
   }
   // 组派生 + 先攻补投（location/timer 是分组判据；组 id 保稳，缺投者单独补投）

@@ -40,6 +40,7 @@ function state(overrides?: Partial<CharacterProjectionInput>): CharacterProjecti
     relations: [{ cid: "C1002", name: "周砚", impression: "可信" }],
     long_term_memory: ["记忆一"],
     acted: false,
+    action_used: false,
     group: 0,
     channel: null,
     timer: null,
@@ -73,7 +74,7 @@ describe("系统声明分支并入", () => {
   });
 
   it("cid 与调度字段带 system 元数据；其余系统末端不带", () => {
-    for (const key of ["cid", "acted", "group", "channel", "timer", "isPlayer"]) {
+    for (const key of ["cid", "acted", "action_used", "group", "channel", "timer", "isPlayer"]) {
       assert.equal((TPL.character.children[key] as TerminalDecl).system, true, key);
     }
     for (const key of ["name", "reaction", "level", "omniscience", "long_term_memory"]) {
