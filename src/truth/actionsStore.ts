@@ -1,21 +1,23 @@
 /**
- * 自定义动作定义（actions.json 第八真相文件）：形状契约 + 加载期语义校验 + 纯内存容器。
+ * 动作定义（world.actions 元素）：形状契约 + 编译与语义校验。
  *
- * 文件形状 = {actions: {actionId: 定义}}，定义只允许 name/description/target/inputs/formulas/
- * effects/notice 七个键（strict）。本模块分两层：
- * - ActionsFileSchema 只做形状（未知键/类型/非空字符串/枚举）；
- * - parseActionsFile 编译公式并校验路径口径（形状通过后执行）。
+ * 动作定义住在世界变量树的约定子树 `world.actions`——结构化数组，每个元素就是一份
+ * 完整定义，严格键 = id / name / description / group / target / inputs / formulas /
+ * effects / notice（多一个键、少一个键都拒）。`group` 是目录侧的同类标志：
+ * false = 单体、true = 群体，必须与 `target` 的 single/group 一致；`id` 与 `name`
+ * 在公共作用域内各自唯一。`id` 末端的外壳 tags 是该动作的可见性挂载（truth/actionCatalog）。
+ *
+ * 元素按档内变量模板解码：inputs / effects 是嵌套结构化数组（元素内 field 为末端外壳），
+ * formulas 是 string_list 末端（数组元素内的嵌套数组由模板解析支持）。解码后过
+ * ActionDefinitionSchema（strict）再编译。
  *
  * 路径 = 绝对真值路径，按档内变量模板解析：
  * - world.<相对路径> → 世界根（template.world）；
  * - characters.{actor}.vars.<相对路径> / characters.{target}.vars.<相对路径> →
  *   角色作者子树（template.characterVars，系统声明分支天然不可写）；
- * 占位段必须独占一段且只能出现在 CID 位；{target} 恒可用（target 两值都带目标）；
- * 不支持字面 CID；路径终点必须是 number 末端；时间系统分支只能经调度时钟推进；
- * 通配下标 [*] 不接受（执行期一次性落账，必须指向具体末端）。
- *
- * target 形态 = 两值：single = 目标集恰好 1；group = 目标集 ≥1。目标集统一由决策包
- * action 标记给出（去重、必须存在），本模块只声明形态，不解析目标。
+ * 占位段必须独占一段且只能出现在 CID 位；{target} 恒可用；不支持字面 CID；
+ * 路径终点必须是 number 末端；时间系统分支只能经调度时钟推进；通配下标 [*] 不接受
+ * （执行期一次性落账，必须指向具体末端）。
  *
  * formulas = 非空公式数组（按序求值）：第 i 项结果标识符 = result{i}（1 起），
  * result 是 result1 的别名；inputs 的 name 不得占用 result / result<数字>。
@@ -27,17 +29,20 @@
  * - role ≠ {target} 的效果一次性执行，expr 闭包 ⊆ 一次性 input 名 ∪ onceFormula 的结果
  *   别名（result 别名仅在 result1 为 onceFormula 时可用）。
  *
- * 目录（world.actions）与定义按 id 关联并做加载期交叉校验（truth/actionCatalog.ts）。
- * 本模块不实现执行（无投骰/落账）；编译产物供执行链消费。
+ * 本模块不实现执行（无投骰/落账）；编译产物供执行链消费。目录可见性求值在
+ * truth/actionCatalog.ts（按当前世界树元素现算，不做双源对拍）。
  */
 import { z } from "zod";
 import { compileFormula, type CompiledFormula } from "../shared/formula.js";
 import {
   resolveDeclPath,
   splitVarPath,
+  type ContainerDecl,
   type DeclNode,
   type VarsTemplate,
 } from "../vars/template.js";
+import { normalizeInstance, readTerminal, type TagMount } from "../vars/tree.js";
+import type { ActionCatalogEntry } from "./actionCatalog.js";
 
 // ---------------------------------------------------------------------------
 // 形状契约
@@ -50,6 +55,20 @@ export type ActionTarget = (typeof ACTION_TARGETS)[number];
 /** effect 落账算子：覆盖/加/减。 */
 export const ACTION_EFFECT_OPS = ["=", "+=", "-="] as const;
 export type ActionEffectOp = (typeof ACTION_EFFECT_OPS)[number];
+
+/** 动作元素的严格键（完整定义；多/少都拒）。 */
+export const ACTION_DEFINITION_KEYS = [
+  "id",
+  "name",
+  "description",
+  "group",
+  "target",
+  "inputs",
+  "formulas",
+  "effects",
+  "notice",
+] as const;
+export type ActionDefinitionKey = (typeof ACTION_DEFINITION_KEYS)[number];
 
 /** 输入声明：name 供公式引用，path 指向档内变量末端。 */
 export const ActionInputSchema = z
@@ -68,11 +87,13 @@ export const ActionEffectSchema = z
   })
   .strict();
 
-/** 单个动作定义（七键，strict；formulas 非空）。 */
+/** 单个动作定义（九键，strict；formulas 非空）。 */
 export const ActionDefinitionSchema = z
   .object({
+    id: z.string().min(1),
     name: z.string().min(1),
     description: z.string().min(1),
+    group: z.boolean(),
     target: z.enum(ACTION_TARGETS),
     inputs: z.array(ActionInputSchema),
     formulas: z.array(z.string().min(1)).min(1),
@@ -81,19 +102,6 @@ export const ActionDefinitionSchema = z
   })
   .strict();
 export type ActionDefinition = z.infer<typeof ActionDefinitionSchema>;
-
-/** actions.json 文件 codec（顶层只允许 actions）。 */
-export const ActionsFileSchema = z
-  .object({
-    actions: z.record(z.string(), ActionDefinitionSchema),
-  })
-  .strict();
-export type ActionsFile = z.infer<typeof ActionsFileSchema>;
-
-/** 空动作表（世界包缺 actions.json 时的缺省内容）。 */
-export function emptyActionsFile(): ActionsFile {
-  return { actions: {} };
-}
 
 // ---------------------------------------------------------------------------
 // 编译产物
@@ -133,7 +141,7 @@ export interface CompiledActionEffect extends ActionPathBinding {
   expr: CompiledFormula;
 }
 
-/** 编译后的动作定义（raw 用于落盘，本结构供执行链消费）。 */
+/** 编译后的动作定义（供执行链消费；raw 定义另由 CompiledActionSet 携带）。 */
 export interface CompiledAction {
   id: string;
   name: string;
@@ -148,10 +156,18 @@ export interface CompiledAction {
   notice: string;
 }
 
-/** parseActionsFile 的返回：raw = 通过形状闸的文件内容，compiled = 按 id 的编译产物。 */
-export interface ParsedActionsFile {
-  raw: ActionsFile;
-  compiled: Record<string, CompiledAction>;
+/** 世界树动作编译产物：按 id 的编译定义 + 原始定义 + 目录条目（含 id 末端 TAG 挂载）。 */
+export interface CompiledActionSet {
+  /** world 实例是否携带 actions 键。 */
+  present: boolean;
+  /** 世界树顺序的目录条目。 */
+  entries: readonly ActionCatalogEntry[];
+  /** 按 id 索引的目录条目（执行期二次校验用）。 */
+  byId: ReadonlyMap<string, ActionCatalogEntry>;
+  /** 按 id 的编译产物。 */
+  definitions: Readonly<Record<string, CompiledAction>>;
+  /** 按 id 的原始定义（GET /api/actions 的编辑器/面板数据源）。 */
+  raw: Readonly<Record<string, ActionDefinition>>;
 }
 
 // ---------------------------------------------------------------------------
@@ -160,6 +176,10 @@ export interface ParsedActionsFile {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
@@ -268,89 +288,264 @@ function assertOnceEffectClosure(
   }
 }
 
+/** 严格键闸：元素字段必须恰为九键（多/少都报，消息带元素定位）。 */
+function assertDefinitionKeys(element: Record<string, unknown>, at: string): void {
+  const expected = new Set<string>(ACTION_DEFINITION_KEYS);
+  const extra = Object.keys(element).filter((key) => !expected.has(key));
+  const missing = ACTION_DEFINITION_KEYS.filter((key) => !Object.hasOwn(element, key));
+  if (extra.length > 0 || missing.length > 0) {
+    throw new Error(
+      `${at} 的键必须恰为 ${ACTION_DEFINITION_KEYS.join("/")}（多出 [${extra.join(", ")}]，缺少 [${missing.join(", ")}]）`,
+    );
+  }
+}
+
+/** 元素解码产物：原始定义 + id 末端 TAG 挂载。 */
+interface DecodedActionElement {
+  definition: ActionDefinition;
+  tags: TagMount[];
+}
+
 /**
- * 解析并校验 actions.json：先过形状闸，再逐定义编译公式、校验输入名与路径口径、
- * 分类一次性公式、按效果角色分派闭包。任何违规 = 抛错（装配/续档/提交前拒装或拒绝提交）。
+ * 解码一个 world.actions 元素：按档内模板 normalize（接受外壳或简写），逐字段读值后过
+ * 九键 strict 形状闸，再校验 group ↔ target 同一元素内一致。
  */
-export function parseActionsFile(raw: unknown, template: VarsTemplate): ParsedActionsFile {
-  const parsed = ActionsFileSchema.parse(raw);
-  const compiled: Record<string, CompiledAction> = {};
-
-  for (const [id, definition] of Object.entries(parsed.actions)) {
-    const at = `动作 "${id}"`;
-    const inputNames = new Set<string>();
-    const inputs: CompiledActionInput[] = [];
-    for (const [index, input] of definition.inputs.entries()) {
-      const inputAt = `${at} 的 inputs[${index}]`;
-      if (!INPUT_NAME_PATTERN.test(input.name)) {
-        throw new Error(`${inputAt} 的 name "${input.name}" 不是合法标识符`);
-      }
-      if (RESULT_NAME_PATTERN.test(input.name)) {
-        throw new Error(`${inputAt} 的 name "${input.name}" 是结果保留名（result / result<数字>）`);
-      }
-      if (inputNames.has(input.name)) {
-        throw new Error(`${inputAt} 的 name "${input.name}" 在定义内重复`);
-      }
-      inputNames.add(input.name);
-      inputs.push({
-        name: input.name,
-        ...resolveActionPath(input.path, template, inputAt),
-      });
-    }
-
-    const formulas = definition.formulas.map((text, index) =>
-      compileAt(text, `${at} 的 formulas[${index}]`),
-    );
-    for (const [index, formula] of formulas.entries()) {
-      assertClosure(formula, inputNames, `${at} 的 formulas[${index}]`);
-    }
-
-    // 一次性分类：无骰子且不引用任何目标输入 → 结果对全部目标相同
-    const targetInputNames = new Set(
-      inputs.filter((input) => input.role === "{target}").map((input) => input.name),
-    );
-    const onceFormulas = formulas.map(
-      (formula) => !formula.hasDice && !formula.variables.some((name) => targetInputNames.has(name)),
-    );
-    const onceInputNames = new Set(
-      inputs.filter((input) => input.role !== "{target}").map((input) => input.name),
-    );
-    const allResultNames = new Set<string>(formulas.map((_formula, index) => actionResultName(index)));
-    allResultNames.add("result");
-    const onceResultNames = new Set<string>();
-    for (const [index, once] of onceFormulas.entries()) {
-      if (once) onceResultNames.add(actionResultName(index));
-    }
-    if (onceFormulas[0] === true) onceResultNames.add("result");
-
-    const targetEffectAllowed = new Set([...inputNames, ...allResultNames]);
-    const onceEffectAllowed = new Set([...onceInputNames, ...onceResultNames]);
-    const effects: CompiledActionEffect[] = definition.effects.map((effect, index) => {
-      const effectAt = `${at} 的 effects[${index}]`;
-      const binding = resolveActionPath(effect.path, template, effectAt);
-      const expr = compileAt(effect.expr ?? "result", `${effectAt} 的 expr`);
-      if (binding.role === "{target}") {
-        assertClosure(expr, targetEffectAllowed, `${effectAt} 的 expr`);
-      } else {
-        assertOnceEffectClosure(expr, onceEffectAllowed, `${effectAt} 的 expr`);
-      }
-      return { op: effect.op, expr, ...binding };
-    });
-
-    compiled[id] = {
-      id,
-      name: definition.name,
-      description: definition.description,
-      target: definition.target,
-      inputs,
-      formulas,
-      onceFormulas,
-      effects,
-      notice: definition.notice,
-    };
+function decodeActionElement(
+  element: unknown,
+  elementDecl: ContainerDecl,
+  template: VarsTemplate,
+  at: string,
+): DecodedActionElement {
+  if (!isPlainObject(element)) throw new Error(`${at} 必须是对象`);
+  assertDefinitionKeys(element, at);
+  let normalized: Record<string, unknown>;
+  try {
+    normalized = normalizeInstance(element, elementDecl, at) as Record<string, unknown>;
+  } catch (error) {
+    throw new Error(`${at} 元素结构非法：${errorText(error)}`);
   }
 
-  return { raw: parsed, compiled };
+  const read = (path: string): unknown => readTerminal(normalized, elementDecl, path);
+
+  const inputsRaw = normalized["inputs"];
+  if (!Array.isArray(inputsRaw)) throw new Error(`${at} 的 inputs 必须是数组`);
+  const inputs = inputsRaw.map((_item, index) => ({
+    name: read(`inputs[${index}].name`),
+    path: read(`inputs[${index}].path`),
+  }));
+
+  const effectsRaw = normalized["effects"];
+  if (!Array.isArray(effectsRaw)) throw new Error(`${at} 的 effects 必须是数组`);
+  const effects = effectsRaw.map((_item, index) => {
+    const effect: Record<string, unknown> = {
+      path: read(`effects[${index}].path`),
+      op: read(`effects[${index}].op`),
+    };
+    // 可选 expr：无实例则交给 ActionEffectSchema 的缺省语义（编译时回落 result）
+    const rawEffect = effectsRaw[index] as Record<string, unknown>;
+    if (isPlainObject(rawEffect) && Object.hasOwn(rawEffect, "expr")) {
+      effect["expr"] = read(`effects[${index}].expr`);
+    }
+    return effect;
+  });
+
+  const candidate = {
+    id: read("id"),
+    name: read("name"),
+    description: read("description"),
+    group: read("group"),
+    target: read("target"),
+    inputs,
+    formulas: read("formulas"),
+    effects,
+    notice: read("notice"),
+  };
+  let definition: ActionDefinition;
+  try {
+    definition = ActionDefinitionSchema.parse(candidate);
+  } catch (error) {
+    const detail =
+      error instanceof z.ZodError
+        ? error.issues.map((issue) => `${issue.path.join(".") || "(根)"}: ${issue.message}`).join("；")
+        : errorText(error);
+    throw new Error(`${at} 定义形状非法：${detail}`);
+  }
+  const expectGroup = definition.target === "group";
+  if (definition.group !== expectGroup) {
+    throw new Error(
+      `${at} 的 group=${definition.group} 与 target=${definition.target} 不一致（false = 单体 / true = 群体）`,
+    );
+  }
+  for (const key of ["id", "name", "description"] as const) {
+    if (definition[key].trim() === "") {
+      throw new Error(`${at} 的 ${key} 必须是非空字符串`);
+    }
+  }
+  const tags = read("id.tags");
+  return { definition, tags: Array.isArray(tags) ? [...(tags as TagMount[])] : [] };
+}
+
+/** 编译单个定义（路径/公式/闭包/一次性分类；错误消息带 id）。 */
+function compileDefinition(definition: ActionDefinition, template: VarsTemplate): CompiledAction {
+  const at = `动作 "${definition.id}"`;
+  const inputNames = new Set<string>();
+  const inputs: CompiledActionInput[] = [];
+  for (const [index, input] of definition.inputs.entries()) {
+    const inputAt = `${at} 的 inputs[${index}]`;
+    if (!INPUT_NAME_PATTERN.test(input.name)) {
+      throw new Error(`${inputAt} 的 name "${input.name}" 不是合法标识符`);
+    }
+    if (RESULT_NAME_PATTERN.test(input.name)) {
+      throw new Error(`${inputAt} 的 name "${input.name}" 是结果保留名（result / result<数字>）`);
+    }
+    if (inputNames.has(input.name)) {
+      throw new Error(`${inputAt} 的 name "${input.name}" 在定义内重复`);
+    }
+    inputNames.add(input.name);
+    inputs.push({
+      name: input.name,
+      ...resolveActionPath(input.path, template, inputAt),
+    });
+  }
+
+  const formulas = definition.formulas.map((text, index) =>
+    compileAt(text, `${at} 的 formulas[${index}]`),
+  );
+  for (const [index, formula] of formulas.entries()) {
+    assertClosure(formula, inputNames, `${at} 的 formulas[${index}]`);
+  }
+
+  // 一次性分类：无骰子且不引用任何目标输入 → 结果对全部目标相同
+  const targetInputNames = new Set(
+    inputs.filter((input) => input.role === "{target}").map((input) => input.name),
+  );
+  const onceFormulas = formulas.map(
+    (formula) => !formula.hasDice && !formula.variables.some((name) => targetInputNames.has(name)),
+  );
+  const onceInputNames = new Set(
+    inputs.filter((input) => input.role !== "{target}").map((input) => input.name),
+  );
+  const allResultNames = new Set<string>(formulas.map((_formula, index) => actionResultName(index)));
+  allResultNames.add("result");
+  const onceResultNames = new Set<string>();
+  for (const [index, once] of onceFormulas.entries()) {
+    if (once) onceResultNames.add(actionResultName(index));
+  }
+  if (onceFormulas[0] === true) onceResultNames.add("result");
+
+  const targetEffectAllowed = new Set([...inputNames, ...allResultNames]);
+  const onceEffectAllowed = new Set([...onceInputNames, ...onceResultNames]);
+  const effects: CompiledActionEffect[] = definition.effects.map((effect, index) => {
+    const effectAt = `${at} 的 effects[${index}]`;
+    const binding = resolveActionPath(effect.path, template, effectAt);
+    const expr = compileAt(effect.expr ?? "result", `${effectAt} 的 expr`);
+    if (binding.role === "{target}") {
+      assertClosure(expr, targetEffectAllowed, `${effectAt} 的 expr`);
+    } else {
+      assertOnceEffectClosure(expr, onceEffectAllowed, `${effectAt} 的 expr`);
+    }
+    return { op: effect.op, expr, ...binding };
+  });
+
+  return {
+    id: definition.id,
+    name: definition.name,
+    description: definition.description,
+    target: definition.target,
+    inputs,
+    formulas,
+    onceFormulas,
+    effects,
+    notice: definition.notice,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 元素数组 → 编译产物
+// ---------------------------------------------------------------------------
+
+function emptyActionSet(present: boolean): CompiledActionSet {
+  return { present, entries: [], byId: new Map(), definitions: {}, raw: {} };
+}
+
+/** world.actions 元素声明（模板未声明 / 不是数组 = 拒装）。 */
+function actionElementDecl(template: VarsTemplate, allowMissing: boolean): ContainerDecl | null {
+  let decl: DeclNode;
+  try {
+    decl = template.resolve("world", "actions");
+  } catch {
+    if (allowMissing) return null;
+    throw new Error("world.actions 目录未在变量模板中声明");
+  }
+  if (decl.kind !== "array") throw new Error("变量模板中的 world.actions 必须是结构化数组");
+  return decl.element;
+}
+
+/**
+ * 按元素数组编译动作定义（world.actions 的现算入口）。
+ * 元素可接受外壳形或简写（按档内模板 normalize）；每个元素必须是完整九键定义。
+ * 校验 id/name 唯一、group ↔ target 一致、公式/路径口径；返回编译产物 + 目录条目。
+ */
+export function compileActionElements(
+  elements: readonly unknown[],
+  template: VarsTemplate,
+): CompiledActionSet {
+  if (!Array.isArray(elements)) throw new Error("world.actions 必须是数组");
+  if (elements.length === 0) return emptyActionSet(true);
+  const elementDecl = actionElementDecl(template, false)!;
+
+  const entries: ActionCatalogEntry[] = [];
+  const byId = new Map<string, ActionCatalogEntry>();
+  const definitions: Record<string, CompiledAction> = {};
+  const raw: Record<string, ActionDefinition> = {};
+  const nameOwner = new Map<string, string>();
+
+  for (const [index, element] of elements.entries()) {
+    const at = `world.actions[${index}]`;
+    const decoded = decodeActionElement(element, elementDecl, template, at);
+    const { definition, tags } = decoded;
+    if (byId.has(definition.id)) {
+      throw new Error(`world.actions 目录 id 重复: ${definition.id}`);
+    }
+    const holder = nameOwner.get(definition.name);
+    if (holder !== undefined) {
+      throw new Error(
+        `world.actions 动作 name 重复: "${definition.name}"（${holder} 与 ${definition.id}；公共作用域内必须唯一）`,
+      );
+    }
+    nameOwner.set(definition.name, definition.id);
+    byId.set(definition.id, {
+      id: definition.id,
+      name: definition.name,
+      description: definition.description,
+      group: definition.group,
+      tags,
+    });
+    entries.push(byId.get(definition.id)!);
+    definitions[definition.id] = compileDefinition(definition, template);
+    raw[definition.id] = definition;
+  }
+
+  return { present: true, entries, byId, definitions, raw };
+}
+
+/**
+ * 从世界实例树读取并编译 world.actions（装配/续档/整代校验/动作执行共用）。
+ * 缺键 = 空动作集（present=false）。
+ */
+export function compileWorldActions(
+  world: Record<string, unknown>,
+  template: VarsTemplate,
+): CompiledActionSet {
+  const rawElements = world["actions"];
+  if (rawElements === undefined) return emptyActionSet(false);
+  if (!Array.isArray(rawElements)) throw new Error("world.actions 必须是数组");
+  if (rawElements.length === 0) {
+    // 空数组也校验模板声明形态（声明存在但类型不是结构化数组 = 拒装）
+    actionElementDecl(template, true);
+    return emptyActionSet(true);
+  }
+  return compileActionElements(rawElements, template);
 }
 
 /**
@@ -364,40 +559,4 @@ export function renderActionNotice(
 ): string {
   const targetText = targetNames.length === 0 ? "无目标" : targetNames.join("、");
   return template.split("{actor}").join(actorName).split("{target}").join(targetText);
-}
-
-// ---------------------------------------------------------------------------
-// 容器
-// ---------------------------------------------------------------------------
-
-/**
- * 档内动作表容器（纯内存）：构造时按档内模板解析校验；saveData 供整代提交，
- * restoreData 供错误再同步/回溯。对象身份保持，模板在构造时固化。
- */
-export class ActionsStore {
-  private data: ActionsFile;
-  private parsed: ParsedActionsFile;
-
-  constructor(data: unknown, readonly template: VarsTemplate) {
-    this.data = structuredClone(ActionsFileSchema.parse(data));
-    this.parsed = parseActionsFile(this.data, template);
-  }
-
-  /** 整代提交的写盘数据源（actions.json 信封）。 */
-  saveData(): ActionsFile {
-    return this.data;
-  }
-
-  /** 数据整体替换（重新过形状 + 语义闸；违规抛错且不改动既有数据）。 */
-  restoreData(data: ActionsFile): void {
-    const next = structuredClone(ActionsFileSchema.parse(data));
-    const parsed = parseActionsFile(next, this.template);
-    this.data = next;
-    this.parsed = parsed;
-  }
-
-  /** 编译产物（按 actionId；供执行链消费）。 */
-  get compiled(): Readonly<Record<string, CompiledAction>> {
-    return this.parsed.compiled;
-  }
 }

@@ -28,10 +28,9 @@
 - 可用余额 = `bonus + (current − upgraded) × pointsPerLevel`；允许花一部分，余量留到下次。
 - `GET /api/progression` 供面板读取配置与玩家视图；面板与 NPC 共用同一 payload；子对话以折叠卡显于决策卡内。
 
-**5b-3 动作定义变量化**（真相形状变更 → 存档版本 25）
+**5b-3 动作定义变量化（续）**
 
-- 公共定义 = `world.actions` 完整元素（在 `id/name/description/group` 上加 `target/inputs/formulas/effects/notice`）；私有定义 = `characters.{cid}.vars.actions`；`actions.json` 退役，八真相文件变七；动作编辑器改编辑变量树。
-- 名字 = 执行者可见作用域内唯一（私有不得与公共重名；跨角色私有可同名）；写动作时读全部动作作参考。
+- 私有定义 = `characters.{cid}.vars.actions` 的同元素数组；名字 = 执行者可见作用域内唯一（私有不得与公共重名；跨角色私有可同名）；写动作时读全部动作作参考。
 - 决策包标记 `actionId` → `action`（名称），私有优先解析（adr/0020）。
 
 **5b-4 技能线**
@@ -50,7 +49,7 @@
 
 ### P2-7 设计定案：测试世界包 + 端到端验证
 
-- **测试包 = 新类 DND 世界观新包**（不动 baitan 做验证包）；包内容由人类主导逐步设计（TAG 挂载方案、变量模板、动作、状态栏模板均为提示词/内容设计工作），AI 不自主生成；系统侧文件通道：`tags.json` / `vars-template.json` / `vars-tags.json` / `actions.json` / `prompts/placeholders.json` 已落地；`statusbar.json` 随 P2-6 落地。
+- **测试包 = 新类 DND 世界观新包**（不动 baitan 做验证包）；包内容由人类主导逐步设计（TAG 挂载方案、变量模板、动作、状态栏模板均为提示词/内容设计工作），AI 不自主生成；系统侧文件通道：`tags.json` / `vars-template.json` / `vars-tags.json` / `world.json`（动作定义 = `world.actions`） / `prompts/placeholders.json` 已落地；`statusbar.json` 随 P2-6 落地。
 - **baitan 保持示例基线**（物品 describe/effects + 一个攻击动作示例 + 最小 stats 数值），不做平衡性内容扩展。
 - 自动化验证走四层套件（各阶段出口）；**真实 LLM 冒烟由人类手动跑**（密钥 + 重启服务 + 新建会话；存档版本不符拒载是设计特性）。
 

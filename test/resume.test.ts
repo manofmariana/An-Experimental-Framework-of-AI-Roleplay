@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { createGameSession, resumeGameSession } from "../src/application/sessionFactory.js";
 import type { GameSession } from "../src/application/gameSession.js";
 import { SaveLoadError } from "../src/truth/validation/errors.js";
-import { buildWorldActionsTree, TEST_VARS_TEMPLATE_RAW } from "./builders/index.js";
+import { ACTION_VARS_TEMPLATE_RAW, buildWorldActionsTree } from "./builders/index.js";
 import { SessionHarness } from "./harness/session.js";
 
 // ---------------------------------------------------------------------------
@@ -22,7 +22,7 @@ h.setupWorld("baitan", [
 const options = (runId: string) => h.sessionOptions(runId, { rollDice: () => 10 });
 
 describe("resumeGameSession 新版存档", () => {
-  it("空目录初始化 Generation 布局（CURRENT + generations/000001/ 八文件），随后可纯数据 resume", () => {
+  it("空目录初始化 Generation 布局（CURRENT + generations/000001/ 七文件），随后可纯数据 resume", () => {
     const runId = `test-resume-${process.pid}-new`;
     const dir = path.join(h.saveDir, runId);
     fs.mkdirSync(dir, { recursive: true });
@@ -30,7 +30,7 @@ describe("resumeGameSession 新版存档", () => {
     const resumed = resumeGameSession(h.configs, runId, undefined, options(runId));
     assert.equal(resumed.worldTime, createdSession.worldTime); assert.equal(resumed.turnCount, 0); assert.equal(resumed.getEvents().length, 0);
     assert.equal(fs.readFileSync(path.join(dir, "CURRENT"), "utf8"), "000001");
-    for (const file of ["world.json", "events.json", "characters.json", "lores.json", "archive.json", "sys.json", "prompts.json", "actions.json"]) {
+    for (const file of ["world.json", "events.json", "characters.json", "lores.json", "archive.json", "sys.json", "prompts.json"]) {
       const data = JSON.parse(h.readGenerationFile(runId, "current", file)) as { schema_version?: unknown };
       // schema_version 单点化：只有 sys.json 盖章
       if (file === "sys.json") assert.equal(typeof data.schema_version, "number");
@@ -63,7 +63,7 @@ describe("resumeGameSession 新版存档", () => {
     );
   });
 
-  it("世界包 actions.json 随新档落 Generation 1，续档保留档内副本", () => {
+  it("world.actions 定义随新档落 Generation 1，续档保留档内副本", () => {
     const worldId = `actions-world-${process.pid}`;
     const actions = {
       actions: {
@@ -83,30 +83,27 @@ describe("resumeGameSession 新版存档", () => {
       { id: "C1001", name: "甲", timer: 0 },
     ], {
       actions,
-      varsTemplate: {
-        ...TEST_VARS_TEMPLATE_RAW,
-        world: { children: { ...TEST_VARS_TEMPLATE_RAW.world.children, actions: { array: { type: "action" } } } },
-        types: { action: { children: { id: "string", name: "string", description: "string", group: "boolean" } } },
-      },
+      varsTemplate: ACTION_VARS_TEMPLATE_RAW,
       world: buildWorldActionsTree(["drain"]),
     });
     const runId = `test-resume-${process.pid}-actions`;
     fs.mkdirSync(path.join(h.saveDir, runId), { recursive: true });
     createGameSession(h.configs, runId, undefined, worldId, h.sessionOptions(runId, { rollDice: () => 10 }));
-    const stored = JSON.parse(h.readGenerationFile(runId, "current", "actions.json")) as {
-      actions: Record<string, { name: string }>;
+    const stored = JSON.parse(h.readGenerationFile(runId, "current", "world.json")) as {
+      world: { actions: { name: { value: string } }[] };
     };
-    assert.equal(stored.actions["drain"]?.name, "吸取");
+    assert.equal(stored.world.actions[0]?.name.value, "吸取");
+    assert.equal(fs.existsSync(path.join(h.saveDir, runId, "generations", "000001", "actions.json")), false);
 
     const resumed = h.resumeSession(runId);
     assert.equal(resumed.turnCount, 0);
-    const afterResume = JSON.parse(h.readGenerationFile(runId, "current", "actions.json")) as {
-      actions: Record<string, { name: string }>;
+    const afterResume = JSON.parse(h.readGenerationFile(runId, "current", "world.json")) as {
+      world: { actions: { name: { value: string } }[] };
     };
-    assert.equal(afterResume.actions["drain"]?.name, "吸取");
+    assert.equal(afterResume.world.actions[0]?.name.value, "吸取");
   });
 
-  it("世界包 actions.json 语义非法 → 新档拒装", () => {
+  it("world.actions 定义语义非法 → 新档拒装", () => {
     const worldId = `bad-actions-world-${process.pid}`;
     h.setupWorld(worldId, [
       { id: "C0", name: "玩家", timer: 0, isPlayer: true },
@@ -125,6 +122,8 @@ describe("resumeGameSession 新版存档", () => {
           },
         },
       },
+      varsTemplate: ACTION_VARS_TEMPLATE_RAW,
+      world: buildWorldActionsTree(["broken"]),
     });
     const runId = `test-resume-${process.pid}-bad-actions`;
     fs.mkdirSync(path.join(h.saveDir, runId), { recursive: true });

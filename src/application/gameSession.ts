@@ -7,14 +7,14 @@
  * orderGroups 串行，组内行动顺序 = initiative 变量现排（行动顺序表，acted 角色变量）；
  * 周期完成 X+1（世界变量 cycles_since_gm），X 达 N 周期末 GM，任何 GM 激活后 X 清零；
  * 标记（gm_request/leave/recall/contact/confirm）程序即时执行，全部走 StepChanges；
- * action 标记（world.actions 目录动作）在决策步内由 planActorDecision 结算（与该步同一批
+ * action 标记（world.actions 动作定义）在决策步内由 planActorDecision 结算（与该步同一批
  * changes、一次提交，不产生独立动作步）。
  * 轮游标不存快照——deriveNext 从角色变量 + archive seq 序列现推（回溯零特例）；
  * phase 不落盘（v7）——pipelineInfo 一律 phaseOf(deriveNext(...)) 现算。
  * 每步：seq++ → 归档上一步（world.json 流水线 current → archive.json）→
  * 执行本步（效果统一经效果规划器：planActorDecision/planGmAdjudication）→
  * 结果 + StepChanges（setup/effects 分段）写流水线 current → 步边界整代提交
- * （整代快照：八 Store 纯内存，提交经 CommitExecutor → GenerationRepository 一次写整
+ * （整代快照：七 Store 纯内存，提交经 CommitExecutor → GenerationRepository 一次写整
  * Generation，唯一写盘出口）。
  */
 import { z } from "zod";
@@ -56,8 +56,8 @@ import {
 } from "../scheduler/incident.js";
 import { InvitationProjection, type InvitationStepView } from "../scheduler/invitations.js";
 import { groupLocation, type SimChar } from "../scheduler/simulator.js";
-import { ActionsStore, parseActionsFile } from "../truth/actionsStore.js";
-import { isActionVisibleTo, readActionCatalog } from "../truth/actionCatalog.js";
+import { compileWorldActions, type ActionDefinition } from "../truth/actionsStore.js";
+import { isActionVisibleTo } from "../truth/actionCatalog.js";
 import { ArchiveStore, buildArchiveEntry, type ArchiveEntry } from "../truth/archive.js";
 import { CharactersStore, CharacterStateSchema, type CharacterState } from "../truth/charactersStore.js";
 import { CommitExecutor, type CommitReason } from "../truth/commitExecutor.js";
@@ -158,7 +158,7 @@ export interface PauseOptions {
 const AUTO_CONTINUE: PauseOptions = { everyStep: false, beforeGm: false, afterGm: false, afterProse: false };
 
 /**
- * 八真相 Store 成组视图 TruthStores + cloneTruth/adoptTruth/collectSave 已公共化至
+ * 七真相 Store 成组视图 TruthStores + cloneTruth/adoptTruth/collectSave 已公共化至
  * src/truth/stores.ts（session 内核与效果规划器共用）；本类只保留 liveTruth() 视图。
  */
 
@@ -176,8 +176,6 @@ export interface GameSessionDeps {
   loreStore: LoreStore;
   archive: ArchiveStore;
   promptsStore: PromptsStore;
-  /** 自定义动作定义（本期只装载与随档提交，执行链下一步接入）。 */
-  actionsStore: ActionsStore;
   proseWindowTurns: number;
   gmIntervalCycles: number;
   rollDice: DicePort;
@@ -201,7 +199,6 @@ export class GameSession {
   private readonly sys: SysStore;
   private readonly archive: ArchiveStore;
   private readonly promptsStore: PromptsStore;
-  private readonly actionsStore: ActionsStore;
   /** 内容源投影装配器（激活点逐调用现算 RenderHost，无 agent 侧缓存）。 */
   private readonly contexts: ProjectionBuilder;
   private proseWindowTurns: number;
@@ -235,7 +232,6 @@ export class GameSession {
     this.sys = deps.sysStore;
     this.archive = deps.archive;
     this.promptsStore = deps.promptsStore;
-    this.actionsStore = deps.actionsStore;
     this.contexts = new ProjectionBuilder();
     this.proseWindowTurns = deps.proseWindowTurns;
     this.gmIntervalCycles = deps.gmIntervalCycles;
@@ -313,7 +309,6 @@ export class GameSession {
       archive: this.archive,
       loreStore: this.loreStore,
       promptsStore: this.promptsStore,
-      actionsStore: this.actionsStore,
     };
   }
 
@@ -326,7 +321,6 @@ export class GameSession {
     deepFreeze(this.loreStore.saveData());
     deepFreeze(this.sys.saveData());
     deepFreeze(this.promptsStore.saveData());
-    deepFreeze(this.actionsStore.saveData());
   }
 
   /** 当前三域根引用（提交差分的 next；恒冻结后引用即不可变快照）。 */
@@ -357,7 +351,7 @@ export class GameSession {
   }
 
   /**
-   * 步边界整代提交（唯一写盘出口，live 路径）：八 Store 内存态 →
+   * 步边界整代提交（唯一写盘出口，live 路径）：七 Store 内存态 →
    * CommitPlan → CommitExecutor → 新 Generation + CURRENT 前移 → live 数据冻结。
    * 调用点：finishStep 尾 / handleStepError interrupted 分支 / create 新档首次（init）。
    * 编辑/回溯/直编不走这里——它们在 draft 上操作后经 commitTruth 提交（失败零副作用）。
@@ -393,7 +387,7 @@ export class GameSession {
 
   /**
    * 错误再同步（步内非 abort 失败 → 内存可能已偏离磁盘）：
-   * 从 CURRENT Generation 重建八 Store 数据（**对象身份保持**——GameSession 持有
+   * 从 CURRENT Generation 重建七 Store 数据（**对象身份保持**——GameSession 持有
    * Store 引用，用数据替换而非换新实例）。activation 无状态，无缓存需重建。
    */
   private rehydrate(): void {
@@ -407,9 +401,8 @@ export class GameSession {
     this.archive.restoreData(save.archive);
     this.loreStore.restoreData(save.lores);
     this.promptsStore.restoreData(save.prompts);
-    this.actionsStore.restoreData(save.actions);
     this.eventSeq = scanEventWatermark(this.events.readAll());
-    // 邀请投影重建（派生缓存：内存可能已偏离磁盘，与八 Store 同步重推）
+    // 邀请投影重建（派生缓存：内存可能已偏离磁盘，与七 Store 同步重推）
     this.invitations = this.rebuildInvitationProjection();
     this.freezeTruth();
   }
@@ -629,12 +622,13 @@ export class GameSession {
     }
   }
 
-  /** 动作结算运行时（按当前真相现建）：档内编译定义 + world.actions 目录 + 注册表 + 写值依赖。 */
+  /** 动作结算运行时（按当前真相现建）：world.actions 现算编译 + 目录条目 + 注册表 + 写值依赖。 */
   private actionRuntime(truth: TruthStores): ActionRuntime {
     const parsed = parseSys(truth.sys.saveData());
+    const compiled = compileWorldActions(truth.world.world, parsed.template);
     return {
-      definitions: truth.actionsStore.compiled,
-      catalog: readActionCatalog(truth.world.world, parsed.template),
+      definitions: compiled.definitions,
+      catalog: { entries: compiled.byId, list: compiled.entries, present: compiled.present },
       registry: parsed.tagRegistry,
       deps: varWriteDepsOf(parsed, new Set(Object.keys(truth.characters.all()))),
     };
@@ -1584,7 +1578,7 @@ export class GameSession {
   }
 
   /**
-   * 当前真相只读快照：八 Store 数据视图，commit 后恒冻结。
+   * 当前真相只读快照：七 Store 数据视图，commit 后恒冻结。
    * 查询/注入/广播共享同一 revision 根；写入会在运行期抛 TypeError（编译期由 DeepReadonly 挡）。
    */
   snapshot(): DeepReadonly<SaveSet> {
@@ -1633,22 +1627,22 @@ export class GameSession {
   }
 
   /**
-   * 动作编辑器/游玩面板的只读视图：
-   * - actions = 档内定义原样（编辑器只编辑机械定义）；
-   * - visible = 世界目录中按玩家角色 TAG/condition 可见的动作 id（游玩面板的可选集）。
+   * 动作面板的只读视图：
+   * - actions = world.actions 元素解码后的完整定义（按 id 索引；游玩面板取 name/description/target）；
+   * - visible = 同一目录按玩家角色 TAG/condition 过滤后的动作 id（可选集）。
    */
   actionsView(): {
-    actions: ReturnType<ActionsStore["saveData"]>["actions"];
+    actions: Record<string, ActionDefinition>;
     visible: string[];
   } {
     const truth = this.liveTruth();
     const parsed = parseSys(truth.sys.saveData());
-    const catalog = readActionCatalog(truth.world.world, parsed.template);
+    const compiled = compileWorldActions(truth.world.world, parsed.template);
     const player = this.playerCid(truth);
-    const visible = catalog.list
+    const visible = compiled.entries
       .filter((entry) => isActionVisibleTo(truth, player, entry, parsed.tagRegistry))
       .map((entry) => entry.id);
-    return { actions: this.actionsStore.saveData().actions, visible };
+    return { actions: { ...compiled.raw }, visible };
   }
 
   // -------------------------------------------------------------------------
@@ -1671,14 +1665,15 @@ export class GameSession {
 
   /**
    * 直接编辑真相层（状态栏编辑）：整体替换 world 变量树 / characters 全表 / events 全表 /
-   * prompts 单份模板 / placeholders 占位符目录 / actions 动作表（提示词与动作编辑通道复用本入口）/
-   * sys 结构三件套（payload.sys = {varsTemplate?, varsTags?}，结构编辑档内通道）。
+   * prompts 单份模板 / placeholders 占位符目录 / sys 结构三件套
+   * （payload.sys = {varsTemplate?, varsTags?}，结构编辑档内通道）。
+   * 动作定义住在 world 变量树（world.actions），经 world 域整体替换即随变量树落账。
    * 纪律：不经过 GM 裁决。变量域（world/characters/sys）的编辑差异经 diffStateTrees
    * 净额并入当前步 StepChanges.effects 段（手动编辑不是独立变更，而是该步窗口内的又一次改写：
    * 同路径改写末条 after，新路径尾部追加），回溯随该步一并还原——语义见前端警告；
    * events 域维持 replaceAll、不进变更记录（回溯本来按 seq 截断事件，两域口径不同）；
    * prompts 域同样不进变更记录（模板不是变量路径，回溯不反向）；
-   * placeholders/actions 域同口径（定义不是变量路径，回溯不反向）。
+   * placeholders 域同口径。
    * 闸与原子性：LLM 在途拒绝；**draft 机制**——任一域校验失败 draft 直接丢弃，
    * live 内存/CURRENT/磁盘 Generation 三不变（连内存都不动）。
    * 角色集合必须与当前一致（只改内容，不增删角色——cast 由 builder 逐调用现建，无需同步）。
@@ -1687,7 +1682,7 @@ export class GameSession {
    * commit 成功后重建派生态：邀请投影全量重建 + prepareNextCommand 刷新；
    * phase 不落盘（pipelineInfo 现算，直编改调度变量后下一次查询即反映）。
    */
-  applyDirectEdit(payload: { world?: unknown; characters?: unknown; events?: unknown; prompts?: unknown; placeholders?: unknown; actions?: unknown; sys?: unknown }): void {
+  applyDirectEdit(payload: { world?: unknown; characters?: unknown; events?: unknown; prompts?: unknown; placeholders?: unknown; sys?: unknown }): void {
     if (this.llmBusy) throw new Error("LLM 运行中：请等待当前生成结束后再直接编辑");
     if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
       throw new Error("直接编辑载荷必须是对象");
@@ -1716,12 +1711,6 @@ export class GameSession {
       draft.sys.replaceStructs(payload.sys as { varsTemplate?: unknown; varsTags?: unknown; tagRegistry?: unknown });
     }
     const parsedSys = parseSys(draft.sys.saveData());
-    // actions 域：按（合并后的）档内变量模板校验动作定义，再整体替换 draft 动作表；
-    // restoreData 会再解析一次（成本可接受）——任一步失败 draft 丢弃，live/磁盘零变化
-    if (payload.actions !== undefined) {
-      const parsedActions = parseActionsFile(payload.actions, parsedSys.template);
-      draft.actionsStore.restoreData(parsedActions.raw);
-    }
     // TAG 名称校验上下文（与 GM deltas 同口径：注册名集合 + 开放类别声明；
     // cid 类别实例集 = 当前角色表键集——角色集合一致性预检保证载荷不增删角色）
     const editDeps = varWriteDepsOf(parsedSys, new Set(Object.keys(this.characters.all())));

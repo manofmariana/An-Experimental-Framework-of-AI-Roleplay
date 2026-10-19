@@ -1,14 +1,14 @@
 /**
- * Generation 布局与单一写盘屏障（八真相文件同构存档）。
+ * Generation 布局与单一写盘屏障（七真相文件同构存档）。
  *
  * 布局：
  *   save/{runId}/
  *     CURRENT                     文本文件，内容 = 6 位零填充 revision（如 "000007"）
- *     generations/{revision}/     world.json characters.json events.json lores.json archive.json sys.json prompts.json actions.json
+ *     generations/{revision}/     world.json characters.json events.json lores.json archive.json sys.json prompts.json
  *     meta.json / cache-stats.jsonl / llm-recent/ / save-meta.json   旁路产物，留 run 根，不进 Generation
  *
- * 八文件 = 四大内容根（events/lores/characters/world，末端外壳同构）+ sys 第五根
- * （结构三件套/程序计数键/pipeline）+ 独立的 archive/prompts/actions。schema_version 只在
+ * 七文件 = 四大内容根（events/lores/characters/world，末端外壳同构）+ sys 第五根
+ * （结构三件套/程序计数键/pipeline）+ 独立的 archive/prompts。schema_version 只在
  * sys.json 盖章——版本闸单点化，其余文件 codec 不携版本字面量。
  *
  * 磁盘写入从"每次变异立即写单文件"收敛为"步边界一次写整 Generation"：
@@ -16,8 +16,8 @@
  *
  * 原子提交流程：
  *   ① baseRevision 闸：≠ 当前 revision → RevisionConflictError（乐观并发）；
- *   ② 八文件信封序列化写入 generations/.tmp-{next}/；
- *   ③ 重读临时目录八文件并过 codec + validateSaveSet（跨文件不变量；可构造注入替换）；
+ *   ② 七文件信封序列化写入 generations/.tmp-{next}/；
+ *   ③ 重读临时目录七文件并过 codec + validateSaveSet（跨文件不变量；可构造注入替换）；
  *   ④ renameSync(.tmp-{next} → {next}) 确认正式 Generation；
  *   ⑤ 写 CURRENT.tmp → renameSync 覆盖 CURRENT（Node Windows rename 有替换语义）——
  *      外部只能观察到提交前或提交后的完整状态；
@@ -35,7 +35,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Event } from "../types.js";
-import { ActionsFileSchema, type ActionsFile } from "./actionsStore.js";
 import { ArchiveFileSchema, type ArchiveEntry } from "./archive.js";
 import { CharactersFileSchema, type CharacterState } from "./charactersStore.js";
 import { EventsFileSchema } from "./events.js";
@@ -48,8 +47,8 @@ import { RevisionConflictError, SaveLoadError } from "./validation/errors.js";
 import { validateSaveSet } from "./validation/saveSet.js";
 import { WorldFileSchema, type StateTree } from "./worldStore.js";
 
-/** 八真相文件名（Generation 目录内）：四大内容根 + sys 第五根 + 独立的 archive/prompts/actions。 */
-export const TRUTH_FILES = ["world.json", "characters.json", "events.json", "lores.json", "archive.json", "sys.json", "prompts.json", "actions.json"] as const;
+/** 七真相文件名（Generation 目录内）：四大内容根 + sys 第五根 + 独立的 archive/prompts。 */
+export const TRUTH_FILES = ["world.json", "characters.json", "events.json", "lores.json", "archive.json", "sys.json", "prompts.json"] as const;
 
 const CURRENT_FILE = "CURRENT";
 const GENERATIONS_DIR = "generations";
@@ -61,7 +60,7 @@ export function formatRevision(revision: number): string {
   return String(revision).padStart(REVISION_DIGITS, "0");
 }
 
-/** 一代存档的完整数据（八文件载荷；sys 信封含全档唯一的 schema_version 盖章）。 */
+/** 一代存档的完整数据（七文件载荷；sys 信封含全档唯一的 schema_version 盖章）。 */
 export interface SaveSet {
   /** world 变量树（纯内容根，含 time 系统分支实例） */
   world: StateTree;
@@ -72,8 +71,6 @@ export interface SaveSet {
   archive: ArchiveEntry[];
   lores: LoresFile;
   prompts: PromptsFile;
-  /** 自定义动作定义（纯定义快照；执行链在下一步接入） */
-  actions: ActionsFile;
 }
 
 export interface LoadedGeneration {
@@ -223,7 +220,7 @@ export class GenerationRepository {
   }
 
   /**
-   * 原子提交（流程见文件头注释）：临时目录写八文件 → 重读校验 → rename 确认 →
+   * 原子提交（流程见文件头注释）：临时目录写七文件 → 重读校验 → rename 确认 →
    * CURRENT.tmp → rename 切换 → best-effort 清理更旧代。返回新 revision。
    */
   commit(baseRevision: number, save: SaveSet): number {
@@ -233,10 +230,10 @@ export class GenerationRepository {
     const next = current + 1;
     const tmpDir = path.join(this.runDir, GENERATIONS_DIR, `${TMP_PREFIX}${formatRevision(next)}`);
     try {
-      // ② 八文件信封序列化写入临时目录（目标 Generation 此刻对外不可见）
+      // ② 七文件信封序列化写入临时目录（目标 Generation 此刻对外不可见）
       this.io.mkdirSync(tmpDir, { recursive: true });
       this.writeEnvelope(tmpDir, save);
-      // ③ 重读临时目录八文件 + codec 校验 + validateSaveSet（两级校验同一口径）
+      // ③ 重读临时目录七文件 + codec 校验 + validateSaveSet（两级校验同一口径）
       this.validateSaveSet(this.readSaveSet(tmpDir));
       // ④ 临时目录确认为正式 Generation
       this.io.renameSync(tmpDir, this.generationDir(next));
@@ -311,7 +308,6 @@ export class GenerationRepository {
     write("archive.json", { entries: save.archive });
     write("sys.json", save.sys);
     write("prompts.json", save.prompts);
-    write("actions.json", save.actions);
   }
 
   /**
@@ -360,7 +356,6 @@ export class GenerationRepository {
     const lores = read("lores.json", (raw) => LoresFileSchema.parse(raw));
     const archive = read("archive.json", (raw) => ArchiveFileSchema.parse(raw));
     const prompts = read("prompts.json", (raw) => PromptsFileSchema.parse(raw));
-    const actions = read("actions.json", (raw) => ActionsFileSchema.parse(raw));
     return {
       world: world.world,
       sys,
@@ -369,7 +364,6 @@ export class GenerationRepository {
       archive: archive.entries,
       lores,
       prompts,
-      actions,
     };
   }
 }

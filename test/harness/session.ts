@@ -19,8 +19,9 @@ import {
 } from "../../src/application/sessionFactory.js";
 import { packPromptsDir } from "../../src/resources/worldRepository.js";
 import type { CharacterState } from "../../src/truth/charactersStore.js";
+import type { ActionDefinition } from "../../src/truth/actionsStore.js";
 import { PROMPT_TEMPLATE_IDS, PromptsStore } from "../../src/truth/promptsStore.js";
-import { buildManifest, buildTagRegistryRaw, TEST_PLACEHOLDER_OVERRIDES, TEST_VARS_TEMPLATE_RAW } from "../builders/index.js";
+import { buildActionElement, buildManifest, buildTagRegistryRaw, TEST_PLACEHOLDER_OVERRIDES, TEST_VARS_TEMPLATE_RAW } from "../builders/index.js";
 import { FakeChatScript, type RecordedCall } from "../fakes/chatPort.js";
 import { tempDir } from "./tempDir.js";
 
@@ -65,6 +66,72 @@ const DEFAULT_INCIDENT_CONFIG = {
 
 const DUMMY_CFG: LLMConfig = { apiKey: "dummy", baseURL: "http://127.0.0.1:9", model: "m", jsonMode: false };
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** 目录元素 id（外壳 {value,tags} 或简写字符串）+ id 末端 TAG 挂载。 */
+function directoryEntryOf(raw: unknown): { id: string; tags: { name: string; level: number }[] } | null {
+  if (!isPlainObject(raw)) return null;
+  const field = raw["id"];
+  if (isPlainObject(field) && typeof field["value"] === "string") {
+    const tags = Array.isArray(field["tags"]) ? (field["tags"] as { name: string; level: number }[]) : [];
+    return { id: field["value"], tags };
+  }
+  if (typeof field === "string") return { id: field, tags: [] };
+  return null;
+}
+
+/** 定义表条目 → 完整九键定义（id 来自键名；group 缺省由 target 推导）。 */
+function definitionOf(id: string, raw: unknown): ActionDefinition {
+  if (!isPlainObject(raw)) throw new Error(`动作定义 "${id}" 必须是对象`);
+  const target = raw["target"];
+  const group = typeof raw["group"] === "boolean" ? raw["group"] : target === "group";
+  return {
+    id,
+    name: raw["name"] as string,
+    description: raw["description"] as string,
+    group,
+    target: target as ActionDefinition["target"],
+    inputs: (raw["inputs"] ?? []) as ActionDefinition["inputs"],
+    formulas: raw["formulas"] as string[],
+    effects: (raw["effects"] ?? []) as ActionDefinition["effects"],
+    notice: raw["notice"] as string,
+  };
+}
+
+/**
+ * 把 opts.actions（定义表）+ opts.world.actions（目录，含 id 末端 TAG）按 id 合并成
+ * world.json 的完整动作元素（目录顺序在前，定义表独占的 id 追加在后）。
+ * 动作定义住在 world 变量树里，不再有独立的动作文件。
+ */
+function mergeActionsIntoWorld(actions: unknown, world: unknown): unknown {
+  const table = isPlainObject(actions) && isPlainObject(actions["actions"]) ? actions["actions"] : {};
+  const worldObject = isPlainObject(world) ? { ...world } : {};
+  const directory = Array.isArray(worldObject["actions"]) ? (worldObject["actions"] as unknown[]) : [];
+  const elements: Record<string, unknown>[] = [];
+  const consumed = new Set<string>();
+  for (const raw of directory) {
+    const entry = directoryEntryOf(raw);
+    if (entry === null) {
+      elements.push(raw as Record<string, unknown>);
+      continue;
+    }
+    if (!Object.hasOwn(table, entry.id)) {
+      throw new Error(`world.actions 目录条目 "${entry.id}" 缺少定义`);
+    }
+    elements.push(buildActionElement(definitionOf(entry.id, table[entry.id]), entry.tags));
+    consumed.add(entry.id);
+  }
+  for (const [id, definition] of Object.entries(table)) {
+    if (consumed.has(id)) continue;
+    elements.push(buildActionElement(definitionOf(id, definition)));
+  }
+  if (elements.length === 0 && worldObject["actions"] === undefined) return world;
+  worldObject["actions"] = elements;
+  return worldObject;
+}
+
 export class SessionHarness {
   readonly root: string;
   readonly saveDir: string;
@@ -89,7 +156,15 @@ export class SessionHarness {
   setupWorld(
     worldId: string,
     specs: CharSpec[],
-    opts?: { varsTemplate?: unknown; effects?: unknown; actions?: unknown; world?: unknown; progression?: unknown },
+    opts?: {
+      varsTemplate?: unknown;
+      effects?: unknown;
+      /** 动作定义表（{actions: {id: 定义}}）；按 id 并入 world.json 的 actions 元素 */
+      actions?: unknown;
+      /** 初始世界树（world.actions 元素可只带 id/name/description/group 与 id tags） */
+      world?: unknown;
+      progression?: unknown;
+    },
   ): void {
     const dir = path.join(this.assetsDir, worldId);
     fs.mkdirSync(path.join(dir, "characters"), { recursive: true });
@@ -126,11 +201,11 @@ export class SessionHarness {
     if (opts?.progression !== undefined) {
       fs.writeFileSync(path.join(dir, "progression.json"), JSON.stringify(opts.progression, null, 2) + "\n");
     }
-    // 动作定义（可选世界包文件，缺省空表；装配时按档内模板解析校验）
-    fs.writeFileSync(path.join(dir, "actions.json"), JSON.stringify(opts?.actions ?? { actions: {} }, null, 2) + "\n");
-    // 初始 world 变量树（可选世界包文件；缺省 = 仅代码缺省 time 分支）
-    if (opts?.world !== undefined) {
-      fs.writeFileSync(path.join(dir, "world.json"), JSON.stringify(opts.world, null, 2) + "\n");
+    // 初始 world 变量树（可选世界包文件；缺省 = 仅代码缺省 time 分支）。
+    // 动作定义随世界树落账：opts.actions 的定义表按 id 并入世界 actions 元素（保留目录顺序与 id TAG）。
+    const mergedWorld = mergeActionsIntoWorld(opts?.actions, opts?.world);
+    if (mergedWorld !== undefined && (opts?.world !== undefined || opts?.actions !== undefined)) {
+      fs.writeFileSync(path.join(dir, "world.json"), JSON.stringify(mergedWorld, null, 2) + "\n");
     }
     for (const spec of specs) {
       const file = spec.isPlayer === true
@@ -212,7 +287,7 @@ export class SessionHarness {
     return this.readGenerationFile(runId, "current", file);
   }
 
-  /** 写一代 Generation（generations/{rev}/ 八文件 JSON + CURRENT 指向；fixture 迁移一次性收口）。 */
+  /** 写一代 Generation（generations/{rev}/ 七文件 JSON + CURRENT 指向；fixture 迁移一次性收口）。 */
   writeGeneration(dir: string, rev: number, files: Record<string, unknown>): void {
     const name = String(rev).padStart(6, "0");
     const genDir = path.join(dir, "generations", name);

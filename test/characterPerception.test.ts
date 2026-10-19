@@ -19,7 +19,6 @@ import { WorldStore } from "../src/truth/worldStore.js";
 import {
   buildCharacterState,
   buildManifest,
-  buildActionsStore,
   buildPromptsStore,
   buildProjectionHost,
   buildSysFile,
@@ -78,7 +77,6 @@ function truth() {
     archive: new ArchiveStore(),
     loreStore: LoreStore.initFrom([]),
     promptsStore: buildPromptsStore(),
-    actionsStore: buildActionsStore(),
   };
 }
 

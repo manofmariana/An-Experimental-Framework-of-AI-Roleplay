@@ -6,7 +6,7 @@
  * 反转旧 effects 后用同一规划器生成新 effects（见 gameSession.ts editResult）。
  *
  * 统一处理：working set 追加（言行条目 + 标记派生的系统通知条目）、relations、普通行动
- * acted、动作标记（world.actions 目录动作在该步内结算：目标/可见性/输入/公式/effects/
+ * acted、动作标记（world.actions 动作定义在该步内结算：目标/可见性/输入/公式/effects/
  * action_used/动作通知，见 actionEffects.ts）、邀请接受/拒绝（confirm/还原 timer + 清频道）、
  * markers（gm_request/leave/recall/contact；游离 confirm 忽略）。处理顺序 =
  * relations → acted/邀请应答 → action → 其它标记。

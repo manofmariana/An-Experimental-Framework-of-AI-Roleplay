@@ -1,4 +1,4 @@
-﻿import assert from "node:assert/strict";
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -7,20 +7,22 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { SessionCoordinator } from "../src/application/sessionCoordinator.js";
 import { resolveUserDirectories } from "../src/resources/userDirectories.js";
 import { createApiHandler, type ApiDeps } from "../src/server/http/router.js";
-import { buildTagRegistryRaw } from "./builders/index.js";
+import type { ActionDefinition } from "../src/truth/actionsStore.js";
+import { ACTION_VARS_TEMPLATE_RAW, buildActionElement, buildTagRegistryRaw } from "./builders/index.js";
 import { tempDir } from "./harness/tempDir.js";
 
 // ---------------------------------------------------------------------------
 // actions API（integration 层，route + envelope）：
-// GET 双模式（session = 档内动作表 / pack = 世界包 actions.json，缺文件 = 空表）；
-// PUT 档内 = 先语义校验（失败 400 零落盘）再 applyDirectEdit（应答 note + revision）；
-// PUT 包基线 = 同闸后原子写 actions.json + markStale（新会话生效）；包不存在 404。
+// GET 双模式（session = 活跃会话 world.actions / pack = 世界包 world.json 经模板编译）；
+// PUT 已停用：一律 400（动作定义经状态编辑器维护），不写文件、不触达协调器。
 // ---------------------------------------------------------------------------
 
-/** 合法动作定义（target=character：{actor} 输入 + {target} 效果）。 */
-const ATTACK = {
+/** 合法动作定义（完整九键；target=single：{actor} 输入 + {target} 效果）。 */
+const ATTACK: ActionDefinition = {
+  id: "attack",
   name: "攻击",
   description: "对目标造成伤害",
+  group: false,
   target: "single",
   inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP.current" }],
   formulas: ["max(1, 1d6 + atk)"],
@@ -28,31 +30,26 @@ const ATTACK = {
   notice: "{actor} 攻击了 {target}",
 };
 
-/** 档内 sys 根（parseSys 合法：character 根必须有 attachtags + union tags）。 */
-const SESSION_SYS = {
-  tagRegistry: buildTagRegistryRaw(),
-  varsTemplate: {
-    world: { children: { hp: "number" } },
-    character: {
-      children: {
-        attachtags: "string_list",
-        tags: {
-          valueType: "string_list",
-          formula: {
-            op: "union",
-            terms: [{ attach: [] }, { sys: "cid" }, { sys: "location" }, { sys: "channel" }],
-          },
-        },
-        stats: {
-          children: {
-            HP: { children: { current: "number" } },
-            ATKP: { children: { current: "number" } },
-          },
+const VARS_TEMPLATE = {
+  world: ACTION_VARS_TEMPLATE_RAW.world,
+  character: {
+    children: {
+      ...ACTION_VARS_TEMPLATE_RAW.character.children,
+      stats: {
+        children: {
+          HP: { children: { current: "number" } },
+          ATKP: { children: { current: "number" } },
         },
       },
     },
-    types: {},
   },
+  types: ACTION_VARS_TEMPLATE_RAW.types,
+};
+
+/** 档内 sys 根（parseSys 合法：character 根必须有 attachtags + union tags）。 */
+const SESSION_SYS = {
+  tagRegistry: buildTagRegistryRaw(),
+  varsTemplate: VARS_TEMPLATE,
   varsTags: { world: {}, character: {} },
   effectsRegistry: { patterns: {} },
   cycles_since_gm: 0,
@@ -83,27 +80,23 @@ function mockRes(): { res: ServerResponse; out: { status: number; text: string }
 }
 
 interface StubOptions {
-  /** null = 无活跃会话（包基线模式）；PUT 模式判定仍读 activeActions。 */
-  activeActions: { actions: Record<string, unknown> } | null;
-  /** GET 档内模式的动作视图（定义 + 按玩家可见性过滤的目录 id）。省略 = 由 activeActions 推导（全部可见）。 */
-  actionsView?: { actions: Record<string, unknown>; visible: string[] } | null;
-  activeSys?: unknown;
-  revision?: number;
+  /** GET 档内模式的动作视图；null/省略 = 无活跃会话（包基线模式）。 */
+  actionsView?: { actions: Record<string, ActionDefinition>; visible: string[] } | null;
   onDirectEdit?: (payload: unknown) => void | Promise<void>;
   onMarkStale?: () => void;
 }
 
-/** 临时 assets 根 + 世界包 **setId**（含 vars-template.json 与 options.actions）。 */
-function makeAssets(setId: string, actions?: unknown): string {
+/** 临时 assets 根 + 世界包 **setId**（含 vars-template.json 与可选 world.json）。 */
+function makeAssets(setId: string, world?: unknown): string {
   const assets = tempDir("airp-actions-assets-");
   const worldDir = path.join(assets, setId);
   fs.mkdirSync(worldDir, { recursive: true });
   fs.writeFileSync(
     path.join(worldDir, "vars-template.json"),
-    JSON.stringify(SESSION_SYS.varsTemplate, null, 2) + "\n",
+    JSON.stringify(VARS_TEMPLATE, null, 2) + "\n",
   );
-  if (actions !== undefined) {
-    fs.writeFileSync(path.join(worldDir, "actions.json"), JSON.stringify(actions, null, 2) + "\n");
+  if (world !== undefined) {
+    fs.writeFileSync(path.join(worldDir, "world.json"), JSON.stringify(world, null, 2) + "\n");
   }
   return assets;
 }
@@ -122,15 +115,7 @@ function stubDeps(assetsDir: string, opts: StubOptions): ApiDeps {
   };
   return {
     coordinator: {
-      activeActions: () => opts.activeActions,
-      actionsView: () =>
-        opts.actionsView !== undefined
-          ? opts.actionsView
-          : opts.activeActions === null
-            ? null
-            : { actions: opts.activeActions.actions, visible: Object.keys(opts.activeActions.actions) },
-      activeSys: () => opts.activeSys ?? null,
-      currentRevision: opts.revision ?? 7,
+      actionsView: () => opts.actionsView ?? null,
       applyDirectEdit: opts.onDirectEdit ?? (() => {}),
       markStale: opts.onMarkStale ?? (() => {}),
     } as unknown as SessionCoordinator,
@@ -140,13 +125,10 @@ function stubDeps(assetsDir: string, opts: StubOptions): ApiDeps {
 }
 
 describe("GET /api/actions（双模式）", () => {
-  it("有活跃会话：返回档内定义 + 可见目录 id + mode=session", async () => {
+  it("有活跃会话：返回 world.actions 定义 + 可见 id + mode=session", async () => {
     const assets = makeAssets("w");
     const handle = createApiHandler(
-      stubDeps(assets, {
-        activeActions: { actions: { attack: ATTACK } },
-        actionsView: { actions: { attack: ATTACK }, visible: ["attack"] },
-      }),
+      stubDeps(assets, { actionsView: { actions: { attack: ATTACK }, visible: ["attack"] } }),
     );
     const { res, out } = mockRes();
     assert.equal(await handle(mockReq("GET", "/api/actions"), res), true);
@@ -160,36 +142,35 @@ describe("GET /api/actions（双模式）", () => {
     });
   });
 
-  it("档内 visible 按玩家可见性过滤（定义原样供编辑器）", async () => {
+  it("档内 visible 按玩家可见性过滤（定义全量供面板）", async () => {
     const assets = makeAssets("w");
     const handle = createApiHandler(
       stubDeps(assets, {
-        activeActions: { actions: { attack: ATTACK, secret: ATTACK } },
         actionsView: { actions: { attack: ATTACK, secret: ATTACK }, visible: ["attack"] },
       }),
     );
     const { res, out } = mockRes();
     await handle(mockReq("GET", "/api/actions"), res);
     const data = (JSON.parse(out.text) as { data: { actions: Record<string, unknown>; visible: string[] } }).data;
-    assert.deepEqual(Object.keys(data.actions), ["attack", "secret"], "编辑器拿到全部定义");
+    assert.deepEqual(Object.keys(data.actions), ["attack", "secret"], "面板拿到全部定义");
     assert.deepEqual(data.visible, ["attack"], "游玩面板只拿可见 id");
   });
 
-  it("无活跃会话：读世界包 actions.json（?set= 定位）+ mode=pack；visible = 全部定义 id；缺文件 = 空动作表", async () => {
+  it("无活跃会话：读世界包 world.json 经模板编译（?set= 定位）+ mode=pack；visible = 全部目录 id；缺文件 = 空动作表", async () => {
     const root = tempDir("airp-actions-pack-");
-    for (const [setId, actions] of [
-      ["with-actions", { actions: { attack: ATTACK } }],
+    for (const [setId, world] of [
+      ["with-actions", { actions: [buildActionElement(ATTACK)] }],
       ["empty", undefined],
     ] as const) {
       const dir = path.join(root, setId);
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(
         path.join(dir, "vars-template.json"),
-        JSON.stringify(SESSION_SYS.varsTemplate, null, 2) + "\n",
+        JSON.stringify(VARS_TEMPLATE, null, 2) + "\n",
       );
-      if (actions !== undefined) fs.writeFileSync(path.join(dir, "actions.json"), JSON.stringify(actions));
+      if (world !== undefined) fs.writeFileSync(path.join(dir, "world.json"), JSON.stringify(world));
     }
-    const handle = createApiHandler(stubDeps(root, { activeActions: null }));
+    const handle = createApiHandler(stubDeps(root, {}));
 
     const first = mockRes();
     await handle(mockReq("GET", "/api/actions?set=with-actions"), first.res);
@@ -206,9 +187,20 @@ describe("GET /api/actions（双模式）", () => {
     assert.deepEqual(JSON.parse(second.out.text).data, { actions: {}, visible: [], mode: "pack" });
   });
 
+  it("包基线 world.actions 定义非法：400（不返回半成品）", async () => {
+    const assets = makeAssets("w", {
+      actions: [buildActionElement({ ...ATTACK, formulas: ["nope"] })],
+    });
+    const handle = createApiHandler(stubDeps(assets, {}));
+    const { res, out } = mockRes();
+    await handle(mockReq("GET", "/api/actions?set=w"), res);
+    assert.equal(out.status, 400);
+    assert.equal((JSON.parse(out.text) as { error: { code: string } }).error.code, "VALIDATION_ERROR");
+  });
+
   it("包不存在：404 WORLD_SET_NOT_FOUND", async () => {
     const assets = makeAssets("w");
-    const handle = createApiHandler(stubDeps(assets, { activeActions: null }));
+    const handle = createApiHandler(stubDeps(assets, {}));
     const { res, out } = mockRes();
     await handle(mockReq("GET", "/api/actions?set=nope"), res);
     assert.equal(out.status, 404);
@@ -216,99 +208,31 @@ describe("GET /api/actions（双模式）", () => {
   });
 });
 
-describe("PUT /api/actions（档内模式）", () => {
-  it("校验失败 400 零落盘（不触达协调器）", async () => {
-    let called = 0;
-    const assets = makeAssets("w");
-    const handle = createApiHandler(
-      stubDeps(assets, {
-        activeActions: { actions: {} },
-        activeSys: SESSION_SYS,
-        onDirectEdit: () => {
-          called += 1;
-        },
-      }),
-    );
-    const { res, out } = mockRes();
-    const invalid = { actions: { attack: { ...ATTACK, formulas: ["nope"] } } };
-    await handle(mockReq("PUT", "/api/actions", invalid), res);
-    assert.equal(out.status, 400);
-    assert.equal((JSON.parse(out.text) as { error: { code: string } }).error.code, "VALIDATION_ERROR");
-    assert.match((JSON.parse(out.text) as { error: { message: string } }).error.message, /nope/);
-    assert.equal(called, 0);
-  });
-
-  it("合法：applyDirectEdit({actions}) + 应答 {note:'已保存', revision}", async () => {
-    let captured: unknown = null;
-    const assets = makeAssets("w");
-    const handle = createApiHandler(
-      stubDeps(assets, {
-        activeActions: { actions: {} },
-        activeSys: SESSION_SYS,
-        revision: 12,
-        onDirectEdit: (payload) => {
-          captured = payload;
-        },
-      }),
-    );
-    const { res, out } = mockRes();
-    const body = { actions: { attack: ATTACK } };
-    await handle(mockReq("PUT", "/api/actions", body), res);
-    assert.equal(out.status, 200);
-    // payload.actions = 整份 actions.json 文件（GameSession 侧 parseActionsFile 的输入）
-    assert.deepEqual(captured, { actions: body });
-    assert.deepEqual(JSON.parse(out.text), { ok: true, data: { note: "已保存", revision: 12 } });
-  });
-});
-
-describe("PUT /api/actions（包基线模式）", () => {
-  it("合法：原子写 actions.json + markStale + 应答「新会话生效」", async () => {
+describe("PUT /api/actions（已停用）", () => {
+  it("一律 400 并说明经状态编辑器维护；不写文件、不触达协调器", async () => {
+    let edited = 0;
     let stale = 0;
-    const root = tempDir("airp-actions-put-");
-    const worldDir = path.join(root, "w");
-    fs.mkdirSync(worldDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(worldDir, "vars-template.json"),
-      JSON.stringify(SESSION_SYS.varsTemplate, null, 2) + "\n",
-    );
+    const assets = makeAssets("w", { actions: [buildActionElement(ATTACK)] });
     const handle = createApiHandler(
-      stubDeps(root, { activeActions: null, onMarkStale: () => (stale += 1) }),
+      stubDeps(assets, {
+        actionsView: { actions: { attack: ATTACK }, visible: ["attack"] },
+        onDirectEdit: () => {
+          edited += 1;
+        },
+        onMarkStale: () => {
+          stale += 1;
+        },
+      }),
     );
-    const body = { actions: { attack: ATTACK } };
     const { res, out } = mockRes();
-    await handle(mockReq("PUT", "/api/actions?set=w", body), res);
-    assert.equal(out.status, 200);
-    assert.deepEqual(JSON.parse(out.text), { ok: true, data: { note: "已保存，新会话生效" } });
-    assert.equal(stale, 1);
-    const written = JSON.parse(fs.readFileSync(path.join(worldDir, "actions.json"), "utf8")) as unknown;
-    assert.deepEqual(written, body);
-    assert.equal(fs.existsSync(path.join(worldDir, "actions.json.tmp")), false, "临时文件已 rename");
-  });
-
-  it("校验失败 400 零落盘（文件未创建/未改写）", async () => {
-    const root = tempDir("airp-actions-invalid-");
-    const worldDir = path.join(root, "w");
-    fs.mkdirSync(worldDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(worldDir, "vars-template.json"),
-      JSON.stringify(SESSION_SYS.varsTemplate, null, 2) + "\n",
-    );
-    const handle = createApiHandler(stubDeps(root, { activeActions: null }));
-    const { res, out } = mockRes();
-    await handle(
-      mockReq("PUT", "/api/actions?set=w", { actions: { attack: { ...ATTACK, extra: true } } }),
-      res,
-    );
+    const before = fs.readFileSync(path.join(assets, "w", "world.json"), "utf8");
+    await handle(mockReq("PUT", "/api/actions", { actions: { attack: ATTACK } }), res);
     assert.equal(out.status, 400);
-    assert.equal(fs.existsSync(path.join(worldDir, "actions.json")), false);
-  });
-
-  it("包不存在：404（不写盘）", async () => {
-    const root = tempDir("airp-actions-missing-");
-    const handle = createApiHandler(stubDeps(root, { activeActions: null }));
-    const { res, out } = mockRes();
-    await handle(mockReq("PUT", "/api/actions?set=nope", { actions: {} }), res);
-    assert.equal(out.status, 404);
-    assert.equal((JSON.parse(out.text) as { error: { code: string } }).error.code, "WORLD_SET_NOT_FOUND");
+    const body = JSON.parse(out.text) as { ok: false; error: { code: string; message: string } };
+    assert.equal(body.error.code, "VALIDATION_ERROR");
+    assert.match(body.error.message, /状态编辑器维护/);
+    assert.equal(edited, 0);
+    assert.equal(stale, 0);
+    assert.equal(fs.readFileSync(path.join(assets, "w", "world.json"), "utf8"), before, "包文件零改动");
   });
 });

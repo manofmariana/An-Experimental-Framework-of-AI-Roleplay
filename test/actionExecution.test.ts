@@ -47,7 +47,19 @@ const ACTION_TEMPLATE = {
     },
   },
   types: {
-    action: { children: { id: "string", name: "string", description: "string", group: "boolean" } },
+    action: {
+      children: {
+        id: "string",
+        name: "string",
+        description: "string",
+        group: "boolean",
+        target: "string",
+        inputs: { array: { children: { name: "string", path: "string" } } },
+        formulas: "string_list",
+        effects: { array: { children: { path: "string", op: "string", expr: "string" } } },
+        notice: "string",
+      },
+    },
   },
 };
 

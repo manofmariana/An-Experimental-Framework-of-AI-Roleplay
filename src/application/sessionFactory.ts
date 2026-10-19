@@ -2,7 +2,7 @@
  * 会话装配工厂：
  * 给定 configs/runId/options/worldSetId → 装配好的 GameSession 内核实例。
  * 职责 = ChatPort/adapter 装配、提示词模板档内副本装载（新档拷自世界包、续档读档）、
- * 存档 meta.json（world_set）读写、八真相 Store 初始/续档装载、无状态 activation
+ * 存档 meta.json（world_set）读写、七真相 Store 初始/续档装载、无状态 activation
  * 装配（三个 activation 各持对应 kind 的 ChatPort；上下文由投影层逐调用现算）。
  * 命令串行/会话切换在 sessionCoordinator.ts；内核步编排在 gameSession.ts。
  */
@@ -41,11 +41,10 @@ import type { ChatPort } from "../llm/chatPort.js";
 import { OpenAIChatAdapter } from "../llm/openaiChatAdapter.js";
 import { defaultDice, type DicePort } from "../ports.js";
 import { resolveUserDirectories } from "../resources/userDirectories.js";
-import { packPromptsDir, readActionsFile, readEffectsFile, readWorldInstanceFile } from "../resources/worldRepository.js";
+import { packPromptsDir, readEffectsFile, readWorldInstanceFile } from "../resources/worldRepository.js";
 import { compileIncidentConfig, type IncidentConfig } from "../scheduler/incident.js";
 import { safeSegment } from "../shared/safeSegment.js";
-import { ActionsStore } from "../truth/actionsStore.js";
-import { assertActionCatalogConsistency, readActionCatalog } from "../truth/actionCatalog.js";
+import { compileWorldActions } from "../truth/actionsStore.js";
 import { ArchiveStore } from "../truth/archive.js";
 import { CharactersStore, type CharacterState } from "../truth/charactersStore.js";
 import { EventsStore } from "../truth/events.js";
@@ -263,7 +262,6 @@ export function createGameSession(
   let loreStore: LoreStore;
   let archive: ArchiveStore;
   let promptsStore: PromptsStore;
-  let actionsStore: ActionsStore;
   if (repo.exists()) {
     // 续档：loadCurrent 逐文件 parse（类型化 SaveLoadError；当前代损坏自动回退上一代）
     const loaded = repo.loadCurrent();
@@ -297,8 +295,6 @@ export function createGameSession(
     // 续档：提示词模板与占位符目录从档内副本恢复（不再读世界包）+ 语义机检（同新档口径）
     promptsStore = new PromptsStore(save.prompts);
     validatePlaceholders(promptsStore.placeholders(), { template: parsedSys.template, registry: parsedSys.tagRegistry });
-    // 续档：动作定义从档内第八真相文件恢复，按档内模板重解析（语义闸同提交口径）
-    actionsStore = new ActionsStore(save.actions, parsedSys.template);
   } else {
     // 新档：内存组装初始状态（首次写盘 = GameSession 构造尾的 init 提交 → Generation 1）
     repo.assertNoLegacyFlat();
@@ -313,15 +309,11 @@ export function createGameSession(
     // 新档：世界包四份模板 + 占位符目录（缺文件/校验失败即拒装）拷入档内副本，随 init 提交落 Generation 1
     validatePlaceholders(packPlaceholders, { template: parsedSys.template, registry: parsedSys.tagRegistry });
     promptsStore = PromptsStore.initFrom(packTemplates, packPlaceholders);
-    // 新档：世界包动作定义可选（缺文件 = 空动作表），按档内模板解析后随 init 提交落 Generation 1
-    actionsStore = new ActionsStore(readActionsFile(worldDir) ?? { actions: {} }, parsedSys.template);
   }
   characters.ensurePlayer(playerInitial, startMinutes, parsedSys.template.characterVars);
-  // 动作目录（world.actions）× 定义加载期交叉校验：新档/续档同一口径（定义空时目录可缺省/为空）
-  assertActionCatalogConsistency(
-    actionsStore.saveData().actions,
-    readActionCatalog(world.world, parsedSys.template),
-  );
+  // world.actions 元素加载期完整编译（严格九键/id·name 唯一/group↔target/公式与路径口径）：
+  // 新档与续档同一口径，违规即拒装
+  compileWorldActions(world.world, parsedSys.template);
 
   // 无状态 activation：三个调用规则各持对应 kind 的 ChatPort + 档内 PromptsStore（每轮
   // 激活读档内模板副本与占位符目录），单一 CharacterActivation
@@ -343,7 +335,6 @@ export function createGameSession(
     loreStore,
     archive,
     promptsStore,
-    actionsStore,
     proseWindowTurns: options?.proseWindowTurns ?? DEFAULT_PROSE_WINDOW_TURNS,
     gmIntervalCycles: options?.gmIntervalCycles ?? DEFAULT_GM_INTERVAL_CYCLES,
     rollDice: options?.rollDice ?? defaultDice,
@@ -357,7 +348,7 @@ export function createGameSession(
 
 /**
  * 续档：从 save/{runId}/ 的落盘数据重建会话运行态（世界设定集按 meta.json）。
- * 数据经 GenerationRepository.loadCurrent 一次读入八 Store；本方法只转发 createGameSession。
+ * 数据经 GenerationRepository.loadCurrent 一次读入七 Store；本方法只转发 createGameSession。
  * 不触发任何 LLM 调用（纯数据操作）。
  */
 export function resumeGameSession(

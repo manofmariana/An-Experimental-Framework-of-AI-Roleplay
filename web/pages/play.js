@@ -153,7 +153,7 @@ const inputView = createPlayInput({
   onPauseChanged: () => sendPauseOptions(),
 });
 
-// 动作面板（目录动作附加到本次行动：可见集合经 GET /api/actions 取数；互斥与可用性从 store 现算）
+// 动作面板（动作定义附加到本次行动：可见集合经 GET /api/actions 取数；互斥与可用性从 store 现算）
 const actionsView = createActionsPanel({
   el,
   getState: S,

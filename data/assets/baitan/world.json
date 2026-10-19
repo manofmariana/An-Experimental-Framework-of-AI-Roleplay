@@ -3,8 +3,30 @@
     {
       "id": { "value": "attack", "tags": [] },
       "name": { "value": "攻击", "tags": [] },
-      "description": { "value": "对单个目标造成伤害", "tags": [] },
-      "group": { "value": false, "tags": [] }
+      "description": { "value": "对一名角色发起一次物理攻击，伤害 = max(1, 1d6 + 攻击力 - 目标防御)。", "tags": [] },
+      "group": { "value": false, "tags": [] },
+      "target": "single",
+      "inputs": [
+        {
+          "name": "atk",
+          "path": "characters.{actor}.vars.stats.ATKP.current"
+        },
+        {
+          "name": "def",
+          "path": "characters.{target}.vars.stats.DEFP.current"
+        }
+      ],
+      "formulas": [
+        "max(1, 1d6 + atk - def)"
+      ],
+      "effects": [
+        {
+          "path": "characters.{target}.vars.stats.HP.current",
+          "op": "-=",
+          "expr": "result1"
+        }
+      ],
+      "notice": "{actor} 攻击了 {target}"
     }
   ]
 }

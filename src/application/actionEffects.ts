@@ -9,7 +9,7 @@
  * （一次性公式只算一次；逐目标公式用该目标的输入各投各的骰）→ effects 落账（逐目标段先于
  * 一次性段，统一经 applyVarDeltas）→ action_used 置位 → 工作集动作通知（id 按 actor 区分）。
  *
- * 目录可见性 = world.actions 元素 id 末端 tags 按演员 TAG/condition 求值（truth/actionCatalog）；
+ * 可见性 = world.actions 元素 id 末端 tags 按演员 TAG/condition 求值（truth/actionCatalog）；
  * 不可见 = 决策解析失败（该步拒绝/重试）。动作通知文案在结算时渲染并随 result.action 留存，
  * 供历史/工作集投影重建，不重新读取定义。
  */

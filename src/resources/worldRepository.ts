@@ -150,22 +150,6 @@ export function readWorldInstanceFile(worldDir: string): unknown | null {
   return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
 }
 
-/** 自定义动作定义文件名（世界包可选文件；缺文件 = 空动作表）。 */
-export const ACTIONS_FILE = "actions.json";/** 读自定义动作定义原始形状（缺文件 → null，调用方按空动作表处理；JSON 损坏 → 原生解析错误）。 */
-export function readActionsFile(worldDir: string): unknown | null {
-  const file = path.join(worldDir, ACTIONS_FILE);
-  if (!fs.existsSync(file)) return null;
-  return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
-}
-
-/** 写自定义动作定义（原子写：临时文件写满后 rename 覆盖；调用方已完成形状 + 语义校验）。 */
-export function writeActionsFile(worldDir: string, content: unknown): void {
-  const file = path.join(worldDir, ACTIONS_FILE);
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(content, null, 2) + "\n", "utf8");
-  fs.renameSync(tmp, file);
-}
-
 // ---------------------------------------------------------------------------
 // 角色 manifest（结构校验在 server 路由层——schema 属 agents/character）
 // ---------------------------------------------------------------------------

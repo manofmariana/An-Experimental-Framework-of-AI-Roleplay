@@ -142,7 +142,7 @@ export const InitiativeSchema = z.object({
 export type Initiative = z.infer<typeof InitiativeSchema>;
 
 /**
- * 动作标记：把世界变量树目录（world.actions）中的一条动作附加到本轮决策。
+ * 动作标记：把世界变量树 world.actions 中的一条动作定义附加到本轮决策。
  * 动作在决策规划器内与台词/内心/relations 同批结算（效果落账、action_used 置位、
  * 工作集动作通知），不产生独立步骤；执行期按演员 TAG 二次校验目录可见性。
  * 至多一个，且只能与 gm_request 共存（决策包级约束）。
@@ -150,7 +150,7 @@ export type Initiative = z.infer<typeof InitiativeSchema>;
 export const ActionMarkerSchema = z
   .object({
     type: z.literal("action"),
-    /** 目录/动作定义 id（world.actions 元素 id 与 actions.json 键关联） */
+    /** 动作定义 id（world.actions 元素 id） */
     actionId: z.string().min(1),
     /** 目标 CID 集（至少 1；按动作 target 形态再校验 single = 恰好 1 / group = ≥1） */
     targetIds: z.array(z.string().regex(CID_PATTERN)).min(1),

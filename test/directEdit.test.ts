@@ -5,7 +5,13 @@ import { describe, it } from "node:test";
 import type { GameSession } from "../src/application/gameSession.js";
 import { GenerationRepository } from "../src/truth/generationRepository.js";
 import { projectCharacterTree, type CharacterProjectionInput } from "../src/vars/systemChar.js";
-import { buildAdjudication as gmPkg, buildEvent, buildWorldActionsTree, TEST_VARS_TEMPLATE_RAW } from "./builders/index.js";
+import {
+  ACTION_VARS_TEMPLATE_RAW,
+  buildActionElement,
+  buildAdjudication as gmPkg,
+  buildEvent,
+  buildWorldActionsTree,
+} from "./builders/index.js";
 import { SessionHarness } from "./harness/session.js";
 
 // ---------------------------------------------------------------------------
@@ -539,49 +545,57 @@ describe("档内结构编辑（sys 根 varsTemplate 替换 = 运行期扩充模�
   });
 });
 
-describe("动作定义编辑（actions 第八真相文件直编）", () => {
+describe("动作定义随 world 变量树直编（world.actions）", () => {
   /** 合法动作（target=single；world.hp 为测试模板的 number 末端）。 */
   const DRAIN = {
+    id: "drain",
     name: "推进",
     description: "机械推进一格",
+    group: false,
     target: "single",
     inputs: [],
     formulas: ["1"],
     effects: [{ path: "world.hp", op: "=", expr: "result" }],
     notice: "{actor} 推进了世界",
-  };
+  } as const;
   const ACTION_WORLD_ID = `w-edit-actions-${process.pid}`;
   h.setupWorld(ACTION_WORLD_ID, [
     { id: "C0", name: "玩家", timer: 0, isPlayer: true },
     { id: "C1001", name: "甲", timer: 0 },
   ], {
     actions: { actions: { drain: DRAIN } },
-    varsTemplate: {
-      ...TEST_VARS_TEMPLATE_RAW,
-      world: { children: { ...TEST_VARS_TEMPLATE_RAW.world.children, actions: { array: { type: "action" } } } },
-      types: { action: { children: { id: "string", name: "string", description: "string", group: "boolean" } } },
-    },
+    varsTemplate: ACTION_VARS_TEMPLATE_RAW,
     world: buildWorldActionsTree(["drain"]),
   });
 
-  it("按档内模板校验后整体替换并随整代提交落盘；目录 id 不一致/非法路径拒写且 live/磁盘零变化", () => {
-    const { session, dir } = makeSession("actions", { worldId: ACTION_WORLD_ID });
-    session.applyDirectEdit({ actions: { actions: { drain: DRAIN } } });
-    const after = session.snapshot() as unknown as {
-      actions: { actions: Record<string, { name: string }> };
-    };
-    assert.equal(after.actions.actions["drain"]?.name, "推进");
-    const loaded = new GenerationRepository(dir).loadCurrent();
-    assert.equal(loaded.save.actions.actions["drain"]?.name, "推进");
+  function worldWith(
+    base: Record<string, unknown>,
+    definition: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const world = JSON.parse(JSON.stringify(base)) as Record<string, unknown>;
+    world["actions"] = [buildActionElement(definition as never)];
+    return world;
+  }
 
-    // 目录与定义 id 集合不一致（定义多出 guard）→ 整代校验拒绝，live/磁盘不变
+  it("经 world 域整体替换随整代提交落盘；非法定义拒写且 live/磁盘零变化", () => {
+    const { session, dir } = makeSession("actions", { worldId: ACTION_WORLD_ID });
+    const baseWorld = session.getState().world as unknown as Record<string, unknown>;
+    session.applyDirectEdit({ world: worldWith(baseWorld, DRAIN) });
+    const after = session.snapshot() as unknown as {
+      world: { actions: { name: { value: string } }[] };
+    };
+    assert.equal(after.world.actions[0]?.name.value, "推进");
+    const loaded = new GenerationRepository(dir).loadCurrent();
+    assert.equal(
+      (loaded.save.world["actions"] as { name: { value: string } }[])[0]?.name.value,
+      "推进",
+    );
+
+    // 公式引用未声明标识符 → 整代 actions 编译拒绝，live/磁盘不变
     const revBefore = session.revision;
     assert.throws(
-      () =>
-        session.applyDirectEdit({
-          actions: { actions: { drain: DRAIN, guard: { ...DRAIN, name: "防御" } } },
-        }),
-      /动作目录与定义不一致/,
+      () => session.applyDirectEdit({ world: worldWith(baseWorld, { ...DRAIN, formulas: ["1 + missing"] }) }),
+      /actions 语义校验失败.*未声明的标识符 "missing"/,
     );
     assert.equal(session.revision, revBefore);
 
@@ -589,21 +603,20 @@ describe("动作定义编辑（actions 第八真相文件直编）", () => {
     assert.throws(
       () =>
         session.applyDirectEdit({
-          actions: {
-            actions: {
-              drain: { ...DRAIN, effects: [{ path: "world.time.y", op: "=", expr: "result" }] },
-            },
-          },
+          world: worldWith(baseWorld, { ...DRAIN, effects: [{ path: "world.time.y", op: "=", expr: "result" }] }),
         }),
       /时间系统分支/,
     );
     assert.equal(session.revision, revBefore);
     const afterFail = session.snapshot() as unknown as {
-      actions: { actions: Record<string, { name: string; effects: { path: string }[] }> };
+      world: { actions: { effects: { path: { value: string } }[] }[] };
     };
-    assert.equal(afterFail.actions.actions["drain"]?.effects[0]?.path, "world.hp");
+    assert.equal(afterFail.world.actions[0]?.effects[0]?.path.value, "world.hp");
     const loadedAfterFail = new GenerationRepository(dir).loadCurrent();
     assert.equal(loadedAfterFail.revision, revBefore);
-    assert.equal(loadedAfterFail.save.actions.actions["drain"]?.effects[0]?.path, "world.hp");
+    assert.equal(
+      (loadedAfterFail.save.world["actions"] as { effects: { path: { value: string } }[] }[])[0]?.effects[0]?.path.value,
+      "world.hp",
+    );
   });
 });

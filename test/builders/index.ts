@@ -6,7 +6,7 @@ import type { CharacterManifest } from "../../src/agents/character.js";
 import { ProjectionBuilder, type ProjectionInput } from "../../src/application/activationContexts.js";
 import type { ReaderRef, RenderHost } from "../../src/compile/render.js";
 import { TAG_CATEGORIES, SYSTEM_TAG_NAMES } from "../../src/tags/registry.js";
-import { ActionsStore, emptyActionsFile, type ActionsFile } from "../../src/truth/actionsStore.js";
+import type { ActionDefinition } from "../../src/truth/actionsStore.js";
 import { ArchiveStore } from "../../src/truth/archive.js";
 import { CharactersStore, type CharacterState } from "../../src/truth/charactersStore.js";
 import { EventsStore } from "../../src/truth/events.js";
@@ -119,19 +119,52 @@ export const ACTION_VARS_TEMPLATE_RAW = {
         name: "string",
         description: "string",
         group: "boolean",
+        target: "string",
+        inputs: { array: { children: { name: "string", path: "string" } } },
+        formulas: "string_list",
+        effects: {
+          array: { children: { path: "string", op: "string", expr: "string" } },
+        },
+        notice: "string",
       },
     },
   },
 };
 
-/** 解析后的动作测试模板（world.actions 目录声明）。 */
+/** 解析后的动作测试模板（world.actions 定义声明）。 */
 export function buildActionVarsTemplate(): VarsTemplate {
   return parseVarsTemplate(ACTION_VARS_TEMPLATE_RAW);
 }
 
+/** 最小完整动作定义（测试世界树的占位定义：无输入/无效果、公式常量 1）。 */
+function minimalActionDefinition(id: string, group: boolean): ActionDefinition {
+  return {
+    id,
+    name: id,
+    description: `${id} 动作`,
+    group,
+    target: group ? "group" : "single",
+    inputs: [],
+    formulas: ["1"],
+    effects: [],
+    notice: `${id} 通知`,
+  };
+}
+
+/**
+ * world.actions 元素（完整定义；id 末端可挂 TAG）：definition 的标量字段用简写，
+ * id 用外壳以承载可见性挂载。可直接写入 world.json 或按模板 normalize。
+ */
+export function buildActionElement(
+  definition: ActionDefinition,
+  tags: { name: string; level: number }[] = [],
+): Record<string, unknown> {
+  return { ...definition, id: { value: definition.id, tags } };
+}
+
 /**
  * 初始 world 变量树（world.json 载荷形状）：actions 目录 + 可选 time 缺省。
- * tagsById 提供 id 末端 TAG 挂载（可见性测试）。
+ * 每个 id 生成一份完整定义（group 与 target 一致）；tagsById 提供 id 末端 TAG 挂载。
  */
 export function buildWorldActionsTree(
   ids: readonly string[],
@@ -139,12 +172,9 @@ export function buildWorldActionsTree(
   groupById: Record<string, boolean> = {},
 ): Record<string, unknown> {
   return {
-    actions: ids.map((id) => ({
-      id: { value: id, tags: tagsById[id] ?? [] },
-      name: { value: id, tags: [] },
-      description: { value: `${id} 动作`, tags: [] },
-      group: { value: groupById[id] ?? false, tags: [] },
-    })),
+    actions: ids.map((id) =>
+      buildActionElement(minimalActionDefinition(id, groupById[id] ?? false), tagsById[id] ?? []),
+    ),
   };
 }
 
@@ -329,7 +359,7 @@ export function buildLoreEntry(id: string, content: string, tags: { name: string
   return { id: { value: id, tags: [] }, content: { value: content, tags } };
 }
 
-/** 全内存八真相 Store（投影层/activation 直构造测试用；characters 缺省 = 仅玩家 C0）。 */
+/** 全内存七真相 Store（投影层/activation 直构造测试用；characters 缺省 = 仅玩家 C0）。 */
 export function buildTruthStores(overrides?: {
   characters?: Record<string, CharacterState>;
   events?: Event[];
@@ -343,8 +373,7 @@ export function buildTruthStores(overrides?: {
   const archive = new ArchiveStore();
   const loreStore = LoreStore.initFrom(overrides?.lores ?? []);
   const promptsStore = buildPromptsStore();
-  const actionsStore = buildActionsStore();
-  return { world, sys, characters, events, archive, loreStore, promptsStore, actionsStore };
+  return { world, sys, characters, events, archive, loreStore, promptsStore };
 }
 
 /** 投影层 RenderHost（activation 渲染/投影取数断言用；input 覆盖合并进 ProjectionInput）。 */
@@ -378,13 +407,8 @@ export function buildPromptsStore(): PromptsStore {
   return new PromptsStore(buildPromptsFile());
 }
 
-/** 最小合法内存 ActionsStore（TruthStores 字面量测试用；空动作表 + 测试模板）。 */
-export function buildActionsStore(data: ActionsFile = emptyActionsFile()): ActionsStore {
-  return new ActionsStore(data, buildVarsTemplate());
-}
-
 /**
- * 整代存档（Generation 八文件载荷）：缺省 = 刚建会话的空档（seq=0、无进行中步、仅玩家 C0），
+ * 整代存档（Generation 七文件载荷）：缺省 = 刚建会话的空档（seq=0、无进行中步、仅玩家 C0），
  * 即可提交态基线；各违规用例用 overrides 精准打破一条。
  */
 export function buildSaveSet(overrides?: Partial<SaveSet>): SaveSet {
@@ -396,7 +420,6 @@ export function buildSaveSet(overrides?: Partial<SaveSet>): SaveSet {
     archive: [],
     lores: { entries: [], changelog: [] },
     prompts: buildPromptsFile(),
-    actions: emptyActionsFile(),
     ...overrides,
   };
 }

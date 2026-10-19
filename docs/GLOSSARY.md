@@ -151,8 +151,8 @@ _Avoid_: vars 扁平表（已废除）
 _Avoid_: 按实例实际形态推断结构
 
 **Content Roots（内容根 / 五根）**:
-存档数据的根分类：**四大内容根** events / lores / characters / world 全部同构——末端一律 {value, tags, formula?} 外壳、容器级联、路径路由（首段即根）、逐末端 TAG 过滤共用引擎同一套实现，四大根视为广义变量；**sys = 独立第五根**（sys.json：档内结构三件套 tagRegistry/varsTemplate/varsTags + 程序计数键 + pipeline + 全档唯一的 schema_version 盖章），不开放 GM deltas、不做内容过滤。archive.json、prompts.json 与 actions.json 是独立文件，不在五根分类内。事件元素与 lore 条目的结构 = 系统固定结构（代码内登记供机检）；world/characters 的结构 = 变量模板声明。
-_Avoid_: 把 sys 当内容根参与 TAG 过滤；把 archive/prompts/actions 算作内容根
+存档数据的根分类：**四大内容根** events / lores / characters / world 全部同构——末端一律 {value, tags, formula?} 外壳、容器级联、路径路由（首段即根）、逐末端 TAG 过滤共用引擎同一套实现，四大根视为广义变量；**sys = 独立第五根**（sys.json：档内结构三件套 tagRegistry/varsTemplate/varsTags + 程序计数键 + pipeline + 全档唯一的 schema_version 盖章），不开放 GM deltas、不做内容过滤。archive.json 与 prompts.json 是独立文件，不在五根分类内。事件元素与 lore 条目的结构 = 系统固定结构（代码内登记供机检）；world/characters 的结构 = 变量模板声明。
+_Avoid_: 把 sys 当内容根参与 TAG 过滤；把 archive/prompts 算作内容根
 
 **Placeholder（占位符）**:
 提示词动态注入的唯一通道，全声明式、**定义读者无关**：定义 = {内容源二分类, 段列}（静态文本/条目）——**程序组装类**（source 在场，封闭枚举；每个组装源暴露 content/owner 两个固定可调用末端，命名路径 `{<source>.content}` / `{<source>.owner}`）｜ **本地落盘四根**（source 缺省，路径首段即根 events/lores/characters/world，模板直接写全路由链路径如 `{events[*].content}`）。取数范围由投影层按读者供给（四根全量供给、引擎逐末端过滤；仅 prose 读者两处取数截取 = 事件滑窗与 lores 参与者触发集），同一占位符跨对象复用；存于档内副本 `prompts.json` 的 `placeholders` 键（出厂基线 = 世界包 `prompts/placeholders.json`，缺文件/校验失败拒装；Web「提示词」页编辑 = nameplate 陈列 ↔ 编辑子页面 + 模板字段「引用」级联寻路插入原子 chip（菜单顶层两大类 = 路径 / 程序；存储仍为 `{路径}` 纯文本；**source 无手选控件——保存时由全部路径调用推导**，组装类全同一 source 且不混落盘根，本地预检 + 服务端机检同口径），双模式——档内副本保存后下一轮激活生效、包基线新会话生效，整份提交过编辑期机检，失败零落盘）。落盘根遍历 = 引擎沿路由链找差异点自动归并；条目 = 放行/不放行两侧缺省注入（放行框的路径调用 = 该条目允许的调用集）+ 各侧"匹配记号集 → 模板"精确匹配分支与缺省兜底；遍历序前置/置后两选项（置后条目首位轴须一致，编辑期机检）；**条目段可携 identity:false = 关闭本段身份替换后处理**（缺省 = 做；需要直接输出 @CID/cid 原文的条目使用）。代码只保留两层非占位符逻辑：内容源投影（取数语义与派生逻辑）与身份替换后处理（events 根 string 末端经引擎过 cid 模式）；输出保留 @CID。
@@ -167,12 +167,12 @@ _Avoid_: 按对象分注册表/取数逻辑散落在 activation
 _Avoid_: 模型自选模板；按对象分占位符注册表
 
 **Action（自定义动作）**:
-数值规则的纯机械执行单元，经 DecisionPackage 的 `action` 标记随该角色这一步结算（不单独成步、不消耗回合、不动 acted/timer）：目标形态/可见性/计次校验 → 输入按 `{actor}`/`{target}` 读绝对真值路径 → `formulas` 求值（骰按目标逐个消费）→ effects 经 applyVarDeltas → `action_used` 置位 → 工作集通知（`notice:action:{cid}`）。契约 = {name, description, target: single|group, inputs[{name, path}], formulas[], effects[{path, op: =|+=|-=, expr?}], notice}，档内副本 = 第八真相文件 actions.json（世界包可选，缺文件 = 空动作表）；第 i 个公式结果 = `result{i}`，`result` 是 result1 别名；一次性公式 = 无骰且不引用 `{target}` 输入，逐目标效果可用全部输入/结果，一次性效果只能用一次性输入与一次性结果。编辑含动作的步 = 重投。可见性见 **Action Catalog**；目录与定义 id 集合交叉校验。`action_used` 与 acted 同点复位，每轮至多一个动作。WebUI：游玩页折叠动作面板把标记附加到本次发送（不单独发送命令）+ 配置页动作编辑器（只改机械定义；目录经世界变量维护）。
-_Avoid_: 把动作当独立命令/独立步；动作与 leave/contact 等标记同现
+数值规则的纯机械执行单元，经 DecisionPackage 的 `action` 标记随该角色这一步结算（不单独成步、不消耗回合、不动 acted/timer）：目标形态/可见性/计次校验 → 输入按 `{actor}`/`{target}` 读绝对真值路径 → `formulas` 求值（骰按目标逐个消费）→ effects 经 applyVarDeltas → `action_used` 置位 → 工作集通知（`notice:action:{cid}`）。定义 = 世界变量树 `world.actions` 的结构化数组元素，契约 = 严格九键 {id, name, description, group, target: single|group, inputs[{name, path}], formulas[], effects[{path, op: =|+=|-=, expr?}], notice}；`group` 布尔（false 单体 / true 群体）与同元素 `target` 一致，`id` 与 `name` 在公共作用域内各自唯一。装配/续档/整代提交按档内变量模板现算编译（公式闭包 + 绝对真值路径口径）；第 i 个公式结果 = `result{i}`，`result` 是 result1 别名；一次性公式 = 无骰且不引用 `{target}` 输入，逐目标效果可用全部输入/结果，一次性效果只能用一次性输入与一次性结果。定义随 `world.json` 落账与回溯。编辑含动作的步 = 重投。可见性见 **Action Catalog**。`action_used` 与 acted 同点复位，每轮至多一个动作。WebUI：游玩页折叠动作面板把标记附加到本次发送（不单独发送命令）；定义经状态编辑器维护。
+_Avoid_: 把动作当独立命令/独立步；动作与 leave/contact 等标记同现；把动作定义当独立真相文件
 
 **Action Catalog（动作目录）**:
-世界变量树的约定子树 `world.actions`（结构化数组，元素 `id/name/description/group`；`group` 布尔 = false 单体 / true 群体，与定义的 target 交叉校验）；元素 `id` 末端的 tags（含 condition）是可见性闸，按角色读者有效 TAG 集求值——不可见 = 看不到也不能选/不能用。与 actions.json 定义按 id 关联并在装配/提交时交叉校验（id 集合多/少都拒）；角色 activation 的动作目录经占位符路径 `{world.actions[*]…}` 按读者 TAG 过滤（不可见条目整条丢弃），玩家动作面板的 `visible` 同口径。消耗/门槛（如 MP>50）用 TAG condition 表达，不设专门机制。
-_Avoid_: 把目录当机械定义（公式/效果只在 actions.json）；在提示词里原样 dump 未过滤目录
+世界变量树的约定子树 `world.actions`（结构化数组）：每个元素就是一份完整定义（id/name/description/group/target/inputs/formulas/effects/notice），目录条目与机械定义同源，不做 id 集合对拍；`group` 布尔与同元素 target 一致，`id`/`name` 在公共作用域内唯一；元素 `id` 末端的 tags（含 condition）是可见性闸，按角色读者有效 TAG 集求值——不可见 = 看不到也不能选/不能用。角色 activation 的动作目录经占位符路径 `{world.actions[*]…}` 按读者 TAG 过滤（不可见条目整条丢弃），玩家动作面板的 `visible` 同口径。消耗/门槛（如 MP>50）用 TAG condition 表达，不设专门机制。
+_Avoid_: 把目录当机械定义（公式/效果就在元素内）；在提示词里原样 dump 未过滤目录
 
 **Status Bar（状态栏）**:
 （P2 规划）人类用户视角的渲染层：服务端按人类用户有效 TAG 集求值逐末端可见性（全知模式 = 权重 6 + 持强制全知（GM 同配）；拟真模式 = 对齐 isPlayer 角色；denied 数据照发、仅附标志位），前端兜底引擎遍历实时变量树——容器 = 多级菜单、末端 = 卡片，denied 渲染为模糊条（点击揭示 = 设计好的作弊，不是安全边界）。变量增删自动反映。

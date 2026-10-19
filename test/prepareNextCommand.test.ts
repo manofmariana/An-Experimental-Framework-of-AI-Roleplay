@@ -16,7 +16,6 @@ import type { VarChange } from "../src/truth/varChanges.js";
 import { WorldStore } from "../src/truth/worldStore.js";
 import {
   buildManifest,
-  buildActionsStore,
   buildPromptsStore,
   buildSysFile,
   buildVarsTemplate,
@@ -43,7 +42,6 @@ function makeTruth(): TruthStores {
     archive: new ArchiveStore(),
     loreStore: LoreStore.initFrom([]),
     promptsStore: buildPromptsStore(),
-    actionsStore: buildActionsStore(),
   };
 }
 

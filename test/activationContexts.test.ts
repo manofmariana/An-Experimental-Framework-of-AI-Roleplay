@@ -14,7 +14,6 @@ import {
   buildEvent,
   buildLoreEntry,
   buildManifest,
-  buildActionsStore,
   buildPromptsStore,
   buildSysFile,
   buildVarsTemplate,
@@ -30,7 +29,7 @@ import { factoryPromptsStore } from "./harness/session.js";
 // ① 连续两次 activation 用不同投影，第二次 prompt 不含第一次独有内容；
 // ② cast 现建（改名后下一次投影直接读到最新）；
 // ③ lore 逐次读取（改 loreStore 后 GM 投影的 lores 根反映新内容）。
-// 零服务零存档：八真相 Store 全内存构造 + fake ChatPort（decide 读档内 PromptsStore 模板）。
+// 零服务零存档：七真相 Store 全内存构造 + fake ChatPort（decide 读档内 PromptsStore 模板）。
 // ---------------------------------------------------------------------------
 
 const START: TimeAnchor = { y: 0, m: 1, d: 1, h: 8, min: 0 };
@@ -38,7 +37,7 @@ const START: TimeAnchor = { y: 0, m: 1, d: 1, h: 8, min: 0 };
 /** 出厂模板档内副本（activation 构造注入）。 */
 const FACTORY_PROMPTS = factoryPromptsStore();
 
-/** 全内存八真相 Store（与 sessionFactory 新档装配同序：NPC manifests → ensurePlayer）。 */
+/** 全内存七真相 Store（与 sessionFactory 新档装配同序：NPC manifests → ensurePlayer）。 */
 function makeTruth(options?: { visibleEvent?: string }): TruthStores {
   const start = worldTimeToMinutes(START);
   const worldTree = buildWorldTree([{ key: "白天", from: 0, to: 24 }]);
@@ -61,8 +60,7 @@ function makeTruth(options?: { visibleEvent?: string }): TruthStores {
   const loreStore = LoreStore.initFrom([buildLoreEntry("lore_a", "灯塔旧事A", [{ name: "旧闻", level: 1 }])]);
   const archive = new ArchiveStore();
   const promptsStore = buildPromptsStore();
-  const actionsStore = buildActionsStore();
-  return { world, sys, characters, events, archive, loreStore, promptsStore, actionsStore };
+  return { world, sys, characters, events, archive, loreStore, promptsStore };
 }
 
 const signal = () => new AbortController().signal;

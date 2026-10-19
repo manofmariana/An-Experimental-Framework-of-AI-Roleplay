@@ -140,7 +140,7 @@ describe("safeSegment（路径安全）", () => {
 });
 
 describe("listRuns / readRunArtifact（存档 v7 Generation 布局）", () => {
-  it("只认目录、按 mtime 倒序；Generation 内八文件 + run 根 stats 读取回环", () => {
+  it("只认目录、按 mtime 倒序；Generation 内七文件 + run 根 stats 读取回环", () => {
     const dir = tempDir("airp-runs-");
     // readRunArtifact 是纯读取（不校验版本），fixture 跟随当前 SAVE_SCHEMA_VERSION
     const v = SAVE_SCHEMA_VERSION;
@@ -155,7 +155,6 @@ describe("listRuns / readRunArtifact（存档 v7 Generation 布局）", () => {
       fs.writeFileSync(path.join(gen, "archive.json"), `{"entries":[{"seq":1,"kind":"player","result":{"input":"你好"},"changes":{"setup":[],"effects":[]}}]}`);
       fs.writeFileSync(path.join(gen, "lores.json"), `{"entries":[],"changelog":[]}`);
       fs.writeFileSync(path.join(gen, "prompts.json"), `{"templates":{},"placeholders":{}}`);
-      fs.writeFileSync(path.join(gen, "actions.json"), `{"actions":{"attack":{"name":"攻击","description":"造成伤害","target":"single","inputs":[],"formulas":["2d6"],"effects":[],"notice":"攻击"}}}`);
       fs.writeFileSync(path.join(gen, "sys.json"), `{"schema_version":${v},"tagRegistry":{},"varsTemplate":{},"varsTags":{"world":{},"character":{}},"cycles_since_gm":0,"gm_trigger":false,"gm_trigger_batch":null,"pipeline":{"seq":3,"working_set":[],"current":null}}`);
       fs.utimesSync(d, mtime, mtime);
     };
@@ -182,8 +181,6 @@ describe("listRuns / readRunArtifact（存档 v7 Generation 布局）", () => {
     const archive = readRunArtifact(dir, "run-new", "archive") as { entries: unknown[] };
     assert.equal(archive.entries.length, 1);
     assert.deepEqual(readRunArtifact(dir, "run-new", "lore"), { entries: [], changelog: [] });
-    const actions = readRunArtifact(dir, "run-new", "actions") as { actions: Record<string, { name: string }> };
-    assert.equal(actions.actions["attack"]?.name, "攻击");
     assert.deepEqual(readRunArtifact(dir, "run-new", "stats"), []); // 缺文件 → 空
     assert.throws(() => readRunArtifact(dir, "..", "events"), /非法名称/);
   });

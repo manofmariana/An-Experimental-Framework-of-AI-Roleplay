@@ -12,7 +12,6 @@ import { isDirectiveEntry, isNoticeEntry } from "../src/truth/workingSet.js";
 import { WorldStore } from "../src/truth/worldStore.js";
 import {
   buildManifest,
-  buildActionsStore,
   buildPromptsStore,
   buildSysFile,
   buildVarsTemplate,
@@ -36,7 +35,6 @@ function makeTruth(specs: (Parameters<typeof buildManifest>[0])[]): TruthStores 
     archive: new ArchiveStore(),
     loreStore: LoreStore.initFrom([]),
     promptsStore: buildPromptsStore(),
-    actionsStore: buildActionsStore(),
   };
 }
 

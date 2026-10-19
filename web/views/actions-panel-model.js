@@ -1,7 +1,7 @@
 /**
  * 游玩页动作面板纯逻辑（零 DOM 零网络，node:test 可直接 import）。
  *
- * 面板不是"执行动作"，而是**把一条目录动作附加到本次行动**：
+ * 面板不是"执行动作"，而是**把一条动作定义附加到本次行动**：
  * - 可见集合 = GET /api/actions 的 visible（后端已按玩家 TAG/condition 过滤目录）；
  * - 选中动作后按 target 形态选目标：single = 恰好 1；group = ≥1；
  * - getMarker（view 层）产出 DecisionPackage.markers 的唯一 action 标记；无选择/目标不全 = null。

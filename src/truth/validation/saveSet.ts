@@ -9,7 +9,8 @@
  * 与文件 codec 同一入口，保证任何外部可观察到的 Generation 都过同一套校验。
  *
  * v1 检查项全部提取自现状不变量；规则/UI/schema 引用闭包校验待对应实体存在后再补。
- * 动作定义表（actions）按档内变量模板做一次语义解析（公式闭包/路径口径/占位可用性）。
+ * 动作定义（world.actions 元素）按档内变量模板做一次完整编译（严格九键/公式闭包/路径口径/
+ * group ↔ target）。
  * 玩家模型不写死 C0：多个 isPlayer:true 合法（建档期恰一玩家检查是创建规则，
  * 留在 charactersStore.fromManifests，不是存档不变量）。
  *
@@ -20,8 +21,7 @@ import { evalTagsPool } from "../../vars/derived.js";
 import { parseEffectsRegistry } from "../../vars/effects.js";
 import { parseVarsTemplate, type VarsTemplate } from "../../vars/template.js";
 import { isTerminalInstance, type InstanceNode } from "../../vars/tree.js";
-import { parseActionsFile } from "../actionsStore.js";
-import { assertActionCatalogConsistency, readActionCatalog } from "../actionCatalog.js";
+import { compileWorldActions } from "../actionsStore.js";
 import { isDirectiveEntry, isNoticeEntry } from "../workingSet.js";
 import { SaveLoadError } from "./errors.js";
 
@@ -152,14 +152,12 @@ function checkTagsPools(save: SaveSet, template: VarsTemplate): void {
 }
 
 /**
- * ⑧ actions：按档内模板对动作表跑一次语义解析（形状已在文件 codec 过闸）——
- * 公式闭包、路径口径、target 占位可用性、时间分支与通配禁用；随后读 world.actions
- * 目录并与定义做 id 集合交叉校验（加载期同一口径）。失败 = 拒绝提交/加载。
+ * ⑧ actions：world.actions 元素按档内模板完整编译一次——严格九键、id/name 唯一、
+ * group ↔ target 一致、公式闭包、路径口径、时间分支与通配禁用。失败 = 拒绝提交/加载。
  */
 function checkActions(save: SaveSet, template: VarsTemplate): void {
   try {
-    parseActionsFile(save.actions, template);
-    assertActionCatalogConsistency(save.actions.actions, readActionCatalog(save.world, template));
+    compileWorldActions(save.world, template);
   } catch (error) {
     invariant(`actions 语义校验失败：${error instanceof Error ? error.message : String(error)}`);
   }

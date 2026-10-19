@@ -4,8 +4,9 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { CharacterManifestSchema } from "../src/agents/character.js";
 import { resolveWorldDir } from "../src/config.js";
-import { parseActionsFile } from "../src/truth/actionsStore.js";
+import { compileWorldActions } from "../src/truth/actionsStore.js";
 import { parseVarsTemplate } from "../src/vars/template.js";
+import { normalizeInstance } from "../src/vars/tree.js";
 import { defaultWorldTimeInstance, readWorldTime, renderTimeHeader } from "../src/vars/systemWorld.js";
 
 describe("白滩镇统一角色数据", () => {
@@ -33,7 +34,17 @@ describe("白滩镇统一角色数据", () => {
     assert.equal(item.effects, "string");
     assert.equal("buffs" in item, false);
     assert.deepEqual(raw.world.children.actions, { array: { type: "action" } });
-    assert.deepEqual(Object.keys(raw.types.action.children), ["id", "name", "description", "group"]);
+    assert.deepEqual(Object.keys(raw.types.action.children), [
+      "id",
+      "name",
+      "description",
+      "group",
+      "target",
+      "inputs",
+      "formulas",
+      "effects",
+      "notice",
+    ]);
 
     const parsed = parseVarsTemplate(raw);
     const itemDecl = parsed.types.item;
@@ -42,17 +53,20 @@ describe("白滩镇统一角色数据", () => {
     assert.equal(parsed.types.action?.children.id?.kind, "terminal");
     assert.equal(parsed.resolve("world", "actions").kind, "array");
   });
-  it("actions.json 攻击示例通过真实模板解析；world.json 目录与定义 id 一致；C0/C1001–C1003 具备最小战斗数值", () => {
+  it("world.json 的 attack 元素通过真实模板编译；actions.json 已退役；C0/C1001–C1003 具备最小战斗数值", () => {
     const dir = resolveWorldDir("baitan");
+    assert.equal(fs.existsSync(path.join(dir, "actions.json")), false, "actions.json 已退役");
     const template = parseVarsTemplate(
       JSON.parse(fs.readFileSync(path.join(dir, "vars-template.json"), "utf8")),
     );
-    const parsed = parseActionsFile(
-      JSON.parse(fs.readFileSync(path.join(dir, "actions.json"), "utf8")),
-      template,
-    );
-    const attack = parsed.compiled["attack"];
-    assert.ok(attack, "actions.json 必须包含 attack 示例");
+    const world = normalizeInstance(
+      JSON.parse(fs.readFileSync(path.join(dir, "world.json"), "utf8")),
+      template.world,
+      "world",
+    ) as Record<string, unknown>;
+    const compiled = compileWorldActions(world, template);
+    const attack = compiled.definitions["attack"];
+    assert.ok(attack, "world.json 必须包含 attack 完整定义");
     assert.equal(attack.target, "single");
     assert.equal(attack.inputs[0]?.name, "atk");
     assert.equal(attack.inputs[0]?.path, "characters.{actor}.vars.stats.ATKP.current");
@@ -61,31 +75,21 @@ describe("白滩镇统一角色数据", () => {
     assert.deepEqual(attack.formulas.map((formula) => formula.expr), ["max(1, 1d6 + atk - def)"]);
     assert.equal(attack.effects[0]?.path, "characters.{target}.vars.stats.HP.current");
     assert.equal(attack.effects[0]?.op, "-=");
-    assert.equal(parsed.raw.actions["attack"]?.notice, "{actor} 攻击了 {target}");
+    assert.equal(compiled.raw["attack"]?.notice, "{actor} 攻击了 {target}");
 
-    // world.json 初始世界树：attack 目录条目（id/name/description/group 全末端外壳）
-    const world = JSON.parse(fs.readFileSync(path.join(dir, "world.json"), "utf8")) as {
-      actions?: {
-        id: { value: string };
-        name: { value: string };
-        description: { value: string };
-        group: { value: boolean };
-      }[];
+    // world.json 初始世界树：attack 元素（id 外壳 + 完整定义字段）
+    const worldFile = JSON.parse(fs.readFileSync(path.join(dir, "world.json"), "utf8")) as {
+      actions?: Record<string, unknown>[];
     };
-    assert.ok(Array.isArray(world.actions), "world.json 必须有 actions 数组");
+    assert.ok(Array.isArray(worldFile.actions), "world.json 必须有 actions 数组");
+    const entry = worldFile.actions![0]!;
+    assert.deepEqual(entry["id"], { value: "attack", tags: [] });
+    assert.deepEqual(entry["name"], { value: "攻击", tags: [] });
+    assert.deepEqual(entry["group"], { value: false, tags: [] });
+    assert.equal(entry["target"], "single");
     assert.deepEqual(
-      world.actions!.map((entry) => ({
-        id: entry.id.value,
-        name: entry.name.value,
-        description: entry.description.value,
-        group: entry.group.value,
-      })),
-      [{ id: "attack", name: "攻击", description: "对单个目标造成伤害", group: false }],
-    );
-    assert.deepEqual(
-      world.actions!.map((entry) => entry.id.value),
-      Object.keys(parsed.raw.actions),
-      "目录 id 集合与定义 id 集合完全一致",
+      compiled.entries.map((item) => item.id),
+      ["attack"],
     );
 
     // 最小数值实例：四名角色都有 HP/MP/ATKP/DEFP 的 current/max/origin

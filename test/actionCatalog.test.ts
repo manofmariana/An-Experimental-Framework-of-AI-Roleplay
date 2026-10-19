@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-  assertActionCatalogConsistency,
-  isActionVisibleTo,
-  readActionCatalog,
-} from "../src/truth/actionCatalog.js";
-import { ActionsStore } from "../src/truth/actionsStore.js";
+import { isActionVisibleTo, readActionCatalog } from "../src/truth/actionCatalog.js";
+import { compileWorldActions, type ActionDefinition } from "../src/truth/actionsStore.js";
 import { ArchiveStore } from "../src/truth/archive.js";
 import { CharactersStore } from "../src/truth/charactersStore.js";
 import { EventsStore } from "../src/truth/events.js";
@@ -15,9 +11,9 @@ import { SysStore } from "../src/truth/sysStore.js";
 import { WorldStore } from "../src/truth/worldStore.js";
 import { parseTagRegistry } from "../src/tags/registry.js";
 import { defaultWorldTimeInstance } from "../src/vars/systemWorld.js";
-import { parseVarsTemplate } from "../src/vars/template.js";
 import {
   ACTION_VARS_TEMPLATE_RAW,
+  buildActionElement,
   buildActionVarsTemplate,
   buildManifest,
   buildPromptsStore,
@@ -28,8 +24,8 @@ import {
 } from "./builders/index.js";
 
 // ---------------------------------------------------------------------------
-// world.actions 动作目录（unit 零 IO）：结构化数组读取 / id/name/description 校验 /
-// 目录 × 定义 id 集合交叉校验 / 按角色 TAG 与 condition 的可见性求值。
+// world.actions 动作定义目录（unit 零 IO）：结构化数组读取 / 严格九键 /
+// id 与 name 唯一 / group ↔ target 同元素一致 / 按角色 TAG 与 condition 的可见性求值。
 // ---------------------------------------------------------------------------
 
 const TEMPLATE = buildActionVarsTemplate();
@@ -38,25 +34,38 @@ const REGISTRY = parseTagRegistry({
   老练: { name: "老练", condition: { path: "attachtags", op: "contains", value: "vip" } },
 });
 
-function worldOf(
-  entries: { id: string; tags?: { name: string; level: number }[]; group?: boolean; name?: unknown; description?: unknown }[],
-  extras: Record<string, unknown> = {},
-): Record<string, unknown> {
+interface EntrySpec {
+  id: string;
+  name?: string;
+  description?: string;
+  tags?: { name: string; level: number }[];
+  group?: boolean;
+}
+
+/** 最小完整定义（可覆盖 name/description/group；target 由 group 推导保持同一元素一致）。 */
+function definitionOf(entry: EntrySpec): ActionDefinition {
+  const group = entry.group ?? false;
   return {
-    actions: entries.map((entry) => ({
-      id: { value: entry.id, tags: entry.tags ?? [] },
-      name: { value: entry.name ?? entry.id, tags: [] },
-      description: { value: entry.description ?? `${entry.id} 动作`, tags: [] },
-      group: { value: entry.group ?? false, tags: [] },
-    })),
+    id: entry.id,
+    name: entry.name ?? entry.id,
+    description: entry.description ?? `${entry.id} 动作`,
+    group,
+    target: group ? "group" : "single",
+    inputs: [],
+    formulas: ["1"],
+    effects: [],
+    notice: `${entry.id} 通知`,
+  };
+}
+
+function worldOf(entries: EntrySpec[], extras: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    actions: entries.map((entry) => buildActionElement(definitionOf(entry), entry.tags ?? [])),
     ...extras,
   };
 }
 
-function makeTruth(
-  entries: { id: string; tags?: { name: string; level: number }[] }[],
-  chars: Parameters<typeof buildManifest>[0][],
-): TruthStores {
+function makeTruth(entries: EntrySpec[], chars: Parameters<typeof buildManifest>[0][]): TruthStores {
   const template = ACTION_VARS_TEMPLATE_RAW;
   const world = new WorldStore({ ...worldOf(entries), time: defaultWorldTimeInstance() });
   const sys = new SysStore(buildSysFile({ varsTemplate: template, tagRegistry: REGISTRY }));
@@ -69,25 +78,24 @@ function makeTruth(
     archive: new ArchiveStore(),
     loreStore: LoreStore.initFrom([]),
     promptsStore: buildPromptsStore(),
-    actionsStore: new ActionsStore({ actions: {} }, buildActionVarsTemplate()),
   };
 }
 
-describe("readActionCatalog（目录读取与形状）", () => {
-  it("读取 id/name/description 值 + id 末端 TAG 挂载（世界树顺序）", () => {
+describe("readActionCatalog（元素读取与形状）", () => {
+  it("读取 id/name/description/group 值 + id 末端 TAG 挂载（世界树顺序）", () => {
     const catalog = readActionCatalog(
       worldOf([
         { id: "attack", tags: [{ name: "vis", level: 1 }] },
-        { id: "guard", name: "防御", description: "减伤" },
+        { id: "guard", name: "防御", description: "减伤", group: true },
       ]),
       TEMPLATE,
     );
     assert.equal(catalog.present, true);
     assert.deepEqual(
-      catalog.list.map((entry) => [entry.id, entry.name, entry.description, entry.tags]),
+      catalog.list.map((entry) => [entry.id, entry.name, entry.description, entry.group, entry.tags]),
       [
-        ["attack", "attack", "attack 动作", [{ name: "vis", level: 1 }]],
-        ["guard", "防御", "减伤", []],
+        ["attack", "attack", "attack 动作", false, [{ name: "vis", level: 1 }]],
+        ["guard", "防御", "减伤", true, []],
       ],
     );
     assert.equal(catalog.entries.get("guard")?.name, "防御");
@@ -98,7 +106,7 @@ describe("readActionCatalog（目录读取与形状）", () => {
     assert.equal(missing.present, false);
     assert.deepEqual(missing.list, []);
     assert.throws(
-      () => readActionCatalog(worldOf([{ id: "attack" }]), buildVarsTemplate()),
+      () => readActionCatalog({ actions: worldOf([{ id: "attack" }]).actions }, buildVarsTemplate()),
       /world\.actions 目录未在变量模板中声明/,
     );
   });
@@ -115,64 +123,62 @@ describe("readActionCatalog（目录读取与形状）", () => {
     );
     assert.throws(
       () => readActionCatalog(worldOf([{ id: "attack", name: "" }]), TEMPLATE),
-      /name 必须是非空字符串/,
+      /name.*too small|定义形状非法/,
     );
     assert.throws(
       () => readActionCatalog(worldOf([{ id: "attack", description: "  " }]), TEMPLATE),
       /description 必须是非空字符串/,
     );
   });
+
+  it("严格九键：多一个键 / 少一个键都拒（错误带元素定位）", () => {
+    const world = worldOf([{ id: "attack" }]);
+    const element = (world["actions"] as Record<string, unknown>[])[0]!;
+    element["extra"] = true;
+    assert.throws(() => readActionCatalog(world, TEMPLATE), /world\.actions\[0\] 的键必须恰为/);
+
+    const missing = worldOf([{ id: "attack" }]);
+    delete (missing["actions"] as Record<string, unknown>[])[0]!["notice"];
+    assert.throws(() => readActionCatalog(missing, TEMPLATE), /缺少 \[notice\]/);
+  });
 });
 
-describe("assertActionCatalogConsistency（目录 × 定义）", () => {
-  const catalogOf = (ids: string[], groupById: Record<string, boolean> = {}) =>
-    readActionCatalog(worldOf(ids.map((id) => ({ id, group: groupById[id] ?? false }))), TEMPLATE);
-
-  it("定义与目录 id 集合完全一致 → 通过；两边都空 → 通过", () => {
-    assert.doesNotThrow(() =>
-      assertActionCatalogConsistency(
-        { attack: { target: "single" }, guard: { target: "single" } },
-        catalogOf(["attack", "guard"]),
-      ),
-    );
-    assert.doesNotThrow(() => assertActionCatalogConsistency({}, catalogOf([])));
-    assert.doesNotThrow(() => assertActionCatalogConsistency({}, readActionCatalog({}, TEMPLATE)));
+describe("compileWorldActions（同元素一致性）", () => {
+  it("group 与 target 不一致 → 拒装（false 单体 / true 群体）", () => {
+    const world = worldOf([{ id: "attack" }]);
+    const element = (world["actions"] as Record<string, unknown>[])[0]!;
+    element["group"] = true; // target 仍为 single
+    assert.throws(() => compileWorldActions(world, TEMPLATE), /group=true 与 target=single 不一致/);
   });
 
-  it("定义非空但目录缺省 → 拒装", () => {
+  it("name 在公共作用域内唯一 → 重名拒装（错误带两个 id）", () => {
     assert.throws(
-      () => assertActionCatalogConsistency({ attack: { target: "single" } }, readActionCatalog({}, TEMPLATE)),
-      /动作目录缺失/,
+      () => compileWorldActions(worldOf([{ id: "attack", name: "击打" }, { id: "guard", name: "击打" }]), TEMPLATE),
+      /动作 name 重复: "击打".*attack.*guard/,
     );
   });
 
-  it("目录多出 / 缺少定义 id → 拒装（多/少都拒）", () => {
-    assert.throws(
-      () => assertActionCatalogConsistency({ attack: { target: "single" } }, catalogOf(["attack", "guard"])),
-      /目录多出 \[guard\]，缺少 \[\]/,
-    );
-    assert.throws(
-      () =>
-        assertActionCatalogConsistency(
-          { attack: { target: "single" }, guard: { target: "single" } },
-          catalogOf(["attack"]),
-        ),
-      /目录多出 \[\]，缺少 \[guard\]/,
-    );
-    assert.throws(
-      () => assertActionCatalogConsistency({}, catalogOf(["attack"])),
-      /actions\.json 为空但 world\.actions 仍有条目/,
-    );
+  it("编译产物按 id 给 raw 定义与编译定义；空目录 = present:true 空集", () => {
+    const compiled = compileWorldActions(worldOf([{ id: "attack" }]), TEMPLATE);
+    assert.equal(compiled.present, true);
+    assert.deepEqual(Object.keys(compiled.definitions), ["attack"]);
+    assert.equal(compiled.definitions["attack"]?.formulas[0]?.expr, "1");
+    assert.deepEqual(compiled.raw["attack"], definitionOf({ id: "attack" }));
+
+    const empty = compileWorldActions({ actions: [] }, TEMPLATE);
+    assert.equal(empty.present, true);
+    assert.deepEqual(empty.entries, []);
   });
 
-  it("目录 group 与定义 target 不一致 → 拒装", () => {
-    assert.throws(
-      () =>
-        assertActionCatalogConsistency(
-          { attack: { target: "group" } },
-          catalogOf(["attack"], { attack: false }),
-        ),
-      /attack 的目录 group=false，定义 target=group/,
+  it("数组目录（buildWorldActionsTree）每项都是完整可编译定义", () => {
+    const world = { ...buildWorldActionsTree(["attack", "barrage"], {}, { barrage: true }), time: defaultWorldTimeInstance() };
+    const compiled = compileWorldActions(world, TEMPLATE);
+    assert.deepEqual(
+      compiled.entries.map((entry) => [entry.id, entry.group]),
+      [
+        ["attack", false],
+        ["barrage", true],
+      ],
     );
   });
 });

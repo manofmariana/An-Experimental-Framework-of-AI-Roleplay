@@ -1,26 +1,26 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  ActionsStore,
-  ActionsFileSchema,
-  emptyActionsFile,
-  parseActionsFile,
+  compileActionElements,
+  compileWorldActions,
   renderActionNotice,
   type ActionDefinition,
 } from "../src/truth/actionsStore.js";
 import { parseVarsTemplate, type VarsTemplate } from "../src/vars/template.js";
 
 // ---------------------------------------------------------------------------
-// actions.json 第八真相文件：形状闸 + 加载期语义（公式闭包/复数结果别名/一次性分类
-// 与效果闭包/路径口径/target 两值/时间分支与通配禁用）+ 纯内存容器回环。unit 层零 IO。
+// world.actions 动作定义：严格九键形状 + 加载期语义（公式闭包/复数结果别名/一次性分类
+// 与效果闭包/路径口径/target 两值/时间分支与通配禁用）+ 元素数组编译入口。unit 层零 IO。
 // ---------------------------------------------------------------------------
 
-/** 测试模板：world 世界根 + character 作者子树（含 number 末端、非 number 末端、结构化数组）。 */
+/** 测试模板：world 根含 actions 声明 + 世界数值末端；character 作者子树（含 number 末端、
+ *  非 number 末端、结构化数组）。 */
 const TEMPLATE_RAW = {
   world: {
     children: {
       hp: "number",
       flag: "boolean",
+      actions: { array: { type: "action" } },
     },
   },
   character: {
@@ -37,13 +37,29 @@ const TEMPLATE_RAW = {
       items: { array: { children: { hp: "number", name: "string" } } },
     },
   },
+  types: {
+    action: {
+      children: {
+        id: "string",
+        name: "string",
+        description: "string",
+        group: "boolean",
+        target: "string",
+        inputs: { array: { children: { name: "string", path: "string" } } },
+        formulas: "string_list",
+        effects: { array: { children: { path: "string", op: "string", expr: "string" } } },
+        notice: "string",
+      },
+    },
+  },
 };
 
 const template: VarsTemplate = parseVarsTemplate(TEMPLATE_RAW);
 
-/** 合法定义基线：攻击（actor 读取攻击力，target 扣 HP）。 */
-function action(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
+/** 合法定义基线：攻击（actor 读取攻击力，target 扣 HP）。group 缺省由 target 推导。 */
+function action(overrides: Record<string, unknown> = {}): ActionDefinition {
+  const merged: Record<string, unknown> = {
+    id: "attack",
     name: "攻击",
     description: "对目标造成伤害",
     target: "single",
@@ -53,10 +69,12 @@ function action(overrides: Record<string, unknown> = {}): Record<string, unknown
     notice: "{actor} 对 {target} 使用了攻击",
     ...overrides,
   };
+  if (merged["group"] === undefined) merged["group"] = merged["target"] === "group";
+  return merged as unknown as ActionDefinition;
 }
 
 /** 双输入双公式基线（actor atk / target def；result1 逐目标、result2 一次性）。 */
-function multiAction(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+function multiAction(overrides: Record<string, unknown> = {}): ActionDefinition {
   return action({
     target: "group",
     inputs: [
@@ -72,124 +90,116 @@ function multiAction(overrides: Record<string, unknown> = {}): Record<string, un
   });
 }
 
-function file(definition: Record<string, unknown>): { actions: Record<string, unknown> } {
-  return { actions: { attack: definition } };
+function compile(...definitions: ActionDefinition[]) {
+  return compileActionElements(definitions, template);
 }
 
 function expectReject(definition: Record<string, unknown>, pattern: RegExp): void {
-  assert.throws(() => parseActionsFile(file(definition), template), pattern);
+  assert.throws(() => compileActionElements([definition], template), pattern);
 }
 
-/** 断言抛出 zod 形状错误（只看抛不抛；具体措辞由 zod 决定）。 */
+/** 断言抛出形状错误（只看抛不抛；具体措辞由 zod/元素解码决定）。 */
 function expectShapeReject(raw: unknown): void {
-  assert.throws(() => parseActionsFile(raw, template));
+  assert.throws(() => compileActionElements([raw], template));
 }
 
-describe("ActionsFileSchema（形状闸）", () => {
-  it("顶层只允许 actions", () => {
-    expectShapeReject({ ...file(action()), extra: true });
-    expectShapeReject({});
-  });
-
-  it("定义只允许七个键", () => {
-    expectShapeReject(file(action({ extra: 1 })));
+describe("动作定义形状闸（严格九键）", () => {
+  it("元素只允许九个键（多一个 / 少一个都拒）", () => {
+    expectShapeReject({ ...action(), extra: 1 });
+    const missing = { ...action() } as Record<string, unknown>;
+    delete missing["notice"];
+    expectShapeReject(missing);
   });
 
   it("name/description/formulas/notice 非空（formulas 至少一项且每项非空）", () => {
-    expectShapeReject(file(action({ name: "" })));
-    expectShapeReject(file(action({ description: "" })));
-    expectShapeReject(file(action({ formulas: [] })));
-    expectShapeReject(file(action({ formulas: [""] })));
-    expectShapeReject(file(action({ formulas: undefined })));
-    expectShapeReject(file(action({ notice: "" })));
+    expectShapeReject(action({ name: "" }));
+    expectShapeReject(action({ description: "" }));
+    expectShapeReject(action({ formulas: [] }));
+    expectShapeReject(action({ formulas: [""] }));
+    expectShapeReject(action({ formulas: undefined }));
+    expectShapeReject(action({ notice: "" }));
   });
 
   it("target 只接受 single/group（旧值 none/character/characters 一律拒）", () => {
-    assert.doesNotThrow(() => parseActionsFile(file(action({ target: "single" })), template));
-    assert.doesNotThrow(() => parseActionsFile(file(action({ target: "group" })), template));
+    assert.doesNotThrow(() => compile(action({ target: "single" })));
+    assert.doesNotThrow(() => compile(action({ target: "group" })));
     for (const legacy of ["none", "character", "characters", "self", ""]) {
-      expectShapeReject(file(action({ target: legacy })));
+      expectShapeReject(action({ target: legacy }));
     }
   });
 
+  it("group 必须与 target 一致（false 单体 / true 群体）", () => {
+    expectShapeReject(action({ target: "single", group: true }));
+    expectShapeReject(action({ target: "group", group: false }));
+  });
+
   it("inputs 每项只允许 name/path，effects 每项只允许 path/op/expr", () => {
-    expectShapeReject(file(action({ inputs: [{ name: "atk", path: "world.hp", bonus: 1 }] })));
-    expectShapeReject(file(action({ effects: [{ path: "world.hp", op: "=", extra: 1 }] })));
+    expectShapeReject(action({ inputs: [{ name: "atk", path: "world.hp", bonus: 1 }] }));
+    expectShapeReject(action({ effects: [{ path: "world.hp", op: "=", extra: 1 }] }));
   });
 
   it("effects.op 只接受 =/+=/-=", () => {
-    expectShapeReject(file(action({ effects: [{ path: "world.hp", op: "*=" }] })));
+    expectShapeReject(action({ effects: [{ path: "world.hp", op: "*=" }] }));
   });
 
-  it("ActionsFileSchema 只做形状（不编公式）：非法公式可过 shape 闸", () => {
-    assert.doesNotThrow(() => ActionsFileSchema.parse(file(action({ formulas: ["2d6 +"] }))));
-  });
-
-  it("空动作表合法", () => {
-    assert.deepEqual(parseActionsFile(emptyActionsFile(), template).compiled, {});
+  it("空元素数组 = 空编译产物", () => {
+    assert.deepEqual(compileActionElements([], template).definitions, {});
+    assert.deepEqual(compileWorldActions({ actions: [] }, template).entries, []);
   });
 });
 
-describe("parseActionsFile（语义闸：公式与结果别名）", () => {
+describe("compileActionElements（语义闸：公式与结果别名）", () => {
   it("公式闭包：引用未声明的标识符 → 拒绝", () => {
     expectReject(action({ formulas: ["2d6 + atk + def"] }), /未声明的标识符 "def"/);
   });
 
   it("骰子公式 NdM 可编译，hasDice 为 true", () => {
-    const parsed = parseActionsFile(file(action({ formulas: ["3d8 + atk"] })), template);
-    assert.equal(parsed.compiled["attack"]?.formulas[0]?.expr, "3d8 + atk");
-    assert.deepEqual(parsed.compiled["attack"]?.formulas[0]?.variables, ["atk"]);
-    assert.equal(parsed.compiled["attack"]?.formulas[0]?.hasDice, true);
+    const compiled = compile(action({ formulas: ["3d8 + atk"] })).definitions["attack"]!;
+    assert.equal(compiled.formulas[0]?.expr, "3d8 + atk");
+    assert.deepEqual(compiled.formulas[0]?.variables, ["atk"]);
+    assert.equal(compiled.formulas[0]?.hasDice, true);
   });
 
   it("复数公式：按序编译，第 i 项结果标识符 = result{i}（1 起）", () => {
-    const parsed = parseActionsFile(file(multiAction()), template);
-    const compiled = parsed.compiled["attack"]!;
+    const compiled = compile(multiAction()).definitions["attack"]!;
     assert.equal(compiled.formulas.length, 2);
     assert.deepEqual(compiled.formulas.map((f) => f.expr), ["2d6 + atk - def", "3"]);
     assert.deepEqual(compiled.onceFormulas, [false, true], "result1 含骰且引用目标输入，result2 为 once");
   });
 
   it("effects.expr 缺省 = result（result1 的别名）", () => {
-    const parsed = parseActionsFile(
-      file(action({ effects: [{ path: "characters.{target}.vars.stats.HP", op: "=" }] })),
-      template,
-    );
-    const effect = parsed.compiled["attack"]?.effects[0];
+    const compiled = compile(
+      action({ effects: [{ path: "characters.{target}.vars.stats.HP", op: "=" }] }),
+    ).definitions["attack"]!;
+    const effect = compiled.effects[0];
     assert.equal(effect?.expr.expr, "result");
     assert.deepEqual(effect?.expr.variables, ["result"]);
   });
 
   it("逐目标效果可引用全部输入与全部结果别名", () => {
-    const parsed = parseActionsFile(
-      file(
-        multiAction({
-          effects: [
-            { path: "characters.{target}.vars.stats.HP", op: "-=", expr: "result1 + result2 + atk + def" },
-          ],
-        }),
-      ),
-      template,
-    );
-    assert.deepEqual(parsed.compiled["attack"]?.effects[0]?.expr.variables, ["result1", "result2", "atk", "def"]);
+    const compiled = compile(
+      multiAction({
+        effects: [
+          { path: "characters.{target}.vars.stats.HP", op: "-=", expr: "result1 + result2 + atk + def" },
+        ],
+      }),
+    ).definitions["attack"]!;
+    assert.deepEqual(compiled.effects[0]?.expr.variables, ["result1", "result2", "atk", "def"]);
   });
 
   it("一次性效果可引用一次性输入与 onceFormula 结果；result 别名 = result1", () => {
-    const parsed = parseActionsFile(
-      file(
-        multiAction({
-          target: "single",
-          inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
-          formulas: ["3", "atk + 1"],
-          effects: [
-            { path: "characters.{actor}.vars.stats.MP", op: "-=", expr: "result + result2 + atk" },
-          ],
-        }),
-      ),
-      template,
-    );
-    assert.deepEqual(parsed.compiled["attack"]?.onceFormulas, [true, true]);
-    assert.deepEqual(parsed.compiled["attack"]?.effects[0]?.expr.variables, ["result", "result2", "atk"]);
+    const compiled = compile(
+      multiAction({
+        target: "single",
+        inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
+        formulas: ["3", "atk + 1"],
+        effects: [
+          { path: "characters.{actor}.vars.stats.MP", op: "-=", expr: "result + result2 + atk" },
+        ],
+      }),
+    ).definitions["attack"]!;
+    assert.deepEqual(compiled.onceFormulas, [true, true]);
+    assert.deepEqual(compiled.effects[0]?.expr.variables, ["result", "result2", "atk"]);
   });
 
   it("一次性效果引用目标输入 → 拒绝", () => {
@@ -256,107 +266,89 @@ describe("parseActionsFile（语义闸：公式与结果别名）", () => {
   });
 });
 
-describe("parseActionsFile（一次性公式分类）", () => {
+describe("compileActionElements（一次性公式分类）", () => {
   it("含骰子 → 非 once", () => {
-    const parsed = parseActionsFile(file(action({ formulas: ["2d6"] })), template);
-    assert.deepEqual(parsed.compiled["attack"]?.onceFormulas, [false]);
+    const compiled = compile(action({ formulas: ["2d6"] })).definitions["attack"]!;
+    assert.deepEqual(compiled.onceFormulas, [false]);
   });
 
   it("引用 {target} 输入 → 非 once（无骰也算）", () => {
-    const parsed = parseActionsFile(
-      file(
-        action({
-          target: "single",
-          inputs: [{ name: "def", path: "characters.{target}.vars.stats.DEFP" }],
-          formulas: ["def"],
-          effects: [],
-        }),
-      ),
-      template,
-    );
-    assert.deepEqual(parsed.compiled["attack"]?.onceFormulas, [false]);
+    const compiled = compile(
+      action({
+        target: "single",
+        inputs: [{ name: "def", path: "characters.{target}.vars.stats.DEFP" }],
+        formulas: ["def"],
+        effects: [],
+      }),
+    ).definitions["attack"]!;
+    assert.deepEqual(compiled.onceFormulas, [false]);
   });
 
   it("无骰且只用一次性输入 → once", () => {
-    const parsed = parseActionsFile(
-      file(
-        action({
-          target: "single",
-          inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
-          formulas: ["atk - 1"],
-          effects: [{ path: "characters.{actor}.vars.stats.MP", op: "-=", expr: "result" }],
-        }),
-      ),
-      template,
-    );
-    assert.deepEqual(parsed.compiled["attack"]?.onceFormulas, [true]);
+    const compiled = compile(
+      action({
+        target: "single",
+        inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
+        formulas: ["atk - 1"],
+        effects: [{ path: "characters.{actor}.vars.stats.MP", op: "-=", expr: "result" }],
+      }),
+    ).definitions["attack"]!;
+    assert.deepEqual(compiled.onceFormulas, [true]);
   });
 
   it("纯数字公式 → once；world 输入 → once", () => {
-    const parsed = parseActionsFile(
-      file(
-        action({
-          target: "group",
-          inputs: [{ name: "hp", path: "world.hp" }],
-          formulas: ["3", "hp - 1"],
-          effects: [{ path: "world.hp", op: "=", expr: "result2" }],
-        }),
-      ),
-      template,
-    );
-    assert.deepEqual(parsed.compiled["attack"]?.onceFormulas, [true, true]);
+    const compiled = compile(
+      action({
+        target: "group",
+        inputs: [{ name: "hp", path: "world.hp" }],
+        formulas: ["3", "hp - 1"],
+        effects: [{ path: "world.hp", op: "=", expr: "result2" }],
+      }),
+    ).definitions["attack"]!;
+    assert.deepEqual(compiled.onceFormulas, [true, true]);
   });
 });
 
-describe("parseActionsFile（路径口径）", () => {
+describe("compileActionElements（路径口径）", () => {
   it("world 与 characters 两类合法路径", () => {
-    const parsed = parseActionsFile(
-      file(
-        action({
-          target: "group",
-          inputs: [{ name: "worldHp", path: "world.hp" }],
-          formulas: ["worldHp"],
-          effects: [{ path: "world.hp", op: "=", expr: "worldHp" }],
-        }),
-      ),
-      template,
-    );
-    assert.equal(parsed.compiled["attack"]?.inputs[0]?.root, "world");
-    assert.equal(parsed.compiled["attack"]?.inputs[0]?.relative, "hp");
-    assert.equal(parsed.compiled["attack"]?.effects[0]?.root, "world");
+    const compiled = compile(
+      action({
+        target: "group",
+        inputs: [{ name: "worldHp", path: "world.hp" }],
+        formulas: ["worldHp"],
+        effects: [{ path: "world.hp", op: "=", expr: "worldHp" }],
+      }),
+    ).definitions["attack"]!;
+    assert.equal(compiled.inputs[0]?.root, "world");
+    assert.equal(compiled.inputs[0]?.relative, "hp");
+    assert.equal(compiled.effects[0]?.root, "world");
   });
 
   it("target 两值都允许 {target}（不再有 none 特殊分支）", () => {
     for (const target of ["single", "group"]) {
-      const parsed = parseActionsFile(
-        file(
-          action({
-            target,
-            inputs: [{ name: "hp", path: "characters.{target}.vars.stats.HP" }],
-            formulas: ["hp"],
-            effects: [{ path: "characters.{target}.vars.stats.HP", op: "-=", expr: "result" }],
-          }),
-        ),
-        template,
-      );
-      assert.equal(parsed.compiled["attack"]?.target, target);
-      assert.equal(parsed.compiled["attack"]?.inputs[0]?.role, "{target}");
+      const compiled = compile(
+        action({
+          target,
+          inputs: [{ name: "hp", path: "characters.{target}.vars.stats.HP" }],
+          formulas: ["hp"],
+          effects: [{ path: "characters.{target}.vars.stats.HP", op: "-=", expr: "result" }],
+        }),
+      ).definitions["attack"]!;
+      assert.equal(compiled.target, target);
+      assert.equal(compiled.inputs[0]?.role, "{target}");
     }
   });
 
   it("actors 占位段合法", () => {
-    const parsed = parseActionsFile(
-      file(
-        action({
-          target: "single",
-          inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
-          formulas: ["atk"],
-          effects: [],
-        }),
-      ),
-      template,
-    );
-    assert.equal(parsed.compiled["attack"]?.inputs[0]?.role, "{actor}");
+    const compiled = compile(
+      action({
+        target: "single",
+        inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
+        formulas: ["atk"],
+        effects: [],
+      }),
+    ).definitions["attack"]!;
+    assert.equal(compiled.inputs[0]?.role, "{actor}");
   });
 
   it("字面 CID 段拒绝（提示用占位段）", () => {
@@ -422,17 +414,14 @@ describe("parseActionsFile（路径口径）", () => {
       action({ inputs: [{ name: "hp", path: "characters.{actor}.vars.items[*].hp" }], formulas: ["hp"] }),
       /数组通配/,
     );
-    const parsed = parseActionsFile(
-      file(
-        action({
-          inputs: [{ name: "hp", path: "characters.{actor}.vars.items[0].hp" }],
-          formulas: ["hp"],
-          effects: [],
-        }),
-      ),
-      template,
-    );
-    assert.equal(parsed.compiled["attack"]?.inputs[0]?.relative, "items[0].hp");
+    const compiled = compile(
+      action({
+        inputs: [{ name: "hp", path: "characters.{actor}.vars.items[0].hp" }],
+        formulas: ["hp"],
+        effects: [],
+      }),
+    ).definitions["attack"]!;
+    assert.equal(compiled.inputs[0]?.relative, "items[0].hp");
   });
 
   it("effects 不允许指向系统声明分支（characterVars 不含系统键）", () => {
@@ -447,49 +436,48 @@ describe("parseActionsFile（路径口径）", () => {
   });
 });
 
+describe("compileActionElements（目录身份）", () => {
+  it("id 唯一、name 唯一；按 id 产出编译产物与 raw 定义", () => {
+    const compiled = compile(
+      action(),
+      action({ id: "guard", name: "防御", formulas: ["1"], effects: [] }),
+    );
+    assert.deepEqual(Object.keys(compiled.definitions), ["attack", "guard"]);
+    assert.deepEqual(
+      compiled.entries.map((entry) => [entry.id, entry.name, entry.group]),
+      [
+        ["attack", "攻击", false],
+        ["guard", "防御", false],
+      ],
+    );
+    assert.deepEqual(compiled.raw["guard"], action({ id: "guard", name: "防御", formulas: ["1"], effects: [] }));
+  });
+
+  it("id 重复 = 拒（错误带 id）；name 重复 = 拒（公共作用域）", () => {
+    assert.throws(() => compile(action(), action({ name: "另一个" })), /目录 id 重复: attack/);
+    assert.throws(
+      () => compile(action(), action({ id: "guard", name: "攻击" })),
+      /动作 name 重复: "攻击"/,
+    );
+  });
+
+  it("错误消息带元素定位（索引 + 动作 id）", () => {
+    assert.throws(
+      () => compileActionElements([action(), action({ id: "guard", name: "防御", formulas: ["nope"] })], template),
+      /动作 "guard" 的 formulas\[0\]/,
+    );
+    assert.throws(
+      () => compileActionElements([action({ formulas: ["2d6 + missing"] })], template),
+      /动作 "attack" 的 formulas\[0\]/,
+    );
+  });
+});
+
 describe("renderActionNotice（文案渲染）", () => {
   it("{actor} 替换演员名、{target} 用「、」连接；无目标 = 无目标", () => {
     assert.equal(renderActionNotice("{actor} 对 {target} 使用了攻击", "玩家", ["甲", "乙"]), "玩家 对 甲、乙 使用了攻击");
     assert.equal(renderActionNotice("{actor} 使用了攻击", "玩家", []), "玩家 使用了攻击");
     assert.equal(renderActionNotice("世界发生了变化", "玩家", []), "世界发生了变化");
     assert.equal(renderActionNotice("[{target}]", "玩家", []), "[无目标]");
-  });
-});
-
-describe("ActionsStore（纯内存容器）", () => {
-  it("saveData/restoreData 回环并刷新编译产物", () => {
-    const source = file(action()) as { actions: Record<string, ActionDefinition> };
-    const store = new ActionsStore(source, template);
-    assert.deepEqual(store.saveData(), source);
-    assert.equal(store.compiled["attack"]?.formulas[0]?.expr, "2d6 + atk");
-    assert.deepEqual(store.compiled["attack"]?.onceFormulas, [false]);
-
-    const replacement = { actions: { defend: action({ name: "防御", formulas: ["1"], effects: [] }) } } as unknown as {
-      actions: Record<string, ActionDefinition>;
-    };
-    store.restoreData(replacement);
-    assert.deepEqual(store.saveData(), replacement);
-    assert.equal(store.compiled["attack"], undefined);
-    assert.equal(store.compiled["defend"]?.name, "防御");
-  });
-
-  it("回环数据与入参相互隔离（改入参不影响容器）", () => {
-    const source = file(action()) as { actions: Record<string, ActionDefinition> };
-    const store = new ActionsStore(source, template);
-    (source.actions["attack"] as { name: string }).name = "被改";
-    assert.equal(store.saveData().actions["attack"]?.name, "攻击");
-  });
-
-  it("restoreData 语义失败抛错且保留既有数据", () => {
-    const store = new ActionsStore(file(action()), template);
-    assert.throws(
-      () => store.restoreData(file(action({ formulas: ["2d6 + def"] })) as never),
-      /未声明的标识符 "def"/,
-    );
-    assert.equal(store.saveData().actions["attack"]?.name, "攻击");
-  });
-
-  it("构造时形状非法 → 抛错", () => {
-    assert.throws(() => new ActionsStore({ actions: { attack: action({ target: "self" }) } }, template));
   });
 });

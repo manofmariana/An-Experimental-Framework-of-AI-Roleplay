@@ -15,7 +15,7 @@ import { buildEvent, buildPromptsFile, buildSysFile, buildWorldTree } from "./bu
 import { tempDir } from "./harness/tempDir.js";
 
 // ---------------------------------------------------------------------------
-// GenerationRepository（CURRENT + generations/{rev}/ 八文件，单一写盘屏障；
+// GenerationRepository（CURRENT + generations/{rev}/ 七文件，单一写盘屏障；
 // 原子提交 = 临时目录 → 重读校验 → rename → CURRENT.tmp rename；灾备回退上一代）。
 // contract 层：真实临时文件系统 + RepoIo 故障注入。
 // ---------------------------------------------------------------------------
@@ -29,7 +29,6 @@ function sampleSave(marker: string): SaveSet {
     archive: [],
     lores: { entries: [], changelog: [] },
     prompts: buildPromptsFile(),
-    actions: { actions: {} },
   };
 }
 
@@ -155,7 +154,7 @@ describe("GenerationRepository（布局与提交）", () => {
     assert.equal(repo.exists(), true);
   });
 
-  it("loadCurrent 八文件回环（SaveSet 逐字段一致；信封版本统一）", () => {
+  it("loadCurrent 七文件回环（SaveSet 逐字段一致；信封版本统一）", () => {
     const dir = tempDir("airp-gen-");
     const repo = new GenerationRepository(dir);
     const save = sampleSave("回环");
@@ -198,7 +197,7 @@ describe("原子提交（RepoIo 故障注入）", () => {
     repo.commit(0, sampleSave("一"));
     const before = snapshotRun(dir);
 
-    failing.arm({ method: "writeFileSync", onCall: 3 }); // 八文件的第 3 个写入失败
+    failing.arm({ method: "writeFileSync", onCall: 3 }); // 七文件的第 3 个写入失败
     expectKind(() => repo.commit(1, sampleSave("二")), "io");
     failing.disarm();
 
@@ -471,7 +470,7 @@ describe("validateSaveSet 默认接入（B4 两级校验）", () => {
     repo.commit(0, sampleSave("一"));
     const before = snapshotRun(dir);
 
-    // 八文件 codec 各自合法，但 current=null 时 archive 非空（跨文件不变量矛盾）
+    // 七文件 codec 各自合法，但 current=null 时 archive 非空（跨文件不变量矛盾）
     const broken = sampleSave("二");
     broken.archive = [{ seq: 1, kind: "gm", result: null, changes: { setup: [], effects: [] } }];
     expectKind(() => repo.commit(1, broken), "invariant", /archive 必须为空/);
