@@ -144,6 +144,18 @@ describe("resolveEffectiveAgentConfigs：key 优先级矩阵", () => {
     );
   });
 
+  it("skill 未显式绑定 = 回落到 gm 的绑定（旧三绑定配置照常解析）", () => {
+    const resolved = resolveEffectiveAgentConfigs({
+      settings: settings({ character: "p1", gm: "p2", prose: "p1" }),
+      presets: [preset(), preset({ id: "p2", model: "model-gm" })],
+      secrets,
+      env: NO_ENV,
+    });
+    assert.ok(resolved);
+    assert.equal(resolved.skill.model, "model-gm", "skill 与 gm 同 preset");
+    assert.deepEqual(resolved.skill, resolved.gm);
+  });
+
   it("逐 agent 不同 preset；jsonMode/reasoningEffort 逐 preset 自带", () => {
     const resolved = resolveEffectiveAgentConfigs({
       settings: settings({ character: "p1", gm: "p2", prose: "p1" }),
@@ -195,6 +207,7 @@ describe("mapLegacyConfig：迁移映射", () => {
         character: MIGRATED_DEFAULT_PRESET_ID,
         gm: MIGRATED_DEFAULT_PRESET_ID,
         prose: MIGRATED_DEFAULT_PRESET_ID,
+        skill: MIGRATED_DEFAULT_PRESET_ID,
       },
       proseWindowTurns: 7,
       gmIntervalCycles: 2,

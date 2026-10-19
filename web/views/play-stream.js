@@ -16,7 +16,7 @@
  */
 import { isModalLive } from "../async-guards.js";
 
-const BADGE = { character: "【角色】", gm: "【GM】", prose: "【正文】" };
+const BADGE = { character: "【角色】", gm: "【GM】", prose: "【正文】", skill: "【技能】" };
 
 /**
  * @param {object} deps
@@ -37,16 +37,20 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
   let scrollPinned = true;
 
   function agentKind(agent) {
-    return agent === "gm" ? "gm" : agent === "prose" ? "prose" : "character";
+    if (agent === "gm") return "gm";
+    if (agent === "prose") return "prose";
+    if (agent.startsWith("skill:")) return "skill";
+    return "character";
   }
 
   function panelKey(agent) {
-    return agentKind(agent) === "character" ? agent : agentKind(agent);
+    const kind = agentKind(agent);
+    return kind === "character" || kind === "skill" ? agent : kind;
   }
 
   function characterTitle(agent, fallback = "决策") {
-    const cid = agent.startsWith("character:") ? agent.slice("character:".length) : agent;
-    return `${fallback} · ${cid}`;
+    const rest = agent.startsWith("character:") ? agent.slice("character:".length) : agent;
+    return `${fallback} · ${rest.split(":")[0]}`;
   }
 
   function agentSlug(agent) {
@@ -93,19 +97,21 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
   }
 
   /** 决策包 → 玩家卡内容（分节 + 标记 chips）——即时渲染与 editedResult 原地重渲共用。 */
-  function playerPkgContent(pkg, action) {
+  function playerPkgContent(pkg, action, upgrade) {
     const body = el("div", "player-card-blocks");
     for (const sec of decisionSections(pkg)) body.appendChild(sec);
     const actionSection = actionSummarySection(action);
     if (actionSection !== null) body.appendChild(actionSection);
+    const upgradeSection = upgradeSummarySection(upgrade);
+    if (upgradeSection !== null) body.appendChild(upgradeSection);
     for (const m of pkg.markers ?? []) body.appendChild(el("span", "marker-chip", markerLabel(m)));
     return body;
   }
 
   /** 玩家卡内容：结构化输入（DecisionPackage JSON）分节渲染，纯文本原样显示。 */
-  function playerCardContent(text, action) {
+  function playerCardContent(text, action, upgrade) {
     const pkg = tryParsePlayerPkg(text);
-    return pkg ? playerPkgContent(pkg, action) : el("span", "player-card-text", text);
+    return pkg ? playerPkgContent(pkg, action, upgrade) : el("span", "player-card-text", text);
   }
 
   /** 玩家步编辑种子 = 组装的决策包 JSON（与 NPC 卡编辑同一形态）：
@@ -116,9 +122,9 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
 
   /** 玩家输入卡（标签"你"区分身份；seq > 0 时带 data-kind/seq 寻址与 "..." 菜单——
    *  原始返回/编辑与 NPC 卡同一入口（edit_result），另有回滚；历史卡显示 #N 徽标）。 */
-  function playerCard(text, seq, action) {
+  function playerCard(text, seq, action, upgrade) {
     const card = el("div", "player-card");
-    const state = { kind: "player", text, action, contentEl: null };
+    const state = { kind: "player", text, action, upgrade, contentEl: null };
     card._cardState = state;
     const head = el("div", "player-card-head");
     head.appendChild(el("span", "player-card-label", "你"));
@@ -140,7 +146,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
       head.appendChild(wrap);
     }
     card.appendChild(head);
-    state.contentEl = playerCardContent(text, action);
+    state.contentEl = playerCardContent(text, action, upgrade);
     card.appendChild(state.contentEl);
     if (seq > 0) card.appendChild(el("span", "seq-badge", `#${seq}`));
     return card;
@@ -166,6 +172,21 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     return cardSection("动作", el("div", "card-action", text));
   }
 
+  /** 升级摘要分节（加点耗费 + 余额 + 选中技能/失败原因；无升级返回 null）。 */
+  function upgradeSummarySection(upgrade) {
+    if (upgrade === null || typeof upgrade !== "object") return null;
+    if (typeof upgrade.spent !== "number" || typeof upgrade.remaining !== "number") return null;
+    const parts = [`耗费 ${upgrade.spent} 点`, `剩余 ${upgrade.remaining} 点`];
+    if (typeof upgrade.level === "number") parts.push(`等级 ${upgrade.level}`);
+    const skills = upgrade.skills;
+    if (skills !== null && typeof skills === "object") {
+      if (typeof skills.chosen === "string") parts.push(`技能：${skills.chosen}`);
+      else if (typeof skills.note === "string" && skills.note !== "") parts.push(`技能：未获得（${skills.note}）`);
+      else parts.push("技能：放弃");
+    }
+    return cardSection("升级", el("div", "card-action", parts.join(" · ")));
+  }
+
   /** 决策包分节（行动/台词/内心想法/人际关系更新；缺省节不显示）——NPC 决策卡与玩家卡共用。 */
   function decisionSections(pkg) {
     const sections = [];
@@ -187,11 +208,13 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     return sections;
   }
 
-  function renderDecisionCard(pkg, action) {
+  function renderDecisionCard(pkg, action, upgrade) {
     const card = el("div", "agent-card");
     for (const sec of decisionSections(pkg)) card.appendChild(sec);
     const actionSection = actionSummarySection(action);
     if (actionSection !== null) card.appendChild(actionSection);
+    const upgradeSection = upgradeSummarySection(upgrade);
+    if (upgradeSection !== null) card.appendChild(upgradeSection);
     return card;
   }
 
@@ -562,7 +585,9 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     switch (msg.type) {
       case "agent_start": {
         const kind = agentKind(msg.agent);
-        const title = kind === "character" ? characterTitle(msg.agent) : msg.title;
+        // 技能选择复用角色通道（agent 名带 :upgrade）：用服务端标题，不覆盖成"决策"
+        const title =
+          kind === "character" && !msg.agent.endsWith(":upgrade") ? characterTitle(msg.agent) : msg.title;
         const state = makeAgentCard(kind, title, msg.agent, msg.turn);
         streamEl.appendChild(state.root);
         panels.set(panelKey(msg.agent), state);
@@ -627,10 +652,11 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
       if (!state) return;
       const r = edited.result ?? {};
       if (r.decision) {
-        const body = playerPkgContent(r.decision, r.action);
+        const body = playerPkgContent(r.decision, r.action, r.upgrade);
         state.contentEl.replaceWith(body);
         state.contentEl = body;
         state.action = r.action;
+        state.upgrade = r.upgrade;
       }
       if (r.raw !== undefined) state.text = r.raw;
       scrollToBottom();
@@ -654,7 +680,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     const r = edited.result ?? {};
     if (kind === "character" && r.decision) {
       state.body.textContent = "";
-      state.body.appendChild(renderDecisionCard(r.decision, r.action));
+      state.body.appendChild(renderDecisionCard(r.decision, r.action, r.upgrade));
     } else if (kind === "gm" && r.adjudication) {
       state.body.textContent = "";
       state.body.appendChild(renderAdjudicationCard(r.adjudication));
@@ -681,7 +707,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
       if (t.playerInput) {
         items.push({
           seq: t.seqs.player ?? t.turn,
-          node: playerCard(t.playerInput, t.seqs.player, t.playerAction),
+          node: playerCard(t.playerInput, t.seqs.player, t.playerAction, t.playerUpgrade),
         });
       } else {
         items.push({ seq: t.turn, node: el("div", "line-info npc-round", `── NPC 世界推进 · 轮首 #${t.turn} ──`) });
@@ -698,7 +724,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
           { seq: character.seq, raw: character.raw },
         );
         if (character.decision) {
-          charState.body.appendChild(renderDecisionCard(character.decision, character.action));
+          charState.body.appendChild(renderDecisionCard(character.decision, character.action, character.upgrade));
         } else {
           charState.body.appendChild(el("div", "line-info", character.interrupted ? "（已停止，原始返回可编辑补全）" : "（无结构化决策）"));
         }

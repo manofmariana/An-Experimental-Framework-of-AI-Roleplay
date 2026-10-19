@@ -2,12 +2,14 @@ import { z } from "zod";
 import type { ContainerDecl, DeclNode, VarsTemplate } from "./template.js";
 
 /**
- * 进度配置（世界包 progression.json → 档内 sys.progression）：经验曲线与加点参数。
+ * 进度配置（世界包 progression.json → 档内 sys.progression）：经验曲线、加点参数与技能流程参数。
  *
  * - expPath：经验所在路径，形如 `characters.{cid}.vars.<相对路径>`；装配期按档内
  *   作者变量声明（characterVars）解析到 number 末端，拒绝系统分支与数组；
  * - curve：分段线性累计表——每段声明「到 untilLevel 为止，每级多少经验」，
  *   起始 1 级（0 经验）；一级一阈值 = 每段只覆盖一级；末段 null = 无上限；
+ * - skillOptions（缺省 3）：升级时生成几个技能候选，0 = 不做技能流程；
+ *   skillChoices（缺省 1，当前只支持 1）：从候选里选几个；
  * - 缺文件 = 无升级机制（expPath/curve 都缺 = 纯事件式等级，仅点数按级发放）。
  *
  * 纯逻辑零 IO；等级反查/正查与校验都在本模块。
@@ -32,6 +34,10 @@ export const ProgressionConfigSchema = z
     perPoint: z.number().finite().positive().default(1),
     /** 降级语义：keep = upgraded 不随 current 下降（不重发）；regrant = 跟随下降（重修可重发） */
     downgrade: z.enum(["keep", "regrant"]).default("keep"),
+    /** 技能生成候选数（0 = 不做技能流程；缺省 3） */
+    skillOptions: z.number().int().nonnegative().default(3),
+    /** 二次选择的候选数（当前实现只支持 1；缺省 1） */
+    skillChoices: z.number().int().positive().default(1),
   })
   .strict();
 export type ProgressionConfig = z.infer<typeof ProgressionConfigSchema>;
@@ -45,6 +51,9 @@ export interface CompiledProgression extends ProgressionConfig {
 /** 编译校验（形状 + expPath 解析到作者 number 末端 + 曲线单调）；违规 = 抛错（装配拒装）。 */
 export function compileProgression(raw: unknown, template: VarsTemplate): CompiledProgression {
   const cfg = ProgressionConfigSchema.parse(raw);
+  if (cfg.skillChoices !== 1) {
+    throw new Error(`progression.json：skillChoices 当前只支持 1（多选未实现），收到 ${cfg.skillChoices}`);
+  }
   if ((cfg.expPath === undefined) !== (cfg.curve === undefined)) {
     throw new Error("progression.json：expPath 与 curve 必须同时给出（无经验模式 = 两者都省略）");
   }

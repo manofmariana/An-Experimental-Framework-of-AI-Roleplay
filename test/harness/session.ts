@@ -41,6 +41,8 @@ export interface CharSpec {
   locationLevel?: number;
   /** 角色 level（缺省 1） */
   level?: number;
+  /** 已兑现奖励的等级账本（缺省 = level；比 level 小 = 有未兑现等级/可分配点数） */
+  upgraded?: number;
   timer?: number | null;
   isPlayer?: boolean;
   /** manifest 初始变量树（原始形状，装配时按 character 模板 normalize） */
@@ -137,7 +139,12 @@ export class SessionHarness {
   readonly saveDir: string;
   readonly assetsDir: string;
   readonly llm = new FakeChatScript();
-  readonly configs: Record<AgentKind, LLMConfig> = { character: DUMMY_CFG, gm: DUMMY_CFG, prose: DUMMY_CFG };
+  readonly configs: Record<AgentKind, LLMConfig> = {
+    character: DUMMY_CFG,
+    gm: DUMMY_CFG,
+    prose: DUMMY_CFG,
+    skill: DUMMY_CFG,
+  };
   /** 先攻骰子队列（rollDice 依序消费；耗尽抛错——暴露预期外的先攻投掷）。 */
   diceQueue: number[] = [];
 
@@ -164,6 +171,8 @@ export class SessionHarness {
       /** 初始世界树（world.actions 元素可只带 id/name/description/group 与 id tags） */
       world?: unknown;
       progression?: unknown;
+      /** TAG 附加文件原始形状（缺省空双根；cid 类作用域测试可传 character 根 {tags:[{category:"cid"}]}） */
+      varsTags?: unknown;
     },
   ): void {
     const dir = path.join(this.assetsDir, worldId);
@@ -195,7 +204,7 @@ export class SessionHarness {
       角色感知: { name: "角色感知", description: "感知在场角色的存在（占位符分支记号引用）" },
     }, null, 2) + "\n");
     fs.writeFileSync(path.join(dir, "vars-template.json"), JSON.stringify(opts?.varsTemplate ?? TEST_VARS_TEMPLATE_RAW, null, 2) + "\n");
-    fs.writeFileSync(path.join(dir, "vars-tags.json"), JSON.stringify({ world: {}, character: {} }, null, 2) + "\n");
+    fs.writeFileSync(path.join(dir, "vars-tags.json"), JSON.stringify(opts?.varsTags ?? { world: {}, character: {} }, null, 2) + "\n");
     fs.writeFileSync(path.join(dir, "effects.json"), JSON.stringify(opts?.effects ?? { patterns: {} }, null, 2) + "\n");
     // 进度配置（可选世界包文件，缺省 = 无升级机制）
     if (opts?.progression !== undefined) {
@@ -217,7 +226,7 @@ export class SessionHarness {
         personality: `${spec.name}谨慎。`,
         initial_memories: [`${spec.name}的记忆`],
         location: { name: spec.location ?? "loc_A", level: spec.locationLevel ?? 1 },
-        level: { current: spec.level ?? 1, upgraded: spec.level ?? 1 },
+        level: { current: spec.level ?? 1, upgraded: spec.upgraded ?? spec.level ?? 1 },
         timer: spec.timer === undefined ? 0 : spec.timer,
         isPlayer: spec.isPlayer === true,
         vars: spec.vars ?? { attachtags: ["aud", "vis"] }, // 测试世界角色默认可听可视（感知 TAG = 内容侧持有）
@@ -260,6 +269,8 @@ export class SessionHarness {
     this.llm.gmQueue = [...(opts?.gm ?? [])];
     this.llm.abortAt = null;
     this.llm.characterQueues = {};
+    this.llm.skillQueues = {};
+    this.llm.upgradeQueue = [];
     return createGameSession(
       this.configs,
       runId,

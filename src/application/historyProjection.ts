@@ -7,6 +7,7 @@ import type { DeepReadonly } from "../truth/snapshot.js";
 import type { PipelineCurrent } from "../truth/sysStore.js";
 import type { AdjudicationPackage, DecisionPackage, Event } from "../types.js";
 import type { ActionSummary } from "./actionEffects.js";
+import type { UpgradeSummary } from "./upgradeEffects.js";
 
 // ---------------------------------------------------------------------------
 // 历史回显（载入存档后广播给前端；纯函数，可单测）
@@ -21,6 +22,8 @@ export interface HistoryCharacterCard {
   decision?: DecisionPackage;
   /** 该步结算的动作摘要（决策包 action 标记；无动作省略）——入卡显示，不另立动作卡。 */
   action?: ActionSummary;
+  /** 该步的升级摘要（加点耗费 + 选中技能；无升级标记省略）——入卡显示。 */
+  upgrade?: UpgradeSummary;
   interrupted?: boolean;
   /** 原始返回（历史卡"原始返回"视图数据源） */
   raw?: string;
@@ -44,6 +47,8 @@ export interface HistoryTurn {
   playerInput?: string;
   /** 玩家步结算的动作摘要（决策包 action 标记；玩家卡显示，无动作省略） */
   playerAction?: ActionSummary;
+  /** 玩家步的升级摘要（加点耗费 + 选中技能；无升级省略） */
+  playerUpgrade?: UpgradeSummary;
   /** 本轮各角色卡（按行动序） */
   characters: HistoryCharacterCard[];
   /** 各步 seq（卡片级回滚/重 roll 用） */
@@ -108,19 +113,21 @@ export function buildHistory(
       if (cur === null || cur.seqs.gm !== undefined || cur.playerInput !== undefined) cur = openTurn(step.seq);
       const t: HistoryTurn = cur;
       t.seqs.player = step.seq;
-      const playerResult = step.result as { input: string; action?: ActionSummary };
+      const playerResult = step.result as { input: string; action?: ActionSummary; upgrade?: UpgradeSummary };
       t.playerInput = playerResult.input;
       if (playerResult.action !== undefined) t.playerAction = playerResult.action;
+      if (playerResult.upgrade !== undefined) t.playerUpgrade = playerResult.upgrade;
     } else if (step.kind.startsWith("character:")) {
       if (cur === null || cur.seqs.gm !== undefined) cur = openTurn(step.seq);
       const t: HistoryTurn = cur;
-      const result = step.result as { raw?: string; decision?: DecisionPackage; action?: ActionSummary };
+      const result = step.result as { raw?: string; decision?: DecisionPackage; action?: ActionSummary; upgrade?: UpgradeSummary };
       const card: HistoryCharacterCard = {
         cid: step.kind.slice("character:".length),
         seq: step.seq,
       };
       if (result.decision !== undefined) card.decision = result.decision;
       if (result.action !== undefined) card.action = result.action;
+      if (result.upgrade !== undefined) card.upgrade = result.upgrade;
       if ((step as PipelineCurrent).interrupted === true) card.interrupted = true;
       if (result.raw !== undefined) card.raw = result.raw;
       t.characters.push(card);

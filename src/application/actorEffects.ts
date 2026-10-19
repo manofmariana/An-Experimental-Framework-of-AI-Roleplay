@@ -23,7 +23,8 @@ import type { VarChange } from "../truth/varChanges.js";
 import { appendNotices, noticesOfMarkers } from "../truth/workingSet.js";
 import type { ActionMarker, DecisionPackage, Marker } from "../types.js";
 import { executeActionMarker, type ActionRuntime, type ActionSummary } from "./actionEffects.js";
-import { executeUpgradeMarker, type UpgradeRuntime, type UpgradeSummary } from "./upgradeEffects.js";
+import { appendSkillVars, executeUpgradeMarker, type UpgradeRuntime, type UpgradeSummary } from "./upgradeEffects.js";
+import type { UpgradeSkillFlowResult } from "./upgradeFlow.js";
 import {
   cleanupChannels,
   cycleCountOf,
@@ -51,6 +52,8 @@ export interface ActorDecisionContext {
   actionRuntime?: ActionRuntime;
   /** 升级结算依赖（pkg 含 upgrade 标记时必填）。 */
   upgradeRuntime?: UpgradeRuntime;
+  /** 技能线结果（升级流程编排产物：候选摘要 + 选中的待写入技能；无技能流程时省略）。 */
+  skillFlow?: UpgradeSkillFlowResult;
   rollDice: DicePort;
 }
 
@@ -246,6 +249,13 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
     });
     changes.push(...result.changes);
     upgrade = result.upgrade;
+    // 技能线（加点之后）：选中的技能/动作整组追加，与该步其它 changes 一次提交
+    if (ctx.skillFlow !== undefined) {
+      if (ctx.skillFlow.write !== undefined) {
+        changes.push(...appendSkillVars(draft, ctx.cid, ctx.skillFlow.write, ctx.upgradeRuntime.writeDeps));
+      }
+      upgrade = { ...upgrade, skills: ctx.skillFlow.summary };
+    }
   }
   let action: ActionSummary | undefined;
   if (actionMarker !== undefined) {

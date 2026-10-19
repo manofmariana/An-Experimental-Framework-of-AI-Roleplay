@@ -1,6 +1,6 @@
 /**
  * 档内提示词副本（存档 Generation 内 prompts.json = {templates, placeholders}）。
- * 新会话把世界包 prompts/ 四份模板 + placeholders.json 占位符目录拷入存档，此后只动档内
+ * 新会话把世界包 prompts/ 矩阵全量模板 + placeholders.json 占位符目录拷入存档，此后只动档内
  * 副本（防污染原始 data/）；templates 键 = 对象×功能矩阵扁平键（{object}.{function}，
  * 封闭集由 PROMPT_MATRIX 派生）必须齐备且无多键，模板 id 与键名一致；placeholders =
  * 全对象共享的声明式占位符目录（缺键拒装，分支记号集随 codec 规范化）。
@@ -20,16 +20,21 @@ import { PromptTemplateSchema, type PromptTemplate } from "../compile/template.j
 /**
  * 对象×功能提示词矩阵（唯一出处）：对象轴 = activation 种类；功能轴 = 每对象封闭功能集。
  * 值 = 模板键（{object}.{function}），同名亦为世界包模板文件名主体（{object}.{function}.prompt.json）。
+ * 同一身份 × 不同功能 = 不同提示词组：角色·决策/升级、技能·生成、GM·裁决/突发、正文·渲染。
  */
 export const PROMPT_MATRIX = {
-  character: { decision: "character.decision" },
+  character: { decision: "character.decision", upgrade: "character.upgrade" },
+  skill: { generate: "skill.generate" },
   gm: { adjudication: "gm.adjudication", incident: "gm.incident" },
   prose: { render: "prose.render" },
 } as const;
 
-/** 矩阵派生的模板键封闭集（顺序稳定：character.decision / gm.adjudication / gm.incident / prose.render）。 */
+/** 矩阵派生的模板键封闭集（顺序稳定：character.decision / character.upgrade / skill.generate /
+ *  gm.adjudication / gm.incident / prose.render）。 */
 export const PROMPT_TEMPLATE_IDS = [
   PROMPT_MATRIX.character.decision,
+  PROMPT_MATRIX.character.upgrade,
+  PROMPT_MATRIX.skill.generate,
   PROMPT_MATRIX.gm.adjudication,
   PROMPT_MATRIX.gm.incident,
   PROMPT_MATRIX.prose.render,
@@ -50,6 +55,8 @@ export const PromptsFileSchema = z
     templates: z
       .object({
         "character.decision": PromptTemplateSchema,
+        "character.upgrade": PromptTemplateSchema,
+        "skill.generate": PromptTemplateSchema,
         "gm.adjudication": PromptTemplateSchema,
         "gm.incident": PromptTemplateSchema,
         "prose.render": PromptTemplateSchema,

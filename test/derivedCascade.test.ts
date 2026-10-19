@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { GameSession } from "../src/application/gameSession.js";
 import type { VarChange } from "../src/truth/varChanges.js";
-import { buildAdjudication as gmPkg } from "./builders/index.js";
+import { ACTION_TYPE_CHILDREN, buildAdjudication as gmPkg } from "./builders/index.js";
 import { SessionHarness } from "./harness/session.js";
 
 // ---------------------------------------------------------------------------
@@ -32,9 +32,12 @@ const CASCADE_TEMPLATE_RAW = {
       max_hp: "number",
       wounds: "number",
       hp: { valueType: "number", formula: { expr: "max_hp - wounds", binds: { max_hp: "max_hp", wounds: "wounds" } } },
+      // 基线提示词引用 private_action_catalog：模板须声明角色 actions
+      actions: { array: { type: "action" } },
     },
   },
   types: {
+    action: { children: ACTION_TYPE_CHILDREN },
     item: {
       children: {
         attachtags: "string_list",
@@ -294,8 +297,11 @@ const SCAN_TEMPLATE_RAW = {
         },
       },
       items: { array: { children: { label: "string", effects: "string" } } },
+      // 基线提示词引用 private_action_catalog：模板须声明角色 actions
+      actions: { array: { type: "action" } },
     },
   },
+  types: { action: { children: ACTION_TYPE_CHILDREN } },
 };
 
 h.setupWorld(

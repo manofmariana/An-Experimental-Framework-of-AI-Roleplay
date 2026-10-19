@@ -3,7 +3,7 @@
  * 给定 configs/runId/options/worldSetId → 装配好的 GameSession 内核实例。
  * 职责 = ChatPort/adapter 装配、提示词模板档内副本装载（新档拷自世界包、续档读档）、
  * 存档 meta.json（world_set）读写、七真相 Store 初始/续档装载、无状态 activation
- * 装配（三个 activation 各持对应 kind 的 ChatPort；上下文由投影层逐调用现算）。
+ * 装配（四个 activation 各持对应 kind 的 ChatPort；上下文由投影层逐调用现算）。
  * 命令串行/会话切换在 sessionCoordinator.ts；内核步编排在 gameSession.ts。
  */
 import fs from "node:fs";
@@ -16,6 +16,7 @@ import {
 } from "../agents/character.js";
 import { GmActivation } from "../agents/gm.js";
 import { ProseActivation } from "../agents/prose.js";
+import { SkillActivation } from "../agents/skill.js";
 import {
   parsePlaceholders,
   validatePlaceholders,
@@ -251,7 +252,7 @@ export function createGameSession(
   // 变量体系三文件（tags/vars-template/vars-tags）：装配时读取（缺文件即拒装）；
   // 新会话解析校验后拷入 sys 第五根，续档改从档内 sys.json 读（校验同理）
   const packVars = loadVarsPackFiles(worldDir);
-  // 占位符目录 + 四份模板（缺文件/校验失败即拒装；语义机检在 sys 解析后）
+  // 占位符目录 + 矩阵全量模板（缺文件/校验失败即拒装；语义机检在 sys 解析后）
   const packPlaceholders = loadPackPlaceholders(worldDir);
   const packTemplates = loadPackPrompts(worldDir, packPlaceholders);
   let parsedSys: ParsedSys;
@@ -307,7 +308,7 @@ export function createGameSession(
     characters = CharactersStore.fromManifests(manifests, startMinutes, parsedSys.template.characterVars);
     loreStore = LoreStore.initFrom(worldLoreEntries);
     archive = new ArchiveStore();
-    // 新档：世界包四份模板 + 占位符目录（缺文件/校验失败即拒装）拷入档内副本，随 init 提交落 Generation 1
+    // 新档：世界包矩阵全量模板 + 占位符目录（缺文件/校验失败即拒装）拷入档内副本，随 init 提交落 Generation 1
     validatePlaceholders(packPlaceholders, { template: parsedSys.template, registry: parsedSys.tagRegistry });
     promptsStore = PromptsStore.initFrom(packTemplates, packPlaceholders);
   }
@@ -319,19 +320,22 @@ export function createGameSession(
   compileActionScopes(world.world, allCharacters, parsedSys.template);
   compileAllCharacterSkills(allCharacters, parsedSys.template);
 
-  // 无状态 activation：三个调用规则各持对应 kind 的 ChatPort + 档内 PromptsStore（每轮
+  // 无状态 activation：四个调用规则各持对应 kind 的 ChatPort + 档内 PromptsStore（每轮
   // 激活读档内模板副本与占位符目录），单一 CharacterActivation
-  // 服务全部 NPC；cast/lore/事件等注入内容由投影层（activationContexts.ts）逐调用从真相现算，
+  // 服务全部 NPC；技能生成是升级技能线的第四通道（同一角色视角的投影）。
+  // cast/lore/事件等注入内容由投影层（activationContexts.ts）逐调用从真相现算，
   // 不在装配期固化（动态改名/lore 编辑下一次调用即生效）。
   const character = new CharacterActivation(ports.character, promptsStore);
   const gm = new GmActivation(ports.gm, promptsStore);
   const prose = new ProseActivation(ports.prose, promptsStore);
+  const skill = new SkillActivation(ports.skill, promptsStore);
 
   return new GameSession({
     runId,
     character,
     gm,
     prose,
+    skill,
     events,
     world,
     sysStore,
@@ -379,7 +383,7 @@ export interface SessionFactory {
 /**
  * 生产配置源：经 configService.loadConfigState 读三资源（含 config.json 一次性
  * 迁移闸——旧档首次进入自动迁移为 secrets/presets/settings）。resolved = null 即
- * 三个 activation 任一解析不出有效配置（未绑定 preset / 缺 key 且无 env 兜底）。
+ * 四个 activation 任一解析不出有效配置（未绑定 preset / 缺 key 且无 env 兜底；skill 回落到 gm 绑定）。
  */
 function productionConfigDeps(): ConfigServiceDeps {
   return { dirs: resolveUserDirectories(), env: process.env, legacyConfigFile: CONFIG_FILE };

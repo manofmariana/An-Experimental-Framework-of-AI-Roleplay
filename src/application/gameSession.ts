@@ -22,6 +22,7 @@ import { CharacterActivation } from "../agents/character.js";
 import { GmActivation, validateAdjudicationRound } from "../agents/gm.js";
 import { extractJson } from "../agents/json.js";
 import { ProseActivation } from "../agents/prose.js";
+import type { SkillActivation } from "../agents/skill.js";
 import {
   AGENT_KINDS,
   DEFAULT_GM_INTERVAL_CYCLES,
@@ -104,6 +105,7 @@ import { planActorDecision, type ActorInvitationContext } from "./actorEffects.j
 import type { ActionRuntime } from "./actionEffects.js";
 import type { UpgradeRuntime } from "./upgradeEffects.js";
 import { availablePoints } from "./upgradeEffects.js";
+import { executeUpgradeFlow, type UpgradeSkillFlowResult } from "./upgradeFlow.js";
 import { ProjectionBuilder, remoteCidsOf } from "./activationContexts.js";
 import { planGmAdjudication } from "./gmEffects.js";
 import {
@@ -169,6 +171,8 @@ export interface GameSessionDeps {
   character: CharacterActivation;
   gm: GmActivation;
   prose: ProseActivation;
+  /** 无状态技能生成 activation（升级技能线的第四通道）。 */
+  skill: SkillActivation;
   events: EventsStore;
   world: WorldStore;
   sysStore: SysStore;
@@ -192,6 +196,7 @@ export class GameSession {
   private readonly character: CharacterActivation;
   private readonly gm: GmActivation;
   private readonly prose: ProseActivation;
+  private readonly skill: SkillActivation;
   private readonly events: EventsStore;
   private readonly world: WorldStore;
   private readonly characters: CharactersStore;
@@ -225,6 +230,7 @@ export class GameSession {
     this.character = deps.character;
     this.gm = deps.gm;
     this.prose = deps.prose;
+    this.skill = deps.skill;
     this.events = deps.events;
     this.world = deps.world;
     this.characters = deps.characters;
@@ -640,13 +646,14 @@ export class GameSession {
 
   /**
    * 统一决策规划入口（玩家/NPC/编辑重放共用）：只有存在 action 标记时才装配动作运行时，
-   * 其余决策不付目录读取成本。返回 effects 段 + 可选动作摘要。
+   * 其余决策不付目录读取成本；技能线结果（升级流程异步产物）随升级标记一并交给规划器。
    */
   private planDecision(
     truth: TruthStores,
     cid: string,
     pkg: DecisionPackage,
     invitation: ActorInvitationContext | undefined,
+    skillFlow?: UpgradeSkillFlowResult,
   ): ReturnType<typeof planActorDecision> {
     const markers = pkg.markers ?? [];
     const hasAction = markers.some((marker) => marker.type === "action");
@@ -657,7 +664,39 @@ export class GameSession {
       ...(invitation !== undefined ? { invitation } : {}),
       ...(hasAction ? { actionRuntime: this.actionRuntime(truth, cid) } : {}),
       ...(hasUpgrade ? { upgradeRuntime: this.upgradeRuntime(truth) } : {}),
+      ...(hasUpgrade && skillFlow !== undefined ? { skillFlow } : {}),
       rollDice: this.rollDice,
+    });
+  }
+
+  /**
+   * 技能线编排（升级标记 + 进度配置 skillOptions>0 时才进入）：
+   * 加点预览/候选生成/校验/二次选择在 upgradeFlow 内完成；无技能流程或非升级标记 = undefined。
+   */
+  private async runUpgradeSkillFlow(
+    truth: TruthStores,
+    cid: string,
+    pkg: DecisionPackage,
+    seq: number,
+    signal: AbortSignal,
+    activationId: string,
+  ): Promise<UpgradeSkillFlowResult | undefined> {
+    const marker = (pkg.markers ?? []).find((item) => item.type === "upgrade");
+    if (marker === undefined) return undefined;
+    const parsed = parseSys(truth.sys.saveData());
+    return executeUpgradeFlow({
+      truth,
+      parsed,
+      cid,
+      marker,
+      seq,
+      signal,
+      skill: this.skill,
+      character: this.character,
+      buildHost: (hostTruth) =>
+        this.contexts.for({ kind: "character", cid }, { truth: hostTruth, proseWindowTurns: this.proseWindowTurns }),
+      display: this.display,
+      activationId,
     });
   }
 
@@ -687,7 +726,7 @@ export class GameSession {
   }
 
   /** 玩家轮：输入进工作集（玩家输入即其本轮行动；纯文本回退映射为台词，与 NPC 同一 planActorDecision）。 */
-  private stepPlayer(input: string, cmd: PlayerCommand): void {
+  private async stepPlayer(input: string, cmd: PlayerCommand): Promise<void> {
     const truth = this.liveTruth();
     const cid = this.playerCid(truth);
     const seq = this.startStep();
@@ -699,7 +738,9 @@ export class GameSession {
       // 邀请应答激活：timer 置当前时钟弹出（立即到期；setup 段 before = 邀请前值，拒绝时据此还原）
       if (invitation !== undefined) setup.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
       const pkg = this.parsePlayerInput(input) ?? { inner: input, dialogue: input };
-      const effects = this.planDecision(truth, cid, pkg, invitation);
+      // 升级标记 → 技能线（加点 → 生成候选 → 二次选择）；普通玩家步不占用 activation 身份
+      const skillFlow = await this.playerSkillFlow(truth, cid, pkg, seq);
+      const effects = this.planDecision(truth, cid, pkg, invitation, skillFlow);
       // 邀请应答步记邀请上下文（与角色步同形）：邀请投影增量/重建的应答判据（显式 contactSeq + accepted）
       this.finishStep(
         seq,
@@ -716,6 +757,29 @@ export class GameSession {
     } catch (err) {
       // 决策解析/动作结算失败：回磁盘态（撤销 startStep 的归档位移与 setup 落账），该步拒绝/可重试
       this.handleStepError(seq, "player", err, { changes: { setup: [], effects: [] } });
+    }
+  }
+
+  /**
+   * 玩家步的技能线（仅升级标记时建立 activation 身份与中止通道）：
+   * 普通玩家步不建 AbortController、不消耗 activationId（WS 消息身份与热路径零成本）。
+   */
+  private async playerSkillFlow(
+    truth: TruthStores,
+    cid: string,
+    pkg: DecisionPackage,
+    seq: number,
+  ): Promise<UpgradeSkillFlowResult | undefined> {
+    if (!(pkg.markers ?? []).some((marker) => marker.type === "upgrade")) return undefined;
+    const activationId = `${this.runId}:act:${++this.activationSeq}`;
+    const controller = new AbortController();
+    this.activationController = controller;
+    this.activeActivationId = activationId;
+    try {
+      return await this.runUpgradeSkillFlow(truth, cid, pkg, seq, controller.signal, activationId);
+    } finally {
+      this.activationController = null;
+      this.activeActivationId = null;
     }
   }
 
@@ -783,8 +847,17 @@ export class GameSession {
     this.activationController = controller;
     try {
       const { raw, pkg } = await this.character.decide(host, seq, controller.signal, this.display);
+      // 升级标记 → 技能线（加点 → 生成候选 → 二次选择 → 选中项随该步一次提交）
+      const skillFlow = await this.runUpgradeSkillFlow(
+        truth,
+        cid,
+        pkg,
+        seq,
+        controller.signal,
+        activationId,
+      );
       // 统一效果规划器（与玩家步/编辑重放同一入口）：relations + 工作集 + acted/邀请应答 + action + 标记
-      const effects = this.planDecision(truth, cid, pkg, invitation);
+      const effects = this.planDecision(truth, cid, pkg, invitation, skillFlow);
       // 邀请应答步另记邀请上下文（contactSeq/inviter/channel/preInviteTimer）——编辑重放的应答输入
       this.finishStep(
         seq,
@@ -1267,7 +1340,7 @@ export class GameSession {
             : "正文渲染";
       throw new Error(`现在不是玩家回合：正在等待${waiting}。请先继续、回溯或编辑`);
     }
-    this.stepPlayer(input, cmd);
+    await this.stepPlayer(input, cmd);
     // 玩家步已完成：预置 lastKind 让暂停选项对本次续跑生效（如 GM 前暂停拦在玩家步之后的 GM）
     return this.runPipeline("player");
   }
@@ -1425,6 +1498,8 @@ export class GameSession {
         ...(prior?.invitation !== undefined ? { invitation: prior.invitation } : {}),
         // 动作标记（若有）随重投重新结算，摘要同样留存（历史/工作集重建）
         ...(effects.action !== undefined ? { action: effects.action } : {}),
+        // 升级标记（若有）随重投重新结算：摘要留存（技能线不重跑，编辑输出 = 该步的一次新输出）
+        ...(effects.upgrade !== undefined ? { upgrade: effects.upgrade } : {}),
       };
       edited.changes = { setup, effects: effects.changes };
       draft.sys.setPipeline({ current: edited });

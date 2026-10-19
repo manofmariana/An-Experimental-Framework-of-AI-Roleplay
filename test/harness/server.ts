@@ -70,7 +70,7 @@ export async function serverHarness(
   sessions.diceQueue = [...(opts?.dice ?? Array.from({ length: 64 }, (_, i) => (i * 7) % 20 + 1))];
 
   const deferred = new DeferredChatPort();
-  const ports: Record<AgentKind, ChatPort> = { character: deferred, gm: deferred, prose: deferred };
+  const ports: Record<AgentKind, ChatPort> = { character: deferred, gm: deferred, prose: deferred, skill: deferred };
   const factory: SessionFactory = {
     create: (runId, worldSetId, display) =>
       createGameSession(

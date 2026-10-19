@@ -6,12 +6,17 @@
  * 按 `points × perPoint` 累加；随后账本 `bonus = 可用 − 花费`、`upgraded = current`
  * 经 setVars 落账（tags 池随等级重算）。非法（无配置/超池/目标未声明）= 抛错整步拒绝。
  *
+ * 技能线（升级流程的 LLM 编排在 upgradeFlow.ts）：选中技能/动作由 appendSkillVars
+ * 整组追加进 `vars.skills` / `vars.actions`（读现值 + 追加，经 applyVarDeltas 同一写入通道）。
+ *
  * 只变异传入的 draft/live 视图并返回 VarChange[]；永不持久化。
  */
 import type { TruthStores } from "../truth/stores.js";
 import type { VarChange } from "../truth/varChanges.js";
 import { applyVarDeltas, type VarWriteDeps } from "../truth/varWrite.js";
-import type { UpgradeAllocation, UpgradeMarker } from "../types.js";
+import type { ActionDefinition } from "../truth/actionsStore.js";
+import type { SkillDefinition } from "../truth/skillsStore.js";
+import type { SkillOptionSummary, UpgradeAllocation, UpgradeMarker } from "../types.js";
 import type { CompiledProgression } from "../vars/progression.js";
 import { readTerminal } from "../vars/tree.js";
 import type { ContainerDecl, TerminalDecl } from "../vars/template.js";
@@ -22,12 +27,23 @@ export interface UpgradeRuntime {
   writeDeps: VarWriteDeps;
 }
 
+/** 技能候选二次选择摘要（result.upgrade.skills）：候选面 + 选中名 + 失败/放弃原因。 */
+export interface UpgradeSkillsSummary {
+  options: SkillOptionSummary[];
+  /** 选中的技能名；null = 放弃或流程未走到选择（note 记原因） */
+  chosen: string | null;
+  /** 未加技能的原因（生成失败/选择失败/放弃不记） */
+  note?: string;
+}
+
 /** 升级摘要（step result.upgrade 的数据源）。 */
 export interface UpgradeSummary {
   level: number;
   spent: number;
   remaining: number;
   allocations: UpgradeAllocation[];
+  /** 技能流程摘要（无 progression 技能配置或 skillOptions=0 时省略） */
+  skills?: UpgradeSkillsSummary;
 }
 
 export interface UpgradeResult {
@@ -77,8 +93,41 @@ export function executeUpgradeMarker(
   };
 }
 
-/** 单条加点 → `characters.{cid}.vars.stats.<target>.origin` 的 += delta（先按声明校验）。 */
-function allocDelta(
+/** 一次技能写入：技能数据 + 可选的对应主动技能动作定义（名字与技能名相同）。 */
+export interface SkillWrite {
+  skill: SkillDefinition;
+  action?: ActionDefinition;
+}
+
+/**
+ * 选中技能落账：`vars.skills` 整组 `=` 写（现值 + 追加），带动作时 `vars.actions` 同样追加；
+ * 两条写入都经 applyVarDeltas（author vars 同一写入通道：模板校验 + 从动级联 + VarChange）。
+ */
+export function appendSkillVars(
+  draft: TruthStores,
+  cid: string,
+  write: SkillWrite,
+  deps: VarWriteDeps,
+): VarChange[] {
+  const vars = draft.characters.get(cid).vars;
+  const existingSkills = Array.isArray(vars["skills"]) ? (vars["skills"] as unknown[]) : [];
+  const existingActions = Array.isArray(vars["actions"]) ? (vars["actions"] as unknown[]) : [];
+  const deltas = [
+    { path: `characters.${cid}.vars.skills`, op: "=" as const, value: [...existingSkills, write.skill] },
+    ...(write.action === undefined
+      ? []
+      : [
+          {
+            path: `characters.${cid}.vars.actions`,
+            op: "=" as const,
+            value: [...existingActions, write.action],
+          },
+        ]),
+  ];
+  return applyVarDeltas(draft, deltas, deps);
+}
+
+/** 单条加点 → `characters.{cid}.vars.stats.<target>.origin` 的 += delta（先按声明校验）。 */function allocDelta(
   cid: string,
   item: UpgradeAllocation,
   progression: CompiledProgression,

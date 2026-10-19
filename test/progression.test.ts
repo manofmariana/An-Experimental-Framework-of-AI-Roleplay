@@ -104,6 +104,22 @@ describe("progression 配置校验", () => {
     assert.equal(cfg.pointsPerLevel, 3);
     assert.equal(cfg.perPoint, 1);
     assert.equal(cfg.downgrade, "keep");
+    assert.equal(cfg.skillOptions, 3, "技能候选数缺省 3");
+    assert.equal(cfg.skillChoices, 1, "二次选择缺省 1");
+  });
+
+  it("技能流程参数：skillOptions 可 0（不做技能）；skillChoices 只支持 1", () => {
+    const tpl = templateWithExp();
+    assert.equal(compileProgression({ ...CONFIG, skillOptions: 0 }, tpl).skillOptions, 0);
+    assert.equal(compileProgression({ ...CONFIG, skillOptions: 5, skillChoices: 1 }, tpl).skillOptions, 5);
+    assert.throws(
+      () => compileProgression({ ...CONFIG, skillChoices: 2, skillOptions: 3 }, tpl),
+      /只支持 1/,
+    );
+    assert.throws(
+      () => compileProgression({ ...CONFIG, skillOptions: 1, skillChoices: 2 }, tpl),
+      /只支持 1/,
+    );
   });
 
   it("expPath 与 curve 必须成对", () => {

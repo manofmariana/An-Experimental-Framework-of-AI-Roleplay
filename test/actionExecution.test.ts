@@ -44,6 +44,8 @@ const ACTION_TEMPLATE = {
           DEFP: { children: { current: "number" } },
         },
       },
+      // 角色私有动作数组声明（基线提示词注入 private_action_catalog 的模板前提）
+      actions: { array: { type: "action" } },
     },
   },
   types: {

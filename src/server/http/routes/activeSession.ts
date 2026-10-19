@@ -107,6 +107,8 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
           pointsPerLevel: cfg.pointsPerLevel,
           perPoint: cfg.perPoint,
           downgrade: cfg.downgrade,
+          skillOptions: cfg.skillOptions,
+          skillChoices: cfg.skillChoices,
           player:
             player === null
               ? null

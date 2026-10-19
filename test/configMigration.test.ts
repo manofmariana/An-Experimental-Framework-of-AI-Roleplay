@@ -96,6 +96,7 @@ describe("迁移闸：legacy config.json → 三资源", () => {
       character: "migrated-character",
       gm: "migrated-gm",
       prose: "migrated-default",
+      skill: "migrated-default",
     });
     assert.equal(settings.proseWindowTurns, 7);
     assert.equal(settings.gmIntervalCycles, 4);
@@ -172,6 +173,7 @@ describe("迁移闸：legacy config.json → 三资源", () => {
       character: "migrated-default",
       gm: "migrated-default",
       prose: "migrated-default",
+      skill: "migrated-default",
     });
   });
 

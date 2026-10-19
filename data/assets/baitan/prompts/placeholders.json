@@ -231,6 +231,18 @@
       }
     ]
   },
+  "private_action_catalog": {
+    "description": "私有动作目录（characters.{cid}.actions；cid 类 TAG 作用域 = 角色只见自己的私有定义，私有对属主恒可见）",
+    "segments": [
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "[{characters[*].actions[*].id}] {characters[*].actions[*].name}：{characters[*].actions[*].description}（群体目标：{characters[*].actions[*].group}）"
+        },
+        "separator": "\n"
+      }
+    ]
+  },
   "group_members": {
     "description": "同组角色表（CID/名字/地点；自身标「你」）",
     "source": "group_members",

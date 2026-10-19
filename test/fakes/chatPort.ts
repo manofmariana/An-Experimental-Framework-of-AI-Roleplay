@@ -35,15 +35,20 @@ export class ScriptedChatPort implements ChatPort {
 const ZERO_USAGE = { hit: 0, miss: 0, output: 0 };
 
 /**
- * 会话级脚本 fake：一个实例服务全部三种 agent kind（按 request.agent 路由）。
+ * 会话级脚本 fake：一个实例服务全部四种 agent kind（按 request.agent 路由）。
  * - gm：gmQueue 依次弹出（JSON 化）；耗尽抛错；
  * - prose：proseText(seq)（默认 `正文#seq`）；
  * - character：characterQueues[agent] 依次弹出，缺省回 defaultDecision；
+ * - skill：skillQueues[agent]（agent = "skill:<cid>"）依次弹出，耗尽抛错；
+ * - 升级二次选择（agent = "character:<cid>:upgrade"）：upgradeQueue 依次弹出，
+ *   缺省 {choice:null}（放弃）；
  * - abortAt 命中（agent+seq）抛 LLMAbortedError（partial 文本）。
  */
 export class FakeChatScript {
   gmQueue: Record<string, unknown>[] = [];
   characterQueues: Record<string, Record<string, unknown>[]> = {};
+  skillQueues: Record<string, Record<string, unknown>[]> = {};
+  upgradeQueue: Record<string, unknown>[] = [];
   abortAt: { agent: string; seq: number; partial: string } | null = null;
   /** prose 文本生成（默认回显轮次） */
   proseText: (seq: number) => string = (seq) => `正文#${seq}`;
@@ -55,12 +60,12 @@ export class FakeChatScript {
   });
 
   readonly port: ScriptedChatPort;
-  /** SessionOptions.chatPorts 直接喂入（三 kind 共享同一脚本与调用记录）。 */
+  /** SessionOptions.chatPorts 直接喂入（四 kind 共享同一脚本与调用记录）。 */
   readonly ports: Record<AgentKind, ChatPort>;
 
   constructor() {
     this.port = new ScriptedChatPort((request) => this.respond(request));
-    this.ports = { character: this.port, gm: this.port, prose: this.port };
+    this.ports = { character: this.port, gm: this.port, prose: this.port, skill: this.port };
   }
 
   /** 全部已记录调用（含被 abort 的调用，与旧 patch 口径一致：先记录后判定）。 */
@@ -79,6 +84,19 @@ export class FakeChatScript {
     }
     if (request.agent === "prose") {
       return { text: this.proseText(request.seq), reasoning: "", usage: ZERO_USAGE };
+    }
+    if (request.agent.startsWith("skill:")) {
+      const queue = this.skillQueues[request.agent];
+      const scripted = queue?.shift();
+      if (scripted === undefined) throw new Error(`技能脚本耗尽（${request.agent}，seq ${request.seq}）`);
+      return { text: JSON.stringify(scripted), reasoning: "", usage: ZERO_USAGE };
+    }
+    if (request.agent.endsWith(":upgrade")) {
+      return {
+        text: JSON.stringify(this.upgradeQueue.shift() ?? { choice: null }),
+        reasoning: "",
+        usage: ZERO_USAGE,
+      };
     }
     const scripted = this.characterQueues[request.agent]?.shift();
     return {

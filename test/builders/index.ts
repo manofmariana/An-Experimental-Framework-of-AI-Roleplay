@@ -30,7 +30,8 @@ import type { InstanceNode } from "../../src/vars/tree.js";
  * 自身 attachtags ∪ cid/location/channel 系统字段常驻项，与出厂基线同形）+
  * actions/skills（私有动作与技能的结构化数组声明；实例可缺省）。
  */
-const ACTION_TYPE_CHILDREN = {
+/** 动作元素类型（九键）的声明形状（仅供测试模板声明 character.actions/world.actions 复用）。 */
+export const ACTION_TYPE_CHILDREN = {
   id: "string",
   name: "string",
   description: "string",
@@ -42,7 +43,8 @@ const ACTION_TYPE_CHILDREN = {
   notice: "string",
 };
 
-const SKILL_TYPE_CHILDREN = {
+/** 技能元素类型（四键）的声明形状（测试模板复用）。 */
+export const SKILL_TYPE_CHILDREN = {
   name: "string",
   describe: "string",
   effects: "string",
@@ -420,6 +422,8 @@ export function buildPromptsFile(): PromptsFile {
   return {
     templates: {
       "character.decision": { id: "character.decision", modules: [] },
+      "character.upgrade": { id: "character.upgrade", modules: [] },
+      "skill.generate": { id: "skill.generate", modules: [] },
       "gm.adjudication": { id: "gm.adjudication", modules: [] },
       "gm.incident": { id: "gm.incident", modules: [] },
       "prose.render": { id: "prose.render", modules: [] },

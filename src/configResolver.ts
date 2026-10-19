@@ -3,7 +3,7 @@
  *
  * 零 IO。两个入口：
  * - resolveEffectiveAgentConfigs：settings（agent 绑定）+ presets + secrets + env →
- *   三 activation 的 ResolvedAgentConfig。key 解析优先级（固定）：
+ *   四 activation 的 ResolvedAgentConfig（skill 未显式绑定 = 回落到 gm 的绑定）。key 解析优先级（固定）：
  *     preset 显式 secretId 指向的 key（豁免 env）> 环境变量 > 该 kind 的 active secret。
  *   base_url/model 上 env（DEEPSEEK_BASE_URL/OPENAI_BASE_URL/DEEPSEEK_MODEL）是部署级
  *   覆盖，恒优先于 preset——与 src/config.ts 的顶层 env 语义对齐（差异见下）。
@@ -11,7 +11,7 @@
  *   且无 env 兜底）返回 null，不抛。
  * - mapLegacyConfig：旧 FileConfig → {secrets, presets, settings} 迁移映射。
  *   api_key 按 value 去重（同 value 共用一条，label "migrated"，id = migrated-<n>，
- *   顺序稳定：顶层 → character → gm → prose）；顶层 key 的记录为 active（同 kind 至多
+ *   顺序稳定：顶层 → character → gm → prose → skill）；顶层 key 的记录为 active（同 kind 至多
  *   一条 active 的不变量；顶层无 key 时无任何 active，与旧「无顶层 key 即解析不出」对齐）。
  *   顶层 → preset migrated-default（不绑 secretId，env 保持旧优先权）；agents.* 有覆盖
  *   的按旧 resolveAgentConfigs 回落规则物化完整有效配置 → preset migrated-{kind}，
@@ -58,7 +58,8 @@ export interface ResolveInput {
 }
 
 /**
- * 解析三个 activation 的有效配置。优先级见文件头注释；任一 agent 解析不出 → 整体 null。
+ * 解析四个 activation 的有效配置。优先级见文件头注释；任一 agent 解析不出 → 整体 null。
+ * skill 未显式绑定 = 回落到 gm 的绑定（旧三绑定配置无需迁移即解析得出）。
  */
 export function resolveEffectiveAgentConfigs(
   input: ResolveInput,
@@ -66,7 +67,9 @@ export function resolveEffectiveAgentConfigs(
   const { settings, presets, secrets, env } = input;
   const out = {} as Record<AgentKind, ResolvedAgentConfig>;
   for (const kind of AGENT_KINDS) {
-    const presetId = settings.agentPresets?.[kind];
+    const presetId =
+      settings.agentPresets?.[kind] ??
+      (kind === "skill" ? settings.agentPresets?.gm : undefined);
     if (presetId === undefined) return null;
     const preset = presets.find((p) => p.id === presetId);
     if (preset === undefined) return null;
@@ -145,7 +148,7 @@ export function mapLegacyConfig(file: FileConfigPayload): LegacyMigration {
     },
   ];
 
-  // ③ agents.* 覆盖块 → 按旧回落规则物化完整有效配置 → migrated-{kind}
+  // ③ agents.* 覆盖块 → 按旧回落规则物化完整有效配置 → migrated-{kind}（skill 无覆盖块 = 绑 default）
   const agentPresets: AgentPresetBindings = {};
   for (const kind of AGENT_KINDS) {
     const override = file.agents?.[kind];

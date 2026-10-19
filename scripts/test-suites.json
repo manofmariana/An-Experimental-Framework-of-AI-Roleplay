@@ -96,7 +96,8 @@
     "test/configService.test.ts",
     "test/incidentFlow.test.ts",
     "test/derivedCascade.test.ts",
-    "test/progressionFlow.test.ts"
+    "test/progressionFlow.test.ts",
+    "test/skillFlow.test.ts"
   ],
   "integration": [
     "test/serverApi.test.ts",

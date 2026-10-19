@@ -16,6 +16,8 @@ function sampleFile(): PromptsFile {
   return {
     templates: {
       "character.decision": t("character.decision"),
+      "character.upgrade": t("character.upgrade"),
+      "skill.generate": t("skill.generate"),
       "gm.adjudication": t("gm.adjudication"),
       "prose.render": t("prose.render"),
       "gm.incident": t("gm.incident"),
@@ -89,14 +91,14 @@ describe("PromptsFileSchema（prompts.json 文件 codec）", () => {
 
 describe("PromptsStore（档内副本；纯内存容器）", () => {
   it("initFrom 拷入矩阵全量模板（只动副本），按 id 取模板", () => {
-    const source = [t("character.decision"), t("gm.adjudication"), t("prose.render"), t("gm.incident")];
+    const source = PROMPT_TEMPLATE_IDS.map((id) => t(id));
     const store = PromptsStore.initFrom(source, {});
     for (const id of PROMPT_TEMPLATE_IDS) {
       assert.equal(store.template(id).id, id);
     }
     // 档内变更不影响传入对象
     store.replaceTemplate(t("gm.adjudication", "gm改后"));
-    assert.equal(source[1]!.modules[0]!.content, "gm.adjudication内容");
+    assert.equal(source[3]!.modules[0]!.content, "gm.adjudication内容");
   });
 
   it("initFrom 缺份即拒（矩阵键齐备口径与 codec 一致）", () => {

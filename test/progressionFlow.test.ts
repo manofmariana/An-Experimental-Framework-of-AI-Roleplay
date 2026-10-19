@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { GameSession } from "../src/application/gameSession.js";
-import { buildAdjudication as gmPkg } from "./builders/index.js";
+import { ACTION_TYPE_CHILDREN, buildAdjudication as gmPkg } from "./builders/index.js";
 import { SessionHarness } from "./harness/session.js";
 
 // ---------------------------------------------------------------------------
@@ -28,8 +28,11 @@ const PROGRESS_TEMPLATE_RAW = {
           ATKP: { children: { origin: "number", max: "number", current: "number" } },
         },
       },
+      // 基线提示词引用 private_action_catalog：模板须声明角色 actions
+      actions: { array: { type: "action" } },
     },
   },
+  types: { action: { children: ACTION_TYPE_CHILDREN } },
 };
 
 const PROGRESSION = {
@@ -42,6 +45,8 @@ const PROGRESSION = {
   pointsPerLevel: 3,
   perPoint: 1,
   downgrade: "keep",
+  // 本文件只测"加点"闭环；技能线另有 skillFlow.test.ts（skillOptions:0 = 不做技能流程）
+  skillOptions: 0,
 };
 
 const PAUSE_AFTER_GM = { everyStep: false, beforeGm: false, afterGm: true, afterProse: false };

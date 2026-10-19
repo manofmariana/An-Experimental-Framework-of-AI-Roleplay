@@ -203,7 +203,7 @@ describe("Decision relations 与 CharactersStore 初始化不变量", () => {
 
 describe("Generation 内七文件布局与版本闸（单点盖章）", () => {
   const cfg = { apiKey: "dummy", baseURL: "http://127.0.0.1:9", model: "m", jsonMode: false };
-  const configs = { character: cfg, gm: cfg, prose: cfg };
+  const configs = { character: cfg, gm: cfg, prose: cfg, skill: cfg };
   const coreFiles = ["world.json", "events.json", "characters.json", "lores.json", "archive.json", "sys.json", "prompts.json"];
 
   /** 新档 → 返回 {dir, genDir}（genDir = CURRENT 指向的 Generation 目录）。 */

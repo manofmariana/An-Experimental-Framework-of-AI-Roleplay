@@ -114,7 +114,7 @@ _Avoid_: 随机事件、遭遇
 
 **Incident GM（突发 GM）**:
 **GM** 身份的功能变体：同一 preset、同一全知视野，专用提示词组 = 矩阵 `gm.incident` 功能组，slim 契约（突发内容文本 + 可选 deltas；不复用 durations 覆盖校验）；产出归档为 `incident` 步 kind（调度透明步）——kind 是管线语义轴、身份是模型预设轴，二者不对齐是设计（adr/0006）。
-_Avoid_: 第四 activation、独立突发身份
+_Avoid_: 把突发当独立 activation（`gm.incident` 是 GM 的功能组）、独立突发身份
 
 **Incident Content（突发内容）**:
 Incident GM 的产出：**非 Event 的描述文本 + 可选变量变更（deltas）**——未裁决素材（地位同 **Working Set**），存于 incident 步 result；经派生注入目标组角色的 #当前场景 开头与常规 GM 的 ##当前场景 开头；GM 结算覆盖该组时由 GM 转写为 **Event**，注入自动消解。
@@ -163,7 +163,7 @@ _Avoid_: 代码式 provider 注册表（已废除）；占位符内做身份替�
 _Avoid_: 按对象分注册表/取数逻辑散落在 activation
 
 **Function Matrix（对象×功能矩阵）**:
-提示词模板的组织轴：对象（activation 种类，代码枚举 = AGENT_KINDS，唯一定义在 contracts/config.ts）× 功能组（每对象封闭枚举 character·decision / gm·adjudication·incident / prose·render，一组 = 一套提示词模板；模板键 = `{object}.{function}`，文件名 = `{object}.{function}.prompt.json`）。功能选择权在程序：模板选择点经映射表 = 单一代码常量（`truth/promptsStore.ts` 的 PROMPT_MATRIX），模型无权自选。"同一身份 × 不同功能 = 不同提示词组"（GM 常规裁决/突发为先例）。输入模式（主控/上帝/写作指令）不开功能组——指令 = 工作集内容单元（指令条目，见 Directive 词条），注入给谁 = 模板把占位符放在哪。
+提示词模板的组织轴：对象（activation 种类，代码枚举 = AGENT_KINDS，唯一定义在 contracts/config.ts；含第四个对象 skill）× 功能组（每对象封闭枚举 character·decision·upgrade / skill·generate / gm·adjudication·incident / prose·render，一组 = 一套提示词模板；模板键 = `{object}.{function}`，文件名 = `{object}.{function}.prompt.json`）。功能选择权在程序：模板选择点经映射表 = 单一代码常量（`truth/promptsStore.ts` 的 PROMPT_MATRIX），模型无权自选。"同一身份 × 不同功能 = 不同提示词组"（GM 常规裁决/突发、角色决策/升级为先例）。输入模式（主控/上帝/写作指令）不开功能组——指令 = 工作集内容单元（指令条目，见 Directive 词条），注入给谁 = 模板把占位符放在哪。
 _Avoid_: 模型自选模板；按对象分占位符注册表
 
 **Action（自定义动作）**:
@@ -171,12 +171,12 @@ _Avoid_: 模型自选模板；按对象分占位符注册表
 _Avoid_: 把动作当独立命令/独立步；动作与 leave/contact 等标记同现；把动作定义当独立真相文件；用 id 作标记定位键
 
 **Action Catalog（动作目录）**:
-变量树的约定子树 `world.actions`（公共）与 `characters.{cid}.vars.actions`（私有），两处都是结构化数组：每个元素就是一份完整定义（id/name/description/group/target/inputs/formulas/effects/notice），目录条目与机械定义同源，不做 id 集合对拍；`group` 布尔与同元素 target 一致，`id`/`name` 在各自来源内唯一，私有名不得与公共名重名。执行者可见作用域 = 公共条目（元素 `id` 末端的 tags（含 condition）按角色读者有效 TAG 集求值——不可见 = 看不到也不能选/不能用）∪ 自己的私有条目（恒可见、不做 TAG 求值）；不同角色的私有集合互不可见（认知隔离）。角色 activation 的公共动作目录经占位符路径 `{world.actions[*]…}` 按读者 TAG 过滤（不可见条目整条丢弃）；执行期按动作名在同一作用域解析，玩家动作面板的 `GET /api/actions` 同用玩家作用域。消耗/门槛（如 MP>50）用 TAG condition 表达，不设专门机制。
+变量树的约定子树 `world.actions`（公共）与 `characters.{cid}.vars.actions`（私有），两处都是结构化数组：每个元素就是一份完整定义（id/name/description/group/target/inputs/formulas/effects/notice），目录条目与机械定义同源，不做 id 集合对拍；`group` 布尔与同元素 target 一致，`id`/`name` 在各自来源内唯一，私有名不得与公共名重名。执行者可见作用域 = 公共条目（元素 `id` 末端的 tags（含 condition）按角色读者有效 TAG 集求值——不可见 = 看不到也不能选/不能用）∪ 自己的私有条目（恒可见、不做 TAG 求值）；不同角色的私有集合互不可见（认知隔离）。角色 activation 的公共动作目录经占位符路径 `{world.actions[*]…}` 按读者 TAG 过滤（不可见条目整条丢弃），私有目录经 `{characters[*].actions[*]…}`（cid 类 TAG 作用域 = 只见自己的）；执行期按动作名在同一作用域解析，玩家动作面板的 `GET /api/actions` 同用玩家作用域。消耗/门槛（如 MP>50）用 TAG condition 表达，不设专门机制。
 _Avoid_: 把目录当机械定义（公式/效果就在元素内）；在提示词里原样 dump 未过滤目录；让私有条目跨角色可见
 
 **Skill（技能）**:
-角色的技能数据，住在角色变量树 `characters.{cid}.vars.skills`（结构化数组，元素 = `{name, describe, effects, attachtags}`：describe/effects 为 string，attachtags 为 string_list 纯名集合；name 在角色内唯一）。随角色树落账与回溯；装配/续档/整代提交按档内变量模板解码并校验（有实例无声明 = 拒装）。主动技能对应一条私有 **Action** 定义。生成与提示词注入属后续阶段，当前只有声明与读写校验。
-_Avoid_: 把技能当公共数据（技能随人 = 认知隔离）；把技能生成当确定性代码
+角色的技能数据，住在角色变量树 `characters.{cid}.vars.skills`（结构化数组，元素 = `{name, describe, effects, attachtags}`：describe/effects 为 string，attachtags 为 string_list 纯名集合；name 在角色内唯一）。随角色树落账与回溯；装配/续档/整代提交按档内变量模板解码并校验（有实例无声明 = 拒装）。**主动技能对应一条私有 Action 定义，按名字一一对应**（动作名 = 技能名；被动技能无动作）。生成 = 第四 activation 对象 `skill` 的 `skill.generate` 功能组（输入面板/等级/属性/加点余额 + 全部动作参考 + 候选数），框架校验后由角色经 `character.upgrade` 功能组二次选择（单选、可放弃）；选中的技能（与动作）在该行动者步内与加点一次提交。私有动作经 `private_action_catalog` 注入角色提示词（cid 类 TAG 作用域）。
+_Avoid_: 把技能当公共数据（技能随人 = 认知隔离）；把技能生成当确定性代码；让技能与动作名不一致
 
 **Status Bar（状态栏）**:
 （P2 规划）人类用户视角的渲染层：服务端按人类用户有效 TAG 集求值逐末端可见性（全知模式 = 权重 6 + 持强制全知（GM 同配）；拟真模式 = 对齐 isPlayer 角色；denied 数据照发、仅附标志位），前端兜底引擎遍历实时变量树——容器 = 多级菜单、末端 = 卡片，denied 渲染为模糊条（点击揭示 = 设计好的作弊，不是安全边界）。变量增删自动反映。

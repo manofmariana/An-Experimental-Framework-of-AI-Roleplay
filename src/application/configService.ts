@@ -10,7 +10,7 @@
  * - applyConfigMutation：配置事务全流程——baseConfigRevision 乐观并发闸（不符 →
  *   ConfigRevisionConflictError，HTTP 映射 409）→ 草稿应用 mutation（SecretMutation /
  *   PresetMutation / SettingsPatch 判别联合，契约 = contracts/config.ts ConfigMutationSchema）
- *   → resolveEffectiveAgentConfigs 解析三 activation（null → CONFIG_INVALID，HTTP 400，
+ *   → resolveEffectiveAgentConfigs 解析四 activation（null → CONFIG_INVALID，HTTP 400，
  *   **零落盘**）→ 原子保存（configRevision +1）→ 热应用：注入的 applyResolved 收到
  *   **同一份 resolved 对象**（运行中会话不自读文件）→ 热应用抛错 → **回写旧资源文件**
  *   + CONFIG_APPLY_FAILED（HTTP 500，不声称已生效）→ 成功返回 {configRevision, view}。
@@ -261,7 +261,7 @@ export interface ConfigMutationResult {
 }
 
 /**
- * 配置事务全流程（读版本 → 草稿 patch → 解析三 activation → 原子保存 →
+ * 配置事务全流程（读版本 → 草稿 patch → 解析四 activation → 原子保存 →
  * 同一 resolved 热应用 → 返回新 configRevision 与脱敏视图）。
  * 解析失败（CONFIG_INVALID，含 zod 校验抛错）零落盘；热应用失败回写旧资源文件后抛
  * CONFIG_APPLY_FAILED（不声称已生效）。
@@ -291,7 +291,7 @@ export function applyConfigMutation(
       break;
   }
 
-  // 解析三 activation：失败零落盘（CONFIG_INVALID → 400；zod 抛错 → 400 VALIDATION_ERROR）
+  // 解析四 activation：失败零落盘（CONFIG_INVALID → 400；zod 抛错 → 400 VALIDATION_ERROR）
   const resolved = resolveEffectiveAgentConfigs({
     settings: draft.settings,
     presets: draft.presets,
@@ -301,7 +301,7 @@ export function applyConfigMutation(
   if (resolved === null) {
     throw new ConfigServiceError(
       "CONFIG_INVALID",
-      "变更后三个 activation 的有效配置解析不出（未绑定 preset / preset 或显式 secretId 不存在 / 无 active secret 且无环境变量兜底），未落盘",
+      "变更后四个 activation 的有效配置解析不出（未绑定 preset / preset 或显式 secretId 不存在 / 无 active secret 且无环境变量兜底），未落盘",
     );
   }
 

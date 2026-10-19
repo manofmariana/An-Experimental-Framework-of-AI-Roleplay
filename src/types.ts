@@ -181,6 +181,17 @@ export const UpgradeMarkerSchema = z
 export type UpgradeMarker = z.infer<typeof UpgradeMarkerSchema>;
 
 /**
+ * 技能候选摘要（升级流程 result/历史卡/前端展示面）：name 唯一标识一个候选，
+ * describe/effects 为注入与人读文本，action = 对应主动技能的动作名（被动技能省略）。
+ */
+export interface SkillOptionSummary {
+  name: string;
+  describe: string;
+  effects: string;
+  action?: string;
+}
+
+/**
  * 标记：角色/玩家输出中的结构化指令位（DecisionPackage 可选 markers 数组）。
  * 标记本身即抛、不直入工作集；程序在消费点为 gm_request/leave/recall/contact/action
  * 生成系统通知条目入工作集（注入镜像，confirm 是应答本身不生成）。

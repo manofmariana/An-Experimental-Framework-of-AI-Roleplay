@@ -1,6 +1,6 @@
 /**
- * 提示词页：对象×功能矩阵两级页签（一级 = 对象：角色/GM/正文；二级 = 该对象的功能组：
- * 角色·决策 / GM·裁决·突发 / 正文·渲染）+ 模块列表编辑（新增/删除/上下排序/key/role 下拉/
+ * 提示词页：对象×功能矩阵两级页签（一级 = 对象：角色/技能/GM/正文；二级 = 该对象的功能组：
+ * 角色·决策·升级 / 技能·生成 / GM·裁决·突发 / 正文·渲染）+ 模块列表编辑（新增/删除/上下排序/key/role 下拉/
  * content 多行）+ 右侧可用占位符目录。矩阵结构由服务端 GET /api/prompts 应答的 matrix
  * 字段供给（只读，无增删对象/功能的 UI）；编辑的只是模板内容，保存 = PUT 整体替换
  * modules（/api/prompts/{object}.{function}）；未知占位符由 API 400 返回并展示。
@@ -14,8 +14,8 @@
 import { api, el } from "../app.js";
 import { createPlaceholderEditor } from "../views/placeholder-editor.js";
 
-const OBJECT_LABELS = { character: "角色", gm: "GM", prose: "正文" };
-const FUNCTION_LABELS = { decision: "决策", adjudication: "裁决", incident: "突发", render: "渲染" };
+const OBJECT_LABELS = { character: "角色", skill: "技能", gm: "GM", prose: "正文" };
+const FUNCTION_LABELS = { decision: "决策", upgrade: "升级", generate: "生成", adjudication: "裁决", incident: "突发", render: "渲染" };
 const PLACEHOLDERS_TAB = "__placeholders__";
 const ROLES = ["system", "user", "assistant"];
 

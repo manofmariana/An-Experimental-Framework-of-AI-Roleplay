@@ -131,6 +131,7 @@ describe("config 域（ConfigStateView + settings patch 事务）", () => {
       character: "migrated-default",
       gm: "migrated-default",
       prose: "migrated-default",
+      skill: "migrated-default",
     });
     assert.equal(view.secrets.deepseek[0]!.maskedValue, "****3456");
 
@@ -487,8 +488,20 @@ describe("prompts 域", () => {
     const listed = okData<{ templates: { id: string }[]; matrix: Record<string, string[]> }>(
       await callApi(h.port, "GET", "/api/prompts?set=w"),
     );
-    assert.deepEqual(listed.templates.map((tpl) => tpl.id), ["character.decision", "gm.adjudication", "gm.incident", "prose.render"]);
-    assert.deepEqual(listed.matrix, { character: ["decision"], gm: ["adjudication", "incident"], prose: ["render"] });
+    assert.deepEqual(listed.templates.map((tpl) => tpl.id), [
+      "character.decision",
+      "character.upgrade",
+      "skill.generate",
+      "gm.adjudication",
+      "gm.incident",
+      "prose.render",
+    ]);
+    assert.deepEqual(listed.matrix, {
+      character: ["decision", "upgrade"],
+      skill: ["generate"],
+      gm: ["adjudication", "incident"],
+      prose: ["render"],
+    });
     // 不存在的包 → 404 WORLD_SET_NOT_FOUND
     failCode(await callApi(h.port, "GET", "/api/prompts?set=nope"), 404, "WORLD_SET_NOT_FOUND");
     // 包存在但无 prompts/ 模板文件 → 未预期 fs 错误映射 500（不再一律 400）
@@ -507,7 +520,14 @@ describe("prompts 域", () => {
     const before = okData<{ templates: { id: string; modules: { key: string }[] }[]; matrix: Record<string, string[]> }>(
       await callApi(h.port, "GET", "/api/prompts"),
     ).templates;
-    assert.deepEqual(before.map((tpl) => tpl.id), ["character.decision", "gm.adjudication", "gm.incident", "prose.render"]);
+    assert.deepEqual(before.map((tpl) => tpl.id), [
+      "character.decision",
+      "character.upgrade",
+      "skill.generate",
+      "gm.adjudication",
+      "gm.incident",
+      "prose.render",
+    ]);
     const revisionBefore = h.coordinator.currentRevision;
 
     // PUT gm.incident（路径参数带点号，router 段匹配直收）：走 mutation 通道落档内副本（包基线文件不变）

@@ -1,0 +1,30 @@
+{
+  "id": "character.upgrade",
+  "modules": [
+    {
+      "key": "protocol",
+      "role": "system",
+      "content": "# 身份确认\n\n你就是下面面板里的这个角色，现在面对一次成长抉择。程序已经为你生成了若干升级候选（技能 + 对应的机械动作），你从中选一个，或放弃。你只输出一个 JSON 对象，不输出台词或行动。\n\n- 候选的技能名、描述与效果见随后的「升级候选」；动作是这些技能在规则层面的实现。\n- 选择标准由你的性格与处境决定：贴合你已展现的能力与行事方式、能解决你眼下的困境。\n- 放弃是允许的（例如没有合适的），放弃不消耗任何点数。\n- 不要选择候选列表之外的技能名。"
+    },
+    {
+      "key": "character_panel",
+      "role": "system",
+      "content": "# 你的面板\n{{character_panel}}"
+    },
+    {
+      "key": "action_reference",
+      "role": "user",
+      "content": "# 你已能使用的公共动作（强度参考）\n{{action_catalog}}\n\n# 你已有的私有动作（强度参考）\n{{private_action_catalog}}"
+    },
+    {
+      "key": "output_format",
+      "role": "system",
+      "content": "# 输出格式\n\n只输出 JSON：\n{\"choice\":\"<候选技能名>\"}\n或放弃：\n{\"choice\":null}"
+    },
+    {
+      "key": "开始",
+      "role": "assistant",
+      "content": "明白，我会从候选中选择一个或放弃，并只输出 JSON。"
+    }
+  ]
+}

@@ -10,8 +10,8 @@ import { SecretKindSchema, SecretMutationSchema, SecretStateSchema } from "./sec
 // ---------------------------------------------------------------------------
 // activation 对象枚举（提示词矩阵对象轴）
 // ---------------------------------------------------------------------------
-/** 三类 activation（每类独立 adapter/preset 绑定）；唯一出处，config.ts 与 configResolver.ts re-export。 */
-export const AGENT_KINDS = ["character", "gm", "prose"] as const;
+/** 四类 activation（每类独立 adapter/preset 绑定）；唯一出处，config.ts 与 configResolver.ts re-export。 */
+export const AGENT_KINDS = ["character", "gm", "prose", "skill"] as const;
 export type AgentKind = (typeof AGENT_KINDS)[number];
 
 // ---------------------------------------------------------------------------
@@ -44,6 +44,7 @@ export const FileConfigSchema = z
         character: AgentOverrideBlockSchema.optional(),
         gm: AgentOverrideBlockSchema.optional(),
         prose: AgentOverrideBlockSchema.optional(),
+        skill: AgentOverrideBlockSchema.optional(),
       })
       .strict()
       .optional(),
@@ -124,14 +125,16 @@ export type ServerConfig = z.infer<typeof ServerConfigSchema>;
 
 // ---------------------------------------------------------------------------
 // 用户设置（data/<username>/settings.json）
-// agentPresets（三 activation → presetId 绑定）+ configRevision
+// agentPresets（四 activation → presetId 绑定）+ configRevision
 // （配置乐观并发版本，与游戏 Generation revision 分离；缺省 0）。
 // ---------------------------------------------------------------------------
-/** 三 activation 的 preset 绑定（值 = presetId；缺省 = 未绑定，resolver 解析不出即 null）。 */
+/** 四 activation 的 preset 绑定（值 = presetId；缺省 = 未绑定，resolver 解析不出即 null；
+ *  skill 未绑定 = 回落到 gm 的绑定）。 */
 export const AgentPresetBindingsSchema = z.object({
   character: z.string().min(1).optional(),
   gm: z.string().min(1).optional(),
   prose: z.string().min(1).optional(),
+  skill: z.string().min(1).optional(),
 });
 export type AgentPresetBindings = z.infer<typeof AgentPresetBindingsSchema>;
 

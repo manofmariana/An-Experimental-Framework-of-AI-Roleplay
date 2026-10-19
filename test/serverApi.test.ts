@@ -228,11 +228,18 @@ describe("listRuns / readRunArtifact（存档 v7 Generation 布局）", () => {
 });
 
 describe("prompts API（提示词模板端点的纯逻辑）", () => {
-  it("readPromptTemplates：矩阵全量出厂模板结构完整（含 gm.incident 突发功能组）", () => {
+  it("readPromptTemplates：矩阵全量出厂模板结构完整（含 gm.incident 突发功能组与技能/升级功能组）", () => {
     const templates = readPromptTemplates(FACTORY_PROMPTS_DIR);
     assert.deepEqual(
       templates.map((t) => t.id),
-      ["character.decision", "gm.adjudication", "gm.incident", "prose.render"],
+      [
+        "character.decision",
+        "character.upgrade",
+        "skill.generate",
+        "gm.adjudication",
+        "gm.incident",
+        "prose.render",
+      ],
     );
     for (const t of templates) {
       assert.ok(t.modules.length >= 2);

@@ -17,7 +17,7 @@ import {
   buildSettingsPatch,
 } from "../views/config-form.js";
 
-const AGENT_LABELS = { character: "角色", gm: "GM", prose: "正文" };
+const AGENT_LABELS = { character: "角色", gm: "GM", prose: "正文", skill: "技能" };
 
 export async function renderConfig(root) {
   root.appendChild(el("h2", null, "配置"));
@@ -288,16 +288,18 @@ export async function renderConfig(root) {
   };
 
   // =========================================================================
-  // 3. Agent 绑定区（三 activation → preset）
+  // 3. Agent 绑定区（四 activation → preset；技能未绑定 = 回落 GM）
   // =========================================================================
   root.appendChild(el("h3", null, "Agent 绑定"));
+  const AGENT_BINDING_KINDS = ["character", "gm", "prose", "skill"];
   const bindingSelects = {};
-  for (const kind of ["character", "gm", "prose"]) {
+  for (const kind of AGENT_BINDING_KINDS) {
     const wrap = el("label", "field");
     wrap.appendChild(el("span", null, `${AGENT_LABELS[kind]}（${kind}）使用的预设`));
     const select = document.createElement("select");
     bindingSelects[kind] = select;
     wrap.appendChild(select);
+    if (kind === "skill") wrap.appendChild(el("span", "muted", "（未绑定 = 回落到 GM 的预设）"));
     root.appendChild(wrap);
   }
   const bindingStatus = el("span", "muted");
@@ -309,6 +311,7 @@ export async function renderConfig(root) {
           character: bindingSelects.character.value,
           gm: bindingSelects.gm.value,
           prose: bindingSelects.prose.value,
+          skill: bindingSelects.skill.value,
         }),
         baseConfigRevision: state.revision,
       }),
@@ -318,7 +321,7 @@ export async function renderConfig(root) {
   /** 绑定下拉选项重建（数据 = 预设列表；选中值 = settings.agentPresets）。 */
   const renderBindings = () => {
     const bindings = state.view.settings.agentPresets ?? {};
-    for (const kind of ["character", "gm", "prose"]) {
+    for (const kind of AGENT_BINDING_KINDS) {
       const select = bindingSelects[kind];
       select.textContent = "";
       const none = el("option", null, "（未绑定）");

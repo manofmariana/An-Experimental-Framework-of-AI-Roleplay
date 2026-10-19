@@ -42,7 +42,7 @@ describe("OpenAIChatAdapter.updateConfig（热更新：原地换配置）", () =
 });
 
 describe("GameSession.applyResolvedConfig（配置事务热应用的可注入核心）", () => {
-  it("三个 OpenAI adapter 换配置；settings 的 proseWindowTurns / gmIntervalCycles 生效，缺省回落默认", () => {
+  it("四个 OpenAI adapter 换配置；settings 的 proseWindowTurns / gmIntervalCycles 生效，缺省回落默认", () => {
     const worldId = `w-reload-${process.pid}`;
     h.setupWorld(worldId, [
       { id: "C0", name: "玩家", location: "灯塔", timer: null, isPlayer: true },
@@ -52,7 +52,7 @@ describe("GameSession.applyResolvedConfig（配置事务热应用的可注入核
     const options = h.sessionOptions(runId, { gmIntervalCycles: 3, rollDice: () => 10 });
     delete options.chatPorts; // 真实 adapter 路径：不注入 fake ChatPort
     const session = createGameSession(
-      { character: cfgA, gm: cfgA, prose: cfgA },
+      { character: cfgA, gm: cfgA, prose: cfgA, skill: cfgA },
       runId,
       undefined,
       worldId,
@@ -62,19 +62,19 @@ describe("GameSession.applyResolvedConfig（配置事务热应用的可注入核
     assert.equal(priv<number>(session, "gmIntervalCycles"), 3);
 
     session.applyResolvedConfig(
-      { character: cfgB, gm: cfgB, prose: cfgB },
+      { character: cfgB, gm: cfgB, prose: cfgB, skill: cfgB },
       { configRevision: 1, proseWindowTurns: 9, gmIntervalCycles: 7 },
     );
 
     const adapters = priv<Record<string, OpenAIChatAdapter>>(session, "adapters");
-    for (const kind of ["character", "gm", "prose"]) {
+    for (const kind of ["character", "gm", "prose", "skill"]) {
       assert.deepEqual(priv<LLMConfig>(adapters[kind]!, "config"), cfgB);
     }
     assert.equal(priv<number>(session, "proseWindowTurns"), 9);
     assert.equal(priv<number>(session, "gmIntervalCycles"), 7);
 
     // settings 缺省字段回落默认值（5 / 3）
-    session.applyResolvedConfig({ character: cfgA, gm: cfgA, prose: cfgA }, { configRevision: 2 });
+    session.applyResolvedConfig({ character: cfgA, gm: cfgA, prose: cfgA, skill: cfgA }, { configRevision: 2 });
     assert.equal(priv<number>(session, "proseWindowTurns"), 5);
     assert.equal(priv<number>(session, "gmIntervalCycles"), 3);
   });

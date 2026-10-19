@@ -2,11 +2,15 @@ import { z } from "zod";
 import { renderPrompt, type RenderHost } from "../compile/render.js";
 import { validateTemplate } from "../compile/template.js";
 import type { Display } from "../display.js";
-import type { ChatPort } from "../llm/chatPort.js";
+import type { ChatMessage, ChatPort } from "../llm/chatPort.js";
 import { PROMPT_MATRIX, type PromptsStore } from "../truth/promptsStore.js";
-import { DecisionPackageSchema, InitiativeSchema, LevelSchema, LocationSchema, type DecisionPackage } from "../types.js";
+import { DecisionPackageSchema, InitiativeSchema, LevelSchema, LocationSchema, type DecisionPackage, type SkillOptionSummary } from "../types.js";
 import { extractJson } from "./json.js";
 import { runStructuredActivation } from "./structuredActivation.js";
+
+/** 技能二次选择输出：候选名或 null（放弃）。框架侧另校验名字必须命中候选集。 */
+export const UpgradeChoiceSchema = z.object({ choice: z.string().min(1).nullable() }).strict();
+export type UpgradeChoice = z.infer<typeof UpgradeChoiceSchema>;
 
 export const CharacterManifestSchema = z.object({
   id: z.string(), name: z.string().min(1), gender: z.string(), age: z.string(), personality: z.string().min(1),
@@ -48,4 +52,56 @@ export class CharacterActivation {
       failureLabel: `角色 ${host.readerLabel} 决策包解析失败`,
     });
   }
+
+  /**
+   * 技能二次选择（角色·升级功能组）：从技能生成给出的候选里选一个或放弃。
+   * 同一 ChatPort/prompts，输出结构化 `{choice: 候选名 | null}`；候选列表 = 逐调用数据
+   * （渲染模板后追加一条 user 消息），提示词模板只管身份/面板/动作参考与输出格式。
+   */
+  async upgrade(
+    host: RenderHost,
+    options: readonly SkillOptionSummary[],
+    turn: number,
+    signal: AbortSignal,
+    display?: Display,
+  ): Promise<{ raw: string; choice: string | null }> {
+    if (host.reader.kind !== "character") throw new Error("角色 activation 需要 character 读者投影");
+    const catalog = this.prompts.placeholders();
+    const template = validateTemplate(this.prompts.template(PROMPT_MATRIX.character.upgrade), Object.keys(catalog));
+    const messages: ChatMessage[] = [
+      ...renderPrompt(template, catalog, host),
+      { role: "user", content: renderUpgradeOptions(options) },
+    ];
+    const result = await runStructuredActivation<UpgradeChoice>({
+      port: this.llm,
+      agentName: `character:${host.reader.cid}:upgrade`,
+      seq: turn,
+      messages,
+      signal,
+      ...(display !== undefined ? { display } : {}),
+      parse: (text) => {
+        const pkg = UpgradeChoiceSchema.parse(extractJson(text));
+        if (pkg.choice !== null && !options.some((option) => option.name === pkg.choice)) {
+          throw new Error(`选择的技能不在候选列表内：${pkg.choice}`);
+        }
+        return pkg;
+      },
+      failureLabel: `角色 ${host.readerLabel} 技能选择解析失败`,
+    });
+    return { raw: result.raw, choice: result.pkg.choice };
+  }
+}
+
+/** 候选列表的逐调用注入文本（名字/描述/效果/对应动作）。 */
+function renderUpgradeOptions(options: readonly SkillOptionSummary[]): string {
+  const lines = ["# 升级候选（从中选择一个，或放弃）"];
+  options.forEach((option, index) => {
+    lines.push(`${index + 1}. 名称：${option.name}`);
+    lines.push(`   描述：${option.describe}`);
+    lines.push(`   效果：${option.effects}`);
+    lines.push(`   对应动作：${option.action ?? "（被动技能，无动作）"}`);
+  });
+  lines.push("");
+  lines.push('只输出 JSON：{"choice":"<候选名称>"}，或 {"choice":null} 表示放弃本次技能。');
+  return lines.join("\n");
 }

@@ -105,12 +105,12 @@ export function buildPresetPayload(form) {
 
 /**
  * agent 绑定 patch（PUT /api/config）：agentPresets 整体替换——
- * 未选（""）的 activation key 不出现 = 解绑。
- * @param {{character?: string, gm?: string, prose?: string}} selected 三个下拉的当前值
+ * 未选（""）的 activation key 不出现 = 解绑（skill 未绑定 = 服务端回落到 gm 的绑定）。
+ * @param {{character?: string, gm?: string, prose?: string, skill?: string}} selected 四个下拉的当前值
  */
 export function buildAgentPresetsPatch(selected) {
   const agentPresets = {};
-  for (const kind of ["character", "gm", "prose"]) {
+  for (const kind of ["character", "gm", "prose", "skill"]) {
     const v = String(selected[kind] ?? "").trim();
     if (v) agentPresets[kind] = v;
   }
