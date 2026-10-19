@@ -8,7 +8,8 @@
  * GenerationRepository 在 commit 重读临时目录后与 loadCurrent/loadPrevious 加载时调用，
  * 与文件 codec 同一入口，保证任何外部可观察到的 Generation 都过同一套校验。
  *
- * v1 检查项全部提取自现状不变量；动作/规则/UI/schema 引用闭包校验待对应实体存在后再补。
+ * v1 检查项全部提取自现状不变量；规则/UI/schema 引用闭包校验待对应实体存在后再补。
+ * 动作定义表（actions）按档内变量模板做一次语义解析（公式闭包/路径口径/占位可用性）。
  * 玩家模型不写死 C0：多个 isPlayer:true 合法（建档期恰一玩家检查是创建规则，
  * 留在 charactersStore.fromManifests，不是存档不变量）。
  *
@@ -19,6 +20,7 @@ import { evalTagsPool } from "../../vars/derived.js";
 import { parseEffectsRegistry } from "../../vars/effects.js";
 import { parseVarsTemplate, type VarsTemplate } from "../../vars/template.js";
 import { isTerminalInstance, type InstanceNode } from "../../vars/tree.js";
+import { parseActionsFile } from "../actionsStore.js";
 import { isDirectiveEntry, isNoticeEntry } from "../workingSet.js";
 import { SaveLoadError } from "./errors.js";
 
@@ -129,16 +131,10 @@ function checkLore(save: SaveSet): void {
 
 /**
  * ⑦ tags 池：按档内模板重算全部角色 tags 池并与存值逐名比对（cid/location/channel
- * 常驻池的写路径漏挂安全网——池小、角色少，每次提交重算可承受）。模板解析上下文 =
- * 档内数值规则注册表（含 scan 绑定的模板需要它）。
+ * 常驻池的写路径漏挂安全网——池小、角色少，每次提交重算可承受）。模板由整档校验
+ * 入口解析一次后传入；模板解析上下文 = 档内数值规则注册表（含 scan 绑定的模板需要它）。
  */
-function checkTagsPools(save: SaveSet): void {
-  let template: VarsTemplate;
-  try {
-    template = parseVarsTemplate(save.sys.varsTemplate, parseEffectsRegistry(save.sys.effectsRegistry));
-  } catch (error) {
-    invariant(`varsTemplate 解析失败：${error instanceof Error ? error.message : String(error)}`);
-  }
+function checkTagsPools(save: SaveSet, template: VarsTemplate): void {
   for (const [cid, state] of Object.entries(save.characters)) {
     const expected = evalTagsPool(state.vars as InstanceNode, template.characterVars, {
       cid: state.cid,
@@ -154,8 +150,30 @@ function checkTagsPools(save: SaveSet): void {
 }
 
 /**
+ * ⑧ actions：按档内模板对动作表跑一次语义解析（形状已在文件 codec 过闸）——
+ * 公式闭包、路径口径、target 占位可用性、时间分支与通配禁用。失败 = 拒绝提交/加载。
+ */
+function checkActions(save: SaveSet, template: VarsTemplate): void {
+  try {
+    parseActionsFile(save.actions, template);
+  } catch (error) {
+    invariant(`actions 语义校验失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** 档内模板（vars-template + 数值规则注册表）解析；失败即 invariant。 */
+function parseSaveTemplate(save: SaveSet): VarsTemplate {
+  try {
+    return parseVarsTemplate(save.sys.varsTemplate, parseEffectsRegistry(save.sys.effectsRegistry));
+  } catch (error) {
+    invariant(`varsTemplate 解析失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/**
  * 整档语义校验（可提交态）。任一违规即抛 SaveLoadError("invariant")，消息带具体违规项；
- * 通过则返回 void。检查顺序 = 上列编号顺序（pipeline → archive → events → 引用 → 角色表 → lore → tags 池）。
+ * 通过则返回 void。检查顺序 = 上列编号顺序（pipeline → archive → events → 引用 → 角色表 →
+ * lore → tags 池 → actions）。
  */
 export function validateSaveSet(save: SaveSet): void {
   checkPipeline(save);
@@ -164,5 +182,7 @@ export function validateSaveSet(save: SaveSet): void {
   checkReferences(save);
   checkCharacters(save);
   checkLore(save);
-  checkTagsPools(save);
+  const template = parseSaveTemplate(save);
+  checkTagsPools(save, template);
+  checkActions(save, template);
 }

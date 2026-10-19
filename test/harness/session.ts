@@ -86,7 +86,11 @@ export class SessionHarness {
   }
 
   /** 每测试独立世界包：写 lores + 各角色 manifest + 包内 prompts/。 */
-  setupWorld(worldId: string, specs: CharSpec[], opts?: { varsTemplate?: unknown; effects?: unknown }): void {
+  setupWorld(
+    worldId: string,
+    specs: CharSpec[],
+    opts?: { varsTemplate?: unknown; effects?: unknown; actions?: unknown },
+  ): void {
     const dir = path.join(this.assetsDir, worldId);
     fs.mkdirSync(path.join(dir, "characters"), { recursive: true });
     fs.writeFileSync(path.join(dir, "lores.json"), "[]\n");
@@ -112,6 +116,8 @@ export class SessionHarness {
     fs.writeFileSync(path.join(dir, "vars-template.json"), JSON.stringify(opts?.varsTemplate ?? TEST_VARS_TEMPLATE_RAW, null, 2) + "\n");
     fs.writeFileSync(path.join(dir, "vars-tags.json"), JSON.stringify({ world: {}, character: {} }, null, 2) + "\n");
     fs.writeFileSync(path.join(dir, "effects.json"), JSON.stringify(opts?.effects ?? { patterns: {} }, null, 2) + "\n");
+    // 动作定义（可选世界包文件，缺省空表；装配时按档内模板解析校验）
+    fs.writeFileSync(path.join(dir, "actions.json"), JSON.stringify(opts?.actions ?? { actions: {} }, null, 2) + "\n");
     for (const spec of specs) {
       const file = spec.isPlayer === true
         ? path.join(dir, "player.json")
@@ -192,7 +198,7 @@ export class SessionHarness {
     return this.readGenerationFile(runId, "current", file);
   }
 
-  /** 写一代 Generation（generations/{rev}/ 七文件 JSON + CURRENT 指向；fixture 迁移一次性收口）。 */
+  /** 写一代 Generation（generations/{rev}/ 八文件 JSON + CURRENT 指向；fixture 迁移一次性收口）。 */
   writeGeneration(dir: string, rev: number, files: Record<string, unknown>): void {
     const name = String(rev).padStart(6, "0");
     const genDir = path.join(dir, "generations", name);

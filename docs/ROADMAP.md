@@ -19,12 +19,13 @@
 
 **数值规则工具箱**：已落地的 formula 扩展、scan 绑定、effects 注册表、条件门控、sum/count 聚合、错误契约与 describe/effects 字段分工见 `DESIGN.md` §3.4。**max/min（同名不叠加取强）未实现**——需要效果组身份，见「P2 推迟/未决」。
 
-**动作契约**（世界包 `actions.json`；档内副本 = 第八真相文件 `actions.json`，Generation 布局，prompts.json 先例的机械重复——**不进 `world.json` 的 `_sys`**：动作定义不进 GM 视野）：
+**动作契约**（世界包 `actions.json`；档内副本 = 第八真相文件，**存储与加载期校验已落地**（见 `DESIGN.md` §5.3），执行链未实现——不进 `world.json` 的 `_sys`：动作定义不进 GM 视野）：
 
-- 键 = 定义 ID 锚（名称即键纪律）；字段 = {name, description, target: none|character, inputs[], formula, effects[], notice}。
-- inputs/effects 路径 = 模板路径选取（与公式依赖同一机制，实例路径不可指定）；`{target}` = 执行期绑定的占位段。
+- 键 = 定义 ID 锚（名称即键纪律）；字段 = {name, description, target: none|character|characters, inputs[], formula, effects[], notice}。
+- `inputs` = `[{name, path}]`：name 供 formula 引用，path 是绝对真值路径（`world.…` / `characters.{actor|target}.vars.…`），执行时取值；formula 可引用多个输入（例如自身攻击与目标防御）。
+- `target` 三值：`none`（无目标）/ `character`（单个）/ `characters`（一个或多个）；**执行按目标逐个求值**（每个目标各自投骰、各自得到 result）。
 - **formula 表达式串是唯一口径**：骰子 = 公式内 NdM 词法项（DicePort 左到右消费）；加载时预编译 + 变量闭包校验（incident 先例）；WebUI 直编 + 服务端校验回显。
-- effects = [{path, op: =|+=|-=, expr?}]（expr 缺省 = $result）；notice = 固定描述模板。
+- effects = [{path, op: =|+=|-=, expr?}]（expr 缺省 = `result`；公式词法器无 `$`）；路径含 `{target}` 的效果逐目标应用，不含的（`{actor}`/world）只应用一次。notice = 固定描述模板（多目标渲染在执行层）。
 - 无"是否激活角色/GM"勾选——动作纯机械，需要裁决走手动 gm_request。
 
 **执行链**：WS 命令 `perform_action`（contracts/protocol → ws-controller → sessionCoordinator → web/protocol.js 四点机械扩展）→ Coordinator 队列 → 新步 kind：startStep → 校验（相位 + 计次 + 目标合法）→ rollDice 投骰 → 公式求值 → effects VarChange 落账 → 工作集通知条目 → action_used 置位 → finishStep 一次提交。发送即落盘、不经 GM、不消耗回合、不动 acted。

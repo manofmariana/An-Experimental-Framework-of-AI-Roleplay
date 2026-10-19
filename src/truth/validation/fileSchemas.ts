@@ -1,5 +1,5 @@
 /**
- * 七个 File schema 的汇聚出口。
+ * 八个 File schema 的汇聚出口。
  *
  * 两级校验的第一级 = 文件 codec：校验 JSON 与字段类型（schema_version 单点化：
  * 只有 SysFileSchema 携版本字面量，版本闸在 generationRepository.readSaveSet 单点判定）。
@@ -13,3 +13,4 @@ export { ArchiveFileSchema } from "../archive.js";
 export { LoresFileSchema } from "../loreStore.js";
 export { SysFileSchema } from "../sysStore.js";
 export { PromptsFileSchema } from "../promptsStore.js";
+export { ActionsFileSchema } from "../actionsStore.js";

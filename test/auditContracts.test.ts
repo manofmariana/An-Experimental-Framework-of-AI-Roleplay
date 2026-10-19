@@ -201,10 +201,10 @@ describe("Decision relations 与 CharactersStore 初始化不变量", () => {
   });
 });
 
-describe("Generation 内七文件布局与版本闸（单点盖章）", () => {
+describe("Generation 内八文件布局与版本闸（单点盖章）", () => {
   const cfg = { apiKey: "dummy", baseURL: "http://127.0.0.1:9", model: "m", jsonMode: false };
   const configs = { character: cfg, gm: cfg, prose: cfg };
-  const coreFiles = ["world.json", "events.json", "characters.json", "lores.json", "archive.json", "sys.json", "prompts.json"];
+  const coreFiles = ["world.json", "events.json", "characters.json", "lores.json", "archive.json", "sys.json", "prompts.json", "actions.json"];
 
   /** 新档 → 返回 {dir, genDir}（genDir = CURRENT 指向的 Generation 目录）。 */
   function initializedDir(): { dir: string; genDir: string } {
@@ -214,7 +214,7 @@ describe("Generation 内七文件布局与版本闸（单点盖章）", () => {
     return { dir, genDir: path.join(dir, "generations", revision) };
   }
 
-  it("Generation 布局：CURRENT + generations/{rev}/ 七文件，续档不再推进 revision", () => {
+  it("Generation 布局：CURRENT + generations/{rev}/ 八文件，续档不再推进 revision", () => {
     const { dir, genDir } = initializedDir();
     assert.equal(fs.readFileSync(path.join(dir, "CURRENT"), "utf8"), "000001");
     for (const file of coreFiles) {
@@ -249,7 +249,7 @@ describe("Generation 内七文件布局与版本闸（单点盖章）", () => {
       fs.writeFileSync(filePath, JSON.stringify({ ...data, schema_version: 10 }));
       expectResumeError(dir, "version", /请新建会话\/重启服务/);
     }
-    { // 缺 sys.json = 旧布局（五根前的存档无此文件）
+    { // 缺 sys.json = 旧布局（sys 第五根之前的存档无此文件）
       const { dir, genDir } = initializedDir();
       fs.rmSync(path.join(genDir, "sys.json"));
       expectResumeError(dir, "version", /请新建会话\/重启服务/);
@@ -262,7 +262,7 @@ describe("Generation 内七文件布局与版本闸（单点盖章）", () => {
     expectResumeError(dir, "incomplete", /缺核心文件/);
   });
 
-  it("七文件齐备且 sys.json 盖章一致时可纯数据续档", () => {
+  it("八文件齐备且 sys.json 盖章一致时可纯数据续档", () => {
     const { dir } = initializedDir();
     const resumed = resumeGameSession(configs, "audit", undefined, { baseDir: dir, proseWindowTurns: 5, rollDice: () => 10 });
     assert.equal(resumed.turnCount, 0);

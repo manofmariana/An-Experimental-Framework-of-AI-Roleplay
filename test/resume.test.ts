@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { resumeGameSession } from "../src/application/sessionFactory.js";
+import { createGameSession, resumeGameSession } from "../src/application/sessionFactory.js";
 import type { GameSession } from "../src/application/gameSession.js";
 import { SaveLoadError } from "../src/truth/validation/errors.js";
 import { SessionHarness } from "./harness/session.js";
@@ -21,7 +21,7 @@ h.setupWorld("baitan", [
 const options = (runId: string) => h.sessionOptions(runId, { rollDice: () => 10 });
 
 describe("resumeGameSession 新版存档", () => {
-  it("空目录初始化 Generation 布局（CURRENT + generations/000001/ 七文件），随后可纯数据 resume", () => {
+  it("空目录初始化 Generation 布局（CURRENT + generations/000001/ 八文件），随后可纯数据 resume", () => {
     const runId = `test-resume-${process.pid}-new`;
     const dir = path.join(h.saveDir, runId);
     fs.mkdirSync(dir, { recursive: true });
@@ -29,7 +29,7 @@ describe("resumeGameSession 新版存档", () => {
     const resumed = resumeGameSession(h.configs, runId, undefined, options(runId));
     assert.equal(resumed.worldTime, createdSession.worldTime); assert.equal(resumed.turnCount, 0); assert.equal(resumed.getEvents().length, 0);
     assert.equal(fs.readFileSync(path.join(dir, "CURRENT"), "utf8"), "000001");
-    for (const file of ["world.json", "events.json", "characters.json", "lores.json", "archive.json", "sys.json", "prompts.json"]) {
+    for (const file of ["world.json", "events.json", "characters.json", "lores.json", "archive.json", "sys.json", "prompts.json", "actions.json"]) {
       const data = JSON.parse(h.readGenerationFile(runId, "current", file)) as { schema_version?: unknown };
       // schema_version 单点化：只有 sys.json 盖章
       if (file === "sys.json") assert.equal(typeof data.schema_version, "number");
@@ -59,6 +59,69 @@ describe("resumeGameSession 新版存档", () => {
       () => resumeGameSession(h.configs, runId, undefined, options(runId)),
       (error: unknown) =>
         error instanceof SaveLoadError && error.kind === "version" && /请新建会话\/重启服务/.test(error.message),
+    );
+  });
+
+  it("世界包 actions.json 随新档落 Generation 1，续档保留档内副本", () => {
+    const worldId = `actions-world-${process.pid}`;
+    const actions = {
+      actions: {
+        drain: {
+          name: "吸取",
+          description: "按世界 HP 结算",
+          target: "none",
+          inputs: [{ name: "hp", path: "world.hp" }],
+          formula: "hp - 1",
+          effects: [{ path: "world.hp", op: "=", expr: "result" }],
+          notice: "世界 HP 变化",
+        },
+      },
+    };
+    h.setupWorld(worldId, [
+      { id: "C0", name: "玩家", timer: 0, isPlayer: true },
+      { id: "C1001", name: "甲", timer: 0 },
+    ], { actions });
+    const runId = `test-resume-${process.pid}-actions`;
+    fs.mkdirSync(path.join(h.saveDir, runId), { recursive: true });
+    createGameSession(h.configs, runId, undefined, worldId, h.sessionOptions(runId, { rollDice: () => 10 }));
+    const stored = JSON.parse(h.readGenerationFile(runId, "current", "actions.json")) as {
+      actions: Record<string, { name: string }>;
+    };
+    assert.equal(stored.actions["drain"]?.name, "吸取");
+
+    const resumed = h.resumeSession(runId);
+    assert.equal(resumed.turnCount, 0);
+    const afterResume = JSON.parse(h.readGenerationFile(runId, "current", "actions.json")) as {
+      actions: Record<string, { name: string }>;
+    };
+    assert.equal(afterResume.actions["drain"]?.name, "吸取");
+  });
+
+  it("世界包 actions.json 语义非法 → 新档拒装", () => {
+    const worldId = `bad-actions-world-${process.pid}`;
+    h.setupWorld(worldId, [
+      { id: "C0", name: "玩家", timer: 0, isPlayer: true },
+      { id: "C1001", name: "甲", timer: 0 },
+    ], {
+      actions: {
+        actions: {
+          broken: {
+            name: "坏动作",
+            description: "引用未声明变量",
+            target: "none",
+            inputs: [],
+            formula: "hp",
+            effects: [],
+            notice: "不应装载",
+          },
+        },
+      },
+    });
+    const runId = `test-resume-${process.pid}-bad-actions`;
+    fs.mkdirSync(path.join(h.saveDir, runId), { recursive: true });
+    assert.throws(
+      () => createGameSession(h.configs, runId, undefined, worldId, h.sessionOptions(runId, { rollDice: () => 10 })),
+      /未声明的标识符 "hp"/,
     );
   });
 });

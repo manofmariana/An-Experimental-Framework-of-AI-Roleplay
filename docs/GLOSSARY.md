@@ -141,8 +141,8 @@ _Avoid_: vars 扁平表（已废除）
 _Avoid_: 按实例实际形态推断结构
 
 **Content Roots（内容根 / 五根）**:
-存档数据的根分类：**四大内容根** events / lores / characters / world 全部同构——末端一律 {value, tags, formula?} 外壳、容器级联、路径路由（首段即根）、逐末端 TAG 过滤共用引擎同一套实现，四大根视为广义变量；**sys = 独立第五根**（sys.json：档内结构三件套 tagRegistry/varsTemplate/varsTags + 程序计数键 + pipeline + 全档唯一的 schema_version 盖章），不开放 GM deltas、不做内容过滤。archive.json 与 prompts.json 是独立文件，不在五根分类内。事件元素与 lore 条目的结构 = 系统固定结构（代码内登记供机检）；world/characters 的结构 = 变量模板声明。
-_Avoid_: 把 sys 当内容根参与 TAG 过滤；把 archive/prompts 算作内容根
+存档数据的根分类：**四大内容根** events / lores / characters / world 全部同构——末端一律 {value, tags, formula?} 外壳、容器级联、路径路由（首段即根）、逐末端 TAG 过滤共用引擎同一套实现，四大根视为广义变量；**sys = 独立第五根**（sys.json：档内结构三件套 tagRegistry/varsTemplate/varsTags + 程序计数键 + pipeline + 全档唯一的 schema_version 盖章），不开放 GM deltas、不做内容过滤。archive.json、prompts.json 与 actions.json 是独立文件，不在五根分类内。事件元素与 lore 条目的结构 = 系统固定结构（代码内登记供机检）；world/characters 的结构 = 变量模板声明。
+_Avoid_: 把 sys 当内容根参与 TAG 过滤；把 archive/prompts/actions 算作内容根
 
 **Placeholder（占位符）**:
 提示词动态注入的唯一通道，全声明式、**定义读者无关**：定义 = {内容源二分类, 段列}（静态文本/条目）——**程序组装类**（source 在场，封闭枚举；每个组装源暴露 content/owner 两个固定可调用末端，命名路径 `{<source>.content}` / `{<source>.owner}`）｜ **本地落盘四根**（source 缺省，路径首段即根 events/lores/characters/world，模板直接写全路由链路径如 `{events[*].content}`）。取数范围由投影层按读者供给（四根全量供给、引擎逐末端过滤；仅 prose 读者两处取数截取 = 事件滑窗与 lores 参与者触发集），同一占位符跨对象复用；存于档内副本 `prompts.json` 的 `placeholders` 键（出厂基线 = 世界包 `prompts/placeholders.json`，缺文件/校验失败拒装；Web「提示词」页编辑 = nameplate 陈列 ↔ 编辑子页面 + 模板字段「引用」级联寻路插入原子 chip（菜单顶层两大类 = 路径 / 程序；存储仍为 `{路径}` 纯文本；**source 无手选控件——保存时由全部路径调用推导**，组装类全同一 source 且不混落盘根，本地预检 + 服务端机检同口径），双模式——档内副本保存后下一轮激活生效、包基线新会话生效，整份提交过编辑期机检，失败零落盘）。落盘根遍历 = 引擎沿路由链找差异点自动归并；条目 = 放行/不放行两侧缺省注入（放行框的路径调用 = 该条目允许的调用集）+ 各侧"匹配记号集 → 模板"精确匹配分支与缺省兜底；遍历序前置/置后两选项（置后条目首位轴须一致，编辑期机检）；**条目段可携 identity:false = 关闭本段身份替换后处理**（缺省 = 做；需要直接输出 @CID/cid 原文的条目使用）。代码只保留两层非占位符逻辑：内容源投影（取数语义与派生逻辑）与身份替换后处理（events 根 string 末端经引擎过 cid 模式）；输出保留 @CID。
@@ -157,7 +157,7 @@ _Avoid_: 按对象分注册表/取数逻辑散落在 activation
 _Avoid_: 模型自选模板；按对象分占位符注册表
 
 **Action（自定义动作）**:
-（P2 规划）数值规则的纯机械执行单元：投骰（DicePort）→ compileFormula 求值 → VarChange 落盘，**发送即落盘、不经 GM 裁决、不消耗回合**。契约 = {name, target, inputs, formula, effects, notice}（世界包 actions.json；档内副本 = 第八真相文件）；formula 表达式串是唯一口径。执行产生工作集通知条目（type:"action"，ID 复用定义固定 ID），固定描述经占位符注入当前场景；GM 不见定义/公式/骰点（职责零重叠），只见场景层描述并正常转写。每轮限一次（action_used 计次，acted 同家族）。
+（存储已落地，执行链未实现）数值规则的纯机械执行单元：投骰（DicePort）→ compileFormula 求值 → VarChange 落盘，**发送即落盘、不经 GM 裁决、不消耗回合**。契约 = {name, description, target: none|character|characters, inputs[{name, path}], formula, effects[{path, op: =|+=|-=, expr?}], notice}，档内副本 = 第八真相文件 actions.json（世界包可选，缺文件 = 空动作表）；`inputs` 的 path 与 effects 的 path 都是绝对真值路径（`world.…` / `characters.{actor|target}.vars.…`），formula 与 effects.expr 加载时编译并做闭包校验（expr 缺省 `result`）。执行时按目标逐个求值（characters = 一个或多个），执行产生工作集通知条目（type:"action"），GM 不见定义/公式/骰点。每轮限一次（action_used 计次，acted 同家族）。
 _Avoid_: 动作内嵌判断层（要裁决走 gm_request 标记）
 
 **Status Bar（状态栏）**:

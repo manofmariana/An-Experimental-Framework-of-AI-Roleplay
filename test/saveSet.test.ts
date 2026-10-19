@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { SaveSet } from "../src/truth/generationRepository.js";
+import type { ActionDefinition } from "../src/truth/actionsStore.js";
 import { SaveLoadError } from "../src/truth/validation/errors.js";
 import { validateSaveSet } from "../src/truth/validation/saveSet.js";
 import { buildCharacterState, buildEvent, buildLoreEntry, buildSaveSet, buildSysFile } from "./builders/index.js";
@@ -219,5 +220,35 @@ describe("validateSaveSet（tags 池安全网）", () => {
     const c0 = buildCharacterState({ isPlayer: true, channel: 7 });
     assert.deepEqual(c0.vars["tags"], { value: ["C0", "loc", "7"], tags: [] });
     assert.doesNotThrow(() => validateSaveSet(buildSaveSet({ characters: { C0: c0 } })));
+  });
+});
+
+describe("validateSaveSet（actions 语义闸）", () => {
+  const definition: ActionDefinition = {
+    name: "吸取",
+    description: "按世界 HP 结算",
+    target: "none",
+    inputs: [{ name: "hp", path: "world.hp" }],
+    formula: "hp - 1",
+    effects: [{ path: "world.hp", op: "=", expr: "result" }],
+    notice: "世界 HP 变化",
+  };
+
+  it("合法动作表通过（公式闭包 + 路径解析到 number 末端）", () => {
+    assert.doesNotThrow(() => validateSaveSet(buildSaveSet({ actions: { actions: { drain: definition } } })));
+  });
+
+  it("公式引用未声明标识符 → invariant", () => {
+    const save = buildSaveSet({
+      actions: { actions: { drain: { ...definition, formula: "hp + missing" } } },
+    });
+    expectInvariant(save, /actions 语义校验失败.*未声明的标识符 "missing"/);
+  });
+
+  it("路径不可解析 → invariant", () => {
+    const save = buildSaveSet({
+      actions: { actions: { drain: { ...definition, inputs: [{ name: "hp", path: "world.nope" }], formula: "hp" } } },
+    });
+    expectInvariant(save, /actions 语义校验失败.*不可解析/);
   });
 });

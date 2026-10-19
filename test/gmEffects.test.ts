@@ -12,6 +12,7 @@ import type { VarChange } from "../src/truth/varChanges.js";
 import { WorldStore } from "../src/truth/worldStore.js";
 import {
   buildManifest,
+  buildActionsStore,
   buildPromptsStore,
   buildSysFile,
   buildVarsTemplate,
@@ -44,6 +45,7 @@ function makeTruth(): TruthStores {
     archive: new ArchiveStore(),
     loreStore: LoreStore.initFrom([]),
     promptsStore: buildPromptsStore(),
+    actionsStore: buildActionsStore(),
   };
   truth.sys.setPipeline({ working_set: [{ cid: "C0" }, { cid: "C1001" }] });
   return truth;

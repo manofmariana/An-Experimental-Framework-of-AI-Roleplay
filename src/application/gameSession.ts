@@ -12,7 +12,7 @@
  * 每步：seq++ → 归档上一步（world.json 流水线 current → archive.json）→
  * 执行本步（效果统一经效果规划器：planActorDecision/planGmAdjudication）→
  * 结果 + StepChanges（setup/effects 分段）写流水线 current → 步边界整代提交
- * （存档 v7：七 Store 纯内存，提交经 CommitExecutor → GenerationRepository 一次写整
+ * （整代快照：八 Store 纯内存，提交经 CommitExecutor → GenerationRepository 一次写整
  * Generation，唯一写盘出口）。
  */
 import { z } from "zod";
@@ -54,6 +54,7 @@ import {
 } from "../scheduler/incident.js";
 import { InvitationProjection, type InvitationStepView } from "../scheduler/invitations.js";
 import { groupLocation, type SimChar } from "../scheduler/simulator.js";
+import { ActionsStore } from "../truth/actionsStore.js";
 import { ArchiveStore, buildArchiveEntry, type ArchiveEntry } from "../truth/archive.js";
 import { CharactersStore, CharacterStateSchema, type CharacterState } from "../truth/charactersStore.js";
 import { CommitExecutor, type CommitReason } from "../truth/commitExecutor.js";
@@ -150,7 +151,7 @@ export interface PauseOptions {
 const AUTO_CONTINUE: PauseOptions = { everyStep: false, beforeGm: false, afterGm: false, afterProse: false };
 
 /**
- * 七真相 Store 成组视图 TruthStores + cloneTruth/adoptTruth/collectSave 已公共化至
+ * 八真相 Store 成组视图 TruthStores + cloneTruth/adoptTruth/collectSave 已公共化至
  * src/truth/stores.ts（session 内核与效果规划器共用）；本类只保留 liveTruth() 视图。
  */
 
@@ -168,6 +169,8 @@ export interface GameSessionDeps {
   loreStore: LoreStore;
   archive: ArchiveStore;
   promptsStore: PromptsStore;
+  /** 自定义动作定义（本期只装载与随档提交，执行链下一步接入）。 */
+  actionsStore: ActionsStore;
   proseWindowTurns: number;
   gmIntervalCycles: number;
   rollDice: DicePort;
@@ -191,6 +194,7 @@ export class GameSession {
   private readonly sys: SysStore;
   private readonly archive: ArchiveStore;
   private readonly promptsStore: PromptsStore;
+  private readonly actionsStore: ActionsStore;
   /** 内容源投影装配器（激活点逐调用现算 RenderHost，无 agent 侧缓存）。 */
   private readonly contexts: ProjectionBuilder;
   private proseWindowTurns: number;
@@ -224,6 +228,7 @@ export class GameSession {
     this.sys = deps.sysStore;
     this.archive = deps.archive;
     this.promptsStore = deps.promptsStore;
+    this.actionsStore = deps.actionsStore;
     this.contexts = new ProjectionBuilder();
     this.proseWindowTurns = deps.proseWindowTurns;
     this.gmIntervalCycles = deps.gmIntervalCycles;
@@ -301,6 +306,7 @@ export class GameSession {
       archive: this.archive,
       loreStore: this.loreStore,
       promptsStore: this.promptsStore,
+      actionsStore: this.actionsStore,
     };
   }
 
@@ -313,6 +319,7 @@ export class GameSession {
     deepFreeze(this.loreStore.saveData());
     deepFreeze(this.sys.saveData());
     deepFreeze(this.promptsStore.saveData());
+    deepFreeze(this.actionsStore.saveData());
   }
 
   /** 当前三域根引用（提交差分的 next；恒冻结后引用即不可变快照）。 */
@@ -343,7 +350,7 @@ export class GameSession {
   }
 
   /**
-   * 步边界整代提交（存档 v7 唯一写盘出口，live 路径）：七 Store 内存态 →
+   * 步边界整代提交（唯一写盘出口，live 路径）：八 Store 内存态 →
    * CommitPlan → CommitExecutor → 新 Generation + CURRENT 前移 → live 数据冻结。
    * 调用点：finishStep 尾 / handleStepError interrupted 分支 / create 新档首次（init）。
    * 编辑/回溯/直编不走这里——它们在 draft 上操作后经 commitTruth 提交（失败零副作用）。
@@ -379,7 +386,7 @@ export class GameSession {
 
   /**
    * 错误再同步（步内非 abort 失败 → 内存可能已偏离磁盘）：
-   * 从 CURRENT Generation 重建七 Store 数据（**对象身份保持**——GameSession 持有
+   * 从 CURRENT Generation 重建八 Store 数据（**对象身份保持**——GameSession 持有
    * Store 引用，用数据替换而非换新实例）。activation 无状态，无缓存需重建。
    */
   private rehydrate(): void {
@@ -393,8 +400,9 @@ export class GameSession {
     this.archive.restoreData(save.archive);
     this.loreStore.restoreData(save.lores);
     this.promptsStore.restoreData(save.prompts);
+    this.actionsStore.restoreData(save.actions);
     this.eventSeq = scanEventWatermark(this.events.readAll());
-    // 邀请投影重建（派生缓存：内存可能已偏离磁盘，与七 Store 同步重推）
+    // 邀请投影重建（派生缓存：内存可能已偏离磁盘，与八 Store 同步重推）
     this.invitations = this.rebuildInvitationProjection();
     this.freezeTruth();
   }
@@ -1487,7 +1495,7 @@ export class GameSession {
   }
 
   /**
-   * 当前真相只读快照：七 Store 数据视图，commit 后恒冻结。
+   * 当前真相只读快照：八 Store 数据视图，commit 后恒冻结。
    * 查询/注入/广播共享同一 revision 根；写入会在运行期抛 TypeError（编译期由 DeepReadonly 挡）。
    */
   snapshot(): DeepReadonly<SaveSet> {

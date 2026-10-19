@@ -6,6 +6,7 @@ import type { CharacterManifest } from "../../src/agents/character.js";
 import { ProjectionBuilder, type ProjectionInput } from "../../src/application/activationContexts.js";
 import type { ReaderRef, RenderHost } from "../../src/compile/render.js";
 import { TAG_CATEGORIES, SYSTEM_TAG_NAMES } from "../../src/tags/registry.js";
+import { ActionsStore, emptyActionsFile, type ActionsFile } from "../../src/truth/actionsStore.js";
 import { ArchiveStore } from "../../src/truth/archive.js";
 import { CharactersStore, type CharacterState } from "../../src/truth/charactersStore.js";
 import { EventsStore } from "../../src/truth/events.js";
@@ -239,7 +240,7 @@ export function buildLoreEntry(id: string, content: string, tags: { name: string
   return { id: { value: id, tags: [] }, content: { value: content, tags } };
 }
 
-/** 全内存五根真相 Store（投影层/activation 直构造测试用；characters 缺省 = 仅玩家 C0）。 */
+/** 全内存八真相 Store（投影层/activation 直构造测试用；characters 缺省 = 仅玩家 C0）。 */
 export function buildTruthStores(overrides?: {
   characters?: Record<string, CharacterState>;
   events?: Event[];
@@ -253,7 +254,8 @@ export function buildTruthStores(overrides?: {
   const archive = new ArchiveStore();
   const loreStore = LoreStore.initFrom(overrides?.lores ?? []);
   const promptsStore = buildPromptsStore();
-  return { world, sys, characters, events, archive, loreStore, promptsStore };
+  const actionsStore = buildActionsStore();
+  return { world, sys, characters, events, archive, loreStore, promptsStore, actionsStore };
 }
 
 /** 投影层 RenderHost（activation 渲染/投影取数断言用；input 覆盖合并进 ProjectionInput）。 */
@@ -287,8 +289,13 @@ export function buildPromptsStore(): PromptsStore {
   return new PromptsStore(buildPromptsFile());
 }
 
+/** 最小合法内存 ActionsStore（TruthStores 字面量测试用；空动作表 + 测试模板）。 */
+export function buildActionsStore(data: ActionsFile = emptyActionsFile()): ActionsStore {
+  return new ActionsStore(data, buildVarsTemplate());
+}
+
 /**
- * 整代存档（Generation 七文件载荷）：缺省 = 刚建会话的空档（seq=0、无进行中步、仅玩家 C0），
+ * 整代存档（Generation 八文件载荷）：缺省 = 刚建会话的空档（seq=0、无进行中步、仅玩家 C0），
  * 即可提交态基线；各违规用例用 overrides 精准打破一条。
  */
 export function buildSaveSet(overrides?: Partial<SaveSet>): SaveSet {
@@ -300,6 +307,7 @@ export function buildSaveSet(overrides?: Partial<SaveSet>): SaveSet {
     archive: [],
     lores: { entries: [], changelog: [] },
     prompts: buildPromptsFile(),
+    actions: emptyActionsFile(),
     ...overrides,
   };
 }

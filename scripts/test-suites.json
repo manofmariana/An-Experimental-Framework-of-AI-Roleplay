@@ -13,6 +13,7 @@
     "test/llmClient.test.ts",
     "test/contracts.test.ts",
     "test/saveSet.test.ts",
+    "test/actionsStore.test.ts",
     "test/actorEffects.test.ts",
     "test/gmEffects.test.ts",
     "test/workingSetProjection.test.ts",
