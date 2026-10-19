@@ -8,13 +8,47 @@
 
 阶段切割（依赖序；成本量级 S/M/L/XL；每阶段门禁 = `npm run check` 全绿 + 对应套件）：
 
-- **P2-5b 升级过程（M，依赖已落地的公式扩展与门控）**——方向已定、细节开工前定，见专节。
+- **P2-5b 进度与升级（L，拆 5b-0…5b-4）**——设计已定案，见专节；按 5b-0 注入面收窄 → 5b-1 进度模型 → 5b-2 加点升级闭环 → 5b-3 动作定义变量化 → 5b-4 技能线顺序落地。
 - **P2-6 状态栏引擎 + 前端隔离骨架（M-L，依赖变量树 + 3）**——设计已定案，见专节。
 - **P2-7 测试世界包 + 端到端验证（S-M，贯穿全程）**——设计已定案，见专节；包内容由人类主导逐步设计。
 
-### P2-5b 设计方向：升级过程
+### P2-5b 设计定案：进度与升级
 
-GM 只授予经验，升级由程序机制化；升级行为由世界包定义，框架提供机械骨架 + 公式工具。已定方向：待定等级 = 纯推导（exp + level + xpCurve 现场解出，零新真相状态，回溯天然一致）；触发挂玩家相位边界（action_used 清零同处），不挂写时级联；包内定义 = incident.json 先例的独立配置文件（xpCurve / points / allocatable 白名单与上限 / auto 权重公式 / choices 天赋选项表）；双通道分配——玩家 WebUI 面板（点数步进 + 天赋选择，WS 命令 → Coordinator → 校验预算/白名单/上限 → VarChange 归档步），NPC auto 通道（权重公式机械分配，必需品不是可选项）；天赋/技能 = 选项表选择 + 自设文本 → 数组追加。待细化：面板形态、choices 结构、连升多级的交互。
+**总纪律**（贯穿五个子块）
+
+- **系统字段三档写权**（adr/0019）：结构拒写 = `cid`/`timer`/`group`/`initiative`/`acted`/`action_used`/`appearance`/`channel`（写入口已被别的机制占用）；事实类可 delta 写 = `level.current`/`location`；账本类机制唯一写 = `level.upgraded`/`bonus`。
+- **注入面**：不再注入完整 snapshot；提示词模板以**手工路径树静态文本 + 值占位符**供给（GM 与角色各一份），路径树纯手工、不机检。
+- **升级在行动者步内完成**（adr/0021）：不产生额外 seq；回档回到该步之前；前端看到折叠的升级子对话（可见、可重 roll）。
+
+**5b-0 注入面收窄**：删除 snapshot 组装源与投影；基线模板改为“结构文本 + 占位符值”；作者侧同理。不改真相形状。
+
+**5b-1 进度模型**（真相形状变更 → 存档版本 24）
+
+- `level` 改容器 `{current, upgraded}`：CharacterState / 系统声明 / 投影 / Incident / 直编 / 世界包角色文件全量改名；作者写完整容器；开局 `upgraded = current`。
+- 经验 = 作者变量（`progression.json` 的 `expPath` 指向）；曲线 = 二维分段表（`untilLevel`/`perLevel`，反查得等级），由内建反查函数求值并物化为 VarChange；配置为世界包内容，档内副本进 `sys.json`。
+- `bonus` = 存储账本：结算时 `bonus += (current − upgraded) × pointsPerLevel`，再扣花费，`upgraded = current`；降级开关 `keep|regrant`。
+- 可加点集合 = `stats` 子树下所有名为 `origin` 的末端，不设属性上限，1 点 = 全局 `perPoint`。
+- 可升级 TAG：tags 池 union 新增内建 sys 项 `upgradable`（条件 `current > upgraded`），固定 TAG 名“升级”（系统注册条目）。
+- 检测 = 每个行动者步开始；只把 TAG 入池、注入语法，不自动升级。
+- 写权落地：`level.current`、`location` 走 delta；裁决包 `location` 字段删除（adr/0019）。
+
+**5b-2 加点升级闭环**
+
+- 升级标记 `{type:"upgrade", allocations:[{target, points}]}`：`target` = `stats` 下相对路径；至多一个，可与台词/动作/其它标记共存；先加点后动作；非法（未知 target / 超池 / 非正整数）整步拒绝。
+- 可用余额 = `bonus + (current − upgraded) × pointsPerLevel`；允许花一部分，余量留到下次。
+- `GET /api/progression` 供面板读取配置与玩家视图；面板与 NPC 共用同一 payload；子对话以折叠卡显于决策卡内。
+
+**5b-3 动作定义变量化**（真相形状变更 → 存档版本 25）
+
+- 公共定义 = `world.actions` 完整元素（在 `id/name/description/group` 上加 `target/inputs/formulas/effects/notice`）；私有定义 = `characters.{cid}.vars.actions`；`actions.json` 退役，八真相文件变七；动作编辑器改编辑变量树。
+- 名字 = 执行者可见作用域内唯一（私有不得与公共重名；跨角色私有可同名）；写动作时读全部动作作参考。
+- 决策包标记 `actionId` → `action`（名称），私有优先解析（adr/0020）。
+
+**5b-4 技能线**
+
+- 技能 = `{name, describe, effects, attachtags}` 数组条目，随人（角色变量）；主动技能对应一条私有动作定义。
+- 技能工具 = 第四个 activation（`skill.generate`）：输入“谁 / 几个选项 / 全部动作作参考”，输出结构化候选；框架校验（公式可编译、路径可解析、名字不冲突）后整组写入；失败重试一次。
+- 二次选择 = `character.upgrade` 功能组：单选、可放弃；子对话固定顺序（生成 → 选择）；重 roll 重新生成选项（有意允许刷，防刷靠剧情成本）。
 
 ### P2-6 设计定案：状态栏引擎 + 前端两级隔离
 

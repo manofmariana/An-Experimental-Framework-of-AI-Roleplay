@@ -27,11 +27,12 @@ _Avoid_: 仅指 NPC；通用 `changes` 字段
 **isPlayer**:
 角色变量，标记该角色当前由玩家操控；`await_player` 一律按 isPlayer 判定，不硬编码 CID——为切换扮演对象、多人操控角色预留。
 
-**Level（等级）**:
-角色必备变量；地点（Location）也带 level。两者的错位（对数比，见 Incident）是突发事件命中评估与良恶/程度判定的自变量；level 无上限，取决于世界观设计。
+**Character Level（角色等级）**:
+角色必备变量（number，无上限，取决于世界观设计）；与地点等级（Location Level）的错位（对数比，见 Incident）是突发事件命中评估与良恶/程度判定的自变量。与 TAG 的挂载等级（TAG Level，1-7）无关，是两条独立轴。
+_Avoid_: 裸"等级"——三义词必须区分：角色等级 / 地点等级 / 挂载等级
 
 **Location（地点）**:
-结构化变量 `{name, level}`——name 是 GM 裁决时赋予的自由文本（以世界包为参考、提示词管理；GM 在全员行动完后推理，会主动让剧情上在一起的角色拿到相同 name），level 是地点等级。同步组的"同地"判定按 name。
+结构化变量 `{name, level}`——name 是 GM 裁决时赋予的自由文本（以世界包为参考、提示词管理；GM 在全员行动完后推理，会主动让剧情上在一起的角色拿到相同 name），level 是地点等级（Location Level）。同步组的"同地"判定按 name。
 _Avoid_: 纯自由文本地点
 
 **Initiative（先攻）**:
