@@ -7,6 +7,7 @@
  * 请求体构造纯逻辑在 views/config-form.js；密钥值绝不回填表单（公共视图只有掩码）。
  */
 import { api, el } from "../app.js";
+import { createActionEditor } from "../views/action-editor.js";
 import {
   SECRET_KIND,
   buildAgentPresetsPatch,
@@ -370,6 +371,43 @@ export async function renderConfig(root) {
     );
   };
   root.append(pwWrap, gmWrap, el("div"), saveSettings, settingsStatus);
+
+  // =========================================================================
+  // 5. 动作区（自定义动作定义；双模式由服务端判定）
+  // =========================================================================
+  root.appendChild(el("h3", null, "动作"));
+  root.appendChild(
+    el(
+      "div",
+      "muted",
+      "有活跃会话时读写档内动作表（保存后立即生效）；无会话时读写世界包基线（新会话生效）。",
+    ),
+  );
+  const actionBar = el("div", "world-set-bar");
+  actionBar.appendChild(el("span", "muted", "世界包："));
+  const actionSetSel = document.createElement("select");
+  actionSetSel.title = "无活跃会话时读取/写入该世界包的动作表";
+  actionBar.appendChild(actionSetSel);
+  root.appendChild(actionBar);
+  try {
+    const { sets } = await api("/api/worlds");
+    for (const s of sets) {
+      const opt = el("option", null, s);
+      opt.value = s;
+      actionSetSel.appendChild(opt);
+    }
+  } catch {
+    /* 世界包列表取不到：选择器留空，动作编辑器走默认包/档内模式 */
+  }
+  const actionHost = el("div");
+  root.appendChild(actionHost);
+  const actionEditor = createActionEditor({
+    el,
+    api,
+    getWorldSetId: () => actionSetSel.value,
+  });
+  actionSetSel.onchange = () => actionEditor.reload();
+  actionEditor.mount(actionHost);
 
   /** 全部动态区重渲（数据 = 本地 state.view，不重取）。 */
   function refresh() {

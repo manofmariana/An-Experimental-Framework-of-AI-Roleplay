@@ -200,6 +200,63 @@ describe("buildHistory（按轮分组——一轮 = 若干 actor 步 + gm 步（
     assert.equal(h.turns[0]!.incidents, undefined);
   });
 
+  it("action 步归入当前轮：上一 GM 已闭合 → 开新轮，后续玩家步并入同轮；按 seq 排序", () => {
+    const archive = [
+      step(1, "player", { input: "输入1" }),
+      step(2, "gm", { raw: "…", adjudication }),
+      step(3, "action", {
+        actionId: "attack",
+        actionName: "攻击",
+        actor: "C0",
+        targets: ["C1001"],
+        results: [[7]],
+        effects: [],
+        noticeText: "林凡 攻击了 林雾",
+      }),
+      step(4, "action", {
+        actionId: "guard",
+        actionName: "防御",
+        actor: "C0",
+        targets: [],
+        results: [[1]],
+        effects: [],
+        noticeText: "林凡 进入防御",
+      }),
+      step(5, "player", { input: "输入5" }),
+      step(6, "gm", { raw: "…", adjudication }),
+    ];
+    const h = buildHistory([], archive, null);
+    assert.equal(h.mode, "full");
+    if (h.mode !== "full") return;
+    assert.equal(h.turns.length, 2);
+    assert.equal(h.turns[0]!.actions, undefined);
+    const turn = h.turns[1]!;
+    assert.equal(turn.turn, 3, "动作步在上一 GM 之后 → 开启新一轮");
+    assert.equal(turn.playerInput, "输入5", "同一轮内的后续玩家步并入");
+    assert.deepEqual(turn.actions, [
+      { seq: 3, actionId: "attack", actionName: "攻击", actor: "C0", targets: ["C1001"], noticeText: "林凡 攻击了 林雾" },
+      { seq: 4, actionId: "guard", actionName: "防御", actor: "C0", targets: [], noticeText: "林凡 进入防御" },
+    ]);
+  });
+
+  it("action 步残缺 result（interrupted / 旧档）跳过且不开新轮", () => {
+    const archive = round(1, "正文一");
+    const h = buildHistory([], [...archive, step(5, "action", { raw: "半截 JSON" })], null);
+    assert.equal(h.mode, "full");
+    if (h.mode !== "full") return;
+    assert.equal(h.turns.length, 1, "无产出的 action 步不开新轮");
+    assert.equal(h.turns[0]!.actions, undefined);
+
+    const partial = buildHistory(
+      [],
+      [...archive, step(5, "action", { actionId: "attack", actionName: "攻击", targets: "C1001" })],
+      null,
+    );
+    assert.equal(partial.mode, "full");
+    if (partial.mode !== "full") return;
+    assert.equal(partial.turns[0]!.actions, undefined, "字段残缺（缺 actor/noticeText、targets 非数组）跳过");
+  });
+
   it("Web 历史渲染对缺失 decision 的 interrupted character 使用安全占位", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");

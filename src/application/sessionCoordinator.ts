@@ -45,6 +45,8 @@ export interface DirectEditPayload {
   sys?: unknown;
   /** 占位符目录编辑通道（PUT /api/prompts/placeholders 档内模式）：整份目录替换 */
   placeholders?: unknown;
+  /** 动作定义编辑通道（PUT /api/actions 档内模式）：整份 actions.json 文件替换 */
+  actions?: unknown;
 }
 
 /**
@@ -136,6 +138,11 @@ export class SessionCoordinator {
   /** 活跃会话档内提示词模板冻结视图（HTTP 提示词编辑档内模式取数用）。无会话 = null。 */
   activePrompts(): ReturnType<GameSession["snapshot"]>["prompts"] | null {
     return this.session?.snapshot().prompts ?? null;
+  }
+
+  /** 活跃会话档内动作定义冻结视图（actions.json 信封；HTTP 动作编辑档内模式取数用）。无会话 = null。 */
+  activeActions(): ReturnType<GameSession["snapshot"]>["actions"] | null {
+    return this.session?.snapshot().actions ?? null;
   }
 
   /** 是否有待生效的资源修改（前端提示用）。 */

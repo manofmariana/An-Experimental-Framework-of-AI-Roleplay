@@ -13,6 +13,7 @@ import type { SessionCoordinator } from "../../application/sessionCoordinator.js
 import type { UserDirectories } from "../../resources/userDirectories.js";
 import { ApiError, toApiError } from "./errors.js";
 import { sendFailure, sendOk } from "./response.js";
+import { actionRoutes } from "./routes/actions.js";
 import { activeSessionRoutes } from "./routes/activeSession.js";
 import { characterRoutes } from "./routes/characters.js";
 import { configRoutes } from "./routes/config.js";
@@ -84,6 +85,7 @@ export function createApiHandler(
     ...worldRoutes(deps),
     ...characterRoutes(deps),
     ...promptRoutes(deps),
+    ...actionRoutes(deps),
     ...sessionRoutes(deps),
     ...activeSessionRoutes(deps),
   ];

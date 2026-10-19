@@ -265,10 +265,44 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     return card;
   }
 
+  /**
+   * 动作步卡（历史回显）：标题 = 动作名、正文 = noticeText、副信息 = 目标/seq、
+   * 菜单仅「回滚」（动作步不可编辑，编辑入口不提供）。data-seq 参与重 roll 乐观清卡。
+   */
+  function actionCard(action) {
+    const card = el("div", "agent-panel panel-action");
+    card.dataset.kind = "action";
+    card.dataset.seq = String(action.seq);
+    card._cardState = { kind: "action" };
+    const head = el("div", "panel-head");
+    head.appendChild(el("span", "panel-title", action.actionName));
+    const { wrap } = makeMenu([
+      {
+        label: "回滚",
+        onclick: () => {
+          if (confirm(`回到第 ${action.seq} 步之后？其后的内容将全部丢弃。`)) {
+            sendCmd("rollback", { targetSeq: action.seq });
+          }
+        },
+      },
+    ]);
+    head.appendChild(wrap);
+    card.appendChild(head);
+    const body = el("div", "panel-body");
+    body.appendChild(el("div", "card-action", action.noticeText));
+    const targets =
+      Array.isArray(action.targets) && action.targets.length > 0
+        ? action.targets.join("、")
+        : "无目标";
+    body.appendChild(el("div", "card-meta", `目标：${targets} · 动作 #${action.seq}`));
+    card.appendChild(body);
+    card.appendChild(el("span", "seq-badge", `#${action.seq}`));
+    return card;
+  }
+
   // -------------------------------------------------------------------------
   // 模态窗（全部经 trackModal 进统一生命周期；异步填充前 isModalLive 核验）
   // -------------------------------------------------------------------------
-
   /** 注册 + 挂载 + 关闭接线（关闭按钮与点击遮罩）；返回 close。 */
   function wireOverlay(overlay, closeBtn) {
     const close = trackModal(overlay);
@@ -702,6 +736,10 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
       // 突发卡（一轮可多条，按 seq 参与排序）
       for (const inc of t.incidents ?? []) {
         items.push({ seq: inc.seq, node: incidentCard(inc) });
+      }
+      // 动作卡（自定义动作步，不可编辑；按 seq 参与排序）
+      for (const action of t.actions ?? []) {
+        items.push({ seq: action.seq, node: actionCard(action) });
       }
       items.sort((a, b) => a.seq - b.seq);
       for (const item of items) streamEl.appendChild(item.node);

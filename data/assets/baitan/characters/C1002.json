@@ -27,6 +27,12 @@
       "vis",
       "角色感知",
       "白滩镇：常识"
-    ]
+    ],
+    "stats": {
+      "HP": { "max": 90, "current": 90, "origin": 90 },
+      "MP": { "max": 30, "current": 30, "origin": 30 },
+      "ATKP": { "max": 7, "current": 7, "origin": 7 },
+      "DEFP": { "max": 6, "current": 6, "origin": 6 }
+    }
   }
 }

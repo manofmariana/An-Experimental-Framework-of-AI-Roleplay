@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import type { GameSession } from "../src/application/gameSession.js";
+import { resolveWorldDir } from "../src/config.js";
 import {
   buildAdjudication,
   buildCharacterState,
@@ -346,8 +349,7 @@ describe("performAction：回溯与工作集重建", () => {
   });
 });
 
-describe("工作集动作通知（投影可见性）", () => {
-  it("renderScene 含动作文本；持 vis 的角色读者投影 pass，无 vis 的被过滤", () => {
+describe("工作集动作通知（投影可见性）", () => {  it("renderScene 含动作文本；持 vis 的角色读者投影 pass，无 vis 的被过滤", () => {
     const notice = actionNoticeEntryOf({
       actor: "C0",
       targets: ["C1001"],
@@ -370,5 +372,31 @@ describe("工作集动作通知（投影可见性）", () => {
 
     const hidden = buildProjectionHost({ kind: "character", cid: "C1002" }, truth).entries("working_set");
     assert.notEqual(hidden[0]!.filter?.status, "pass", "无 vis 1 级的角色读者不可见");
+  });
+});
+
+describe("baitan 示例动作（真实世界包文件）", () => {
+  it("真实 vars-template + actions.json：attack 可执行、目标 HP 按 max(1, 1d6+ATKP-DEFP) 下降", async () => {
+    const dir = resolveWorldDir("baitan");
+    const varsTemplate = JSON.parse(fs.readFileSync(path.join(dir, "vars-template.json"), "utf8")) as unknown;
+    const actions = JSON.parse(fs.readFileSync(path.join(dir, "actions.json"), "utf8")) as unknown;
+    const worldId = `w-baitan-action-${process.pid}`;
+    h.setupWorld(worldId, [
+      {
+        id: "C0", name: "林凡", timer: 0, isPlayer: true,
+        vars: combatVars({ hp: 100, mp: 50, atk: 10, def: 5 }),
+      },
+      {
+        id: "C1001", name: "林雾", timer: 100,
+        vars: combatVars({ hp: 80, mp: 40, atk: 9, def: 4 }),
+      },
+    ], { varsTemplate, actions });
+    const session = h.makeSession(`run-baitan-action-${process.pid}`, worldId, { dice: [4] });
+
+    await session.performAction("attack", ["C1001"]);
+    // 1d6=4 + atk 10 - def 4 = 10；HP 80 - 10 = 70
+    assert.equal(statOf(session, "C1001", "HP"), 70);
+    assert.equal(charState(session, "C0").action_used, true);
+    assert.equal(currentResult(session)["noticeText"], "林凡 攻击了 林雾");
   });
 });

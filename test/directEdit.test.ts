@@ -538,3 +538,49 @@ describe("档内结构编辑（sys 根 varsTemplate 替换 = 运行期扩充模�
     assert.equal(JSON.stringify(session.snapshot().sys), sysBefore);
   });
 });
+
+describe("动作定义编辑（actions 第八真相文件直编）", () => {
+  /** 合法动作（target=none；world.hp 为测试模板的 number 末端）。 */
+  const DRAIN = {
+    name: "推进",
+    description: "机械推进一格",
+    target: "none",
+    inputs: [],
+    formulas: ["1"],
+    effects: [{ path: "world.hp", op: "=", expr: "result" }],
+    notice: "{actor} 推进了世界",
+  };
+
+  it("按档内模板校验后整体替换并随整代提交落盘；非法路径拒写且 live/磁盘零变化", () => {
+    const { session, dir } = makeSession("actions");
+    session.applyDirectEdit({ actions: { actions: { drain: DRAIN } } });
+    const after = session.snapshot() as unknown as {
+      actions: { actions: Record<string, { name: string }> };
+    };
+    assert.equal(after.actions.actions["drain"]?.name, "推进");
+    const loaded = new GenerationRepository(dir).loadCurrent();
+    assert.equal(loaded.save.actions.actions["drain"]?.name, "推进");
+
+    // 非法路径（world.time 系统分支）→ draft 丢弃，revision/live/磁盘均不变
+    const revBefore = session.revision;
+    assert.throws(
+      () =>
+        session.applyDirectEdit({
+          actions: {
+            actions: {
+              drain: { ...DRAIN, effects: [{ path: "world.time.y", op: "=", expr: "result" }] },
+            },
+          },
+        }),
+      /时间系统分支/,
+    );
+    assert.equal(session.revision, revBefore);
+    const afterFail = session.snapshot() as unknown as {
+      actions: { actions: Record<string, { name: string; effects: { path: string }[] }> };
+    };
+    assert.equal(afterFail.actions.actions["drain"]?.effects[0]?.path, "world.hp");
+    const loadedAfterFail = new GenerationRepository(dir).loadCurrent();
+    assert.equal(loadedAfterFail.revision, revBefore);
+    assert.equal(loadedAfterFail.save.actions.actions["drain"]?.effects[0]?.path, "world.hp");
+  });
+});

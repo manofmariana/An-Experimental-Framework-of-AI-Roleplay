@@ -28,6 +28,12 @@
       "角色感知",
       "白滩镇：常识",
       "灯塔：秘密"
-    ]
+    ],
+    "stats": {
+      "HP": { "max": 80, "current": 80, "origin": 80 },
+      "MP": { "max": 40, "current": 40, "origin": 40 },
+      "ATKP": { "max": 9, "current": 9, "origin": 9 },
+      "DEFP": { "max": 4, "current": 4, "origin": 4 }
+    }
   }
 }

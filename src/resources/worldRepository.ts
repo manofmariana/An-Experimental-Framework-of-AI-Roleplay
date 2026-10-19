@@ -147,6 +147,14 @@ export function readActionsFile(worldDir: string): unknown | null {
   return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
 }
 
+/** 写自定义动作定义（原子写：临时文件写满后 rename 覆盖；调用方已完成形状 + 语义校验）。 */
+export function writeActionsFile(worldDir: string, content: unknown): void {
+  const file = path.join(worldDir, ACTIONS_FILE);
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(content, null, 2) + "\n", "utf8");
+  fs.renameSync(tmp, file);
+}
+
 // ---------------------------------------------------------------------------
 // 角色 manifest（结构校验在 server 路由层——schema 属 agents/character）
 // ---------------------------------------------------------------------------

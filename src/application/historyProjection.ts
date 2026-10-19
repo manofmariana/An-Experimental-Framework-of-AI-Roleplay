@@ -34,6 +34,16 @@ export interface HistoryIncident {
   raw?: string;
 }
 
+/** 一轮内的自定义动作步（action 步产出；不可编辑，只能回滚）。 */
+export interface HistoryAction {
+  seq: number;
+  actionId: string;
+  actionName: string;
+  actor: string;
+  targets: string[];
+  noticeText: string;
+}
+
 export interface HistoryTurn {
   /** 本轮首步 seq */
   turn: number;
@@ -49,6 +59,8 @@ export interface HistoryTurn {
   prose?: string;
   /** 本轮突发事件（incident 步，一轮可多条） */
   incidents?: HistoryIncident[];
+  /** 本轮动作步（action 步，按 seq 顺序） */
+  actions?: HistoryAction[];
 }
 
 export interface HistorySimpleEvent {
@@ -74,6 +86,7 @@ export interface StepLike {
  * 各自成组——玩家卡按 seq 归位，不被同组后者覆盖。无归档（空档）→ 从事件集构建简化历史。
  * incident（突发，调度透明步）总发生在某轮 gm/prose 之后：归属同 actor 步规则
  * （前一轮 gm 已闭合 → 开启新一轮）；interrupted 突发步无 incident 产出，跳过不渲染。
+ * action（自定义动作）同样归入当前轮：无当前轮或上一 GM 已闭合 → 开新轮；result 残缺跳过。
  */
 export function buildHistory(
   events: readonly DeepReadonly<Event>[],
@@ -151,6 +164,37 @@ export function buildHistory(
         };
         if (result.raw !== undefined) inc.raw = result.raw;
         (t.incidents ??= []).push(inc);
+      }
+    } else if (step.kind === "action") {
+      // 动作步（不消耗回合）：归入当前轮——无当前轮或上一 GM 已闭合 → 开新轮；
+      // 残缺 result（interrupted / 旧档）跳过，不污染历史
+      const result = step.result as {
+        actionId?: unknown;
+        actionName?: unknown;
+        actor?: unknown;
+        targets?: unknown;
+        noticeText?: unknown;
+      } | null;
+      if (
+        typeof result === "object" &&
+        result !== null &&
+        typeof result.actionId === "string" &&
+        typeof result.actionName === "string" &&
+        typeof result.actor === "string" &&
+        typeof result.noticeText === "string" &&
+        Array.isArray(result.targets) &&
+        result.targets.every((target) => typeof target === "string")
+      ) {
+        if (cur === null || cur.seqs.gm !== undefined) cur = openTurn(step.seq);
+        const t: HistoryTurn = cur;
+        (t.actions ??= []).push({
+          seq: step.seq,
+          actionId: result.actionId,
+          actionName: result.actionName,
+          actor: result.actor,
+          targets: [...(result.targets as string[])],
+          noticeText: result.noticeText,
+        });
       }
     }
   }

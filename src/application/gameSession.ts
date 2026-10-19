@@ -56,6 +56,7 @@ import { InvitationProjection, type InvitationStepView } from "../scheduler/invi
 import { groupLocation, type SimChar } from "../scheduler/simulator.js";
 import {
   ActionsStore,
+  parseActionsFile,
   renderActionNotice,
   type ActionPathBinding,
   type CompiledAction,
@@ -1765,13 +1766,14 @@ export class GameSession {
 
   /**
    * 直接编辑真相层（状态栏编辑）：整体替换 world 变量树 / characters 全表 / events 全表 /
-   * prompts 单份模板 / placeholders 占位符目录（提示词编辑通道复用本入口）/ sys 结构三件套
-   * （payload.sys = {varsTemplate?, varsTags?}，结构编辑档内通道）。
+   * prompts 单份模板 / placeholders 占位符目录 / actions 动作表（提示词与动作编辑通道复用本入口）/
+   * sys 结构三件套（payload.sys = {varsTemplate?, varsTags?}，结构编辑档内通道）。
    * 纪律：不经过 GM 裁决。变量域（world/characters/sys）的编辑差异经 diffStateTrees
    * 净额并入当前步 StepChanges.effects 段（手动编辑不是独立变更，而是该步窗口内的又一次改写：
    * 同路径改写末条 after，新路径尾部追加），回溯随该步一并还原——语义见前端警告；
    * events 域维持 replaceAll、不进变更记录（回溯本来按 seq 截断事件，两域口径不同）；
-   * prompts 域同样不进变更记录（模板不是变量路径，回溯不反向）。
+   * prompts 域同样不进变更记录（模板不是变量路径，回溯不反向）；
+   * placeholders/actions 域同口径（定义不是变量路径，回溯不反向）。
    * 闸与原子性：LLM 在途拒绝；**draft 机制**——任一域校验失败 draft 直接丢弃，
    * live 内存/CURRENT/磁盘 Generation 三不变（连内存都不动）。
    * 角色集合必须与当前一致（只改内容，不增删角色——cast 由 builder 逐调用现建，无需同步）。
@@ -1780,7 +1782,7 @@ export class GameSession {
    * commit 成功后重建派生态：邀请投影全量重建 + prepareNextCommand 刷新；
    * phase 不落盘（pipelineInfo 现算，直编改调度变量后下一次查询即反映）。
    */
-  applyDirectEdit(payload: { world?: unknown; characters?: unknown; events?: unknown; prompts?: unknown; placeholders?: unknown; sys?: unknown }): void {
+  applyDirectEdit(payload: { world?: unknown; characters?: unknown; events?: unknown; prompts?: unknown; placeholders?: unknown; actions?: unknown; sys?: unknown }): void {
     if (this.llmBusy) throw new Error("LLM 运行中：请等待当前生成结束后再直接编辑");
     if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
       throw new Error("直接编辑载荷必须是对象");
@@ -1809,6 +1811,12 @@ export class GameSession {
       draft.sys.replaceStructs(payload.sys as { varsTemplate?: unknown; varsTags?: unknown; tagRegistry?: unknown });
     }
     const parsedSys = parseSys(draft.sys.saveData());
+    // actions 域：按（合并后的）档内变量模板校验动作定义，再整体替换 draft 动作表；
+    // restoreData 会再解析一次（成本可接受）——任一步失败 draft 丢弃，live/磁盘零变化
+    if (payload.actions !== undefined) {
+      const parsedActions = parseActionsFile(payload.actions, parsedSys.template);
+      draft.actionsStore.restoreData(parsedActions.raw);
+    }
     // TAG 名称校验上下文（与 GM deltas 同口径：注册名集合 + 开放类别声明；
     // cid 类别实例集 = 当前角色表键集——角色集合一致性预检保证载荷不增删角色）
     const editDeps = varWriteDepsOf(parsedSys, new Set(Object.keys(this.characters.all())));

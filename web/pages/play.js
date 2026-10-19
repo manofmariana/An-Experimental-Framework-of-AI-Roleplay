@@ -4,7 +4,8 @@
  * 页签「主控/上帝」：主控 = 三块 + 写作指令槽，上帝 = 上帝指令槽 + 写作指令槽；写作
  * 指令无独立发送——主控随主发送捆绑、上帝随上帝指令捆绑，本层 doSend/onDirective 接线）归
  * views/play-input.js，
- * 流式卡片/panels/历史回显归 views/play-stream.js，直编 modal 归 views/state-editor.js。
+ * 流式卡片/panels/历史回显归 views/play-stream.js，动作面板归 views/actions-panel.js，
+ * 直编 modal 归 views/state-editor.js。
  *
  * 状态所有权：
  * ① 服务端权威状态 = web/session-store.js（runId/revision/连接态/world/characters/events/
@@ -15,7 +16,8 @@
  *        会话 modal 统一关闭（closeSessionModals）；
  *      任意 snapshot/transition：canInputNow 由 updatePermission 按 store 重算；
  *      保留不 reset：sideView（用户视图选择）、pauseState（localStorage 跨会话持久化）；
- * ③ view 局部态 = views/play-stream.js（streamEl/panels/scrollPinned）+ 本模块 DOM 引用
+ * ③ view 局部态 = views/play-stream.js（streamEl/panels/scrollPinned）+
+ *    views/actions-panel.js（每个动作的已选目标/错误行）+ 本模块 DOM 引用
  *    （runIdEl/sideOut/按钮等）——renderPlay 建立，不随会话 reset。
  *
  * busy 语义：
@@ -42,6 +44,7 @@ import { api, el } from "../app.js";
 import { createProtocol } from "../protocol.js";
 import { CONNECTION, createSessionStore, selectBusy } from "../session-store.js";
 import { createSessionTransport } from "../session-transport.js";
+import { createActionsPanel } from "../views/actions-panel.js";
 import { createPlayInput } from "../views/play-input.js";
 import { createPlayStream } from "../views/play-stream.js";
 import { openStateEditor } from "../views/state-editor.js";
@@ -148,6 +151,13 @@ const inputView = createPlayInput({
   onPauseChanged: () => sendPauseOptions(),
 });
 
+// 动作面板（动作定义经 GET /api/actions 取数；可用性从 store 现算）
+const actionsView = createActionsPanel({
+  el,
+  getState: S,
+  sendCommand: (type, fields) => protocol.sendCommand(type, fields),
+});
+
 // ---------------------------------------------------------------------------
 // 编排层模块态（view 局部态 DOM 引用 + 两个保留的 transient 位）
 // ---------------------------------------------------------------------------
@@ -165,6 +175,26 @@ let canInputNow = true;
 let editStateBtn = null;
 /** 侧栏当前视图（state=状态 / events=事件）；推送到达时仅重渲匹配视图；runId 变化保留 */
 let sideView = "events";
+/** 动作定义已取数的 runId（首次 snapshot / run 变化时重新 GET /api/actions） */
+let actionsRunId = null;
+
+/** 动作定义取数：runId 变化时重取；晚到应答按捕获的 runId 弃写。 */
+async function refreshActions() {
+  const runId = S().runId;
+  try {
+    const data = await api("/api/actions");
+    if (S().runId !== runId) return; // 晚到弃写（会话已切换）
+    actionsView.setActions(data?.actions ?? {});
+  } catch (err) {
+    if (S().runId !== runId) return;
+    actionsView.setError(`动作列表加载失败：${err.message}`);
+  }
+}
+
+// 回到游玩页时重取动作定义：配置页保存动作后无需切换会话即可看到新列表
+window.addEventListener("ofair:page", (event) => {
+  if (event.detail?.name === "play" && S().runId) void refreshActions();
+});
 
 // ---------------------------------------------------------------------------
 // 状态面板 timer 结构化显示（移植自 src/vars/systemWorld.ts 的 minutesToWorldTime：
@@ -238,6 +268,14 @@ function onStoreChange(state, meta) {
     refreshSend(); // reset 清空输入不触发 oninput，手动重算发送按钮
     inputView.refreshCids();
     sendPauseOptions(); // 会话开始/恢复：重发本地持久化的暂停选项
+    // 动作面板：run 变化（含首次 snapshot）清空选中并重新取数；其余刷新可用性
+    if (state.runId !== actionsRunId) {
+      actionsRunId = state.runId;
+      actionsView.reset();
+      void refreshActions();
+    } else {
+      actionsView.refresh();
+    }
     return;
   }
   if (meta.type === "transition") {
@@ -250,10 +288,12 @@ function onStoreChange(state, meta) {
     }
     if (changed.editedResult) streamView.onEditedResult(changed.editedResult);
     updatePermission();
+    actionsView.refresh(); // 动作计次（action_used）/phase 随提交变化
     return;
   }
   if (meta.type === "streaming") {
     updatePermission(); // 流式槽置位/清空 → 输入闸与按钮闸跟随
+    actionsView.refresh();
     return;
   }
   if (meta.type === "connection") {
@@ -423,6 +463,9 @@ export function renderPlay() {
   inputArea.appendChild(bar);
   phaseHint = el("div", "muted");
 
-  root.append(topbar, main, inputArea, phaseHint);
+  // 动作面板（折叠）：挂在主区与输入区之间，不改变既有布局
+  const actionsDom = actionsView.mount();
+
+  root.append(topbar, main, actionsDom, inputArea, phaseHint);
   return root;
 }

@@ -27,6 +27,12 @@
       "vis",
       "角色感知",
       "白滩镇：访客"
-    ]
+    ],
+    "stats": {
+      "HP": { "max": 100, "current": 100, "origin": 100 },
+      "MP": { "max": 50, "current": 50, "origin": 50 },
+      "ATKP": { "max": 10, "current": 10, "origin": 10 },
+      "DEFP": { "max": 5, "current": 5, "origin": 5 }
+    }
   }
 }

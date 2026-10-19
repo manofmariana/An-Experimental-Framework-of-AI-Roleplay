@@ -60,6 +60,7 @@ export async function navigate(name) {
   if (name === "play") {
     if (!playContainer) playContainer = renderPlay();
     content.appendChild(playContainer);
+    window.dispatchEvent(new CustomEvent("ofair:page", { detail: { name } }));
     return;
   }
   const container = el("div");

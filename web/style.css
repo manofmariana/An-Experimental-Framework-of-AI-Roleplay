@@ -708,3 +708,49 @@ button.act.danger:disabled { opacity: 0.4; }
   padding: 2px 6px;
 }
 .ph-menu-axis input.ph-axis-bad { border-color: #e06c75; }
+
+/* ---------------------------------------------------------------------------
+   动作面板（游玩页折叠 details）与动作编辑器（配置页）
+   --------------------------------------------------------------------------- */
+
+#play .actions-panel {
+  margin: 8px 12px 0;
+  border: 1px solid #232a34;
+  border-radius: 6px;
+  background: #151a21;
+  padding: 4px 10px;
+}
+#play .actions-panel > summary {
+  cursor: pointer;
+  color: #8fb8dd;
+  font-size: 13px;
+  padding: 4px 0;
+}
+#play .actions-panel[open] { max-height: 34vh; overflow: auto; }
+#play .actions-body { display: flex; flex-direction: column; gap: 6px; padding: 4px 0 8px; }
+#play .action-block {
+  border: 1px solid #232a34;
+  border-radius: 6px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+#play .action-name { color: #d7dce2; font-size: 13px; }
+#play .action-desc { font-size: 12px; }
+#play .action-targets { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#play .action-target { display: inline-flex; gap: 4px; align-items: center; color: #9aa3af; font-size: 12px; }
+#play .action-row { display: flex; gap: 6px; align-items: center; }
+#play .action-status { font-size: 12px; }
+
+.action-editor { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.action-editor .action-list { display: flex; flex-direction: column; gap: 4px; }
+.action-editor .action-form { display: flex; flex-direction: column; gap: 6px; }
+.action-editor .action-formulas { width: 100%; box-sizing: border-box; }
+.action-editor .action-rows { display: flex; flex-direction: column; gap: 4px; }
+.action-editor .action-subrow { flex-wrap: wrap; }
+.action-editor .action-subrow input { min-width: 160px; }
+.action-editor .action-path-field { display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.action-editor .action-path-field input { min-width: 320px; }
+.action-editor .action-path-hint { font-size: 12px; }
+

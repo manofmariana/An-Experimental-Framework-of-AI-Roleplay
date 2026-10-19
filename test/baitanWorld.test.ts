@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { CharacterManifestSchema } from "../src/agents/character.js";
 import { resolveWorldDir } from "../src/config.js";
+import { parseActionsFile } from "../src/truth/actionsStore.js";
 import { parseVarsTemplate } from "../src/vars/template.js";
 import { defaultWorldTimeInstance, readWorldTime, renderTimeHeader } from "../src/vars/systemWorld.js";
 
@@ -36,5 +37,45 @@ describe("白滩镇统一角色数据", () => {
     const itemDecl = parsed.types.item;
     assert.ok(itemDecl !== undefined);
     assert.deepEqual(Object.keys(itemDecl.children), ["count", "name", "describe", "effects", "attachtags"]);
+  });
+  it("actions.json 攻击示例通过真实模板解析；C0/C1001–C1003 具备最小战斗数值", () => {
+    const dir = resolveWorldDir("baitan");
+    const template = parseVarsTemplate(
+      JSON.parse(fs.readFileSync(path.join(dir, "vars-template.json"), "utf8")),
+    );
+    const parsed = parseActionsFile(
+      JSON.parse(fs.readFileSync(path.join(dir, "actions.json"), "utf8")),
+      template,
+    );
+    const attack = parsed.compiled["attack"];
+    assert.ok(attack, "actions.json 必须包含 attack 示例");
+    assert.equal(attack.target, "character");
+    assert.equal(attack.inputs[0]?.name, "atk");
+    assert.equal(attack.inputs[0]?.path, "characters.{actor}.vars.stats.ATKP.current");
+    assert.equal(attack.inputs[1]?.name, "def");
+    assert.equal(attack.inputs[1]?.path, "characters.{target}.vars.stats.DEFP.current");
+    assert.deepEqual(attack.formulas.map((formula) => formula.expr), ["max(1, 1d6 + atk - def)"]);
+    assert.equal(attack.effects[0]?.path, "characters.{target}.vars.stats.HP.current");
+    assert.equal(attack.effects[0]?.op, "-=");
+    assert.equal(parsed.raw.actions["attack"]?.notice, "{actor} 攻击了 {target}");
+
+    // 最小数值实例：四名角色都有 HP/MP/ATKP/DEFP 的 current/max/origin
+    const files = [
+      path.join(dir, "player.json"),
+      ...fs.readdirSync(path.join(dir, "characters")).filter((file) => file.endsWith(".json")).sort()
+        .map((file) => path.join(dir, "characters", file)),
+    ];
+    for (const file of files) {
+      const manifest = CharacterManifestSchema.parse(JSON.parse(fs.readFileSync(file, "utf8")));
+      const stats = (manifest.vars as { stats?: Record<string, Record<string, number>> }).stats;
+      assert.ok(stats, `${manifest.id} 缺少 stats`);
+      for (const key of ["HP", "MP", "ATKP", "DEFP"]) {
+        const stat: Record<string, number> | undefined = stats[key];
+        assert.ok(stat, `${manifest.id} 缺少 stats.${key}`);
+        for (const field of ["current", "max", "origin"]) {
+          assert.equal(typeof stat![field], "number", `${manifest.id} stats.${key}.${field} 必须是数值`);
+        }
+      }
+    }
   });
 });

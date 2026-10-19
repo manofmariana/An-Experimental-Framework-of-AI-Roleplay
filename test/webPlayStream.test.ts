@@ -419,3 +419,60 @@ describe("play-stream renderHistory 突发卡（incident 步）", () => {
     );
   });
 });
+
+describe("play-stream renderHistory 动作卡（action 步）", () => {
+  const action = {
+    seq: 6,
+    actionId: "attack",
+    actionName: "攻击",
+    actor: "C0",
+    targets: ["C1001", "C1002"],
+    noticeText: "林凡 攻击了 林雾、周砚",
+  };
+
+  it("标题=动作名、正文=noticeText、副信息=目标/seq，菜单仅回滚（不可编辑）", () => {
+    const { view } = makeStream();
+    const stream = view.mount() as FakeEl;
+    view.renderHistory({
+      mode: "full",
+      turns: [{ turn: 6, characters: [], seqs: {}, actions: [action] }],
+    });
+    const card = walk(stream).find((n) => n.className === "agent-panel panel-action");
+    assert.ok(card, "动作卡存在");
+    assert.ok(walk(card!).some((n) => n.className === "panel-title" && n.textContent === "攻击"));
+    assert.ok(
+      walk(card!).some((n) => n.className === "card-action" && n.textContent === "林凡 攻击了 林雾、周砚"),
+    );
+    assert.ok(
+      walk(card!).some(
+        (n) => n.className === "card-meta" && n.textContent === "目标：C1001、C1002 · 动作 #6",
+      ),
+    );
+    assert.ok(walk(card!).some((n) => n.className === "seq-badge" && n.textContent === "#6"));
+    // 动作步不可编辑：菜单只有回滚（无原始返回/重 roll）
+    assert.deepEqual(menuLabels(card!), ["回滚"]);
+    assert.equal(card!.dataset.kind, "action");
+    assert.equal(card!.dataset.seq, "6");
+  });
+
+  it("回滚菜单发送 rollback；无目标显示「无目标」；无 actions 的轮不渲染动作卡", () => {
+    const sent: { type: string; fields?: any }[] = [];
+    const { view } = makeStream({ sent });
+    const stream = view.mount() as FakeEl;
+    view.renderHistory({
+      mode: "full",
+      turns: [
+        { turn: 3, characters: [], seqs: {} },
+        { turn: 6, characters: [], seqs: {}, actions: [{ ...action, targets: [] }] },
+      ],
+    });
+    const cards = walk(stream).filter((n) => n.className === "agent-panel panel-action");
+    assert.equal(cards.length, 1);
+    assert.ok(
+      walk(cards[0]!).some((n) => n.className === "card-meta" && n.textContent === "目标：无目标 · 动作 #6"),
+    );
+    const rollback = walk(cards[0]!).find((n) => n.className === "menu-item" && n.textContent === "回滚")!;
+    rollback.onclick!({ stopPropagation() {} });
+    assert.deepEqual(sent, [{ type: "rollback", fields: { targetSeq: 6 } }]);
+  });
+});
