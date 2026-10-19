@@ -159,6 +159,27 @@ export const ActionMarkerSchema = z
 export type ActionMarker = z.infer<typeof ActionMarkerSchema>;
 
 /**
+ * 升级标记：把已兑现等级对应的可分配点数花到属性 origin 上。
+ * 结算在决策规划器内（与台词/动作同批、先于动作），不产生独立步骤；
+ * 目标名 = stats 子树下的相对路径（如 HP / magic.fire），映射到 `vars.stats.<target>.origin`。
+ * 至多一个；可与任何其它标记共存。
+ */
+export const UpgradeAllocationSchema = z
+  .object({
+    target: z.string().min(1),
+    points: z.number().int().positive(),
+  })
+  .strict();
+export type UpgradeAllocation = z.infer<typeof UpgradeAllocationSchema>;
+export const UpgradeMarkerSchema = z
+  .object({
+    type: z.literal("upgrade"),
+    allocations: z.array(UpgradeAllocationSchema).min(1),
+  })
+  .strict();
+export type UpgradeMarker = z.infer<typeof UpgradeMarkerSchema>;
+
+/**
  * 标记：角色/玩家输出中的结构化指令位（DecisionPackage 可选 markers 数组）。
  * 标记本身即抛、不直入工作集；程序在消费点为 gm_request/leave/recall/contact/action
  * 生成系统通知条目入工作集（注入镜像，confirm 是应答本身不生成）。
@@ -181,6 +202,7 @@ export const MarkerSchema = z.discriminatedUnion("type", [
   /** 确认：被邀请者接受邀请（+ 首轮回复）；拒绝则不立此标记 */
   z.object({ type: z.literal("confirm") }).strict(),
   ActionMarkerSchema,
+  UpgradeMarkerSchema,
 ]);
 export type Marker = z.infer<typeof MarkerSchema>;
 
@@ -226,6 +248,11 @@ export const DecisionPackageSchema = z.object({
 }, { message: "gm_request 与 leave 标记互斥（二选一）" }).refine((pkg) => {
   return (pkg.markers ?? []).filter((m) => m.type === "action").length <= 1;
 }, { message: "action 标记至多一个" }).refine((pkg) => {
+  const upgrades = (pkg.markers ?? []).filter((m) => m.type === "upgrade");
+  if (upgrades.length > 1) return false;
+  const targets = upgrades.flatMap((m) => m.allocations.map((a) => a.target));
+  return new Set(targets).size === targets.length;
+}, { message: "upgrade 标记至多一个且同一属性不得重复加点" }).refine((pkg) => {
   const markers = pkg.markers ?? [];
   if (!markers.some((m) => m.type === "action")) return true;
   return markers.every((m) => m.type === "action" || m.type === "gm_request");

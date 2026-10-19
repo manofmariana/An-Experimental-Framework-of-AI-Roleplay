@@ -102,6 +102,7 @@ import {
 } from "../types.js";
 import { planActorDecision, type ActorInvitationContext } from "./actorEffects.js";
 import type { ActionRuntime } from "./actionEffects.js";
+import type { UpgradeRuntime } from "./upgradeEffects.js";
 import { ProjectionBuilder, remoteCidsOf } from "./activationContexts.js";
 import { planGmAdjudication } from "./gmEffects.js";
 import {
@@ -648,14 +649,27 @@ export class GameSession {
     pkg: DecisionPackage,
     invitation: ActorInvitationContext | undefined,
   ): ReturnType<typeof planActorDecision> {
-    const hasAction = (pkg.markers ?? []).some((marker) => marker.type === "action");
+    const markers = pkg.markers ?? [];
+    const hasAction = markers.some((marker) => marker.type === "action");
+    const hasUpgrade = markers.some((marker) => marker.type === "upgrade");
     return planActorDecision(truth, {
       cid,
       pkg,
       ...(invitation !== undefined ? { invitation } : {}),
       ...(hasAction ? { actionRuntime: this.actionRuntime(truth) } : {}),
+      ...(hasUpgrade ? { upgradeRuntime: this.upgradeRuntime(truth) } : {}),
       rollDice: this.rollDice,
     });
+  }
+
+  /** 升级结算依赖（含进度配置的严格解析；无配置 = 拒绝该步）。 */
+  private upgradeRuntime(truth: TruthStores): UpgradeRuntime {
+    const parsed = parseSys(truth.sys.saveData());
+    if (parsed.progression === null) throw new Error("本档没有进度配置（progression.json）：拒绝升级");
+    return {
+      progression: parsed.progression,
+      writeDeps: varWriteDepsOf(parsed, new Set(Object.keys(truth.characters.all()))),
+    };
   }
 
   /** 邀请上下文（应答步激活）：planner 输入与 result 留存（编辑重放输入）共用同一份。 */
@@ -696,6 +710,7 @@ export class GameSession {
           decision: pkg,
           ...(invitation !== undefined ? { invitation } : {}),
           ...(effects.action !== undefined ? { action: effects.action } : {}),
+          ...(effects.upgrade !== undefined ? { upgrade: effects.upgrade } : {}),
         },
         { setup, effects: effects.changes },
       );
@@ -780,6 +795,7 @@ export class GameSession {
           decision: pkg,
           ...(invitation !== undefined ? { invitation } : {}),
           ...(effects.action !== undefined ? { action: effects.action } : {}),
+          ...(effects.upgrade !== undefined ? { upgrade: effects.upgrade } : {}),
         },
         { setup, effects: effects.changes },
       );

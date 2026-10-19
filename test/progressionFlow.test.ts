@@ -22,6 +22,12 @@ const PROGRESS_TEMPLATE_RAW = {
         },
       },
       exp: "number",
+      stats: {
+        children: {
+          HP: { children: { origin: "number", max: "number", current: "number" } },
+          ATKP: { children: { origin: "number", max: "number", current: "number" } },
+        },
+      },
     },
   },
 };
@@ -47,8 +53,8 @@ function setupWorld(tag: string, progression?: unknown): string {
   h.setupWorld(
     worldId,
     [
-      { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true, vars: { exp: 0 } },
-      { id: "C1001", name: "甲", location: "loc_A", timer: 0, vars: { exp: 0 } },
+      { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true, vars: { exp: 0, stats: { HP: { origin: 1, max: 1, current: 1 }, ATKP: { origin: 1, max: 1, current: 1 } } } },
+      { id: "C1001", name: "甲", location: "loc_A", timer: 0, vars: { exp: 0, stats: { HP: { origin: 1, max: 1, current: 1 }, ATKP: { origin: 1, max: 1, current: 1 } } } },
     ],
     { varsTemplate: PROGRESS_TEMPLATE_RAW, ...(progression !== undefined ? { progression } : {}) },
   );
@@ -106,6 +112,53 @@ describe("进度同步：经验 → 等级", () => {
     await session.continuePipeline();
     assert.deepEqual(h.charState(session, "C1001").level, { current: 1, upgraded: 1 });
     assert.equal((h.charState(session, "C1001").vars["exp"] as { value: number }).value, 90);
+  });
+
+  it("升级标记：先加点后动作，账本置位（bonus 余额、upgraded=current、升级 TAG 消失）", async () => {
+    const worldId = setupWorld("marker", { ...PROGRESSION, perPoint: 2 });
+    const session = makeSession("marker", worldId, [grantExp(90), grantExp(90)]);
+    await runGmStep(session);
+    // 同步到 10 级后进入玩家回合
+    await session.continuePipeline();
+    const input = JSON.stringify({
+      inner: "该突破了",
+      dialogue: "给我加点。",
+      markers: [{ type: "upgrade", allocations: [{ target: "HP", points: 2 }] }],
+    });
+    await session.handlePlayerInput(input);
+    const state = h.charState(session, "C0");
+    const hp = (state.vars["stats"] as { HP: { origin: { value: number } } }).HP.origin.value;
+    assert.equal(hp, 5, "1 点 = perPoint 2，投 2 点 → origin +4");
+    assert.deepEqual(state.level, { current: 10, upgraded: 10 });
+    assert.equal(state.bonus, 25, "9 级 × 3 点 − 2 点");
+    assert.ok(!(state.vars["tags"] as { value: string[] }).value.includes("升级"), "兑现后升级 TAG 移除");
+    const playerStep = session.getArchive().filter((entry) => entry.kind === "player").at(-1);
+    assert.deepEqual((playerStep?.result as { upgrade?: unknown }).upgrade, {
+      level: 10,
+      spent: 2,
+      remaining: 25,
+      allocations: [{ target: "HP", points: 2 }],
+    });
+  });
+
+  it("非法加点（超池）整步拒绝且零副作用", async () => {
+    const worldId = setupWorld("overdraft", PROGRESSION);
+    const session = makeSession("overdraft", worldId, [grantExp(90)]);
+    await runGmStep(session);
+    await session.continuePipeline();
+    const before = JSON.stringify(h.charState(session, "C0"));
+    await assert.rejects(
+      () =>
+        session.handlePlayerInput(
+          JSON.stringify({
+            inner: "超额",
+            dialogue: "全加。",
+            markers: [{ type: "upgrade", allocations: [{ target: "HP", points: 999 }] }],
+          }),
+        ),
+      /可分配点数不足/,
+    );
+    assert.equal(JSON.stringify(h.charState(session, "C0")), before, "失败步零副作用");
   });
 
   it("非法配置（expPath 未声明）在装配期拒载", () => {

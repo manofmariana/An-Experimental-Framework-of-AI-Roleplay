@@ -45,7 +45,7 @@ export const CharactersFileSchema = z.object({
 });
 export type CharactersFile = z.infer<typeof CharactersFileSchema>;
 
-const CHARACTER_VAR_KEYS = ["timer", "group", "initiative", "channel", "acted", "action_used", "level", "location"] as const;
+const CHARACTER_VAR_KEYS = ["timer", "group", "initiative", "channel", "acted", "action_used", "level", "bonus", "location"] as const;
 export type CharacterVarPatch = Partial<Pick<CharacterState, (typeof CHARACTER_VAR_KEYS)[number]>>;
 
 /**

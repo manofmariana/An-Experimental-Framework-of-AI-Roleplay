@@ -23,6 +23,7 @@ import type { VarChange } from "../truth/varChanges.js";
 import { appendNotices, noticesOfMarkers } from "../truth/workingSet.js";
 import type { ActionMarker, DecisionPackage, Marker } from "../types.js";
 import { executeActionMarker, type ActionRuntime, type ActionSummary } from "./actionEffects.js";
+import { executeUpgradeMarker, type UpgradeRuntime, type UpgradeSummary } from "./upgradeEffects.js";
 import {
   cleanupChannels,
   cycleCountOf,
@@ -48,6 +49,8 @@ export interface ActorDecisionContext {
   invitation?: ActorInvitationContext;
   /** 动作结算依赖（pkg 含 action 标记时必填；由 GameSession 按当前真相现建）。 */
   actionRuntime?: ActionRuntime;
+  /** 升级结算依赖（pkg 含 upgrade 标记时必填）。 */
+  upgradeRuntime?: UpgradeRuntime;
   rollDice: DicePort;
 }
 
@@ -56,6 +59,8 @@ export interface StepEffects {
   changes: VarChange[];
   /** 动作摘要（step result.action 的数据源；无 action 标记时省略）。 */
   action?: ActionSummary;
+  /** 升级摘要（step result.upgrade 的数据源；无 upgrade 标记时省略）。 */
+  upgrade?: UpgradeSummary;
 }
 
 /** 立 GM 立即激活触发（gm_request/contact 共用）：记录触发批（角色先攻值；批完成判定见 deriveNext）。 */
@@ -218,7 +223,8 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
   if (ctx.pkg.relations?.length) changes.push(...draft.characters.updateRelations(ctx.cid, ctx.pkg.relations));
   const markers = ctx.pkg.markers ?? [];
   const actionMarker = markers.find((marker): marker is ActionMarker => marker.type === "action");
-  const otherMarkers = markers.filter((marker) => marker.type !== "action");
+  const upgradeMarker = markers.find((marker) => marker.type === "upgrade");
+  const otherMarkers = markers.filter((marker) => marker.type !== "action" && marker.type !== "upgrade");
   // 决策入工作集 + 非动作标记派生的系统通知条目（纯函数镜像；同 type 固定 ID 复用，
   // 后来者居上）。动作通知由 action 结算追加（id 按 actor 区分）。
   draft.sys.setPipeline({
@@ -229,6 +235,18 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
   });
   if (ctx.invitation === undefined) changes.push(...draft.characters.setVars(ctx.cid, { acted: true }));
   else changes.push(...applyInvitationAnswer(draft, ctx.cid, ctx.pkg, ctx.invitation, ctx.rollDice));
+  // 先加点后动作：升级结算在动作与其它标记之前
+  let upgrade: UpgradeSummary | undefined;
+  if (upgradeMarker !== undefined) {
+    if (ctx.upgradeRuntime === undefined) throw new Error("升级标记缺少结算依赖（upgradeRuntime）：拒绝该步");
+    const result = executeUpgradeMarker(draft, {
+      cid: ctx.cid,
+      marker: upgradeMarker,
+      runtime: ctx.upgradeRuntime,
+    });
+    changes.push(...result.changes);
+    upgrade = result.upgrade;
+  }
   let action: ActionSummary | undefined;
   if (actionMarker !== undefined) {
     if (ctx.actionRuntime === undefined) {
@@ -244,5 +262,9 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
     action = result.action;
   }
   changes.push(...applyMarkers(draft, ctx.cid, otherMarkers, ctx.rollDice));
-  return action === undefined ? { changes } : { changes, action };
+  return {
+    changes,
+    ...(action === undefined ? {} : { action }),
+    ...(upgrade === undefined ? {} : { upgrade }),
+  };
 }

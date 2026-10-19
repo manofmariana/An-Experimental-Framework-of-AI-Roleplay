@@ -103,7 +103,12 @@ export function cascadeDerived(
     const state = stores.characters.all()[root.cid];
     if (state === undefined) throw new Error(`未知角色 CID: ${root.cid}`);
     instanceRoot = state.vars as InstanceNode;
-    sysValues = { cid: state.cid, locationName: state.location.name, channel: state.channel };
+    sysValues = {
+      cid: state.cid,
+      locationName: state.location.name,
+      channel: state.channel,
+      upgradable: state.level.current > state.level.upgraded,
+    };
   }
   const changes: VarChange[] = [];
   // 逐目标求值并立即写回：下游从动末端读到上游的新值（拓扑序保证）
