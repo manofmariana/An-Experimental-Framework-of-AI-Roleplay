@@ -162,8 +162,11 @@
 
 ## web/（无构建 Vanilla ESM 前端）
 
+`index.html` / `style.css` 为静态骨架；各 `.js` 旁的 `.d.ts` 是供 TS 测试 import 的类型声明（与对应 `.js` 同源），不单列。
+
 | 路径 | 职责 | IO | 依赖方向 |
 |---|---|---|---|
+| `app.js` | 前端入口：页签路由（游玩页常驻不销毁，其余页每次激活重渲染）+ 路由 epoch 守卫（快速切页时旧页晚到渲染/错误丢弃）+ 共享 fetch 助手 `api`（解 envelope、支持 AbortSignal、失败抛带 code 的 Error）+ `el` 构造 | fetch（api）；DOM | → pages/* |
 | `protocol.js` | 浏览器唯一协议适配器：buildCommand（字段白名单，未知字段抛错）+ serialize；`createProtocol({transport, store, onStreaming, onUncorrelated})`——sendCommand 自动附加消息身份（requestId 随机 + 从 store 读 runId/revision，未连接立即 reject）并返回 Promise（pending Map 按 requestId 关联 command_result/command_error）；handleMessage 路由：result/error→pending、snapshot/transition→store（needsResync 自动补 snapshot query）、流式七种→store 身份槽校验后直通 onStreaming；纯 ESM 零 DOM 零 socket 构造（node:test 可直接 import；`protocol.d.ts` 供 TS 契约测试） | 无 | → session-store/session-transport（仅类型，运行时装配注入；与 contracts/protocol.ts 契约测试对拍） |
 | `session-store.js` | 会话状态 store：服务端权威状态唯一前端持有者（runId/revision/connection/world/characters/events/history/pipeline/streaming 槽/needsResync）；纯 reducer（dispatch snapshot/transition/流式/connection 内部消息）+ subscribe（meta 带 runIdChanged 信号/changed 域）；transition 仅 runId 匹配且 fromRevision 连续才应用否则置 needsResync；selectBusy = streaming 非空 \|\| phase ≠ await_player（输入权限唯一数据源，busy 语义单测锁死）；零 DOM 零网络（`session-store.d.ts` 供 TS 测试） | 无 | 无依赖 |
 | `session-transport.js` | WebSocket 传输层：独占唯一 socket——connect/send/reconnect/dispose + getState；connection generation 守卫（每次 connect ++gen，旧 gen 回调一律丢弃）；单一 reconnect timer（先清后挂）+ 指数退避 1s→2s→4s 封顶 10s（open 复位）；send 未连接返回 false；dispose 后无重连；WebSocket 构造器/url/时钟全部注入（测试 fake；`session-transport.d.ts` 供 TS 测试） | WebSocket | 无依赖 |
@@ -198,6 +201,8 @@
 | `test-suites.json` | 四层套件清单：unit/contract/application/integration | 无 | — |
 
 ## test/
+
+仅登记测试基建与关键回归测试；其余 `*.test.ts` 按被测模块或行为命名，随对应源码定位，不逐一登记。
 
 | 路径 | 职责 |
 |---|---|
