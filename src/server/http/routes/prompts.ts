@@ -27,6 +27,7 @@ import {
 import { DEFAULT_WORLD_SET } from "../../../config.js";
 import {
   packPromptsDir,
+  readEffectsFile,
   readPlaceholdersFile,
   readPromptFile,
   readWorldVarsFile,
@@ -42,6 +43,7 @@ import {
   type PromptTemplateId,
 } from "../../../truth/promptsStore.js";
 import { parseSys } from "../../../truth/sysStore.js";
+import { parseEffectsRegistryOrEmpty } from "../../../vars/effects.js";
 import { parseVarsTemplate } from "../../../vars/template.js";
 import { ApiError, toApiError, validate } from "../errors.js";
 import { parseJsonBody, readBody } from "../response.js";
@@ -86,7 +88,10 @@ function packValidationDeps(worldDir: string): ValidatePlaceholdersDeps {
   if (tagsRaw === null || templateRaw === null) {
     throw new Error(`世界设定集缺少变量体系文件（tags.json / vars-template.json）: ${worldDir}`);
   }
-  return { template: parseVarsTemplate(templateRaw), registry: parseTagRegistry(tagsRaw) };
+  return {
+    template: parseVarsTemplate(templateRaw, parseEffectsRegistryOrEmpty(readEffectsFile(worldDir))),
+    registry: parseTagRegistry(tagsRaw),
+  };
 }
 
 /**

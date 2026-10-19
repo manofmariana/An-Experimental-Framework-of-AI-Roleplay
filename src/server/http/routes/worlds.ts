@@ -5,7 +5,8 @@
  * 变量体系端点：GET/PUT /api/world/vars-template、GET/PUT /api/world/vars-tags、
  * GET /api/world/tags（注册表只读）；缺文件 GET 回缺省空结构（EMPTY_VARS_TEMPLATE /
  * EMPTY_VARS_TAGS / 空注册表），PUT 创建。PUT 校验失败 400 零落盘：
- * vars-template 过 parseVarsTemplate；vars-tags 过 parseVarsTags 对拍同包模板。
+ * vars-template 过 parseVarsTemplate（编译上下文 = 同包 effects.json 的数值规则注册表，
+ * 缺文件按空注册表）；vars-tags 过 parseVarsTags 对拍同包模板。
  */
 import { z } from "zod";
 import { DEFAULT_WORLD_SET } from "../../../config.js";
@@ -13,6 +14,7 @@ import {
   isWorldFileName,
   isWorldVarsFileName,
   listWorldSets,
+  readEffectsFile,
   readWorldFile,
   readWorldVarsFile,
   resolveWorldDir,
@@ -20,6 +22,7 @@ import {
   writeWorldFile,
   writeWorldVarsFile,
 } from "../../../resources/worldRepository.js";
+import { parseEffectsRegistryOrEmpty } from "../../../vars/effects.js";
 import {
   EMPTY_VARS_TAGS,
   EMPTY_VARS_TEMPLATE,
@@ -83,12 +86,15 @@ export function worldRoutes(deps: ApiDeps): Route[] {
           const entries = validate(() => validateLorebookPayload(body));
           writeWorldFile(worldDir, name, JSON.stringify(entries, null, 2) + "\n");
         } else if (name === "vars-template") {
-          validate(() => parseVarsTemplate(body));
+          // 同包数值规则注册表 = scan 绑定的编译上下文（缺文件 = 空注册表；损坏 = 包损坏 500）
+          const effects = parseEffectsRegistryOrEmpty(readEffectsFile(worldDir));
+          validate(() => parseVarsTemplate(body, effects));
           writeWorldVarsFile(worldDir, name, body);
         } else if (name === "vars-tags") {
           // 对拍同包 vars-template（缺文件按缺省空模板）；包内模板损坏 = 包损坏（500）
           const template = parseVarsTemplate(
             readWorldVarsFile(worldDir, "vars-template") ?? EMPTY_VARS_TEMPLATE,
+            parseEffectsRegistryOrEmpty(readEffectsFile(worldDir)),
           );
           validate(() => {
             const file = VarsTagsFileSchema.parse(body);

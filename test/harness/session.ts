@@ -86,7 +86,7 @@ export class SessionHarness {
   }
 
   /** 每测试独立世界包：写 lores + 各角色 manifest + 包内 prompts/。 */
-  setupWorld(worldId: string, specs: CharSpec[], opts?: { varsTemplate?: unknown }): void {
+  setupWorld(worldId: string, specs: CharSpec[], opts?: { varsTemplate?: unknown; effects?: unknown }): void {
     const dir = path.join(this.assetsDir, worldId);
     fs.mkdirSync(path.join(dir, "characters"), { recursive: true });
     fs.writeFileSync(path.join(dir, "lores.json"), "[]\n");
@@ -103,13 +103,15 @@ export class SessionHarness {
     fs.writeFileSync(path.join(dir, "incident.json"), JSON.stringify(DEFAULT_INCIDENT_CONFIG, null, 2) + "\n");
     // 变量体系三文件（装配启动校验必需）：tags.json = system 条目（含 cid/channel/location
     // 三类别条目，builders 唯一出处）+ 角色感知（拷贝的占位符目录分支记号引用）；vars-template
-    // = 测试变量模板（builders 唯一出处，可经 opts.varsTemplate 覆盖）；vars-tags = 空结构
+    // = 测试变量模板（builders 唯一出处，可经 opts.varsTemplate 覆盖）；vars-tags = 空结构；
+    // effects.json = 数值规则注册表（可选文件，缺省空 patterns，可经 opts.effects 覆盖）
     fs.writeFileSync(path.join(dir, "tags.json"), JSON.stringify({
       ...buildTagRegistryRaw(),
       角色感知: { name: "角色感知", description: "感知在场角色的存在（占位符分支记号引用）" },
     }, null, 2) + "\n");
     fs.writeFileSync(path.join(dir, "vars-template.json"), JSON.stringify(opts?.varsTemplate ?? TEST_VARS_TEMPLATE_RAW, null, 2) + "\n");
     fs.writeFileSync(path.join(dir, "vars-tags.json"), JSON.stringify({ world: {}, character: {} }, null, 2) + "\n");
+    fs.writeFileSync(path.join(dir, "effects.json"), JSON.stringify(opts?.effects ?? { patterns: {} }, null, 2) + "\n");
     for (const spec of specs) {
       const file = spec.isPlayer === true
         ? path.join(dir, "player.json")

@@ -81,12 +81,13 @@ export function buildTagRegistryRaw(): Record<string, unknown> {
   );
 }
 
-/** sys 根结构三件套原始形状（SysStore.initial 入参）。 */
+/** sys 根结构件原始形状（SysStore.initial 入参；effectsRegistry = 空注册表，测试可覆盖）。 */
 export function buildSysStructsRaw(overrides?: Record<string, unknown>): Record<string, unknown> {
   return {
     tagRegistry: buildTagRegistryRaw(),
     varsTemplate: TEST_VARS_TEMPLATE_RAW,
     varsTags: { world: {}, character: {} },
+    effectsRegistry: { patterns: {} },
     ...overrides,
   };
 }

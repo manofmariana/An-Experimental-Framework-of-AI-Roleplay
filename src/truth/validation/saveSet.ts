@@ -16,6 +16,7 @@
  */
 import type { SaveSet } from "../generationRepository.js";
 import { evalTagsPool } from "../../vars/derived.js";
+import { parseEffectsRegistry } from "../../vars/effects.js";
 import { parseVarsTemplate, type VarsTemplate } from "../../vars/template.js";
 import { isTerminalInstance, type InstanceNode } from "../../vars/tree.js";
 import { isDirectiveEntry, isNoticeEntry } from "../workingSet.js";
@@ -128,12 +129,13 @@ function checkLore(save: SaveSet): void {
 
 /**
  * ⑦ tags 池：按档内模板重算全部角色 tags 池并与存值逐名比对（cid/location/channel
- * 常驻池的写路径漏挂安全网——池小、角色少，每次提交重算可承受）。
+ * 常驻池的写路径漏挂安全网——池小、角色少，每次提交重算可承受）。模板解析上下文 =
+ * 档内数值规则注册表（含 scan 绑定的模板需要它）。
  */
 function checkTagsPools(save: SaveSet): void {
   let template: VarsTemplate;
   try {
-    template = parseVarsTemplate(save.sys.varsTemplate);
+    template = parseVarsTemplate(save.sys.varsTemplate, parseEffectsRegistry(save.sys.effectsRegistry));
   } catch (error) {
     invariant(`varsTemplate 解析失败：${error instanceof Error ? error.message : String(error)}`);
   }

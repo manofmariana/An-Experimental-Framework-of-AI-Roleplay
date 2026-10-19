@@ -243,3 +243,162 @@ describe("从动依赖成环", () => {
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// 数值规则扫描（scan 绑定）：世界包 effects.json 提供规则，items[*].effects 文本按
+// stat 目标/运算符/条件过滤后聚合到 stats.HP.max（base = stats.HP.origin）。
+// ---------------------------------------------------------------------------
+
+/** 规则：`HP+10` / `HP*1.5` / `HP+10[tier>5]`（可选条件组）。 */
+const SCAN_PATTERN = String.raw`(?<stat>[A-Za-z]+)\s*(?<op>[+\-*/])\s*(?<value>\d+(?:\.\d+)?)(?:\[(?<cond>[^\]]+)\])?`;
+
+const SCAN_WORLD_ID = `w-scan-${process.pid}`;
+
+const SCAN_TEMPLATE_RAW = {
+  world: { children: {} },
+  character: {
+    children: {
+      attachtags: "string_list",
+      tags: {
+        valueType: "string_list",
+        formula: {
+          op: "union",
+          terms: [{ attach: [] as string[] }, { sys: "cid" }, { sys: "location" }, { sys: "channel" }],
+        },
+      },
+      tier: "number",
+      stats: {
+        children: {
+          HP: {
+            children: {
+              origin: "number",
+              max: {
+                valueType: "number",
+                formula: {
+                  expr: "hp",
+                  binds: {
+                    hp: {
+                      scan: {
+                        source: ["items[*].effects"],
+                        pattern: "stat_mod",
+                        target: "HP",
+                        base: "stats.HP.origin",
+                      },
+                    },
+                    tier: "tier",
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      items: { array: { children: { label: "string", effects: "string" } } },
+    },
+  },
+};
+
+h.setupWorld(
+  SCAN_WORLD_ID,
+  [
+    { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
+    {
+      id: "C1001",
+      name: "甲",
+      location: "loc_A",
+      timer: 0,
+      vars: { attachtags: [], tier: 7, stats: { HP: { origin: 100 } } },
+    },
+  ],
+  { varsTemplate: SCAN_TEMPLATE_RAW, effects: { patterns: { stat_mod: { regex: SCAN_PATTERN } } } },
+);
+
+function makeScanSession(tag: string, gm: Record<string, unknown>[]): { session: GameSession; runId: string } {
+  const runId = `run-scan-${tag}-${process.pid}`;
+  const session = h.makeSession(runId, SCAN_WORLD_ID, {
+    dice: [5, 20, ...Array<number>(40).fill(50)],
+    gmIntervalCycles: 1,
+    gm,
+  });
+  session.setPauseOptions(PAUSE_AFTER_GM);
+  return { session, runId };
+}
+
+/** stats.HP.max 的当前值（尚未物化 = undefined）。 */
+function hpMax(session: GameSession): unknown {
+  const stats = varsOf(session, "C1001")["stats"] as Record<string, Record<string, unknown>> | undefined;
+  const max = stats?.["HP"]?.["max"];
+  return max === undefined ? undefined : valueOf(max);
+}
+
+/** items 整体写入 delta（元素 = {label, effects}）。 */
+function itemsDelta(value: Record<string, unknown>[]): Record<string, unknown> {
+  return { path: "characters.C1001.vars.items", op: "=", value };
+}
+
+describe("数值规则扫描级联：scan 绑定经 items[*].effects 重算", () => {
+  it("sum：写入 / 追加乘法 / 删除触发同 commit 重算；回溯与历史一致", async () => {
+    const { session, runId } = makeScanSession("sum", [
+      gmSkip([itemsDelta([{ label: "剑", effects: "HP+10" }])]),
+    ]);
+    await runGmStep(session);
+    assert.equal(hpMax(session), 110, "(100+10)");
+    const firstSeq = session.pipelineInfo.seq;
+    const maxChange = currentEffects(runId).find(
+      (c) => c.path === "characters.C1001.vars.stats.HP.max",
+    );
+    assert.ok(maxChange, "scan 从动末端在同一 commit 物化");
+    assert.deepEqual(maxChange.after, { value: 110, tags: [] });
+
+    // 追加乘法碎片：先按序作用加减、再作用乘除 → (100+10)*1.5
+    h.llm.gmQueue.push(
+      gmSkip([
+        itemsDelta([
+          { label: "剑", effects: "HP+10" },
+          { label: "护符", effects: "HP*1.5" },
+        ]),
+      ]),
+    );
+    await runGmStep(session);
+    assert.equal(hpMax(session), 165);
+
+    // 删光条目：空贡献 = base
+    h.llm.gmQueue.push(gmSkip([itemsDelta([])]));
+    await runGmStep(session);
+    assert.equal(hpMax(session), 100);
+
+    // 回溯到第一个 GM 步：字段值与当时一致
+    session.rollbackTo(firstSeq);
+    assert.equal(hpMax(session), 110);
+    const items = varsOf(session, "C1001")["items"] as Record<string, unknown>[];
+    assert.equal(valueOf(items[0]?.["effects"]), "HP+10");
+  });
+
+  it("条件表达式：为真则贡献，为假不生效", async () => {
+    const { session } = makeScanSession("cond", [
+      gmSkip([itemsDelta([{ label: "剑", effects: "HP+10[tier>5]" }])]),
+    ]);
+    await runGmStep(session);
+    assert.equal(hpMax(session), 110, "tier=7 > 5 → 条件为真");
+
+    h.llm.gmQueue.push(gmSkip([{ path: "characters.C1001.vars.tier", op: "=", value: 3 }]));
+    await runGmStep(session);
+    assert.equal(hpMax(session), 100, "tier=3 → 条件为假，该碎片不贡献");
+  });
+
+  it("条件引用未定义变量 = 整步拒绝、存档不变", async () => {
+    const { session, runId } = makeScanSession("cond-err", [
+      gmSkip([itemsDelta([{ label: "剑", effects: "HP+10[missing>5]" }])]),
+    ]);
+    await assert.rejects(runGmStep(session), /变量 "missing" 未提供/);
+    assert.equal(hpMax(session), undefined, "拒绝后从动末端未物化");
+    assert.equal(varsOf(session, "C1001")["items"], undefined, "写入未落账");
+    const saved = JSON.parse(h.runFile(runId, "characters.json")) as {
+      characters: Record<string, { vars: Record<string, unknown> }>;
+    };
+    const savedVars = saved.characters["C1001"]!.vars;
+    assert.equal(savedVars["items"], undefined, "存档内无本次写入");
+    const savedHp = (savedVars["stats"] as Record<string, Record<string, unknown>>)["HP"]!;
+    assert.equal(savedHp["max"], undefined, "存档内无从动末端");
+  });
+});

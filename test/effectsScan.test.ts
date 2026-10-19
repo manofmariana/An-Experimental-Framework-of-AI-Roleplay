@@ -1,0 +1,478 @@
+/**
+ * 数值规则扫描（effects.json 注册表 + 模板 scan 绑定）单元测试（unit 层，纯内存零 IO）。
+ * 覆盖：注册表解析闸（命名组/编译/flags/未知键）；模板 scan 绑定校验（pattern 存在、
+ * source/base 末端类型、同根限定、注册表缺省拒装、实例公式拒装）；求值聚合（sum 先加
+ * 后乘、count 条数）、目标不匹配与自然语言碎片忽略、条件表达式过滤与缺变量抛错、除零
+ * 抛错、空贡献、多 source 合并；依赖图（scan 的 source/base 进 deps、数组通配段归一化、
+ * 数组元素内公式挂载前缀补齐）。
+ */
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  buildDerivedPlan,
+  buildRootDerivedPlan,
+  evalDerived,
+  evalDerivedTarget,
+} from "../src/vars/derived.js";
+import {
+  EMPTY_EFFECTS_REGISTRY,
+  parseEffectsRegistry,
+  parseEffectsRegistryOrEmpty,
+} from "../src/vars/effects.js";
+import { parseVarsTemplate, type TerminalDecl } from "../src/vars/template.js";
+import { normalizeInstance, readTerminal, type InstanceNode } from "../src/vars/tree.js";
+
+// ---------------------------------------------------------------------------
+// 测试基建：一条可带条件的数值规则 + 扫描模板
+// ---------------------------------------------------------------------------
+
+/** 规则：`HP+10` / `HP-5` / `HP*1.5` / `HP+10[tier>5]`（可选条件组）。 */
+const STAT_MOD = String.raw`(?<stat>[A-Za-z]+)\s*(?<op>[+\-*/])\s*(?<value>\d+(?:\.\d+)?)(?:\[(?<cond>[^\]]+)\])?`;
+
+const REGISTRY = parseEffectsRegistry({ patterns: { stat_mod: { regex: STAT_MOD } } });
+
+const CHARACTER = {
+  children: {
+    attachtags: "string_list",
+    tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+  },
+};
+
+const SCAN_TEMPLATE = {
+  world: {
+    children: {
+      base: "number",
+      tier: "number",
+      note: "string",
+      items: { array: { children: { effects: "string" } } },
+      other: { array: { children: { effects: "string" } } },
+      total: {
+        valueType: "number",
+        formula: {
+          expr: "hp",
+          binds: {
+            hp: { scan: { source: ["items[*].effects"], pattern: "stat_mod", target: "HP", base: "base" } },
+          },
+        },
+      },
+      tally: {
+        valueType: "number",
+        formula: {
+          expr: "hp",
+          binds: {
+            hp: {
+              scan: { source: ["items[*].effects"], pattern: "stat_mod", target: "HP", base: "base", op: "count" },
+            },
+          },
+        },
+      },
+      gated: {
+        valueType: "number",
+        formula: {
+          expr: "hp",
+          binds: {
+            hp: { scan: { source: ["items[*].effects"], pattern: "stat_mod", target: "HP", base: "base" } },
+            tier: "tier",
+          },
+        },
+      },
+      merged: {
+        valueType: "number",
+        formula: {
+          expr: "hp",
+          binds: {
+            hp: {
+              scan: {
+                source: ["items[*].effects", "other[*].effects"],
+                pattern: "stat_mod",
+                target: "HP",
+                base: "base",
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+  character: CHARACTER,
+};
+
+const TPL = parseVarsTemplate(SCAN_TEMPLATE, REGISTRY);
+
+function worldInstance(raw: Record<string, unknown>): InstanceNode {
+  return normalizeInstance(raw, TPL.world, "w") as InstanceNode;
+}
+
+function evalWorld(path: string, instance: InstanceNode): unknown {
+  const decl = TPL.resolve("world", path) as TerminalDecl;
+  return evalDerived(decl, instance, {
+    resolve: (p) => readTerminal(instance, TPL.world, p, "value"),
+    declRoot: TPL.world,
+  });
+}
+
+/** 只声明一个数值末端 target 的世界根（scan 校验用例按需换 formula）。 */
+function worldWithFormula(formula: unknown): unknown {
+  return {
+    world: {
+      children: {
+        base: "number",
+        tier: "number",
+        note: "string",
+        items: { array: { children: { effects: "string" } } },
+        target: { valueType: "number", formula },
+      },
+    },
+    character: CHARACTER,
+  };
+}
+
+function scanBind(overrides?: { source?: unknown; pattern?: unknown; target?: unknown; base?: unknown; op?: unknown }): unknown {
+  return {
+    expr: "hp",
+    binds: {
+      hp: {
+        scan: {
+          source: overrides?.source ?? ["items[*].effects"],
+          pattern: overrides?.pattern ?? "stat_mod",
+          target: overrides?.target ?? "HP",
+          base: overrides?.base ?? "base",
+          ...(overrides?.op !== undefined ? { op: overrides.op } : {}),
+        },
+      },
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 注册表解析
+// ---------------------------------------------------------------------------
+
+describe("parseEffectsRegistry：规则注册表解析", () => {
+  it("合法规则：产出 id/regex/matcher（始终带 g，flags 可选 i）", () => {
+    const pattern = REGISTRY.patterns["stat_mod"];
+    assert.ok(pattern);
+    assert.equal(pattern.id, "stat_mod");
+    assert.equal(pattern.regex, STAT_MOD);
+    assert.ok(pattern.matcher instanceof RegExp);
+    assert.equal(pattern.matcher.global, true);
+    assert.equal(pattern.matcher.ignoreCase, false);
+
+    const insensitive = parseEffectsRegistry({ patterns: { p: { regex: STAT_MOD, flags: "i" } } });
+    assert.equal(insensitive.patterns["p"]?.matcher.ignoreCase, true);
+    assert.equal(insensitive.patterns["p"]?.matcher.global, true);
+  });
+
+  it("缺 stat/op/value 命名捕获组 = 报错并指出 pattern id；正则编译失败 / 未知键 / 非法 flags 同样拒装", () => {
+    assert.throws(
+      () => parseEffectsRegistry({ patterns: { bad: { regex: String.raw`(?<op>[+\-])(?<value>\d+)` } } }),
+      /pattern "bad" 缺少命名捕获组 "stat"/,
+    );
+    assert.throws(
+      () => parseEffectsRegistry({ patterns: { bad: { regex: String.raw`(?<stat>HP)(?<value>\d+)` } } }),
+      /pattern "bad" 缺少命名捕获组 "op"/,
+    );
+    assert.throws(
+      () => parseEffectsRegistry({ patterns: { bad: { regex: String.raw`(?<stat>HP)(?<op>[+])` } } }),
+      /pattern "bad" 缺少命名捕获组 "value"/,
+    );
+    // 命名组齐但正则语法错误
+    assert.throws(
+      () => parseEffectsRegistry({ patterns: { broken: { regex: String.raw`(?<stat>a)(?<op>b)(?<value>c)(` } } }),
+      /pattern "broken" 的正则无法编译/,
+    );
+    // 未知键：顶层与 pattern 内都拒（strict）
+    assert.throws(() => parseEffectsRegistry({ patterns: {}, extra: 1 }), /Unrecognized key/);
+    assert.throws(
+      () => parseEffectsRegistry({ patterns: { p: { regex: STAT_MOD, extra: 1 } } }),
+      /Unrecognized key/,
+    );
+    // flags 只允许空串 / "i"
+    assert.throws(() => parseEffectsRegistry({ patterns: { p: { regex: STAT_MOD, flags: "g" } } }));
+  });
+
+  it("缺 patterns 键 = 空注册表；文件缺失按空注册表处理", () => {
+    assert.deepEqual(parseEffectsRegistry({}), { patterns: {} });
+    assert.deepEqual(EMPTY_EFFECTS_REGISTRY, { patterns: {} });
+    assert.equal(parseEffectsRegistryOrEmpty(null), EMPTY_EFFECTS_REGISTRY);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 模板 scan 绑定校验
+// ---------------------------------------------------------------------------
+
+describe("parseVarsTemplate：scan 绑定校验", () => {
+  it("合法 scan：op 缺省 sum；source/base 原文保留，matcher 带 g", () => {
+    const tpl = parseVarsTemplate(worldWithFormula(scanBind()), REGISTRY);
+    const decl = tpl.resolve("world", "target") as TerminalDecl;
+    assert.equal(decl.formula?.kind, "expr");
+    const bind = decl.formula?.kind === "expr" ? decl.formula.binds["hp"] : undefined;
+    assert.ok(bind);
+    assert.equal(bind.kind, "scan");
+    if (bind.kind !== "scan") return;
+    assert.equal(bind.scan.op, "sum");
+    assert.deepEqual(bind.scan.sources, ["items[*].effects"]);
+    assert.equal(bind.scan.base, "base");
+    assert.equal(bind.scan.target, "HP");
+    assert.equal(bind.scan.matcher.global, true);
+
+    const counted = parseVarsTemplate(worldWithFormula(scanBind({ op: "count" })), REGISTRY);
+    const countedDecl = counted.resolve("world", "target") as TerminalDecl;
+    const countedBind = countedDecl.formula?.kind === "expr" ? countedDecl.formula.binds["hp"] : undefined;
+    assert.equal(countedBind?.kind === "scan" ? countedBind.scan.op : undefined, "count");
+  });
+
+  it("无 effects 注册表 = 拒装（含 scan 的模板必需注册表）", () => {
+    assert.throws(() => parseVarsTemplate(worldWithFormula(scanBind())), /scan 需要 effects 注册表/);
+  });
+
+  it("未知 pattern = 拒装", () => {
+    assert.throws(
+      () => parseVarsTemplate(worldWithFormula(scanBind({ pattern: "nope" })), REGISTRY),
+      /未注册的 pattern "nope"/,
+    );
+  });
+
+  it("source 必须指向 string 末端、base 必须指向 number 末端", () => {
+    assert.throws(
+      () => parseVarsTemplate(worldWithFormula(scanBind({ source: ["tier"] })), REGISTRY),
+      /scan source "tier" 必须解析到 string 末端/,
+    );
+    assert.throws(
+      () => parseVarsTemplate(worldWithFormula(scanBind({ base: "note" })), REGISTRY),
+      /scan base "note" 必须解析到 number 末端/,
+    );
+  });
+
+  it("source/base 必须同根相对路径（不得带 world./characters. 前缀）", () => {
+    assert.throws(
+      () => parseVarsTemplate(worldWithFormula(scanBind({ source: ["world.items[*].effects"] })), REGISTRY),
+      /必须是同根相对路径/,
+    );
+    assert.throws(
+      () => parseVarsTemplate(worldWithFormula(scanBind({ base: "world.base" })), REGISTRY),
+      /必须是同根相对路径/,
+    );
+  });
+
+  it("scan 形状闸：source 空数组 / target 空串 / 未知键都拒", () => {
+    assert.throws(() => parseVarsTemplate(worldWithFormula(scanBind({ source: [] })), REGISTRY));
+    assert.throws(() => parseVarsTemplate(worldWithFormula(scanBind({ target: "" })), REGISTRY));
+    assert.throws(
+      () =>
+        parseVarsTemplate(
+          worldWithFormula({
+            expr: "hp",
+            binds: {
+              hp: {
+                scan: {
+                  source: ["items[*].effects"],
+                  pattern: "stat_mod",
+                  target: "HP",
+                  base: "base",
+                  extra: 1,
+                },
+              },
+            },
+          }),
+          REGISTRY,
+        ),
+      /Unrecognized key/,
+    );
+  });
+
+  it("实例携带的 formula 出现 scan = 拒（实例校验无注册表上下文）", () => {
+    assert.throws(
+      () =>
+        normalizeInstance(
+          {
+            base: {
+              value: 100,
+              formula: {
+                expr: "hp",
+                binds: { hp: { scan: { source: ["items[*].effects"], pattern: "stat_mod", target: "HP", base: "base" } } },
+              },
+            },
+          },
+          TPL.world,
+          "w",
+        ),
+      /scan 需要 effects 注册表/,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 求值
+// ---------------------------------------------------------------------------
+
+describe("scan 求值：sum / count", () => {
+  it("sum：先按序作用 +/- 再按序作用 *//（base 100，+10、-5、*1.5 → 157.5）", () => {
+    const instance = worldInstance({
+      base: 100,
+      tier: 7,
+      items: [{ effects: "HP+10" }, { effects: "HP-5" }, { effects: "HP*1.5" }],
+    });
+    assert.equal(evalWorld("total", instance), 157.5);
+  });
+
+  it("count：返回通过过滤的贡献条数（忽略 base 与运算符）", () => {
+    const instance = worldInstance({
+      base: 100,
+      tier: 7,
+      items: [{ effects: "HP+10" }, { effects: "HP-5" }, { effects: "HP*1.5" }],
+    });
+    assert.equal(evalWorld("tally", instance), 3);
+  });
+
+  it("count 不依赖 base 实例：base 有声明无实例也能计数", () => {
+    const instance = worldInstance({ tier: 7, items: [{ effects: "HP+10" }] });
+    const plan = buildRootDerivedPlan(TPL.world, instance);
+    const target = plan.find((t) => t.path === "tally");
+    assert.ok(target);
+    assert.equal(evalDerivedTarget(target, TPL.world, instance), 1);
+  });
+
+  it("空 value 组 = 自然语言忽略（不记 0 贡献）", () => {
+    const loose = parseEffectsRegistry({
+      patterns: { loose: { regex: String.raw`(?<stat>[A-Z]+)(?<op>[+\-])(?<value>\d*)` } },
+    });
+    const tpl = parseVarsTemplate(
+      {
+        world: {
+          children: {
+            base: "number",
+            items: { array: { children: { effects: "string" } } },
+            total: {
+              valueType: "number",
+              formula: {
+                expr: "hp",
+                binds: {
+                  hp: { scan: { source: ["items[*].effects"], pattern: "loose", target: "HP", base: "base" } },
+                },
+              },
+            },
+          },
+        },
+        character: CHARACTER,
+      },
+      loose,
+    );
+    const instance = normalizeInstance({ base: 100, items: [{ effects: "HP+" }] }, tpl.world, "w") as InstanceNode;
+    const decl = tpl.resolve("world", "total") as TerminalDecl;
+    const value = evalDerived(decl, instance, {
+      resolve: (p) => readTerminal(instance, tpl.world, p, "value"),
+      declRoot: tpl.world,
+    });
+    assert.equal(value, 100);
+  });
+
+  it("stat 不匹配 + 认不出的文本 = 忽略（自然语言碎片不参与）", () => {
+    const instance = worldInstance({
+      base: 100,
+      tier: 7,
+      items: [
+        { effects: "MP+10" },
+        { effects: "这是一段自然语言。" },
+        { effects: "HP+abc" },
+        { effects: "HP^2" },
+      ],
+    });
+    assert.equal(evalWorld("total", instance), 100);
+    assert.equal(evalWorld("tally", instance), 0);
+  });
+
+  it("条件表达式：真则贡献、假则跳过；引用未定义变量 = 抛错", () => {
+    const hit = worldInstance({ base: 100, tier: 7, items: [{ effects: "HP+10[tier>5]" }] });
+    assert.equal(evalWorld("gated", hit), 110);
+    const miss = worldInstance({ base: 100, tier: 3, items: [{ effects: "HP+10[tier>5]" }] });
+    assert.equal(evalWorld("gated", miss), 100);
+    const broken = worldInstance({ base: 100, tier: 7, items: [{ effects: "HP+10[missing>5]" }] });
+    assert.throws(() => evalWorld("gated", broken), /变量 "missing" 未提供/);
+  });
+
+  it("除法除数为 0 = 抛错（整次求值拒绝）", () => {
+    const instance = worldInstance({ base: 100, tier: 7, items: [{ effects: "HP/0" }] });
+    assert.throws(() => evalWorld("total", instance), /除数为 0/);
+  });
+
+  it("空贡献：sum 返回 base，count 返回 0", () => {
+    const instance = worldInstance({ base: 100, tier: 7 });
+    assert.equal(evalWorld("total", instance), 100);
+    assert.equal(evalWorld("tally", instance), 0);
+    const empty = worldInstance({ base: 100, tier: 7, items: [] });
+    assert.equal(evalWorld("total", empty), 100);
+    assert.equal(evalWorld("tally", empty), 0);
+  });
+
+  it("多 source 按 source 数组顺序累积", () => {
+    const instance = worldInstance({
+      base: 100,
+      tier: 7,
+      items: [{ effects: "HP+10" }],
+      other: [{ effects: "HP*2" }],
+    });
+    assert.equal(evalWorld("merged", instance), 220);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 依赖图
+// ---------------------------------------------------------------------------
+
+describe("scan 依赖：source/base 进 deps 且数组通配段归一化", () => {
+  it("expr 的 scan 绑定 = source ∪ base；`键[*]` 归一化为点分通配段", () => {
+    const plan = buildDerivedPlan(TPL.world);
+    assert.deepEqual(plan.deps["total"], ["items.*.effects", "base"]);
+    assert.deepEqual(plan.deps["tally"], ["items.*.effects", "base"]);
+    assert.deepEqual(plan.deps["gated"], ["items.*.effects", "base", "tier"]);
+    assert.deepEqual(plan.deps["merged"], ["items.*.effects", "other.*.effects", "base"]);
+  });
+
+  it("数组元素结构内的 scan 公式：挂载前缀补齐，source/base 的 `*` 段按元素下标替换", () => {
+    const tpl = parseVarsTemplate(
+      {
+        world: {
+          children: {
+            hero: {
+              array: {
+                children: {
+                  base: "number",
+                  effects: { array: { children: { text: "string" } } },
+                  hp: {
+                    valueType: "number",
+                    formula: {
+                      expr: "hp",
+                      binds: {
+                        hp: {
+                          scan: {
+                            source: ["effects[*].text"],
+                            pattern: "stat_mod",
+                            target: "HP",
+                            base: "base",
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        character: CHARACTER,
+      },
+      REGISTRY,
+    );
+    const instance = normalizeInstance(
+      { hero: [{ base: 50, effects: [{ text: "HP+5" }] }] },
+      tpl.world,
+      "w",
+    ) as InstanceNode;
+    const plan = buildRootDerivedPlan(tpl.world, instance);
+    const target = plan.find((t) => t.path === "hero.0.hp");
+    assert.ok(target, "元素内 scan 从动末端按下标枚举");
+    assert.equal(evalDerivedTarget(target, tpl.world, instance), 55);
+  });
+});

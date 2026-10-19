@@ -41,7 +41,7 @@ import type { ChatPort } from "../llm/chatPort.js";
 import { OpenAIChatAdapter } from "../llm/openaiChatAdapter.js";
 import { defaultDice, type DicePort } from "../ports.js";
 import { resolveUserDirectories } from "../resources/userDirectories.js";
-import { packPromptsDir } from "../resources/worldRepository.js";
+import { packPromptsDir, readEffectsFile } from "../resources/worldRepository.js";
 import { compileIncidentConfig, type IncidentConfig } from "../scheduler/incident.js";
 import { safeSegment } from "../shared/safeSegment.js";
 import { ArchiveStore } from "../truth/archive.js";
@@ -87,7 +87,11 @@ function loadIncidentConfig(worldDir: string): IncidentConfig {
   return compileIncidentConfig(JSON.parse(readText(file)));
 }
 
-/** 变量体系三文件原始内容（世界包 tags.json / vars-template.json / vars-tags.json；缺文件即拒装，incident.json 先例）。 */
+/**
+ * 世界包变量体系文件原始内容（tags.json / vars-template.json / vars-tags.json 缺文件即拒装，
+ * incident.json 先例；effects.json 可选，缺文件 = 空注册表）——原始形状进 sys 文件，
+ * 严格解析统一在 parseSys。
+ */
 function loadVarsPackFiles(worldDir: string): SysStructs {
   const read = (name: string): unknown => {
     const file = path.join(worldDir, name);
@@ -98,6 +102,7 @@ function loadVarsPackFiles(worldDir: string): SysStructs {
     tagRegistry: read("tags.json"),
     varsTemplate: read("vars-template.json"),
     varsTags: read("vars-tags.json") as { world: unknown; character: unknown },
+    effectsRegistry: readEffectsFile(worldDir) ?? { patterns: {} },
   };
 }
 

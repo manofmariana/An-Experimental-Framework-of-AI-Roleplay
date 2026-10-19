@@ -8,9 +8,10 @@
  * [当前地点名]、channel → 无频道时 [] 否则 [频道号字符串]，sys 项求值需要调用方
  * 提供属主系统字段 sysValues）。
  *
- * buildDerivedPlan = 依赖图构建：expr 依赖 = binds 值路径（精确）；union 依赖 =
- * 各 attach 项 paths（粗粒度：子树任意写入触发重算，即子树下每个从动末端都是被
- * 依赖项）；sys 项不产生图边（系统字段不是从动末端，其变化经 CharactersStore.setVars
+ * buildDerivedPlan = 依赖图构建：expr 依赖 = binds 逐项路径（path 项 = 该路径；
+ * scan 项 = 全部 source 路径 ∪ base 路径；依赖路径统一按段归一化，`键[*]` → `键.*`）；
+ * union 依赖 = 各 attach 项 paths（粗粒度：子树任意写入触发重算，即子树下每个从动末端
+ * 都是被依赖项）；sys 项不产生图边（系统字段不是从动末端，其变化经 CharactersStore.setVars
  * 专用通道重算池）。拓扑排序输出求值顺序供写时级联重算；成环 = 抛错（消息带环路径）。
  * 同根限定：依赖路径不得含 world./characters. 前缀（纯相对模板路径）。结构化数组在
  * 静态计划中按通配段 "*" 展开一次（实例无关的依赖形状）。
@@ -20,18 +21,22 @@
  * 实例侧求值目标序列。数组元素结构内的 formula 的 binds/attach paths 以元素结构根为
  * 基准，并入计划时按挂载路径补齐前缀（"*" 段在求值时逐位替换为具体下标）。
  *
- * evalDerived = 按声明的 formula 求值：expr 逐键经 scope.resolve 取 number 后走
- * 编译闭包；union 走本模块算子（需要 scope.declRoot 做子树路径解析；含 sys 项时
- * 需要 scope.sysValues）。
+ * evalDerived = 按声明的 formula 求值：expr 先逐项取全部 path 绑定（scope.resolve 取
+ * number）再逐项算 scan 绑定（source 逐段文本、matcher 全局匹配，按 stat 目标/运算符/
+ * 数值/条件过滤后聚合；条件表达式作用域 = 本公式全部 path 绑定值）；union 走本模块算子
+ * （需要 scope.declRoot 做子树路径解析；含 sys 项时需要 scope.sysValues）。
  * evalDerivedTarget = 求值一个实例侧目标：expr 依赖末端无实例（取不到值）时返回
- * undefined（跳过重算，保持现值），不报错。
+ * undefined（跳过重算，保持现值），不报错；scan 的 base 同此口径，source 缺实例 = 空文本。
  */
+import { compileFormula, type CompiledFormula } from "../shared/formula.js";
 import {
   resolveDeclPath,
   splitVarPath,
+  type BindDecl,
   type ContainerDecl,
   type DeclNode,
   type FormulaDecl,
+  type ScanBinding,
   type TerminalDecl,
   type UnionTermDecl,
 } from "./template.js";
@@ -143,26 +148,33 @@ export function evalTagsPool(instanceRoot: InstanceNode, characterDecl: Containe
 export interface DerivedPlan {
   /** 从动末端路径按求值顺序排列（被依赖者在前） */
   order: string[];
-  /** 每个从动末端的直接依赖路径（expr = binds 值；union = 各 attach 项 paths；sys 项无边） */
+  /** 每个从动末端的直接依赖路径（expr = binds 逐项路径；union = 各 attach 项 paths；sys 项无边） */
   deps: Readonly<Record<string, readonly string[]>>;
 }
 
 /** 同根限定：依赖路径不得含 world./characters. 前缀。 */
 function checkRelativePath(path: string, atPath: string): void {
-  const head = path.split(".")[0];
+  const head = splitVarPath(path)[0];
   if (head === "world" || head === "characters") {
     throw new Error(`从动依赖路径 "${path}" 必须是同根相对路径（${atPath}）`);
   }
 }
 
-/** 提取 formula 的直接依赖路径（expr = binds 值；union = 各 attach 项 paths，sys 项无边）并做同根限定。 */
+/** expr 绑定的直接依赖路径：path 项 = 该路径；scan 项 = source 逐项 ∪ base。 */
+function bindDeps(bind: BindDecl): readonly string[] {
+  return bind.kind === "path" ? [bind.path] : [...bind.scan.sources, bind.scan.base];
+}
+
+/** 提取 formula 的直接依赖路径（expr = binds 逐项；union = 各 attach 项 paths，sys 项无边）并做同根限定。 */
 function formulaDeps(path: string, f: FormulaDecl): readonly string[] {
   const list =
     f.kind === "expr"
-      ? Object.values(f.binds)
+      ? Object.values(f.binds).flatMap(bindDeps)
       : f.terms.flatMap((t) => (t.kind === "attach" ? [...t.paths] : []));
-  for (const p of list) checkRelativePath(p, path);
-  return list;
+  // 依赖路径按段归一化（`键[数字]` / `键[*]` → 点分下标/通配段），否则数组路径的依赖匹配失效
+  const normalized = list.map((p) => splitVarPath(p).join("."));
+  for (const p of normalized) checkRelativePath(p, path);
+  return normalized;
 }
 
 /** 收集根下全部带 formula 的末端声明（结构化数组按 "*" 通配段展开一次）。 */
@@ -256,15 +268,119 @@ export function buildDerivedPlan(declRoot: DeclNode): DerivedPlan {
 // ---------------------------------------------------------------------------
 
 export interface DerivedScope {
-  /** 按同根相对路径取值（expr 公式 binds 用） */
+  /** 按同根相对路径取值（expr 公式 path 绑定用） */
   resolve: (path: string) => unknown;
-  /** 同根声明树（union attach 子树路径解析用；expr 公式可不传） */
+  /** 同根声明树（union attach 子树解析与 scan 绑定求值用；只含 path 绑定的 expr 公式可不传） */
   declRoot?: DeclNode | undefined;
   /** 属主角色系统字段（union sys 项求值用；无 sys 项可不传） */
   sysValues?: UnionSysValues | undefined;
 }
 
-/** 按声明的 formula 求值：expr = binds 逐键 resolve 取 number；union 走算子。 */
+/** scan 命中碎片：运算符与数值（按匹配顺序累积）。 */
+interface ScanContribution {
+  op: "+" | "-" | "*" | "/";
+  value: number;
+}
+
+function isScanOperator(value: string | undefined): value is ScanContribution["op"] {
+  return value === "+" || value === "-" || value === "*" || value === "/";
+}
+
+/** 把一条贡献作用到累计值（除数为 0 = 抛错）。 */
+function applyContribution(acc: number, contribution: ScanContribution, scan: ScanBinding): number {
+  switch (contribution.op) {
+    case "+":
+      return acc + contribution.value;
+    case "-":
+      return acc - contribution.value;
+    case "*":
+      return acc * contribution.value;
+    case "/":
+      if (contribution.value === 0) {
+        throw new Error(
+          `scan 绑定（pattern "${scan.pattern}"，target "${scan.target}"）的除法除数为 0`,
+        );
+      }
+      return acc / contribution.value;
+  }
+}
+
+/**
+ * 扫描绑定求值：source 枚举实例中的具体路径 → 逐段文本全局匹配（每次匹配前重置
+ * lastIndex）→ 按 stat 目标、运算符、有限数值、条件表达式过滤（stat 不匹配 = 自然
+ * 语言碎片，忽略）→ 按匹配顺序聚合。条件表达式只读本公式 path 绑定值，编译产物按
+ * 条件文本在单次求值内缓存；编译失败/缺变量/求值抛错一律向外抛（整次写入拒绝）。
+ * 聚合：sum = 先按序作用全部 +/− 再按序作用全部 ×/÷（空贡献 = base）；count = 通过
+ * 过滤的贡献条数（忽略 base 与运算符）。
+ */
+function evalScanBinding(
+  scan: ScanBinding,
+  instanceRoot: InstanceNode,
+  declRoot: DeclNode,
+  pathValues: Record<string, number>,
+): number {
+  // count 只数条数，不读 base（base 末端允许有声明无实例）
+  let base = 0;
+  if (scan.op === "sum") {
+    const rawBase = readTerminal(instanceRoot, declRoot, scan.base, "value");
+    if (typeof rawBase !== "number" || !Number.isFinite(rawBase)) {
+      throw new Error(`scan 绑定（pattern "${scan.pattern}"）的 base 路径 "${scan.base}" 取不到有限数值`);
+    }
+    base = rawBase;
+  }
+  const condCache = new Map<string, CompiledFormula>();
+  const contributions: ScanContribution[] = [];
+  for (const source of scan.sources) {
+    for (const concrete of expandWildcard(instanceRoot, splitVarPath(source).join("."))) {
+      const text = readTerminal(instanceRoot, declRoot, concrete, "value");
+      if (typeof text !== "string") continue;
+      scan.matcher.lastIndex = 0;
+      for (;;) {
+        const match = scan.matcher.exec(text);
+        if (match === null) break;
+        if (match[0] === "") {
+          // 零长匹配：强制推进，防死循环
+          scan.matcher.lastIndex += 1;
+          continue;
+        }
+        const groups = match.groups ?? {};
+        if (groups["stat"] !== scan.target) continue;
+        const op = groups["op"];
+        if (!isScanOperator(op)) continue;
+        const rawValue = groups["value"];
+        // 空 value 组 = 未给出数值，按自然语言忽略（Number("") 会误当 0 贡献）
+        if (rawValue === undefined || rawValue.trim() === "") continue;
+        const value = Number(rawValue);
+        if (!Number.isFinite(value)) continue;
+        const condText = groups["cond"]?.trim();
+        if (condText !== undefined && condText !== "") {
+          let compiled = condCache.get(condText);
+          if (compiled === undefined) {
+            compiled = compileFormula(condText);
+            condCache.set(condText, compiled);
+          }
+          const truth = compiled.evaluate(pathValues);
+          if (truth === 0 || Number.isNaN(truth)) continue;
+        }
+        contributions.push({ op, value });
+      }
+    }
+  }
+  if (scan.op === "count") return contributions.length;
+  let acc = base;
+  for (const contribution of contributions) {
+    if (contribution.op === "+" || contribution.op === "-") acc = applyContribution(acc, contribution, scan);
+  }
+  for (const contribution of contributions) {
+    if (contribution.op === "*" || contribution.op === "/") acc = applyContribution(acc, contribution, scan);
+  }
+  return acc;
+}
+
+/**
+ * 按声明的 formula 求值：expr = 先取齐全部 path 绑定数值（scope.resolve），再逐项算
+ * scan 绑定（条件作用域只含 path 绑定值），最后交给编译闭包；union 走算子。
+ */
 export function evalDerived(
   declNode: TerminalDecl,
   instanceRoot: InstanceNode,
@@ -275,15 +391,27 @@ export function evalDerived(
     throw new Error("evalDerived 要求末端声明带 formula");
   }
   if (f.kind === "expr") {
-    const values: Record<string, number> = {};
-    for (const [key, p] of Object.entries(f.binds)) {
-      const v = scope.resolve(p);
-      if (typeof v !== "number" || !Number.isFinite(v)) {
-        throw new Error(`从动公式绑定 "${key}"（路径 "${p}"）取不到有限数值`);
+    const pathValues: Record<string, number> = {};
+    const scans: Array<{ key: string; scan: ScanBinding }> = [];
+    for (const [key, bind] of Object.entries(f.binds)) {
+      if (bind.kind === "scan") {
+        scans.push({ key, scan: bind.scan });
+        continue;
       }
-      values[key] = v;
+      const v = scope.resolve(bind.path);
+      if (typeof v !== "number" || !Number.isFinite(v)) {
+        throw new Error(`从动公式绑定 "${key}"（路径 "${bind.path}"）取不到有限数值`);
+      }
+      pathValues[key] = v;
     }
-    return f.compiled.evaluate(values);
+    const scanValues: Record<string, number> = {};
+    for (const { key, scan } of scans) {
+      if (scope.declRoot === undefined) {
+        throw new Error(`scan 绑定 "${key}" 求值需要 scope.declRoot`);
+      }
+      scanValues[key] = evalScanBinding(scan, instanceRoot, scope.declRoot, pathValues);
+    }
+    return f.compiled.evaluate({ ...pathValues, ...scanValues });
   }
   if (scope.declRoot === undefined) {
     throw new Error("union 求值需要 scope.declRoot");
@@ -378,12 +506,24 @@ function mountPrefixOf(patternPath: string): string {
   return last < 0 ? "" : segs.slice(0, last + 1).join(".");
 }
 
-/** 数组元素结构内的 formula 改写到挂载路径基准（binds/attach paths 补前缀，sys 项原样；"*" 段求值时替换为元素下标）。 */
+/** 数组元素结构内的 formula 改写到挂载路径基准（binds/attach paths 与 scan 的 source/base 补前缀，sys 项原样；"*" 段求值时替换为元素下标）。 */
 function rebaseFormula(f: FormulaDecl, mount: string): FormulaDecl {
   if (mount === "") return f;
   if (f.kind === "expr") {
-    const binds: Record<string, string> = {};
-    for (const [key, p] of Object.entries(f.binds)) binds[key] = `${mount}.${p}`;
+    const binds: Record<string, BindDecl> = {};
+    for (const [key, bind] of Object.entries(f.binds)) {
+      binds[key] =
+        bind.kind === "path"
+          ? { kind: "path", path: `${mount}.${bind.path}` }
+          : {
+              kind: "scan",
+              scan: {
+                ...bind.scan,
+                sources: bind.scan.sources.map((p) => `${mount}.${p}`),
+                base: `${mount}.${bind.scan.base}`,
+              },
+            };
+    }
     return { ...f, binds };
   }
   return {
@@ -438,10 +578,11 @@ export function buildRootDerivedPlan(declRoot: DeclNode, instanceRoot: InstanceN
 }
 
 /**
- * 求值一个实例侧从动目标：expr = binds 逐键 readTerminal 取值（路径中的 "*" 段按
- * 目标具体路径逐位替换为元素下标），任一依赖末端无实例（取不到值）= 返回 undefined
- * （跳过重算，保持现值，不报错）；union = 内置算子（attach 子树缺失按空集；含 sys
- * 项时由调用方经 sysValues 供属主系统字段）。
+ * 求值一个实例侧从动目标：expr = binds 逐项把 "*" 段替换为具体下标后取值（path 绑定走
+ * readTerminal，scan 的 source/base 同样替换）；path 依赖末端或 scan 的 base 无实例
+ * （取不到值）= 返回 undefined（跳过重算，保持现值，不报错），scan 的 source 缺实例 =
+ * 该路径无文本；union = 内置算子（attach 子树缺失按空集；含 sys 项时由调用方经
+ * sysValues 供属主系统字段）。
  */
 export function evalDerivedTarget(
   target: DerivedTarget,
@@ -457,12 +598,28 @@ export function evalDerivedTarget(
       .join(".");
   const f = target.formula;
   if (f.kind === "expr") {
-    for (const p of Object.values(f.binds)) {
-      if (readTerminal(instanceRoot, declRoot, subst(p), "value") === undefined) return undefined;
+    const binds: Record<string, BindDecl> = {};
+    for (const [key, bind] of Object.entries(f.binds)) {
+      if (bind.kind === "path") {
+        const path = subst(bind.path);
+        if (readTerminal(instanceRoot, declRoot, path, "value") === undefined) return undefined;
+        binds[key] = { kind: "path", path };
+        continue;
+      }
+      const base = subst(bind.scan.base);
+      // count 不依赖 base 实例；sum 的 base 无实例 = 跳过重算（保持现值）
+      if (bind.scan.op === "sum" && readTerminal(instanceRoot, declRoot, base, "value") === undefined) {
+        return undefined;
+      }
+      binds[key] = {
+        kind: "scan",
+        scan: { ...bind.scan, sources: bind.scan.sources.map(subst), base },
+      };
     }
-    const decl: TerminalDecl = { kind: "terminal", valueType: "number", formula: f };
+    const decl: TerminalDecl = { kind: "terminal", valueType: "number", formula: { ...f, binds } };
     return evalDerived(decl, instanceRoot, {
-      resolve: (p) => readTerminal(instanceRoot, declRoot, subst(p), "value"),
+      resolve: (p) => readTerminal(instanceRoot, declRoot, p, "value"),
+      declRoot,
     });
   }
   const decl: TerminalDecl = {

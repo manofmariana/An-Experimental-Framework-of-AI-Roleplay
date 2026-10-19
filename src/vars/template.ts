@@ -14,7 +14,10 @@
  * 如 items[0].name / items[*].name；解析期统一拆为段序列（splitVarPath）。
  *
  * 末端可带 formula：{expr, binds?} = 数值公式（compileFormula 编译 + 变量闭包校验，
- * binds 值 = 同根模板路径、须解析到 number 末端）；{op: "union", terms} =
+ * binds 值 = 同根模板路径（须解析到 number 末端）或 scan 绑定（{scan: {source, pattern,
+ * target, base, op?}}：source 逐项解析到 string 末端、base 解析到 number 末端，pattern
+ * 指向世界包 effects.json 的数值规则注册表——含 scan 的模板必须有注册表才能解析）；
+ * {op: "union", terms} =
  * 内置算子（terms = 非空项数组，按序并集、按名去重先取者胜；项 = {attach: paths}
  * ——自身 attachtags ∪ 各子树路径下全部 attachtags 末端值，paths = 同根模板路径、
  * 须解析到容器/数组声明，空数组 = 仅自身 attachtags——或 {sys: "cid"|"location"|"channel"}
@@ -44,6 +47,7 @@
  */
 import { z } from "zod";
 import { compileFormula, type CompiledFormula } from "../shared/formula.js";
+import { SCAN_OPS, type EffectsRegistry, type ScanOp } from "./effects.js";
 import { SYSTEM_CHAR_CHILDREN, SYSTEM_CHAR_KEYS, SYSTEM_CHAR_TYPES } from "./systemChar.js";
 import { SYSTEM_WORLD_CHILDREN, SYSTEM_WORLD_KEYS } from "./systemWorld.js";
 
@@ -66,9 +70,22 @@ export type UnionTermDecl =
   | { kind: "attach"; paths: readonly string[] }
   | { kind: "sys"; sys: "cid" | "location" | "channel" };
 
+/** 编译后的扫描绑定：source/base 已校验为同根相对路径，matcher 来自注册表（已带 g）。 */
+export interface ScanBinding {
+  sources: string[];
+  pattern: string;
+  target: string;
+  base: string;
+  op: ScanOp;
+  matcher: RegExp;
+}
+
+/** 编译后的单个公式绑定：同根路径取值或数值规则扫描。 */
+export type BindDecl = { kind: "path"; path: string } | { kind: "scan"; scan: ScanBinding };
+
 /** 编译后的公式声明（判别联合）。 */
 export type FormulaDecl =
-  | { kind: "expr"; expr: string; binds: Record<string, string>; compiled: CompiledFormula }
+  | { kind: "expr"; expr: string; binds: Record<string, BindDecl>; compiled: CompiledFormula }
   | { kind: "union"; terms: readonly UnionTermDecl[] };
 
 export interface TerminalDecl {
@@ -171,9 +188,23 @@ export type SysTermName = (typeof SYS_TERM_NAMES)[number];
 /** union 算子原始项：{attach: 子树路径数组} | {sys: 系统字段名}。 */
 export type RawUnionTerm = { attach: string[] } | { sys: SysTermName };
 
+/** 扫描绑定原始形状：source 至少一项（同根相对路径），pattern 指向 effects 注册表。 */
+export interface RawScanBind {
+  scan: {
+    source: string[];
+    pattern: string;
+    target: string;
+    base: string;
+    op?: ScanOp | undefined;
+  };
+}
+
+/** binds 值：字符串 = 同根路径绑定，对象 = 扫描绑定。 */
+export type RawBind = string | RawScanBind;
+
 /** 原始公式声明（模板与实例外壳共用 schema）。 */
 export type RawFormula =
-  | { expr: string; binds?: Record<string, string> | undefined }
+  | { expr: string; binds?: Record<string, RawBind> | undefined }
   | { op: "union"; terms: RawUnionTerm[] };
 
 /** 数组元素声明：{type} 引用 types 结构别名 / {children} 内联对象结构（元素根不得又是数组——schema 无 array 键保证）。 */
@@ -190,8 +221,27 @@ const UnionTermSchema: z.ZodType<RawUnionTerm> = z.union([
   z.object({ sys: z.enum(SYS_TERM_NAMES) }).strict(),
 ]);
 
+/** 扫描绑定：只允许 scan 一个键；scan 内只允许 source/pattern/target/base/op。 */
+const ScanBindSchema: z.ZodType<RawScanBind> = z
+  .object({
+    scan: z
+      .object({
+        source: z.array(z.string().min(1)).min(1),
+        pattern: z.string().min(1),
+        target: z.string().min(1),
+        base: z.string().min(1),
+        op: z.enum(SCAN_OPS).optional(),
+      })
+      .strict(),
+  })
+  .strict();
+
+const BindSpecSchema: z.ZodType<RawBind> = z.union([z.string().min(1), ScanBindSchema]);
+
 const FormulaSpecSchema: z.ZodType<RawFormula> = z.union([
-  z.object({ expr: z.string().min(1), binds: z.record(z.string(), z.string().min(1)).optional() }).strict(),
+  z
+    .object({ expr: z.string().min(1), binds: z.record(z.string(), BindSpecSchema).optional() })
+    .strict(),
   z.object({ op: z.literal("union"), terms: z.array(UnionTermSchema).min(1) }).strict(),
 ]);
 
@@ -253,10 +303,12 @@ export function resolveDeclPath(root: DeclNode, dottedPath: string): DeclNode {
 
 /**
  * 校验并编译一份原始公式声明：expr = 编译 + 闭包校验（引用标识符 ⊆ binds 键集）
- * + binds 路径可解析且指向 number 末端；union = 逐 term 校验（attach 路径可解析且指向
+ * + binds 逐项校验（字符串 = 同根路径且指向 number 末端；scan = pattern 必须命中
+ * effects 注册表、source 逐项指向 string 末端、base 指向 number 末端、source/base
+ * 均须同根相对路径，target 只要求非空）；union = 逐 term 校验（attach 路径可解析且指向
  * 容器/数组声明；sys 项须 allowSys（仅 character 根）且 terms 内不得重复）。
  * rootDecl = 同根声明树（binds/attach 路径的解析基准；数组内联元素内公式以元素结构根
- * 为基准）；atPath 仅用于报错定位。
+ * 为基准）；atPath 仅用于报错定位；effects = 数值规则注册表（含 scan 绑定必需）。
  */
 export function validateFormulaSpec(
   raw: RawFormula,
@@ -264,6 +316,7 @@ export function validateFormulaSpec(
   rootDecl: DeclNode,
   atPath: string,
   allowSys: boolean,
+  effects?: EffectsRegistry,
 ): FormulaDecl {
   if ("op" in raw) {
     if (valueType !== "string_list") {
@@ -297,19 +350,81 @@ export function validateFormulaSpec(
     throw new Error(`数值公式只能挂在 number 末端（${atPath} 为 ${valueType}）`);
   }
   const compiled = compileFormula(raw.expr);
-  const binds = raw.binds ?? {};
+  const rawBinds = raw.binds ?? {};
   for (const v of compiled.variables) {
-    if (!Object.hasOwn(binds, v)) {
+    if (!Object.hasOwn(rawBinds, v)) {
       throw new Error(`公式引用了未声明的标识符 "${v}"（${atPath}，表达式：${raw.expr}）`);
     }
   }
-  for (const [key, p] of Object.entries(binds)) {
-    const target = resolveDeclPath(rootDecl, p);
-    if (target.kind !== "terminal" || target.valueType !== "number") {
-      throw new Error(`公式绑定 "${key}" 的路径 "${p}" 必须解析到 number 末端（${atPath}）`);
+  const binds: Record<string, BindDecl> = {};
+  for (const [key, bind] of Object.entries(rawBinds)) {
+    binds[key] =
+      typeof bind === "string"
+        ? validatePathBind(key, bind, rootDecl, atPath)
+        : validateScanBind(key, bind.scan, rootDecl, atPath, effects);
+  }
+  return { kind: "expr", expr: compiled.expr, binds, compiled };
+}
+
+/** 同根限定：扫描绑定的 source/base 不得含 world./characters. 前缀。 */
+function assertScanRelativePath(key: string, path: string, atPath: string): void {
+  const head = splitVarPath(path)[0];
+  if (head === "world" || head === "characters") {
+    throw new Error(`公式绑定 "${key}" 的 scan 路径 "${path}" 必须是同根相对路径（${atPath}）`);
+  }
+}
+
+/** 字符串绑定：路径必须解析到 number 末端。 */
+function validatePathBind(key: string, path: string, rootDecl: DeclNode, atPath: string): BindDecl {
+  const target = resolveDeclPath(rootDecl, path);
+  if (target.kind !== "terminal" || target.valueType !== "number") {
+    throw new Error(`公式绑定 "${key}" 的路径 "${path}" 必须解析到 number 末端（${atPath}）`);
+  }
+  return { kind: "path", path };
+}
+
+/**
+ * 扫描绑定：pattern 必须在注册表内；source 逐项解析到 string 末端、base 解析到 number
+ * 末端，两者都须同根相对路径；target 只校验非空（不做模板存在性校验——目标名由规则
+ * 文本与规则注册表决定）。op 缺省 sum。
+ */
+function validateScanBind(
+  key: string,
+  scan: RawScanBind["scan"],
+  rootDecl: DeclNode,
+  atPath: string,
+  effects: EffectsRegistry | undefined,
+): BindDecl {
+  if (effects === undefined) {
+    throw new Error(`公式绑定 "${key}" 的 scan 需要 effects 注册表（${atPath}）`);
+  }
+  const pattern = effects.patterns[scan.pattern];
+  if (pattern === undefined) {
+    throw new Error(`公式绑定 "${key}" 的 scan 引用了未注册的 pattern "${scan.pattern}"（${atPath}）`);
+  }
+  for (const source of scan.source) {
+    assertScanRelativePath(key, source, atPath);
+    const target = resolveDeclPath(rootDecl, source);
+    if (target.kind !== "terminal" || target.valueType !== "string") {
+      throw new Error(`公式绑定 "${key}" 的 scan source "${source}" 必须解析到 string 末端（${atPath}）`);
     }
   }
-  return { kind: "expr", expr: compiled.expr, binds: { ...binds }, compiled };
+  assertScanRelativePath(key, scan.base, atPath);
+  const baseDecl = resolveDeclPath(rootDecl, scan.base);
+  if (baseDecl.kind !== "terminal" || baseDecl.valueType !== "number") {
+    throw new Error(`公式绑定 "${key}" 的 scan base "${scan.base}" 必须解析到 number 末端（${atPath}）`);
+  }
+  return {
+    kind: "scan",
+    scan: {
+      sources: [...scan.source],
+      pattern: scan.pattern,
+      target: scan.target,
+      base: scan.base,
+      op: scan.op ?? "sum",
+      matcher: pattern.matcher,
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -366,6 +481,8 @@ interface ConvertCtx {
   pendingFormulas: Array<{ decl: TerminalDecl; spec: RawFormula; path: string }>;
   /** union sys 项是否放行（仅 character 根；world 根与 types 结构别名一律拒）。 */
   allowSys: boolean;
+  /** 数值规则注册表（scan 绑定编译用；无 scan 的模板可缺省）。 */
+  effects?: EffectsRegistry | undefined;
 }
 
 function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, allowTagsChild = false): DeclNode {
@@ -382,7 +499,7 @@ function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, allowTagsChild
     if (element.kind !== "container") {
       throw new Error(`数组元素必须是对象结构（${path}）`);
     }
-    compilePendingFormulas(element, pending, ctx.allowSys);
+    compilePendingFormulas(element, pending, ctx.allowSys, ctx.effects);
     return { kind: "array", element };
   }
   if ("children" in raw) {
@@ -409,18 +526,24 @@ function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, allowTagsChild
 }
 
 /** 编译根下全部待校验公式并回填末端声明。 */
-function compilePendingFormulas(root: DeclNode, pending: ConvertCtx["pendingFormulas"], allowSys: boolean): void {
+function compilePendingFormulas(
+  root: DeclNode,
+  pending: ConvertCtx["pendingFormulas"],
+  allowSys: boolean,
+  effects: EffectsRegistry | undefined,
+): void {
   for (const { decl, spec, path } of pending) {
-    decl.formula = validateFormulaSpec(spec, decl.valueType, root, path || "<根>", allowSys);
+    decl.formula = validateFormulaSpec(spec, decl.valueType, root, path || "<根>", allowSys, effects);
   }
 }
 
 /**
  * 解析并校验变量模板：zod 形状校验 + 语义校验（类型引用可解析且无环、类型只能是
  * {children} 结构别名、容器子键保留名、公式闭包/路径校验、character 根保留名规则）。
- * 任何违规 = 抛错拒装。
+ * effects = 数值规则注册表（含 scan 绑定的模板必需；不含 scan 时缺省即可）。任何违规 =
+ * 抛错拒装。
  */
-export function parseVarsTemplate(raw: unknown): VarsTemplate {
+export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): VarsTemplate {
   const parsed = TemplateRootSchema.parse(raw);
   const rawTypes = parsed.types ?? {};
   checkTypeRefs(rawTypes);
@@ -435,21 +558,21 @@ export function parseVarsTemplate(raw: unknown): VarsTemplate {
       throw new Error(`引用了未声明的类型 "${name}"`);
     }
     const pending: ConvertCtx["pendingFormulas"] = [];
-    const decl = convertNode(rawType, { resolveType, pendingFormulas: pending, allowSys: false }, name);
+    const decl = convertNode(rawType, { resolveType, pendingFormulas: pending, allowSys: false, effects }, name);
     if (decl.kind !== "container") {
       throw new Error(`类型 "${name}" 必须是 {children} 结构别名`);
     }
     typeDecls.set(name, decl);
-    compilePendingFormulas(decl, pending, false);
+    compilePendingFormulas(decl, pending, false, effects);
     return decl;
   };
 
   const worldPending: ConvertCtx["pendingFormulas"] = [];
-  const worldAuthor = convertNode(parsed.world, { resolveType, pendingFormulas: worldPending, allowSys: false }, "world");
+  const worldAuthor = convertNode(parsed.world, { resolveType, pendingFormulas: worldPending, allowSys: false, effects }, "world");
   if (worldAuthor.kind !== "container") {
     throw new Error("world 根必须是容器节点");
   }
-  compilePendingFormulas(worldAuthor, worldPending, false);
+  compilePendingFormulas(worldAuthor, worldPending, false, effects);
   // world 根系统声明分支并入（time 容器：时间锚 + 时段表；同名 = 拒装，冲突报错带名）
   for (const key of SYSTEM_WORLD_KEYS) {
     if (Object.hasOwn(worldAuthor.children, key)) {
@@ -462,11 +585,11 @@ export function parseVarsTemplate(raw: unknown): VarsTemplate {
   };
 
   const charPending: ConvertCtx["pendingFormulas"] = [];
-  const characterVars = convertNode(parsed.character, { resolveType, pendingFormulas: charPending, allowSys: true }, "character", true);
+  const characterVars = convertNode(parsed.character, { resolveType, pendingFormulas: charPending, allowSys: true, effects }, "character", true);
   if (characterVars.kind !== "container") {
     throw new Error("character 根必须是容器节点");
   }
-  compilePendingFormulas(characterVars, charPending, true);
+  compilePendingFormulas(characterVars, charPending, true, effects);
 
   // character 根保留名：attachtags = 普通 string_list 末端；tags = union 从动末端
   const attachtags = characterVars.children["attachtags"];

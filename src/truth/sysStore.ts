@@ -1,20 +1,24 @@
 /**
  * sys 第五根：sys.json 档内容器（纯内存，无 IO）+ 严格解析唯一出口。
  *
- * sys.json = {schema_version, tagRegistry, varsTemplate, varsTags, cycles_since_gm,
- * gm_trigger, gm_trigger_batch, pipeline}——schema_version 是全档唯一盖章点（其余真相
- * 文件不再逐文件盖章）；变量体系三件套与程序计数键（原 world._sys 程序分支）与 pipeline
- * （步边界状态）同归本根。codec 层只验形状（schema_version literal + 键存在），
- * tagRegistry/varsTemplate/varsTags 的严格解析唯一出口 = 本模块 parseSys（装配/续档/
- * 直编/占位符机检上下文共用），并在此做一次从动依赖成环闸（模板双根各建一次计划）。
+ * sys.json = {schema_version, tagRegistry, varsTemplate, varsTags, effectsRegistry,
+ * cycles_since_gm, gm_trigger, gm_trigger_batch, pipeline}——schema_version 是全档唯一
+ * 盖章点（其余真相文件不再逐文件盖章）；变量体系三件套 + 数值规则注册表（世界包
+ * effects.json 的原始形状）与程序计数键（原 world._sys 程序分支）与 pipeline（步边界
+ * 状态）同归本根。codec 层只验形状（schema_version literal + 键存在），
+ * tagRegistry/varsTemplate/varsTags/effectsRegistry 的严格解析唯一出口 = 本模块
+ * parseSys（装配/续档/直编/占位符机检上下文共用）——先解析注册表，再以它为上下文解析
+ * 模板（含 scan 绑定的模板需要注册表），并在此做一次从动依赖成环闸（模板双根各建一次
+ * 计划）。
  *
  * 写入口分工：程序计数键经 writeRaw（产出 `sys.…` VarChange，回溯可逆）；pipeline 经
- * setPipeline（不落 VarChange，步状态由归档/回溯专门管理）；结构三件套经 replaceStructs
- * （结构编辑档内通道，调用方先 parseSys 校验）。
+ * setPipeline（不落 VarChange，步状态由归档/回溯专门管理）；结构三件套与注册表经
+ * replaceStructs（结构编辑档内通道，调用方先 parseSys 校验）。
  */
 import { z } from "zod";
 import { parseTagRegistry, type TagRegistry } from "../tags/registry.js";
 import { buildDerivedPlan } from "../vars/derived.js";
+import { parseEffectsRegistry, type EffectsRegistry } from "../vars/effects.js";
 import {
   parseVarsTags,
   parseVarsTemplate,
@@ -55,6 +59,7 @@ export const SysFileSchema = z.object({
   tagRegistry: z.unknown(),
   varsTemplate: z.unknown(),
   varsTags: z.object({ world: z.unknown(), character: z.unknown() }).strict(),
+  effectsRegistry: z.unknown(),
   cycles_since_gm: z.number(),
   gm_trigger: z.boolean(),
   gm_trigger_batch: z.number().nullable(),
@@ -62,31 +67,36 @@ export const SysFileSchema = z.object({
 });
 export type SysFile = z.infer<typeof SysFileSchema>;
 
-/** 解析后的 sys 根（结构三件套严格解析产物 + 程序计数键）。 */
+/** 解析后的 sys 根（结构件严格解析产物 + 程序计数键）。 */
 export interface ParsedSys {
   tagRegistry: TagRegistry;
   template: VarsTemplate;
   varsTags: { world: VarsTagsNode; character: VarsTagsNode };
+  effectsRegistry: EffectsRegistry;
   cycles_since_gm: number;
   gm_trigger: boolean;
   gm_trigger_batch: number | null;
 }
 
-/** parseSys 输入形状：计数键可缺省（装配期世界包三件套不带计数键），缺省 = 归零初值。 */
+/** parseSys 输入形状：计数键可缺省（装配期世界包三件套不带计数键），缺省 = 归零初值；
+ *  注册表缺省 = 空注册表（不含 scan 的模板不依赖它）。 */
 const SysParseSchema = z.object({
   tagRegistry: z.unknown(),
   varsTemplate: z.unknown(),
   varsTags: z.object({ world: z.unknown(), character: z.unknown() }).strict(),
+  effectsRegistry: z.unknown().default({ patterns: {} }),
   cycles_since_gm: z.number().default(0),
   gm_trigger: z.boolean().default(false),
   gm_trigger_batch: z.number().nullable().default(null),
 });
 
-/** 严格解析 sys 根（形状闸 + 三套 parse + 从动依赖成环闸；任何违规 = 抛错）。输入含 pipeline 键亦可（忽略）。 */
+/** 严格解析 sys 根（形状闸 + 注册表/三套 parse + 从动依赖成环闸；任何违规 = 抛错）。输入含 pipeline 键亦可（忽略）。 */
 export function parseSys(raw: unknown): ParsedSys {
   const parsed = SysParseSchema.parse(raw);
   const tagRegistry = parseTagRegistry(parsed.tagRegistry);
-  const template = parseVarsTemplate(parsed.varsTemplate);
+  // 先解析数值规则注册表：含 scan 绑定的模板需要它作为编译上下文
+  const effectsRegistry = parseEffectsRegistry(parsed.effectsRegistry);
+  const template = parseVarsTemplate(parsed.varsTemplate, effectsRegistry);
   // 成环闸：双根各建一次从动计划，成环即拒（装配/续档/直编共用本出口）
   buildDerivedPlan(template.world);
   buildDerivedPlan(template.character);
@@ -97,17 +107,20 @@ export function parseSys(raw: unknown): ParsedSys {
       world: parseVarsTags(parsed.varsTags.world, template.world),
       character: parseVarsTags(parsed.varsTags.character, template.character),
     },
+    effectsRegistry,
     cycles_since_gm: parsed.cycles_since_gm,
     gm_trigger: parsed.gm_trigger,
     gm_trigger_batch: parsed.gm_trigger_batch,
   };
 }
 
-/** 结构三件套（结构编辑档内通道的读写面）。 */
+/** 结构件（结构编辑档内通道的读写面）与数值规则注册表。 */
 export interface SysStructs {
   tagRegistry: unknown;
   varsTemplate: unknown;
   varsTags: { world?: unknown; character?: unknown };
+  /** 数值规则注册表原始形状（parseSys 严格解析）。 */
+  effectsRegistry: unknown;
 }
 
 // ---------------------------------------------------------------------------
@@ -161,27 +174,34 @@ export class SysStore {
     };
   }
 
-  /** 结构三件套读取口（GET sys 端点/占位符机检上下文）。 */
+  /** 结构件与数值规则注册表读取口（GET sys 端点/占位符机检上下文）。 */
   get structs(): SysStructs {
     return {
       tagRegistry: this.data.tagRegistry,
       varsTemplate: this.data.varsTemplate,
       varsTags: this.data.varsTags,
+      effectsRegistry: this.data.effectsRegistry,
     };
   }
 
-  /** 结构三件套替换（结构编辑档内通道，部分键；解析校验在调用方 parseSys，本口不重复）。 */
-  replaceStructs(patch: { tagRegistry?: unknown; varsTemplate?: unknown; varsTags?: unknown }): void {
+  /** 结构件替换（结构编辑档内通道，部分键；解析校验在调用方 parseSys，本口不重复）。 */
+  replaceStructs(patch: {
+    tagRegistry?: unknown;
+    varsTemplate?: unknown;
+    varsTags?: unknown;
+    effectsRegistry?: unknown;
+  }): void {
     const next: Record<string, unknown> = { ...this.data };
     if (patch.tagRegistry !== undefined) next["tagRegistry"] = patch.tagRegistry;
     if (patch.varsTemplate !== undefined) next["varsTemplate"] = patch.varsTemplate;
     if (patch.varsTags !== undefined) next["varsTags"] = patch.varsTags;
+    if (patch.effectsRegistry !== undefined) next["effectsRegistry"] = patch.effectsRegistry;
     this.data = next as unknown as SysFile;
   }
 
   /**
    * 程序计数键低层写入口（调用方负责校验；path = sys 根内点路径，值 = 该路径整体新值；
-   * pipeline 与结构三件套各有专口，不经此）。产出真相根路径 VarChange（`sys.…`）。
+   * pipeline 与结构件各有专口，不经此）。产出真相根路径 VarChange（`sys.…`）。
    */
   writeRaw(path: string, value: unknown): VarChange {
     if (path === "pipeline" || path.startsWith("pipeline.")) {

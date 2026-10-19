@@ -169,8 +169,20 @@ _Avoid_: 把模糊条当安全边界（服务端硬遮蔽现阶段不做）
 _Avoid_: 模板内嵌脚本；按画面坐标划区
 
 **Derived Variable（从动变量）**:
-带 formula 的末端（GM deltas 拒写，由程序维护）：所属变量根任一写落后，同一提交内按依赖图拓扑序整根全量重算全部从动末端，结果作为追加 VarChange 记入同段 changes（回溯/重放天然覆盖）。数值公式 = compileFormula（expr，binds 逐键取同根末端值；依赖末端无实例 = 跳过重算保持现值）；非数值 = 封闭内置算子（`union` terms 组合：`{attach: paths[]}` 项 = 自身 attachtags ∪ 显式子树路径下的全部 attachtags；`{sys: "cid"|"location"|"channel"}` 项 = 读属主角色系统字段、仅 character 根且不产生依赖图边——location/channel 变更经 setVars 白名单通道重算池，validateSaveSet 提交边界重算比对兜底；原型 = character.tags 池，见 adr/0016）。计划 = 模板声明 formula ∪ 实例携带 formula（实例覆盖同路径模板声明）；结构化数组按 `*` 通配段展开、重算时按元素下标枚举（cid 键控记录仍枚举键）。依赖用模板路径声明（与占位符选变量内容同一机制），同根、模板可静态解析；跨根与依赖系统字段不开放；依赖成环 = 拒装/拒写。直编从动值无特例——保存后级联自动回归。
+带 formula 的末端（GM deltas 拒写，由程序维护）：所属变量根任一写落后，同一提交内按依赖图拓扑序整根全量重算全部从动末端，结果作为追加 VarChange 记入同段 changes（回溯/重放天然覆盖）。数值公式 = compileFormula（expr，binds 逐键取同根末端值或 scan 绑定值；依赖末端无实例 = 跳过重算保持现值）；非数值 = 封闭内置算子（`union` terms 组合：`{attach: paths[]}` 项 = 自身 attachtags ∪ 显式子树路径下的全部 attachtags；`{sys: "cid"|"location"|"channel"}` 项 = 读属主角色系统字段、仅 character 根且不产生依赖图边——location/channel 变更经 setVars 白名单通道重算池，validateSaveSet 提交边界重算比对兜底；原型 = character.tags 池，见 adr/0016）。计划 = 模板声明 formula ∪ 实例携带 formula（实例覆盖同路径模板声明）；结构化数组按 `*` 通配段展开、重算时按元素下标枚举（cid 键控记录仍枚举键）。依赖用模板路径声明（与占位符选变量内容同一机制），同根、模板可静态解析；跨根与依赖系统字段不开放；依赖成环 = 拒装/拒写。直编从动值无特例——保存后级联自动回归。
 _Avoid_: 异步从动（不存在此类别——轮次写入是普通变量的存在形式）
+
+**Scan Bind（扫描绑定）**:
+公式 bind 的第二种形态 `{scan: {source[], pattern, target, base, op?}}`（第一种 = 同根模板路径）。`source` = 同根 string 末端路径数组（支持 `键[*]` 通配）；`pattern` = 档内 **Effects Registry** 的规则 id；`target` = 碎片里的目标名（碎片 stat 捕获组须等于它）；`base` = 同根 number 末端（运算起点）；`op` = sum（默认：先按序作用全部加减、再按序作用全部乘除，空贡献 = base）/ count（只数采纳条数，空 = 0）。求值在从动级联内、随变量写入重算。
+_Avoid_: 把 scan 当独立管线或定时任务；把 target 当模板路径（它只做字符串匹配）
+
+**Effect Fragment（效果碎片）**:
+`effects` 文本中被规则正则匹配的一段，命名捕获组 stat/op/value/cond。只有 stat = target、op ∈ `+ - * /`、value 为有限数的碎片计入；cond（可选）按本公式 path 绑定求值，真则采纳、假则跳过。认不出或不匹配的文本 = 自然语言忽略；条件求值失败与除零 = 抛错拒写（整次写入回滚）。
+_Avoid_: 把整段物品描述都当效果；对未匹配文本报错
+
+**Effects Registry（数值规则注册表）**:
+世界包 `effects.json` → 新会话拷入 `sys.json` 的 effectsRegistry（规则书随存档盖章，存档版本 19）。条目 = `{regex, flags?}`，须含 stat/op/value 命名捕获组；flags 仅空或 "i"。规则唯一出处是世界包，运行期只读档内副本；含 scan 绑定的模板缺注册表即拒装。
+_Avoid_: 运行期读世界包实时规则；把效果语法硬编码进代码
 
 ## Relationships
 
@@ -186,6 +198,7 @@ _Avoid_: 异步从动（不存在此类别——轮次写入是普通变量的�
 - **Incident Content** 是未裁决素材（同 **Working Set** 地位），派生注入目标组与常规 GM，常规 GM 结算覆盖该组时转写为 **Event** 并消解
 - **TAG** 可见性 = 对象有效 TAG 集（落盘 ∪ 程序派生，纯名称集合）× 内容侧末端挂载（{name, level}）按等级表达式求值（adr/0007）；过滤返回 matched 记号集供 **Placeholder** 分支渲染；归属问题先于过滤由抓取层解决（adr/0011）
 - **Variable Tree** 末端身份 ← **Variable Template** 静态声明（存储与装配已落地）；**Derived Variable** 同步级联随 changes 落账；attachtags 末端与 cid/location/channel 系统字段经 union terms 汇入 character.vars.tags 池（**TAG** 求值的对象侧输入）
+- **Scan Bind** 在从动级联内求值：source 文本 → **Effect Fragment** → 按 target 过滤 → sum/count 作用到 base；条件只读同公式 path 绑定；规则来自档内 **Effects Registry**（世界包 effects.json 的副本），认不出 = 自然语言忽略，求值失败 = 拒写
 
 ## Flagged ambiguities
 
