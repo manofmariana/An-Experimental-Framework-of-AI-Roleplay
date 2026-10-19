@@ -126,6 +126,14 @@ ST 式结构 = **单上下文、单人格、全知视角的文本拼接**：
 - **GM 挂 TAG = 普通变量写**：deltas 直写 `characters.{cid}.vars.attachtags`（string_list 纯名数组全量替换；注册表名称校验，非法拒绝该条）；tags 池由 union 级联自动维护（§3.4）。
 - **四根过滤统一收进引擎**：events/lores/characters/world 四大内容根同构——末端一律 {value, tags, formula?} 外壳，投影层全量供给（仅 prose 读者两处取数范围截取：事件滑窗与 lores 参与者触发集），引擎路由 `{events[*].content}` 等全路由链路径逐末端过求值器（在场性 fappear 虚拟挂载同前）；求值器、注册表、名称校验同一口径。管线接线见 §7.1。
 
+### 3.6 进度：经验、等级与点数
+
+- **等级容器**：角色 `level = {current, upgraded}`（系统字段）——`current` 当前等级（事实，可经 delta 写），`upgraded` 已兑现奖励的等级账本（机制唯一写，开局 = current）。Incident 错位度读 `level.current`；世界包角色文件写完整容器。
+- **经验与曲线**：经验是作者变量（模板声明）；世界包 `progression.json`（可选，档内副本 = `sys.progression`）声明 `expPath`（`characters.{cid}.vars.<路径>`，装配期解析到作者 number 末端）与分段曲线 `[{untilLevel, perLevel}]`（起始 1 级 0 经验；untilLevel 严格递增、null 只能末段；一级一阈值 = 每段一级）。每个行动者步开始按曲线反查把 `level.current` 物化为 VarChange（同 setup 段落账）；`downgrade=regrant` 时降级把 `upgraded` 一并下调。无配置 = 经验不被消费。
+- **点数账本**：角色 `bonus`（系统字段，已发未花，开局 0）——配置 `pointsPerLevel` / `perPoint`；发放与扣除由升级结算写入（机制唯一写）。
+- **升级 TAG**：角色 tags 池 union 的 `{sys: "upgradable"}` 项在 `level.current > level.upgraded` 时把固定系统 TAG「升级」并入池；提示词按该记号匹配注入升级语法。
+- **写权**：事实类系统字段 `level.current`（数值运算）与 `location`（整体 `=`，name 非空/level 非负）开放给 GM deltas，写后重算 tags 池；`level.upgraded`、`bonus` 与调度不变量（timer/group/initiative/acted/channel 等）走程序专用通道。
+
 ---
 
 ## 4. 时间与调度：连续时间轴 DES

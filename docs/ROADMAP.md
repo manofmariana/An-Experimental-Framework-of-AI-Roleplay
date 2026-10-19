@@ -22,16 +22,6 @@
 
 **5b-0 注入面收窄**：删除 snapshot 组装源与投影；基线模板改为“结构文本 + 占位符值”；作者侧同理。不改真相形状。
 
-**5b-1 进度模型**（真相形状变更 → 存档版本 24）
-
-- `level` 改容器 `{current, upgraded}`：CharacterState / 系统声明 / 投影 / Incident / 直编 / 世界包角色文件全量改名；作者写完整容器；开局 `upgraded = current`。
-- 经验 = 作者变量（`progression.json` 的 `expPath` 指向）；曲线 = 二维分段表（`untilLevel`/`perLevel`，反查得等级），由内建反查函数求值并物化为 VarChange；配置为世界包内容，档内副本进 `sys.json`。
-- `bonus` = 存储账本：结算时 `bonus += (current − upgraded) × pointsPerLevel`，再扣花费，`upgraded = current`；降级开关 `keep|regrant`。
-- 可加点集合 = `stats` 子树下所有名为 `origin` 的末端，不设属性上限，1 点 = 全局 `perPoint`。
-- 可升级 TAG：tags 池 union 新增内建 sys 项 `upgradable`（条件 `current > upgraded`），固定 TAG 名“升级”（系统注册条目）。
-- 检测 = 每个行动者步开始；只把 TAG 入池、注入语法，不自动升级。
-- 写权落地：`level.current`、`location` 走 delta；裁决包 `location` 字段删除（adr/0019）。
-
 **5b-2 加点升级闭环**
 
 - 升级标记 `{type:"upgrade", allocations:[{target, points}]}`：`target` = `stats` 下相对路径；至多一个，可与台词/动作/其它标记共存；先加点后动作；非法（未知 target / 超池 / 非正整数）整步拒绝。
