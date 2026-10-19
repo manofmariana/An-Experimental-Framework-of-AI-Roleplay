@@ -15,7 +15,6 @@ const ADJUDICATION: AdjudicationPackage = {
   narrativity: "skip",
   deltas: [],
   durations: [],
-  location: [],
 };
 
 function proseHost(): RenderHost {

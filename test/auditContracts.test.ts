@@ -145,7 +145,7 @@ describe("Recent upsert 与投影层按需取数", () => {
   it("空真相下 prose 读者的落盘根供给为空", () => {
     const truth = buildTruthStores({ characters: { C1001: buildCharacterState({ name: "林雾" }) } });
     const host = buildProjectionHost({ kind: "prose" }, truth, {
-      adjudication: { events: [], narrativity: "skip", deltas: [], durations: [], location: [] },
+      adjudication: { events: [], narrativity: "skip", deltas: [], durations: [] },
       currentScene: "",
       participantCids: ["C1001"],
     });

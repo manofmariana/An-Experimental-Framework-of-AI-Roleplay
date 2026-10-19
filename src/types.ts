@@ -268,7 +268,7 @@ export const AdjudicationEventSchema = z.object({
 export type AdjudicationEvent = z.infer<typeof AdjudicationEventSchema>;
 
 /**
- * 裁决包：先写事件、后定 durations/location。
+ * 裁决包：先写事件、后定 durations（地点经普通 deltas 写，不再有专用字段）。
  */
 export const AdjudicationPackageSchema = z.object({
   /** 本轮落地事件集（事件数跟随 GM 的新组划分；每事件逐条 commit） */
@@ -279,8 +279,6 @@ export const AdjudicationPackageSchema = z.object({
   deltas: z.array(StateDeltaSchema),
   /** 各角色时长（相对偏移；程序 到期时刻 = 世界时钟 + spanToMinutes(span)；须覆盖本轮全部行动者） */
   durations: z.array(z.object({ cid: z.string(), span: SpanSchema })),
-  /** 各角色地点更新（location/timer 是分组判据，GM 只设变量，分组由程序派生） */
-  location: z.array(z.object({ cid: z.string(), location: LocationSchema })),
 });
 export type AdjudicationPackage = z.infer<typeof AdjudicationPackageSchema>;
 

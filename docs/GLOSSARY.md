@@ -5,7 +5,7 @@
 ## Language
 
 **Event（事件）**:
-真相层唯一记录单元，由 GM 裁决写入；`@CID` 占位，渲染时身份替换。**元素 = {id, t, seq, kind, location?, content} 全字段末端外壳**（{value, tags, formula?}，四大内容根同构——时间和地点同样是可挂 tags 的调取对象；实际挂哪些字段归 GM 输出契约）。可见性挂载落在 content 末端——GM 为实际感知者挂 cid 类 TAG（level 1，谁实际感知挂谁），空数组 = 程序补全本轮全部行动者的 cid 类 TAG 一级；感知过滤 = 引擎按读者有效 TAG 集逐末端求值（adr/0002），无地点成分、无其他通道。t 存结构化 clock 值，自然语言时间头在注入/显示时按 world.time 的 periods 时段表机械渲染。**GM 每轮产出的事件数 = 其计划划分的新组数**：普通周期 = 1 个；组分裂/重组时各新组各一个事件。裁决包字段：`events[{text,tags,location?}]` / `narrativity` / `deltas` / `durations` / `location`，且**先写事件、后定 durations/location**——叙事推理自然约束变量分配。写作纪律（提示词协议层，不做程序强校验）：**摘要制**——不完整转述台词、对内容与情节做意义性总结；禁人称代词；保言行顺序、只记已发生；条目记录事实而非视角、禁止重合。
+真相层唯一记录单元，由 GM 裁决写入；`@CID` 占位，渲染时身份替换。**元素 = {id, t, seq, kind, location?, content} 全字段末端外壳**（{value, tags, formula?}，四大内容根同构——时间和地点同样是可挂 tags 的调取对象；实际挂哪些字段归 GM 输出契约）。可见性挂载落在 content 末端——GM 为实际感知者挂 cid 类 TAG（level 1，谁实际感知挂谁），空数组 = 程序补全本轮全部行动者的 cid 类 TAG 一级；感知过滤 = 引擎按读者有效 TAG 集逐末端求值（adr/0002），无地点成分、无其他通道。t 存结构化 clock 值，自然语言时间头在注入/显示时按 world.time 的 periods 时段表机械渲染。**GM 每轮产出的事件数 = 其计划划分的新组数**：普通周期 = 1 个；组分裂/重组时各新组各一个事件。裁决包字段：`events[{text,tags,location?}]` / `narrativity` / `deltas` / `durations`，且**先写事件、后定 durations 与地点 deltas**——叙事推理自然约束变量分配。写作纪律（提示词协议层，不做程序强校验）：**摘要制**——不完整转述台词、对内容与情节做意义性总结；禁人称代词；保言行顺序、只记已发生；条目记录事实而非视角、禁止重合。
 _Avoid_: 记忆条目、聊天记录；"摘要"（提示词层框架叫法，非领域术语）
 
 **World Clock（世界时钟）**:
@@ -40,7 +40,7 @@ _Avoid_: 把经验当系统字段；把经验当等级
 _Avoid_: 经验（经验是作者变量，见 Experience）；属性点（点数是预算，属性增量经 perPoint 换算）
 
 **Location（地点）**:
-结构化变量 `{name, level}`——name 是 GM 裁决时赋予的自由文本（以世界包为参考、提示词管理；GM 在全员行动完后推理，会主动让剧情上在一起的角色拿到相同 name），level 是地点等级（Location Level）。同步组的"同地"判定按 name。
+结构化变量 `{name, level}`——name 是 GM 裁决时经 deltas 写入的自由文本（`characters.{cid}.location` 整体 `=` 替换，name 非空、level 非负；以世界包为参考、提示词管理），level 是地点等级（Location Level）。同步组的"同地"判定按 name；写入后 tags 池随 location 重算。
 _Avoid_: 纯自由文本地点
 
 **Initiative（先攻）**:

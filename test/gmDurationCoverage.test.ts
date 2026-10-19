@@ -114,7 +114,7 @@ describe("中途 GM 的 durations 覆盖契约（同步组全体成员必须一�
 });
 
 describe("validateAdjudicationRound 文案与校验（基准集合 = 期望 durations 覆盖集）", () => {
-  const base = { events: [], narrativity: "skip", deltas: [], location: [] };
+  const base = { events: [], narrativity: "skip", deltas: [] };
   it("缺少未行动在场成员 → 报缺少；多给后台他组角色 → 报越界", () => {
     const onlyActor = AdjudicationPackageSchema.parse({ ...base, durations: [{ cid: "C0", span: { min: 5 } }] });
     assert.throws(
@@ -132,22 +132,6 @@ describe("validateAdjudicationRound 文案与校验（基准集合 = 期望 dura
     assert.throws(
       () => validateAdjudicationRound(extraBackground, ["C0", "C1001"]),
       /越界: C1002/,
-    );
-    // location 校验基准同样随入参扩大：期望集内的未行动成员可设 location，集外不可
-    const withLocation = AdjudicationPackageSchema.parse({
-      ...base,
-      durations: [{ cid: "C0", span: { min: 5 } }, { cid: "C1001", span: { min: 5 } }],
-      location: [{ cid: "C1001", location: { name: "移位", level: 1 } }],
-    });
-    assert.doesNotThrow(() => validateAdjudicationRound(withLocation, ["C0", "C1001"]));
-    const badLocation = AdjudicationPackageSchema.parse({
-      ...base,
-      durations: [{ cid: "C0", span: { min: 5 } }, { cid: "C1001", span: { min: 5 } }],
-      location: [{ cid: "C1002", location: { name: "越界", level: 1 } }],
-    });
-    assert.throws(
-      () => validateAdjudicationRound(badLocation, ["C0", "C1001"]),
-      /location cid 只能是不重复的上述集合子集（越界: C1002/,
     );
   });
 });

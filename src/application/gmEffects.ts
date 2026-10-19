@@ -57,14 +57,7 @@ export function planGmAdjudication(draft: TruthStores, ctx: GmAdjudicationContex
     }
     changes.push(...draft.characters.setVars(t.cid, { timer: draft.world.clock + spanToMinutes(t.span) }));
   }
-  // location：GM 只设变量，分组（group）由程序派生
-  for (const l of pkg.location) {
-    if (!(l.cid in known)) {
-      console.warn(`GM 裁决包 location 指向未知角色 ${l.cid}，已跳过`);
-      continue;
-    }
-    changes.push(...draft.characters.setVars(l.cid, { location: l.location }));
-  }
+  // 地点经普通 deltas 写入（characters.{cid}.location 整体替换），分组由程序派生
   // 任何 GM 激活后：周期计数 X 清零 + 立即触发标记复位
   changes.push(
     draft.sys.writeRaw("cycles_since_gm", 0),

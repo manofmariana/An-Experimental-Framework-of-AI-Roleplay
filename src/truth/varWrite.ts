@@ -4,10 +4,11 @@
  * 路由：`world.…` → world 域；`characters.{cid}.…` → 角色域（cid 必须存在）。路径支持
  * 数组下标语法 `键[数字]`（如 characters.C1001.vars.items[0].name；解析期拆段，落账路径
  * 归一化为点分数字下标）；`[*]` 通配只用于从动/附加解析，写路径一律拒。拒写：
- * `world.time`（时间只能由调度器经 setClock 专用通道推进）、角色系统分支（vars 下首段
- * 命中系统声明分支键（name/timer/location 等）即拒——系统字段走 durations/location 等
- * 白名单专用通道，GM deltas 只可写 vars 作者子树；系统末端 tags 侧车不开放 GM 写通道）、
- * 从动末端（带 formula，由程序维护）。sys 第五根不开放 GM deltas（程序分支各有专口）。
+ * `world.time`（时间只能由调度器经 setClock 专用通道推进）、角色系统不变量（vars 下首段
+ * 命中系统声明分支键即拒）；可写的事实类系统字段 = `level.current`（数值运算）与
+ * `location`（整体 `=`，name 非空、level 非负）；其余系统字段（timer/group/initiative/
+ * acted/channel/level.upgraded 等）各有程序专口。从动末端（带 formula）拒写。sys 第五根
+ * 不开放 GM deltas（程序分支各有专口）。
  *
  * 校验：路径必须在档内模板中可解析（resolvePath，无声明 = 抛错拒绝该条）；
  * 写末端 = 写 value（`=` 全量替换，值按 valueType 校验，外壳 tags 保留；`+=`/`-=` 仅
@@ -19,7 +20,7 @@
  * 落地：经 store 低层写入口（writeRaw）写入，产出真相根路径 VarChange。每写落一条
  * delta 后对该根做整根从动级联：按依赖图拓扑序重算全部从动末端（expr 公式 +
  * union 算子，含实例携带 formula 与结构化数组 "*" 段元素枚举；character 根 union
- * sys 项由级联现取该角色 cid/location/channel 供值），值变则写回并追加该末端的
+ * sys 项由级联现取该角色 cid/location/channel/upgradable 供值），值变则写回并追加该末端的
  * VarChange（级联写回是程序内部写，不走 GM 拒写闸）。
  *
  * sys 根严格解析（parseSys）在 sysStore.ts（与容器同文件维护）。
@@ -203,7 +204,7 @@ function applyWorldDelta(stores: VarWriteStores, delta: StateDelta, deps: VarWri
   return [change, ...cascadeDerived(stores, { kind: "world" }, deps)];
 }
 
-/** 角色域：cid 必须存在，只可写 vars 子树；写后整根级联。 */
+/** 角色域：cid 必须存在；vars 作者子树 + 事实类系统字段（level.current / location）可写；写后整根级联。 */
 function applyCharacterDelta(stores: VarWriteStores, delta: StateDelta, deps: VarWriteDeps): VarChange[] {
   const rest = delta.path.slice("characters.".length);
   const dot = rest.indexOf(".");
@@ -211,19 +212,30 @@ function applyCharacterDelta(stores: VarWriteStores, delta: StateDelta, deps: Va
   const inner = dot < 0 ? "" : rest.slice(dot + 1);
   const state = stores.characters.all()[cid];
   if (state === undefined) throw new Error(`deltas 指向未知角色 ${cid}：${delta.path}`);
-  const head = inner.split(".")[0]!;
-  if (head !== "vars") {
+  const parts = inner.split(".");
+  // 事实类系统字段：等级（当前值）与地点（容器整体替换），写后重算 tags 池
+  if (parts[0] === "level" && parts.length === 2 && parts[1] === "current") {
+    const level = applyLevelCurrent(stores, cid, state.level.current, delta);
+    const pool = stores.characters.refreshTags(cid);
+    return [level, ...(pool === undefined ? [] : [pool])];
+  }
+  if (parts[0] === "location" && parts.length === 1) {
+    const location = applyLocationDelta(stores, cid, delta);
+    const pool = stores.characters.refreshTags(cid);
+    return [location, ...(pool === undefined ? [] : [pool])];
+  }
+  if (parts[0] !== "vars") {
     throw new Error(
-      `角色系统字段走白名单专用通道（durations/location 等裁决包字段），GM deltas 只可写 vars 子树：${delta.path}`,
+      `系统不变量走程序专用通道（durations 等裁决包字段）；GM deltas 只可写 vars 子树、level.current 与 location：${delta.path}`,
     );
   }
   const relRaw = inner.slice("vars".length).replace(/^\./, "");
   const rel = relRaw === "" ? "" : splitWritePath(relRaw).join(".");
-  // 系统分支先查：vars 下首段命中系统声明分支键 = 拒写（系统字段走白名单专用通道）
+  // 系统分支先查：vars 下首段命中系统声明分支键 = 拒写（系统事实走上面的专用口）
   const relHead = rel.split(".")[0]!;
   if (SYSTEM_CHAR_KEYS.has(relHead)) {
     throw new Error(
-      `系统字段走白名单专用通道（durations/location 等裁决包字段），GM deltas 拒写系统分支：${delta.path}`,
+      `系统字段走白名单专用通道（level.current / location 走专用口），GM deltas 拒写 vars 下的系统分支：${delta.path}`,
     );
   }
   const decl = rel === "" ? deps.template.characterVars : resolvePath(deps.template.characterVars, rel);
@@ -231,6 +243,34 @@ function applyCharacterDelta(stores: VarWriteStores, delta: StateDelta, deps: Va
   const storePath = rel === "" ? "vars" : `vars.${rel}`;
   const change = stores.characters.writeRaw(cid, storePath, computeWriteValue(decl, before, delta, delta.path, deps, true));
   return [change, ...cascadeDerived(stores, { kind: "character", cid }, deps)];
+}
+
+/** level.current：数值 =/+=/-= 写入（upgraded 是机制账本，deltas 拒写）。 */
+function applyLevelCurrent(stores: VarWriteStores, cid: string, current: number, delta: StateDelta): VarChange {
+  if (typeof delta.value !== "number" || !Number.isFinite(delta.value)) {
+    throw new Error(`level.current 写入需要有限数值：${delta.path}`);
+  }
+  if (delta.op === "=") return stores.characters.writeRaw(cid, "level.current", delta.value);
+  const next = delta.op === "+=" ? current + delta.value : current - delta.value;
+  if (!Number.isFinite(next)) throw new Error(`level.current 写入结果非有限数值：${delta.path}`);
+  return stores.characters.writeRaw(cid, "level.current", next);
+}
+
+/** location：只支持整体 `=` 替换，name 非空字符串、level 非负有限数。 */
+function applyLocationDelta(stores: VarWriteStores, cid: string, delta: StateDelta): VarChange {
+  if (delta.op !== "=") throw new Error(`location 只支持整体 = 替换：${delta.path}`);
+  const value = delta.value;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`location 写入需要 {name, level} 对象：${delta.path}`);
+  }
+  const record = value as Record<string, unknown>;
+  const name = record["name"];
+  const level = record["level"];
+  if (typeof name !== "string" || name.length === 0) throw new Error(`location.name 必须是非空字符串：${delta.path}`);
+  if (typeof level !== "number" || !Number.isFinite(level) || level < 0) {
+    throw new Error(`location.level 必须是非负有限数值：${delta.path}`);
+  }
+  return stores.characters.writeRaw(cid, "location", { name, level });
 }
 
 /**

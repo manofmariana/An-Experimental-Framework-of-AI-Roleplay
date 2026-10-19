@@ -102,12 +102,10 @@ describe("abort 不触发重试（停止 ≠ 可重试的失败）", () => {
           ? {
               events: [], narrativity: "skip", deltas: [],
               durations: [{ cid: "C1001", span: { min: 1 } }, { cid: "C1002", span: { min: 1 } }],
-              location: [{ cid: "C1002", location: { name: "越界地点", level: 1 } }],
             }
           : {
               events: [], narrativity: "skip", deltas: [],
               durations: [{ cid: "C1001", span: { min: 1 } }],
-              location: [{ cid: "C1001", location: { name: "合法地点", level: 1 } }],
             };
         return { text: JSON.stringify(pkg), reasoning: "" };
       },
@@ -117,10 +115,6 @@ describe("abort 不触发重试（停止 ≠ 可重试的失败）", () => {
     assert.equal(state.calls, 2);
     assert.deepEqual(pkg.durations.map((item) => item.cid), ["C1001"]);
     assert.doesNotThrow(() => validateAdjudicationRound(pkg, ["C1001"]));
-    assert.throws(
-      () => validateAdjudicationRound({ ...pkg, location: [{ cid: "C1002", location: { name: "越界", level: 1 } }] }, ["C1001"]),
-      /location cid 只能是不重复的上述集合子集/,
-    );
   });
 
   it("事件 tags 名称对注册表类别化口径校验：未注册名走同一重试通道", async () => {
@@ -133,7 +127,6 @@ describe("abort 不触发重试（停止 ≠ 可重试的失败）", () => {
           events: [{ text: "@C1001 行动", tags }],
           narrativity: "skip", deltas: [],
           durations: [{ cid: "C1001", span: { min: 1 } }],
-          location: [],
         };
         return { text: JSON.stringify(pkg), reasoning: "" };
       },
@@ -148,7 +141,7 @@ describe("abort 不触发重试（停止 ≠ 可重试的失败）", () => {
       chat: async () => ({
         text: JSON.stringify({
           events: [{ text: "x", tags: [{ name: "C1001", level: 8 }] }],
-          narrativity: "skip", deltas: [], durations: [{ cid: "C1001", span: { min: 1 } }], location: [],
+          narrativity: "skip", deltas: [], durations: [{ cid: "C1001", span: { min: 1 } }],
         }),
         reasoning: "",
       }),

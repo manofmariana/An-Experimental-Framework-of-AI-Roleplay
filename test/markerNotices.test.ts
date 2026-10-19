@@ -188,7 +188,6 @@ describe("通知条目注入与生命周期", () => {
         narrativity: "skip",
         deltas: [],
         durations: [{ cid: "C1001", span: { min: 5 } }],
-        location: [],
       },
       roundCids: ["C1001"],
       allocateEventId: () => `evt_${String((n += 1)).padStart(4, "0")}`,

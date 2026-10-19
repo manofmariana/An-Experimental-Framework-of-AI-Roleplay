@@ -29,14 +29,14 @@ describe("SpanSchema 仅供 GM durations", () => {
 
 describe("AdjudicationPackageSchema", () => {
   it("durations span 与 world delta 合法", () => {
-    const pkg = AdjudicationPackageSchema.parse({ events: [{ text: "@C0 下山", tags: [{ name: "C0", level: 1 }] }], narrativity: "full", deltas: [{ path: "world.weather", op: "=", value: "fog" }], durations: [{ cid: "C0", span: { min: 5 } }], location: [] });
+    const pkg = AdjudicationPackageSchema.parse({ events: [{ text: "@C0 下山", tags: [{ name: "C0", level: 1 }] }], narrativity: "full", deltas: [{ path: "world.weather", op: "=", value: "fog" }], durations: [{ cid: "C0", span: { min: 5 } }] });
     assert.equal(pkg.durations[0]!.span.min, 5);
   });
 
   it("StateDelta：path 必须双根（world. / characters.{cid}.），value 形状不限", () => {
     for (const path of ["weather", "npcs.guard.hp", "world", "characters"]) {
       assert.throws(
-        () => AdjudicationPackageSchema.parse({ events: [], narrativity: "skip", deltas: [{ path, op: "=", value: 1 }], durations: [], location: [] }),
+        () => AdjudicationPackageSchema.parse({ events: [], narrativity: "skip", deltas: [{ path, op: "=", value: 1 }], durations: [] }),
         /双根语法/,
         path,
       );
@@ -45,7 +45,7 @@ describe("AdjudicationPackageSchema", () => {
     const pkg = AdjudicationPackageSchema.parse({
       events: [], narrativity: "skip",
       deltas: [{ path: "characters.C1001.vars.attachtags", op: "=", value: ["aud"] }],
-      durations: [], location: [],
+      durations: [],
     });
     assert.equal(pkg.deltas.length, 1);
   });

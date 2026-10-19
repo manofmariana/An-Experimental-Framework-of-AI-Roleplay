@@ -153,7 +153,7 @@ describe("cid 系统末端：建角物化与只读", () => {
     const deps = varWriteDepsOf(sys, new Set(Object.keys(t.characters.all())));
     assert.throws(
       () => applyVarDeltas(t, [{ path: "characters.C1001.cid", op: "=", value: "C9999" }], deps),
-      /系统字段走白名单专用通道/,
+      /系统不变量/,
     );
     assert.throws(
       () => applyVarDeltas(t, [{ path: "characters.C1001.vars.cid", op: "=", value: "C9999" }], deps),

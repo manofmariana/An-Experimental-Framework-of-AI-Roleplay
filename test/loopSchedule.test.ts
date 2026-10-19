@@ -638,7 +638,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     const pkg = gmPkg({
       narrativity: "skip",
       durations: [{ cid: "C0", span: { min: 5 } }, { cid: "C1001", span: { min: 5 } }],
-      location: [{ cid: "C0", location: { name: "分开地点", level: 1 } }],
+      deltas: [{ path: "characters.C0.location", op: "=", value: { name: "分开地点", level: 1 } }],
     });
     session.editResult(JSON.stringify(pkg));
     assert.deepEqual(

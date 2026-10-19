@@ -74,7 +74,6 @@ describe("appearance 程序维护（writeRaw 白名单通道，随 changes 落�
           { cid: "C0", span: { min: 5 } },
           { cid: "C1001", span: { min: 5 } },
         ],
-        location: [],
       },
       roundCids: ["C0", "C1001"],
       allocateEventId: idAllocator(),

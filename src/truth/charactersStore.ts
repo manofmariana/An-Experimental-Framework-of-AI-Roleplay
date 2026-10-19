@@ -188,8 +188,20 @@ export class CharactersStore {
 
   /** location/channel/level 变化后重算 tags 池；值变才写回并产出 VarChange，否则 undefined。 */
   private refreshTagsPool(cid: string, patch: CharacterVarPatch): VarChange | undefined {
-    if (this.characterDecl === undefined) return undefined;
     if (patch.location === undefined && patch.channel === undefined && patch.level === undefined) return undefined;
+    return this.computePoolChange(cid);
+  }
+
+  /**
+   * 系统事实写入后重算 tags 池（varWrite 的 level.current / location 通道用）；
+   * 值变才产出 VarChange，未持有模板 = undefined（提交边界由存档安全网兜底）。
+   */
+  refreshTags(cid: string): VarChange | undefined {
+    return this.computePoolChange(cid);
+  }
+
+  private computePoolChange(cid: string): VarChange | undefined {
+    if (this.characterDecl === undefined) return undefined;
     const state = this.get(cid);
     const nextPool = evalTagsPool(state.vars as InstanceNode, this.characterDecl, {
       cid: state.cid,

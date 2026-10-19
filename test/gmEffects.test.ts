@@ -85,12 +85,14 @@ function revert(truth: TruthStores, changes: readonly VarChange[]): void {
 
 const fullPkg = () =>
   adjudication({
-    deltas: [{ path: "world.region.fog", op: "=", value: true }],
+    deltas: [
+      { path: "world.region.fog", op: "=", value: true },
+      { path: "characters.C1001.location", op: "=", value: { name: "loc_A", level: 2 } },
+    ],
     durations: [
       { cid: "C0", span: { min: 5 } },
       { cid: "C1001", span: { min: 5 } },
     ],
-    location: [{ cid: "C1001", location: { name: "loc_A", level: 2 } }],
     events: [
       { text: "事件一", tags: [] },
       { text: "事件二", tags: [{ name: "C0", level: 1 }], location: "灯塔" },
@@ -114,7 +116,7 @@ describe("planGmAdjudication（提交形状）", () => {
     // timer：相对偏移 → 绝对到期时刻
     assert.equal(truth.characters.get("C0").timer, clock + 5);
     assert.equal(truth.characters.get("C1001").timer, clock + 5);
-    // location：GM 只设变量
+    // location：经 deltas 整体替换（GM 只设变量）
     assert.deepEqual(truth.characters.get("C1001").location, { name: "loc_A", level: 2 });
     // 周期计数 X 清零 + 触发复位（sys 根程序计数键）
     assert.equal(truth.sys.counters.cycles_since_gm, 0);
@@ -173,7 +175,7 @@ describe("planGmAdjudication（提交形状）", () => {
     assert.deepEqual(truth.events.readAll(), committed, "事件已写入事件库");
   });
 
-  it("未知角色的 timer/location 跳过（告警不抛错），已知角色不受影响", () => {
+  it("未知角色的 timer 跳过（告警不抛错），已知角色不受影响", () => {
     const truth = makeTruth();
     planGmAdjudication(truth, {
       seq: 1,
@@ -182,7 +184,6 @@ describe("planGmAdjudication（提交形状）", () => {
           { cid: "C9999", span: { min: 1 } },
           { cid: "C0", span: { min: 5 } },
         ],
-        location: [{ cid: "C9999", location: { name: "x", level: 1 } }],
       }),
       roundCids: ["C0"],
       allocateEventId: idAllocator(),
@@ -285,7 +286,7 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
     const pool = changes.find((c) => c.path === "characters.C1001.vars.tags");
     assert.ok(pool, "tags 池重算追加 VarChange");
     assert.deepEqual(pool.after, { value: ["aud", "C1001", "loc_A"], tags: [] });
-    assert.throws(planWith([{ path: "characters.C1001.timer", op: "=", value: 1 }]).plan, /系统字段/);
+    assert.throws(planWith([{ path: "characters.C1001.timer", op: "=", value: 1 }]).plan, /系统不变量/);
     assert.throws(planWith([{ path: "characters.C1001.vars.tags", op: "=", value: [] }]).plan, /从动末端拒写/);
     // CID 形态名按 cid 类别判定：未知 CID = 手误拒绝（channel/location 放行不兜底）
     assert.throws(
@@ -293,6 +294,29 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
       /未注册 TAG 名 "C9999"/,
     );
     assert.throws(planWith([{ path: "characters.C9999.vars.attachtags", op: "=", value: [] }]).plan, /未知角色/);
+  });
+
+  it("事实类系统字段：level.current 可写并重算升级 TAG；location 整体替换；level.upgraded 与非法值拒写", () => {
+    const lv = planWith([{ path: "characters.C1001.level.current", op: "=", value: 3 }]);
+    lv.plan();
+    assert.equal(lv.truth.characters.get("C1001").level.current, 3);
+    assert.ok(lv.truth.characters.tagNames("C1001").includes("升级"), "有未兑现等级 → 升级 TAG 入池");
+
+    const loc = planWith([{ path: "characters.C1001.location", op: "=", value: { name: "集市", level: 2 } }]);
+    loc.plan();
+    assert.deepEqual(loc.truth.characters.get("C1001").location, { name: "集市", level: 2 });
+    assert.ok(loc.truth.characters.tagNames("C1001").includes("集市"), "地点变化 → 池重算");
+
+    assert.throws(planWith([{ path: "characters.C1001.level.upgraded", op: "=", value: 2 }]).plan, /系统不变量/);
+    assert.throws(planWith([{ path: "characters.C1001.location", op: "+=", value: 1 }]).plan, /只支持整体 = 替换/);
+    assert.throws(
+      planWith([{ path: "characters.C1001.location", op: "=", value: { name: "", level: 1 } }]).plan,
+      /非空字符串/,
+    );
+    assert.throws(
+      planWith([{ path: "characters.C1001.location", op: "=", value: { name: "x", level: -1 } }]).plan,
+      /非负有限数值/,
+    );
   });
 
   it("cid 类别写值判定：attachtags 写现存角色 CID 放行（类别已声明 ∧ 实例存在）", () => {

@@ -10,16 +10,13 @@ import { runStructuredActivation } from "./structuredActivation.js";
 
 /** 普通在场轮的上下文级裁决契约：durations 精确覆盖"同步组全体成员（含刚离组者）"
  *  （以组成员身份为准、无论 timer 值——周期序列是组状态、与 timer 无关，覆盖未行动成员是为
- *  span 一致保住周期补完；期望集合由 loop.expectedGmDurationCids 派生），
- *  location 不得越出该集合。事件内容（@CID 写作、等级选择）靠提示词协议约束，不做程序强校验。 */
+ *  span 一致保住周期补完；期望集合由 loop.expectedGmDurationCids 派生）；
+ *  事件内容（@CID 写作、等级选择）靠提示词协议约束，不做程序强校验。 */
 export function validateAdjudicationRound(pkg: AdjudicationPackage, expectedDurationCids: readonly string[]): void {
   const expected = new Set(expectedDurationCids); const durationCids = pkg.durations.map((item) => item.cid); const durationSet = new Set(durationCids);
   const duplicates = durationCids.filter((cid, index) => durationCids.indexOf(cid) !== index);
   const missing = expectedDurationCids.filter((cid) => !durationSet.has(cid)); const extra = [...durationSet].filter((cid) => !expected.has(cid));
   if (duplicates.length || missing.length || extra.length) throw new Error(`durations cid 必须精确覆盖同步组全体成员（含刚离组者）且不重复（缺少: ${missing.join(",") || "无"}；越界: ${extra.join(",") || "无"}；重复: ${[...new Set(duplicates)].join(",") || "无"}）`);
-  const locations = pkg.location.map((item) => item.cid); const invalid = locations.filter((cid) => !expected.has(cid));
-  const duplicateLocations = locations.filter((cid, index) => locations.indexOf(cid) !== index);
-  if (invalid.length || duplicateLocations.length) throw new Error(`location cid 只能是不重复的上述集合子集（越界: ${[...new Set(invalid)].join(",") || "无"}；重复: ${[...new Set(duplicateLocations)].join(",") || "无"}）`);
   // GM 契约必输出非 0 时长（成员推入未来后本组自然让位，同刻下一组开跑）
   const zeroDurations = pkg.durations.filter((item) => spanToMinutes(item.span) <= 0).map((item) => item.cid);
   if (zeroDurations.length > 0) throw new Error(`durations 必须为非 0 相对偏移（span 至少一个字段 > 0）：${zeroDurations.join(",")}`);
