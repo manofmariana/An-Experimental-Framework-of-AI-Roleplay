@@ -66,6 +66,20 @@ describe("setVars 系统字段级联 tags 池", () => {
     assert.deepEqual(store.get("C1001").location, { name: "灯塔", level: 1 });
   });
 
+  it("level 有未兑现等级 → 池并入升级 TAG；兑现后移除；回溯恢复", () => {
+    const store = CharactersStore.fromManifests([manifest()], 1000, DECL);
+    assert.ok(!store.tagNames("C1001").includes("升级"), "开局 upgraded = current");
+    const changes = store.setVars("C1001", { level: { current: 3, upgraded: 1 } });
+    assert.ok(store.tagNames("C1001").includes("升级"), "有未兑现等级 → 升级 TAG 入池");
+    assert.ok(changes.some((c) => c.path === "characters.C1001.vars.tags"), "池变更随 level 写入追加");
+    const settled = store.setVars("C1001", { level: { current: 3, upgraded: 3 } });
+    assert.ok(!store.tagNames("C1001").includes("升级"), "兑现后移除");
+    for (const change of [...settled].reverse()) store.revertChange(change);
+    assert.ok(store.tagNames("C1001").includes("升级"), "回溯恢复");
+    for (const change of [...changes].reverse()) store.revertChange(change);
+    assert.deepEqual(store.get("C1001").level, { current: 2, upgraded: 2 });
+  });
+
   it("channel 建立/挂断 → 池增减频道号；location 同名（仅 level 变）→ 池不变不追加", () => {
     const store = CharactersStore.fromManifests([manifest()], 1000, DECL);
     const up = store.setVars("C1001", { channel: 7 });

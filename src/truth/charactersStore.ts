@@ -25,6 +25,8 @@ export const CharacterStateSchema = z.object({
   action_used: z.boolean().default(false),
   /** 等级容器：current 当前等级 / upgraded 已兑现奖励的等级（账本；机制唯一写） */
   level: LevelSchema,
+  /** 可分配点数账本（已发未花；机制维护） */
+  bonus: z.number().default(0),
   /** 全知权重（0-6；恒定系统字段，不开放白名单写通道） */
   omniscience: z.number().int().min(0).max(6).default(0),
   isPlayer: z.boolean(), relations: RelationsDataSchema,
@@ -57,6 +59,7 @@ function fromManifest(manifest: CharacterManifest, startMinutes: number, charact
       cid: manifest.id,
       locationName: manifest.location.name,
       channel: manifest.channel,
+      upgradable: manifest.level.current > manifest.level.upgraded,
     }),
     tags: [],
   } satisfies TerminalInstance;
@@ -67,7 +70,7 @@ function fromManifest(manifest: CharacterManifest, startMinutes: number, charact
     timer: manifest.timer === null ? null : startMinutes + manifest.timer,
     group: manifest.group, initiative: manifest.initiative, channel: manifest.channel, acted: manifest.acted,
     action_used: false,
-    level: manifest.level, omniscience: manifest.omniscience, isPlayer: manifest.isPlayer, relations: manifest.relations,
+    level: manifest.level, bonus: 0, omniscience: manifest.omniscience, isPlayer: manifest.isPlayer, relations: manifest.relations,
     appearance: false,
     long_term_memory: [...manifest.initial_memories], systemTags: {}, vars,
   };
@@ -183,15 +186,16 @@ export class CharactersStore {
     return changes;
   }
 
-  /** location/channel 变化后重算 tags 池；值变才写回并产出 VarChange，否则 undefined。 */
+  /** location/channel/level 变化后重算 tags 池；值变才写回并产出 VarChange，否则 undefined。 */
   private refreshTagsPool(cid: string, patch: CharacterVarPatch): VarChange | undefined {
     if (this.characterDecl === undefined) return undefined;
-    if (patch.location === undefined && patch.channel === undefined) return undefined;
+    if (patch.location === undefined && patch.channel === undefined && patch.level === undefined) return undefined;
     const state = this.get(cid);
     const nextPool = evalTagsPool(state.vars as InstanceNode, this.characterDecl, {
       cid: state.cid,
       locationName: state.location.name,
       channel: state.channel,
+      upgradable: state.level.current > state.level.upgraded,
     });
     const shell: unknown = state.vars["tags"];
     const current = isTerminalInstance(shell) ? shell.value : undefined;

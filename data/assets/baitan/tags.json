@@ -34,6 +34,11 @@
     "description": "强制全知挂载记号（只覆盖七级组，仅 GM 持有）",
     "system": true
   },
+  "升级": {
+    "name": "升级",
+    "description": "升级标记（有未兑现等级时由 tags 池 union 的 upgradable 项并入；提示词据此注入升级语法）",
+    "system": true
+  },
   "cid": {
     "name": "cid",
     "description": "角色 CID 开放类别（实例 = 现存角色 CID，实例合法性程序判定、不登记实例值）",

@@ -19,7 +19,8 @@
             { "attach": [] },
             { "sys": "cid" },
             { "sys": "location" },
-            { "sys": "channel" }
+            { "sys": "channel" },
+            { "sys": "upgradable" }
           ]
         }
       },

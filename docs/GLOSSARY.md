@@ -21,15 +21,23 @@ _Avoid_: 倒计时、剩余时间（注入层派生渲染，非变量）；"GM �
 _Avoid_: duration、偏移量、倒计时
 
 **Character（角色）**:
-主控角色（isPlayer=true，缺省 C0）与 NPC 的统称；所有角色状态完全同构：cid/name/gender/age/personality/reaction/location/timer/group/initiative/level/omniscience/isPlayer/channel/acted/appearance/relations/long_term_memory/systemTags/vars（**cid = 自身 CID 字符串，建角时物化（= manifest.id）、系统只读**（deltas/varWrite 拒写），投影视图呈 characters 根 `cid` 系统末端（`{characters[*].cid}` 可被路径调用、可被 vars-tags 附加规则瞄准）；appearance = 在场位，见同名词条；relations = `{cid, name?, impression?}[]` 数组，消费侧按元素 cid 字段匹配；固有 TAG 不在顶层，存变量树 `vars.attachtags` 末端；systemTags = 系统末端内容侧 TAG 侧车，系统分支末端路径（数组层用 `键[下标]` 语法）→ {name, level}[]，只经直编修改）。角色决策包：`inner` 必填（内心活动与意图），`action` 与 `dialogue` 至少其一，关系实际变化时追加 `relations`，调度指令追加 `markers`，`visibility` 声明可见域（A = 只对同频道 / B = 只对同地，缺省 = 组内全体；条目级 TAG 挂载由程序按焊死映射派生，见 Working Set 词条）；角色决策不含时长，Span 仅供 GM 裁决包 `durations` 字段。
+主控角色（isPlayer=true，缺省 C0）与 NPC 的统称；所有角色状态完全同构：cid/name/gender/age/personality/reaction/location/timer/group/initiative/level/bonus/omniscience/isPlayer/channel/acted/appearance/relations/long_term_memory/systemTags/vars（**cid = 自身 CID 字符串，建角时物化（= manifest.id）、系统只读**（deltas/varWrite 拒写），投影视图呈 characters 根 `cid` 系统末端（`{characters[*].cid}` 可被路径调用、可被 vars-tags 附加规则瞄准）；appearance = 在场位，见同名词条；relations = `{cid, name?, impression?}[]` 数组，消费侧按元素 cid 字段匹配；固有 TAG 不在顶层，存变量树 `vars.attachtags` 末端；systemTags = 系统末端内容侧 TAG 侧车，系统分支末端路径（数组层用 `键[下标]` 语法）→ {name, level}[]，只经直编修改）。角色决策包：`inner` 必填（内心活动与意图），`action` 与 `dialogue` 至少其一，关系实际变化时追加 `relations`，调度指令追加 `markers`，`visibility` 声明可见域（A = 只对同频道 / B = 只对同地，缺省 = 组内全体；条目级 TAG 挂载由程序按焊死映射派生，见 Working Set 词条）；角色决策不含时长，Span 仅供 GM 裁决包 `durations` 字段。
 _Avoid_: 仅指 NPC；通用 `changes` 字段
 
 **isPlayer**:
 角色变量，标记该角色当前由玩家操控；`await_player` 一律按 isPlayer 判定，不硬编码 CID——为切换扮演对象、多人操控角色预留。
 
 **Character Level（角色等级）**:
-角色必备变量容器 `{current, upgraded}`——`current` 是当前等级（number，无上限，取决于世界观设计；事实字段，可经 delta 写）；`upgraded` 是"已兑现奖励的等级"账本（机制唯一写，开局 = current）。与地点等级（Location Level）的错位（对数比，见 Incident）是突发事件命中评估与良恶/程度判定的自变量。与 TAG 的挂载等级（TAG Level，1-7）无关，是两条独立轴。
+角色必备变量容器 `{current, upgraded}`——`current` 是当前等级（number，无上限，取决于世界观设计；事实字段，可经 delta 写）；`upgraded` 是"已兑现奖励的等级"账本（机制唯一写，开局 = current）。与地点等级（Location Level）的错位（对数比，见 Incident）是突发事件命中评估与良恶/程度判定的自变量。与 TAG 的挂载等级（TAG Level，1-7）无关，是两条独立轴。有未兑现等级（current > upgraded）时，tags 池 union 的 `upgradable` 项把固定系统 TAG「升级」并入池（提示词据此注入升级语法）。
 _Avoid_: 裸"等级"——三义词必须区分：角色等级 / 地点等级 / 挂载等级
+
+**Experience（经验）**:
+作者变量（世界包模板声明，路径由进度配置的 `expPath` 指向），非框架字段；GM 经普通 deltas 授予。进度配置存在时，每个行动者步开始按曲线反查物化为 `level.current`；无进度配置 = 经验不被消费。
+_Avoid_: 把经验当系统字段；把经验当等级
+
+**Bonus（可分配点数）**:
+角色系统字段（number，已发未花）；升级结算时按 `(current − upgraded) × pointsPerLevel` 累加、分配时扣除；不在 manifest 中、开局 0，只由机制维护。1 点按全局 `perPoint` 换算为属性增量。
+_Avoid_: 经验（经验是作者变量，见 Experience）；属性点（点数是预算，属性增量经 perPoint 换算）
 
 **Location（地点）**:
 结构化变量 `{name, level}`——name 是 GM 裁决时赋予的自由文本（以世界包为参考、提示词管理；GM 在全员行动完后推理，会主动让剧情上在一起的角色拿到相同 name），level 是地点等级（Location Level）。同步组的"同地"判定按 name。

@@ -18,7 +18,7 @@ const PROGRESS_TEMPLATE_RAW = {
         valueType: "string_list",
         formula: {
           op: "union",
-          terms: [{ attach: [] as string[] }, { sys: "cid" }, { sys: "location" }, { sys: "channel" }],
+          terms: [{ attach: [] as string[] }, { sys: "cid" }, { sys: "location" }, { sys: "channel" }, { sys: "upgradable" }],
         },
       },
       exp: "number",
@@ -95,6 +95,8 @@ describe("进度同步：经验 → 等级", () => {
     await session.continuePipeline();
     assert.deepEqual(h.charState(session, "C1001").level, { current: 10, upgraded: 1 });
     assert.deepEqual(h.charState(session, "C0").level, { current: 10, upgraded: 1 });
+    const pool = (h.charState(session, "C1001").vars["tags"] as { value: string[] }).value;
+    assert.ok(pool.includes("升级"), "有未兑现等级 → 升级 TAG 入池");
   });
 
   it("无 progression.json = 无升级机制：经验照存，等级不变", async () => {

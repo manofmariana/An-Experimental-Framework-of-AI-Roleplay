@@ -1027,10 +1027,14 @@ export class GameSession {
       const exp = readTerminal(state.vars, parsed.template.character, cfg.expVarsPath);
       if (typeof exp !== "number" || !Number.isFinite(exp)) continue;
       const level = levelForExp(cfg.curve, exp);
-      if (level !== state.level.current) changes.push(truth.characters.writeRaw(cid, "level.current", level));
-      if (cfg.downgrade === "regrant" && level < state.level.upgraded) {
-        changes.push(truth.characters.writeRaw(cid, "level.upgraded", level));
+      let upgraded = state.level.upgraded;
+      let changed = false;
+      if (level !== state.level.current) changed = true;
+      if (cfg.downgrade === "regrant" && level < upgraded) {
+        upgraded = level;
+        changed = true;
       }
+      if (changed) changes.push(...truth.characters.setVars(cid, { level: { current: level, upgraded } }));
     }
     return changes;
   }

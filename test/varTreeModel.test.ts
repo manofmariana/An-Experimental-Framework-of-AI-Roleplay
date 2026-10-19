@@ -227,7 +227,7 @@ describe("var-tree-model：视图模型", () => {
     const tree = m.buildTree("C1001");
     const keys = tree.children.map((n) => n.key);
     assert.deepEqual(keys, [
-      "cid", "name", "gender", "age", "personality", "reaction", "level", "omniscience",
+      "cid", "name", "gender", "age", "personality", "reaction", "level", "bonus", "omniscience",
       "location", "initiative", "relations", "long_term_memory",
       "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance",
       "attachtags", "tags", "mood", "str", "double_str", "gear",
