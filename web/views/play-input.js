@@ -22,11 +22,12 @@ const PAUSE_STORAGE_KEY = "ofair-pause-options";
  * @param {(path: string) => Promise<any>} deps.api GET JSON 助手
  * @param {() => {runId: string|null, worldSetId: string}} deps.getCharsIdentity CID 数据源身份（store runId + 世界包选择器当前值）
  * @param {() => void} deps.onInputChange 输入/标记变化（play.js 重算发送按钮）
+ * @param {() => void} [deps.onMarkersChange] 标记集合变化（play.js 重算动作面板互斥）
  * @param {() => void} deps.onEnter Enter 发送
  * @param {(mode: "god"|"writing", text: string, key: string) => void} deps.onDirective 指令发送（上帝/写作；key = 槽位唯一键；play.js 接线 directive 命令，成功清空对应槽）
  * @param {() => void} deps.onPauseChanged 暂停选项变更（play.js 下发 pause_options）
  */
-export function createPlayInput({ el, api, getCharsIdentity, onInputChange, onEnter, onDirective, onPauseChanged }) {
+export function createPlayInput({ el, api, getCharsIdentity, onInputChange, onEnter, onDirective, onPauseChanged, onMarkersChange }) {
   /** 三块输入元素 {dialogue, action, inner}（mount 后非空） */
   let blockEls = null;
   /** 指令输入元素（槽位键 → input；mount 后非空；写作指令两槽 = "writing"（主控面板）与 "god_writing"（上帝面板）） */
@@ -37,6 +38,10 @@ export function createPlayInput({ el, api, getCharsIdentity, onInputChange, onEn
   let markers = [];
   let markerChipsEl = null;
   let markerFormEl = null;
+  /** 动作面板已选中动作（true 时禁止再添加与 action 互斥的标记：只允许 gm_request） */
+  let actionSelected = false;
+  /** 与 action 互斥的标记按钮（动作选中时禁用） */
+  const conflictMarkerButtons = [];
   /** 待发关系记录（DecisionPackage.relations；name/impression 至少其一才合法） */
   let relations = [];
   let relationsEl = null;
@@ -72,7 +77,14 @@ export function createPlayInput({ el, api, getCharsIdentity, onInputChange, onEn
     }
   }
 
+  function markersChanged() {
+    onInputChange();
+    if (typeof onMarkersChange === "function") onMarkersChange();
+  }
+
   function addMarker(m) {
+    // action 只能与 gm_request 共存：动作已选中时拒绝其它标记（按钮已禁用，表单入口兜底）
+    if (actionSelected && m.type !== "gm_request") return;
     if (m.type === "gm_request") markers = markers.filter((x) => x.type !== "leave");
     if (m.type === "leave") markers = markers.filter((x) => x.type !== "gm_request");
     // 单例标记去重（gm_request/leave/confirm 至多各一条）
@@ -81,7 +93,7 @@ export function createPlayInput({ el, api, getCharsIdentity, onInputChange, onEn
     }
     markers.push(m);
     renderMarkerChips();
-    onInputChange();
+    markersChanged();
   }
 
   function renderMarkerChips() {
@@ -94,7 +106,7 @@ export function createPlayInput({ el, api, getCharsIdentity, onInputChange, onEn
       x.onclick = () => {
         markers.splice(i, 1);
         renderMarkerChips();
-        onInputChange();
+        markersChanged();
       };
       chip.appendChild(x);
       markerChipsEl.appendChild(chip);
@@ -358,11 +370,13 @@ export function createPlayInput({ el, api, getCharsIdentity, onInputChange, onEn
       const b = el("button", "act marker-btn", label);
       b.onclick = () => addMarker({ type });
       markerBtns.appendChild(b);
+      if (type !== "gm_request") conflictMarkerButtons.push(b);
     }
     const recallBtn = el("button", "act marker-btn", "召回…");
     recallBtn.onclick = () => openMarkerForm("recall");
     const contactBtn = el("button", "act marker-btn", "联系…");
     contactBtn.onclick = () => openMarkerForm("contact");
+    conflictMarkerButtons.push(recallBtn, contactBtn);
     const relationBtn = el("button", "act marker-btn", "记录关系…");
     relationBtn.onclick = () => openMarkerForm("relation");
     markerBtns.append(recallBtn, contactBtn, relationBtn);
@@ -432,6 +446,17 @@ export function createPlayInput({ el, api, getCharsIdentity, onInputChange, onEn
     return JSON.stringify(pkg);
   }
 
+  /** 当前待发标记（只读副本；动作面板互斥判定用）。 */
+  function getMarkers() {
+    return [...markers];
+  }
+
+  /** 动作面板选中态联动：选中动作时禁用与 action 互斥的标记按钮（gm_request 仍可加）。 */
+  function setActionSelected(selected) {
+    actionSelected = selected === true;
+    for (const button of conflictMarkerButtons) button.disabled = actionSelected;
+  }
+
   /** runId 变化 transient 统一 reset（规则表见 play.js 头注；pauseState 保留）。 */
   function resetTransient() {
     markers = [];
@@ -442,6 +467,7 @@ export function createPlayInput({ el, api, getCharsIdentity, onInputChange, onEn
     if (blockEls) for (const k of Object.keys(blockEls)) blockEls[k].value = "";
     if (directiveEls) for (const k of Object.keys(directiveEls)) directiveEls[k].value = "";
     knownChars = [];
+    setActionSelected(false);
   }
 
   /** 指令发送成功后清空对应槽位（编排层在 command_result 后调用；按槽位键，同 mode 两槽互不影响）。 */
@@ -487,5 +513,5 @@ export function createPlayInput({ el, api, getCharsIdentity, onInputChange, onEn
     };
   }
 
-  return { mount, getMode, slotValue, buildPayload, resetTransient, clearAfterSend, clearDirective, refreshCids, setEnabled, pauseOptionsPayload };
+  return { mount, getMode, slotValue, buildPayload, resetTransient, clearAfterSend, clearDirective, refreshCids, setEnabled, pauseOptionsPayload, getMarkers, setActionSelected };
 }

@@ -2,8 +2,10 @@
  * 配置页「动作」区 DOM 层（el/api 注入，import 期零副作用）。
  *
  * 列表 + 单表单编辑：列表显示 actionId/name/description（编辑/删除），表单编辑
- * actionId（键）/name/description/target（三选一）/notice/formulas（每行一条）/
+ * actionId（键）/name/description/target（single/group）/notice/formulas（每行一条）/
  * inputs（name + path + 路径选择钮）/effects（path + 路径选择钮 + op 下拉 + expr）。
+ * 动作目录（id/name/description 与可见性 TAG）在世界变量 world.actions 维护，本编辑器
+ * 只编辑机械定义（actions.json）。
  * 保存 = 整份 PUT /api/actions（请求体由 action-editor-model.buildActionsPayload 构造，
  * 空行过滤/半填行报错等结构性预检在前端；公式闭包与路径口径以服务端 400 原文为准）；
  * 成功后重取列表并显示服务端 note（有会话「已保存」/ 无会话「新会话生效」）。
@@ -109,7 +111,9 @@ export function createActionEditor({ el, api, getWorldSetId }) {
           ? "正在编辑当前会话的档内动作表（保存后立即生效）"
           : "正在编辑世界包基线动作表（保存后新会话生效）";
       modeLine.textContent =
-        loaded.error === "" ? hint : `${hint}；路径树加载失败（${loaded.error}），路径请手输`;
+        loaded.error === ""
+          ? `${hint}；动作目录（id/name/description 与可见性 TAG）在世界变量 world.actions 维护`
+          : `${hint}；动作目录在世界变量 world.actions 维护；路径树加载失败（${loaded.error}），路径请手输`;
       if (currentId !== null && !(currentId in work)) currentId = null;
       renderList();
       if (currentId !== null) renderForm(currentId);

@@ -1,16 +1,21 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  actionConflictMarkers,
+  actionConflictReason,
   actionPanelAvailability,
+  buildActionMarker,
   characterChoices,
   phaseWaitReason,
   playerCidOf,
   targetSelectionValid,
+  visibleActionEntries,
 } from "../web/views/actions-panel-model.js";
 
 // ---------------------------------------------------------------------------
 // 游玩页动作面板纯逻辑（unit 零 IO）：玩家 CID / 目标候选（含玩家）/ 可用性闸
-// （玩家回合 + 非 interrupted + 未 action_used + 无流式）/ 目标形态校验。
+// （玩家回合 + 非 interrupted + 未 action_used + 无流式 + 无突发评估 + 无冲突标记）/
+// 目标形态（single 恰好 1、group ≥1）/ action marker 构造 / visible 顺序。
 // ---------------------------------------------------------------------------
 
 const CHARACTERS = {
@@ -43,8 +48,11 @@ describe("playerCidOf / characterChoices", () => {
 });
 
 describe("actionPanelAvailability（禁用原因）", () => {
-  it("玩家回合 / 非 interrupted / 未用过动作 → 可执行", () => {
-    assert.deepEqual(actionPanelAvailability(BASE_STATE, "C0"), { enabled: true, reason: "" });
+  it("玩家回合 / 非 interrupted / 未用过动作 / 无冲突标记 → 可附加", () => {
+    assert.deepEqual(actionPanelAvailability(BASE_STATE, "C0", { markers: [] }), {
+      enabled: true,
+      reason: "",
+    });
   });
 
   it("非玩家回合：给出等待对象文案", () => {
@@ -61,7 +69,7 @@ describe("actionPanelAvailability（禁用原因）", () => {
     assert.equal(phaseWaitReason("await_player"), "世界进行中");
   });
 
-  it("interrupted / 本回合已用过 / 流式在途 / 尚无会话 → 禁用且原因可读", () => {
+  it("interrupted / 已用过 / 流式在途 / 突发评估挂起 / 尚无会话 → 禁用且原因可读", () => {
     const interrupted = actionPanelAvailability(
       { ...BASE_STATE, pipeline: { ...BASE_STATE.pipeline, interrupted: true } },
       "C0",
@@ -95,15 +103,63 @@ describe("actionPanelAvailability（禁用原因）", () => {
   });
 });
 
-describe("targetSelectionValid（目标形态）", () => {
-  it("none 无目标；character 恰好 1；characters ≥1", () => {
-    assert.equal(targetSelectionValid("none", []), true);
-    assert.equal(targetSelectionValid("none", ["C0"]), false);
-    assert.equal(targetSelectionValid("character", []), false);
-    assert.equal(targetSelectionValid("character", ["C0"]), true);
-    assert.equal(targetSelectionValid("character", ["C0", "C1001"]), false);
-    assert.equal(targetSelectionValid("characters", []), false);
-    assert.equal(targetSelectionValid("characters", ["C0", "C1001"]), true);
+describe("标记互斥（action 只能与 gm_request 共存）", () => {
+  it("冲突识别：leave/contact/recall/confirm；gm_request 不冲突", () => {
+    assert.deepEqual(actionConflictMarkers([{ type: "gm_request" }]), []);
+    assert.deepEqual(actionConflictMarkers([]), []);
+    assert.deepEqual(
+      actionConflictMarkers([{ type: "leave" }, { type: "contact" }, { type: "recall" }, { type: "confirm" }]),
+      ["leave", "contact", "recall", "confirm"],
+    );
+  });
+
+  it("已选冲突标记 → 面板禁用并给出可读提示", () => {
+    const availability = actionPanelAvailability(BASE_STATE, "C0", {
+      markers: [{ type: "leave" }],
+    });
+    assert.equal(availability.enabled, false);
+    assert.match(availability.reason, /离开/);
+    assert.match(actionConflictReason([{ type: "leave" }]), /互斥|只能与 GM 请求共存/);
+    assert.equal(actionConflictReason([{ type: "gm_request" }]), "");
+  });
+});
+
+describe("targetSelectionValid / buildActionMarker", () => {
+  it("single 恰好 1；group ≥1；未知形态 false", () => {
+    assert.equal(targetSelectionValid("single", []), false);
+    assert.equal(targetSelectionValid("single", ["C0"]), true);
+    assert.equal(targetSelectionValid("single", ["C0", "C1001"]), false);
+    assert.equal(targetSelectionValid("group", []), false);
+    assert.equal(targetSelectionValid("group", ["C0", "C1001"]), true);
     assert.equal(targetSelectionValid("unknown", ["C0"]), false);
+  });
+
+  it("marker 构造：目标合法才产出唯一 action 标记", () => {
+    assert.deepEqual(buildActionMarker("attack", "single", ["C1001"]), {
+      type: "action",
+      actionId: "attack",
+      targetIds: ["C1001"],
+    });
+    assert.equal(buildActionMarker("attack", "single", []), null);
+    assert.equal(buildActionMarker("attack", "single", ["C0", "C1001"]), null);
+    assert.equal(buildActionMarker("", "single", ["C0"]), null);
+    assert.deepEqual(buildActionMarker("barrage", "group", ["C0", "C1001"]), {
+      type: "action",
+      actionId: "barrage",
+      targetIds: ["C0", "C1001"],
+    });
+  });
+});
+
+describe("visibleActionEntries（可见集合顺序）", () => {
+  const actions = { attack: { name: "攻击" }, guard: { name: "防御" }, unused: { name: "未列" } };
+
+  it("按 visible 顺序出条目；未列出的定义跳过；缺定义的 id 跳过", () => {
+    assert.deepEqual(visibleActionEntries(actions, ["guard", "attack", "missing"]), [
+      ["guard", actions.guard],
+      ["attack", actions.attack],
+    ]);
+    assert.deepEqual(visibleActionEntries(actions, []), []);
+    assert.deepEqual(visibleActionEntries(null, ["attack"]), []);
   });
 });

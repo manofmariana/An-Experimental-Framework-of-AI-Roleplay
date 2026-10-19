@@ -3,7 +3,7 @@
     "attack": {
       "name": "攻击",
       "description": "对一名角色发起一次物理攻击，伤害 = max(1, 1d6 + 攻击力 - 目标防御)。",
-      "target": "character",
+      "target": "single",
       "inputs": [
         {
           "name": "atk",

@@ -737,6 +737,10 @@ button.act.danger:disabled { opacity: 0.4; }
   gap: 4px;
 }
 #play .action-name { color: #d7dce2; font-size: 13px; }
+#play .action-head { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+#play .action-block.selected { border-color: #3a6ea5; }
+#play .action-hint { font-size: 11px; }
+#play .action-clear { align-self: flex-start; }
 #play .action-desc { font-size: 12px; }
 #play .action-targets { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 #play .action-target { display: inline-flex; gap: 4px; align-items: center; color: #9aa3af; font-size: 12px; }

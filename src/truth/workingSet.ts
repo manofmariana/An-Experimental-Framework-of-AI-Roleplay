@@ -10,7 +10,8 @@
  * 通知条目 = {id, author:"system", notice, tags}：标记（gm_request/leave/recall/contact）
  * 与自定义动作（action）的程序生成注入镜像；标记载荷纯结构化参数、无文本（文案由投影层
  * 机械组装 + 占位符模板渲染），动作载荷另携动作身份与已渲染文案（演员名/目标名已替换，
- * 不含定义、公式、骰点）。id 同 type 固定复用（临时内容、昙花一现——同类型后来者居上）；
+ * 不含定义、公式、骰点）。标记类 id 同 type 固定复用，动作类 id 按 actor 区分
+ * （notice:action:{cid}，同轮多个角色动作互不覆盖；临时内容、昙花一现——同 ID 后来者居上）；
  * 生命周期随工作集清算。标记机制本身（触发 GM/邀请投影）与通知条目并行，互不替代。
  *
  * 指令条目 = {id, author, directive:{mode:"god"|"writing", text}, tags}：玩家元层指令
@@ -132,9 +133,14 @@ export function isDirectiveEntry(entry: WorkingSetEntry): entry is WorkingSetDir
   return "directive" in entry;
 }
 
-/** 通知条目固定 ID（同 type 复用）。 */
+/** 通知条目固定 ID（标记类同 type 复用；动作通知按 actor 区分，见 actionNoticeIdOf）。 */
 export function noticeIdOf(type: WorkingSetNoticeType): string {
   return `notice:${type}`;
+}
+
+/** 动作通知条目 ID：按 actor 区分（同轮多个角色动作互不覆盖）。 */
+export function actionNoticeIdOf(actor: string): string {
+  return `notice:action:${actor}`;
 }
 
 /** 指令条目固定 ID（同 mode 复用）。 */
@@ -177,7 +183,7 @@ export function noticeTagsOf(notice: WorkingSetNotice): TagMountRef[] {
 }
 
 /**
- * 动作通知条目构造（纯函数）：id 固定 notice:action，author = system，
+ * 动作通知条目构造（纯函数）：id 按 actor 区分（notice:action:{cid}），author = system，
  * 载荷 = 动作身份 + 已渲染文案；TAG 挂载走焊死映射（动作 = {vis@1}）。
  */
 export function actionNoticeEntryOf(params: {
@@ -195,7 +201,7 @@ export function actionNoticeEntryOf(params: {
     actionName: params.actionName,
     text: params.text,
   };
-  return { id: noticeIdOf("action"), author: "system", notice, tags: noticeTagsOf(notice) };
+  return { id: actionNoticeIdOf(params.actor), author: "system", notice, tags: noticeTagsOf(notice) };
 }
 
 /**
@@ -226,6 +232,8 @@ export function noticesOfMarkers(actor: string, markers: readonly Marker[]): Wor
       }
       case "confirm":
         break; // 应答本身，不生成通知
+      case "action":
+        break; // 动作通知由结算层生成（文案需演员名/目标名，id 按 actor 区分）
     }
   }
   return out;

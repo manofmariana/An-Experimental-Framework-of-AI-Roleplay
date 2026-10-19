@@ -143,6 +143,7 @@ const inputView = createPlayInput({
   // CID 数据源身份：store runId + 世界包选择器当前值（worldSel 在 renderPlay 建立）
   getCharsIdentity: () => ({ runId: S().runId, worldSetId: worldSel?.value ?? "" }),
   onInputChange: () => refreshSend(),
+  onMarkersChange: () => actionsView.refresh(),
   onEnter: () => doSend(),
   onDirective: (mode, text, key) => {
     // 发送成功才清空对应槽位；失败由 sendCmd 错误行可见
@@ -151,11 +152,15 @@ const inputView = createPlayInput({
   onPauseChanged: () => sendPauseOptions(),
 });
 
-// 动作面板（动作定义经 GET /api/actions 取数；可用性从 store 现算）
+// 动作面板（目录动作附加到本次行动：可见集合经 GET /api/actions 取数；互斥与可用性从 store 现算）
 const actionsView = createActionsPanel({
   el,
   getState: S,
-  sendCommand: (type, fields) => protocol.sendCommand(type, fields),
+  getMarkers: () => inputView.getMarkers(),
+  onSelectionChange: (selected) => {
+    inputView.setActionSelected(selected);
+    refreshSend();
+  },
 });
 
 // ---------------------------------------------------------------------------
@@ -184,7 +189,7 @@ async function refreshActions() {
   try {
     const data = await api("/api/actions");
     if (S().runId !== runId) return; // 晚到弃写（会话已切换）
-    actionsView.setActions(data?.actions ?? {});
+    actionsView.setActions(data?.actions ?? {}, data?.visible ?? []);
   } catch (err) {
     if (S().runId !== runId) return;
     actionsView.setError(`动作列表加载失败：${err.message}`);
@@ -310,7 +315,9 @@ function refreshSend() {
   if (!sendBtn) return;
   // 上帝模式 = 指令通道（各槽自带发送钮），无主决策包可发——主发送钮收起
   sendBtn.style.display = inputView.getMode() === "god" ? "none" : "";
-  sendBtn.disabled = !canInputNow || inputView.buildPayload() === null;
+  // 动作选择未选全目标时不可发送（面板保留选择，等目标补齐）
+  const actionIncomplete = actionsView.hasSelection() && actionsView.getMarker() === null;
+  sendBtn.disabled = !canInputNow || inputView.buildPayload() === null || actionIncomplete;
 }
 
 function updatePermission() {
@@ -354,19 +361,37 @@ function sendPauseOptions() {
 }
 
 function send(text) {
-  sendCmd("player_input", { text });
+  return sendCmd("player_input", { text });
 }
 
 const doSend = () => {
   const text = inputView.buildPayload();
   if (text === null) return;
+  // 动作面板：有选中动作但目标未选全 → 不发送（面板提示已显示）
+  if (actionsView.hasSelection() && actionsView.getMarker() === null) return;
+  const marker = actionsView.getMarker();
+  let payloadText = text;
+  if (marker !== null) {
+    // 并入决策包 markers（action 至多一个；输入区互斥保证无 leave/contact/recall/confirm）
+    const pkg = JSON.parse(text);
+    const markers = Array.isArray(pkg.markers) ? pkg.markers.filter((m) => m?.type !== "action") : [];
+    pkg.markers = [...markers, marker];
+    payloadText = JSON.stringify(pkg);
+  }
   // 写作指令捆绑主提交：先行入队（单 socket 保序，先于本轮 GM/正文生效）；清空归 clearAfterSend
   const writing = inputView.slotValue("writing");
   if (writing !== "") sendCmd("directive", { mode: "writing", text: writing });
-  streamView.appendSelfCard(text);
-  send(text);
+  streamView.appendSelfCard(payloadText);
+  const sent = send(payloadText);
   inputView.clearAfterSend();
   refreshSend();
+  // 发送成功才清动作选择；失败保留选择（错误行由 sendCmd catch 显示）
+  sent
+    .then(() => {
+      actionsView.resetAfterSend();
+      refreshSend();
+    })
+    .catch(() => {});
 };
 
 /** 供会话页调用的原始命令通道：load_session 应答 promise 按 requestId 精确关联，

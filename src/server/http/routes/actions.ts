@@ -1,10 +1,13 @@
 /**
  * actions 域路由（自定义动作定义读写）。
- * 双模式（与 prompts 同判据）：有活跃会话 → GET 读档内副本（GET 的 actions 段 = 动作表，
- * PUT 按档内变量模板校验后经 SessionCoordinator 直编命令入队 + CommitExecutor 落盘，立即生效）；
- * 无活跃会话 → 读写世界包基线（?set= 定位包，缺省 DEFAULT_WORLD_SET，包不存在 →
- * WORLD_SET_NOT_FOUND 404；缺 actions.json = 空动作表；包内文件 IO 在 resources/worldRepository，
- * 保存后 markStale 新会话生效）。
+ * 双模式（与 prompts 同判据）：有活跃会话 → GET 读档内副本（actions 段 = 动作定义、visible =
+ * 世界目录按玩家 TAG/condition 过滤后的动作 id；PUT 按档内变量模板校验后经 SessionCoordinator
+ * 直编命令入队 + CommitExecutor 落盘，立即生效）；无活跃会话 → 读写世界包基线（?set= 定位包，
+ * 缺省 DEFAULT_WORLD_SET，包不存在 → WORLD_SET_NOT_FOUND 404；缺 actions.json = 空动作表；
+ * visible = 全部定义 id；包内文件 IO 在 resources/worldRepository，保存后 markStale 新会话生效）。
+ *
+ * 目录（world.actions）由世界变量树维护，编辑器只编辑机械定义；加载期/整代提交时做
+ * 目录 × 定义的 id 集合交叉校验（truth/actionCatalog）。
  *
  * 校验：整份 {actions: {actionId: 定义}} 交 parseActionsFile（形状闸 + 公式编译/闭包 +
  * 绝对真值路径口径），失败 400 零落盘。GET 包基线只过形状闸（不依赖变量模板）。
@@ -61,16 +64,19 @@ export function actionRoutes(deps: ApiDeps): Route[] {
       method: "GET",
       pattern: "/api/actions",
       handler: ({ url }) => {
-        // 档内模式：动作表 = 已提交 actions.json 副本（随整代提交冻结）
-        const active = deps.coordinator.activeActions();
-        if (active !== null) return { actions: active.actions, mode: "session" };
-        // 包基线模式：?set= 定位世界包；缺文件 = 空动作表
+        // 档内模式：定义 = 已提交 actions.json 副本；visible = 目录按玩家可见性过滤
+        const active = deps.coordinator.actionsView();
+        if (active !== null) {
+          return { actions: active.actions, visible: active.visible, mode: "session" };
+        }
+        // 包基线模式：?set= 定位世界包；缺文件 = 空动作表；无会话时全部定义可选
         const worldDir = resolveWorldDir(
           deps.dirs.assetsDir,
           url.searchParams.get("set") ?? undefined,
           DEFAULT_WORLD_SET,
         );
-        return { actions: readPackActions(worldDir), mode: "pack" };
+        const actions = readPackActions(worldDir);
+        return { actions, visible: Object.keys(actions), mode: "pack" };
       },
     },
     {

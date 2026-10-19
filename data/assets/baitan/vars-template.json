@@ -1,6 +1,12 @@
 {
   "world": {
-    "children": {}
+    "children": {
+      "actions": {
+        "array": {
+          "type": "action"
+        }
+      }
+    }
   },
   "character": {
     "children": {
@@ -124,6 +130,13 @@
         "describe": "string",
         "effects": "string",
         "attachtags": "string_list"
+      }
+    },
+    "action": {
+      "children": {
+        "id": "string",
+        "name": "string",
+        "description": "string"
       }
     }
   }

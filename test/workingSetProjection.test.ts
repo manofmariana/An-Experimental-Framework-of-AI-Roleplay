@@ -110,25 +110,28 @@ describe("projectWorkingSet（三切片表驱动）", () => {
 });
 
 describe("projectWorkingSet（动作通知条目重建）", () => {
-  /** action 步（执行链刚落盘的 result 形状）。 */
-  function aStep(actionId: string, text: string, targets: string[]): ProjectionStep {
-    return {
-      kind: "action",
-      result: {
-        actionId,
-        actionName: actionId === "attack" ? "攻击" : "推进",
-        actor: "C0",
-        targets,
-        results: [[1]],
-        effects: [],
-        noticeText: text,
-      },
-    };
+  /** 带 result.action 的 actor 步（动作已并入同一步）。 */
+  function stepWithAction(
+    kind: "player" | `character:${string}`,
+    decision: DecisionPackage,
+    action: {
+      actionId: string;
+      actionName: string;
+      targets: string[];
+      noticeText: string;
+    },
+  ): ProjectionStep {
+    return { kind, result: { input: decision.dialogue, decision, action } };
   }
 
-  it("action 步从 result 的动作身份与已渲染文案重建通知条目（不重新读定义）", () => {
-    const step = aStep("attack", "玩家 对 甲 使用了攻击", ["C1001"]);
-    const ws = projectWorkingSet([pStep(d1), step], PLAYER);
+  it("actor 步从 result.action 重建动作通知（id 按 actor；不重新读定义）", () => {
+    const step = stepWithAction("player", d1, {
+      actionId: "attack",
+      actionName: "攻击",
+      targets: ["C1001"],
+      noticeText: "玩家 攻击了 甲",
+    });
+    const ws = projectWorkingSet([step], PLAYER);
     assert.deepEqual(ws, [
       { cid: "C0", decision: d1 },
       actionNoticeEntryOf({
@@ -136,25 +139,61 @@ describe("projectWorkingSet（动作通知条目重建）", () => {
         targets: ["C1001"],
         actionId: "attack",
         actionName: "攻击",
-        text: "玩家 对 甲 使用了攻击",
+        text: "玩家 攻击了 甲",
       }),
     ]);
-    assert.equal(isNoticeEntry(ws[1]!), true);
+    assert.equal((ws[1] as { id: string }).id, "notice:action:C0");
   });
 
-  it("边界之后的多个 action 步：同 ID notice:action 后来者居上；回滚切片不含步则不留条目", () => {
-    const first = aStep("attack", "玩家 对 甲 使用了攻击", ["C1001"]);
-    const second = aStep("drain", "玩家 推进了世界", []);
-    const ws = projectWorkingSet([GM, first, second], PLAYER);
-    assert.equal(ws.length, 1);
-    assert.equal(isNoticeEntry(ws[0]!), true);
-    assert.equal((ws[0] as { id: string }).id, "notice:action");
-    assert.equal(projectWorkingSet([GM, first], PLAYER).length, 1);
+  it("同轮多个角色的动作通知按 actor 各留一条（互不覆盖）", () => {
+    const a = stepWithAction("character:C1001", d2, {
+      actionId: "attack",
+      actionName: "攻击",
+      targets: ["C0"],
+      noticeText: "甲 攻击了 玩家",
+    });
+    const b = stepWithAction("character:C1002", d3, {
+      actionId: "guard",
+      actionName: "防御",
+      targets: ["C1001"],
+      noticeText: "乙 防御了 甲",
+    });
+    const ws = projectWorkingSet([GM, a, b], PLAYER);
+    const notices = ws.filter((entry) => "notice" in entry) as { id: string; notice: { type: string } }[];
+    assert.deepEqual(
+      notices.map((entry) => entry.id),
+      ["notice:action:C1001", "notice:action:C1002"],
+    );
+    assert.equal(notices.every((entry) => entry.notice.type === "action"), true);
+  });
+
+  it("标记通知与动作通知同源重建（顺序 = 言行条目 → 标记通知 → 动作通知）", () => {
+    const decision = DecisionPackageSchema.parse(
+      buildDecision({ dialogue: "走", markers: [{ type: "gm_request" }] }),
+    );
+    const ws = projectWorkingSet(
+      [
+        stepWithAction("player", decision, {
+          actionId: "attack",
+          actionName: "攻击",
+          targets: ["C1001"],
+          noticeText: "玩家 攻击了 甲",
+        }),
+      ],
+      PLAYER,
+    );
+    assert.deepEqual(
+      ws.map((entry) => ("notice" in entry ? entry.id : "actor")),
+      ["actor", "notice:gm_request", "notice:action:C0"],
+    );
+  });
+
+  it("result.action 残缺（缺 noticeText/targets 非数组）→ 跳过动作通知而非抛错", () => {
+    const broken = {
+      kind: "player",
+      result: { decision: d1, action: { actionId: "x", actionName: "X", targets: "C1001" } },
+    };
+    assert.deepEqual(projectWorkingSet([broken], PLAYER), [{ cid: "C0", decision: d1 }]);
     assert.deepEqual(projectWorkingSet([GM], PLAYER), []);
-  });
-
-  it("result 残缺（缺 actionId/actor/noticeText）→ 跳过而非抛错", () => {
-    const ws = projectWorkingSet([{ kind: "action", result: { actionId: "x" } }], PLAYER);
-    assert.deepEqual(ws, []);
   });
 });

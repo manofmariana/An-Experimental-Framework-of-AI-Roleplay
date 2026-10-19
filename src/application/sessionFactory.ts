@@ -41,10 +41,11 @@ import type { ChatPort } from "../llm/chatPort.js";
 import { OpenAIChatAdapter } from "../llm/openaiChatAdapter.js";
 import { defaultDice, type DicePort } from "../ports.js";
 import { resolveUserDirectories } from "../resources/userDirectories.js";
-import { packPromptsDir, readActionsFile, readEffectsFile } from "../resources/worldRepository.js";
+import { packPromptsDir, readActionsFile, readEffectsFile, readWorldInstanceFile } from "../resources/worldRepository.js";
 import { compileIncidentConfig, type IncidentConfig } from "../scheduler/incident.js";
 import { safeSegment } from "../shared/safeSegment.js";
 import { ActionsStore } from "../truth/actionsStore.js";
+import { assertActionCatalogConsistency, readActionCatalog } from "../truth/actionCatalog.js";
 import { ArchiveStore } from "../truth/archive.js";
 import { CharactersStore, type CharacterState } from "../truth/charactersStore.js";
 import { EventsStore } from "../truth/events.js";
@@ -105,6 +106,18 @@ function loadVarsPackFiles(worldDir: string): SysStructs {
     varsTags: read("vars-tags.json") as { world: unknown; character: unknown },
     effectsRegistry: readEffectsFile(worldDir) ?? { patterns: {} },
   };
+}
+
+/**
+ * 新档初始 world 变量树：世界包 world.json（可选）按档内模板 normalize；缺文件 =
+ * 仅业务子树为空；缺 time 系统分支时补代码缺省时间（世界作者可只写业务子树）。
+ */
+function loadInitialWorldTree(worldDir: string, template: ParsedSys["template"]): Record<string, unknown> {
+  const raw = readWorldInstanceFile(worldDir) ?? {};
+  const normalized = normalizeInstance(raw, template.world, "world") as Record<string, unknown>;
+  if (normalized["time"] === undefined) normalized["time"] = defaultWorldTimeInstance();
+  readWorldTime(normalized); // time 系统分支必备回读校验（缺项/畸形 = 拒装）
+  return normalized;
 }
 
 /**
@@ -283,7 +296,7 @@ export function createGameSession(
     repo.assertNoLegacyFlat();
     revision = 0;
     parsedSys = parseSys(packVars);
-    world = new WorldStore({ time: defaultWorldTimeInstance() });
+    world = new WorldStore(loadInitialWorldTree(worldDir, parsedSys.template));
     sysStore = SysStore.initial(packVars);
     events = new EventsStore();
     characters = CharactersStore.fromManifests(manifests, startMinutes, parsedSys.template.characterVars);
@@ -296,6 +309,11 @@ export function createGameSession(
     actionsStore = new ActionsStore(readActionsFile(worldDir) ?? { actions: {} }, parsedSys.template);
   }
   characters.ensurePlayer(playerInitial, startMinutes, parsedSys.template.characterVars);
+  // 动作目录（world.actions）× 定义加载期交叉校验：新档/续档同一口径（定义空时目录可缺省/为空）
+  assertActionCatalogConsistency(
+    actionsStore.saveData().actions,
+    readActionCatalog(world.world, parsedSys.template),
+  );
 
   // 无状态 activation：三个调用规则各持对应 kind 的 ChatPort + 档内 PromptsStore（每轮
   // 激活读档内模板副本与占位符目录），单一 CharacterActivation

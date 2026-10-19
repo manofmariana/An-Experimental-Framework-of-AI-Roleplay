@@ -135,8 +135,25 @@ export const InitiativeSchema = z.object({
 export type Initiative = z.infer<typeof InitiativeSchema>;
 
 /**
+ * 动作标记：把世界变量树目录（world.actions）中的一条动作附加到本轮决策。
+ * 动作在决策规划器内与台词/内心/relations 同批结算（效果落账、action_used 置位、
+ * 工作集动作通知），不产生独立步骤；执行期按演员 TAG 二次校验目录可见性。
+ * 至多一个，且只能与 gm_request 共存（决策包级约束）。
+ */
+export const ActionMarkerSchema = z
+  .object({
+    type: z.literal("action"),
+    /** 目录/动作定义 id（world.actions 元素 id 与 actions.json 键关联） */
+    actionId: z.string().min(1),
+    /** 目标 CID 集（至少 1；按动作 target 形态再校验 single = 恰好 1 / group = ≥1） */
+    targetIds: z.array(z.string().regex(CID_PATTERN)).min(1),
+  })
+  .strict();
+export type ActionMarker = z.infer<typeof ActionMarkerSchema>;
+
+/**
  * 标记：角色/玩家输出中的结构化指令位（DecisionPackage 可选 markers 数组）。
- * 标记本身即抛、不直入工作集；程序在消费点为 gm_request/leave/recall/contact
+ * 标记本身即抛、不直入工作集；程序在消费点为 gm_request/leave/recall/contact/action
  * 生成系统通知条目入工作集（注入镜像，confirm 是应答本身不生成）。
  */
 export const MarkerSchema = z.discriminatedUnion("type", [
@@ -156,6 +173,7 @@ export const MarkerSchema = z.discriminatedUnion("type", [
     .strict(),
   /** 确认：被邀请者接受邀请（+ 首轮回复）；拒绝则不立此标记 */
   z.object({ type: z.literal("confirm") }).strict(),
+  ActionMarkerSchema,
 ]);
 export type Marker = z.infer<typeof MarkerSchema>;
 
@@ -198,7 +216,13 @@ export const DecisionPackageSchema = z.object({
 }).refine((pkg) => {
   const types = new Set((pkg.markers ?? []).map((m) => m.type));
   return !(types.has("gm_request") && types.has("leave"));
-}, { message: "gm_request 与 leave 标记互斥（二选一）" });
+}, { message: "gm_request 与 leave 标记互斥（二选一）" }).refine((pkg) => {
+  return (pkg.markers ?? []).filter((m) => m.type === "action").length <= 1;
+}, { message: "action 标记至多一个" }).refine((pkg) => {
+  const markers = pkg.markers ?? [];
+  if (!markers.some((m) => m.type === "action")) return true;
+  return markers.every((m) => m.type === "action" || m.type === "gm_request");
+}, { message: "action 标记只能与 gm_request 共存" });
 export type DecisionPackage = z.infer<typeof DecisionPackageSchema>;
 
 // ---------------------------------------------------------------------------

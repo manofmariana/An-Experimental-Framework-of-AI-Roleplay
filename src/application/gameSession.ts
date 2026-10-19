@@ -6,7 +6,9 @@
  * 调度 = 扫描角色 timer 取最小（时钟只在弹出时跳转）；单活跃组不变量——同刻多组按
  * orderGroups 串行，组内行动顺序 = initiative 变量现排（行动顺序表，acted 角色变量）；
  * 周期完成 X+1（世界变量 cycles_since_gm），X 达 N 周期末 GM，任何 GM 激活后 X 清零；
- * 标记（gm_request/leave/recall/contact/confirm）程序即时执行，全部走 StepChanges。
+ * 标记（gm_request/leave/recall/contact/confirm）程序即时执行，全部走 StepChanges；
+ * action 标记（world.actions 目录动作）在决策步内由 planActorDecision 结算（与该步同一批
+ * changes、一次提交，不产生独立动作步）。
  * 轮游标不存快照——deriveNext 从角色变量 + archive seq 序列现推（回溯零特例）；
  * phase 不落盘（v7）——pipelineInfo 一律 phaseOf(deriveNext(...)) 现算。
  * 每步：seq++ → 归档上一步（world.json 流水线 current → archive.json）→
@@ -54,14 +56,8 @@ import {
 } from "../scheduler/incident.js";
 import { InvitationProjection, type InvitationStepView } from "../scheduler/invitations.js";
 import { groupLocation, type SimChar } from "../scheduler/simulator.js";
-import {
-  ActionsStore,
-  parseActionsFile,
-  renderActionNotice,
-  type ActionPathBinding,
-  type CompiledAction,
-  type CompiledActionInput,
-} from "../truth/actionsStore.js";
+import { ActionsStore, parseActionsFile } from "../truth/actionsStore.js";
+import { isActionVisibleTo, readActionCatalog } from "../truth/actionCatalog.js";
 import { ArchiveStore, buildArchiveEntry, type ArchiveEntry } from "../truth/archive.js";
 import { CharactersStore, CharacterStateSchema, type CharacterState } from "../truth/charactersStore.js";
 import { CommitExecutor, type CommitReason } from "../truth/commitExecutor.js";
@@ -79,9 +75,7 @@ import { applyVarDeltas, cascadeDerived, varWriteDepsOf } from "../truth/varWrit
 import { normalizeInstance, readTerminal, validateSystemTags } from "../vars/tree.js";
 import { DisposedSessionError } from "../truth/validation/errors.js";
 import {
-  actionNoticeEntryOf,
   appendDirectives,
-  appendNotices,
   directiveEntryOf,
   isDirectiveEntry,
   isNoticeEntry,
@@ -106,6 +100,7 @@ import {
   type Event,
 } from "../types.js";
 import { planActorDecision, type ActorInvitationContext } from "./actorEffects.js";
+import type { ActionRuntime } from "./actionEffects.js";
 import { ProjectionBuilder, remoteCidsOf } from "./activationContexts.js";
 import { planGmAdjudication } from "./gmEffects.js";
 import {
@@ -140,14 +135,6 @@ type PlayerCommand = Extract<NextCommand, { type: "player" }>;
 type CharacterCommand = Extract<NextCommand, { type: "character" }>;
 /** GM 命令分支（stepGm 的调度上下文）。 */
 type GmCommand = Extract<NextCommand, { type: "gm" }>;
-
-/** 动作路径代入实际 CID：world → 世界根；characters → 角色作者子树（{actor}/{target} 各归其位）。 */
-function actionPathAt(binding: ActionPathBinding, actor: string, targetCid: string | null): string {
-  if (binding.root === "world") return `world.${binding.relative}`;
-  const cid = binding.role === "{target}" ? targetCid : actor;
-  if (cid === null) throw new Error(`动作路径 "${binding.path}" 需要目标，但本次执行没有目标`);
-  return `characters.${cid}.vars.${binding.relative}`;
-}
 
 /**
  * 暂停选项：自动继续 = 全部 false。
@@ -639,6 +626,37 @@ export class GameSession {
     }
   }
 
+  /** 动作结算运行时（按当前真相现建）：档内编译定义 + world.actions 目录 + 注册表 + 写值依赖。 */
+  private actionRuntime(truth: TruthStores): ActionRuntime {
+    const parsed = parseSys(truth.sys.saveData());
+    return {
+      definitions: truth.actionsStore.compiled,
+      catalog: readActionCatalog(truth.world.world, parsed.template),
+      registry: parsed.tagRegistry,
+      deps: varWriteDepsOf(parsed, new Set(Object.keys(truth.characters.all()))),
+    };
+  }
+
+  /**
+   * 统一决策规划入口（玩家/NPC/编辑重放共用）：只有存在 action 标记时才装配动作运行时，
+   * 其余决策不付目录读取成本。返回 effects 段 + 可选动作摘要。
+   */
+  private planDecision(
+    truth: TruthStores,
+    cid: string,
+    pkg: DecisionPackage,
+    invitation: ActorInvitationContext | undefined,
+  ): ReturnType<typeof planActorDecision> {
+    const hasAction = (pkg.markers ?? []).some((marker) => marker.type === "action");
+    return planActorDecision(truth, {
+      cid,
+      pkg,
+      ...(invitation !== undefined ? { invitation } : {}),
+      ...(hasAction ? { actionRuntime: this.actionRuntime(truth) } : {}),
+      rollDice: this.rollDice,
+    });
+  }
+
   /** 邀请上下文（应答步激活）：planner 输入与 result 留存（编辑重放输入）共用同一份。 */
   private invitationCtx(
     truth: TruthStores,
@@ -660,22 +678,28 @@ export class GameSession {
     const cid = this.playerCid(truth);
     const seq = this.startStep();
     const invitation = this.invitationCtx(truth, cid, cmd.invitation);
-    const setup = applyScheduleSetup(truth, cmd.setup);
-    // 邀请应答激活：timer 置当前时钟弹出（立即到期；setup 段 before = 邀请前值，拒绝时据此还原）
-    if (invitation !== undefined) setup.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
-    const pkg = this.parsePlayerInput(input) ?? { inner: input, dialogue: input };
-    const effects = planActorDecision(truth, { cid, pkg, ...(invitation !== undefined ? { invitation } : {}), rollDice: this.rollDice });
-    // 邀请应答步记邀请上下文（与角色步同形）：邀请投影增量/重建的应答判据（显式 contactSeq + accepted）
-    this.finishStep(
-      seq,
-      "player",
-      {
-        input,
-        decision: pkg,
-        ...(invitation !== undefined ? { invitation } : {}),
-      },
-      { setup, effects: effects.changes },
-    );
+    try {
+      const setup = applyScheduleSetup(truth, cmd.setup);
+      // 邀请应答激活：timer 置当前时钟弹出（立即到期；setup 段 before = 邀请前值，拒绝时据此还原）
+      if (invitation !== undefined) setup.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
+      const pkg = this.parsePlayerInput(input) ?? { inner: input, dialogue: input };
+      const effects = this.planDecision(truth, cid, pkg, invitation);
+      // 邀请应答步记邀请上下文（与角色步同形）：邀请投影增量/重建的应答判据（显式 contactSeq + accepted）
+      this.finishStep(
+        seq,
+        "player",
+        {
+          input,
+          decision: pkg,
+          ...(invitation !== undefined ? { invitation } : {}),
+          ...(effects.action !== undefined ? { action: effects.action } : {}),
+        },
+        { setup, effects: effects.changes },
+      );
+    } catch (err) {
+      // 决策解析/动作结算失败：回磁盘态（撤销 startStep 的归档位移与 setup 落账），该步拒绝/可重试
+      this.handleStepError(seq, "player", err, { changes: { setup: [], effects: [] } });
+    }
   }
 
   /** 停止处理：LLMAbortedError → 冻结当前步并整代提交；其他错误先 rehydrate 回磁盘态再抛。 */
@@ -740,8 +764,8 @@ export class GameSession {
     this.activationController = controller;
     try {
       const { raw, pkg } = await this.character.decide(host, seq, controller.signal, this.display);
-      // 统一效果规划器（与玩家步/编辑重放同一入口）：relations + 工作集 + acted/邀请应答 + 标记
-      const effects = planActorDecision(truth, { cid, pkg, ...(invitation !== undefined ? { invitation } : {}), rollDice: this.rollDice });
+      // 统一效果规划器（与玩家步/编辑重放同一入口）：relations + 工作集 + acted/邀请应答 + action + 标记
+      const effects = this.planDecision(truth, cid, pkg, invitation);
       // 邀请应答步另记邀请上下文（contactSeq/inviter/channel/preInviteTimer）——编辑重放的应答输入
       this.finishStep(
         seq,
@@ -750,6 +774,7 @@ export class GameSession {
           raw,
           decision: pkg,
           ...(invitation !== undefined ? { invitation } : {}),
+          ...(effects.action !== undefined ? { action: effects.action } : {}),
         },
         { setup, effects: effects.changes },
       );
@@ -1200,191 +1225,6 @@ export class GameSession {
   }
 
   /**
-   * 自定义动作执行（perform_action 命令）：
-   * 受理闸（无 interrupted 当前步 / LLM 不在途 / 先结算待处理突发 / 玩家回合）→ 动作存在 +
-   * 目标校验 + action_used 计次闸 → 解析输入（绝对真值路径代入实际 CID）→ 求值
-   * （一次性公式只算一次；逐目标公式用该目标的输入 + 一次性输入各投各的骰）→
-   * effects 落账（逐目标段先于一次性段，统一经 applyVarDeltas）→ action_used 置位 →
-   * 动作通知并入工作集 → 收步（kind="action"：不消耗回合、不动 acted/timer）。
-   * 任一环节失败：rehydrate 回磁盘态（含 startStep 的归档位移），整次动作不留半成品。
-   */
-  async performAction(actionId: string, targetIds?: readonly string[]): Promise<void> {
-    if (this.sys.pipeline.current?.interrupted === true) {
-      throw new Error("当前步已被停止：请先回溯或编辑补全");
-    }
-    if (this.llmBusy) throw new Error("LLM 运行中：请等待当前生成结束后再使用动作");
-    await this.drainPendingIncidentEval();
-    const cmd = this.prepareNextCommand().command; // 权限检查走统一入口
-    if (cmd.type !== "player") {
-      const waiting =
-        cmd.type === "character"
-          ? `角色 ${this.characters.get(cmd.cid).name}（${cmd.cid}）行动`
-          : cmd.type === "gm"
-            ? "GM 裁决"
-            : "正文渲染";
-      throw new Error(`现在不是玩家回合：正在等待${waiting}。请先继续、回溯或编辑`);
-    }
-    const truth = this.liveTruth();
-    const action = this.actionsStore.compiled[actionId];
-    if (action === undefined) throw new Error(`动作不存在: ${actionId}`);
-    const actor = this.playerCid(truth);
-    const actorState = truth.characters.get(actor);
-    if (actorState.action_used) throw new Error("本回合已使用过动作");
-    const targets = this.resolveActionTargets(truth, action, targetIds);
-
-    const seq = this.startStep();
-    try {
-      const parsedSys = parseSys(truth.sys.saveData());
-      const deps = varWriteDepsOf(parsedSys, new Set(Object.keys(truth.characters.all())));
-
-      // 1) 输入：一次性输入（role ≠ {target}）与逐目标输入分治；取不到有限数即整次失败
-      const readInput = (input: CompiledActionInput, targetCid: string | null): number => {
-        const cid = input.role === "{target}" ? targetCid : actor;
-        const path = actionPathAt(input, actor, targetCid);
-        const value =
-          input.root === "world"
-            ? readTerminal(truth.world.world, parsedSys.template.world, input.relative)
-            : readTerminal(truth.characters.get(cid!).vars, parsedSys.template.characterVars, input.relative);
-        if (typeof value !== "number" || !Number.isFinite(value)) {
-          throw new Error(`动作 "${action.name}" 的输入 "${input.name}"（${path}）取不到有限数值`);
-        }
-        return value;
-      };
-      const onceScope: Record<string, number> = {};
-      for (const input of action.inputs) {
-        if (input.role === "{target}") continue;
-        onceScope[input.name] = readInput(input, null);
-      }
-
-      // 2) 求值：onceFormula 只算一次（复用），其余公式逐目标各投骰
-      const onceValues = action.formulas.map((formula, index) =>
-        action.onceFormulas[index] === true ? formula.evaluate(onceScope, this.rollDice) : 0,
-      );
-      const onceResultScope: Record<string, number> = { ...onceScope };
-      for (const index of action.formulas.keys()) {
-        if (action.onceFormulas[index] !== true) continue;
-        onceResultScope[`result${index + 1}`] = onceValues[index]!;
-        if (index === 0) onceResultScope["result"] = onceValues[index]!;
-      }
-
-      // target=none：单次执行（无目标输入）；否则逐目标执行
-      const executionTargets: (string | null)[] = action.target === "none" ? [null] : [...targets];
-      const executions = executionTargets.map((targetCid) => {
-        const scope: Record<string, number> = { ...onceScope };
-        for (const input of action.inputs) {
-          if (input.role !== "{target}") continue;
-          scope[input.name] = readInput(input, targetCid);
-        }
-        const values = action.formulas.map((formula, index) =>
-          action.onceFormulas[index] === true ? onceValues[index]! : formula.evaluate(scope, this.rollDice),
-        );
-        const resultScope: Record<string, number> = { ...scope };
-        for (const [index, value] of values.entries()) resultScope[`result${index + 1}`] = value;
-        resultScope["result"] = values[0]!;
-        return { targetCid, scope: resultScope, values };
-      });
-
-      // 3) effects：逐目标段（按目标、按定义顺序）先落账，一次性段随后落一次
-      const changes: VarChange[] = [];
-      const effectLog: { path: string; op: string; value: number }[] = [];
-      const applyEffect = (
-        effect: CompiledAction["effects"][number],
-        scope: Record<string, number>,
-        targetCid: string | null,
-      ): void => {
-        const value = effect.expr.evaluate(scope, this.rollDice);
-        if (!Number.isFinite(value)) {
-          throw new Error(`动作 "${action.name}" 的效果求值结果不是有限数（表达式：${effect.expr.expr}）`);
-        }
-        const path = actionPathAt(effect, actor, targetCid);
-        changes.push(...applyVarDeltas(truth, [{ path, op: effect.op, value }], deps));
-        effectLog.push({ path, op: effect.op, value });
-      };
-      for (const execution of executions) {
-        for (const effect of action.effects) {
-          if (effect.role === "{target}") applyEffect(effect, execution.scope, execution.targetCid);
-        }
-      }
-      for (const effect of action.effects) {
-        if (effect.role !== "{target}") applyEffect(effect, onceResultScope, null);
-      }
-
-      // 4) 动作计次（本回合一次；随 effects 段落账，回溯可逆）
-      if (!truth.characters.get(actor).action_used) {
-        changes.push(...truth.characters.setVars(actor, { action_used: true }));
-      }
-
-      // 5) 工作集动作通知（id 固定 notice:action；文案已替换演员名/目标名）
-      const noticeText = renderActionNotice(
-        action.notice,
-        actorState.name,
-        targets.map((cid) => truth.characters.get(cid).name),
-      );
-      this.sys.setPipeline({
-        working_set: appendNotices(this.sys.pipeline.working_set, [
-          actionNoticeEntryOf({
-            actor,
-            targets,
-            actionId: action.id,
-            actionName: action.name,
-            text: noticeText,
-          }),
-        ]),
-      });
-
-      this.finishStep(
-        seq,
-        "action",
-        {
-          actionId: action.id,
-          actionName: action.name,
-          actor,
-          targets,
-          results: executions.map((execution) => execution.values),
-          effects: effectLog,
-          noticeText,
-        },
-        { setup: [], effects: changes },
-      );
-      this.display?.summary("action", `${action.name}：${noticeText}`);
-    } catch (err) {
-      // 写盘屏障后本步变异只改了内存：先回到磁盘上的上一 Generation，防内存/磁盘分叉
-      try {
-        this.rehydrate();
-      } catch (syncError) {
-        console.warn(`[GameSession] 错误再同步失败（内存可能已偏离磁盘）：${(syncError as Error).message}`);
-      }
-      throw err;
-    }
-  }
-
-  /**
-   * 动作目标校验：none 不允许目标（缺省/空）；character 恰好 1；characters ≥1；
-   * 去重（@ 前缀归一化）且必须存在。actor 不参与目标集校验（允许以自身为目标）。
-   */
-  private resolveActionTargets(
-    truth: TruthStores,
-    action: CompiledAction,
-    targetIds: readonly string[] | undefined,
-  ): string[] {
-    const ids = [...new Set((targetIds ?? []).map((raw) => normalizeCid(raw)))];
-    if (action.target === "none") {
-      if (ids.length > 0) throw new Error(`动作 "${action.name}" 不接受目标（target = "none"）`);
-      return [];
-    }
-    if (action.target === "character" && ids.length !== 1) {
-      throw new Error(`动作 "${action.name}" 需要恰好 1 个目标（target = "character"）`);
-    }
-    if (action.target === "characters" && ids.length < 1) {
-      throw new Error(`动作 "${action.name}" 至少需要 1 个目标（target = "characters"）`);
-    }
-    for (const cid of ids) {
-      if (truth.characters.all()[cid] === undefined) throw new Error(`动作目标不存在: ${cid}`);
-    }
-    return ids;
-  }
-
-  /**
    * 指令提交（上帝/写作指令，WS directive 命令）：指令条目并入工作集（同 mode 固定 ID
    * 复用，后来者居上），author = 主控角色 cid。一次 commitTruth 提交（revision 前移 +
    * transition 广播），不产生 archive 步。受理窗口 = 有活跃会话且 LLM 不在途
@@ -1506,7 +1346,6 @@ export class GameSession {
   editResult(text: string): void {
     const current = this.sys.pipeline.current;
     if (current === null) throw new Error("没有可编辑的当前步");
-    if (current.kind === "action") throw new Error("动作步不可编辑，请回溯");
     const edited: PipelineCurrent = { seq: current.seq, kind: current.kind, result: null, edited: true };
 
     if (current.kind === "player" || current.kind.startsWith("character:")) {
@@ -1528,12 +1367,7 @@ export class GameSession {
           isNoticeEntry(entry) ? entry.notice.actor !== cid : isDirectiveEntry(entry) ? true : entry.cid !== cid,
         ),
       });
-      const effects = planActorDecision(draft, {
-        cid,
-        pkg,
-        ...(prior?.invitation !== undefined ? { invitation: prior.invitation } : {}),
-        rollDice: this.rollDice,
-      });
+      const effects = this.planDecision(draft, cid, pkg, prior?.invitation);
       edited.result = {
         raw: text,
         decision: pkg,
@@ -1541,6 +1375,8 @@ export class GameSession {
         ...(current.kind === "player" ? { input: text } : {}),
         // 邀请上下文原样保留（再次编辑的重放输入；投影重建按已应答处理）
         ...(prior?.invitation !== undefined ? { invitation: prior.invitation } : {}),
+        // 动作标记（若有）随重投重新结算，摘要同样留存（历史/工作集重建）
+        ...(effects.action !== undefined ? { action: effects.action } : {}),
       };
       edited.changes = { setup, effects: effects.changes };
       draft.sys.setPipeline({ current: edited });
@@ -1744,6 +1580,25 @@ export class GameSession {
 
   getStats(): CacheStat[] {
     return readCacheStats(this.runId);
+  }
+
+  /**
+   * 动作编辑器/游玩面板的只读视图：
+   * - actions = 档内定义原样（编辑器只编辑机械定义）；
+   * - visible = 世界目录中按玩家角色 TAG/condition 可见的动作 id（游玩面板的可选集）。
+   */
+  actionsView(): {
+    actions: ReturnType<ActionsStore["saveData"]>["actions"];
+    visible: string[];
+  } {
+    const truth = this.liveTruth();
+    const parsed = parseSys(truth.sys.saveData());
+    const catalog = readActionCatalog(truth.world.world, parsed.template);
+    const player = this.playerCid(truth);
+    const visible = catalog.list
+      .filter((entry) => isActionVisibleTo(truth, player, entry, parsed.tagRegistry))
+      .map((entry) => entry.id);
+    return { actions: this.actionsStore.saveData().actions, visible };
   }
 
   // -------------------------------------------------------------------------

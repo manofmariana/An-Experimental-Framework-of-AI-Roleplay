@@ -155,7 +155,7 @@ describe("listRuns / readRunArtifact（存档 v7 Generation 布局）", () => {
       fs.writeFileSync(path.join(gen, "archive.json"), `{"entries":[{"seq":1,"kind":"player","result":{"input":"你好"},"changes":{"setup":[],"effects":[]}}]}`);
       fs.writeFileSync(path.join(gen, "lores.json"), `{"entries":[],"changelog":[]}`);
       fs.writeFileSync(path.join(gen, "prompts.json"), `{"templates":{},"placeholders":{}}`);
-      fs.writeFileSync(path.join(gen, "actions.json"), `{"actions":{"attack":{"name":"攻击","description":"造成伤害","target":"character","inputs":[],"formulas":["2d6"],"effects":[],"notice":"攻击"}}}`);
+      fs.writeFileSync(path.join(gen, "actions.json"), `{"actions":{"attack":{"name":"攻击","description":"造成伤害","target":"single","inputs":[],"formulas":["2d6"],"effects":[],"notice":"攻击"}}}`);
       fs.writeFileSync(path.join(gen, "sys.json"), `{"schema_version":${v},"tagRegistry":{},"varsTemplate":{},"varsTags":{"world":{},"character":{}},"cycles_since_gm":0,"gm_trigger":false,"gm_trigger_batch":null,"pipeline":{"seq":3,"working_set":[],"current":null}}`);
       fs.utimesSync(d, mtime, mtime);
     };

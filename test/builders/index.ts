@@ -63,6 +63,51 @@ export function buildVarsTemplate(): VarsTemplate {
   return parseVarsTemplate(TEST_VARS_TEMPLATE_RAW);
 }
 
+/**
+ * 带动作目录声明的测试变量模板（world.actions 结构化数组 + action 类型）：
+ * world 根沿用 TEST_VARS_TEMPLATE_RAW 的测试变量，character 根相同。
+ */
+export const ACTION_VARS_TEMPLATE_RAW = {
+  world: {
+    children: {
+      ...TEST_VARS_TEMPLATE_RAW.world.children,
+      actions: { array: { type: "action" } },
+    },
+  },
+  character: TEST_VARS_TEMPLATE_RAW.character,
+  types: {
+    action: {
+      children: {
+        id: "string",
+        name: "string",
+        description: "string",
+      },
+    },
+  },
+};
+
+/** 解析后的动作测试模板（world.actions 目录声明）。 */
+export function buildActionVarsTemplate(): VarsTemplate {
+  return parseVarsTemplate(ACTION_VARS_TEMPLATE_RAW);
+}
+
+/**
+ * 初始 world 变量树（world.json 载荷形状）：actions 目录 + 可选 time 缺省。
+ * tagsById 提供 id 末端 TAG 挂载（可见性测试）。
+ */
+export function buildWorldActionsTree(
+  ids: readonly string[],
+  tagsById: Record<string, { name: string; level: number }[]> = {},
+): Record<string, unknown> {
+  return {
+    actions: ids.map((id) => ({
+      id: { value: id, tags: tagsById[id] ?? [] },
+      name: { value: id, tags: [] },
+      description: { value: `${id} 动作`, tags: [] },
+    })),
+  };
+}
+
 /** system 类别条目（cid/channel/location）的中文描述（世界包 tags.json 同文）。 */
 const CATEGORY_ENTRY_DESCRIPTIONS: Record<string, string> = {
   cid: "角色 CID 开放类别（实例 = 现存角色 CID，实例合法性程序判定、不登记实例值）",

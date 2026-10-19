@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import { createGameSession, resumeGameSession } from "../src/application/sessionFactory.js";
 import type { GameSession } from "../src/application/gameSession.js";
 import { SaveLoadError } from "../src/truth/validation/errors.js";
+import { buildWorldActionsTree, TEST_VARS_TEMPLATE_RAW } from "./builders/index.js";
 import { SessionHarness } from "./harness/session.js";
 
 // ---------------------------------------------------------------------------
@@ -69,7 +70,7 @@ describe("resumeGameSession 新版存档", () => {
         drain: {
           name: "吸取",
           description: "按世界 HP 结算",
-          target: "none",
+          target: "single",
           inputs: [{ name: "hp", path: "world.hp" }],
           formulas: ["hp - 1"],
           effects: [{ path: "world.hp", op: "=", expr: "result" }],
@@ -80,7 +81,15 @@ describe("resumeGameSession 新版存档", () => {
     h.setupWorld(worldId, [
       { id: "C0", name: "玩家", timer: 0, isPlayer: true },
       { id: "C1001", name: "甲", timer: 0 },
-    ], { actions });
+    ], {
+      actions,
+      varsTemplate: {
+        ...TEST_VARS_TEMPLATE_RAW,
+        world: { children: { ...TEST_VARS_TEMPLATE_RAW.world.children, actions: { array: { type: "action" } } } },
+        types: { action: { children: { id: "string", name: "string", description: "string" } } },
+      },
+      world: buildWorldActionsTree(["drain"]),
+    });
     const runId = `test-resume-${process.pid}-actions`;
     fs.mkdirSync(path.join(h.saveDir, runId), { recursive: true });
     createGameSession(h.configs, runId, undefined, worldId, h.sessionOptions(runId, { rollDice: () => 10 }));
@@ -108,7 +117,7 @@ describe("resumeGameSession 新版存档", () => {
           broken: {
             name: "坏动作",
             description: "引用未声明变量",
-            target: "none",
+            target: "single",
             inputs: [],
             formulas: ["hp"],
             effects: [],

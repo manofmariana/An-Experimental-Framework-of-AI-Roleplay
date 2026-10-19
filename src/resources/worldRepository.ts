@@ -137,10 +137,21 @@ export function readEffectsFile(worldDir: string): unknown | null {
   return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
 }
 
-/** 自定义动作定义文件名（世界包可选文件；缺文件 = 空动作表）。 */
-export const ACTIONS_FILE = "actions.json";
+/** 初始世界变量树文件名（世界包可选文件；缺文件 = 仅代码缺省 time 分支）。 */
+export const WORLD_INSTANCE_FILE = "world.json";
 
-/** 读自定义动作定义原始形状（缺文件 → null，调用方按空动作表处理；JSON 损坏 → 原生解析错误）。 */
+/**
+ * 读初始 world 变量树原始形状（缺文件 → null，装配层按"仅 time 缺省实例"处理；
+ * JSON 损坏 → 原生解析错误，HTTP 层 500）。结构校验在装配点按档内模板 normalize。
+ */
+export function readWorldInstanceFile(worldDir: string): unknown | null {
+  const file = path.join(worldDir, WORLD_INSTANCE_FILE);
+  if (!fs.existsSync(file)) return null;
+  return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+}
+
+/** 自定义动作定义文件名（世界包可选文件；缺文件 = 空动作表）。 */
+export const ACTIONS_FILE = "actions.json";/** 读自定义动作定义原始形状（缺文件 → null，调用方按空动作表处理；JSON 损坏 → 原生解析错误）。 */
 export function readActionsFile(worldDir: string): unknown | null {
   const file = path.join(worldDir, ACTIONS_FILE);
   if (!fs.existsSync(file)) return null;

@@ -12,7 +12,7 @@ import { parseVarsTemplate, type VarsTemplate } from "../src/vars/template.js";
 
 // ---------------------------------------------------------------------------
 // actions.json 第八真相文件：形状闸 + 加载期语义（公式闭包/复数结果别名/一次性分类
-// 与效果闭包/路径口径/target 占位可用性/时间分支与通配禁用）+ 纯内存容器回环。unit 层零 IO。
+// 与效果闭包/路径口径/target 两值/时间分支与通配禁用）+ 纯内存容器回环。unit 层零 IO。
 // ---------------------------------------------------------------------------
 
 /** 测试模板：world 世界根 + character 作者子树（含 number 末端、非 number 末端、结构化数组）。 */
@@ -46,7 +46,7 @@ function action(overrides: Record<string, unknown> = {}): Record<string, unknown
   return {
     name: "攻击",
     description: "对目标造成伤害",
-    target: "character",
+    target: "single",
     inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
     formulas: ["2d6 + atk"],
     effects: [{ path: "characters.{target}.vars.stats.HP", op: "-=", expr: "result" }],
@@ -58,7 +58,7 @@ function action(overrides: Record<string, unknown> = {}): Record<string, unknown
 /** 双输入双公式基线（actor atk / target def；result1 逐目标、result2 一次性）。 */
 function multiAction(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return action({
-    target: "characters",
+    target: "group",
     inputs: [
       { name: "atk", path: "characters.{actor}.vars.stats.ATKP" },
       { name: "def", path: "characters.{target}.vars.stats.DEFP" },
@@ -104,9 +104,12 @@ describe("ActionsFileSchema（形状闸）", () => {
     expectShapeReject(file(action({ notice: "" })));
   });
 
-  it("target 只接受 none/character/characters", () => {
-    expectShapeReject(file(action({ target: "self" })));
-    expectShapeReject(file(action({ target: "" })));
+  it("target 只接受 single/group（旧值 none/character/characters 一律拒）", () => {
+    assert.doesNotThrow(() => parseActionsFile(file(action({ target: "single" })), template));
+    assert.doesNotThrow(() => parseActionsFile(file(action({ target: "group" })), template));
+    for (const legacy of ["none", "character", "characters", "self", ""]) {
+      expectShapeReject(file(action({ target: legacy })));
+    }
   });
 
   it("inputs 每项只允许 name/path，effects 每项只允许 path/op/expr", () => {
@@ -175,7 +178,7 @@ describe("parseActionsFile（语义闸：公式与结果别名）", () => {
     const parsed = parseActionsFile(
       file(
         multiAction({
-          target: "character",
+          target: "single",
           inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
           formulas: ["3", "atk + 1"],
           effects: [
@@ -263,7 +266,7 @@ describe("parseActionsFile（一次性公式分类）", () => {
     const parsed = parseActionsFile(
       file(
         action({
-          target: "character",
+          target: "single",
           inputs: [{ name: "def", path: "characters.{target}.vars.stats.DEFP" }],
           formulas: ["def"],
           effects: [],
@@ -278,7 +281,7 @@ describe("parseActionsFile（一次性公式分类）", () => {
     const parsed = parseActionsFile(
       file(
         action({
-          target: "character",
+          target: "single",
           inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
           formulas: ["atk - 1"],
           effects: [{ path: "characters.{actor}.vars.stats.MP", op: "-=", expr: "result" }],
@@ -293,7 +296,7 @@ describe("parseActionsFile（一次性公式分类）", () => {
     const parsed = parseActionsFile(
       file(
         action({
-          target: "none",
+          target: "group",
           inputs: [{ name: "hp", path: "world.hp" }],
           formulas: ["3", "hp - 1"],
           effects: [{ path: "world.hp", op: "=", expr: "result2" }],
@@ -310,7 +313,7 @@ describe("parseActionsFile（路径口径）", () => {
     const parsed = parseActionsFile(
       file(
         action({
-          target: "none",
+          target: "group",
           inputs: [{ name: "worldHp", path: "world.hp" }],
           formulas: ["worldHp"],
           effects: [{ path: "world.hp", op: "=", expr: "worldHp" }],
@@ -323,11 +326,29 @@ describe("parseActionsFile（路径口径）", () => {
     assert.equal(parsed.compiled["attack"]?.effects[0]?.root, "world");
   });
 
-  it("actors 占位段合法（target=none 也可用）", () => {
+  it("target 两值都允许 {target}（不再有 none 特殊分支）", () => {
+    for (const target of ["single", "group"]) {
+      const parsed = parseActionsFile(
+        file(
+          action({
+            target,
+            inputs: [{ name: "hp", path: "characters.{target}.vars.stats.HP" }],
+            formulas: ["hp"],
+            effects: [{ path: "characters.{target}.vars.stats.HP", op: "-=", expr: "result" }],
+          }),
+        ),
+        template,
+      );
+      assert.equal(parsed.compiled["attack"]?.target, target);
+      assert.equal(parsed.compiled["attack"]?.inputs[0]?.role, "{target}");
+    }
+  });
+
+  it("actors 占位段合法", () => {
     const parsed = parseActionsFile(
       file(
         action({
-          target: "none",
+          target: "single",
           inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
           formulas: ["atk"],
           effects: [],
@@ -336,43 +357,6 @@ describe("parseActionsFile（路径口径）", () => {
       template,
     );
     assert.equal(parsed.compiled["attack"]?.inputs[0]?.role, "{actor}");
-  });
-
-  it("target=none 时 {target} 不可用（inputs 与 effects 都拒）", () => {
-    expectReject(
-      action({
-        target: "none",
-        inputs: [{ name: "hp", path: "characters.{target}.vars.stats.HP" }],
-        formulas: ["hp"],
-        effects: [],
-      }),
-      /\{target\}.*target = "none"/,
-    );
-    expectReject(
-      action({
-        target: "none",
-        inputs: [],
-        formulas: ["1"],
-        effects: [{ path: "characters.{target}.vars.stats.HP", op: "-=" }],
-      }),
-      /\{target\}.*target = "none"/,
-    );
-  });
-
-  it("target=characters（复数）允许 {target}", () => {
-    const parsed = parseActionsFile(
-      file(
-        action({
-          target: "characters",
-          inputs: [{ name: "hp", path: "characters.{target}.vars.stats.HP" }],
-          formulas: ["hp"],
-          effects: [{ path: "characters.{target}.vars.stats.HP", op: "-=", expr: "result" }],
-        }),
-      ),
-      template,
-    );
-    assert.equal(parsed.compiled["attack"]?.target, "characters");
-    assert.equal(parsed.compiled["attack"]?.inputs[0]?.role, "{target}");
   });
 
   it("字面 CID 段拒绝（提示用占位段）", () => {

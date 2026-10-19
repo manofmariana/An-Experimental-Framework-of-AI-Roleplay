@@ -51,10 +51,10 @@ describe("AdjudicationPackageSchema", () => {
   });
 });
 
-describe("MarkerSchema（五标记）", () => {
+describe("MarkerSchema（六标记）", () => {
   const base = { action: "x", inner: "x" };
 
-  it("五种标记各自合法；markers 可省略", () => {
+  it("六种标记各自合法；markers 可省略", () => {
     for (const marker of [
       { type: "gm_request" },
       { type: "leave" },
@@ -62,6 +62,7 @@ describe("MarkerSchema（五标记）", () => {
       { type: "recall", target: "@C0" },
       { type: "contact", channel: "电话", targets: ["C1001", "@C1002"] },
       { type: "confirm" },
+      { type: "action", actionId: "attack", targetIds: ["C1001", "@C1002"] },
     ]) {
       const pkg = DecisionPackageSchema.parse({ ...base, markers: [marker] });
       assert.equal(pkg.markers!.length, 1);
@@ -99,5 +100,53 @@ describe("MarkerSchema（五标记）", () => {
     assert.throws(() => MarkerSchema.parse({ type: "shout" }));
     assert.throws(() => MarkerSchema.parse({ type: "leave", reason: "累了" }));
     assert.throws(() => MarkerSchema.parse({ type: "recall" }));
+  });
+});
+
+describe("ActionMarker（动作标记）", () => {
+  const base = { action: "x", inner: "x" };
+  const actionMarker = { type: "action", actionId: "attack", targetIds: ["C1001"] };
+
+  it("形状：actionId 非空、targetIds 至少 1 且为严格 CID 或 @CID", () => {
+    for (const marker of [actionMarker, { ...actionMarker, targetIds: ["@C0", "C1001"] }]) {
+      assert.deepEqual(MarkerSchema.parse(marker), marker);
+    }
+    for (const marker of [
+      { ...actionMarker, actionId: "" },
+      { ...actionMarker, targetIds: [] },
+      { ...actionMarker, targetIds: ["player"] },
+      { ...actionMarker, targetIds: ["c1001"] },
+      { ...actionMarker, extra: true },
+    ]) {
+      assert.throws(() => MarkerSchema.parse(marker));
+    }
+  });
+
+  it("每个决策包至多一个 action 标记", () => {
+    assert.doesNotThrow(() => DecisionPackageSchema.parse({ ...base, markers: [actionMarker] }));
+    assert.throws(
+      () => DecisionPackageSchema.parse({ ...base, markers: [actionMarker, actionMarker] }),
+      /action 标记至多一个/,
+    );
+  });
+
+  it("action 只能与 gm_request 共存（与 leave/contact/recall/confirm 同现即拒）", () => {
+    assert.doesNotThrow(() =>
+      DecisionPackageSchema.parse({
+        ...base,
+        markers: [{ type: "gm_request" }, actionMarker],
+      }),
+    );
+    for (const conflicting of [
+      { type: "leave" },
+      { type: "confirm" },
+      { type: "recall", target: "C1001" },
+      { type: "contact", channel: "电话", targets: ["C1001"] },
+    ]) {
+      assert.throws(
+        () => DecisionPackageSchema.parse({ ...base, markers: [actionMarker, conflicting] }),
+        /action 标记只能与 gm_request 共存/,
+      );
+    }
   });
 });

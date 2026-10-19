@@ -158,18 +158,6 @@ export class WsController {
         await coordinator.execute({ type: "directive", mode: cmd.mode, text: cmd.text, ...base });
         this.sendResult(ws, cmd);
         return;
-      case "perform_action": {
-        // 动作执行（档内动作定义 id + 目标集）：需玩家回合；runId 核对同其它 mutation
-        this.checkRunIdentity(cmd.runId);
-        const revision = await coordinator.execute({
-          type: "perform_action",
-          actionId: cmd.actionId,
-          ...(cmd.targetIds !== undefined ? { targetIds: cmd.targetIds } : {}),
-          ...base,
-        });
-        this.sendResult(ws, cmd, { revision });
-        return;
-      }
       case "new_session":
         await coordinator.execute({ type: "new_session", worldSetId: cmd.worldSetId });
         this.broadcastSnapshot();

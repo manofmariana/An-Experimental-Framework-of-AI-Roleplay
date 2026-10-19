@@ -4,7 +4,16 @@ import type { SaveSet } from "../src/truth/generationRepository.js";
 import type { ActionDefinition } from "../src/truth/actionsStore.js";
 import { SaveLoadError } from "../src/truth/validation/errors.js";
 import { validateSaveSet } from "../src/truth/validation/saveSet.js";
-import { buildCharacterState, buildEvent, buildLoreEntry, buildSaveSet, buildSysFile } from "./builders/index.js";
+import {
+  ACTION_VARS_TEMPLATE_RAW,
+  buildCharacterState,
+  buildEvent,
+  buildLoreEntry,
+  buildSaveSet,
+  buildSysFile,
+  buildWorldActionsTree,
+  buildWorldTree,
+} from "./builders/index.js";
 
 // ---------------------------------------------------------------------------
 // validateSaveSet（两级校验第二级：整档跨文件不变量）。
@@ -223,32 +232,57 @@ describe("validateSaveSet（tags 池安全网）", () => {
   });
 });
 
-describe("validateSaveSet（actions 语义闸）", () => {
+describe("validateSaveSet（actions 语义闸 + 目录交叉校验）", () => {
   const definition: ActionDefinition = {
     name: "吸取",
     description: "按世界 HP 结算",
-    target: "none",
+    target: "single",
     inputs: [{ name: "hp", path: "world.hp" }],
     formulas: ["hp - 1"],
     effects: [{ path: "world.hp", op: "=", expr: "result" }],
     notice: "世界 HP 变化",
   };
+  const actionSave = (overrides: Partial<SaveSet> = {}): SaveSet =>
+    buildSaveSet({
+      world: { ...buildWorldActionsTree(["drain"]), ...buildWorldTree() },
+      sys: buildSysFile({ varsTemplate: ACTION_VARS_TEMPLATE_RAW }),
+      actions: { actions: { drain: definition } },
+      ...overrides,
+    });
 
-  it("合法动作表通过（公式闭包 + 路径解析到 number 末端）", () => {
-    assert.doesNotThrow(() => validateSaveSet(buildSaveSet({ actions: { actions: { drain: definition } } })));
+  it("合法动作表通过（公式闭包 + 路径解析到 number 末端 + 目录 id 一致）", () => {
+    assert.doesNotThrow(() => validateSaveSet(actionSave()));
   });
 
   it("公式引用未声明标识符 → invariant", () => {
-    const save = buildSaveSet({
+    const save = actionSave({
       actions: { actions: { drain: { ...definition, formulas: ["hp + missing"] } } },
     });
     expectInvariant(save, /actions 语义校验失败.*未声明的标识符 "missing"/);
   });
 
   it("路径不可解析 → invariant", () => {
-    const save = buildSaveSet({
+    const save = actionSave({
       actions: { actions: { drain: { ...definition, inputs: [{ name: "hp", path: "world.nope" }], formulas: ["hp"] } } },
     });
     expectInvariant(save, /actions 语义校验失败.*不可解析/);
+  });
+
+  it("目录缺省而定义非空 / 目录多出或缺少 id → invariant（加载期同一口径）", () => {
+    expectInvariant(
+      buildSaveSet({
+        sys: buildSysFile({ varsTemplate: ACTION_VARS_TEMPLATE_RAW }),
+        actions: { actions: { drain: definition } },
+      }),
+      /actions 语义校验失败.*动作目录缺失/,
+    );
+    expectInvariant(
+      actionSave({ actions: { actions: { drain: definition, guard: { ...definition, name: "防御" } } } }),
+      /actions 语义校验失败.*动作目录与定义不一致/,
+    );
+    expectInvariant(
+      actionSave({ world: { ...buildWorldActionsTree(["drain", "guard"]), ...buildWorldTree() } }),
+      /actions 语义校验失败.*动作目录与定义不一致/,
+    );
   });
 });

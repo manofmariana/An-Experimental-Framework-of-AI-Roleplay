@@ -1,0 +1,206 @@
+/**
+ * 动作结算（决策包 action 标记的唯一执行入口）。
+ *
+ * 动作不再是独立命令/独立步骤：玩家、NPC 与编辑重放都经 planActorDecision 在**该步内**
+ * 结算，与该步台词/内心/relations/acted 同一批 StepChanges、一次提交。
+ *
+ * 结算顺序（与决策规划器一致）：执行期二次校验（动作存在 / 目标形态与存在性 / 目录可见性 /
+ * action_used）→ 输入取值（{actor}/{target} 代入实际 CID，绝对真值路径）→ 公式求值
+ * （一次性公式只算一次；逐目标公式用该目标的输入各投各的骰）→ effects 落账（逐目标段先于
+ * 一次性段，统一经 applyVarDeltas）→ action_used 置位 → 工作集动作通知（id 按 actor 区分）。
+ *
+ * 目录可见性 = world.actions 元素 id 末端 tags 按演员 TAG/condition 求值（truth/actionCatalog）；
+ * 不可见 = 决策解析失败（该步拒绝/重试）。动作通知文案在结算时渲染并随 result.action 留存，
+ * 供历史/工作集投影重建，不重新读取定义。
+ */
+import type { DicePort } from "../ports.js";
+import type { TagRegistry } from "../tags/registry.js";
+import type { ActionCatalog } from "../truth/actionCatalog.js";
+import { isActionVisibleTo } from "../truth/actionCatalog.js";
+import { renderActionNotice, type CompiledAction, type CompiledActionInput } from "../truth/actionsStore.js";
+import { normalizeCid } from "../truth/identity.js";
+import type { TruthStores } from "../truth/stores.js";
+import type { VarChange } from "../truth/varChanges.js";
+import { applyVarDeltas, type VarWriteDeps } from "../truth/varWrite.js";
+import { actionNoticeEntryOf, appendNotices } from "../truth/workingSet.js";
+import { readTerminal } from "../vars/tree.js";
+import type { ActionMarker } from "../types.js";
+
+/** 动作结算依赖（GameSession 每步现建：档内编译定义 + 世界目录 + 注册表 + 写值依赖）。 */
+export interface ActionRuntime {
+  definitions: Readonly<Record<string, CompiledAction>>;
+  catalog: ActionCatalog;
+  registry: TagRegistry;
+  deps: VarWriteDeps;
+}
+
+/** 动作摘要（随步骤 result.action 留存；历史卡与工作集投影重建共用）。 */
+export interface ActionSummary {
+  actionId: string;
+  actionName: string;
+  targets: string[];
+  noticeText: string;
+}
+
+/** 动作结算产物：effects 段 + 摘要（通知条目已并入 draft 工作集）。 */
+export interface ActionExecutionResult {
+  changes: VarChange[];
+  action: ActionSummary;
+}
+
+/** 动作路径代入实际 CID：world → 世界根；characters → 角色作者子树（{actor}/{target} 各归其位）。 */
+function actionPathAt(
+  binding: { root: "world" | "character"; relative: string; path: string; role: "{actor}" | "{target}" | null },
+  actor: string,
+  targetCid: string,
+): string {
+  if (binding.root === "world") return `world.${binding.relative}`;
+  const cid = binding.role === "{target}" ? targetCid : actor;
+  return `characters.${cid}.vars.${binding.relative}`;
+}
+
+/**
+ * 动作目标校验：target 两值（single = 恰好 1；group = ≥1），CID 去重（@ 前缀归一化）
+ * 且必须存在；actor 不参与目标集校验（允许以自身为目标）。
+ */
+function resolveTargets(
+  truth: TruthStores,
+  action: CompiledAction,
+  targetIds: readonly string[],
+): string[] {
+  const ids = [...new Set(targetIds.map((raw) => normalizeCid(raw)))];
+  if (action.target === "single" && ids.length !== 1) {
+    throw new Error(`动作 "${action.name}" 需要恰好 1 个目标（target = "single"）`);
+  }
+  if (action.target === "group" && ids.length < 1) {
+    throw new Error(`动作 "${action.name}" 至少需要 1 个目标（target = "group"）`);
+  }
+  for (const cid of ids) {
+    if (truth.characters.all()[cid] === undefined) throw new Error(`动作目标不存在: ${cid}`);
+  }
+  return ids;
+}
+
+/**
+ * 结算一个 action 标记：校验 → 输入 → 公式/骰 → effects → action_used → 工作集通知。
+ * 只变异传入的 draft（或 live）视图，永不持久化；提交由调用方负责。
+ */
+export function executeActionMarker(
+  truth: TruthStores,
+  params: {
+    actor: string;
+    marker: ActionMarker;
+    runtime: ActionRuntime;
+    rollDice: DicePort;
+  },
+): ActionExecutionResult {
+  const { actor, marker, runtime, rollDice } = params;
+  const action = runtime.definitions[marker.actionId];
+  if (action === undefined) throw new Error(`动作不存在: ${marker.actionId}`);
+  const entry = runtime.catalog.entries.get(marker.actionId);
+  if (entry === undefined) throw new Error(`动作目录缺少条目: ${marker.actionId}`);
+  const actorState = truth.characters.get(actor);
+  if (actorState.action_used) throw new Error("本回合已使用过动作");
+  if (!isActionVisibleTo(truth, actor, entry, runtime.registry)) {
+    throw new Error(`动作 "${action.name}" 对当前角色不可见`);
+  }
+  const targets = resolveTargets(truth, action, marker.targetIds);
+
+  const template = runtime.deps.template;
+  // 1) 输入：一次性输入（role ≠ {target}）与逐目标输入分治；取不到有限数即整次失败
+  const readInput = (input: CompiledActionInput, targetCid: string | null): number => {
+    const cid = input.role === "{target}" ? targetCid : actor;
+    if (cid === null) throw new Error(`动作 "${action.name}" 的输入 "${input.name}" 需要目标`);
+    const path = actionPathAt(input, actor, cid);
+    const value =
+      input.root === "world"
+        ? readTerminal(truth.world.world, template.world, input.relative)
+        : readTerminal(truth.characters.get(cid).vars, template.characterVars, input.relative);
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new Error(`动作 "${action.name}" 的输入 "${input.name}"（${path}）取不到有限数值`);
+    }
+    return value;
+  };
+  const onceScope: Record<string, number> = {};
+  for (const input of action.inputs) {
+    if (input.role === "{target}") continue;
+    onceScope[input.name] = readInput(input, null);
+  }
+
+  // 2) 求值：onceFormula 只算一次（复用），其余公式逐目标各投骰
+  const onceValues = action.formulas.map((formula, index) =>
+    action.onceFormulas[index] === true ? formula.evaluate(onceScope, rollDice) : 0,
+  );
+  const onceResultScope: Record<string, number> = { ...onceScope };
+  for (const index of action.formulas.keys()) {
+    if (action.onceFormulas[index] !== true) continue;
+    onceResultScope[`result${index + 1}`] = onceValues[index]!;
+    if (index === 0) onceResultScope["result"] = onceValues[index]!;
+  }
+
+  const executions = targets.map((targetCid) => {
+    const scope: Record<string, number> = { ...onceScope };
+    for (const input of action.inputs) {
+      if (input.role !== "{target}") continue;
+      scope[input.name] = readInput(input, targetCid);
+    }
+    const values = action.formulas.map((formula, index) =>
+      action.onceFormulas[index] === true ? onceValues[index]! : formula.evaluate(scope, rollDice),
+    );
+    const resultScope: Record<string, number> = { ...scope };
+    for (const [index, value] of values.entries()) resultScope[`result${index + 1}`] = value;
+    resultScope["result"] = values[0]!;
+    return { targetCid, scope: resultScope };
+  });
+
+  // 3) effects：逐目标段（按目标、按定义顺序）先落账，一次性段随后落一次
+  const changes: VarChange[] = [];
+  const applyEffect = (
+    effect: CompiledAction["effects"][number],
+    scope: Record<string, number>,
+    targetCid: string,
+  ): void => {
+    const value = effect.expr.evaluate(scope, rollDice);
+    if (!Number.isFinite(value)) {
+      throw new Error(`动作 "${action.name}" 的效果求值结果不是有限数（表达式：${effect.expr.expr}）`);
+    }
+    const path = actionPathAt(effect, actor, targetCid);
+    changes.push(...applyVarDeltas(truth, [{ path, op: effect.op, value }], runtime.deps));
+  };
+  for (const execution of executions) {
+    for (const effect of action.effects) {
+      if (effect.role === "{target}") applyEffect(effect, execution.scope, execution.targetCid);
+    }
+  }
+  for (const effect of action.effects) {
+    if (effect.role !== "{target}") applyEffect(effect, onceResultScope, targets[0]!);
+  }
+
+  // 4) 动作计次（本回合一次；随 effects 段落账，回溯可逆）
+  if (!truth.characters.get(actor).action_used) {
+    changes.push(...truth.characters.setVars(actor, { action_used: true }));
+  }
+
+  // 5) 工作集动作通知（id 按 actor 区分；文案已替换演员名/目标名）
+  const noticeText = renderActionNotice(
+    action.notice,
+    actorState.name,
+    targets.map((cid) => truth.characters.get(cid).name),
+  );
+  truth.sys.setPipeline({
+    working_set: appendNotices(truth.sys.pipeline.working_set, [
+      actionNoticeEntryOf({
+        actor,
+        targets,
+        actionId: action.id,
+        actionName: action.name,
+        text: noticeText,
+      }),
+    ]),
+  });
+
+  return {
+    changes,
+    action: { actionId: action.id, actionName: action.name, targets, noticeText },
+  };
+}

@@ -6,11 +6,13 @@
  * 反转旧 effects 后用同一规划器生成新 effects（见 gameSession.ts editResult）。
  *
  * 统一处理：working set 追加（言行条目 + 标记派生的系统通知条目）、relations、普通行动
- * acted、邀请接受/拒绝（confirm/还原 timer + 清频道）、markers（gm_request/leave/recall/
- * contact；游离 confirm 忽略）。
+ * acted、动作标记（world.actions 目录动作在该步内结算：目标/可见性/输入/公式/effects/
+ * action_used/动作通知，见 actionEffects.ts）、邀请接受/拒绝（confirm/还原 timer + 清频道）、
+ * markers（gm_request/leave/recall/contact；游离 confirm 忽略）。处理顺序 =
+ * relations → acted/邀请应答 → action → 其它标记。
  *
  * 规划器只变异传入的 draft（或 live）视图并返回常规 VarChange[]（StepChanges.effects
- * 段），永不持久化；提交由调用方负责。
+ * 段）+ 可选动作摘要；永不持久化；提交由调用方负责。
  */
 import type { DicePort } from "../ports.js";
 import { NO_INITIATIVE_BATCH } from "../scheduler/derive.js";
@@ -19,7 +21,8 @@ import { normalizeCid } from "../truth/identity.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { VarChange } from "../truth/varChanges.js";
 import { appendNotices, noticesOfMarkers } from "../truth/workingSet.js";
-import type { DecisionPackage, Marker } from "../types.js";
+import type { ActionMarker, DecisionPackage, Marker } from "../types.js";
+import { executeActionMarker, type ActionRuntime, type ActionSummary } from "./actionEffects.js";
 import {
   cleanupChannels,
   cycleCountOf,
@@ -43,12 +46,16 @@ export interface ActorDecisionContext {
   pkg: DecisionPackage;
   /** 邀请应答步携带；普通行动步省略。 */
   invitation?: ActorInvitationContext;
+  /** 动作结算依赖（pkg 含 action 标记时必填；由 GameSession 按当前真相现建）。 */
+  actionRuntime?: ActionRuntime;
   rollDice: DicePort;
 }
 
 export interface StepEffects {
   /** StepChanges.effects 段（setup 段由调度落账产生，见 scheduleEffects.applyScheduleSetup）。 */
   changes: VarChange[];
+  /** 动作摘要（step result.action 的数据源；无 action 标记时省略）。 */
+  action?: ActionSummary;
 }
 
 /** 立 GM 立即激活触发（gm_request/contact 共用）：记录触发批（角色先攻值；批完成判定见 deriveNext）。 */
@@ -130,6 +137,8 @@ function applyMarkers(truth: TruthStores, cid: string, markers: Marker[], rollDi
       }
       case "confirm":
         break; // 仅在邀请应答步生效（applyInvitationAnswer）
+      case "action":
+        break; // 动作在 applyActionMarker 中结算（本函数只处理其它标记）
     }
   }
   return changes;
@@ -202,20 +211,38 @@ function applyConfirm(truth: TruthStores, cid: string, contactSeq: number, rollD
 /**
  * 角色决策完成效应（玩家/NPC/编辑重放统一入口）：relations 落账 → 决策入工作集 →
  * acted 置位（行动顺序表；邀请应答步不置位——接受由 confirm 效应置位、拒绝不计入已行动）
- * 或邀请应答效应 → 标记执行。返回 StepChanges.effects 段。
+ * 或邀请应答效应 → action 标记结算 → 其它标记执行。返回 StepChanges.effects 段 + 动作摘要。
  */
 export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext): StepEffects {
   const changes: VarChange[] = [];
   if (ctx.pkg.relations?.length) changes.push(...draft.characters.updateRelations(ctx.cid, ctx.pkg.relations));
-  // 决策入工作集 + 标记派生的系统通知条目（纯函数镜像；同 type 固定 ID 复用，后来者居上）
+  const markers = ctx.pkg.markers ?? [];
+  const actionMarker = markers.find((marker): marker is ActionMarker => marker.type === "action");
+  const otherMarkers = markers.filter((marker) => marker.type !== "action");
+  // 决策入工作集 + 非动作标记派生的系统通知条目（纯函数镜像；同 type 固定 ID 复用，
+  // 后来者居上）。动作通知由 action 结算追加（id 按 actor 区分）。
   draft.sys.setPipeline({
     working_set: appendNotices(
       [...draft.sys.pipeline.working_set, { cid: ctx.cid, decision: ctx.pkg }],
-      noticesOfMarkers(ctx.cid, ctx.pkg.markers ?? []),
+      noticesOfMarkers(ctx.cid, otherMarkers),
     ),
   });
   if (ctx.invitation === undefined) changes.push(...draft.characters.setVars(ctx.cid, { acted: true }));
   else changes.push(...applyInvitationAnswer(draft, ctx.cid, ctx.pkg, ctx.invitation, ctx.rollDice));
-  changes.push(...applyMarkers(draft, ctx.cid, ctx.pkg.markers ?? [], ctx.rollDice));
-  return { changes };
+  let action: ActionSummary | undefined;
+  if (actionMarker !== undefined) {
+    if (ctx.actionRuntime === undefined) {
+      throw new Error("动作标记缺少结算依赖（actionRuntime）：拒绝该步");
+    }
+    const result = executeActionMarker(draft, {
+      actor: ctx.cid,
+      marker: actionMarker,
+      runtime: ctx.actionRuntime,
+      rollDice: ctx.rollDice,
+    });
+    changes.push(...result.changes);
+    action = result.action;
+  }
+  changes.push(...applyMarkers(draft, ctx.cid, otherMarkers, ctx.rollDice));
+  return action === undefined ? { changes } : { changes, action };
 }

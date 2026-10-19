@@ -11,9 +11,8 @@
 
 /** 目标形态下拉候选（与 actionsStore 的 ACTION_TARGETS 同集）。 */
 export const ACTION_TARGET_OPTIONS = [
-  { value: "none", label: "无目标（none）" },
-  { value: "character", label: "单个角色（character）" },
-  { value: "characters", label: "多个角色（characters）" },
+  { value: "single", label: "单个目标（single）" },
+  { value: "group", label: "多个目标（group）" },
 ];
 
 /** 效果算子下拉候选（与 actionsStore 的 ACTION_EFFECT_OPS 同集）。 */
@@ -33,7 +32,7 @@ export function normalizeActionFields(definition) {
   return {
     name: typeof def.name === "string" ? def.name : "",
     description: typeof def.description === "string" ? def.description : "",
-    target: TARGET_SET.has(def.target) ? def.target : "none",
+    target: TARGET_SET.has(def.target) ? def.target : "single",
     notice: typeof def.notice === "string" ? def.notice : "",
     formulasText: Array.isArray(def.formulas) ? def.formulas.join("\n") : "",
     inputs: Array.isArray(def.inputs)

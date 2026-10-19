@@ -89,7 +89,7 @@ export class SessionHarness {
   setupWorld(
     worldId: string,
     specs: CharSpec[],
-    opts?: { varsTemplate?: unknown; effects?: unknown; actions?: unknown },
+    opts?: { varsTemplate?: unknown; effects?: unknown; actions?: unknown; world?: unknown },
   ): void {
     const dir = path.join(this.assetsDir, worldId);
     fs.mkdirSync(path.join(dir, "characters"), { recursive: true });
@@ -118,6 +118,10 @@ export class SessionHarness {
     fs.writeFileSync(path.join(dir, "effects.json"), JSON.stringify(opts?.effects ?? { patterns: {} }, null, 2) + "\n");
     // 动作定义（可选世界包文件，缺省空表；装配时按档内模板解析校验）
     fs.writeFileSync(path.join(dir, "actions.json"), JSON.stringify(opts?.actions ?? { actions: {} }, null, 2) + "\n");
+    // 初始 world 变量树（可选世界包文件；缺省 = 仅代码缺省 time 分支）
+    if (opts?.world !== undefined) {
+      fs.writeFileSync(path.join(dir, "world.json"), JSON.stringify(opts.world, null, 2) + "\n");
+    }
     for (const spec of specs) {
       const file = spec.isPlayer === true
         ? path.join(dir, "player.json")

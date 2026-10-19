@@ -10,9 +10,12 @@
  * - world.<相对路径> → 世界根（template.world）；
  * - characters.{actor}.vars.<相对路径> / characters.{target}.vars.<相对路径> →
  *   角色作者子树（template.characterVars，系统声明分支天然不可写）；
- * 占位段必须独占一段且只能出现在 CID 位；{target} 仅当 target ≠ "none" 时可用；
+ * 占位段必须独占一段且只能出现在 CID 位；{target} 恒可用（target 两值都带目标）；
  * 不支持字面 CID；路径终点必须是 number 末端；时间系统分支只能经调度时钟推进；
  * 通配下标 [*] 不接受（执行期一次性落账，必须指向具体末端）。
+ *
+ * target 形态 = 两值：single = 目标集恰好 1；group = 目标集 ≥1。目标集统一由决策包
+ * action 标记给出（去重、必须存在），本模块只声明形态，不解析目标。
  *
  * formulas = 非空公式数组（按序求值）：第 i 项结果标识符 = result{i}（1 起），
  * result 是 result1 的别名；inputs 的 name 不得占用 result / result<数字>。
@@ -24,6 +27,7 @@
  * - role ≠ {target} 的效果一次性执行，expr 闭包 ⊆ 一次性 input 名 ∪ onceFormula 的结果
  *   别名（result 别名仅在 result1 为 onceFormula 时可用）。
  *
+ * 目录（world.actions）与定义按 id 关联并做加载期交叉校验（truth/actionCatalog.ts）。
  * 本模块不实现执行（无投骰/落账）；编译产物供执行链消费。
  */
 import { z } from "zod";
@@ -39,8 +43,8 @@ import {
 // 形状契约
 // ---------------------------------------------------------------------------
 
-/** 目标形态：none = 无目标；character = 单个角色；characters = 一个或多个角色。 */
-export const ACTION_TARGETS = ["none", "character", "characters"] as const;
+/** 目标形态：single = 目标集恰好 1；group = 目标集 ≥1。 */
+export const ACTION_TARGETS = ["single", "group"] as const;
 export type ActionTarget = (typeof ACTION_TARGETS)[number];
 
 /** effect 落账算子：覆盖/加/减。 */
@@ -159,15 +163,9 @@ function errorText(error: unknown): string {
 }
 
 /**
- * 校验一条绝对真值路径并解析到 number 末端。
- * target 参与 {target} 可用性判定；at 只用于报错定位。
+ * 校验一条绝对真值路径并解析到 number 末端；at 只用于报错定位。
  */
-function resolveActionPath(
-  path: string,
-  template: VarsTemplate,
-  target: ActionTarget,
-  at: string,
-): ActionPathBinding {
+function resolveActionPath(path: string, template: VarsTemplate, at: string): ActionPathBinding {
   let segments: string[];
   try {
     segments = splitVarPath(path);
@@ -207,9 +205,6 @@ function resolveActionPath(
       throw new Error(
         `${at} 路径 "${path}" 的角色段必须是 {actor} 或 {target} 占位段（不支持字面 CID，请用占位段）`,
       );
-    }
-    if (role === "{target}" && target === "none") {
-      throw new Error(`${at} 路径 "${path}" 引用了 {target}，但动作 target = "none"`);
     }
     if (segments[2] !== "vars") {
       throw new Error(`${at} 路径 "${path}" 必须形如 characters.${role}.vars.<相对路径>`);
@@ -299,7 +294,7 @@ export function parseActionsFile(raw: unknown, template: VarsTemplate): ParsedAc
       inputNames.add(input.name);
       inputs.push({
         name: input.name,
-        ...resolveActionPath(input.path, template, definition.target, inputAt),
+        ...resolveActionPath(input.path, template, inputAt),
       });
     }
 
@@ -310,17 +305,13 @@ export function parseActionsFile(raw: unknown, template: VarsTemplate): ParsedAc
       assertClosure(formula, inputNames, `${at} 的 formulas[${index}]`);
     }
 
-    // 一次性分类：无骰子且不引用任何目标输入 → 结果对全部目标相同；
-    // target = none 时只有一次执行，全部公式天然一次性（骰子也只投一次）
+    // 一次性分类：无骰子且不引用任何目标输入 → 结果对全部目标相同
     const targetInputNames = new Set(
       inputs.filter((input) => input.role === "{target}").map((input) => input.name),
     );
-    const onceFormulas =
-      definition.target === "none"
-        ? formulas.map(() => true)
-        : formulas.map(
-            (formula) => !formula.hasDice && !formula.variables.some((name) => targetInputNames.has(name)),
-          );
+    const onceFormulas = formulas.map(
+      (formula) => !formula.hasDice && !formula.variables.some((name) => targetInputNames.has(name)),
+    );
     const onceInputNames = new Set(
       inputs.filter((input) => input.role !== "{target}").map((input) => input.name),
     );
@@ -336,7 +327,7 @@ export function parseActionsFile(raw: unknown, template: VarsTemplate): ParsedAc
     const onceEffectAllowed = new Set([...onceInputNames, ...onceResultNames]);
     const effects: CompiledActionEffect[] = definition.effects.map((effect, index) => {
       const effectAt = `${at} 的 effects[${index}]`;
-      const binding = resolveActionPath(effect.path, template, definition.target, effectAt);
+      const binding = resolveActionPath(effect.path, template, effectAt);
       const expr = compileAt(effect.expr ?? "result", `${effectAt} 的 expr`);
       if (binding.role === "{target}") {
         assertClosure(expr, targetEffectAllowed, `${effectAt} 的 expr`);

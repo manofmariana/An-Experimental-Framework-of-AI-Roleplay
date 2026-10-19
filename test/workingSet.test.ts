@@ -130,7 +130,7 @@ describe("通知条目与焊死映射挂载派生（纯函数）", () => {
 });
 
 describe("动作通知条目（type: action）", () => {
-  it("actionNoticeEntryOf：id 固定 notice:action、tags = {vis@1}、载荷带动作身份与文案；过 codec", () => {
+  it("actionNoticeEntryOf：id 按 actor 区分、tags = {vis@1}、载荷带动作身份与文案；过 codec", () => {
     const entry = actionNoticeEntryOf({
       actor: "C0",
       targets: ["C1001"],
@@ -139,7 +139,7 @@ describe("动作通知条目（type: action）", () => {
       text: "玩家 对 甲 使用了攻击",
     });
     assert.deepEqual(entry, {
-      id: "notice:action",
+      id: "notice:action:C0",
       author: "system",
       notice: {
         type: "action",
@@ -167,7 +167,7 @@ describe("动作通知条目（type: action）", () => {
     );
   });
 
-  it("同 ID 后来者居上：动作通知复用 notice:action", () => {
+  it("同一 actor 的同 ID 后来者居上；不同 actor 各留一条（同轮动作互不覆盖）", () => {
     const first = actionNoticeEntryOf({ actor: "C0", targets: ["C1001"], actionId: "attack", actionName: "攻击", text: "一" });
     const second = actionNoticeEntryOf({ actor: "C0", targets: [], actionId: "drain", actionName: "推进", text: "二" });
     const merged = appendNotices([first], [second]);
@@ -175,5 +175,12 @@ describe("动作通知条目（type: action）", () => {
     const notice = (merged[0] as WorkingSetNoticeEntry).notice;
     assert.equal(notice.type, "action");
     assert.equal(notice.type === "action" ? notice.text : undefined, "二");
+
+    const other = actionNoticeEntryOf({ actor: "C1001", targets: ["C0"], actionId: "attack", actionName: "攻击", text: "三" });
+    const both = appendNotices(merged, [other]);
+    assert.deepEqual(
+      both.map((entry) => ("notice" in entry ? entry.id : "actor")),
+      ["notice:action:C0", "notice:action:C1001"],
+    );
   });
 });

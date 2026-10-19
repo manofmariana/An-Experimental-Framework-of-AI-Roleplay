@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+﻿import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -21,7 +21,7 @@ import { tempDir } from "./harness/tempDir.js";
 const ATTACK = {
   name: "攻击",
   description: "对目标造成伤害",
-  target: "character",
+  target: "single",
   inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP.current" }],
   formulas: ["max(1, 1d6 + atk)"],
   effects: [{ path: "characters.{target}.vars.stats.HP.current", op: "-=", expr: "result1" }],
@@ -83,8 +83,10 @@ function mockRes(): { res: ServerResponse; out: { status: number; text: string }
 }
 
 interface StubOptions {
-  /** null = 无活跃会话（包基线模式）。 */
+  /** null = 无活跃会话（包基线模式）；PUT 模式判定仍读 activeActions。 */
   activeActions: { actions: Record<string, unknown> } | null;
+  /** GET 档内模式的动作视图（定义 + 按玩家可见性过滤的目录 id）。省略 = 由 activeActions 推导（全部可见）。 */
+  actionsView?: { actions: Record<string, unknown>; visible: string[] } | null;
   activeSys?: unknown;
   revision?: number;
   onDirectEdit?: (payload: unknown) => void | Promise<void>;
@@ -121,6 +123,12 @@ function stubDeps(assetsDir: string, opts: StubOptions): ApiDeps {
   return {
     coordinator: {
       activeActions: () => opts.activeActions,
+      actionsView: () =>
+        opts.actionsView !== undefined
+          ? opts.actionsView
+          : opts.activeActions === null
+            ? null
+            : { actions: opts.activeActions.actions, visible: Object.keys(opts.activeActions.actions) },
       activeSys: () => opts.activeSys ?? null,
       currentRevision: opts.revision ?? 7,
       applyDirectEdit: opts.onDirectEdit ?? (() => {}),
@@ -132,18 +140,42 @@ function stubDeps(assetsDir: string, opts: StubOptions): ApiDeps {
 }
 
 describe("GET /api/actions（双模式）", () => {
-  it("有活跃会话：返回档内动作表 + mode=session", async () => {
+  it("有活跃会话：返回档内定义 + 可见目录 id + mode=session", async () => {
     const assets = makeAssets("w");
-    const handle = createApiHandler(stubDeps(assets, { activeActions: { actions: { attack: ATTACK } } }));
+    const handle = createApiHandler(
+      stubDeps(assets, {
+        activeActions: { actions: { attack: ATTACK } },
+        actionsView: { actions: { attack: ATTACK }, visible: ["attack"] },
+      }),
+    );
     const { res, out } = mockRes();
     assert.equal(await handle(mockReq("GET", "/api/actions"), res), true);
     assert.equal(out.status, 200);
-    const body = JSON.parse(out.text) as { ok: true; data: { actions: unknown; mode: string } };
+    const body = JSON.parse(out.text) as { ok: true; data: { actions: unknown; visible: string[]; mode: string } };
     assert.equal(body.ok, true);
-    assert.deepEqual(body.data, { actions: { attack: ATTACK }, mode: "session" });
+    assert.deepEqual(body.data, {
+      actions: { attack: ATTACK },
+      visible: ["attack"],
+      mode: "session",
+    });
   });
 
-  it("无活跃会话：读世界包 actions.json（?set= 定位）+ mode=pack；缺文件 = 空动作表", async () => {
+  it("档内 visible 按玩家可见性过滤（定义原样供编辑器）", async () => {
+    const assets = makeAssets("w");
+    const handle = createApiHandler(
+      stubDeps(assets, {
+        activeActions: { actions: { attack: ATTACK, secret: ATTACK } },
+        actionsView: { actions: { attack: ATTACK, secret: ATTACK }, visible: ["attack"] },
+      }),
+    );
+    const { res, out } = mockRes();
+    await handle(mockReq("GET", "/api/actions"), res);
+    const data = (JSON.parse(out.text) as { data: { actions: Record<string, unknown>; visible: string[] } }).data;
+    assert.deepEqual(Object.keys(data.actions), ["attack", "secret"], "编辑器拿到全部定义");
+    assert.deepEqual(data.visible, ["attack"], "游玩面板只拿可见 id");
+  });
+
+  it("无活跃会话：读世界包 actions.json（?set= 定位）+ mode=pack；visible = 全部定义 id；缺文件 = 空动作表", async () => {
     const root = tempDir("airp-actions-pack-");
     for (const [setId, actions] of [
       ["with-actions", { actions: { attack: ATTACK } }],
@@ -162,12 +194,16 @@ describe("GET /api/actions（双模式）", () => {
     const first = mockRes();
     await handle(mockReq("GET", "/api/actions?set=with-actions"), first.res);
     assert.equal(first.out.status, 200);
-    assert.deepEqual(JSON.parse(first.out.text).data, { actions: { attack: ATTACK }, mode: "pack" });
+    assert.deepEqual(JSON.parse(first.out.text).data, {
+      actions: { attack: ATTACK },
+      visible: ["attack"],
+      mode: "pack",
+    });
 
     const second = mockRes();
     await handle(mockReq("GET", "/api/actions?set=empty"), second.res);
     assert.equal(second.out.status, 200);
-    assert.deepEqual(JSON.parse(second.out.text).data, { actions: {}, mode: "pack" });
+    assert.deepEqual(JSON.parse(second.out.text).data, { actions: {}, visible: [], mode: "pack" });
   });
 
   it("包不存在：404 WORLD_SET_NOT_FOUND", async () => {

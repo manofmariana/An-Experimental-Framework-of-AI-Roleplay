@@ -75,6 +75,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
       case "recall": return `召回 ${m.target}`;
       case "contact": return `联系（${m.channel}）${m.targets.join("、")}`;
       case "confirm": return "确认";
+      case "action": return `动作：${m.actionId}`;
       default: return m.type;
     }
   }
@@ -92,17 +93,19 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
   }
 
   /** 决策包 → 玩家卡内容（分节 + 标记 chips）——即时渲染与 editedResult 原地重渲共用。 */
-  function playerPkgContent(pkg) {
+  function playerPkgContent(pkg, action) {
     const body = el("div", "player-card-blocks");
     for (const sec of decisionSections(pkg)) body.appendChild(sec);
+    const actionSection = actionSummarySection(action);
+    if (actionSection !== null) body.appendChild(actionSection);
     for (const m of pkg.markers ?? []) body.appendChild(el("span", "marker-chip", markerLabel(m)));
     return body;
   }
 
   /** 玩家卡内容：结构化输入（DecisionPackage JSON）分节渲染，纯文本原样显示。 */
-  function playerCardContent(text) {
+  function playerCardContent(text, action) {
     const pkg = tryParsePlayerPkg(text);
-    return pkg ? playerPkgContent(pkg) : el("span", "player-card-text", text);
+    return pkg ? playerPkgContent(pkg, action) : el("span", "player-card-text", text);
   }
 
   /** 玩家步编辑种子 = 组装的决策包 JSON（与 NPC 卡编辑同一形态）：
@@ -113,9 +116,9 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
 
   /** 玩家输入卡（标签"你"区分身份；seq > 0 时带 data-kind/seq 寻址与 "..." 菜单——
    *  原始返回/编辑与 NPC 卡同一入口（edit_result），另有回滚；历史卡显示 #N 徽标）。 */
-  function playerCard(text, seq) {
+  function playerCard(text, seq, action) {
     const card = el("div", "player-card");
-    const state = { kind: "player", text, contentEl: null };
+    const state = { kind: "player", text, action, contentEl: null };
     card._cardState = state;
     const head = el("div", "player-card-head");
     head.appendChild(el("span", "player-card-label", "你"));
@@ -137,7 +140,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
       head.appendChild(wrap);
     }
     card.appendChild(head);
-    state.contentEl = playerCardContent(text);
+    state.contentEl = playerCardContent(text, action);
     card.appendChild(state.contentEl);
     if (seq > 0) card.appendChild(el("span", "seq-badge", `#${seq}`));
     return card;
@@ -152,6 +155,15 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     sec.appendChild(el("div", "card-title", title));
     sec.appendChild(contentNode);
     return sec;
+  }
+
+  /** 动作摘要分节（决策包 action 标记的结算结果；无动作返回 null，不另立动作卡）。 */
+  function actionSummarySection(action) {
+    if (action === null || typeof action !== "object") return null;
+    if (typeof action.actionName !== "string" || typeof action.noticeText !== "string") return null;
+    const targets = Array.isArray(action.targets) ? action.targets.join("、") : "";
+    const text = `${action.actionName}${targets === "" ? "" : ` → ${targets}`} · ${action.noticeText}`;
+    return cardSection("动作", el("div", "card-action", text));
   }
 
   /** 决策包分节（行动/台词/内心想法/人际关系更新；缺省节不显示）——NPC 决策卡与玩家卡共用。 */
@@ -175,9 +187,11 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     return sections;
   }
 
-  function renderDecisionCard(pkg) {
+  function renderDecisionCard(pkg, action) {
     const card = el("div", "agent-card");
     for (const sec of decisionSections(pkg)) card.appendChild(sec);
+    const actionSection = actionSummarySection(action);
+    if (actionSection !== null) card.appendChild(actionSection);
     return card;
   }
 
@@ -262,41 +276,6 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     );
     card.appendChild(body);
     card.appendChild(el("span", "seq-badge", `#${inc.seq}`));
-    return card;
-  }
-
-  /**
-   * 动作步卡（历史回显）：标题 = 动作名、正文 = noticeText、副信息 = 目标/seq、
-   * 菜单仅「回滚」（动作步不可编辑，编辑入口不提供）。data-seq 参与重 roll 乐观清卡。
-   */
-  function actionCard(action) {
-    const card = el("div", "agent-panel panel-action");
-    card.dataset.kind = "action";
-    card.dataset.seq = String(action.seq);
-    card._cardState = { kind: "action" };
-    const head = el("div", "panel-head");
-    head.appendChild(el("span", "panel-title", action.actionName));
-    const { wrap } = makeMenu([
-      {
-        label: "回滚",
-        onclick: () => {
-          if (confirm(`回到第 ${action.seq} 步之后？其后的内容将全部丢弃。`)) {
-            sendCmd("rollback", { targetSeq: action.seq });
-          }
-        },
-      },
-    ]);
-    head.appendChild(wrap);
-    card.appendChild(head);
-    const body = el("div", "panel-body");
-    body.appendChild(el("div", "card-action", action.noticeText));
-    const targets =
-      Array.isArray(action.targets) && action.targets.length > 0
-        ? action.targets.join("、")
-        : "无目标";
-    body.appendChild(el("div", "card-meta", `目标：${targets} · 动作 #${action.seq}`));
-    card.appendChild(body);
-    card.appendChild(el("span", "seq-badge", `#${action.seq}`));
     return card;
   }
 
@@ -648,9 +627,10 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
       if (!state) return;
       const r = edited.result ?? {};
       if (r.decision) {
-        const body = playerPkgContent(r.decision);
+        const body = playerPkgContent(r.decision, r.action);
         state.contentEl.replaceWith(body);
         state.contentEl = body;
+        state.action = r.action;
       }
       if (r.raw !== undefined) state.text = r.raw;
       scrollToBottom();
@@ -674,7 +654,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     const r = edited.result ?? {};
     if (kind === "character" && r.decision) {
       state.body.textContent = "";
-      state.body.appendChild(renderDecisionCard(r.decision));
+      state.body.appendChild(renderDecisionCard(r.decision, r.action));
     } else if (kind === "gm" && r.adjudication) {
       state.body.textContent = "";
       state.body.appendChild(renderAdjudicationCard(r.adjudication));
@@ -699,7 +679,10 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
       // 卡片按 seq 归位（玩家卡可能处于一轮中间：无判定轮跨周期时角色先行、玩家后动）
       const items = [];
       if (t.playerInput) {
-        items.push({ seq: t.seqs.player ?? t.turn, node: playerCard(t.playerInput, t.seqs.player) });
+        items.push({
+          seq: t.seqs.player ?? t.turn,
+          node: playerCard(t.playerInput, t.seqs.player, t.playerAction),
+        });
       } else {
         items.push({ seq: t.turn, node: el("div", "line-info npc-round", `── NPC 世界推进 · 轮首 #${t.turn} ──`) });
       }
@@ -715,7 +698,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
           { seq: character.seq, raw: character.raw },
         );
         if (character.decision) {
-          charState.body.appendChild(renderDecisionCard(character.decision));
+          charState.body.appendChild(renderDecisionCard(character.decision, character.action));
         } else {
           charState.body.appendChild(el("div", "line-info", character.interrupted ? "（已停止，原始返回可编辑补全）" : "（无结构化决策）"));
         }
@@ -736,10 +719,6 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
       // 突发卡（一轮可多条，按 seq 参与排序）
       for (const inc of t.incidents ?? []) {
         items.push({ seq: inc.seq, node: incidentCard(inc) });
-      }
-      // 动作卡（自定义动作步，不可编辑；按 seq 参与排序）
-      for (const action of t.actions ?? []) {
-        items.push({ seq: action.seq, node: actionCard(action) });
       }
       items.sort((a, b) => a.seq - b.seq);
       for (const item of items) streamEl.appendChild(item.node);

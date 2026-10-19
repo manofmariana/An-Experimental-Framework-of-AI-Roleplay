@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import type { GameSession } from "../src/application/gameSession.js";
 import { GenerationRepository } from "../src/truth/generationRepository.js";
 import { projectCharacterTree, type CharacterProjectionInput } from "../src/vars/systemChar.js";
-import { buildAdjudication as gmPkg, buildEvent } from "./builders/index.js";
+import { buildAdjudication as gmPkg, buildEvent, buildWorldActionsTree, TEST_VARS_TEMPLATE_RAW } from "./builders/index.js";
 import { SessionHarness } from "./harness/session.js";
 
 // ---------------------------------------------------------------------------
@@ -39,10 +39,10 @@ const NO_PAUSE = { everyStep: false, beforeGm: false, afterGm: false, afterProse
 
 function makeSession(
   tag: string,
-  options?: { pause?: typeof NO_PAUSE; gm?: Record<string, unknown>; gmIntervalCycles?: number },
+  options?: { pause?: typeof NO_PAUSE; gm?: Record<string, unknown>; gmIntervalCycles?: number; worldId?: string },
 ): { session: GameSession; dir: string } {
   const runId = `run-edit-${tag}-${process.pid}`;
-  const session = h.makeSession(runId, WORLD_ID, {
+  const session = h.makeSession(runId, options?.worldId ?? WORLD_ID, {
     // 先攻 2 枚（C0=5、C1001=20）+ GM 步 fortune（每步 4 枚，良恶/程度判定只进提示词，
     // 统一填 50）。GM 步最多的用例（watermark）走 3 次 GM = 12 枚，其余用例消费前缀、
     // 富余无害（队列不校验剩余）。GM 轮后的突发命中评估在本文件用例中均无休眠组
@@ -540,19 +540,32 @@ describe("档内结构编辑（sys 根 varsTemplate 替换 = 运行期扩充模�
 });
 
 describe("动作定义编辑（actions 第八真相文件直编）", () => {
-  /** 合法动作（target=none；world.hp 为测试模板的 number 末端）。 */
+  /** 合法动作（target=single；world.hp 为测试模板的 number 末端）。 */
   const DRAIN = {
     name: "推进",
     description: "机械推进一格",
-    target: "none",
+    target: "single",
     inputs: [],
     formulas: ["1"],
     effects: [{ path: "world.hp", op: "=", expr: "result" }],
     notice: "{actor} 推进了世界",
   };
+  const ACTION_WORLD_ID = `w-edit-actions-${process.pid}`;
+  h.setupWorld(ACTION_WORLD_ID, [
+    { id: "C0", name: "玩家", timer: 0, isPlayer: true },
+    { id: "C1001", name: "甲", timer: 0 },
+  ], {
+    actions: { actions: { drain: DRAIN } },
+    varsTemplate: {
+      ...TEST_VARS_TEMPLATE_RAW,
+      world: { children: { ...TEST_VARS_TEMPLATE_RAW.world.children, actions: { array: { type: "action" } } } },
+      types: { action: { children: { id: "string", name: "string", description: "string" } } },
+    },
+    world: buildWorldActionsTree(["drain"]),
+  });
 
-  it("按档内模板校验后整体替换并随整代提交落盘；非法路径拒写且 live/磁盘零变化", () => {
-    const { session, dir } = makeSession("actions");
+  it("按档内模板校验后整体替换并随整代提交落盘；目录 id 不一致/非法路径拒写且 live/磁盘零变化", () => {
+    const { session, dir } = makeSession("actions", { worldId: ACTION_WORLD_ID });
     session.applyDirectEdit({ actions: { actions: { drain: DRAIN } } });
     const after = session.snapshot() as unknown as {
       actions: { actions: Record<string, { name: string }> };
@@ -561,8 +574,18 @@ describe("动作定义编辑（actions 第八真相文件直编）", () => {
     const loaded = new GenerationRepository(dir).loadCurrent();
     assert.equal(loaded.save.actions.actions["drain"]?.name, "推进");
 
-    // 非法路径（world.time 系统分支）→ draft 丢弃，revision/live/磁盘均不变
+    // 目录与定义 id 集合不一致（定义多出 guard）→ 整代校验拒绝，live/磁盘不变
     const revBefore = session.revision;
+    assert.throws(
+      () =>
+        session.applyDirectEdit({
+          actions: { actions: { drain: DRAIN, guard: { ...DRAIN, name: "防御" } } },
+        }),
+      /动作目录与定义不一致/,
+    );
+    assert.equal(session.revision, revBefore);
+
+    // 非法路径（world.time 系统分支）→ draft 丢弃，revision/live/磁盘均不变
     assert.throws(
       () =>
         session.applyDirectEdit({
