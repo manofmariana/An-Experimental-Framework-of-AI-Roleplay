@@ -105,7 +105,7 @@ npm install
 npm run serve        # WebUI 服务，默认 http://127.0.0.1:8787
 ```
 
-或直接运行 `Ofair-WebUI.bat`（起服务 + 自动开浏览器）。首次使用在 WebUI「配置」页填入 LLM API 密钥与模型预设（或设 `OFAIR_API_KEY` 等环境变量），然后新建会话选择示例世界包 `baitan` 即可游玩。
+或直接运行 `Ofair-WebUI.bat`（起服务 + 自动开浏览器）。首次使用在 WebUI「配置」页填入 LLM API 密钥与模型预设（或设 `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` 等环境变量），然后新建会话选择示例世界包 `baitan` 即可游玩。
 
 常用开发命令：
 
@@ -124,7 +124,7 @@ npm run test:unit / test:contract / test:application / test:integration
 - `data/assets/{setId}/` — 世界包（世界书/角色/提示词矩阵/TAG 注册表/变量模板等）；
 - `docs/` — 全部项目文档：
   - [DESIGN.md](docs/DESIGN.md) 架构基准（现行机制的唯一设计出处）——**新合作者建议从这里读起**；
-  - `CONTEXT.md` 领域词汇表；`CODEINDEX.md` 逐文件职责/IO/依赖方向；
+  - `GLOSSARY.md` 领域词汇表；`CODEINDEX.md` 逐文件职责/IO/依赖方向；
   - [ROADMAP.md](docs/ROADMAP.md) 未来计划；`adr/` 难逆决策记录；`BUGS.md` 未解 bug 登记；
 - `AGENTS.md` — 开发约定与工程纪律（AI 结对开发上下文，对人类贡献者同样适用）。
 

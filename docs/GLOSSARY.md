@@ -181,7 +181,7 @@ _Avoid_: 异步从动（不存在此类别——轮次写入是普通变量的�
 - **Event** 的可见性 = 内容侧 TAG 挂载按读者有效 TAG 集求值（常规 = cid 类挂载，GM 推理后挂载，空数组程序补全本轮行动者）；location 字段只作叙事记录，不参与感知过滤
 - **Prose** 与 **Event** 同一"存储用 CID、渲染看读者"体系：事件身份替换走 relations（renderForReader），正文指称占位符按读者分视图（玩家=称呼 / 角色=relations 过滤 / GM=称呼（@CID））
 - **时间轴与轮状态全部派生，无独立存储**：调度 = 扫描角色 Timer 取最小；组 ← timer+location/邀请；行动顺序 ← Initiative 变量（{先攻值， 组编号}）；游标与 phase ← archive 的 seq 序列推断（archive 不存 pipeline 快照）
-- **Incident** 以剩余休眠时长（**Timer** − **World Clock**）× 地点安全等级按组评估命中，命中组全员 **Timer** 对齐时钟立即到期；评估只在常规 GM 步（及正文步）结束后发生，incident 步后不评估
+- **Incident** 以剩余休眠时长（**Timer** − **World Clock**）与错位度 **D**（location level 与组内 level 几何平均的对数比）按组评估命中，命中组全员 **Timer** 对齐时钟立即到期；评估只在常规 GM 步（及正文步）结束后发生，incident 步后不评估
 - **Incident GM** 是 **GM** 身份的功能变体：同 preset 同视野、不同提示词组、slim 契约，产出 **Incident Content** 归档为 incident 步
 - **Incident Content** 是未裁决素材（同 **Working Set** 地位），派生注入目标组与常规 GM，常规 GM 结算覆盖该组时转写为 **Event** 并消解
 - **TAG** 可见性 = 对象有效 TAG 集（落盘 ∪ 程序派生，纯名称集合）× 内容侧末端挂载（{name, level}）按等级表达式求值（adr/0007）；过滤返回 matched 记号集供 **Placeholder** 分支渲染；归属问题先于过滤由抓取层解决（adr/0011）

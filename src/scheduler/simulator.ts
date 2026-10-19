@@ -220,7 +220,7 @@ export function reconcileGroups(
 }
 
 /**
- * 组位置派生（不落盘，CONTEXT「Sync Group」）：组内先攻最高者（同值取最小 CID）的
+ * 组位置派生：组内先攻最高者（同值取最小 CID）的
  * location.name；全员无先攻值时取最小 CID 成员。组不存在/无成员 → null。
  */
 export function groupLocation(chars: Record<string, SimChar>, groupId: number): string | null {
