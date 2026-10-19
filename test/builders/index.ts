@@ -64,6 +64,42 @@ export function buildVarsTemplate(): VarsTemplate {
 }
 
 /**
+ * 测试世界包的占位符覆盖：出厂模板引用的面板/物品/关系/动作目录四条目，
+ * 在测试包里改用测试模板可解析的最小定义（测试世界包没有 stats/items/actions 声明；
+ * 生产包的面板路径由各自模板保证，不经过本覆盖）。
+ */
+export const TEST_PLACEHOLDER_OVERRIDES: Record<string, unknown> = {
+  character_panel: {
+    description: "测试角色面板（仅系统字段）",
+    segments: [
+      {
+        kind: "entry",
+        pass: {
+          template: "{characters[*].name}（{characters[*].cid}）地点：{characters[*].location.name}｜等级：{characters[*].level}",
+        },
+        separator: "\n\n",
+      },
+    ],
+  },
+  character_items: {
+    description: "测试世界包无物品声明",
+    segments: [{ kind: "static", text: "（无物品）" }],
+  },
+  character_relations: {
+    description: "测试人际关系",
+    segments: [
+      {
+        kind: "entry",
+        pass: { template: "{characters[*].name} → {characters[*].relations[*].cid}" },
+        separator: "\n",
+      },
+    ],
+  },
+  action_catalog: {
+    description: "测试世界包无动作目录",
+    segments: [{ kind: "static", text: "（无可用动作）" }],
+  },
+};/**
  * 带动作目录声明的测试变量模板（world.actions 结构化数组 + action 类型）：
  * world 根沿用 TEST_VARS_TEMPLATE_RAW 的测试变量，character 根相同。
  */

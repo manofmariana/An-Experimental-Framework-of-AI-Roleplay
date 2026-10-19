@@ -172,27 +172,51 @@
       }
     ]
   },
-  "world_snapshot": {
-    "description": "世界变量树快照（纯 JSON，含 time 系统分支）",
-    "source": "world_snapshot",
+  "character_panel": {
+    "description": "角色面板（文本）：身份/地点/等级/反应/属性/固有 TAG；角色读者 = 自身，GM = 全体",
     "segments": [
       {
         "kind": "entry",
         "pass": {
-          "template": "{world_snapshot.content}"
-        }
+          "template": "{characters[*].name}（{characters[*].cid}）\n性别：{characters[*].gender}｜年龄：{characters[*].age}\n性格：{characters[*].personality}\n地点：{characters[*].location.name}（地点等级 {characters[*].location.level}）\n反应：{characters[*].reaction}｜等级：{characters[*].level}｜全知权重：{characters[*].omniscience}\n属性（基础/上限/当前）：HP {characters[*].stats.HP.origin}/{characters[*].stats.HP.max}/{characters[*].stats.HP.current}｜MP {characters[*].stats.MP.origin}/{characters[*].stats.MP.max}/{characters[*].stats.MP.current}｜ATKP {characters[*].stats.ATKP.origin}/{characters[*].stats.ATKP.max}/{characters[*].stats.ATKP.current}｜ATKM {characters[*].stats.ATKM.origin}/{characters[*].stats.ATKM.max}/{characters[*].stats.ATKM.current}｜DEFP {characters[*].stats.DEFP.origin}/{characters[*].stats.DEFP.max}/{characters[*].stats.DEFP.current}｜DEFM {characters[*].stats.DEFM.origin}/{characters[*].stats.DEFM.max}/{characters[*].stats.DEFM.current}｜PENP {characters[*].stats.PENP.origin}/{characters[*].stats.PENP.max}/{characters[*].stats.PENP.current}｜PENM {characters[*].stats.PENM.origin}/{characters[*].stats.PENM.max}/{characters[*].stats.PENM.current}\n固有 TAG：{characters[*].attachtags}"
+        },
+        "separator": "\n\n"
       }
     ]
   },
-  "snapshot": {
-    "description": "角色完整状态快照（纯 JSON；角色 = 自身，GM = 全体）",
-    "source": "snapshot",
+  "character_items": {
+    "description": "角色物品列表（角色读者 = 自身，GM = 全体）",
     "segments": [
       {
         "kind": "entry",
         "pass": {
-          "template": "{snapshot.content}"
-        }
+          "template": "{characters[*].name}｜{characters[*].items[*].name} ×{characters[*].items[*].count}：{characters[*].items[*].describe}（效果：{characters[*].items[*].effects}）"
+        },
+        "separator": "\n"
+      }
+    ]
+  },
+  "character_relations": {
+    "description": "角色人际关系（角色读者 = 自身，GM = 全体）",
+    "segments": [
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "{characters[*].name} → {characters[*].relations[*].cid}（{characters[*].relations[*].name}）：{characters[*].relations[*].impression}"
+        },
+        "separator": "\n"
+      }
+    ]
+  },
+  "action_catalog": {
+    "description": "可见动作目录（world.actions；id 末端 TAG 不可见的条目整条丢弃）",
+    "segments": [
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "[{world.actions[*].id}] {world.actions[*].name}：{world.actions[*].description}（群体目标：{world.actions[*].group}）"
+        },
+        "separator": "\n"
       }
     ]
   },

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   assertActionCatalogConsistency,
-  filterActionCatalogForReader,
   isActionVisibleTo,
   readActionCatalog,
 } from "../src/truth/actionCatalog.js";
@@ -175,30 +174,6 @@ describe("assertActionCatalogConsistency（目录 × 定义）", () => {
         ),
       /attack 的目录 group=false，定义 target=group/,
     );
-  });
-});
-
-describe("filterActionCatalogForReader（角色读者的 world_snapshot 目录过滤）", () => {
-  it("移除不可见条目、保留其余 world 变量；无 actions 键原样返回", () => {
-    const truth = makeTruth(
-      [{ id: "vipAction", tags: [{ name: "vip", level: 1 }] }, { id: "open" }],
-      [
-        { id: "C0", name: "玩家", isPlayer: true, vars: { attachtags: ["vip"] } },
-        { id: "C1001", name: "甲", vars: { attachtags: [] } },
-      ],
-    );
-    const filtered = filterActionCatalogForReader(
-      truth.world.world,
-      TEMPLATE,
-      truth,
-      "C1001",
-      REGISTRY,
-    ) as { actions: { id: { value: string } }[]; time: unknown };
-    assert.deepEqual(filtered.actions.map((entry) => entry.id.value), ["open"]);
-    assert.ok("time" in filtered, "其余 world 变量原样保留");
-
-    const passthrough = filterActionCatalogForReader({ time: {} }, TEMPLATE, truth, "C1001", REGISTRY);
-    assert.deepEqual(passthrough, { time: {} });
   });
 });
 

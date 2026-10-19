@@ -39,7 +39,7 @@
     {
       "key": "tail",
       "role": "user",
-      "content": "时间：{{time}}\n\n# 世界快照\n{{world_snapshot}}\n\n# 全部角色快照\n{{snapshot}}\n\n# 各角色剩余时间\n{{timers}}\n\n# 良恶程度判定（机械判定结果；本轮裁决的事件走向与烈度应与此一致）\n{{fortune}}\n\n# 角色言行（你撰写摘要的全部内容来源）\n{{current_scene}}\n\n只输出裁决 JSON（各字段含义见裁决协议；事件中人物一律 @CID，禁止真名）："
+      "content": "时间：{{time}}\n\n# 变量结构（deltas 只能写下列路径；不在列表中的量对你不可见，也不要臆测）\ncharacters.{cid}.vars.stats.{属性}.{origin,max,current}：number\ncharacters.{cid}.vars.attachtags：string_list\ncharacters.{cid}.vars.items[*].{name,count,describe,effects}\ncharacters.{cid}.vars.equipments.{head,torso,hands,legs,foot}[*]\ncharacters.{cid}.location：{name, level}（走裁决包 location 字段，不写 deltas）\nworld.actions[*]：机械动作目录\n\n# 全部角色面板\n{{character_panel}}\n\n# 全部角色物品\n{{character_items}}\n\n# 全部角色关系\n{{character_relations}}\n\n# 机械动作目录\n{{action_catalog}}\n\n# 各角色剩余时间\n{{timers}}\n\n# 良恶程度判定（机械判定结果；本轮裁决的事件走向与烈度应与此一致）\n{{fortune}}\n\n# 角色言行（你撰写摘要的全部内容来源）\n{{current_scene}}\n\n只输出裁决 JSON（各字段含义见裁决协议；事件中人物一律 @CID，禁止真名）："
     },
     {
       "key": "god_directive",

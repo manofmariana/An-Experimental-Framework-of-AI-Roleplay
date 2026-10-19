@@ -20,7 +20,7 @@ import {
 import { packPromptsDir } from "../../src/resources/worldRepository.js";
 import type { CharacterState } from "../../src/truth/charactersStore.js";
 import { PROMPT_TEMPLATE_IDS, PromptsStore } from "../../src/truth/promptsStore.js";
-import { buildManifest, buildTagRegistryRaw, TEST_VARS_TEMPLATE_RAW } from "../builders/index.js";
+import { buildManifest, buildTagRegistryRaw, TEST_PLACEHOLDER_OVERRIDES, TEST_VARS_TEMPLATE_RAW } from "../builders/index.js";
 import { FakeChatScript, type RecordedCall } from "../fakes/chatPort.js";
 import { tempDir } from "./tempDir.js";
 
@@ -102,7 +102,13 @@ export class SessionHarness {
     for (const id of PROMPT_TEMPLATE_IDS) {
       fs.copyFileSync(path.join(from, `${id}.prompt.json`), path.join(to, `${id}.prompt.json`));
     }
-    fs.copyFileSync(path.join(from, "placeholders.json"), path.join(to, "placeholders.json"));
+    // 占位符目录从真实默认包拷贝后，用测试模板可解析的最小定义覆盖面板类条目
+    // （测试世界包没有 stats/items 声明；生产包的面板路径由各自模板保证）
+    const rawCatalog = JSON.parse(fs.readFileSync(path.join(from, "placeholders.json"), "utf8")) as Record<string, unknown>;
+    fs.writeFileSync(
+      path.join(to, "placeholders.json"),
+      JSON.stringify({ ...rawCatalog, ...TEST_PLACEHOLDER_OVERRIDES }, null, 2) + "\n",
+    );
     // 突发公式配置（装配启动校验必需）
     fs.writeFileSync(path.join(dir, "incident.json"), JSON.stringify(DEFAULT_INCIDENT_CONFIG, null, 2) + "\n");
     // 变量体系三文件（装配启动校验必需）：tags.json = system 条目（含 cid/channel/location

@@ -124,7 +124,7 @@ _Avoid_: 扁平文本标签各自解释（已废止）；反 TAG；对象侧必�
 _Avoid_: 权重 7（与强制全知重复，不开放）；把"全知"当普通 TAG 挂给角色
 
 **Appearance（在场位）**:
-角色系统布尔变量 `appearance`（默认 false；结构编辑只展示不可改），程序维护、全部走 writeRaw 白名单通道随 changes 落账（回溯可逆）：**组弹出前台 → 成员置 true**（轮首 setup 段）；**结算进后台 → 置 false**（GM 裁决 durations 覆盖者）；**入组置 true**（远程 confirm 按组籍、召回）；**离组置 false**（leave 标记、频道清理 pass 的离场处理）；新会话初始前台组在 init 提交时置位。消费 = characters 根在场性过滤：对 `appearance=false` 角色的全部末端虚拟挂载 `{fappear, 6 级}`（不落盘、不污染 TAG 池、等级代码焊死；fappear = system 注册条目）——权重 6 全知（GM/正文）虚拟全知覆盖六级组恒见，权重 1-5 全知 NPC 不见后台，权重 0 常规角色不见后台，**对象侧持 fappear 纯名 = 感知后台 escape hatch**；**自豁免**：属主 = 读者的子树不挂载（自己的变量自己恒见——邀请应答时受邀者仍在后台，是后台读者的唯一场景）。characters 根不做任何专门抓取（一切读者全量遍历），snapshot/cast/group_members/contacts 等组装源有自己的归属判断、不受影响。
+角色系统布尔变量 `appearance`（默认 false；结构编辑只展示不可改），程序维护、全部走 writeRaw 白名单通道随 changes 落账（回溯可逆）：**组弹出前台 → 成员置 true**（轮首 setup 段）；**结算进后台 → 置 false**（GM 裁决 durations 覆盖者）；**入组置 true**（远程 confirm 按组籍、召回）；**离组置 false**（leave 标记、频道清理 pass 的离场处理）；新会话初始前台组在 init 提交时置位。消费 = characters 根在场性过滤：对 `appearance=false` 角色的全部末端虚拟挂载 `{fappear, 6 级}`（不落盘、不污染 TAG 池、等级代码焊死；fappear = system 注册条目）——权重 6 全知（GM/正文）虚拟全知覆盖六级组恒见，权重 1-5 全知 NPC 不见后台，权重 0 常规角色不见后台，**对象侧持 fappear 纯名 = 感知后台 escape hatch**；**自豁免**：属主 = 读者的子树不挂载（自己的变量自己恒见——邀请应答时受邀者仍在后台，是后台读者的唯一场景）。characters 根不做任何专门抓取（一切读者全量遍历），cast/group_members/contacts 等组装源有自己的归属判断、不受影响。
 _Avoid_: 把在场性当抓取层归属判断（已翻案）；fappear 落盘挂载
 
 **末端（Terminal）**:
@@ -163,7 +163,7 @@ _Avoid_: 模型自选模板；按对象分占位符注册表
 _Avoid_: 把动作当独立命令/独立步；动作与 leave/contact 等标记同现
 
 **Action Catalog（动作目录）**:
-世界变量树的约定子树 `world.actions`（结构化数组，元素 `id/name/description/group`；`group` 布尔 = false 单体 / true 群体，与定义的 target 交叉校验）；元素 `id` 末端的 tags（含 condition）是可见性闸，按角色读者有效 TAG 集求值——不可见 = 看不到也不能选/不能用。与 actions.json 定义按 id 关联并在装配/提交时交叉校验（id 集合多/少都拒）；角色 activation 的 world_snapshot 按读者过滤目录，玩家动作面板的 `visible` 同口径。消耗/门槛（如 MP>50）用 TAG condition 表达，不设专门机制。
+世界变量树的约定子树 `world.actions`（结构化数组，元素 `id/name/description/group`；`group` 布尔 = false 单体 / true 群体，与定义的 target 交叉校验）；元素 `id` 末端的 tags（含 condition）是可见性闸，按角色读者有效 TAG 集求值——不可见 = 看不到也不能选/不能用。与 actions.json 定义按 id 关联并在装配/提交时交叉校验（id 集合多/少都拒）；角色 activation 的动作目录经占位符路径 `{world.actions[*]…}` 按读者 TAG 过滤（不可见条目整条丢弃），玩家动作面板的 `visible` 同口径。消耗/门槛（如 MP>50）用 TAG condition 表达，不设专门机制。
 _Avoid_: 把目录当机械定义（公式/效果只在 actions.json）；在提示词里原样 dump 未过滤目录
 
 **Status Bar（状态栏）**:

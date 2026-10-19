@@ -1,29 +1,5 @@
-import type { CharacterState } from "./charactersStore.js";
-import { minutesToWorldTime, type TimeAnchor } from "../vars/systemWorld.js";
-
-/**
- * 快照注入/展示层的 timer 渲染：程序内部状态始终是"分钟标量"（或 null = 无计时器），
- * 这里只在注入 LLM 快照时把 timer 渲染成与世界时钟一致的结构化时间。
- * 返回值与 CharacterState 同形、可 JSON 化，除 timer 外所有字段原样透传。
- */
-export type SnapshotCharacterState = Omit<CharacterState, "timer"> & {
-  timer: TimeAnchor | null;
-};
-
-export function snapshotCharacterState(state: CharacterState): SnapshotCharacterState {
-  const { timer, ...rest } = state;
-  if (timer === null) return { ...rest, timer: null };
-  return { ...rest, timer: minutesToWorldTime(timer) };
-}
-
-export function snapshotCharacterStates(
-  states: Readonly<Record<string, CharacterState>>,
-): Record<string, SnapshotCharacterState> {
-  return Object.fromEntries(Object.entries(states).map(([cid, state]) => [cid, snapshotCharacterState(state)]));
-}
-
 // ---------------------------------------------------------------------------
-// 只读快照
+// 只读快照与恒冻结
 // ---------------------------------------------------------------------------
 
 /** 递归 readonly 映射：查询出口（getState/getEvents/snapshot 等）的返回类型，编译期挡写入。 */

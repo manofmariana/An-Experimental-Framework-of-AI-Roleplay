@@ -40,7 +40,7 @@ import { groupLocation } from "../scheduler/simulator.js";
 import { FAPPEAR_LEVEL, FAPPEAR_TAG, FORCE_OMNISCIENT_TAG, type TagCategory } from "../tags/registry.js";
 import { evaluateTagFilter, MAX_OMNISCIENCE_WEIGHT, type ReaderScope } from "../tags/evaluate.js";
 import type { CharacterState } from "../truth/charactersStore.js";
-import { filterActionCatalogForReader } from "../truth/actionCatalog.js";
+
 import {
   buildCastLines,
   renderForGm,
@@ -49,7 +49,7 @@ import {
   renderRefsForReader,
   type CastMember,
 } from "../truth/identity.js";
-import { snapshotCharacterState, snapshotCharacterStates } from "../truth/snapshot.js";
+
 import type { TruthStores } from "../truth/stores.js";
 import { parseSys, type ParsedSys } from "../truth/sysStore.js";
 import {
@@ -444,25 +444,6 @@ class Projection implements RenderHost {
       }
       case "incident_target":
         return reader.kind === "gm" && input.hit !== undefined ? [e(renderIncidentTarget(truth, input.hit))] : [];
-      case "world_snapshot": {
-        // 角色读者：world.actions 目录按该角色 TAG/condition 过滤（看不到的动作不进入提示词）；
-        // GM/正文为全知读者，保持原样。
-        if (reader.kind !== "character") return [e(JSON.stringify(truth.world.world))];
-        const sys = this.sys();
-        const filtered = filterActionCatalogForReader(
-          truth.world.world as Record<string, unknown>,
-          sys.template,
-          truth,
-          reader.cid,
-          sys.tagRegistry,
-        );
-        return [e(JSON.stringify(filtered))];
-      }
-      case "snapshot": {
-        if (reader.kind === "character") return [e(JSON.stringify(snapshotCharacterState(this.self())))];
-        if (reader.kind === "gm") return [e(JSON.stringify(snapshotCharacterStates(truth.characters.all())))];
-        return [];
-      }
       case "group_members": {
         if (reader.kind !== "character") return [];
         const group = this.self().group;

@@ -4,8 +4,7 @@ import { validateAdjudicationRound } from "../src/agents/gm.js";
 import type { AssembledSource } from "../src/compile/placeholders.js";
 import type { GameSession } from "../src/application/gameSession.js";
 import type { CharacterState } from "../src/truth/charactersStore.js";
-import { snapshotCharacterState, snapshotCharacterStates } from "../src/truth/snapshot.js";
-import { worldTimeToMinutes } from "../src/vars/systemWorld.js";
+
 import { AdjudicationPackageSchema } from "../src/types.js";
 import {
   buildAdjudication as gmPkg,
@@ -111,8 +110,6 @@ describe("中途 GM 的 durations 覆盖契约（同步组全体成员必须一�
     const gmPrompt = callsText("gm", 2);
     assert.ok(gmPrompt.includes("@C0：已到期（已行动）"));
     assert.ok(gmPrompt.includes("@C1001：已到期（未行动）"));
-    // 快照注入的 timer 为结构化时间（与世界时钟同形）
-    assert.ok(gmPrompt.includes('"timer":{"y":0,"m":1,"d":1,"h":0,"min":0}'), "快照 timer 不得是分钟标量");
   });
 });
 
@@ -179,35 +176,6 @@ function joined(host: ReturnType<typeof charHost>, source: AssembledSource): str
 }
 
 describe("快照注入的 timer 结构化渲染", () => {
-  it("snapshotCharacterState 两态：null / 正常分钟值；其余字段原样透传", () => {
-    const base = state({ name: "甲", timer: null });
-    assert.deepEqual(snapshotCharacterState(base), { ...base, timer: null });
-
-    const minutes = worldTimeToMinutes({ y: 2, m: 3, d: 4, h: 5, min: 6 });
-    const timed = state({ name: "乙", timer: minutes });
-    assert.deepEqual(snapshotCharacterState(timed), { ...timed, timer: { y: 2, m: 3, d: 4, h: 5, min: 6 } });
-
-    const many = snapshotCharacterStates({ C1: timed, C2: base });
-    assert.deepEqual(many["C1"]!.timer, { y: 2, m: 3, d: 4, h: 5, min: 6 });
-    assert.equal(many["C2"]!.timer, null);
-  });
-
-  it("snapshot 占位符输出结构化 timer（角色 = 自身，GM = 全体）", () => {
-    const minutes = worldTimeToMinutes({ y: 1, m: 1, d: 1, h: 6, min: 30 });
-    const states: Record<string, CharacterState> = {
-      C0: state({ name: "玩家", isPlayer: true, timer: minutes }),
-      C1001: state({ name: "甲", timer: null }),
-    };
-    const selfSnap = JSON.parse(charHost("C0", states).entries("snapshot")[0]!.content) as {
-      timer: unknown;
-    };
-    assert.deepEqual(selfSnap.timer, { y: 1, m: 1, d: 1, h: 6, min: 30 });
-
-    const allSnap = JSON.parse(gmHost(states).entries("snapshot")[0]!.content) as Record<string, { timer: unknown }>;
-    assert.deepEqual(allSnap["C0"]!.timer, { y: 1, m: 1, d: 1, h: 6, min: 30 });
-    assert.equal(allSnap["C1001"]!.timer, null);
-  });
-
   it("GM timers 占位符按 acted 区分标注；未到期与无计时器分支不变", () => {
     const states: Record<string, CharacterState> = {
       C0: state({ name: "玩家", isPlayer: true, timer: 5, acted: true }), // 已到期已行动

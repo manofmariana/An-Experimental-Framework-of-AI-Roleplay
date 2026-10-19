@@ -15,13 +15,23 @@ const charHost = (selfCid: string, s: Record<string, CharacterState> = states): 
   buildProjectionHost({ kind: "character", cid: selfCid }, buildTruthStores({ characters: s }));
 
 describe("角色快照隔离", () => {
-  it("world_snapshot 仅 world JSON；snapshot 仅自己完整状态", () => {
-    const host = charHost("C1001");
-    const worldSnap = JSON.parse(host.entries("world_snapshot")[0]!.content) as Record<string, unknown>;
-    assert.ok("time" in worldSnap && !("C1001" in worldSnap), "world_snapshot 是世界内容 JSON");
-    const own = host.entries("snapshot")[0]!.content;
-    assert.ok(own.includes("林雾") && own.includes('"hp":10'));
-    assert.ok(!own.includes("周砚"));
+  const renderCharacterPrompt = (host: RenderHost): string => {
+    const catalog = loadPackPlaceholders(FACTORY_WORLD_DIR);
+    const template = loadPackPrompts(FACTORY_WORLD_DIR, catalog).find((tpl) => tpl.id === "character.decision")!;
+    return renderPrompt(template, catalog, host).map((message) => message.content).join("\n");
+  };
+
+  it("角色面板只渲染自身（cid 类 TAG 作用域），不再注入完整状态 JSON", () => {
+    const text = renderCharacterPrompt(charHost("C1001"));
+    assert.ok(text.includes("林雾"), "自身面板可见");
+    assert.ok(!text.includes("周砚"), "其他角色面板被过滤");
+    assert.ok(!text.includes("world_snapshot") && !text.includes("snapshot"), "完整快照占位符已移除");
+  });
+
+  it("GM 面板渲染全体角色", () => {
+    const host = buildProjectionHost({ kind: "gm" }, buildTruthStores({ characters: states }));
+    const text = renderCharacterPrompt(host);
+    assert.ok(text.includes("林雾") && text.includes("周砚"), "GM 看到全体");
   });
   it("模板无 persona/voice/cast，固定示例含 action/inner 键", () => {
     const catalog = loadPackPlaceholders(FACTORY_WORLD_DIR);

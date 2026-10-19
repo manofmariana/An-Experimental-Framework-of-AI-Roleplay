@@ -182,26 +182,4 @@ export function isActionVisibleTo(
   return evaluateTagFilter({ content: null, tags: entry.tags }, scope, registry).status === "pass";
 }
 
-/**
- * 按角色读者过滤 world.actions 目录，返回新的 world 视图（浅拷贝，不改入参）。
- * 供角色 activation 的 world_snapshot 使用：不可见条目整体从目录中移除，
- * 不进入提示词；其余 world 变量原样保留。无 actions 键 = 原样返回。
- */
-export function filterActionCatalogForReader(
-  world: Record<string, unknown>,
-  template: VarsTemplate,
-  truth: TruthStores,
-  cid: string,
-  registry: TagRegistry,
-): Record<string, unknown> {
-  const raw = world["actions"];
-  if (!Array.isArray(raw)) return world;
-  const catalog = readActionCatalog(world, template);
-  const visible = new Set(
-    catalog.list.filter((entry) => isActionVisibleTo(truth, cid, entry, registry)).map((entry) => entry.id),
-  );
-  return {
-    ...world,
-    actions: raw.filter((_element, index) => visible.has(catalog.list[index]!.id)),
-  };
-}
+

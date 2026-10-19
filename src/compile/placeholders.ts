@@ -58,8 +58,6 @@ export const ASSEMBLED_SOURCES = [
   "fortune",
   "gm_event",
   "incident_target",
-  "world_snapshot",
-  "snapshot",
   "group_members",
   "long_term_memory",
   "god_directive",
