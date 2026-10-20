@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import { CharacterManifestSchema } from "../src/agents/character.js";
 import { resolveWorldDir } from "../src/config.js";
 import { compileWorldActions } from "../src/truth/actionsStore.js";
+import { parseTagRegistry, SYSTEM_TAG_NAMES } from "../src/tags/registry.js";
 import { parseVarsTemplate } from "../src/vars/template.js";
 import { normalizeInstance } from "../src/vars/tree.js";
 import { defaultWorldTimeInstance, readWorldTime, renderTimeHeader } from "../src/vars/systemWorld.js";
@@ -26,8 +27,28 @@ describe("白滩镇统一角色数据", () => {
     const entries = JSON.parse(fs.readFileSync(path.join(resolveWorldDir("baitan"), "lores.json"), "utf8")) as { id: { value: string } }[];
     assert.equal(entries.some((entry) => entry.id.value === "npc_laozhou"), false);
   });
-  it("vars-template 的 item 类型 = describe/effects 两段文本；world.actions 声明 action 结构化数组", () => {
-    const raw = JSON.parse(fs.readFileSync(path.join(resolveWorldDir("baitan"), "vars-template.json"), "utf8"));
+  it("TAG 注册表 system 条目与代码常量双向一致：upgrade/bonus 在册、旧名「升级」不再出现", () => {
+    const raw = JSON.parse(fs.readFileSync(path.join(resolveWorldDir("baitan"), "tags.json"), "utf8")) as Record<
+      string,
+      { name: string; system?: boolean }
+    >;
+    const registry = parseTagRegistry(raw);
+    for (const name of SYSTEM_TAG_NAMES) {
+      assert.equal(registry[name]?.system, true, `注册表缺 system 条目 ${name}`);
+      assert.equal(registry[name]?.name, name);
+    }
+    assert.equal(registry["upgrade"]?.system, true);
+    assert.equal(registry["bonus"]?.system, true);
+    assert.equal("升级" in raw, false, "旧系统 TAG 名不得残留");
+
+    const template = JSON.parse(
+      fs.readFileSync(path.join(resolveWorldDir("baitan"), "vars-template.json"), "utf8"),
+    ) as { character: { children: { tags: { formula: { terms: { sys?: string }[] } } } } };
+    const sysTerms = template.character.children.tags.formula.terms.flatMap((term) => (term.sys === undefined ? [] : [term.sys]));
+    assert.ok(sysTerms.includes("upgradable"), "upgrade TAG 由 upgradable 系统项并入");
+    assert.ok(sysTerms.includes("has_bonus"), "bonus TAG 由 has_bonus 系统项并入");
+  });
+  it("vars-template 的 item 类型 = describe/effects 两段文本；world.actions 声明 action 结构化数组", () => {    const raw = JSON.parse(fs.readFileSync(path.join(resolveWorldDir("baitan"), "vars-template.json"), "utf8"));
     const item = raw.types.item.children;
     assert.deepEqual(Object.keys(item), ["count", "name", "describe", "effects", "attachtags"]);
     assert.equal(item.describe, "string");

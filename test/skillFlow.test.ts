@@ -33,6 +33,7 @@ const SKILL_TEMPLATE_RAW = {
             { sys: "location" },
             { sys: "channel" },
             { sys: "upgradable" },
+            { sys: "has_bonus" },
           ],
         },
       },

@@ -18,7 +18,14 @@ const PROGRESS_TEMPLATE_RAW = {
         valueType: "string_list",
         formula: {
           op: "union",
-          terms: [{ attach: [] as string[] }, { sys: "cid" }, { sys: "location" }, { sys: "channel" }, { sys: "upgradable" }],
+          terms: [
+            { attach: [] as string[] },
+            { sys: "cid" },
+            { sys: "location" },
+            { sys: "channel" },
+            { sys: "upgradable" },
+            { sys: "has_bonus" },
+          ],
         },
       },
       exp: "number",
@@ -49,11 +56,20 @@ const PROGRESSION = {
   skillOptions: 0,
 };
 
+/** 纯事件式等级（无 expPath/curve）：直编 level 不被曲线物化覆盖，用于提示词门控测试。 */
+const EVENT_ONLY_PROGRESSION = { pointsPerLevel: 3, perPoint: 1, downgrade: "keep", skillOptions: 0 };
+
 const PAUSE_AFTER_GM = { everyStep: false, beforeGm: false, afterGm: true, afterProse: false };
 
 const h = new SessionHarness("airp-progression-flow-");
 
-function setupWorld(tag: string, progression?: unknown): string {
+/** 角色读者的 cid 类属主挂载（与 baitan 基线同口径）：门控 TAG 必须与 cid 跨级取与，不能同级取或。 */
+const CID_SCOPE_VARS_TAGS = {
+  world: {},
+  character: { tags: [{ category: "cid", level: 1 }] },
+};
+
+function setupWorld(tag: string, progression?: unknown, opts?: { cidScope?: boolean }): string {
   const worldId = `w-progress-${tag}-${process.pid}`;
   h.setupWorld(
     worldId,
@@ -61,7 +77,11 @@ function setupWorld(tag: string, progression?: unknown): string {
       { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true, vars: { exp: 0, stats: { HP: { origin: 1, max: 1, current: 1 }, ATKP: { origin: 1, max: 1, current: 1 } } } },
       { id: "C1001", name: "甲", location: "loc_A", timer: 0, vars: { exp: 0, stats: { HP: { origin: 1, max: 1, current: 1 }, ATKP: { origin: 1, max: 1, current: 1 } } } },
     ],
-    { varsTemplate: PROGRESS_TEMPLATE_RAW, ...(progression !== undefined ? { progression } : {}) },
+    {
+      varsTemplate: PROGRESS_TEMPLATE_RAW,
+      ...(progression !== undefined ? { progression } : {}),
+      ...(opts?.cidScope === true ? { varsTags: CID_SCOPE_VARS_TAGS } : {}),
+    },
   );
   return worldId;
 }
@@ -108,12 +128,14 @@ describe("进度同步：经验 → 等级", () => {
     assert.deepEqual(h.charState(session, "C0").level, { current: 10, upgraded: 1 });
     assert.equal(h.charState(session, "C1001").bonus, 27, "等级增加事件发点：9 级 × 3 点");
     const pool = (h.charState(session, "C1001").vars["tags"] as { value: string[] }).value;
-    assert.ok(pool.includes("升级"), "有未兑现等级 → 升级 TAG 入池");
+    assert.ok(pool.includes("upgrade"), "有未处理等级 → upgrade TAG 入池");
+    assert.ok(pool.includes("bonus"), "有余额 → bonus TAG 入池（两条独立）");
     const prompt = h.calls
       .filter((call) => call.agent.startsWith("character:"))
       .map((call) => call.messages.map((message) => message.content).join("\n"))
       .join("\n");
-    assert.ok(prompt.includes("可分配点数"), "升级语法随 bonus 注入角色提示词");
+    assert.ok(prompt.includes("你有未使用的 27 点属性点数"), "余额播报随 bonus 注入角色提示词");
+    assert.ok(prompt.includes("一次处理全部待处理等级"), "有未处理等级 → 升级语法段注入");
   });
 
   it("无 progression.json = 无升级机制：经验照存，等级不变", async () => {
@@ -125,7 +147,7 @@ describe("进度同步：经验 → 等级", () => {
     assert.equal((h.charState(session, "C1001").vars["exp"] as { value: number }).value, 90);
   });
 
-  it("升级标记：先加点后动作，账本置位（bonus 余额、upgraded=current、有余额时升级 TAG 保留）", async () => {
+  it("升级标记：先加点后动作，账本置位（bonus 余额、upgraded=current、余额保留但不构成升级入口）", async () => {
     const worldId = setupWorld("marker", { ...PROGRESSION, perPoint: 2 });
     const session = makeSession("marker", worldId, [grantExp(90), grantExp(90)]);
     await runGmStep(session);
@@ -142,7 +164,8 @@ describe("进度同步：经验 → 等级", () => {
     assert.equal(hp, 5, "1 点 = perPoint 2，投 2 点 → origin +4");
     assert.deepEqual(state.level, { current: 10, upgraded: 10 });
     assert.equal(state.bonus, 25, "9 级 × 3 点 − 2 点");
-    assert.ok((state.vars["tags"] as { value: string[] }).value.includes("升级"), "仍有可分配点数 → 升级 TAG 保留");
+    assert.ok((state.vars["tags"] as { value: string[] }).value.includes("bonus"), "仍有可分配点数 → bonus TAG 保留");
+    assert.ok(!(state.vars["tags"] as { value: string[] }).value.includes("upgrade"), "等级已处理完 → upgrade TAG 移出");
     const playerStep = session.getArchive().filter((entry) => entry.kind === "player").at(-1);
     assert.deepEqual((playerStep?.result as { upgrade?: unknown }).upgrade, {
       level: 10,
@@ -168,7 +191,8 @@ describe("进度同步：经验 → 等级", () => {
     assert.deepEqual(h.charState(session, "C1001").level, { current: 4, upgraded: 1 });
     assert.equal(h.charState(session, "C1001").bonus, 9, "3 级 × 3 点（GM delta 路径同口径发点）");
     const pool = (h.charState(session, "C1001").vars["tags"] as { value: string[] }).value;
-    assert.ok(pool.includes("升级"), "等级增加 → 升级 TAG 入池");
+    assert.ok(pool.includes("upgrade"), "等级增加 → upgrade TAG 入池");
+    assert.ok(pool.includes("bonus"), "等级增加发点 → bonus TAG 入池");
     await runGmStep(session);
     assert.equal(h.charState(session, "C1001").bonus, 9, "同级重写不重复发点");
   });
@@ -199,5 +223,101 @@ describe("进度同步：经验 → 等级", () => {
       () => h.makeSession(`run-progress-bad-${process.pid}`, worldId, { dice: [], gm: [] }),
       /未在变量模板中声明/,
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 升级入口与余额播报分离：两个系统 TAG（upgrade / bonus）、两段提示词、
+// 入口只看等级差。cid 类属主挂载与 baitan 基线同口径（门控 TAG 与之跨级取与）。
+// ---------------------------------------------------------------------------
+
+describe("升级入口与余额播报（双 TAG / 两段提示词）", () => {
+  /** 建会话 → 直编目标角色状态 → 跑到玩家输入前（角色步已发生，提示词可从 h.calls 取）。 */
+  async function promptAfterEdit(
+    tag: string,
+    edit: (characters: Record<string, Record<string, unknown>>) => void,
+  ): Promise<void> {
+    const worldId = setupWorld(tag, EVENT_ONLY_PROGRESSION, { cidScope: true });
+    const session = makeSession(tag, worldId, []);
+    const characters = JSON.parse(JSON.stringify(session.getState().characters)) as Record<
+      string,
+      Record<string, unknown>
+    >;
+    edit(characters);
+    session.applyDirectEdit({ characters });
+    await session.continuePipeline();
+  }
+
+  function lastCharacterPrompt(): string {
+    const call = h.calls.filter((item) => item.agent === "character:C1001").at(-1);
+    assert.ok(call, "缺 C1001 角色调用");
+    return call.messages.map((message) => message.content).join("\n");
+  }
+
+  it("bonus = 0 且无待处理等级：渲染「你没有多余的属性点」，无升级语法段", async () => {
+    await promptAfterEdit("no-bonus", () => {});
+    const prompt = lastCharacterPrompt();
+    assert.ok(prompt.includes("你没有多余的属性点"), "无余额文案每回合注入");
+    assert.ok(!prompt.includes("你有未使用的"), "无余额时不出现有余额文案");
+    assert.ok(!prompt.includes("一次处理全部待处理等级"), "无待处理等级 → 无升级语法段");
+  });
+
+  it("bonus > 0 但等级已处理完：只有余额播报，不出现升级语法段", async () => {
+    await promptAfterEdit("bonus-only", (characters) => {
+      characters["C1001"]!["level"] = { current: 2, upgraded: 2 };
+      characters["C1001"]!["bonus"] = 5;
+    });
+    const prompt = lastCharacterPrompt();
+    assert.ok(prompt.includes("你有未使用的 5 点属性点数，可以在下次升级时使用"), "有余额文案");
+    assert.ok(!prompt.includes("你没有多余的属性点"), "有余额时不出现无余额文案");
+    assert.ok(!prompt.includes("一次处理全部待处理等级"), "等级已处理完 → 即使有余额也不出现升级语法段");
+  });
+
+  it("有未处理等级且有余额：升级语法段与余额播报同时出现（互不引用对方路径）", async () => {
+    await promptAfterEdit("both", (characters) => {
+      characters["C1001"]!["level"] = { current: 3, upgraded: 1 };
+      characters["C1001"]!["bonus"] = 5;
+    });
+    const prompt = lastCharacterPrompt();
+    assert.ok(prompt.includes("一次处理全部待处理等级"), "有未处理等级 → 升级语法段");
+    assert.ok(prompt.includes("你有未使用的 5 点属性点数"), "有余额 → 余额播报");
+    assert.ok(prompt.includes("# 升级（你有待处理的等级）"), "升级语法段标题");
+    const start = prompt.indexOf("# 升级（你有待处理的等级）");
+    const upgradeSection = prompt.slice(start, start + 400);
+    assert.ok(!upgradeSection.includes("bonus"), "升级语法段不引用余额路径");
+  });
+
+  it("有未处理等级但余额为 0：升级语法段出现，余额播报说没有多余点数", async () => {
+    await promptAfterEdit("pending-no-bonus", (characters) => {
+      characters["C1001"]!["level"] = { current: 2, upgraded: 1 };
+    });
+    const prompt = lastCharacterPrompt();
+    assert.ok(prompt.includes("一次处理全部待处理等级"), "入口只看等级差（余额为 0 也可升级）");
+    assert.ok(prompt.includes("你没有多余的属性点"), "余额为 0 的余额播报");
+  });
+
+  it("current == upgraded 时发 upgrade 标记 → 整步拒绝且零副作用（错误写明没有待处理的等级）", async () => {
+    const worldId = setupWorld("no-pending-marker", EVENT_ONLY_PROGRESSION);
+    const session = makeSession("no-pending-marker", worldId, []);
+    const characters = JSON.parse(JSON.stringify(session.getState().characters)) as Record<
+      string,
+      Record<string, unknown>
+    >;
+    characters["C0"]!["bonus"] = 4; // 有余额也不构成升级入口
+    session.applyDirectEdit({ characters });
+    await session.continuePipeline();
+    const before = JSON.stringify(session.getState());
+    await assert.rejects(
+      () =>
+        session.handlePlayerInput(
+          JSON.stringify({
+            inner: "想升级",
+            dialogue: "加点。",
+            markers: [{ type: "upgrade", allocations: [{ target: "HP", points: 1 }] }],
+          }),
+        ),
+      /没有待处理的等级/,
+    );
+    assert.equal(JSON.stringify(session.getState()), before, "失败步零副作用");
   });
 });

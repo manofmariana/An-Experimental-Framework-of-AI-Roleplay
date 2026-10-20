@@ -294,11 +294,11 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
     assert.throws(planWith([{ path: "characters.C9999.vars.attachtags", op: "=", value: [] }]).plan, /未知角色/);
   });
 
-  it("事实类系统字段：level.current 可写并重算升级 TAG；location 整体替换；level.upgraded 与非法值拒写", () => {
+  it("事实类系统字段：level.current 可写并重算 upgrade TAG；location 整体替换；level.upgraded 与非法值拒写", () => {
     const lv = planWith([{ path: "characters.C1001.level.current", op: "=", value: 3 }]);
     lv.plan();
     assert.equal(lv.truth.characters.get("C1001").level.current, 3);
-    assert.ok(lv.truth.characters.tagNames("C1001").includes("升级"), "有未兑现等级 → 升级 TAG 入池");
+    assert.ok(lv.truth.characters.tagNames("C1001").includes("upgrade"), "有未处理等级 → upgrade TAG 入池");
 
     const loc = planWith([{ path: "characters.C1001.location", op: "=", value: { name: "集市", level: 2 } }]);
     loc.plan();

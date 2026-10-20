@@ -59,8 +59,9 @@ function fromManifest(manifest: CharacterManifest, startMinutes: number, charact
       cid: manifest.id,
       locationName: manifest.location.name,
       channel: manifest.channel,
-      // 开局 bonus = 0：升级记号只看未兑现等级
+      // 开局 bonus = 0：升级入口只看未处理等级，余额播报 TAG 不并入
       upgradable: manifest.level.current > manifest.level.upgraded,
+      hasBonus: false,
     }),
     tags: [],
   } satisfies TerminalInstance;
@@ -215,7 +216,8 @@ export class CharactersStore {
       cid: state.cid,
       locationName: state.location.name,
       channel: state.channel,
-      upgradable: state.level.current > state.level.upgraded || state.bonus > 0,
+      upgradable: state.level.current > state.level.upgraded,
+      hasBonus: state.bonus > 0,
     });
     const shell: unknown = state.vars["tags"];
     const current = isTerminalInstance(shell) ? shell.value : undefined;

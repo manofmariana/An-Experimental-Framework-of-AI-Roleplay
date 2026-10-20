@@ -73,6 +73,7 @@ export const TEST_VARS_TEMPLATE_RAW = {
             { sys: "location" },
             { sys: "channel" },
             { sys: "upgradable" },
+            { sys: "has_bonus" },
           ],
         },
       },
@@ -269,10 +270,16 @@ export function buildWorldTree(
   return { time: tree };
 }
 
-/** tags 池末端外壳：对象侧附加名 ∪ cid/location/channel 常驻项（按测试模板 union terms 重算；手搭角色夹具的 vars.tags 用，与 fromManifest/saveSet 安全网同口径）。 */
+/** tags 池末端外壳：对象侧附加名 ∪ cid/location/channel 常驻项与 upgradable/has_bonus 派生项（按测试模板 union terms 重算；手搭角色夹具的 vars.tags 用，与 fromManifest/saveSet 安全网同口径）。 */
 export function buildTagsPool(
   attachtags: string[],
-  sys: { cid: string; locationName: string; channel: number | null },
+  sys: {
+    cid: string;
+    locationName: string;
+    channel: number | null;
+    upgradable?: boolean;
+    hasBonus?: boolean;
+  },
 ): { value: string[]; tags: never[] } {
   const pool = evalTagsPool(
     { attachtags: { value: attachtags, tags: [] } } as unknown as InstanceNode,
@@ -344,6 +351,8 @@ export function buildCharacterState(overrides?: Partial<CharacterState>): Charac
       cid: state.cid,
       locationName: state.location.name,
       channel: state.channel,
+      upgradable: state.level.current > state.level.upgraded,
+      hasBonus: state.bonus > 0,
     });
     state.vars = { attachtags, tags: { value: pool, tags: [] } };
   }

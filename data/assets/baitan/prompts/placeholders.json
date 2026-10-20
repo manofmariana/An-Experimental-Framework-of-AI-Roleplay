@@ -173,12 +173,34 @@
     ]
   },
   "upgrade_notice": {
-    "description": "升级语法（bonus 末端带「升级」TAG：仅当角色有可分配点数时整段可见）",
+    "description": "升级语法（level.upgraded 末端带 upgrade TAG：仅当角色有未处理等级时整段可见；文案不引用余额）",
     "segments": [
       {
         "kind": "entry",
         "pass": {
-          "template": "# 升级（你还有可分配点数）\n等级 {characters[*].level.current}（已兑现 {characters[*].level.upgraded}）｜可分配点数：{characters[*].bonus}\n要加点，就在本轮 markers 里追加一条：{\"type\":\"upgrade\",\"allocations\":[{\"target\":\"<属性名>\",\"points\":<正整数>}]}。target 取属性面板里的名字（如 HP），点数总额不得超过可分配点数；升级先于动作结算，其余照常。未兑现的等级差会在同一步内连续处理若干轮技能选择。\n"
+          "template": "# 升级（你有待处理的等级）\n等级 {characters[*].level.current}（已处理 {characters[*].level.upgraded}）\n要加点，就在本轮 markers 里追加一条：{\"type\":\"upgrade\",\"allocations\":[{\"target\":\"<属性名>\",\"points\":<正整数>}]}。target 取属性面板里的名字（如 HP）。一次处理全部待处理等级：程序先结算加点，再在同一子对话内按等级差连续处理若干轮技能选择，然后才进入动作。\n"
+        }
+      }
+    ]
+  },
+  "bonus_notice": {
+    "description": "余额播报（bonus 末端带 bonus TAG：有余额显示点数，无余额显示固定文案；角色决策模板每回合都注入。fail 侧默认空、仅 cid 记号分支出无余额文案——[ * ] 遍历下只由自身实例落出，他人实例整条丢弃）",
+    "segments": [
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "你有未使用的 {characters[*].bonus} 点属性点数，可以在下次升级时使用"
+        },
+        "fail": {
+          "template": "",
+          "branches": [
+            {
+              "tokens": [
+                "cid"
+              ],
+              "template": "你没有多余的属性点"
+            }
+          ]
         }
       }
     ]

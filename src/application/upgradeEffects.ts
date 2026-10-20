@@ -1,7 +1,8 @@
 /**
  * 升级 marker 结算（planner 内调用；先于动作与其它标记）。
  *
- * 语义：可用点数 = `bonus`（唯一账本）；每个 `target` 解析到 `vars.stats.<target>.origin`
+ * 语义：参与升级 = 有未处理等级（`current > upgraded`，否则整步拒绝）；可用点数 = `bonus`
+ * （唯一账本）；每个 `target` 解析到 `vars.stats.<target>.origin`
  * （number 末端），按 `points × perPoint` 累加；随后 `bonus -= spent` 经 setVars 落账。
  * `upgraded` 不在此推进——技能线多轮全部结束后由 planner 一次性置为 `current`
  * （升级事件处理完成的水位）。非法（无配置/超池/目标未声明）= 抛错整步拒绝。
@@ -54,6 +55,11 @@ export function executeUpgradeMarker(
   const { cid, marker, runtime } = ctx;
   const { progression, writeDeps } = runtime;
   const state = draft.characters.get(cid);
+  if (state.level.current <= state.level.upgraded) {
+    throw new Error(
+      `没有待处理的等级：当前等级 ${state.level.current}，已处理 ${state.level.upgraded}（升级入口只看等级差）`,
+    );
+  }
   const available = state.bonus;
   const spent = marker.allocations.reduce((sum, item) => sum + item.points, 0);
   if (spent > available) {

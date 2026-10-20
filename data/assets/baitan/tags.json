@@ -34,9 +34,14 @@
     "description": "强制全知挂载记号（只覆盖七级组，仅 GM 持有）",
     "system": true
   },
-  "升级": {
-    "name": "升级",
-    "description": "升级标记（有未兑现等级时由 tags 池 union 的 upgradable 项并入；提示词据此注入升级语法）",
+  "upgrade": {
+    "name": "upgrade",
+    "description": "升级入口（有未处理等级时由 tags 池 union 的 upgradable 项并入；只门控升级入口/升级语法段）",
+    "system": true
+  },
+  "bonus": {
+    "name": "bonus",
+    "description": "余额播报（有可分配点数时由 tags 池 union 的 has_bonus 项并入；只门控余额播报）",
     "system": true
   },
   "cid": {

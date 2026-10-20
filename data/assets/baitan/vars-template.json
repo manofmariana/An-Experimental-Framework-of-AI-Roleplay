@@ -20,7 +20,8 @@
             { "sys": "cid" },
             { "sys": "location" },
             { "sys": "channel" },
-            { "sys": "upgradable" }
+            { "sys": "upgradable" },
+            { "sys": "has_bonus" }
           ]
         }
       },

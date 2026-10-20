@@ -35,6 +35,7 @@ import { SAVE_SCHEMA_VERSION } from "../src/truth/saveSchema.js";
 import type { SessionCoordinator } from "../src/application/sessionCoordinator.js";
 import { RevisionConflictError } from "../src/truth/validation/errors.js";
 import { tempDir } from "./harness/tempDir.js";
+import { buildCharacterState, buildSysFile } from "./builders/index.js";
 
 /** 出厂世界包目录（data/assets/baitan/）与其内 prompts/。 */
 const FACTORY_WORLD_DIR = resolveWorldDir();
@@ -391,7 +392,11 @@ function mockRes(): { res: ServerResponse; out: { status: number; text: string }
 
 function stubDeps(
   applyDirectEdit: (payload: unknown) => void,
-  opts?: { activeSys?: Record<string, unknown> | null; revision?: number },
+  opts?: {
+    activeSys?: Record<string, unknown> | null;
+    revision?: number;
+    snapshot?: Record<string, unknown>;
+  },
 ): ApiDeps {
   const root = tempDir("airp-cfg-");
   const dirs = {
@@ -405,6 +410,7 @@ function stubDeps(
       applyDirectEdit,
       activeSys: () => opts?.activeSys ?? null,
       currentRevision: opts?.revision ?? 8,
+      query: () => opts?.snapshot ?? { state: { characters: {} } },
     } as unknown as SessionCoordinator,
     dirs,
     config: { dirs, env: {}, legacyConfigFile: path.join(root, "config.json") },
@@ -575,5 +581,52 @@ describe("PUT /api/session/state sys 载荷（结构编辑档内副本）", () =
     const body = JSON.parse(out.text) as { error: { code: string; details: { baseRevision: number; currentRevision: number } } };
     assert.equal(body.error.code, "REVISION_CONFLICT");
     assert.deepEqual(body.error.details, { baseRevision: 12, currentRevision: 15 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/progression：升级入口只看等级差（canUpgrade = current > upgraded），
+// bonus 照常返回供面板显示/预算——余额不为零但等级已处理完 = 不可进入升级。
+// ---------------------------------------------------------------------------
+
+describe("GET /api/progression（canUpgrade 只看等级差）", () => {
+  const SYS_WITH_PROGRESSION = buildSysFile({ progression: { pointsPerLevel: 3 } });
+
+  async function progressionOf(
+    player: Record<string, unknown>,
+  ): Promise<{ enabled: boolean; player: Record<string, unknown> }> {
+    const handleApi = createApiHandler(
+      stubDeps(() => {}, {
+        activeSys: SYS_WITH_PROGRESSION as unknown as Record<string, unknown>,
+        revision: 5,
+        snapshot: { state: { characters: { C0: player } } },
+      }),
+    );
+    const { res, out } = mockRes();
+    assert.equal(await handleApi(mockReq("GET", "/api/progression"), res), true);
+    assert.equal(out.status, 200);
+    const body = JSON.parse(out.text) as {
+      ok: true;
+      data: { enabled: boolean; player: Record<string, unknown> };
+    };
+    return body.data;
+  }
+
+  it("有未处理等级：canUpgrade = true，bonus 照常返回", async () => {
+    const data = await progressionOf(
+      buildCharacterState({ cid: "C0", isPlayer: true, level: { current: 3, upgraded: 1 }, bonus: 7 }),
+    );
+    assert.equal(data.enabled, true);
+    assert.equal(data.player["canUpgrade"], true);
+    assert.equal(data.player["bonus"], 7);
+  });
+
+  it("等级已处理完但 bonus > 0：canUpgrade = false（余额不构成入口），bonus 仍返回", async () => {
+    const data = await progressionOf(
+      buildCharacterState({ cid: "C0", isPlayer: true, level: { current: 3, upgraded: 3 }, bonus: 7 }),
+    );
+    assert.equal(data.enabled, true);
+    assert.equal(data.player["canUpgrade"], false);
+    assert.equal(data.player["bonus"], 7);
   });
 });

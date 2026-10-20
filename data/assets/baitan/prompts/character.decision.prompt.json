@@ -12,6 +12,11 @@
       "content": "{{upgrade_notice}}"
     },
     {
+      "key": "bonus",
+      "role": "system",
+      "content": "{{bonus_notice}}"
+    },
+    {
       "key": "long_term_memory",
       "role": "user",
       "content": "# 长期记忆\n{{long_term_memory}}"

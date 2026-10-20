@@ -94,8 +94,8 @@ export interface VarWriteStores {
  * 整根从动级联：按该根依赖图拓扑序重算全部从动末端（expr 公式 + union 算子，
  * 含实例携带 formula 与结构化数组 "*" 段元素枚举），值变则写回并追加该末端的
  * VarChange（真相根路径）；值不变/依赖末端无实例（跳过重算）不产生记录。
- * character 根 union sys 项由级联现取该角色 cid/location/channel 供值（系统字段
- * 变化自身不触发本级联——setVars 专用通道重算池）。
+ * character 根 union sys 项由级联现取该角色 cid/location/channel 与 upgradable/has_bonus
+ * 供值（系统字段变化自身不触发本级联——setVars 专用通道重算池）。
  * 从动集合小，不做细粒度失效分析——任一根写落后整根全量重算。
  */
 export function cascadeDerived(
@@ -116,7 +116,8 @@ export function cascadeDerived(
       cid: state.cid,
       locationName: state.location.name,
       channel: state.channel,
-      upgradable: state.level.current > state.level.upgraded || state.bonus > 0,
+      upgradable: state.level.current > state.level.upgraded,
+      hasBonus: state.bonus > 0,
     };
   }
   const changes: VarChange[] = [];

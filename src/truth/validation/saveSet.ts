@@ -143,7 +143,8 @@ function checkTagsPools(save: SaveSet, template: VarsTemplate): void {
       cid: state.cid,
       locationName: state.location.name,
       channel: state.channel,
-      upgradable: state.level.current > state.level.upgraded || state.bonus > 0,
+      upgradable: state.level.current > state.level.upgraded,
+      hasBonus: state.bonus > 0,
     });
     const shell: unknown = state.vars["tags"];
     const actual = isTerminalInstance(shell) ? shell.value : undefined;

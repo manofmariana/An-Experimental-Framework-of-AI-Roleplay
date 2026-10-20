@@ -116,6 +116,8 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
                   cid: player.cid,
                   level: player.level,
                   bonus: player.bonus,
+                  // 升级入口只看等级差（bonus 只供显示/预算；余额不为零但等级已处理完 = 不可进入）
+                  canUpgrade: player.level.current > player.level.upgraded,
                   attributes: collectAllocatable(parsed.template.characterVars, player.vars),
                 },
           baseRevision: deps.coordinator.currentRevision,

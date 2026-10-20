@@ -5,8 +5,9 @@
  * union = 内置算子（terms 按序并集、按名去重——先取者胜；attach 项 = 实例根部
  * attachtags 末端值 ∪ 各子树路径下所有名为 attachtags 的末端实例值（string[] 纯名
  * 集合，子树按项内 paths 顺序）；sys 项 = 属主角色系统字段：cid → [cid]、location →
- * [当前地点名]、channel → 无频道时 [] 否则 [频道号字符串]、upgradable → 有未兑现等级
- * 或可分配点数时并入固定升级 TAG（sys 项求值需要调用方提供属主系统字段 sysValues）。
+ * [当前地点名]、channel → 无频道时 [] 否则 [频道号字符串]、upgradable → 有未处理等级
+ * 时并入升级入口 TAG、has_bonus → 有可分配点数时并入余额播报 TAG（sys 项求值需要调用方
+ * 提供属主系统字段 sysValues）。
  *
  * buildDerivedPlan = 依赖图构建：expr 依赖 = binds 逐项路径（path 项 = 该路径；
  * scan 项 = 全部 source 路径 ∪ base 路径；依赖路径统一按段归一化，`键[*]` → `键.*`）；
@@ -29,7 +30,7 @@
  * undefined（跳过重算，保持现值），不报错；scan 的 base 同此口径，source 缺实例 = 空文本。
  */
 import { compileFormula, type CompiledFormula } from "../shared/formula.js";
-import { UPGRADE_TAG } from "../tags/registry.js";
+import { BONUS_TAG, UPGRADE_TAG } from "../tags/registry.js";
 import {
   resolveDeclPath,
   splitVarPath,
@@ -52,8 +53,10 @@ export interface UnionSysValues {
   cid: string;
   locationName: string;
   channel: number | null;
-  /** 有未兑现等级（level.current > level.upgraded）= 池内并入固定升级 TAG */
+  /** 有未处理等级（level.current > level.upgraded）= 池内并入升级入口 TAG */
   upgradable?: boolean;
+  /** 有可分配点数（bonus > 0）= 池内并入余额播报 TAG */
+  hasBonus?: boolean;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -128,8 +131,10 @@ export function unionTerms(
     else if (term.sys === "location") pushAll([sysValues.locationName]);
     else if (term.sys === "channel") {
       if (sysValues.channel !== null) pushAll([String(sysValues.channel)]);
-    } else if (sysValues.upgradable === true) {
-      pushAll([UPGRADE_TAG]);
+    } else if (term.sys === "upgradable") {
+      if (sysValues.upgradable === true) pushAll([UPGRADE_TAG]);
+    } else if (sysValues.hasBonus === true) {
+      pushAll([BONUS_TAG]);
     }
   }
   return out;

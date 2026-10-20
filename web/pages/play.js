@@ -209,15 +209,16 @@ async function refreshProgression() {
   refreshUpgradeButton();
 }
 
-/** 升级按钮：有可分配点数（或已有待发送加点）时显示。 */
+/** 升级按钮：有未处理等级（或已有待发送加点）时显示；余额只作预算显示。 */
 function refreshUpgradeButton() {
   if (upgradeBtn === null) return;
   const player = progressionInfo?.player ?? null;
   const available = player?.bonus ?? 0;
   const planned = queuedUpgrade === null ? 0 : queuedUpgrade.allocations.reduce((sum, item) => sum + item.points, 0);
   if (queuedUpgrade !== null && available < planned) queuedUpgrade = null; // 余额已变：待发加点作废
-  const canUpgrade = progressionInfo?.enabled === true && player !== null && available > 0;
-  if (!canUpgrade && queuedUpgrade === null) {
+  const canUpgrade = progressionInfo?.enabled === true && player?.canUpgrade === true;
+  if (!canUpgrade) queuedUpgrade = null; // 没有待处理等级：入口关闭，待发加点作废
+  if (!canUpgrade) {
     upgradeBtn.style.display = "none";
     return;
   }
@@ -228,7 +229,7 @@ function refreshUpgradeButton() {
 /** 打开加点 modal；确认后把 marker 挂到下一次发送。 */
 function openUpgradeDialog() {
   const player = progressionInfo?.player ?? null;
-  if (progressionInfo?.enabled !== true || player === null || player.bonus <= 0) return;
+  if (progressionInfo?.enabled !== true || player === null || player.canUpgrade !== true) return;
   openUpgradePanel({
     el,
     data: { ...player, perPoint: progressionInfo.perPoint },
@@ -556,7 +557,7 @@ export function renderPlay() {
   sendBtn.onclick = doSend;
   upgradeBtn = el("button", "act", "升级");
   upgradeBtn.style.display = "none";
-  upgradeBtn.title = "有可分配点数时可用：加点会并入下一次发送";
+  upgradeBtn.title = "有待处理等级时可用：加点会并入下一次发送";
   upgradeBtn.onclick = openUpgradeDialog;
   bar.append(stopBtn, continueBtn, sendBtn, upgradeBtn);
   inputArea.appendChild(bar);

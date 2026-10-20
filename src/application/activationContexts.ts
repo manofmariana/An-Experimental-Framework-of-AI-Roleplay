@@ -37,7 +37,15 @@ import type {
 } from "../compile/render.js";
 import type { IncidentHit } from "../scheduler/incident.js";
 import { groupLocation } from "../scheduler/simulator.js";
-import { FAPPEAR_LEVEL, FAPPEAR_TAG, FORCE_OMNISCIENT_TAG, UPGRADE_TAG, type TagCategory } from "../tags/registry.js";
+import {
+  BONUS_TAG,
+  FAPPEAR_LEVEL,
+  FAPPEAR_TAG,
+  FORCE_OMNISCIENT_TAG,
+  PROGRESS_GATE_LEVEL,
+  UPGRADE_TAG,
+  type TagCategory,
+} from "../tags/registry.js";
 import { evaluateTagFilter, MAX_OMNISCIENCE_WEIGHT, type ReaderScope } from "../tags/evaluate.js";
 import type { CharacterState } from "../truth/charactersStore.js";
 
@@ -207,6 +215,18 @@ function withBackgroundMount(node: unknown): unknown {
     return Object.fromEntries(Object.entries(node).map(([key, value]) => [key, withBackgroundMount(value)]));
   }
   return node;
+}
+
+/**
+ * 进度门控挂载（不落盘）：在系统末端常挂对应系统 TAG 于独立等级组（PROGRESS_GATE_LEVEL）。
+ * 池内是否持有该 TAG 由 tags 池 union 的 sys 项按条件决定（有未处理等级 / 有可分配点数）；
+ * 持有 = 该末端放行，不持有 = 判 fail——升级语法段与余额播报段据此各自门控。
+ * 一级与 vars-tags 的 cid 类属主挂载同级取或，不能单独门控，故用独立等级组。
+ */
+function mountProgressGate(node: Record<string, unknown>, key: string, tag: string): void {
+  const terminal = node[key];
+  if (!isTerminalInstance(terminal)) return;
+  node[key] = { value: terminal.value, tags: [...terminal.tags, { name: tag, level: PROGRESS_GATE_LEVEL }] };
 }
 
 /**
@@ -505,10 +525,11 @@ class Projection implements RenderHost {
       this.sortedStates().map(([cid, state]) => {
         const attach = resolveAttachTags(sys.varsTags.character, sys.template.character, { categories, ownerCid: cid });
         const tree = mergeAttachMounts(projectCharacterTree(state), attach) as Record<string, unknown>;
-        // 可分配点数末端（bonus）挂「升级」TAG：读者池持该 TAG（= 有可分配点数）时该路径可见
-        const bonus = tree["bonus"];
-        if (state.bonus > 0 && isTerminalInstance(bonus)) {
-          tree["bonus"] = { value: bonus.value, tags: [...bonus.tags, { name: UPGRADE_TAG, level: 1 }] };
+        // 两条独立门控：level.upgraded（升级入口/语法段）与 bonus（余额播报）
+        mountProgressGate(tree, "bonus", BONUS_TAG);
+        const level = tree["level"];
+        if (typeof level === "object" && level !== null && !Array.isArray(level)) {
+          mountProgressGate(level as Record<string, unknown>, "upgraded", UPGRADE_TAG);
         }
         return [cid, state.appearance || cid === selfCid ? tree : withBackgroundMount(tree)];
       }),

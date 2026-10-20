@@ -639,7 +639,8 @@ function assertPoolsMatchTemplate(save: { characters: Record<string, any>; sys: 
       cid: state.cid,
       locationName: state.location.name,
       channel: state.channel,
-      upgradable: state.level.current > state.level.upgraded || state.bonus > 0,
+      upgradable: state.level.current > state.level.upgraded,
+      hasBonus: state.bonus > 0,
     });
     const shell = state.vars["tags"] as { value: string[] };
     assert.deepEqual(shell.value, expected, `角色 ${cid} 的 tags 池应与模板重算一致`);
@@ -669,10 +670,10 @@ describe("直编系统变量值（高级模式）：池重算与身份字段闸"
     assert.equal(got.omniscience, 4);
     assert.equal(got.timer, 321);
     assert.equal(got.channel, 7);
-    // 池 = attachtags ∪ cid ∪ 新地点 ∪ 频道号 ∪ 升级（bonus > 0 或 level.current > upgraded）
+    // 池 = attachtags ∪ cid ∪ 新地点 ∪ 频道号 ∪ upgrade（等级差）∪ bonus（余额）
     const pool = (after.characters as unknown as Record<string, { vars: { tags: { value: string[] } } }>)["C1001"]!.vars
       .tags.value;
-    for (const name of ["loc_B", "C1001", "7", "升级"]) assert.ok(pool.includes(name), `池缺 ${name}：${pool.join(",")}`);
+    for (const name of ["loc_B", "C1001", "7", "upgrade", "bonus"]) assert.ok(pool.includes(name), `池缺 ${name}：${pool.join(",")}`);
     assert.ok(!pool.includes("loc_A"), "旧地点应离开池");
 
     // 落盘后全角色池与档内模板重算逐名一致（提交边界安全网同口径）
@@ -752,6 +753,6 @@ describe("直编系统变量值（高级模式）：池重算与身份字段闸"
     assert.equal(after.characters["C0"]!.bonus, 2, "直编升级不按曲线发点（只写账本原值）");
     const pool = (session.getState().characters as unknown as Record<string, { vars: { tags: { value: string[] } } }>)["C0"]!
       .vars.tags.value;
-    assert.ok(pool.includes("升级"), `level.current > upgraded 应并入升级 TAG：${pool.join(",")}`);
+    assert.ok(pool.includes("upgrade"), `level.current > upgraded 应并入 upgrade TAG：${pool.join(",")}`);
   });
 });

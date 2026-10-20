@@ -28,7 +28,7 @@ _Avoid_: 仅指 NPC；通用 `changes` 字段
 角色变量，标记该角色当前由玩家操控；`await_player` 一律按 isPlayer 判定，不硬编码 CID——为切换扮演对象、多人操控角色预留。
 
 **Character Level（角色等级）**:
-角色必备变量容器 `{current, upgraded}`——`current` 是当前等级（number，无上限，取决于世界观设计；事实字段，可经 delta 写）；`upgraded` 是"已处理升级事件的等级"水位（机制唯一写，开局 = current；一次升级事件全部处理完后才推进到 current）。与地点等级（Location Level）的错位（对数比，见 Incident）是突发事件命中评估与良恶/程度判定的自变量。与 TAG 的挂载等级（TAG Level，1-7）无关，是两条独立轴。`current > upgraded || bonus > 0` 时，tags 池 union 的 `upgradable` 项把固定系统 TAG「升级」并入池（提示词据此注入升级语法）。
+角色必备变量容器 `{current, upgraded}`——`current` 是当前等级（number，无上限，取决于世界观设计；事实字段，可经 delta 写）；`upgraded` 是"已处理升级事件的等级"水位（机制唯一写，开局 = current；一次升级事件全部处理完后才推进到 current）。与地点等级（Location Level）的错位（对数比，见 Incident）是突发事件命中评估与良恶/程度判定的自变量。与 TAG 的挂载等级（TAG Level，1-7）无关，是两条独立轴。**升级入口只看等级差**：`current > upgraded` 时 tags 池 union 的 `upgradable` 项把系统 TAG `upgrade` 并入池（门控升级语法段与面板入口），与 bonus 余额无关——余额不为零但等级已处理完不可进入升级。
 _Avoid_: 裸"等级"——三义词必须区分：角色等级 / 地点等级 / 挂载等级
 
 **Experience（经验）**:
@@ -36,7 +36,7 @@ _Avoid_: 裸"等级"——三义词必须区分：角色等级 / 地点等级 / 
 _Avoid_: 把经验当系统字段；把经验当等级
 
 **Bonus（可分配点数）**:
-角色系统字段（number，已发未花，开局 0），**唯一点数账本**。只在 `level.current` 被程序写入且增加时发放：`credit = floor(newLevel − max(oldLevel, upgraded)) × pointsPerLevel`，`credit > 0` 才累加；升级标记结算时从 bonus 扣除花费。不在 manifest 中，状态直编不自动发点。1 点按全局 `perPoint` 换算为属性增量。
+角色系统字段（number，已发未花，开局 0），**唯一点数账本**。只在 `level.current` 被程序写入且增加时发放：`credit = floor(newLevel − max(oldLevel, upgraded)) × pointsPerLevel`，`credit > 0` 才累加；升级标记结算时从 bonus 扣除花费。不在 manifest 中，状态直编不自动发点。1 点按全局 `perPoint` 换算为属性增量。**bonus 不是升级入口条件**（入口只看 `current > upgraded`，加点额度才受 bonus 约束）：`bonus > 0` 时 tags 池 union 的 `has_bonus` 项把系统 TAG `bonus` 并入池，只门控余额播报段。
 _Avoid_: 经验（经验是作者变量，见 Experience）；属性点（点数是预算，属性增量经 perPoint 换算）；把 bonus 当从动值（它是存储账本）
 
 **Location（地点）**:
@@ -121,7 +121,7 @@ Incident GM 的产出：**非 Event 的描述文本 + 可选变量变更（delta
 _Avoid_: 突发事件记录、突发 Event
 
 **TAG（逻辑标签）**:
-（过滤内核、注册表、四大内容根统一引擎过滤均已落地）一切可注入内容可见性的唯一判定通货。内容侧挂载 = {name, level}（level ∈ {1..7}，等级是挂载处的可调属性、与 TAG 身份解绑：同级 = 或、跨级 = 与）；判定式 T =（一级组取 ∨）∧ … ∧（七级组取 ∨），空组无约束，**无 TAG = 恒通过**。对象侧 = 纯名称集合（落盘池常驻——自身 cid、当前地点名、当前频道编号（若持有）经 tags 池 union 公式 sys 项常驻；程序派生 = 工具 AV 临时挂载（频道持有者及其同地成员持 A/V 纯名，组装时并入、不常驻变量）），无等级——`vars.tags` 池末端值即 string[] 纯名集合（程序消费角色 TAG 集唯一路径）；GM 授予/摘除角色 TAG = 经 deltas 直写 `vars.attachtags` 末端（string_list 纯名数组全量替换，注册名集合校验）。全知分层 = **全知权重** + 虚拟挂载（见"全知权重"词条）。过滤返回 = {status, content, matched}：status = pass/fail 显式枚举；matched = 共同持有记号集（含虚拟挂载；cid/channel/location 开放类别命中归一化为类别记号，每角色每类至多一个）；**匹配扁平**——等级只参与判定式，matched 从对象侧持有出发取交集。condition = 注册表可选比对内容（纯内容侧，按读者变量求真，被虚拟挂载覆盖的组跳过求值）。来源三路：世界包预设 / GM 运行期增改与授予 / 程序自动安插（挂载规则代码焊死）。判定代数见 adr/0007。
+（过滤内核、注册表、四大内容根统一引擎过滤均已落地）一切可注入内容可见性的唯一判定通货。内容侧挂载 = {name, level}（level ∈ {1..7}，等级是挂载处的可调属性、与 TAG 身份解绑：同级 = 或、跨级 = 与）；判定式 T =（一级组取 ∨）∧ … ∧（七级组取 ∨），空组无约束，**无 TAG = 恒通过**。对象侧 = 纯名称集合（落盘池常驻——自身 cid、当前地点名、当前频道编号（若持有）经 tags 池 union 公式 sys 项常驻；程序派生 = 工具 AV 临时挂载（频道持有者及其同地成员持 A/V 纯名，组装时并入、不常驻变量）），无等级——`vars.tags` 池末端值即 string[] 纯名集合（程序消费角色 TAG 集唯一路径）；GM 授予/摘除角色 TAG = 经 deltas 直写 `vars.attachtags` 末端（string_list 纯名数组全量替换，注册名集合校验）。全知分层 = **全知权重** + 虚拟挂载（见"全知权重"词条）。过滤返回 = {status, content, matched}：status = pass/fail 显式枚举；matched = 共同持有记号集（含虚拟挂载；cid/channel/location 开放类别命中归一化为类别记号，每角色每类至多一个）；**匹配扁平**——等级只参与判定式，matched 从对象侧持有出发取交集。condition = 注册表可选比对内容（纯内容侧，按读者变量求真，被虚拟挂载覆盖的组跳过求值）。来源三路：世界包预设 / GM 运行期增改与授予 / 程序自动安插（挂载规则代码焊死）。进度另有两条程序派生系统 TAG：`upgrade`（有未处理等级时入池，只门控升级入口/升级语法段）与 `bonus`（有可分配点数时入池，只门控余额播报）——两者互不替代（见 Character Level / Bonus）。判定代数见 adr/0007。
 _Avoid_: 扁平文本标签各自解释（已废止）；反 TAG；对象侧必要/选择器/挂点 ID（ID 体系已废除）；充分/必要命名（等级表达式取代）
 
 **角色感知（TAG 挂载范式）**:

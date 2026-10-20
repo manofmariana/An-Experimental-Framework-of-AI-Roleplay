@@ -15,10 +15,20 @@ export const TAG_CATEGORIES = ["cid", "channel", "location"] as const;
 export type TagCategory = (typeof TAG_CATEGORIES)[number];
 
 /** 程序化 TAG 代码常量（注册表 system 条目的校验基准；末三条 = 开放类别同名条目）。 */
-export const SYSTEM_TAG_NAMES = ["aud", "vis", "A", "V", "fappear", "全知", "强制全知", "升级", ...TAG_CATEGORIES] as const;
+export const SYSTEM_TAG_NAMES = ["aud", "vis", "A", "V", "fappear", "全知", "强制全知", "upgrade", "bonus", ...TAG_CATEGORIES] as const;
 
-/** 升级 TAG：角色有未兑现等级或可分配点数时由 tags 池 union 的 upgradable 项并入（提示词据此注入升级语法）。 */
-export const UPGRADE_TAG = "升级";
+/** 升级入口 TAG：角色有未处理等级时由 tags 池 union 的 upgradable 项并入（只门控升级入口/升级语法段）。 */
+export const UPGRADE_TAG = "upgrade";
+
+/** 余额播报 TAG：角色有可分配点数时由 tags 池 union 的 has_bonus 项并入（只门控余额播报）。 */
+export const BONUS_TAG = "bonus";
+
+/**
+ * 进度门控挂载的焊死等级：投影层在 level.upgraded / bonus 末端常挂对应 TAG 于此级。
+ * 一级与 vars-tags 的 cid 类属主挂载同级（同级取或），无法单独门控；独立等级组才能
+ * 让「池内无该 TAG」判 fail。
+ */
+export const PROGRESS_GATE_LEVEL = 2;
 
 /** 虚拟全知挂载记号（求值时按非空等级组追加，不落盘）。 */
 export const OMNISCIENT_TAG = "全知";
