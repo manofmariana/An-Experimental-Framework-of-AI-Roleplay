@@ -79,6 +79,7 @@ export function renderSkillDialoguePanel(el, upgrade, opts = {}) {
   }
   function setError(err) {
     state.error = err instanceof Error ? err.message : String(err);
+    state.status = "";
     state.busy = false;
     render();
   }
