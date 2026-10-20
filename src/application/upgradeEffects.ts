@@ -1,10 +1,10 @@
 /**
  * 升级 marker 结算（planner 内调用；先于动作与其它标记）。
  *
- * 语义：可用点数 = `bonus + max(0, current − upgraded) × pointsPerLevel`；
- * 每个 `target` 解析到 `vars.stats.<target>.origin`（number 末端），
- * 按 `points × perPoint` 累加；随后账本 `bonus = 可用 − 花费`、`upgraded = current`
- * 经 setVars 落账（tags 池随等级重算）。非法（无配置/超池/目标未声明）= 抛错整步拒绝。
+ * 语义：可用点数 = `bonus`（唯一账本）；每个 `target` 解析到 `vars.stats.<target>.origin`
+ * （number 末端），按 `points × perPoint` 累加；随后 `bonus -= spent` 经 setVars 落账。
+ * `upgraded` 不在此推进——技能线多轮全部结束后由 planner 一次性置为 `current`
+ * （升级事件处理完成的水位）。非法（无配置/超池/目标未声明）= 抛错整步拒绝。
  *
  * 技能线（升级流程的 LLM 编排在 upgradeFlow.ts）：选中技能/动作由 appendSkillVars
  * 整组追加进 `vars.skills` / `vars.actions`（读现值 + 追加，经 applyVarDeltas 同一写入通道）。
@@ -16,24 +16,20 @@ import type { VarChange } from "../truth/varChanges.js";
 import { applyVarDeltas, type VarWriteDeps } from "../truth/varWrite.js";
 import type { ActionDefinition } from "../truth/actionsStore.js";
 import type { SkillDefinition } from "../truth/skillsStore.js";
-import type { SkillOptionSummary, UpgradeAllocation, UpgradeMarker } from "../types.js";
+import type { SkillRoundSummary, UpgradeAllocation, UpgradeMarker } from "../types.js";
 import type { CompiledProgression } from "../vars/progression.js";
 import { readTerminal } from "../vars/tree.js";
 import type { ContainerDecl, TerminalDecl } from "../vars/template.js";
 
 export interface UpgradeRuntime {
   progression: CompiledProgression;
-  /** varWrite 依赖（模板 + 名称/类别上下文）。 */
+  /** varWrite 依赖（模板 + 名称/类别上下文 + 进度配置）。 */
   writeDeps: VarWriteDeps;
 }
 
-/** 技能候选二次选择摘要（result.upgrade.skills）：候选面 + 选中名 + 失败/放弃原因。 */
+/** 技能候选子对话摘要（result.upgrade.skills）：按轮记录候选面 + 选中名 + 失败/放弃原因。 */
 export interface UpgradeSkillsSummary {
-  options: SkillOptionSummary[];
-  /** 选中的技能名；null = 放弃或流程未走到选择（note 记原因） */
-  chosen: string | null;
-  /** 未加技能的原因（生成失败/选择失败/放弃不记） */
-  note?: string;
+  rounds: SkillRoundSummary[];
 }
 
 /** 升级摘要（step result.upgrade 的数据源）。 */
@@ -51,15 +47,6 @@ export interface UpgradeResult {
   upgrade: UpgradeSummary;
 }
 
-/** 可用点数（bonus 余额 + 未兑现等级的发放额度；降级不产生负额度）。 */
-export function availablePoints(
-  progression: Pick<CompiledProgression, "pointsPerLevel">,
-  bonus: number,
-  level: { current: number; upgraded: number },
-): number {
-  return bonus + Math.max(0, level.current - level.upgraded) * progression.pointsPerLevel;
-}
-
 export function executeUpgradeMarker(
   draft: TruthStores,
   ctx: { cid: string; marker: UpgradeMarker; runtime: UpgradeRuntime },
@@ -67,21 +54,15 @@ export function executeUpgradeMarker(
   const { cid, marker, runtime } = ctx;
   const { progression, writeDeps } = runtime;
   const state = draft.characters.get(cid);
-  const available = availablePoints(progression, state.bonus, state.level);
+  const available = state.bonus;
   const spent = marker.allocations.reduce((sum, item) => sum + item.points, 0);
   if (spent > available) {
     throw new Error(`可分配点数不足：可用 ${available}，本次请求 ${spent}`);
   }
   const deltas = marker.allocations.map((item) => allocDelta(cid, item, progression, writeDeps));
   const changes = applyVarDeltas(draft, deltas, writeDeps);
-  // 账本：已发未花与已兑现等级同批置位（等级变化触发 tags 池重算 → 升级 TAG 消失）
-  changes.push(
-    ...draft.characters.setVars(cid, {
-      level: { current: state.level.current, upgraded: state.level.current },
-      bonus: available - spent,
-      pending: available - spent,
-    }),
-  );
+  // 账本：只扣已发未花；upgraded 由升级事件全部处理完后推进（见 planner）
+  changes.push(...draft.characters.setVars(cid, { bonus: available - spent }));
   return {
     changes,
     upgrade: {

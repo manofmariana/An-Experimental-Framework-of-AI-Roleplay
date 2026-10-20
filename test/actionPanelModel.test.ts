@@ -125,25 +125,25 @@ describe("标记互斥（action 只能与 gm_request 共存）", () => {
 });
 
 describe("targetSelectionValid / buildActionMarker", () => {
-  it("single 恰好 1；group ≥1；未知形态 false", () => {
-    assert.equal(targetSelectionValid("single", []), false);
-    assert.equal(targetSelectionValid("single", ["C0"]), true);
-    assert.equal(targetSelectionValid("single", ["C0", "C1001"]), false);
-    assert.equal(targetSelectionValid("group", []), false);
-    assert.equal(targetSelectionValid("group", ["C0", "C1001"]), true);
-    assert.equal(targetSelectionValid("unknown", ["C0"]), false);
+  it("group=false 恰好 1；group=true ≥1；非布尔 false", () => {
+    assert.equal(targetSelectionValid(false, []), false);
+    assert.equal(targetSelectionValid(false, ["C0"]), true);
+    assert.equal(targetSelectionValid(false, ["C0", "C1001"]), false);
+    assert.equal(targetSelectionValid(true, []), false);
+    assert.equal(targetSelectionValid(true, ["C0", "C1001"]), true);
+    assert.equal(targetSelectionValid("single" as unknown as boolean, ["C0"]), false);
   });
 
   it("marker 构造：目标合法才产出唯一 action 标记，字段为动作名（不是 id）", () => {
-    assert.deepEqual(buildActionMarker("攻击", "single", ["C1001"]), {
+    assert.deepEqual(buildActionMarker("攻击", false, ["C1001"]), {
       type: "action",
       action: "攻击",
       targetIds: ["C1001"],
     });
-    assert.equal(buildActionMarker("攻击", "single", []), null);
-    assert.equal(buildActionMarker("攻击", "single", ["C0", "C1001"]), null);
-    assert.equal(buildActionMarker("", "single", ["C0"]), null);
-    assert.deepEqual(buildActionMarker("横扫", "group", ["C0", "C1001"]), {
+    assert.equal(buildActionMarker("攻击", false, []), null);
+    assert.equal(buildActionMarker("攻击", false, ["C0", "C1001"]), null);
+    assert.equal(buildActionMarker("", false, ["C0"]), null);
+    assert.deepEqual(buildActionMarker("横扫", true, ["C0", "C1001"]), {
       type: "action",
       action: "横扫",
       targetIds: ["C0", "C1001"],

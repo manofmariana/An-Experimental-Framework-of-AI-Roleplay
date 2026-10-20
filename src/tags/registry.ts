@@ -17,7 +17,7 @@ export type TagCategory = (typeof TAG_CATEGORIES)[number];
 /** 程序化 TAG 代码常量（注册表 system 条目的校验基准；末三条 = 开放类别同名条目）。 */
 export const SYSTEM_TAG_NAMES = ["aud", "vis", "A", "V", "fappear", "全知", "强制全知", "升级", ...TAG_CATEGORIES] as const;
 
-/** 升级 TAG：角色有未兑现等级时由 tags 池 union 的 upgradable 项并入（提示词据此注入升级语法）。 */
+/** 升级 TAG：角色有未兑现等级或可分配点数时由 tags 池 union 的 upgradable 项并入（提示词据此注入升级语法）。 */
 export const UPGRADE_TAG = "升级";
 
 /** 虚拟全知挂载记号（求值时按非空等级组追加，不落盘）。 */

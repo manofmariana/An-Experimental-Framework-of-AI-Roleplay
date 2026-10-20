@@ -28,16 +28,16 @@ _Avoid_: 仅指 NPC；通用 `changes` 字段
 角色变量，标记该角色当前由玩家操控；`await_player` 一律按 isPlayer 判定，不硬编码 CID——为切换扮演对象、多人操控角色预留。
 
 **Character Level（角色等级）**:
-角色必备变量容器 `{current, upgraded}`——`current` 是当前等级（number，无上限，取决于世界观设计；事实字段，可经 delta 写）；`upgraded` 是"已兑现奖励的等级"账本（机制唯一写，开局 = current）。与地点等级（Location Level）的错位（对数比，见 Incident）是突发事件命中评估与良恶/程度判定的自变量。与 TAG 的挂载等级（TAG Level，1-7）无关，是两条独立轴。有未兑现等级（current > upgraded）时，tags 池 union 的 `upgradable` 项把固定系统 TAG「升级」并入池（提示词据此注入升级语法）。
+角色必备变量容器 `{current, upgraded}`——`current` 是当前等级（number，无上限，取决于世界观设计；事实字段，可经 delta 写）；`upgraded` 是"已处理升级事件的等级"水位（机制唯一写，开局 = current；一次升级事件全部处理完后才推进到 current）。与地点等级（Location Level）的错位（对数比，见 Incident）是突发事件命中评估与良恶/程度判定的自变量。与 TAG 的挂载等级（TAG Level，1-7）无关，是两条独立轴。`current > upgraded || bonus > 0` 时，tags 池 union 的 `upgradable` 项把固定系统 TAG「升级」并入池（提示词据此注入升级语法）。
 _Avoid_: 裸"等级"——三义词必须区分：角色等级 / 地点等级 / 挂载等级
 
 **Experience（经验）**:
-作者变量（世界包模板声明，路径由进度配置的 `expPath` 指向），非框架字段；GM 经普通 deltas 授予。进度配置存在时，每个行动者步开始按曲线反查物化为 `level.current`；无进度配置 = 经验不被消费。
+作者变量（世界包模板声明，路径由进度配置的 `expPath` 指向），非框架字段；GM 经普通 deltas 授予。进度配置存在时，每个行动者步开始按曲线反查物化为 `level.current`（等级增加即触发事件式发点）；无进度配置 = 经验不被消费。
 _Avoid_: 把经验当系统字段；把经验当等级
 
 **Bonus（可分配点数）**:
-角色系统字段（number，已发未花）；升级结算时按 `(current − upgraded) × pointsPerLevel` 累加、分配时扣除；不在 manifest 中、开局 0，只由机制维护。1 点按全局 `perPoint` 换算为属性增量。
-_Avoid_: 经验（经验是作者变量，见 Experience）；属性点（点数是预算，属性增量经 perPoint 换算）
+角色系统字段（number，已发未花，开局 0），**唯一点数账本**。只在 `level.current` 被程序写入且增加时发放：`credit = floor(newLevel − max(oldLevel, upgraded)) × pointsPerLevel`，`credit > 0` 才累加；升级标记结算时从 bonus 扣除花费。不在 manifest 中，状态直编不自动发点。1 点按全局 `perPoint` 换算为属性增量。
+_Avoid_: 经验（经验是作者变量，见 Experience）；属性点（点数是预算，属性增量经 perPoint 换算）；把 bonus 当从动值（它是存储账本）
 
 **Location（地点）**:
 结构化变量 `{name, level}`——name 是 GM 裁决时经 deltas 写入的自由文本（`characters.{cid}.location` 整体 `=` 替换，name 非空、level 非负；以世界包为参考、提示词管理），level 是地点等级（Location Level）。同步组的"同地"判定按 name；写入后 tags 池随 location 重算。
@@ -73,7 +73,7 @@ _Avoid_: 对话轮（旧名）；普通轮
 - **召回标记**：把已离开且未结算者拉回——timer 归当前时钟（= 组原到期时刻）、按进组规则归组，**先攻不变、发言顺序保持**（复用已存 {先攻值，组编号}，组编号对上即有效）。**跨周期有效**（离开→GM 结算前均为"未结算"）。
 - **联系标记**：发起跨地点邀请（途径字段 + 对象列表），机制见 Invitation。
 - **确认标记**：被邀请者接受邀请（+ 首轮回复）；拒绝则输出理由、不立此标记，timer 自动还原。
-- **动作标记**：使用一个机械动作（`{action: 动作名, targetIds[]}`；作用域 = 公共可见 ∪ 自己的私有，私有优先）；每步至多一个，只能与 GM 请求共存；目标形态 single/group 由定义决定；在该角色/玩家同一步内结算，不单独成步（见 Action / Action Catalog）。
+- **动作标记**：使用一个机械动作（`{action: 动作名, targetIds[]}`；作用域 = 公共可见 ∪ 自己的私有，私有优先）；每步至多一个，只能与 GM 请求共存；目标形态由定义的 `group` 布尔决定（false 恰好 1 / true ≥1）；在该角色/玩家同一步内结算，不单独成步（见 Action / Action Catalog）。
 _Avoid_: 指令、命令、工具调用
 
 **GM**:
@@ -167,16 +167,16 @@ _Avoid_: 按对象分注册表/取数逻辑散落在 activation
 _Avoid_: 模型自选模板；按对象分占位符注册表
 
 **Action（自定义动作）**:
-数值规则的纯机械执行单元，经 DecisionPackage 的 `action` 标记随该角色这一步结算（不单独成步、不消耗回合、不动 acted/timer）：目标形态/可见性/计次校验 → 输入按 `{actor}`/`{target}` 读绝对真值路径 → `formulas` 求值（骰按目标逐个消费）→ effects 经 applyVarDeltas → `action_used` 置位 → 工作集通知（`notice:action:{cid}`）。定义 = 变量树的约定子树：公共 = `world.actions`、私有 = `characters.{cid}.vars.actions`（两处同元素形状）；契约 = 严格九键 {id, name, description, group, target: single|group, inputs[{name, path}], formulas[], effects[{path, op: =|+=|-=, expr?}], notice}；`group` 布尔（false 单体 / true 群体）与同元素 `target` 一致，`id` 与 `name` 在各自来源内唯一，私有名不得与公共名相同（执行者可见作用域内名字唯一；跨角色私有可同名）。装配/续档/整代提交按档内变量模板现算编译（公式闭包 + 绝对真值路径口径 + 逐角色私有与公共名冲突检查）；第 i 个公式结果 = `result{i}`，`result` 是 result1 别名；一次性公式 = 无骰且不引用 `{target}` 输入，逐目标效果可用全部输入/结果，一次性效果只能用一次性输入与一次性结果。定义随 `world.json` / `characters.json` 落账与回溯。编辑含动作的步 = 重投。标记按**动作名**指向定义，解析作用域 = 公共可见 ∪ 自己的私有（私有优先；见 **Action Catalog**）。`action_used` 与 acted 同点复位，每轮至多一个动作。WebUI：游玩页折叠动作面板把标记附加到本次发送（不单独发送命令）；定义经状态编辑器维护。
+数值规则的纯机械执行单元，经 DecisionPackage 的 `action` 标记随该角色这一步结算（不单独成步、不消耗回合、不动 acted/timer）：目标形态/可见性/计次校验 → 输入按 `{actor}`/`{target}` 读绝对真值路径 → `formulas` 求值（骰按目标逐个消费）→ effects 经 applyVarDeltas → `action_used` 置位 → 工作集通知（`notice:action:{cid}`）。定义 = 变量树的约定子树：公共 = `world.actions`、私有 = `characters.{cid}.vars.actions`（两处同元素形状）；契约 = 严格八键 {id, name, description, group, inputs[{name, path}], formulas[], effects[{path, op: =|+=|-=, expr?}], notice}；**`group` 是唯一目标形态声明**：false 单体（目标集恰好 1）/ true 群体（目标集 ≥1）。注意：动作的 `group`（目标形态）与角色系统字段 `group`（同步组编号）同名不同义，二者无任何关系。`id` 与 `name` 在各自来源内唯一，私有名不得与公共名相同（执行者可见作用域内名字唯一；跨角色私有可同名）。装配/续档/整代提交按档内变量模板现算编译（公式闭包 + 绝对真值路径口径 + 逐角色私有与公共名冲突检查）；第 i 个公式结果 = `result{i}`，`result` 是 result1 别名；一次性公式 = 无骰且不引用 `{target}` 输入，逐目标效果可用全部输入/结果，一次性效果只能用一次性输入与一次性结果。定义随 `world.json` / `characters.json` 落账与回溯。编辑含动作的步 = 重投。标记按**动作名**指向定义，解析作用域 = 公共可见 ∪ 自己的私有（私有优先；见 **Action Catalog**）。`action_used` 与 acted 同点复位，每轮至多一个动作。WebUI：游玩页折叠动作面板把标记附加到本次发送（不单独发送命令）；定义经状态编辑器维护。
 _Avoid_: 把动作当独立命令/独立步；动作与 leave/contact 等标记同现；把动作定义当独立真相文件；用 id 作标记定位键
 
 **Action Catalog（动作目录）**:
-变量树的约定子树 `world.actions`（公共）与 `characters.{cid}.vars.actions`（私有），两处都是结构化数组：每个元素就是一份完整定义（id/name/description/group/target/inputs/formulas/effects/notice），目录条目与机械定义同源，不做 id 集合对拍；`group` 布尔与同元素 target 一致，`id`/`name` 在各自来源内唯一，私有名不得与公共名重名。执行者可见作用域 = 公共条目（元素 `id` 末端的 tags（含 condition）按角色读者有效 TAG 集求值——不可见 = 看不到也不能选/不能用）∪ 自己的私有条目（恒可见、不做 TAG 求值）；不同角色的私有集合互不可见（认知隔离）。角色 activation 的公共动作目录经占位符路径 `{world.actions[*]…}` 按读者 TAG 过滤（不可见条目整条丢弃），私有目录经 `{characters[*].actions[*]…}`（cid 类 TAG 作用域 = 只见自己的）；执行期按动作名在同一作用域解析，玩家动作面板的 `GET /api/actions` 同用玩家作用域。消耗/门槛（如 MP>50）用 TAG condition 表达，不设专门机制。
+变量树的约定子树 `world.actions`（公共）与 `characters.{cid}.vars.actions`（私有），两处都是结构化数组：每个元素就是一份完整定义（id/name/description/group/inputs/formulas/effects/notice），目录条目与机械定义同源，不做 id 集合对拍；`group` 布尔 = 唯一目标形态声明（false 单体 / true 群体），`id`/`name` 在各自来源内唯一，私有名不得与公共名重名。执行者可见作用域 = 公共条目（元素 `id` 末端的 tags（含 condition）按角色读者有效 TAG 集求值——不可见 = 看不到也不能选/不能用）∪ 自己的私有条目（恒可见、不做 TAG 求值）；不同角色的私有集合互不可见（认知隔离）。角色 activation 的公共动作目录经占位符路径 `{world.actions[*]…}` 按读者 TAG 过滤（不可见条目整条丢弃），私有目录经 `{characters[*].actions[*]…}`（cid 类 TAG 作用域 = 只见自己的）；执行期按动作名在同一作用域解析，玩家动作面板的 `GET /api/actions` 同用玩家作用域。消耗/门槛（如 MP>50）用 TAG condition 表达，不设专门机制。
 _Avoid_: 把目录当机械定义（公式/效果就在元素内）；在提示词里原样 dump 未过滤目录；让私有条目跨角色可见
 
 **Skill（技能）**:
-角色的技能数据，住在角色变量树 `characters.{cid}.vars.skills`（结构化数组，元素 = `{name, describe, effects, attachtags}`：describe/effects 为 string，attachtags 为 string_list 纯名集合；name 在角色内唯一）。随角色树落账与回溯；装配/续档/整代提交按档内变量模板解码并校验（有实例无声明 = 拒装）。**主动技能对应一条私有 Action 定义，按名字一一对应**（动作名 = 技能名；被动技能无动作）。生成 = 第四 activation 对象 `skill` 的 `skill.generate` 功能组（输入面板/等级/属性/加点余额 + 全部动作参考 + 候选数），框架校验后由角色经 `character.upgrade` 功能组二次选择（单选、可放弃）；选中的技能（与动作）在该行动者步内与加点一次提交。私有动作经 `private_action_catalog` 注入角色提示词（cid 类 TAG 作用域）。
-_Avoid_: 把技能当公共数据（技能随人 = 认知隔离）；把技能生成当确定性代码；让技能与动作名不一致
+角色的技能数据，住在角色变量树 `characters.{cid}.vars.skills`（结构化数组，元素 = `{name, describe, effects, attachtags}`：describe/effects 为 string，attachtags 为 string_list 纯名集合；name 在角色内唯一）。随角色树落账与回溯；装配/续档/整代提交按档内变量模板解码并校验（有实例无声明 = 拒装）。**主动技能对应一条私有 Action 定义，按名字一一对应**（动作名 = 技能名；被动技能无动作）。生成 = 第四 activation 对象 `skill` 的 `skill.generate` 功能组（输入面板/等级/属性/可分配点数 + 全部动作参考 + 候选数 + 前几轮已选摘要），框架校验后由角色经 `character.upgrade` 功能组二次选择（每轮单选、可放弃）。**一次升级事件内连续 n 轮**（n = 升级处理前的 `current − upgraded`，≥0）：后续轮次的生成与选择显式携带前几轮候选与最终选择；所有轮结束后选中的技能（与动作）连同加点在该行动者步内一次提交，随后 `upgraded = current`。
+_Avoid_: 把技能当公共数据（技能随人 = 认知隔离）；把技能生成当确定性代码；让技能与动作名不一致；逐轮落盘
 
 **Status Bar（状态栏）**:
 （P2 规划）人类用户视角的渲染层：服务端按人类用户有效 TAG 集求值逐末端可见性（全知模式 = 权重 6 + 持强制全知（GM 同配）；拟真模式 = 对齐 isPlayer 角色；denied 数据照发、仅附标志位），前端兜底引擎遍历实时变量树——容器 = 多级菜单、末端 = 卡片，denied 渲染为模糊条（点击揭示 = 设计好的作弊，不是安全边界）。变量增删自动反映。

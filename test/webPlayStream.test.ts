@@ -181,19 +181,33 @@ describe("play-stream 玩家卡（与 NPC 决策卡同一分节渲染）", () =>
     assert.equal(walk(card).filter((n) => n.className === "card-section").length, 0);
   });
 
-  it("升级摘要分节：耗费/剩余/等级与选中技能；未获得时显示原因", () => {
+  it("升级摘要分节：耗费/剩余/等级与逐轮技能结果；未获得时显示原因", () => {
     const { view } = makeStream();
-    const upgrade = { level: 2, spent: 1, remaining: 2, allocations: [], skills: { options: [], chosen: "灵光" } };
+    const upgrade = {
+      level: 2,
+      spent: 1,
+      remaining: 2,
+      allocations: [],
+      skills: {
+        rounds: [
+          { options: [], chosen: "灵光" },
+          { options: [], chosen: null },
+          { options: [], chosen: null, note: "技能生成失败" },
+        ],
+      },
+    };
     const card = view.playerCard(JSON.stringify({ dialogue: "变强。", inner: "突破" }), 3, undefined, upgrade) as FakeEl;
-    assert.deepEqual(sectionTexts(card, "升级"), ["耗费 1 点 · 剩余 2 点 · 等级 2 · 技能：灵光"]);
+    assert.deepEqual(sectionTexts(card, "升级"), [
+      "耗费 1 点 · 剩余 2 点 · 等级 2 · 技能 第 1 轮：选中 灵光 · 技能 第 2 轮：放弃 · 技能 第 3 轮：未获得（技能生成失败）",
+    ]);
 
     const failed = view.playerCard(
       JSON.stringify({ dialogue: "变强。", inner: "突破" }),
       4,
       undefined,
-      { ...upgrade, skills: { options: [], chosen: null, note: "技能生成失败" } },
+      { ...upgrade, skills: { rounds: [{ options: [], chosen: null, note: "技能生成失败" }] } },
     ) as FakeEl;
-    assert.deepEqual(sectionTexts(failed, "升级"), ["耗费 1 点 · 剩余 2 点 · 等级 2 · 技能：未获得（技能生成失败）"]);
+    assert.deepEqual(sectionTexts(failed, "升级"), ["耗费 1 点 · 剩余 2 点 · 等级 2 · 技能 第 1 轮：未获得（技能生成失败）"]);
   });
 });
 

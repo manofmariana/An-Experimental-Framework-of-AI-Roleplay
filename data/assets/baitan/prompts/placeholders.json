@@ -173,12 +173,12 @@
     ]
   },
   "upgrade_notice": {
-    "description": "升级语法（pending 末端带「升级」TAG：仅当角色有可分配点数时整段可见）",
+    "description": "升级语法（bonus 末端带「升级」TAG：仅当角色有可分配点数时整段可见）",
     "segments": [
       {
         "kind": "entry",
         "pass": {
-          "template": "# 升级（你还有可分配点数）\n等级 {characters[*].level.current}（已兑现 {characters[*].level.upgraded}）｜可分配点数：{characters[*].pending}\n要加点，就在本轮 markers 里追加一条：{\"type\":\"upgrade\",\"allocations\":[{\"target\":\"<属性名>\",\"points\":<正整数>}]}。target 取属性面板里的名字（如 HP），点数总额不得超过可分配点数；升级先于动作结算，其余照常。\n"
+          "template": "# 升级（你还有可分配点数）\n等级 {characters[*].level.current}（已兑现 {characters[*].level.upgraded}）｜可分配点数：{characters[*].bonus}\n要加点，就在本轮 markers 里追加一条：{\"type\":\"upgrade\",\"allocations\":[{\"target\":\"<属性名>\",\"points\":<正整数>}]}。target 取属性面板里的名字（如 HP），点数总额不得超过可分配点数；升级先于动作结算，其余照常。未兑现的等级差会在同一步内连续处理若干轮技能选择。\n"
         }
       }
     ]

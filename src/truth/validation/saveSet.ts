@@ -10,7 +10,7 @@
  *
  * v1 检查项全部提取自现状不变量；规则/UI/schema 引用闭包校验待对应实体存在后再补。
  * 动作定义（公共 world.actions + 各角色私有 vars.actions）按档内变量模板做一次完整编译
- * （严格九键/公式闭包/路径口径/group ↔ target/作用域名字唯一）；技能数组（vars.skills）
+ * （严格八键/公式闭包/路径口径/作用域名字唯一）；技能数组（vars.skills）
  * 按档内模板解码并校验角色内名字唯一。
  * 玩家模型不写死 C0：多个 isPlayer:true 合法（建档期恰一玩家检查是创建规则，
  * 留在 charactersStore.fromManifests，不是存档不变量）。
@@ -143,7 +143,7 @@ function checkTagsPools(save: SaveSet, template: VarsTemplate): void {
       cid: state.cid,
       locationName: state.location.name,
       channel: state.channel,
-      upgradable: state.level.current > state.level.upgraded,
+      upgradable: state.level.current > state.level.upgraded || state.bonus > 0,
     });
     const shell: unknown = state.vars["tags"];
     const actual = isTerminalInstance(shell) ? shell.value : undefined;
@@ -154,8 +154,8 @@ function checkTagsPools(save: SaveSet, template: VarsTemplate): void {
 }
 
 /**
- * ⑧ actions：公共 world.actions + 各角色私有 vars.actions 按档内模板完整编译——严格九键、
- * 来源内 id/name 唯一、私有名不得与公共名重名（跨角色私有可同名）、group ↔ target 一致、
+ * ⑧ actions：公共 world.actions + 各角色私有 vars.actions 按档内模板完整编译——严格八键、
+ * 来源内 id/name 唯一、私有名不得与公共名重名（跨角色私有可同名）、
  * 公式闭包、路径口径、时间分支与通配禁用。失败 = 拒绝提交/加载。
  */
 function checkActions(save: SaveSet, template: VarsTemplate): void {

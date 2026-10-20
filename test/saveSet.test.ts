@@ -239,7 +239,6 @@ describe("validateSaveSet（actions 语义闸）", () => {
     name: "吸取",
     description: "按世界 HP 结算",
     group: false,
-    target: "single",
     inputs: [{ name: "hp", path: "world.hp" }],
     formulas: ["hp - 1"],
     effects: [{ path: "world.hp", op: "=", expr: "result" }],
@@ -258,7 +257,7 @@ describe("validateSaveSet（actions 语义闸）", () => {
       ...overrides,
     });
 
-  it("合法动作定义通过（严格九键 + 公式闭包 + 路径解析到 number 末端）", () => {
+  it("合法动作定义通过（严格八键 + 公式闭包 + 路径解析到 number 末端）", () => {
     assert.doesNotThrow(() => validateSaveSet(actionSave()));
   });
 
@@ -276,10 +275,10 @@ describe("validateSaveSet（actions 语义闸）", () => {
     );
   });
 
-  it("group 与 target 不一致 / name 重复 / 缺定义字段 → invariant（同一元素一致 + 公共作用域唯一）", () => {
+  it("多出 target 键 / name 重复 / 缺定义字段 → invariant（严格八键 + 公共作用域唯一）", () => {
     expectInvariant(
-      actionSave([{ ...definition, group: true }]),
-      /actions 语义校验失败.*group=true 与 target=single 不一致/,
+      actionSave([{ ...definition, target: "single" } as unknown as ActionDefinition]),
+      /actions 语义校验失败.*多出 \[target\]/,
     );
     expectInvariant(
       actionSave([definition, { ...definition, id: "guard" }]),

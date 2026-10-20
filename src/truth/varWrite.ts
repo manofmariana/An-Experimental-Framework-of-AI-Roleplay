@@ -5,10 +5,10 @@
  * 数组下标语法 `键[数字]`（如 characters.C1001.vars.items[0].name；解析期拆段，落账路径
  * 归一化为点分数字下标）；`[*]` 通配只用于从动/附加解析，写路径一律拒。拒写：
  * `world.time`（时间只能由调度器经 setClock 专用通道推进）、角色系统不变量（vars 下首段
- * 命中系统声明分支键即拒）；可写的事实类系统字段 = `level.current`（数值运算）与
- * `location`（整体 `=`，name 非空、level 非负）；其余系统字段（timer/group/initiative/
- * acted/channel/level.upgraded 等）各有程序专口。从动末端（带 formula）拒写。sys 第五根
- * 不开放 GM deltas（程序分支各有专口）。
+ * 命中系统声明分支键即拒）；可写的事实类系统字段 = `level.current`（数值运算，同批结算
+ * 事件式发点与降级语义）与 `location`（整体 `=`，name 非空、level 非负）；其余系统字段
+ * （timer/group/initiative/acted/channel/level.upgraded/bonus 等）各有程序专口。从动末端
+ * （带 formula）拒写。sys 第五根不开放 GM deltas（程序分支各有专口）。
  *
  * 校验：路径必须在档内模板中可解析（resolvePath，无声明 = 抛错拒绝该条）；
  * 写末端 = 写 value（`=` 全量替换，值按 valueType 校验，外壳 tags 保留；`+=`/`-=` 仅
@@ -28,6 +28,8 @@
 import type { TagCategory } from "../tags/registry.js";
 import type { StateDelta } from "../types.js";
 import { buildRootDerivedPlan, evalDerivedTarget, type UnionSysValues } from "../vars/derived.js";
+import type { CompiledProgression } from "../vars/progression.js";
+import { settleLevelChange } from "../vars/progression.js";
 import { SYSTEM_CHAR_KEYS } from "../vars/systemChar.js";
 import {
   splitVarPath,
@@ -44,23 +46,25 @@ import {
   type TerminalInstance,
 } from "../vars/tree.js";
 import { getByPath, type VarChange } from "./varChanges.js";
-import type { CharactersStore } from "./charactersStore.js";
+import type { CharacterState, CharactersStore } from "./charactersStore.js";
 import type { ParsedSys } from "./sysStore.js";
 import type { WorldStore } from "./worldStore.js";
 
-/** deltas 应用所需依赖：档内模板 + TAG 写值名称校验上下文（注册名集合 + 开放类别声明）。 */
+/** deltas 应用所需依赖：档内模板 + TAG 写值名称校验上下文（注册名集合 + 开放类别声明）+ 进度配置。 */
 export interface VarWriteDeps {
   template: VarsTemplate;
   /** 档内注册表条目名集合。 */
   registeredNames: ReadonlySet<string>;
   /** 开放类别声明：键 = 注册表已声明该类别；cid 的值 = 现存角色 CID 集合（channel/location 已声明即放行）。 */
   categories: Partial<Record<TagCategory, ReadonlySet<string>>>;
+  /** 档内进度配置（level.current 写入的事件式发点；无配置 = null）。 */
+  progression: CompiledProgression | null;
 }
 
 /**
  * 从 sys 根解析产物构建写值依赖：registeredNames = 注册表条目名；categories = 注册表
  * 声明的开放类别（cid 类别的实例集 = cidInstances，调用方注入当前角色表键集；缺省 =
- * 空集，即 cid 实例名一律不放行）。
+ * 空集，即 cid 实例名一律不放行）；progression = 档内进度配置。
  */
 export function varWriteDepsOf(sys: ParsedSys, cidInstances?: ReadonlySet<string>): VarWriteDeps {
   const categories: Partial<Record<TagCategory, ReadonlySet<string>>> = {};
@@ -68,7 +72,12 @@ export function varWriteDepsOf(sys: ParsedSys, cidInstances?: ReadonlySet<string
     if (entry.category === undefined) continue;
     categories[entry.category] = entry.category === "cid" ? (cidInstances ?? new Set<string>()) : new Set<string>();
   }
-  return { template: sys.template, registeredNames: new Set(Object.keys(sys.tagRegistry)), categories };
+  return {
+    template: sys.template,
+    registeredNames: new Set(Object.keys(sys.tagRegistry)),
+    categories,
+    progression: sys.progression,
+  };
 }
 
 /** 写入目标（TruthStores 视图的最小面；WorldStore/CharactersStore 直接满足）。 */
@@ -107,7 +116,7 @@ export function cascadeDerived(
       cid: state.cid,
       locationName: state.location.name,
       channel: state.channel,
-      upgradable: state.level.current > state.level.upgraded,
+      upgradable: state.level.current > state.level.upgraded || state.bonus > 0,
     };
   }
   const changes: VarChange[] = [];
@@ -218,11 +227,9 @@ function applyCharacterDelta(stores: VarWriteStores, delta: StateDelta, deps: Va
   const state = stores.characters.all()[cid];
   if (state === undefined) throw new Error(`deltas 指向未知角色 ${cid}：${delta.path}`);
   const parts = inner.split(".");
-  // 事实类系统字段：等级（当前值）与地点（容器整体替换），写后重算 tags 池
+  // 事实类系统字段：等级（当前值，同批结算事件式发点/降级）与地点（容器整体替换）
   if (parts[0] === "level" && parts.length === 2 && parts[1] === "current") {
-    const level = applyLevelCurrent(stores, cid, state.level.current, delta);
-    const pool = stores.characters.refreshTags(cid);
-    return [level, ...(pool === undefined ? [] : [pool])];
+    return applyLevelCurrentDelta(stores, cid, state, delta, deps);
   }
   if (parts[0] === "location" && parts.length === 1) {
     const location = applyLocationDelta(stores, cid, delta);
@@ -250,15 +257,42 @@ function applyCharacterDelta(stores: VarWriteStores, delta: StateDelta, deps: Va
   return [change, ...cascadeDerived(stores, { kind: "character", cid }, deps)];
 }
 
-/** level.current：数值 =/+=/-= 写入（upgraded 是机制账本，deltas 拒写）。 */
-function applyLevelCurrent(stores: VarWriteStores, cid: string, current: number, delta: StateDelta): VarChange {
+/**
+ * level.current 写入：数值 =/+=/-= 校验后与账本一次落账。
+ * 有进度配置时同批结算事件式发点（`credit = floor(new − max(old, upgraded)) × pointsPerLevel`，
+ * 仅在等级增加时加进 bonus）与降级语义（`downgrade=regrant` 且降级 → upgraded 下调）；
+ * 无配置 = 只写等级。level 容器整体写（回溯按 before 容器还原），tags 池随 setVars 重算。
+ */
+function applyLevelCurrentDelta(
+  stores: VarWriteStores,
+  cid: string,
+  state: CharacterState,
+  delta: StateDelta,
+  deps: VarWriteDeps,
+): VarChange[] {
+  const next = computeLevelCurrent(state.level.current, delta);
+  const progression = deps.progression;
+  if (progression === null) {
+    return stores.characters.setVars(cid, {
+      level: { current: next, upgraded: state.level.upgraded },
+    });
+  }
+  const settlement = settleLevelChange(progression, { level: state.level, bonus: state.bonus }, next);
+  return stores.characters.setVars(cid, {
+    level: settlement.level,
+    ...(settlement.bonus !== state.bonus ? { bonus: settlement.bonus } : {}),
+  });
+}
+
+/** level.current 数值运算（upgraded 是机制账本，deltas 拒写）。 */
+function computeLevelCurrent(current: number, delta: StateDelta): number {
   if (typeof delta.value !== "number" || !Number.isFinite(delta.value)) {
     throw new Error(`level.current 写入需要有限数值：${delta.path}`);
   }
-  if (delta.op === "=") return stores.characters.writeRaw(cid, "level.current", delta.value);
+  if (delta.op === "=") return delta.value;
   const next = delta.op === "+=" ? current + delta.value : current - delta.value;
   if (!Number.isFinite(next)) throw new Error(`level.current 写入结果非有限数值：${delta.path}`);
-  return stores.characters.writeRaw(cid, "level.current", next);
+  return next;
 }
 
 /** location：只支持整体 `=` 替换，name 非空字符串、level 非负有限数。 */

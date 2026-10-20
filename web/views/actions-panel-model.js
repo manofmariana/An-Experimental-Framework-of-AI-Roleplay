@@ -4,7 +4,7 @@
  * 面板不是"执行动作"，而是**把一条动作定义附加到本次行动**：
  * - 动作集合 = GET /api/actions 的 actions（后端已按玩家作用域过滤：公共可见 ∪ 自己的私有）；
  * - 每条定义以 `name` 标识（执行者作用域内唯一），面板显示与 marker 都用 name；
- * - 选中动作后按 target 形态选目标：single = 恰好 1；group = ≥1；
+ * - 选中动作后按定义的 group 形态选目标：false = 恰好 1；true = ≥1；
  * - getMarker（view 层）产出 DecisionPackage.markers 的唯一 action 标记；无选择/目标不全 = null。
  *
  * 互斥：action 只能与 gm_request 共存。已选 leave/contact/recall/confirm 时任一项 →
@@ -102,12 +102,11 @@ export function actionPanelAvailability(state, playerCid, options = {}) {
   return { enabled: true, reason: "" };
 }
 
-/** 目标形态与已选目标是否匹配（single 恰好 1；group ≥1）。 */
-export function targetSelectionValid(target, selectedIds) {
+/** 目标形态与已选目标是否匹配（group=false 恰好 1；group=true ≥1）。 */
+export function targetSelectionValid(group, selectedIds) {
   const count = Array.isArray(selectedIds) ? selectedIds.length : 0;
-  if (target === "single") return count === 1;
-  if (target === "group") return count >= 1;
-  return false;
+  if (typeof group !== "boolean") return false;
+  return group ? count >= 1 : count === 1;
 }
 
 /** 动作定义数组（GET /api/actions 的 actions 原样；数组按目录顺序，非对象条目跳过）。 */
@@ -120,8 +119,8 @@ export function actionEntries(actions) {
  * 构造 DecisionPackage 的 action 标记（目标不合法/动作名为空 = null）。
  * action 字段 = 动作名（执行者可见作用域内唯一）；唯一 action 标记由调用方并入 markers。
  */
-export function buildActionMarker(actionName, target, selectedIds) {
+export function buildActionMarker(actionName, group, selectedIds) {
   if (typeof actionName !== "string" || actionName === "") return null;
-  if (!targetSelectionValid(target, selectedIds)) return null;
+  if (!targetSelectionValid(group, selectedIds)) return null;
   return { type: "action", action: actionName, targetIds: [...selectedIds] };
 }

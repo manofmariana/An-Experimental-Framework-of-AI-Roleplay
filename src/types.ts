@@ -153,7 +153,7 @@ export const ActionMarkerSchema = z
     type: z.literal("action"),
     /** 动作名（执行者可见作用域内唯一；公共与私有同名在编译期被拒绝） */
     action: z.string().min(1),
-    /** 目标 CID 集（至少 1；按动作 target 形态再校验 single = 恰好 1 / group = ≥1） */
+    /** 目标 CID 集（至少 1；按动作定义的 group 形态再校验 false = 恰好 1 / true = ≥1） */
     targetIds: z.array(z.string().regex(CID_PATTERN)).min(1),
   })
   .strict();
@@ -189,6 +189,27 @@ export interface SkillOptionSummary {
   describe: string;
   effects: string;
   action?: string;
+}
+
+/** 升级技能子对话的单轮记录（一次升级事件可连续多轮；每轮单选或放弃）。 */
+export interface SkillRoundSummary {
+  /** 本轮候选面（生成失败 = 空数组） */
+  options: SkillOptionSummary[];
+  /** 本轮选中技能名；null = 放弃、生成/选择失败（note 记原因） */
+  chosen: string | null;
+  /** 本轮未获得技能的原因（放弃不记） */
+  note?: string;
+}
+
+/**
+ * 前几轮摘要（同一升级事件内，作为后续轮次 skill.generate / character.upgrade 的显式输入）：
+ * 候选名清单 + 该轮最终选择/放弃/失败原因。
+ */
+export interface PreviousSkillRound {
+  round: number;
+  candidates: readonly string[];
+  chosen: string | null;
+  note?: string;
 }
 
 /**

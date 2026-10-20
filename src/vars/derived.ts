@@ -5,8 +5,8 @@
  * union = 内置算子（terms 按序并集、按名去重——先取者胜；attach 项 = 实例根部
  * attachtags 末端值 ∪ 各子树路径下所有名为 attachtags 的末端实例值（string[] 纯名
  * 集合，子树按项内 paths 顺序）；sys 项 = 属主角色系统字段：cid → [cid]、location →
- * [当前地点名]、channel → 无频道时 [] 否则 [频道号字符串]、upgradable → 有未兑现等级时
- * 并入固定升级 TAG（sys 项求值需要调用方提供属主系统字段 sysValues）。
+ * [当前地点名]、channel → 无频道时 [] 否则 [频道号字符串]、upgradable → 有未兑现等级
+ * 或可分配点数时并入固定升级 TAG（sys 项求值需要调用方提供属主系统字段 sysValues）。
  *
  * buildDerivedPlan = 依赖图构建：expr 依赖 = binds 逐项路径（path 项 = 该路径；
  * scan 项 = 全部 source 路径 ∪ base 路径；依赖路径统一按段归一化，`键[*]` → `键.*`）；

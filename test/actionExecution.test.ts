@@ -55,7 +55,6 @@ const ACTION_TEMPLATE = {
         name: "string",
         description: "string",
         group: "boolean",
-        target: "string",
         inputs: { array: { children: { name: "string", path: "string" } } },
         formulas: "string_list",
         effects: { array: { children: { path: "string", op: "string", expr: "string" } } },
@@ -85,7 +84,7 @@ const ACTIONS = {
     attack: {
       name: "攻击",
       description: "对单个目标造成伤害",
-      target: "single",
+      group: false,
       inputs: [
         { name: "atk", path: "characters.{actor}.vars.stats.ATKP.current" },
         { name: "def", path: "characters.{target}.vars.stats.DEFP.current" },
@@ -100,7 +99,7 @@ const ACTIONS = {
     heavy: {
       name: "重击",
       description: "对单个目标造成双倍伤害",
-      target: "single",
+      group: false,
       inputs: [
         { name: "atk", path: "characters.{actor}.vars.stats.ATKP.current" },
         { name: "def", path: "characters.{target}.vars.stats.DEFP.current" },
@@ -112,7 +111,7 @@ const ACTIONS = {
     barrage: {
       name: "横扫",
       description: "对多个目标各造成一次伤害",
-      target: "group",
+      group: true,
       inputs: [
         { name: "atk", path: "characters.{actor}.vars.stats.ATKP.current" },
         { name: "def", path: "characters.{target}.vars.stats.DEFP.current" },
@@ -127,7 +126,7 @@ const ACTIONS = {
     secret: {
       name: "秘技",
       description: "目录不可见的动作",
-      target: "single",
+      group: false,
       inputs: [],
       formulas: ["1"],
       effects: [{ path: "characters.{target}.vars.stats.HP.current", op: "-=", expr: "result" }],
@@ -136,7 +135,7 @@ const ACTIONS = {
     missingInput: {
       name: "缺输入",
       description: "输入末端无实例",
-      target: "single",
+      group: false,
       inputs: [{ name: "omen", path: "world.omen" }],
       formulas: ["omen"],
       effects: [],
@@ -309,7 +308,7 @@ describe("NPC 一步内结算 action 标记", () => {
   });
 });
 
-describe("目标形态：single 恰好 1 / group 多目标", () => {
+describe("目标形态：group=false 恰好 1 / group=true 多目标", () => {
   it("group 逐目标落账、一次性效果只落一次", async () => {
     const worldId = `w-action-group-${process.pid}`;
     setupWorld(worldId, [
@@ -337,7 +336,7 @@ describe("目标形态：single 恰好 1 / group 多目标", () => {
     });
   });
 
-  it("single 收到多个目标 → 拒绝且零副作用", async () => {
+  it("group=false 收到多个目标 → 拒绝且零副作用", async () => {
     const worldId = `w-action-single-${process.pid}`;
     setupSingleWorld(worldId);
     const session = h.makeSession(`run-action-single-${process.pid}`, worldId, {
@@ -349,7 +348,7 @@ describe("目标形态：single 恰好 1 / group 多目标", () => {
         session.handlePlayerInput(
           playerActionPackage([{ type: "action", action: "攻击", targetIds: ["C1001", "C0"] }]),
         ),
-      /需要恰好 1 个目标（target = "single"）/,
+      /需要恰好 1 个目标（group = false）/,
     );
     assert.equal(session.revision, revision);
     assert.equal(session.turnCount, 0);

@@ -185,15 +185,15 @@ let sideView = "events";
 let actionsRunId = null;
 /** 进度视图（GET /api/progression；无配置 = null）与待发送的 upgrade marker */
 let progressionInfo = null;
-let pendingUpgrade = null;
+let queuedUpgrade = null;
 let upgradeBtn = null;
 
-/** 进度视图取数：run 变化 / 每次提交后刷新（pending 随等级与结算变化）。 */
+/** 进度视图取数：run 变化 / 每次提交后刷新（bonus 随等级与结算变化）。 */
 async function refreshProgression() {
   const runId = S().runId;
   if (runId === null) {
     progressionInfo = null;
-    pendingUpgrade = null;
+    queuedUpgrade = null;
     refreshUpgradeButton();
     return;
   }
@@ -201,7 +201,7 @@ async function refreshProgression() {
     const data = await api("/api/progression");
     if (S().runId !== runId) return; // 晚到弃写（会话已切换）
     progressionInfo = data?.enabled === true ? data : null;
-    if (progressionInfo === null || progressionInfo.player === null) pendingUpgrade = null;
+    if (progressionInfo === null || progressionInfo.player === null) queuedUpgrade = null;
   } catch {
     if (S().runId !== runId) return;
     progressionInfo = null;
@@ -213,29 +213,29 @@ async function refreshProgression() {
 function refreshUpgradeButton() {
   if (upgradeBtn === null) return;
   const player = progressionInfo?.player ?? null;
-  const pending = player?.pending ?? 0;
-  const planned = pendingUpgrade === null ? 0 : pendingUpgrade.allocations.reduce((sum, item) => sum + item.points, 0);
-  if (pendingUpgrade !== null && pending < planned) pendingUpgrade = null; // 余额已变：待发加点作废
-  const canUpgrade = progressionInfo?.enabled === true && player !== null && pending > 0;
-  if (!canUpgrade && pendingUpgrade === null) {
+  const available = player?.bonus ?? 0;
+  const planned = queuedUpgrade === null ? 0 : queuedUpgrade.allocations.reduce((sum, item) => sum + item.points, 0);
+  if (queuedUpgrade !== null && available < planned) queuedUpgrade = null; // 余额已变：待发加点作废
+  const canUpgrade = progressionInfo?.enabled === true && player !== null && available > 0;
+  if (!canUpgrade && queuedUpgrade === null) {
     upgradeBtn.style.display = "none";
     return;
   }
   upgradeBtn.style.display = "";
-  upgradeBtn.textContent = pendingUpgrade === null ? `升级（${pending} 点）` : `待发送升级：${planned} 点（修改）`;
+  upgradeBtn.textContent = queuedUpgrade === null ? `升级（${available} 点）` : `待发送升级：${planned} 点（修改）`;
 }
 
 /** 打开加点 modal；确认后把 marker 挂到下一次发送。 */
 function openUpgradeDialog() {
   const player = progressionInfo?.player ?? null;
-  if (progressionInfo?.enabled !== true || player === null || player.pending <= 0) return;
+  if (progressionInfo?.enabled !== true || player === null || player.bonus <= 0) return;
   openUpgradePanel({
     el,
     data: { ...player, perPoint: progressionInfo.perPoint },
     mountModal: (overlay) => document.body.appendChild(overlay),
     trackModal,
     onConfirm: (allocations) => {
-      pendingUpgrade = { type: "upgrade", allocations };
+      queuedUpgrade = { type: "upgrade", allocations };
       refreshUpgradeButton();
     },
   });
@@ -321,7 +321,7 @@ function onStoreChange(state, meta) {
       // runId 变化信号 → transient 统一 reset + 会话 modal 统一关闭（保留 sideView/pauseState）
       inputView.resetTransient();
       closeSessionModals();
-      pendingUpgrade = null;
+      queuedUpgrade = null;
     }
     runIdEl.textContent = `会话：${state.runId}`;
     streamView.clearStream(); // 全量替换：清流区后按历史重渲
@@ -432,7 +432,7 @@ const doSend = () => {
   if (actionsView.hasSelection() && actionsView.getMarker() === null) return;
   const marker = actionsView.getMarker();
   let payloadText = text;
-  if (marker !== null || pendingUpgrade !== null) {
+  if (marker !== null || queuedUpgrade !== null) {
     // 并入决策包 markers（action/upgrade 各至多一个；输入区互斥保证无 leave/contact/recall/confirm）
     const pkg = JSON.parse(text);
     const kept = Array.isArray(pkg.markers)
@@ -441,7 +441,7 @@ const doSend = () => {
     pkg.markers = [
       ...kept,
       ...(marker !== null ? [marker] : []),
-      ...(pendingUpgrade !== null ? [pendingUpgrade] : []),
+      ...(queuedUpgrade !== null ? [queuedUpgrade] : []),
     ];
     payloadText = JSON.stringify(pkg);
   }
@@ -456,7 +456,7 @@ const doSend = () => {
   sent
     .then(() => {
       actionsView.resetAfterSend();
-      pendingUpgrade = null;
+      queuedUpgrade = null;
       refreshUpgradeButton();
       void refreshProgression();
       refreshSend();

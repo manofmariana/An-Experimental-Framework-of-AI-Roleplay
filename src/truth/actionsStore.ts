@@ -3,12 +3,12 @@
  *
  * 动作定义住在变量树的两处约定子树——公共 = `world.actions`，私有 =
  * `characters.{cid}.vars.actions`；两处都是结构化数组，每个元素就是一份完整定义，
- * 严格键 = id / name / description / group / target / inputs / formulas / effects /
- * notice（多一个键、少一个键都拒）。`group` 是目录侧的同类标志：false = 单体、
- * true = 群体，必须与 `target` 的 single/group 一致。`id` 与 `name` 在各自来源内唯一；
- * 执行者可见作用域内 `name` 还不得与公共定义重名（私有不得覆盖公共，跨角色私有可同名，
- * 见 assertActionScopeNameUnique / compileActionScopes）。公共元素 `id` 末端的外壳 tags
- * 是该动作的可见性挂载（truth/actionCatalog）；私有元素恒对属主可见。
+ * 严格键 = id / name / description / group / inputs / formulas / effects / notice
+ * （多一个键、少一个键都拒）。`group` 是唯一的目标形态声明：false = 单体、true = 群体。
+ * `id` 与 `name` 在各自来源内唯一；执行者可见作用域内 `name` 还不得与公共定义重名
+ * （私有不得覆盖公共，跨角色私有可同名，见 assertActionScopeNameUnique /
+ * compileActionScopes）。公共元素 `id` 末端的外壳 tags 是该动作的可见性挂载
+ * （truth/actionCatalog）；私有元素恒对属主可见。
  *
  * 元素按档内变量模板解码：inputs / effects 是嵌套结构化数组（元素内 field 为末端外壳），
  * formulas 是 string_list 末端（数组元素内的嵌套数组由模板解析支持）。解码后过
@@ -51,10 +51,6 @@ import type { ActionCatalogEntry } from "./actionCatalog.js";
 // 形状契约
 // ---------------------------------------------------------------------------
 
-/** 目标形态：single = 目标集恰好 1；group = 目标集 ≥1。 */
-export const ACTION_TARGETS = ["single", "group"] as const;
-export type ActionTarget = (typeof ACTION_TARGETS)[number];
-
 /** effect 落账算子：覆盖/加/减。 */
 export const ACTION_EFFECT_OPS = ["=", "+=", "-="] as const;
 export type ActionEffectOp = (typeof ACTION_EFFECT_OPS)[number];
@@ -65,7 +61,6 @@ export const ACTION_DEFINITION_KEYS = [
   "name",
   "description",
   "group",
-  "target",
   "inputs",
   "formulas",
   "effects",
@@ -90,14 +85,13 @@ export const ActionEffectSchema = z
   })
   .strict();
 
-/** 单个动作定义（九键，strict；formulas 非空）。 */
+/** 单个动作定义（八键，strict；formulas 非空；group = 唯一目标形态声明）。 */
 export const ActionDefinitionSchema = z
   .object({
     id: z.string().min(1),
     name: z.string().min(1),
     description: z.string().min(1),
     group: z.boolean(),
-    target: z.enum(ACTION_TARGETS),
     inputs: z.array(ActionInputSchema),
     formulas: z.array(z.string().min(1)).min(1),
     effects: z.array(ActionEffectSchema),
@@ -149,7 +143,8 @@ export interface CompiledAction {
   id: string;
   name: string;
   description: string;
-  target: ActionTarget;
+  /** false = 单体（目标集恰好 1）；true = 群体（目标集 ≥1） */
+  group: boolean;
   inputs: readonly CompiledActionInput[];
   /** 按序求值的公式（第 i 项结果标识符 = result{i}，1 起） */
   formulas: readonly CompiledFormula[];
@@ -301,7 +296,7 @@ function assertOnceEffectClosure(
   }
 }
 
-/** 严格键闸：元素字段必须恰为九键（多/少都报，消息带元素定位）。 */
+/** 严格键闸：元素字段必须恰为八键（多/少都报，消息带元素定位）。 */
 function assertDefinitionKeys(element: Record<string, unknown>, at: string): void {
   const expected = new Set<string>(ACTION_DEFINITION_KEYS);
   const extra = Object.keys(element).filter((key) => !expected.has(key));
@@ -321,7 +316,7 @@ interface DecodedActionElement {
 
 /**
  * 解码一个 world.actions 元素：按档内模板 normalize（接受外壳或简写），逐字段读值后过
- * 九键 strict 形状闸，再校验 group ↔ target 同一元素内一致。
+ * 八键 strict 形状闸。
  */
 function decodeActionElement(
   element: unknown,
@@ -367,7 +362,6 @@ function decodeActionElement(
     name: read("name"),
     description: read("description"),
     group: read("group"),
-    target: read("target"),
     inputs,
     formulas: read("formulas"),
     effects,
@@ -382,12 +376,6 @@ function decodeActionElement(
         ? error.issues.map((issue) => `${issue.path.join(".") || "(根)"}: ${issue.message}`).join("；")
         : errorText(error);
     throw new Error(`${at} 定义形状非法：${detail}`);
-  }
-  const expectGroup = definition.target === "group";
-  if (definition.group !== expectGroup) {
-    throw new Error(
-      `${at} 的 group=${definition.group} 与 target=${definition.target} 不一致（false = 单体 / true = 群体）`,
-    );
   }
   for (const key of ["id", "name", "description"] as const) {
     if (definition[key].trim() === "") {
@@ -464,7 +452,7 @@ function compileDefinition(definition: ActionDefinition, template: VarsTemplate)
     id: definition.id,
     name: definition.name,
     description: definition.description,
-    target: definition.target,
+    group: definition.group,
     inputs,
     formulas,
     onceFormulas,
@@ -501,8 +489,8 @@ function declaredActionElementDecl(
 }
 
 /**
- * 按元素数组编译动作定义：每个元素必须是完整九键定义（接受外壳形或简写，按档内模板
- * normalize）；校验来源内 id/name 唯一、group ↔ target 一致、公式/路径口径；返回编译
+ * 按元素数组编译动作定义：每个元素必须是完整八键定义（接受外壳形或简写，按档内模板
+ * normalize）；校验来源内 id/name 唯一、公式/路径口径；返回编译
  * 产物 + 目录条目。at = 错误定位前缀（"world.actions" / "characters.C1001.vars.actions"）。
  */
 function compileElements(
@@ -551,8 +539,8 @@ function compileElements(
 
 /**
  * 按元素数组编译公共动作定义（world.actions 的现算入口）。
- * 元素可接受外壳形或简写（按档内模板 normalize）；每个元素必须是完整九键定义。
- * 校验 id/name 唯一、group ↔ target 一致、公式/路径口径；返回编译产物 + 目录条目。
+ * 元素可接受外壳形或简写（按档内模板 normalize）；每个元素必须是完整八键定义。
+ * 校验 id/name 唯一、公式/路径口径；返回编译产物 + 目录条目。
  */
 export function compileActionElements(
   elements: readonly unknown[],

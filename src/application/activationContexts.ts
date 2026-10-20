@@ -505,10 +505,10 @@ class Projection implements RenderHost {
       this.sortedStates().map(([cid, state]) => {
         const attach = resolveAttachTags(sys.varsTags.character, sys.template.character, { categories, ownerCid: cid });
         const tree = mergeAttachMounts(projectCharacterTree(state), attach) as Record<string, unknown>;
-        // 可分配点数末端挂「升级」TAG：仅当读者池持有该 TAG（= 有可分配点数）时该路径可见
-        const pending = tree["pending"];
-        if (state.pending > 0 && isTerminalInstance(pending)) {
-          tree["pending"] = { value: pending.value, tags: [...pending.tags, { name: UPGRADE_TAG, level: 1 }] };
+        // 可分配点数末端（bonus）挂「升级」TAG：读者池持该 TAG（= 有可分配点数）时该路径可见
+        const bonus = tree["bonus"];
+        if (state.bonus > 0 && isTerminalInstance(bonus)) {
+          tree["bonus"] = { value: bonus.value, tags: [...bonus.tags, { name: UPGRADE_TAG, level: 1 }] };
         }
         return [cid, state.appearance || cid === selfCid ? tree : withBackgroundMount(tree)];
       }),

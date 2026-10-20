@@ -546,13 +546,12 @@ describe("档内结构编辑（sys 根 varsTemplate 替换 = 运行期扩充模�
 });
 
 describe("动作定义随 world 变量树直编（world.actions）", () => {
-  /** 合法动作（target=single；world.hp 为测试模板的 number 末端）。 */
+  /** 合法动作（group=false；world.hp 为测试模板的 number 末端）。 */
   const DRAIN = {
     id: "drain",
     name: "推进",
     description: "机械推进一格",
     group: false,
-    target: "single",
     inputs: [],
     formulas: ["1"],
     effects: [{ path: "world.hp", op: "=", expr: "result" }],

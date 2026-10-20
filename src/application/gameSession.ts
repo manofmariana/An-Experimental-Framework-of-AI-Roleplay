@@ -74,7 +74,7 @@ import type { VarChange } from "../truth/varChanges.js";
 import { diffStateTrees } from "../truth/varDiff.js";
 import { applyVarDeltas, cascadeDerived, varWriteDepsOf } from "../truth/varWrite.js";
 import { normalizeInstance, readTerminal, validateSystemTags } from "../vars/tree.js";
-import { levelForExp } from "../vars/progression.js";
+import { levelForExp, settleLevelChange } from "../vars/progression.js";
 import { DisposedSessionError } from "../truth/validation/errors.js";
 import {
   appendDirectives,
@@ -104,7 +104,6 @@ import {
 import { planActorDecision, type ActorInvitationContext } from "./actorEffects.js";
 import type { ActionRuntime } from "./actionEffects.js";
 import type { UpgradeRuntime } from "./upgradeEffects.js";
-import { availablePoints } from "./upgradeEffects.js";
 import { executeUpgradeFlow, type UpgradeSkillFlowResult } from "./upgradeFlow.js";
 import { ProjectionBuilder, remoteCidsOf } from "./activationContexts.js";
 import { planGmAdjudication } from "./gmEffects.js";
@@ -1102,9 +1101,10 @@ export class GameSession {
   // -------------------------------------------------------------------------
 
   /**
-   * 按档内进度配置把累计经验物化为等级：`level.current = 曲线反查(exp)`，
-   * 值变才写 VarChange；`downgrade=regrant` 时降级把 `level.upgraded` 一并下调。
-   * 无进度配置或无经验模式（纯事件式等级）= 空。
+   * 按档内进度配置把累计经验物化为等级：`level.current = 曲线反查(exp)`。
+   * 只在程序写入且等级增加时按事件发点（`credit = floor(new − max(old, upgraded)) × pointsPerLevel`
+   * 加进 bonus）；`downgrade=regrant` 时降级把 `level.upgraded` 一并下调。
+   * 值变才写 VarChange。无进度配置或无经验模式（纯事件式等级）= 空。
    */
   private syncProgressLevels(truth: TruthStores): VarChange[] {
     const parsed = parseSys(truth.sys.saveData());
@@ -1115,11 +1115,18 @@ export class GameSession {
       const exp = readTerminal(state.vars, parsed.template.character, cfg.expVarsPath);
       if (typeof exp !== "number" || !Number.isFinite(exp)) continue;
       const level = levelForExp(cfg.curve, exp);
-      let upgraded = state.level.upgraded;
-      if (cfg.downgrade === "regrant" && level < upgraded) upgraded = level;
-      const pending = availablePoints(cfg, state.bonus, { current: level, upgraded });
-      if (level !== state.level.current || upgraded !== state.level.upgraded || pending !== state.pending) {
-        changes.push(...truth.characters.setVars(cid, { level: { current: level, upgraded }, pending }));
+      const settlement = settleLevelChange(cfg, { level: state.level, bonus: state.bonus }, level);
+      if (
+        settlement.level.current !== state.level.current ||
+        settlement.level.upgraded !== state.level.upgraded ||
+        settlement.bonus !== state.bonus
+      ) {
+        changes.push(
+          ...truth.characters.setVars(cid, {
+            level: settlement.level,
+            ...(settlement.bonus !== state.bonus ? { bonus: settlement.bonus } : {}),
+          }),
+        );
       }
     }
     return changes;

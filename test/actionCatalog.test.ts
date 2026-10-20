@@ -24,7 +24,7 @@ import {
 } from "./builders/index.js";
 
 // ---------------------------------------------------------------------------
-// world.actions 动作定义目录（unit 零 IO）：结构化数组读取 / 严格九键 /
+// world.actions 动作定义目录（unit 零 IO）：结构化数组读取 / 严格八键 /
 // id 与 name 唯一 / group ↔ target 同元素一致 / 按角色 TAG 与 condition 的可见性求值。
 // ---------------------------------------------------------------------------
 
@@ -42,15 +42,13 @@ interface EntrySpec {
   group?: boolean;
 }
 
-/** 最小完整定义（可覆盖 name/description/group；target 由 group 推导保持同一元素一致）。 */
+/** 最小完整定义（可覆盖 name/description/group；group = 唯一目标形态声明）。 */
 function definitionOf(entry: EntrySpec): ActionDefinition {
-  const group = entry.group ?? false;
   return {
     id: entry.id,
     name: entry.name ?? entry.id,
     description: entry.description ?? `${entry.id} 动作`,
-    group,
-    target: group ? "group" : "single",
+    group: entry.group ?? false,
     inputs: [],
     formulas: ["1"],
     effects: [],
@@ -131,7 +129,7 @@ describe("readActionCatalog（元素读取与形状）", () => {
     );
   });
 
-  it("严格九键：多一个键 / 少一个键都拒（错误带元素定位）", () => {
+  it("严格八键：多一个键 / 少一个键都拒（错误带元素定位）", () => {
     const world = worldOf([{ id: "attack" }]);
     const element = (world["actions"] as Record<string, unknown>[])[0]!;
     element["extra"] = true;
@@ -143,12 +141,12 @@ describe("readActionCatalog（元素读取与形状）", () => {
   });
 });
 
-describe("compileWorldActions（同元素一致性）", () => {
-  it("group 与 target 不一致 → 拒装（false 单体 / true 群体）", () => {
+describe("compileWorldActions（定义形状）", () => {
+  it("group 是唯一目标形态声明：多出 target 键 → 拒装（严格八键）", () => {
     const world = worldOf([{ id: "attack" }]);
     const element = (world["actions"] as Record<string, unknown>[])[0]!;
-    element["group"] = true; // target 仍为 single
-    assert.throws(() => compileWorldActions(world, TEMPLATE), /group=true 与 target=single 不一致/);
+    element["target"] = "single";
+    assert.throws(() => compileWorldActions(world, TEMPLATE), /多出 \[target\]/);
   });
 
   it("name 在公共作用域内唯一 → 重名拒装（错误带两个 id）", () => {

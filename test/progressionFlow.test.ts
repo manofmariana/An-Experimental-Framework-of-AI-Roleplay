@@ -106,13 +106,14 @@ describe("进度同步：经验 → 等级", () => {
     await session.continuePipeline();
     assert.deepEqual(h.charState(session, "C1001").level, { current: 10, upgraded: 1 });
     assert.deepEqual(h.charState(session, "C0").level, { current: 10, upgraded: 1 });
+    assert.equal(h.charState(session, "C1001").bonus, 27, "等级增加事件发点：9 级 × 3 点");
     const pool = (h.charState(session, "C1001").vars["tags"] as { value: string[] }).value;
     assert.ok(pool.includes("升级"), "有未兑现等级 → 升级 TAG 入池");
     const prompt = h.calls
       .filter((call) => call.agent.startsWith("character:"))
       .map((call) => call.messages.map((message) => message.content).join("\n"))
       .join("\n");
-    assert.ok(prompt.includes("可分配点数"), "升级语法随 pending 注入角色提示词");
+    assert.ok(prompt.includes("可分配点数"), "升级语法随 bonus 注入角色提示词");
   });
 
   it("无 progression.json = 无升级机制：经验照存，等级不变", async () => {
@@ -124,7 +125,7 @@ describe("进度同步：经验 → 等级", () => {
     assert.equal((h.charState(session, "C1001").vars["exp"] as { value: number }).value, 90);
   });
 
-  it("升级标记：先加点后动作，账本置位（bonus 余额、upgraded=current、升级 TAG 消失）", async () => {
+  it("升级标记：先加点后动作，账本置位（bonus 余额、upgraded=current、有余额时升级 TAG 保留）", async () => {
     const worldId = setupWorld("marker", { ...PROGRESSION, perPoint: 2 });
     const session = makeSession("marker", worldId, [grantExp(90), grantExp(90)]);
     await runGmStep(session);
@@ -141,7 +142,7 @@ describe("进度同步：经验 → 等级", () => {
     assert.equal(hp, 5, "1 点 = perPoint 2，投 2 点 → origin +4");
     assert.deepEqual(state.level, { current: 10, upgraded: 10 });
     assert.equal(state.bonus, 25, "9 级 × 3 点 − 2 点");
-    assert.ok(!(state.vars["tags"] as { value: string[] }).value.includes("升级"), "兑现后升级 TAG 移除");
+    assert.ok((state.vars["tags"] as { value: string[] }).value.includes("升级"), "仍有可分配点数 → 升级 TAG 保留");
     const playerStep = session.getArchive().filter((entry) => entry.kind === "player").at(-1);
     assert.deepEqual((playerStep?.result as { upgrade?: unknown }).upgrade, {
       level: 10,
@@ -149,6 +150,27 @@ describe("进度同步：经验 → 等级", () => {
       remaining: 25,
       allocations: [{ target: "HP", points: 2 }],
     });
+  });
+
+  it("GM deltas 写 level.current = 第二条发点路径（等级增加才发、同级重写不重复）", async () => {
+    const worldId = setupWorld("delta", { pointsPerLevel: 3, perPoint: 1, downgrade: "keep", skillOptions: 0 });
+    const levelGm = (level: number): Record<string, unknown> =>
+      gmPkg({
+        narrativity: "skip",
+        deltas: [{ path: "characters.C1001.level.current", op: "=", value: level }],
+        durations: [
+          { cid: "C0", span: { min: 5 } },
+          { cid: "C1001", span: { min: 5 } },
+        ],
+      });
+    const session = makeSession("delta", worldId, [levelGm(4), levelGm(4)]);
+    await runGmStep(session);
+    assert.deepEqual(h.charState(session, "C1001").level, { current: 4, upgraded: 1 });
+    assert.equal(h.charState(session, "C1001").bonus, 9, "3 级 × 3 点（GM delta 路径同口径发点）");
+    const pool = (h.charState(session, "C1001").vars["tags"] as { value: string[] }).value;
+    assert.ok(pool.includes("升级"), "等级增加 → 升级 TAG 入池");
+    await runGmStep(session);
+    assert.equal(h.charState(session, "C1001").bonus, 9, "同级重写不重复发点");
   });
 
   it("非法加点（超池）整步拒绝且零副作用", async () => {

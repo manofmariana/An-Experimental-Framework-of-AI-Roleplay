@@ -9,7 +9,7 @@ import {
 import { parseVarsTemplate, type VarsTemplate } from "../src/vars/template.js";
 
 // ---------------------------------------------------------------------------
-// world.actions 动作定义：严格九键形状 + 加载期语义（公式闭包/复数结果别名/一次性分类
+// world.actions 动作定义：严格八键形状 + 加载期语义（公式闭包/复数结果别名/一次性分类
 // 与效果闭包/路径口径/target 两值/时间分支与通配禁用）+ 元素数组编译入口。unit 层零 IO。
 // ---------------------------------------------------------------------------
 
@@ -44,7 +44,6 @@ const TEMPLATE_RAW = {
         name: "string",
         description: "string",
         group: "boolean",
-        target: "string",
         inputs: { array: { children: { name: "string", path: "string" } } },
         formulas: "string_list",
         effects: { array: { children: { path: "string", op: "string", expr: "string" } } },
@@ -56,27 +55,26 @@ const TEMPLATE_RAW = {
 
 const template: VarsTemplate = parseVarsTemplate(TEMPLATE_RAW);
 
-/** 合法定义基线：攻击（actor 读取攻击力，target 扣 HP）。group 缺省由 target 推导。 */
+/** 合法定义基线：攻击（actor 读取攻击力，target 扣 HP）；group = 唯一目标形态声明。 */
 function action(overrides: Record<string, unknown> = {}): ActionDefinition {
   const merged: Record<string, unknown> = {
     id: "attack",
     name: "攻击",
     description: "对目标造成伤害",
-    target: "single",
+    group: false,
     inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
     formulas: ["2d6 + atk"],
     effects: [{ path: "characters.{target}.vars.stats.HP", op: "-=", expr: "result" }],
     notice: "{actor} 对 {target} 使用了攻击",
     ...overrides,
   };
-  if (merged["group"] === undefined) merged["group"] = merged["target"] === "group";
   return merged as unknown as ActionDefinition;
 }
 
 /** 双输入双公式基线（actor atk / target def；result1 逐目标、result2 一次性）。 */
 function multiAction(overrides: Record<string, unknown> = {}): ActionDefinition {
   return action({
-    target: "group",
+    group: true,
     inputs: [
       { name: "atk", path: "characters.{actor}.vars.stats.ATKP" },
       { name: "def", path: "characters.{target}.vars.stats.DEFP" },
@@ -103,8 +101,8 @@ function expectShapeReject(raw: unknown): void {
   assert.throws(() => compileActionElements([raw], template));
 }
 
-describe("动作定义形状闸（严格九键）", () => {
-  it("元素只允许九个键（多一个 / 少一个都拒）", () => {
+describe("动作定义形状闸（严格八键）", () => {
+  it("元素只允许八个键（多一个 / 少一个都拒）", () => {
     expectShapeReject({ ...action(), extra: 1 });
     const missing = { ...action() } as Record<string, unknown>;
     delete missing["notice"];
@@ -120,17 +118,12 @@ describe("动作定义形状闸（严格九键）", () => {
     expectShapeReject(action({ notice: "" }));
   });
 
-  it("target 只接受 single/group（旧值 none/character/characters 一律拒）", () => {
-    assert.doesNotThrow(() => compile(action({ target: "single" })));
-    assert.doesNotThrow(() => compile(action({ target: "group" })));
-    for (const legacy of ["none", "character", "characters", "self", ""]) {
-      expectShapeReject(action({ target: legacy }));
+  it("group 只接受布尔值（false 单体 / true 群体）", () => {
+    assert.doesNotThrow(() => compile(action({ group: false })));
+    assert.doesNotThrow(() => compile(action({ group: true })));
+    for (const legacy of ["single", "group", "none", 1, null]) {
+      expectShapeReject(action({ group: legacy }));
     }
-  });
-
-  it("group 必须与 target 一致（false 单体 / true 群体）", () => {
-    expectShapeReject(action({ target: "single", group: true }));
-    expectShapeReject(action({ target: "group", group: false }));
   });
 
   it("inputs 每项只允许 name/path，effects 每项只允许 path/op/expr", () => {
@@ -190,7 +183,6 @@ describe("compileActionElements（语义闸：公式与结果别名）", () => {
   it("一次性效果可引用一次性输入与 onceFormula 结果；result 别名 = result1", () => {
     const compiled = compile(
       multiAction({
-        target: "single",
         inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
         formulas: ["3", "atk + 1"],
         effects: [
@@ -275,7 +267,6 @@ describe("compileActionElements（一次性公式分类）", () => {
   it("引用 {target} 输入 → 非 once（无骰也算）", () => {
     const compiled = compile(
       action({
-        target: "single",
         inputs: [{ name: "def", path: "characters.{target}.vars.stats.DEFP" }],
         formulas: ["def"],
         effects: [],
@@ -287,7 +278,6 @@ describe("compileActionElements（一次性公式分类）", () => {
   it("无骰且只用一次性输入 → once", () => {
     const compiled = compile(
       action({
-        target: "single",
         inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
         formulas: ["atk - 1"],
         effects: [{ path: "characters.{actor}.vars.stats.MP", op: "-=", expr: "result" }],
@@ -299,7 +289,6 @@ describe("compileActionElements（一次性公式分类）", () => {
   it("纯数字公式 → once；world 输入 → once", () => {
     const compiled = compile(
       action({
-        target: "group",
         inputs: [{ name: "hp", path: "world.hp" }],
         formulas: ["3", "hp - 1"],
         effects: [{ path: "world.hp", op: "=", expr: "result2" }],
@@ -313,7 +302,6 @@ describe("compileActionElements（路径口径）", () => {
   it("world 与 characters 两类合法路径", () => {
     const compiled = compile(
       action({
-        target: "group",
         inputs: [{ name: "worldHp", path: "world.hp" }],
         formulas: ["worldHp"],
         effects: [{ path: "world.hp", op: "=", expr: "worldHp" }],
@@ -324,17 +312,17 @@ describe("compileActionElements（路径口径）", () => {
     assert.equal(compiled.effects[0]?.root, "world");
   });
 
-  it("target 两值都允许 {target}（不再有 none 特殊分支）", () => {
-    for (const target of ["single", "group"]) {
+  it("group 两种形态都允许 {target} 输入/效果", () => {
+    for (const group of [false, true]) {
       const compiled = compile(
         action({
-          target,
+          group,
           inputs: [{ name: "hp", path: "characters.{target}.vars.stats.HP" }],
           formulas: ["hp"],
           effects: [{ path: "characters.{target}.vars.stats.HP", op: "-=", expr: "result" }],
         }),
       ).definitions["attack"]!;
-      assert.equal(compiled.target, target);
+      assert.equal(compiled.group, group);
       assert.equal(compiled.inputs[0]?.role, "{target}");
     }
   });
@@ -342,7 +330,6 @@ describe("compileActionElements（路径口径）", () => {
   it("actors 占位段合法", () => {
     const compiled = compile(
       action({
-        target: "single",
         inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
         formulas: ["atk"],
         effects: [],

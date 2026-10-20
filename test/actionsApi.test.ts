@@ -17,13 +17,12 @@ import { tempDir } from "./harness/tempDir.js";
 // PUT 已停用：一律 400（动作定义经状态编辑器维护），不写文件、不触达协调器。
 // ---------------------------------------------------------------------------
 
-/** 合法动作定义（完整九键；target=single：{actor} 输入 + {target} 效果）。 */
+/** 合法动作定义（完整八键；group=false：{actor} 输入 + {target} 效果）。 */
 const ATTACK: ActionDefinition = {
   id: "attack",
   name: "攻击",
   description: "对目标造成伤害",
   group: false,
-  target: "single",
   inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP.current" }],
   formulas: ["max(1, 1d6 + atk)"],
   effects: [{ path: "characters.{target}.vars.stats.HP.current", op: "-=", expr: "result1" }],

@@ -37,6 +37,7 @@ const SKILL_TEMPLATE_RAW = {
         },
       },
       stats: { children: { HP: { children: { origin: "number", max: "number", current: "number" } } } },
+      exp: "number",
       actions: { array: { type: "action" } },
       skills: { array: { type: "skill" } },
     },
@@ -49,7 +50,7 @@ const SKILL_TEMPLATE_RAW = {
 
 const PAUSE_EVERY_STEP = { everyStep: true, beforeGm: false, afterGm: false, afterProse: false };
 
-function setupWorld(tag: string, progression?: unknown): string {
+function setupWorld(tag: string, progression?: unknown, exp = 10): string {
   const worldId = `w-skill-${tag}-${process.pid}`;
   h.setupWorld(
     worldId,
@@ -60,9 +61,9 @@ function setupWorld(tag: string, progression?: unknown): string {
         location: "loc_A",
         timer: 0,
         isPlayer: true,
-        level: 2,
+        level: 1,
         upgraded: 1,
-        vars: { stats: { HP: { origin: 10, max: 20, current: 10 } } },
+        vars: { exp, stats: { HP: { origin: 10, max: 20, current: 10 } } },
       },
       { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
     ],
@@ -74,7 +75,13 @@ function setupWorld(tag: string, progression?: unknown): string {
   return worldId;
 }
 
-const PROGRESSION = { pointsPerLevel: 3, perPoint: 2, skillOptions: 2 };
+const PROGRESSION = {
+  expPath: "characters.{cid}.vars.exp",
+  curve: [{ untilLevel: null, perLevel: 10 }],
+  pointsPerLevel: 3,
+  perPoint: 2,
+  skillOptions: 2,
+};
 
 /** 一个技能候选（默认带同名主动动作；passive=true 时省略 action）。 */
 function option(name: string, opts?: { id?: string; actionName?: string; passive?: boolean }): Record<string, unknown> {
@@ -87,7 +94,6 @@ function option(name: string, opts?: { id?: string; actionName?: string; passive
       name: opts?.actionName ?? name,
       description: `${name}的动作`,
       group: false,
-      target: "single",
       inputs: [],
       formulas: ["1"],
       effects: [{ path: "characters.{target}.vars.stats.HP.current", op: "-=" }],
@@ -147,7 +153,6 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
     const state = h.charState(session, "C0");
     assert.deepEqual(state.level, { current: 2, upgraded: 2 });
     assert.equal(state.bonus, 2, "等级 2−1 的 3 点 − 1 点");
-    assert.equal(state.pending, 2);
     assert.equal(
       (state.vars["stats"] as { HP: { origin: { value: number } } }).HP.origin.value,
       12,
@@ -168,16 +173,72 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
     assert.equal(upgrade.spent, 1);
     assert.equal(upgrade.remaining, 2);
     assert.deepEqual(upgrade.skills, {
-      options: [
-        { name: "灵光", describe: "灵光的描述", effects: "灵光效果", action: "灵光" },
-        { name: "铁壁", describe: "铁壁的描述", effects: "铁壁效果" },
+      rounds: [
+        {
+          options: [
+            { name: "灵光", describe: "灵光的描述", effects: "灵光效果", action: "灵光" },
+            { name: "铁壁", describe: "铁壁的描述", effects: "铁壁效果" },
+          ],
+          chosen: "灵光",
+        },
       ],
-      chosen: "灵光",
     });
 
     // 技能生成/二次选择各一次，流式身份按 agent 分派
     assert.equal(h.calls.filter((call) => call.agent === "skill:C0").length, 1);
     assert.equal(h.calls.filter((call) => call.agent === "character:C0:upgrade").length, 1);
+  });
+
+  it("多轮子对话：一次升级事件内连续 n 轮，后续轮次显式携带前几轮摘要，全部轮结束后一次写入", async () => {
+    const worldId = setupWorld("rounds", PROGRESSION, 30); // 30 经验 = 4 级；4 − 1 = 3 轮
+    const session = makeSession("rounds", worldId);
+    h.llm.skillQueues["skill:C0"] = [
+      { options: [option("灵光", { id: "lingguang" }), option("铁壁", { id: "tiebi", passive: true })] },
+      { options: [option("疾风", { id: "jifeng", passive: true })] },
+      { options: [option("烈焰", { id: "lieyan" })] },
+    ];
+    h.llm.upgradeQueue = [{ choice: "灵光" }, { choice: null }, { choice: "烈焰" }];
+
+    await session.handlePlayerInput(upgradeInput());
+
+    const state = h.charState(session, "C0");
+    assert.deepEqual(state.level, { current: 4, upgraded: 4 }, "全部轮结束后 upgraded 才推进到 current");
+    assert.equal(state.bonus, 8, "9 点发放 − 1 点花费");
+    assert.deepEqual(
+      skillsOf(session).map((skill) => terminalValue(skill["name"])),
+      ["灵光", "烈焰"],
+      "每轮选中项都落库（放弃的一轮不写）",
+    );
+    assert.deepEqual(
+      actionsOf(session).map((action) => terminalValue(action["name"])),
+      ["灵光", "烈焰"],
+    );
+    const rounds = currentResult(session).upgrade.skills.rounds;
+    assert.equal(rounds.length, 3);
+    assert.deepEqual(rounds.map((round: { chosen: string | null }) => round.chosen), [
+      "灵光",
+      null,
+      "烈焰",
+    ]);
+    assert.equal(rounds[1].note, undefined, "放弃不记 note");
+
+    // 每轮一次生成/一次选择
+    assert.equal(h.calls.filter((call) => call.agent === "skill:C0").length, 3);
+    assert.equal(h.calls.filter((call) => call.agent === "character:C0:upgrade").length, 3);
+    const messagesOf = (agent: string, index: number): string =>
+      h.calls.filter((call) => call.agent === agent)[index]!.messages.map((message) => message.content).join("\n");
+    // 第 2 轮生成与选择都带第 1 轮候选与最终选择
+    for (const agent of ["skill:C0", "character:C0:upgrade"]) {
+      const second = messagesOf(agent, 1);
+      assert.match(second, /前几轮/, `${agent} 第 2 轮缺少前几轮摘要`);
+      assert.match(second, /第 1 轮：候选 \[灵光、铁壁\] → 选择：灵光/);
+    }
+    // 第 3 轮带前两轮：第 1 轮选中、第 2 轮放弃
+    for (const agent of ["skill:C0", "character:C0:upgrade"]) {
+      const third = messagesOf(agent, 2);
+      assert.match(third, /第 1 轮：候选 \[灵光、铁壁\] → 选择：灵光/);
+      assert.match(third, /第 2 轮：候选 \[疾风\] → 放弃/);
+    }
   });
 
   it("放弃：不写技能/动作，加点照常，chosen = null 且无 note", async () => {
@@ -196,8 +257,12 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
       "加点不受放弃影响",
     );
     assert.deepEqual(currentResult(session).upgrade.skills, {
-      options: [{ name: "灵光", describe: "灵光的描述", effects: "灵光效果", action: "灵光" }],
-      chosen: null,
+      rounds: [
+        {
+          options: [{ name: "灵光", describe: "灵光的描述", effects: "灵光效果", action: "灵光" }],
+          chosen: null,
+        },
+      ],
     });
   });
 
@@ -214,7 +279,7 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
 
     assert.equal(h.calls.filter((call) => call.agent === "skill:C0").length, 2, "解析/校验失败重试一次");
     assert.equal(terminalValue(skillsOf(session)[0]!["name"]), "灵光");
-    assert.equal(currentResult(session).upgrade.skills.chosen, "灵光");
+    assert.equal(currentResult(session).upgrade.skills.rounds[0].chosen, "灵光");
   });
 
   it("生成两次都校验失败：本步不做技能，加点照常，result 记原因", async () => {
@@ -233,10 +298,10 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
     );
     assert.equal(skillsOf(session).length, 0);
     const skills = currentResult(session).upgrade.skills;
-    assert.equal(skills.chosen, null);
-    assert.deepEqual(skills.options, []);
-    assert.match(skills.note, /技能生成失败/);
-    assert.match(skills.note, /重试后仍失败/);
+    assert.equal(skills.rounds[0].chosen, null);
+    assert.deepEqual(skills.rounds[0].options, []);
+    assert.match(skills.rounds[0].note, /技能生成失败/);
+    assert.match(skills.rounds[0].note, /重试后仍失败/);
   });
 
   it("skillOptions=0：跳过技能流程（无 skill 调用、result.upgrade 无 skills 字段）", async () => {
@@ -263,7 +328,6 @@ describe("私有动作目录的提示词注入（cid 类 TAG 作用域）", () =
           name,
           description: `${name}描述`,
           group: false,
-          target: "single",
           inputs: [],
           formulas: ["1"],
           effects: [],

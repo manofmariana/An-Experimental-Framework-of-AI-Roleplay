@@ -67,7 +67,7 @@ function actionPathAt(
 }
 
 /**
- * 动作目标校验：target 两值（single = 恰好 1；group = ≥1），CID 去重（@ 前缀归一化）
+ * 动作目标校验：按定义的 group 形态（false = 恰好 1；true = ≥1），CID 去重（@ 前缀归一化）
  * 且必须存在；actor 不参与目标集校验（允许以自身为目标）。
  */
 function resolveTargets(
@@ -76,11 +76,11 @@ function resolveTargets(
   targetIds: readonly string[],
 ): string[] {
   const ids = [...new Set(targetIds.map((raw) => normalizeCid(raw)))];
-  if (action.target === "single" && ids.length !== 1) {
-    throw new Error(`动作 "${action.name}" 需要恰好 1 个目标（target = "single"）`);
+  if (!action.group && ids.length !== 1) {
+    throw new Error(`动作 "${action.name}" 需要恰好 1 个目标（group = false）`);
   }
-  if (action.target === "group" && ids.length < 1) {
-    throw new Error(`动作 "${action.name}" 至少需要 1 个目标（target = "group"）`);
+  if (action.group && ids.length < 1) {
+    throw new Error(`动作 "${action.name}" 至少需要 1 个目标（group = true）`);
   }
   for (const cid of ids) {
     if (truth.characters.all()[cid] === undefined) throw new Error(`动作目标不存在: ${cid}`);

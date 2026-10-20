@@ -172,18 +172,24 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     return cardSection("动作", el("div", "card-action", text));
   }
 
-  /** 升级摘要分节（加点耗费 + 余额 + 选中技能/失败原因；无升级返回 null）。 */
+  /** 升级摘要分节（加点耗费 + 余额 + 逐轮技能结果：选中/放弃/失败原因；无升级返回 null）。 */
   function upgradeSummarySection(upgrade) {
     if (upgrade === null || typeof upgrade !== "object") return null;
     if (typeof upgrade.spent !== "number" || typeof upgrade.remaining !== "number") return null;
     const parts = [`耗费 ${upgrade.spent} 点`, `剩余 ${upgrade.remaining} 点`];
     if (typeof upgrade.level === "number") parts.push(`等级 ${upgrade.level}`);
     const skills = upgrade.skills;
-    if (skills !== null && typeof skills === "object") {
-      if (typeof skills.chosen === "string") parts.push(`技能：${skills.chosen}`);
-      else if (typeof skills.note === "string" && skills.note !== "") parts.push(`技能：未获得（${skills.note}）`);
-      else parts.push("技能：放弃");
-    }
+    const rounds = skills !== null && typeof skills === "object" && Array.isArray(skills.rounds) ? skills.rounds : [];
+    rounds.forEach((round, index) => {
+      const label = `技能 第 ${index + 1} 轮`;
+      if (round !== null && typeof round === "object" && typeof round.chosen === "string") {
+        parts.push(`${label}：选中 ${round.chosen}`);
+      } else if (round !== null && typeof round === "object" && typeof round.note === "string" && round.note !== "") {
+        parts.push(`${label}：未获得（${round.note}）`);
+      } else {
+        parts.push(`${label}：放弃`);
+      }
+    });
     return cardSection("升级", el("div", "card-action", parts.join(" · ")));
   }
 

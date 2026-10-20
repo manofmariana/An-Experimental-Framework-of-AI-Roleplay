@@ -39,7 +39,6 @@ describe("白滩镇统一角色数据", () => {
       "name",
       "description",
       "group",
-      "target",
       "inputs",
       "formulas",
       "effects",
@@ -67,7 +66,7 @@ describe("白滩镇统一角色数据", () => {
     const compiled = compileWorldActions(world, template);
     const attack = compiled.definitions["attack"];
     assert.ok(attack, "world.json 必须包含 attack 完整定义");
-    assert.equal(attack.target, "single");
+    assert.equal(attack.group, false);
     assert.equal(attack.inputs[0]?.name, "atk");
     assert.equal(attack.inputs[0]?.path, "characters.{actor}.vars.stats.ATKP.current");
     assert.equal(attack.inputs[1]?.name, "def");
@@ -86,7 +85,6 @@ describe("白滩镇统一角色数据", () => {
     assert.deepEqual(entry["id"], { value: "attack", tags: [] });
     assert.deepEqual(entry["name"], { value: "攻击", tags: [] });
     assert.deepEqual(entry["group"], { value: false, tags: [] });
-    assert.equal(entry["target"], "single");
     assert.deepEqual(
       compiled.entries.map((item) => item.id),
       ["attack"],

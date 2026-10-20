@@ -70,7 +70,7 @@ describe("resumeGameSession 新版存档", () => {
         drain: {
           name: "吸取",
           description: "按世界 HP 结算",
-          target: "single",
+          group: false,
           inputs: [{ name: "hp", path: "world.hp" }],
           formulas: ["hp - 1"],
           effects: [{ path: "world.hp", op: "=", expr: "result" }],
@@ -114,7 +114,7 @@ describe("resumeGameSession 新版存档", () => {
           broken: {
             name: "坏动作",
             description: "引用未声明变量",
-            target: "single",
+            group: false,
             inputs: [],
             formulas: ["hp"],
             effects: [],

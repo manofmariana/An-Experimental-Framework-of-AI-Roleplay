@@ -12,7 +12,7 @@ import type { ContainerDecl, DeclNode, VarsTemplate } from "./template.js";
  *   skillChoices（缺省 1，当前只支持 1）：从候选里选几个；
  * - 缺文件 = 无升级机制（expPath/curve 都缺 = 纯事件式等级，仅点数按级发放）。
  *
- * 纯逻辑零 IO；等级反查/正查与校验都在本模块。
+ * 纯逻辑零 IO；等级反查/正查、等级变化结算与校验都在本模块。
  */
 
 export const ProgressionSegmentSchema = z
@@ -127,6 +127,42 @@ export function levelForExp(curve: readonly z.infer<typeof ProgressionSegmentSch
     }
   }
   return level;
+}
+
+/** 等级变化前的角色账本切片（事件式发点与降级语义的输入）。 */
+export interface LevelLedgerSlice {
+  level: { current: number; upgraded: number };
+  bonus: number;
+}
+
+/** 等级变化结算结果：新账本 + 本次发放点数（0 = 未发放）。 */
+export interface LevelChangeSettlement extends LevelLedgerSlice {
+  credit: number;
+}
+
+/**
+ * 事件式发点：只在 `level.current` 被程序写入时结算（两条写路径共用）。
+ *
+ * - 降级语义：`downgrade=regrant` 且新等级 < upgraded → 把 upgraded 下调到新等级（不产生负额度）；
+ *   `keep` 不动；
+ * - 发放额度 = `floor(newLevel − max(oldLevel, upgraded)) × pointsPerLevel`，只在 > 0 时加进 bonus
+ *   （等级不增加绝不发点，故无需额外水位字段）。
+ */
+export function settleLevelChange(
+  progression: Pick<CompiledProgression, "pointsPerLevel" | "downgrade">,
+  before: LevelLedgerSlice,
+  nextLevel: number,
+): LevelChangeSettlement {
+  let upgraded = before.level.upgraded;
+  if (progression.downgrade === "regrant" && nextLevel < upgraded) upgraded = nextLevel;
+  const baseline = Math.max(before.level.current, upgraded);
+  // 只有增加才发（差额可为负：keep 降级不产生负额度）
+  const credit = Math.max(0, Math.floor(nextLevel - baseline) * progression.pointsPerLevel);
+  return {
+    level: { current: nextLevel, upgraded },
+    bonus: credit > 0 ? before.bonus + credit : before.bonus,
+    credit,
+  };
 }
 
 /** 等级 → 达到该等级所需累计经验（与 levelForExp 互逆；曲线未覆盖 = 抛错）。 */

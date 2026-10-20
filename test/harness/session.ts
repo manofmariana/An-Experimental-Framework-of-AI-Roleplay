@@ -84,17 +84,14 @@ function directoryEntryOf(raw: unknown): { id: string; tags: { name: string; lev
   return null;
 }
 
-/** 定义表条目 → 完整九键定义（id 来自键名；group 缺省由 target 推导）。 */
+/** 定义表条目 → 完整八键定义（id 来自键名；group 由定义显式给出）。 */
 function definitionOf(id: string, raw: unknown): ActionDefinition {
   if (!isPlainObject(raw)) throw new Error(`动作定义 "${id}" 必须是对象`);
-  const target = raw["target"];
-  const group = typeof raw["group"] === "boolean" ? raw["group"] : target === "group";
   return {
     id,
     name: raw["name"] as string,
     description: raw["description"] as string,
-    group,
-    target: target as ActionDefinition["target"],
+    group: raw["group"] as boolean,
     inputs: (raw["inputs"] ?? []) as ActionDefinition["inputs"],
     formulas: raw["formulas"] as string[],
     effects: (raw["effects"] ?? []) as ActionDefinition["effects"],

@@ -1,23 +1,28 @@
-# 升级在行动者步内完成：不新增步、bonus 为机制账本
+# 升级在行动者步内完成：事件式发点、bonus 单账本、多轮技能子对话
 
 **决定**：
 
-- **等级是容器** `level: {current, upgraded}`：`current` 是当前等级（事实，可 delta 写、可由经验曲线物化）；`upgraded` 是“已兑现奖励的等级”账本（机制唯一写，开局 = current）。
+- **等级是容器** `level: {current, upgraded}`：`current` 是当前等级（事实，可 delta 写、可由经验曲线物化）；`upgraded` 是「已处理升级事件的等级」水位（机制唯一写，开局 = current）。`upgraded` 只在一个升级事件全部处理完后推进到 `current`，处理期间保持旧值（技能轮数 = `current − upgraded` 的依据）。
 - **经验是作者变量**（路径由 `progression.json` 的 `expPath` 指向）；**曲线是二维分段表**（`untilLevel/perLevel`），由框架内建反查函数求值，等级物化为 VarChange。缺 `progression.json` = 无升级机制。
-- **bonus 是存储账本**（number）：结算时 `bonus += (current − upgraded) × pointsPerLevel`，再扣除本次花费，`upgraded = current`。余额保留，可攒点。
-- **检测**在每个行动者步开始时进行（`current > upgraded` → 可升级 TAG 入池），只点亮面板 / 注入升级语法，**不自动升级**；真正升级由角色输出升级标记触发。
-- **升级在行动者步内完成**：解析标记 → 累加与扣除 → （技能线）生成候选 → 角色二次选择 → 同一次提交；**不产生额外 seq**，回档直接回到该步之前。
-- 降级开关 `downgrade: keep|regrant`：`keep` = upgraded 不随 current 下降（降级不退奖、再升不重发）；`regrant` = 跟随下降（重修可重发）。
+- **发点 = 等级增加事件**：只在程序写入 `level.current` 且增加时发放，`credit = floor(newLevel − max(oldLevel, upgraded)) × pointsPerLevel`；`credit > 0` 时 `bonus += credit`，不增加绝不发。两条写路径都接：曲线物化（`syncProgressLevels`）与 GM deltas 写 `level.current`（`varWrite`）。状态直编（整体替换）视为人工调试，不自动发点。
+- **bonus 是唯一点数账本**（number，已发未花，开局 0）：升级标记结算的可用点数 = bonus，花费后 `bonus -= spent`；余额保留、可攒点。删除从动中间量。
+- **检测**在每个行动者步开始时进行：`current > upgraded || bonus > 0` → 可升级 TAG 入池，只点亮面板 / 注入升级语法，**不自动升级**；真正升级由角色输出升级标记触发。投影层在 `bonus > 0` 时把「升级」TAG 挂到 `bonus` 末端，升级语法占位符以 `{characters[*].bonus}` 为可分配点数。
+- **升级在行动者步内完成**：解析标记 → 加点（不推进 upgraded）→ 计算 `rounds = max(0, current − upgraded)` → **同一子对话内连续 n 轮**「生成候选（skillOptions 个）→ 框架校验 → 角色单选或放弃」，后续轮次的生成与选择显式携带前几轮候选与最终选择摘要 → 全部轮结束后一次性写入选中技能/同名动作、`upgraded = current`，与加点及该步其它 changes 同一次提交。**不产生额外 seq**，回档/重 roll 重跑整步（重新生成全部轮次）。
+- **失败语义**：单轮生成（含校验）重试一次仍失败 = 该轮记 note、无技能，继续下一轮；选择失败 = 该轮 `chosen: null` + note；放弃 = `chosen: null` 无 note；`skillOptions=0`/无 progression/`rounds = 0` 时只加点并直接 `upgraded = current`；中止走 interrupted。
+- 降级开关 `downgrade: keep|regrant`：`keep` = upgraded 不随 current 下降；`regrant` = 跟随下降（`newLevel < upgraded` 时下调 upgraded，不产生负额度）。
 - 可加点集合固定为 `stats` 子树下所有名为 `origin` 的 number 末端；属性不设上限；1 点按全局 `perPoint` 换算。
 
 **为什么**：
 
-- 一次升级是一个语义单元：拆成独立步会让“半升级”（已扣点未选技能）暴露给回溯与编辑，用户看到不可解释的中间态。
-- bonus 若做成从动（`(current−upgraded)×k`），结算时推进 `upgraded` 会让余额归零，与“允许花一部分、余量保留”直接冲突；存储账本让两个需求同时成立。
+- 一次升级是一个语义单元：拆成独立步会让「半升级」（已扣点未选技能）暴露给回溯与编辑，用户看到不可解释的中间态。
+- 发点做成「等级增加事件」而非「结算时按差值补发」：免去额外水位字段，等级不增加自然不发，不会每轮重复；回档时等级与 bonus 的 VarChange 同批反向，无需专门钩子。
+- 一次升级可能跨越多级（经验一次给足）。逐级各开一次技能子对话会让同一升级事件被拆碎；在步内连续 n 轮、写入只发生一次，既保留「一次升级一个语义单元」，又让每级都有独立的选择。
+- bonus 必须是存储账本：若做成从动值，结算时推进 upgraded 会让余额归零，与「允许花一部分、余量保留」直接冲突。
 - 曲线是内容，不是物理：分段表比公式可读、可逐段手调、反解平凡；一级一阈值只是每段一级的特例。
 
 **代价**：
 
-- 升级期间一个步内有多次 LLM 调用（生成候选、二次选择），失败与重试的边界落在步内部，调度透明性由实现保证。
+- 升级期间一个步内可能有多次 LLM 调用（每轮生成 + 选择），失败与重试的边界落在步内部，调度透明性由实现保证；后续轮次的上下文随轮数线性增长。
 - `level` 从 number 变容器，波及 Incident、投影、直编、角色文件与所有路径引用。
-- bonus 是存储值，直编可改（属直编权限范围，不是安全边界）。
+- `bonus` 是存储值，直编可改（属直编权限范围，不是安全边界）。
+- GM deltas 写 `level.current` 现在需要进度配置参与结算：`VarWriteDeps` 携带 `CompiledProgression | null`，无配置时只写等级、不发点。

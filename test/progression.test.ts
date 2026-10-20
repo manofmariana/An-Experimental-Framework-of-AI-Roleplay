@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { compileProgression, expForLevel, levelForExp } from "../src/vars/progression.js";
+import { compileProgression, expForLevel, levelForExp, settleLevelChange } from "../src/vars/progression.js";
 import { collectAllocatable } from "../src/application/upgradeEffects.js";
 import { parseVarsTemplate, type VarsTemplate } from "../src/vars/template.js";
 import { TEST_VARS_TEMPLATE_RAW } from "./builders/index.js";
@@ -161,6 +161,42 @@ describe("progression 配置校验", () => {
     assert.throws(
       () => compileProgression({ ...CONFIG, curve: [{ untilLevel: 10, perLevel: 0 }] }, tpl),
       /perLevel/,
+    );
+  });
+});
+
+describe("settleLevelChange（事件式发点纯函数）", () => {
+  const cfg = { pointsPerLevel: 3, downgrade: "keep" as const };
+  const before = { level: { current: 1, upgraded: 1 }, bonus: 5 };
+
+  it("等级增加才发点：credit = floor(new − max(old, upgraded)) × pointsPerLevel", () => {
+    assert.deepEqual(settleLevelChange(cfg, before, 4), {
+      level: { current: 4, upgraded: 1 },
+      bonus: 14,
+      credit: 9,
+    });
+    assert.equal(settleLevelChange(cfg, before, 1).credit, 0, "同级不发");
+    assert.equal(settleLevelChange(cfg, before, 0).credit, 0, "降级不发（keep 不动 upgraded）");
+  });
+
+  it("已处理水位参与基线：upgraded 追平 current 后不再重复发", () => {
+    const settled = { level: { current: 4, upgraded: 1 }, bonus: 14 };
+    assert.equal(settleLevelChange(cfg, settled, 4).credit, 0, "同级重写不发");
+    assert.equal(settleLevelChange(cfg, settled, 5).credit, 3, "从 max(current, upgraded) 起算");
+  });
+
+  it("regrant 降级把 upgraded 下调到新等级（不产生负额度）；keep 不动", () => {
+    const settled = { level: { current: 4, upgraded: 4 }, bonus: 14 };
+    assert.deepEqual(settleLevelChange({ ...cfg, downgrade: "regrant" }, settled, 2), {
+      level: { current: 2, upgraded: 2 },
+      bonus: 14,
+      credit: 0,
+    });
+    assert.deepEqual(settleLevelChange(cfg, settled, 2).level, { current: 2, upgraded: 4 });
+    // 重修再升：regrant 下 upgraded 已降到 2 → 3 级发 1 级额度
+    assert.equal(
+      settleLevelChange({ ...cfg, downgrade: "regrant" }, { level: { current: 2, upgraded: 2 }, bonus: 14 }, 3).credit,
+      3,
     );
   });
 });

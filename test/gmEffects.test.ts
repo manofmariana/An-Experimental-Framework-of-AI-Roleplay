@@ -330,7 +330,7 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
         applyVarDeltas(
           truth2,
           [{ path: "characters.C1001.vars.attachtags", op: "=", value: ["C1001"] }],
-          { template: buildVarsTemplate(), registeredNames: new Set(["aud"]), categories: {} },
+          { template: buildVarsTemplate(), registeredNames: new Set(["aud"]), categories: {}, progression: null },
         ),
       /未注册 TAG 名 "C1001"/,
     );
@@ -350,6 +350,7 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
       template: tpl,
       registeredNames: new Set(["aud"]),
       categories: { cid: new Set(["C1001"]), channel: new Set<string>(), location: new Set<string>() },
+      progression: null,
     };
     const truth = makeTruth();
     applyVarDeltas(truth, [{ path: "world.pool", op: "=", value: [{ name: "C1001", level: 2 }] }], deps);
@@ -386,7 +387,7 @@ describe("GM deltas 结构化数组写入（`键[数字]` 下标语法）", () =
         },
       },
     });
-    return { template: tpl, registeredNames: new Set<string>(), categories: {} };
+    return { template: tpl, registeredNames: new Set<string>(), categories: {}, progression: null };
   }
 
   it("[数字] 精确下标写元素末端；元素结构错型 = 拒写", () => {

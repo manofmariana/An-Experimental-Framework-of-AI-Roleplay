@@ -313,8 +313,8 @@ export function createGameSession(
     promptsStore = PromptsStore.initFrom(packTemplates, packPlaceholders);
   }
   characters.ensurePlayer(playerInitial, startMinutes, parsedSys.template.characterVars);
-  // 动作定义（公共 world.actions + 各角色私有 vars.actions）加载期完整编译（严格九键/
-  // 来源内 id·name 唯一/私有×公共名字唯一/group↔target/公式与路径口径）与技能声明校验：
+  // 动作定义（公共 world.actions + 各角色私有 vars.actions）加载期完整编译（严格八键/
+  // 来源内 id·name 唯一/私有×公共名字唯一/公式与路径口径）与技能声明校验：
   // 新档与续档同一口径，违规即拒装
   const allCharacters = characters.all();
   compileActionScopes(world.world, allCharacters, parsedSys.template);

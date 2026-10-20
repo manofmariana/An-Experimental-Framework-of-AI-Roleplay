@@ -38,7 +38,6 @@ const ACTION_TYPE_CHILDREN = {
   name: "string",
   description: "string",
   group: "boolean",
-  target: "string",
   inputs: { array: { children: { name: "string", path: "string" } } },
   formulas: "string_list",
   effects: { array: { children: { path: "string", op: "string", expr: "string" } } },
@@ -86,7 +85,6 @@ const ATTACK: ActionDefinition = {
   name: "攻击",
   description: "对单个目标造成伤害",
   group: false,
-  target: "single",
   inputs: [
     { name: "atk", path: "characters.{actor}.vars.stats.ATKP.current" },
     { name: "def", path: "characters.{target}.vars.stats.DEFP.current" },
@@ -114,7 +112,6 @@ const STRIKE: ActionDefinition = {
   name: "潜袭",
   description: "从暗处袭击单个目标",
   group: false,
-  target: "single",
   inputs: [
     { name: "atk", path: "characters.{actor}.vars.stats.ATKP.current" },
     { name: "def", path: "characters.{target}.vars.stats.DEFP.current" },
@@ -171,7 +168,7 @@ describe("私有动作定义（characters.{cid}.vars.actions）", () => {
     const template = parseVarsTemplate(PRIVATE_TEMPLATE);
     const privateSet = compileCharacterActionsForTest({ actions: [buildActionElement(STRIKE)] }, template);
     assert.equal(privateSet.present, true);
-    assert.equal(privateSet.byName.get("潜袭")?.target, "single");
+    assert.equal(privateSet.byName.get("潜袭")?.group, false);
     assert.deepEqual(privateSet.raw["strike"]?.name, "潜袭");
 
     assert.equal(compileCharacterActionsForTest({}, template).present, false);
@@ -193,7 +190,7 @@ describe("私有动作定义（characters.{cid}.vars.actions）", () => {
     );
   });
 
-  it("私有来源内 name 重复 / 严格九键 / group↔target 与公共同口径", () => {
+  it("私有来源内 name 重复 / 严格八键（多出 target 拒）与公共同口径", () => {
     const template = parseVarsTemplate(PRIVATE_TEMPLATE);
     assert.throws(
       () =>
@@ -209,9 +206,11 @@ describe("私有动作定义（characters.{cid}.vars.actions）", () => {
       () => compileCharacterActionsForTest({ actions: [missingNotice] }, template),
       /缺少 \[notice\]/,
     );
+    const withTarget = buildActionElement(STRIKE);
+    withTarget["target"] = "single";
     assert.throws(
-      () => compileCharacterActionsForTest({ actions: [buildActionElement({ ...STRIKE, group: true })] }, template),
-      /group=true 与 target=single 不一致/,
+      () => compileCharacterActionsForTest({ actions: [withTarget] }, template),
+      /多出 \[target\]/,
     );
   });
 });

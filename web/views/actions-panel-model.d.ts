@@ -37,12 +37,12 @@ export function actionPanelAvailability(
   options?: { markers?: readonly { type?: string }[] },
 ): ActionPanelAvailability;
 
-export function targetSelectionValid(target: string, selectedIds: readonly string[] | undefined): boolean;
+export function targetSelectionValid(group: boolean, selectedIds: readonly string[] | undefined): boolean;
 
 export function actionEntries(actions: unknown): any[];
 
 export function buildActionMarker(
   actionName: string,
-  target: string,
+  group: boolean,
   selectedIds: readonly string[] | undefined,
 ): ActionMarkerPayload | null;

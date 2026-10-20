@@ -116,7 +116,6 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
                   cid: player.cid,
                   level: player.level,
                   bonus: player.bonus,
-                  pending: player.pending,
                   attributes: collectAllocatable(parsed.template.characterVars, player.vars),
                 },
           baseRevision: deps.coordinator.currentRevision,

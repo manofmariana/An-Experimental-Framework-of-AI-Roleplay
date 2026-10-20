@@ -1,6 +1,6 @@
 /**
  * 游玩页升级加点 modal：把 GET /api/progression 的玩家视图渲染成逐属性点数输入，
- * 合计校验（0 < 总额 ≤ pending）后回调 onConfirm(allocations)。
+ * 合计校验（0 < 总额 ≤ bonus）后回调 onConfirm(allocations)。
  *
  * 面板不发送命令：编排层把 upgrade marker 并入下一次玩家输入（与动作面板同一模式）。
  * DOM 经注入 el / mountModal / trackModal，import 期零副作用。
@@ -13,7 +13,7 @@ export function openUpgradePanel({ el, data, mountModal, trackModal, onConfirm }
     el(
       "div",
       "muted",
-      `可分配点数：${data.pending}（等级 ${data.level.current}，已兑现 ${data.level.upgraded}；1 点 = +${data.perPoint} origin）`,
+      `可分配点数：${data.bonus}（等级 ${data.level.current}，已兑现 ${data.level.upgraded}；1 点 = +${data.perPoint} origin）`,
     ),
   );
 
@@ -52,9 +52,9 @@ export function openUpgradePanel({ el, data, mountModal, trackModal, onConfirm }
   const total = () => entries.reduce((sum, { input }) => sum + pointsOf(input), 0);
   const refresh = () => {
     const used = total();
-    totalLine.textContent = `已分配 ${used} 点，剩余 ${data.pending - used}`;
-    errorLine.textContent = used > data.pending ? "超出可分配点数" : "";
-    confirm.disabled = used <= 0 || used > data.pending;
+    totalLine.textContent = `已分配 ${used} 点，剩余 ${data.bonus - used}`;
+    errorLine.textContent = used > data.bonus ? "超出可分配点数" : "";
+    confirm.disabled = used <= 0 || used > data.bonus;
   };
   for (const { input } of entries) input.oninput = refresh;
 
@@ -72,7 +72,7 @@ export function openUpgradePanel({ el, data, mountModal, trackModal, onConfirm }
     const allocations = entries
       .map(({ attr, input }) => ({ target: attr.target, points: pointsOf(input) }))
       .filter((item) => item.points > 0);
-    if (allocations.length === 0 || total() > data.pending) return;
+    if (allocations.length === 0 || total() > data.bonus) return;
     onConfirm(allocations);
     close();
   };

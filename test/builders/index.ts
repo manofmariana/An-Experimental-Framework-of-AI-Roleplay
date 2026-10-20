@@ -30,13 +30,12 @@ import type { InstanceNode } from "../../src/vars/tree.js";
  * 自身 attachtags ∪ cid/location/channel 系统字段常驻项，与出厂基线同形）+
  * actions/skills（私有动作与技能的结构化数组声明；实例可缺省）。
  */
-/** 动作元素类型（九键）的声明形状（仅供测试模板声明 character.actions/world.actions 复用）。 */
+/** 动作元素类型（八键）的声明形状（仅供测试模板声明 character.actions/world.actions 复用）。 */
 export const ACTION_TYPE_CHILDREN = {
   id: "string",
   name: "string",
   description: "string",
   group: "boolean",
-  target: "string",
   inputs: { array: { children: { name: "string", path: "string" } } },
   formulas: "string_list",
   effects: { array: { children: { path: "string", op: "string", expr: "string" } } },
@@ -156,7 +155,6 @@ function minimalActionDefinition(id: string, group: boolean): ActionDefinition {
     name: id,
     description: `${id} 动作`,
     group,
-    target: group ? "group" : "single",
     inputs: [],
     formulas: ["1"],
     effects: [],
@@ -177,7 +175,7 @@ export function buildActionElement(
 
 /**
  * 初始 world 变量树（world.json 载荷形状）：actions 目录 + 可选 time 缺省。
- * 每个 id 生成一份完整定义（group 与 target 一致）；tagsById 提供 id 末端 TAG 挂载。
+ * 每个 id 生成一份完整定义（group 决定目标形态）；tagsById 提供 id 末端 TAG 挂载。
  */
 export function buildWorldActionsTree(
   ids: readonly string[],
@@ -331,7 +329,6 @@ export function buildCharacterState(overrides?: Partial<CharacterState>): Charac
     action_used: false,
     level: { current: 1, upgraded: 1 },
     bonus: 0,
-    pending: 0,
     omniscience: 0,
     isPlayer: false,
     relations: [],

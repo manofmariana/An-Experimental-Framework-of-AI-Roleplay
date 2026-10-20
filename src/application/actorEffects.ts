@@ -249,13 +249,16 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
     });
     changes.push(...result.changes);
     upgrade = result.upgrade;
-    // 技能线（加点之后）：选中的技能/动作整组追加，与该步其它 changes 一次提交
+    // 技能线（加点之后）：多轮选中的技能/动作整组追加，与该步其它 changes 一次提交
     if (ctx.skillFlow !== undefined) {
-      if (ctx.skillFlow.write !== undefined) {
-        changes.push(...appendSkillVars(draft, ctx.cid, ctx.skillFlow.write, ctx.upgradeRuntime.writeDeps));
+      for (const write of ctx.skillFlow.writes) {
+        changes.push(...appendSkillVars(draft, ctx.cid, write, ctx.upgradeRuntime.writeDeps));
       }
       upgrade = { ...upgrade, skills: ctx.skillFlow.summary };
     }
+    // 升级事件处理完成：推进已兑现水位（此前 upgraded 不动，供技能轮数计算）
+    const level = draft.characters.get(ctx.cid).level;
+    changes.push(...draft.characters.setVars(ctx.cid, { level: { current: level.current, upgraded: level.current } }));
   }
   let action: ActionSummary | undefined;
   if (actionMarker !== undefined) {

@@ -65,7 +65,7 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
     const wrap = el("div", "action-targets");
     if (selectedName !== definition.name || !availability.enabled) return wrap;
     const choices = characterChoices(getState().characters);
-    if (definition.target === "single") {
+    if (definition.group === false) {
       const select = document.createElement("select");
       const blank = el("option", null, "— 选择目标 —");
       blank.value = "";
@@ -129,14 +129,14 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
     block.appendChild(renderTargetControl(definition, availability));
 
     if (selectedName === definition.name && availability.enabled) {
-      const targetValid = targetSelectionValid(definition.target, selectedTargets);
+      const targetValid = targetSelectionValid(definition.group, selectedTargets);
       block.appendChild(
         el(
           "div",
           "action-hint muted",
           targetValid
             ? "已附加到本次行动：发送时随决策包提交"
-            : definition.target === "single"
+            : definition.group === false
               ? "请选择恰好 1 个目标"
               : "请至少选择 1 个目标",
         ),
@@ -226,7 +226,7 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
     getMarker() {
       const definition = selectedDefinition();
       if (definition === undefined) return null;
-      return buildActionMarker(definition.name, definition.target, selectedTargets);
+      return buildActionMarker(definition.name, definition.group, selectedTargets);
     },
     /** 发送成功后清空选择（发送失败由编排层保留）。 */
     resetAfterSend() {

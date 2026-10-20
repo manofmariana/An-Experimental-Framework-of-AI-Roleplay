@@ -35,7 +35,6 @@ function state(overrides?: Partial<CharacterProjectionInput>): CharacterProjecti
     reaction: 5,
     level: { current: 1, upgraded: 1 },
     bonus: 0,
-    pending: 0,
     omniscience: 0,
     location: { name: "灯塔", level: 2 },
     initiative: null,

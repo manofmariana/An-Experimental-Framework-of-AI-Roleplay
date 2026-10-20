@@ -34,7 +34,7 @@ export interface ActionCatalogEntry {
   id: string;
   name: string;
   description: string;
-  /** false = 单体，true = 群体（与同元素 target 一致，加载期由编译入口校验）。 */
+  /** false = 单体，true = 群体（定义内唯一目标形态声明，执行链据此校验目标数）。 */
   group: boolean;
   tags: TagMount[];
 }

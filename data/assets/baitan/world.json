@@ -5,7 +5,6 @@
       "name": { "value": "攻击", "tags": [] },
       "description": { "value": "对一名角色发起一次物理攻击，伤害 = max(1, 1d6 + 攻击力 - 目标防御)。", "tags": [] },
       "group": { "value": false, "tags": [] },
-      "target": "single",
       "inputs": [
         {
           "name": "atk",
