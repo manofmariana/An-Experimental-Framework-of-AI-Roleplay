@@ -172,6 +172,7 @@ const actionsView = createActionsPanel({
 skillDialogueView = createSkillDialogue({
   el,
   sendCommand: (type, fields) => protocol.sendCommand(type, fields),
+  onChange: () => updatePermission(),
 });
 
 // ---------------------------------------------------------------------------
@@ -420,7 +421,7 @@ function updatePermission() {
     // 直接编辑空闲闸：LLM 在途（流式槽）或无会话禁用；暂停点可用
     editStateBtn.disabled = streaming || state.runId === null;
   }
-  if (stopBtn) stopBtn.style.display = streaming ? "" : "none";
+  if (stopBtn) stopBtn.style.display = streaming || skillDialogueView?.isOpen() === true ? "" : "none";
   if (phaseHint) {
     phaseHint.textContent = streaming
       ? ""

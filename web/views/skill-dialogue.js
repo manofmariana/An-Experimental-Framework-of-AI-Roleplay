@@ -159,6 +159,10 @@ export function renderSkillDialoguePanel(el, upgrade, opts = {}) {
     clear.onclick = () => {
       currentRoundChoice(index, null);
       round.choiceRaw = undefined;
+      // 后续轮次依赖本轮选择：一并回退（待重新生成/选择）
+      for (let i = index + 1; i < state.rounds.length; i += 1) {
+        state.rounds[i] = { options: [], chosen: null };
+      }
       render();
     };
     tools.appendChild(clear);
@@ -269,12 +273,16 @@ export function renderSkillDialoguePanel(el, upgrade, opts = {}) {
  * @param {(tag: string, className?: string|null, text?: string) => any} deps.el
  * @param {(type: string, fields?: object) => Promise<any>} deps.sendCommand
  */
-export function createSkillDialogue({ el, sendCommand }) {
+export function createSkillDialogue({ el, sendCommand, onChange }) {
   let root = null;
   let body = null;
   let title = null;
   let current = null;
   let pending = false;
+
+  function notify() {
+    if (typeof onChange === "function") onChange();
+  }
 
   function mount() {
     root = el("details", "skill-dialogue");
@@ -294,6 +302,7 @@ export function createSkillDialogue({ el, sendCommand }) {
     root.hidden = true;
     root.open = true;
     body.textContent = "";
+    notify();
   }
 
   function reset() {
@@ -363,12 +372,14 @@ export function createSkillDialogue({ el, sendCommand }) {
       };
       pending = false;
       render();
+      notify();
       return;
     }
     if (msg.type === "skill_choice_settled" && current !== null && msg.round === current.round) {
       current.settled = msg.choice;
       pending = false;
       render();
+      notify();
     }
   }
 
