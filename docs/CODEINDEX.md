@@ -206,7 +206,7 @@
 | `views/actions-panel-model.js` | 游玩页动作面板纯逻辑：可用性（await_player/非 interrupted/未 action_used/生成中/突发挂起/有会话）、目标候选（按 CID 排序，含玩家）、按定义 `group` 的目标形态校验（false 恰好 1 / true ≥1）与错误文案、动作定义数组顺序（actionEntries，非对象条目跳过）、按**动作名**构造 action marker（`{type:"action", action: 名称, targetIds}`）；`actions-panel-model.d.ts` 供 TS 测试 | 无 | 无依赖 |
 | `views/actions-panel.js` | 游玩页折叠动作面板 DOM：动作列表（名称/描述，定义数组按后端目录顺序）、按定义 `group` 选目标（false 单选 / true 多选）、按动作名附加 action marker 到本次发送（不发送命令）、与其它标记互斥提示、错误行；选中态 = 动作名（作用域内唯一）+ 目标；setActions/getMarker/resetAfterSend/refresh/setError；el/getState 注入 | 无（DOM 经注入 el） | → actions-panel-model |
 | `views/upgrade-panel.js` | 游玩页升级加点 modal：读取 GET /api/progression 的玩家视图（bonus/level/可加点属性），逐属性 number 输入 + 合计校验（0 < 总额 ≤ bonus），确认回调 onConfirm(allocations)（编排层把 upgrade marker 并入下一次发送，不另发命令）；入口条件归编排层（canUpgrade = 有待处理等级；余额为 0 时 modal 仍可打开、确认禁用）；el/mountModal/trackModal 注入 | 无（DOM 经注入 el） | 无依赖 |
-| `views/skill-dialogue.js` | 游玩页升级子对话窗口：`<details>` 在途选择面板（skill_choice_request → 候选卡片/选择/放弃 → protocol 发 skill_choice → settled 落定；busy 期间可点，不随输入闸禁用）+ 历史卡只读子对话面板（result.upgrade.dialogue 逐轮候选与选择/放弃/失败原因）；renderSkillOptions/roundOutcome 共用；el/sendCommand 注入 | 无（DOM 经注入 el） | 无依赖 |
+| `views/skill-dialogue.js` | 游玩页升级子对话窗口：`<details>` 在途选择面板（skill_choice_request → 候选卡片/选择/放弃 → protocol 发 skill_choice → settled 落定；busy 期间可点，不随输入闸禁用）+ 历史卡子对话面板（result.upgrade.dialogue 逐轮候选与选择/放弃/失败原因；当前步可重新生成/NPC 重新选择/编辑候选 JSON/应用，非当前步只读）；renderSkillOptions/roundOutcome 共用；el/sendCommand 注入 | 无（DOM 经注入 el） | 无依赖 |
 
 ## scripts/
 
