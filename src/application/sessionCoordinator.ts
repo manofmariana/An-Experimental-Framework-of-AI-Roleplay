@@ -60,6 +60,9 @@ export type SessionCommand =
   | { type: "rollback"; targetSeq: number; baseRevision?: number }
   | { type: "rollback_and_continue"; targetSeq: number; baseRevision?: number }
   | { type: "edit_result"; text: string; baseRevision?: number }
+  | { type: "upgrade_generate"; seq: number; round: number; rounds: unknown; baseRevision?: number }
+  | { type: "upgrade_choose"; seq: number; round: number; rounds: unknown; baseRevision?: number }
+  | { type: "upgrade_apply"; seq: number; dialogue: unknown; baseRevision?: number }
   | { type: "direct_edit"; payload: DirectEditPayload; baseRevision?: number }
   | { type: "new_session"; worldSetId?: string | undefined }
   | { type: "load_session"; runId: string }
@@ -70,7 +73,10 @@ export type SessionCommandResult<C extends SessionCommand> =
   C extends { type: "player_input" } ? string
     : C extends { type: "new_session" } ? string
       : C extends { type: "load_session" } ? { runId: string; history: HistoryPayload }
-        : void;
+        : C extends { type: "upgrade_generate" } ? { round: number; options: unknown[]; raw: string }
+          : C extends { type: "upgrade_choose" } ? { choice: string | null; raw: string }
+            : C extends { type: "upgrade_apply" } ? { summary: unknown }
+              : void;
 
 /** 一致 query 返回映射（snapshot = 单 revision 一致快照）。 */
 export interface QueryResultMap {
@@ -204,6 +210,26 @@ export class SessionCoordinator {
   }
 
   /**
+   * 玩家技能选择应答（队列外，与 stop 同层）：步在跑时队列被占，应答直接交给
+   * 会话的 Display 在途请求；无活跃会话/无在途 = 抛错（controller 映射 command_error）。
+   */
+  resolveSkillChoice(round: number, choice: string | null): void {
+    const session = this.session;
+    if (session === null) throw new Error("没有活跃会话：技能选择无落点");
+    session.resolveSkillChoice(round, choice);
+  }
+
+  /** 重连重发用：当前在途玩家技能选择（无 = null）。 */
+  pendingSkillChoice(): ReturnType<GameSession["pendingSkillChoice"]> {
+    return this.session?.pendingSkillChoice() ?? null;
+  }
+
+  /** 重连重发：把在途技能选择请求再广播一次（无在途 = no-op）。 */
+  resendSkillChoice(): void {
+    this.session?.resendSkillChoice();
+  }
+
+  /**
    * 状态栏直接编辑（PUT /api/session/state）：走统一命令入口（direct_edit 入队，不置 busy——
    * 串行队列本身即空闲闸），api 层 await 同步等结果；校验失败由 GameSession 抛错
    * （HTTP 层映射 400 VALIDATION_ERROR；「LLM 运行中」409 仅剩 GameSession 直调防御路径）。
@@ -318,6 +344,12 @@ export class SessionCoordinator {
             this.editingResult = false;
           }
         }) as Promise<R>;
+      case "upgrade_generate":
+        return this.runOnSession(cmd, (s) => s.generateUpgradeRound(cmd.seq, cmd.round, cmd.rounds)) as Promise<R>;
+      case "upgrade_choose":
+        return this.runOnSession(cmd, (s) => s.chooseUpgradeRound(cmd.seq, cmd.round, cmd.rounds)) as Promise<R>;
+      case "upgrade_apply":
+        return this.runOnSession(cmd, (s) => s.applyUpgradeDialogue(cmd.seq, cmd.dialogue)) as Promise<R>;
       case "direct_edit":
         // 直编不调 LLM：串行队列本身即是空闲闸（轮到本任务时前序任务已排空，必无 LLM 在途），
         // 不得走 runOnSession 的 setBusy 包装——GameSession.applyDirectEdit 见 llmBusy 即拒，

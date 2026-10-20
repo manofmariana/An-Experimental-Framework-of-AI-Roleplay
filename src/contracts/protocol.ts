@@ -61,6 +61,51 @@ export const ClientCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("pause_options"), options: PauseOptionsSchema, ...requestIdField, ...runIdField }).strict(),
   /** 停止：中止在途 LLM 调用，冻结为 interrupted；activationId 携带且 ≠ 当前在途 → 幂等成功 */
   z.object({ type: z.literal("stop"), ...requestIdField, ...runIdField, activationId: z.string().min(1).optional() }).strict(),
+  /** 升级子对话：玩家对第 round 轮技能候选的选择（choice=null = 放弃；队列外应答，免 baseRevision） */
+  z
+    .object({
+      type: z.literal("skill_choice"),
+      round: z.number().int().min(1),
+      choice: z.string().min(1).nullable(),
+      ...requestIdField,
+      ...runIdField,
+    })
+    .strict(),
+  /** 升级子对话编辑：重新生成第 round 轮候选（rounds = 保留的前几轮完整对话，应用层严格解析） */
+  z
+    .object({
+      type: z.literal("upgrade_generate"),
+      seq: z.number().int().min(1),
+      round: z.number().int().min(1),
+      rounds: z.array(z.unknown()),
+      ...requestIdField,
+      ...runIdField,
+      ...baseRevisionField,
+    })
+    .strict(),
+  /** 升级子对话编辑：让 NPC 对第 round 轮候选重新输出选择契约（rounds 含当前轮候选） */
+  z
+    .object({
+      type: z.literal("upgrade_choose"),
+      seq: z.number().int().min(1),
+      round: z.number().int().min(1),
+      rounds: z.array(z.unknown()),
+      ...requestIdField,
+      ...runIdField,
+      ...baseRevisionField,
+    })
+    .strict(),
+  /** 升级子对话编辑：整份子对话校验后写回当前步 result（不提交；下一段开始时落账） */
+  z
+    .object({
+      type: z.literal("upgrade_apply"),
+      seq: z.number().int().min(1),
+      dialogue: z.unknown().refine((value) => value !== undefined, "缺少 dialogue"),
+      ...requestIdField,
+      ...runIdField,
+      ...baseRevisionField,
+    })
+    .strict(),
   /** 查询当前会话的一致快照 / 缓存埋点（snapshot = 单 revision 一致快照；stats = 缓存埋点） */
   z.object({ type: z.literal("query"), query: z.enum(["snapshot", "stats"]), ...requestIdField, ...runIdField }).strict(),
 ]);

@@ -13,7 +13,7 @@ import type {
   SessionSnapshotData,
   SessionTransition,
 } from "../application/transitionProjection.js";
-import type { AdjudicationPackage, DecisionPackage } from "../types.js";
+import type { AdjudicationPackage, DecisionPackage, PreviousSkillRound, SkillOptionSummary } from "../types.js";
 
 /** command_error 的稳定错误码。 */
 export type ProtocolErrorCode =
@@ -99,4 +99,15 @@ export type ServerMessage =
   /** 角色决策包解析成功（结构化卡片） */
   | (StreamIdentity & { type: "decision"; pkg: DecisionPackage; turn: number })
   /** GM 裁决包解析成功（结构化卡片） */
-  | (StreamIdentity & { type: "adjudication"; pkg: AdjudicationPackage; turn: number });
+  | (StreamIdentity & { type: "adjudication"; pkg: AdjudicationPackage; turn: number })
+  /** 升级子对话：请玩家选择本轮技能（客户端必须以 skill_choice 命令应答） */
+  | (StreamIdentity & {
+      type: "skill_choice_request";
+      round: number;
+      totalRounds: number;
+      name: string;
+      options: SkillOptionSummary[];
+      previous: PreviousSkillRound[];
+    })
+  /** 升级子对话：本轮玩家应答已收口（多端同步/面板落定） */
+  | (StreamIdentity & { type: "skill_choice_settled"; round: number; choice: string | null });

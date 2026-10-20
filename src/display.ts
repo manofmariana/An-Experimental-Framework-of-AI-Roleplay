@@ -1,8 +1,20 @@
-import type { AdjudicationPackage, DecisionPackage } from "./types.js";
+import type { AdjudicationPackage, DecisionPackage, PreviousSkillRound, SkillOptionSummary } from "./types.js";
+
+/** 玩家技能选择请求（升级子对话的一轮；候选摘要 + 前几轮已完成的选择）。 */
+export interface SkillChoiceRequest {
+  cid: string;
+  /** 角色名（面板标题用） */
+  name: string;
+  round: number;
+  totalRounds: number;
+  options: readonly SkillOptionSummary[];
+  previous: readonly PreviousSkillRound[];
+}
 
 /**
- * 显示层接口：让"所有活动可见"（每个 agent 的调用、流式输出、重试、摘要）。
- * 由 CLI / WebDisplay 实现；GameSession/agents 只面向接口，headless 场景传 undefined 即可。
+ * 显示层接口（UI 协议层）：让"所有活动可见"（每个 agent 的调用、流式输出、重试、摘要），
+ * 并提供升级子对话唯一一处人机交互请求（skillChoice/resolveSkillChoice——WebUI 实现；
+ * CLI/headless 不实现 = 回落 AI 选择，保持既有行为）。
  */
 export interface Display {
   /** agent 开始一次 LLM 调用（打印分段小标题；turn 为真实轮次；
@@ -22,4 +34,9 @@ export interface Display {
   decision?(agent: string, pkg: DecisionPackage, turn?: number): void;
   /** GM 裁决包解析成功（结构化展示用；CLI 可不实现） */
   adjudication?(agent: string, pkg: AdjudicationPackage, turn?: number): void;
+  /** 玩家技能选择（WebUI 实现；缺省 = 该升级由角色 activation 自行选择） */
+  skillChoice?(request: SkillChoiceRequest, signal: AbortSignal): Promise<string | null>;
+  /** 玩家应答收口（controller 调用；无在途请求或轮次不符即抛错） */
+  resolveSkillChoice?(round: number, choice: string | null): void;
 }
+

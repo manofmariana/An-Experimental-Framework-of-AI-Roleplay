@@ -209,6 +209,38 @@ describe("play-stream 玩家卡（与 NPC 决策卡同一分节渲染）", () =>
     ) as FakeEl;
     assert.deepEqual(sectionTexts(failed, "升级"), ["耗费 1 点 · 剩余 2 点 · 等级 2 · 技能 第 1 轮：未获得（技能生成失败）"]);
   });
+
+  it("升级子对话面板：历史卡逐轮候选/选择；当前步给重开编辑工具", () => {
+    const upgrade = {
+      level: 2,
+      spent: 1,
+      remaining: 2,
+      allocations: [],
+      skills: { rounds: [{ options: [], chosen: "灵光" }] },
+      dialogue: {
+        cid: "C0",
+        rounds: [
+          {
+            options: [
+              {
+                skill: { name: "灵光", describe: "灵光的描述", effects: "灵光效果", attachtags: [] },
+                action: { id: "lingguang", name: "灵光" },
+              },
+            ],
+            chosen: "灵光",
+          },
+        ],
+      },
+    };
+    const { view } = makeStream({ pipeline: { seq: 3, kind: "player" } });
+    const card = view.playerCard(JSON.stringify({ dialogue: "变强。", inner: "突破" }), 3, undefined, upgrade) as FakeEl;
+    assert.ok(walk(card).some((n) => n.className === "upgrade-dialogue"), "子对话折叠面板存在");
+    assert.ok(walk(card).some((n) => n.className === "skill-option-name" && n.textContent === "灵光"));
+    assert.ok(
+      walk(card).some((n) => n.tag === "button" && n.textContent === "应用（下一段开始时落盘）"),
+      "当前步可重开编辑",
+    );
+  });
 });
 
 describe("play-stream 玩家卡寻址与编辑入口", () => {

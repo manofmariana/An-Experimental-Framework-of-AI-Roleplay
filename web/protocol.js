@@ -30,11 +30,15 @@ const COMMAND_FIELDS = {
   load_session: ["runId"],
   pause_options: ["options"],
   stop: ["activationId"],
+  skill_choice: ["round", "choice"],
+  upgrade_generate: ["seq", "round", "rounds"],
+  upgrade_choose: ["seq", "round", "rounds"],
+  upgrade_apply: ["seq", "dialogue"],
   query: ["query"],
 };
 
 /** 免 baseRevision 的命令（非 mutation 或自有语义，与 contracts/protocol.ts 注释口径一致）。 */
-const NO_BASE_REVISION = new Set(["pause_options", "stop", "query", "new_session", "load_session"]);
+const NO_BASE_REVISION = new Set(["pause_options", "stop", "query", "new_session", "load_session", "skill_choice"]);
 /** 免 runId 身份的命令（new_session 尚无会话；load_session 的 runId 是目标存档参数）。 */
 const NO_RUN_IDENTITY = new Set(["new_session", "load_session"]);
 
@@ -79,9 +83,10 @@ export function serialize(cmd) {
  * @param {{send: (text: string) => boolean}} deps.transport session-transport 实例
  * @param {{getState: () => object, dispatch: (msg: object) => void}} deps.store session-store 实例
  * @param {(msg: object) => void} [deps.onStreaming] 流式七种（已过 runId + activationId 身份校验）
+ * @param {(msg: object) => void} [deps.onSkillChoice] 升级子对话请求/收口（skill_choice_request / settled）
  * @param {(msg: object) => void} [deps.onUncorrelated] 无关联 command_error（协议错误等）兜底
  */
-export function createProtocol({ transport, store, onStreaming, onUncorrelated }) {
+export function createProtocol({ transport, store, onStreaming, onSkillChoice, onUncorrelated }) {
   /** 在途请求（requestId → {resolve, reject, command}；handleMessage 按 requestId 收口）。 */
   const pending = new Map();
 
@@ -150,6 +155,12 @@ export function createProtocol({ transport, store, onStreaming, onUncorrelated }
           // 跳号恢复：整体重同步（query 免 baseRevision；应答 snapshot 到达即清 needsResync）
           sendCommand("query", { query: "snapshot" }).catch(() => {});
         }
+        return;
+      case "skill_choice_request":
+      case "skill_choice_settled":
+        // 升级子对话：只认当前会话；不写 store，直通页面
+        if (msg.runId !== store.getState().runId) return;
+        onSkillChoice?.(msg);
         return;
       default:
         if (STREAMING_TYPES.has(msg.type)) {

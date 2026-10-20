@@ -15,6 +15,7 @@
  * （import 期零副作用；浏览器 view，内部函数使用 document 全局）。
  */
 import { isModalLive } from "../async-guards.js";
+import { renderSkillDialoguePanel } from "./skill-dialogue.js";
 
 const BADGE = { character: "【角色】", gm: "【GM】", prose: "【正文】", skill: "【技能】" };
 
@@ -97,21 +98,28 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
   }
 
   /** 决策包 → 玩家卡内容（分节 + 标记 chips）——即时渲染与 editedResult 原地重渲共用。 */
-  function playerPkgContent(pkg, action, upgrade) {
+  function playerPkgContent(pkg, action, upgrade, seq = 0) {
     const body = el("div", "player-card-blocks");
     for (const sec of decisionSections(pkg)) body.appendChild(sec);
     const actionSection = actionSummarySection(action);
     if (actionSection !== null) body.appendChild(actionSection);
     const upgradeSection = upgradeSummarySection(upgrade);
     if (upgradeSection !== null) body.appendChild(upgradeSection);
+    const dialoguePanel = renderSkillDialoguePanel(el, upgrade, {
+      seq,
+      sendCommand,
+      getState,
+      npc: false,
+    });
+    if (dialoguePanel !== null) body.appendChild(dialoguePanel);
     for (const m of pkg.markers ?? []) body.appendChild(el("span", "marker-chip", markerLabel(m)));
     return body;
   }
 
   /** 玩家卡内容：结构化输入（DecisionPackage JSON）分节渲染，纯文本原样显示。 */
-  function playerCardContent(text, action, upgrade) {
+  function playerCardContent(text, action, upgrade, seq = 0) {
     const pkg = tryParsePlayerPkg(text);
-    return pkg ? playerPkgContent(pkg, action, upgrade) : el("span", "player-card-text", text);
+    return pkg ? playerPkgContent(pkg, action, upgrade, seq) : el("span", "player-card-text", text);
   }
 
   /** 玩家步编辑种子 = 组装的决策包 JSON（与 NPC 卡编辑同一形态）：
@@ -146,7 +154,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
       head.appendChild(wrap);
     }
     card.appendChild(head);
-    state.contentEl = playerCardContent(text, action, upgrade);
+    state.contentEl = playerCardContent(text, action, upgrade, seq);
     card.appendChild(state.contentEl);
     if (seq > 0) card.appendChild(el("span", "seq-badge", `#${seq}`));
     return card;
@@ -214,13 +222,20 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     return sections;
   }
 
-  function renderDecisionCard(pkg, action, upgrade) {
+  function renderDecisionCard(pkg, action, upgrade, seq = 0, npc = true) {
     const card = el("div", "agent-card");
     for (const sec of decisionSections(pkg)) card.appendChild(sec);
     const actionSection = actionSummarySection(action);
     if (actionSection !== null) card.appendChild(actionSection);
     const upgradeSection = upgradeSummarySection(upgrade);
     if (upgradeSection !== null) card.appendChild(upgradeSection);
+    const dialoguePanel = renderSkillDialoguePanel(el, upgrade, {
+      seq,
+      sendCommand,
+      getState,
+      npc,
+    });
+    if (dialoguePanel !== null) card.appendChild(dialoguePanel);
     return card;
   }
 
@@ -624,7 +639,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
         break; // 槽清空与权限重算由 store 订阅处理
       case "decision": {
         const state = panels.get(panelKey(msg.agent ?? "character"));
-        if (state) state.body.appendChild(renderDecisionCard(msg.pkg));
+        if (state) state.body.appendChild(renderDecisionCard(msg.pkg, undefined, undefined, msg.turn));
         scrollToBottom();
         break;
       }
@@ -658,7 +673,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
       if (!state) return;
       const r = edited.result ?? {};
       if (r.decision) {
-        const body = playerPkgContent(r.decision, r.action, r.upgrade);
+        const body = playerPkgContent(r.decision, r.action, r.upgrade, edited.seq);
         state.contentEl.replaceWith(body);
         state.contentEl = body;
         state.action = r.action;
@@ -686,7 +701,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     const r = edited.result ?? {};
     if (kind === "character" && r.decision) {
       state.body.textContent = "";
-      state.body.appendChild(renderDecisionCard(r.decision, r.action, r.upgrade));
+      state.body.appendChild(renderDecisionCard(r.decision, r.action, r.upgrade, edited.seq));
     } else if (kind === "gm" && r.adjudication) {
       state.body.textContent = "";
       state.body.appendChild(renderAdjudicationCard(r.adjudication));
@@ -730,7 +745,9 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
           { seq: character.seq, raw: character.raw },
         );
         if (character.decision) {
-          charState.body.appendChild(renderDecisionCard(character.decision, character.action, character.upgrade));
+          charState.body.appendChild(
+            renderDecisionCard(character.decision, character.action, character.upgrade, character.seq),
+          );
         } else {
           charState.body.appendChild(el("div", "line-info", character.interrupted ? "（已停止，原始返回可编辑补全）" : "（无结构化决策）"));
         }

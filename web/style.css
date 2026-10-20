@@ -769,3 +769,47 @@ button.act.danger:disabled { opacity: 0.4; }
 .action-editor .action-path-field input { min-width: 320px; }
 .action-editor .action-path-hint { font-size: 12px; }
 
+
+/* ---- 升级子对话（在途选择窗口 + 历史只读面板） ---- */
+.skill-dialogue,
+.upgrade-dialogue {
+  border: 1px solid #3a4a5a;
+  border-left: 3px solid #d9a05b;
+  border-radius: 4px;
+  background: #151b22;
+  margin: 6px 0;
+  padding: 4px 8px;
+}
+.skill-dialogue summary,
+.upgrade-dialogue summary {
+  cursor: pointer;
+  color: #e0b273;
+  font-size: 13px;
+  padding: 2px 0;
+}
+.skill-dialogue-body,
+.upgrade-dialogue-body { padding: 6px 2px; }
+.skill-options { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.skill-option {
+  border: 1px solid #2f3b47;
+  border-radius: 4px;
+  padding: 6px 8px;
+  background: #11171d;
+}
+.skill-option.chosen { border-color: #d9a05b; background: #1d1a13; }
+.skill-option-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.skill-option-name { color: #e8d2a8; font-weight: 600; }
+.skill-option-action { color: #8b93a0; font-size: 12px; }
+.skill-option-desc { color: #c8cfd8; font-size: 12.5px; margin-top: 2px; }
+.skill-option-effects { color: #8fb8dd; font-size: 12px; margin-top: 2px; }
+.skill-option .skill-pick { margin-top: 4px; }
+.skill-dialogue-actions { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+.skill-previous { margin-bottom: 4px; }
+.upgrade-round { border-top: 1px dashed #2f3b47; padding-top: 4px; margin-top: 4px; }
+.upgrade-round:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+.upgrade-round-title { color: #c8cfd8; font-size: 12.5px; margin-bottom: 4px; }
+.upgrade-round-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.upgrade-choice-line { display: flex; gap: 6px; align-items: center; margin-top: 4px; }
+.upgrade-choice-select { max-width: 240px; }
+.upgrade-round-editor { margin-top: 4px; }
+.upgrade-json { width: 100%; min-height: 120px; font-family: ui-monospace, monospace; font-size: 12px; background: #0d1217; color: #c8cfd8; border: 1px solid #2f3b47; border-radius: 3px; }

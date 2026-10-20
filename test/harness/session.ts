@@ -258,6 +258,8 @@ export class SessionHarness {
       dice?: number[];
       gm?: Record<string, unknown>[];
       gmIntervalCycles?: number;
+      /** 会话 Display（Web 实现/交互式玩家选择测试注入；缺省 = headless） */
+      display?: import("../../src/display.js").Display;
       options?: Partial<SessionOptions>;
     },
   ): GameSession {
@@ -271,7 +273,7 @@ export class SessionHarness {
     return createGameSession(
       this.configs,
       runId,
-      undefined,
+      opts?.display,
       worldId,
       this.sessionOptions(runId, { gmIntervalCycles: opts?.gmIntervalCycles ?? 3, ...opts?.options }),
     );

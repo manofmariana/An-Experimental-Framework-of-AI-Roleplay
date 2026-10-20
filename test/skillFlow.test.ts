@@ -125,6 +125,15 @@ function currentResult(session: GameSession): Record<string, any> {
   return (session.getPipelineCurrent()?.result ?? {}) as Record<string, any>;
 }
 
+/**
+ * 升级子对话的选择不占 seq、不在升级步提交：推进到下一段（下一个对象行动）时
+ * 才把选中的技能/动作落账。给下一个角色喂一条最简决策，然后续跑到暂停点。
+ */
+async function advanceOneStep(session: GameSession): Promise<void> {
+  h.llm.characterQueues["character:C1001"] = [{ action: "观望", inner: "先看看" }];
+  await session.continuePipeline();
+}
+
 function terminalValue(node: unknown): unknown {
   return typeof node === "object" && node !== null ? (node as { value?: unknown }).value : undefined;
 }
@@ -150,7 +159,7 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
 
     await session.handlePlayerInput(upgradeInput());
 
-    // 加点 + 技能与动作同一批落账
+    // 加点在升级步落账；技能/动作的选择只在 result 里，等下一段开始才写
     const state = h.charState(session, "C0");
     assert.deepEqual(state.level, { current: 2, upgraded: 2 });
     assert.equal(state.bonus, 2, "等级 2−1 的 3 点 − 1 点");
@@ -159,15 +168,7 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
       12,
       "1 点 × perPoint 2 → origin 10 → 12",
     );
-    const skills = skillsOf(session);
-    assert.equal(skills.length, 1);
-    assert.equal(terminalValue(skills[0]!["name"]), "灵光");
-    assert.equal(terminalValue(skills[0]!["describe"]), "灵光的描述");
-    // 被动技能不写动作；这里选中的是主动技能 → actions 追加一条同名动作
-    const actions = actionsOf(session);
-    assert.equal(actions.length, 1);
-    assert.equal(terminalValue(actions[0]!["name"]), "灵光");
-    assert.equal(terminalValue(actions[0]!["id"]), "lingguang");
+    assert.equal(skillsOf(session).length, 0, "选择不落盘：技能要等下一段开始才写入");
 
     const upgrade = currentResult(session).upgrade;
     assert.deepEqual(upgrade.allocations, [{ target: "HP", points: 1 }]);
@@ -184,6 +185,22 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
         },
       ],
     });
+    // 完整子对话同时留存（面板重开/编辑的底稿）
+    assert.equal(upgrade.dialogue.rounds[0].chosen, "灵光");
+    assert.equal(upgrade.dialogue.rounds[0].options[0].skill.name, "灵光");
+    assert.equal(upgrade.dialogue.rounds[0].options[0].action.id, "lingguang");
+
+    // 下一个对象行动（下一段开始）→ 子对话选择落账
+    await advanceOneStep(session);
+    const skills = skillsOf(session);
+    assert.equal(skills.length, 1);
+    assert.equal(terminalValue(skills[0]!["name"]), "灵光");
+    assert.equal(terminalValue(skills[0]!["describe"]), "灵光的描述");
+    // 被动技能不写动作；这里选中的是主动技能 → actions 追加一条同名动作
+    const actions = actionsOf(session);
+    assert.equal(actions.length, 1);
+    assert.equal(terminalValue(actions[0]!["name"]), "灵光");
+    assert.equal(terminalValue(actions[0]!["id"]), "lingguang");
 
     // 技能生成/二次选择各一次，流式身份按 agent 分派
     assert.equal(h.calls.filter((call) => call.agent === "skill:C0").length, 1);
@@ -205,6 +222,17 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
     const state = h.charState(session, "C0");
     assert.deepEqual(state.level, { current: 4, upgraded: 4 }, "全部轮结束后 upgraded 才推进到 current");
     assert.equal(state.bonus, 8, "9 点发放 − 1 点花费");
+    assert.equal(skillsOf(session).length, 0, "多轮选择同样等下一段开始才落盘");
+    const rounds = currentResult(session).upgrade.skills.rounds;
+    assert.equal(rounds.length, 3);
+    assert.deepEqual(rounds.map((round: { chosen: string | null }) => round.chosen), [
+      "灵光",
+      null,
+      "烈焰",
+    ]);
+    assert.equal(rounds[1].note, undefined, "放弃不记 note");
+
+    await advanceOneStep(session);
     assert.deepEqual(
       skillsOf(session).map((skill) => terminalValue(skill["name"])),
       ["灵光", "烈焰"],
@@ -214,14 +242,6 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
       actionsOf(session).map((action) => terminalValue(action["name"])),
       ["灵光", "烈焰"],
     );
-    const rounds = currentResult(session).upgrade.skills.rounds;
-    assert.equal(rounds.length, 3);
-    assert.deepEqual(rounds.map((round: { chosen: string | null }) => round.chosen), [
-      "灵光",
-      null,
-      "烈焰",
-    ]);
-    assert.equal(rounds[1].note, undefined, "放弃不记 note");
 
     // 每轮一次生成/一次选择
     assert.equal(h.calls.filter((call) => call.agent === "skill:C0").length, 3);
@@ -279,8 +299,9 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
     await session.handlePlayerInput(upgradeInput());
 
     assert.equal(h.calls.filter((call) => call.agent === "skill:C0").length, 2, "解析/校验失败重试一次");
-    assert.equal(terminalValue(skillsOf(session)[0]!["name"]), "灵光");
     assert.equal(currentResult(session).upgrade.skills.rounds[0].chosen, "灵光");
+    await advanceOneStep(session);
+    assert.equal(terminalValue(skillsOf(session)[0]!["name"]), "灵光");
   });
 
   it("生成两次都校验失败：本步不做技能，加点照常，result 记原因", async () => {

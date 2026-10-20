@@ -47,6 +47,7 @@ import { createSessionTransport } from "../session-transport.js";
 import { createActionsPanel } from "../views/actions-panel.js";
 import { createPlayInput } from "../views/play-input.js";
 import { createPlayStream } from "../views/play-stream.js";
+import { createSkillDialogue } from "../views/skill-dialogue.js";
 import { openStateEditor } from "../views/state-editor.js";
 import { openUpgradePanel } from "../views/upgrade-panel.js";
 
@@ -57,6 +58,8 @@ import { openUpgradePanel } from "../views/upgrade-panel.js";
 const sessionStore = createSessionStore();
 /** store 只读快捷方式（本页一切服务端权威状态的唯一读取口）。 */
 const S = () => sessionStore.getState();
+/** 升级子对话窗口（renderPlay 建立；下行 skill_choice_* 消息经此转交）。 */
+let skillDialogueView = null;
 
 const transport = createSessionTransport({
   WebSocketImpl: WebSocket,
@@ -83,6 +86,7 @@ const protocol = createProtocol({
   transport,
   store: sessionStore,
   onStreaming: (msg) => streamView.onStreaming(msg),
+  onSkillChoice: (msg) => skillDialogueView?.onMessage(msg),
   onUncorrelated: (msg) => {
     streamView.appendLine("line-error", `[错误] ${msg.message}`);
   },
@@ -162,6 +166,12 @@ const actionsView = createActionsPanel({
     inputView.setActionSelected(selected);
     refreshSend();
   },
+});
+
+// 升级子对话窗口（在途选择面板）：<details> 固定区，busy 期间可点（不随输入闸禁用）
+skillDialogueView = createSkillDialogue({
+  el,
+  sendCommand: (type, fields) => protocol.sendCommand(type, fields),
 });
 
 // ---------------------------------------------------------------------------
@@ -326,6 +336,7 @@ function onStoreChange(state, meta) {
       inputView.resetTransient();
       closeSessionModals();
       queuedUpgrade = null;
+      skillDialogueView?.reset();
     }
     runIdEl.textContent = `会话：${state.runId}`;
     streamView.clearStream(); // 全量替换：清流区后按历史重渲
@@ -356,6 +367,8 @@ function onStoreChange(state, meta) {
       streamView.renderHistory(changed.historyPatch.history);
     }
     if (changed.editedResult) streamView.onEditedResult(changed.editedResult);
+    // 步已提交：升级子对话窗口收口（若无下一轮请求，面板随之隐藏）
+    skillDialogueView?.reset();
     updatePermission();
     actionsView.refresh(); // 动作计次（action_used）/phase 随提交变化
     void refreshProgression(); // 等级/可分配点数随提交变化
@@ -570,6 +583,6 @@ export function renderPlay() {
   // 动作面板（折叠）：挂在主区与输入区之间，不改变既有布局
   const actionsDom = actionsView.mount();
 
-  root.append(topbar, main, actionsDom, inputArea, phaseHint);
+  root.append(topbar, main, actionsDom, skillDialogueView.mount(), inputArea, phaseHint);
   return root;
 }

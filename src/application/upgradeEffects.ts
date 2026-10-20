@@ -12,15 +12,19 @@
  *
  * 只变异传入的 draft/live 视图并返回 VarChange[]；永不持久化。
  */
+import { z } from "zod";
+import { SkillCandidateOptionSchema, type SkillCandidateOption } from "../agents/skill.js";
+import type { SkillDefinition } from "../truth/skillsStore.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { VarChange } from "../truth/varChanges.js";
 import { applyVarDeltas, type VarWriteDeps } from "../truth/varWrite.js";
 import type { ActionDefinition } from "../truth/actionsStore.js";
-import type { SkillDefinition } from "../truth/skillsStore.js";
+import type { ParsedSys } from "../truth/sysStore.js";
 import type { SkillRoundSummary, UpgradeAllocation, UpgradeMarker } from "../types.js";
 import type { CompiledProgression } from "../vars/progression.js";
 import { readTerminal } from "../vars/tree.js";
 import type { ContainerDecl, TerminalDecl } from "../vars/template.js";
+import { skillOptionSummary, validateSkillCandidates } from "./skillValidation.js";
 
 export interface UpgradeRuntime {
   progression: CompiledProgression;
@@ -33,6 +37,30 @@ export interface UpgradeSkillsSummary {
   rounds: SkillRoundSummary[];
 }
 
+/**
+ * 升级技能子对话的单轮持久数据（result.upgrade.dialogue）：
+ * 候选 = 完整技能/动作定义（面板重开后可编辑、下一段提交按名字取用），raw = 该轮两次生成的原文。
+ */
+export const SkillDialogueRoundSchema = z
+  .object({
+    options: z.array(SkillCandidateOptionSchema),
+    chosen: z.string().min(1).nullable(),
+    note: z.string().optional(),
+    generationRaw: z.string().optional(),
+    choiceRaw: z.string().optional(),
+  })
+  .strict();
+export type SkillDialogueRound = z.infer<typeof SkillDialogueRoundSchema>;
+
+/** 一次升级事件内的完整子对话（不占 seq；选择在下一段提交时才落账）。 */
+export const SkillDialogueSchema = z
+  .object({
+    cid: z.string().min(1),
+    rounds: z.array(SkillDialogueRoundSchema).min(1),
+  })
+  .strict();
+export type SkillDialogue = z.infer<typeof SkillDialogueSchema>;
+
 /** 升级摘要（step result.upgrade 的数据源）。 */
 export interface UpgradeSummary {
   level: number;
@@ -41,6 +69,8 @@ export interface UpgradeSummary {
   allocations: UpgradeAllocation[];
   /** 技能流程摘要（无 progression 技能配置或 skillOptions=0 时省略） */
   skills?: UpgradeSkillsSummary;
+  /** 完整子对话（技能流程进入时存在；下一段开始时据此落账技能/动作，之后仍留作重开编辑的底稿） */
+  dialogue?: SkillDialogue;
 }
 
 export interface UpgradeResult {
@@ -112,6 +142,82 @@ export function appendSkillVars(
         ]),
   ];
   return applyVarDeltas(draft, deltas, deps);
+}
+
+/** 步 result 里的技能子对话（无 / 旧档 = null）。 */
+export function skillDialogueOf(result: unknown): SkillDialogue | null {
+  if (result === null || typeof result !== "object") return null;
+  const upgrade = (result as { upgrade?: unknown }).upgrade;
+  if (upgrade === null || typeof upgrade !== "object") return null;
+  const dialogue = (upgrade as { dialogue?: unknown }).dialogue;
+  if (dialogue === undefined) return null;
+  return SkillDialogueSchema.parse(dialogue);
+}
+
+/**
+ * 把一份技能子对话落进 draft（下一段开始 / 重开编辑应用共用）：
+ * 逐轮框架校验候选（与既有技能、前几轮已选一起编译）→ 选中项经 appendSkillVars 追加；
+ * 返回 VarChange[] 与按轮摘要。只变异传入 draft，永不持久化。
+ *
+ * 编辑后的候选同样过校验：技能四键/角色内唯一/动作八键与作用域唯一/动作名=技能名；
+ * 空候选只允许 chosen=null。轮数由调用方保证（不在此扩张）。违规抛错 = 整份对话拒绝。
+ */
+export function applySkillDialogue(
+  draft: TruthStores,
+  dialogue: SkillDialogue,
+  parsed: ParsedSys,
+  deps: VarWriteDeps,
+): { changes: VarChange[]; summary: UpgradeSkillsSummary } {
+  const maxOptions = parsed.progression?.skillOptions ?? 0;
+  const changes: VarChange[] = [];
+  const rounds: SkillRoundSummary[] = [];
+  for (const round of dialogue.rounds) {
+    if (round.options.length === 0) {
+      if (round.chosen !== null) {
+        throw new Error(`技能子对话第 ${rounds.length + 1} 轮没有候选，却选择了 "${round.chosen}"`);
+      }
+      rounds.push({ options: [], chosen: null, ...(round.note !== undefined ? { note: round.note } : {}) });
+      continue;
+    }
+    if (round.options.length > maxOptions) {
+      throw new Error(
+        `技能子对话第 ${rounds.length + 1} 轮候选数 ${round.options.length} 超过进度配置 skillOptions=${maxOptions}`,
+      );
+    }
+    const validated = validateSkillCandidates(
+      draft,
+      dialogue.cid,
+      parsed,
+      { options: round.options },
+      maxOptions,
+    ).options as SkillCandidateOption[];
+    const kept = validated.map((option) => ({
+      skill: option.skill,
+      ...(option.action !== undefined ? { action: option.action } : {}),
+    }));
+    if (round.chosen !== null) {
+      const picked = kept.find((option) => option.skill.name === round.chosen);
+      if (picked === undefined) {
+        throw new Error(`技能子对话第 ${rounds.length + 1} 轮的选择 "${round.chosen}" 不在候选内`);
+      }
+      changes.push(
+        ...appendSkillVars(
+          draft,
+          dialogue.cid,
+          { skill: picked.skill, ...(picked.action !== undefined ? { action: picked.action } : {}) },
+          deps,
+        ),
+      );
+    }
+    rounds.push({
+      options: kept.map((option) =>
+        skillOptionSummary(option as { skill: SkillDefinition; action?: ActionDefinition | undefined }),
+      ),
+      chosen: round.chosen,
+      ...(round.note !== undefined ? { note: round.note } : {}),
+    });
+  }
+  return { changes, summary: { rounds } };
 }
 
 /** 单条加点 → `characters.{cid}.vars.stats.<target>.origin` 的 += delta（先按声明校验）。 */function allocDelta(

@@ -1,0 +1,8 @@
+{
+  "type": "upgrade_apply",
+  "seq": 7,
+  "dialogue": {
+    "cid": "C1001",
+    "rounds": []
+  }
+}

@@ -175,8 +175,15 @@ _Avoid_: 把动作当独立命令/独立步；动作与 leave/contact 等标记�
 _Avoid_: 把目录当机械定义（公式/效果就在元素内）；在提示词里原样 dump 未过滤目录；让私有条目跨角色可见
 
 **Skill（技能）**:
-角色的技能数据，住在角色变量树 `characters.{cid}.vars.skills`（结构化数组，元素 = `{name, describe, effects, attachtags}`：describe/effects 为 string，attachtags 为 string_list 纯名集合；name 在角色内唯一）。随角色树落账与回溯；装配/续档/整代提交按档内变量模板解码并校验（有实例无声明 = 拒装）。**主动技能对应一条私有 Action 定义，按名字一一对应**（动作名 = 技能名；被动技能无动作）。生成 = 第四 activation 对象 `skill` 的 `skill.generate` 功能组（输入面板/等级/属性/可分配点数 + 全部动作参考 + 候选数 + 前几轮已选摘要），框架校验后由角色经 `character.upgrade` 功能组二次选择（每轮单选、可放弃）。**一次升级事件内连续 n 轮**（n = 升级处理前的 `current − upgraded`，≥0）：后续轮次的生成与选择显式携带前几轮候选与最终选择；所有轮结束后选中的技能（与动作）连同加点在该行动者步内一次提交，随后 `upgraded = current`。
+角色的技能数据，住在角色变量树 `characters.{cid}.vars.skills`（结构化数组，元素 = `{name, describe, effects, attachtags}`：describe/effects 为 string，attachtags 为 string_list 纯名集合；name 在角色内唯一）。随角色树落账与回溯；装配/续档/整代提交按档内变量模板解码并校验（有实例无声明 = 拒装）。**主动技能对应一条私有 Action 定义，按名字一一对应**（动作名 = 技能名；被动技能无动作）。生成 = 第四 activation 对象 `skill` 的 `skill.generate` 功能组（输入面板/等级/属性/可分配点数 + 全部动作参考 + 候选数 + 前几轮已选摘要），框架校验后**玩家由界面选择、NPC 由 `character.upgrade` 功能组输出选择契约**（每轮单选、可放弃）。**一次升级事件内连续 n 轮**（n = 升级处理前的 `current − upgraded`，≥0）：后续轮次的生成与选择显式携带前几轮候选与最终选择；所有轮结束后完整子对话写入该步 result（`upgrade.dialogue`），**选中的技能/动作不在本步落盘**——下一次 seq 增加（下一段开始）时才校验并写入 `vars.skills`/`vars.actions`，随后该步已推进 `upgraded = current`。回滚到该步后可重开子对话、重新生成/选择或直接编辑，应用只改 result，下一段开始按新对话落账。见 Skill Dialogue 词条。
 _Avoid_: 把技能当公共数据（技能随人 = 认知隔离）；把技能生成当确定性代码；让技能与动作名不一致；逐轮落盘
+
+**Skill Dialogue（技能子对话）**:
+一次升级事件内跨若干轮的「生成候选 → 选择」对话，**不占 seq**。数据形状 = `result.upgrade.dialogue = {cid, rounds: [{options（完整 skill/action 定义）, chosen, note?, generationRaw?, choiceRaw?}]}`：每轮候选与选择/放弃/失败原因都留档，`skills.rounds` 只是其展示摘要。**选择不随升级步落盘**：下一次 seq 增加（下一段开始）时会话内核按 dialogue 逐轮校验、把选中技能/同名动作写入角色变量树，变更随该段 `StepChanges.setup` 提交；回滚该段即撤销。升级步成为当前步后（回滚到该步），面板可「回到生成前/选择前」重新生成/选择、让 NPC 重新输出契约或直接编辑候选与选择；「应用」只写回 result（不提交、不占 seq），下一段开始时按新对话落账。生成/选择的 LLM 调用复用 `skill.generate` / `character.upgrade`，重开时记在升级步的 seq 下（不影响流水线）。
+_Avoid_: 把子对话当独立步（会占 seq、暴露半升级）；把选择写进升级步（回滚后无法自由编辑）；把重生成结果直接写 live
+
+**Skill Choice（技能选择请求/应答）**:
+玩家升级时的一次界面交互：服务端在升级步内发 `skill_choice_request`（第 k/n 轮 + 候选摘要 + 前几轮摘要），前端以 `skill_choice` 命令回 `{round, choice}`（`null` = 放弃）；玩家角色的选择**不再调用 `character.upgrade`**（NPC 仍调用并输出 `{choice}` 契约）。无交互端口（CLI/headless）时回落 AI 选择。
 
 **Status Bar（状态栏）**:
 （P2 规划）人类用户视角的渲染层：服务端按人类用户有效 TAG 集求值逐末端可见性（全知模式 = 权重 6 + 持强制全知（GM 同配）；拟真模式 = 对齐 isPlayer 角色；denied 数据照发、仅附标志位），前端兜底引擎遍历实时变量树——容器 = 多级菜单、末端 = 卡片，denied 渲染为模糊条（点击揭示 = 设计好的作弊，不是安全边界）。变量增删自动反映。
