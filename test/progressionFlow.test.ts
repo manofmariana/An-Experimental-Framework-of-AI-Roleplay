@@ -217,6 +217,19 @@ describe("进度同步：经验 → 等级", () => {
     assert.equal(JSON.stringify(h.charState(session, "C0")), before, "失败步零副作用");
   });
 
+  it("直编等级会把 exp 对齐到该等级门槛，避免下一行动者步物化覆盖", () => {
+    const worldId = setupWorld("direct", PROGRESSION);
+    const session = h.makeSession(`run-progress-direct-${process.pid}`, worldId, { dice: [5, 20], gm: [] });
+    const characters = JSON.parse(JSON.stringify(session.snapshot().characters)) as Record<
+      string,
+      { level: { current: number; upgraded: number } }
+    >;
+    characters["C0"]!.level = { current: 2, upgraded: 1 };
+    session.applyDirectEdit({ characters });
+    assert.deepEqual(h.charState(session, "C0").level, { current: 2, upgraded: 1 });
+    assert.equal((h.charState(session, "C0").vars["exp"] as { value: number }).value, 10, "level 2 的门槛 = 10 经验");
+  });
+
   it("非法配置（expPath 未声明）在装配期拒载", () => {
     const worldId = setupWorld("bad", { ...PROGRESSION, expPath: "characters.{cid}.vars.nosuch" });
     assert.throws(

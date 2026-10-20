@@ -209,7 +209,7 @@ async function refreshProgression() {
   refreshUpgradeButton();
 }
 
-/** 升级按钮：有未处理等级（或已有待发送加点）时显示；余额只作预算显示。 */
+/** 升级按钮：只在玩家回合（输入权限内）且有未处理等级时显示；余额只作预算显示。 */
 function refreshUpgradeButton() {
   if (upgradeBtn === null) return;
   const player = progressionInfo?.player ?? null;
@@ -218,7 +218,9 @@ function refreshUpgradeButton() {
   if (queuedUpgrade !== null && available < planned) queuedUpgrade = null; // 余额已变：待发加点作废
   const canUpgrade = progressionInfo?.enabled === true && player?.canUpgrade === true;
   if (!canUpgrade) queuedUpgrade = null; // 没有待处理等级：入口关闭，待发加点作废
-  if (!canUpgrade) {
+  // 非玩家回合 / 流式在途 / interrupted：入口不可用（避免把升级标记塞进别人的轮次）
+  const ready = canInputNow && S().pipeline.interrupted !== true;
+  if (!canUpgrade || !ready) {
     upgradeBtn.style.display = "none";
     return;
   }
@@ -229,6 +231,7 @@ function refreshUpgradeButton() {
 /** 打开加点 modal；确认后把 marker 挂到下一次发送。 */
 function openUpgradeDialog() {
   const player = progressionInfo?.player ?? null;
+  if (!canInputNow) return;
   if (progressionInfo?.enabled !== true || player === null || player.canUpgrade !== true) return;
   openUpgradePanel({
     el,
@@ -389,6 +392,7 @@ function updatePermission() {
   const streaming = state.streaming !== null; // 按钮类闸（暂停点 busy=true 但须可继续/可编辑）
   canInputNow = !busy;
   inputView.setEnabled(canInputNow);
+  refreshUpgradeButton(); // 玩家回合闸：非玩家轮次不显示升级入口
   refreshSend();
   if (continueBtn) {
     // 突发评估挂起时 phase 是盲的（await_player 为假相位）：同样显示「继续」先结算

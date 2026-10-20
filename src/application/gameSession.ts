@@ -73,8 +73,8 @@ import { parseSys, SysStore, type Pipeline, type PipelineCurrent } from "../trut
 import type { VarChange } from "../truth/varChanges.js";
 import { diffStateTrees } from "../truth/varDiff.js";
 import { applyVarDeltas, cascadeDerived, varWriteDepsOf } from "../truth/varWrite.js";
-import { normalizeInstance, readTerminal, validateSystemTags } from "../vars/tree.js";
-import { levelForExp, settleLevelChange } from "../vars/progression.js";
+import { normalizeInstance, isTerminalInstance, readTerminal, validateSystemTags } from "../vars/tree.js";
+import { expForLevel, levelForExp, settleLevelChange } from "../vars/progression.js";
 import { DisposedSessionError } from "../truth/validation/errors.js";
 import {
   appendDirectives,
@@ -1825,6 +1825,14 @@ export class GameSession {
         if (!Number.isFinite(state.location.level) || state.location.level < 0) {
           throw new Error(`角色 "${cid}" 的 location.level 必须是非负有限数值`);
         }
+        // 经验模式下等级由 exp 物化：直编等级时把 exp 对齐到该等级门槛，
+        // 否则下一行动者步的曲线物化会把直编值覆盖回经验对应的等级
+        const curve = parsedSys.progression?.curve;
+        const expPath = parsedSys.progression?.expVarsPath;
+        if (curve !== undefined && expPath !== undefined && state.level.current !== previous.level.current) {
+          const aligned = expForLevel(curve, state.level.current);
+          writeExpValue(state.vars, expPath, aligned);
+        }
         normalized[cid] = {
           ...state,
           // 系统末端 tags 侧车校验（系统分支末端路径 + level 1-7 + 名称校验同口径）
@@ -1916,4 +1924,26 @@ export class GameSession {
       current: { ...current, changes: { setup: [...(current.changes?.setup ?? [])], effects: merged } },
     });
   }
+}
+
+/**
+ * 把经验值写入直编载荷的 vars（保持既有末端外壳 tags；缺路径时建容器）。
+ * 直编等级 → 经验门槛对齐用；路径由进度配置校验过（普通点分路径、终点 number 末端）。
+ */
+function writeExpValue(vars: Record<string, unknown>, dotted: string, value: number): void {
+  const segs = dotted.split(".");
+  const last = segs.pop()!;
+  let node: Record<string, unknown> = vars;
+  for (const seg of segs) {
+    const next = node[seg];
+    if (typeof next !== "object" || next === null || Array.isArray(next)) {
+      const created: Record<string, unknown> = {};
+      node[seg] = created;
+      node = created;
+      continue;
+    }
+    node = next as Record<string, unknown>;
+  }
+  const existing = node[last];
+  node[last] = isTerminalInstance(existing) ? { ...existing, value } : value;
 }
