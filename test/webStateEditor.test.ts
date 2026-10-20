@@ -13,6 +13,8 @@
  * - trackModal 注册 → 模拟 runId 变化统一关闭（isConnected 变 false）；
  * - 取消确认：有未保存修改先 confirm（拒 = 不关；确认 = 关），无修改直接关不 confirm；
  *   保存成功清脏 → 取消直接关；
+ * - 高级模式：默认关闭（调度字段只读 + 系统徽记）；开启后调度字段变可编辑输入、
+ *   cid/isPlayer 仍只读；切换重渲保留工作副本未保存值且开关本身不置脏；
  * - 滚动保持：整树重渲（折叠切换）保持 modal 滚动容器 scrollTop 不跳顶。
  */
 import assert from "node:assert/strict";
@@ -26,8 +28,12 @@ import { openStateEditor, type StateEditorState } from "../web/views/state-edito
 class FakeEl {
   readonly tag: string;
   className = "";
-  textContent = "";
+  private text = "";
   value = "";
+  type = "";
+  checked = false;
+  title = "";
+  placeholder = "";
   disabled = false;
   isConnected = false;
   id = "";
@@ -38,6 +44,14 @@ class FakeEl {
   onchange: (() => unknown) | null = null;
   constructor(tag: string) {
     this.tag = tag;
+  }
+  /** 与 DOM 同语义：赋值清空子节点（var-tree-editor 整树重渲 = root.textContent = ""）。 */
+  get textContent(): string {
+    return this.text;
+  }
+  set textContent(value: string) {
+    this.text = value;
+    this.children.length = 0;
   }
   appendChild(c: FakeEl): FakeEl {
     this.children.push(c);
@@ -74,6 +88,20 @@ function findByClass(root: FakeEl, cls: string): FakeEl {
   const hit = walk(root).find((n) => n.className === cls);
   assert.ok(hit, `未找到 class=${cls}`);
   return hit;
+}
+
+/** 变量树行（.vte-row 内 .vte-key 文本 = key）。 */
+function rowByKey(root: FakeEl, key: string): FakeEl {
+  const hit = walk(root).find(
+    (n) => n.className === "vte-row" && n.children.some((c) => c.className === "vte-key" && c.textContent === key),
+  );
+  assert.ok(hit, `未找到变量行 ${key}`);
+  return hit;
+}
+
+/** 行内第一个 input（只读行没有）。 */
+function inputInRow(row: FakeEl): FakeEl | undefined {
+  return walk(row).find((n) => n.tag === "input");
 }
 
 // ---------------------------------------------------------------------------
@@ -300,5 +328,110 @@ describe("状态编辑器：打开捕获与保存语义", () => {
     for (const close of [...h.closers]) close();
     assert.equal(overlay.isConnected, false);
     assert.equal(h.closers.size, 0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 高级模式（修改系统变量）：开关只作用于当前 modal、默认关闭；切换整树重渲但保留
+// 工作副本未保存修改；调度字段解锁、cid/isPlayer 恒只读；事件页不受影响。
+// ---------------------------------------------------------------------------
+
+/** 切到角色 C1001 作用域（系统分支字段在角色树）。 */
+function selectCharScope(overlay: FakeEl, cid: string): void {
+  const select = findByClass(overlay, "vte-scope");
+  select.value = cid;
+  select.onchange!();
+}
+
+describe("状态编辑器：高级模式（修改系统变量）", () => {
+  it("默认关闭：调度字段只读 +「系统」徽记；身份字段「系统·只读」+ 任何模式提示", async () => {
+    const h = harness({ runId: "000001" });
+    await openStateEditor(h.deps);
+    const overlay = h.mounted[0]!;
+    selectCharScope(overlay, "C1001");
+
+    const toggle = findByClass(overlay, "state-editor-advanced-toggle");
+    assert.equal(toggle.checked, false); // 默认关闭
+    // timer 只读（无输入），带「系统」徽记与高级模式提示
+    const timerRow = rowByKey(overlay, "timer");
+    assert.equal(inputInRow(timerRow), undefined);
+    assert.ok(walk(timerRow).some((n) => n.className === "vte-badge" && n.textContent === "系统"));
+    assert.match(timerRow.title, /高级模式/);
+    // cid = 身份字段：任何模式都只读
+    const cidRow = rowByKey(overlay, "cid");
+    assert.equal(inputInRow(cidRow), undefined);
+    assert.ok(walk(cidRow).some((n) => n.className === "vte-badge" && n.textContent === "系统·只读"));
+    assert.match(cidRow.title, /任何模式/);
+
+    // 事件页不受影响：切换标签页后事件 raw JSON 区仍在且可编
+    findByText(overlay, "button", "事件").onclick!();
+    const eventsTa = findByClass(overlay, "state-editor-textarea");
+    assert.deepEqual(JSON.parse(eventsTa.value), [{ id: "e1", seq: 1 }]);
+  });
+
+  it("开启后系统调度字段变可编辑输入；切换（关→开）保留未保存值；cid/isPlayer 仍不可写", async () => {
+    const h = harness({ runId: "000001", confirmResult: false });
+    await openStateEditor(h.deps);
+    const overlay = h.mounted[0]!;
+    selectCharScope(overlay, "C1001");
+    const toggle = findByClass(overlay, "state-editor-advanced-toggle");
+
+    toggle.checked = true;
+    toggle.onchange!();
+    const timerInput = inputInRow(rowByKey(overlay, "timer"))!;
+    assert.equal(timerInput.type, "number");
+    assert.ok(
+      walk(rowByKey(overlay, "timer")).some((n) => n.className === "vte-badge vte-advanced" && n.textContent === "系统·高级"),
+    );
+    // 写值（模型落工作副本，onEdit 置脏）
+    timerInput.value = "300";
+    timerInput.onchange!();
+    assert.equal(inputInRow(rowByKey(overlay, "timer"))!.value, "300");
+    // level 容器子字段（current/upgraded）同为可编辑输入
+    const levelCurrent = inputInRow(rowByKey(overlay, "current"))!;
+    levelCurrent.value = "2";
+    levelCurrent.onchange!();
+    assert.equal(inputInRow(rowByKey(overlay, "current"))!.value, "2");
+
+    // 切换开关：整树重渲但不丢工作副本里的未保存修改
+    toggle.checked = false;
+    toggle.onchange!();
+    assert.equal(inputInRow(rowByKey(overlay, "timer")), undefined, "关闭后 timer 回到只读");
+    toggle.checked = true;
+    toggle.onchange!();
+    assert.equal(inputInRow(rowByKey(overlay, "timer"))!.value, "300");
+    assert.equal(inputInRow(rowByKey(overlay, "current"))!.value, "2");
+
+    // cid/isPlayer 高级模式下仍只读
+    for (const key of ["cid", "isPlayer"]) {
+      const row = rowByKey(overlay, key);
+      assert.equal(inputInRow(row), undefined, key);
+      assert.ok(walk(row).some((n) => n.className === "vte-badge" && n.textContent === "系统·只读"), key);
+    }
+
+    // 编辑已置脏：取消先 confirm（此处拒绝放弃）；保存载荷带系统字段新值
+    findByText(overlay, "button", "取消").onclick!();
+    assert.equal(h.confirms.length, 1);
+    assert.equal(overlay.isConnected, true);
+    await findByText(overlay, "button", "保存").onclick!();
+    assert.equal(h.puts.length, 1);
+    const chars = h.puts[0]!.body.characters as Record<string, Record<string, unknown>>;
+    assert.equal(chars["C1001"]!["timer"], 300);
+    assert.deepEqual(chars["C1001"]!["level"], { current: 2, upgraded: 0 });
+  });
+
+  it("开关本身不置脏（打开/关闭不产生未保存修改提示）", async () => {
+    const h = harness({ runId: "000001" });
+    await openStateEditor(h.deps);
+    const overlay = h.mounted[0]!;
+    selectCharScope(overlay, "C1001");
+    const toggle = findByClass(overlay, "state-editor-advanced-toggle");
+    toggle.checked = true;
+    toggle.onchange!();
+    toggle.checked = false;
+    toggle.onchange!();
+    findByText(overlay, "button", "取消").onclick!();
+    assert.equal(h.confirms.length, 0);
+    assert.equal(overlay.isConnected, false);
   });
 });

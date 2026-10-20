@@ -4,7 +4,10 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import type { GameSession } from "../src/application/gameSession.js";
 import { GenerationRepository } from "../src/truth/generationRepository.js";
+import { parseSys } from "../src/truth/sysStore.js";
+import { evalTagsPool } from "../src/vars/derived.js";
 import { projectCharacterTree, type CharacterProjectionInput } from "../src/vars/systemChar.js";
+import type { InstanceNode } from "../src/vars/tree.js";
 import {
   ACTION_VARS_TEMPLATE_RAW,
   buildActionElement,
@@ -18,6 +21,8 @@ import { SessionHarness } from "./harness/session.js";
 // 状态栏直接编辑（GameSession.applyDirectEdit）：整体替换 world/characters/events，
 // 不经过裁决；world/characters 变量差异净额并入当前步 changes.effects（回溯随该步还原），
 // events 域不进变更记录（回溯按 seq 截断事件）；LLM 在途拒绝；校验失败整体还原。
+// 直编系统变量值（高级模式）：服务端按 characters schema 校验，替换后重算 tags 池，
+// 拒绝改身份字段 cid/isPlayer，直编 level/bonus 不发点。
 // 集成基建 = SessionHarness（临时世界设定集 + fake LLM + 确定性骰子）。
 // ---------------------------------------------------------------------------
 
@@ -617,5 +622,136 @@ describe("动作定义随 world 变量树直编（world.actions）", () => {
       (loadedAfterFail.save.world["actions"] as { effects: { path: { value: string } }[] }[])[0]?.effects[0]?.path.value,
       "world.hp",
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 高级模式（直编系统变量值）：服务端保证提交后存档自洽——chars schema 校验、
+// tags 池按档内模板重算（level/bonus/location/channel 经 union sys 项影响池）、
+// 组派生沿用 rederiveGroups；cid/isPlayer 身份字段直编拒绝且零副作用。
+// ---------------------------------------------------------------------------
+
+/** 全部角色 tags 池 = 按档内模板重算值（存档安全网同一口径）。 */
+function assertPoolsMatchTemplate(save: { characters: Record<string, any>; sys: unknown }): void {
+  const parsed = parseSys(save.sys);
+  for (const [cid, state] of Object.entries(save.characters)) {
+    const expected = evalTagsPool(state.vars as InstanceNode, parsed.template.characterVars, {
+      cid: state.cid,
+      locationName: state.location.name,
+      channel: state.channel,
+      upgradable: state.level.current > state.level.upgraded || state.bonus > 0,
+    });
+    const shell = state.vars["tags"] as { value: string[] };
+    assert.deepEqual(shell.value, expected, `角色 ${cid} 的 tags 池应与模板重算一致`);
+  }
+}
+
+describe("直编系统变量值（高级模式）：池重算与身份字段闸", () => {
+  it("直编 bonus/level/omniscience/location/timer/channel 提交成功，tags 池随模板重算并落盘", () => {
+    const { session, dir } = makeSession("advanced-pool");
+    const { characters } = stateClone(session);
+    const c1001 = characters["C1001"] as Record<string, any>;
+    c1001["bonus"] = 3;
+    c1001["level"] = { current: 3, upgraded: 1 };
+    c1001["omniscience"] = 4;
+    c1001["location"] = { name: "loc_B", level: 2 };
+    c1001["timer"] = 321;
+    c1001["channel"] = 7;
+
+    session.applyDirectEdit({ characters });
+
+    const after = session.getState() as unknown as {
+      characters: Record<string, { bonus: number; level: unknown; omniscience: number; timer: number; channel: number }>;
+    };
+    const got = after.characters["C1001"]!;
+    assert.equal(got.bonus, 3);
+    assert.deepEqual(got.level, { current: 3, upgraded: 1 });
+    assert.equal(got.omniscience, 4);
+    assert.equal(got.timer, 321);
+    assert.equal(got.channel, 7);
+    // 池 = attachtags ∪ cid ∪ 新地点 ∪ 频道号 ∪ 升级（bonus > 0 或 level.current > upgraded）
+    const pool = (after.characters as unknown as Record<string, { vars: { tags: { value: string[] } } }>)["C1001"]!.vars
+      .tags.value;
+    for (const name of ["loc_B", "C1001", "7", "升级"]) assert.ok(pool.includes(name), `池缺 ${name}：${pool.join(",")}`);
+    assert.ok(!pool.includes("loc_A"), "旧地点应离开池");
+
+    // 落盘后全角色池与档内模板重算逐名一致（提交边界安全网同口径）
+    const loaded = new GenerationRepository(dir).loadCurrent();
+    assertPoolsMatchTemplate(loaded.save);
+  });
+
+  it("改 cid / isPlayer 被拒（清晰错误）且零副作用：live、revision、CURRENT 与三真相文件不变", () => {
+    const { session, dir } = makeSession("identity");
+    const genDir = path.join(dir, "generations", fs.readFileSync(path.join(dir, "CURRENT"), "utf8").trim());
+    const snapshot = JSON.parse(JSON.stringify(session.getState())) as unknown;
+    const sysBefore = JSON.stringify(session.snapshot().sys);
+    const revBefore = session.revision;
+    const filesBefore = Object.fromEntries(
+      ["world.json", "characters.json", "events.json"].map((f) => [f, fs.readFileSync(path.join(genDir, f), "utf8")]),
+    );
+
+    const cidEdit = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Record<string, unknown>> };
+    cidEdit.characters["C1001"]!["cid"] = "C9999";
+    assert.throws(() => session.applyDirectEdit({ characters: cidEdit.characters }), /不可修改角色 "C1001" 的 cid/);
+
+    const npcPlayer = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Record<string, unknown>> };
+    npcPlayer.characters["C1001"]!["isPlayer"] = true;
+    assert.throws(() => session.applyDirectEdit({ characters: npcPlayer.characters }), /不可修改角色 "C1001" 的 isPlayer/);
+
+    const playerOff = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Record<string, unknown>> };
+    playerOff.characters["C0"]!["isPlayer"] = false;
+    assert.throws(() => session.applyDirectEdit({ characters: playerOff.characters }), /不可修改角色 "C0" 的 isPlayer/);
+
+    // 零副作用：draft 丢弃，live/revision/磁盘 Generation 三不变
+    assert.equal(session.revision, revBefore);
+    assert.deepEqual(JSON.parse(JSON.stringify(session.getState())), snapshot);
+    assert.equal(JSON.stringify(session.snapshot().sys), sysBefore);
+    assert.equal(fs.readFileSync(path.join(dir, "CURRENT"), "utf8").trim(), path.basename(genDir));
+    for (const [f, content] of Object.entries(filesBefore)) {
+      assert.equal(fs.readFileSync(path.join(genDir, f), "utf8"), content, `${f} 不应被写入`);
+    }
+  });
+
+  it("location 形状闸：name 空 / level 负 → 拒绝且零副作用（characters schema 之外的直编口径）", () => {
+    const { session } = makeSession("loc-shape");
+    const snapshot = JSON.parse(JSON.stringify(session.getState())) as unknown;
+    const revBefore = session.revision;
+
+    const emptyName = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Record<string, unknown>> };
+    emptyName.characters["C1001"]!["location"] = { name: "", level: 1 };
+    assert.throws(() => session.applyDirectEdit({ characters: emptyName.characters }), /location\.name 不能为空/);
+
+    const negLevel = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Record<string, unknown>> };
+    negLevel.characters["C1001"]!["location"] = { name: "loc_A", level: -1 };
+    assert.throws(() => session.applyDirectEdit({ characters: negLevel.characters }), /location\.level 必须是非负/);
+
+    assert.equal(session.revision, revBefore);
+    assert.deepEqual(JSON.parse(JSON.stringify(session.getState())), snapshot);
+  });
+
+  it("有进度配置时直编 level/bonus 不发点（事件式发点只走机制写通道）", () => {
+    const worldId = `w-edit-no-points-${process.pid}`;
+    h.setupWorld(
+      worldId,
+      [
+        { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
+        { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
+      ],
+      { progression: { pointsPerLevel: 3 } },
+    );
+    const { session } = makeSession("no-points", { worldId });
+    const { characters } = stateClone(session);
+    const c0 = characters["C0"] as Record<string, any>;
+    c0["level"] = { current: 4, upgraded: 1 };
+    c0["bonus"] = 2;
+
+    session.applyDirectEdit({ characters });
+
+    const after = session.getState() as unknown as { characters: Record<string, { level: unknown; bonus: number }> };
+    assert.deepEqual(after.characters["C0"]!.level, { current: 4, upgraded: 1 });
+    assert.equal(after.characters["C0"]!.bonus, 2, "直编升级不按曲线发点（只写账本原值）");
+    const pool = (session.getState().characters as unknown as Record<string, { vars: { tags: { value: string[] } } }>)["C0"]!
+      .vars.tags.value;
+    assert.ok(pool.includes("升级"), `level.current > upgraded 应并入升级 TAG：${pool.join(",")}`);
   });
 });

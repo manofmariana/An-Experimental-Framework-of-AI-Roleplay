@@ -4,7 +4,11 @@
 
 export const WORLD_SCOPE: "world";
 export const VALUE_TYPES: readonly string[];
-/** 角色系统只读字段（仅这五个，徽记「系统」；值走专用通道不开放编辑）。 */
+/** 角色系统字段中任何模式都只读的身份字段（cid/isPlayer）。 */
+export const CHAR_SYSTEM_READONLY_FIELDS: readonly string[];
+/** 角色系统调度字段（默认只读，高级模式开启后值可编）。 */
+export const CHAR_SYSTEM_ADVANCED_FIELDS: readonly string[];
+/** 角色系统字段全集（徽记「系统」）。 */
 export const CHAR_SYSTEM_FIELDS: readonly string[];
 
 export type ValueType = "number" | "string" | "boolean" | "string_list" | "tag_list";
@@ -35,7 +39,7 @@ interface NodeBase {
   path: string;
 }
 
-/** 末端节点：按 valueType 分派控件；derived = 从动只读；system = 系统调度字段只读徽记（tags 仍可编）。 */
+/** 末端节点：按 valueType 分派控件；derived = 从动只读；system = 系统字段徽记（tags 仍可编）。 */
 export interface TerminalNode extends NodeBase {
   kind: "terminal";
   valueType: ValueType;
@@ -45,7 +49,14 @@ export interface TerminalNode extends NodeBase {
   /** 附加来源 tags（vars-tags 读取期合并的只读展示，与实例 tags 按名去重；绝不写回工作副本/保存载荷）。 */
   attachTags: TagMount[];
   derived: boolean;
+  /** 系统字段（徽记「系统」）：身份字段恒只读；调度字段的值可写性见 systemWritable。 */
   system: boolean;
+  /** 高级模式解锁的系统调度字段（timer/group/channel/acted/action_used/appearance）。 */
+  advancedOnly: boolean;
+  /** 当前模式下系统字段值是否可编（身份字段恒 false；调度字段 = 高级模式开启）。 */
+  systemWritable: boolean;
+  /** 系统字段只读/高级提示（可写字段为 null；编辑器落 title）。 */
+  systemHint: string | null;
   formula: FormulaView | null;
   formulaText: string | null;
 }
@@ -99,6 +110,8 @@ export interface VarTreeModel {
   listScopes(): VarTreeScope[];
   getTagNames(): string[];
   buildTree(scope: string): VarTreeView;
+  /** 高级模式开关（仅当前 modal 有效，不持久化）；随后由调用方整树重渲。 */
+  setAdvancedSystem(on: boolean): void;
   writeTerminalValue(scope: string, path: string, value: unknown): void;
   writeTerminalTags(scope: string, path: string, tagList: TagMount[]): void;
   addRelationEntry(scope: string, cid: string): void;
@@ -109,4 +122,9 @@ export interface VarTreeModel {
 
 export function defaultValueFor(valueType: ValueType): unknown;
 
-export function createVarTreeModel(working: { world: any; characters: any; sys: any }): VarTreeModel;
+export function createVarTreeModel(working: {
+  world: any;
+  characters: any;
+  sys: any;
+  advancedSystem?: boolean;
+}): VarTreeModel;

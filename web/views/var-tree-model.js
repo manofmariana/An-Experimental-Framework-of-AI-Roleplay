@@ -13,7 +13,10 @@
  *   按下标摘除），元素内字段按元素结构递归渲染；元素自身无 tags 挂载位；
  * - 数组元素路径用 `键[下标]` 语法（如 items[0].name；通配 [*] 只出现在附加来源
  *   合并的查询变体中）；
- * - 系统只读收窄为 {cid, acted, action_used, group, channel, timer, isPlayer, appearance}（「系统」徽记）；
+ * - 系统字段分两档：任何模式都只读 = {cid, isPlayer}（身份字段，改了断引用/破坏玩家身份）；
+ *   高级模式解锁 = {acted, action_used, group, channel, timer, appearance}（默认只读，
+ *   advancedSystem 开启后值可编）。level/bonus/omniscience/location/relations/
+ *   long_term_memory 按内置声明表本就值可编。系统末端带「系统」徽记（不可写时附只读提示）；
  *   全部末端（含系统字段）外壳 tags 可编辑——系统末端写 systemTags 侧车（数组层
  *   侧车键 = `键[下标]` 路径，relations 元素删除时按下标重映射）、vars 末端写外壳；
  * - 从动末端 = 声明带 formula 或实例外壳带 formula：值只读，formula 出结构化只读标注；
@@ -31,7 +34,11 @@
  * 编辑操作（全部先校验后落副本，非法即抛错，消息给编辑器错误行原样展示）：
  * - writeTerminalValue / writeTerminalTags：末端写值（按 valueType 校验；从动拒写）与
  *   外壳 tags 编辑；系统路径回写类型化字段/侧车，vars 路径物化外壳写实例；
+ * - 高级模式（advancedSystem）是 UI 层开关：解锁六个系统调度字段的值编辑；cid/isPlayer
+ *   任何模式都拒写，写闸在模型层（不只靠编辑器不渲染输入）；
  * - initiative 为 null 时整容器写入（两值齐全才落对象，不提供清空回 null）；
+ * - level 容器子字段（current/upgraded）行编辑；bonus/omniscience 单值直写（omniscience
+ *   前端钳制 0-6；直编改等级/点数不发点——机制写通道才有事件式发点）；
  * - addRelationEntry / removeArrayElement：relations 条目增（按 cid 追加）删（按下标
  *   摘除并顺带重映射侧车）；条目字段写值走 writeTerminalValue（`relations[i].字段`）；
  * - addArrayElement / removeArrayElement：结构化数组元素增删，只动实例不动模板。
@@ -61,8 +68,31 @@ export const WORLD_SCOPE = "world";
 /** 世界根系统分支键（程序维护的时间锚，状态编辑器不呈现，也不允许新增同名实例）。 */
 const WORLD_PROGRAM_KEYS = new Set(["time"]);
 
-/** 角色系统只读字段（徽记「系统」；值走专用通道不开放编辑——cid 建角物化后恒定）。 */
-export const CHAR_SYSTEM_FIELDS = ["cid", "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance"];
+/** 角色系统字段中任何模式都只读的身份字段（cid 改了断引用；isPlayer 建档期确定）。 */
+export const CHAR_SYSTEM_READONLY_FIELDS = ["cid", "isPlayer"];
+
+/** 角色系统调度字段：默认只读，高级模式开启后值可编（填错会破坏运行）。 */
+export const CHAR_SYSTEM_ADVANCED_FIELDS = ["acted", "action_used", "group", "channel", "timer", "appearance"];
+
+/** 角色系统字段全集（徽记「系统」；值可写性按上面两集合分档）。 */
+export const CHAR_SYSTEM_FIELDS = [...CHAR_SYSTEM_READONLY_FIELDS, ...CHAR_SYSTEM_ADVANCED_FIELDS];
+
+/** 高级模式只读提示（身份字段）。 */
+const HINT_READONLY_FIELD = {
+  cid: "系统身份字段 cid：任何模式都不可编辑（改动会断事件/引用）",
+  isPlayer: "角色身份字段 isPlayer：任何模式都不可编辑（玩家身份在建档期确定）",
+};
+
+/** 系统字段的只读/高级提示（可写字段无提示）；advanced = 当前高级模式态。 */
+function systemHintOf(path, locked, advancedOnly, advanced) {
+  if (locked) return HINT_READONLY_FIELD[path] ?? `系统字段 "${path}"：任何模式都不可编辑`;
+  if (advancedOnly) {
+    return advanced
+      ? "高级模式已开启：系统调度字段可编辑（填错会破坏运行）"
+      : "系统调度字段：开启「高级模式」后可编辑";
+  }
+  return null;
+}
 
 /** omniscience 前端钳制范围（0-6 整数）。 */
 const OMNISCIENCE_CLAMP = { min: 0, max: 6 };
@@ -255,8 +285,10 @@ function resolveAttachTagsMirror(node, rootChildren, typeChildrenOf, opts) {
  * @param {object} working.characters CID → 角色状态（系统分支值在顶层类型化字段 +
  *   systemTags 侧车，vars 树在 .vars；relations = {cid, name?, impression?}[] 数组）
  * @param {object} working.sys sys 根结构三件套（{varsTemplate, varsTags, tagRegistry}，只读对拍基准）
+ * @param {boolean} [working.advancedSystem] 高级模式初值（缺省关闭；UI 开关只作用于当前 modal）
  */
-export function createVarTreeModel({ world, characters, sys }) {
+export function createVarTreeModel({ world, characters, sys, advancedSystem = false }) {
+  let advanced = advancedSystem === true;
   sys = isPlainObject(sys) ? sys : null;
   const template = sys !== null && isPlainObject(sys.varsTemplate) ? sys.varsTemplate : null;
   const tagRegistry = sys !== null && isPlainObject(sys.tagRegistry) ? sys.tagRegistry : {};
@@ -446,6 +478,7 @@ export function createVarTreeModel({ world, characters, sys }) {
     const sidecar = isPlainObject(c.systemTags) ? c.systemTags : {};
     const shell = (value, p) => ({ value, tags: Array.isArray(sidecar[p]) ? sidecar[p] : [] });
     const loc = isPlainObject(c.location) ? c.location : { name: "", level: 0 };
+    const lvl = isPlainObject(c.level) ? c.level : { current: 0, upgraded: 0 };
     const relations = (Array.isArray(c.relations) ? c.relations : []).map((entry, i) => {
       const e = isPlainObject(entry) ? entry : {};
       return {
@@ -461,7 +494,11 @@ export function createVarTreeModel({ world, characters, sys }) {
       age: shell(c.age, "age"),
       personality: shell(c.personality, "personality"),
       reaction: shell(c.reaction, "reaction"),
-      level: shell(c.level, "level"),
+      level: {
+        current: shell(lvl.current, "level.current"),
+        upgraded: shell(lvl.upgraded, "level.upgraded"),
+      },
+      bonus: shell(c.bonus ?? 0, "bonus"),
       omniscience: shell(c.omniscience, "omniscience"),
       location: { name: shell(loc.name, "location.name"), level: shell(loc.level, "location.level") },
       relations,
@@ -573,6 +610,11 @@ export function createVarTreeModel({ world, characters, sys }) {
       const tags = shell !== null && Array.isArray(shell.tags) ? shell.tags : [];
       const formula = shell !== null && shell.formula !== undefined ? shell.formula : info.formula;
       const derived = formula !== undefined;
+      // 系统字段分档：身份字段恒只读；调度字段由高级模式决定；其余顶层字段本就值可编
+      const system = scope !== WORLD_SCOPE && CHAR_SYSTEM_FIELDS.includes(path);
+      const locked = scope !== WORLD_SCOPE && CHAR_SYSTEM_READONLY_FIELDS.includes(path);
+      const advancedOnly = scope !== WORLD_SCOPE && CHAR_SYSTEM_ADVANCED_FIELDS.includes(path);
+      const systemWritable = system && !locked && (!advancedOnly || advanced);
       return {
         key, path, kind: "terminal",
         valueType: info.valueType,
@@ -581,7 +623,10 @@ export function createVarTreeModel({ world, characters, sys }) {
         tags,
         attachTags: attachedTagsFor(scope, path, tags),
         derived,
-        system: scope !== WORLD_SCOPE && CHAR_SYSTEM_FIELDS.includes(path),
+        system,
+        advancedOnly,
+        systemWritable,
+        systemHint: system ? systemHintOf(path, locked, advancedOnly, advanced) : null,
         formula: derived ? formulaViewOf(formula) : null,
         formulaText: derived ? JSON.stringify(formula) : null,
       };
@@ -631,9 +676,9 @@ export function createVarTreeModel({ world, characters, sys }) {
   // ---- 系统分支回写 -------------------------------------------------------------
 
   /**
-   * 系统分支末端写值（回写类型化字段）：单值字段 / location 子字段 / initiative 子字段
-   * （null 时拒写，整体写入是唯一通道）/ relations 元素字段（`relations[i].字段`，
-   * 含 cid）/ long_term_memory。调度字段在上游已拒（只读）。
+   * 系统分支末端写值（回写类型化字段）：单值字段 / location、level、initiative 子字段
+   * （initiative null 时拒写，整体写入是唯一通道）/ relations 元素字段（`relations[i].字段`，
+   * 含 cid）/ long_term_memory。身份字段与未开高级模式的调度字段在上游已拒。
    */
   function writeSystemTerminal(scope, path, info, value) {
     const segs = splitVarPath(path);
@@ -650,6 +695,12 @@ export function createVarTreeModel({ world, characters, sys }) {
     if (field === "location" && segs.length === 2) {
       if (!isPlainObject(c.location)) throw new Error("location 缺失（形状异常）");
       c.location[segs[1]] = validateValueFor(info.valueType, value, path);
+      return;
+    }
+    if (field === "level" && segs.length === 2) {
+      // 等级容器子字段（current/upgraded）：直编只改账本值，不发点
+      if (!isPlainObject(c.level)) c.level = { current: 0, upgraded: 0 };
+      c.level[segs[1]] = validateValueFor(info.valueType, value, path);
       return;
     }
     if (field === "initiative" && segs.length === 2) {
@@ -698,9 +749,18 @@ export function createVarTreeModel({ world, characters, sys }) {
     },
 
     /**
+     * 高级模式开关（仅当前 modal 生命周期内有效，不持久化）：开启后六个系统调度字段
+     * 的值可编；cid/isPlayer 与从动末端保持只读。调用方随后整树重渲。
+     */
+    setAdvancedSystem(on) {
+      advanced = on === true;
+    },
+
+    /**
      * 构建作用域视图树：{scope, children}。世界树滤 time 系统分支；角色树 = 系统声明分支
-     * 投影（系统调度字段只读徽记）+ vars 实例树，单树呈现不再分区；角色顶层未登记键
-     * （系统分支/vars/systemTags 之外）以 unknown 只读节点呈现（fieldLevel 标记）。
+     * 投影（身份字段恒只读、调度字段由高级模式决定值可写性）+ vars 实例树，单树呈现
+     * 不再分区；角色顶层未登记键（系统分支/vars/systemTags 之外）以 unknown 只读节点
+     * 呈现（fieldLevel 标记）。
      * 无模板时实例侧键全部以 unknown 节点呈现。
      */
     buildTree(scope) {
@@ -733,15 +793,22 @@ export function createVarTreeModel({ world, characters, sys }) {
     },
 
     /**
-     * 末端写值：按声明 valueType 校验；从动末端（声明/实例带 formula）与系统调度字段
-     * 拒写。系统路径回写类型化字段（initiative 容器整体写入 = null → 对象唯一通道）；
-     * vars 路径实例缺失/简写时物化外壳（沿途按声明补建容器/数组）。
+     * 末端写值：按声明 valueType 校验；从动末端（声明/实例带 formula）拒写；系统字段
+     * 按档拒写——cid/isPlayer 任何模式都拒，调度字段需高级模式。系统路径回写类型化
+     * 字段（initiative 容器整体写入 = null → 对象唯一通道）；vars 路径实例缺失/简写时
+     * 物化外壳（沿途按声明补建容器/数组）。
      */
     writeTerminalValue(scope, path, value) {
       const r = resolveTemplatePath(scope, path);
       if (r === null) throw new Error(`路径 "${path}" 不是已声明的末端`);
       if (isSystemPath(scope, path)) {
-        if (CHAR_SYSTEM_FIELDS.includes(headKey(path))) throw new Error(`系统字段 "${headKey(path)}" 只读`);
+        const head = headKey(path);
+        if (CHAR_SYSTEM_READONLY_FIELDS.includes(head)) {
+          throw new Error(`系统字段 "${head}" 只读（身份字段，任何模式都不可编辑）`);
+        }
+        if (CHAR_SYSTEM_ADVANCED_FIELDS.includes(head) && !advanced) {
+          throw new Error(`系统字段 "${head}" 只读（需开启高级模式）`);
+        }
         if (r.info.kind === "container") {
           writeSystemContainer(scope, path, r.info, value);
           return;

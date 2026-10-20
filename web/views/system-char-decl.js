@@ -12,7 +12,8 @@
 
 /**
  * character 根系统声明子树：cid/name 等顶层字段 + 调度字段 acted/action_used/group/channel/
- * timer/isPlayer/appearance（值只读语义在 var-tree-model 的 CHAR_SYSTEM_FIELDS 收窄，呈现层徽记）。
+ * timer/isPlayer/appearance（值可写性在 var-tree-model 按 CHAR_SYSTEM_FIELDS 分档：身份字段
+ * 恒只读、调度字段由高级模式解锁；呈现层徽记与提示）。
  * cid = 自身 CID 字符串（建角时物化为类型化字段，系统只读）。
  */
 export const SYSTEM_CHAR_DECLS = {

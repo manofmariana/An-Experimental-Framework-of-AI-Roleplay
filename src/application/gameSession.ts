@@ -1757,9 +1757,13 @@ export class GameSession {
    * placeholders 域同口径。
    * 闸与原子性：LLM 在途拒绝；**draft 机制**——任一域校验失败 draft 直接丢弃，
    * live 内存/CURRENT/磁盘 Generation 三不变（连内存都不动）。
-   * 角色集合必须与当前一致（只改内容，不增删角色——cast 由 builder 逐调用现建，无需同步）。
+   * 角色集合必须与当前一致（只改内容，不增删角色——cast 由 builder 逐调用现建，无需同步）；
+   * 身份字段直编拒绝：cid（与角色表键不一致会断引用）与 isPlayer（玩家身份建档期确定）。
+   * 替换 characters 后按档内模板重算每个角色的 tags 池（直编 level/bonus/location/channel
+   * 后池仍与模板一致，不靠存档安全网兜底），池变更随 diff 并入本次直编 changes。
    * 提交前对 draft 重派生编组（rederiveGroups：直编对齐 timer 后立即并组，组未变则零变更），
-   * 派生变更与直编差异并入同一次 commit（回溯随该步一并还原）。
+   * 派生变更与直编差异并入同一次 commit（回溯随该步一并还原）。直编 level/bonus 不发点
+   * （事件式发点只走机制写通道）。
    * commit 成功后重建派生态：邀请投影全量重建 + prepareNextCommand 刷新；
    * phase 不落盘（pipelineInfo 现算，直编改调度变量后下一次查询即反映）。
    */
@@ -1803,8 +1807,24 @@ export class GameSession {
     }
     if (payload.characters !== undefined) {
       const parsed = z.record(z.string(), CharacterStateSchema).parse(payload.characters);
+      const current = this.characters.all();
       const normalized: Record<string, CharacterState> = {};
       for (const [cid, state] of Object.entries(parsed)) {
+        // 身份字段直编拒绝：cid 与角色表键不一致会断事件/引用；isPlayer 是角色身份
+        //（建档期确定，C0 唯一为 true），改了会破坏玩家/邀请投影
+        if (state.cid !== cid) {
+          throw new Error(`直接编辑不可修改角色 "${cid}" 的 cid（身份标识：与角色表键不一致会断引用）`);
+        }
+        const previous = current[cid];
+        if (previous === undefined) throw new Error(`角色集合必须与当前一致（直接编辑只改内容，不增删角色）`);
+        if (state.isPlayer !== previous.isPlayer) {
+          throw new Error(`直接编辑不可修改角色 "${cid}" 的 isPlayer（角色身份：玩家身份在建档期确定）`);
+        }
+        // location 形状闸（characters schema 只校验 string/number）：地点名非空、等级非负
+        if (state.location.name === "") throw new Error(`角色 "${cid}" 的 location.name 不能为空`);
+        if (!Number.isFinite(state.location.level) || state.location.level < 0) {
+          throw new Error(`角色 "${cid}" 的 location.level 必须是非负有限数值`);
+        }
         normalized[cid] = {
           ...state,
           // 系统末端 tags 侧车校验（系统分支末端路径 + level 1-7 + 名称校验同口径）
@@ -1813,6 +1833,10 @@ export class GameSession {
         };
       }
       draft.characters.restoreSnapshot(normalized);
+      // 直编后重算 tags 池（level/bonus/location/channel 经 union sys 项影响池）：显式先行
+      // 重算，池变更随下方 diff 净额并入本次直编 changes；后续从动级联走同一 union 求值
+      // 口径（幂等——值不变不产出 VarChange），提交边界的存档安全网再重算比对兜底。
+      for (const cid of Object.keys(draft.characters.all())) draft.characters.refreshTags(cid);
     }
     if (payload.events !== undefined) draft.events.replaceAll(payload.events);
     // prompts 域：整体替换某一份模板（结构与 id 校验在 store 内；占位符合法性由调用方路由层校验），
@@ -1852,7 +1876,7 @@ export class GameSession {
     // 直编可改动命中评估自变量（地点 level/角色 level/timer）：变量消费重算纪律——
     // 按当前步重挂命中评估，续跑/玩家输入前基于新变量重投
     this.armPendingIncidentEval();
-    // 邀请投影全量重建（直编可改 isPlayer/group 等投影过滤输入；成本低，统一重建）
+    // 邀请投影全量重建（直编可改 group/channel/timer 等投影过滤输入；成本低，统一重建）
     this.invitations = this.rebuildInvitationProjection();
     // commit 后立即经统一入口刷新派生态（直编改 initiative/timer 后旧 await_player 不得放行）
     this.prepareNextCommand();

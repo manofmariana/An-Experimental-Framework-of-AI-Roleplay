@@ -5,11 +5,14 @@
  * - 视图模型：世界树滤 time 系统分支、实例简写读出、未声明键 unknown 呈现；
  * - 角色树 = 系统声明分支投影 + vars 实例树（同一棵树不分区）：系统分支值从类型化
  *   字段读出（timer/channel null 原样、initiative null = 容器无实例、relations =
- *   结构化数组按下标投影），系统只读收窄为 {acted, action_used, group, channel, timer, isPlayer, appearance}；
+ *   结构化数组按下标投影），系统字段分两档：身份字段 {cid, isPlayer} 恒只读，调度字段
+ *   {acted, action_used, group, channel, timer, appearance} 默认只读、高级模式解锁；
+ * - 高级模式：advancedSystem 选项 / setAdvancedSystem 开关解锁调度字段值编辑，切换不丢
+ *   工作副本未保存修改；cid/isPlayer 与从动末端任何模式都拒写；
  * - 结构化数组：可折叠分支、元素增删（按元素结构物化空元素/按下标摘除）、元素内
  *   字段经 `键[下标]` 路径写值（嵌套数组递归）；
- * - 系统末端写值：回写类型化字段（omniscience 钳制 0-6、initiative null 两值齐全整体
- *   写入、relations 元素字段、long_term_memory）；系统调度字段拒写；
+ * - 系统末端写值：回写类型化字段（omniscience 钳制 0-6、level.current/upgraded 子字段、
+ *   initiative null 两值齐全整体写入、relations 元素字段、long_term_memory）；
  * - 外壳 tags：全部末端可编——系统末端写 systemTags 侧车（数组层键 = `键[下标]`，
  *   relations 元素删除顺带重映射）、vars 末端写外壳；
  * - 从动判定：声明带 formula / 实例外壳带 formula 均只读且出结构化 formula 只读标注
@@ -83,7 +86,8 @@ function makeWorking() {
         age: "20",
         personality: "谨慎。",
         reaction: 3,
-        level: 2,
+        level: { current: 2, upgraded: 1 },
+        bonus: 4,
         omniscience: 1,
         location: { name: "酒馆", level: 2 },
         initiative: null,
@@ -117,8 +121,13 @@ function makeWorking() {
 
 type Working = ReturnType<typeof makeWorking>;
 
-function modelOf(working: Working): VarTreeModel {
-  return createVarTreeModel({ world: working.world, characters: working.characters, sys: working.sys });
+function modelOf(working: Working, opts?: { advancedSystem?: boolean }): VarTreeModel {
+  return createVarTreeModel({
+    world: working.world,
+    characters: working.characters,
+    sys: working.sys,
+    ...(opts?.advancedSystem !== undefined ? { advancedSystem: opts.advancedSystem } : {}),
+  });
 }
 
 /** 按键取子节点（断言存在）。 */
@@ -369,6 +378,93 @@ describe("var-tree-model：系统末端写值", () => {
     assert.throws(() => m.removeArrayElement("C1001", "relations", 5), /不存在/);
     // relations 之外的系统数组不存在；系统数组元素新增走 addRelationEntry
     assert.throws(() => m.addArrayElement("C1001", "relations"), /addRelationEntry/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 高级模式（系统变量值编辑）
+// ---------------------------------------------------------------------------
+
+describe("var-tree-model：高级模式（系统变量值编辑）", () => {
+  it("默认关闭：调度字段视图标 system 且不可写、提示需开高级模式；身份字段提示任何模式只读", () => {
+    const m = modelOf(makeWorking());
+    const tree = m.buildTree("C1001");
+    for (const key of ["timer", "group", "channel", "acted", "action_used", "appearance"]) {
+      const node = terminalOf(tree, key);
+      assert.equal(node.system, true, key);
+      assert.equal(node.advancedOnly, true, key);
+      assert.equal(node.systemWritable, false, key);
+      assert.match(node.systemHint!, /高级模式/, key);
+    }
+    for (const key of ["cid", "isPlayer"]) {
+      const node = terminalOf(tree, key);
+      assert.equal(node.system, true, key);
+      assert.equal(node.advancedOnly, false, key);
+      assert.equal(node.systemWritable, false, key);
+      assert.match(node.systemHint!, /任何模式/, key);
+    }
+    // 非系统字段不受高级模式影响（值本就是可编控件）；level 容器子字段与 bonus 有实例值
+    assert.equal(terminalOf(tree, "name").system, false);
+    assert.equal(terminalOf(tree, "bonus").system, false);
+    assert.equal(terminalOf(tree, "bonus").value, 4);
+    const levelView = childAt(tree, "level") as ContainerNode;
+    assert.equal(terminalOf(levelView, "current").value, 2);
+    assert.equal(terminalOf(levelView, "upgraded").value, 1);
+    // 从动末端始终只读（高级模式不解锁）
+    assert.equal(terminalOf(tree, "tags").derived, true);
+    assert.equal(terminalOf(tree, "double_str").derived, true);
+  });
+
+  it("开启后调度字段值可写；cid/isPlayer 仍拒写；关闭后重新只读（已写值保留）", () => {
+    const w = makeWorking();
+    const m = modelOf(w);
+    assert.throws(() => m.writeTerminalValue("C1001", "timer", 5), /只读/);
+
+    m.setAdvancedSystem(true);
+    m.writeTerminalValue("C1001", "timer", 600);
+    m.writeTerminalValue("C1001", "group", 2);
+    m.writeTerminalValue("C1001", "channel", 7);
+    m.writeTerminalValue("C1001", "acted", true);
+    m.writeTerminalValue("C1001", "action_used", true);
+    m.writeTerminalValue("C1001", "appearance", true);
+    assert.equal(w.characters.C1001.timer, 600);
+    assert.equal(w.characters.C1001.group, 2);
+    assert.equal(w.characters.C1001.channel, 7);
+    assert.equal(w.characters.C1001.acted, true);
+    assert.equal(w.characters.C1001.action_used, true);
+    assert.equal(w.characters.C1001.appearance, true);
+
+    // 视图随开关变化（重渲由调用方触发，模型层 buildTree 现算）
+    const tree = m.buildTree("C1001");
+    assert.equal(terminalOf(tree, "timer").systemWritable, true);
+    assert.match(terminalOf(tree, "timer").systemHint!, /可编辑/);
+    assert.equal(terminalOf(tree, "cid").systemWritable, false);
+
+    // cid/isPlayer 任何模式都拒写
+    assert.throws(() => m.writeTerminalValue("C1001", "cid", "C9999"), /只读/);
+    assert.throws(() => m.writeTerminalValue("C1001", "isPlayer", true), /只读/);
+
+    m.setAdvancedSystem(false);
+    assert.throws(() => m.writeTerminalValue("C1001", "timer", 1), /只读/);
+    assert.equal(w.characters.C1001.timer, 600, "关闭高级模式不改变工作副本已写值");
+  });
+
+  it("高级模式后可写 level.current/upgraded、bonus、omniscience（前端钳制 0-6）", () => {
+    const w = makeWorking();
+    const m = modelOf(w, { advancedSystem: true });
+    m.writeTerminalValue("C1001", "level.current", 3);
+    m.writeTerminalValue("C1001", "level.upgraded", 2);
+    assert.deepEqual(w.characters.C1001.level, { current: 3, upgraded: 2 });
+    m.writeTerminalValue("C1001", "bonus", 5);
+    assert.equal(w.characters.C1001.bonus, 5);
+    m.writeTerminalValue("C1001", "omniscience", 9);
+    assert.equal(w.characters.C1001.omniscience, 6);
+    m.writeTerminalValue("C1001", "omniscience", -2);
+    assert.equal(w.characters.C1001.omniscience, 0);
+
+    // 值类型错配照旧抛（高级模式不绕过 valueType 校验）
+    assert.throws(() => m.writeTerminalValue("C1001", "level.current", "3"), /错配/);
+    assert.throws(() => m.writeTerminalValue("C1001", "bonus", true), /错配/);
   });
 });
 
