@@ -1,0 +1,13 @@
+{
+  "expPath": "characters.{cid}.vars.exp",
+  "curve": [
+    { "untilLevel": 3, "perLevel": 10 },
+    { "untilLevel": 6, "perLevel": 30 },
+    { "untilLevel": null, "perLevel": 100 }
+  ],
+  "pointsPerLevel": 3,
+  "perPoint": 1,
+  "downgrade": "keep",
+  "skillOptions": 2,
+  "skillChoices": 1
+}

@@ -7,6 +7,7 @@ import { resolveWorldDir } from "../src/config.js";
 import { compileWorldActions } from "../src/truth/actionsStore.js";
 import { parseTagRegistry, SYSTEM_TAG_NAMES } from "../src/tags/registry.js";
 import { parseVarsTemplate } from "../src/vars/template.js";
+import { compileProgression } from "../src/vars/progression.js";
 import { normalizeInstance } from "../src/vars/tree.js";
 import { defaultWorldTimeInstance, readWorldTime, renderTimeHeader } from "../src/vars/systemWorld.js";
 
@@ -47,6 +48,25 @@ describe("白滩镇统一角色数据", () => {
     const sysTerms = template.character.children.tags.formula.terms.flatMap((term) => (term.sys === undefined ? [] : [term.sys]));
     assert.ok(sysTerms.includes("upgradable"), "upgrade TAG 由 upgradable 系统项并入");
     assert.ok(sysTerms.includes("has_bonus"), "bonus TAG 由 has_bonus 系统项并入");
+  });
+  it("进度配置最小可用：progression.json 编译通过，角色 exp 已声明且初值 0", () => {
+    const dir = resolveWorldDir("baitan");
+    const template = parseVarsTemplate(JSON.parse(fs.readFileSync(path.join(dir, "vars-template.json"), "utf8")));
+    const config = compileProgression(
+      JSON.parse(fs.readFileSync(path.join(dir, "progression.json"), "utf8")),
+      template,
+    );
+    assert.equal(config.expVarsPath, "exp");
+    assert.equal(config.pointsPerLevel, 3);
+    assert.equal(config.skillOptions, 2);
+    const files = [
+      path.join(dir, "player.json"),
+      ...fs.readdirSync(path.join(dir, "characters")).filter((file) => file.endsWith(".json")).map((file) => path.join(dir, "characters", file)),
+    ];
+    for (const file of files) {
+      const manifest = CharacterManifestSchema.parse(JSON.parse(fs.readFileSync(file, "utf8")));
+      assert.equal(manifest.vars["exp"], 0, `${file} 的 exp 初值应为 0`);
+    }
   });
   it("vars-template 的 item 类型 = describe/effects 两段文本；world.actions 声明 action 结构化数组", () => {    const raw = JSON.parse(fs.readFileSync(path.join(resolveWorldDir("baitan"), "vars-template.json"), "utf8"));
     const item = raw.types.item.children;

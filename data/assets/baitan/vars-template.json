@@ -131,7 +131,8 @@
         "array": {
           "type": "skill"
         }
-      }
+      },
+      "exp": "number"
     }
   },
   "types": {
