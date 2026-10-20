@@ -29,7 +29,7 @@ import type { TagCategory } from "../tags/registry.js";
 import type { StateDelta } from "../types.js";
 import { buildRootDerivedPlan, evalDerivedTarget, type UnionSysValues } from "../vars/derived.js";
 import type { CompiledProgression } from "../vars/progression.js";
-import { settleLevelChange } from "../vars/progression.js";
+import { consumeExp, settleLevelChange } from "../vars/progression.js";
 import { SYSTEM_CHAR_KEYS } from "../vars/systemChar.js";
 import {
   splitVarPath,
@@ -254,8 +254,48 @@ function applyCharacterDelta(stores: VarWriteStores, delta: StateDelta, deps: Va
   const decl = rel === "" ? deps.template.characterVars : resolvePath(deps.template.characterVars, rel);
   const before = rel === "" ? state.vars : getByPath(state.vars, rel);
   const storePath = rel === "" ? "vars" : `vars.${rel}`;
-  const change = stores.characters.writeRaw(cid, storePath, computeWriteValue(decl, before, delta, delta.path, deps, true));
+  const written = computeWriteValue(decl, before, delta, delta.path, deps, true);
+  // 经验末端：等级内相对经验，写入时结算溢出（升级 + 余数结转 + 事件式发点）
+  const progression = deps.progression;
+  if (progression !== null && progression.expVarsPath === rel && progression.curve !== undefined) {
+    return applyExpDelta(stores, cid, state, written, rel, deps, progression);
+  }
+  const change = stores.characters.writeRaw(cid, storePath, written);
   return [change, ...cascadeDerived(stores, { kind: "character", cid }, deps)];
+}
+
+/**
+ * 经验写入：`exp` 为当前等级内经验，溢出部分逐级结转（consumeExp），
+ * 升级级数与 exp 余数、事件式发点同批落账；写后整根级联。
+ */
+function applyExpDelta(
+  stores: VarWriteStores,
+  cid: string,
+  state: CharacterState,
+  written: unknown,
+  rel: string,
+  deps: VarWriteDeps,
+  progression: CompiledProgression,
+): VarChange[] {
+  const shell = written as TerminalInstance;
+  if (typeof shell.value !== "number" || !Number.isFinite(shell.value)) {
+    throw new Error(`经验末端必须是有限数值：characters.${cid}.vars.${rel}`);
+  }
+  const consumed = consumeExp(progression.curve!, state.level.current, shell.value);
+  const changes: VarChange[] = [
+    stores.characters.writeRaw(cid, `vars.${rel}`, { ...shell, value: consumed.exp }),
+  ];
+  if (consumed.gained > 0) {
+    const settlement = settleLevelChange(progression, { level: state.level, bonus: state.bonus }, consumed.level);
+    changes.push(
+      ...stores.characters.setVars(cid, {
+        level: settlement.level,
+        ...(settlement.bonus !== state.bonus ? { bonus: settlement.bonus } : {}),
+      }),
+    );
+  }
+  changes.push(...cascadeDerived(stores, { kind: "character", cid }, deps));
+  return changes;
 }
 
 /**

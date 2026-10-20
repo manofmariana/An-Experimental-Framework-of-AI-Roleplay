@@ -116,17 +116,18 @@ async function runGmStep(session: GameSession): Promise<void> {
   await session.handlePlayerInput("玩家行动");
 }
 
-describe("进度同步：经验 → 等级", () => {
-  it("GM 授予经验后，下一行动者步开始按曲线物化 level.current；upgraded 不动", async () => {
+describe("进度：等级内相对经验 → 溢出升级", () => {
+  it("GM 授予经验时同一步结算溢出：升级、余数结转、发点；upgraded 不动", async () => {
     const worldId = setupWorld("xp", PROGRESSION);
     const session = makeSession("xp", worldId, [grantExp(90)]);
     await runGmStep(session);
-    assert.equal(h.charState(session, "C1001").level.current, 1, "GM 步内不物化");
-    assert.equal((h.charState(session, "C1001").vars["exp"] as { value: number }).value, 90);
-    await session.continuePipeline();
+    // 曲线 1→10 每级 10：90 经验正好升到 10 级、余 0
     assert.deepEqual(h.charState(session, "C1001").level, { current: 10, upgraded: 1 });
     assert.deepEqual(h.charState(session, "C0").level, { current: 10, upgraded: 1 });
-    assert.equal(h.charState(session, "C1001").bonus, 27, "等级增加事件发点：9 级 × 3 点");
+    assert.equal((h.charState(session, "C1001").vars["exp"] as { value: number }).value, 0, "余数结转下一级");
+    assert.equal(h.charState(session, "C1001").bonus, 27, "升 9 级 × 3 点");
+    await session.continuePipeline();
+    assert.deepEqual(h.charState(session, "C1001").level, { current: 10, upgraded: 1 }, "不再物化/不重复结算");
     const pool = (h.charState(session, "C1001").vars["tags"] as { value: string[] }).value;
     assert.ok(pool.includes("upgrade"), "有未处理等级 → upgrade TAG 入池");
     assert.ok(pool.includes("bonus"), "有余额 → bonus TAG 入池（两条独立）");
@@ -217,7 +218,7 @@ describe("进度同步：经验 → 等级", () => {
     assert.equal(JSON.stringify(h.charState(session, "C0")), before, "失败步零副作用");
   });
 
-  it("直编等级会把 exp 对齐到该等级门槛，避免下一行动者步物化覆盖", () => {
+  it("直编等级不会被经验物化覆盖（经验是等级内相对值，直编只改等级）", () => {
     const worldId = setupWorld("direct", PROGRESSION);
     const session = h.makeSession(`run-progress-direct-${process.pid}`, worldId, { dice: [5, 20], gm: [] });
     const characters = JSON.parse(JSON.stringify(session.snapshot().characters)) as Record<
@@ -227,7 +228,7 @@ describe("进度同步：经验 → 等级", () => {
     characters["C0"]!.level = { current: 2, upgraded: 1 };
     session.applyDirectEdit({ characters });
     assert.deepEqual(h.charState(session, "C0").level, { current: 2, upgraded: 1 });
-    assert.equal((h.charState(session, "C0").vars["exp"] as { value: number }).value, 10, "level 2 的门槛 = 10 经验");
+    assert.equal((h.charState(session, "C0").vars["exp"] as { value: number }).value, 0, "直编等级不动经验");
   });
 
   it("非法配置（expPath 未声明）在装配期拒载", () => {

@@ -102,31 +102,48 @@ function assertNumberTerminal(root: ContainerDecl, dotted: string, raw: string):
   }
 }
 
-/** 累计经验 → 等级（起点 1 级 0 经验；末段用整除、超出有限曲线 = 封顶末级）。 */
-export function levelForExp(curve: readonly z.infer<typeof ProgressionSegmentSchema>[], exp: number): number {
-  if (!Number.isFinite(exp)) throw new Error("经验必须是有限数值");
-  let remaining = Math.max(0, Math.floor(exp));
-  let level = 1;
+/**
+ * 从当前级升到下一级所需经验：目标等级（level+1）落在哪个 untilLevel 段，就用该段 perLevel。
+ * 有限曲线覆盖不到 = 抛错（配置须以 null 段收尾或覆盖所有可达等级）。
+ */
+export function expToNext(curve: readonly z.infer<typeof ProgressionSegmentSchema>[], level: number): number {
+  if (!Number.isInteger(level) || level < 1) throw new Error(`等级必须是 ≥1 的整数：${level}`);
+  const target = level + 1;
   for (const seg of curve) {
-    if (remaining <= 0) break;
-    if (seg.untilLevel === null) {
-      level += Math.floor(remaining / seg.perLevel);
-      remaining = 0;
-      break;
-    }
-    const span = seg.untilLevel - level;
-    if (span <= 0) continue;
-    const cost = span * seg.perLevel;
-    if (remaining + 1e-9 >= cost) {
-      level = seg.untilLevel;
-      remaining = Math.max(0, remaining - cost);
-    } else {
-      level += Math.floor(remaining / seg.perLevel + 1e-9);
-      remaining = 0;
-      break;
-    }
+    if (seg.untilLevel === null || target <= seg.untilLevel) return seg.perLevel;
   }
-  return level;
+  throw new Error(`progression.json：曲线未覆盖等级 ${target}`);
+}
+
+/** 经验结算结果：升级后等级、结转余数、本次提升级数。 */
+export interface ExpConsumption {
+  level: number;
+  exp: number;
+  gained: number;
+}
+
+/**
+ * 等级内相对经验结算：`exp` 是当前等级内已积累经验，溢出则升级并把余数结转下一级。
+ * 升级不校验 `level` 与 `exp` 的一致性（调用方只在写 exp 时结算）。
+ */
+export function consumeExp(
+  curve: readonly z.infer<typeof ProgressionSegmentSchema>[],
+  level: number,
+  exp: number,
+): ExpConsumption {
+  if (!Number.isFinite(exp)) throw new Error("经验必须是有限数值");
+  let current = Math.max(1, Math.floor(level));
+  let remaining = Math.max(0, exp);
+  let gained = 0;
+  for (;;) {
+    const need = expToNext(curve, current);
+    if (remaining + 1e-9 < need) break;
+    remaining -= need;
+    current += 1;
+    gained += 1;
+    if (gained > 10000) throw new Error("经验溢出过大：一次结算超过 10000 级，请检查曲线或数值");
+  }
+  return { level: current, exp: Math.max(0, remaining), gained };
 }
 
 /** 等级变化前的角色账本切片（事件式发点与降级语义的输入）。 */
@@ -165,19 +182,3 @@ export function settleLevelChange(
   };
 }
 
-/** 等级 → 达到该等级所需累计经验（与 levelForExp 互逆；曲线未覆盖 = 抛错）。 */
-export function expForLevel(curve: readonly z.infer<typeof ProgressionSegmentSchema>[], level: number): number {
-  if (!Number.isInteger(level) || level < 1) throw new Error(`等级必须是 ≥1 的整数：${level}`);
-  let total = 0;
-  let current = 1;
-  for (const seg of curve) {
-    if (current >= level) break;
-    const target = seg.untilLevel === null ? level : Math.min(level, seg.untilLevel);
-    if (target > current) {
-      total += (target - current) * seg.perLevel;
-      current = target;
-    }
-  }
-  if (current < level) throw new Error(`progression.json：曲线未覆盖等级 ${level}`);
-  return total;
-}

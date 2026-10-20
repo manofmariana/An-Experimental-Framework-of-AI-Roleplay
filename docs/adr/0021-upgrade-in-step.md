@@ -3,10 +3,10 @@
 **决定**：
 
 - **等级是容器** `level: {current, upgraded}`：`current` 是当前等级（事实，可 delta 写、可由经验曲线物化）；`upgraded` 是「已处理升级事件的等级」水位（机制唯一写，开局 = current）。`upgraded` 只在一个升级事件全部处理完后推进到 `current`，处理期间保持旧值（技能轮数 = `current − upgraded` 的依据）。
-- **经验是作者变量**（路径由 `progression.json` 的 `expPath` 指向）；**曲线是二维分段表**（`untilLevel/perLevel`），由框架内建反查函数求值，等级物化为 VarChange。缺 `progression.json` = 无升级机制。
-- **发点 = 等级增加事件**：只在程序写入 `level.current` 且增加时发放，`credit = floor(newLevel − max(oldLevel, upgraded)) × pointsPerLevel`；`credit > 0` 时 `bonus += credit`，不增加绝不发。两条写路径都接：曲线物化（`syncProgressLevels`）与 GM deltas 写 `level.current`（`varWrite`）。状态直编（整体替换）视为人工调试，不自动发点。
+- **经验是作者变量**（路径由 `progression.json` 的 `expPath` 指向），表示**当前等级内的相对经验**（每级从 0 起）；**曲线是二维分段表**（`untilLevel/perLevel`），`perLevel` = 升下一级所需。只有写 exp 时结算溢出（等级 +1、余数结转、可一次多级；新档装配对种子 exp 结算一次），不再每步按总经验反查等级；直编等级/经验不触发结算。缺 `progression.json` = 无升级机制。
+- **发点 = 等级增加事件**：只在程序写入等级且增加时发放，`credit = floor(newLevel − max(oldLevel, upgraded)) × pointsPerLevel`；`credit > 0` 时 `bonus += credit`，不增加绝不发。两条写路径都接：exp 溢出的等级推进（`varWrite` / 新档装配）与 GM deltas 写 `level.current`（`varWrite`）。状态直编（整体替换）视为人工调试，不自动发点。
 - **bonus 是唯一点数账本**（number，已发未花，开局 0）：升级标记结算的可用点数 = bonus，花费后 `bonus -= spent`；余额保留、可攒点。删除从动中间量。
-- **检测**在每个行动者步开始时进行，两个系统 TAG 各管一件事：`upgradable` 系统项在 `current > upgraded` 时把 `upgrade` 并入池（只门控升级入口/升级语法段），`has_bonus` 系统项在 `bonus > 0` 时把 `bonus` 并入池（只门控余额播报）；**bonus 不参与升级入口条件**。投影层在这两个 TAG 的末端（`level.upgraded` / `bonus`）常挂独立等级组的门控挂载（条件只决定池内是否持有该 TAG；持有即放行）。只点亮入口 / 注入语法，**不自动升级**；真正升级由角色输出升级标记触发，且标记要求存在未处理等级（`current > upgraded`，否则整步拒绝）。
+- **入口与余额播报**由两个系统 TAG 实时决定：`upgradable` 系统项在 `current > upgraded` 时把 `upgrade` 并入池（只门控升级入口/升级语法段），`has_bonus` 系统项在 `bonus > 0` 时把 `bonus` 并入池（只门控余额播报）；**bonus 不参与升级入口条件**。投影层在这两个 TAG 的末端（`level.upgraded` / `bonus`）常挂独立等级组的门控挂载（条件只决定池内是否持有该 TAG；持有即放行）。只点亮入口 / 注入语法，**不自动升级**；真正升级由角色输出升级标记触发，且标记要求存在未处理等级（`current > upgraded`，否则整步拒绝）。
 - **升级在行动者步内完成**：解析标记 → 加点（不推进 upgraded）→ 计算 `rounds = max(0, current − upgraded)` → **同一子对话内连续 n 轮**「生成候选（skillOptions 个）→ 框架校验 → 角色单选或放弃」，后续轮次的生成与选择显式携带前几轮候选与最终选择摘要 → 全部轮结束后一次性写入选中技能/同名动作、`upgraded = current`，与加点及该步其它 changes 同一次提交。**不产生额外 seq**，回档/重 roll 重跑整步（重新生成全部轮次）。
 - **失败语义**：单轮生成（含校验）重试一次仍失败 = 该轮记 note、无技能，继续下一轮；选择失败 = 该轮 `chosen: null` + note；放弃 = `chosen: null` 无 note；`skillOptions=0`/无 progression/`rounds = 0` 时只加点并直接 `upgraded = current`；中止走 interrupted。
 - 降级开关 `downgrade: keep|regrant`：`keep` = upgraded 不随 current 下降；`regrant` = 跟随下降（`newLevel < upgraded` 时下调 upgraded，不产生负额度）。

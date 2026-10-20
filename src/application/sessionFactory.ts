@@ -62,7 +62,9 @@ import {
   readWorldTime,
   worldTimeToMinutes,
 } from "../vars/systemWorld.js";
-import { normalizeInstance, validateSystemTags } from "../vars/tree.js";
+import { normalizeInstance, isTerminalInstance, readTerminal, validateSystemTags } from "../vars/tree.js";
+import { consumeExp, settleLevelChange } from "../vars/progression.js";
+import { getByPath } from "../truth/varChanges.js";
 import { GameSession } from "./gameSession.js";
 import { loadConfigState, type ConfigServiceDeps } from "./configService.js";
 
@@ -115,6 +117,32 @@ function readProgressionFile(worldDir: string): unknown {
   const file = path.join(worldDir, "progression.json");
   if (!fs.existsSync(file)) return null;
   return JSON.parse(readText(file));
+}
+
+/**
+ * 新档初始经验结算：种子 `exp` 是等级内相对经验，装配时按曲线溢出一次
+ * （写回余数、推进等级、事件式发点）；升级后的 tags 池由 setVars 重算。
+ */
+function settleInitialProgress(characters: CharactersStore, parsed: ParsedSys): void {
+  const progression = parsed.progression;
+  if (progression === null || progression.expVarsPath === undefined || progression.curve === undefined) return;
+  const rel = progression.expVarsPath;
+  for (const [cid, state] of Object.entries(characters.all())) {
+    const exp = readTerminal(state.vars, parsed.template.character, rel);
+    if (typeof exp !== "number" || !Number.isFinite(exp)) continue;
+    const consumed = consumeExp(progression.curve, state.level.current, exp);
+    if (consumed.gained === 0 && consumed.exp === exp) continue;
+    const settlement = settleLevelChange(progression, { level: state.level, bonus: state.bonus }, consumed.level);
+    characters.setVars(cid, {
+      level: settlement.level,
+      ...(settlement.bonus !== state.bonus ? { bonus: settlement.bonus } : {}),
+    });
+    if (consumed.exp !== exp) {
+      const existing = getByPath(state.vars, rel);
+      const shell = isTerminalInstance(existing) ? { ...existing, value: consumed.exp } : consumed.exp;
+      characters.writeRaw(cid, `vars.${rel}`, shell);
+    }
+  }
 }
 
 /**
@@ -313,6 +341,9 @@ export function createGameSession(
     promptsStore = PromptsStore.initFrom(packTemplates, packPlaceholders);
   }
   characters.ensurePlayer(playerInitial, startMinutes, parsedSys.template.characterVars);
+  // 新档初始经验结算（世界包种子 exp 可能已够升级）：按等级内相对经验溢出一次，
+  // 余数与升级/发点写入初始状态；续档的中途状态由同一提交保证已结算，不重跑。
+  if (!repo.exists()) settleInitialProgress(characters, parsedSys);
   // 动作定义（公共 world.actions + 各角色私有 vars.actions）加载期完整编译（严格八键/
   // 来源内 id·name 唯一/私有×公共名字唯一/公式与路径口径）与技能声明校验：
   // 新档与续档同一口径，违规即拒装

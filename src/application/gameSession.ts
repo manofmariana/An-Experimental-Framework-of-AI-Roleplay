@@ -73,8 +73,7 @@ import { parseSys, SysStore, type Pipeline, type PipelineCurrent } from "../trut
 import type { VarChange } from "../truth/varChanges.js";
 import { diffStateTrees } from "../truth/varDiff.js";
 import { applyVarDeltas, cascadeDerived, varWriteDepsOf } from "../truth/varWrite.js";
-import { normalizeInstance, isTerminalInstance, readTerminal, validateSystemTags } from "../vars/tree.js";
-import { expForLevel, levelForExp, settleLevelChange } from "../vars/progression.js";
+import { normalizeInstance, readTerminal, validateSystemTags } from "../vars/tree.js";
 import { DisposedSessionError } from "../truth/validation/errors.js";
 import {
   appendDirectives,
@@ -732,8 +731,6 @@ export class GameSession {
     const invitation = this.invitationCtx(truth, cid, cmd.invitation);
     try {
       const setup = applyScheduleSetup(truth, cmd.setup);
-      // 进度同步（经验 → 等级）与调度 setup 同段落账，回溯可逆
-      setup.push(...this.syncProgressLevels(truth));
       // 邀请应答激活：timer 置当前时钟弹出（立即到期；setup 段 before = 邀请前值，拒绝时据此还原）
       if (invitation !== undefined) setup.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
       const pkg = this.parsePlayerInput(input) ?? { inner: input, dialogue: input };
@@ -822,8 +819,6 @@ export class GameSession {
     const seq = this.startStep();
     const invitation = this.invitationCtx(truth, cid, cmd.invitation);
     const setup = applyScheduleSetup(truth, cmd.setup);
-    // 进度同步（经验 → 等级）与调度 setup 同段落账，回溯可逆
-    setup.push(...this.syncProgressLevels(truth));
     // 邀请应答激活：timer 置当前时钟弹出（立即到期；setup 段 before = 邀请前值，拒绝时据此还原）
     if (invitation !== undefined) setup.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
     const kind = `character:${cid}`;
@@ -1095,42 +1090,6 @@ export class GameSession {
   // 突发事件（Incident）：命中评估编排 + 突发步
   // 评估 = 常规 GM 步（narrativity=skip）及其正文步结束后的标准动作，incident 步后不评估。
   // -------------------------------------------------------------------------
-
-  // -------------------------------------------------------------------------
-  // 进度同步：经验 → 等级（行动者步开始，随 setup 段落账）
-  // -------------------------------------------------------------------------
-
-  /**
-   * 按档内进度配置把累计经验物化为等级：`level.current = 曲线反查(exp)`。
-   * 只在程序写入且等级增加时按事件发点（`credit = floor(new − max(old, upgraded)) × pointsPerLevel`
-   * 加进 bonus）；`downgrade=regrant` 时降级把 `level.upgraded` 一并下调。
-   * 值变才写 VarChange。无进度配置或无经验模式（纯事件式等级）= 空。
-   */
-  private syncProgressLevels(truth: TruthStores): VarChange[] {
-    const parsed = parseSys(truth.sys.saveData());
-    const cfg = parsed.progression;
-    if (cfg === null || cfg.expVarsPath === undefined || cfg.curve === undefined) return [];
-    const changes: VarChange[] = [];
-    for (const [cid, state] of Object.entries(truth.characters.all())) {
-      const exp = readTerminal(state.vars, parsed.template.character, cfg.expVarsPath);
-      if (typeof exp !== "number" || !Number.isFinite(exp)) continue;
-      const level = levelForExp(cfg.curve, exp);
-      const settlement = settleLevelChange(cfg, { level: state.level, bonus: state.bonus }, level);
-      if (
-        settlement.level.current !== state.level.current ||
-        settlement.level.upgraded !== state.level.upgraded ||
-        settlement.bonus !== state.bonus
-      ) {
-        changes.push(
-          ...truth.characters.setVars(cid, {
-            level: settlement.level,
-            ...(settlement.bonus !== state.bonus ? { bonus: settlement.bonus } : {}),
-          }),
-        );
-      }
-    }
-    return changes;
-  }
 
   /**
    * 被裁决组的错位度 D（良恶/程度判定自变量；常规 GM = 前台组）：
@@ -1825,14 +1784,6 @@ export class GameSession {
         if (!Number.isFinite(state.location.level) || state.location.level < 0) {
           throw new Error(`角色 "${cid}" 的 location.level 必须是非负有限数值`);
         }
-        // 经验模式下等级由 exp 物化：直编等级时把 exp 对齐到该等级门槛，
-        // 否则下一行动者步的曲线物化会把直编值覆盖回经验对应的等级
-        const curve = parsedSys.progression?.curve;
-        const expPath = parsedSys.progression?.expVarsPath;
-        if (curve !== undefined && expPath !== undefined && state.level.current !== previous.level.current) {
-          const aligned = expForLevel(curve, state.level.current);
-          writeExpValue(state.vars, expPath, aligned);
-        }
         normalized[cid] = {
           ...state,
           // 系统末端 tags 侧车校验（系统分支末端路径 + level 1-7 + 名称校验同口径）
@@ -1926,24 +1877,3 @@ export class GameSession {
   }
 }
 
-/**
- * 把经验值写入直编载荷的 vars（保持既有末端外壳 tags；缺路径时建容器）。
- * 直编等级 → 经验门槛对齐用；路径由进度配置校验过（普通点分路径、终点 number 末端）。
- */
-function writeExpValue(vars: Record<string, unknown>, dotted: string, value: number): void {
-  const segs = dotted.split(".");
-  const last = segs.pop()!;
-  let node: Record<string, unknown> = vars;
-  for (const seg of segs) {
-    const next = node[seg];
-    if (typeof next !== "object" || next === null || Array.isArray(next)) {
-      const created: Record<string, unknown> = {};
-      node[seg] = created;
-      node = created;
-      continue;
-    }
-    node = next as Record<string, unknown>;
-  }
-  const existing = node[last];
-  node[last] = isTerminalInstance(existing) ? { ...existing, value } : value;
-}

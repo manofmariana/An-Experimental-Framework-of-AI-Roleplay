@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { compileProgression, expForLevel, levelForExp, settleLevelChange } from "../src/vars/progression.js";
+import { compileProgression, consumeExp, expToNext, settleLevelChange } from "../src/vars/progression.js";
 import { collectAllocatable } from "../src/application/upgradeEffects.js";
 import { parseVarsTemplate, type VarsTemplate } from "../src/vars/template.js";
 import { TEST_VARS_TEMPLATE_RAW } from "./builders/index.js";
@@ -38,45 +38,31 @@ const CONFIG = {
   downgrade: "keep",
 };
 
-describe("经验曲线：累计阈值分段反查", () => {
-  it("起始 1 级 0 经验；段内每级计费；跨段累计", () => {
-    const cases: [number, number][] = [
-      [0, 1],
-      [9, 1],
-      [10, 2],
-      [89, 9],
-      [90, 10],
-      [189, 10],
-      [190, 11],
-      [2090, 30],
-      [2090 + 999, 30],
-      [3090, 31],
-    ];
-    for (const [exp, level] of cases) assert.equal(levelForExp(CURVE, exp), level, `exp=${exp}`);
+describe("经验曲线：等级内相对经验", () => {
+  it("expToNext 按目标等级取段：1→2/2→3 各 10，3→4 起 100，30→31 起 1000", () => {
+    assert.equal(expToNext(CURVE, 1), 10);
+    assert.equal(expToNext(CURVE, 2), 10);
+    assert.equal(expToNext(CURVE, 9), 10);
+    assert.equal(expToNext(CURVE, 10), 100);
+    assert.equal(expToNext(CURVE, 29), 100);
+    assert.equal(expToNext(CURVE, 30), 1000);
+    assert.throws(() => expToNext([{ untilLevel: 3, perLevel: 5 }], 3), /未覆盖等级/);
   });
 
-  it("一级一阈值 = 每段只覆盖一级；有限曲线封顶末级", () => {
-    const perLevel = [{ untilLevel: 2, perLevel: 5 }, { untilLevel: 3, perLevel: 7 }];
-    assert.equal(levelForExp(perLevel, 4), 1);
-    assert.equal(levelForExp(perLevel, 5), 2);
-    assert.equal(levelForExp(perLevel, 11), 2);
-    assert.equal(levelForExp(perLevel, 12), 3);
-    assert.equal(levelForExp(perLevel, 999999), 3, "有限曲线超出 = 封顶");
+  it("consumeExp 溢出升级并结转余数；一次多级", () => {
+    assert.deepEqual(consumeExp(CURVE, 1, 0), { level: 1, exp: 0, gained: 0 });
+    assert.deepEqual(consumeExp(CURVE, 1, 9), { level: 1, exp: 9, gained: 0 });
+    assert.deepEqual(consumeExp(CURVE, 1, 10), { level: 2, exp: 0, gained: 1 });
+    assert.deepEqual(consumeExp(CURVE, 1, 25), { level: 3, exp: 5, gained: 2 });
+    assert.deepEqual(consumeExp(CURVE, 1, 95), { level: 10, exp: 5, gained: 9 });
+    assert.deepEqual(consumeExp(CURVE, 3, 250), { level: 11, exp: 80, gained: 8 });
+    assert.deepEqual(consumeExp(CURVE, 30, 2500), { level: 32, exp: 500, gained: 2 });
   });
 
-  it("expForLevel 与 levelForExp 互逆（含段边界）", () => {
-    for (const level of [1, 2, 10, 11, 30, 31, 50]) {
-      assert.equal(levelForExp(CURVE, expForLevel(CURVE, level)), level, `level=${level}`);
-    }
-    assert.equal(expForLevel(CURVE, 10), 90);
-    assert.equal(expForLevel(CURVE, 11), 190);
-    assert.equal(expForLevel(CURVE, 30), 2090);
-    assert.throws(() => expForLevel([{ untilLevel: 3, perLevel: 5 }], 4), /未覆盖等级/);
-  });
-
-  it("非有限经验拒绝；负数按 0 处理", () => {
-    assert.throws(() => levelForExp(CURVE, Number.NaN), /有限数值/);
-    assert.equal(levelForExp(CURVE, -50), 1);
+  it("非有限经验拒绝；负数按 0；溢出上限保护", () => {
+    assert.throws(() => consumeExp(CURVE, 1, Number.NaN), /有限数值/);
+    assert.deepEqual(consumeExp(CURVE, 1, -50), { level: 1, exp: 0, gained: 0 });
+    assert.throws(() => consumeExp([{ untilLevel: null, perLevel: 1 }], 1, 20000), /溢出过大/);
   });
 });
 

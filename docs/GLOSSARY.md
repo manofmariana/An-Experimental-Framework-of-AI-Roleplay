@@ -32,8 +32,8 @@ _Avoid_: 仅指 NPC；通用 `changes` 字段
 _Avoid_: 裸"等级"——三义词必须区分：角色等级 / 地点等级 / 挂载等级
 
 **Experience（经验）**:
-作者变量（世界包模板声明，路径由进度配置的 `expPath` 指向），非框架字段；GM 经普通 deltas 授予。进度配置存在时，每个行动者步开始按曲线反查物化为 `level.current`（等级增加即触发事件式发点）；无进度配置 = 经验不被消费。
-_Avoid_: 把经验当系统字段；把经验当等级
+作者变量（世界包模板声明，路径由进度配置的 `expPath` 指向），非框架字段；GM 经普通 deltas 授予。数值是**当前等级内已积累的经验**（每级从 0 起，不是累计总经验）：写 exp 时（GM delta；新档装配算一次种子）按曲线逐级结算溢出——`exp -= 升下一级所需`、等级 +1、余数结转，可一次升多级并触发事件式发点；直编等级/经验不结算。无进度配置 = 经验不被消费。
+_Avoid_: 把经验当系统字段；把经验当等级；把经验当累计总经验（旧口径）
 
 **Bonus（可分配点数）**:
 角色系统字段（number，已发未花，开局 0），**唯一点数账本**。只在 `level.current` 被程序写入且增加时发放：`credit = floor(newLevel − max(oldLevel, upgraded)) × pointsPerLevel`，`credit > 0` 才累加；升级标记结算时从 bonus 扣除花费。不在 manifest 中，状态直编不自动发点。1 点按全局 `perPoint` 换算为属性增量。**bonus 不是升级入口条件**（入口只看 `current > upgraded`，加点额度才受 bonus 约束）：`bonus > 0` 时 tags 池 union 的 `has_bonus` 项把系统 TAG `bonus` 并入池，只门控余额播报段。
