@@ -34,6 +34,7 @@
     "test/actionPanelModel.test.ts",
     "test/webPlayInput.test.ts",
     "test/webPlayStream.test.ts",
+    "test/webDisplay.test.ts",
     "test/configResolver.test.ts",
     "test/secretMutation.test.ts",
     "test/webConfigForm.test.ts",
@@ -97,7 +98,8 @@
     "test/incidentFlow.test.ts",
     "test/derivedCascade.test.ts",
     "test/progressionFlow.test.ts",
-    "test/skillFlow.test.ts"
+    "test/skillFlow.test.ts",
+    "test/skillDialogue.test.ts"
   ],
   "integration": [
     "test/serverApi.test.ts",
