@@ -95,7 +95,7 @@ export const ClientCommandSchema = z.discriminatedUnion("type", [
       ...baseRevisionField,
     })
     .strict(),
-  /** 升级子对话编辑：整份子对话校验后写回当前步 result（不提交；下一段开始时落账） */
+  /** 升级子对话编辑：整份子对话校验后以 step-edit 写回当前步 effects/result（一次提交，不新增 seq） */
   z
     .object({
       type: z.literal("upgrade_apply"),

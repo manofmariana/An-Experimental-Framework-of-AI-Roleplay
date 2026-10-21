@@ -4,13 +4,12 @@
  * 在行动者步内、统一效果规划器之前异步执行（不新增 seq、不单独提交）：
  * - 加点先在 draft 副本上结算一次（executeUpgradeMarker）——非法加点在此整步拒绝，
  *   且预览副本 = 生成上下文（面板/等级/属性/可分配点数）与候选校验的真相基准；
- *   加点本身仍由 planner 在该步落账；技能选择只进 result（下一段开始时落账）。
+ *   加点/技能/upgraded 均由 planner 在该步一次提交；result 另留完整子对话。
  * - 轮数 = `max(0, level.current − level.upgraded)`（升级处理前的差值）：一次升级事件内
  *   连续跑 n 轮；每轮 = 生成（候选数 skillOptions）→ 玩家界面选择 / NPC 契约选择 →
  *   记录本轮。后续轮次的生成与选择输入显式携带前几轮的候选与最终选择摘要。
- * - 所有轮结束后返回按轮摘要 + 完整 SkillDialogue：planner 只把它写进该步 result
- *   （upgrade.skills / upgrade.dialogue），**本步不写 skills/actions**；下一段开始时
- *   会话内核统一校验并落账（不占 seq、选择不在升级步提交）。
+ * - 所有轮结束后返回按轮摘要 + 完整 SkillDialogue：planner 把选中技能/动作连同加点、
+ *   upgraded 在该步一次提交，并把 skills 摘要 + dialogue 写进 result（不额外落账）。
  * - 单轮生成（含校验）重试一次仍失败 = 该轮无技能（note 记原因），继续下一轮；
  *   选择失败 = chosen:null + note，放弃 = chosen:null 无 note；中止（LLMAbortedError）
  *   直接上抛让步进入 interrupted。
@@ -44,7 +43,7 @@ import {
 import { skillOptionSummary, validateSkillCandidates, type ValidatedSkillOption } from "./skillValidation.js";
 import { varWriteDepsOf } from "../truth/varWrite.js";
 
-/** 技能流程结果（planner 输入：按轮摘要 + 完整子对话；选择在下一段开始时才落账）。 */
+/** 技能流程结果（planner 输入：按轮摘要 + 完整子对话；planner 把选中项随该步一次提交）。 */
 export interface UpgradeSkillFlowResult {
   summary: UpgradeSkillsSummary;
   /** 完整子对话（无轮次时省略） */

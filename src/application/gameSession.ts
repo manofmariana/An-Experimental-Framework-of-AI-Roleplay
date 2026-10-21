@@ -86,6 +86,7 @@ import {
   type WorkingSetEntry,
 } from "../truth/workingSet.js";
 import {
+  emptyStepChanges,
   flatChanges,
   WorldStore,
   type StepChanges,
@@ -104,11 +105,12 @@ import {
 import { planActorDecision, type ActorInvitationContext } from "./actorEffects.js";
 import type { ActionRuntime } from "./actionEffects.js";
 import {
+  appendSkillVars,
   applySkillDialogue,
   collectAllocatable,
-  skillDialogueOf,
   SkillDialogueRoundSchema,
   SkillDialogueSchema,
+  skillWritesOfDialogue,
   type SkillDialogue,
   type SkillDialogueRound,
   type UpgradeRuntime,
@@ -596,31 +598,13 @@ export class GameSession {
   /**
    * 开步（归档写入时机）：seq++，把上一步（流水线 current，含其 StepChanges）
    * 写入 archive.json，然后进入本步。
-   *
-   * 升级子对话的落账点：上一步 result 里有完整技能子对话时，本步开始才把选中的
-   * 技能/动作写入真相（选择本身不占 seq、不在升级步提交）。应用在副本上完成——
-   * 校验失败 = 本步拒绝且 live 零变化；成功后与新 seq/归档一次 adopt，
-   * 返回的 carried 变更随本步 StepChanges.setup 落账（回滚本步即撤销技能）。
    */
-  private startStep(): { seq: number; carried: VarChange[] } {
+  private startStep(): number {
     const seq = this.sys.pipeline.seq + 1;
-    const prev = this.sys.pipeline.current;
-    const pending = prev === null ? null : skillDialogueOf(prev.result);
-    if (pending === null) {
-      const entry = buildArchiveEntry(prev);
-      if (entry !== null) this.archive.append(entry);
-      this.sys.setPipeline({ seq, current: null });
-      return { seq, carried: [] };
-    }
-    const draft = cloneTruth(this.liveTruth());
-    const parsed = parseSys(draft.sys.saveData());
-    const deps = varWriteDepsOf(parsed, new Set(Object.keys(draft.characters.all())));
-    const applied = applySkillDialogue(draft, pending, parsed, deps);
-    const entry = buildArchiveEntry(prev);
-    if (entry !== null) draft.archive.append(entry);
-    draft.sys.setPipeline({ seq, current: null });
-    adoptTruth(this.liveTruth(), draft);
-    return { seq, carried: applied.changes };
+    const entry = buildArchiveEntry(this.sys.pipeline.current);
+    if (entry !== null) this.archive.append(entry);
+    this.sys.setPipeline({ seq, current: null });
+    return seq;
   }
 
   /** 收步：本步结果 + StepChanges（setup/effects 分段）暂存流水线 current（下一步启动时归档），随后整代提交。 */
@@ -741,7 +725,7 @@ export class GameSession {
 
   // -------------------------------------------------------------------------
   // 升级子对话重开编辑（当前步必须尚未被后续步超越；所有操作在预览副本上校验，
-  // 应用只写回 pipeline.current.result——不落盘、不占 seq，下一段开始时才写技能）
+  // 应用 = 该步 step-edit（反向旧技能段 → 按新对话重放 → commitTruth；不新增 seq））
   // -------------------------------------------------------------------------
 
   /** 当前步必须就是目标升级步，且 result.upgrade.dialogue 存在。 */
@@ -893,9 +877,11 @@ export class GameSession {
   }
 
   /**
-   * 应用编辑后的整份子对话：预览副本上完整校验（候选/动作/唯一性/轮数），
-   * 通过后只写回当前步 result.upgrade（skills 摘要 + dialogue），不提交。
-   * 下一次 startStep 按新的 dialogue 落账技能/动作。
+   * 应用编辑后的整份子对话（当前步的 step-edit，一次提交）：
+   * 在 draft 上反向该步原有的技能/动作 changes → 按新 dialogue 校验并重放 →
+   * 替换 effects 里的技能段、更新 result.upgrade（skills 摘要 + dialogue）→
+   * commitTruth（reason=admin_edit，revision+1，不新增 seq）。
+   * 加点/upgraded/动作等非技能 changes 原样保留；校验失败 draft 丢弃、live 零变化。
    */
   async applyUpgradeDialogue(seq: number, rawDialogue: unknown): Promise<{ summary: unknown }> {
     const ctx = this.upgradeDialogueContext(seq);
@@ -906,28 +892,49 @@ export class GameSession {
     }
     const edited = SkillDialogueSchema.parse(rawDialogue);
     if (edited.cid !== ctx.cid) throw new Error(`子对话 cid 不符：${edited.cid} ≠ ${ctx.cid}`);
-    const preview = cloneTruth(this.liveTruth());
-    const parsed = parseSys(preview.sys.saveData());
+    const draft = cloneTruth(this.liveTruth());
+    const parsed = parseSys(draft.sys.saveData());
     if (parsed.progression === null) throw new Error("本档没有进度配置（progression.json）");
-    const deps = varWriteDepsOf(parsed, new Set(Object.keys(preview.characters.all())));
-    const applied = applySkillDialogue(preview, edited, parsed, deps);
+    const deps = varWriteDepsOf(parsed, new Set(Object.keys(draft.characters.all())));
+    const skillPaths = new Set([
+      `characters.${ctx.cid}.vars.skills`,
+      `characters.${ctx.cid}.vars.actions`,
+    ]);
+    const oldEffects = [...(ctx.current.changes?.effects ?? [])];
+    const oldSkillChanges = oldEffects.filter((change) => skillPaths.has(change.path));
+    // 先回到「本步技能写入前」的状态，再按新对话校验/追加
+    this.revertVarChanges(draft, oldSkillChanges);
+    const applied = applySkillDialogue(draft, edited, parsed, deps);
+    // 技能段放回原位置（第一个旧技能 change 的位置）；其余 changes 原样保留
+    const firstSkillAt = oldEffects.findIndex((change) => skillPaths.has(change.path));
+    const before =
+      firstSkillAt < 0
+        ? oldEffects
+        : oldEffects.slice(0, firstSkillAt).filter((change) => !skillPaths.has(change.path));
+    const after =
+      firstSkillAt < 0
+        ? []
+        : oldEffects.slice(firstSkillAt + 1).filter((change) => !skillPaths.has(change.path));
+    const nextEffects = [...before, ...applied.changes, ...after];
+    const nextChanges = {
+      setup: [...(ctx.current.changes?.setup ?? [])],
+      effects: nextEffects,
+    };
     const result = ctx.current.result as { upgrade: UpgradeSummary } & Record<string, unknown>;
     const nextResult = {
       ...result,
       upgrade: { ...result.upgrade, skills: applied.summary, dialogue: edited },
     };
-    const changes = ctx.current.changes;
     const nextCurrent: PipelineCurrent = {
       seq: ctx.current.seq,
       kind: ctx.current.kind,
       result: nextResult,
-      ...(changes !== undefined
-        ? { changes: { setup: [...changes.setup], effects: [...changes.effects] } }
-        : {}),
+      changes: nextChanges,
       ...(ctx.current.interrupted === true ? { interrupted: true } : {}),
       edited: true,
     };
-    this.sys.setPipeline({ current: nextCurrent });
+    draft.sys.setPipeline({ current: nextCurrent });
+    this.commitTruth(draft, "admin_edit", flatChanges(nextChanges));
     return { summary: applied.summary };
   }
 
@@ -950,10 +957,10 @@ export class GameSession {
   private async stepPlayer(input: string, cmd: PlayerCommand): Promise<void> {
     const truth = this.liveTruth();
     const cid = this.playerCid(truth);
-    const { seq, carried } = this.startStep();
+    const seq = this.startStep();
     const invitation = this.invitationCtx(truth, cid, cmd.invitation);
     try {
-      const setup = [...carried, ...applyScheduleSetup(truth, cmd.setup)];
+      const setup = applyScheduleSetup(truth, cmd.setup);
       // 邀请应答激活：timer 置当前时钟弹出（立即到期；setup 段 before = 邀请前值，拒绝时据此还原）
       if (invitation !== undefined) setup.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
       const pkg = this.parsePlayerInput(input) ?? { inner: input, dialogue: input };
@@ -1039,9 +1046,9 @@ export class GameSession {
   /** 角色轮。 */
   private async stepCharacter(cid: string, cmd: CharacterCommand): Promise<void> {
     const truth = this.liveTruth();
-    const { seq, carried } = this.startStep();
+    const seq = this.startStep();
     const invitation = this.invitationCtx(truth, cid, cmd.invitation);
-    const setup = [...carried, ...applyScheduleSetup(truth, cmd.setup)];
+    const setup = applyScheduleSetup(truth, cmd.setup);
     // 邀请应答激活：timer 置当前时钟弹出（立即到期；setup 段 before = 邀请前值，拒绝时据此还原）
     if (invitation !== undefined) setup.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
     const kind = `character:${cid}`;
@@ -1162,8 +1169,8 @@ export class GameSession {
     this.validateWorkingSetRound(roundCids);
     // roundCids（工作集行动者）语义不变；durations 契约基准另算（中途 GM 含同步组全体未行动成员）
     const durationCids = this.expectedGmDurationCids(truth, roundCids);
-    const { seq, carried } = this.startStep();
-    const setup = [...carried, ...applyScheduleSetup(truth, cmd.setup)];
+    const seq = this.startStep();
+    const setup = applyScheduleSetup(truth, cmd.setup);
     const roundScenes = Object.fromEntries(
       roundCids.map((cid) => [cid, truth.characters.get(cid).group]),
     );
@@ -1220,10 +1227,7 @@ export class GameSession {
       // narrativity=skip（无正文步）→ 本步结束即突发命中评估；有正文则等正文步结束后评估
       if (pkg.narrativity === "skip") settledDurations = pkg.durations.map((d) => d.cid);
     } catch (err) {
-      this.handleStepError(seq, "gm", err, {
-        result: { round_scenes: roundScenes },
-        changes: { setup: carried, effects: [] },
-      });
+      this.handleStepError(seq, "gm", err, { result: { round_scenes: roundScenes } });
     } finally {
       this.activationController = null;
       this.activeActivationId = null;
@@ -1235,7 +1239,7 @@ export class GameSession {
   /** 正文轮。 */
   private async stepProse(): Promise<string> {
     const truth = this.liveTruth();
-    const { seq, carried } = this.startStep();
+    const seq = this.startStep();
     // 本轮各角色台词+内心（不含行为意图）：从 archive 本轮角色步现取（这些步已归档）
     const round = this.roundSteps();
     const speech = renderSpeech(
@@ -1283,12 +1287,12 @@ export class GameSession {
       };
       // 指令条目当轮一次性：正文步提交清除 GM 清算豁免的残留（narrativity=skip 已在 GM 步全清）
       this.sys.setPipeline({ working_set: this.sys.pipeline.working_set.filter((e) => !isDirectiveEntry(e)) });
-      this.finishStep(seq, "prose", result, { setup: carried, effects: [] });
+      this.finishStep(seq, "prose", result, emptyStepChanges());
       // 前序 GM 轮召唤了正文 → 突发等到正文结束后才激活（评估输入 = 该轮 durations）
       settledDurations = adjudication.durations.map((d) => d.cid);
     } catch (err) {
       this.handleStepError(seq, "prose", err, {
-        changes: { setup: carried, effects: [] },
+        changes: emptyStepChanges(),
         result: { participants: roundCids, scenes },
       });
     } finally {
@@ -1422,7 +1426,7 @@ export class GameSession {
    */
   private async stepIncident(hit: IncidentHit): Promise<void> {
     const truth = this.liveTruth();
-    const { seq, carried } = this.startStep();
+    const seq = this.startStep();
     // 良恶/程度：所有 GM 激活前的固定判定（突发 GM 用命中组的 D，现投现注入）
     const fortune = rollFortune(this.incidentConfig, hit.D, this.rollDice);
     const host = this.contexts.for(
@@ -1459,11 +1463,11 @@ export class GameSession {
             severity: fortune.severity,
           },
         },
-        { setup: carried, effects },
+        { setup: [], effects },
       );
       this.display?.summary(this.gm.agentName, `突发事件：${pkg.text}`);
     } catch (err) {
-      this.handleStepError(seq, "incident", err, { changes: { setup: carried, effects: [] } });
+      this.handleStepError(seq, "incident", err);
     } finally {
       this.activationController = null;
       this.activeActivationId = null;
@@ -1682,16 +1686,22 @@ export class GameSession {
         ),
       });
       const effects = this.planDecision(draft, cid, pkg, prior?.invitation);
-      // 编辑决策包不重跑技能子对话，但保留已有 dialogue/摘要（仍带 upgrade 标记时）：
-      // 下一段开始仍按原对话落账；编辑后去掉 upgrade 标记则一并丢弃。
+      // 编辑决策包不重跑技能子对话，但保留已有 dialogue/摘要与选中技能（仍带 upgrade 标记时）；
+      // 编辑后去掉 upgrade 标记则一并丢弃（旧 effects 已随上方整段反向）。
+      const keepsUpgrade = (pkg.markers ?? []).some((marker) => marker.type === "upgrade");
+      const priorDialogue = prior?.upgrade?.dialogue;
+      if (keepsUpgrade && effects.upgrade !== undefined && priorDialogue !== undefined) {
+        const writeDeps = this.upgradeRuntime(draft).writeDeps;
+        for (const write of skillWritesOfDialogue(priorDialogue)) {
+          effects.changes.push(...appendSkillVars(draft, cid, write, writeDeps));
+        }
+      }
       const keptUpgrade =
-        effects.upgrade !== undefined &&
-        prior?.upgrade?.dialogue !== undefined &&
-        (pkg.markers ?? []).some((marker) => marker.type === "upgrade")
+        effects.upgrade !== undefined && prior?.upgrade !== undefined && keepsUpgrade
           ? {
               ...effects.upgrade,
               ...(prior.upgrade.skills !== undefined ? { skills: prior.upgrade.skills } : {}),
-              dialogue: prior.upgrade.dialogue,
+              ...(priorDialogue !== undefined ? { dialogue: priorDialogue } : {}),
             }
           : effects.upgrade;
       edited.result = {
@@ -1703,7 +1713,7 @@ export class GameSession {
         ...(prior?.invitation !== undefined ? { invitation: prior.invitation } : {}),
         // 动作标记（若有）随重投重新结算，摘要同样留存（历史/工作集重建）
         ...(effects.action !== undefined ? { action: effects.action } : {}),
-        // 升级标记（若有）随重投重新结算；已有子对话原样保留（不重跑，等下一段落账）
+        // 升级标记（若有）随重投重新结算；已有子对话与选中技能原样保留（不重跑）
         ...(keptUpgrade !== undefined ? { upgrade: keptUpgrade } : {}),
       };
       edited.changes = { setup, effects: effects.changes };

@@ -39,7 +39,7 @@ export interface UpgradeSkillsSummary {
 
 /**
  * 升级技能子对话的单轮持久数据（result.upgrade.dialogue）：
- * 候选 = 完整技能/动作定义（面板重开后可编辑、下一段提交按名字取用），raw = 该轮两次生成的原文。
+ * 候选 = 完整技能/动作定义（面板重开后可编辑、step-edit 按名字取用），raw = 该轮两次生成的原文。
  */
 export const SkillDialogueRoundSchema = z
   .object({
@@ -52,7 +52,7 @@ export const SkillDialogueRoundSchema = z
   .strict();
 export type SkillDialogueRound = z.infer<typeof SkillDialogueRoundSchema>;
 
-/** 一次升级事件内的完整子对话（不占 seq；选择在下一段提交时才落账）。 */
+/** 一次升级事件内的完整子对话（不占 seq；选择与写入同属升级步）。 */
 export const SkillDialogueSchema = z
   .object({
     cid: z.string().min(1),
@@ -69,7 +69,7 @@ export interface UpgradeSummary {
   allocations: UpgradeAllocation[];
   /** 技能流程摘要（无 progression 技能配置或 skillOptions=0 时省略） */
   skills?: UpgradeSkillsSummary;
-  /** 完整子对话（技能流程进入时存在；下一段开始时据此落账技能/动作，之后仍留作重开编辑的底稿） */
+  /** 完整子对话（技能流程进入时存在；随该步落账技能/动作，之后仍留作重开编辑的底稿） */
   dialogue?: SkillDialogue;
 }
 
@@ -154,8 +154,23 @@ export function skillDialogueOf(result: unknown): SkillDialogue | null {
   return SkillDialogueSchema.parse(dialogue);
 }
 
+/** 从一份子对话取选中项（按轮序；放弃/空候选跳过）——planner 与 step-edit 共用。 */
+export function skillWritesOfDialogue(dialogue: SkillDialogue): SkillWrite[] {
+  const writes: SkillWrite[] = [];
+  for (const round of dialogue.rounds) {
+    if (round.chosen === null) continue;
+    const picked = round.options.find((option) => option.skill.name === round.chosen);
+    if (picked === undefined) continue;
+    writes.push({
+      skill: picked.skill,
+      ...(picked.action !== undefined ? { action: picked.action } : {}),
+    });
+  }
+  return writes;
+}
+
 /**
- * 把一份技能子对话落进 draft（下一段开始 / 重开编辑应用共用）：
+ * 把一份技能子对话落进 draft（重开 step-edit 与校验共用）：
  * 逐轮框架校验候选（与既有技能、前几轮已选一起编译）→ 选中项经 appendSkillVars 追加；
  * 返回 VarChange[] 与按轮摘要。只变异传入 draft，永不持久化。
  *

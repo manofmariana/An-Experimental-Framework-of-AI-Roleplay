@@ -23,7 +23,13 @@ import type { VarChange } from "../truth/varChanges.js";
 import { appendNotices, noticesOfMarkers } from "../truth/workingSet.js";
 import type { ActionMarker, DecisionPackage, Marker } from "../types.js";
 import { executeActionMarker, type ActionRuntime, type ActionSummary } from "./actionEffects.js";
-import { executeUpgradeMarker, type UpgradeRuntime, type UpgradeSummary } from "./upgradeEffects.js";
+import {
+  appendSkillVars,
+  executeUpgradeMarker,
+  skillWritesOfDialogue,
+  type UpgradeRuntime,
+  type UpgradeSummary,
+} from "./upgradeEffects.js";
 import type { UpgradeSkillFlowResult } from "./upgradeFlow.js";
 import {
   cleanupChannels,
@@ -249,9 +255,14 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
     });
     changes.push(...result.changes);
     upgrade = result.upgrade;
-    // 技能线：选择只进 result（完整子对话），不在此写 skills/actions ——
-    // 下一段开始时由会话内核统一落账（升级过程的子对话不占 seq、不在本步提交）
+    // 技能线（加点之后）：选中技能/动作整组追加，与该步其它 changes 一次提交；
+    // 完整子对话同时留存 result（重开编辑的底稿）
     if (ctx.skillFlow !== undefined) {
+      if (ctx.skillFlow.dialogue !== undefined) {
+        for (const write of skillWritesOfDialogue(ctx.skillFlow.dialogue)) {
+          changes.push(...appendSkillVars(draft, ctx.cid, write, ctx.upgradeRuntime.writeDeps));
+        }
+      }
       upgrade = {
         ...upgrade,
         skills: ctx.skillFlow.summary,

@@ -237,7 +237,7 @@ describe("play-stream 玩家卡（与 NPC 决策卡同一分节渲染）", () =>
     assert.ok(walk(card).some((n) => n.className === "upgrade-dialogue"), "子对话折叠面板存在");
     assert.ok(walk(card).some((n) => n.className === "skill-option-name" && n.textContent === "灵光"));
     assert.ok(
-      walk(card).some((n) => n.tag === "button" && n.textContent === "应用（下一段开始时落盘）"),
+      walk(card).some((n) => n.tag === "button" && n.textContent === "应用（提交本步）"),
       "当前步可重开编辑",
     );
   });

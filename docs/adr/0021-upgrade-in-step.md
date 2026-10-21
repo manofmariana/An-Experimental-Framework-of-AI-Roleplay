@@ -7,7 +7,8 @@
 - **发点 = 等级增加事件**：只在程序写入等级且增加时发放，`credit = floor(newLevel − max(oldLevel, upgraded)) × pointsPerLevel`；`credit > 0` 时 `bonus += credit`，不增加绝不发。两条写路径都接：exp 溢出的等级推进（`varWrite` / 新档装配）与 GM deltas 写 `level.current`（`varWrite`）。状态直编（整体替换）视为人工调试，不自动发点。
 - **bonus 是唯一点数账本**（number，已发未花，开局 0）：升级标记结算的可用点数 = bonus，花费后 `bonus -= spent`；余额保留、可攒点。删除从动中间量。
 - **入口与余额播报**由两个系统 TAG 实时决定：`upgradable` 系统项在 `current > upgraded` 时把 `upgrade` 并入池（只门控升级入口/升级语法段），`has_bonus` 系统项在 `bonus > 0` 时把 `bonus` 并入池（只门控余额播报）；**bonus 不参与升级入口条件**。投影层在这两个 TAG 的末端（`level.upgraded` / `bonus`）常挂独立等级组的门控挂载（条件只决定池内是否持有该 TAG；持有即放行）。只点亮入口 / 注入语法，**不自动升级**；真正升级由角色输出升级标记触发，且标记要求存在未处理等级（`current > upgraded`，否则整步拒绝）。
-- **升级在行动者步内完成（选择），技能在下一段落账**：解析标记 → 加点（不推进 upgraded）→ 计算 `rounds = max(0, current − upgraded)` → **同一子对话内连续 n 轮**「生成候选（skillOptions 个）→ 框架校验 → 玩家界面选择 / NPC 契约选择」→ 后续轮次的生成与选择显式携带前几轮候选与最终选择摘要 → 完整子对话写入 `result.upgrade.dialogue`，`upgraded = current`；**本步不写 `vars.skills`/`vars.actions`**。选择不落盘：下一次 seq 增加（下一段开始）时会话内核按 dialogue 逐轮校验并追加选中技能/同名动作，变更随该段 setup 提交（回滚该段即撤销）。**不产生额外 seq**；回档/重 roll 重跑整步（重新生成全部轮次）。回滚到该升级步后，折叠面板可逐轮回退、重新生成、让 NPC 重新选择、直接编辑候选/选择；「应用」只改当前步 result（不提交），下一段开始按新对话落账。
+- **升级在行动者步内完成（选择与写入同一步一次提交）**：解析标记 → 加点（不推进 upgraded）→ 计算 `rounds = max(0, current − upgraded)` → **同一子对话内连续 n 轮**「生成候选（skillOptions 个）→ 框架校验 → 玩家界面选择 / NPC 契约选择」→ 后续轮次的生成与选择显式携带前几轮候选与最终选择摘要 → 完整子对话写入 `result.upgrade.dialogue`；选中的技能/同名动作在本步内整组追加、`upgraded = current`，与加点及该步其它 changes **同一次提交**。**不产生额外 seq**；回档/重 roll 重跑整步（重新生成全部轮次）。回滚到该升级步后，折叠面板可逐轮回退、重新生成、让 NPC 重新选择、直接编辑候选/选择；「应用」= step-edit：反向该步原技能段 → 按新对话重放 → `commitTruth` 一次提交（revision+1、不新增 seq）。
+- **不引入跨步的升级写入**：一个步的 `StepChanges` 是该步的完整落账单位；把技能写入挪到下一步会让同一升级事件横跨两个步的 changes，破坏「回滚到该步 = 该步效果整体可逆」的口径。
 - **玩家与 NPC 同构**：候选生成都走 `skill.generate`；选择 = 玩家看界面选（Display.skill_choice 请求/应答），NPC 输出 `{choice}` 契约（`character.upgrade`）。CLI/headless 无交互端口时玩家回落 AI（保持既有行为）。
 - **失败语义**：单轮生成（含校验）重试一次仍失败 = 该轮记 note、无技能，继续下一轮；选择失败 = 该轮 `chosen: null` + note；放弃 = `chosen: null` 无 note；`skillOptions=0`/无 progression/`rounds = 0` 时只加点并直接 `upgraded = current`；中止走 interrupted。
 - 降级开关 `downgrade: keep|regrant`：`keep` = upgraded 不随 current 下降；`regrant` = 跟随下降（`newLevel < upgraded` 时下调 upgraded，不产生负额度）。
@@ -15,8 +16,8 @@
 
 **为什么**：
 
-- 一次升级是一个语义单元：拆成独立步会让「半升级」（已扣点未选技能）暴露给回溯与编辑，用户看到不可解释的中间态。
-- 选择不随升级步落盘、改由下一段开始写入：落盘点始终跟随 seq 增加；这样回滚到升级步不需要反向已提交的技能/动作，面板可以自由重生成/改选择，应用只是一份待落账的 result——「子对话里的选择」与「真相写入」自然分离。
+- 一次升级是一个语义单元：拆成独立步会让「半升级」（已扣点未选技能）暴露给回溯与编辑，用户看到不可解释的中间态；跨步延迟写同样会把语义单元拆进两个 StepChanges，回滚/重开编辑的边界变得不可解释。
+- 重开编辑走 step-edit（反向该步技能段后按新对话重放，一次提交）而不是把写入推迟：落盘单位始终是「步」；面板里的重生成/改选只是 draft，应用才产生新 Generation（revision+1，不新增 seq）。
 - 玩家与 NPC 同构：候选生成是同一 activation，选择只是「谁来答」——玩家界面、NPC 契约；这样面板的重开/回放对两者是同一套数据与校验，NPC 的契约也可被玩家编辑。
 - 升级入口与余额播报拆成两个 TAG / 两段提示词：入口条件是等级差，余额是账本事实；混在一条路径上会让「有余额但无待处理等级」点亮入口，也会让两条不同语义的可见性互相拖累。
 - 发点做成「等级增加事件」而非「结算时按差值补发」：免去额外水位字段，等级不增加自然不发，不会每轮重复；回档时等级与 bonus 的 VarChange 同批反向，无需专门钩子。

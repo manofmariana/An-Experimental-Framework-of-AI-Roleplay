@@ -251,13 +251,13 @@ export function renderSkillDialoguePanel(el, upgrade, opts = {}) {
       const pendingRounds = state.rounds.some(
         (round) => round.options.length === 0 && round.chosen === null && round.note === undefined,
       );
-      const apply = el("button", "act", "应用（下一段开始时落盘）");
+      const apply = el("button", "act", "应用（提交本步）");
       apply.disabled = state.busy || pendingRounds;
       if (pendingRounds) body.appendChild(el("div", "muted", "有轮次被回退：请先重新生成这些轮再应用。"));
       apply.onclick = () =>
         run("upgrade_apply", { seq, dialogue: { cid: state.cid, rounds: state.rounds } }, (data) => {
           state.status =
-            `已应用：${data.summary?.rounds?.length ?? state.rounds.length} 轮，下一段开始时写入技能/动作`;
+            `已应用：${data.summary?.rounds?.length ?? state.rounds.length} 轮；本步 effects 已替换（revision+1，不新增 seq）`;
           render();
         });
       body.appendChild(apply);

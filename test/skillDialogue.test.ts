@@ -152,7 +152,7 @@ function choiceDisplay(choices: Array<string | null>): { display: Display; reque
 }
 
 describe("升级子对话：玩家交互选择", () => {
-  it("玩家选择走界面：不调用 character.upgrade，技能等下一段开始才落账", async () => {
+  it("玩家选择走界面：不调用 character.upgrade，技能随该步一次落账", async () => {
     const { display, requests } = choiceDisplay(["灵光"]);
     const session = makeSession("player", display);
     h.llm.skillQueues["skill:C0"] = [
@@ -166,38 +166,49 @@ describe("升级子对话：玩家交互选择", () => {
     assert.equal(requests[0]!.totalRounds, 1);
     assert.equal(h.calls.filter((call) => call.agent === "character:C0:upgrade").length, 0, "玩家不调角色选择契约");
     assert.equal(currentResult(session).upgrade.skills.rounds[0].chosen, "灵光");
-    assert.equal(skillsOf(session).length, 0, "选择尚未落账");
-
-    await advance(session);
-    assert.equal(terminalValue(skillsOf(session)[0]!["name"]), "灵光");
+    assert.equal(terminalValue(skillsOf(session)[0]!["name"]), "灵光", "技能与加点同一步提交");
   });
 });
 
 describe("升级子对话：回滚后重开编辑", () => {
-  it("回滚到升级步 → 改选择并应用 → 下一段开始写入新技能", async () => {
+  it("回滚到升级步 → 改选择并应用 → 该步 effects 一次提交（不新增 seq）", async () => {
     const session = makeSession("edit");
     h.llm.skillQueues["skill:C0"] = [
       { options: [option("灵光", { id: "lingguang" }), option("铁壁", { passive: true })] },
     ];
     h.llm.upgradeQueue = [{ choice: "灵光" }];
     await session.handlePlayerInput(upgradeInput());
-    await advance(session); // seq 2（C1001）开始：灵光落账
+    await advance(session); // 进入 seq 2（C1001）
     assert.deepEqual(skillsOf(session).map((skill) => terminalValue(skill["name"])), ["灵光"]);
 
     session.rollbackTo(1);
     assert.equal(session.getPipelineCurrent()?.seq, 1);
-    assert.equal(skillsOf(session).length, 0, "回滚第 2 步撤销了延迟落账的技能");
+    assert.deepEqual(
+      skillsOf(session).map((skill) => terminalValue(skill["name"])),
+      ["灵光"],
+      "技能属于 seq 1 的提交，回滚到 1 不撤销",
+    );
 
     const dialogue = structuredClone(currentResult(session).upgrade.dialogue);
     dialogue.rounds[0].chosen = "铁壁";
+    const revisionBefore = session.revision;
     const applied = await session.applyUpgradeDialogue(1, dialogue);
     assert.deepEqual(
       (applied.summary as { rounds: { chosen: string | null }[] }).rounds.map((round) => round.chosen),
       ["铁壁"],
     );
-    assert.equal(skillsOf(session).length, 0, "应用只写 result，不落 live");
+    assert.equal(session.revision, revisionBefore + 1, "step-edit 一次提交（revision+1）");
+    assert.deepEqual(skillsOf(session).map((skill) => terminalValue(skill["name"])), ["铁壁"]);
+    assert.equal(session.getPipelineCurrent()?.seq, 1, "应用是 step-edit，不产生新 seq");
     assert.equal(currentResult(session).upgrade.dialogue.rounds[0].chosen, "铁壁");
+    // 该步 effects 里的技能段被替换，不是追加第二份
+    const skillChanges = (session.getPipelineCurrent()?.changes?.effects ?? []).filter(
+      (change) => change.path === "characters.C0.vars.skills",
+    );
+    assert.equal(skillChanges.length, 1);
+    assert.equal((skillChanges[0] as { after: unknown[] }).after.length, 1);
 
+    // 续跑不重复追加（effects 已替换，不是再写一次）
     await advance(session);
     assert.deepEqual(skillsOf(session).map((skill) => terminalValue(skill["name"])), ["铁壁"]);
   });
@@ -215,7 +226,7 @@ describe("升级子对话：回滚后重开编辑", () => {
     const generated = await session.generateUpgradeRound(1, 1, []);
     assert.equal(generated.options.length, 1);
     assert.equal((generated.options[0] as { skill: { name: string } }).skill.name, "疾风");
-    assert.equal(skillsOf(session).length, 0);
+    assert.deepEqual(skillsOf(session).map((skill) => terminalValue(skill["name"])), ["灵光"]);
 
     // 轮数不符 / 选择不在候选内 = 拒绝
     const dialogue = structuredClone(currentResult(session).upgrade.dialogue);
