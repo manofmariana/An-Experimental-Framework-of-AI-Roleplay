@@ -9,22 +9,86 @@
  * 与当前 revision 不符 → 409 REVISION_CONFLICT（Coordinator checkRevision）。
  * 成功应答附 revision（保存后的新 revision，前端保存不关窗时刷新闸值）。
  *
- * body 可带可选 sys {varsTemplate?, varsTags?}（世界页结构编辑档内模式）：原样并入
- * 直编载荷走同一通道（GameSession 侧并入 draft sys 根 → parseSys 严格解析 + normalize +
+ * body 可带可选 sys {varsTemplate?, varsTags?, progression?}（世界页结构编辑档内模式）：
+ * 原样并入直编载荷走同一通道（GameSession 侧并入 draft sys 根 → parseSys 严格解析 + normalize +
  * 从动级联 + baseRevision 乐观闸全部沿用；结构不合法 = 400 零落盘）；sys 与 world 可
  * 同携（两个独立域）；无活跃会话 → 404 NO_ACTIVE_SESSION（无会话时 sys 无落点）。
  *
  * GET /api/session/state/sys：活跃会话的结构编辑源——sys 根的
- * varsTemplate/varsTags/tagRegistry + baseRevision；无活跃会话 → 404 NO_ACTIVE_SESSION
+ * varsTemplate/varsTags/tagRegistry/progression + baseRevision；无活跃会话 → 404 NO_ACTIVE_SESSION
  * （前端据此判双模式：有 = 档内模式，无 = 世界包基线模式）。
  */
 import type { DirectEditPayload } from "../../../application/sessionCoordinator.js";
-import { collectAllocatable } from "../../../application/upgradeEffects.js";
 import type { CharacterState } from "../../../truth/charactersStore.js";
 import { parseSys } from "../../../truth/sysStore.js";
+import type { AllocMode, CompiledAllocTarget } from "../../../vars/progression.js";
+import { gateState } from "../../../vars/progression.js";
+import type { VarsTemplate } from "../../../vars/template.js";
+import { readTerminal } from "../../../vars/tree.js";
 import { ApiError, toApiError } from "../errors.js";
 import { parseJsonBody, readBody } from "../response.js";
 import type { ApiDeps, Route } from "../router.js";
+
+/** 升级加点面板的一行（每个配置目标一项；enabled=false 时附锁定原因）。 */
+export interface AttributeView {
+  target: string;
+  label: string;
+  path: string;
+  value: number | null;
+  detail: string | null;
+  mode: AllocMode;
+  modeText: string;
+  enabled: boolean;
+  lockedReason?: string;
+}
+
+/** 读 vars 实例树里的 number 末端现值（缺省/非数值/声明侧缺键 = null）。 */
+function numberAt(vars: unknown, template: VarsTemplate, path: string): number | null {
+  try {
+    const value = readTerminal(vars, template.characterVars, path);
+    return typeof value === "number" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** origin 目标详情：同层 max/current 实例值拼「上限 X / 当前 Y」（缺一半省略那半，都缺 = null）。 */
+function detailAt(vars: unknown, template: VarsTemplate, path: string): string | null {
+  if (!path.endsWith(".origin")) return null;
+  const base = path.slice(0, -".origin".length);
+  const max = numberAt(vars, template, `${base}.max`);
+  const current = numberAt(vars, template, `${base}.current`);
+  const parts: string[] = [];
+  if (max !== null) parts.push(`上限 ${max}`);
+  if (current !== null) parts.push(`当前 ${current}`);
+  return parts.length === 0 ? null : parts.join(" / ");
+}
+
+/** 加点模式的人读文本：fixed 带正负号，dice 直接展示表达式。 */
+function modeTextOf(mode: AllocMode): string {
+  return mode.kind === "fixed"
+    ? `1 点 = ${mode.value >= 0 ? "+" : ""}${mode.value}`
+    : `1 点 = ${mode.expr}`;
+}
+
+function attributeViewOf(
+  target: CompiledAllocTarget,
+  player: CharacterState,
+  template: VarsTemplate,
+): AttributeView {
+  const gate = gateState(target.gate, player.vars, player.level);
+  return {
+    target: target.id,
+    label: target.label,
+    path: target.path,
+    value: numberAt(player.vars, template, target.path),
+    detail: detailAt(player.vars, template, target.path),
+    mode: target.mode,
+    modeText: modeTextOf(target.mode),
+    enabled: gate.open,
+    ...(gate.reason !== undefined ? { lockedReason: gate.reason } : {}),
+  };
+}
 
 /** sys 载荷键白名单闸（形状校验与解析在直编通道内）。 */
 function checkSysKeys(sys: unknown): void {
@@ -33,12 +97,12 @@ function checkSysKeys(sys: unknown): void {
   }
   const keys = Object.keys(sys);
   for (const k of keys) {
-    if (k !== "varsTemplate" && k !== "varsTags") {
+    if (k !== "varsTemplate" && k !== "varsTags" && k !== "progression") {
       throw new ApiError(400, "VALIDATION_ERROR", `sys 不支持字段: ${k}`);
     }
   }
   if (keys.length === 0) {
-    throw new ApiError(400, "VALIDATION_ERROR", "sys 至少携带 varsTemplate/varsTags 其一");
+    throw new ApiError(400, "VALIDATION_ERROR", "sys 至少携带 varsTemplate/varsTags/progression 之一");
   }
 }
 
@@ -84,6 +148,7 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
           varsTemplate: sys.varsTemplate,
           varsTags: sys.varsTags,
           tagRegistry: sys.tagRegistry,
+          progression: sys.progression,
           baseRevision: deps.coordinator.currentRevision,
         };
       },
@@ -105,7 +170,6 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
         return {
           enabled: true,
           pointsPerLevel: cfg.pointsPerLevel,
-          perPoint: cfg.perPoint,
           downgrade: cfg.downgrade,
           skillOptions: cfg.skillOptions,
           skillChoices: cfg.skillChoices,
@@ -118,7 +182,7 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
                   bonus: player.bonus,
                   // 升级入口只看等级差（bonus 只供显示/预算；余额不为零但等级已处理完 = 不可进入）
                   canUpgrade: player.level.current > player.level.upgraded,
-                  attributes: collectAllocatable(parsed.template.characterVars, player.vars),
+                  attributes: cfg.allocate.map((target) => attributeViewOf(target, player, parsed.template)),
                 },
           baseRevision: deps.coordinator.currentRevision,
         };

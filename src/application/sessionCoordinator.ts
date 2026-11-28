@@ -41,8 +41,12 @@ export interface DirectEditPayload {
   events?: unknown;
   /** 提示词编辑通道（PUT /api/prompts/:agent 档内模式）：单份 PromptTemplate，按 id 整体替换 */
   prompts?: unknown;
-  /** sys 结构编辑档内通道（PUT /api/session/state 带 sys 键）：{varsTemplate?, varsTags?} 部分替换 */
-  sys?: unknown;
+  /** sys 结构编辑档内通道（PUT /api/session/state 带 sys 键）：{varsTemplate?, varsTags?, progression?} 部分替换 */
+  sys?: {
+    varsTemplate?: unknown;
+    varsTags?: unknown;
+    progression?: unknown;
+  };
   /** 占位符目录编辑通道（PUT /api/prompts/placeholders 档内模式）：整份目录替换 */
   placeholders?: unknown;
 }

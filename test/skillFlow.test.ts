@@ -160,7 +160,7 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
       "1 点 × perPoint 2 → origin 10 → 12",
     );
     const upgrade = currentResult(session).upgrade;
-    assert.deepEqual(upgrade.allocations, [{ target: "HP", points: 1 }]);
+    assert.deepEqual(upgrade.allocations, [{ target: "HP", points: 1, delta: 2 }]);
     assert.equal(upgrade.spent, 1);
     assert.equal(upgrade.remaining, 2);
     assert.deepEqual(upgrade.skills, {
@@ -193,6 +193,48 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
     // 技能生成/二次选择各一次，流式身份按 agent 分派
     assert.equal(h.calls.filter((call) => call.agent === "skill:C0").length, 1);
     assert.equal(h.calls.filter((call) => call.agent === "character:C0:upgrade").length, 1);
+  });
+
+  it("dice 目标：只在预览掷一次，live 复用 rolls/delta", async () => {
+    const worldId = setupWorld("dice", {
+      ...PROGRESSION,
+      allocate: { targets: [{ id: "HP", path: "stats.HP.origin", mode: { kind: "dice", expr: "1d6" } }] },
+    });
+    const rolls: number[] = [];
+    let initiativeRolls = 0;
+    const session = h.makeSession(`run-skill-dice-${process.pid}`, worldId, {
+      gmIntervalCycles: 3,
+      options: {
+        // 先攻 d20 由本端口给出（第 1 颗 20 = 玩家先手）；升级 1d6 才依序给 3、4
+        rollDice: (face) => {
+          if (face === 6) {
+            const value = rolls.length % 2 === 0 ? 3 : 4;
+            rolls.push(value);
+            return value;
+          }
+          if (face === 20) {
+            initiativeRolls += 1;
+            return initiativeRolls === 1 ? 20 : 1;
+          }
+          return 1;
+        },
+      },
+    });
+    session.setPauseOptions(PAUSE_EVERY_STEP);
+    h.llm.skillQueues["skill:C0"] = [{ options: [option("灵光", { id: "lingguang" })] }];
+    h.llm.upgradeQueue = [{ choice: "灵光" }];
+
+    await session.handlePlayerInput(upgradeInput(2));
+
+    assert.deepEqual(rolls, [3, 4], "预览掷一次，live 不重掷");
+    assert.equal(
+      (h.charState(session, "C0").vars["stats"] as { HP: { origin: { value: number } } }).HP.origin.value,
+      17,
+      "origin 10 + 1d6(3,4)",
+    );
+    assert.deepEqual(currentResult(session).upgrade.allocations, [
+      { target: "HP", points: 2, delta: 7, rolls: [3, 4] },
+    ]);
   });
 
   it("多轮子对话：一次升级事件内连续 n 轮，后续轮次显式携带前几轮摘要，全部轮结束后一次写入", async () => {

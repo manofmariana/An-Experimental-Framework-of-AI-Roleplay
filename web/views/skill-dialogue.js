@@ -7,7 +7,9 @@
  * 它不是输入区的一部分，不随输入闸禁用。
  *
  * 状态所有权：本 view 只持当前在途请求与面板 DOM；会话切换/快照 runId 变化由
- * 编排层 reset；历史卡里的只读面板由 play-stream.js 用同一渲染函数生成。
+ * 编排层 reset。历史卡里的技能子对话由 play-stream.js 用同一渲染函数生成：
+ * 已归档步骤只读，当前步可重新生成（连带回退后续轮）、改候选 JSON、改用下拉
+ * 改写本轮选择，最后「应用（提交本步）」落定。
  *
  * 纯 ESM：el/sendCommand/appendLine 注入，import 期零副作用。
  */
@@ -44,7 +46,7 @@ export function roundOutcome(round, index) {
 }
 
 /**
- * 历史卡子对话面板：只读展示 + 当前步可重开编辑（重新生成/重新选择/改候选/改选择/应用）。
+ * 历史卡子对话面板：只读展示 + 当前步可重开编辑（重新生成/改候选/改选择/应用）。
  * upgrade.dialogue 存在时才渲染；非当前步只读并给出回滚提示。
  */
 export function renderSkillDialoguePanel(el, upgrade, opts = {}) {
@@ -154,19 +156,6 @@ export function renderSkillDialoguePanel(el, upgrade, opts = {}) {
       );
     };
     tools.appendChild(regen);
-
-    const clear = el("button", "act", "回到选择前");
-    clear.disabled = state.busy || round.chosen === null;
-    clear.onclick = () => {
-      currentRoundChoice(index, null);
-      round.choiceRaw = undefined;
-      // 后续轮次依赖本轮选择：一并回退（待重新生成/选择）
-      for (let i = index + 1; i < state.rounds.length; i += 1) {
-        state.rounds[i] = { options: [], chosen: null };
-      }
-      render();
-    };
-    tools.appendChild(clear);
 
     if (opts.npc === true) {
       const reselect = el("button", "act", "让角色重新选择");

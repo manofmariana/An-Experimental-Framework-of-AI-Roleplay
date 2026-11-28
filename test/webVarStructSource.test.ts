@@ -3,12 +3,14 @@
  * 世界页「变量结构」双模式数据源纯逻辑——
  * - 模式判定：NO_ACTIVE_SESSION 错误码 = 包基线模式（其余错误/无错误码 = false，原样上抛）；
  * - 档内模式保存载荷：sys 两份文件整体提交 + baseRevision 乐观闸（形状钉死）；
+ * - 档内模式进度配置保存载荷：sys 只含 progression 单键 + baseRevision（不与模板/TAG 混发）；
  * - 保存成功 baseRevision 推进：应答带非负整数 revision 取之，缺省/非法保持现值。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   STRUCT_MODE_HINT,
+  buildProgressionSaveBody,
   buildSysSaveBody,
   isNoActiveSession,
   savedRevision,
@@ -45,6 +47,18 @@ describe("变量结构双模式数据源（var-struct-source）", () => {
       },
       baseRevision: 12,
     });
+  });
+
+  it("buildProgressionSaveBody：sys 只含 progression + baseRevision（不与模板/TAG 混发）", () => {
+    const body = buildProgressionSaveBody({
+      progression: { pointsPerLevel: 3, perPoint: 1 },
+      baseRevision: 5,
+    });
+    assert.deepEqual(body, {
+      sys: { progression: { pointsPerLevel: 3, perPoint: 1 } },
+      baseRevision: 5,
+    });
+    assert.deepEqual(Object.keys(body.sys), ["progression"]);
   });
 
   it("savedRevision：应答非负整数 revision 取之；缺省/非法保持现值", () => {

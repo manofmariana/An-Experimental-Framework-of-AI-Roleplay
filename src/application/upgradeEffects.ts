@@ -2,10 +2,14 @@
  * 升级 marker 结算（planner 内调用；先于动作与其它标记）。
  *
  * 语义：参与升级 = 有未处理等级（`current > upgraded`，否则整步拒绝）；可用点数 = `bonus`
- * （唯一账本）；每个 `target` 解析到 `vars.stats.<target>.origin`
- * （number 末端），按 `points × perPoint` 累加；随后 `bonus -= spent` 经 setVars 落账。
- * `upgraded` 不在此推进——技能线多轮全部结束后由 planner 一次性置为 `current`
- * （升级事件处理完成的水位）。非法（无配置/超池/目标未声明）= 抛错整步拒绝。
+ * （唯一账本）；`allocations` 按 target 合并后逐条查档内加点目标表（id → vars 相对路径 +
+ * 每点增量模式 + 可选门槛），未配置目标/门槛未过 = 整步拒绝；每条按固定值或逐点掷骰得到
+ * 增量，一次 applyVarDeltas 把「实例现值 + 增量」写到目标路径；随后 `bonus -= spent` 经
+ * setVars 落账。`upgraded` 不在此推进——技能线多轮全部结束后由 planner 一次性置为
+ * `current`（升级事件处理完成的水位）。
+ *
+ * 技能线在预览副本上已算出同一份加点（含掷骰结果）时经 resolved 传入：逐项核对
+ * (target, points) 后直接复用其 delta/rolls，不再掷骰（一次升级步只掷一次）。
  *
  * 技能线（升级流程的 LLM 编排在 upgradeFlow.ts）：选中技能/动作由 appendSkillVars
  * 整组追加进 `vars.skills` / `vars.actions`（读现值 + 追加，经 applyVarDeltas 同一写入通道）。
@@ -14,22 +18,28 @@
  */
 import { z } from "zod";
 import { SkillCandidateOptionSchema, type SkillCandidateOption } from "../agents/skill.js";
+import type { DicePort } from "../ports.js";
 import type { SkillDefinition } from "../truth/skillsStore.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { VarChange } from "../truth/varChanges.js";
 import { applyVarDeltas, type VarWriteDeps } from "../truth/varWrite.js";
 import type { ActionDefinition } from "../truth/actionsStore.js";
 import type { ParsedSys } from "../truth/sysStore.js";
-import type { SkillRoundSummary, UpgradeAllocation, UpgradeMarker } from "../types.js";
-import type { CompiledProgression } from "../vars/progression.js";
+import type { SkillRoundSummary, StateDelta, UpgradeMarker } from "../types.js";
+import {
+  allocDeltaOf,
+  gateState,
+  type CompiledProgression,
+} from "../vars/progression.js";
 import { readTerminal } from "../vars/tree.js";
-import type { ContainerDecl, TerminalDecl } from "../vars/template.js";
 import { skillOptionSummary, validateSkillCandidates } from "./skillValidation.js";
 
 export interface UpgradeRuntime {
   progression: CompiledProgression;
   /** varWrite 依赖（模板 + 名称/类别上下文 + 进度配置）。 */
   writeDeps: VarWriteDeps;
+  /** 单骰端口（dice 模式逐点求值消费）。 */
+  rollDice: DicePort;
 }
 
 /** 技能候选子对话摘要（result.upgrade.skills）：按轮记录候选面 + 选中名 + 失败/放弃原因。 */
@@ -61,12 +71,33 @@ export const SkillDialogueSchema = z
   .strict();
 export type SkillDialogue = z.infer<typeof SkillDialogueSchema>;
 
+/** 单条加点的结算结果（result.upgrade.allocations）：target 为配置表 id，delta = 实际增量，dice 模式附逐点结果。 */
+export interface UpgradeAllocationResult {
+  target: string;
+  points: number;
+  delta: number;
+  rolls?: number[];
+}
+
+/** marker 加点按 target 合并（首次出现顺序，点数相加）——结算与编辑重放共用同一口径。 */
+export function mergeUpgradeAllocations(
+  allocations: readonly { target: string; points: number }[],
+): { target: string; points: number }[] {
+  const merged: { target: string; points: number }[] = [];
+  for (const item of allocations) {
+    const existing = merged.find((entry) => entry.target === item.target);
+    if (existing === undefined) merged.push({ target: item.target, points: item.points });
+    else existing.points += item.points;
+  }
+  return merged;
+}
+
 /** 升级摘要（step result.upgrade 的数据源）。 */
 export interface UpgradeSummary {
   level: number;
   spent: number;
   remaining: number;
-  allocations: UpgradeAllocation[];
+  allocations: UpgradeAllocationResult[];
   /** 技能流程摘要（无 progression 技能配置或 skillOptions=0 时省略） */
   skills?: UpgradeSkillsSummary;
   /** 完整子对话（技能流程进入时存在；随该步落账技能/动作，之后仍留作重开编辑的底稿） */
@@ -80,9 +111,15 @@ export interface UpgradeResult {
 
 export function executeUpgradeMarker(
   draft: TruthStores,
-  ctx: { cid: string; marker: UpgradeMarker; runtime: UpgradeRuntime },
+  ctx: {
+    cid: string;
+    marker: UpgradeMarker;
+    runtime: UpgradeRuntime;
+    /** 预览副本已算好的加点结果（长度与合并后的标记一致时复用，不再掷骰）。 */
+    resolved?: UpgradeAllocationResult[];
+  },
 ): UpgradeResult {
-  const { cid, marker, runtime } = ctx;
+  const { cid, marker, runtime, resolved } = ctx;
   const { progression, writeDeps } = runtime;
   const state = draft.characters.get(cid);
   if (state.level.current <= state.level.upgraded) {
@@ -90,12 +127,65 @@ export function executeUpgradeMarker(
       `没有待处理的等级：当前等级 ${state.level.current}，已处理 ${state.level.upgraded}（升级入口只看等级差）`,
     );
   }
+  // 同一 target 的多次请求合并：首次出现顺序，点数相加
+  const merged = mergeUpgradeAllocations(marker.allocations);
   const available = state.bonus;
-  const spent = marker.allocations.reduce((sum, item) => sum + item.points, 0);
+  const spent = merged.reduce((sum, item) => sum + item.points, 0);
+  const targets = merged.map((item) => {
+    const target = progression.allocate.find((entry) => entry.id === item.target);
+    if (target === undefined) {
+      throw new Error(
+        `升级目标 "${item.target}" 不在本档加点配置里（可用：${progression.allocate.map((entry) => entry.id).join("、")}）`,
+      );
+    }
+    const gate = gateState(target.gate, state.vars, state.level);
+    if (!gate.open) {
+      throw new Error(`升级目标 "${item.target}" 未启用：${gate.reason ?? "条件未满足"}`);
+    }
+    return target;
+  });
   if (spent > available) {
     throw new Error(`可分配点数不足：可用 ${available}，本次请求 ${spent}`);
   }
-  const deltas = marker.allocations.map((item) => allocDelta(cid, item, progression, writeDeps));
+  let results: UpgradeAllocationResult[];
+  if (resolved !== undefined) {
+    if (resolved.length !== merged.length) throw new Error("加点解析结果与标记不一致");
+    for (let i = 0; i < merged.length; i += 1) {
+      const item = merged[i]!;
+      const prior = resolved[i]!;
+      if (prior.target !== item.target || prior.points !== item.points) {
+        throw new Error("加点解析结果与标记不一致");
+      }
+    }
+    results = resolved.map((prior) => ({
+      target: prior.target,
+      points: prior.points,
+      delta: prior.delta,
+      ...(prior.rolls !== undefined ? { rolls: [...prior.rolls] } : {}),
+    }));
+  } else {
+    results = merged.map((item, index) => {
+      const target = targets[index]!;
+      const { delta, rolls } = allocDeltaOf(target, item.points, runtime.rollDice);
+      return {
+        target: item.target,
+        points: item.points,
+        delta,
+        ...(rolls !== undefined ? { rolls } : {}),
+      };
+    });
+  }
+  // 一次落账：每条目标读实例现值（缺 = 0）后写入 现值 + 增量
+  const deltas: StateDelta[] = merged.map((item, index) => {
+    const target = targets[index]!;
+    const current = readTerminal(state.vars, writeDeps.template.characterVars, target.path);
+    const base = typeof current === "number" ? current : 0;
+    return {
+      path: `characters.${cid}.vars.${target.path}`,
+      op: "=",
+      value: base + results[index]!.delta,
+    };
+  });
   const changes = applyVarDeltas(draft, deltas, writeDeps);
   // 账本：只扣已发未花；upgraded 由升级事件全部处理完后推进（见 planner）
   changes.push(...draft.characters.setVars(cid, { bonus: available - spent }));
@@ -105,7 +195,7 @@ export function executeUpgradeMarker(
       level: state.level.current,
       spent,
       remaining: available - spent,
-      allocations: marker.allocations,
+      allocations: results,
     },
   };
 }
@@ -233,103 +323,4 @@ export function applySkillDialogue(
     });
   }
   return { changes, summary: { rounds } };
-}
-
-/** 单条加点 → `characters.{cid}.vars.stats.<target>.origin` 的 += delta（先按声明校验）。 */function allocDelta(
-  cid: string,
-  item: UpgradeAllocation,
-  progression: CompiledProgression,
-  deps: VarWriteDeps,
-): { path: string; op: "+="; value: number } {
-  resolveOriginDecl(deps.template.characterVars, item.target);
-  return {
-    path: `characters.${cid}.vars.stats.${item.target}.origin`,
-    op: "+=",
-    value: item.points * progression.perPoint,
-  };
-}
-
-/** 声明侧解析 `stats.<target>.origin`：必须是 number 末端。 */
-function resolveOriginDecl(root: ContainerDecl, target: string): TerminalDecl {
-  let node: unknown = root;
-  for (const key of ["stats", ...target.split("."), "origin"]) {
-    if (typeof node !== "object" || node === null || (node as { kind?: string }).kind !== "container") {
-      throw new Error(`升级目标 "${target}" 不可用：路径不可解析`);
-    }
-    const child = (node as ContainerDecl).children[key];
-    if (child === undefined) throw new Error(`升级目标 "${target}" 未在变量模板中声明（缺 "${key}"）`);
-    node = child;
-  }
-  const decl = node as { kind: string; valueType?: string };
-  if (decl.kind !== "terminal" || decl.valueType !== "number") {
-    throw new Error(`升级目标 "${target}" 的 origin 不是 number 末端`);
-  }
-  return decl as TerminalDecl;
-}
-
-/** 只读校验（面板/测试共用）：目标是否可加点（声明 + 实例值均为 number）。 */
-export function isAllocatable(stores: TruthStores, cid: string, target: string, deps: VarWriteDeps): boolean {
-  try {
-    resolveOriginDecl(deps.template.characterVars, target);
-    const value = readTerminal(stores.characters.get(cid).vars, deps.template.characterVars, `stats.${target}.origin`);
-    return typeof value === "number";
-  } catch {
-    return false;
-  }
-}
-
-/** 可加点属性（面板枚举）：target = stats 下相对路径，origin/max/current 为实例当前值。 */
-export interface AllocatableAttribute {
-  target: string;
-  origin: number;
-  max?: number;
-  current?: number;
-}
-
-/** 枚举 `stats` 子树下所有名为 origin 的 number 末端（有实例才列出；数组分支跳过）。 */
-export function collectAllocatable(template: ContainerDecl, instance: unknown): AllocatableAttribute[] {
-  const stats = template.children["stats"];
-  if (stats === undefined || stats.kind !== "container") return [];
-  const root = isPlainRecord(instance) ? instance["stats"] : undefined;
-  const out: AllocatableAttribute[] = [];
-  walk(stats, root, [], out);
-  return out;
-}
-
-function walk(
-  node: ContainerDecl,
-  instance: unknown,
-  trail: readonly string[],
-  out: AllocatableAttribute[],
-): void {
-  const record = isPlainRecord(instance) ? instance : {};
-  for (const [key, child] of Object.entries(node.children)) {
-    const childInst = record[key];
-    if (child.kind === "container") {
-      walk(child, childInst, [...trail, key], out);
-      continue;
-    }
-    if (key !== "origin" || child.kind !== "terminal" || child.valueType !== "number") continue;
-    if (trail.length === 0) continue;
-    const origin = terminalNumber(childInst);
-    if (origin === undefined) continue;
-    const max = terminalNumber(record["max"]);
-    const current = terminalNumber(record["current"]);
-    out.push({
-      target: trail.join("."),
-      origin,
-      ...(max === undefined ? {} : { max }),
-      ...(current === undefined ? {} : { current }),
-    });
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function terminalNumber(value: unknown): number | undefined {
-  if (!isPlainRecord(value)) return undefined;
-  const raw = value["value"];
-  return typeof raw === "number" ? raw : undefined;
 }

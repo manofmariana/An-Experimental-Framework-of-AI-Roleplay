@@ -93,7 +93,7 @@ export function buildVarsTemplate(): VarsTemplate {
 }
 
 /**
- * 测试世界包的占位符覆盖：出厂模板引用的面板/物品/关系/动作目录四条目，
+ * 测试世界包的占位符覆盖：出厂模板引用的角色面板/GM 面板/物品/关系/动作目录条目，
  * 在测试包里改用测试模板可解析的最小定义（测试世界包没有 stats/items/actions 声明；
  * 生产包的面板路径由各自模板保证，不经过本覆盖）。
  */
@@ -105,6 +105,19 @@ export const TEST_PLACEHOLDER_OVERRIDES: Record<string, unknown> = {
         kind: "entry",
         pass: {
           template: "{characters[*].name}（{characters[*].cid}）地点：{characters[*].location.name}｜等级：{characters[*].level.current}",
+        },
+        separator: "\n\n",
+      },
+    ],
+  },
+  gm_panel: {
+    description: "测试 GM 面板（仅系统字段）",
+    segments: [
+      {
+        kind: "entry",
+        pass: {
+          template:
+            "{characters[*].name}（{characters[*].cid}）地点：{characters[*].location.name}｜等级：{characters[*].level.current}",
         },
         separator: "\n\n",
       },

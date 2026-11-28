@@ -1,7 +1,8 @@
 /** 世界页：世界包选择器 + lorebook 条目表格（增删改、enabled 开关）
  *  + 变量结构区（变量模板声明树编辑 + TAG 附加编辑，双模式：有活跃会话 = 档内副本
  *  （GET /api/session/state/sys 取数，PUT /api/session/state 带 sys 保存，立即生效），
- *  无 = 包基线（PUT 包文件，新会话生效）；模式指示行常显）。
+ *  无 = 包基线（PUT 包文件，新会话生效）；模式指示行常显）
+ *  + 进度配置区（档内模式编辑 progression.json 副本并单键提交；包基线 / 本档无配置只给提示）。
  *  ResourceContext：打开即捕获不可变 ctx
  *  （GET/PUT 全程携带 ?set=——修复「无法编辑非默认包」）；切换包 = 重新捕获 ctx + 重载表单
  *  （旧表单不存活）；保存写打开时捕获的同一 ctx，不重读 picker；界面上持续显示「正在编辑」的包名。 */
@@ -10,7 +11,13 @@ import { createResourceContext } from "../resource-context.js";
 import { createVarDeclEditor, createVarsTagsEditor } from "../views/var-decl-editor.js";
 import { createVarDeclModel } from "../views/var-decl-model.js";
 import { createVarsTagsModel } from "../views/vars-tags-model.js";
-import { STRUCT_MODE_HINT, buildSysSaveBody, isNoActiveSession, savedRevision } from "../views/var-struct-source.js";
+import {
+  STRUCT_MODE_HINT,
+  buildProgressionSaveBody,
+  buildSysSaveBody,
+  isNoActiveSession,
+  savedRevision,
+} from "../views/var-struct-source.js";
 
 export async function renderWorld(root) {
   root.appendChild(el("h2", null, "世界"));
@@ -49,7 +56,7 @@ export async function renderWorld(root) {
   await load(picker.value);
 }
 
-/** 表单整体（lorebook 表格 + 变量结构区）；所有 URL 经捕获的 ctx 构造。 */
+/** 表单整体（lorebook 表格 + 变量结构区 + 进度配置区）；所有 URL 经捕获的 ctx 构造。 */
 async function renderWorldForm(host, ctx) {
   const data = await api(ctx.worldUrl());
 
@@ -135,6 +142,7 @@ async function renderWorldForm(host, ctx) {
   let varsTags;
   let tagNames;
   let baseRevision = 0; // 档内模式乐观并发闸值（保存成功随应答推进）
+  let progression = null; // 档内模式进度配置原文（null = 本档无升级机制）
   try {
     const sysData = await api("/api/session/state/sys");
     mode = "session";
@@ -142,6 +150,7 @@ async function renderWorldForm(host, ctx) {
     varsTags = sysData.varsTags;
     tagNames = Object.keys(sysData.tagRegistry ?? {}); // 档内模式注册表 = 会话 sys 根 tagRegistry
     baseRevision = sysData.baseRevision;
+    progression = sysData.progression ?? null;
   } catch (err) {
     if (!isNoActiveSession(err)) throw err;
     [varsTemplate, varsTags] = await Promise.all([
@@ -204,4 +213,50 @@ async function renderWorldForm(host, ctx) {
   const tagsStatus = el("span", "muted");
   tagsSave.onclick = () => saveStruct("vars-tags", tagsModel.getPayload(), tagsStatus);
   host.append(el("div"), tagsSave, tagsStatus);
+
+  // ---- 进度配置（档内：编辑 progression.json 副本并单键提交；包基线无可改的档内文件） ----
+  host.appendChild(el("h3", null, "进度配置"));
+  if (mode !== "session") {
+    host.appendChild(el("div", "muted", "包基线：直接编辑世界包的 progression.json，新会话生效"));
+    return;
+  }
+  if (progression === null) {
+    host.appendChild(el("div", "muted", "本档没有进度配置（无升级机制）"));
+    return;
+  }
+  host.appendChild(
+    el("div", "muted", "只提交进度配置这一项（单键替换档内 progression.json），不影响变量模板与 TAG 附加。"),
+  );
+  const progressionText = el("textarea", "upgrade-json");
+  progressionText.rows = 16;
+  progressionText.value = JSON.stringify(progression, null, 2);
+  host.appendChild(progressionText);
+  const progressionSave = el("button", "act", "保存进度配置");
+  const progressionStatus = el("span", "muted");
+  progressionSave.onclick = async () => {
+    progressionStatus.textContent = "";
+    let parsed;
+    try {
+      parsed = JSON.parse(progressionText.value);
+    } catch (err) {
+      progressionStatus.textContent = `JSON 解析失败：${err.message}`; // 不发请求
+      return;
+    }
+    try {
+      const resp = await api(
+        "/api/session/state",
+        "PUT",
+        buildProgressionSaveBody({ progression: parsed, baseRevision }),
+      );
+      baseRevision = savedRevision(resp, baseRevision);
+      progressionStatus.textContent = ` ${resp.note}`;
+    } catch (err) {
+      // 档内模式 409 = 会话 revision 已前进：提示重取，不静默覆盖
+      progressionStatus.textContent =
+        err.code === "REVISION_CONFLICT"
+          ? " 保存失败：会话状态已前进，请重新加载本区后再编辑"
+          : ` 保存失败：${err.message}`; // 400 校验错误原样展示
+    }
+  };
+  host.append(progressionSave, progressionStatus);
 }

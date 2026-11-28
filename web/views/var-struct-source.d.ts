@@ -14,4 +14,9 @@ export function buildSysSaveBody(args: {
   baseRevision: number;
 }): { sys: { varsTemplate: unknown; varsTags: unknown }; baseRevision: number };
 
+export function buildProgressionSaveBody(args: {
+  progression: unknown;
+  baseRevision: number;
+}): { sys: { progression: unknown }; baseRevision: number };
+
 export function savedRevision(response: unknown, fallback: number): number;

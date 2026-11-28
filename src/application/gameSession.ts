@@ -107,18 +107,20 @@ import type { ActionRuntime } from "./actionEffects.js";
 import {
   appendSkillVars,
   applySkillDialogue,
-  collectAllocatable,
+  mergeUpgradeAllocations,
   SkillDialogueRoundSchema,
   SkillDialogueSchema,
   skillWritesOfDialogue,
   type SkillDialogue,
   type SkillDialogueRound,
+  type UpgradeAllocationResult,
   type UpgradeRuntime,
   type UpgradeSummary,
 } from "./upgradeEffects.js";
 import { executeUpgradeFlow, type UpgradeSkillFlowResult } from "./upgradeFlow.js";
 import { skillOptionSummary, validateSkillCandidates } from "./skillValidation.js";
 import { compileCharacterSkills } from "../truth/skillsStore.js";
+import { openAllocTargets } from "../vars/progression.js";
 import { ProjectionBuilder, remoteCidsOf } from "./activationContexts.js";
 import { planGmAdjudication } from "./gmEffects.js";
 import {
@@ -667,6 +669,7 @@ export class GameSession {
     pkg: DecisionPackage,
     invitation: ActorInvitationContext | undefined,
     skillFlow?: UpgradeSkillFlowResult,
+    upgradeResolved?: UpgradeAllocationResult[],
   ): ReturnType<typeof planActorDecision> {
     const markers = pkg.markers ?? [];
     const hasAction = markers.some((marker) => marker.type === "action");
@@ -678,8 +681,33 @@ export class GameSession {
       ...(hasAction ? { actionRuntime: this.actionRuntime(truth, cid) } : {}),
       ...(hasUpgrade ? { upgradeRuntime: this.upgradeRuntime(truth) } : {}),
       ...(hasUpgrade && skillFlow !== undefined ? { skillFlow } : {}),
+      ...(upgradeResolved !== undefined ? { upgradeResolved } : {}),
       rollDice: this.rollDice,
     });
+  }
+
+  /**
+   * 编辑重放沿用的加点结果：编辑后 marker 的合并 (target, points) 序列与原 result 完全一致，
+   * 且原记录带可复用 delta 时返回原 allocations；改变点数/目标 = 新请求，返回 undefined 重掷。
+   */
+  private upgradeResolvedForEdit(
+    pkg: DecisionPackage,
+    prior: UpgradeSummary | undefined,
+  ): UpgradeAllocationResult[] | undefined {
+    if (prior === undefined) return undefined;
+    const marker = (pkg.markers ?? []).find((item) => item.type === "upgrade");
+    if (marker === undefined) return undefined;
+    const merged = mergeUpgradeAllocations(marker.allocations);
+    const allocations = prior.allocations;
+    if (merged.length !== allocations.length) return undefined;
+    for (let i = 0; i < merged.length; i += 1) {
+      const item = merged[i]!;
+      const before = allocations[i]!;
+      if (before.target !== item.target || before.points !== item.points) return undefined;
+    }
+    // 旧存档的 allocations 只有 target/points（无 delta）：无法复用，退回重掷
+    if (allocations.some((entry) => typeof entry.delta !== "number")) return undefined;
+    return allocations;
   }
 
   /**
@@ -710,6 +738,7 @@ export class GameSession {
         this.contexts.for({ kind: "character", cid }, { truth: hostTruth, proseWindowTurns: this.proseWindowTurns }),
       display: this.display,
       activationId,
+      rollDice: this.rollDice,
     });
   }
 
@@ -720,6 +749,7 @@ export class GameSession {
     return {
       progression: parsed.progression,
       writeDeps: varWriteDepsOf(parsed, new Set(Object.keys(truth.characters.all()))),
+      rollDice: this.rollDice,
     };
   }
 
@@ -813,8 +843,8 @@ export class GameSession {
           count: progression.skillOptions,
           existingSkills,
           availablePoints: state.bonus,
-          allocatable: collectAllocatable(parsed.template.characterVars, state.vars).map(
-            (attribute) => attribute.target,
+          allocatable: openAllocTargets(progression.allocate, state.vars, state.level).map(
+            (target) => target.label,
           ),
           previousRounds: this.previousSkillRounds(prefix),
           validate: (candidate) =>
@@ -1685,10 +1715,12 @@ export class GameSession {
           isNoticeEntry(entry) ? entry.notice.actor !== cid : isDirectiveEntry(entry) ? true : entry.cid !== cid,
         ),
       });
-      const effects = this.planDecision(draft, cid, pkg, prior?.invitation);
       // 编辑决策包不重跑技能子对话，但保留已有 dialogue/摘要与选中技能（仍带 upgrade 标记时）；
       // 编辑后去掉 upgrade 标记则一并丢弃（旧 effects 已随上方整段反向）。
       const keepsUpgrade = (pkg.markers ?? []).some((marker) => marker.type === "upgrade");
+      // 加点请求未变时复用原投掷（改变点数/目标 = 新请求，重新掷骰）
+      const upgradeResolved = keepsUpgrade ? this.upgradeResolvedForEdit(pkg, prior?.upgrade) : undefined;
+      const effects = this.planDecision(draft, cid, pkg, prior?.invitation, undefined, upgradeResolved);
       const priorDialogue = prior?.upgrade?.dialogue;
       if (keepsUpgrade && effects.upgrade !== undefined && priorDialogue !== undefined) {
         const writeDeps = this.upgradeRuntime(draft).writeDeps;
@@ -1997,7 +2029,14 @@ export class GameSession {
    * commit 成功后重建派生态：邀请投影全量重建 + prepareNextCommand 刷新；
    * phase 不落盘（pipelineInfo 现算，直编改调度变量后下一次查询即反映）。
    */
-  applyDirectEdit(payload: { world?: unknown; characters?: unknown; events?: unknown; prompts?: unknown; placeholders?: unknown; sys?: unknown }): void {
+  applyDirectEdit(payload: {
+    world?: unknown;
+    characters?: unknown;
+    events?: unknown;
+    prompts?: unknown;
+    placeholders?: unknown;
+    sys?: { varsTemplate?: unknown; varsTags?: unknown; progression?: unknown };
+  }): void {
     if (this.llmBusy) throw new Error("LLM 运行中：请等待当前生成结束后再直接编辑");
     if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
       throw new Error("直接编辑载荷必须是对象");
@@ -2017,13 +2056,15 @@ export class GameSession {
 
     // draft 上整体替换（各 store 先校验后落地；任一失败 draft 丢弃，live 零变化）
     const draft = cloneTruth(this.liveTruth());
-    // sys 域：结构编辑档内通道（payload.sys = {varsTemplate?, varsTags?} 部分键）——先并入
-    // draft sys 根再严格解析；解析产物（新模板/注册表）是两份 normalize 的统一基准
+    // sys 域：结构编辑档内通道（payload.sys = {varsTemplate?, varsTags?, progression?} 部分键）——
+    // 先并入 draft sys 根再严格解析；解析产物（新模板/注册表/进度配置）是两份 normalize 的统一基准
     if (payload.sys !== undefined) {
       if (typeof payload.sys !== "object" || payload.sys === null || Array.isArray(payload.sys)) {
-        throw new Error("sys 必须是对象（{varsTemplate?, varsTags?}）");
+        throw new Error("sys 必须是对象（{varsTemplate?, varsTags?, progression?}）");
       }
-      draft.sys.replaceStructs(payload.sys as { varsTemplate?: unknown; varsTags?: unknown; tagRegistry?: unknown });
+      draft.sys.replaceStructs(
+        payload.sys as { varsTemplate?: unknown; varsTags?: unknown; progression?: unknown; tagRegistry?: unknown },
+      );
     }
     const parsedSys = parseSys(draft.sys.saveData());
     // TAG 名称校验上下文（与 GM deltas 同口径：注册名集合 + 开放类别声明；

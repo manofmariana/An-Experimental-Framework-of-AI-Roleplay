@@ -6,8 +6,59 @@
     { "untilLevel": null, "perLevel": 100 }
   ],
   "pointsPerLevel": 3,
-  "perPoint": 1,
   "downgrade": "keep",
   "skillOptions": 2,
-  "skillChoices": 1
+  "skillChoices": 1,
+  "allocate": {
+    "targets": [
+      {
+        "id": "HP",
+        "label": "生命",
+        "path": "stats.HP.origin",
+        "mode": { "kind": "dice", "expr": "1d8" }
+      },
+      {
+        "id": "MP",
+        "label": "法力",
+        "path": "stats.MP.origin",
+        "mode": { "kind": "fixed", "value": 5 }
+      },
+      {
+        "id": "ATKP",
+        "label": "物攻",
+        "path": "stats.ATKP.origin",
+        "mode": { "kind": "fixed", "value": 1 }
+      },
+      {
+        "id": "ATKM",
+        "label": "魔攻",
+        "path": "stats.ATKM.origin",
+        "mode": { "kind": "fixed", "value": 1 }
+      },
+      {
+        "id": "DEFP",
+        "label": "物防",
+        "path": "stats.DEFP.origin",
+        "mode": { "kind": "fixed", "value": 1 }
+      },
+      {
+        "id": "DEFM",
+        "label": "魔防",
+        "path": "stats.DEFM.origin",
+        "mode": { "kind": "fixed", "value": 1 }
+      },
+      {
+        "id": "PENP",
+        "label": "物穿",
+        "path": "stats.PENP.origin",
+        "mode": { "kind": "fixed", "value": 1 }
+      },
+      {
+        "id": "PENM",
+        "label": "法穿",
+        "path": "stats.PENM.origin",
+        "mode": { "kind": "fixed", "value": 1 }
+      }
+    ]
+  }
 }

@@ -246,7 +246,7 @@ function openUpgradeDialog() {
   if (progressionInfo?.enabled !== true || player === null || player.canUpgrade !== true) return;
   openUpgradePanel({
     el,
-    data: { ...player, perPoint: progressionInfo.perPoint },
+    data: player,
     mountModal: (overlay) => document.body.appendChild(overlay),
     trackModal,
     onConfirm: (allocations) => {

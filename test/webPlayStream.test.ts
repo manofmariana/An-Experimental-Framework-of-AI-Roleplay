@@ -210,6 +210,33 @@ describe("play-stream 玩家卡（与 NPC 决策卡同一分节渲染）", () =>
     assert.deepEqual(sectionTexts(failed, "升级"), ["耗费 1 点 · 剩余 2 点 · 等级 2 · 技能 第 1 轮：未获得（技能生成失败）"]);
   });
 
+  it("升级摘要分节：逐条加点结果（骰子面值 / 负数 delta）；旧 result 无 allocations 不追加", () => {
+    const { view } = makeStream();
+    const withAllocations = {
+      level: 3,
+      spent: 3,
+      remaining: 7,
+      allocations: [
+        { target: "HP", points: 3, delta: 14, rolls: [3, 5, 6] },
+        { target: "STA", points: 2, delta: -3 },
+        { target: "MP", points: 1, delta: 5, rolls: [] },
+      ],
+      skills: { rounds: [] },
+    };
+    const card = view.playerCard(JSON.stringify({ dialogue: "变强。", inner: "突破" }), 5, undefined, withAllocations) as FakeEl;
+    assert.deepEqual(sectionTexts(card, "升级"), [
+      "HP +14（3/5/6） · STA -3 · MP +5 · 耗费 3 点 · 剩余 7 点 · 等级 3",
+    ]);
+
+    const legacy = view.playerCard(JSON.stringify({ dialogue: "变强。", inner: "突破" }), 6, undefined, {
+      level: 2,
+      spent: 1,
+      remaining: 2,
+      skills: { rounds: [] },
+    }) as FakeEl;
+    assert.deepEqual(sectionTexts(legacy, "升级"), ["耗费 1 点 · 剩余 2 点 · 等级 2"]);
+  });
+
   it("升级子对话面板：历史卡逐轮候选/选择；当前步给重开编辑工具", () => {
     const upgrade = {
       level: 2,

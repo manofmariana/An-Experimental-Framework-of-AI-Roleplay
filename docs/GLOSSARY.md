@@ -36,8 +36,21 @@ _Avoid_: 裸"等级"——三义词必须区分：角色等级 / 地点等级 / 
 _Avoid_: 把经验当系统字段；把经验当等级；把经验当累计总经验（旧口径）
 
 **Bonus（可分配点数）**:
-角色系统字段（number，已发未花，开局 0），**唯一点数账本**。只在 `level.current` 被程序写入且增加时发放：`credit = floor(newLevel − max(oldLevel, upgraded)) × pointsPerLevel`，`credit > 0` 才累加；升级标记结算时从 bonus 扣除花费。不在 manifest 中，状态直编不自动发点。1 点按全局 `perPoint` 换算为属性增量。**bonus 不是升级入口条件**（入口只看 `current > upgraded`，加点额度才受 bonus 约束）：`bonus > 0` 时 tags 池 union 的 `has_bonus` 项把系统 TAG `bonus` 并入池，只门控余额播报段。
-_Avoid_: 经验（经验是作者变量，见 Experience）；属性点（点数是预算，属性增量经 perPoint 换算）；把 bonus 当从动值（它是存储账本）
+角色系统字段（number，已发未花，开局 0），**唯一点数账本**。只在 `level.current` 被程序写入且增加时发放：`credit = floor(newLevel − max(oldLevel, upgraded)) × pointsPerLevel`，`credit > 0` 才累加；升级标记结算时从 bonus 扣除花费。不在 manifest 中，状态直编不自动发点。1 点的增量由加点目标表的 `mode` 决定（缺 `allocate` 的旧口径才用全局 `perPoint` 换算，见 DESIGN §3.6）。**bonus 不是升级入口条件**（入口只看 `current > upgraded`，加点额度才受 bonus 约束）：`bonus > 0` 时 tags 池 union 的 `has_bonus` 项把系统 TAG `bonus` 并入池，只门控余额播报段。
+_Avoid_: 经验（经验是作者变量，见 Experience）；属性点（点数是预算，属性增量由加点目标表换算）；把 bonus 当从动值（它是存储账本）
+
+**Allocation Target（加点目标）**:
+`progression.json` 的 `allocate.targets` 条目 `{id, path, label?, mode, gate?}`：`id` 是升级标记与面板的寻址键，`path` = `characters.{cid}.vars.` 下的点分路径（任意可写 number 末端，不限于 stats；从动变量不可作目标）。缺 `allocate` 的档沿用 stats 下 origin 全集的旧口径。结算与面板见 `DESIGN.md` §3.6。
+_Avoid_: 把 target 当路径（target 是 id）；把可加点范围硬编码为 stats/origin
+
+**Allocation Mode（加点模式）**:
+每个目标按点的换算：`fixed` = 1 点固定加 `value`；`dice` = 1 点掷一次 `expr`，增量 = 各次总和。同一个升级步内骰子只掷一次（预览副本算出、live 复用）。见 `DESIGN.md` §3.6。
+
+**Allocation Gate（加点门控）**:
+`gate = {tags?, minLevel?}`（AND）：`tags` 所列每个名称都出现在角色 `tags` 池里（池 = 模板 union 的从动结果，来源由 union 项决定：自身 attachtags / 指定子树 / 系统项；技能、物品、装备的 attachtags 只有被 union 纳入才算）；`minLevel` 要求当前等级达到门槛。锁定目标面板置灰，带该目标的升级标记整步拒绝。见 `DESIGN.md` §3.6。
+
+**Numeric Shape（数值形态：资源型/成长型）**:
+作者按用途声明的数值形态——资源型 = `origin`（加点落位）/`max`（从动）/`current`（运行值）；不可加成长型 = `origin`（开局值）/`current`（从动）；可加成长型 = `origin`（原始值）/`theory`（从动）/`real`（加点落位与生效值）。框架不校验形状，加点只落 `origin` 或 `real`，GM 直调只应写 `current`。见 `DESIGN.md` §3.6。
 
 **Location（地点）**:
 结构化变量 `{name, level}`——name 是 GM 裁决时经 deltas 写入的自由文本（`characters.{cid}.location` 整体 `=` 替换，name 非空、level 非负；以世界包为参考、提示词管理），level 是地点等级（Location Level）。同步组的"同地"判定按 name；写入后 tags 池随 location 重算。
@@ -179,7 +192,7 @@ _Avoid_: 把目录当机械定义（公式/效果就在元素内）；在提示�
 _Avoid_: 把技能当公共数据（技能随人 = 认知隔离）；把技能生成当确定性代码；让技能与动作名不一致；逐轮落盘
 
 **Skill Dialogue（技能子对话）**:
-一次升级事件内跨若干轮的「生成候选 → 选择」对话，**不占 seq**。数据形状 = `result.upgrade.dialogue = {cid, rounds: [{options（完整 skill/action 定义）, chosen, note?, generationRaw?, choiceRaw?}]}`：每轮候选与选择/放弃/失败原因都留档，`skills.rounds` 只是其展示摘要。**选择与写入同属升级步**：选中技能/同名动作在该步内追加，与加点、`upgraded` 及该步其它 changes 一次提交；回滚该步即整体撤销。升级步成为当前步后（回滚到该步），面板可「回到生成前/选择前」重新生成/选择、让 NPC 重新输出契约或直接编辑候选与选择；「应用」= step-edit：反向该步原有技能/动作段 → 按新对话校验并重放 → `commitTruth` 一次提交（revision+1、不新增 seq），加点/upgraded/动作等其它 changes 原样保留。生成/选择的 LLM 调用复用 `skill.generate` / `character.upgrade`，重开时记在升级步的 seq 下（不影响流水线）。
+一次升级事件内跨若干轮的「生成候选 → 选择」对话，**不占 seq**。数据形状 = `result.upgrade.dialogue = {cid, rounds: [{options（完整 skill/action 定义）, chosen, note?, generationRaw?, choiceRaw?}]}`：每轮候选与选择/放弃/失败原因都留档，`skills.rounds` 只是其展示摘要。**选择与写入同属升级步**：选中技能/同名动作在该步内追加，与加点、`upgraded` 及该步其它 changes 一次提交；回滚该步即整体撤销。升级步成为当前步后（回滚到该步），面板可逐轮重新生成、编辑候选、用下拉直接改写本轮选择（含放弃）、让 NPC 重新输出契约；「应用」= step-edit：反向该步原有技能/动作段 → 按新对话校验并重放 → `commitTruth` 一次提交（revision+1、不新增 seq），加点/upgraded/动作等其它 changes 原样保留。生成/选择的 LLM 调用复用 `skill.generate` / `character.upgrade`，重开时记在升级步的 seq 下（不影响流水线）。
 _Avoid_: 把子对话当独立步（会占 seq、暴露半升级）；把技能写入推迟到下一步（同一升级事件横跨两个 StepChanges，回滚口径断裂）；把重生成结果直接写 live
 
 **Skill Choice（技能选择请求/应答）**:

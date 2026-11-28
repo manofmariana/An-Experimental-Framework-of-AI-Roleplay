@@ -27,6 +27,7 @@ import {
   appendSkillVars,
   executeUpgradeMarker,
   skillWritesOfDialogue,
+  type UpgradeAllocationResult,
   type UpgradeRuntime,
   type UpgradeSummary,
 } from "./upgradeEffects.js";
@@ -60,6 +61,8 @@ export interface ActorDecisionContext {
   upgradeRuntime?: UpgradeRuntime;
   /** 技能线结果（升级流程编排产物：候选摘要 + 选中的待写入技能；无技能流程时省略）。 */
   skillFlow?: UpgradeSkillFlowResult;
+  /** 编辑重放沿用的原加点结果（加点请求未变；技能线结果优先）。 */
+  upgradeResolved?: UpgradeAllocationResult[];
   rollDice: DicePort;
 }
 
@@ -248,10 +251,12 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
   let upgrade: UpgradeSummary | undefined;
   if (upgradeMarker !== undefined) {
     if (ctx.upgradeRuntime === undefined) throw new Error("升级标记缺少结算依赖（upgradeRuntime）：拒绝该步");
+    const resolved = ctx.skillFlow?.allocations ?? ctx.upgradeResolved;
     const result = executeUpgradeMarker(draft, {
       cid: ctx.cid,
       marker: upgradeMarker,
       runtime: ctx.upgradeRuntime,
+      ...(resolved !== undefined ? { resolved } : {}),
     });
     changes.push(...result.changes);
     upgrade = result.upgrade;

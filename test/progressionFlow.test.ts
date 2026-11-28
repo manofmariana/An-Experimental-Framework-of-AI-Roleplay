@@ -172,8 +172,133 @@ describe("进度：等级内相对经验 → 溢出升级", () => {
       level: 10,
       spent: 2,
       remaining: 25,
-      allocations: [{ target: "HP", points: 2 }],
+      allocations: [{ target: "HP", points: 2, delta: 4 }],
     });
+  });
+
+  it("显式 dice 目标：逐点掷骰，rolls/delta 进入摘要且只掷一次", async () => {
+    const worldId = setupWorld("dice", {
+      ...PROGRESSION,
+      allocate: { targets: [{ id: "HP", path: "stats.HP.origin", mode: { kind: "dice", expr: "1d6" } }] },
+    });
+    const upgradeRolls: number[] = [];
+    const session = h.makeSession(`run-progress-dice-${process.pid}`, worldId, {
+      gmIntervalCycles: 1,
+      gm: [grantExp(90), grantExp(90)],
+      // 先攻/其它公式用 d20 等面：一律 1；升级 1d6 才依序给 3、4（重复掷骰会让队列变长）
+      options: {
+        rollDice: (face) => {
+          if (face !== 6) return 1;
+          const value = upgradeRolls.length === 0 ? 3 : 4;
+          upgradeRolls.push(value);
+          return value;
+        },
+      },
+    });
+    session.setPauseOptions(PAUSE_AFTER_GM);
+    await runGmStep(session);
+    await session.continuePipeline();
+    await session.handlePlayerInput(
+      JSON.stringify({
+        inner: "骰子加点",
+        dialogue: "加点。",
+        markers: [{ type: "upgrade", allocations: [{ target: "HP", points: 2 }] }],
+      }),
+    );
+    const state = h.charState(session, "C0");
+    const hp = (state.vars["stats"] as { HP: { origin: { value: number } } }).HP.origin.value;
+    assert.equal(hp, 8, "origin 1 + 1d6(3,4) = 8");
+    assert.deepEqual(upgradeRolls, [3, 4], "一次升级步只消费两点骰子");
+    const playerStep = session.getArchive().filter((entry) => entry.kind === "player").at(-1);
+    const upgrade = (playerStep?.result as { upgrade?: { allocations: unknown[] } }).upgrade;
+    assert.deepEqual(upgrade?.allocations, [{ target: "HP", points: 2, delta: 7, rolls: [3, 4] }]);
+  });
+
+  it("编辑重放：加点请求未变时复用原投掷（不重掷）", async () => {
+    const worldId = setupWorld("edit-dice", {
+      ...EVENT_ONLY_PROGRESSION,
+      allocate: { targets: [{ id: "HP", path: "stats.HP.origin", mode: { kind: "dice", expr: "1d6" } }] },
+    });
+    const upgradeRolls: number[] = [];
+    let initiativeRolls = 0;
+    const session = h.makeSession(`run-progress-edit-dice-${process.pid}`, worldId, {
+      gmIntervalCycles: 3,
+      options: {
+        // 先攻 d20 第 1 颗 20 = 玩家先手；升级 1d6 才依序给 3、4（重掷会让队列变长）
+        rollDice: (face) => {
+          if (face === 6) {
+            const value = upgradeRolls.length === 0 ? 3 : 4;
+            upgradeRolls.push(value);
+            return value;
+          }
+          if (face === 20) {
+            initiativeRolls += 1;
+            return initiativeRolls === 1 ? 20 : 1;
+          }
+          return 1;
+        },
+      },
+    });
+    session.setPauseOptions({ everyStep: true, beforeGm: false, afterGm: false, afterProse: false });
+    const characters = JSON.parse(JSON.stringify(session.getState().characters)) as Record<
+      string,
+      Record<string, unknown>
+    >;
+    characters["C0"]!["level"] = { current: 5, upgraded: 3 };
+    characters["C0"]!["bonus"] = 12;
+    session.applyDirectEdit({ characters });
+    const decision = JSON.stringify({
+      inner: "骰子加点",
+      dialogue: "加点。",
+      markers: [{ type: "upgrade", allocations: [{ target: "HP", points: 2 }] }],
+    });
+    const hpOrigin = (): number =>
+      (h.charState(session, "C0").vars["stats"] as { HP: { origin: { value: number } } }).HP.origin.value;
+    const allocations = (): unknown[] | undefined =>
+      (
+        session.getPipelineCurrent()?.result as
+          | { upgrade?: { allocations?: unknown[] } }
+          | null
+          | undefined
+      )?.upgrade?.allocations;
+
+    await session.handlePlayerInput(decision);
+    assert.equal(hpOrigin(), 8, "origin 1 + 1d6(3,4)");
+    assert.deepEqual(allocations(), [{ target: "HP", points: 2, delta: 7, rolls: [3, 4] }]);
+
+    session.editResult(decision);
+    assert.equal(hpOrigin(), 8, "编辑同一加点请求复用原投掷");
+    assert.deepEqual(allocations(), [{ target: "HP", points: 2, delta: 7, rolls: [3, 4] }]);
+    assert.deepEqual(upgradeRolls, [3, 4], "原步与编辑重放合计只消费两点骰子");
+  });
+
+  it("gate 未满足：整步拒绝且错误说明未启用", async () => {
+    const worldId = setupWorld("gate", {
+      ...EVENT_ONLY_PROGRESSION,
+      allocate: { targets: [{ id: "HP", path: "stats.HP.origin", gate: { minLevel: 10 } }] },
+    });
+    const session = makeSession("gate", worldId, []);
+    const characters = JSON.parse(JSON.stringify(session.getState().characters)) as Record<
+      string,
+      Record<string, unknown>
+    >;
+    characters["C0"]!["level"] = { current: 5, upgraded: 1 };
+    characters["C0"]!["bonus"] = 12;
+    session.applyDirectEdit({ characters });
+    await session.continuePipeline();
+    const before = JSON.stringify(session.getState());
+    await assert.rejects(
+      () =>
+        session.handlePlayerInput(
+          JSON.stringify({
+            inner: "未解锁",
+            dialogue: "加点。",
+            markers: [{ type: "upgrade", allocations: [{ target: "HP", points: 1 }] }],
+          }),
+        ),
+      /未启用/,
+    );
+    assert.equal(JSON.stringify(session.getState()), before, "失败步零副作用");
   });
 
   it("GM deltas 写 level.current = 第二条发点路径（等级增加才发、同级重写不重复）", async () => {

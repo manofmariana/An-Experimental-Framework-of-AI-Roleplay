@@ -166,6 +166,7 @@ describe("升级子对话：玩家交互选择", () => {
     assert.equal(requests[0]!.totalRounds, 1);
     assert.equal(h.calls.filter((call) => call.agent === "character:C0:upgrade").length, 0, "玩家不调角色选择契约");
     assert.equal(currentResult(session).upgrade.skills.rounds[0].chosen, "灵光");
+    assert.deepEqual(currentResult(session).upgrade.allocations, [{ target: "HP", points: 1, delta: 2 }]);
     assert.equal(terminalValue(skillsOf(session)[0]!["name"]), "灵光", "技能与加点同一步提交");
   });
 });

@@ -160,9 +160,9 @@ export const ActionMarkerSchema = z
 export type ActionMarker = z.infer<typeof ActionMarkerSchema>;
 
 /**
- * 升级标记：把已兑现等级对应的可分配点数花到属性 origin 上。
+ * 升级标记：把已兑现等级对应的可分配点数花到档内配置的加点目标上。
  * 结算在决策规划器内（与台词/动作同批、先于动作），不产生独立步骤；
- * 目标名 = stats 子树下的相对路径（如 HP / magic.fire），映射到 `vars.stats.<target>.origin`。
+ * 目标名 = progression 加点目标表的 id（解析到该目标配置的 vars 相对路径与每点增量模式）。
  * 至多一个；可与任何其它标记共存。
  */
 export const UpgradeAllocationSchema = z

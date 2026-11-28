@@ -180,11 +180,23 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     return cardSection("动作", el("div", "card-action", text));
   }
 
-  /** 升级摘要分节（加点耗费 + 余额 + 逐轮技能结果：选中/放弃/失败原因；无升级返回 null）。 */
+  /** 升级摘要分节（逐条加点结果 + 耗费/余额/等级 + 逐轮技能结果；无升级返回 null）。 */
   function upgradeSummarySection(upgrade) {
     if (upgrade === null || typeof upgrade !== "object") return null;
     if (typeof upgrade.spent !== "number" || typeof upgrade.remaining !== "number") return null;
-    const parts = [`耗费 ${upgrade.spent} 点`, `剩余 ${upgrade.remaining} 点`];
+    const parts = [];
+    // 加点结果：target +delta（骰子模式附投骰面值）；旧 result 无 allocations 时保持原格式
+    const allocations = Array.isArray(upgrade.allocations) ? upgrade.allocations : [];
+    for (const item of allocations) {
+      if (item === null || typeof item !== "object") continue;
+      if (typeof item.target !== "string" || typeof item.delta !== "number") continue;
+      const rolls =
+        Array.isArray(item.rolls) && item.rolls.length > 0 && item.rolls.every((n) => typeof n === "number")
+          ? `（${item.rolls.join("/")}）`
+          : "";
+      parts.push(`${item.target} ${item.delta >= 0 ? "+" : ""}${item.delta}${rolls}`);
+    }
+    parts.push(`耗费 ${upgrade.spent} 点`, `剩余 ${upgrade.remaining} 点`);
     if (typeof upgrade.level === "number") parts.push(`等级 ${upgrade.level}`);
     const skills = upgrade.skills;
     const rounds = skills !== null && typeof skills === "object" && Array.isArray(skills.rounds) ? skills.rounds : [];

@@ -173,12 +173,12 @@
     ]
   },
   "upgrade_notice": {
-    "description": "升级语法（level.upgraded 末端带 upgrade TAG：仅当角色有未处理等级时整段可见；文案不引用余额）",
+    "description": "升级语法（level.upgraded 末端带 upgrade TAG：仅当角色有未处理等级时整段可见；文案不引用余额；target 取加点目标 id，每点按目标模式的换算生效，未启用属性不可加点）",
     "segments": [
       {
         "kind": "entry",
         "pass": {
-          "template": "# 升级（你有待处理的等级）\n等级 {characters[*].level.current}（已处理 {characters[*].level.upgraded}）\n要加点，就在本轮 markers 里追加一条：{\"type\":\"upgrade\",\"allocations\":[{\"target\":\"<属性名>\",\"points\":<正整数>}]}。target 取属性面板里的名字（如 HP）。一次处理全部待处理等级：程序先结算加点，再在同一子对话内按等级差连续处理若干轮技能选择，然后才进入动作。\n"
+          "template": "# 升级（你有待处理的等级）\n等级 {characters[*].level.current}（已处理 {characters[*].level.upgraded}）\n要加点，就在本轮 markers 里追加一条：{\"type\":\"upgrade\",\"allocations\":[{\"target\":\"<属性 id>\",\"points\":<正整数>}]}。target 取加点面板里的属性 id（如 HP、ATKP），每点按面板标注的换算生效（如 HP 每点 1d8）。一次处理全部待处理等级：程序先结算加点，再在同一子对话内按等级差连续处理若干轮技能选择，然后才进入动作。未启用的属性不能加点。\n"
         }
       }
     ]
@@ -206,12 +206,24 @@
     ]
   },
   "character_panel": {
-    "description": "角色面板（文本）：身份/地点/等级/反应/属性/固有 TAG；角色读者 = 自身，GM = 全体",
+    "description": "角色面板（文本）：身份/地点/等级/反应/属性（基础/上限/当前）/固有 TAG；角色读者 = 自身（角色决策、技能生成、升级）",
     "segments": [
       {
         "kind": "entry",
         "pass": {
           "template": "{characters[*].name}（{characters[*].cid}）\n性别：{characters[*].gender}｜年龄：{characters[*].age}\n性格：{characters[*].personality}\n地点：{characters[*].location.name}（地点等级 {characters[*].location.level}）\n反应：{characters[*].reaction}｜等级：{characters[*].level.current}｜全知权重：{characters[*].omniscience}\n属性（基础/上限/当前）：HP {characters[*].stats.HP.origin}/{characters[*].stats.HP.max}/{characters[*].stats.HP.current}｜MP {characters[*].stats.MP.origin}/{characters[*].stats.MP.max}/{characters[*].stats.MP.current}｜ATKP {characters[*].stats.ATKP.origin}/{characters[*].stats.ATKP.max}/{characters[*].stats.ATKP.current}｜ATKM {characters[*].stats.ATKM.origin}/{characters[*].stats.ATKM.max}/{characters[*].stats.ATKM.current}｜DEFP {characters[*].stats.DEFP.origin}/{characters[*].stats.DEFP.max}/{characters[*].stats.DEFP.current}｜DEFM {characters[*].stats.DEFM.origin}/{characters[*].stats.DEFM.max}/{characters[*].stats.DEFM.current}｜PENP {characters[*].stats.PENP.origin}/{characters[*].stats.PENP.max}/{characters[*].stats.PENP.current}｜PENM {characters[*].stats.PENM.origin}/{characters[*].stats.PENM.max}/{characters[*].stats.PENM.current}\n固有 TAG：{characters[*].attachtags}"
+        },
+        "separator": "\n\n"
+      }
+    ]
+  },
+  "gm_panel": {
+    "description": "GM 角色面板（文本）：身份/地点/等级/反应/属性上限与当前（不写基础值 origin）/固有 TAG；GM = 全体",
+    "segments": [
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "{characters[*].name}（{characters[*].cid}）\n性别：{characters[*].gender}｜年龄：{characters[*].age}\n性格：{characters[*].personality}\n地点：{characters[*].location.name}（地点等级 {characters[*].location.level}）\n反应：{characters[*].reaction}｜等级：{characters[*].level.current}｜全知权重：{characters[*].omniscience}\n属性（上限/当前）：HP {characters[*].stats.HP.max}/{characters[*].stats.HP.current}｜MP {characters[*].stats.MP.max}/{characters[*].stats.MP.current}｜ATKP {characters[*].stats.ATKP.max}/{characters[*].stats.ATKP.current}｜ATKM {characters[*].stats.ATKM.max}/{characters[*].stats.ATKM.current}｜DEFP {characters[*].stats.DEFP.max}/{characters[*].stats.DEFP.current}｜DEFM {characters[*].stats.DEFM.max}/{characters[*].stats.DEFM.current}｜PENP {characters[*].stats.PENP.max}/{characters[*].stats.PENP.current}｜PENM {characters[*].stats.PENM.max}/{characters[*].stats.PENM.current}\n固有 TAG：{characters[*].attachtags}"
         },
         "separator": "\n\n"
       }

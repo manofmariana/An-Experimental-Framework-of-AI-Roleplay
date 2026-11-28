@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { compileProgression, consumeExp, expToNext, settleLevelChange } from "../src/vars/progression.js";
-import { collectAllocatable } from "../src/application/upgradeEffects.js";
+import { compileFormula } from "../src/shared/formula.js";
+import {
+  allocDeltaOf,
+  compileProgression,
+  consumeExp,
+  expToNext,
+  gateState,
+  settleLevelChange,
+} from "../src/vars/progression.js";
 import { parseVarsTemplate, type VarsTemplate } from "../src/vars/template.js";
 import { TEST_VARS_TEMPLATE_RAW } from "./builders/index.js";
 
@@ -25,6 +32,21 @@ function templateWithExp(): VarsTemplate {
     children: {
       HP: { children: { origin: "number", max: "number", current: "number" } },
       magic: { children: { fire: { children: { origin: "number" } } } },
+    },
+  };
+  return parseVarsTemplate(raw);
+}
+
+/** stats.MP.origin 是从动末端（formula），用于拒绝用例。 */
+function templateWithDerivedOrigin(): VarsTemplate {
+  const raw = JSON.parse(JSON.stringify(TEST_VARS_TEMPLATE_RAW)) as {
+    character: { children: Record<string, unknown> };
+  };
+  raw.character.children["exp"] = "number";
+  raw.character.children["stats"] = {
+    children: {
+      HP: { children: { origin: "number" } },
+      MP: { children: { origin: { valueType: "number", formula: { expr: "1" } } } },
     },
   };
   return parseVarsTemplate(raw);
@@ -66,20 +88,192 @@ describe("经验曲线：等级内相对经验", () => {
   });
 });
 
-describe("可加点属性枚举", () => {
-  it("只列 stats 下名为 origin 的 number 末端（有实例），带 max/current 同层值", () => {
-    const tpl = templateWithExp();
-    const instance = {
-      stats: {
-        HP: { origin: { value: 10, tags: [] }, max: { value: 20, tags: [] }, current: { value: 15, tags: [] } },
-        magic: { fire: { origin: { value: 3, tags: [] } } },
-      },
-    };
-    assert.deepEqual(collectAllocatable(tpl.characterVars, instance), [
-      { target: "HP", origin: 10, max: 20, current: 15 },
-      { target: "magic.fire", origin: 3 },
+describe("加点目标表", () => {
+  it("缺 allocate = legacy 展开 stats 子树的 origin 末端（perPoint 为每点增量）", () => {
+    const cfg = compileProgression({ ...CONFIG, perPoint: 2 }, templateWithExp());
+    assert.deepEqual(cfg.allocate, [
+      { id: "HP", path: "stats.HP.origin", label: "HP", mode: { kind: "fixed", value: 2 } },
+      { id: "magic.fire", path: "stats.magic.fire.origin", label: "magic.fire", mode: { kind: "fixed", value: 2 } },
     ]);
-    assert.deepEqual(collectAllocatable(tpl.characterVars, {}), []);
+  });
+
+  it("legacy 展开跳过从动 origin（不可写目标）", () => {
+    const cfg = compileProgression(CONFIG, templateWithDerivedOrigin());
+    assert.deepEqual(cfg.allocate, [
+      { id: "HP", path: "stats.HP.origin", label: "HP", mode: { kind: "fixed", value: 1 } },
+    ]);
+  });
+
+  it("显式 targets：label/mode 缺省补齐，dice 公式编译为无变量闭包，gate 规范化", () => {
+    const cfg = compileProgression(
+      {
+        ...CONFIG,
+        allocate: {
+          targets: [
+            { id: "HP", path: "stats.HP.origin", label: "生命", mode: { kind: "dice", expr: "1d8" } },
+            { id: "MP", path: "stats.magic.fire.origin" },
+            { id: "PENP", path: "stats.HP.current", mode: { kind: "fixed", value: -1 }, gate: { minLevel: 10 } },
+          ],
+        },
+      },
+      templateWithExp(),
+    );
+    assert.equal(cfg.allocate.length, 3);
+    const hp = cfg.allocate[0]!;
+    assert.equal(hp.label, "生命");
+    assert.equal(hp.mode.kind, "dice");
+    assert.deepEqual(hp.expr?.variables, []);
+    assert.equal(hp.expr?.evaluate({}, () => 6), 6);
+    const mp = cfg.allocate[1]!;
+    assert.equal(mp.label, "MP");
+    assert.deepEqual(mp.mode, { kind: "fixed", value: 1 });
+    const penp = cfg.allocate[2]!;
+    assert.deepEqual(penp.gate, { tags: [], minLevel: 10 });
+  });
+
+  it("path 未声明/容器/非 number 末端 一律拒装", () => {
+    const tpl = templateWithExp();
+    const compile = (targets: unknown[]) => () =>
+      compileProgression({ ...CONFIG, allocate: { targets } }, tpl);
+    assert.throws(compile([{ id: "HP", path: "stats.nosuch.origin" }]), /progression\.json：.*未在变量模板中声明/);
+    assert.throws(compile([{ id: "HP", path: "stats.HP" }]), /必须解析到 number 末端/);
+    assert.throws(compile([{ id: "HP", path: "stats.magic" }]), /必须解析到 number 末端/);
+  });
+
+  it("从动末端不可作为加点目标", () => {
+    assert.throws(
+      () =>
+        compileProgression(
+          { ...CONFIG, allocate: { targets: [{ id: "MP", path: "stats.MP.origin" }] } },
+          templateWithDerivedOrigin(),
+        ),
+      /从动变量不可作为加点目标/,
+    );
+  });
+
+  it("gate.tags 要求模板声明 tags 池（否则门控永远打不开）", () => {
+    const tpl = templateWithExp();
+    delete tpl.characterVars.children["tags"];
+    assert.throws(
+      () =>
+        compileProgression(
+          {
+            ...CONFIG,
+            allocate: { targets: [{ id: "HP", path: "stats.HP.origin", gate: { tags: ["aud"] } }] },
+          },
+          tpl,
+        ),
+      /使用 gate\.tags 需要变量模板声明 tags 池/,
+    );
+  });
+
+  it("id 表内唯一；dice 表达式不得含变量标识符", () => {
+    const tpl = templateWithExp();
+    assert.throws(
+      () =>
+        compileProgression(
+          {
+            ...CONFIG,
+            allocate: {
+              targets: [
+                { id: "HP", path: "stats.HP.origin" },
+                { id: "HP", path: "stats.magic.fire.origin" },
+              ],
+            },
+          },
+          tpl,
+        ),
+      /id 重复/,
+    );
+    assert.throws(
+      () =>
+        compileProgression(
+          {
+            ...CONFIG,
+            allocate: { targets: [{ id: "HP", path: "stats.HP.origin", mode: { kind: "dice", expr: "1d6 + atk" } }] },
+          },
+          tpl,
+        ),
+      /含变量标识符/,
+    );
+  });
+
+  it("path 表内唯一", () => {
+    assert.throws(
+      () =>
+        compileProgression(
+          {
+            ...CONFIG,
+            allocate: {
+              targets: [
+                { id: "HP", path: "stats.HP.origin" },
+                { id: "HP2", path: "stats.HP.origin" },
+              ],
+            },
+          },
+          templateWithExp(),
+        ),
+      /progression\.json：allocate\.targets 的 path 重复/,
+    );
+  });
+});
+
+describe("加点目标门槛 gateState", () => {
+  it("缺省 gate = 恒启用；minLevel 未达给出文案", () => {
+    assert.deepEqual(gateState(undefined, {}, { current: 1 }), { open: true });
+    assert.deepEqual(gateState({ tags: [], minLevel: 10 }, {}, { current: 5 }), {
+      open: false,
+      reason: "需要等级 10",
+    });
+    assert.deepEqual(gateState({ tags: [], minLevel: 10 }, {}, { current: 10 }), { open: true });
+  });
+
+  it("tags 池命中（外壳与裸数组都兼容）", () => {
+    const pool = { tags: { value: ["aud", "怒气值"], tags: [] } };
+    assert.deepEqual(gateState({ tags: ["aud", "怒气值"] }, pool, { current: 1 }), { open: true });
+    assert.deepEqual(gateState({ tags: ["aud"] }, { tags: ["aud"] }, { current: 1 }), { open: true });
+    assert.deepEqual(gateState({ tags: ["怒气值", "missing"] }, pool, { current: 1 }), {
+      open: false,
+      reason: "需要 TAG：missing",
+    });
+  });
+
+  it("不再看原始 attachtags：未进 tags 池 = 未持有", () => {
+    const vars = {
+      attachtags: { value: ["怒气值"], tags: [] },
+      tags: { value: ["aud"], tags: [] },
+      slot: { inner: { attachtags: ["怒气值"] } },
+    };
+    assert.deepEqual(gateState({ tags: ["怒气值"] }, vars, { current: 1 }), {
+      open: false,
+      reason: "需要 TAG：怒气值",
+    });
+  });
+
+  it("同时不满足：两段 reason 用「；」连接", () => {
+    assert.deepEqual(gateState({ tags: ["怒气值"], minLevel: 10 }, { tags: ["aud"] }, { current: 5 }), {
+      open: false,
+      reason: "需要等级 10；需要 TAG：怒气值",
+    });
+  });
+});
+
+describe("allocDeltaOf（每点增量）", () => {
+  const fixed = { id: "HP", path: "stats.HP.origin", label: "HP", mode: { kind: "fixed" as const, value: -2 } };
+  const dice = {
+    id: "HP",
+    path: "stats.HP.origin",
+    label: "HP",
+    mode: { kind: "dice" as const, expr: "1d6" },
+    expr: compileFormula("1d6"),
+  };
+
+  it("fixed 可负：delta = points × value", () => {
+    assert.deepEqual(allocDeltaOf(fixed, 3, () => 1), { delta: -6 });
+  });
+
+  it("dice 逐点求值：rolls 记录每点结果且总和对齐", () => {
+    assert.deepEqual(allocDeltaOf(dice, 2, () => 3), { delta: 6, rolls: [3, 3] });
   });
 });
 

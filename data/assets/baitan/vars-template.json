@@ -29,56 +29,56 @@
         "children": {
           "HP": {
             "children": {
-              "max": "number",
+              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.HP.origin" } } },
               "current": "number",
               "origin": "number"
             }
           },
           "MP": {
             "children": {
-              "max": "number",
+              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.MP.origin" } } },
               "current": "number",
               "origin": "number"
             }
           },
           "ATKP": {
             "children": {
-              "max": "number",
+              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.ATKP.origin" } } },
               "current": "number",
               "origin": "number"
             }
           },
           "ATKM": {
             "children": {
-              "max": "number",
+              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.ATKM.origin" } } },
               "current": "number",
               "origin": "number"
             }
           },
           "DEFP": {
             "children": {
-              "max": "number",
+              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.DEFP.origin" } } },
               "current": "number",
               "origin": "number"
             }
           },
           "DEFM": {
             "children": {
-              "max": "number",
+              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.DEFM.origin" } } },
               "current": "number",
               "origin": "number"
             }
           },
           "PENP": {
             "children": {
-              "max": "number",
+              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.PENP.origin" } } },
               "current": "number",
               "origin": "number"
             }
           },
           "PENM": {
             "children": {
-              "max": "number",
+              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.PENM.origin" } } },
               "current": "number",
               "origin": "number"
             }

@@ -4,6 +4,7 @@
  * 在行动者步内、统一效果规划器之前异步执行（不新增 seq、不单独提交）：
  * - 加点先在 draft 副本上结算一次（executeUpgradeMarker）——非法加点在此整步拒绝，
  *   且预览副本 = 生成上下文（面板/等级/属性/可分配点数）与候选校验的真相基准；
+ *   预览算出的逐条 delta/rolls 随结果返回，planner 在 live 上原样复用（一次升级步只掷一次骰）；
  *   加点/技能/upgraded 均由 planner 在该步一次提交；result 另留完整子对话。
  * - 轮数 = `max(0, level.current − level.upgraded)`（升级处理前的差值）：一次升级事件内
  *   连续跑 n 轮；每轮 = 生成（候选数 skillOptions）→ 玩家界面选择 / NPC 契约选择 →
@@ -21,6 +22,7 @@
 import { LLMAbortedError } from "../llm/chatPort.js";
 import type { Display } from "../display.js";
 import type { RenderHost } from "../compile/render.js";
+import type { DicePort } from "../ports.js";
 import { compileCharacterSkills } from "../truth/skillsStore.js";
 import { cloneTruth, type TruthStores } from "../truth/stores.js";
 import type { ParsedSys } from "../truth/sysStore.js";
@@ -31,23 +33,26 @@ import type {
 } from "../types.js";
 import type { CharacterActivation } from "../agents/character.js";
 import type { SkillActivation, SkillCandidatePackage } from "../agents/skill.js";
+import { openAllocTargets } from "../vars/progression.js";
 import {
   appendSkillVars,
-  collectAllocatable,
   executeUpgradeMarker,
   type SkillDialogue,
   type SkillDialogueRound,
   type SkillWrite,
+  type UpgradeAllocationResult,
   type UpgradeSkillsSummary,
 } from "./upgradeEffects.js";
 import { skillOptionSummary, validateSkillCandidates, type ValidatedSkillOption } from "./skillValidation.js";
 import { varWriteDepsOf } from "../truth/varWrite.js";
 
-/** 技能流程结果（planner 输入：按轮摘要 + 完整子对话；planner 把选中项随该步一次提交）。 */
+/** 技能流程结果（planner 输入：按轮摘要 + 完整子对话 + 预览副本算出的加点结果）。 */
 export interface UpgradeSkillFlowResult {
   summary: UpgradeSkillsSummary;
   /** 完整子对话（无轮次时省略） */
   dialogue?: SkillDialogue;
+  /** 预览副本上结算出的加点结果（planner 在 live 上复用它，不重复掷骰） */
+  allocations: UpgradeAllocationResult[];
 }
 
 export interface UpgradeFlowDeps {
@@ -66,6 +71,8 @@ export interface UpgradeFlowDeps {
   display?: Display | undefined;
   /** 当前步 activation ID（嵌套调用的流式身份与 stop 定向中止共用） */
   activationId: string;
+  /** 单骰端口（加点预览的 dice 目标消费一次） */
+  rollDice: DicePort;
 }
 
 function errorText(error: unknown): string {
@@ -85,15 +92,20 @@ export async function executeUpgradeFlow(
   // 世界模板不支持技能 = 不进入（否则每次升级都白跑 LLM）
   if (!declaresSkills(parsed)) return undefined;
 
-  // 1. 加点在预览副本上先行结算（校验 + 生成上下文基准；live 落账由 planner 完成）
+  // 1. 加点在预览副本上先行结算（校验 + 生成上下文基准；live 落账由 planner 复用同一份结果）
   const preview = cloneTruth(deps.truth);
   const writeDeps = varWriteDepsOf(parsed, new Set(Object.keys(preview.characters.all())));
-  executeUpgradeMarker(preview, { cid, marker, runtime: { progression, writeDeps } });
+  const previewed = executeUpgradeMarker(preview, {
+    cid,
+    marker,
+    runtime: { progression, writeDeps, rollDice: deps.rollDice },
+  });
+  const allocations = previewed.upgrade.allocations;
 
   // 2. 轮数 = 升级处理前的等级差（upgraded 尚未推进）
   const state = preview.characters.get(cid);
   const totalRounds = Math.max(0, Math.floor(state.level.current - state.level.upgraded));
-  if (totalRounds === 0) return { summary: { rounds: [] } };
+  if (totalRounds === 0) return { summary: { rounds: [] }, allocations };
 
   const summaries: SkillRoundSummary[] = [];
   const dialogueRounds: SkillDialogueRound[] = [];
@@ -113,7 +125,7 @@ export async function executeUpgradeFlow(
     }
   }
 
-  return { summary: { rounds: summaries }, dialogue: { cid, rounds: dialogueRounds } };
+  return { summary: { rounds: summaries }, dialogue: { cid, rounds: dialogueRounds }, allocations };
 }
 
 /** 前几轮摘要（候选名 + 最终选择/放弃/失败原因），作为后续轮次的显式输入。 */
@@ -170,9 +182,7 @@ async function runSkillRound(
         count: progression.skillOptions,
         existingSkills,
         availablePoints: state.bonus,
-        allocatable: collectAllocatable(parsed.template.characterVars, state.vars).map(
-          (attribute) => attribute.target,
-        ),
+        allocatable: openAllocTargets(progression.allocate, state.vars, state.level).map((target) => target.label),
         previousRounds: ctx.previous,
         validate: (candidate: SkillCandidatePackage) =>
           validateSkillCandidates(preview, cid, parsed, candidate, progression.skillOptions),

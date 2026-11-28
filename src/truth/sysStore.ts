@@ -2,17 +2,17 @@
  * sys 第五根：sys.json 档内容器（纯内存，无 IO）+ 严格解析唯一出口。
  *
  * sys.json = {schema_version, tagRegistry, varsTemplate, varsTags, effectsRegistry,
- * cycles_since_gm, gm_trigger, gm_trigger_batch, pipeline}——schema_version 是全档唯一
+ * progression, cycles_since_gm, gm_trigger, gm_trigger_batch, pipeline}——schema_version 是全档唯一
  * 盖章点（其余真相文件不再逐文件盖章）；变量体系三件套 + 数值规则注册表（世界包
- * effects.json 的原始形状）与程序计数键（原 world._sys 程序分支）与 pipeline（步边界
- * 状态）同归本根。codec 层只验形状（schema_version literal + 键存在），
- * tagRegistry/varsTemplate/varsTags/effectsRegistry 的严格解析唯一出口 = 本模块
- * parseSys（装配/续档/直编/占位符机检上下文共用）——先解析注册表，再以它为上下文解析
- * 模板（含 scan 绑定的模板需要注册表），并在此做一次从动依赖成环闸（模板双根各建一次
- * 计划）。
+ * effects.json 的原始形状）+ 进度配置（世界包 progression.json 的原始形状，null = 无升级机制）
+ * 与程序计数键（原 world._sys 程序分支）与 pipeline（步边界状态）同归本根。codec 层只验形状
+ * （schema_version literal + 键存在），tagRegistry/varsTemplate/varsTags/effectsRegistry/
+ * progression 的严格解析唯一出口 = 本模块 parseSys（装配/续档/直编/占位符机检上下文共用）——
+ * 先解析注册表，再以它为上下文解析模板（含 scan 绑定的模板需要注册表），并在此做一次从动
+ * 依赖成环闸（模板双根各建一次计划）。
  *
  * 写入口分工：程序计数键经 writeRaw（产出 `sys.…` VarChange，回溯可逆）；pipeline 经
- * setPipeline（不落 VarChange，步状态由归档/回溯专门管理）；结构三件套与注册表经
+ * setPipeline（不落 VarChange，步状态由归档/回溯专门管理）；结构件、注册表与进度配置经
  * replaceStructs（结构编辑档内通道，调用方先 parseSys 校验）。
  */
 import { z } from "zod";
@@ -201,12 +201,14 @@ export class SysStore {
     varsTemplate?: unknown;
     varsTags?: unknown;
     effectsRegistry?: unknown;
+    progression?: unknown;
   }): void {
     const next: Record<string, unknown> = { ...this.data };
     if (patch.tagRegistry !== undefined) next["tagRegistry"] = patch.tagRegistry;
     if (patch.varsTemplate !== undefined) next["varsTemplate"] = patch.varsTemplate;
     if (patch.varsTags !== undefined) next["varsTags"] = patch.varsTags;
     if (patch.effectsRegistry !== undefined) next["effectsRegistry"] = patch.effectsRegistry;
+    if (patch.progression !== undefined) next["progression"] = patch.progression;
     this.data = next as unknown as SysFile;
   }
 
