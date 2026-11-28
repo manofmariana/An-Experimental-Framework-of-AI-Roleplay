@@ -599,7 +599,7 @@ describe("角色绝对路径（无 vars 层）与存储适配", () => {
 
   it("框架字段：typed 字段经写入口落 CharacterState，作者变量落 vars 子树", () => {
     const truth = truthWithStats();
-    truth.characters.writeRaw("C0", "timer", 120);
+    truth.characters.writeRaw("C0", "timer", { value: 120, tags: [] });
     assert.equal(truth.characters.get("C0").timer, 120);
     assert.equal((truth.characters.get("C0").vars as Record<string, any>)["timer"], undefined, "typed 字段不进 vars 子树");
     truth.characters.writeRaw("C0", "stats.HP.current", { value: 9, tags: [] });

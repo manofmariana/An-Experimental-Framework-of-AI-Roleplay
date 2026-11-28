@@ -9,9 +9,9 @@
  * 与文件 codec 同一入口，保证任何外部可观察到的 Generation 都过同一套校验。
  *
  * v1 检查项全部提取自现状不变量；规则/UI/schema 引用闭包校验待对应实体存在后再补。
- * 动作定义（公共 world.actions + 各角色私有 vars.actions）按档内变量模板做一次完整编译
- * （严格八键/公式闭包/路径口径/作用域名字唯一）；技能数组（vars.skills）
- * 按档内模板解码并校验角色内名字唯一。
+ * 动作定义（公共 world.actions + 各角色私有 characters.{cid}.actions）按档内变量模板
+ * 做一次完整编译（严格八键/公式闭包/路径口径/作用域名字唯一）；技能数组
+ * （characters.{cid}.skills）按档内模板解码并校验角色内名字唯一。
  * 玩家模型不写死 C0：多个 isPlayer:true 合法（建档期恰一玩家检查是创建规则，
  * 留在 charactersStore.fromManifests，不是存档不变量）。
  *
@@ -136,13 +136,13 @@ function checkLore(save: SaveSet): void {
 /**
  * ⑦ tags 池：按档内模板重算全部角色 tags 池并与存值逐名比对（cid/location/channel
  * 常驻池与升级/余额派生项的写路径漏挂安全网——池小、角色少，每次提交重算可承受）。
- * 求值作用域 = 该角色的投影树 + 只读 time 分支（与级联同一作用域）；模板由整档校验
+ * 求值作用域 = 该角色的整棵树 + 只读 time 分支（与级联同一作用域）；模板由整档校验
  * 入口解析一次后传入（含 scan 绑定的模板需要数值规则注册表）。
  */
 function checkTagsPools(save: SaveSet, template: VarsTemplate): void {
-  for (const [cid, state] of Object.entries(save.characters)) {
-    const expected = evalTagsPool(characterEvalScope(state, save.world), template.character);
-    const shell: unknown = state.vars["tags"];
+  for (const [cid, tree] of Object.entries(save.characters)) {
+    const expected = evalTagsPool(characterEvalScope(tree as Record<string, unknown>, save.world), template.character);
+    const shell: unknown = tree["tags"];
     const actual = isTerminalInstance(shell) ? shell.value : undefined;
     if (!Array.isArray(actual) || JSON.stringify(actual) !== JSON.stringify(expected)) {
       invariant(`角色 ${cid} 的 tags 池与档内模板重算值不一致`);
@@ -151,7 +151,7 @@ function checkTagsPools(save: SaveSet, template: VarsTemplate): void {
 }
 
 /**
- * ⑧ actions：公共 world.actions + 各角色私有 vars.actions 按档内模板完整编译——严格八键、
+ * ⑧ actions：公共 world.actions + 各角色私有 characters.{cid}.actions 按档内模板完整编译——严格八键、
  * 来源内 id/name 唯一、私有名不得与公共名重名（跨角色私有可同名）、
  * 公式闭包、路径口径、时间分支与通配禁用。失败 = 拒绝提交/加载。
  */
@@ -164,7 +164,7 @@ function checkActions(save: SaveSet, template: VarsTemplate): void {
 }
 
 /**
- * ⑨ skills：角色 vars.skills 按档内模板解码（有实例无声明 = 拒），角色内 name 唯一。
+ * ⑨ skills：角色 characters.{cid}.skills 按档内模板解码（有实例无声明 = 拒），角色内 name 唯一。
  */
 function checkSkills(save: SaveSet, template: VarsTemplate): void {
   try {

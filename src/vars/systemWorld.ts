@@ -77,13 +77,13 @@ export const READONLY_TIME_DECL: ContainerDecl = {
 
 /** world 框架字段策略表；time 子树各行只用于存在性标记，修改权按整棵子树判定。 */
 export const WORLD_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
-  time: { presence: "required", write: "program", nullable: false },
-  "time.y": { presence: "required", write: "program", nullable: false },
-  "time.m": { presence: "required", write: "program", nullable: false },
-  "time.d": { presence: "required", write: "program", nullable: false },
-  "time.h": { presence: "required", write: "program", nullable: false },
-  "time.min": { presence: "required", write: "program", nullable: false },
-  "time.periods": { presence: "required", write: "program", nullable: false },
+  time: { presence: "required", write: "program" },
+  "time.y": { presence: "required", write: "program" },
+  "time.m": { presence: "required", write: "program" },
+  "time.d": { presence: "required", write: "program" },
+  "time.h": { presence: "required", write: "program" },
+  "time.min": { presence: "required", write: "program" },
+  "time.periods": { presence: "required", write: "program" },
 };
 
 /**

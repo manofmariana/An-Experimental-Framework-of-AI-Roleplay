@@ -29,6 +29,8 @@
  *
  * 错误一律为类型化 SaveLoadError（validation/errors.ts，分类口径见其文档）。
  * 旧平铺档拒载：run 根存在平铺真相文件之一但无 CURRENT → version（不迁移，请新建会话）。
+ * 版本 30 → 31 的一次性迁移在内存里完成（saveMigration.ts），随后走同一套 codec +
+ * validateSaveSet；首次提交落当前版本。更老/更新版本 = version 拒载。
  * runDir 由调用方注入（禁 import src/config.ts，truth 层依赖纪律）；
  * io 端口可注入 fake（故障注入测试用），默认 node fs。
  */
@@ -36,11 +38,12 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Event } from "../types.js";
 import { ArchiveFileSchema, type ArchiveEntry } from "./archive.js";
-import { CharactersFileSchema, type CharacterState } from "./charactersStore.js";
+import { CharactersFileSchema, type CharacterTree } from "./charactersStore.js";
 import { EventsFileSchema } from "./events.js";
 import { LoresFileSchema, type LoresFile } from "./loreStore.js";
 import { PromptsFileSchema, type PromptsFile } from "./promptsStore.js";
-import { INCOMPATIBLE_SAVE_MESSAGE, SAVE_SCHEMA_VERSION } from "./saveSchema.js";
+import { INCOMPATIBLE_SAVE_MESSAGE, MIGRATABLE_SAVE_SCHEMA_VERSION, SAVE_SCHEMA_VERSION } from "./saveSchema.js";
+import { migrateSaveFiles, type RawSaveFiles } from "./saveMigration.js";
 import { deepFreeze } from "./snapshot.js";
 import { SysFileSchema, type SysFile } from "./sysStore.js";
 import { RevisionConflictError, SaveLoadError } from "./validation/errors.js";
@@ -66,7 +69,7 @@ export interface SaveSet {
   world: StateTree;
   /** sys 第五根（结构三件套 + 程序计数键 + pipeline；schema_version 盖章在本信封） */
   sys: SysFile;
-  characters: Record<string, CharacterState>;
+  characters: Record<string, CharacterTree>;
   events: Event[];
   archive: ArchiveEntry[];
   lores: LoresFile;
@@ -311,12 +314,13 @@ export class GenerationRepository {
   }
 
   /**
-   * 逐文件读 + codec：缺文件 → incomplete；JSON 截断/结构校验失败 → corrupt。
-   * 版本闸单点化：schema_version 只读 sys.json 一处（先于其余文件判定，literal 不符即
-   * version；Generation 缺 sys.json = 旧版布局，同样报 version 而非 incomplete）。
+   * 逐文件读裸 JSON（缺文件 → incomplete；JSON 截断/不可解析 → corrupt），版本闸单点化：
+   * schema_version 只读 sys.json 一处（先于其余文件判定，literal 不符即 version；
+   * Generation 缺 sys.json = 旧版布局，同样报 version 而非 incomplete）。
+   * 旧版本（30）在内存迁移为当前版本后走同一条 codec + 校验路径（首次提交落新版）。
    */
   private readSaveSet(dir: string): SaveSet {
-    const read = <T>(file: string, parse: (raw: unknown) => T): T => {
+    const readRaw = (file: string): unknown => {
       const filePath = path.join(dir, file);
       let text: string;
       try {
@@ -327,42 +331,61 @@ export class GenerationRepository {
         }
         throw new SaveLoadError("io", `读取存档文件失败（${filePath}）：${sysDetail(error)}`, { cause: error });
       }
-      let raw: unknown;
       try {
-        raw = JSON.parse(text);
+        return JSON.parse(text);
       } catch (error) {
         throw new SaveLoadError("corrupt", `存档文件损坏：${file} JSON 不可解析（${filePath}）`, { cause: error });
       }
-      try {
-        return parse(raw);
-      } catch (error) {
-        if (error instanceof SaveLoadError) throw error;
-        throw new SaveLoadError("corrupt", `存档文件损坏：${file} 结构校验失败（${filePath}）`, { cause: error });
-      }
     };
-    // 版本闸：sys.json 是全档唯一盖章点
+    // 版本闸：sys.json 是全档唯一盖章点（先于其余文件读取/判定）
     if (!this.io.existsSync(path.join(dir, "sys.json"))) {
       throw new SaveLoadError("version", INCOMPATIBLE_SAVE_MESSAGE);
     }
-    const sys = read("sys.json", (raw) => {
-      if (typeof raw !== "object" || raw === null || (raw as { schema_version?: unknown }).schema_version !== SAVE_SCHEMA_VERSION) {
-        throw new SaveLoadError("version", INCOMPATIBLE_SAVE_MESSAGE);
+    const rawSys = readRaw("sys.json");
+    const version =
+      typeof rawSys === "object" && rawSys !== null
+        ? (rawSys as { schema_version?: unknown }).schema_version
+        : undefined;
+    if (version !== SAVE_SCHEMA_VERSION && version !== MIGRATABLE_SAVE_SCHEMA_VERSION) {
+      throw new SaveLoadError("version", INCOMPATIBLE_SAVE_MESSAGE);
+    }
+    const files: RawSaveFiles = {
+      world: readRaw("world.json"),
+      sys: rawSys,
+      characters: readRaw("characters.json"),
+      events: readRaw("events.json"),
+      archive: readRaw("archive.json"),
+      lores: readRaw("lores.json"),
+      prompts: readRaw("prompts.json"),
+    };
+    const source = version === MIGRATABLE_SAVE_SCHEMA_VERSION ? migrateSaveFiles(files) : files;
+    return this.parseSaveFiles(source);
+  }
+
+  /** 裸 JSON 载荷 → 七文件 codec（迁移后与当前版本同一口径）。 */
+  private parseSaveFiles(files: RawSaveFiles): SaveSet {
+    const parse = <T>(file: string, raw: unknown, codec: { parse(value: unknown): T }): T => {
+      try {
+        return codec.parse(raw);
+      } catch (error) {
+        if (error instanceof SaveLoadError) throw error;
+        throw new SaveLoadError("corrupt", `存档文件损坏：${file} 结构校验失败（${path.join(this.runDir, file)}）`, { cause: error });
       }
-      return SysFileSchema.parse(raw);
-    });
-    const world = read("world.json", (raw) => WorldFileSchema.parse(raw));
-    const characters = read("characters.json", (raw) => CharactersFileSchema.parse(raw));
-    const events = read("events.json", (raw) => EventsFileSchema.parse(raw));
-    const lores = read("lores.json", (raw) => LoresFileSchema.parse(raw));
-    const archive = read("archive.json", (raw) => ArchiveFileSchema.parse(raw));
-    const prompts = read("prompts.json", (raw) => PromptsFileSchema.parse(raw));
+    };
+    const sys = parse("sys.json", files.sys, SysFileSchema);
+    const world = parse("world.json", files.world, WorldFileSchema);
+    const characters = parse("characters.json", files.characters, CharactersFileSchema);
+    const events = parse("events.json", files.events, EventsFileSchema);
+    const lore = parse("lores.json", files.lores, LoresFileSchema);
+    const archive = parse("archive.json", files.archive, ArchiveFileSchema);
+    const prompts = parse("prompts.json", files.prompts, PromptsFileSchema);
     return {
       world: world.world,
       sys,
-      characters: characters.characters,
+      characters: characters.characters as Record<string, CharacterTree>,
       events: events.events,
       archive: archive.entries,
-      lores,
+      lores: lore,
       prompts,
     };
   }

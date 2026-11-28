@@ -18,8 +18,8 @@ export interface SimChar {
   group: number;
   location: { name: string };
   isPlayer: boolean;
-  /** 最近先攻结果；组编号变化即重置（归 0 除外，留待召回复用） */
-  initiative: { value: number; group: number } | null;
+  /** 最近先攻结果；组编号变化即重置（归 0 除外，留待召回复用）。两末端值独立可 null。 */
+  initiative: { value: number | null; group: number | null } | null;
   /** 频道变量（跨地点联系"通话中"标识；null = 无） */
   channel: number | null;
 }
@@ -305,8 +305,8 @@ export function rollInitiative(
 }
 
 export interface RerollMember extends InitiativeMember {
-  /** 已存先攻（{value, group}；null = 尚未投掷） */
-  initiative: { value: number; group: number } | null;
+  /** 已存先攻（{value, group}；null = 尚未投掷；value null = 无投掷值） */
+  initiative: { value: number | null; group: number | null } | null;
 }
 
 /**
@@ -320,14 +320,14 @@ export function rerollInitiative(
   roll: DicePort = defaultDice,
 ): { cid: string; initiative: { value: number; group: number } }[] {
   return members
-    .filter((m) => m.initiative === null || m.initiative.group !== group)
+    .filter((m) => m.initiative === null || m.initiative.value === null || m.initiative.group !== group)
     .map((m) => ({ cid: m.cid, initiative: { value: rollDice(roll, 20) + m.reaction, group } }));
 }
 
 export interface OrderedMember {
   cid: string;
   /** 最近先攻结果（角色变量；null = 尚未投掷，防御性排最后） */
-  initiative: { value: number; group: number } | null;
+  initiative: { value: number | null; group: number | null } | null;
 }
 
 /**

@@ -29,7 +29,7 @@ export interface TruthStores {
 /** draft 工作副本：各 store.saveData() → structuredClone → 新 store 实例（与 live 完全隔离）。 */
 export function cloneTruth(live: TruthStores): TruthStores {
   const world = new WorldStore(structuredClone(live.world.saveData()));
-  const characters = new CharactersStore(structuredClone(live.characters.saveData()), live.characters.characterDecl);
+  const characters = new CharactersStore(structuredClone(live.characters.saveData().characters), live.characters.characterDecl);
   const draft: TruthStores = {
     world,
     sys: new SysStore(structuredClone(live.sys.saveData())),
@@ -50,7 +50,7 @@ export function cloneTruth(live: TruthStores): TruthStores {
 export function adoptTruth(live: TruthStores, draft: TruthStores): void {
   live.world.restoreData(draft.world.saveData());
   live.sys.restoreData(draft.sys.saveData());
-  live.characters.restoreSnapshot(draft.characters.saveData());
+  live.characters.restoreSnapshot(draft.characters.saveData().characters);
   live.events.restoreData(draft.events.saveData());
   live.archive.restoreData(draft.archive.saveData());
   live.loreStore.restoreData(draft.loreStore.saveData());
@@ -62,7 +62,7 @@ export function collectSave(truth: TruthStores): SaveSet {
   return {
     world: truth.world.saveData(),
     sys: truth.sys.saveData(),
-    characters: truth.characters.saveData(),
+    characters: truth.characters.saveData().characters,
     events: truth.events.saveData(),
     archive: truth.archive.saveData(),
     lores: truth.loreStore.saveData(),

@@ -246,7 +246,7 @@ describe("validateSaveSet（actions 语义闸）", () => {
   };
   const actionSave = (
     definitions: readonly ActionDefinition[] = [definition],
-    overrides: Partial<SaveSet> = {},
+    overrides: Parameters<typeof buildSaveSet>[0] = {},
   ): SaveSet =>
     buildSaveSet({
       world: {

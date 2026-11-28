@@ -19,7 +19,7 @@ export interface SchedulerCharacter {
   group: number;
   location: { name: string };
   isPlayer: boolean;
-  initiative: { value: number; group: number } | null;
+  initiative: { value: number | null; group: number | null } | null;
   channel: number | null;
   acted: boolean;
 }

@@ -101,6 +101,8 @@ export interface TerminalDecl {
   formula?: FormulaDecl | undefined;
   /** 必须有（缺失 = 装配/续档/直编拒绝）；缺省 = 可缺。 */
   required?: boolean | undefined;
+  /** 值可为 null（null = 无值，不是末端缺失；声明只对系统分支的可空字段开放）。 */
+  nullable?: true;
   /** 系统只读元数据（仅系统声明分支的调度字段为 true；值走专用通道，不开放变量写）。 */
   system?: boolean | undefined;
   /** 只读求值投影节点（不进存储、不进占位符/动作/直编的绝对路径空间；公式 binds 可读）。 */

@@ -13,7 +13,7 @@
  * 落盘池（vars tags 池纯名集）∪ 程序派生（自身 cid 恒在、当前地点名、当前频道编号、
  * 工具 AV 临时挂载）+ 全知权重（omniscience 系统字段），开放类别实例 = cid/channel/
  * location 三类（命中归一化为类别记号）；GM/正文 = 权重 6 + 持强制全知。characters 根
- * 全量遍历（一切读者同一取数范围；每角色 = 系统分支投影 + vars 树），world/characters
+ * 全量遍历（一切读者同一取数范围；每角色 = 单棵实例树），world/characters
  * 两根供给前做 vars-tags 附加的读取期合并（cid 类按属主分发、不物化进实例值），对
  * appearance=false 角色的全部末端虚拟挂载
  * {fappear, 6 级}（不落盘、不污染 TAG 池）。working_set 源 = 抓取层同值批隔离 +
@@ -69,7 +69,7 @@ import {
   type WorkingSetEntry,
 } from "../truth/workingSet.js";
 import { minutesToText, type AdjudicationPackage } from "../types.js";
-import { characterEvalScope, projectCharacterTree } from "../vars/systemChar.js";
+import { characterEvalScope } from "../vars/systemChar.js";
 import { readWorldTime, renderTimeHeader } from "../vars/systemWorld.js";
 import { resolveAttachTags } from "../vars/template.js";
 import { isTerminalInstance, mergeAttachMounts, readTerminal } from "../vars/tree.js";
@@ -223,6 +223,26 @@ function withBackgroundMount(node: unknown): unknown {
  * 持有 = 该末端放行，不持有 = 判 fail——升级语法段与余额播报段据此各自门控。
  * 一级与 vars-tags 的 cid 类属主挂载同级取或，不能单独门控，故用独立等级组。
  */
+/**
+ * 进度门控挂载的写前副本：实例树是真相（commit 后恒冻结），门控挂载只改读取期视图。
+ * 只复制被 mountProgressGate 触及的顶层末端与 level 容器（浅拷贝到 needed 深度）。
+ */
+function progressGateView(tree: Record<string, unknown>): Record<string, unknown> {
+  const copyShell = (node: unknown): unknown =>
+    isTerminalInstance(node) && Array.isArray(node.tags) ? { ...node, tags: [...node.tags] } : node;
+  const out: Record<string, unknown> = { ...tree };
+  out["bonus"] = copyShell(out["bonus"]);
+  const level = out["level"];
+  if (Array.isArray(level) || typeof level !== "object" || level === null) {
+    out["level"] = copyShell(level);
+  } else {
+    const next: Record<string, unknown> = { ...(level as Record<string, unknown>) };
+    for (const [key, value] of Object.entries(next)) next[key] = copyShell(value);
+    out["level"] = next;
+  }
+  return out;
+}
+
 function mountProgressGate(node: Record<string, unknown>, key: string, tag: string): void {
   const terminal = node[key];
   if (!isTerminalInstance(terminal)) return;
@@ -312,8 +332,8 @@ class Projection implements RenderHost {
       tags.add("A");
       tags.add("V");
     }
-    // condition 与从动公式同源：投影后的整棵树 + 只读 time 分支（系统字段/时间可绑）
-    const evalScope = characterEvalScope(state, this.truth.world.world);
+    // condition 与从动公式同源：整棵角色树 + 只读 time 分支（系统字段/时间可绑）
+    const evalScope = characterEvalScope(this.truth.characters.tree(cid), this.truth.world.world);
     return {
       tags,
       omniscienceWeight: state.omniscience,
@@ -503,9 +523,8 @@ class Projection implements RenderHost {
    * - events：character/GM = 全量；prose = 正文滑窗截取（取数范围，不是过滤）；
    * - lores：character/GM = 全量；prose = 本轮参与者触发集（参与者有效 TAG 名并集按
    *   权重 0 对 content.tags 求值——保正文 lore 触发制语义；enabled 是元数据不参与）；
-   * - characters：全量遍历（一切读者同一取数范围），每角色 = 系统分支投影
-   *   （projectCharacterTree：cid/name/location 等类型化字段呈标准末端，tags 取自
-   *   systemTags 侧车）+ vars 树；对 appearance=false 角色的全部末端虚拟挂载
+   * - characters：全量遍历（一切读者同一取数范围），每角色 = 该角色的单棵实例树
+   *   （框架字段与作者变量同树，末端 tags 即外壳 tags）；对 appearance=false 角色的全部末端虚拟挂载
    *   {fappear, 6 级}（见 withBackgroundMount）——权重 6 全知（GM/正文）恒见，
    *   权重 0-5 读者须持 fappear 纯名方可见后台角色变量。自豁免：属主 = 读者的子树不挂载
    *  （自己的变量自己恒见——邀请应答时受邀者仍在后台，是后台读者的唯一场景）；
@@ -526,7 +545,9 @@ class Projection implements RenderHost {
     const characters = Object.fromEntries(
       this.sortedStates().map(([cid, state]) => {
         const attach = resolveAttachTags(sys.varsTags.character, sys.template.character, { categories, ownerCid: cid });
-        const tree = mergeAttachMounts(projectCharacterTree(state), attach) as Record<string, unknown>;
+        const tree = progressGateView(
+          mergeAttachMounts(this.truth.characters.tree(cid), attach) as Record<string, unknown>,
+        );
         // 两条独立门控：level.upgraded（升级入口/语法段）与 bonus（余额播报）
         mountProgressGate(tree, "bonus", BONUS_TAG);
         const level = tree["level"];

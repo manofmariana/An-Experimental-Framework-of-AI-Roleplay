@@ -23,10 +23,9 @@ import type { DicePort } from "../ports.js";
 import type { SkillDefinition } from "../truth/skillsStore.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { VarChange } from "../truth/varChanges.js";
-import { applyVarDeltas, splitCharacterSegments, type VarWriteDeps } from "../truth/varWrite.js";
+import { applyVarDeltas, type VarWriteDeps } from "../truth/varWrite.js";
 import type { ActionDefinition } from "../truth/actionsStore.js";
 import type { ParsedSys } from "../truth/sysStore.js";
-import { getByPath } from "../truth/varChanges.js";
 import type { SkillRoundSummary, StateDelta, UpgradeMarker } from "../types.js";
 import {
   allocDeltaOf,
@@ -34,7 +33,7 @@ import {
   gateState,
   type CompiledProgression,
 } from "../vars/progression.js";
-import { parseAbsPath } from "../vars/template.js";
+import { characterRelPathOf } from "../vars/template.js";
 import { readTerminal } from "../vars/tree.js";
 import { skillOptionSummary, validateSkillCandidates } from "./skillValidation.js";
 
@@ -183,11 +182,11 @@ export function executeUpgradeMarker(
   const deltas: StateDelta[] = merged.map((item, index) => {
     const target = targets[index]!;
     const targetPath = allocTargetPath(target, cid);
-    const split = splitCharacterSegments(parseAbsPath(targetPath).segments.slice(1));
+    const rel = characterRelPathOf(targetPath);
     const current =
-      split.kind === "vars"
-        ? readTerminal(state.vars, writeDeps.template.characterVars, split.rel)
-        : getByPath(state, split.rel);
+      rel === undefined
+        ? undefined
+        : readTerminal(draft.characters.tree(cid), writeDeps.template.character, rel);
     const base = typeof current === "number" ? current : 0;
     return {
       path: targetPath,

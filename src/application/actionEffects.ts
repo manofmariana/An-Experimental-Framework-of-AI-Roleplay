@@ -69,8 +69,8 @@ function actionPathAt(
 }
 
 /**
- * 读角色输入：框架字段读 CharacterState 的 typed 字段（存储布局），作者变量读 `vars`
- * 实例树（数组下标按点分数字段）。声明基准 = 角色根（框架字段与作者变量同一棵树）。
+ * 读角色输入：框架字段读 typed 视图（单树的门面），作者变量读实例树 `vars` 视图
+ * （数组下标按点分数字段）。声明基准 = 角色根（框架字段与作者变量同一棵树）。
  */
 function readCharacterInput(
   truth: TruthStores,

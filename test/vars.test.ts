@@ -17,7 +17,6 @@ import {
   resolvePath,
   validateTagListWrite,
   validateTagNamesWrite,
-  validateSystemTags,
   type InstanceNode,
   type TagMount,
 } from "../src/vars/tree.js";
@@ -632,14 +631,6 @@ describe("TAG 写值校验类别化", () => {
     assert.throws(() => validateTagNamesWrite(["任意频道"], cidOnly), /未注册 TAG 名/);
   });
 
-  it("validateSystemTags 侧车同口径：cid 实例名放行、未知 CID 拒绝", () => {
-    const ok = { name: [{ name: "C1001", level: 1 }] };
-    assert.deepEqual(validateSystemTags(ok, TPL.character, scope), ok);
-    assert.throws(
-      () => validateSystemTags({ name: [{ name: "C9999", level: 1 }] }, TPL.character, scope),
-      /未注册 TAG 名 "C9999"/,
-    );
-  });
 });
 
 // ---------------------------------------------------------------------------

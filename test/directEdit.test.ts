@@ -6,7 +6,7 @@ import type { GameSession } from "../src/application/gameSession.js";
 import { GenerationRepository } from "../src/truth/generationRepository.js";
 import { parseSys } from "../src/truth/sysStore.js";
 import { evalTagsPool } from "../src/vars/derived.js";
-import { characterEvalScope, projectCharacterTree, type CharacterProjectionInput } from "../src/vars/systemChar.js";
+import { characterEvalScope } from "../src/vars/systemChar.js";
 import type { InstanceNode } from "../src/vars/tree.js";
 import {
   ACTION_VARS_TEMPLATE_RAW,
@@ -94,8 +94,12 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
     // 持久化：从磁盘 loadCurrent 读回（存档 v6：唯一读盘口径）
     const loaded = new GenerationRepository(dir).loadCurrent();
     assert.equal((loaded.save.world["hp"] as { value: unknown }).value, 42);
-    assert.equal(loaded.save.characters["C1001"]!.name, "新名字");
-    assert.equal(loaded.save.characters["C1001"]!.level.current, 3);
+    const loadedChar = loaded.save.characters["C1001"]! as unknown as {
+      name: { value: string };
+      level: { current: { value: number } };
+    };
+    assert.equal(loadedChar.name.value, "新名字");
+    assert.equal(loadedChar.level.current.value, 3);
   });
 
   it("整体替换 events：事件表生效，下一次激活注入即读新事件集（无状态 activation，无缓存可重建）", async () => {
@@ -186,11 +190,10 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
       name: [{ name: "aud", level: 2 }],
     };
     session.applyDirectEdit({ characters: edit.characters });
-    // 写后投影可读：系统末端外壳 tags 来自侧车
-    const projected = projectCharacterTree(
-      (session.getState() as unknown as { characters: Record<string, CharacterProjectionInput> }).characters["C1001"]!,
-    ) as Record<string, { value: unknown; tags: unknown }>;
-    assert.deepEqual(projected["name"]!.tags, [{ name: "aud", level: 2 }]);
+    // 写后读侧可读：系统末端外壳 tags 物化为 typed 视图的 systemTags
+    const written = (session.getState() as unknown as { characters: Record<string, { systemTags: unknown }> })
+      .characters["C1001"]!;
+    assert.deepEqual(written.systemTags, { name: [{ name: "aud", level: 2 }] });
 
     // 校验：未知 CID（CID 形态名按 cid 类别判定）/ 系统分支外路径 拒绝（不落盘）
     const badName = stateClone(session);
@@ -202,7 +205,7 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
 
     // 回溯还原：侧车随 seq3 的 effects 段一并反转
     session.rollbackTo(2);
-    const restored = (session.getState() as unknown as { characters: Record<string, CharacterProjectionInput> })
+    const restored = (session.getState() as unknown as { characters: Record<string, { systemTags: unknown }> })
       .characters["C1001"]!;
     assert.deepEqual(restored.systemTags, {});
   });
@@ -593,9 +596,9 @@ function assertPoolsMatchTemplate(save: {
   world: Record<string, unknown>;
 }): void {
   const parsed = parseSys(save.sys);
-  for (const [cid, state] of Object.entries(save.characters)) {
-    const expected = evalTagsPool(characterEvalScope(state, save.world), parsed.template.character);
-    const shell = state.vars["tags"] as { value: string[] };
+  for (const [cid, tree] of Object.entries(save.characters)) {
+    const expected = evalTagsPool(characterEvalScope(tree, save.world), parsed.template.character);
+    const shell = tree["tags"] as { value: string[] };
     assert.deepEqual(shell.value, expected, `角色 ${cid} 的 tags 池应与模板重算一致`);
   }
 }
@@ -678,11 +681,11 @@ describe("直编系统变量值（高级模式）：池重算与身份字段闸"
 
     const emptyName = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Record<string, unknown>> };
     emptyName.characters["C1001"]!["location"] = { name: "", level: 1 };
-    assert.throws(() => session.applyDirectEdit({ characters: emptyName.characters }), /location\.name 不能为空/);
+    assert.throws(() => session.applyDirectEdit({ characters: emptyName.characters }), /location\.name.*非空字符串/);
 
     const negLevel = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Record<string, unknown>> };
     negLevel.characters["C1001"]!["location"] = { name: "loc_A", level: -1 };
-    assert.throws(() => session.applyDirectEdit({ characters: negLevel.characters }), /location\.level 必须是非负/);
+    assert.throws(() => session.applyDirectEdit({ characters: negLevel.characters }), /location\.level.*非负有限数值/);
 
     assert.equal(session.revision, revBefore);
     assert.deepEqual(JSON.parse(JSON.stringify(session.getState())), snapshot);

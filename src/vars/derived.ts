@@ -9,9 +9,9 @@
  * [频道号字符串]、upgradable → level.current > level.upgraded 时并入升级入口 TAG、
  * has_bonus → bonus > 0 时并入余额播报 TAG）。
  *
- * 求值作用域 = 所属根投影后的整棵树（角色根 = projectCharacterTree + 只读 time 分支；
- * world 根 = world 树自身）。系统字段与作者变量同在一棵树，本模块不区分来源；sys 项
- * 取不到投影字段 = 抛错（作用域构造错误应尽早暴露）。
+ * 求值作用域 = 所属根整棵实例树（角色根 + 只读 time 分支；world 根 = world 树自身）。
+ * 系统字段与作者变量同在一棵树，本模块不区分来源；sys 项取不到实例字段 = 抛错
+ * （作用域构造错误应尽早暴露）。
  *
  * buildDerivedPlan = 依赖图构建：expr 依赖 = binds 逐项路径（path 项 = 该路径；
  * scan 项 = 全部 source 路径 ∪ base 路径；依赖路径统一按段归一化，`键[*]` → `键.*`）；

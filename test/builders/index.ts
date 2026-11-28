@@ -8,7 +8,7 @@ import type { ReaderRef, RenderHost } from "../../src/compile/render.js";
 import { TAG_CATEGORIES, SYSTEM_TAG_NAMES } from "../../src/tags/registry.js";
 import type { ActionDefinition } from "../../src/truth/actionsStore.js";
 import { ArchiveStore } from "../../src/truth/archive.js";
-import { CharactersStore, type CharacterState } from "../../src/truth/charactersStore.js";
+import { CharactersStore, toCharacterTree, type CharacterState, type CharacterTree } from "../../src/truth/charactersStore.js";
 import { EventsStore } from "../../src/truth/events.js";
 import type { SaveSet } from "../../src/truth/generationRepository.js";
 import { LoreStore } from "../../src/truth/loreStore.js";
@@ -370,11 +370,18 @@ export function buildCharacterState(overrides?: Partial<CharacterState>): Charac
     const attachtags = { value: [] as string[], tags: [] };
     state.vars = { attachtags };
     state.vars["tags"] = {
-      value: evalTagsPool(characterEvalScope(state), buildVarsTemplate().character),
+      value: evalTagsPool(characterEvalScope(toCharacterTree(state)), buildVarsTemplate().character),
       tags: [],
     };
   }
   return state;
+}
+
+/** typed 角色状态 → 单树（store 入口统一用；测试仍以 typed 夹具为主）。 */
+export function characterTreesOf(characters: Record<string, CharacterState>): Record<string, CharacterTree> {
+  return Object.fromEntries(
+    Object.entries(characters).map(([cid, state]) => [cid, toCharacterTree(state, `characters.${cid}`)]),
+  );
 }
 
 /** 角色决策包（fake LLM 脚本队列的 JSON 形状；inner 必填，action/dialogue 至少其一）。 */
@@ -419,7 +426,9 @@ export function buildTruthStores(overrides?: {
 }): TruthStores {
   const world = new WorldStore(buildWorldTree([{ key: "白天", from: 0, to: 24 }]));
   const sys = new SysStore(buildSysFile());
-  const characters = new CharactersStore(overrides?.characters ?? { C0: buildCharacterState({ isPlayer: true }) });
+  const characters = new CharactersStore(
+    characterTreesOf(overrides?.characters ?? { C0: buildCharacterState({ isPlayer: true }) }),
+  );
   const events = new EventsStore();
   for (const event of overrides?.events ?? []) events.append(event);
   const archive = new ArchiveStore();
@@ -464,19 +473,39 @@ export function buildPromptsStore(): PromptsStore {
   return new PromptsStore(buildPromptsFile());
 }
 
+/** 角色 overrides 可给 typed 夹具（自动转树）或已是树。 */
+function asCharacterTrees(
+  characters: Record<string, CharacterState | CharacterTree>,
+): Record<string, CharacterTree> {
+  return Object.fromEntries(
+    Object.entries(characters).map(([cid, value]) => {
+      const cidField = (value as Record<string, unknown>)["cid"];
+      const isTreeField =
+        typeof cidField === "object" && cidField !== null && Object.hasOwn(cidField, "value");
+      return [cid, isTreeField ? (value as CharacterTree) : toCharacterTree(value as CharacterState, `characters.${cid}`)];
+    }),
+  );
+}
+
 /**
  * 整代存档（Generation 七文件载荷）：缺省 = 刚建会话的空档（seq=0、无进行中步、仅玩家 C0），
- * 即可提交态基线；各违规用例用 overrides 精准打破一条。
+ * 即可提交态基线；各违规用例用 overrides 精准打破一条。characters overrides 收 typed 夹具
+ * （经 toCharacterTree 供 store）或单树。
  */
-export function buildSaveSet(overrides?: Partial<SaveSet>): SaveSet {
+export function buildSaveSet(
+  overrides?: Partial<Omit<SaveSet, "characters">> & {
+    characters?: Record<string, CharacterState | CharacterTree>;
+  },
+): SaveSet {
+  const { characters, ...rest } = overrides ?? {};
   return {
     world: buildWorldTree(),
     sys: buildSysFile(),
-    characters: { C0: buildCharacterState({ isPlayer: true }) },
+    characters: asCharacterTrees(characters ?? { C0: buildCharacterState({ isPlayer: true }) }),
     events: [],
     archive: [],
     lores: { entries: [], changelog: [] },
     prompts: buildPromptsFile(),
-    ...overrides,
+    ...rest,
   };
 }

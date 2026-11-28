@@ -346,7 +346,7 @@ describe("进度：等级内相对经验 → 溢出升级", () => {
   it("直编等级不会被经验物化覆盖（经验是等级内相对值，直编只改等级）", () => {
     const worldId = setupWorld("direct", PROGRESSION);
     const session = h.makeSession(`run-progress-direct-${process.pid}`, worldId, { dice: [5, 20], gm: [] });
-    const characters = JSON.parse(JSON.stringify(session.snapshot().characters)) as Record<
+    const characters = JSON.parse(JSON.stringify(session.getState().characters)) as Record<
       string,
       { level: { current: number; upgraded: number } }
     >;

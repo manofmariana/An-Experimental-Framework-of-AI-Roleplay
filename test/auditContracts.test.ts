@@ -8,7 +8,8 @@ import { renderPrompt, type RenderHost } from "../src/compile/render.js";
 import { readRecent, recordRecent } from "../src/llm/recent.js";
 import { resumeGameSession } from "../src/application/sessionFactory.js";
 import { reconcileGroups } from "../src/scheduler/simulator.js";
-import { CharactersFileSchema, CharactersStore } from "../src/truth/charactersStore.js";
+import { CharactersStore } from "../src/truth/charactersStore.js";
+import { validateFrameworkValue } from "../src/vars/systemChar.js";
 import { LoresFileSchema, LoreStore, rollbackLore, type LoresFile } from "../src/truth/loreStore.js";
 import { SAVE_SCHEMA_VERSION } from "../src/truth/saveSchema.js";
 import { SaveLoadError, type SaveLoadErrorKind } from "../src/truth/validation/errors.js";
@@ -117,12 +118,9 @@ describe("整数分钟与 simulator 分桶契约", () => {
 
   it("角色 manifest 与存档状态都拒绝非整数绝对 timer", () => {
     assert.throws(() => CharacterManifestSchema.parse({ ...manifest("C1001"), timer: 1.5 }));
-    const state = {
-      name: "甲", gender: "", age: "", personality: "谨慎", reaction: 0,
-      location: { name: "测试地", level: 1 }, timer: 1.5, group: 0,
-      initiative: null, channel: null, acted: false, level: 1, isPlayer: false, relations: [], long_term_memory: [], vars: {},
-    };
-    assert.throws(() => CharactersFileSchema.parse({ characters: { C1001: state } }));
+    // 存档 codec 只验树形状；框架字段语义（timer 非负整数）在装配/续档/直编收口
+    assert.throws(() => validateFrameworkValue("timer", 1.5), /非负整数或 null/);
+    assert.doesNotThrow(() => validateFrameworkValue("timer", 0));
   });
 
   it("location 与 timer 的旧字符串拼接碰撞不再合并分桶", () => {

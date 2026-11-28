@@ -594,16 +594,16 @@ export function compileWorldActions(
 }
 
 /**
- * 从角色变量树读取并编译私有动作定义（characters.{cid}.actions）。
+ * 从角色树读取并编译私有动作定义（characters.{cid}.actions）。
  * 缺键 = 空动作集（present=false）；带键但模板未声明 / 不是结构化数组 = 拒装
  * （"有实例无声明 = 拒绝"的既有纪律）。
  */
 export function compileCharacterActions(
-  vars: Record<string, unknown>,
+  state: Record<string, unknown>,
   template: VarsTemplate,
   at: string,
 ): CompiledActionSet {
-  const rawElements = vars["actions"];
+  const rawElements = state["actions"];
   if (rawElements === undefined) return emptyActionSet(false);
   if (!Array.isArray(rawElements)) throw new Error(`${at} 必须是数组`);
   const elementDecl = declaredActionElementDecl(template, "character", at);
@@ -634,14 +634,14 @@ export function assertActionScopeNameUnique(
  */
 export function compileActionScopes(
   world: Record<string, unknown>,
-  characters: Readonly<Record<string, { vars: Record<string, unknown> }>>,
+  characters: Readonly<Record<string, Record<string, unknown>>>,
   template: VarsTemplate,
 ): CompiledActionScopes {
   const publicSet = compileWorldActions(world, template);
   const byCharacter = new Map<string, CompiledActionSet>();
   for (const [cid, state] of Object.entries(characters)) {
     const at = `characters.${cid}.actions`;
-    const privateSet = compileCharacterActions(state.vars, template, at);
+    const privateSet = compileCharacterActions(state, template, at);
     assertActionScopeNameUnique(publicSet, privateSet, at);
     byCharacter.set(cid, privateSet);
   }

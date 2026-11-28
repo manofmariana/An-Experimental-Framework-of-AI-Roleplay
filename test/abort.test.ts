@@ -36,7 +36,7 @@ function failingLlm(err: Error) {
 /** 最小角色投影（无状态 activation：注入内容逐调用经投影层现算，测试就地构造）。 */
 function characterHost(): RenderHost {
   const store = CharactersStore.fromManifests([manifest], 0, DECL);
-  return buildProjectionHost({ kind: "character", cid: "C1001" }, buildTruthStores({ characters: store.saveData() }));
+  return buildProjectionHost({ kind: "character", cid: "C1001" }, buildTruthStores({ characters: store.all() }));
 }
 
 /** 最小 GM 投影。 */
@@ -44,7 +44,7 @@ function gmHost(): RenderHost {
   const store = CharactersStore.fromManifests([manifest], 0, DECL);
   return buildProjectionHost(
     { kind: "gm" },
-    buildTruthStores({ characters: store.saveData() }),
+    buildTruthStores({ characters: store.all() }),
     { sceneText: "场景", roundScenes: {}, fortune: "良恶判定：良性；程度 30（1–100）" },
   );
 }

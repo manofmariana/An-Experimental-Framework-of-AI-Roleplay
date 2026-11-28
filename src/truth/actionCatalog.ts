@@ -97,7 +97,7 @@ export function actionReaderScope(truth: TruthStores, cid: string, parsed = pars
     tags.add("A");
     tags.add("V");
   }
-  const evalScope = characterEvalScope(state, truth.world.world);
+  const evalScope = characterEvalScope(truth.characters.tree(cid), truth.world.world);
   return {
     tags,
     omniscienceWeight: state.omniscience,
@@ -118,7 +118,7 @@ export function actionReaderScope(truth: TruthStores, cid: string, parsed = pars
 
 /**
  * 执行者作用域（公共可见 ∪ 自己的私有；私有恒可见、按名称私有优先）：
- * - 编译公共 world.actions 与该角色的私有 vars.actions，名字冲突即抛错；
+ * - 编译公共 world.actions 与该角色的私有 characters.{cid}.actions，名字冲突即抛错；
  * - 公共条目按该角色 TAG/condition 过滤，私有条目整条放行——list/raw = 可见目录；
  * - definitions 另含不可见的公共定义（执行期解析后给出"不可见"而非"不存在"）。
  */
@@ -129,7 +129,7 @@ export function readActionScope(
 ): ActionScope {
   const publicSet = compileWorldActions(truth.world.world, parsed.template);
   const privateSet = compileCharacterActions(
-    truth.characters.get(cid).vars,
+    truth.characters.tree(cid) as Record<string, unknown>,
     parsed.template,
     `characters.${cid}.actions`,
   );

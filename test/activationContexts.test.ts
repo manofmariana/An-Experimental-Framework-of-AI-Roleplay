@@ -13,6 +13,7 @@ import { WorldStore } from "../src/truth/worldStore.js";
 import { worldTimeToMinutes, readWorldTime, type TimeAnchor } from "../src/vars/systemWorld.js";
 import {
   buildEvent,
+  characterTreesOf,
   buildLoreEntry,
   buildManifest,
   buildPromptsStore,
@@ -92,9 +93,9 @@ describe("TAG condition 求值作用域（与从动公式同源）", () => {
     assert.equal(passOf(host, "白昼"), true, "START 08:00 → time.h 在 [6,18]");
 
     // 等级提升后重新投影：varReader 每次现算
-    const raised = JSON.parse(JSON.stringify(truth.characters.saveData())) as Record<string, CharacterState>;
+    const raised = JSON.parse(JSON.stringify(truth.characters.all())) as Record<string, CharacterState>;
     raised["C1001"]!.level = { current: 3, upgraded: 3 };
-    truth.characters.restoreSnapshot(raised);
+    truth.characters.restoreSnapshot(characterTreesOf(raised));
     const hostRanked = builder.for({ kind: "character", cid: "C1001" }, { truth, proseWindowTurns: 5 });
     assert.equal(passOf(hostRanked, "高阶"), true, "level.current 3 ≥ 3 → condition 成立");
 
@@ -125,9 +126,9 @@ describe("activationContexts（内容源投影层）", () => {
 
     // 第二次：真相 B（无该事件，角色已改名「周砚」）——模拟另一存档/改名后的全新调用
     const truthB = makeTruth();
-    const renamed = JSON.parse(JSON.stringify(truthB.characters.saveData())) as Record<string, CharacterState>;
+    const renamed = JSON.parse(JSON.stringify(truthB.characters.all())) as Record<string, CharacterState>;
     renamed["C1001"]!.name = "周砚";
-    truthB.characters.restoreSnapshot(renamed);
+    truthB.characters.restoreSnapshot(characterTreesOf(renamed));
     await activation.decide(
       builder.for({ kind: "character", cid: "C1001" }, { truth: truthB, proseWindowTurns: 5 }),
       2,
@@ -155,9 +156,9 @@ describe("activationContexts（内容源投影层）", () => {
     ]);
     assert.ok(castText(before).includes("@C1001 = 我（林雾）"), "角色读者 cast 自身标「我」");
 
-    const renamed = JSON.parse(JSON.stringify(truth.characters.saveData())) as Record<string, CharacterState>;
+    const renamed = JSON.parse(JSON.stringify(truth.characters.all())) as Record<string, CharacterState>;
     renamed["C1001"]!.name = "新名字";
-    truth.characters.restoreSnapshot(renamed);
+    truth.characters.restoreSnapshot(characterTreesOf(renamed));
 
     const after = builder.for({ kind: "character", cid: "C1001" }, { truth, proseWindowTurns: 5 });
     assert.ok(castText(after).includes("新名字"), "改名后 cast 立即反映");

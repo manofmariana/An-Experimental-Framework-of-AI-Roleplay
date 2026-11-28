@@ -47,7 +47,7 @@ import { compileIncidentConfig, type IncidentConfig } from "../scheduler/inciden
 import { safeSegment } from "../shared/safeSegment.js";
 import { compileActionScopes } from "../truth/actionsStore.js";
 import { ArchiveStore } from "../truth/archive.js";
-import { CharactersStore, type CharacterState } from "../truth/charactersStore.js";
+import { CharactersStore, type CharacterTree } from "../truth/charactersStore.js";
 import { EventsStore } from "../truth/events.js";
 import { GenerationRepository } from "../truth/generationRepository.js";
 import { Lorebook } from "../truth/lorebook.js";
@@ -62,7 +62,8 @@ import {
   readWorldTime,
   worldTimeToMinutes,
 } from "../vars/systemWorld.js";
-import { normalizeInstance, isTerminalInstance, readTerminal, validateRequiredNodes, validateSystemTags } from "../vars/tree.js";
+import { normalizeInstance, isTerminalInstance, readTerminal, validateRequiredNodes } from "../vars/tree.js";
+import { validateFrameworkTree } from "../vars/systemChar.js";
 import { consumeExp, settleLevelChange } from "../vars/progression.js";
 import { getByPath } from "../truth/varChanges.js";
 import { GameSession } from "./gameSession.js";
@@ -128,14 +129,16 @@ function settleInitialProgress(characters: CharactersStore, parsed: ParsedSys): 
   const progression = parsed.progression;
   if (progression === null || progression.expVarsPath === undefined || progression.curve === undefined) return;
   const rel = progression.expVarsPath;
-  for (const [cid, state] of Object.entries(characters.all())) {
-    const exp = readTerminal(state.vars, parsed.template.character, rel);
+  for (const cid of characters.cids()) {
+    const state = characters.get(cid);
+    const tree = characters.tree(cid) as Record<string, unknown>;
+    const exp = readTerminal(tree, parsed.template.character, rel);
     if (typeof exp !== "number" || !Number.isFinite(exp)) continue;
     const consumed = consumeExp(progression.curve, state.level.current, exp);
     if (consumed.gained === 0 && consumed.exp === exp) continue;
     // 先写经验余数再写等级/发点：setVars 的整根级联看到的是两项都落账后的状态
     if (consumed.exp !== exp) {
-      const existing = getByPath(state.vars, rel);
+      const existing = getByPath(tree, rel);
       const shell = isTerminalInstance(existing) ? { ...existing, value: consumed.exp } : consumed.exp;
       characters.writeRaw(cid, rel, shell);
     }
@@ -308,24 +311,22 @@ export function createGameSession(
     world = new WorldStore(normalizedWorld);
     sysStore = new SysStore(save.sys);
     events = new EventsStore(save.events);
-    const normalizedChars: Record<string, CharacterState> = {};
-    // 侧车校验上下文（cid 类别实例集 = 档内角色表键集）；级联共用同一份档内模板
-    const sidecarDeps = varWriteDepsOf(parsedSys, new Set(Object.keys(save.characters)));
-    for (const [cid, state] of Object.entries(save.characters)) {
-      normalizedChars[cid] = {
-        ...state,
-        systemTags: validateSystemTags(state.systemTags, parsedSys.template.character, sidecarDeps),
-        vars: normalizeInstance(
-          state.vars,
-          parsedSys.template.characterVars,
-          cid,
-          undefined,
-          true,
-          parsedSys.template.character,
-        ) as Record<string, unknown>,
-      };
+    const normalizedChars: Record<string, CharacterTree> = {};
+    for (const [cid, tree] of Object.entries(save.characters)) {
+      const at = `characters.${cid}`;
+      const normalized = normalizeInstance(
+        tree,
+        parsedSys.template.character,
+        at,
+        undefined,
+        true,
+        parsedSys.template.character,
+      ) as CharacterTree;
+      validateRequiredNodes(at, parsedSys.template.character, normalized);
+      validateFrameworkTree(normalized as Record<string, unknown>);
+      normalizedChars[cid] = normalized;
     }
-    characters = new CharactersStore(normalizedChars, parsedSys.template.characterVars);
+    characters = new CharactersStore(normalizedChars, parsedSys.template.character);
     loreStore = new LoreStore(save.lores);
     archive = new ArchiveStore(save.archive);
     // 续档：提示词模板与占位符目录从档内副本恢复（不再读世界包）+ 语义机检（同新档口径）
@@ -366,10 +367,14 @@ export function createGameSession(
   if (!repo.exists()) settleInitialProgress(characters, parsedSys);
   // 装配/续档初始化整根级联：world 根 + 全部角色根（初始从动末端物化、迁移后回归计算值）
   cascadeAllRoots({ world, characters }, startupDeps);
+  // 装配末尾框架字段语义校验（整树一次；迁移终态同一口径）
+  for (const cid of characters.cids()) {
+    validateFrameworkTree(characters.tree(cid) as Record<string, unknown>);
+  }
   // 动作定义（公共 world.actions + 各角色私有 actions）加载期完整编译（严格八键/
   // 来源内 id·name 唯一/私有×公共名字唯一/公式与路径口径）与技能声明校验：
   // 新档与续档同一口径，违规即拒装
-  const allCharacters = characters.all();
+  const allCharacters = characters.trees();
   compileActionScopes(world.world, allCharacters, parsedSys.template);
   compileAllCharacterSkills(allCharacters, parsedSys.template);
 

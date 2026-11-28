@@ -39,12 +39,10 @@ describe("CharactersStore 同构角色文件", () => {
   it("saveData 回环：重建后读回一致；旧 schema（无信封）parse 拒绝", () => {
     const store = CharactersStore.fromManifests([manifest()], 1000, DECL);
     store.setVars("C1001", { timer: 1200 });
-    assert.equal(new CharactersStore(store.saveData()).get("C1001").timer, 1200);
+    assert.equal(new CharactersStore(store.saveData().characters).get("C1001").timer, 1200);
     assert.throws(() => CharactersFileSchema.parse({ C1001: {} }));
-    assert.equal(
-      CharactersFileSchema.parse({ schema_version: SAVE_SCHEMA_VERSION, characters: store.saveData() }).characters["C1001"]!.timer,
-      1200,
-    );
+    const file = CharactersFileSchema.parse({ schema_version: SAVE_SCHEMA_VERSION, ...store.saveData() });
+    assert.equal((file.characters["C1001"] as { timer: { value: number } }).timer.value, 1200);
   });
 });
 
@@ -124,7 +122,7 @@ describe("setVars 系统字段级联 tags 池", () => {
   });
 
   it("未持有模板（characterDecl 缺省）→ setVars 不重算池（提交边界由存档安全网兜底）", () => {
-    const store = new CharactersStore({ C1001: CharactersStore.fromManifests([manifest()], 1000, DECL).get("C1001") });
+    const store = new CharactersStore({ C1001: CharactersStore.fromManifests([manifest()], 1000, DECL).tree("C1001") });
     const changes = store.setVars("C1001", { location: { name: "集市", level: 1 } });
     assert.ok(!changes.some((c) => c.path.endsWith("vars.tags")));
   });

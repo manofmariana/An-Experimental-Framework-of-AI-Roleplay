@@ -114,10 +114,10 @@ export function compileCharacterSkills(
  * 全体角色技能声明校验（装配/续档/整代提交同一口径）。
  */
 export function compileAllCharacterSkills(
-  characters: Readonly<Record<string, { vars: Record<string, unknown> }>>,
+  characters: Readonly<Record<string, Record<string, unknown>>>,
   template: VarsTemplate,
 ): void {
   for (const [cid, state] of Object.entries(characters)) {
-    compileCharacterSkills(state.vars, template, `characters.${cid}.skills`);
+    compileCharacterSkills(state, template, `characters.${cid}.skills`);
   }
 }

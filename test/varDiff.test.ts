@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { CharactersStore } from "../src/truth/charactersStore.js";
+import { CharactersStore, toCharacterTree } from "../src/truth/charactersStore.js";
 import { diffStateTrees } from "../src/truth/varDiff.js";
 import { buildCharacterState } from "./builders/index.js";
 
@@ -87,29 +87,30 @@ describe("diffStateTrees（状态树叶级 diff）", () => {
     ]);
   });
 
-  it("characters 域真相根前缀：characters.C1001.timer 约定", () => {
-    const oldChars = { C1001: { timer: 10, vars: { hp: 1 } } };
-    const newChars = { C1001: { timer: 20, vars: { hp: 1, mp: 3 } } };
+  it("characters 域真相根前缀：characters.C1001.timer 约定（单树 = cid → 实例树）", () => {
+    const shell = (value: unknown): { value: unknown; tags: unknown[] } => ({ value, tags: [] });
+    const oldChars = { C1001: { timer: shell(10), hp: shell(1) } };
+    const newChars = { C1001: { timer: shell(20), hp: shell(1), mp: shell(3) } };
     assert.deepEqual(diffStateTrees(oldChars, newChars, "characters"), [
-      { path: "characters.C1001.timer", before: 10, after: 20 },
-      { path: "characters.C1001.mp", before: null, after: 3, before_exists: false },
+      { path: "characters.C1001.timer", before: shell(10), after: shell(20) },
+      { path: "characters.C1001.mp", before: null, after: shell(3), before_exists: false },
     ]);
   });
 
-  it("characters 域产出规范路径且可按路径回滚（作者变量去存储层、typed 字段原样）", () => {
-    const before = buildCharacterState({
-      timer: 100,
-      vars: { stats: { HP: { value: 3, tags: [] } } },
-    });
-    const after = structuredClone(before) as typeof before;
-    (after.vars["stats"] as { HP: { value: number } }).HP.value = 5;
-    after.timer = 120;
+  it("characters 域产出规范路径且可按路径回滚（单树无存储层）", () => {
+    const before = toCharacterTree(
+      buildCharacterState({ timer: 100, vars: { stats: { HP: { value: 3, tags: [] } } } }),
+      "characters.C0",
+    );
+    const after = JSON.parse(JSON.stringify(before)) as Record<string, { value: number } | unknown>;
+    (after["timer"] as { value: number }).value = 120;
+    ((after["stats"] as { HP: { value: number } }).HP).value = 5;
     const store = new CharactersStore({ C0: before });
-    const changes = diffStateTrees(store.saveData(), { C0: after }, "characters");
+    const changes = diffStateTrees(store.trees(), { C0: after }, "characters");
     assert.deepEqual(
       changes.map((change) => change.path),
       ["characters.C0.timer", "characters.C0.stats.HP"],
-      "typed 字段与作者变量都走规范路径（无存储层）",
+      "框架字段与作者变量都走同一规范路径",
     );
     for (const change of [...changes].reverse()) store.revertChange(change);
     assert.equal(store.get("C0").timer, 100);

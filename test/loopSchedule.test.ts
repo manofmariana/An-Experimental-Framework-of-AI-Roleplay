@@ -15,6 +15,13 @@ import { SessionHarness } from "./harness/session.js";
 // 集成测试基建：SessionHarness（临时世界设定集（每测试独立构图）+ fake LLM（脚本化）+ 确定性骰子）
 // ---------------------------------------------------------------------------
 
+/** VarChange 值 → 树节点值（角色终端落账值是外壳 {value, tags}；world/sys 是裸值）。 */
+function changeValue(value: unknown): unknown {
+  return typeof value === "object" && value !== null && "value" in value
+    ? (value as { value: unknown }).value
+    : value;
+}
+
 const h = new SessionHarness("airp-loop-schedule-");
 const llm = h.llm;
 const calls = llm.port.calls;
@@ -177,7 +184,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     assert.equal(charState(session, "C0").timer, 5, "在场组未行动成员一并被 GM 推进（组不撕裂）");
     // 结算成员转后台 acted 清零（GM 步 changes 留痕）；C1001 在 seq3 重新行动
     assert.ok(
-      flat(session.getArchive()[1]!).some((c) => c.path === "characters.C1001.acted" && c.after === false),
+      flat(session.getArchive()[1]!).some((c) => c.path === "characters.C1001.acted" && changeValue(c.after) === false),
       "结算成员转后台 acted 清零",
     );
     assert.equal(charState(session, "C1001").acted, true, "seq3 已重新行动");
@@ -385,7 +392,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     const seq4 = session.getArchive()[3]!;
     assert.equal(seq4.kind, "player");
     assert.ok(
-      flat(seq4).some((c) => c.path === "characters.C1001.acted" && c.before === true && c.after === false),
+      flat(seq4).some((c) => c.path === "characters.C1001.acted" && changeValue(c.before) === true && changeValue(c.after) === false),
       "幸存者本周期已行动也重置 acted",
     );
     assert.ok(
@@ -442,7 +449,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     const answer = session.getArchive()[2]!;
     assert.equal(answer.kind, "character:C1002");
     assert.ok(
-      flat(answer).some((c) => c.path === "characters.C1002.timer" && c.before === 60 && c.after === 5),
+      flat(answer).some((c) => c.path === "characters.C1002.timer" && changeValue(c.before) === 60 && changeValue(c.after) === 5),
       "邀请激活：timer 置当前时钟弹出（立即到期；before 留存邀请前值）",
     );
     // confirm：并入邀请者组（新组）、位置 ≠ 组位置 → 先攻 8+5-1=12、timer 归当前时钟、计入已行动
@@ -452,7 +459,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     assert.notEqual(invitee.group, 0);
     assert.deepEqual(invitee.initiative, { value: 12, group: invitee.group });
     assert.ok(
-      flat(answer).some((c) => c.path === "characters.C1002.acted" && c.after === true),
+      flat(answer).some((c) => c.path === "characters.C1002.acted" && changeValue(c.after) === true),
       "首轮回复计入已行动（confirm 效应置 acted）",
     );
     // incoming_contact 注入（无状态 activation，逐调用 Context）：应答步（seq3）激活的 prompt
@@ -475,7 +482,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     // GM（seq6）重设 timer 后：双方推入未来、结算成员 acted 清零（GM 步 changes 留痕）、频道跨地点存续（不同地不清）
     assert.equal(charState(session, "C1002").timer, 15);
     assert.ok(
-      flat(session.getArchive()[5]!).some((c) => c.path === "characters.C1002.acted" && c.after === false),
+      flat(session.getArchive()[5]!).some((c) => c.path === "characters.C1002.acted" && changeValue(c.after) === false),
       "结算成员 acted 清零",
     );
     assert.equal(charState(session, "C1002").channel, 1, "接受者保留频道（持有者仍异地）");
@@ -521,11 +528,11 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     // 拒绝：timer 自动还原为邀请前值（应答步 changes：5 → 60），不调用 GM
     const answer = session.getArchive()[2]!;
     assert.ok(
-      flat(answer).some((c) => c.path === "characters.C1002.timer" && c.before === 5 && c.after === 60),
+      flat(answer).some((c) => c.path === "characters.C1002.timer" && changeValue(c.before) === 5 && changeValue(c.after) === 60),
       "拒绝：timer 自动还原为邀请前值",
     );
     assert.ok(
-      !flat(answer).some((c) => c.path === "characters.C1002.acted" && c.after === true),
+      !flat(answer).some((c) => c.path === "characters.C1002.acted" && changeValue(c.after) === true),
       "拒绝回复不计入已行动",
     );
     const invitee = charState(session, "C1002");

@@ -400,11 +400,11 @@ describe("数值规则扫描级联：scan 绑定经 items[*].effects 重算", ()
     assert.equal(hpMax(session), 100, "拒绝后从动末端保持装配初算基线（origin 100）");
     assert.equal(varsOf(session, "C1001")["items"], undefined, "写入未落账");
     const saved = JSON.parse(h.runFile(runId, "characters.json")) as {
-      characters: Record<string, { vars: Record<string, unknown> }>;
+      characters: Record<string, Record<string, unknown>>;
     };
-    const savedVars = saved.characters["C1001"]!.vars;
-    assert.equal(savedVars["items"], undefined, "存档内无本次写入");
-    const savedHp = (savedVars["stats"] as Record<string, Record<string, unknown>>)["HP"]!;
+    const savedTree = saved.characters["C1001"]!;
+    assert.equal(savedTree["items"], undefined, "存档内无本次写入");
+    const savedHp = (savedTree["stats"] as Record<string, Record<string, unknown>>)["HP"]!;
     assert.deepEqual(savedHp["max"], { value: 100, tags: [] }, "存档保持装配初算基线，无本次写入影响");
   });
 });

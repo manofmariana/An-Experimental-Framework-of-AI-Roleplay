@@ -2,15 +2,16 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   CHARACTER_FIELD_POLICY,
+  SYSTEM_CHAR_CHILDREN,
   SYSTEM_CHAR_KEYS,
   characterEvalScope,
   characterFieldPolicy,
-  projectCharacterTree,
-  type CharacterProjectionInput,
+  validateFrameworkTree,
+  validateFrameworkValue,
 } from "../src/vars/systemChar.js";
 import { parseVarsTags, parseVarsTemplate, resolveAttachTags, type TerminalDecl } from "../src/vars/template.js";
 import { defaultWorldTimeInstance } from "../src/vars/systemWorld.js";
-import { normalizeInstance, validateSystemTags, isTerminalInstance } from "../src/vars/tree.js";
+import { normalizeInstance } from "../src/vars/tree.js";
 
 // ---------------------------------------------------------------------------
 // 测试基建
@@ -29,31 +30,18 @@ const TEMPLATE_RAW = {
 
 const TPL = parseVarsTemplate(TEMPLATE_RAW);
 
-function state(overrides?: Partial<CharacterProjectionInput>): CharacterProjectionInput {
+/** 最小单树实例（框架字段与作者变量同树；外壳 = {value, tags}）。 */
+function charTree(): Record<string, unknown> {
+  const shell = (value: unknown): { value: unknown; tags: [] } => ({ value, tags: [] });
   return {
-    cid: "C1001",
-    name: "林雾",
-    gender: "女",
-    age: "26",
-    personality: "谨慎。",
-    reaction: 5,
-    level: { current: 1, upgraded: 1 },
-    bonus: 0,
-    omniscience: 0,
-    location: { name: "灯塔", level: 2 },
-    initiative: null,
-    relations: [{ cid: "C1002", name: "周砚", impression: "可信" }],
-    long_term_memory: ["记忆一"],
-    acted: false,
-    action_used: false,
-    group: 0,
-    channel: null,
-    timer: null,
-    isPlayer: false,
-    appearance: false,
-    vars: { hp: { value: 10, tags: [] } },
-    systemTags: {},
-    ...overrides,
+    cid: shell("C1001"),
+    name: shell("林雾"),
+    level: { current: shell(1), upgraded: shell(1) },
+    bonus: shell(0),
+    omniscience: shell(0),
+    location: { name: shell("灯塔"), level: shell(2) },
+    initiative: { value: shell(null), group: shell(null) },
+    hp: shell(10),
   };
 }
 
@@ -142,70 +130,14 @@ describe("系统声明分支并入", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 投影
-// ---------------------------------------------------------------------------
-
-describe("projectCharacterTree", () => {
-  it("系统分支值从类型化字段读出为标准末端外壳；relations 数组按下标投影；vars 树原样并入", () => {
-    const tree = projectCharacterTree(state()) as Record<string, unknown>;
-    assert.deepEqual(tree["cid"], { value: "C1001", tags: [] });
-    assert.deepEqual(tree["name"], { value: "林雾", tags: [] });
-    assert.deepEqual(tree["reaction"], { value: 5, tags: [] });
-    assert.deepEqual(tree["location"], {
-      name: { value: "灯塔", tags: [] },
-      level: { value: 2, tags: [] },
-    });
-    assert.deepEqual(tree["relations"], [
-      {
-        cid: { value: "C1002", tags: [] },
-        name: { value: "周砚", tags: [] },
-        impression: { value: "可信", tags: [] },
-      },
-    ]);
-    assert.deepEqual(tree["long_term_memory"], { value: ["记忆一"], tags: [] });
-    assert.deepEqual(tree["hp"], { value: 10, tags: [] });
-  });
-
-  it("timer/channel null 原样呈现（不走 valueType 校验）；initiative null = 容器无实例", () => {
-    const tree = projectCharacterTree(state()) as Record<string, unknown>;
-    assert.deepEqual(tree["timer"], { value: null, tags: [] });
-    assert.deepEqual(tree["channel"], { value: null, tags: [] });
-    assert.equal(Object.hasOwn(tree, "initiative"), false, "initiative null = 键不出现");
-    const withInit = projectCharacterTree(state({ initiative: { value: 25, group: 1 }, timer: 100 })) as Record<
-      string,
-      unknown
-    >;
-    assert.deepEqual(withInit["initiative"], {
-      value: { value: 25, tags: [] },
-      group: { value: 1, tags: [] },
-    });
-    assert.deepEqual(withInit["timer"], { value: 100, tags: [] });
-  });
-
-  it("系统末端外壳 tags 取自 systemTags 侧车（数组层键 = `键[下标]` 路径）", () => {
-    const tree = projectCharacterTree(
-      state({ systemTags: { name: [{ name: "闻名", level: 3 }], "relations[0].name": [{ name: "旧识", level: 1 }] } }),
-    ) as Record<string, unknown>;
-    assert.deepEqual(tree["name"], { value: "林雾", tags: [{ name: "闻名", level: 3 }] });
-    const rel = (tree["relations"] as Record<string, unknown>[])[0]!;
-    assert.deepEqual(rel, {
-      cid: { value: "C1002", tags: [] },
-      name: { value: "周砚", tags: [{ name: "旧识", level: 1 }] },
-      impression: { value: "可信", tags: [] },
-    });
-    assert.ok(isTerminalInstance(tree["name"]));
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 求值作用域（投影树 + 只读 time）
+// 求值作用域（整树 + 只读 time）
 // ---------------------------------------------------------------------------
 
 describe("characterEvalScope", () => {
-  it("投影树本身不含 time；作用域从 world.time 注入 y/m/d/h/min 外壳（不落盘）", () => {
-    const tree = projectCharacterTree(state()) as Record<string, unknown>;
-    assert.equal(Object.hasOwn(tree, "time"), false, "投影/实例树不含 time");
-    const scope = characterEvalScope(state(), { time: defaultWorldTimeInstance() }) as Record<string, unknown>;
+  it("实例树本身不含 time；作用域从 world.time 注入 y/m/d/h/min 外壳（不落盘）", () => {
+    const tree = charTree();
+    assert.equal(Object.hasOwn(tree, "time"), false, "实例树不含 time");
+    const scope = characterEvalScope(tree, { time: defaultWorldTimeInstance() }) as Record<string, unknown>;
     assert.deepEqual(scope["time"], {
       y: { value: 0, tags: [] },
       m: { value: 1, tags: [] },
@@ -219,52 +151,72 @@ describe("characterEvalScope", () => {
   });
 
   it("world 省略/缺 time = 无 time 分支；time 叶值来自 world.time 当前锚", () => {
-    assert.equal(Object.hasOwn(characterEvalScope(state()) as Record<string, unknown>, "time"), false);
+    assert.equal(Object.hasOwn(characterEvalScope(charTree()) as Record<string, unknown>, "time"), false);
     const time = defaultWorldTimeInstance() as Record<string, { value: number; tags: [] }>;
     time["h"] = { value: 7, tags: [] };
-    const scope = characterEvalScope(state(), { time }) as Record<string, unknown>;
+    const scope = characterEvalScope(charTree(), { time }) as Record<string, unknown>;
     assert.equal(((scope["time"] as Record<string, { value: number }>)["h"]!).value, 7);
   });
 });
 
 // ---------------------------------------------------------------------------
-// systemTags 侧车校验
+// 框架字段值语义
 // ---------------------------------------------------------------------------
 
-describe("validateSystemTags", () => {
-  it("合法侧车原样返回（含 relations 数组下标路径）", () => {
-    const sidecar = { name: [{ name: "闻名", level: 3 }], "relations[0].impression": [{ name: "旧识", level: 1 }] };
-    assert.deepEqual(validateSystemTags(sidecar, TPL.character), sidecar);
+describe("validateFrameworkValue", () => {
+  it("非空文本 / 整数区间 / 非负数 / 可空值：合法值放行", () => {
+    for (const [rel, value] of [
+      ["cid", "C1001"],
+      ["name", "林雾"],
+      ["personality", "谨慎。"],
+      ["omniscience", 6],
+      ["timer", null],
+      ["timer", 0],
+      ["channel", null],
+      ["channel", 7],
+      ["level.current", 3],
+      ["bonus", 1.5],
+      ["initiative.value", null],
+      ["initiative.group", 2],
+      ["location", { name: "灯塔", level: 0 }],
+    ] as const) {
+      assert.doesNotThrow(() => validateFrameworkValue(rel, value), rel);
+    }
   });
 
-  it("系统分支外路径 / 不可解析 / 解析到容器或数组 = 拒绝", () => {
-    assert.throws(() => validateSystemTags({ hp: [] }, TPL.character), /不在系统分支内/);
-    assert.throws(() => validateSystemTags({ "location.nope": [] }, TPL.character), /不可解析/);
-    assert.throws(() => validateSystemTags({ location: [] }, TPL.character), /必须解析到末端/);
-    assert.throws(() => validateSystemTags({ relations: [] }, TPL.character), /必须解析到末端/);
-    assert.throws(() => validateSystemTags({ "relations[0]": [] }, TPL.character), /必须解析到末端/);
-    assert.throws(() => validateSystemTags({ "relations[0].ghost": [] }, TPL.character), /不可解析/);
+  it("非法值带路径拒绝（非空文本 / 0-6 整数 / 非负整数 / 有限数 / 地点形状）", () => {
+    assert.throws(() => validateFrameworkValue("name", ""), /name.*非空字符串/);
+    assert.throws(() => validateFrameworkValue("personality", 1), /personality.*非空字符串/);
+    assert.throws(() => validateFrameworkValue("omniscience", 7), /0-6 整数/);
+    assert.throws(() => validateFrameworkValue("omniscience", 1.5), /0-6 整数/);
+    assert.throws(() => validateFrameworkValue("timer", -1), /非负整数或 null/);
+    assert.throws(() => validateFrameworkValue("channel", 1.5), /整数或 null/);
+    assert.throws(() => validateFrameworkValue("reaction", Number.NaN), /有限数值/);
+    assert.throws(() => validateFrameworkValue("location", { name: "", level: 1 }), /非空字符串/);
+    assert.throws(() => validateFrameworkValue("location", { name: "x", level: -1 }), /非负有限数值/);
+    assert.throws(() => validateFrameworkValue("initiative.value", "x"), /数值或 null/);
+    // 非框架路径 = 空操作（作者变量语义由声明类型管）
+    assert.doesNotThrow(() => validateFrameworkValue("stats.HP.current", "任意"));
   });
 
-  it("level 1-7 越界 / 未注册名 = 拒绝", () => {
-    assert.throws(
-      () => validateSystemTags({ name: [{ name: "a", level: 8 }] }, TPL.character),
-      /形状非法/,
-    );
-    assert.throws(
-      () => validateSystemTags({ name: [{ name: "a", level: 1 }] }, TPL.character, { registeredNames: new Set(["b"]) }),
-      /未注册 TAG 名 "a"/,
-    );
+  it("整树校验：只校验存在的框架字段；非法值报路径", () => {
+    const tree = charTree();
+    assert.doesNotThrow(() => validateFrameworkTree(tree));
+    tree["omniscience"] = { value: 9, tags: [] };
+    assert.throws(() => validateFrameworkTree(tree), /omniscience.*0-6 整数/);
+    const bare = charTree();
+    delete bare["timer"];
+    assert.doesNotThrow(() => validateFrameworkTree(bare), "缺失 = 存在性负责，不在此报错");
   });
 });
 
-describe("角色框架字段策略表（存在性 / 修改权 / nullable）", () => {
+
+describe("角色框架字段策略表（存在性 / 修改权；nullable 在声明上）", () => {
   it("机制不变量 = 必须有 + 仅程序；资料字段 = 必须有 + 自由；channel/timer/initiative 值可 null", () => {
     for (const key of ["cid", "isPlayer", "acted", "action_used", "group", "channel", "timer", "appearance"]) {
       assert.deepEqual(characterFieldPolicy(key), {
         presence: "required",
         write: "program",
-        nullable: key === "channel" || key === "timer",
       }, key);
     }
     for (const key of [
@@ -282,10 +234,18 @@ describe("角色框架字段策略表（存在性 / 修改权 / nullable）", ()
       "relations",
       "long_term_memory",
     ]) {
-      assert.deepEqual(characterFieldPolicy(key), { presence: "required", write: "free", nullable: false }, key);
+      assert.deepEqual(characterFieldPolicy(key), { presence: "required", write: "free" }, key);
     }
-    assert.equal(characterFieldPolicy("initiative.value")?.nullable, true);
-    assert.equal(characterFieldPolicy("initiative.group")?.nullable, true);
+    // nullable 单一出处 = 声明树（系统分支可空字段带标记；normalizeInstance 据此放行 null）
+    for (const key of ["channel", "timer"]) {
+      assert.equal((SYSTEM_CHAR_CHILDREN[key] as TerminalDecl).nullable, true, key);
+    }
+    const initiativeDecl = SYSTEM_CHAR_CHILDREN["initiative"] as { children: Record<string, TerminalDecl> };
+    assert.equal(initiativeDecl.children["value"]!.nullable, true);
+    assert.equal(initiativeDecl.children["group"]!.nullable, true);
+    for (const key of ["cid", "name", "acted", "bonus"]) {
+      assert.equal((SYSTEM_CHAR_CHILDREN[key] as TerminalDecl).nullable, undefined, key);
+    }
     // 数组下标不参与查表（relations[0].name → relations.name 无独立策略行 → 作者/元素默认自由）
     assert.equal(characterFieldPolicy("relations[0].name"), undefined);
     // 表外 = 作者变量

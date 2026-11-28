@@ -104,8 +104,8 @@ describe("突发事件管线", () => {
     // timer 对齐 = 可逆 VarChange（effects 段：before 43200 → after 世界时钟 0）
     const timerChange = incidentStep.changes!.effects.find((c) => c.path === "characters.C1001.timer");
     assert.ok(timerChange !== undefined);
-    assert.equal(timerChange.before, 43200);
-    assert.equal(timerChange.after, 0);
+    assert.equal((timerChange.before as { value: number }).value, 43200);
+    assert.equal((timerChange.after as { value: number }).value, 0);
 
     // 突发内容不落 Event：事件库只有 GM#seq5 转写的那一条
     assert.deepEqual(session.getEvents().map((e) => e.content.value), ["@C1001 发现了山贼的营地，悄悄退开了。"]);

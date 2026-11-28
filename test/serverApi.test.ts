@@ -649,7 +649,7 @@ describe("GET /api/progression（加点目标表与升级入口）", () => {
   };
 
   async function progressionOf(
-    player: Record<string, unknown>,
+    player: unknown,
     sys?: Record<string, unknown>,
   ): Promise<{ enabled: boolean; player: Record<string, unknown>; [key: string]: unknown }> {
     const handleApi = createApiHandler(

@@ -160,7 +160,7 @@ function compileCharacterActionsForTest(
   vars: Record<string, unknown>,
   template: ReturnType<typeof parseVarsTemplate>,
 ) {
-  return compileActionScopes({}, { C0: { vars } }, template).byCharacter.get("C0")!;
+  return compileActionScopes({}, { C0: vars }, template).byCharacter.get("C0")!;
 }
 
 describe("私有动作定义（characters.{cid}.actions）", () => {
@@ -222,7 +222,7 @@ describe("作用域名字唯一（私有 × 公共 / 跨角色）", () => {
   it("私有名与公共名相同 → 拒（不同角色的私有同名 → 允许）", () => {
     const conflict = { ...STRIKE, id: "copy", name: "攻击" };
     assert.throws(
-      () => compileActionScopes(world, { C1001: { vars: { actions: [buildActionElement(conflict)] } } }, template),
+      () => compileActionScopes(world, { C1001: { actions: [buildActionElement(conflict)] } }, template),
       /characters\.C1001\.actions 的动作名 "攻击" 与公共动作重名/,
     );
 
@@ -230,8 +230,8 @@ describe("作用域名字唯一（私有 × 公共 / 跨角色）", () => {
       compileActionScopes(
         world,
         {
-          C1001: { vars: { actions: [buildActionElement({ ...STRIKE, id: "a1" })] } },
-          C1002: { vars: { actions: [buildActionElement({ ...STRIKE, id: "a2" })] } },
+          C1001: { actions: [buildActionElement({ ...STRIKE, id: "a1" })] },
+          C1002: { actions: [buildActionElement({ ...STRIKE, id: "a2" })] },
         },
         template,
       ),

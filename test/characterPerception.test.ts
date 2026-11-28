@@ -18,6 +18,7 @@ import { applyVarDeltas, varWriteDepsOf } from "../src/truth/varWrite.js";
 import { WorldStore } from "../src/truth/worldStore.js";
 import {
   buildCharacterState,
+  characterTreesOf,
   buildManifest,
   buildPromptsStore,
   buildProjectionHost,
@@ -68,11 +69,13 @@ function truth() {
   return {
     world: new WorldStore(buildWorldTree()),
     sys: new SysStore(buildSysFile({ tagRegistry: REGISTRY_RAW, varsTags: VARS_TAGS_RAW })),
-    characters: new CharactersStore({
-      C1001: perceivedChar("C1001", "林雾", true),
-      C1002: perceivedChar("C1002", "周砚", true),
-      C1003: perceivedChar("C1003", "丙", false), // 后台：fappear 虚拟挂载 → 权重 0 读者不可见
-    }),
+    characters: new CharactersStore(
+      characterTreesOf({
+        C1001: perceivedChar("C1001", "林雾", true),
+        C1002: perceivedChar("C1002", "周砚", true),
+        C1003: perceivedChar("C1003", "丙", false), // 后台：fappear 虚拟挂载 → 权重 0 读者不可见
+      }),
+    ),
     events: new EventsStore(),
     archive: new ArchiveStore(),
     loreStore: LoreStore.initFrom([]),

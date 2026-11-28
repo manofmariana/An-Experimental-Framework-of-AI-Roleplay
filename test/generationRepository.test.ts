@@ -11,7 +11,16 @@ import {
 } from "../src/truth/generationRepository.js";
 import { SAVE_SCHEMA_VERSION } from "../src/truth/saveSchema.js";
 import { RevisionConflictError, SaveLoadError, type SaveLoadErrorKind } from "../src/truth/validation/errors.js";
-import { buildEvent, buildPromptsFile, buildSysFile, buildWorldTree } from "./builders/index.js";
+import { CharactersStore, type CharacterTree } from "../src/truth/charactersStore.js";
+import {
+  TEST_VARS_TEMPLATE_RAW,
+  buildCharacterState,
+  buildEvent,
+  buildPromptsFile,
+  buildSysFile,
+  buildTagsPool,
+  buildWorldTree,
+} from "./builders/index.js";
 import { tempDir } from "./harness/tempDir.js";
 
 // ---------------------------------------------------------------------------
@@ -368,7 +377,7 @@ describe("loadCurrent 灾备回退", () => {
     // 版本闸单点化：schema_version 只读 sys.json 一处
     const file = path.join(dir, "generations", "000002", "sys.json");
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { schema_version: number };
-    raw.schema_version = SAVE_SCHEMA_VERSION - 1;
+    raw.schema_version = SAVE_SCHEMA_VERSION - 2; // 非可迁移版本
     fs.writeFileSync(file, JSON.stringify(raw));
     expectKind(() => repo.loadCurrent(), "version", /请新建会话\/重启服务/);
   });
@@ -427,7 +436,7 @@ describe("类型化加载错误（SaveLoadError 六类）", () => {
     repoMixed.commit(0, sampleSave("x"));
     const file = path.join(dirMixed, "generations", "000001", "sys.json");
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { schema_version: number };
-    raw.schema_version = SAVE_SCHEMA_VERSION - 1;
+    raw.schema_version = SAVE_SCHEMA_VERSION - 2; // 非可迁移版本
     fs.writeFileSync(file, JSON.stringify(raw));
     expectKind(() => repoMixed.loadCurrent(), "version", /请新建会话\/重启服务/);
 
@@ -513,5 +522,228 @@ describe("validateSaveSet 默认接入（B4 两级校验）", () => {
       JSON.stringify({ events: [buildEvent({ id: "", seq: 1 })] }),
     );
     expectKind(() => repo.loadPrevious(), "invariant");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 存档版本 30 → 31 迁移（单树化）：裸 JSON 挂钩 → 同一条 codec/validateSaveSet。
+// ---------------------------------------------------------------------------
+
+/** 迁移夹具模板：测试模板 + 作者 exp 末端（progression.expPath 目标）。 */
+const MIGRATION_TEMPLATE_RAW = {
+  world: TEST_VARS_TEMPLATE_RAW.world,
+  character: {
+    children: { ...TEST_VARS_TEMPLATE_RAW.character.children, exp: "number" },
+  },
+  types: TEST_VARS_TEMPLATE_RAW.types,
+};
+
+/** 版本 30 的 typed 角色状态（vars/systemTags 分层；旧侧车、initiative null、部分默认值缺省）。 */
+function legacyCharacters(): Record<string, Record<string, unknown>> {
+  const varsOf = (cid: string): Record<string, unknown> => ({
+    attachtags: { value: [], tags: [] },
+    tags: buildTagsPool([], { cid, locationName: "loc", channel: null }),
+    exp: { value: 0, tags: [] },
+  });
+  const c0 = buildCharacterState({
+    cid: "C0",
+    isPlayer: true,
+    name: "玩家",
+    vars: varsOf("C0"),
+  }) as unknown as Record<string, unknown>;
+  const c1 = buildCharacterState({
+    cid: "C1001",
+    name: "甲",
+    timer: 60,
+    initiative: null,
+    relations: [{ cid: "C0", name: "玩家", impression: "同伴" }],
+    systemTags: {
+      name: [{ name: "aud", level: 2 }],
+      "relations[0].impression": [{ name: "旧识", level: 1 }],
+    },
+    vars: varsOf("C1001"),
+  }) as unknown as Record<string, unknown>;
+  // 旧档缺省值补齐（迁移写入通道补默认）
+  delete c1["action_used"];
+  delete c1["bonus"];
+  delete c1["omniscience"];
+  delete c1["appearance"];
+  return { C0: c0, C1001: c1 };
+}
+
+/** 写一代版本 30 的 Generation（七文件；mutate 可精准打破一条）。 */
+function writeLegacyGeneration(
+  dir: string,
+  mutate?: (files: Record<string, any>) => void,
+): void {
+  const gen = path.join(dir, "generations", "000001");
+  fs.mkdirSync(gen, { recursive: true });
+  fs.writeFileSync(path.join(dir, "CURRENT"), "000001");
+  const prompts = buildPromptsFile();
+  prompts.templates["character.decision"] = {
+    id: "character.decision",
+    modules: [
+      {
+        key: "path_noise",
+        role: "system",
+        content: "旧路径 characters.C1001.vars.exp 与 characters[*].vars.level.current 应被改写",
+      },
+    ],
+  };
+  const sys = buildSysFile({
+    varsTemplate: MIGRATION_TEMPLATE_RAW,
+    progression: {
+      expPath: "characters.{cid}.vars.exp",
+      curve: [{ untilLevel: null, perLevel: 10 }],
+      perPoint: 5,
+    },
+  }) as unknown as Record<string, unknown>;
+  sys["schema_version"] = 30;
+  sys["pipeline"] = {
+    seq: 2,
+    working_set: [],
+    current: {
+      seq: 2,
+      kind: "character:C1001",
+      result: null,
+      changes: {
+        setup: [],
+        effects: [
+          {
+            path: "characters.C1001.vars.exp",
+            before: { value: 0, tags: [] },
+            after: { value: 1, tags: [] },
+          },
+        ],
+      },
+    },
+  };
+  const files: Record<string, any> = {
+    world: { world: buildWorldTree() },
+    sys,
+    characters: { characters: legacyCharacters() },
+    events: { events: [] },
+    archive: {
+      entries: [
+        {
+          seq: 1,
+          kind: "character:C1001",
+          result: null,
+          changes: {
+            setup: [],
+            effects: [
+              { path: "characters.C1001.vars.exp", before: { value: 5, tags: [] }, after: { value: 7, tags: [] } },
+              { path: "characters.C1001.timer", before: 60, after: 5 },
+            ],
+          },
+        },
+      ],
+    },
+    lores: { entries: [], changelog: [] },
+    prompts,
+  };
+  mutate?.(files);
+  for (const [file, payload] of Object.entries(files)) {
+    fs.writeFileSync(path.join(gen, `${file}.json`), JSON.stringify(payload, null, 2) + "\n");
+  }
+}
+
+function legacyRunDir(): string {
+  return tempDir("airp-migrate-");
+}
+
+describe("存档迁移 30 → 31（单树化）", () => {
+  it("读入即迁移：无 vars/systemTags 键、侧车 tag 落位、initiative null → 两 null 末端、默认值补齐、路径改写", () => {
+    const dir = legacyRunDir();
+    writeLegacyGeneration(dir);
+    const loaded = new GenerationRepository(dir).loadCurrent();
+    const save = loaded.save;
+    assert.equal(save.sys.schema_version, SAVE_SCHEMA_VERSION, "迁移后按当前版本加载");
+    const tree = save.characters["C1001"] as unknown as Record<string, any>;
+    assert.equal(Object.hasOwn(tree, "vars"), false, "单树无 vars 键");
+    assert.equal(Object.hasOwn(tree, "systemTags"), false, "单树无 systemTags 侧车");
+    assert.deepEqual(tree["name"], { value: "甲", tags: [{ name: "aud", level: 2 }] }, "侧车 name tag 落到外壳");
+    assert.deepEqual(
+      (tree["relations"] as Record<string, any>[])[0]!["impression"],
+      { value: "同伴", tags: [{ name: "旧识", level: 1 }] },
+      "数组层侧车路径落位",
+    );
+    assert.deepEqual(tree["initiative"], {
+      value: { value: null, tags: [] },
+      group: { value: null, tags: [] },
+    }, "initiative null → 容器恒存在两 null 末端");
+    assert.equal(tree["action_used"].value, false, "默认值补齐");
+    assert.equal(tree["bonus"].value, 0, "默认值补齐");
+    assert.equal(tree["omniscience"].value, 0, "默认值补齐");
+    assert.equal(tree["appearance"].value, false, "默认值补齐");
+    assert.deepEqual(tree["exp"], { value: 0, tags: [] }, "作者 vars 并入根");
+    // prompts 文本路径改写
+    const content = save.prompts.templates["character.decision"].modules[0]!.content;
+    assert.ok(content.includes("characters.C1001.exp"), content);
+    assert.ok(content.includes("characters[*].level.current"), content);
+    assert.equal(content.includes(".vars."), false, "prompts 不再含旧存储层");
+    // progression：perPoint 丢弃、缺 allocate = 空目标、expPath 去 vars
+    const progression = save.sys.progression as Record<string, any>;
+    assert.equal(progression["perPoint"], undefined);
+    assert.deepEqual(progression["allocate"], { targets: [] });
+    assert.equal(progression["expPath"], "characters.{cid}.exp");
+  });
+
+  it("历史 changes：path 去 .vars.、裸值 → 外壳（tags = 末端当前 tags），可反向回放", () => {
+    const dir = legacyRunDir();
+    writeLegacyGeneration(dir);
+    const save = new GenerationRepository(dir).loadCurrent().save;
+    const current = save.sys.pipeline.current!;
+    const pipelineChange = current.changes!.effects[0]!;
+    assert.equal(pipelineChange.path, "characters.C1001.exp");
+    assert.deepEqual(pipelineChange.before, { value: 0, tags: [] });
+    assert.deepEqual(pipelineChange.after, { value: 1, tags: [] });
+    const archiveChange = save.archive[0]!.changes!.effects![0]!;
+    assert.equal(archiveChange.path, "characters.C1001.exp");
+    assert.equal(archiveChange.before_exists, undefined);
+    const timerChange = save.archive[0]!.changes!.effects![1]!;
+    assert.equal(timerChange.path, "characters.C1001.timer");
+    assert.deepEqual(timerChange.before, { value: 60, tags: [] }, "框架裸值 → 外壳 + 当前 tags");
+    assert.deepEqual(timerChange.after, { value: 5, tags: [] });
+
+    // 反向回放：迁移后的外壳可被 revertChange 直接写回（normalize 幂等）
+    const store = new CharactersStore(save.characters as Record<string, CharacterTree>);
+    store.revertChange(timerChange);
+    assert.equal(store.get("C1001").timer, 60);
+    store.revertChange(pipelineChange);
+    assert.deepEqual((store.get("C1001").vars["exp"] as { value: number }).value, 0);
+    store.revertChange(archiveChange);
+    assert.deepEqual((store.get("C1001").vars["exp"] as { value: number }).value, 5);
+  });
+
+  it("v29 拒载（一次性迁移只支持 30）", () => {
+    const dir = legacyRunDir();
+    writeLegacyGeneration(dir, (files) => {
+      files["sys"]["schema_version"] = 29;
+    });
+    expectKind(() => new GenerationRepository(dir).loadCurrent(), "version", /请新建会话\/重启服务/);
+  });
+
+  it("迁移失败 = version 错误带 file#pointer（框架语义 / 不可解析历史路径），不部分加载", () => {
+    const badTimer = legacyRunDir();
+    writeLegacyGeneration(badTimer, (files) => {
+      files["characters"]["characters"]["C1001"]["timer"] = 1.5;
+    });
+    expectKind(
+      () => new GenerationRepository(badTimer).loadCurrent(),
+      "version",
+      /存档迁移失败（characters\.json#\/characters\/C1001）/,
+    );
+
+    const badLedger = legacyRunDir();
+    writeLegacyGeneration(badLedger, (files) => {
+      files["archive"]["entries"][0]["changes"]["effects"][0]["path"] =
+        "characters.C1001.nosuch.path";
+    });
+    expectKind(
+      () => new GenerationRepository(badLedger).loadCurrent(),
+      "version",
+      /存档迁移失败（archive\.json#\/entries\/0\/changes\/effects\/0）/,
+    );
   });
 });

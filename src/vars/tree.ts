@@ -10,8 +10,9 @@
  *
  * normalizeInstance 做简写展开 + 模板对拍：无声明有实例 = 抛错拒绝（消息带路径）；
  * 有声明无实例 = 合法（跳过）；值类型按声明 valueType 校验（number = 有限数、
- * string_list = string[]、tag_list = {name, level 1-7}[]）；结构化数组实例必须是
- * 数组，逐元素按元素结构展开。
+ * string_list = string[]、tag_list = {name, level 1-7}[]）；声明 nullable 的末端
+ * 接受 null（null = 无值，不参与类型校验）；结构化数组实例必须是数组，逐元素按元素
+ * 结构展开。
  *
  * 路径解析：resolvePath 解析声明树（容器查子键、数组层按 `键[数字]`/`键[*]` 下标
  * 穿越到元素结构、不得穿越末端）；readTerminal 读末端实例——裸路径默认取 value，
@@ -25,9 +26,6 @@
  * tags 池两个保留名末端是纯名数组（注册名集合与类别上下文由调用方注入，本模块
  * 不感知注册表）。
  *
- * validateSystemTags = 系统末端 tags 侧车校验：路径必须命中系统声明分支末端
- * （systemChar.ts 的键集 + character 根解析），条目按 validateTagListWrite 校验。
- *
  * mergeAttachMounts = TAG 附加的读取期合并：resolveAttachTags 的 末端路径 → 挂载表
  * 并入实例树（纯函数出新树；数组层 [*] 占位路径逐元素查表；实例 tags 优先、附加
  * 按名去重追加），供提示词组装层在投影时合并，绝不写回实例。
@@ -38,14 +36,12 @@ import {
   resolveDeclPath,
   splitVarPath,
   validateFormulaSpec,
-  type ContainerDecl,
   type DeclNode,
   type RawFormula,
   type TagMount,
   type TerminalDecl,
   type ValueType,
 } from "./template.js";
-import { SYSTEM_CHAR_KEYS } from "./systemChar.js";
 
 // ---------------------------------------------------------------------------
 // 实例树类型
@@ -53,8 +49,8 @@ import { SYSTEM_CHAR_KEYS } from "./systemChar.js";
 
 export type { TagMount } from "./template.js";
 
-/** 末端值（按声明 valueType 分派）。 */
-export type TerminalValue = number | string | boolean | string[] | TagMount[];
+/** 末端值（按声明 valueType 分派；声明 nullable 的末端值可为 null = 无值）。 */
+export type TerminalValue = number | string | boolean | string[] | TagMount[] | null;
 
 /** 末端外壳：value + tags + 可选 formula 覆盖。 */
 export interface TerminalInstance {
@@ -159,41 +155,6 @@ export function validateTagNamesWrite(value: unknown, scope?: TagWriteScope): st
   return value as string[];
 }
 
-/**
- * 系统末端 tags 侧车校验：每条路径必须在系统声明分支内并解析到末端
- * （characterDecl = 并入系统分支后的 character 根），条目按 validateTagListWrite 校验
- * （level 1-7 + 名称校验上下文注入）。通过即原样返回。
- */
-export function validateSystemTags(
-  systemTags: Record<string, unknown>,
-  characterDecl: ContainerDecl,
-  scope?: TagWriteScope,
-): Record<string, TagMount[]> {
-  const out: Record<string, TagMount[]> = {};
-  for (const [path, value] of Object.entries(systemTags)) {
-    let head = "";
-    try {
-      head = splitVarPath(path)[0] ?? "";
-    } catch {
-      throw new Error(`systemTags 路径 "${path}" 在系统分支中不可解析`);
-    }
-    if (!SYSTEM_CHAR_KEYS.has(head)) {
-      throw new Error(`systemTags 路径 "${path}" 不在系统分支内`);
-    }
-    let decl: DeclNode;
-    try {
-      decl = resolveDeclPath(characterDecl, path);
-    } catch {
-      throw new Error(`systemTags 路径 "${path}" 在系统分支中不可解析`);
-    }
-    if (decl.kind !== "terminal") {
-      throw new Error(`systemTags 路径 "${path}" 必须解析到末端`);
-    }
-    out[path] = validateTagListWrite(value, scope);
-  }
-  return out;
-}
-
 // ---------------------------------------------------------------------------
 // 简写展开 + 模板对拍
 // ---------------------------------------------------------------------------
@@ -204,6 +165,10 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+/**
+ * 末端简写/外壳 → 外壳实例。nullable 末端（声明标记）接受 null 值（null = 无值，
+ * 不参与 valueType 校验）；非 nullable 末端的 null 仍按类型错配拒绝。
+ */
 function normalizeTerminal(
   raw: unknown,
   decl: TerminalDecl,
@@ -212,8 +177,9 @@ function normalizeTerminal(
   scope?: TagWriteScope,
   allowSys = false,
 ): TerminalInstance {
-  // 原始值/数组 = 末端简写
+  // 原始值/数组/null = 末端简写
   if (!isPlainObject(raw)) {
+    if (raw === null && decl.nullable === true) return { value: null, tags: [] };
     return { value: validateValue(raw, decl.valueType, path), tags: [] };
   }
   // 对象 = 外壳形（仅 value/tags/formula 键，strict）
@@ -225,7 +191,10 @@ function normalizeTerminal(
   if (!Object.hasOwn(raw, "value")) {
     throw new Error(`末端实例外壳缺 value（路径 "${path}"）`);
   }
-  const value = validateValue(raw["value"], decl.valueType, path);
+  const value =
+    raw["value"] === null && decl.nullable === true
+      ? null
+      : validateValue(raw["value"], decl.valueType, path);
   const tags = raw["tags"] === undefined ? [] : validateTagListWrite(raw["tags"], scope);
   const instance: TerminalInstance = { value, tags };
   if (raw["formula"] !== undefined) {
