@@ -208,6 +208,47 @@ describe("isActionVisibleTo（id 末端 TAG × 角色读者）", () => {
     assert.equal(isActionVisibleTo(truth, "C1001", entry, REGISTRY), false, "condition 不成立 → 不可见");
   });
 
+  it("condition 可绑系统字段与只读 time（与从动公式同一投影作用域）", () => {
+    const registry = parseTagRegistry({
+      ...buildTagRegistryRaw(),
+      此地: { name: "此地", condition: { path: "location.name", op: "eq", value: "loc_A" } },
+      高阶: { name: "高阶", condition: { path: "level.current", op: "ge", value: 3 } },
+      昼: { name: "昼", condition: { path: "time.h", op: "ge", value: 6 } },
+    });
+    const truth = makeTruth(
+      [
+        { id: "here", tags: [{ name: "此地", level: 1 }] },
+        { id: "elite", tags: [{ name: "高阶", level: 1 }] },
+        { id: "day", tags: [{ name: "昼", level: 1 }] },
+      ],
+      [
+        {
+          id: "C0",
+          name: "玩家",
+          isPlayer: true,
+          location: { name: "loc_A", level: 1 },
+          level: { current: 1, upgraded: 1 },
+        },
+        {
+          id: "C1001",
+          name: "甲",
+          location: { name: "loc_B", level: 1 },
+          level: { current: 3, upgraded: 3 },
+        },
+      ],
+    );
+    const catalog = readActionCatalog(truth.world.world, TEMPLATE);
+    const visible = (cid: string, id: string): boolean =>
+      isActionVisibleTo(truth, cid, catalog.entries.get(id)!, registry);
+    assert.equal(visible("C0", "here"), true, "location.name 命中 → condition 成立");
+    assert.equal(visible("C1001", "here"), false, "location.name 不命中 → 不可见（旧实现恒 undefined = fail-closed 误判）");
+    assert.equal(visible("C1001", "elite"), true, "level.current 3 ≥ 3");
+    assert.equal(visible("C0", "elite"), false, "level.current 1 < 3");
+    assert.equal(visible("C0", "day"), false, "只读 time.h = 0 < 6");
+    truth.world.setClock(600); // 10:00
+    assert.equal(visible("C0", "day"), true, "time.h = 10 ≥ 6（只读 time 求值作用域）");
+  });
+
   it("全知权重覆盖对应等级组（权重 6 读者可见六级挂载）", () => {
     const truth = makeTruth(
       [{ id: "hidden", tags: [{ name: "秘密", level: 6 }] }],

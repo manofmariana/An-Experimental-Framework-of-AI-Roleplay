@@ -16,11 +16,11 @@ describe("WorldStore（纯变量树容器）", () => {
   it("setClock 写 world.time 锚末端（tags 保留）并可逆", () => {
     const store = new WorldStore(buildWorldTree());
     const before = store.clock;
-    const change = store.setClock(before + 60);
-    assert.equal(change.path, "world.time");
+    const changes = store.setClock(before + 60);
+    assert.equal(changes[0]?.path, "world.time");
     const time = store.world["time"] as Record<string, { value: number }>;
     assert.equal(time["h"]!.value, 1); // 缺省锚 00:00 + 60min
-    store.revertChange(change);
+    for (const change of [...changes].reverse()) store.revertChange(change);
     assert.equal(store.clock, before);
   });
   it("writeRaw 低层写入产出逐步 before 并可倒序恢复（校验编排在 varWrite，不在本层）", () => {

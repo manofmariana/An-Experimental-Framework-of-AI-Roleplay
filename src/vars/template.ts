@@ -37,9 +37,10 @@
  *
  * 系统声明分支（src/vars/systemChar.ts，代码持有常量）：解析时并入 character 根
  * （relations 的系统类型 relation 并入 types），与世界作者声明同名 = 拒装（冲突
- * 报错带名）。模板暴露两个 character 视图：character = 并入后的完整根（路径解析/
- * 附加文件对拍/投影用），characterVars = 世界作者声明子树（实例 normalize 用，
- * 系统分支键不接受实例）。
+ * 报错带名）。另并入只读 time 求值投影声明（time.{y,m,d,h,min}，值来自 world.time，
+ * 不落盘、不可写），作者公式的 binds 因此可绑系统字段与 time.*。模板暴露两个
+ * character 视图：character = 并入后的完整根（路径解析/公式绑定/附加文件对拍/投影用），
+ * characterVars = 世界作者声明子树（实例 normalize 用，系统分支键与 time 不接受实例）。
  *
  * TAG 附加文件（vars-tags.json）与模板同构：节点 = {tags?, children?} 或
  * {tags?, array}（数组整型挂载：array = 元素类型名，内联元素为 "*"），TagEntry =
@@ -55,7 +56,7 @@ import { z } from "zod";
 import { compileFormula, type CompiledFormula } from "../shared/formula.js";
 import { SCAN_OPS, type EffectsRegistry, type ScanOp } from "./effects.js";
 import { SYSTEM_CHAR_CHILDREN, SYSTEM_CHAR_KEYS, SYSTEM_CHAR_TYPES, CHARACTER_FIELD_POLICY } from "./systemChar.js";
-import { SYSTEM_WORLD_CHILDREN, SYSTEM_WORLD_KEYS, WORLD_FIELD_POLICY } from "./systemWorld.js";
+import { READONLY_TIME_DECL, SYSTEM_WORLD_CHILDREN, SYSTEM_WORLD_KEYS, WORLD_FIELD_POLICY } from "./systemWorld.js";
 
 // ---------------------------------------------------------------------------
 // 声明树类型（编译产物）
@@ -102,6 +103,8 @@ export interface TerminalDecl {
   required?: boolean | undefined;
   /** 系统只读元数据（仅系统声明分支的调度字段为 true；值走专用通道，不开放变量写）。 */
   system?: boolean | undefined;
+  /** 只读求值投影节点（不进存储、不进占位符/动作/直编的绝对路径空间；公式 binds 可读）。 */
+  projectionOnly?: boolean | undefined;
 }
 
 export interface ContainerDecl {
@@ -109,6 +112,8 @@ export interface ContainerDecl {
   children: Record<string, DeclNode>;
   /** 必须有（空容器合法）。 */
   required?: boolean | undefined;
+  /** 只读求值投影节点（同 TerminalDecl.projectionOnly）。 */
+  projectionOnly?: boolean | undefined;
 }
 
 /** 结构化数组：元素 = 对象结构（types 别名已内联，无环保证有限）；typeName = 元素类型引用名（内联元素无）。 */
@@ -118,6 +123,8 @@ export interface ArrayDecl {
   typeName?: string | undefined;
   /** 必须有（空数组合法）。 */
   required?: boolean | undefined;
+  /** 只读求值投影节点（同 TerminalDecl.projectionOnly）。 */
+  projectionOnly?: boolean | undefined;
 }
 
 export type DeclNode = TerminalDecl | ContainerDecl | ArrayDecl;
@@ -125,9 +132,12 @@ export type DeclNode = TerminalDecl | ContainerDecl | ArrayDecl;
 /** 编译后的变量模板。 */
 export interface VarsTemplate {
   readonly world: ContainerDecl;
-  /** 并入系统声明分支后的完整 character 根（路径解析/附加文件对拍/投影用）。 */
+  /**
+   * 并入系统声明分支与只读 time 投影声明后的完整 character 根（路径解析/公式绑定/
+   * 附加文件对拍/投影求值用）。time 分支只供求值作用域（不落盘、不可写）。
+   */
   readonly character: ContainerDecl;
-  /** 世界作者声明的 character 子树（实例 normalize 用；系统分支键不接受实例）。 */
+  /** 世界作者声明的 character 子树（实例 normalize 用；系统分支与只读 time 不接受实例）。 */
   readonly characterVars: ContainerDecl;
   readonly types: Readonly<Record<string, ContainerDecl>>;
   /** 按根名 + 根内点分路径取声明节点（不可解析/穿越末端 = 抛错）。 */
@@ -491,6 +501,11 @@ export function resolveAbsPath(
   if (cursor.kind === "directory") {
     throw new Error(`路径 "${pathText}" 缺少根内段（必须指向根内的节点）`);
   }
+  // 只读求值投影（character.time）只对公式 binds / TAG condition 的根内相对路径开放；
+  // 绝对路径（占位符 / 动作 / 加点 / 直编 / 写入口）不获得该分支，路径空间不变。
+  if (cursor.decl.projectionOnly === true) {
+    throw new Error(`路径 "${pathText}" 指向只读时间投影（不落盘、不可写、不进占位符路径空间）`);
+  }
   return cursor.decl;
 }
 
@@ -819,7 +834,29 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
   if (characterVars.kind !== "container") {
     throw new Error("character 根必须是容器节点");
   }
-  compilePendingFormulas(characterVars, charPending, true, effects);
+
+  // 系统声明分支并入（与世界作者声明同名 = 拒装，冲突报错带名）；只读 time 投影分支
+  // 同表并入（不进 characterVars：实例/存储不含它）
+  for (const key of SYSTEM_CHAR_KEYS) {
+    if (Object.hasOwn(characterVars.children, key)) {
+      throw new Error(`character 根声明 "${key}" 与系统声明分支同名冲突`);
+    }
+  }
+  if (Object.hasOwn(characterVars.children, "time")) {
+    throw new Error(`character 根声明 "time" 与只读时间投影同名冲突`);
+  }
+  const systemCharacterChildren: Record<string, DeclNode> = {};
+  for (const [key, decl] of Object.entries(SYSTEM_CHAR_CHILDREN)) systemCharacterChildren[key] = cloneDeclNode(decl);
+  const character: ContainerDecl = {
+    kind: "container",
+    children: {
+      ...systemCharacterChildren,
+      time: cloneDeclNode(READONLY_TIME_DECL),
+      ...characterVars.children,
+    },
+  };
+  // 作者公式按合并后的声明根编译（可绑系统字段与只读 time.*；同根相对、不跨根）
+  compilePendingFormulas(character, charPending, true, effects);
 
   // character 根保留名：attachtags = 普通 string_list 末端；tags = union 从动末端
   const attachtags = characterVars.children["attachtags"];
@@ -840,19 +877,6 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
   ) {
     throw new Error(`character 根必须声明 tags 为 union 公式的 string_list 末端`);
   }
-
-  // 系统声明分支并入（与世界作者声明同名 = 拒装，冲突报错带名）
-  for (const key of SYSTEM_CHAR_KEYS) {
-    if (Object.hasOwn(characterVars.children, key)) {
-      throw new Error(`character 根声明 "${key}" 与系统声明分支同名冲突`);
-    }
-  }
-  const systemCharacterChildren: Record<string, DeclNode> = {};
-  for (const [key, decl] of Object.entries(SYSTEM_CHAR_CHILDREN)) systemCharacterChildren[key] = cloneDeclNode(decl);
-  const character: ContainerDecl = {
-    kind: "container",
-    children: { ...systemCharacterChildren, ...characterVars.children },
-  };
   markRequiredPaths(character, CHARACTER_FIELD_POLICY);
 
   const types: Record<string, ContainerDecl> = {};

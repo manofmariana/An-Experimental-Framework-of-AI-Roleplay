@@ -20,8 +20,9 @@
 import type { SaveSet } from "../generationRepository.js";
 import { evalTagsPool } from "../../vars/derived.js";
 import { parseEffectsRegistry } from "../../vars/effects.js";
+import { characterEvalScope } from "../../vars/systemChar.js";
 import { parseVarsTemplate, type VarsTemplate } from "../../vars/template.js";
-import { isTerminalInstance, type InstanceNode } from "../../vars/tree.js";
+import { isTerminalInstance } from "../../vars/tree.js";
 import { compileActionScopes } from "../actionsStore.js";
 import { compileAllCharacterSkills } from "../skillsStore.js";
 import { isDirectiveEntry, isNoticeEntry } from "../workingSet.js";
@@ -134,18 +135,13 @@ function checkLore(save: SaveSet): void {
 
 /**
  * ⑦ tags 池：按档内模板重算全部角色 tags 池并与存值逐名比对（cid/location/channel
- * 常驻池的写路径漏挂安全网——池小、角色少，每次提交重算可承受）。模板由整档校验
- * 入口解析一次后传入；模板解析上下文 = 档内数值规则注册表（含 scan 绑定的模板需要它）。
+ * 常驻池与升级/余额派生项的写路径漏挂安全网——池小、角色少，每次提交重算可承受）。
+ * 求值作用域 = 该角色的投影树 + 只读 time 分支（与级联同一作用域）；模板由整档校验
+ * 入口解析一次后传入（含 scan 绑定的模板需要数值规则注册表）。
  */
 function checkTagsPools(save: SaveSet, template: VarsTemplate): void {
   for (const [cid, state] of Object.entries(save.characters)) {
-    const expected = evalTagsPool(state.vars as InstanceNode, template.characterVars, {
-      cid: state.cid,
-      locationName: state.location.name,
-      channel: state.channel,
-      upgradable: state.level.current > state.level.upgraded,
-      hasBonus: state.bonus > 0,
-    });
+    const expected = evalTagsPool(characterEvalScope(state, save.world), template.character);
     const shell: unknown = state.vars["tags"];
     const actual = isTerminalInstance(shell) ? shell.value : undefined;
     if (!Array.isArray(actual) || JSON.stringify(actual) !== JSON.stringify(expected)) {

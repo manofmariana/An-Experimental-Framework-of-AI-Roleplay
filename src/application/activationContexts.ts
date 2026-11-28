@@ -69,7 +69,7 @@ import {
   type WorkingSetEntry,
 } from "../truth/workingSet.js";
 import { minutesToText, type AdjudicationPackage } from "../types.js";
-import { projectCharacterTree } from "../vars/systemChar.js";
+import { characterEvalScope, projectCharacterTree } from "../vars/systemChar.js";
 import { readWorldTime, renderTimeHeader } from "../vars/systemWorld.js";
 import { resolveAttachTags } from "../vars/template.js";
 import { isTerminalInstance, mergeAttachMounts, readTerminal } from "../vars/tree.js";
@@ -303,7 +303,7 @@ class Projection implements RenderHost {
    * 有效 TAG 集 = 落盘池（tagNames；自身 cid、当前地点名、当前频道号经 union sys 项
    * 常驻池内）∪ 程序派生（工具 AV 临时挂载）；全知权重 = omniscience 系统字段；
    * 开放类别实例集 = cid/channel/location 三类（命中归一化为类别记号）；
-   * condition 按读者变量树求真（fail-closed）。
+   * condition 按投影实例求真（与从动公式同源：系统字段 + 只读 time；fail-closed）。
    */
   private characterScope(cid: string): ReaderScope {
     const state = this.truth.characters.get(cid);
@@ -312,13 +312,15 @@ class Projection implements RenderHost {
       tags.add("A");
       tags.add("V");
     }
+    // condition 与从动公式同源：投影后的整棵树 + 只读 time 分支（系统字段/时间可绑）
+    const evalScope = characterEvalScope(state, this.truth.world.world);
     return {
       tags,
       omniscienceWeight: state.omniscience,
       categoryInstances: this.categoryInstances(),
       varReader: (path: string): unknown => {
         try {
-          return readTerminal(state.vars, this.sys().template.character, path);
+          return readTerminal(evalScope, this.sys().template.character, path);
         } catch {
           return undefined;
         }

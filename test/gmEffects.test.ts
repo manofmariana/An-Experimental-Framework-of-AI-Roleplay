@@ -448,6 +448,23 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
     assert.equal(adminTruth.characters.get("C1001").name, "直编改名");
   });
 
+  it("角色根的只读 time 投影不可写（generic/program/admin 三通道一律拒绝）", () => {
+    const deps = {
+      template: buildVarsTemplate(),
+      registeredNames: new Set<string>(),
+      categories: {},
+      progression: null,
+    };
+    for (const channel of ["generic", "program", "admin"] as const) {
+      const truth = makeTruth();
+      assert.throws(
+        () => writeVars(truth, [{ path: "characters.C1001.time.h", op: "=", value: 3 }], channel, deps),
+        /只读时间投影/,
+        channel,
+      );
+    }
+  });
+
   it("角色域：路径没有 vars 层（旧形态不可解析，无兼容别名）", () => {
     assert.throws(
       planWith([{ path: "characters.C1001.vars.attachtags", op: "=", value: [] }]).plan,

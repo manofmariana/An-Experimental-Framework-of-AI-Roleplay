@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { CharacterManifest } from "../agents/character.js";
 import { InitiativeSchema, LevelSchema, LocationSchema, PLAYER_CID, type RelationUpdate } from "../types.js";
 import { evalTagsPool } from "../vars/derived.js";
-import { characterFieldPolicy, type FieldPolicy } from "../vars/systemChar.js";
+import { characterEvalScope, characterFieldPolicy, type FieldPolicy } from "../vars/systemChar.js";
 import { dotPathOf, parseAbsPath, type AbsPath, type ContainerDecl } from "../vars/template.js";
 import {
   isTerminalInstance,
@@ -14,7 +14,14 @@ import {
 } from "../vars/tree.js";
 import { RelationsDataSchema, normalizeCid, type RelationEntry } from "./identity.js";
 import { deleteByPath, getByPath, makeVarChange, setByPath, type VarChange } from "./varChanges.js";
-import { characterStorePath, parseCharacterRest, splitCharacterSegments } from "./varWrite.js";
+import {
+  cascadeRoot,
+  characterStorePath,
+  parseCharacterRest,
+  splitCharacterSegments,
+  type VarWriteDeps,
+} from "./varWrite.js";
+import type { WorldStore } from "./worldStore.js";
 
 export const CharacterStateSchema = z.object({
   /** 自身 CID（建角时物化；与 characters 记录键同值；系统只读，deltas/varWrite 拒写） */
@@ -54,27 +61,30 @@ export const CharactersFileSchema = z.object({
 });
 export type CharactersFile = z.infer<typeof CharactersFileSchema>;
 
-const CHARACTER_VAR_KEYS = ["timer", "group", "initiative", "channel", "acted", "action_used", "level", "bonus", "location"] as const;
+const CHARACTER_VAR_KEYS = ["timer", "group", "initiative", "channel", "acted", "action_used", "level", "bonus", "location", "appearance"] as const;
 export type CharacterVarPatch = Partial<Pick<CharacterState, (typeof CHARACTER_VAR_KEYS)[number]>>;
 
 /**
  * manifest → 初始角色状态：vars 按 character 模板 normalize（简写展开）后
- * 物化 tags 池末端（union 初值，含 cid/location/channel 系统字段常驻项）。
+ * 物化 tags 池末端（union 初值，从投影实例取 cid/location/channel 系统字段）；
+ * 其余从动末端由装配期整根级联物化。formulaRoot = 实例 formula 的同根解析基准
+ * （合并后的 character 根，可绑系统字段与只读 time）。
  */
-function fromManifest(manifest: CharacterManifest, startMinutes: number, characterDecl: ContainerDecl): CharacterState {
-  const vars = normalizeInstance(manifest.vars, characterDecl, manifest.id, undefined, true) as Record<string, unknown>;
-  vars["tags"] = {
-    value: evalTagsPool(vars as InstanceNode, characterDecl, {
-      cid: manifest.id,
-      locationName: manifest.location.name,
-      channel: manifest.channel,
-      // 开局 bonus = 0：升级入口只看未处理等级，余额播报 TAG 不并入
-      upgradable: manifest.level.current > manifest.level.upgraded,
-      hasBonus: false,
-    }),
-    tags: [],
-  } satisfies TerminalInstance;
-  return {
+function fromManifest(
+  manifest: CharacterManifest,
+  startMinutes: number,
+  characterDecl: ContainerDecl,
+  formulaRoot?: ContainerDecl,
+): CharacterState {
+  const vars = normalizeInstance(
+    manifest.vars,
+    characterDecl,
+    manifest.id,
+    undefined,
+    true,
+    formulaRoot,
+  ) as Record<string, unknown>;
+  const state: CharacterState = {
     cid: manifest.id,
     name: manifest.name, gender: manifest.gender, age: manifest.age, personality: manifest.personality,
     reaction: manifest.reaction, location: manifest.location,
@@ -85,6 +95,11 @@ function fromManifest(manifest: CharacterManifest, startMinutes: number, charact
     appearance: false,
     long_term_memory: [...manifest.initial_memories], systemTags: {}, vars,
   };
+  vars["tags"] = {
+    value: evalTagsPool(characterEvalScope(state), characterDecl),
+    tags: [],
+  } satisfies TerminalInstance;
+  return state;
 }
 
 /**
@@ -93,24 +108,59 @@ function fromManifest(manifest: CharacterManifest, startMinutes: number, charact
  */
 export class CharactersStore {
   private data: Record<string, CharacterState>;
+  /** 从动级联接线（world 时间源 + 档内模板依赖）；未接线 = 按 characterDecl 降级（裸 store 单测）。 */
+  private cascade?: { world: WorldStore; deps: VarWriteDeps };
 
   /**
-   * @param characterDecl 档内 character 模板根（setVars 系统字段级联重算 tags 池、
-   *   必须有节点存在性校验用；缺省 = 不重算/不校验——存档安全网在提交边界兜底比对）。
+   * @param characterDecl 档内 character 作者声明子树（实例 normalize / 必须有节点存在性校验，
+   *   以及未接线时级联的声明根）。
    */
   constructor(characters: Record<string, CharacterState>, readonly characterDecl?: ContainerDecl | undefined) {
     this.data = JSON.parse(JSON.stringify(characters)) as Record<string, CharacterState>;
     this.assertRequiredPresence();
   }
 
+  /**
+   * 级联接线：setVars（及关系/记忆/建角写入）后按合并 character 根整根级联，
+   * 求值作用域 = 投影后的整棵树 + 只读 time 分支（来自 world.time）。
+   */
+  bindCascade(world: WorldStore, deps: VarWriteDeps): void {
+    this.cascade = { world, deps };
+  }
+
+  /** clone 后重绑：档内模板依赖随接线复制，时间源换到 draft 的 world 实例。 */
+  rebindCascade(world: WorldStore): void {
+    if (this.cascade !== undefined) this.cascade = { world, deps: this.cascade.deps };
+  }
+
+  /**
+   * 该角色根整根从动级联：接线后按合并 character 根 + 投影实例（含只读 time）求值，
+   * 写回经低层 writeRaw（不再次触发级联）；未接线退回作者声明根（裸 store 单测，
+   * 不注入 time→ time 绑定取不到值即跳过）。从动集合小，不做细粒度失效分析。
+   */
+  private cascadeCharacter(cid: string): VarChange[] {
+    const declRoot = this.cascade?.deps.template.character ?? this.characterDecl;
+    if (declRoot === undefined) return [];
+    return cascadeRoot(
+      declRoot,
+      () => characterEvalScope(this.get(cid), this.cascade?.world.world),
+      (path, shell) => this.writeRaw(cid, path, shell),
+    );
+  }
+
   /** 纯工厂：manifests → 初始角色表（建档校验：CID 不重复、C0 与 isPlayer 双向一致）。 */
-  static fromManifests(manifests: CharacterManifest[], startMinutes: number, characterDecl: ContainerDecl): CharactersStore {
+  static fromManifests(
+    manifests: CharacterManifest[],
+    startMinutes: number,
+    characterDecl: ContainerDecl,
+    formulaRoot?: ContainerDecl,
+  ): CharactersStore {
     const characters: Record<string, CharacterState> = {};
     for (const manifest of manifests) {
       if (characters[manifest.id] !== undefined) throw new Error(`重复角色 CID: ${manifest.id}`);
       if (manifest.id === PLAYER_CID && !manifest.isPlayer) throw new Error(`${PLAYER_CID} 必须标记为玩家`);
       if (manifest.id !== PLAYER_CID && manifest.isPlayer) throw new Error(`只有 ${PLAYER_CID} 可以标记为玩家: ${manifest.id}`);
-      characters[manifest.id] = fromManifest(manifest, startMinutes, characterDecl);
+      characters[manifest.id] = fromManifest(manifest, startMinutes, characterDecl, formulaRoot);
     }
     return new CharactersStore(characters, characterDecl);
   }
@@ -168,9 +218,11 @@ export class CharactersStore {
   }
 
   /**
-   * 低层写入口（varWrite / 程序通道专用：调用方负责校验）。rest = `characters.<cid>` 之后的
-   * 规范点路径：首段命中框架字段 = CharacterState 的 typed 字段，否则 = 作者变量子树
-   * （存储落点由适配层映射）。值 = 该路径的整体新值；产出规范路径 VarChange。
+   * 低层写入口（varWrite / 从动级联写回专用：调用方负责校验与级联触发）。rest =
+   * `characters.<cid>` 之后的规范点路径：首段命中框架字段 = CharacterState 的 typed 字段，
+   * 否则 = 作者变量子树（存储落点由适配层映射）。值 = 该路径的整体新值；产出规范路径
+   * VarChange。本入口不触发级联（级联自身写回经此，避免递归）；其余程序写走 setVars /
+   * 单一写入口。
    */
   writeRaw(cid: string, rest: string, value: unknown): VarChange {
     if (rest === "") throw new Error(`角色路径缺少角色树内的字段段: ${cid}`);
@@ -183,6 +235,9 @@ export class CharactersStore {
     return makeVarChange(`characters.${cid}.${rest}`, before, value);
   }
 
+  /**
+   * 关系数组程序写（自由字段）：逐条落账后整根级联（relations 可为从动公式/附加 TAG 的依赖）。
+   */
   updateRelations(cid: string, updates: RelationUpdate[]): VarChange[] {
     if (updates.length === 0) return [];
     const state = this.get(cid);
@@ -201,22 +256,22 @@ export class CharactersStore {
       changes.push(makeVarChange(`characters.${cid}.relations.${at}`, previous, next));
     }
     this.data = { ...this.data, [cid]: { ...state, relations } };
+    changes.push(...this.cascadeCharacter(cid));
     return changes;
   }
 
-  appendLongTerm(cid: string, text: string): VarChange {
+  /** 长期记忆程序写（自由字段）：落账后整根级联（记忆末端可为从动公式的依赖）。 */
+  appendLongTerm(cid: string, text: string): VarChange[] {
     const state = this.get(cid); const before = [...state.long_term_memory]; const after = [...before, text];
     this.data = { ...this.data, [cid]: { ...state, long_term_memory: after } };
-    return makeVarChange(`characters.${cid}.long_term_memory`, before, after);
+    return [makeVarChange(`characters.${cid}.long_term_memory`, before, after), ...this.cascadeCharacter(cid)];
   }
 
   /**
-   * 系统字段程序写通道（program）：timer/group/initiative/channel/acted/action_used/
-   * level/bonus/location。每个键先过框架字段策略（同一份 CHARACTER_FIELD_POLICY）与
-   * CharacterStateSchema typed 校验，再落 typed 字段。
-   * location/channel/level/bonus 变更后重算该角色 tags 池（池经 union sys 项常驻等级/点数派生项；
-   * cid 不可变，其余键不影响池）：值变才经 writeRaw 写回并追加池的 VarChange（回溯随批覆盖），
-   * 不变不追加；未持有模板（characterDecl 缺省）时跳过重算，存档安全网在提交边界兜底。
+   * 程序字段写通道（program）：timer/group/initiative/channel/acted/action_used/
+   * level/bonus/location/appearance。每个键先过框架字段策略（同一份 CHARACTER_FIELD_POLICY）
+   * 与 CharacterStateSchema typed 校验，再落 typed 字段；写后整根级联（tags 池与
+   * 其他从动末端由级联按投影作用域维护，不设专用刷新通道）。
    */
   setVars(cid: string, patch: CharacterVarPatch): VarChange[] {
     const state = this.get(cid); const changes: VarChange[] = []; const next = { ...state } as Record<string, unknown>;
@@ -230,51 +285,17 @@ export class CharactersStore {
     }
     if (changes.length > 0) {
       this.data = { ...this.data, [cid]: next as CharacterState };
-      const poolChange = this.refreshTagsPool(cid, patch);
-      if (poolChange !== undefined) changes.push(poolChange);
+      changes.push(...this.cascadeCharacter(cid));
     }
     return changes;
   }
 
-  /** location/channel/level/bonus 变化后重算 tags 池；值变才写回并产出 VarChange，否则 undefined。 */
-  private refreshTagsPool(cid: string, patch: CharacterVarPatch): VarChange | undefined {
-    if (
-      patch.location === undefined &&
-      patch.channel === undefined &&
-      patch.level === undefined &&
-      patch.bonus === undefined
-    ) {
-      return undefined;
-    }
-    return this.computePoolChange(cid);
-  }
-
-  /**
-   * 系统事实写入后重算 tags 池（varWrite 的 level.current / location 通道用）；
-   * 值变才产出 VarChange，未持有模板 = undefined（提交边界由存档安全网兜底）。
-   */
-  refreshTags(cid: string): VarChange | undefined {
-    return this.computePoolChange(cid);
-  }
-
-  private computePoolChange(cid: string): VarChange | undefined {
-    if (this.characterDecl === undefined) return undefined;
-    const state = this.get(cid);
-    const nextPool = evalTagsPool(state.vars as InstanceNode, this.characterDecl, {
-      cid: state.cid,
-      locationName: state.location.name,
-      channel: state.channel,
-      upgradable: state.level.current > state.level.upgraded,
-      hasBonus: state.bonus > 0,
-    });
-    const shell: unknown = state.vars["tags"];
-    const current = isTerminalInstance(shell) ? shell.value : undefined;
-    if (JSON.stringify(current) === JSON.stringify(nextPool)) return undefined;
-    const next: TerminalInstance = { value: nextPool, tags: isTerminalInstance(shell) ? shell.tags : [] };
-    return this.writeRaw(cid, "tags", next);
-  }
-
-  ensurePlayer(manifest: CharacterManifest, startMinutes: number, characterDecl: ContainerDecl): void {
+  ensurePlayer(
+    manifest: CharacterManifest,
+    startMinutes: number,
+    characterDecl: ContainerDecl,
+    formulaRoot?: ContainerDecl,
+  ): void {
     const existing = this.data[PLAYER_CID];
     if (existing !== undefined) {
       if (!existing.isPlayer) {
@@ -282,9 +303,11 @@ export class CharactersStore {
       }
       return;
     }
-    const player = fromManifest({ ...manifest, id: PLAYER_CID, isPlayer: true }, startMinutes, characterDecl);
+    const player = fromManifest({ ...manifest, id: PLAYER_CID, isPlayer: true }, startMinutes, characterDecl, formulaRoot);
     validateRequiredNodes(`characters.${PLAYER_CID}`, characterDecl, player.vars);
     this.data = { ...this.data, [PLAYER_CID]: player };
+    // 建角 = 程序写：初始从动末端按整根级联物化（tags 池已在 fromManifest 物化）
+    this.cascadeCharacter(PLAYER_CID);
   }
 
   /**
@@ -318,7 +341,10 @@ export class CharactersStore {
     this.data = { ...this.data, [cid]: copy as CharacterState };
   }
 
-  /** 数据整体替换（错误再同步/直编用：先校验，对象身份保持）。 */
+  /**
+   * 数据整体替换（错误再同步/直编用：先校验，对象身份保持）。本入口是数据装载而非
+   * 变量写：直编调用方在替换后显式跑整根级联（其余场景 = 恢复已级联过的 Generation）。
+   */
   restoreSnapshot(characters: Record<string, CharacterState>): void {
     const parsed = z.record(z.string(), CharacterStateSchema).parse(JSON.parse(JSON.stringify(characters)));
     if (this.characterDecl !== undefined) {

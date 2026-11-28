@@ -174,8 +174,8 @@ describe("从动级联：expr 公式", () => {
     const effects = currentEffects(runId);
     const hp = effects.find((c) => c.path === "characters.C1001.hp");
     assert.ok(hp, "hp 级联追加 VarChange");
-    assert.equal(hp.before, null);
-    assert.equal(hp.before_exists, false, "hp 首次物化（before 不存在）");
+    assert.deepEqual(hp.before, { value: 100, tags: [] }, "装配初算已物化基线（max_hp 100 - wounds 0）");
+    assert.equal(hp.before_exists, undefined, "before 存在（装配初算已物化）");
     assert.deepEqual(hp.after, { value: 90, tags: [] });
     const tension = effects.find((c) => c.path === "world.tension");
     assert.ok(tension, "world 域从动末端级联追加 VarChange");
@@ -210,7 +210,7 @@ describe("从动级联：expr 公式", () => {
     assert.equal(valueOf(varsOf(session, "C1001")["hp"]), 90);
 
     session.rollbackTo(2);
-    assert.equal(varsOf(session, "C1001")["hp"], undefined, "级联物化的 hp 随回溯删除");
+    assert.deepEqual(varsOf(session, "C1001")["hp"], { value: 100, tags: [] }, "级联物化的 hp 随回溯恢复到装配初算基线");
     assert.equal(valueOf(varsOf(session, "C1001")["wounds"]), 0);
     assert.equal(h.worldVars(session)["tension"], undefined, "world 域级联末端随回溯删除");
     assert.equal(h.worldVars(session)["omen"], undefined);
@@ -397,7 +397,7 @@ describe("数值规则扫描级联：scan 绑定经 items[*].effects 重算", ()
       gmSkip([itemsDelta([{ label: "剑", effects: "HP+10[missing>5]" }])]),
     ]);
     await assert.rejects(runGmStep(session), /变量 "missing" 未提供/);
-    assert.equal(hpMax(session), undefined, "拒绝后从动末端未物化");
+    assert.equal(hpMax(session), 100, "拒绝后从动末端保持装配初算基线（origin 100）");
     assert.equal(varsOf(session, "C1001")["items"], undefined, "写入未落账");
     const saved = JSON.parse(h.runFile(runId, "characters.json")) as {
       characters: Record<string, { vars: Record<string, unknown> }>;
@@ -405,6 +405,200 @@ describe("数值规则扫描级联：scan 绑定经 items[*].effects 重算", ()
     const savedVars = saved.characters["C1001"]!.vars;
     assert.equal(savedVars["items"], undefined, "存档内无本次写入");
     const savedHp = (savedVars["stats"] as Record<string, Record<string, unknown>>)["HP"]!;
-    assert.equal(savedHp["max"], undefined, "存档内无从动末端");
+    assert.deepEqual(savedHp["max"], { value: 100, tags: [] }, "存档保持装配初算基线，无本次写入影响");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 从动求值作用域：系统字段与只读 time（公式 binds 走合并后的声明根）
+// max = origin + level.current；hour2 = time.h * 2（time 依赖模板公式）。
+// tags 池 union terms 含 upgradable/has_bonus sys 项（池由级联维护，无专用刷新通道）。
+// ---------------------------------------------------------------------------
+
+const SCOPE_WORLD_ID = `w-cascade-scope-${process.pid}`;
+
+const SCOPE_TEMPLATE_RAW = {
+  world: { children: {} },
+  character: {
+    children: {
+      attachtags: "string_list",
+      tags: {
+        valueType: "string_list",
+        formula: {
+          op: "union",
+          terms: [
+            { attach: [] as string[] },
+            { sys: "cid" },
+            { sys: "location" },
+            { sys: "channel" },
+            { sys: "upgradable" },
+            { sys: "has_bonus" },
+          ],
+        },
+      },
+      origin: "number",
+      max: { valueType: "number", formula: { expr: "origin + lv", binds: { origin: "origin", lv: "level.current" } } },
+      hour2: { valueType: "number", formula: { expr: "h * 2", binds: { h: "time.h" } } },
+      plain: { valueType: "number", formula: { expr: "origin + 1", binds: { origin: "origin" } } },
+      // 基线提示词引用 private_action_catalog：模板须声明角色 actions
+      actions: { array: { type: "action" } },
+    },
+  },
+  types: { action: { children: ACTION_TYPE_CHILDREN } },
+};
+
+h.setupWorld(
+  SCOPE_WORLD_ID,
+  [
+    { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true, vars: { attachtags: [], origin: 10 } },
+    { id: "C1001", name: "甲", location: "loc_A", timer: 0, level: 2, vars: { attachtags: [], origin: 10 } },
+  ],
+  { varsTemplate: SCOPE_TEMPLATE_RAW },
+);
+
+/** 无 time 依赖的对照世界：模板不含 time.* 绑定（setClock 不应级联任何角色根）。 */
+const NO_TIME_WORLD_ID = `w-cascade-no-time-${process.pid}`;
+
+const NO_TIME_TEMPLATE_RAW = {
+  world: { children: {} },
+  character: {
+    children: {
+      attachtags: "string_list",
+      tags: {
+        valueType: "string_list",
+        formula: { op: "union", terms: [{ attach: [] as string[] }, { sys: "cid" }] },
+      },
+      origin: "number",
+      plain: { valueType: "number", formula: { expr: "origin + 1", binds: { origin: "origin" } } },
+      actions: { array: { type: "action" } },
+    },
+  },
+  types: { action: { children: ACTION_TYPE_CHILDREN } },
+};
+
+h.setupWorld(
+  NO_TIME_WORLD_ID,
+  [
+    { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true, vars: { attachtags: [], origin: 10 } },
+    { id: "C1001", name: "甲", location: "loc_A", timer: 0, vars: { attachtags: [], origin: 10 } },
+  ],
+  { varsTemplate: NO_TIME_TEMPLATE_RAW },
+);
+
+/** 会话私有 Store 访问面（程序写/时钟推进的直达通道，与生产调用同入口）。 */
+interface ScopeInternals {
+  characters: {
+    setVars(cid: string, patch: Record<string, unknown>): VarChange[];
+    writeRaw(cid: string, rest: string, value: unknown): VarChange;
+  };
+  world: { clock: number; setClock(to: number): VarChange[] };
+}
+
+function scopeInternals(session: GameSession): ScopeInternals {
+  return session as unknown as ScopeInternals;
+}
+
+function makeScopeSession(tag: string, gm: Record<string, unknown>[] = []): { session: GameSession; runId: string } {
+  const runId = `run-scope-${tag}-${process.pid}`;
+  const session = h.makeSession(runId, SCOPE_WORLD_ID, {
+    dice: [5, 20, ...Array<number>(40).fill(50)],
+    gmIntervalCycles: 1,
+    gm,
+  });
+  session.setPauseOptions(PAUSE_AFTER_GM);
+  return { session, runId };
+}
+
+function tagNamesOf(session: GameSession, cid: string): string[] {
+  const pool = varsOf(session, cid)["tags"] as { value: string[] };
+  return pool.value;
+}
+
+describe("从动级联：求值作用域 = 投影树 + 只读 time（系统字段可绑）", () => {
+  it("装配初算：max 绑 level.current、hour2 绑 time.h；tags 池由级联合成", () => {
+    const { session } = makeScopeSession("assemble");
+    assert.equal(valueOf(varsOf(session, "C1001")["max"]), 12, "origin 10 + level.current 2");
+    assert.equal(valueOf(varsOf(session, "C0")["max"]), 11, "origin 10 + level.current 1");
+    assert.equal(valueOf(varsOf(session, "C1001")["hour2"]), 0, "time.h = 0");
+    assert.equal(valueOf(varsOf(session, "C1001")["plain"]), 11);
+    assert.deepEqual(tagNamesOf(session, "C1001"), ["C1001", "loc_A"], "level 已兑现、bonus 0 = 无派生项");
+  });
+
+  it("GM delta 写 level.current / location / bonus → max 与 tags 池同 commit 重算", async () => {
+    const { session, runId } = makeScopeSession("gm-delta", [
+      gmSkip([
+        { path: "characters.C1001.level.current", op: "=", value: 4 },
+        { path: "characters.C1001.location", op: "=", value: { name: "loc_C", level: 1 } },
+        { path: "characters.C1001.bonus", op: "=", value: 3 },
+      ]),
+    ]);
+    await runGmStep(session);
+    assert.equal(valueOf(varsOf(session, "C1001")["max"]), 14, "程序/通用写后按新 level.current 重算");
+    assert.deepEqual(
+      tagNamesOf(session, "C1001"),
+      ["C1001", "loc_C", "upgrade", "bonus"],
+      "地点更名入池；level.current > upgraded 与 bonus > 0 派生项由级联维护（无 refreshTagsPool）",
+    );
+    assert.ok(!tagNamesOf(session, "C1001").includes("loc_A"), "旧地点名出池");
+    const effects = currentEffects(runId);
+    const maxChange = effects.find((c) => c.path === "characters.C1001.max");
+    assert.ok(maxChange, "级联结果在同一 commit 的 effects 段");
+    assert.deepEqual(maxChange.before, { value: 12, tags: [] });
+    assert.deepEqual(maxChange.after, { value: 14, tags: [] });
+  });
+
+  it("程序写（setVars：升级账本/发点）→ max 重算；级联写回不产生二次级联", () => {
+    const { session } = makeScopeSession("program");
+    const internals = scopeInternals(session);
+    const changes = internals.characters.setVars("C1001", { level: { current: 5, upgraded: 1 }, bonus: 2 });
+    assert.equal(valueOf(varsOf(session, "C1001")["max"]), 15, "level.current 5 → 10 + 5");
+    assert.deepEqual(tagNamesOf(session, "C1001"), ["C1001", "loc_A", "upgrade", "bonus"]);
+    assert.equal(changes.filter((c) => c.path === "characters.C1001.max").length, 1, "派生值写回只出现一次");
+    assert.equal(changes.filter((c) => c.path === "characters.C1001.tags").length, 1, "池写回只出现一次（无递归级联）");
+
+    // 处理完等级、花光点数 → 两个派生项都出池（同一级联维护进/出）
+    const cleared = internals.characters.setVars("C1001", { level: { current: 5, upgraded: 5 }, bonus: 0 });
+    assert.deepEqual(tagNamesOf(session, "C1001"), ["C1001", "loc_A"], "upgrade / bonus TAG 出池");
+    assert.ok(cleared.some((c) => c.path === "characters.C1001.tags"), "出池同样追加池 VarChange");
+  });
+
+  it("直编改 level.current（含把从动 max 改成脏值）→ 级联回归计算值", () => {
+    const { session } = makeScopeSession("direct");
+    const characters = JSON.parse(JSON.stringify(session.getState().characters)) as Record<
+      string,
+      { level: { current: number; upgraded: number }; vars: Record<string, unknown> }
+    >;
+    const c1001 = characters["C1001"]!;
+    c1001.level.current = 7;
+    c1001.vars["max"] = { value: 999, tags: [] };
+    session.applyDirectEdit({ characters });
+    assert.equal(valueOf(varsOf(session, "C1001")["max"]), 17, "direct edit 后 max 回归 origin + level.current");
+  });
+
+  it("setClock 推进 time.h → 声明 time 依赖的角色根重算；时钟未变不重算", () => {
+    const { session } = makeScopeSession("clock");
+    const internals = scopeInternals(session);
+    assert.equal(valueOf(varsOf(session, "C1001")["hour2"]), 0, "time.h = 0");
+
+    const changes = internals.world.setClock(180); // 03:00
+    assert.equal(valueOf(varsOf(session, "C1001")["hour2"]), 6, "time.h = 3 → hour2 = 6");
+    assert.equal(valueOf(varsOf(session, "C0")["hour2"]), 6, "同一模板的角色根都声明了 time 依赖");
+    assert.ok(changes.some((c) => c.path === "characters.C1001.hour2"), "时间依赖角色根产出 VarChange");
+
+    // 时钟未变（写入同一分钟）= 角色根不重算：低层制造的脏值保持
+    internals.characters.writeRaw("C1001", "hour2", { value: 99, tags: [] });
+    internals.world.setClock(180);
+    assert.equal(valueOf(varsOf(session, "C1001")["hour2"]), 99, "时钟未变 → 角色根不重算");
+  });
+
+  it("没有 time 依赖的角色根不重算（模板无 time.* 绑定：changes 对比）", () => {
+    const runId = `run-scope-notime-${process.pid}`;
+    const session = h.makeSession(runId, NO_TIME_WORLD_ID, { dice: [5, 20], gmIntervalCycles: 3 });
+    const internals = scopeInternals(session);
+    // 低层写回不触发级联：制造一个「只有重算才能修正」的脏值
+    internals.characters.writeRaw("C1001", "plain", { value: 99, tags: [] });
+    const changes = internals.world.setClock(180);
+    assert.equal(valueOf(varsOf(session, "C1001")["plain"]), 99, "无 time 依赖的角色根不重算");
+    assert.ok(!changes.some((c) => c.path.startsWith("characters.")), "changes 不含任何角色路径");
   });
 });

@@ -18,7 +18,12 @@
  * 末端 = {value, tags} 外壳，tags 来自 systemTags 侧车（系统分支末端路径 →
  * {name, level}[]，只经直编修改；数组层路径用 `键[下标]` 语法，如 relations[0].name；
  * 侧车校验 validateSystemTags 在 tree.ts）。
+ *
+ * characterEvalScope = 从动求值作用域：投影后的整棵树 + 只读 time 分支（time.{y,m,d,h,min}
+ * 来自 world.time，不落盘、不可写）。从动公式与 TAG condition 共用这一份作用域，
+ * 系统字段（level.current / bonus / location.name）与只读时间都可绑。
  */
+import { projectReadonlyTime } from "./systemWorld.js";
 import type { ArrayDecl, ContainerDecl, DeclNode, TerminalDecl, ValueType } from "./template.js";
 import type { InstanceNode, TagMount, TerminalInstance } from "./tree.js";
 
@@ -236,6 +241,21 @@ export function projectCharacterTree(state: CharacterProjectionInput): InstanceN
     };
   }
   return { ...out, ...(state.vars as Record<string, InstanceNode>) };
+}
+
+/**
+ * 角色根求值作用域 = 投影后的整棵树 + 只读 time 分支（值来自 world.time，不落盘、
+ * 不可写）。从动公式与 TAG condition 共用本作用域：系统字段与作者变量同在一棵树，
+ * `level.current` / `bonus` / `location.name` / `time.h` 都可作根内相对路径绑定。
+ * world 省略 = 无 time 分支（time 绑定取不到值 → 该从动跳过重算）。
+ */
+export function characterEvalScope(
+  state: CharacterProjectionInput,
+  world?: Readonly<Record<string, unknown>> | undefined,
+): InstanceNode {
+  const tree = projectCharacterTree(state) as Record<string, InstanceNode>;
+  const time = projectReadonlyTime(world);
+  return time === undefined ? (tree as InstanceNode) : ({ ...tree, time } as InstanceNode);
 }
 
 /**

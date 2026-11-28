@@ -4,16 +4,20 @@
  * 从动末端 = 带 formula 的末端声明：expr = 数值公式（binds 逐键取值求值）；
  * union = 内置算子（terms 按序并集、按名去重——先取者胜；attach 项 = 实例根部
  * attachtags 末端值 ∪ 各子树路径下所有名为 attachtags 的末端实例值（string[] 纯名
- * 集合，子树按项内 paths 顺序）；sys 项 = 属主角色系统字段：cid → [cid]、location →
- * [当前地点名]、channel → 无频道时 [] 否则 [频道号字符串]、upgradable → 有未处理等级
- * 时并入升级入口 TAG、has_bonus → 有可分配点数时并入余额播报 TAG（sys 项求值需要调用方
- * 提供属主系统字段 sysValues）。
+ * 集合，子树按项内 paths 顺序）；sys 项 = 属主角色系统字段，直接从求值作用域的投影
+ * 实例取值：cid → [cid]、location → [当前地点名]、channel → 无频道时 [] 否则
+ * [频道号字符串]、upgradable → level.current > level.upgraded 时并入升级入口 TAG、
+ * has_bonus → bonus > 0 时并入余额播报 TAG）。
+ *
+ * 求值作用域 = 所属根投影后的整棵树（角色根 = projectCharacterTree + 只读 time 分支；
+ * world 根 = world 树自身）。系统字段与作者变量同在一棵树，本模块不区分来源；sys 项
+ * 取不到投影字段 = 抛错（作用域构造错误应尽早暴露）。
  *
  * buildDerivedPlan = 依赖图构建：expr 依赖 = binds 逐项路径（path 项 = 该路径；
  * scan 项 = 全部 source 路径 ∪ base 路径；依赖路径统一按段归一化，`键[*]` → `键.*`）；
  * union 依赖 = 各 attach 项 paths（粗粒度：子树任意写入触发重算，即子树下每个从动末端
- * 都是被依赖项）；sys 项不产生图边（系统字段不是从动末端，其变化经 CharactersStore.setVars
- * 专用通道重算池）。拓扑排序输出求值顺序供写时级联重算；成环 = 抛错（消息带环路径）。
+ * 都是被依赖项）；sys 项不产生图边（系统字段变化触发整根级联，不做细粒度失效）。
+ * 拓扑排序输出求值顺序供写时级联重算；成环 = 抛错（消息带环路径）。
  * 同根限定：依赖路径不得含 world./characters. 前缀（纯相对模板路径）。结构化数组在
  * 静态计划中按通配段 "*" 展开一次（实例无关的依赖形状）。
  *
@@ -25,7 +29,7 @@
  * evalDerived = 按声明的 formula 求值：expr 先逐项取全部 path 绑定（scope.resolve 取
  * number）再逐项算 scan 绑定（source 逐段文本、matcher 全局匹配，按 stat 目标/运算符/
  * 数值/条件过滤后聚合；条件表达式作用域 = 本公式全部 path 绑定值）；union 走本模块算子
- * （需要 scope.declRoot 做子树路径解析；含 sys 项时需要 scope.sysValues）。
+ * （需要 scope.declRoot 做子树路径解析）。
  * evalDerivedTarget = 求值一个实例侧目标：expr 依赖末端无实例（取不到值）时返回
  * undefined（跳过重算，保持现值），不报错；scan 的 base 同此口径，source 缺实例 = 空文本。
  */
@@ -48,17 +52,6 @@ import { isTerminalInstance, readTerminal, type InstanceNode } from "./tree.js";
 // union 算子
 // ---------------------------------------------------------------------------
 
-/** union sys 项求值所需的属主角色系统字段（character 根调用方注入；world 根无 sys 项）。 */
-export interface UnionSysValues {
-  cid: string;
-  locationName: string;
-  channel: number | null;
-  /** 有未处理等级（level.current > level.upgraded）= 池内并入升级入口 TAG */
-  upgradable?: boolean;
-  /** 有可分配点数（bonus > 0）= 池内并入余额播报 TAG */
-  hasBonus?: boolean;
-}
-
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -72,6 +65,56 @@ function instanceAtPath(instanceRoot: unknown, dottedPath: string): unknown {
     if (node === undefined) return undefined;
   }
   return node;
+}
+
+/** 投影实例的末端值（union sys 项用：按实例形状直接下行，不依赖声明路径解析）。 */
+function instanceTerminalValue(instanceRoot: unknown, dottedPath: string): unknown {
+  const node = instanceAtPath(instanceRoot, dottedPath);
+  return isTerminalInstance(node) ? node.value : undefined;
+}
+
+/** union sys 项读取投影实例字段（缺字段 = 抛错：作用域构造错误应尽早暴露）。 */
+function requireInstanceValue(instanceRoot: InstanceNode, path: string, what: string): unknown {
+  const value = instanceTerminalValue(instanceRoot, path);
+  if (value === undefined) {
+    throw new Error(`union sys 项 "${what}" 取不到投影实例字段 ${path}（求值作用域必须是根投影后的整棵树）`);
+  }
+  return value;
+}
+
+/** union sys 项 → 并入池的 TAG 名列表（channel null / 条件为假 = 空集）。 */
+function sysTermItems(instanceRoot: InstanceNode, sys: UnionTermDecl & { kind: "sys" }): string[] {
+  switch (sys.sys) {
+    case "cid": {
+      const value = requireInstanceValue(instanceRoot, "cid", sys.sys);
+      if (typeof value !== "string") throw new Error(`union sys 项 "cid" 的投影实例值必须是 string`);
+      return [value];
+    }
+    case "location": {
+      const value = requireInstanceValue(instanceRoot, "location.name", sys.sys);
+      if (typeof value !== "string") throw new Error(`union sys 项 "location" 的投影实例值必须是 string`);
+      return [value];
+    }
+    case "channel": {
+      const value = requireInstanceValue(instanceRoot, "channel", sys.sys);
+      if (value === null) return [];
+      if (typeof value !== "number") throw new Error(`union sys 项 "channel" 的投影实例值必须是 number 或 null`);
+      return [String(value)];
+    }
+    case "upgradable": {
+      const current = requireInstanceValue(instanceRoot, "level.current", sys.sys);
+      const upgraded = requireInstanceValue(instanceRoot, "level.upgraded", sys.sys);
+      if (typeof current !== "number" || typeof upgraded !== "number") {
+        throw new Error(`union sys 项 "upgradable" 需要投影实例的 level.current / level.upgraded 数值`);
+      }
+      return current > upgraded ? [UPGRADE_TAG] : [];
+    }
+    case "has_bonus": {
+      const bonus = requireInstanceValue(instanceRoot, "bonus", sys.sys);
+      if (typeof bonus !== "number") throw new Error(`union sys 项 "has_bonus" 需要投影实例的 bonus 数值`);
+      return bonus > 0 ? [BONUS_TAG] : [];
+    }
+  }
 }
 
 /** 递归收集实例子树内所有名为 attachtags 的末端实例值（string[] 纯名集合；数组逐元素递归）。 */
@@ -94,14 +137,13 @@ function collectAttachTags(node: unknown, sink: (items: readonly string[]) => vo
 /**
  * union 求值：terms 按序并集、按名去重（先取者胜）。attach 项 = 实例根部 attachtags
  * 末端值 ∪ 各子树路径下所有名为 attachtags 的末端实例值（子树路径必须解析到容器/数组
- * 声明；实例子树缺失按空集处理）；sys 项 = 属主系统字段（sysValues 缺供 = 抛错，
- * world 根校验期已拒 sys 项，正常路径不会到此）。
+ * 声明；实例子树缺失按空集处理）；sys 项 = 属主角色系统字段，直接从投影实例取值
+ * （求值作用域必须携带 cid/location/channel/level/bonus；world 根校验期已拒 sys 项）。
  */
 export function unionTerms(
   instanceRoot: InstanceNode,
   declRoot: DeclNode,
   terms: readonly UnionTermDecl[],
-  sysValues?: UnionSysValues,
 ): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -124,33 +166,23 @@ export function unionTerms(
       }
       continue;
     }
-    if (sysValues === undefined) {
-      throw new Error("union sys 项求值需要属主系统字段（sysValues）");
-    }
-    if (term.sys === "cid") pushAll([sysValues.cid]);
-    else if (term.sys === "location") pushAll([sysValues.locationName]);
-    else if (term.sys === "channel") {
-      if (sysValues.channel !== null) pushAll([String(sysValues.channel)]);
-    } else if (term.sys === "upgradable") {
-      if (sysValues.upgradable === true) pushAll([UPGRADE_TAG]);
-    } else if (sysValues.hasBonus === true) {
-      pushAll([BONUS_TAG]);
-    }
+    pushAll(sysTermItems(instanceRoot, term));
   }
   return out;
 }
 
 /**
  * character 根 tags 池求值：按根 tags 末端声明的 union terms 求 unionTerms
- * （模板解析已保证该末端存在且为 union 从动末端；sysValues = 属主角色系统字段）。
+ * （模板解析已保证该末端存在且为 union 从动末端；instanceRoot = 该角色投影后的
+ * 求值作用域——sys 项直接从投影实例取值）。
  */
-export function evalTagsPool(instanceRoot: InstanceNode, characterDecl: ContainerDecl, sysValues: UnionSysValues): string[] {
+export function evalTagsPool(instanceRoot: InstanceNode, characterDecl: ContainerDecl): string[] {
   const tagsDecl = characterDecl.children["tags"] as TerminalDecl;
   const formula = tagsDecl.formula;
   if (formula?.kind !== "union") {
     throw new Error("character 根 tags 末端必须是 union 从动末端");
   }
-  return unionTerms(instanceRoot, characterDecl, formula.terms, sysValues);
+  return unionTerms(instanceRoot, characterDecl, formula.terms);
 }
 
 // ---------------------------------------------------------------------------
@@ -284,8 +316,6 @@ export interface DerivedScope {
   resolve: (path: string) => unknown;
   /** 同根声明树（union attach 子树解析与 scan 绑定求值用；只含 path 绑定的 expr 公式可不传） */
   declRoot?: DeclNode | undefined;
-  /** 属主角色系统字段（union sys 项求值用；无 sys 项可不传） */
-  sysValues?: UnionSysValues | undefined;
 }
 
 /** scan 命中碎片：运算符与数值（按匹配顺序累积）。 */
@@ -428,7 +458,7 @@ export function evalDerived(
   if (scope.declRoot === undefined) {
     throw new Error("union 求值需要 scope.declRoot");
   }
-  return unionTerms(instanceRoot, scope.declRoot, f.terms, scope.sysValues);
+  return unionTerms(instanceRoot, scope.declRoot, f.terms);
 }
 
 // ---------------------------------------------------------------------------
@@ -593,14 +623,13 @@ export function buildRootDerivedPlan(declRoot: DeclNode, instanceRoot: InstanceN
  * 求值一个实例侧从动目标：expr = binds 逐项把 "*" 段替换为具体下标后取值（path 绑定走
  * readTerminal，scan 的 source/base 同样替换）；path 依赖末端或 scan 的 base 无实例
  * （取不到值）= 返回 undefined（跳过重算，保持现值，不报错），scan 的 source 缺实例 =
- * 该路径无文本；union = 内置算子（attach 子树缺失按空集；含 sys 项时由调用方经
- * sysValues 供属主系统字段）。
+ * 该路径无文本；union = 内置算子（attach 子树缺失按空集；sys 项直接从投影实例取属主
+ * 系统字段）。
  */
 export function evalDerivedTarget(
   target: DerivedTarget,
   declRoot: DeclNode,
   instanceRoot: InstanceNode,
-  sysValues?: UnionSysValues,
 ): unknown {
   const segs = target.path.split(".");
   const subst = (p: string): string =>
@@ -644,5 +673,24 @@ export function evalDerivedTarget(
       ),
     },
   };
-  return evalDerived(decl, instanceRoot, { resolve: () => undefined, declRoot, sysValues });
+  return evalDerived(decl, instanceRoot, { resolve: () => undefined, declRoot });
+}
+
+/**
+ * 根级计划是否声明了只读 time 依赖（`time.*` 根内相对绑定）。时钟推进后只对这类角色根
+ * 级联（time 绑定不进入普通跨根依赖图，由调度器统一触发）。
+ */
+export function targetsUseTimeDependencies(targets: readonly DerivedTarget[]): boolean {
+  const pathUsesTime = (path: string): boolean => splitVarPath(path)[0] === "time";
+  const formulaUsesTime = (f: FormulaDecl): boolean => {
+    if (f.kind === "union") {
+      return f.terms.some((t) => t.kind === "attach" && t.paths.some(pathUsesTime));
+    }
+    return Object.values(f.binds).some((bind) =>
+      bind.kind === "path"
+        ? pathUsesTime(bind.path)
+        : bind.scan.sources.some(pathUsesTime) || pathUsesTime(bind.scan.base),
+    );
+  };
+  return targets.some((target) => formulaUsesTime(target.formula));
 }

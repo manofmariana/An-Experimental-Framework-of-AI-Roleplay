@@ -72,7 +72,7 @@ import { adoptTruth, cloneTruth, collectSave, type TruthStores } from "../truth/
 import { parseSys, SysStore, type ParsedSys, type Pipeline, type PipelineCurrent } from "../truth/sysStore.js";
 import type { VarChange } from "../truth/varChanges.js";
 import { diffStateTrees } from "../truth/varDiff.js";
-import { applyVarDeltas, cascadeDerived, varWriteDepsOf } from "../truth/varWrite.js";
+import { applyVarDeltas, bindCascade, cascadeAllRoots, varWriteDepsOf } from "../truth/varWrite.js";
 import { CHARACTER_FIELD_POLICY, characterPresenceTree } from "../vars/systemChar.js";
 import { normalizeInstance, readTerminal, validateRequiredNodes, validateSystemTags } from "../vars/tree.js";
 import { DisposedSessionError } from "../truth/validation/errors.js";
@@ -403,8 +403,23 @@ export class GameSession {
       collectSave(draft),
     );
     adoptTruth(this.liveTruth(), draft);
+    // 直编/回溯可能更换档内模板（sys 结构件随变更记录回滚）：接线按当前 sys 根重建，
+    // 避免后续 setVars/setClock 用旧模板级联
+    this.rebindCascade();
     this.freezeTruth();
     this.notifyCommit(reason, fromRevision);
+  }
+
+  /**
+   * 级联接线刷新（store 实例不变，只换档内模板依赖）：直编可能换模板、回溯可能把模板
+   * 回滚到旧版，二者都要让 setVars/setClock 的写后级联按当前声明跑。
+   */
+  private rebindCascade(): void {
+    const parsed = parseSys(this.sys.saveData());
+    bindCascade(
+      { world: this.world, characters: this.characters },
+      varWriteDepsOf(parsed, new Set(Object.keys(this.characters.all()))),
+    );
   }
 
   /**
@@ -424,6 +439,8 @@ export class GameSession {
     this.loreStore.restoreData(save.lores);
     this.promptsStore.restoreData(save.prompts);
     this.eventSeq = scanEventWatermark(this.events.readAll());
+    // 磁盘态可能来自另一版模板：接线按重建后的 sys 根刷新
+    this.rebindCascade();
     // 邀请投影重建（派生缓存：内存可能已偏离磁盘，与七 Store 同步重推）
     this.invitations = this.rebuildInvitationProjection();
     this.freezeTruth();
@@ -2022,8 +2039,9 @@ export class GameSession {
    * live 内存/CURRENT/磁盘 Generation 三不变（连内存都不动）。
    * 角色集合必须与当前一致（只改内容，不增删角色——cast 由 builder 逐调用现建，无需同步）；
    * 身份字段直编拒绝：cid（与角色表键不一致会断引用）与 isPlayer（玩家身份建档期确定）。
-   * 替换 characters 后按档内模板重算每个角色的 tags 池（直编 level/bonus/location/channel
-   * 后池仍与模板一致，不靠存档安全网兜底），池变更随 diff 并入本次直编 changes。
+   * 替换后对 draft 做双根全量从动级联（world 根 + 全部角色根：求值作用域 = 投影树 +
+   * 只读 time；被直编的从动值与 tags 池回归计算值，不靠存档安全网兜底），级联结果随
+   * diff 净额并入本次直编 changes。
    * 提交前对 draft 重派生编组（rederiveGroups：直编对齐 timer 后立即并组，组未变则零变更），
    * 派生变更与直编差异并入同一次 commit（回溯随该步一并还原）。直编 level/bonus 不发点
    * （事件式发点只走机制写通道）。
@@ -2106,7 +2124,14 @@ export class GameSession {
           ...state,
           // 系统末端 tags 侧车校验（系统分支末端路径 + level 1-7 + 名称校验同口径）
           systemTags: validateSystemTags(state.systemTags, parsedSys.template.character, editDeps),
-          vars: normalizeInstance(state.vars, parsedSys.template.characterVars, cid, editDeps, true) as Record<string, unknown>,
+          vars: normalizeInstance(
+            state.vars,
+            parsedSys.template.characterVars,
+            cid,
+            editDeps,
+            true,
+            parsedSys.template.character,
+          ) as Record<string, unknown>,
         };
         // 必须有节点（框架字段 + 作者声明）存在性：直编可补齐、不得删除
         validateRequiredNodes(`characters.${cid}`, parsedSys.template.character, characterPresenceTree(normalizedState));
@@ -2122,10 +2147,6 @@ export class GameSession {
         normalized[cid] = normalizedState;
       }
       draft.characters.restoreSnapshot(normalized);
-      // 直编后重算 tags 池（level/bonus/location/channel 经 union sys 项影响池）：显式先行
-      // 重算，池变更随下方 diff 净额并入本次直编 changes；后续从动级联走同一 union 求值
-      // 口径（幂等——值不变不产出 VarChange），提交边界的存档安全网再重算比对兜底。
-      for (const cid of Object.keys(draft.characters.all())) draft.characters.refreshTags(cid);
     }
     if (payload.events !== undefined) draft.events.replaceAll(payload.events);
     // prompts 域：整体替换某一份模板（结构与 id 校验在 store 内；占位符合法性由调用方路由层校验），
@@ -2136,10 +2157,7 @@ export class GameSession {
     if (payload.placeholders !== undefined) draft.promptsStore.replacePlaceholders(payload.placeholders);
     // 替换后两域全量从动级联（world 根 + 全角色；被直编的从动值回归计算值，
     // 级联结果随下方 diff 净额并入当前步 changes）
-    cascadeDerived(draft, { kind: "world" }, editDeps);
-    for (const cid of Object.keys(draft.characters.all())) {
-      cascadeDerived(draft, { kind: "character", cid }, editDeps);
-    }
+    cascadeAllRoots(draft, editDeps);
 
     // 变量域差异（live vs draft）并入当前步 effects 段（以替换后的落盘状态为 newTree——
     // 被 schema 剥离的键不产生幻觉差异；world.time 系统分支必备由 replaceWorld 校验）

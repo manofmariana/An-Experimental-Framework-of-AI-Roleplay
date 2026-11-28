@@ -21,7 +21,7 @@ import {
   type InstanceNode,
   type TagMount,
 } from "../src/vars/tree.js";
-import { buildDerivedPlan, buildRootDerivedPlan, evalDerived, evalDerivedTarget, unionTerms } from "../src/vars/derived.js";
+import { buildDerivedPlan, buildRootDerivedPlan, evalDerived, evalDerivedTarget, targetsUseTimeDependencies, unionTerms } from "../src/vars/derived.js";
 
 // ---------------------------------------------------------------------------
 // 测试基建
@@ -663,6 +663,27 @@ const DERIVED_CHAR_INST: InstanceNode = normalizeInstance(
   "character",
 );
 
+/** 含系统字段末端的求值作用域夹具（union sys 项从投影实例取值）。 */
+function withSysFields(
+  base: InstanceNode,
+  sys: { cid: string; locationName: string; channel: number | null; level?: { current: number; upgraded: number }; bonus?: number },
+): InstanceNode {
+  const shell = (value: unknown): { value: unknown; tags: never[] } => ({ value, tags: [] });
+  return {
+    ...(base as Record<string, InstanceNode>),
+    cid: shell(sys.cid),
+    location: { name: shell(sys.locationName) },
+    channel: shell(sys.channel),
+    level: {
+      current: shell(sys.level?.current ?? 1),
+      upgraded: shell(sys.level?.upgraded ?? 1),
+    },
+    bonus: shell(sys.bonus ?? 0),
+  } as InstanceNode;
+}
+
+const SYS_INST = withSysFields(DERIVED_CHAR_INST, { cid: "C7", locationName: "白滩", channel: 3, level: { current: 3, upgraded: 1 }, bonus: 2 });
+
 describe("unionTerms", () => {
   it("attach 项：自身 attachtags ∪ 子树 attachtags（含数组元素递归），按名去重（先取者胜）", () => {
     const out = unionTerms(DERIVED_CHAR_INST, TPL.character, [{ kind: "attach", paths: ["inventory"] }]);
@@ -680,32 +701,36 @@ describe("unionTerms", () => {
     );
   });
 
-  it("sys 项：cid/location/channel 读属主系统字段（channel null = 空集）", () => {
-    const terms = [{ kind: "attach", paths: [] }, { kind: "sys", sys: "cid" }, { kind: "sys", sys: "location" }, { kind: "sys", sys: "channel" }] as const;
+  it("sys 项：cid/location/channel/upgradable/has_bonus 从投影实例取值（channel null = 空集）", () => {
+    const terms = [
+      { kind: "attach", paths: [] },
+      { kind: "sys", sys: "cid" },
+      { kind: "sys", sys: "location" },
+      { kind: "sys", sys: "channel" },
+      { kind: "sys", sys: "upgradable" },
+      { kind: "sys", sys: "has_bonus" },
+    ] as const;
+    assert.deepEqual(unionTerms(SYS_INST, TPL.character, terms), ["自身", "共", "C7", "白滩", "3", "upgrade", "bonus"]);
+    const nullChannel = withSysFields(DERIVED_CHAR_INST, { cid: "C7", locationName: "白滩", channel: null });
     assert.deepEqual(
-      unionTerms(DERIVED_CHAR_INST, TPL.character, terms, { cid: "C7", locationName: "白滩", channel: 3 }),
-      ["自身", "共", "C7", "白滩", "3"],
-    );
-    assert.deepEqual(
-      unionTerms(DERIVED_CHAR_INST, TPL.character, terms, { cid: "C7", locationName: "白滩", channel: null }),
+      unionTerms(nullChannel, TPL.character, terms),
       ["自身", "共", "C7", "白滩"],
     );
   });
 
   it("terms 按序并集、先取者胜（sys 在前压过 attach 同名）", () => {
     const out = unionTerms(
-      DERIVED_CHAR_INST,
+      withSysFields(DERIVED_CHAR_INST, { cid: "C7", locationName: "自身", channel: null }),
       TPL.character,
       [{ kind: "sys", sys: "location" }, { kind: "attach", paths: [] }],
-      { cid: "C7", locationName: "自身", channel: null },
     );
     assert.deepEqual(out, ["自身", "共"]);
   });
 
-  it("sys 项缺 sysValues = 抛错", () => {
+  it("sys 项缺投影实例字段 = 抛错（作用域必须是投影后的整棵树）", () => {
     assert.throws(
       () => unionTerms(DERIVED_CHAR_INST, TPL.character, [{ kind: "sys", sys: "cid" }]),
-      /sysValues/,
+      /投影实例字段/,
     );
   });
 });
@@ -915,6 +940,79 @@ describe("buildRootDerivedPlan / evalDerivedTarget", () => {
   });
 });
 
+describe("公式 binds 按合并后的声明根解析（系统字段 + 只读 time）", () => {
+  const SCOPED_RAW = {
+    world: { children: {} },
+    character: {
+      children: {
+        attachtags: "string_list",
+        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+        origin: "number",
+        max: {
+          valueType: "number",
+          formula: {
+            expr: "o + lv + b + loc + t",
+            binds: { o: "origin", lv: "level.current", b: "bonus", loc: "location.level", t: "time.h" },
+          },
+        },
+      },
+    },
+  };
+
+  it("系统字段（level.current/bonus/location.level）与 time.h 均可绑；依赖进入计划", () => {
+    const tpl = parseVarsTemplate(SCOPED_RAW);
+    const decl = tpl.resolve("character", "max") as TerminalDecl;
+    assert.equal(decl.formula?.kind, "expr");
+    if (decl.formula?.kind !== "expr") return;
+    assert.deepEqual(decl.formula.binds, {
+      o: { kind: "path", path: "origin" },
+      lv: { kind: "path", path: "level.current" },
+      b: { kind: "path", path: "bonus" },
+      loc: { kind: "path", path: "location.level" },
+      t: { kind: "path", path: "time.h" },
+    });
+    const plan = buildDerivedPlan(tpl.character);
+    assert.ok(plan.deps["max"]?.includes("level.current"), "系统字段依赖不产生图边但记录在 deps");
+    assert.ok(plan.deps["max"]?.includes("time.h"));
+  });
+
+  it("character 根声明与只读 time 投影同名 = 拒装", () => {
+    assert.throws(
+      () =>
+        parseVarsTemplate({
+          world: { children: {} },
+          character: {
+            children: {
+              attachtags: "string_list",
+              tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+              time: "number",
+            },
+          },
+        }),
+      /"time" 与只读时间投影同名冲突/,
+    );
+  });
+
+  it("targetsUseTimeDependencies：只有 time.* 依赖的根计划为真", () => {
+    const tpl = parseVarsTemplate(SCOPED_RAW);
+    const instance = normalizeInstance({ origin: 1 }, tpl.characterVars, "c") as InstanceNode;
+    assert.equal(targetsUseTimeDependencies(buildRootDerivedPlan(tpl.character, instance)), true);
+    const noTime = parseVarsTemplate({
+      world: { children: {} },
+      character: {
+        children: {
+          attachtags: "string_list",
+          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+          origin: "number",
+          plain: { valueType: "number", formula: { expr: "o + 1", binds: { o: "origin" } } },
+        },
+      },
+    });
+    const plainInstance = normalizeInstance({ origin: 1 }, noTime.characterVars, "c") as InstanceNode;
+    assert.equal(targetsUseTimeDependencies(buildRootDerivedPlan(noTime.character, plainInstance)), false);
+  });
+});
+
 describe("绝对路径（parseAbsPath / resolveRootDecl / resolveAbsPath）", () => {
   it("parseAbsPath 拆根与段：目录键 / 数组 [n] / 遍历 [*] / 非内容根拒绝", () => {
     assert.deepEqual(parseAbsPath("characters.C1001.stats.HP.current"), {
@@ -1002,5 +1100,17 @@ describe("绝对路径（parseAbsPath / resolveRootDecl / resolveAbsPath）", ()
     // 通配写拒绝
     assert.throws(() => resolve("characters[*].hp", false), /\[\*\] 通配/);
     assert.throws(() => resolve("characters.C1.inventory.weapon[*].name", false), /\[\*\] 通配/);
+  });
+
+  it("只读 time 求值投影不进绝对路径空间（占位符 / 动作 / 直编路径拒绝）", () => {
+    const resolve = (path: string): ReturnType<typeof resolveAbsPath> => {
+      const abs = parseAbsPath(path);
+      return resolveAbsPath(abs.root, abs.segments, TPL, { allowWildcard: true });
+    };
+    // 模板声明可解析（公式 binds / TAG condition 用），但绝对路径解析一律拒绝
+    assert.equal(TPL.resolve("character", "time.h").kind, "terminal");
+    assert.throws(() => resolve("characters.C1001.time.h"), /只读时间投影/);
+    assert.throws(() => resolve("characters.C1001.time"), /只读时间投影/);
+    assert.throws(() => resolve("characters[*].time.min"), /只读时间投影/);
   });
 });

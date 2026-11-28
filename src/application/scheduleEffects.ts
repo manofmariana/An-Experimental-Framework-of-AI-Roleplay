@@ -58,7 +58,7 @@ export function applyScheduleSetup(truth: TruthStores, setup: ScheduleSetup): Va
   const changes: VarChange[] = [];
   if (setup.due !== undefined) {
     const to = Math.max(setup.due, truth.world.clock); // 防御：时钟不倒退
-    if (to > truth.world.clock) changes.push(truth.world.setClock(to));
+    if (to > truth.world.clock) changes.push(...truth.world.setClock(to));
   }
   if (setup.cycleIncrement) {
     changes.push(truth.sys.writeRaw("cycles_since_gm", cycleCountOf(truth) + 1));
@@ -75,14 +75,14 @@ export function applyScheduleSetup(truth: TruthStores, setup: ScheduleSetup): Va
 }
 
 /**
- * 在场位置位唯一写口（writeRaw 白名单通道，随 changes 落账，回溯可逆）：
+ * 在场位置位唯一写口（setVars 程序写，随 changes 落账，回溯可逆）：
  * appearance = 角色是否在场（组弹出前台/入组 = true；结算进后台/离组 = false），
  * vars 源对不在场角色的全部末端虚拟挂载 fappear 六级。未知角色/值已到位 = 空。
  */
 export function setAppearance(truth: TruthStores, cid: string, value: boolean): VarChange[] {
   const state = truth.characters.all()[cid];
   if (state === undefined || state.appearance === value) return [];
-  return [truth.characters.writeRaw(cid, "appearance", value)];
+  return truth.characters.setVars(cid, { appearance: value });
 }
 
 /**

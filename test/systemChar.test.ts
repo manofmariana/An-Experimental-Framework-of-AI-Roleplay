@@ -3,11 +3,13 @@ import { describe, it } from "node:test";
 import {
   CHARACTER_FIELD_POLICY,
   SYSTEM_CHAR_KEYS,
+  characterEvalScope,
   characterFieldPolicy,
   projectCharacterTree,
   type CharacterProjectionInput,
 } from "../src/vars/systemChar.js";
 import { parseVarsTags, parseVarsTemplate, resolveAttachTags, type TerminalDecl } from "../src/vars/template.js";
+import { defaultWorldTimeInstance } from "../src/vars/systemWorld.js";
 import { normalizeInstance, validateSystemTags, isTerminalInstance } from "../src/vars/tree.js";
 
 // ---------------------------------------------------------------------------
@@ -192,6 +194,36 @@ describe("projectCharacterTree", () => {
       impression: { value: "可信", tags: [] },
     });
     assert.ok(isTerminalInstance(tree["name"]));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 求值作用域（投影树 + 只读 time）
+// ---------------------------------------------------------------------------
+
+describe("characterEvalScope", () => {
+  it("投影树本身不含 time；作用域从 world.time 注入 y/m/d/h/min 外壳（不落盘）", () => {
+    const tree = projectCharacterTree(state()) as Record<string, unknown>;
+    assert.equal(Object.hasOwn(tree, "time"), false, "投影/实例树不含 time");
+    const scope = characterEvalScope(state(), { time: defaultWorldTimeInstance() }) as Record<string, unknown>;
+    assert.deepEqual(scope["time"], {
+      y: { value: 0, tags: [] },
+      m: { value: 1, tags: [] },
+      d: { value: 1, tags: [] },
+      h: { value: 0, tags: [] },
+      min: { value: 0, tags: [] },
+    });
+    // 系统字段与作者变量同在一棵树（从动公式/TAG condition 共用同一作用域）
+    assert.deepEqual((scope["location"] as Record<string, unknown>)["name"], { value: "灯塔", tags: [] });
+    assert.deepEqual(scope["hp"], { value: 10, tags: [] });
+  });
+
+  it("world 省略/缺 time = 无 time 分支；time 叶值来自 world.time 当前锚", () => {
+    assert.equal(Object.hasOwn(characterEvalScope(state()) as Record<string, unknown>, "time"), false);
+    const time = defaultWorldTimeInstance() as Record<string, { value: number; tags: [] }>;
+    time["h"] = { value: 7, tags: [] };
+    const scope = characterEvalScope(state(), { time }) as Record<string, unknown>;
+    assert.equal(((scope["time"] as Record<string, { value: number }>)["h"]!).value, 7);
   });
 });
 

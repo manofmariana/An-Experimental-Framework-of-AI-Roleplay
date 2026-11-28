@@ -4,14 +4,16 @@
  * world.json = {world: 变量树}——变量树含系统声明分支 time（时间锚五末端 + periods
  * 时段表，见 vars/systemWorld）；程序分支（结构三件套/计数键/pipeline）在 sys 根
  * （sysStore），本根不持。时钟 = world.time 锚派生（worldTimeToMinutes）；setClock
- * 是时间推进的唯一写口（调度专用，保留各末端外壳 tags）。
+ * 是时间推进的唯一写口（调度专用，保留各末端外壳 tags）；接线后写后整根级联
+ * （world 根 + 声明了 time.* 依赖的角色根）。
  *
  * 每次变异只改内存；落盘由 GenerationRepository 在步边界整代提交（唯一写盘出口）。
  */
 import { z } from "zod";
 import { readWorldTime, worldTimeToMinutes } from "../vars/systemWorld.js";
 import { VarChangeSchema, deleteByPath, getByPath, makeVarChange, setByPath, type VarChange } from "./varChanges.js";
-import { writeWorldClock } from "./varWrite.js";
+import { writeWorldClock, type ClockCascadeBinding } from "./varWrite.js";
+import type { CharactersStore } from "./charactersStore.js";
 
 export type StateTree = Record<string, unknown>;
 
@@ -46,9 +48,26 @@ export type WorldFile = z.infer<typeof WorldFileSchema>;
 
 export class WorldStore {
   private data: StateTree;
+  /** 时钟级联接线（对端角色表 + 档内模板依赖）；未接线 = 仅写 time（裸 store 单测）。 */
+  private clockCascade?: { characters: CharactersStore; deps: ClockCascadeBinding["deps"] };
 
   constructor(tree: StateTree) {
     this.data = JSON.parse(JSON.stringify(tree)) as StateTree;
+  }
+
+  /**
+   * 时钟级联接线：setClock 写 world.time 后先级联 world 根，再对声明了 time.* 依赖的
+   * 角色根级联（时钟未变 = 角色根不重算）。
+   */
+  bindClockCascade(characters: CharactersStore, deps: ClockCascadeBinding["deps"]): void {
+    this.clockCascade = { characters, deps };
+  }
+
+  /** clone 后重绑：档内模板依赖随接线复制，对端换成 draft 的 characters 实例。 */
+  rebindClockCascade(characters: CharactersStore): void {
+    if (this.clockCascade !== undefined) {
+      this.clockCascade = { characters, deps: this.clockCascade.deps };
+    }
   }
 
   /** 整代提交的写盘数据源（world.json 的 world 载荷）。 */
@@ -71,8 +90,9 @@ export class WorldStore {
   }
 
   /**
-   * 低层写入口（varWrite/程序专用：调用方负责校验；path = world 树内点路径，
-   * 值 = 该路径的整体新值）。产出真相根路径 VarChange（`world.…`）。
+   * 低层写入口（varWrite / 从动级联写回专用：调用方负责校验与级联触发；path = world
+   * 树内点路径，值 = 该路径的整体新值）。产出真相根路径 VarChange（`world.…`）。
+   * 本入口不触发级联（级联自身写回经此）；其余程序写走单一写入口。
    */
   writeRaw(path: string, value: unknown): VarChange {
     const world = JSON.parse(JSON.stringify(this.data)) as StateTree;
@@ -84,11 +104,12 @@ export class WorldStore {
 
   /**
    * 时钟推进（调度专用写口）：经单一写入口的 program 通道写 `world.time`（整棵容器
-   * `=`，保留各末端外壳 tags；策略表 world.time = 仅程序），产出一条 `world.time`
-   * VarChange。generic/admin 通道由写入口策略拒绝。
+   * `=`，保留各末端外壳 tags；策略表 world.time = 仅程序），产出 `world.time`
+   * VarChange；接线后同批追加该根级联与世界根级联，以及声明了 time.* 依赖的角色根
+   * 级联。generic/admin 通道由写入口策略拒绝。
    */
-  setClock(to: number): VarChange {
-    return writeWorldClock(this, to);
+  setClock(to: number): VarChange[] {
+    return writeWorldClock(this, to, this.clockCascade);
   }
 
   revertChange(change: VarChange): void {
@@ -100,7 +121,7 @@ export class WorldStore {
     this.data = world;
   }
 
-  /** 整体替换世界变量树（状态直编用）：先校验（记录形状 + time 锚可回读），失败抛错不变更。 */
+  /** 整体替换世界变量树（状态直编用）：先校验（记录形状 + time 锚可回读），失败抛错不变更；级联由直编调用方随后触发。 */
   replaceWorld(world: unknown): void {
     const parsed = z.record(z.string(), z.unknown()).parse(world);
     readWorldTime(parsed); // time 系统分支必备（缺失/畸形 = 拒写）

@@ -17,6 +17,7 @@
  */
 import { evaluateTagFilter, type ReaderScope } from "../tags/evaluate.js";
 import type { TagRegistry } from "../tags/registry.js";
+import { characterEvalScope } from "../vars/systemChar.js";
 import type { VarsTemplate } from "../vars/template.js";
 import { readTerminal, type TagMount } from "../vars/tree.js";
 import {
@@ -83,7 +84,7 @@ export function readActionCatalog(world: Record<string, unknown>, template: Vars
  * 角色读者 TAG 求值上下文（与投影层同口径）：
  * 有效 TAG 集 = 落盘 tags 池 ∪ 工具 AV 临时挂载（自身持频道或同地他者持频道）；
  * 全知权重 = omniscience 系统字段；开放类别实例集 = cid/channel/location；
- * condition 按该角色变量树求真（fail-closed）。
+ * condition 按投影实例求真（与从动公式同源：系统字段 + 只读 time；fail-closed）。
  */
 export function actionReaderScope(truth: TruthStores, cid: string, parsed = parseSys(truth.sys.saveData())): ReaderScope {
   const state = truth.characters.get(cid);
@@ -96,6 +97,7 @@ export function actionReaderScope(truth: TruthStores, cid: string, parsed = pars
     tags.add("A");
     tags.add("V");
   }
+  const evalScope = characterEvalScope(state, truth.world.world);
   return {
     tags,
     omniscienceWeight: state.omniscience,
@@ -106,7 +108,7 @@ export function actionReaderScope(truth: TruthStores, cid: string, parsed = pars
     },
     varReader: (path: string): unknown => {
       try {
-        return readTerminal(state.vars, parsed.template.character, path);
+        return readTerminal(evalScope, parsed.template.character, path);
       } catch {
         return undefined;
       }

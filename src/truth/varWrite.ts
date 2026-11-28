@@ -5,13 +5,15 @@
  * 技能线 / 建角 / 迁移；`admin` = 状态直编。逐条 `parseAbsPath` + `resolveAbsPath`
  * （写路径拒 `[*]` 通配）→ 取策略（框架字段表 / 作者声明）→ 从动拒写 → 修改权
  * （`仅程序` 字段在 generic/admin 拒）→ 值校验（computeWriteValue / normalizeInstance；
- * 框架字段按合并根声明校验并落 typed 字段）→ 落账 → 该根整根从动级联（每写一次，保持
- * 既有触发点）。框架字段的 typed 落点与 schema 校验由 CharactersStore 承担（同一份
- * CharacterStateSchema），作者变量落 `vars` 存储子树。
+ * 框架字段按合并根声明校验并落 typed 字段）→ 落账 → 该根整根从动级联（任何通道的写入
+ * 都触发同一级联；级联求值作用域 = 该根投影后的整棵树）。框架字段的 typed 落点与
+ * schema 校验由 CharactersStore 承担（同一份 CharacterStateSchema），作者变量落 `vars`
+ * 存储子树。
  *
  * 路径：`world.…` / `characters.<cid>.…`；`events` / `lores` / `sys` 的结构由代码固定，
  * 不走本入口。角色框架字段（含 cid/isPlayer/调度字段/level/location/initiative/
- * relations/long_term_memory 等）按策略表判定，`world.time` 整棵子树 = 仅程序。
+ * relations/long_term_memory 等）按策略表判定，`world.time` 整棵子树 = 仅程序；
+ * 角色根的只读 `time` 投影（求值作用域）不落盘、写路径一律拒绝。
  *
  * 拒写：从动末端（带 formula）一律拒；`仅程序` 字段在 generic/admin 拒；路径不存在 /
  * 目录数组寻址不符 / 写路径含通配由解析层拒。`level.current` 的 generic 写保留事件式
@@ -20,10 +22,15 @@
  */
 import type { TagCategory } from "../tags/registry.js";
 import type { StateDelta } from "../types.js";
-import { buildRootDerivedPlan, evalDerivedTarget, type UnionSysValues } from "../vars/derived.js";
+import {
+  buildRootDerivedPlan,
+  evalDerivedTarget,
+  targetsUseTimeDependencies,
+} from "../vars/derived.js";
 import type { CompiledProgression } from "../vars/progression.js";
 import { consumeExp, settleLevelChange } from "../vars/progression.js";
 import {
+  characterEvalScope,
   characterFieldPolicy,
   declaredFieldPolicy,
   SYSTEM_CHAR_KEYS,
@@ -109,8 +116,8 @@ export type CharacterSegmentsSplit = { kind: "field"; rel: string } | { kind: "v
 
 /**
  * 角色树内段 → 存储落点：首段命中框架字段 = CharacterState 的 typed 字段（原样落），
- * 否则 = 作者变量子树（存储层在 `vars` 键下）。rel = 点分路径（下标 = 数字串）；通配段
- * 与存储层保留名（`vars` / `systemTags` 侧车）一律拒绝（作者变量直接写
+ * 否则 = 作者变量子树（存储层在 `vars` 键下）。rel = 点分路径（下标 = 数字串）；通配段、
+ * 存储层保留名（`vars` / `systemTags` 侧车）与只读 `time` 投影一律拒绝（作者变量直接写
  * `characters.<cid>.<路径>`）。
  */
 export function splitCharacterSegments(segments: readonly AbsPathSegment[]): CharacterSegmentsSplit {
@@ -124,6 +131,9 @@ export function splitCharacterSegments(segments: readonly AbsPathSegment[]): Cha
     throw new Error(
       `角色路径不得以 "${headKey}" 开头（存储层保留名；作者变量直接写 characters.<cid>.<路径>）`,
     );
+  }
+  if (headKey === "time") {
+    throw new Error("角色路径不得以 \"time\" 开头（只读时间投影，不落盘、不可写；时钟写 world.time）");
   }
   const rel = dotPathOf(segments);
   return SYSTEM_CHAR_KEYS.has(headKey) ? { kind: "field", rel } : { kind: "vars", rel };
@@ -169,40 +179,21 @@ export function canonicalCharacterPath(path: string): string {
 // ---------------------------------------------------------------------------
 
 /**
- * 整根从动级联：按该根依赖图拓扑序重算全部从动末端（expr 公式 + union 算子，
+ * 单根从动级联核心：按该根依赖图拓扑序重算全部从动末端（expr 公式 + union 算子，
  * 含实例携带 formula 与结构化数组 "*" 段元素枚举），值变则写回并追加该末端的
  * VarChange（真相根路径）；值不变/依赖末端无实例（跳过重算）不产生记录。
- * character 根 union sys 项由级联现取该角色 cid/location/channel 与 upgradable/has_bonus
- * 供值（系统字段变化自身不触发本级联——setVars 专用通道重算池）。
- * 从动集合小，不做细粒度失效分析——任一根写落后整根全量重算。
+ * scopeRoot 是实例作用域工厂：每次写回后重建，下游从动因此读到上游新值
+ * （一次级联内按拓扑序一次算完）。写回只走低层 writeRaw——级联写回不再次触发级联。
  */
-export function cascadeDerived(
-  stores: VarWriteStores,
-  root: { kind: "world" } | { kind: "character"; cid: string },
-  deps: VarWriteDeps,
+export function cascadeRoot(
+  declRoot: DeclNode,
+  scopeRoot: () => InstanceNode,
+  writeBack: (path: string, shell: TerminalInstance) => VarChange,
 ): VarChange[] {
-  const declRoot = root.kind === "world" ? deps.template.world : deps.template.characterVars;
-  let instanceRoot: InstanceNode;
-  let sysValues: UnionSysValues | undefined;
-  if (root.kind === "world") {
-    instanceRoot = stores.world.world as InstanceNode;
-  } else {
-    if (stores.characters === undefined) throw new Error("角色从动级联需要角色表");
-    const state = stores.characters.all()[root.cid];
-    if (state === undefined) throw new Error(`未知角色 CID: ${root.cid}`);
-    instanceRoot = state.vars as InstanceNode;
-    sysValues = {
-      cid: state.cid,
-      locationName: state.location.name,
-      channel: state.channel,
-      upgradable: state.level.current > state.level.upgraded,
-      hasBonus: state.bonus > 0,
-    };
-  }
   const changes: VarChange[] = [];
-  // 逐目标求值并立即写回：下游从动末端读到上游的新值（拓扑序保证）
-  for (const target of buildRootDerivedPlan(declRoot, instanceRoot)) {
-    const value = evalDerivedTarget(target, declRoot, instanceRoot, sysValues);
+  for (const target of buildRootDerivedPlan(declRoot, scopeRoot())) {
+    const instanceRoot = scopeRoot();
+    const value = evalDerivedTarget(target, declRoot, instanceRoot);
     if (value === undefined) continue;
     const existing = getByPath(instanceRoot, target.path);
     const shell = isTerminalInstance(existing) ? existing : undefined;
@@ -212,13 +203,80 @@ export function cascadeDerived(
       tags: shell?.tags ?? [],
       ...(shell?.formula !== undefined ? { formula: shell.formula } : {}),
     };
-    changes.push(
-      root.kind === "world"
-        ? stores.world.writeRaw(target.path, next)
-        : stores.characters!.writeRaw(root.cid, target.path, next),
-    );
+    changes.push(writeBack(target.path, next));
   }
   return changes;
+}
+
+/**
+ * 整根从动级联：world 根作用域 = world 树自身（time 在树内）；character 根作用域 =
+ * 投影后的整棵树 + 只读 time 分支（系统字段与作者变量同在一棵树，sys 项/公式从投影
+ * 实例取值）。从动集合小，不做细粒度失效分析——任一根写落后整根全量重算。
+ */
+export function cascadeDerived(
+  stores: VarWriteStores,
+  root: { kind: "world" } | { kind: "character"; cid: string },
+  deps: VarWriteDeps,
+): VarChange[] {
+  if (root.kind === "world") {
+    return cascadeRoot(
+      deps.template.world,
+      () => stores.world.world as InstanceNode,
+      (path, shell) => stores.world.writeRaw(path, shell),
+    );
+  }
+  const characters = stores.characters;
+  if (characters === undefined) throw new Error("角色从动级联需要角色表");
+  if (characters.all()[root.cid] === undefined) throw new Error(`未知角色 CID: ${root.cid}`);
+  return cascadeRoot(
+    deps.template.character,
+    () => characterEvalScope(characters.get(root.cid), stores.world.world),
+    (path, shell) => characters.writeRaw(root.cid, path, shell),
+  );
+}
+
+/**
+ * 时钟推进后的角色根级联：只对声明了 `time.*` 依赖的角色根重算（按根级派生计划的
+ * 依赖路径检测；time 绑定不进入普通跨根依赖图，由 setClock 统一触发）。
+ */
+function cascadeTimeDependentCharacters(stores: VarWriteStores, deps: VarWriteDeps): VarChange[] {
+  const characters = stores.characters;
+  if (characters === undefined) return [];
+  const changes: VarChange[] = [];
+  for (const cid of Object.keys(characters.all())) {
+    const plan = buildRootDerivedPlan(
+      deps.template.character,
+      characterEvalScope(characters.get(cid), stores.world.world),
+    );
+    if (!targetsUseTimeDependencies(plan)) continue;
+    changes.push(...cascadeDerived(stores, { kind: "character", cid }, deps));
+  }
+  return changes;
+}
+
+/**
+ * 全量级联（装配初始化/续档/直编后）：world 根 + 全部角色根，返回按序 VarChange。
+ * 值不变不产生记录（重复调用幂等）。
+ */
+export function cascadeAllRoots(stores: VarWriteStores, deps: VarWriteDeps): VarChange[] {
+  const changes = cascadeDerived(stores, { kind: "world" }, deps);
+  for (const cid of Object.keys(stores.characters?.all() ?? {})) {
+    changes.push(...cascadeDerived(stores, { kind: "character", cid }, deps));
+  }
+  return changes;
+}
+
+/**
+ * 级联接线（新档/续档装配与 draft 克隆后各调用一次）：把两条程序写入口
+ * （characters.setVars / world.setClock）接到同一份档内模板与对端 store，写后自动
+ * 整根级联；不存在不经级联的程序写路径。
+ */
+export function bindCascade(
+  stores: { world: WorldStore; characters: CharactersStore },
+  deps: VarWriteDeps,
+): void {
+  stores.characters.bindCascade(stores.world, deps);
+  stores.world.bindClockCascade(stores.characters, deps);
 }
 
 // ---------------------------------------------------------------------------
@@ -617,14 +675,25 @@ export function writeVars(
   return writeRequests(stores, requests, channel, deps);
 }
 
+/** 时钟级联接线（worldStore.setClock 用）：world 根写落后追加时间依赖的角色根级联。 */
+export interface ClockCascadeBinding {
+  characters: CharactersStore;
+  deps: VarWriteDeps;
+}
+
 /**
  * 时钟写口（调度专用）：把分钟标量折算为 world.time 整棵容器 `=` 请求，经同一
  * `writeVars` 的 program 通道落账（world.time 策略 + normalize + writeRaw），产出一条
- * `world.time` VarChange。本路径不持有档内模板（time 声明为代码常量），不做级联
- * （时钟级联触发归后续阶段统一）。
+ * `world.time` VarChange；接线后同批追加 world 根级联与声明了 `time.*` 依赖的角色根
+ * 级联（时钟未变 = 角色根不重算）。未接线 = 仅框架写（装配前/裸 store 单元测试）。
  */
-export function writeWorldClock(world: WorldStore, to: number): VarChange {
+export function writeWorldClock(
+  world: WorldStore,
+  to: number,
+  binding?: ClockCascadeBinding,
+): VarChange[] {
   if (!Number.isFinite(to) || !Number.isInteger(to)) throw new Error(`clock 必须是有限整数分钟: ${to}`);
+  const beforeClock = world.clock;
   const time = world.world["time"];
   if (!isPlainObject(time)) throw new Error("world.time 系统分支缺失（时间锚是必备结构）");
   const anchor = minutesToWorldTime(to);
@@ -633,10 +702,13 @@ export function writeWorldClock(world: WorldStore, to: number): VarChange {
     const shell = time[key] as { tags?: unknown } | undefined;
     next[key] = { value: anchor[key], tags: shell?.tags ?? [] };
   }
-  const changes = writeVars({ world }, [{ path: "world.time", op: "=", value: next }], "program");
-  const change = changes[0];
-  if (change === undefined) throw new Error("world.time 写入未产出变更记录");
-  return change;
+  const stores: VarWriteStores = binding === undefined ? { world } : { world, characters: binding.characters };
+  const changes = writeVars(stores, [{ path: "world.time", op: "=", value: next }], "program", binding?.deps);
+  if (changes.length === 0) throw new Error("world.time 写入未产出变更记录");
+  if (binding !== undefined && world.clock !== beforeClock) {
+    changes.push(...cascadeTimeDependentCharacters(stores, binding.deps));
+  }
+  return changes;
 }
 
 /**

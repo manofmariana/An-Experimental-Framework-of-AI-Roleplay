@@ -16,7 +16,7 @@ describe("结构时间与角色变更回溯", () => {
     for (const key of ["y", "m", "d", "h", "min"] as const) time[key] = { value: start[key], tags: [] };
     const world = new WorldStore({ ...worldTree, hp: 10 });
     const initial = JSON.stringify(world.world); const changes: VarChange[] = [];
-    changes.push(world.writeRaw("hp", 7)); changes.push(world.setClock(world.clock + 20));
+    changes.push(world.writeRaw("hp", 7)); changes.push(...world.setClock(world.clock + 20));
     const after = world.world["time"] as Record<string, { value: number }>;
     assert.deepEqual(
       Object.fromEntries(["y", "m", "d", "h", "min"].map((k) => [k, after[k]!.value])),
@@ -27,7 +27,7 @@ describe("结构时间与角色变更回溯", () => {
   });
   it("characters relations/timer/long_term_memory 倒序恢复", () => {
     const store = CharactersStore.fromManifests([manifest], 100, DECL); const initial = JSON.stringify(store.all());
-    const changes = [...store.updateRelations("C1001", [{ target: "@C0", name: "旅人" }]), ...store.setVars("C1001", { timer: 500 }), store.appendLongTerm("C1001", "新增")];
+    const changes = [...store.updateRelations("C1001", [{ target: "@C0", name: "旅人" }]), ...store.setVars("C1001", { timer: 500 }), ...store.appendLongTerm("C1001", "新增")];
     for (const change of [...changes].reverse()) store.revertChange(change);
     assert.equal(JSON.stringify(store.all()), initial);
   });

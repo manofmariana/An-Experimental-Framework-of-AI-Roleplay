@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CharacterActivation } from "../src/agents/character.js";
 import { buildCast, ProjectionBuilder } from "../src/application/activationContexts.js";
+import { evaluateTagFilter } from "../src/tags/evaluate.js";
 import { ArchiveStore } from "../src/truth/archive.js";
 import { CharactersStore, type CharacterState } from "../src/truth/charactersStore.js";
 import { EventsStore } from "../src/truth/events.js";
@@ -16,6 +17,7 @@ import {
   buildManifest,
   buildPromptsStore,
   buildSysFile,
+  buildTagRegistryRaw,
   buildVarsTemplate,
   buildWorldTree,
 } from "./builders/index.js";
@@ -38,14 +40,16 @@ const START: TimeAnchor = { y: 0, m: 1, d: 1, h: 8, min: 0 };
 const FACTORY_PROMPTS = factoryPromptsStore();
 
 /** 全内存七真相 Store（与 sessionFactory 新档装配同序：NPC manifests → ensurePlayer）。 */
-function makeTruth(options?: { visibleEvent?: string }): TruthStores {
+function makeTruth(options?: { visibleEvent?: string; tagRegistry?: Record<string, unknown> }): TruthStores {
   const start = worldTimeToMinutes(START);
   const worldTree = buildWorldTree([{ key: "白天", from: 0, to: 24 }]);
   // 本测试的时间锚 = START（覆盖代码缺省；世界作者可调的先例）
   const time = worldTree["time"] as Record<string, unknown>;
   for (const key of ["y", "m", "d", "h", "min"] as const) time[key] = { value: START[key], tags: [] };
   const world = new WorldStore(worldTree);
-  const sys = new SysStore(buildSysFile());
+  const sys = new SysStore(
+    options?.tagRegistry === undefined ? buildSysFile() : buildSysFile({ tagRegistry: options.tagRegistry }),
+  );
   const characters = CharactersStore.fromManifests(
     // 固有 TAG「旧闻」写在 vars.attachtags（角色根保留名末端，string_list 纯名集合；tags 池由 fromManifest 物化）
     [buildManifest({ id: "C1001", name: "林雾", vars: { attachtags: ["旧闻"] } })],
@@ -64,6 +68,42 @@ function makeTruth(options?: { visibleEvent?: string }): TruthStores {
 }
 
 const signal = () => new AbortController().signal;
+
+describe("TAG condition 求值作用域（与从动公式同源）", () => {
+  it("读者 varReader 读投影实例：location.name / level.current / time.h 可绑（旧实现读 vars 恒 undefined）", () => {
+    const registry = {
+      ...buildTagRegistryRaw(),
+      此地: { name: "此地", condition: { path: "location.name", op: "eq", value: "loc_A" } },
+      高阶: { name: "高阶", condition: { path: "level.current", op: "ge", value: 3 } },
+      白昼: { name: "白昼", condition: { path: "time.h", op: "between", value: [6, 18] } },
+    };
+    const truth = makeTruth({ tagRegistry: registry });
+    const builder = new ProjectionBuilder();
+    const passOf = (host: ReturnType<ProjectionBuilder["for"]>, name: string): boolean => {
+      const view = host.vars();
+      return (
+        evaluateTagFilter({ content: null, tags: [{ name, level: 1 }] }, view.filter.scope, view.filter.registry).status ===
+        "pass"
+      );
+    };
+    const host = builder.for({ kind: "character", cid: "C1001" }, { truth, proseWindowTurns: 5 });
+    assert.equal(passOf(host, "此地"), true, "C1001 当前地点 loc_A → condition 成立");
+    assert.equal(passOf(host, "高阶"), false, "level.current 1 < 3 → 不成立（fail-closed 正确）");
+    assert.equal(passOf(host, "白昼"), true, "START 08:00 → time.h 在 [6,18]");
+
+    // 等级提升后重新投影：varReader 每次现算
+    const raised = JSON.parse(JSON.stringify(truth.characters.saveData())) as Record<string, CharacterState>;
+    raised["C1001"]!.level = { current: 3, upgraded: 3 };
+    truth.characters.restoreSnapshot(raised);
+    const hostRanked = builder.for({ kind: "character", cid: "C1001" }, { truth, proseWindowTurns: 5 });
+    assert.equal(passOf(hostRanked, "高阶"), true, "level.current 3 ≥ 3 → condition 成立");
+
+    // 时钟推进：time 分支来自 world.time（只读投影），条件随之变化
+    truth.world.setClock(0);
+    const hostNight = builder.for({ kind: "character", cid: "C1001" }, { truth, proseWindowTurns: 5 });
+    assert.equal(passOf(hostNight, "白昼"), false, "time.h = 0 → between[6,18] 不成立");
+  });
+});
 
 describe("activationContexts（内容源投影层）", () => {
   it("连续两次 activation 用不同投影：第二次 prompt 不含第一次独有内容", async () => {

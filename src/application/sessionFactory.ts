@@ -55,7 +55,7 @@ import { LoreStore } from "../truth/loreStore.js";
 import { PROMPT_TEMPLATE_IDS, PromptsStore } from "../truth/promptsStore.js";
 import { compileAllCharacterSkills } from "../truth/skillsStore.js";
 import { parseSys, SysStore, type ParsedSys, type SysStructs } from "../truth/sysStore.js";
-import { cascadeDerived, varWriteDepsOf } from "../truth/varWrite.js";
+import { bindCascade, cascadeAllRoots, varWriteDepsOf } from "../truth/varWrite.js";
 import { WorldStore } from "../truth/worldStore.js";
 import {
   defaultWorldTimeInstance,
@@ -121,7 +121,8 @@ function readProgressionFile(worldDir: string): unknown {
 
 /**
  * 新档初始经验结算：种子 `exp` 是等级内相对经验，装配时按曲线溢出一次
- * （写回余数、推进等级、事件式发点）；升级后的 tags 池由 setVars 重算。
+ * （写回余数、推进等级、事件式发点）；写后由 setVars 与装配尾的全量级联物化
+ * tags 池与其他从动末端。
  */
 function settleInitialProgress(characters: CharactersStore, parsed: ParsedSys): void {
   const progression = parsed.progression;
@@ -132,16 +133,17 @@ function settleInitialProgress(characters: CharactersStore, parsed: ParsedSys): 
     if (typeof exp !== "number" || !Number.isFinite(exp)) continue;
     const consumed = consumeExp(progression.curve, state.level.current, exp);
     if (consumed.gained === 0 && consumed.exp === exp) continue;
-    const settlement = settleLevelChange(progression, { level: state.level, bonus: state.bonus }, consumed.level);
-    characters.setVars(cid, {
-      level: settlement.level,
-      ...(settlement.bonus !== state.bonus ? { bonus: settlement.bonus } : {}),
-    });
+    // 先写经验余数再写等级/发点：setVars 的整根级联看到的是两项都落账后的状态
     if (consumed.exp !== exp) {
       const existing = getByPath(state.vars, rel);
       const shell = isTerminalInstance(existing) ? { ...existing, value: consumed.exp } : consumed.exp;
       characters.writeRaw(cid, rel, shell);
     }
+    const settlement = settleLevelChange(progression, { level: state.level, bonus: state.bonus }, consumed.level);
+    characters.setVars(cid, {
+      level: settlement.level,
+      ...(settlement.bonus !== state.bonus ? { bonus: settlement.bonus } : {}),
+    });
   }
 }
 
@@ -307,21 +309,23 @@ export function createGameSession(
     sysStore = new SysStore(save.sys);
     events = new EventsStore(save.events);
     const normalizedChars: Record<string, CharacterState> = {};
-    // 侧车校验与级联共用同一份写值依赖（cid 类别实例集 = 档内角色表键集）
-    const resumeDeps = varWriteDepsOf(parsedSys, new Set(Object.keys(save.characters)));
+    // 侧车校验上下文（cid 类别实例集 = 档内角色表键集）；级联共用同一份档内模板
+    const sidecarDeps = varWriteDepsOf(parsedSys, new Set(Object.keys(save.characters)));
     for (const [cid, state] of Object.entries(save.characters)) {
       normalizedChars[cid] = {
         ...state,
-        systemTags: validateSystemTags(state.systemTags, parsedSys.template.character, resumeDeps),
-        vars: normalizeInstance(state.vars, parsedSys.template.characterVars, cid, undefined, true) as Record<string, unknown>,
+        systemTags: validateSystemTags(state.systemTags, parsedSys.template.character, sidecarDeps),
+        vars: normalizeInstance(
+          state.vars,
+          parsedSys.template.characterVars,
+          cid,
+          undefined,
+          true,
+          parsedSys.template.character,
+        ) as Record<string, unknown>,
       };
     }
     characters = new CharactersStore(normalizedChars, parsedSys.template.characterVars);
-    // 续档整根从动级联（值变才写回；tags 池与 fromManifest 的初始物化同一算子）
-    cascadeDerived({ world, characters }, { kind: "world" }, resumeDeps);
-    for (const cid of Object.keys(normalizedChars)) {
-      cascadeDerived({ world, characters }, { kind: "character", cid }, resumeDeps);
-    }
     loreStore = new LoreStore(save.lores);
     archive = new ArchiveStore(save.archive);
     // 续档：提示词模板与占位符目录从档内副本恢复（不再读世界包）+ 语义机检（同新档口径）
@@ -335,17 +339,33 @@ export function createGameSession(
     world = new WorldStore(loadInitialWorldTree(worldDir, parsedSys.template));
     sysStore = SysStore.initial(packVars);
     events = new EventsStore();
-    characters = CharactersStore.fromManifests(manifests, startMinutes, parsedSys.template.characterVars);
+    characters = CharactersStore.fromManifests(
+      manifests,
+      startMinutes,
+      parsedSys.template.characterVars,
+      parsedSys.template.character,
+    );
     loreStore = LoreStore.initFrom(worldLoreEntries);
     archive = new ArchiveStore();
     // 新档：世界包矩阵全量模板 + 占位符目录（缺文件/校验失败即拒装）拷入档内副本，随 init 提交落 Generation 1
     validatePlaceholders(packPlaceholders, { template: parsedSys.template, registry: parsedSys.tagRegistry });
     promptsStore = PromptsStore.initFrom(packTemplates, packPlaceholders);
   }
-  characters.ensurePlayer(playerInitial, startMinutes, parsedSys.template.characterVars);
+  // 从动级联接线（新档/续档同一出口）：setVars / setClock 两条程序写入口写后自动
+  // 整根级联（求值作用域 = 投影树 + 只读 time）
+  const startupDeps = varWriteDepsOf(parsedSys, new Set(Object.keys(characters.all())));
+  bindCascade({ world, characters }, startupDeps);
+  characters.ensurePlayer(
+    playerInitial,
+    startMinutes,
+    parsedSys.template.characterVars,
+    parsedSys.template.character,
+  );
   // 新档初始经验结算（世界包种子 exp 可能已够升级）：按等级内相对经验溢出一次，
   // 余数与升级/发点写入初始状态；续档的中途状态由同一提交保证已结算，不重跑。
   if (!repo.exists()) settleInitialProgress(characters, parsedSys);
+  // 装配/续档初始化整根级联：world 根 + 全部角色根（初始从动末端物化、迁移后回归计算值）
+  cascadeAllRoots({ world, characters }, startupDeps);
   // 动作定义（公共 world.actions + 各角色私有 actions）加载期完整编译（严格八键/
   // 来源内 id·name 唯一/私有×公共名字唯一/公式与路径口径）与技能声明校验：
   // 新档与续档同一口径，违规即拒装

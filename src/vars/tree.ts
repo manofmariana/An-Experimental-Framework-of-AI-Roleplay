@@ -267,9 +267,11 @@ function normalize(
 
 /**
  * 简写展开 + 模板对拍：无声明有实例 = 抛错（消息带路径）；有声明无实例 = 合法
- * （跳过，不出现在产物中）。rootDecl 同时作为实例外壳 formula 的同根解析基准。
- * scope 提供时末端外壳 tags 顺带做名称校验（直编/容器整体写入通道；缺省 = 只验形状）。
- * allowSys = 实例外壳 formula 的 union sys 项放行闸（仅 character 根调用方传 true）。
+ * （跳过，不出现在产物中）。formulaRoot = 实例外壳 formula 的同根解析基准
+ * （缺省 = declNode；装配/续档/直编传合并后的根，使实例 formula 也可绑定系统字段与
+ * 只读 time）。scope 提供时末端外壳 tags 顺带做名称校验（直编/容器整体写入通道；
+ * 缺省 = 只验形状）。allowSys = 实例外壳 formula 的 union sys 项放行闸（仅 character
+ * 根调用方传 true）。
  */
 export function normalizeInstance(
   rawNode: unknown,
@@ -277,8 +279,9 @@ export function normalizeInstance(
   path: string,
   scope?: TagWriteScope,
   allowSys = false,
+  formulaRoot?: DeclNode,
 ): InstanceNode {
-  return normalize(rawNode, declNode, path, declNode, scope, allowSys);
+  return normalize(rawNode, declNode, path, formulaRoot ?? declNode, scope, allowSys);
 }
 
 // ---------------------------------------------------------------------------

@@ -8,11 +8,17 @@
  * 机械渲染）。初始实例 = 代码缺省（世界包不再携带时间配置；世界作者经状态直编调整，
  * 档内随 world.json 存续）。全部末端带 system 元数据（呈现层徽记）。
  *
+ * 只读 time 投影：角色根求值作用域另带 time.{y,m,d,h,min} 分支（值来自 world.time，
+ * 不落盘、不可写、不进实例与占位符路径空间）；声明分支由 template.ts 解析期并入合并
+ * character 根（公式 binds / TAG condition 的根内相对路径可解析），实例分支由
+ * projectReadonlyTime 从 world.time 现算注入求值作用域。
+ *
  * 时间口径：y 0 基（允许 0 年开局），m/d 1 基（30 日/月、12 月/年），h/min 常规 0 基。
  */
 import { z } from "zod";
 import type { FieldPolicy } from "./systemChar.js";
 import type { ArrayDecl, ContainerDecl, DeclNode, TerminalDecl, ValueType } from "./template.js";
+import type { InstanceNode, TerminalInstance } from "./tree.js";
 
 // ---------------------------------------------------------------------------
 // 系统声明分支（编译形态常量）
@@ -43,6 +49,27 @@ export const SYSTEM_WORLD_CHILDREN: Readonly<Record<string, DeclNode>> = {
 
 /** 系统分支键集（同名冲突拒装与 UI 保留名判定用）。 */
 export const SYSTEM_WORLD_KEYS: ReadonlySet<string> = new Set(Object.keys(SYSTEM_WORLD_CHILDREN));
+
+/**
+ * 只读 time 求值投影的声明分支：角色根内相对 time.* 的五末端（periods 不参与求值）。
+ * 解析期并入合并 character 根，使公式 binds / TAG condition 的 `time.h` 等路径可解析；
+ * 实例分支只存在于求值作用域（projectReadonlyTime），不进存储；projectionOnly 让绝对
+ * 路径解析（占位符/动作/直编/写入口）拒绝该分支，路径空间不新增 time。
+ */
+export const READONLY_TIME_CHILDREN: Readonly<Record<string, DeclNode>> = {
+  y: { ...terminal("number"), projectionOnly: true },
+  m: { ...terminal("number"), projectionOnly: true },
+  d: { ...terminal("number"), projectionOnly: true },
+  h: { ...terminal("number"), projectionOnly: true },
+  min: { ...terminal("number"), projectionOnly: true },
+};
+
+/** 只读 time 投影声明（合并 character 根的 time 分支；容器本身无实例持久化）。 */
+export const READONLY_TIME_DECL: ContainerDecl = {
+  kind: "container",
+  projectionOnly: true,
+  children: READONLY_TIME_CHILDREN,
+};
 
 // ---------------------------------------------------------------------------
 // 修改权 / 存在性策略（world.time 整棵子树 = 必须有 + 仅程序）
@@ -105,6 +132,31 @@ export function defaultWorldTimeInstance(): Record<string, unknown> {
     min: shell(DEFAULT_TIME_ANCHOR.min),
     periods: DEFAULT_TIME_PERIODS.map((p) => ({ key: shell(p.key), from: shell(p.from), to: shell(p.to) })),
   };
+}
+
+/**
+ * 只读 time 投影（求值作用域注入用）：world.time 锚 → {y,m,d,h,min} 外壳树（tags 原样
+ * 复制）。不落盘、不可写、不进实例与占位符路径空间；world.time 缺失/畸形 = 无投影
+ * （绑定取不到值 → 该从动跳过重算，存在性由装配/续档校验兜底）。
+ */
+export function projectReadonlyTime(
+  world: Readonly<Record<string, unknown>> | undefined,
+): Record<string, InstanceNode> | undefined {
+  const time = world?.["time"];
+  if (typeof time !== "object" || time === null || Array.isArray(time)) return undefined;
+  const out: Record<string, InstanceNode> = {};
+  for (const key of ["y", "m", "d", "h", "min"] as const) {
+    const leaf = (time as Record<string, unknown>)[key];
+    if (typeof leaf !== "object" || leaf === null) continue;
+    const value = (leaf as { value?: unknown }).value;
+    if (typeof value !== "number" || !Number.isFinite(value)) continue;
+    const tags = (leaf as { tags?: unknown }).tags;
+    out[key] = {
+      value,
+      tags: Array.isArray(tags) ? (tags as TerminalInstance["tags"]) : [],
+    } satisfies TerminalInstance;
+  }
+  return Object.keys(out).length === 0 ? undefined : out;
 }
 
 export function worldTimeToMinutes(time: TimeAnchor): number {

@@ -32,18 +32,30 @@ function makeTruth(c0Attach: string[] = ["aud", "vis"]): TruthStores {
   return buildTruthStores({
     characters: {
       C0: buildCharacterState({
+        cid: "C0",
         isPlayer: true,
         appearance: true,
-        vars: { tags: buildTagsPool(c0Attach, { cid: "C0", locationName: "loc", channel: null }) },
+        vars: {
+          attachtags: { value: c0Attach, tags: [] },
+          tags: buildTagsPool(c0Attach, { cid: "C0", locationName: "loc", channel: null }),
+        },
       }),
       C1001: buildCharacterState({
+        cid: "C1001",
         appearance: true,
-        vars: { tags: buildTagsPool(["aud", "vis"], { cid: "C1001", locationName: "loc", channel: null }) },
+        vars: {
+          attachtags: { value: ["aud", "vis"], tags: [] },
+          tags: buildTagsPool(["aud", "vis"], { cid: "C1001", locationName: "loc", channel: null }),
+        },
       }),
       C1002: buildCharacterState({
+        cid: "C1002",
         appearance: true,
         location: { name: "loc_B", level: 1 },
-        vars: { tags: buildTagsPool(["aud", "vis"], { cid: "C1002", locationName: "loc_B", channel: null }) },
+        vars: {
+          attachtags: { value: ["aud", "vis"], tags: [] },
+          tags: buildTagsPool(["aud", "vis"], { cid: "C1002", locationName: "loc_B", channel: null }),
+        },
       }),
     },
   });

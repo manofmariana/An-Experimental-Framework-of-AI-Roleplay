@@ -15,11 +15,13 @@ import { LoreStore } from "../../src/truth/loreStore.js";
 import { PromptsStore, type PromptsFile } from "../../src/truth/promptsStore.js";
 import { SAVE_SCHEMA_VERSION } from "../../src/truth/saveSchema.js";
 import type { TruthStores } from "../../src/truth/stores.js";
-import { SysStore, type SysFile } from "../../src/truth/sysStore.js";
+import { SysStore, parseSys, type SysFile } from "../../src/truth/sysStore.js";
 import { WorldStore } from "../../src/truth/worldStore.js";
+import { bindCascade, varWriteDepsOf } from "../../src/truth/varWrite.js";
 import type { Event, LoreEntry } from "../../src/types.js";
 import { defaultWorldTimeInstance } from "../../src/vars/systemWorld.js";
 import { evalTagsPool } from "../../src/vars/derived.js";
+import { characterEvalScope } from "../../src/vars/systemChar.js";
 import { parseVarsTemplate, type VarsTemplate } from "../../src/vars/template.js";
 import type { InstanceNode } from "../../src/vars/tree.js";
 
@@ -283,7 +285,7 @@ export function buildWorldTree(
   return { time: tree };
 }
 
-/** tags 池末端外壳：对象侧附加名 ∪ cid/location/channel 常驻项与 upgradable/has_bonus 派生项（按测试模板 union terms 重算；手搭角色夹具的 vars.tags 用，与 fromManifest/saveSet 安全网同口径）。 */
+/** tags 池末端外壳：对象侧附加名 ∪ 系统字段常驻/派生项（sys 项从投影实例取值；手搭角色夹具的 vars.tags 用）。 */
 export function buildTagsPool(
   attachtags: string[],
   sys: {
@@ -294,11 +296,17 @@ export function buildTagsPool(
     hasBonus?: boolean;
   },
 ): { value: string[]; tags: never[] } {
-  const pool = evalTagsPool(
-    { attachtags: { value: attachtags, tags: [] } } as unknown as InstanceNode,
-    buildVarsTemplate().characterVars,
-    sys,
-  );
+  // 最小投影实例：作者 attachtags + 系统字段末端（union sys 项直接从实例取值）
+  const shell = (value: unknown): { value: unknown; tags: never[] } => ({ value, tags: [] });
+  const instance = {
+    attachtags: shell(attachtags),
+    cid: shell(sys.cid),
+    location: { name: shell(sys.locationName) },
+    channel: shell(sys.channel),
+    level: { current: shell(sys.upgradable === true ? 2 : 1), upgraded: shell(1) },
+    bonus: shell(sys.hasBonus === true ? 1 : 0),
+  } as unknown as InstanceNode;
+  const pool = evalTagsPool(instance, buildVarsTemplate().character);
   return { value: pool, tags: [] };
 }
 
@@ -360,14 +368,11 @@ export function buildCharacterState(overrides?: Partial<CharacterState>): Charac
   };
   if (overrides?.vars === undefined) {
     const attachtags = { value: [] as string[], tags: [] };
-    const pool = evalTagsPool({ attachtags } as unknown as InstanceNode, buildVarsTemplate().characterVars, {
-      cid: state.cid,
-      locationName: state.location.name,
-      channel: state.channel,
-      upgradable: state.level.current > state.level.upgraded,
-      hasBonus: state.bonus > 0,
-    });
-    state.vars = { attachtags, tags: { value: pool, tags: [] } };
+    state.vars = { attachtags };
+    state.vars["tags"] = {
+      value: evalTagsPool(characterEvalScope(state), buildVarsTemplate().character),
+      tags: [],
+    };
   }
   return state;
 }
@@ -420,7 +425,10 @@ export function buildTruthStores(overrides?: {
   const archive = new ArchiveStore();
   const loreStore = LoreStore.initFrom(overrides?.lores ?? []);
   const promptsStore = buildPromptsStore();
-  return { world, sys, characters, events, archive, loreStore, promptsStore };
+  const truth: TruthStores = { world, sys, characters, events, archive, loreStore, promptsStore };
+  // 与生产装配同口径：程序写入口（setVars / setClock）写后自动整根级联
+  bindCascade({ world, characters }, varWriteDepsOf(parseSys(sys.saveData()), new Set(Object.keys(characters.all()))));
+  return truth;
 }
 
 /** 投影层 RenderHost（activation 渲染/投影取数断言用；input 覆盖合并进 ProjectionInput）。 */

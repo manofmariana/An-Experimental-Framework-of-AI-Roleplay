@@ -28,15 +28,22 @@ export interface TruthStores {
 
 /** draft 工作副本：各 store.saveData() → structuredClone → 新 store 实例（与 live 完全隔离）。 */
 export function cloneTruth(live: TruthStores): TruthStores {
-  return {
-    world: new WorldStore(structuredClone(live.world.saveData())),
+  const world = new WorldStore(structuredClone(live.world.saveData()));
+  const characters = new CharactersStore(structuredClone(live.characters.saveData()), live.characters.characterDecl);
+  const draft: TruthStores = {
+    world,
     sys: new SysStore(structuredClone(live.sys.saveData())),
-    characters: new CharactersStore(structuredClone(live.characters.saveData()), live.characters.characterDecl),
+    characters,
     events: new EventsStore(structuredClone(live.events.saveData())),
     archive: new ArchiveStore(structuredClone(live.archive.saveData())),
     loreStore: new LoreStore(structuredClone(live.loreStore.saveData())),
     promptsStore: new PromptsStore(structuredClone(live.promptsStore.saveData())),
   };
+  // 级联接线随数据克隆：draft 的两条程序写入口（setVars / setClock）仍自动级联，
+  // 对端换成 draft 实例（live 的接线闭包指向 live store，不能复用）
+  characters.rebindCascade(world);
+  world.rebindClockCascade(characters);
+  return draft;
 }
 
 /** draft 数据搬回 live 实例（restoreData 系：内容替换，**Store 对象身份不变**）。 */

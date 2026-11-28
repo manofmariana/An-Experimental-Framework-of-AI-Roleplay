@@ -6,7 +6,7 @@ import type { GameSession } from "../src/application/gameSession.js";
 import { GenerationRepository } from "../src/truth/generationRepository.js";
 import { parseSys } from "../src/truth/sysStore.js";
 import { evalTagsPool } from "../src/vars/derived.js";
-import { projectCharacterTree, type CharacterProjectionInput } from "../src/vars/systemChar.js";
+import { characterEvalScope, projectCharacterTree, type CharacterProjectionInput } from "../src/vars/systemChar.js";
 import type { InstanceNode } from "../src/vars/tree.js";
 import {
   ACTION_VARS_TEMPLATE_RAW,
@@ -586,17 +586,15 @@ describe("动作定义随 world 变量树直编（world.actions）", () => {
 // 组派生沿用 rederiveGroups；cid/isPlayer 身份字段直编拒绝且零副作用。
 // ---------------------------------------------------------------------------
 
-/** 全部角色 tags 池 = 按档内模板重算值（存档安全网同一口径）。 */
-function assertPoolsMatchTemplate(save: { characters: Record<string, any>; sys: unknown }): void {
+/** 全部角色 tags 池 = 按档内模板重算值（存档安全网同一口径：投影作用域 + 只读 time）。 */
+function assertPoolsMatchTemplate(save: {
+  characters: Record<string, any>;
+  sys: unknown;
+  world: Record<string, unknown>;
+}): void {
   const parsed = parseSys(save.sys);
   for (const [cid, state] of Object.entries(save.characters)) {
-    const expected = evalTagsPool(state.vars as InstanceNode, parsed.template.characterVars, {
-      cid: state.cid,
-      locationName: state.location.name,
-      channel: state.channel,
-      upgradable: state.level.current > state.level.upgraded,
-      hasBonus: state.bonus > 0,
-    });
+    const expected = evalTagsPool(characterEvalScope(state, save.world), parsed.template.character);
     const shell = state.vars["tags"] as { value: string[] };
     assert.deepEqual(shell.value, expected, `角色 ${cid} 的 tags 池应与模板重算一致`);
   }
