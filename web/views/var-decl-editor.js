@@ -4,6 +4,7 @@
  * createVarDeclEditor：渲染 var-decl-model 视图模型——根切换（世界 / 角色共享模板）+
  * 声明树区 + 类型区 + 错误行（模型操作报错原样落此）：
  * - 树形缩进（.vte-kids 左侧参考线）+ 容器折叠箭头（默认展开，按 root|path 持有）；
+ * - 树区滚动容器自持（重渲复用节点并还原 scrollTop，换声明根回顶）；
  * - 结构操作（+/×/ƒ）收在行尾 .vte-actions，行 hover 才浮现；
  * - 容器「+」开行内设定表单（名称 + 种类：五 valueType 扁平末端/结构体/结构化数组
  *   （引用类型或内联结构）——纯声明，无初始值/实例列）；类型区「+」= 新建类型，
@@ -76,6 +77,7 @@ export function createVarDeclEditor({ el, model }) {
   let formulaForm = null; // {path, mode, exprText, bindsText, pathsText, sysCid, sysLocation, sysChannel}
 
   const rootEl = el("div", "vte");
+  const tree = el("div", "vte-tree"); // 树区滚动容器：跨整树重渲复用同一节点，滚动位才保得住
   const errEl = el("div", "vte-error");
 
   /** 模型操作统一出口：报错落错误行，随后整树重渲。 */
@@ -581,6 +583,7 @@ export function createVarDeclEditor({ el, model }) {
   }
 
   function render() {
+    const treeTop = tree.scrollTop; // 重渲前暂存树区滚动位
     rootEl.textContent = "";
     // 头行：声明根切换
     const head = el("div", "vte-head");
@@ -596,12 +599,13 @@ export function createVarDeclEditor({ el, model }) {
       root = select.value;
       addForm = null;
       formulaForm = null;
+      tree.scrollTop = 0; // 换声明根 = 换一棵树，回顶
       render();
     };
     head.appendChild(select);
     rootEl.appendChild(head);
 
-    const tree = el("div", "vte-tree");
+    tree.textContent = "";
     renderSection(
       "声明树",
       "sec-decl",
@@ -638,6 +642,7 @@ export function createVarDeclEditor({ el, model }) {
     );
     rootEl.appendChild(tree);
     rootEl.appendChild(errEl);
+    tree.scrollTop = treeTop; // 重渲后还原树区滚动位
   }
 
   render();
@@ -657,6 +662,7 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
   const folded = new Set();
 
   const rootEl = el("div", "vte");
+  const tree = el("div", "vte-tree"); // 树区滚动容器：跨整树重渲复用同一节点，滚动位才保得住
   const errEl = el("div", "vte-error");
   const datalistId = "vde-tag-names";
 
@@ -780,6 +786,7 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
   }
 
   function render() {
+    const treeTop = tree.scrollTop; // 重渲前暂存树区滚动位
     rootEl.textContent = "";
     const head = el("div", "vte-head");
     head.appendChild(el("span", "muted", "声明根"));
@@ -792,6 +799,7 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
     select.value = root;
     select.onchange = () => {
       root = select.value;
+      tree.scrollTop = 0; // 换声明根 = 换一棵树，回顶
       render();
     };
     head.appendChild(select);
@@ -805,7 +813,7 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
     head.appendChild(datalist);
     rootEl.appendChild(head);
 
-    const tree = el("div", "vte-tree");
+    tree.textContent = "";
     const view = model.buildRootView(root);
     // 根节点自身条目（根挂 = 级联到该根全部末端）
     const rootRow = el("div", "vte-row");
@@ -818,6 +826,7 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
     tree.appendChild(kids);
     rootEl.appendChild(tree);
     rootEl.appendChild(errEl);
+    tree.scrollTop = treeTop; // 重渲后还原树区滚动位
   }
 
   render();

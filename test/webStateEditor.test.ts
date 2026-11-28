@@ -15,7 +15,7 @@
  *   保存成功清脏 → 取消直接关；
  * - 仅程序字段：program 字段不渲染输入、带「仅程序」徽记；自由字段照常可编且写值进保存
  *   载荷；没有高级模式开关；
- * - 滚动保持：整树重渲（折叠切换）保持 modal 滚动容器 scrollTop 不跳顶。
+ * - 滚动保持：整树重渲（折叠切换/增删）复用树区滚动容器并还原 scrollTop，换作用域回顶。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -270,17 +270,42 @@ describe("状态编辑器：打开捕获与保存语义", () => {
     assert.equal(h.puts[1]!.body.baseRevision, 8);
   });
 
-  it("整树重渲保持 modal 滚动容器 scrollTop（折叠切换不跳顶）", async () => {
-    const h = harness({ runId: "000001" });
+  it("整树重渲保持树区滚动位（折叠切换不跳顶），换作用域回顶", async () => {
+    const varsTemplate = {
+      world: { children: {} },
+      character: { children: { stats: { children: { HP: { children: { max: "number", current: "number" } } } } } },
+    };
+    const shell = (value: unknown) => ({ value, tags: [] });
+    const h = harness({
+      runId: "000001",
+      varsTemplate,
+      characters: { C1001: { ...characterTree("甲"), stats: { HP: { max: shell(10), current: shell(10) } } } },
+    });
     await openStateEditor(h.deps);
     const overlay = h.mounted[0]!;
-    const content = findByClass(overlay, "modal-content state-editor-content");
-    content.scrollTop = 123;
-    // 触发整树重渲：点击「世界变量」区块折叠箭头
-    const chevron = walk(overlay).find((n) => n.className === "vte-fold" && n.textContent === "▾");
-    assert.ok(chevron, "未找到折叠箭头");
-    chevron.onclick!();
-    assert.equal(content.scrollTop, 123); // 重渲后滚动位还原
+    selectCharScope(overlay, "C1001");
+    const treeBox = findByClass(overlay, "vte-tree");
+    treeBox.scrollTop = 123;
+
+    // 容器折叠箭头：滚动容器节点被复用，滚动位还原（不跳顶）
+    const fold = walk(rowByKey(overlay, "HP")).find((n) => n.className === "vte-fold");
+    assert.ok(fold, "未找到容器折叠箭头");
+    fold.onclick!();
+    assert.equal(findByClass(overlay, "vte-tree"), treeBox); // 同一滚动容器节点
+    assert.equal(treeBox.scrollTop, 123);
+
+    // 区块折叠箭头同理
+    treeBox.scrollTop = 200;
+    const secFold = findByClass(overlay, "vte-sec-head").children[0]!;
+    assert.equal(secFold.className, "vte-fold");
+    secFold.onclick!();
+    assert.equal(treeBox.scrollTop, 200);
+
+    // 换作用域 = 换一棵树：回顶
+    const scopeSelect = findByClass(overlay, "vte-scope");
+    scopeSelect.value = "world";
+    scopeSelect.onchange!();
+    assert.equal(treeBox.scrollTop, 0);
   });
 
   it("取消确认：有未保存修改先 confirm（拒不关/确认才关）；无修改直接关不 confirm", async () => {
@@ -476,7 +501,6 @@ describe("状态编辑器：容器按完整层级展开", () => {
     await openStateEditor(h.deps);
     const overlay = h.mounted[0]!;
     selectCharScope(overlay, "C1001");
-    console.error("ROWS", JSON.stringify(walk(overlay).filter((n) => n.className === "vte-row").map((r) => r.children.filter((c) => c.className.split(" ").includes("vte-key")).map((c) => c.textContent))));
 
     for (const key of ["stats", "HP"]) {
       const row = rowByKey(overlay, key);

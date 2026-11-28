@@ -24,8 +24,10 @@
  *   此处不开放）；
  * - 容器的声明子末端全无实例时（异常树）出整容器写入表单，子字段齐全才整体写回对象。
  *
- * 可选注入：scrollHost = 整树重渲时保持其 scrollTop（直编 modal 滚动容器不跳顶）；
- * onEdit = 模型操作成功后的回调（外层脏标记，取消确认用）。
+ * 树区自身是滚动容器：复用同一个 .vte-tree 节点、整树重渲前后还原 scrollTop
+ * （折叠切换 / 增删 chip 等不跳顶）；换作用域回顶。
+ *
+ * 可选注入：onEdit = 模型操作成功后的回调（外层脏标记，取消确认用）。
  *
  * el/model 注入，import 期零副作用。
  */
@@ -36,11 +38,10 @@ import { WORLD_SCOPE } from "./var-tree-model.js";
  * @param {object} deps
  * @param {(tag: string, className?: string|null, text?: string) => any} deps.el DOM 构造器
  * @param {object} deps.model createVarTreeModel 产物
- * @param {any} [deps.scrollHost] 滚动容器（重渲前后保持 scrollTop）
  * @param {() => void} [deps.onEdit] 模型操作成功回调（脏标记）
  * @returns {{root: any}} 挂载 root（保存载荷经 model.getPayload() 取）
  */
-export function createVarTreeEditor({ el, model, scrollHost, onEdit }) {
+export function createVarTreeEditor({ el, model, onEdit }) {
   const scopes = model.listScopes();
   let scope = scopes.length > 0 ? scopes[0].id : WORLD_SCOPE;
   const folded = new Set(); // 折叠的容器 `${scope}|${path}`
@@ -50,6 +51,7 @@ export function createVarTreeEditor({ el, model, scrollHost, onEdit }) {
   const structPending = new Map(); // `${scope}|${path}` → {texts}（null 结构体两值暂存）
 
   const root = el("div", "vte");
+  const tree = el("div", "vte-tree"); // 树区滚动容器：跨整树重渲复用同一节点，滚动位才保得住
   const errEl = el("div", "vte-error");
   const datalistId = "vte-tag-names";
 
@@ -479,7 +481,7 @@ export function createVarTreeEditor({ el, model, scrollHost, onEdit }) {
   }
 
   function render() {
-    const scrollTop = scrollHost?.scrollTop; // 重渲前暂存滚动位（树塌陷会钳回 0）
+    const treeTop = tree.scrollTop; // 重渲前暂存树区滚动位（节点重建会归零）
     root.textContent = "";
     // 头行：作用域切换 + TAG 名 datalist
     const head = el("div", "vte-head");
@@ -494,6 +496,7 @@ export function createVarTreeEditor({ el, model, scrollHost, onEdit }) {
     select.onchange = () => {
       scope = select.value;
       cidForm = null;
+      tree.scrollTop = 0; // 换作用域 = 换一棵树，回顶
       render();
     };
     head.appendChild(select);
@@ -507,13 +510,13 @@ export function createVarTreeEditor({ el, model, scrollHost, onEdit }) {
     head.appendChild(datalist);
     root.appendChild(head);
 
-    const tree = el("div", "vte-tree");
+    tree.textContent = "";
     renderSection(scope === WORLD_SCOPE ? "世界变量" : "角色变量", "sec-vars", tree, (kids) => {
       for (const node of model.buildTree(scope).children) renderNode(node, kids);
     });
     root.appendChild(tree);
     root.appendChild(errEl);
-    if (scrollHost && typeof scrollTop === "number") scrollHost.scrollTop = scrollTop; // 重渲后还原
+    tree.scrollTop = treeTop; // 重渲后还原树区滚动位
   }
 
   render();

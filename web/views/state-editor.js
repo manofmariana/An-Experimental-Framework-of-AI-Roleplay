@@ -12,7 +12,7 @@
  * modal 状态变化，也没有额外开关。
  *
  * UX 纪律：
- * - 整树重渲保持 modal 滚动容器 scrollTop（var-tree-editor scrollHost 注入，不跳顶）；
+ * - 树区滚动位跨整树重渲保持（var-tree-editor 自持 .vte-tree 滚动容器，折叠/增删不跳顶）；
  * - 保存成功不关窗：行内提示「已保存」（短暂自动消隐），baseRevision 用保存后的新
  *   revision 刷新（应答 revision 与同 runId 的 store revision 取大——transition 广播
  *   可能先于 HTTP 应答到达）；保存失败（400/409）行为不变；
@@ -92,9 +92,9 @@ export async function openStateEditor({ el, api, getState, trackModal, mountModa
     sys: JSON.parse(JSON.stringify(sys)),
     framework: JSON.parse(JSON.stringify(framework ?? {})),
   });
-  // scrollHost = modal 滚动容器：整树重渲（chip 增删/折叠切换等）保持 scrollTop 不跳顶；
+  // 树区滚动容器由 var-tree-editor 自持（重渲复用节点、还原 scrollTop）；
   // onEdit = 脏标记（取消确认用）
-  const editor = createVarTreeEditor({ el, model, scrollHost: content, onEdit: () => { dirty = true; } });
+  const editor = createVarTreeEditor({ el, model, onEdit: () => { dirty = true; } });
   varsSection.appendChild(editor.root);
   const eventsSection = el("div", "state-editor-section");
   eventsSection.appendChild(el("div", "muted", "事件（数组）"));

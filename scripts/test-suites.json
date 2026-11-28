@@ -26,6 +26,7 @@
     "test/webResourceContext.test.ts",
     "test/webAsyncGuards.test.ts",
     "test/webStateEditor.test.ts",
+    "test/webVarDeclEditor.test.ts",
     "test/webVarStructSource.test.ts",
     "test/varTreeModel.test.ts",
     "test/varDeclModel.test.ts",
