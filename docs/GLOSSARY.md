@@ -21,8 +21,7 @@ _Avoid_: 倒计时、剩余时间（注入层派生渲染，非变量）；"GM �
 _Avoid_: duration、偏移量、倒计时
 
 **Character（角色）**:
-主控角色（isPlayer=true，缺省 C0）与 NPC 的统称；所有角色状态完全同构：cid/name/gender/age/personality/reaction/location/timer/group/initiative/level/bonus/omniscience/isPlayer/channel/acted/appearance/relations/long_term_memory/systemTags/vars（**cid = 自身 CID 字符串，建角时物化（= manifest.id）、系统只读**（deltas/varWrite 拒写），投影视图呈 characters 根 `cid` 系统末端（`{characters[*].cid}` 可被路径调用、可被 vars-tags 附加规则瞄准）；appearance = 在场位，见同名词条；relations = `{cid, name?, impression?}[]` 数组，消费侧按元素 cid 字段匹配；固有 TAG 不在顶层，存变量树 `vars.attachtags` 末端；systemTags = 系统末端内容侧 TAG 侧车，系统分支末端路径（数组层用 `键[下标]` 语法）→ {name, level}[]，只经直编修改）。角色决策包：`inner` 必填（内心活动与意图），`action` 与 `dialogue` 至少其一，关系实际变化时追加 `relations`，调度指令追加 `markers`，`visibility` 声明可见域（A = 只对同频道 / B = 只对同地，缺省 = 组内全体；条目级 TAG 挂载由程序按焊死映射派生，见 Working Set 词条）；角色决策不含时长，Span 仅供 GM 裁决包 `durations` 字段。
-_Avoid_: 仅指 NPC；通用 `changes` 字段
+主控角色（isPlayer=true，缺省 C0）与 NPC 的统称；所有角色状态完全同构 = 一棵角色树（`characters.{cid}`），框架字段与作者变量同根，末端 = `{value, tags, formula?}` 外壳；无 `vars` 层、无 `systemTags` 键（TAG 只在末端外壳）。框架字段：`cid`（= manifest.id，仅程序写）、`name/gender/age/personality/reaction/omniscience`（自由）、`level{current,upgraded}`（自由；upgraded 是机制水位）、`bonus`（自由账本，开局 0）、`location{name,level}`（自由）、`initiative{value,group}`（自由，两末端可 null）、`relations{cid,name?,impression?}[]`（自由，元素按 cid 匹配）、`long_term_memory`（自由）、`acted/action_used/group/channel/timer/appearance`（仅程序；channel/timer 可 null）、`attachtags`/`tags`（作者模板保留名；attachtags = 固有 TAG 纯名集合、tags = union 从动池）。角色决策包：`inner` 必填（内心活动与意图），`action` 与 `dialogue` 至少其一，关系实际变化时追加 `relations`，调度指令追加 `markers`，`visibility` 声明可见域（A = 只对同频道 / B = 只对同地，缺省 = 组内全体；条目级 TAG 挂载由程序按焊死映射派生，见 Working Set 词条）；角色决策不含时长，Span 仅供 GM 裁决包 `durations` 字段。
 
 **isPlayer**:
 角色变量，标记该角色当前由玩家操控；`await_player` 一律按 isPlayer 判定，不硬编码 CID——为切换扮演对象、多人操控角色预留。
@@ -36,11 +35,11 @@ _Avoid_: 裸"等级"——三义词必须区分：角色等级 / 地点等级 / 
 _Avoid_: 把经验当系统字段；把经验当等级；把经验当累计总经验（旧口径）
 
 **Bonus（可分配点数）**:
-角色系统字段（number，已发未花，开局 0），**唯一点数账本**。只在 `level.current` 被程序写入且增加时发放：`credit = floor(newLevel − max(oldLevel, upgraded)) × pointsPerLevel`，`credit > 0` 才累加；升级标记结算时从 bonus 扣除花费。不在 manifest 中，状态直编不自动发点。1 点的增量由加点目标表的 `mode` 决定（缺 `allocate` 的旧口径才用全局 `perPoint` 换算，见 DESIGN §3.6）。**bonus 不是升级入口条件**（入口只看 `current > upgraded`，加点额度才受 bonus 约束）：`bonus > 0` 时 tags 池 union 的 `has_bonus` 项把系统 TAG `bonus` 并入池，只门控余额播报段。
+角色系统字段（number，已发未花，开局 0），**唯一点数账本**。只在 `level.current` 被程序写入且增加时发放：`credit = floor(newLevel − max(oldLevel, upgraded)) × pointsPerLevel`，`credit > 0` 才累加；升级标记结算时从 bonus 扣除花费。不在 manifest 中，状态直编不自动发点。1 点的增量由加点目标表的 `mode` 决定（缺 `allocate` = 无目标，见 DESIGN §3.6）。**bonus 不是升级入口条件**（入口只看 `current > upgraded`，加点额度才受 bonus 约束）：`bonus > 0` 时 tags 池 union 的 `has_bonus` 项把系统 TAG `bonus` 并入池，只门控余额播报段。
 _Avoid_: 经验（经验是作者变量，见 Experience）；属性点（点数是预算，属性增量由加点目标表换算）；把 bonus 当从动值（它是存储账本）
 
 **Allocation Target（加点目标）**:
-`progression.json` 的 `allocate.targets` 条目 `{id, path, label?, mode, gate?}`：`id` 是升级标记与面板的寻址键，`path` = `characters.{cid}.vars.` 下的点分路径（任意可写 number 末端，不限于 stats；从动变量不可作目标）。缺 `allocate` 的档沿用 stats 下 origin 全集的旧口径。结算与面板见 `DESIGN.md` §3.6。
+`progression.json` 的 `allocate.targets` 条目 `{id, path, label?, mode, gate?}`：`id` 是升级标记与面板的寻址键，`path` = `characters.{cid}.<路径>` 绝对路径（可落在任意 number 末端，从动变量不可作目标；`id` 与 `path` 均表内唯一）。缺 `allocate` = 无目标（升级只发点不加点）。结算与面板见 `DESIGN.md` §3.6。
 _Avoid_: 把 target 当路径（target 是 id）；把可加点范围硬编码为 stats/origin
 
 **Allocation Mode（加点模式）**:
@@ -134,7 +133,7 @@ Incident GM 的产出：**非 Event 的描述文本 + 可选变量变更（delta
 _Avoid_: 突发事件记录、突发 Event
 
 **TAG（逻辑标签）**:
-（过滤内核、注册表、四大内容根统一引擎过滤均已落地）一切可注入内容可见性的唯一判定通货。内容侧挂载 = {name, level}（level ∈ {1..7}，等级是挂载处的可调属性、与 TAG 身份解绑：同级 = 或、跨级 = 与）；判定式 T =（一级组取 ∨）∧ … ∧（七级组取 ∨），空组无约束，**无 TAG = 恒通过**。对象侧 = 纯名称集合（落盘池常驻——自身 cid、当前地点名、当前频道编号（若持有）经 tags 池 union 公式 sys 项常驻；程序派生 = 工具 AV 临时挂载（频道持有者及其同地成员持 A/V 纯名，组装时并入、不常驻变量）），无等级——`vars.tags` 池末端值即 string[] 纯名集合（程序消费角色 TAG 集唯一路径）；GM 授予/摘除角色 TAG = 经 deltas 直写 `vars.attachtags` 末端（string_list 纯名数组全量替换，注册名集合校验）。全知分层 = **全知权重** + 虚拟挂载（见"全知权重"词条）。过滤返回 = {status, content, matched}：status = pass/fail 显式枚举；matched = 共同持有记号集（含虚拟挂载；cid/channel/location 开放类别命中归一化为类别记号，每角色每类至多一个）；**匹配扁平**——等级只参与判定式，matched 从对象侧持有出发取交集。condition = 注册表可选比对内容（纯内容侧，按读者变量求真，被虚拟挂载覆盖的组跳过求值）。来源三路：世界包预设 / GM 运行期增改与授予 / 程序自动安插（挂载规则代码焊死）。进度另有两条程序派生系统 TAG：`upgrade`（有未处理等级时入池，只门控升级入口/升级语法段）与 `bonus`（有可分配点数时入池，只门控余额播报）——两者互不替代（见 Character Level / Bonus）。判定代数见 adr/0007。
+（过滤内核、注册表、四大内容根统一引擎过滤均已落地）一切可注入内容可见性的唯一判定通货。内容侧挂载 = {name, level}（level ∈ {1..7}，等级是挂载处的可调属性、与 TAG 身份解绑：同级 = 或、跨级 = 与）；判定式 T =（一级组取 ∨）∧ … ∧（七级组取 ∨），空组无约束，**无 TAG = 恒通过**。对象侧 = 纯名称集合（落盘池常驻——自身 cid、当前地点名、当前频道编号（若持有）经 tags 池 union 公式 sys 项常驻；程序派生 = 工具 AV 临时挂载（频道持有者及其同地成员持 A/V 纯名，组装时并入、不常驻变量）），无等级——`tags` 池末端值即 string[] 纯名集合（程序消费角色 TAG 集唯一路径）；GM 授予/摘除角色 TAG = 经 deltas 直写 `characters.{cid}.attachtags` 末端（string_list 纯名数组全量替换，注册名集合校验）。全知分层 = **全知权重** + 虚拟挂载（见"全知权重"词条）。过滤返回 = {status, content, matched}：status = pass/fail 显式枚举；matched = 共同持有记号集（含虚拟挂载；cid/channel/location 开放类别命中归一化为类别记号，每角色每类至多一个）；**匹配扁平**——等级只参与判定式，matched 从对象侧持有出发取交集。condition = 注册表可选比对内容（纯内容侧，按读者变量求真，被虚拟挂载覆盖的组跳过求值）。来源三路：世界包预设 / GM 运行期增改与授予 / 程序自动安插（挂载规则代码焊死）。进度另有两条程序派生系统 TAG：`upgrade`（有未处理等级时入池，只门控升级入口/升级语法段）与 `bonus`（有可分配点数时入池，只门控余额播报）——两者互不替代（见 Character Level / Bonus）。判定代数见 adr/0007。
 _Avoid_: 扁平文本标签各自解释（已废止）；反 TAG；对象侧必要/选择器/挂点 ID（ID 体系已废除）；充分/必要命名（等级表达式取代）
 
 **角色感知（TAG 挂载范式）**:
@@ -156,12 +155,24 @@ _Avoid_: 按实际数据形态判定可否挂 TAG（含"叶子对象"式实例�
 世界包 `tags.json`（装配时读取，缺文件拒装），档内副本 = 第五根 `sys.json` 的 tagRegistry。名称即键；条目 = {name, description?, condition?, category?, system?}，各字段均为外壳末端（name 冗余为末端使名称可被路径调用；condition = 容器，含 path/op/value 三原始值型末端）、tags 恒空（注册表分支恒不挂 TAG，可读性由抓取层控制）——GM 经占位符路由一处读全。category = 封闭枚举 {cid, channel, location}：有类别按类别声明登记（实例合法性程序判定；实例值 GM 经变量注入可见，不重复登记）——三个开放类别各有一条同名 system 类别条目（system + category 同现，加载时缺一条即拒装）；写值校验类别化（名称合法 = 条目名 ∪ cid 现存角色 CID 实例 ∪ channel/location 声明即放行；CID 形态名按 cid 判定，未知 CID 拒绝），无类别按名称登记。system 条目 = 程序化只读参考（真实挂载与求值逻辑由代码持有，加载校验与代码常量一致，任何层不得占用同名）；非程序化条目 = 求值真实数据源，GM 运行期增改走裁决包结构化字段、随 changes 落账。
 
 **Variable Tree（变量树）**:
-全部变量的统一模型（存储已落地）：容器/结构化数组/末端三类节点，末端 = `{value, tags, formula?}` 外壳类型的实例（唯一末端类型，见"末端"词条判定式）。末端身份由 **Variable Template** 静态声明，与实际数据形态无关；只有末端携带 TAG、可被路径调用。世界与角色同一树模型、不同根；系统字段存储层保持顶层专用通道，命名空间（统一路径语法）与树视图（只读分支投影）两层统一。容器子键 = 人类可读名称（禁保留名 value/tags/formula 与下标括号）；结构化数组 = `{array: 元素声明}`（元素 = `{type}` 引用 types 结构别名或 `{children}` 内联对象结构，元素根不得又是数组），路径经 `键[数字]`（精确下标）/ `键[*]`（通配）语法穿越（如 `items[0].name` / `items[*].name`）。valueType 封闭集 = number/string/boolean/string_list/tag_list（{name, level} 数组原子值；string_list 等扁平数组 = 一个末端值整体，与结构化数组不同类）。保留名约定：`attachtags` = 普通 string_list 末端（对象侧纯名集合），容器实例附加给属主的 TAG（角色根部 = 固有 TAG，GM 挂 TAG = 直写此末端）；character 模板根必含 `tags` 从动末端（tag 池 = string_list，恒从动，程序消费唯一路径 `characters.{cid}.vars.tags`）。**系统声明分支**（代码持有常量，不进世界包模板文件）：角色顶层字段与调度字段的声明子树，模板解析时并入 character 根（与世界作者声明同名 = 拒装），角色全部字段与 vars 树因而是同一棵树的标准末端（存储层物理布局不变，走投影）；系统末端外壳 tags 存 Character 的 systemTags 侧车。系统字段值默认只经程序专用通道写；状态直编的高级模式是唯一人工值通道——调度字段 {acted, action_used, group, channel, timer, appearance} 由该开关解锁，身份字段 {cid, isPlayer} 与从动末端（tags 池、带 formula 的变量）任何模式都只读。
-_Avoid_: vars 扁平表（已废除）
+全部变量的统一模型（存储已落地为单树）：容器 / 目录 / 数组 / 末端四类节点，末端 = `{value, tags, formula?}` 外壳。四个内容根：`characters` = **目录**（键 = CID → 角色树）、`world` = 单实例树、`events`/`lores` = 内容数组（同节点模型与路径，不做写入口与公式）；`sys` 是独立的存档元数据根，不进变量树。末端身份由 **Variable Template** 静态声明；只有末端携带 TAG、可被路径调用。末端三属性（正交）：**存在性**（可缺 / 必须有）、**修改权**（自由 / 仅程序）、**从动**（有 formula）。目录段用键、数组段用 `[n]`、遍历用 `[*]`（目录 = 每个键、数组 = 每个下标）；写路径拒 `[*]`。框架字段声明由代码持有（`SYSTEM_CHAR_CHILDREN`/`SYSTEM_WORLD_CHILDREN`）并并入声明树，作者模板同名 = 拒装；完整字段表见生成式 `docs/VARIABLES.md`。所有变量写入经单一入口（见 Write Access）；从动由整根级联维护（见 Derived Variable）。
+_Avoid_: `vars` 子树（已废除）；把系统字段当第二份存储
 
 **Variable Template（变量模板）**:
 末端身份的唯一出处：世界包 `vars-template.json`（装配时读取，缺文件拒装；档内副本 = sys.json 的 varsTemplate），{world, character, types} 三棵声明树（types = 纯结构别名注册表：每类型只能 `{children}`，引用必须可解析且无环，只作数组元素结构复用），character 声明树全体角色共享、个体差异在实例侧。配套的 TAG 附加文件（`vars-tags.json` / sys.json 的 varsTags）与其同构（数组节点 = `{tags, array}` 整型挂载）：节点级条目向下级联到每个末端（根节点自身也可挂条目 = 级联到该根全部末端），按模板末端位置解析再映射到实例，cid 类 TAG 按实例属主分发（每角色仅自身 CID 一个；「每角色全部末端挂自身 CID」= character 根挂一条 {category:"cid"} 条目）。结构编辑与实例写值解耦：无声明的实例路径 = 校验拒绝，有声明无实例 = 取不到数的定义空行为。
 _Avoid_: 按实例实际形态推断结构
+
+**Presence（存在性）**:
+末端/容器/数组/目录的独立属性：`可缺`（实例可以没有，缺 = 无）或 `必须有`（装配、续档、直编后必须存在，缺失拒绝并报路径）。作者变量默认 `可缺`，模板可声明 `required: true`；框架字段按策略表（可缺/必须有）。存在性只约束存在，不约束值与写权；`initiative` 容器必须有、两末端可 null。
+
+**Write Access（修改权）**:
+末端的独立属性：`自由`（generic = GM deltas/动作/加点、program、admin = 直编都可写）或 `仅程序`（只有 program 通道可写；generic 与直编拒绝）。**权限 = 注入 + 仅程序**：GM 能写什么由作者在提示词/占位符里暴露的路径决定，框架不做内容审查；唯一机制闸是「仅程序」字段（`cid`、`isPlayer`、`acted`、`action_used`、`group`、`channel`、`timer`、`appearance`、`world.time`）与从动末端。三类通道：`generic` / `program` / `admin`，统一经 `writeVars` 落账。
+
+**Variable Manual（变量手册）**:
+`docs/VARIABLES.md`，由 `scripts/gen-variables-doc.ts` 从框架声明与策略表生成（`npm run gen:variables`；`--check` 防漂移）。内容 = 四类节点、末端三属性、框架字段表（路径/存在性/修改权/可空/从动）、作者变量与 `allocate`、路径语法、三个配方、装配期报错、给 GM 的注入口径。
+
+**Save Migration（存档迁移）**:
+`schema_version` 从 30 升 31 的一次性迁移（读档时在内存完成，首次提交落新版本）：路径字符串去 `vars.`、角色 typed+vars+systemTags → 单树、侧车 tags 并入末端、`initiative:null` → 两 null 末端、历史 `changes` 的 path/before/after 换形、旧 `perPoint` 丢弃。失败 = `version` 类拒载并报 `file#pointer`，不部分加载、无旧格式回退。
 
 **Content Roots（内容根 / 五根）**:
 存档数据的根分类：**四大内容根** events / lores / characters / world 全部同构——末端一律 {value, tags, formula?} 外壳、容器级联、路径路由（首段即根）、逐末端 TAG 过滤共用引擎同一套实现，四大根视为广义变量；**sys = 独立第五根**（sys.json：档内结构三件套 tagRegistry/varsTemplate/varsTags + 程序计数键 + pipeline + 全档唯一的 schema_version 盖章），不开放 GM deltas、不做内容过滤。archive.json 与 prompts.json 是独立文件，不在五根分类内。事件元素与 lore 条目的结构 = 系统固定结构（代码内登记供机检）；world/characters 的结构 = 变量模板声明。
@@ -180,15 +191,15 @@ _Avoid_: 按对象分注册表/取数逻辑散落在 activation
 _Avoid_: 模型自选模板；按对象分占位符注册表
 
 **Action（自定义动作）**:
-数值规则的纯机械执行单元，经 DecisionPackage 的 `action` 标记随该角色这一步结算（不单独成步、不消耗回合、不动 acted/timer）：目标形态/可见性/计次校验 → 输入按 `{actor}`/`{target}` 读绝对真值路径 → `formulas` 求值（骰按目标逐个消费）→ effects 经 applyVarDeltas → `action_used` 置位 → 工作集通知（`notice:action:{cid}`）。定义 = 变量树的约定子树：公共 = `world.actions`、私有 = `characters.{cid}.vars.actions`（两处同元素形状）；契约 = 严格八键 {id, name, description, group, inputs[{name, path}], formulas[], effects[{path, op: =|+=|-=, expr?}], notice}；**`group` 是唯一目标形态声明**：false 单体（目标集恰好 1）/ true 群体（目标集 ≥1）。注意：动作的 `group`（目标形态）与角色系统字段 `group`（同步组编号）同名不同义，二者无任何关系。`id` 与 `name` 在各自来源内唯一，私有名不得与公共名相同（执行者可见作用域内名字唯一；跨角色私有可同名）。装配/续档/整代提交按档内变量模板现算编译（公式闭包 + 绝对真值路径口径 + 逐角色私有与公共名冲突检查）；第 i 个公式结果 = `result{i}`，`result` 是 result1 别名；一次性公式 = 无骰且不引用 `{target}` 输入，逐目标效果可用全部输入/结果，一次性效果只能用一次性输入与一次性结果。定义随 `world.json` / `characters.json` 落账与回溯。编辑含动作的步 = 重投。标记按**动作名**指向定义，解析作用域 = 公共可见 ∪ 自己的私有（私有优先；见 **Action Catalog**）。`action_used` 与 acted 同点复位，每轮至多一个动作。WebUI：游玩页折叠动作面板把标记附加到本次发送（不单独发送命令）；定义经状态编辑器维护。
+数值规则的纯机械执行单元，经 DecisionPackage 的 `action` 标记随该角色这一步结算（不单独成步、不消耗回合、不动 acted/timer）：目标形态/可见性/计次校验 → 输入按 `{actor}`/`{target}` 读绝对真值路径 → `formulas` 求值（骰按目标逐个消费）→ effects 经 applyVarDeltas → `action_used` 置位 → 工作集通知（`notice:action:{cid}`）。定义 = 变量树的约定子树：公共 = `world.actions`、私有 = `characters.{cid}.actions`（两处同元素形状）；契约 = 严格八键 {id, name, description, group, inputs[{name, path}], formulas[], effects[{path, op: =|+=|-=, expr?}], notice}；**`group` 是唯一目标形态声明**：false 单体（目标集恰好 1）/ true 群体（目标集 ≥1）。注意：动作的 `group`（目标形态）与角色系统字段 `group`（同步组编号）同名不同义，二者无任何关系。`id` 与 `name` 在各自来源内唯一，私有名不得与公共名相同（执行者可见作用域内名字唯一；跨角色私有可同名）。装配/续档/整代提交按档内变量模板现算编译（公式闭包 + 绝对真值路径口径 + 逐角色私有与公共名冲突检查）；第 i 个公式结果 = `result{i}`，`result` 是 result1 别名；一次性公式 = 无骰且不引用 `{target}` 输入，逐目标效果可用全部输入/结果，一次性效果只能用一次性输入与一次性结果。定义随 `world.json` / `characters.json` 落账与回溯。编辑含动作的步 = 重投。标记按**动作名**指向定义，解析作用域 = 公共可见 ∪ 自己的私有（私有优先；见 **Action Catalog**）。`action_used` 与 acted 同点复位，每轮至多一个动作。WebUI：游玩页折叠动作面板把标记附加到本次发送（不单独发送命令）；定义经状态编辑器维护。
 _Avoid_: 把动作当独立命令/独立步；动作与 leave/contact 等标记同现；把动作定义当独立真相文件；用 id 作标记定位键
 
 **Action Catalog（动作目录）**:
-变量树的约定子树 `world.actions`（公共）与 `characters.{cid}.vars.actions`（私有），两处都是结构化数组：每个元素就是一份完整定义（id/name/description/group/inputs/formulas/effects/notice），目录条目与机械定义同源，不做 id 集合对拍；`group` 布尔 = 唯一目标形态声明（false 单体 / true 群体），`id`/`name` 在各自来源内唯一，私有名不得与公共名重名。执行者可见作用域 = 公共条目（元素 `id` 末端的 tags（含 condition）按角色读者有效 TAG 集求值——不可见 = 看不到也不能选/不能用）∪ 自己的私有条目（恒可见、不做 TAG 求值）；不同角色的私有集合互不可见（认知隔离）。角色 activation 的公共动作目录经占位符路径 `{world.actions[*]…}` 按读者 TAG 过滤（不可见条目整条丢弃），私有目录经 `{characters[*].actions[*]…}`（cid 类 TAG 作用域 = 只见自己的）；执行期按动作名在同一作用域解析，玩家动作面板的 `GET /api/actions` 同用玩家作用域。消耗/门槛（如 MP>50）用 TAG condition 表达，不设专门机制。
+变量树的约定子树 `world.actions`（公共）与 `characters.{cid}.actions`（私有），两处都是结构化数组：每个元素就是一份完整定义（id/name/description/group/inputs/formulas/effects/notice），目录条目与机械定义同源，不做 id 集合对拍；`group` 布尔 = 唯一目标形态声明（false 单体 / true 群体），`id`/`name` 在各自来源内唯一，私有名不得与公共名重名。执行者可见作用域 = 公共条目（元素 `id` 末端的 tags（含 condition）按角色读者有效 TAG 集求值——不可见 = 看不到也不能选/不能用）∪ 自己的私有条目（恒可见、不做 TAG 求值）；不同角色的私有集合互不可见（认知隔离）。角色 activation 的公共动作目录经占位符路径 `{world.actions[*]…}` 按读者 TAG 过滤（不可见条目整条丢弃），私有目录经 `{characters[*].actions[*]…}`（cid 类 TAG 作用域 = 只见自己的）；执行期按动作名在同一作用域解析，玩家动作面板的 `GET /api/actions` 同用玩家作用域。消耗/门槛（如 MP>50）用 TAG condition 表达，不设专门机制。
 _Avoid_: 把目录当机械定义（公式/效果就在元素内）；在提示词里原样 dump 未过滤目录；让私有条目跨角色可见
 
 **Skill（技能）**:
-角色的技能数据，住在角色变量树 `characters.{cid}.vars.skills`（结构化数组，元素 = `{name, describe, effects, attachtags}`：describe/effects 为 string，attachtags 为 string_list 纯名集合；name 在角色内唯一）。随角色树落账与回溯；装配/续档/整代提交按档内变量模板解码并校验（有实例无声明 = 拒装）。**主动技能对应一条私有 Action 定义，按名字一一对应**（动作名 = 技能名；被动技能无动作）。生成 = 第四 activation 对象 `skill` 的 `skill.generate` 功能组（输入面板/等级/属性/可分配点数 + 全部动作参考 + 候选数 + 前几轮已选摘要），框架校验后**玩家由界面选择、NPC 由 `character.upgrade` 功能组输出选择契约**（每轮单选、可放弃）。**一次升级事件内连续 n 轮**（n = 升级处理前的 `current − upgraded`，≥0）：后续轮次的生成与选择显式携带前几轮候选与最终选择；所有轮结束后完整子对话写入该步 result（`upgrade.dialogue`），选中的技能/同名动作与加点、`upgraded = current` 在该步内**一次提交**。回滚到该步后可重开子对话、重新生成/选择或直接编辑；「应用」走 step-edit（反向该步旧技能段 → 按新对话重放 → 一次提交，不新增 seq）。见 Skill Dialogue 词条。
+角色的技能数据，住在角色变量树 `characters.{cid}.skills`（结构化数组，元素 = `{name, describe, effects, attachtags}`：describe/effects 为 string，attachtags 为 string_list 纯名集合；name 在角色内唯一）。随角色树落账与回溯；装配/续档/整代提交按档内变量模板解码并校验（有实例无声明 = 拒装）。**主动技能对应一条私有 Action 定义，按名字一一对应**（动作名 = 技能名；被动技能无动作）。生成 = 第四 activation 对象 `skill` 的 `skill.generate` 功能组（输入面板/等级/属性/可分配点数 + 全部动作参考 + 候选数 + 前几轮已选摘要），框架校验后**玩家由界面选择、NPC 由 `character.upgrade` 功能组输出选择契约**（每轮单选、可放弃）。**一次升级事件内连续 n 轮**（n = 升级处理前的 `current − upgraded`，≥0）：后续轮次的生成与选择显式携带前几轮候选与最终选择；所有轮结束后完整子对话写入该步 result（`upgrade.dialogue`），选中的技能/同名动作与加点、`upgraded = current` 在该步内**一次提交**。回滚到该步后可重开子对话、重新生成/选择或直接编辑；「应用」走 step-edit（反向该步旧技能段 → 按新对话重放 → 一次提交，不新增 seq）。见 Skill Dialogue 词条。
 _Avoid_: 把技能当公共数据（技能随人 = 认知隔离）；把技能生成当确定性代码；让技能与动作名不一致；逐轮落盘
 
 **Skill Dialogue（技能子对话）**:
@@ -207,8 +218,8 @@ _Avoid_: 把模糊条当安全边界（服务端硬遮蔽现阶段不做）
 _Avoid_: 模板内嵌脚本；按画面坐标划区
 
 **Derived Variable（从动变量）**:
-带 formula 的末端（GM deltas 拒写，由程序维护）：所属变量根任一写落后，同一提交内按依赖图拓扑序整根全量重算全部从动末端，结果作为追加 VarChange 记入同段 changes（回溯/重放天然覆盖）。数值公式 = compileFormula（expr，binds 逐键取同根末端值或 scan 绑定值；依赖末端无实例 = 跳过重算保持现值）；非数值 = 封闭内置算子（`union` terms 组合：`{attach: paths[]}` 项 = 自身 attachtags ∪ 显式子树路径下的全部 attachtags；`{sys: "cid"|"location"|"channel"}` 项 = 读属主角色系统字段、仅 character 根且不产生依赖图边——location/channel 变更经 setVars 白名单通道重算池，validateSaveSet 提交边界重算比对兜底；原型 = character.tags 池，见 adr/0016）。计划 = 模板声明 formula ∪ 实例携带 formula（实例覆盖同路径模板声明）；结构化数组按 `*` 通配段展开、重算时按元素下标枚举（cid 键控记录仍枚举键）。依赖用模板路径声明（与占位符选变量内容同一机制），同根、模板可静态解析；跨根与依赖系统字段不开放；依赖成环 = 拒装/拒写。直编从动值无特例——保存后级联自动回归。
-_Avoid_: 异步从动（不存在此类别——轮次写入是普通变量的存在形式）
+带 formula 的末端：任何通道都不接收手写值，由整根级联维护。求值作用域 = 该根投影后的整棵树——角色根 = 角色树 + 只读 `time` 注入（`{y,m,d,h,min}`，来自 `world.time`，不落盘、不可写、不在占位符路径空间）；世界根 = world 树自身。公式 binds 按合并后的声明根解析，可绑 `level.current`、`location.name`、`time.h`；`union` 的 `cid/location/channel/upgradable/has_bonus` 项从投影实例直读。**任何写入**（含程序写与 `setClock`）后按依赖图拓扑序整根重算（值变才写回并追加 VarChange），不设「程序写不触发级联」的第二语义；`setClock` 另对声明 `time.*` 依赖的角色根级联。计划 = 模板声明 formula ∪ 实例携带 formula；数组按 `*` 展开、按元素下标枚举；依赖须同根、可解析、无环；从动末端无实例时跳过重算（保持现值）。直编写入的从动值不落账，级联重算覆盖。
+_Avoid_: 把从动当"只读存储"（它是计算值）；程序写绕开级联
 
 **Scan Bind（扫描绑定）**:
 公式 bind 的第二种形态 `{scan: {source[], pattern, target, base, op?}}`（第一种 = 同根模板路径）。`source` = 同根 string 末端路径数组（支持 `键[*]` 通配）；`pattern` = 档内 **Effects Registry** 的规则 id；`target` = 碎片里的目标名（碎片 stat 捕获组须等于它）；`base` = 同根 number 末端（运算起点）；`op` = sum（默认：先按序作用全部加减、再按序作用全部乘除，空贡献 = base）/ count（只数采纳条数，空 = 0）。求值在从动级联内、随变量写入重算。
@@ -239,7 +250,7 @@ _Avoid_: 把效果写成结构化数值字典；在 effects 里放需要注入�
 - **Incident GM** 是 **GM** 身份的功能变体：同 preset 同视野、不同提示词组、slim 契约，产出 **Incident Content** 归档为 incident 步
 - **Incident Content** 是未裁决素材（同 **Working Set** 地位），派生注入目标组与常规 GM，常规 GM 结算覆盖该组时转写为 **Event** 并消解
 - **TAG** 可见性 = 对象有效 TAG 集（落盘 ∪ 程序派生，纯名称集合）× 内容侧末端挂载（{name, level}）按等级表达式求值（adr/0007）；过滤返回 matched 记号集供 **Placeholder** 分支渲染；归属问题先于过滤由抓取层解决（adr/0011）
-- **Variable Tree** 末端身份 ← **Variable Template** 静态声明（存储与装配已落地）；**Derived Variable** 同步级联随 changes 落账；attachtags 末端与 cid/location/channel 系统字段经 union terms 汇入 character.vars.tags 池（**TAG** 求值的对象侧输入）
+- **Variable Tree** 末端身份 ← **Variable Template** 静态声明（存储与装配已落地）；**Derived Variable** 同步级联随 changes 落账；attachtags 末端与 cid/location/channel 系统字段经 union terms 汇入角色 `tags` 池（**TAG** 求值的对象侧输入）
 - **Scan Bind** 在从动级联内求值：source 文本 → **Effect Fragment** → 按 target 过滤 → sum/count 作用到 base；条件只读同公式 path 绑定；规则来自档内 **Effects Registry**（世界包 effects.json 的副本），认不出 = 自然语言忽略，求值失败 = 拒写
 
 ## Flagged ambiguities

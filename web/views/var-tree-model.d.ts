@@ -4,10 +4,6 @@
 
 export const WORLD_SCOPE: "world";
 export const VALUE_TYPES: readonly string[];
-/** 角色系统字段中任何模式都只读的身份字段（cid/isPlayer）。 */
-export const CHAR_SYSTEM_READONLY_FIELDS: readonly string[];
-/** 角色系统调度字段（默认只读，高级模式开启后值可编）。 */
-export const CHAR_SYSTEM_ADVANCED_FIELDS: readonly string[];
 export type ValueType = "number" | "string" | "boolean" | "string_list" | "tag_list";
 
 /** 单条内容侧 TAG 挂载：{TAG 名, 等级 1-7}（末端外壳 tags；对象侧池为 string[] 纯名集合）。 */
@@ -36,7 +32,7 @@ interface NodeBase {
   path: string;
 }
 
-/** 末端节点：按 valueType 分派控件；derived = 从动只读；system = 系统字段徽记（tags 仍可编）。 */
+/** 末端节点：按 valueType 分派控件；derived = 从动只读；system = 仅程序字段徽记（值只读，tags 仍可编）。 */
 export interface TerminalNode extends NodeBase {
   kind: "terminal";
   valueType: ValueType;
@@ -48,13 +44,9 @@ export interface TerminalNode extends NodeBase {
   /** 附加来源 tags（vars-tags 读取期合并的只读展示，与实例 tags 按名去重；绝不写回工作副本/保存载荷）。 */
   attachTags: TagMount[];
   derived: boolean;
-  /** 仅程序字段（服务端策略 write=program，徽记「系统」）：身份字段恒只读；调度字段的值可写性见 systemWritable。 */
+  /** 仅程序字段（服务端策略 write=program）：值恒只读，编辑器显示「仅程序」徽记。 */
   system: boolean;
-  /** 高级模式解锁的系统调度字段（timer/group/channel/acted/action_used/appearance）。 */
-  advancedOnly: boolean;
-  /** 当前模式下系统字段值是否可编（身份字段恒 false；调度字段 = 高级模式开启）。 */
-  systemWritable: boolean;
-  /** 系统字段只读/高级提示（可写字段为 null；编辑器落 title）。 */
+  /** 仅程序字段的只读提示（自由字段为 null；编辑器落 title）。 */
   systemHint: string | null;
   formula: FormulaView | null;
   formulaText: string | null;
@@ -107,8 +99,6 @@ export interface VarTreeModel {
   listScopes(): VarTreeScope[];
   getTagNames(): string[];
   buildTree(scope: string): VarTreeView;
-  /** 高级模式开关（仅当前 modal 有效，不持久化）；随后由调用方整树重渲。 */
-  setAdvancedSystem(on: boolean): void;
   writeTerminalValue(scope: string, path: string, value: unknown): void;
   writeTerminalTags(scope: string, path: string, tagList: TagMount[]): void;
   addRelationEntry(scope: string, cid: string): void;
@@ -125,5 +115,4 @@ export function createVarTreeModel(working: {
   sys: any;
   /** GET /api/framework 载荷（{character, world, policies}：框架字段声明与写权策略；缺省 = 只按作者模板）。 */
   framework?: any;
-  advancedSystem?: boolean;
 }): VarTreeModel;

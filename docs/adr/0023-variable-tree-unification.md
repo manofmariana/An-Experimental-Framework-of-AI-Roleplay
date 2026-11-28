@@ -15,7 +15,7 @@
 
 - **绝对路径**（动作定义、deltas、占位符、直编）：`<root>.<...>`，首段是 `characters` / `world` / `events` / `lores`；`sys` 走 `sys.<key>` 程序路径空间。目录段用键，数组段用 `[n]`，遍历用 `[*]`。例：`characters.C1001.name`、`characters.C1001.relations[0].name`、`characters[*].level.current`、`world.time.h`。
 - **根内相对路径**（模板 binds、公式）：省略根前缀，从所属根投影后的树顶起算。角色根公式以该角色树为根（`level.current`、`stats.HP.origin`、只读 `time.h`）；世界根公式以 `world` 为根（`time.h`）。公式不跨根取数。
-- `[n]` 是精确下标；`[*]` 是遍历（目录 = 每个键、数组 = 每个下标）。`[*]` 只用于读取/从动/附加解析，**写路径不接受通配**。只读 `time` 投影沿用同一路径语法（如 `characters.C1001.time.h`、`world.time.h`），只可读；写时钟只走 `world.time` 的程序通道。
+- `[n]` 是精确下标；`[*]` 是遍历（目录 = 每个键、数组 = 每个下标）。`[*]` 只用于读取/从动/附加解析，**写路径不接受通配**。只读 `time` 只进入公式与 TAG condition 的求值作用域（`time.h` 等），**不新增绝对路径**：占位符/动作/加点/直编的路径空间里不存在 `characters.<cid>.time.*`；写时钟只走 `world.time` 的程序通道。
 - `{cid}` / `{actor}` / `{target}` 是**模板键名占位**，不是路径语法：装配/执行前替换为具体键（CID / 行动者 / 目标），替换完成后才进入路径解析；它们不与 `[n]` / `[*]` 并列，也不产生遍历。例：`progression.json` 的 `characters.{cid}.stats.HP.origin`、动作输入的 `characters.{actor}.stats.HP.current`。
 - 不再有 `vars.` 层级与旧路径别名：写 `characters.C1001.name`，不写 `characters.C1001.vars.name`。所有旧路径（模板、占位符、动作、`expPath` / `allocate.path`、deltas、直编）按新路径一次性切换，不保留兼容别名。
 - 路径必须解析到已声明的末端或容器/目录/数组；无法解析 = 拒绝。末端字段选择子（`.value` / `.tags`）沿用既有口径（`DESIGN.md` §3.4），不改变两种路径形态。
@@ -178,7 +178,7 @@ events / lores             内容数组（固定结构，非变量语义）
 - **末端两态**：普通（手写/可写）/ 从动（有公式，算出来的，任何通道不接收手写值）。
 - **存在性**：`optional`（可以没有）/ `required`（必须有）。
 - **修改权**：`自由`（GM deltas 若被告知、动作/加点、直编都可写）/ `仅程序`（通用写入与直编都拒，只有程序专用通道可写）。从动末端必然是「仅程序」，但「仅程序」不必然从动。
-- **只读时间投影**：求值作用域另含 `time.{y,m,d,h,min}`（来自 `world.time`，不落盘、不可写），角色根公式与占位符可读 `time.h`；写时钟仍只走 `world.time` 的程序通道。
+- **只读时间投影**：公式与 TAG condition 的求值作用域另含 `time.{y,m,d,h,min}`（来自 `world.time`，不落盘、不可写）；占位符路径空间不新增 time 分支。写时钟仍只走 `world.time` 的程序通道。
 
 ### B. 框架字段表（存在性 / 修改权 / 是否从动）
 
@@ -208,7 +208,7 @@ events / lores             内容数组（固定结构，非变量语义）
 - `appearance` 是程序维护的在场位，归「仅程序」。
 - 角色根与 world 根的求值投影另含只读 `time` 分支（来自 `world.time`，不落盘、不可写），不占上表行；`time` 的数据归属仍是 `world.time`。
 - 作者变量：默认「可缺 + 自由 + 否」；声明 formula 后 = 「可缺 + 仅程序 + 是」；模板可把存在性改为「必须有」。
-- `attachtags` / `tags` 是 character 根的两个保留名（`DESIGN.md` §3.4、ADR 0016）：二者均为「必须有」（空数组合法）——`attachtags` = 自由 + 否（普通 string_list，GM 挂 TAG 的直写点）；`tags` = 仅程序 + 是（union 从动池）。由作者模板声明，不在上表；升级/余额的 TAG 门控与角色 TAG 过滤都读 `tags` 池。
+- `attachtags` / `tags` 是 character 根的两个保留名（`DESIGN.md` §3.4、ADR 0016），由作者模板声明（框架不把二者列为强制字段；未声明 = 该世界不使用 TAG 池）——若声明：`attachtags` = 自由 + 否（普通 string_list，GM 挂 TAG 的直写点）；`tags` = 仅程序 + 是（union 从动池）。升级/余额的 TAG 门控与角色 TAG 过滤都读 `tags` 池。
 - `skills` / `actions` / `world.actions` 是作者声明的普通数组（可缺 + 自由 + 否），除非作者给元素或子树加 formula。
 
 ### C. 路径语法

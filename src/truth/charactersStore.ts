@@ -11,10 +11,10 @@
  * varWrite.writeVars（本类是纯容器：writeRaw/revertChange/restoreSnapshot 直接按树路径
  * 操作，setVars/updateRelations/appendLongTerm 是 writeVars(program) 的 typed 包装）。
  *
- * toCharacterTree = typed 状态（旧档 / builders）→ 单树：框架字段成外壳、systemTags 键
- * 按 splitVarPath 落到对应末端 tags、initiative null → 两 null 末端、默认值补齐、作者
- * vars 并入根。仅装配与迁移使用；直编入参已是树。落地后由调用方按档内模板
- * normalizeInstance + validateRequiredNodes 收口。
+ * toCharacterTree = typed 状态 → 单树：框架字段成外壳、systemTags 键按 splitVarPath
+ * 落到对应末端 tags、initiative null → 两 null 末端、默认值补齐、作者 vars 并入根。
+ * 用途限定为装配（buildManifestTree）、旧档迁移与测试 builders；运行期直编/写入
+ * 入参已是树，不经过本函数。
  *
  * 每次变异只改内存；落盘由 GenerationRepository 在步边界整代提交（唯一写盘出口）。
  */
@@ -179,10 +179,12 @@ function applySystemTags(tree: CharacterTree, raw: unknown, at: string): void {
 }
 
 /**
- * typed 状态（旧档 / 直编输入 / builders）→ 单树。
+ * typed 状态 → 单树。
  * 只做结构转换（框架字段成外壳、systemTags 落位、initiative null → 两 null 末端、
- * 缺省值补齐、作者 vars 原样并入根）；类型/存在性/框架语义由调用方随后用档内模板
- * normalizeInstance + validateRequiredNodes + validateFrameworkTree 收口。
+ * 缺省值补齐、作者 vars 原样并入根）。
+ * 用途限定：装配（manifest → tree，见 buildManifestTree）、旧档迁移（saveMigration）
+ * 与测试 builders；运行期直编/写入入参已是树，不经过本函数。类型/存在性/框架语义由
+ * 调用方随后用档内模板 normalizeInstance + validateRequiredNodes + validateFrameworkTree 收口。
  */
 export function toCharacterTree(
   state: Readonly<Record<string, unknown>> | CharacterState,

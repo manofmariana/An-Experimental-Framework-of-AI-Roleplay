@@ -15,7 +15,8 @@
     "test:fast": "tsx scripts/run-suite.ts unit",
     "test:arch": "tsx scripts/check-dependencies.ts",
     "check": "npm run typecheck && npm run test:arch && npm run test:fast",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "gen:variables": "tsx scripts/gen-variables-doc.ts"
   },
   "dependencies": {
     "openai": "^4.73.0",

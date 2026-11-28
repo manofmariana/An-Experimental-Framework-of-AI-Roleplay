@@ -22,8 +22,8 @@ import { SessionHarness } from "./harness/session.js";
 // 状态栏直接编辑（GameSession.applyDirectEdit）：整体替换 world/characters/events，
 // 不经过裁决；world/characters 变量差异净额并入当前步 changes.effects（回溯随该步还原），
 // events 域不进变更记录（回溯按 seq 截断事件）；LLM 在途拒绝；校验失败整体还原。
-// 直编系统变量值（高级模式）：服务端按 characters schema 校验，替换后重算 tags 池，
-// 拒绝改身份字段 cid/isPlayer，直编 level/bonus 不发点。
+// 直编系统变量值：服务端按 characters schema 校验，替换后重算 tags 池，
+// 拒绝改身份字段 cid/isPlayer，拒绝仅程序字段，直编 level/bonus 不发点。
 // 集成基建 = SessionHarness（临时世界设定集 + fake LLM + 确定性骰子）。
 // ---------------------------------------------------------------------------
 
@@ -624,9 +624,9 @@ describe("动作定义随 world 变量树直编（world.actions）", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 高级模式（直编系统变量值）：服务端保证提交后存档自洽——chars schema 校验、
+// 直编系统变量值：服务端保证提交后存档自洽——chars schema 校验、
 // tags 池按档内模板重算（level/bonus/location/channel 经 union sys 项影响池）、
-// 组派生沿用 rederiveGroups；cid/isPlayer 身份字段直编拒绝且零副作用。
+// 组派生沿用 rederiveGroups；cid/isPlayer 身份字段与调度字段直编拒绝且零副作用。
 // ---------------------------------------------------------------------------
 
 /** 全部角色 tags 池 = 按档内模板重算值（存档安全网同一口径：投影作用域 + 只读 time）。 */
@@ -643,9 +643,9 @@ function assertPoolsMatchTemplate(save: {
   }
 }
 
-describe("直编系统变量值（高级模式）：池重算与身份字段闸", () => {
+describe("直编系统变量值：池重算与身份字段闸", () => {
   it("直编自由字段 bonus/level/omniscience/location 提交成功，tags 池随模板重算并落盘；timer/channel 拒绝", () => {
-    const { session, dir } = makeSession("advanced-pool");
+    const { session, dir } = makeSession("field-policy-pool");
     const { characters } = stateClone(session);
     const c1001 = characters["C1001"]!;
     writeLeaf(c1001, "bonus", 3);

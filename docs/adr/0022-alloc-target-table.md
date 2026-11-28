@@ -2,7 +2,7 @@
 
 **决定**：
 
-- 加点目标由世界包 `progression.json` 的 `allocate.targets` 声明，每项 `{id, path, label?, mode, gate?}`（id 与 path 均表内唯一）：`id` 是升级标记与面板的寻址键，`label` 只作展示，`path` 是 `characters.{cid}.vars.` 下的点分路径。
+- 加点目标由世界包 `progression.json` 的 `allocate.targets` 声明，每项 `{id, path, label?, mode, gate?}`（id 与 path 均表内唯一）：`id` 是升级标记与面板的寻址键，`label` 只作展示，`path` 是 `characters.{cid}.<路径>` 绝对路径（单树模型见 ADR 0023）。
 - `path` 可解析到作者变量树中的**任意可写 number 末端**（从动变量拒作目标），不限于 `stats`，也不限于 `origin`；加点落位由世界作者按数值形态声明（资源型落 `origin`、可加成长型落 `real`）。
 - `mode` 两选一：`{kind:"fixed", value}`（1 点 = +value）或 `{kind:"dice", expr}`（1 点掷一次，增量 = 各次总和）。**同一个升级步内骰子只掷一次**：预览副本先算出投掷结果，live 直接复用，不重掷；编辑重放时若加点请求未变也复用原投掷，改变点数/目标才重掷。
 - `gate` = `{tags?, minLevel?}`，两项按 AND 生效：`tags` 所列每个名称都出现在角色 `tags` 池里（池 = 模板 union 的从动结果，来源由 union 项决定：自身 attachtags / 指定子树 / 系统项）；`gate.tags` 非空时模板必须声明 tags 池（否则装配期拒绝，避免门控永远打不开）；`minLevel` 要求 `level.current` 达到门槛。任一目标门控未通过 = 整步拒绝。

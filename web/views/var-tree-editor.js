@@ -17,11 +17,11 @@
  *   就是末端外壳（唯一 TAG 存储）；附加来源 tags（模型 attachTags）以「附加」徽记
  *   只读 chip 并入同一 chips 区（无 ×、不出添加控件），tags 钮计数 `n+m`；
  * - attachtags/tags 池 = string_list 纯名集合：名称 chips（无等级列；池只读从动）；
- * - 系统字段值按模型档位渲染：身份字段（cid/isPlayer）恒只读 +「系统·只读」徽记与提示；
- *   调度字段默认只读 +「系统」徽记与「开启高级模式后可编辑」提示，模型高级模式开启后
- *   变为可编辑输入 +「系统·高级」徽记（值走模型写闸，编辑器不直接碰副本）；tags 仍可编；
+ * - 仅程序字段值恒只读：身份/调度字段（cid/isPlayer/acted/action_used/group/channel/
+ *   timer/appearance）与 world.time 一律不可编，显示「仅程序」徽记与只读提示；自由
+ *   字段照常可编；tags 仍可编；
  * - 从动末端只读值 + formula 只读标注 +「从动」徽记（formula 结构编辑在世界页变量结构区，
- *   此处不开放）；高级模式不解锁从动末端；
+ *   此处不开放）；
  * - 容器的声明子末端全无实例时（异常树）出整容器写入表单，子字段齐全才整体写回对象。
  *
  * 可选注入：scrollHost = 整树重渲时保持其 scrollTop（直编 modal 滚动容器不跳顶）；
@@ -38,8 +38,7 @@ import { WORLD_SCOPE } from "./var-tree-model.js";
  * @param {object} deps.model createVarTreeModel 产物
  * @param {any} [deps.scrollHost] 滚动容器（重渲前后保持 scrollTop）
  * @param {() => void} [deps.onEdit] 模型操作成功回调（脏标记）
- * @returns {{root: any, setAdvancedSystem: (on: boolean) => void}} 挂载 root + 高级模式开关
- *   （委派 model 后整树重渲；保存载荷经 model.getPayload() 取）
+ * @returns {{root: any}} 挂载 root（保存载荷经 model.getPayload() 取）
  */
 export function createVarTreeEditor({ el, model, scrollHost, onEdit }) {
   const scopes = model.listScopes();
@@ -323,26 +322,20 @@ export function createVarTreeEditor({ el, model, scrollHost, onEdit }) {
     });
   }
 
-  /** 变量末端行：名称 + 控件（系统身份字段恒只读；调度字段按高级模式；从动只读）+ hover tags。 */
+  /** 变量末端行：名称 + 控件（仅程序字段恒只读「仅程序」徽记；从动只读）+ hover tags。 */
   function renderTerminal(node, out) {
     const row = el("div", "vte-row");
     row.appendChild(chevron("", false));
     row.appendChild(el("span", "vte-key", node.key));
     if (node.valueType === "tag_list") row.appendChild(el("span", "vte-badge", "tag_list"));
     if (node.system) {
-      const badgeText = node.systemWritable ? "系统·高级" : node.advancedOnly ? "系统" : "系统·只读";
-      const badge = el("span", "vte-badge", badgeText);
-      if (node.advancedOnly) badge.className = node.systemWritable ? "vte-badge vte-advanced" : "vte-badge";
+      const badge = el("span", "vte-badge", "仅程序");
       if (node.systemHint !== null) {
         badge.title = node.systemHint;
         row.title = node.systemHint;
       }
       row.appendChild(badge);
-      if (node.systemWritable) {
-        row.appendChild(renderValueControl(node));
-      } else {
-        row.appendChild(el("span", "vte-readonly", JSON.stringify(node.value) ?? "undefined"));
-      }
+      row.appendChild(el("span", "vte-readonly", JSON.stringify(node.value) ?? "undefined"));
     } else if (node.derived) {
       row.appendChild(el("span", "vte-badge vte-derived", "从动"));
       row.appendChild(renderDerivedValue(node));
@@ -519,12 +512,5 @@ export function createVarTreeEditor({ el, model, scrollHost, onEdit }) {
   }
 
   render();
-  return {
-    root,
-    /** 高级模式开关：委派模型后整树重渲（滚动位与工作副本未保存修改在 render 内保持）。 */
-    setAdvancedSystem(on) {
-      model.setAdvancedSystem(on);
-      render();
-    },
-  };
+  return { root };
 }

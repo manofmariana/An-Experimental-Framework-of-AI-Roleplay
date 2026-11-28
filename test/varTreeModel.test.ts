@@ -4,11 +4,11 @@
  * 见 test/varDeclModel.test.ts）。覆盖：
  * - 视图模型：世界树滤 time 程序分支、实例简写读出、未声明键 unknown 呈现；
  * - 角色树 = 框架声明（注入自 GET /api/framework）+ 作者模板合并后的单树，末端值直接
- *   读外壳（框架字段与作者变量同树，无 typed 投影、无 vars 层、无侧车）；框架字段分两档：
- *   身份字段 {cid, isPlayer} 恒只读，调度字段 {acted, action_used, group, channel, timer,
- *   appearance} 默认只读、高级模式解锁；
- * - 高级模式：advancedSystem 选项 / setAdvancedSystem 开关解锁调度字段值编辑，切换不丢
- *   工作副本未保存修改；cid/isPlayer 与从动末端任何模式都拒写；
+ *   读外壳（框架字段与作者变量同树，无 typed 投影、无 vars 层、无侧车）；框架字段里的
+ *   身份字段 {cid, isPlayer} 与调度字段 {acted, action_used, group, channel, timer,
+ *   appearance} 同为仅程序字段，一律只读；
+ * - 仅程序字段：值恒只读（徽记与提示），任何写调用拒写；自由字段照常可编；
+ *   world.time 恒拒写；从动末端恒拒写；
  * - 结构化数组：可折叠分支、元素增删（按元素结构物化空元素/按下标摘除）、元素内
  *   字段经 `键[下标]` 路径写值（嵌套数组递归）；
  * - 末端写值：直接落实例树外壳（omniscience 钳制 0-6、level 子字段、initiative 子字段/
@@ -216,13 +216,12 @@ function makeWorking() {
 
 type Working = ReturnType<typeof makeWorking>;
 
-function modelOf(working: Working, opts?: { advancedSystem?: boolean }): VarTreeModel {
+function modelOf(working: Working): VarTreeModel {
   return createVarTreeModel({
     world: working.world,
     characters: working.characters,
     sys: working.sys,
     framework: working.framework,
-    ...(opts?.advancedSystem !== undefined ? { advancedSystem: opts.advancedSystem } : {}),
   });
 }
 
@@ -500,83 +499,56 @@ describe("var-tree-model：框架末端写值", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 高级模式（框架调度字段值编辑）
+// 仅程序字段恒只读、自由字段可写
 // ---------------------------------------------------------------------------
 
-describe("var-tree-model：高级模式（框架调度字段值编辑）", () => {
-  it("默认关闭：调度字段视图标 system 且不可写、提示需开高级模式；身份字段提示任何模式只读", () => {
+describe("var-tree-model：仅程序字段恒只读、自由字段可写", () => {
+  it("身份与调度字段一律只读，带「仅程序」提示；写调用全部拒写", () => {
     const m = modelOf(makeWorking());
     const tree = m.buildTree("C1001");
-    for (const key of ["timer", "group", "channel", "acted", "action_used", "appearance"]) {
+    const programValues: Record<string, unknown> = {
+      cid: "C9999",
+      isPlayer: true,
+      timer: 5,
+      group: 2,
+      channel: 7,
+      acted: true,
+      action_used: true,
+      appearance: true,
+    };
+    for (const [key, value] of Object.entries(programValues)) {
       const node = terminalOf(tree, key);
       assert.equal(node.system, true, key);
-      assert.equal(node.advancedOnly, true, key);
-      assert.equal(node.systemWritable, false, key);
-      assert.match(node.systemHint!, /高级模式/, key);
+      assert.match(node.systemHint!, /仅程序/, key);
+      assert.throws(() => m.writeTerminalValue("C1001", key, value), /只读/, key);
     }
-    for (const key of ["cid", "isPlayer"]) {
-      const node = terminalOf(tree, key);
-      assert.equal(node.system, true, key);
-      assert.equal(node.advancedOnly, false, key);
-      assert.equal(node.systemWritable, false, key);
-      assert.match(node.systemHint!, /任何模式/, key);
-    }
-    // 自由框架字段不受高级模式影响（值本就是可编控件）；level 容器子字段与 bonus 有实例值
-    assert.equal(terminalOf(tree, "name").system, false);
-    assert.equal(terminalOf(tree, "bonus").system, false);
-    assert.equal(terminalOf(tree, "bonus").value, 4);
-    const levelView = childAt(tree, "level") as ContainerNode;
-    assert.equal(terminalOf(levelView, "current").value, 2);
-    assert.equal(terminalOf(levelView, "upgraded").value, 1);
-    // 从动末端始终只读（高级模式不解锁）
-    assert.equal(terminalOf(tree, "tags").derived, true);
-    assert.equal(terminalOf(tree, "double_str").derived, true);
+    // world.time 程序分支不呈现，写路径同样拒写
+    assert.equal(m.buildTree("world").children.some((n) => n.key === "time"), false);
+    assert.throws(() => m.writeTerminalValue("world", "time.h", 1), /只读/);
   });
 
-  it("开启后调度字段值可写；cid/isPlayer 仍拒写；关闭后重新只读（已写值保留）", () => {
+  it("自由字段与作者变量照常可写；从动末端仍拒写；值类型校验照旧", () => {
     const w = makeWorking();
     const m = modelOf(w);
-    assert.throws(() => m.writeTerminalValue("C1001", "timer", 5), /只读/);
-
-    m.setAdvancedSystem(true);
-    m.writeTerminalValue("C1001", "timer", 600);
-    m.writeTerminalValue("C1001", "group", 2);
-    m.writeTerminalValue("C1001", "channel", 7);
-    m.writeTerminalValue("C1001", "acted", true);
-    m.writeTerminalValue("C1001", "action_used", true);
-    m.writeTerminalValue("C1001", "appearance", true);
-    assert.equal(charTree(w)["timer"].value, 600);
-    assert.equal(charTree(w)["group"].value, 2);
-    assert.equal(charTree(w)["channel"].value, 7);
-    assert.equal(charTree(w)["acted"].value, true);
-    assert.equal(charTree(w)["action_used"].value, true);
-    assert.equal(charTree(w)["appearance"].value, true);
-
-    // 视图随开关变化（重渲由调用方触发，模型层 buildTree 现算）
-    const tree = m.buildTree("C1001");
-    assert.equal(terminalOf(tree, "timer").systemWritable, true);
-    assert.match(terminalOf(tree, "timer").systemHint!, /可编辑/);
-    assert.equal(terminalOf(tree, "cid").systemWritable, false);
-
-    // cid/isPlayer 任何模式都拒写
-    assert.throws(() => m.writeTerminalValue("C1001", "cid", "C9999"), /只读/);
-    assert.throws(() => m.writeTerminalValue("C1001", "isPlayer", true), /只读/);
-
-    m.setAdvancedSystem(false);
-    assert.throws(() => m.writeTerminalValue("C1001", "timer", 1), /只读/);
-    assert.equal(charTree(w)["timer"].value, 600, "关闭高级模式不改变工作副本已写值");
-  });
-
-  it("自由框架字段（level/bonus/omniscience）任何时候可写；值类型校验照旧", () => {
-    const w = makeWorking();
-    const m = modelOf(w);
+    m.writeTerminalValue("C1001", "name", "乙");
     m.writeTerminalValue("C1001", "level.current", 3);
     m.writeTerminalValue("C1001", "level.upgraded", 2);
-    assert.deepEqual(charTree(w)["level"], { current: shell(3), upgraded: shell(2) });
     m.writeTerminalValue("C1001", "bonus", 5);
+    m.writeTerminalValue("C1001", "location.name", "广场");
+    m.writeTerminalValue("C1001", "initiative.value", 12);
+    m.writeTerminalValue("C1001", "attachtags", ["冷静"]);
+    m.writeTerminalValue("C1001", "mood", "低落");
+    assert.equal(charTree(w)["name"].value, "乙");
+    assert.deepEqual(charTree(w)["level"], { current: shell(3), upgraded: shell(2) });
     assert.equal(charTree(w)["bonus"].value, 5);
+    assert.equal(charTree(w)["location"].name.value, "广场");
+    assert.equal(charTree(w)["initiative"].value.value, 12);
+    assert.deepEqual(charTree(w)["attachtags"].value, ["冷静"]);
+    assert.equal(charTree(w)["mood"].value, "低落");
 
-    // 值类型错配照旧抛（写权不绕过 valueType 校验）
+    // 从动末端任何通道不接收手写值；值类型错配照旧抛
+    assert.throws(() => m.writeTerminalValue("C1001", "tags", ["冷静"]), /从动/);
+    assert.throws(() => m.writeTerminalValue("C1001", "double_str", 6), /从动/);
     assert.throws(() => m.writeTerminalValue("C1001", "level.current", "3"), /错配/);
     assert.throws(() => m.writeTerminalValue("C1001", "bonus", true), /错配/);
   });

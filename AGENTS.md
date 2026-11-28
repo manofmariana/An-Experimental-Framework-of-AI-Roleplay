@@ -12,6 +12,7 @@ AI 角色扮演的开放框架，骨架是三套自研机制——**异步时序
 | `docs/DESIGN.md` | 现在 | 架构基准：现行机制的唯一设计出处；架构性修改必须先读并对齐，修改后同步更新 |
 | `docs/ROADMAP.md` | 规划 | 未来计划；规划项落地即移入 DESIGN.md 并从此处删除 |
 | `docs/GLOSSARY.md` | 现在 | 领域词汇表：术语定义与冲突消解的唯一口径 |
+| `docs/VARIABLES.md` | 现在 | 作者手册：变量树节点、存在性/修改权/从动、路径语法、配方、装配期报错；由 `scripts/gen-variables-doc.ts` 生成，不手改 |
 | `docs/CODEINDEX.md` | 现在 | 改动指向地图：逐文件职责/IO/依赖方向；新文件必须先登记再写码 |
 | `docs/adr/` | 决策记录 | 难逆且理由不显然的取舍 |
 | `docs/BUGS.md` | 现在 | 未解决、难复现 bug 登记 |
@@ -42,6 +43,7 @@ npm run test:unit / test:contract / test:application / test:integration
                    # contract 外部格式/文件 codec + truth Store 文件系统语义；
                    # application GameSession 级 fake ChatPort；integration 真实 HTTP/WS）
 npm run check      # 日常门禁 = typecheck + test:arch + test:fast
+npm run gen:variables  # 重新生成作者手册 docs/VARIABLES.md（--check 模式防漂移，见 auditContracts 测试）
 ```
 
 启动器：`Ofair-WebUI.bat`（WebUI + 自动开浏览器）。

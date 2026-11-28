@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { renderVariablesDoc } from "../scripts/gen-variables-doc.js";
 import { CharacterManifestSchema, type CharacterManifest } from "../src/agents/character.js";
 import { parsePlaceholders } from "../src/compile/placeholders.js";
 import { renderPrompt, type RenderHost } from "../src/compile/render.js";
@@ -196,6 +198,13 @@ describe("Decision relations 与 CharactersStore 初始化不变量", () => {
   it("CharactersStore.fromManifests 强制 C0 与 isPlayer 双向一致", () => {
     assert.throws(() => CharactersStore.fromManifests([manifest("C0", false)], 0, DECL), /必须标记为玩家/);
     assert.throws(() => CharactersStore.fromManifests([manifest("C1001", true)], 0, DECL), /只有 C0/);
+  });
+});
+
+describe("变量手册防漂移", () => {
+  it("docs/VARIABLES.md 与生成器输出全文一致", () => {
+    const docPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "docs", "VARIABLES.md");
+    assert.equal(fs.readFileSync(docPath, "utf8"), renderVariablesDoc());
   });
 });
 

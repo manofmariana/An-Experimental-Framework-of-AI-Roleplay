@@ -374,16 +374,6 @@ th { color: #9aa3af; font-weight: 500; }
   cursor: pointer;
 }
 .state-editor-tab.active { color: #f2f4f8; border-color: #5b9dd9; }
-.state-editor-advanced {
-  display: inline-flex;
-  gap: 6px;
-  align-items: center;
-  font-size: 12.5px;
-  color: #d7b28a;
-  user-select: none;
-  cursor: pointer;
-}
-.state-editor-advanced input { cursor: pointer; }
 .state-editor-section { display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 0; }
 .state-editor-textarea {
   flex: 1;
@@ -451,7 +441,6 @@ th { color: #9aa3af; font-weight: 500; }
 }
 .vte-badge.vte-derived { color: #d8a657; border-color: #6b5322; }
 .vte-badge.vte-type { color: #8fb8dd; border-color: #2f4a63; }
-.vte-badge.vte-advanced { color: #d98b6b; border-color: #7a4a36; }
 /* 行尾操作按钮：hover 才浮现，平时干净 */
 .vte-actions { display: inline-flex; gap: 4px; opacity: 0; transition: opacity 0.12s; }
 .vte-row:hover .vte-actions, .vte-sec-head:hover .vte-actions { opacity: 1; }

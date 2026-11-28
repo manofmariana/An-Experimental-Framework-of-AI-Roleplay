@@ -15,9 +15,9 @@
  * - 数组元素路径用 `键[下标]` 语法（如 items[0].name；通配 [*] 只出现在附加来源
  *   合并的查询变体中）；
  * - 修改权按服务端策略表（policies）判定：末端的 write = program 即「仅程序」——
- *   角色身份字段 {cid, isPlayer} 任何模式都只读，调度字段 {acted, action_used, group,
- *   channel, timer, appearance} 默认只读、高级模式开启后值可编，world.time 子树恒只读；
- *   其余字段按声明自由可写。系统末端带「系统」徽记（不可写时附只读提示）；
+ *   角色身份字段 {cid, isPlayer}、调度字段 {acted, action_used, group, channel, timer,
+ *   appearance} 与 world.time 整棵子树一律只读，编辑器不渲染输入；其余字段按声明自由
+ *   可写。仅程序末端带「仅程序」徽记与只读提示；
  * - 全部末端的 tags 就是外壳 tags（唯一 TAG 存储，无侧车），可直接编；
  * - 从动末端 = 声明带 formula 或实例外壳带 formula：值只读，formula 出结构化只读标注；
  * - 实例缺声明的键（正常态不存在）以 unknown 只读节点呈现，不静默隐藏；
@@ -35,8 +35,6 @@
  * - writeTerminalValue / writeTerminalTags：末端写值（按声明 valueType 校验，nullable
  *   末端收 null；从动拒写）与外壳 tags 编辑——都直接落实例树外壳（无侧车、无 typed
  *   回写）；
- * - 高级模式（advancedSystem）是 UI 层开关：解锁六个调度字段的值编辑；身份字段与
- *   world.time 任何模式都拒写，写闸在模型层（不只靠编辑器不渲染输入）；
  * - 容器整体写入（inactive 的 null 容器通道）：仅限声明子全为末端的容器（子字段齐全
  *   才落对象）；
  * - addRelationEntry / removeArrayElement：relations 条目增（按 cid 追加外壳元素）删
@@ -62,27 +60,15 @@ export const WORLD_SCOPE = "world";
 /** 世界根程序分支键（程序维护的时间锚与时段表；状态编辑器不呈现，也不允许写入）。 */
 const WORLD_PROGRAM_KEYS = new Set(["time"]);
 
-/** 角色系统字段中任何模式都只读的身份字段（cid 改了断引用；isPlayer 建档期确定）。 */
-export const CHAR_SYSTEM_READONLY_FIELDS = ["cid", "isPlayer"];
-
-/** 角色系统调度字段：默认只读，高级模式开启后值可编（填错会破坏运行）。 */
-export const CHAR_SYSTEM_ADVANCED_FIELDS = ["acted", "action_used", "group", "channel", "timer", "appearance"];
-
-/** 高级模式只读提示（身份字段）。 */
+/** 仅程序字段的只读提示：身份字段给具体后果，其余给通用口径。 */
 const HINT_READONLY_FIELD = {
-  cid: "系统身份字段 cid：任何模式都不可编辑（改动会断事件/引用）",
-  isPlayer: "角色身份字段 isPlayer：任何模式都不可编辑（玩家身份在建档期确定）",
+  cid: "系统身份字段 cid：仅程序通道可写（改动会断事件/引用）",
+  isPlayer: "角色身份字段 isPlayer：仅程序通道可写（玩家身份在建档期确定）",
 };
 
-/** 系统字段的只读/高级提示（可写字段无提示）；advanced = 当前高级模式态。 */
-function systemHintOf(path, locked, advancedOnly, advanced) {
-  if (locked) return HINT_READONLY_FIELD[path] ?? `系统字段 "${path}"：任何模式都不可编辑`;
-  if (advancedOnly) {
-    return advanced
-      ? "高级模式已开启：系统调度字段可编辑（填错会破坏运行）"
-      : "系统调度字段：开启「高级模式」后可编辑";
-  }
-  return null;
+/** 仅程序字段的只读提示（自由字段无提示；编辑器落 title）。 */
+function systemHintOf(path) {
+  return HINT_READONLY_FIELD[path] ?? `系统字段 "${path}"：仅程序通道可写，编辑界面只读`;
 }
 
 /** omniscience 前端钳制范围（0-6 整数）。 */
@@ -275,10 +261,8 @@ function resolveAttachTagsMirror(node, rootChildren, typeChildrenOf, opts) {
  * @param {object} working.sys sys 根结构三件套（{varsTemplate, varsTags, tagRegistry}，只读对拍基准）
  * @param {object} [working.framework] GET /api/framework 载荷（{character, world, policies}：
  *   框架字段原始声明与逐路径存在性/修改权；缺省 = 只按作者模板声明呈现）
- * @param {boolean} [working.advancedSystem] 高级模式初值（缺省关闭；UI 开关只作用于当前 modal）
  */
-export function createVarTreeModel({ world, characters, sys, framework, advancedSystem = false }) {
-  let advanced = advancedSystem === true;
+export function createVarTreeModel({ world, characters, sys, framework }) {
   sys = isPlainObject(sys) ? sys : null;
   const template = sys !== null && isPlainObject(sys.varsTemplate) ? sys.varsTemplate : null;
   const tagRegistry = sys !== null && isPlainObject(sys.tagRegistry) ? sys.tagRegistry : {};
@@ -333,16 +317,10 @@ export function createVarTreeModel({ world, characters, sys, framework, advanced
     return isPlainObject(policy) ? policy : null;
   }
 
-  /**
-   * 写权档位（服务端策略表驱动）：free = 可编；advanced = 仅程序但高级模式解锁
-   * （角色调度字段）；locked = 任何模式都拒写（身份字段 / world.time 整棵子树）。
-   */
-  function writeTier(scope, path) {
+  /** 仅程序字段判定（服务端策略表）：write = program = 任何编辑通道都拒写。 */
+  function isProgramField(scope, path) {
     const policy = policyAt(scope, path);
-    if (policy === null || policy.write !== "program") return "free";
-    if (scope === WORLD_SCOPE) return "locked";
-    if (CHAR_SYSTEM_READONLY_FIELDS.includes(headKey(path))) return "locked";
-    return advanced ? "free" : "advanced";
+    return policy !== null && policy.write === "program";
   }
 
   // ---- TAG 附加解析（每 scope 一次缓存；状态编辑不动 sys.varsTags/模板） ---------------
@@ -566,12 +544,8 @@ export function createVarTreeModel({ world, characters, sys, framework, advanced
       const tags = shell !== null && Array.isArray(shell.tags) ? shell.tags : [];
       const formula = shell !== null && shell.formula !== undefined ? shell.formula : info.formula;
       const derived = formula !== undefined;
-      // 仅程序字段（服务端策略表）：身份字段恒只读；调度字段由高级模式决定；world.time 恒只读
-      const policy = policyAt(scope, path);
-      const system = policy !== null && policy.write === "program";
-      const locked = writeTier(scope, path) === "locked";
-      const advancedOnly = system && !locked && CHAR_SYSTEM_ADVANCED_FIELDS.includes(path);
-      const systemWritable = system && !locked && (!advancedOnly || advanced);
+      // 仅程序字段（服务端策略表）：身份/调度字段与 world.time 一律只读
+      const system = isProgramField(scope, path);
       return {
         key, path, kind: "terminal",
         valueType: info.valueType,
@@ -582,9 +556,7 @@ export function createVarTreeModel({ world, characters, sys, framework, advanced
         attachTags: attachedTagsFor(scope, path, tags),
         derived,
         system,
-        advancedOnly,
-        systemWritable,
-        systemHint: system ? systemHintOf(path, locked, advancedOnly, advanced) : null,
+        systemHint: system ? systemHintOf(path) : null,
         formula: derived ? formulaViewOf(formula) : null,
         formulaText: derived ? JSON.stringify(formula) : null,
       };
@@ -632,11 +604,11 @@ export function createVarTreeModel({ world, characters, sys, framework, advanced
 
   // ---- 写入（工作副本 = 实例树本体） ------------------------------------------
 
-  /** 写权闸（服务端策略表 + 高级模式）：不通过即抛错（模型层闸，不只靠编辑器不渲染输入）。 */
+  /** 写权闸（服务端策略表）：仅程序字段即抛错（模型层闸，不只靠编辑器不渲染输入）。 */
   function assertWritable(scope, path) {
-    const tier = writeTier(scope, path);
-    if (tier === "locked") throw new Error(`系统字段 "${headKey(path)}" 只读（仅程序通道可写）`);
-    if (tier === "advanced") throw new Error(`系统字段 "${headKey(path)}" 只读（需开启高级模式）`);
+    if (isProgramField(scope, path)) {
+      throw new Error(`系统字段 "${headKey(path)}" 只读（仅程序通道可写）`);
+    }
   }
 
   /** 把末端值落进实例树外壳（缺失/简写时物化；不碰 tags）。 */
@@ -681,14 +653,6 @@ export function createVarTreeModel({ world, characters, sys, framework, advanced
     },
 
     /**
-     * 高级模式开关（仅当前 modal 生命周期内有效，不持久化）：开启后六个系统调度字段
-     * 的值可编；cid/isPlayer 与从动末端保持只读。调用方随后整树重渲。
-     */
-    setAdvancedSystem(on) {
-      advanced = on === true;
-    },
-
-    /**
      * 构建作用域视图树：{scope, children}。世界树滤 time 程序分支；角色树 = 框架声明 +
      * 作者声明的合并单树，末端值直接读外壳 tags/value（无投影、无侧车）；角色顶层未声明
      * 键以 unknown 只读节点呈现。无声明时实例侧键全部以 unknown 节点呈现。
@@ -711,8 +675,8 @@ export function createVarTreeModel({ world, characters, sys, framework, advanced
 
     /**
      * 末端写值：按声明 valueType 校验（nullable 末端接受 null）；从动末端（声明/实例带
-     * formula）拒写；仅程序字段按策略表拒写（身份字段与 world.time 任何模式、调度字段
-     * 需高级模式）。实例缺失/简写时物化外壳（沿途按声明补建容器/数组）。
+     * formula）拒写；仅程序字段按策略表拒写（身份/调度字段与 world.time 一律只读）。
+     * 实例缺失/简写时物化外壳（沿途按声明补建容器/数组）。
      * 容器路径 = 整容器写入（仅声明子全为末端的容器；子字段齐全才落对象）。
      */
     writeTerminalValue(scope, path, value) {

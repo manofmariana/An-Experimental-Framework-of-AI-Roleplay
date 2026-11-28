@@ -13,8 +13,8 @@
  * - trackModal 注册 → 模拟 runId 变化统一关闭（isConnected 变 false）；
  * - 取消确认：有未保存修改先 confirm（拒 = 不关；确认 = 关），无修改直接关不 confirm；
  *   保存成功清脏 → 取消直接关；
- * - 高级模式：默认关闭（调度字段只读 + 系统徽记）；开启后调度字段变可编辑输入、
- *   cid/isPlayer 仍只读；切换重渲保留工作副本未保存值且开关本身不置脏；
+ * - 仅程序字段：program 字段不渲染输入、带「仅程序」徽记；自由字段照常可编且写值进保存
+ *   载荷；没有高级模式开关；
  * - 滚动保持：整树重渲（折叠切换）保持 modal 滚动容器 scrollTop 不跳顶。
  */
 import assert from "node:assert/strict";
@@ -372,8 +372,8 @@ describe("状态编辑器：打开捕获与保存语义", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 高级模式（修改系统变量）：开关只作用于当前 modal、默认关闭；切换整树重渲但保留
-// 工作副本未保存修改；调度字段解锁、cid/isPlayer 恒只读；事件页不受影响。
+// 仅程序字段恒只读、自由字段可写：program 字段不渲染输入、带「仅程序」徽记；
+// 自由字段照常可编且写值进保存载荷；没有高级模式开关。
 // ---------------------------------------------------------------------------
 
 /** 切到角色 C1001 作用域（框架字段在角色树）。 */
@@ -383,25 +383,24 @@ function selectCharScope(overlay: FakeEl, cid: string): void {
   select.onchange!();
 }
 
-describe("状态编辑器：高级模式（修改系统变量）", () => {
-  it("默认关闭：调度字段只读 +「系统」徽记；身份字段「系统·只读」+ 任何模式提示", async () => {
+describe("状态编辑器：仅程序字段恒只读、自由字段可写", () => {
+  it("program 字段（timer/cid/isPlayer）无输入、带「仅程序」徽记；没有高级模式开关", async () => {
     const h = harness({ runId: "000001" });
     await openStateEditor(h.deps);
     const overlay = h.mounted[0]!;
     selectCharScope(overlay, "C1001");
 
-    const toggle = findByClass(overlay, "state-editor-advanced-toggle");
-    assert.equal(toggle.checked, false); // 默认关闭
-    // timer 只读（无输入），带「系统」徽记与高级模式提示
-    const timerRow = rowByKey(overlay, "timer");
-    assert.equal(inputInRow(timerRow), undefined);
-    assert.ok(walk(timerRow).some((n) => n.className === "vte-badge" && n.textContent === "系统"));
-    assert.match(timerRow.title, /高级模式/);
-    // cid = 身份字段：任何模式都只读
-    const cidRow = rowByKey(overlay, "cid");
-    assert.equal(inputInRow(cidRow), undefined);
-    assert.ok(walk(cidRow).some((n) => n.className === "vte-badge" && n.textContent === "系统·只读"));
-    assert.match(cidRow.title, /任何模式/);
+    assert.equal(
+      walk(overlay).some((n) => n.className.includes("state-editor-advanced")),
+      false,
+      "高级模式开关已移除",
+    );
+    for (const key of ["timer", "cid", "isPlayer"]) {
+      const row = rowByKey(overlay, key);
+      assert.equal(inputInRow(row), undefined, key);
+      assert.ok(walk(row).some((n) => n.className === "vte-badge" && n.textContent === "仅程序"), key);
+      assert.match(row.title, /仅程序/, key);
+    }
 
     // 事件页不受影响：切换标签页后事件 raw JSON 区仍在且可编
     findByText(overlay, "button", "事件").onclick!();
@@ -409,72 +408,35 @@ describe("状态编辑器：高级模式（修改系统变量）", () => {
     assert.deepEqual(JSON.parse(eventsTa.value), [{ id: "e1", seq: 1 }]);
   });
 
-  it("开启后系统调度字段变可编辑输入；切换（关→开）保留未保存值；cid/isPlayer 仍不可写", async () => {
+  it("free 字段（level.current/name）可编，写值进工作副本与保存载荷；program 值不被改动", async () => {
     const h = harness({ runId: "000001", confirmResult: false });
     await openStateEditor(h.deps);
     const overlay = h.mounted[0]!;
     selectCharScope(overlay, "C1001");
-    const toggle = findByClass(overlay, "state-editor-advanced-toggle");
 
-    toggle.checked = true;
-    toggle.onchange!();
-    const timerInput = inputInRow(rowByKey(overlay, "timer"))!;
-    assert.equal(timerInput.type, "number");
-    assert.ok(
-      walk(rowByKey(overlay, "timer")).some((n) => n.className === "vte-badge vte-advanced" && n.textContent === "系统·高级"),
-    );
-    // 写值（模型落工作副本，onEdit 置脏）
-    timerInput.value = "300";
-    timerInput.onchange!();
-    assert.equal(inputInRow(rowByKey(overlay, "timer"))!.value, "300");
-    // level 容器子字段（current/upgraded）同为可编辑输入
-    const levelCurrent = inputInRow(rowByKey(overlay, "current"))!;
-    levelCurrent.value = "2";
-    levelCurrent.onchange!();
+    const currentInput = inputInRow(rowByKey(overlay, "current"))!;
+    assert.equal(currentInput.type, "number");
+    currentInput.value = "2";
+    currentInput.onchange!();
+    const nameInput = inputInRow(rowByKey(overlay, "name"))!;
+    assert.equal(nameInput.type, "text");
+    nameInput.value = "乙";
+    nameInput.onchange!();
     assert.equal(inputInRow(rowByKey(overlay, "current"))!.value, "2");
+    assert.equal(inputInRow(rowByKey(overlay, "name"))!.value, "乙");
 
-    // 切换开关：整树重渲但不丢工作副本里的未保存修改
-    toggle.checked = false;
-    toggle.onchange!();
-    assert.equal(inputInRow(rowByKey(overlay, "timer")), undefined, "关闭后 timer 回到只读");
-    toggle.checked = true;
-    toggle.onchange!();
-    assert.equal(inputInRow(rowByKey(overlay, "timer"))!.value, "300");
-    assert.equal(inputInRow(rowByKey(overlay, "current"))!.value, "2");
-
-    // cid/isPlayer 高级模式下仍只读
-    for (const key of ["cid", "isPlayer"]) {
-      const row = rowByKey(overlay, key);
-      assert.equal(inputInRow(row), undefined, key);
-      assert.ok(walk(row).some((n) => n.className === "vte-badge" && n.textContent === "系统·只读"), key);
-    }
-
-    // 编辑已置脏：取消先 confirm（此处拒绝放弃）；保存载荷带系统字段新值
+    // 编辑已置脏：取消先 confirm（此处拒绝放弃）；保存载荷带自由字段新值
     findByText(overlay, "button", "取消").onclick!();
     assert.equal(h.confirms.length, 1);
     assert.equal(overlay.isConnected, true);
     await findByText(overlay, "button", "保存").onclick!();
     assert.equal(h.puts.length, 1);
-    const chars = h.puts[0]!.body.characters as Record<string, Record<string, unknown>>;
-    assert.deepEqual(chars["C1001"]!["timer"], { value: 300, tags: [] }, "外壳 value 原位改（无侧车）");
+    const chars = h.puts[0]!.body.characters as Record<string, Record<string, any>>;
     assert.deepEqual(chars["C1001"]!["level"], {
       current: { value: 2, tags: [] },
       upgraded: { value: 0, tags: [] },
     });
-  });
-
-  it("开关本身不置脏（打开/关闭不产生未保存修改提示）", async () => {
-    const h = harness({ runId: "000001" });
-    await openStateEditor(h.deps);
-    const overlay = h.mounted[0]!;
-    selectCharScope(overlay, "C1001");
-    const toggle = findByClass(overlay, "state-editor-advanced-toggle");
-    toggle.checked = true;
-    toggle.onchange!();
-    toggle.checked = false;
-    toggle.onchange!();
-    findByText(overlay, "button", "取消").onclick!();
-    assert.equal(h.confirms.length, 0);
-    assert.equal(overlay.isConnected, false);
+    assert.equal(chars["C1001"]!["name"].value, "乙");
+    assert.deepEqual(chars["C1001"]!["timer"], { value: 0, tags: [] }, "program 字段保持原值");
   });
 });

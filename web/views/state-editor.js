@@ -7,10 +7,9 @@
  * 事件页维持 raw JSON 数组编辑；保存走 PUT /api/session/state（直编，commit →
  * transition 广播刷新面板）。
  *
- * 高级模式：变量页顶部「高级模式（修改系统变量）」开关，默认关闭；开启后系统调度字段
- * （timer/group/initiative/channel/acted/action_used/appearance）变为可编辑输入，cid/isPlayer
- * 与从动末端仍只读。开关只作用于当前 modal（不持久化），切换整树重渲并保持滚动位置与
- * 工作副本里的未保存修改；开关本身不置脏（不改变数据）。
+ * 仅程序字段：变量树上 write = program 的框架字段（身份/调度字段与 world.time）在直编
+ * 中只读——不渲染输入，显示「仅程序」徽记；自由字段与外壳 tags 照常可编。只读不随
+ * modal 状态变化，也没有额外开关。
  *
  * UX 纪律：
  * - 整树重渲保持 modal 滚动容器 scrollTop（var-tree-editor scrollHost 注入，不跳顶）；
@@ -37,7 +36,7 @@ import { createVarTreeEditor } from "./var-tree-editor.js";
 export const DIRECT_EDIT_WARNING =
   "直接编辑真相层：保存后立即生效并写入存档。变量编辑会并入当前轮的变量变更记录，回溯时随该轮一并还原；" +
   "事件替换不走变更记录，回溯按轮次截断事件。" +
-  "timer/group/acted/channel 等调度变量填错会破坏运行；timer 为绝对分钟标量。";
+  "身份/调度字段（cid/isPlayer/timer/group/channel 等）与 world.time 时钟仅程序可写，直编只读。";
 
 /**
  * @param {object} deps
@@ -84,18 +83,6 @@ export async function openStateEditor({ el, api, getState, trackModal, mountModa
   const tabEvents = el("button", "state-editor-tab", "事件");
   tabs.append(tabVars, tabEvents);
   const varsSection = el("div", "state-editor-section");
-  // 高级模式开关（只作用于当前 modal，不持久化）：开启后系统调度字段值可编；
-  // 切换只重渲变量树，不改变工作副本、不置脏
-  const advancedToggle = el("input");
-  advancedToggle.type = "checkbox";
-  advancedToggle.className = "state-editor-advanced-toggle";
-  advancedToggle.checked = false;
-  const advancedLabel = el("label", "state-editor-advanced");
-  advancedLabel.title =
-    "高级模式：解锁系统调度变量（timer/group/initiative/channel/acted/action_used/appearance）的值编辑；" +
-    "cid/isPlayer 与从动末端（tags 池、formula 变量）始终只读";
-  advancedLabel.append(advancedToggle, el("span", null, "高级模式（修改系统变量）"));
-  varsSection.appendChild(advancedLabel);
   varsSection.appendChild(el("div", "muted", "变量（状态编辑：世界 / 各角色分页；结构编辑在世界页；保存时整体提交 { world, characters }）"));
   // 工作副本：打开时深拷贝 store 数据（world = 纯变量树），全部编辑作用于副本，保存才上送；
   // sys 根三件套只做只读对拍基准（结构编辑在世界页）
@@ -105,12 +92,9 @@ export async function openStateEditor({ el, api, getState, trackModal, mountModa
     sys: JSON.parse(JSON.stringify(sys)),
     framework: JSON.parse(JSON.stringify(framework ?? {})),
   });
-  // scrollHost = modal 滚动容器：整树重渲（chip 增删/高级模式切换等）保持 scrollTop 不跳顶；
+  // scrollHost = modal 滚动容器：整树重渲（chip 增删/折叠切换等）保持 scrollTop 不跳顶；
   // onEdit = 脏标记（取消确认用）
   const editor = createVarTreeEditor({ el, model, scrollHost: content, onEdit: () => { dirty = true; } });
-  advancedToggle.onchange = () => {
-    editor.setAdvancedSystem(advancedToggle.checked === true);
-  };
   varsSection.appendChild(editor.root);
   const eventsSection = el("div", "state-editor-section");
   eventsSection.appendChild(el("div", "muted", "事件（数组）"));

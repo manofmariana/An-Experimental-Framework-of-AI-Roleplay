@@ -1,0 +1,309 @@
+# 变量手册（作者视角）
+
+本文件由代码常量生成，不要手工编辑；改声明或策略后重新生成（见 §9）。
+
+## 1. 变量树总览
+
+变量空间 = 四个内容根 + 一个程序根：
+
+| 根 | 形态 | 说明 |
+|---|---|---|
+| `characters` | 目录 | 键 = CID，值 = 该角色的完整实例树；角色之间互不共享节点 |
+| `world` | 单树 | 世界变量；`world.time` 是时钟分支 |
+| `events` / `lores` | 内容数组 | 结构由代码固定，与变量共用节点模型与路径语法；不开放从动公式与通用写入口 |
+| `sys` | 程序空间 | `sys.<key>` 是存档元数据，不进变量树，只由程序读写 |
+
+节点只有四类，目录与数组不能互相降级：
+
+| 节点 | 寻址 | 例子 |
+|---|---|---|
+| 容器 | 子键 | `level`、`location`、`stats` |
+| 目录 | 键 | `characters`（键 = CID） |
+| 数组 | 下标 `[n]` | `relations[0]`、`skills[1]`、`world.actions[0]` |
+| 末端 | 字段本身 | `name`、`level.current`、`world.time.h` |
+
+目录段用键，数组段用 `[n]`；`[*]` 在目录上遍历每个键、在数组上遍历每个下标。
+
+## 2. 末端的三个属性
+
+末端 = 树里真正存值/算值的位置。它由三个相互正交的属性描述：
+
+| 属性 | 取值 | 回答的问题 |
+|---|---|---|
+| 存在性 | 可缺 / 必须有 | 节点能不能缺 |
+| 修改权 | 自由 / 仅程序 | 谁能写 |
+| 从动 | 否 / 是（带公式） | 值从哪来 |
+
+### 存在性：可缺 / 必须有
+
+- 可缺（`optional`）：实例可以没有这个末端；缺 = 无值，不报错。作者变量默认。
+- 必须有（`required`）：装配（新档）、续档（迁移后）与直编后必须存在；缺失 = 拒绝并报路径。
+- 存在性只约束「节点是否存在」，不约束值与修改权；容器/目录/数组的「必须有」只要求节点存在，空容器/空数组合法。
+- 声明另可标 `nullable`：值可为 null（null = 无值，不是节点缺失）。框架字段里 `channel`、`timer`、`initiative.value`、`initiative.group` 可空。
+
+### 修改权：自由 / 仅程序
+
+- 自由：GM deltas（若注入面告知）、动作 effects、加点、直编都可写；是否让 GM 写，由作者在注入面决定。
+- 仅程序：通用写入与直编都拒绝，只有程序专用通道（调度、升级账本、技能线、建角、迁移）可写。
+- 从动末端必然是「仅程序」，但「仅程序」不必然从动：`timer`、`cid` 是程序手写的机制值。
+
+### 从动：值由公式算
+
+- 末端声明 formula（`expr` / `union` / `scan`）后即从动：由整根级联维护，任何写入通道都不接收手写值。
+- 从动的修改权恒为「仅程序」；它可以是「可缺」或「必须有」——存在性只要求节点在，值仍由级联写。
+- 公式与 TAG condition 共用「所属根投影后的整棵树」：框架字段与作者变量同作用域，角色根另可读只读 `time` 投影。
+
+## 3. 框架变量表
+
+下表由代码常量生成（声明树与存在性/修改权策略表），共 33 行：`characters` 26 行、`world` 7 行。
+
+说明：
+
+- 「可空」列只对末端有意义：`—` = 容器/数组（节点整体不接收 null，容器内末端各自判定）。
+- 「是否从动」列只对末端有意义：框架字段当前全部是普通末端；作者变量声明 formula 后为从动。
+- 修改权按行给出：容器/目录/数组行也带修改权，实际使用上容器多整体 `=` 写入、末端逐字段写；`world.time` 例外，整棵子树仅程序。
+- 角色根另有只读求值投影 `time.{y,m,d,h,min}`（来自 `world.time`，不落盘、不可写），不占本表行；`characters` 不列 `time.*`。
+- `world` 根、`characters` 目录与 `events` / `lores` 数组本身为必须有（空容器/空数组合法），不占上表行。
+
+### 3.1 characters（26 行）
+
+| 路径 | 存在性 | 修改权 | 可空 | 是否从动 |
+|---|---|---|---|---|
+| `characters.<cid>.cid` | 必须有 | 仅程序 | 否 | 否 |
+| `characters.<cid>.isPlayer` | 必须有 | 仅程序 | 否 | 否 |
+| `characters.<cid>.name` | 必须有 | 自由 | 否 | 否 |
+| `characters.<cid>.gender` | 必须有 | 自由 | 否 | 否 |
+| `characters.<cid>.age` | 必须有 | 自由 | 否 | 否 |
+| `characters.<cid>.personality` | 必须有 | 自由 | 否 | 否 |
+| `characters.<cid>.reaction` | 必须有 | 自由 | 否 | 否 |
+| `characters.<cid>.level` | 必须有 | 自由 | — | 否 |
+| `characters.<cid>.level.current` | 必须有 | 自由 | 否 | 否 |
+| `characters.<cid>.level.upgraded` | 必须有 | 自由 | 否 | 否 |
+| `characters.<cid>.bonus` | 必须有 | 自由 | 否 | 否 |
+| `characters.<cid>.omniscience` | 必须有 | 自由 | 否 | 否 |
+| `characters.<cid>.location` | 必须有 | 自由 | — | 否 |
+| `characters.<cid>.location.name` | 必须有 | 自由 | 否 | 否 |
+| `characters.<cid>.location.level` | 必须有 | 自由 | 否 | 否 |
+| `characters.<cid>.initiative` | 必须有 | 自由 | — | 否 |
+| `characters.<cid>.initiative.value` | 必须有 | 自由 | 是 | 否 |
+| `characters.<cid>.initiative.group` | 必须有 | 自由 | 是 | 否 |
+| `characters.<cid>.relations` | 必须有 | 自由 | — | 否 |
+| `characters.<cid>.long_term_memory` | 必须有 | 自由 | 否 | 否 |
+| `characters.<cid>.acted` | 必须有 | 仅程序 | 否 | 否 |
+| `characters.<cid>.action_used` | 必须有 | 仅程序 | 否 | 否 |
+| `characters.<cid>.group` | 必须有 | 仅程序 | 否 | 否 |
+| `characters.<cid>.channel` | 必须有 | 仅程序 | 是 | 否 |
+| `characters.<cid>.timer` | 必须有 | 仅程序 | 是 | 否 |
+| `characters.<cid>.appearance` | 必须有 | 仅程序 | 否 | 否 |
+
+### 3.2 world（7 行）
+
+| 路径 | 存在性 | 修改权 | 可空 | 是否从动 |
+|---|---|---|---|---|
+| `world.time` | 必须有 | 仅程序 | — | 否 |
+| `world.time.y` | 必须有 | 仅程序 | 否 | 否 |
+| `world.time.m` | 必须有 | 仅程序 | 否 | 否 |
+| `world.time.d` | 必须有 | 仅程序 | 否 | 否 |
+| `world.time.h` | 必须有 | 仅程序 | 否 | 否 |
+| `world.time.min` | 必须有 | 仅程序 | 否 | 否 |
+| `world.time.periods` | 必须有 | 仅程序 | — | 否 |
+
+## 4. 作者变量
+
+作者变量在 `vars-template.json` 的 `world.children` / `character.children` 下声明，默认规则：
+
+| 维度 | 默认 |
+|---|---|
+| 存在性 | 可缺 |
+| 修改权 | 自由 |
+| 从动 | 否 |
+
+声明 `required` 后改为「必须有」：
+
+```json
+{
+  "character": {
+    "children": {
+      "hp": { "valueType": "number", "required": true },
+      "stamina": "number"
+    }
+  }
+}
+```
+
+`hp` 必须有（缺失 = 装配/续档/直编拒绝并报路径）；`stamina` 可缺。`required` 只要求存在，字段仍可自由写。
+
+声明 formula 后改为「从动 + 仅程序」：
+
+```json
+{
+  "valueType": "number",
+  "formula": {
+    "expr": "origin + bonus",
+    "binds": { "origin": "stats.STR.origin", "bonus": "stats.STR.bonus" }
+  }
+}
+```
+
+binds 的值是根内相对路径（角色根从该角色树顶起算，世界根从 `world` 起算），也可以写 scan 绑定；`union` 只用于 `string_list` 末端（`tags` 池）。
+
+角色根有两个由作者模板声明的保留名，不占框架表行：`attachtags` = 普通 string_list 末端（自由写、GM 挂 TAG 的写入点）；`tags` = union 从动池（仅程序，升级门控与 TAG 过滤都读它）。
+
+### 加点目标
+
+`progression.json` 的 `allocate.targets` 是加点目标的唯一来源（缺 `allocate` = 无目标）：
+
+```json
+{
+  "allocate": {
+    "targets": [
+      {
+        "id": "hp",
+        "path": "characters.{cid}.stats.HP.origin",
+        "label": "生命",
+        "mode": { "kind": "fixed", "value": 1 },
+        "gate": { "tags": ["战士"], "minLevel": 3 }
+      }
+    ]
+  }
+}
+```
+
+- `path` 必须是 `characters.{cid}.` 开头的绝对路径，解析到 number 末端；从动末端、容器、数组都不能作为目标。
+- `mode`：`fixed`（固定增量）或 `dice`（掷骰公式，如 `1d8`）。
+- `gate`：`tags` 要求角色 `tags` 池含全部项，`minLevel` 要求 `level.current` 达标，二者同时给出 = AND；任一目标锁定 = 整个升级步拒绝。
+- `expPath` 同形（如 `characters.{cid}.exp`），同样拒绝从动末端。
+
+## 5. 路径语法
+
+只有两种形态：
+
+| 形态 | 用在哪 | 例 |
+|---|---|---|
+| 绝对路径 | 动作定义、deltas、占位符、直编、`expPath` / `allocate.path` | `characters.C1001.stats.HP.current`、`characters[*].level.current`、`world.time.h` |
+| 根内相对 | 模板 binds、公式 | 角色根：`level.current`、`stats.HP.origin`、`time.h`；世界根：`time.h` |
+
+规则：
+
+- 绝对路径首段 = 根：`characters` / `world` / `events` / `lores`；`sys` 是程序路径空间（`sys.<key>`），不参与变量树。
+- 目录段用键（`characters.C1001`），数组段用 `[n]`（`relations[0].name`、`skills[1].name`）。
+- `[*]` 是遍历：目录上遍历每个键、数组上遍历每个下标；只用于读取/从动/附加解析，写路径不接受通配。
+- `{cid}` / `{actor}` / `{target}` 是模板键名占位，不是路径语法：装配/执行前替换为具体键，替换完成后才进入路径解析；不产生遍历。
+- 没有 `vars.` 层级：写 `characters.C1001.name`，不写 `characters.C1001.vars.name`。
+- 末端选择子 `.value` / `.tags` 沿用既有口径（外壳的取值/挂载面），不改变上面两种形态。
+
+## 6. 三个配方
+
+### 6.1 资源型（HP / MP）
+
+```text
+stats.HP
+├─ origin    number   可缺 自由   普通   // 加点落位；默认不暴露给 GM
+├─ max       number   可缺 仅程序 从动   // max = origin + buff
+└─ current   number   可缺 自由   普通   // 运行值；GM 直接调整
+```
+
+- `max` 带 formula：任何手写通道拒写，由级联重算。
+- `current` / `origin` 是普通末端，可自由写；是否让 GM 看见由注入面决定。
+- 加点目标指向 `characters.{cid}.stats.HP.origin`。
+
+### 6.2 可加成长型
+
+```text
+stats.STR
+├─ origin    number   可缺 自由   普通   // 原始值 / 开局值
+├─ theory    number   可缺 仅程序 从动   // theory = origin + (当前时间 - 开局时间)
+└─ real      number   可缺 自由   普通   // 游戏内生效值；加点落位
+```
+
+```json
+{
+  "valueType": "number",
+  "formula": {
+    "expr": "origin + now_h - start_h",
+    "binds": { "origin": "stats.STR.origin", "now_h": "time.h", "start_h": "stats.STR.start_h" }
+  }
+}
+```
+
+- `time.h` 是角色根的只读时间投影，根内相对路径，不写成跨根绝对路径；跨日累计同样可绑 `time.d` / `time.y`。
+- `start_h` 是作者另行声明的开局锚字段；没有锚时可省略该差项。
+- `real` 是普通末端，加点写它；`theory` 只读，用于展示与对照。
+- 加点目标指向 `characters.{cid}.stats.STR.real`。
+
+### 6.3 门控型（加点目标 + gate）
+
+```json
+{
+  "allocate": {
+    "targets": [
+      {
+        "id": "mag",
+        "path": "characters.{cid}.stats.MAG.real",
+        "label": "魔力",
+        "mode": { "kind": "fixed", "value": 1 },
+        "gate": { "tags": ["法师"], "minLevel": 3 }
+      }
+    ]
+  }
+}
+```
+
+- `gate.tags` 的每个名字都必须出现在角色的 `tags` 池（`tags` 池本身是 union 从动，见 §4）。
+- `gate.minLevel` 要求 `level.current` 达到门槛；任一目标锁定 = 整个升级步拒绝。
+- 目标字段必须是普通 number 末端；从动末端不能作为加点目标。
+
+### 只读 time 在公式里的用法
+
+- 角色根公式可以绑 `time.y` / `time.m` / `time.d` / `time.h` / `time.min`（根内相对路径）；世界根公式可以绑 `time.h` 等。
+- `time` 的值来自 `world.time`，不落盘、不可写，也不进占位符/动作/直编的绝对路径空间。
+- 写时钟只走 `world.time` 的程序通道（调度推进）；直编不能改时钟。
+
+## 7. 常见装配期报错
+
+路径在解析期一次校验；下面五类是最常见的结果（错误消息都带完整路径）：
+
+| # | 类别 | 例 | 典型消息 |
+|---|---|---|---|
+| 1 | 路径不存在 | `characters.C1001.stats.MP.maxx` | `路径 "..." 不存在（不可解析：第 N 段 "maxx" 不在容器内）` |
+| 2 | 类型不符 | 给 `level.current` 写 `"3"` | `实例值类型错配（路径 "..."，期望 number）` |
+| 3 | 从动不可写 | 给 `stats.HP.max` 写值 | `从动末端拒写（... 由程序按 formula 维护）` |
+| 4 | 写仅程序字段 | 直编写 `characters.C1001.timer` / `world.time.h` | `仅程序字段（...）当前通道 admin 拒绝写入` |
+| 5 | 目录与数组混用 | `characters[0]`、`relations.C1001`、写路径含 `[*]` | `目录段必须用键` / `数组层需要 [数字] 或 [*] 下标` / `写路径不接受通配` |
+
+补充：
+
+- **「必须有」缺失**：直编删除 `characters.C1001.name` 或 `world.time.periods`（或装配/续档时缺失）→ `必须有字段缺失（路径 "..."）`。
+- 类型不符还包括容器/数组形状：容器必须是对象、结构化数组必须是数组、数组元素缺必需字段等。
+- 容器路径只支持整体 `=` 写入（`location` / `initiative` 等容器都如此），其末端仍可逐字段写；`location` 整体写入校验名称非空、等级非负。这两条是写入口的额外语义闸，不是路径解析错误。
+
+## 8. 给 GM 的注入口径
+
+权限 = 注入：框架不对 GM 做叙述层审查，只挡「仅程序」字段与「必须有」的存在性。作者在提示词/占位符里列出哪些路径可写，就等于允许 GM 写哪些路径。
+
+样例：
+
+```text
+本回合你可以用 deltas 修改以下变量（只列可写项；未列出的路径不要写）：
+
+- 角色 HP：characters.C1001.stats.HP.current（number，= / += / -=）
+- 角色经验：characters.C1001.exp（number，+=）
+- 角色标签：characters.C1001.attachtags（string_list，全量替换）
+- 地点：characters.C1001.location（容器，整体 =；name 非空、level ≥ 0）
+- 世界天气：world.weather（string，=）
+
+不要写：characters.<cid>.cid / isPlayer（身份）、timer / group / channel /
+acted / action_used / appearance（调度/在场）、world.time（时钟）。
+
+输出格式：{"deltas":[{"path":"characters.C1001.stats.HP.current","op":"-=","value":12}]}
+```
+
+- 这是提示词契约，不是安全边界：没写进注入的路径，GM 仍可能猜中；框架只在「仅程序」字段上兜底。
+- 想让某字段「只读但可见」，不要放进可写示例；想让某字段「通用与直编都不可写」，把作者变量声明为从动（formula），或使用框架机制字段。
+
+## 9. 生成方式与漂移检查
+
+- 本文件由 `scripts/gen-variables-doc.ts` 从代码常量（框架声明树与存在性/修改权策略表）生成；框架表行数与内容随代码自动更新。
+- 重新生成：`npm run gen:variables`（等价于 `tsx scripts/gen-variables-doc.ts`）。
+- 漂移检查：`tsx scripts/gen-variables-doc.ts --check` 与磁盘全文比对，不一致时 exit 1；契约测试也用 `renderVariablesDoc()` 做同样比对。
+- 不要手工编辑本文件：改声明/策略后重新生成。
