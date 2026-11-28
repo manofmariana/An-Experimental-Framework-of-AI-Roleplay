@@ -80,8 +80,10 @@ const PROGRESSION = {
   expPath: "characters.{cid}.exp",
   curve: [{ untilLevel: null, perLevel: 10 }],
   pointsPerLevel: 3,
-  perPoint: 2,
   skillOptions: 2,
+  allocate: {
+    targets: [{ id: "HP", label: "生命", path: "characters.{cid}.stats.HP.origin", mode: { kind: "fixed", value: 2 } }],
+  },
 };
 
 /** 一个技能候选（默认带同名主动动作；passive=true 时省略 action）。 */
@@ -157,7 +159,7 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
     assert.equal(
       (state.vars["stats"] as { HP: { origin: { value: number } } }).HP.origin.value,
       12,
-      "1 点 × perPoint 2 → origin 10 → 12",
+      "1 点 × allocate mode 2 → origin 10 → 12",
     );
     const upgrade = currentResult(session).upgrade;
     assert.deepEqual(upgrade.allocations, [{ target: "HP", points: 1, delta: 2 }]);

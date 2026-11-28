@@ -14,7 +14,7 @@ import {
   type TruthRoots,
 } from "../src/application/transitionProjection.js";
 import type { CommitReason } from "../src/truth/commitExecutor.js";
-import { buildCharacterState, buildEvent } from "./builders/index.js";
+import { buildCharacterState, buildEvent, characterTreeOf } from "./builders/index.js";
 
 const EXTRA: TransitionExtra = {
   history: buildHistory([], [], null),
@@ -52,15 +52,15 @@ describe("buildTransition 引用差分", () => {
     assert.deepEqual(changed.changed.world, { ...world, hp: 1 });
   });
 
-  it("characters 逐 CID：改 → 当前视图；增 → 视图；删 → null；未变 → 不带", () => {
-    const c1 = buildCharacterState({ name: "甲" });
-    const c2 = buildCharacterState({ name: "乙" });
-    const c2changed = { ...c2, acted: true };
-    const c3 = buildCharacterState({ name: "丙" });
+  it("characters 逐 CID：改 → 当前实例树；增 → 实例树；删 → null；未变 → 不带", () => {
+    const c1 = characterTreeOf(buildCharacterState({ cid: "C1", name: "甲" }));
+    const c2 = characterTreeOf(buildCharacterState({ cid: "C2", name: "乙" }));
+    const c2changed = characterTreeOf(buildCharacterState({ cid: "C2", name: "乙", acted: true }));
+    const c3 = characterTreeOf(buildCharacterState({ cid: "C3", name: "丙" }));
     const t = buildTransition(
       notice(
         "step",
-        roots({ characters: { C1: c1, C2: c2, C4: buildCharacterState({ name: "丁" }) } }),
+        roots({ characters: { C1: c1, C2: c2, C4: characterTreeOf(buildCharacterState({ cid: "C4", name: "丁" })) } }),
         roots({ characters: { C1: c1, C2: c2changed, C3: c3 } }),
       ),
       "run-x",

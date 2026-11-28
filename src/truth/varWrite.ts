@@ -31,7 +31,6 @@ import {
   characterFieldPolicy,
   declaredFieldPolicy,
   SYSTEM_CHAR_CHILDREN,
-  SYSTEM_CHAR_KEYS,
   validateFrameworkValue,
   type FieldPolicy,
 } from "../vars/systemChar.js";
@@ -323,7 +322,7 @@ function resolveRequestDecl(abs: AbsPath, deps: VarWriteDeps | undefined, path: 
     // 角色路径首段 = CID（目录键），框架字段判定看第 2 段
     const relHead = abs.segments[1];
     const relKey = relHead?.kind === "key" ? relHead.key : undefined;
-    if (relKey === undefined || !SYSTEM_CHAR_KEYS.has(relKey)) {
+    if (relKey === undefined || !Object.hasOwn(SYSTEM_CHAR_CHILDREN, relKey)) {
       throw new Error(`作者变量写入需要档内模板：${path}`);
     }
   }

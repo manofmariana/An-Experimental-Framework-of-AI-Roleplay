@@ -9,9 +9,6 @@ export const DISK_ROOTS: readonly ["events", "lores", "characters", "world"];
 export const EVENTS_ELEMENT_RAW: Record<string, unknown>;
 /** lores 根数组元素结构镜像（原始声明形态）。 */
 export const LORES_ELEMENT_RAW: Record<string, unknown>;
-/** world 根系统声明子树镜像（原始声明形态）。 */
-export const SYSTEM_WORLD_RAW: Record<string, unknown>;
-
 /** 末端项：选定即插入 {path}。 */
 export interface RefMenuEndpoint {
   kind: "endpoint";
@@ -41,10 +38,14 @@ export type RefMenuNode = RefMenuEndpoint | RefMenuBranch | RefMenuArray;
 
 /**
  * 引用寻路菜单根级项：顶层两大类——「路径」（落盘四根逐级树；varsTemplate 为
- * characters/world 两根展开基准，null 降级为仅系统分支）与「程序」（sources 枚举
- * 逐源展开 content/owner 两末端）。
+ * characters/world 两根作者声明基准，framework 为服务端框架声明基准）与「程序」
+ * （sources 枚举逐源展开 content/owner 两末端）。
  */
-export function buildRefMenu(varsTemplate: unknown, sources: readonly string[]): RefMenuNode[];
+export function buildRefMenu(
+  varsTemplate: unknown,
+  sources: readonly string[],
+  framework?: unknown,
+): RefMenuNode[];
 
 /** 展开数组层节点：seg = "*" / 数字下标 / cid 字面量。 */
 export function expandArray(node: RefMenuArray, seg: string): RefMenuNode[];

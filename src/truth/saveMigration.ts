@@ -7,12 +7,12 @@
  * 迁移内容（顺序固定）：
  * 1. 路径字符串重写：`characters.<键>.vars.` / `characters[*].vars.` → 去存储层，
  *    作用于 sys.varsTemplate、sys.progression、world.actions 与 prompts 文本；
- * 2. 角色：`{...typed, vars, systemTags}` → 单树（框架字段成外壳、systemTags 按
- *    splitVarPath 落到末端 tags、initiative null → 两 null 末端、默认值补齐、作者
- *    vars normalize 后并入根），再整树 normalizeInstance + validateRequiredNodes +
+ * 2. 角色：旧 typed 顶层 + 作者 vars 子树 → 单树（框架字段成外壳、系统末端 TAG 侧车
+ *    按 splitVarPath 落到末端外壳 tags、initiative null → 两 null 末端、默认值补齐、
+ *    作者 vars normalize 后并入根），再整树 normalizeInstance + validateRequiredNodes +
  *    框架字段语义校验（错误带 `characters.<cid>.<路径>`）；
  * 3. world：actions 路径重写后按档内模板 normalize + 必须有校验；缺 time 用装配期
- *    缺省（不改作者变量的默认值）；
+ *    缺省，time 已在但缺 periods 补默认时段（不改作者变量的默认值）；
  * 4. 历史账本：sys.pipeline.current.changes 与 archive[].changes 的 path 去 `.vars.`；
  *    characters 域裸值按声明展开为末端外壳（tags = 末端当前 tags），null → null 值
  *    外壳；解析不到声明 = 迁移失败。
@@ -143,7 +143,7 @@ function migrateCharacter(
   try {
     tree = toCharacterTree({ ...legacy, vars: authorVars }, at);
   } catch (error) {
-    migrationFail("characters.json", `${pointerBase}/systemTags`, error);
+    migrationFail("characters.json", pointerBase, error);
   }
   // 目录键是身份唯一出处：cid 由迁移通道程序写入。
   const cidShell = tree["cid"];
@@ -189,7 +189,13 @@ function migrateWorld(raw: unknown, parsed: ParsedSys): Record<string, unknown> 
   if (tree["actions"] !== undefined) {
     tree["actions"] = rewriteStringsDeep(tree["actions"], file, ["actions"]);
   }
-  if (tree["time"] === undefined) tree["time"] = defaultWorldTimeInstance();
+  if (tree["time"] === undefined) {
+    tree["time"] = defaultWorldTimeInstance();
+  } else if (isPlainObject(tree["time"]) && (tree["time"] as Record<string, unknown>)["periods"] === undefined) {
+    // time 锚已在但缺时段表：补装配期默认时段（其余 time 末端缺失仍按「必须有」拒绝）
+    const defaults = defaultWorldTimeInstance() as Record<string, unknown>;
+    tree["time"] = { ...(tree["time"] as Record<string, unknown>), periods: defaults["periods"] };
+  }
   let normalized: Record<string, unknown>;
   try {
     normalized = normalizeInstance(tree, parsed.template.world, "world", undefined) as Record<string, unknown>;

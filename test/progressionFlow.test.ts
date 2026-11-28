@@ -50,14 +50,19 @@ const PROGRESSION = {
     { untilLevel: null, perLevel: 1000 },
   ],
   pointsPerLevel: 3,
-  perPoint: 1,
   downgrade: "keep",
   // 本文件只测"加点"闭环；技能线另有 skillFlow.test.ts（skillOptions:0 = 不做技能流程）
   skillOptions: 0,
+  allocate: {
+    targets: [
+      { id: "HP", label: "生命", path: "characters.{cid}.stats.HP.origin", mode: { kind: "fixed", value: 1 } },
+      { id: "ATKP", label: "物攻", path: "characters.{cid}.stats.ATKP.origin", mode: { kind: "fixed", value: 1 } },
+    ],
+  },
 };
 
 /** 纯事件式等级（无 expPath/curve）：直编 level 不被曲线物化覆盖，用于提示词门控测试。 */
-const EVENT_ONLY_PROGRESSION = { pointsPerLevel: 3, perPoint: 1, downgrade: "keep", skillOptions: 0 };
+const EVENT_ONLY_PROGRESSION = { pointsPerLevel: 3, downgrade: "keep", skillOptions: 0 };
 
 const PAUSE_AFTER_GM = { everyStep: false, beforeGm: false, afterGm: true, afterProse: false };
 
@@ -98,6 +103,24 @@ function grantExp(exp: number): Record<string, unknown> {
       { cid: "C1001", span: { min: 5 } },
     ],
   });
+}
+
+/** 树内末端写值（直编载荷 = 单树；外壳 value 原位改，缺壳即建）。 */
+function writeLeaf(tree: Record<string, unknown>, rel: string, value: unknown): void {
+  const segs = rel.split(".");
+  let node: Record<string, unknown> = tree;
+  for (const seg of segs.slice(0, -1)) {
+    const next = node[seg];
+    if (next === null || typeof next !== "object" || Array.isArray(next)) node[seg] = {};
+    node = node[seg] as Record<string, unknown>;
+  }
+  const key = segs[segs.length - 1]!;
+  const cur = node[key];
+  if (cur !== null && typeof cur === "object" && Object.hasOwn(cur, "value")) {
+    (cur as { value: unknown }).value = value;
+    return;
+  }
+  node[key] = { value, tags: [] };
 }
 
 function makeSession(tag: string, worldId: string, gm: Record<string, unknown>[]): GameSession {
@@ -149,7 +172,12 @@ describe("进度：等级内相对经验 → 溢出升级", () => {
   });
 
   it("升级标记：先加点后动作，账本置位（bonus 余额、upgraded=current、余额保留但不构成升级入口）", async () => {
-    const worldId = setupWorld("marker", { ...PROGRESSION, perPoint: 2 });
+    const worldId = setupWorld("marker", {
+      ...PROGRESSION,
+      allocate: {
+        targets: [{ id: "HP", label: "生命", path: "characters.{cid}.stats.HP.origin", mode: { kind: "fixed", value: 2 } }],
+      },
+    });
     const session = makeSession("marker", worldId, [grantExp(90), grantExp(90)]);
     await runGmStep(session);
     // 同步到 10 级后进入玩家回合
@@ -162,7 +190,7 @@ describe("进度：等级内相对经验 → 溢出升级", () => {
     await session.handlePlayerInput(input);
     const state = h.charState(session, "C0");
     const hp = (state.vars["stats"] as { HP: { origin: { value: number } } }).HP.origin.value;
-    assert.equal(hp, 5, "1 点 = perPoint 2，投 2 点 → origin +4");
+    assert.equal(hp, 5, "1 点 = +2（allocate mode fixed），投 2 点 → origin +4");
     assert.deepEqual(state.level, { current: 10, upgraded: 10 });
     assert.equal(state.bonus, 25, "9 级 × 3 点 − 2 点");
     assert.ok((state.vars["tags"] as { value: string[] }).value.includes("bonus"), "仍有可分配点数 → bonus TAG 保留");
@@ -244,8 +272,9 @@ describe("进度：等级内相对经验 → 溢出升级", () => {
       string,
       Record<string, unknown>
     >;
-    characters["C0"]!["level"] = { current: 5, upgraded: 3 };
-    characters["C0"]!["bonus"] = 12;
+    writeLeaf(characters["C0"]!, "level.current", 5);
+    writeLeaf(characters["C0"]!, "level.upgraded", 3);
+    writeLeaf(characters["C0"]!, "bonus", 12);
     session.applyDirectEdit({ characters });
     const decision = JSON.stringify({
       inner: "骰子加点",
@@ -282,8 +311,9 @@ describe("进度：等级内相对经验 → 溢出升级", () => {
       string,
       Record<string, unknown>
     >;
-    characters["C0"]!["level"] = { current: 5, upgraded: 1 };
-    characters["C0"]!["bonus"] = 12;
+    writeLeaf(characters["C0"]!, "level.current", 5);
+    writeLeaf(characters["C0"]!, "level.upgraded", 1);
+    writeLeaf(characters["C0"]!, "bonus", 12);
     session.applyDirectEdit({ characters });
     await session.continuePipeline();
     const before = JSON.stringify(session.getState());
@@ -302,7 +332,7 @@ describe("进度：等级内相对经验 → 溢出升级", () => {
   });
 
   it("GM deltas 写 level.current = 第二条发点路径（等级增加才发、同级重写不重复）", async () => {
-    const worldId = setupWorld("delta", { pointsPerLevel: 3, perPoint: 1, downgrade: "keep", skillOptions: 0 });
+    const worldId = setupWorld("delta", { pointsPerLevel: 3, downgrade: "keep", skillOptions: 0 });
     const levelGm = (level: number): Record<string, unknown> =>
       gmPkg({
         narrativity: "skip",
@@ -348,9 +378,10 @@ describe("进度：等级内相对经验 → 溢出升级", () => {
     const session = h.makeSession(`run-progress-direct-${process.pid}`, worldId, { dice: [5, 20], gm: [] });
     const characters = JSON.parse(JSON.stringify(session.getState().characters)) as Record<
       string,
-      { level: { current: number; upgraded: number } }
+      Record<string, unknown>
     >;
-    characters["C0"]!.level = { current: 2, upgraded: 1 };
+    writeLeaf(characters["C0"]!, "level.current", 2);
+    writeLeaf(characters["C0"]!, "level.upgraded", 1);
     session.applyDirectEdit({ characters });
     assert.deepEqual(h.charState(session, "C0").level, { current: 2, upgraded: 1 });
     assert.equal((h.charState(session, "C0").vars["exp"] as { value: number }).value, 0, "直编等级不动经验");
@@ -403,8 +434,9 @@ describe("升级入口与余额播报（双 TAG / 两段提示词）", () => {
 
   it("bonus > 0 但等级已处理完：只有余额播报，不出现升级语法段", async () => {
     await promptAfterEdit("bonus-only", (characters) => {
-      characters["C1001"]!["level"] = { current: 2, upgraded: 2 };
-      characters["C1001"]!["bonus"] = 5;
+      writeLeaf(characters["C1001"]!, "level.current", 2);
+      writeLeaf(characters["C1001"]!, "level.upgraded", 2);
+      writeLeaf(characters["C1001"]!, "bonus", 5);
     });
     const prompt = lastCharacterPrompt();
     assert.ok(prompt.includes("你有未使用的 5 点属性点数，可以在下次升级时使用"), "有余额文案");
@@ -414,8 +446,9 @@ describe("升级入口与余额播报（双 TAG / 两段提示词）", () => {
 
   it("有未处理等级且有余额：升级语法段与余额播报同时出现（互不引用对方路径）", async () => {
     await promptAfterEdit("both", (characters) => {
-      characters["C1001"]!["level"] = { current: 3, upgraded: 1 };
-      characters["C1001"]!["bonus"] = 5;
+      writeLeaf(characters["C1001"]!, "level.current", 3);
+      writeLeaf(characters["C1001"]!, "level.upgraded", 1);
+      writeLeaf(characters["C1001"]!, "bonus", 5);
     });
     const prompt = lastCharacterPrompt();
     assert.ok(prompt.includes("一次处理全部待处理等级"), "有未处理等级 → 升级语法段");
@@ -428,7 +461,8 @@ describe("升级入口与余额播报（双 TAG / 两段提示词）", () => {
 
   it("有未处理等级但余额为 0：升级语法段出现，余额播报说没有多余点数", async () => {
     await promptAfterEdit("pending-no-bonus", (characters) => {
-      characters["C1001"]!["level"] = { current: 2, upgraded: 1 };
+      writeLeaf(characters["C1001"]!, "level.current", 2);
+      writeLeaf(characters["C1001"]!, "level.upgraded", 1);
     });
     const prompt = lastCharacterPrompt();
     assert.ok(prompt.includes("一次处理全部待处理等级"), "入口只看等级差（余额为 0 也可升级）");
@@ -442,7 +476,7 @@ describe("升级入口与余额播报（双 TAG / 两段提示词）", () => {
       string,
       Record<string, unknown>
     >;
-    characters["C0"]!["bonus"] = 4; // 有余额也不构成升级入口
+    writeLeaf(characters["C0"]!, "bonus", 4); // 有余额也不构成升级入口
     session.applyDirectEdit({ characters });
     await session.continuePipeline();
     const before = JSON.stringify(session.getState());

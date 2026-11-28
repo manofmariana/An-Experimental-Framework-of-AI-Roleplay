@@ -3,7 +3,6 @@ import { describe, it } from "node:test";
 import {
   CHARACTER_FIELD_POLICY,
   SYSTEM_CHAR_CHILDREN,
-  SYSTEM_CHAR_KEYS,
   characterEvalScope,
   characterFieldPolicy,
   validateFrameworkTree,
@@ -51,7 +50,7 @@ function charTree(): Record<string, unknown> {
 
 describe("系统声明分支并入", () => {
   it("character 根并入系统子树；characterVars 只含世界作者声明；types 并入 relation", () => {
-    for (const key of SYSTEM_CHAR_KEYS) {
+    for (const key of Object.keys(SYSTEM_CHAR_CHILDREN)) {
       assert.ok(Object.hasOwn(TPL.character.children, key), `character 根缺系统键 ${key}`);
       assert.equal(Object.hasOwn(TPL.characterVars.children, key), false, `characterVars 不应含系统键 ${key}`);
     }

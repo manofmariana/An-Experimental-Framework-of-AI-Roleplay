@@ -55,7 +55,7 @@
 import { z } from "zod";
 import { compileFormula, type CompiledFormula } from "../shared/formula.js";
 import { SCAN_OPS, type EffectsRegistry, type ScanOp } from "./effects.js";
-import { SYSTEM_CHAR_CHILDREN, SYSTEM_CHAR_KEYS, SYSTEM_CHAR_TYPES, CHARACTER_FIELD_POLICY } from "./systemChar.js";
+import { SYSTEM_CHAR_CHILDREN, SYSTEM_CHAR_DECL_KEYS, SYSTEM_CHAR_TYPES, CHARACTER_FIELD_POLICY } from "./systemChar.js";
 import { READONLY_TIME_DECL, SYSTEM_WORLD_CHILDREN, SYSTEM_WORLD_KEYS, WORLD_FIELD_POLICY } from "./systemWorld.js";
 
 // ---------------------------------------------------------------------------
@@ -839,7 +839,7 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
 
   // 系统声明分支并入（与世界作者声明同名 = 拒装，冲突报错带名）；只读 time 投影分支
   // 同表并入（不进 characterVars：实例/存储不含它）
-  for (const key of SYSTEM_CHAR_KEYS) {
+  for (const key of SYSTEM_CHAR_DECL_KEYS) {
     if (Object.hasOwn(characterVars.children, key)) {
       throw new Error(`character 根声明 "${key}" 与系统声明分支同名冲突`);
     }

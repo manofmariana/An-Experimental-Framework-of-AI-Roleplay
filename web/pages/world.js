@@ -143,6 +143,13 @@ async function renderWorldForm(host, ctx) {
   let tagNames;
   let baseRevision = 0; // 档内模式乐观并发闸值（保存成功随应答推进）
   let progression = null; // 档内模式进度配置原文（null = 本档无升级机制）
+  // 框架声明（GET /api/framework：框架字段原始声明 + 策略表；两种模式共用，无会话依赖）
+  let framework = null;
+  try {
+    framework = await api("/api/framework");
+  } catch {
+    framework = null; // 取不到 = 只呈现作者声明（不阻塞结构编辑）
+  }
   try {
     const sysData = await api("/api/session/state/sys");
     mode = "session";
@@ -194,7 +201,10 @@ async function renderWorldForm(host, ctx) {
 
   // 变量模板：world / character / types 三根的声明树结构编辑（无实例列、无值编辑）
   host.appendChild(el("h4", null, "变量模板"));
-  const declModel = createVarDeclModel({ template: JSON.parse(JSON.stringify(varsTemplate)) });
+  const declModel = createVarDeclModel({
+    template: JSON.parse(JSON.stringify(varsTemplate)),
+    framework: JSON.parse(JSON.stringify(framework ?? {})),
+  });
   host.appendChild(createVarDeclEditor({ el, model: declModel }).root);
   const tplSave = el("button", "act", "保存变量模板");
   const tplStatus = el("span", "muted");
@@ -207,6 +217,7 @@ async function renderWorldForm(host, ctx) {
   const tagsModel = createVarsTagsModel({
     template: JSON.parse(JSON.stringify(varsTemplate)),
     varsTags: JSON.parse(JSON.stringify(varsTags)),
+    framework: JSON.parse(JSON.stringify(framework ?? {})),
   });
   host.appendChild(createVarsTagsEditor({ el, model: tagsModel, tagNames }).root);
   const tagsSave = el("button", "act", "保存 TAG 附加");

@@ -60,7 +60,7 @@ import { groupLocation, type SimChar } from "../scheduler/simulator.js";
 import type { ActionDefinition } from "../truth/actionsStore.js";
 import { readActionScope } from "../truth/actionCatalog.js";
 import { ArchiveStore, buildArchiveEntry, type ArchiveEntry } from "../truth/archive.js";
-import { CharactersStore, toCharacterTree, type CharacterState, type CharacterTree } from "../truth/charactersStore.js";
+import { CharactersStore, type CharacterState, type CharacterTree } from "../truth/charactersStore.js";
 import { CommitExecutor, type CommitReason } from "../truth/commitExecutor.js";
 import { EventsStore, scanEventWatermark } from "../truth/events.js";
 import type { GenerationRepository, SaveSet } from "../truth/generationRepository.js";
@@ -349,7 +349,7 @@ export class GameSession {
   private currentRoots(): TruthRoots {
     return {
       world: this.world.world,
-      characters: this.characters.all(),
+      characters: this.characters.trees(),
       events: this.events.saveData(),
     };
   }
@@ -418,7 +418,7 @@ export class GameSession {
     const parsed = parseSys(this.sys.saveData());
     bindCascade(
       { world: this.world, characters: this.characters },
-      varWriteDepsOf(parsed, new Set(Object.keys(this.characters.all()))),
+      varWriteDepsOf(parsed, new Set(this.characters.cids())),
     );
   }
 
@@ -1953,9 +1953,9 @@ export class GameSession {
 
   getState(): DeepReadonly<{
     world: Record<string, unknown>;
-    characters: Readonly<Record<string, CharacterState>>;
+    characters: Readonly<Record<string, CharacterTree>>;
   }> {
-    return { world: this.world.world, characters: this.characters.all() };
+    return { world: this.world.world, characters: this.characters.trees() };
   }
 
   getEvents(): DeepReadonly<Event[]> {
@@ -2069,7 +2069,7 @@ export class GameSession {
       if (typeof payload.characters !== "object" || payload.characters === null || Array.isArray(payload.characters)) {
         throw new Error("characters 必须是 {cid: 角色状态} 对象");
       }
-      const currentKeys = Object.keys(this.characters.all()).sort();
+      const currentKeys = this.characters.cids().sort();
       const nextKeys = Object.keys(payload.characters as Record<string, unknown>).sort();
       if (JSON.stringify(currentKeys) !== JSON.stringify(nextKeys)) {
         throw new Error("角色集合必须与当前一致（直接编辑只改内容，不增删角色）");
@@ -2091,7 +2091,7 @@ export class GameSession {
     const parsedSys = parseSys(draft.sys.saveData());
     // TAG 名称校验上下文（与 GM deltas 同口径：注册名集合 + 开放类别声明；
     // cid 类别实例集 = 当前角色表键集——角色集合一致性预检保证载荷不增删角色）
-    const editDeps = varWriteDepsOf(parsedSys, new Set(Object.keys(this.characters.all())));
+    const editDeps = varWriteDepsOf(parsedSys, new Set(this.characters.cids()));
     if (payload.world !== undefined) {
       const parsedWorld = z.record(z.string(), z.unknown()).parse(payload.world);
       // world 变量树按（新）模板 normalize（外壳 tags 同口径名称校验；time 系统分支必备由 replaceWorld 校验）
@@ -2104,21 +2104,19 @@ export class GameSession {
       draft.world.replaceWorld(normalized);
     }
     if (payload.characters !== undefined) {
-      // 直编输入 = typed 视图形状（application/Web 零改动）：先转单树，再按（新）模板
-      // normalize + 必须有 + 框架语义收口；身份/仅程序闸按树末端值比对。
+      // 直编输入 = 单树（末端外壳 {value, tags}；无 typed 顶层、无作者变量层、无系统 TAG 侧车键）：
+      // 按（新）模板 normalize + 必须有 + 框架语义收口；身份/仅程序闸按树末端值比对。
       const parsed = z.record(z.string(), z.unknown()).parse(payload.characters);
-      const current = this.characters.all();
       const currentTrees = this.characters.trees();
       const normalized: Record<string, CharacterTree> = {};
       for (const [cid, raw] of Object.entries(parsed)) {
-        const previous = current[cid];
         const previousTree = currentTrees[cid];
-        if (previous === undefined || previousTree === undefined) {
+        if (previousTree === undefined) {
           throw new Error(`角色集合必须与当前一致（直接编辑只改内容，不增删角色）`);
         }
         const at = `characters.${cid}`;
         const tree = normalizeInstance(
-          toCharacterTree(raw as Record<string, unknown>, at),
+          raw,
           parsedSys.template.character,
           at,
           editDeps,
@@ -2128,17 +2126,17 @@ export class GameSession {
         // 必须有节点（框架字段 + 作者声明）存在性：直编可补齐、不得删除
         validateRequiredNodes(at, parsedSys.template.character, tree);
         validateFrameworkTree(tree as Record<string, unknown>);
-        // 身份字段直编拒绝：cid 与角色表键不一致会断事件/引用；isPlayer 是角色身份
+        // 身份字段直编拒绝（按树末端值）：cid 与角色表键不一致会断事件/引用；isPlayer 是角色身份
         //（建档期确定，C0 唯一为 true），改了会破坏玩家/邀请投影
         if (terminalValueOf(tree, "cid") !== cid) {
           throw new Error(`直接编辑不可修改角色 "${cid}" 的 cid（身份标识：与角色表键不一致会断引用）`);
         }
-        if (terminalValueOf(tree, "isPlayer") !== previous.isPlayer) {
+        if (terminalValueOf(tree, "isPlayer") !== terminalValueOf(previousTree as Record<string, unknown>, "isPlayer")) {
           throw new Error(`直接编辑不可修改角色 "${cid}" 的 isPlayer（角色身份：玩家身份在建档期确定）`);
         }
         // 仅程序字段：直编拒绝（值不变才放行；tags 等外壳其余字段由 normalize + 级联管）
         for (const [path, policy] of Object.entries(CHARACTER_FIELD_POLICY)) {
-          if (policy.write !== "program" || path.includes(".")) continue;
+          if (policy.write !== "program") continue;
           const beforeValue = terminalValueOf(previousTree as Record<string, unknown>, path);
           const afterValue = terminalValueOf(tree as Record<string, unknown>, path);
           if (canonicalJson(beforeValue) !== canonicalJson(afterValue)) {

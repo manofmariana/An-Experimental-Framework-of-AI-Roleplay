@@ -300,11 +300,26 @@ function formatTimerForPanel(timer, group) {
   return `${t.y}年${t.m}月${t.d}日 ${pad2(t.h)}:${pad2(t.min)}`;
 }
 
-/** 状态面板渲染副本：各角色 timer 替换为结构化显示（其余字段原样 JSON）。 */
+/** 角色树末端值（末端 = {value, tags} 外壳；缺键/非外壳 = undefined）。 */
+function terminalValue(tree, key) {
+  if (tree === null || typeof tree !== "object") return undefined;
+  const node = tree[key];
+  if (node === null || typeof node !== "object") return undefined;
+  return Object.hasOwn(node, "value") ? node.value : undefined;
+}
+
+/**
+ * 状态面板渲染副本：角色树 timer 末端替换为结构化显示（其余字段原样 JSON——
+ * characters 是单树，面板直接显示树，不再有 typed 顶层投影）。
+ */
 function formatStateForPanel(data) {
   const clone = JSON.parse(JSON.stringify(data ?? {}));
   for (const c of Object.values(clone.characters ?? {})) {
-    if (c && typeof c === "object" && "timer" in c) c.timer = formatTimerForPanel(c.timer, c.group);
+    const timer = terminalValue(c, "timer");
+    if (timer === undefined) continue;
+    const display = formatTimerForPanel(timer, terminalValue(c, "group"));
+    if (c.timer !== null && typeof c.timer === "object") c.timer.value = display;
+    else c.timer = display;
   }
   return JSON.stringify(clone, null, 2);
 }

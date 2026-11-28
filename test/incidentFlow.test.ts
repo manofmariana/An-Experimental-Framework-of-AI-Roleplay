@@ -349,12 +349,14 @@ describe("突发事件管线", () => {
     assert.equal(session.pipelineInfo.phase, "await_player");
     assert.deepEqual(session.getArchive().map((e) => `${e.seq}:${e.kind}`), ["1:player"]);
 
-    // 直编甲的地点 level（自由字段）：命中评估自变量被修改 → 结算轮重挂，续跑前重投
-    const c0 = charState(session, "C0");
-    const c1001 = charState(session, "C1001");
-    session.applyDirectEdit({
-      characters: { C0: c0, C1001: { ...c1001, location: { ...c1001.location, level: 10000 } } },
-    });
+    // 直编甲的地点 level（自由字段）：命中评估自变量被修改 → 结算轮重挂，续跑前重投。
+    // 直编载荷 = 单树（location.level 是末端外壳，改外壳 value）。
+    const characters = JSON.parse(JSON.stringify(session.getState().characters)) as Record<
+      string,
+      Record<string, unknown>
+    >;
+    (characters["C1001"]!["location"] as { level: { value: number } }).level.value = 10000;
+    session.applyDirectEdit({ characters });
     assert.equal(session.pipelineInfo.pending_incident, true, "直编后评估重挂（前端据此屏蔽输入）");
 
     await session.continuePipeline();

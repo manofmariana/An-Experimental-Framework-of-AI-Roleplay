@@ -21,7 +21,7 @@ import { bindCascade, varWriteDepsOf } from "../../src/truth/varWrite.js";
 import type { Event, LoreEntry } from "../../src/types.js";
 import { defaultWorldTimeInstance } from "../../src/vars/systemWorld.js";
 import { evalTagsPool } from "../../src/vars/derived.js";
-import { characterEvalScope } from "../../src/vars/systemChar.js";
+import { characterEvalScope, SYSTEM_CHAR_CHILDREN } from "../../src/vars/systemChar.js";
 import { parseVarsTemplate, type VarsTemplate } from "../../src/vars/template.js";
 import type { InstanceNode } from "../../src/vars/tree.js";
 
@@ -377,11 +377,87 @@ export function buildCharacterState(overrides?: Partial<CharacterState>): Charac
   return state;
 }
 
+/** 末端外壳值（缺键/非外壳 = undefined）。 */
+function shellValueOf(tree: Record<string, unknown>, key: string): unknown {
+  const node = tree[key];
+  if (node === null || typeof node !== "object") return undefined;
+  return Object.hasOwn(node, "value") ? (node as { value: unknown }).value : undefined;
+}
+
+/**
+ * 单树 → typed 只读视图（测试断言用；生产门面在 charactersStore.get/all，wire 只下发树）。
+ * 只做值读取与默认值兜底，不做存在性/类型校验。
+ */
+export function characterStateOf(tree: CharacterTree): CharacterState {
+  const source = tree as unknown as Record<string, unknown>;
+  const level = (source["level"] ?? {}) as Record<string, unknown>;
+  const location = (source["location"] ?? {}) as Record<string, unknown>;
+  const initiativeRaw = (source["initiative"] ?? {}) as Record<string, unknown>;
+  const initiativeValue = shellValueOf(initiativeRaw, "value");
+  const initiativeGroup = shellValueOf(initiativeRaw, "group");
+  const relations = (Array.isArray(source["relations"]) ? source["relations"] : []).map((entry) => {
+    const rel = (entry ?? {}) as Record<string, unknown>;
+    const out: CharacterState["relations"][number] = { cid: shellValueOf(rel, "cid") as string };
+    const name = shellValueOf(rel, "name");
+    if (name !== undefined) out.name = name as string;
+    const impression = shellValueOf(rel, "impression");
+    if (impression !== undefined) out.impression = impression as string;
+    return out;
+  });
+  return {
+    cid: shellValueOf(source, "cid") as string,
+    name: shellValueOf(source, "name") as string,
+    gender: shellValueOf(source, "gender") as string,
+    age: shellValueOf(source, "age") as string,
+    personality: shellValueOf(source, "personality") as string,
+    reaction: shellValueOf(source, "reaction") as number,
+    location: {
+      name: shellValueOf(location, "name") as string,
+      level: shellValueOf(location, "level") as number,
+    },
+    timer: (shellValueOf(source, "timer") ?? null) as number | null,
+    group: shellValueOf(source, "group") as number,
+    // 与 store 门面同口径：两末端值皆 null（未投先攻）= typed null
+    initiative:
+      (initiativeValue ?? null) === null && (initiativeGroup ?? null) === null
+        ? null
+        : {
+            value: (initiativeValue ?? null) as number | null,
+            group: (initiativeGroup ?? null) as number | null,
+          },
+    channel: (shellValueOf(source, "channel") ?? null) as number | null,
+    acted: shellValueOf(source, "acted") as boolean,
+    action_used: shellValueOf(source, "action_used") as boolean,
+    level: {
+      current: shellValueOf(level, "current") as number,
+      upgraded: shellValueOf(level, "upgraded") as number,
+    },
+    bonus: shellValueOf(source, "bonus") as number,
+    omniscience: shellValueOf(source, "omniscience") as number,
+    isPlayer: shellValueOf(source, "isPlayer") as boolean,
+    relations,
+    appearance: shellValueOf(source, "appearance") as boolean,
+    long_term_memory: (shellValueOf(source, "long_term_memory") ?? []) as string[],
+    systemTags: {},
+    vars: Object.fromEntries(Object.entries(source).filter(([key]) => !Object.hasOwn(SYSTEM_CHAR_CHILDREN, key))),
+  };
+}
+
 /** typed 角色状态 → 单树（store 入口统一用；测试仍以 typed 夹具为主）。 */
 export function characterTreesOf(characters: Record<string, CharacterState>): Record<string, CharacterTree> {
   return Object.fromEntries(
     Object.entries(characters).map(([cid, state]) => [cid, toCharacterTree(state, `characters.${cid}`)]),
   );
+}
+
+/** 单条 typed 夹具 → 单树（wire 树形状的测试用；键 = state.cid）。 */
+export function characterTreeOf(state: CharacterState): CharacterTree {
+  return toCharacterTree(state, `characters.${state.cid}`);
+}
+
+/** typed overrides → 单树（缺省夹具，wire 树形状的测试用）。 */
+export function buildCharacterTree(overrides?: Partial<CharacterState>): CharacterTree {
+  return toCharacterTree(buildCharacterState(overrides), "characters.C0");
 }
 
 /** 角色决策包（fake LLM 脚本队列的 JSON 形状；inner 必填，action/dialogue 至少其一）。 */

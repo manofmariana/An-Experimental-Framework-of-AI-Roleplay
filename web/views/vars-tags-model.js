@@ -5,9 +5,9 @@
  * 数组节点以 {tags, array} 形式整型挂载，扇出到元素结构全部末端（[*] 占位），不展开
  * 元素），每个节点可挂附加条目（{name, level} | {category, level}，level 1-7 整数；
  * 名称下拉自同包 tags.json 注册表，自由输入不受限——与实例 tags 编辑同一口径）。
- * character 根投影并入系统声明分支（镜像常量取自 system-char-decl.js；类型解析回退
- * 系统类型 relation），系统节点同样可挂附加条目——与服务端 parseVarsTags 按并入后
- * 根校验的口径一致。
+ * 根声明 = 服务端框架声明（GET /api/framework：代码持有的框架字段，含数组内联元素
+ * 结构）+ 作者模板（vars-template）合并；框架节点同样可挂附加条目——与服务端
+ * parseVarsTags 按并入后根校验的口径一致。本模块不再持有手写声明镜像。
  *
  * 工作副本 = 调用方深拷贝的 {world, character} 两附加根；编辑原地作用于副本：
  * - setNodeTags(root, path, entries)：整条目表替换——路径先对拍模板（不存在即抛；
@@ -21,7 +21,6 @@
  */
 
 import { classifyRawDecl, isPlainObject } from "./var-decl-model.js";
-import { SYSTEM_CHAR_DECLS, SYSTEM_CHAR_TYPES } from "./system-char-decl.js";
 
 function splitPath(path) {
   return path === "" ? [] : path.split(".");
@@ -50,10 +49,16 @@ function validateEntries(entries, at) {
  * @param {object} deps
  * @param {object} deps.template vars-template 原始声明树（只读对拍，不编辑）
  * @param {object} deps.varsTags vars-tags 工作副本（{world, character}；编辑直接改它）
+ * @param {object} [deps.framework] GET /api/framework 载荷（框架字段原始声明；缺省 = 只按作者模板）
  */
-export function createVarsTagsModel({ template, varsTags }) {
+export function createVarsTagsModel({ template, varsTags, framework }) {
   if (!isPlainObject(template)) throw new Error("变量模板须为对象");
   if (!isPlainObject(varsTags)) throw new Error("TAG 附加文件须为对象");
+  const fw = isPlainObject(framework) ? framework : {};
+  const FRAMEWORK = {
+    world: isPlainObject(fw.world) ? fw.world : {},
+    character: isPlainObject(fw.character) ? fw.character : {},
+  };
   for (const root of ["world", "character"]) {
     if (varsTags[root] === undefined) varsTags[root] = {};
     if (!isPlainObject(varsTags[root])) throw new Error(`TAG 附加根 "${root}" 须为对象`);
@@ -61,14 +66,12 @@ export function createVarsTagsModel({ template, varsTags }) {
 
   function templateRootChildren(root) {
     const info = classifyRawDecl(template[root]);
-    if (info === null || info.kind !== "container") return null;
-    // character 根并入系统声明分支显示（系统分支键序在前，作者子树原序随后）
-    return root === "character" ? { ...SYSTEM_CHAR_DECLS, ...info.children } : info.children;
+    const author = info !== null && info.kind === "container" ? info.children : {};
+    // 根声明 = 框架声明（框架字段键序在前）+ 作者子树（同名冲突服务端已拒装）
+    return { ...FRAMEWORK[root === "world" ? "world" : "character"], ...author };
   }
 
   function typeChildren(typeName) {
-    // 系统类型 relation 回退（与服务端把系统类型并入 types 的口径一致）
-    if (Object.hasOwn(SYSTEM_CHAR_TYPES, typeName)) return SYSTEM_CHAR_TYPES[typeName].children;
     const types = isPlainObject(template.types) ? template.types : {};
     const info = classifyRawDecl(types[typeName]);
     return info !== null && info.kind === "container" ? info.children : null;

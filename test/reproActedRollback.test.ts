@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { GameSession } from "../src/application/gameSession.js";
-import type { CharacterState } from "../src/truth/charactersStore.js";
+import type { CharacterTree } from "../src/truth/charactersStore.js";
 import { SessionHarness } from "./harness/session.js";
 
 // ---------------------------------------------------------------------------
@@ -34,8 +34,8 @@ function resumeSession(runId: string): GameSession {
 }
 
 function acted(session: GameSession, cid: string): boolean {
-  const chars = session.getState().characters as Record<string, CharacterState>;
-  return chars[cid]!.acted;
+  const chars = session.getState().characters as Record<string, CharacterTree>;
+  return (chars[cid]!["acted"] as { value: boolean }).value;
 }
 
 describe("复现：跨周期回滚吞 acted", () => {

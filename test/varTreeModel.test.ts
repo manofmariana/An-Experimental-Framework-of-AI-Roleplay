@@ -2,27 +2,26 @@
  * web/views/var-tree-model.js 单元测试（unit 层）：
  * 纯逻辑数据核心，零 DOM 零网络。只做实例状态编辑（结构编辑已迁世界页 var-decl-model，
  * 见 test/varDeclModel.test.ts）。覆盖：
- * - 视图模型：世界树滤 time 系统分支、实例简写读出、未声明键 unknown 呈现；
- * - 角色树 = 系统声明分支投影 + vars 实例树（同一棵树不分区）：系统分支值从类型化
- *   字段读出（timer/channel null 原样、initiative null = 容器无实例、relations =
- *   结构化数组按下标投影），系统字段分两档：身份字段 {cid, isPlayer} 恒只读，调度字段
- *   {acted, action_used, group, channel, timer, appearance} 默认只读、高级模式解锁；
+ * - 视图模型：世界树滤 time 程序分支、实例简写读出、未声明键 unknown 呈现；
+ * - 角色树 = 框架声明（注入自 GET /api/framework）+ 作者模板合并后的单树，末端值直接
+ *   读外壳（框架字段与作者变量同树，无 typed 投影、无 vars 层、无侧车）；框架字段分两档：
+ *   身份字段 {cid, isPlayer} 恒只读，调度字段 {acted, action_used, group, channel, timer,
+ *   appearance} 默认只读、高级模式解锁；
  * - 高级模式：advancedSystem 选项 / setAdvancedSystem 开关解锁调度字段值编辑，切换不丢
  *   工作副本未保存修改；cid/isPlayer 与从动末端任何模式都拒写；
  * - 结构化数组：可折叠分支、元素增删（按元素结构物化空元素/按下标摘除）、元素内
  *   字段经 `键[下标]` 路径写值（嵌套数组递归）；
- * - 系统末端写值：回写类型化字段（omniscience 钳制 0-6、level.current/upgraded 子字段、
- *   initiative null 两值齐全整体写入、relations 元素字段、long_term_memory）；
- * - 外壳 tags：全部末端可编——系统末端写 systemTags 侧车（数组层键 = `键[下标]`，
- *   relations 元素删除顺带重映射）、vars 末端写外壳；
+ * - 末端写值：直接落实例树外壳（omniscience 钳制 0-6、level 子字段、initiative 子字段/
+ *   容器整体写入、relations 元素字段、long_term_memory）；world.time 恒拒写；
+ * - 外壳 tags：全部末端可编（唯一 TAG 存储，无侧车）——框架末端与作者末端同口径；
  * - 从动判定：声明带 formula / 实例外壳带 formula 均只读且出结构化 formula 只读标注
  *   （含 scan 绑定的公式视图带 hasScan 标记）；
- * - vars 末端写值：外壳改写 / 无实例物化 / 简写物化 / 从动拒写 / valueType 校验；
+ * - 作者末端写值：外壳改写 / 无实例物化 / 简写物化 / 从动拒写 / valueType 校验；
  * - attachtags/tags 池 = string_list 纯名集合（值编辑走 string[] 校验）；
  * - 附加来源 tags 合并显示（sys.varsTags 读取期合并的只读 attachTags：节点级级联/
  *   末端级单挂/数组整型挂载 `[*]` 通配/cid 类别按属主分发，world 域 cid 跳过）+
- *   零泄漏红线（工作副本/保存载荷/侧车与附加前逐字节一致）；
- * - 保存载荷：world = 纯变量树工作副本本体（sys 不经本通道上送，状态编辑不动模板）。
+ *   零泄漏红线（工作副本/保存载荷与附加前逐字节一致）；
+ * - 保存载荷：world/characters = 单树工作副本本体（sys 不经本通道上送）。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -37,8 +36,117 @@ import {
 } from "../web/views/var-tree-model.js";
 
 // ---------------------------------------------------------------------------
-// 夹具：原始模板（字符串简写 / 完整形末端 / 容器 / 结构化数组）+ 实例（外壳与简写混合）
+// 夹具：框架声明（GET /api/framework 同形）+ 作者模板 + 单树实例
 // ---------------------------------------------------------------------------
+
+type Tags = { name: string; level: number }[];
+
+const shell = (value: unknown, tags: Tags = []) => ({ value, tags });
+
+/** 框架声明载荷（原始 spec + 内联数组元素 + 策略表；character 无 projectionOnly time）。 */
+const FRAMEWORK = {
+  character: {
+    cid: "string",
+    name: "string",
+    gender: "string",
+    age: "string",
+    personality: "string",
+    reaction: "number",
+    level: { children: { current: "number", upgraded: "number" } },
+    bonus: "number",
+    omniscience: "number",
+    location: { children: { name: "string", level: "number" } },
+    initiative: {
+      children: {
+        value: { valueType: "number", nullable: true, required: true },
+        group: { valueType: "number", nullable: true, required: true },
+      },
+    },
+    relations: { array: { children: { cid: "string", name: "string", impression: "string" } }, required: true },
+    long_term_memory: "string_list",
+    acted: "boolean",
+    action_used: "boolean",
+    group: "number",
+    channel: { valueType: "number", nullable: true },
+    timer: { valueType: "number", nullable: true },
+    isPlayer: "boolean",
+    appearance: "boolean",
+  },
+  world: {
+    time: {
+      children: {
+        y: "number",
+        m: "number",
+        d: "number",
+        h: "number",
+        min: "number",
+        periods: { array: { children: { key: "string", from: "number", to: "number" } } },
+      },
+    },
+  },
+  policies: {
+    character: {
+      cid: { presence: "required", write: "program" },
+      isPlayer: { presence: "required", write: "program" },
+      name: { presence: "required", write: "free" },
+      level: { presence: "required", write: "free" },
+      "level.current": { presence: "required", write: "free" },
+      "level.upgraded": { presence: "required", write: "free" },
+      bonus: { presence: "required", write: "free" },
+      omniscience: { presence: "required", write: "free" },
+      location: { presence: "required", write: "free" },
+      "location.name": { presence: "required", write: "free" },
+      "location.level": { presence: "required", write: "free" },
+      initiative: { presence: "required", write: "free" },
+      "initiative.value": { presence: "required", write: "free" },
+      "initiative.group": { presence: "required", write: "free" },
+      relations: { presence: "required", write: "free" },
+      long_term_memory: { presence: "required", write: "free" },
+      acted: { presence: "required", write: "program" },
+      action_used: { presence: "required", write: "program" },
+      group: { presence: "required", write: "program" },
+      channel: { presence: "required", write: "program" },
+      timer: { presence: "required", write: "program" },
+      appearance: { presence: "required", write: "program" },
+    },
+    world: {
+      time: { presence: "required", write: "program" },
+      "time.y": { presence: "required", write: "program" },
+      "time.m": { presence: "required", write: "program" },
+      "time.d": { presence: "required", write: "program" },
+      "time.h": { presence: "required", write: "program" },
+      "time.min": { presence: "required", write: "program" },
+      "time.periods": { presence: "required", write: "program" },
+    },
+  },
+};
+
+/** 角色框架字段实例（外壳；测试用例各自覆盖差异项）。 */
+function frameworkTree(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    cid: shell("C1001"),
+    name: shell("甲"),
+    gender: shell("女"),
+    age: shell("20"),
+    personality: shell("谨慎。"),
+    reaction: shell(3),
+    level: { current: shell(2), upgraded: shell(1) },
+    bonus: shell(4),
+    omniscience: shell(1),
+    location: { name: shell("酒馆"), level: shell(2) },
+    initiative: { value: shell(null), group: shell(null) },
+    relations: [],
+    long_term_memory: shell(["记忆一", "记忆二"]),
+    acted: shell(false),
+    action_used: shell(false),
+    group: shell(0),
+    channel: shell(null),
+    timer: shell(120),
+    isPlayer: shell(false),
+    appearance: shell(false),
+    ...overrides,
+  };
+}
 
 function makeWorking() {
   const template = {
@@ -67,55 +175,42 @@ function makeWorking() {
     },
   };
   return {
+    framework: FRAMEWORK,
     sys: {
       tagRegistry: { 暴怒: { name: "暴怒" }, 冷静: { name: "冷静" } },
       varsTemplate: template,
       varsTags: { world: {}, character: {} },
     },
     world: {
-      time: { y: { value: 1, tags: [] } }, // time 系统分支（编辑器不呈现）
+      time: { y: shell(1), m: shell(1), d: shell(1), h: shell(0), min: shell(0), periods: [] }, // 程序分支（编辑器不呈现）
       hp: 5, // 简写末端
       luck: { value: 7, tags: [], formula: { expr: "1 + 1" } }, // 实例携带 formula → 从动
       loc: { name: "酒馆" }, // items 无实例
       bag: [{ count: 1, parts: [{ w: 2 }] }],
     },
     characters: {
-      C1001: {
-        name: "甲",
-        gender: "女",
-        age: "20",
-        personality: "谨慎。",
-        reaction: 3,
-        level: { current: 2, upgraded: 1 },
-        bonus: 4,
-        omniscience: 1,
-        location: { name: "酒馆", level: 2 },
-        initiative: null,
-        relations: [{ cid: "C1002", name: "乙", impression: "老友" }],
-        long_term_memory: ["记忆一", "记忆二"],
-        timer: 120,
-        group: 0,
-        channel: null,
-        acted: false,
-        isPlayer: false,
-        systemTags: { name: [{ name: "闻名", level: 2 }] },
-        vars: {
-          attachtags: { value: ["暴怒"], tags: [] },
-          mood: "开心", // 简写末端
-          str: { value: 3, tags: [{ name: "冷静", level: 1 }] },
-          double_str: { value: 6, tags: [] },
-        },
-      },
-      C1002: {
-        name: "乙",
-        relations: [],
-        systemTags: {},
-        vars: {
-          attachtags: { value: [], tags: [] },
-          custom: { value: 9, tags: [] }, // 未声明键 → unknown 呈现
-        },
-      },
-    } as Record<string, any>,
+      C1001: frameworkTree({
+        name: shell("甲", [{ name: "闻名", level: 2 }]),
+        relations: [
+          {
+            cid: shell("C1002"),
+            name: shell("乙"),
+            impression: shell("老友"),
+          },
+        ],
+        // 作者变量并入同一棵树（根级；外壳与简写混合）
+        attachtags: shell(["暴怒"]),
+        mood: "开心", // 简写末端
+        str: shell(3, [{ name: "冷静", level: 1 }]),
+        double_str: shell(6),
+      }),
+      C1002: frameworkTree({
+        cid: shell("C1002"),
+        name: shell("乙"),
+        attachtags: shell([]),
+        custom: shell(9), // 未声明键 → unknown 呈现
+      }),
+    } as Record<string, Record<string, unknown>>,
   };
 }
 
@@ -126,6 +221,7 @@ function modelOf(working: Working, opts?: { advancedSystem?: boolean }): VarTree
     world: working.world,
     characters: working.characters,
     sys: working.sys,
+    framework: working.framework,
     ...(opts?.advancedSystem !== undefined ? { advancedSystem: opts.advancedSystem } : {}),
   });
 }
@@ -143,16 +239,21 @@ function terminalOf(view: { children: VarTreeNode[] }, key: string): TerminalNod
   return node as TerminalNode;
 }
 
+/** 角色树根对象（实例树本体；断言写值用）。 */
+function charTree(w: Working, cid = "C1001"): Record<string, any> {
+  return w.characters[cid] as Record<string, any>;
+}
+
 // ---------------------------------------------------------------------------
 // 视图模型
 // ---------------------------------------------------------------------------
 
 describe("var-tree-model：视图模型", () => {
-  it("世界树滤掉 time 系统分支；简写末端读出值；结构化数组展开元素", () => {
+  it("世界树滤掉 time 程序分支；简写末端读出值；结构化数组展开元素", () => {
     const m = modelOf(makeWorking());
     const tree = m.buildTree("world");
     const keys = tree.children.map((n) => n.key);
-    assert.deepEqual(keys, ["hp", "luck", "pool", "loc", "bag"]); // time 系统分支不显示
+    assert.deepEqual(keys, ["hp", "luck", "pool", "loc", "bag"]); // time 程序分支不显示
 
     const hp = terminalOf(tree, "hp");
     assert.equal(hp.valueType, "number");
@@ -231,7 +332,7 @@ describe("var-tree-model：视图模型", () => {
     });
   });
 
-  it("角色树：系统声明分支投影在前（系统调度字段只读徽记）、vars 树随后，同一棵树不分区", () => {
+  it("角色树：框架声明在前（程序字段只读徽记）、作者变量随后，同一棵树不分区", () => {
     const m = modelOf(makeWorking());
     const tree = m.buildTree("C1001");
     const keys = tree.children.map((n) => n.key);
@@ -243,34 +344,39 @@ describe("var-tree-model：视图模型", () => {
     ]);
     assert.ok(tree.children.every((n) => n.key !== "vars" && n.key !== "systemTags"));
 
-    // 系统分支末端 = 标准末端节点（值从类型化字段投影；外壳 tags 来自侧车）
+    // 框架末端 = 标准末端节点（值直接读外壳）
     const name = terminalOf(tree, "name");
     assert.equal(name.valueType, "string");
     assert.equal(name.value, "甲");
     assert.equal(name.system, false);
-    assert.deepEqual(name.tags, [{ name: "闻名", level: 2 }]); // 侧车
+    assert.deepEqual(name.tags, [{ name: "闻名", level: 2 }]); // 外壳 tags（唯一 TAG 存储）
     assert.deepEqual(terminalOf(tree, "long_term_memory").value, ["记忆一", "记忆二"]);
 
-    // 系统调度字段 + cid：system 徽记（值只读）；timer 有值、channel null 原样
+    // 仅程序字段（策略表 write=program）：system 徽记（值只读）；timer 有值、channel null 原样
     for (const key of ["cid", "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance"]) {
       assert.equal(terminalOf(tree, key).system, true, key);
     }
     assert.equal(terminalOf(tree, "timer").value, 120);
     assert.equal(terminalOf(tree, "channel").value, null);
+    // 自由框架字段末端不带 system 徽记（值本就可编）；容器/数组节点不参与徽记分档
+    for (const key of ["name", "bonus", "omniscience", "long_term_memory"]) {
+      assert.equal(terminalOf(tree, key).system, false, key);
+    }
 
-    // location / initiative = 普通容器（initiative null = 子末端皆无实例）
+    // location / initiative = 普通容器（initiative 两末端值 null，容器恒存在）
     const location = childAt(tree, "location") as ContainerNode;
     assert.equal(location.kind, "container");
     assert.equal(terminalOf(location, "name").value, "酒馆");
     assert.equal(terminalOf(location, "level").value, 2);
     const initiative = childAt(tree, "initiative") as ContainerNode;
     assert.equal(initiative.kind, "container");
-    assert.ok(initiative.children.every((c) => c.kind === "terminal" && !c.hasInstance));
+    assert.deepEqual(initiative.children.map((c) => (c as TerminalNode).value), [null, null]);
+    assert.ok(initiative.children.every((c) => c.kind === "terminal" && c.hasInstance));
 
-    // relations = 结构化数组（元素含 cid 字段，按下标投影）
+    // relations = 结构化数组（元素结构内联；元素字段为外壳，按下标展开）
     const relations = childAt(tree, "relations") as ArrayNode;
     assert.equal(relations.kind, "array");
-    assert.equal(relations.elementType, "relation");
+    assert.equal(relations.elementType, null);
     const entry = relations.children[0] as ArrayElementNode;
     assert.equal(entry.kind, "arrayElement");
     assert.equal(entry.key, "0");
@@ -279,7 +385,7 @@ describe("var-tree-model：视图模型", () => {
     assert.equal(terminalOf(entry, "name").value, "乙");
     assert.equal(terminalOf(entry, "impression").value, "老友");
 
-    // vars 树照常：attachtags = string_list 纯名集合、tags 从动标注
+    // 作者变量照常：attachtags = string_list 纯名集合、tags 从动标注
     const attachtags = terminalOf(tree, "attachtags");
     assert.equal(attachtags.valueType, "string_list");
     assert.deepEqual(attachtags.value, ["暴怒"]);
@@ -306,45 +412,47 @@ describe("var-tree-model：视图模型", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 系统末端写值（回写类型化字段）
+// 框架末端写值（直接落实例树外壳）
 // ---------------------------------------------------------------------------
 
-describe("var-tree-model：系统末端写值", () => {
-  it("string/number/string_list 系统末端写值；omniscience 钳制 0-6", () => {
+describe("var-tree-model：框架末端写值", () => {
+  it("string/number/string_list 框架末端写值；omniscience 钳制 0-6", () => {
     const w = makeWorking();
     const m = modelOf(w);
     m.writeTerminalValue("C1001", "name", "新名");
-    assert.equal(w.characters.C1001.name, "新名");
+    assert.deepEqual(charTree(w)["name"], { value: "新名", tags: [{ name: "闻名", level: 2 }] }, "外壳 value 原位改，tags 不动");
     m.writeTerminalValue("C1001", "reaction", 9);
-    assert.equal(w.characters.C1001.reaction, 9);
+    assert.equal(charTree(w)["reaction"].value, 9);
     m.writeTerminalValue("C1001", "long_term_memory", ["甲一", "乙二"]);
-    assert.deepEqual(w.characters.C1001.long_term_memory, ["甲一", "乙二"]);
+    assert.deepEqual(charTree(w)["long_term_memory"].value, ["甲一", "乙二"]);
 
     m.writeTerminalValue("C1001", "omniscience", 9);
-    assert.equal(w.characters.C1001.omniscience, 6); // 上钳
+    assert.equal(charTree(w)["omniscience"].value, 6); // 上钳
     m.writeTerminalValue("C1001", "omniscience", -3);
-    assert.equal(w.characters.C1001.omniscience, 0); // 下钳
+    assert.equal(charTree(w)["omniscience"].value, 0); // 下钳
   });
 
-  it("location 子字段写入；initiative null 须两值齐全整体写入（不清空回 null）", () => {
+  it("location 子字段与 initiative 两末端独立写入；容器整体写入须子字段齐全", () => {
     const w = makeWorking();
     const m = modelOf(w);
     m.writeTerminalValue("C1001", "location.level", 5);
-    assert.deepEqual(w.characters.C1001.location, { name: "酒馆", level: 5 });
+    assert.deepEqual(charTree(w)["location"], { name: shell("酒馆"), level: shell(5) });
+    assert.deepEqual(charTree(w)["name"].tags, [{ name: "闻名", level: 2 }], "同容器兄弟末端 tags 不受影响");
 
-    // initiative = null：子字段写入被拒
-    assert.throws(() => m.writeTerminalValue("C1001", "initiative.value", 3), /两值齐全/);
-    // 整体写入缺子字段被拒
-    assert.throws(() => m.writeTerminalValue("C1001", "initiative", { value: 3 }), /两值齐全/);
-    // 两值齐全 → 写回对象
-    m.writeTerminalValue("C1001", "initiative", { value: 3, group: 1 });
-    assert.deepEqual(w.characters.C1001.initiative, { value: 3, group: 1 });
-    // 已有对象后子字段可写
-    m.writeTerminalValue("C1001", "initiative.group", 2);
-    assert.deepEqual(w.characters.C1001.initiative, { value: 3, group: 2 });
+    m.writeTerminalValue("C1001", "initiative.value", 3);
+    m.writeTerminalValue("C1001", "initiative.group", 1);
+    assert.deepEqual(charTree(w)["initiative"], { value: shell(3), group: shell(1) });
+    // 整容器写入缺子字段被拒
+    assert.throws(() => m.writeTerminalValue("C1001", "initiative", { value: 3 }), /须齐全/);
+    // 两值齐全 → 整容器写入
+    m.writeTerminalValue("C1001", "initiative", { value: 4, group: 2 });
+    assert.deepEqual(charTree(w)["initiative"], { value: shell(4), group: shell(2) });
+    // 子字段继续可写
+    m.writeTerminalValue("C1001", "initiative.group", 0);
+    assert.deepEqual(charTree(w)["initiative"], { value: shell(4), group: shell(0) });
   });
 
-  it("值类型错配即抛；系统调度字段拒写；未知路径拒写；世界作用域无系统分支", () => {
+  it("值类型错配即抛；仅程序字段拒写；未知路径拒写；world.time 恒拒写", () => {
     const m = modelOf(makeWorking());
     assert.throws(() => m.writeTerminalValue("C1001", "reaction", "x"), /错配/);
     assert.throws(() => m.writeTerminalValue("C1001", "long_term_memory", [1]), /错配/);
@@ -353,39 +461,49 @@ describe("var-tree-model：系统末端写值", () => {
     assert.throws(() => m.writeTerminalValue("C1001", "isPlayer", true), /只读/);
     assert.throws(() => m.writeTerminalValue("C1001", "nosuch", 1), /不是已声明的末端/);
     assert.throws(() => m.writeTerminalValue("world", "name", "x"), /不是已声明的末端/);
+    // world.time 整棵子树 = 仅程序（直编不可写，模型层同样拒）
+    assert.throws(() => m.writeTerminalValue("world", "time.h", 5), /只读/);
+    assert.throws(() => m.writeTerminalValue("world", "time", { y: 1 }), /只读/);
   });
 
-  it("relations 元素字段经末端写值回写；条目增删走数组元素通道", () => {
+  it("relations 元素字段经末端写值；条目增删走数组元素通道", () => {
     const w = makeWorking();
     const m = modelOf(w);
     m.writeTerminalValue("C1001", "relations[0].name", "乙改");
-    assert.deepEqual(w.characters.C1001.relations[0], { cid: "C1002", name: "乙改", impression: "老友" });
-    assert.throws(() => m.writeTerminalValue("C1001", "relations[5].name", "x"), /不存在/);
+    assert.deepEqual(charTree(w)["relations"][0], {
+      cid: shell("C1002"),
+      name: shell("乙改"),
+      impression: shell("老友"),
+    });
 
     m.addRelationEntry("C1001", "C1003");
-    assert.deepEqual(w.characters.C1001.relations[1], { cid: "C1003" });
+    assert.deepEqual(charTree(w)["relations"][1], {
+      cid: shell("C1003"),
+      name: shell(""),
+      impression: shell(""),
+    });
     assert.throws(() => m.addRelationEntry("C1001", "C1003"), /已存在/);
     assert.throws(() => m.addRelationEntry("C1001", "@C1002"), /已存在/, "前导 @ 归一化后判重");
     m.writeTerminalValue("C1001", "relations[1].impression", "陌生");
-    assert.deepEqual(w.characters.C1001.relations[1], { cid: "C1003", impression: "陌生" });
+    assert.equal(charTree(w)["relations"][1].impression.value, "陌生");
 
     // 视图立刻反映
     const relationsView = childAt(m.buildTree("C1001"), "relations") as ArrayNode;
     assert.deepEqual(relationsView.children.map((c) => c.key), ["0", "1"]);
 
     m.removeArrayElement("C1001", "relations", 0);
-    assert.deepEqual(w.characters.C1001.relations, [{ cid: "C1003", impression: "陌生" }]);
+    assert.deepEqual(charTree(w)["relations"].map((e: any) => e.cid.value), ["C1003"]);
     assert.throws(() => m.removeArrayElement("C1001", "relations", 5), /不存在/);
-    // relations 之外的系统数组不存在；系统数组元素新增走 addRelationEntry
+    // relations 之外的框架数组不存在；框架数组元素新增走 addRelationEntry
     assert.throws(() => m.addArrayElement("C1001", "relations"), /addRelationEntry/);
   });
 });
 
 // ---------------------------------------------------------------------------
-// 高级模式（系统变量值编辑）
+// 高级模式（框架调度字段值编辑）
 // ---------------------------------------------------------------------------
 
-describe("var-tree-model：高级模式（系统变量值编辑）", () => {
+describe("var-tree-model：高级模式（框架调度字段值编辑）", () => {
   it("默认关闭：调度字段视图标 system 且不可写、提示需开高级模式；身份字段提示任何模式只读", () => {
     const m = modelOf(makeWorking());
     const tree = m.buildTree("C1001");
@@ -403,7 +521,7 @@ describe("var-tree-model：高级模式（系统变量值编辑）", () => {
       assert.equal(node.systemWritable, false, key);
       assert.match(node.systemHint!, /任何模式/, key);
     }
-    // 非系统字段不受高级模式影响（值本就是可编控件）；level 容器子字段与 bonus 有实例值
+    // 自由框架字段不受高级模式影响（值本就是可编控件）；level 容器子字段与 bonus 有实例值
     assert.equal(terminalOf(tree, "name").system, false);
     assert.equal(terminalOf(tree, "bonus").system, false);
     assert.equal(terminalOf(tree, "bonus").value, 4);
@@ -427,12 +545,12 @@ describe("var-tree-model：高级模式（系统变量值编辑）", () => {
     m.writeTerminalValue("C1001", "acted", true);
     m.writeTerminalValue("C1001", "action_used", true);
     m.writeTerminalValue("C1001", "appearance", true);
-    assert.equal(w.characters.C1001.timer, 600);
-    assert.equal(w.characters.C1001.group, 2);
-    assert.equal(w.characters.C1001.channel, 7);
-    assert.equal(w.characters.C1001.acted, true);
-    assert.equal(w.characters.C1001.action_used, true);
-    assert.equal(w.characters.C1001.appearance, true);
+    assert.equal(charTree(w)["timer"].value, 600);
+    assert.equal(charTree(w)["group"].value, 2);
+    assert.equal(charTree(w)["channel"].value, 7);
+    assert.equal(charTree(w)["acted"].value, true);
+    assert.equal(charTree(w)["action_used"].value, true);
+    assert.equal(charTree(w)["appearance"].value, true);
 
     // 视图随开关变化（重渲由调用方触发，模型层 buildTree 现算）
     const tree = m.buildTree("C1001");
@@ -446,34 +564,30 @@ describe("var-tree-model：高级模式（系统变量值编辑）", () => {
 
     m.setAdvancedSystem(false);
     assert.throws(() => m.writeTerminalValue("C1001", "timer", 1), /只读/);
-    assert.equal(w.characters.C1001.timer, 600, "关闭高级模式不改变工作副本已写值");
+    assert.equal(charTree(w)["timer"].value, 600, "关闭高级模式不改变工作副本已写值");
   });
 
-  it("高级模式后可写 level.current/upgraded、bonus、omniscience（前端钳制 0-6）", () => {
+  it("自由框架字段（level/bonus/omniscience）任何时候可写；值类型校验照旧", () => {
     const w = makeWorking();
-    const m = modelOf(w, { advancedSystem: true });
+    const m = modelOf(w);
     m.writeTerminalValue("C1001", "level.current", 3);
     m.writeTerminalValue("C1001", "level.upgraded", 2);
-    assert.deepEqual(w.characters.C1001.level, { current: 3, upgraded: 2 });
+    assert.deepEqual(charTree(w)["level"], { current: shell(3), upgraded: shell(2) });
     m.writeTerminalValue("C1001", "bonus", 5);
-    assert.equal(w.characters.C1001.bonus, 5);
-    m.writeTerminalValue("C1001", "omniscience", 9);
-    assert.equal(w.characters.C1001.omniscience, 6);
-    m.writeTerminalValue("C1001", "omniscience", -2);
-    assert.equal(w.characters.C1001.omniscience, 0);
+    assert.equal(charTree(w)["bonus"].value, 5);
 
-    // 值类型错配照旧抛（高级模式不绕过 valueType 校验）
+    // 值类型错配照旧抛（写权不绕过 valueType 校验）
     assert.throws(() => m.writeTerminalValue("C1001", "level.current", "3"), /错配/);
     assert.throws(() => m.writeTerminalValue("C1001", "bonus", true), /错配/);
   });
 });
 
 // ---------------------------------------------------------------------------
-// vars 末端写值与 tags 编辑
+// 作者末端写值与 tags 编辑
 // ---------------------------------------------------------------------------
 
-describe("var-tree-model：vars 末端写值", () => {
-  it("外壳改写 / 无实例物化 / 简写物化", () => {
+describe("var-tree-model：作者末端写值", () => {
+  it("外壳改写 / 无实例物化 / 简写物化（都在实例树本身上）", () => {
     const w = makeWorking();
     const m = modelOf(w);
     m.writeTerminalValue("world", "hp", 42); // 简写 → 物化外壳
@@ -482,10 +596,9 @@ describe("var-tree-model：vars 末端写值", () => {
     const loc = w.world.loc as Record<string, unknown>;
     assert.deepEqual(loc.items, { value: ["面包", "钥匙"], tags: [] });
     m.writeTerminalValue("C1001", "mood", "低落"); // 角色域简写物化
-    const vars = w.characters.C1001.vars as Record<string, unknown>;
-    assert.deepEqual(vars.mood, { value: "低落", tags: [] });
+    assert.deepEqual(charTree(w)["mood"], { value: "低落", tags: [] });
     m.writeTerminalValue("C1001", "str", 9); // 外壳改写：tags 保留
-    assert.deepEqual(vars.str, { value: 9, tags: [{ name: "冷静", level: 1 }] });
+    assert.deepEqual(charTree(w)["str"], { value: 9, tags: [{ name: "冷静", level: 1 }] });
   });
 
   it("从动末端拒写（声明 formula / 实例 formula）", () => {
@@ -508,8 +621,7 @@ describe("var-tree-model：vars 末端写值", () => {
     const w = makeWorking();
     const m = modelOf(w);
     m.writeTerminalValue("C1001", "attachtags", ["自由输入名"]);
-    const vars = w.characters.C1001.vars as Record<string, { value: unknown }>;
-    assert.deepEqual(vars.attachtags!.value, ["自由输入名"]);
+    assert.deepEqual(charTree(w)["attachtags"].value, ["自由输入名"]);
     assert.throws(() => m.writeTerminalValue("C1001", "attachtags", [{ name: "x", level: 1 }]), /错配/);
   });
 
@@ -529,27 +641,26 @@ describe("var-tree-model：vars 末端写值", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 外壳 tags 编辑（系统末端写侧车、vars 末端写外壳）
+// 外壳 tags 编辑（唯一 TAG 存储；框架末端与作者末端同口径）
 // ---------------------------------------------------------------------------
 
 describe("var-tree-model：外壳 tags 编辑", () => {
-  it("vars 末端：合法写入；level 越界即抛；简写物化保留原值", () => {
+  it("作者末端：合法写入；level 越界即抛；简写物化保留原值", () => {
     const w = makeWorking();
     const m = modelOf(w);
     m.writeTerminalTags("C1001", "str", [{ name: "暴怒", level: 2 }]);
-    const vars = w.characters.C1001.vars as Record<string, { value: unknown; tags: unknown }>;
-    assert.equal(vars.str!.value, 3); // 原值保留
-    assert.deepEqual(vars.str!.tags, [{ name: "暴怒", level: 2 }]);
+    assert.equal(charTree(w)["str"].value, 3); // 原值保留
+    assert.deepEqual(charTree(w)["str"].tags, [{ name: "暴怒", level: 2 }]);
 
     m.writeTerminalTags("C1001", "mood", [{ name: "冷静", level: 7 }]); // 简写物化
-    assert.deepEqual(vars.mood, { value: "开心", tags: [{ name: "冷静", level: 7 }] });
+    assert.deepEqual(charTree(w)["mood"], { value: "开心", tags: [{ name: "冷静", level: 7 }] });
 
     assert.throws(() => m.writeTerminalTags("C1001", "str", [{ name: "x", level: 0 }]), /形状非法/);
     assert.throws(() => m.writeTerminalTags("C1001", "str", [{ name: "x", level: 8 }]), /形状非法/);
     assert.throws(() => m.writeTerminalTags("C1001", "str", [{ name: "", level: 1 }]), /形状非法/);
   });
 
-  it("数组元素内 vars 末端 tags 写外壳（元素自身无 tags 挂载位）", () => {
+  it("数组元素内末端 tags 写外壳（元素自身无 tags 挂载位）", () => {
     const w = makeWorking();
     const m = modelOf(w);
     m.writeTerminalTags("world", "bag[0].count", [{ name: "暴怒", level: 1 }]);
@@ -560,30 +671,29 @@ describe("var-tree-model：外壳 tags 编辑", () => {
     assert.throws(() => m.writeTerminalTags("world", "bag[0]", []), /不是已声明的末端/);
   });
 
-  it("系统末端：写 systemTags 侧车（空表摘键），值不变", () => {
+  it("框架末端：tags 直接写外壳（值不动，无侧车）；relations 元素同口径", () => {
     const w = makeWorking();
     const m = modelOf(w);
     m.writeTerminalTags("C1001", "name", [{ name: "冷静", level: 1 }]);
-    assert.deepEqual(w.characters.C1001.systemTags, { name: [{ name: "冷静", level: 1 }] });
-    assert.equal(w.characters.C1001.name, "甲"); // 值不动
+    assert.deepEqual(charTree(w)["name"], { value: "甲", tags: [{ name: "冷静", level: 1 }] });
     // 视图立刻反映
     assert.deepEqual(terminalOf(m.buildTree("C1001"), "name").tags, [{ name: "冷静", level: 1 }]);
 
     m.writeTerminalTags("C1001", "relations[0].name", [{ name: "暴怒", level: 4 }]);
-    assert.deepEqual(w.characters.C1001.systemTags["relations[0].name"], [{ name: "暴怒", level: 4 }]);
-    // 系统调度字段的外壳 tags 同样可编
+    assert.deepEqual(charTree(w)["relations"][0].name.tags, [{ name: "暴怒", level: 4 }]);
+    // 调度字段的外壳 tags 同样可编（tags 不是只程序通道的值）
     m.writeTerminalTags("C1001", "timer", [{ name: "冷静", level: 2 }]);
-    assert.deepEqual(w.characters.C1001.systemTags["timer"], [{ name: "冷静", level: 2 }]);
+    assert.deepEqual(charTree(w)["timer"], { value: 120, tags: [{ name: "冷静", level: 2 }] });
 
-    m.writeTerminalTags("C1001", "name", []); // 空表摘键
-    assert.equal(Object.hasOwn(w.characters.C1001.systemTags, "name"), false);
-    // relations 条目删除顺带摘侧车（被删下标摘除、其后前移）
+    m.writeTerminalTags("C1001", "name", []); // 空表 = 清空外壳 tags
+    assert.deepEqual(charTree(w)["name"].tags, []);
+    // relations 条目删除只摘元素（无侧车需要重映射）
     m.writeTerminalTags("C1001", "relations[0].impression", [{ name: "冷静", level: 3 }]);
     m.addRelationEntry("C1001", "C1009");
     m.writeTerminalTags("C1001", "relations[1].name", [{ name: "闻名", level: 1 }]);
     m.removeArrayElement("C1001", "relations", 0);
-    assert.equal(Object.hasOwn(w.characters.C1001.systemTags, "relations[0].impression"), false);
-    assert.deepEqual(w.characters.C1001.systemTags["relations[0].name"], [{ name: "闻名", level: 1 }], "后位下标前移");
+    assert.equal(charTree(w)["relations"].length, 1);
+    assert.deepEqual(charTree(w)["relations"][0].name.tags, [{ name: "闻名", level: 1 }], "下标前移");
   });
 });
 
@@ -606,13 +716,13 @@ describe("var-tree-model：数组元素增删", () => {
 
     // 角色域：数组实例整体缺失时补建
     m.addArrayElement("C1001", "gear");
-    assert.deepEqual((w.characters.C1001.vars as any).gear[0].count, { value: 0, tags: [] });
+    assert.deepEqual(charTree(w)["gear"][0].count, { value: 0, tags: [] });
 
     const bag = childAt(m.buildTree("world"), "bag") as ArrayNode;
     assert.deepEqual(bag.children.map((n) => n.key), ["0", "1"]);
   });
 
-  it("非数组路径拒绝；系统数组走 addRelationEntry", () => {
+  it("非数组路径拒绝；框架数组走 addRelationEntry", () => {
     const m = modelOf(makeWorking());
     assert.throws(() => m.addArrayElement("world", "loc"), /不是结构化数组/);
     assert.throws(() => m.addArrayElement("C1001", "relations"), /addRelationEntry/);
@@ -636,7 +746,7 @@ describe("var-tree-model：数组元素增删", () => {
 // ---------------------------------------------------------------------------
 
 describe("var-tree-model：保存载荷", () => {
-  it("getPayload 返回编辑后的工作副本本体（world = 纯变量树；sys 不经本通道）", () => {
+  it("getPayload 返回编辑后的工作副本本体（两域都是单树；sys 不经本通道）", () => {
     const w = makeWorking();
     const m = modelOf(w);
     const tplBefore = JSON.stringify(w.sys.varsTemplate);
@@ -708,7 +818,7 @@ describe("var-tree-model：附加来源 tags 合并显示（只读）", () => {
 
   it("cid 类别按当前 scope 角色 CID 分发；与实例持有同名按名去重（实例优先）", () => {
     const m = modelOf(makeWorkingWithAttach());
-    // C1001/C1002 各自分发自身 CID；系统分支投影末端同样覆盖
+    // C1001/C1002 各自分发自身 CID；框架末端同样覆盖
     assert.deepEqual(terminalOf(m.buildTree("C1001"), "name").attachTags, [
       { name: "C1001", level: 1 },
       { name: "冷静", level: 5 },
@@ -741,7 +851,7 @@ describe("var-tree-model：附加来源 tags 合并显示（只读）", () => {
     ]);
   });
 
-  it("零泄漏红线：附加来源只作显示——工作副本/保存载荷/侧车与附加前逐字节一致", () => {
+  it("零泄漏红线：附加来源只作显示——工作副本/保存载荷与附加前逐字节一致", () => {
     const w = makeWorkingWithAttach();
     const before = JSON.stringify({ world: w.world, characters: w.characters });
     const m = modelOf(w);
@@ -752,12 +862,10 @@ describe("var-tree-model：附加来源 tags 合并显示（只读）", () => {
     assert.equal(JSON.stringify(m.getPayload()), before, "保存载荷不得含附加来源条目");
     // 编辑实例 tags 后仍不混入附加条目
     m.writeTerminalTags("C1001", "str", [{ name: "暴怒", level: 2 }]);
-    const vars = w.characters.C1001.vars as Record<string, { tags: unknown }>;
-    assert.deepEqual(vars.str!.tags, [{ name: "暴怒", level: 2 }]);
-    assert.deepEqual(w.characters.C1001.systemTags, { name: [{ name: "闻名", level: 2 }] }, "侧车零泄漏");
-    // 除上述实例 tags 编辑外，其余与附加前一致
+    assert.deepEqual(charTree(w)["str"].tags, [{ name: "暴怒", level: 2 }]);
+    // 除上述实例 tags 编辑外，其余与附加前一致（外壳 tags 即唯一存储，无侧车可泄漏）
     const after = JSON.parse(JSON.stringify(m.getPayload())) as any;
-    after.characters.C1001.vars.str.tags = [{ name: "冷静", level: 1 }]; // 还原编辑位再整体比对
+    after.characters.C1001.str.tags = [{ name: "冷静", level: 1 }]; // 还原编辑位再整体比对
     assert.deepEqual(after, JSON.parse(before));
   });
 

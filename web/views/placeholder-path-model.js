@@ -5,9 +5,9 @@
  * ① buildRefMenu = 「引用」级联菜单数据：顶层两大类——「路径」= 落盘四根
  *    events/lores/characters/world 逐级树（容器逐级展开，数组层经 expandArray 按 [*]/下标
  *    展开，characters 根下一段 = cid 字面量或 [*] 轴；tag_list 末端出 值/.tags 两个末端项，
- *    末端止步）；「程序」= 组装源列表 → content/owner 两末端。world/character 根并入系统
- *    声明分支（镜像取自 system-char-decl.js 与本文件 SYSTEM_WORLD_RAW），数组元素 {type}
- *    类型引用内联（成环护断：循环类型展开为空）。
+ *    末端止步）；「程序」= 组装源列表 → content/owner 两末端。characters/world 根并入
+ *    服务端框架声明（框架字段由 GET /api/framework 下发，无本地镜像），数组元素内联元素
+ *    结构直接展开（成环护断：循环类型展开为空）。
  * ② deriveEntrySource = 占位符 source 推导（编辑器保存口径）：扫描条目全部路径调用，
  *    出现组装类路径（{<source>.content}/{<source>.owner}）→ 全部组装路径必须同属一个
  *    source 且不得与落盘根路径混用（违反 = 抛错不提交）；纯落盘根路径/无路径 → undefined
@@ -15,10 +15,9 @@
  * ③ splitPathCalls / joinPathTokens = 模板文本 ↔ 文本/路径 token 序列（chip 序列化基准；
  *    PATH_CALL_RE 为 src/compile/placeholders.ts 同则镜像，存储/校验格式不变）。
  *
- * 镜像常量（原始声明形态，变更需与服务端两侧同步）：
+ * 镜像常量（原始声明形态，变更需与服务端两侧同步；变量根的框架/作者声明由调用方注入）：
  * - EVENTS_ELEMENT_RAW / LORES_ELEMENT_RAW 镜像 src/compile/placeholders.ts
- *   EVENTS_ROOT_DECL / LORES_ROOT_DECL 的数组元素结构（系统固定结构）；
- * - SYSTEM_WORLD_RAW 镜像 src/vars/systemWorld.ts SYSTEM_WORLD_CHILDREN（time 容器）。
+ *   EVENTS_ROOT_DECL / LORES_ROOT_DECL 的数组元素结构（系统固定结构）。
  *
  * 菜单节点三态：
  * - {kind:"endpoint", label, path} 末端项，path = 不含花括号的路径文本（选定即插入 {path}）；
@@ -29,7 +28,6 @@
  *   下标/cid 字面量。
  */
 import { classifyRawDecl, isPlainObject } from "./var-decl-model.js";
-import { SYSTEM_CHAR_DECLS, SYSTEM_CHAR_TYPES } from "./system-char-decl.js";
 
 /** 落盘四根（路径首段即根）。 */
 export const DISK_ROOTS = ["events", "lores", "characters", "world"];
@@ -49,20 +47,6 @@ export const LORES_ELEMENT_RAW = {
   id: "string",
   content: "string",
   enabled: "boolean",
-};
-
-/** world 根系统声明子树镜像（time 容器：时间锚五末端 + periods 时段表；原始声明形态）。 */
-export const SYSTEM_WORLD_RAW = {
-  time: {
-    children: {
-      y: "number",
-      m: "number",
-      d: "number",
-      h: "number",
-      min: "number",
-      periods: { array: { children: { key: "string", from: "number", to: "number" } } },
-    },
-  },
 };
 
 // ---------------------------------------------------------------------------
@@ -120,17 +104,21 @@ function containerChildrenOf(raw) {
 
 /**
  * 引用寻路菜单根级项：顶层两大类——「路径」（落盘四根逐级树，varsTemplate 为
- * characters/world 两根展开基准，null 降级为仅系统分支）与「程序」（组装源列表 →
- * content/owner 两末端）。
+ * characters/world 两根的作者声明基准，framework 为框架声明基准）与「程序」（组装源
+ * 列表 → content/owner 两末端）。
  * @param {object|null|undefined} varsTemplate 当前模式 vars-template 原始声明树
  * @param {readonly string[]} sources 程序组装类 source 封闭枚举（服务端供给）
+ * @param {object|null|undefined} framework GET /api/framework 载荷（{character, world, policies}）
  * @returns {Array<object>} 菜单节点（三态见文件头注释）
  */
-export function buildRefMenu(varsTemplate, sources) {
+export function buildRefMenu(varsTemplate, sources, framework) {
   const template = isPlainObject(varsTemplate) ? varsTemplate : {};
-  const types = { ...SYSTEM_CHAR_TYPES, ...(isPlainObject(template.types) ? template.types : {}) };
-  const worldChildren = { ...SYSTEM_WORLD_RAW, ...containerChildrenOf(template.world) };
-  const charChildren = { ...SYSTEM_CHAR_DECLS, ...containerChildrenOf(template.character) };
+  const fw = isPlainObject(framework) ? framework : {};
+  const types = isPlainObject(template.types) ? template.types : {};
+  const fwWorld = isPlainObject(fw.world) ? fw.world : {};
+  const fwCharacter = isPlainObject(fw.character) ? fw.character : {};
+  const worldChildren = { ...fwWorld, ...containerChildrenOf(template.world) };
+  const charChildren = { ...fwCharacter, ...containerChildrenOf(template.character) };
   const diskItems = [
     {
       kind: "array", label: "events 事件", join: "bracket", axis: "index",

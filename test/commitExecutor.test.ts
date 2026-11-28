@@ -206,11 +206,12 @@ describe("恒冻结（Snapshot 只读化）", () => {
     assert.throws(() => {
       (state.world as Record<string, unknown>)["hack"] = 1;
     }, TypeError);
+    const c1001 = state.characters["C1001"] as unknown as Record<string, { value: unknown }>;
     assert.throws(() => {
-      (state.characters["C1001"] as { timer: number }).timer = 999;
+      c1001["timer"]!.value = 999;
     }, TypeError);
     assert.throws(() => {
-      (state.characters["C1001"]!.location as { name: string }).name = "越界";
+      (c1001["location"] as unknown as Record<string, { value: unknown }>)["name"]!.value = "越界";
     }, TypeError);
     assert.throws(() => {
       (session.snapshot().events as unknown as unknown[]).push({});

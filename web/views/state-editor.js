@@ -56,11 +56,14 @@ export async function openStateEditor({ el, api, getState, trackModal, mountModa
     notifyError("[错误] 当前无活跃会话，无法直接编辑");
     return;
   }
-  // sys 根三件套（树编辑器的只读对拍基准）：档内取数端点；失败按错误行提示不建编辑器
+  // sys 根三件套（作者声明/TAG 附加对拍基准）+ 服务端框架声明（GET /api/framework：
+  // 框架字段原始声明与存在性/修改权策略表，Web 不再持有手写镜像）；失败按错误行提示不建编辑器
   let sys = null;
+  let framework = null;
   try {
-    const sysData = await api("/api/session/state/sys");
+    const [sysData, frameworkData] = await Promise.all([api("/api/session/state/sys"), api("/api/framework")]);
     sys = { varsTemplate: sysData.varsTemplate, varsTags: sysData.varsTags, tagRegistry: sysData.tagRegistry };
+    framework = frameworkData;
   } catch (err) {
     notifyError(`[错误] 读取会话结构信息失败：${err.message}`);
     return;
@@ -100,6 +103,7 @@ export async function openStateEditor({ el, api, getState, trackModal, mountModa
     world: JSON.parse(JSON.stringify(state.world ?? {})),
     characters: JSON.parse(JSON.stringify(state.characters ?? {})),
     sys: JSON.parse(JSON.stringify(sys)),
+    framework: JSON.parse(JSON.stringify(framework ?? {})),
   });
   // scrollHost = modal 滚动容器：整树重渲（chip 增删/高级模式切换等）保持 scrollTop 不跳顶；
   // onEdit = 脏标记（取消确认用）

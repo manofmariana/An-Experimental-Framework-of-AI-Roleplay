@@ -12,7 +12,7 @@
  * - ƒ 开 formula 行内表单（expr = 表达式 + binds 每行 `标识符=路径`；union =
  *   attach paths 每行一个 + sys 项三勾选 get_cid/get_location/get_channel；选「无」
  *   清空），从动末端带「从动」徽记 + formula 可读文本；
- * - character 根的系统声明分支节点带「系统」徽记，全部结构操作（+/×/ƒ）不渲染
+ * - 框架声明节点（服务端下发）带「系统」徽记，全部结构操作（+/×/ƒ）不渲染
  *   （只读展示；模型层对系统路径写操作同样抛错兜底）。
  *
  * createVarsTagsEditor：渲染 vars-tags-model 视图模型——声明树每个节点（含根节点

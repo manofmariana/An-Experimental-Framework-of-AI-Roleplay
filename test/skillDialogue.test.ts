@@ -51,8 +51,10 @@ const PROGRESSION = {
   expPath: "characters.{cid}.exp",
   curve: [{ untilLevel: null, perLevel: 10 }],
   pointsPerLevel: 3,
-  perPoint: 2,
   skillOptions: 2,
+  allocate: {
+    targets: [{ id: "HP", label: "生命", path: "characters.{cid}.stats.HP.origin", mode: { kind: "fixed", value: 2 } }],
+  },
 };
 
 const PAUSE_EVERY_STEP = { everyStep: true, beforeGm: false, afterGm: false, afterProse: false };

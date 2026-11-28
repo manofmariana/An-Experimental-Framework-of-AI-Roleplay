@@ -33,6 +33,30 @@ const TEMPLATE = {
   },
 };
 
+/** 服务端框架声明（GET /api/framework 载荷；菜单的框架字段来源）。 */
+const FRAMEWORK = {
+  character: {
+    cid: "string",
+    name: "string",
+    level: { children: { current: "number", upgraded: "number" } },
+    relations: { array: { children: { cid: "string", name: "string", impression: "string" } } },
+    timer: "number",
+  },
+  world: {
+    time: {
+      children: {
+        y: "number",
+        m: "number",
+        d: "number",
+        h: "number",
+        min: "number",
+        periods: { array: { children: { key: "string", from: "number", to: "number" } } },
+      },
+    },
+  },
+  policies: {},
+};
+
 function endpointsOf(nodes: RefMenuNode[]): string[] {
   return nodes.filter((n): n is RefMenuEndpoint => n.kind === "endpoint").map((n) => n.path);
 }
@@ -75,7 +99,7 @@ function diskItems(roots: RefMenuNode[]): RefMenuNode[] {
 }
 
 test("buildRefMenu：顶层 = 路径/程序两大类；程序 = 组装源列表 → content/owner 两末端", () => {
-  const roots = buildRefMenu(TEMPLATE, SOURCES);
+  const roots = buildRefMenu(TEMPLATE, SOURCES, FRAMEWORK);
   assert.deepEqual(roots.map((n) => n.label), ["路径", "程序"]);
   const program = roots[1] as RefMenuBranch;
   assert.deepEqual(program.children.map((n) => n.label), ["working_set", "cast"]);
@@ -84,7 +108,7 @@ test("buildRefMenu：顶层 = 路径/程序两大类；程序 = 组装源列表 
 });
 
 test("buildRefMenu：路径类 = 落盘四根，events/lores 镜像结构逐级到末端", () => {
-  const roots = diskItems(buildRefMenu(TEMPLATE, SOURCES));
+  const roots = diskItems(buildRefMenu(TEMPLATE, SOURCES, FRAMEWORK));
   assert.equal(roots.length, 4);
   const events = roots[0] as RefMenuArray;
   assert.equal(events.kind, "array");
@@ -107,7 +131,7 @@ test("buildRefMenu：路径类 = 落盘四根，events/lores 镜像结构逐级�
 });
 
 test("expandArray：数字下标与 characters 根 cid 轴", () => {
-  const roots = diskItems(buildRefMenu(TEMPLATE, SOURCES));
+  const roots = diskItems(buildRefMenu(TEMPLATE, SOURCES, FRAMEWORK));
   const events = roots[0] as RefMenuArray;
   assert.deepEqual(endpointsOf(expandArray(events, "3")).at(-1), "events[3].content");
 
@@ -115,7 +139,7 @@ test("expandArray：数字下标与 characters 根 cid 轴", () => {
   assert.equal(chars.join, "dot");
   assert.equal(chars.axis, "cid");
   const star = expandArray(chars, "*");
-  // 系统声明分支并入（cid/name 等）+ 作者子树（items/traits/attachtags/tags）
+  // 框架声明并入（cid/name 等）+ 作者子树（items/traits/attachtags/tags）
   assert.ok(endpointsOf(star).includes("characters.*.cid"));
   assert.ok(endpointsOf(star).includes("characters.*.name"));
   const cid = expandArray(chars, "C1001");
@@ -127,8 +151,8 @@ test("expandArray：数字下标与 characters 根 cid 轴", () => {
   ]);
 });
 
-test("tag_list 末端出 值/.tags 两末端项；类型引用内联；world 系统分支并入", () => {
-  const roots = diskItems(buildRefMenu(TEMPLATE, SOURCES));
+test("tag_list 末端出 值/.tags 两末端项；类型引用内联；world 框架声明（time）并入", () => {
+  const roots = diskItems(buildRefMenu(TEMPLATE, SOURCES, FRAMEWORK));
   const chars = roots[2] as RefMenuArray;
   const star = expandArray(chars, "*");
   const traits = star.find((n) => n.kind === "array" && n.prefix === "characters.*.traits") as RefMenuArray;
@@ -150,8 +174,8 @@ test("tag_list 末端出 值/.tags 两末端项；类型引用内联；world 系
   ]);
 });
 
-test("varsTemplate 缺失降级：events/lores 与系统分支仍可展开", () => {
-  const roots = diskItems(buildRefMenu(null, SOURCES));
+test("varsTemplate 缺失降级：events/lores 与框架声明（characters/world）仍可展开", () => {
+  const roots = diskItems(buildRefMenu(null, SOURCES, FRAMEWORK));
   const chars = roots[2] as RefMenuArray;
   assert.ok(endpointsOf(expandArray(chars, "*")).includes("characters.*.name"));
   const world = roots[3] as RefMenuBranch;
@@ -171,7 +195,7 @@ test("类型引用成环护断：循环类型展开为空", () => {
     },
     types: { node: { children: { next: { array: { type: "node" } }, label: "string" } } },
   };
-  const roots = diskItems(buildRefMenu(cyclic, SOURCES));
+  const roots = diskItems(buildRefMenu(cyclic, SOURCES, FRAMEWORK));
   const chars = roots[2] as RefMenuArray;
   const star = expandArray(chars, "*");
   const links = star.find((n) => n.kind === "array" && n.prefix === "characters.*.links") as RefMenuArray;

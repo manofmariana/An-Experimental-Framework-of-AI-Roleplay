@@ -114,6 +114,42 @@ interface PutCall {
   body: Record<string, unknown>;
 }
 
+/** 框架声明（GET /api/framework 载荷：原始 spec + 存在性/修改权策略表）。 */
+const FRAMEWORK = {
+  character: {
+    cid: "string",
+    name: "string",
+    level: { children: { current: "number", upgraded: "number" } },
+    timer: { valueType: "number", nullable: true },
+    isPlayer: "boolean",
+  },
+  world: {},
+  policies: {
+    character: {
+      cid: { presence: "required", write: "program" },
+      isPlayer: { presence: "required", write: "program" },
+      timer: { presence: "required", write: "program" },
+      name: { presence: "required", write: "free" },
+      level: { presence: "required", write: "free" },
+      "level.current": { presence: "required", write: "free" },
+      "level.upgraded": { presence: "required", write: "free" },
+    },
+    world: {},
+  },
+};
+
+/** 角色实例树（wire = 单树；末端外壳 {value, tags}）。 */
+function characterTree(name: string): Record<string, unknown> {
+  const shell = (value: unknown) => ({ value, tags: [] });
+  return {
+    cid: shell("C1001"),
+    name: shell(name),
+    isPlayer: shell(false),
+    level: { current: shell(1), upgraded: shell(0) },
+    timer: shell(0),
+  };
+}
+
 function harness(options: {
   runId: string | null;
   revision?: number;
@@ -123,8 +159,8 @@ function harness(options: {
   const state: StateEditorState = {
     runId: options.runId,
     revision: options.revision ?? 7,
-    world: { hp: 1 },
-    characters: { C1001: { name: "甲" } },
+    world: { hp: { value: 1, tags: [] } },
+    characters: { C1001: characterTree("甲") },
     events: [{ id: "e1", seq: 1 }],
   };
   const mounted: FakeEl[] = [];
@@ -138,6 +174,10 @@ function harness(options: {
       if (path === "/api/session/state/sys" && method === "GET") {
         // 结构信息取数（树编辑器只读对拍基准）
         return { varsTemplate: { world: { children: {} }, character: { children: {} } }, varsTags: { world: {}, character: {} }, tagRegistry: {}, baseRevision: 7 };
+      }
+      if (path === "/api/framework" && method === "GET") {
+        // 框架声明取数（框架字段声明 + 写权策略；Web 不持有本地镜像）
+        return FRAMEWORK;
       }
       puts.push({ path, method, body: body as Record<string, unknown> });
       if (options.apiError) throw options.apiError;
@@ -212,8 +252,8 @@ describe("状态编辑器：打开捕获与保存语义", () => {
     assert.equal(h.puts[0]!.path, "/api/session/state");
     assert.equal(h.puts[0]!.method, "PUT");
     assert.equal(h.puts[0]!.body.baseRevision, 7); // 捕获的 baseRevision 上送
-    assert.deepEqual(h.puts[0]!.body.world, { hp: 1 }); // 无编辑 → 工作副本原样上送
-    assert.deepEqual(h.puts[0]!.body.characters, { C1001: { name: "甲" } });
+    assert.deepEqual(h.puts[0]!.body.world, { hp: { value: 1, tags: [] } }); // 无编辑 → 工作副本原样上送
+    assert.deepEqual(h.puts[0]!.body.characters, { C1001: characterTree("甲") });
     // 保存成功不关窗：行内提示「已保存」、注册表仍持有、保存钮恢复可用
     assert.equal(overlay.isConnected, true);
     assert.equal(h.closers.size, 1);
@@ -336,7 +376,7 @@ describe("状态编辑器：打开捕获与保存语义", () => {
 // 工作副本未保存修改；调度字段解锁、cid/isPlayer 恒只读；事件页不受影响。
 // ---------------------------------------------------------------------------
 
-/** 切到角色 C1001 作用域（系统分支字段在角色树）。 */
+/** 切到角色 C1001 作用域（框架字段在角色树）。 */
 function selectCharScope(overlay: FakeEl, cid: string): void {
   const select = findByClass(overlay, "vte-scope");
   select.value = cid;
@@ -416,8 +456,11 @@ describe("状态编辑器：高级模式（修改系统变量）", () => {
     await findByText(overlay, "button", "保存").onclick!();
     assert.equal(h.puts.length, 1);
     const chars = h.puts[0]!.body.characters as Record<string, Record<string, unknown>>;
-    assert.equal(chars["C1001"]!["timer"], 300);
-    assert.deepEqual(chars["C1001"]!["level"], { current: 2, upgraded: 0 });
+    assert.deepEqual(chars["C1001"]!["timer"], { value: 300, tags: [] }, "外壳 value 原位改（无侧车）");
+    assert.deepEqual(chars["C1001"]!["level"], {
+      current: { value: 2, tags: [] },
+      upgraded: { value: 0, tags: [] },
+    });
   });
 
   it("开关本身不置脏（打开/关闭不产生未保存修改提示）", async () => {

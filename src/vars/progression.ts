@@ -17,8 +17,8 @@ import { isTerminalInstance } from "./tree.js";
  * - curve：分段线性累计表——每段声明「到 untilLevel 为止，每级多少经验」，
  *   起始 1 级（0 经验）；一级一阈值 = 每段只覆盖一级；末段 null = 无上限；
  * - allocate：配置驱动的加点目标表——每个目标 = id + 绝对路径（与 expPath 同形） + 每点增量模式
- *   （fixed 固定值 / dice 掷骰公式）与可选启用门槛（等级 / tags 池）；缺省按
- *   stats 子树下所有名为 origin 的 number 末端展开，此时 perPoint 决定每点增量；
+ *   （fixed 固定值 / dice 掷骰公式）与可选启用门槛（等级 / tags 池）；缺省 = 无目标
+ *   （加点目标表的唯一来源，不按 stats 子树推导）；
  * - skillOptions（缺省 3）：升级时生成几个技能候选，0 = 不做技能流程；
  *   skillChoices（缺省 1，当前只支持 1）：从候选里选几个；
  * - 缺文件 = 无升级机制（expPath/curve 都缺 = 纯事件式等级，仅点数按级发放）。
@@ -77,9 +77,7 @@ export const ProgressionConfigSchema = z
     curve: z.array(ProgressionSegmentSchema).min(1).optional(),
     /** 每升一级发放的可分配点数 */
     pointsPerLevel: z.number().finite().nonnegative().default(3),
-    /** 旧版每点增量（仅 allocate 缺省的 legacy 展开使用；显式目标表不看它） */
-    perPoint: z.number().finite().positive().default(1),
-    /** 加点目标表（缺省 = 按 stats 子树的 origin 末端展开） */
+    /** 加点目标表（缺省 = 无目标） */
     allocate: AllocateConfigSchema.optional(),
     /** 降级语义：keep = upgraded 不随 current 下降（不重发）；regrant = 跟随下降（重修可重发） */
     downgrade: z.enum(["keep", "regrant"]).default("keep"),
@@ -111,7 +109,7 @@ export interface CompiledAllocTarget {
 export interface CompiledProgression extends Omit<ProgressionConfig, "allocate"> {
   /** 经验末端的角色根内相对路径；无经验模式缺省 */
   expVarsPath?: string;
-  /** 加点目标表（永远存在；allocate 缺省时按 legacy 口径展开） */
+  /** 加点目标表（永远存在；缺 allocate = 空表 = 无目标） */
   allocate: CompiledAllocTarget[];
 }
 
@@ -127,10 +125,7 @@ export function compileProgression(raw: unknown, template: VarsTemplate): Compil
   const { allocate: allocateConfig, ...rest } = cfg;
   const out: CompiledProgression = {
     ...rest,
-    allocate:
-      allocateConfig === undefined
-        ? legacyAllocTargets(template, cfg.perPoint)
-        : compileAllocTargets(allocateConfig, template),
+    allocate: allocateConfig === undefined ? [] : compileAllocTargets(allocateConfig, template),
   };
   if (cfg.expPath === undefined) {
     if (cfg.curve !== undefined) validateCurve(cfg.curve);
@@ -220,45 +215,6 @@ function normalizeGate(gate: AllocGateConfig): AllocGate {
     tags: gate.tags ?? [],
     ...(gate.minLevel !== undefined ? { minLevel: gate.minLevel } : {}),
   };
-}
-
-/** legacy 展开：stats 子树下所有名为 origin 的 number 末端（递归容器，跳过数组），id = stats 相对路径。 */
-function legacyAllocTargets(template: VarsTemplate, perPoint: number): CompiledAllocTarget[] {
-  const stats = template.characterVars.children["stats"];
-  if (stats === undefined || stats.kind !== "container") return [];
-  const out: CompiledAllocTarget[] = [];
-  collectLegacyTargets(stats, [], perPoint, out);
-  return out;
-}
-
-function collectLegacyTargets(
-  node: ContainerDecl,
-  trail: readonly string[],
-  perPoint: number,
-  out: CompiledAllocTarget[],
-): void {
-  for (const [key, child] of Object.entries(node.children)) {
-    if (child.kind === "container") {
-      collectLegacyTargets(child, [...trail, key], perPoint, out);
-      continue;
-    }
-    if (
-      key !== "origin" ||
-      child.kind !== "terminal" ||
-      child.valueType !== "number" ||
-      child.formula !== undefined ||
-      trail.length === 0
-    ) {
-      continue;
-    }
-    const id = trail.join(".");
-    out.push({
-      id,
-      path: `characters.{cid}.stats.${id}.origin`,
-      label: id,
-      mode: { kind: "fixed", value: perPoint },
-    });
-  }
 }
 
 function validateCurve(curve: readonly z.infer<typeof ProgressionSegmentSchema>[]): void {

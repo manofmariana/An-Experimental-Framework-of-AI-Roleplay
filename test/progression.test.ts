@@ -56,7 +56,6 @@ const CONFIG = {
   expPath: "characters.{cid}.exp",
   curve: CURVE,
   pointsPerLevel: 3,
-  perPoint: 1,
   downgrade: "keep",
 };
 
@@ -89,19 +88,13 @@ describe("经验曲线：等级内相对经验", () => {
 });
 
 describe("加点目标表", () => {
-  it("缺 allocate = legacy 展开 stats 子树的 origin 末端（perPoint 为每点增量）", () => {
-    const cfg = compileProgression({ ...CONFIG, perPoint: 2 }, templateWithExp());
-    assert.deepEqual(cfg.allocate, [
-      { id: "HP", path: "characters.{cid}.stats.HP.origin", label: "HP", mode: { kind: "fixed", value: 2 } },
-      { id: "magic.fire", path: "characters.{cid}.stats.magic.fire.origin", label: "magic.fire", mode: { kind: "fixed", value: 2 } },
-    ]);
+  it("缺 allocate = 无目标（不再按 stats 子树的 origin 展开）", () => {
+    assert.deepEqual(compileProgression(CONFIG, templateWithExp()).allocate, []);
+    assert.deepEqual(compileProgression(CONFIG, templateWithDerivedOrigin()).allocate, []);
   });
 
-  it("legacy 展开跳过从动 origin（不可写目标）", () => {
-    const cfg = compileProgression(CONFIG, templateWithDerivedOrigin());
-    assert.deepEqual(cfg.allocate, [
-      { id: "HP", path: "characters.{cid}.stats.HP.origin", label: "HP", mode: { kind: "fixed", value: 1 } },
-    ]);
+  it("perPoint 不再是配置键：出现即严格 schema 拒绝（allocate.targets 是唯一来源）", () => {
+    assert.throws(() => compileProgression({ ...CONFIG, perPoint: 2 }, templateWithExp()), /Unrecognized/);
   });
 
   it("显式 targets：label/mode 缺省补齐，dice 公式编译为无变量闭包，gate 规范化", () => {
@@ -282,7 +275,7 @@ describe("progression 配置校验", () => {
     const cfg = compileProgression(CONFIG, templateWithExp());
     assert.equal(cfg.expVarsPath, "exp");
     assert.equal(cfg.pointsPerLevel, 3);
-    assert.equal(cfg.perPoint, 1);
+    assert.deepEqual(cfg.allocate, [], "缺 allocate = 无目标");
     assert.equal(cfg.downgrade, "keep");
     assert.equal(cfg.skillOptions, 3, "技能候选数缺省 3");
     assert.equal(cfg.skillChoices, 1, "二次选择缺省 1");

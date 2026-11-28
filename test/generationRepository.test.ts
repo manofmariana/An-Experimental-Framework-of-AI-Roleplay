@@ -21,6 +21,7 @@ import {
   buildTagsPool,
   buildWorldTree,
 } from "./builders/index.js";
+import { defaultWorldTimeInstance } from "../src/vars/systemWorld.js";
 import { tempDir } from "./harness/tempDir.js";
 
 // ---------------------------------------------------------------------------
@@ -687,6 +688,23 @@ describe("存档迁移 30 → 31（单树化）", () => {
     assert.equal(progression["perPoint"], undefined);
     assert.deepEqual(progression["allocate"], { targets: [] });
     assert.equal(progression["expPath"], "characters.{cid}.exp");
+  });
+
+  it("world.time 已存在但缺 periods：补默认时段（白天/夜晚），其余时间锚原样保留", () => {
+    const dir = legacyRunDir();
+    writeLegacyGeneration(dir, (files) => {
+      const world = (files.world as { world: Record<string, any> }).world;
+      delete world["time"]["periods"];
+      world["time"]["h"] = { value: 7, tags: [] }; // 锚值非缺省：迁移不得覆盖
+    });
+    const save = new GenerationRepository(dir).loadCurrent().save;
+    const time = save.world["time"] as Record<string, any>;
+    assert.deepEqual(
+      time["periods"],
+      (defaultWorldTimeInstance() as Record<string, any>)["periods"],
+      "缺 periods 补装配期默认时段",
+    );
+    assert.equal(time["h"].value, 7, "已有时间锚不被默认值覆盖");
   });
 
   it("历史 changes：path 去 .vars.、裸值 → 外壳（tags = 末端当前 tags），可反向回放", () => {

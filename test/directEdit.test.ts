@@ -67,9 +67,47 @@ function makeSession(
   return { session, dir: path.join(h.saveDir, runId) };
 }
 
-/** 深拷贝当前 {world, characters} 作为编辑底本（保持角色集合一致）。 */
+/** 深拷贝当前 {world, characters} 作为编辑底本（保持角色集合一致；characters = 单树）。 */
 function stateClone(session: GameSession): { world: Record<string, unknown>; characters: Record<string, Record<string, unknown>> } {
   return JSON.parse(JSON.stringify(session.getState())) as never;
+}
+
+type Tree = Record<string, unknown>;
+
+/** 树内末端外壳（缺失即建；外壳 = {value, tags}）。 */
+function leafAt(tree: Tree, rel: string): { value: unknown; tags: unknown[] } {
+  const segs = rel.split(".");
+  let node: Tree = tree;
+  for (const seg of segs.slice(0, -1)) {
+    const next = node[seg];
+    if (next === null || typeof next !== "object" || Array.isArray(next)) {
+      node[seg] = {};
+    }
+    node = node[seg] as Tree;
+  }
+  const key = segs[segs.length - 1]!;
+  const cur = node[key];
+  if (cur !== null && typeof cur === "object" && Object.hasOwn(cur, "value")) {
+    return cur as { value: unknown; tags: unknown[] };
+  }
+  const shell = { value: cur, tags: [] as unknown[] };
+  node[key] = shell;
+  return shell;
+}
+
+/** 树内末端写值（直编载荷 = 单树；外壳 value 原位改）。 */
+function writeLeaf(tree: Tree, rel: string, value: unknown): void {
+  leafAt(tree, rel).value = value;
+}
+
+/** 树内末端值读取。 */
+function readLeaf(tree: Tree, rel: string): unknown {
+  return leafAt(tree, rel).value;
+}
+
+/** 树内末端外壳 tags 写入（TAG 挂载位 = 外壳 tags，唯一存储）。 */
+function writeTags(tree: Tree, rel: string, tags: unknown[]): void {
+  leafAt(tree, rel).tags = tags;
 }
 
 describe("applyDirectEdit（状态栏直接编辑）", () => {
@@ -77,19 +115,20 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
     const { session, dir } = makeSession("vars");
     const { world, characters } = stateClone(session);
     world["hp"] = 42;
-    (characters["C1001"] as { name: string }).name = "新名字";
-    (characters["C1001"] as { level: { current: number } }).level.current = 3;
+    writeLeaf(characters["C1001"]!, "name", "新名字");
+    writeLeaf(characters["C1001"]!, "level.current", 3);
 
     session.applyDirectEdit({ world, characters });
 
     const after = session.getState() as {
       world: Record<string, unknown>;
-      characters: Record<string, { name: string; level: { current: number } }>;
+      characters: Record<string, Tree>;
     };
     // 直编世界变量经模板 normalize 落为末端外壳 {value, tags}
     assert.equal((after.world["hp"] as { value: unknown }).value, 42);
-    assert.equal(after.characters["C1001"]!.name, "新名字");
-    assert.equal(after.characters["C1001"]!.level.current, 3);
+    assert.equal(readLeaf(after.characters["C1001"]!, "name"), "新名字");
+    assert.equal(readLeaf(after.characters["C1001"]!, "level.current"), 3);
+    assert.deepEqual(after.characters["C1001"]!["name"], { value: "新名字", tags: [] }, "载荷本身就是树");
 
     // 持久化：从磁盘 loadCurrent 读回（存档 v6：唯一读盘口径）
     const loaded = new GenerationRepository(dir).loadCurrent();
@@ -161,6 +200,13 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
     const extraChars = JSON.parse(JSON.stringify(characters)) as Record<string, unknown>;
     extraChars["C9999"] = extraChars["C1001"];
     assert.throws(() => session.applyDirectEdit({ characters: extraChars }), /不增删角色/);
+    // 载荷必须是单树：旧 typed 顶层 / vars 层 / systemTags 键一律拒（不再有兼容转换）
+    const legacyLayer = JSON.parse(JSON.stringify(characters)) as Record<string, Tree>;
+    (legacyLayer["C1001"] as Tree)["vars"] = {};
+    assert.throws(() => session.applyDirectEdit({ characters: legacyLayer }), /vars/);
+    const legacySidecar = JSON.parse(JSON.stringify(characters)) as Record<string, Tree>;
+    (legacySidecar["C1001"] as Tree)["systemTags"] = {};
+    assert.throws(() => session.applyDirectEdit({ characters: legacySidecar }), /systemTags/);
 
     // 未落盘：三个核心文件逐字节不变（无新 Generation）；运行态也不变
     assert.equal(fs.readFileSync(path.join(dir, "CURRENT"), "utf8").trim(), path.basename(genDir));
@@ -179,62 +225,50 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
     session.applyDirectEdit({ world }); // 不再抛错
   });
 
-  it("直编写系统末端 tags 侧车：写后投影可读、注册名/分支校验、回溯还原", async () => {
-    const { session } = makeSession("system-tags", { pause: { ...NO_PAUSE, afterGm: true } });
+  it("直编写末端外壳 tags（唯一 TAG 存储）：写后可读、名称校验、未声明键拒绝、回溯还原", async () => {
+    const { session } = makeSession("shell-tags", { pause: { ...NO_PAUSE, afterGm: true } });
     await session.continuePipeline(); // seq1 C1001 → 停等玩家
     await session.handlePlayerInput("玩家行动"); // seq2 玩家 → seq3 GM → GM 后停
 
-    // 写侧车：name 挂 aud（harness 注册表 system 条目之一）
+    // 写外壳 tags：name 挂 aud（harness 注册表 system 条目之一）
     const edit = stateClone(session);
-    (edit.characters["C1001"] as { systemTags: Record<string, unknown> }).systemTags = {
-      name: [{ name: "aud", level: 2 }],
-    };
+    writeTags(edit.characters["C1001"]!, "name", [{ name: "aud", level: 2 }]);
     session.applyDirectEdit({ characters: edit.characters });
-    // 写后读侧可读：系统末端外壳 tags 物化为 typed 视图的 systemTags
-    const written = (session.getState() as unknown as { characters: Record<string, { systemTags: unknown }> })
-      .characters["C1001"]!;
-    assert.deepEqual(written.systemTags, { name: [{ name: "aud", level: 2 }] });
+    const written = (session.getState() as unknown as { characters: Record<string, Tree> }).characters["C1001"]!;
+    assert.deepEqual(written["name"], { value: "甲", tags: [{ name: "aud", level: 2 }] }, "tags 落在外壳上");
 
-    // 校验：未知 CID（CID 形态名按 cid 类别判定）/ 系统分支外路径 拒绝（不落盘）
+    // 校验：未知 CID（CID 形态名按 cid 类别判定）拒绝；未声明键整体拒绝（树对拍）
     const badName = stateClone(session);
-    (badName.characters["C1001"] as { systemTags: unknown }).systemTags = { name: [{ name: "C9999", level: 1 }] };
+    writeTags(badName.characters["C1001"]!, "name", [{ name: "C9999", level: 1 }]);
     assert.throws(() => session.applyDirectEdit({ characters: badName.characters }), /未注册 TAG 名 "C9999"/);
     const badPath = stateClone(session);
-    (badPath.characters["C1001"] as { systemTags: unknown }).systemTags = { hp: [] };
-    assert.throws(() => session.applyDirectEdit({ characters: badPath.characters }), /不在系统分支内/);
+    (badPath.characters["C1001"] as Tree)["not_declared"] = { value: 1, tags: [] };
+    assert.throws(() => session.applyDirectEdit({ characters: badPath.characters }), /未声明的键/);
 
-    // 回溯还原：侧车随 seq3 的 effects 段一并反转
+    // 回溯还原：外壳 tags 随 seq3 的 effects 段一并反转
     session.rollbackTo(2);
-    const restored = (session.getState() as unknown as { characters: Record<string, { systemTags: unknown }> })
-      .characters["C1001"]!;
-    assert.deepEqual(restored.systemTags, {});
+    const restored = (session.getState() as unknown as { characters: Record<string, Tree> }).characters["C1001"]!;
+    assert.deepEqual(leafAt(restored, "name").tags, []);
   });
 
-  it("cid 类别判定同口径：直编写系统末端 tags 与 vars 外壳 tags 现存 CID 成功、未知 CID 拒绝", () => {
+  it("cid 类别判定同口径：框架末端与作者末端的外壳 tags 挂现存 CID 成功、未知 CID 拒绝", () => {
     const { session } = makeSession("cid-tags");
-    // 系统末端侧车 + vars 末端外壳同挂现存角色 CID（cid 类别已声明 ∧ 实例存在）
+    // 框架末端（name）+ 作者末端（attachtags）外壳同挂现存角色 CID（cid 类别已声明 ∧ 实例存在）
     const edit = stateClone(session);
-    const c1001 = edit.characters["C1001"] as {
-      systemTags: Record<string, unknown>;
-      vars: Record<string, unknown>;
-    };
-    c1001.systemTags = { name: [{ name: "C1001", level: 1 }] };
-    c1001.vars = { attachtags: { value: [], tags: [{ name: "C0", level: 3 }] } };
+    const c1001 = edit.characters["C1001"]!;
+    writeTags(c1001, "name", [{ name: "C1001", level: 1 }]);
+    writeTags(c1001, "attachtags", [{ name: "C0", level: 3 }]);
     session.applyDirectEdit({ characters: edit.characters });
-    const after = session.getState() as unknown as {
-      characters: Record<string, { systemTags: unknown; vars: Record<string, { tags: unknown }> }>;
-    };
-    assert.deepEqual(after.characters["C1001"]!.systemTags, { name: [{ name: "C1001", level: 1 }] });
-    assert.deepEqual(after.characters["C1001"]!.vars["attachtags"]!.tags, [{ name: "C0", level: 3 }]);
+    const after = (session.getState() as unknown as { characters: Record<string, Tree> }).characters["C1001"]!;
+    assert.deepEqual(leafAt(after, "name").tags, [{ name: "C1001", level: 1 }]);
+    assert.deepEqual(leafAt(after, "attachtags").tags, [{ name: "C0", level: 3 }]);
 
-    // 未知 CID：侧车与 vars 外壳 tags 同口径拒绝（防手误，不落盘）
-    const badSidecar = stateClone(session);
-    (badSidecar.characters["C1001"] as { systemTags: unknown }).systemTags = { name: [{ name: "C9999", level: 1 }] };
-    assert.throws(() => session.applyDirectEdit({ characters: badSidecar.characters }), /未注册 TAG 名 "C9999"/);
+    // 未知 CID：框架末端与作者末端外壳 tags 同口径拒绝（防手误，不落盘）
+    const badFramework = stateClone(session);
+    writeTags(badFramework.characters["C1001"]!, "name", [{ name: "C9999", level: 1 }]);
+    assert.throws(() => session.applyDirectEdit({ characters: badFramework.characters }), /未注册 TAG 名 "C9999"/);
     const badShell = stateClone(session);
-    (badShell.characters["C1001"] as { vars: Record<string, unknown> }).vars = {
-      attachtags: { value: [], tags: [{ name: "C9999", level: 1 }] },
-    };
+    writeTags(badShell.characters["C1001"]!, "attachtags", [{ name: "C9999", level: 1 }]);
     assert.throws(() => session.applyDirectEdit({ characters: badShell.characters }), /未注册 TAG 名 "C9999"/);
   });
 
@@ -243,12 +277,15 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
     const phaseBefore = session.pipelineInfo.phase;
     const { characters } = stateClone(session);
     // 玩家 timer 最大 → 下一个行动者本应是 C1001；但 timer = 仅程序字段，直编拒绝
-    (characters["C0"] as { timer: number }).timer = 99999;
-    (characters["C1001"] as { timer: number }).timer = 0;
+    writeLeaf(characters["C0"]!, "timer", 99999);
+    writeLeaf(characters["C1001"]!, "timer", 0);
     assert.throws(() => session.applyDirectEdit({ characters }), /仅程序字段.*C0\.timer/);
     // 零副作用：phase 与 timer 均不变
     assert.equal(session.pipelineInfo.phase, phaseBefore);
-    assert.notEqual((session.getState().characters["C0"] as { timer: number }).timer, 99999);
+    assert.notEqual(
+      readLeaf((session.getState().characters as Record<string, Tree>)["C0"]!, "timer"),
+      99999,
+    );
   });
 });
 
@@ -261,10 +298,13 @@ describe("直编调度变量：仅程序字段拒绝，自由 initiative 换序�
 
     for (const field of ["acted", "timer", "group", "channel", "action_used", "appearance"] as const) {
       const edit = stateClone(session);
-      const c1001 = edit.characters["C1001"] as Record<string, unknown>;
-      const current = c1001[field];
-      c1001[field] =
-        typeof current === "boolean" ? !current : typeof current === "number" ? current + 7 : current === null ? 7 : 1;
+      const c1001 = edit.characters["C1001"]!;
+      const current = readLeaf(c1001, field);
+      writeLeaf(
+        c1001,
+        field,
+        typeof current === "boolean" ? !current : typeof current === "number" ? current + 7 : current === null ? 7 : 1,
+      );
       assert.throws(() => session.applyDirectEdit({ characters: edit.characters }), /仅程序字段/, field);
     }
     // world.time 整棵子树 = 仅程序：直编同样拒绝
@@ -281,11 +321,11 @@ describe("直编调度变量：仅程序字段拒绝，自由 initiative 换序�
     assert.equal(session.pipelineInfo.phase, "await_character"); // C0=10 / C1001=25 → C1001 先
 
     const edit = stateClone(session);
-    const c0 = edit.characters["C0"] as { initiative: { value: number; group: number } };
-    const c1 = edit.characters["C1001"] as { initiative: { value: number; group: number } };
-    const v = c0.initiative.value;
-    c0.initiative.value = c1.initiative.value;
-    c1.initiative.value = v;
+    const c0 = edit.characters["C0"]!;
+    const c1 = edit.characters["C1001"]!;
+    const v = readLeaf(c0, "initiative.value");
+    writeLeaf(c0, "initiative.value", readLeaf(c1, "initiative.value"));
+    writeLeaf(c1, "initiative.value", v);
     session.applyDirectEdit({ characters: edit.characters });
 
     assert.equal(session.pipelineInfo.phase, "await_player"); // 换序后 C0=25 先行动
@@ -300,11 +340,11 @@ describe("直编调度变量：仅程序字段拒绝，自由 initiative 换序�
 
     // 直编换序：C1001=25 排到玩家之前
     const edit = stateClone(session);
-    const c0 = edit.characters["C0"] as { initiative: { value: number; group: number } };
-    const c1 = edit.characters["C1001"] as { initiative: { value: number; group: number } };
-    const v = c0.initiative.value;
-    c0.initiative.value = c1.initiative.value;
-    c1.initiative.value = v;
+    const c0 = edit.characters["C0"]!;
+    const c1 = edit.characters["C1001"]!;
+    const v = readLeaf(c0, "initiative.value");
+    writeLeaf(c0, "initiative.value", readLeaf(c1, "initiative.value"));
+    writeLeaf(c1, "initiative.value", v);
     session.applyDirectEdit({ characters: edit.characters });
 
     // 编辑提交完成后的下一次权限检查必须立即得到新顺序：旧 await_player 不得放行
@@ -607,34 +647,33 @@ describe("直编系统变量值（高级模式）：池重算与身份字段闸"
   it("直编自由字段 bonus/level/omniscience/location 提交成功，tags 池随模板重算并落盘；timer/channel 拒绝", () => {
     const { session, dir } = makeSession("advanced-pool");
     const { characters } = stateClone(session);
-    const c1001 = characters["C1001"] as Record<string, any>;
-    c1001["bonus"] = 3;
-    c1001["level"] = { current: 3, upgraded: 1 };
-    c1001["omniscience"] = 4;
-    c1001["location"] = { name: "loc_B", level: 2 };
+    const c1001 = characters["C1001"]!;
+    writeLeaf(c1001, "bonus", 3);
+    writeLeaf(c1001, "level.current", 3);
+    writeLeaf(c1001, "level.upgraded", 1);
+    writeLeaf(c1001, "omniscience", 4);
+    writeLeaf(c1001, "location.name", "loc_B");
+    writeLeaf(c1001, "location.level", 2);
 
     session.applyDirectEdit({ characters });
 
-    const after = session.getState() as unknown as {
-      characters: Record<string, { bonus: number; level: unknown; omniscience: number; location: unknown }>;
-    };
+    const after = session.getState() as unknown as { characters: Record<string, Tree> };
     const got = after.characters["C1001"]!;
-    assert.equal(got.bonus, 3);
-    assert.deepEqual(got.level, { current: 3, upgraded: 1 });
-    assert.equal(got.omniscience, 4);
-    assert.deepEqual(got.location, { name: "loc_B", level: 2 });
+    assert.equal(readLeaf(got, "bonus"), 3);
+    assert.deepEqual(got["level"], { current: { value: 3, tags: [] }, upgraded: { value: 1, tags: [] } });
+    assert.equal(readLeaf(got, "omniscience"), 4);
+    assert.deepEqual(got["location"], { name: { value: "loc_B", tags: [] }, level: { value: 2, tags: [] } });
     // 池 = attachtags ∪ cid ∪ 新地点 ∪ upgrade（等级差）∪ bonus（余额）
-    const pool = (after.characters as unknown as Record<string, { vars: { tags: { value: string[] } } }>)["C1001"]!.vars
-      .tags.value;
+    const pool = readLeaf(got, "tags") as string[];
     for (const name of ["loc_B", "C1001", "upgrade", "bonus"]) assert.ok(pool.includes(name), `池缺 ${name}：${pool.join(",")}`);
     assert.ok(!pool.includes("loc_A"), "旧地点应离开池");
 
-    // 仅程序字段：直编拒绝（typed 字段写入路径）
+    // 仅程序字段：直编拒绝（树末端值通道）
     const timerEdit = stateClone(session);
-    (timerEdit.characters["C1001"] as { timer: number }).timer = 321;
+    writeLeaf(timerEdit.characters["C1001"]!, "timer", 321);
     assert.throws(() => session.applyDirectEdit({ characters: timerEdit.characters }), /仅程序字段.*timer/);
     const channelEdit = stateClone(session);
-    (channelEdit.characters["C1001"] as { channel: number }).channel = 7;
+    writeLeaf(channelEdit.characters["C1001"]!, "channel", 7);
     assert.throws(() => session.applyDirectEdit({ characters: channelEdit.characters }), /仅程序字段.*channel/);
 
     // 落盘后全角色池与档内模板重算逐名一致（提交边界安全网同口径）
@@ -652,16 +691,16 @@ describe("直编系统变量值（高级模式）：池重算与身份字段闸"
       ["world.json", "characters.json", "events.json"].map((f) => [f, fs.readFileSync(path.join(genDir, f), "utf8")]),
     );
 
-    const cidEdit = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Record<string, unknown>> };
-    cidEdit.characters["C1001"]!["cid"] = "C9999";
+    const cidEdit = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Tree> };
+    writeLeaf(cidEdit.characters["C1001"]!, "cid", "C9999");
     assert.throws(() => session.applyDirectEdit({ characters: cidEdit.characters }), /不可修改角色 "C1001" 的 cid/);
 
-    const npcPlayer = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Record<string, unknown>> };
-    npcPlayer.characters["C1001"]!["isPlayer"] = true;
+    const npcPlayer = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Tree> };
+    writeLeaf(npcPlayer.characters["C1001"]!, "isPlayer", true);
     assert.throws(() => session.applyDirectEdit({ characters: npcPlayer.characters }), /不可修改角色 "C1001" 的 isPlayer/);
 
-    const playerOff = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Record<string, unknown>> };
-    playerOff.characters["C0"]!["isPlayer"] = false;
+    const playerOff = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Tree> };
+    writeLeaf(playerOff.characters["C0"]!, "isPlayer", false);
     assert.throws(() => session.applyDirectEdit({ characters: playerOff.characters }), /不可修改角色 "C0" 的 isPlayer/);
 
     // 零副作用：draft 丢弃，live/revision/磁盘 Generation 三不变
@@ -679,12 +718,12 @@ describe("直编系统变量值（高级模式）：池重算与身份字段闸"
     const snapshot = JSON.parse(JSON.stringify(session.getState())) as unknown;
     const revBefore = session.revision;
 
-    const emptyName = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Record<string, unknown>> };
-    emptyName.characters["C1001"]!["location"] = { name: "", level: 1 };
+    const emptyName = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Tree> };
+    writeLeaf(emptyName.characters["C1001"]!, "location.name", "");
     assert.throws(() => session.applyDirectEdit({ characters: emptyName.characters }), /location\.name.*非空字符串/);
 
-    const negLevel = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Record<string, unknown>> };
-    negLevel.characters["C1001"]!["location"] = { name: "loc_A", level: -1 };
+    const negLevel = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Tree> };
+    writeLeaf(negLevel.characters["C1001"]!, "location.level", -1);
     assert.throws(() => session.applyDirectEdit({ characters: negLevel.characters }), /location\.level.*非负有限数值/);
 
     assert.equal(session.revision, revBefore);
@@ -703,17 +742,20 @@ describe("直编系统变量值（高级模式）：池重算与身份字段闸"
     );
     const { session } = makeSession("no-points", { worldId });
     const { characters } = stateClone(session);
-    const c0 = characters["C0"] as Record<string, any>;
-    c0["level"] = { current: 4, upgraded: 1 };
-    c0["bonus"] = 2;
+    const c0 = characters["C0"]!;
+    writeLeaf(c0, "level.current", 4);
+    writeLeaf(c0, "level.upgraded", 1);
+    writeLeaf(c0, "bonus", 2);
 
     session.applyDirectEdit({ characters });
 
-    const after = session.getState() as unknown as { characters: Record<string, { level: unknown; bonus: number }> };
-    assert.deepEqual(after.characters["C0"]!.level, { current: 4, upgraded: 1 });
-    assert.equal(after.characters["C0"]!.bonus, 2, "直编升级不按曲线发点（只写账本原值）");
-    const pool = (session.getState().characters as unknown as Record<string, { vars: { tags: { value: string[] } } }>)["C0"]!
-      .vars.tags.value;
+    const after = session.getState() as unknown as { characters: Record<string, Tree> };
+    assert.deepEqual(after.characters["C0"]!["level"], {
+      current: { value: 4, tags: [] },
+      upgraded: { value: 1, tags: [] },
+    });
+    assert.equal(readLeaf(after.characters["C0"]!, "bonus"), 2, "直编升级不按曲线发点（只写账本原值）");
+    const pool = readLeaf(after.characters["C0"]!, "tags") as string[];
     assert.ok(pool.includes("upgrade"), `level.current > upgraded 应并入 upgrade TAG：${pool.join(",")}`);
   });
 });
@@ -752,16 +794,14 @@ describe("直编必须有节点（required）：删除拒绝、装配缺失拒�
     const before = JSON.parse(JSON.stringify(session.getState())) as unknown;
 
     const deleteContainer = stateClone(session);
-    const containerVars = deleteContainer.characters["C1001"]!.vars as Record<string, unknown>;
-    delete containerVars["quest"];
+    delete deleteContainer.characters["C1001"]!["quest"];
     assert.throws(
       () => session.applyDirectEdit({ characters: deleteContainer.characters }),
       /必须有字段缺失.*characters\.C1001\.quest/,
     );
 
     const deleteTerminal = stateClone(session);
-    const terminalVars = deleteTerminal.characters["C1001"]!.vars as Record<string, unknown>;
-    delete (terminalVars["quest"] as Record<string, unknown>)["title"];
+    delete (deleteTerminal.characters["C1001"]!["quest"] as Tree)["title"];
     assert.throws(
       () => session.applyDirectEdit({ characters: deleteTerminal.characters }),
       /必须有字段缺失.*characters\.C1001\.quest\.title/,

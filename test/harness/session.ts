@@ -18,7 +18,8 @@ import {
   type SessionOptions,
 } from "../../src/application/sessionFactory.js";
 import { packPromptsDir } from "../../src/resources/worldRepository.js";
-import type { CharacterState } from "../../src/truth/charactersStore.js";
+import type { CharacterState, CharacterTree } from "../../src/truth/charactersStore.js";
+import { characterStateOf } from "../builders/index.js";
 import type { ActionDefinition } from "../../src/truth/actionsStore.js";
 import { PROMPT_TEMPLATE_IDS, PromptsStore } from "../../src/truth/promptsStore.js";
 import { buildActionElement, buildManifest, buildTagRegistryRaw, TEST_PLACEHOLDER_OVERRIDES, TEST_VARS_TEMPLATE_RAW } from "../builders/index.js";
@@ -326,9 +327,10 @@ export class SessionHarness {
   }
 
   charState(session: GameSession, cid: string): CharacterState {
-    const state = (session.getState().characters as Record<string, CharacterState>)[cid];
-    assert.ok(state, `缺少角色 ${cid}`);
-    return state;
+    // wire 只下发单树：断言口从树读值（typed 视图仅供既有行为断言，不验证 wire 形状）
+    const tree = (session.getState().characters as Record<string, CharacterTree>)[cid];
+    assert.ok(tree, `缺少角色 ${cid}`);
+    return characterStateOf(tree);
   }
 
   worldVars(session: GameSession): Record<string, unknown> {

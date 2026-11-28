@@ -7,6 +7,11 @@
  * EMPTY_VARS_TAGS / 空注册表），PUT 创建。PUT 校验失败 400 零落盘：
  * vars-template 过 parseVarsTemplate（编译上下文 = 同包 effects.json 的数值规则注册表，
  * 缺文件按空注册表）；vars-tags 过 parseVarsTags 对拍同包模板。
+ *
+ * GET /api/framework（无需会话）：框架声明树的唯一 web 出处——两个变量根的框架字段
+ * 原始声明形态（末端 {valueType, nullable?, required?, formula?} spec、数组内联元素结构，
+ * 无编译闭包；只读求值投影节点不进下发）+ 逐路径存在性/修改权策略表。Web 编辑器用它
+ * 取代本地手写声明镜像，保存载荷仍只含作者模板。
  */
 import { z } from "zod";
 import { DEFAULT_WORLD_SET } from "../../../config.js";
@@ -23,11 +28,15 @@ import {
   writeWorldVarsFile,
 } from "../../../resources/worldRepository.js";
 import { parseEffectsRegistryOrEmpty } from "../../../vars/effects.js";
+import { CHARACTER_FIELD_POLICY, SYSTEM_CHAR_CHILDREN, type FieldPolicy } from "../../../vars/systemChar.js";
+import { SYSTEM_WORLD_CHILDREN, WORLD_FIELD_POLICY } from "../../../vars/systemWorld.js";
 import {
   EMPTY_VARS_TAGS,
   EMPTY_VARS_TEMPLATE,
   parseVarsTags,
   parseVarsTemplate,
+  type DeclNode,
+  type FormulaDecl,
 } from "../../../vars/template.js";
 import { ApiError, validate } from "../errors.js";
 import { parseJsonBody, readBody, requireStringField } from "../response.js";
@@ -35,6 +44,93 @@ import type { ApiDeps, Route } from "../router.js";
 
 /** vars-tags 文件顶层形状（world/character 两附加根；各根校验走 parseVarsTags 对拍模板）。 */
 const VarsTagsFileSchema = z.object({ world: z.unknown(), character: z.unknown() }).strict();
+
+// ---------------------------------------------------------------------------
+// 框架声明原始形态（GET /api/framework 的下发序列化）
+// ---------------------------------------------------------------------------
+
+/** 原始声明节点（Web 声明树语法：末端字符串简写 / {valueType, nullable, required, formula} / {children} / {array:{children}}）。 */
+type RawFrameworkDecl =
+  | string
+  | { valueType: string; nullable?: true; required?: true; formula?: unknown }
+  | { children: Record<string, RawFrameworkDecl>; required?: true }
+  | { array: { children: Record<string, RawFrameworkDecl> }; required?: true };
+
+/** 编译后的公式声明 → 原始 spec（binds/terms 回到声明语法；编译产物 matcher/compiled 不外泄）。 */
+function rawFormulaOf(formula: FormulaDecl): unknown {
+  if (formula.kind === "union") {
+    return {
+      op: "union",
+      terms: formula.terms.map((term) => (term.kind === "attach" ? { attach: [...term.paths] } : { sys: term.sys })),
+    };
+  }
+  const binds: Record<string, unknown> = {};
+  for (const [name, bind] of Object.entries(formula.binds)) {
+    binds[name] =
+      bind.kind === "path"
+        ? bind.path
+        : {
+            scan: {
+              source: [...bind.scan.sources],
+              pattern: bind.scan.pattern,
+              target: bind.scan.target,
+              base: bind.scan.base,
+              op: bind.scan.op,
+            },
+          };
+  }
+  return { expr: formula.expr, ...(Object.keys(binds).length > 0 ? { binds } : {}) };
+}
+
+/** 声明子树 → 原始形态（投影节点剔除；required 取自策略表的存在性）。 */
+function rawDeclChildrenOf(
+  children: Readonly<Record<string, DeclNode>>,
+  basePath: string,
+  policies: Readonly<Record<string, FieldPolicy>>,
+): Record<string, RawFrameworkDecl> {
+  const out: Record<string, RawFrameworkDecl> = {};
+  for (const [key, child] of Object.entries(children)) {
+    const rel = basePath === "" ? key : `${basePath}.${key}`;
+    const raw = rawDeclOf(child, rel, policies);
+    if (raw !== null) out[key] = raw;
+  }
+  return out;
+}
+
+function rawDeclOf(
+  decl: DeclNode,
+  relPath: string,
+  policies: Readonly<Record<string, FieldPolicy>>,
+): RawFrameworkDecl | null {
+  if (decl.projectionOnly === true) return null;
+  const required = policies[relPath]?.presence === "required";
+  if (decl.kind === "terminal") {
+    if (decl.formula === undefined && decl.nullable !== true && !required) return decl.valueType;
+    return {
+      valueType: decl.valueType,
+      ...(decl.nullable === true ? { nullable: true as const } : {}),
+      ...(required ? { required: true as const } : {}),
+      ...(decl.formula !== undefined ? { formula: rawFormulaOf(decl.formula) } : {}),
+    };
+  }
+  if (decl.kind === "array") {
+    return {
+      array: { children: rawDeclChildrenOf(decl.element.children, relPath, policies) },
+      ...(required ? { required: true as const } : {}),
+    };
+  }
+  return {
+    children: rawDeclChildrenOf(decl.children, relPath, policies),
+    ...(required ? { required: true as const } : {}),
+  };
+}
+
+/** 策略表副本（只出存在性/修改权两列）。 */
+function policyOf(policies: Readonly<Record<string, FieldPolicy>>): Record<string, FieldPolicy> {
+  const out: Record<string, FieldPolicy> = {};
+  for (const [path, policy] of Object.entries(policies)) out[path] = { ...policy };
+  return out;
+}
 
 export function worldRoutes(deps: ApiDeps): Route[] {
   const worldDirOf = (url: URL): string =>
@@ -44,6 +140,18 @@ export function worldRoutes(deps: ApiDeps): Route[] {
       method: "GET",
       pattern: "/api/worlds",
       handler: () => ({ sets: listWorldSets(deps.dirs.assetsDir) }),
+    },
+    {
+      method: "GET",
+      pattern: "/api/framework",
+      handler: () => ({
+        character: rawDeclChildrenOf(SYSTEM_CHAR_CHILDREN, "", CHARACTER_FIELD_POLICY),
+        world: rawDeclChildrenOf(SYSTEM_WORLD_CHILDREN, "", WORLD_FIELD_POLICY),
+        policies: {
+          character: policyOf(CHARACTER_FIELD_POLICY),
+          world: policyOf(WORLD_FIELD_POLICY),
+        },
+      }),
     },
     {
       method: "GET",

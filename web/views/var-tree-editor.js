@@ -6,15 +6,15 @@
  * 区块折叠按 `${scope}|${section}` 持有。
  *
  * 形态：作用域切换下拉（「世界」+ 各 CID）+ 单树区 + 错误行（模型操作报错原样落此）。
- * - 世界作用域 =「世界变量」区块；角色作用域 =「角色变量」单区块——系统声明分支
- *   投影与 vars 实例树同一棵树，不再分区；
+ * - 世界作用域 =「世界变量」区块；角色作用域 =「角色变量」单区块——框架字段与作者
+ *   变量同一棵实例树，不再分区；
  * - 树形缩进：子级包 .vte-kids（左侧参考线），容器行首折叠箭头（默认展开）；
  * - 状态操作按钮（数组元素 +/×、tags）收在行尾 .vte-actions，行 hover 才浮现；
  *   结构化数组行尾「+」追加空白元素（只动实例不动模板；relations 开行内 CID
  *   表单追加条目）；
  * - 外壳 tags = chip 胶囊（名称 + 等级小字 + ×），行尾小型添加（名称 datalist 来自
- *   _sys.tagRegistry 允许自由输入 + level 1-7）；全部末端（含系统字段）可编——
- *   系统末端写侧车、vars 末端写外壳；附加来源 tags（模型 attachTags）以「附加」徽记
+ *   _sys.tagRegistry 允许自由输入 + level 1-7）；全部末端（含框架字段）可编——tags
+ *   就是末端外壳（唯一 TAG 存储）；附加来源 tags（模型 attachTags）以「附加」徽记
  *   只读 chip 并入同一 chips 区（无 ×、不出添加控件），tags 钮计数 `n+m`；
  * - attachtags/tags 池 = string_list 纯名集合：名称 chips（无等级列；池只读从动）；
  * - 系统字段值按模型档位渲染：身份字段（cid/isPlayer）恒只读 +「系统·只读」徽记与提示；
@@ -22,7 +22,7 @@
  *   变为可编辑输入 +「系统·高级」徽记（值走模型写闸，编辑器不直接碰副本）；tags 仍可编；
  * - 从动末端只读值 + formula 只读标注 +「从动」徽记（formula 结构编辑在世界页变量结构区，
  *   此处不开放）；高级模式不解锁从动末端；
- * - initiative 为 null 时子字段显示空输入，两值齐全才整体写回对象（不清空回 null）。
+ * - 容器的声明子末端全无实例时（异常树）出整容器写入表单，子字段齐全才整体写回对象。
  *
  * 可选注入：scrollHost = 整树重渲时保持其 scrollTop（直编 modal 滚动容器不跳顶）；
  * onEdit = 模型操作成功后的回调（外层脏标记，取消确认用）。
@@ -300,7 +300,7 @@ export function createVarTreeEditor({ el, model, scrollHost, onEdit }) {
     out.appendChild(row);
   }
 
-  /** 外壳 tags 行内编辑展开区（系统末端写侧车、vars 末端写外壳，模型层分流）。 */
+  /** 外壳 tags 行内编辑展开区（直接写末端外壳 tags）。 */
   function renderTagsEditor(node, out) {
     const tk = foldKey(node.path);
     if (!tagsOpen.has(tk)) return;
@@ -355,7 +355,7 @@ export function createVarTreeEditor({ el, model, scrollHost, onEdit }) {
     renderTagsEditor(node, out);
   }
 
-  /** initiative null 通道：空输入两值暂存，齐全即整体写入对象（不做清空回 null）。 */
+  /** 容器整体写入通道（声明子末端全无实例时）：空输入暂存，齐全即整体写入对象。 */
   function renderInitiativeNullForm(node, out) {
     const pk = `${scope}|${node.path}`;
     const pending = structPending.get(pk) ?? { texts: {} };
@@ -396,8 +396,8 @@ export function createVarTreeEditor({ el, model, scrollHost, onEdit }) {
       row.appendChild(el("span", "vte-badge vte-type", node.elementType !== null ? `${node.elementType}[]` : "内联数组"));
     }
     if (node.kind === "arrayElement") row.appendChild(el("span", "vte-badge", "元素"));
-    // initiative null = 容器无实例（系统分支投影）
-    const isNullInitiative = node.path === "initiative" && node.children.every((c) => !c.hasInstance);
+    // 容器全体子末端无实例（异常树的空容器）：出整容器写入表单
+    const isNullInitiative = node.children.length > 0 && node.children.every((c) => !c.hasInstance);
     if (isNullInitiative) row.appendChild(el("span", "vte-badge", "null"));
     row.appendChild(el("span", "vte-count", `${node.children.length}`));
 

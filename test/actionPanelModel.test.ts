@@ -18,10 +18,13 @@ import {
 // 目标形态（single 恰好 1、group ≥1）/ action marker 构造（按动作名）/ 动作条目顺序。
 // ---------------------------------------------------------------------------
 
+/** 角色树末端外壳（wire = 单树，末端 {value, tags}）。 */
+const shell = (value: unknown) => ({ value, tags: [] });
+
 const CHARACTERS = {
-  C1002: { name: "周砚", isPlayer: false },
-  C0: { name: "林凡", isPlayer: true },
-  C1001: { name: "林雾", isPlayer: false },
+  C1002: { name: shell("周砚"), isPlayer: shell(false) },
+  C0: { name: shell("林凡"), isPlayer: shell(true) },
+  C1001: { name: shell("林雾"), isPlayer: shell(false) },
 };
 
 const BASE_STATE = {
@@ -34,7 +37,7 @@ const BASE_STATE = {
 describe("playerCidOf / characterChoices", () => {
   it("玩家 = isPlayer 标记；缺省回落 C0", () => {
     assert.equal(playerCidOf(CHARACTERS), "C0");
-    assert.equal(playerCidOf({ C1001: { name: "甲" } }), "C0");
+    assert.equal(playerCidOf({ C1001: { name: shell("甲") } }), "C0");
     assert.equal(playerCidOf(null), "C0");
   });
 
@@ -85,7 +88,7 @@ describe("actionPanelAvailability（禁用原因）", () => {
     assert.match(pending.reason, /突发/);
 
     const used = actionPanelAvailability(
-      { ...BASE_STATE, characters: { ...CHARACTERS, C0: { ...CHARACTERS.C0, action_used: true } } },
+      { ...BASE_STATE, characters: { ...CHARACTERS, C0: { ...CHARACTERS.C0, action_used: shell(true) } } },
       "C0",
     );
     assert.equal(used.enabled, false);

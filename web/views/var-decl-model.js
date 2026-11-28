@@ -21,11 +21,11 @@
  *   （可递归新增）；结构化数组 = declArray（引用类型只显示徽记，字段到类型区编辑；
  *   内联元素结构可经 `[*]` 路径递归编辑）；
  * - character 根必需声明 attachtags/tags 保护性拒删（服务端 parse 仍是最终闸）；
- * - **character 根视图并入系统声明分支显示**（镜像常量取自 system-char-decl.js，
- *   系统节点 system 标记 + 全部操作禁用，作者子树原序随后；world 根不变）。系统
- *   分支只是显示注入：一切写操作对系统路径抛错，保存载荷仍是原始作者模板。
- *   formula 校验的根内路径解析同样并入系统分支（作者公式可绑系统 number 末端，
- *   与服务端 parseVarsTemplate 并入后解析口径一致）。
+ * - **两个根视图都并入服务端框架声明显示**（注入自 GET /api/framework，框架节点
+ *   system 标记 + 全部操作禁用，作者子树原序随后）。框架声明只是显示注入：一切写
+ *   操作对框架路径抛错，保存载荷仍是原始作者模板。formula 校验的根内路径解析同样
+ *   并入框架声明（作者公式可绑框架 number 末端，与服务端 parseVarsTemplate 并入后
+ *   解析口径一致）。
  *
  * 编辑操作（先校验后落副本，非法即抛错，消息给编辑器错误行原样展示）：
  * - addDecl / deleteDecl：容器「+」——扁平末端（五 valueType 字符串简写声明）/
@@ -42,8 +42,6 @@
  *   基准校验与展示；引用类型数组元素内的末端不开放，到其类型上编辑；含 scan 绑定的
  *   formula 同样只读拒写）。
  */
-
-import { SYSTEM_CHAR_DECLS, SYSTEM_CHAR_KEYS, SYSTEM_CHAR_TYPES } from "./system-char-decl.js";
 
 export const VALUE_TYPES = ["number", "string", "boolean", "string_list", "tag_list"];
 
@@ -244,9 +242,18 @@ export function isIndexSegment(seg) {
  * @param {object} deps
  * @param {object} deps.template vars-template 原始声明树工作副本（{world, character, types?}；
  *   编辑直接改它；缺 types 键视为空类型区）
+ * @param {object} [deps.framework] GET /api/framework 载荷（{character, world, policies}）：
+ *   框架字段原始声明（显示注入，只读）+ 策略表；缺省 = 只呈现作者声明
  */
-export function createVarDeclModel({ template }) {
+export function createVarDeclModel({ template, framework }) {
   if (!isPlainObject(template)) throw new Error("变量模板须为对象");
+  const fw = isPlainObject(framework) ? framework : {};
+  /** 框架声明子键表（显示注入，代码持有，不进模板文件）。 */
+  const FRAMEWORK = {
+    world: isPlainObject(fw.world) ? fw.world : {},
+    character: isPlainObject(fw.character) ? fw.character : {},
+  };
+  const frameworkKeysOf = (root) => new Set(Object.keys(FRAMEWORK[root === "world" ? "world" : "character"]));
 
   /** 根列表：世界 / 角色（共享模板）。 */
   const ROOTS = [
@@ -262,18 +269,18 @@ export function createVarDeclModel({ template }) {
   }
 
   /**
-   * 系统分支写护栏：character 根首段（先拆 `键[下标]` 取键）命中系统声明键即拒——
-   * 系统分支只是显示注入（代码常量，不进模板文件），任何写操作不得落工作副本。
+   * 框架声明写护栏：根首段（先拆 `键[下标]` 取键）命中框架声明键即拒——框架字段由
+   * 服务端声明树持有（显示注入，不进模板文件），任何写操作不得落工作副本。
    */
-  function assertNotSystemDecl(root, path) {
+  function assertNotFrameworkDecl(root, path) {
     let head = "";
     try {
       head = splitVarPath(path)[0] ?? "";
     } catch {
       head = "";
     }
-    if (root === "character" && SYSTEM_CHAR_KEYS.has(head)) {
-      throw new Error(`"${head}" 属系统声明分支（代码常量），只读不写回`);
+    if (frameworkKeysOf(root).has(head)) {
+      throw new Error(`"${head}" 属框架声明（代码持有），只读不写回`);
     }
   }
 
@@ -282,7 +289,6 @@ export function createVarDeclModel({ template }) {
   }
 
   function typeChildren(typeName) {
-    if (Object.hasOwn(SYSTEM_CHAR_TYPES, typeName)) return SYSTEM_CHAR_TYPES[typeName].children;
     const info = classifyRawDecl(rawTypes()[typeName]);
     return info !== null && info.kind === "container" ? info.children : null;
   }
@@ -290,7 +296,7 @@ export function createVarDeclModel({ template }) {
   /**
    * 解析根内路径到原始声明节点（`键[数字]`/`键[*]` 下标段穿越数组元素结构——引用类型
    * 的元素解析为类型声明且 crossedElement 置位，其下节点不开放增删；内联元素结构可
-   * 编辑）。character 根首层带系统声明分支 overlay：查找并入系统声明（formula 校验可
+   * 编辑）。根首层带服务端框架声明 overlay：查找并入框架字段（formula 校验可
    * 解析系统末端），parent 仍指作者子树表——系统节点的写操作由各写操作的系统护栏
    * 先拒，不会落到这里。
    * @returns {{raw: any, info: object, parent: {children: object, key: string}|null,
@@ -308,9 +314,9 @@ export function createVarDeclModel({ template }) {
     } catch {
       return null;
     }
-    // layer：map = 当前可按键查找的子键表（sys = character 根首层的系统分支 overlay）；
+    // layer：map = 当前可按键查找的子键表（sys = 根首层的框架声明 overlay）；
     // locked = 引用类型数组的元素结构（只读导航，不开放增删）
-    let layer = { map: children, sys: root === "character" ? SYSTEM_CHAR_DECLS : null, locked: false };
+    let layer = { map: children, sys: FRAMEWORK[root === "world" ? "world" : "character"], locked: false };
     let crossedElement = false;
     for (let i = 0; i < segs.length; i++) {
       const key = segs[i];
@@ -363,7 +369,7 @@ export function createVarDeclModel({ template }) {
    */
   function typeDeclContainerAt(typeName, containerPath) {
     let children = typeChildren(typeName);
-    if (children === null || Object.hasOwn(SYSTEM_CHAR_TYPES, typeName)) {
+    if (children === null) {
       throw new Error(`类型 "${typeName}" 未声明`);
     }
     let segs;
@@ -479,7 +485,7 @@ export function createVarDeclModel({ template }) {
 
   /**
    * 声明子树 → 视图节点（引用类型数组不展开——元素字段到类型区编辑）。
-   * system = 系统声明分支节点：system 标记（呈现层徽记）+ canDelete 强制 false，
+   * system = 框架声明节点：system 标记（呈现层徽记）+ canDelete 强制 false，
    * 容器/内联数组子节点递归继承（系统容器内全禁）。
    */
   function buildNode(key, path, raw, canDelete, system = false) {
@@ -531,7 +537,7 @@ export function createVarDeclModel({ template }) {
     }
     if (kind === "struct") return { children: {} };
     if (kind === "array") {
-      if (typeof spec.typeName !== "string" || typeChildren(spec.typeName) === null || Object.hasOwn(SYSTEM_CHAR_TYPES, spec.typeName)) {
+      if (typeof spec.typeName !== "string" || typeChildren(spec.typeName) === null) {
         throw new Error(`类型 "${spec.typeName}" 未声明（可先在类型区新建）`);
       }
       return { array: { type: spec.typeName } };
@@ -598,21 +604,20 @@ export function createVarDeclModel({ template }) {
 
     /**
      * 构建根声明树视图：{root, children}（declTerminal/declContainer/declArray）。
-     * character 根 = 系统声明分支（显示注入，system 标记 + 全操作禁，键序 = 呈现序）
-     * + 作者子树（原序随后）；作者声明与系统键同名（服务端拒装的非法模板）同样按
-     * 系统节点只读呈现，与写护栏口径一致。world 根不变。
+     * 每根 = 框架声明（服务端下发，显示注入，system 标记 + 全操作禁，键序 = 呈现序）
+     * + 作者子树（原序随后）；作者声明与框架键同名（服务端拒装的非法模板）同样按
+     * 框架节点只读呈现，与写护栏口径一致。
      */
     buildRootView(root) {
       const children = rootChildren(root);
       if (children === null) return { root, children: [] };
+      const frameworkKeys = frameworkKeysOf(root);
       const out = [];
-      if (root === "character") {
-        for (const [key, raw] of Object.entries(SYSTEM_CHAR_DECLS)) {
-          out.push(buildNode(key, key, raw, false, true));
-        }
+      for (const [key, raw] of Object.entries(FRAMEWORK[root === "world" ? "world" : "character"])) {
+        out.push(buildNode(key, key, raw, false, true));
       }
       for (const [key, raw] of Object.entries(children)) {
-        const system = root === "character" && SYSTEM_CHAR_KEYS.has(key);
+        const system = frameworkKeys.has(key);
         out.push(buildNode(key, key, raw, !(root === "character" && CHAR_ROOT_REQUIRED.has(key)), system));
       }
       return { root, children: out };
@@ -670,7 +675,7 @@ export function createVarDeclModel({ template }) {
      * spec = {name, kind: "terminal"(缺省)|"struct"|"array"|"arrayInline", valueType?, typeName?}
      */
     addDecl(root, containerPath, spec) {
-      assertNotSystemDecl(root, containerPath);
+      assertNotFrameworkDecl(root, containerPath);
       if (root === "character" && containerPath === "" && CHAR_ROOT_REQUIRED.has(spec.name)) {
         // 必需声明补齐：保留名豁免，只过空名/分隔符基础校验
         if (spec.name.trim() === "") throw new Error("变量名不能为空");
@@ -678,8 +683,8 @@ export function createVarDeclModel({ template }) {
       } else {
         validateBaseName(spec.name);
       }
-      if (root === "world" && containerPath === "" && spec.name === "time") {
-        throw new Error(`变量名 "${spec.name}" 与世界系统分支（时间锚）冲突`);
+      if (containerPath === "" && frameworkKeysOf(root).has(spec.name)) {
+        throw new Error(`变量名 "${spec.name}" 与框架声明同名冲突`);
       }
       const r = resolveDeclPath(root, containerPath);
       if (r === null) throw new Error(`路径 "${containerPath || "<根>"}" 不是普通容器/内联元素结构`);
@@ -689,16 +694,12 @@ export function createVarDeclModel({ template }) {
       else if (r.info.kind === "array" && r.info.elementChildren !== undefined) map = r.info.elementChildren;
       if (map === null) throw new Error(`路径 "${containerPath || "<根>"}" 不是普通容器/内联元素结构`);
       if (Object.hasOwn(map, spec.name)) throw new Error(`变量 "${spec.name}" 已存在`);
-      // character 根与系统声明分支键同名 = 冲突（服务端拒装，前端先报）
-      if (root === "character" && containerPath === "" && SYSTEM_CHAR_KEYS.has(spec.name)) {
-        throw new Error(`变量 "${spec.name}" 与系统声明分支同名冲突`);
-      }
       map[spec.name] = buildDeclForSpec(spec);
     },
 
-    /** 删除声明节点（character 根必需声明保护；系统分支路径拒删；引用类型数组元素内的节点不可删）。 */
+    /** 删除声明节点（character 根必需声明保护；框架声明路径拒删；引用类型数组元素内的节点不可删）。 */
     deleteDecl(root, path) {
-      assertNotSystemDecl(root, path);
+      assertNotFrameworkDecl(root, path);
       const r = resolveDeclPath(root, path);
       if (r === null) throw new Error(`路径 "${path}" 不可解析`);
       if (r.crossedElement) throw new Error("引用类型数组元素内的节点不可删（请到类型区编辑该类型）");
@@ -765,7 +766,7 @@ export function createVarDeclModel({ template }) {
      * 中直接编辑）。
      */
     setDeclFormula(root, path, formula) {
-      assertNotSystemDecl(root, path);
+      assertNotFrameworkDecl(root, path);
       const r = resolveDeclPath(root, path);
       if (r === null || r.info.kind !== "terminal") throw new Error(`路径 "${path}" 不是已声明的末端`);
       assertFormulaWritable(r.raw);

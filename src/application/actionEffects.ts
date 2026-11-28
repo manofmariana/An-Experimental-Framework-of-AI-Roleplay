@@ -23,11 +23,9 @@ import { isActionVisibleTo } from "../truth/actionCatalog.js";
 import { renderActionNotice, type CompiledAction, type CompiledActionInput } from "../truth/actionsStore.js";
 import { normalizeCid } from "../truth/identity.js";
 import type { TruthStores } from "../truth/stores.js";
-import { getByPath, type VarChange } from "../truth/varChanges.js";
+import type { VarChange } from "../truth/varChanges.js";
 import { applyVarDeltas, type VarWriteDeps } from "../truth/varWrite.js";
 import { actionNoticeEntryOf, appendNotices } from "../truth/workingSet.js";
-import { SYSTEM_CHAR_KEYS } from "../vars/systemChar.js";
-import { splitVarPath } from "../vars/template.js";
 import { readTerminal } from "../vars/tree.js";
 import type { ActionMarker } from "../types.js";
 
@@ -69,8 +67,8 @@ function actionPathAt(
 }
 
 /**
- * 读角色输入：框架字段读 typed 视图（单树的门面），作者变量读实例树 `vars` 视图
- * （数组下标按点分数字段）。声明基准 = 角色根（框架字段与作者变量同一棵树）。
+ * 读角色输入：框架字段与作者变量同在一棵实例树，按合并后的角色根声明解析路径
+ * （数组下标按点分数字段）。
  */
 function readCharacterInput(
   truth: TruthStores,
@@ -78,11 +76,7 @@ function readCharacterInput(
   relative: string,
   template: VarWriteDeps["template"],
 ): unknown {
-  const state = truth.characters.get(cid);
-  const tokens = splitVarPath(relative);
-  const head = tokens[0] ?? "";
-  if (SYSTEM_CHAR_KEYS.has(head)) return getByPath(state, tokens.join("."));
-  return readTerminal(state.vars, template.characterVars, relative);
+  return readTerminal(truth.characters.tree(cid), template.character, relative);
 }
 
 /**

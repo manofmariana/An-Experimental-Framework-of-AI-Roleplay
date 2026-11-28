@@ -11,7 +11,7 @@
  *   revision: number            已同步到的 revision（transition 连续性以它为准）
  *   connection: string          "connecting" | "open" | "closed"（transport 内部消息上报）
  *   world: object|null          快照/transition 维护的 world 变量树（transition 恒整换）
- *   characters: object          CID → 角色视图（transition 逐 CID 并集，null 值 = 删除）
+ *   characters: object          CID → 角色实例树（单树；transition 逐 CID 并集，null 值 = 删除）
  *   events: array               事件数组（append / 按 seq 截断）
  *   history: object|null        历史回显载荷（historyPatch v1 恒 replace）
  *   pipeline: {seq, phase, interrupted, kind, pending_incident}  流水线视图（snapshot/transition 携带）

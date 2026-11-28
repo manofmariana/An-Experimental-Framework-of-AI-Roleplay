@@ -61,4 +61,4 @@ export interface VarsTagsModel {
   getPayload(): any;
 }
 
-export function createVarsTagsModel(deps: { template: any; varsTags: any }): VarsTagsModel;
+export function createVarsTagsModel(deps: { template: any; varsTags: any; framework?: any }): VarsTagsModel;

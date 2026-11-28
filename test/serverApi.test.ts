@@ -35,7 +35,8 @@ import { SAVE_SCHEMA_VERSION } from "../src/truth/saveSchema.js";
 import type { SessionCoordinator } from "../src/application/sessionCoordinator.js";
 import { RevisionConflictError } from "../src/truth/validation/errors.js";
 import { tempDir } from "./harness/tempDir.js";
-import { buildCharacterState, buildSysFile } from "./builders/index.js";
+import type { CharacterState } from "../src/truth/charactersStore.js";
+import { buildCharacterState, buildSysFile, characterTreeOf } from "./builders/index.js";
 
 /** 出厂世界包目录（data/assets/baitan/）与其内 prompts/。 */
 const FACTORY_WORLD_DIR = resolveWorldDir();
@@ -417,6 +418,67 @@ function stubDeps(
   };
 }
 
+// ---------------------------------------------------------------------------
+// GET /api/framework：框架声明原始形态（无会话依赖）+ 逐路径存在性/修改权策略表
+// —— Web 声明树/实例树编辑器的唯一声明出处（不再有前端手写镜像）。
+// ---------------------------------------------------------------------------
+
+describe("GET /api/framework（框架声明下发）", () => {
+  it("返回 {character, world, policies}：raw spec、无编译产物、character 剔除 projectionOnly 的 time 投影", async () => {
+    const handleApi = createApiHandler(stubDeps(() => {}));
+    const { res, out } = mockRes();
+    assert.equal(await handleApi(mockReq("GET", "/api/framework"), res), true);
+    assert.equal(out.status, 200, "无需会话：普通 GET 一律放行");
+    const body = JSON.parse(out.text) as { ok: true; data: Record<string, any> };
+    assert.equal(body.ok, true);
+    const data = body.data;
+
+    // character = 框架字段声明（原始 spec；投影节点不进下发）
+    assert.deepEqual(Object.keys(data["character"]), [
+      "cid", "name", "gender", "age", "personality", "reaction", "level", "bonus", "omniscience",
+      "location", "initiative", "relations", "long_term_memory",
+      "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance",
+    ]);
+    assert.equal(Object.hasOwn(data["character"], "time"), false, "只读 time 投影不随框架声明的实例树下发");
+    assert.deepEqual(data["character"]["cid"], { valueType: "string", required: true });
+    assert.deepEqual(data["character"]["timer"], { valueType: "number", nullable: true, required: true });
+    // 存在性 = 必须有 → raw spec 带 required（与 policies 同源）
+    assert.deepEqual(data["character"]["level"], {
+      children: {
+        current: { valueType: "number", required: true },
+        upgraded: { valueType: "number", required: true },
+      },
+      required: true,
+    });
+    // relations = 框架数组：元素结构内联（无 types 引用）
+    assert.deepEqual(data["character"]["relations"], {
+      array: { children: { cid: "string", name: "string", impression: "string" } },
+      required: true,
+    });
+
+    // world = time（含 periods 时段表内联元素）
+    const time = data["world"]["time"];
+    assert.deepEqual(time.children["y"], { valueType: "number", required: true });
+    assert.deepEqual(time.children["periods"], {
+      array: { children: { key: "string", from: "number", to: "number" } },
+      required: true,
+    });
+
+    // raw 形态：无编译闭包/编译产物键（kind/compiled/matcher/projectionOnly）
+    const flat = JSON.stringify(data);
+    for (const banned of ["\"kind\"", "compiled", "matcher", "projectionOnly", "typeName"]) {
+      assert.equal(flat.includes(banned), false, `下发不得含 ${banned}`);
+    }
+
+    // policies：逐路径存在性 + 修改权
+    assert.deepEqual(data["policies"]["character"]["timer"], { presence: "required", write: "program" });
+    assert.deepEqual(data["policies"]["character"]["name"], { presence: "required", write: "free" });
+    assert.deepEqual(data["policies"]["character"]["isPlayer"], { presence: "required", write: "program" });
+    assert.deepEqual(data["policies"]["world"]["time"], { presence: "required", write: "program" });
+    assert.deepEqual(data["policies"]["world"]["time.h"], { presence: "required", write: "program" });
+  });
+});
+
 describe("PUT /api/session/state（直接编辑端点，envelope）", () => {
   it("正常路径：payload 原样转发 applyDirectEdit，返回 200 + note", async () => {
     let captured: unknown = null;
@@ -649,14 +711,15 @@ describe("GET /api/progression（加点目标表与升级入口）", () => {
   };
 
   async function progressionOf(
-    player: unknown,
+    player: CharacterState,
     sys?: Record<string, unknown>,
   ): Promise<{ enabled: boolean; player: Record<string, unknown>; [key: string]: unknown }> {
+    // wire = 单树：快照 characters 是实例树目录
     const handleApi = createApiHandler(
       stubDeps(() => {}, {
         activeSys: sys ?? (SYS_WITH_PROGRESSION as unknown as Record<string, unknown>),
         revision: 5,
-        snapshot: { state: { characters: { C0: player } } },
+        snapshot: { state: { characters: { C0: characterTreeOf(player) } } },
       }),
     );
     const { res, out } = mockRes();

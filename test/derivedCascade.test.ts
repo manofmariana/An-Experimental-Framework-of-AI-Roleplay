@@ -189,11 +189,12 @@ describe("从动级联：expr 公式", () => {
     await runGmStep(session);
     assert.equal(valueOf(varsOf(session, "C1001")["hp"]), 90, "前置：hp 已级联物化");
 
+    // wire = 单树：作者/从动末端直接在树根上
     const characters = JSON.parse(JSON.stringify(session.getState().characters)) as Record<
       string,
-      { vars: Record<string, unknown> }
+      Record<string, unknown>
     >;
-    characters["C1001"]!.vars["hp"] = { value: 999, tags: [] };
+    characters["C1001"]!["hp"] = { value: 999, tags: [] };
     session.applyDirectEdit({ characters });
     assert.equal(valueOf(varsOf(session, "C1001")["hp"]), 90, "直编的从动值回归 max_hp - wounds");
   });
@@ -566,11 +567,11 @@ describe("从动级联：求值作用域 = 投影树 + 只读 time（系统字�
     const { session } = makeScopeSession("direct");
     const characters = JSON.parse(JSON.stringify(session.getState().characters)) as Record<
       string,
-      { level: { current: number; upgraded: number }; vars: Record<string, unknown> }
+      Record<string, unknown>
     >;
     const c1001 = characters["C1001"]!;
-    c1001.level.current = 7;
-    c1001.vars["max"] = { value: 999, tags: [] };
+    (c1001["level"] as { current: { value: number } }).current.value = 7;
+    c1001["max"] = { value: 999, tags: [] };
     session.applyDirectEdit({ characters });
     assert.equal(valueOf(varsOf(session, "C1001")["max"]), 17, "direct edit 后 max 回归 origin + level.current");
   });

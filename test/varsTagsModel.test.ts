@@ -8,8 +8,8 @@
  *   内联为 "*"）、children 旧形态拒绝整型覆盖（不丢数据）；
  * - 稀疏回剪：清空条目摘掉空节点链，有内容祖先保留；
  * - getPayload 返回编辑后的工作副本本体；
- * - 系统声明分支并入：character 根投影 = 系统分支 + 作者子树（系统节点可挂附加
- *   条目，含系统容器子路径与 relations 整型挂载），world 根不变。
+ * - 框架声明并入：character 根投影 = 框架声明 + 作者子树（框架节点可挂附加
+ *   条目，含框架容器子路径与 relations 整型挂载），world 根 = 框架 time + 作者子树。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -22,12 +22,51 @@ import {
   type VarsTagsNodeView,
 } from "../web/views/vars-tags-model.js";
 
-/** 系统声明分支键序（= character 根投影呈现序前缀）。 */
+/** 框架声明键序（= character 根投影呈现序前缀；与服务端 GET /api/framework 同形）。 */
 const SYSTEM_KEYS = [
   "cid", "name", "gender", "age", "personality", "reaction", "level", "bonus", "omniscience",
   "location", "initiative", "relations", "long_term_memory",
   "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance",
 ];
+
+/** 框架声明载荷（GET /api/framework 形状：原始 spec + 内联数组元素 + 策略表）。 */
+const FRAMEWORK = {
+  character: {
+    cid: "string",
+    name: "string",
+    gender: "string",
+    age: "string",
+    personality: "string",
+    reaction: "number",
+    level: { children: { current: "number", upgraded: "number" } },
+    bonus: "number",
+    omniscience: "number",
+    location: { children: { name: "string", level: "number" } },
+    initiative: { children: { value: { valueType: "number", nullable: true }, group: { valueType: "number", nullable: true } } },
+    relations: { array: { children: { cid: "string", name: "string", impression: "string" } } },
+    long_term_memory: "string_list",
+    acted: "boolean",
+    action_used: "boolean",
+    group: "number",
+    channel: { valueType: "number", nullable: true },
+    timer: { valueType: "number", nullable: true },
+    isPlayer: "boolean",
+    appearance: "boolean",
+  },
+  world: {
+    time: {
+      children: {
+        y: "number",
+        m: "number",
+        d: "number",
+        h: "number",
+        min: "number",
+        periods: { array: { children: { key: "string", from: "number", to: "number" } } },
+      },
+    },
+  },
+  policies: { character: {}, world: {} },
+};
 
 // ---------------------------------------------------------------------------
 // 夹具：模板 + 附加文件工作副本
@@ -68,7 +107,7 @@ function makeVarsTags() {
 }
 
 function modelOf(template: unknown, varsTags: unknown): VarsTagsModel {
-  return createVarsTagsModel({ template, varsTags });
+  return createVarsTagsModel({ template, varsTags, framework: FRAMEWORK });
 }
 
 function childAt(view: { children: VarsTagsNodeView[] }, key: string): VarsTagsNodeView {
@@ -85,7 +124,8 @@ describe("vars-tags-model：视图模型", () => {
   it("声明树投影：末端/容器/结构化数组；已有条目读出", () => {
     const m = modelOf(makeTemplate(), makeVarsTags());
     const view = m.buildRootView("world");
-    assert.deepEqual(view.children.map((n) => n.key), ["hp", "pool", "loc", "bag"]);
+    // world 根 = 框架 time（只读注入）+ 作者子树
+    assert.deepEqual(view.children.map((n) => n.key), ["time", "hp", "pool", "loc", "bag"]);
 
     const hp = childAt(view, "hp") as TagsTerminalNode;
     assert.equal(hp.kind, "tagsTerminal");
@@ -255,11 +295,11 @@ describe("vars-tags-model：setNodeTags", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 系统声明分支并入（character 根投影 = 系统分支 + 作者子树）
+// 框架声明并入（character 根投影 = 框架声明 + 作者子树；world 根 = 框架 time + 作者子树）
 // ---------------------------------------------------------------------------
 
-describe("vars-tags-model：系统声明分支并入", () => {
-  it("character 根投影并入系统分支（键序在前，作者子树原序随后）；world 根不变", () => {
+describe("vars-tags-model：框架声明并入", () => {
+  it("character 根投影并入框架声明（键序在前，作者子树原序随后）；world 根 = 框架 time + 作者子树", () => {
     const m = modelOf(makeTemplate(), makeVarsTags());
     const view = m.buildRootView("character");
     assert.deepEqual(view.children.map((n) => n.key), [...SYSTEM_KEYS, "attachtags", "tags", "mood"]);
@@ -272,16 +312,16 @@ describe("vars-tags-model：系统声明分支并入", () => {
     assert.equal(location.kind, "tagsContainer");
     assert.deepEqual(location.children.map((n) => n.key), ["name", "level"]);
 
-    // relations = 系统结构化数组（元素类型解析回退系统类型 relation）
+    // relations = 框架结构化数组（元素结构内联：无类型引用 → elementType null）
     const relations = childAt(view, "relations") as TagsArrayNode;
     assert.equal(relations.kind, "tagsArray");
-    assert.equal(relations.elementType, "relation");
+    assert.equal(relations.elementType, null);
     assert.equal(relations.hasLegacyChildren, false);
 
-    assert.deepEqual(m.buildRootView("world").children.map((n) => n.key), ["hp", "pool", "loc", "bag"]);
+    assert.deepEqual(m.buildRootView("world").children.map((n) => n.key), ["time", "hp", "pool", "loc", "bag"]);
   });
 
-  it("系统节点可挂附加条目：系统末端 / 系统容器子路径 / relations 整型挂载", () => {
+  it("框架节点可挂附加条目：框架末端 / 框架容器子路径 / relations 整型挂载", () => {
     const t = makeTemplate();
     const v = makeVarsTags();
     const m = modelOf(t, v);
@@ -290,7 +330,7 @@ describe("vars-tags-model：系统声明分支并入", () => {
     m.setNodeTags("character", "location.name", [{ name: "地名", level: 2 }]);
     assert.deepEqual((v.character as any).children.location.children.name, { tags: [{ name: "地名", level: 2 }] });
     m.setNodeTags("character", "relations", [{ category: "cid", level: 1 }]);
-    assert.deepEqual((v.character as any).children.relations, { tags: [{ category: "cid", level: 1 }], array: "relation" });
+    assert.deepEqual((v.character as any).children.relations, { tags: [{ category: "cid", level: 1 }], array: "*" });
 
     // 视图读出既有条目；清空稀疏回剪不受影响
     const name = childAt(m.buildRootView("character"), "name") as TagsTerminalNode;
@@ -299,7 +339,7 @@ describe("vars-tags-model：系统声明分支并入", () => {
     assert.equal(Object.hasOwn((v.character as any).children, "location"), false);
   });
 
-  it("系统分支外的路径仍按模板对拍拒绝", () => {
+  it("框架声明外的路径仍按模板对拍拒绝", () => {
     const m = modelOf(makeTemplate(), makeVarsTags());
     assert.throws(() => m.setNodeTags("character", "nosuch", [{ name: "x", level: 1 }]), /不可解析/);
     assert.throws(() => m.setNodeTags("character", "name.sub", [{ name: "x", level: 1 }]), /不可解析/);

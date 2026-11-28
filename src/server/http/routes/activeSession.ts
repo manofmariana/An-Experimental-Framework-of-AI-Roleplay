@@ -19,11 +19,11 @@
  * （前端据此判双模式：有 = 档内模式，无 = 世界包基线模式）。
  */
 import type { DirectEditPayload } from "../../../application/sessionCoordinator.js";
-import type { CharacterState } from "../../../truth/charactersStore.js";
+import type { CharacterTree } from "../../../truth/charactersStore.js";
 import { parseSys } from "../../../truth/sysStore.js";
 import type { AllocMode, CompiledAllocTarget } from "../../../vars/progression.js";
 import { allocTargetPath, gateState } from "../../../vars/progression.js";
-import { characterRelPathOf, type VarsTemplate } from "../../../vars/template.js";
+import { characterRelPathOf, type ContainerDecl } from "../../../vars/template.js";
 import { readTerminal } from "../../../vars/tree.js";
 import { ApiError, toApiError } from "../errors.js";
 import { parseJsonBody, readBody } from "../response.js";
@@ -42,22 +42,34 @@ export interface AttributeView {
   lockedReason?: string;
 }
 
-/** 读 vars 实例树里的 number 末端现值（缺省/非数值/声明侧缺键 = null）。 */
-function numberAt(vars: unknown, template: VarsTemplate, path: string): number | null {
+/** 读角色实例树里的 number 末端现值（缺省/非数值/声明侧缺键 = null）。 */
+function numberAt(tree: unknown, decl: ContainerDecl, path: string): number | null {
   try {
-    const value = readTerminal(vars, template.characterVars, path);
+    const value = readTerminal(tree, decl, path);
     return typeof value === "number" ? value : null;
   } catch {
     return null;
   }
 }
 
+/** 读角色实例树里指定相对路径的末端值（缺路径/非末端 = undefined）。 */
+function treeValueAt(tree: Readonly<Record<string, unknown>>, rel: string): unknown {
+  let node: unknown = tree;
+  for (const segment of rel.split(".")) {
+    if (typeof node !== "object" || node === null) return undefined;
+    node = (node as Record<string, unknown>)[segment];
+  }
+  return typeof node === "object" && node !== null && "value" in node
+    ? (node as { value: unknown }).value
+    : node;
+}
+
 /** origin 目标详情：同层 max/current 实例值拼「上限 X / 当前 Y」（缺一半省略那半，都缺 = null）。 */
-function detailAt(vars: unknown, template: VarsTemplate, path: string): string | null {
+function detailAt(tree: unknown, decl: ContainerDecl, path: string): string | null {
   if (!path.endsWith(".origin")) return null;
   const base = path.slice(0, -".origin".length);
-  const max = numberAt(vars, template, `${base}.max`);
-  const current = numberAt(vars, template, `${base}.current`);
+  const max = numberAt(tree, decl, `${base}.max`);
+  const current = numberAt(tree, decl, `${base}.current`);
   const parts: string[] = [];
   if (max !== null) parts.push(`上限 ${max}`);
   if (current !== null) parts.push(`当前 ${current}`);
@@ -73,19 +85,19 @@ function modeTextOf(mode: AllocMode): string {
 
 function attributeViewOf(
   target: CompiledAllocTarget,
-  player: CharacterState,
-  template: VarsTemplate,
+  playerCid: string,
+  tree: Readonly<Record<string, unknown>>,
+  decl: ContainerDecl,
 ): AttributeView {
-  const gate = gateState(target.gate, player.vars, player.level);
-  const targetPath = allocTargetPath(target, player.cid);
-  // 阶段 1 存储读侧：值仍从角色 vars 实例树按角色根内相对路径读取
+  const gate = gateState(target.gate, tree, { current: (treeValueAt(tree, "level.current") as number) ?? 0 });
+  const targetPath = allocTargetPath(target, playerCid);
   const rel = characterRelPathOf(targetPath);
   return {
     target: target.id,
     label: target.label,
     path: targetPath,
-    value: rel === undefined ? null : numberAt(player.vars, template, rel),
-    detail: rel === undefined ? null : detailAt(player.vars, template, rel),
+    value: rel === undefined ? null : numberAt(tree, decl, rel),
+    detail: rel === undefined ? null : detailAt(tree, decl, rel),
     mode: target.mode,
     modeText: modeTextOf(target.mode),
     enabled: gate.open,
@@ -164,8 +176,10 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
         if (sys === null) throw new ApiError(404, "NO_ACTIVE_SESSION", "当前无活跃会话");
         const parsed = parseSys(sys);
         const snapshot = deps.coordinator.query("snapshot");
-        const characters = (snapshot.state as unknown as { characters: Record<string, CharacterState> }).characters;
-        const player = Object.values(characters).find((state) => state.isPlayer) ?? null;
+        // 玩家 = 角色树目录里 isPlayer 末端为 true 的那棵（wire 只有树，没有 typed 门面）
+        const trees = snapshot.state.characters as Readonly<Record<string, CharacterTree>>;
+        const found = Object.entries(trees).find(([, tree]) => treeValueAt(tree, "isPlayer") === true);
+        const player = found === undefined ? null : { cid: found[0], tree: found[1] };
         if (parsed.progression === null) {
           return { enabled: false, player: null, baseRevision: deps.coordinator.currentRevision };
         }
@@ -179,14 +193,22 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
           player:
             player === null
               ? null
-              : {
-                  cid: player.cid,
-                  level: player.level,
-                  bonus: player.bonus,
-                  // 升级入口只看等级差（bonus 只供显示/预算；余额不为零但等级已处理完 = 不可进入）
-                  canUpgrade: player.level.current > player.level.upgraded,
-                  attributes: cfg.allocate.map((target) => attributeViewOf(target, player, parsed.template)),
-                },
+              : (() => {
+                  const level = {
+                    current: (treeValueAt(player.tree, "level.current") as number) ?? 0,
+                    upgraded: (treeValueAt(player.tree, "level.upgraded") as number) ?? 0,
+                  };
+                  return {
+                    cid: player.cid,
+                    level,
+                    bonus: (treeValueAt(player.tree, "bonus") as number) ?? 0,
+                    // 升级入口只看等级差（bonus 只供显示/预算；余额不为零但等级已处理完 = 不可进入）
+                    canUpgrade: level.current > level.upgraded,
+                    attributes: cfg.allocate.map((target) =>
+                      attributeViewOf(target, player.cid, player.tree, parsed.template.character),
+                    ),
+                  };
+                })(),
           baseRevision: deps.coordinator.currentRevision,
         };
       },

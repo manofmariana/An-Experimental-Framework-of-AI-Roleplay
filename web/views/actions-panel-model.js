@@ -21,11 +21,19 @@ const CONFLICT_MARKER_LABELS = {
   confirm: "确认",
 };
 
-/** 玩家操控角色 CID（isPlayer 标记；缺省回落 C0——与后端 playerCidOf 同口径）。 */
+/** 角色树末端的值（末端 = {value, tags} 外壳；缺键/非外壳 = undefined）。 */
+function terminalValue(tree, key) {
+  if (tree === null || typeof tree !== "object") return undefined;
+  const node = tree[key];
+  if (node === null || typeof node !== "object") return undefined;
+  return Object.hasOwn(node, "value") ? node.value : undefined;
+}
+
+/** 玩家操控角色 CID（isPlayer 末端值为 true；缺省回落 C0——与后端 playerCidOf 同口径）。 */
 export function playerCidOf(characters) {
   const table = characters !== null && typeof characters === "object" ? characters : {};
   for (const [cid, character] of Object.entries(table)) {
-    if (character !== null && typeof character === "object" && character.isPlayer === true) return cid;
+    if (terminalValue(character, "isPlayer") === true) return cid;
   }
   return "C0";
 }
@@ -36,11 +44,8 @@ export function characterChoices(characters) {
   return Object.entries(table)
     .map(([cid, character]) => ({
       cid,
-      name:
-        character !== null && typeof character === "object" && typeof character.name === "string"
-          ? character.name
-          : cid,
-      isPlayer: character !== null && typeof character === "object" && character.isPlayer === true,
+      name: typeof terminalValue(character, "name") === "string" ? terminalValue(character, "name") : cid,
+      isPlayer: terminalValue(character, "isPlayer") === true,
     }))
     .sort((a, b) => a.cid.localeCompare(b.cid));
 }
@@ -94,7 +99,7 @@ export function actionPanelAvailability(state, playerCid, options = {}) {
   if (pipeline.phase !== "await_player") {
     return { enabled: false, reason: phaseWaitReason(pipeline.phase) };
   }
-  if (player !== null && typeof player === "object" && player.action_used === true) {
+  if (terminalValue(player, "action_used") === true) {
     return { enabled: false, reason: "本回合已使用过动作" };
   }
   const conflict = actionConflictReason(options.markers);

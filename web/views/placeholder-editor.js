@@ -28,7 +28,7 @@ const ORDER_OPTIONS = [
   ["post", "置后"],
 ];
 
-export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTemplate, save }) {
+export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTemplate, framework, save }) {
   /** 工作副本（nameplate 列表与编辑子页面共用；保存成功后被规范化目录整份替换）。 */
   let workEntries = entries;
   /** 当前编辑下标（-1 = 列表态）。 */
@@ -273,7 +273,7 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
       menu.appendChild(col);
     };
 
-    renderColumn(buildRefMenu(varsTemplate, sources), 0);
+    renderColumn(buildRefMenu(varsTemplate, sources, framework), 0);
 
     const onDocDown = (e) => {
       if (!menu.contains(e.target)) closeRefMenu();

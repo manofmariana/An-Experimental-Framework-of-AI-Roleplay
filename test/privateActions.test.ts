@@ -348,11 +348,8 @@ function setupPrivateWorld(worldId: string, specs: Parameters<typeof h.setupWorl
 }
 
 function statOf(session: GameSession, cid: string, key: string): number {
-  const characters = session.getState().characters as unknown as Record<
-    string,
-    { vars: Record<string, Record<string, { current: { value: number } }>> }
-  >;
-  return characters[cid]!.vars["stats"]![key]!.current.value;
+  const characters = session.getState().characters as unknown as Record<string, Record<string, unknown>>;
+  return (characters[cid]!["stats"] as Record<string, { current: { value: number } }>)[key]!.current.value;
 }
 
 function markerPackage(action: string, targetId: string): string {
@@ -388,7 +385,10 @@ describe("私有动作执行（按动作名）", () => {
     await session.handlePlayerInput(markerPackage("潜袭", "C1001"));
 
     assert.equal(statOf(session, "C1001", "HP"), 7, "10 + 5 - 2 = 13；HP 20 - 13 = 7");
-    assert.equal(session.getState().characters["C0"]!.action_used, true);
+    assert.equal(
+      (session.getState().characters["C0"]!["action_used"] as { value: boolean }).value,
+      true,
+    );
     const result = session.getPipelineCurrent()!.result as { action: { actionId: string; actionName: string } };
     assert.equal(result.action.actionName, "潜袭");
     assert.equal(result.action.actionId, "strike", "摘要仍带定义 id（历史卡展示用）");
@@ -494,9 +494,9 @@ describe("回溯覆盖私有定义（定义是变量路径）", () => {
     // 直编：给玩家加一条私有动作（差异并入当前玩家步的 changes）
     const characters = JSON.parse(JSON.stringify(session.getState().characters)) as Record<
       string,
-      { vars: Record<string, unknown> }
+      Record<string, unknown>
     >;
-    characters["C0"]!.vars["actions"] = [buildActionElement(STRIKE)];
+    characters["C0"]!["actions"] = [buildActionElement(STRIKE)];
     session.applyDirectEdit({ characters });
     assert.equal(session.actionsView().actions.some((definition) => definition.name === "潜袭"), true);
 

@@ -77,8 +77,8 @@ export const SYSTEM_CHAR_CHILDREN: Readonly<Record<string, DeclNode>> = {
   appearance: terminal("boolean", { system: true }),
 };
 
-/** 系统分支键集（实例 normalize 拒收、旧路径保留名判定用）。 */
-export const SYSTEM_CHAR_KEYS: ReadonlySet<string> = new Set(Object.keys(SYSTEM_CHAR_CHILDREN));
+/** 系统声明并入键集（parseVarsTemplate 的单一用途：并入前做同名冲突闸）。 */
+export const SYSTEM_CHAR_DECL_KEYS: ReadonlySet<string> = new Set(Object.keys(SYSTEM_CHAR_CHILDREN));
 
 // ---------------------------------------------------------------------------
 // 修改权 / 存在性策略表（框架字段）

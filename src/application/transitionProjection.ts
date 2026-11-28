@@ -6,7 +6,7 @@
  * 引用比较求差（引用不同再落 JSON 值比较兜底——draft 路径经 cloneTruth/adoptTruth
  * 深拷贝，引用必变，值比较把"假变化"过滤掉）：
  * - world 根变 → 携带完整 world 变量树（当前规模全量可接受）；
- * - characters 逐 CID 对比 → 只带变化 CID 的完整当前视图，消失 → null；
+ * - characters 逐 CID 对比 → 只带变化 CID 的完整当前实例树，消失 → null；
  * - events 前缀比对 → 变长 appendedEvents 尾切片 / 变短或中段分歧
  *   truncateEventsAfterSeq（按 seq 截断）+ appendedEvents 尾部重放；
  * - historyPatch v1 恒为 {type:"replace", history}（正确性优先，增量 patch 留待后续）；
@@ -16,7 +16,7 @@
  * fromRevision = 命令开始前 revision，见 sessionCoordinator.ts）。
  */
 import type { DerivedPhase } from "../scheduler/derive.js";
-import type { CharacterState } from "../truth/charactersStore.js";
+import type { CharacterTree } from "../truth/charactersStore.js";
 import type { CommitReason } from "../truth/commitExecutor.js";
 import type { DeepReadonly } from "../truth/snapshot.js";
 import type { StateTree } from "../truth/worldStore.js";
@@ -36,10 +36,10 @@ export interface PipelineView {
   kind: string | null;
 }
 
-/** 变量库状态视图（旧 state 下行消息的 data 同形）。 */
+/** 变量库状态视图（旧 state 下行消息的 data 同形；characters = 实例树目录）。 */
 export interface StateView {
   world: DeepReadonly<StateTree>;
-  characters: DeepReadonly<Record<string, CharacterState>>;
+  characters: DeepReadonly<Record<string, CharacterTree>>;
 }
 
 /**
@@ -65,8 +65,8 @@ export interface HistoryPatch {
 export interface TransitionChanges {
   /** world 变量树有变 → 完整当前 world 视图 */
   world?: DeepReadonly<StateTree>;
-  /** 逐 CID 增量：完整当前视图；null = 该角色已消失 */
-  characters?: Record<string, DeepReadonly<CharacterState> | null>;
+  /** 逐 CID 增量：完整当前实例树；null = 该角色已消失 */
+  characters?: Record<string, DeepReadonly<CharacterTree> | null>;
   /** 事件尾切片（append；与 truncateEventsAfterSeq 可同现：先截后补） */
   appendedEvents?: DeepReadonly<Event[]>;
   /** 事件按 seq 截断（0 = 清空；与 appendedEvents 同现表示中段分歧后的重放） */
@@ -95,7 +95,7 @@ export interface SessionTransition {
 /** 三域根引用（恒冻结 → 存引用即零拷贝快照；events = EventsStore 内部数组）。 */
 export interface TruthRoots {
   world: DeepReadonly<StateTree>;
-  characters: DeepReadonly<Record<string, CharacterState>>;
+  characters: DeepReadonly<Record<string, CharacterTree>>;
   events: DeepReadonly<Event[]>;
 }
 
@@ -152,7 +152,7 @@ export function buildTransition(
   }
 
   // characters：逐 CID 对比（并集键；消失 → null）
-  const characters: Record<string, DeepReadonly<CharacterState> | null> = {};
+  const characters: Record<string, DeepReadonly<CharacterTree> | null> = {};
   const cids = new Set([...Object.keys(notice.prev.characters), ...Object.keys(notice.next.characters)]);
   for (const cid of [...cids].sort((a, b) => a.localeCompare(b))) {
     const before = notice.prev.characters[cid];

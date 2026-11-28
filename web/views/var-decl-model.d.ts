@@ -36,7 +36,7 @@ interface NodeBase {
   path: string;
 }
 
-/** 声明末端节点（valueType + 结构化 formula 视图；canDelete 含 character 根必需声明保护；system = 系统声明分支节点，全部操作禁用）。 */
+/** 声明末端节点（valueType + 结构化 formula 视图；canDelete 含 character 根必需声明保护；system = 框架声明节点，全部操作禁用）。 */
 export interface DeclTerminalNode extends NodeBase {
   kind: "declTerminal";
   valueType: ValueType;
@@ -154,4 +154,4 @@ export function collectTypeRefs(raw: unknown, out: string[]): void;
 export function splitVarPath(path: string): string[];
 export function isIndexSegment(seg: string): boolean;
 
-export function createVarDeclModel(deps: { template: any }): VarDeclModel;
+export function createVarDeclModel(deps: { template: any; framework?: any }): VarDeclModel;

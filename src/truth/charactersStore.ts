@@ -5,16 +5,16 @@
  * 变量同树，末端 = {value, tags, formula?} 外壳）；不再有 typed 顶层 + vars 子树的
  * 分层，也没有 systemTags 侧车（系统末端的 tags 就是外壳 tags）。
  *
- * 读侧门面：get(cid) / all() 返回按树引用 memo 的**只读冻结物化视图**（typed 访问器 +
- * 作者变量视图 `vars` + 系统末端 tags 视图 `systemTags`），application 层与 wire 形状
- * 零改动；写侧单一入口 = varWrite.writeVars（本类是纯容器：writeRaw/revertChange/
- * restoreSnapshot 直接按树路径操作，setVars/updateRelations/appendLongTerm 是
- * writeVars(program) 的 typed 包装）。
+ * 存储读面 = 树本身（tree/trees/cids；wire 只下发树）。get(cid) / all() 是 application
+ * 层消费的 typed 只读门面（按树引用 memo 的冻结物化视图：typed 访问器 + 系统末端 tags
+ * 视图 `systemTags` + 作者变量视图 `vars`），不进 wire。写侧单一入口 =
+ * varWrite.writeVars（本类是纯容器：writeRaw/revertChange/restoreSnapshot 直接按树路径
+ * 操作，setVars/updateRelations/appendLongTerm 是 writeVars(program) 的 typed 包装）。
  *
- * toCharacterTree = typed 状态（旧档 / 直编输入 / builders）→ 单树：框架字段成外壳、
- * systemTags 键按 splitVarPath 落到对应末端 tags、initiative null → 两 null 末端、
- * 默认值补齐、作者 vars 并入根。落地后由调用方按档内模板 normalizeInstance +
- * validateRequiredNodes 收口。
+ * toCharacterTree = typed 状态（旧档 / builders）→ 单树：框架字段成外壳、systemTags 键
+ * 按 splitVarPath 落到对应末端 tags、initiative null → 两 null 末端、默认值补齐、作者
+ * vars 并入根。仅装配与迁移使用；直编入参已是树。落地后由调用方按档内模板
+ * normalizeInstance + validateRequiredNodes 收口。
  *
  * 每次变异只改内存；落盘由 GenerationRepository 在步边界整代提交（唯一写盘出口）。
  */
@@ -25,7 +25,6 @@ import { evalTagsPool } from "../vars/derived.js";
 import {
   characterEvalScope,
   SYSTEM_CHAR_CHILDREN,
-  SYSTEM_CHAR_KEYS,
 } from "../vars/systemChar.js";
 import {
   dotPathOf,
@@ -71,7 +70,7 @@ export interface CharacterInitiative {
 }
 
 /**
- * 角色 typed 视图（读侧门面；application 层与 wire 的原形状）。
+ * 角色 typed 视图（读侧门面；application 层的调度/进度/动作消费方使用，不进 wire）。
  * vars = 作者变量子树视图；systemTags = 系统末端 tags 视图（数组层路径 `键[下标]`）。
  */
 export interface CharacterState {
@@ -150,8 +149,8 @@ function applySystemTags(tree: CharacterTree, raw: unknown, at: string): void {
       }
     })();
     const head = segments[0];
-    if (head === undefined || !SYSTEM_CHAR_KEYS.has(head)) {
-      throw new Error(`systemTags 路径 "${path}" 不在系统分支内（${at}）`);
+    if (head === undefined || !Object.hasOwn(SYSTEM_CHAR_CHILDREN, head)) {
+      throw new Error(`systemTags 路径 "${path}" 不在框架字段内（${at}）`);
     }
     let node: unknown = tree;
     for (const segment of segments) {
@@ -228,7 +227,7 @@ export function toCharacterTree(
   };
   const vars = recordOf(source["vars"]);
   for (const [key, value] of Object.entries(vars)) {
-    if (SYSTEM_CHAR_KEYS.has(key)) {
+    if (Object.hasOwn(SYSTEM_CHAR_CHILDREN, key)) {
       throw new Error(`角色 vars 不得含系统字段 "${key}"（系统字段走 typed 顶层；${at}）`);
     }
     tree[key] = value as InstanceNode;
@@ -314,7 +313,7 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
   });
   const vars: Record<string, unknown> = {};
   for (const [key, node] of Object.entries(source)) {
-    if (SYSTEM_CHAR_KEYS.has(key)) continue;
+    if (Object.hasOwn(SYSTEM_CHAR_CHILDREN, key)) continue;
     vars[key] = node;
   }
   const view: CharacterState = {
@@ -423,7 +422,7 @@ export class CharactersStore {
     return { characters: this.data };
   }
 
-  /** typed 只读视图（按树引用 memo；application 层/wire 的唯一读面）。 */
+  /** typed 只读视图（按树引用 memo；application 层调度/进度/动作消费方的读面）。 */
   get(cid: string): CharacterState {
     const tree = this.data[cid];
     if (tree === undefined) throw new Error(`未知角色 CID: ${cid}`);

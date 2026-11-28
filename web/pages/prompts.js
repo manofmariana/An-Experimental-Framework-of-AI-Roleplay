@@ -8,7 +8,7 @@
  * 陈列 ↔ 编辑子页面 + 引用 chip 级联寻路），本页负责取数——目录 GET 应答 entries/sources +
  * 分支记号 datalist 候选与引用寻路基准 varsTemplate（档内 = GET /api/session/state/sys，
  * 无会话 = 包基线 GET /api/world/tags 与 /api/world/vars-template；拉不到则降级：无候选 /
- * characters·world 两根仅系统声明分支可展开，不阻塞编辑）；保存 = 整份 PUT 经编辑器注入
+ * characters·world 两根按框架声明（GET /api/framework）+ 作者模板展开，不阻塞编辑）；保存 = 整份 PUT 经编辑器注入
  * 回调，机检 400 原文回显；成功后刷新共享目录与侧栏。
  */
 import { api, el } from "../app.js";
@@ -52,6 +52,14 @@ export async function renderPrompts(root) {
         varsTemplate = null;
       }
     }
+  }
+
+  // 框架声明（GET /api/framework：引用寻路菜单的框架字段声明；无会话依赖，拉不到 = 仅作者声明）
+  let framework = null;
+  try {
+    framework = await api("/api/framework");
+  } catch {
+    framework = null;
   }
 
   const tabs = el("div", "prompt-tabs");
@@ -182,6 +190,7 @@ export async function renderPrompts(root) {
       sources: phSources,
       tagNames,
       varsTemplate,
+      framework,
       save: async (catalog) => {
         const resp = await api("/api/prompts/placeholders", "PUT", catalog);
         // 刷新共享目录数据与侧栏（服务端已规范化分支记号集）

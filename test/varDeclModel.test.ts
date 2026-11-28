@@ -35,12 +35,51 @@ import {
   type VarDeclNode,
 } from "../web/views/var-decl-model.js";
 
-/** 系统声明分支键序（= character 根视图呈现序前缀）。 */
+/** 框架声明键序（= character 根视图呈现序前缀；与服务端 GET /api/framework 同形）。 */
 const SYSTEM_KEYS = [
   "cid", "name", "gender", "age", "personality", "reaction", "level", "bonus", "omniscience",
   "location", "initiative", "relations", "long_term_memory",
   "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance",
 ];
+
+/** 框架声明载荷（GET /api/framework 形状：原始 spec + 内联数组元素 + 策略表）。 */
+const FRAMEWORK = {
+  character: {
+    cid: "string",
+    name: "string",
+    gender: "string",
+    age: "string",
+    personality: "string",
+    reaction: "number",
+    level: { children: { current: "number", upgraded: "number" } },
+    bonus: "number",
+    omniscience: "number",
+    location: { children: { name: "string", level: "number" } },
+    initiative: { children: { value: { valueType: "number", nullable: true }, group: { valueType: "number", nullable: true } } },
+    relations: { array: { children: { cid: "string", name: "string", impression: "string" } } },
+    long_term_memory: "string_list",
+    acted: "boolean",
+    action_used: "boolean",
+    group: "number",
+    channel: { valueType: "number", nullable: true },
+    timer: { valueType: "number", nullable: true },
+    isPlayer: "boolean",
+    appearance: "boolean",
+  },
+  world: {
+    time: {
+      children: {
+        y: "number",
+        m: "number",
+        d: "number",
+        h: "number",
+        min: "number",
+        periods: { array: { children: { key: "string", from: "number", to: "number" } } },
+      },
+    },
+  },
+  policies: { character: {}, world: {} },
+};
 
 // ---------------------------------------------------------------------------
 // 夹具：原始模板（字符串简写 / 完整形末端 / 容器 / 结构化数组 / 类型区）
@@ -123,7 +162,7 @@ function makeScanTemplate() {
 }
 
 function modelOf(template: unknown): VarDeclModel {
-  return createVarDeclModel({ template });
+  return createVarDeclModel({ template, framework: FRAMEWORK });
 }
 
 /** 按键取子节点（断言存在）。 */
@@ -141,7 +180,8 @@ describe("var-decl-model：视图模型", () => {
   it("声明树投影：末端 valueType/formula 视图、容器递归、引用类型数组不展开", () => {
     const m = modelOf(makeTemplate());
     const view = m.buildRootView("world");
-    assert.deepEqual(view.children.map((n) => n.key), ["hp", "pool", "loc", "bag"]);
+    // world 根 = 框架 time（只读注入）+ 作者子树
+    assert.deepEqual(view.children.map((n) => n.key), ["time", "hp", "pool", "loc", "bag"]);
 
     const hp = childAt(view, "hp") as DeclTerminalNode;
     assert.equal(hp.kind, "declTerminal");
@@ -265,7 +305,7 @@ describe("var-decl-model：结构新增", () => {
     assert.throws(() => m.addDecl("world", "", { name: "a.b", valueType: "number" }), /不得包含/);
     assert.throws(() => m.addDecl("world", "", { name: "a[0]", valueType: "number" }), /不得包含/);
     assert.throws(() => m.addDecl("world", "", { name: "hp", valueType: "number" }), /已存在/);
-    assert.throws(() => m.addDecl("world", "", { name: "time", valueType: "number" }), /系统分支/);
+    assert.throws(() => m.addDecl("world", "", { name: "time", valueType: "number" }), /框架声明/);
     assert.throws(() => m.addDecl("world", "", { name: "x", valueType: "wat" as never }), /未知 valueType/);
     assert.throws(() => m.addDecl("world", "hp", { name: "x", valueType: "number" }), /不是普通容器/);
     assert.throws(() => m.addDecl("world", "bag[*]", { name: "x", valueType: "number" }), /不开放新增/);
@@ -585,7 +625,7 @@ describe("var-decl-model：保存载荷", () => {
     assert.equal((m.getTemplate().world.children as any).gold, "number");
   });
 
-  it("保存载荷不含系统声明分支（显示注入不物化进模板 JSON）", () => {
+  it("保存载荷不含框架声明（显示注入不物化进模板 JSON）", () => {
     const t = makeTemplate();
     const m = modelOf(t);
     m.addDecl("character", "", { name: "mp", valueType: "number" });
@@ -596,11 +636,11 @@ describe("var-decl-model：保存载荷", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 系统声明分支并入（显示注入：只读呈现，绝不写回）
+// 框架声明并入（显示注入：只读呈现，绝不写回）
 // ---------------------------------------------------------------------------
 
-describe("var-decl-model：系统声明分支并入", () => {
-  it("character 根视图 = 系统分支（system 标记 + 全操作禁）+ 作者子树原序；world 根不变", () => {
+describe("var-decl-model：框架声明并入", () => {
+  it("character 根视图 = 框架声明（system 标记 + 全操作禁）+ 作者子树原序；world 根 = 框架 time + 作者子树", () => {
     const m = modelOf(makeTemplate());
     const view = m.buildRootView("character");
     assert.deepEqual(view.children.map((n) => n.key), [...SYSTEM_KEYS, "attachtags", "tags", "mood", "str", "double_str", "gear"]);
@@ -626,10 +666,15 @@ describe("var-decl-model：系统声明分支并入", () => {
       assert.equal(c.canDelete, false);
     }
 
-    // relations = 系统结构化数组（declArray，elementType relation）
+    // relations = 框架结构化数组（declArray；元素结构内联，无类型引用）
     const relations = childAt(view, "relations") as DeclArrayNode;
     assert.equal(relations.kind, "declArray");
-    assert.equal(relations.elementType, "relation");
+    assert.equal(relations.elementType, null);
+    assert.deepEqual(
+      (relations.children ?? []).map((n) => n.key),
+      ["cid", "name", "impression"],
+      "框架数组元素结构内联展开（与 /api/framework 的下发形态一致）",
+    );
     assert.equal(relations.system, true);
     assert.equal(relations.canDelete, false);
 
@@ -641,35 +686,38 @@ describe("var-decl-model：系统声明分支并入", () => {
     assert.equal(tags.system, false);
     assert.equal(tags.canDelete, false);
 
-    // world 根无系统节点
+    // world 根 = 框架 time（system，只读）+ 作者子树
     const wview = m.buildRootView("world");
-    assert.deepEqual(wview.children.map((n) => n.key), ["hp", "pool", "loc", "bag"]);
-    for (const n of wview.children) assert.equal((n as DeclTerminalNode).system, false);
+    assert.deepEqual(wview.children.map((n) => n.key), ["time", "hp", "pool", "loc", "bag"]);
+    const time = childAt(wview, "time") as DeclContainerNode;
+    assert.equal(time.system, true);
+    assert.equal(time.canDelete, false);
+    for (const n of wview.children.slice(1)) assert.equal((n as DeclTerminalNode).system, false);
   });
 
-  it("系统路径一切写操作抛错，工作副本不被波及", () => {
+  it("框架声明路径一切写操作抛错，工作副本不被波及", () => {
     const t = makeTemplate();
     const m = modelOf(t);
     const before = JSON.stringify(t);
-    assert.throws(() => m.addDecl("character", "location", { name: "x", valueType: "number" }), /系统声明分支/);
-    assert.throws(() => m.addDecl("character", "relations", { name: "x", valueType: "number" }), /系统声明分支/);
-    assert.throws(() => m.deleteDecl("character", "name"), /系统声明分支/);
-    assert.throws(() => m.deleteDecl("character", "location.name"), /系统声明分支/);
-    assert.throws(() => m.deleteDecl("character", "relations[*].name"), /系统声明分支/);
-    assert.throws(() => m.setDeclFormula("character", "level", { expr: "1", binds: {} }), /系统声明分支/);
-    assert.throws(() => m.setDeclFormula("character", "timer", null), /系统声明分支/);
+    assert.throws(() => m.addDecl("character", "location", { name: "x", valueType: "number" }), /框架声明/);
+    assert.throws(() => m.addDecl("character", "relations", { name: "x", valueType: "number" }), /框架声明/);
+    assert.throws(() => m.deleteDecl("character", "name"), /框架声明/);
+    assert.throws(() => m.deleteDecl("character", "location.name"), /框架声明/);
+    assert.throws(() => m.deleteDecl("character", "relations[*].name"), /框架声明/);
+    assert.throws(() => m.setDeclFormula("character", "level", { expr: "1", binds: {} }), /框架声明/);
+    assert.throws(() => m.setDeclFormula("character", "timer", null), /框架声明/);
     assert.equal(JSON.stringify(t), before);
   });
 
-  it("character 根新增与系统分支键同名 = 冲突拒绝（name/location/timer/…）", () => {
+  it("character 根新增与框架声明键同名 = 冲突拒绝（name/location/timer/…）", () => {
     const m = modelOf(makeTemplate());
-    assert.throws(() => m.addDecl("character", "", { name: "name", valueType: "string" }), /系统声明分支同名冲突/);
-    assert.throws(() => m.addDecl("character", "", { name: "location", kind: "struct" }), /系统声明分支同名冲突/);
-    assert.throws(() => m.addDecl("character", "", { name: "timer", valueType: "number" }), /系统声明分支同名冲突/);
-    assert.throws(() => m.addDecl("character", "", { name: "isPlayer", valueType: "boolean" }), /系统声明分支同名冲突/);
+    assert.throws(() => m.addDecl("character", "", { name: "name", valueType: "string" }), /框架声明同名冲突/);
+    assert.throws(() => m.addDecl("character", "", { name: "location", kind: "struct" }), /框架声明同名冲突/);
+    assert.throws(() => m.addDecl("character", "", { name: "timer", valueType: "number" }), /框架声明同名冲突/);
+    assert.throws(() => m.addDecl("character", "", { name: "isPlayer", valueType: "boolean" }), /框架声明同名冲突/);
   });
 
-  it("作者 formula 可绑系统 number 末端 / union attach 项可指系统容器或数组（与服务端并入后解析口径一致）", () => {
+  it("作者 formula 可绑框架 number 末端 / union attach 项可指框架容器或数组（与服务端并入后解析口径一致）", () => {
     const t = makeTemplate();
     const m = modelOf(t);
     m.setDeclFormula("character", "str", { expr: "lv * 2", binds: { lv: "level.current" } });
