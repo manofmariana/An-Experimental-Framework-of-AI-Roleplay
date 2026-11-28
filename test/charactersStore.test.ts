@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { CharacterManifest } from "../src/agents/character.js";
 import { CharactersFileSchema, CharactersStore } from "../src/truth/charactersStore.js";
 import { SAVE_SCHEMA_VERSION } from "../src/truth/saveSchema.js";
+import { parseVarsTemplate } from "../src/vars/template.js";
 import { buildManifest, buildVarsTemplate } from "./builders/index.js";
 
 const DECL = buildVarsTemplate().characterVars;
@@ -126,5 +127,57 @@ describe("setVars 系统字段级联 tags 池", () => {
     const store = new CharactersStore({ C1001: CharactersStore.fromManifests([manifest()], 1000, DECL).get("C1001") });
     const changes = store.setVars("C1001", { location: { name: "集市", level: 1 } });
     assert.ok(!changes.some((c) => c.path.endsWith("vars.tags")));
+  });
+
+  it("作者 required 节点：装配 normalize 后缺失 = 拒装并报路径；存在则放行", () => {
+    const template = parseVarsTemplate({
+      world: { children: {} },
+      character: {
+        children: {
+          attachtags: "string_list",
+          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+          quest: {
+            required: true,
+            children: { title: { valueType: "string", required: true } },
+          },
+        },
+      },
+    });
+    const withQuest = buildManifest({ id: "C1001", vars: { attachtags: [], quest: { title: "任务" } } });
+    const store = CharactersStore.fromManifests([withQuest], 0, template.characterVars);
+    assert.deepEqual((store.get("C1001").vars["quest"] as Record<string, any>)["title"].value, "任务");
+
+    const missingContainer = buildManifest({ id: "C1001", vars: { attachtags: [] } });
+    assert.throws(
+      () => CharactersStore.fromManifests([missingContainer], 0, template.characterVars),
+      /必须有字段缺失.*characters\.C1001\.quest/,
+    );
+    const missingTerminal = buildManifest({ id: "C1001", vars: { attachtags: [], quest: {} } });
+    assert.throws(
+      () => CharactersStore.fromManifests([missingTerminal], 0, template.characterVars),
+      /必须有字段缺失.*characters\.C1001\.quest\.title/,
+    );
+  });
+
+  it("required 结构化数组：缺失 = 拒装；空数组合法", () => {
+    const template = parseVarsTemplate({
+      world: { children: {} },
+      character: {
+        children: {
+          attachtags: "string_list",
+          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+          inventory: { required: true, array: { children: { id: "string" } } },
+        },
+      },
+    });
+    const withInventory = buildManifest({ id: "C1001", vars: { attachtags: [], inventory: [] } });
+    const store = CharactersStore.fromManifests([withInventory], 0, template.characterVars);
+    assert.deepEqual(store.get("C1001").vars["inventory"], []);
+
+    const missingInventory = buildManifest({ id: "C1001", vars: { attachtags: [] } });
+    assert.throws(
+      () => CharactersStore.fromManifests([missingInventory], 0, template.characterVars),
+      /必须有字段缺失.*characters\.C1001\.inventory/,
+    );
   });
 });

@@ -10,6 +10,7 @@ import { projectCharacterTree, type CharacterProjectionInput } from "../src/vars
 import type { InstanceNode } from "../src/vars/tree.js";
 import {
   ACTION_VARS_TEMPLATE_RAW,
+  TEST_VARS_TEMPLATE_RAW,
   buildActionElement,
   buildAdjudication as gmPkg,
   buildEvent,
@@ -76,25 +77,25 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
     const { session, dir } = makeSession("vars");
     const { world, characters } = stateClone(session);
     world["hp"] = 42;
-    (characters["C1001"] as { name: string; timer: number }).name = "新名字";
-    (characters["C1001"] as { name: string; timer: number }).timer = 12345;
+    (characters["C1001"] as { name: string }).name = "新名字";
+    (characters["C1001"] as { level: { current: number } }).level.current = 3;
 
     session.applyDirectEdit({ world, characters });
 
     const after = session.getState() as {
       world: Record<string, unknown>;
-      characters: Record<string, { name: string; timer: number }>;
+      characters: Record<string, { name: string; level: { current: number } }>;
     };
     // 直编世界变量经模板 normalize 落为末端外壳 {value, tags}
     assert.equal((after.world["hp"] as { value: unknown }).value, 42);
     assert.equal(after.characters["C1001"]!.name, "新名字");
-    assert.equal(after.characters["C1001"]!.timer, 12345);
+    assert.equal(after.characters["C1001"]!.level.current, 3);
 
     // 持久化：从磁盘 loadCurrent 读回（存档 v6：唯一读盘口径）
     const loaded = new GenerationRepository(dir).loadCurrent();
     assert.equal((loaded.save.world["hp"] as { value: unknown }).value, 42);
     assert.equal(loaded.save.characters["C1001"]!.name, "新名字");
-    assert.equal(loaded.save.characters["C1001"]!.timer, 12345);
+    assert.equal(loaded.save.characters["C1001"]!.level.current, 3);
   });
 
   it("整体替换 events：事件表生效，下一次激活注入即读新事件集（无状态 activation，无缓存可重建）", async () => {
@@ -234,58 +235,42 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
     assert.throws(() => session.applyDirectEdit({ characters: badShell.characters }), /未注册 TAG 名 "C9999"/);
   });
 
-  it("phase 由 deriveNext 重推落盘（timer 编辑直接影响调度派生）", () => {
+  it("直编仅程序调度字段拒绝：timer 不可直编，phase 保持派生结果不变", () => {
     const { session } = makeSession("phase");
+    const phaseBefore = session.pipelineInfo.phase;
     const { characters } = stateClone(session);
-    // 玩家 timer 最大 → 下一个行动者是 C1001
+    // 玩家 timer 最大 → 下一个行动者本应是 C1001；但 timer = 仅程序字段，直编拒绝
     (characters["C0"] as { timer: number }).timer = 99999;
     (characters["C1001"] as { timer: number }).timer = 0;
-    session.applyDirectEdit({ characters });
-    assert.equal(session.pipelineInfo.phase, "await_character");
-    // 反之 C1001 更晚 → 停等玩家
-    const again = stateClone(session);
-    (again.characters["C0"] as { timer: number }).timer = 0;
-    (again.characters["C1001"] as { timer: number }).timer = 99999;
-    session.applyDirectEdit({ characters: again.characters });
-    assert.equal(session.pipelineInfo.phase, "await_player");
+    assert.throws(() => session.applyDirectEdit({ characters }), /仅程序字段.*C0\.timer/);
+    // 零副作用：phase 与 timer 均不变
+    assert.equal(session.pipelineInfo.phase, phaseBefore);
+    assert.notEqual((session.getState().characters["C0"] as { timer: number }).timer, 99999);
   });
 });
 
-describe("直编调度变量：下一段派生立即使用新值（acted / initiative）", () => {
-  it("用户场景：NPC 发言完停等玩家 → 直编 C0.acted=true → 下一步立即是 C1001（输入立即拒并指明在等谁）", async () => {
-    const { session } = makeSession("acted-fwd", { gmIntervalCycles: 5 });
+describe("直编调度变量：仅程序字段拒绝，自由 initiative 换序立即生效", () => {
+  it("直编仅程序调度字段（acted/timer/group/channel/appearance）拒绝且零副作用：live、phase 均不变", async () => {
+    const { session } = makeSession("program-fields", { gmIntervalCycles: 5 });
     await session.continuePipeline(); // seq1 C1001 发言 → 停等玩家
-    assert.equal(session.pipelineInfo.phase, "await_player");
-    assert.equal(session.pipelineInfo.kind, "character:C1001");
+    const before = JSON.parse(JSON.stringify(session.getState())) as unknown;
+    const phase = session.pipelineInfo.phase;
 
-    const edit = stateClone(session);
-    (edit.characters["C0"] as { acted: boolean }).acted = true;
-    session.applyDirectEdit({ characters: edit.characters });
-
-    // 立即生效：全员已行动 → 周期完成 → 下一周期首棒 = C1001（先攻高）
-    assert.equal(session.pipelineInfo.phase, "await_character");
-    // 输入校验以最新派生为准：立即拒绝并指明当前在等 C1001
-    await assert.rejects(() => session.handlePlayerInput("抢跑"), /不是玩家回合.*C1001/);
-    // 继续：C1001 在新周期再次行动（X+1=1 < 5，无 GM），随后停等玩家
-    await session.continuePipeline();
-    assert.equal(session.pipelineInfo.phase, "await_player");
-    assert.equal(session.pipelineInfo.kind, "character:C1001");
-  });
-
-  it("反向：开局 await_character → 直编 C1001.acted=true → 立即 await_player（输入立即可用）", async () => {
-    const { session } = makeSession("acted-rev", { gmIntervalCycles: 5 });
-    assert.equal(session.pipelineInfo.phase, "await_character"); // C1001 先攻 25 先行动
-
-    const edit = stateClone(session);
-    (edit.characters["C1001"] as { acted: boolean }).acted = true;
-    session.applyDirectEdit({ characters: edit.characters });
-    assert.equal(session.pipelineInfo.phase, "await_player");
-
-    // 输入立即被接受：玩家步 → 周期完成（X+1=1 < 5）→ C1001 新周期行动 → 停等玩家
-    await session.handlePlayerInput("玩家行动");
-    assert.equal(session.turnCount, 2);
-    assert.equal(session.pipelineInfo.phase, "await_player");
-    assert.equal(session.pipelineInfo.kind, "character:C1001");
+    for (const field of ["acted", "timer", "group", "channel", "action_used", "appearance"] as const) {
+      const edit = stateClone(session);
+      const c1001 = edit.characters["C1001"] as Record<string, unknown>;
+      const current = c1001[field];
+      c1001[field] =
+        typeof current === "boolean" ? !current : typeof current === "number" ? current + 7 : current === null ? 7 : 1;
+      assert.throws(() => session.applyDirectEdit({ characters: edit.characters }), /仅程序字段/, field);
+    }
+    // world.time 整棵子树 = 仅程序：直编同样拒绝
+    const timeEdit = stateClone(session);
+    const time = timeEdit.world["time"] as Record<string, { value: number }>;
+    time["h"]!.value += 1;
+    assert.throws(() => session.applyDirectEdit({ world: timeEdit.world }), /仅程序字段.*world\.time/);
+    assert.equal(session.pipelineInfo.phase, phase);
+    assert.deepEqual(JSON.parse(JSON.stringify(session.getState())), before);
   });
 
   it("直编 initiative.value 换序：行动顺序立即改变", () => {
@@ -326,42 +311,6 @@ describe("直编调度变量：下一段派生立即使用新值（acted / initi
     await session.continuePipeline();
     assert.equal(session.pipelineInfo.kind, "character:C1001");
     assert.equal(session.pipelineInfo.phase, "await_player");
-  });
-
-  it("直编对齐 timer 到同地角色 → 提交前重派生编组：立即同组（补投先攻）且组 id 保稳", () => {
-    const worldId = `w-edit-regroup-${process.pid}`;
-    h.setupWorld(worldId, [
-      { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
-      { id: "C1001", name: "甲", location: "loc_A", timer: 30 },
-    ]);
-    // 开局不同刻 → 各自单人（无组，开局零投掷）；并组补投两枚先攻骰（cid 升序：C0=10+5=15，C1001=20+5=25）
-    const session = h.makeSession(`run-edit-regroup-${process.pid}`, worldId, { dice: [10, 20], gmIntervalCycles: 5 });
-    const groupOf = (cid: string) =>
-      (session.getState().characters as Record<string, { group: number }>)[cid]!.group;
-    assert.equal(groupOf("C0"), 0);
-    assert.equal(groupOf("C1001"), 0);
-
-    const edit = stateClone(session);
-    (edit.characters["C1001"] as { timer: number }).timer = 0;
-    session.applyDirectEdit({ characters: edit.characters });
-
-    const chars = session.getState().characters as Record<
-      string,
-      { group: number; initiative: { value: number; group: number } | null }
-    >;
-    const gid = chars["C0"]!.group;
-    assert.notEqual(gid, 0);
-    assert.equal(chars["C1001"]!.group, gid, "直编对齐 timer 后立即同组");
-    assert.deepEqual(chars["C0"]!.initiative, { value: 15, group: gid }, "入组补投先攻");
-    assert.deepEqual(chars["C1001"]!.initiative, { value: 25, group: gid });
-    assert.equal(session.pipelineInfo.phase, "await_character", "并组后先攻高者先行动");
-
-    // 组 id 保稳：无关直编（world 域）重派生后精确匹配继承，组编号不变
-    const base = stateClone(session);
-    base.world["hp"] = 1;
-    session.applyDirectEdit({ world: base.world });
-    assert.equal(groupOf("C0"), gid);
-    assert.equal(groupOf("C1001"), gid);
   });
 });
 
@@ -478,27 +427,33 @@ describe("直编差异并入当前步 changes.effects（净额合并，回溯随
       "前置：该步 effects 段已有 C1001.acted 记录（false→true）",
     );
 
-    const edit = stateClone(session);
-    (edit.characters["C1001"] as { acted: boolean }).acted = false; // 同路径：改写末条 after
-    edit.world["fresh"] = 1; // 无记录：尾部追加
-    session.applyDirectEdit({ world: edit.world, characters: edit.characters });
+    // 第一次直编：world.fresh 无既有记录 → 尾部追加
+    const first = stateClone(session);
+    first.world["fresh"] = 1;
+    session.applyDirectEdit({ world: first.world });
+    const mid = JSON.parse(JSON.stringify(session.getPipelineCurrent())) as {
+      changes?: { setup: { path: string }[]; effects: { path: string; before: unknown; after: unknown }[] };
+    };
+    assert.deepEqual(mid.changes?.setup ?? [], before.changes?.setup ?? [], "setup 段原样不动");
+    const midEffects = mid.changes?.effects ?? [];
+    assert.equal(midEffects.length, beforeEffects.length + 1, "既有条目不动 + 尾部追加一条");
+    assert.deepEqual(midEffects.slice(0, beforeEffects.length), beforeEffects, "既有 effects 逐字节一致");
 
+    // 第二次直编同路径：改写末条 after，不新增条目（净额链条 before → 新值）
+    const second = stateClone(session);
+    second.world["fresh"] = 2;
+    session.applyDirectEdit({ world: second.world });
     const after = session.getPipelineCurrent();
-    assert.deepEqual(after?.changes?.setup ?? [], before.changes?.setup ?? [], "setup 段原样不动");
+    assert.deepEqual(after?.changes?.setup ?? [], before.changes?.setup ?? [], "setup 段仍原样不动");
     const afterEffects = after?.changes?.effects ?? [];
-    assert.equal(afterEffects.length, beforeEffects.length + 1, "只改写末条 + 尾部追加，条目不删不动");
-    // 前 N 条原位：除被改写的 C1001.acted 外逐字节一致
-    for (let i = 0; i < beforeEffects.length; i++) {
-      if (beforeEffects[i]!.path === "characters.C1001.acted") continue;
-      assert.deepEqual(afterEffects[i], beforeEffects[i], `第 ${i} 条不变`);
-    }
-    const acted = recordsOf(after, "characters.C1001.acted");
-    assert.equal(acted.length, 1, "acted 净记录只有一条（链条 0→1 被改写为 0→0）");
-    assert.deepEqual(acted[0], { path: "characters.C1001.acted", before: false, after: false });
-    assert.deepEqual(afterEffects[afterEffects.length - 1], {
+    assert.equal(afterEffects.length, beforeEffects.length + 1, "同路径只改写末条 after，条目不增");
+    assert.deepEqual(afterEffects.slice(0, beforeEffects.length), beforeEffects, "既有 effects 逐字节一致");
+    const fresh = recordsOf(after, "world.fresh");
+    assert.equal(fresh.length, 1, "同路径净记录只有一条");
+    assert.deepEqual(fresh[0], {
       path: "world.fresh",
       before: null,
-      after: { value: 1, tags: [] },
+      after: { value: 2, tags: [] },
       before_exists: false,
     });
     // v7：数组下标定位（effects_from/markers_from）已删除，分段安全由 setup/effects 结构本身保证
@@ -648,7 +603,7 @@ function assertPoolsMatchTemplate(save: { characters: Record<string, any>; sys: 
 }
 
 describe("直编系统变量值（高级模式）：池重算与身份字段闸", () => {
-  it("直编 bonus/level/omniscience/location/timer/channel 提交成功，tags 池随模板重算并落盘", () => {
+  it("直编自由字段 bonus/level/omniscience/location 提交成功，tags 池随模板重算并落盘；timer/channel 拒绝", () => {
     const { session, dir } = makeSession("advanced-pool");
     const { characters } = stateClone(session);
     const c1001 = characters["C1001"] as Record<string, any>;
@@ -656,25 +611,30 @@ describe("直编系统变量值（高级模式）：池重算与身份字段闸"
     c1001["level"] = { current: 3, upgraded: 1 };
     c1001["omniscience"] = 4;
     c1001["location"] = { name: "loc_B", level: 2 };
-    c1001["timer"] = 321;
-    c1001["channel"] = 7;
 
     session.applyDirectEdit({ characters });
 
     const after = session.getState() as unknown as {
-      characters: Record<string, { bonus: number; level: unknown; omniscience: number; timer: number; channel: number }>;
+      characters: Record<string, { bonus: number; level: unknown; omniscience: number; location: unknown }>;
     };
     const got = after.characters["C1001"]!;
     assert.equal(got.bonus, 3);
     assert.deepEqual(got.level, { current: 3, upgraded: 1 });
     assert.equal(got.omniscience, 4);
-    assert.equal(got.timer, 321);
-    assert.equal(got.channel, 7);
-    // 池 = attachtags ∪ cid ∪ 新地点 ∪ 频道号 ∪ upgrade（等级差）∪ bonus（余额）
+    assert.deepEqual(got.location, { name: "loc_B", level: 2 });
+    // 池 = attachtags ∪ cid ∪ 新地点 ∪ upgrade（等级差）∪ bonus（余额）
     const pool = (after.characters as unknown as Record<string, { vars: { tags: { value: string[] } } }>)["C1001"]!.vars
       .tags.value;
-    for (const name of ["loc_B", "C1001", "7", "upgrade", "bonus"]) assert.ok(pool.includes(name), `池缺 ${name}：${pool.join(",")}`);
+    for (const name of ["loc_B", "C1001", "upgrade", "bonus"]) assert.ok(pool.includes(name), `池缺 ${name}：${pool.join(",")}`);
     assert.ok(!pool.includes("loc_A"), "旧地点应离开池");
+
+    // 仅程序字段：直编拒绝（typed 字段写入路径）
+    const timerEdit = stateClone(session);
+    (timerEdit.characters["C1001"] as { timer: number }).timer = 321;
+    assert.throws(() => session.applyDirectEdit({ characters: timerEdit.characters }), /仅程序字段.*timer/);
+    const channelEdit = stateClone(session);
+    (channelEdit.characters["C1001"] as { channel: number }).channel = 7;
+    assert.throws(() => session.applyDirectEdit({ characters: channelEdit.characters }), /仅程序字段.*channel/);
 
     // 落盘后全角色池与档内模板重算逐名一致（提交边界安全网同口径）
     const loaded = new GenerationRepository(dir).loadCurrent();
@@ -754,5 +714,74 @@ describe("直编系统变量值（高级模式）：池重算与身份字段闸"
     const pool = (session.getState().characters as unknown as Record<string, { vars: { tags: { value: string[] } } }>)["C0"]!
       .vars.tags.value;
     assert.ok(pool.includes("upgrade"), `level.current > upgraded 应并入 upgrade TAG：${pool.join(",")}`);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 必须有（required）作者节点：装配缺失拒装、直编删除拒绝（消息带路径），可补齐修复。
+// ---------------------------------------------------------------------------
+
+const REQUIRED_TEMPLATE_RAW = {
+  ...TEST_VARS_TEMPLATE_RAW,
+  character: {
+    children: {
+      ...TEST_VARS_TEMPLATE_RAW.character.children,
+      quest: {
+        required: true as const,
+        children: { title: { valueType: "string" as const, required: true as const } },
+      },
+    },
+  },
+};
+const REQUIRED_VARS = { attachtags: ["aud", "vis"], quest: { title: "任务" } };
+
+describe("直编必须有节点（required）：删除拒绝、装配缺失拒装", () => {
+  const worldId = `w-edit-required-${process.pid}`;
+  h.setupWorld(
+    worldId,
+    [
+      { id: "C0", name: "玩家", timer: 0, isPlayer: true, vars: REQUIRED_VARS },
+      { id: "C1001", name: "甲", timer: 0, vars: REQUIRED_VARS },
+    ],
+    { varsTemplate: REQUIRED_TEMPLATE_RAW },
+  );
+
+  it("直编删除 required 容器 / 末端 → 拒绝且 live 零变化（消息带路径）", () => {
+    const { session } = makeSession("required-delete", { worldId });
+    const before = JSON.parse(JSON.stringify(session.getState())) as unknown;
+
+    const deleteContainer = stateClone(session);
+    const containerVars = deleteContainer.characters["C1001"]!.vars as Record<string, unknown>;
+    delete containerVars["quest"];
+    assert.throws(
+      () => session.applyDirectEdit({ characters: deleteContainer.characters }),
+      /必须有字段缺失.*characters\.C1001\.quest/,
+    );
+
+    const deleteTerminal = stateClone(session);
+    const terminalVars = deleteTerminal.characters["C1001"]!.vars as Record<string, unknown>;
+    delete (terminalVars["quest"] as Record<string, unknown>)["title"];
+    assert.throws(
+      () => session.applyDirectEdit({ characters: deleteTerminal.characters }),
+      /必须有字段缺失.*characters\.C1001\.quest\.title/,
+    );
+
+    assert.deepEqual(JSON.parse(JSON.stringify(session.getState())), before, "draft 丢弃，live 原样");
+  });
+
+  it("装配期缺失 required 节点 → 拒装并报路径", () => {
+    const rawWorldId = `w-edit-required-missing-${process.pid}`;
+    h.setupWorld(
+      rawWorldId,
+      [
+        { id: "C0", name: "玩家", timer: 0, isPlayer: true, vars: REQUIRED_VARS },
+        { id: "C1001", name: "甲", timer: 0, vars: { attachtags: ["aud", "vis"] } },
+      ],
+      { varsTemplate: REQUIRED_TEMPLATE_RAW },
+    );
+    assert.throws(
+      () => h.makeSession(`run-edit-required-missing-${process.pid}`, rawWorldId),
+      /必须有字段缺失.*characters\.C1001\.quest/,
+    );
   });
 });

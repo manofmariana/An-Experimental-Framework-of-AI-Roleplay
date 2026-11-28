@@ -282,6 +282,36 @@ export function normalizeInstance(
 }
 
 // ---------------------------------------------------------------------------
+// 存在性校验（required 节点缺失 = 拒绝，消息带路径）
+// ---------------------------------------------------------------------------
+
+/**
+ * 遍历声明树校验「必须有」节点存在：required 容器/数组/末端在实例中缺失即抛错
+ * （消息带完整路径）；容器/数组存在但为空合法。实例形状畸形不在此校验（normalize/
+ * schema 负责）——只在能继续下行的结构上递归。
+ * root = 路径前缀（如 `characters.C1001` / `world`），用于报错定位。
+ */
+export function validateRequiredNodes(root: string, template: DeclNode, instance: unknown): void {
+  const walk = (decl: DeclNode, node: unknown, path: string): void => {
+    if (node === undefined) {
+      if (decl.required === true) throw new Error(`必须有字段缺失（路径 "${path}"）`);
+      return;
+    }
+    if (decl.kind === "terminal") return;
+    if (decl.kind === "array") {
+      if (!Array.isArray(node)) return;
+      node.forEach((element, index) => walk(decl.element, element, `${path}[${index}]`));
+      return;
+    }
+    if (!isPlainObject(node)) return;
+    for (const [key, child] of Object.entries(decl.children)) {
+      walk(child, node[key], path === "" ? key : `${path}.${key}`);
+    }
+  };
+  walk(template, instance, root);
+}
+
+// ---------------------------------------------------------------------------
 // 路径解析与末端读取
 // ---------------------------------------------------------------------------
 

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  CHARACTER_FIELD_POLICY,
   SYSTEM_CHAR_KEYS,
+  characterFieldPolicy,
   projectCharacterTree,
   type CharacterProjectionInput,
 } from "../src/vars/systemChar.js";
@@ -221,5 +223,50 @@ describe("validateSystemTags", () => {
       () => validateSystemTags({ name: [{ name: "a", level: 1 }] }, TPL.character, { registeredNames: new Set(["b"]) }),
       /未注册 TAG 名 "a"/,
     );
+  });
+});
+
+describe("角色框架字段策略表（存在性 / 修改权 / nullable）", () => {
+  it("机制不变量 = 必须有 + 仅程序；资料字段 = 必须有 + 自由；channel/timer/initiative 值可 null", () => {
+    for (const key of ["cid", "isPlayer", "acted", "action_used", "group", "channel", "timer", "appearance"]) {
+      assert.deepEqual(characterFieldPolicy(key), {
+        presence: "required",
+        write: "program",
+        nullable: key === "channel" || key === "timer",
+      }, key);
+    }
+    for (const key of [
+      "name",
+      "gender",
+      "age",
+      "personality",
+      "reaction",
+      "level.current",
+      "level.upgraded",
+      "bonus",
+      "omniscience",
+      "location.name",
+      "location.level",
+      "relations",
+      "long_term_memory",
+    ]) {
+      assert.deepEqual(characterFieldPolicy(key), { presence: "required", write: "free", nullable: false }, key);
+    }
+    assert.equal(characterFieldPolicy("initiative.value")?.nullable, true);
+    assert.equal(characterFieldPolicy("initiative.group")?.nullable, true);
+    // 数组下标不参与查表（relations[0].name → relations.name 无独立策略行 → 作者/元素默认自由）
+    assert.equal(characterFieldPolicy("relations[0].name"), undefined);
+    // 表外 = 作者变量
+    assert.equal(characterFieldPolicy("stats.HP.current"), undefined);
+  });
+
+  it("框架策略与合并后声明树的 required 标记一致（快照断言，防漂移）", () => {
+    for (const [path, policy] of Object.entries(CHARACTER_FIELD_POLICY)) {
+      const decl = TPL.resolve("character", path);
+      assert.equal(decl.required === true, policy.presence === "required", path);
+    }
+    assert.equal(TPL.resolve("world", "time").required, true);
+    assert.equal(TPL.resolve("world", "time.h").required, true);
+    assert.equal(TPL.resolve("world", "time.periods").required, true);
   });
 });

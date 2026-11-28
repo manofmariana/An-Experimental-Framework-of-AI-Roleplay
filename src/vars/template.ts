@@ -54,8 +54,8 @@
 import { z } from "zod";
 import { compileFormula, type CompiledFormula } from "../shared/formula.js";
 import { SCAN_OPS, type EffectsRegistry, type ScanOp } from "./effects.js";
-import { SYSTEM_CHAR_CHILDREN, SYSTEM_CHAR_KEYS, SYSTEM_CHAR_TYPES } from "./systemChar.js";
-import { SYSTEM_WORLD_CHILDREN, SYSTEM_WORLD_KEYS } from "./systemWorld.js";
+import { SYSTEM_CHAR_CHILDREN, SYSTEM_CHAR_KEYS, SYSTEM_CHAR_TYPES, CHARACTER_FIELD_POLICY } from "./systemChar.js";
+import { SYSTEM_WORLD_CHILDREN, SYSTEM_WORLD_KEYS, WORLD_FIELD_POLICY } from "./systemWorld.js";
 
 // ---------------------------------------------------------------------------
 // 声明树类型（编译产物）
@@ -98,6 +98,8 @@ export interface TerminalDecl {
   kind: "terminal";
   valueType: ValueType;
   formula?: FormulaDecl | undefined;
+  /** 必须有（缺失 = 装配/续档/直编拒绝）；缺省 = 可缺。 */
+  required?: boolean | undefined;
   /** 系统只读元数据（仅系统声明分支的调度字段为 true；值走专用通道，不开放变量写）。 */
   system?: boolean | undefined;
 }
@@ -105,6 +107,8 @@ export interface TerminalDecl {
 export interface ContainerDecl {
   kind: "container";
   children: Record<string, DeclNode>;
+  /** 必须有（空容器合法）。 */
+  required?: boolean | undefined;
 }
 
 /** 结构化数组：元素 = 对象结构（types 别名已内联，无环保证有限）；typeName = 元素类型引用名（内联元素无）。 */
@@ -112,6 +116,8 @@ export interface ArrayDecl {
   kind: "array";
   element: ContainerDecl;
   typeName?: string | undefined;
+  /** 必须有（空数组合法）。 */
+  required?: boolean | undefined;
 }
 
 export type DeclNode = TerminalDecl | ContainerDecl | ArrayDecl;
@@ -218,9 +224,9 @@ type RawElement = { type: string } | { children: Record<string, RawNode> };
 
 type RawNode =
   | ValueType
-  | { valueType: ValueType; formula?: RawFormula | undefined }
-  | { children: Record<string, RawNode> }
-  | { array: RawElement };
+  | { valueType: ValueType; formula?: RawFormula | undefined; required?: true | undefined }
+  | { children: Record<string, RawNode>; required?: true | undefined }
+  | { array: RawElement; required?: true | undefined };
 
 const UnionTermSchema: z.ZodType<RawUnionTerm> = z.union([
   z.object({ attach: z.array(z.string().min(1)) }).strict(),
@@ -251,17 +257,33 @@ const FormulaSpecSchema: z.ZodType<RawFormula> = z.union([
   z.object({ op: z.literal("union"), terms: z.array(UnionTermSchema).min(1) }).strict(),
 ]);
 
+const RequiredFlagSchema = z.literal(true).optional();
+
 const NodeSchema: z.ZodType<RawNode> = z.lazy(() =>
   z.union([
     ValueTypeSchema,
-    z.object({ valueType: ValueTypeSchema, formula: FormulaSpecSchema.optional() }).strict(),
-    z.object({ children: z.record(z.string(), NodeSchema) }).strict(),
-    z.object({
-      array: z.union([
-        z.object({ type: z.string().min(1) }).strict(),
-        z.object({ children: z.record(z.string(), NodeSchema) }).strict(),
-      ]),
-    }).strict(),
+    z
+      .object({
+        valueType: ValueTypeSchema,
+        formula: FormulaSpecSchema.optional(),
+        required: RequiredFlagSchema,
+      })
+      .strict(),
+    z
+      .object({
+        children: z.record(z.string(), NodeSchema),
+        required: RequiredFlagSchema,
+      })
+      .strict(),
+    z
+      .object({
+        array: z.union([
+          z.object({ type: z.string().min(1) }).strict(),
+          z.object({ children: z.record(z.string(), NodeSchema) }).strict(),
+        ]),
+        required: RequiredFlagSchema,
+      })
+      .strict(),
   ]),
 );
 
@@ -665,17 +687,21 @@ function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, allowTagsChild
     return { kind: "terminal", valueType: raw };
   }
   if ("array" in raw) {
+    let node: ArrayDecl;
     if ("type" in raw.array) {
-      return { kind: "array", element: ctx.resolveType(raw.array.type), typeName: raw.array.type };
+      node = { kind: "array", element: ctx.resolveType(raw.array.type), typeName: raw.array.type };
+    } else {
+      // 内联元素结构：作为独立子根转换（内部 formula 以元素结构根为基准校验）
+      const pending: ConvertCtx["pendingFormulas"] = [];
+      const element = convertNode({ children: raw.array.children }, { ...ctx, pendingFormulas: pending }, `${path}[*]`);
+      if (element.kind !== "container") {
+        throw new Error(`数组元素必须是对象结构（${path}）`);
+      }
+      compilePendingFormulas(element, pending, ctx.allowSys, ctx.effects);
+      node = { kind: "array", element };
     }
-    // 内联元素结构：作为独立子根转换（内部 formula 以元素结构根为基准校验）
-    const pending: ConvertCtx["pendingFormulas"] = [];
-    const element = convertNode({ children: raw.array.children }, { ...ctx, pendingFormulas: pending }, `${path}[*]`);
-    if (element.kind !== "container") {
-      throw new Error(`数组元素必须是对象结构（${path}）`);
-    }
-    compilePendingFormulas(element, pending, ctx.allowSys, ctx.effects);
-    return { kind: "array", element };
+    if (raw.required === true) node.required = true;
+    return node;
   }
   if ("children" in raw) {
     const children: Record<string, DeclNode> = {};
@@ -691,9 +717,12 @@ function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, allowTagsChild
       }
       children[key] = convertNode(child, ctx, path === "" ? key : `${path}.${key}`);
     }
-    return { kind: "container", children };
+    const node: ContainerDecl = { kind: "container", children };
+    if (raw.required === true) node.required = true;
+    return node;
   }
   const decl: TerminalDecl = { kind: "terminal", valueType: raw.valueType };
+  if (raw.required === true) decl.required = true;
   if (raw.formula !== undefined) {
     ctx.pendingFormulas.push({ decl, spec: raw.formula, path });
   }
@@ -709,6 +738,29 @@ function compilePendingFormulas(
 ): void {
   for (const { decl, spec, path } of pending) {
     decl.formula = validateFormulaSpec(spec, decl.valueType, root, path || "<根>", allowSys, effects);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 系统声明分支并入：深拷贝防共享变异 + 框架策略表标记存在性
+// ---------------------------------------------------------------------------
+
+/** 声明节点深拷贝（系统分支常量并入模板前复制，required 标记不得回写模块常量）。 */
+function cloneDeclNode(decl: DeclNode): DeclNode {
+  if (decl.kind === "terminal") return { ...decl };
+  if (decl.kind === "array") {
+    return { ...decl, element: cloneDeclNode(decl.element) as ContainerDecl };
+  }
+  const children: Record<string, DeclNode> = {};
+  for (const [key, child] of Object.entries(decl.children)) children[key] = cloneDeclNode(child);
+  return { ...decl, children };
+}
+
+/** 框架策略表里声明为「必须有」的路径 → 编译后声明树标记 required。 */
+function markRequiredPaths(root: ContainerDecl, table: Readonly<Record<string, { presence: string }>>): void {
+  for (const [path, policy] of Object.entries(table)) {
+    if (policy.presence !== "required") continue;
+    resolveDeclPath(root, path).required = true;
   }
 }
 
@@ -754,10 +806,13 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
       throw new Error(`world 根声明 "${key}" 与系统声明分支同名冲突`);
     }
   }
+  const systemWorldChildren: Record<string, DeclNode> = {};
+  for (const [key, decl] of Object.entries(SYSTEM_WORLD_CHILDREN)) systemWorldChildren[key] = cloneDeclNode(decl);
   const world: ContainerDecl = {
     kind: "container",
-    children: { ...SYSTEM_WORLD_CHILDREN, ...worldAuthor.children },
+    children: { ...systemWorldChildren, ...worldAuthor.children },
   };
+  markRequiredPaths(world, WORLD_FIELD_POLICY);
 
   const charPending: ConvertCtx["pendingFormulas"] = [];
   const characterVars = convertNode(parsed.character, { resolveType, pendingFormulas: charPending, allowSys: true, effects }, "character", true);
@@ -792,10 +847,13 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
       throw new Error(`character 根声明 "${key}" 与系统声明分支同名冲突`);
     }
   }
+  const systemCharacterChildren: Record<string, DeclNode> = {};
+  for (const [key, decl] of Object.entries(SYSTEM_CHAR_CHILDREN)) systemCharacterChildren[key] = cloneDeclNode(decl);
   const character: ContainerDecl = {
     kind: "container",
-    children: { ...SYSTEM_CHAR_CHILDREN, ...characterVars.children },
+    children: { ...systemCharacterChildren, ...characterVars.children },
   };
+  markRequiredPaths(character, CHARACTER_FIELD_POLICY);
 
   const types: Record<string, ContainerDecl> = {};
   for (const sysType of Object.keys(SYSTEM_CHAR_TYPES)) {

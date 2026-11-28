@@ -2,8 +2,16 @@ import { z } from "zod";
 import type { CharacterManifest } from "../agents/character.js";
 import { InitiativeSchema, LevelSchema, LocationSchema, PLAYER_CID, type RelationUpdate } from "../types.js";
 import { evalTagsPool } from "../vars/derived.js";
+import { characterFieldPolicy, type FieldPolicy } from "../vars/systemChar.js";
 import { dotPathOf, parseAbsPath, type AbsPath, type ContainerDecl } from "../vars/template.js";
-import { isTerminalInstance, normalizeInstance, TagMountSchema, type InstanceNode, type TerminalInstance } from "../vars/tree.js";
+import {
+  isTerminalInstance,
+  normalizeInstance,
+  TagMountSchema,
+  validateRequiredNodes,
+  type InstanceNode,
+  type TerminalInstance,
+} from "../vars/tree.js";
 import { RelationsDataSchema, normalizeCid, type RelationEntry } from "./identity.js";
 import { deleteByPath, getByPath, makeVarChange, setByPath, type VarChange } from "./varChanges.js";
 import { characterStorePath, parseCharacterRest, splitCharacterSegments } from "./varWrite.js";
@@ -87,11 +95,12 @@ export class CharactersStore {
   private data: Record<string, CharacterState>;
 
   /**
-   * @param characterDecl 档内 character 模板根（setVars 系统字段级联重算 tags 池用；
-   *   缺省 = 不重算——存档安全网在提交边界兜底比对）。
+   * @param characterDecl 档内 character 模板根（setVars 系统字段级联重算 tags 池、
+   *   必须有节点存在性校验用；缺省 = 不重算/不校验——存档安全网在提交边界兜底比对）。
    */
   constructor(characters: Record<string, CharacterState>, readonly characterDecl?: ContainerDecl | undefined) {
     this.data = JSON.parse(JSON.stringify(characters)) as Record<string, CharacterState>;
+    this.assertRequiredPresence();
   }
 
   /** 纯工厂：manifests → 初始角色表（建档校验：CID 不重复、C0 与 isPlayer 双向一致）。 */
@@ -117,6 +126,36 @@ export class CharactersStore {
     return state;
   }
   all(): Readonly<Record<string, CharacterState>> { return this.data; }
+
+  /** 必须有节点存在性（作者声明子树；框架字段由 CharacterStateSchema 保证完整）。 */
+  private assertRequiredPresence(): void {
+    if (this.characterDecl === undefined) return;
+    for (const [cid, state] of Object.entries(this.data)) {
+      validateRequiredNodes(`characters.${cid}`, this.characterDecl, state.vars);
+    }
+  }
+
+  /**
+   * 框架字段写入的 typed 校验（writeVars / setVars 共用同一份 CharacterStateSchema）：
+   * 把值落到状态副本的相对路径后整状态校验，返回归一化（zod 解析后）的值。
+   */
+  validateFieldValue(cid: string, rel: string, value: unknown): unknown {
+    const state = this.get(cid);
+    const head = rel.split(".")[0];
+    if (head === undefined || !Object.hasOwn(CharacterStateSchema.shape, head)) {
+      throw new Error(`非框架字段路径（characters.${cid}.${rel}）`);
+    }
+    const copy = JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
+    setByPath(copy, rel, JSON.parse(JSON.stringify(value ?? null)) as unknown);
+    const parsed = CharacterStateSchema.safeParse(copy);
+    if (!parsed.success) {
+      const detail = parsed.error.issues
+        .map((issue) => `${issue.path.join(".") || "<root>"}: ${issue.message}`)
+        .join("; ");
+      throw new Error(`框架字段值非法（characters.${cid}.${rel}）：${detail}`);
+    }
+    return getByPath(parsed.data, rel);
+  }
   renderLongTerm(cid: string): string { return this.get(cid).long_term_memory.join("\n"); }
 
   /** 角色有效 TAG 名集（vars.tags 池末端 value = string[] 纯名集合；池缺失/形状异常返回 []）。 */
@@ -172,7 +211,9 @@ export class CharactersStore {
   }
 
   /**
-   * 系统字段白名单写通道（timer/group/initiative/channel/acted/action_used/level/bonus/location）。
+   * 系统字段程序写通道（program）：timer/group/initiative/channel/acted/action_used/
+   * level/bonus/location。每个键先过框架字段策略（同一份 CHARACTER_FIELD_POLICY）与
+   * CharacterStateSchema typed 校验，再落 typed 字段。
    * location/channel/level/bonus 变更后重算该角色 tags 池（池经 union sys 项常驻等级/点数派生项；
    * cid 不可变，其余键不影响池）：值变才经 writeRaw 写回并追加池的 VarChange（回溯随批覆盖），
    * 不变不追加；未持有模板（characterDecl 缺省）时跳过重算，存档安全网在提交边界兜底。
@@ -181,8 +222,11 @@ export class CharactersStore {
     const state = this.get(cid); const changes: VarChange[] = []; const next = { ...state } as Record<string, unknown>;
     for (const key of CHARACTER_VAR_KEYS) {
       const value = patch[key]; if (value === undefined) continue;
-      next[key] = JSON.parse(JSON.stringify(value)) as unknown;
-      changes.push(makeVarChange(`characters.${cid}.${key}`, state[key], value));
+      const policy: FieldPolicy | undefined = characterFieldPolicy(key);
+      if (policy === undefined) throw new Error(`setVars 只接受框架字段（characters.${cid}.${key}）`);
+      const validated = this.validateFieldValue(cid, key, value);
+      next[key] = JSON.parse(JSON.stringify(validated)) as unknown;
+      changes.push(makeVarChange(`characters.${cid}.${key}`, state[key], validated));
     }
     if (changes.length > 0) {
       this.data = { ...this.data, [cid]: next as CharacterState };
@@ -238,7 +282,9 @@ export class CharactersStore {
       }
       return;
     }
-    this.data = { ...this.data, [PLAYER_CID]: fromManifest({ ...manifest, id: PLAYER_CID, isPlayer: true }, startMinutes, characterDecl) };
+    const player = fromManifest({ ...manifest, id: PLAYER_CID, isPlayer: true }, startMinutes, characterDecl);
+    validateRequiredNodes(`characters.${PLAYER_CID}`, characterDecl, player.vars);
+    this.data = { ...this.data, [PLAYER_CID]: player };
   }
 
   /**
@@ -274,6 +320,12 @@ export class CharactersStore {
 
   /** 数据整体替换（错误再同步/直编用：先校验，对象身份保持）。 */
   restoreSnapshot(characters: Record<string, CharacterState>): void {
-    this.data = z.record(z.string(), CharacterStateSchema).parse(JSON.parse(JSON.stringify(characters)));
+    const parsed = z.record(z.string(), CharacterStateSchema).parse(JSON.parse(JSON.stringify(characters)));
+    if (this.characterDecl !== undefined) {
+      for (const [cid, state] of Object.entries(parsed)) {
+        validateRequiredNodes(`characters.${cid}`, this.characterDecl, state.vars);
+      }
+    }
+    this.data = parsed;
   }
 }

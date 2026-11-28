@@ -7,7 +7,8 @@
  * 与 vars 树呈现为同一棵树的标准末端：本模块持有系统声明子树（代码常量，不进世界包
  * 模板文件），parseVarsTemplate 解析时并入 character 根（与世界作者声明同名 = 拒装），
  * 物理布局不变（调度器继续消费类型化字段）。cid 与调度字段的声明节点带 system 元数据
- * （值只读语义，呈现层徽记；cid = 自身 CID 字符串，建角时物化为类型化字段）；relations = 结构化数组（元素 = 系统类型 relation
+ * （呈现层徽记；写权由 CHARACTER_FIELD_POLICY 判定；cid = 自身 CID 字符串，建角时物化为
+ * 类型化字段）；relations = 结构化数组（元素 = 系统类型 relation
  * {cid, name, impression}，消费侧按元素的 cid 字段匹配）。appearance = 在场位
  * （组弹出前台/入组 = true、结算进后台/离组 = false），程序维护、结构编辑只展示。
  *
@@ -69,8 +70,86 @@ export const SYSTEM_CHAR_CHILDREN: Readonly<Record<string, DeclNode>> = {
   appearance: terminal("boolean", true),
 };
 
-/** 系统分支键集（实例 normalize 拒收、varWrite 拒写判定、侧车路径判定用）。 */
+/** 系统分支键集（实例 normalize 拒收、typed/变量存储落点判定、侧车路径判定用）。 */
 export const SYSTEM_CHAR_KEYS: ReadonlySet<string> = new Set(Object.keys(SYSTEM_CHAR_CHILDREN));
+
+// ---------------------------------------------------------------------------
+// 修改权 / 存在性策略表（框架字段）
+// ---------------------------------------------------------------------------
+
+/** 存在性：可缺 / 必须有（缺失 = 装配/续档/直编拒绝并报路径）。 */
+export type FieldPresence = "optional" | "required";
+
+/** 修改权：自由（generic/program/admin 均可写）/ 仅程序（只有 program 通道可写）。 */
+export type FieldWrite = "free" | "program";
+
+/** 单条字段策略（框架字段表与作者声明派生策略共用）。 */
+export interface FieldPolicy {
+  presence: FieldPresence;
+  write: FieldWrite;
+  /** 值可为 null（声明仍是 number/容器必有；null = 无值，不走 valueType 校验）。 */
+  nullable: boolean;
+}
+
+/**
+ * 角色框架字段策略表（路径 = 角色根内相对点分路径，数组下标不参与查表）。
+ * 容器行只承载存在性；修改权按末端/元素判定（与 ADR 口径一致）。
+ */
+export const CHARACTER_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
+  cid: { presence: "required", write: "program", nullable: false },
+  isPlayer: { presence: "required", write: "program", nullable: false },
+  name: { presence: "required", write: "free", nullable: false },
+  gender: { presence: "required", write: "free", nullable: false },
+  age: { presence: "required", write: "free", nullable: false },
+  personality: { presence: "required", write: "free", nullable: false },
+  reaction: { presence: "required", write: "free", nullable: false },
+  level: { presence: "required", write: "free", nullable: false },
+  "level.current": { presence: "required", write: "free", nullable: false },
+  "level.upgraded": { presence: "required", write: "free", nullable: false },
+  bonus: { presence: "required", write: "free", nullable: false },
+  omniscience: { presence: "required", write: "free", nullable: false },
+  location: { presence: "required", write: "free", nullable: false },
+  "location.name": { presence: "required", write: "free", nullable: false },
+  "location.level": { presence: "required", write: "free", nullable: false },
+  initiative: { presence: "required", write: "free", nullable: false },
+  "initiative.value": { presence: "required", write: "free", nullable: true },
+  "initiative.group": { presence: "required", write: "free", nullable: true },
+  relations: { presence: "required", write: "free", nullable: false },
+  long_term_memory: { presence: "required", write: "free", nullable: false },
+  acted: { presence: "required", write: "program", nullable: false },
+  action_used: { presence: "required", write: "program", nullable: false },
+  group: { presence: "required", write: "program", nullable: false },
+  channel: { presence: "required", write: "program", nullable: true },
+  timer: { presence: "required", write: "program", nullable: true },
+  appearance: { presence: "required", write: "program", nullable: false },
+};
+
+/**
+ * 角色根内相对路径 → 策略查表键：去掉数组下标段（`relations.0.name` / `relations[0].name`
+ * 都归一为 `relations.name`；下标不参与策略判定）。非框架路径返回归一形态本身。
+ */
+export function characterPolicyPath(relPath: string): string {
+  return relPath
+    .split(".")
+    .map((segment) => segment.replace(/\[\d+\]$/, ""))
+    .filter((segment) => segment !== "" && !/^\d+$/.test(segment))
+    .join(".");
+}
+
+/** 查角色框架字段策略（不可查 = 作者变量或数组元素字段，按声明派生策略处理）。 */
+export function characterFieldPolicy(relPath: string): FieldPolicy | undefined {
+  return CHARACTER_FIELD_POLICY[characterPolicyPath(relPath)];
+}
+
+/** 作者声明派生策略：默认可缺 + 自由；required / formula 由声明自带。 */
+export function declaredFieldPolicy(decl: DeclNode): FieldPolicy {
+  const derived = decl.kind === "terminal" && decl.formula !== undefined;
+  return {
+    presence: decl.required === true ? "required" : "optional",
+    write: derived ? "program" : "free",
+    nullable: false,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // 投影
@@ -157,4 +236,17 @@ export function projectCharacterTree(state: CharacterProjectionInput): InstanceN
     };
   }
   return { ...out, ...(state.vars as Record<string, InstanceNode>) };
+}
+
+/**
+ * 存在性校验视图：投影树 + initiative 容器补齐。类型化存储用 null 表示「未投先攻」，
+ * 存在性只要求容器/末端存在，因此校验视图把 null 展开为两末端 null 值（不落盘）。
+ */
+export function characterPresenceTree(state: CharacterProjectionInput): InstanceNode {
+  const tree = projectCharacterTree(state) as Record<string, InstanceNode>;
+  if (tree["initiative"] === undefined) {
+    const nullShell = (): TerminalInstance => ({ value: null as unknown as TerminalInstance["value"], tags: [] });
+    tree["initiative"] = { value: nullShell(), group: nullShell() };
+  }
+  return tree as InstanceNode;
 }

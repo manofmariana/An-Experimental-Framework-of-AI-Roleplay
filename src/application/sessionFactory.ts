@@ -62,7 +62,7 @@ import {
   readWorldTime,
   worldTimeToMinutes,
 } from "../vars/systemWorld.js";
-import { normalizeInstance, isTerminalInstance, readTerminal, validateSystemTags } from "../vars/tree.js";
+import { normalizeInstance, isTerminalInstance, readTerminal, validateRequiredNodes, validateSystemTags } from "../vars/tree.js";
 import { consumeExp, settleLevelChange } from "../vars/progression.js";
 import { getByPath } from "../truth/varChanges.js";
 import { GameSession } from "./gameSession.js";
@@ -154,6 +154,7 @@ function loadInitialWorldTree(worldDir: string, template: ParsedSys["template"])
   const normalized = normalizeInstance(raw, template.world, "world") as Record<string, unknown>;
   if (normalized["time"] === undefined) normalized["time"] = defaultWorldTimeInstance();
   readWorldTime(normalized); // time 系统分支必备回读校验（缺项/畸形 = 拒装）
+  validateRequiredNodes("world", template.world, normalized); // 必须有（含 time 子系统与作者 required）
   return normalized;
 }
 
@@ -301,6 +302,7 @@ export function createGameSession(
     // 续档同样过一遍 normalize（幂等：已 normalize 数据再 normalize 结果相同）
     const normalizedWorld = normalizeInstance(save.world, parsedSys.template.world, "world") as Record<string, unknown>;
     readWorldTime(normalizedWorld); // time 系统分支必备回读校验
+    validateRequiredNodes("world", parsedSys.template.world, normalizedWorld); // 续档必须有（含作者 required）
     world = new WorldStore(normalizedWorld);
     sysStore = new SysStore(save.sys);
     events = new EventsStore(save.events);

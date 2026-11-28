@@ -9,12 +9,9 @@
  * 每次变异只改内存；落盘由 GenerationRepository 在步边界整代提交（唯一写盘出口）。
  */
 import { z } from "zod";
-import {
-  minutesToWorldTime,
-  readWorldTime,
-  worldTimeToMinutes,
-} from "../vars/systemWorld.js";
+import { readWorldTime, worldTimeToMinutes } from "../vars/systemWorld.js";
 import { VarChangeSchema, deleteByPath, getByPath, makeVarChange, setByPath, type VarChange } from "./varChanges.js";
+import { writeWorldClock } from "./varWrite.js";
 
 export type StateTree = Record<string, unknown>;
 
@@ -85,19 +82,13 @@ export class WorldStore {
     return makeVarChange(`world.${path}`, before, value);
   }
 
-  /** 时钟推进（调度专用写口）：改写 time 锚五末端的 value，外壳 tags 原样保留。 */
+  /**
+   * 时钟推进（调度专用写口）：经单一写入口的 program 通道写 `world.time`（整棵容器
+   * `=`，保留各末端外壳 tags；策略表 world.time = 仅程序），产出一条 `world.time`
+   * VarChange。generic/admin 通道由写入口策略拒绝。
+   */
   setClock(to: number): VarChange {
-    if (!Number.isFinite(to) || !Number.isInteger(to)) throw new Error(`clock 必须是有限整数分钟: ${to}`);
-    const before = JSON.parse(JSON.stringify(this.data["time"])) as Record<string, unknown>;
-    const anchor = minutesToWorldTime(to);
-    const time = this.data["time"] as Record<string, unknown>;
-    const next: Record<string, unknown> = { ...time };
-    for (const key of ["y", "m", "d", "h", "min"] as const) {
-      const shell = time[key] as { tags?: unknown };
-      next[key] = { value: anchor[key], tags: shell.tags ?? [] };
-    }
-    this.data = { ...this.data, time: next };
-    return { path: "world.time", before, after: JSON.parse(JSON.stringify(next)) };
+    return writeWorldClock(this, to);
   }
 
   revertChange(change: VarChange): void {

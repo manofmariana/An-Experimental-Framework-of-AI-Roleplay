@@ -960,10 +960,18 @@ describe("绝对路径（parseAbsPath / resolveRootDecl / resolveAbsPath）", ()
       const abs = parseAbsPath(path);
       return resolveAbsPath(abs.root, abs.segments, TPL, { allowWildcard });
     };
-    // 框架字段（level = 容器，current = number 末端）
+    // 框架字段（level = 容器，current = number 末端；框架末端标必须有）
     assert.equal(resolve("characters.C1001.level").kind, "container");
-    assert.deepEqual(resolve("characters[*].level.current"), { kind: "terminal", valueType: "number" });
-    assert.deepEqual(resolve("characters.C1001.level.current"), { kind: "terminal", valueType: "number" });
+    assert.deepEqual(resolve("characters[*].level.current"), {
+      kind: "terminal",
+      valueType: "number",
+      required: true,
+    });
+    assert.deepEqual(resolve("characters.C1001.level.current"), {
+      kind: "terminal",
+      valueType: "number",
+      required: true,
+    });
     // 作者变量
     assert.deepEqual(resolve("characters.C1001.hp"), { kind: "terminal", valueType: "number" });
     // 目录键 / 数组下标 / 通配（目录 = 每个键、数组 = 每个下标）

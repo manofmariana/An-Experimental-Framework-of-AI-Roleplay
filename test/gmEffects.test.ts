@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { planGmAdjudication } from "../src/application/gmEffects.js";
-import { applyVarDeltas } from "../src/truth/varWrite.js";
+import { applyVarDeltas, writeVars, type VarWriteRequest } from "../src/truth/varWrite.js";
 import { ArchiveStore } from "../src/truth/archive.js";
 import { CharactersStore } from "../src/truth/charactersStore.js";
 import { EventsStore } from "../src/truth/events.js";
@@ -284,7 +284,7 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
     const pool = changes.find((c) => c.path === "characters.C1001.tags");
     assert.ok(pool, "tags 池重算追加 VarChange");
     assert.deepEqual(pool.after, { value: ["aud", "C1001", "loc_A"], tags: [] });
-    assert.throws(planWith([{ path: "characters.C1001.timer", op: "=", value: 1 }]).plan, /系统不变量/);
+    assert.throws(planWith([{ path: "characters.C1001.timer", op: "=", value: 1 }]).plan, /仅程序字段/);
     assert.throws(planWith([{ path: "characters.C1001.tags", op: "=", value: [] }]).plan, /从动末端拒写/);
     // CID 形态名按 cid 类别判定：未知 CID = 手误拒绝（channel/location 放行不兜底）
     assert.throws(
@@ -294,7 +294,7 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
     assert.throws(planWith([{ path: "characters.C9999.attachtags", op: "=", value: [] }]).plan, /未知角色/);
   });
 
-  it("事实类系统字段：level.current 可写并重算 upgrade TAG；location 整体替换；level.upgraded 与非法值拒写", () => {
+  it("事实类系统字段：level.current 可写并重算 upgrade TAG；location 整体替换；level.upgraded 自由可写；非法值拒写", () => {
     const lv = planWith([{ path: "characters.C1001.level.current", op: "=", value: 3 }]);
     lv.plan();
     assert.equal(lv.truth.characters.get("C1001").level.current, 3);
@@ -305,7 +305,11 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
     assert.deepEqual(loc.truth.characters.get("C1001").location, { name: "集市", level: 2 });
     assert.ok(loc.truth.characters.tagNames("C1001").includes("集市"), "地点变化 → 池重算");
 
-    assert.throws(planWith([{ path: "characters.C1001.level.upgraded", op: "=", value: 2 }]).plan, /系统不变量/);
+    // level.upgraded 是自由字段（仅程序名单已收窄到机制不变量），generic 可直接写
+    const upgraded = planWith([{ path: "characters.C1001.level.upgraded", op: "=", value: 2 }]);
+    upgraded.plan();
+    assert.equal(upgraded.truth.characters.get("C1001").level.upgraded, 2);
+
     assert.throws(planWith([{ path: "characters.C1001.location", op: "+=", value: 1 }]).plan, /只支持整体 = 替换/);
     assert.throws(
       planWith([{ path: "characters.C1001.location", op: "=", value: { name: "", level: 1 } }]).plan,
@@ -361,17 +365,87 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
     );
   });
 
-  it("角色域：框架字段除 level.current / location 外一律拒写（GM deltas 只写作者变量）", () => {
+  it("修改权矩阵：generic 写自由字段成功（name/age/reaction/level.upgraded/bonus/relations/long_term_memory），仅程序字段拒绝", () => {
+    const { truth, plan } = planWith([
+      { path: "characters.C1001.name", op: "=", value: "新名" },
+      { path: "characters.C1001.age", op: "=", value: "30" },
+      { path: "characters.C1001.reaction", op: "+=", value: 2 },
+      { path: "characters.C1001.level.upgraded", op: "=", value: 2 },
+      { path: "characters.C1001.bonus", op: "+=", value: 3 },
+      { path: "characters.C1001.relations", op: "=", value: [{ cid: "C0", name: "玩家" }] },
+      { path: "characters.C1001.long_term_memory", op: "=", value: ["第一段记忆"] },
+    ]);
+    plan();
+    const state = truth.characters.get("C1001");
+    assert.equal(state.name, "新名");
+    assert.equal(state.age, "30");
+    assert.equal(state.reaction, 7);
+    assert.equal(state.level.upgraded, 2);
+    assert.equal(state.bonus, 3);
+    assert.deepEqual(state.relations, [{ cid: "C0", name: "玩家" }]);
+    assert.deepEqual(state.long_term_memory, ["第一段记忆"]);
+
+    // 仅程序字段（机制不变量）：generic 通道一律拒绝
     for (const path of [
-      "characters.C1001.name",
       "characters.C1001.timer",
-      "characters.C1001.location.name",
-      "characters.C1001.relations[0].name",
-      "characters.C1001.long_term_memory",
-      "characters.C1001.level.upgraded",
+      "characters.C1001.group",
+      "characters.C1001.acted",
+      "characters.C1001.action_used",
+      "characters.C1001.channel",
+      "characters.C1001.appearance",
     ]) {
-      assert.throws(planWith([{ path, op: "=", value: "x" }]).plan, /系统不变量/, path);
+      assert.throws(planWith([{ path, op: "=", value: 1 }]).plan, /仅程序字段/, path);
     }
+    // world.time 整棵子树 = 仅程序
+    assert.throws(planWith([{ path: "world.time.h", op: "=", value: 3 }]).plan, /仅程序字段/, "world.time");
+  });
+
+  it("program 通道：仅程序字段与自由字段都可写（含 null 值与 world.time 末端）；admin 仍拒绝仅程序字段", () => {
+    const deps = {
+      template: buildVarsTemplate(),
+      registeredNames: new Set<string>(),
+      categories: {},
+      progression: null,
+    };
+    const truth = makeTruth();
+    const programRequests: VarWriteRequest[] = [
+      { path: "characters.C1001.timer", op: "=", value: 120 },
+      { path: "characters.C1001.group", op: "=", value: 2 },
+      { path: "characters.C1001.acted", op: "=", value: true },
+      { path: "characters.C1001.action_used", op: "=", value: true },
+      { path: "characters.C1001.channel", op: "=", value: null },
+      { path: "characters.C1001.appearance", op: "=", value: true },
+      { path: "characters.C1001.initiative.value", op: "=", value: 5 },
+      { path: "characters.C1001.initiative.group", op: "=", value: 2 },
+      { path: "characters.C1001.level.current", op: "=", value: 4 },
+      { path: "characters.C1001.name", op: "=", value: "程序改名" },
+      { path: "world.time.h", op: "=", value: 5 },
+    ];
+    writeVars(truth, programRequests, "program", deps);
+    const state = truth.characters.get("C1001");
+    assert.equal(state.timer, 120);
+    assert.equal(state.group, 2);
+    assert.equal(state.acted, true);
+    assert.equal(state.action_used, true);
+    assert.equal(state.channel, null);
+    assert.equal(state.appearance, true);
+    assert.deepEqual(state.initiative, { value: 5, group: 2 });
+    assert.equal(state.level.current, 4);
+    assert.equal(state.name, "程序改名");
+    assert.equal((truth.world.world["time"] as Record<string, { value: unknown }>)["h"]!.value, 5);
+
+    // admin（直编通道）与 generic 同权：仅程序字段拒绝、自由字段可写
+    const adminTruth = makeTruth();
+    assert.throws(
+      () => writeVars(adminTruth, [{ path: "characters.C1001.timer", op: "=", value: 1 }], "admin", deps),
+      /仅程序字段/,
+    );
+    assert.throws(
+      () => writeVars(adminTruth, [{ path: "world.time.h", op: "=", value: 1 }], "admin", deps),
+      /仅程序字段/,
+    );
+    writeVars(adminTruth, [{ path: "characters.C1001.name", op: "=", value: "直编改名" }], "admin", deps);
+    assert.equal(adminTruth.characters.get("C1001").name, "直编改名");
   });
 
   it("角色域：路径没有 vars 层（旧形态不可解析，无兼容别名）", () => {

@@ -11,6 +11,7 @@
  * 时间口径：y 0 基（允许 0 年开局），m/d 1 基（30 日/月、12 月/年），h/min 常规 0 基。
  */
 import { z } from "zod";
+import type { FieldPolicy } from "./systemChar.js";
 import type { ArrayDecl, ContainerDecl, DeclNode, TerminalDecl, ValueType } from "./template.js";
 
 // ---------------------------------------------------------------------------
@@ -42,6 +43,37 @@ export const SYSTEM_WORLD_CHILDREN: Readonly<Record<string, DeclNode>> = {
 
 /** 系统分支键集（同名冲突拒装与 UI 保留名判定用）。 */
 export const SYSTEM_WORLD_KEYS: ReadonlySet<string> = new Set(Object.keys(SYSTEM_WORLD_CHILDREN));
+
+// ---------------------------------------------------------------------------
+// 修改权 / 存在性策略（world.time 整棵子树 = 必须有 + 仅程序）
+// ---------------------------------------------------------------------------
+
+/** world 框架字段策略表；time 子树各行只用于存在性标记，修改权按整棵子树判定。 */
+export const WORLD_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
+  time: { presence: "required", write: "program", nullable: false },
+  "time.y": { presence: "required", write: "program", nullable: false },
+  "time.m": { presence: "required", write: "program", nullable: false },
+  "time.d": { presence: "required", write: "program", nullable: false },
+  "time.h": { presence: "required", write: "program", nullable: false },
+  "time.min": { presence: "required", write: "program", nullable: false },
+  "time.periods": { presence: "required", write: "program", nullable: false },
+};
+
+/**
+ * 查 world 根字段策略：time 整棵子树（含末端与 periods 元素路径）= 必须有 + 仅程序；
+ * 其余 = 作者变量（返回 undefined，默认可缺 + 自由）。
+ */
+export function worldFieldPolicy(relPath: string): FieldPolicy | undefined {
+  const canonical = relPath
+    .split(".")
+    .map((segment) => segment.replace(/\[\d+\]$/, ""))
+    .filter((segment) => segment !== "" && !/^\d+$/.test(segment))
+    .join(".");
+  if (canonical === "time" || canonical.startsWith("time.")) {
+    return WORLD_FIELD_POLICY["time"];
+  }
+  return WORLD_FIELD_POLICY[canonical];
+}
 
 // ---------------------------------------------------------------------------
 // 类型化时间（schema + 纯函数）

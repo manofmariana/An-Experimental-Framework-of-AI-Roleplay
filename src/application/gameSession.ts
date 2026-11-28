@@ -73,7 +73,8 @@ import { parseSys, SysStore, type ParsedSys, type Pipeline, type PipelineCurrent
 import type { VarChange } from "../truth/varChanges.js";
 import { diffStateTrees } from "../truth/varDiff.js";
 import { applyVarDeltas, cascadeDerived, varWriteDepsOf } from "../truth/varWrite.js";
-import { normalizeInstance, readTerminal, validateSystemTags } from "../vars/tree.js";
+import { CHARACTER_FIELD_POLICY, characterPresenceTree } from "../vars/systemChar.js";
+import { normalizeInstance, readTerminal, validateRequiredNodes, validateSystemTags } from "../vars/tree.js";
 import { DisposedSessionError } from "../truth/validation/errors.js";
 import {
   appendDirectives,
@@ -2074,6 +2075,11 @@ export class GameSession {
       const parsedWorld = z.record(z.string(), z.unknown()).parse(payload.world);
       // world 变量树按（新）模板 normalize（外壳 tags 同口径名称校验；time 系统分支必备由 replaceWorld 校验）
       const normalized = normalizeInstance(parsedWorld, parsedSys.template.world, "world", editDeps) as Record<string, unknown>;
+      validateRequiredNodes("world", parsedSys.template.world, normalized);
+      // world.time 整棵子树 = 仅程序：直编（admin）拒绝写入（含外壳 tags）
+      if (canonicalJson(this.world.world["time"]) !== canonicalJson(normalized["time"])) {
+        throw new Error("仅程序字段（world.time）直接编辑拒绝写入（时钟只由调度推进）");
+      }
       draft.world.replaceWorld(normalized);
     }
     if (payload.characters !== undefined) {
@@ -2096,12 +2102,24 @@ export class GameSession {
         if (!Number.isFinite(state.location.level) || state.location.level < 0) {
           throw new Error(`角色 "${cid}" 的 location.level 必须是非负有限数值`);
         }
-        normalized[cid] = {
+        const normalizedState: CharacterState = {
           ...state,
           // 系统末端 tags 侧车校验（系统分支末端路径 + level 1-7 + 名称校验同口径）
           systemTags: validateSystemTags(state.systemTags, parsedSys.template.character, editDeps),
           vars: normalizeInstance(state.vars, parsedSys.template.characterVars, cid, editDeps, true) as Record<string, unknown>,
         };
+        // 必须有节点（框架字段 + 作者声明）存在性：直编可补齐、不得删除
+        validateRequiredNodes(`characters.${cid}`, parsedSys.template.character, characterPresenceTree(normalizedState));
+        // 仅程序字段（typed 框架字段）直编拒绝
+        for (const [path, policy] of Object.entries(CHARACTER_FIELD_POLICY)) {
+          if (policy.write !== "program" || path.includes(".")) continue;
+          const beforeValue = (previous as unknown as Record<string, unknown>)[path];
+          const afterValue = (state as unknown as Record<string, unknown>)[path];
+          if (canonicalJson(beforeValue) !== canonicalJson(afterValue)) {
+            throw new Error(`仅程序字段（characters.${cid}.${path}）直接编辑拒绝写入`);
+          }
+        }
+        normalized[cid] = normalizedState;
       }
       draft.characters.restoreSnapshot(normalized);
       // 直编后重算 tags 池（level/bonus/location/channel 经 union sys 项影响池）：显式先行
@@ -2187,5 +2205,21 @@ export class GameSession {
       current: { ...current, changes: { setup: [...(current.changes?.setup ?? [])], effects: merged } },
     });
   }
+}
+
+/**
+ * 结构化值的键序无关序列化（直编 program 字段比较：仅内容变化触发拒绝，键序重排不算写）。
+ * 变量树是 JSON 数据，只含 JSON 值。
+ */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "undefined";
 }
 
