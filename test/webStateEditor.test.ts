@@ -93,7 +93,7 @@ function findByClass(root: FakeEl, cls: string): FakeEl {
 /** 变量树行（.vte-row 内 .vte-key 文本 = key）。 */
 function rowByKey(root: FakeEl, key: string): FakeEl {
   const hit = walk(root).find(
-    (n) => n.className === "vte-row" && n.children.some((c) => c.className === "vte-key" && c.textContent === key),
+    (n) => n.className === "vte-row" && n.children.some((c) => c.className.split(" ").includes("vte-key") && c.textContent === key),
   );
   assert.ok(hit, `未找到变量行 ${key}`);
   return hit;
@@ -155,12 +155,16 @@ function harness(options: {
   revision?: number;
   apiError?: Error & { code?: string };
   confirmResult?: boolean;
+  /** 覆盖 sys 根变量模板（默认空声明树）；用于容器/数组渲染用例。 */
+  varsTemplate?: unknown;
+  /** 覆盖角色树夹具（默认 characterTree("甲")）。 */
+  characters?: Record<string, unknown>;
 }) {
   const state: StateEditorState = {
     runId: options.runId,
     revision: options.revision ?? 7,
     world: { hp: { value: 1, tags: [] } },
-    characters: { C1001: characterTree("甲") },
+    characters: options.characters ?? { C1001: characterTree("甲") },
     events: [{ id: "e1", seq: 1 }],
   };
   const mounted: FakeEl[] = [];
@@ -173,7 +177,7 @@ function harness(options: {
     api: async (path: string, method = "GET", body?: unknown): Promise<unknown> => {
       if (path === "/api/session/state/sys" && method === "GET") {
         // 结构信息取数（树编辑器只读对拍基准）
-        return { varsTemplate: { world: { children: {} }, character: { children: {} } }, varsTags: { world: {}, character: {} }, tagRegistry: {}, baseRevision: 7 };
+        return { varsTemplate: options.varsTemplate ?? { world: { children: {} }, character: { children: {} } }, varsTags: { world: {}, character: {} }, tagRegistry: {}, baseRevision: 7 };
       }
       if (path === "/api/framework" && method === "GET") {
         // 框架声明取数（框架字段声明 + 写权策略；Web 不持有本地镜像）
@@ -438,5 +442,60 @@ describe("状态编辑器：仅程序字段恒只读、自由字段可写", () =
     });
     assert.equal(chars["C1001"]!["name"].value, "乙");
     assert.deepEqual(chars["C1001"]!["timer"], { value: 0, tags: [] }, "program 字段保持原值");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 容器展开：容器/数组不是末端，不得被当成一个值输入框（整容器表单只属于 null initiative）
+// ---------------------------------------------------------------------------
+
+describe("状态编辑器：容器按完整层级展开", () => {
+  it("stats/HP 是容器：渲染 max/current/origin 末端行，而不是整容器输入表单", async () => {
+    const varsTemplate = {
+      world: { children: {} },
+      character: {
+        children: {
+          stats: {
+            children: {
+              HP: { children: { max: "number", current: "number", origin: "number" } },
+            },
+          },
+          equipments: {
+            children: { head: { array: { children: { count: "number", name: "string" } } } },
+          },
+        },
+      },
+    };
+    const shell = (value: unknown) => ({ value, tags: [] });
+    const tree = {
+      ...characterTree("甲"),
+      stats: { HP: { max: shell(10), current: shell(10), origin: shell(10) } },
+      equipments: { head: [] },
+    };
+    const h = harness({ runId: "000001", varsTemplate, characters: { C1001: tree } });
+    await openStateEditor(h.deps);
+    const overlay = h.mounted[0]!;
+    selectCharScope(overlay, "C1001");
+    console.error("ROWS", JSON.stringify(walk(overlay).filter((n) => n.className === "vte-row").map((r) => r.children.filter((c) => c.className.split(" ").includes("vte-key")).map((c) => c.textContent))));
+
+    for (const key of ["stats", "HP"]) {
+      const row = rowByKey(overlay, key);
+      assert.equal(inputInRow(row), undefined, `${key} 是容器，不应有值输入框`);
+      assert.equal(
+        walk(row).some((n) => n.className === "vte-badge" && n.textContent === "null"),
+        false,
+        `${key} 不应被当作 null 容器`,
+      );
+      assert.ok(walk(row).some((n) => n.className === "vte-fold"), `${key} 应是可折叠容器`);
+    }
+    // 三个末端都作为独立行出现，且只有末端带输入
+    for (const key of ["max", "current", "origin"]) {
+      const row = rowByKey(overlay, key);
+      assert.ok(inputInRow(row), `${key} 是末端，应有输入`);
+    }
+    // 数组/元素结构：equipments.head 是数组，展开为空数组行而不是输入框
+    const headRow = rowByKey(overlay, "head");
+    assert.equal(inputInRow(headRow), undefined);
+    assert.ok(walk(headRow).some((n) => n.className.split(" ").includes("vte-badge") && (n.textContent === "内联数组" || n.textContent.includes("[]"))));
   });
 });

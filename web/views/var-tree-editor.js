@@ -389,8 +389,13 @@ export function createVarTreeEditor({ el, model, scrollHost, onEdit }) {
       row.appendChild(el("span", "vte-badge vte-type", node.elementType !== null ? `${node.elementType}[]` : "内联数组"));
     }
     if (node.kind === "arrayElement") row.appendChild(el("span", "vte-badge", "元素"));
-    // 容器全体子末端无实例（异常树的空容器）：出整容器写入表单
-    const isNullInitiative = node.children.length > 0 && node.children.every((c) => !c.hasInstance);
+    // 只有 nullable 容器 initiative 在子末端全无实例时才需要整容器写入表单；
+    // 其余容器/数组一律展开子级——容器与数组不是末端，不能当成一个值输入框。
+    const isNullInitiative =
+      node.kind === "container" &&
+      node.path === "initiative" &&
+      node.children.length > 0 &&
+      node.children.every((c) => c.kind === "terminal" && !c.hasInstance);
     if (isNullInitiative) row.appendChild(el("span", "vte-badge", "null"));
     row.appendChild(el("span", "vte-count", `${node.children.length}`));
 
