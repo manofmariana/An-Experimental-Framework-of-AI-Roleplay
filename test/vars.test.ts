@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  parseAbsPath,
   parseVarsTags,
   parseVarsTemplate,
+  resolveAbsPath,
   resolveAttachTags,
+  resolveRootDecl,
   splitVarPath,
   type TerminalDecl,
   type VarsTemplate,
@@ -909,5 +912,87 @@ describe("buildRootDerivedPlan / evalDerivedTarget", () => {
     const d = plan.find((t) => t.path === "bag.0.d");
     assert.ok(d, "内联元素从动末端按下标枚举");
     assert.equal(evalDerivedTarget(d!, tpl.character, inst), 8);
+  });
+});
+
+describe("绝对路径（parseAbsPath / resolveRootDecl / resolveAbsPath）", () => {
+  it("parseAbsPath 拆根与段：目录键 / 数组 [n] / 遍历 [*] / 非内容根拒绝", () => {
+    assert.deepEqual(parseAbsPath("characters.C1001.stats.HP.current"), {
+      root: "characters",
+      segments: [
+        { kind: "key", key: "C1001" },
+        { kind: "key", key: "stats" },
+        { kind: "key", key: "HP" },
+        { kind: "key", key: "current" },
+      ],
+    });
+    assert.deepEqual(parseAbsPath("characters.C1001.inventory.weapon[0].name").segments, [
+      { kind: "key", key: "C1001" },
+      { kind: "key", key: "inventory" },
+      { kind: "key", key: "weapon" },
+      { kind: "index", index: 0 },
+      { kind: "key", key: "name" },
+    ]);
+    assert.deepEqual(parseAbsPath("characters[*].level.current").segments, [
+      { kind: "wildcard" },
+      { kind: "key", key: "level" },
+      { kind: "key", key: "current" },
+    ]);
+    assert.equal(parseAbsPath("world.location").root, "world");
+    assert.throws(() => parseAbsPath("sys.cycles_since_gm"), /首段/);
+    assert.throws(() => parseAbsPath("vars.hp"), /首段/);
+  });
+
+  it("resolveRootDecl：characters = 目录（元素 = 合并 character 根），world = 容器；内容根不由模板声明", () => {
+    const chars = resolveRootDecl("characters", TPL);
+    assert.equal(chars.kind, "directory");
+    assert.ok(chars.decl.children["hp"] !== undefined, "作者变量在目录元素里");
+    assert.ok(chars.decl.children["timer"] !== undefined, "框架字段并入同一棵合并根");
+    const world = resolveRootDecl("world", TPL);
+    assert.equal(world.kind, "container");
+    assert.ok(world.decl.children["location"] !== undefined);
+    assert.throws(() => resolveRootDecl("events", TPL), /代码固定/);
+    assert.throws(() => resolveRootDecl("lores", TPL), /代码固定/);
+  });
+
+  it("resolveAbsPath：框架字段与作者变量同一棵树、数组下标与目录通配都能解析", () => {
+    const resolve = (path: string, allowWildcard = true): ReturnType<typeof resolveAbsPath> => {
+      const abs = parseAbsPath(path);
+      return resolveAbsPath(abs.root, abs.segments, TPL, { allowWildcard });
+    };
+    // 框架字段（level = 容器，current = number 末端）
+    assert.equal(resolve("characters.C1001.level").kind, "container");
+    assert.deepEqual(resolve("characters[*].level.current"), { kind: "terminal", valueType: "number" });
+    assert.deepEqual(resolve("characters.C1001.level.current"), { kind: "terminal", valueType: "number" });
+    // 作者变量
+    assert.deepEqual(resolve("characters.C1001.hp"), { kind: "terminal", valueType: "number" });
+    // 目录键 / 数组下标 / 通配（目录 = 每个键、数组 = 每个下标）
+    assert.equal(resolve("characters.C1001").kind, "container");
+    assert.deepEqual(resolve("characters.C1001.inventory.weapon[0].name"), {
+      kind: "terminal",
+      valueType: "string",
+    });
+    assert.deepEqual(resolve("characters[*].inventory.weapon[*].name"), {
+      kind: "terminal",
+      valueType: "string",
+    });
+  });
+
+  it("resolveAbsPath 报错带路径 + 原因：不存在 / 穿越末端 / 目录数组混用 / 通配写拒绝", () => {
+    const resolve = (path: string, allowWildcard = true): ReturnType<typeof resolveAbsPath> => {
+      const abs = parseAbsPath(path);
+      return resolveAbsPath(abs.root, abs.segments, TPL, { allowWildcard });
+    };
+    assert.throws(() => resolve("characters.C1.nosuch"), /characters\.C1\.nosuch.*不存在/);
+    assert.throws(() => resolve("characters.C1.hp.deep"), /穿越末端/);
+    // 目录用键：characters[0] 不接受下标
+    assert.throws(() => resolve("characters[0]"), /目录段必须用键/);
+    // 数组用下标：weapon 是结构化数组，不接受键段
+    assert.throws(() => resolve("characters.C1.inventory.weapon.C2"), /数组层需要 \[数字\]/);
+    // 容器不遍历：[*] 只用于目录键与数组下标
+    assert.throws(() => resolve("characters.C1.inventory[*]"), /容器层不支持 \[\*\]/);
+    // 通配写拒绝
+    assert.throws(() => resolve("characters[*].hp", false), /\[\*\] 通配/);
+    assert.throws(() => resolve("characters.C1.inventory.weapon[*].name", false), /\[\*\] 通配/);
   });
 });

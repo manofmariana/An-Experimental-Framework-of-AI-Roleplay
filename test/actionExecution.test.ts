@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import type { GameSession } from "../src/application/gameSession.js";
 import { resolveWorldDir } from "../src/config.js";
-import { buildWorldActionsTree } from "./builders/index.js";
+import { buildActionElement, buildWorldActionsTree } from "./builders/index.js";
 import { SessionHarness } from "./harness/session.js";
 
 // ---------------------------------------------------------------------------
@@ -86,13 +86,13 @@ const ACTIONS = {
       description: "对单个目标造成伤害",
       group: false,
       inputs: [
-        { name: "atk", path: "characters.{actor}.vars.stats.ATKP.current" },
-        { name: "def", path: "characters.{target}.vars.stats.DEFP.current" },
+        { name: "atk", path: "characters.{actor}.stats.ATKP.current" },
+        { name: "def", path: "characters.{target}.stats.DEFP.current" },
       ],
       formulas: ["atk - def", "3"],
       effects: [
-        { path: "characters.{target}.vars.stats.HP.current", op: "-=", expr: "result1" },
-        { path: "characters.{actor}.vars.stats.MP.current", op: "-=", expr: "result2" },
+        { path: "characters.{target}.stats.HP.current", op: "-=", expr: "result1" },
+        { path: "characters.{actor}.stats.MP.current", op: "-=", expr: "result2" },
       ],
       notice: "{actor} 攻击了 {target}",
     },
@@ -101,11 +101,11 @@ const ACTIONS = {
       description: "对单个目标造成双倍伤害",
       group: false,
       inputs: [
-        { name: "atk", path: "characters.{actor}.vars.stats.ATKP.current" },
-        { name: "def", path: "characters.{target}.vars.stats.DEFP.current" },
+        { name: "atk", path: "characters.{actor}.stats.ATKP.current" },
+        { name: "def", path: "characters.{target}.stats.DEFP.current" },
       ],
       formulas: ["atk * 2 - def"],
-      effects: [{ path: "characters.{target}.vars.stats.HP.current", op: "-=", expr: "result" }],
+      effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result" }],
       notice: "{actor} 重击了 {target}",
     },
     barrage: {
@@ -113,13 +113,13 @@ const ACTIONS = {
       description: "对多个目标各造成一次伤害",
       group: true,
       inputs: [
-        { name: "atk", path: "characters.{actor}.vars.stats.ATKP.current" },
-        { name: "def", path: "characters.{target}.vars.stats.DEFP.current" },
+        { name: "atk", path: "characters.{actor}.stats.ATKP.current" },
+        { name: "def", path: "characters.{target}.stats.DEFP.current" },
       ],
       formulas: ["atk - def", "3"],
       effects: [
-        { path: "characters.{target}.vars.stats.HP.current", op: "-=", expr: "result1" },
-        { path: "characters.{actor}.vars.stats.MP.current", op: "-=", expr: "result2" },
+        { path: "characters.{target}.stats.HP.current", op: "-=", expr: "result1" },
+        { path: "characters.{actor}.stats.MP.current", op: "-=", expr: "result2" },
       ],
       notice: "{actor} 横扫了 {target}",
     },
@@ -129,7 +129,7 @@ const ACTIONS = {
       group: false,
       inputs: [],
       formulas: ["1"],
-      effects: [{ path: "characters.{target}.vars.stats.HP.current", op: "-=", expr: "result" }],
+      effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result" }],
       notice: "{actor} 使用了秘技",
     },
     missingInput: {
@@ -555,5 +555,57 @@ describe("baitan 示例动作（真实世界包）", () => {
       targets: ["C0"],
       noticeText: "林雾 攻击了 林凡",
     });
+  });
+});
+
+describe("动作路径指向框架字段（合并 character 根）", () => {
+  const FRAMEWORK_ACTION = {
+    id: "level_boost",
+    name: "等级压制",
+    description: "按施术者等级改写目标等级（框架字段读写示例）",
+    group: false,
+    inputs: [{ name: "lv", path: "characters.{actor}.level.current" }],
+    formulas: ["lv"],
+    effects: [{ path: "characters.{target}.level.current", op: "=" as const, expr: "result" }],
+    notice: "{actor} 对 {target} 施加等级压制",
+  };
+
+  it("inputs 读 typed 字段、effects 经 level.current 专用口落账", async () => {
+    const worldId = `w-action-framework-${process.pid}`;
+    h.setupWorld(
+      worldId,
+      [
+        { id: "C0", name: "玩家", timer: 0, isPlayer: true, level: 2, upgraded: 2, vars: combatVars() },
+        { id: "C1001", name: "甲", timer: 100, level: 1, upgraded: 1, vars: combatVars() },
+      ],
+      {
+        varsTemplate: ACTION_TEMPLATE,
+        actions: { actions: { level_boost: FRAMEWORK_ACTION } },
+        world: { actions: [buildActionElement(FRAMEWORK_ACTION)] },
+      },
+    );
+    const session = h.makeSession(`run-action-framework-${process.pid}`, worldId, {
+      options: { rollDice: () => 10 },
+      gm: [
+        {
+          events: [{ text: "GM事件", tags: [] }],
+          narrativity: "skip",
+          deltas: [],
+          durations: [{ cid: "C0", span: { min: 10 } }],
+          location: [],
+        },
+      ],
+    });
+    session.setPauseOptions(PLAY_PAUSE);
+    assert.equal(session.pipelineInfo.phase, "await_player");
+    await session.handlePlayerInput(
+      JSON.stringify({
+        action: "施压",
+        inner: "以等级威慑",
+        dialogue: "退下。",
+        markers: [{ type: "action", action: "等级压制", targetIds: ["C1001"] }],
+      }),
+    );
+    assert.equal(charState(session, "C1001").level.current, 2, "effects 写框架字段经 level.current 专用口");
   });
 });

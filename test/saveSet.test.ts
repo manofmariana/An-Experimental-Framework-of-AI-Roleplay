@@ -301,7 +301,7 @@ describe("validateSaveSet（actions 语义闸）", () => {
       actionSave([definition], {
         characters: { C0: characterWithVars({ actions: [buildActionElement({ ...definition, id: "copy" })] }) },
       }),
-      /actions 语义校验失败.*characters\.C0\.vars\.actions 的动作名 "吸取" 与公共动作重名/,
+      /actions 语义校验失败.*characters\.C0\.actions 的动作名 "吸取" 与公共动作重名/,
     );
   });
 
@@ -331,7 +331,7 @@ describe("validateSaveSet（actions 语义闸）", () => {
           C0: characterWithVars({ actions: [buildActionElement({ ...definition, id: "copy", name: "私货" })] }),
         },
       }),
-      /actions 语义校验失败.*characters\.C0\.vars\.actions 目录未在变量模板中声明/,
+      /actions 语义校验失败.*characters\.C0\.actions 目录未在变量模板中声明/,
     );
   });
 

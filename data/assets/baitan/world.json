@@ -8,11 +8,11 @@
       "inputs": [
         {
           "name": "atk",
-          "path": "characters.{actor}.vars.stats.ATKP.current"
+          "path": "characters.{actor}.stats.ATKP.current"
         },
         {
           "name": "def",
-          "path": "characters.{target}.vars.stats.DEFP.current"
+          "path": "characters.{target}.stats.DEFP.current"
         }
       ],
       "formulas": [
@@ -20,7 +20,7 @@
       ],
       "effects": [
         {
-          "path": "characters.{target}.vars.stats.HP.current",
+          "path": "characters.{target}.stats.HP.current",
           "op": "-=",
           "expr": "result1"
         }

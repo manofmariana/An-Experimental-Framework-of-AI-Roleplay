@@ -2,10 +2,11 @@ import { z } from "zod";
 import type { CharacterManifest } from "../agents/character.js";
 import { InitiativeSchema, LevelSchema, LocationSchema, PLAYER_CID, type RelationUpdate } from "../types.js";
 import { evalTagsPool } from "../vars/derived.js";
-import type { ContainerDecl } from "../vars/template.js";
+import { dotPathOf, parseAbsPath, type AbsPath, type ContainerDecl } from "../vars/template.js";
 import { isTerminalInstance, normalizeInstance, TagMountSchema, type InstanceNode, type TerminalInstance } from "../vars/tree.js";
 import { RelationsDataSchema, normalizeCid, type RelationEntry } from "./identity.js";
 import { deleteByPath, getByPath, makeVarChange, setByPath, type VarChange } from "./varChanges.js";
+import { characterStorePath, parseCharacterRest, splitCharacterSegments } from "./varWrite.js";
 
 export const CharacterStateSchema = z.object({
   /** 自身 CID（建角时物化；与 characters 记录键同值；系统只读，deltas/varWrite 拒写） */
@@ -128,14 +129,17 @@ export class CharactersStore {
   }
 
   /**
-   * 低层写入口（varWrite 专用：调用方负责校验；rest = CID 内点路径，
-   * 值 = 该路径的整体新值）。产出真相根路径 VarChange（`characters.{cid}.…`）。
+   * 低层写入口（varWrite / 程序通道专用：调用方负责校验）。rest = `characters.<cid>` 之后的
+   * 规范点路径：首段命中框架字段 = CharacterState 的 typed 字段，否则 = 作者变量子树
+   * （存储落点由适配层映射）。值 = 该路径的整体新值；产出规范路径 VarChange。
    */
   writeRaw(cid: string, rest: string, value: unknown): VarChange {
+    if (rest === "") throw new Error(`角色路径缺少角色树内的字段段: ${cid}`);
     const state = this.get(cid);
+    const storePath = characterStorePath(splitCharacterSegments(parseCharacterRest(rest)));
     const copy = JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
-    const before = getByPath(copy, rest);
-    setByPath(copy, rest, value);
+    const before = getByPath(copy, storePath);
+    setByPath(copy, storePath, value);
     this.data = { ...this.data, [cid]: copy as CharacterState };
     return makeVarChange(`characters.${cid}.${rest}`, before, value);
   }
@@ -223,7 +227,7 @@ export class CharactersStore {
     const current = isTerminalInstance(shell) ? shell.value : undefined;
     if (JSON.stringify(current) === JSON.stringify(nextPool)) return undefined;
     const next: TerminalInstance = { value: nextPool, tags: isTerminalInstance(shell) ? shell.tags : [] };
-    return this.writeRaw(cid, "vars.tags", next);
+    return this.writeRaw(cid, "tags", next);
   }
 
   ensurePlayer(manifest: CharacterManifest, startMinutes: number, characterDecl: ContainerDecl): void {
@@ -237,15 +241,34 @@ export class CharactersStore {
     this.data = { ...this.data, [PLAYER_CID]: fromManifest({ ...manifest, id: PLAYER_CID, isPlayer: true }, startMinutes, characterDecl) };
   }
 
+  /**
+   * 回溯一条角色域变更（规范路径 `characters.<cid>.<rest>`：首段命中框架字段 = typed 字段，
+   * 否则 = 作者变量子树；`systemTags` 是存储侧车，原样落）。before_exists=false = 删除该路径。
+   */
   revertChange(change: VarChange): void {
-    const PREFIX = "characters.";
-    if (!change.path.startsWith(PREFIX)) throw new Error(`charactersStore 无法反向的路径: ${change.path}`);
-    const dotted = change.path.slice(PREFIX.length); // 剥真相根前缀后：CID.rest
-    const dot = dotted.indexOf("."); if (dot <= 0) throw new Error(`charactersStore 无法反向的路径: ${change.path}`);
-    const cid = dotted.slice(0, dot); const rest = dotted.slice(dot + 1); const state = this.data[cid];
+    let abs: AbsPath;
+    try {
+      abs = parseAbsPath(change.path);
+    } catch {
+      throw new Error(`charactersStore 无法反向的路径: ${change.path}`);
+    }
+    if (abs.root !== "characters") throw new Error(`charactersStore 无法反向的路径: ${change.path}`);
+    const [cidSeg, ...rest] = abs.segments;
+    if (cidSeg === undefined || cidSeg.kind !== "key") {
+      throw new Error(`charactersStore 无法反向的路径: ${change.path}`);
+    }
+    const cid = cidSeg.key;
+    const state = this.data[cid];
     if (!state) throw new Error(`charactersStore 反向时找不到角色: ${cid}`);
+    const head = rest[0];
+    // 系统末端 TAG 侧车是存储字段（不在变量树内），规范路径原样落
+    const storePath =
+      head !== undefined && head.kind === "key" && head.key === "systemTags"
+        ? dotPathOf(rest)
+        : characterStorePath(splitCharacterSegments(rest));
     const copy = JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
-    if (change.before_exists === false) deleteByPath(copy, rest, 1); else setByPath(copy, rest, change.before);
+    if (change.before_exists === false) deleteByPath(copy, storePath, 1);
+    else setByPath(copy, storePath, change.before);
     this.data = { ...this.data, [cid]: copy as CharacterState };
   }
 

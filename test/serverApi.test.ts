@@ -635,15 +635,15 @@ describe("GET /api/progression（加点目标表与升级入口）", () => {
     pointsPerLevel: 3,
     allocate: {
       targets: [
-        { id: "HP", label: "生命", path: "stats.HP.origin", mode: { kind: "fixed", value: 2 } },
+        { id: "HP", label: "生命", path: "characters.{cid}.stats.HP.origin", mode: { kind: "fixed", value: 2 } },
         {
           id: "MP",
           label: "法力",
-          path: "stats.MP.origin",
+          path: "characters.{cid}.stats.MP.origin",
           mode: { kind: "fixed", value: 1 },
           gate: { minLevel: 10 },
         },
-        { id: "PEN", path: "stats.HP.current", mode: { kind: "dice", expr: "1d4" } },
+        { id: "PEN", path: "characters.{cid}.stats.HP.current", mode: { kind: "dice", expr: "1d4" } },
       ],
     },
   };
@@ -727,7 +727,7 @@ describe("GET /api/progression（加点目标表与升级入口）", () => {
     const hp = attributes.find((attr) => attr["target"] === "HP");
     assert.ok(hp);
     assert.equal(hp["label"], "生命");
-    assert.equal(hp["path"], "stats.HP.origin");
+    assert.equal(hp["path"], "characters.C0.stats.HP.origin");
     assert.equal(hp["value"], 10);
     assert.deepEqual(hp["mode"], { kind: "fixed", value: 2 });
     assert.equal(hp["modeText"], "1 点 = +2");

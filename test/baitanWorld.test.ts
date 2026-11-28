@@ -109,11 +109,11 @@ describe("白滩镇统一角色数据", () => {
     assert.ok(attack, "world.json 必须包含 attack 完整定义");
     assert.equal(attack.group, false);
     assert.equal(attack.inputs[0]?.name, "atk");
-    assert.equal(attack.inputs[0]?.path, "characters.{actor}.vars.stats.ATKP.current");
+    assert.equal(attack.inputs[0]?.path, "characters.{actor}.stats.ATKP.current");
     assert.equal(attack.inputs[1]?.name, "def");
-    assert.equal(attack.inputs[1]?.path, "characters.{target}.vars.stats.DEFP.current");
+    assert.equal(attack.inputs[1]?.path, "characters.{target}.stats.DEFP.current");
     assert.deepEqual(attack.formulas.map((formula) => formula.expr), ["max(1, 1d6 + atk - def)"]);
-    assert.equal(attack.effects[0]?.path, "characters.{target}.vars.stats.HP.current");
+    assert.equal(attack.effects[0]?.path, "characters.{target}.stats.HP.current");
     assert.equal(attack.effects[0]?.op, "-=");
     assert.equal(compiled.raw["attack"]?.notice, "{actor} 攻击了 {target}");
 

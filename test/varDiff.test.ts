@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { CharactersStore } from "../src/truth/charactersStore.js";
 import { diffStateTrees } from "../src/truth/varDiff.js";
+import { buildCharacterState } from "./builders/index.js";
 
 // ---------------------------------------------------------------------------
 // diffStateTrees 纯函数单测：值变化 / 路径新增（before_exists=false）/
 // 路径删除（after_exists=false）/ 嵌套 / 数组按索引（长度差 = 尾部新增/删除）。
-// 路径约定与 var_changes 一致：world 域 "world.x"、characters 域 "characters.C1001.x"。
+// 路径约定与 var_changes 一致：world 域 "world.x"、characters 域规范路径
+// "characters.C1001.stats.HP"（存储层 vars 不上路径），直编差异可直接回滚。
 // ---------------------------------------------------------------------------
 
 describe("diffStateTrees（状态树叶级 diff）", () => {
@@ -89,8 +92,28 @@ describe("diffStateTrees（状态树叶级 diff）", () => {
     const newChars = { C1001: { timer: 20, vars: { hp: 1, mp: 3 } } };
     assert.deepEqual(diffStateTrees(oldChars, newChars, "characters"), [
       { path: "characters.C1001.timer", before: 10, after: 20 },
-      { path: "characters.C1001.vars.mp", before: null, after: 3, before_exists: false },
+      { path: "characters.C1001.mp", before: null, after: 3, before_exists: false },
     ]);
+  });
+
+  it("characters 域产出规范路径且可按路径回滚（作者变量去存储层、typed 字段原样）", () => {
+    const before = buildCharacterState({
+      timer: 100,
+      vars: { stats: { HP: { value: 3, tags: [] } } },
+    });
+    const after = structuredClone(before) as typeof before;
+    (after.vars["stats"] as { HP: { value: number } }).HP.value = 5;
+    after.timer = 120;
+    const store = new CharactersStore({ C0: before });
+    const changes = diffStateTrees(store.saveData(), { C0: after }, "characters");
+    assert.deepEqual(
+      changes.map((change) => change.path),
+      ["characters.C0.timer", "characters.C0.stats.HP"],
+      "typed 字段与作者变量都走规范路径（无存储层）",
+    );
+    for (const change of [...changes].reverse()) store.revertChange(change);
+    assert.equal(store.get("C0").timer, 100);
+    assert.deepEqual((store.get("C0").vars["stats"] as { HP: { value: number } }).HP.value, 3);
   });
 
   it("末端外壳 = 原子叶：与 varWrite 的末端级 VarChange 同粒度（不下钻 value/tags）", () => {

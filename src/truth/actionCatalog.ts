@@ -1,8 +1,8 @@
 /**
  * 变量树动作目录的读取与可见性求值。
  *
- * 公共目录 = 世界变量树的约定子树 `world.actions`；私有目录 = 角色变量树的
- * `characters.{cid}.vars.actions`（同元素完整定义）。目录条目 = 元素读出的 id / name /
+ * 公共目录 = 世界变量树的约定子树 `world.actions`；私有目录 = 角色树的
+ * `characters.{cid}.actions`（同元素完整定义）。目录条目 = 元素读出的 id / name /
  * description / group 与 id 末端 TAG 挂载；定义与目录是同一份数据，不再做
  * "目录 id 集合 × 定义 id 集合" 的双源对拍。
  *
@@ -129,7 +129,7 @@ export function readActionScope(
   const privateSet = compileCharacterActions(
     truth.characters.get(cid).vars,
     parsed.template,
-    `characters.${cid}.vars.actions`,
+    `characters.${cid}.actions`,
   );
   assertActionScopeNameUnique(publicSet, privateSet, `角色 ${cid} 的私有动作`);
 

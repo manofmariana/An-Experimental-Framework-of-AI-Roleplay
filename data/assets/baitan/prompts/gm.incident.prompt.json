@@ -34,7 +34,7 @@
     {
       "key": "tail",
       "role": "user",
-      "content": "时间：{{time}}\n\n# 变量结构（只读参考；不在列表中的量对你不可见）\ncharacters.{cid}.vars.stats.{属性}.{max,current}：number（上限/当前；基础值不进 GM 视图）\ncharacters.{cid}.vars.attachtags：string_list\ncharacters.{cid}.vars.items[*].{name,count,describe,effects}\ncharacters.{cid}.location：{name, level}\n\n# 全部角色面板（上限/当前）\n{{gm_panel}}\n\n# 全部角色物品\n{{character_items}}\n\n# 全部角色关系\n{{character_relations}}\n\n# 目标组（突发事件降临的对象）\n{{target_group}}\n\n# 良恶程度判定（机械判定结果，必须服从）\n{{fortune}}\n\n只输出突发 JSON（各字段含义见突发协议；人物一律 @CID，禁止真名）："
+      "content": "时间：{{time}}\n\n# 变量结构（只读参考；不在列表中的量对你不可见）\ncharacters.{cid}.stats.{属性}.{max,current}：number（上限/当前；基础值不进 GM 视图）\ncharacters.{cid}.attachtags：string_list\ncharacters.{cid}.items[*].{name,count,describe,effects}\ncharacters.{cid}.location：{name, level}\n\n# 全部角色面板（上限/当前）\n{{gm_panel}}\n\n# 全部角色物品\n{{character_items}}\n\n# 全部角色关系\n{{character_relations}}\n\n# 目标组（突发事件降临的对象）\n{{target_group}}\n\n# 良恶程度判定（机械判定结果，必须服从）\n{{fortune}}\n\n只输出突发 JSON（各字段含义见突发协议；人物一律 @CID，禁止真名）："
     },
     {
       "key": "推理",

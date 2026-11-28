@@ -23,9 +23,11 @@ import { isActionVisibleTo } from "../truth/actionCatalog.js";
 import { renderActionNotice, type CompiledAction, type CompiledActionInput } from "../truth/actionsStore.js";
 import { normalizeCid } from "../truth/identity.js";
 import type { TruthStores } from "../truth/stores.js";
-import type { VarChange } from "../truth/varChanges.js";
+import { getByPath, type VarChange } from "../truth/varChanges.js";
 import { applyVarDeltas, type VarWriteDeps } from "../truth/varWrite.js";
 import { actionNoticeEntryOf, appendNotices } from "../truth/workingSet.js";
+import { SYSTEM_CHAR_KEYS } from "../vars/systemChar.js";
+import { splitVarPath } from "../vars/template.js";
 import { readTerminal } from "../vars/tree.js";
 import type { ActionMarker } from "../types.js";
 
@@ -55,7 +57,7 @@ export interface ActionExecutionResult {
   action: ActionSummary;
 }
 
-/** 动作路径代入实际 CID：world → 世界根；characters → 角色作者子树（{actor}/{target} 各归其位）。 */
+/** 动作路径代入实际 CID：world → 世界根；characters → 角色根（框架字段与作者变量同树）。 */
 function actionPathAt(
   binding: { root: "world" | "character"; relative: string; path: string; role: "{actor}" | "{target}" | null },
   actor: string,
@@ -63,7 +65,24 @@ function actionPathAt(
 ): string {
   if (binding.root === "world") return `world.${binding.relative}`;
   const cid = binding.role === "{target}" ? targetCid : actor;
-  return `characters.${cid}.vars.${binding.relative}`;
+  return `characters.${cid}.${binding.relative}`;
+}
+
+/**
+ * 读角色输入：框架字段读 CharacterState 的 typed 字段（存储布局），作者变量读 `vars`
+ * 实例树（数组下标按点分数字段）。声明基准 = 角色根（框架字段与作者变量同一棵树）。
+ */
+function readCharacterInput(
+  truth: TruthStores,
+  cid: string,
+  relative: string,
+  template: VarWriteDeps["template"],
+): unknown {
+  const state = truth.characters.get(cid);
+  const tokens = splitVarPath(relative);
+  const head = tokens[0] ?? "";
+  if (SYSTEM_CHAR_KEYS.has(head)) return getByPath(state, tokens.join("."));
+  return readTerminal(state.vars, template.characterVars, relative);
 }
 
 /**
@@ -125,7 +144,7 @@ export function executeActionMarker(
     const value =
       input.root === "world"
         ? readTerminal(truth.world.world, template.world, input.relative)
-        : readTerminal(truth.characters.get(cid).vars, template.characterVars, input.relative);
+        : readCharacterInput(truth, cid, input.relative, template);
     if (typeof value !== "number" || !Number.isFinite(value)) {
       throw new Error(`动作 "${action.name}" 的输入 "${input.name}"（${path}）取不到有限数值`);
     }

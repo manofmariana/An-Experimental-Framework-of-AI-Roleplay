@@ -22,8 +22,8 @@ import type { DirectEditPayload } from "../../../application/sessionCoordinator.
 import type { CharacterState } from "../../../truth/charactersStore.js";
 import { parseSys } from "../../../truth/sysStore.js";
 import type { AllocMode, CompiledAllocTarget } from "../../../vars/progression.js";
-import { gateState } from "../../../vars/progression.js";
-import type { VarsTemplate } from "../../../vars/template.js";
+import { allocTargetPath, gateState } from "../../../vars/progression.js";
+import { characterRelPathOf, type VarsTemplate } from "../../../vars/template.js";
 import { readTerminal } from "../../../vars/tree.js";
 import { ApiError, toApiError } from "../errors.js";
 import { parseJsonBody, readBody } from "../response.js";
@@ -77,12 +77,15 @@ function attributeViewOf(
   template: VarsTemplate,
 ): AttributeView {
   const gate = gateState(target.gate, player.vars, player.level);
+  const targetPath = allocTargetPath(target, player.cid);
+  // 阶段 1 存储读侧：值仍从角色 vars 实例树按角色根内相对路径读取
+  const rel = characterRelPathOf(targetPath);
   return {
     target: target.id,
     label: target.label,
-    path: target.path,
-    value: numberAt(player.vars, template, target.path),
-    detail: detailAt(player.vars, template, target.path),
+    path: targetPath,
+    value: rel === undefined ? null : numberAt(player.vars, template, rel),
+    detail: rel === undefined ? null : detailAt(player.vars, template, rel),
     mode: target.mode,
     modeText: modeTextOf(target.mode),
     enabled: gate.open,

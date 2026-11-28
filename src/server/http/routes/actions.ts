@@ -1,7 +1,7 @@
 /**
  * actions 域路由（动作定义只读视图）。
  *
- * 动作定义 = 变量树的约定子树：公共 `world.actions` + 私有 `characters.{cid}.vars.actions`；
+ * 动作定义 = 变量树的约定子树：公共 `world.actions` + 私有 `characters.{cid}.actions`；
  * 定义随变量树落账、经状态编辑器维护；本路由不提供整表写入口（PUT 一律 400 并说明）。
  *
  * GET 双模式（与 prompts 同判据）：

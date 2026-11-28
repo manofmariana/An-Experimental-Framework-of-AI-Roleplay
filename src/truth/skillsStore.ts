@@ -1,7 +1,7 @@
 /**
- * 角色技能数据（characters.{cid}.vars.skills）：形状契约与校验。
+ * 角色技能数据（characters.{cid}.skills）：形状契约与校验。
  *
- * 技能住在角色变量树的约定子树 `characters.{cid}.vars.skills`——结构化数组，每个元素
+ * 技能住在角色树的约定子树 `characters.{cid}.skills`——结构化数组，每个元素
  * = {name, describe, effects, attachtags}：describe / effects 是供注入与人读的普通 string，
  * attachtags 是 string_list 纯名集合；name 在角色内唯一。技能随角色变量树落账与回溯。
  *
@@ -118,6 +118,6 @@ export function compileAllCharacterSkills(
   template: VarsTemplate,
 ): void {
   for (const [cid, state] of Object.entries(characters)) {
-    compileCharacterSkills(state.vars, template, `characters.${cid}.vars.skills`);
+    compileCharacterSkills(state.vars, template, `characters.${cid}.skills`);
   }
 }

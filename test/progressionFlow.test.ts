@@ -43,7 +43,7 @@ const PROGRESS_TEMPLATE_RAW = {
 };
 
 const PROGRESSION = {
-  expPath: "characters.{cid}.vars.exp",
+  expPath: "characters.{cid}.exp",
   curve: [
     { untilLevel: 10, perLevel: 10 },
     { untilLevel: 30, perLevel: 100 },
@@ -90,8 +90,8 @@ function grantExp(exp: number): Record<string, unknown> {
   return gmPkg({
     narrativity: "skip",
     deltas: [
-      { path: "characters.C0.vars.exp", op: "=", value: exp },
-      { path: "characters.C1001.vars.exp", op: "=", value: exp },
+      { path: "characters.C0.exp", op: "=", value: exp },
+      { path: "characters.C1001.exp", op: "=", value: exp },
     ],
     durations: [
       { cid: "C0", span: { min: 5 } },
@@ -179,7 +179,7 @@ describe("进度：等级内相对经验 → 溢出升级", () => {
   it("显式 dice 目标：逐点掷骰，rolls/delta 进入摘要且只掷一次", async () => {
     const worldId = setupWorld("dice", {
       ...PROGRESSION,
-      allocate: { targets: [{ id: "HP", path: "stats.HP.origin", mode: { kind: "dice", expr: "1d6" } }] },
+      allocate: { targets: [{ id: "HP", path: "characters.{cid}.stats.HP.origin", mode: { kind: "dice", expr: "1d6" } }] },
     });
     const upgradeRolls: number[] = [];
     const session = h.makeSession(`run-progress-dice-${process.pid}`, worldId, {
@@ -217,7 +217,7 @@ describe("进度：等级内相对经验 → 溢出升级", () => {
   it("编辑重放：加点请求未变时复用原投掷（不重掷）", async () => {
     const worldId = setupWorld("edit-dice", {
       ...EVENT_ONLY_PROGRESSION,
-      allocate: { targets: [{ id: "HP", path: "stats.HP.origin", mode: { kind: "dice", expr: "1d6" } }] },
+      allocate: { targets: [{ id: "HP", path: "characters.{cid}.stats.HP.origin", mode: { kind: "dice", expr: "1d6" } }] },
     });
     const upgradeRolls: number[] = [];
     let initiativeRolls = 0;
@@ -275,7 +275,7 @@ describe("进度：等级内相对经验 → 溢出升级", () => {
   it("gate 未满足：整步拒绝且错误说明未启用", async () => {
     const worldId = setupWorld("gate", {
       ...EVENT_ONLY_PROGRESSION,
-      allocate: { targets: [{ id: "HP", path: "stats.HP.origin", gate: { minLevel: 10 } }] },
+      allocate: { targets: [{ id: "HP", path: "characters.{cid}.stats.HP.origin", gate: { minLevel: 10 } }] },
     });
     const session = makeSession("gate", worldId, []);
     const characters = JSON.parse(JSON.stringify(session.getState().characters)) as Record<
@@ -357,7 +357,7 @@ describe("进度：等级内相对经验 → 溢出升级", () => {
   });
 
   it("非法配置（expPath 未声明）在装配期拒载", () => {
-    const worldId = setupWorld("bad", { ...PROGRESSION, expPath: "characters.{cid}.vars.nosuch" });
+    const worldId = setupWorld("bad", { ...PROGRESSION, expPath: "characters.{cid}.nosuch" });
     assert.throws(
       () => h.makeSession(`run-progress-bad-${process.pid}`, worldId, { dice: [], gm: [] }),
       /未在变量模板中声明/,

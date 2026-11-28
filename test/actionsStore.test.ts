@@ -62,9 +62,9 @@ function action(overrides: Record<string, unknown> = {}): ActionDefinition {
     name: "攻击",
     description: "对目标造成伤害",
     group: false,
-    inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
+    inputs: [{ name: "atk", path: "characters.{actor}.stats.ATKP" }],
     formulas: ["2d6 + atk"],
-    effects: [{ path: "characters.{target}.vars.stats.HP", op: "-=", expr: "result" }],
+    effects: [{ path: "characters.{target}.stats.HP", op: "-=", expr: "result" }],
     notice: "{actor} 对 {target} 使用了攻击",
     ...overrides,
   };
@@ -76,13 +76,13 @@ function multiAction(overrides: Record<string, unknown> = {}): ActionDefinition 
   return action({
     group: true,
     inputs: [
-      { name: "atk", path: "characters.{actor}.vars.stats.ATKP" },
-      { name: "def", path: "characters.{target}.vars.stats.DEFP" },
+      { name: "atk", path: "characters.{actor}.stats.ATKP" },
+      { name: "def", path: "characters.{target}.stats.DEFP" },
     ],
     formulas: ["2d6 + atk - def", "3"],
     effects: [
-      { path: "characters.{target}.vars.stats.HP", op: "-=", expr: "result1" },
-      { path: "characters.{actor}.vars.stats.MP", op: "-=", expr: "result2" },
+      { path: "characters.{target}.stats.HP", op: "-=", expr: "result1" },
+      { path: "characters.{actor}.stats.MP", op: "-=", expr: "result2" },
     ],
     ...overrides,
   });
@@ -162,7 +162,7 @@ describe("compileActionElements（语义闸：公式与结果别名）", () => {
 
   it("effects.expr 缺省 = result（result1 的别名）", () => {
     const compiled = compile(
-      action({ effects: [{ path: "characters.{target}.vars.stats.HP", op: "=" }] }),
+      action({ effects: [{ path: "characters.{target}.stats.HP", op: "=" }] }),
     ).definitions["attack"]!;
     const effect = compiled.effects[0];
     assert.equal(effect?.expr.expr, "result");
@@ -173,7 +173,7 @@ describe("compileActionElements（语义闸：公式与结果别名）", () => {
     const compiled = compile(
       multiAction({
         effects: [
-          { path: "characters.{target}.vars.stats.HP", op: "-=", expr: "result1 + result2 + atk + def" },
+          { path: "characters.{target}.stats.HP", op: "-=", expr: "result1 + result2 + atk + def" },
         ],
       }),
     ).definitions["attack"]!;
@@ -183,10 +183,10 @@ describe("compileActionElements（语义闸：公式与结果别名）", () => {
   it("一次性效果可引用一次性输入与 onceFormula 结果；result 别名 = result1", () => {
     const compiled = compile(
       multiAction({
-        inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
+        inputs: [{ name: "atk", path: "characters.{actor}.stats.ATKP" }],
         formulas: ["3", "atk + 1"],
         effects: [
-          { path: "characters.{actor}.vars.stats.MP", op: "-=", expr: "result + result2 + atk" },
+          { path: "characters.{actor}.stats.MP", op: "-=", expr: "result + result2 + atk" },
         ],
       }),
     ).definitions["attack"]!;
@@ -197,7 +197,7 @@ describe("compileActionElements（语义闸：公式与结果别名）", () => {
   it("一次性效果引用目标输入 → 拒绝", () => {
     expectReject(
       multiAction({
-        effects: [{ path: "characters.{actor}.vars.stats.MP", op: "-=", expr: "def" }],
+        effects: [{ path: "characters.{actor}.stats.MP", op: "-=", expr: "def" }],
       }),
       /一次性效果不能引用目标输入\/目标相关结果.*"def"/,
     );
@@ -207,13 +207,13 @@ describe("compileActionElements（语义闸：公式与结果别名）", () => {
     // result1 含骰且引用目标输入 → 非 once：result1 与 result 别名都不可用于一次性效果
     expectReject(
       multiAction({
-        effects: [{ path: "characters.{actor}.vars.stats.MP", op: "-=", expr: "result1" }],
+        effects: [{ path: "characters.{actor}.stats.MP", op: "-=", expr: "result1" }],
       }),
       /一次性效果不能引用目标输入\/目标相关结果.*"result1"/,
     );
     expectReject(
       multiAction({
-        effects: [{ path: "characters.{actor}.vars.stats.MP", op: "-=", expr: "result" }],
+        effects: [{ path: "characters.{actor}.stats.MP", op: "-=", expr: "result" }],
       }),
       /一次性效果不能引用目标输入\/目标相关结果.*"result"/,
     );
@@ -221,38 +221,38 @@ describe("compileActionElements（语义闸：公式与结果别名）", () => {
 
   it("effects.expr 引用未声明变量 → 拒绝（逐目标效果）", () => {
     expectReject(
-      action({ effects: [{ path: "characters.{target}.vars.stats.HP", op: "-=", expr: "result + luck" }] }),
+      action({ effects: [{ path: "characters.{target}.stats.HP", op: "-=", expr: "result + luck" }] }),
       /未声明的标识符 "luck"/,
     );
   });
 
   it("公式词法器不支持 $（统一 result）", () => {
     expectReject(
-      action({ effects: [{ path: "characters.{target}.vars.stats.HP", op: "-=", expr: "$result" }] }),
+      action({ effects: [{ path: "characters.{target}.stats.HP", op: "-=", expr: "$result" }] }),
       /公式编译失败/,
     );
   });
 
   it("inputs.name 必须是合法标识符、在定义内唯一、且不得占用结果保留名", () => {
     expectReject(
-      action({ inputs: [{ name: "1atk", path: "characters.{actor}.vars.stats.ATKP" }], formulas: ["atk"] }),
+      action({ inputs: [{ name: "1atk", path: "characters.{actor}.stats.ATKP" }], formulas: ["atk"] }),
       /不是合法标识符/,
     );
     expectReject(
       action({
         inputs: [
-          { name: "atk", path: "characters.{actor}.vars.stats.ATKP" },
-          { name: "atk", path: "characters.{actor}.vars.stats.DEFP" },
+          { name: "atk", path: "characters.{actor}.stats.ATKP" },
+          { name: "atk", path: "characters.{actor}.stats.DEFP" },
         ],
       }),
       /重复/,
     );
     expectReject(
-      action({ inputs: [{ name: "result", path: "characters.{actor}.vars.stats.ATKP" }] }),
+      action({ inputs: [{ name: "result", path: "characters.{actor}.stats.ATKP" }] }),
       /结果保留名/,
     );
     expectReject(
-      action({ inputs: [{ name: "result2", path: "characters.{actor}.vars.stats.ATKP" }] }),
+      action({ inputs: [{ name: "result2", path: "characters.{actor}.stats.ATKP" }] }),
       /结果保留名/,
     );
   });
@@ -267,7 +267,7 @@ describe("compileActionElements（一次性公式分类）", () => {
   it("引用 {target} 输入 → 非 once（无骰也算）", () => {
     const compiled = compile(
       action({
-        inputs: [{ name: "def", path: "characters.{target}.vars.stats.DEFP" }],
+        inputs: [{ name: "def", path: "characters.{target}.stats.DEFP" }],
         formulas: ["def"],
         effects: [],
       }),
@@ -278,9 +278,9 @@ describe("compileActionElements（一次性公式分类）", () => {
   it("无骰且只用一次性输入 → once", () => {
     const compiled = compile(
       action({
-        inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
+        inputs: [{ name: "atk", path: "characters.{actor}.stats.ATKP" }],
         formulas: ["atk - 1"],
-        effects: [{ path: "characters.{actor}.vars.stats.MP", op: "-=", expr: "result" }],
+        effects: [{ path: "characters.{actor}.stats.MP", op: "-=", expr: "result" }],
       }),
     ).definitions["attack"]!;
     assert.deepEqual(compiled.onceFormulas, [true]);
@@ -317,9 +317,9 @@ describe("compileActionElements（路径口径）", () => {
       const compiled = compile(
         action({
           group,
-          inputs: [{ name: "hp", path: "characters.{target}.vars.stats.HP" }],
+          inputs: [{ name: "hp", path: "characters.{target}.stats.HP" }],
           formulas: ["hp"],
-          effects: [{ path: "characters.{target}.vars.stats.HP", op: "-=", expr: "result" }],
+          effects: [{ path: "characters.{target}.stats.HP", op: "-=", expr: "result" }],
         }),
       ).definitions["attack"]!;
       assert.equal(compiled.group, group);
@@ -330,7 +330,7 @@ describe("compileActionElements（路径口径）", () => {
   it("actors 占位段合法", () => {
     const compiled = compile(
       action({
-        inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
+        inputs: [{ name: "atk", path: "characters.{actor}.stats.ATKP" }],
         formulas: ["atk"],
         effects: [],
       }),
@@ -340,21 +340,29 @@ describe("compileActionElements（路径口径）", () => {
 
   it("字面 CID 段拒绝（提示用占位段）", () => {
     expectReject(
-      action({ inputs: [{ name: "hp", path: "characters.C1001.vars.stats.HP" }], formulas: ["hp"] }),
+      action({ inputs: [{ name: "hp", path: "characters.C1001.stats.HP" }], formulas: ["hp"] }),
       /不支持字面 CID/,
     );
   });
 
-  it("characters 缺 .vars. 段拒绝", () => {
+  it("角色路径没有 vars 层：characters.{actor}.vars.… 拒绝，框架字段可解析", () => {
     expectReject(
-      action({ inputs: [{ name: "hp", path: "characters.{actor}.stats.HP" }], formulas: ["hp"] }),
-      /必须形如 characters\.\{actor\}\.vars/,
+      action({ inputs: [{ name: "hp", path: "characters.{actor}.vars.stats.HP" }], formulas: ["hp"] }),
+      /不可解析/,
     );
+    const compiled = compile(
+      action({
+        inputs: [{ name: "level", path: "characters.{actor}.level.current" }],
+        formulas: ["level"],
+        effects: [],
+      }),
+    ).definitions["attack"]!;
+    assert.equal(compiled.inputs[0]?.relative, "level.current");
   });
 
   it("占位段必须独占一段且只能出现在 CID 位", () => {
     expectReject(
-      action({ inputs: [{ name: "hp", path: "characters.{actor}.vars.stats.{target}" }], formulas: ["hp"] }),
+      action({ inputs: [{ name: "hp", path: "characters.{actor}.stats.{target}" }], formulas: ["hp"] }),
       /占位段/,
     );
     expectReject(
@@ -370,9 +378,9 @@ describe("compileActionElements（路径口径）", () => {
     );
     expectReject(
       action({
-        inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP" }],
+        inputs: [{ name: "atk", path: "characters.{actor}.stats.ATKP" }],
         formulas: ["atk"],
-        effects: [{ path: "characters.{target}.vars.stats", op: "=" }],
+        effects: [{ path: "characters.{target}.stats", op: "=" }],
       }),
       /必须解析到 number 末端/,
     );
@@ -398,12 +406,12 @@ describe("compileActionElements（路径口径）", () => {
 
   it("数组通配 [*] 拒绝；精确下标可解析", () => {
     expectReject(
-      action({ inputs: [{ name: "hp", path: "characters.{actor}.vars.items[*].hp" }], formulas: ["hp"] }),
+      action({ inputs: [{ name: "hp", path: "characters.{actor}.items[*].hp" }], formulas: ["hp"] }),
       /数组通配/,
     );
     const compiled = compile(
       action({
-        inputs: [{ name: "hp", path: "characters.{actor}.vars.items[0].hp" }],
+        inputs: [{ name: "hp", path: "characters.{actor}.items[0].hp" }],
         formulas: ["hp"],
         effects: [],
       }),
@@ -411,15 +419,23 @@ describe("compileActionElements（路径口径）", () => {
     assert.equal(compiled.inputs[0]?.relative, "items[0].hp");
   });
 
-  it("effects 不允许指向系统声明分支（characterVars 不含系统键）", () => {
+  it("框架字段在合并 character 根内可解析；非 number 末端仍拒", () => {
     expectReject(
       action({
         inputs: [],
         formulas: ["1"],
-        effects: [{ path: "characters.{target}.vars.tags", op: "=" }],
+        effects: [{ path: "characters.{target}.tags", op: "=" }],
       }),
       /必须解析到 number 末端/,
     );
+    const compiled = compile(
+      action({
+        inputs: [{ name: "level", path: "characters.{actor}.level.current" }],
+        formulas: ["level"],
+        effects: [{ path: "characters.{target}.level.current", op: "+=", expr: "result" }],
+      }),
+    ).definitions["attack"]!;
+    assert.equal(compiled.effects[0]?.relative, "level.current");
   });
 });
 

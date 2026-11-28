@@ -120,7 +120,7 @@ function valueOf(node: unknown): unknown {
 describe("从动级联：union 装备穿脱 + 结构化数组元素枚举", () => {
   it("初始池 = 装备 attachtags ∪ cid/location/channel；GM delta 脱一件 → 池同步移除；穿回 → 恢复", async () => {
     const { session, runId } = makeSession("equip", [
-      gmSkip([{ path: "characters.C1001.vars.armor", op: "=", value: [SWORD] }]),
+      gmSkip([{ path: "characters.C1001.armor", op: "=", value: [SWORD] }]),
     ]);
     // 装配物化：池 = 自身 attachtags（空）∪ armor 子树（两件装备）∪ 常驻系统项
     assert.deepEqual(valueOf(varsOf(session, "C1001")["tags"]), ["aud", "vis", "C1001", "loc_A"]);
@@ -131,17 +131,17 @@ describe("从动级联：union 装备穿脱 + 结构化数组元素枚举", () =
     const armor = varsOf(session, "C1001")["armor"] as Record<string, unknown>[];
     assert.equal(valueOf(armor[0]?.["load"]), 6);
     const effects = currentEffects(runId);
-    const pool = effects.find((c) => c.path === "characters.C1001.vars.tags");
+    const pool = effects.find((c) => c.path === "characters.C1001.tags");
     assert.ok(pool, "池重算追加 VarChange");
     assert.deepEqual(pool.after, { value: ["aud", "C1001", "loc_A"], tags: [] });
     assert.deepEqual(pool.before, { value: ["aud", "vis", "C1001", "loc_A"], tags: [] });
-    const load = effects.find((c) => c.path === "characters.C1001.vars.armor.0.load");
+    const load = effects.find((c) => c.path === "characters.C1001.armor.0.load");
     assert.ok(load, "数组内从动末端经元素枚举重算");
     assert.deepEqual(load.after, { value: 6, tags: [] });
 
     // 穿回：池恢复并集；armor[1].load 物化（weight 5 → 10）
     h.llm.gmQueue.push(
-      gmSkip([{ path: "characters.C1001.vars.armor", op: "=", value: [SWORD, SHIELD] }]),
+      gmSkip([{ path: "characters.C1001.armor", op: "=", value: [SWORD, SHIELD] }]),
     );
     await runGmStep(session);
     assert.deepEqual(valueOf(varsOf(session, "C1001")["tags"]), ["aud", "vis", "C1001", "loc_A"]);
@@ -151,7 +151,7 @@ describe("从动级联：union 装备穿脱 + 结构化数组元素枚举", () =
 
   it("GM delta 走 `键[数字]` 下标语法写数组元素末端", async () => {
     const { session } = makeSession("index-write", [
-      gmSkip([{ path: "characters.C1001.vars.armor[1].weight", op: "=", value: 9 }]),
+      gmSkip([{ path: "characters.C1001.armor[1].weight", op: "=", value: 9 }]),
     ]);
     await runGmStep(session);
     const armor = varsOf(session, "C1001")["armor"] as Record<string, unknown>[];
@@ -164,7 +164,7 @@ describe("从动级联：expr 公式", () => {
   it("GM delta 写 wounds/omen → hp/tension 同 commit 重算，VarChange 齐", async () => {
     const { session, runId } = makeSession("expr", [
       gmSkip([
-        { path: "characters.C1001.vars.wounds", op: "+=", value: 10 },
+        { path: "characters.C1001.wounds", op: "+=", value: 10 },
         { path: "world.omen", op: "=", value: 5 },
       ]),
     ]);
@@ -172,7 +172,7 @@ describe("从动级联：expr 公式", () => {
     assert.equal(valueOf(varsOf(session, "C1001")["hp"]), 90);
     assert.equal(valueOf(h.worldVars(session)["tension"]), 10);
     const effects = currentEffects(runId);
-    const hp = effects.find((c) => c.path === "characters.C1001.vars.hp");
+    const hp = effects.find((c) => c.path === "characters.C1001.hp");
     assert.ok(hp, "hp 级联追加 VarChange");
     assert.equal(hp.before, null);
     assert.equal(hp.before_exists, false, "hp 首次物化（before 不存在）");
@@ -184,7 +184,7 @@ describe("从动级联：expr 公式", () => {
 
   it("直编把从动值改成任意值 → commit 后回归计算值", async () => {
     const { session } = makeSession("direct", [
-      gmSkip([{ path: "characters.C1001.vars.wounds", op: "+=", value: 10 }]),
+      gmSkip([{ path: "characters.C1001.wounds", op: "+=", value: 10 }]),
     ]);
     await runGmStep(session);
     assert.equal(valueOf(varsOf(session, "C1001")["hp"]), 90, "前置：hp 已级联物化");
@@ -201,7 +201,7 @@ describe("从动级联：expr 公式", () => {
   it("触发过级联的步 rollback → 从动末端随 changes 反转还原", async () => {
     const { session } = makeSession("rollback", [
       gmSkip([
-        { path: "characters.C1001.vars.wounds", op: "+=", value: 10 },
+        { path: "characters.C1001.wounds", op: "+=", value: 10 },
         { path: "world.omen", op: "=", value: 5 },
       ]),
     ]);
@@ -339,7 +339,7 @@ function hpMax(session: GameSession): unknown {
 
 /** items 整体写入 delta（元素 = {label, effects}）。 */
 function itemsDelta(value: Record<string, unknown>[]): Record<string, unknown> {
-  return { path: "characters.C1001.vars.items", op: "=", value };
+  return { path: "characters.C1001.items", op: "=", value };
 }
 
 describe("数值规则扫描级联：scan 绑定经 items[*].effects 重算", () => {
@@ -351,7 +351,7 @@ describe("数值规则扫描级联：scan 绑定经 items[*].effects 重算", ()
     assert.equal(hpMax(session), 110, "(100+10)");
     const firstSeq = session.pipelineInfo.seq;
     const maxChange = currentEffects(runId).find(
-      (c) => c.path === "characters.C1001.vars.stats.HP.max",
+      (c) => c.path === "characters.C1001.stats.HP.max",
     );
     assert.ok(maxChange, "scan 从动末端在同一 commit 物化");
     assert.deepEqual(maxChange.after, { value: 110, tags: [] });
@@ -387,7 +387,7 @@ describe("数值规则扫描级联：scan 绑定经 items[*].effects 重算", ()
     await runGmStep(session);
     assert.equal(hpMax(session), 110, "tier=7 > 5 → 条件为真");
 
-    h.llm.gmQueue.push(gmSkip([{ path: "characters.C1001.vars.tier", op: "=", value: 3 }]));
+    h.llm.gmQueue.push(gmSkip([{ path: "characters.C1001.tier", op: "=", value: 3 }]));
     await runGmStep(session);
     assert.equal(hpMax(session), 100, "tier=3 → 条件为假，该碎片不贡献");
   });

@@ -44,7 +44,7 @@ describe("AdjudicationPackageSchema", () => {
     // value 放开（数组/对象等语义校验在写入层按模板判定）
     const pkg = AdjudicationPackageSchema.parse({
       events: [], narrativity: "skip",
-      deltas: [{ path: "characters.C1001.vars.attachtags", op: "=", value: ["aud"] }],
+      deltas: [{ path: "characters.C1001.attachtags", op: "=", value: ["aud"] }],
       durations: [],
     });
     assert.equal(pkg.deltas.length, 1);

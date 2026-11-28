@@ -2,7 +2,7 @@
  * 动作定义（世界树与角色树的约定子树）：形状契约 + 编译与语义校验。
  *
  * 动作定义住在变量树的两处约定子树——公共 = `world.actions`，私有 =
- * `characters.{cid}.vars.actions`；两处都是结构化数组，每个元素就是一份完整定义，
+ * `characters.{cid}.actions`；两处都是结构化数组，每个元素就是一份完整定义，
  * 严格键 = id / name / description / group / inputs / formulas / effects / notice
  * （多一个键、少一个键都拒）。`group` 是唯一的目标形态声明：false = 单体、true = 群体。
  * `id` 与 `name` 在各自来源内唯一；执行者可见作用域内 `name` 还不得与公共定义重名
@@ -16,8 +16,8 @@
  *
  * 路径 = 绝对真值路径，按档内变量模板解析：
  * - world.<相对路径> → 世界根（template.world）；
- * - characters.{actor}.vars.<相对路径> / characters.{target}.vars.<相对路径> →
- *   角色作者子树（template.characterVars，系统声明分支天然不可写）；
+ * - characters.{actor}.<相对路径> / characters.{target}.<相对路径> → 角色根
+ *   （template.character：框架字段与作者变量同树；占位段解析时以目录通配代替）；
  * 占位段必须独占一段且只能出现在 CID 位；{target} 恒可用；不支持字面 CID；
  * 路径终点必须是 number 末端；时间系统分支只能经调度时钟推进；通配下标 [*] 不接受
  * （执行期一次性落账，必须指向具体末端）。
@@ -38,6 +38,8 @@
 import { z } from "zod";
 import { compileFormula, type CompiledFormula } from "../shared/formula.js";
 import {
+  parseAbsPath,
+  resolveAbsPath,
   resolveDeclPath,
   splitVarPath,
   type ContainerDecl,
@@ -115,11 +117,11 @@ export function actionResultName(index: number): string {
   return `result${index + 1}`;
 }
 
-/** 路径绑定的解析口：root 决定执行期按世界根还是角色作者子树取值。 */
+/** 路径绑定的解析口：root 决定执行期按世界根还是角色根取值。 */
 export interface ActionPathBinding {
   /** 路径原文（占位段保留，执行期代入实际 CID） */
   path: string;
-  /** 解析基准：world = 世界根；character = 角色作者子树（不含系统声明分支） */
+  /** 解析基准：world = 世界根；character = 角色根（框架字段与作者变量同一棵树） */
   root: "world" | "character";
   /** 基准根内的相对路径（占位段之后的部分） */
   relative: string;
@@ -174,7 +176,7 @@ export interface CompiledActionSet {
 export interface CompiledActionScopes {
   /** 公共定义（world.actions）。 */
   publicSet: CompiledActionSet;
-  /** 按 CID 的私有定义（characters.{cid}.vars.actions；无私有 = 空集）。 */
+  /** 按 CID 的私有定义（characters.{cid}.actions；无私有 = 空集）。 */
   byCharacter: ReadonlyMap<string, CompiledActionSet>;
 }
 
@@ -209,7 +211,7 @@ function resolveActionPath(path: string, template: VarsTemplate, at: string): Ac
     const validPlaceholder = segment === "{actor}" || segment === "{target}";
     if (index !== 1 || segments[0] !== "characters" || !validPlaceholder) {
       throw new Error(
-        `${at} 路径 "${path}" 的占位段 "${segment}" 非法：必须独占一段，且只能形如 characters.{actor}.vars.… 或 characters.{target}.vars.…`,
+        `${at} 路径 "${path}" 的占位段 "${segment}" 非法：必须独占一段，且只能形如 characters.{actor}.<路径> 或 characters.{target}.<路径>`,
       );
     }
   }
@@ -234,14 +236,11 @@ function resolveActionPath(path: string, template: VarsTemplate, at: string): Ac
         `${at} 路径 "${path}" 的角色段必须是 {actor} 或 {target} 占位段（不支持字面 CID，请用占位段）`,
       );
     }
-    if (segments[2] !== "vars") {
-      throw new Error(`${at} 路径 "${path}" 必须形如 characters.${role}.vars.<相对路径>`);
+    if (segments.length < 3) {
+      throw new Error(`${at} 路径 "${path}" 缺少角色段之后的相对路径`);
     }
-    if (segments.length < 4) {
-      throw new Error(`${at} 路径 "${path}" 缺少 .vars. 之后的相对路径`);
-    }
-    const relative = path.slice(`characters.${role}.vars.`.length);
-    assertNumberTerminal(template.characterVars, relative, path, at);
+    const relative = path.slice(`characters.${role}.`.length);
+    assertCharacterNumberTerminal(relative, template, path, at);
     return { path, root: "character", relative, role };
   }
 
@@ -253,6 +252,28 @@ function assertNumberTerminal(root: DeclNode, relative: string, path: string, at
   let decl: DeclNode;
   try {
     decl = resolveDeclPath(root, relative);
+  } catch (error) {
+    throw new Error(`${at} 路径 "${path}" 不可解析：${errorText(error)}`);
+  }
+  if (decl.kind !== "terminal" || decl.valueType !== "number") {
+    throw new Error(`${at} 路径 "${path}" 必须解析到 number 末端`);
+  }
+}
+
+/**
+ * 角色路径（占位段以目录通配 [*] 代替）按合并后的 character 根声明解析到 number 末端：
+ * 框架字段与作者变量同一棵树，`vars` 层不是合法的路径段。
+ */
+function assertCharacterNumberTerminal(
+  relative: string,
+  template: VarsTemplate,
+  path: string,
+  at: string,
+): void {
+  let decl: DeclNode;
+  try {
+    const abs = parseAbsPath(`characters[*].${relative}`);
+    decl = resolveAbsPath(abs.root, abs.segments, template, { allowWildcard: true });
   } catch (error) {
     throw new Error(`${at} 路径 "${path}" 不可解析：${errorText(error)}`);
   }
@@ -471,7 +492,7 @@ function emptyActionSet(present: boolean): CompiledActionSet {
 
 /**
  * 模板中的动作元素声明（`<根>.actions` 必须是结构化数组）；未声明 = null。
- * at 只用于报错定位（world.actions / characters.{cid}.vars.actions）。
+ * at 只用于报错定位（world.actions / characters.{cid}.actions）。
  */
 function declaredActionElementDecl(
   template: VarsTemplate,
@@ -491,7 +512,7 @@ function declaredActionElementDecl(
 /**
  * 按元素数组编译动作定义：每个元素必须是完整八键定义（接受外壳形或简写，按档内模板
  * normalize）；校验来源内 id/name 唯一、公式/路径口径；返回编译
- * 产物 + 目录条目。at = 错误定位前缀（"world.actions" / "characters.C1001.vars.actions"）。
+ * 产物 + 目录条目。at = 错误定位前缀（"world.actions" / "characters.C1001.actions"）。
  */
 function compileElements(
   elements: readonly unknown[],
@@ -573,7 +594,7 @@ export function compileWorldActions(
 }
 
 /**
- * 从角色变量树读取并编译私有动作定义（characters.{cid}.vars.actions）。
+ * 从角色变量树读取并编译私有动作定义（characters.{cid}.actions）。
  * 缺键 = 空动作集（present=false）；带键但模板未声明 / 不是结构化数组 = 拒装
  * （"有实例无声明 = 拒绝"的既有纪律）。
  */
@@ -609,7 +630,7 @@ export function assertActionScopeNameUnique(
 
 /**
  * 整档动作作用域编译（装配/续档/整代提交同一口径）：公共 world.actions + 每个角色的
- * 私有 vars.actions，逐角色校验私有与公共的名字冲突；任何形状/语义违规即抛错。
+ * 私有 actions，逐角色校验私有与公共的名字冲突；任何形状/语义违规即抛错。
  */
 export function compileActionScopes(
   world: Record<string, unknown>,
@@ -619,7 +640,7 @@ export function compileActionScopes(
   const publicSet = compileWorldActions(world, template);
   const byCharacter = new Map<string, CompiledActionSet>();
   for (const [cid, state] of Object.entries(characters)) {
-    const at = `characters.${cid}.vars.actions`;
+    const at = `characters.${cid}.actions`;
     const privateSet = compileCharacterActions(state.vars, template, at);
     assertActionScopeNameUnique(publicSet, privateSet, at);
     byCharacter.set(cid, privateSet);

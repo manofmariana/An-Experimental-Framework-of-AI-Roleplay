@@ -1,5 +1,5 @@
 {
-  "expPath": "characters.{cid}.vars.exp",
+  "expPath": "characters.{cid}.exp",
   "curve": [
     { "untilLevel": 3, "perLevel": 10 },
     { "untilLevel": 6, "perLevel": 30 },
@@ -14,49 +14,49 @@
       {
         "id": "HP",
         "label": "生命",
-        "path": "stats.HP.origin",
+        "path": "characters.{cid}.stats.HP.origin",
         "mode": { "kind": "dice", "expr": "1d8" }
       },
       {
         "id": "MP",
         "label": "法力",
-        "path": "stats.MP.origin",
+        "path": "characters.{cid}.stats.MP.origin",
         "mode": { "kind": "fixed", "value": 5 }
       },
       {
         "id": "ATKP",
         "label": "物攻",
-        "path": "stats.ATKP.origin",
+        "path": "characters.{cid}.stats.ATKP.origin",
         "mode": { "kind": "fixed", "value": 1 }
       },
       {
         "id": "ATKM",
         "label": "魔攻",
-        "path": "stats.ATKM.origin",
+        "path": "characters.{cid}.stats.ATKM.origin",
         "mode": { "kind": "fixed", "value": 1 }
       },
       {
         "id": "DEFP",
         "label": "物防",
-        "path": "stats.DEFP.origin",
+        "path": "characters.{cid}.stats.DEFP.origin",
         "mode": { "kind": "fixed", "value": 1 }
       },
       {
         "id": "DEFM",
         "label": "魔防",
-        "path": "stats.DEFM.origin",
+        "path": "characters.{cid}.stats.DEFM.origin",
         "mode": { "kind": "fixed", "value": 1 }
       },
       {
         "id": "PENP",
         "label": "物穿",
-        "path": "stats.PENP.origin",
+        "path": "characters.{cid}.stats.PENP.origin",
         "mode": { "kind": "fixed", "value": 1 }
       },
       {
         "id": "PENM",
         "label": "法穿",
-        "path": "stats.PENM.origin",
+        "path": "characters.{cid}.stats.PENM.origin",
         "mode": { "kind": "fixed", "value": 1 }
       }
     ]

@@ -10,8 +10,14 @@
  * {children} 形态）：类型引用必须可解析且无环（成环 = 加载拒绝），解析期把被引用类型
  * 声明内联进数组元素，此后路径解析无需类型注册表。
  *
- * 路径语法：段 = 键，数组层用 `键[数字]`（精确下标）或 `键[*]`（通配）——
- * 如 items[0].name / items[*].name；解析期统一拆为段序列（splitVarPath）。
+ * 路径语法：根内相对路径（模板 binds / 公式）= 段 = 键，数组层用 `键[数字]`（精确下标）
+ * 或 `键[*]`（通配）——如 items[0].name / items[*].name；解析期统一拆为段序列
+ * （splitVarPath）。绝对路径（动作定义 / deltas / 占位符 / 直编）= `<根>.<…>`，根 ∈
+ * characters / world / events / lores：目录段用键（characters 的键 = CID）、数组段
+ * `键[n]`、只读遍历 `键[*]`。parseAbsPath 拆根与段，resolveRootDecl 给根声明
+ * （characters = 目录，元素 = 合并后的 character 声明；world = 容器），resolveAbsPath
+ * 解析到声明节点并给路径级报错（路径不存在 / 穿越末端 / 目录与数组寻址不符 / 写路径含
+ * 通配）。角色树只写 `characters.<cid>.<路径>`，没有额外的作者变量层。
  *
  * 末端可带 formula：{expr, binds?} = 数值公式（compileFormula 编译 + 变量闭包校验，
  * binds 值 = 同根模板路径（须解析到 number 末端）或 scan 绑定（{scan: {source, pattern,
@@ -295,6 +301,175 @@ export function resolveDeclPath(root: DeclNode, dottedPath: string): DeclNode {
     }
   }
   return node;
+}
+
+// ---------------------------------------------------------------------------
+// 绝对路径（`<根>.<…>`：目录用键 / 数组 [n] / 遍历 [*]）
+// ---------------------------------------------------------------------------
+
+/** 绝对路径的内容根（变量树两棵 + 内容数组两棵；sys 是程序路径空间，不在变量树内）。 */
+export const ABS_PATH_ROOTS = ["characters", "world", "events", "lores"] as const;
+export type AbsPathRoot = (typeof ABS_PATH_ROOTS)[number];
+
+/** 绝对路径段：目录/容器键、数组下标、通配（目录 = 每个键，数组 = 每个下标）。 */
+export type AbsPathSegment =
+  | { kind: "key"; key: string }
+  | { kind: "index"; index: number }
+  | { kind: "wildcard" };
+
+/** 解析后的绝对路径：根 + 根内段序列。 */
+export interface AbsPath {
+  root: AbsPathRoot;
+  segments: AbsPathSegment[];
+}
+
+/** 单段文本：键原样、下标 `[n]`、通配 `[*]`。 */
+export function absSegmentText(segment: AbsPathSegment): string {
+  if (segment.kind === "key") return segment.key;
+  if (segment.kind === "index") return `[${segment.index}]`;
+  return "[*]";
+}
+
+/** 绝对路径文本（与 parseAbsPath 互逆；报错定位用）。 */
+export function formatAbsPath(root: AbsPathRoot, segments: readonly AbsPathSegment[]): string {
+  let text = root;
+  for (const segment of segments) text += segment.kind === "key" ? `.${segment.key}` : absSegmentText(segment);
+  return text;
+}
+
+/** 段序列 → 点分路径（键原样；下标 = 数字串；通配 = `*`），存储/落账路径的归一形态。 */
+export function dotPathOf(segments: readonly AbsPathSegment[]): string {
+  return segments
+    .map((segment) =>
+      segment.kind === "key" ? segment.key : segment.kind === "index" ? String(segment.index) : "*",
+    )
+    .join(".");
+}
+
+/**
+ * 绝对路径文本 → {根, 段序列}：首段必须是内容根；`键[数字]` / `键[*]` 产生下标/通配段，
+ * 裸数字段按下标段处理（容器解析时回退为键）；其余为键段。`{cid}` / `{actor}` /
+ * `{target}` 是模板键名占位，替换完成后才进入路径解析。
+ */
+export function parseAbsPath(raw: string): AbsPath {
+  const tokens = splitVarPath(raw);
+  const head = tokens[0];
+  if (head === undefined || !(ABS_PATH_ROOTS as readonly string[]).includes(head)) {
+    throw new Error(
+      `绝对路径 "${raw}" 的首段必须是 ${ABS_PATH_ROOTS.join(" / ")}（sys 是程序路径空间，不在变量树内）`,
+    );
+  }
+  return {
+    root: head as AbsPathRoot,
+    segments: tokens.slice(1).map((token): AbsPathSegment => {
+      if (token === "*") return { kind: "wildcard" };
+      if (/^\d+$/.test(token)) return { kind: "index", index: Number(token) };
+      return { kind: "key", key: token };
+    }),
+  };
+}
+
+/** 角色绝对路径（`characters.<cid>.<rel>`）→ 根内相对路径；非角色根/缺角色段 = undefined。 */
+export function characterRelPathOf(path: string): string | undefined {
+  let abs: AbsPath;
+  try {
+    abs = parseAbsPath(path);
+  } catch {
+    return undefined;
+  }
+  if (abs.root !== "characters") return undefined;
+  const [cidSeg, ...rest] = abs.segments;
+  if (cidSeg === undefined || cidSeg.kind !== "key" || rest.length === 0) return undefined;
+  return dotPathOf(rest);
+}
+
+/** 根声明形态：characters = 目录（键 = CID，元素 = 合并后的 character 声明）；world = 单实例容器。 */
+export interface RootDeclInfo {
+  kind: "directory" | "container";
+  /** 目录 = 元素声明；容器 = 根本身。 */
+  decl: ContainerDecl;
+}
+
+/** 变量根声明（events / lores 的固定结构由代码在占位符层登记，不经变量模板）。 */
+export function resolveRootDecl(root: AbsPathRoot, template: VarsTemplate): RootDeclInfo {
+  switch (root) {
+    case "characters":
+      return { kind: "directory", decl: template.character };
+    case "world":
+      return { kind: "container", decl: template.world };
+    default:
+      throw new Error(`内容根 "${root}" 的结构由代码固定，不由变量模板声明`);
+  }
+}
+
+export interface ResolveAbsPathOptions {
+  /** 通配段放行（读取/从动/附加/占位符解析 = true；写路径缺省拒绝）。 */
+  allowWildcard?: boolean | undefined;
+}
+
+/**
+ * 绝对路径段序列 → 声明节点：目录按键穿越到元素声明、数组按下标穿越到元素结构、
+ * 容器查子键。任一不符 = 抛错，消息带完整路径与原因：路径不存在 / 穿越末端 /
+ * 目录与数组寻址不符 / 写路径含通配。通配只用于读取（目录 = 每个键、数组 = 每个下标）。
+ */
+export function resolveAbsPath(
+  root: AbsPathRoot,
+  segments: readonly AbsPathSegment[],
+  template: VarsTemplate,
+  opts: ResolveAbsPathOptions = {},
+): DeclNode {
+  const pathText = formatAbsPath(root, segments);
+  const allowWildcard = opts.allowWildcard === true;
+  if (segments.length === 0) {
+    throw new Error(`路径 "${pathText}" 缺少根内段（必须指向根内的节点）`);
+  }
+  const rootDecl = resolveRootDecl(root, template);
+  let cursor: { kind: "directory"; element: ContainerDecl } | { kind: "node"; decl: DeclNode } =
+    rootDecl.kind === "directory"
+      ? { kind: "directory", element: rootDecl.decl }
+      : { kind: "node", decl: rootDecl.decl };
+  for (const [index, segment] of segments.entries()) {
+    const at = index + 1;
+    if (cursor.kind === "directory") {
+      if (segment.kind === "index") {
+        throw new Error(
+          `路径 "${pathText}" 的目录段必须用键（第 ${at} 段是 [${segment.index}] 下标；目录的键 = CID）`,
+        );
+      }
+      if (segment.kind === "wildcard" && !allowWildcard) {
+        throw new Error(`路径 "${pathText}" 含 [*] 通配（写路径不接受通配；通配只用于读取遍历）`);
+      }
+      cursor = { kind: "node", decl: cursor.element };
+      continue;
+    }
+    const decl = cursor.decl;
+    if (decl.kind === "terminal") {
+      throw new Error(`路径 "${pathText}" 穿越末端（第 ${at} 段 "${absSegmentText(segment)}" 落在末端之后）`);
+    }
+    if (decl.kind === "array") {
+      if (segment.kind === "key") {
+        throw new Error(`路径 "${pathText}" 的数组层需要 [数字] 或 [*] 下标（第 ${at} 段是键 "${segment.key}"）`);
+      }
+      if (segment.kind === "wildcard" && !allowWildcard) {
+        throw new Error(`路径 "${pathText}" 含 [*] 通配（写路径不接受通配；通配只用于读取遍历）`);
+      }
+      cursor = { kind: "node", decl: decl.element };
+      continue;
+    }
+    if (segment.kind === "wildcard") {
+      throw new Error(`路径 "${pathText}" 的容器层不支持 [*] 遍历（第 ${at} 段）`);
+    }
+    const key = segment.kind === "key" ? segment.key : String(segment.index);
+    const child = decl.children[key];
+    if (child === undefined) {
+      throw new Error(`路径 "${pathText}" 不存在（不可解析：第 ${at} 段 "${key}" 不在容器内）`);
+    }
+    cursor = { kind: "node", decl: child };
+  }
+  if (cursor.kind === "directory") {
+    throw new Error(`路径 "${pathText}" 缺少根内段（必须指向根内的节点）`);
+  }
+  return cursor.decl;
 }
 
 // ---------------------------------------------------------------------------

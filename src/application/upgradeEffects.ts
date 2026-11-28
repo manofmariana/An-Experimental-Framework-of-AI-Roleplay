@@ -12,7 +12,8 @@
  * (target, points) 后直接复用其 delta/rolls，不再掷骰（一次升级步只掷一次）。
  *
  * 技能线（升级流程的 LLM 编排在 upgradeFlow.ts）：选中技能/动作由 appendSkillVars
- * 整组追加进 `vars.skills` / `vars.actions`（读现值 + 追加，经 applyVarDeltas 同一写入通道）。
+ * 整组追加进 `characters.<cid>.skills` / `characters.<cid>.actions`（读现值 + 追加，
+ * 经 applyVarDeltas 同一写入通道）。
  *
  * 只变异传入的 draft/live 视图并返回 VarChange[]；永不持久化。
  */
@@ -22,15 +23,18 @@ import type { DicePort } from "../ports.js";
 import type { SkillDefinition } from "../truth/skillsStore.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { VarChange } from "../truth/varChanges.js";
-import { applyVarDeltas, type VarWriteDeps } from "../truth/varWrite.js";
+import { applyVarDeltas, splitCharacterSegments, type VarWriteDeps } from "../truth/varWrite.js";
 import type { ActionDefinition } from "../truth/actionsStore.js";
 import type { ParsedSys } from "../truth/sysStore.js";
+import { getByPath } from "../truth/varChanges.js";
 import type { SkillRoundSummary, StateDelta, UpgradeMarker } from "../types.js";
 import {
   allocDeltaOf,
+  allocTargetPath,
   gateState,
   type CompiledProgression,
 } from "../vars/progression.js";
+import { parseAbsPath } from "../vars/template.js";
 import { readTerminal } from "../vars/tree.js";
 import { skillOptionSummary, validateSkillCandidates } from "./skillValidation.js";
 
@@ -178,10 +182,15 @@ export function executeUpgradeMarker(
   // 一次落账：每条目标读实例现值（缺 = 0）后写入 现值 + 增量
   const deltas: StateDelta[] = merged.map((item, index) => {
     const target = targets[index]!;
-    const current = readTerminal(state.vars, writeDeps.template.characterVars, target.path);
+    const targetPath = allocTargetPath(target, cid);
+    const split = splitCharacterSegments(parseAbsPath(targetPath).segments.slice(1));
+    const current =
+      split.kind === "vars"
+        ? readTerminal(state.vars, writeDeps.template.characterVars, split.rel)
+        : getByPath(state, split.rel);
     const base = typeof current === "number" ? current : 0;
     return {
-      path: `characters.${cid}.vars.${target.path}`,
+      path: targetPath,
       op: "=",
       value: base + results[index]!.delta,
     };
@@ -207,8 +216,9 @@ export interface SkillWrite {
 }
 
 /**
- * 选中技能落账：`vars.skills` 整组 `=` 写（现值 + 追加），带动作时 `vars.actions` 同样追加；
- * 两条写入都经 applyVarDeltas（author vars 同一写入通道：模板校验 + 从动级联 + VarChange）。
+ * 选中技能落账：`characters.<cid>.skills` 整组 `=` 写（现值 + 追加），带动作时
+ * `characters.<cid>.actions` 同样追加；两条写入都经 applyVarDeltas（作者变量同一写入通道：
+ * 模板校验 + 从动级联 + VarChange）。
  */
 export function appendSkillVars(
   draft: TruthStores,
@@ -220,12 +230,12 @@ export function appendSkillVars(
   const existingSkills = Array.isArray(vars["skills"]) ? (vars["skills"] as unknown[]) : [];
   const existingActions = Array.isArray(vars["actions"]) ? (vars["actions"] as unknown[]) : [];
   const deltas = [
-    { path: `characters.${cid}.vars.skills`, op: "=" as const, value: [...existingSkills, write.skill] },
+    { path: `characters.${cid}.skills`, op: "=" as const, value: [...existingSkills, write.skill] },
     ...(write.action === undefined
       ? []
       : [
           {
-            path: `characters.${cid}.vars.actions`,
+            path: `characters.${cid}.actions`,
             op: "=" as const,
             value: [...existingActions, write.action],
           },

@@ -1,27 +1,28 @@
 /**
  * 双根 deltas 应用编排（truth 层；纯内存变异）。
  *
- * 路由：`world.…` → world 域；`characters.{cid}.…` → 角色域（cid 必须存在）。路径支持
- * 数组下标语法 `键[数字]`（如 characters.C1001.vars.items[0].name；解析期拆段，落账路径
- * 归一化为点分数字下标）；`[*]` 通配只用于从动/附加解析，写路径一律拒。拒写：
- * `world.time`（时间只能由调度器经 setClock 专用通道推进）、角色系统不变量（vars 下首段
- * 命中系统声明分支键即拒）；可写的事实类系统字段 = `level.current`（数值运算，同批结算
- * 事件式发点与降级语义）与 `location`（整体 `=`，name 非空、level 非负）；其余系统字段
- * （timer/group/initiative/acted/channel/level.upgraded/bonus 等）各有程序专口。从动末端
+ * 路由：`world.…` → world 域；`characters.<cid>.…` → 角色域（cid 必须存在）。绝对路径经
+ * parseAbsPath 拆根 + 段序列、resolveAbsPath 对档内模板解析（数组下标 `键[数字]` 在落账
+ * 路径归一化为点分数字下标）；`[*]` 通配只用于从动/附加解析，写路径一律拒。拒写：
+ * `world.time`（时间只能由调度器经 setClock 专用通道推进）；角色框架字段除
+ * `level.current`（数值运算，同批结算事件式发点与降级语义）与 `location`（整体 `=`，
+ * name 非空、level 非负）走专用口外，其余（timer/group/initiative/acted/channel/
+ * level.upgraded/bonus/cid/isPlayer/appearance/name/…）当前一律拒写；作者变量写
+ * `state.vars` 子树（存储适配层 splitCharacterSegments 落点，单树迁移后删除）。从动末端
  * （带 formula）拒写。sys 第五根不开放 GM deltas（程序分支各有专口）。
  *
- * 校验：路径必须在档内模板中可解析（resolvePath，无声明 = 抛错拒绝该条）；
+ * 校验：路径必须在档内模板中可解析到声明（resolveAbsPath，无声明 = 抛错拒绝该条）；
  * 写末端 = 写 value（`=` 全量替换，值按 valueType 校验，外壳 tags 保留；`+=`/`-=` 仅
  * number 末端且当前值与增量均数值）；写容器/数组 = `=` 整体值（经 normalizeInstance
  * 校验）；attachtags（string_list 纯名集合）写值过 validateTagNamesWrite、tag_list
  * 末端写值过 validateTagListWrite（名称校验 = 档内注册名集合 + 开放类别声明，deps
  * 注入；cid 类别实例集 = 调用方注入的现存角色 CID 集合）。
  *
- * 落地：经 store 低层写入口（writeRaw）写入，产出真相根路径 VarChange。每写落一条
- * delta 后对该根做整根从动级联：按依赖图拓扑序重算全部从动末端（expr 公式 +
- * union 算子，含实例携带 formula 与结构化数组 "*" 段元素枚举；character 根 union
- * sys 项由级联现取该角色 cid/location/channel/upgradable 供值），值变则写回并追加该末端的
- * VarChange（级联写回是程序内部写，不走 GM 拒写闸）。
+ * 落地：经 store 低层写入口（writeRaw）写入，产出规范路径 VarChange（`characters.<cid>.…`，
+ * 无存储层）。每写落一条 delta 后对该根做整根从动级联：按依赖图拓扑序重算全部从动末端
+ * （expr 公式 + union 算子，含实例携带 formula 与结构化数组 "*" 段元素枚举；character 根
+ * union sys 项由级联现取该角色 cid/location/channel/upgradable/has_bonus 供值），值变则
+ * 写回并追加该末端的 VarChange（级联写回是程序内部写，不走 GM 拒写闸）。
  *
  * sys 根严格解析（parseSys）在 sysStore.ts（与容器同文件维护）。
  */
@@ -32,14 +33,18 @@ import type { CompiledProgression } from "../vars/progression.js";
 import { consumeExp, settleLevelChange } from "../vars/progression.js";
 import { SYSTEM_CHAR_KEYS } from "../vars/systemChar.js";
 import {
+  dotPathOf,
+  parseAbsPath,
+  resolveAbsPath,
   splitVarPath,
+  type AbsPath,
+  type AbsPathSegment,
   type DeclNode,
   type VarsTemplate,
 } from "../vars/template.js";
 import {
   isTerminalInstance,
   normalizeInstance,
-  resolvePath,
   validateTagListWrite,
   validateTagNamesWrite,
   type InstanceNode,
@@ -84,6 +89,70 @@ export function varWriteDepsOf(sys: ParsedSys, cidInstances?: ReadonlySet<string
 export interface VarWriteStores {
   world: WorldStore;
   characters: CharactersStore;
+}
+
+// ---------------------------------------------------------------------------
+// 角色路径的存储适配（单树存储落地前临时；写/反向/差异路径共用）
+// ---------------------------------------------------------------------------
+
+/** 角色树内段（`characters.<cid>` 之后）的存储落点：框架字段 / 作者变量子树。 */
+export type CharacterSegmentsSplit = { kind: "field"; rel: string } | { kind: "vars"; rel: string };
+
+/**
+ * 角色树内段 → 存储落点：首段命中框架字段 = CharacterState 的 typed 字段（原样落），
+ * 否则 = 作者变量子树（存储层在 `vars` 键下）。rel = 点分路径（下标 = 数字串）；通配段
+ * 与存储层保留名（`vars` / `systemTags` 侧车）一律拒绝（作者变量直接写
+ * `characters.<cid>.<路径>`）。
+ */
+export function splitCharacterSegments(segments: readonly AbsPathSegment[]): CharacterSegmentsSplit {
+  const head = segments[0];
+  if (head === undefined) throw new Error("角色路径缺少角色树内的字段段");
+  if (head.kind === "wildcard") {
+    throw new Error("角色路径不接受 [*] 通配（写路径必须指向具体末端）");
+  }
+  const headKey = head.kind === "key" ? head.key : String(head.index);
+  if (headKey === "vars" || headKey === "systemTags") {
+    throw new Error(
+      `角色路径不得以 "${headKey}" 开头（存储层保留名；作者变量直接写 characters.<cid>.<路径>）`,
+    );
+  }
+  const rel = dotPathOf(segments);
+  return SYSTEM_CHAR_KEYS.has(headKey) ? { kind: "field", rel } : { kind: "vars", rel };
+}
+
+/** 角色树内点分路径 → 段序列（下标以数字串出现；store 低层入口的路径归一）。 */
+export function parseCharacterRest(rest: string): AbsPathSegment[] {
+  return rest.split(".").map((token) =>
+    /^\d+$/.test(token) ? { kind: "index", index: Number(token) } : { kind: "key", key: token },
+  );
+}
+
+/** 角色段 → 存储落点路径（作者变量加存储层前缀；框架字段原样）。 */
+export function characterStorePath(split: CharacterSegmentsSplit): string {
+  return split.kind === "vars" ? `vars.${split.rel}` : split.rel;
+}
+
+/**
+ * 存储形态的角色完整路径（`characters.<cid>` 之后再带存储层 `vars` 段）→ 规范路径
+ * （去存储层）；框架字段、侧车与非 characters 根路径原样返回（直编差异里 typed 字段
+ * 与侧车不变）。
+ */
+export function canonicalCharacterPath(path: string): string {
+  let abs: AbsPath;
+  try {
+    abs = parseAbsPath(path);
+  } catch {
+    return path;
+  }
+  if (abs.root !== "characters") return path;
+  const [cidSeg, ...rest] = abs.segments;
+  if (cidSeg === undefined || cidSeg.kind !== "key") return path;
+  const head = rest[0];
+  if (head === undefined || head.kind !== "key" || head.key !== "vars") return path;
+  const inner = rest.slice(1);
+  // 整棵存储子树不可规范化为角色路径：原样返回（反转侧会明确拒绝）
+  if (inner.length === 0) return path;
+  return `characters.${cidSeg.key}.${dotPathOf(inner)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -136,7 +205,7 @@ export function cascadeDerived(
     changes.push(
       root.kind === "world"
         ? stores.world.writeRaw(target.path, next)
-        : stores.characters.writeRaw(root.cid, `vars.${target.path}`, next),
+        : stores.characters.writeRaw(root.cid, target.path, next),
     );
   }
   return changes;
@@ -148,18 +217,6 @@ export function cascadeDerived(
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-/**
- * 写路径拆段（`键[数字]` → 键 + 下标两段）：通配段 `*` = 拒写（通配只用于从动/附加
- * 解析）；返回点分归一段序列（落账路径 = 段列 join "."）。
- */
-function splitWritePath(path: string): string[] {
-  const segs = splitVarPath(path);
-  if (segs.includes("*")) {
-    throw new Error(`写路径不支持 [*] 通配（${path}）`);
-  }
-  return segs;
 }
 
 /** 计算写入值（末端 = 外壳整体，容器/数组 = normalize 后的子树）。 */
@@ -203,64 +260,56 @@ function computeWriteValue(
   return { value: delta.op === "+=" ? current + delta.value : current - delta.value, tags: existingTags };
 }
 
-/** world 域：拒写 time 系统分支，其余按 world 模板校验落账；写后整根级联。 */
+/** world 域：拒写 time 系统分支，其余按 world 模板解析落账；写后整根级联。 */
 function applyWorldDelta(stores: VarWriteStores, delta: StateDelta, deps: VarWriteDeps): VarChange[] {
-  const rest = delta.path.slice("world.".length);
-  const segs = splitWritePath(rest);
-  const head = segs[0]!;
-  if (head === "") throw new Error(`变量路径不完整：${delta.path}`);
-  if (head === "time") {
+  const abs = parseAbsPath(delta.path);
+  const head = abs.segments[0];
+  if (head !== undefined && head.kind === "key" && head.key === "time") {
     throw new Error(`GM deltas 不得修改 world.time；时间只能由调度器推进：${delta.path}`);
   }
-  const rel = segs.join(".");
-  const decl = resolvePath(deps.template.world, rel);
+  const rel = dotPathOf(abs.segments);
+  const decl = resolveAbsPath(abs.root, abs.segments, deps.template, { allowWildcard: false });
   const before = getByPath(stores.world.world, rel);
   const change = stores.world.writeRaw(rel, computeWriteValue(decl, before, delta, delta.path, deps, false));
   return [change, ...cascadeDerived(stores, { kind: "world" }, deps)];
 }
 
-/** 角色域：cid 必须存在；vars 作者子树 + 事实类系统字段（level.current / location）可写；写后整根级联。 */
+/**
+ * 角色域：cid 必须存在；框架字段走专用口（level.current 同批结算事件式发点/降级，
+ * location 整体替换，其余拒写），作者变量经存储适配写入 `state.vars` 子树；写后整根级联。
+ */
 function applyCharacterDelta(stores: VarWriteStores, delta: StateDelta, deps: VarWriteDeps): VarChange[] {
-  const rest = delta.path.slice("characters.".length);
-  const dot = rest.indexOf(".");
-  const cid = dot < 0 ? rest : rest.slice(0, dot);
-  const inner = dot < 0 ? "" : rest.slice(dot + 1);
+  const abs = parseAbsPath(delta.path);
+  const [cidSeg, ...rest] = abs.segments;
+  if (cidSeg === undefined || cidSeg.kind !== "key") {
+    throw new Error(`角色路径 "${delta.path}" 的 CID 段必须是具体角色键`);
+  }
+  const cid = cidSeg.key;
   const state = stores.characters.all()[cid];
   if (state === undefined) throw new Error(`deltas 指向未知角色 ${cid}：${delta.path}`);
-  const parts = inner.split(".");
+  const split = splitCharacterSegments(rest);
   // 事实类系统字段：等级（当前值，同批结算事件式发点/降级）与地点（容器整体替换）
-  if (parts[0] === "level" && parts.length === 2 && parts[1] === "current") {
-    return applyLevelCurrentDelta(stores, cid, state, delta, deps);
-  }
-  if (parts[0] === "location" && parts.length === 1) {
-    const location = applyLocationDelta(stores, cid, delta);
-    const pool = stores.characters.refreshTags(cid);
-    return [location, ...(pool === undefined ? [] : [pool])];
-  }
-  if (parts[0] !== "vars") {
+  if (split.kind === "field") {
+    if (split.rel === "level.current") return applyLevelCurrentDelta(stores, cid, state, delta, deps);
+    if (split.rel === "location") {
+      const location = applyLocationDelta(stores, cid, delta);
+      const pool = stores.characters.refreshTags(cid);
+      return [location, ...(pool === undefined ? [] : [pool])];
+    }
     throw new Error(
-      `系统不变量走程序专用通道（durations 等裁决包字段）；GM deltas 只可写 vars 子树、level.current 与 location：${delta.path}`,
+      `系统不变量走程序专用通道（level.current / location 有专用口）；GM deltas 只可写作者变量：${delta.path}`,
     );
   }
-  const relRaw = inner.slice("vars".length).replace(/^\./, "");
-  const rel = relRaw === "" ? "" : splitWritePath(relRaw).join(".");
-  // 系统分支先查：vars 下首段命中系统声明分支键 = 拒写（系统事实走上面的专用口）
-  const relHead = rel.split(".")[0]!;
-  if (SYSTEM_CHAR_KEYS.has(relHead)) {
-    throw new Error(
-      `系统字段走白名单专用通道（level.current / location 走专用口），GM deltas 拒写 vars 下的系统分支：${delta.path}`,
-    );
-  }
-  const decl = rel === "" ? deps.template.characterVars : resolvePath(deps.template.characterVars, rel);
-  const before = rel === "" ? state.vars : getByPath(state.vars, rel);
-  const storePath = rel === "" ? "vars" : `vars.${rel}`;
+  const rel = split.rel;
+  const decl = resolveAbsPath(abs.root, abs.segments, deps.template, { allowWildcard: false });
+  const before = getByPath(state.vars, rel);
   const written = computeWriteValue(decl, before, delta, delta.path, deps, true);
   // 经验末端：等级内相对经验，写入时结算溢出（升级 + 余数结转 + 事件式发点）
   const progression = deps.progression;
   if (progression !== null && progression.expVarsPath === rel && progression.curve !== undefined) {
     return applyExpDelta(stores, cid, state, written, rel, deps, progression);
   }
-  const change = stores.characters.writeRaw(cid, storePath, written);
+  const change = stores.characters.writeRaw(cid, rel, written);
   return [change, ...cascadeDerived(stores, { kind: "character", cid }, deps)];
 }
 
@@ -279,11 +328,11 @@ function applyExpDelta(
 ): VarChange[] {
   const shell = written as TerminalInstance;
   if (typeof shell.value !== "number" || !Number.isFinite(shell.value)) {
-    throw new Error(`经验末端必须是有限数值：characters.${cid}.vars.${rel}`);
+    throw new Error(`经验末端必须是有限数值：characters.${cid}.${rel}`);
   }
   const consumed = consumeExp(progression.curve!, state.level.current, shell.value);
   const changes: VarChange[] = [
-    stores.characters.writeRaw(cid, `vars.${rel}`, { ...shell, value: consumed.exp }),
+    stores.characters.writeRaw(cid, rel, { ...shell, value: consumed.exp }),
   ];
   if (consumed.gained > 0) {
     const settlement = settleLevelChange(progression, { level: state.level, bonus: state.bonus }, consumed.level);

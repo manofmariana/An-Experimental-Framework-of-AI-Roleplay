@@ -57,7 +57,7 @@ describe("setVars 系统字段级联 tags 池", () => {
     const store = CharactersStore.fromManifests([manifest()], 1000, DECL);
     const changes = store.setVars("C1001", { location: { name: "集市", level: 1 } });
     assert.deepEqual(store.tagNames("C1001"), ["C1001", "集市"]);
-    const poolChange = changes.find((c) => c.path === "characters.C1001.vars.tags");
+    const poolChange = changes.find((c) => c.path === "characters.C1001.tags");
     assert.ok(poolChange, "池变更追加 VarChange");
     assert.deepEqual(poolChange.before, { value: ["C1001", "灯塔"], tags: [] });
     assert.deepEqual(poolChange.after, { value: ["C1001", "集市"], tags: [] });
@@ -71,7 +71,7 @@ describe("setVars 系统字段级联 tags 池", () => {
     assert.ok(!store.tagNames("C1001").includes("upgrade"), "开局 upgraded = current");
     const changes = store.setVars("C1001", { level: { current: 3, upgraded: 1 } });
     assert.ok(store.tagNames("C1001").includes("upgrade"), "有未处理等级 → upgrade TAG 入池");
-    assert.ok(changes.some((c) => c.path === "characters.C1001.vars.tags"), "池变更随 level 写入追加");
+    assert.ok(changes.some((c) => c.path === "characters.C1001.tags"), "池变更随 level 写入追加");
     const settled = store.setVars("C1001", { level: { current: 3, upgraded: 3 } });
     assert.ok(!store.tagNames("C1001").includes("upgrade"), "处理完移除");
     for (const change of [...settled].reverse()) store.revertChange(change);
@@ -86,12 +86,12 @@ describe("setVars 系统字段级联 tags 池", () => {
     const pending = store.setVars("C1001", { level: { current: 3, upgraded: 1 } });
     assert.ok(store.tagNames("C1001").includes("upgrade"));
     assert.ok(!store.tagNames("C1001").includes("bonus"), "bonus = 0 不并入余额 TAG");
-    assert.ok(pending.some((c) => c.path === "characters.C1001.vars.tags"));
+    assert.ok(pending.some((c) => c.path === "characters.C1001.tags"));
     // 仅余额：无等级差、有 bonus
     const bonusOnly = store.setVars("C1001", { level: { current: 3, upgraded: 3 }, bonus: 2 });
     assert.ok(store.tagNames("C1001").includes("bonus"), "bonus > 0 → bonus TAG 入池");
     assert.ok(!store.tagNames("C1001").includes("upgrade"), "等级已处理完 → upgrade TAG 不入池");
-    assert.ok(bonusOnly.some((c) => c.path === "characters.C1001.vars.tags"));
+    assert.ok(bonusOnly.some((c) => c.path === "characters.C1001.tags"));
     // 两者同时成立
     store.setVars("C1001", { level: { current: 4, upgraded: 3 } });
     assert.ok(store.tagNames("C1001").includes("upgrade"));
@@ -100,17 +100,17 @@ describe("setVars 系统字段级联 tags 池", () => {
     const none = store.setVars("C1001", { level: { current: 4, upgraded: 4 }, bonus: 0 });
     assert.ok(!store.tagNames("C1001").includes("upgrade"));
     assert.ok(!store.tagNames("C1001").includes("bonus"));
-    assert.ok(none.some((c) => c.path === "characters.C1001.vars.tags"));
+    assert.ok(none.some((c) => c.path === "characters.C1001.tags"));
   });
 
   it("channel 建立/挂断 → 池增减频道号；location 同名（仅 level 变）→ 池不变不追加", () => {
     const store = CharactersStore.fromManifests([manifest()], 1000, DECL);
     const up = store.setVars("C1001", { channel: 7 });
     assert.deepEqual(store.tagNames("C1001"), ["C1001", "灯塔", "7"]);
-    assert.ok(up.some((c) => c.path === "characters.C1001.vars.tags"), "频道建立 → 池追加 VarChange");
+    assert.ok(up.some((c) => c.path === "characters.C1001.tags"), "频道建立 → 池追加 VarChange");
     const noop = store.setVars("C1001", { location: { name: "灯塔", level: 2 } });
     assert.deepEqual(store.tagNames("C1001"), ["C1001", "灯塔", "7"]);
-    assert.ok(!noop.some((c) => c.path === "characters.C1001.vars.tags"), "池值不变不追加 VarChange");
+    assert.ok(!noop.some((c) => c.path === "characters.C1001.tags"), "池值不变不追加 VarChange");
     store.setVars("C1001", { channel: null });
     assert.deepEqual(store.tagNames("C1001"), ["C1001", "灯塔"]);
   });

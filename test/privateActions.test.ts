@@ -26,7 +26,7 @@ import { SessionHarness } from "./harness/session.js";
 
 // ---------------------------------------------------------------------------
 // 私有动作与按名称解析（adr/0020 的落地）：
-// - 定义 = characters.{cid}.vars.actions 的同元素数组，由角色模板声明；
+// - 定义 = characters.{cid}.actions 的同元素数组，由角色模板声明；
 // - 执行者作用域 = 公共可见 ∪ 自己的私有（私有恒可见），按名称索引、私有优先；
 // - 名字在上层作用域内唯一：私有不得与公共重名，跨角色私有可同名；
 // - marker 字段 = action（动作名），目录/面板仍按动作名显示。
@@ -86,11 +86,11 @@ const ATTACK: ActionDefinition = {
   description: "对单个目标造成伤害",
   group: false,
   inputs: [
-    { name: "atk", path: "characters.{actor}.vars.stats.ATKP.current" },
-    { name: "def", path: "characters.{target}.vars.stats.DEFP.current" },
+    { name: "atk", path: "characters.{actor}.stats.ATKP.current" },
+    { name: "def", path: "characters.{target}.stats.DEFP.current" },
   ],
   formulas: ["atk - def"],
-  effects: [{ path: "characters.{target}.vars.stats.HP.current", op: "-=", expr: "result" }],
+  effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result" }],
   notice: "{actor} 攻击了 {target}",
 };
 
@@ -113,11 +113,11 @@ const STRIKE: ActionDefinition = {
   description: "从暗处袭击单个目标",
   group: false,
   inputs: [
-    { name: "atk", path: "characters.{actor}.vars.stats.ATKP.current" },
-    { name: "def", path: "characters.{target}.vars.stats.DEFP.current" },
+    { name: "atk", path: "characters.{actor}.stats.ATKP.current" },
+    { name: "def", path: "characters.{target}.stats.DEFP.current" },
   ],
   formulas: ["atk + 5 - def"],
-  effects: [{ path: "characters.{target}.vars.stats.HP.current", op: "-=", expr: "result" }],
+  effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result" }],
   notice: "{actor} 潜袭了 {target}",
 };
 
@@ -155,7 +155,7 @@ function makeTruth(characters: Parameters<typeof buildManifest>[0][]): TruthStor
   };
 }
 
-/** 私有来源编译的薄封装（错误定位固定为 characters.C0.vars.actions）。 */
+/** 私有来源编译的薄封装（错误定位固定为 characters.C0.actions）。 */
 function compileCharacterActionsForTest(
   vars: Record<string, unknown>,
   template: ReturnType<typeof parseVarsTemplate>,
@@ -163,7 +163,7 @@ function compileCharacterActionsForTest(
   return compileActionScopes({}, { C0: { vars } }, template).byCharacter.get("C0")!;
 }
 
-describe("私有动作定义（characters.{cid}.vars.actions）", () => {
+describe("私有动作定义（characters.{cid}.actions）", () => {
   it("按档内模板解码为完整定义；缺键 = 空集；带键但模板未声明 = 拒", () => {
     const template = parseVarsTemplate(PRIVATE_TEMPLATE);
     const privateSet = compileCharacterActionsForTest({ actions: [buildActionElement(STRIKE)] }, template);
@@ -186,7 +186,7 @@ describe("私有动作定义（characters.{cid}.vars.actions）", () => {
     });
     assert.throws(
       () => compileCharacterActionsForTest({ actions: [buildActionElement(STRIKE)] }, noDeclaration),
-      /characters\.C0\.vars\.actions 目录未在变量模板中声明/,
+      /characters\.C0\.actions 目录未在变量模板中声明/,
     );
   });
 
@@ -223,7 +223,7 @@ describe("作用域名字唯一（私有 × 公共 / 跨角色）", () => {
     const conflict = { ...STRIKE, id: "copy", name: "攻击" };
     assert.throws(
       () => compileActionScopes(world, { C1001: { vars: { actions: [buildActionElement(conflict)] } } }, template),
-      /characters\.C1001\.vars\.actions 的动作名 "攻击" 与公共动作重名/,
+      /characters\.C1001\.actions 的动作名 "攻击" 与公共动作重名/,
     );
 
     assert.doesNotThrow(() =>
@@ -296,7 +296,7 @@ describe("readActionScope（公共可见 ∪ 私有，按名称）", () => {
   });
 });
 
-describe("技能数据（characters.{cid}.vars.skills）", () => {
+describe("技能数据（characters.{cid}.skills）", () => {
   it("按档内模板解码四键；缺键 = 空；角色内重名 = 拒", () => {
     const parsed = parseVarsTemplate(PRIVATE_TEMPLATE);
     const skills = compileCharacterSkills(
@@ -306,17 +306,17 @@ describe("技能数据（characters.{cid}.vars.skills）", () => {
         ],
       },
       parsed,
-      "characters.C0.vars.skills",
+      "characters.C0.skills",
     );
     assert.deepEqual(skills.map((skill) => skill.name), ["火球"]);
 
-    assert.deepEqual(compileCharacterSkills({}, parsed, "characters.C0.vars.skills"), []);
+    assert.deepEqual(compileCharacterSkills({}, parsed, "characters.C0.skills"), []);
     assert.throws(
       () =>
         compileCharacterSkills(
           { skills: [buildSkillElement({ name: "火球" }), buildSkillElement({ name: "火球" })] },
           parsed,
-          "characters.C0.vars.skills",
+          "characters.C0.skills",
         ),
       /技能名重复: "火球"/,
     );
@@ -325,7 +325,7 @@ describe("技能数据（characters.{cid}.vars.skills）", () => {
         compileCharacterSkills(
           { skills: [{ ...buildSkillElement({ name: "火球" }), extra: 1 }] },
           parsed,
-          "characters.C0.vars.skills",
+          "characters.C0.skills",
         ),
       /的键必须恰为/,
     );

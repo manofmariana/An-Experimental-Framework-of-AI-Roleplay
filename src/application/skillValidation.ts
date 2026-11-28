@@ -35,7 +35,7 @@ export function validateSkillCandidates(
   const state = truth.characters.get(cid);
   const vars = state.vars;
   const template = parsed.template;
-  const at = `characters.${cid}.vars`;
+  const at = `characters.${cid}`;
   const existingSkills = Array.isArray(vars["skills"]) ? (vars["skills"] as unknown[]) : [];
   const existingActions = Array.isArray(vars["actions"]) ? (vars["actions"] as unknown[]) : [];
 

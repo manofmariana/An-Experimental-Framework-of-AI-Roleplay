@@ -1,9 +1,11 @@
 import { makeVarChange, type VarChange } from "./varChanges.js";
+import { canonicalCharacterPath } from "./varWrite.js";
 
 /**
  * 状态树叶级 diff（状态直编并入当前步 StepChanges.effects 用）：对比替换前后的两棵变量树，
- * 产出与 StepChanges 相同路径约定的变更记录（characters 域 `characters.C1001.timer`、
- * world 域 `world.region.harbor.fog`；数组按索引，如 `long_term_memory.3`）。
+ * 产出与 StepChanges 相同路径约定的变更记录（world 域 `world.region.harbor.fog`、
+ * characters 域规范路径 `characters.C1001.timer` / `characters.C1001.stats.HP.current`，
+ * 存储层 `vars` 不上路径；其它域按传入前缀原样，数组按索引，如 `long_term_memory.3`）。
  * 末端外壳（{value, tags?, formula?}）= 原子叶——与 varWrite 的末端级 VarChange 同粒度，
  * 直编差异才能与 GM deltas 记录按同路径净额合并。
  *
@@ -22,7 +24,7 @@ import { makeVarChange, type VarChange } from "./varChanges.js";
 export function diffStateTrees(oldTree: unknown, newTree: unknown, prefix: string): VarChange[] {
   const changes: VarChange[] = [];
   walk(oldTree, newTree, prefix, changes);
-  return changes;
+  return changes.map((change) => ({ ...change, path: canonicalCharacterPath(change.path) }));
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

@@ -48,7 +48,7 @@ const SKILL_TEMPLATE_RAW = {
 };
 
 const PROGRESSION = {
-  expPath: "characters.{cid}.vars.exp",
+  expPath: "characters.{cid}.exp",
   curve: [{ untilLevel: null, perLevel: 10 }],
   pointsPerLevel: 3,
   perPoint: 2,
@@ -91,7 +91,7 @@ function option(name: string, opts?: { id?: string; passive?: boolean }): Record
       group: false,
       inputs: [],
       formulas: ["1"],
-      effects: [{ path: "characters.{target}.vars.stats.HP.current", op: "-=" }],
+      effects: [{ path: "characters.{target}.stats.HP.current", op: "-=" }],
       notice: `{actor} 对 {target} 使用${name}`,
     },
   };
@@ -204,7 +204,7 @@ describe("升级子对话：回滚后重开编辑", () => {
     assert.equal(currentResult(session).upgrade.dialogue.rounds[0].chosen, "铁壁");
     // 该步 effects 里的技能段被替换，不是追加第二份
     const skillChanges = (session.getPipelineCurrent()?.changes?.effects ?? []).filter(
-      (change) => change.path === "characters.C0.vars.skills",
+      (change) => change.path === "characters.C0.skills",
     );
     assert.equal(skillChanges.length, 1);
     assert.equal((skillChanges[0] as { after: unknown[] }).after.length, 1);

@@ -300,7 +300,7 @@ export const StateDeltaSchema = z.object({
   /** 变量路径（双根语法：`world.…` 或 `characters.{cid}.…`；语义校验在写入层按模板判定） */
   path: z.string().refine((p) => p.startsWith("world.") || p.startsWith("characters."), {
     message:
-      '变量路径必须使用双根语法：以 "world." 开头（如 world.region.fog）或 "characters.{cid}." 开头（如 characters.C1001.vars.attachtags）',
+      '变量路径必须使用双根语法：以 "world." 开头（如 world.region.fog）或 "characters.{cid}." 开头（如 characters.C1001.attachtags）',
   }),
   /** 赋值/加法/减法 */
   op: z.enum(["=", "+=", "-="]),

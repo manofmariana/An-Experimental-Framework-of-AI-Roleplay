@@ -53,7 +53,7 @@ function templateWithDerivedOrigin(): VarsTemplate {
 }
 
 const CONFIG = {
-  expPath: "characters.{cid}.vars.exp",
+  expPath: "characters.{cid}.exp",
   curve: CURVE,
   pointsPerLevel: 3,
   perPoint: 1,
@@ -92,15 +92,15 @@ describe("加点目标表", () => {
   it("缺 allocate = legacy 展开 stats 子树的 origin 末端（perPoint 为每点增量）", () => {
     const cfg = compileProgression({ ...CONFIG, perPoint: 2 }, templateWithExp());
     assert.deepEqual(cfg.allocate, [
-      { id: "HP", path: "stats.HP.origin", label: "HP", mode: { kind: "fixed", value: 2 } },
-      { id: "magic.fire", path: "stats.magic.fire.origin", label: "magic.fire", mode: { kind: "fixed", value: 2 } },
+      { id: "HP", path: "characters.{cid}.stats.HP.origin", label: "HP", mode: { kind: "fixed", value: 2 } },
+      { id: "magic.fire", path: "characters.{cid}.stats.magic.fire.origin", label: "magic.fire", mode: { kind: "fixed", value: 2 } },
     ]);
   });
 
   it("legacy 展开跳过从动 origin（不可写目标）", () => {
     const cfg = compileProgression(CONFIG, templateWithDerivedOrigin());
     assert.deepEqual(cfg.allocate, [
-      { id: "HP", path: "stats.HP.origin", label: "HP", mode: { kind: "fixed", value: 1 } },
+      { id: "HP", path: "characters.{cid}.stats.HP.origin", label: "HP", mode: { kind: "fixed", value: 1 } },
     ]);
   });
 
@@ -110,9 +110,9 @@ describe("加点目标表", () => {
         ...CONFIG,
         allocate: {
           targets: [
-            { id: "HP", path: "stats.HP.origin", label: "生命", mode: { kind: "dice", expr: "1d8" } },
-            { id: "MP", path: "stats.magic.fire.origin" },
-            { id: "PENP", path: "stats.HP.current", mode: { kind: "fixed", value: -1 }, gate: { minLevel: 10 } },
+            { id: "HP", path: "characters.{cid}.stats.HP.origin", label: "生命", mode: { kind: "dice", expr: "1d8" } },
+            { id: "MP", path: "characters.{cid}.stats.magic.fire.origin" },
+            { id: "PENP", path: "characters.{cid}.stats.HP.current", mode: { kind: "fixed", value: -1 }, gate: { minLevel: 10 } },
           ],
         },
       },
@@ -135,16 +135,16 @@ describe("加点目标表", () => {
     const tpl = templateWithExp();
     const compile = (targets: unknown[]) => () =>
       compileProgression({ ...CONFIG, allocate: { targets } }, tpl);
-    assert.throws(compile([{ id: "HP", path: "stats.nosuch.origin" }]), /progression\.json：.*未在变量模板中声明/);
-    assert.throws(compile([{ id: "HP", path: "stats.HP" }]), /必须解析到 number 末端/);
-    assert.throws(compile([{ id: "HP", path: "stats.magic" }]), /必须解析到 number 末端/);
+    assert.throws(compile([{ id: "HP", path: "characters.{cid}.stats.nosuch.origin" }]), /progression\.json：.*未在变量模板中声明/);
+    assert.throws(compile([{ id: "HP", path: "characters.{cid}.stats.HP" }]), /必须解析到 number 末端/);
+    assert.throws(compile([{ id: "HP", path: "characters.{cid}.stats.magic" }]), /必须解析到 number 末端/);
   });
 
   it("从动末端不可作为加点目标", () => {
     assert.throws(
       () =>
         compileProgression(
-          { ...CONFIG, allocate: { targets: [{ id: "MP", path: "stats.MP.origin" }] } },
+          { ...CONFIG, allocate: { targets: [{ id: "MP", path: "characters.{cid}.stats.MP.origin" }] } },
           templateWithDerivedOrigin(),
         ),
       /从动变量不可作为加点目标/,
@@ -159,7 +159,7 @@ describe("加点目标表", () => {
         compileProgression(
           {
             ...CONFIG,
-            allocate: { targets: [{ id: "HP", path: "stats.HP.origin", gate: { tags: ["aud"] } }] },
+            allocate: { targets: [{ id: "HP", path: "characters.{cid}.stats.HP.origin", gate: { tags: ["aud"] } }] },
           },
           tpl,
         ),
@@ -176,8 +176,8 @@ describe("加点目标表", () => {
             ...CONFIG,
             allocate: {
               targets: [
-                { id: "HP", path: "stats.HP.origin" },
-                { id: "HP", path: "stats.magic.fire.origin" },
+                { id: "HP", path: "characters.{cid}.stats.HP.origin" },
+                { id: "HP", path: "characters.{cid}.stats.magic.fire.origin" },
               ],
             },
           },
@@ -190,7 +190,7 @@ describe("加点目标表", () => {
         compileProgression(
           {
             ...CONFIG,
-            allocate: { targets: [{ id: "HP", path: "stats.HP.origin", mode: { kind: "dice", expr: "1d6 + atk" } }] },
+            allocate: { targets: [{ id: "HP", path: "characters.{cid}.stats.HP.origin", mode: { kind: "dice", expr: "1d6 + atk" } }] },
           },
           tpl,
         ),
@@ -206,8 +206,8 @@ describe("加点目标表", () => {
             ...CONFIG,
             allocate: {
               targets: [
-                { id: "HP", path: "stats.HP.origin" },
-                { id: "HP2", path: "stats.HP.origin" },
+                { id: "HP", path: "characters.{cid}.stats.HP.origin" },
+                { id: "HP2", path: "characters.{cid}.stats.HP.origin" },
               ],
             },
           },
@@ -259,10 +259,10 @@ describe("加点目标门槛 gateState", () => {
 });
 
 describe("allocDeltaOf（每点增量）", () => {
-  const fixed = { id: "HP", path: "stats.HP.origin", label: "HP", mode: { kind: "fixed" as const, value: -2 } };
+  const fixed = { id: "HP", path: "characters.{cid}.stats.HP.origin", label: "HP", mode: { kind: "fixed" as const, value: -2 } };
   const dice = {
     id: "HP",
-    path: "stats.HP.origin",
+    path: "characters.{cid}.stats.HP.origin",
     label: "HP",
     mode: { kind: "dice" as const, expr: "1d6" },
     expr: compileFormula("1d6"),
@@ -278,7 +278,7 @@ describe("allocDeltaOf（每点增量）", () => {
 });
 
 describe("progression 配置校验", () => {
-  it("合法配置编译：过期路径保存 vars 相对路径，缺省值补齐", () => {
+  it("合法配置编译：expPath 保存角色根内相对路径，缺省值补齐", () => {
     const cfg = compileProgression(CONFIG, templateWithExp());
     assert.equal(cfg.expVarsPath, "exp");
     assert.equal(cfg.pointsPerLevel, 3);
@@ -310,21 +310,26 @@ describe("progression 配置校验", () => {
   it("expPath 形状/未声明/容器/数组 一律拒装", () => {
     const tpl = templateWithExp();
     assert.throws(
-      () => compileProgression({ ...CONFIG, expPath: "characters.C0.vars.exp" }, tpl),
+      () => compileProgression({ ...CONFIG, expPath: "characters.C0.exp" }, tpl),
       /必须形如/,
     );
     assert.throws(
-      () => compileProgression({ ...CONFIG, expPath: "characters.{cid}.vars.nosuch" }, tpl),
+      () => compileProgression({ ...CONFIG, expPath: "characters.{cid}.nosuch" }, tpl),
       /未在变量模板中声明/,
     );
     assert.throws(
-      () => compileProgression({ ...CONFIG, expPath: "characters.{cid}.vars.profile" }, tpl),
+      () => compileProgression({ ...CONFIG, expPath: "characters.{cid}.profile" }, tpl),
       /必须解析到 number 末端/,
     );
+    // 解析基准 = 合并后的角色根：框架字段也是合法路径（存在性/修改权在后续阶段接表）
+    assert.equal(
+      compileProgression({ ...CONFIG, expPath: "characters.{cid}.level.current" }, tpl).expVarsPath,
+      "level.current",
+    );
+    // 从动末端不可作为经验写入点
     assert.throws(
-      () => compileProgression({ ...CONFIG, expPath: "characters.{cid}.vars.level.current" }, tpl),
-      /未在变量模板中声明/,
-      "系统分支不在作者子树内",
+      () => compileProgression({ ...CONFIG, expPath: "characters.{cid}.stats.MP.origin" }, templateWithDerivedOrigin()),
+      /从动末端/,
     );
   });
 

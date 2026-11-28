@@ -140,7 +140,7 @@ function settleInitialProgress(characters: CharactersStore, parsed: ParsedSys): 
     if (consumed.exp !== exp) {
       const existing = getByPath(state.vars, rel);
       const shell = isTerminalInstance(existing) ? { ...existing, value: consumed.exp } : consumed.exp;
-      characters.writeRaw(cid, `vars.${rel}`, shell);
+      characters.writeRaw(cid, rel, shell);
     }
   }
 }
@@ -344,7 +344,7 @@ export function createGameSession(
   // 新档初始经验结算（世界包种子 exp 可能已够升级）：按等级内相对经验溢出一次，
   // 余数与升级/发点写入初始状态；续档的中途状态由同一提交保证已结算，不重跑。
   if (!repo.exists()) settleInitialProgress(characters, parsedSys);
-  // 动作定义（公共 world.actions + 各角色私有 vars.actions）加载期完整编译（严格八键/
+  // 动作定义（公共 world.actions + 各角色私有 actions）加载期完整编译（严格八键/
   // 来源内 id·name 唯一/私有×公共名字唯一/公式与路径口径）与技能声明校验：
   // 新档与续档同一口径，违规即拒装
   const allCharacters = characters.all();

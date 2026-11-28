@@ -165,7 +165,7 @@ async function runSkillRound(
   const existingSkills = compileCharacterSkills(
     state.vars,
     parsed.template,
-    `characters.${cid}.vars.skills`,
+    `characters.${cid}.skills`,
   ).map((skill) => skill.name);
   const host = deps.buildHost(preview);
   const label = `${ctx.round}/${ctx.totalRounds}`;

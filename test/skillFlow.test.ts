@@ -77,7 +77,7 @@ function setupWorld(tag: string, progression?: unknown, exp = 10): string {
 }
 
 const PROGRESSION = {
-  expPath: "characters.{cid}.vars.exp",
+  expPath: "characters.{cid}.exp",
   curve: [{ untilLevel: null, perLevel: 10 }],
   pointsPerLevel: 3,
   perPoint: 2,
@@ -97,7 +97,7 @@ function option(name: string, opts?: { id?: string; actionName?: string; passive
       group: false,
       inputs: [],
       formulas: ["1"],
-      effects: [{ path: "characters.{target}.vars.stats.HP.current", op: "-=" }],
+      effects: [{ path: "characters.{target}.stats.HP.current", op: "-=" }],
       notice: `{actor} 对 {target} 使用${name}`,
     },
   };
@@ -198,7 +198,7 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
   it("dice 目标：只在预览掷一次，live 复用 rolls/delta", async () => {
     const worldId = setupWorld("dice", {
       ...PROGRESSION,
-      allocate: { targets: [{ id: "HP", path: "stats.HP.origin", mode: { kind: "dice", expr: "1d6" } }] },
+      allocate: { targets: [{ id: "HP", path: "characters.{cid}.stats.HP.origin", mode: { kind: "dice", expr: "1d6" } }] },
     });
     const rolls: number[] = [];
     let initiativeRolls = 0;

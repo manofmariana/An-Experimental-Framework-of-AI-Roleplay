@@ -276,22 +276,22 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
 
   it("角色域：只可写 vars 子树；写 attachtags 后 tags 池重算并追加 VarChange；不合法 TAG 名拒绝", () => {
     const { truth, plan } = planWith([
-      { path: "characters.C1001.vars.attachtags", op: "=", value: ["aud"] },
+      { path: "characters.C1001.attachtags", op: "=", value: ["aud"] },
     ]);
     const { changes } = plan();
     // 池 = attachtags ∪ cid/location/channel 常驻项（C1001 在 loc_A、无频道）
     assert.deepEqual(truth.characters.tagNames("C1001"), ["aud", "C1001", "loc_A"]);
-    const pool = changes.find((c) => c.path === "characters.C1001.vars.tags");
+    const pool = changes.find((c) => c.path === "characters.C1001.tags");
     assert.ok(pool, "tags 池重算追加 VarChange");
     assert.deepEqual(pool.after, { value: ["aud", "C1001", "loc_A"], tags: [] });
     assert.throws(planWith([{ path: "characters.C1001.timer", op: "=", value: 1 }]).plan, /系统不变量/);
-    assert.throws(planWith([{ path: "characters.C1001.vars.tags", op: "=", value: [] }]).plan, /从动末端拒写/);
+    assert.throws(planWith([{ path: "characters.C1001.tags", op: "=", value: [] }]).plan, /从动末端拒写/);
     // CID 形态名按 cid 类别判定：未知 CID = 手误拒绝（channel/location 放行不兜底）
     assert.throws(
-      planWith([{ path: "characters.C1001.vars.attachtags", op: "=", value: ["C9999"] }]).plan,
+      planWith([{ path: "characters.C1001.attachtags", op: "=", value: ["C9999"] }]).plan,
       /未注册 TAG 名 "C9999"/,
     );
-    assert.throws(planWith([{ path: "characters.C9999.vars.attachtags", op: "=", value: [] }]).plan, /未知角色/);
+    assert.throws(planWith([{ path: "characters.C9999.attachtags", op: "=", value: [] }]).plan, /未知角色/);
   });
 
   it("事实类系统字段：level.current 可写并重算 upgrade TAG；location 整体替换；level.upgraded 与非法值拒写", () => {
@@ -319,7 +319,7 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
 
   it("cid 类别写值判定：attachtags 写现存角色 CID 放行（类别已声明 ∧ 实例存在）", () => {
     const { truth, plan } = planWith([
-      { path: "characters.C1001.vars.attachtags", op: "=", value: ["C1001", "C0"] },
+      { path: "characters.C1001.attachtags", op: "=", value: ["C1001", "C0"] },
     ]);
     plan();
     assert.deepEqual(truth.characters.tagNames("C1001"), ["C1001", "C0", "loc_A"]);
@@ -329,7 +329,7 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
       () =>
         applyVarDeltas(
           truth2,
-          [{ path: "characters.C1001.vars.attachtags", op: "=", value: ["C1001"] }],
+          [{ path: "characters.C1001.attachtags", op: "=", value: ["C1001"] }],
           { template: buildVarsTemplate(), registeredNames: new Set(["aud"]), categories: {}, progression: null },
         ),
       /未注册 TAG 名 "C1001"/,
@@ -361,16 +361,28 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
     );
   });
 
-  it("角色域：vars 下系统分支路径命中系统声明分支 = 拒写（系统字段走专用通道）", () => {
+  it("角色域：框架字段除 level.current / location 外一律拒写（GM deltas 只写作者变量）", () => {
     for (const path of [
-      "characters.C1001.vars.name",
-      "characters.C1001.vars.timer",
-      "characters.C1001.vars.location.name",
-      "characters.C1001.vars.relations[0].name",
-      "characters.C1001.vars.long_term_memory",
+      "characters.C1001.name",
+      "characters.C1001.timer",
+      "characters.C1001.location.name",
+      "characters.C1001.relations[0].name",
+      "characters.C1001.long_term_memory",
+      "characters.C1001.level.upgraded",
     ]) {
-      assert.throws(planWith([{ path, op: "=", value: "x" }]).plan, new RegExp(`系统字段走白名单专用通道`), path);
+      assert.throws(planWith([{ path, op: "=", value: "x" }]).plan, /系统不变量/, path);
     }
+  });
+
+  it("角色域：路径没有 vars 层（旧形态不可解析，无兼容别名）", () => {
+    assert.throws(
+      planWith([{ path: "characters.C1001.vars.attachtags", op: "=", value: [] }]).plan,
+      /vars/,
+    );
+    assert.throws(
+      planWith([{ path: "characters.C1001.vars.timer", op: "=", value: 1 }]).plan,
+      /vars/,
+    );
   });
 });
 
@@ -395,21 +407,21 @@ describe("GM deltas 结构化数组写入（`键[数字]` 下标语法）", () =
     const deps = arrayDeps();
     applyVarDeltas(
       truth,
-      [{ path: "characters.C1001.vars.items", op: "=", value: [{ count: 1, name: "剑" }, { count: 2, name: "盾" }] }],
+      [{ path: "characters.C1001.items", op: "=", value: [{ count: 1, name: "剑" }, { count: 2, name: "盾" }] }],
       deps,
     );
-    applyVarDeltas(truth, [{ path: "characters.C1001.vars.items[1].count", op: "=", value: 5 }], deps);
+    applyVarDeltas(truth, [{ path: "characters.C1001.items[1].count", op: "=", value: 5 }], deps);
     const items = (truth.characters.get("C1001").vars as Record<string, unknown>)["items"] as Record<string, unknown>[];
     assert.equal((items[1]!["count"] as { value: unknown }).value, 5);
     assert.equal((items[0]!["count"] as { value: unknown }).value, 1, "兄弟元素不受影响");
     // 元素结构错型拒写
     assert.throws(
-      () => applyVarDeltas(truth, [{ path: "characters.C1001.vars.items[0].count", op: "=", value: "x" }], deps),
+      () => applyVarDeltas(truth, [{ path: "characters.C1001.items[0].count", op: "=", value: "x" }], deps),
       /类型错配/,
     );
     // 元素未声明字段拒写
     assert.throws(
-      () => applyVarDeltas(truth, [{ path: "characters.C1001.vars.items[0].ghost", op: "=", value: 1 }], deps),
+      () => applyVarDeltas(truth, [{ path: "characters.C1001.items[0].ghost", op: "=", value: 1 }], deps),
       /不可解析/,
     );
   });
@@ -418,16 +430,104 @@ describe("GM deltas 结构化数组写入（`键[数字]` 下标语法）", () =
     const truth = makeTruth();
     const deps = arrayDeps();
     assert.throws(
-      () => applyVarDeltas(truth, [{ path: "characters.C1001.vars.items[*].count", op: "=", value: 1 }], deps),
+      () => applyVarDeltas(truth, [{ path: "characters.C1001.items[*].count", op: "=", value: 1 }], deps),
       /\[\*\] 通配/,
     );
     assert.throws(
-      () => applyVarDeltas(truth, [{ path: "characters.C1001.vars.items", op: "=", value: { "0": { count: 1 } } }], deps),
+      () => applyVarDeltas(truth, [{ path: "characters.C1001.items", op: "=", value: { "0": { count: 1 } } }], deps),
       /必须是数组/,
     );
     assert.throws(
-      () => applyVarDeltas(truth, [{ path: "characters.C1001.vars.items.count", op: "=", value: 1 }], deps),
+      () => applyVarDeltas(truth, [{ path: "characters.C1001.items.count", op: "=", value: 1 }], deps),
       /需要 \[数字\] 或 \[\*\] 下标/,
+    );
+  });
+});
+
+describe("角色绝对路径（无 vars 层）与存储适配", () => {
+  /** 角色根声明：作者 stats 子树 + 框架字段由系统声明分支并入。 */
+  const TEMPLATE = parseVarsTemplate({
+    world: { children: {} },
+    character: {
+      children: {
+        attachtags: "string_list",
+        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+        stats: {
+          children: {
+            HP: { children: { current: "number", max: "number" } },
+            items: { array: { children: { count: "number" } } },
+          },
+        },
+      },
+    },
+  });
+  const DEPS = {
+    template: TEMPLATE,
+    registeredNames: new Set<string>(),
+    categories: {},
+    progression: null,
+  };
+
+  function truthWithStats(): TruthStores {
+    return {
+      world: new WorldStore(buildWorldTree(undefined, { y: 0, m: 1, d: 1, h: 0, min: 0 })),
+      sys: new SysStore(buildSysFile({})),
+      characters: CharactersStore.fromManifests(
+        [
+          buildManifest({
+            id: "C0",
+            name: "玩家",
+            isPlayer: true,
+            timer: 0,
+            vars: { stats: { HP: { current: 3, max: 10 } } },
+          }),
+        ],
+        0,
+        TEMPLATE.characterVars,
+      ),
+      events: new EventsStore(),
+      archive: new ArchiveStore(),
+      loreStore: LoreStore.initFrom([]),
+      promptsStore: buildPromptsStore(),
+    };
+  }
+
+  it("作者变量：characters.C0.stats.HP.current 落到 vars.stats.HP.current（读回验证 + 规范路径可逆）", () => {
+    const truth = truthWithStats();
+    const changes = applyVarDeltas(
+      truth,
+      [{ path: "characters.C0.stats.HP.current", op: "+=", value: 4 }],
+      DEPS,
+    );
+    const vars = truth.characters.get("C0").vars as Record<string, any>;
+    assert.equal(vars["stats"].HP.current.value, 7);
+    assert.deepEqual(changes.map((c) => c.path), ["characters.C0.stats.HP.current"]);
+    truth.characters.revertChange(changes[0]!);
+    assert.equal((truth.characters.get("C0").vars as Record<string, any>)["stats"].HP.current.value, 3);
+  });
+
+  it("框架字段：typed 字段经写入口落 CharacterState，作者变量落 vars 子树", () => {
+    const truth = truthWithStats();
+    truth.characters.writeRaw("C0", "timer", 120);
+    assert.equal(truth.characters.get("C0").timer, 120);
+    assert.equal((truth.characters.get("C0").vars as Record<string, any>)["timer"], undefined, "typed 字段不进 vars 子树");
+    truth.characters.writeRaw("C0", "stats.HP.current", { value: 9, tags: [] });
+    assert.equal((truth.characters.get("C0").vars as Record<string, any>)["stats"].HP.current.value, 9);
+  });
+
+  it("写路径拒绝通配与旧 vars 层；world.time 拒写", () => {
+    const truth = truthWithStats();
+    assert.throws(
+      () => applyVarDeltas(truth, [{ path: "characters.C0.stats.items[*].count", op: "=", value: 1 }], DEPS),
+      /\[\*\] 通配/,
+    );
+    assert.throws(
+      () => applyVarDeltas(truth, [{ path: "characters.C0.vars.stats.HP.current", op: "=", value: 1 }], DEPS),
+      /vars/,
+    );
+    assert.throws(
+      () => applyVarDeltas(truth, [{ path: "world.time.h", op: "=", value: 1 }], DEPS),
+      /world\.time/,
     );
   });
 });

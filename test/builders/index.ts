@@ -203,7 +203,7 @@ export function buildWorldActionsTree(
   };
 }
 
-/** 技能元素（四键；characters.{cid}.vars.skills 夹具；describe/effects 缺省空串、attachtags 缺省空）。 */
+/** 技能元素（四键；characters.{cid}.skills 夹具；describe/effects 缺省空串、attachtags 缺省空）。 */
 export function buildSkillElement(skill: {
   name: string;
   describe?: string;

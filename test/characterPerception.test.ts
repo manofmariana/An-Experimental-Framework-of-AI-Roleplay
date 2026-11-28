@@ -145,7 +145,7 @@ describe("cid 系统末端：建角物化与只读", () => {
     assert.equal(store.get("C0").cid, "C0");
   });
 
-  it("deltas/varWrite 拒写：characters.{cid}.cid 走系统字段白名单口径，vars.cid 命中系统分支拒写", () => {
+  it("deltas/varWrite 拒写：框架字段（cid）走程序专用通道，旧 vars 层路径不可解析", () => {
     const t = truth();
     const sys = parseSys(t.sys.saveData());
     const deps = varWriteDepsOf(sys, new Set(Object.keys(t.characters.all())));
@@ -155,7 +155,7 @@ describe("cid 系统末端：建角物化与只读", () => {
     );
     assert.throws(
       () => applyVarDeltas(t, [{ path: "characters.C1001.vars.cid", op: "=", value: "C9999" }], deps),
-      /系统字段走白名单专用通道/,
+      /vars/,
     );
   });
 

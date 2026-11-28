@@ -827,7 +827,7 @@ export class GameSession {
     const existingSkills = compileCharacterSkills(
       state.vars,
       parsed.template,
-      `characters.${ctx.cid}.vars.skills`,
+      `characters.${ctx.cid}.skills`,
     ).map((skill) => skill.name);
     const host = this.contexts.for(
       { kind: "character", cid: ctx.cid },
@@ -927,8 +927,8 @@ export class GameSession {
     if (parsed.progression === null) throw new Error("本档没有进度配置（progression.json）");
     const deps = varWriteDepsOf(parsed, new Set(Object.keys(draft.characters.all())));
     const skillPaths = new Set([
-      `characters.${ctx.cid}.vars.skills`,
-      `characters.${ctx.cid}.vars.actions`,
+      `characters.${ctx.cid}.skills`,
+      `characters.${ctx.cid}.actions`,
     ]);
     const oldEffects = [...(ctx.current.changes?.effects ?? [])];
     const oldSkillChanges = oldEffects.filter((change) => skillPaths.has(change.path));

@@ -1,16 +1,22 @@
 import { z } from "zod";
 import { compileFormula, type CompiledFormula, type DiceLike } from "../shared/formula.js";
-import { resolveDeclPath, type ContainerDecl, type DeclNode, type VarsTemplate } from "./template.js";
+import {
+  parseAbsPath,
+  resolveAbsPath,
+  type ContainerDecl,
+  type DeclNode,
+  type VarsTemplate,
+} from "./template.js";
 import { isTerminalInstance } from "./tree.js";
 
 /**
  * 进度配置（世界包 progression.json → 档内 sys.progression）：经验曲线、加点目标表与技能流程参数。
  *
- * - expPath：经验所在路径，形如 `characters.{cid}.vars.<相对路径>`；装配期按档内
- *   作者变量声明（characterVars）解析到 number 末端，拒绝系统分支与数组；
+ * - expPath：经验所在路径，形如 `characters.{cid}.<相对路径>`；装配期按档内模板的
+ *   角色根（框架字段与作者变量同树）解析到 number 末端，拒绝从动末端、数组与容器；
  * - curve：分段线性累计表——每段声明「到 untilLevel 为止，每级多少经验」，
  *   起始 1 级（0 经验）；一级一阈值 = 每段只覆盖一级；末段 null = 无上限；
- * - allocate：配置驱动的加点目标表——每个目标 = id + vars 相对路径 + 每点增量模式
+ * - allocate：配置驱动的加点目标表——每个目标 = id + 绝对路径（与 expPath 同形） + 每点增量模式
  *   （fixed 固定值 / dice 掷骰公式）与可选启用门槛（等级 / tags 池）；缺省按
  *   stats 子树下所有名为 origin 的 number 末端展开，此时 perPoint 决定每点增量；
  * - skillOptions（缺省 3）：升级时生成几个技能候选，0 = 不做技能流程；
@@ -47,7 +53,7 @@ export const AllocGateSchema = z
   .strict();
 export type AllocGateConfig = z.infer<typeof AllocGateSchema>;
 
-/** 加点目标表（每个 target 的 id 与 path 均表内唯一；path 相对 vars 根）。 */
+/** 加点目标表（每个 target 的 id 与 path 均表内唯一；path = 绝对路径 `characters.{cid}.<路径>`）。 */
 export const AllocateConfigSchema = z
   .object({
     targets: z.array(
@@ -101,9 +107,9 @@ export interface CompiledAllocTarget {
   gate?: AllocGate;
 }
 
-/** 解析后的配置：expPath 已按档内模板校验并保存 vars 相对路径。 */
+/** 解析后的配置：expPath 已按档内模板校验并保存角色根内相对路径。 */
 export interface CompiledProgression extends Omit<ProgressionConfig, "allocate"> {
-  /** 经验末端的 vars 相对路径（character 根 = vars 树）；无经验模式缺省 */
+  /** 经验末端的角色根内相对路径；无经验模式缺省 */
   expVarsPath?: string;
   /** 加点目标表（永远存在；allocate 缺省时按 legacy 口径展开） */
   allocate: CompiledAllocTarget[];
@@ -130,12 +136,12 @@ export function compileProgression(raw: unknown, template: VarsTemplate): Compil
     if (cfg.curve !== undefined) validateCurve(cfg.curve);
     return out;
   }
-  const match = /^characters\.\{cid\}\.vars\.(.+)$/.exec(cfg.expPath);
+  const match = /^characters\.\{cid\}\.(.+)$/.exec(cfg.expPath);
   if (match === null) {
-    throw new Error(`progression.json：expPath 必须形如 "characters.{cid}.vars.<路径>"，收到 "${cfg.expPath}"`);
+    throw new Error(`progression.json：expPath 必须形如 "characters.{cid}.<路径>"，收到 "${cfg.expPath}"`);
   }
   const rel = match[1]!;
-  assertNumberTerminal(template.characterVars, rel, cfg.expPath);
+  assertNumberTerminal(template.character, rel, cfg.expPath);
   validateCurve(cfg.curve!);
   out.expVarsPath = rel;
   return out;
@@ -154,9 +160,15 @@ function compileAllocTargets(config: AllocateConfig, template: VarsTemplate): Co
       throw new Error(`progression.json：allocate.targets 的 path 重复："${raw.path}"`);
     }
     seenPaths.add(raw.path);
+    if (!/^characters\.\{cid\}\./.test(raw.path)) {
+      throw new Error(
+        `progression.json：加点目标 "${raw.id}" 的 path 必须形如 "characters.{cid}.<路径>"，收到 "${raw.path}"`,
+      );
+    }
     let decl: DeclNode;
     try {
-      decl = resolveDeclPath(template.characterVars, raw.path);
+      const abs = parseAbsPath(raw.path);
+      decl = resolveAbsPath(abs.root, abs.segments, template, { allowWildcard: false });
     } catch {
       throw new Error(`progression.json：加点目标 "${raw.id}" 的 path "${raw.path}" 未在变量模板中声明`);
     }
@@ -240,7 +252,12 @@ function collectLegacyTargets(
       continue;
     }
     const id = trail.join(".");
-    out.push({ id, path: `stats.${id}.origin`, label: id, mode: { kind: "fixed", value: perPoint } });
+    out.push({
+      id,
+      path: `characters.{cid}.stats.${id}.origin`,
+      label: id,
+      mode: { kind: "fixed", value: perPoint },
+    });
   }
 }
 
@@ -259,7 +276,7 @@ function validateCurve(curve: readonly z.infer<typeof ProgressionSegmentSchema>[
   }
 }
 
-/** expPath 逐段解析到作者子树的 number 末端（数组/容器/系统分支都拒）。 */
+/** expPath 逐段解析到角色根的 number 末端（数组/容器/未声明/从动都拒）。 */
 function assertNumberTerminal(root: ContainerDecl, dotted: string, raw: string): void {
   let node: DeclNode = root;
   for (const key of dotted.split(".")) {
@@ -271,6 +288,17 @@ function assertNumberTerminal(root: ContainerDecl, dotted: string, raw: string):
   if (node.kind !== "terminal" || node.valueType !== "number") {
     throw new Error(`progression.json：expPath "${raw}" 必须解析到 number 末端`);
   }
+  if (node.formula !== undefined) {
+    throw new Error(`progression.json：expPath "${raw}" 是从动末端（值由公式维护，不能作为经验写入点）`);
+  }
+}
+
+/**
+ * 加点目标的绝对路径按实际角色代入（`{cid}` 是模板键名占位，不是遍历语法）。
+ * 值读取/写入侧用它把配置路径展开成具体角色的路径。
+ */
+export function allocTargetPath(target: CompiledAllocTarget, cid: string): string {
+  return target.path.split("{cid}").join(cid);
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

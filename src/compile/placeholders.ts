@@ -34,6 +34,8 @@
 import { z } from "zod";
 import type { TagRegistry } from "../tags/registry.js";
 import {
+  parseAbsPath,
+  resolveAbsPath,
   resolveDeclPath,
   splitVarPath,
   type ContainerDecl,
@@ -280,27 +282,21 @@ export function firstAxisId(chains: readonly RoutingChain[]): string {
 }
 
 /** 根内声明（events/lores = 系统固定结构；world/characters = 档内变量模板）。 */
-function rootDeclOf(chain: RoutingChain, template: VarsTemplate): { decl: DeclNode; rest: string[] } {
-  switch (chain.root) {
-    case "events":
-      return { decl: EVENTS_ROOT_DECL, rest: chain.segs.slice(1) };
-    case "lores":
-      return { decl: LORES_ROOT_DECL, rest: chain.segs.slice(1) };
-    case "characters":
-      return { decl: template.character, rest: chain.segs.slice(2) };
-    default:
-      return { decl: template.world, rest: chain.segs.slice(1) };
-  }
-}
-
-/** 声明侧解析：路由链必须解析到末端（tag_list 原子即止；穿越末端/不可解析 = 抛错）。 */
 function resolveChainDecl(chain: RoutingChain, template: VarsTemplate): void {
-  const { decl, rest } = rootDeclOf(chain, template);
-  if (rest.length === 0) {
-    throw new Error(`路径 "${chain.raw}" 必须解析到末端（当前为根容器）`);
+  const pathText = chain.tagsSelector ? chain.raw.slice(0, -".tags".length) : chain.raw;
+  let decl: DeclNode;
+  if (chain.root === "events" || chain.root === "lores") {
+    const rest = chain.segs.slice(1);
+    if (rest.length === 0) {
+      throw new Error(`路径 "${chain.raw}" 必须解析到末端（当前为根容器）`);
+    }
+    decl = resolveDeclPath(chain.root === "events" ? EVENTS_ROOT_DECL : LORES_ROOT_DECL, rest.join("."));
+  } else {
+    // characters/world 根走与写路径同一套绝对路径解析：目录（键 = CID）/ 数组 / [*] 遍历同源
+    const abs = parseAbsPath(pathText);
+    decl = resolveAbsPath(abs.root, abs.segments, template, { allowWildcard: true });
   }
-  const node = resolveDeclPath(decl, rest.join("."));
-  if (node.kind !== "terminal") {
+  if (decl.kind !== "terminal") {
     throw new Error(`路径 "${chain.raw}" 必须解析到末端（当前为容器/数组）`);
   }
 }

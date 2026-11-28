@@ -23,9 +23,9 @@ const ATTACK: ActionDefinition = {
   name: "攻击",
   description: "对目标造成伤害",
   group: false,
-  inputs: [{ name: "atk", path: "characters.{actor}.vars.stats.ATKP.current" }],
+  inputs: [{ name: "atk", path: "characters.{actor}.stats.ATKP.current" }],
   formulas: ["max(1, 1d6 + atk)"],
-  effects: [{ path: "characters.{target}.vars.stats.HP.current", op: "-=", expr: "result1" }],
+  effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result1" }],
   notice: "{actor} 攻击了 {target}",
 };
 
