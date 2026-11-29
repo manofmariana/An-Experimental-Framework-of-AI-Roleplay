@@ -254,7 +254,7 @@ ST 式结构 = **单上下文、单人格、全知视角的文本拼接**：
 - 路径 `data/users/{username}/save/{runId}/`：`CURRENT`（文本 = 6 位零填充 revision）+ `generations/{revision}/` 七真相文件 = world/characters/events/lores/archive/sys/prompts（四大内容根 + sys 第五根 + 独立的 archive/prompts）。**schema_version 单点化**：只在 sys.json 盖章，版本闸只读 sys 一处（缺 sys.json 或字面量不符 = 拒绝加载且不迁移），其余文件 codec 不携版本字面量。`prompts.json` = 档内提示词模板副本：新会话把世界包 `prompts/` 矩阵全量模板（`{object}.{function}.prompt.json` = character.decision / character.upgrade / skill.generate / gm.adjudication / gm.incident / prose.render）校验后拷入存档（缺文件/校验失败即拒装），运行期编辑只动副本。**动作定义 = 变量树的约定子树**：公共 `world.actions`、私有 `characters.{cid}.actions`（两处都是结构化数组，元素 = 完整定义，严格键 `id/name/description/group/inputs/formulas/effects/notice`；`group` 布尔 = false 单体（恰好 1 个目标）/ true 群体（≥1），是唯一目标形态声明；`id` 与 `name` 在各自来源内唯一；私有名不得与公共名相同——执行者可见作用域内名字唯一，不同角色的私有可同名）。公共元素 `id` 末端 TAG/condition 是可见性闸（按角色读者求值）；私有元素对属主恒可见。装配/续档/整代提交时按档内变量模板现算编译：严格八键 + 复数 `formulas` 编译/闭包 + 绝对真值路径校验（终点 number 末端；`{actor}`/`{target}` 占位段；拒绝 `world.time` 与数组通配）+ 一次性分类（无骰且不引用 `{target}` 输入）决定 effects 的逐目标/一次性闭包；私有定义逐角色编译并与公共名做冲突检查。定义随 `world.json` / `characters.json` 落账与回溯。执行 = DecisionPackage 的 `action` 标记（`{action: 动作名, targetIds}`，每步至多一个、只能与 gm_request 共存）：解析作用域 = 公共可见 ∪ 自己的私有（按名称索引，私有优先）→ `planActorDecision` 内校验目标/可见性/计次 → 输入取值 → 公式与骰 → effects 经 applyVarDeltas → action_used 置位 → 工作集动作通知（`notice:action:{cid}`）→ 与该步其它 changes 一次提交；不消耗回合、不动 acted/timer；编辑含动作的步 = 重投。历史玩家/角色卡带动作摘要，无独立动作步/动作卡；`perform_action` 命令已删除。角色 activation 的公共动作目录经占位符路径按读者 TAG/condition 过滤（看不到即不能选）；私有定义由执行者作用域解析（面板/API 用玩家作用域）。`action_used` 与 acted 同点复位。`/api/actions` 只读：GET 双模式（活跃会话玩家作用域 / 包基线 world.json 经模板编译）返回 `{actions: 定义数组, mode}`——数组按目录顺序，不做 id 键化（公私 id 只在各自来源内唯一）；PUT 停用（400，定义经状态编辑器维护）。游玩页面板按动作名附加 marker 到本次发送，不发送命令。
 - **步边界整代提交**：各 Store 是纯内存容器，唯一写盘出口 = `generationRepository.ts`，唯一提交入口 = `commitExecutor.ts`（CommitPlan = transactionId/baseRevision/reason/changes，plan 不落盘）。原子提交：临时目录 → 重读校验 → rename → CURRENT 切换；保留 current+previous，加载遇损坏回退上一代（灾备）。
 - 步变化分段 `changes={setup, effects}`（轮首 setup 段 + 本步 effects 段）。
-- **旁路产物**留 run 根不进 Generation：`meta.json`（世界包选择）/ `save-meta.json`（别名）/ `cache-stats.jsonl` / `llm-recent/{agent}.json`（每对象亲身参与的最近 5 轮 `{seq, messages, reasoning}` 滚动窗）。
+- **旁路产物**留 run 根不进 Generation：`meta.json`（世界包选择）/ `save-meta.json`（别名）/ `cache-stats.jsonl` / `statusbar.json`（状态栏可定制区档内副本；世界包基线同名文件可选，新会话机检后拷入）/ `llm-recent/{agent}.json`（每对象亲身参与的最近 5 轮 `{seq, messages, reasoning}` 滚动窗）。
 - **恒冻结**：loadGeneration 返回前 + 每次 commit/adopt 后递归 deepFreeze，查询出口只读，越界写入测试期立刻爆炸。
 
 ### 5.4 回溯、编辑与直编
@@ -353,7 +353,18 @@ ST 式结构 = **单上下文、单人格、全知视角的文本拼接**：
 
 ---
 
-## 10. 成本模型
+## 10. 状态栏与可定制区
+
+- **状态栏 = 人类用户视角的变量渲染层**（不是提示词注入，不是真相）。服务端随 snapshot/transition 下发 `status = {playerCid, denied[]}`：拟真模式以 `isPlayer` 角色的有效 TAG 集逐末端求值——tags 池（自身 cid/地点/频道经 union sys 项常驻）∪ 工具 AV 临时挂载 + `omniscience` 权重 + cid/channel/location 开放类别实例，与注入侧同一口径（复用 `actionReaderScope`）；失败末端的绝对路径（`world.time.h` / `characters.C0.skills[0].name`）进 `denied`。全知模式恒空（权重 6 + 强制全知已覆盖全部非空组，不需要第二套计算）。`appearance=false` 且非玩家自身的角色子树逐末端加 `{fappear, 6}` 虚拟挂载；world/characters 两树求值前做 vars-tags 读取期合并（cid 类按属主分发）；**不套用升级/余额的进度门控**（那是 GM/正文可见性，玩家自己的点数必须可见）。
+- **denied 数据照发**：模糊是体验机制，不是安全边界；服务端现阶段不做硬遮蔽。snapshot 必带投影；transition 仅在投影变化时带 `changed.status`（未携带 = 沿用上次）。
+- **前端兜底引擎**：遍历 store 实时 world/characters 树——容器 = 多级菜单、无子容器末端 = 卡片；denied 卡片 CSS 模糊 + 点击揭示。视角工具条「拟真 / 全知」（localStorage 持久化）；无 `isPlayer` 角色时拟真置灰并强制全知。变量增删随每次遍历实时树自动反映。状态栏与树状变量编辑器读同一份 store。
+- **可定制区**：档内副本 `save/{runId}/statusbar.json`（run 根旁路产物，不进 Generation、不推 revision；取舍见 adr/0024）；世界包基线 `data/assets/{setId}/statusbar.json` 可选（缺文件 = 空 zones；存在则新会话结构 + 语义机检后拷入，非法拒装）。形状 `{zones:{side?, bottom?}}`，部件 = `{part, bind, condition?, repeat?, label?, text?, min?, max?}`，`part ∈ {menu, card, progress, text}`；纯 JSON 无脚本/HTML 能力（第一重隔离 = 结构事实）。`bind`/`condition` 用变量树绝对路径（`world` / `characters.<cid>` 开头，数组 `键[i]`）；`repeat` 指向结构化数组、`bind` 随后相对元素解析；`progress` 的 `min`/`max` 缺省 0/100。非空模板替换该区兜底（side / bottom）；空 zones 时侧栏回退兜底树、底栏隐藏。
+- **存取**：`GET/PUT /api/statusbar` 双模式——有活跃会话读写档内副本（PUT 只做 schema + 变量声明语义机检后原子写文件，立即生效，不触直编队列）；无会话读写包基线（`?set=`，PUT 写包文件 + markStale，新会话生效）。400 校验失败零落盘；GET 既有文件损坏按 500。Agent 写路径白名单属 P3，本层只有人类 PUT。
+- **渲染器与部件库属框架区**（`web/` 代码）；世界包作者只组合声明式部件，新部件 = 框架开发。整页美化与新交互范式不在本层。
+
+---
+
+## 11. 成本模型
 
 - 单事件窗口成本 ≈ N×角色（小输入小输出，且唤醒制下多数沉睡）+ 0~1×GM（大缓存前缀+结构化输出，按需激活）+ 0~1×正文（中缓存前缀+长输出，仅 GM 激活后）。
 - 对比 ST 单次巨长无缓存调用：长会话下本架构**可能更便宜**——多出的调用次数被缓存命中率覆盖；无判定轮使 GM 调用频率从"每圈一次"降为按需。

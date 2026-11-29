@@ -8,20 +8,11 @@
 
 阶段切割（依赖序；成本量级 S/M/L/XL；每阶段门禁 = `npm run check` 全绿 + 对应套件）：
 
-- **P2-6 状态栏引擎 + 前端隔离骨架（M-L，依赖变量树 + 3）**——设计已定案，见专节。
 - **P2-7 测试世界包 + 端到端验证（S-M，贯穿全程）**——设计已定案，见专节；包内容由人类主导逐步设计。
-
-### P2-6 设计定案：状态栏引擎 + 前端两级隔离
-
-**状态栏引擎**（替换现有 `<pre>` JSON 状态视图）：服务端随 transition/snapshot 附"人类用户状态投影"——逐末端 allowed/denied 标志；全知模式 = 有效 TAG 集挂 {全知， 强制全知}，拟真模式 = 对齐 isPlayer 角色有效 TAG 集（落盘 ∪ 派生），无 isPlayer 角色时拟真置灰。denied 数据照发（模糊条 = 体验机制，不是安全边界）。前端兜底引擎遍历 store 实时变量树：容器 = 多级菜单、无子容器末端 = 卡片，denied = 模糊条（CSS blur + 点击揭示，web/ 无先例、新组件）；变量增删自动反映（遍历实时树，天然成立）。TAG 求值器零移植——前端只消费标志位。与树状变量编辑器读同一份 store。
-
-**可定制区**：档内副本第九文件 `statusbar.json`（世界包出厂模板 → 会话拷入，运行期只动副本）——`{zones:{side, bottom}}`，部件 = {part, bind, condition?, repeat?}，纯 JSON 无脚本能力（第一重隔离 = 结构事实）；前端经新 `/api/` 域端点读取（JSON envelope 先例，不扩 serveStatic）；渲染器属框架区（web/ 代码），模板只能声明 side/bottom 两个**逻辑区域**（非坐标限制——栏内部件可覆盖全页面，全屏特效是栏内组件）。部件库框架内置、全体世界观共享（P2-6 最小集：菜单/卡片/进度条/文本；新部件 = 框架开发行为）。Agent 写路径白名单（第二重隔离）在 P3 落服务端写接口，本阶段只立文件结构骨架。专门模板编辑界面从简，美化定制是 P3 工具 Agent 的空间。CLI 不做任何等价物（WebUI 唯一交互界面）。
-
-出口：变量增删 → 状态栏自动反映；双模式切换测试。
 
 ### P2-7 设计定案：测试世界包 + 端到端验证
 
-- **测试包 = 新类 DND 世界观新包**（不动 baitan 做验证包）；包内容由人类主导逐步设计（TAG 挂载方案、变量模板、动作、状态栏模板均为提示词/内容设计工作），AI 不自主生成；系统侧文件通道：`tags.json` / `vars-template.json` / `vars-tags.json` / `world.json`（动作定义 = `world.actions`） / `prompts/placeholders.json` 已落地；`statusbar.json` 随 P2-6 落地。
+- **测试包 = 新类 DND 世界观新包**（不动 baitan 做验证包）；包内容由人类主导逐步设计（TAG 挂载方案、变量模板、动作、状态栏模板均为提示词/内容设计工作），AI 不自主生成；系统侧文件通道：`tags.json` / `vars-template.json` / `vars-tags.json` / `world.json`（动作定义 = `world.actions`） / `prompts/placeholders.json` / `statusbar.json` 均已落地（状态栏见 DESIGN §10）。
 - **baitan 保持示例基线**（物品 describe/effects + 一个攻击动作示例 + 最小 stats 数值），不做平衡性内容扩展。
 - 自动化验证走四层套件（各阶段出口）；**真实 LLM 冒烟由人类手动跑**（密钥 + 重启服务 + 新建会话；存档版本不符拒载是设计特性）。
 

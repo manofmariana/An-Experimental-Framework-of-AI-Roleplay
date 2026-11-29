@@ -57,8 +57,8 @@ npm run gen:variables  # 重新生成作者手册 docs/VARIABLES.md（--check �
 - `test/` — node:test 测试（`builders/` `fakes/` `harness/` 测试基建）
 - `scripts/` — 依赖审计与四层套件 runner
 - `docs/` — 全部项目文档（见「文档体系」）
-- `data/assets/{setId}/` — 世界包：`lores.json`（世界书，条目 = {id, content, enabled?} 全末端外壳）/ `incident.json`（突发公式配置，参数唯一出处）/ `tags.json`（TAG 注册表）/ `vars-template.json`（变量模板）/ `vars-tags.json`（TAG 附加文件；三者装配时读取、缺文件拒装，新会话拷入存档 `sys.json`）/ `effects.json`（数值规则注册表，可选，缺文件 = 空注册表；新会话拷入 `sys.json`）/ `progression.json`（进度配置：经验曲线与加点参数，可选，缺文件 = 无升级机制；新会话拷入 `sys.json`）/ `world.json`（初始世界树，可选；新会话 normalize 后作为 world 起点，缺文件 = 仅 time；动作定义 = 树内 `world.actions` 元素）/ `player.json` / `characters/*.json` / `prompts/*.prompt.json`（四份：character/gm/prose + gm-incident 突发变体；世界设定/基调卡静态文本内嵌在模板静态文案里）+ `prompts/placeholders.json`（声明式占位符目录，缺文件拒装；示例包 `baitan`，新会话可选）
-- `data/users/{username}/` — 用户资源：`secrets.json` / `api-presets/` / `settings.json` / `save/{runId}/` 存档（Generation 布局：`CURRENT` + `generations/{revision}/` 七真相文件，旁路产物留 run 根）
+- `data/assets/{setId}/` — 世界包：`lores.json`（世界书，条目 = {id, content, enabled?} 全末端外壳）/ `incident.json`（突发公式配置，参数唯一出处）/ `tags.json`（TAG 注册表）/ `vars-template.json`（变量模板）/ `vars-tags.json`（TAG 附加文件；三者装配时读取、缺文件拒装，新会话拷入存档 `sys.json`）/ `effects.json`（数值规则注册表，可选，缺文件 = 空注册表；新会话拷入 `sys.json`）/ `progression.json`（进度配置：经验曲线与加点参数，可选，缺文件 = 无升级机制；新会话拷入 `sys.json`）/ `world.json`（初始世界树，可选；新会话 normalize 后作为 world 起点，缺文件 = 仅 time；动作定义 = 树内 `world.actions` 元素）/ `statusbar.json`（状态栏可定制区，可选；缺文件 = 空 zones，存在则新会话机检后拷入存档 run 根）/ `player.json` / `characters/*.json` / `prompts/*.prompt.json`（四份：character/gm/prose + gm-incident 突发变体；世界设定/基调卡静态文本内嵌在模板静态文案里）+ `prompts/placeholders.json`（声明式占位符目录，缺文件拒装；示例包 `baitan`，新会话可选）
+- `data/users/{username}/` — 用户资源：`secrets.json` / `api-presets/` / `settings.json` / `save/{runId}/` 存档（Generation 布局：`CURRENT` + `generations/{revision}/` 七真相文件；旁路产物留 run 根：`meta.json` / `save-meta.json` / `cache-stats.jsonl` / `statusbar.json` / `llm-recent/`）
 
 ## 配置
 

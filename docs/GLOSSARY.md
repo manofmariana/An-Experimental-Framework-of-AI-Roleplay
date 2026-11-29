@@ -210,12 +210,12 @@ _Avoid_: 把子对话当独立步（会占 seq、暴露半升级）；把技能�
 玩家升级时的一次界面交互：服务端在升级步内发 `skill_choice_request`（第 k/n 轮 + 候选摘要 + 前几轮摘要），前端以 `skill_choice` 命令回 `{round, choice}`（`null` = 放弃）；玩家角色的选择**不再调用 `character.upgrade`**（NPC 仍调用并输出 `{choice}` 契约）。无交互端口（CLI/headless）时回落 AI 选择。
 
 **Status Bar（状态栏）**:
-（P2 规划）人类用户视角的渲染层：服务端按人类用户有效 TAG 集求值逐末端可见性（全知模式 = 权重 6 + 持强制全知（GM 同配）；拟真模式 = 对齐 isPlayer 角色；denied 数据照发、仅附标志位），前端兜底引擎遍历实时变量树——容器 = 多级菜单、末端 = 卡片，denied 渲染为模糊条（点击揭示 = 设计好的作弊，不是安全边界）。变量增删自动反映。
-_Avoid_: 把模糊条当安全边界（服务端硬遮蔽现阶段不做）
+人类用户视角的变量渲染层（不是提示词注入，不是真相）。服务端随 snapshot/transition 下发 `status = {playerCid, denied[]}`：**拟真模式**以 isPlayer 角色的有效 TAG 集（tags 池 ∪ 工具 AV ∪ `omniscience` 权重 + 开放类别实例，与注入侧同口径）逐末端求值，失败末端的绝对路径进 `denied`；**全知模式**恒空（权重 6 + 强制全知已覆盖全部非空组）。`appearance=false` 且非玩家自身的子树挂 `{fappear,6}` 虚拟挂载；vars-tags 读取期合并；不套用 upgrade/bonus 进度门控。denied 数据照发——前端遍历实时变量树（容器 = 多级菜单、末端 = 卡片），denied 渲染为模糊条 + 点击揭示；**模糊是体验机制，不是安全边界**，服务端不做硬遮蔽。变量增删自动反映。
+_Avoid_: 把模糊条当安全边界；把状态栏当提示词注入通道
 
 **Customizable Zone（可定制区）**:
-（P2 规划）前端两级隔离的可编辑半区：侧边状态栏 + 底部状态栏两个**逻辑区域**（非坐标限制——栏内部件可覆盖全页面），内容 = 声明式模板（档内 `statusbar.json`：部件 + 绑定 + 条件 + 重复，纯 JSON 无脚本）。隔离双保险 = 模板引擎无脚本能力（结构事实）+ Agent 写路径白名单（机制约束，P3 落地）。表达力扩展 = 框架内置部件库（全体世界观共享；新部件 = 框架开发）。整页美化与新交互范式 = 框架区功能开发（人类或外部 Agent）。
-_Avoid_: 模板内嵌脚本；按画面坐标划区
+侧边状态栏 + 底部状态栏两个**逻辑区域**的可编辑半区（非坐标限制——栏内部件可覆盖全页面）：内容 = 声明式模板 `statusbar.json`（档内副本在 run 根，世界包基线可选，取舍见 adr/0024；`{zones:{side?,bottom?}}`，部件 = `{part: menu|card|progress|text, bind, condition?, repeat?, label?, text?, min?, max?}`，纯 JSON 无脚本/HTML）。`bind`/`condition` 用变量树绝对路径，`repeat` 指向数组且 `bind` 相对元素；非空模板替换该区兜底。隔离双保险 = 模板引擎无脚本能力（结构事实）+ Agent 写路径白名单（机制约束，P3 落地）。表达力扩展 = 框架内置部件库（全体世界观共享；新部件 = 框架开发）。整页美化与新交互范式 = 框架区功能开发（人类或外部 Agent）。
+_Avoid_: 模板内嵌脚本/HTML；按画面坐标划区；把模板当真相写入通道
 
 **Derived Variable（从动变量）**:
 带 formula 的末端：任何通道都不接收手写值，由整根级联维护。求值作用域 = 该根投影后的整棵树——角色根 = 角色树 + 只读 `time` 注入（`{y,m,d,h,min}`，来自 `world.time`，不落盘、不可写、不在占位符路径空间）；世界根 = world 树自身。公式 binds 按合并后的声明根解析，可绑 `level.current`、`location.name`、`time.h`；`union` 的 `cid/location/channel/upgradable/has_bonus` 项从投影实例直读。**任何写入**（含程序写与 `setClock`）后按依赖图拓扑序整根重算（值变才写回并追加 VarChange），不设「程序写不触发级联」的第二语义；`setClock` 另对声明 `time.*` 依赖的角色根级联。计划 = 模板声明 formula ∪ 实例携带 formula；数组按 `*` 展开、按元素下标枚举；依赖须同根、可解析、无环；从动末端无实例时跳过重算（保持现值）。直编写入的从动值不落账，级联重算覆盖。
