@@ -210,6 +210,13 @@ describe("多人邀请：public 扩员（邀请者侧 / 被邀请者侧）", () 
       "4:character:C1002",
     ]);
 
+    // 邀请者侧 mode=public 随待答邀请进入应答激活提示词（incoming_contact 文案）
+    const inviteeCall = calls.find((c) => c.agent === "character:C1003" && c.seq === 3);
+    assert.ok(
+      inviteeCall?.messages.some((m) => m.content.includes("对方以 public 模式发起")),
+      "contact public 的 mode 透传到 incoming_contact",
+    );
+
     // 邀请者侧 public：C1005 变 guest，频道/方法一致，group/timer/appearance/acted 不动（timer 由 GM 设为 5）
     const inviterGuest = charState(session, "C1005");
     assert.equal(inviterGuest.channel, 1);

@@ -76,7 +76,7 @@ describe("远程通话动作与被联系通知占位符（投影层取数）", (
   };
   const noticeHost = (
     s: Record<string, CharacterState> = noticeStates,
-    input?: { invitation: { inviter: string; tool: string } },
+    input?: { invitation: { inviter: string; tool: string; mode?: "private" | "public" } },
   ): RenderHost =>
     buildProjectionHost({ kind: "character", cid: "C1002" }, buildTruthStores({ characters: s }), input);
 
@@ -115,12 +115,19 @@ describe("远程通话动作与被联系通知占位符（投影层取数）", (
     assert.deepEqual(gm.entries("channel_actions"), []);
   });
 
-  it("incoming_contact：待答邀请时给出邀请者与接受/拒绝方式；无待答邀请返回空集", () => {
+  it("incoming_contact：待答邀请时给出邀请者、工具、对方发起 mode 与接受/拒绝方式；无待答邀请返回空集", () => {
     const entries = noticeHost(noticeStates, { invitation: { inviter: "C1001", tool: "电话" } }).entries("incoming_contact");
     assert.equal(
       entries[0]!.content,
-      '@C1001 正在通过「电话」联系你。接受：输出 {"type":"confirm"} 标记（本轮输出即你的首轮回复）；拒绝：不立标记，在 dialogue 或 action 中说明理由',
+      '@C1001 正在通过「电话」联系你（对方以 private 模式发起，只邀请你一人）。接受：输出 {"type":"confirm"} 标记（本轮输出即你的首轮回复；可选 "mode":"private"|"public" 决定你这一侧是否带本方同组成员——缺省 private，public 时可用 "publicCids" 指定、省略 = 全员）；拒绝：不立标记，在 dialogue 或 action 中说明理由',
     );
+
+    // 邀请者以 public 发起：文案说明对方一侧同组成员也可能加入
+    const publicEntry = noticeHost(noticeStates, {
+      invitation: { inviter: "C1001", tool: "电话", mode: "public" },
+    }).entries("incoming_contact")[0]!.content;
+    assert.ok(publicEntry.includes("对方以 public 模式发起，邀请者一侧同组同地同时钟的成员也可能一并加入通话"), publicEntry);
+
     assert.deepEqual(noticeHost().entries("incoming_contact"), []);
   });
 });

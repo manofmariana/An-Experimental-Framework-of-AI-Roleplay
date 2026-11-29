@@ -9,8 +9,15 @@
  * 普通同地点组离场不提供按钮，由 GM 结算。
  *
  * 联系表单从玩家角色树的 tools 取工具：工具下拉只列玩家角色的工具，目标候选 =
- * 选中工具 list 内的 knownChars（排除自己），产出 {type:"contact", tool, targets}；
+ * 选中工具 list 内的 knownChars（排除自己），mode 下拉 private/public（缺省 private）；
+ * public 可再勾选本方同组同地同时钟、无频道的成员作为 publicCids（全不选 = 缺省全员），
+ * 产出 {type:"contact", tool, targets, mode}（只在 public 且有勾选时带 publicCids）；
  * 玩家没有工具 / 工具 list 无可联系对象时给空态且不产出标记。
+ *
+ * 确认表单：mode 下拉 private/public（缺省 private），public 可勾选本方同组、同地、无频道的
+ * 成员作为 publicCids，产出 {type:"confirm", mode}（public 且有勾选时带 publicCids）；
+ * 拒绝 = 取消表单、不立标记。确认候选取值不比 timer——应答步 setup 已把玩家 timer 置为
+ * 当前时钟，原组成员仍持原 timer，按同时钟比会把人全过滤掉。
  *
  * 唤醒表单的目标候选从 store 直接解析（与后端 wake_candidates 同口径）：同地点、
  * 后台（timer 为 null 或 > 当前时钟）、无频道、不在玩家当前组；产出 {type:"wake", target}。
@@ -178,6 +185,99 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       .sort((a, b) => a.cid.localeCompare(b.cid));
   }
 
+  /**
+   * 本方 public 扩员候选（后端 eligibleGuestCids 的本地近似；同组、同地点、无频道、非自己，
+   * group=0 单人组无成员）：
+   * - contact（sameTimer=true）：另要求与玩家同一 timer（邀请者侧按当前组/时钟选人）；
+   * - confirm（sameTimer=false）：不比 timer——应答步 setup 已把玩家 timer 置为当前时钟，
+   *   原组成员仍持原 timer，按同时钟比会把本地成员全过滤掉。
+   */
+  function publicMemberCandidatesOf(state, { sameTimer = true } = {}) {
+    const characters = state?.characters;
+    const playerCid = playerCidOf(state);
+    if (playerCid === null || characters === null || typeof characters !== "object") return [];
+    const self = characters[playerCid];
+    if (self === null || typeof self !== "object") return [];
+    const group = terminalValue(self, "group");
+    const locationName = terminalValue(self.location, "name");
+    const timer = terminalValue(self, "timer") ?? null;
+    if (typeof group !== "number" || group === 0 || typeof locationName !== "string") return [];
+    return Object.entries(characters)
+      .filter(([cid, tree]) => {
+        if (cid === playerCid || tree === null || typeof tree !== "object") return false;
+        if (terminalValue(tree, "group") !== group) return false;
+        if (terminalValue(tree.location, "name") !== locationName) return false;
+        if (sameTimer && (terminalValue(tree, "timer") ?? null) !== timer) return false;
+        return (terminalValue(tree, "channel") ?? null) === null;
+      })
+      .map(([cid, tree]) => ({
+        cid,
+        name: typeof terminalValue(tree, "name") === "string" ? terminalValue(tree, "name") : cid,
+      }))
+      .sort((a, b) => a.cid.localeCompare(b.cid));
+  }
+
+  /** 扩员 mode 下拉（private 缺省 / public 同组扩员）。 */
+  function inviteModeSelect() {
+    const sel = el("select", "invite-mode");
+    for (const [value, label] of [["private", "private（不扩员）"], ["public", "public（同组扩员）"]]) {
+      const opt = el("option", null, label);
+      opt.value = value;
+      sel.appendChild(opt);
+    }
+    sel.value = "private";
+    return sel;
+  }
+
+  /**
+   * mode 下拉 + public 扩员勾选区：private 时勾选区隐藏且不渲染候选（不产出 publicCids）；
+   * public 时列本方候选（sameTimer 决定是否按同时钟过滤；全不选 = 缺省全员）。
+   */
+  function inviteModePicker({ sameTimer = true } = {}) {
+    const modeSel = inviteModeSelect();
+    const host = el("span", "contact-public");
+    host.style.display = "none";
+    /** 当前 public 勾选的 CID（private 或未渲染 = 空） */
+    let readSelected = () => [];
+    const renderPublic = () => {
+      host.textContent = "";
+      host.style.display = "none";
+      readSelected = () => [];
+      if (modeSel.value !== "public") return;
+      host.style.display = "";
+      const candidates = publicMemberCandidatesOf(getState?.() ?? null, { sameTimer });
+      if (candidates.length === 0) {
+        host.appendChild(
+          el(
+            "span",
+            "muted contact-empty",
+            `本方没有可公开的成员（${sameTimer ? "需同组、同地、同时钟、无频道" : "需同组、同地、无频道"}）`,
+          ),
+        );
+        return;
+      }
+      const boxes = [];
+      for (const candidate of candidates) {
+        const wrap = el("label", "contact-target");
+        const box = el("input");
+        box.type = "checkbox";
+        box.value = candidate.cid;
+        wrap.append(box, document.createTextNode(`${candidate.name}（${candidate.cid}）`));
+        host.appendChild(wrap);
+        boxes.push(box);
+      }
+      readSelected = () => boxes.filter((box) => box.checked).map((box) => box.value);
+    };
+    modeSel.onchange = renderPublic;
+    renderPublic();
+    return {
+      modeSel,
+      host,
+      mode: () => (modeSel.value === "public" ? "public" : "private"),
+      publicCids: () => readSelected(),
+    };
+  }
+
   /** 挂断按钮可见性（仅持频道角色；无频道隐藏并禁用）。 */
   function refreshChannelActions() {
     if (!leaveBtn) return;
@@ -194,9 +294,9 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     switch (m.type) {
       case "gm_request": return "GM 请求";
       case "leave": return "挂断";
-      case "contact": return `联系（${m.tool}）${m.targets.join("、")}`;
+      case "contact": return `联系（${m.tool}）${m.targets.join("、")}${m.mode === "public" ? "（public）" : ""}`;
       case "wake": return `唤醒（${m.target}）`;
-      case "confirm": return "确认";
+      case "confirm": return `确认（${m.mode ?? "private"}）`;
       default: return m.type;
     }
   }
@@ -285,7 +385,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     return sel;
   }
 
-  /** 联系/记录关系需要参数：在标记行展开小表单，确定后加标记/条目并收起。 */
+  /** 联系/确认/唤醒/记录关系需要参数：在标记行展开小表单，确定后加标记/条目并收起。 */
   function openMarkerForm(kind) {
     if (!markerFormEl) return;
     markerFormEl.textContent = "";
@@ -329,6 +429,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       }
       toolSel.value = tools[0].name;
       const targetHost = el("span", "contact-targets");
+      const modePicker = inviteModePicker();
       const ok = el("button", "act marker-btn", "添加");
       /** 当前工具下勾选的目标（knownChars 顺序） */
       const targetBoxes = [];
@@ -368,7 +469,10 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       ok.onclick = () => {
         const targets = selectedTargets();
         if (targets.length === 0) return;
-        addMarker({ type: "contact", tool: toolSel.value, targets });
+        const marker = { type: "contact", tool: toolSel.value, targets, mode: modePicker.mode() };
+        const publicCids = modePicker.publicCids();
+        if (marker.mode === "public" && publicCids.length > 0) marker.publicCids = publicCids;
+        addMarker(marker);
         close();
       };
       const cancel = el("button", "act marker-btn", "取消");
@@ -378,10 +482,34 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
         toolSel,
         el("span", "muted", "对象（可多选）："),
         targetHost,
+        el("span", "muted", "扩员："),
+        modePicker.modeSel,
+        modePicker.host,
         ok,
         cancel,
       );
       renderTargets(tools[0]);
+    } else if (kind === "confirm") {
+      // 应答步 setup 已把玩家 timer 置为当前时钟，原组成员仍是原 timer；不比 timer
+      const modePicker = inviteModePicker({ sameTimer: false });
+      const ok = el("button", "act marker-btn", "确定");
+      ok.onclick = () => {
+        const marker = { type: "confirm", mode: modePicker.mode() };
+        const publicCids = modePicker.publicCids();
+        if (marker.mode === "public" && publicCids.length > 0) marker.publicCids = publicCids;
+        addMarker(marker);
+        close();
+      };
+      const cancel = el("button", "act marker-btn", "取消");
+      cancel.onclick = close;
+      markerFormEl.append(
+        el("span", "muted", "确认接受（拒绝则不立标记）"),
+        el("span", "muted", "本方扩员："),
+        modePicker.modeSel,
+        modePicker.host,
+        ok,
+        cancel,
+      );
     } else if (kind === "wake") {
       const candidates = wakeCandidatesOf(getState?.() ?? null);
       const cancel = el("button", "act marker-btn", "取消");
@@ -569,9 +697,9 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     // 主控面板 · 标记区：chips（可移除）+ 标记按钮；挂断仅频道持有者可见，联系展开参数小表单
     const markerBar = el("div", "marker-bar");
     const markerBtns = el("span", "marker-btns");
-    for (const [type, label] of [["gm_request", "GM 请求"], ["confirm", "确认"]]) {
+    for (const [type, label] of [["gm_request", "GM 请求"], ["confirm", "确认…"]]) {
       const b = el("button", "act marker-btn", label);
-      b.onclick = () => addMarker({ type });
+      b.onclick = () => (type === "confirm" ? openMarkerForm("confirm") : addMarker({ type }));
       markerBtns.appendChild(b);
       if (type !== "gm_request") conflictMarkerButtons.push(b);
     }

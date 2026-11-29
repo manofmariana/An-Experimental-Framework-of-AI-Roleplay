@@ -325,6 +325,10 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
       callsText("character:C1002", 3).includes("@C1001 正在通过「电话」联系你"),
       "应答步激活注入被联系通知（邀请者 @C1001、途径「电话」）",
     );
+    assert.ok(
+      callsText("character:C1002", 3).includes("对方以 private 模式发起"),
+      "缺省 mode = private 随待答邀请进入应答激活提示词",
+    );
 
     // 玩家行动（seq5）→ 周期完成 X=1 → 周期末 GM（seq6，覆盖三人）→ 全部推远到 15
     // → t=15 组弹出：C1001（先攻 25，seq7）→ C1002（12，seq8）→ 停等玩家

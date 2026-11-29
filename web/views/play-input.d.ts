@@ -28,7 +28,16 @@ export interface PlayInputView {
   refreshChannelActions: () => void;
   setEnabled: (can: boolean) => void;
   pauseOptionsPayload: () => { everyStep: boolean; beforeGm: boolean; afterGm: boolean; afterProse: boolean };
-  getMarkers: () => readonly { type: string; target?: string; tool?: string; targets?: string[] }[];
+  getMarkers: () => readonly {
+    type: string;
+    target?: string;
+    tool?: string;
+    targets?: string[];
+    /** contact/confirm 扩员模式（缺省 private） */
+    mode?: "private" | "public";
+    /** public 扩员白名单（省略 = 本方全部合格成员） */
+    publicCids?: string[];
+  }[];
   setActionSelected: (selected: boolean) => void;
 }
 

@@ -5,8 +5,12 @@
  * - name/impression 皆空 → buildPayload 返回 null（契约：至少其一）；
  * - 删除条目 → 不再进包；clearAfterSend 清空条目；
  * - 联系表单：工具下拉只列玩家角色树 tools，目标候选只显示选中工具 list 内的 knownChars，
- *   payload marker = {type:"contact", tool, targets}，marker chip 显示工具名；
- * - 玩家无工具 / 工具 list 为空 → 空态与禁用添加，不产出 marker。
+ *   payload marker = {type:"contact", tool, targets, mode}，marker chip 显示工具名；
+ * - 联系/确认表单的扩员 mode（缺省 private；public 列本方同组同地、无频道成员，
+ *   contact 另要求同时钟、confirm 不比 timer；勾选 = publicCids，全不选 = 省略），
+ *   private 时 public 区不渲染、不产出 publicCids；
+ * - 确认小表单：确定才立 {type:"confirm", mode}（取消 = 拒绝不立标记），chip 显示 mode；
+ * - 玩家无工具 / 工具 list 为空 / 单人组无公开成员 → 空态与禁用添加，不产出非法 marker。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -219,6 +223,31 @@ function targetBoxes(form: FakeEl): FakeEl[] {
   return walk(form).filter((n) => n.tag === "input" && n.type === "checkbox");
 }
 
+/** 联系表单的目标候选 checkbox（只取 .contact-targets 区，与 public 扩员区分开）。 */
+function contactTargetBoxes(form: FakeEl): FakeEl[] {
+  const host = walk(form).find((n) => n.className === "contact-targets")!;
+  return walk(host).filter((n) => n.tag === "input" && n.type === "checkbox");
+}
+
+/** 扩员 mode 下拉（联系/确认表单共用 class）。 */
+function modeSelect(form: FakeEl): FakeEl {
+  const sel = walk(form).find((n) => n.tag === "select" && n.className === "invite-mode");
+  assert.ok(sel, "未找到扩员 mode 下拉");
+  return sel;
+}
+
+/** public 扩员区容器。 */
+function publicHost(form: FakeEl): FakeEl {
+  const host = walk(form).find((n) => n.className === "contact-public");
+  assert.ok(host, "未找到 public 扩员区");
+  return host;
+}
+
+/** public 扩员候选人 checkbox（按渲染顺序）。 */
+function publicBoxes(form: FakeEl): FakeEl[] {
+  return walk(publicHost(form)).filter((n) => n.tag === "input" && n.type === "checkbox");
+}
+
 describe("play-input 关系记录区（relations 组装进决策包）", () => {
   it("添加条目并填 name/impression → buildPayload 组装 relations（与 NPC 输出契约同构）", () => {
     const { view, root } = makeView();
@@ -318,7 +347,7 @@ describe("play-input 联系表单（工具下拉 + 工具 list 目标过滤）",
     const pkg = JSON.parse(view.buildPayload()!) as {
       markers?: { type: string; tool?: string; targets?: string[] }[];
     };
-    assert.deepEqual(pkg.markers, [{ type: "contact", tool: "远程开门", targets: ["C1003"] }]);
+    assert.deepEqual(pkg.markers, [{ type: "contact", tool: "远程开门", targets: ["C1003"], mode: "private" }]);
 
     // marker chip 显示工具名
     const chip = walk(root).find((n) => n.className === "marker-chip")!;
@@ -371,7 +400,7 @@ describe("play-input 联系表单（工具下拉 + 工具 list 目标过滤）",
     await view.refreshCids();
 
     const form = openContact(root);
-    assert.equal(walk(form).filter((n) => n.tag === "option").length, 1, "工具本身仍在下拉里");
+    assert.equal(walk(form).find((n) => n.tag === "select")!.children.filter((n) => n.tag === "option").length, 1, "工具本身仍在下拉里");
     assert.deepEqual(targetBoxes(form), [], "list 为空 = 无候选");
     assert.ok(walk(form).some((n) => n.textContent === "该工具没有可联系的对象"));
     assert.equal(findByText(form, "添加").disabled, true, "无候选时添加禁用");
@@ -469,5 +498,231 @@ describe("挂断按钮（仅玩家持频道时可见/可用）", () => {
     view.setActionSelected(true);
     assert.equal(btn.disabled, true);
     assert.ok(!walk(root).some((n) => n.textContent === "离开"), "通用离开按钮已移除");
+  });
+});
+
+describe("联系/确认扩员 mode（private/public 与 publicCids）", () => {
+  /** 玩家组 1；contact 口径合格 = C1002/C1007；confirm 口径不比 timer，另含 C1003。 */
+  function groupState(): Record<string, unknown> {
+    return makeState({
+      characters: {
+        C0: {
+          isPlayer: true,
+          group: 1,
+          location: "loc_A",
+          timer: 60,
+          tools: [{ name: "电话", list: ["C1001"] }],
+        },
+        C1001: { group: 0, location: "loc_B", timer: null }, // 目标：异组异地
+        C1002: { name: "乙", group: 1, location: "loc_A", timer: 60 }, // 可公开
+        C1003: { group: 1, location: "loc_A", timer: 61 }, // 时钟不同 → contact 排除（confirm 保留）
+        C1004: { group: 1, location: "loc_A", timer: 60, channel: 7 }, // 持频道 → 排除
+        C1005: { group: 1, location: "loc_B", timer: 60 }, // 异地 → 排除
+        C1006: { group: 2, location: "loc_A", timer: 60 }, // 异组 → 排除
+        C1007: { name: "丁", group: 1, location: "loc_A", timer: 60 }, // 可公开
+      },
+    });
+  }
+
+  function confirmButton(root: FakeEl): FakeEl {
+    return findByText(root, "确认…");
+  }
+
+  function openConfirm(root: FakeEl): FakeEl {
+    confirmButton(root).onclick!();
+    return walk(root).find((n) => n.className === "marker-form")!;
+  }
+
+  it("联系表单默认 private：marker 带 mode:\"private\"，public 区隐藏且无候选", async () => {
+    const { view, root } = makeView(groupState(), KNOWN_CHARS);
+    await view.refreshCids();
+    const form = openContact(root);
+
+    assert.equal(modeSelect(form).value, "private", "缺省 private");
+    assert.equal(publicHost(form).style.display, "none", "private 时 public 区隐藏");
+    assert.deepEqual(publicBoxes(form), [], "private 时不渲染扩员候选");
+    assert.deepEqual(contactTargetBoxes(form).map((n) => n.value), ["C1001"], "目标列表不受扩员区影响");
+
+    contactTargetBoxes(form)[0]!.checked = true;
+    contactTargetBoxes(form)[0]!.onchange!();
+    findByText(form, "添加").onclick!();
+    fillBlocks(root);
+
+    const pkg = JSON.parse(view.buildPayload()!) as { markers?: unknown };
+    assert.deepEqual(pkg.markers, [{ type: "contact", tool: "电话", targets: ["C1001"], mode: "private" }]);
+    const chip = walk(root).find((n) => n.className === "marker-chip")!;
+    assert.ok(chip.textContent.startsWith("联系（电话）C1001"), `chip 文案：${chip.textContent}`);
+  });
+
+  it("contact public：只列本方同组同地同时钟无频道成员；勾选 → publicCids，不勾 → 省略", async () => {
+    const { view, root } = makeView(groupState(), KNOWN_CHARS);
+    await view.refreshCids();
+    const form = openContact(root);
+    const sel = modeSelect(form);
+    sel.value = "public";
+    sel.onchange!();
+
+    assert.equal(publicHost(form).style.display, "");
+    assert.deepEqual(publicBoxes(form).map((n) => n.value), ["C1002", "C1007"], "同组/同地/同时钟/无频道/非自己");
+
+    // 勾选其一 → publicCids 只含勾选项
+    publicBoxes(form)[1]!.checked = true;
+    contactTargetBoxes(form)[0]!.checked = true;
+    contactTargetBoxes(form)[0]!.onchange!();
+    findByText(form, "添加").onclick!();
+    fillBlocks(root);
+    assert.deepEqual(JSON.parse(view.buildPayload()!).markers, [
+      { type: "contact", tool: "电话", targets: ["C1001"], mode: "public", publicCids: ["C1007"] },
+    ]);
+    assert.ok(walk(root).find((n) => n.className === "marker-chip")!.textContent.startsWith("联系（电话）C1001（public）"));
+
+    // 重开：public 但全不选 → 省略 publicCids（缺省全员），不产出空数组
+    view.clearAfterSend();
+    const form2 = openContact(root);
+    const sel2 = modeSelect(form2);
+    sel2.value = "public";
+    sel2.onchange!();
+    contactTargetBoxes(form2)[0]!.checked = true;
+    contactTargetBoxes(form2)[0]!.onchange!();
+    findByText(form2, "添加").onclick!();
+    fillBlocks(root);
+    const markers = JSON.parse(view.buildPayload()!).markers as Record<string, unknown>[];
+    assert.equal(markers.length, 1);
+    assert.equal(markers[0]!.mode, "public");
+    assert.equal("publicCids" in markers[0]!, false, "不勾选 = 省略 publicCids");
+  });
+
+  it("public 切回 private：扩员区隐藏、勾选清空，marker 不带 publicCids", async () => {
+    const { view, root } = makeView(groupState(), KNOWN_CHARS);
+    await view.refreshCids();
+    const form = openContact(root);
+    const sel = modeSelect(form);
+    sel.value = "public";
+    sel.onchange!();
+    publicBoxes(form)[0]!.checked = true;
+
+    sel.value = "private";
+    sel.onchange!();
+    assert.equal(publicHost(form).style.display, "none");
+    assert.deepEqual(publicBoxes(form), []);
+
+    contactTargetBoxes(form)[0]!.checked = true;
+    contactTargetBoxes(form)[0]!.onchange!();
+    findByText(form, "添加").onclick!();
+    fillBlocks(root);
+    assert.deepEqual(JSON.parse(view.buildPayload()!).markers, [
+      { type: "contact", tool: "电话", targets: ["C1001"], mode: "private" },
+    ]);
+  });
+
+  it("确认表单默认 private：确定才立 {type:\"confirm\", mode}，取消 = 拒绝不立标记", () => {
+    const { view, root } = makeView(groupState());
+    fillBlocks(root);
+    const form = openConfirm(root);
+    assert.equal(modeSelect(form).value, "private");
+    assert.equal(publicHost(form).style.display, "none");
+    assert.equal(JSON.parse(view.buildPayload()!).markers, undefined, "打开表单本身不立标记");
+
+    findByText(form, "取消").onclick!();
+    assert.equal(JSON.parse(view.buildPayload()!).markers, undefined, "取消 = 拒绝，不立标记");
+
+    const form2 = openConfirm(root);
+    findByText(form2, "确定").onclick!();
+    assert.deepEqual(JSON.parse(view.buildPayload()!).markers, [{ type: "confirm", mode: "private" }]);
+    assert.ok(walk(root).some((n) => n.className === "marker-chip" && n.textContent.startsWith("确认（private）")));
+  });
+
+  it("确认 public：勾选本方成员 → publicCids；chip 显示 mode", () => {
+    const { view, root } = makeView(groupState());
+    fillBlocks(root);
+    const form = openConfirm(root);
+    const sel = modeSelect(form);
+    sel.value = "public";
+    sel.onchange!();
+
+    assert.deepEqual(publicBoxes(form).map((n) => n.value), ["C1002", "C1003", "C1007"], "确认不比 timer，只按同组/同地/无频道过滤");
+    publicBoxes(form)[0]!.checked = true;
+    findByText(form, "确定").onclick!();
+
+    assert.deepEqual(JSON.parse(view.buildPayload()!).markers, [
+      { type: "confirm", mode: "public", publicCids: ["C1002"] },
+    ]);
+    assert.ok(walk(root).find((n) => n.className === "marker-chip")!.textContent.startsWith("确认（public）"));
+  });
+
+  it("确认候选不比 timer：玩家 timer 已被 setup 置为 clock，仍列出原组同地成员", () => {
+    // 应答步 setup 把玩家 timer 置为当前时钟 5；原组成员仍持原 timer 60
+    const state = makeState({
+      characters: {
+        C0: {
+          isPlayer: true,
+          group: 1,
+          location: "loc_A",
+          timer: 5,
+          tools: [{ name: "电话", list: ["C1001"] }],
+        },
+        C1001: { group: 0, location: "loc_B", timer: null }, // 目标
+        C1002: { name: "乙", group: 1, location: "loc_A", timer: 60 }, // 原组同地 → 应列出
+        C1007: { name: "丁", group: 1, location: "loc_A", timer: 60 }, // 原组同地 → 应列出
+        C1008: { group: 1, location: "loc_A", timer: 60, channel: 4 }, // 持频道 → 仍排除
+      },
+    });
+    const { view, root } = makeView(state, KNOWN_CHARS);
+    fillBlocks(root);
+
+    // contact 口径不变：玩家 timer=5 与成员 60 不同 → 无公开候选
+    const contactForm = openContact(root);
+    const contactMode = modeSelect(contactForm);
+    contactMode.value = "public";
+    contactMode.onchange!();
+    assert.deepEqual(publicBoxes(contactForm), [], "contact 仍按同时钟过滤");
+    findByText(contactForm, "取消").onclick!();
+
+    // confirm 口径：同组 + 同地 + 无频道 + 非自己（不比 timer），不受玩家当前 clock 影响
+    const form = openConfirm(root);
+    const sel = modeSelect(form);
+    sel.value = "public";
+    sel.onchange!();
+    assert.deepEqual(publicBoxes(form).map((n) => n.value), ["C1002", "C1007"], "确认表单仍列出原组成员");
+    publicBoxes(form)[1]!.checked = true;
+    findByText(form, "确定").onclick!();
+    assert.deepEqual(JSON.parse(view.buildPayload()!).markers, [
+      { type: "confirm", mode: "public", publicCids: ["C1007"] },
+    ]);
+  });
+
+  it("单人组（group=0）无公开成员：public 区空态，marker 不产出 publicCids", async () => {
+    const state = makeState({
+      characters: {
+        C0: {
+          isPlayer: true,
+          group: 0,
+          location: "loc_A",
+          timer: 60,
+          tools: [{ name: "电话", list: ["C1001"] }],
+        },
+        C1001: { group: 0, location: "loc_A", timer: 60 },
+      },
+    });
+    const { view, root } = makeView(state, KNOWN_CHARS);
+    await view.refreshCids();
+    const form = openContact(root);
+    const sel = modeSelect(form);
+    sel.value = "public";
+    sel.onchange!();
+
+    assert.deepEqual(publicBoxes(form), []);
+    assert.ok(
+      walk(form).some((n) => n.className === "muted contact-empty" && n.textContent.includes("本方没有可公开的成员")),
+      "应显示无公开成员空态",
+    );
+
+    contactTargetBoxes(form)[0]!.checked = true;
+    contactTargetBoxes(form)[0]!.onchange!();
+    findByText(form, "添加").onclick!();
+    fillBlocks(root);
+    assert.deepEqual(JSON.parse(view.buildPayload()!).markers, [
+      { type: "contact", tool: "电话", targets: ["C1001"], mode: "public" },
+    ]);
   });
 });

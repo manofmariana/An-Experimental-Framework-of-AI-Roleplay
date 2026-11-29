@@ -1152,7 +1152,14 @@ export class GameSession {
         truth,
         proseWindowTurns: this.proseWindowTurns,
         ...(invitation !== undefined
-          ? { invitation: { kind: invitation.kind ?? "contact", inviter: invitation.inviter, tool: invitation.tool } }
+          ? {
+              invitation: {
+                kind: invitation.kind ?? "contact",
+                inviter: invitation.inviter,
+                tool: invitation.tool,
+                ...(invitation.mode !== undefined ? { mode: invitation.mode } : {}),
+              },
+            }
           : {}),
       },
     );

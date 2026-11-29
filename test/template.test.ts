@@ -96,4 +96,24 @@ describe("出厂模板 × 占位符目录（data/assets/{包}/prompts/）", () =
     });
     validatePlaceholders(catalog, { template: sys.template, registry: sys.tagRegistry });
   });
+
+  it("character.decision 的 contact/confirm 示例带扩员 mode 与 publicCids 说明", () => {
+    const text = loadTemplate("character.decision", Object.keys(catalog), FACTORY_PROMPTS_DIR)
+      .modules.map((m) => m.content)
+      .join("\n");
+
+    // contact：邀请者侧 mode 示例 + publicCids（省略 = 合格成员全员）
+    assert.ok(text.includes('"type":"contact","tool":"电话","targets":["<CID_甲>"],"mode":"private"'), "contact 示例带 mode");
+    assert.ok(text.includes("`publicCids`"), "public 可用 publicCids 指定子集");
+    assert.ok(text.includes("只管邀请者这一侧"), "contact 的 mode 只影响邀请者一侧");
+
+    // confirm：应答者侧 mode 示例；双方各自独立
+    assert.ok(text.includes('"type":"confirm","mode":"private"'), "confirm 示例带 mode");
+    assert.ok(text.includes("双方的 mode 各自独立，只影响自己那一组"), "两侧 mode 互不影响");
+    assert.ok(text.includes("（`publicCids` 可指定子集，省略 = 该组全部合格成员）"), "publicCids 缺省 = 全员");
+
+    // 思维链补扩员判断
+    assert.ok(text.includes("是否公开本方同组"));
+    assert.ok(text.includes("自己这一侧的 private/public"));
+  });
 });

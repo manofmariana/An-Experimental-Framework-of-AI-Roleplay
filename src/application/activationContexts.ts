@@ -68,7 +68,7 @@ import {
   speechEntryTagsOf,
   type WorkingSetEntry,
 } from "../truth/workingSet.js";
-import { minutesToText, type AdjudicationPackage } from "../types.js";
+import { minutesToText, type AdjudicationPackage, type InvitationMode } from "../types.js";
 import { characterEvalScope } from "../vars/systemChar.js";
 import { readWorldTime, renderTimeHeader } from "../vars/systemWorld.js";
 import { resolveAttachTags } from "../vars/template.js";
@@ -87,7 +87,9 @@ export interface ProjectionInput {
   truth: TruthStores;
   proseWindowTurns: number;
   /** 邀请应答激活的待答邀请（incoming_contact/incoming_wake 注入；character 读者；常规激活省略） */
-  invitation?: { kind?: "contact" | "wake"; inviter: string; tool: string } | undefined;
+  invitation?:
+    | { kind?: "contact" | "wake"; inviter: string; tool: string; mode?: InvitationMode }
+    | undefined;
   /** 本轮待裁决言行（GM 读者 working_set；无读者过滤 renderScene 产出） */
   sceneText?: string | undefined;
   /** 本轮行动者 → 行动时所在组（GM 读者 prose_window 连续场景滑窗过滤输入） */
@@ -444,9 +446,14 @@ class Projection implements RenderHost {
       case "incoming_contact": {
         if (reader.kind !== "character" || input.invitation == null) return [];
         if (input.invitation.kind === "wake") return [];
+        const mode = input.invitation.mode ?? "private";
+        const modeNote =
+          mode === "public"
+            ? "，邀请者一侧同组同地同时钟的成员也可能一并加入通话"
+            : "，只邀请你一人";
         return [
           e(
-            `@${input.invitation.inviter} 正在通过「${input.invitation.tool}」联系你。接受：输出 {"type":"confirm"} 标记（本轮输出即你的首轮回复）；拒绝：不立标记，在 dialogue 或 action 中说明理由`,
+            `@${input.invitation.inviter} 正在通过「${input.invitation.tool}」联系你（对方以 ${mode} 模式发起${modeNote}）。接受：输出 {"type":"confirm"} 标记（本轮输出即你的首轮回复；可选 "mode":"private"|"public" 决定你这一侧是否带本方同组成员——缺省 private，public 时可用 "publicCids" 指定、省略 = 全员）；拒绝：不立标记，在 dialogue 或 action 中说明理由`,
           ),
         ];
       }
