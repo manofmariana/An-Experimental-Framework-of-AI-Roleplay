@@ -112,7 +112,7 @@
     ]
   },
   "incoming_contact": {
-    "description": "待答邀请通知（邀请者 + 途径 + 接受/拒绝方式）",
+    "description": "待答邀请通知（邀请者 + 通过哪个工具联系 + 接受/拒绝方式）",
     "source": "incoming_contact",
     "segments": [
       {

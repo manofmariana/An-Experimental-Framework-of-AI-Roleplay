@@ -1,8 +1,13 @@
 /**
  * 游玩页输入区 view：
  * 模式页签（主控/上帝）+ 主控面板（三块结构化输入「台词/行动/内心含意图」+ 五标记区
- * chips + 参数小表单 + 关系记录区 relations 条目行：目标 CID + name/impression + 写作指令槽）
+ * chips + 参数小表单（召回/联系/记录关系）+ 关系记录区 relations 条目行：
+ * 目标 CID + name/impression + 写作指令槽）
  * + 上帝面板（上帝指令槽 + 写作指令槽）+ 暂停选项行。两模式各带独立写作指令槽。
+ *
+ * 联系表单从玩家角色树的 tools 取工具：工具下拉只列玩家角色的工具，目标候选 =
+ * 选中工具 list 内的 knownChars（排除自己），产出 {type:"contact", tool, targets}；
+ * 玩家没有工具 / 工具 list 无可联系对象时给空态且不产出标记。
  *
  * 状态所有权：本 view 持有 transient UI 态——markers 与 relations 草稿 / knownChars（CID 下拉数据源）/
  * blockEls / directiveEls / pauseState（localStorage 跨会话持久化）。reset 规则与 busy 语义见 play.js 头注。
@@ -21,13 +26,14 @@ const PAUSE_STORAGE_KEY = "ofair-pause-options";
  * @param {(tag: string, className?: string|null, text?: string) => any} deps.el
  * @param {(path: string) => Promise<any>} deps.api GET JSON 助手
  * @param {() => {runId: string|null, worldSetId: string}} deps.getCharsIdentity CID 数据源身份（store runId + 世界包选择器当前值）
+ * @param {() => any} deps.getState 当前 store 快照（玩家角色树 tools 的唯一数据源）
  * @param {() => void} deps.onInputChange 输入/标记变化（play.js 重算发送按钮）
  * @param {() => void} [deps.onMarkersChange] 标记集合变化（play.js 重算动作面板互斥）
  * @param {() => void} deps.onEnter Enter 发送
  * @param {(mode: "god"|"writing", text: string, key: string) => void} deps.onDirective 指令发送（上帝/写作；key = 槽位唯一键；play.js 接线 directive 命令，成功清空对应槽）
  * @param {() => void} deps.onPauseChanged 暂停选项变更（play.js 下发 pause_options）
  */
-export function createPlayInput({ el, api, getCharsIdentity, onInputChange, onEnter, onDirective, onPauseChanged, onMarkersChange }) {
+export function createPlayInput({ el, api, getCharsIdentity, getState, onInputChange, onEnter, onDirective, onPauseChanged, onMarkersChange }) {
   /** 三块输入元素 {dialogue, action, inner}（mount 后非空） */
   let blockEls = null;
   /** 指令输入元素（槽位键 → input；mount 后非空；写作指令两槽 = "writing"（主控面板）与 "god_writing"（上帝面板）） */
@@ -63,6 +69,55 @@ export function createPlayInput({ el, api, getCharsIdentity, onInputChange, onEn
   }
 
   // -------------------------------------------------------------------------
+  // 玩家角色树读取：联系表单的工具与可达目标（末端外壳形态；缺失/空一律按空处理）
+  // -------------------------------------------------------------------------
+
+  /** 末端外壳的值（{value, tags}；缺键/非外壳 = undefined）。 */
+  function terminalValue(node, key) {
+    if (node === null || typeof node !== "object") return undefined;
+    const terminal = node[key];
+    if (terminal === null || typeof terminal !== "object") return undefined;
+    return Object.hasOwn(terminal, "value") ? terminal.value : undefined;
+  }
+
+  /** CID 归一化（去掉可选的 @ 前缀，与后端同口径）。 */
+  function normalizeCid(cid) {
+    return cid.startsWith("@") ? cid.slice(1) : cid;
+  }
+
+  /** 玩家操控角色 CID：status.playerCid 优先，否则 isPlayer 末端；都没有 = null。 */
+  function playerCidOf(state) {
+    const statusCid = state?.status?.playerCid;
+    if (typeof statusCid === "string" && statusCid !== "") return statusCid;
+    const characters = state?.characters;
+    if (characters === null || typeof characters !== "object") return null;
+    for (const [cid, tree] of Object.entries(characters)) {
+      if (terminalValue(tree, "isPlayer") === true) return cid;
+    }
+    return null;
+  }
+
+  /** 玩家角色树 tools 的可联系工具 [{name, list}]（元素 = {name, methods, list} 三末端外壳）。 */
+  function playerToolsOf(state) {
+    const characters = state?.characters;
+    const cid = playerCidOf(state);
+    if (cid === null || characters === null || typeof characters !== "object") return [];
+    const tree = characters[cid];
+    const tools = tree !== null && typeof tree === "object" ? tree.tools : undefined;
+    if (!Array.isArray(tools)) return [];
+    const result = [];
+    for (const item of tools) {
+      if (item === null || typeof item !== "object") continue;
+      const rawName = terminalValue(item, "name");
+      if (typeof rawName !== "string" || rawName.trim() === "") continue;
+      const rawList = terminalValue(item, "list");
+      const list = Array.isArray(rawList) ? rawList.filter((entry) => typeof entry === "string") : [];
+      result.push({ name: rawName.trim(), list });
+    }
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
   // 标记区：结构化指令位，即抛；GM 请求与离开互斥（UI 层先挡）
   // -------------------------------------------------------------------------
 
@@ -71,7 +126,7 @@ export function createPlayInput({ el, api, getCharsIdentity, onInputChange, onEn
       case "gm_request": return "GM 请求";
       case "leave": return "离开";
       case "recall": return `召回 ${m.target}`;
-      case "contact": return `联系（${m.channel}）${m.targets.join("、")}`;
+      case "contact": return `联系（${m.tool}）${m.targets.join("、")}`;
       case "confirm": return "确认";
       default: return m.type;
     }
@@ -193,21 +248,81 @@ export function createPlayInput({ el, api, getCharsIdentity, onInputChange, onEn
       cancel.onclick = close;
       markerFormEl.append(el("span", "muted", "召回目标："), sel, ok, cancel);
     } else if (kind === "contact") {
-      const channel = el("input");
-      channel.type = "text";
-      channel.placeholder = "途径（如 电话）";
-      const sel = cidSelect(true);
+      const state = getState?.() ?? null;
+      const tools = playerToolsOf(state);
+      if (tools.length === 0) {
+        const cancel = el("button", "act marker-btn", "取消");
+        cancel.onclick = close;
+        markerFormEl.append(
+          el("span", "muted contact-empty", "你没有可用的联系方式工具（角色 tools 为空），无法发起联系"),
+          cancel,
+        );
+        return;
+      }
+      const playerCid = playerCidOf(state);
+      const selfCids = new Set(playerCid === null ? [] : [normalizeCid(playerCid)]);
+      const toolByName = new Map(tools.map((tool) => [tool.name, tool]));
+      const toolSel = el("select");
+      for (const tool of tools) {
+        const opt = el("option", null, tool.name);
+        opt.value = tool.name;
+        toolSel.appendChild(opt);
+      }
+      toolSel.value = tools[0].name;
+      const targetHost = el("span", "contact-targets");
       const ok = el("button", "act marker-btn", "添加");
-      ok.onclick = () => {
-        const targets = [...sel.selectedOptions].map((o) => o.value);
-        if (channel.value.trim() && targets.length > 0) {
-          addMarker({ type: "contact", channel: channel.value.trim(), targets });
-          close();
+      /** 当前工具下勾选的目标（knownChars 顺序） */
+      const targetBoxes = [];
+      const selectedTargets = () => targetBoxes.filter((box) => box.checked).map((box) => box.value);
+      const syncAddState = () => {
+        ok.disabled = selectedTargets().length === 0;
+      };
+      /** 目标候选 = 选中工具 list 内的 knownChars（排除玩家自己；工具 list 为空 = 空态） */
+      const renderTargets = (tool) => {
+        targetHost.textContent = "";
+        targetBoxes.length = 0;
+        const allowed = new Set(tool.list.map(normalizeCid));
+        const candidates = knownChars.filter(
+          (candidate) => allowed.has(normalizeCid(candidate.cid)) && !selfCids.has(normalizeCid(candidate.cid)),
+        );
+        if (candidates.length === 0) {
+          targetHost.appendChild(el("span", "muted contact-empty", "该工具没有可联系的对象"));
+          syncAddState();
+          return;
         }
+        for (const candidate of candidates) {
+          const wrap = el("label", "contact-target");
+          const box = el("input");
+          box.type = "checkbox";
+          box.value = candidate.cid;
+          box.onchange = syncAddState;
+          wrap.append(box, document.createTextNode(`${candidate.name}（${candidate.cid}）`));
+          targetHost.appendChild(wrap);
+          targetBoxes.push(box);
+        }
+        syncAddState();
+      };
+      toolSel.onchange = () => {
+        const tool = toolByName.get(toolSel.value);
+        if (tool !== undefined) renderTargets(tool);
+      };
+      ok.onclick = () => {
+        const targets = selectedTargets();
+        if (targets.length === 0) return;
+        addMarker({ type: "contact", tool: toolSel.value, targets });
+        close();
       };
       const cancel = el("button", "act marker-btn", "取消");
       cancel.onclick = close;
-      markerFormEl.append(el("span", "muted", "途径："), channel, el("span", "muted", "对象（可多选）："), sel, ok, cancel);
+      markerFormEl.append(
+        el("span", "muted", "工具："),
+        toolSel,
+        el("span", "muted", "对象（可多选）："),
+        targetHost,
+        ok,
+        cancel,
+      );
+      renderTargets(tools[0]);
     }
   }
 

@@ -182,6 +182,8 @@ const inputView = createPlayInput({
   api,
   // CID 数据源身份：store runId + 世界包选择器当前值（worldSel 在 renderPlay 建立）
   getCharsIdentity: () => ({ runId: S().runId, worldSetId: worldSel?.value ?? "" }),
+  // 联系表单的工具来源：当前 store 的玩家角色树 tools
+  getState: S,
   onInputChange: () => refreshSend(),
   onMarkersChange: () => actionsView.refresh(),
   onEnter: () => doSend(),

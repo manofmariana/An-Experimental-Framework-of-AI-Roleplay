@@ -5,7 +5,11 @@ export interface PlayInputDeps {
   el: (tag: string, className?: string | null, text?: string) => any;
   api: (path: string) => Promise<any>;
   getCharsIdentity: () => { runId: string | null; worldSetId: string };
+  /** 当前 store 快照（玩家角色树 tools 的唯一数据源） */
+  getState: () => any;
   onInputChange: () => void;
+  /** 标记集合变化（动作面板互斥重算） */
+  onMarkersChange?: () => void;
   onEnter: () => void;
   onDirective: (mode: "god" | "writing", text: string, key: string) => void;
   onPauseChanged: () => void;

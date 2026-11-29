@@ -1,9 +1,12 @@
 /**
  * web/views/play-input.js 单元测试（unit 层）：
- * 无 jsdom——极简 fake element 桩（与 webStateEditor.test.ts 同型），覆盖关系记录区：
+ * 无 jsdom——极简 fake element 桩（与 webStateEditor.test.ts 同型），覆盖关系记录区与联系表单：
  * - 「记录关系…」小表单添加条目（目标选择复用 CID 下拉模式）→ buildPayload 组装进 relations；
  * - name/impression 皆空 → buildPayload 返回 null（契约：至少其一）；
- * - 删除条目 → 不再进包；clearAfterSend 清空条目。
+ * - 删除条目 → 不再进包；clearAfterSend 清空条目；
+ * - 联系表单：工具下拉只列玩家角色树 tools，目标候选只显示选中工具 list 内的 knownChars，
+ *   payload marker = {type:"contact", tool, targets}，marker chip 显示工具名；
+ * - 玩家无工具 / 工具 list 为空 → 空态与禁用添加，不产出 marker。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -22,6 +25,7 @@ class FakeEl {
   type = "";
   placeholder = "";
   title = "";
+  checked = false;
   disabled = false;
   readonly children: FakeEl[] = [];
   style: Record<string, string> = {};
@@ -33,6 +37,7 @@ class FakeEl {
   }
   onclick: ((e?: unknown) => unknown) | null = null;
   oninput: (() => unknown) | null = null;
+  onchange: (() => unknown) | null = null;
   onkeydown: ((e?: unknown) => unknown) | null = null;
   constructor(tag: string) {
     this.tag = tag;
@@ -88,11 +93,75 @@ function findByPlaceholder(root: FakeEl, placeholder: string): FakeEl {
 
 // ---------------------------------------------------------------------------
 
-function makeView() {
+interface FakeTool {
+  name: string;
+  methods?: string[];
+  list: string[];
+}
+
+interface FakeCharacterSpec {
+  isPlayer?: boolean;
+  name?: string;
+  tools?: FakeTool[];
+  /** true = 角色树缺 tools 键（兼容缺失） */
+  missingTools?: boolean;
+}
+
+/** 角色树夹具：tools 元素 = {name, methods, list} 三末端外壳（与单树实例同形）。 */
+function characterTree(cid: string, spec: FakeCharacterSpec = {}): Record<string, unknown> {
+  const tree: Record<string, unknown> = {
+    cid: { value: cid, tags: [] },
+    name: { value: spec.name ?? cid, tags: [] },
+    isPlayer: { value: spec.isPlayer === true, tags: [] },
+  };
+  if (spec.missingTools !== true) {
+    tree.tools = (spec.tools ?? []).map((tool) => ({
+      name: { value: tool.name, tags: [] },
+      methods: { value: tool.methods ?? ["A", "V"], tags: [] },
+      list: { value: tool.list, tags: [] },
+    }));
+  }
+  return tree;
+}
+
+function makeState(options: {
+  playerCid?: string;
+  characters: Record<string, FakeCharacterSpec>;
+}): Record<string, unknown> {
+  const characters: Record<string, unknown> = {};
+  for (const [cid, spec] of Object.entries(options.characters)) {
+    characters[cid] = characterTree(cid, spec);
+  }
+  return {
+    status: options.playerCid === undefined ? null : { playerCid: options.playerCid, denied: [] },
+    characters,
+  };
+}
+
+function defaultState(): Record<string, unknown> {
+  return makeState({ characters: { C0: { isPlayer: true } } });
+}
+
+const KNOWN_CHARS = [
+  { cid: "C1001", name: "甲" },
+  { cid: "C1002", name: "乙" },
+  { cid: "C1003", name: "丙" },
+  { cid: "C1004", name: "丁" },
+];
+
+function makeView(
+  state: Record<string, unknown> = defaultState(),
+  known: { cid: string; name: string }[] = [],
+) {
   const view = createPlayInput({
     el: fakeEl,
-    api: async () => [],
-    getCharsIdentity: () => ({ runId: null, worldSetId: "w" }),
+    // 会话态 CID 取数 = /api/sessions/{runId}/characters（{characters:{cid:{name}}}）；包基线 = 数组
+    api: async (path: string) =>
+      path.startsWith("/api/sessions/")
+        ? { characters: Object.fromEntries(known.map((c) => [c.cid, { name: c.name }])) }
+        : known,
+    getCharsIdentity: () => ({ runId: "r1", worldSetId: "w" }),
+    getState: () => state,
     onInputChange: () => {},
     onEnter: () => {},
     onDirective: () => {},
@@ -117,6 +186,17 @@ function addRelation(root: FakeEl, cid: string): void {
   const sel = walk(form).find((n) => n.tag === "select")!;
   sel.value = cid;
   findByText(form, "添加").onclick!();
+}
+
+/** 打开「联系…」小表单，返回表单容器。 */
+function openContact(root: FakeEl): FakeEl {
+  findByText(root, "联系…").onclick!();
+  return walk(root).find((n) => n.className === "marker-form")!;
+}
+
+/** 表单内目标候选 checkbox（按渲染顺序）。 */
+function targetBoxes(form: FakeEl): FakeEl[] {
+  return walk(form).filter((n) => n.tag === "input" && n.type === "checkbox");
 }
 
 describe("play-input 关系记录区（relations 组装进决策包）", () => {
@@ -171,5 +251,113 @@ describe("play-input 关系记录区（relations 组装进决策包）", () => {
     fillBlocks(root);
     const pkg = JSON.parse(view.buildPayload()!) as { relations?: unknown };
     assert.equal(pkg.relations, undefined);
+  });
+});
+
+describe("play-input 联系表单（工具下拉 + 工具 list 目标过滤）", () => {
+  it("工具下拉只列玩家 tools；目标候选只显示选中工具 list 内的 knownChars；payload = {type, tool, targets}", async () => {
+    const state = makeState({
+      characters: {
+        C0: {
+          isPlayer: true,
+          tools: [
+            { name: "电话", methods: ["A", "V"], list: ["C0", "@C1001", "C1002", "C9999"] },
+            { name: "远程开门", methods: ["A"], list: ["C1003"] },
+          ],
+        },
+        C1001: {},
+        C1002: {},
+        C1003: {},
+        C1004: {},
+      },
+    });
+    const { view, root } = makeView(state, KNOWN_CHARS);
+    await view.refreshCids();
+
+    const form = openContact(root);
+    const toolSel = walk(form).find((n) => n.tag === "select")!;
+    assert.deepEqual(
+      walk(toolSel).filter((n) => n.tag === "option").map((n) => n.value),
+      ["电话", "远程开门"],
+      "工具下拉只列玩家角色树 tools",
+    );
+    // 默认首个工具：list 内 ∩ knownChars，且排除玩家自己；C9999 不在 knownChars、C1004 不在 list
+    assert.deepEqual(targetBoxes(form).map((n) => n.value), ["C1001", "C1002"]);
+
+    // 切换工具 → 目标候选换成该工具 list 的交集
+    toolSel.value = "远程开门";
+    toolSel.onchange!();
+    assert.deepEqual(targetBoxes(form).map((n) => n.value), ["C1003"]);
+
+    const box = targetBoxes(form)[0]!;
+    box.checked = true;
+    box.onchange!();
+    findByText(form, "添加").onclick!();
+    fillBlocks(root);
+
+    const pkg = JSON.parse(view.buildPayload()!) as {
+      markers?: { type: string; tool?: string; targets?: string[] }[];
+    };
+    assert.deepEqual(pkg.markers, [{ type: "contact", tool: "远程开门", targets: ["C1003"] }]);
+
+    // marker chip 显示工具名
+    const chip = walk(root).find((n) => n.className === "marker-chip")!;
+    assert.match(chip.textContent, /联系（远程开门）C1003/);
+  });
+
+  it("status.playerCid 优先于 isPlayer 定位玩家工具", async () => {
+    const state = makeState({
+      playerCid: "C7",
+      characters: {
+        C0: { isPlayer: true },
+        C7: { tools: [{ name: "无线电", list: ["C1001"] }] },
+        C1001: {},
+      },
+    });
+    const { view, root } = makeView(state, KNOWN_CHARS);
+    await view.refreshCids();
+
+    const form = openContact(root);
+    const toolSel = walk(form).find((n) => n.tag === "select")!;
+    assert.deepEqual(walk(toolSel).filter((n) => n.tag === "option").map((n) => n.value), ["无线电"]);
+    assert.deepEqual(targetBoxes(form).map((n) => n.value), ["C1001"]);
+  });
+
+  it("玩家没有工具（缺键或空数组）→ 空态，不产出 marker", async () => {
+    for (const spec of [{ missingTools: true }, { tools: [] }] as FakeCharacterSpec[]) {
+      const state = makeState({ characters: { C0: { isPlayer: true, ...spec }, C1001: {} } });
+      const { view, root } = makeView(state, KNOWN_CHARS);
+      await view.refreshCids();
+
+      const form = openContact(root);
+      assert.equal(walk(form).find((n) => n.tag === "select"), undefined, "无工具时不渲染工具下拉");
+      assert.equal(walk(form).find((n) => n.textContent === "添加"), undefined, "无工具时没有添加入口");
+      assert.ok(
+        walk(form).some((n) => n.className === "muted contact-empty" && n.textContent.includes("没有可用的联系方式工具")),
+        "应显示无工具空态",
+      );
+
+      fillBlocks(root);
+      const pkg = JSON.parse(view.buildPayload()!) as { markers?: unknown };
+      assert.equal(pkg.markers, undefined);
+    }
+  });
+
+  it("工具 list 为空 → 空态且添加按钮禁用，不产出 marker", async () => {
+    const state = makeState({
+      characters: { C0: { isPlayer: true, tools: [{ name: "电话", list: [] }] }, C1001: {} },
+    });
+    const { view, root } = makeView(state, KNOWN_CHARS);
+    await view.refreshCids();
+
+    const form = openContact(root);
+    assert.equal(walk(form).filter((n) => n.tag === "option").length, 1, "工具本身仍在下拉里");
+    assert.deepEqual(targetBoxes(form), [], "list 为空 = 无候选");
+    assert.ok(walk(form).some((n) => n.textContent === "该工具没有可联系的对象"));
+    assert.equal(findByText(form, "添加").disabled, true, "无候选时添加禁用");
+
+    fillBlocks(root);
+    const pkg = JSON.parse(view.buildPayload()!) as { markers?: unknown };
+    assert.equal(pkg.markers, undefined);
   });
 });
