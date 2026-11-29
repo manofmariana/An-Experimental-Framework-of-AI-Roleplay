@@ -546,9 +546,11 @@ export function renderPlay() {
   for (const [cmd, label] of [["state", "状态"], ["events", "事件"]]) {
     const b = el("button", "act", label);
     b.onclick = () => {
-      sideView = cmd; // 切换视图：先用缓存立即渲染，再发一致快照查询兜底（缓存未到时由应答重渲）
+      // 侧栏只读：只切视图 + 按 store 当前权威状态渲染，不发任何命令。
+      // 尤其不能发快照查询——快照会整份替换前端状态并清空流式槽，
+      // 把正在生成的对话轮连卡片带增量一起清掉。
+      sideView = cmd;
       renderSidePanel();
-      sendCmd("query", { query: "snapshot" });
     };
     btns.appendChild(b);
   }
