@@ -28,6 +28,8 @@
     "test/webAsyncGuards.test.ts",
     "test/webStateEditor.test.ts",
     "test/webSidePanel.test.ts",
+    "test/webStatusModel.test.ts",
+    "test/webStatusPanel.test.ts",
     "test/webVarDeclEditor.test.ts",
     "test/webVarStructSource.test.ts",
     "test/varTreeModel.test.ts",

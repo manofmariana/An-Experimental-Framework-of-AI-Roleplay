@@ -225,3 +225,28 @@ describe("session-store：selectBusy 语义锁", () => {
     assert.equal(selectBusy(store.getState()), true);
   });
 });
+
+describe("session-store：status 投影（人类用户可见性）", () => {
+  it("初始 null；snapshot 带则替换（缺省清 null）；transition 有 changed.status 替换、无则保留", () => {
+    const store = createSessionStore();
+    assert.equal(store.getState().status, null);
+
+    const projection = { playerCid: "C1001", denied: ["world.hp"] };
+    store.dispatch(snapshotMsg("000001", 3, { status: projection }));
+    assert.deepEqual(store.getState().status, projection);
+
+    store.dispatch(transitionMsg("000001", 3, 4, { status: { playerCid: "C1001", denied: [] } }));
+    assert.deepEqual(store.getState().status, { playerCid: "C1001", denied: [] });
+
+    // 无变化时服务端不带 status：沿用上次（不是清空）
+    store.dispatch(transitionMsg("000001", 4, 5, { world: { x: 9 } }));
+    assert.deepEqual(store.getState().status, { playerCid: "C1001", denied: [] });
+
+    // 快照是权威：缺 status 时清回 null（与换 run 无关）
+    store.dispatch(snapshotMsg("000001", 6));
+    assert.equal(store.getState().status, null);
+
+    store.dispatch(snapshotMsg("000002", 0, { status: { playerCid: null, denied: [] } }));
+    assert.deepEqual(store.getState().status, { playerCid: null, denied: [] });
+  });
+});

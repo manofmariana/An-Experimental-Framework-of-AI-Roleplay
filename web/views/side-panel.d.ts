@@ -1,11 +1,16 @@
 /**
  * web/views/side-panel.js 的类型声明（供 TS 测试 import；权威运行时行为见 side-panel.js）。
  */
+
+import type { StatusModeController } from "./status-panel.js";
+
 export const SIDE_VIEWS: ReadonlyArray<{ id: string; label: string }>;
 
 export function createSidePanel(deps: {
   el: (tag: string, className?: string | null, text?: string) => any;
   getState: () => any;
+  /** 状态栏视角偏好（缺省新建 localStorage 持久化实例；测试可注入 fake） */
+  statusMode?: StatusModeController;
 }): {
   root: any;
   head: any;

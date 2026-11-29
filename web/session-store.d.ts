@@ -18,6 +18,14 @@ export interface StreamingSlot {
   title: string;
 }
 
+/** 人类用户状态投影（服务端 statusbarProjection 的投影结果）。 */
+export interface StatusProjectionState {
+  /** isPlayer 角色 CID；null = 无玩家角色（拟真不可用） */
+  playerCid: string | null;
+  /** 拟真模式下不可见的末端绝对路径（排序去重；全知恒空） */
+  denied: string[];
+}
+
 export interface SessionState {
   runId: string | null;
   revision: number;
@@ -27,6 +35,8 @@ export interface SessionState {
   events: Array<{ seq: number } & Record<string, unknown>>;
   history: unknown;
   pipeline: PipelineViewState;
+  /** 人类用户状态投影；null = 尚未收到（transition 无变化时沿用上次） */
+  status: StatusProjectionState | null;
   streaming: StreamingSlot | null;
   needsResync: boolean;
 }

@@ -15,6 +15,7 @@
  *   events: array               事件数组（append / 按 seq 截断）
  *   history: object|null        历史回显载荷（historyPatch v1 恒 replace）
  *   pipeline: {seq, phase, interrupted, kind, pending_incident}  流水线视图（snapshot/transition 携带）
+ *   status: null | {playerCid, denied}  人类用户状态投影（transition 无变化时保留）
  *   streaming: null | {activationId, agent, turn, title}  当前接受的流式槽
  *   needsResync: boolean        跳号置位（protocol 据此自动补发 snapshot query；快照到达清）
  *
@@ -65,6 +66,7 @@ function initialState() {
     events: [],
     history: null,
     pipeline: { seq: 0, phase: "await_player", interrupted: false, kind: null, pending_incident: false },
+    status: null,
     streaming: null,
     needsResync: false,
   };
@@ -95,6 +97,7 @@ export function createSessionStore() {
       events: msg.events ?? [],
       history: msg.history ?? null,
       pipeline: msg.pipeline ?? initialState().pipeline,
+      status: msg.status ?? null,
       // streaming 恒清空、needsResync 恒清（快照即权威）
     };
     emit({ type: "snapshot", runIdChanged });
@@ -109,7 +112,7 @@ export function createSessionStore() {
       return;
     }
     const changed = msg.changed ?? {};
-    let { world, characters, events, history } = state;
+    let { world, characters, events, history, status } = state;
     if (changed.world !== undefined) world = changed.world;
     if (changed.characters !== undefined) {
       const next = { ...characters };
@@ -124,6 +127,8 @@ export function createSessionStore() {
     }
     if (changed.appendedEvents !== undefined) events = [...events, ...changed.appendedEvents];
     if (changed.historyPatch !== undefined) history = changed.historyPatch.history;
+    // 投影随提交完整重算；无变化时服务端不带（沿用上次即可）
+    if (changed.status !== undefined) status = changed.status;
     state = {
       ...state,
       revision: msg.revision,
@@ -131,6 +136,7 @@ export function createSessionStore() {
       characters,
       events,
       history,
+      status,
       pipeline: msg.pipeline ?? state.pipeline,
     };
     emit({ type: "transition", changed });

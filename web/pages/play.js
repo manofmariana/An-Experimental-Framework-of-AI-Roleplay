@@ -48,6 +48,7 @@ import { createActionsPanel } from "../views/actions-panel.js";
 import { createPlayInput } from "../views/play-input.js";
 import { createPlayStream } from "../views/play-stream.js";
 import { createSidePanel } from "../views/side-panel.js";
+import { createStatusMode } from "../views/status-panel.js";
 import { createSkillDialogue } from "../views/skill-dialogue.js";
 import { openStateEditor } from "../views/state-editor.js";
 import { openUpgradePanel } from "../views/upgrade-panel.js";
@@ -61,8 +62,10 @@ const sessionStore = createSessionStore();
 const S = () => sessionStore.getState();
 /** 升级子对话窗口（renderPlay 建立；下行 skill_choice_* 消息经此转交）。 */
 let skillDialogueView = null;
+/** 状态栏视角（拟真/全知）持久化偏好：游玩页常驻，跨会话/切页保持。 */
+const statusMode = createStatusMode();
 /** 只读侧栏（状态/事件）：只读 store 投影、无命令通道；编辑按钮由 renderPlay 挂到 head。 */
-const sidePanelView = createSidePanel({ el, getState: S });
+const sidePanelView = createSidePanel({ el, getState: S, statusMode });
 
 const transport = createSessionTransport({
   WebSocketImpl: WebSocket,

@@ -108,6 +108,21 @@ th { color: #9aa3af; font-weight: 500; }
 }
 #sidepanel .btns { display: flex; gap: 6px; }
 #sidepanel pre { flex: 1; margin: 0; }
+#sidepanel .side-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* 状态栏（侧栏状态区；底部区共用同一宿主类） */
+.status-zone { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.status-toolbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.status-toolbar button.act.active { color: #f2f4f8; border-color: #5b9dd9; }
+.status-hint { color: #7a828d; font-size: 12px; }
+.status-tree { flex: 1; min-height: 0; overflow-y: auto; }
+.status-menu > summary { cursor: pointer; color: #9aa3af; }
+.status-menu-kids { padding-left: 10px; border-left: 1px solid #232a34; }
+.status-card { display: flex; gap: 8px; justify-content: space-between; padding: 3px 6px; border-bottom: 1px solid #1c222b; }
+.status-key { color: #7a828d; }
+.status-value { color: #d7dce2; text-align: right; word-break: break-word; }
+.status-denied { filter: blur(5px); cursor: pointer; user-select: none; }
+.status-denied.status-revealed { filter: none; }
+.status-empty { color: #7a828d; }
 #inputbar { display: flex; gap: 8px; }
 #inputbar input { flex: 1; padding: 10px; font-size: 14px; }
 
