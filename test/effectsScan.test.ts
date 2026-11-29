@@ -1,10 +1,11 @@
 /**
  * 数值规则扫描（effects.json 注册表 + 模板 scan 绑定）单元测试（unit 层，纯内存零 IO）。
  * 覆盖：注册表解析闸（命名组/编译/flags/未知键）；模板 scan 绑定校验（pattern 存在、
- * source/base 末端类型、同根限定、注册表缺省拒装、实例公式拒装）；求值聚合（sum 先加
- * 后乘、count 条数）、目标不匹配与自然语言碎片忽略、条件表达式过滤与缺变量抛错、除零
- * 抛错、空贡献、多 source 合并；依赖图（scan 的 source/base 进 deps、数组通配段归一化、
- * 数组元素内公式挂载前缀补齐）。
+ * source/base 末端类型、同根限定、注册表缺省拒装、实例公式拒装）；求值聚合（flat/percent
+ * 分桶、可叠加求和/不可叠加取强、普通/独立乘区、逐区钳零、count 有效词条数）、目标不匹配
+ * 与自然语言碎片忽略、条件表达式过滤与缺变量抛错、除零/非正系数抛错、空贡献、多 source
+ * 合并；分类 groupBy/groupPrefix、依赖图（scan 的 source/groupBy/base 进 deps、数组通配段
+ * 归一化、数组元素内公式挂载前缀补齐）。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -192,9 +193,31 @@ describe("parseEffectsRegistry：规则注册表解析", () => {
   });
 
   it("缺 patterns 键 = 空注册表；文件缺失按空注册表处理", () => {
-    assert.deepEqual(parseEffectsRegistry({}), { patterns: {} });
-    assert.deepEqual(EMPTY_EFFECTS_REGISTRY, { patterns: {} });
+    assert.deepEqual(parseEffectsRegistry({}), { patterns: {}, groups: {} });
+    assert.deepEqual(EMPTY_EFFECTS_REGISTRY, { patterns: {}, groups: {} });
     assert.equal(parseEffectsRegistryOrEmpty(null), EMPTY_EFFECTS_REGISTRY);
+  });
+
+  it("groups 解析：缺省策略、显式开关、other 保留、未知键拒绝", () => {
+    const registry = parseEffectsRegistry({
+      patterns: { p: { regex: STAT_MOD } },
+      groups: {
+        g: { independentMultiplier: true },
+        h: { stackable: false },
+      },
+    });
+    assert.deepEqual(registry.groups, {
+      g: { stackable: true, independentMultiplier: true },
+      h: { stackable: false, independentMultiplier: false },
+    });
+    assert.throws(
+      () => parseEffectsRegistry({ groups: { other: { stackable: false } } }),
+      /other.*保留兜底/,
+    );
+    assert.throws(
+      () => parseEffectsRegistry({ groups: { g: { unknown: true } } }),
+      /Unrecognized key/,
+    );
   });
 });
 
@@ -212,7 +235,7 @@ describe("parseVarsTemplate：scan 绑定校验", () => {
     assert.equal(bind.kind, "scan");
     if (bind.kind !== "scan") return;
     assert.equal(bind.scan.op, "sum");
-    assert.deepEqual(bind.scan.sources, ["items[*].effects"]);
+    assert.deepEqual(bind.scan.sources, [{ path: "items[*].effects", group: "other" }]);
     assert.equal(bind.scan.base, "base");
     assert.equal(bind.scan.target, "HP");
     assert.equal(bind.scan.matcher.global, true);
@@ -308,7 +331,7 @@ describe("parseVarsTemplate：scan 绑定校验", () => {
 // ---------------------------------------------------------------------------
 
 describe("scan 求值：sum / count", () => {
-  it("sum：先按序作用 +/- 再按序作用 *//（base 100，+10、-5、*1.5 → 157.5）", () => {
+  it("sum：flat 求和后乘 percent（base 100，+10、-5、*1.5 → 157.5）", () => {
     const instance = worldInstance({
       base: 100,
       tier: 7,
@@ -474,5 +497,310 @@ describe("scan 依赖：source/base 进 deps 且数组通配段归一化", () =>
     const target = plan.find((t) => t.path === "hero.0.hp");
     assert.ok(target, "元素内 scan 从动末端按下标枚举");
     assert.equal(evalDerivedTarget(target, tpl.world, instance), 55);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 分类与叠加策略（groups / groupBy / flat-percent / 独立乘区 / 钳零）
+// ---------------------------------------------------------------------------
+
+const PERCENT_MOD = String.raw`(?<stat>[A-Za-z]+)\s*(?<op>[+\-*/])\s*(?<value>\d+(?:\.\d+)?)(?<percent>%)?`;
+
+const CAT_REGISTRY = parseEffectsRegistry({
+  patterns: { mod: { regex: PERCENT_MOD } },
+  groups: {
+    "stack:potion": { stackable: true },
+    "no:potion": { stackable: false },
+    "indep:aura": { stackable: true, independentMultiplier: true },
+    "indep:fire": { stackable: true, independentMultiplier: true },
+    "noindep:aura": { stackable: false, independentMultiplier: true },
+    "slot:head": { stackable: false },
+  },
+});
+
+function catScan(source: unknown[], op?: "sum" | "count"): unknown {
+  return {
+    valueType: "number",
+    formula: {
+      expr: "v",
+      binds: {
+        v: {
+          scan: {
+            source,
+            pattern: "mod",
+            target: "ATK",
+            base: "base",
+            ...(op !== undefined ? { op } : {}),
+          },
+        },
+      },
+    },
+  };
+}
+
+const CAT_TEMPLATE = parseVarsTemplate(
+  {
+    world: {
+      children: {
+        base: "number",
+        items: { array: { children: { effects: "string", category: "string" } } },
+        skills: { array: { children: { effects: "string", category: "string" } } },
+        equipments: {
+          children: {
+            head: { array: { children: { effects: "string", category: "string" } } },
+            rings: { array: { children: { effects: "string", category: "string" } } },
+          },
+        },
+        stackTotal: catScan([{ path: "items[*].effects", groupBy: "category", groupPrefix: "stack" }]),
+        noTotal: catScan([{ path: "items[*].effects", groupBy: "category", groupPrefix: "no" }]),
+        indepTotal: catScan([{ path: "skills[*].effects", groupBy: "category", groupPrefix: "indep" }]),
+        noindepTotal: catScan([{ path: "skills[*].effects", groupBy: "category", groupPrefix: "noindep" }]),
+        headTotal: catScan([{ path: "equipments.head[*].effects", group: "slot:head" }]),
+        otherTotal: catScan(["items[*].effects"]),
+        countNo: catScan([{ path: "items[*].effects", groupBy: "category", groupPrefix: "no" }], "count"),
+      },
+    },
+    character: CHARACTER,
+  },
+  CAT_REGISTRY,
+);
+
+function catInstance(raw: Record<string, unknown>): InstanceNode {
+  return normalizeInstance(raw, CAT_TEMPLATE.world, "w") as InstanceNode;
+}
+
+function catEval(path: string, raw: Record<string, unknown>): unknown {
+  const instance = catInstance(raw);
+  const decl = CAT_TEMPLATE.resolve("world", path) as TerminalDecl;
+  return evalDerived(decl, instance, {
+    resolve: (p) => readTerminal(instance, CAT_TEMPLATE.world, p, "value"),
+    declRoot: CAT_TEMPLATE.world,
+  });
+}
+
+describe("scan 分类与叠加策略", () => {
+  it("可叠加组：flat 求和、percent 求和后乘算", () => {
+    const value = catEval("stackTotal", {
+      base: 100,
+      items: [
+        { effects: "ATK+3", category: "potion" },
+        { effects: "ATK+1", category: "potion" },
+        { effects: "ATK+20%", category: "potion" },
+        { effects: "ATK+50%", category: "potion" },
+      ],
+    });
+    assert.ok(typeof value === "number" && Math.abs(value - 176.8) < 1e-9);
+  });
+
+  it("不可叠加组：flat/percent 各自取绝对值最大，平手取先出现", () => {
+    const value = catEval("noTotal", {
+      base: 100,
+      items: [
+        { effects: "ATK+3", category: "potion" },
+        { effects: "ATK+1", category: "potion" },
+        { effects: "ATK+20%", category: "potion" },
+        { effects: "ATK+50%", category: "potion" },
+      ],
+    });
+    // flat 取 +3，percent 取 +50% → (100+3)*1.5
+    assert.equal(value, 154.5);
+  });
+
+  it("旧 * / / 自动换算为百分比；可叠加时求和", () => {
+    const value = catEval("stackTotal", {
+      base: 100,
+      items: [
+        { effects: "ATK*1.5", category: "potion" },
+        { effects: "ATK*0.8", category: "potion" },
+      ],
+    });
+    // +50% + (-20%) = +30%
+    assert.equal(value, 130);
+    const divided = catEval("stackTotal", {
+      base: 100,
+      items: [{ effects: "ATK/2", category: "potion" }],
+    });
+    assert.equal(divided, 50);
+  });
+
+  it("不可叠加组的旧 * 按绝对值取强", () => {
+    const value = catEval("noTotal", {
+      base: 100,
+      items: [
+        { effects: "ATK*1.5", category: "potion" },
+        { effects: "ATK*0.8", category: "potion" },
+      ],
+    });
+    assert.equal(value, 150);
+  });
+
+  it("独立乘区：分类的 percent 不并入普通乘区，各自连乘", () => {
+    const value = catEval("indepTotal", {
+      base: 100,
+      skills: [
+        { effects: "ATK+20%", category: "aura" },
+        { effects: "ATK+50%", category: "aura" },
+      ],
+    });
+    assert.equal(value, 170);
+  });
+
+  it("多个独立分类各自成区，按乘法叠加", () => {
+    const value = catEval("indepTotal", {
+      base: 100,
+      skills: [
+        { effects: "ATK+20%", category: "aura" },
+        { effects: "ATK+50%", category: "fire" },
+      ],
+    });
+    assert.equal(value, 180);
+  });
+
+  it("不可叠加 + 独立乘区：先取强再作为独立乘区", () => {
+    const value = catEval("noindepTotal", {
+      base: 100,
+      skills: [
+        { effects: "ATK+20%", category: "aura" },
+        { effects: "ATK+50%", category: "aura" },
+      ],
+    });
+    assert.equal(value, 150);
+  });
+
+  it("group 常量：装备槽位分类，不依赖 item.category", () => {
+    const value = catEval("headTotal", {
+      base: 100,
+      equipments: { head: [{ effects: "ATK+3", category: "head" }], rings: [] },
+    });
+    assert.equal(value, 103);
+  });
+
+  it("无 group/groupBy = other；other 永远可叠加", () => {
+    const value = catEval("otherTotal", {
+      base: 100,
+      items: [
+        { effects: "ATK+3", category: "potion" },
+        { effects: "ATK+1", category: "potion" },
+      ],
+    });
+    assert.equal(value, 104);
+  });
+
+  it("groupBy 缺字段 = other", () => {
+    const value = catEval("stackTotal", {
+      base: 100,
+      items: [{ effects: "ATK+3" }, { effects: "ATK+1" }],
+    });
+    assert.equal(value, 104);
+  });
+
+  it("负百分比钳零：四个 -50% 清零，不出现负乘数", () => {
+    const value = catEval("stackTotal", {
+      base: 100,
+      items: [
+        { effects: "ATK-50%", category: "potion" },
+        { effects: "ATK-50%", category: "potion" },
+        { effects: "ATK-50%", category: "potion" },
+        { effects: "ATK-50%", category: "potion" },
+      ],
+    });
+    assert.equal(value, 0);
+  });
+
+  it("普通区 +50% 与 -50% 抵消；不可叠加区取先出现的 +50%", () => {
+    const stacked = catEval("stackTotal", {
+      base: 100,
+      items: [
+        { effects: "ATK+50%", category: "potion" },
+        { effects: "ATK-50%", category: "potion" },
+      ],
+    });
+    assert.equal(stacked, 100);
+    const nonStacked = catEval("noTotal", {
+      base: 100,
+      items: [
+        { effects: "ATK+50%", category: "potion" },
+        { effects: "ATK-50%", category: "potion" },
+      ],
+    });
+    assert.equal(nonStacked, 150);
+  });
+
+  it("count：不可叠加组每个桶至多计 1 个有效词条", () => {
+    const value = catEval("countNo", {
+      base: 100,
+      items: [
+        { effects: "ATK+3", category: "potion" },
+        { effects: "ATK+1", category: "potion" },
+        { effects: "ATK+20%", category: "potion" },
+        { effects: "ATK+50%", category: "potion" },
+      ],
+    });
+    assert.equal(value, 2);
+  });
+
+  it("*0 拒绝；/0 保持除零错误", () => {
+    assert.throws(
+      () =>
+        catEval("stackTotal", {
+          base: 100,
+          items: [{ effects: "ATK*0", category: "potion" }],
+        }),
+      /乘除系数必须为正数/,
+    );
+    assert.throws(
+      () =>
+        catEval("stackTotal", {
+          base: 100,
+          items: [{ effects: "ATK/0", category: "potion" }],
+        }),
+      /除法除数为 0/,
+    );
+  });
+
+  it("groupBy 路径必须是宿主对象的 string 末端；group 与 groupBy 互斥", () => {
+    const bad = (source: unknown[]) => ({
+      world: {
+        children: {
+          base: "number",
+          items: { array: { children: { effects: "string" } } },
+          target: catScan(source),
+        },
+      },
+      character: CHARACTER,
+    });
+    assert.throws(
+      () => parseVarsTemplate(bad([{ path: "items[*].effects", groupBy: "category" }]), CAT_REGISTRY),
+      /groupBy "category" 必须解析到宿主对象的 string 末端|groupBy/,
+    );
+    assert.throws(
+      () =>
+        parseVarsTemplate(
+          bad([{ path: "items[*].effects", group: "x", groupBy: "category" }]),
+          CAT_REGISTRY,
+        ),
+      /group 与 groupBy 不能同时提供/,
+    );
+    assert.throws(
+      () => parseVarsTemplate(bad([{ path: "items[*].effects", groupPrefix: "x" }]), CAT_REGISTRY),
+      /groupPrefix 只能与 groupBy/,
+    );
+    assert.throws(
+      () =>
+        parseVarsTemplate(
+          bad([{ path: "items[*].effects", groupBy: "category[*]" }]),
+          CAT_REGISTRY,
+        ),
+      /不允许通配\/下标/,
+    );
+  });
+
+  it("groupBy 字段进入从动依赖图（分类变化触发重算）", () => {
+    const plan = buildDerivedPlan(CAT_TEMPLATE.world);
+    assert.deepEqual(plan.deps["stackTotal"], [
+      "items.*.effects",
+      "items.*.category",
+      "base",
+    ]);
   });
 });

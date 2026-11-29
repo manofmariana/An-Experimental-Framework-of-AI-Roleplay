@@ -199,7 +199,7 @@ _Avoid_: 把动作当独立命令/独立步；动作与 leave/contact 等标记�
 _Avoid_: 把目录当机械定义（公式/效果就在元素内）；在提示词里原样 dump 未过滤目录；让私有条目跨角色可见
 
 **Skill（技能）**:
-角色的技能数据，住在角色变量树 `characters.{cid}.skills`（结构化数组，元素 = `{name, describe, effects, attachtags}`：describe/effects 为 string，attachtags 为 string_list 纯名集合；name 在角色内唯一）。随角色树落账与回溯；装配/续档/整代提交按档内变量模板解码并校验（有实例无声明 = 拒装）。**主动技能对应一条私有 Action 定义，按名字一一对应**（动作名 = 技能名；被动技能无动作）。生成 = 第四 activation 对象 `skill` 的 `skill.generate` 功能组（输入面板/等级/属性/可分配点数 + 全部动作参考 + 候选数 + 前几轮已选摘要），框架校验后**玩家由界面选择、NPC 由 `character.upgrade` 功能组输出选择契约**（每轮单选、可放弃）。**一次升级事件内连续 n 轮**（n = 升级处理前的 `current − upgraded`，≥0）：后续轮次的生成与选择显式携带前几轮候选与最终选择；所有轮结束后完整子对话写入该步 result（`upgrade.dialogue`），选中的技能/同名动作与加点、`upgraded = current` 在该步内**一次提交**。回滚到该步后可重开子对话、重新生成/选择或直接编辑；「应用」走 step-edit（反向该步旧技能段 → 按新对话重放 → 一次提交，不新增 seq）。见 Skill Dialogue 词条。
+角色的技能数据，住在角色变量树 `characters.{cid}.skills`（结构化数组，元素 = `{name, describe, effects, attachtags, category?}`：describe/effects 为 string，attachtags 为 string_list 纯名集合，category 为世界包预置分类、可选，需在模板 skill 元素类型中声明为 string 末端；name 在角色内唯一）。随角色树落账与回溯；装配/续档/整代提交按档内变量模板解码并校验（有实例无声明 = 拒装）。**主动技能对应一条私有 Action 定义，按名字一一对应**（动作名 = 技能名；被动技能无动作）。生成 = 第四 activation 对象 `skill` 的 `skill.generate` 功能组（输入面板/等级/属性/可分配点数 + 全部动作参考 + 候选数 + 前几轮已选摘要），框架校验后**玩家由界面选择、NPC 由 `character.upgrade` 功能组输出选择契约**（每轮单选、可放弃）。**一次升级事件内连续 n 轮**（n = 升级处理前的 `current − upgraded`，≥0）：后续轮次的生成与选择显式携带前几轮候选与最终选择；所有轮结束后完整子对话写入该步 result（`upgrade.dialogue`），选中的技能/同名动作与加点、`upgraded = current` 在该步内**一次提交**。回滚到该步后可重开子对话、重新生成/选择或直接编辑；「应用」走 step-edit（反向该步旧技能段 → 按新对话重放 → 一次提交，不新增 seq）。见 Skill Dialogue 词条。
 _Avoid_: 把技能当公共数据（技能随人 = 认知隔离）；把技能生成当确定性代码；让技能与动作名不一致；逐轮落盘
 
 **Skill Dialogue（技能子对话）**:
@@ -222,16 +222,24 @@ _Avoid_: 模板内嵌脚本/HTML；按画面坐标划区；把模板当真相写
 _Avoid_: 把从动当"只读存储"（它是计算值）；程序写绕开级联
 
 **Scan Bind（扫描绑定）**:
-公式 bind 的第二种形态 `{scan: {source[], pattern, target, base, op?}}`（第一种 = 同根模板路径）。`source` = 同根 string 末端路径数组（支持 `键[*]` 通配）；`pattern` = 档内 **Effects Registry** 的规则 id；`target` = 碎片里的目标名（碎片 stat 捕获组须等于它）；`base` = 同根 number 末端（运算起点）；`op` = sum（默认：先按序作用全部加减、再按序作用全部乘除，空贡献 = base）/ count（只数采纳条数，空 = 0）。求值在从动级联内、随变量写入重算。
-_Avoid_: 把 scan 当独立管线或定时任务；把 target 当模板路径（它只做字符串匹配）
+公式 bind 的第二种形态 `{scan: {source[], pattern, target, base, op?}}`（第一种 = 同根模板路径）。`source` 项 = 同根 string 末端路径（支持 `键[*]` 通配）或 `{path, group?, groupBy?, groupPrefix?}`：`group` 为常量分类，`groupBy` 相对源宿主对象读取 string 分类字段（缺省/空值/`other` = **Effect Category** 的兜底 `other`），`groupPrefix` 给分类加命名空间；`pattern` = 档内 **Effects Registry** 的规则 id；`target` = 碎片里的目标名（碎片 stat 捕获组须等于它）；`base` = 同根 number 末端（运算起点）；`op` = sum（按分类合并 flat/percent 后作用到 base）/ count（合并后的有效词条数）。求值在从动级联内、随变量写入重算；`groupBy` 字段进入依赖图，分类变化触发重算。
+_Avoid_: 把 scan 当独立管线或定时任务；把 target 当模板路径（它只做字符串匹配）；让 AI 生成分类策略表
 
 **Effect Fragment（效果碎片）**:
-`effects` 文本中被规则正则匹配的一段，命名捕获组 stat/op/value/cond。只有 stat = target、op ∈ `+ - * /`、value 为有限数的碎片计入；cond（可选）按本公式 path 绑定求值，真则采纳、假则跳过。认不出或不匹配的文本 = 自然语言忽略；条件求值失败与除零 = 抛错拒写（整次写入回滚）。
-_Avoid_: 把整段物品描述都当效果；对未匹配文本报错
+`effects` 文本中被规则正则匹配的一段，命名捕获组 stat/op/value，可选 percent/cond。只有 stat = target、op 合法、value 为有限数的碎片计入；`+/-` = flat，`+/-` 且 percent 捕获为 `%` = percent；旧 `*f`/`/d` 自动换算为 percent（`*1.5 = +50%`、`*0.8 = -20%`、`/2 = -50%`），非正系数拒绝。cond（可选）按本公式 path 绑定求值，真则采纳、假则跳过。认不出或不匹配的文本 = 自然语言忽略；条件求值失败、除零/非正系数 = 抛错拒写（整次写入回滚）。
+_Avoid_: 把整段物品描述都当效果；对未匹配文本报错；在正式语法里使用 `*`/`/`
 
 **Effects Registry（数值规则注册表）**:
-世界包 `effects.json` → 新会话拷入 `sys.json` 的 effectsRegistry（规则书随存档盖章，存档版本 19）。条目 = `{regex, flags?}`，须含 stat/op/value 命名捕获组；flags 仅空或 "i"。规则唯一出处是世界包，运行期只读档内副本；含 scan 绑定的模板缺注册表即拒装。
-_Avoid_: 运行期读世界包实时规则；把效果语法硬编码进代码
+世界包 `effects.json` → 新会话拷入 `sys.json` 的 effectsRegistry（规则书随存档盖章）。`patterns` 条目 = `{regex, flags?}`，须含 stat/op/value 命名捕获组；`groups` 可选，只列例外：`{stackable?: boolean, independentMultiplier?: boolean}`（缺省 true/false），`other` 为保留兜底、禁止改写。规则唯一出处是世界包，运行期只读档内副本；含 scan 绑定的模板缺注册表即拒装。
+_Avoid_: 运行期读世界包实时规则；把效果语法硬编码进代码；要求 AI 输出组注册表
+
+**Effect Category（效果分类）**:
+世界包预置的**对象标签**，不是预设的强度平衡：技能/物品/特性用对象上的 `category` 字符串，装备可用扫描源常量（`group`）或对象字段；扫描用 `groupBy` 读取宿主对象的分类字段。框架只按分类做机械叠加，不判断分类是否“平衡”；AI 只回答对象属于哪个现有分类，不新建分类、不看策略表。无分类/未知分类 = `other`，永远可叠加。
+_Avoid_: 让 AI 创建/修改分类；把分类当全局强度计算；把 `other` 配置成不可叠加
+
+**Stacking Policy / Independent Multiplier（叠加策略 / 独立乘区）**:
+分类的两个正交开关：`stackable`（true = 同组 flat/percent 求和；false = 每个桶取绝对值最大）与 `independentMultiplier`（true = 该组 percent 形成独立乘区，false = 并入普通乘区）。每个乘区求和后钳 `max(0, 1 + Σpercent/100)`；四个 -50% 清零而非 ×(-1)；flat 永远先加到 base，不参与乘区钳制。
+_Avoid_: 把负百分比自动拆独立乘区；允许负乘数翻转符号；把两个开关绑成一条规则
 
 **Describe / Effects（描述与效果文本）**:
 物品类型的两段文本末端：`describe` = 给人/GM 看的描述（注入只读它，省 token）；`effects` = 给 **Scan Bind** 扫的文本（程序只读它）。两者都是普通 string 末端，扫描只依赖模板声明的路径、不依赖字段名之外的结构。示例包 baitan 的 item 按此形态。
@@ -251,7 +259,7 @@ _Avoid_: 把效果写成结构化数值字典；在 effects 里放需要注入�
 - **Incident Content** 是未裁决素材（同 **Working Set** 地位），派生注入目标组与常规 GM，常规 GM 结算覆盖该组时转写为 **Event** 并消解
 - **TAG** 可见性 = 对象有效 TAG 集（落盘 ∪ 程序派生，纯名称集合）× 内容侧末端挂载（{name, level}）按等级表达式求值（adr/0007）；过滤返回 matched 记号集供 **Placeholder** 分支渲染；归属问题先于过滤由抓取层解决（adr/0011）
 - **Variable Tree** 末端身份 ← **Variable Template** 静态声明（存储与装配已落地）；**Derived Variable** 同步级联随 changes 落账；attachtags 末端与 cid/location/channel 系统字段经 union terms 汇入角色 `tags` 池（**TAG** 求值的对象侧输入）
-- **Scan Bind** 在从动级联内求值：source 文本 → **Effect Fragment** → 按 target 过滤 → sum/count 作用到 base；条件只读同公式 path 绑定；规则来自档内 **Effects Registry**（世界包 effects.json 的副本），认不出 = 自然语言忽略，求值失败 = 拒写
+- **Scan Bind** 在从动级联内求值：source 文本 → **Effect Fragment**（flat/percent）→ 按 **Effect Category** 归组 → 按 **Stacking Policy** 合并 → 普通/独立乘区逐区钳 0；条件只读同公式 path 绑定；规则来自档内 **Effects Registry**（世界包 effects.json 的副本），认不出 = 自然语言忽略，求值失败 = 拒写
 
 ## Flagged ambiguities
 

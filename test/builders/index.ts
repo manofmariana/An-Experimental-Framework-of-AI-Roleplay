@@ -44,7 +44,7 @@ export const ACTION_TYPE_CHILDREN = {
   notice: "string",
 };
 
-/** 技能元素类型（四键）的声明形状（测试模板复用）。 */
+/** 技能元素类型（四必需键 + 可选 category）的声明形状（测试模板复用）。 */
 export const SKILL_TYPE_CHILDREN = {
   name: "string",
   describe: "string",
@@ -205,18 +205,20 @@ export function buildWorldActionsTree(
   };
 }
 
-/** 技能元素（四键；characters.{cid}.skills 夹具；describe/effects 缺省空串、attachtags 缺省空）。 */
+/** 技能元素（四必需键 + 可选 category；characters.{cid}.skills 夹具）。 */
 export function buildSkillElement(skill: {
   name: string;
   describe?: string;
   effects?: string;
   attachtags?: string[];
+  category?: string;
 }): Record<string, unknown> {
   return {
     name: skill.name,
     describe: skill.describe ?? "",
     effects: skill.effects ?? "",
     attachtags: skill.attachtags ?? [],
+    ...(skill.category !== undefined ? { category: skill.category } : {}),
   };
 }
 

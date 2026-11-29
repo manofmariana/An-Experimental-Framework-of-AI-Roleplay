@@ -188,6 +188,8 @@ export interface SkillOptionSummary {
   name: string;
   describe: string;
   effects: string;
+  /** 世界包预置分类（可选；缺省 = other） */
+  category?: string;
   action?: string;
 }
 

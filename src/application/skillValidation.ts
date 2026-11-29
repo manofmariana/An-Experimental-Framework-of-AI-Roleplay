@@ -1,6 +1,6 @@
 /**
  * 技能候选框架校验（升级子对话与重开编辑共用）：
- * 取前 maxOptions 个；技能四键 schema + 角色内重名 + 动作八键/编译/路径口径 +
+ * 取前 maxOptions 个；技能四必需键 + 可选 category schema + 角色内重名 + 动作八键/编译/路径口径 +
  * 动作名等于技能名 + 动作名在角色可见作用域内唯一（公共不得重名，候选间不得重名）。
  *
  * 只读传入 truth（不落账）；违规抛错 = 本次生成/应用尝试失败。
@@ -20,7 +20,7 @@ export interface ValidatedSkillOption {
 
 /**
  * 框架侧候选校验（生成 parse 内 / 编辑应用前调用，违规抛错 → 统一重试通道）：
- * 取前 maxOptions 个；技能四键 schema + 角色内重名 + 动作八键/编译/路径口径 +
+ * 取前 maxOptions 个；技能四必需键 + 可选 category schema + 角色内重名 + 动作八键/编译/路径口径 +
  * 动作名等于技能名 + 动作名在角色可见作用域内唯一（公共不得重名，候选间不得重名）。
  */
 export function validateSkillCandidates(
@@ -78,6 +78,7 @@ export function skillOptionSummary(option: ValidatedSkillOption): SkillOptionSum
     name: option.skill.name,
     describe: option.skill.describe,
     effects: option.skill.effects,
+    ...(option.skill.category !== undefined ? { category: option.skill.category } : {}),
     ...(option.action !== undefined ? { action: option.action.name } : {}),
   };
 }

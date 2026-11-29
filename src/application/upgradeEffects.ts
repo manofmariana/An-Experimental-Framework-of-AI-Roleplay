@@ -273,7 +273,7 @@ export function skillWritesOfDialogue(dialogue: SkillDialogue): SkillWrite[] {
  * 逐轮框架校验候选（与既有技能、前几轮已选一起编译）→ 选中项经 appendSkillVars 追加；
  * 返回 VarChange[] 与按轮摘要。只变异传入 draft，永不持久化。
  *
- * 编辑后的候选同样过校验：技能四键/角色内唯一/动作八键与作用域唯一/动作名=技能名；
+ * 编辑后的候选同样过校验：技能四必需键 + 可选 category/角色内唯一/动作八键与作用域唯一/动作名=技能名；
  * 空候选只允许 chosen=null。轮数由调用方保证（不在此扩张）。违规抛错 = 整份对话拒绝。
  */
 export function applySkillDialogue(

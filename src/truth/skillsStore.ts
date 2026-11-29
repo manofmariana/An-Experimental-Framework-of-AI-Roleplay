@@ -2,8 +2,9 @@
  * 角色技能数据（characters.{cid}.skills）：形状契约与校验。
  *
  * 技能住在角色树的约定子树 `characters.{cid}.skills`——结构化数组，每个元素
- * = {name, describe, effects, attachtags}：describe / effects 是供注入与人读的普通 string，
- * attachtags 是 string_list 纯名集合；name 在角色内唯一。技能随角色变量树落账与回溯。
+ * = {name, describe, effects, attachtags, category?}：describe / effects 是供注入与人读的
+ * 普通 string，attachtags 是 string_list 纯名集合，category 是世界包预置分类（可选，
+ * 缺省 other）；name 在角色内唯一。技能随角色变量树落账与回溯。
  *
  * 元素按档内变量模板解码（模板声明 = character 根 `skills` 结构化数组，元素类型 `skill`）：
  * 有实例无声明 = 拒装，声明但实例缺失 = 空技能表。本模块只做声明解码与形状/唯一性校验。
@@ -12,17 +13,20 @@ import { z } from "zod";
 import type { ContainerDecl, DeclNode, VarsTemplate } from "../vars/template.js";
 import { normalizeInstance, readTerminal } from "../vars/tree.js";
 
-/** 技能元素的严格键（多/少都拒）。 */
+/** 技能元素的必需键（多/少都拒）。 */
 export const SKILL_DEFINITION_KEYS = ["name", "describe", "effects", "attachtags"] as const;
+/** 技能元素的可选键。 */
+export const SKILL_OPTIONAL_KEYS = ["category"] as const;
 export type SkillDefinitionKey = (typeof SKILL_DEFINITION_KEYS)[number];
 
-/** 单个技能定义（四键，strict；name 非空）。 */
+/** 单个技能定义（四必需键 + 可选 category，strict；name 非空）。 */
 export const SkillDefinitionSchema = z
   .object({
     name: z.string().min(1),
     describe: z.string(),
     effects: z.string(),
     attachtags: z.array(z.string()),
+    category: z.string().min(1).optional(),
   })
   .strict();
 export type SkillDefinition = z.infer<typeof SkillDefinitionSchema>;
@@ -35,14 +39,14 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** 严格键闸：元素字段必须恰为四键（多/少都报，消息带元素定位）。 */
+/** 严格键闸：必需四键齐全，额外键只允许 category（消息带元素定位）。 */
 function assertDefinitionKeys(element: Record<string, unknown>, at: string): void {
-  const expected = new Set<string>(SKILL_DEFINITION_KEYS);
-  const extra = Object.keys(element).filter((key) => !expected.has(key));
+  const allowed = new Set<string>([...SKILL_DEFINITION_KEYS, ...SKILL_OPTIONAL_KEYS]);
+  const extra = Object.keys(element).filter((key) => !allowed.has(key));
   const missing = SKILL_DEFINITION_KEYS.filter((key) => !Object.hasOwn(element, key));
   if (extra.length > 0 || missing.length > 0) {
     throw new Error(
-      `${at} 的键必须恰为 ${SKILL_DEFINITION_KEYS.join("/")}（多出 [${extra.join(", ")}]，缺少 [${missing.join(", ")}]）`,
+      `${at} 的键必须为 ${SKILL_DEFINITION_KEYS.join("/")}（category 可选；多出 [${extra.join(", ")}]，缺少 [${missing.join(", ")}]）`,
     );
   }
 }
@@ -86,11 +90,19 @@ export function compileCharacterSkills(
     } catch (error) {
       throw new Error(`${elementAt} 元素结构非法：${errorText(error)}`);
     }
+    const rawCategory =
+      elementDecl.children["category"] === undefined
+        ? undefined
+        : readTerminal(normalized, elementDecl, "category");
+    if (rawCategory !== undefined && typeof rawCategory !== "string") {
+      throw new Error(`${elementAt} 的 category 必须是字符串`);
+    }
     const candidate = {
       name: readTerminal(normalized, elementDecl, "name"),
       describe: readTerminal(normalized, elementDecl, "describe"),
       effects: readTerminal(normalized, elementDecl, "effects"),
       attachtags: readTerminal(normalized, elementDecl, "attachtags"),
+      ...(rawCategory !== undefined ? { category: rawCategory } : {}),
     };
     let skill: SkillDefinition;
     try {

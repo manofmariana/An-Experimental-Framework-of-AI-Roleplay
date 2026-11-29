@@ -14,7 +14,7 @@
  * - 单轮生成（含校验）重试一次仍失败 = 该轮无技能（note 记原因），继续下一轮；
  *   选择失败 = chosen:null + note，放弃 = chosen:null 无 note；中止（LLMAbortedError）
  *   直接上抛让步进入 interrupted。
- * - 校验（validateSkillCandidates）在生成 parse 内执行：技能四键 + 角色内 name 唯一 +
+ * - 校验（validateSkillCandidates）在生成 parse 内执行：技能四必需键 + 可选 category + 角色内 name 唯一 +
  *   动作八键/公式可编译/路径口径（复用 actionsStore 编译）+ 动作名与技能名一致 +
  *   动作名在该角色可见作用域内唯一（公共 ∪ 既有私有，含前几轮已选）。
  *   违规 = 本次生成尝试失败。

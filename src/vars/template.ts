@@ -54,7 +54,7 @@
  */
 import { z } from "zod";
 import { compileFormula, type CompiledFormula } from "../shared/formula.js";
-import { SCAN_OPS, type EffectsRegistry, type ScanOp } from "./effects.js";
+import { SCAN_OPS, type EffectGroupPolicy, type EffectsRegistry, type ScanOp } from "./effects.js";
 import { SYSTEM_CHAR_CHILDREN, SYSTEM_CHAR_DECL_KEYS, SYSTEM_CHAR_TYPES, CHARACTER_FIELD_POLICY } from "./systemChar.js";
 import { READONLY_TIME_DECL, SYSTEM_WORLD_CHILDREN, SYSTEM_WORLD_KEYS, WORLD_FIELD_POLICY } from "./systemWorld.js";
 
@@ -77,14 +77,23 @@ export type UnionTermDecl =
   | { kind: "attach"; paths: readonly string[] }
   | { kind: "sys"; sys: "cid" | "location" | "channel" | "upgradable" | "has_bonus" };
 
-/** 编译后的扫描绑定：source/base 已校验为同根相对路径，matcher 来自注册表（已带 g）。 */
+/** 编译后的扫描来源：path 已校验为同根相对路径；group 缺省 other，groupBy 相对 owner。 */
+export interface ScanSource {
+  path: string;
+  group: string;
+  groupBy?: string;
+  groupPrefix?: string;
+}
+
+/** 编译后的扫描绑定：source/base 已校验，matcher 来自注册表（已带 g），groups 为分类策略。 */
 export interface ScanBinding {
-  sources: string[];
+  sources: ScanSource[];
   pattern: string;
   target: string;
   base: string;
   op: ScanOp;
   matcher: RegExp;
+  groupPolicies: Readonly<Record<string, EffectGroupPolicy>>;
 }
 
 /** 编译后的单个公式绑定：同根路径取值或数值规则扫描。 */
@@ -212,10 +221,19 @@ export type SysTermName = (typeof SYS_TERM_NAMES)[number];
 /** union 算子原始项：{attach: 子树路径数组} | {sys: 系统字段名}。 */
 export type RawUnionTerm = { attach: string[] } | { sys: SysTermName };
 
+/** 扫描来源原始形状：字符串 = 普通来源（other）；对象可挂分类策略。 */
+export interface RawScanSource {
+  path: string;
+  group?: string | undefined;
+  groupBy?: string | undefined;
+  groupPrefix?: string | undefined;
+}
+export type RawScanSourceSpec = string | RawScanSource;
+
 /** 扫描绑定原始形状：source 至少一项（同根相对路径），pattern 指向 effects 注册表。 */
 export interface RawScanBind {
   scan: {
-    source: string[];
+    source: RawScanSourceSpec[];
     pattern: string;
     target: string;
     base: string;
@@ -245,12 +263,38 @@ const UnionTermSchema: z.ZodType<RawUnionTerm> = z.union([
   z.object({ sys: z.enum(SYS_TERM_NAMES) }).strict(),
 ]);
 
+/** 扫描来源：字符串 = {path, group: "other"}；对象只允许 path/group/groupBy/groupPrefix。 */
+const RawScanSourceSchema = z
+  .object({
+    path: z.string().min(1),
+    group: z.string().min(1).optional(),
+    groupBy: z.string().min(1).optional(),
+    groupPrefix: z.string().min(1).optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.group !== undefined && value.groupBy !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "source 的 group 与 groupBy 不能同时提供",
+      });
+    }
+    if (value.groupPrefix !== undefined && value.groupBy === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "source 的 groupPrefix 只能与 groupBy 一起使用",
+      });
+    }
+  });
+
+const RawScanSourceSpecSchema = z.union([z.string().min(1), RawScanSourceSchema]);
+
 /** 扫描绑定：只允许 scan 一个键；scan 内只允许 source/pattern/target/base/op。 */
 const ScanBindSchema: z.ZodType<RawScanBind> = z
   .object({
     scan: z
       .object({
-        source: z.array(z.string().min(1)).min(1),
+        source: z.array(RawScanSourceSpecSchema).min(1),
         pattern: z.string().min(1),
         target: z.string().min(1),
         base: z.string().min(1),
@@ -597,10 +641,69 @@ function validatePathBind(key: string, path: string, rootDecl: DeclNode, atPath:
   return { kind: "path", path };
 }
 
+/** 扫描来源的 owner 路径 = 源路径去掉最后一段（末端字段的宿主对象）。 */
+function scanSourceOwnerPath(sourcePath: string): string {
+  const segments = sourcePath.split(".");
+  return segments.slice(0, -1).join(".");
+}
+
+/** 规范化并校验一条扫描来源；groupBy 相对 owner，只允许无通配的字段路径。 */
+function normalizeScanSource(
+  key: string,
+  raw: RawScanSourceSpec,
+  rootDecl: DeclNode,
+  atPath: string,
+): ScanSource {
+  const spec: RawScanSource = typeof raw === "string" ? { path: raw } : raw;
+  assertScanRelativePath(key, spec.path, atPath);
+  const target = resolveDeclPath(rootDecl, spec.path);
+  if (target.kind !== "terminal" || target.valueType !== "string") {
+    throw new Error(`公式绑定 "${key}" 的 scan source "${spec.path}" 必须解析到 string 末端（${atPath}）`);
+  }
+  if (spec.groupBy !== undefined) {
+    if (spec.groupBy.includes("*") || spec.groupBy.includes("[")) {
+      throw new Error(`公式绑定 "${key}" 的 scan groupBy "${spec.groupBy}" 不允许通配/下标（${atPath}）`);
+    }
+    const ownerPath = scanSourceOwnerPath(spec.path);
+    let ownerDecl: DeclNode;
+    try {
+      ownerDecl = ownerPath === "" ? rootDecl : resolveDeclPath(rootDecl, ownerPath);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `公式绑定 "${key}" 的 scan groupBy 宿主 "${ownerPath}" 不可解析（${atPath}）：${detail}`,
+      );
+    }
+    if (ownerDecl.kind === "terminal") {
+      throw new Error(`公式绑定 "${key}" 的 scan groupBy 宿主 "${ownerPath}" 不能是末端（${atPath}）`);
+    }
+    let groupDecl: DeclNode;
+    try {
+      groupDecl = resolveDeclPath(ownerDecl, spec.groupBy);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `公式绑定 "${key}" 的 scan groupBy "${spec.groupBy}" 必须解析到宿主对象的 string 末端（${atPath}）：${detail}`,
+      );
+    }
+    if (groupDecl.kind !== "terminal" || groupDecl.valueType !== "string") {
+      throw new Error(
+        `公式绑定 "${key}" 的 scan groupBy "${spec.groupBy}" 必须解析到宿主对象的 string 末端（${atPath}）`,
+      );
+    }
+  }
+  return {
+    path: spec.path,
+    group: spec.groupBy === undefined ? (spec.group ?? "other") : "other",
+    ...(spec.groupBy !== undefined ? { groupBy: spec.groupBy } : {}),
+    ...(spec.groupPrefix !== undefined ? { groupPrefix: spec.groupPrefix } : {}),
+  };
+}
+
 /**
  * 扫描绑定：pattern 必须在注册表内；source 逐项解析到 string 末端、base 解析到 number
- * 末端，两者都须同根相对路径；target 只校验非空（不做模板存在性校验——目标名由规则
- * 文本与规则注册表决定）。op 缺省 sum。
+ * 末端，两者都须同根相对路径；groupBy 相对 owner 且解析到 string 末端；target 只校验
+ * 非空（不做模板存在性校验——目标名由规则文本与规则注册表决定）。op 缺省 sum。
  */
 function validateScanBind(
   key: string,
@@ -616,13 +719,7 @@ function validateScanBind(
   if (pattern === undefined) {
     throw new Error(`公式绑定 "${key}" 的 scan 引用了未注册的 pattern "${scan.pattern}"（${atPath}）`);
   }
-  for (const source of scan.source) {
-    assertScanRelativePath(key, source, atPath);
-    const target = resolveDeclPath(rootDecl, source);
-    if (target.kind !== "terminal" || target.valueType !== "string") {
-      throw new Error(`公式绑定 "${key}" 的 scan source "${source}" 必须解析到 string 末端（${atPath}）`);
-    }
-  }
+  const sources = scan.source.map((source) => normalizeScanSource(key, source, rootDecl, atPath));
   assertScanRelativePath(key, scan.base, atPath);
   const baseDecl = resolveDeclPath(rootDecl, scan.base);
   if (baseDecl.kind !== "terminal" || baseDecl.valueType !== "number") {
@@ -631,12 +728,13 @@ function validateScanBind(
   return {
     kind: "scan",
     scan: {
-      sources: [...scan.source],
+      sources,
       pattern: scan.pattern,
       target: scan.target,
       base: scan.base,
       op: scan.op ?? "sum",
       matcher: pattern.matcher,
+      groupPolicies: effects.groups,
     },
   };
 }

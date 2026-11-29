@@ -75,7 +75,7 @@ const PRIVATE_TEMPLATE = {
   },
   types: {
     action: { children: ACTION_TYPE_CHILDREN },
-    skill: { children: { name: "string", describe: "string", effects: "string", attachtags: "string_list" } },
+    skill: { children: { name: "string", describe: "string", effects: "string", attachtags: "string_list", category: "string" } },
   },
 };
 
@@ -297,18 +297,32 @@ describe("readActionScope（公共可见 ∪ 私有，按名称）", () => {
 });
 
 describe("技能数据（characters.{cid}.skills）", () => {
-  it("按档内模板解码四键；缺键 = 空；角色内重名 = 拒", () => {
+  it("按档内模板解码四必需键 + 可选 category；缺键 = 空；角色内重名 = 拒", () => {
     const parsed = parseVarsTemplate(PRIVATE_TEMPLATE);
     const skills = compileCharacterSkills(
       {
         skills: [
-          buildSkillElement({ name: "火球", describe: "掷出火球", effects: "造成 1d6 伤害", attachtags: ["aud"] }),
+          buildSkillElement({
+            name: "火球",
+            describe: "掷出火球",
+            effects: "造成 1d6 伤害",
+            attachtags: ["aud"],
+            category: "fire",
+          }),
         ],
       },
       parsed,
       "characters.C0.skills",
     );
     assert.deepEqual(skills.map((skill) => skill.name), ["火球"]);
+    assert.equal(skills[0]?.category, "fire");
+    const legacy = compileCharacterSkills(
+      { skills: [buildSkillElement({ name: "旧技能" })] },
+      parsed,
+      "characters.C0.skills",
+    );
+    assert.equal(legacy[0]?.name, "旧技能");
+    assert.equal(legacy[0]?.category, undefined);
 
     assert.deepEqual(compileCharacterSkills({}, parsed, "characters.C0.skills"), []);
     assert.throws(
@@ -327,7 +341,7 @@ describe("技能数据（characters.{cid}.skills）", () => {
           parsed,
           "characters.C0.skills",
         ),
-      /的键必须恰为/,
+      /的键必须为 .*category 可选/,
     );
   });
 });

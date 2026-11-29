@@ -11,7 +11,7 @@ import { extractJson } from "./json.js";
 import { runStructuredActivation } from "./structuredActivation.js";
 
 /**
- * 技能候选：一个选项 = 一份技能数据（四键）+ 可选的对应主动技能动作定义（八键）。
+ * 技能候选：一个选项 = 一份技能数据（四必需键 + 可选 category）+ 可选的对应主动技能动作定义（八键）。
  * 主动技能与动作按名字一一对应（action.name === skill.name），被动技能省略 action。
  */
 export const SkillCandidateOptionSchema = z
@@ -46,7 +46,7 @@ export interface SkillGenerationRequest {
 
 /**
  * 无状态技能生成 activation（第四个 activation 对象）：输入 = 该角色的面板/等级/属性与
- * 动作目录（公共 ∪ 私有，作强度与设定参考），输出 = 结构化候选（技能四键 + 可选动作八键）。
+ * 动作目录（公共 ∪ 私有，作强度与设定参考），输出 = 结构化候选（技能四必需键 + 可选 category + 可选动作八键）。
  * 与角色 activation 同持档内 PromptsStore；注入内容由投影层按 character 读者现算。
  */
 export class SkillActivation {

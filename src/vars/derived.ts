@@ -14,9 +14,10 @@
  * （作用域构造错误应尽早暴露）。
  *
  * buildDerivedPlan = 依赖图构建：expr 依赖 = binds 逐项路径（path 项 = 该路径；
- * scan 项 = 全部 source 路径 ∪ base 路径；依赖路径统一按段归一化，`键[*]` → `键.*`）；
- * union 依赖 = 各 attach 项 paths（粗粒度：子树任意写入触发重算，即子树下每个从动末端
- * 都是被依赖项）；sys 项不产生图边（系统字段变化触发整根级联，不做细粒度失效）。
+ * scan 项 = 全部 source 路径 ∪ groupBy 路径 ∪ base 路径；依赖路径统一按段归一化，
+ * `键[*]` → `键.*`）；union 依赖 = 各 attach 项 paths（粗粒度：子树任意写入触发重算，
+ * 即子树下每个从动末端都是被依赖项）；sys 项不产生图边（系统字段变化触发整根级联，
+ * 不做细粒度失效）。
  * 拓扑排序输出求值顺序供写时级联重算；成环 = 抛错（消息带环路径）。
  * 同根限定：依赖路径不得含 world./characters. 前缀（纯相对模板路径）。结构化数组在
  * 静态计划中按通配段 "*" 展开一次（实例无关的依赖形状）。
@@ -27,9 +28,10 @@
  * 基准，并入计划时按挂载路径补齐前缀（"*" 段在求值时逐位替换为具体下标）。
  *
  * evalDerived = 按声明的 formula 求值：expr 先逐项取全部 path 绑定（scope.resolve 取
- * number）再逐项算 scan 绑定（source 逐段文本、matcher 全局匹配，按 stat 目标/运算符/
- * 数值/条件过滤后聚合；条件表达式作用域 = 本公式全部 path 绑定值）；union 走本模块算子
- * （需要 scope.declRoot 做子树路径解析）。
+ * number）再逐项算 scan 绑定（source 逐段文本、matcher 全局匹配，按 stat/运算符/数值/
+ * 条件过滤后按对象分类归组，flat/percent 两桶合并，普通/独立乘区逐区钳 0；条件表达式
+ * 作用域 = 本公式全部 path 绑定值）；union 走本模块算子（需要 scope.declRoot 做子树
+ * 路径解析）。
  * evalDerivedTarget = 求值一个实例侧目标：expr 依赖末端无实例（取不到值）时返回
  * undefined（跳过重算，保持现值），不报错；scan 的 base 同此口径，source 缺实例 = 空文本。
  */
@@ -43,6 +45,7 @@ import {
   type DeclNode,
   type FormulaDecl,
   type ScanBinding,
+  type ScanSource,
   type TerminalDecl,
   type UnionTermDecl,
 } from "./template.js";
@@ -204,9 +207,19 @@ function checkRelativePath(path: string, atPath: string): void {
   }
 }
 
-/** expr 绑定的直接依赖路径：path 项 = 该路径；scan 项 = source 逐项 ∪ base。 */
+/** 扫描来源的直接依赖：源路径；groupBy 相对 owner，转换为同根绝对路径后一并入图。 */
+function scanSourceDeps(source: ScanSource): readonly string[] {
+  const deps = [source.path];
+  if (source.groupBy !== undefined) {
+    const owner = source.path.split(".").slice(0, -1).join(".");
+    deps.push(owner === "" ? source.groupBy : `${owner}.${source.groupBy}`);
+  }
+  return deps;
+}
+
+/** expr 绑定的直接依赖路径：path 项 = 该路径；scan 项 = 全部 source（含 groupBy）∪ base。 */
 function bindDeps(bind: BindDecl): readonly string[] {
-  return bind.kind === "path" ? [bind.path] : [...bind.scan.sources, bind.scan.base];
+  return bind.kind === "path" ? [bind.path] : [...bind.scan.sources.flatMap(scanSourceDeps), bind.scan.base];
 }
 
 /** 提取 formula 的直接依赖路径（expr = binds 逐项；union = 各 attach 项 paths，sys 项无边）并做同根限定。 */
@@ -318,42 +331,64 @@ export interface DerivedScope {
   declRoot?: DeclNode | undefined;
 }
 
-/** scan 命中碎片：运算符与数值（按匹配顺序累积）。 */
-interface ScanContribution {
-  op: "+" | "-" | "*" | "/";
+/** scan 命中词条：flat（加减）或 percent（百分比/旧乘除换算）。 */
+interface ScanTerm {
+  kind: "flat" | "percent";
   value: number;
+  group: string;
+  order: number;
 }
 
-function isScanOperator(value: string | undefined): value is ScanContribution["op"] {
+function isScanOperator(value: string | undefined): value is "+" | "-" | "*" | "/" {
   return value === "+" || value === "-" || value === "*" || value === "/";
 }
 
-/** 把一条贡献作用到累计值（除数为 0 = 抛错）。 */
-function applyContribution(acc: number, contribution: ScanContribution, scan: ScanBinding): number {
-  switch (contribution.op) {
-    case "+":
-      return acc + contribution.value;
-    case "-":
-      return acc - contribution.value;
-    case "*":
-      return acc * contribution.value;
-    case "/":
-      if (contribution.value === 0) {
-        throw new Error(
-          `scan 绑定（pattern "${scan.pattern}"，target "${scan.target}"）的除法除数为 0`,
-        );
-      }
-      return acc / contribution.value;
+/** 同组内取绝对值最大的词条（平手取先出现）；空表 = 0。 */
+function strongestTerm(terms: readonly ScanTerm[]): number {
+  let best: ScanTerm | undefined;
+  for (const term of terms) {
+    if (best === undefined || Math.abs(term.value) > Math.abs(best.value)) best = term;
   }
+  return best?.value ?? 0;
+}
+
+/** 同组内可叠加时求和，否则取绝对值最大。 */
+function mergeTerms(terms: readonly ScanTerm[], stackable: boolean): number {
+  if (stackable) return terms.reduce((sum, term) => sum + term.value, 0);
+  return strongestTerm(terms);
+}
+
+/** count 语义：可叠加组逐词条计数；不可叠加组每个桶至多计 1 个。 */
+function countTerms(terms: readonly ScanTerm[], stackable: boolean): number {
+  if (terms.length === 0) return 0;
+  return stackable ? terms.length : 1;
+}
+
+/** 词条的最终分类：groupBy 相对 owner 读取宿主对象字段；缺省/空值/other 一律归 other。 */
+function scanGroupOf(
+  source: { group: string; groupBy?: string | undefined; groupPrefix?: string | undefined },
+  concretePath: string,
+  instanceRoot: InstanceNode,
+  declRoot: DeclNode,
+): string {
+  if (source.groupBy === undefined) return source.group;
+  const owner = concretePath.split(".").slice(0, -1).join(".");
+  const groupPath = owner === "" ? source.groupBy : `${owner}.${source.groupBy}`;
+  const raw = readTerminal(instanceRoot, declRoot, groupPath, "value");
+  if (typeof raw !== "string" || raw.trim() === "") return "other";
+  const name = raw.trim();
+  if (name === "other") return "other";
+  return source.groupPrefix === undefined ? name : `${source.groupPrefix}:${name}`;
 }
 
 /**
  * 扫描绑定求值：source 枚举实例中的具体路径 → 逐段文本全局匹配（每次匹配前重置
  * lastIndex）→ 按 stat 目标、运算符、有限数值、条件表达式过滤（stat 不匹配 = 自然
- * 语言碎片，忽略）→ 按匹配顺序聚合。条件表达式只读本公式 path 绑定值，编译产物按
- * 条件文本在单次求值内缓存；编译失败/缺变量/求值抛错一律向外抛（整次写入拒绝）。
- * 聚合：sum = 先按序作用全部 +/− 再按序作用全部 ×/÷（空贡献 = base）；count = 通过
- * 过滤的贡献条数（忽略 base 与运算符）。
+ * 语言碎片，忽略）→ 词条按对象分类归组 → 组内按策略合并 → 普通/独立乘区。
+ *
+ * 词条只分 flat（+/-）与 percent（+/-% 或旧乘除换算）；同一乘区先求和，再钳
+ * max(0, 1 + Σpercent/100)。可叠加组 = 求和；不可叠加组 = 每个桶取绝对值最大；
+ * 独立乘区各自钳 0 后连乘。count = 合并后的有效词条数（不可叠加组每桶至多 1）。
  */
 function evalScanBinding(
   scan: ScanBinding,
@@ -371,11 +406,13 @@ function evalScanBinding(
     base = rawBase;
   }
   const condCache = new Map<string, CompiledFormula>();
-  const contributions: ScanContribution[] = [];
+  const terms: ScanTerm[] = [];
+  let order = 0;
   for (const source of scan.sources) {
-    for (const concrete of expandWildcard(instanceRoot, splitVarPath(source).join("."))) {
+    for (const concrete of expandWildcard(instanceRoot, splitVarPath(source.path).join("."))) {
       const text = readTerminal(instanceRoot, declRoot, concrete, "value");
       if (typeof text !== "string") continue;
+      let group: string | undefined;
       scan.matcher.lastIndex = 0;
       for (;;) {
         const match = scan.matcher.exec(text);
@@ -385,16 +422,16 @@ function evalScanBinding(
           scan.matcher.lastIndex += 1;
           continue;
         }
-        const groups = match.groups ?? {};
-        if (groups["stat"] !== scan.target) continue;
-        const op = groups["op"];
+        const captures = match.groups ?? {};
+        if (captures["stat"] !== scan.target) continue;
+        const op = captures["op"];
         if (!isScanOperator(op)) continue;
-        const rawValue = groups["value"];
+        const rawValue = captures["value"];
         // 空 value 组 = 未给出数值，按自然语言忽略（Number("") 会误当 0 贡献）
         if (rawValue === undefined || rawValue.trim() === "") continue;
         const value = Number(rawValue);
         if (!Number.isFinite(value)) continue;
-        const condText = groups["cond"]?.trim();
+        const condText = captures["cond"]?.trim();
         if (condText !== undefined && condText !== "") {
           let compiled = condCache.get(condText);
           if (compiled === undefined) {
@@ -404,17 +441,65 @@ function evalScanBinding(
           const truth = compiled.evaluate(pathValues);
           if (truth === 0 || Number.isNaN(truth)) continue;
         }
-        contributions.push({ op, value });
+        group ??= scanGroupOf(source, concrete, instanceRoot, declRoot);
+        if (op === "+" || op === "-") {
+          const isPercent = captures["percent"] === "%";
+          terms.push({
+            kind: isPercent ? "percent" : "flat",
+            value: op === "-" ? -value : value,
+            group,
+            order: order++,
+          });
+          continue;
+        }
+        // 旧 *// 语法：语义上自动换算为百分比；非正系数拒绝
+        if (op === "/" && value === 0) {
+          throw new Error(
+            `scan 绑定（pattern "${scan.pattern}"，target "${scan.target}"）的除法除数为 0`,
+          );
+        }
+        const factor = op === "*" ? value : 1 / value;
+        if (!Number.isFinite(factor) || factor <= 0) {
+          throw new Error(
+            `scan 绑定（pattern "${scan.pattern}"，target "${scan.target}"）的乘除系数必须为正数`,
+          );
+        }
+        terms.push({ kind: "percent", value: (factor - 1) * 100, group, order: order++ });
       }
     }
   }
-  if (scan.op === "count") return contributions.length;
-  let acc = base;
-  for (const contribution of contributions) {
-    if (contribution.op === "+" || contribution.op === "-") acc = applyContribution(acc, contribution, scan);
+
+  const buckets = new Map<string, { flat: ScanTerm[]; percent: ScanTerm[] }>();
+  for (const term of terms) {
+    let bucket = buckets.get(term.group);
+    if (bucket === undefined) {
+      bucket = { flat: [], percent: [] };
+      buckets.set(term.group, bucket);
+    }
+    (term.kind === "flat" ? bucket.flat : bucket.percent).push(term);
   }
-  for (const contribution of contributions) {
-    if (contribution.op === "*" || contribution.op === "/") acc = applyContribution(acc, contribution, scan);
+
+  let flatTotal = 0;
+  let normalPercent = 0;
+  const independentPercents: number[] = [];
+  let count = 0;
+  for (const [group, bucket] of buckets) {
+    const policy =
+      group === "other" ? { stackable: true, independentMultiplier: false } : scan.groupPolicies[group];
+    const stackable = policy?.stackable ?? true;
+    const independent = policy?.independentMultiplier ?? false;
+    flatTotal += mergeTerms(bucket.flat, stackable);
+    const percent = mergeTerms(bucket.percent, stackable);
+    if (independent) independentPercents.push(percent);
+    else normalPercent += percent;
+    count += countTerms(bucket.flat, stackable) + countTerms(bucket.percent, stackable);
+  }
+  if (scan.op === "count") return count;
+
+  let acc = base + flatTotal;
+  acc *= Math.max(0, 1 + normalPercent / 100);
+  for (const percent of independentPercents) {
+    acc *= Math.max(0, 1 + percent / 100);
   }
   return acc;
 }
@@ -561,7 +646,7 @@ function rebaseFormula(f: FormulaDecl, mount: string): FormulaDecl {
               kind: "scan",
               scan: {
                 ...bind.scan,
-                sources: bind.scan.sources.map((p) => `${mount}.${p}`),
+                sources: bind.scan.sources.map((source) => ({ ...source, path: `${mount}.${source.path}` })),
                 base: `${mount}.${bind.scan.base}`,
               },
             };
@@ -654,7 +739,11 @@ export function evalDerivedTarget(
       }
       binds[key] = {
         kind: "scan",
-        scan: { ...bind.scan, sources: bind.scan.sources.map(subst), base },
+        scan: {
+          ...bind.scan,
+          sources: bind.scan.sources.map((source) => ({ ...source, path: subst(source.path) })),
+          base,
+        },
       };
     }
     const decl: TerminalDecl = { kind: "terminal", valueType: "number", formula: { ...f, binds } };
@@ -686,10 +775,16 @@ export function targetsUseTimeDependencies(targets: readonly DerivedTarget[]): b
     if (f.kind === "union") {
       return f.terms.some((t) => t.kind === "attach" && t.paths.some(pathUsesTime));
     }
+    const sourceUsesTime = (source: ScanSource): boolean => {
+      if (pathUsesTime(source.path)) return true;
+      if (source.groupBy === undefined) return false;
+      const owner = source.path.split(".").slice(0, -1).join(".");
+      return pathUsesTime(owner === "" ? source.groupBy : `${owner}.${source.groupBy}`);
+    };
     return Object.values(f.binds).some((bind) =>
       bind.kind === "path"
         ? pathUsesTime(bind.path)
-        : bind.scan.sources.some(pathUsesTime) || pathUsesTime(bind.scan.base),
+        : bind.scan.sources.some(sourceUsesTime) || pathUsesTime(bind.scan.base),
     );
   };
   return targets.some((target) => formulaUsesTime(target.formula));
