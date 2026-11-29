@@ -21,7 +21,7 @@ _Avoid_: 倒计时、剩余时间（注入层派生渲染，非变量）；"GM �
 _Avoid_: duration、偏移量、倒计时
 
 **Character（角色）**:
-主控角色（isPlayer=true，缺省 C0）与 NPC 的统称；所有角色状态完全同构 = 一棵角色树（`characters.{cid}`），框架字段与作者变量同根，末端 = `{value, tags, formula?}` 外壳；无 `vars` 层、无 `systemTags` 键（TAG 只在末端外壳）。框架字段：`cid`（= manifest.id，仅程序写）、`name/gender/age/personality/reaction/omniscience`（自由）、`level{current,upgraded}`（自由；upgraded 是机制水位）、`bonus`（自由账本，开局 0）、`location{name,level}`（自由）、`initiative{value,group}`（自由，两末端可 null）、`relations{cid,name?,impression?}[]`（自由，元素按 cid 匹配）、`long_term_memory`（自由）、`tools`（自由；结构化数组，元素 = `{name, methods, list}`——name 工具名全数组唯一、methods = A/V 子集且非空无重复、list = 可达 CID 集合）、`acted/action_used/group/channel/channel_role/channel_methods/timer/appearance`（仅程序；channel/timer 可 null，channel_role = principal/guest/null，channel_methods = A/V 子集）、`attachtags`/`tags`（作者模板保留名；attachtags = 固有 TAG 纯名集合、tags = union 从动池）。角色决策包：`inner` 必填（内心活动与意图），`action` 与 `dialogue` 至少其一，关系实际变化时追加 `relations`，调度指令追加 `markers`（`contact` = `{tool, targets}`，tool = 角色树 tools 中的工具名、目标须在该工具 list 内），`visibility` 声明可见域（A = 只对同频道 / B = 只对同地；缺省 = B，A 无频道时按 B；条目级 TAG 挂载由程序按焊死映射派生，见 Working Set 词条）；角色决策不含时长，Span 仅供 GM 裁决包 `durations` 字段。
+主控角色（isPlayer=true，缺省 C0）与 NPC 的统称；所有角色状态完全同构 = 一棵角色树（`characters.{cid}`），框架字段与作者变量同根，末端 = `{value, tags, formula?}` 外壳；无 `vars` 层、无 `systemTags` 键（TAG 只在末端外壳）。框架字段：`cid`（= manifest.id，仅程序写）、`name/gender/age/personality/reaction/omniscience`（自由）、`level{current,upgraded}`（自由；upgraded 是机制水位）、`bonus`（自由账本，开局 0）、`location{name,level}`（自由）、`initiative{value,group}`（自由，两末端可 null）、`relations{cid,name?,impression?}[]`（自由，元素按 cid 匹配）、`long_term_memory`（自由）、`tools`（自由；结构化数组，元素 = `{name, methods, list}`——name 工具名全数组唯一、methods = A/V 子集且非空无重复、list = 可达 CID 集合）、`acted/action_used/group/channel/channel_role/channel_methods/timer/appearance`（仅程序；channel/timer 可 null，channel_role = principal/guest/null，channel_methods = A/V 子集）、`attachtags`/`tags`（作者模板保留名；attachtags = 固有 TAG 纯名集合、tags = union 从动池）。角色决策包：`inner` 必填（内心活动与意图），`action` 与 `dialogue` 至少其一，关系实际变化时追加 `relations`，调度指令追加 `markers`（`contact` = `{tool, targets, mode?, publicCids?}`，tool = 角色树 tools 中的工具名、目标须在该工具 list 内，mode/publicCids 只控制邀请者一侧；`confirm` = `{mode?, publicCids?}`，只控制被邀请者一侧，缺省 private），`visibility` 声明可见域（A = 只对同频道 / B = 只对同地；缺省 = B，A 无频道时按 B；条目级 TAG 挂载由程序按焊死映射派生，见 Working Set 词条）；角色决策不含时长，Span 仅供 GM 裁决包 `durations` 字段。
 
 **isPlayer**:
 角色变量，标记该角色当前由玩家操控；`await_player` 一律按 isPlayer 判定，不硬编码 CID——为切换扮演对象、多人操控角色预留。
@@ -67,14 +67,20 @@ _Avoid_: 速度、敏捷判定
 _Avoid_: 队伍、场景组；"组持有 location/计时器"（组位置绑定成员 CID，组不持有变量）；"在场组"、"对话组"、"在场/不在场同步组"（旧名）
 
 **Invitation（邀请）**:
-拉人入组的唯一通道，**两类（kind）共用一个应答投影与接受/拒绝分支**：`contact`（联系邀请，分配频道）与 `wake`（唤醒邀请，不碰频道）。`PendingInvitationView` 携带 kind；`InvitationProjection` 对 contact 在 GM 步 armed、对 wake 创建即 armed。下面为 `contact` 规则，`wake` 见 Wake 词条。由**联系标记**发起（工具 = 角色树 `tools` 中的 name——电话/视频/远程开门……——与对象列表）。**目标规则：至少含一个异组角色**（异组 = location 不同，或 location 相同但 timer>0 的角色）；每个目标须在邀请者该工具的 list 内，且与邀请者工具 methods 至少有一个 A/V 交集（目标多工具取交集最大者、平手按工具名升序；全局交集 = 频道 methods，空交集拒绝整步）；**同组目标默认同意**——无组变动、无应答激活，单纯赋予频道变量；目标只能是**后台角色**（前台活跃组成员结构上不可被联系，后台判定纯按 timer）。**生效条件**：邀请标记生效时邀请者必在前台（其组 timer 到期）。**延迟生效**（防止时钟抢跑——立刻归零受邀者 timer 会抢在其旧组行动之前）：联系标记**触发 GM 立即结算**（GM 与受邀者都看不到邀请标记），邀请**与邀请者的 timer 同步生效**（邀请者组下一次弹出时落实），并算作**原周期的补完进程**：异组角色按**原有先攻按序**应答 →（若前台组未变）其他未完行动者补完 → **接受者进组并补投先攻** → 新组获得完整周期；若邀请者组曾进后台：回前台时行动顺序表重置（全员未行动），受邀者应答后直接进组、插入对应先攻位置并标**已行动**（无视先攻次序的优先行动）。**拒绝**（附理由）→ timer **自动还原**为被邀请前的值，不调用 GM，失去频道变量（全体持有者因此同地 → 频道自动清除），**拒绝回复不计入已行动**（随后台重置自动恢复行动权）。**接受**（确认标记 + 首轮回复）→ timer 归当前时钟（立即到期）直到 GM 重设，位置 ≠ 组位置 → 先攻 -1，**首轮回复计入被补完的旧周期已行动**。**感知过滤不在组层做**：组内注入全透传（被拒邀请者的拒绝理由同样组内可见）；跨地点私密性归 TAG 过滤系统（在场性见 Appearance 词条）。
+拉人入组的唯一通道，**两类（kind）共用一个应答投影与接受/拒绝分支**：`contact`（联系邀请，分配频道）与 `wake`（唤醒邀请，不碰频道）。`PendingInvitationView` 携带 kind；`InvitationProjection` 对 contact 在 GM 步 armed、对 wake 创建即 armed。下面为 `contact` 规则，`wake` 见 Wake 词条。由**联系标记**发起（工具 = 角色树 `tools` 中的 name——电话/视频/远程开门……——与对象列表）。contact 可带 mode/publicCids（只控制邀请者一侧的扩员），被邀请者的 confirm 可带 mode/publicCids（只控制自己一侧），两者独立、缺省 private；public 扩员见 Public/Private 与 Guest 词条。**目标规则：至少含一个异组角色**（异组 = location 不同，或 location 相同但 timer>0 的角色）；每个目标须在邀请者该工具的 list 内，且与邀请者工具 methods 至少有一个 A/V 交集（目标多工具取交集最大者、平手按工具名升序；全局交集 = 频道 methods，空交集拒绝整步）；**同组目标默认同意**——无组变动、无应答激活，单纯赋予频道变量；目标只能是**后台角色**（前台活跃组成员结构上不可被联系，后台判定纯按 timer）。**生效条件**：邀请标记生效时邀请者必在前台（其组 timer 到期）。**延迟生效**（防止时钟抢跑——立刻归零受邀者 timer 会抢在其旧组行动之前）：联系标记**触发 GM 立即结算**（GM 与受邀者都看不到邀请标记），邀请**与邀请者的 timer 同步生效**（邀请者组下一次弹出时落实），并算作**原周期的补完进程**：异组角色按**原有先攻按序**应答 →（若前台组未变）其他未完行动者补完 → **接受者进组并补投先攻** → 新组获得完整周期；若邀请者组曾进后台：回前台时行动顺序表重置（全员未行动），受邀者应答后直接进组、插入对应先攻位置并标**已行动**（无视先攻次序的优先行动）。**拒绝**（附理由）→ timer **自动还原**为被邀请前的值，不调用 GM，失去频道变量（全体持有者因此同地 → 频道自动清除），**拒绝回复不计入已行动**（随后台重置自动恢复行动权）。**接受**（确认标记 + 首轮回复）→ timer 归当前时钟（立即到期）直到 GM 重设，位置 ≠ 组位置 → 先攻 -1，**首轮回复计入被补完的旧周期已行动**。**感知过滤不在组层做**：组内注入全透传（被拒邀请者的拒绝理由同样组内可见）；跨地点私密性归 TAG 过滤系统（在场性见 Appearance 词条）。
 _Avoid_: 对话组、远程组（旧名）；AV 标签位
 
 **Wake（唤醒）**:
 邀请的第二类（`wake` 标记 `{target}`）：把**同地点、后台（timer === null 或 timer > clock）、无频道、不在行动者当前组**的角色叫醒进入接受/拒绝。程序当场把目标 `timer` 置当前时钟（立即到期、进入应答激活），**不改变 group、不分配频道、不触发 GM、不生成通知**；目标由邀请投影直接弹出应答（不要求行动者仍在前台）。**接受**（确认标记 + 首轮回复）复用邀请确认分支：并入行动者组、timer=clock、appearance=true、acted=true，频道保持 null。**拒绝**：恢复 `preWakeTimer`（唤醒前 timer，由投影记录）、group 不变、不调用频道清理、不碰 channel；目标回后台。wake 标记与邀请 kind 均为可选，schema_version = 34。
 
+**Public/Private（扩员模式）**:
+contact/confirm 各自的可选字段：private（缺省）只保留 principal；public 在确认时扩员，把该侧同组、同地、同时钟、无频道的成员设为 **Guest**。`publicCids` 可选，缺省该侧全员；显式给出时必须是该侧合格子集，否则整步拒绝。邀请者侧 guest 只写频道字段、不动 group/timer；被邀请者侧 guest 随被邀请者并入邀请者组（timer=clock、appearance=true、acted=false、先攻补投）。两侧独立，不要求 mode 一致。
+
+**Guest（频道 guest）**:
+`channel_role = guest` 的频道持有者——由 public 扩员产生，与 principal 共用同一 channel/methods；不生成额外交互通知，接受/拒绝/leave 与 principal 共用频道规则（guest 挂断只清自己；principal 离开清同频道全体）。
+
 **Channel（频道）**:
-角色变量（number|null），跨地点联系的"通话中"标识；配套程序字段 `channel_role`（principal/guest/null）与 `channel_methods`（本次频道可用的 A/V 子集）。**联系标记生效即分配**给邀请者与全部对象（同一频道 id；role = principal、methods = 全局交集）；**拒绝者失去**（role/methods 一并清空）；**退组自动清除**。承担三个职责：①**防重入**——频道持有者不出现在任何联系人列表注入中（通话中/邀请建立中不可再被邀请，pending 与已建立统一处理），且**频道持有者/待答邀请者本身也看不到联系人列表**（占位符整体置空——角色必须从剧情与 relations 中对号 CID）；②**生命周期**——只要有任意两个持有者 location 不同，跨场景视为存在；**全部持有者 location 相同 → 频道变量全部清除**，仍非组位置的持有者直接离场（组归 0）等待下一次 GM 结算；③**频道 TAG**——频道编号同时是 channel 开放类别的 TAG 实例（持有者有效 TAG 集含其编号；字段 A 言行条目挂 `频道@2` = 只对同频道可见），通讯手段 TAG（A/V 纯名）由程序按 `channel_methods` 临时挂载给**频道持有者**（同地非持有者不获得；组装时并入读者有效 TAG 集、不常驻变量，防 TAG 池膨胀）。
+角色变量（number|null），跨地点联系的"通话中"标识；配套程序字段 `channel_role`（principal/guest/null）与 `channel_methods`（本次频道可用的 A/V 子集）。principal = 联系发起者/被邀请者，guest = public 扩员加入的同组本地成员。**联系标记生效即分配**给邀请者与全部对象（同一频道 id；role = principal、methods = 全局交集）；**拒绝者失去**（role/methods 一并清空）；**退组自动清除**。承担三个职责：①**防重入**——频道持有者不出现在任何联系人列表注入中（通话中/邀请建立中不可再被邀请，pending 与已建立统一处理），且**频道持有者/待答邀请者本身也看不到联系人列表**（占位符整体置空——角色必须从剧情与 relations 中对号 CID）；②**生命周期**——只要有任意两个持有者 location 不同，跨场景视为存在；**全部持有者 location 相同 → 频道变量全部清除**，仍非组位置的持有者直接离场（组归 0）等待下一次 GM 结算；③**频道 TAG**——频道编号同时是 channel 开放类别的 TAG 实例（持有者有效 TAG 集含其编号；字段 A 言行条目挂 `频道@2` = 只对同频道可见），通讯手段 TAG（A/V 纯名）由程序按 `channel_methods` 临时挂载给**频道持有者**（同地非持有者不获得；组装时并入读者有效 TAG 集、不常驻变量，防 TAG 池膨胀）。
 _Avoid_: 通话状态、房间号
 
 **No-Adjudication Round（无判定轮）**:
@@ -82,7 +88,7 @@ _Avoid_: 通话状态、房间号
 _Avoid_: 对话轮（旧名）；普通轮
 
 **Marker（标记）**:
-角色/玩家输出中的结构化指令位，**DecisionPackage 的可选 `markers` 数组**（每条 `{type, ...params}`：`gm_request` / `leave`（二者互斥）/ `contact{tool, targets[]}`（tool = 角色树 tools 中的工具名，目标须在该工具 list 内） / `wake{target}`（同地、后台、无频道、不在自身当前组，至多一个）/ `confirm` / `action{action: 动作名, targetIds[]}`；action 每步至多一个且只能与 gm_request 共存），程序只读结构化字段、不做行内文本解析；提示词按结构化格式教学。标记本身即抛、不直入工作集——解析后只有即时程序作用（调度/组别/timer 变更、动作结算）；**注入镜像 = 程序在消费点为 gm_request/leave/contact 生成的系统通知条目**（confirm 是应答本身、wake 是即时调度作用，二者均不生成；action 由动作结算层另生成，见 Action 词条；条目结构/挂载/生命周期见 Working Set 词条，取舍见 adr/0013）。六种：
+角色/玩家输出中的结构化指令位，**DecisionPackage 的可选 `markers` 数组**（每条 `{type, ...params}`：`gm_request` / `leave`（二者互斥）/ `contact{tool, targets[], mode?, publicCids?}`（tool = 角色树 tools 中的工具名，目标须在该工具 list 内；mode/publicCids 只控制邀请者一侧） / `wake{target}`（同地、后台、无频道、不在自身当前组，至多一个）/ `confirm{mode?, publicCids?}`（只控制被邀请者一侧，被唤醒时忽略）/ `action{action: 动作名, targetIds[]}`；action 每步至多一个且只能与 gm_request 共存），程序只读结构化字段、不做行内文本解析；提示词按结构化格式教学。标记本身即抛、不直入工作集——解析后只有即时程序作用（调度/组别/timer 变更、动作结算）；**注入镜像 = 程序在消费点为 gm_request/leave/contact 生成的系统通知条目**（confirm 是应答本身、wake 是即时调度作用，二者均不生成；action 由动作结算层另生成，见 Action 词条；条目结构/挂载/生命周期见 Working Set 词条，取舍见 adr/0013）。标记种类：
 - **GM 请求标记**：请求 GM 裁决；**与离开标记二选一**。同先攻批全员行动完后 GM 立即激活（见 No-Adjudication Round）。
 - **离开标记**：只对**频道持有者**可用（普通同地点组不输出 leave，非持有者输出 = 整步拒绝）。程序先清自身频道（principal 清同频道全体 holder 的 channel/role/methods，其他 holder 不动 group/timer），再按本地/异地处理自己：本地（含 group=0 单人）组归 0 后立即重派生（回原组，timer/appearance/acted 不变）；异地组归 0 + timer=null + appearance=false（冻结到当前前台组 GM）。**不触发 GM**，结算推迟到下一次 GM 激活；离场者的过去言行继续注入原组直到 GM 清算。
 - **唤醒标记**：把同地、后台、无频道、不在自身当前组的角色叫醒进入接受/拒绝；目标 timer 置当前时钟，**不改变 group、不分配频道、不触发 GM、不生成通知**，接受/拒绝复用邀请应答分支（见 Wake 词条）。
@@ -191,7 +197,7 @@ _Avoid_: 绕过单一写入口直接改数组；为普通数组另开通用插�
 `docs/VARIABLES.md`，由 `scripts/gen-variables-doc.ts` 从框架声明与策略表生成（`npm run gen:variables`；`--check` 防漂移）。内容 = 四类节点、末端三属性、框架字段表（路径/存在性/修改权/可空/从动）、作者变量与 `allocate`、路径语法、三个配方、装配期报错、给 GM 的注入口径。
 
 **Save Migration（存档迁移）**:
-当前无迁移：`schema_version` 只认 33，更老/更新版本与旧平铺档一律 `version` 类拒载（提示新建会话/重启服务），不部分加载、无旧格式回退；新档首次提交即写 33。
+当前无迁移：`schema_version` 只认 34，更老/更新版本与旧平铺档一律 `version` 类拒载（提示新建会话/重启服务），不部分加载、无旧格式回退；新档首次提交即写 34。
 
 **Content Roots（内容根 / 五根）**:
 存档数据的根分类：**四大内容根** events / lores / characters / world 全部同构——末端一律 {value, tags, formula?} 外壳、容器级联、路径路由（首段即根）、逐末端 TAG 过滤共用引擎同一套实现，四大根视为广义变量；**sys = 独立第五根**（sys.json：档内结构三件套 tagRegistry/varsTemplate/varsTags + 程序计数键 + pipeline + 全档唯一的 schema_version 盖章），不开放 GM deltas、不做内容过滤。archive.json 与 prompts.json 是独立文件，不在五根分类内。事件元素与 lore 条目的结构 = 系统固定结构（代码内登记供机检）；world/characters 的结构 = 变量模板声明。
