@@ -194,3 +194,27 @@ describe("只读侧栏（状态 / 事件）", () => {
     for (const key of ["send", "sendCommand", "sendCmd", "command"]) assert.equal(key in panel, false);
   });
 });
+
+describe("只读侧栏：状态栏模板透传", () => {
+  it("getTemplate 的 side 部件替换兜底树；onEditTemplate 的「模板」按钮出现在状态工具条", () => {
+    const state = makeState();
+    const statusMode = createStatusMode({ storage: memoryStorage() });
+    let edits = 0;
+    const panel = createSidePanel({
+      el: fakeEl,
+      getState: () => state,
+      statusMode,
+      getTemplate: () => ({ zones: { side: [{ part: "text", text: "模板侧栏" }], bottom: [] } }),
+      onEditTemplate: () => {
+        edits += 1;
+      },
+    });
+    findByText(panel.root, "button", "状态").onclick!();
+    assert.ok(findByText(panel.root, "p", "模板侧栏"));
+    assert.equal(statusTreeOf(panel).style.display, "none", "模板有部件时隐藏兜底树");
+    assert.equal(statusTreeOf(panel).textContent.includes("世界"), false);
+
+    findByText(panel.root, "button", "模板").onclick!();
+    assert.equal(edits, 1);
+  });
+});

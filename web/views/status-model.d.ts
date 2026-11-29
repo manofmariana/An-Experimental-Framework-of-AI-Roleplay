@@ -74,3 +74,69 @@ export function formatTimer(timer: unknown, group: unknown): string;
 export function formatStatusValue(value: unknown): string;
 
 export function buildStatusView(input: StatusViewInput): StatusView;
+
+/** statusbar.json 的单个部件（服务端已严格校验；前端只做防御性读取）。 */
+export interface StatusPartTemplate {
+  part: "menu" | "card" | "progress" | "text";
+  bind?: string;
+  label?: string;
+  condition?: string;
+  repeat?: string;
+  text?: string;
+  min?: number;
+  max?: number;
+}
+
+/** GET /api/statusbar 的 data 形状（mode 不参与渲染）。 */
+export interface StatusTemplate {
+  zones?: {
+    side?: StatusPartTemplate[];
+    bottom?: StatusPartTemplate[];
+  } | null;
+}
+
+export type StatusTemplateZone = "side" | "bottom";
+
+/** 单个部件的渲染视图（前端内部约定；status-parts 消费）。 */
+export interface StatusPartView {
+  kind: "part";
+  part: StatusPartTemplate["part"];
+  label: string;
+  /** 绝对路径；text 字面量 = null */
+  path: string | null;
+  denied: boolean;
+  missing?: boolean;
+  /** menu：以 bind 为根的子树节点 */
+  node?: StatusNode;
+  /** card / text：显示文本 */
+  display?: string;
+  /** text 部件文本 */
+  text?: string;
+  /** progress：数值与范围（缺省 0/100） */
+  value?: number;
+  min?: number;
+  max?: number;
+}
+
+export interface StatusTemplateZones {
+  side: StatusPartView[];
+  bottom: StatusPartView[];
+}
+
+/**
+ * 绝对/相对路径 → 原始节点（含 `{value, tags}` 外壳）；路径不存在返回 undefined。
+ * 数组段支持点号数字与 `[下标]` 两种写法。
+ */
+export function resolveStatusNode(
+  state: { world?: unknown; characters?: Record<string, unknown> },
+  path: string,
+): unknown;
+
+/** statusbar.json 模板 → 两个 zone 的部件视图（空/异常形状回退空数组）。 */
+export function buildTemplateZones(input: {
+  template?: StatusTemplate | null;
+  world?: unknown;
+  characters?: Record<string, unknown>;
+  status?: StatusProjectionView | null;
+  mode?: string;
+}): StatusTemplateZones;

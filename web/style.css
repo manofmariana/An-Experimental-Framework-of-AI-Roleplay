@@ -123,6 +123,16 @@ th { color: #9aa3af; font-weight: 500; }
 .status-denied { filter: blur(5px); cursor: pointer; user-select: none; }
 .status-denied.status-revealed { filter: none; }
 .status-empty { color: #7a828d; }
+.status-zone-bottom { flex: none; border-top: 1px solid #232a34; padding: 6px 10px; }
+.status-zone-bottom .status-parts { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+#sidepanel .status-parts { flex: 1; min-height: 0; overflow-y: auto; }
+.status-template-editor .modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+.status-part { min-width: 0; }
+.status-progress { display: flex; gap: 6px; align-items: center; }
+.status-progress-bar { width: 120px; height: 8px; background: #232a34; border-radius: 4px; overflow: hidden; flex: none; }
+.status-progress-fill { height: 100%; background: #5b9dd9; }
+.status-text { margin: 0; color: #d7dce2; }
+.status-missing { color: #7a828d; font-style: italic; }
 #inputbar { display: flex; gap: 8px; }
 #inputbar input { flex: 1; padding: 10px; font-size: 14px; }
 

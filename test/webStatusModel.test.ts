@@ -8,12 +8,19 @@ import { describe, it } from "node:test";
 import {
   STATUS_MODE,
   buildStatusView,
+  buildTemplateZones,
   formatStatusValue,
   formatTimer,
   formatWorldTime,
   isTerminalShell,
+  resolveStatusNode,
 } from "../web/views/status-model.js";
-import type { StatusNode, StatusTerminalNode } from "../web/views/status-model.js";
+import type {
+  StatusNode,
+  StatusPartTemplate,
+  StatusTemplate,
+  StatusTerminalNode,
+} from "../web/views/status-model.js";
 
 const shell = (value: unknown) => ({ value, tags: [] });
 
@@ -217,6 +224,267 @@ describe("status-model：变量增删反映", () => {
       allNodes(build().roots).some((node) => node.path === "world.a"),
       false,
       "删除后不再出现",
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 模板展开：resolveStatusNode + buildTemplateZones
+// ---------------------------------------------------------------------------
+
+/** 测试用模板构造（保留 zones 字面量的部件联合类型）。 */
+function templateOf(zones: {
+  side?: StatusPartTemplate[];
+  bottom?: StatusPartTemplate[];
+}): StatusTemplate {
+  return { zones };
+}
+
+describe("status-model：resolveStatusNode 路径解析", () => {
+  const world = {
+    hp: shell(10),
+    party: [
+      { name: shell("甲"), level: shell(1) },
+      { name: shell("乙"), level: shell(2) },
+    ],
+    matrix: [[shell(7)]],
+  };
+  const characters = {
+    C0: { name: shell("玩家"), skills: [{ name: shell("剑术"), level: shell(2) }] },
+  };
+  const state = { world, characters };
+
+  it("world / character / 根路径返回原始节点（含外壳）", () => {
+    assert.deepEqual(resolveStatusNode(state, "world.hp"), shell(10));
+    assert.deepEqual(resolveStatusNode(state, "characters.C0.name"), shell("玩家"));
+    assert.equal((resolveStatusNode(state, "world") as any).hp.value, 10);
+    assert.equal((resolveStatusNode(state, "characters.C0") as any).name.value, "玩家");
+  });
+
+  it("数组段支持 [0] 与点号 0；嵌套数组逐层下标", () => {
+    assert.deepEqual(resolveStatusNode(state, "world.party[1].name"), shell("乙"));
+    assert.deepEqual(resolveStatusNode(state, "world.party.1.name"), shell("乙"));
+    assert.deepEqual(resolveStatusNode(state, "characters.C0.skills[0].name"), shell("剑术"));
+    assert.deepEqual(resolveStatusNode(state, "world.matrix[0][0]"), shell(7));
+  });
+
+  it("缺失 / 越界 / 非 world|characters 根 → undefined", () => {
+    assert.equal(resolveStatusNode(state, "world.nope"), undefined);
+    assert.equal(resolveStatusNode(state, "world.party[9]"), undefined);
+    assert.equal(resolveStatusNode(state, "characters.C1.name"), undefined);
+    assert.equal(resolveStatusNode(state, "sys.hp"), undefined);
+    assert.equal(resolveStatusNode(state, ""), undefined);
+  });
+});
+
+describe("status-model：buildTemplateZones 模板展开", () => {
+  const world = {
+    hp: shell(35),
+    region: shell("北境"),
+    flagOn: shell(true),
+    flagOff: shell(false),
+    empty: shell(""),
+    zero: shell(0),
+    party: [
+      { name: shell("甲"), score: shell(1) },
+      { name: shell("乙"), score: shell(2) },
+    ],
+  };
+  const characters = {
+    C0: {
+      name: shell("玩家"),
+      group: shell(1),
+      timer: shell(90),
+      skills: [
+        { name: shell("剑术"), level: shell(2) },
+        { name: shell("格挡"), level: shell(1) },
+      ],
+    },
+  };
+  const status = { playerCid: "C0", denied: ["characters.C0.skills[0].name", "world.hp"] };
+
+  function makeInput(template: StatusTemplate, mode: string = STATUS_MODE.REALISTIC, statusView: unknown = status) {
+    return { template, world, characters, status: statusView as any, mode };
+  }
+
+  it("card：末端值格式化；label 缺省取路径末段", () => {
+    const zones = buildTemplateZones(
+      makeInput(templateOf({ side: [{ part: "card", bind: "world.hp" }] })),
+    );
+    const part = zones.side[0]!;
+    assert.equal(part.kind, "part");
+    assert.equal(part.part, "card");
+    assert.equal(part.label, "hp");
+    assert.equal(part.path, "world.hp");
+    assert.equal(part.display, "35");
+    assert.equal(part.denied, true, "denied 集合命中末端");
+    assert.equal(part.missing, undefined);
+  });
+
+  it("menu：以 bind 为根构建子树节点，label 覆盖根节点", () => {
+    const zones = buildTemplateZones(
+      makeInput(templateOf({ side: [{ part: "menu", bind: "world.party", label: "队伍" }] })),
+    );
+    const node = zones.side[0]!.node as any;
+    assert.equal(zones.side[0]!.label, "队伍");
+    assert.equal(node.kind, "array");
+    assert.equal(node.label, "队伍");
+    assert.equal(node.children.length, 2);
+    assert.equal(node.children[0].kind, "arrayElement");
+    assert.equal(node.children[0].label, "[0]");
+    assert.equal(node.children[0].children[0].label, "name");
+    assert.equal(node.children[0].children[0].display, "甲");
+  });
+
+  it("progress：number 末端；min/max 缺省 0/100 或取显式值；非有限值按 0", () => {
+    const defaults = buildTemplateZones(
+      makeInput(templateOf({ side: [{ part: "progress", bind: "world.hp", label: "生命" }] })),
+    );
+    assert.equal(defaults.side[0]!.value, 35);
+    assert.equal(defaults.side[0]!.min, 0);
+    assert.equal(defaults.side[0]!.max, 100);
+
+    const explicit = buildTemplateZones(
+      makeInput(templateOf({ side: [{ part: "progress", bind: "world.hp", min: 10, max: 60 }] })),
+    );
+    assert.equal(explicit.side[0]!.min, 10);
+    assert.equal(explicit.side[0]!.max, 60);
+
+    const weird = buildTemplateZones({
+      template: templateOf({ side: [{ part: "progress", bind: "world.text" }] }),
+      world: { text: shell("abc") },
+      characters: {},
+      status: null,
+      mode: STATUS_MODE.REALISTIC,
+    });
+    assert.equal(weird.side[0]!.value, 0, "非 number 值按 0");
+  });
+
+  it("text：字面量原样；bind 形态取格式化值；bottom zone 独立展开", () => {
+    const zones = buildTemplateZones(
+      makeInput(
+        templateOf({
+          side: [{ part: "text", text: "固定文案" }, { part: "text", bind: "world.region" }],
+          bottom: [{ part: "text", text: "底部文案" }],
+        }),
+      ),
+    );
+    assert.equal(zones.side[0]!.text, "固定文案");
+    assert.equal(zones.side[0]!.path, null);
+    assert.equal(zones.side[0]!.label, "");
+    assert.equal(zones.side[1]!.text, "北境");
+    assert.equal(zones.side[1]!.label, "region");
+    assert.equal(zones.bottom[0]!.text, "底部文案");
+  });
+
+  it("condition：绝对路径为假或缺失 → 整件跳过（repeat 也不展开）", () => {
+    const zones = buildTemplateZones(
+      makeInput(
+        templateOf({
+          side: [
+            { part: "text", text: "开", condition: "world.flagOn" },
+            { part: "text", text: "关", condition: "world.flagOff" },
+            { part: "text", text: "空串", condition: "world.empty" },
+            { part: "text", text: "零", condition: "world.zero" },
+            { part: "text", text: "缺失", condition: "world.absent" },
+            { part: "text", text: "重复", condition: "world.flagOff", repeat: "world.party", bind: "name" },
+          ],
+        }),
+      ),
+    );
+    assert.deepEqual(
+      zones.side.map((part) => part.text),
+      ["开"],
+    );
+  });
+
+  it("repeat：按数组逐元素展开，bind 相对元素解析，路径用元素 [i]", () => {
+    const zones = buildTemplateZones(
+      makeInput(
+        templateOf({
+          side: [{ part: "card", repeat: "characters.C0.skills", bind: "name" }],
+        }),
+      ),
+    );
+    assert.deepEqual(
+      zones.side.map((part) => part.path),
+      ["characters.C0.skills[0].name", "characters.C0.skills[1].name"],
+    );
+    assert.deepEqual(
+      zones.side.map((part) => part.display),
+      ["剑术", "格挡"],
+    );
+    assert.deepEqual(
+      zones.side.map((part) => part.label),
+      ["name", "name"],
+    );
+  });
+
+  it("denied：拟真生效、全知不生效；无玩家角色强制全知；repeat 用元素路径", () => {
+    const template = templateOf({
+      side: [
+        { part: "card", repeat: "characters.C0.skills", bind: "name" },
+        { part: "card", bind: "characters.C0.name" },
+        { part: "card", bind: "world.hp" },
+      ],
+    });
+    const realistic = buildTemplateZones(makeInput(template));
+    assert.deepEqual(
+      realistic.side.map((part) => part.denied),
+      [true, false, false, true],
+      "repeat 首个元素 denied；第二个元素与角色名不 denied；world.hp denied",
+    );
+
+    const omniscient = buildTemplateZones(makeInput(template, STATUS_MODE.OMNISCIENT));
+    assert.deepEqual(
+      omniscient.side.map((part) => part.denied),
+      [false, false, false, false],
+    );
+
+    const noPlayer = buildTemplateZones(
+      makeInput(template, STATUS_MODE.REALISTIC, { playerCid: null, denied: ["world.hp"] }),
+    );
+    assert.deepEqual(
+      noPlayer.side.map((part) => part.denied),
+      [false, false, false, false],
+      "无玩家角色时拟真不可用，denied 不生效",
+    );
+  });
+
+  it("缺路径：missing + 占位文案；menu 缺失无节点", () => {
+    const zones = buildTemplateZones(
+      makeInput(
+        templateOf({
+          side: [
+            { part: "card", bind: "world.nope" },
+            { part: "text", bind: "characters.C9.name" },
+            { part: "menu", bind: "world.nope" },
+          ],
+        }),
+      ),
+    );
+    assert.equal(zones.side[0]!.missing, true);
+    assert.equal(zones.side[0]!.display, "（无此变量）");
+    assert.equal(zones.side[0]!.path, "world.nope");
+    assert.equal(zones.side[1]!.missing, true);
+    assert.equal(zones.side[1]!.text, "（无此变量）");
+    assert.equal(zones.side[2]!.missing, true);
+    assert.equal(zones.side[2]!.node, undefined);
+  });
+
+  it("空模板 / 无 zones / 区形状异常 → 两个 zone 都回退空数组", () => {
+    assert.deepEqual(buildTemplateZones({}), { side: [], bottom: [] });
+    assert.deepEqual(
+      buildTemplateZones(makeInput({ zones: { side: [], bottom: [] } })),
+      { side: [], bottom: [] },
+    );
+    assert.deepEqual(
+      buildTemplateZones(makeInput({ zones: { side: "nope" } } as any)),
+      { side: [], bottom: [] },
+    );
+    assert.deepEqual(
+      buildTemplateZones(makeInput(templateOf({ side: [{ part: "bogus" } as any] }))),
+      { side: [], bottom: [] },
     );
   });
 });

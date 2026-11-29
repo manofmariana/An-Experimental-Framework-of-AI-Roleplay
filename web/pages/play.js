@@ -48,7 +48,7 @@ import { createActionsPanel } from "../views/actions-panel.js";
 import { createPlayInput } from "../views/play-input.js";
 import { createPlayStream } from "../views/play-stream.js";
 import { createSidePanel } from "../views/side-panel.js";
-import { createStatusMode } from "../views/status-panel.js";
+import { createStatusMode, openStatusTemplateEditor } from "../views/status-panel.js";
 import { createSkillDialogue } from "../views/skill-dialogue.js";
 import { openStateEditor } from "../views/state-editor.js";
 import { openUpgradePanel } from "../views/upgrade-panel.js";
@@ -64,8 +64,20 @@ const S = () => sessionStore.getState();
 let skillDialogueView = null;
 /** 状态栏视角（拟真/全知）持久化偏好：游玩页常驻，跨会话/切页保持。 */
 const statusMode = createStatusMode();
+/** 当前会话的 statusbar.json 模板（runId 变化清空；取数失败静默回退 null = 兜底树）。 */
+let statusTemplate = null;
+/** statusTemplate 对应的 runId（晚到应答核验，避免旧档模板闪现）。 */
+let statusTemplateRunId = null;
+/** 底部状态栏宿主（renderPlay 建立；模板保存后重渲）。 */
+let bottomStatusView = null;
 /** 只读侧栏（状态/事件）：只读 store 投影、无命令通道；编辑按钮由 renderPlay 挂到 head。 */
-const sidePanelView = createSidePanel({ el, getState: S, statusMode });
+const sidePanelView = createSidePanel({
+  el,
+  getState: S,
+  statusMode,
+  getTemplate: () => statusTemplate,
+  onEditTemplate: () => openTemplateEditor(),
+});
 
 const transport = createSessionTransport({
   WebSocketImpl: WebSocket,
@@ -121,6 +133,23 @@ function trackModal(overlay) {
 /** runId 变化信号 → 关闭全部存活会话 modal（迟到响应因 isConnected=false 弃写）。 */
 function closeSessionModals() {
   for (const close of [...modalClosers]) close();
+}
+
+/** 打开状态栏模板编辑器；保存成功后更新本地模板并重渲侧栏/底部两区。 */
+function openTemplateEditor() {
+  if (S().runId === null) return; // 状态面板已禁用按钮；此处再兜底，避免无会话写包基线
+  openStatusTemplateEditor({
+    el,
+    api,
+    getTemplate: () => statusTemplate,
+    mountModal: (overlay) => document.body.appendChild(overlay),
+    trackModal,
+    onSaved: (zones) => {
+      statusTemplate = { zones };
+      sidePanelView.render();
+      bottomStatusView?.render();
+    },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -259,6 +288,34 @@ function openUpgradeDialog() {
   });
 }
 
+/** 状态栏模板取数：runId 变化先清空旧模板；晚到应答 / 失败都静默回退（不打扰玩家）。 */
+async function refreshStatusTemplate() {
+  const runId = S().runId;
+  if (runId === null) {
+    statusTemplate = null;
+    statusTemplateRunId = null;
+    return;
+  }
+  if (statusTemplateRunId !== runId) {
+    statusTemplate = null; // 避免旧档模板在新档渲染前闪现
+    statusTemplateRunId = runId;
+  }
+  let data = null;
+  try {
+    data = await api("/api/statusbar");
+  } catch {
+    if (S().runId !== runId) return; // 失败也只回退当前会话
+    statusTemplate = null;
+    sidePanelView.render();
+    bottomStatusView?.render();
+    return;
+  }
+  if (S().runId !== runId) return; // 晚到弃写（会话已切换）
+  statusTemplate = data ?? null;
+  sidePanelView.render();
+  bottomStatusView?.render();
+}
+
 /** 动作定义取数：runId 变化时重取；晚到应答按捕获的 runId 弃写。 */
 async function refreshActions() {
   const runId = S().runId;
@@ -298,6 +355,7 @@ function onStoreChange(state, meta) {
     if (meta.runIdChanged) streamView.appendLine("line-info", `已载入会话（${state.runId}）`);
     if (state.history) streamView.renderHistory(state.history);
     sidePanelView.render();
+    void refreshStatusTemplate();
     updatePermission();
     refreshSend(); // reset 清空输入不触发 oninput，手动重算发送按钮
     inputView.refreshCids();
@@ -524,6 +582,24 @@ export function renderPlay() {
   // 动作面板（折叠）：挂在主区与输入区之间，不改变既有布局
   const actionsDom = actionsView.mount();
 
-  root.append(topbar, main, actionsDom, skillDialogueView.mount(), inputArea, phaseHint);
+  // 底部状态栏（statusbar.json 的 bottom 部件；模板为空时整区隐藏）
+  bottomStatusView = createStatusPanel({
+    el,
+    getState: S,
+    mode: statusMode,
+    zone: "bottom",
+    getTemplate: () => statusTemplate,
+  });
+  bottomStatusView.render();
+
+  root.append(
+    topbar,
+    main,
+    actionsDom,
+    skillDialogueView.mount(),
+    bottomStatusView.root,
+    inputArea,
+    phaseHint,
+  );
   return root;
 }

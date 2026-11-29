@@ -6,8 +6,9 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createStatusMode, createStatusPanel } from "../web/views/status-panel.js";
+import { createStatusMode, createStatusPanel, openStatusTemplateEditor } from "../web/views/status-panel.js";
 import type { StatusModeStorage } from "../web/views/status-panel.js";
+import type { StatusTemplate } from "../web/views/status-model.js";
 
 // ---------------------------------------------------------------------------
 // 极简 fake element 桩（覆盖状态面板用到的 DOM 面：classList/open/scrollTop/style）
@@ -50,6 +51,7 @@ class FakeEl {
   open = false;
   title = "";
   scrollTop = 0;
+  value = "";
   readonly style: Record<string, string> = {};
   readonly children: FakeEl[] = [];
   readonly classList: FakeClassList;
@@ -143,9 +145,21 @@ function makeState(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function makePanel(state: any, storage = memoryStorage()) {
+function makePanel(state: any, extras: {
+  getTemplate?: () => StatusTemplate | null;
+  onEditTemplate?: () => void;
+  zone?: string;
+} = {}) {
+  const storage = memoryStorage();
   const mode = createStatusMode({ storage });
-  const panel = createStatusPanel({ el: fakeEl, getState: () => state, mode });
+  const panel = createStatusPanel({
+    el: fakeEl,
+    getState: () => state,
+    mode,
+    ...(extras.getTemplate !== undefined ? { getTemplate: extras.getTemplate } : {}),
+    ...(extras.onEditTemplate !== undefined ? { onEditTemplate: extras.onEditTemplate } : {}),
+    ...(extras.zone !== undefined ? { zone: extras.zone } : {}),
+  });
   return { panel, mode, storage };
 }
 
@@ -330,5 +344,183 @@ describe("状态面板：只读与视角偏好持久化", () => {
     unsubscribe();
     mode.set("realistic");
     assert.equal(calls, 1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 模板区：statusbar.json 部件渲染、底部区、进度、denied 揭示、编辑器
+// ---------------------------------------------------------------------------
+
+describe("状态面板：模板区渲染", () => {
+  it("side 有模板部件：渲染部件、隐藏并清空兜底树", () => {
+    const tpl: StatusTemplate = { zones: { side: [{ part: "text", text: "模板文本" }], bottom: [] } };
+    const { panel } = makePanel(makeState(), { getTemplate: () => tpl });
+    assert.ok(walk(panel.root).some((node) => node.tag === "p" && node.textContent === "模板文本"));
+    assert.equal(treeOf(panel).style.display, "none");
+    assert.equal(treeOf(panel).textContent.includes("世界"), false, "兜底树不再显示");
+    assert.equal(panel.root.children.length, 3, "工具条 + 兜底树 + 部件容器");
+  });
+
+  it("side 空模板：回退现有兜底树（世界根可见）", () => {
+    const { panel } = makePanel(makeState(), {
+      getTemplate: () => ({ zones: { side: [], bottom: [] } }),
+    });
+    assert.equal(treeOf(panel).style.display, "");
+    assert.ok(walk(panel.root).some((node) => node.textContent === "世界"));
+    assert.equal(panel.root.children.length, 2, "空模板不创建部件容器");
+  });
+
+  it("bottom 有部件：只显示部件；空部件：整区隐藏", () => {
+    const filled = makePanel(makeState(), {
+      zone: "bottom",
+      getTemplate: () => ({ zones: { side: [], bottom: [{ part: "text", text: "底部文本" }] } }),
+    });
+    assert.equal(filled.panel.root.style.display, "");
+    assert.ok(walk(filled.panel.root).some((node) => node.tag === "p" && node.textContent === "底部文本"));
+    assert.equal(filled.panel.root.children[0]!.style.display, "none", "底部不显示兜底树");
+
+    const empty = makePanel(makeState(), {
+      zone: "bottom",
+      getTemplate: () => ({ zones: { side: [], bottom: [] } }),
+    });
+    assert.equal(empty.panel.root.style.display, "none");
+  });
+
+  it("模板部件全部被 condition 过滤：side 显示空提示、bottom 隐藏", () => {
+    const state = makeState();
+    (state.world as any).flag = shell(false);
+    const side = makePanel(state, {
+      getTemplate: () => ({ zones: { side: [{ part: "text", text: "隐藏", condition: "world.flag" }] } }),
+    });
+    assert.ok(walk(side.panel.root).some((node) => node.textContent === "（模板未产生可见部件）"));
+    assert.equal(treeOf(side.panel).style.display, "none");
+
+    const bottom = makePanel(state, {
+      zone: "bottom",
+      getTemplate: () => ({ zones: { bottom: [{ part: "text", text: "隐藏", condition: "world.flag" }] } }),
+    });
+    assert.equal(bottom.panel.root.style.display, "none");
+  });
+
+  it("progress：宽度按 min/max 计算并钳在 0-100", () => {
+    const state = makeState();
+    const world = state.world as Record<string, any>;
+    world.hp = shell(150);
+    const { panel } = makePanel(state, {
+      getTemplate: () => ({ zones: { side: [{ part: "progress", bind: "world.hp" }] } }),
+    });
+    const width = () => {
+      const fill = walk(panel.root).find((node) => hasClass(node, "status-progress-fill"));
+      assert.ok(fill, "未找到进度条填充");
+      return fill!.style.width;
+    };
+    assert.equal(width(), "100%", "超过 max 钳到 100%");
+    world.hp = shell(-20);
+    panel.render();
+    assert.equal(width(), "0%", "低于 min 钳到 0%");
+
+    world.hp = shell(35);
+    const ranged = makePanel(state, {
+      getTemplate: () => ({
+        zones: { side: [{ part: "progress", bind: "world.hp", min: 10, max: 60 }] },
+      }),
+    });
+    ranged.panel.render();
+    const fill = walk(ranged.panel.root).find((node) => hasClass(node, "status-progress-fill"));
+    assert.equal(fill!.style.width, "50%", "(35-10)/(60-10)");
+  });
+
+  it("模板 denied 部件带 status-denied，点击揭示且重渲保留（同一 revealed Set）", () => {
+    const { panel } = makePanel(makeState(), {
+      getTemplate: () => ({ zones: { side: [{ part: "card", bind: "world.hp" }] } }),
+    });
+    const card = cardOfKey(panel.root, "hp");
+    assert.equal(hasClass(card, "status-denied"), true);
+    assert.equal(hasClass(card, "status-revealed"), false);
+
+    card.onclick!();
+    assert.equal(hasClass(card, "status-revealed"), true);
+    panel.render();
+    assert.equal(hasClass(cardOfKey(panel.root, "hp"), "status-revealed"), true, "同 run 重渲保留揭示");
+
+    cardOfKey(panel.root, "hp").onclick!();
+    assert.equal(hasClass(cardOfKey(panel.root, "hp"), "status-revealed"), false);
+  });
+
+  it("「模板」按钮仅在注入 onEditTemplate 时出现并触发回调", () => {
+    let calls = 0;
+    const { panel } = makePanel(makeState(), {
+      onEditTemplate: () => {
+        calls += 1;
+      },
+    });
+    const button = findByText(panel.root, "button", "模板");
+    button.onclick!();
+    assert.equal(calls, 1);
+
+    const plain = makePanel(makeState());
+    assert.equal(
+      walk(plain.panel.root).some((node) => node.tag === "button" && node.textContent === "模板"),
+      false,
+    );
+
+    // 无会话：按钮存在但禁点（避免从游玩页误写世界包基线）
+    const noSession = makePanel({ ...makeState(), runId: null }, { onEditTemplate: () => {} });
+    assert.equal(findByText(noSession.panel.root, "button", "模板").disabled, true);
+  });
+});
+
+describe("状态栏模板编辑器", () => {
+  it("本地 JSON 解析失败：错误行提示且不发请求", () => {
+    let calls = 0;
+    const overlay = openStatusTemplateEditor({
+      el: fakeEl,
+      api: async () => {
+        calls += 1;
+        return { zones: {} };
+      },
+      getTemplate: () => null,
+      mountModal: () => {},
+    });
+    const textarea = walk(overlay).find((node) => node.tag === "textarea");
+    assert.ok(textarea, "编辑器应有 textarea");
+    textarea!.value = "{not json";
+    findByText(overlay, "button", "保存").onclick!();
+    assert.equal(calls, 0);
+    const error = walk(overlay).find((node) => hasClass(node, "line-error"));
+    assert.ok(error, "编辑器应有错误行");
+    assert.match(error!.textContent, /JSON 解析失败/);
+  });
+
+  it("保存成功：PUT {zones} → onSaved(data.zones) 并关闭", async () => {
+    const requests: Array<{ path: string; method?: string | undefined; body?: unknown }> = [];
+    let saved: unknown = null;
+    let closed = 0;
+    const overlay = openStatusTemplateEditor({
+      el: fakeEl,
+      api: async (path, method, body) => {
+        requests.push({ path, method, body });
+        return { zones: { side: [{ part: "text", text: "新" }], bottom: [] } };
+      },
+      getTemplate: () => null,
+      mountModal: () => {},
+      trackModal: () => () => {
+        closed += 1;
+      },
+      onSaved: (zones) => {
+        saved = zones;
+      },
+    });
+    const textarea = walk(overlay).find((node) => node.tag === "textarea");
+    assert.ok(textarea);
+    textarea!.value = JSON.stringify({ zones: { side: [{ part: "text", text: "新" }], bottom: [] } });
+    await findByText(overlay, "button", "保存").onclick!();
+    assert.deepEqual(requests[0], {
+      path: "/api/statusbar",
+      method: "PUT",
+      body: { zones: { side: [{ part: "text", text: "新" }], bottom: [] } },
+    });
+    assert.deepEqual(saved, { side: [{ part: "text", text: "新" }], bottom: [] });
+    assert.equal(closed, 1);
   });
 });
