@@ -50,7 +50,8 @@
     "test/vars.test.ts",
     "test/effectsScan.test.ts",
     "test/systemChar.test.ts",
-    "test/progression.test.ts"
+    "test/progression.test.ts",
+    "test/statusBarTemplate.test.ts"
   ],
   "contract": [
     "test/template.test.ts",
@@ -75,7 +76,8 @@
     "test/generationRepository.test.ts",
     "test/userResourceRepos.test.ts",
     "test/configMigration.test.ts",
-    "test/serverConfig.test.ts"
+    "test/serverConfig.test.ts",
+    "test/statusBarFile.test.ts"
   ],
   "application": [
     "test/loopSchedule.test.ts",
@@ -105,7 +107,8 @@
     "test/derivedCascade.test.ts",
     "test/progressionFlow.test.ts",
     "test/skillFlow.test.ts",
-    "test/skillDialogue.test.ts"
+    "test/skillDialogue.test.ts",
+    "test/statusBarFlow.test.ts"
   ],
   "integration": [
     "test/serverApi.test.ts",
@@ -113,6 +116,7 @@
     "test/httpEnvelope.test.ts",
     "test/wsReroll.test.ts",
     "test/wsProtocol.test.ts",
-    "test/accessControlApi.test.ts"
+    "test/accessControlApi.test.ts",
+    "test/statusbarApi.test.ts"
   ]
 }

@@ -22,6 +22,11 @@ import {
   validatePlaceholders,
   type PlaceholderCatalog,
 } from "../compile/placeholders.js";
+import {
+  parseStatusBarTemplate,
+  validateStatusBarTemplate,
+  type StatusBarTemplate,
+} from "../compile/statusBarTemplate.js";
 import { loadTemplate, type PromptTemplate } from "../compile/template.js";
 import {
   AGENT_KINDS,
@@ -41,6 +46,11 @@ import { CallLogChatPort } from "../llm/callLog.js";
 import type { ChatPort } from "../llm/chatPort.js";
 import { OpenAIChatAdapter } from "../llm/openaiChatAdapter.js";
 import { defaultDice, type DicePort } from "../ports.js";
+import {
+  readStatusBarFile,
+  statusBarPath,
+  writeStatusBarFile,
+} from "../resources/statusBarRepository.js";
 import { resolveUserDirectories } from "../resources/userDirectories.js";
 import { packPromptsDir, readEffectsFile, readWorldInstanceFile } from "../resources/worldRepository.js";
 import { compileIncidentConfig, type IncidentConfig } from "../scheduler/incident.js";
@@ -187,6 +197,23 @@ export function loadPackPrompts(worldDir: string, catalog: PlaceholderCatalog): 
     if (!fs.existsSync(file)) throw new Error(`世界设定集缺少提示词模板: ${file}`);
     return loadTemplate(id, keys, dir);
   });
+}
+
+/**
+ * 世界包状态栏模板（可选文件 data/assets/{setId}/statusbar.json）：缺文件 = null
+ * （档内不建副本 = 空 zones，前端回退默认树）；存在则严格结构解析，损坏即拒装。
+ * 语义机检依赖档内变量模板，由调用方在 parseSys 之后完成。
+ */
+function loadPackStatusBar(worldDir: string): StatusBarTemplate | null {
+  const raw = readStatusBarFile(worldDir);
+  if (raw === null) return null;
+  try {
+    return parseStatusBarTemplate(JSON.parse(raw) as unknown);
+  } catch (err) {
+    throw new Error(
+      `世界设定集状态栏文件损坏（${statusBarPath(worldDir)}）: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 function readWorldSet(runId: string, baseDir?: string): string {
@@ -337,6 +364,19 @@ export function createGameSession(
     repo.assertNoLegacyFlat();
     revision = 0;
     parsedSys = parseSys(packVars);
+    // 状态栏可定制区：世界包 statusbar.json（可选）语义机检后拷入 run 根副本
+    // （旁路产物，不进 Generation；续档只读档内副本，不回读包）
+    const statusBar = loadPackStatusBar(worldDir);
+    if (statusBar !== null) {
+      try {
+        validateStatusBarTemplate(statusBar, { template: parsedSys.template });
+      } catch (err) {
+        throw new Error(
+          `世界设定集状态栏模板非法（${statusBarPath(worldDir)}）: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      writeStatusBarFile(dir, JSON.stringify(statusBar, null, 2) + "\n");
+    }
     world = new WorldStore(loadInitialWorldTree(worldDir, parsedSys.template));
     sysStore = SysStore.initial(packVars);
     events = new EventsStore();

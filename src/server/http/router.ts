@@ -21,6 +21,7 @@ import { presetRoutes } from "./routes/presets.js";
 import { promptRoutes } from "./routes/prompts.js";
 import { secretRoutes } from "./routes/secrets.js";
 import { sessionRoutes } from "./routes/sessions.js";
+import { statusbarRoutes } from "./routes/statusbar.js";
 import { worldRoutes } from "./routes/worlds.js";
 
 /** 路由依赖（组成根 index.ts 注入；测试经 serverHarness 注入临时目录/fake 协调器）。 */
@@ -85,6 +86,7 @@ export function createApiHandler(
     ...worldRoutes(deps),
     ...characterRoutes(deps),
     ...promptRoutes(deps),
+    ...statusbarRoutes(deps),
     ...actionRoutes(deps),
     ...sessionRoutes(deps),
     ...activeSessionRoutes(deps),
