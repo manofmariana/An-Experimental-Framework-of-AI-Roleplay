@@ -102,6 +102,7 @@ interface FakeTool {
 interface FakeCharacterSpec {
   isPlayer?: boolean;
   name?: string;
+  channel?: number | null;
   tools?: FakeTool[];
   /** true = 角色树缺 tools 键（兼容缺失） */
   missingTools?: boolean;
@@ -113,6 +114,7 @@ function characterTree(cid: string, spec: FakeCharacterSpec = {}): Record<string
     cid: { value: cid, tags: [] },
     name: { value: spec.name ?? cid, tags: [] },
     isPlayer: { value: spec.isPlayer === true, tags: [] },
+    channel: { value: spec.channel ?? null, tags: [] },
   };
   if (spec.missingTools !== true) {
     tree.tools = (spec.tools ?? []).map((tool) => ({
@@ -359,5 +361,35 @@ describe("play-input 联系表单（工具下拉 + 工具 list 目标过滤）",
     fillBlocks(root);
     const pkg = JSON.parse(view.buildPayload()!) as { markers?: unknown };
     assert.equal(pkg.markers, undefined);
+  });
+});
+
+describe("挂断按钮（仅玩家持频道时可见/可用）", () => {
+  it("持频道 → 显示且可用；无频道 → 隐藏禁用；状态刷新跟随 store", () => {
+    const holder = makeState({ characters: { C0: { isPlayer: true, channel: 3 } } });
+    const { view, root } = makeView(holder);
+    const btn = findByText(root, "挂断");
+    assert.equal(btn.style.display, "");
+    assert.equal(btn.disabled, false);
+
+    // 无频道：初始隐藏并禁用
+    const quiet = makeView(makeState({ characters: { C0: { isPlayer: true } } }));
+    const hidden = findByText(quiet.root, "挂断");
+    assert.equal(hidden.style.display, "none");
+    assert.equal(hidden.disabled, true);
+
+    // 模拟 snapshot/transition：频道消失后刷新可见性
+    const characters = holder.characters as Record<string, Record<string, unknown>>;
+    characters.C0!.channel = { value: null, tags: [] };
+    view.refreshChannelActions();
+    assert.equal(btn.style.display, "none");
+    assert.equal(btn.disabled, true);
+
+    // 动作选中时即使持频道也禁用（action 互斥）
+    characters.C0!.channel = { value: 3, tags: [] };
+    view.refreshChannelActions();
+    view.setActionSelected(true);
+    assert.equal(btn.disabled, true);
+    assert.ok(!walk(root).some((n) => n.textContent === "离开"), "通用离开按钮已移除");
   });
 });

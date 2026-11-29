@@ -8,8 +8,8 @@
  * 统一处理：working set 追加（言行条目 + 标记派生的系统通知条目）、relations、普通行动
  * acted、动作标记（world.actions 动作定义在该步内结算：目标/可见性/输入/公式/effects/
  * action_used/动作通知，见 actionEffects.ts）、邀请接受/拒绝（confirm/还原 timer + 清频道）、
- * markers（gm_request/leave/recall/contact；游离 confirm 忽略）。处理顺序 =
- * relations → acted/邀请应答 → action → 其它标记。
+ * markers（gm_request/leave/contact；游离 confirm 忽略；leave 仅频道持有者可用，否则拒绝该步）。
+ * 处理顺序 = relations → acted/邀请应答 → action → 其它标记。
  *
  * 规划器只变异传入的 draft（或 live）视图并返回常规 VarChange[]（StepChanges.effects
  * 段）+ 可选动作摘要；永不持久化；提交由调用方负责。
@@ -17,7 +17,6 @@
 import type { DicePort } from "../ports.js";
 import { NO_INITIATIVE_BATCH } from "../scheduler/derive.js";
 import { groupLocation } from "../scheduler/simulator.js";
-import { normalizeCid } from "../truth/identity.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { VarChange } from "../truth/varChanges.js";
 import { appendNotices, noticesOfMarkers, type ContactNoticeData } from "../truth/workingSet.js";
@@ -35,7 +34,6 @@ import {
 import type { UpgradeSkillFlowResult } from "./upgradeFlow.js";
 import {
   cleanupChannels,
-  cycleCountOf,
   playableCharacters,
   playerCidOf,
   rederiveGroups,
@@ -106,50 +104,36 @@ function applyMarkers(
         changes.push(...setGmTrigger(truth, cid));
         break;
       case "leave": {
-        // 离开标记对所有角色（含玩家）统一程序化：组归 0 + timer 置 null（无计时器，待 GM 结算）+ 清频道 + 在场位复位，绝不触发 GM
-        const oldGroup = truth.characters.get(cid).group;
-        changes.push(
-          ...truth.characters.setVars(cid, {
-            group: 0,
-            timer: null,
-            channel: null,
-            channel_role: null,
-            channel_methods: [],
-          }),
-        );
-        changes.push(...setAppearance(truth, cid, false));
-        // 减员至单人 = 新的独奏节奏起点：幸存者 acted 重置（本周期已行动也重来）+ 周期计数 X 归 0，
-        // 独奏周期（前台仅 1 人阈值恒为 1）从下一次单人行动起计
-        if (oldGroup !== 0) {
-          const survivors = Object.keys(truth.characters.all()).filter(
-            (c) => truth.characters.get(c).group === oldGroup,
-          );
-          if (survivors.length === 1) {
-            const survivor = survivors[0]!;
-            if (truth.characters.get(survivor).acted) {
-              changes.push(...truth.characters.setVars(survivor, { acted: false }));
-            }
-            if (cycleCountOf(truth) !== 0) {
-              changes.push(truth.sys.writeRaw("cycles_since_gm", 0));
-            }
-          }
+        // 挂断：只对频道持有者有效；非持有者输出 = 拒绝该步（不静默忽略）。
+        // principal 先快照同频道全部 holder，再清所有人的频道字段（其他 holder 不动
+        // group/timer/appearance）；自己按本地/异地分支处理。
+        const state = truth.characters.get(cid);
+        if (state.channel === null) {
+          throw new Error("leave 标记只对频道持有者有效（离开场景请用 gm_request 请求 GM 结算）：拒绝该步");
         }
-        break;
-      }
-      case "recall": {
-        const target = normalizeCid(marker.target);
-        const state = truth.characters.all()[target];
-        if (state === undefined) {
-          console.warn(`召回标记指向未知角色 ${target}，已忽略`);
-          break;
+        const channelId = state.channel;
+        const isPrincipal = state.channel_role === "principal";
+        const group = state.group;
+        const locationName = state.location.name;
+        const holders = isPrincipal
+          ? Object.keys(truth.characters.all())
+              .filter((other) => truth.characters.all()[other]!.channel === channelId)
+              .sort()
+          : [cid];
+        for (const holder of holders) {
+          changes.push(...truth.characters.setVars(holder, { channel: null, channel_role: null, channel_methods: [] }));
         }
-        // 未结算离开集合：group=0 且 timer=null；timer 归当前 clock（组原到期时刻）、按进组规则归组 + 在场位置位
-        if (state.group === 0 && state.timer === null) {
-          changes.push(...truth.characters.setVars(target, { timer: truth.world.clock }));
+        const groupLocationName = groupLocation(simCharsOf(truth), group);
+        // group=0 是单人本地：不按异地冻结；timer/appearance 不动，group 仍 0，再跑一次重派生
+        const local = group === 0 || (groupLocationName !== null && locationName === groupLocationName);
+        if (local) {
+          // 本地：组归 0 后立即重派生（同地同 timer 回到原组；单人仍为 0），timer/appearance/acted 不变
+          changes.push(...truth.characters.setVars(cid, { group: 0 }));
           changes.push(...rederiveGroups(truth, rollDice));
-          changes.push(...setAppearance(truth, target, true));
         } else {
-          console.warn(`召回标记目标 ${target} 不在未结算离开集合，已忽略`);
+          // 异地：组归 0 + timer 置 null + 在场位复位（待下一次 GM 统一结算），acted 不变
+          changes.push(...truth.characters.setVars(cid, { group: 0, timer: null }));
+          changes.push(...setAppearance(truth, cid, false));
         }
         break;
       }

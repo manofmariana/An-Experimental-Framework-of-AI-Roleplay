@@ -6,7 +6,7 @@
  * 调度 = 扫描角色 timer 取最小（时钟只在弹出时跳转）；单活跃组不变量——同刻多组按
  * orderGroups 串行，组内行动顺序 = initiative 变量现排（行动顺序表，acted 角色变量）；
  * 周期完成 X+1（世界变量 cycles_since_gm），X 达 N 周期末 GM，任何 GM 激活后 X 清零；
- * 标记（gm_request/leave/recall/contact/confirm）程序即时执行，全部走 StepChanges；
+ * 标记（gm_request/leave/contact/confirm）程序即时执行，全部走 StepChanges；
  * action 标记（world.actions 动作定义）在决策步内由 planActorDecision 结算（与该步同一批
  * changes、一次提交，不产生独立动作步）。
  * 轮游标不存快照——deriveNext 从角色变量 + archive seq 序列现推（回溯零特例）；

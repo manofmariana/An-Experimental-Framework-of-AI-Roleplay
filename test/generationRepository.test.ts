@@ -381,7 +381,7 @@ describe("loadCurrent 灾备回退", () => {
     expectKind(() => repo.loadCurrent(), "version", /请新建会话\/重启服务/);
   });
 
-  it("旧版 31 不迁移、拒载（版本闸只认当前版本）", () => {
+  it("旧版 33 不迁移、拒载（版本闸只认当前版本 34）", () => {
     const dir = tempDir("airp-gen-");
     const repo = new GenerationRepository(dir);
     repo.commit(0, sampleSave("一"));

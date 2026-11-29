@@ -19,7 +19,7 @@ import { buildCharacterState, buildDecision, buildProjectionHost, buildTagsPool,
 
 // ---------------------------------------------------------------------------
 // 标记通知注入集成测试（P2-3 出口）：
-// gm_request/leave/recall/contact 在标记消费点生成系统通知条目入工作集
+// gm_request/leave/contact 在标记消费点生成系统通知条目入工作集
 // （载荷纯结构化参数、无文本；confirm 是应答本身不生成）；按条目 tags 过滤注入；
 // 同 type 固定 ID 复用（后来者居上）；GM 清算即消亡；GM 恒见。
 // ---------------------------------------------------------------------------
@@ -73,8 +73,9 @@ function speechOf(truth: TruthStores): WorkingSetSpeechEntry[] {
 }
 
 describe("标记 → 通知条目（消费点生成，载荷纯参数无文本）", () => {
-  it("leave：言行条目 + 通知条目（{vis@1}）入工作集；confirm 不生成", () => {
+  it("leave：频道持有者生成言行条目 + 通知条目（{vis@1}）入工作集；confirm 不生成", () => {
     const truth = makeTruth();
+    truth.characters.setVars("C1001", { channel: 1, channel_role: "guest", channel_methods: ["A"] });
     planActorDecision(truth, { cid: "C1001", pkg: decision({ markers: [{ type: "leave" }] }), rollDice: () => 1 });
     assert.deepEqual(speechOf(truth).map((e) => e.cid), ["C1001"]);
     const notices = noticesOf(truth);
@@ -92,17 +93,8 @@ describe("标记 → 通知条目（消费点生成，载荷纯参数无文本�
     assert.equal(noticesOf(truth).length, 1, "confirm 是应答本身，不生成通知条目");
   });
 
-  it("recall/contact：目标归一化入载荷；contact = 感知 1 级 + 目标 cid 2 级 + 已解析 methods 3 级", () => {
+  it("contact：目标归一化入载荷；contact = 感知 1 级 + 目标 cid 2 级 + 已解析 methods 3 级", () => {
     const truth = makeTruth();
-    planActorDecision(truth, {
-      cid: "C1001",
-      pkg: decision({ markers: [{ type: "recall", target: "@C1002" }] }),
-      rollDice: () => 1,
-    });
-    const recall = noticesOf(truth).find((n) => n.notice.type === "recall")!;
-    assert.deepEqual(recall.notice, { type: "recall", actor: "C1001", targets: ["C1002"] });
-    assert.deepEqual(recall.tags, [{ name: "vis", level: 1 }]);
-
     planActorDecision(truth, {
       cid: "C1001",
       pkg: decision({ markers: [{ type: "contact", tool: "电话", targets: ["@C1002"] }] }),
@@ -127,7 +119,9 @@ describe("标记 → 通知条目（消费点生成，载荷纯参数无文本�
 
   it("同 type 固定 ID 复用：后来者居上（同类型实例复用，昙花一现）", () => {
     const truth = makeTruth();
+    truth.characters.setVars("C1001", { channel: 1, channel_role: "guest", channel_methods: ["A"] });
     planActorDecision(truth, { cid: "C1001", pkg: decision({ markers: [{ type: "leave" }] }), rollDice: () => 1 });
+    truth.characters.setVars("C1002", { channel: 2, channel_role: "guest", channel_methods: ["A"] });
     planActorDecision(truth, { cid: "C1002", pkg: decision({ markers: [{ type: "leave" }] }), rollDice: () => 1 });
     const leaves = noticesOf(truth).filter((n) => n.notice.type === "leave");
     assert.equal(leaves.length, 1, "同 type 通知条目复用固定 ID，只存最新实例");
@@ -141,6 +135,7 @@ describe("标记 → 通知条目（消费点生成，载荷纯参数无文本�
       pkg: decision({ markers: [{ type: "contact", tool: "电话", targets: ["C1002"] }] }),
       rollDice: () => 1,
     });
+    truth.characters.setVars("C1002", { channel: 1, channel_role: "guest", channel_methods: ["A"] });
     planActorDecision(truth, { cid: "C1002", pkg: decision({ markers: [{ type: "leave" }] }), rollDice: () => 1 });
     const materialized = truth.sys.pipeline.working_set;
 
@@ -178,14 +173,16 @@ describe("通知条目注入与生命周期", () => {
 
   it("leave 通知按 tags 过滤注入：持 vis 者见、不持者不见；GM 恒见（无读者过滤）", () => {
     const truth = makeTruth();
+    truth.characters.setVars("C1001", { channel: 1, channel_role: "guest", channel_methods: ["A"] });
     planActorDecision(truth, { cid: "C1001", pkg: decision({ markers: [{ type: "leave" }] }), rollDice: () => 1 });
-    assert.ok(render("C0", truth).includes("【系统通知】@C1001 离开了当前场景"));
+    assert.ok(render("C0", truth).includes("【系统通知】@C1001 结束了远程通话"));
     // 不持 vis 的读者：不放行侧缺省空模板 → 整条丢弃
     const blind = makeTruth([]);
+    blind.characters.setVars("C1001", { channel: 1, channel_role: "guest", channel_methods: ["A"] });
     planActorDecision(blind, { cid: "C1001", pkg: decision({ markers: [{ type: "leave" }] }), rollDice: () => 1 });
     assert.ok(!render("C0", blind).includes("系统通知"));
     // GM 恒见（权重 6 恒过，无需特例）
-    assert.ok(renderScene(truth.sys.pipeline.working_set).includes("【系统通知】@C1001 离开了当前场景"));
+    assert.ok(renderScene(truth.sys.pipeline.working_set).includes("【系统通知】@C1001 结束了远程通话"));
   });
 
   it("contact 通知：目标（持频道 + 工具 AV + 自身 cid 归属）见，非同地非目标不见", () => {
@@ -202,6 +199,7 @@ describe("通知条目注入与生命周期", () => {
 
   it("GM 清算即消亡：裁决后工作集（含通知条目）清空", () => {
     const truth = makeTruth();
+    truth.characters.setVars("C1001", { channel: 1, channel_role: "guest", channel_methods: ["A"] });
     planActorDecision(truth, { cid: "C1001", pkg: decision({ markers: [{ type: "leave" }] }), rollDice: () => 1 });
     assert.equal(noticesOf(truth).length, 1);
     let n = 0;

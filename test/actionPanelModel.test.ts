@@ -107,12 +107,12 @@ describe("actionPanelAvailability（禁用原因）", () => {
 });
 
 describe("标记互斥（action 只能与 gm_request 共存）", () => {
-  it("冲突识别：leave/contact/recall/confirm；gm_request 不冲突", () => {
+  it("冲突识别：leave/contact/confirm；gm_request 不冲突", () => {
     assert.deepEqual(actionConflictMarkers([{ type: "gm_request" }]), []);
     assert.deepEqual(actionConflictMarkers([]), []);
     assert.deepEqual(
-      actionConflictMarkers([{ type: "leave" }, { type: "contact" }, { type: "recall" }, { type: "confirm" }]),
-      ["leave", "contact", "recall", "confirm"],
+      actionConflictMarkers([{ type: "leave" }, { type: "contact" }, { type: "confirm" }]),
+      ["leave", "contact", "confirm"],
     );
   });
 
@@ -121,7 +121,7 @@ describe("标记互斥（action 只能与 gm_request 共存）", () => {
       markers: [{ type: "leave" }],
     });
     assert.equal(availability.enabled, false);
-    assert.match(availability.reason, /离开/);
+    assert.match(availability.reason, /挂断/);
     assert.match(actionConflictReason([{ type: "leave" }]), /互斥|只能与 GM 请求共存/);
     assert.equal(actionConflictReason([{ type: "gm_request" }]), "");
   });

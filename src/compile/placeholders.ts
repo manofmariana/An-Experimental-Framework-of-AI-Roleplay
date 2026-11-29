@@ -54,7 +54,7 @@ export const ASSEMBLED_SOURCES = [
   "clock",
   "cast",
   "contacts",
-  "departure_notices",
+  "channel_actions",
   "incoming_contact",
   "timers",
   "fortune",

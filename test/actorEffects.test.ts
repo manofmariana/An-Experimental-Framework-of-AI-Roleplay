@@ -114,21 +114,129 @@ describe("planActorDecision（标记谱系：程序即时执行，全走 VarChan
     assert.equal(noInit.sys.counters.gm_trigger_batch, -Number.MAX_SAFE_INTEGER);
   });
 
-  it("leave：组归 0 + timer 置 null + 清频道（角色/方法），不触发 GM", () => {
-    const truth = makeTruth([{ id: "C1001", group: 2, channel: 3 }]);
-    truth.characters.setVars("C1001", { channel_role: "principal", channel_methods: ["A"] });
+  it("leave 非频道持有者 → 拒绝该步（明确错误，不静默忽略）", () => {
+    const truth = makeTruth([{ id: "C1001", group: 1, timer: 0 }]);
+    assert.throws(
+      () =>
+        planActorDecision(truth, {
+          cid: "C1001",
+          pkg: decision({ markers: [{ type: "leave" }] }),
+          rollDice: diceQueue([]),
+        }),
+      /只对频道持有者有效/,
+    );
+  });
+
+  it("频道 guest 本地 leave：清频道 + group 立即回原组，timer/appearance/acted 不变", () => {
+    const truth = makeTruth([
+      { id: "C0", name: "玩家", isPlayer: true, timer: 0, group: 1, initiative: { value: 10, group: 1 } },
+      {
+        id: "C1001",
+        timer: 0,
+        group: 1,
+        channel: 2,
+        initiative: { value: 20, group: 1 },
+      },
+    ]);
+    truth.characters.setVars("C1001", { channel_role: "guest", channel_methods: ["A"], appearance: true });
+    planActorDecision(truth, {
+      cid: "C1001",
+      pkg: decision({ markers: [{ type: "leave" }] }),
+      rollDice: diceQueue([]), // 同地同 timer：rederive 复用已存先攻，不重投
+    });
+    const s = truth.characters.get("C1001");
+    assert.equal(s.channel, null);
+    assert.equal(s.channel_role, null);
+    assert.deepEqual(s.channel_methods, []);
+    assert.equal(s.group, 1, "本地 leave：同地同 timer 立即重派生回原组");
+    assert.equal(s.timer, 0, "timer 不变");
+    assert.equal(s.appearance, true, "在场位不变");
+    assert.equal(s.acted, true, "acted 只由普通行动置位，leave 不重置");
+    assert.notEqual(truth.sys.counters.gm_trigger, true);
+  });
+
+  it("单人频道持有者（group=0）leave：按本地处理，timer 不变、不被置 null，group 仍 0", () => {
+    const truth = makeTruth([
+      { id: "C1001", timer: 0, group: 0, channel: 2 },
+    ]);
+    truth.characters.setVars("C1001", { channel_role: "guest", channel_methods: ["A"], appearance: true });
+    planActorDecision(truth, {
+      cid: "C1001",
+      pkg: decision({ markers: [{ type: "leave" }] }),
+      rollDice: diceQueue([]), // 单人 group=0：rederive 无组可投
+    });
+    const s = truth.characters.get("C1001");
+    assert.equal(s.channel, null);
+    assert.equal(s.group, 0, "单人仍为 0");
+    assert.equal(s.timer, 0, "本地处理：timer 保持原值，不被置 null");
+    assert.equal(s.appearance, true, "本地处理：在场位不冻结");
+  });
+
+  it("频道 guest 异地 leave：清频道 + group=0 + timer=null + appearance=false，acted 不重置", () => {
+    const truth = makeTruth([
+      { id: "C0", name: "玩家", isPlayer: true, timer: 0, group: 1, initiative: { value: 30, group: 1 } },
+      {
+        id: "C1001",
+        timer: 60,
+        group: 1,
+        channel: 2,
+        location: { name: "loc_B", level: 1 },
+        initiative: { value: 10, group: 1 },
+      },
+    ]);
+    truth.characters.setVars("C1001", { channel_role: "guest", channel_methods: ["A"], appearance: true });
     planActorDecision(truth, {
       cid: "C1001",
       pkg: decision({ markers: [{ type: "leave" }] }),
       rollDice: diceQueue([]),
     });
     const s = truth.characters.get("C1001");
+    assert.equal(s.channel, null);
     assert.equal(s.group, 0);
     assert.equal(s.timer, null);
-    assert.equal(s.channel, null);
-    assert.equal(s.channel_role, null);
-    assert.deepEqual(s.channel_methods, []);
-    assert.notEqual(truth.sys.counters.gm_trigger, true);
+    assert.equal(s.appearance, false);
+    assert.equal(s.acted, true, "leave 不重置 acted");
+  });
+
+  it("频道 principal 异地 leave：清同频道全体频道字段，其他 holder 的 group/timer/appearance 不变", () => {
+    const truth = makeTruth([
+      { id: "C0", name: "玩家", isPlayer: true, timer: 0, group: 1, initiative: { value: 30, group: 1 } },
+      {
+        id: "C1001",
+        timer: 60,
+        group: 1,
+        channel: 5,
+        location: { name: "loc_B", level: 1 },
+        initiative: { value: 10, group: 1 },
+      },
+      {
+        id: "C1002",
+        timer: 30,
+        group: 2,
+        channel: 5,
+        location: { name: "loc_B", level: 1 },
+        initiative: { value: 20, group: 2 },
+      },
+    ]);
+    truth.characters.setVars("C1001", { channel_role: "principal", channel_methods: ["A", "V"], appearance: true });
+    truth.characters.setVars("C1002", { channel_role: "guest", channel_methods: ["A"], appearance: true });
+    planActorDecision(truth, {
+      cid: "C1001",
+      pkg: decision({ markers: [{ type: "leave" }] }),
+      rollDice: diceQueue([]),
+    });
+    const principal = truth.characters.get("C1001");
+    assert.equal(principal.channel, null);
+    assert.equal(principal.group, 0);
+    assert.equal(principal.timer, null);
+    assert.equal(principal.appearance, false);
+    const guest = truth.characters.get("C1002");
+    assert.equal(guest.channel, null, "principal 离开清同频道全体频道字段");
+    assert.equal(guest.channel_role, null);
+    assert.deepEqual(guest.channel_methods, []);
+    assert.equal(guest.group, 2, "其他 holder 的 group 不动");
+    assert.equal(guest.timer, 30, "其他 holder 的 timer 不动");
+    assert.equal(guest.appearance, true, "其他 holder 的在场位不动");
   });
 
   it("contact：邀请者与全部目标分配同一新频道（role=principal、methods=全局交集）+ 立 GM 触发", () => {
@@ -155,33 +263,6 @@ describe("planActorDecision（标记谱系：程序即时执行，全走 VarChan
       assert.deepEqual(s.channel_methods, ["A", "V"], cid);
     }
     assert.equal(truth.sys.counters.gm_trigger, true, "contact 触发 GM 立即激活");
-  });
-
-  it("recall：拉回未结算离开者（timer 归 clock、按进组规则归组、先攻复用不重投）", () => {
-    const truth = makeTruth([
-      { id: "C1001", timer: 0, group: 1, initiative: { value: 25, group: 1 } },
-      { id: "C1002", timer: null, group: 0, initiative: { value: 20, group: 1 } },
-    ]);
-    planActorDecision(truth, {
-      cid: "C1001",
-      pkg: decision({ markers: [{ type: "recall", target: "C1002" }] }),
-      rollDice: diceQueue([]), // 先攻复用：任何投掷都会耗尽队列报错
-    });
-    const s = truth.characters.get("C1002");
-    assert.equal(s.timer, truth.world.clock);
-    assert.equal(s.group, 1, "同地同刻 → 归回邀请者所在组");
-    assert.deepEqual(s.initiative, { value: 20, group: 1 }, "已存先攻组编号对上即复用");
-  });
-
-  it("recall 目标不在未结算离开集合 → 忽略（无变更）", () => {
-    const truth = makeTruth([{ id: "C1001" }, { id: "C1002", timer: 30 }]);
-    const { changes } = planActorDecision(truth, {
-      cid: "C1001",
-      pkg: decision({ markers: [{ type: "recall", target: "C1002" }] }),
-      rollDice: diceQueue([]),
-    });
-    assert.deepEqual(changes.map((c) => c.path), ["characters.C1001.acted"], "只剩 acted 置位");
-    assert.equal(truth.characters.get("C1002").timer, 30);
   });
 
   it("游离 confirm（非应答步）：忽略", () => {
@@ -315,7 +396,7 @@ describe("planActorDecision（邀请应答：confirm 接受 / 拒绝两分支）
       { id: "C1001", name: "甲", timer: 0, channel: 1, location: { name: "loc_A", level: 1 } },
       { id: "C1002", name: "乙", timer: 60, channel: 1, location: { name: "loc_B", level: 1 } },
     ]);
-    truth.characters.setVars("C1001", { channel_role: "principal", channel_methods: ["A", "V"] });
+    truth.characters.setVars("C1001", { channel_role: "principal", channel_methods: ["A", "V"], appearance: true });
     truth.characters.setVars("C1002", { channel_role: "principal", channel_methods: ["A", "V"] });
     truth.archive.append({
       seq: 1,

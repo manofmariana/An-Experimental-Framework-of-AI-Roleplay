@@ -88,10 +88,15 @@ describe("appearance 程序维护（writeRaw 白名单通道，随 changes 落�
     assert.equal(appearanceOf(truth, "C1001"), true);
   });
 
-  it("入组（远程 confirm，按组籍）→ 置 true；离组（leave 标记）→ 置 false", () => {
+  it("入组（远程 confirm，按组籍）→ 置 true；异地频道 leave → 置 false", () => {
     const truth = buildTruthStores({
       characters: {
-        C1001: buildCharacterState({ group: 1, appearance: true, location: { name: "loc_A", level: 1 } }),
+        C1001: buildCharacterState({
+          group: 1,
+          appearance: true,
+          location: { name: "loc_A", level: 1 },
+          initiative: { value: 99, group: 1 },
+        }),
         C1002: buildCharacterState({ location: { name: "loc_B", level: 1 } }), // 远程：位置 ≠ 组位置
       },
     });
@@ -106,12 +111,15 @@ describe("appearance 程序维护（writeRaw 白名单通道，随 changes 落�
     assert.equal(truth.characters.get("C1002").group, 1, "远程入组按组籍");
     assert.equal(appearanceOf(truth, "C1002"), true);
 
+    truth.characters.setVars("C1002", { channel: 1, channel_role: "guest", channel_methods: ["A"] });
     planActorDecision(truth, {
       cid: "C1002",
       pkg: buildDecision({ markers: [{ type: "leave" }] }) as DecisionPackage,
       rollDice: () => 10,
     });
-    assert.equal(appearanceOf(truth, "C1002"), false, "离组在场位复位");
+    assert.equal(truth.characters.get("C1002").group, 0);
+    assert.equal(truth.characters.get("C1002").timer, null);
+    assert.equal(appearanceOf(truth, "C1002"), false, "异地离组在场位复位");
   });
 });
 

@@ -307,15 +307,15 @@ describe("rerollInitiative（补投：组编号不符者单独投，不波及全
       },
     );
     assert.deepEqual(settled, []);
-    // 归 0 除外规则：group=0 时保留旧值（{value, group:1}），被召回原组 1 时组编号对上 → 复用不重投
-    const recalled = rerollInitiative(
+    // 归 0 除外规则：group=0 时保留旧值（{value, group:1}），组编号对上 → 复用不重投
+    const reused = rerollInitiative(
       [{ cid: "C0", reaction: 0, initiative: { value: 12, group: 1 } }],
       1,
       () => {
-        throw new Error("召回原组应复用先攻");
+        throw new Error("组编号对上应复用先攻");
       },
     );
-    assert.deepEqual(recalled, []);
+    assert.deepEqual(reused, []);
     // 若被拉进别的组（组 2）→ 组编号不符 → 重投
     const regrouped = rerollInitiative(
       [{ cid: "C0", reaction: 0, initiative: { value: 12, group: 1 } }],

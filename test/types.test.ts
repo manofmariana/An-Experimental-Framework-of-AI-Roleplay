@@ -51,15 +51,13 @@ describe("AdjudicationPackageSchema", () => {
   });
 });
 
-describe("MarkerSchema（六标记）", () => {
+describe("MarkerSchema（五种标记）", () => {
   const base = { action: "x", inner: "x" };
 
-  it("六种标记各自合法；markers 可省略", () => {
+  it("五种标记各自合法；markers 可省略", () => {
     for (const marker of [
       { type: "gm_request" },
       { type: "leave" },
-      { type: "recall", target: "C1001" },
-      { type: "recall", target: "@C0" },
       { type: "contact", tool: "电话", targets: ["C1001", "@C1002"] },
       { type: "confirm" },
       { type: "action", action: "攻击", targetIds: ["C1001", "@C1002"] },
@@ -79,13 +77,19 @@ describe("MarkerSchema（六标记）", () => {
       () => DecisionPackageSchema.parse({ ...base, markers: [{ type: "leave" }, { type: "gm_request" }] }),
       /互斥/,
     );
-    const ok = DecisionPackageSchema.parse({ ...base, markers: [{ type: "recall", target: "C1001" }, { type: "recall", target: "C1002" }] });
+    const ok = DecisionPackageSchema.parse({
+      ...base,
+      markers: [
+        { type: "contact", tool: "电话", targets: ["C1001"] },
+        { type: "contact", tool: "电话", targets: ["C1002"] },
+      ],
+    });
     assert.equal(ok.markers!.length, 2);
   });
 
   it("target/targets 只接受可选 @ 前缀的严格 CID", () => {
     for (const target of ["C", "C-1", "C01", "player", "@C1x", "c1001"]) {
-      assert.throws(() => MarkerSchema.parse({ type: "recall", target }));
+      assert.throws(() => MarkerSchema.parse({ type: "action", action: "攻击", targetIds: [target] }));
       assert.throws(() => MarkerSchema.parse({ type: "contact", tool: "电话", targets: [target] }));
     }
   });
@@ -97,10 +101,10 @@ describe("MarkerSchema（六标记）", () => {
     assert.throws(() => DecisionPackageSchema.parse({ ...base, markers: [] }));
   });
 
-  it("未知标记类型与多余字段拒绝（strict）", () => {
+  it("未知标记类型与多余字段拒绝（strict）；recall 已移除", () => {
     assert.throws(() => MarkerSchema.parse({ type: "shout" }));
     assert.throws(() => MarkerSchema.parse({ type: "leave", reason: "累了" }));
-    assert.throws(() => MarkerSchema.parse({ type: "recall" }));
+    assert.throws(() => MarkerSchema.parse({ type: "recall", target: "C1001" }));
   });
 });
 
@@ -131,7 +135,7 @@ describe("ActionMarker（动作标记）", () => {
     );
   });
 
-  it("action 只能与 gm_request 共存（与 leave/contact/recall/confirm 同现即拒）", () => {
+  it("action 只能与 gm_request 共存（与 leave/contact/confirm 同现即拒）", () => {
     assert.doesNotThrow(() =>
       DecisionPackageSchema.parse({
         ...base,
@@ -141,7 +145,6 @@ describe("ActionMarker（动作标记）", () => {
     for (const conflicting of [
       { type: "leave" },
       { type: "confirm" },
-      { type: "recall", target: "C1001" },
       { type: "contact", tool: "电话", targets: ["C1001"] },
     ]) {
       assert.throws(

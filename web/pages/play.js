@@ -367,6 +367,7 @@ function onStoreChange(state, meta) {
     updatePermission();
     refreshSend(); // reset 清空输入不触发 oninput，手动重算发送按钮
     inputView.refreshCids();
+    inputView.refreshChannelActions(); // 持频道 → 挂断按钮可见/可用；无频道 → 隐藏
     sendPauseOptions(); // 会话开始/恢复：重发本地持久化的暂停选项
     // 动作面板：run 变化（含首次 snapshot）清空选中并重新取数；其余刷新可用性
     if (state.runId !== actionsRunId) {
@@ -389,6 +390,7 @@ function onStoreChange(state, meta) {
     // 步已提交：升级子对话窗口收口（若无下一轮请求，面板随之隐藏）
     skillDialogueView?.reset();
     updatePermission();
+    inputView.refreshChannelActions(); // 提交通话状态变化后刷新挂断按钮可见性
     actionsView.refresh(); // 动作计次（action_used）/phase 随提交变化
     void refreshActions(); // 技能升级/直编可能新增或移除动作定义：提交后重取目录
     void refreshProgression(); // 等级/可分配点数随提交变化
@@ -471,7 +473,7 @@ const doSend = () => {
   const marker = actionsView.getMarker();
   let payloadText = text;
   if (marker !== null || queuedUpgrade !== null) {
-    // 并入决策包 markers（action/upgrade 各至多一个；输入区互斥保证无 leave/contact/recall/confirm）
+    // 并入决策包 markers（action/upgrade 各至多一个；输入区互斥保证无 leave/contact/confirm）
     const pkg = JSON.parse(text);
     const kept = Array.isArray(pkg.markers)
       ? pkg.markers.filter((m) => m?.type !== "action" && m?.type !== "upgrade")

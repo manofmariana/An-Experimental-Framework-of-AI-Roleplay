@@ -10,7 +10,7 @@
  * - 局部态 = 当前选中动作名（作用域内唯一）+ 已选目标（切换动作清空）+ 面板错误行。
  *
  * 可用性（判据在 actions-panel-model）：仅玩家回合、非 interrupted、未 action_used、
- * 无流式在途、无突发评估挂起，且输入区未选 leave/contact/recall/confirm（与 action 互斥）。
+ * 无流式在途、无突发评估挂起，且输入区未选 leave/contact/confirm（与 action 互斥）。
  * 选中/清除经 onSelectionChange 通知编排层，用于反向禁用输入区的冲突标记按钮。
  */
 import {

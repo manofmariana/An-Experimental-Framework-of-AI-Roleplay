@@ -161,7 +161,7 @@ describe("play-stream 玩家卡（与 NPC 决策卡同一分节渲染）", () =>
     assert.deepEqual(sectionTexts(card, "台词"), ["等等我。"]);
     assert.deepEqual(sectionTexts(card, "内心想法"), ["想跟上甲"]);
     assert.deepEqual(sectionTexts(card, "人际关系更新"), ["C1001 → 名字：林凡 · 印象：鞋上有青苔的男人"]);
-    assert.ok(walk(card).some((n) => n.className === "marker-chip" && n.textContent === "离开"));
+    assert.ok(walk(card).some((n) => n.className === "marker-chip" && n.textContent === "挂断"));
     assert.ok(walk(card).some((n) => n.className === "seq-badge" && n.textContent === "#7"));
   });
 
@@ -406,7 +406,7 @@ describe("play-stream onEditedResult 玩家步原地重渲", () => {
     assert.deepEqual(sectionTexts(after, "台词"), ["你先走。"]);
     assert.deepEqual(sectionTexts(after, "内心想法"), ["改主意了"]);
     assert.ok(walk(after).some((n) => n.className === "marker-chip" && n.textContent === "确认"));
-    assert.ok(!walk(after).some((n) => n.className === "marker-chip" && n.textContent === "离开"));
+    assert.ok(!walk(after).some((n) => n.className === "marker-chip" && n.textContent === "挂断"));
   });
 
   it("寻址未命中（无该 seq 玩家卡）静默跳过", () => {

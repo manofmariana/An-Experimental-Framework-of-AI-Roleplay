@@ -140,8 +140,8 @@ export function rederiveGroups(truth: TruthStores, rollDice: DicePort, record = 
 
 /**
  * 频道清理 pass（生命周期）：全部持有者 location 相同 → 频道变量全清（channel /
- * channel_role / channel_methods），仍非组位置的持有者按 leave 处理（组归 0 + timer
- * 置 null，等待下一次 GM 结算）。
+ * channel_role / channel_methods），仍非组位置的持有者组归 0 + timer 置 null
+ * （待下一次 GM 结算）。
  */
 export function cleanupChannels(truth: TruthStores): VarChange[] {
   const all = truth.characters.all();

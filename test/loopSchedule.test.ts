@@ -235,177 +235,28 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     assert.equal(session.pipelineInfo.phase, "await_player");
   });
 
-  it("leave/recall：离场归 0 + timer 置 null；召回复用先攻、timer 归当前 clock、按进组规则归组", async () => {
-    const worldId = `w-t3-${process.pid}`;
-    setupWorld(worldId, [
-      { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
-      { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
-    ]);
-    const runId = `run-t3-${process.pid}`;
-    // 骰子只够开局两投：召回必须复用已存先攻（任何重投都会耗尽队列报错）
-    const session = makeSession(runId, worldId, [5, 20], 5, []);
-    llm.characterQueues["character:C1001"] = [
-      decision({ markers: [{ type: "leave" }] }),
-      decision({ action: "被召回后的行动" }),
-    ];
-
-    // C1001 立离开标记：不触发 GM——程序当场归 0 + timer 置 null
-    await session.continuePipeline();
-    assert.equal(session.pipelineInfo.phase, "await_player");
-    assert.equal(charState(session, "C1001").group, 0);
-    assert.equal(charState(session, "C1001").timer, null);
-    assert.equal(calls.filter((c) => c.agent === "gm").length, 0, "离开不触发 GM");
-
-    // 玩家结构化输入召回 C1001：timer 归当前 clock（0）、按进组规则归组、先攻复用（25 不变）
-    const recall = JSON.stringify(decision({ markers: [{ type: "recall", target: "@C1001" }] }));
-    await session.handlePlayerInput(recall);
-    assert.equal(charState(session, "C1001").timer, 0);
-    assert.equal(charState(session, "C1001").group, charState(session, "C0").group);
-    assert.notEqual(charState(session, "C1001").group, 0);
-    assert.deepEqual(charState(session, "C1001").initiative, { value: 25, group: charState(session, "C1001").group });
-    // 召回后 C1001 补完本周期（seq3 行动）→ 周期完成 → 下一周期首步（seq4）→ 停等玩家
-    assert.equal(session.turnCount, 4);
-    assert.equal(session.getArchive()[2]!.kind, "character:C1001");
-    assert.equal(session.pipelineInfo.phase, "await_player");
-  });
-
-  it("玩家 leave 统一程序化：group=0 + timer 置 null + 清频道，绝不触发 GM", async () => {
+  it("玩家无频道输出 leave → 拒绝该步，状态不变", async () => {
     const worldId = `w-t3b-${process.pid}`;
     setupWorld(worldId, [
       { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
-      { id: "C1001", name: "甲", location: "loc_B", timer: null },
+      { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
     ]);
     const runId = `run-t3b-${process.pid}`;
-    const session = makeSession(runId, worldId, [], 5, []);
-
-    // 开局：仅玩家有计时器 → 停等玩家
+    // 骰子按 cid 升序消费：C0=20+5=25 > C1001=5+5=10 → 开局即等玩家
+    const session = makeSession(runId, worldId, [20, 5], 5, []);
     assert.equal(session.pipelineInfo.phase, "await_player");
 
-    // 玩家结构化输入立离开标记：与 NPC 同规——程序当场归 0 + timer 置 null + 清频道
-    await session.handlePlayerInput(
-      JSON.stringify(decision({ action: "独自离开", markers: [{ type: "leave" }] })),
+    await assert.rejects(
+      () => session.handlePlayerInput(JSON.stringify(decision({ action: "独自离开", markers: [{ type: "leave" }] }))),
+      /只对频道持有者有效/,
     );
     const player = charState(session, "C0");
-    assert.equal(player.group, 0);
-    assert.equal(player.timer, null);
+    assert.equal(player.group, 1, "拒绝该步：组不变");
+    assert.equal(player.timer, 0, "拒绝该步：timer 不变");
     assert.equal(player.channel, null);
-    assert.notEqual(worldSys(session)["gm_trigger"], true, "玩家离开不置 GM 触发");
-    assert.equal(calls.filter((c) => c.agent === "gm").length, 0, "玩家离开不触发 GM");
-    // 全员无计时器（玩家离场置 null、甲本就没有）→ 死锁防御停等玩家，不空转
+    assert.notEqual(worldSys(session)["gm_trigger"], true);
+    assert.equal(session.getArchive().length, 0, "拒绝该步：不归档");
     assert.equal(session.pipelineInfo.phase, "await_player");
-    assert.equal(session.turnCount, 1);
-  });
-
-  it("离开者的过去言行保持注入：剩余成员 #当前场景 仍含其离开前言行（同值批也不例外），inner 仍隐藏", async () => {
-    const worldId = `w-t3c-${process.pid}`;
-    setupWorld(worldId, [
-      { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
-      { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
-      { id: "C1002", name: "乙", location: "loc_A", timer: 0 },
-    ]);
-    const runId = `run-t3c-${process.pid}`;
-    // 骰子按 cid 升序消费：C0=5+5=10，C1001=15+5=20，C1002=15+5=20 → 甲与乙同值批（甲先动）
-    const session = makeSession(runId, worldId, [5, 15, 15], 5, []);
-    llm.characterQueues["character:C1001"] = [
-      decision({ dialogue: "甲离开前的台词", inner: "甲的隐秘内心", markers: [{ type: "leave" }] }),
-    ];
-    llm.characterQueues["character:C1002"] = [decision({ dialogue: "乙的回应" })];
-
-    // seq1 C1001 行动并立 leave（归 0 + timer 置 null）→ seq2 C1002（同值批）→ 停等玩家
-    await session.continuePipeline();
-    assert.equal(session.pipelineInfo.phase, "await_player");
-    assert.equal(charState(session, "C1001").group, 0);
-    assert.equal(charState(session, "C1001").timer, null);
-    assert.equal(calls.filter((c) => c.agent === "gm").length, 0, "离开不触发 GM");
-
-    // C1002 与 C1001 同值批：离开者的条目产生时仍在组内，对原组成员保持可见（不受同值批隔离）
-    const scene = callsText("character:C1002", 2);
-    assert.ok(scene.includes("甲离开前的台词"), "剩余成员注入仍含离开者离开前的言行");
-    assert.ok(!scene.includes("甲的隐秘内心"), "他人 inner 隐藏规则不变");
-  });
-
-  it("未结算离开者不挡 GM 激活闸：行动后立 leave（timer=null、group=0），周期末 GM 正常结算", async () => {
-    const worldId = `w-t3d-${process.pid}`;
-    setupWorld(worldId, [
-      { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
-      { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
-    ]);
-    const runId = `run-t3d-${process.pid}`;
-    // 骰子按 cid 升序消费：C0=5+5=10，C1001=20+5=25 → C1001 先动
-    // 之后：seq3 GM 激活前良恶/程度 4 骰（50×4）；GM 步后无休眠组（全员被覆盖/离场无 timer）→ 评估不消费
-    const session = makeSession(runId, worldId, [5, 20, 50, 50, 50, 50], 1, [
-      gmPkg({ // seq3：周期末 GM（X=1 达阈值），durations 覆盖行动者 C0 与未结算离开者 C1001
-        durations: [{ cid: "C0", span: { min: 5 } }, { cid: "C1001", span: { min: 5 } }],
-      }),
-    ]);
-    llm.characterQueues["character:C1001"] = [decision({ markers: [{ type: "leave" }] })];
-
-    // C1001 行动并立 leave（seq1：归 0 + timer 置 null）→ 停等玩家
-    await session.continuePipeline();
-    assert.equal(session.pipelineInfo.phase, "await_player");
-    assert.equal(charState(session, "C1001").group, 0);
-    assert.equal(charState(session, "C1001").timer, null);
-
-    // 玩家行动（seq2）→ 周期完成 X=1 达阈值 → 周期末 GM（seq3）：闸放行未结算离开者，正常结算
-    await session.handlePlayerInput("玩家行动");
-    assert.deepEqual(
-      session.getArchive().map((e) => `${e.seq}:${e.kind}`),
-      ["1:character:C1001", "2:player", "3:gm"],
-    );
-    assert.equal(calls.filter((c) => c.agent === "gm").length, 1);
-    assert.equal(worldSys(session)["cycles_since_gm"], 0);
-    assert.equal(charState(session, "C1001").timer, 5, "离开者由 GM durations 覆盖结算");
-    assert.equal(charState(session, "C0").timer, 5);
-  });
-
-  it("减员至单人 = 独奏节奏起点：幸存者 acted 重置 + X 归 0，幸存者一次单人行动后才周期末 GM", async () => {
-    const worldId = `w-t3e-${process.pid}`;
-    setupWorld(worldId, [
-      { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
-      { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
-    ]);
-    const runId = `run-t3e-${process.pid}`;
-    // gmIntervalCycles=5（远大于硬保险阈值 1）：GM 在 seq6 触发即证明独奏节奏从 leave 起计
-    // 开局 2 骰后：seq6 GM 激活前良恶/程度 4 骰（50×4）；GM 步后无休眠组（全员被覆盖）→ 评估不消费
-    const session = makeSession(runId, worldId, [5, 20, 50, 50, 50, 50], 5, [
-      gmPkg({ durations: [{ cid: "C0", span: { min: 5 } }, { cid: "C1001", span: { min: 5 } }] }), // seq6：独奏周期末
-    ]);
-    session.setPauseOptions({ everyStep: false, beforeGm: false, afterGm: true, afterProse: false });
-    llm.characterQueues["character:C1001"] = [
-      decision({ dialogue: "甲一周期" }),
-      decision({ dialogue: "甲二周期" }),
-      decision({ dialogue: "甲独奏" }),
-    ];
-
-    // 周期 1：seq1 C1001 → 停等玩家；玩家行动（seq2）→ 周期完成 X=1 → 周期 2：seq3 C1001 → 停等
-    await session.continuePipeline();
-    await session.handlePlayerInput("玩家一周期");
-    assert.equal(session.turnCount, 3);
-    assert.equal(worldSys(session)["cycles_since_gm"], 1);
-    assert.equal(charState(session, "C1001").acted, true);
-
-    // 玩家立 leave（seq4）：幸存者 C1001 acted 重置 + X 归 0（本步 effects 留痕）
-    // → C1001 一次单人行动（seq5）→ 独奏周期完成 X+1 达硬保险阈值 1 → 周期末 GM（seq6）
-    await session.handlePlayerInput(
-      JSON.stringify(decision({ action: "独自离开", markers: [{ type: "leave" }] })),
-    );
-    const seq4 = session.getArchive()[3]!;
-    assert.equal(seq4.kind, "player");
-    assert.ok(
-      flat(seq4).some((c) => c.path === "characters.C1001.acted" && changeValue(c.before) === true && changeValue(c.after) === false),
-      "幸存者本周期已行动也重置 acted",
-    );
-    assert.ok(
-      flat(seq4).some((c) => c.path === "sys.cycles_since_gm" && c.before === 1 && c.after === 0),
-      "减员至单人时 X 归 0",
-    );
-    assert.deepEqual(
-      [...session.getArchive(), session.getPipelineCurrent()!].map((e) => `${e.seq}:${e.kind}`),
-      ["1:character:C1001", "2:player", "3:character:C1001", "4:player", "5:character:C1001", "6:gm"],
-      "幸存者一次单人行动后才 GM（双人期累积的 X 不得立即满足周期完成判定）",
-    );
-    assert.equal(worldSys(session)["cycles_since_gm"], 0);
-    assert.equal(charState(session, "C0").timer, 5, "离开者由 GM durations 覆盖结算");
   });
 
   it("邀请·接受：contact 触发 GM 立即结算 → 邀请者组下次弹出激活 → confirm 入组（远程 -1）→ timer 归当前时钟（立即到期）待 GM 重设", async () => {

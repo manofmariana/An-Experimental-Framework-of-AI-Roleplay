@@ -7,7 +7,7 @@
  * 发言（dialogue 非空）= {aud@1, vis@1}（同级取或：听到或看到皆可）；行为（无言）= {vis@1}；
  * 字段 A 追加 频道@2 + channel_methods 三级组；字段 B/缺省 追加 地点@2。
  *
- * 通知条目 = {id, author:"system", notice, tags}：标记（gm_request/leave/recall/contact）
+ * 通知条目 = {id, author:"system", notice, tags}：标记（gm_request/leave/contact）
  * 与自定义动作（action）的程序生成注入镜像；标记载荷纯结构化参数、无文本（文案由投影层
  * 机械组装 + 占位符模板渲染），动作载荷另携动作身份与已渲染文案（演员名/目标名已替换，
  * 不含定义、公式、骰点）。标记类 id 同 type 固定复用，动作类 id 按 actor 区分
@@ -31,7 +31,6 @@ import {
   type TagMountRef,
 } from "../types.js";
 import { TOOL_METHODS, type ToolMethod } from "../vars/systemChar.js";
-import { normalizeCid } from "./identity.js";
 
 export const WorkingSetSpeechEntrySchema = z.object({
   cid: z.string(),
@@ -41,17 +40,17 @@ export const WorkingSetSpeechEntrySchema = z.object({
 export type WorkingSetSpeechEntry = z.infer<typeof WorkingSetSpeechEntrySchema>;
 
 /** 通知条目 type 封闭枚举（随标记/动作种类增长；confirm 不在内——它是应答本身）。 */
-export const WORKING_SET_NOTICE_TYPES = ["gm_request", "leave", "recall", "contact", "action"] as const;
+export const WORKING_SET_NOTICE_TYPES = ["gm_request", "leave", "contact", "action"] as const;
 export type WorkingSetNoticeType = (typeof WORKING_SET_NOTICE_TYPES)[number];
 
 /** 非动作、非联系通知的 type 集（动作与联系通知各自另带专属字段）。 */
-const MARKER_NOTICE_TYPES = ["gm_request", "leave", "recall"] as const;
+const MARKER_NOTICE_TYPES = ["gm_request", "leave"] as const;
 
 /** 通知载荷公共字段：行为者 + 目标集。 */
 const noticeCommonFields = {
   /** 行为者 CID（标记作者 / 动作执行者） */
   actor: z.string(),
-  /** 目标 CID 集（recall/contact/action；无目标 = 空数组） */
+  /** 目标 CID 集（contact/action；无目标 = 空数组） */
   targets: z.array(z.string()),
 };
 
@@ -248,12 +247,6 @@ export function noticesOfMarkers(
         out.push({ id: noticeIdOf(marker.type), author: "system", notice, tags: noticeTagsOf(notice) });
         break;
       }
-      case "recall": {
-        const target = normalizeCid(marker.target);
-        const notice: WorkingSetNotice = { type: "recall", actor, targets: [target] };
-        out.push({ id: noticeIdOf("recall"), author: "system", notice, tags: noticeTagsOf(notice) });
-        break;
-      }
       case "contact": {
         const data = contactData?.get(marker);
         if (data === undefined) {
@@ -324,9 +317,7 @@ export function renderNoticeText(notice: WorkingSetNotice): string {
     case "gm_request":
       return `【系统通知】@${notice.actor} 请求 GM 裁决`;
     case "leave":
-      return `【系统通知】@${notice.actor} 离开了当前场景`;
-    case "recall":
-      return `【系统通知】@${notice.actor} 召回了 ${notice.targets.map((t) => `@${t}`).join("、")}`;
+      return `【系统通知】@${notice.actor} 结束了远程通话`;
     case "contact":
       return `【系统通知】@${notice.actor} 通过「${notice.tool}」联系 ${notice.targets.map((t) => `@${t}`).join("、")}`;
     case "action":

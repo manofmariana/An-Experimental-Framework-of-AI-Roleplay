@@ -429,18 +429,17 @@ class Projection implements RenderHost {
           .filter(([, state]) => state.channel === null && (state.timer === null || state.timer > truth.world.clock))
           .map(([cid, state]) => e(`- @${cid}（${state.name}）：${state.location.name}`, { owner: cid }));
       }
-      case "departure_notices": {
+      case "channel_actions": {
         if (reader.kind !== "character") return [];
-        const group = this.self().group;
-        if (group === 0) return [];
-        // 本组中已离开且未结算的成员（timer=null 且 initiative.group 仍指向本组）
-        return this.sortedStates()
-          .filter(([cid, state]) => cid !== reader.cid && state.timer === null && state.initiative?.group === group)
-          .map(([cid]) =>
-            e(`@${cid} 离开了当前场景，如果不希望他离开，你可以使用 {"type":"recall","target":"${cid}"} 标记召回`, {
-              owner: cid,
-            }),
-          );
+        const state = this.self();
+        if (state.channel === null) return [];
+        const role = state.channel_role === "principal" ? "principal（发起者）" : "guest（参与者）";
+        return [
+          e(
+            `你正处在远程通话中（频道 ${state.channel}，身份 ${role}）。通话中可输出 {"type":"leave"} 标记挂断/退出远程通话；principal 挂断会解散整个频道。`,
+            { owner: reader.cid },
+          ),
+        ];
       }
       case "incoming_contact": {
         if (reader.kind !== "character" || input.invitation == null) return [];

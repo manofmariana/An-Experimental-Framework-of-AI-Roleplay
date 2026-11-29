@@ -46,6 +46,8 @@ export interface CharSpec {
   /** 已兑现奖励的等级账本（缺省 = level；比 level 小 = 有未兑现等级/可分配点数） */
   upgraded?: number;
   timer?: number | null;
+  /** 初始频道 id（缺省 null；channel_role/methods 由框架默认 guest/空） */
+  channel?: number | null;
   isPlayer?: boolean;
   /** 联系方式工具表（缺省空） */
   tools?: CharacterToolManifest[];
@@ -229,6 +231,7 @@ export class SessionHarness {
         location: { name: spec.location ?? "loc_A", level: spec.locationLevel ?? 1 },
         level: { current: spec.level ?? 1, upgraded: spec.upgraded ?? spec.level ?? 1 },
         timer: spec.timer === undefined ? 0 : spec.timer,
+        channel: spec.channel ?? null,
         isPlayer: spec.isPlayer === true,
         tools: spec.tools ?? [],
         vars: spec.vars ?? { attachtags: ["aud", "vis"] }, // 测试世界角色默认可听可视（感知 TAG = 内容侧持有）

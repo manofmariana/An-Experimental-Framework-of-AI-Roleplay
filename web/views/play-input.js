@@ -1,9 +1,12 @@
 /**
  * 游玩页输入区 view：
- * 模式页签（主控/上帝）+ 主控面板（三块结构化输入「台词/行动/内心含意图」+ 五标记区
- * chips + 参数小表单（召回/联系/记录关系）+ 关系记录区 relations 条目行：
+ * 模式页签（主控/上帝）+ 主控面板（三块结构化输入「台词/行动/内心含意图」+ 标记区
+ * chips + 参数小表单（联系/记录关系）+ 关系记录区 relations 条目行：
  * 目标 CID + name/impression + 写作指令槽）
  * + 上帝面板（上帝指令槽 + 写作指令槽）+ 暂停选项行。两模式各带独立写作指令槽。
+ *
+ * 挂断按钮只在玩家角色树 channel 非空时可见/可用（远程通话中的 leave 标记）；
+ * 普通同地点组离场不提供按钮，由 GM 结算。
  *
  * 联系表单从玩家角色树的 tools 取工具：工具下拉只列玩家角色的工具，目标候选 =
  * 选中工具 list 内的 knownChars（排除自己），产出 {type:"contact", tool, targets}；
@@ -44,6 +47,8 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
   let markers = [];
   let markerChipsEl = null;
   let markerFormEl = null;
+  /** 挂断按钮（仅玩家持频道时可见/可用；无频道隐藏并禁用） */
+  let leaveBtn = null;
   /** 动作面板已选中动作（true 时禁止再添加与 action 互斥的标记：只允许 gm_request） */
   let actionSelected = false;
   /** 与 action 互斥的标记按钮（动作选中时禁用） */
@@ -117,15 +122,31 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     return result;
   }
 
+  /** 玩家角色树 channel 末端值（number = 持频道；null/缺键 = 无频道）。 */
+  function playerChannelOf(state) {
+    const characters = state?.characters;
+    const cid = playerCidOf(state);
+    if (cid === null || characters === null || typeof characters !== "object") return null;
+    const value = terminalValue(characters[cid], "channel");
+    return typeof value === "number" ? value : null;
+  }
+
+  /** 挂断按钮可见性（仅持频道角色；无频道隐藏并禁用）。 */
+  function refreshChannelActions() {
+    if (!leaveBtn) return;
+    const hasChannel = playerChannelOf(getState?.() ?? null) !== null;
+    leaveBtn.style.display = hasChannel ? "" : "none";
+    leaveBtn.disabled = !hasChannel || actionSelected;
+  }
+
   // -------------------------------------------------------------------------
-  // 标记区：结构化指令位，即抛；GM 请求与离开互斥（UI 层先挡）
+  // 标记区：结构化指令位，即抛；GM 请求与挂断互斥（UI 层先挡）
   // -------------------------------------------------------------------------
 
   function markerLabel(m) {
     switch (m.type) {
       case "gm_request": return "GM 请求";
-      case "leave": return "离开";
-      case "recall": return `召回 ${m.target}`;
+      case "leave": return "挂断";
       case "contact": return `联系（${m.tool}）${m.targets.join("、")}`;
       case "confirm": return "确认";
       default: return m.type;
@@ -140,6 +161,8 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
   function addMarker(m) {
     // action 只能与 gm_request 共存：动作已选中时拒绝其它标记（按钮已禁用，表单入口兜底）
     if (actionSelected && m.type !== "gm_request") return;
+    // 挂断只对频道持有者可用（按钮已隐藏/禁用，状态变化间隙兜底）
+    if (m.type === "leave" && playerChannelOf(getState?.() ?? null) === null) return;
     if (m.type === "gm_request") markers = markers.filter((x) => x.type !== "leave");
     if (m.type === "leave") markers = markers.filter((x) => x.type !== "gm_request");
     // 单例标记去重（gm_request/leave/confirm 至多各一条）
@@ -214,7 +237,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     return sel;
   }
 
-  /** 召回/联系/记录关系需要参数：在标记行展开小表单，确定后加标记/条目并收起。 */
+  /** 联系/记录关系需要参数：在标记行展开小表单，确定后加标记/条目并收起。 */
   function openMarkerForm(kind) {
     if (!markerFormEl) return;
     markerFormEl.textContent = "";
@@ -235,18 +258,6 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       const cancel = el("button", "act marker-btn", "取消");
       cancel.onclick = close;
       markerFormEl.append(el("span", "muted", "关系对象："), sel, ok, cancel);
-    } else if (kind === "recall") {
-      const sel = cidSelect(false);
-      const ok = el("button", "act marker-btn", "添加");
-      ok.onclick = () => {
-        if (sel.value) {
-          addMarker({ type: "recall", target: sel.value });
-          close();
-        }
-      };
-      const cancel = el("button", "act marker-btn", "取消");
-      cancel.onclick = close;
-      markerFormEl.append(el("span", "muted", "召回目标："), sel, ok, cancel);
     } else if (kind === "contact") {
       const state = getState?.() ?? null;
       const tools = playerToolsOf(state);
@@ -478,27 +489,29 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     addWritingSlot(blocks, "writing", "仅正文可见，随主发送注入", () => onEnter());
     panelMain.appendChild(blocks);
 
-    // 主控面板 · 标记区：chips（可移除）+ 五个标记按钮；召回/联系展开参数小表单
+    // 主控面板 · 标记区：chips（可移除）+ 标记按钮；挂断仅频道持有者可见，联系展开参数小表单
     const markerBar = el("div", "marker-bar");
     const markerBtns = el("span", "marker-btns");
-    for (const [type, label] of [["gm_request", "GM 请求"], ["leave", "离开"], ["confirm", "确认"]]) {
+    for (const [type, label] of [["gm_request", "GM 请求"], ["confirm", "确认"]]) {
       const b = el("button", "act marker-btn", label);
       b.onclick = () => addMarker({ type });
       markerBtns.appendChild(b);
       if (type !== "gm_request") conflictMarkerButtons.push(b);
     }
-    const recallBtn = el("button", "act marker-btn", "召回…");
-    recallBtn.onclick = () => openMarkerForm("recall");
+    leaveBtn = el("button", "act marker-btn", "挂断");
+    leaveBtn.onclick = () => addMarker({ type: "leave" });
+    conflictMarkerButtons.push(leaveBtn);
     const contactBtn = el("button", "act marker-btn", "联系…");
     contactBtn.onclick = () => openMarkerForm("contact");
-    conflictMarkerButtons.push(recallBtn, contactBtn);
+    conflictMarkerButtons.push(contactBtn);
     const relationBtn = el("button", "act marker-btn", "记录关系…");
     relationBtn.onclick = () => openMarkerForm("relation");
-    markerBtns.append(recallBtn, contactBtn, relationBtn);
+    markerBtns.append(leaveBtn, contactBtn, relationBtn);
     markerChipsEl = el("span", "marker-chips");
     markerFormEl = el("span", "marker-form");
     markerBar.append(markerBtns, markerChipsEl, markerFormEl);
     panelMain.appendChild(markerBar);
+    refreshChannelActions(); // 初始可见性（挂断 = 仅持频道时显示）
 
     // 主控面板 · 关系记录区：已添加的 relations 条目行（目标 + name/impression + 删除）
     relationsEl = el("div", "relations-bar");
@@ -570,6 +583,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
   function setActionSelected(selected) {
     actionSelected = selected === true;
     for (const button of conflictMarkerButtons) button.disabled = actionSelected;
+    refreshChannelActions();
   }
 
   /** runId 变化 transient 统一 reset（规则表见 play.js 头注；pauseState 保留）。 */
@@ -583,6 +597,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     if (directiveEls) for (const k of Object.keys(directiveEls)) directiveEls[k].value = "";
     knownChars = [];
     setActionSelected(false);
+    refreshChannelActions();
   }
 
   /** 指令发送成功后清空对应槽位（编排层在 command_result 后调用；按槽位键，同 mode 两槽互不影响）。 */
@@ -628,5 +643,5 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     };
   }
 
-  return { mount, getMode, slotValue, buildPayload, resetTransient, clearAfterSend, clearDirective, refreshCids, setEnabled, pauseOptionsPayload, getMarkers, setActionSelected };
+  return { mount, getMode, slotValue, buildPayload, resetTransient, clearAfterSend, clearDirective, refreshCids, refreshChannelActions, setEnabled, pauseOptionsPayload, getMarkers, setActionSelected };
 }

@@ -76,8 +76,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
   function markerLabel(m) {
     switch (m.type) {
       case "gm_request": return "GM 请求";
-      case "leave": return "离开";
-      case "recall": return `召回 ${m.target}`;
+      case "leave": return "挂断";
       case "contact": return `联系（${m.channel}）${m.targets.join("、")}`;
       case "confirm": return "确认";
       case "action": return `动作：${m.action}`;

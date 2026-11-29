@@ -151,7 +151,7 @@ describe("通知条目与焊死映射挂载派生（纯函数）", () => {
     assert.ok(scene.includes("【系统通知】@C1001 通过「电话」联系 @C0"));
     const speech = renderSpeech(withNotice);
     assert.ok(!speech.includes("系统通知"), "正文取材不含系统通知");
-    assert.equal(renderNoticeText({ type: "recall", actor: "C0", targets: ["C1001"] }), "【系统通知】@C0 召回了 @C1001");
+    assert.equal(renderNoticeText({ type: "leave", actor: "C0", targets: [] }), "【系统通知】@C0 结束了远程通话");
   });
 });
 

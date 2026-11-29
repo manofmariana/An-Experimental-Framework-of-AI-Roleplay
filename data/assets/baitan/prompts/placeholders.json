@@ -98,16 +98,15 @@
       }
     ]
   },
-  "departure_notices": {
-    "description": "本组未结算离场成员列表（可用 recall 标记召回）",
-    "source": "departure_notices",
+  "channel_actions": {
+    "description": "远程通话中可用的挂断标记说明（仅持频道角色可见）",
+    "source": "channel_actions",
     "segments": [
       {
         "kind": "entry",
         "pass": {
-          "template": "{departure_notices.content}"
-        },
-        "separator": "\n"
+          "template": "{channel_actions.content}"
+        }
       }
     ]
   },

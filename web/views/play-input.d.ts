@@ -24,8 +24,12 @@ export interface PlayInputView {
   clearAfterSend: () => void;
   clearDirective: (key: string) => void;
   refreshCids: () => Promise<void>;
+  /** 挂断按钮可见性刷新（玩家持频道 = 显示/可用；无频道 = 隐藏/禁用） */
+  refreshChannelActions: () => void;
   setEnabled: (can: boolean) => void;
   pauseOptionsPayload: () => { everyStep: boolean; beforeGm: boolean; afterGm: boolean; afterProse: boolean };
+  getMarkers: () => readonly { type: string; target?: string; tool?: string; targets?: string[] }[];
+  setActionSelected: (selected: boolean) => void;
 }
 
 export function createPlayInput(deps: PlayInputDeps): PlayInputView;

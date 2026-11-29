@@ -226,16 +226,14 @@ export type ContactMarker = z.infer<typeof ContactMarkerSchema>;
 
 /**
  * 标记：角色/玩家输出中的结构化指令位（DecisionPackage 可选 markers 数组）。
- * 标记本身即抛、不直入工作集；程序在消费点为 gm_request/leave/recall/contact/action
+ * 标记本身即抛、不直入工作集；程序在消费点为 gm_request/leave/contact/action
  * 生成系统通知条目入工作集（注入镜像，confirm 是应答本身不生成）。
  */
 export const MarkerSchema = z.discriminatedUnion("type", [
   /** GM 请求：同先攻批全员行动完后 GM 立即激活（与 leave 互斥） */
   z.object({ type: z.literal("gm_request") }).strict(),
-  /** 离开：组归 0 + timer 置 null（无计时器），下次 GM 统一结算（对玩家与 NPC 统一程序化，不触发 GM） */
+  /** 挂断：仅频道持有者可用；清除频道并按本地/异地处理组与计时器（不触发 GM） */
   z.object({ type: z.literal("leave") }).strict(),
-  /** 召回：把未结算离开者拉回（timer 归当前 clock、按进组规则归组、先攻复用） */
-  z.object({ type: z.literal("recall"), target: z.string().regex(CID_PATTERN) }).strict(),
   ContactMarkerSchema,
   /** 确认：被邀请者接受邀请（+ 首轮回复）；拒绝则不立此标记 */
   z.object({ type: z.literal("confirm") }).strict(),

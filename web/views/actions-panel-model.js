@@ -7,17 +7,16 @@
  * - 选中动作后按定义的 group 形态选目标：false = 恰好 1；true = ≥1；
  * - getMarker（view 层）产出 DecisionPackage.markers 的唯一 action 标记；无选择/目标不全 = null。
  *
- * 互斥：action 只能与 gm_request 共存。已选 leave/contact/recall/confirm 时任一项 →
+ * 互斥：action 只能与 gm_request 共存。已选 leave/contact/confirm 时任一项 →
  * 面板禁用并提示；已选动作时输入区也不得再添加这些标记（view 联动）。
  */
 
 /** 与 action 互斥的标记类型（action 只能与 gm_request 共存）。 */
-export const ACTION_CONFLICT_MARKER_TYPES = ["leave", "contact", "recall", "confirm"];
+export const ACTION_CONFLICT_MARKER_TYPES = ["leave", "contact", "confirm"];
 
 const CONFLICT_MARKER_LABELS = {
-  leave: "离开",
+  leave: "挂断",
   contact: "联系",
-  recall: "召回",
   confirm: "确认",
 };
 
