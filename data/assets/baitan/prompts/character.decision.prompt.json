@@ -47,6 +47,11 @@
       "content": "# 你的私有动作（只属于你；按动作名使用）\n{{private_action_catalog}}"
     },
     {
+      "key": "tools",
+      "role": "system",
+      "content": "# 你的联系方式工具（contact 标记的 tool 必须取这里的工具名，targets 取该工具的可联系对象；list 为空 = 该工具当前没有可联系对象）\n{{character_tools}}"
+    },
+    {
       "key": "contacts",
       "role": "user",
       "content": "# 可联系对象（不在你组内、且不在通话中的角色；要联系他们就使用 contact 标记）\n{{contacts}}\n\n# 被联系情况（如果有人联系了你，你会在下面看到通知，如果你打算接通，必须立刻回复确认标记）\n{{incoming_contact}}\n\n# 离场情况（如果有角色准备立场，你会在下面看到通知）\n{{departure_notices}}"

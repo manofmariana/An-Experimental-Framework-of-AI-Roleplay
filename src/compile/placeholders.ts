@@ -62,6 +62,7 @@ export const ASSEMBLED_SOURCES = [
   "incident_target",
   "group_members",
   "long_term_memory",
+  "character_tools",
   "god_directive",
   "writing_directive",
 ] as const;

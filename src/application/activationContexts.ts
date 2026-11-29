@@ -486,6 +486,17 @@ class Projection implements RenderHost {
       }
       case "long_term_memory":
         return reader.kind === "character" ? this.self().long_term_memory.map((item) => e(`- ${item}`)) : [];
+      case "character_tools": {
+        if (reader.kind !== "character") return [];
+        return this.self().tools.map((tool) => {
+          const methods = tool.methods.length === 0 ? "无" : tool.methods.join("/");
+          const targets =
+            tool.list.length === 0
+              ? "无可联系对象"
+              : `可联系 ${tool.list.map((cid) => `@${cid.replace(/^@/, "")}`).join("、")}`;
+          return e(`${tool.name}：${methods}（${targets}）`, { owner: reader.cid });
+        });
+      }
       // 指令条目两源：读者轴供给本身就是第四面墙（god 仅 GM、writing 仅正文、角色恒空），
       // 条目不过 TAG 求值（恒放行 e() 缺省）；文本原样透传（出厂基线条目段 identity:false）
       case "god_directive": {

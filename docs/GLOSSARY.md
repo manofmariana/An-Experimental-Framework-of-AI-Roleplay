@@ -199,7 +199,7 @@ _Avoid_: 把 sys 当内容根参与 TAG 过滤；把 archive/prompts 算作内�
 _Avoid_: 代码式 provider 注册表（已废除）；占位符内做身份替换；通配/有序子集分支匹配（归一化记号 + 精确匹配取代）；{_content}/{_owner} 伪路径（已弃用，命名路径取代）
 
 **Content Source Projection（内容源投影）**:
-占位符管线的第一道闸（抓取先于过滤）：RenderHost 实现，按读者限定同一内容源的取数范围（落盘四根全量供给——仅 prose 读者的事件滑窗与 lores 参与者触发集两处截取；同值批隔离后逐条目过滤的工作集；过滤统一走引擎第二道闸），附 TAG 过滤上下文（读者有效 TAG 集 = 落盘池 ∪ 程序派生（自身 cid/当前地点名/当前频道编号/持频道者的 `channel_methods` A/V 临时挂载）+ 全知权重）与身份替换后处理统一出口。characters 根每角色 = 系统分支投影（cid/name/location 等类型化字段呈标准末端）+ vars 树；world/characters 两根供给前做 vars-tags 附加的读取期合并（cid 类按属主分发、不物化进实例值）。全部取数逐调用从最新真相现算（cast 现建、lore 逐调用读档内副本），无跨调用缓存。占位符定义读者无关——读者差异全部收敛在本层。
+占位符管线的第一道闸（抓取先于过滤）：RenderHost 实现，按读者限定同一内容源的取数范围（落盘四根全量供给——仅 prose 读者的事件滑窗与 lores 参与者触发集两处截取；同值批隔离后逐条目过滤的工作集；过滤统一走引擎第二道闸），附 TAG 过滤上下文（读者有效 TAG 集 = 落盘池 ∪ 程序派生（自身 cid/当前地点名/当前频道编号/持频道者的 `channel_methods` A/V 临时挂载）+ 全知权重）与身份替换后处理统一出口。characters 根每角色 = 系统分支投影（cid/name/location 等类型化字段呈标准末端）+ vars 树；world/characters 两根供给前做 vars-tags 附加的读取期合并（cid 类按属主分发、不物化进实例值）。全部取数逐调用从最新真相现算（cast 现建、lore 逐调用读档内副本），无跨调用缓存。占位符定义读者无关——读者差异全部收敛在本层。其中 `character_tools` 源仅角色读者：读该读者自身的角色树 `tools`，逐工具输出 name/methods/list（list 空 = 无可联系对象）。
 _Avoid_: 按对象分注册表/取数逻辑散落在 activation
 
 **Function Matrix（对象×功能矩阵）**:

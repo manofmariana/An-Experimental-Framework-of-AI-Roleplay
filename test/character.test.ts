@@ -38,6 +38,15 @@ describe("角色快照隔离", () => {
     const text = renderPrompt(template, catalog, charHost("C1001")).map((message) => message.content).join("\n");
     assert.ok(text.includes('"action"') && text.includes('"inner"'));
   });
+  it("角色决策注入自身联系方式工具（contact 示例的 tool 有来源）", () => {
+    const withTools: Record<string, CharacterState> = {
+      ...states,
+      C1001: { ...states.C1001!, tools: [{ name: "电话", methods: ["A", "V"], list: ["@C0"] }] },
+    };
+    const text = renderCharacterPrompt(charHost("C1001", withTools));
+    assert.ok(text.includes("电话：A/V（可联系 @C0）"), "工具名/methods/list 注入角色决策提示词");
+    assert.ok(text.includes('"tool":"电话"'), "contact 示例的工具名有来源");
+  });
   it("未知 cid 抛错", () => assert.throws(() => charHost("C9999"), /未知角色/));
 });
 

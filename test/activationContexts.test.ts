@@ -12,6 +12,7 @@ import { SysStore } from "../src/truth/sysStore.js";
 import { WorldStore } from "../src/truth/worldStore.js";
 import { worldTimeToMinutes, readWorldTime, type TimeAnchor } from "../src/vars/systemWorld.js";
 import {
+  buildCharacterState,
   buildEvent,
   characterTreesOf,
   buildLoreEntry,
@@ -19,6 +20,7 @@ import {
   buildPromptsStore,
   buildSysFile,
   buildTagRegistryRaw,
+  buildTruthStores,
   buildVarsTemplate,
   buildWorldTree,
 } from "./builders/index.js";
@@ -196,5 +198,52 @@ describe("activationContexts（内容源投影层）", () => {
     assert.deepEqual(periods, [{ key: "白天", from: 0, to: 24 }]);
     const host = new ProjectionBuilder().for({ kind: "gm" }, { truth, proseWindowTurns: 5 });
     assert.equal(host.entries("clock")[0]!.content, "0年1月1日·白天");
+  });
+});
+
+describe("character_tools 源（角色自身联系方式工具）", () => {
+  const statesOf = (tools: CharacterState["tools"]): Record<string, CharacterState> => ({
+    C0: buildCharacterState({ isPlayer: true }),
+    C1001: buildCharacterState({ cid: "C1001", name: "林雾", tools }),
+    C1002: buildCharacterState({
+      cid: "C1002",
+      name: "周砚",
+      tools: [{ name: "信件", methods: ["V"], list: ["@C1001"] }],
+    }),
+  });
+
+  it("角色读者逐工具输出 name/methods/list，owner = 自身 cid，只读自身 tools", () => {
+    const truth = buildTruthStores({
+      characters: statesOf([
+        { name: "电话", methods: ["A", "V"], list: ["@C0", "C1002"] },
+        { name: "纸条", methods: ["V"], list: [] },
+      ]),
+    });
+    const entries = new ProjectionBuilder()
+      .for({ kind: "character", cid: "C1001" }, { truth, proseWindowTurns: 5 })
+      .entries("character_tools");
+    assert.deepEqual(
+      entries.map((entry) => entry.content),
+      ["电话：A/V（可联系 @C0、@C1002）", "纸条：V（无可联系对象）"],
+    );
+    assert.ok(entries.every((entry) => entry.owner === "C1001"), "owner = 读者自身 cid");
+    assert.ok(entries.every((entry) => !entry.content.includes("信件")), "不读他人 tools");
+  });
+
+  it("角色无 tools / 空数组 = 空集", () => {
+    const truth = buildTruthStores({ characters: statesOf([]) });
+    assert.deepEqual(
+      new ProjectionBuilder()
+        .for({ kind: "character", cid: "C1001" }, { truth, proseWindowTurns: 5 })
+        .entries("character_tools"),
+      [],
+    );
+  });
+
+  it("GM / 正文读者恒空（角色持 tools 也不返回）", () => {
+    const truth = buildTruthStores({ characters: statesOf([{ name: "电话", methods: ["A"], list: ["@C0"] }]) });
+    const builder = new ProjectionBuilder();
+    assert.deepEqual(builder.for({ kind: "gm" }, { truth, proseWindowTurns: 5 }).entries("character_tools"), []);
+    assert.deepEqual(builder.for({ kind: "prose" }, { truth, proseWindowTurns: 5 }).entries("character_tools"), []);
   });
 });

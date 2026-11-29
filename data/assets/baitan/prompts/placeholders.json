@@ -303,6 +303,19 @@
       }
     ]
   },
+  "character_tools": {
+    "description": "你的联系方式工具（name/methods/list）：每行一个工具，methods = A/V 可用手段，list = 该工具可联系的对象",
+    "source": "character_tools",
+    "segments": [
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "{character_tools.content}"
+        },
+        "separator": "\n"
+      }
+    ]
+  },
   "god_directive": {
     "description": "上帝指令（玩家对世界/剧情的直接指令；仅 GM 读者可见）",
     "source": "god_directive",
