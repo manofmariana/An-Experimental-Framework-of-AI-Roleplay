@@ -191,6 +191,11 @@ describe("技能线：生成 → 校验 → 二次选择 → 一次提交", () =
     assert.equal(actions.length, 1);
     assert.equal(terminalValue(actions[0]!["name"]), "灵光");
     assert.equal(terminalValue(actions[0]!["id"]), "lingguang");
+    // 动作面板取数口径 = 玩家作用域实时读取：技能落库后立即可见（不依赖快照/重连）
+    assert.ok(
+      session.actionsView().actions.some((definition) => definition.name === "灵光"),
+      "actionsView 在技能落库后的同一步即可见新动作",
+    );
 
     // 技能生成/二次选择各一次，流式身份按 agent 分派
     assert.equal(h.calls.filter((call) => call.agent === "skill:C0").length, 1);

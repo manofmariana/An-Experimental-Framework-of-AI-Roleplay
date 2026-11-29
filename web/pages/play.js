@@ -224,8 +224,10 @@ let worldSel = null;
 let canInputNow = true;
 /** 状态栏"编辑"按钮（updatePermission 维护禁用态） */
 let editStateBtn = null;
-/** 动作定义已取数的 runId（首次 snapshot / run 变化时重新 GET /api/actions） */
+/** 动作定义已取数的 runId（snapshot / 每次提交 / 回到游玩页都会重新 GET /api/actions） */
 let actionsRunId = null;
+/** 动作列表请求序号（晚到应答弃写；每次提交都可能新增技能/动作，重取必须有竞态闸） */
+let actionsRequestSeq = 0;
 /** 进度视图（GET /api/progression；无配置 = null）与待发送的 upgrade marker */
 let progressionInfo = null;
 let queuedUpgrade = null;
@@ -318,15 +320,17 @@ async function refreshStatusTemplate() {
   bottomStatusView?.render();
 }
 
-/** 动作定义取数：runId 变化时重取；晚到应答按捕获的 runId 弃写。 */
+/** 动作定义取数：runId 变化/每次提交后重取（技能与直编都可能新增动作）；
+ *  晚到应答按请求序号 + runId 双重弃写，避免旧列表覆盖新列表。 */
 async function refreshActions() {
   const runId = S().runId;
+  const seq = ++actionsRequestSeq;
   try {
     const data = await api("/api/actions");
-    if (S().runId !== runId) return; // 晚到弃写（会话已切换）
+    if (seq !== actionsRequestSeq || S().runId !== runId) return; // 有更新的请求 / 会话已切换
     actionsView.setActions(data?.actions ?? []);
   } catch (err) {
-    if (S().runId !== runId) return;
+    if (seq !== actionsRequestSeq || S().runId !== runId) return;
     actionsView.setError(`动作列表加载失败：${err.message}`);
   }
 }
@@ -366,10 +370,8 @@ function onStoreChange(state, meta) {
     if (state.runId !== actionsRunId) {
       actionsRunId = state.runId;
       actionsView.reset();
-      void refreshActions();
-    } else {
-      actionsView.refresh();
     }
+    void refreshActions(); // 快照同 run 也重取：重连/跳号恢复可能错过动作目录变化
     void refreshProgression();
     return;
   }
@@ -386,6 +388,7 @@ function onStoreChange(state, meta) {
     skillDialogueView?.reset();
     updatePermission();
     actionsView.refresh(); // 动作计次（action_used）/phase 随提交变化
+    void refreshActions(); // 技能升级/直编可能新增或移除动作定义：提交后重取目录
     void refreshProgression(); // 等级/可分配点数随提交变化
     return;
   }
