@@ -169,6 +169,75 @@ describe("多人邀请：目标含玩家", () => {
   });
 });
 
+describe("多人邀请：public 扩员（邀请者侧 / 被邀请者侧）", () => {
+  it("contact public + confirm public：邀请者同组同地同时钟成员与被邀请者原组本地成员各自变 guest", async () => {
+    const worldId = `w-ifpub-${process.pid}`;
+    setupWorld(worldId, [
+      { id: "C0", name: "玩家", location: "loc_A", timer: 100, isPlayer: true, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
+      { id: "C1001", name: "甲", location: "loc_A", timer: 0, tools: [{ name: "电话", methods: ["A", "V"], list: ["C1002", "C1003"] }] },
+      { id: "C1005", name: "伴", location: "loc_A", timer: 0, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
+      { id: "C1002", name: "乙", location: "loc_B", timer: 60, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
+      { id: "C1003", name: "丙", location: "loc_B", timer: 60, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
+      { id: "C1004", name: "丁", location: "loc_B", timer: 60, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
+    ]);
+    const runId = `run-ifpub-${process.pid}`;
+    // 开局先攻（组 1 = C1001/C1005 → 20/10；组 2 = C1002/C1003/C1004 → 8/15/12）；
+    // seq2 GM 前良恶/程度 4 骰 + GM 后两个休眠组（组 2、C0 单人组）各 1 骰 = 100 恒不命中；
+    // seq3 C1003 接受（15+5-1=19）与随其并入的 C1004 补投（8+5-1=12）
+    const session = makeSession(runId, worldId, [20, 10, 8, 15, 12, 50, 50, 50, 50, 100, 100, 10, 8], [
+      gmPkg({
+        durations: [
+          { cid: "C1001", span: { min: 5 } },
+          { cid: "C1005", span: { min: 5 } },
+        ],
+      }),
+    ]);
+    llm.characterQueues["character:C1001"] = [
+      decision({ markers: [{ type: "contact", tool: "电话", targets: ["C1002", "C1003"], mode: "public" }] }),
+    ];
+    llm.characterQueues["character:C1003"] = [
+      decision({ dialogue: "我来。", markers: [{ type: "confirm", mode: "public" }] }),
+    ];
+    llm.characterQueues["character:C1002"] = [decision({ dialogue: "走不开。" })];
+    session.setPauseOptions({ everyStep: true, beforeGm: false, afterGm: false, afterProse: false });
+
+    // 每步暂停：seq1 contact → seq2 GM → seq3 C1003 接受 → seq4 C1002 拒绝
+    for (let i = 0; i < 4; i += 1) await session.continuePipeline();
+    assert.deepEqual(stepKinds(session), [
+      "1:character:C1001",
+      "2:gm",
+      "3:character:C1003",
+      "4:character:C1002",
+    ]);
+
+    // 邀请者侧 public：C1005 变 guest，频道/方法一致，group/timer/appearance/acted 不动（timer 由 GM 设为 5）
+    const inviterGuest = charState(session, "C1005");
+    assert.equal(inviterGuest.channel, 1);
+    assert.equal(inviterGuest.channel_role, "guest");
+    assert.deepEqual(inviterGuest.channel_methods, ["A", "V"]);
+    assert.equal(inviterGuest.group, charState(session, "C1001").group);
+    assert.equal(inviterGuest.timer, 5);
+    // appearance 由轮首前台落账置位，不是扩员效应；扩员只写频道字段
+    assert.equal(inviterGuest.acted, false);
+
+    // 被邀请者侧 public：C1004 随 C1003 并入邀请者组，timer=clock、appearance=true、acted=false、initiative 有值
+    const inviteeGuest = charState(session, "C1004");
+    assert.equal(inviteeGuest.channel, 1);
+    assert.equal(inviteeGuest.channel_role, "guest");
+    assert.deepEqual(inviteeGuest.channel_methods, ["A", "V"]);
+    assert.equal(inviteeGuest.group, charState(session, "C1001").group);
+    assert.equal(inviteeGuest.timer, 5);
+    assert.equal(inviteeGuest.appearance, true);
+    assert.equal(inviteeGuest.acted, false);
+    assert.deepEqual(inviteeGuest.initiative, { value: 12, group: inviteeGuest.group });
+
+    // 接受者本人仍为 principal；拒绝者还原 timer 并失去频道
+    assert.equal(charState(session, "C1003").channel_role, "principal");
+    assert.equal(charState(session, "C1002").channel, null);
+    assert.equal(charState(session, "C1002").timer, 60);
+  });
+});
+
 describe("多人邀请：回滚 / 读档 / 编辑后只继续未应答目标", () => {
   it("编辑已应答步（重放 confirm）→ 续跑只应答剩余目标；回滚到应答中途 + 读档同口径", async () => {
     const worldId = `w-if3-${process.pid}`;

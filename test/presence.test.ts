@@ -96,6 +96,9 @@ describe("appearance 程序维护（writeRaw 白名单通道，随 changes 落�
           appearance: true,
           location: { name: "loc_A", level: 1 },
           initiative: { value: 99, group: 1 },
+          channel: 1,
+          channel_role: "principal",
+          channel_methods: ["A", "V"],
         }),
         C1002: buildCharacterState({ location: { name: "loc_B", level: 1 } }), // 远程：位置 ≠ 组位置
       },
@@ -105,7 +108,14 @@ describe("appearance 程序维护（writeRaw 白名单通道，随 changes 落�
     planActorDecision(truth, {
       cid: "C1002",
       pkg: buildDecision({ markers: [{ type: "confirm" }] }) as DecisionPackage,
-      invitation: { contactSeq: 1, inviter: "C1001", tool: "电话", preInviteTimer: 60 },
+      invitation: {
+        contactSeq: 1,
+        inviter: "C1001",
+        tool: "电话",
+        preInviteTimer: 60,
+        channel: 1,
+        methods: ["A", "V"],
+      },
       rollDice: () => 10,
     });
     assert.equal(truth.characters.get("C1002").group, 1, "远程入组按组籍");

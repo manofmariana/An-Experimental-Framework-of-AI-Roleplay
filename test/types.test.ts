@@ -124,6 +124,64 @@ describe("MarkerSchema（六种标记）", () => {
   });
 });
 
+describe("contact/confirm 扩员字段（mode/publicCids）", () => {
+  const base = { action: "x", inner: "x" };
+
+  it("缺省不带 mode/publicCids（= private / 全员）", () => {
+    assert.deepEqual(MarkerSchema.parse({ type: "contact", tool: "电话", targets: ["C1001"] }), {
+      type: "contact",
+      tool: "电话",
+      targets: ["C1001"],
+    });
+    assert.deepEqual(MarkerSchema.parse({ type: "confirm" }), { type: "confirm" });
+  });
+
+  it("contact 接受 mode 与 publicCids：CID 形态校验、去重", () => {
+    const marker = MarkerSchema.parse({
+      type: "contact",
+      tool: "电话",
+      targets: ["C1001"],
+      mode: "public",
+      publicCids: ["C1002", "C1002", "@C1003"],
+    });
+    assert.deepEqual(marker, {
+      type: "contact",
+      tool: "电话",
+      targets: ["C1001"],
+      mode: "public",
+      publicCids: ["C1002", "@C1003"],
+    });
+    assert.throws(
+      () =>
+        MarkerSchema.parse({
+          type: "contact",
+          tool: "电话",
+          targets: ["C1001"],
+          mode: "open",
+        }),
+    );
+    for (const bad of [["player"], ["C-1"], [""]]) {
+      assert.throws(
+        () => MarkerSchema.parse({ type: "contact", tool: "电话", targets: ["C1001"], publicCids: bad }),
+      );
+    }
+  });
+
+  it("confirm 接受 mode 与 publicCids（缺省 private）", () => {
+    assert.deepEqual(
+      MarkerSchema.parse({ type: "confirm", mode: "public", publicCids: ["C1002", "C1002"] }),
+      { type: "confirm", mode: "public", publicCids: ["C1002"] },
+    );
+    assert.throws(() => MarkerSchema.parse({ type: "confirm", mode: "open" }));
+    assert.throws(() => MarkerSchema.parse({ type: "confirm", publicCids: ["player"] }));
+    const pkg = DecisionPackageSchema.parse({
+      ...base,
+      markers: [{ type: "confirm", mode: "public", publicCids: ["@C1002"] }],
+    });
+    assert.deepEqual(pkg.markers, [{ type: "confirm", mode: "public", publicCids: ["@C1002"] }]);
+  });
+});
+
 describe("ActionMarker（动作标记）", () => {
   const base = { action: "x", inner: "x" };
   const actionMarker = { type: "action", action: "攻击", targetIds: ["C1001"] };

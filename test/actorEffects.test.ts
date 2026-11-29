@@ -642,6 +642,246 @@ describe("planActorDecision（邀请应答：confirm 接受 / 拒绝两分支）
   });
 });
 
+describe("planActorDecision（邀请应答：public 扩员）", () => {
+  /**
+   * 邀请场景：C1001 邀请者（组 5 / loc_A / timer 0 / 频道 1），
+   * C1002 受邀者（组 7 / loc_B / timer 60 / 频道 1）；contact 步 seq1 已在档。
+   */
+  function contactTruth(extra: Parameters<typeof buildManifest>[0][] = []): TruthStores {
+    const truth = makeTruth([
+      { id: "C1001", name: "甲", timer: 0, group: 5, location: { name: "loc_A", level: 1 }, channel: 1 },
+      { id: "C1002", name: "乙", timer: 60, group: 7, location: { name: "loc_B", level: 1 }, channel: 1 },
+      ...extra,
+    ]);
+    truth.characters.setVars("C1001", { channel_role: "principal", channel_methods: ["A", "V"], appearance: true });
+    truth.characters.setVars("C1002", { channel_role: "principal", channel_methods: ["A", "V"] });
+    truth.archive.append({ seq: 1, kind: "character:C1001", result: {}, changes: { setup: [], effects: [] } });
+    return truth;
+  }
+
+  const inviterCtx = (overrides: Partial<ActorInvitationContext> = {}): ActorInvitationContext => ({
+    kind: "contact",
+    contactSeq: 1,
+    inviter: "C1001",
+    tool: "电话",
+    preInviteTimer: 60,
+    mode: "private",
+    channel: 1,
+    methods: ["A", "V"],
+    ...overrides,
+  });
+
+  function accept(
+    truth: TruthStores,
+    invitation: ActorInvitationContext,
+    confirm: Record<string, unknown> = { type: "confirm" },
+    dice: number[] = [10, 8],
+  ) {
+    return planActorDecision(truth, {
+      cid: "C1002",
+      pkg: decision({ markers: [confirm] }),
+      invitation,
+      rollDice: diceQueue(dice),
+    });
+  }
+
+  it("两侧默认 private：不扩员（同组/同地/同时钟成员保持无频道）", () => {
+    const truth = contactTruth([
+      { id: "C1003", timer: 0, group: 5, location: { name: "loc_A", level: 1 } },
+      { id: "C1004", timer: 60, group: 7, location: { name: "loc_B", level: 1 } },
+    ]);
+    accept(truth, inviterCtx());
+    assert.equal(truth.characters.get("C1003").channel, null, "邀请者侧不扩");
+    assert.equal(truth.characters.get("C1004").channel, null, "被邀请者侧不扩");
+    assert.equal(truth.characters.get("C1004").group, 7);
+    assert.equal(truth.characters.get("C1002").group, 5, "受邀者照常入组");
+  });
+
+  it("邀请者侧 public：同组同地同时钟成员变 guest，channel/methods 一致，group/timer/appearance/acted 不动", () => {
+    const truth = contactTruth([
+      { id: "C1003", timer: 0, group: 5, location: { name: "loc_A", level: 1 } },
+      { id: "C1004", timer: 0, group: 5, location: { name: "loc_C", level: 1 } }, // 不同地
+      { id: "C1005", timer: 5, group: 5, location: { name: "loc_A", level: 1 } }, // 不同 timer
+      { id: "C1006", timer: 0, group: 5, location: { name: "loc_A", level: 1 }, channel: 2 }, // 已持频道
+    ]);
+    accept(truth, inviterCtx({ mode: "public" }));
+    const guest = truth.characters.get("C1003");
+    assert.equal(guest.channel, 1);
+    assert.equal(guest.channel_role, "guest");
+    assert.deepEqual(guest.channel_methods, ["A", "V"]);
+    assert.equal(guest.group, 5, "group 不动");
+    assert.equal(guest.timer, 0, "timer 不动");
+    assert.equal(guest.appearance, false, "appearance 不动");
+    assert.equal(guest.acted, false, "acted 不动");
+    assert.equal(truth.characters.get("C1004").channel, null, "不同地不扩");
+    assert.equal(truth.characters.get("C1005").channel, null, "不同 timer 不扩");
+    assert.equal(truth.characters.get("C1006").channel, 2, "已持频道不覆盖");
+    assert.equal(truth.characters.get("C1002").group, 5, "受邀者照常入组");
+    assert.equal(truth.sys.pipeline.working_set.length, 1, "guest 不生成额外工作集条目");
+  });
+
+  it("被邀请者侧 public：原组同地同时钟成员随其并入邀请者组（timer=clock / appearance / acted / initiative 补投）", () => {
+    const truth = contactTruth([
+      { id: "C1003", timer: 60, group: 7, location: { name: "loc_B", level: 1 } },
+      { id: "C1004", timer: 60, group: 7, location: { name: "loc_C", level: 1 } }, // 不同地
+      { id: "C1005", timer: 55, group: 7, location: { name: "loc_B", level: 1 } }, // 不同 timer
+      { id: "C1006", timer: 60, group: 7, location: { name: "loc_B", level: 1 }, channel: 2 }, // 已持频道
+    ]);
+    accept(truth, inviterCtx(), { type: "confirm", mode: "public" }, [10, 8]);
+    const guest = truth.characters.get("C1003");
+    assert.equal(guest.channel, 1);
+    assert.equal(guest.channel_role, "guest");
+    assert.deepEqual(guest.channel_methods, ["A", "V"]);
+    assert.equal(guest.group, 5, "并入邀请者组");
+    assert.equal(guest.timer, 0, "timer 归当前时钟");
+    assert.equal(guest.appearance, true, "入组在场位置位");
+    assert.equal(guest.acted, false, "guest 不计入已行动");
+    assert.deepEqual(guest.initiative, { value: 12, group: 5 }, "8 + reaction 5 - 远程 1");
+    for (const cid of ["C1004", "C1005", "C1006"]) {
+      assert.equal(truth.characters.get(cid).group, 7, `${cid} 不扩`);
+      assert.equal(truth.characters.get(cid).channel, cid === "C1006" ? 2 : null, cid);
+    }
+    const target = truth.characters.get("C1002");
+    assert.equal(target.channel_role, "principal", "target 自己不被重复加为 guest");
+    assert.deepEqual(target.initiative, { value: 14, group: 5 }, "10 + reaction 5 - 远程 1");
+  });
+
+  it("双侧 public：两侧各自扩员（模式不必一致）", () => {
+    const truth = contactTruth([
+      { id: "C1003", timer: 0, group: 5, location: { name: "loc_A", level: 1 } },
+      { id: "C1004", timer: 60, group: 7, location: { name: "loc_B", level: 1 } },
+    ]);
+    accept(truth, inviterCtx({ mode: "public" }), { type: "confirm", mode: "public" }, [7, 11]);
+    const inviterGuest = truth.characters.get("C1003");
+    assert.equal(inviterGuest.channel_role, "guest");
+    assert.equal(inviterGuest.group, 5);
+    assert.equal(inviterGuest.timer, 0);
+    const inviteeGuest = truth.characters.get("C1004");
+    assert.equal(inviteeGuest.channel_role, "guest");
+    assert.equal(inviteeGuest.group, 5);
+    assert.equal(inviteeGuest.timer, 0);
+    assert.equal(inviteeGuest.appearance, true);
+    assert.equal(inviteeGuest.acted, false);
+    assert.deepEqual(inviteeGuest.initiative, { value: 15, group: 5 }, "11 + reaction 5 - 远程 1");
+  });
+
+  it("一侧 private 一侧 public：contact private + confirm public 只扩被邀请者侧", () => {
+    const truth = contactTruth([
+      { id: "C1003", timer: 0, group: 5, location: { name: "loc_A", level: 1 } },
+      { id: "C1004", timer: 60, group: 7, location: { name: "loc_B", level: 1 } },
+    ]);
+    accept(truth, inviterCtx(), { type: "confirm", mode: "public" }, [10, 8]);
+    assert.equal(truth.characters.get("C1003").channel, null, "邀请者侧保持 private");
+    assert.equal(truth.characters.get("C1004").channel_role, "guest");
+  });
+
+  it("一侧 private 一侧 public：contact public + confirm 默认 private 只扩邀请者侧", () => {
+    const truth = contactTruth([
+      { id: "C1003", timer: 0, group: 5, location: { name: "loc_A", level: 1 } },
+      { id: "C1004", timer: 60, group: 7, location: { name: "loc_B", level: 1 } },
+    ]);
+    accept(truth, inviterCtx({ mode: "public" }));
+    assert.equal(truth.characters.get("C1003").channel_role, "guest");
+    assert.equal(truth.characters.get("C1004").group, 7, "被邀请者侧默认 private");
+    assert.equal(truth.characters.get("C1004").channel, null);
+  });
+
+  it("publicCids 子集 + 归一化去重：只扩显式子集（缺省 = 全员另测）", () => {
+    const inviterSide = contactTruth([
+      { id: "C1003", timer: 0, group: 5, location: { name: "loc_A", level: 1 } },
+      { id: "C1004", timer: 0, group: 5, location: { name: "loc_A", level: 1 } },
+    ]);
+    accept(inviterSide, inviterCtx({ mode: "public", publicCids: ["@C1003", "C1003"] }));
+    assert.equal(inviterSide.characters.get("C1003").channel_role, "guest");
+    assert.equal(inviterSide.characters.get("C1004").channel, null, "未列入子集不扩");
+
+    const inviteeSide = contactTruth([
+      { id: "C1003", timer: 60, group: 7, location: { name: "loc_B", level: 1 } },
+      { id: "C1005", timer: 60, group: 7, location: { name: "loc_B", level: 1 } },
+    ]);
+    accept(
+      inviteeSide,
+      inviterCtx(),
+      { type: "confirm", mode: "public", publicCids: ["C1005"] },
+      [10, 8],
+    );
+    assert.equal(inviteeSide.characters.get("C1005").channel_role, "guest");
+    assert.equal(inviteeSide.characters.get("C1003").group, 7, "未列入子集不扩");
+    assert.equal(inviteeSide.characters.get("C1003").channel, null);
+  });
+
+  it("publicCids 非法 CID（不在该侧合格集）→ 拒绝该步且零变异", () => {
+    const badInviter = contactTruth([
+      { id: "C1003", timer: 0, group: 5, location: { name: "loc_A", level: 1 } },
+    ]);
+    assert.throws(
+      () => accept(badInviter, inviterCtx({ mode: "public", publicCids: ["C9999"] })),
+      /publicCids|邀请者侧/,
+    );
+    assert.equal(badInviter.characters.get("C1002").group, 7, "目标未入组");
+    assert.equal(badInviter.characters.get("C1003").channel, null);
+
+    const badInvitee = contactTruth([
+      { id: "C1003", timer: 60, group: 7, location: { name: "loc_B", level: 1 } },
+      { id: "C1004", timer: 55, group: 7, location: { name: "loc_B", level: 1 } }, // 不同 timer
+    ]);
+    assert.throws(
+      () => accept(badInvitee, inviterCtx(), { type: "confirm", mode: "public", publicCids: ["C1004"] }),
+      /publicCids|被邀请者侧/,
+    );
+    assert.equal(badInvitee.characters.get("C1002").group, 7, "拒绝时目标未入组");
+    assert.equal(badInvitee.characters.get("C1003").channel, null);
+  });
+
+  it("player 作为 guest 与其他角色同构（邀请者侧/被邀请者侧）", () => {
+    const inviterSide = contactTruth([
+      { id: "C0", name: "玩家", isPlayer: true, timer: 0, group: 5, location: { name: "loc_A", level: 1 } },
+    ]);
+    accept(inviterSide, inviterCtx({ mode: "public" }));
+    const player = inviterSide.characters.get("C0");
+    assert.equal(player.channel, 1);
+    assert.equal(player.channel_role, "guest");
+    assert.deepEqual(player.channel_methods, ["A", "V"]);
+    assert.equal(player.group, 5);
+    assert.equal(player.timer, 0);
+
+    const inviteeSide = contactTruth([
+      { id: "C0", name: "玩家", isPlayer: true, timer: 60, group: 7, location: { name: "loc_B", level: 1 } },
+    ]);
+    accept(inviteeSide, inviterCtx(), { type: "confirm", mode: "public" }, [10, 8]);
+    const playerGuest = inviteeSide.characters.get("C0");
+    assert.equal(playerGuest.channel_role, "guest");
+    assert.equal(playerGuest.group, 5);
+    assert.equal(playerGuest.timer, 0);
+    assert.equal(playerGuest.appearance, true);
+    assert.equal(playerGuest.acted, false);
+  });
+
+  it("频道缺失 = 拒绝该步；上下文未带频道字段时回退邀请者当前频道（旧档重放）", () => {
+    const missing = contactTruth([]);
+    assert.throws(
+      () => accept(missing, inviterCtx({ channel: null, methods: [] })),
+      /频道/,
+    );
+    assert.equal(missing.characters.get("C1002").group, 7, "拒绝时目标未入组");
+
+    const legacy = contactTruth([
+      { id: "C1003", timer: 0, group: 5, location: { name: "loc_A", level: 1 } },
+    ]);
+    const legacyCtx: ActorInvitationContext = {
+      kind: "contact",
+      contactSeq: 1,
+      inviter: "C1001",
+      tool: "电话",
+      preInviteTimer: 60,
+      mode: "public",
+    };
+    accept(legacy, legacyCtx);
+    assert.equal(legacy.characters.get("C1003").channel, 1, "回退邀请者当前频道");
+    assert.equal(legacy.characters.get("C1003").channel_role, "guest");
+  });
+});
+
 describe("cleanupChannels：频道生命周期清理", () => {
   it("全体持有者同地 → channel/channel_role/channel_methods 全清；非持有者不动", () => {
     const truth = makeTruth([

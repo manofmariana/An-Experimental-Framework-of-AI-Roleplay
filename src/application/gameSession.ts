@@ -531,7 +531,15 @@ export class GameSession {
       const preWakeTimers = new Map((r?.wake ?? []).map((w) => [normalizeCid(w.target), w.preWakeTimer]));
       // contact 目标归一化（CID_PATTERN 允许 @ 前缀，落库一律去 @；与原 derivePendingInvitee 同口径）
       view.decisionMarkers = markers.map((m) => {
-        if (m.type === "contact") return { type: m.type, tool: m.tool, targets: m.targets.map(normalizeCid) };
+        if (m.type === "contact") {
+          return {
+            type: m.type,
+            tool: m.tool,
+            targets: m.targets.map(normalizeCid),
+            ...(m.mode !== undefined ? { mode: m.mode } : {}),
+            ...(m.publicCids !== undefined ? { publicCids: [...m.publicCids] } : {}),
+          };
+        }
         if (m.type === "wake") {
           const target = normalizeCid(m.target);
           const preWakeTimer = preWakeTimers.get(target);
@@ -1011,7 +1019,7 @@ export class GameSession {
   ): ActorInvitationContext | undefined {
     if (invitation === undefined) return undefined;
     const kind = invitation.kind;
-    return {
+    const ctx: ActorInvitationContext = {
       kind,
       contactSeq: invitation.contactSeq,
       inviter: invitation.inviter,
@@ -1024,6 +1032,17 @@ export class GameSession {
             : truth.characters.get(cid).timer
           : truth.characters.get(cid).timer,
     };
+    if (kind === "contact") {
+      // 邀请者侧扩员参数 + 频道快照（接受时据此扩 guest；wake 不分配频道，不需要）
+      ctx.mode = invitation.mode ?? "private";
+      if (invitation.publicCids !== undefined) ctx.publicCids = [...invitation.publicCids];
+      const inviter = truth.characters.all()[invitation.inviter];
+      if (inviter !== undefined) {
+        ctx.channel = inviter.channel;
+        ctx.methods = [...inviter.channel_methods];
+      }
+    }
+    return ctx;
   }
 
   /** 玩家轮：输入进工作集（玩家输入即其本轮行动；纯文本回退映射为台词，与 NPC 同一 planActorDecision）。 */

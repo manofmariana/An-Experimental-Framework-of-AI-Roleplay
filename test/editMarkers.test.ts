@@ -203,7 +203,16 @@ describe("编辑 = 重读整个输出并完整处理（changes.effects 整段反
     };
     assert.equal(current.changes?.setup.length, 3, "setup（时钟跳转 + 前台在场位置位 + timer 弹出）保留在反向范围外");
     assert.ok(result !== null && !("effects_from" in result) && !("markers_from" in result), "下标定位字段已删除");
-    assert.deepEqual(result.invitation, { kind: "contact", contactSeq: 1, inviter: "C1001", tool: "电话", preInviteTimer: 60 });
+    assert.deepEqual(result.invitation, {
+      kind: "contact",
+      contactSeq: 1,
+      inviter: "C1001",
+      tool: "电话",
+      preInviteTimer: 60,
+      mode: "private",
+      channel: 1,
+      methods: ["A", "V"],
+    });
 
     // 连续编辑同一步：加回 confirm → 基于落账的 changes.effects 再次反向+重放接受
     session.editResult(JSON.stringify(decision({ dialogue: "改主意了，我到。", markers: [{ type: "confirm" }] })));
@@ -218,7 +227,16 @@ describe("编辑 = 重读整个输出并完整处理（changes.effects 整段反
     result = current.result as {
       invitation?: { kind?: "contact" | "wake"; contactSeq: number; inviter: string; tool: string; preInviteTimer: number | null };
     };
-    assert.deepEqual(result.invitation, { kind: "contact", contactSeq: 1, inviter: "C1001", tool: "电话", preInviteTimer: 60 });
+    assert.deepEqual(result.invitation, {
+      kind: "contact",
+      contactSeq: 1,
+      inviter: "C1001",
+      tool: "电话",
+      preInviteTimer: 60,
+      mode: "private",
+      channel: 1,
+      methods: ["A", "V"],
+    });
   });
 
   it("普通步：编辑改 relations → 旧 relation 反向、新 relation 生效；再编辑删掉 → relations 归空", async () => {

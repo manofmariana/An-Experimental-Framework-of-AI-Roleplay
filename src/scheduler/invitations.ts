@@ -4,13 +4,15 @@
  * 邀请两类（kind）：
  * - contact：contact 步登记邀请及全部目标（armed=false）→ GM 步把未生效邀请标 armed →
  *   应答步按稳定 contactSeq 把对应目标标为已应答（accepted 由 application 适配层
- *   从 decision.markers 有无 confirm 显式给出）。
+ *   从 decision.markers 有无 confirm 显式给出）；登记时记下邀请者侧扩员
+ *   mode/publicCids，随 pending 视图交给应答步。
  * - wake：角色步的 wake 标记登记单目标邀请，创建即 armed（不等 GM）；投影同时记下
  *   唤醒前 timer（拒绝还原依据）。应答步同样按 wake 步 seq 落账。
  *
  * 投影是派生缓存：不进 Generation、不进 CommitPlan。正常推进每个提交步增量
  * applyStep 一次；读档/回滚/编辑/直编/灾备恢复后从 archive + current 全量 rebuild。
  */
+import type { InvitationMode } from "../types.js";
 import type { PendingInvitationView, SchedulerCharacter } from "./derive.js";
 
 /**
@@ -28,6 +30,8 @@ export interface InvitationStepView {
     targets?: string[];
     target?: string;
     preWakeTimer?: number | null;
+    mode?: InvitationMode | undefined;
+    publicCids?: readonly string[] | undefined;
   }[];
   invitation?: { contactSeq: number; accepted: boolean };
 }
@@ -45,6 +49,10 @@ interface InvitationRecord {
   armed: boolean;
   /** 已应答目标（应答步按登记 seq 落账；接受/拒绝均只应答一次） */
   answered: Set<string>;
+  /** contact：邀请者侧扩员模式（缺省 private） */
+  mode: InvitationMode;
+  /** contact：邀请者侧 public 白名单（缺省 = 全部合格成员） */
+  publicCids?: string[];
   /** wake：唤醒前 timer（拒绝还原）；contact 不用 */
   preWakeTimer?: number | null;
 }
@@ -66,6 +74,7 @@ export class InvitationProjection {
       ...inv,
       targets: [...inv.targets],
       answered: new Set(inv.answered),
+      ...(inv.publicCids !== undefined ? { publicCids: [...inv.publicCids] } : {}),
     }));
     return projection;
   }
@@ -83,7 +92,7 @@ export class InvitationProjection {
     const actor = step.kind.slice("character:".length);
     for (const marker of step.decisionMarkers ?? []) {
       if (marker.type === "contact" && marker.tool !== undefined && marker.targets !== undefined) {
-        this.invitations.push({
+        const record: InvitationRecord = {
           seq: step.seq,
           kind: "contact",
           inviter: actor,
@@ -91,7 +100,10 @@ export class InvitationProjection {
           targets: [...marker.targets],
           armed: false,
           answered: new Set(),
-        });
+          mode: marker.mode ?? "private",
+        };
+        if (marker.publicCids !== undefined) record.publicCids = [...marker.publicCids];
+        this.invitations.push(record);
       } else if (marker.type === "wake" && marker.target !== undefined) {
         const record: InvitationRecord = {
           seq: step.seq,
@@ -101,6 +113,7 @@ export class InvitationProjection {
           targets: [marker.target],
           armed: true,
           answered: new Set(),
+          mode: "private",
         };
         if (marker.preWakeTimer !== undefined) record.preWakeTimer = marker.preWakeTimer;
         this.invitations.push(record);
@@ -139,7 +152,15 @@ export class InvitationProjection {
             (chars[b]!.initiative?.value ?? Number.NEGATIVE_INFINITY) -
               (chars[a]!.initiative?.value ?? Number.NEGATIVE_INFINITY) || a.localeCompare(b),
         );
-        return { kind: "contact", contactSeq: inv.seq, inviter: inv.inviter, tool: inv.tool, target: pending[0]! };
+        return {
+          kind: "contact",
+          contactSeq: inv.seq,
+          inviter: inv.inviter,
+          tool: inv.tool,
+          target: pending[0]!,
+          mode: inv.mode,
+          ...(inv.publicCids !== undefined ? { publicCids: [...inv.publicCids] } : {}),
+        };
       }
       if (!inv.armed) continue;
       const inviter = chars[inv.inviter];

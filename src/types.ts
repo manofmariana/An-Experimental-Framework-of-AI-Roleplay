@@ -214,15 +214,42 @@ export interface PreviousSkillRound {
   note?: string;
 }
 
-/** 联系标记：tool = 邀请者 tools 中的工具名（非空），targets = 对象 CID 列表。 */
+/** 邀请扩员模式（contact 管邀请者侧、confirm 管被邀请者侧，各自独立；缺省 private）。 */
+export const InvitationModeSchema = z.enum(["private", "public"]);
+export type InvitationMode = z.infer<typeof InvitationModeSchema>;
+
+/** public 扩员白名单：严格 CID 形态，解析时去重；省略 = 该侧全部合格成员。 */
+const PublicCidsSchema = z
+  .array(z.string().regex(CID_PATTERN))
+  .transform((cids) => [...new Set(cids)]);
+
+/**
+ * 联系标记：tool = 邀请者 tools 中的工具名（非空），targets = 对象 CID 列表。
+ * mode/publicCids 管邀请者侧扩员（public = 同组同地同时钟成员扩为频道 guest）。
+ */
 export const ContactMarkerSchema = z
   .object({
     type: z.literal("contact"),
     tool: z.string().min(1),
     targets: z.array(z.string().regex(CID_PATTERN)).min(1),
+    mode: InvitationModeSchema.optional(),
+    publicCids: PublicCidsSchema.optional(),
   })
   .strict();
 export type ContactMarker = z.infer<typeof ContactMarkerSchema>;
+
+/**
+ * 确认标记：被邀请者接受邀请（+ 首轮回复）；拒绝则不立此标记。
+ * mode/publicCids 管被邀请者侧扩员（public = 原组同地同时钟成员随其并入邀请者组）。
+ */
+export const ConfirmMarkerSchema = z
+  .object({
+    type: z.literal("confirm"),
+    mode: InvitationModeSchema.optional(),
+    publicCids: PublicCidsSchema.optional(),
+  })
+  .strict();
+export type ConfirmMarker = z.infer<typeof ConfirmMarkerSchema>;
 
 /**
  * 唤醒标记：把同地点、后台、无频道、不在你当前组的角色叫醒进入接受/拒绝。
@@ -250,8 +277,7 @@ export const MarkerSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("leave") }).strict(),
   ContactMarkerSchema,
   WakeMarkerSchema,
-  /** 确认：被邀请者接受邀请（+ 首轮回复）；拒绝则不立此标记 */
-  z.object({ type: z.literal("confirm") }).strict(),
+  ConfirmMarkerSchema,
   ActionMarkerSchema,
   UpgradeMarkerSchema,
 ]);

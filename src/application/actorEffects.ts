@@ -8,7 +8,7 @@
  * 统一处理：working set 追加（言行条目 + 标记派生的系统通知条目）、relations、普通行动
  * acted、动作标记（world.actions 动作定义在该步内结算：目标/可见性/输入/公式/effects/
  * action_used/动作通知，见 actionEffects.ts）、邀请接受/拒绝（confirm/还原 timer；
- * contact 另清频道；wake 只还原 preWake timer）、markers（gm_request/leave/contact/wake；
+ * contact 另清频道并按两侧 mode/publicCids 扩 guest；wake 只还原 preWake timer）、markers（gm_request/leave/contact/wake；
  * 游离 confirm 忽略；leave 仅频道持有者可用，否则拒绝该步）。wake 不生成通知、不触发 GM。
  * 处理顺序 = relations → acted/邀请应答 → action → 其它标记。
  *
@@ -22,7 +22,15 @@ import type { TruthStores } from "../truth/stores.js";
 import type { VarChange } from "../truth/varChanges.js";
 import { normalizeCid } from "../truth/identity.js";
 import { appendNotices, noticesOfMarkers, type ContactNoticeData } from "../truth/workingSet.js";
-import type { ActionMarker, ContactMarker, DecisionPackage, Marker, WakeMarker } from "../types.js";
+import type {
+  ActionMarker,
+  ConfirmMarker,
+  ContactMarker,
+  DecisionPackage,
+  InvitationMode,
+  Marker,
+  WakeMarker,
+} from "../types.js";
 import { executeActionMarker, type ActionRuntime, type ActionSummary } from "./actionEffects.js";
 import { resolveContact, type ResolvedContact } from "./contactEffects.js";
 import {
@@ -53,6 +61,14 @@ export interface ActorInvitationContext {
   tool: string;
   /** 应答前 timer：contact = 邀请前值；wake = 唤醒前值（preWakeTimer） */
   preInviteTimer: number | null;
+  /** contact：邀请者侧扩员模式（缺省 private） */
+  mode?: InvitationMode;
+  /** contact：邀请者侧 public 白名单（缺省 = 全部合格成员） */
+  publicCids?: string[];
+  /** contact：邀请者当前频道 id（缺失 = 拒绝接受；wake 不分配频道） */
+  channel?: number | null;
+  /** contact：邀请者当前频道方法（缺失 = 拒绝接受） */
+  methods?: string[];
 }
 
 /** 唤醒效应摘要（step result.wake 的数据源；投影重建据此拿回 preWakeTimer）。 */
@@ -238,10 +254,10 @@ function applyInvitationAnswer(
   invitation: ActorInvitationContext,
   rollDice: DicePort,
 ): VarChange[] {
-  const accepted = (pkg.markers ?? []).some((m) => m.type === "confirm");
-  return accepted
-    ? applyConfirm(truth, cid, invitation.contactSeq, rollDice)
-    : applyReject(truth, cid, invitation);
+  const confirm = (pkg.markers ?? []).find((m): m is ConfirmMarker => m.type === "confirm");
+  return confirm === undefined
+    ? applyReject(truth, cid, invitation)
+    : applyConfirm(truth, cid, invitation, confirm, rollDice);
 }
 
 /**
@@ -267,13 +283,74 @@ function applyReject(truth: TruthStores, cid: string, invitation: ActorInvitatio
   return changes;
 }
 
+/** 一侧的 guest 合格集：同组（group=0 单人组无成员）、同地、同时钟、无频道，排除给定 CID。 */
+function eligibleGuestCids(
+  truth: TruthStores,
+  group: number,
+  locationName: string,
+  timer: number | null,
+  excluded: readonly string[],
+): string[] {
+  if (group === 0) return [];
+  return Object.keys(truth.characters.all())
+    .filter((other) => !excluded.includes(other))
+    .filter((other) => {
+      const state = truth.characters.get(other);
+      return (
+        state.group === group &&
+        state.location.name === locationName &&
+        state.timer === timer &&
+        state.channel === null
+      );
+    })
+    .sort();
+}
+
+/**
+ * public 扩员选人：private → 无 guest；publicCids 缺省 → 该侧全部合格成员；
+ * 显式给出 → 先归一化去重，每个 CID 必须在该侧合格集内（否则拒绝该步），只取该子集。
+ */
+function selectGuestCids(
+  mode: InvitationMode,
+  publicCids: readonly string[] | undefined,
+  eligible: readonly string[],
+  side: string,
+): string[] {
+  if (mode !== "public") return [];
+  if (publicCids === undefined) return [...eligible];
+  const allowed = new Set(eligible);
+  const picked = new Set<string>();
+  for (const raw of publicCids) {
+    const cid = normalizeCid(raw);
+    if (!allowed.has(cid)) {
+      throw new Error(`publicCids 中的 @${cid} 不在${side}可扩员集合内：拒绝该步`);
+    }
+    picked.add(cid);
+  }
+  return eligible.filter((cid) => picked.has(cid));
+}
+
 /**
  * 接受（confirm + 首轮回复）：并入邀请者组（邀请者单人则配对成新组并补投），
  * 先攻 = 已存值组编号对上则复用、否则单独补投；位置 ≠ 组位置 → 先攻 -1；
  * timer 归当前时钟（立即到期）待 GM 重设；首轮回复计入已行动（acted=true）；
  * 入组（含远程，按组籍）在场位置位。
+ *
+ * contact 另有 public 扩员（两侧模式/白名单各自独立）：
+ * - 邀请者侧（contact.mode/publicCids）：入组后把邀请者当前组、同地、同时钟、无频道的
+ *   成员扩为 guest——只写频道字段，group/timer/appearance/acted 不动。
+ * - 被邀请者侧（confirm.mode/publicCids）：入组前捕获的原组同地同时钟成员随被邀请者
+ *   并入邀请者组（group/timer/appearance/acted/initiative 按入组规则）。
+ * 频道 id/methods 取邀请者当前频道，缺失即拒绝该步；wake 不接受扩员，保持原入组行为。
  */
-function applyConfirm(truth: TruthStores, cid: string, contactSeq: number, rollDice: DicePort): VarChange[] {
+function applyConfirm(
+  truth: TruthStores,
+  cid: string,
+  invitation: ActorInvitationContext,
+  confirm: ConfirmMarker,
+  rollDice: DicePort,
+): VarChange[] {
+  const contactSeq = invitation.contactSeq;
   const current = truth.sys.pipeline.current;
   const steps = [...truth.archive.readAll(), ...(current !== null ? [current] : [])];
   const contactStep = steps.find((s) => s.seq === contactSeq);
@@ -283,7 +360,49 @@ function applyConfirm(truth: TruthStores, cid: string, contactSeq: number, rollD
   }
   const inviter =
     contactStep.kind === "player" ? playerCidOf(truth) : contactStep.kind.slice("character:".length);
+  // 捕获被邀请者原始 group/location/timer（改 target group 之前）与两侧合格集；
+  // 应答步 setup 已把 timer 置当前时钟，邀请前值取 invitation.preInviteTimer。
+  // 非法白名单/缺失频道在任何变异前抛错，整步拒绝。
+  const before = truth.characters.get(cid);
+  const originalGroup = before.group;
+  const originalLocation = before.location.name;
+  const originalTimer = invitation.preInviteTimer;
   const changes: VarChange[] = [];
+  let expansion: {
+    channel: number;
+    methods: string[];
+    inviterSide: string[];
+    inviteeSide: string[];
+  } | null = null;
+  if (invitation.kind !== "wake") {
+    const inviterState = truth.characters.get(inviter);
+    const channel = invitation.channel !== undefined ? invitation.channel : inviterState.channel;
+    const methods = invitation.methods !== undefined ? invitation.methods : inviterState.channel_methods;
+    if (channel === null || methods.length === 0) {
+      throw new Error(
+        `confirm 接受：邀请者 @${inviter} 当前没有可用频道（channel/channel_methods 缺失）——拒绝该步`,
+      );
+    }
+    expansion = {
+      channel,
+      methods: [...methods],
+      inviterSide: selectGuestCids(
+        invitation.mode ?? "private",
+        invitation.publicCids,
+        eligibleGuestCids(truth, inviterState.group, inviterState.location.name, inviterState.timer, [
+          inviter,
+          cid,
+        ]),
+        "邀请者侧",
+      ),
+      inviteeSide: selectGuestCids(
+        confirm.mode ?? "private",
+        confirm.publicCids,
+        eligibleGuestCids(truth, originalGroup, originalLocation, originalTimer, [cid]),
+        "被邀请者侧",
+      ),
+    };
+  }
   let g = truth.characters.get(inviter).group;
   if (g === 0) {
     // 邀请者单人：配对成新组（全新组合 → 未用过的新 id；邀请者补投先攻）
@@ -309,6 +428,43 @@ function applyConfirm(truth: TruthStores, cid: string, contactSeq: number, rollD
   if (gl !== null && truth.characters.get(cid).location.name !== gl) value -= 1;
   changes.push(...truth.characters.setVars(cid, { initiative: { value, group: g }, timer: truth.world.clock, acted: true }));
   changes.push(...setAppearance(truth, cid, true));
+  if (expansion !== null) {
+    // 邀请者侧：入组后同组同地同时钟成员变 guest（频道字段之外一律不动）
+    for (const guest of expansion.inviterSide) {
+      changes.push(
+        ...truth.characters.setVars(guest, {
+          channel: expansion.channel,
+          channel_role: "guest",
+          channel_methods: [...expansion.methods],
+        }),
+      );
+    }
+    // 被邀请者侧：原组同地同时钟成员随被邀请者并入邀请者组（入组规则同 confirm 本体）
+    for (const guest of expansion.inviteeSide) {
+      changes.push(
+        ...truth.characters.setVars(guest, {
+          channel: expansion.channel,
+          channel_role: "guest",
+          channel_methods: [...expansion.methods],
+          group: g,
+          timer: truth.world.clock,
+        }),
+      );
+      changes.push(...setAppearance(truth, guest, true));
+      const guestInit = truth.characters.get(guest).initiative;
+      const guestValue =
+        guestInit !== null && guestInit.group === g && guestInit.value !== null
+          ? guestInit.value
+          : rollDice(20) + truth.characters.get(guest).reaction;
+      const remotePenalty = gl !== null && truth.characters.get(guest).location.name !== gl ? 1 : 0;
+      changes.push(
+        ...truth.characters.setVars(guest, {
+          initiative: { value: guestValue - remotePenalty, group: g },
+          acted: false,
+        }),
+      );
+    }
+  }
   return changes;
 }
 

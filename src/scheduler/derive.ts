@@ -6,6 +6,7 @@
  * 邀请历史解释不在此模块（见 invitations.ts）：快照只携带当前 pending invitation 视图。
  */
 import { initiativeBatches, nextDue, orderGroups } from "./simulator.js";
+import type { InvitationMode } from "../types.js";
 
 /** 无先攻值角色的触发批哨兵（任何真实投掷都取不到：批内无他人 → 批完成判定真空成立 → 立即 GM）。 */
 export const NO_INITIATIVE_BATCH = -Number.MAX_SAFE_INTEGER;
@@ -37,6 +38,10 @@ export interface PendingInvitationView {
   target: string;
   /** wake：唤醒前 timer（拒绝还原；contact 不用） */
   preWakeTimer?: number | null;
+  /** contact：邀请者侧扩员模式（缺省 private；wake 不带） */
+  mode?: InvitationMode;
+  /** contact：邀请者侧 public 白名单（缺省 = 全部合格成员；private 时忽略） */
+  publicCids?: string[];
 }
 
 /**

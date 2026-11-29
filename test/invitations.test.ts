@@ -55,6 +55,7 @@ describe("InvitationProjection：生效与过滤", () => {
       inviter: "C2001",
       tool: "电话",
       target: "C1001",
+      mode: "private",
     });
   });
 
@@ -93,6 +94,47 @@ describe("InvitationProjection：生效与过滤", () => {
     const p = new InvitationProjection();
     p.applyStep(answer(1, "C1001", 999, true));
     assert.equal(p.nextPending(["C2001"], charsOf({ C1001: {} })), null);
+  });
+});
+
+describe("InvitationProjection：contact 扩员模式透传", () => {
+  it("缺省 mode=private 且不带 publicCids", () => {
+    const p = InvitationProjection.rebuild([contact(1, "C2001", ["C1001"]), gm(2)]);
+    const view = p.nextPending(["C2001"], charsOf({ C1001: {} }));
+    assert.equal(view?.mode, "private");
+    assert.equal(view !== null && "publicCids" in view, false);
+  });
+
+  it("mode=public + publicCids 记入投影并随 pending 视图输出（clone/重建同口径）", () => {
+    const step: InvitationStepView = {
+      seq: 1,
+      kind: "character:C2001",
+      decisionMarkers: [
+        {
+          type: "contact",
+          tool: "电话",
+          targets: ["C1001", "C1002"],
+          mode: "public",
+          publicCids: ["C1002"],
+        },
+      ],
+    };
+    const chars = charsOf({
+      C1001: { initiative: { value: 10, group: 2 } },
+      C1002: { initiative: { value: 20, group: 3 } },
+    });
+    const p = InvitationProjection.rebuild([step, gm(2)]);
+    const expected = {
+      kind: "contact",
+      contactSeq: 1,
+      inviter: "C2001",
+      tool: "电话",
+      target: "C1002",
+      mode: "public",
+      publicCids: ["C1002"],
+    };
+    assert.deepEqual(p.nextPending(["C2001"], chars), expected);
+    assert.deepEqual(p.clone().nextPending(["C2001"], chars), expected, "clone 保留扩员字段");
   });
 });
 
