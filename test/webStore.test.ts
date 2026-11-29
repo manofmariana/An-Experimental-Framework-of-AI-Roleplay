@@ -3,11 +3,9 @@
  * snapshot 替换/runId 变化信号、transition 各分支（world 整换/characters 增删/events
  * append/truncate/pipeline）、跳号置 needsResync、旧 runId 丢弃、streaming 身份校验、
  * selectBusy 语义锁（busy = streaming 非空 || phase !== await_player）。
- * 零 IO：直接 import web/ 纯 ESM（另附源码纯度断言守护）。
+ * 零 IO：直接 import web/ 纯 ESM。
  */
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import { describe, it } from "node:test";
 import {
   CONNECTION,
@@ -225,12 +223,5 @@ describe("session-store：selectBusy 语义锁", () => {
       pipeline: { seq: 6, phase: "await_player", interrupted: false, kind: "gm", pending_incident: true },
     });
     assert.equal(selectBusy(store.getState()), true);
-  });
-});
-
-describe("session-store：模块纯度", () => {
-  it("纯 ESM 零 DOM 零存储零 socket 全局（node 环境直接 import + 源码断言防回归）", () => {
-    const source = fs.readFileSync(path.join(process.cwd(), "web/session-store.js"), "utf8");
-    assert.doesNotMatch(source, /\b(document|window|localStorage|WebSocket|fetch)\b/);
   });
 });

@@ -299,6 +299,20 @@ describe("play-stream 玩家卡寻址与编辑入口", () => {
     assert.ok(walk(card!).some((n) => n.className === "seq-badge" && n.textContent === "#7"));
   });
 
+  it("renderHistory：interrupted 角色卡无 decision → 安全占位", () => {
+    const { view } = makeStream();
+    const stream = view.mount() as FakeEl;
+    view.renderHistory({
+      mode: "full",
+      turns: [{ turn: 1, playerInput: PKG_TEXT, seqs: { player: 1 }, characters: [{ cid: "C1001", seq: 2, interrupted: true }] }],
+    });
+    const card = stream.querySelector('[data-kind="character"][data-seq="2"]');
+    assert.ok(card);
+    assert.ok(
+      walk(card!).some((n) => n.className === "line-info" && n.textContent === "（已停止，原始返回可编辑补全）"),
+    );
+  });
+
   it("appendSelfCard 即时上卡带寻址属性（seq = 已提交步 + 1）", () => {
     const { view } = makeStream({ pipeline: { seq: 3, kind: "prose" } });
     const stream = view.mount() as FakeEl;
@@ -393,8 +407,6 @@ describe("play-stream onEditedResult 玩家步原地重渲", () => {
     assert.deepEqual(sectionTexts(after, "内心想法"), ["改主意了"]);
     assert.ok(walk(after).some((n) => n.className === "marker-chip" && n.textContent === "确认"));
     assert.ok(!walk(after).some((n) => n.className === "marker-chip" && n.textContent === "离开"));
-    // 卡态 text 同步为编辑后 raw（再次打开编辑模态的种子）
-    assert.equal(after._cardState.text, editedRaw);
   });
 
   it("寻址未命中（无该 seq 玩家卡）静默跳过", () => {
@@ -466,7 +478,20 @@ describe("play-stream renderHistory 突发卡（incident 步）", () => {
       walk(after).some((n) => n.className === "card-action" && n.textContent === "改后的突发 守灯人"),
     );
     assert.ok(walk(after).some((n) => n.className === "seq-badge" && n.textContent === "#5"));
-    assert.equal(after._cardState.raw, "编辑后 raw", "卡态 raw 同步为编辑后（再次打开编辑模态的种子）");
+  });
+
+  it("重 roll 菜单发单条 rollback_and_continue（突发卡）", () => {
+    const sent: { type: string; fields?: any }[] = [];
+    const { view } = makeStream({ pipeline: { seq: 5, kind: "incident" }, sent });
+    const stream = view.mount() as FakeEl;
+    view.renderHistory({
+      mode: "full",
+      turns: [{ turn: 5, characters: [], seqs: {}, incidents: [{ ...incident, seq: 5 }] }],
+    });
+    const card = stream.querySelector('[data-kind="incident"][data-seq="5"]')!;
+    const item = walk(card).find((n) => n.className === "menu-item" && n.textContent === "重 roll")!;
+    item.onclick!({ stopPropagation() {} });
+    assert.deepEqual(sent, [{ type: "rollback_and_continue", fields: { targetSeq: 5 } }]);
   });
 
   it("dropCardsFrom 乐观清卡：移除 data-seq ≥ seq 的卡片，其余保留", () => {

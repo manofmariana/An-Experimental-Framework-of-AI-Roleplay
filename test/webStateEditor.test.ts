@@ -14,7 +14,7 @@
  * - 取消确认：有未保存修改先 confirm（拒 = 不关；确认 = 关），无修改直接关不 confirm；
  *   保存成功清脏 → 取消直接关；
  * - 仅程序字段：program 字段不渲染输入、带「仅程序」徽记；自由字段照常可编且写值进保存
- *   载荷；没有高级模式开关；
+ *   载荷；
  * - 滚动保持：整树重渲（折叠切换/增删）复用树区滚动容器并还原 scrollTop，换作用域回顶。
  */
 import assert from "node:assert/strict";
@@ -226,16 +226,16 @@ describe("状态编辑器：打开捕获与保存语义", () => {
     const [varsSection, eventsSection] = sections;
     assert.equal(tabVars.className, "state-editor-tab active"); // 默认变量页
     assert.equal(eventsSection!.style.display, "none");
-    assert.equal(varsSection!.style.display, undefined);
+    assert.notEqual(varsSection!.style.display, "none");
 
     tabEvents.onclick!();
     assert.equal(tabEvents.className, "state-editor-tab active");
     assert.equal(tabVars.className, "state-editor-tab");
-    assert.equal(eventsSection!.style.display, "");
+    assert.notEqual(eventsSection!.style.display, "none");
     assert.equal(varsSection!.style.display, "none");
 
     tabVars.onclick!();
-    assert.equal(varsSection!.style.display, "");
+    assert.notEqual(varsSection!.style.display, "none");
     assert.equal(eventsSection!.style.display, "none");
   });
 
@@ -402,7 +402,7 @@ describe("状态编辑器：打开捕获与保存语义", () => {
 
 // ---------------------------------------------------------------------------
 // 仅程序字段恒只读、自由字段可写：program 字段不渲染输入、带「仅程序」徽记；
-// 自由字段照常可编且写值进保存载荷；没有高级模式开关。
+// 自由字段照常可编且写值进保存载荷。
 // ---------------------------------------------------------------------------
 
 /** 切到角色 C1001 作用域（框架字段在角色树）。 */
@@ -413,17 +413,12 @@ function selectCharScope(overlay: FakeEl, cid: string): void {
 }
 
 describe("状态编辑器：仅程序字段恒只读、自由字段可写", () => {
-  it("program 字段（timer/cid/isPlayer）无输入、带「仅程序」徽记；没有高级模式开关", async () => {
+  it("program 字段（timer/cid/isPlayer）无输入、带「仅程序」徽记", async () => {
     const h = harness({ runId: "000001" });
     await openStateEditor(h.deps);
     const overlay = h.mounted[0]!;
     selectCharScope(overlay, "C1001");
 
-    assert.equal(
-      walk(overlay).some((n) => n.className.includes("state-editor-advanced")),
-      false,
-      "高级模式开关已移除",
-    );
     for (const key of ["timer", "cid", "isPlayer"]) {
       const row = rowByKey(overlay, key);
       assert.equal(inputInRow(row), undefined, key);

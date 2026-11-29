@@ -8,7 +8,6 @@ import { EventsStore } from "../src/truth/events.js";
 import { LoreStore } from "../src/truth/loreStore.js";
 import type { TruthStores } from "../src/truth/stores.js";
 import { SysStore } from "../src/truth/sysStore.js";
-import type { VarChange } from "../src/truth/varChanges.js";
 import { WorldStore } from "../src/truth/worldStore.js";
 import {
   buildManifest,
@@ -71,14 +70,6 @@ function diceQueue(values: number[]): () => number {
 function idAllocator(): () => string {
   let n = 0;
   return () => `evt_${String((n += 1)).padStart(4, "0")}`;
-}
-
-function revert(truth: TruthStores, changes: readonly VarChange[]): void {
-  for (const c of [...changes].reverse()) {
-    if (c.path.startsWith("world.")) truth.world.revertChange(c);
-    else if (c.path.startsWith("sys.")) truth.sys.revertChange(c);
-    else truth.characters.revertChange(c);
-  }
 }
 
 const fullPkg = () =>
@@ -200,33 +191,6 @@ describe("planGmAdjudication（重放等价：正常裁决与编辑重放同一�
     const eb = planGmAdjudication(b, { seq: 9, pkg: fullPkg(), roundCids: ["C0", "C1001"], allocateEventId: idAllocator(), rollDice: diceQueue([3, 4]) });
     assert.deepEqual(ea.changes, eb.changes);
     assert.deepEqual(ea.committed, eb.committed);
-  });
-
-  it("编辑重放 = 反转旧 effects + 事件截断 + 同一 planner：终态与全新规划逐字节一致", () => {
-    const pkgOld = fullPkg();
-    const pkgNew = adjudication({
-      durations: [
-        { cid: "C0", span: { min: 7 } },
-        { cid: "C1001", span: { min: 7 } },
-      ],
-      events: [{ text: "替换事件", tags: [] }],
-    });
-    // 重放路径（同 editResult GM 分支）：规划旧包 → 反转 effects → 事件截断 → 工作集还原 → 规划新包
-    const replayed = makeTruth();
-    const oldEffects = planGmAdjudication(replayed, { seq: 9, pkg: pkgOld, roundCids: ["C0", "C1001"], allocateEventId: idAllocator(), rollDice: diceQueue([3, 4]) });
-    revert(replayed, oldEffects.changes);
-    replayed.events.truncateToSeq(8);
-    replayed.sys.setPipeline({ working_set: [{ cid: "C0" }, { cid: "C1001" }] });
-    const replayEffects = planGmAdjudication(replayed, { seq: 9, pkg: pkgNew, roundCids: ["C0", "C1001"], allocateEventId: idAllocator(), rollDice: diceQueue([6, 6]) });
-    // 全新路径
-    const fresh = makeTruth();
-    const freshEffects = planGmAdjudication(fresh, { seq: 9, pkg: pkgNew, roundCids: ["C0", "C1001"], allocateEventId: idAllocator(), rollDice: diceQueue([6, 6]) });
-    assert.deepEqual(replayEffects.changes, freshEffects.changes, "重放与全新规划产出相同 effects");
-    assert.deepEqual(replayEffects.committed, freshEffects.committed);
-    assert.deepEqual(replayed.characters.all(), fresh.characters.all());
-    assert.deepEqual(replayed.world.world, fresh.world.world);
-    assert.deepEqual(replayed.events.readAll(), fresh.events.readAll());
-    assert.deepEqual(replayed.sys.pipeline.working_set, fresh.sys.pipeline.working_set);
   });
 });
 

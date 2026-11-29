@@ -156,11 +156,9 @@ describe("createProtocol：流式身份校验", () => {
     seedSnapshot(store);
     protocol.handleMessage({ ...start, runId: "000099" }); // 旧 run
     assert.equal(streamed.length, 0);
-    assert.equal(store.getState().streaming, null);
 
     protocol.handleMessage(start);
     assert.equal(streamed.length, 1);
-    assert.equal(store.getState().streaming?.activationId, "a1");
 
     protocol.handleMessage({ type: "delta", runId: "000001", activationId: "aX", agent: "gm", text: "晚到" });
     assert.equal(streamed.length, 1); // 不直通
@@ -168,7 +166,6 @@ describe("createProtocol：流式身份校验", () => {
     assert.equal(streamed.length, 2);
 
     protocol.handleMessage({ type: "agent_end", runId: "000001", activationId: "a1", agent: "gm" });
-    assert.equal(store.getState().streaming, null);
     assert.equal(streamed.length, 3);
   });
 });

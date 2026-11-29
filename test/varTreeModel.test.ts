@@ -341,7 +341,6 @@ describe("var-tree-model：视图模型", () => {
       "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance",
       "attachtags", "tags", "mood", "str", "double_str", "gear",
     ]);
-    assert.ok(tree.children.every((n) => n.key !== "vars" && n.key !== "systemTags"));
 
     // 框架末端 = 标准末端节点（值直接读外壳）
     const name = terminalOf(tree, "name");

@@ -234,13 +234,6 @@ describe("buildHistory（按轮分组——一轮 = 若干 actor 步 + gm 步（
     assert.equal(h.turns[0]!.playerAction, undefined);
     assert.equal(h.turns[0]!.characters[0]!.action, undefined);
   });
-
-  it("Web 历史渲染对缺失 decision 的 interrupted character 使用安全占位", async () => {
-    const fs = await import("node:fs");
-    const path = await import("node:path");
-    const source = fs.readFileSync(path.join(process.cwd(), "web/views/play-stream.js"), "utf8");
-    assert.match(source, /if \(character\.decision\)[\s\S]*character\.interrupted/);
-  });
 });
 
 describe("proseWindow / lastProse（从 archive.json 现取）", () => {

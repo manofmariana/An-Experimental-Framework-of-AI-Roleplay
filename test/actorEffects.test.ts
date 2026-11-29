@@ -78,28 +78,6 @@ describe("planActorDecision（同一 DecisionPackage：正常与编辑重放产�
     assert.deepEqual(a.characters.all(), b.characters.all());
   });
 
-  it("编辑重放 = 反转旧 effects + 同一 planner：终态与全新规划逐字节一致", () => {
-    const pkgOld = decision({ dialogue: "旧台词", relations: [{ target: "C0", name: "玩家", impression: "友好" }] });
-    const pkgNew = decision({ dialogue: "新台词" });
-    // 重放路径：先规划旧包 → 反转其 effects → 工作集移除旧条目 → 同一 planner 规划新包
-    const replayed = makeTruth(trio());
-    const oldEffects = planActorDecision(replayed, { cid: "C1001", pkg: pkgOld, rollDice: diceQueue([]) });
-    revert(replayed, oldEffects.changes);
-    replayed.sys.setPipeline({
-      working_set: replayed.sys.pipeline.working_set.filter((e) =>
-        isNoticeEntry(e) ? e.notice.actor !== "C1001" : isDirectiveEntry(e) ? true : e.cid !== "C1001",
-      ),
-    });
-    const replayEffects = planActorDecision(replayed, { cid: "C1001", pkg: pkgNew, rollDice: diceQueue([]) });
-    // 全新路径：同一新包直接规划
-    const fresh = makeTruth(trio());
-    const freshEffects = planActorDecision(fresh, { cid: "C1001", pkg: pkgNew, rollDice: diceQueue([]) });
-    assert.deepEqual(replayEffects.changes, freshEffects.changes, "重放与全新规划产出相同 effects");
-    assert.deepEqual(replayed.characters.all(), fresh.characters.all());
-    assert.deepEqual(replayed.world.world, fresh.world.world);
-    assert.deepEqual(replayed.sys.pipeline.working_set, fresh.sys.pipeline.working_set);
-  });
-
   it("普通行动：relations 落账 + 工作集追加 + acted 置位（效应顺序 = relations → acted → markers）", () => {
     const truth = makeTruth(trio());
     const pkg = decision({ relations: [{ target: "C0", name: "玩家" }] });

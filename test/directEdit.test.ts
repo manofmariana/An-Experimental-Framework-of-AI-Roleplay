@@ -272,24 +272,6 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
     assert.throws(() => session.applyDirectEdit({ characters: badShell.characters }), /未注册 TAG 名 "C9999"/);
   });
 
-  it("直编仅程序调度字段拒绝：timer 不可直编，phase 保持派生结果不变", () => {
-    const { session } = makeSession("phase");
-    const phaseBefore = session.pipelineInfo.phase;
-    const { characters } = stateClone(session);
-    // 玩家 timer 最大 → 下一个行动者本应是 C1001；但 timer = 仅程序字段，直编拒绝
-    writeLeaf(characters["C0"]!, "timer", 99999);
-    writeLeaf(characters["C1001"]!, "timer", 0);
-    assert.throws(() => session.applyDirectEdit({ characters }), /仅程序字段.*C0\.timer/);
-    // 零副作用：phase 与 timer 均不变
-    assert.equal(session.pipelineInfo.phase, phaseBefore);
-    assert.notEqual(
-      readLeaf((session.getState().characters as Record<string, Tree>)["C0"]!, "timer"),
-      99999,
-    );
-  });
-});
-
-describe("直编调度变量：仅程序字段拒绝，自由 initiative 换序立即生效", () => {
   it("直编仅程序调度字段（acted/timer/group/channel/appearance）拒绝且零副作用：live、phase 均不变", async () => {
     const { session } = makeSession("program-fields", { gmIntervalCycles: 5 });
     await session.continuePipeline(); // seq1 C1001 发言 → 停等玩家
@@ -499,9 +481,6 @@ describe("直编差异并入当前步 changes.effects（净额合并，回溯随
       after: { value: 2, tags: [] },
       before_exists: false,
     });
-    // v7：数组下标定位（effects_from/markers_from）已删除，分段安全由 setup/effects 结构本身保证
-    const afterResult = after?.result as Record<string, unknown>;
-    assert.ok(!("effects_from" in afterResult) && !("markers_from" in afterResult));
   });
 
   it("current=null（首步之前）：直编不崩溃、不并入，编辑即初始基线", () => {

@@ -93,8 +93,9 @@ describe("加点目标表", () => {
     assert.deepEqual(compileProgression(CONFIG, templateWithDerivedOrigin()).allocate, []);
   });
 
-  it("perPoint 不再是配置键：出现即严格 schema 拒绝（allocate.targets 是唯一来源）", () => {
+  it("严格 schema：未知配置键（含已删除的 perPoint）一律拒绝（allocate.targets 是唯一来源）", () => {
     assert.throws(() => compileProgression({ ...CONFIG, perPoint: 2 }, templateWithExp()), /Unrecognized/);
+    assert.throws(() => compileProgression({ ...CONFIG, noSuchKey: 1 }, templateWithExp()), /Unrecognized/);
   });
 
   it("显式 targets：label/mode 缺省补齐，dice 公式编译为无变量闭包，gate 规范化", () => {

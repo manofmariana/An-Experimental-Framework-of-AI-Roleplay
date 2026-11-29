@@ -36,6 +36,9 @@ describe("resumeGameSession 新版存档", () => {
       if (file === "sys.json") assert.equal(typeof data.schema_version, "number");
       else assert.equal(data.schema_version, undefined, `${file} 不再盖章`);
     }
+    // 旁路产物留 run 根：meta.json 不进 Generation
+    assert.ok(fs.existsSync(path.join(dir, "meta.json")));
+    assert.ok(!fs.existsSync(path.join(dir, "generations", "000001", "meta.json")));
   });
   it("旧结构明确拒绝并提示新建会话/重启服务", () => {
     const runId = `test-resume-${process.pid}-old`;

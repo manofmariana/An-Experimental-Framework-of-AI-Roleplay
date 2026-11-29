@@ -26,7 +26,6 @@ import {
   validatePromptPayload,
 } from "../src/server/http/routes/prompts.js";
 import { resolveWorldDir } from "../src/config.js";
-import { safeSegment } from "../src/shared/safeSegment.js";
 import { Lorebook } from "../src/truth/lorebook.js";
 import { CharacterManifestSchema } from "../src/agents/character.js";
 import { ASSEMBLED_SOURCES } from "../src/compile/placeholders.js";
@@ -125,19 +124,6 @@ describe("validateLorebookPayload", () => {
         ]),
       /重复/,
     );
-  });
-});
-
-describe("safeSegment（路径安全）", () => {
-  it("拒绝目录穿越与非法字符", () => {
-    for (const bad of ["..", "../etc", "a/b", "a\\b", "", ".hidden", "a b", "a?b"]) {
-      assert.throws(() => safeSegment(bad), /非法名称/, `应拒绝: ${JSON.stringify(bad)}`);
-    }
-  });
-
-  it("合法名称放行", () => {
-    assert.equal(safeSegment("run-2026-07-26"), "run-2026-07-26");
-    assert.equal(safeSegment("example"), "example");
   });
 });
 
@@ -325,7 +311,7 @@ describe("角色 manifest API/前端往返契约", () => {
     assert.throws(() => validateCharacterManifestForPath("C1001", { ...player, id: "C1001" }), /只有 C0/);
   });
 
-  it("统一字段 parse→JSON→parse 不丢失，前端表单包含结构化 location 与保留字段", () => {
+  it("统一字段 parse→JSON→parse 不丢失", () => {
     const manifest = CharacterManifestSchema.parse({
       id: "C1001", name: "林雾", gender: "女", age: "26", personality: "谨慎。", reaction: 5,
       location: { name: "塔顶", level: 2 }, timer: 30, group: 0, initiative: null, channel: null, acted: false, level: { current: 1, upgraded: 1 },
@@ -334,8 +320,6 @@ describe("角色 manifest API/前端往返契约", () => {
       vars: { attachtags: ["灯塔"] },
     });
     assert.deepEqual(CharacterManifestSchema.parse(JSON.parse(JSON.stringify(manifest))), manifest);
-    const frontend = fs.readFileSync(path.join(process.cwd(), "web/pages/characters.js"), "utf8");
-    for (const field of ["gender", "age", "personality", "locationName", "locationLevel", "timer", "reaction", "level", "tags", "initial_memories"]) assert.ok(frontend.includes(field));
   });
 });
 
@@ -750,7 +734,7 @@ describe("GET /api/progression（加点目标表与升级入口）", () => {
     assert.equal(data.player["bonus"], 7);
   });
 
-  it("显式目标表：逐目标属性视图（含锁定原因与 origin 详情），顶层不再输出 perPoint", async () => {
+  it("显式目标表：逐目标属性视图（含锁定原因与 origin 详情）", async () => {
     const sys = buildSysFile({
       varsTemplate: ALLOC_TEMPLATE,
       progression: ALLOC_PROGRESSION,
@@ -778,7 +762,6 @@ describe("GET /api/progression（加点目标表与升级入口）", () => {
     );
 
     assert.equal(data.enabled, true);
-    assert.equal("perPoint" in data, false, "顶层不再输出 perPoint");
     const attributes = data.player["attributes"] as Array<Record<string, unknown>>;
     assert.equal(attributes.length, 3);
     for (const attr of attributes) {

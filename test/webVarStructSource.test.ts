@@ -9,7 +9,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  STRUCT_MODE_HINT,
   buildProgressionSaveBody,
   buildSysSaveBody,
   isNoActiveSession,
@@ -17,11 +16,6 @@ import {
 } from "../web/views/var-struct-source.js";
 
 describe("变量结构双模式数据源（var-struct-source）", () => {
-  it("模式提示行文案：两模式各一句（常显）", () => {
-    assert.match(STRUCT_MODE_HINT.session, /当前会话存档.*立即生效/);
-    assert.match(STRUCT_MODE_HINT.pack, /世界包基线.*新会话生效/);
-  });
-
   it("isNoActiveSession：NO_ACTIVE_SESSION = true，其余错误码/非对象 = false", () => {
     const err = new Error("当前无活跃会话") as Error & { code?: string };
     err.code = "NO_ACTIVE_SESSION";
@@ -51,11 +45,11 @@ describe("变量结构双模式数据源（var-struct-source）", () => {
 
   it("buildProgressionSaveBody：sys 只含 progression + baseRevision（不与模板/TAG 混发）", () => {
     const body = buildProgressionSaveBody({
-      progression: { pointsPerLevel: 3, perPoint: 1 },
+      progression: { pointsPerLevel: 3, skillOptions: 2 },
       baseRevision: 5,
     });
     assert.deepEqual(body, {
-      sys: { progression: { pointsPerLevel: 3, perPoint: 1 } },
+      sys: { progression: { pointsPerLevel: 3, skillOptions: 2 } },
       baseRevision: 5,
     });
     assert.deepEqual(Object.keys(body.sys), ["progression"]);

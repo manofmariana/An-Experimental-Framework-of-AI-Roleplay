@@ -49,17 +49,25 @@ function failCode(reply: ApiReply, status: number, code: string): void {
   assert.ok(typeof reply.json.error?.message === "string" && reply.json.error.message.length > 0);
 }
 
-/** 造一个合法 v7 布局存档（CURRENT + generations/000001/ 五文件）。 */
+/** 造一个可读取产物的最小 Generation（七文件名齐备；本组用例只读 events 内容）。 */
 function mkRun(runsDir: string, id: string): void {
-  const v = SAVE_SCHEMA_VERSION;
   const gen = path.join(runsDir, id, "generations", "000001");
   fs.mkdirSync(gen, { recursive: true });
   fs.writeFileSync(path.join(runsDir, id, "CURRENT"), "000001");
-  fs.writeFileSync(path.join(gen, "events.json"), `{"schema_version":${v},"events":[{"id":"evt_1","t":0,"seq":1,"kind":"world","tags":[],"payload":"测试事件"}]}`);
-  fs.writeFileSync(path.join(gen, "world.json"), `{"schema_version":${v},"world":{"time":{"y":1,"m":1,"d":1,"h":0,"min":0}},"pipeline":{"seq":1,"working_set":[],"current":null}}`);
-  fs.writeFileSync(path.join(gen, "characters.json"), `{"schema_version":${v},"characters":{}}`);
-  fs.writeFileSync(path.join(gen, "archive.json"), `{"schema_version":${v},"entries":[]}`);
-  fs.writeFileSync(path.join(gen, "lore.json"), `{"schema_version":${v},"entries":[],"changelog":[]}`);
+  const shell = (value: unknown) => ({ value, tags: [] });
+  fs.writeFileSync(
+    path.join(gen, "events.json"),
+    JSON.stringify({ events: [{ id: shell("evt_1"), t: shell(0), seq: shell(1), kind: shell("world"), content: shell("测试事件") }] }),
+  );
+  fs.writeFileSync(path.join(gen, "world.json"), JSON.stringify({ world: {} }));
+  fs.writeFileSync(path.join(gen, "characters.json"), JSON.stringify({ characters: {} }));
+  fs.writeFileSync(path.join(gen, "archive.json"), JSON.stringify({ entries: [] }));
+  fs.writeFileSync(path.join(gen, "lores.json"), JSON.stringify({ entries: [] }));
+  fs.writeFileSync(path.join(gen, "prompts.json"), JSON.stringify({}));
+  fs.writeFileSync(
+    path.join(gen, "sys.json"),
+    JSON.stringify({ schema_version: SAVE_SCHEMA_VERSION, pipeline: { seq: 1, working_set: [], current: null } }),
+  );
 }
 
 describe("HTTP envelope：未知端点 / 405 / 静态回落", () => {
@@ -432,8 +440,10 @@ describe("sessions 域：产物读取错误矩阵", () => {
     assert.equal(list.active, null);
     assert.ok(list.runs.some((r) => r.id === "run-ok"));
 
-    const events = okData<{ events: { id: string }[] }>(await callApi(h.port, "GET", "/api/sessions/run-ok/events"));
-    assert.equal(events.events[0]!.id, "evt_1");
+    const events = okData<{ events: { id: { value: string } }[] }>(
+      await callApi(h.port, "GET", "/api/sessions/run-ok/events"),
+    );
+    assert.equal(events.events[0]!.id.value, "evt_1");
     // stats 旁路产物：缺文件 = 空数组
     assert.deepEqual(okData<unknown[]>(await callApi(h.port, "GET", "/api/sessions/run-ok/stats")), []);
 

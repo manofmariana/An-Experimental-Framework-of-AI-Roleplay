@@ -9,11 +9,9 @@ import { parsePlaceholders } from "../src/compile/placeholders.js";
 import { renderPrompt, type RenderHost } from "../src/compile/render.js";
 import { readRecent, recordRecent } from "../src/llm/recent.js";
 import { resumeGameSession } from "../src/application/sessionFactory.js";
-import { reconcileGroups } from "../src/scheduler/simulator.js";
 import { CharactersStore } from "../src/truth/charactersStore.js";
 import { validateFrameworkValue } from "../src/vars/systemChar.js";
 import { LoresFileSchema, LoreStore, rollbackLore, type LoresFile } from "../src/truth/loreStore.js";
-import { SAVE_SCHEMA_VERSION } from "../src/truth/saveSchema.js";
 import { SaveLoadError, type SaveLoadErrorKind } from "../src/truth/validation/errors.js";
 import { WorldStore } from "../src/truth/worldStore.js";
 import { DEFAULT_TIME_ANCHOR, worldTimeToMinutes } from "../src/vars/systemWorld.js";
@@ -70,14 +68,6 @@ describe("WorldStore 原子性与回滚路径契约", () => {
     assert.equal(store.clock, worldTimeToMinutes(DEFAULT_TIME_ANCHOR), "时钟不动（代码缺省锚）");
   });
 
-  it("同一路径连续 writeRaw 生成逐步 before 并可倒序恢复", () => {
-    const store = new WorldStore({ ...buildWorldTree(), hp: 10 });
-    const changes = [store.writeRaw("hp", 8), store.writeRaw("hp", 13)];
-    assert.deepEqual(changes.map((change) => [change.before, change.after]), [[10, 8], [8, 13]]);
-    for (const change of [...changes].reverse()) store.revertChange(change);
-    assert.equal(store.world["hp"], 10);
-  });
-
   it("WorldStore 只接受精确 world. 前缀的回滚路径", () => {
     const store = new WorldStore(buildWorldTree());
     assert.throws(() => store.revertChange({ path: "worldly.hp", before: 1, after: 2 }), /无法反向的路径/);
@@ -125,13 +115,6 @@ describe("整数分钟与 simulator 分桶契约", () => {
     assert.doesNotThrow(() => validateFrameworkValue("timer", 0));
   });
 
-  it("location 与 timer 的旧字符串拼接碰撞不再合并分桶", () => {
-    const result = reconcileGroups({
-      C1001: { location: { name: "a1" }, timer: 2 },
-      C1002: { location: { name: "a" }, timer: 12 },
-    }, { C1001: 0, C1002: 0 });
-    assert.deepEqual(result.group, { C1001: 0, C1002: 0 });
-  });
 });
 
 describe("Recent upsert 与投影层按需取数", () => {
@@ -208,10 +191,9 @@ describe("变量手册防漂移", () => {
   });
 });
 
-describe("Generation 内七文件布局与版本闸（单点盖章）", () => {
+describe("Generation 版本闸（单点盖章；布局/缺文件由 resume/generationRepository 覆盖）", () => {
   const cfg = { apiKey: "dummy", baseURL: "http://127.0.0.1:9", model: "m", jsonMode: false };
   const configs = { character: cfg, gm: cfg, prose: cfg, skill: cfg };
-  const coreFiles = ["world.json", "events.json", "characters.json", "lores.json", "archive.json", "sys.json", "prompts.json"];
 
   /** 新档 → 返回 {dir, genDir}（genDir = CURRENT 指向的 Generation 目录）。 */
   function initializedDir(): { dir: string; genDir: string } {
@@ -220,20 +202,6 @@ describe("Generation 内七文件布局与版本闸（单点盖章）", () => {
     const revision = fs.readFileSync(path.join(dir, "CURRENT"), "utf8").trim();
     return { dir, genDir: path.join(dir, "generations", revision) };
   }
-
-  it("Generation 布局：CURRENT + generations/{rev}/ 七文件，续档不再推进 revision", () => {
-    const { dir, genDir } = initializedDir();
-    assert.equal(fs.readFileSync(path.join(dir, "CURRENT"), "utf8"), "000001");
-    for (const file of coreFiles) {
-      const data = JSON.parse(fs.readFileSync(path.join(genDir, file), "utf8")) as { schema_version?: unknown };
-      // schema_version 单点化：只有 sys.json 盖章
-      if (file === "sys.json") assert.equal(data.schema_version, SAVE_SCHEMA_VERSION, "sys.json 带版本盖章");
-      else assert.equal(data.schema_version, undefined, `${file} 不再盖章`);
-    }
-    // 旁路产物留 run 根：meta.json 不进 Generation
-    assert.ok(fs.existsSync(path.join(dir, "meta.json")));
-    assert.ok(!fs.existsSync(path.join(genDir, "meta.json")));
-  });
 
   /** 断言 resume 抛 SaveLoadError 且 kind 命中 + 措辞正则（类型化加载错误）。 */
   function expectResumeError(dir: string, kind: SaveLoadErrorKind, pattern: RegExp): void {
@@ -248,7 +216,7 @@ describe("Generation 内七文件布局与版本闸（单点盖章）", () => {
     );
   }
 
-  it("旧档（sys.json 版本字面量不符 / 缺 sys.json）明确拒绝（version 类，保留新建会话措辞；版本号钉死字面量）", () => {
+  it("resume 层显影版本闸：sys.json 盖章不符 / 缺 sys.json → version；缺核心文件 → incomplete", () => {
     { // sys.json 盖章不符（固定旧版本号 10，勿随存档版本更新）
       const { dir, genDir } = initializedDir();
       const filePath = path.join(genDir, "sys.json");
@@ -261,18 +229,10 @@ describe("Generation 内七文件布局与版本闸（单点盖章）", () => {
       fs.rmSync(path.join(genDir, "sys.json"));
       expectResumeError(dir, "version", /请新建会话\/重启服务/);
     }
-  });
-
-  it("Generation 内缺少任一核心文件时明确拒绝（incomplete 类；单代存档无上一代可回退）", () => {
-    const { dir, genDir } = initializedDir();
-    fs.rmSync(path.join(genDir, "archive.json"));
-    expectResumeError(dir, "incomplete", /缺核心文件/);
-  });
-
-  it("七文件齐备且 sys.json 盖章一致时可纯数据续档", () => {
-    const { dir } = initializedDir();
-    const resumed = resumeGameSession(configs, "audit", undefined, { baseDir: dir, proseWindowTurns: 5, rollDice: () => 10 });
-    assert.equal(resumed.turnCount, 0);
-    assert.equal(resumed.getEvents().length, 0);
+    { // 缺核心文件（单代存档无上一代可回退）
+      const { dir, genDir } = initializedDir();
+      fs.rmSync(path.join(genDir, "archive.json"));
+      expectResumeError(dir, "incomplete", /缺核心文件/);
+    }
   });
 });

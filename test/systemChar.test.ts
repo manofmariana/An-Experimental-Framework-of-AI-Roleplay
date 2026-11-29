@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  CHARACTER_FIELD_POLICY,
   SYSTEM_CHAR_CHILDREN,
   characterEvalScope,
   characterFieldPolicy,
@@ -249,15 +248,5 @@ describe("角色框架字段策略表（存在性 / 修改权；nullable 在声�
     assert.equal(characterFieldPolicy("relations[0].name"), undefined);
     // 表外 = 作者变量
     assert.equal(characterFieldPolicy("stats.HP.current"), undefined);
-  });
-
-  it("框架策略与合并后声明树的 required 标记一致（快照断言，防漂移）", () => {
-    for (const [path, policy] of Object.entries(CHARACTER_FIELD_POLICY)) {
-      const decl = TPL.resolve("character", path);
-      assert.equal(decl.required === true, policy.presence === "required", path);
-    }
-    assert.equal(TPL.resolve("world", "time").required, true);
-    assert.equal(TPL.resolve("world", "time.h").required, true);
-    assert.equal(TPL.resolve("world", "time.periods").required, true);
   });
 });

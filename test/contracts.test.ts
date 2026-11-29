@@ -29,15 +29,12 @@ import {
   SecretMutationSchema,
   SecretsFileSchema,
 } from "../src/contracts/secrets.js";
-import {
-  DEFAULT_USERNAME,
-  resolveUserDirectories,
-} from "../src/resources/userDirectories.js";
+import { resolveUserDirectories } from "../src/resources/userDirectories.js";
 import { safeSegment } from "../src/shared/safeSegment.js";
 
 describe("safeSegment（shared 唯一出处）", () => {
   it("拒绝目录穿越与非法段", () => {
-    for (const bad of ["", "..", "../x", "a/b", "a\\b", ".hidden", "a..b", "a b"]) {
+    for (const bad of ["", "..", "../x", "a/b", "a\\b", ".hidden", "a..b", "a b", "a?b"]) {
       assert.throws(() => safeSegment(bad), /非法名称/, `应拒绝: ${JSON.stringify(bad)}`);
     }
   });
@@ -49,7 +46,6 @@ describe("safeSegment（shared 唯一出处）", () => {
 
 describe("resolveUserDirectories（default_user，assets/users/save 布局）", () => {
   it("缺省用户名 = default_user（常量唯一出处）", () => {
-    assert.equal(DEFAULT_USERNAME, "default_user");
     assert.equal(resolveUserDirectories().username, "default_user");
   });
 
@@ -58,7 +54,6 @@ describe("resolveUserDirectories（default_user，assets/users/save 布局）", 
     assert.equal(dirs.assetsDir, ASSETS_DIR);
     assert.equal(dirs.saveDir, SAVE_DIR);
     assert.equal(runDir("some-run"), path.join(dirs.saveDir, "some-run"));
-    assert.equal(path.join(dirs.assetsDir, "baitan"), path.join(ASSETS_DIR, "baitan"));
   });
 
   it("PROJECT_ROOT 与 config.ts 一致；用户根在 data/users/{username}/ 下，世界资产共享 data/assets/", () => {

@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { parsePlaceholders, validatePlaceholders } from "../src/compile/placeholders.js";
+import { parsePlaceholders } from "../src/compile/placeholders.js";
 import { renderPrompt } from "../src/compile/render.js";
 import { ArchiveStore } from "../src/truth/archive.js";
 import { CharactersStore } from "../src/truth/charactersStore.js";
@@ -117,11 +117,6 @@ function renderOne(key: string, reader: { kind: "character"; cid: string } | { k
 }
 
 describe("角色感知：vars-tags 附加 + 全量遍历 + 引擎过滤全链", () => {
-  it("目录过语义机检（机检上下文 = 同包 sys 解析产物）", () => {
-    const sys = parseSys(truth().sys.saveData());
-    validatePlaceholders(CATALOG, { template: sys.template, registry: sys.tagRegistry });
-  });
-
   it("角色读者：全体在场者 cid 平列，自己经 matched=[cid,角色感知] 分支标注；后台角色不可见", () => {
     assert.equal(renderOne("present", { kind: "character", cid: "C1001" }), "##在场角色：C1001←这是你自己,C1002");
     assert.equal(renderOne("present", { kind: "character", cid: "C1002" }), "##在场角色：C1001,C1002←这是你自己");

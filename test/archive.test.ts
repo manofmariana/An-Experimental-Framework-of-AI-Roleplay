@@ -18,7 +18,7 @@ describe("buildArchiveEntry（归档写入时机的纯函数核心）", () => {
       result: { raw: "…", adjudication: {} },
       changes: {
         setup: [{ path: "clock", before: 12, after: 22 }],
-        effects: [{ path: "vars.hp", before: 7, after: 3 }],
+        effects: [{ path: "characters.C1001.hp", before: 7, after: 3 }],
       },
       edited: true,
     };

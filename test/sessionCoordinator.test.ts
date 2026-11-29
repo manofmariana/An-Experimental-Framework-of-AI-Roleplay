@@ -318,13 +318,6 @@ describe("SessionCoordinator 会话切换与生命周期（强制切换隔离）
     assert.deepEqual(b.pauseHistory, [options]); // 切换后自动套用记忆的选项
   });
 
-  it("setPauseOptions camelCase 直收（WS pause_options 入站收敛后蛇形适配已删除）", () => {
-    const { coordinator, session } = makeCoordinator();
-    const options = { everyStep: false, beforeGm: true, afterGm: false, afterProse: true };
-    coordinator.setPauseOptions(options);
-    assert.deepEqual(session.pauseHistory, [options]);
-  });
-
   it("stale 标记：markStale 后 needsReset，new_session 后清除", async () => {
     const a = new FakeSession("run-a");
     const { factory } = fakeFactory(a, new FakeSession("run-b"));

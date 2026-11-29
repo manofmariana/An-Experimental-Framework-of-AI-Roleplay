@@ -11,14 +11,14 @@
  * ① 服务端权威状态 = web/session-store.js（runId/revision/连接态/world/characters/events/
  *    history/pipeline/streaming 槽/needsResync）——本页只读（S()），经 subscribe 重渲；
  * ② transient UI 态 = views/play-input.js（markers 草稿 / knownChars / 三块输入 / 指令槽 / 模式页签 / pauseState），
- *    本模块只留 sideView / canInputNow——reset 规则表：
+ *    本模块只留 canInputNow——reset 规则表：
  *      runId 变化（snapshot 信号）：inputView.resetTransient()、scrollPinned 钉底、
  *        会话 modal 统一关闭（closeSessionModals）；
  *      任意 snapshot/transition：canInputNow 由 updatePermission 按 store 重算；
- *      保留不 reset：sideView（用户视图选择）、pauseState（localStorage 跨会话持久化）；
+ *      保留不 reset：pauseState（localStorage 跨会话持久化）；侧栏视图选择归 side-panel 视图；
  * ③ view 局部态 = views/play-stream.js（streamEl/panels/scrollPinned）+
- *    views/actions-panel.js（每个动作的已选目标/错误行）+ 本模块 DOM 引用
- *    （runIdEl/sideOut/按钮等）——renderPlay 建立，不随会话 reset。
+ *    views/actions-panel.js（每个动作的已选目标/错误行）+ views/side-panel.js（只读侧栏）
+ *    + 本模块 DOM 引用（runIdEl/按钮等）——renderPlay 建立，不随会话 reset。
  *
  * busy 语义：
  * - 输入权限 = !selectBusy(store)（streaming 在途 || phase !== await_player || 突发评估挂起即禁用）；
@@ -47,6 +47,7 @@ import { createSessionTransport } from "../session-transport.js";
 import { createActionsPanel } from "../views/actions-panel.js";
 import { createPlayInput } from "../views/play-input.js";
 import { createPlayStream } from "../views/play-stream.js";
+import { createSidePanel } from "../views/side-panel.js";
 import { createSkillDialogue } from "../views/skill-dialogue.js";
 import { openStateEditor } from "../views/state-editor.js";
 import { openUpgradePanel } from "../views/upgrade-panel.js";
@@ -60,6 +61,8 @@ const sessionStore = createSessionStore();
 const S = () => sessionStore.getState();
 /** 升级子对话窗口（renderPlay 建立；下行 skill_choice_* 消息经此转交）。 */
 let skillDialogueView = null;
+/** 只读侧栏（状态/事件）：只读 store 投影、无命令通道；编辑按钮由 renderPlay 挂到 head。 */
+const sidePanelView = createSidePanel({ el, getState: S });
 
 const transport = createSessionTransport({
   WebSocketImpl: WebSocket,
@@ -181,7 +184,6 @@ skillDialogueView = createSkillDialogue({
 
 let sendBtn = null;
 let runIdEl = null;
-let sideOut = null;
 let continueBtn = null;
 let stopBtn = null;
 let phaseHint = null;
@@ -190,8 +192,6 @@ let worldSel = null;
 let canInputNow = true;
 /** 状态栏"编辑"按钮（updatePermission 维护禁用态） */
 let editStateBtn = null;
-/** 侧栏当前视图（state=状态 / events=事件）；推送到达时仅重渲匹配视图；runId 变化保留 */
-let sideView = "events";
 /** 动作定义已取数的 runId（首次 snapshot / run 变化时重新 GET /api/actions） */
 let actionsRunId = null;
 /** 进度视图（GET /api/progression；无配置 = null）与待发送的 upgrade marker */
@@ -275,70 +275,6 @@ window.addEventListener("ofair:page", (event) => {
 });
 
 // ---------------------------------------------------------------------------
-// 状态面板 timer 结构化显示（移植自 src/vars/systemWorld.ts 的 minutesToWorldTime：
-// y 0 基、m/d 1 基，30 日/月、12 月/年历法，每年 12 月承接 30 日月制余下的 5 天）——只改显示层，数据源不变
-// ---------------------------------------------------------------------------
-
-function minutesToWorldTime(totalMinutes) {
-  let value = Math.max(0, Math.floor(totalMinutes));
-  const min = value % 60; value = Math.floor(value / 60);
-  const h = value % 24; value = Math.floor(value / 24);
-  const y = Math.floor(value / 365);
-  const dayOfYear = value % 365;
-  const m = Math.min(12, Math.floor(dayOfYear / 30) + 1);
-  const d = dayOfYear - (m - 1) * 30 + 1;
-  return { y, m, d, h, min };
-}
-
-const pad2 = (n) => String(n).padStart(2, "0");
-
-/** 角色 timer 显示：null 且单人组（group=0）→ 已离开待结算；其余 null → 无计时器；数值 → 结构化世界时间。 */
-function formatTimerForPanel(timer, group) {
-  if (timer === null || timer === undefined) return group === 0 ? "已离开待结算" : "无计时器";
-  if (typeof timer !== "number") return timer;
-  const t = minutesToWorldTime(timer);
-  return `${t.y}年${t.m}月${t.d}日 ${pad2(t.h)}:${pad2(t.min)}`;
-}
-
-/** 角色树末端值（末端 = {value, tags} 外壳；缺键/非外壳 = undefined）。 */
-function terminalValue(tree, key) {
-  if (tree === null || typeof tree !== "object") return undefined;
-  const node = tree[key];
-  if (node === null || typeof node !== "object") return undefined;
-  return Object.hasOwn(node, "value") ? node.value : undefined;
-}
-
-/**
- * 状态面板渲染副本：角色树 timer 末端替换为结构化显示（其余字段原样 JSON——
- * characters 是单树，面板直接显示树，不再有 typed 顶层投影）。
- */
-function formatStateForPanel(data) {
-  const clone = JSON.parse(JSON.stringify(data ?? {}));
-  for (const c of Object.values(clone.characters ?? {})) {
-    const timer = terminalValue(c, "timer");
-    if (timer === undefined) continue;
-    const display = formatTimerForPanel(timer, terminalValue(c, "group"));
-    if (c.timer !== null && typeof c.timer === "object") c.timer.value = display;
-    else c.timer = display;
-  }
-  return JSON.stringify(clone, null, 2);
-}
-
-/** 按当前侧栏视图渲染 store 数据（会话未建立则保留占位提示；推送/页签切换共用）。 */
-function renderSidePanel() {
-  if (!sideOut) return;
-  if (S().runId === null) {
-    sideOut.textContent = "（数据未到——等待服务端推送）";
-    return;
-  }
-  if (sideView === "state") {
-    sideOut.textContent = formatStateForPanel({ world: S().world, characters: S().characters });
-  } else {
-    sideOut.textContent = JSON.stringify(S().events, null, 2);
-  }
-}
-
-// ---------------------------------------------------------------------------
 // store 订阅 → 重渲：snapshot/transition 进 store，
 // command_result/error 由 protocol pending 消化，流式经 protocol.onStreaming 直通。
 // ---------------------------------------------------------------------------
@@ -348,7 +284,7 @@ function onStoreChange(state, meta) {
   if (!streamView.isMounted()) return; // 模块加载早于 renderPlay 的极端时序：DOM 未建，等下次变化
   if (meta.type === "snapshot") {
     if (meta.runIdChanged) {
-      // runId 变化信号 → transient 统一 reset + 会话 modal 统一关闭（保留 sideView/pauseState）
+      // runId 变化信号 → transient 统一 reset + 会话 modal 统一关闭（保留 pauseState）
       inputView.resetTransient();
       closeSessionModals();
       queuedUpgrade = null;
@@ -358,7 +294,7 @@ function onStoreChange(state, meta) {
     streamView.clearStream(); // 全量替换：清流区后按历史重渲
     if (meta.runIdChanged) streamView.appendLine("line-info", `已载入会话（${state.runId}）`);
     if (state.history) streamView.renderHistory(state.history);
-    renderSidePanel();
+    sidePanelView.render();
     updatePermission();
     refreshSend(); // reset 清空输入不触发 oninput，手动重算发送按钮
     inputView.refreshCids();
@@ -375,7 +311,7 @@ function onStoreChange(state, meta) {
     return;
   }
   if (meta.type === "transition") {
-    renderSidePanel();
+    sidePanelView.render();
     const changed = meta.changed ?? {};
     if (changed.historyPatch) {
       // historyPatch v1 恒 replace：整段重渲（流式卡随步提交归位为历史卡）
@@ -540,20 +476,6 @@ export function renderPlay() {
   const main = el("div", "main");
   const stream = streamView.mount();
 
-  const sidepanel = el("div");
-  sidepanel.id = "sidepanel";
-  const btns = el("div", "btns");
-  for (const [cmd, label] of [["state", "状态"], ["events", "事件"]]) {
-    const b = el("button", "act", label);
-    b.onclick = () => {
-      // 侧栏只读：只切视图 + 按 store 当前权威状态渲染，不发任何命令。
-      // 尤其不能发快照查询——快照会整份替换前端状态并清空流式槽，
-      // 把正在生成的对话轮连卡片带增量一起清掉。
-      sideView = cmd;
-      renderSidePanel();
-    };
-    btns.appendChild(b);
-  }
   editStateBtn = el("button", "act", "编辑");
   editStateBtn.disabled = true;
   editStateBtn.title = "直接编辑真相层（变量 + 事件）；LLM 运行中不可用";
@@ -567,10 +489,8 @@ export function renderPlay() {
       notifyError: (text) => streamView.appendLine("line-error", text),
       confirm: (msg) => window.confirm(msg),
     }).catch((err) => streamView.appendLine("line-error", `[错误] ${err.message}`));
-  btns.appendChild(editStateBtn);
-  sideOut = el("pre", null, "（事件数据未到——等待服务端推送）");
-  sidepanel.append(btns, sideOut);
-  main.append(stream, sidepanel);
+  sidePanelView.head.appendChild(editStateBtn);
+  main.append(stream, sidePanelView.root);
 
   // 输入区（view：三块输入 + 标记 + 暂停选项）+ 输入行（停止 / 继续 / 发送，编排层）
   const inputArea = inputView.mount();

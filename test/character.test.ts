@@ -25,7 +25,6 @@ describe("角色快照隔离", () => {
     const text = renderCharacterPrompt(charHost("C1001"));
     assert.ok(text.includes("林雾"), "自身面板可见");
     assert.ok(!text.includes("周砚"), "其他角色面板被过滤");
-    assert.ok(!text.includes("world_snapshot") && !text.includes("snapshot"), "完整快照占位符已移除");
   });
 
   it("GM 面板渲染全体角色", () => {
@@ -33,13 +32,11 @@ describe("角色快照隔离", () => {
     const text = renderCharacterPrompt(host);
     assert.ok(text.includes("林雾") && text.includes("周砚"), "GM 看到全体");
   });
-  it("模板无 persona/voice/cast，固定示例含 action/inner 键", () => {
+  it("固定示例含 action/inner 键", () => {
     const catalog = loadPackPlaceholders(FACTORY_WORLD_DIR);
     const template = loadPackPrompts(FACTORY_WORLD_DIR, catalog).find((tpl) => tpl.id === "character.decision")!;
     const text = renderPrompt(template, catalog, charHost("C1001")).map((message) => message.content).join("\n");
     assert.ok(text.includes('"action"') && text.includes('"inner"'));
-    assert.ok(!text.includes("voice_anchor") && !text.includes("演员表"));
-    assert.equal("persona" in states.C1001, false);
   });
   it("未知 cid 抛错", () => assert.throws(() => charHost("C9999"), /未知角色/));
 });
