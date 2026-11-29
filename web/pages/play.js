@@ -311,7 +311,9 @@ async function refreshStatusTemplate() {
     return;
   }
   if (S().runId !== runId) return; // 晚到弃写（会话已切换）
-  statusTemplate = data ?? null;
+  // 只保留模板本体（GET 的 mode 是取数模式标记，不属于 statusbar.json）
+  statusTemplate =
+    data !== null && typeof data === "object" && data.zones !== undefined ? { zones: data.zones } : null;
   sidePanelView.render();
   bottomStatusView?.render();
 }
