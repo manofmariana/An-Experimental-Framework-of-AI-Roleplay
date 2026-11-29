@@ -7,20 +7,22 @@
  *
  * 统一处理：working set 追加（言行条目 + 标记派生的系统通知条目）、relations、普通行动
  * acted、动作标记（world.actions 动作定义在该步内结算：目标/可见性/输入/公式/effects/
- * action_used/动作通知，见 actionEffects.ts）、邀请接受/拒绝（confirm/还原 timer + 清频道）、
- * markers（gm_request/leave/contact；游离 confirm 忽略；leave 仅频道持有者可用，否则拒绝该步）。
+ * action_used/动作通知，见 actionEffects.ts）、邀请接受/拒绝（confirm/还原 timer；
+ * contact 另清频道；wake 只还原 preWake timer）、markers（gm_request/leave/contact/wake；
+ * 游离 confirm 忽略；leave 仅频道持有者可用，否则拒绝该步）。wake 不生成通知、不触发 GM。
  * 处理顺序 = relations → acted/邀请应答 → action → 其它标记。
  *
  * 规划器只变异传入的 draft（或 live）视图并返回常规 VarChange[]（StepChanges.effects
- * 段）+ 可选动作摘要；永不持久化；提交由调用方负责。
+ * 段）+ 可选动作/升级/唤醒摘要；永不持久化；提交由调用方负责。
  */
 import type { DicePort } from "../ports.js";
 import { NO_INITIATIVE_BATCH } from "../scheduler/derive.js";
 import { groupLocation } from "../scheduler/simulator.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { VarChange } from "../truth/varChanges.js";
+import { normalizeCid } from "../truth/identity.js";
 import { appendNotices, noticesOfMarkers, type ContactNoticeData } from "../truth/workingSet.js";
-import type { ActionMarker, ContactMarker, DecisionPackage, Marker } from "../types.js";
+import type { ActionMarker, ContactMarker, DecisionPackage, Marker, WakeMarker } from "../types.js";
 import { executeActionMarker, type ActionRuntime, type ActionSummary } from "./actionEffects.js";
 import { resolveContact, type ResolvedContact } from "./contactEffects.js";
 import {
@@ -43,11 +45,21 @@ import {
 
 /** 邀请应答上下文（重放输入：正常步来自调度派生，编辑重放来自 result 里保留的 invitation 记录）。 */
 export interface ActorInvitationContext {
+  /** contact = 联系邀请；wake = 同地唤醒（缺省兼容旧档 = contact） */
+  kind?: "contact" | "wake";
   contactSeq: number;
   inviter: string;
-  /** 邀请者使用的工具名（频道与通知的途径字段；非数字频道） */
+  /** 邀请者使用的工具名（频道与通知的途径字段；wake 无工具） */
   tool: string;
+  /** 应答前 timer：contact = 邀请前值；wake = 唤醒前值（preWakeTimer） */
   preInviteTimer: number | null;
+}
+
+/** 唤醒效应摘要（step result.wake 的数据源；投影重建据此拿回 preWakeTimer）。 */
+export interface WakeOutcome {
+  target: string;
+  /** 唤醒前 timer（拒绝时还原） */
+  preWakeTimer: number | null;
 }
 
 export interface ActorDecisionContext {
@@ -73,6 +85,40 @@ export interface StepEffects {
   action?: ActionSummary;
   /** 升级摘要（step result.upgrade 的数据源；无 upgrade 标记时省略）。 */
   upgrade?: UpgradeSummary;
+  /** 唤醒摘要（step result.wake 的数据源；无 wake 标记时省略）。 */
+  wake?: WakeOutcome[];
+}
+
+/**
+ * 唤醒目标校验（纯逻辑，仅读角色/时钟）：目标存在、非自己、与行动者同地、
+ * 后台（timer === null 或 timer > clock）、不在行动者当前组、无频道。
+ * 非法抛明确错误（整步拒绝）；返回唤醒前 timer 供拒绝还原。
+ */
+export function resolveWakeTarget(truth: TruthStores, actor: string, rawTarget: string): WakeOutcome {
+  const target = normalizeCid(rawTarget);
+  const all = truth.characters.all();
+  const actorState = all[actor];
+  if (actorState === undefined) throw new Error(`wake 行动者 @${actor} 不存在：拒绝该步`);
+  if (target === actor) throw new Error("wake 不能以自己为目标：拒绝该步");
+  const targetState = all[target];
+  if (targetState === undefined) throw new Error(`wake 目标 @${target} 不存在：拒绝该步`);
+  if (targetState.location.name !== actorState.location.name) {
+    throw new Error(
+      `wake 目标 @${target} 不在同一地点（你在「${actorState.location.name}」，目标在「${targetState.location.name}」）：拒绝该步`,
+    );
+  }
+  const clock = truth.world.clock;
+  if (!(targetState.timer === null || targetState.timer > clock)) {
+    throw new Error(`wake 目标 @${target} 不在后台（timer=${String(targetState.timer)}）：拒绝该步`);
+  }
+  // group=0 是单人组：两个单人各是独立组，不算"在当前组"
+  if (actorState.group !== 0 && targetState.group === actorState.group) {
+    throw new Error(`wake 目标 @${target} 已在你的当前组（group=${actorState.group}）：拒绝该步`);
+  }
+  if (targetState.channel !== null) {
+    throw new Error(`wake 目标 @${target} 正在远程通话（持有频道 ${targetState.channel}），不能被唤醒：拒绝该步`);
+  }
+  return { target, preWakeTimer: targetState.timer };
 }
 
 /** 立 GM 立即激活触发（gm_request/contact 共用）：记录触发批（角色先攻值；批完成判定见 deriveNext）。 */
@@ -96,6 +142,7 @@ function applyMarkers(
   markers: Marker[],
   rollDice: DicePort,
   contacts: ReadonlyMap<ContactMarker, ResolvedContact>,
+  wakes: ReadonlyMap<WakeMarker, WakeOutcome>,
 ): VarChange[] {
   const changes: VarChange[] = [];
   for (const marker of markers) {
@@ -166,6 +213,16 @@ function applyMarkers(
       }
       case "confirm":
         break; // 仅在邀请应答步生效（applyInvitationAnswer）
+      case "wake": {
+        // 唤醒：目标 timer 归当前时钟（立即到期进入应答），group/频道/acted 全部不动；
+        // 不触发 GM、不生成通知。应答由邀请投影（wake 记录）驱动
+        const resolved = wakes.get(marker);
+        if (resolved === undefined) {
+          throw new Error(`wake 标记缺少解析结果（@${marker.target}）：拒绝该步`);
+        }
+        changes.push(...truth.characters.setVars(resolved.target, { timer: truth.world.clock }));
+        break;
+      }
       case "action":
         break; // 动作在 applyActionMarker 中结算（本函数只处理其它标记）
     }
@@ -173,7 +230,7 @@ function applyMarkers(
   return changes;
 }
 
-/** 邀请应答分派：有 confirm 标记 → 接受入组；否则拒绝（timer 还原 + 清频道）。 */
+/** 邀请应答分派：有 confirm 标记 → 接受入组；否则拒绝（contact 还原 timer + 清频道；wake 只还原 timer）。 */
 function applyInvitationAnswer(
   truth: TruthStores,
   cid: string,
@@ -184,13 +241,24 @@ function applyInvitationAnswer(
   const accepted = (pkg.markers ?? []).some((m) => m.type === "confirm");
   return accepted
     ? applyConfirm(truth, cid, invitation.contactSeq, rollDice)
-    : applyReject(truth, cid, invitation.preInviteTimer);
+    : applyReject(truth, cid, invitation);
 }
 
-/** 拒绝：timer 自动还原为邀请前值（应答步 setup 的 before）+ 清频道（含角色/方法）；全体持有者因此同地 → 频道自动清除。 */
-function applyReject(truth: TruthStores, cid: string, preTimer: number | null): VarChange[] {
+/**
+ * 拒绝。
+ * contact：timer 自动还原为邀请前值（应答步 setup 的 before）+ 清频道（含角色/方法）；
+ * 全体持有者因此同地 → 频道自动清除。
+ * wake：只还原 preWake timer，group 不变；wake 从不碰频道，因此不做频道清理。
+ * 目标从后台被叫醒，拒绝后回到后台（应答步若曾因到期被置为前台，在此复位）。
+ */
+function applyReject(truth: TruthStores, cid: string, invitation: ActorInvitationContext): VarChange[] {
+  if (invitation.kind === "wake") {
+    const changes = truth.characters.setVars(cid, { timer: invitation.preInviteTimer });
+    changes.push(...setAppearance(truth, cid, false));
+    return changes;
+  }
   const changes = truth.characters.setVars(cid, {
-    timer: preTimer,
+    timer: invitation.preInviteTimer,
     channel: null,
     channel_role: null,
     channel_methods: [],
@@ -259,11 +327,16 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
   // contact 校验/解析必须先于通知生成：非法联系在此抛错，整步拒绝且不留工作集通知
   const resolvedContacts = new Map<ContactMarker, ResolvedContact>();
   const noticeContacts = new Map<Marker, ContactNoticeData>();
+  const resolvedWakes = new Map<WakeMarker, WakeOutcome>();
   for (const marker of otherMarkers) {
-    if (marker.type !== "contact") continue;
-    const resolved = resolveContact(draft, ctx.cid, marker);
-    resolvedContacts.set(marker, resolved);
-    noticeContacts.set(marker, { targets: resolved.targets, methods: resolved.methods });
+    if (marker.type === "contact") {
+      const resolved = resolveContact(draft, ctx.cid, marker);
+      resolvedContacts.set(marker, resolved);
+      noticeContacts.set(marker, { targets: resolved.targets, methods: resolved.methods });
+    } else if (marker.type === "wake") {
+      // 唤醒校验同样先于工作集写入：非法唤醒整步拒绝、不留任何条目
+      resolvedWakes.set(marker, resolveWakeTarget(draft, ctx.cid, marker.target));
+    }
   }
   // 决策入工作集 + 非动作标记派生的系统通知条目（纯函数镜像；同 type 固定 ID 复用，
   // 后来者居上）。动作通知由 action 结算追加（id 按 actor 区分）。
@@ -320,10 +393,12 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
     changes.push(...result.changes);
     action = result.action;
   }
-  changes.push(...applyMarkers(draft, ctx.cid, otherMarkers, ctx.rollDice, resolvedContacts));
+  changes.push(...applyMarkers(draft, ctx.cid, otherMarkers, ctx.rollDice, resolvedContacts, resolvedWakes));
+  const wake = [...resolvedWakes.values()];
   return {
     changes,
     ...(action === undefined ? {} : { action }),
     ...(upgrade === undefined ? {} : { upgrade }),
+    ...(wake.length === 0 ? {} : { wake }),
   };
 }

@@ -12,11 +12,12 @@
  */
 
 /** 与 action 互斥的标记类型（action 只能与 gm_request 共存）。 */
-export const ACTION_CONFLICT_MARKER_TYPES = ["leave", "contact", "confirm"];
+export const ACTION_CONFLICT_MARKER_TYPES = ["leave", "contact", "wake", "confirm"];
 
 const CONFLICT_MARKER_LABELS = {
   leave: "挂断",
   contact: "联系",
+  wake: "唤醒",
   confirm: "确认",
 };
 

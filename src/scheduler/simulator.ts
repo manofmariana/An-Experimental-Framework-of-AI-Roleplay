@@ -18,7 +18,7 @@ export interface SimChar {
   group: number;
   location: { name: string };
   isPlayer: boolean;
-  /** 最近先攻结果；组编号变化即重置（归 0 除外，留待召回复用）。两末端值独立可 null。 */
+  /** 最近先攻结果；组编号变化即重置（归 0 除外，留待重新入组复用）。两末端值独立可 null。 */
   initiative: { value: number | null; group: number | null } | null;
   /** 频道变量（跨地点联系"通话中"标识；null = 无） */
   channel: number | null;

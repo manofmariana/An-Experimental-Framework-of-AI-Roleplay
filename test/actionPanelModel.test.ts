@@ -107,12 +107,12 @@ describe("actionPanelAvailability（禁用原因）", () => {
 });
 
 describe("标记互斥（action 只能与 gm_request 共存）", () => {
-  it("冲突识别：leave/contact/confirm；gm_request 不冲突", () => {
+  it("冲突识别：leave/contact/wake/confirm；gm_request 不冲突", () => {
     assert.deepEqual(actionConflictMarkers([{ type: "gm_request" }]), []);
     assert.deepEqual(actionConflictMarkers([]), []);
     assert.deepEqual(
-      actionConflictMarkers([{ type: "leave" }, { type: "contact" }, { type: "confirm" }]),
-      ["leave", "contact", "confirm"],
+      actionConflictMarkers([{ type: "leave" }, { type: "contact" }, { type: "wake" }, { type: "confirm" }]),
+      ["leave", "contact", "wake", "confirm"],
     );
   });
 

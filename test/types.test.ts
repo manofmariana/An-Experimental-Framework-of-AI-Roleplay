@@ -51,14 +51,15 @@ describe("AdjudicationPackageSchema", () => {
   });
 });
 
-describe("MarkerSchema（五种标记）", () => {
+describe("MarkerSchema（六种标记）", () => {
   const base = { action: "x", inner: "x" };
 
-  it("五种标记各自合法；markers 可省略", () => {
+  it("六种标记各自合法；markers 可省略", () => {
     for (const marker of [
       { type: "gm_request" },
       { type: "leave" },
       { type: "contact", tool: "电话", targets: ["C1001", "@C1002"] },
+      { type: "wake", target: "C1002" },
       { type: "confirm" },
       { type: "action", action: "攻击", targetIds: ["C1001", "@C1002"] },
     ]) {
@@ -91,7 +92,22 @@ describe("MarkerSchema（五种标记）", () => {
     for (const target of ["C", "C-1", "C01", "player", "@C1x", "c1001"]) {
       assert.throws(() => MarkerSchema.parse({ type: "action", action: "攻击", targetIds: [target] }));
       assert.throws(() => MarkerSchema.parse({ type: "contact", tool: "电话", targets: [target] }));
+      assert.throws(() => MarkerSchema.parse({ type: "wake", target }));
     }
+  });
+
+  it("wake：单目标严格 CID、至多一个、多余字段拒绝", () => {
+    assert.deepEqual(MarkerSchema.parse({ type: "wake", target: "@C1002" }), { type: "wake", target: "@C1002" });
+    assert.throws(() => MarkerSchema.parse({ type: "wake", target: ["C1001"] }));
+    assert.throws(() => MarkerSchema.parse({ type: "wake", target: "C1001", tool: "电话" }));
+    assert.throws(
+      () =>
+        DecisionPackageSchema.parse({
+          ...base,
+          markers: [{ type: "wake", target: "C1001" }, { type: "wake", target: "C1002" }],
+        }),
+      /wake 标记至多一个/,
+    );
   });
 
   it("contact 必须含非空工具名与至少一个目标；空 markers 数组拒绝", () => {
@@ -135,7 +151,7 @@ describe("ActionMarker（动作标记）", () => {
     );
   });
 
-  it("action 只能与 gm_request 共存（与 leave/contact/confirm 同现即拒）", () => {
+  it("action 只能与 gm_request 共存（与 leave/contact/wake/confirm 同现即拒）", () => {
     assert.doesNotThrow(() =>
       DecisionPackageSchema.parse({
         ...base,
@@ -146,6 +162,7 @@ describe("ActionMarker（动作标记）", () => {
       { type: "leave" },
       { type: "confirm" },
       { type: "contact", tool: "电话", targets: ["C1001"] },
+      { type: "wake", target: "C1001" },
     ]) {
       assert.throws(
         () => DecisionPackageSchema.parse({ ...base, markers: [actionMarker, conflicting] }),

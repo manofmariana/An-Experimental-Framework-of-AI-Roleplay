@@ -56,6 +56,8 @@ export const ASSEMBLED_SOURCES = [
   "contacts",
   "channel_actions",
   "incoming_contact",
+  "incoming_wake",
+  "wake_candidates",
   "timers",
   "fortune",
   "gm_event",

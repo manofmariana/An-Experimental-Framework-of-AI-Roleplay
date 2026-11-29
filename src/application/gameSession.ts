@@ -43,6 +43,7 @@ import {
   selectFront,
   type DerivedPhase,
   type NextCommand,
+  type PendingInvitationView,
   type SchedulerCharacter,
   type SchedulerSnapshot,
 } from "../scheduler/derive.js";
@@ -512,20 +513,34 @@ export class GameSession {
   /**
    * 提交步 → 邀请投影步视图（kind/seq/decision.markers/invitation.accepted 显式构造）。
    * player 步转写为 character:<playerCid>（投影无 player 概念）；
-   * accepted = decision.markers 有无 confirm。
+   * accepted = decision.markers 有无 confirm；wake 标记附带该步 result.wake 记下的
+   * preWakeTimer（拒绝还原依据；投影重建逐字节同源）。
    */
   private invitationStepView(truth: TruthStores, seq: number, kind: string, result: unknown): InvitationStepView {
-    const r = result as { decision?: DecisionPackage; invitation?: { contactSeq: number } } | null;
+    const r = result as {
+      decision?: DecisionPackage;
+      invitation?: { contactSeq: number };
+      wake?: { target: string; preWakeTimer: number | null }[];
+    } | null;
     const view: InvitationStepView = {
       seq,
       kind: kind === "player" ? `character:${this.playerCid(truth)}` : kind,
     };
     const markers = r?.decision?.markers;
     if (markers !== undefined && markers.length > 0) {
+      const preWakeTimers = new Map((r?.wake ?? []).map((w) => [normalizeCid(w.target), w.preWakeTimer]));
       // contact 目标归一化（CID_PATTERN 允许 @ 前缀，落库一律去 @；与原 derivePendingInvitee 同口径）
-      view.decisionMarkers = markers.map((m) =>
-        m.type === "contact" ? { type: m.type, tool: m.tool, targets: m.targets.map(normalizeCid) } : m,
-      );
+      view.decisionMarkers = markers.map((m) => {
+        if (m.type === "contact") return { type: m.type, tool: m.tool, targets: m.targets.map(normalizeCid) };
+        if (m.type === "wake") {
+          const target = normalizeCid(m.target);
+          const preWakeTimer = preWakeTimers.get(target);
+          return preWakeTimer === undefined
+            ? { type: m.type, target }
+            : { type: m.type, target, preWakeTimer };
+        }
+        return m;
+      });
     }
     if (r?.invitation !== undefined) {
       view.invitation = {
@@ -580,7 +595,7 @@ export class GameSession {
       gmTriggerBatch: counters.gm_trigger_batch,
       lastStepKind: last?.kind ?? null,
       lastGmNarrativity: lastGmPkg?.narrativity ?? null,
-      pendingInvitation: sel === null ? null : this.invitations.nextPending(sel.front, chars),
+      pendingInvitation: sel === null ? null : this.invitations.nextPending(sel.front, chars, clock),
     };
   }
 
@@ -992,14 +1007,22 @@ export class GameSession {
   private invitationCtx(
     truth: TruthStores,
     cid: string,
-    invitation: { contactSeq: number; inviter: string; tool: string } | undefined,
+    invitation: PendingInvitationView | undefined,
   ): ActorInvitationContext | undefined {
     if (invitation === undefined) return undefined;
+    const kind = invitation.kind;
     return {
+      kind,
       contactSeq: invitation.contactSeq,
       inviter: invitation.inviter,
       tool: invitation.tool,
-      preInviteTimer: truth.characters.get(cid).timer,
+      // wake 的 timer 已被唤醒步改成当前时钟，还原值来自邀请投影记下的 preWakeTimer
+      preInviteTimer:
+        kind === "wake"
+          ? invitation.preWakeTimer !== undefined
+            ? invitation.preWakeTimer
+            : truth.characters.get(cid).timer
+          : truth.characters.get(cid).timer,
     };
   }
 
@@ -1027,6 +1050,7 @@ export class GameSession {
           ...(invitation !== undefined ? { invitation } : {}),
           ...(effects.action !== undefined ? { action: effects.action } : {}),
           ...(effects.upgrade !== undefined ? { upgrade: effects.upgrade } : {}),
+          ...(effects.wake !== undefined ? { wake: effects.wake } : {}),
         },
         { setup, effects: effects.changes },
       );
@@ -1109,7 +1133,7 @@ export class GameSession {
         truth,
         proseWindowTurns: this.proseWindowTurns,
         ...(invitation !== undefined
-          ? { invitation: { inviter: invitation.inviter, tool: invitation.tool } }
+          ? { invitation: { kind: invitation.kind ?? "contact", inviter: invitation.inviter, tool: invitation.tool } }
           : {}),
       },
     );
@@ -1142,6 +1166,7 @@ export class GameSession {
           ...(invitation !== undefined ? { invitation } : {}),
           ...(effects.action !== undefined ? { action: effects.action } : {}),
           ...(effects.upgrade !== undefined ? { upgrade: effects.upgrade } : {}),
+          ...(effects.wake !== undefined ? { wake: effects.wake } : {}),
         },
         { setup, effects: effects.changes },
       );
@@ -1771,6 +1796,8 @@ export class GameSession {
         ...(effects.action !== undefined ? { action: effects.action } : {}),
         // 升级标记（若有）随重投重新结算；已有子对话与选中技能原样保留（不重跑）
         ...(keptUpgrade !== undefined ? { upgrade: keptUpgrade } : {}),
+        // 唤醒标记（若有）随重投重新结算；preWakeTimer 随新 effects 一并留存
+        ...(effects.wake !== undefined ? { wake: effects.wake } : {}),
       };
       edited.changes = { setup, effects: effects.changes };
       draft.sys.setPipeline({ current: edited });
@@ -2187,7 +2214,7 @@ export class GameSession {
     if (payload.characters !== undefined) {
       editChanges.push(...diffStateTrees(this.characters.trees(), draft.characters.trees(), "characters"));
     }
-    // 直编只改变量不跑组派生：提交前对 draft 重派生编组（与 GM 步/开局/召回同一通道，
+    // 直编只改变量不跑组派生：提交前对 draft 重派生编组（与 GM 步/开局同一通道，
     // 保稳幂等——组未变则零变更零补投），直编对齐 timer 后立即并组；派生变更并入同一次 commit
     editChanges.push(...rederiveGroups(draft, this.rollDice));
     this.mergeDirectEditChanges(draft, editChanges);

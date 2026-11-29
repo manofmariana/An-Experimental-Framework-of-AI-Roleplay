@@ -83,6 +83,7 @@
   "application": [
     "test/loopSchedule.test.ts",
     "test/invitationFlow.test.ts",
+    "test/wakeFlow.test.ts",
     "test/directEdit.test.ts",
     "test/commitExecutor.test.ts",
     "test/editMarkers.test.ts",

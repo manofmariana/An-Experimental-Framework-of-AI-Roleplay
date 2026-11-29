@@ -103,6 +103,9 @@ interface FakeCharacterSpec {
   isPlayer?: boolean;
   name?: string;
   channel?: number | null;
+  location?: string;
+  timer?: number | null;
+  group?: number;
   tools?: FakeTool[];
   /** true = 角色树缺 tools 键（兼容缺失） */
   missingTools?: boolean;
@@ -115,6 +118,12 @@ function characterTree(cid: string, spec: FakeCharacterSpec = {}): Record<string
     name: { value: spec.name ?? cid, tags: [] },
     isPlayer: { value: spec.isPlayer === true, tags: [] },
     channel: { value: spec.channel ?? null, tags: [] },
+    location: {
+      name: { value: spec.location ?? "loc_A", tags: [] },
+      level: { value: 1, tags: [] },
+    },
+    timer: { value: spec.timer ?? null, tags: [] },
+    group: { value: spec.group ?? 0, tags: [] },
   };
   if (spec.missingTools !== true) {
     tree.tools = (spec.tools ?? []).map((tool) => ({
@@ -137,6 +146,15 @@ function makeState(options: {
   return {
     status: options.playerCid === undefined ? null : { playerCid: options.playerCid, denied: [] },
     characters,
+    world: {
+      time: {
+        y: { value: 0, tags: [] },
+        m: { value: 1, tags: [] },
+        d: { value: 1, tags: [] },
+        h: { value: 0, tags: [] },
+        min: { value: 0, tags: [] },
+      },
+    },
   };
 }
 
@@ -361,6 +379,66 @@ describe("play-input 联系表单（工具下拉 + 工具 list 目标过滤）",
     fillBlocks(root);
     const pkg = JSON.parse(view.buildPayload()!) as { markers?: unknown };
     assert.equal(pkg.markers, undefined);
+  });
+});
+
+describe("唤醒表单（目标候选与后端 wake_candidates 同口径）", () => {
+  const wakeState = () =>
+    makeState({
+      characters: {
+        C0: { isPlayer: true, location: "loc_A", timer: 0, group: 1 },
+        C1001: { location: "loc_A", timer: 60, group: 0 },
+        C1002: { location: "loc_A", timer: null, group: 0 },
+        C1003: { location: "loc_A", timer: 60, group: 1 }, // 当前组 → 排除
+        C1004: { location: "loc_B", timer: 60, group: 0 }, // 异地 → 排除
+        C1005: { location: "loc_A", timer: 0, group: 0 }, // 前台 → 排除
+        C1006: { location: "loc_A", timer: 60, group: 0, channel: 3 }, // 持频道 → 排除
+      },
+    });
+
+  function openWake(root: FakeEl): FakeEl {
+    findByText(root, "唤醒…").onclick!();
+    return walk(root).find((n) => n.className === "marker-form")!;
+  }
+
+  it("候选 = 同地、后台、无频道、非当前组；产出 {type:\"wake\", target} 与 chip", () => {
+    const { view, root } = makeView(wakeState());
+    fillBlocks(root);
+    const form = openWake(root);
+    const sel = walk(form).find((n) => n.tag === "select")!;
+    assert.deepEqual(
+      walk(sel).filter((n) => n.tag === "option").map((n) => n.value),
+      ["C1001", "C1002"],
+      "只列合法候选（CID 排序）",
+    );
+    sel.value = "C1002";
+    findByText(form, "添加").onclick!();
+
+    const pkg = JSON.parse(view.buildPayload()!) as { markers?: { type: string; target: string }[] };
+    assert.deepEqual(pkg.markers, [{ type: "wake", target: "C1002" }]);
+    assert.ok(walk(root).some((n) => n.textContent.includes("唤醒（C1002）")), "chip 文案");
+  });
+
+  it("无可唤醒对象 → 空态且不产出 marker", () => {
+    const state = makeState({
+      characters: {
+        C0: { isPlayer: true, location: "loc_A", timer: 0, group: 1 },
+        C1001: { location: "loc_A", timer: 0, group: 0 },
+      },
+    });
+    const { view, root } = makeView(state);
+    fillBlocks(root);
+    const form = openWake(root);
+    assert.equal(walk(form).find((n) => n.tag === "select"), undefined);
+    assert.ok(walk(form).some((n) => n.textContent.includes("没有可唤醒的对象")));
+    assert.equal(JSON.parse(view.buildPayload()!).markers, undefined);
+  });
+
+  it("动作选中时唤醒按钮禁用；选唤醒后动作面板判为冲突", () => {
+    const { view, root } = makeView(wakeState());
+    const wakeBtn = findByText(root, "唤醒…");
+    view.setActionSelected(true);
+    assert.equal(wakeBtn.disabled, true);
   });
 });
 

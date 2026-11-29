@@ -122,6 +122,31 @@
       }
     ]
   },
+  "incoming_wake": {
+    "description": "待答唤醒通知（唤醒者 + 接受进组/拒绝保持原组原 timer 的方式；仅 wake 应答步注入）",
+    "source": "incoming_wake",
+    "segments": [
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "{incoming_wake.content}"
+        }
+      }
+    ]
+  },
+  "wake_candidates": {
+    "description": "可唤醒对象列表（同地点、后台、无频道、不在当前组的角色；仅角色读者）",
+    "source": "wake_candidates",
+    "segments": [
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "{wake_candidates.content}"
+        },
+        "separator": "\n"
+      }
+    ]
+  },
   "timers": {
     "description": "各角色 timer 剩余时间",
     "source": "timers",

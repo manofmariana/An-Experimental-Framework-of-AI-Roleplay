@@ -86,8 +86,8 @@ import { playableCharacters, simCharsOf } from "./scheduleEffects.js";
 export interface ProjectionInput {
   truth: TruthStores;
   proseWindowTurns: number;
-  /** 邀请应答激活的待答邀请（incoming_contact 注入；character 读者；常规激活省略） */
-  invitation?: { inviter: string; tool: string } | undefined;
+  /** 邀请应答激活的待答邀请（incoming_contact/incoming_wake 注入；character 读者；常规激活省略） */
+  invitation?: { kind?: "contact" | "wake"; inviter: string; tool: string } | undefined;
   /** 本轮待裁决言行（GM 读者 working_set；无读者过滤 renderScene 产出） */
   sceneText?: string | undefined;
   /** 本轮行动者 → 行动时所在组（GM 读者 prose_window 连续场景滑窗过滤输入） */
@@ -443,11 +443,36 @@ class Projection implements RenderHost {
       }
       case "incoming_contact": {
         if (reader.kind !== "character" || input.invitation == null) return [];
+        if (input.invitation.kind === "wake") return [];
         return [
           e(
             `@${input.invitation.inviter} 正在通过「${input.invitation.tool}」联系你。接受：输出 {"type":"confirm"} 标记（本轮输出即你的首轮回复）；拒绝：不立标记，在 dialogue 或 action 中说明理由`,
           ),
         ];
+      }
+      case "incoming_wake": {
+        if (reader.kind !== "character" || input.invitation?.kind !== "wake") return [];
+        return [
+          e(
+            `@${input.invitation.inviter} 想唤醒你。接受：输出 {"type":"confirm"} 标记进入对方组；拒绝：不立标记，保持原组与原 timer，在 dialogue 或 action 中说明理由`,
+          ),
+        ];
+      }
+      case "wake_candidates": {
+        // 同地点、后台、无频道、不在你当前组的角色（wake 合法目标的唯一候选面）
+        if (reader.kind !== "character") return [];
+        const self = this.self();
+        const clock = truth.world.clock;
+        return this.sortedStates()
+          .filter(
+            ([cid, state]) =>
+              cid !== reader.cid &&
+              state.location.name === self.location.name &&
+              state.channel === null &&
+              (state.timer === null || state.timer > clock) &&
+              (self.group === 0 || state.group !== self.group),
+          )
+          .map(([cid, state]) => e(`- @${cid}（${state.name}）`, { owner: cid }));
       }
       case "timers": {
         if (reader.kind !== "gm") return [];

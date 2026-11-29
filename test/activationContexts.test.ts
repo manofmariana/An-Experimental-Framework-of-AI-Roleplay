@@ -201,6 +201,97 @@ describe("activationContexts（内容源投影层）", () => {
   });
 });
 
+describe("wake_candidates / incoming_wake 源", () => {
+  const states = (): Record<string, CharacterState> => ({
+    C0: buildCharacterState({ cid: "C0", name: "玩家", isPlayer: true, timer: 0, group: 1, location: { name: "loc_A", level: 1 } }),
+    C1001: buildCharacterState({
+      cid: "C1001",
+      name: "林雾",
+      timer: 0,
+      group: 1,
+      location: { name: "loc_A", level: 1 },
+    }),
+    C1002: buildCharacterState({ cid: "C1002", name: "周砚", timer: 60, group: 0, location: { name: "loc_A", level: 1 } }),
+    C1003: buildCharacterState({ cid: "C1003", name: "休眠者", timer: null, group: 0, location: { name: "loc_A", level: 1 } }),
+    C1004: buildCharacterState({ cid: "C1004", name: "同组", timer: 60, group: 1, location: { name: "loc_A", level: 1 } }),
+    C1005: buildCharacterState({ cid: "C1005", name: "异地", timer: 60, group: 0, location: { name: "loc_B", level: 1 } }),
+    C1006: buildCharacterState({
+      cid: "C1006",
+      name: "通话中",
+      timer: 60,
+      group: 0,
+      channel: 3,
+      location: { name: "loc_A", level: 1 },
+    }),
+    C1007: buildCharacterState({ cid: "C1007", name: "前台", timer: 0, group: 0, location: { name: "loc_A", level: 1 } }),
+  });
+
+  it("wake_candidates：仅同地、后台、无频道、非当前组；owner = 候选 cid；GM/正文恒空", () => {
+    const truth = buildTruthStores({ characters: states() });
+    const entries = new ProjectionBuilder()
+      .for({ kind: "character", cid: "C1001" }, { truth, proseWindowTurns: 5 })
+      .entries("wake_candidates");
+    assert.deepEqual(
+      entries.map((entry) => entry.content),
+      ["- @C1002（周砚）", "- @C1003（休眠者）"],
+    );
+    assert.deepEqual(entries.map((entry) => entry.owner), ["C1002", "C1003"]);
+    assert.deepEqual(
+      new ProjectionBuilder().for({ kind: "gm" }, { truth, proseWindowTurns: 5 }).entries("wake_candidates"),
+      [],
+    );
+    assert.deepEqual(
+      new ProjectionBuilder().for({ kind: "prose" }, { truth, proseWindowTurns: 5 }).entries("wake_candidates"),
+      [],
+    );
+  });
+
+  it("incoming_wake：仅 wake 应答步 + 角色读者；文案给接受/拒绝方式", () => {
+    const truth = buildTruthStores({ characters: states() });
+    const builder = new ProjectionBuilder();
+    const wake = builder
+      .for({ kind: "character", cid: "C1002" }, {
+        truth,
+        proseWindowTurns: 5,
+        invitation: { kind: "wake", inviter: "C1001", tool: "" },
+      })
+      .entries("incoming_wake");
+    assert.equal(wake.length, 1);
+    assert.match(wake[0]!.content, /@C1001 想唤醒你/);
+    assert.match(wake[0]!.content, /confirm/);
+    assert.match(wake[0]!.content, /原组与原 timer/);
+    assert.deepEqual(
+      builder
+        .for({ kind: "character", cid: "C1002" }, {
+          truth,
+          proseWindowTurns: 5,
+          invitation: { kind: "contact", inviter: "C1001", tool: "电话" },
+        })
+        .entries("incoming_wake"),
+      [],
+      "contact 应答步不注入 wake 通知",
+    );
+    assert.deepEqual(
+      builder
+        .for({ kind: "gm" }, { truth, proseWindowTurns: 5, invitation: { kind: "wake", inviter: "C1001", tool: "" } })
+        .entries("incoming_wake"),
+      [],
+      "GM 不注入",
+    );
+    assert.deepEqual(
+      builder
+        .for({ kind: "character", cid: "C1002" }, {
+          truth,
+          proseWindowTurns: 5,
+          invitation: { kind: "wake", inviter: "C1001", tool: "" },
+        })
+        .entries("incoming_contact"),
+      [],
+      "wake 应答步不重复注入 contact 通知",
+    );
+  });
+});
+
 describe("character_tools 源（角色自身联系方式工具）", () => {
   const statesOf = (tools: CharacterState["tools"]): Record<string, CharacterState> => ({
     C0: buildCharacterState({ isPlayer: true }),

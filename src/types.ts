@@ -134,7 +134,7 @@ export function minutesToText(minutes: number): string {
 // 标记（Marker）与结构化先攻
 // ---------------------------------------------------------------------------
 
-/** 最近先攻结果（角色变量）：{先攻值, 组编号}；组编号变化即重置（归 0 除外，留待召回复用）。 */
+/** 最近先攻结果（角色变量）：{先攻值, 组编号}；组编号变化即重置（归 0 除外，留待重新入组复用）。 */
 export const InitiativeSchema = z.object({
   value: z.number(),
   group: z.number(),
@@ -225,9 +225,23 @@ export const ContactMarkerSchema = z
 export type ContactMarker = z.infer<typeof ContactMarkerSchema>;
 
 /**
+ * 唤醒标记：把同地点、后台、无频道、不在你当前组的角色叫醒进入接受/拒绝。
+ * 程序在标记生效时把目标 timer 归当前时钟（立即到期），不改变 group、不触发 GM、
+ * 不分配频道；目标随后按邀请应答流程确认（并入你的组）或拒绝（恢复原 group/timer）。
+ * 每步至多一个。
+ */
+export const WakeMarkerSchema = z
+  .object({
+    type: z.literal("wake"),
+    target: z.string().regex(CID_PATTERN),
+  })
+  .strict();
+export type WakeMarker = z.infer<typeof WakeMarkerSchema>;
+
+/**
  * 标记：角色/玩家输出中的结构化指令位（DecisionPackage 可选 markers 数组）。
  * 标记本身即抛、不直入工作集；程序在消费点为 gm_request/leave/contact/action
- * 生成系统通知条目入工作集（注入镜像，confirm 是应答本身不生成）。
+ * 生成系统通知条目入工作集（注入镜像，confirm 是应答本身、wake 不生成）。
  */
 export const MarkerSchema = z.discriminatedUnion("type", [
   /** GM 请求：同先攻批全员行动完后 GM 立即激活（与 leave 互斥） */
@@ -235,6 +249,7 @@ export const MarkerSchema = z.discriminatedUnion("type", [
   /** 挂断：仅频道持有者可用；清除频道并按本地/异地处理组与计时器（不触发 GM） */
   z.object({ type: z.literal("leave") }).strict(),
   ContactMarkerSchema,
+  WakeMarkerSchema,
   /** 确认：被邀请者接受邀请（+ 首轮回复）；拒绝则不立此标记 */
   z.object({ type: z.literal("confirm") }).strict(),
   ActionMarkerSchema,
@@ -284,6 +299,8 @@ export const DecisionPackageSchema = z.object({
 }, { message: "gm_request 与 leave 标记互斥（二选一）" }).refine((pkg) => {
   return (pkg.markers ?? []).filter((m) => m.type === "action").length <= 1;
 }, { message: "action 标记至多一个" }).refine((pkg) => {
+  return (pkg.markers ?? []).filter((m) => m.type === "wake").length <= 1;
+}, { message: "wake 标记至多一个" }).refine((pkg) => {
   const upgrades = (pkg.markers ?? []).filter((m) => m.type === "upgrade");
   if (upgrades.length > 1) return false;
   const targets = upgrades.flatMap((m) => m.allocations.map((a) => a.target));

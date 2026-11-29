@@ -49,6 +49,7 @@ function snap(
 
 const NO_SETUP: ScheduleSetup = { actedClears: [], cycleIncrement: false, foreground: [] };
 const invitation = (target: string): PendingInvitationView => ({
+  kind: "contact",
   contactSeq: 1,
   inviter: "C1001",
   tool: "电话",

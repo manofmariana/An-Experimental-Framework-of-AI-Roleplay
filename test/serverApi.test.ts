@@ -240,7 +240,7 @@ describe("prompts API（提示词模板端点的纯逻辑）", () => {
     const keys = catalog.map((p) => p.key);
     for (const k of [
       "lore", "events", "current_scene", "prose_window", "last_prose",
-      "time", "cast", "contacts", "channel_actions", "character_tools", "incoming_contact", "timers", "fortune",
+      "time", "cast", "contacts", "channel_actions", "character_tools", "incoming_contact", "incoming_wake", "wake_candidates", "timers", "fortune",
       "gm_event", "target_group", "group_members", "character_panel", "character_items",
       "character_relations", "action_catalog",
       "long_term_memory", "self_name", "self_location", "present_cid",
@@ -260,6 +260,9 @@ describe("prompts API（提示词模板端点的纯逻辑）", () => {
     assert.equal(catalog.find((p) => p.key === "channel_actions")?.source, "channel_actions");
     // 新增程序组装源 character_tools（角色自身 tools 的 name/methods/list）
     assert.equal(catalog.find((p) => p.key === "character_tools")?.source, "character_tools");
+    // 唤醒两源：待答唤醒通知 + 可唤醒对象候选
+    assert.equal(catalog.find((p) => p.key === "incoming_wake")?.source, "incoming_wake");
+    assert.equal(catalog.find((p) => p.key === "wake_candidates")?.source, "wake_candidates");
   });
 
   it("validatePromptPayload：合法通过；未知占位符列出名字；id 不符拒绝", () => {

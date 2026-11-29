@@ -264,6 +264,8 @@ export function noticesOfMarkers(
       }
       case "confirm":
         break; // 应答本身，不生成通知
+      case "wake":
+        break; // 唤醒是即时调度作用（目标进入应答），不生成通知
       case "action":
         break; // 动作通知由结算层生成（文案需演员名/目标名，id 按 actor 区分）
     }

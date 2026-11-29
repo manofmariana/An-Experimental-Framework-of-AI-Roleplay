@@ -12,6 +12,9 @@
  * 选中工具 list 内的 knownChars（排除自己），产出 {type:"contact", tool, targets}；
  * 玩家没有工具 / 工具 list 无可联系对象时给空态且不产出标记。
  *
+ * 唤醒表单的目标候选从 store 直接解析（与后端 wake_candidates 同口径）：同地点、
+ * 后台（timer 为 null 或 > 当前时钟）、无频道、不在玩家当前组；产出 {type:"wake", target}。
+ *
  * 状态所有权：本 view 持有 transient UI 态——markers 与 relations 草稿 / knownChars（CID 下拉数据源）/
  * blockEls / directiveEls / pauseState（localStorage 跨会话持久化）。reset 规则与 busy 语义见 play.js 头注。
  *
@@ -131,6 +134,50 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     return typeof value === "number" ? value : null;
   }
 
+  /** world.time 锚 → 绝对分钟（与后端 y=365d、m=30d 同口径）；缺键/非数字 = null。 */
+  function worldClockOf(state) {
+    const time = state?.world?.time;
+    if (time === null || typeof time !== "object") return null;
+    const value = (key) => terminalValue(time, key);
+    const y = value("y");
+    const m = value("m");
+    const d = value("d");
+    const h = value("h");
+    const min = value("min");
+    if (![y, m, d, h, min].every((part) => typeof part === "number" && Number.isFinite(part))) return null;
+    return ((((y * 365 + (m - 1) * 30 + (d - 1)) * 24 + h) * 60) + min);
+  }
+
+  /**
+   * 可唤醒目标（与后端 wake_candidates 同口径）：同地点、后台、无频道、不在玩家当前组。
+   * group=0 是单人组：两个单人各是独立组，不按"同组"排除。
+   */
+  function wakeCandidatesOf(state) {
+    const characters = state?.characters;
+    const playerCid = playerCidOf(state);
+    if (playerCid === null || characters === null || typeof characters !== "object") return [];
+    const self = characters[playerCid];
+    const selfLocation = self?.location;
+    const locationName = terminalValue(selfLocation, "name");
+    const group = terminalValue(self, "group");
+    const clock = worldClockOf(state);
+    if (typeof locationName !== "string" || clock === null) return [];
+    return Object.entries(characters)
+      .filter(([cid, tree]) => {
+        if (cid === playerCid || tree === null || typeof tree !== "object") return false;
+        if (terminalValue(tree.location, "name") !== locationName) return false;
+        if ((terminalValue(tree, "channel") ?? null) !== null) return false;
+        const timer = terminalValue(tree, "timer");
+        if (!(timer === null || (typeof timer === "number" && timer > clock))) return false;
+        return !(typeof group === "number" && group !== 0 && terminalValue(tree, "group") === group);
+      })
+      .map(([cid, tree]) => ({
+        cid,
+        name: typeof terminalValue(tree, "name") === "string" ? terminalValue(tree, "name") : cid,
+      }))
+      .sort((a, b) => a.cid.localeCompare(b.cid));
+  }
+
   /** 挂断按钮可见性（仅持频道角色；无频道隐藏并禁用）。 */
   function refreshChannelActions() {
     if (!leaveBtn) return;
@@ -148,6 +195,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       case "gm_request": return "GM 请求";
       case "leave": return "挂断";
       case "contact": return `联系（${m.tool}）${m.targets.join("、")}`;
+      case "wake": return `唤醒（${m.target}）`;
       case "confirm": return "确认";
       default: return m.type;
     }
@@ -165,8 +213,8 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     if (m.type === "leave" && playerChannelOf(getState?.() ?? null) === null) return;
     if (m.type === "gm_request") markers = markers.filter((x) => x.type !== "leave");
     if (m.type === "leave") markers = markers.filter((x) => x.type !== "gm_request");
-    // 单例标记去重（gm_request/leave/confirm 至多各一条）
-    if (m.type === "gm_request" || m.type === "leave" || m.type === "confirm") {
+    // 单例标记去重（gm_request/leave/wake/confirm 至多各一条）
+    if (m.type === "gm_request" || m.type === "leave" || m.type === "wake" || m.type === "confirm") {
       markers = markers.filter((x) => x.type !== m.type);
     }
     markers.push(m);
@@ -334,6 +382,35 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
         cancel,
       );
       renderTargets(tools[0]);
+    } else if (kind === "wake") {
+      const candidates = wakeCandidatesOf(getState?.() ?? null);
+      const cancel = el("button", "act marker-btn", "取消");
+      cancel.onclick = close;
+      if (candidates.length === 0) {
+        markerFormEl.append(
+          el(
+            "span",
+            "muted contact-empty",
+            "没有可唤醒的对象（需同地点、后台、无频道、不在你当前组）",
+          ),
+          cancel,
+        );
+        return;
+      }
+      const sel = el("select");
+      for (const candidate of candidates) {
+        const opt = el("option", null, `${candidate.name}（${candidate.cid}）`);
+        opt.value = candidate.cid;
+        sel.appendChild(opt);
+      }
+      sel.value = candidates[0].cid;
+      const ok = el("button", "act marker-btn", "添加");
+      ok.onclick = () => {
+        if (!sel.value) return;
+        addMarker({ type: "wake", target: sel.value });
+        close();
+      };
+      markerFormEl.append(el("span", "muted", "唤醒对象："), sel, ok, cancel);
     }
   }
 
@@ -504,9 +581,12 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     const contactBtn = el("button", "act marker-btn", "联系…");
     contactBtn.onclick = () => openMarkerForm("contact");
     conflictMarkerButtons.push(contactBtn);
+    const wakeBtn = el("button", "act marker-btn", "唤醒…");
+    wakeBtn.onclick = () => openMarkerForm("wake");
+    conflictMarkerButtons.push(wakeBtn);
     const relationBtn = el("button", "act marker-btn", "记录关系…");
     relationBtn.onclick = () => openMarkerForm("relation");
-    markerBtns.append(leaveBtn, contactBtn, relationBtn);
+    markerBtns.append(leaveBtn, contactBtn, wakeBtn, relationBtn);
     markerChipsEl = el("span", "marker-chips");
     markerFormEl = el("span", "marker-form");
     markerBar.append(markerBtns, markerChipsEl, markerFormEl);

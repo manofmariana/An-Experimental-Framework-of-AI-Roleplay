@@ -24,15 +24,19 @@ export interface SchedulerCharacter {
   acted: boolean;
 }
 
-/** 待答邀请视图（InvitationProjection.nextPending 的输出；应答步激活上下文：incoming_contact 注入 + 拒绝还原依据）。 */
+/** 待答邀请视图（InvitationProjection.nextPending 的输出；应答步激活上下文：incoming_contact/incoming_wake 注入 + 拒绝还原依据）。 */
 export interface PendingInvitationView {
-  /** contact 步 seq（应答落账/编辑重放的稳定锚） */
+  /** contact = 联系邀请；wake = 同地唤醒 */
+  kind: "contact" | "wake";
+  /** 登记步 seq（contact/wake 步；应答落账/编辑重放的稳定锚） */
   contactSeq: number;
   inviter: string;
-  /** 邀请者使用的工具名（非数字频道） */
+  /** 邀请者使用的工具名（非数字频道；wake 无工具 = 空串） */
   tool: string;
-  /** 当前应应答的受邀者（按先攻降序、同值 CID 升序选出） */
+  /** 当前应应答的受邀者（contact 按先攻降序、同值 CID 升序选出；wake 单目标） */
   target: string;
+  /** wake：唤醒前 timer（拒绝还原；contact 不用） */
+  preWakeTimer?: number | null;
 }
 
 /**

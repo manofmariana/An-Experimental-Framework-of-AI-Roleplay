@@ -22,7 +22,7 @@ import { DecisionPackageSchema, type DecisionPackage } from "../src/types.js";
 
 // ---------------------------------------------------------------------------
 // planActorDecision（unit：draft stores 是纯内存容器，零 IO）——
-// 表驱动：同一 DecisionPackage 正常/编辑重放产出相同 effects；五标记谱系；邀请应答两分支。
+// 表驱动：同一 DecisionPackage 正常/编辑重放产出相同 effects；标记谱系；邀请应答两分支。
 // ---------------------------------------------------------------------------
 
 const DECL = buildVarsTemplate().characterVars;
@@ -385,6 +385,179 @@ describe("contact 解析与校验（工具/list/交集/拒绝）", () => {
     );
     planActorDecision(bigger, { cid: "C1001", pkg: contact("电话", ["C1002"]), rollDice: diceQueue([]) });
     assert.deepEqual(bigger.characters.get("C1002").channel_methods, ["A", "V"], "取交集最大者 b");
+  });
+});
+
+describe("planActorDecision（wake：同地后台目标 + 接受/拒绝复用邀请）", () => {
+  function wakeTruth(overrides?: {
+    actor?: Partial<Parameters<typeof buildManifest>[0]>;
+    target?: Partial<Parameters<typeof buildManifest>[0]>;
+  }) {
+    return makeTruth([
+      {
+        id: "C1001",
+        name: "甲",
+        timer: 0,
+        location: { name: "loc_A", level: 1 },
+        ...overrides?.actor,
+      },
+      {
+        id: "C1002",
+        name: "乙",
+        timer: 60,
+        location: { name: "loc_A", level: 1 },
+        ...overrides?.target,
+      },
+    ]);
+  }
+
+  it("合法唤醒：目标 timer=clock、group/频道/acted 不变、不触发 GM、不生成通知", () => {
+    const truth = wakeTruth();
+    truth.characters.setVars("C1002", { appearance: false });
+    const effects = planActorDecision(truth, {
+      cid: "C1001",
+      pkg: decision({ markers: [{ type: "wake", target: "C1002" }] }),
+      rollDice: diceQueue([]),
+    });
+    assert.deepEqual(effects.wake, [{ target: "C1002", preWakeTimer: 60 }]);
+    const target = truth.characters.get("C1002");
+    assert.equal(target.timer, 0, "timer 归当前时钟（clock=0）");
+    assert.equal(target.group, 0, "group 不变");
+    assert.equal(target.channel, null, "不分配频道");
+    assert.equal(target.appearance, false, "入场位仍由目标应答步处理");
+    assert.equal(target.acted, false, "唤醒本身不置 acted");
+    assert.equal(truth.sys.counters.gm_trigger, false, "wake 不触发 GM");
+    assert.deepEqual(
+      truth.sys.pipeline.working_set.map((e) => (isNoticeEntry(e) ? e.notice.type : "speech")),
+      ["speech"],
+      "只有言行条目，wake 不生成通知条目",
+    );
+  });
+
+  it("非法唤醒整步拒绝：不同地 / 前台 / 当前组 / 持频道 / 自己 / 未知", () => {
+    const different = wakeTruth({ target: { location: { name: "loc_B", level: 1 } } });
+    assert.throws(
+      () =>
+        planActorDecision(different, {
+          cid: "C1001",
+          pkg: decision({ markers: [{ type: "wake", target: "C1002" }] }),
+          rollDice: diceQueue([]),
+        }),
+      /不在同一地点/,
+    );
+    const foreground = wakeTruth({ target: { timer: 0 } });
+    assert.throws(
+      () =>
+        planActorDecision(foreground, {
+          cid: "C1001",
+          pkg: decision({ markers: [{ type: "wake", target: "C1002" }] }),
+          rollDice: diceQueue([]),
+        }),
+      /不在后台/,
+    );
+    const sameGroup = wakeTruth({ actor: { group: 5 }, target: { group: 5 } });
+    assert.throws(
+      () =>
+        planActorDecision(sameGroup, {
+          cid: "C1001",
+          pkg: decision({ markers: [{ type: "wake", target: "C1002" }] }),
+          rollDice: diceQueue([]),
+        }),
+      /当前组/,
+    );
+    const channel = wakeTruth({ target: { channel: 3 } });
+    assert.throws(
+      () =>
+        planActorDecision(channel, {
+          cid: "C1001",
+          pkg: decision({ markers: [{ type: "wake", target: "C1002" }] }),
+          rollDice: diceQueue([]),
+        }),
+      /远程通话|频道/,
+    );
+    const self = wakeTruth();
+    assert.throws(
+      () =>
+        planActorDecision(self, {
+          cid: "C1001",
+          pkg: decision({ markers: [{ type: "wake", target: "C1001" }] }),
+          rollDice: diceQueue([]),
+        }),
+      /自己/,
+    );
+    const unknown = wakeTruth();
+    assert.throws(
+      () =>
+        planActorDecision(unknown, {
+          cid: "C1001",
+          pkg: decision({ markers: [{ type: "wake", target: "C9999" }] }),
+          rollDice: diceQueue([]),
+        }),
+      /不存在/,
+    );
+    // 非法唤醒不留工作集/真相变更
+    assert.deepEqual(unknown.sys.pipeline.working_set, []);
+    assert.equal(unknown.characters.get("C1002").timer, 60);
+  });
+
+  it("接受：并入邀请者组、timer=clock、appearance=true、acted=true、无频道", () => {
+    const truth = wakeTruth();
+    truth.archive.append({ seq: 1, kind: "character:C1001", result: {}, changes: { setup: [], effects: [] } });
+    // 唤醒步已把目标 timer 置 0、进入应答；模拟应答步 setup 的在场位
+    truth.characters.setVars("C1002", { timer: 0, appearance: true });
+    const invitation: ActorInvitationContext = {
+      kind: "wake",
+      contactSeq: 1,
+      inviter: "C1001",
+      tool: "",
+      preInviteTimer: 60,
+    };
+    planActorDecision(truth, {
+      cid: "C1002",
+      pkg: decision({ markers: [{ type: "confirm" }] }),
+      invitation,
+      rollDice: diceQueue([10, 8]),
+    });
+    const invitee = truth.characters.get("C1002");
+    const inviter = truth.characters.get("C1001");
+    assert.notEqual(invitee.group, 0);
+    assert.equal(inviter.group, invitee.group, "并入邀请者组");
+    assert.deepEqual(inviter.initiative, { value: 15, group: invitee.group });
+    assert.equal(invitee.timer, 0, "timer 归当前时钟");
+    assert.equal(invitee.appearance, true, "入组在场位置位");
+    assert.equal(invitee.acted, true, "接受算已行动");
+    assert.equal(invitee.channel, null, "wake 不分配频道");
+    assert.equal(invitee.channel_role, null);
+  });
+
+  it("拒绝：恢复 preWakeTimer、group 不变、不清频道/不调用频道清理", () => {
+    const truth = wakeTruth();
+    // 旁证：另一组同地频道持有者若被 cleanupChannels 扫到会被清；wake 拒绝绝不能触发它
+    truth.characters.setVars("C1001", { channel: 1, channel_role: "principal", channel_methods: ["A"] });
+    // 目标当前 timer=0（唤醒后）、组 7、appearance=true（若被前台弹出）
+    truth.characters.setVars("C1002", { timer: 0, group: 7, appearance: true });
+    truth.archive.append({ seq: 1, kind: "character:C1001", result: {}, changes: { setup: [], effects: [] } });
+    const invitation: ActorInvitationContext = {
+      kind: "wake",
+      contactSeq: 1,
+      inviter: "C1001",
+      tool: "",
+      preInviteTimer: 60,
+    };
+    planActorDecision(truth, {
+      cid: "C1002",
+      pkg: decision({ dialogue: "我还不想动。" }),
+      invitation,
+      rollDice: diceQueue([]),
+    });
+    const target = truth.characters.get("C1002");
+    assert.equal(target.timer, 60, "恢复 preWakeTimer");
+    assert.equal(target.group, 7, "group 不变");
+    assert.equal(target.channel, null, "目标本无频道");
+    assert.equal(target.appearance, false, "拒绝后回到后台");
+    assert.equal(target.acted, false, "拒绝不计入已行动");
+    assert.equal(truth.characters.get("C1001").channel, 1, "wake 拒绝不清理任何频道");
+    assert.deepEqual(truth.characters.get("C1001").channel_methods, ["A"]);
   });
 });
 

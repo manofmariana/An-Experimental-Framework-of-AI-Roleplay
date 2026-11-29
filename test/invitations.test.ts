@@ -50,6 +50,7 @@ describe("InvitationProjection：生效与过滤", () => {
     assert.equal(p.nextPending(["C2001"], chars), null, "未 armed 不应答");
     p.applyStep(gm(2));
     assert.deepEqual(p.nextPending(["C2001"], chars), {
+      kind: "contact",
       contactSeq: 1,
       inviter: "C2001",
       tool: "电话",
@@ -142,6 +143,82 @@ describe("InvitationProjection：多目标应答顺序与一次性", () => {
     // 第一个邀请应答完后 → 第二个邀请
     a.applyStep(answer(4, "C1001", 1, true));
     assert.equal(a.nextPending(front, chars)?.contactSeq, 2);
+  });
+});
+
+describe("InvitationProjection：wake（创建即 armed、同地/后台/无频道/非当前组过滤）", () => {
+  const wake = (
+    seq: number,
+    inviter: string,
+    target: string,
+    preWakeTimer: number | null = 200,
+  ): InvitationStepView => ({
+    seq,
+    kind: `character:${inviter}`,
+    decisionMarkers: [{ type: "wake", target, preWakeTimer }],
+  });
+  const wakeChars = (overrides: Partial<SchedulerCharacter> = {}) =>
+    charsOf({ C1001: { timer: 200, location: { name: "loc" }, ...overrides } });
+
+  it("wake 创建即 armed（无需 GM），nextPending 不要求邀请者在前台", () => {
+    const p = InvitationProjection.rebuild([wake(1, "C2001", "C1001")]);
+    assert.deepEqual(p.nextPending([], wakeChars(), 100), {
+      kind: "wake",
+      contactSeq: 1,
+      inviter: "C2001",
+      tool: "",
+      target: "C1001",
+      preWakeTimer: 200,
+    });
+  });
+
+  it("过滤：不同地 / 唤醒前非后台 / 当前组 / 持频道 / 已删除 / 已应答", () => {
+    const base = () => InvitationProjection.rebuild([wake(1, "C2001", "C1001")]);
+    assert.equal(base().nextPending([], wakeChars({ location: { name: "elsewhere" } }), 100), null, "不同地");
+    const liveOnly: InvitationStepView = {
+      seq: 1,
+      kind: "character:C2001",
+      decisionMarkers: [{ type: "wake", target: "C1001" }],
+    };
+    assert.equal(
+      InvitationProjection.rebuild([liveOnly]).nextPending([], wakeChars({ timer: 50 }), 100),
+      null,
+      "无 preWakeTimer 时按 live timer 判后台",
+    );
+    assert.equal(
+      InvitationProjection.rebuild([wake(1, "C2001", "C1001", 50)]).nextPending([], wakeChars(), 100),
+      null,
+      "唤醒前 timer 已到期（后台判据用 preWakeTimer）",
+    );
+    assert.equal(
+      base().nextPending([], wakeChars({ group: 9 }), 100),
+      null,
+      "已在邀请者当前组",
+    );
+    assert.equal(base().nextPending([], wakeChars({ channel: 3 }), 100), null, "目标持频道");
+    const missing = wakeChars();
+    delete missing.C1001;
+    assert.equal(base().nextPending([], missing, 100), null, "目标已删除");
+    const answered = base();
+    answered.applyStep(answer(2, "C1001", 1, false));
+    assert.equal(answered.nextPending([], wakeChars(), 100), null, "已应答");
+  });
+
+  it("wake 与 contact 并存：先登记的邀请先应答；contact 仍要求邀请者在前台", () => {
+    const steps = [wake(1, "C2001", "C1001"), contact(2, "C2001", ["C1002"]), gm(3)];
+    const p = InvitationProjection.rebuild(steps);
+    const chars = { ...wakeChars(), C1002: ch({ timer: 200 }) };
+    assert.deepEqual(p.nextPending([], chars, 100), {
+      kind: "wake",
+      contactSeq: 1,
+      inviter: "C2001",
+      tool: "",
+      target: "C1001",
+      preWakeTimer: 200,
+    });
+    p.applyStep(answer(4, "C1001", 1, true));
+    assert.equal(p.nextPending([], chars, 100), null, "邀请者不在前台：contact 不返回");
+    assert.equal(p.nextPending(["C2001"], chars, 100)?.kind, "contact");
   });
 });
 

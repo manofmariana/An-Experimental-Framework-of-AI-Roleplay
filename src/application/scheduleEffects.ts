@@ -86,7 +86,7 @@ export function setAppearance(truth: TruthStores, cid: string, value: boolean): 
 }
 
 /**
- * 组派生 + 先攻补投回写（GM 步/开局/召回共用）：reconcileGroups 保稳指派 group
+ * 组派生 + 先攻补投回写（GM 步/开局共用）：reconcileGroups 保稳指派 group
  * （VarChange 通道），rerollInitiative 只为 initiative 为空或组编号不符的成员
  * 单独补投插入既有顺序（已存值对上即复用，不重投）——行动顺序由此派生还原。
  * 入组位置 ≠ 组位置的新成员先攻 -1。
