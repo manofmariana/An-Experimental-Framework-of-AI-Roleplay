@@ -114,8 +114,9 @@ describe("planActorDecision（标记谱系：程序即时执行，全走 VarChan
     assert.equal(noInit.sys.counters.gm_trigger_batch, -Number.MAX_SAFE_INTEGER);
   });
 
-  it("leave：组归 0 + timer 置 null + 清频道，不触发 GM", () => {
+  it("leave：组归 0 + timer 置 null + 清频道（角色/方法），不触发 GM", () => {
     const truth = makeTruth([{ id: "C1001", group: 2, channel: 3 }]);
+    truth.characters.setVars("C1001", { channel_role: "principal", channel_methods: ["A"] });
     planActorDecision(truth, {
       cid: "C1001",
       pkg: decision({ markers: [{ type: "leave" }] }),
@@ -125,22 +126,35 @@ describe("planActorDecision（标记谱系：程序即时执行，全走 VarChan
     assert.equal(s.group, 0);
     assert.equal(s.timer, null);
     assert.equal(s.channel, null);
+    assert.equal(s.channel_role, null);
+    assert.deepEqual(s.channel_methods, []);
     assert.notEqual(truth.sys.counters.gm_trigger, true);
   });
 
-  it("contact：邀请双方分配同一新频道 + 立 GM 触发；未知目标忽略", () => {
-    const truth = makeTruth(trio());
+  it("contact：邀请者与全部目标分配同一新频道（role=principal、methods=全局交集）+ 立 GM 触发", () => {
+    const truth = makeTruth([
+      { id: "C0", name: "玩家", isPlayer: true, timer: 0, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
+      {
+        id: "C1001",
+        name: "甲",
+        timer: 0,
+        tools: [{ name: "电话", methods: ["A", "V"], list: ["@C0", "C1002"] }],
+      },
+      { id: "C1002", name: "乙", timer: 0, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
+    ]);
     truth.characters.setVars("C1002", { channel: 7 }); // 现有最大频道 7 → 新频道 8
     const { changes } = planActorDecision(truth, {
       cid: "C1001",
-      pkg: decision({ markers: [{ type: "contact", channel: "电话", targets: ["@C0", "C9999"] }] }),
+      pkg: decision({ markers: [{ type: "contact", tool: "电话", targets: ["@C0", "C1002"] }] }),
       rollDice: diceQueue([]),
     });
-    assert.equal(truth.characters.get("C1001").channel, 8, "邀请者入新频道（max+1）");
-    assert.equal(truth.characters.get("C0").channel, 8, "@ 前缀目标归一化后入同一频道");
-    assert.equal(truth.characters.get("C1002").channel, 7, "非目标不受影响");
+    for (const cid of ["C1001", "C0", "C1002"]) {
+      const s = truth.characters.get(cid);
+      assert.equal(s.channel, 8, `${cid} 入新频道（max+1，@ 前缀目标已归一化）`);
+      assert.equal(s.channel_role, "principal", cid);
+      assert.deepEqual(s.channel_methods, ["A", "V"], cid);
+    }
     assert.equal(truth.sys.counters.gm_trigger, true, "contact 触发 GM 立即激活");
-    assert.ok(!changes.some((c) => c.path.includes("C9999")), "未知目标不产生变更");
   });
 
   it("recall：拉回未结算离开者（timer 归 clock、按进组规则归组、先攻复用不重投）", () => {
@@ -181,6 +195,118 @@ describe("planActorDecision（标记谱系：程序即时执行，全走 VarChan
   });
 });
 
+describe("contact 解析与校验（工具/list/交集/拒绝）", () => {
+  type ToolSpec = { name: string; methods: ("A" | "V")[]; list: string[] };
+  const CALL: ToolSpec = { name: "电话", methods: ["A", "V"], list: ["C0", "C1002"] };
+  function specs(overrides?: {
+    inviter?: ToolSpec[];
+    target?: ToolSpec[];
+    target2?: ToolSpec[];
+  }): Parameters<typeof buildManifest>[0][] {
+    return [
+      { id: "C0", name: "玩家", isPlayer: true, timer: 0, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
+      { id: "C1001", name: "甲", timer: 0, tools: overrides?.inviter ?? [CALL] },
+      { id: "C1002", name: "乙", timer: 0, tools: overrides?.target ?? [{ name: "接听", methods: ["A", "V"], list: [] }] },
+      { id: "C1003", name: "丙", timer: 0, tools: overrides?.target2 ?? [{ name: "接听", methods: ["A", "V"], list: [] }] },
+    ];
+  }
+  const contact = (tool: string, targets: string[]) => decision({ markers: [{ type: "contact", tool, targets }] });
+
+  it("邀请者没有同名工具 → 整步拒绝，且不产生通知/频道", () => {
+    const truth = makeTruth(specs());
+    assert.throws(
+      () => planActorDecision(truth, { cid: "C1001", pkg: contact("视频", ["C0"]), rollDice: diceQueue([]) }),
+      /没有名为「视频」的工具/,
+    );
+    assert.deepEqual(truth.sys.pipeline.working_set, [], "非法联系不留通知");
+    assert.equal(truth.characters.get("C1001").channel, null);
+    assert.notEqual(truth.sys.counters.gm_trigger, true);
+  });
+
+  it("目标不在邀请者工具的 list 中 / 目标不存在 → 拒绝", () => {
+    const notListed = makeTruth(specs({ inviter: [{ ...CALL, list: ["C0"] }] }));
+    assert.throws(
+      () => planActorDecision(notListed, { cid: "C1001", pkg: contact("电话", ["C1002"]), rollDice: diceQueue([]) }),
+      /不在工具「电话」的 list 中/,
+    );
+    const unknown = makeTruth(specs({ inviter: [{ ...CALL, list: ["C0", "C9999"] }] }));
+    assert.throws(
+      () => planActorDecision(unknown, { cid: "C1001", pkg: contact("电话", ["C9999"]), rollDice: diceQueue([]) }),
+      /目标 @C9999 不存在/,
+    );
+  });
+
+  it("targets 归一化（去 @/去重/去自己）；归一化后为空 → 拒绝", () => {
+    const truth = makeTruth(specs());
+    planActorDecision(truth, {
+      cid: "C1001",
+      pkg: contact("电话", ["@C0", "C0", "C1001"]),
+      rollDice: diceQueue([]),
+    });
+    assert.equal(truth.characters.get("C0").channel, 1, "去 @/去重后仅 C0 入频道");
+    assert.equal(truth.characters.get("C1001").channel_role, "principal");
+    const notice = truth.sys.pipeline.working_set.find((e) => isNoticeEntry(e) && e.notice.type === "contact");
+    assert.deepEqual(notice !== undefined && isNoticeEntry(notice) ? notice.notice.targets : [], ["C0"]);
+
+    const empty = makeTruth(specs());
+    assert.throws(
+      () => planActorDecision(empty, { cid: "C1001", pkg: contact("电话", ["C1001"]), rollDice: diceQueue([]) }),
+      /目标列表归一化后为空/,
+    );
+  });
+
+  it("目标没有任何方法与邀请者工具交集 → 拒绝", () => {
+    const truth = makeTruth(
+      specs({
+        inviter: [{ name: "电话", methods: ["A"], list: ["C1002"] }],
+        target: [{ name: "短信", methods: ["V"], list: [] }],
+      }),
+    );
+    assert.throws(
+      () => planActorDecision(truth, { cid: "C1001", pkg: contact("电话", ["C1002"]), rollDice: diceQueue([]) }),
+      /没有与工具「电话」方法交集非空的工具/,
+    );
+  });
+
+  it("全局交集为空 → 拒绝（各目标分别有交集但无共同方法）", () => {
+    const truth = makeTruth(
+      specs({
+        inviter: [{ name: "电话", methods: ["A", "V"], list: ["C1002", "C1003"] }],
+        target: [{ name: "语音", methods: ["A"], list: [] }],
+        target2: [{ name: "视频", methods: ["V"], list: [] }],
+      }),
+    );
+    assert.throws(
+      () => planActorDecision(truth, { cid: "C1001", pkg: contact("电话", ["C1002", "C1003"]), rollDice: diceQueue([]) }),
+      /频道方法交集为空/,
+    );
+  });
+
+  it("目标多工具：取交集最大者，平手按工具名升序；methods = 全局交集", () => {
+    const tie = makeTruth(
+      specs({
+        target: [
+          { name: "b", methods: ["A"], list: [] },
+          { name: "a", methods: ["V"], list: [] },
+        ],
+      }),
+    );
+    planActorDecision(tie, { cid: "C1001", pkg: contact("电话", ["C1002"]), rollDice: diceQueue([]) });
+    assert.deepEqual(tie.characters.get("C1002").channel_methods, ["V"], "平手选工具名升序的 a（仅 V 交集）");
+
+    const bigger = makeTruth(
+      specs({
+        target: [
+          { name: "a", methods: ["A"], list: [] },
+          { name: "b", methods: ["A", "V"], list: [] },
+        ],
+      }),
+    );
+    planActorDecision(bigger, { cid: "C1001", pkg: contact("电话", ["C1002"]), rollDice: diceQueue([]) });
+    assert.deepEqual(bigger.characters.get("C1002").channel_methods, ["A", "V"], "取交集最大者 b");
+  });
+});
+
 describe("planActorDecision（邀请应答：confirm 接受 / 拒绝两分支）", () => {
   /** 带 contact 步（seq1，C1001 发起）的 draft：C1001 单人，C1002 远程受邀。 */
   function inviteTruth() {
@@ -189,6 +315,8 @@ describe("planActorDecision（邀请应答：confirm 接受 / 拒绝两分支）
       { id: "C1001", name: "甲", timer: 0, channel: 1, location: { name: "loc_A", level: 1 } },
       { id: "C1002", name: "乙", timer: 60, channel: 1, location: { name: "loc_B", level: 1 } },
     ]);
+    truth.characters.setVars("C1001", { channel_role: "principal", channel_methods: ["A", "V"] });
+    truth.characters.setVars("C1002", { channel_role: "principal", channel_methods: ["A", "V"] });
     truth.archive.append({
       seq: 1,
       kind: "character:C1001",
@@ -197,7 +325,7 @@ describe("planActorDecision（邀请应答：confirm 接受 / 拒绝两分支）
     });
     return truth;
   }
-  const invitation: ActorInvitationContext = { contactSeq: 1, inviter: "C1001", channel: "电话", preInviteTimer: 60 };
+  const invitation: ActorInvitationContext = { contactSeq: 1, inviter: "C1001", tool: "电话", preInviteTimer: 60 };
 
   it("confirm 接受：单人邀请者配对成新组并补投、受邀者远程 -1、timer 归当前时钟（立即到期）、计入已行动", () => {
     const truth = inviteTruth();
@@ -230,6 +358,8 @@ describe("planActorDecision（邀请应答：confirm 接受 / 拒绝两分支）
     const s = truth.characters.get("C1002");
     assert.equal(s.timer, 60, "timer 还原邀请前值");
     assert.equal(s.channel, null);
+    assert.equal(s.channel_role, null, "拒绝路径同时清频道角色");
+    assert.deepEqual(s.channel_methods, [], "拒绝路径同时清频道方法");
     assert.equal(s.acted, false, "拒绝回复不计入已行动");
     assert.equal(truth.characters.get("C1001").channel, null, "全体持有者同地 → 频道全清");
   });

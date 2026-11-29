@@ -82,7 +82,7 @@ export function readActionCatalog(world: Record<string, unknown>, template: Vars
 
 /**
  * 角色读者 TAG 求值上下文（与投影层同口径）：
- * 有效 TAG 集 = 落盘 tags 池 ∪ 工具 AV 临时挂载（自身持频道或同地他者持频道）；
+ * 有效 TAG 集 = 落盘 tags 池 ∪ 持频道者的 channel_methods 临时挂载（A/V 纯名；无频道 = 无）；
  * 全知权重 = omniscience 系统字段；开放类别实例集 = cid/channel/location；
  * condition 按投影实例求真（与从动公式同源：系统字段 + 只读 time；fail-closed）。
  */
@@ -90,12 +90,8 @@ export function actionReaderScope(truth: TruthStores, cid: string, parsed = pars
   const state = truth.characters.get(cid);
   const all = Object.values(truth.characters.all());
   const tags = new Set(truth.characters.tagNames(cid));
-  const holdsChannelToolAv =
-    state.channel !== null ||
-    all.some((other) => other.channel !== null && other.location.name === state.location.name);
-  if (holdsChannelToolAv) {
-    tags.add("A");
-    tags.add("V");
+  if (state.channel !== null) {
+    for (const method of state.channel_methods) tags.add(method);
   }
   const evalScope = characterEvalScope(truth.characters.tree(cid), truth.world.world);
   return {

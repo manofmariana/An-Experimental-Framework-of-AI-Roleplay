@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { planActorDecision } from "../src/application/actorEffects.js";
+import { resolveContact } from "../src/application/contactEffects.js";
 import { planGmAdjudication } from "../src/application/gmEffects.js";
 import { projectWorkingSet } from "../src/application/workingSetProjection.js";
 import type { PlaceholderCatalog } from "../src/compile/placeholders.js";
@@ -43,6 +44,7 @@ function makeTruth(c0Attach: string[] = ["aud", "vis"]): TruthStores {
       C1001: buildCharacterState({
         cid: "C1001",
         appearance: true,
+        tools: [{ name: "电话", methods: ["A", "V"], list: ["C0", "C1002"] }],
         vars: {
           attachtags: { value: ["aud", "vis"], tags: [] },
           tags: buildTagsPool(["aud", "vis"], { cid: "C1001", locationName: "loc", channel: null }),
@@ -52,6 +54,7 @@ function makeTruth(c0Attach: string[] = ["aud", "vis"]): TruthStores {
         cid: "C1002",
         appearance: true,
         location: { name: "loc_B", level: 1 },
+        tools: [{ name: "接听", methods: ["A", "V"], list: [] }],
         vars: {
           attachtags: { value: ["aud", "vis"], tags: [] },
           tags: buildTagsPool(["aud", "vis"], { cid: "C1002", locationName: "loc_B", channel: null }),
@@ -89,7 +92,7 @@ describe("标记 → 通知条目（消费点生成，载荷纯参数无文本�
     assert.equal(noticesOf(truth).length, 1, "confirm 是应答本身，不生成通知条目");
   });
 
-  it("recall/contact：目标归一化入载荷；contact = 感知 1 级 + 目标 cid 2 级 + 手段 A/V 3 级", () => {
+  it("recall/contact：目标归一化入载荷；contact = 感知 1 级 + 目标 cid 2 级 + 已解析 methods 3 级", () => {
     const truth = makeTruth();
     planActorDecision(truth, {
       cid: "C1001",
@@ -102,11 +105,17 @@ describe("标记 → 通知条目（消费点生成，载荷纯参数无文本�
 
     planActorDecision(truth, {
       cid: "C1001",
-      pkg: decision({ markers: [{ type: "contact", channel: "电话", targets: ["@C1002"] }] }),
+      pkg: decision({ markers: [{ type: "contact", tool: "电话", targets: ["@C1002"] }] }),
       rollDice: () => 1,
     });
     const contact = noticesOf(truth).find((n) => n.notice.type === "contact")!;
-    assert.deepEqual(contact.notice, { type: "contact", actor: "C1001", means: "电话", targets: ["C1002"] });
+    assert.deepEqual(contact.notice, {
+      type: "contact",
+      actor: "C1001",
+      tool: "电话",
+      targets: ["C1002"],
+      methods: ["A", "V"],
+    });
     assert.deepEqual(contact.tags, [
       { name: "aud", level: 1 },
       { name: "vis", level: 1 },
@@ -129,7 +138,7 @@ describe("标记 → 通知条目（消费点生成，载荷纯参数无文本�
     const truth = makeTruth();
     planActorDecision(truth, {
       cid: "C1001",
-      pkg: decision({ markers: [{ type: "contact", channel: "电话", targets: ["C1002"] }] }),
+      pkg: decision({ markers: [{ type: "contact", tool: "电话", targets: ["C1002"] }] }),
       rollDice: () => 1,
     });
     planActorDecision(truth, { cid: "C1002", pkg: decision({ markers: [{ type: "leave" }] }), rollDice: () => 1 });
@@ -139,11 +148,14 @@ describe("标记 → 通知条目（消费点生成，载荷纯参数无文本�
     const steps = [
       {
         kind: "character:C1001",
-        result: { decision: decision({ markers: [{ type: "contact", channel: "电话", targets: ["C1002"] }] }) },
+        result: { decision: decision({ markers: [{ type: "contact", tool: "电话", targets: ["C1002"] }] }) },
       },
       { kind: "character:C1002", result: { decision: decision({ markers: [{ type: "leave" }] }) } },
     ];
-    assert.deepEqual(projectWorkingSet(steps, "C0"), materialized);
+    assert.deepEqual(
+      projectWorkingSet(steps, "C0", (actor, marker) => resolveContact(truth, actor, marker)),
+      materialized,
+    );
   });
 });
 
@@ -180,7 +192,7 @@ describe("通知条目注入与生命周期", () => {
     const truth = makeTruth();
     planActorDecision(truth, {
       cid: "C1001",
-      pkg: decision({ markers: [{ type: "contact", channel: "电话", targets: ["C1002"] }] }),
+      pkg: decision({ markers: [{ type: "contact", tool: "电话", targets: ["C1002"] }] }),
       rollDice: () => 1,
     });
     const text = "【系统通知】@C1001 通过「电话」联系 @C1002";

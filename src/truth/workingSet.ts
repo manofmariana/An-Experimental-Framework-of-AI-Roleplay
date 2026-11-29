@@ -2,10 +2,10 @@
  * 工作集（当前轮未裁决言行暂存区）：条目并集 = 言行条目 | 通知条目 | 指令条目。
  *
  * 言行条目 = {cid, input?, decision?}（decision 引用与落账/投影同形，逐字节还原）；
- * 可见域 = decision.visibility（A = 只对同频道 / B = 只对同地 / 缺省 = 组内全体），
+ * 可见域 = decision.visibility（缺省 B = 只对同地；A = 只对同频道，无频道时按 B），
  * 条目级 TAG 挂载不落条目——渲染时按焊死映射从当前真相派生（speechEntryTagsOf）：
  * 发言（dialogue 非空）= {aud@1, vis@1}（同级取或：听到或看到皆可）；行为（无言）= {vis@1}；
- * 字段 A 追加 频道@2 + 手段 {A@3, V@3}（同级取或，工具双向对称）；字段 B 追加 地点@2。
+ * 字段 A 追加 频道@2 + channel_methods 三级组；字段 B/缺省 追加 地点@2。
  *
  * 通知条目 = {id, author:"system", notice, tags}：标记（gm_request/leave/recall/contact）
  * 与自定义动作（action）的程序生成注入镜像；标记载荷纯结构化参数、无文本（文案由投影层
@@ -24,7 +24,13 @@
  */
 import { z } from "zod";
 import { FORCE_OMNISCIENT_TAG } from "../tags/registry.js";
-import { DecisionPackageSchema, TagMountRefSchema, type Marker, type TagMountRef } from "../types.js";
+import {
+  DecisionPackageSchema,
+  TagMountRefSchema,
+  type Marker,
+  type TagMountRef,
+} from "../types.js";
+import { TOOL_METHODS, type ToolMethod } from "../vars/systemChar.js";
 import { normalizeCid } from "./identity.js";
 
 export const WorkingSetSpeechEntrySchema = z.object({
@@ -38,15 +44,13 @@ export type WorkingSetSpeechEntry = z.infer<typeof WorkingSetSpeechEntrySchema>;
 export const WORKING_SET_NOTICE_TYPES = ["gm_request", "leave", "recall", "contact", "action"] as const;
 export type WorkingSetNoticeType = (typeof WORKING_SET_NOTICE_TYPES)[number];
 
-/** 非动作通知的 type 集（动作通知另带 actionId/actionName/text 三键，schema 分开校验）。 */
-const MARKER_NOTICE_TYPES = ["gm_request", "leave", "recall", "contact"] as const;
+/** 非动作、非联系通知的 type 集（动作与联系通知各自另带专属字段）。 */
+const MARKER_NOTICE_TYPES = ["gm_request", "leave", "recall"] as const;
 
-/** 通知载荷公共字段：行为者 + 途径文本 + 目标集。 */
+/** 通知载荷公共字段：行为者 + 目标集。 */
 const noticeCommonFields = {
   /** 行为者 CID（标记作者 / 动作执行者） */
   actor: z.string(),
-  /** 途径文本（contact；如 电话/视频） */
-  means: z.string().optional(),
   /** 目标 CID 集（recall/contact/action；无目标 = 空数组） */
   targets: z.array(z.string()),
 };
@@ -73,9 +77,22 @@ const MarkerNoticeSchema = z
   })
   .strict();
 
-/** 通知载荷（按 type 判别：动作通知独有三键，标记通知不得携带）。 */
+/** 联系通知载荷：工具名 + 目标集 + 频道方法（A/V 子集，已解析的全局交集）。 */
+export const ContactNoticeSchema = z
+  .object({
+    type: z.literal("contact"),
+    ...noticeCommonFields,
+    /** 邀请者 tools 中的工具名 */
+    tool: z.string().min(1),
+    /** 频道可用方法（A/V 固定顺序、已去重、非空） */
+    methods: z.array(z.enum(TOOL_METHODS)).min(1),
+  })
+  .strict();
+
+/** 通知载荷（按 type 判别：动作通知独有三键，联系通知独有 tool/methods）。 */
 export const WorkingSetNoticeSchema = z.discriminatedUnion("type", [
   ActionNoticeSchema,
+  ContactNoticeSchema,
   MarkerNoticeSchema,
 ]);
 export type WorkingSetNotice = z.infer<typeof WorkingSetNoticeSchema>;
@@ -168,15 +185,17 @@ export function appendDirectives(
   return [...entries.filter((e) => !isDirectiveEntry(e) || !ids.has(e.id)), ...directives];
 }
 
-/** 通知条目 TAG 挂载（焊死映射）：contact = 感知 1 级 + 目标 cid 2 级 + 手段 A/V 3 级；其余 = {vis@1}。 */
+/**
+ * 通知条目 TAG 挂载（焊死映射）：contact = 感知 1 级 + 目标 cid 2 级 + 已解析 methods 三级组；
+ * 其余 = {vis@1}。
+ */
 export function noticeTagsOf(notice: WorkingSetNotice): TagMountRef[] {
   if (notice.type === "contact") {
     return [
       { name: "aud", level: 1 },
       { name: "vis", level: 1 },
       ...notice.targets.map((cid) => ({ name: cid, level: 2 })),
-      { name: "A", level: 3 },
-      { name: "V", level: 3 },
+      ...notice.methods.map((method) => ({ name: method, level: 3 })),
     ];
   }
   return [{ name: "vis", level: 1 }];
@@ -204,11 +223,22 @@ export function actionNoticeEntryOf(params: {
   return { id: actionNoticeIdOf(params.actor), author: "system", notice, tags: noticeTagsOf(notice) };
 }
 
+/** contact 通知的已解析数据（targets 已归一化/去重/去自己；methods = 频道全局交集）。 */
+export interface ContactNoticeData {
+  targets: readonly string[];
+  methods: readonly ToolMethod[];
+}
+
 /**
  * 标记 → 通知条目（纯函数；confirm 不生成）。载荷镜像标记本身（目标归一化、不含未知目标
  * 校验——校验归标记执行层；纯函数保证规划器落账与投影重建同源同结果）。
+ * contact 必须携带已解析数据（调用方先解析再生成通知）；缺失即抛，非法联系不留通知。
  */
-export function noticesOfMarkers(actor: string, markers: readonly Marker[]): WorkingSetNoticeEntry[] {
+export function noticesOfMarkers(
+  actor: string,
+  markers: readonly Marker[],
+  contactData?: ReadonlyMap<Marker, ContactNoticeData>,
+): WorkingSetNoticeEntry[] {
   const out: WorkingSetNoticeEntry[] = [];
   for (const marker of markers) {
     switch (marker.type) {
@@ -225,8 +255,17 @@ export function noticesOfMarkers(actor: string, markers: readonly Marker[]): Wor
         break;
       }
       case "contact": {
-        const targets = marker.targets.map(normalizeCid).filter((t) => t !== actor);
-        const notice: WorkingSetNotice = { type: "contact", actor, means: marker.channel, targets };
+        const data = contactData?.get(marker);
+        if (data === undefined) {
+          throw new Error(`contact 通知缺少已解析数据（工具「${marker.tool}」）：解析必须先于通知生成`);
+        }
+        const notice: WorkingSetNotice = {
+          type: "contact",
+          actor,
+          tool: marker.tool,
+          targets: [...data.targets],
+          methods: [...data.methods],
+        };
         out.push({ id: noticeIdOf("contact"), author: "system", notice, tags: noticeTagsOf(notice) });
         break;
       }
@@ -251,12 +290,13 @@ export function appendNotices(
 
 /**
  * 言行条目 TAG 挂载派生（焊死映射；渲染时按当前真相现算，不落条目）：
- * 默认 = 发言 {aud@1, vis@1} / 行为 {vis@1}；字段 A 追加 频道@2（持频道时）+ {A@3, V@3}；
- * 字段 B 追加 地点@2。extraMounts = 世界性安插预留入口（结构就位，现无世界包内容）。
+ * 默认 = 发言 {aud@1, vis@1} / 行为 {vis@1}；可见域缺省或 B 追加地点@2；
+ * 字段 A 且持频道追加 频道@2 + channel_methods 三级组（无频道时按 B）。
+ * extraMounts = 世界性安插预留入口（结构就位，现无世界包内容）。
  */
 export function speechEntryTagsOf(
   entry: WorkingSetSpeechEntry,
-  actor: { channel: number | null; location: { name: string } },
+  actor: { channel: number | null; channel_methods: readonly string[]; location: { name: string } },
   extraMounts?: readonly TagMountRef[],
 ): TagMountRef[] {
   const speech = entry.decision?.dialogue !== undefined || (entry.decision === undefined && entry.input !== undefined);
@@ -267,10 +307,12 @@ export function speechEntryTagsOf(
       ]
     : [{ name: "vis", level: 1 }];
   const visibility = entry.decision?.visibility;
-  if (visibility === "A") {
-    if (actor.channel !== null) tags.push({ name: String(actor.channel), level: 2 });
-    tags.push({ name: "A", level: 3 }, { name: "V", level: 3 });
-  } else if (visibility === "B") {
+  if (visibility === "A" && actor.channel !== null) {
+    tags.push({ name: String(actor.channel), level: 2 });
+    for (const method of TOOL_METHODS) {
+      if (actor.channel_methods.includes(method)) tags.push({ name: method, level: 3 });
+    }
+  } else {
     tags.push({ name: actor.location.name, level: 2 });
   }
   return extraMounts === undefined ? tags : [...tags, ...extraMounts];
@@ -286,7 +328,7 @@ export function renderNoticeText(notice: WorkingSetNotice): string {
     case "recall":
       return `【系统通知】@${notice.actor} 召回了 ${notice.targets.map((t) => `@${t}`).join("、")}`;
     case "contact":
-      return `【系统通知】@${notice.actor} 通过「${notice.means ?? ""}」联系 ${notice.targets.map((t) => `@${t}`).join("、")}`;
+      return `【系统通知】@${notice.actor} 通过「${notice.tool}」联系 ${notice.targets.map((t) => `@${t}`).join("、")}`;
     case "action":
       return `【行动】${notice.text ?? notice.actionName ?? ""}`;
   }

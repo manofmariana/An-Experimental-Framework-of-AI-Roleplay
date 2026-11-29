@@ -20,9 +20,10 @@ import { groupLocation } from "../scheduler/simulator.js";
 import { normalizeCid } from "../truth/identity.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { VarChange } from "../truth/varChanges.js";
-import { appendNotices, noticesOfMarkers } from "../truth/workingSet.js";
-import type { ActionMarker, DecisionPackage, Marker } from "../types.js";
+import { appendNotices, noticesOfMarkers, type ContactNoticeData } from "../truth/workingSet.js";
+import type { ActionMarker, ContactMarker, DecisionPackage, Marker } from "../types.js";
 import { executeActionMarker, type ActionRuntime, type ActionSummary } from "./actionEffects.js";
+import { resolveContact, type ResolvedContact } from "./contactEffects.js";
 import {
   appendSkillVars,
   executeUpgradeMarker,
@@ -46,7 +47,8 @@ import {
 export interface ActorInvitationContext {
   contactSeq: number;
   inviter: string;
-  channel: string;
+  /** 邀请者使用的工具名（频道与通知的途径字段；非数字频道） */
+  tool: string;
   preInviteTimer: number | null;
 }
 
@@ -88,8 +90,15 @@ function setGmTrigger(truth: TruthStores, cid: string): VarChange[] {
  * 标记执行（程序即时作用，全部走 VarChange；标记本身即抛、不直入工作集——注入镜像 =
  * planActorDecision 里 noticesOfMarkers 生成的系统通知条目，与本函数的程序作用并行）。
  * confirm 不在此处理——它只在邀请应答步生效（applyInvitationAnswer），游离 confirm 忽略。
+ * contact 的解析结果由调用方先算好传入（校验/解析先于通知生成）。
  */
-function applyMarkers(truth: TruthStores, cid: string, markers: Marker[], rollDice: DicePort): VarChange[] {
+function applyMarkers(
+  truth: TruthStores,
+  cid: string,
+  markers: Marker[],
+  rollDice: DicePort,
+  contacts: ReadonlyMap<ContactMarker, ResolvedContact>,
+): VarChange[] {
   const changes: VarChange[] = [];
   for (const marker of markers) {
     switch (marker.type) {
@@ -99,7 +108,15 @@ function applyMarkers(truth: TruthStores, cid: string, markers: Marker[], rollDi
       case "leave": {
         // 离开标记对所有角色（含玩家）统一程序化：组归 0 + timer 置 null（无计时器，待 GM 结算）+ 清频道 + 在场位复位，绝不触发 GM
         const oldGroup = truth.characters.get(cid).group;
-        changes.push(...truth.characters.setVars(cid, { group: 0, timer: null, channel: null }));
+        changes.push(
+          ...truth.characters.setVars(cid, {
+            group: 0,
+            timer: null,
+            channel: null,
+            channel_role: null,
+            channel_methods: [],
+          }),
+        );
         changes.push(...setAppearance(truth, cid, false));
         // 减员至单人 = 新的独奏节奏起点：幸存者 acted 重置（本周期已行动也重来）+ 周期计数 X 归 0，
         // 独奏周期（前台仅 1 人阈值恒为 1）从下一次单人行动起计
@@ -137,17 +154,28 @@ function applyMarkers(truth: TruthStores, cid: string, markers: Marker[], rollDi
         break;
       }
       case "contact": {
-        // 邀请者与各目标分配同一频道 id（现有最大 channel+1，无则 1）；触发 GM 立即激活
+        const resolved = contacts.get(marker);
+        if (resolved === undefined) {
+          throw new Error(`联系标记「${marker.tool}」缺少解析结果：拒绝该步`);
+        }
+        // 频道 id = 现有最大 channel + 1（无则 1）；邀请者与全部目标同 id、
+        // role = principal、methods = 已解析的全局交集；触发 GM 立即激活
         const id = Math.max(0, ...Object.values(truth.characters.all()).map((s) => s.channel ?? 0)) + 1;
-        changes.push(...truth.characters.setVars(cid, { channel: id }));
-        for (const raw of marker.targets) {
-          const target = normalizeCid(raw);
-          if (target === cid) continue;
-          if (truth.characters.all()[target] === undefined) {
-            console.warn(`联系标记指向未知角色 ${target}，已忽略`);
-            continue;
-          }
-          changes.push(...truth.characters.setVars(target, { channel: id }));
+        changes.push(
+          ...truth.characters.setVars(cid, {
+            channel: id,
+            channel_role: "principal",
+            channel_methods: [...resolved.methods],
+          }),
+        );
+        for (const target of resolved.targets) {
+          changes.push(
+            ...truth.characters.setVars(target, {
+              channel: id,
+              channel_role: "principal",
+              channel_methods: [...resolved.methods],
+            }),
+          );
         }
         changes.push(...setGmTrigger(truth, cid));
         break;
@@ -175,9 +203,14 @@ function applyInvitationAnswer(
     : applyReject(truth, cid, invitation.preInviteTimer);
 }
 
-/** 拒绝：timer 自动还原为邀请前值（应答步 setup 的 before）+ 失去频道；全体持有者因此同地 → 频道自动清除。 */
+/** 拒绝：timer 自动还原为邀请前值（应答步 setup 的 before）+ 清频道（含角色/方法）；全体持有者因此同地 → 频道自动清除。 */
 function applyReject(truth: TruthStores, cid: string, preTimer: number | null): VarChange[] {
-  const changes = truth.characters.setVars(cid, { timer: preTimer, channel: null });
+  const changes = truth.characters.setVars(cid, {
+    timer: preTimer,
+    channel: null,
+    channel_role: null,
+    channel_methods: [],
+  });
   changes.push(...cleanupChannels(truth));
   return changes;
 }
@@ -239,12 +272,21 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
   const actionMarker = markers.find((marker): marker is ActionMarker => marker.type === "action");
   const upgradeMarker = markers.find((marker) => marker.type === "upgrade");
   const otherMarkers = markers.filter((marker) => marker.type !== "action" && marker.type !== "upgrade");
+  // contact 校验/解析必须先于通知生成：非法联系在此抛错，整步拒绝且不留工作集通知
+  const resolvedContacts = new Map<ContactMarker, ResolvedContact>();
+  const noticeContacts = new Map<Marker, ContactNoticeData>();
+  for (const marker of otherMarkers) {
+    if (marker.type !== "contact") continue;
+    const resolved = resolveContact(draft, ctx.cid, marker);
+    resolvedContacts.set(marker, resolved);
+    noticeContacts.set(marker, { targets: resolved.targets, methods: resolved.methods });
+  }
   // 决策入工作集 + 非动作标记派生的系统通知条目（纯函数镜像；同 type 固定 ID 复用，
   // 后来者居上）。动作通知由 action 结算追加（id 按 actor 区分）。
   draft.sys.setPipeline({
     working_set: appendNotices(
       [...draft.sys.pipeline.working_set, { cid: ctx.cid, decision: ctx.pkg }],
-      noticesOfMarkers(ctx.cid, otherMarkers),
+      noticesOfMarkers(ctx.cid, otherMarkers, noticeContacts),
     ),
   });
   if (ctx.invitation === undefined) changes.push(...draft.characters.setVars(ctx.cid, { acted: true }));
@@ -294,7 +336,7 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
     changes.push(...result.changes);
     action = result.action;
   }
-  changes.push(...applyMarkers(draft, ctx.cid, otherMarkers, ctx.rollDice));
+  changes.push(...applyMarkers(draft, ctx.cid, otherMarkers, ctx.rollDice, resolvedContacts));
   return {
     changes,
     ...(action === undefined ? {} : { action }),

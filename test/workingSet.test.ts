@@ -47,25 +47,33 @@ describe("working set 新决策字段", () => {
 });
 
 describe("通知条目与焊死映射挂载派生（纯函数）", () => {
-  it("标记 → 通知条目：confirm 不生成；contact 载荷归一化 + tags = 感知/归属/手段三档", () => {
-    const notices = noticesOfMarkers("C1001", [
-      { type: "contact", channel: "视频", targets: ["@C1002", "C1001"] },
-      { type: "confirm" },
-    ]);
+  it("标记 → 通知条目：confirm 不生成；contact 携带已解析 targets/methods + tags = 感知/归属/方法三档", () => {
+    const contact = { type: "contact" as const, tool: "视频", targets: ["@C1002", "C1001"] };
+    const notices = noticesOfMarkers(
+      "C1001",
+      [contact, { type: "confirm" }],
+      new Map([[contact, { targets: ["C1002"], methods: ["A"] }]]),
+    );
     assert.equal(notices.length, 1, "confirm 是应答本身不生成；目标含自己 = 剔除");
     assert.deepEqual(notices[0], {
       id: "notice:contact",
       author: "system",
-      notice: { type: "contact", actor: "C1001", means: "视频", targets: ["C1002"] },
+      notice: { type: "contact", actor: "C1001", tool: "视频", targets: ["C1002"], methods: ["A"] },
       tags: [
         { name: "aud", level: 1 },
         { name: "vis", level: 1 },
         { name: "C1002", level: 2 },
         { name: "A", level: 3 },
-        { name: "V", level: 3 },
       ],
     });
     assert.ok(WorkingSetEntrySchema.parse(notices[0]) !== undefined, "通知条目过 codec");
+  });
+
+  it("contact 缺少已解析数据 → 抛错（非法联系不留通知）", () => {
+    assert.throws(
+      () => noticesOfMarkers("C1001", [{ type: "contact", tool: "电话", targets: ["C0"] }]),
+      /缺少已解析数据/,
+    );
   });
 
   it("appendNotices：同 ID 复用（先摘后附，后来者居上）；无通知 = 原样", () => {
@@ -78,14 +86,16 @@ describe("通知条目与焊死映射挂载派生（纯函数）", () => {
     assert.deepEqual(appendNotices([speech], []), [speech]);
   });
 
-  it("言行条目挂载派生：发言 {aud,vis}@1 / 行为 {vis}@1；字段 A 追加频道@2+{A,V}@3；字段 B 追加地点@2", () => {
-    const actor = { channel: 5, location: { name: "旧灯塔" } };
+  it("言行条目挂载派生：默认按地点@2；字段 A 持频道挂频道@2 + methods 三级；无频道按 B", () => {
+    const actor = { channel: 5, channel_methods: ["A", "V"], location: { name: "旧灯塔" } };
     assert.deepEqual(speechEntryTagsOf({ cid: "C1", decision: { inner: "x", dialogue: "说" } }, actor), [
       { name: "aud", level: 1 },
       { name: "vis", level: 1 },
+      { name: "旧灯塔", level: 2 },
     ]);
     assert.deepEqual(speechEntryTagsOf({ cid: "C1", decision: { inner: "x", action: "做" } }, actor), [
       { name: "vis", level: 1 },
+      { name: "旧灯塔", level: 2 },
     ]);
     assert.deepEqual(
       speechEntryTagsOf({ cid: "C1", decision: { inner: "x", dialogue: "说", visibility: "A" } }, actor),
@@ -98,14 +108,29 @@ describe("通知条目与焊死映射挂载派生（纯函数）", () => {
       ],
     );
     assert.deepEqual(
-      speechEntryTagsOf({ cid: "C1", decision: { inner: "x", dialogue: "说", visibility: "A" } }, { ...actor, channel: null }),
+      speechEntryTagsOf(
+        { cid: "C1", decision: { inner: "x", dialogue: "说", visibility: "A" } },
+        { ...actor, channel_methods: ["A"] },
+      ),
       [
         { name: "aud", level: 1 },
         { name: "vis", level: 1 },
+        { name: "5", level: 2 },
         { name: "A", level: 3 },
-        { name: "V", level: 3 },
       ],
-      "无频道者输出字段 A：频道@2 无从挂载（契约违例边缘，不伪造归属）",
+      "三级组只挂 channel_methods 持有的方法",
+    );
+    assert.deepEqual(
+      speechEntryTagsOf(
+        { cid: "C1", decision: { inner: "x", dialogue: "说", visibility: "A" } },
+        { ...actor, channel: null, channel_methods: [] },
+      ),
+      [
+        { name: "aud", level: 1 },
+        { name: "vis", level: 1 },
+        { name: "旧灯塔", level: 2 },
+      ],
+      "无频道者输出字段 A：运行时按 B（地点@2）",
     );
     assert.deepEqual(
       speechEntryTagsOf({ cid: "C1", decision: { inner: "x", action: "做", visibility: "B" } }, actor),
@@ -117,9 +142,10 @@ describe("通知条目与焊死映射挂载派生（纯函数）", () => {
   });
 
   it("渲染：renderScene 含通知机械文案（GM 恒见路径）；renderSpeech 跳过通知条目", () => {
+    const contact = { type: "contact" as const, tool: "电话", targets: ["C0"] };
     const withNotice: WorkingSetEntry[] = [
       ...entries,
-      noticesOfMarkers("C1001", [{ type: "contact", channel: "电话", targets: ["C0"] }])[0]!,
+      noticesOfMarkers("C1001", [contact], new Map([[contact, { targets: ["C0"], methods: ["A", "V"] }]]))[0]!,
     ];
     const scene = renderScene(withNotice);
     assert.ok(scene.includes("【系统通知】@C1001 通过「电话」联系 @C0"));

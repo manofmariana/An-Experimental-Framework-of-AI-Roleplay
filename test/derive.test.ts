@@ -51,7 +51,7 @@ const NO_SETUP: ScheduleSetup = { actedClears: [], cycleIncrement: false, foregr
 const invitation = (target: string): PendingInvitationView => ({
   contactSeq: 1,
   inviter: "C1001",
-  channel: "电话",
+  tool: "电话",
   target,
 });
 

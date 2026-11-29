@@ -61,8 +61,14 @@ describe("编辑执行标记（editResult 重放 applyMarkers，与普通路径�
   it("编辑插入 contact → 频道分配 + GM 触发；再编辑移除 → 全反向", async () => {
     const session = makeSession("contact", [
       { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
-      { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
-      { id: "C1002", name: "乙", location: "loc_B", timer: 30 },
+      {
+        id: "C1001",
+        name: "甲",
+        location: "loc_A",
+        timer: 0,
+        tools: [{ name: "电话", methods: ["A", "V"], list: ["C1002"] }],
+      },
+      { id: "C1002", name: "乙", location: "loc_B", timer: 30, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
     ], [5, 20], 5);
     llm.characterQueues["character:C1001"] = [decision({ dialogue: "原决策台词" })];
 
@@ -71,14 +77,18 @@ describe("编辑执行标记（editResult 重放 applyMarkers，与普通路径�
     assert.notEqual(worldSys(session)["gm_trigger"], true);
 
     session.editResult(
-      JSON.stringify(decision({ dialogue: "打个电话", markers: [{ type: "contact", channel: "电话", targets: ["C1002"] }] })),
+      JSON.stringify(decision({ dialogue: "打个电话", markers: [{ type: "contact", tool: "电话", targets: ["C1002"] }] })),
     );
     const ch1 = charState(session, "C1001").channel;
     assert.ok(ch1 !== null && ch1 === charState(session, "C1002").channel, "邀请双方同频道");
+    assert.equal(charState(session, "C1001").channel_role, "principal");
+    assert.deepEqual(charState(session, "C1001").channel_methods, ["A", "V"]);
     assert.equal(worldSys(session)["gm_trigger"], true, "contact 触发 GM 立即激活");
 
     session.editResult(JSON.stringify(decision({ dialogue: "算了" })));
     assert.equal(charState(session, "C1001").channel, null);
+    assert.equal(charState(session, "C1001").channel_role, null);
+    assert.deepEqual(charState(session, "C1001").channel_methods, []);
     assert.equal(charState(session, "C1002").channel, null);
     // 旧 contact 效应被反向：gm_trigger 还原到编辑前状态（首次立标前该键不存在 → 反向后删键）
     assert.notEqual(worldSys(session)["gm_trigger"], true, "旧 contact 效应被反向");
@@ -197,14 +207,20 @@ describe("编辑 = 重读整个输出并完整处理（changes.effects 整段反
     // （给 100 恒不命中）→ seq3 配对补投 2 骰 → 再次接受重放再补投 2 骰。
     const session = makeSession("invite-edit", [
       { id: "C0", name: "玩家", location: "loc_A", timer: 100, isPlayer: true },
-      { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
-      { id: "C1002", name: "乙", location: "loc_B", timer: 60 },
+      {
+        id: "C1001",
+        name: "甲",
+        location: "loc_A",
+        timer: 0,
+        tools: [{ name: "电话", methods: ["A", "V"], list: ["C1002"] }],
+      },
+      { id: "C1002", name: "乙", location: "loc_B", timer: 60, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
     ], [50, 50, 50, 50, 100, 100, 10, 8, 10, 8], 5, [
       gmPkg({ durations: [{ cid: "C1001", span: { min: 5 } }] }), // seq2：contact 触发 GM 立即结算
     ]);
     session.setPauseOptions({ everyStep: true, beforeGm: false, afterGm: false, afterProse: false });
     llm.characterQueues["character:C1001"] = [
-      decision({ markers: [{ type: "contact", channel: "电话", targets: ["C1002"] }] }),
+      decision({ markers: [{ type: "contact", tool: "电话", targets: ["C1002"] }] }),
     ];
     llm.characterQueues["character:C1002"] = [
       decision({ dialogue: "喂，我马上到。", markers: [{ type: "confirm" }] }),
@@ -239,11 +255,11 @@ describe("编辑 = 重读整个输出并完整处理（changes.effects 整段反
     // 落账：changes 分段（setup 保留在反向范围外）+ invitation 上下文保留（供再次编辑）
     let current = session.getPipelineCurrent()!;
     let result = current.result as {
-      invitation?: { contactSeq: number; inviter: string; channel: string; preInviteTimer: number | null };
+      invitation?: { contactSeq: number; inviter: string; tool: string; preInviteTimer: number | null };
     };
     assert.equal(current.changes?.setup.length, 3, "setup（时钟跳转 + 前台在场位置位 + timer 弹出）保留在反向范围外");
     assert.ok(result !== null && !("effects_from" in result) && !("markers_from" in result), "下标定位字段已删除");
-    assert.deepEqual(result.invitation, { contactSeq: 1, inviter: "C1001", channel: "电话", preInviteTimer: 60 });
+    assert.deepEqual(result.invitation, { contactSeq: 1, inviter: "C1001", tool: "电话", preInviteTimer: 60 });
 
     // 连续编辑同一步：加回 confirm → 基于落账的 changes.effects 再次反向+重放接受
     session.editResult(JSON.stringify(decision({ dialogue: "改主意了，我到。", markers: [{ type: "confirm" }] })));
@@ -256,9 +272,9 @@ describe("编辑 = 重读整个输出并完整处理（changes.effects 整段反
     assert.equal(reaccepted.acted, true);
     current = session.getPipelineCurrent()!;
     result = current.result as {
-      invitation?: { contactSeq: number; inviter: string; channel: string; preInviteTimer: number | null };
+      invitation?: { contactSeq: number; inviter: string; tool: string; preInviteTimer: number | null };
     };
-    assert.deepEqual(result.invitation, { contactSeq: 1, inviter: "C1001", channel: "电话", preInviteTimer: 60 });
+    assert.deepEqual(result.invitation, { contactSeq: 1, inviter: "C1001", tool: "电话", preInviteTimer: 60 });
   });
 
   it("普通步：编辑改 relations → 旧 relation 反向、新 relation 生效；再编辑删掉 → relations 归空", async () => {

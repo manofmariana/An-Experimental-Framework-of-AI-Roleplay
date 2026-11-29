@@ -412,8 +412,14 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     const worldId = `w-t4-${process.pid}`;
     setupWorld(worldId, [
       { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
-      { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
-      { id: "C1002", name: "乙", location: "loc_B", timer: 60 },
+      {
+        id: "C1001",
+        name: "甲",
+        location: "loc_A",
+        timer: 0,
+        tools: [{ name: "电话", methods: ["A", "V"], list: ["C1002"] }],
+      },
+      { id: "C1002", name: "乙", location: "loc_B", timer: 60, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
     ]);
     const runId = `run-t4-${process.pid}`;
     // 开局 3 骰（C0=5、C1001=20、C1002=8 开局未投——8 是 seq3 confirm 入组补投 d20，先攻 8+5-1=12）
@@ -430,7 +436,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
       }),
     ]);
     llm.characterQueues["character:C1001"] = [
-      decision({ markers: [{ type: "contact", channel: "电话", targets: ["C1002"] }] }),
+      decision({ markers: [{ type: "contact", tool: "电话", targets: ["C1002"] }] }),
       decision({ action: "接听后的行动" }),
     ];
     llm.characterQueues["character:C1002"] = [
@@ -495,8 +501,14 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     const worldId = `w-t5-${process.pid}`;
     setupWorld(worldId, [
       { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
-      { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
-      { id: "C1002", name: "乙", location: "loc_B", timer: 60 },
+      {
+        id: "C1001",
+        name: "甲",
+        location: "loc_A",
+        timer: 0,
+        tools: [{ name: "电话", methods: ["A", "V"], list: ["C1002"] }],
+      },
+      { id: "C1002", name: "乙", location: "loc_B", timer: 60, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
     ]);
     const runId = `run-t5-${process.pid}`;
     // 开局 2 骰后：seq2 GM 激活前良恶/程度 4 骰（50×4）+ GM 步后突发评估 1 骰（sC1002 休眠中；100 = 恒不命中）；
@@ -512,7 +524,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
       }),
     ]);
     llm.characterQueues["character:C1001"] = [
-      decision({ markers: [{ type: "contact", channel: "电话", targets: ["C1002"] }] }),
+      decision({ markers: [{ type: "contact", tool: "电话", targets: ["C1002"] }] }),
     ];
     llm.characterQueues["character:C1002"] = [
       decision({ dialogue: "抱歉，走不开。" }), // 无 confirm → 拒绝
@@ -545,8 +557,14 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     const worldId = `w-t6-${process.pid}`;
     setupWorld(worldId, [
       { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
-      { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
-      { id: "C1002", name: "乙", location: "loc_B", timer: 60 },
+      {
+        id: "C1001",
+        name: "甲",
+        location: "loc_A",
+        timer: 0,
+        tools: [{ name: "电话", methods: ["A", "V"], list: ["C1002"] }],
+      },
+      { id: "C1002", name: "乙", location: "loc_B", timer: 60, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
     ]);
     const runId = `run-t6-${process.pid}`;
     const gmScripts = () => [
@@ -559,7 +577,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     //（seq6/seq10 GM 步后全员被覆盖 → 评估不消费；续档用固定骰 () => 8，不占队列）
     const session = makeSession(runId, worldId, [5, 20, 50, 50, 50, 50, 100, 8, 50, 50, 50, 50, 50, 50, 50, 50], 1, gmScripts());
     llm.characterQueues["character:C1001"] = [
-      decision({ markers: [{ type: "contact", channel: "电话", targets: ["C1002"] }] }),
+      decision({ markers: [{ type: "contact", tool: "电话", targets: ["C1002"] }] }),
       decision({ action: "接听后的行动" }),
       decision({ action: "接听后的行动" }), // 回溯后重跑
     ];
@@ -725,7 +743,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
       C1003: state({ name: "丙", timer: 5 }), // timer 已到期（前台）→ 排除
       C1004: state({ name: "丁", timer: null }), // 无计时器 → 可联系
     };
-    const hostOf = (s: Record<string, CharacterState>, input?: { invitation: { inviter: string; channel: string } }) => {
+    const hostOf = (s: Record<string, CharacterState>, input?: { invitation: { inviter: string; tool: string } }) => {
       const truth = buildTruthStores({ characters: s });
       truth.world.setClock(10);
       return buildProjectionHost({ kind: "character", cid: "C0" }, truth, input);
@@ -739,7 +757,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     const holder = hostOf({ ...states, C0: state({ name: "玩家", isPlayer: true, channel: 2 }) });
     assert.deepEqual(holder.entries("contacts"), [], "频道持有者不应看见联系人名单");
     // 整体可见性：自身正在应答邀请 → 名单整体不可见
-    const invited = hostOf(states, { invitation: { inviter: "C1001", channel: "传音" } });
+    const invited = hostOf(states, { invitation: { inviter: "C1001", tool: "传音" } });
     assert.deepEqual(invited.entries("contacts"), [], "待答邀请者不应看见联系人名单");
     // GM 读者：全量视野的同规则过滤
     const gmTruth = buildTruthStores({ characters: states });

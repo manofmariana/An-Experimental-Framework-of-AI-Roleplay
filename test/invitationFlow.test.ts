@@ -39,10 +39,16 @@ describe("多人邀请：多目标按序应答（先攻降序 + CID 升序），
   it("两目标异地同组：先攻高者先应答（contact 目标列表顺序无关）；接受入组 / 拒绝还原", async () => {
     const worldId = `w-if1-${process.pid}`;
     setupWorld(worldId, [
-      { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
-      { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
-      { id: "C1002", name: "乙", location: "loc_B", timer: 60 },
-      { id: "C1003", name: "丙", location: "loc_B", timer: 60 },
+      { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
+      {
+        id: "C1001",
+        name: "甲",
+        location: "loc_A",
+        timer: 0,
+        tools: [{ name: "电话", methods: ["A", "V"], list: ["C0", "C1002", "C1003"] }],
+      },
+      { id: "C1002", name: "乙", location: "loc_B", timer: 60, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
+      { id: "C1003", name: "丙", location: "loc_B", timer: 60, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
     ]);
     const runId = `run-if1-${process.pid}`;
     // 开局先攻：C0=10，C1001=25（组 1）；C1002=13，C1003=20（组 2）；
@@ -61,7 +67,7 @@ describe("多人邀请：多目标按序应答（先攻降序 + CID 升序），
       }),
     ]);
     llm.characterQueues["character:C1001"] = [
-      decision({ markers: [{ type: "contact", channel: "电话", targets: ["C1002", "C1003"] }] }),
+      decision({ markers: [{ type: "contact", tool: "电话", targets: ["C1002", "C1003"] }] }),
     ];
     llm.characterQueues["character:C1002"] = [decision({ dialogue: "抱歉，走不开。" })]; // 拒绝
     llm.characterQueues["character:C1003"] = [decision({ dialogue: "马上到。", markers: [{ type: "confirm" }] })]; // 接受
@@ -104,6 +110,10 @@ describe("多人邀请：多目标按序应答（先攻降序 + CID 升序），
     assert.equal(charState(session, "C1001").channel, 1);
     assert.equal(charState(session, "C1003").channel, 1);
     assert.equal(charState(session, "C1002").channel, null);
+    for (const cid of ["C1001", "C1003"]) {
+      assert.equal(charState(session, cid).channel_role, "principal", `${cid} 频道角色`);
+      assert.deepEqual(charState(session, cid).channel_methods, ["A", "V"], `${cid} 频道方法`);
+    }
   });
 });
 
@@ -111,8 +121,14 @@ describe("多人邀请：目标含玩家", () => {
   it("停在 await_player（邀请应答），玩家 confirm 输入后入组继续", async () => {
     const worldId = `w-if2-${process.pid}`;
     setupWorld(worldId, [
-      { id: "C0", name: "玩家", location: "loc_A", timer: 10, isPlayer: true },
-      { id: "C1001", name: "甲", location: "loc_B", timer: 0 },
+      { id: "C0", name: "玩家", location: "loc_A", timer: 10, isPlayer: true, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
+      {
+        id: "C1001",
+        name: "甲",
+        location: "loc_B",
+        timer: 0,
+        tools: [{ name: "电话", methods: ["A", "V"], list: ["C0"] }],
+      },
     ]);
     const runId = `run-if2-${process.pid}`;
     // 全员单人组（开局无投掷）；seq2 GM 前良恶/程度 4 骰（50×4）+ GM 后休眠组 sC0（timer 10 在未来、未被 durations 覆盖）评估 1 骰（100 恒不命中）；
@@ -124,7 +140,7 @@ describe("多人邀请：目标含玩家", () => {
       }),
     ]);
     llm.characterQueues["character:C1001"] = [
-      decision({ markers: [{ type: "contact", channel: "电话", targets: ["C0"] }] }),
+      decision({ markers: [{ type: "contact", tool: "电话", targets: ["C0"] }] }),
       decision({ action: "碰头后的行动" }),
     ];
 
@@ -157,10 +173,16 @@ describe("多人邀请：回滚 / 读档 / 编辑后只继续未应答目标", (
   it("编辑已应答步（重放 confirm）→ 续跑只应答剩余目标；回滚到应答中途 + 读档同口径", async () => {
     const worldId = `w-if3-${process.pid}`;
     setupWorld(worldId, [
-      { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
-      { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
-      { id: "C1002", name: "乙", location: "loc_B", timer: 60 },
-      { id: "C1003", name: "丙", location: "loc_B", timer: 60 },
+      { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
+      {
+        id: "C1001",
+        name: "甲",
+        location: "loc_A",
+        timer: 0,
+        tools: [{ name: "电话", methods: ["A", "V"], list: ["C0", "C1002", "C1003"] }],
+      },
+      { id: "C1002", name: "乙", location: "loc_B", timer: 60, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
+      { id: "C1003", name: "丙", location: "loc_B", timer: 60, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
     ]);
     const runId = `run-if3-${process.pid}`;
     // 开局 4 投 + seq2 GM 前良恶/程度 4 骰（50×4）+ GM 后休眠组 g2（C1002/C1003，timer 60）评估 1 骰（100 恒不命中）
@@ -170,7 +192,7 @@ describe("多人邀请：回滚 / 读档 / 编辑后只继续未应答目标", (
       gmPkg({ durations: [{ cid: "C1001", span: { min: 5 } }, { cid: "C0", span: { min: 5 } }] }), // seq2
     ]);
     llm.characterQueues["character:C1001"] = [
-      decision({ markers: [{ type: "contact", channel: "电话", targets: ["C1002", "C1003"] }] }),
+      decision({ markers: [{ type: "contact", tool: "电话", targets: ["C1002", "C1003"] }] }),
     ];
     llm.characterQueues["character:C1002"] = [
       decision({ dialogue: "拒绝一。" }), // 首跑 seq4

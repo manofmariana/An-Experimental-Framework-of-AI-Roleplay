@@ -53,7 +53,7 @@ describe("离场通知与被联系通知占位符（投影层取数）", () => {
   };
   const noticeHost = (
     s: Record<string, CharacterState> = noticeStates,
-    input?: { invitation: { inviter: string; channel: string } },
+    input?: { invitation: { inviter: string; tool: string } },
   ): RenderHost =>
     buildProjectionHost({ kind: "character", cid: "C1002" }, buildTruthStores({ characters: s }), input);
 
@@ -81,7 +81,7 @@ describe("离场通知与被联系通知占位符（投影层取数）", () => {
   });
 
   it("incoming_contact：待答邀请时给出邀请者与接受/拒绝方式；无待答邀请返回空集", () => {
-    const entries = noticeHost(noticeStates, { invitation: { inviter: "C1001", channel: "电话" } }).entries("incoming_contact");
+    const entries = noticeHost(noticeStates, { invitation: { inviter: "C1001", tool: "电话" } }).entries("incoming_contact");
     assert.equal(
       entries[0]!.content,
       '@C1001 正在通过「电话」联系你。接受：输出 {"type":"confirm"} 标记（本轮输出即你的首轮回复）；拒绝：不立标记，在 dialogue 或 action 中说明理由',

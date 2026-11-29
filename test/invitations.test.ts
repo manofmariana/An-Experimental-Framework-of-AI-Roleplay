@@ -21,10 +21,10 @@ function ch(overrides?: Partial<SchedulerCharacter>): SchedulerCharacter {
   };
 }
 
-const contact = (seq: number, inviter: string, targets: string[], channel = "电话"): InvitationStepView => ({
+const contact = (seq: number, inviter: string, targets: string[], tool = "电话"): InvitationStepView => ({
   seq,
   kind: `character:${inviter}`,
-  decisionMarkers: [{ type: "contact", channel, targets }],
+  decisionMarkers: [{ type: "contact", tool, targets }],
 });
 const gm = (seq: number): InvitationStepView => ({ seq, kind: "gm" });
 const prose = (seq: number): InvitationStepView => ({ seq, kind: "prose" });
@@ -52,7 +52,7 @@ describe("InvitationProjection：生效与过滤", () => {
     assert.deepEqual(p.nextPending(["C2001"], chars), {
       contactSeq: 1,
       inviter: "C2001",
-      channel: "电话",
+      tool: "电话",
       target: "C1001",
     });
   });

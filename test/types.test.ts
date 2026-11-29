@@ -60,7 +60,7 @@ describe("MarkerSchema（六标记）", () => {
       { type: "leave" },
       { type: "recall", target: "C1001" },
       { type: "recall", target: "@C0" },
-      { type: "contact", channel: "电话", targets: ["C1001", "@C1002"] },
+      { type: "contact", tool: "电话", targets: ["C1001", "@C1002"] },
       { type: "confirm" },
       { type: "action", action: "攻击", targetIds: ["C1001", "@C1002"] },
     ]) {
@@ -86,13 +86,14 @@ describe("MarkerSchema（六标记）", () => {
   it("target/targets 只接受可选 @ 前缀的严格 CID", () => {
     for (const target of ["C", "C-1", "C01", "player", "@C1x", "c1001"]) {
       assert.throws(() => MarkerSchema.parse({ type: "recall", target }));
-      assert.throws(() => MarkerSchema.parse({ type: "contact", channel: "电话", targets: [target] }));
+      assert.throws(() => MarkerSchema.parse({ type: "contact", tool: "电话", targets: [target] }));
     }
   });
 
-  it("contact 必须含非空途径与至少一个目标；空 markers 数组拒绝", () => {
-    assert.throws(() => MarkerSchema.parse({ type: "contact", channel: "", targets: ["C1001"] }));
-    assert.throws(() => MarkerSchema.parse({ type: "contact", channel: "电话", targets: [] }));
+  it("contact 必须含非空工具名与至少一个目标；空 markers 数组拒绝", () => {
+    assert.throws(() => MarkerSchema.parse({ type: "contact", tool: "", targets: ["C1001"] }));
+    assert.throws(() => MarkerSchema.parse({ type: "contact", tool: "电话", targets: [] }));
+    assert.throws(() => MarkerSchema.parse({ type: "contact", channel: "电话", targets: ["C1001"] }));
     assert.throws(() => DecisionPackageSchema.parse({ ...base, markers: [] }));
   });
 
@@ -141,7 +142,7 @@ describe("ActionMarker（动作标记）", () => {
       { type: "leave" },
       { type: "confirm" },
       { type: "recall", target: "C1001" },
-      { type: "contact", channel: "电话", targets: ["C1001"] },
+      { type: "contact", tool: "电话", targets: ["C1001"] },
     ]) {
       assert.throws(
         () => DecisionPackageSchema.parse({ ...base, markers: [actionMarker, conflicting] }),

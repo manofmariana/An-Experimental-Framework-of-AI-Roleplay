@@ -19,7 +19,7 @@ import type { PendingInvitationView, SchedulerCharacter } from "./derive.js";
 export interface InvitationStepView {
   seq: number;
   kind: string;
-  decisionMarkers?: readonly { type: string; channel?: string; targets?: string[] }[];
+  decisionMarkers?: readonly { type: string; tool?: string; targets?: string[] }[];
   invitation?: { contactSeq: number; accepted: boolean };
 }
 
@@ -27,7 +27,8 @@ interface InvitationRecord {
   /** contact 步 seq（应答锚） */
   seq: number;
   inviter: string;
-  channel: string;
+  /** 邀请者使用的工具名 */
+  tool: string;
   /** 目标 CID（适配层已归一化，去 @ 前缀） */
   targets: string[];
   /** contact 触发 GM 立即结算 → 其后邀请生效待激活 */
@@ -66,11 +67,11 @@ export class InvitationProjection {
     if (!step.kind.startsWith("character:")) return;
     const actor = step.kind.slice("character:".length);
     for (const marker of step.decisionMarkers ?? []) {
-      if (marker.type === "contact" && marker.channel !== undefined && marker.targets !== undefined) {
+      if (marker.type === "contact" && marker.tool !== undefined && marker.targets !== undefined) {
         this.invitations.push({
           seq: step.seq,
           inviter: actor,
-          channel: marker.channel,
+          tool: marker.tool,
           targets: [...marker.targets],
           armed: false,
           answered: new Set(),
@@ -105,7 +106,7 @@ export class InvitationProjection {
           (chars[b]!.initiative?.value ?? Number.NEGATIVE_INFINITY) -
             (chars[a]!.initiative?.value ?? Number.NEGATIVE_INFINITY) || a.localeCompare(b),
       );
-      return { contactSeq: inv.seq, inviter: inv.inviter, channel: inv.channel, target: pending[0]! };
+      return { contactSeq: inv.seq, inviter: inv.inviter, tool: inv.tool, target: pending[0]! };
     }
     return null;
   }

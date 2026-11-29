@@ -100,7 +100,7 @@ describe("appearance 程序维护（writeRaw 白名单通道，随 changes 落�
     planActorDecision(truth, {
       cid: "C1002",
       pkg: buildDecision({ markers: [{ type: "confirm" }] }) as DecisionPackage,
-      invitation: { contactSeq: 1, inviter: "C1001", channel: "电话", preInviteTimer: 60 },
+      invitation: { contactSeq: 1, inviter: "C1001", tool: "电话", preInviteTimer: 60 },
       rollDice: () => 10,
     });
     assert.equal(truth.characters.get("C1002").group, 1, "远程入组按组籍");

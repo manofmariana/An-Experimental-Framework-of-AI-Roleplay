@@ -104,6 +104,7 @@ import {
   type SkillOptionSummary,
 } from "../types.js";
 import { planActorDecision, type ActorInvitationContext } from "./actorEffects.js";
+import { resolveContact } from "./contactEffects.js";
 import type { ActionRuntime } from "./actionEffects.js";
 import {
   appendSkillVars,
@@ -523,7 +524,7 @@ export class GameSession {
     if (markers !== undefined && markers.length > 0) {
       // contact 目标归一化（CID_PATTERN 允许 @ 前缀，落库一律去 @；与原 derivePendingInvitee 同口径）
       view.decisionMarkers = markers.map((m) =>
-        m.type === "contact" ? { type: m.type, channel: m.channel, targets: m.targets.map(normalizeCid) } : m,
+        m.type === "contact" ? { type: m.type, tool: m.tool, targets: m.targets.map(normalizeCid) } : m,
       );
     }
     if (r?.invitation !== undefined) {
@@ -991,13 +992,13 @@ export class GameSession {
   private invitationCtx(
     truth: TruthStores,
     cid: string,
-    invitation: { contactSeq: number; inviter: string; channel: string } | undefined,
+    invitation: { contactSeq: number; inviter: string; tool: string } | undefined,
   ): ActorInvitationContext | undefined {
     if (invitation === undefined) return undefined;
     return {
       contactSeq: invitation.contactSeq,
       inviter: invitation.inviter,
-      channel: invitation.channel,
+      tool: invitation.tool,
       preInviteTimer: truth.characters.get(cid).timer,
     };
   }
@@ -1108,7 +1109,7 @@ export class GameSession {
         truth,
         proseWindowTurns: this.proseWindowTurns,
         ...(invitation !== undefined
-          ? { invitation: { inviter: invitation.inviter, channel: invitation.channel } }
+          ? { invitation: { inviter: invitation.inviter, tool: invitation.tool } }
           : {}),
       },
     );
@@ -1131,7 +1132,7 @@ export class GameSession {
       );
       // 统一效果规划器（与玩家步/编辑重放同一入口）：relations + 工作集 + acted/邀请应答 + action + 标记
       const effects = this.planDecision(truth, cid, pkg, invitation, skillFlow);
-      // 邀请应答步另记邀请上下文（contactSeq/inviter/channel/preInviteTimer）——编辑重放的应答输入
+      // 邀请应答步另记邀请上下文（contactSeq/inviter/tool/preInviteTimer）——编辑重放的应答输入
       this.finishStep(
         seq,
         kind,
@@ -1667,7 +1668,11 @@ export class GameSession {
     draft.sys.setPipeline({
       seq: targetSeq,
       current,
-      working_set: projectWorkingSet([...draft.archive.readAll(), current], this.playerCid(draft)),
+      working_set: projectWorkingSet(
+        [...draft.archive.readAll(), current],
+        this.playerCid(draft),
+        (actor, marker) => resolveContact(draft, actor, marker),
+      ),
     });
 
     // 5. 一次提交（回滚结果 = 新 Generation）→ adopt；commit 成功后才推进水位
@@ -1797,7 +1802,9 @@ export class GameSession {
         // 已完成 GM 步（含回滚到 GM 步）：旧 effects 已应用——
         // draft 上先整体反向（变量倒序 + 事件按 seq 截断）、后校验编辑包：
         // 校验失败 → draft 整体丢弃，live 内存/CURRENT/磁盘三不变。
-        const preSet = projectWorkingSet(draft.archive.readAll(), this.playerCid(draft));
+        const preSet = projectWorkingSet(draft.archive.readAll(), this.playerCid(draft), (actor, marker) =>
+          resolveContact(draft, actor, marker),
+        );
         const roundCids = [...new Set(preSet.flatMap((e) => (isNoticeEntry(e) || isDirectiveEntry(e) ? [] : [e.cid])))];
         // 变量反向先行（setup 保留：编辑不触碰调度落账）：状态回到 GM 前后才能按 GM 前视角派生 durations 覆盖契约
         this.revertVarChanges(draft, current.changes?.effects ?? []);

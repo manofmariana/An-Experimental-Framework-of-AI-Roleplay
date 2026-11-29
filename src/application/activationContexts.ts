@@ -87,7 +87,7 @@ export interface ProjectionInput {
   truth: TruthStores;
   proseWindowTurns: number;
   /** 邀请应答激活的待答邀请（incoming_contact 注入；character 读者；常规激活省略） */
-  invitation?: { inviter: string; channel: string } | undefined;
+  invitation?: { inviter: string; tool: string } | undefined;
   /** 本轮待裁决言行（GM 读者 working_set；无读者过滤 renderScene 产出） */
   sceneText?: string | undefined;
   /** 本轮行动者 → 行动时所在组（GM 读者 prose_window 连续场景滑窗过滤输入） */
@@ -307,30 +307,18 @@ class Projection implements RenderHost {
   }
 
   /**
-   * 工具 AV 临时挂载判定（组装时并入读者有效 TAG 集、不常驻变量，防 TAG 池膨胀）：
-   * 频道持有者及其同地成员持 {A, V}——频道建立即对发送端同地全员临时挂载
-   * （双向对称：任何频道持有者的同地成员同理；不要求同地人人持有联系方式）。
-   */
-  private holdsChannelToolAv(state: CharacterState): boolean {
-    if (state.channel !== null) return true;
-    return Object.values(this.truth.characters.all()).some(
-      (s) => s.channel !== null && s.location.name === state.location.name,
-    );
-  }
-
-  /**
    * 角色读者的 TAG 过滤上下文（事件/lore/vars/working_set 同一口径）：
    * 有效 TAG 集 = 落盘池（tagNames；自身 cid、当前地点名、当前频道号经 union sys 项
-   * 常驻池内）∪ 程序派生（工具 AV 临时挂载）；全知权重 = omniscience 系统字段；
-   * 开放类别实例集 = cid/channel/location 三类（命中归一化为类别记号）；
-   * condition 按投影实例求真（与从动公式同源：系统字段 + 只读 time；fail-closed）。
+   * 常驻池内）∪ 程序派生（持频道者的 channel_methods 临时挂载 A/V 纯名；无频道 = 无）；
+   * 全知权重 = omniscience 系统字段；开放类别实例集 = cid/channel/location 三类
+   * （命中归一化为类别记号）；condition 按投影实例求真（与从动公式同源：系统字段 +
+   * 只读 time；fail-closed）。
    */
   private characterScope(cid: string): ReaderScope {
     const state = this.truth.characters.get(cid);
     const tags = new Set(this.truth.characters.tagNames(cid));
-    if (this.holdsChannelToolAv(state)) {
-      tags.add("A");
-      tags.add("V");
+    if (state.channel !== null) {
+      for (const method of state.channel_methods) tags.add(method);
     }
     // condition 与从动公式同源：整棵角色树 + 只读 time 分支（系统字段/时间可绑）
     const evalScope = characterEvalScope(this.truth.characters.tree(cid), this.truth.world.world);
@@ -458,7 +446,7 @@ class Projection implements RenderHost {
         if (reader.kind !== "character" || input.invitation == null) return [];
         return [
           e(
-            `@${input.invitation.inviter} 正在通过「${input.invitation.channel}」联系你。接受：输出 {"type":"confirm"} 标记（本轮输出即你的首轮回复）；拒绝：不立标记，在 dialogue 或 action 中说明理由`,
+            `@${input.invitation.inviter} 正在通过「${input.invitation.tool}」联系你。接受：输出 {"type":"confirm"} 标记（本轮输出即你的首轮回复）；拒绝：不立标记，在 dialogue 或 action 中说明理由`,
           ),
         ];
       }

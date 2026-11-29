@@ -214,6 +214,16 @@ export interface PreviousSkillRound {
   note?: string;
 }
 
+/** 联系标记：tool = 邀请者 tools 中的工具名（非空），targets = 对象 CID 列表。 */
+export const ContactMarkerSchema = z
+  .object({
+    type: z.literal("contact"),
+    tool: z.string().min(1),
+    targets: z.array(z.string().regex(CID_PATTERN)).min(1),
+  })
+  .strict();
+export type ContactMarker = z.infer<typeof ContactMarkerSchema>;
+
 /**
  * 标记：角色/玩家输出中的结构化指令位（DecisionPackage 可选 markers 数组）。
  * 标记本身即抛、不直入工作集；程序在消费点为 gm_request/leave/recall/contact/action
@@ -226,14 +236,7 @@ export const MarkerSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("leave") }).strict(),
   /** 召回：把未结算离开者拉回（timer 归当前 clock、按进组规则归组、先攻复用） */
   z.object({ type: z.literal("recall"), target: z.string().regex(CID_PATTERN) }).strict(),
-  /** 联系：发起跨地点邀请（channel = 途径文本，如 电话/视频；targets = 对象列表） */
-  z
-    .object({
-      type: z.literal("contact"),
-      channel: z.string().min(1),
-      targets: z.array(z.string().regex(CID_PATTERN)).min(1),
-    })
-    .strict(),
+  ContactMarkerSchema,
   /** 确认：被邀请者接受邀请（+ 首轮回复）；拒绝则不立此标记 */
   z.object({ type: z.literal("confirm") }).strict(),
   ActionMarkerSchema,
@@ -271,7 +274,7 @@ export const DecisionPackageSchema = z.object({
   /** 标记：结构化指令位；解析后只有即时程序作用（通知条目镜像由程序生成，见工作集） */
   markers: z.array(MarkerSchema).min(1).optional(),
   /**
-   * 可见域（缺省 = 组内全体）：A = 只对同频道（经频道工具）；B = 只对同地。
+   * 可见域（缺省 = B）：A = 只对同频道（经频道工具；无频道时按 B）；B = 只对同地。
    * 条目级 TAG 挂载由程序按焊死映射安插（渲染时派生），本字段只是 LLM 的域声明。
    */
   visibility: z.enum(["A", "B"]).optional(),

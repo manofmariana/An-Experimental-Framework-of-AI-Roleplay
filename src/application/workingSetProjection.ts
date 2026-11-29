@@ -13,10 +13,11 @@ import {
   actionNoticeEntryOf,
   appendNotices,
   noticesOfMarkers,
+  type ContactNoticeData,
   type WorkingSetEntry,
   type WorkingSetNoticeEntry,
 } from "../truth/workingSet.js";
-import type { DecisionPackage } from "../types.js";
+import type { ContactMarker, DecisionPackage, Marker } from "../types.js";
 
 /** 投影输入的最小步形状（archive 条目与流水线 current 均满足）。 */
 export interface ProjectionStep {
@@ -46,7 +47,14 @@ function actionSummaryOf(result: unknown): ActionSummary | null {
   };
 }
 
-export function projectWorkingSet(steps: readonly ProjectionStep[], playerCid: string): WorkingSetEntry[] {
+/** contact 通知重建所需的已解析数据（调用方按当前角色 tools 解析）。 */
+export type ContactDataResolver = (actor: string, marker: ContactMarker) => ContactNoticeData;
+
+export function projectWorkingSet(
+  steps: readonly ProjectionStep[],
+  playerCid: string,
+  resolveContact?: ContactDataResolver,
+): WorkingSetEntry[] {
   let boundary = -1;
   steps.forEach((s, i) => {
     if (s.kind === "gm" || s.kind === "prose") boundary = i;
@@ -55,13 +63,20 @@ export function projectWorkingSet(steps: readonly ProjectionStep[], playerCid: s
   for (const s of steps.slice(boundary + 1)) {
     if (s.kind === "player") {
       // 与 stepPlayer 落账同形（{cid, decision}）：投影逐字节还原原工作集
-      pushActorEntry(out, playerCid, (s.result as { decision: DecisionPackage }).decision, actionSummaryOf(s.result));
+      pushActorEntry(
+        out,
+        playerCid,
+        (s.result as { decision: DecisionPackage }).decision,
+        actionSummaryOf(s.result),
+        resolveContact,
+      );
     } else if (s.kind.startsWith("character:")) {
       pushActorEntry(
         out,
         s.kind.slice("character:".length),
         (s.result as { decision: DecisionPackage }).decision,
         actionSummaryOf(s.result),
+        resolveContact,
       );
     }
   }
@@ -74,9 +89,20 @@ function pushActorEntry(
   cid: string,
   decision: DecisionPackage,
   action: ActionSummary | null,
+  resolveContact: ContactDataResolver | undefined,
 ): void {
   out.push({ cid, decision });
-  const notices = noticesOfMarkers(cid, decision.markers ?? []);
+  const markers = decision.markers ?? [];
+  const contactData = new Map<Marker, ContactNoticeData>();
+  for (const marker of markers) {
+    if (marker.type !== "contact") continue;
+    const resolved = resolveContact?.(cid, marker);
+    if (resolved === undefined) {
+      throw new Error(`contact 通知重建缺少已解析数据（工具「${marker.tool}」）：调用方必须提供解析器`);
+    }
+    contactData.set(marker, resolved);
+  }
+  const notices = noticesOfMarkers(cid, markers, contactData);
   if (action !== null) {
     notices.push(
       actionNoticeEntryOf({

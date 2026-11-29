@@ -18,6 +18,7 @@ import {
   type SessionOptions,
 } from "../../src/application/sessionFactory.js";
 import { packPromptsDir } from "../../src/resources/worldRepository.js";
+import type { CharacterToolManifest } from "../../src/agents/character.js";
 import type { CharacterState, CharacterTree } from "../../src/truth/charactersStore.js";
 import { characterStateOf } from "../builders/index.js";
 import type { ActionDefinition } from "../../src/truth/actionsStore.js";
@@ -46,6 +47,8 @@ export interface CharSpec {
   upgraded?: number;
   timer?: number | null;
   isPlayer?: boolean;
+  /** 联系方式工具表（缺省空） */
+  tools?: CharacterToolManifest[];
   /** manifest 初始变量树（原始形状，装配时按 character 模板 normalize） */
   vars?: Record<string, unknown>;
 }
@@ -227,6 +230,7 @@ export class SessionHarness {
         level: { current: spec.level ?? 1, upgraded: spec.upgraded ?? spec.level ?? 1 },
         timer: spec.timer === undefined ? 0 : spec.timer,
         isPlayer: spec.isPlayer === true,
+        tools: spec.tools ?? [],
         vars: spec.vars ?? { attachtags: ["aud", "vis"] }, // 测试世界角色默认可听可视（感知 TAG = 内容侧持有）
       })));
     }

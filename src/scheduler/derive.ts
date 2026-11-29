@@ -29,7 +29,8 @@ export interface PendingInvitationView {
   /** contact 步 seq（应答落账/编辑重放的稳定锚） */
   contactSeq: number;
   inviter: string;
-  channel: string;
+  /** 邀请者使用的工具名（非数字频道） */
+  tool: string;
   /** 当前应应答的受邀者（按先攻降序、同值 CID 升序选出） */
   target: string;
 }
