@@ -17,7 +17,18 @@ describe("白滩镇统一角色数据", () => {
     const files = [path.join(dir, "player.json"), ...fs.readdirSync(path.join(dir, "characters")).filter((file) => file.endsWith(".json")).sort().map((file) => path.join(dir, "characters", file))];
     const manifests = files.map((file) => CharacterManifestSchema.parse(JSON.parse(fs.readFileSync(file, "utf8"))));
     assert.deepEqual(manifests.map((item) => item.timer), [0, 0, 10, 60]);
-    for (const item of manifests) { assert.deepEqual(item.relations, []); assert.equal("persona" in item, false); assert.equal("voice_anchor" in item, false); }
+    for (const item of manifests) {
+      assert.deepEqual(item.relations, []);
+      assert.equal("persona" in item, false);
+      assert.equal("voice_anchor" in item, false);
+      // 联系方式工具：至少一个可用工具，methods = A/V 子集，list 含示例 CID
+      assert.ok(item.tools.length >= 1, `${item.id} 缺 tools`);
+      for (const tool of item.tools) {
+        assert.ok(tool.methods.length >= 1, `${item.id}/${tool.name} methods 非空`);
+        assert.ok(tool.methods.every((method) => method === "A" || method === "V"), `${item.id}/${tool.name} methods 仅 A/V`);
+        assert.ok(tool.list.length >= 1 && tool.list.every((cid) => /^@?C\d+$/.test(cid)), `${item.id}/${tool.name} list 为 CID`);
+      }
+    }
   });
   it("初始时间 = world.time 系统分支实例（time.json 已删除；新档 = 代码缺省，世界作者经状态直编调整）", () => {
     assert.equal(fs.existsSync(path.join(resolveWorldDir("baitan"), "time.json")), false, "世界包不再携带 time.json");

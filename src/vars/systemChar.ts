@@ -3,22 +3,25 @@
  * 出边——template.ts 解析期并入本模块常量，反向运行时会成环）。
  *
  * 角色顶层字段（cid/name/gender/age/personality/reaction/level/omniscience/location/
- * initiative/relations/long_term_memory + 调度字段 acted/action_used/group/channel/timer/isPlayer/appearance）
- * 与世界作者变量同住一棵实例树：本模块持有系统声明子树（代码常量，不进世界包模板文件），
- * parseVarsTemplate 解析时并入 character 根（与世界作者声明同名 = 拒装）。cid 与调度字段的
- * 声明节点带 system 元数据（呈现层徽记；写权由 CHARACTER_FIELD_POLICY 判定）；relations =
- * 结构化数组（元素 = 系统类型 relation {cid, name, impression}，消费侧按元素的 cid 字段匹配）。
- * appearance = 在场位（组弹出前台/入组 = true、结算进后台/离组 = false），程序维护。
+ * initiative/relations/long_term_memory/tools + 调度字段 acted/action_used/group/channel/
+ * channel_role/channel_methods/timer/isPlayer/appearance）与世界作者变量同住一棵实例树：
+ * 本模块持有系统声明子树（代码常量，不进世界包模板文件），parseVarsTemplate 解析时并入
+ * character 根（与世界作者声明同名 = 拒装）。cid 与调度字段的声明节点带 system 元数据
+ * （呈现层徽记；写权由 CHARACTER_FIELD_POLICY 判定）；relations/tools = 结构化数组
+ * （元素 = 系统类型 relation {cid, name, impression} / tool {name, methods, list}，
+ * 消费侧按元素的 cid 字段匹配、按 name 定位工具）。
+ * appearance = 在场位（组弹出前台/入组 = true、结算进后台/离组 = false），程序维护；
+ * channel_role/channel_methods = 频道内的程序角色与可用方法（tools.methods 的 A/V 子集）。
  *
- * nullable 是声明上的单一出处：channel/timer/initiative.value/initiative.group 的声明带
- * nullable（值可为 null，null = 无值而不是末端缺失）；normalizeInstance 据此放行 null。
+ * nullable 是声明上的单一出处：channel/channel_role/timer/initiative.value/initiative.group
+ * 的声明带 nullable（值可为 null，null = 无值而不是末端缺失）；normalizeInstance 据此放行 null。
  *
  * characterEvalScope = 从动求值作用域：整棵角色实例树 + 只读 time 分支（time.{y,m,d,h,min}
  * 来自 world.time，不落盘、不可写）。从动公式与 TAG condition 共用这一份作用域，
  * 系统字段（level.current / bonus / location.name）与只读时间都可绑。
  *
  * validateFrameworkValue = 框架字段值语义校验（类型之外的不变量：非空文本、整数区间、
- * 非负数、地点形状、先攻可空数）；writeVars 对框架路径逐次调用，装配/续档/迁移末尾用
+ * 非负数、地点形状、先攻可空数）；writeVars 对框架路径逐次调用，装配/续档/直编末尾用
  * validateFrameworkTree 对整树跑一次。
  */
 import { projectReadonlyTime } from "./systemWorld.js";
@@ -29,10 +32,14 @@ import type { InstanceNode } from "./tree.js";
 // 系统声明分支（编译形态常量）
 // ---------------------------------------------------------------------------
 
-function terminal(valueType: ValueType, options: { system?: boolean; nullable?: boolean } = {}): TerminalDecl {
+function terminal(
+  valueType: ValueType,
+  options: { system?: boolean; nullable?: boolean; required?: boolean } = {},
+): TerminalDecl {
   const decl: TerminalDecl = { kind: "terminal", valueType };
   if (options.system === true) decl.system = true;
   if (options.nullable === true) decl.nullable = true;
+  if (options.required === true) decl.required = true;
   return decl;
 }
 
@@ -40,9 +47,23 @@ function container(children: Record<string, DeclNode>): ContainerDecl {
   return { kind: "container", children };
 }
 
-/** 系统类型 relation 的声明（relations 数组元素结构，同时并入模板 types）。 */
+/** 工具方法（tools[].methods / channel_methods 的封闭枚举）。 */
+export const TOOL_METHODS = ["A", "V"] as const;
+export type ToolMethod = (typeof TOOL_METHODS)[number];
+
+/** 频道内角色（program 字段 channel_role 的封闭枚举；null = 不在频道内）。 */
+export const CHANNEL_ROLES = ["principal", "guest"] as const;
+export type ChannelRole = (typeof CHANNEL_ROLES)[number];
+
+/** 系统类型声明（数组元素结构，同时并入模板 types）。 */
 export const SYSTEM_CHAR_TYPES: Readonly<Record<string, ContainerDecl>> = {
   relation: container({ cid: terminal("string"), name: terminal("string"), impression: terminal("string") }),
+  /** 联系方式：name = 工具名，methods = A/V 子集，list = 可达 CID（可带 @）。 */
+  tool: container({
+    name: terminal("string", { required: true }),
+    methods: terminal("string_list", { required: true }),
+    list: terminal("string_list", { required: true }),
+  }),
 };
 
 /** character 根系统声明子树（键序 = 呈现序；cid 与调度字段带 system 元数据）。 */
@@ -67,11 +88,20 @@ export const SYSTEM_CHAR_CHILDREN: Readonly<Record<string, DeclNode>> = {
     typeName: "relation",
   } satisfies ArrayDecl,
   long_term_memory: terminal("string_list"),
+  tools: {
+    kind: "array",
+    element: SYSTEM_CHAR_TYPES["tool"]!,
+    typeName: "tool",
+  } satisfies ArrayDecl,
   acted: terminal("boolean", { system: true }),
   /** 本回合已使用过自定义动作（每轮一次；与 acted 同点复位） */
   action_used: terminal("boolean", { system: true }),
   group: terminal("number", { system: true }),
   channel: terminal("number", { system: true, nullable: true }),
+  /** 频道内角色（principal 持 channel/AV；guest 随 principal；null = 不在频道内） */
+  channel_role: terminal("string", { system: true, nullable: true }),
+  /** 频道当前可用方法（tools.methods 的全体交集；空 = 无挂载） */
+  channel_methods: terminal("string_list", { system: true }),
   timer: terminal("number", { system: true, nullable: true }),
   isPlayer: terminal("boolean", { system: true }),
   appearance: terminal("boolean", { system: true }),
@@ -121,10 +151,13 @@ export const CHARACTER_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
   "initiative.group": { presence: "required", write: "free" },
   relations: { presence: "required", write: "free" },
   long_term_memory: { presence: "required", write: "free" },
+  tools: { presence: "required", write: "free" },
   acted: { presence: "required", write: "program" },
   action_used: { presence: "required", write: "program" },
   group: { presence: "required", write: "program" },
   channel: { presence: "required", write: "program" },
+  channel_role: { presence: "required", write: "program" },
+  channel_methods: { presence: "required", write: "program" },
   timer: { presence: "required", write: "program" },
   appearance: { presence: "required", write: "program" },
 };
@@ -177,6 +210,49 @@ function assertNumberOrNull(rel: string, value: unknown): void {
   }
 }
 
+/** CID 形态（允许存储层 @ 前缀；运行时由调用方归一化）。 */
+const CID_REF_SHAPE = /^@?C\d+$/;
+
+/** methods 值表：只允许 A/V、可要求非空、不得重复。 */
+function assertMethodList(rel: string, value: unknown, allowEmpty: boolean): void {
+  if (!Array.isArray(value)) fail(rel, `必须是 ${TOOL_METHODS.join("/")} 子集数组`);
+  if (!allowEmpty && value.length === 0) fail(rel, "不能为空");
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string" || !(TOOL_METHODS as readonly string[]).includes(item)) {
+      fail(rel, `只允许 ${TOOL_METHODS.join("/")}（实为 ${JSON.stringify(item)}）`);
+    }
+    if (seen.has(item)) fail(rel, `不得重复（${item}）`);
+    seen.add(item);
+  }
+}
+
+/** list 值表：CID 字符串（可带 @）。 */
+function assertCidList(rel: string, value: unknown): void {
+  if (!Array.isArray(value)) fail(rel, "必须是 CID 字符串数组");
+  for (const item of value) {
+    if (typeof item !== "string" || !CID_REF_SHAPE.test(item)) {
+      fail(rel, `元素必须是 CID 字符串（实为 ${JSON.stringify(item)}）`);
+    }
+  }
+}
+
+/** tools 数组：元素 = {name, methods, list}；名称非空且全数组唯一。 */
+function assertTools(rel: string, value: unknown): void {
+  if (!Array.isArray(value)) fail(rel, "必须是 {name, methods, list} 数组");
+  const names = new Set<string>();
+  value.forEach((entry, index) => {
+    const at = `${rel}[${index}]`;
+    if (!isPlainObject(entry)) fail(at, "必须是 {name, methods, list} 对象");
+    const name = entry["name"];
+    if (typeof name !== "string" || name.length === 0) fail(`${at}.name`, "必须是非空字符串");
+    if (names.has(name)) fail(`${at}.name`, `工具名重复（${name}）`);
+    names.add(name);
+    assertMethodList(`${at}.methods`, entry["methods"], false);
+    assertCidList(`${at}.list`, entry["list"]);
+  });
+}
+
 /**
  * 框架字段值语义校验（值 = 该路径的类型化值；容器路径接受其对象形态）。
  * 声明树只管类型与 nullable；本函数补「类型之外」的机制不变量（ADR 附录 B 口径）。
@@ -204,6 +280,17 @@ export function validateFrameworkValue(rel: string, value: unknown): void {
       if (value !== null && (typeof value !== "number" || !Number.isInteger(value))) {
         fail(key, "必须是整数或 null");
       }
+      return;
+    case "channel_role":
+      if (value !== null && (typeof value !== "string" || !(CHANNEL_ROLES as readonly string[]).includes(value))) {
+        fail(key, `必须是 ${CHANNEL_ROLES.join("/")} 或 null`);
+      }
+      return;
+    case "channel_methods":
+      assertMethodList(key, value, true);
+      return;
+    case "tools":
+      assertTools(key, value);
       return;
     case "initiative.value":
     case "initiative.group":
@@ -261,7 +348,7 @@ function semanticValueOf(node: unknown): unknown {
 }
 
 /**
- * 整树框架字段语义校验（装配 / 续档 / 迁移末尾各跑一次）：缺失路径跳过（存在性由
+ * 整树框架字段语义校验（装配 / 续档 / 直编末尾各跑一次）：缺失路径跳过（存在性由
  * validateRequiredNodes 负责），只校验存在的框架字段。
  */
 export function validateFrameworkTree(tree: Readonly<Record<string, unknown>>): void {

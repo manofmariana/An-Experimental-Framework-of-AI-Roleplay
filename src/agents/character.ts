@@ -5,12 +5,21 @@ import type { Display } from "../display.js";
 import type { ChatMessage, ChatPort } from "../llm/chatPort.js";
 import { PROMPT_MATRIX, type PromptsStore } from "../truth/promptsStore.js";
 import { DecisionPackageSchema, InitiativeSchema, LevelSchema, LocationSchema, type DecisionPackage, type PreviousSkillRound, type SkillOptionSummary } from "../types.js";
+import { TOOL_METHODS } from "../vars/systemChar.js";
 import { extractJson } from "./json.js";
 import { runStructuredActivation } from "./structuredActivation.js";
 
 /** 技能二次选择输出：候选名或 null（放弃）。框架侧另校验名字必须命中候选集。 */
 export const UpgradeChoiceSchema = z.object({ choice: z.string().min(1).nullable() }).strict();
 export type UpgradeChoice = z.infer<typeof UpgradeChoiceSchema>;
+
+/** 联系方式工具（作者内容）：name 唯一、methods = A/V 非空子集、list = 可达 CID（可带 @）。 */
+export const CharacterToolSchema = z.object({
+  name: z.string().min(1),
+  methods: z.array(z.enum(TOOL_METHODS)).min(1),
+  list: z.array(z.string().min(1)),
+});
+export type CharacterToolManifest = z.infer<typeof CharacterToolSchema>;
 
 export const CharacterManifestSchema = z.object({
   id: z.string(), name: z.string().min(1), gender: z.string(), age: z.string(), personality: z.string().min(1),
@@ -24,6 +33,8 @@ export const CharacterManifestSchema = z.object({
   isPlayer: z.boolean(),
   relations: z.array(z.object({ cid: z.string().min(1), name: z.string().optional(), impression: z.string().optional() })),
   initial_memories: z.array(z.string()),
+  /** 联系方式工具表（角色根 tools；缺省空表，装配后为必须有字段） */
+  tools: z.array(CharacterToolSchema).default([]),
   /** 变量树初值（允许末端简写；形状校验在装配层按 character 模板 normalize 时做） */
   vars: z.record(z.string(), z.unknown()).default({}),
 });

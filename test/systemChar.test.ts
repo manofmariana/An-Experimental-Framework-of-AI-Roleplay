@@ -48,7 +48,7 @@ function charTree(): Record<string, unknown> {
 // ---------------------------------------------------------------------------
 
 describe("系统声明分支并入", () => {
-  it("character 根并入系统子树；characterVars 只含世界作者声明；types 并入 relation", () => {
+  it("character 根并入系统子树；characterVars 只含世界作者声明；types 并入 relation/tool", () => {
     for (const key of Object.keys(SYSTEM_CHAR_CHILDREN)) {
       assert.ok(Object.hasOwn(TPL.character.children, key), `character 根缺系统键 ${key}`);
       assert.equal(Object.hasOwn(TPL.characterVars.children, key), false, `characterVars 不应含系统键 ${key}`);
@@ -57,18 +57,25 @@ describe("系统声明分支并入", () => {
     assert.equal(TPL.types["relation"]?.kind, "container");
     // relation 元素结构含 cid 字段（消费侧按 cid 匹配）
     assert.deepEqual(Object.keys(TPL.types["relation"]!.children), ["cid", "name", "impression"]);
-    // 系统路径可解析（投影视角）：location 容器 / relations 结构化数组按下标穿越
+    // tool 元素结构 = {name, methods, list}（三末端必须有）
+    assert.deepEqual(Object.keys(TPL.types["tool"]!.children), ["name", "methods", "list"]);
+    for (const key of ["name", "methods", "list"]) {
+      assert.equal(TPL.types["tool"]!.children[key]!.required, true, key);
+    }
+    // 系统路径可解析（投影视角）：location 容器 / relations/tools 结构化数组按下标穿越
     assert.equal(TPL.resolve("character", "location.name").kind, "terminal");
     assert.equal(TPL.resolve("character", "relations").kind, "array");
     assert.equal(TPL.resolve("character", "relations[0].impression").kind, "terminal");
     assert.equal(TPL.resolve("character", "relations[*].cid").kind, "terminal");
+    assert.equal(TPL.resolve("character", "tools").kind, "array");
+    assert.equal(TPL.resolve("character", "tools[0].methods").kind, "terminal");
   });
 
-  it("cid 与调度字段带 system 元数据；其余系统末端不带", () => {
-    for (const key of ["cid", "acted", "action_used", "group", "channel", "timer", "isPlayer"]) {
+  it("cid 与调度字段带 system 元数据；tools 不带（作者内容，自由可写）；其余系统末端不带", () => {
+    for (const key of ["cid", "acted", "action_used", "group", "channel", "channel_role", "channel_methods", "timer", "isPlayer"]) {
       assert.equal((TPL.character.children[key] as TerminalDecl).system, true, key);
     }
-    for (const key of ["name", "reaction", "level", "omniscience", "long_term_memory"]) {
+    for (const key of ["name", "reaction", "level", "omniscience", "long_term_memory", "tools"]) {
       assert.equal((TPL.character.children[key] as TerminalDecl).system, undefined, key);
     }
   });
@@ -177,6 +184,16 @@ describe("validateFrameworkValue", () => {
       ["initiative.value", null],
       ["initiative.group", 2],
       ["location", { name: "灯塔", level: 0 }],
+      ["channel_role", null],
+      ["channel_role", "principal"],
+      ["channel_role", "guest"],
+      ["channel_methods", []],
+      ["channel_methods", ["A", "V"]],
+      ["tools", []],
+      [
+        "tools",
+        [{ name: "电话", methods: ["A", "V"], list: ["@C1001", "C1002"] }],
+      ],
     ] as const) {
       assert.doesNotThrow(() => validateFrameworkValue(rel, value), rel);
     }
@@ -193,6 +210,39 @@ describe("validateFrameworkValue", () => {
     assert.throws(() => validateFrameworkValue("location", { name: "", level: 1 }), /非空字符串/);
     assert.throws(() => validateFrameworkValue("location", { name: "x", level: -1 }), /非负有限数值/);
     assert.throws(() => validateFrameworkValue("initiative.value", "x"), /数值或 null/);
+    // 频道程序字段：角色封闭枚举 / 方法封闭枚举、非空、不得重复
+    assert.throws(() => validateFrameworkValue("channel_role", "host"), /principal\/guest 或 null/);
+    assert.throws(() => validateFrameworkValue("channel_role", 1), /principal\/guest 或 null/);
+    assert.throws(() => validateFrameworkValue("channel_methods", "A"), /A\/V 子集数组/);
+    assert.throws(() => validateFrameworkValue("channel_methods", ["A", "A"]), /不得重复/);
+    assert.throws(() => validateFrameworkValue("channel_methods", ["B"]), /只允许 A\/V/);
+    // tools：数组形状 / 名称非空且唯一 / methods 非空且 A/V 无重复 / list 只收 CID
+    assert.throws(() => validateFrameworkValue("tools", {}), /必须是 \{name, methods, list\} 数组/);
+    assert.throws(() => validateFrameworkValue("tools", [{}]), /tools\[0\]\.name.*非空字符串/);
+    assert.throws(() => validateFrameworkValue("tools", [null]), /tools\[0\].*对象/);
+    assert.throws(
+      () => validateFrameworkValue("tools", [
+        { name: "电话", methods: ["A"], list: [] },
+        { name: "电话", methods: ["V"], list: [] },
+      ]),
+      /tools\[1\]\.name.*工具名重复/,
+    );
+    assert.throws(
+      () => validateFrameworkValue("tools", [{ name: "电话", methods: [], list: [] }]),
+      /tools\[0\]\.methods.*不能为空/,
+    );
+    assert.throws(
+      () => validateFrameworkValue("tools", [{ name: "电话", methods: ["A", "A"], list: [] }]),
+      /tools\[0\]\.methods.*不得重复/,
+    );
+    assert.throws(
+      () => validateFrameworkValue("tools", [{ name: "电话", methods: ["B"], list: [] }]),
+      /tools\[0\]\.methods.*只允许 A\/V/,
+    );
+    assert.throws(
+      () => validateFrameworkValue("tools", [{ name: "电话", methods: ["A"], list: ["C1001", "林雾"] }]),
+      /tools\[0\]\.list.*CID 字符串/,
+    );
     // 非框架路径 = 空操作（作者变量语义由声明类型管）
     assert.doesNotThrow(() => validateFrameworkValue("stats.HP.current", "任意"));
   });
@@ -205,13 +255,30 @@ describe("validateFrameworkValue", () => {
     const bare = charTree();
     delete bare["timer"];
     assert.doesNotThrow(() => validateFrameworkTree(bare), "缺失 = 存在性负责，不在此报错");
+    const badTools = charTree();
+    badTools["tools"] = [{ name: { value: "电话", tags: [] }, methods: { value: ["A"], tags: [] }, list: { value: ["林雾"], tags: [] } }];
+    assert.throws(() => validateFrameworkTree(badTools), /tools\[0\]\.list.*CID 字符串/);
+    const badRole = charTree();
+    badRole["channel_role"] = { value: "host", tags: [] };
+    assert.throws(() => validateFrameworkTree(badRole), /channel_role.*principal\/guest 或 null/);
   });
 });
 
 
 describe("角色框架字段策略表（存在性 / 修改权；nullable 在声明上）", () => {
   it("机制不变量 = 必须有 + 仅程序；资料字段 = 必须有 + 自由；channel/timer/initiative 值可 null", () => {
-    for (const key of ["cid", "isPlayer", "acted", "action_used", "group", "channel", "timer", "appearance"]) {
+    for (const key of [
+      "cid",
+      "isPlayer",
+      "acted",
+      "action_used",
+      "group",
+      "channel",
+      "channel_role",
+      "channel_methods",
+      "timer",
+      "appearance",
+    ]) {
       assert.deepEqual(characterFieldPolicy(key), {
         presence: "required",
         write: "program",
@@ -231,21 +298,23 @@ describe("角色框架字段策略表（存在性 / 修改权；nullable 在声�
       "location.level",
       "relations",
       "long_term_memory",
+      "tools",
     ]) {
       assert.deepEqual(characterFieldPolicy(key), { presence: "required", write: "free" }, key);
     }
     // nullable 单一出处 = 声明树（系统分支可空字段带标记；normalizeInstance 据此放行 null）
-    for (const key of ["channel", "timer"]) {
+    for (const key of ["channel", "channel_role", "timer"]) {
       assert.equal((SYSTEM_CHAR_CHILDREN[key] as TerminalDecl).nullable, true, key);
     }
     const initiativeDecl = SYSTEM_CHAR_CHILDREN["initiative"] as { children: Record<string, TerminalDecl> };
     assert.equal(initiativeDecl.children["value"]!.nullable, true);
     assert.equal(initiativeDecl.children["group"]!.nullable, true);
-    for (const key of ["cid", "name", "acted", "bonus"]) {
-      assert.equal((SYSTEM_CHAR_CHILDREN[key] as TerminalDecl).nullable, undefined, key);
+    for (const key of ["cid", "name", "acted", "bonus", "tools", "channel_methods"]) {
+      assert.equal((SYSTEM_CHAR_CHILDREN[key] as { nullable?: boolean }).nullable, undefined, key);
     }
     // 数组下标不参与查表（relations[0].name → relations.name 无独立策略行 → 作者/元素默认自由）
     assert.equal(characterFieldPolicy("relations[0].name"), undefined);
+    assert.equal(characterFieldPolicy("tools[0].methods"), undefined);
     // 表外 = 作者变量
     assert.equal(characterFieldPolicy("stats.HP.current"), undefined);
   });

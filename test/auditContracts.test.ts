@@ -47,6 +47,7 @@ const manifest = (id: string, isPlayer = false, timer: number | null = 0): Chara
   omniscience: 0,
   isPlayer,
   relations: [],
+  tools: [],
   initial_memories: [],
   vars: {},
 });

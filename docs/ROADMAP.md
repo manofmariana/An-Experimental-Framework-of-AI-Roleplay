@@ -8,17 +8,38 @@
 
 阶段切割（依赖序；成本量级 S/M/L/XL；每阶段门禁 = `npm run check` 全绿 + 对应套件）：
 
-- **P2-7A2 远程联系收口（滞留）**——tools methods 结构 + 邀请通知；暂不排期，B/C 不依赖。
+- **P2-7A2 远程联系收口（进行中）**——tools/private/AB、leave/wake、public 三段；先于 B。
 - **P2-7B 前端重置（XL，前置）**——把六页签提升到接近最终形态的基线，并冻结世界包前端内容所依赖的渲染契约。
 - **P2-7C 测试世界包 + 端到端验证（S-M，探针）**——原 P2-7；用“只改世界包文件”的理想创作流程反向检验框架还缺哪些创作者工具与接口。
 
-**执行顺序（硬依赖）**：B0 → B1 → B2 → B3 / B4（可并行）→ B5 → C0–C4。A2 滞留，不阻塞当前路径；B0 的设计评审先于页面实现。B 期间新冒出的机制问题先回 B 处理，不带进 C。
+**执行顺序（硬依赖）**：A2a → A2b → A2c → B0 → B1 → B2 → B3 / B4（可并行）→ B5 → C0–C4。A2 恢复执行，先于 B；B0 的设计评审先于页面实现。B 期间新冒出的机制问题先回 B 处理，不带进 C。
 
-**优先级**：B 为阻塞级（不做完不启动 C）；C 为探针级；C 观察项与 A2 为记录级（只记录，不排期）。
+**优先级**：A2 为当前执行；B 为阻塞级（不做完不启动 C）；C 为探针级；C 观察项为记录级（只记录，不排期）。
 
-### P2-7A2 远程联系收口（滞留）
+### P2-7A2 远程联系收口（进行中，A2a → A2b → A2c）
 
-原 A2 暂不排期：`tools` methods 结构（`{name, methods:{A}|{A,V}, list:{CIDs}}`）与邀请通知注入保持原设计，恢复时按原 A2a/A2b 落地；两段式邀请重构仍只在 P2-7C 观察项中验证是否成为实际阻塞。B/C 不依赖本项。
+只做远程联系/频道/唤醒；不做邀请系统两段式重构。`tools` 在角色变量树角色根下，必须有、可修改；`channel_role` / `channel_methods` 为程序字段。保存版本按需升版，旧档拒载（pre-alpha）。
+
+**A2a 工具与 private 频道（M）**
+
+- `tools` 数组 = `{name, methods: A/V 子集, list: CID[]}`；contact 标记引用 tool，邀请者 list 含全部目标，不要求目标反向持有；每个目标须有 methods 交集，频道 methods = 全体交集。
+- private 频道只 principal 持 channel/AV；同地不再自动获得 AV；字段 A 与 contact 通知按 methods 精确挂载。
+- AB：有频道才注入 A/B，缺省 B；无频道不注入 A/B、运行时按 B；不再有“组内全体”默认档。
+- 联系表单、提示词、文档同步；旧档拒载。
+
+**A2b 离场与唤醒（M）**
+
+- `leave` 只对频道持有者可见/可用；普通同地点组不用 `leave`，离组只有主动 GM 结算或整组周期末统一结算。
+- 频道持有者 `leave`：本地清 channel/role + `group=0` + timer 不变 + 立即 `rederiveGroups`（回原组，等效只丢 channel/AV）；异地清 channel/role + `group=0` + `timer=null` + `appearance=false`（冻结到当前前台组 GM）；principal 清同频道全体 channel/role，其他 holder 不动 group/timer。
+- 删除 `recall` 与 `departure_notices`；远程挂断不可召回。
+- `wake` 唤醒：同地后台、非当前组、无频道；目标 `timer=clock` 进入接受/拒绝；接受复用邀请并入组，拒绝恢复原组原 timer；不触发 GM；接受算已行动。唤醒候选、提示词、UI 同步。
+
+**A2c public 扩员（M-L）**
+
+- contact/confirm 各自 `mode`（缺省 private / public）+ 可选 `publicCids`（缺省全员）；各管自己那一组。
+- public：邀请者侧同组同地同时钟成员设为 guest；被邀请者侧原组同组同地同时钟成员随其并入邀请者组，设为 guest。
+- guest 持同一 channel/methods；接受/拒绝/leave 复用 A2b；玩家与其他角色同构。
+- principal 离开清同频道全部 channel/role；其他 holder 不动 group/timer。
 
 ### P2-7B 前端重置
 

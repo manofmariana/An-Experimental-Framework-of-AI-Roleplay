@@ -18,6 +18,13 @@
   "omniscience": 0,
   "isPlayer": false,
   "relations": [],
+  "tools": [
+    {
+      "name": "电话",
+      "methods": ["A", "V"],
+      "list": ["@C0", "@C1001", "@C1002"]
+    }
+  ],
   "initial_memories": [
     "我二十九岁，替镇上人跑短途海路和杂活。"
   ],

@@ -303,7 +303,9 @@ describe("角色 manifest API/前端往返契约", () => {
     const player = {
       id: "C0", name: "玩家", gender: "未设定", age: "未设定", personality: "谨慎。", reaction: 0,
       location: { name: "起点", level: 1 }, timer: 0, group: 0, initiative: null, channel: null, acted: false,
-      level: { current: 1, upgraded: 1 }, omniscience: 0, isPlayer: true, relations: [], initial_memories: [], vars: {},
+      level: { current: 1, upgraded: 1 }, omniscience: 0, isPlayer: true, relations: [],
+      tools: [{ name: "电话", methods: ["A", "V"], list: ["@C1001"] }],
+      initial_memories: [], vars: {},
     };
     assert.deepEqual(validateCharacterManifestForPath("C0", JSON.parse(JSON.stringify(player))), player);
     assert.throws(() => validateCharacterManifestForPath("C1001", player), /路径 id/);
@@ -420,8 +422,8 @@ describe("GET /api/framework（框架声明下发）", () => {
     // character = 框架字段声明（原始 spec；投影节点不进下发）
     assert.deepEqual(Object.keys(data["character"]), [
       "cid", "name", "gender", "age", "personality", "reaction", "level", "bonus", "omniscience",
-      "location", "initiative", "relations", "long_term_memory",
-      "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance",
+      "location", "initiative", "relations", "long_term_memory", "tools",
+      "acted", "action_used", "group", "channel", "channel_role", "channel_methods", "timer", "isPlayer", "appearance",
     ]);
     assert.equal(Object.hasOwn(data["character"], "time"), false, "只读 time 投影不随框架声明的实例树下发");
     assert.deepEqual(data["character"]["cid"], { valueType: "string", required: true });
@@ -437,6 +439,17 @@ describe("GET /api/framework（框架声明下发）", () => {
     // relations = 框架数组：元素结构内联（无 types 引用）
     assert.deepEqual(data["character"]["relations"], {
       array: { children: { cid: "string", name: "string", impression: "string" } },
+      required: true,
+    });
+    // tools = 框架数组：元素结构内联（name/methods/list 三末端均必须有）
+    assert.deepEqual(data["character"]["tools"], {
+      array: {
+        children: {
+          name: { valueType: "string", required: true },
+          methods: { valueType: "string_list", required: true },
+          list: { valueType: "string_list", required: true },
+        },
+      },
       required: true,
     });
 
@@ -458,6 +471,9 @@ describe("GET /api/framework（框架声明下发）", () => {
     assert.deepEqual(data["policies"]["character"]["timer"], { presence: "required", write: "program" });
     assert.deepEqual(data["policies"]["character"]["name"], { presence: "required", write: "free" });
     assert.deepEqual(data["policies"]["character"]["isPlayer"], { presence: "required", write: "program" });
+    assert.deepEqual(data["policies"]["character"]["tools"], { presence: "required", write: "free" });
+    assert.deepEqual(data["policies"]["character"]["channel_role"], { presence: "required", write: "program" });
+    assert.deepEqual(data["policies"]["character"]["channel_methods"], { presence: "required", write: "program" });
     assert.deepEqual(data["policies"]["world"]["time"], { presence: "required", write: "program" });
     assert.deepEqual(data["policies"]["world"]["time.h"], { presence: "required", write: "program" });
   });

@@ -20,9 +20,9 @@
 import type { SaveSet } from "../generationRepository.js";
 import { evalTagsPool } from "../../vars/derived.js";
 import { parseEffectsRegistry } from "../../vars/effects.js";
-import { characterEvalScope } from "../../vars/systemChar.js";
+import { characterEvalScope, validateFrameworkTree } from "../../vars/systemChar.js";
 import { parseVarsTemplate, type VarsTemplate } from "../../vars/template.js";
-import { isTerminalInstance } from "../../vars/tree.js";
+import { isTerminalInstance, validateRequiredNodes } from "../../vars/tree.js";
 import { compileActionScopes } from "../actionsStore.js";
 import { compileAllCharacterSkills } from "../skillsStore.js";
 import { isDirectiveEntry, isNoticeEntry } from "../workingSet.js";
@@ -174,6 +174,22 @@ function checkSkills(save: SaveSet, template: VarsTemplate): void {
   }
 }
 
+/**
+ * ⑩ 角色框架字段：必须有节点存在性 + 类型之外的语义不变量（tools 名称唯一 /
+ * methods A/V 非空无重复 / list CID、channel_role 枚举等）——装配/续档/直编与提交
+ * 同一口径，可提交态不得携带非法框架字段。
+ */
+function checkFrameworkFields(save: SaveSet, template: VarsTemplate): void {
+  for (const [cid, tree] of Object.entries(save.characters)) {
+    try {
+      validateRequiredNodes(`characters.${cid}`, template.character, tree);
+      validateFrameworkTree(tree as Record<string, unknown>);
+    } catch (error) {
+      invariant(`角色 ${cid} 框架字段非法：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
 /** 档内模板（vars-template + 数值规则注册表）解析；失败即 invariant。 */
 function parseSaveTemplate(save: SaveSet): VarsTemplate {
   try {
@@ -186,7 +202,7 @@ function parseSaveTemplate(save: SaveSet): VarsTemplate {
 /**
  * 整档语义校验（可提交态）。任一违规即抛 SaveLoadError("invariant")，消息带具体违规项；
  * 通过则返回 void。检查顺序 = 上列编号顺序（pipeline → archive → events → 引用 → 角色表 →
- * lore → tags 池 → actions → skills）。
+ * lore → tags 池 → actions → skills → 角色框架字段）。
  */
 export function validateSaveSet(save: SaveSet): void {
   checkPipeline(save);
@@ -199,4 +215,5 @@ export function validateSaveSet(save: SaveSet): void {
   checkTagsPools(save, template);
   checkActions(save, template);
   checkSkills(save, template);
+  checkFrameworkFields(save, template);
 }

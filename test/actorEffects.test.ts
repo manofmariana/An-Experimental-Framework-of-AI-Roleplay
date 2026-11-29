@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { planActorDecision, type ActorInvitationContext } from "../src/application/actorEffects.js";
+import { cleanupChannels } from "../src/application/scheduleEffects.js";
 import { ArchiveStore } from "../src/truth/archive.js";
 import { CharactersStore, type CharacterState } from "../src/truth/charactersStore.js";
 import { EventsStore } from "../src/truth/events.js";
@@ -254,5 +255,40 @@ describe("planActorDecision（邀请应答：confirm 接受 / 拒绝两分支）
     const freshEffects = planActorDecision(fresh, { cid: "C1002", pkg, invitation, rollDice: diceQueue([]) });
     assert.deepEqual(replayEffects.changes, freshEffects.changes);
     assert.deepEqual(replayed.characters.all(), fresh.characters.all());
+  });
+});
+
+describe("cleanupChannels：频道生命周期清理", () => {
+  it("全体持有者同地 → channel/channel_role/channel_methods 全清；非持有者不动", () => {
+    const truth = makeTruth([
+      { id: "C1001", location: { name: "loc_A", level: 1 } },
+      { id: "C1002", location: { name: "loc_A", level: 1 } },
+      { id: "C1003", location: { name: "loc_B", level: 1 } },
+    ]);
+    truth.characters.setVars("C1001", { channel: 1, channel_role: "principal", channel_methods: ["A", "V"] });
+    truth.characters.setVars("C1002", { channel: 1, channel_role: "guest", channel_methods: ["A"] });
+
+    const changes = cleanupChannels(truth);
+    assert.ok(changes.some((change) => change.path === "characters.C1001.channel_role"));
+    assert.ok(changes.some((change) => change.path === "characters.C1002.channel_methods"));
+    for (const cid of ["C1001", "C1002"]) {
+      const state = truth.characters.get(cid);
+      assert.equal(state.channel, null, cid);
+      assert.equal(state.channel_role, null, cid);
+      assert.deepEqual(state.channel_methods, [], cid);
+    }
+    assert.equal(truth.characters.get("C1003").channel, null, "非持有者本无频道");
+  });
+
+  it("持有者分布在多个地点 → 不清理（跨地点频道保持）", () => {
+    const truth = makeTruth([
+      { id: "C1001", location: { name: "loc_A", level: 1 } },
+      { id: "C1002", location: { name: "loc_B", level: 1 } },
+    ]);
+    truth.characters.setVars("C1001", { channel: 1, channel_role: "principal", channel_methods: ["A"] });
+    truth.characters.setVars("C1002", { channel: 1, channel_role: "guest", channel_methods: ["A"] });
+    assert.deepEqual(cleanupChannels(truth), []);
+    assert.equal(truth.characters.get("C1001").channel_role, "principal");
+    assert.deepEqual(truth.characters.get("C1002").channel_methods, ["A"]);
   });
 });

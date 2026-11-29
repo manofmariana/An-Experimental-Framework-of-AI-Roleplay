@@ -18,6 +18,13 @@
   "omniscience": 0,
   "isPlayer": false,
   "relations": [],
+  "tools": [
+    {
+      "name": "电话",
+      "methods": ["A", "V"],
+      "list": ["@C0", "@C1003"]
+    }
+  ],
   "initial_memories": [
     "我五十二岁，经营白滩镇酒馆“雾灯”，左臂留有旧伤。"
   ],

@@ -57,7 +57,7 @@
 
 ## 3. 框架变量表
 
-下表由代码常量生成（声明树与存在性/修改权策略表），共 33 行：`characters` 26 行、`world` 7 行。
+下表由代码常量生成（声明树与存在性/修改权策略表），共 36 行：`characters` 29 行、`world` 7 行。
 
 说明：
 
@@ -67,7 +67,7 @@
 - 角色根另有只读求值投影 `time.{y,m,d,h,min}`（来自 `world.time`，不落盘、不可写），不占本表行；`characters` 不列 `time.*`。
 - `world` 根、`characters` 目录与 `events` / `lores` 数组本身为必须有（空容器/空数组合法），不占上表行。
 
-### 3.1 characters（26 行）
+### 3.1 characters（29 行）
 
 | 路径 | 存在性 | 修改权 | 可空 | 是否从动 |
 |---|---|---|---|---|
@@ -91,10 +91,13 @@
 | `characters.<cid>.initiative.group` | 必须有 | 自由 | 是 | 否 |
 | `characters.<cid>.relations` | 必须有 | 自由 | — | 否 |
 | `characters.<cid>.long_term_memory` | 必须有 | 自由 | 否 | 否 |
+| `characters.<cid>.tools` | 必须有 | 自由 | — | 否 |
 | `characters.<cid>.acted` | 必须有 | 仅程序 | 否 | 否 |
 | `characters.<cid>.action_used` | 必须有 | 仅程序 | 否 | 否 |
 | `characters.<cid>.group` | 必须有 | 仅程序 | 否 | 否 |
 | `characters.<cid>.channel` | 必须有 | 仅程序 | 是 | 否 |
+| `characters.<cid>.channel_role` | 必须有 | 仅程序 | 是 | 否 |
+| `characters.<cid>.channel_methods` | 必须有 | 仅程序 | 否 | 否 |
 | `characters.<cid>.timer` | 必须有 | 仅程序 | 是 | 否 |
 | `characters.<cid>.appearance` | 必须有 | 仅程序 | 否 | 否 |
 

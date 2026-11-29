@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { CharacterManifest } from "../src/agents/character.js";
-import { CharactersFileSchema, CharactersStore } from "../src/truth/charactersStore.js";
+import { CharactersFileSchema, CharactersStore, toCharacterTree } from "../src/truth/charactersStore.js";
 import { SAVE_SCHEMA_VERSION } from "../src/truth/saveSchema.js";
 import { parseVarsTemplate } from "../src/vars/template.js";
-import { buildManifest, buildVarsTemplate } from "./builders/index.js";
+import { buildCharacterState, buildManifest, buildVarsTemplate } from "./builders/index.js";
 
 const DECL = buildVarsTemplate().characterVars;
 
@@ -170,5 +170,59 @@ describe("setVars 系统字段级联 tags 池", () => {
       () => CharactersStore.fromManifests([missingInventory], 0, template.characterVars),
       /必须有字段缺失.*characters\.C1001\.inventory/,
     );
+  });
+});
+
+describe("联系方式工具与频道程序字段（tools / channel_role / channel_methods）", () => {
+  const TPL = buildVarsTemplate();
+  const withTools = (): CharacterManifest =>
+    buildManifest({
+      id: "C1001",
+      name: "林雾",
+      tools: [{ name: "电话", methods: ["A", "V"], list: ["@C0", "C1002"] }],
+    });
+
+  it("manifest tools → 单树 → typed 门面 → saveData 重载一致（@CID 允许，运行时归一化）", () => {
+    const store = CharactersStore.fromManifests([withTools()], 0, TPL.characterVars, TPL.character);
+    assert.deepEqual(store.get("C1001").tools, [{ name: "电话", methods: ["A", "V"], list: ["@C0", "C1002"] }]);
+    const tree = store.tree("C1001") as Record<string, any>;
+    assert.deepEqual(tree["tools"], [
+      {
+        name: { value: "电话", tags: [] },
+        methods: { value: ["A", "V"], tags: [] },
+        list: { value: ["@C0", "C1002"], tags: [] },
+      },
+    ]);
+    const reloaded = new CharactersStore(store.saveData().characters, TPL.character);
+    assert.deepEqual(reloaded.get("C1001").tools, store.get("C1001").tools);
+  });
+
+  it("tools 必须有：缺 tools 的树装配拒绝；空数组合法（builders 默认 tools: []）", () => {
+    const ok = CharactersStore.fromManifests([buildManifest({ id: "C1001" })], 0, TPL.characterVars, TPL.character);
+    assert.deepEqual(ok.get("C1001").tools, []);
+    const tree = toCharacterTree(buildCharacterState({ cid: "C1001" }));
+    delete tree["tools"];
+    assert.throws(
+      () => new CharactersStore({ C1001: tree }, TPL.character),
+      /必须有字段缺失.*characters\.C1001\.tools/,
+    );
+  });
+
+  it("channel_role / channel_methods 走程序写通道落账并读回；setVars 不写 tools", () => {
+    const store = CharactersStore.fromManifests([withTools()], 0, TPL.characterVars, TPL.character);
+    const changes = store.setVars("C1001", { channel_role: "principal", channel_methods: ["A", "V"] });
+    assert.deepEqual(changes.map((change) => change.path), [
+      "characters.C1001.channel_role",
+      "characters.C1001.channel_methods",
+    ]);
+    assert.equal(store.get("C1001").channel_role, "principal");
+    assert.deepEqual(store.get("C1001").channel_methods, ["A", "V"]);
+
+    // tools 是作者内容：不在程序字段补丁键集，setVars 静默忽略（单一路径 = 直编整树）
+    const ignored = store.setVars("C1001", {
+      tools: [{ name: "信鸽", methods: ["A"], list: [] }],
+    } as unknown as Parameters<CharactersStore["setVars"]>[1]);
+    assert.deepEqual(ignored, []);
+    assert.deepEqual(store.get("C1001").tools, [{ name: "电话", methods: ["A", "V"], list: ["@C0", "C1002"] }]);
   });
 });

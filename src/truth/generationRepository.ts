@@ -29,8 +29,7 @@
  *
  * 错误一律为类型化 SaveLoadError（validation/errors.ts，分类口径见其文档）。
  * 旧平铺档拒载：run 根存在平铺真相文件之一但无 CURRENT → version（不迁移，请新建会话）。
- * 版本 30 → 31 的一次性迁移在内存里完成（saveMigration.ts），随后走同一套 codec +
- * validateSaveSet；首次提交落当前版本。更老/更新版本 = version 拒载。
+ * 版本闸只认当前版本（sys.json 唯一盖章点）；更老/更新版本 = version 拒载，不做迁移。
  * runDir 由调用方注入（禁 import src/config.ts，truth 层依赖纪律）；
  * io 端口可注入 fake（故障注入测试用），默认 node fs。
  */
@@ -42,13 +41,23 @@ import { CharactersFileSchema, type CharacterTree } from "./charactersStore.js";
 import { EventsFileSchema } from "./events.js";
 import { LoresFileSchema, type LoresFile } from "./loreStore.js";
 import { PromptsFileSchema, type PromptsFile } from "./promptsStore.js";
-import { INCOMPATIBLE_SAVE_MESSAGE, MIGRATABLE_SAVE_SCHEMA_VERSION, SAVE_SCHEMA_VERSION } from "./saveSchema.js";
-import { migrateSaveFiles, type RawSaveFiles } from "./saveMigration.js";
+import { INCOMPATIBLE_SAVE_MESSAGE, SAVE_SCHEMA_VERSION } from "./saveSchema.js";
 import { deepFreeze } from "./snapshot.js";
 import { SysFileSchema, type SysFile } from "./sysStore.js";
 import { RevisionConflictError, SaveLoadError } from "./validation/errors.js";
 import { validateSaveSet } from "./validation/saveSet.js";
 import { WorldFileSchema, type StateTree } from "./worldStore.js";
+
+/** 裸 JSON 七文件载荷（严格 codec 之前的原始形状）。 */
+export interface RawSaveFiles {
+  world: unknown;
+  sys: unknown;
+  characters: unknown;
+  events: unknown;
+  archive: unknown;
+  lores: unknown;
+  prompts: unknown;
+}
 
 /** 七真相文件名（Generation 目录内）：四大内容根 + sys 第五根 + 独立的 archive/prompts。 */
 export const TRUTH_FILES = ["world.json", "characters.json", "events.json", "lores.json", "archive.json", "sys.json", "prompts.json"] as const;
@@ -317,7 +326,6 @@ export class GenerationRepository {
    * 逐文件读裸 JSON（缺文件 → incomplete；JSON 截断/不可解析 → corrupt），版本闸单点化：
    * schema_version 只读 sys.json 一处（先于其余文件判定，literal 不符即 version；
    * Generation 缺 sys.json = 旧版布局，同样报 version 而非 incomplete）。
-   * 旧版本（30）在内存迁移为当前版本后走同一条 codec + 校验路径（首次提交落新版）。
    */
   private readSaveSet(dir: string): SaveSet {
     const readRaw = (file: string): unknown => {
@@ -346,7 +354,7 @@ export class GenerationRepository {
       typeof rawSys === "object" && rawSys !== null
         ? (rawSys as { schema_version?: unknown }).schema_version
         : undefined;
-    if (version !== SAVE_SCHEMA_VERSION && version !== MIGRATABLE_SAVE_SCHEMA_VERSION) {
+    if (version !== SAVE_SCHEMA_VERSION) {
       throw new SaveLoadError("version", INCOMPATIBLE_SAVE_MESSAGE);
     }
     const files: RawSaveFiles = {
@@ -358,11 +366,10 @@ export class GenerationRepository {
       lores: readRaw("lores.json"),
       prompts: readRaw("prompts.json"),
     };
-    const source = version === MIGRATABLE_SAVE_SCHEMA_VERSION ? migrateSaveFiles(files) : files;
-    return this.parseSaveFiles(source);
+    return this.parseSaveFiles(files);
   }
 
-  /** 裸 JSON 载荷 → 七文件 codec（迁移后与当前版本同一口径）。 */
+  /** 裸 JSON 载荷 → 七文件 codec（当前版本同一口径）。 */
   private parseSaveFiles(files: RawSaveFiles): SaveSet {
     const parse = <T>(file: string, raw: unknown, codec: { parse(value: unknown): T }): T => {
       try {

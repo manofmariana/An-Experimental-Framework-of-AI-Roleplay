@@ -334,6 +334,7 @@ export function buildManifest(overrides: Partial<CharacterManifest> & { id: stri
     omniscience: 0,
     isPlayer: false,
     relations: [],
+    tools: [],
     vars: {},
     ...overrides,
   };
@@ -355,6 +356,8 @@ export function buildCharacterState(overrides?: Partial<CharacterState>): Charac
     group: 0,
     initiative: null,
     channel: null,
+    channel_role: null,
+    channel_methods: [],
     acted: false,
     action_used: false,
     level: { current: 1, upgraded: 1 },
@@ -364,6 +367,7 @@ export function buildCharacterState(overrides?: Partial<CharacterState>): Charac
     relations: [],
     appearance: false,
     long_term_memory: [],
+    tools: [],
     systemTags: {},
     vars: {},
     ...overrides,
@@ -428,6 +432,8 @@ export function characterStateOf(tree: CharacterTree): CharacterState {
             group: (initiativeGroup ?? null) as number | null,
           },
     channel: (shellValueOf(source, "channel") ?? null) as number | null,
+    channel_role: (shellValueOf(source, "channel_role") ?? null) as CharacterState["channel_role"],
+    channel_methods: (shellValueOf(source, "channel_methods") ?? []) as string[],
     acted: shellValueOf(source, "acted") as boolean,
     action_used: shellValueOf(source, "action_used") as boolean,
     level: {
@@ -440,6 +446,14 @@ export function characterStateOf(tree: CharacterTree): CharacterState {
     relations,
     appearance: shellValueOf(source, "appearance") as boolean,
     long_term_memory: (shellValueOf(source, "long_term_memory") ?? []) as string[],
+    tools: (Array.isArray(source["tools"]) ? source["tools"] : []).map((entry) => {
+      const tool = (entry ?? {}) as Record<string, unknown>;
+      return {
+        name: (shellValueOf(tool, "name") ?? "") as string,
+        methods: (shellValueOf(tool, "methods") ?? []) as string[],
+        list: (shellValueOf(tool, "list") ?? []) as string[],
+      };
+    }),
     systemTags: {},
     vars: Object.fromEntries(Object.entries(source).filter(([key]) => !Object.hasOwn(SYSTEM_CHAR_CHILDREN, key))),
   };

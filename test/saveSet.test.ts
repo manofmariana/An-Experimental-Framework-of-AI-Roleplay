@@ -8,6 +8,7 @@ import {
   ACTION_VARS_TEMPLATE_RAW,
   buildActionElement,
   buildCharacterState,
+  buildCharacterTree,
   buildEvent,
   buildLoreEntry,
   buildSaveSet,
@@ -353,5 +354,49 @@ describe("validateSaveSet（actions 语义闸）", () => {
       }),
       /skills 语义校验失败.*技能名重复: "火球"/,
     );
+  });
+});
+
+describe("validateSaveSet（角色框架字段安全网）", () => {
+  it("tools 必须有：缺 tools 的树 → invariant", () => {
+    const tree = buildCharacterTree({ isPlayer: true });
+    delete tree["tools"];
+    expectInvariant(buildSaveSet({ characters: { C0: tree } }), /角色 C0 框架字段非法.*必须有字段缺失.*\.tools/);
+  });
+
+  it("tools 语义：名称重复 / methods 非 A-V / list 非 CID → invariant", () => {
+    expectInvariant(
+      buildSaveSet({
+        characters: {
+          C0: buildCharacterState({
+            isPlayer: true,
+            tools: [
+              { name: "电话", methods: ["A"], list: [] },
+              { name: "电话", methods: ["V"], list: [] },
+            ],
+          }),
+        },
+      }),
+      /工具名重复/,
+    );
+    const badMethods = buildCharacterTree({ isPlayer: true });
+    (badMethods["tools"] as Record<string, unknown>[]) = [
+      { name: { value: "电话", tags: [] }, methods: { value: ["B"], tags: [] }, list: { value: [], tags: [] } },
+    ];
+    expectInvariant(buildSaveSet({ characters: { C0: badMethods } }), /methods.*只允许 A\/V/);
+    const badList = buildCharacterTree({ isPlayer: true });
+    (badList["tools"] as Record<string, unknown>[]) = [
+      { name: { value: "电话", tags: [] }, methods: { value: ["A"], tags: [] }, list: { value: ["林雾"], tags: [] } },
+    ];
+    expectInvariant(buildSaveSet({ characters: { C0: badList } }), /list.*CID 字符串/);
+  });
+
+  it("channel_role 封闭枚举 / channel_methods A-V：非法值 → invariant", () => {
+    const badRole = buildCharacterTree({ isPlayer: true });
+    badRole["channel_role"] = { value: "host", tags: [] };
+    expectInvariant(buildSaveSet({ characters: { C0: badRole } }), /channel_role.*principal\/guest 或 null/);
+    const badMethods = buildCharacterTree({ isPlayer: true });
+    badMethods["channel_methods"] = { value: ["A", "A"], tags: [] };
+    expectInvariant(buildSaveSet({ characters: { C0: badMethods } }), /channel_methods.*不得重复/);
   });
 });

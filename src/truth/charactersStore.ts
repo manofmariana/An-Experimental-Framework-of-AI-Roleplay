@@ -12,9 +12,9 @@
  * 操作，setVars/updateRelations/appendLongTerm 是 writeVars(program) 的 typed 包装）。
  *
  * toCharacterTree = typed 状态 → 单树：框架字段成外壳、systemTags 键按 splitVarPath
- * 落到对应末端 tags、initiative null → 两 null 末端、默认值补齐、作者 vars 并入根。
- * 用途限定为装配（buildManifestTree）、旧档迁移与测试 builders；运行期直编/写入
- * 入参已是树，不经过本函数。
+ * 落到对应末端 tags、initiative null → 两 null 末端、默认值补齐、作者 vars 并入根
+ * （tools 数组按元素展开为三末端外壳）。用途限定为装配（buildManifestTree）与测试
+ * builders；运行期直编/写入入参已是树，不经过本函数。
  *
  * 每次变异只改内存；落盘由 GenerationRepository 在步边界整代提交（唯一写盘出口）。
  */
@@ -25,6 +25,7 @@ import { evalTagsPool } from "../vars/derived.js";
 import {
   characterEvalScope,
   SYSTEM_CHAR_CHILDREN,
+  type ChannelRole,
 } from "../vars/systemChar.js";
 import {
   dotPathOf,
@@ -54,7 +55,7 @@ import type { WorldStore } from "./worldStore.js";
 /** 角色实例树（根容器；框架字段与作者变量同树）。 */
 export type CharacterTree = Record<string, InstanceNode>;
 
-/** characters.json 单元素 codec（树形状的结构由 normalizeInstance 在装配/直编/迁移收口）。 */
+/** characters.json 单元素 codec（树形状的结构由 normalizeInstance 在装配/直编/续档收口）。 */
 export const CharacterTreeSchema = z.record(z.string(), z.unknown());
 
 /** characters.json 文件 codec（schema_version 单点化后本文件不再盖章）。 */
@@ -67,6 +68,13 @@ export type CharactersFile = z.infer<typeof CharactersFileSchema>;
 export interface CharacterInitiative {
   value: number | null;
   group: number | null;
+}
+
+/** 联系方式工具（tools 数组元素）：name 唯一，methods = A/V 子集，list = 可达 CID。 */
+export interface CharacterTool {
+  name: string;
+  methods: string[];
+  list: string[];
 }
 
 /**
@@ -85,6 +93,8 @@ export interface CharacterState {
   group: number;
   initiative: CharacterInitiative | null;
   channel: number | null;
+  channel_role: ChannelRole | null;
+  channel_methods: string[];
   acted: boolean;
   action_used: boolean;
   level: { current: number; upgraded: number };
@@ -94,16 +104,19 @@ export interface CharacterState {
   relations: RelationEntry[];
   appearance: boolean;
   long_term_memory: string[];
+  tools: CharacterTool[];
   systemTags: Record<string, TagMount[]>;
   vars: Record<string, unknown>;
 }
 
-/** 程序字段写补丁（setVars 的 typed 面）。 */
+/** 程序字段写补丁（setVars 的 typed 面；tools 不开放本通道，随 admin 直编整树写）。 */
 const CHARACTER_VAR_KEYS = [
   "timer",
   "group",
   "initiative",
   "channel",
+  "channel_role",
+  "channel_methods",
   "acted",
   "action_used",
   "level",
@@ -182,9 +195,9 @@ function applySystemTags(tree: CharacterTree, raw: unknown, at: string): void {
  * typed 状态 → 单树。
  * 只做结构转换（框架字段成外壳、systemTags 落位、initiative null → 两 null 末端、
  * 缺省值补齐、作者 vars 原样并入根）。
- * 用途限定：装配（manifest → tree，见 buildManifestTree）、旧档迁移（saveMigration）
- * 与测试 builders；运行期直编/写入入参已是树，不经过本函数。类型/存在性/框架语义由
- * 调用方随后用档内模板 normalizeInstance + validateRequiredNodes + validateFrameworkTree 收口。
+ * 用途限定：装配（manifest → tree，见 buildManifestTree）与测试 builders；运行期直编/
+ * 写入入参已是树，不经过本函数。类型/存在性/框架语义由调用方随后用档内模板
+ * normalizeInstance + validateRequiredNodes + validateFrameworkTree 收口。
  */
 export function toCharacterTree(
   state: Readonly<Record<string, unknown>> | CharacterState,
@@ -197,6 +210,14 @@ export function toCharacterTree(
     if (rel["name"] !== undefined) out["name"] = shell(rel["name"]);
     if (rel["impression"] !== undefined) out["impression"] = shell(rel["impression"]);
     return out;
+  });
+  const toolEntries = listOf(source["tools"]).map((entry): Record<string, InstanceNode> => {
+    const tool = recordOf(entry);
+    return {
+      name: shell(tool["name"]),
+      methods: shell([...listOf(tool["methods"])]),
+      list: shell([...listOf(tool["list"])]),
+    };
   });
   const level = recordOf(source["level"]);
   const location = recordOf(source["location"]);
@@ -219,10 +240,13 @@ export function toCharacterTree(
     initiative,
     relations: relationEntries,
     long_term_memory: shell([...listOf(source["long_term_memory"])]),
+    tools: toolEntries,
     acted: shell(source["acted"]),
     action_used: shell(source["action_used"] ?? false),
     group: shell(source["group"]),
     channel: shell(source["channel"] ?? null),
+    channel_role: shell(source["channel_role"] ?? null),
+    channel_methods: shell([...listOf(source["channel_methods"])]),
     timer: shell(source["timer"] === undefined ? null : source["timer"]),
     isPlayer: shell(source["isPlayer"]),
     appearance: shell(source["appearance"] ?? false),
@@ -289,6 +313,12 @@ function systemTagsOf(tree: Record<string, unknown>): Record<string, TagMount[]>
   return Object.freeze(out) as Record<string, TagMount[]>;
 }
 
+/** 末端外壳 → 字符串数组（非外壳/非数组 = []）。 */
+function stringListOf(node: unknown): string[] {
+  const value = shellValue(node);
+  return Array.isArray(value) ? value.map((item) => String(item)) : [];
+}
+
 /**
  * 单树 → typed 只读视图（浅冻结：视图自身与由它构造的 typed 小对象；树节点不深冻，
  * 冻结策略仍由数据层统一负责）。按树引用 memo，写后树引用变化即重建。
@@ -313,6 +343,14 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
     if (impression !== undefined) out.impression = impression as string;
     return Object.freeze(out);
   });
+  const tools = listOf(source["tools"]).map((entry) => {
+    const tool = recordOf(entry);
+    return Object.freeze({
+      name: (shellValue(tool["name"]) ?? "") as string,
+      methods: Object.freeze(stringListOf(tool["methods"])) as string[],
+      list: Object.freeze(stringListOf(tool["list"])) as string[],
+    });
+  });
   const vars: Record<string, unknown> = {};
   for (const [key, node] of Object.entries(source)) {
     if (Object.hasOwn(SYSTEM_CHAR_CHILDREN, key)) continue;
@@ -333,6 +371,8 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
     group: numberOf(source, "group"),
     initiative,
     channel: (shellValue(source["channel"]) ?? null) as number | null,
+    channel_role: (shellValue(source["channel_role"]) ?? null) as ChannelRole | null,
+    channel_methods: Object.freeze(stringListOf(source["channel_methods"])) as string[],
     acted: boolOf(source, "acted"),
     action_used: boolOf(source, "action_used"),
     level: Object.freeze({
@@ -345,6 +385,7 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
     relations: Object.freeze(relations) as RelationEntry[],
     appearance: boolOf(source, "appearance"),
     long_term_memory: Object.freeze([...(shellValue(source["long_term_memory"]) as string[])]) as string[],
+    tools: Object.freeze(tools) as CharacterTool[],
     systemTags: systemTagsOf(source),
     vars: Object.freeze(vars) as Record<string, unknown>,
   };
@@ -365,7 +406,7 @@ export class CharactersStore {
     null;
 
   /**
-   * @param characters cid → 单树（装配/续档/迁移已 normalize 的树；构造时深拷贝）
+   * @param characters cid → 单树（装配/续档已 normalize 的树；构造时深拷贝）
    * @param characterDecl 必须有节点存在性校验与历史裸值回放的声明根（生产 = 合并后的
    *   character 根；裸 store 单测可只给作者声明）
    */
@@ -462,7 +503,7 @@ export class CharactersStore {
     return Object.keys(this.data);
   }
 
-  /** 必须有节点存在性（声明根；树级 normalize 在装配/续档/直编/迁移各入口完成）。 */
+  /** 必须有节点存在性（声明根；树级 normalize 在装配/续档/直编各入口完成）。 */
   private assertRequiredPresence(): void {
     if (this.characterDecl === undefined) return;
     for (const [cid, tree] of Object.entries(this.data)) {
@@ -528,9 +569,10 @@ export class CharactersStore {
   }
 
   /**
-   * 程序字段写通道（program）：timer/group/initiative/channel/acted/action_used/
-   * level/bonus/location/appearance。逐键转成 writeVars(program) 的 typed 包装——策略、
-   * 从动、修改权、存在性与值校验都在单一入口，store 不做第二套写入实现。
+   * 程序字段写通道（program）：timer/group/initiative/channel/channel_role/
+   * channel_methods/acted/action_used/level/bonus/location/appearance。逐键转成
+   * writeVars(program) 的 typed 包装——策略、从动、修改权、存在性与值校验都在单一入口，
+   * store 不做第二套写入实现。tools 不走本通道（作者内容，随直编整树写）。
    * 未接线级联（裸 store 单测）时按 author 声明根补一次整根级联。
    */
   setVars(cid: string, patch: CharacterVarPatch): VarChange[] {
@@ -696,6 +738,9 @@ function buildManifestTree(
       relations: manifest.relations,
       appearance: false,
       long_term_memory: [...manifest.initial_memories],
+      tools: manifest.tools,
+      channel_role: null,
+      channel_methods: [],
       vars,
     },
     at,

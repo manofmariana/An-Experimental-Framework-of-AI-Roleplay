@@ -139,8 +139,9 @@ export function rederiveGroups(truth: TruthStores, rollDice: DicePort, record = 
 }
 
 /**
- * 频道清理 pass（生命周期）：全部持有者 location 相同 → 频道变量全清，
- * 仍非组位置的持有者按 leave 处理（组归 0 + timer 置 null，等待下一次 GM 结算）。
+ * 频道清理 pass（生命周期）：全部持有者 location 相同 → 频道变量全清（channel /
+ * channel_role / channel_methods），仍非组位置的持有者按 leave 处理（组归 0 + timer
+ * 置 null，等待下一次 GM 结算）。
  */
 export function cleanupChannels(truth: TruthStores): VarChange[] {
   const all = truth.characters.all();
@@ -149,7 +150,9 @@ export function cleanupChannels(truth: TruthStores): VarChange[] {
   const locations = new Set(holders.map((cid) => all[cid]!.location.name));
   if (locations.size > 1) return [];
   const changes: VarChange[] = [];
-  for (const cid of holders) changes.push(...truth.characters.setVars(cid, { channel: null }));
+  for (const cid of holders) {
+    changes.push(...truth.characters.setVars(cid, { channel: null, channel_role: null, channel_methods: [] }));
+  }
   const sim = simCharsOf(truth);
   for (const cid of holders) {
     const g = truth.characters.get(cid).group;

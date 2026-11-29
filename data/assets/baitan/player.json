@@ -18,6 +18,13 @@
   "omniscience": 0,
   "isPlayer": true,
   "relations": [],
+  "tools": [
+    {
+      "name": "电话",
+      "methods": ["A", "V"],
+      "list": ["@C1001", "@C1002", "@C1003"]
+    }
+  ],
   "initial_memories": [
     "我刚抵达白滩镇，对这里的人和事所知不多。"
   ],

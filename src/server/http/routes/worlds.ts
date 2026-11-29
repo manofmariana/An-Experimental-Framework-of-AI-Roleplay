@@ -103,7 +103,9 @@ function rawDeclOf(
   policies: Readonly<Record<string, FieldPolicy>>,
 ): RawFrameworkDecl | null {
   if (decl.projectionOnly === true) return null;
-  const required = policies[relPath]?.presence === "required";
+  // required 优先取策略表；数组元素结构内的字段没有独立策略行（数组下标不参与查表），
+  // 由元素类型声明自带的 required 标记补足（如 tools[].name/methods/list）。
+  const required = policies[relPath]?.presence === "required" || decl.required === true;
   if (decl.kind === "terminal") {
     if (decl.formula === undefined && decl.nullable !== true && !required) return decl.valueType;
     return {
