@@ -1,7 +1,7 @@
 /**
  * transitionProjection 单测（unit 层，零 IO）：
  * buildTransition 的引用差分——world 根变/characters 逐 CID 增删改/events append·truncate·
- * 中段分歧重放；historyPatch 恒 replace；editedResult 透传；六类 reason（含合并）透传。
+ * 中段分歧重放；historyPatch 恒 replace；editedResult/status 透传；六类 reason（含合并）透传。
  * draft 路径（cloneTruth/adoptTruth 深拷贝）引用必变 → 值比较兜底过滤"假变化"。
  */
 import assert from "node:assert/strict";
@@ -129,6 +129,16 @@ describe("buildTransition 引用差分", () => {
     assert.equal(t.changed.historyPatch?.type, "replace");
     assert.deepEqual(t.changed.editedResult, { seq: 3, kind: "gm", result: { raw: "{}" } });
     assert.deepEqual(t.pipeline, EXTRA.pipeline);
+  });
+
+  it("status 透传：extra 给出才携带，缺省不带", () => {
+    const plain = buildTransition(notice("step", roots(), roots()), "run-x", EXTRA);
+    assert.equal(plain.changed.status, undefined);
+    const carried = buildTransition(notice("step", roots(), roots()), "run-x", {
+      ...EXTRA,
+      status: { playerCid: "C0", denied: ["characters.C1.name"] },
+    });
+    assert.deepEqual(carried.changed.status, { playerCid: "C0", denied: ["characters.C1.name"] });
   });
 
   it("六类 reason 透传（init/step/gm/rollback/admin_edit + 合并的 fromRevision→终 revision）", () => {

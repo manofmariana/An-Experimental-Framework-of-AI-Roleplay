@@ -129,6 +129,7 @@ import {
   type StepLike,
 } from "./historyProjection.js";
 import type { CommitNotice, TruthRoots } from "./transitionProjection.js";
+import { buildStatusProjection, type StatusProjection } from "./statusbarProjection.js";
 import {
   prepareNextCommand as runPrepareNextCommand,
   type DeterministicRulePort,
@@ -1949,6 +1950,14 @@ export class GameSession {
    */
   snapshot(): DeepReadonly<SaveSet> {
     return collectSave(this.liveTruth());
+  }
+
+  /**
+   * 人类用户状态投影（拟真模式 denied 路径；全知恒空）。
+   * 每次调用现算、不缓存（与注入侧同口径的读者 scope，见 statusbarProjection）。
+   */
+  humanStatus(): StatusProjection {
+    return buildStatusProjection(this.liveTruth(), parseSys(this.sys.saveData()));
   }
 
   getState(): DeepReadonly<{

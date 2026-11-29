@@ -22,6 +22,7 @@ import type { DeepReadonly } from "../truth/snapshot.js";
 import type { StateTree } from "../truth/worldStore.js";
 import type { Event } from "../types.js";
 import type { HistoryPayload } from "./historyProjection.js";
+import type { StatusProjection } from "./statusbarProjection.js";
 
 // ---------------------------------------------------------------------------
 // 视图与载荷类型（下行协议的数据部分；WS 信封在 server/ws-protocol.ts 加 type 字段）
@@ -53,6 +54,8 @@ export interface SessionSnapshotData {
   events: DeepReadonly<Event[]>;
   history: HistoryPayload;
   pipeline: PipelineView;
+  /** 人类用户状态投影（拟真模式 denied 路径；全知恒空） */
+  status: StatusProjection;
 }
 
 /** 历史 patch：v1 恒 replace（整段历史回显替换，前端先清流区再重渲）。 */
@@ -75,6 +78,8 @@ export interface TransitionChanges {
   historyPatch?: HistoryPatch;
   /** edit_result 提交附带：被编辑步的解析后结果（前端按 seq+kind 原地重渲） */
   editedResult?: { seq: number; kind: string; result: unknown };
+  /** 人类用户状态投影有变 → 携带（前端据此更新不可见末端标志） */
+  status?: StatusProjection;
 }
 
 /** 增量 Transition（每次提交一条；广播）。 */
@@ -113,6 +118,7 @@ export interface TransitionExtra {
   history: HistoryPayload;
   pipeline: PipelineView;
   editedResult?: { seq: number; kind: string; result: unknown };
+  status?: StatusProjection;
 }
 
 // ---------------------------------------------------------------------------
@@ -178,6 +184,7 @@ export function buildTransition(
 
   changed.historyPatch = { type: "replace", history: extra.history };
   if (extra.editedResult !== undefined) changed.editedResult = extra.editedResult;
+  if (extra.status !== undefined) changed.status = extra.status;
 
   return {
     type: "transition",

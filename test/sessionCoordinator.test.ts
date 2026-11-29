@@ -5,6 +5,7 @@ import {
   type SessionCommand,
 } from "../src/application/sessionCoordinator.js";
 import type { SessionFactory } from "../src/application/sessionFactory.js";
+import type { StatusProjection } from "../src/application/statusbarProjection.js";
 import type { SessionTransition } from "../src/application/transitionProjection.js";
 import { RevisionConflictError, SessionSwitchedError } from "../src/truth/validation/errors.js";
 import { buildEvent } from "./builders/index.js";
@@ -79,6 +80,9 @@ class FakeSession {
   getArchive(): unknown[] { return []; }
   getPipelineCurrent(): null { return null; }
   getStats(): unknown[] { return []; }
+  /** 人类用户状态投影桩（协调器快照/Transition 接线用；用例可替换）。 */
+  status: StatusProjection = { playerCid: "C0", denied: [] };
+  humanStatus(): StatusProjection { return this.status; }
 }
 
 function makeCoordinator(session?: FakeSession): { coordinator: SessionCoordinator; session: FakeSession } {
@@ -174,6 +178,7 @@ describe("SessionCoordinator 一致快照 query", () => {
     assert.deepEqual((snap.events as unknown as { id: { value: string } }[]).map((e) => e.id.value), ["events-of-temp-run"]);
     assert.equal(snap.pipeline.phase, "await_player");
     assert.ok(snap.history !== null && typeof snap.history === "object");
+    assert.equal(snap.status.playerCid, "C0");
     assert.deepEqual(coordinator.query("stats"), []);
   });
 
@@ -211,6 +216,39 @@ describe("SessionCoordinator Transition 投影", () => {
     assert.equal(t.reason, "step");
     assert.equal(t.changed.historyPatch?.type, "replace");
     assert.equal(t.pipeline.phase, "await_player");
+  });
+
+  it("status 只在首次或投影变化时携带（相同投影不重复下行）", async () => {
+    const { coordinator, session, transitions } = wiredCoordinator();
+    await coordinator.execute({ type: "new_session" });
+    session.fireCommit("step"); // 无基准 → 携带
+    session.fireCommit("step"); // 投影未变 → 不携带
+    session.status = { playerCid: "C0", denied: ["characters.C1.name"] };
+    session.fireCommit("step"); // 变化 → 携带
+    assert.deepEqual(transitions[0]!.changed.status, { playerCid: "C0", denied: [] });
+    assert.equal(transitions[1]!.changed.status, undefined);
+    assert.deepEqual(transitions[2]!.changed.status, {
+      playerCid: "C0",
+      denied: ["characters.C1.name"],
+    });
+  });
+
+  it("读档后投影基准重置：相同投影也重新携带一次", async () => {
+    const a = new FakeSession("run-a");
+    const b = new FakeSession("run-b");
+    const transitions: SessionTransition[] = [];
+    const coordinator = new SessionCoordinator(() => ({}) as never, { newRunId: () => "run-a" }, {
+      create: () => a as never,
+      resume: () => b as never,
+    });
+    coordinator.onTransition = (t) => transitions.push(t);
+    await coordinator.execute({ type: "new_session" });
+    a.fireCommit("step");
+    await coordinator.execute({ type: "load_session", runId: "run-b" });
+    b.fireCommit("step"); // 与上一代投影相同：基准已重置 → 仍携带
+    assert.equal(transitions.length, 2);
+    assert.deepEqual(transitions[0]!.changed.status, { playerCid: "C0", denied: [] });
+    assert.deepEqual(transitions[1]!.changed.status, { playerCid: "C0", denied: [] });
   });
 
   it("rollback_and_continue 抑制中间提交：只发一条合并 Transition（fromRevision→终 revision）", async () => {

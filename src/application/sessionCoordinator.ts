@@ -26,6 +26,7 @@ import type { CacheStat } from "../types.js";
 import type { GameSession, PauseOptions } from "./gameSession.js";
 import { buildHistory, type HistoryPayload } from "./historyProjection.js";
 import { productionSessionFactory, type SessionFactory } from "./sessionFactory.js";
+import type { StatusProjection } from "./statusbarProjection.js";
 import type { DirectiveMode } from "../truth/workingSet.js";
 import {
   buildTransition,
@@ -105,6 +106,8 @@ export class SessionCoordinator {
   private mergedTo: CommitNotice | null = null;
   /** edit_result 命令上下文：onCommit 钩子据此给 Transition 附 editedResult。 */
   private editingResult = false;
+  /** 上次下发的人类用户状态投影（null = 尚无基准，下一次必带；会话切换后重置）。 */
+  private lastStatus: StatusProjection | null = null;
 
   /** Transition 广播回调（server 挂接；每次提交一条）。 */
   onTransition: ((transition: SessionTransition) => void) | null = null;
@@ -267,6 +270,7 @@ export class SessionCoordinator {
     }
     if (kind === "stats") return session.getStats() as QueryResultMap[K];
     const revision = session.revision;
+    const status = session.humanStatus();
     const snapshot: SessionSnapshotData = {
       runId: session.runId,
       revision,
@@ -274,10 +278,12 @@ export class SessionCoordinator {
       events: session.getEvents(),
       history: this.currentHistory(),
       pipeline: session.pipelineInfo,
+      status,
     };
     if (session.revision !== revision) {
       throw new Error(`一致性断言失败：快照组装期间 revision 变化（${revision} → ${session.revision}）`);
     }
+    this.lastStatus = status;
     return snapshot as QueryResultMap[K];
   }
 
@@ -373,6 +379,7 @@ export class SessionCoordinator {
     this.session = session;
     this.wireSession(session);
     this.epoch += 1; // 原子替换 active session 后递增代际
+    this.lastStatus = null; // 新会话无基准：下一次提交/快照必带完整投影
     session.setPauseOptions(this.pauseOptions);
     this.stale = false;
     return session.runId;
@@ -384,6 +391,7 @@ export class SessionCoordinator {
     this.session = session;
     this.wireSession(session);
     this.epoch += 1;
+    this.lastStatus = null; // 读档同理：投影基准不跨档沿用
     session.setPauseOptions(this.pauseOptions);
     this.stale = false;
     return { runId: session.runId, history: this.currentHistory() };
@@ -434,14 +442,20 @@ export class SessionCoordinator {
   /** 提交 → Transition 投影 + 广播（history/pipeline 在提交点现算，与 notice 同一真相根）。 */
   private emitTransition(session: GameSession, notice: CommitNotice): void {
     if (this.onTransition === null) return;
+    const status = session.humanStatus();
+    // 未携带 = 与上次下发相同（前端保留既有标志）；首次/内容变化才带完整投影
+    const statusChanged =
+      this.lastStatus === null || JSON.stringify(this.lastStatus) !== JSON.stringify(status);
     const editedResult = this.editingResult ? this.currentEditedResult(session) : undefined;
     this.onTransition(
       buildTransition(notice, session.runId, {
         history: this.currentHistory(),
         pipeline: session.pipelineInfo,
         ...(editedResult !== undefined ? { editedResult } : {}),
+        ...(statusChanged ? { status } : {}),
       }),
     );
+    this.lastStatus = status;
   }
 
   /** edit_result 的被编辑步视图（seq+kind+解析后结果；前端按 data 属性寻址原地重渲该卡）。 */
