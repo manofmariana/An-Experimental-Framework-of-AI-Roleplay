@@ -5,7 +5,11 @@
  * 数组/末端三类节点，末端是唯一可携带 TAG、可被路径调用的单元。节点按字段判别：字符串
  * 简写 = valueType 末端；{valueType, formula?} = 末端完整形；{children} = 容器；
  * {array: 元素声明} = 结构化数组（元素 = {type} 引用 types 结构别名或 {children} 内联
- * 对象结构；元素根不得又是数组）。容器子键禁用 value/tags/formula（消除实例简写二义性）
+ * 对象结构；元素根不得又是数组）。数组可标 {category: true} 把数组名注册为分类
+ * （元素结构根须直接声明 string 末端 category，成员值等于数组名；同根重名歧义与嵌套在
+ * 数组元素内 = 拒装），可配 {maxItems, overflow}（必须成对）声明容量与溢出策略。
+ * 编译产物带分类数组注册表（world / character 各自独立）。容器子键禁用
+ * value/tags/formula（消除实例简写二义性）
  * 且不得含 "[" / "]"（与路径下标语法冲突）与 "."（与路径分段冲突）。types = 纯结构别名注册表（每个类型只能是
  * {children} 形态）：类型引用必须可解析且无环（成环 = 加载拒绝），解析期把被引用类型
  * 声明内联进数组元素，此后路径解析无需类型注册表。
@@ -127,15 +131,34 @@ export interface ContainerDecl {
   projectionOnly?: boolean | undefined;
 }
 
+/** 数组容量溢出策略（只在按分类插入时消费）。 */
+export const ARRAY_OVERFLOW_POLICIES = ["evict-oldest", "reject"] as const;
+export type ArrayOverflowPolicy = (typeof ARRAY_OVERFLOW_POLICIES)[number];
+
 /** 结构化数组：元素 = 对象结构（types 别名已内联，无环保证有限）；typeName = 元素类型引用名（内联元素无）。 */
 export interface ArrayDecl {
   kind: "array";
   element: ContainerDecl;
   typeName?: string | undefined;
+  /** 数组名注册为分类（值 = 数组键名）；元素必须含 string 末端 category 且值等于该名。 */
+  category?: string | undefined;
+  /** 容量上限；缺省 = 无上限。 */
+  maxItems?: number | undefined;
+  /** 容量溢出策略（只由按分类插入使用；maxItems 与 overflow 必须同时提供）。 */
+  overflow?: ArrayOverflowPolicy | undefined;
   /** 必须有（空数组合法）。 */
   required?: boolean | undefined;
   /** 只读求值投影节点（同 TerminalDecl.projectionOnly）。 */
   projectionOnly?: boolean | undefined;
+}
+
+/** 分类数组注册项：分类名 = 数组键名，path = 根内点分路径。 */
+export interface CategoryArrayEntry {
+  /** 分类名（= 数组键名）。 */
+  name: string;
+  /** 根内点分路径（无数组通配；分类数组不得嵌套在数组元素内）。 */
+  path: string;
+  decl: ArrayDecl;
 }
 
 export type DeclNode = TerminalDecl | ContainerDecl | ArrayDecl;
@@ -151,6 +174,11 @@ export interface VarsTemplate {
   /** 世界作者声明的 character 子树（实例 normalize 用；系统分支与只读 time 不接受实例）。 */
   readonly characterVars: ContainerDecl;
   readonly types: Readonly<Record<string, ContainerDecl>>;
+  /** 分类数组注册表：分类名（= 数组键名）→ 注册项；world 与 character 各自独立解析。 */
+  readonly categories: {
+    readonly world: ReadonlyMap<string, CategoryArrayEntry>;
+    readonly character: ReadonlyMap<string, CategoryArrayEntry>;
+  };
   /** 按根名 + 根内点分路径取声明节点（不可解析/穿越末端 = 抛错）。 */
   resolve(root: "world" | "character", dottedPath: string): DeclNode;
 }
@@ -256,7 +284,14 @@ type RawNode =
   | ValueType
   | { valueType: ValueType; formula?: RawFormula | undefined; required?: true | undefined }
   | { children: Record<string, RawNode>; required?: true | undefined }
-  | { array: RawElement; required?: true | undefined };
+  | {
+      array: RawElement;
+      required?: true | undefined;
+      /** 字面量 true：数组名注册为分类（false/字符串一律拒绝）。 */
+      category?: true | undefined;
+      maxItems?: number | undefined;
+      overflow?: ArrayOverflowPolicy | undefined;
+    };
 
 const UnionTermSchema: z.ZodType<RawUnionTerm> = z.union([
   z.object({ attach: z.array(z.string().min(1)) }).strict(),
@@ -338,6 +373,9 @@ const NodeSchema: z.ZodType<RawNode> = z.lazy(() =>
           z.object({ children: z.record(z.string(), NodeSchema) }).strict(),
         ]),
         required: RequiredFlagSchema,
+        category: z.literal(true).optional(),
+        maxItems: z.number().int().positive().optional(),
+        overflow: z.enum(ARRAY_OVERFLOW_POLICIES).optional(),
       })
       .strict(),
   ]),
@@ -802,6 +840,9 @@ function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, allowTagsChild
     return { kind: "terminal", valueType: raw };
   }
   if ("array" in raw) {
+    if ((raw.maxItems === undefined) !== (raw.overflow === undefined)) {
+      throw new Error(`数组容量 maxItems 与 overflow 必须同时提供（${path}）`);
+    }
     let node: ArrayDecl;
     if ("type" in raw.array) {
       node = { kind: "array", element: ctx.resolveType(raw.array.type), typeName: raw.array.type };
@@ -816,6 +857,22 @@ function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, allowTagsChild
       node = { kind: "array", element };
     }
     if (raw.required === true) node.required = true;
+    if (raw.maxItems !== undefined) node.maxItems = raw.maxItems;
+    if (raw.overflow !== undefined) node.overflow = raw.overflow;
+    if (raw.category === true) {
+      if (path.includes("[*]")) {
+        throw new Error(`分类数组不得嵌套在数组元素结构内（${path}）`);
+      }
+      const categoryDecl = node.element.children["category"];
+      if (
+        categoryDecl === undefined ||
+        categoryDecl.kind !== "terminal" ||
+        categoryDecl.valueType !== "string"
+      ) {
+        throw new Error(`分类数组的元素结构根必须直接声明 string 末端 "category"（${path}）`);
+      }
+      node.category = path.split(".").at(-1) ?? "";
+    }
     return node;
   }
   if ("children" in raw) {
@@ -876,6 +933,39 @@ function markRequiredPaths(root: ContainerDecl, table: Readonly<Record<string, {
   for (const [path, policy] of Object.entries(table)) {
     if (policy.presence !== "required") continue;
     resolveDeclPath(root, path).required = true;
+  }
+}
+
+/**
+ * 递归收集一个根内全部分类数组：分类名 = 数组键名，path = 根内点分路径。
+ * 分类数组出现在数组元素结构内（路径含 `[*]`，含经 types 内联的情形）= 拒装；
+ * 同一根内同名分类数组 = 歧义拒装（消息给出两个路径）。
+ */
+function collectCategoryArrays(
+  node: DeclNode,
+  path: string,
+  out: Map<string, CategoryArrayEntry>,
+  rootLabel: string,
+): void {
+  if (node.kind === "terminal") return;
+  if (node.kind === "array") {
+    if (node.category !== undefined) {
+      if (path.includes("[*]")) {
+        throw new Error(`分类数组不得嵌套在数组元素结构内（${rootLabel}.${path}）`);
+      }
+      const prior = out.get(node.category);
+      if (prior !== undefined) {
+        throw new Error(
+          `分类数组同名歧义："${node.category}" 同时声明于 ${rootLabel}.${prior.path} 与 ${rootLabel}.${path}`,
+        );
+      }
+      out.set(node.category, { name: node.category, path, decl: node });
+    }
+    collectCategoryArrays(node.element, `${path}[*]`, out, rootLabel);
+    return;
+  }
+  for (const [key, child] of Object.entries(node.children)) {
+    collectCategoryArrays(child, path === "" ? key : `${path}.${key}`, out, rootLabel);
   }
 }
 
@@ -987,11 +1077,22 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
   }
   for (const name of Object.keys(rawTypes)) types[name] = resolveType(name);
 
+  // 类型只能作为数组元素结构使用：其中任何分类数组都等价于嵌套在数组元素内，拒装
+  for (const [name, decl] of Object.entries(types)) {
+    collectCategoryArrays(decl, `${name}[*]`, new Map(), "types");
+  }
+
+  const worldCategories = new Map<string, CategoryArrayEntry>();
+  collectCategoryArrays(world, "", worldCategories, "world");
+  const characterCategories = new Map<string, CategoryArrayEntry>();
+  collectCategoryArrays(characterVars, "", characterCategories, "character");
+
   return {
     world,
     character,
     characterVars,
     types: { ...SYSTEM_CHAR_TYPES, ...types },
+    categories: { world: worldCategories, character: characterCategories },
     resolve: (root, dottedPath) => resolveDeclPath(root === "world" ? world : character, dottedPath),
   };
 }

@@ -124,6 +124,7 @@
 
 ```json
 {
+  "world": { "children": {} },
   "character": {
     "children": {
       "hp": { "valueType": "number", "required": true },
@@ -169,6 +170,37 @@ binds 的值是根内相对路径（角色根从该角色树顶起算，世界�
 - scan 的 `source` 项可为同根 string 路径，或 `{path, group?, groupBy?, groupPrefix?}`：`group` 是常量分类；`groupBy` 相对源宿主对象读取 string 分类字段（无通配，分类字段须在模板声明）；两者互斥；`groupPrefix` 只配 `groupBy`。
 - 可叠加组 flat/percent 各自求和；不可叠加组每个桶取绝对值最大（平手取先出现）；普通组合并成一个普通乘区，独立组各自成区；每区 `max(0, 1 + Σpercent/100)`，四个 -50% 清零；flat 先加到 base，不参与钳制。
 - 技能元素可选 `category`；需在变量模板的 `skill` 元素类型中声明为 string 末端。物品/特性分类由世界包自定义。
+
+### 分类数组与容量
+
+结构化数组可把**数组名注册为分类**（`category: true`），并为它声明容量：
+
+```json
+{
+  "world": { "children": {} },
+  "character": {
+    "children": {
+      "equipments": {
+        "children": {
+          "head": { "array": { "type": "item" }, "category": true, "maxItems": 1, "overflow": "reject" },
+          "hands": { "array": { "type": "item" }, "category": true, "maxItems": 2, "overflow": "evict-oldest" }
+        }
+      }
+    }
+  },
+  "types": {
+    "item": { "children": { "name": "string", "describe": "string", "category": "string" } }
+  }
+}
+```
+
+- 数组名就是分类名；元素结构的根必须直接声明 string 末端 `category`，成员值必须严格等于数组名（整数组、元素级、末端级写入都强制，后两者经祖先数组预校验）。
+- 同一根（world 整体 / 单个 character 模板整体）内同名分类数组 = 歧义拒装；world 与 character 可同名，按根各自解析。分类数组不得嵌套在数组元素结构内。
+- `maxItems`（正整数）与 `overflow`（`evict-oldest` / `reject`）必须同时给出，缺省 = 无上限。容量与分类成员在装配、续档、直编与写入时都强制（整数组、元素级、末端级写入统一经祖先数组预校验），超容量即拒绝。
+- 按分类插入的元素必须补齐元素结构声明的全部 required 字段（插入 API 是元素创建主入口）。
+- `overflow` 只在按分类插入时消费：按 `item.category` 找到同名分类数组，校验成员资格，满容量时淘汰下标 0（`evict-oldest`，数组顺序即时间序）或拒绝（`reject`），再经单一写入口整数组 `=` 落账。
+- 找不到分类数组时 API 拒绝并列出既有分类名；是否落普通库存由调用方决定。分类数组的 `category` 与数值规则的效果分类不是同一概念：同一 item 若还要参与效果扫描，效果分类不要复用成员 `category` 字段，用 `group` 常量或另设字段。
+- 当前只提供后端 API（`insertByCategory`），动作与前端接线在后续阶段。
 
 ### 结构不省略
 
@@ -304,7 +336,7 @@ stats.STR
 
 ## 7. 常见装配期报错
 
-路径在解析期一次校验；下面五类是最常见的结果（错误消息都带完整路径）：
+路径在解析期一次校验；下面十一类是最常见的结果（错误消息都带完整路径）：
 
 | # | 类别 | 例 | 典型消息 |
 |---|---|---|---|
@@ -313,12 +345,19 @@ stats.STR
 | 3 | 从动不可写 | 给 `stats.HP.max` 写值 | `从动末端拒写（... 由程序按 formula 维护）` |
 | 4 | 写仅程序字段 | 直编写 `characters.C1001.timer` / `world.time.h` | `仅程序字段（...）当前通道 admin 拒绝写入` |
 | 5 | 目录与数组混用 | `characters[0]`、`relations.C1001`、写路径含 `[*]` | `目录段必须用键` / `数组层需要 [数字] 或 [*] 下标` / `写路径不接受通配` |
+| 6 | 容量字段不成对 | 只写 `maxItems` 或只写 `overflow` | `数组容量 maxItems 与 overflow 必须同时提供（...）` |
+| 7 | 超容量 | 数组长度超过 `maxItems` | `数组长度 N 超出容量 M（路径 "..."）` |
+| 8 | 分类成员不符 | 分类数组元素的 `category` 与数组名不同 | `分类数组成员 category 必须等于 "..."（路径 "...[0]"）` |
+| 9 | 同根重名 | 同一根内两个同名分类数组 | `分类数组同名歧义："..." 同时声明于 ... 与 ...` |
+| 10 | 分类数组嵌套 | 分类数组声明在数组元素结构内 | `分类数组不得嵌套在数组元素结构内（...）` |
+| 11 | 数组空洞 | 写 `数组[i]` 跳过了前面的下标 | `结构化数组不得含空洞（路径 "...[i]"）` |
 
 补充：
 
 - **「必须有」缺失**：直编删除 `characters.C1001.name` 或 `world.time.periods`（或装配/续档时缺失）→ `必须有字段缺失（路径 "..."）`。
 - 类型不符还包括容器/数组形状：容器必须是对象、结构化数组必须是数组、数组元素缺必需字段等。
 - 容器路径只支持整体 `=` 写入（`location` / `initiative` 等容器都如此），其末端仍可逐字段写；`location` 整体写入校验名称非空、等级非负。这两条是写入口的额外语义闸，不是路径解析错误。
+- 元素级/末端级写入会先按祖先数组定向校验（容量、成员 `category`、索引连续），失败消息前缀为 `数组写入违反声明约束（写入路径）：...`；整数组 `=` 写入直接按数组声明 normalize。
 
 ## 8. 给 GM 的注入口径
 

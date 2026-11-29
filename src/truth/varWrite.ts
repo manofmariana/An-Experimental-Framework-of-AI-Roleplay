@@ -41,6 +41,8 @@ import {
   resolveAbsPath,
   splitVarPath,
   type AbsPath,
+  type AbsPathSegment,
+  type ArrayDecl,
   type ContainerDecl,
   type DeclNode,
   type VarsTemplate,
@@ -54,7 +56,7 @@ import {
   type TagMount,
   type TerminalInstance,
 } from "../vars/tree.js";
-import { getByPath, type VarChange } from "./varChanges.js";
+import { getByPath, setByPath, type VarChange } from "./varChanges.js";
 import type { CharacterState, CharactersStore } from "./charactersStore.js";
 import type { ParsedSys } from "./sysStore.js";
 import type { WorldStore } from "./worldStore.js";
@@ -292,6 +294,99 @@ function assertNotDerived(decl: DeclNode, path: string): void {
 }
 
 // ---------------------------------------------------------------------------
+// 数组级不变量（整数组、元素级、末端级写入前按祖先数组定向校验）
+// ---------------------------------------------------------------------------
+
+/** 写入路径穿越到的祖先数组：rel = 根内点分路径（数组本身），decl = 数组声明。 */
+interface ArrayAncestor {
+  rel: string;
+  decl: ArrayDecl;
+}
+
+/**
+ * 沿声明树走写入段序列，收集路径穿越到的、带数组级不变量（category / maxItems）的
+ * 数组声明。容器按键下钻（数字段回退为键，与绝对路径解析同口径）；遇到数组一律下到
+ * 元素结构（其后段属于元素），但只记录有不变量的数组；末端提前结束。
+ */
+function invariantArrayAncestors(
+  rootDecl: ContainerDecl,
+  segments: readonly AbsPathSegment[],
+): ArrayAncestor[] {
+  const ancestors: ArrayAncestor[] = [];
+  let cursor: DeclNode = rootDecl;
+  for (const [index, segment] of segments.entries()) {
+    if (cursor.kind === "terminal") break;
+    if (cursor.kind === "array") {
+      if (cursor.category !== undefined || cursor.maxItems !== undefined) {
+        ancestors.push({ rel: dotPathOf(segments.slice(0, index)), decl: cursor });
+      }
+      cursor = cursor.element;
+      continue;
+    }
+    if (segment.kind === "wildcard") break;
+    const key = segment.kind === "key" ? segment.key : String(segment.index);
+    const child: DeclNode | undefined = cursor.children[key];
+    if (child === undefined) break;
+    cursor = child;
+  }
+  return ancestors;
+}
+
+/** 定向数组级检查：数组形状、索引连续（无空洞）、容量、分类成员；不重算元素公式。 */
+function assertArrayInvariants(value: unknown, decl: ArrayDecl, at: string): void {
+  if (!Array.isArray(value)) throw new Error(`数组值必须是数组（路径 "${at}"）`);
+  for (let i = 0; i < value.length; i++) {
+    if (!Object.hasOwn(value, i)) throw new Error(`结构化数组不得含空洞（路径 "${at}[${i}]"）`);
+  }
+  if (decl.maxItems !== undefined && value.length > decl.maxItems) {
+    throw new Error(`数组长度 ${value.length} 超出容量 ${decl.maxItems}（路径 "${at}"）`);
+  }
+  if (decl.category !== undefined) {
+    for (let i = 0; i < value.length; i++) {
+      const element = value[i];
+      const field =
+        typeof element === "object" && element !== null
+          ? (element as Record<string, unknown>)["category"]
+          : undefined;
+      const current = isTerminalInstance(field) ? field.value : field;
+      if (current !== decl.category) {
+        throw new Error(`分类数组成员 category 必须等于 "${decl.category}"（路径 "${at}[${i}]"）`);
+      }
+    }
+  }
+}
+
+/**
+ * 祖先数组预校验：把本次写入应用到根的克隆，再对每个穿越到的数组做定向不变量检查
+ * （元素类型已由 computeWriteValue 校验，不在此重算/重编译元素公式）。失败 = 抛错，
+ * 发生在 writeRaw 之前，单条失败时数组不变。
+ */
+function assertArrayAncestors(
+  rootDecl: ContainerDecl,
+  rootValue: unknown,
+  segments: readonly AbsPathSegment[],
+  rootPrefix: string,
+  written: unknown,
+  deps: VarWriteDeps | undefined,
+  atPath: string,
+): void {
+  if (deps === undefined) return;
+  const ancestors = invariantArrayAncestors(rootDecl, segments);
+  if (ancestors.length === 0) return;
+  const clone = JSON.parse(JSON.stringify(rootValue)) as Record<string, unknown>;
+  setByPath(clone, dotPathOf(segments), written);
+  for (const { rel, decl } of ancestors) {
+    const at = `${rootPrefix}.${rel}`;
+    try {
+      assertArrayInvariants(getByPath(clone, rel), decl, at);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`数组写入违反声明约束（${atPath}）：${detail}`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 路径解析（写路径：无通配；无档内模板时只解析框架字段）
 // ---------------------------------------------------------------------------
 
@@ -305,6 +400,7 @@ const FRAMEWORK_ONLY_TEMPLATE: VarsTemplate = {
   character: container({ ...SYSTEM_CHAR_CHILDREN }),
   characterVars: container({}),
   types: {},
+  categories: { world: new Map(), character: new Map() },
   resolve: () => {
     throw new Error("框架声明模板不提供点分路径解析");
   },
@@ -350,6 +446,9 @@ function writeWorldRequest(
   assertWriteAuthority(policy, channel, request.path);
   const before = getByPath(world.world, rel);
   const written = computeWriteValue(decl, before, request, request.path, deps, false);
+  if (deps !== undefined) {
+    assertArrayAncestors(deps.template.world, world.world, abs.segments, "world", written, deps, request.path);
+  }
   return [world.writeRaw(rel, written)];
 }
 
@@ -401,6 +500,17 @@ function writeCharacterRequest(
   if (explicit !== undefined) {
     const semantic = request.op === "=" ? request.value : isTerminalInstance(written) ? written.value : undefined;
     validateFrameworkValue(rel, semantic);
+  }
+  if (deps !== undefined) {
+    assertArrayAncestors(
+      deps.template.character,
+      tree,
+      rest,
+      `characters.${cid}`,
+      written,
+      deps,
+      request.path,
+    );
   }
   // 经验末端：等级内相对经验，写入时结算溢出（升级 + 余数结转 + 事件式发点）
   const progression = deps?.progression ?? null;

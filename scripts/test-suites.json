@@ -48,6 +48,7 @@
     "test/formula.test.ts",
     "test/tags.test.ts",
     "test/vars.test.ts",
+    "test/categoryArrays.test.ts",
     "test/effectsScan.test.ts",
     "test/systemChar.test.ts",
     "test/progression.test.ts",

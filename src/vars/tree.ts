@@ -12,7 +12,8 @@
  * 有声明无实例 = 合法（跳过）；值类型按声明 valueType 校验（number = 有限数、
  * string_list = string[]、tag_list = {name, level 1-7}[]）；声明 nullable 的末端
  * 接受 null（null = 无值，不参与类型校验）；结构化数组实例必须是数组，逐元素按元素
- * 结构展开。
+ * 结构展开；数组声明 maxItems 时长度不得超容量；分类数组（声明 category）逐成员校验
+ * 其 category 末端值等于数组名（整数组写入同样强制）。
  *
  * 路径解析：resolvePath 解析声明树（容器查子键、数组层按 `键[数字]`/`键[*]` 下标
  * 穿越到元素结构、不得穿越末端）；readTerminal 读末端实例——裸路径默认取 value，
@@ -218,7 +219,24 @@ function normalize(
     if (!Array.isArray(raw)) {
       throw new Error(`结构化数组实例必须是数组（路径 "${path}"）`);
     }
-    return raw.map((el, i) => normalize(el, decl.element, `${path}[${i}]`, rootDecl, scope, allowSys));
+    for (let i = 0; i < raw.length; i++) {
+      if (!Object.hasOwn(raw, i)) throw new Error(`结构化数组不得含空洞（路径 "${path}[${i}]"）`);
+    }
+    if (decl.maxItems !== undefined && raw.length > decl.maxItems) {
+      throw new Error(`数组长度 ${raw.length} 超出容量 ${decl.maxItems}（路径 "${path}"）`);
+    }
+    const normalized = raw.map((el, i) => normalize(el, decl.element, `${path}[${i}]`, rootDecl, scope, allowSys));
+    if (decl.category !== undefined) {
+      for (let i = 0; i < normalized.length; i++) {
+        const shell = (normalized[i] as Record<string, unknown>)["category"];
+        if (!isTerminalInstance(shell) || shell.value !== decl.category) {
+          throw new Error(
+            `分类数组成员 category 必须等于 "${decl.category}"（路径 "${path}[${i}]"）`,
+          );
+        }
+      }
+    }
+    return normalized;
   }
   if (!isPlainObject(raw)) {
     throw new Error(`容器实例必须是对象（路径 "${path}"）`);
