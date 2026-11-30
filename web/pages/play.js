@@ -44,6 +44,7 @@ import { api, el } from "../app.js";
 import { createProtocol } from "../protocol.js";
 import { CONNECTION, createSessionStore, selectBusy } from "../session-store.js";
 import { createSessionTransport } from "../session-transport.js";
+import { buildInvitationAnswerPayload } from "../invitation-answer.js";
 import { createActionsPanel } from "../views/actions-panel.js";
 import { createPlayInput } from "../views/play-input.js";
 import { createPlayStream } from "../views/play-stream.js";
@@ -234,6 +235,9 @@ let actionsRequestSeq = 0;
 let progressionInfo = null;
 let queuedUpgrade = null;
 let upgradeBtn = null;
+/** 邀请应答按钮（待答邀请且玩家回合时显示；updatePermission 维护可见/禁用） */
+let acceptInviteBtn = null;
+let rejectInviteBtn = null;
 
 /** 进度视图取数：run 变化 / 每次提交后刷新（bonus 随等级与结算变化）。 */
 async function refreshProgression() {
@@ -411,6 +415,33 @@ function onStoreChange(state, meta) {
 // 权限/发送/暂停选项（编排层）
 // ---------------------------------------------------------------------------
 
+/** 邀请应答按钮：待答邀请（玩家为应答目标）且 phase=await_player 时显示；邀请结束即隐藏。
+ *  标题由 kind/inviter/tool 现算；可用性只受输入权限/流式/中断约束（与输入是否填好无关）。 */
+function refreshInvitationButtons() {
+  if (acceptInviteBtn === null || rejectInviteBtn === null) return;
+  const pipeline = S().pipeline;
+  const pending = pipeline?.pendingInvitation ?? null;
+  const visible = pending !== null && pipeline.phase === "await_player";
+  if (!visible) {
+    acceptInviteBtn.style.display = "none";
+    rejectInviteBtn.style.display = "none";
+    return;
+  }
+  const disabled = !canInputNow || S().streaming !== null || pipeline.interrupted === true;
+  const inviterTree = S().characters?.[pending.inviter] ?? null;
+  const inviterName = inviterTree?.name?.value;
+  const inviter =
+    typeof inviterName === "string" && inviterName !== "" ? `${inviterName}（${pending.inviter}）` : pending.inviter;
+  const kindLabel = pending.kind === "wake" ? "唤醒" : "联系邀请";
+  const tool = typeof pending.tool === "string" && pending.tool !== "" ? `，工具「${pending.tool}」` : "";
+  acceptInviteBtn.title = `接受 ${inviter} 的${kindLabel}${tool}：视同确认，随本次输入一起提交`;
+  rejectInviteBtn.title = `拒绝 ${inviter} 的${kindLabel}${tool}：不确认，随本次输入一起提交（理由写在台词/行动/内心中）`;
+  acceptInviteBtn.style.display = "";
+  rejectInviteBtn.style.display = "";
+  acceptInviteBtn.disabled = disabled;
+  rejectInviteBtn.disabled = disabled;
+}
+
 function refreshSend() {
   if (!sendBtn) return;
   // 上帝模式 = 指令通道（各槽自带发送钮），无主决策包可发——主发送钮收起
@@ -428,6 +459,7 @@ function updatePermission() {
   canInputNow = !busy;
   inputView.setEnabled(canInputNow);
   refreshUpgradeButton(); // 玩家回合闸：非玩家轮次不显示升级入口
+  refreshInvitationButtons(); // 邀请应答按钮：仅待答邀请 + 玩家回合时显示
   refreshSend();
   if (continueBtn) {
     // 突发评估挂起时 phase 是盲的（await_player 为假相位）：同样显示「继续」先结算
@@ -465,14 +497,24 @@ function send(text) {
   return sendCmd("player_input", { text });
 }
 
-const doSend = () => {
+const doSend = (options = {}) => {
+  const invitation =
+    options?.invitation === "accept" || options?.invitation === "reject" ? options.invitation : null;
   const text = inputView.buildPayload();
-  if (text === null) return;
-  // 动作面板：有选中动作但目标未选全 → 不发送（面板提示已显示）
-  if (actionsView.hasSelection() && actionsView.getMarker() === null) return;
+  if (text === null) {
+    if (invitation !== null) {
+      streamView.appendLine("line-error", "接受/拒绝前请填写内心与台词或行动");
+    }
+    return;
+  }
+  // 邀请应答不并入动作选择：应答只提交当前输入（接受 = confirm / 拒绝 = 无标记）
+  if (invitation === null && actionsView.hasSelection() && actionsView.getMarker() === null) return;
   const marker = actionsView.getMarker();
   let payloadText = text;
-  if (marker !== null || queuedUpgrade !== null) {
+  if (invitation !== null) {
+    // 重组决策包：清 action/upgrade/confirm；接受写入唯一 confirm，拒绝不立标记（其它标记保留）
+    payloadText = buildInvitationAnswerPayload(text, invitation === "accept");
+  } else if (marker !== null || queuedUpgrade !== null) {
     // 并入决策包 markers（action/upgrade 各至多一个；输入区互斥保证无 leave/contact/confirm）
     const pkg = JSON.parse(text);
     const kept = Array.isArray(pkg.markers)
@@ -562,7 +604,7 @@ export function renderPlay() {
   sidePanelView.head.appendChild(editStateBtn);
   main.append(stream, sidePanelView.root);
 
-  // 输入区（view：三块输入 + 标记 + 暂停选项）+ 输入行（停止 / 继续 / 发送，编排层）
+  // 输入区（view：三块输入 + 标记 + 暂停选项）+ 输入行（停止 / 继续 / 邀请接受·拒绝 / 发送 / 升级，编排层）
   const inputArea = inputView.mount();
   const bar = el("div");
   bar.id = "inputbar";
@@ -578,13 +620,21 @@ export function renderPlay() {
     continueBtn.style.display = "none"; // 乐观收起：失败由 sendCmd catch → updatePermission 恢复
     sendCmd("continue");
   };
+  acceptInviteBtn = el("button", "act", "接受");
+  acceptInviteBtn.style.display = "none";
+  acceptInviteBtn.title = "接受待答邀请（视同确认，随本次输入一起提交）";
+  acceptInviteBtn.onclick = () => doSend({ invitation: "accept" });
+  rejectInviteBtn = el("button", "act", "拒绝");
+  rejectInviteBtn.style.display = "none";
+  rejectInviteBtn.title = "拒绝待答邀请（不确认，随本次输入一起提交理由）";
+  rejectInviteBtn.onclick = () => doSend({ invitation: "reject" });
   sendBtn = el("button", "act", "发送");
-  sendBtn.onclick = doSend;
+  sendBtn.onclick = () => doSend();
   upgradeBtn = el("button", "act", "升级");
   upgradeBtn.style.display = "none";
   upgradeBtn.title = "有待处理等级时可用：加点会并入下一次发送";
   upgradeBtn.onclick = openUpgradeDialog;
-  bar.append(stopBtn, continueBtn, sendBtn, upgradeBtn);
+  bar.append(stopBtn, continueBtn, acceptInviteBtn, rejectInviteBtn, sendBtn, upgradeBtn);
   inputArea.appendChild(bar);
   phaseHint = el("div", "muted");
 

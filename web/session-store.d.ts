@@ -2,6 +2,15 @@
  * web/session-store.js 的类型声明（供 TS 测试 import；权威运行时行为见 session-store.js）。
  * state 形状终稿见 session-store.js 头注。
  */
+export interface PendingInvitationState {
+  kind: "contact" | "wake";
+  inviter: string;
+  tool: string;
+  target: string;
+  /** contact 扩员模式（缺省 private；wake 不带） */
+  mode?: "private" | "public";
+}
+
 export interface PipelineViewState {
   seq: number;
   phase: string;
@@ -9,6 +18,8 @@ export interface PipelineViewState {
   kind: string | null;
   /** 突发命中评估挂起中：phase 是盲的（await_player 可能是假相位），输入须屏蔽、引导继续结算。 */
   pending_incident: boolean;
+  /** 待答邀请（仅玩家为应答目标时非空；contact 带 mode，wake 不带）。 */
+  pendingInvitation: PendingInvitationState | null;
 }
 
 export interface StreamingSlot {

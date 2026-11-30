@@ -22,6 +22,7 @@
     "test/transitionProjection.test.ts",
     "test/statusbarProjection.test.ts",
     "test/webStore.test.ts",
+    "test/webInvitationAnswer.test.ts",
     "test/webTransport.test.ts",
     "test/webProtocol.test.ts",
     "test/webResourceContext.test.ts",

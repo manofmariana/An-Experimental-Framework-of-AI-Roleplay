@@ -13,7 +13,13 @@ import {
   selectBusy,
 } from "../web/session-store.js";
 
-const PIPELINE = { seq: 1, phase: "await_player", interrupted: false, kind: null };
+const PIPELINE = {
+  seq: 1,
+  phase: "await_player",
+  interrupted: false,
+  kind: null,
+  pendingInvitation: null,
+};
 
 function snapshotMsg(runId: string, revision: number, extra: Record<string, unknown> = {}) {
   return {
@@ -248,5 +254,17 @@ describe("session-store：status 投影（人类用户可见性）", () => {
 
     store.dispatch(snapshotMsg("000002", 0, { status: { playerCid: null, denied: [] } }));
     assert.deepEqual(store.getState().status, { playerCid: null, denied: [] });
+  });
+});
+
+describe("session-store：pipeline.pendingInvitation 透传", () => {
+  it("snapshot 携带邀请视图原样持有；transition 清空（按钮可见性数据源）", () => {
+    const store = createSessionStore();
+    const pending = { kind: "contact", inviter: "C1001", tool: "电话", target: "C0", mode: "private" };
+    store.dispatch(snapshotMsg("000001", 3, { pipeline: { ...PIPELINE, pendingInvitation: pending } }));
+    assert.deepEqual(store.getState().pipeline.pendingInvitation, pending);
+
+    store.dispatch(transitionMsg("000001", 3, 4));
+    assert.equal(store.getState().pipeline.pendingInvitation, null);
   });
 });
