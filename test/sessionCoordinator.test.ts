@@ -72,8 +72,14 @@ class FakeSession {
     this.calls.push("continue:end");
   }
   get turnCount(): number { return 0; }
-  get pipelineInfo(): { seq: number; phase: "await_player"; interrupted: boolean; kind: null } {
-    return { seq: 0, phase: "await_player", interrupted: false, kind: null };
+  get pipelineInfo(): {
+    seq: number;
+    phase: "await_player";
+    interrupted: boolean;
+    kind: null;
+    pendingInvitation: null;
+  } {
+    return { seq: 0, phase: "await_player", interrupted: false, kind: null, pendingInvitation: null };
   }
   getState(): unknown { return { world: {}, characters: {} }; }
   getEvents(): unknown[] { return [buildEvent({ id: `events-of-${this.runId}` })]; }

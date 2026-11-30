@@ -14,7 +14,7 @@
  *   characters: object          CID → 角色实例树（单树；transition 逐 CID 并集，null 值 = 删除）
  *   events: array               事件数组（append / 按 seq 截断）
  *   history: object|null        历史回显载荷（historyPatch v1 恒 replace）
- *   pipeline: {seq, phase, interrupted, kind, pending_incident}  流水线视图（snapshot/transition 携带）
+ *   pipeline: {seq, phase, interrupted, kind, pending_incident, pendingInvitation}  流水线视图（snapshot/transition 携带）
  *   status: null | {playerCid, denied}  人类用户状态投影（transition 无变化时保留）
  *   streaming: null | {activationId, agent, turn, title}  当前接受的流式槽
  *   needsResync: boolean        跳号置位（protocol 据此自动补发 snapshot query；快照到达清）
@@ -65,7 +65,14 @@ function initialState() {
     characters: {},
     events: [],
     history: null,
-    pipeline: { seq: 0, phase: "await_player", interrupted: false, kind: null, pending_incident: false },
+    pipeline: {
+      seq: 0,
+      phase: "await_player",
+      interrupted: false,
+      kind: null,
+      pending_incident: false,
+      pendingInvitation: null,
+    },
     status: null,
     streaming: null,
     needsResync: false,

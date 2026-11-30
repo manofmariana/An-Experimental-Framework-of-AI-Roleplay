@@ -245,6 +245,98 @@ describe("多人邀请：public 扩员（邀请者侧 / 被邀请者侧）", () 
   });
 });
 
+describe("pipelineInfo.pendingInvitation：只暴露玩家命令上的待答邀请", () => {
+  it("contact 目标为玩家：字段完整（mode 缺省 private），拒绝应答后清空", async () => {
+    const worldId = `w-if-pi-contact-${process.pid}`;
+    setupWorld(worldId, [
+      { id: "C0", name: "玩家", location: "loc_A", timer: 10, isPlayer: true, tools: [{ name: "接听", methods: ["A", "V"], list: [] }] },
+      {
+        id: "C1001",
+        name: "甲",
+        location: "loc_B",
+        timer: 0,
+        tools: [{ name: "电话", methods: ["A", "V"], list: ["C0"] }],
+      },
+    ]);
+    const runId = `run-if-pi-contact-${process.pid}`;
+    // 与「目标含玩家」同形：开局 C1001 单人前台组（无投掷）；seq2 GM 前 4 骰 + GM 后休眠组 sC0 评估 1 骰（100 恒不命中）
+    const session = makeSession(runId, worldId, [50, 50, 50, 50, 100], [
+      gmPkg({ durations: [{ cid: "C1001", span: { min: 5 } }] }),
+    ]);
+    llm.characterQueues["character:C1001"] = [
+      decision({ markers: [{ type: "contact", tool: "电话", targets: ["C0"] }] }),
+    ];
+
+    // seq1 contact → seq2 GM → 邀请目标为玩家：停 await_player
+    await session.continuePipeline();
+    assert.equal(session.pipelineInfo.phase, "await_player");
+    assert.deepEqual(session.pipelineInfo.pendingInvitation, {
+      kind: "contact",
+      inviter: "C1001",
+      tool: "电话",
+      target: "C0",
+      mode: "private",
+    });
+
+    // 玩家拒绝（无 confirm）：应答步完成后邀请不再是待答
+    session.setPauseOptions({ everyStep: true, beforeGm: false, afterGm: false, afterProse: false });
+    await session.handlePlayerInput(JSON.stringify({ action: "拒绝赴约", inner: "不想去" }));
+    assert.equal(session.pipelineInfo.pendingInvitation, null);
+  });
+
+  it("wake 目标为玩家：kind=wake、tool 空串、不带 mode / preWakeTimer；接受后清空", async () => {
+    const worldId = `w-if-pi-wake-${process.pid}`;
+    setupWorld(worldId, [
+      { id: "C0", name: "玩家", location: "loc_A", timer: 10, isPlayer: true },
+      { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
+    ]);
+    const runId = `run-if-pi-wake-${process.pid}`;
+    // 玩家在后台（timer 10），C1001 单人前台组 → 开局与 wake 步均不投骰；接受配对时双方各补 1 骰
+    const session = makeSession(runId, worldId, [10, 15], []);
+    llm.characterQueues["character:C1001"] = [
+      decision({ markers: [{ type: "wake", target: "C0" }] }),
+    ];
+
+    // seq1 wake → 邀请目标是玩家 → 停 await_player
+    await session.continuePipeline();
+    assert.equal(session.pipelineInfo.phase, "await_player");
+    const pending = session.pipelineInfo.pendingInvitation;
+    assert.ok(pending !== null);
+    assert.deepEqual(pending, { kind: "wake", inviter: "C1001", tool: "", target: "C0" });
+    assert.equal(Object.hasOwn(pending, "mode"), false, "wake 不带 mode");
+    assert.equal(Object.hasOwn(pending, "preWakeTimer"), false, "唤醒前 timer 不下发前端");
+
+    // 玩家接受：该步完成后邀请清空
+    session.setPauseOptions({ everyStep: true, beforeGm: false, afterGm: false, afterProse: false });
+    await session.handlePlayerInput(
+      JSON.stringify({ action: "起身", inner: "去看看", markers: [{ type: "confirm" }] }),
+    );
+    assert.equal(session.pipelineInfo.pendingInvitation, null);
+  });
+
+  it("NPC 为待答目标（命令带邀请但非玩家）与无邀请时均为 null", async () => {
+    const worldId = `w-if-pi-null-${process.pid}`;
+    setupWorld(worldId, [
+      { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
+      { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
+      { id: "C1002", name: "乙", location: "loc_A", timer: null },
+    ]);
+    const runId = `run-if-pi-null-${process.pid}`;
+    // 开局 C0/C1001 并组投 2 骰（与 wake 拒绝用例同形）；C1002 后台
+    const session = makeSession(runId, worldId, [5, 20], []);
+    assert.equal(session.pipelineInfo.pendingInvitation, null, "无邀请：null");
+
+    session.setPauseOptions({ everyStep: true, beforeGm: false, afterGm: false, afterProse: false });
+    llm.characterQueues["character:C1001"] = [
+      decision({ markers: [{ type: "wake", target: "C1002" }] }),
+    ];
+    await session.continuePipeline();
+    assert.equal(session.pipelineInfo.kind, "character:C1001");
+    assert.equal(session.pipelineInfo.phase, "await_character", "派生命令为 NPC 应答步（带邀请）");
+    assert.equal(session.pipelineInfo.pendingInvitation, null, "NPC 的待答邀请不暴露给玩家");
+  });
+});
+
 describe("多人邀请：回滚 / 读档 / 编辑后只继续未应答目标", () => {
   it("编辑已应答步（重放 confirm）→ 续跑只应答剩余目标；回滚到应答中途 + 读档同口径", async () => {
     const worldId = `w-if3-${process.pid}`;

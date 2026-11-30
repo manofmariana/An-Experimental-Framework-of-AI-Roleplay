@@ -2042,21 +2042,49 @@ export class GameSession {
   /** 流水线状态（WS 广播：输入权限/继续按钮/暂停态/当前步 kind）。
    * phase 不落盘（v7）：协议字段名不变，值由 phaseOf(deriveCommand(...)) 现算（收窄为派生枚举）。
    * pending_incident：突发命中评估挂起中——派生是盲的（投骰不进派生层），
-   * await_player 可能是假相位，前端据此屏蔽输入并引导「继续」结算。 */
+   * await_player 可能是假相位，前端据此屏蔽输入并引导「继续」结算。
+   * pendingInvitation：仅派生命令是玩家且带邀请时下发（wake 无 mode；preWakeTimer 不下发），
+   * 前端据此给玩家显示「接受/拒绝」。 */
   get pipelineInfo(): {
     seq: number;
     phase: DerivedPhase;
     interrupted: boolean;
     kind: string | null;
     pending_incident: boolean;
+    pendingInvitation: {
+      kind: "contact" | "wake";
+      inviter: string;
+      tool: string;
+      target: string;
+      mode?: "private" | "public";
+    } | null;
   } {
     const p: Pipeline = this.sys.pipeline;
+    const cmd = this.deriveCommand(this.liveTruth());
+    const invitation = cmd.type === "player" ? cmd.invitation : undefined;
     return {
       seq: p.seq,
-      phase: phaseOf(this.deriveCommand(this.liveTruth())),
+      phase: phaseOf(cmd),
       interrupted: p.current?.interrupted === true,
       kind: p.current?.kind ?? null,
       pending_incident: this.pendingIncidentEval !== null,
+      pendingInvitation:
+        invitation === undefined
+          ? null
+          : invitation.kind === "contact"
+            ? {
+                kind: "contact",
+                inviter: invitation.inviter,
+                tool: invitation.tool,
+                target: invitation.target,
+                mode: invitation.mode ?? "private",
+              }
+            : {
+                kind: "wake",
+                inviter: invitation.inviter,
+                tool: invitation.tool,
+                target: invitation.target,
+              },
     };
   }
 
