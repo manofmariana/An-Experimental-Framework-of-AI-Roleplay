@@ -44,7 +44,7 @@ import { api, el } from "../app.js";
 import { createProtocol } from "../protocol.js";
 import { CONNECTION, createSessionStore, selectBusy } from "../session-store.js";
 import { createSessionTransport } from "../session-transport.js";
-import { buildInvitationAnswerPayload } from "../invitation-answer.js";
+import { buildInvitationAnswerPayload, invitationAnswerVisible } from "../invitation-answer.js";
 import { createActionsPanel } from "../views/actions-panel.js";
 import { createPlayInput } from "../views/play-input.js";
 import { createPlayStream } from "../views/play-stream.js";
@@ -185,7 +185,11 @@ const inputView = createPlayInput({
   getCharsIdentity: () => ({ runId: S().runId, worldSetId: worldSel?.value ?? "" }),
   // 联系表单的工具来源：当前 store 的玩家角色树 tools
   getState: S,
-  onInputChange: () => refreshSend(),
+  onInputChange: () => {
+    refreshSend();
+    // 模式页签切换（主控 ↔ 上帝）只走 onInputChange：邀请按钮可见性随模式重算
+    refreshInvitationButtons();
+  },
   onMarkersChange: () => actionsView.refresh(),
   onEnter: () => doSend(),
   onDirective: (mode, text, key) => {
@@ -415,18 +419,19 @@ function onStoreChange(state, meta) {
 // 权限/发送/暂停选项（编排层）
 // ---------------------------------------------------------------------------
 
-/** 邀请应答按钮：待答邀请（玩家为应答目标）且 phase=await_player 时显示；邀请结束即隐藏。
+/** 邀请应答按钮：待答邀请（玩家为应答目标）且 phase=await_player 时在主控输入区显示；
+ *  上帝模式主发送钮与主控面板都隐藏，这里一并隐藏（否则点击必然报输入不合法）。
  *  标题由 kind/inviter/tool 现算；可用性只受输入权限/流式/中断约束（与输入是否填好无关）。 */
 function refreshInvitationButtons() {
   if (acceptInviteBtn === null || rejectInviteBtn === null) return;
   const pipeline = S().pipeline;
-  const pending = pipeline?.pendingInvitation ?? null;
-  const visible = pending !== null && pipeline.phase === "await_player";
+  const visible = invitationAnswerVisible(pipeline, inputView.getMode());
   if (!visible) {
     acceptInviteBtn.style.display = "none";
     rejectInviteBtn.style.display = "none";
     return;
   }
+  const pending = pipeline.pendingInvitation;
   const disabled = !canInputNow || S().streaming !== null || pipeline.interrupted === true;
   const inviterTree = S().characters?.[pending.inviter] ?? null;
   const inviterName = inviterTree?.name?.value;

@@ -1,12 +1,13 @@
 /**
  * web/invitation-answer.js 单元测试（unit 层）：
  * 邀请应答决策包组装——接受写入唯一 confirm、拒绝不立标记；
- * 两类应答都清除 action/upgrade/confirm，普通标记原样保留，过滤后无标记时省略 markers 键。
+ * 两类应答都清除 action/upgrade/confirm，普通标记原样保留，过滤后无标记时省略 markers 键；
+ * 按钮可见性——上帝模式恒隐藏、无待答邀请/非玩家回合隐藏。
  * 零 IO：纯函数直接 import。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildInvitationAnswerPayload } from "../web/invitation-answer.js";
+import { buildInvitationAnswerPayload, invitationAnswerVisible } from "../web/invitation-answer.js";
 
 function parse(text: string): Record<string, unknown> & { markers?: Array<{ type: string }> } {
   return JSON.parse(text) as Record<string, unknown> & { markers?: Array<{ type: string }> };
@@ -82,5 +83,23 @@ describe("buildInvitationAnswerPayload：拒绝", () => {
     const text = JSON.stringify({ inner: "不去", action: "摇头" });
     const pkg = parse(buildInvitationAnswerPayload(text, false));
     assert.deepEqual(pkg, { inner: "不去", action: "摇头" });
+  });
+});
+
+describe("invitationAnswerVisible：按钮可见性", () => {
+  const pending = { kind: "contact", inviter: "C1001", tool: "电话", target: "C0", mode: "private" };
+
+  it("主控模式 + 待答邀请 + await_player → 显示", () => {
+    assert.equal(invitationAnswerVisible({ pendingInvitation: pending, phase: "await_player" }, "main"), true);
+  });
+
+  it("上帝模式恒隐藏（主控面板与主发送钮都不可见，避免点击必报输入错误）", () => {
+    assert.equal(invitationAnswerVisible({ pendingInvitation: pending, phase: "await_player" }, "god"), false);
+  });
+
+  it("无待答邀请 / 非玩家回合 / 无 pipeline → 隐藏", () => {
+    assert.equal(invitationAnswerVisible({ pendingInvitation: null, phase: "await_player" }, "main"), false);
+    assert.equal(invitationAnswerVisible({ pendingInvitation: pending, phase: "await_gm" }, "main"), false);
+    assert.equal(invitationAnswerVisible(undefined, "main"), false);
   });
 });

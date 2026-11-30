@@ -25,3 +25,14 @@ export function buildInvitationAnswerPayload(text, accept) {
   else delete pkg.markers;
   return JSON.stringify(pkg);
 }
+
+/**
+ * 邀请应答按钮可见性：仅主控输入区（上帝模式主发送钮与主控面板均隐藏，
+ * 接受/拒绝一并隐藏，避免点击必然触发「输入不合法」）+ 待答邀请 + 玩家回合。
+ * @param {{ pendingInvitation: object | null, phase: string } | null | undefined} pipeline
+ * @param {"main" | "god"} mode 输入区模式
+ * @returns {boolean}
+ */
+export function invitationAnswerVisible(pipeline, mode) {
+  return mode !== "god" && pipeline?.pendingInvitation != null && pipeline.phase === "await_player";
+}
