@@ -22,11 +22,18 @@ export interface StatusPanelDeps {
   el: (tag: string, className?: string | null, text?: string) => any;
   getState: () => any;
   mode: StatusModeController;
-  /** "side"（侧栏，渲染视角工具条）| "bottom"（底部区，无工具条） */
+  /** "side"（侧栏，底部渲染迷你视角滑块）| "bottom"（底部区，无滑块） */
   zone?: string;
-  /** 当前 statusbar.json 模板（statusbar 域 GET data）；缺省 = 无模板，走兜底树 */
+  /** 当前 statusbar.json 模板（statusbar 域 GET data）；缺省 = 无模板，走基线状态栏 */
   getTemplate?: () => StatusTemplate | null | undefined;
-  /** 侧栏「模板」按钮入口；缺省不渲染按钮 */
+  /** 当前变量模板（GET /api/session/state/sys 的 varsTemplate）；驱动属性/装备/技能结构 */
+  getVarsTemplate?: () => unknown;
+  /** 详情弹窗挂载入口（缺省 document.body；unit 测试注入收集器） */
+  mountModal?: (overlay: any) => void;
+  /**
+   * 兼容保留：游玩页状态栏不再渲染模板入口，该回调被忽略。
+   * 模板编辑在作者页独立承接。
+   */
   onEditTemplate?: () => void;
 }
 

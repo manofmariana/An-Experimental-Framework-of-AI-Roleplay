@@ -7,15 +7,16 @@
  * 本视图不承载编辑。
  *
  * 结构：`#sidepanel > head(分段页签) + .side-body`，body 内为状态面板（views/status-panel，
- * 自带视角工具条与模板区/兜底树）和事件面板（`.side-events-panel`）。两个子区按页签切 display。
- * 状态栏模板与模板编辑入口归页面，本视图只把 getTemplate / onEditTemplate 透传给面板。
+ * 自带底部视角滑块与模板区/精简游玩名片）和事件面板（`.side-events-panel`）。两个子区按页签切 display。
+ * 状态栏模板、变量模板与详情弹窗挂载归页面，本视图只把 getTemplate / getVarsTemplate /
+ * mountModal / onEditTemplate 透传给面板。
  *
  * 页签是 tablist/tab 语义（选中态同步 active / is-active / aria-selected）；head 兼作分段控件
  * 宿主（页签按钮为其直接子节点），窄屏抽屉模式可注入 onClose 在 head 尾端追加关闭钮。
  * 外部（页面）把「编辑」按钮插在本视图中页签与关闭钮之间，故 head 的直接子节点次序稳定可依赖。
  *
- * 事件视图双形态：默认「时间线」逐条可读事件卡（序号/id/时间/标签/内容/已知者），
- * 可切「原始 JSON」查看事件数组全文（调试口径，永不丢失）。
+ * 事件视图只有可读时间线：轻量计数头 + 逐条事件卡（序号/id/时间/标签/内容/已知者），
+ * 无会话/零事件显示空态提示。
  *
  * el/getState/statusMode/getTemplate/onEditTemplate/initialView/onClose 注入，import 期零副作用。
  */
@@ -32,17 +33,9 @@ const EMPTY_TEXT = "（数据未到——等待服务端推送）";
 /** 有会话但零事件时的占位文案。 */
 const EMPTY_EVENTS_TEXT = "（本会话还没有事件）";
 
-/** 事件视图形态。 */
-const EVENTS_MODE = { LIST: "list", RAW: "raw" };
-
 /** 页签 id → 合法视图（未知值回退事件页）。 */
 function normalizeView(value) {
   return value === "state" ? "state" : "events";
-}
-
-/** 事件视图形态 → 合法值（未知值回退时间线）。 */
-function normalizeEventsMode(value) {
-  return value === EVENTS_MODE.RAW ? EVENTS_MODE.RAW : EVENTS_MODE.LIST;
 }
 
 /** 末端外壳 {value, tags} → 裸值；非外壳原样返回。 */
@@ -66,23 +59,26 @@ function shellTags(value) {
  * @param {() => object} deps.getState session store 只读快照（runId/world/characters/status/events）
  * @param {object} [deps.statusMode] 状态栏视角偏好（缺省新建 localStorage 持久化实例）
  * @param {() => object|null} [deps.getTemplate] 状态栏模板（透传给状态面板）
+ * @param {() => object|null} [deps.getVarsTemplate] 变量模板（透传给状态面板，驱动属性/装备结构）
+ * @param {(overlay: any) => void} [deps.mountModal] 详情弹窗挂载入口（透传给状态面板）
  * @param {() => void} [deps.onEditTemplate] 状态栏模板编辑入口（透传给状态面板）
  * @param {string} [deps.initialView] 初始页签（"state" | "events"，缺省事件页）
  * @param {() => void} [deps.onClose] 窄屏抽屉关闭回调（提供时 head 尾端渲染关闭钮）
  * @returns {{root: any, head: any, render: () => void, setView: (view: string) => void,
- *   view: () => string, setEventsMode: (mode: string) => void, eventsMode: () => string}}
+ *   view: () => string}}
  */
 export function createSidePanel({
   el,
   getState,
   statusMode = createStatusMode(),
   getTemplate,
+  getVarsTemplate,
+  mountModal,
   onEditTemplate,
   initialView = "events",
   onClose,
 }) {
   let view = normalizeView(initialView);
-  let eventMode = EVENTS_MODE.LIST;
   const root = el("div");
   root.id = "sidepanel";
   // head 即分段控件宿主：页签为直接子节点，外部编辑钮/关闭钮同挂于此
@@ -107,38 +103,30 @@ export function createSidePanel({
   }
 
   const body = el("div", "side-body");
-  const statusPanel = createStatusPanel({ el, getState, mode: statusMode, getTemplate, onEditTemplate });
+  const statusPanel = createStatusPanel({
+    el,
+    getState,
+    mode: statusMode,
+    getTemplate,
+    getVarsTemplate,
+    mountModal,
+    onEditTemplate,
+  });
 
-  // ---- 事件面板：工具条（计数 + 形态切换）+ 时间线 + 原始 JSON ----
+  // ---- 事件面板：计数头 + 可读时间线（只读，无原始 JSON 形态） ----
   const eventsPanel = el("div", "side-events-panel");
   const eventsToolbar = el("div", "side-events-toolbar");
   const eventsCount = el("span", "side-events-count", "共 0 条事件");
-  const eventsSeg = el("div", "of-segmented of-segmented--sm side-events-seg");
-  eventsSeg.setAttribute?.("role", "group");
-  eventsSeg.setAttribute?.("aria-label", "事件视图形态");
-  const listBtn = el("button", "act of-segmented__item", "时间线");
-  const rawBtn = el("button", "act of-segmented__item", "JSON");
-  listBtn.type = "button";
-  rawBtn.type = "button";
-  listBtn.onclick = () => setEventsMode(EVENTS_MODE.LIST);
-  rawBtn.onclick = () => setEventsMode(EVENTS_MODE.RAW);
-  eventsSeg.append(listBtn, rawBtn);
-  eventsToolbar.append(eventsCount, eventsSeg);
+  eventsToolbar.appendChild(eventsCount);
 
   const eventsList = el("div", "side-events-list");
-  const eventsRaw = el("pre", "side-events-raw", EMPTY_TEXT);
-  eventsPanel.append(eventsToolbar, eventsList, eventsRaw);
+  eventsPanel.append(eventsToolbar, eventsList);
 
   body.append(statusPanel.root, eventsPanel);
   root.append(head, body);
 
   function setView(next) {
     view = normalizeView(next);
-    render();
-  }
-
-  function setEventsMode(next) {
-    eventMode = normalizeEventsMode(next);
     render();
   }
 
@@ -149,18 +137,6 @@ export function createSidePanel({
       tab.node.classList.toggle("is-active", isActive);
       tab.node.setAttribute?.("aria-selected", isActive ? "true" : "false");
       tab.node.setAttribute?.("role", "tab");
-    }
-  }
-
-  function renderModeButtons() {
-    const listMode = eventMode === EVENTS_MODE.LIST;
-    for (const [node, active] of [
-      [listBtn, listMode],
-      [rawBtn, !listMode],
-    ]) {
-      node.classList.toggle("active", active);
-      node.classList.toggle("is-active", active);
-      node.setAttribute?.("aria-pressed", active ? "true" : "false");
     }
   }
 
@@ -228,12 +204,6 @@ export function createSidePanel({
     } else {
       events.forEach((event, index) => eventsList.appendChild(renderEventCard(event, index)));
     }
-    eventsRaw.textContent =
-      state.runId === null || state.runId === undefined ? EMPTY_TEXT : JSON.stringify(state.events, null, 2);
-    const listMode = eventMode === EVENTS_MODE.LIST;
-    eventsList.style.display = listMode ? "" : "none";
-    eventsRaw.style.display = listMode ? "none" : "";
-    renderModeButtons();
   }
 
   function render() {
@@ -253,7 +223,5 @@ export function createSidePanel({
     render,
     setView,
     view: () => view,
-    setEventsMode,
-    eventsMode: () => eventMode,
   };
 }

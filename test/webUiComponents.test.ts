@@ -23,6 +23,7 @@ import {
   createProgressBar,
   createSegmented,
   createSelect,
+  createSplitter,
   createSwitch,
   createTable,
   createTabs,
@@ -775,7 +776,9 @@ describe("createSegmented", () => {
       onChange: (next) => changes.push(next),
     });
     const root = control.root as FakeEl;
-    const buttons = root.children as FakeEl[];
+    const buttons = (root.children as FakeEl[]).filter((node) =>
+      node.classList.contains("of-segmented__item"),
+    );
     return { doc, el, changes, control, root, buttons };
   }
 
@@ -804,6 +807,25 @@ describe("createSegmented", () => {
     assert.equal(events.tabIndex, 0);
     assert.equal(locked.disabled, true);
     assert.equal(locked.title, "不可用");
+  });
+
+  it("白色滑块：装饰 thumb 置底且 aria 隐藏，序号与列数走 CSS 变量", () => {
+    const { root, control } = setup("events");
+    const thumb = root.children[0] as FakeEl;
+    assert.equal(thumb.tag, "span");
+    assert.equal(thumb.classList.contains("of-segmented__thumb"), true);
+    assert.equal(thumb.getAttribute("aria-hidden"), "true");
+    assert.equal(root.style["--seg-count"], "3");
+    assert.equal(root.style["--seg-index"], "1", "第二个可用项 → 序号 1");
+
+    control.setValue("state");
+    assert.equal(root.style["--seg-index"], "0");
+    control.setValue("events");
+    assert.equal(root.style["--seg-index"], "1");
+
+    const one = createSegmented({ el: makeEl(), items: [{ value: "only", label: "唯一" }] });
+    assert.equal((one.root as FakeEl).style["--seg-count"], "1");
+    assert.equal((one.root as FakeEl).style["--seg-index"], "0");
   });
 
   it("点击切换并回调；点击禁用项与当前项无副作用", () => {
@@ -1685,7 +1707,7 @@ describe("createLoadingState", () => {
 // ---------------------------------------------------------------------------
 
 describe("web/ui/index.js", () => {
-  it("统一导出全部 19 个工厂与图标名表", () => {
+  it("统一导出全部 20 个工厂与图标名表", () => {
     const names = [
       "createButton",
       "createInput",
@@ -1706,11 +1728,12 @@ describe("web/ui/index.js", () => {
       "createEmptyState",
       "createErrorState",
       "createLoadingState",
+      "createSplitter",
     ];
     for (const name of names) {
       assert.equal(typeof (ui as Record<string, unknown>)[name], "function", name);
     }
-    assert.equal(names.length, 19);
+    assert.equal(names.length, 20);
     assert.equal(Array.isArray(ui.ICON_NAMES), true);
     assert.equal(ui.ICON_NAMES.length, ICON_NAMES.length);
   });
@@ -1741,5 +1764,9 @@ describe("web/ui/index.js", () => {
     assert.equal(createEmptyState({ el }).classList.contains("of-empty"), true);
     assert.equal(createErrorState({ el }).classList.contains("of-error"), true);
     assert.equal(createLoadingState({ el }).classList.contains("of-loading"), true);
+    assert.equal(
+      createSplitter({ el, doc: new FakeDoc() }).root.classList.contains("of-splitter"),
+      true,
+    );
   });
 });

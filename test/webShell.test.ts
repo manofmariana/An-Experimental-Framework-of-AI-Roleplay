@@ -10,6 +10,7 @@ import {
   NAV_COLLAPSED_KEY,
   NAV_GROUPS,
   NAV_ITEMS,
+  NAV_WIDTH_KEY,
   THEME_STORAGE_KEY,
   createAppShell,
   deriveShellStatus,
@@ -51,6 +52,19 @@ class FakeClassList {
   }
 }
 
+class FakeStyle {
+  private readonly values = new Map<string, string>();
+  setProperty(name: string, value: string): void {
+    this.values.set(name, value);
+  }
+  getPropertyValue(name: string): string {
+    return this.values.get(name) ?? "";
+  }
+  removeProperty(name: string): void {
+    this.values.delete(name);
+  }
+}
+
 class FakeEl {
   readonly tag: string;
   id = "";
@@ -59,12 +73,14 @@ class FakeEl {
   disabled = false;
   type = "";
   title = "";
+  readonly style = new FakeStyle();
   readonly children: FakeEl[] = [];
   readonly classList: FakeClassList;
   parent: FakeEl | null = null;
   onclick: ((event?: any) => unknown) | null = null;
   private text = "";
   private readonly attrs = new Map<string, string>();
+  private readonly listeners = new Map<string, Set<Listener>>();
 
   constructor(tag: string) {
     this.tag = tag;
@@ -105,6 +121,23 @@ class FakeEl {
   }
   removeAttribute(name: string): void {
     this.attrs.delete(name);
+  }
+  addEventListener(type: string, listener: Listener): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener);
+  }
+  removeEventListener(type: string, listener: Listener): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+  dispatch(type: string, event: any = {}): void {
+    for (const listener of [...(this.listeners.get(type) ?? [])]) listener({ ...event, type });
+  }
+  listenerCount(type: string): number {
+    return this.listeners.get(type)?.size ?? 0;
   }
 }
 
@@ -721,6 +754,60 @@ describe("createAppShell 抽屉与生命周期", () => {
     const el = makeEl();
     const shell = createAppShell({ el, storage: new FakeStorage(), doc: null });
     assert.doesNotThrow(() => shell.dispose());
+  });
+});
+
+describe("createAppShell 左导航拖动柄", () => {
+  it("在导航与主列之间挂载 .shell-nav-splitter，并带分隔条语义", () => {
+    const { shell } = createShell();
+    const root = shell.root as FakeEl;
+    const splitter = byClass(root, "shell-nav-splitter");
+
+    assert.equal(root.children.indexOf(splitter), 2, "遮罩 / 导航 / 拖动柄 / 主列 的固定次序");
+    assert.equal(splitter.classList.contains("of-splitter"), true);
+    assert.equal(splitter.classList.contains("of-splitter--horizontal"), true);
+    assert.equal(splitter.getAttribute("role"), "separator");
+    assert.equal(splitter.getAttribute("aria-orientation"), "vertical");
+    assert.equal(splitter.getAttribute("aria-label"), "调整左侧导航宽度");
+    assert.equal(splitter.getAttribute("tabindex"), "0");
+  });
+
+  it("初始化读取已持久化宽度并落到壳根的 --of-nav-width", () => {
+    const { shell } = createShell({ storage: new FakeStorage({ [NAV_WIDTH_KEY]: "300" }) });
+    const root = shell.root as FakeEl;
+    assert.equal(root.style.getPropertyValue("--of-nav-width"), "300px");
+  });
+
+  it("拖动改 --of-nav-width，抬起后写入存储", () => {
+    const { shell, doc, storage } = createShell();
+    const root = shell.root as FakeEl;
+    const splitter = byClass(root, "shell-nav-splitter");
+
+    splitter.dispatch("pointerdown", { clientX: 210, button: 0 });
+    assert.equal(doc.listenerCount("pointermove"), 1);
+    doc.dispatchEvent({ type: "pointermove", clientX: 260 });
+    assert.equal(root.style.getPropertyValue("--of-nav-width"), "260px");
+
+    doc.dispatchEvent({ type: "pointerup" });
+    assert.equal(storage.getItem(NAV_WIDTH_KEY), "260");
+    assert.equal(doc.listenerCount("pointermove"), 0, "抬起后移除文档级监听");
+  });
+
+  it("dispose 清理拖动柄的根监听与进行中的文档监听", () => {
+    const { shell, doc } = createShell();
+    const root = shell.root as FakeEl;
+    const splitter = byClass(root, "shell-nav-splitter");
+
+    splitter.dispatch("pointerdown", { clientX: 210, button: 0 });
+    assert.equal(doc.listenerCount("pointermove"), 1);
+
+    shell.dispose();
+    assert.equal(splitter.listenerCount("pointerdown"), 0);
+    assert.equal(splitter.listenerCount("dblclick"), 0);
+    assert.equal(splitter.listenerCount("keydown"), 0);
+    assert.equal(doc.listenerCount("pointermove"), 0);
+    assert.equal(doc.listenerCount("pointerup"), 0);
+    assert.equal(doc.listenerCount("pointercancel"), 0);
   });
 });
 

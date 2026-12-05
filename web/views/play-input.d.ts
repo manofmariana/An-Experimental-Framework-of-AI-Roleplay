@@ -54,6 +54,12 @@ export interface PlayInputView {
   readonly popoverGroup: PopoverGroupHandle;
   /** 外部增删附加 chip 后刷新摘要行显隐 */
   syncChipsVisibility: () => void;
+  /** 上弹扩展大框：按字段键展开（dialogue / action / inner / god）；字段不可用或已禁用返回 false */
+  expandField: (field: string) => boolean;
+  /** 收回上弹扩展大框（焦点安全回到原触发的下方输入框） */
+  collapseExpand: () => void;
+  /** 当前展开字段键（收起 = null） */
+  getExpandedField: () => string | null;
 }
 
 export function createPlayInput(deps: PlayInputDeps): PlayInputView;

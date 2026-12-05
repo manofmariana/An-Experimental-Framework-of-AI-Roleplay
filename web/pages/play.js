@@ -5,7 +5,9 @@
  * 写作指令无独立发送——主控随主发送捆绑、上帝随上帝指令绑定，本层 doSend/onDirective 接线）归
  * views/play-input.js，流式卡片/panels/历史回显归 views/play-stream.js，动作面板归
  * views/actions-panel.js，直编 modal 归 views/state-editor.js。
- * 游玩页不自绘第二层工具栏：世界包/新会话/阅读密度与右栏开关经 setPlayTopbarSlot 注入全局单层顶栏。
+ * 游玩页不自绘第二层工具栏：正在游玩的世界包品牌位（LOGO/标题/副标）与阅读密度经
+ * setPlayTopbarSlot 注入全局单层顶栏；开局新建会话走页内弹窗，悬浮工作台在主舞台底部
+ * 25% 区域内可拖动，正文流铺满到屏幕最底。
  *
  * 状态所有权：
  * ① 服务端权威状态 = web/session-store.js（runId/revision/连接态/world/characters/events/
@@ -45,13 +47,13 @@ import { createProtocol } from "../protocol.js";
 import { CONNECTION, createSessionStore, selectBusy } from "../session-store.js";
 import { createSessionTransport } from "../session-transport.js";
 import { buildInvitationAnswerPayload, invitationAnswerVisible } from "../invitation-answer.js";
-import { createBanner, createIcon, createPopover, createSegmented } from "../ui/index.js";
+import { createBanner, createIcon, createModal, createPopover, createSegmented, createSplitter } from "../ui/index.js";
 import { createActionsPanel } from "../views/actions-panel.js";
 import { createPlayInput } from "../views/play-input.js";
 import { createPlayStream } from "../views/play-stream.js";
 import { createSidePanel } from "../views/side-panel.js";
 import { derivePlayBanner, isPlayEmpty } from "../views/play-status-model.js";
-import { createStatusMode, createStatusPanel, openStatusTemplateEditor } from "../views/status-panel.js";
+import { createStatusMode, createStatusPanel } from "../views/status-panel.js";
 import { createSkillDialogue } from "../views/skill-dialogue.js";
 import { openStateEditor } from "../views/state-editor.js";
 import { openUpgradePanel } from "../views/upgrade-panel.js";
@@ -64,6 +66,15 @@ import { openUpgradePanel } from "../views/upgrade-panel.js";
 const STREAM_COMPACT_KEY = "ofair.streamCompact";
 const SIDE_COLLAPSED_KEY = "ofair.sideCollapsed";
 const NARROW_VIEWPORT_QUERY = "(max-width: 899px)";
+/** 悬浮工作台偏移的持久化键：x 为相对水平居中的像素，y 为相对主舞台底部的上移像素。 */
+const DOCK_OFFSET_KEY = "ofair.dockOffset";
+/** 默认悬浮位置：水平居中、距主舞台底部 18px。 */
+const DEFAULT_DOCK_OFFSET = { x: 0, y: 18 };
+/** 工作台上移下限与可拖动比例（始终落在主舞台底部 25% 区域内）。 */
+const DOCK_MIN_LIFT = 12;
+const DOCK_LIFT_RATIO = 0.25;
+/** 存档名格式：不得出现路径分隔符、Windows 保留字符或连续两个点。 */
+const SESSION_ALIAS_ILLEGAL = /[\\/:*?"<>|]|\.\./;
 
 /** 读取布尔偏好（存储不可用 = false）。 */
 function readFlag(key) {
@@ -96,6 +107,22 @@ function isNarrowViewport() {
 const initialCompact = readFlag(STREAM_COMPACT_KEY);
 /** 桌面右栏收起态（模块内 UI 态，不随会话 reset）。 */
 let sideCollapsed = readFlag(SIDE_COLLAPSED_KEY);
+/** 右侧检视栏宽度（拖动柄维护；缺省 340）。 */
+let sideWidth = 340;
+/** 世界包列表缓存（GET /api/worlds；品牌位与开局弹窗共用）。 */
+let availableWorldSets = [];
+/** 正在游玩的世界包 ID（品牌位标题；首个世界包兜底，开局新建会话选定后更新）。 */
+let activeWorldSetId = "";
+/** 当前存档别名（品牌位副标；开局命名或读到当前 run 的 alias 时更新）。 */
+let activeSessionAlias = "";
+/** 已取过别名的 runId（避免每次快照重复取数）。 */
+let aliasRunId = null;
+/** 别名请求序号（开局重命名后作废在途应答）。 */
+let aliasRequestSeq = 0;
+/** 悬浮工作台位置（每次拖动、初始化与窗口 resize 都按主舞台尺寸钳制）。 */
+let dockOffset = { ...DEFAULT_DOCK_OFFSET };
+/** 拖动中标记（文档级 pointermove/pointerup 生命周期）。 */
+let dockDragging = false;
 
 const sessionStore = createSessionStore();
 /** store 只读快捷方式（本页一切服务端权威状态的唯一读取口）。 */
@@ -108,6 +135,10 @@ const statusMode = createStatusMode();
 let statusTemplate = null;
 /** statusTemplate 对应的 runId（晚到应答核验，避免旧档模板闪现）。 */
 let statusTemplateRunId = null;
+/** 当前会话的变量模板（GET /api/session/state/sys；驱动基线状态栏格式骨架，runId 变化清空）。 */
+let varsTemplate = null;
+let varsTemplateRunId = null;
+let varsTemplateSeq = 0;
 /** 底部状态栏宿主（renderPlay 建立；模板保存后重渲）。 */
 let bottomStatusView = null;
 /** 只读侧栏（状态/事件）：只读 store 投影、无命令通道；编辑按钮由 renderPlay 挂到 head。
@@ -117,7 +148,8 @@ const sidePanelView = createSidePanel({
   getState: S,
   statusMode,
   getTemplate: () => statusTemplate,
-  onEditTemplate: () => openTemplateEditor(),
+  getVarsTemplate: () => varsTemplate,
+  mountModal: (overlay) => document.body.appendChild(overlay),
   initialView: "state",
   onClose: () => closeSidePanel(),
 });
@@ -178,21 +210,235 @@ function closeSessionModals() {
   for (const close of [...modalClosers]) close();
 }
 
-/** 打开状态栏模板编辑器；保存成功后更新本地模板并重渲侧栏/底部两区。 */
-function openTemplateEditor() {
-  if (S().runId === null) return; // 状态面板已禁用按钮；此处再兜底，避免无会话写包基线
-  openStatusTemplateEditor({
+// ---------------------------------------------------------------------------
+// 世界包品牌位与开局新建会话：世界包列表、当前存档别名、开局弹窗。
+// ---------------------------------------------------------------------------
+
+/** 世界包首字母徽标文案（空名称回退 ?）。 */
+function worldInitial(setId) {
+  const first = typeof setId === "string" && setId !== "" ? setId[0] : "";
+  return first === "" ? "?" : first.toUpperCase();
+}
+
+/** 世界包列表：优先用缓存；缓存为空时取一次 GET /api/worlds（失败 = 空列表，不打扰玩家）。 */
+async function ensureWorldSets() {
+  if (availableWorldSets.length > 0) return availableWorldSets;
+  try {
+    const data = await api("/api/worlds");
+    availableWorldSets = Array.isArray(data?.sets)
+      ? data.sets.filter((item) => typeof item === "string" && item !== "")
+      : [];
+  } catch {
+    availableWorldSets = [];
+  }
+  return availableWorldSets;
+}
+
+/** 刷新顶栏品牌位：标题显示世界包 ID（未定 = Ofair），副标显示存档名或预留副文案。 */
+function refreshWorldBrand() {
+  if (worldBrandEl === null) return;
+  if (worldLogoEl !== null) worldLogoEl.textContent = worldInitial(activeWorldSetId || "Ofair");
+  if (worldTitleEl !== null) worldTitleEl.textContent = activeWorldSetId || "Ofair";
+  if (worldSloganEl !== null) worldSloganEl.textContent = activeSessionAlias || "开放叙事世界";
+}
+
+/** 当前 run 的存档别名：runId 变化才取数，晚到应答按序号 + runId 双重弃写，失败静默。 */
+async function refreshSessionAlias() {
+  const runId = S().runId;
+  if (runId === null) {
+    activeSessionAlias = "";
+    aliasRunId = null;
+    aliasRequestSeq += 1;
+    refreshWorldBrand();
+    return;
+  }
+  if (aliasRunId !== runId) {
+    activeSessionAlias = ""; // 换档先清旧别名，避免上一档副标闪现
+    refreshWorldBrand();
+  }
+  aliasRunId = runId;
+  const seq = ++aliasRequestSeq;
+  try {
+    const data = await api("/api/sessions");
+    if (seq !== aliasRequestSeq || S().runId !== runId) return; // 有更新的请求 / 会话已切换
+    const runs = Array.isArray(data?.runs) ? data.runs : [];
+    const run = runs.find((item) => item?.id === runId);
+    activeSessionAlias = typeof run?.alias === "string" ? run.alias : "";
+  } catch {
+    return; // 取数失败：保留当前副标
+  }
+  refreshWorldBrand();
+}
+
+/** 存档名格式校验：返回错误文案（空串 = 合法；空名称合法，走服务端默认编号）。 */
+function validateSessionAlias(alias) {
+  if (alias === "") return "";
+  if (SESSION_ALIAS_ILLEGAL.test(alias)) return '存档名称不能包含 / \\ < > : " | ? * 或连续的两个点';
+  if (alias.length > 50) return "存档名称最多 50 个字符";
+  return "";
+}
+
+/**
+ * 开局新建会话弹窗：选世界包 → 存档命名 → 开局扩展预留位 → 开始冒险。
+ * 确认后发 new_session；填了存档名再对新会话 run 执行一次重命名（失败只记错误行，不阻断新会话）。
+ */
+function openNewSessionModal() {
+  let selectedSet = activeWorldSetId;
+  let pending = false;
+  let closed = false;
+
+  const grid = el("div", "ns-world-grid");
+  const gridLoading = el("div", "ns-world-loading", "正在读取世界包…");
+  grid.appendChild(gridLoading);
+
+  const nameInput = el("input", "of-input ns-field-input");
+  nameInput.type = "text";
+  nameInput.placeholder = "例如：白滩镇初探（留空使用默认编号）";
+  nameInput.maxLength = 50;
+  nameInput.value = "";
+
+  const nameLabel = el("label", "ns-field-label", "存档名称（可选）");
+  nameLabel.appendChild(nameInput);
+  const fieldError = el("div", "ns-field-error");
+  fieldError.hidden = true;
+  const field = el("div", "ns-field");
+  field.append(nameLabel, fieldError);
+
+  // 开局扩展预留槽：未来在此挂入「开局加点 / 角色定制」等开局步骤，当前只留一条极淡提示。
+  const extSlot = el("div", "ns-ext-slot");
+  extSlot.appendChild(el("div", "ns-ext-hint", "开局配置扩展位（后续将支持开局加点与初始设定）"));
+
+  const worldSection = el("div", "ns-section");
+  worldSection.appendChild(el("div", "ns-section-head", "选择世界包"));
+  worldSection.appendChild(grid);
+
+  const cards = new Map();
+
+  /** 选中一枚世界包卡片（默认 activeWorldSetId，缺失时取列表首个）。 */
+  function selectWorld(setId) {
+    selectedSet = setId;
+    for (const [id, card] of cards) card.classList.toggle("is-selected", id === setId);
+  }
+
+  /** 渲染世界包卡片网格；无可用包时给一条静默提示。 */
+  function fillGrid(sets) {
+    grid.textContent = "";
+    cards.clear();
+    if (sets.length === 0) {
+      grid.appendChild(el("div", "ns-world-empty", "（暂无可用世界包）"));
+      return;
+    }
+    for (const setId of sets) {
+      const card = el("button", "ns-world-card");
+      card.type = "button";
+      card.title = setId;
+      card.appendChild(el("span", "ns-world-logo", worldInitial(setId)));
+      card.appendChild(el("span", "ns-world-name", setId));
+      card.onclick = () => selectWorld(setId);
+      cards.set(setId, card);
+      grid.appendChild(card);
+    }
+    const preferred = cards.has(selectedSet) ? selectedSet : sets[0];
+    selectWorld(typeof preferred === "string" ? preferred : "");
+  }
+
+  const cancelBtn = el("button", "of-btn of-btn--ghost", "取消");
+  cancelBtn.type = "button";
+  const confirmBtn = el("button", "of-btn of-btn--primary", "开始冒险");
+  confirmBtn.type = "button";
+
+  const modal = createModal({
     el,
-    api,
-    getTemplate: () => statusTemplate,
-    mountModal: (overlay) => document.body.appendChild(overlay),
-    trackModal,
-    onSaved: (zones) => {
-      statusTemplate = { zones };
-      sidePanelView.render();
-      bottomStatusView?.render();
+    title: "开启新故事",
+    size: "md",
+    body: [worldSection, field, extSlot],
+    footer: [cancelBtn, confirmBtn],
+    onClose: () => {
+      if (typeof tracked === "function") tracked();
     },
   });
+  modal.box.classList.add("new-session-modal");
+
+  let tracked = null;
+
+  /** 唯一关闭入口：摘遮罩（键盘监听与注册表由 modal.close 收口）。 */
+  function close() {
+    if (closed) return;
+    closed = true;
+    modal.close();
+  }
+
+  /** 确认开局：校验 → new_session → 品牌位与 CID 同步 → 可选重命名 → 关闭。 */
+  async function confirmSession() {
+    if (closed || pending) return;
+    const alias = nameInput.value.trim();
+    const message = validateSessionAlias(alias);
+    if (message !== "") {
+      fieldError.hidden = false;
+      fieldError.textContent = message;
+      nameInput.focus?.();
+      return;
+    }
+    fieldError.hidden = true;
+    pending = true;
+    confirmBtn.disabled = true; // 防连点
+    let result = null;
+    try {
+      result = await sendCmd("new_session", { worldSetId: selectedSet || undefined });
+    } catch {
+      // sendCmd 已写错误行：保持弹窗可重试
+      pending = false;
+      confirmBtn.disabled = false;
+      return;
+    }
+    activeWorldSetId = selectedSet;
+    refreshWorldBrand();
+    inputView.refreshCids();
+    if (alias !== "") {
+      const runId = result?.runId ?? S().runId;
+      if (runId !== null && runId !== undefined && runId !== "") {
+        try {
+          await api(`/api/sessions/${runId}/rename`, "POST", { alias });
+          aliasRequestSeq += 1; // 作废在途的别名拉取，避免旧应答覆盖新名字
+          activeSessionAlias = alias;
+          refreshWorldBrand();
+        } catch (err) {
+          streamView.appendLine("line-error", `[错误] 存档重命名失败：${err.message}`);
+        }
+      }
+    }
+    close();
+  }
+
+  cancelBtn.onclick = () => close();
+  confirmBtn.onclick = () => void confirmSession();
+  nameInput.onkeydown = (event) => {
+    if (event?.key === "Enter") void confirmSession();
+  };
+  nameInput.oninput = () => {
+    if (fieldError.hidden) return;
+    fieldError.textContent = "";
+    fieldError.hidden = true;
+  };
+
+  // 任何先摘遮罩的路径（会话切换）也收敛到 close：键盘监听与注册表一并清理。
+  const overlay = modal.overlay;
+  const removeOverlay = typeof overlay.remove === "function" ? overlay.remove.bind(overlay) : () => {};
+  overlay.remove = () => {
+    removeOverlay();
+    if (!closed) {
+      closed = true;
+      modal.close();
+    }
+  };
+  tracked = trackModal(overlay);
+  globalThis.document?.body?.appendChild(overlay);
+
+  void (async () => {
+    const sets = await ensureWorldSets();
+    if (closed) return;
+    fillGrid(sets);
+  })();
 }
 
 // ---------------------------------------------------------------------------
@@ -218,9 +464,9 @@ const streamView = createPlayStream({
   sendCommand: (type, fields) => protocol.sendCommand(type, fields),
   trackModal,
   confirm: (msg) => window.confirm(msg),
-  // 顶栏密度分段控件的初始值；欢迎舞台快捷入口（新会话 / 历史会话）
+  // 顶栏密度分段控件的初始值；欢迎舞台快捷入口（开局新建会话 / 历史会话）
   initialCompact,
-  onNewSession: () => sendCmd("new_session", { worldSetId: worldSel?.value || undefined }),
+  onNewSession: () => openNewSessionModal(),
   onOpenSessions: () => {
     void navigate("sessions");
   },
@@ -233,8 +479,8 @@ const streamView = createPlayStream({
 const inputView = createPlayInput({
   el,
   api,
-  // CID 数据源身份：store runId + 世界包选择器当前值（worldSel 在 renderPlay 建立）
-  getCharsIdentity: () => ({ runId: S().runId, worldSetId: worldSel?.value ?? "" }),
+  // CID 数据源身份：store runId + 正在游玩的世界包（开局新建会话时更新）
+  getCharsIdentity: () => ({ runId: S().runId, worldSetId: activeWorldSetId }),
   // 联系表单的工具来源：当前 store 的玩家角色树 tools
   getState: S,
   onInputChange: () => {
@@ -279,7 +525,15 @@ skillDialogueView = createSkillDialogue({
 let sendBtn = null;
 let continueBtn = null;
 let stopBtn = null;
-let worldSel = null;
+let worldBrandEl = null;
+let worldLogoEl = null;
+let worldTitleEl = null;
+let worldSloganEl = null;
+let dockEl = null;
+/** 工作台高度变化观察者（状态区/技能对话显隐后回底按钮跟随上移）。 */
+let dockObserver = null;
+/** 窗口 resize 监听是否已注册（游玩页常驻，只注册一次）。 */
+let dockResizeBound = false;
 let compactSeg = null;
 let sideToggleBtn = null;
 /** 游玩页根元素（窄屏侧栏抽屉与桌面收起态的类挂点）。 */
@@ -472,6 +726,32 @@ async function refreshStatusTemplate() {
   bottomStatusView?.render();
 }
 
+/** 变量模板取数：驱动基线状态栏的格式骨架（属性/装备/技能结构）。
+ *  runId 变化先清空旧模板避免闪现；请求序号 + runId 双重核验晚到应答；失败静默保留。 */
+async function refreshVarsTemplate() {
+  const runId = S().runId;
+  if (runId === null) {
+    varsTemplate = null;
+    varsTemplateRunId = null;
+    return;
+  }
+  if (varsTemplateRunId !== runId) {
+    varsTemplate = null; // 避免旧档模板在新档渲染前闪现
+    varsTemplateRunId = runId;
+  }
+  const seq = ++varsTemplateSeq;
+  let data = null;
+  try {
+    data = await api("/api/session/state/sys");
+  } catch {
+    if (varsTemplateRunId !== runId) varsTemplate = null; // 失败只清空已切换的会话
+    return;
+  }
+  if (seq !== varsTemplateSeq || S().runId !== runId) return; // 有更新的请求 / 会话已切换
+  varsTemplate = data?.varsTemplate ?? null;
+  sidePanelView.render();
+}
+
 /** 动作定义取数：runId 变化/每次提交后重取（技能与直编都可能新增动作）；
  *  晚到应答按请求序号 + runId 双重弃写，避免旧列表覆盖新列表。 */
 async function refreshActions() {
@@ -487,9 +767,12 @@ async function refreshActions() {
   }
 }
 
-// 回到游玩页时重取动作定义：配置页保存动作后无需切换会话即可看到新列表
+// 回到游玩页时重取动作定义与变量模板：配置页保存动作、世界页改档内变量模板后
+// 无需切换会话即可看到新结果
 window.addEventListener("ofair:page", (event) => {
-  if (event.detail?.name === "play" && S().runId) void refreshActions();
+  if (event.detail?.name !== "play") return;
+  if (S().runId) void refreshActions();
+  if (S().runId !== null) void refreshVarsTemplate();
 });
 
 // ---------------------------------------------------------------------------
@@ -515,6 +798,7 @@ function onStoreChange(state, meta) {
     sidePanelView.render();
     bottomStatusView?.render(); // 底部状态区随快照同步（模板与兜底树共用一个宿主）
     void refreshStatusTemplate();
+    void refreshVarsTemplate(); // 变量模板骨架随会话快照重新对齐
     updatePermission();
     refreshSend(); // reset 清空输入不触发 oninput，手动重算发送按钮
     inputView.refreshCids();
@@ -528,10 +812,12 @@ function onStoreChange(state, meta) {
     void refreshActions(); // 快照同 run 也重取：重连/跳号恢复可能错过动作目录变化
     void refreshProgression();
     refreshBanner();
+    void refreshSessionAlias(); // 顶栏品牌副标：当前 run 的存档别名
     return;
   }
   if (meta.type === "transition") {
     sidePanelView.render();
+    void refreshVarsTemplate(); // 直接编辑可能改写档内 sys.varsTemplate
     const changed = meta.changed ?? {};
     if (changed.historyPatch) {
       // historyPatch v1 恒 replace：整段重渲（流式卡随步提交归位为历史卡）
@@ -704,35 +990,159 @@ export function subscribeSessionState(fn) {
 sessionStore.subscribe(onStoreChange);
 transport.connect();
 
+// ---------------------------------------------------------------------------
+// 悬浮工作台：主舞台底部 25% 区域内自由拖动，双击复位，位置持久化。
+// ---------------------------------------------------------------------------
+
+/** 读取持久化的悬浮位置（解析失败/字段非法回退默认值）。 */
+function readDockOffset() {
+  try {
+    const raw = localStorage.getItem(DOCK_OFFSET_KEY);
+    if (raw === null) return { ...DEFAULT_DOCK_OFFSET };
+    const parsed = JSON.parse(raw);
+    return {
+      x: Number.isFinite(parsed?.x) ? parsed.x : DEFAULT_DOCK_OFFSET.x,
+      y: Number.isFinite(parsed?.y) ? parsed.y : DEFAULT_DOCK_OFFSET.y,
+    };
+  } catch {
+    return { ...DEFAULT_DOCK_OFFSET };
+  }
+}
+
+/** 写入悬浮位置（存储不可用只保留内存态）。 */
+function persistDockOffset() {
+  try {
+    localStorage.setItem(DOCK_OFFSET_KEY, JSON.stringify(dockOffset));
+  } catch {
+    /* 存储不可用 */
+  }
+}
+
+/** 清除持久化位置（双击复位）。 */
+function clearDockOffset() {
+  try {
+    localStorage.removeItem(DOCK_OFFSET_KEY);
+  } catch {
+    /* 存储不可用 */
+  }
+}
+
+/** 工作台可移动范围：垂直限制在主舞台底部 25% 内，水平限制在左右安全边距内。 */
+function dockBounds() {
+  const stage = dockEl?.parentElement ?? null;
+  const stageRect = stage?.getBoundingClientRect?.() ?? null;
+  const dockRect = dockEl?.getBoundingClientRect?.() ?? null;
+  const stageWidth = Number(stageRect?.width) || 0;
+  const stageHeight = Number(stageRect?.height) || 0;
+  const dockWidth = Number(dockRect?.width) || 0;
+  const maxY = stageHeight > 0 ? Math.max(DOCK_MIN_LIFT, Math.floor(stageHeight * DOCK_LIFT_RATIO)) : Infinity;
+  const maxX =
+    stageWidth > 0 && dockWidth > 0 ? Math.max(0, Math.floor((stageWidth - dockWidth) / 2) - 12) : Infinity;
+  return { minY: DOCK_MIN_LIFT, maxY, maxX };
+}
+
+/** 把偏移钳制进当前主舞台的可移动范围。 */
+function clampDockOffset(offset) {
+  const bounds = dockBounds();
+  const x = Number.isFinite(offset?.x) ? offset.x : DEFAULT_DOCK_OFFSET.x;
+  const y = Number.isFinite(offset?.y) ? offset.y : DEFAULT_DOCK_OFFSET.y;
+  return {
+    x: Math.min(bounds.maxX, Math.max(-bounds.maxX, Math.round(x))),
+    y: Math.min(bounds.maxY, Math.max(bounds.minY, Math.round(y))),
+  };
+}
+
+/** 应用偏移：水平走 CSS 变量叠加在居中 transform 上，垂直走 bottom。 */
+function applyDockOffset() {
+  if (dockEl === null) return;
+  dockEl.style.setProperty?.("--dock-x", `${dockOffset.x}px`);
+  dockEl.style.bottom = `${dockOffset.y}px`;
+  syncScrollBottomOffset();
+}
+
+/** 回底按钮始终悬在工作台上方，不与悬浮层重叠。 */
+function syncScrollBottomOffset() {
+  if (scrollBottomBtn === null || dockEl === null) return;
+  const height = Number(dockEl.getBoundingClientRect?.()?.height) || 0;
+  scrollBottomBtn.style.bottom = `${dockOffset.y + height + 12}px`;
+}
+
+/** 下一帧执行（布局就绪后再钳制与测量；无 rAF 环境退回定时器）。 */
+function scheduleDockFrame(fn) {
+  if (typeof globalThis.requestAnimationFrame === "function") {
+    globalThis.requestAnimationFrame(() => fn());
+    return;
+  }
+  globalThis.setTimeout(fn, 0);
+}
+
+/** 双击复位：回默认居中位置并清除持久化。 */
+function resetDockOffset() {
+  dockOffset = clampDockOffset({ ...DEFAULT_DOCK_OFFSET });
+  applyDockOffset();
+  clearDockOffset();
+}
+
+/** 指针拖动：只挂在手柄上，按下后由文档级 pointermove/pointerup/pointercancel 收口。 */
+function beginDockDrag(event) {
+  if (dockEl === null) return;
+  if (event?.button !== undefined && event.button !== 0) return;
+  const startX = Number(event?.clientX) || 0;
+  const startY = Number(event?.clientY) || 0;
+  const base = { ...dockOffset };
+  dockDragging = true;
+  dockEl.classList.add("is-dragging");
+  globalThis.document?.body?.classList?.add?.("of-resizing");
+
+  const onMove = (moveEvent) => {
+    if (!dockDragging) return;
+    const dx = (Number(moveEvent?.clientX) || 0) - startX;
+    const dy = (Number(moveEvent?.clientY) || 0) - startY;
+    dockOffset = clampDockOffset({ x: base.x + dx, y: base.y - dy });
+    applyDockOffset();
+  };
+  const finish = () => {
+    if (!dockDragging) return;
+    dockDragging = false;
+    globalThis.document?.removeEventListener?.("pointermove", onMove);
+    globalThis.document?.removeEventListener?.("pointerup", finish);
+    globalThis.document?.removeEventListener?.("pointercancel", finish);
+    dockEl?.classList?.remove?.("is-dragging");
+    globalThis.document?.body?.classList?.remove?.("of-resizing");
+    persistDockOffset();
+  };
+
+  globalThis.document?.addEventListener?.("pointermove", onMove);
+  globalThis.document?.addEventListener?.("pointerup", finish);
+  globalThis.document?.addEventListener?.("pointercancel", finish);
+}
+
 export function renderPlay() {
   const root = el("div");
   root.id = "play";
   playRoot = root;
 
   // ---- 单层顶栏：页面控件注入全局 #topbar，不再自绘第二层工具栏 ----
-  // 左 = 世界包选择 + 新会话 + 展开/精简；右 = 右侧检视栏开关
-  worldSel = el("select", "of-select play-world-select");
-  worldSel.title = "世界设定集（新会话生效）";
-  worldSel.onchange = () => inputView.refreshCids();
-  api("/api/worlds")
-    .then(({ sets }) => {
-      for (const s of sets) {
-        const opt = el("option", null, s);
-        opt.value = s;
-        worldSel.appendChild(opt);
-      }
-      inputView.refreshCids();
-    })
-    .catch(() => {});
+  // 左 = 正在游玩的世界包品牌预留位（LOGO / 艺术字标题 / 副标）+ 展开/精简；右 = 右侧检视栏开关
+  worldBrandEl = el("div", "play-world-brand");
+  worldLogoEl = el("span", "play-world-logo");
+  worldLogoEl.setAttribute("data-slot", "world-logo");
+  worldTitleEl = el("span", "play-world-title");
+  worldTitleEl.setAttribute("data-slot", "world-title");
+  worldSloganEl = el("span", "play-world-slogan");
+  worldSloganEl.setAttribute("data-slot", "world-slogan");
+  const worldMeta = el("div", "play-world-meta");
+  worldMeta.append(worldTitleEl, worldSloganEl);
+  worldBrandEl.append(worldLogoEl, worldMeta);
+  refreshWorldBrand();
 
-  const newBtn = el("button", "of-btn of-btn--secondary of-btn--sm play-new-session");
-  newBtn.type = "button";
-  newBtn.appendChild(createIcon({ el, name: "plus" }));
-  newBtn.appendChild(el("span", "of-btn__label", "新会话"));
-  newBtn.onclick = () => {
-    // 未连接/失败由 sendCmd 错误行可见；状态重置等 snapshot 广播回流
-    sendCmd("new_session", { worldSetId: worldSel.value || undefined });
-  };
+  // 世界包列表：首个世界包作默认游玩包；取数失败保留占位标题，不打扰玩家
+  void (async () => {
+    const sets = await ensureWorldSets();
+    if (activeWorldSetId === "") activeWorldSetId = sets[0] ?? "";
+    refreshWorldBrand();
+    inputView.refreshCids();
+  })();
 
   compactSeg = createSegmented({
     el,
@@ -762,7 +1172,7 @@ export function renderPlay() {
     else setSideCollapsed(!sideCollapsed);
   };
 
-  setPlayTopbarSlot({ left: [worldSel, newBtn, compactSeg.root], right: sideToggleBtn });
+  setPlayTopbarSlot({ left: [worldBrandEl, compactSeg.root], right: sideToggleBtn });
 
   // ---- 中区：主舞台（横幅 + 流 + 回底按钮）+ 侧栏抽屉遮罩 + 只读侧栏 ----
   const main = el("div", "play-main");
@@ -811,10 +1221,30 @@ export function renderPlay() {
   if (closeBtn) sidePanelView.head.insertBefore(editStateBtn, closeBtn);
   else sidePanelView.head.appendChild(editStateBtn);
 
-  main.append(stage, sideBackdrop, sidePanelView.root);
+  // 右侧栏左缘拖动柄：拖动改 --of-side-width（宽度偏好持久化）
+  playRoot?.style?.setProperty?.("--of-side-width", `${sideWidth}px`);
+  const sideSplitter = createSplitter({
+    el,
+    axis: "horizontal",
+    direction: -1,
+    min: 260,
+    max: 640,
+    defaultSize: 340,
+    storageKey: "ofair.sideWidth",
+    ariaLabel: "调整右侧检视栏宽度",
+    getSize: () => sideWidth,
+    setSize: (size) => {
+      sideWidth = size ?? 340;
+      playRoot?.style?.setProperty?.("--of-side-width", `${sideWidth}px`);
+    },
+  });
+  sideSplitter.root.classList.add("play-side-splitter");
 
-  // ---- 底部复合区：升级子对话 → 底部状态区 → 悬浮 Composer（严格此顺序） ----
+  main.append(stage, sideSplitter.root, sideBackdrop, sidePanelView.root);
+
+  // ---- 悬浮工作台：拖动把手 → 升级子对话 → 底部状态区 → 悬浮 Composer（严格此顺序） ----
   const dock = el("div", "play-dock");
+  dockEl = dock;
   const dockInner = el("div", "play-dock-inner");
 
   // 底部状态栏（statusbar.json 的 bottom 部件；模板为空时整区隐藏）
@@ -903,10 +1333,44 @@ export function renderPlay() {
   bar.append(stopBtn, continueBtn, sendBtn);
   inputView.actionsSlot.appendChild(bar);
 
-  dockInner.append(skillDialogueView.mount(), bottomStatusView.root, inputArea);
-  dock.appendChild(dockInner);
+  // 拖动把手：悬浮在工作台上缘中央，只此一处可拖，不干扰输入框点击、文字选中与按钮点击
+  const dockGrip = el("div", "play-dock-grip");
+  dockGrip.setAttribute("role", "presentation");
+  dockGrip.title = "拖动调整工作台位置（双击复位）";
+  dockGrip.appendChild(el("span", "play-dock-grip-bar"));
+  dockGrip.addEventListener("pointerdown", beginDockDrag);
+  dockGrip.addEventListener("dblclick", () => resetDockOffset());
 
-  root.append(main, dock);
+  dockInner.append(dockGrip, skillDialogueView.mount(), bottomStatusView.root, inputArea);
+  dock.appendChild(dockInner);
+  // 工作台是主舞台内的悬浮层：正文流与主舞台一起向下铺满到屏幕最底
+  stage.appendChild(dock);
+
+  // 工作台高度随状态区/技能对话显隐变化：回底按钮始终跟随到工作台上方
+  dockObserver?.disconnect?.();
+  if (typeof globalThis.ResizeObserver === "function") {
+    dockObserver = new globalThis.ResizeObserver(() => syncScrollBottomOffset());
+    dockObserver.observe(dock);
+  } else {
+    dockObserver = null;
+  }
+
+  // 悬浮层初始位置：读持久化 → 钳制进主舞台底部 25% → 应用；布局就绪后再测一遍
+  dockOffset = clampDockOffset(readDockOffset());
+  applyDockOffset();
+  scheduleDockFrame(() => {
+    dockOffset = clampDockOffset(dockOffset);
+    applyDockOffset();
+  });
+  if (!dockResizeBound) {
+    dockResizeBound = true;
+    globalThis.window?.addEventListener?.("resize", () => {
+      dockOffset = clampDockOffset(dockOffset);
+      applyDockOffset();
+    });
+  }
+
+  root.append(main);
 
   // 桌面收起态与窄屏抽屉初始收起；Escape 关闭抽屉只注册一次（游玩页常驻不销毁）
   playRoot.classList.toggle("is-side-collapsed", sideCollapsed);

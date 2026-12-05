@@ -1,10 +1,10 @@
 /**
  * web/views/side-panel.js 单元测试（unit 层：零 IO）：
  * 只读侧栏——head 分段页签 + side-body（状态面板 / 事件面板）两子区；页签切换只换显示区与
- * 文本；状态页渲染结构树（世界/角色/timer 格式化）而非 JSON；视图不持有命令通道，
+ * 文本；状态页渲染基线状态栏（世界时钟头卡/角色卡/timer 格式化）而非 JSON；视图不持有命令通道，
  * 页签点击不改 store；会话未建立时两区各自占位。
- * 事件视图双形态：默认时间线可读事件卡（序号/id/时间/标签/内容/已知者），切「JSON」展示
- * 完整事件数组；无会话/零事件显示空态提示。
+ * 事件视图只有可读时间线（序号/id/时间/标签/内容/已知者），无原始 JSON 形态；
+ * 无会话/零事件显示空态提示。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -77,6 +77,12 @@ class FakeEl {
   append(...cs: FakeEl[]): void {
     this.children.push(...cs);
   }
+  insertBefore(c: FakeEl, ref: FakeEl): FakeEl {
+    const index = this.children.indexOf(ref);
+    if (index < 0) this.children.push(c);
+    else this.children.splice(index, 0, c);
+    return c;
+  }
   setAttribute(name: string, value: string): void {
     this.attrs.set(name, value);
   }
@@ -96,6 +102,10 @@ function walk(node: FakeEl): FakeEl[] {
   return [node, ...node.children.flatMap(walk)];
 }
 
+function hasClass(node: FakeEl, token: string): boolean {
+  return node.classList.contains(token);
+}
+
 function findByText(root: FakeEl, tag: string, text: string): FakeEl {
   const hit = walk(root).find((n) => n.tag === tag && n.textContent === text);
   assert.ok(hit, `未找到 <${tag}>「${text}」`);
@@ -111,6 +121,22 @@ function memoryStorage(): StatusModeStorage {
 }
 
 const shell = (value: unknown, tags: string[] = []) => ({ value, tags });
+
+/** current/max 复合数值声明。 */
+function compositeDecl(): Record<string, unknown> {
+  return { children: { max: "number", current: "number", origin: "number" } };
+}
+
+/** 角色模板：声明 HP / MP 两条基础资源。 */
+function resourceTemplate(): Record<string, unknown> {
+  return {
+    character: {
+      children: {
+        stats: { children: { HP: compositeDecl(), MP: compositeDecl() } },
+      },
+    },
+  };
+}
 
 function makeState() {
   return {
@@ -136,22 +162,18 @@ function eventsPanelOf(panel: ReturnType<typeof createSidePanel>): FakeEl {
   return bodyOf(panel).children[1]!;
 }
 
-/** 状态面板内容树（工具条之后的第二个子节点）。 */
+/** 状态面板内容树（侧栏第一个子节点；最后一个是底部视角滑块）。 */
 function statusTreeOf(panel: ReturnType<typeof createSidePanel>): FakeEl {
-  return statusRootOf(panel).children[1]!;
+  return statusRootOf(panel).children[0]!;
 }
 
-/** 事件面板内的三件：工具条 / 时间线 / 原始 JSON。 */
+/** 事件面板内的两件：计数头 / 时间线列表。 */
 function eventsListOf(panel: ReturnType<typeof createSidePanel>): FakeEl {
   return eventsPanelOf(panel).children[1]!;
 }
 
-function eventsRawOf(panel: ReturnType<typeof createSidePanel>): FakeEl {
-  return eventsPanelOf(panel).children[2]!;
-}
-
 describe("只读侧栏（状态 / 事件）", () => {
-  it("默认事件视图；切状态渲染结构树（世界/角色/timer 格式化）而非 JSON；再切回事件", () => {
+  it("默认事件视图；切状态渲染 CRPG 精简侧栏（世界时间条/角色名片）而非 JSON；再切回事件", () => {
     const state = makeState();
     const statusMode = createStatusMode({ storage: memoryStorage() });
     const panel = createSidePanel({ el: fakeEl, getState: () => state, statusMode });
@@ -164,12 +186,17 @@ describe("只读侧栏（状态 / 事件）", () => {
     assert.equal(statusRoot.style.display, "");
     assert.equal(eventsPanelOf(panel).style.display, "none");
     const treeText = statusTreeOf(panel).textContent;
-    assert.match(treeText, /世界/);
-    assert.match(treeText, /C1001 · 林雾/);
-    assert.match(treeText, /0年1月1日 01:30/, "timer 结构化显示");
+    assert.match(treeText, /1年1月1日 00:00/, "世界时间条");
+    assert.match(treeText, /林雾/);
+    assert.ok(
+      walk(statusTreeOf(panel)).some((node) => node.classList.contains("sb-roster-card")),
+      "紧凑角色名片",
+    );
+    assert.equal(treeText.includes("楼层"), false, "地点只叫层级");
+    assert.equal(treeText.includes("0年1月1日 01:30"), false, "timer 归完整详情，不在精简名片");
     assert.doesNotMatch(treeText, /"C1001"/, "不再是整段 JSON");
-    assert.ok(findByText(panel.root, "button", "拟真"));
-    assert.ok(findByText(panel.root, "button", "全知"));
+    assert.ok(walk(statusRootOf(panel)).some((node) => node.classList.contains("status-mode-switch")));
+    assert.equal(statusRootOf(panel).children[1]!.classList.contains("status-mode-footer"), true);
 
     findByText(panel.root, "button", "事件").onclick!();
     assert.match(eventsListOf(panel).textContent, /evt_1/);
@@ -205,7 +232,6 @@ describe("只读侧栏（状态 / 事件）", () => {
     const statusMode = createStatusMode({ storage: memoryStorage() });
     const panel = createSidePanel({ el: fakeEl, getState: () => state, statusMode });
     assert.equal(eventsListOf(panel).textContent, "（数据未到——等待服务端推送）");
-    assert.equal(eventsRawOf(panel).textContent, "（数据未到——等待服务端推送）");
     assert.match(statusTreeOf(panel).textContent, /数据未到/);
 
     findByText(panel.root, "button", "状态").onclick!();
@@ -218,7 +244,16 @@ describe("只读侧栏（状态 / 事件）", () => {
     panel.render();
     const treeText = statusTreeOf(panel).textContent;
     assert.equal(treeText.includes("数据未到"), false);
-    assert.match(treeText, /世界/);
+    assert.ok(
+      walk(statusTreeOf(panel)).some((node) => node.classList.contains("sb-world-bar")),
+      "世界时间条",
+    );
+    assert.ok(
+      walk(statusTreeOf(panel)).some(
+        (node) => node.classList.contains("status-empty") && node.textContent === "（暂无角色）",
+      ),
+      "无角色时给占位",
+    );
 
     findByText(panel.root, "button", "事件").onclick!();
     assert.match(eventsListOf(panel).textContent, /evt_2/);
@@ -237,7 +272,7 @@ describe("只读侧栏（状态 / 事件）", () => {
   });
 });
 
-describe("只读侧栏：事件时间线 / 原始 JSON 双视图", () => {
+describe("只读侧栏：事件时间线", () => {
   function eventState() {
     return {
       ...makeState(),
@@ -257,10 +292,9 @@ describe("只读侧栏：事件时间线 / 原始 JSON 双视图", () => {
     };
   }
 
-  it("默认时间线：逐条可读事件卡（序号/id/时间/标签/内容/已知者）", () => {
+  it("事件栏只有结构化时间线：逐条可读事件卡（序号/id/时间/标签/内容/已知者）", () => {
     const statusMode = createStatusMode({ storage: memoryStorage() });
     const panel = createSidePanel({ el: fakeEl, getState: () => eventState(), statusMode });
-    assert.equal(panel.eventsMode(), "list");
 
     const cards = walk(eventsListOf(panel)).filter((node) => node.classList.contains("event-card"));
     assert.equal(cards.length, 2);
@@ -280,33 +314,24 @@ describe("只读侧栏：事件时间线 / 原始 JSON 双视图", () => {
     const second = cards[1]!;
     assert.ok(walk(second).some((n) => n.classList.contains("event-card-known") && n.textContent === "已知者：C0、C1001"));
 
-    // 顶部计数徽章与工具条切换钮
+    // 轻量计数头；无形态切换、无原始 JSON
     assert.ok(walk(eventsPanelOf(panel)).some((n) => n.classList.contains("side-events-count") && n.textContent === "共 2 条事件"));
-    assert.ok(findByText(panel.root, "button", "时间线"));
-    assert.ok(findByText(panel.root, "button", "JSON"));
-    assert.equal(eventsListOf(panel).style.display, "");
-    assert.equal(eventsRawOf(panel).style.display, "none");
+    assert.equal(eventsPanelOf(panel).children.length, 2, "事件栏 = 计数头 + 时间线");
+    assert.equal(walk(panel.root).some((n) => n.tag === "pre"), false);
+    assert.equal(walk(panel.root).some((n) => hasClass(n, "side-events-seg")), false);
+    assert.equal(walk(panel.root).some((n) => n.tag === "button" && n.textContent === "JSON"), false);
+    assert.equal(walk(panel.root).some((n) => n.tag === "button" && n.textContent === "时间线"), false);
+    assert.notEqual(eventsListOf(panel).style.display, "none", "时间线常显");
   });
 
-  it("切 raw 展示完整格式化 JSON；切回时间线恢复事件卡", () => {
-    const state = eventState();
-    const statusMode = createStatusMode({ storage: memoryStorage() });
-    const panel = createSidePanel({ el: fakeEl, getState: () => state, statusMode });
-
-    findByText(panel.root, "button", "JSON").onclick!();
-    assert.equal(panel.eventsMode(), "raw");
-    assert.equal(eventsRawOf(panel).textContent, JSON.stringify(state.events, null, 2));
-    assert.equal(eventsRawOf(panel).style.display, "");
-    assert.equal(eventsListOf(panel).style.display, "none");
-    // 形态按钮选中态同步
-    assert.equal(findByText(panel.root, "button", "JSON").classList.contains("active"), true);
-    assert.equal(findByText(panel.root, "button", "时间线").classList.contains("active"), false);
-
-    findByText(panel.root, "button", "时间线").onclick!();
-    assert.equal(panel.eventsMode(), "list");
-    assert.equal(eventsRawOf(panel).style.display, "none");
-    assert.equal(eventsListOf(panel).style.display, "");
-    assert.ok(walk(eventsListOf(panel)).some((n) => n.classList.contains("event-card")));
+  it("视图不再暴露事件形态切换端口", () => {
+    const panel = createSidePanel({
+      el: fakeEl,
+      getState: () => eventState(),
+      statusMode: createStatusMode({ storage: memoryStorage() }),
+    });
+    assert.equal("setEventsMode" in panel, false);
+    assert.equal("eventsMode" in panel, false);
   });
 
   it("无会话/零事件：事件区显示清晰空态提示", () => {
@@ -390,25 +415,55 @@ describe("只读侧栏：初始页签与抽屉关闭钮", () => {
 });
 
 describe("只读侧栏：状态栏模板透传", () => {
-  it("getTemplate 的 side 部件替换兜底树；onEditTemplate 的「模板」按钮出现在状态工具条", () => {
+  it("getVarsTemplate 透传：角色名片渲染 HP/MP 基础资源条", () => {
+    const state = makeState();
+    (state.characters.C1001 as any).stats = {
+      HP: { max: shell(100), current: shell(40), origin: shell(100) },
+      MP: { max: shell(50), current: shell(25), origin: shell(50) },
+    };
+    let calls = 0;
+    const panel = createSidePanel({
+      el: fakeEl,
+      getState: () => state,
+      statusMode: createStatusMode({ storage: memoryStorage() }),
+      getVarsTemplate: () => {
+        calls += 1;
+        return resourceTemplate();
+      },
+    });
+    findByText(panel.root, "button", "状态").onclick!();
+    const bars = walk(statusTreeOf(panel)).filter((node) => node.classList.contains("of-resource-bar"));
+    assert.equal(bars.length, 2);
+    assert.ok(bars.some((bar) => bar.classList.contains("of-resource-bar--hp")));
+    assert.ok(bars.some((bar) => bar.classList.contains("of-resource-bar--mp")));
+    assert.equal(bars[0]!.textContent.includes("40 / 100"), true);
+    assert.ok(calls > 0, "面板渲染时读取变量模板");
+  });
+
+  it("getTemplate 的 side 部件替换基线树；底部滑块不含「模板」按钮", () => {
     const state = makeState();
     const statusMode = createStatusMode({ storage: memoryStorage() });
-    let edits = 0;
     const panel = createSidePanel({
       el: fakeEl,
       getState: () => state,
       statusMode,
       getTemplate: () => ({ zones: { side: [{ part: "text", text: "模板侧栏" }], bottom: [] } }),
-      onEditTemplate: () => {
-        edits += 1;
-      },
     });
     findByText(panel.root, "button", "状态").onclick!();
     assert.ok(findByText(panel.root, "p", "模板侧栏"));
-    assert.equal(statusTreeOf(panel).style.display, "none", "模板有部件时隐藏兜底树");
-    assert.equal(statusTreeOf(panel).textContent.includes("世界"), false);
+    assert.equal(statusTreeOf(panel).style.display, "none", "模板有部件时隐藏基线树");
+    assert.equal(statusTreeOf(panel).textContent.includes("1年1月1日 00:00"), false);
 
-    findByText(panel.root, "button", "模板").onclick!();
-    assert.equal(edits, 1);
+    assert.equal(
+      walk(panel.root).some((node) => node.tag === "button" && node.textContent === "模板"),
+      false,
+      "游玩页状态工具条不再渲染模板入口",
+    );
+    assert.ok(walk(statusRootOf(panel)).some((node) => hasClass(node, "status-mode-switch")));
+    assert.equal(
+      statusRootOf(panel).children[statusRootOf(panel).children.length - 1]!.classList.contains("status-mode-footer"),
+      true,
+      "模板部件插入后滑块仍在最底部",
+    );
   });
 });

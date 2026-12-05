@@ -2,7 +2,7 @@
  * 游玩页流式区 view：
  * 流式卡片（三 agent 同构 panel + 思维链/原始返回/提示词模态 + 回滚/重 roll/编辑菜单）、
  * 过程卡折叠（角色决策 / GM 裁决 / 技能可单卡收起，精简阅读模式默认折叠）、
- * 流式思考链折叠胶囊、居中白板欢迎舞台、panels 卡片 Map、renderHistory 历史回显、
+ * 流式思考链折叠胶囊、Hero 欢迎舞台、panels 卡片 Map、renderHistory 历史回显、
  * dropCardsFrom 重 roll 乐观清卡、钉底滚动。
  *
  * 阅读焦点的稳定性：正文卡、玩家卡与突发卡永不折叠（正文始终完整呈现）；
@@ -20,7 +20,6 @@
  * （import 期零副作用；浏览器 view，内部函数使用 document 全局）。
  */
 import { isModalLive } from "../async-guards.js";
-import { createEmptyState } from "../ui/index.js";
 import { renderSkillDialoguePanel } from "./skill-dialogue.js";
 
 const BADGE = { character: "【角色】", gm: "【GM】", prose: "【正文】", skill: "【技能】" };
@@ -31,8 +30,7 @@ const FOLD_KINDS = new Set(["character", "gm", "skill"]);
 /** 空态默认标题。 */
 const EMPTY_TITLE = "开始一段新故事";
 /** 空态默认描述。 */
-const EMPTY_DESCRIPTION =
-  "在下方输入台词、行动或内心想法，按 Enter 发送；也可在顶部切换世界包或新建会话。";
+const EMPTY_DESCRIPTION = "选择世界包并命名存档，即可开启新的旅程；也可以继续之前的历史会话。";
 
 /** 生成中文案（流式在途的过程卡摘要）。 */
 const STREAMING_SUMMARY = "生成中…";
@@ -217,13 +215,13 @@ export function createPlayStream({
   function emptyActions() {
     const bar = el("div", "play-empty-actions");
     if (typeof onNewSession === "function") {
-      const start = el("button", "act of-btn of-btn--primary", "开始新会话");
+      const start = el("button", "act of-btn of-btn--primary play-hero-primary", "开始新会话");
       start.type = "button";
       start.onclick = () => onNewSession();
       bar.appendChild(start);
     }
     if (typeof onOpenSessions === "function") {
-      const browse = el("button", "act of-btn of-btn--ghost", "查看历史会话");
+      const browse = el("button", "act of-btn of-btn--secondary play-hero-secondary", "查看历史会话");
       browse.type = "button";
       browse.onclick = () => onOpenSessions();
       bar.appendChild(browse);
@@ -232,8 +230,8 @@ export function createPlayStream({
   }
 
   /**
-   * 挂入居中白板欢迎舞台（先摘旧节点）：标题/描述缺省用本视图的默认文案，
-   * 快捷入口来自注入的 onNewSession / onOpenSessions。
+   * 挂入 Hero 欢迎舞台（先摘旧节点）：大号标题 + 描述 + 快捷入口。
+   * 标题/描述缺省用本视图的默认文案，快捷入口来自注入的 onNewSession / onOpenSessions。
    * @param {string} [title] 空态标题
    * @param {string} [description] 空态描述
    * @returns {any|null} 空态节点（未挂载时 null）
@@ -241,8 +239,13 @@ export function createPlayStream({
   function showEmpty(title = EMPTY_TITLE, description = EMPTY_DESCRIPTION) {
     if (!streamEl) return null;
     clearEmpty();
-    const wrap = el("div", "play-stream-empty");
-    wrap.appendChild(createEmptyState({ el, title, description, action: emptyActions() }));
+    const wrap = el("div", "play-stream-empty play-hero");
+    wrap.appendChild(el("h2", "play-hero-title", title));
+    if (description !== undefined && description !== null && description !== "") {
+      wrap.appendChild(el("p", "play-hero-desc", description));
+    }
+    const actions = emptyActions();
+    if (actions !== null) wrap.appendChild(actions);
     streamEl.appendChild(wrap);
     emptyEl = wrap;
     return wrap;
@@ -987,8 +990,16 @@ export function createPlayStream({
   function renderHistory(history) {
     if (!streamEl) return;
     if (history.mode === "simple") {
-      appendLine("line-info", `── 历史（${history.events.length} 条事件，旧存档简化视图）──`);
-      for (const e of history.events) {
+      const events = Array.isArray(history.events) ? history.events : [];
+      // 无任何历史事件（空存档）：按空历史走欢迎空态，不打印旧存档简化视图标题行
+      if (events.length === 0) {
+        clearEmpty();
+        if (panels.size === 0) showEmpty();
+        scrollToBottom();
+        return;
+      }
+      appendLine("line-info", `── 历史（${events.length} 条事件，旧存档简化视图）──`);
+      for (const e of events) {
         appendLine("line-info", e.payload);
       }
       return;

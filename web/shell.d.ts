@@ -21,6 +21,9 @@ export interface NavGroup {
 
 export const NAV_COLLAPSED_KEY: string;
 
+/** 侧栏宽度的持久化键（像素数）。 */
+export const NAV_WIDTH_KEY: string;
+
 /** 明暗主题的持久化键。 */
 export const THEME_STORAGE_KEY: string;
 

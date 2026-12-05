@@ -140,3 +140,234 @@ export function buildTemplateZones(input: {
   status?: StatusProjectionView | null;
   mode?: string;
 }): StatusTemplateZones;
+
+// ---------------------------------------------------------------------------
+// 基线状态栏（无模板时的固定系统卡 + 作者变量可增殖块）
+// ---------------------------------------------------------------------------
+
+export const SYSTEM_WORLD_KEYS: ReadonlySet<string>;
+
+export const SYSTEM_CHAR_KEYS: ReadonlySet<string>;
+
+/** 标签类底层衍生键（进详卡「系统与标签」区，不进主属性区）。 */
+export const SYSTEM_META_AUTHOR_KEYS: ReadonlySet<string>;
+
+/** 单个系统/作者末端的统一字段视图。 */
+export interface BaselineFieldView {
+  /** 绝对路径（`键[下标]`；与 denied 路径同语法） */
+  path: string;
+  /** 外壳解包后的原始值；键缺失或非标量时为 null */
+  value: unknown;
+  display: string;
+  denied: boolean;
+  /** 键存在且是标量末端 */
+  present: boolean;
+}
+
+/** KPI 指标项：普通末端或复合数值归一后的单条属性。 */
+export interface KpiItem {
+  key: string;
+  label: string;
+  display: string;
+  /** 复合数值的上限/基础值简注；无 = null */
+  subtext: string | null;
+  /** 实例是否已初始化（模板声明但实例缺失 = false，显示占位） */
+  initialized: boolean;
+  path: string;
+  denied: boolean;
+}
+
+/** 兼容旧命名。 */
+export type AuthorKpiItem = KpiItem;
+
+export interface AuthorKpiBlock {
+  kind: "kpi";
+  id: string;
+  title: string;
+  items: KpiItem[];
+}
+
+export interface AuthorCardField {
+  label: string;
+  display: string;
+  path: string;
+  denied: boolean;
+  value: unknown;
+}
+
+export interface AuthorCardItem {
+  title: string;
+  badges: string[];
+  fields: AuthorCardField[];
+  path: string;
+  denied: boolean;
+  subtitle?: string;
+  description?: string;
+  /** 简介来源路径与 denied（用于点击揭示） */
+  descriptionPath?: string;
+  descriptionDenied?: boolean;
+}
+
+export interface AuthorCardsBlock {
+  kind: "cards";
+  id: string;
+  title: string;
+  count: number;
+  items: AuthorCardItem[];
+}
+
+export interface AuthorGroupBlock {
+  kind: "group";
+  id: string;
+  title: string;
+  /** 通用树节点（无结构子块时） */
+  node?: StatusNode;
+  /** 结构化子块（容器按模板声明拆分的 KPI / 卡片 / 分组） */
+  children?: AuthorBlock[];
+}
+
+export type AuthorBlock = AuthorKpiBlock | AuthorCardsBlock | AuthorGroupBlock;
+
+/** 资源条：current/max 复合数值且命中可消耗资源语义。 */
+export interface ResourceBarView {
+  key: string;
+  label: string;
+  tone: "hp" | "mp" | "sp" | "default";
+  current: number | null;
+  max: number | null;
+  origin: number | null;
+  /** 0–100；未初始化 = 0 */
+  percent: number;
+  /** 生命条且已初始化且低于 30% */
+  low: boolean;
+  initialized: boolean;
+  /** "100 / 100" 或 "— / —" */
+  display: string;
+  /** current 的绝对路径（denied 揭示基准） */
+  path: string;
+  denied: boolean;
+}
+
+export interface BaselineLevelView {
+  current: BaselineFieldView;
+  upgraded: BaselineFieldView;
+  /** 未兑现等级数（current − upgraded，非负） */
+  pendingLevels: number | null;
+  bonus: BaselineFieldView;
+}
+
+export interface BaselineLocationView {
+  name: BaselineFieldView;
+  level: BaselineFieldView;
+}
+
+export interface BaselineScheduleView {
+  timer: BaselineFieldView;
+  group: BaselineFieldView;
+  acted: BaselineFieldView;
+  actionUsed: BaselineFieldView;
+}
+
+export interface BaselineChannelView {
+  id: unknown;
+  role: string;
+  methods: string[];
+  path: string;
+  denied: boolean;
+}
+
+export interface BaselineRelationView {
+  cid: string;
+  name: string;
+  impression: string;
+  path: string;
+  denied: boolean;
+}
+
+export interface BaselineMemoryView {
+  text: string;
+  path: string;
+  denied: boolean;
+}
+
+export interface BaselineToolView {
+  name: string;
+  methods: string[];
+  list: string[];
+  path: string;
+  denied: boolean;
+}
+
+export interface BaselineSystemDetail {
+  key: string;
+  label: string;
+  display: string;
+  path: string;
+  denied: boolean;
+}
+
+export interface BaselineCharacterView {
+  cid: string;
+  isPlayer: boolean;
+  title: string;
+  avatarChar: string;
+  gender: BaselineFieldView;
+  age: BaselineFieldView;
+  personality: BaselineFieldView;
+  /** 在场位：display = 在场 / 后台 */
+  appearance: BaselineFieldView;
+  /** 经验（作者变量；存在时角色档案头展示） */
+  exp: BaselineFieldView;
+  level: BaselineLevelView;
+  location: BaselineLocationView;
+  schedule: BaselineScheduleView;
+  /** 不在频道时为 null */
+  channel: BaselineChannelView | null;
+  relations: BaselineRelationView[];
+  memories: BaselineMemoryView[];
+  tools: BaselineToolView[];
+  /** 基础资源条（HP → MP → SP → 其余，未初始化给占位） */
+  resources: ResourceBarView[];
+  /** 无资源条时的简卡兜底摘要（前 3 个已初始化作者 KPI） */
+  quickStats: KpiItem[];
+  systemDetails: BaselineSystemDetail[];
+  customBlocks: AuthorBlock[];
+}
+
+export interface BaselineClockView {
+  text: string;
+  period: string | null;
+  /** 时段表（世界详情弹窗展示） */
+  periods: Array<{ key: string; from: number; to: number }>;
+  path: string;
+  denied: boolean;
+}
+
+export interface BaselineWorldView {
+  clock: BaselineClockView;
+  customBlocks: AuthorBlock[];
+}
+
+export interface BaselineStatusView {
+  empty: boolean;
+  effectiveMode: StatusModeId;
+  realisticAvailable: boolean;
+  world: BaselineWorldView;
+  characters: BaselineCharacterView[];
+}
+
+export interface BaselineStatusInput {
+  runId?: string | null;
+  world?: unknown;
+  characters?: Record<string, unknown>;
+  status?: StatusProjectionView | null;
+  /** 变量模板原始声明树（与第三参数等价，第三参数优先） */
+  varsTemplate?: unknown;
+}
+
+/** 基线状态栏视图（模板驱动 + 无模板数据形态回退）。 */
+export function buildBaselineStatusView(
+  input: BaselineStatusInput,
+  mode?: string,
+  varsTemplate?: unknown,
+): BaselineStatusView;

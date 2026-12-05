@@ -7,3 +7,4 @@ export * from "./primitives.js";
 export * from "./navigation.js";
 export * from "./overlays.js";
 export * from "./data-display.js";
+export * from "./resizer.js";

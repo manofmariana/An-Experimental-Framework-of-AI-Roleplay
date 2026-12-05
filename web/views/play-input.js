@@ -1,9 +1,14 @@
 /**
  * 游玩页输入区 view：悬浮 Composer 卡片。
  *
- * 结构：顶部外部插槽（邀请应答条）→ 主控面板（三块输入 + 已选摘要行 + 写作指令槽）
+ * 结构：上弹扩展大框（默认收起，点下方输入块弹出）→ 顶部外部插槽（邀请应答条）→ 主控面板
+ * （三块输入 + 已选摘要行 + 写作指令槽）
  * / 上帝面板（上帝指令 + 写作指令槽）→ 底行工具栏（模式分段、动作/标记/关系/写作/暂停
  * 渐进披露浮层、外部工具插槽、右侧主操作插槽）。
+ *
+ * 上弹扩展大框同一时刻只编辑一个字段（台词 / 行动 / 内心 / 上帝指令）：点另一块直接切换编辑
+ * 目标而不关闭大框，大框与下方输入实时互同步；大框内 Enter 换行、Ctrl/Cmd+Enter 发送、
+ * Escape 或右下角圆形按钮收回，发送 / 会话重置 / 切模式 / 禁用时自动收回。
  *
  * 标记与关系不再平铺，收进 Popover；暂停选项用 Toggle Switch 渲染。两者都保留原
  * 业务契约：标记过滤、public 扩员、挂断可见性、暂停互斥与 localStorage 持久化不变。
@@ -40,6 +45,14 @@ import {
 } from "../ui/index.js";
 
 const PAUSE_STORAGE_KEY = "ofair-pause-options";
+
+/** 四个可展开字段的标题 / 说明 / 占位文案（与下方输入块同源）。 */
+const EXPAND_FIELDS = Object.freeze({
+  dialogue: Object.freeze({ label: "台词", note: "可空", placeholder: "说出的话…" }),
+  action: Object.freeze({ label: "行动", note: "可空", placeholder: "做的事…" }),
+  inner: Object.freeze({ label: "内心（含意图）", note: "GM 可见 · 必填", placeholder: "内心想法与意图（必填）" }),
+  god: Object.freeze({ label: "上帝指令", note: "仅 GM 可见", placeholder: "对世界/剧情的直接指令…" }),
+});
 
 /**
  * @param {object} deps
@@ -82,6 +95,24 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
   let pauseState = { auto: true, everyStep: false, beforeGm: false, afterGm: false, afterProse: false };
   /** Toggle Switch 手柄（key → createSwitch 返回值） */
   let pauseSwitches = null;
+
+  // -------------------------------------------------------------------------
+  // 上弹扩展大框（点下方任一输入块弹出；同一时刻只编辑一个字段）
+  // -------------------------------------------------------------------------
+
+  /** Composer 根节点（#inputarea.composer-card；展开时同步 has-expanded-input） */
+  let composerRoot = null;
+  /** 大框容器（mount 后非空；is-open 与 aria-hidden 控制展开，始终留在布局里） */
+  let expandPanel = null;
+  let expandTitleEl = null;
+  let expandNoteEl = null;
+  let expandCountEl = null;
+  /** 大框多行编辑区 */
+  let expandTextarea = null;
+  /** 当前展开字段键（dialogue / action / inner / god；null = 收起） */
+  let expandedField = null;
+  /** 下方输入外层块（字段键 → label.input-block；.is-expanding 高亮用） */
+  let blockWraps = {};
 
   try {
     const saved = JSON.parse(localStorage.getItem(PAUSE_STORAGE_KEY) ?? "null");
@@ -692,10 +723,181 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     if (!slot.wrap.hidden) slot.input.focus?.();
   }
 
+  // -------------------------------------------------------------------------
+  // 上弹扩展大框：点输入块展开、实时写回、右下角收回、大框内 Enter 换行
+  // -------------------------------------------------------------------------
+
+  /** 字段对应的下方输入元素（主控三块 / 上帝指令；未挂载或未知字段 = null）。 */
+  function expandedInputOf(field) {
+    if (field === "god") return directiveEls ? directiveEls.god ?? null : null;
+    if (blockEls === null || !Object.hasOwn(blockEls, field)) return null;
+    return blockEls[field];
+  }
+
+  /** 字段对应的下方外层块（高亮宿主；未知字段 = null）。 */
+  function expandedWrapOf(field) {
+    return Object.hasOwn(blockWraps, field) ? blockWraps[field] : null;
+  }
+
+  /** 字数（不含换行）写入头部计数。 */
+  function syncExpandCount() {
+    if (expandCountEl === null) return;
+    const text = expandTextarea && typeof expandTextarea.value === "string" ? expandTextarea.value : "";
+    expandCountEl.textContent = `${text.replace(/\r\n?|\n/g, "").length} 字`;
+  }
+
+  /** 清掉所有下方输入块的高亮（切换 / 收起时先清再加）。 */
+  function clearExpandHighlight() {
+    for (const key of Object.keys(EXPAND_FIELDS)) {
+      expandedWrapOf(key)?.classList?.remove?.("is-expanding");
+    }
+  }
+
+  /**
+   * 把大框切到指定字段：展开态、标题/说明/占位/内容/字数、下方高亮与焦点一并同步。
+   * 展开与原地切换共用这套写入，切换即重放这套轻量反馈。
+   */
+  function applyExpandTarget(field, meta, input) {
+    expandPanel.classList?.add?.("is-open");
+    expandPanel.setAttribute?.("aria-hidden", "false");
+    if (expandPanel.dataset) expandPanel.dataset.field = field;
+    composerRoot?.classList?.add?.("has-expanded-input");
+    if (expandTitleEl !== null) expandTitleEl.textContent = meta.label;
+    if (expandNoteEl !== null) expandNoteEl.textContent = meta.note;
+    expandTextarea.placeholder = meta.placeholder;
+    expandTextarea.setAttribute?.("aria-label", meta.label);
+    expandTextarea.value = input.value;
+    syncExpandCount();
+    clearExpandHighlight();
+    expandedWrapOf(field)?.classList?.add?.("is-expanding");
+    expandTextarea.focus?.();
+  }
+
+  /**
+   * 打开（或切换到）指定字段的大框：未展开 = 弹出；已展开且点了另一块 = 原地切换，
+   * 不关闭大框。禁用字段不弹；未知字段返回 false。
+   */
+  function openExpand(field) {
+    const meta = Object.hasOwn(EXPAND_FIELDS, field) ? EXPAND_FIELDS[field] : null;
+    const input = expandedInputOf(field);
+    if (meta === null || input === null || expandPanel === null || expandTextarea === null) return false;
+    if (input.disabled === true) return false;
+    // 已展开在该字段：只确保焦点，不重载内容（避免打断正在编辑的文字）
+    if (expandedField === field) {
+      expandTextarea.focus?.();
+      return true;
+    }
+    // 切走前把大框里尚未触发 oninput 的编辑写回原字段
+    if (expandedField !== null) {
+      const previous = expandedInputOf(expandedField);
+      if (previous !== null && previous.value !== expandTextarea.value) {
+        previous.value = expandTextarea.value;
+        onInputChange();
+      }
+    }
+    expandedField = field;
+    applyExpandTarget(field, meta, input);
+    return true;
+  }
+
+  /**
+   * 收回大框：移除展开态与下方高亮，焦点安全回到原触发的下方输入框（禁用时不夺焦）。
+   * 大框保持挂载（不用 hidden 移出），收起过渡动画由样式播完。
+   */
+  function closeExpand() {
+    const previous = expandedField;
+    expandedField = null;
+    if (expandPanel !== null) {
+      expandPanel.classList?.remove?.("is-open");
+      expandPanel.setAttribute?.("aria-hidden", "true");
+      if (expandPanel.dataset) delete expandPanel.dataset.field;
+    }
+    composerRoot?.classList?.remove?.("has-expanded-input");
+    clearExpandHighlight();
+    if (expandTextarea !== null) {
+      expandTextarea.value = "";
+      expandTextarea.placeholder = "";
+    }
+    syncExpandCount();
+    const target = previous === null ? null : expandedInputOf(previous);
+    if (target !== null && target.disabled !== true) target.focus?.();
+  }
+
+  /** 大框内 Ctrl/Cmd+Enter 提交：主控走主发送，上帝模式有文本才下发上帝指令。 */
+  function submitExpanded() {
+    if (expandedField === null || expandTextarea === null) return;
+    const target = expandedInputOf(expandedField);
+    // 程序化赋值兜底：提交前把大框内容落回下方输入
+    if (target !== null && target.value !== expandTextarea.value) {
+      target.value = expandTextarea.value;
+      syncExpandCount();
+      onInputChange();
+    }
+    if (mode === "god") {
+      const text = target !== null ? String(target.value).trim() : "";
+      if (text === "") return;
+      onDirective("god", text, "god");
+      closeExpand();
+      return;
+    }
+    onEnter();
+  }
+
   function mount() {
     popoverGroup = createPopoverGroup();
     const inputArea = el("div", "composer-card");
     inputArea.id = "inputarea";
+    composerRoot = inputArea;
+    expandedField = null;
+    blockWraps = {};
+
+    // 上弹扩展大框：位于卡片最顶部（topSlot 之前），浮在 Composer 上方独立编辑一个字段
+    expandPanel = el("div", "composer-expand-panel");
+    // 收起态只由样式隐蔽（透明度/位移/可见性过渡），不用 hidden 移出，收回动画才能播完
+    expandPanel.setAttribute?.("aria-hidden", "true");
+    {
+      const head = el("div", "composer-expand-head");
+      expandTitleEl = el("span", "composer-expand-title", "");
+      expandNoteEl = el("span", "composer-expand-note", "");
+      const meta = el("div", "composer-expand-meta");
+      expandCountEl = el("span", "composer-expand-count", "0 字");
+      meta.append(expandCountEl, el("span", "composer-expand-hint", "Enter 换行 · Ctrl+Enter 发送"));
+      head.append(expandTitleEl, expandNoteEl, meta);
+
+      const body = el("div", "composer-expand-body");
+      expandTextarea = el("textarea", "composer-expand-textarea");
+      // 大框实时写回下方输入块并刷新字数与发送钮可用性
+      expandTextarea.oninput = () => {
+        const target = expandedField === null ? null : expandedInputOf(expandedField);
+        if (target !== null) target.value = expandTextarea.value;
+        syncExpandCount();
+        onInputChange();
+      };
+      // Enter 保留换行；Ctrl/Cmd+Enter 提交；Escape 收回
+      expandTextarea.onkeydown = (e) => {
+        const key = e?.key ?? "";
+        if (key === "Escape") {
+          e?.preventDefault?.();
+          e?.stopPropagation?.();
+          closeExpand();
+          return;
+        }
+        if (key !== "Enter") return;
+        if (e?.ctrlKey !== true && e?.metaKey !== true) return;
+        e?.preventDefault?.();
+        e?.stopPropagation?.();
+        submitExpanded();
+      };
+      const collapse = el("button", "composer-expand-collapse");
+      collapse.type = "button";
+      collapse.title = "收回大输入框";
+      collapse.setAttribute?.("aria-label", "收回大输入框");
+      collapse.appendChild(createIcon({ el, name: "arrow-down", size: 16 }));
+      collapse.onclick = () => closeExpand();
+      body.append(expandTextarea, collapse);
+      expandPanel.append(head, body);
+    }
+    inputArea.appendChild(expandPanel);
 
     topSlot = el("div", "composer-top-slot");
     topSlot.hidden = true;
@@ -751,13 +953,22 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       const input = el("input", "of-input input-block-input");
       input.type = "text";
       input.placeholder = placeholder;
-      input.oninput = onInputChange;
+      // 点击（含点按聚焦）即上弹大框；已展开时点另一块直接切换编辑目标
+      input.onclick = () => openExpand(key);
+      input.oninput = () => {
+        if (expandedField === key) {
+          expandTextarea.value = input.value;
+          syncExpandCount();
+        }
+        onInputChange();
+      };
       input.onkeydown = (e) => {
         if (e.key === "Enter") onEnter();
       };
       wrap.append(head, input);
       blocks.appendChild(wrap);
       blockEls[key] = input;
+      blockWraps[key] = wrap;
     };
     addBlock("dialogue", "台词", "说出的话…", "可空");
     addBlock("action", "行动", "做的事…", "可空");
@@ -784,6 +995,14 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       const input = el("input", "of-input input-block-input");
       input.type = "text";
       input.placeholder = "对世界/剧情的直接指令…";
+      // 点击上帝指令框同样上弹大框；展开时与下方输入实时互同步
+      input.onclick = () => openExpand("god");
+      input.oninput = () => {
+        if (expandedField === "god") {
+          expandTextarea.value = input.value;
+          syncExpandCount();
+        }
+      };
       const btn = el("button", "act of-btn of-btn--primary of-btn--sm composer-god-send");
       btn.type = "button";
       btn.textContent = "发送上帝指令";
@@ -795,6 +1014,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       wrap.append(head, row);
       panelGod.appendChild(wrap);
       directiveEls.god = input;
+      blockWraps.god = wrap;
     }
     addWritingSlot(panelGod, "god_writing", "仅正文可见，随上帝指令注入", () => fireGod());
     inputArea.appendChild(panelGod);
@@ -814,6 +1034,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       ariaLabel: "输入模式",
       onChange: (value) => {
         mode = value === "god" ? "god" : "main";
+        closeExpand(); // 切模式收回大框（下方面板随模式显隐）
         panelMain.hidden = mode !== "main";
         panelGod.hidden = mode !== "god";
         if (markerTrigger) markerTrigger.hidden = mode !== "main";
@@ -986,6 +1207,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
 
   /** runId 变化 transient 统一 reset（pauseState 保留）。 */
   function resetTransient() {
+    closeExpand();
     markers = [];
     renderMarkerChips();
     relations = [];
@@ -1020,6 +1242,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
   /** 发送成功后清空三块输入、待发标记与关系记录（含主控面板写作槽）。 */
   function clearAfterSend() {
     if (blockEls) for (const k of Object.keys(blockEls)) blockEls[k].value = "";
+    closeExpand();
     if (directiveEls && directiveEls.writing) directiveEls.writing.value = "";
     markers = [];
     renderMarkerChips();
@@ -1034,7 +1257,12 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
   function setEnabled(can) {
     if (!blockEls) return;
     for (const k of Object.keys(blockEls)) blockEls[k].disabled = !can;
-    if (can) blockEls.dialogue.focus();
+    if (!can) closeExpand(); // 禁用（流式在途 / 非玩家位）时收回大框
+    if (can) {
+      // 大框展开时保持焦点在大框内，不夺回下方输入
+      if (expandedField !== null) expandTextarea?.focus?.();
+      else blockEls.dialogue.focus();
+    }
   }
 
   /** 当前暂停选项的下发载荷（auto 勾选 = 全 false = 自动继续；camelCase 直发）。 */
@@ -1045,6 +1273,16 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       afterGm: !pauseState.auto && pauseState.afterGm,
       afterProse: !pauseState.auto && pauseState.afterProse,
     };
+  }
+
+  /** 展开指定字段的大框（字段不可用或已禁用 = false）。 */
+  function expandField(field) {
+    return openExpand(field);
+  }
+
+  /** 当前展开字段键（收起 = null）。 */
+  function getExpandedField() {
+    return expandedField;
   }
 
   return {
@@ -1062,6 +1300,9 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     getMarkers,
     setActionSelected,
     syncChipsVisibility,
+    expandField,
+    collapseExpand: closeExpand,
+    getExpandedField,
     get topSlot() {
       return topSlot;
     },

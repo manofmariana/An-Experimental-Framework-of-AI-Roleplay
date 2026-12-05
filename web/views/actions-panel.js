@@ -7,7 +7,8 @@
  * 两种宿主形态：
  * - 默认：`<details class="actions-panel">` 折叠面板；
  * - embedded：`<div class="actions-popover-content">`，直接放进 Composer 的动作浮层，
- *   顶部标题栏显示动作数/选中摘要与可用性提示，不嵌套 details。
+ *   标题行显示动作数/选中摘要并在右侧给出清除选择，说明行随可用性变化；动作列表为
+ *   自适应多列网格，不嵌套 details。
  *
  * 数据源与状态所有权：
  * - 动作集合 = GET /api/actions 的 {actions}（后端已按玩家作用域过滤：公共可见 ∪ 自己的私有）；
@@ -48,12 +49,15 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
   const inPopover = embedded === true;
   const root = inPopover ? el("div", "actions-popover-content") : el("details", "actions-panel");
   const head = inPopover ? el("div", "actions-popover-head") : null;
+  const headRow = inPopover ? el("div", "actions-popover-head-row") : null;
   const title = inPopover ? el("div", "actions-popover-title") : null;
+  const headActions = inPopover ? el("div", "actions-popover-actions") : null;
   const statusLine = inPopover ? el("div", "actions-popover-status muted") : null;
   const summary = inPopover ? null : el("summary", null, "动作");
-  const body = el("div", inPopover ? "actions-popover-list" : "actions-body");
-  if (inPopover && head !== null) {
-    head.append(title, statusLine);
+  const body = el("div", "actions-body");
+  if (inPopover && head !== null && headRow !== null) {
+    headRow.append(title, headActions);
+    head.append(headRow, statusLine);
     root.append(head, body);
   } else {
     root.append(summary, body);
@@ -179,6 +183,14 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
     render();
   }
 
+  /** 清除选择按钮：浮层态收进标题行右侧，折叠态留在列表尾部。 */
+  function clearButton(label, className) {
+    const clear = el("button", className, label);
+    clear.type = "button";
+    clear.onclick = () => clearSelection();
+    return clear;
+  }
+
   /** 当前选中摘要：未选中 = null；text 形如「重击 → C1002」或「重击（请选择目标）」。 */
   function getSelectedSummary() {
     const definition = selectedDefinition();
@@ -200,6 +212,14 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
     const availability = actionPanelAvailability(state, playerCid, { markers: currentMarkers() });
     if (inPopover) {
       if (title !== null) title.textContent = summaryLabel();
+      if (headActions !== null) {
+        headActions.textContent = "";
+        headActions.appendChild(
+          selectedName !== null
+            ? clearButton("清除选择", "act action-clear actions-popover-clear")
+            : el("span", "actions-popover-note muted", "未选择"),
+        );
+      }
       if (statusLine !== null) {
         statusLine.textContent = availability.enabled
           ? "选择一条动作附加到本次行动（至多一个；目标齐全后随发送提交）"
@@ -208,8 +228,6 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
       }
     } else if (summary !== null) {
       summary.textContent = summaryLabel();
-    }
-    if (!inPopover) {
       body.appendChild(
         el(
           "div",
@@ -228,11 +246,8 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
       for (const definition of list) {
         body.appendChild(renderAction(definition, availability));
       }
-      if (selectedName !== null && availability.enabled) {
-        const clear = el("button", "act action-clear", "清除动作选择");
-        clear.type = "button";
-        clear.onclick = () => clearSelection();
-        body.appendChild(clear);
+      if (!inPopover && selectedName !== null && availability.enabled) {
+        body.appendChild(clearButton("清除动作选择", "act action-clear"));
       }
     }
     if (error !== "") body.appendChild(el("div", "of-banner of-banner--error action-status line-error", error));

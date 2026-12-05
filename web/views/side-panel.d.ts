@@ -7,9 +7,6 @@ import type { StatusTemplate } from "./status-model.js";
 
 export const SIDE_VIEWS: ReadonlyArray<{ id: string; label: string }>;
 
-/** 事件视图形态：时间线卡片（默认）/ 原始 JSON。 */
-export type SideEventsMode = "list" | "raw";
-
 export function createSidePanel(deps: {
   el: (tag: string, className?: string | null, text?: string) => any;
   getState: () => any;
@@ -17,6 +14,10 @@ export function createSidePanel(deps: {
   statusMode?: StatusModeController;
   /** 状态栏模板（透传给状态面板；缺省无模板） */
   getTemplate?: () => StatusTemplate | null | undefined;
+  /** 变量模板（透传给状态面板，驱动属性/装备/技能结构） */
+  getVarsTemplate?: () => unknown;
+  /** 详情弹窗挂载入口（透传给状态面板；缺省 document.body） */
+  mountModal?: (overlay: any) => void;
   /** 侧栏「模板」按钮入口（透传给状态面板） */
   onEditTemplate?: () => void;
   /** 初始页签（"state" | "events"；缺省事件页） */
@@ -29,7 +30,4 @@ export function createSidePanel(deps: {
   render: () => void;
   setView: (view: string) => void;
   view: () => string;
-  /** 切换事件视图形态（"list" 时间线 | "raw" 原始 JSON）。 */
-  setEventsMode: (mode: SideEventsMode) => void;
-  eventsMode: () => SideEventsMode;
 };

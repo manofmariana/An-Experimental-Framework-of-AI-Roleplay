@@ -7,10 +7,13 @@
  * 与窄屏抽屉是壳内部 UI 态，页面身份由 setActivePage 驱动。
  */
 import { CONNECTION } from "./session-store.js";
-import { createBadge, createIcon } from "./ui/index.js";
+import { createBadge, createIcon, createSplitter } from "./ui/index.js";
 
 /** 侧栏折叠态的持久化键（"1" = 收起，"0" = 展开）。 */
 export const NAV_COLLAPSED_KEY = "ofair.navCollapsed";
+
+/** 侧栏宽度的持久化键（像素数）。 */
+export const NAV_WIDTH_KEY = "ofair.navWidth";
 
 /** 明暗主题的持久化键（"light" / "dark"）。 */
 export const THEME_STORAGE_KEY = "ofair.theme";
@@ -326,7 +329,29 @@ export function createAppShell({
   content.id = "content";
 
   main.append(topbar, content);
-  root.append(backdrop, nav, main);
+
+  // 左导航右缘拖动柄：拖动改壳根上的 --of-nav-width，宽度偏好经注入存储持久化。
+  let navWidth = 210;
+  const navSplitter = createSplitter({
+    el,
+    axis: "horizontal",
+    direction: 1,
+    min: 160,
+    max: 340,
+    defaultSize: 210,
+    storageKey: NAV_WIDTH_KEY,
+    ariaLabel: "调整左侧导航宽度",
+    doc: ownerDoc,
+    storage: store,
+    getSize: () => navWidth,
+    setSize: (size) => {
+      navWidth = size ?? 210;
+      root.style?.setProperty?.("--of-nav-width", `${navWidth}px`);
+    },
+  });
+  navSplitter.root.classList.add("shell-nav-splitter");
+
+  root.append(backdrop, nav, navSplitter.root, main);
 
   // ---- 状态应用 ----
   /** 按 activePage 同步导航高亮、当前页标题与游玩页滚动锁。 */
@@ -454,6 +479,7 @@ export function createAppShell({
   function dispose() {
     if (disposed) return;
     disposed = true;
+    navSplitter.dispose();
     if (ownerDoc && typeof ownerDoc.removeEventListener === "function") {
       ownerDoc.removeEventListener("keydown", onKeydown);
     }

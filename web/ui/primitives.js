@@ -21,6 +21,17 @@ function finiteOrZero(value) {
 }
 
 /**
+ * CSS 自定义属性：优先走 style.setProperty；极简 DOM 桩没有该方法时直接落属性。
+ * 供滑块的等分宽度与序号换算使用。
+ */
+function setCssVariable(node, name, value) {
+  const style = node?.style;
+  if (!style) return;
+  if (typeof style.setProperty === "function") style.setProperty(name, String(value));
+  else style[name] = String(value);
+}
+
+/**
  * 按钮：变体与尺寸落 of-btn 语义类，绑定 type/disabled/title/aria-label/onclick。
  *
  * @param {{el: Function, label?: string, variant?: string, size?: string, icon?: any,
@@ -309,7 +320,10 @@ export function createSwitch({
 }
 
 /**
- * 分段控件：radiogroup 语义的单选按钮条，选中项高亮且只有它可 Tab 聚焦。
+ * 分段控件：radiogroup 语义的单选按钮条，等宽列网格 + 底层白色滑块。
+ *
+ * 白色滑块的位置只由列数与选中序号换算（CSS 变量 + 百分比位移），不读取任何
+ * 布局尺寸，因此隐藏态初始化、窗口缩放或字体变化都不会错位。
  *
  * 点击切换；左右方向键在非禁用项间循环并聚焦目标。setValue 默认回调 onChange，
  * silent 时只更新选中态；非法值或禁用项被忽略。
@@ -324,11 +338,21 @@ export function createSegmented({ el, items = [], value, ariaLabel, size = "md",
   root.setAttribute("role", "radiogroup");
   if (ariaLabel !== undefined) root.setAttribute("aria-label", ariaLabel);
 
+  // 装饰滑块先入根：靠 z-index 垫在按钮文字之下，纯视觉层不参与命中
+  const thumb = el("span", "of-segmented__thumb");
+  thumb.setAttribute("aria-hidden", "true");
+  root.appendChild(thumb);
+
   const buttons = new Map();
   let active = "";
 
   function enabledItems() {
     return items.filter((item) => item.disabled !== true);
+  }
+
+  function activeIndex() {
+    const index = items.findIndex((item) => item.value === active);
+    return index < 0 ? 0 : index;
   }
 
   function paint() {
@@ -341,6 +365,7 @@ export function createSegmented({ el, items = [], value, ariaLabel, size = "md",
       button.setAttribute("aria-pressed", selected ? "true" : "false");
       button.tabIndex = selected ? 0 : -1;
     }
+    setCssVariable(root, "--seg-index", activeIndex());
   }
 
   function setValue(next, options) {
@@ -385,6 +410,9 @@ export function createSegmented({ el, items = [], value, ariaLabel, size = "md",
     buttons.set(item.value, button);
     root.appendChild(button);
   }
+
+  // 等分列数交底给 CSS：滑块宽度 = (轨道宽 - 内边距) / 列数
+  setCssVariable(root, "--seg-count", Math.max(1, buttons.size));
 
   const preferred = items.find((item) => item.value === value && item.disabled !== true);
   const fallback = items.find((item) => item.disabled !== true);

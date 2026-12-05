@@ -10,7 +10,10 @@
  *   contact 另要求同时钟、confirm 不比 timer；勾选 = publicCids，全不选 = 省略），
  *   private 时 public 区不渲染、不产出 publicCids；
  * - 确认小表单：确定才立 {type:"confirm", mode}（取消 = 拒绝不立标记），chip 显示 mode；
- * - 玩家无工具 / 工具 list 为空 / 单人组无公开成员 → 空态与禁用添加，不产出非法 marker。
+ * - 玩家无工具 / 工具 list 为空 / 单人组无公开成员 → 空态与禁用添加，不产出非法 marker；
+ * - 上弹扩展大框：点输入块展开（标题/说明/placeholder/字数/下方高亮）、大框多行输入实时写回、
+ *   普通 Enter 只换行不发送而 Ctrl/Cmd+Enter 发送、点另一块原地切换、右下角按钮与 Escape 收回、
+ *   发送/重置/切模式自动收回、上帝指令框同样可扩展。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -236,9 +239,17 @@ const KNOWN_CHARS = [
   { cid: "C1004", name: "丁" },
 ];
 
+/** 视图回调注入（发送 / 指令 / 输入变化计数）。 */
+interface ViewHooks {
+  onEnter?: () => void;
+  onDirective?: (mode: "god" | "writing", text: string, key: string) => void;
+  onInputChange?: () => void;
+}
+
 function makeView(
   state: Record<string, unknown> = defaultState(),
   known: { cid: string; name: string }[] = [],
+  hooks: ViewHooks = {},
 ) {
   const view = createPlayInput({
     el: fakeEl,
@@ -249,9 +260,9 @@ function makeView(
         : known,
     getCharsIdentity: () => ({ runId: "r1", worldSetId: "w" }),
     getState: () => state,
-    onInputChange: () => {},
-    onEnter: () => {},
-    onDirective: () => {},
+    onInputChange: () => hooks.onInputChange?.(),
+    onEnter: () => hooks.onEnter?.(),
+    onDirective: (mode: "god" | "writing", text: string, key: string) => hooks.onDirective?.(mode, text, key),
     onPauseChanged: () => {},
   });
   const root = view.mount() as FakeEl;
@@ -278,6 +289,63 @@ function findByClass(root: FakeEl, className: string): FakeEl {
   const hit = walk(root).find((n) => n.className.split(/\s+/).includes(className));
   assert.ok(hit, `未找到 .${className}`);
   return hit;
+}
+
+// ---------------------------------------------------------------------------
+// 上弹扩展大框辅助：大框容器 / 多行编辑区 / 下方输入块外层
+// ---------------------------------------------------------------------------
+
+/** 下方输入框（按 placeholder 定位，只匹配 input，避开占位文案相同的大框 textarea）。 */
+function lowerInput(root: FakeEl, placeholder: string): FakeEl {
+  const hit = walk(root).find((n) => n.tag === "input" && n.placeholder === placeholder);
+  assert.ok(hit, `未找到输入框 placeholder=${placeholder}`);
+  return hit;
+}
+
+/** 上弹扩展大框容器。 */
+function expandPanel(root: FakeEl): FakeEl {
+  return findByClass(root, "composer-expand-panel");
+}
+
+/** 大框多行编辑区。 */
+function expandTextarea(root: FakeEl): FakeEl {
+  const hit = walk(root).find((n) => n.tag === "textarea");
+  assert.ok(hit, "未找到大框 textarea");
+  return hit;
+}
+
+/** 大框字数文案。 */
+function expandCount(root: FakeEl): string {
+  return findByClass(root, "composer-expand-count").textContent;
+}
+
+/** 下方输入外层块（.is-expanding 高亮宿主；上帝指令的输入在 row 内，需向上找）。 */
+function blockWrapOf(root: FakeEl, placeholder: string): FakeEl {
+  let node: FakeEl | null = lowerInput(root, placeholder).parent;
+  while (node !== null && !node.classList.contains("input-block")) node = node.parent;
+  assert.ok(node !== null, `未找到 placeholder=${placeholder} 的外层块`);
+  return node;
+}
+
+/** 在大框内按键（默认无修饰键），返回事件是否被拦截。 */
+function pressInExpand(
+  root: FakeEl,
+  key: string,
+  modifiers: { ctrlKey?: boolean; metaKey?: boolean } = {},
+): { flags: { prevented: boolean; stopped: boolean } } {
+  const flags = { prevented: false, stopped: false };
+  expandTextarea(root).onkeydown!({
+    key,
+    ctrlKey: modifiers.ctrlKey === true,
+    metaKey: modifiers.metaKey === true,
+    preventDefault: () => {
+      flags.prevented = true;
+    },
+    stopPropagation: () => {
+      flags.stopped = true;
+    },
+  });
+  return { flags };
 }
 
 /** 关系浮层（触发钮 + 面板）；需要时打开，已打开则不重复点。 */
@@ -966,5 +1034,297 @@ describe("Composer 悬浮结构", () => {
       afterGm: false,
       afterProse: true,
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 输入框点击上弹扩展大框：标题/说明/字数、实时写回、Enter 语义、切换、收回
+// ---------------------------------------------------------------------------
+
+describe("输入框点击上弹扩展大框", () => {
+  const DIALOGUE = "说出的话…";
+  const ACTION = "做的事…";
+  const INNER = "内心想法与意图（必填）";
+  const GOD = "对世界/剧情的直接指令…";
+
+  it("点击「台词」输入框 → 大框展开：标题/说明/placeholder/字数/下方高亮/焦点", () => {
+    const { view, root } = makeView();
+    const initial = expandPanel(root);
+    assert.equal(initial.classList.contains("is-open"), false, "默认收起");
+    assert.equal(initial.getAttribute("aria-hidden"), "true");
+    assert.notEqual(initial.hidden, true, "收起态不靠 hidden 移出（收回过渡要能播完）");
+    assert.equal(root.classList.contains("has-expanded-input"), false);
+
+    const dialogue = lowerInput(root, DIALOGUE);
+    dialogue.value = "你好";
+    dialogue.oninput!();
+    dialogue.onclick!();
+
+    const panel = expandPanel(root);
+    assert.ok(panel.classList.contains("is-open"), "点输入块弹出大框");
+    assert.equal(panel.getAttribute("aria-hidden"), "false");
+    assert.notEqual(panel.hidden, true, "展开态同样不用 hidden 控制");
+    assert.ok(root.classList.contains("has-expanded-input"), "根节点同步展开态");
+    assert.equal(root.children[0], panel, "大框位于卡片最顶部");
+    assert.equal(findByClass(root, "composer-expand-title").textContent, "台词");
+    assert.equal(findByClass(root, "composer-expand-note").textContent, "可空");
+    assert.equal(findByClass(root, "composer-expand-hint").textContent, "Enter 换行 · Ctrl+Enter 发送");
+    assert.equal(expandTextarea(root).placeholder, DIALOGUE);
+    assert.equal(expandTextarea(root).value, "你好");
+    assert.equal(expandCount(root), "2 字");
+    assert.ok(blockWrapOf(root, DIALOGUE).classList.contains("is-expanding"), "下方块高亮");
+    assert.ok(!blockWrapOf(root, ACTION).classList.contains("is-expanding"));
+    assert.equal(expandTextarea(root).focused, true, "自动聚焦大框");
+    assert.equal(view.getExpandedField(), "dialogue");
+
+    // 下方输入直接收到输入时同步回大框与字数
+    dialogue.value = "改一下";
+    dialogue.oninput!();
+    assert.equal(expandTextarea(root).value, "改一下");
+    assert.equal(expandCount(root), "3 字");
+  });
+
+  it("大框输入多行文本实时写回台词、刷新字数并触发 onInputChange；buildPayload 完整", () => {
+    let changes = 0;
+    const { view, root } = makeView(defaultState(), [], {
+      onInputChange: () => {
+        changes += 1;
+      },
+    });
+    lowerInput(root, DIALOGUE).onclick!();
+    const textarea = expandTextarea(root);
+    textarea.value = "第一行\n第二行";
+    textarea.oninput!();
+
+    assert.equal(lowerInput(root, DIALOGUE).value, "第一行\n第二行", "实时写回下方输入");
+    assert.equal(expandCount(root), "6 字", "字数不计换行");
+    assert.equal(changes, 1, "输入变化触发 onInputChange");
+
+    lowerInput(root, INNER).value = "观察四周";
+    const pkg = JSON.parse(view.buildPayload()!) as { dialogue: string; inner: string };
+    assert.equal(pkg.dialogue, "第一行\n第二行", "换行原样进包");
+    assert.equal(pkg.inner, "观察四周");
+  });
+
+  it("大框内普通 Enter 只换行不发送；Ctrl+Enter / Meta+Enter 才发送", () => {
+    let sends = 0;
+    const { view, root } = makeView(defaultState(), [], {
+      onEnter: () => {
+        sends += 1;
+      },
+    });
+    lowerInput(root, DIALOGUE).onclick!();
+    const textarea = expandTextarea(root);
+    textarea.value = "第一行";
+    textarea.oninput!();
+
+    const plain = pressInExpand(root, "Enter").flags;
+    assert.equal(sends, 0, "普通 Enter 绝不触发 onEnter");
+    assert.equal(plain.prevented, false, "不阻止浏览器默认换行");
+    assert.equal(plain.stopped, false);
+
+    const ctrl = pressInExpand(root, "Enter", { ctrlKey: true }).flags;
+    assert.equal(sends, 1);
+    assert.equal(ctrl.prevented, true, "Ctrl+Enter 阻止换行");
+    assert.equal(ctrl.stopped, true);
+
+    const meta = pressInExpand(root, "Enter", { metaKey: true }).flags;
+    assert.equal(sends, 2, "Meta+Enter 等效");
+    assert.equal(meta.prevented, true);
+
+    const other = pressInExpand(root, "a").flags;
+    assert.equal(sends, 2);
+    assert.equal(other.prevented, false);
+    assert.equal(view.getExpandedField(), "dialogue", "未收回（发送成功才由 clearAfterSend 收回）");
+  });
+
+  it("展开中点击「内心」输入框 → 不关闭大框，直接切换标题/内容/高亮与焦点", () => {
+    const { view, root } = makeView();
+    const dialogue = lowerInput(root, DIALOGUE);
+    dialogue.value = "你好";
+    dialogue.oninput!();
+    dialogue.onclick!();
+
+    const inner = lowerInput(root, INNER);
+    inner.value = "想打个招呼";
+    inner.oninput!();
+    inner.onclick!();
+
+    const panel = expandPanel(root);
+    assert.ok(panel.classList.contains("is-open"), "切换字段不关闭大框");
+    assert.equal(panel.getAttribute("aria-hidden"), "false");
+    assert.notEqual(panel.hidden, true, "切换过程同样不隐藏大框");
+    assert.equal(panel.dataset.field, "inner", "面板切换目标同步");
+    assert.equal(view.getExpandedField(), "inner");
+    assert.equal(findByClass(root, "composer-expand-title").textContent, "内心（含意图）");
+    assert.equal(findByClass(root, "composer-expand-note").textContent, "GM 可见 · 必填");
+    assert.equal(expandTextarea(root).placeholder, INNER);
+    assert.equal(expandTextarea(root).value, "想打个招呼");
+    assert.equal(expandCount(root), "5 字");
+    assert.ok(blockWrapOf(root, INNER).classList.contains("is-expanding"));
+    assert.ok(!blockWrapOf(root, DIALOGUE).classList.contains("is-expanding"), "旧块高亮移除");
+    assert.equal(expandTextarea(root).focused, true);
+
+    // 切走前大框里的编辑落回原字段；切回台词时载入台词自己的内容
+    const textarea = expandTextarea(root);
+    textarea.value = "换个说法";
+    textarea.oninput!();
+    assert.equal(inner.value, "换个说法");
+    dialogue.onclick!();
+    assert.equal(view.getExpandedField(), "dialogue");
+    assert.equal(expandTextarea(root).value, "你好");
+    assert.ok(blockWrapOf(root, DIALOGUE).classList.contains("is-expanding"));
+  });
+
+  it("右下角收回按钮与 Escape 收起大框，焦点回原下方输入框", () => {
+    const { view, root } = makeView();
+    const dialogue = lowerInput(root, DIALOGUE);
+    dialogue.onclick!();
+    dialogue.focused = false; // 焦点已在大框
+
+    const collapse = findByClass(root, "composer-expand-collapse");
+    assert.equal(collapse.title, "收回大输入框");
+    assert.equal(collapse.getAttribute("aria-label"), "收回大输入框");
+    assert.ok(walk(collapse).some((n) => n.getAttribute("data-icon") === "arrow-down"), "内含 arrow-down 图标");
+    collapse.onclick!();
+
+    const closed = expandPanel(root);
+    assert.equal(closed.classList.contains("is-open"), false);
+    assert.equal(closed.getAttribute("aria-hidden"), "true");
+    assert.notEqual(closed.hidden, true, "收回只摘 is-open，不靠 hidden 掐断过渡");
+    assert.equal(root.classList.contains("has-expanded-input"), false);
+    assert.equal(view.getExpandedField(), null);
+    assert.equal(blockWrapOf(root, DIALOGUE).classList.contains("is-expanding"), false);
+    assert.equal(dialogue.focused, true, "焦点回到原触发的下方输入框");
+    assert.equal(expandTextarea(root).value, "");
+
+    // Escape 同样收起，且阻止冒泡
+    dialogue.onclick!();
+    assert.equal(view.getExpandedField(), "dialogue");
+    const esc = pressInExpand(root, "Escape").flags;
+    assert.equal(esc.prevented, true);
+    assert.equal(esc.stopped, true);
+    assert.equal(view.getExpandedField(), null);
+    assert.equal(expandPanel(root).classList.contains("is-open"), false);
+    assert.equal(expandPanel(root).getAttribute("aria-hidden"), "true");
+  });
+
+  it("收回后大框仍在布局中、可再次展开：is-open 与 aria-hidden 双向切换", () => {
+    const { view, root } = makeView();
+    const panel = expandPanel(root);
+    const dialogue = lowerInput(root, DIALOGUE);
+
+    assert.equal(panel.getAttribute("aria-hidden"), "true");
+    assert.notEqual(panel.hidden, true, "初始就留在布局里");
+
+    dialogue.onclick!();
+    assert.ok(panel.classList.contains("is-open"));
+    assert.equal(panel.getAttribute("aria-hidden"), "false");
+    assert.equal(panel.dataset.field, "dialogue");
+
+    view.collapseExpand();
+    assert.equal(panel.classList.contains("is-open"), false);
+    assert.equal(panel.getAttribute("aria-hidden"), "true");
+    assert.notEqual(panel.hidden, true, "收回不移出文档流，过渡可以播完");
+    assert.equal(panel.dataset.field, undefined, "收起后清掉面板目标");
+
+    dialogue.onclick!();
+    assert.ok(panel.classList.contains("is-open"), "重新展开复用同一节点");
+    assert.equal(panel.getAttribute("aria-hidden"), "false");
+    assert.equal(root.children[0], panel, "节点位置不变");
+  });
+
+  it("clearAfterSend / resetTransient / 切模式 自动收回大框", () => {
+    const { view, root } = makeView();
+    const dialogue = lowerInput(root, DIALOGUE);
+
+    dialogue.onclick!();
+    view.clearAfterSend();
+    assert.equal(view.getExpandedField(), null, "发送后收回");
+    assert.equal(expandPanel(root).classList.contains("is-open"), false);
+    assert.equal(expandPanel(root).getAttribute("aria-hidden"), "true");
+    assert.notEqual(expandPanel(root).hidden, true);
+
+    dialogue.onclick!();
+    view.resetTransient();
+    assert.equal(view.getExpandedField(), null, "会话重置收回");
+
+    dialogue.onclick!();
+    findButton(root, "上帝").onclick!();
+    assert.equal(view.getMode(), "god");
+    assert.equal(view.getExpandedField(), null, "主控 → 上帝收回");
+    assert.equal(expandPanel(root).classList.contains("is-open"), false);
+    assert.equal(expandPanel(root).getAttribute("aria-hidden"), "true");
+
+    lowerInput(root, GOD).onclick!();
+    assert.equal(view.getExpandedField(), "god");
+    findButton(root, "主控").onclick!();
+    assert.equal(view.getExpandedField(), null, "上帝 → 主控收回");
+  });
+
+  it("上帝模式点击上帝指令框同样上弹；Ctrl+Enter 触发 onDirective 并收回", () => {
+    const directives: { mode: string; text: string; key: string }[] = [];
+    const { view, root } = makeView(defaultState(), [], {
+      onDirective: (mode, text, key) => {
+        directives.push({ mode, text, key });
+      },
+    });
+    findButton(root, "上帝").onclick!();
+    const god = lowerInput(root, GOD);
+    god.value = "让天降暴雨";
+    god.oninput!();
+    god.onclick!();
+
+    assert.equal(view.getExpandedField(), "god");
+    assert.equal(findByClass(root, "composer-expand-title").textContent, "上帝指令");
+    assert.equal(findByClass(root, "composer-expand-note").textContent, "仅 GM 可见");
+    assert.equal(expandTextarea(root).value, "让天降暴雨");
+    assert.equal(expandCount(root), "5 字");
+    assert.ok(blockWrapOf(root, GOD).classList.contains("is-expanding"));
+
+    pressInExpand(root, "Enter");
+    assert.equal(directives.length, 0, "普通 Enter 不下发指令");
+
+    pressInExpand(root, "Enter", { ctrlKey: true });
+    assert.deepEqual(directives, [{ mode: "god", text: "让天降暴雨", key: "god" }]);
+    assert.equal(view.getExpandedField(), null, "下发后收回大框");
+
+    // 空文本的 Ctrl+Enter 不下发也不收回
+    god.value = "   ";
+    god.oninput!();
+    god.onclick!();
+    pressInExpand(root, "Enter", { ctrlKey: true });
+    assert.equal(directives.length, 1);
+    assert.equal(view.getExpandedField(), "god");
+  });
+
+  it("expandField / collapseExpand 公开方法；禁用态与未知字段不展开", () => {
+    const { view, root } = makeView();
+    assert.equal(view.getExpandedField(), null);
+    assert.equal(view.expandField("action"), true);
+    assert.equal(view.getExpandedField(), "action");
+    assert.equal(findByClass(root, "composer-expand-title").textContent, "行动");
+    assert.equal(expandTextarea(root).placeholder, ACTION);
+
+    view.collapseExpand();
+    assert.equal(view.getExpandedField(), null);
+    assert.equal(expandPanel(root).classList.contains("is-open"), false);
+    assert.equal(expandPanel(root).getAttribute("aria-hidden"), "true");
+    assert.notEqual(expandPanel(root).hidden, true);
+    assert.equal(view.expandField("nope"), false, "未知字段不展开");
+    assert.equal(expandPanel(root).classList.contains("is-open"), false);
+
+    // 禁用（流式在途 / 非玩家位）时点击与 expandField 都不弹
+    view.setEnabled(false);
+    lowerInput(root, DIALOGUE).onclick!();
+    assert.equal(expandPanel(root).classList.contains("is-open"), false);
+    assert.equal(expandPanel(root).getAttribute("aria-hidden"), "true");
+    assert.equal(view.expandField("dialogue"), false);
+
+    // 解禁后恢复可展开
+    view.setEnabled(true);
+    assert.equal(view.expandField("dialogue"), true);
+    assert.ok(expandPanel(root).classList.contains("is-open"));
+    assert.equal(expandPanel(root).getAttribute("aria-hidden"), "false");
   });
 });

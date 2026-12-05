@@ -162,6 +162,16 @@ const THEME_CORE_TOKENS = [
 
 const THEMES = ["light", "dark"] as const;
 
+/** 资源条语义令牌：亮/暗两套主题都必须成对提供（HP/低血/MP/SP/默认/轨道）。 */
+const RESOURCE_TOKENS = [
+  "--of-res-track",
+  "--of-res-hp",
+  "--of-res-hp-low",
+  "--of-res-mp",
+  "--of-res-sp",
+  "--of-res-default",
+];
+
 function readWebFile(name: string): string {
   return fs.readFileSync(path.join(WEB_DIR, name), "utf8");
 }
@@ -315,6 +325,29 @@ describe("明暗双主题色板", () => {
       "兜底块必须只作用于未显式选择亮色的根元素，并重定义背景色",
     );
   });
+
+  it("6 个资源条令牌在 :root、系统暗色兜底与亮/暗主题块中成对存在", () => {
+    const css = readWebFile("tokens.css");
+    const stripped = stripComments(css);
+
+    const rootBlock = cssBlock(stripped, ":root {");
+    const mediaBlock = stripped.slice(stripped.indexOf("@media (prefers-color-scheme: dark)"));
+    for (const token of RESOURCE_TOKENS) {
+      assert.match(rootBlock, new RegExp(`${escapeRegExp(token)}\\s*:`), `:root 缺少 ${token}`);
+      assert.match(mediaBlock, new RegExp(`${escapeRegExp(token)}\\s*:`), `系统暗色兜底缺少 ${token}`);
+    }
+
+    for (const theme of THEMES) {
+      const block = themeBlock(css, theme);
+      for (const token of RESOURCE_TOKENS) {
+        assert.match(
+          block,
+          new RegExp(`${escapeRegExp(token)}\\s*:`),
+          `[data-theme="${theme}"] 缺少资源条令牌 ${token}`,
+        );
+      }
+    }
+  });
 });
 
 describe("index.html 装配契约", () => {
@@ -414,5 +447,58 @@ describe("应用壳样式契约", () => {
     assert.match(drawer, /\.app-shell\.is-drawer-open #side\s*\{[^}]*transform:\s*translateX\(0\)/);
     assert.match(drawer, /\.shell-menu-btn\s*\{[^}]*display:\s*flex/);
     assert.match(drawer, /\.app-shell\.is-drawer-open \.shell-backdrop\s*\{[^}]*display:\s*block/);
+  });
+});
+
+describe("前端通用组件导入契约（防纯 JS 漏导）", () => {
+  function listJsFiles(dir = WEB_DIR, prefix = ""): string[] {
+    const out: string[] = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...listJsFiles(full, rel));
+      else if (entry.isFile() && entry.name.endsWith(".js")) out.push(rel);
+    }
+    return out.sort();
+  }
+
+  function stripJsComments(source: string): string {
+    return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  }
+
+  it("web/ 下调用 web/ui/ 通用工厂的 JS 文件均已显式导入或局部声明", () => {
+    const uiFiles = listJsFiles().filter((file) => file.startsWith("ui/") && file !== "ui/index.js");
+    const uiFactories = new Set<string>();
+    for (const file of uiFiles) {
+      const code = stripJsComments(readWebFile(file));
+      for (const match of code.matchAll(/export\s+function\s+(create[A-Z]\w*)\b/g)) {
+        if (match[1]) uiFactories.add(match[1]);
+      }
+    }
+    assert.ok(uiFactories.has("createModal"), "应识别出 web/ui 导出的 createModal");
+
+    const consumers = listJsFiles().filter((file) => !file.startsWith("ui/"));
+    for (const file of consumers) {
+      const code = stripJsComments(readWebFile(file));
+      const imported = new Set<string>();
+      for (const match of code.matchAll(/import\s*\{([^}]+)\}\s*from\s*["'][^"']+["']/g)) {
+        const block = match[1] ?? "";
+        for (const part of block.split(",")) {
+          const trimmed = part.trim();
+          if (!trimmed) continue;
+          const alias = trimmed.split(/\s+as\s+/).pop()?.trim();
+          if (alias) imported.add(alias);
+        }
+      }
+      for (const match of code.matchAll(/(?:function|const|let|var)\s+(create[A-Z]\w*)\b/g)) {
+        if (match[1]) imported.add(match[1]);
+      }
+      for (const name of uiFactories) {
+        const callPattern = new RegExp(`(?<!\\.)\\b${escapeRegExp(name)}\\s*\\(`);
+        if (callPattern.test(code)) {
+          assert.ok(imported.has(name), `${file} 调用了 ${name}() 但未导入或声明`);
+        }
+      }
+    }
   });
 });

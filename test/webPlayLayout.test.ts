@@ -5,7 +5,7 @@
  * - 顶部状态横幅的八级优先级派生与流区空态判定；
  * - 流区空态挂载/摘除、流式卡片进行中标记与技能卡；
  * - 只读侧栏默认状态页、页签 active 与 aria-selected 联动、抽屉关闭钮；
- * - 状态栏来源徽记（模板 / 兜底 / 无会话）；
+ * - 游玩页侧栏状态工具条：右下角拟真/全知分段胶囊，不渲染来源徽记与模板入口；
  * - 动作面板折叠摘要随动作数与选中名变化；
  * - 升级加点 modal 的统一弹窗骨架、Esc/取消/确认幂等关闭与会话注册注销。
  */
@@ -527,44 +527,114 @@ describe("createSidePanel：默认状态页与抽屉关闭", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 状态栏来源徽记
+// 游玩页侧栏状态工具条：右下角拟真/全知分段胶囊
 // ---------------------------------------------------------------------------
 
 function makeStatusPanel(state: any, template?: any) {
+  const mode = createStatusMode({ storage: memoryStorage() });
   const panel = createStatusPanel({
     el: fakeEl,
     getState: () => state,
-    mode: createStatusMode({ storage: memoryStorage() }),
+    mode,
     ...(template !== undefined ? { getTemplate: () => template } : {}),
   });
-  return panel;
+  return { panel, mode, root: panel.root as FakeEl };
 }
 
-describe("createStatusPanel：来源徽记", () => {
-  it("无会话：徽记隐藏且无文案", () => {
-    const panel = makeStatusPanel({ runId: null });
-    const badge = findAll(panel.root, "status-source-badge")[0];
-    assert.ok(badge);
-    assert.equal(badge!.hidden, true);
-    assert.equal(badge!.textContent, "");
+describe("createStatusPanel：游玩页侧栏状态工具条", () => {
+  /** 侧栏右下角的视角分段胶囊。 */
+  function modeSegOf(root: FakeEl): FakeEl {
+    const found = findAll(root, "status-mode-seg")[0];
+    assert.ok(found, "侧栏应有 .status-mode-seg");
+    return found!;
+  }
+
+  /** 胶囊内的两枚按钮（拟真 / 全知）。 */
+  function modeButtonsOf(root: FakeEl): FakeEl[] {
+    return findAll(modeSegOf(root), "of-segmented__item");
+  }
+
+  it("无会话：只有吸底分段胶囊，不渲染来源徽记与模板按钮", () => {
+    const { root } = makeStatusPanel({ runId: null });
+    assert.equal(findAll(root, "status-source-badge").length, 0);
+    assert.equal(findAll(root, "status-mode-footer").length, 1);
+    assert.equal(findAll(root, "status-mode-seg").length, 1);
+    const seg = modeSegOf(root);
+    assert.equal(hasClass(seg, "of-segmented"), true);
+    assert.equal(hasClass(seg, "of-segmented--sm"), true);
+    assert.equal(seg.style["--seg-count"], "2");
+    assert.equal(seg.style["--seg-index"], "1", "无玩家角色：滑块停在全知");
+    assert.equal(hasClass(seg.children[0]!, "of-segmented__thumb"), true);
+    const [realistic, omniscient] = modeButtonsOf(root) as [FakeEl, FakeEl];
+    assert.deepEqual([realistic.textContent, omniscient.textContent], ["拟真", "全知"]);
+    assert.equal(realistic.disabled, true, "无玩家角色时拟真不可用");
+    assert.equal(hasClass(omniscient, "is-active"), true);
+    assert.equal(findAll(root, "status-hint")[0]!.hidden, false);
+    const buttonTexts = walk(root)
+      .filter((node) => node.tag === "button")
+      .map((node) => node.textContent);
+    assert.equal(buttonTexts.includes("模板"), false);
   });
 
-  it("有会话无模板：显示「兜底」且不带强调类", () => {
-    const panel = makeStatusPanel(SIDEBAR_STATE);
-    const badge = findAll(panel.root, "status-source-badge")[0];
-    assert.ok(badge);
-    assert.equal(badge!.hidden, false);
-    assert.equal(badge!.textContent, "兜底");
-    assert.equal(hasClass(badge!, "is-template"), false);
+  it("有会话：胶囊默认拟真，点击按钮切换并同步滑块序号", () => {
+    const { root, mode } = makeStatusPanel(SIDEBAR_STATE);
+    assert.equal(findAll(root, "status-source-badge").length, 0);
+    const [realistic, omniscient] = modeButtonsOf(root) as [FakeEl, FakeEl];
+    assert.equal(realistic.disabled, false);
+    assert.equal(realistic.getAttribute("role"), "radio");
+    assert.equal(mode.get(), "realistic");
+    assert.equal(realistic.getAttribute("aria-checked"), "true");
+    assert.equal(modeSegOf(root).style["--seg-index"], "0");
+
+    omniscient.onclick!();
+    assert.equal(mode.get(), "omniscient");
+    assert.equal(omniscient.getAttribute("aria-checked"), "true");
+    assert.equal(hasClass(omniscient, "is-active"), true);
+    assert.equal(modeSegOf(root).style["--seg-index"], "1");
+
+    realistic.onclick!();
+    assert.equal(mode.get(), "realistic");
+    assert.equal(realistic.getAttribute("aria-checked"), "true");
+    assert.equal(modeSegOf(root).style["--seg-index"], "0");
   });
 
-  it("模板有可见部件：显示「模板」并带 .is-template", () => {
-    const panel = makeStatusPanel(SIDEBAR_STATE, { zones: { side: [{ part: "text", text: "HP" }], bottom: [] } });
-    const badge = findAll(panel.root, "status-source-badge")[0];
-    assert.ok(badge);
-    assert.equal(badge!.hidden, false);
-    assert.equal(badge!.textContent, "模板");
-    assert.equal(hasClass(badge!, "is-template"), true);
+  it("有会话无模板：回退基线状态栏，胶囊仍在最底、无来源徽记与模板按钮", () => {
+    const { root } = makeStatusPanel(SIDEBAR_STATE);
+    const footer = findAll(root, "status-mode-footer")[0]!;
+    assert.ok(footer, "侧栏应有 .status-mode-footer");
+    assert.equal(root.children[root.children.length - 1], footer, "胶囊恒为侧栏最后一个子节点");
+    assert.equal(hasClass(footer, "status-toolbar"), true);
+    const buttonTexts = walk(root)
+      .filter((node) => node.tag === "button")
+      .map((node) => node.textContent);
+    assert.equal(buttonTexts.includes("模板"), false);
+    // CRPG 精简侧栏：世界时间条 + 紧凑角色名片，两者都是可点击的整块按钮
+    const worldBar = findAll(root, "sb-world-bar");
+    assert.equal(worldBar.length, 1);
+    assert.equal(worldBar[0]!.tag, "button");
+    assert.equal(findAll(worldBar[0]!, "sb-clock")[0]!.textContent, "1年1月1日 00:00");
+    const rosterCard = findAll(root, "sb-roster-card");
+    assert.equal(rosterCard.length, 1);
+    assert.equal(rosterCard[0]!.tag, "button");
+    assert.ok(hasClass(rosterCard[0]!, "is-player"));
+    assert.equal(hasClass(rosterCard[0]!, "sb-char-card"), false);
+  });
+
+  it("模板有可见部件：模板替换基线树，胶囊仍吸底在最后", () => {
+    const { root, mode } = makeStatusPanel(SIDEBAR_STATE, {
+      zones: { side: [{ part: "text", text: "HP" }], bottom: [] },
+    });
+    assert.equal(findAll(root, "status-source-badge").length, 0);
+    const parts = findAll(root, "status-text");
+    assert.equal(parts.length, 1);
+    assert.equal(parts[0]!.textContent, "HP");
+    assert.equal(findAll(root, "status-tree")[0]!.style.display, "none");
+    const footer = findAll(root, "status-mode-footer")[0]!;
+    assert.equal(root.children[root.children.length - 1], footer, "模板部件插在胶囊之前");
+    const partsBox = findAll(root, "status-parts")[0]!;
+    assert.ok(root.children.indexOf(partsBox) < root.children.indexOf(footer), "胶囊在部件之后");
+    modeButtonsOf(root)[1]!.onclick!();
+    assert.equal(mode.get(), "omniscient");
   });
 });
 
@@ -658,6 +728,12 @@ describe("createActionsPanel：浮层内嵌形态", () => {
     const status = findAll(root, "actions-popover-status")[0]!;
     assert.equal(title.textContent, "动作");
     assert.match(status.textContent, /选择一条动作/);
+    const head = findAll(root, "actions-popover-head")[0]!;
+    const headRow = findAll(root, "actions-popover-head-row")[0]!;
+    assert.equal(head.children[0], headRow, "标题行在说明行之上");
+    assert.equal(headRow.children[0], title, "标题在左");
+    assert.equal(findAll(root, "actions-popover-note")[0]!.textContent, "未选择");
+    assert.equal(root.children[1], findAll(root, "actions-body")[0], "列表体在头部之后");
 
     view.setActions([
       { name: "观察", description: "看四周", group: false },
@@ -700,6 +776,8 @@ describe("createActionsPanel：浮层内嵌形态", () => {
     radio!.checked = true;
     radio!.onchange!();
     assert.deepEqual(calls, [true]);
+    assert.equal(findAll(root, "actions-popover-clear")[0]!.textContent, "清除选择");
+    assert.equal(findAll(root, "actions-popover-note").length, 0, "选中后右侧换成清除钮");
 
     const select = walk(root).find((node) => node.tag === "select");
     select!.value = "C1";
@@ -711,6 +789,8 @@ describe("createActionsPanel：浮层内嵌形态", () => {
     assert.equal(view.hasSelection(), false);
     assert.equal(calls.at(-1), false);
     assert.equal(findAll(root, "actions-popover-title")[0]!.textContent, "动作（1）");
+    assert.equal(findAll(root, "actions-popover-clear").length, 0);
+    assert.equal(findAll(root, "actions-popover-note")[0]!.textContent, "未选择");
     assert.equal(walk(root).some((node) => node.tag === "button" && node.textContent === "清除动作选择"), false);
   });
 });

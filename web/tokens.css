@@ -119,6 +119,14 @@
   --of-danger-bg: rgba(201, 55, 72, 0.08);
   --of-danger-border: #efc0c6;
 
+  /* ---- 资源条（HP / MP / SP / 默认 / 轨道） ---- */
+  --of-res-track: #e6e9ef;
+  --of-res-hp: #2e8b57;
+  --of-res-hp-low: #d63d4e;
+  --of-res-mp: #2563eb;
+  --of-res-sp: #d97706;
+  --of-res-default: #7c3aed;
+
   /* ---- 领域角色色与极淡角色微底纹 ---- */
   --of-role-player: #2e7d52;
   --of-role-player-muted: #527a63;
@@ -212,6 +220,14 @@
     --of-danger: #f28b95;
     --of-danger-bg: rgba(242, 139, 149, 0.10);
     --of-danger-border: #5e3338;
+
+    /* ---- 资源条（HP / MP / SP / 默认 / 轨道） ---- */
+    --of-res-track: #252a34;
+    --of-res-hp: #4cc38a;
+    --of-res-hp-low: #f26d7d;
+    --of-res-mp: #60a5fa;
+    --of-res-sp: #f0b45f;
+    --of-res-default: #a78bfa;
 
     /* ---- 领域角色色与 6% 角色微底纹 ---- */
     --of-role-player: #86d3a5;
@@ -307,6 +323,14 @@
   --of-danger-bg: rgba(201, 55, 72, 0.08);
   --of-danger-border: #efc0c6;
 
+  /* ---- 资源条（HP / MP / SP / 默认 / 轨道） ---- */
+  --of-res-track: #e6e9ef;
+  --of-res-hp: #2e8b57;
+  --of-res-hp-low: #d63d4e;
+  --of-res-mp: #2563eb;
+  --of-res-sp: #d97706;
+  --of-res-default: #7c3aed;
+
   /* ---- 领域角色色与极淡角色微底纹 ---- */
   --of-role-player: #2e7d52;
   --of-role-player-muted: #527a63;
@@ -399,6 +423,14 @@
   --of-danger: #f28b95;
   --of-danger-bg: rgba(242, 139, 149, 0.10);
   --of-danger-border: #5e3338;
+
+  /* ---- 资源条（HP / MP / SP / 默认 / 轨道） ---- */
+  --of-res-track: #252a34;
+  --of-res-hp: #4cc38a;
+  --of-res-hp-low: #f26d7d;
+  --of-res-mp: #60a5fa;
+  --of-res-sp: #f0b45f;
+  --of-res-default: #a78bfa;
 
   /* ---- 领域角色色与 6% 角色微底纹 ---- */
   --of-role-player: #86d3a5;
