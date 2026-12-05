@@ -1,0 +1,294 @@
+/**
+ * 前端样式令牌契约（contract 层：读盘校验 web/ 静态文件）。
+ *
+ * 钉死三件事：设计令牌只在 tokens.css 定义、其余样式只引用 var(--of-*)；
+ * index.html 按 tokens → components → style 顺序装三层样式；
+ * 应用壳布局与冻结的状态栏/通用组件类名都有落点。
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
+
+const COLOR_HEX = /#[0-9a-fA-F]{3,8}\b/g;
+const COLOR_FUNCTIONAL = /\b(?:rgb|rgba|hsl|hsla)\s*\(/g;
+
+/** 23 个冻结状态栏类名（模板部件与宿主共用；改名视为破坏契约）。 */
+const STATUS_CLASSES = [
+  "status-zone",
+  "status-zone-side",
+  "status-zone-bottom",
+  "status-toolbar",
+  "status-parts",
+  "status-tree",
+  "status-empty",
+  "status-hint",
+  "status-part",
+  "status-part-menu",
+  "status-card",
+  "status-progress",
+  "status-progress-bar",
+  "status-progress-fill",
+  "status-text",
+  "status-menu",
+  "status-menu-head",
+  "status-menu-kids",
+  "status-key",
+  "status-value",
+  "status-denied",
+  "status-revealed",
+  "status-missing",
+];
+
+/** 通用组件类（components.css 提供，页面与壳共同消费）。 */
+const COMPONENT_CLASSES = [
+  "of-btn",
+  "of-modal-overlay",
+  "of-tabs",
+  "of-tree",
+  "of-table",
+  "of-empty",
+  "of-error",
+  "of-loading",
+];
+
+/** tokens.css 必须提供的核心令牌（背景/边框/文字/语义/角色/间距/圆角/字体/阴影/层级/布局与状态栏参数）。 */
+const REQUIRED_TOKENS = [
+  "--of-bg-canvas",
+  "--of-bg-surface",
+  "--of-bg-elevated",
+  "--of-bg-overlay",
+  "--of-bg-interactive",
+  "--of-bg-code",
+  "--of-bg-scrim",
+  "--of-border-subtle",
+  "--of-border-default",
+  "--of-border-muted",
+  "--of-border-strong",
+  "--of-border-focus",
+  "--of-text-strong",
+  "--of-text-primary",
+  "--of-text-body",
+  "--of-text-secondary",
+  "--of-text-muted",
+  "--of-text-code",
+  "--of-accent",
+  "--of-success",
+  "--of-warning",
+  "--of-danger",
+  "--of-role-player",
+  "--of-role-character",
+  "--of-role-gm",
+  "--of-role-prose",
+  "--of-role-incident",
+  "--of-role-skill",
+  "--of-space-1",
+  "--of-space-2",
+  "--of-space-3",
+  "--of-space-4",
+  "--of-space-5",
+  "--of-space-6",
+  "--of-radius-sm",
+  "--of-radius-md",
+  "--of-radius-lg",
+  "--of-radius-pill",
+  "--of-font-sans",
+  "--of-font-mono",
+  "--of-shadow-sm",
+  "--of-shadow-md",
+  "--of-shadow-lg",
+  "--of-z-drawer",
+  "--of-z-modal",
+  "--of-z-toast",
+  "--of-nav-width",
+  "--of-nav-width-collapsed",
+  "--of-topbar-height",
+  "--of-side-width",
+  "--of-side-width-md",
+  "--of-status-blur",
+  "--of-status-bottom-max-h",
+  "--of-status-bar-width",
+  "--of-status-bar-height",
+];
+
+function readWebFile(name: string): string {
+  return fs.readFileSync(path.join(WEB_DIR, name), "utf8");
+}
+
+/** 递归列出 web/ 下的 .css 相对路径（"a/b.css"，正斜杠）。 */
+function listCssFiles(dir = WEB_DIR, prefix = ""): string[] {
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) files.push(...listCssFiles(path.join(dir, entry.name), relative));
+    else if (entry.name.endsWith(".css")) files.push(relative);
+  }
+  return files.sort();
+}
+
+function stripComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, " ");
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** 某类名作为独立 token 出现在样式表中（避免 .status-zone 误命中 .status-zone-bottom）。 */
+function hasClass(css: string, className: string): boolean {
+  return new RegExp(`\\.${escapeRegExp(className)}(?![\\w-])`).test(css);
+}
+
+function colorLiterals(text: string): string[] {
+  return [...text.matchAll(COLOR_HEX), ...text.matchAll(COLOR_FUNCTIONAL)].map((match) => match[0]);
+}
+
+describe("设计令牌单一出处", () => {
+  it("web/tokens.css 存在且包含核心 --of-* 令牌集合", () => {
+    const files = listCssFiles();
+    assert.ok(files.includes("tokens.css"), `web/ 下未找到 tokens.css：${files.join(", ")}`);
+
+    const tokens = readWebFile("tokens.css");
+    assert.match(tokens, /:root\s*\{/, "tokens.css 必须有 :root 定义块");
+    for (const token of REQUIRED_TOKENS) {
+      assert.match(tokens, new RegExp(`${escapeRegExp(token)}\\s*:`), `缺少令牌 ${token}`);
+    }
+  });
+
+  it("除 tokens.css 外，所有 CSS 剥离注释后零裸色值", () => {
+    const others = listCssFiles().filter((file) => file !== "tokens.css");
+    assert.ok(others.includes("style.css"), "style.css 必须参与扫描");
+    assert.ok(others.includes("components.css"), "components.css 必须参与扫描");
+
+    for (const file of others) {
+      const stripped = stripComments(readWebFile(file));
+      const found = colorLiterals(stripped);
+      assert.deepEqual(found, [], `${file} 残留裸色值：${found.join(", ")}`);
+    }
+  });
+
+  it("除 tokens.css 外，注释里也不写裸色值（防静态扫描误报）", () => {
+    for (const file of listCssFiles().filter((name) => name !== "tokens.css")) {
+      const raw = readWebFile(file);
+      assert.deepEqual(colorLiterals(raw), [], `${file} 注释含裸色值`);
+    }
+  });
+
+  it("样式只引用 tokens.css 已定义的令牌", () => {
+    const defined = new Set(
+      [...readWebFile("tokens.css").matchAll(/(--of-[a-z0-9-]+)\s*:/g)].map((match) => match[1]),
+    );
+    assert.ok(defined.size > 0);
+
+    for (const file of listCssFiles()) {
+      const css = readWebFile(file);
+      for (const match of css.matchAll(/var\((--of-[a-z0-9-]+)\)/g)) {
+        const token = match[1];
+        assert.ok(token !== undefined && defined.has(token), `${file} 引用了未定义令牌 ${token}`);
+      }
+    }
+  });
+});
+
+describe("index.html 装配契约", () => {
+  it("三层样式按 tokens → components → style 顺序加载", () => {
+    const html = readWebFile("index.html");
+    const hrefs = [...html.matchAll(/<link[^>]*rel="stylesheet"[^>]*href="([^"]+)"/g)]
+      .map((match) => match[1])
+      .filter((href): href is string => href !== undefined);
+    assert.deepEqual(hrefs, ["tokens.css", "components.css", "style.css"]);
+  });
+
+  it("body 只留应用挂载点与入口脚本（壳由 app.js 装配）", () => {
+    const html = readWebFile("index.html");
+    assert.match(html, /<div id="app"><\/div>/);
+    assert.match(html, /<script type="module" src="app\.js"><\/script>/);
+    assert.doesNotMatch(html, /id="side"/, "导航由 createAppShell 生成，不写在 HTML");
+    assert.doesNotMatch(html, /id="content"/, "内容宿主由 createAppShell 生成，不写在 HTML");
+    assert.equal([...html.matchAll(/<link /g)].length, 3);
+  });
+});
+
+describe("样式类名契约", () => {
+  it("23 个冻结状态栏类名均有样式定义", () => {
+    const css = stripComments(`${readWebFile("components.css")}\n${readWebFile("style.css")}`);
+    for (const className of STATUS_CLASSES) {
+      assert.ok(hasClass(css, className), `缺少状态栏类 .${className}`);
+    }
+    assert.equal(STATUS_CLASSES.length, 23);
+  });
+
+  it("通用组件类在 components.css 中齐全", () => {
+    const css = stripComments(readWebFile("components.css"));
+    for (const className of COMPONENT_CLASSES) {
+      assert.ok(hasClass(css, className), `缺少通用组件类 .${className}`);
+    }
+  });
+
+  it("状态栏参数走令牌：底部区滚动、遮挡模糊、进度条尺寸", () => {
+    const css = readWebFile("style.css");
+    assert.match(
+      css,
+      /\.status-zone-bottom\s*\{[^}]*max-height:\s*var\(--of-status-bottom-max-h\)/,
+      "底部状态区必须限高",
+    );
+    assert.match(
+      css,
+      /\.status-zone-bottom\s*\{[^}]*overflow-y:\s*auto/,
+      "底部状态区必须可滚动",
+    );
+    assert.match(css, /\.status-denied\s*\{[^}]*filter:\s*blur\(var\(--of-status-blur\)\)/);
+    assert.match(css, /\.status-progress-bar\s*\{[^}]*width:\s*var\(--of-status-bar-width\)/);
+    assert.match(css, /\.status-progress-bar\s*\{[^}]*height:\s*var\(--of-status-bar-height\)/);
+  });
+});
+
+describe("应用壳样式契约", () => {
+  const css = readWebFile("style.css");
+
+  it("全视口骨架与主列布局", () => {
+    assert.match(css, /html,\s*body,\s*#app\s*\{[^}]*height:\s*100%[^}]*margin:\s*0/);
+    assert.match(css, /\.app-shell\s*\{[^}]*display:\s*flex[^}]*overflow:\s*hidden/);
+    assert.match(css, /#shell-main\.shell-main\s*\{[^}]*flex:\s*1[^}]*min-width:\s*0/);
+  });
+
+  it("导航宽度、折叠收窄与顶栏高度走令牌", () => {
+    assert.match(css, /#side\.shell-nav\s*\{[^}]*width:\s*var\(--of-nav-width\)/);
+    assert.match(
+      css,
+      /\.app-shell\.is-nav-collapsed #side\s*\{[^}]*width:\s*var\(--of-nav-width-collapsed\)/,
+    );
+    assert.match(css, /#topbar\.shell-topbar\s*\{[^}]*height:\s*var\(--of-topbar-height\)/);
+    assert.match(
+      css,
+      /#content\.shell-content\s*\{[^}]*padding:\s*var\(--of-space-4\)\s+var\(--of-space-5\)/,
+    );
+    assert.match(css, /#content\.content-play\s*\{[^}]*overflow:\s*hidden/);
+  });
+
+  it("折叠态隐藏长文案、显示短标", () => {
+    assert.match(css, /\.app-shell\.is-nav-collapsed \.shell-nav-label[^{]*\{[^}]*display:\s*none/);
+    assert.match(css, /\.app-shell\.is-nav-collapsed \.shell-brand-full[^{]*\{[^}]*display:\s*none/);
+    assert.match(
+      css,
+      /\.app-shell\.is-nav-collapsed \.shell-nav-short[^{]*\{[^}]*display:\s*(?:block|inline)/,
+    );
+  });
+
+  it("1279px 断点收窄侧栏，899px 断点转抽屉", () => {
+    const narrow = css.slice(css.indexOf("@media (max-width: 1279px)"));
+    assert.match(narrow, /@media \(max-width: 1279px\)\s*\{\s*#sidepanel\s*\{\s*width:\s*var\(--of-side-width-md\)/);
+    assert.match(css, /@media \(max-width: 899px\)/);
+
+    const drawer = css.slice(css.indexOf("@media (max-width: 899px)"));
+    assert.match(drawer, /#side\.shell-nav\s*\{[^}]*position:\s*fixed/);
+    assert.match(drawer, /#side\.shell-nav\s*\{[^}]*z-index:\s*var\(--of-z-drawer\)/);
+    assert.match(drawer, /#side\.shell-nav\s*\{[^}]*transform:\s*translateX\(-100%\)/);
+    assert.match(drawer, /\.app-shell\.is-drawer-open #side\s*\{[^}]*transform:\s*translateX\(0\)/);
+    assert.match(drawer, /\.shell-menu-btn\s*\{[^}]*display:\s*flex/);
+    assert.match(drawer, /\.app-shell\.is-drawer-open \.shell-backdrop\s*\{[^}]*display:\s*block/);
+  });
+});

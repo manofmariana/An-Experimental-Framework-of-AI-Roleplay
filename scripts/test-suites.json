@@ -53,7 +53,9 @@
     "test/effectsScan.test.ts",
     "test/systemChar.test.ts",
     "test/progression.test.ts",
-    "test/statusBarTemplate.test.ts"
+    "test/statusBarTemplate.test.ts",
+    "test/webUiComponents.test.ts",
+    "test/webShell.test.ts"
   ],
   "contract": [
     "test/template.test.ts",
@@ -79,7 +81,8 @@
     "test/userResourceRepos.test.ts",
     "test/configMigration.test.ts",
     "test/serverConfig.test.ts",
-    "test/statusBarFile.test.ts"
+    "test/statusBarFile.test.ts",
+    "test/webCssTokensContract.test.ts"
   ],
   "application": [
     "test/loopSchedule.test.ts",

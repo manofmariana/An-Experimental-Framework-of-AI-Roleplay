@@ -1,0 +1,136 @@
+/*
+ * 设计令牌：全站色彩、间距、圆角、字体、阴影、层级与布局参数的唯一出处。
+ * 其它样式文件只引用 --of-* 自定义属性，不写裸色值。
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* ---- 背景层级 ---- */
+  --of-bg-canvas: #101318;
+  --of-bg-surface: #14171c;
+  --of-bg-elevated: #161a20;
+  --of-bg-overlay: #1c2129;
+  --of-bg-interactive: #24303d;
+  --of-bg-interactive-hover: #2c3b4b;
+  --of-bg-interactive-active: #1f2630;
+  --of-bg-accent-subtle: #1d2632;
+  --of-bg-code: #0d1217;
+  --of-bg-selected: #1d1a13;
+  --of-bg-panel-subtle: #151a21;
+  --of-bg-panel-deep: #11171d;
+  --of-bg-hover-row: #1b222c;
+  --of-bg-scrim: rgba(0, 0, 0, 0.6);
+
+  /* ---- 边框层级 ---- */
+  --of-border-subtle: #1c222b;
+  --of-border-default: #262c36;
+  --of-border-muted: #232a34;
+  --of-border-input: #2b323d;
+  --of-border-strong: #334155;
+  --of-border-panel: #2f3b47;
+  --of-border-focus: #5b9dd9;
+  --of-border-accent: #3a6ea5;
+  --of-border-chip: #3d5a80;
+
+  /* ---- 文字层级 ---- */
+  --of-text-strong: #f2f4f8;
+  --of-text-primary: #d7dce2;
+  --of-text-heading: #dbe2ea;
+  --of-text-body: #c8cfd8;
+  --of-text-secondary: #9aa3af;
+  --of-text-muted: #7a828d;
+  --of-text-faint: #646b76;
+  --of-text-dim: #5f6672;
+  --of-text-code: #8fb8dd;
+  --of-text-warm: #e8d2a8;
+
+  /* ---- 语义状态 ---- */
+  --of-accent: #5b9dd9;
+  --of-accent-soft: #8fb8dd;
+  --of-accent-border: #2f4a63;
+  --of-success: #98c379;
+  --of-success-bg: rgba(152, 195, 121, 0.14);
+  --of-success-border: #3d5c33;
+  --of-warning: #d9a05b;
+  --of-warning-bg: rgba(217, 160, 91, 0.14);
+  --of-warning-border: #6b5322;
+  --of-danger: #e06c75;
+  --of-danger-bg: #3b2222;
+  --of-danger-border: #6e3b3b;
+
+  /* ---- 领域角色色 ---- */
+  --of-role-player: #a8c69f;
+  --of-role-player-muted: #7a8a72;
+  --of-role-character: #3fb6a8;
+  --of-role-character-text: #5ecfc2;
+  --of-role-gm: #d9a05b;
+  --of-role-gm-text: #e0b273;
+  --of-role-prose: #8b93a0;
+  --of-role-prose-text: #c8cfd8;
+  --of-role-incident: #b05050;
+  --of-role-incident-text: #d08080;
+  --of-role-skill: #9b87d4;
+  --of-role-skill-text: #b8a8e8;
+
+  /* ---- 间距（4px 步进） ---- */
+  --of-space-1: 4px;
+  --of-space-2: 8px;
+  --of-space-3: 12px;
+  --of-space-4: 16px;
+  --of-space-5: 20px;
+  --of-space-6: 24px;
+  --of-space-8: 32px;
+
+  /* ---- 圆角 ---- */
+  --of-radius-xs: 3px;
+  --of-radius-sm: 4px;
+  --of-radius-md: 6px;
+  --of-radius-lg: 8px;
+  --of-radius-pill: 999px;
+
+  /* ---- 字体、字号与行高 ---- */
+  --of-font-sans: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  --of-font-mono: Consolas, ui-monospace, SFMono-Regular, monospace;
+  --of-text-2xs: 10.5px;
+  --of-text-xs: 11.5px;
+  --of-text-sm: 12.5px;
+  --of-text-base: 14px;
+  --of-text-prose: 15px;
+  --of-text-lg: 16px;
+  --of-text-xl: 18px;
+  --of-leading-tight: 1.3;
+  --of-leading-base: 1.55;
+  --of-leading-prose: 1.9;
+
+  /* ---- 阴影 ---- */
+  --of-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --of-shadow-md: 0 6px 18px rgba(0, 0, 0, 0.45);
+  --of-shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.6);
+
+  /* ---- 层级 ---- */
+  --of-z-base: 0;
+  --of-z-sticky: 10;
+  --of-z-drawer: 40;
+  --of-z-dropdown: 60;
+  --of-z-modal: 100;
+  --of-z-toast: 120;
+  --of-z-overlay: 140;
+
+  /* ---- 布局与状态栏参数 ---- */
+  --of-nav-width: 180px;
+  --of-nav-width-collapsed: 52px;
+  --of-topbar-height: 44px;
+  --of-side-width: 320px;
+  --of-side-width-md: 280px;
+  --of-status-blur: 5px;
+  --of-status-bottom-max-h: 96px;
+  --of-status-bar-width: 120px;
+  --of-status-bar-height: 8px;
+}
+
+/* 全站统一键盘焦点轮廓；鼠标点击不显示。 */
+:focus-visible {
+  outline: 2px solid var(--of-border-focus);
+  outline-offset: 2px;
+}

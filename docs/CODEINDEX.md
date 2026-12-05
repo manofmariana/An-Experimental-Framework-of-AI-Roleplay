@@ -179,11 +179,17 @@
 
 ## web/（无构建 Vanilla ESM 前端）
 
-`index.html` / `style.css` 为静态骨架；各 `.js` 旁的 `.d.ts` 是供 TS 测试 import 的类型声明（与对应 `.js` 同源），不单列。
+`index.html` / `tokens.css`（设计令牌唯一色彩出处）/ `components.css`（通用组件 `.of-*` 样式）/ `style.css`（应用壳与页面布局样式）为静态骨架；各 `.js` 旁的 `.d.ts` 是供 TS 测试 import 的类型声明（与对应 `.js` 同源），不单列。
 
 | 路径 | 职责 | IO | 依赖方向 |
 |---|---|---|---|
-| `app.js` | 前端入口：页签路由（游玩页常驻不销毁，其余页每次激活重渲染）+ 路由 epoch 守卫（快速切页时旧页晚到渲染/错误丢弃）+ 共享 fetch 助手 `api`（解 envelope、支持 AbortSignal、失败抛带 code 的 Error）+ `el` 构造 | fetch（api）；DOM | → pages/* |
+| `app.js` | 前端入口：挂载应用壳（`shell.js`）+ 页签路由（游玩页常驻不销毁，其余页每次激活重渲染，加载态/错误态用 `ui/`）+ 路由 epoch 守卫（快速切页时旧页晚到渲染/错误丢弃）+ 订阅游玩页会话状态同步全局顶栏 + 共享 fetch 助手 `api`（解 envelope、支持 AbortSignal、失败抛带 code 的 Error）+ `el` 构造 | fetch（api）；DOM | → shell / ui/* / pages/* |
+| `shell.js` | 应用壳视图与状态派生：可折叠左侧导航 `#side`（折叠态 localStorage 持久化、窄屏抽屉 + 遮罩）、全局顶栏 `#topbar`（当前页标题 + 会话身份/WS 连接态/忙碌与暂停态徽章）、内容区 `#content`（游玩页 `.content-play` 锁内部滚动）及纯函数 `deriveShellStatus`；`el`/`storage`/`onNavigate` 注入，import 期零副作用（`shell.d.ts` 供 TS 测试） | localStorage（注入） | → ui/* / session-store（仅常量语义） |
+| `ui/primitives.js` | 通用基础组件纯工厂（无页面依赖、`el` 注入、import 期零副作用）：按钮 `createButton`、输入 `createInput`（text/password/number/textarea）、选择 `createSelect`、进度条 `createProgressBar`、徽章 `createBadge`（`ui/primitives.d.ts` 供 TS 测试） | 无（DOM 经注入 el） | 无依赖 |
+| `ui/navigation.js` | 通用导航组件纯工厂：页签 `createTabs`（`role="tablist"` + 方向键/Home/End 键盘导航，跳过禁用项）、树 `createTree`（层级展开/折叠记忆 + 键盘操作）（`ui/navigation.d.ts` 供 TS 测试） | 无（DOM 经注入 el） | 无依赖 |
+| `ui/overlays.js` | 通用浮层组件纯工厂：弹窗 `createModal`（`role="dialog"` / Esc 关闭 / Tab 焦点陷阱 / 恢复触发焦点 / 对接 `trackModal`）、提示条 `createBanner`（info/success/warning/error + 可关闭）（`ui/overlays.d.ts` 供 TS 测试） | 无（DOM 经注入 el） | 无依赖 |
+| `ui/data-display.js` | 通用数据与状态展示纯工厂：卡片 `createCard`、表格 `createTable`（空行自动落空态）、空态 `createEmptyState`、错误态 `createErrorState`（支持 400 校验错误详情原位展示与重试）、加载态 `createLoadingState`（`ui/data-display.d.ts` 供 TS 测试） | 无（DOM 经注入 el） | 无依赖 |
+| `ui/index.js` | 通用组件聚合出口：统一 re-export `ui/primitives`、`ui/navigation`、`ui/overlays`、`ui/data-display` 全部工厂（`ui/index.d.ts` 供 TS 测试） | 无 | → ui/* |
 | `protocol.js` | 浏览器唯一协议适配器：buildCommand（字段白名单，未知字段抛错）+ serialize；`createProtocol({transport, store, onStreaming, onSkillChoice, onUncorrelated})`——sendCommand 自动附加消息身份（requestId 随机 + 从 store 读 runId/revision，未连接立即 reject）并返回 Promise（pending Map 按 requestId 关联 command_result/command_error）；handleMessage 路由：result/error→pending、snapshot/transition→store（needsResync 自动补 snapshot query）、流式七种→store 身份槽校验后直通 onStreaming、skill_choice_request/settled→onSkillChoice；纯 ESM 零 DOM 零 socket 构造（node:test 可直接 import；`protocol.d.ts` 供 TS 契约测试） | 无 | → session-store/session-transport（仅类型，运行时装配注入；与 contracts/protocol.ts 契约测试对拍） |
 | `session-store.js` | 会话状态 store：服务端权威状态唯一前端持有者（runId/revision/connection/world/characters/events/history/pipeline（含 pendingInvitation 邀请视图）/streaming 槽/needsResync）；纯 reducer（dispatch snapshot/transition/流式/connection 内部消息）+ subscribe（meta 带 runIdChanged 信号/changed 域）；transition 仅 runId 匹配且 fromRevision 连续才应用否则置 needsResync；selectBusy = streaming 非空 \|\| phase ≠ await_player（输入权限唯一数据源，busy 语义单测锁死）；零 DOM 零网络（`session-store.d.ts` 供 TS 测试） | 无 | 无依赖 |
 | `session-transport.js` | WebSocket 传输层：独占唯一 socket——connect/send/reconnect/dispose + getState；connection generation 守卫（每次 connect ++gen，旧 gen 回调一律丢弃）；单一 reconnect timer（先清后挂）+ 指数退避 1s→2s→4s 封顶 10s（open 复位）；send 未连接返回 false；dispose 后无重连；WebSocket 构造器/url/时钟全部注入（测试 fake；`session-transport.d.ts` 供 TS 测试） | WebSocket | 无依赖 |
@@ -260,3 +266,6 @@
 | `directive.test.ts` | 指令条目（上帝/写作指令，P2-4 出口）：条目 schema 与同 mode 固定 ID 复用（后来者居上）、场景/台词渲染跳过、投影读者轴供给（god_directive 仅 GM / writing_directive 仅正文 / 角色恒空）、GM 清算豁免与 narrativity=skip 全清两分支、正文步提交清除残留；SessionHarness 全链——一轮内 GM messages 含玩家言行与上帝指令不含写作指令、prose messages 含玩家言行与写作指令不含上帝指令、角色 activation 两者皆无、正文步提交后工作集指令条目已清除 |
 | `derivedCascade.test.ts` | 从动级联集成（SessionHarness）：装备穿脱 tags 池同步 + 数组内从动末端元素枚举、GM delta `键[数字]` 下标写元素末端、expr 公式同 commit 重算（VarChange 齐）、直编回归计算值、回溯随 changes 反转还原、模板依赖成环拒装 |
 | `httpEnvelope.test.ts` | HTTP envelope 集成测试：真实 HTTP 逐端点 envelope 形状 + 状态码矩阵（400/404/405+Allow/409/500 故障注入）+ HTTP mutation 成功恰一条 transition/失败无广播 |
+| `webUiComponents.test.ts` | 通用组件库单元测试（unit 层，fake DOM 零 IO）：覆盖 13 类组件关键状态、事件、禁用态、Tabs 键盘切换、Modal 焦点陷阱与 Esc 关闭、Tree 展开折叠、Table 空态回退、ErrorState 校验详情 |
+| `webShell.test.ts` | 应用壳单元测试（unit 层，fake DOM + fake storage 零 IO）：`deriveShellStatus` 全状态派生、`createAppShell` 导航切换、折叠持久化、窄屏抽屉与 Esc 关闭、游玩页 `.content-play` 切换 |
+| `webCssTokensContract.test.ts` | CSS 令牌与契约守护测试（contract 层）：`web/tokens.css` 核心令牌完整、其余 `web/**/*.css` 零裸色值、`web/index.html` 三层样式引入序、23 个冻结状态栏类名存在性 |

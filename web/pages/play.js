@@ -557,6 +557,12 @@ export function sendSessionCommand(type, fields) {
   return protocol.sendCommand(type, fields);
 }
 
+/** 订阅会话权威状态（全局顶栏等只读消费，注册时立即回调当前快照）。 */
+export function subscribeSessionState(fn) {
+  fn(sessionStore.getState());
+  return sessionStore.subscribe((state) => fn(state));
+}
+
 // 装配收尾：store 订阅 → 重渲；transport 建立首个连接（自动重连由 transport 内部退避负责）。
 sessionStore.subscribe(onStoreChange);
 transport.connect();

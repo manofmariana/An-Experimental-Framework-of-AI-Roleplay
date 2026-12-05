@@ -1,8 +1,11 @@
 /**
- * Ofair WebUI 入口：页签路由 + 共用 fetch 助手。
+ * Ofair WebUI 入口：全局应用壳 + 页签路由 + 共用 fetch 助手。
  * 「游玩」页常驻（DOM 不销毁，流式追加不中断），其余页签每次激活重渲染。
+ * 壳提供导航、顶栏状态与内容宿主；路由只负责把页面挂进内容区。
  */
-import { renderPlay } from "./pages/play.js";
+import { createAppShell } from "./shell.js";
+import { createErrorState, createLoadingState } from "./ui/index.js";
+import { renderPlay, subscribeSessionState } from "./pages/play.js";
 import { renderSessions } from "./pages/sessions.js";
 import { renderCharacters } from "./pages/characters.js";
 import { renderWorld } from "./pages/world.js";
@@ -44,38 +47,59 @@ const renderers = {
   config: renderConfig,
 };
 
-const content = document.getElementById("content");
+const shell = createAppShell({
+  el,
+  initialPage: "play",
+  onNavigate: (name) => {
+    void navigate(name);
+  },
+});
+const content = shell.content;
 let playContainer = null; // 游玩页常驻
 /** 路由 epoch（D4）：每次导航 ++epoch；renderer await 完成后 epoch 不符 → 结果丢弃，
  *  快速切页时旧页的晚到渲染/错误不落到新页容器。 */
 let routeEpoch = 0;
 
-/** 页签切换（页内跳转用，如会话页「读取」后跳游玩页）。 */
+/** 页签切换（页内跳转用，如会话页「读取」后跳游玩页）。
+ *  非游玩页先挂加载态、离屏构建页面，成功才整体换入——避免半截渲染闪烁；
+ *  失败换入错误态（可重试）。 */
 export async function navigate(name) {
   const epoch = ++routeEpoch;
-  for (const btn of document.querySelectorAll("#side button")) {
-    btn.classList.toggle("active", btn.dataset.page === name);
-  }
-  content.textContent = "";
+  shell.setActivePage(name);
   if (name === "play") {
+    content.textContent = "";
     if (!playContainer) playContainer = renderPlay();
     content.appendChild(playContainer);
     window.dispatchEvent(new CustomEvent("ofair:page", { detail: { name } }));
     return;
   }
-  const container = el("div");
-  content.appendChild(container);
+  const loading = createLoadingState({ el, text: "正在加载页面…" });
+  content.textContent = "";
+  content.appendChild(loading);
+  const container = el("div", "page-host");
   try {
     await renderers[name](container);
   } catch (err) {
     if (routeEpoch !== epoch) return; // 旧导航的晚到错误不显示为新页错误
-    container.appendChild(el("div", "line-error", `加载失败：${err.message}`));
+    content.textContent = "";
+    content.appendChild(
+      createErrorState({
+        el,
+        title: "页面加载失败",
+        message: err?.message ?? String(err),
+        code: err?.code,
+        onRetry: () => {
+          void navigate(name);
+        },
+      }),
+    );
+    return;
   }
+  if (routeEpoch !== epoch) return;
+  content.textContent = "";
+  content.appendChild(container);
 }
 
-document.getElementById("side").addEventListener("click", (e) => {
-  const btn = e.target.closest("button[data-page]");
-  if (btn) navigate(btn.dataset.page);
-});
-
-navigate("play");
+(document.getElementById("app") ?? document.body).appendChild(shell.root);
+subscribeSessionState((state) => shell.updateSessionStatus(state));
+void navigate("play");

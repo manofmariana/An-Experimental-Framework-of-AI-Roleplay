@@ -358,12 +358,22 @@ ST 式结构 = **单上下文、单人格、全知视角的文本拼接**：
 
 ---
 
-## 10. 状态栏与可定制区
+## 10. 前端架构、状态栏与可定制区
+
+### 10.1 前端应用壳、样式分层与通用组件
+
+- **无构建三层样式（单出处令牌）**：`web/index.html` 按序引入 `web/tokens.css`（全站唯一允许色彩字面量的样式文件，定义 102 条 `--of-*` 令牌与全局 `:focus-visible` 轮廓）、`web/components.css`（通用组件 `.of-*` 样式）与 `web/style.css`（应用壳、页面布局与状态栏样式）。除 `tokens.css` 外禁止裸 `#hex`/`rgb()`/`rgba()`/`hsl()`，由 `test/webCssTokensContract.test.ts` 机械守护。
+- **全局应用壳（`web/shell.js`）**：可折叠左侧导航 `#side`（六页签单一出处 `NAV_ITEMS`，折叠态经 `localStorage["ofair.navCollapsed"]` 持久化，`< 900px` 转为左侧抽屉 + 遮罩，支持点击遮罩与 `Escape` 关闭）+ 固定全局顶栏 `#topbar`（常显当前页标题、会话身份、WS 连接态与运行态徽章，由 `deriveShellStatus` 从 `session-store` 纯派生）+ 内容宿主 `#content`（游玩页常驻不销毁并附加 `.content-play` 锁外层滚动，其余五页签按路由 epoch 守卫走「加载态 → 离屏构建 → 整体换入 / 可重试错误态」）。响应式两断点：宽屏 `>= 1280px`、中屏 `900px–1279px`、窄屏 `< 900px`。
+- **通用组件库（`web/ui/`）**：纯原生 ESM 工厂（`el` 注入、import 期零副作用、不依赖具体页面、全 `textContent`），聚合为四模块（`primitives` / `navigation` / `overlays` / `data-display`）与统一出口 `web/ui/index.js`，覆盖按钮、输入、选择、进度条、徽章、页签（`role="tablist"` + 方向键/Home/End 跳过禁用项）、树（展开记忆 + 键盘操作）、弹窗（`role="dialog"` + Esc 关闭 + Tab 焦点陷阱 + 焦点恢复）、提示条、卡片、表格（空行自动回退空态）、空态、错误态（支持错误码、校验明细列表与重试）与加载态。
+- **单向数据流与冻结边界（见 `adr/0027`）**：视图不藏匿权威业务状态，游玩页视图消费 `session-store` 投影并经 `protocol` 或输入草稿单向发意图；冻结的是应用壳槽位、可定制区挂载/滚动归属与既有状态栏类名向后兼容，视觉参数（令牌数值）可无损调整，主舞台内部呈现与部件库类型集合保持向前可扩展。
+
+### 10.2 状态栏与可定制区
 
 - **状态栏 = 人类用户视角的变量渲染层**（不是提示词注入，不是真相）。服务端随 snapshot/transition 下发 `status = {playerCid, denied[]}`：拟真模式以 `isPlayer` 角色的有效 TAG 集逐末端求值——tags 池（自身 cid/地点/频道经 union sys 项常驻）∪ 持频道者按 `channel_methods` 临时挂载的 A/V + `omniscience` 权重 + cid/channel/location 开放类别实例，与注入侧同一口径（复用 `actionReaderScope`）；失败末端的绝对路径（`world.time.h` / `characters.C0.skills[0].name`）进 `denied`。全知模式恒空（权重 6 + 强制全知已覆盖全部非空组，不需要第二套计算）。`appearance=false` 且非玩家自身的角色子树逐末端加 `{fappear, 6}` 虚拟挂载；world/characters 两树求值前做 vars-tags 读取期合并（cid 类按属主分发）；**不套用升级/余额的进度门控**（那是 GM/正文可见性，玩家自己的点数必须可见）。
 - **denied 数据照发**：模糊是体验机制，不是安全边界；服务端现阶段不做硬遮蔽。snapshot 必带投影；transition 仅在投影变化时带 `changed.status`（未携带 = 沿用上次）。
 - **前端兜底引擎**：遍历 store 实时 world/characters 树——容器 = 多级菜单、无子容器末端 = 卡片；denied 卡片 CSS 模糊 + 点击揭示。视角工具条「拟真 / 全知」（localStorage 持久化）；无 `isPlayer` 角色时拟真置灰并强制全知。变量增删随每次遍历实时树自动反映。状态栏与树状变量编辑器读同一份 store。
 - **可定制区**：档内副本 `save/{runId}/statusbar.json`（run 根旁路产物，不进 Generation、不推 revision；取舍见 adr/0024）；世界包基线 `data/assets/{setId}/statusbar.json` 可选（缺文件 = 空 zones；存在则新会话结构 + 语义机检后拷入，非法拒装）。形状 `{zones:{side?, bottom?}}`，部件 = `{part, bind, condition?, repeat?, label?, text?, min?, max?}`，`part ∈ {menu, card, progress, text}`；纯 JSON 无脚本/HTML 能力（第一重隔离 = 结构事实）。`bind`/`condition` 用变量树绝对路径（`world` / `characters.<cid>` 开头，数组 `键[i]`）；`repeat` 指向结构化数组、`bind` 随后相对元素解析；`progress` 的 `min`/`max` 缺省 0/100。非空模板替换该区兜底（side / bottom）；空 zones 时侧栏回退兜底树、底栏隐藏。
+- **挂载点与冻结类名**：`side` 挂 `#sidepanel` 状态页签，视角工具条置顶、`.status-parts` / `.status-tree` 独立纵向滚动；`bottom` 挂输入区上方，横向换行、高度受 `--of-status-bottom-max-h` 封顶并内部纵向滚动，空模板或条件全过滤整区隐藏不占位。23 个冻结状态栏类名（`.status-zone` / `.status-zone-side` / `.status-zone-bottom` / `.status-toolbar` / `.status-parts` / `.status-tree` / `.status-empty` / `.status-hint` / `.status-part` / `.status-part-menu` / `.status-card` / `.status-progress` / `.status-progress-bar` / `.status-progress-fill` / `.status-text` / `.status-menu` / `.status-menu-head` / `.status-menu-kids` / `.status-key` / `.status-value` / `.status-denied` / `.status-revealed` / `.status-missing`）保持向后兼容。
 - **存取**：`GET/PUT /api/statusbar` 双模式——有活跃会话读写档内副本（PUT 只做 schema + 变量声明语义机检后原子写文件，立即生效，不触直编队列）；无会话读写包基线（`?set=`，PUT 写包文件 + markStale，新会话生效）。400 校验失败零落盘；GET 既有文件损坏按 500。Agent 写路径白名单属 P3，本层只有人类 PUT。
 - **渲染器与部件库属框架区**（`web/` 代码）；世界包作者只组合声明式部件，新部件 = 框架开发。整页美化与新交互范式不在本层。
 
