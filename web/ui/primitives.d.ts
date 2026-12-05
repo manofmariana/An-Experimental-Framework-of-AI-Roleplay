@@ -98,3 +98,59 @@ export interface BadgeHandle {
 }
 
 export function createBadge(options: BadgeOptions): BadgeHandle;
+
+export interface SwitchSetOptions {
+  /** 只更新状态，不回调 onChange。 */
+  silent?: boolean;
+}
+
+export interface SwitchOptions {
+  el: ElementFactory;
+  checked?: boolean;
+  label?: string;
+  description?: string;
+  disabled?: boolean;
+  ariaLabel?: string;
+  onChange?: (checked: boolean) => void;
+}
+
+export interface SwitchHandle {
+  root: any;
+  button: any;
+  setChecked(next: boolean, options?: SwitchSetOptions): void;
+  isChecked(): boolean;
+  setDisabled(disabled: boolean): void;
+}
+
+export function createSwitch(options: SwitchOptions): SwitchHandle;
+
+export type SegmentedSize = "md" | "sm";
+
+export interface SegmentedItem {
+  value: string;
+  label: string;
+  disabled?: boolean;
+  title?: string;
+}
+
+export interface SegmentedSetOptions {
+  /** 只更新选中态，不回调 onChange。 */
+  silent?: boolean;
+}
+
+export interface SegmentedOptions {
+  el: ElementFactory;
+  items?: readonly SegmentedItem[];
+  value?: string;
+  ariaLabel?: string;
+  size?: SegmentedSize;
+  onChange?: (value: string) => void;
+}
+
+export interface SegmentedHandle {
+  root: any;
+  setValue(next: string, options?: SegmentedSetOptions): void;
+  getValue(): string;
+}
+
+export function createSegmented(options: SegmentedOptions): SegmentedHandle;

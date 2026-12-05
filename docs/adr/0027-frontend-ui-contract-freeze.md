@@ -4,7 +4,7 @@
 
 **决定**：
 
-- **样式单出处与三层拆分（零构建）**：样式拆为 `web/tokens.css`（设计令牌，唯一允许色彩字面量）、`web/components.css`（通用组件，`.of-*` 前缀）、`web/style.css`（应用壳与页面布局），由 `web/index.html` 按序 `<link>` 引入。令牌统一 `--of-*` 前缀，覆盖色彩（背景/边框/文字/语义/领域角色）、间距（4px 步进）、圆角、字体与字号/行高、阴影、z-index 层级与布局参数。框架区禁止散落硬编码色值（由 B1 静态测试机械守护）。
+- **样式单出处与三层拆分（零构建）**：样式拆为 `web/tokens.css`（设计令牌，唯一允许色彩字面量，内建现代干净白板风的明/暗双模式色板，首次跟随 `prefers-color-scheme`，手动切换持久化 `localStorage["ofair.theme"]`）、`web/components.css`（通用组件，`.of-*` 前缀）、`web/style.css`（应用壳与页面布局），由 `web/index.html` 按序 `<link>` 引入。令牌统一 `--of-*` 前缀，覆盖色彩（背景/边框/文字/语义/领域角色/微底纹）、间距（4px 步进）、圆角、字体与字号/行高、阴影、过渡曲线、z-index 层级与布局参数。框架区禁止散落硬编码色值（由静态测试机械守护）。
 - **全局壳与主舞台解耦**：
   - 全局壳 = 可折叠左侧导航（`#side`，宽/折叠态持久化）+ 固定全局顶栏（`#topbar`，跨六页签常显当前页、活跃会话身份、WS 连接态、忙碌/暂停态）+ 内容区（`#content`）。
   - 游玩页三块 = **主舞台槽位**（`.play-stage`，当前承载对话流 `#stream`）+ 右侧栏（`#sidepanel`）+ 底部复合区（`.play-dock`，固定顺序：动作面板 → 升级子对话 → 底部状态栏 → 输入区）。
@@ -14,7 +14,7 @@
   - `statusbar.json` 仍是**唯一**世界包前端内容文件，B 阶段 schema 不扩字段（`{zones:{side?, bottom?}}`，`part ∈ {menu, card, progress, text}`），纯声明式无脚本。
   - 双区挂载与滚动归属固定：`side` 挂 `#sidepanel` 状态页签，视角工具条吸顶、内容区独立纵向滚动，空模板回退兜底树、条件全过滤显示空提示；`bottom` 挂输入区正上方，横向流式换行、高度受令牌封顶并内部纵向滚动（不顶飞输入区），空模板或条件全过滤整区隐藏不占位。
   - 既有状态栏类名集合冻结向后兼容：`.status-zone` / `.status-zone-side` / `.status-zone-bottom` / `.status-toolbar` / `.status-parts` / `.status-tree` / `.status-empty` / `.status-hint` / `.status-part` / `.status-part-menu` / `.status-card` / `.status-progress` / `.status-progress-bar` / `.status-progress-fill` / `.status-text` / `.status-menu` / `.status-menu-head` / `.status-menu-kids` / `.status-key` / `.status-value` / `.status-denied` / `.status-revealed` / `.status-missing`。
-- **明确不预做**：主题文件、整页换肤、图片/立绘、新部件（图表/音频/倒计时/浮动数字/地图）、图形化公式编辑器。这些是否成为刚需由 P2-7C 探针证据决定。
+- **明确不预做**：外部主题文件、世界包整页换肤、图片/立绘、新部件（图表/音频/倒计时/浮动数字/地图）、图形化公式编辑器。框架内置的明/暗双模式全部收口在单一 `web/tokens.css`，不构成主题引擎。其余是否成为刚需由 P2-7C 探针证据决定。
 
 **冻结边界对照（已冻结 / 可无损调整 / 向前扩展）**：
 

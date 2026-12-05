@@ -3,7 +3,7 @@
  *
  * 钉死三件事：设计令牌只在 tokens.css 定义、其余样式只引用 var(--of-*)；
  * index.html 按 tokens → components → style 顺序装三层样式；
- * 应用壳布局与冻结的状态栏/通用组件类名都有落点。
+ * 明暗双主题色板块完整且对称；应用壳布局与冻结的状态栏/通用组件类名都有落点。
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -94,6 +94,8 @@ const REQUIRED_TOKENS = [
   "--of-radius-sm",
   "--of-radius-md",
   "--of-radius-lg",
+  "--of-radius-xl",
+  "--of-radius-2xl",
   "--of-radius-pill",
   "--of-font-sans",
   "--of-font-mono",
@@ -103,16 +105,62 @@ const REQUIRED_TOKENS = [
   "--of-z-drawer",
   "--of-z-modal",
   "--of-z-toast",
+  "--of-ease",
+  "--of-duration-fast",
+  "--of-duration-base",
   "--of-nav-width",
   "--of-nav-width-collapsed",
   "--of-topbar-height",
   "--of-side-width",
   "--of-side-width-md",
+  "--of-stage-max-width",
   "--of-status-blur",
   "--of-status-bottom-max-h",
   "--of-status-bar-width",
   "--of-status-bar-height",
 ];
+
+/** 明暗两套主题都必须重申的色板令牌（背景/边框/文字/语义/角色/主按钮/阴影）。 */
+const THEME_CORE_TOKENS = [
+  "--of-bg-canvas",
+  "--of-bg-surface",
+  "--of-bg-elevated",
+  "--of-bg-overlay",
+  "--of-bg-interactive",
+  "--of-bg-code",
+  "--of-bg-scrim",
+  "--of-border-default",
+  "--of-border-input",
+  "--of-border-focus",
+  "--of-text-strong",
+  "--of-text-primary",
+  "--of-text-body",
+  "--of-text-secondary",
+  "--of-accent",
+  "--of-success",
+  "--of-warning",
+  "--of-danger",
+  "--of-role-player",
+  "--of-role-player-bg",
+  "--of-role-character",
+  "--of-role-character-bg",
+  "--of-role-gm",
+  "--of-role-gm-bg",
+  "--of-role-prose",
+  "--of-role-prose-bg",
+  "--of-role-incident",
+  "--of-role-incident-bg",
+  "--of-role-skill",
+  "--of-role-skill-bg",
+  "--of-btn-primary-bg",
+  "--of-btn-primary-hover",
+  "--of-btn-primary-text",
+  "--of-shadow-sm",
+  "--of-shadow-md",
+  "--of-shadow-lg",
+];
+
+const THEMES = ["light", "dark"] as const;
 
 function readWebFile(name: string): string {
   return fs.readFileSync(path.join(WEB_DIR, name), "utf8");
@@ -144,6 +192,26 @@ function hasClass(css: string, className: string): boolean {
 
 function colorLiterals(text: string): string[] {
   return [...text.matchAll(COLOR_HEX), ...text.matchAll(COLOR_FUNCTIONAL)].map((match) => match[0]);
+}
+
+/** 取首个匹配选择器的声明块正文（块内无嵌套，闭合大括号独占行首）。 */
+function cssBlock(css: string, selector: string): string {
+  const start = css.indexOf(selector);
+  assert.ok(start >= 0, `缺少 ${selector} 块`);
+  const open = css.indexOf("{", start);
+  const close = css.indexOf("\n}", open);
+  assert.ok(open >= 0 && close > open, `${selector} 块未闭合`);
+  return css.slice(open + 1, close);
+}
+
+/** 块内声明的令牌名（排序后便于对称比较）。 */
+function blockTokenNames(block: string): string[] {
+  return [...block.matchAll(/(--of-[a-z0-9-]+)\s*:/g)].map((match) => match[1] ?? "").sort();
+}
+
+/** 某主题显式色板块的正文。 */
+function themeBlock(css: string, theme: (typeof THEMES)[number]): string {
+  return cssBlock(stripComments(css), `[data-theme="${theme}"] {`);
 }
 
 describe("设计令牌单一出处", () => {
@@ -190,6 +258,62 @@ describe("设计令牌单一出处", () => {
         assert.ok(token !== undefined && defined.has(token), `${file} 引用了未定义令牌 ${token}`);
       }
     }
+  });
+});
+
+describe("明暗双主题色板", () => {
+  it("tokens.css 同时提供 [data-theme=\"light\"] 与 [data-theme=\"dark\"] 两个色板块", () => {
+    const css = readWebFile("tokens.css");
+    for (const theme of THEMES) {
+      assert.ok(themeBlock(css, theme).trim().length > 0, `缺少 [data-theme="${theme}"] 块`);
+    }
+  });
+
+  it("两个主题块都定义核心背景/边框/文字/语义/角色/主按钮/阴影令牌", () => {
+    const css = readWebFile("tokens.css");
+    for (const theme of THEMES) {
+      const block = themeBlock(css, theme);
+      for (const token of THEME_CORE_TOKENS) {
+        assert.match(
+          block,
+          new RegExp(`${escapeRegExp(token)}\\s*:`),
+          `[data-theme="${theme}"] 缺少令牌 ${token}`,
+        );
+      }
+    }
+  });
+
+  it("两个主题块的令牌集合一致（切换不残留上一主题的值）", () => {
+    const css = readWebFile("tokens.css");
+    const light = blockTokenNames(themeBlock(css, "light"));
+    const dark = blockTokenNames(themeBlock(css, "dark"));
+    assert.ok(light.length >= THEME_CORE_TOKENS.length, "亮色块令牌数量不足");
+    assert.deepEqual(dark, light);
+  });
+
+  it("结构、圆角、动效与布局令牌留在 :root（与主题无关）", () => {
+    const rootBlock = cssBlock(stripComments(readWebFile("tokens.css")), ":root {");
+    for (const token of [
+      "--of-radius-xl",
+      "--of-radius-2xl",
+      "--of-ease",
+      "--of-duration-fast",
+      "--of-duration-base",
+      "--of-stage-max-width",
+      "--of-nav-width",
+    ]) {
+      assert.match(rootBlock, new RegExp(`${escapeRegExp(token)}\\s*:`), `:root 缺少令牌 ${token}`);
+    }
+  });
+
+  it("系统深色偏好只兜底未显式选择亮色的根元素", () => {
+    const css = stripComments(readWebFile("tokens.css"));
+    assert.match(css, /@media \(prefers-color-scheme: dark\)/, "缺少系统深色偏好兜底块");
+    assert.match(
+      css,
+      /:root:not\(\[data-theme="light"\]\)\s*\{[^}]*--of-bg-surface\s*:/,
+      "兜底块必须只作用于未显式选择亮色的根元素，并重定义背景色",
+    );
   });
 });
 

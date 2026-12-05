@@ -1,77 +1,12 @@
 /*
  * 设计令牌：全站色彩、间距、圆角、字体、阴影、层级与布局参数的唯一出处。
  * 其它样式文件只引用 --of-* 自定义属性，不写裸色值。
+ * 颜色分亮色与暗色两套：:root 存亮色默认值，系统偏好暗色时兜底，用户显式选择后由
+ * [data-theme="light"] / [data-theme="dark"] 覆盖；结构与排版令牌与主题无关。
  */
 
 :root {
-  color-scheme: dark;
-
-  /* ---- 背景层级 ---- */
-  --of-bg-canvas: #101318;
-  --of-bg-surface: #14171c;
-  --of-bg-elevated: #161a20;
-  --of-bg-overlay: #1c2129;
-  --of-bg-interactive: #24303d;
-  --of-bg-interactive-hover: #2c3b4b;
-  --of-bg-interactive-active: #1f2630;
-  --of-bg-accent-subtle: #1d2632;
-  --of-bg-code: #0d1217;
-  --of-bg-selected: #1d1a13;
-  --of-bg-panel-subtle: #151a21;
-  --of-bg-panel-deep: #11171d;
-  --of-bg-hover-row: #1b222c;
-  --of-bg-scrim: rgba(0, 0, 0, 0.6);
-
-  /* ---- 边框层级 ---- */
-  --of-border-subtle: #1c222b;
-  --of-border-default: #262c36;
-  --of-border-muted: #232a34;
-  --of-border-input: #2b323d;
-  --of-border-strong: #334155;
-  --of-border-panel: #2f3b47;
-  --of-border-focus: #5b9dd9;
-  --of-border-accent: #3a6ea5;
-  --of-border-chip: #3d5a80;
-
-  /* ---- 文字层级 ---- */
-  --of-text-strong: #f2f4f8;
-  --of-text-primary: #d7dce2;
-  --of-text-heading: #dbe2ea;
-  --of-text-body: #c8cfd8;
-  --of-text-secondary: #9aa3af;
-  --of-text-muted: #7a828d;
-  --of-text-faint: #646b76;
-  --of-text-dim: #5f6672;
-  --of-text-code: #8fb8dd;
-  --of-text-warm: #e8d2a8;
-
-  /* ---- 语义状态 ---- */
-  --of-accent: #5b9dd9;
-  --of-accent-soft: #8fb8dd;
-  --of-accent-border: #2f4a63;
-  --of-success: #98c379;
-  --of-success-bg: rgba(152, 195, 121, 0.14);
-  --of-success-border: #3d5c33;
-  --of-warning: #d9a05b;
-  --of-warning-bg: rgba(217, 160, 91, 0.14);
-  --of-warning-border: #6b5322;
-  --of-danger: #e06c75;
-  --of-danger-bg: #3b2222;
-  --of-danger-border: #6e3b3b;
-
-  /* ---- 领域角色色 ---- */
-  --of-role-player: #a8c69f;
-  --of-role-player-muted: #7a8a72;
-  --of-role-character: #3fb6a8;
-  --of-role-character-text: #5ecfc2;
-  --of-role-gm: #d9a05b;
-  --of-role-gm-text: #e0b273;
-  --of-role-prose: #8b93a0;
-  --of-role-prose-text: #c8cfd8;
-  --of-role-incident: #b05050;
-  --of-role-incident-text: #d08080;
-  --of-role-skill: #9b87d4;
-  --of-role-skill-text: #b8a8e8;
+  color-scheme: light;
 
   /* ---- 间距（4px 步进） ---- */
   --of-space-1: 4px;
@@ -83,10 +18,12 @@
   --of-space-8: 32px;
 
   /* ---- 圆角 ---- */
-  --of-radius-xs: 3px;
-  --of-radius-sm: 4px;
-  --of-radius-md: 6px;
-  --of-radius-lg: 8px;
+  --of-radius-xs: 4px;
+  --of-radius-sm: 6px;
+  --of-radius-md: 8px;
+  --of-radius-lg: 10px;
+  --of-radius-xl: 12px;
+  --of-radius-2xl: 16px;
   --of-radius-pill: 999px;
 
   /* ---- 字体、字号与行高 ---- */
@@ -103,11 +40,6 @@
   --of-leading-base: 1.55;
   --of-leading-prose: 1.9;
 
-  /* ---- 阴影 ---- */
-  --of-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --of-shadow-md: 0 6px 18px rgba(0, 0, 0, 0.45);
-  --of-shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.6);
-
   /* ---- 层级 ---- */
   --of-z-base: 0;
   --of-z-sticky: 10;
@@ -118,19 +50,435 @@
   --of-z-overlay: 140;
 
   /* ---- 布局与状态栏参数 ---- */
-  --of-nav-width: 180px;
-  --of-nav-width-collapsed: 52px;
+  --of-nav-width: 210px;
+  --of-nav-width-collapsed: 56px;
   --of-topbar-height: 44px;
   --of-side-width: 320px;
   --of-side-width-md: 280px;
+  --of-stage-max-width: 820px;
   --of-status-blur: 5px;
   --of-status-bottom-max-h: 96px;
   --of-status-bar-width: 120px;
   --of-status-bar-height: 8px;
-}
 
+  /* ---- 过渡动效 ---- */
+  --of-ease: cubic-bezier(0.2, 0, 0, 1);
+  --of-duration-fast: 140ms;
+  --of-duration-base: 180ms;
+
+  /* ---- 背景层级 ---- */
+  --of-bg-canvas: #f7f8fa;
+  --of-bg-surface: #ffffff;
+  --of-bg-elevated: #ffffff;
+  --of-bg-overlay: #f0f2f5;
+  --of-bg-interactive: #f1f3f6;
+  --of-bg-interactive-hover: #e5e8ee;
+  --of-bg-interactive-active: #e8eaed;
+  --of-bg-accent-subtle: #edf3fc;
+  --of-bg-code: #f5f7fa;
+  --of-bg-selected: #fbf3e3;
+  --of-bg-panel-subtle: #f7f8fa;
+  --of-bg-panel-deep: #f2f4f7;
+  --of-bg-hover-row: #f1f3f6;
+  --of-bg-scrim: rgba(15, 23, 42, 0.36);
+
+  /* ---- 边框层级 ---- */
+  --of-border-subtle: #eef0f4;
+  --of-border-default: #e2e5ec;
+  --of-border-muted: #e6e9ef;
+  --of-border-input: #d5dae3;
+  --of-border-strong: #c5ccd8;
+  --of-border-panel: #dde1e9;
+  --of-border-focus: #1a73e8;
+  --of-border-accent: #1a73e8;
+  --of-border-chip: #bfd4f2;
+
+  /* ---- 文字层级 ---- */
+  --of-text-strong: #181a1f;
+  --of-text-primary: #272b33;
+  --of-text-heading: #1f2329;
+  --of-text-body: #343944;
+  --of-text-secondary: #5f6672;
+  --of-text-muted: #7c8492;
+  --of-text-faint: #8e96a4;
+  --of-text-dim: #9aa2b0;
+  --of-text-code: #1a5fb4;
+  --of-text-warm: #9a5b13;
+
+  /* ---- 语义状态 ---- */
+  --of-accent: #1a73e8;
+  --of-accent-soft: #1a5fb4;
+  --of-accent-border: #bfd4f2;
+  --of-success: #1e7e4f;
+  --of-success-bg: rgba(30, 126, 79, 0.08);
+  --of-success-border: #b7dfc9;
+  --of-warning: #b45309;
+  --of-warning-bg: rgba(180, 83, 9, 0.08);
+  --of-warning-border: #f0cfa4;
+  --of-danger: #c93748;
+  --of-danger-bg: rgba(201, 55, 72, 0.08);
+  --of-danger-border: #efc0c6;
+
+  /* ---- 领域角色色与极淡角色微底纹 ---- */
+  --of-role-player: #2e7d52;
+  --of-role-player-muted: #527a63;
+  --of-role-character: #0f766e;
+  --of-role-character-text: #115e59;
+  --of-role-gm: #b45309;
+  --of-role-gm-text: #92400e;
+  --of-role-prose: #64748b;
+  --of-role-prose-text: #334155;
+  --of-role-incident: #be123c;
+  --of-role-incident-text: #9f1239;
+  --of-role-skill: #6d28d9;
+  --of-role-skill-text: #5b21b6;
+  --of-role-player-bg: rgba(46, 125, 82, 0.07);
+  --of-role-character-bg: rgba(15, 118, 110, 0.07);
+  --of-role-gm-bg: rgba(180, 83, 9, 0.07);
+  --of-role-prose-bg: rgba(100, 116, 139, 0.07);
+  --of-role-incident-bg: rgba(190, 18, 60, 0.07);
+  --of-role-skill-bg: rgba(109, 40, 217, 0.07);
+
+  /* ---- 主按钮 ---- */
+  --of-btn-primary-bg: #181a1f;
+  --of-btn-primary-hover: #2d313a;
+  --of-btn-primary-text: #ffffff;
+
+  /* ---- 阴影 ---- */
+  --of-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --of-shadow-md: 0 4px 16px rgba(15, 23, 42, 0.08);
+  --of-shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.14);
+
+  /* ---- 滚动条、焦点光晕与高光 ---- */
+  --of-scrollbar-thumb: rgba(15, 23, 42, 0.16);
+  --of-scrollbar-thumb-hover: rgba(15, 23, 42, 0.28);
+  --of-focus-ring: rgba(26, 115, 232, 0.18);
+  --of-highlight-top: rgba(255, 255, 255, 0.8);
+}
+/* 系统偏好暗色、且用户未显式选择亮色时的兜底色板。 */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    /* ---- 背景层级 ---- */
+    --of-bg-canvas: #181a1f;
+    --of-bg-surface: #131518;
+    --of-bg-elevated: #1c1f26;
+    --of-bg-overlay: #22262e;
+    --of-bg-interactive: #252a34;
+    --of-bg-interactive-hover: #2e3542;
+    --of-bg-interactive-active: #282d38;
+    --of-bg-accent-subtle: #1d2738;
+    --of-bg-code: #0f1115;
+    --of-bg-selected: #2a2418;
+    --of-bg-panel-subtle: #1a1d23;
+    --of-bg-panel-deep: #101215;
+    --of-bg-hover-row: #1e222a;
+    --of-bg-scrim: rgba(0, 0, 0, 0.62);
+
+    /* ---- 边框层级 ---- */
+    --of-border-subtle: #24272e;
+    --of-border-default: #2d313a;
+    --of-border-muted: #292d35;
+    --of-border-input: #353b45;
+    --of-border-strong: #414855;
+    --of-border-panel: #323741;
+    --of-border-focus: #669df6;
+    --of-border-accent: #3c5a86;
+    --of-border-chip: #3a5578;
+
+    /* ---- 文字层级 ---- */
+    --of-text-strong: #f4f6f9;
+    --of-text-primary: #e3e6eb;
+    --of-text-heading: #eceff4;
+    --of-text-body: #d3d7de;
+    --of-text-secondary: #a2a9b4;
+    --of-text-muted: #868e9a;
+    --of-text-faint: #737b87;
+    --of-text-dim: #6b7280;
+    --of-text-code: #8ab4f8;
+    --of-text-warm: #e8c48a;
+
+    /* ---- 语义状态 ---- */
+    --of-accent: #669df6;
+    --of-accent-soft: #8ab4f8;
+    --of-accent-border: #33455f;
+    --of-success: #6dd58c;
+    --of-success-bg: rgba(109, 213, 140, 0.10);
+    --of-success-border: #2f5138;
+    --of-warning: #f0b45f;
+    --of-warning-bg: rgba(240, 180, 95, 0.10);
+    --of-warning-border: #5c4626;
+    --of-danger: #f28b95;
+    --of-danger-bg: rgba(242, 139, 149, 0.10);
+    --of-danger-border: #5e3338;
+
+    /* ---- 领域角色色与 6% 角色微底纹 ---- */
+    --of-role-player: #86d3a5;
+    --of-role-player-muted: #6b9b7d;
+    --of-role-character: #4dd0c4;
+    --of-role-character-text: #35a79d;
+    --of-role-gm: #f0b45f;
+    --of-role-gm-text: #c98f42;
+    --of-role-prose: #a2a9b4;
+    --of-role-prose-text: #7f8794;
+    --of-role-incident: #f28b95;
+    --of-role-incident-text: #c96a74;
+    --of-role-skill: #b9a3f0;
+    --of-role-skill-text: #9583c9;
+    --of-role-player-bg: rgba(134, 211, 165, 0.06);
+    --of-role-character-bg: rgba(77, 208, 196, 0.06);
+    --of-role-gm-bg: rgba(240, 180, 95, 0.06);
+    --of-role-prose-bg: rgba(162, 169, 180, 0.06);
+    --of-role-incident-bg: rgba(242, 139, 149, 0.06);
+    --of-role-skill-bg: rgba(185, 163, 240, 0.06);
+
+    /* ---- 主按钮 ---- */
+    --of-btn-primary-bg: #e8eaed;
+    --of-btn-primary-hover: #ffffff;
+    --of-btn-primary-text: #131518;
+
+    /* ---- 阴影 ---- */
+    --of-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.50);
+    --of-shadow-md: 0 6px 20px rgba(0, 0, 0, 0.50);
+    --of-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.60);
+
+    /* ---- 滚动条、焦点光晕与高光 ---- */
+    --of-scrollbar-thumb: rgba(255, 255, 255, 0.14);
+    --of-scrollbar-thumb-hover: rgba(255, 255, 255, 0.26);
+    --of-focus-ring: rgba(102, 157, 246, 0.22);
+    --of-highlight-top: rgba(255, 255, 255, 0.05);
+  }
+}
+/* 显式选择的亮色主题。 */
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* ---- 背景层级 ---- */
+  --of-bg-canvas: #f7f8fa;
+  --of-bg-surface: #ffffff;
+  --of-bg-elevated: #ffffff;
+  --of-bg-overlay: #f0f2f5;
+  --of-bg-interactive: #f1f3f6;
+  --of-bg-interactive-hover: #e5e8ee;
+  --of-bg-interactive-active: #e8eaed;
+  --of-bg-accent-subtle: #edf3fc;
+  --of-bg-code: #f5f7fa;
+  --of-bg-selected: #fbf3e3;
+  --of-bg-panel-subtle: #f7f8fa;
+  --of-bg-panel-deep: #f2f4f7;
+  --of-bg-hover-row: #f1f3f6;
+  --of-bg-scrim: rgba(15, 23, 42, 0.36);
+
+  /* ---- 边框层级 ---- */
+  --of-border-subtle: #eef0f4;
+  --of-border-default: #e2e5ec;
+  --of-border-muted: #e6e9ef;
+  --of-border-input: #d5dae3;
+  --of-border-strong: #c5ccd8;
+  --of-border-panel: #dde1e9;
+  --of-border-focus: #1a73e8;
+  --of-border-accent: #1a73e8;
+  --of-border-chip: #bfd4f2;
+
+  /* ---- 文字层级 ---- */
+  --of-text-strong: #181a1f;
+  --of-text-primary: #272b33;
+  --of-text-heading: #1f2329;
+  --of-text-body: #343944;
+  --of-text-secondary: #5f6672;
+  --of-text-muted: #7c8492;
+  --of-text-faint: #8e96a4;
+  --of-text-dim: #9aa2b0;
+  --of-text-code: #1a5fb4;
+  --of-text-warm: #9a5b13;
+
+  /* ---- 语义状态 ---- */
+  --of-accent: #1a73e8;
+  --of-accent-soft: #1a5fb4;
+  --of-accent-border: #bfd4f2;
+  --of-success: #1e7e4f;
+  --of-success-bg: rgba(30, 126, 79, 0.08);
+  --of-success-border: #b7dfc9;
+  --of-warning: #b45309;
+  --of-warning-bg: rgba(180, 83, 9, 0.08);
+  --of-warning-border: #f0cfa4;
+  --of-danger: #c93748;
+  --of-danger-bg: rgba(201, 55, 72, 0.08);
+  --of-danger-border: #efc0c6;
+
+  /* ---- 领域角色色与极淡角色微底纹 ---- */
+  --of-role-player: #2e7d52;
+  --of-role-player-muted: #527a63;
+  --of-role-character: #0f766e;
+  --of-role-character-text: #115e59;
+  --of-role-gm: #b45309;
+  --of-role-gm-text: #92400e;
+  --of-role-prose: #64748b;
+  --of-role-prose-text: #334155;
+  --of-role-incident: #be123c;
+  --of-role-incident-text: #9f1239;
+  --of-role-skill: #6d28d9;
+  --of-role-skill-text: #5b21b6;
+  --of-role-player-bg: rgba(46, 125, 82, 0.07);
+  --of-role-character-bg: rgba(15, 118, 110, 0.07);
+  --of-role-gm-bg: rgba(180, 83, 9, 0.07);
+  --of-role-prose-bg: rgba(100, 116, 139, 0.07);
+  --of-role-incident-bg: rgba(190, 18, 60, 0.07);
+  --of-role-skill-bg: rgba(109, 40, 217, 0.07);
+
+  /* ---- 主按钮 ---- */
+  --of-btn-primary-bg: #181a1f;
+  --of-btn-primary-hover: #2d313a;
+  --of-btn-primary-text: #ffffff;
+
+  /* ---- 阴影 ---- */
+  --of-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --of-shadow-md: 0 4px 16px rgba(15, 23, 42, 0.08);
+  --of-shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.14);
+
+  /* ---- 滚动条、焦点光晕与高光 ---- */
+  --of-scrollbar-thumb: rgba(15, 23, 42, 0.16);
+  --of-scrollbar-thumb-hover: rgba(15, 23, 42, 0.28);
+  --of-focus-ring: rgba(26, 115, 232, 0.18);
+  --of-highlight-top: rgba(255, 255, 255, 0.8);
+}
+/* 显式选择的暗色主题。 */
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* ---- 背景层级 ---- */
+  --of-bg-canvas: #181a1f;
+  --of-bg-surface: #131518;
+  --of-bg-elevated: #1c1f26;
+  --of-bg-overlay: #22262e;
+  --of-bg-interactive: #252a34;
+  --of-bg-interactive-hover: #2e3542;
+  --of-bg-interactive-active: #282d38;
+  --of-bg-accent-subtle: #1d2738;
+  --of-bg-code: #0f1115;
+  --of-bg-selected: #2a2418;
+  --of-bg-panel-subtle: #1a1d23;
+  --of-bg-panel-deep: #101215;
+  --of-bg-hover-row: #1e222a;
+  --of-bg-scrim: rgba(0, 0, 0, 0.62);
+
+  /* ---- 边框层级 ---- */
+  --of-border-subtle: #24272e;
+  --of-border-default: #2d313a;
+  --of-border-muted: #292d35;
+  --of-border-input: #353b45;
+  --of-border-strong: #414855;
+  --of-border-panel: #323741;
+  --of-border-focus: #669df6;
+  --of-border-accent: #3c5a86;
+  --of-border-chip: #3a5578;
+
+  /* ---- 文字层级 ---- */
+  --of-text-strong: #f4f6f9;
+  --of-text-primary: #e3e6eb;
+  --of-text-heading: #eceff4;
+  --of-text-body: #d3d7de;
+  --of-text-secondary: #a2a9b4;
+  --of-text-muted: #868e9a;
+  --of-text-faint: #737b87;
+  --of-text-dim: #6b7280;
+  --of-text-code: #8ab4f8;
+  --of-text-warm: #e8c48a;
+
+  /* ---- 语义状态 ---- */
+  --of-accent: #669df6;
+  --of-accent-soft: #8ab4f8;
+  --of-accent-border: #33455f;
+  --of-success: #6dd58c;
+  --of-success-bg: rgba(109, 213, 140, 0.10);
+  --of-success-border: #2f5138;
+  --of-warning: #f0b45f;
+  --of-warning-bg: rgba(240, 180, 95, 0.10);
+  --of-warning-border: #5c4626;
+  --of-danger: #f28b95;
+  --of-danger-bg: rgba(242, 139, 149, 0.10);
+  --of-danger-border: #5e3338;
+
+  /* ---- 领域角色色与 6% 角色微底纹 ---- */
+  --of-role-player: #86d3a5;
+  --of-role-player-muted: #6b9b7d;
+  --of-role-character: #4dd0c4;
+  --of-role-character-text: #35a79d;
+  --of-role-gm: #f0b45f;
+  --of-role-gm-text: #c98f42;
+  --of-role-prose: #a2a9b4;
+  --of-role-prose-text: #7f8794;
+  --of-role-incident: #f28b95;
+  --of-role-incident-text: #c96a74;
+  --of-role-skill: #b9a3f0;
+  --of-role-skill-text: #9583c9;
+  --of-role-player-bg: rgba(134, 211, 165, 0.06);
+  --of-role-character-bg: rgba(77, 208, 196, 0.06);
+  --of-role-gm-bg: rgba(240, 180, 95, 0.06);
+  --of-role-prose-bg: rgba(162, 169, 180, 0.06);
+  --of-role-incident-bg: rgba(242, 139, 149, 0.06);
+  --of-role-skill-bg: rgba(185, 163, 240, 0.06);
+
+  /* ---- 主按钮 ---- */
+  --of-btn-primary-bg: #e8eaed;
+  --of-btn-primary-hover: #ffffff;
+  --of-btn-primary-text: #131518;
+
+  /* ---- 阴影 ---- */
+  --of-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.50);
+  --of-shadow-md: 0 6px 20px rgba(0, 0, 0, 0.50);
+  --of-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.60);
+
+  /* ---- 滚动条、焦点光晕与高光 ---- */
+  --of-scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --of-scrollbar-thumb-hover: rgba(255, 255, 255, 0.26);
+  --of-focus-ring: rgba(102, 157, 246, 0.22);
+  --of-highlight-top: rgba(255, 255, 255, 0.05);
+}
 /* 全站统一键盘焦点轮廓；鼠标点击不显示。 */
 :focus-visible {
   outline: 2px solid var(--of-border-focus);
   outline-offset: 2px;
+}
+
+/* 全站细滚动条：轨道透明、滑杆取主题令牌，随明暗切换自适应。 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--of-scrollbar-thumb) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: var(--of-radius-pill);
+  background: var(--of-scrollbar-thumb);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--of-scrollbar-thumb-hover);
+}
+
+/* 等宽数字：数值列与进度数字对齐不跳动。 */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 用户要求减少动效时关闭全站过渡与动画。 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

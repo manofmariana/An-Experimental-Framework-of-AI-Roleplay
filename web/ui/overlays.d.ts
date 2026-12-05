@@ -49,3 +49,34 @@ export interface BannerHandle {
 }
 
 export function createBanner(options: BannerOptions): BannerHandle;
+
+export type PopoverPlacement = "top-start" | "top-end" | "bottom-start" | "bottom-end";
+
+export interface PopoverOptions {
+  el: ElementFactory;
+  trigger: any;
+  content?: any;
+  placement?: PopoverPlacement;
+  doc?: any;
+  onOpenChange?: (open: boolean) => void;
+}
+
+export interface PopoverHandle {
+  root: any;
+  panel: any;
+  open(): void;
+  close(): void;
+  toggle(): void;
+  isOpen(): boolean;
+  dispose(): void;
+}
+
+export function createPopover(options: PopoverOptions): PopoverHandle;
+
+export interface PopoverGroupHandle {
+  add(popover: PopoverHandle): PopoverHandle;
+  closeAll(): void;
+  dispose(): void;
+}
+
+export function createPopoverGroup(): PopoverGroupHandle;

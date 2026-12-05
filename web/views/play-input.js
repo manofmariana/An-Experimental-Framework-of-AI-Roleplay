@@ -1,9 +1,12 @@
 /**
- * 游玩页输入区 view：
- * 模式页签（主控/上帝）+ 主控面板（三块结构化输入「台词/行动/内心含意图」+ 标记区
- * chips + 参数小表单（联系/记录关系）+ 关系记录区 relations 条目行：
- * 目标 CID + name/impression + 写作指令槽）
- * + 上帝面板（上帝指令槽 + 写作指令槽）+ 暂停选项行。两模式各带独立写作指令槽。
+ * 游玩页输入区 view：悬浮 Composer 卡片。
+ *
+ * 结构：顶部外部插槽（邀请应答条）→ 主控面板（三块输入 + 已选摘要行 + 写作指令槽）
+ * / 上帝面板（上帝指令 + 写作指令槽）→ 底行工具栏（模式分段、动作/标记/关系/写作/暂停
+ * 渐进披露浮层、外部工具插槽、右侧主操作插槽）。
+ *
+ * 标记与关系不再平铺，收进 Popover；暂停选项用 Toggle Switch 渲染。两者都保留原
+ * 业务契约：标记过滤、public 扩员、挂断可见性、暂停互斥与 localStorage 持久化不变。
  *
  * 挂断按钮只在玩家角色树 channel 非空时可见/可用（远程通话中的 leave 标记）；
  * 普通同地点组离场不提供按钮，由 GM 结算。
@@ -11,26 +14,30 @@
  * 联系表单从玩家角色树的 tools 取工具：工具下拉只列玩家角色的工具，目标候选 =
  * 选中工具 list 内的 knownChars（排除自己），mode 下拉 private/public（缺省 private）；
  * public 可再勾选本方同组同地同时钟、无频道的成员作为 publicCids（全不选 = 缺省全员），
- * 产出 {type:"contact", tool, targets, mode}（只在 public 且有勾选时带 publicCids）；
- * 玩家没有工具 / 工具 list 无可联系对象时给空态且不产出标记。
+ * 产出 {type:"contact", tool, targets, mode}（只在 public 且有勾选时带 publicCids）。
  *
  * 确认表单：mode 下拉 private/public（缺省 private），public 可勾选本方同组、同地、无频道的
- * 成员作为 publicCids，产出 {type:"confirm", mode}（public 且有勾选时带 publicCids）；
- * 拒绝 = 取消表单、不立标记。确认候选取值不比 timer——应答步 setup 已把玩家 timer 置为
- * 当前时钟，原组成员仍持原 timer，按同时钟比会把人全过滤掉。
+ * 成员作为 publicCids，产出 {type:"confirm", mode}（public 且有勾选时带 publicCids）。
  *
  * 唤醒表单的目标候选从 store 直接解析（与后端 wake_candidates 同口径）：同地点、
  * 后台（timer 为 null 或 > 当前时钟）、无频道、不在玩家当前组；产出 {type:"wake", target}。
  *
- * 状态所有权：本 view 持有 transient UI 态——markers 与 relations 草稿 / knownChars（CID 下拉数据源）/
- * blockEls / directiveEls / pauseState（localStorage 跨会话持久化）。reset 规则与 busy 语义见 play.js 头注。
+ * 状态所有权：本 view 持有 transient UI 态——markers 与 relations 草稿 / knownChars /
+ * blockEls / directiveEls / pauseState（localStorage 跨会话持久化）。
  *
- * 竞态 2 收口（refreshCids）：调用时捕获 {runId, worldSetId}，await 后经
- * sameCharsIdentity 与当前身份比对，不符不写 knownChars（world A→B 逆序响应只接受 B）。
+ * 竞态收口（refreshCids）：调用时捕获 {runId, worldSetId}，await 后经 sameCharsIdentity
+ * 与当前身份比对，不符不写 knownChars。
  *
- * 纯 ESM：el/api/身份读取/回调全部注入，不 import app.js（import 期零副作用）。
+ * 纯 ESM：el/api/身份读取/回调全部注入，不 import app.js。
  */
 import { fetchKnownChars, sameCharsIdentity } from "../async-guards.js";
+import {
+  createIcon,
+  createPopover,
+  createPopoverGroup,
+  createSegmented,
+  createSwitch,
+} from "../ui/index.js";
 
 const PAUSE_STORAGE_KEY = "ofair-pause-options";
 
@@ -38,19 +45,21 @@ const PAUSE_STORAGE_KEY = "ofair-pause-options";
  * @param {object} deps
  * @param {(tag: string, className?: string|null, text?: string) => any} deps.el
  * @param {(path: string) => Promise<any>} deps.api GET JSON 助手
- * @param {() => {runId: string|null, worldSetId: string}} deps.getCharsIdentity CID 数据源身份（store runId + 世界包选择器当前值）
+ * @param {() => {runId: string|null, worldSetId: string}} deps.getCharsIdentity CID 数据源身份
  * @param {() => any} deps.getState 当前 store 快照（玩家角色树 tools 的唯一数据源）
- * @param {() => void} deps.onInputChange 输入/标记变化（play.js 重算发送按钮）
- * @param {() => void} [deps.onMarkersChange] 标记集合变化（play.js 重算动作面板互斥）
+ * @param {() => void} deps.onInputChange 输入/标记变化（重算发送按钮）
+ * @param {() => void} [deps.onMarkersChange] 标记集合变化（重算动作面板互斥）
  * @param {() => void} deps.onEnter Enter 发送
- * @param {(mode: "god"|"writing", text: string, key: string) => void} deps.onDirective 指令发送（上帝/写作；key = 槽位唯一键；play.js 接线 directive 命令，成功清空对应槽）
- * @param {() => void} deps.onPauseChanged 暂停选项变更（play.js 下发 pause_options）
+ * @param {(mode: "god"|"writing", text: string, key: string) => void} deps.onDirective 指令发送
+ * @param {() => void} deps.onPauseChanged 暂停选项变更
  */
 export function createPlayInput({ el, api, getCharsIdentity, getState, onInputChange, onEnter, onDirective, onPauseChanged, onMarkersChange }) {
   /** 三块输入元素 {dialogue, action, inner}（mount 后非空） */
   let blockEls = null;
-  /** 指令输入元素（槽位键 → input；mount 后非空；写作指令两槽 = "writing"（主控面板）与 "god_writing"（上帝面板）） */
+  /** 指令输入元素（槽位键 → input；写作槽 = "writing"（主控）与 "god_writing"（上帝）） */
   let directiveEls = null;
+  /** 写作槽包装 {wrap, input}（按槽位键；wrap 受写作开关显隐） */
+  let writingSlots = {};
   /** 输入区模式（main = 主控 / god = 上帝）；用户视图选择，runId reset 不重置 */
   let mode = "main";
   /** 待发标记（DecisionPackage.markers；即抛指令位） */
@@ -66,22 +75,45 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
   /** 待发关系记录（DecisionPackage.relations；name/impression 至少其一才合法） */
   let relations = [];
   let relationsEl = null;
+  let relationSelect = null;
   /** 会话角色列表（标记 CID 下拉数据源；不含 C0 玩家自己） */
   let knownChars = [];
   /** 五选项 UI 态（auto 为展示态，不下发；其余四项映射 pause_options 消息字段） */
   let pauseState = { auto: true, everyStep: false, beforeGm: false, afterGm: false, afterProse: false };
-  let pauseCheckboxes = null;
+  /** Toggle Switch 手柄（key → createSwitch 返回值） */
+  let pauseSwitches = null;
 
   try {
     const saved = JSON.parse(localStorage.getItem(PAUSE_STORAGE_KEY) ?? "null");
     if (saved && typeof saved === "object") pauseState = { ...pauseState, ...saved };
   } catch {
-    /* 损坏的本地存储回退默认（自动继续） */
+    /* 损坏或不可用的本地存储回退默认（自动继续） */
   }
 
   function persistPause() {
-    localStorage.setItem(PAUSE_STORAGE_KEY, JSON.stringify(pauseState));
+    try {
+      localStorage.setItem(PAUSE_STORAGE_KEY, JSON.stringify(pauseState));
+    } catch {
+      /* 存储不可用 → 只保留内存态 */
+    }
   }
+
+  // -------------------------------------------------------------------------
+  // 外部插槽与浮层（mount 后非空）
+  // -------------------------------------------------------------------------
+
+  let topSlot = null;
+  let chipsRow = null;
+  let extraChipsSlot = null;
+  let extraToolsSlot = null;
+  let actionsSlot = null;
+  let popoverGroup = createPopoverGroup();
+  let writingBtn = null;
+  let pauseTrigger = null;
+  let markerTrigger = null;
+  let relationTrigger = null;
+  let markerBadge = null;
+  let relationBadge = null;
 
   // -------------------------------------------------------------------------
   // 玩家角色树读取：联系表单的工具与可达目标（末端外壳形态；缺失/空一律按空处理）
@@ -188,9 +220,8 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
   /**
    * 本方 public 扩员候选（后端 eligibleGuestCids 的本地近似；同组、同地点、无频道、非自己，
    * group=0 单人组无成员）：
-   * - contact（sameTimer=true）：另要求与玩家同一 timer（邀请者侧按当前组/时钟选人）；
-   * - confirm（sameTimer=false）：不比 timer——应答步 setup 已把玩家 timer 置为当前时钟，
-   *   原组成员仍持原 timer，按同时钟比会把本地成员全过滤掉。
+   * - contact（sameTimer=true）：另要求与玩家同一 timer；
+   * - confirm（sameTimer=false）：不比 timer。
    */
   function publicMemberCandidatesOf(state, { sameTimer = true } = {}) {
     const characters = state?.characters;
@@ -322,12 +353,28 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     markersChanged();
   }
 
+  /** 已选摘要行：标记 chips 与外部 chips 都为空时整行隐藏。 */
+  function syncChipsVisibility() {
+    if (!chipsRow) return;
+    const hasMarkers = markerChipsEl !== null && markerChipsEl.children.length > 0;
+    const hasExtra = extraChipsSlot !== null && extraChipsSlot.children.length > 0;
+    chipsRow.hidden = !hasMarkers && !hasExtra;
+  }
+
+  function refreshMarkerBadge() {
+    if (!markerBadge) return;
+    const count = markers.length;
+    markerBadge.textContent = count > 0 ? String(count) : "";
+    markerBadge.hidden = count === 0;
+  }
+
   function renderMarkerChips() {
     if (!markerChipsEl) return;
     markerChipsEl.textContent = "";
     markers.forEach((m, i) => {
       const chip = el("span", "marker-chip", markerLabel(m));
       const x = el("button", "marker-chip-x", "×");
+      x.type = "button";
       x.title = "移除标记";
       x.onclick = () => {
         markers.splice(i, 1);
@@ -337,9 +384,11 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       chip.appendChild(x);
       markerChipsEl.appendChild(chip);
     });
+    refreshMarkerBadge();
+    syncChipsVisibility();
   }
 
-  /** 关系记录条目行：目标 CID 标签 + name/impression 输入 + 删除；提交前在输入区可见。 */
+  /** 关系记录条目行：目标 CID 标签 + name/impression 输入 + 删除；提交前可见。 */
   function renderRelations() {
     if (!relationsEl) return;
     relationsEl.textContent = "";
@@ -363,6 +412,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
         onInputChange();
       };
       const x = el("button", "marker-chip-x", "×");
+      x.type = "button";
       x.title = "移除关系记录";
       x.onclick = () => {
         relations.splice(i, 1);
@@ -372,6 +422,23 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       row.append(name, impression, x);
       relationsEl.appendChild(row);
     });
+    if (relationBadge) {
+      relationBadge.textContent = relations.length > 0 ? String(relations.length) : "";
+      relationBadge.hidden = relations.length === 0;
+    }
+  }
+
+  /** 关系目标候选（knownChars 现算；打开关系浮层或刷新 CID 时重建）。 */
+  function renderRelationOptions() {
+    if (!relationSelect) return;
+    const previous = relationSelect.value;
+    relationSelect.textContent = "";
+    for (const c of knownChars) {
+      const opt = el("option", null, `${c.name}（${c.cid}）`);
+      opt.value = c.cid;
+      relationSelect.appendChild(opt);
+    }
+    if (previous !== "") relationSelect.value = previous;
   }
 
   function cidSelect(multiple) {
@@ -385,28 +452,14 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     return sel;
   }
 
-  /** 联系/确认/唤醒/记录关系需要参数：在标记行展开小表单，确定后加标记/条目并收起。 */
+  /** 联系/确认/唤醒需要参数：在标记浮层内展开小表单，确定后加标记并收起。 */
   function openMarkerForm(kind) {
     if (!markerFormEl) return;
     markerFormEl.textContent = "";
     const close = () => {
       markerFormEl.textContent = "";
     };
-    if (kind === "relation") {
-      const sel = cidSelect(false);
-      const ok = el("button", "act marker-btn", "添加");
-      ok.onclick = () => {
-        if (sel.value) {
-          relations.push({ target: sel.value, name: "", impression: "" });
-          renderRelations();
-          onInputChange();
-          close();
-        }
-      };
-      const cancel = el("button", "act marker-btn", "取消");
-      cancel.onclick = close;
-      markerFormEl.append(el("span", "muted", "关系对象："), sel, ok, cancel);
-    } else if (kind === "contact") {
+    if (kind === "contact") {
       const state = getState?.() ?? null;
       const tools = playerToolsOf(state);
       if (tools.length === 0) {
@@ -556,6 +609,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     }
     if (!sameCharsIdentity(captured, getCharsIdentity())) return; // 晚到弃写
     knownChars = list;
+    renderRelationOptions();
   }
 
   // -------------------------------------------------------------------------
@@ -563,9 +617,13 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
   // 互斥：自动继续/每轮暂停各自排除其余四项/三项；GM 前·GM 后·正文后可自由组合。
   // -------------------------------------------------------------------------
 
-  function syncPauseCheckboxes() {
-    if (!pauseCheckboxes) return;
-    for (const [key, box] of Object.entries(pauseCheckboxes)) box.checked = pauseState[key];
+  function syncPauseUi() {
+    if (pauseSwitches) {
+      for (const [key, handle] of Object.entries(pauseSwitches)) {
+        handle.setChecked(pauseState[key], { silent: true });
+      }
+    }
+    pauseTrigger?.classList.toggle("is-active", !pauseState.auto);
   }
 
   function onPauseChange(key, checked) {
@@ -580,67 +638,97 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       !pauseState.everyStep && !pauseState.beforeGm && !pauseState.afterGm && !pauseState.afterProse) {
       pauseState.auto = true; // 全部取消 → 回到自动继续
     }
-    syncPauseCheckboxes();
+    syncPauseUi();
     persistPause();
     onPauseChanged();
   }
 
-  function pauseBar() {
-    const bar = el("div", "pause-bar");
-    bar.appendChild(el("span", "muted", "暂停："));
-    pauseCheckboxes = {};
-    for (const [key, label] of [
-      ["auto", "自动继续"],
-      ["everyStep", "每轮暂停"],
-      ["beforeGm", "GM 前"],
-      ["afterGm", "GM 后"],
-      ["afterProse", "正文后"],
-    ]) {
-      const wrap = el("label", "pause-opt");
-      const box = el("input");
-      box.type = "checkbox";
-      box.checked = pauseState[key];
-      box.onchange = () => onPauseChange(key, box.checked);
-      pauseCheckboxes[key] = box;
-      wrap.append(box, document.createTextNode(label));
-      bar.appendChild(wrap);
-    }
-    return bar;
+  // -------------------------------------------------------------------------
+  // Composer 结构拼装
+  // -------------------------------------------------------------------------
+
+  /** 复用一个浮层骨架：线性图标触发钮 + 数量角标 + 面板内滚动体。 */
+  function buildPopover({ icon, label, panelClass, placement = "top-start", onOpenChange }) {
+    const trigger = el("button", "composer-tool-btn");
+    trigger.type = "button";
+    trigger.appendChild(createIcon({ el, name: icon }));
+    trigger.appendChild(el("span", "composer-tool-label", label));
+    const badge = el("span", "composer-tool-count");
+    badge.hidden = true;
+    trigger.appendChild(badge);
+    const body = el("div", `composer-popover-body ${panelClass}`);
+    const popover = createPopover({ el, trigger, content: body, placement, ...(onOpenChange ? { onOpenChange } : {}) });
+    popover.root.classList.add("composer-popover");
+    popoverGroup.add(popover);
+    return { trigger, badge, body, popover };
   }
 
-  // -------------------------------------------------------------------------
-  // 对外接口
-  // -------------------------------------------------------------------------
+  /** 写作槽开关：当前模式的槽按需展开；有非空文字时保持展开并高亮开关。 */
+  function currentWritingSlot() {
+    const key = mode === "god" ? "god_writing" : "writing";
+    return writingSlots[key] ?? null;
+  }
 
-  /** 构建输入区 DOM：模式页签（主控/上帝）+ 两面板 + 暂停选项行（发送/停止/继续行归编排层）。
-   *  主控面板 = 三块输入（写作指令槽并入网格第四格，内心同行右列）+ 标记区 + 关系记录区；
-   *  上帝面板 = 上帝指令槽（主提交）+ 写作指令槽。写作指令不能独立注入（无发送钮）——
-   *  主控模式随主发送捆绑、上帝模式随上帝指令捆绑。模式切换只显隐——面板 DOM 一次性构建，
-   *  各槽输入值存于元素本身，切换不丢；模式是用户视图选择，runId reset 不重置。 */
+  function syncWritingUi() {
+    const slot = currentWritingSlot();
+    if (slot) {
+      const hasText = slot.input.value.trim() !== "";
+      if (hasText) slot.wrap.hidden = false;
+      if (writingBtn) writingBtn.classList.toggle("is-active", !slot.wrap.hidden || hasText);
+    } else if (writingBtn) {
+      writingBtn.classList.remove("is-active");
+    }
+  }
+
+  function toggleWriting() {
+    const slot = currentWritingSlot();
+    if (!slot) return;
+    if (slot.wrap.hidden && slot.input.value.trim() !== "") {
+      slot.wrap.hidden = false;
+    } else {
+      slot.wrap.hidden = !slot.wrap.hidden;
+    }
+    syncWritingUi();
+    if (!slot.wrap.hidden) slot.input.focus?.();
+  }
+
   function mount() {
-    const inputArea = el("div");
+    popoverGroup = createPopoverGroup();
+    const inputArea = el("div", "composer-card");
     inputArea.id = "inputarea";
 
-    // 指令槽（当轮一次性）：写作槽 = 无发送钮纯输入（不能独立注入——主控面板随主发送捆绑、
-    // 上帝面板随上帝指令捆绑）；上帝槽 = 上帝面板的主提交（发送钮/Enter），发送时捆绑本面板写作槽。
-    // key = 槽位唯一键（清空按槽位；两个写作槽 mode 同为 writing、槽位不同）
+    topSlot = el("div", "composer-top-slot");
+    topSlot.hidden = true;
+    inputArea.appendChild(topSlot);
+
     directiveEls = {};
-    /** 写作指令槽（无发送钮；onPrimary = 所属面板的主提交动作，Enter 触发） */
+    writingSlots = {};
+
+    /** 写作指令槽（无发送钮；onPrimary = 所属面板的主提交动作，Enter 触发）。 */
     const addWritingSlot = (host, key, note, onPrimary) => {
-      const wrap = el("label", "input-block");
+      const wrap = el("div", "composer-writing-slot");
+      wrap.hidden = true;
+      const field = el("label", "input-block input-block--writing");
       const head = el("span", "input-block-label", "写作指令");
       if (note) head.appendChild(el("span", "muted input-block-note", note));
-      const input = el("input");
+      const input = el("input", "of-input input-block-input");
       input.type = "text";
       input.placeholder = "对正文文风/写法的直接指令…";
       input.onkeydown = (e) => {
         if (e.key === "Enter") onPrimary();
       };
-      wrap.append(head, input);
+      input.oninput = () => {
+        if (input.value.trim() !== "") wrap.hidden = false;
+        syncWritingUi();
+      };
+      field.append(head, input);
+      wrap.appendChild(field);
       host.appendChild(wrap);
       directiveEls[key] = input;
+      writingSlots[key] = { wrap, input };
     };
-    /** 上帝面板主提交：上帝指令 + 捆绑本面板写作指令（各按槽位键回报，成功各自清空） */
+
+    /** 上帝面板主提交：上帝指令 + 捆绑本面板写作指令（各按槽位键回报，成功各自清空）。 */
     const fireGod = () => {
       const godText = directiveEls.god.value.trim();
       if (!godText) return;
@@ -649,34 +737,18 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       if (writingText) onDirective("writing", writingText, "god_writing");
     };
 
-    // 模式页签（主控 = 三块输入撰写决策包；上帝 = 上帝指令 + 写作指令）
-    const modeTabs = el("div", "mode-tabs");
-    const panelMain = el("div", "input-mode-panel");
-    const panelGod = el("div", "input-mode-panel");
-    panelGod.style.display = "none";
-    for (const [m, label] of [["main", "主控"], ["god", "上帝"]]) {
-      const b = el("button", "act", label);
-      b.dataset.mode = m;
-      b.classList.toggle("active", m === mode);
-      b.onclick = () => {
-        mode = m;
-        for (const t of modeTabs.querySelectorAll("button")) t.classList.toggle("active", t.dataset.mode === m);
-        panelMain.style.display = m === "main" ? "" : "none";
-        panelGod.style.display = m === "god" ? "" : "none";
-        onInputChange(); // 编排层 refreshSend：上帝模式无主决策包可发，主发送钮收起
-      };
-      modeTabs.appendChild(b);
-    }
-    inputArea.appendChild(modeTabs);
+    const panelMain = el("div", "input-mode-panel input-mode-panel--main");
+    const panelGod = el("div", "input-mode-panel input-mode-panel--god");
+    panelGod.hidden = true;
 
-    // 主控面板 · 三块：台词（可空）/ 行动（可空）/ 内心含意图（必填）；台词与行动至少填一个
+    // 主控面板 · 三块输入：台词 / 行动 / 内心（含意图）
     const blocks = el("div", "input-blocks");
     blockEls = {};
     const addBlock = (key, label, placeholder, note) => {
       const wrap = el("label", "input-block");
       const head = el("span", "input-block-label", label);
       if (note) head.appendChild(el("span", "muted input-block-note", note));
-      const input = el("input");
+      const input = el("input", "of-input input-block-input");
       input.type = "text";
       input.placeholder = placeholder;
       input.oninput = onInputChange;
@@ -687,55 +759,34 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       blocks.appendChild(wrap);
       blockEls[key] = input;
     };
-    addBlock("dialogue", "台词（可空）", "说出的话…");
-    addBlock("action", "行动（可空）", "做的事…", "台词与行动至少填一个");
-    addBlock("inner", "内心", "内心想法与意图（必填）", "GM 可见，正文作情绪参考");
-    // 写作指令槽 = 三块网格第四格（内心同行右列）：无发送钮，随主发送捆绑注入
-    addWritingSlot(blocks, "writing", "仅正文可见，随主发送注入", () => onEnter());
+    addBlock("dialogue", "台词", "说出的话…", "可空");
+    addBlock("action", "行动", "做的事…", "可空");
+    addBlock("inner", "内心（含意图）", "内心想法与意图（必填）", "GM 可见");
     panelMain.appendChild(blocks);
 
-    // 主控面板 · 标记区：chips（可移除）+ 标记按钮；挂断仅频道持有者可见，联系展开参数小表单
-    const markerBar = el("div", "marker-bar");
-    const markerBtns = el("span", "marker-btns");
-    for (const [type, label] of [["gm_request", "GM 请求"], ["confirm", "确认…"]]) {
-      const b = el("button", "act marker-btn", label);
-      b.onclick = () => (type === "confirm" ? openMarkerForm("confirm") : addMarker({ type }));
-      markerBtns.appendChild(b);
-      if (type !== "gm_request") conflictMarkerButtons.push(b);
-    }
-    leaveBtn = el("button", "act marker-btn", "挂断");
-    leaveBtn.onclick = () => addMarker({ type: "leave" });
-    conflictMarkerButtons.push(leaveBtn);
-    const contactBtn = el("button", "act marker-btn", "联系…");
-    contactBtn.onclick = () => openMarkerForm("contact");
-    conflictMarkerButtons.push(contactBtn);
-    const wakeBtn = el("button", "act marker-btn", "唤醒…");
-    wakeBtn.onclick = () => openMarkerForm("wake");
-    conflictMarkerButtons.push(wakeBtn);
-    const relationBtn = el("button", "act marker-btn", "记录关系…");
-    relationBtn.onclick = () => openMarkerForm("relation");
-    markerBtns.append(leaveBtn, contactBtn, wakeBtn, relationBtn);
+    // 已选摘要行：本视图标记 chips + 外部附加 chips（动作/升级），全空则整行隐藏
+    chipsRow = el("div", "composer-chips-row");
     markerChipsEl = el("span", "marker-chips");
-    markerFormEl = el("span", "marker-form");
-    markerBar.append(markerBtns, markerChipsEl, markerFormEl);
-    panelMain.appendChild(markerBar);
-    refreshChannelActions(); // 初始可见性（挂断 = 仅持频道时显示）
+    extraChipsSlot = el("span", "composer-chips-extra");
+    chipsRow.append(markerChipsEl, extraChipsSlot);
+    chipsRow.hidden = true;
+    panelMain.appendChild(chipsRow);
 
-    // 主控面板 · 关系记录区：已添加的 relations 条目行（目标 + name/impression + 删除）
-    relationsEl = el("div", "relations-bar");
-    panelMain.appendChild(relationsEl);
+    addWritingSlot(panelMain, "writing", "仅正文可见，随主发送注入", () => onEnter());
     inputArea.appendChild(panelMain);
 
-    // 上帝面板：上帝指令槽（主提交，带发送钮）+ 写作指令槽（无钮，随上帝指令捆绑）
+    // 上帝面板：上帝指令（主提交）+ 写作指令槽
     {
-      const wrap = el("label", "input-block");
+      const wrap = el("label", "input-block input-block--god");
       const head = el("span", "input-block-label", "上帝指令");
       head.appendChild(el("span", "muted input-block-note", "仅 GM 可见，本轮有效"));
       const row = el("div", "directive-row");
-      const input = el("input");
+      const input = el("input", "of-input input-block-input");
       input.type = "text";
       input.placeholder = "对世界/剧情的直接指令…";
-      const btn = el("button", "act marker-btn", "发送");
+      const btn = el("button", "act of-btn of-btn--primary of-btn--sm composer-god-send");
+      btn.type = "button";
+      btn.textContent = "发送上帝指令";
       btn.onclick = fireGod;
       input.onkeydown = (e) => {
         if (e.key === "Enter") fireGod();
@@ -743,12 +794,151 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       row.append(input, btn);
       wrap.append(head, row);
       panelGod.appendChild(wrap);
-      directiveEls["god"] = input;
+      directiveEls.god = input;
     }
     addWritingSlot(panelGod, "god_writing", "仅正文可见，随上帝指令注入", () => fireGod());
     inputArea.appendChild(panelGod);
 
-    inputArea.appendChild(pauseBar());
+    // 底行工具栏：左侧模式分段 + 外部工具插槽 + 标记/关系/写作/暂停；右侧主操作插槽
+    const bar = el("div", "composer-bar");
+    const tools = el("div", "composer-tools");
+
+    const modeSeg = createSegmented({
+      el,
+      items: [
+        { value: "main", label: "主控" },
+        { value: "god", label: "上帝" },
+      ],
+      value: mode,
+      size: "sm",
+      ariaLabel: "输入模式",
+      onChange: (value) => {
+        mode = value === "god" ? "god" : "main";
+        panelMain.hidden = mode !== "main";
+        panelGod.hidden = mode !== "god";
+        if (markerTrigger) markerTrigger.hidden = mode !== "main";
+        if (relationTrigger) relationTrigger.hidden = mode !== "main";
+        popoverGroup.closeAll();
+        syncWritingUi();
+        onInputChange();
+      },
+    });
+    tools.appendChild(modeSeg.root);
+
+    extraToolsSlot = el("div", "composer-tools-extra");
+    tools.appendChild(extraToolsSlot);
+
+    // 标记浮层
+    {
+      const ui = buildPopover({ icon: "tag", label: "标记", panelClass: "composer-popover-markers" });
+      markerTrigger = ui.trigger;
+      markerBadge = ui.badge;
+      const grid = el("div", "marker-btn-grid");
+      const gmBtn = el("button", "act marker-btn", "GM 请求");
+      gmBtn.type = "button";
+      gmBtn.onclick = () => addMarker({ type: "gm_request" });
+      leaveBtn = el("button", "act marker-btn", "挂断");
+      leaveBtn.type = "button";
+      leaveBtn.onclick = () => addMarker({ type: "leave" });
+      conflictMarkerButtons.push(leaveBtn);
+      const contactBtn = el("button", "act marker-btn", "联系…");
+      contactBtn.type = "button";
+      contactBtn.onclick = () => openMarkerForm("contact");
+      conflictMarkerButtons.push(contactBtn);
+      const wakeBtn = el("button", "act marker-btn", "唤醒…");
+      wakeBtn.type = "button";
+      wakeBtn.onclick = () => openMarkerForm("wake");
+      conflictMarkerButtons.push(wakeBtn);
+      const confirmBtn = el("button", "act marker-btn", "确认…");
+      confirmBtn.type = "button";
+      confirmBtn.onclick = () => openMarkerForm("confirm");
+      conflictMarkerButtons.push(confirmBtn);
+      grid.append(gmBtn, contactBtn, wakeBtn, confirmBtn, leaveBtn);
+      markerFormEl = el("span", "marker-form");
+      ui.body.append(grid, markerFormEl);
+      tools.appendChild(ui.popover.root);
+      refreshChannelActions();
+    }
+
+    // 关系浮层：目标下拉 + 添加 + 已添加条目（name/impression/删除）
+    {
+      const ui = buildPopover({
+        icon: "users",
+        label: "关系",
+        panelClass: "composer-popover-relations",
+        onOpenChange: (open) => {
+          if (open) renderRelationOptions();
+        },
+      });
+      relationTrigger = ui.trigger;
+      relationBadge = ui.badge;
+      const addRow = el("div", "relation-add");
+      relationSelect = cidSelect(false);
+      relationSelect.className = "of-select relation-target-select";
+      const addBtn = el("button", "act of-btn of-btn--secondary of-btn--sm", "添加关系");
+      addBtn.type = "button";
+      addBtn.onclick = () => {
+        if (!relationSelect.value) return;
+        relations.push({ target: relationSelect.value, name: "", impression: "" });
+        renderRelations();
+        onInputChange();
+      };
+      addRow.append(relationSelect, addBtn);
+      relationsEl = el("div", "relations-list");
+      ui.body.append(addRow, relationsEl);
+      tools.appendChild(ui.popover.root);
+    }
+
+    // 写作开关
+    writingBtn = el("button", "composer-tool-btn composer-writing-toggle");
+    writingBtn.type = "button";
+    writingBtn.title = "展开 / 收起写作指令";
+    writingBtn.appendChild(createIcon({ el, name: "edit" }));
+    writingBtn.appendChild(el("span", "composer-tool-label", "写作"));
+    writingBtn.onclick = toggleWriting;
+    tools.appendChild(writingBtn);
+
+    // 暂停浮层：5 项 Toggle Switch，互斥联动与持久化保持原语义
+    {
+      const ui = buildPopover({
+        icon: "sliders",
+        label: "暂停",
+        panelClass: "composer-popover-pause",
+        placement: "top-start",
+      });
+      pauseTrigger = ui.trigger;
+      const host = el("div", "pause-switches");
+      pauseSwitches = {};
+      for (const [key, label, description] of [
+        ["auto", "自动继续", "全部停用，世界自动推进"],
+        ["everyStep", "每步暂停", "每个步骤之间都暂停"],
+        ["beforeGm", "GM 裁决前", "GM 动手前暂停"],
+        ["afterGm", "GM 裁决后", "GM 结算后暂停"],
+        ["afterProse", "正文渲染后", "正文写完停下"],
+      ]) {
+        const handle = createSwitch({
+          el,
+          checked: pauseState[key] === true,
+          label,
+          description,
+          onChange: (checked) => onPauseChange(key, checked),
+        });
+        const row = el("div", "pause-switch-row");
+        row.appendChild(handle.root);
+        host.appendChild(row);
+        pauseSwitches[key] = handle;
+      }
+      ui.body.appendChild(host);
+      tools.appendChild(ui.popover.root);
+      syncPauseUi();
+    }
+
+    actionsSlot = el("div", "composer-actions");
+    bar.append(tools, actionsSlot);
+    inputArea.appendChild(bar);
+
+    syncWritingUi();
+    syncChipsVisibility();
     return inputArea;
   }
 
@@ -794,7 +984,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     refreshChannelActions();
   }
 
-  /** runId 变化 transient 统一 reset（规则表见 play.js 头注；pauseState 保留）。 */
+  /** runId 变化 transient 统一 reset（pauseState 保留）。 */
   function resetTransient() {
     markers = [];
     renderMarkerChips();
@@ -804,13 +994,17 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     if (blockEls) for (const k of Object.keys(blockEls)) blockEls[k].value = "";
     if (directiveEls) for (const k of Object.keys(directiveEls)) directiveEls[k].value = "";
     knownChars = [];
+    renderRelationOptions();
     setActionSelected(false);
     refreshChannelActions();
+    syncWritingUi();
+    syncChipsVisibility();
   }
 
-  /** 指令发送成功后清空对应槽位（编排层在 command_result 后调用；按槽位键，同 mode 两槽互不影响）。 */
+  /** 指令发送成功后清空对应槽位（按槽位键，同 mode 两槽互不影响）。 */
   function clearDirective(key) {
     if (directiveEls && directiveEls[key]) directiveEls[key].value = "";
+    syncWritingUi();
   }
 
   /** 当前输入区模式（"main" | "god"；编排层 refreshSend 据此收起主发送钮）。 */
@@ -823,7 +1017,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     return directiveEls && directiveEls[key] ? directiveEls[key].value.trim() : "";
   }
 
-  /** 发送成功后清空三块输入、待发标记与关系记录（含主控面板写作槽——已随主发送捆绑注入）。 */
+  /** 发送成功后清空三块输入、待发标记与关系记录（含主控面板写作槽）。 */
   function clearAfterSend() {
     if (blockEls) for (const k of Object.keys(blockEls)) blockEls[k].value = "";
     if (directiveEls && directiveEls.writing) directiveEls.writing.value = "";
@@ -832,9 +1026,11 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     relations = [];
     renderRelations();
     if (markerFormEl) markerFormEl.textContent = "";
+    syncWritingUi();
+    syncChipsVisibility();
   }
 
-  /** 输入权限闸（busy 语义见 play.js 头注）：三块禁用/解禁，解禁时聚焦台词框。 */
+  /** 输入权限闸：三块禁用/解禁，解禁时聚焦台词框。 */
   function setEnabled(can) {
     if (!blockEls) return;
     for (const k of Object.keys(blockEls)) blockEls[k].disabled = !can;
@@ -851,5 +1047,35 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     };
   }
 
-  return { mount, getMode, slotValue, buildPayload, resetTransient, clearAfterSend, clearDirective, refreshCids, refreshChannelActions, setEnabled, pauseOptionsPayload, getMarkers, setActionSelected };
+  return {
+    mount,
+    getMode,
+    slotValue,
+    buildPayload,
+    resetTransient,
+    clearAfterSend,
+    clearDirective,
+    refreshCids,
+    refreshChannelActions,
+    setEnabled,
+    pauseOptionsPayload,
+    getMarkers,
+    setActionSelected,
+    syncChipsVisibility,
+    get topSlot() {
+      return topSlot;
+    },
+    get extraChipsSlot() {
+      return extraChipsSlot;
+    },
+    get extraToolsSlot() {
+      return extraToolsSlot;
+    },
+    get actionsSlot() {
+      return actionsSlot;
+    },
+    get popoverGroup() {
+      return popoverGroup;
+    },
+  };
 }

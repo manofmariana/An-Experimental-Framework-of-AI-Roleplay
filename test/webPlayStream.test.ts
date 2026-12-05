@@ -22,16 +22,50 @@ import { createPlayStream } from "../web/views/play-stream.js";
 // 极简 fake element 桩（覆盖 playerCard/菜单/编辑模态/onEditedResult 用到的 DOM 面）
 // ---------------------------------------------------------------------------
 
+class FakeClassList {
+  constructor(private readonly node: FakeEl) {}
+  private read(): Set<string> {
+    return new Set(this.node.className.split(/\s+/).filter(Boolean));
+  }
+  private write(tokens: Set<string>): void {
+    this.node.className = [...tokens].join(" ");
+  }
+  add(...tokens: string[]): void {
+    const set = this.read();
+    for (const token of tokens) set.add(token);
+    this.write(set);
+  }
+  remove(...tokens: string[]): void {
+    const set = this.read();
+    for (const token of tokens) set.delete(token);
+    this.write(set);
+  }
+  contains(token: string): boolean {
+    return this.read().has(token);
+  }
+  toggle(token: string, force?: boolean): boolean {
+    const on = force ?? !this.contains(token);
+    if (on) this.add(token);
+    else this.remove(token);
+    return on;
+  }
+}
+
 class FakeEl {
   readonly tag: string;
   className = "";
   dataset: Record<string, string> = {};
   hidden = false;
   disabled = false;
+  open = false;
   title = "";
   value = "";
   readOnly = false;
   rows = 0;
+  scrollTop = 0;
+  readonly style: Record<string, string> = {};
+  readonly classList: FakeClassList;
+  private readonly attrs = new Map<string, string>();
   onclick: ((e?: any) => void) | null = null;
   parent: FakeEl | null = null;
   _cardState: any;
@@ -39,6 +73,7 @@ class FakeEl {
   readonly children: FakeEl[] = [];
   constructor(tag: string) {
     this.tag = tag;
+    this.classList = new FakeClassList(this);
   }
   // DOM 语义：读 = 自身文本 + 子孙文本聚合；写 = 清空子节点
   get textContent(): string {
@@ -68,6 +103,12 @@ class FakeEl {
   }
   focus(): void {}
   addEventListener(): void {}
+  setAttribute(name: string, value: string): void {
+    this.attrs.set(name, value);
+  }
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
   /** 从父节点摘除（view 的重 roll 乐观清卡用）。 */
   remove(): void {
     const p = this.parent;
@@ -87,6 +128,20 @@ class FakeEl {
     if (selector !== "[data-seq]") return [];
     return walk(this).filter((n) => n.dataset.seq !== undefined);
   }
+}
+
+/** 流式文本节点桩：只有 textContent 与空 children（walk 可安全穿过）。 */
+function fakeTextNode(text: string): any {
+  return { textContent: text, children: [] };
+}
+
+/** 流式区用到的 document 面：createTextNode + 模态挂载 body + 菜单互斥查询。 */
+function fakeDocument(): any {
+  return {
+    body: new FakeEl("body"),
+    createTextNode: (text: string) => fakeTextNode(text),
+    querySelectorAll: () => [],
+  };
 }
 
 function fakeEl(tag: string, className?: string | null, text?: string): FakeEl {
@@ -117,6 +172,9 @@ function menuLabels(card: FakeEl): string[] {
 interface StreamOpts {
   pipeline?: { seq: number; kind: string | null };
   sent?: { type: string; fields?: any }[];
+  initialCompact?: boolean;
+  onNewSession?: () => void;
+  onOpenSessions?: () => void;
 }
 
 function makeStream(opts: StreamOpts = {}) {
@@ -138,6 +196,9 @@ function makeStream(opts: StreamOpts = {}) {
     },
     trackModal: () => () => {},
     confirm: () => true,
+    ...(opts.initialCompact !== undefined ? { initialCompact: opts.initialCompact } : {}),
+    ...(opts.onNewSession !== undefined ? { onNewSession: opts.onNewSession } : {}),
+    ...(opts.onOpenSessions !== undefined ? { onOpenSessions: opts.onOpenSessions } : {}),
   });
   return { view, sentCommands };
 }
@@ -583,5 +644,237 @@ describe("play-stream 动作摘要（并入玩家/角色卡，不另立动作卡
     });
     const card = walk(stream).find((n) => n.className === "player-card");
     assert.deepEqual(sectionTexts(card!, "动作"), []);
+  });
+});
+// ---------------------------------------------------------------------------
+// 过程卡折叠（角色决策 / GM 裁决 / 技能）与精简阅读模式
+// ---------------------------------------------------------------------------
+
+/** 流区卡片查询（data-kind + data-seq 寻址）。 */
+function cardOf(stream: FakeEl, kind: string, seq: number): FakeEl {
+  const card = stream.querySelector(`[data-kind="${kind}"][data-seq="${seq}"]`);
+  assert.ok(card, `未找到 ${kind} #${seq} 卡`);
+  return card!;
+}
+
+/** 卡片正文区（.panel-body）。 */
+function bodyOfCard(card: FakeEl): FakeEl {
+  const body = walk(card).find((n) => n.classList.contains("panel-body"));
+  assert.ok(body, "卡片应有 .panel-body");
+  return body!;
+}
+
+/** 卡片折叠钮（.panel-fold-btn）。 */
+function foldBtnOf(card: FakeEl): FakeEl {
+  const btn = walk(card).find((n) => n.classList.contains("panel-fold-btn"));
+  assert.ok(btn, "过程卡应有 .panel-fold-btn");
+  return btn!;
+}
+
+/** 卡片头摘要文本（.panel-summary）。 */
+function summaryOf(card: FakeEl): string {
+  const summary = walk(card).find((n) => n.classList.contains("panel-summary"));
+  assert.ok(summary, "过程卡应有 .panel-summary");
+  return summary!.textContent;
+}
+
+/** 一轮同时含玩家 / 角色 / GM / 正文 / 突发卡的完整历史。 */
+const FOLD_HISTORY = {
+  mode: "full",
+  turns: [
+    {
+      turn: 1,
+      playerInput: "推门而入",
+      seqs: { player: 1, gm: 4, prose: 5 },
+      characters: [
+        { cid: "C1001", seq: 2, decision: { dialogue: "谁在外面？", action: "抬头", inner: "警惕" } },
+      ],
+      adjudication: { events: [{ text: "门被推开", location: "灯塔" }], narrativity: "high" },
+      prose: "夜色很深。",
+      incidents: [{ seq: 6, text: "海风骤起", location: "灯塔", malignant: false, severity: 1 }],
+    },
+  ],
+};
+
+describe("play-stream 过程卡折叠（默认展开 + 精简模式）", () => {
+  it("默认展开过程：getCompactMode=false，过程卡不折叠、正文可见、摘要可读", () => {
+    const { view } = makeStream();
+    const stream = view.mount() as FakeEl;
+    view.renderHistory(FOLD_HISTORY);
+
+    assert.equal(view.getCompactMode(), false);
+    const character = cardOf(stream, "character", 2);
+    assert.equal(character.classList.contains("is-collapsed"), false);
+    assert.equal(bodyOfCard(character).hidden, false);
+    assert.equal(foldBtnOf(character).getAttribute("aria-expanded"), "true");
+    assert.match(summaryOf(character), /谁在外面？/, "摘要取台词");
+
+    const gm = cardOf(stream, "gm", 4);
+    assert.equal(gm.classList.contains("is-collapsed"), false);
+    assert.equal(summaryOf(gm), "门被推开（@灯塔）", "GM 摘要取事件文本");
+  });
+
+  it("setCompactMode(true)：角色/GM 折叠，正文卡/玩家卡/突发卡保持展开", () => {
+    const { view } = makeStream();
+    const stream = view.mount() as FakeEl;
+    view.renderHistory(FOLD_HISTORY);
+
+    view.setCompactMode(true);
+    assert.equal(view.getCompactMode(), true);
+
+    for (const [kind, seq] of [["character", 2], ["gm", 4]] as const) {
+      const card = cardOf(stream, kind, seq);
+      assert.equal(card.classList.contains("is-collapsed"), true, `${kind} 应折叠`);
+      assert.equal(bodyOfCard(card).hidden, true);
+      assert.equal(foldBtnOf(card).getAttribute("aria-expanded"), "false");
+    }
+
+    const prose = cardOf(stream, "prose", 5);
+    assert.equal(prose.classList.contains("is-collapsed"), false, "正文卡永不折叠");
+    assert.equal(bodyOfCard(prose).hidden, false);
+    assert.equal(walk(prose).some((n) => n.classList.contains("panel-fold-btn")), false);
+
+    const player = cardOf(stream, "player", 1);
+    assert.equal(player.classList.contains("is-collapsed"), false, "玩家卡永不折叠");
+    assert.equal(player.classList.contains("panel-fold-btn"), false);
+
+    const incident = cardOf(stream, "incident", 6);
+    assert.equal(incident.classList.contains("is-collapsed"), false, "突发卡永不折叠");
+    assert.equal(walk(incident).some((n) => n.classList.contains("panel-fold-btn")), false);
+
+    view.setCompactMode(false);
+    assert.equal(cardOf(stream, "character", 2).classList.contains("is-collapsed"), false, "切回默认即展开");
+  });
+
+  it("单卡点击 .panel-fold-btn 原地切换展开/收起，且不影响其它过程卡", () => {
+    const { view } = makeStream();
+    const stream = view.mount() as FakeEl;
+    view.renderHistory(FOLD_HISTORY);
+    view.setCompactMode(true);
+
+    const character = cardOf(stream, "character", 2);
+    foldBtnOf(character).onclick!({});
+    assert.equal(character.classList.contains("is-collapsed"), false, "单卡手动展开");
+    assert.equal(bodyOfCard(character).hidden, false);
+    assert.equal(foldBtnOf(character).getAttribute("aria-expanded"), "true");
+    assert.equal(cardOf(stream, "gm", 4).classList.contains("is-collapsed"), true, "其它卡不受影响");
+
+    foldBtnOf(character).onclick!({});
+    assert.equal(character.classList.contains("is-collapsed"), true, "再点收起");
+    assert.equal(bodyOfCard(character).hidden, true);
+  });
+
+  it("手动覆盖随 setCompactMode 清空（以新模式为基准重排）", () => {
+    const { view } = makeStream();
+    const stream = view.mount() as FakeEl;
+    view.renderHistory(FOLD_HISTORY);
+    view.setCompactMode(true);
+    foldBtnOf(cardOf(stream, "character", 2)).onclick!({}); // 手动展开
+
+    view.setCompactMode(true); // 同值重设：覆盖清空 → 回到折叠
+    assert.equal(cardOf(stream, "character", 2).classList.contains("is-collapsed"), true);
+  });
+
+  it("initialCompact=true：历史过程卡默认折叠（构造参数生效）", () => {
+    const { view } = makeStream({ initialCompact: true });
+    const stream = view.mount() as FakeEl;
+    view.renderHistory(FOLD_HISTORY);
+    assert.equal(view.getCompactMode(), true);
+    assert.equal(cardOf(stream, "character", 2).classList.contains("is-collapsed"), true);
+    assert.equal(cardOf(stream, "gm", 4).classList.contains("is-collapsed"), true);
+    assert.equal(cardOf(stream, "prose", 5).classList.contains("is-collapsed"), false);
+  });
+});
+
+describe("play-stream 流式进行中恒展开 + 思考链折叠胶囊", () => {
+  it("精简模式下流式卡保持展开，agent_end 后自动折叠为单行过程胶囊", () => {
+    (globalThis as any).document = fakeDocument();
+    try {
+      const { view } = makeStream({ initialCompact: true });
+      const stream = view.mount() as FakeEl;
+
+      view.onStreaming({ type: "agent_start", agent: "character:C1001", title: "决策", turn: 3 });
+      const card = cardOf(stream, "character", 3);
+      assert.equal(card.classList.contains("is-streaming"), true);
+      assert.equal(card.classList.contains("is-collapsed"), false, "流式在途恒展开");
+      assert.equal(bodyOfCard(card).hidden, false);
+      assert.equal(summaryOf(card), "生成中…");
+
+      view.onStreaming({ type: "decision", agent: "character:C1001", turn: 3, pkg: { dialogue: "走吧。" } });
+      view.onStreaming({ type: "agent_end", agent: "character:C1001" });
+
+      assert.equal(card.classList.contains("is-streaming"), false);
+      assert.equal(card.classList.contains("is-collapsed"), true, "结束后按精简模式自动折叠");
+      assert.equal(bodyOfCard(card).hidden, true);
+      assert.match(summaryOf(card), /走吧。/, "折叠后摘要仍可读核心信息");
+    } finally {
+      delete (globalThis as any).document;
+    }
+  });
+
+  it("思考链挂 <details class=reasoning-box> 且默认收起；点开才铺开思维链", () => {
+    (globalThis as any).document = fakeDocument();
+    try {
+      const { view } = makeStream();
+      const stream = view.mount() as FakeEl;
+      view.onStreaming({ type: "agent_start", agent: "gm", title: "裁决", turn: 2 });
+
+      const card = cardOf(stream, "gm", 2);
+      const details = walk(card).find((n) => n.tag === "details" && n.classList.contains("reasoning-box"));
+      assert.ok(details, "思考链应为 <details class=reasoning-box>");
+      assert.equal(details!.open, false, "默认收起");
+      assert.equal(details!.hidden, true, "尚无思维链不占位");
+
+      view.onStreaming({ type: "reasoning", agent: "gm", text: "先判断事件" });
+      assert.equal(details!.hidden, false);
+      assert.equal(details!.open, false, "流式思维链不自动展开");
+      assert.ok(
+        walk(details!).some(
+          (n) => n.tag === "summary" && n.classList.contains("reasoning-caption") && n.textContent === "思考过程",
+        ),
+      );
+      assert.ok(
+        walk(details!).some((n) => n.classList.contains("reasoning") && n.textContent === "先判断事件"),
+      );
+    } finally {
+      delete (globalThis as any).document;
+    }
+  });
+});
+
+describe("play-stream 空会话白板欢迎舞台", () => {
+  it("渲染居中标题/描述与快捷按钮；点击触发 onNewSession / onOpenSessions", () => {
+    let started = 0;
+    let browsed = 0;
+    const { view } = makeStream({
+      onNewSession: () => {
+        started += 1;
+      },
+      onOpenSessions: () => {
+        browsed += 1;
+      },
+    });
+    const stream = view.mount() as FakeEl;
+
+    assert.ok(walk(stream).some((n) => n.textContent === "开始一段新故事"));
+    const actions = walk(stream).find((n) => n.classList.contains("play-empty-actions"));
+    assert.ok(actions, "欢迎舞台应有 .play-empty-actions");
+
+    const startBtn = walk(actions!).find((n) => n.tag === "button" && n.textContent === "开始新会话");
+    assert.ok(startBtn);
+    const browseBtn = walk(actions!).find((n) => n.tag === "button" && n.textContent === "查看历史会话");
+    assert.ok(browseBtn);
+
+    startBtn!.onclick!();
+    assert.equal(started, 1);
+    browseBtn!.onclick!();
+    assert.equal(browsed, 1);
+  });
+
+  it("未注入快捷入口回调时不渲染按钮栏", () => {
+    const { view } = makeStream();
+    const stream = view.mount() as FakeEl;
+    assert.equal(walk(stream).some((n) => n.classList.contains("play-empty-actions")), false);
+    assert.ok(walk(stream).some((n) => n.textContent === "开始一段新故事"));
   });
 });

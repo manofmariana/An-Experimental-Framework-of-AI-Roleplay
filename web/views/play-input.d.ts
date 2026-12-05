@@ -1,6 +1,9 @@
 /**
  * web/views/play-input.js 的类型声明（供 TS 测试 import；权威运行时行为见 play-input.js）。
  */
+
+import type { PopoverGroupHandle } from "../ui/overlays.js";
+
 export interface PlayInputDeps {
   el: (tag: string, className?: string | null, text?: string) => any;
   api: (path: string) => Promise<any>;
@@ -39,6 +42,18 @@ export interface PlayInputView {
     publicCids?: string[];
   }[];
   setActionSelected: (selected: boolean) => void;
+  /** 顶部邀请/提示插槽（mount 后非空；外部挂入待答邀请条并控制 hidden） */
+  readonly topSlot: any;
+  /** 外部附加 chips 容器（动作/升级摘要；mount 后非空） */
+  readonly extraChipsSlot: any;
+  /** 底行外部工具插槽（动作 Popover / 升级胶囊；mount 后非空） */
+  readonly extraToolsSlot: any;
+  /** 右侧主操作插槽（停止 / 继续 / 发送；mount 后非空） */
+  readonly actionsSlot: any;
+  /** 同一时刻至多展开一个 Composer 浮层（mount 后非空） */
+  readonly popoverGroup: PopoverGroupHandle;
+  /** 外部增删附加 chip 后刷新摘要行显隐 */
+  syncChipsVisibility: () => void;
 }
 
 export function createPlayInput(deps: PlayInputDeps): PlayInputView;

@@ -106,21 +106,32 @@ export function createStatusPanel({ el, getState, mode, zone = "side", getTempla
   let omniscientBtn = null;
   let templateBtn = null;
   let hint = null;
+  /** 只读来源标记（模板 / 兜底）：仅侧栏工具条渲染，无会话时隐藏。 */
+  let sourceBadge = null;
   if (zone === "side") {
     toolbar = el("div", "status-toolbar");
-    realisticBtn = el("button", "act", "拟真");
-    omniscientBtn = el("button", "act", "全知");
+    // 视角切换 = 一枚分组按钮：拟真/全知同为组内项，只改偏好、不碰树
+    const modeSeg = el("div", "of-segmented of-segmented--sm status-mode-seg");
+    modeSeg.setAttribute?.("role", "group");
+    modeSeg.setAttribute?.("aria-label", "状态视角");
+    realisticBtn = el("button", "act of-segmented__item", "拟真");
+    omniscientBtn = el("button", "act of-segmented__item", "全知");
+    realisticBtn.type = "button";
+    omniscientBtn.type = "button";
     realisticBtn.onclick = () => mode.set(STATUS_MODE.REALISTIC);
     omniscientBtn.onclick = () => mode.set(STATUS_MODE.OMNISCIENT);
     hint = el("span", "status-hint", REALISTIC_UNAVAILABLE_TEXT);
-    toolbar.append(realisticBtn, omniscientBtn);
+    modeSeg.append(realisticBtn, omniscientBtn);
+    toolbar.append(modeSeg);
     if (typeof onEditTemplate === "function") {
       templateBtn = el("button", "act", "模板");
       templateBtn.title = "编辑 statusbar.json 模板（需活跃会话）";
       templateBtn.onclick = () => onEditTemplate();
       toolbar.append(templateBtn);
     }
-    toolbar.append(hint);
+    sourceBadge = el("span", "status-source-badge", "");
+    sourceBadge.hidden = true;
+    toolbar.append(sourceBadge, hint);
     root.append(toolbar, tree);
   } else {
     root.append(tree);
@@ -150,9 +161,26 @@ export function createStatusPanel({ el, getState, mode, zone = "side", getTempla
     if (toolbar === null) return;
     const realistic = view.effectiveMode === STATUS_MODE.REALISTIC;
     realisticBtn.classList.toggle("active", realistic);
+    realisticBtn.classList.toggle("is-active", realistic);
     omniscientBtn.classList.toggle("active", !realistic);
+    omniscientBtn.classList.toggle("is-active", !realistic);
     realisticBtn.disabled = !view.realisticAvailable;
+    realisticBtn.setAttribute?.("aria-pressed", realistic ? "true" : "false");
+    omniscientBtn.setAttribute?.("aria-pressed", realistic ? "false" : "true");
     hint.hidden = view.realisticAvailable;
+  }
+
+  /** 只读来源标记：无会话隐藏；模板部件生效时「模板」，回退兜底树时「兜底」。 */
+  function renderSourceBadge(runId, usingTemplate) {
+    if (sourceBadge === null) return;
+    if (runId === null) {
+      sourceBadge.textContent = "";
+      sourceBadge.hidden = true;
+      return;
+    }
+    sourceBadge.hidden = false;
+    sourceBadge.textContent = usingTemplate ? "模板" : "兜底";
+    sourceBadge.classList.toggle("is-template", usingTemplate);
   }
 
   function menuOpen(path, depth) {
@@ -285,6 +313,7 @@ export function createStatusPanel({ el, getState, mode, zone = "side", getTempla
       }
       renderFallback(runId, view);
     }
+    renderSourceBadge(runId, templateViews !== null);
     tree.scrollTop = scrollTop;
   }
 

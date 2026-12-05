@@ -1,5 +1,5 @@
 /**
- * 通用基础组件工厂：按钮、输入、选择、进度条、徽章。
+ * 通用基础组件工厂：按钮、输入、选择、进度条、徽章、开关与分段控件。
  *
  * 全部经注入的 el 构造，import 期零副作用；文本只经 textContent 写入。
  * 组件不依赖具体页面、网络或全局状态。
@@ -224,6 +224,178 @@ export function createBadge({ el, text = "", tone = "neutral" }) {
           root.classList.add(`of-badge--${currentTone}`);
         }
       }
+    },
+  };
+}
+
+/**
+ * 开关：胶囊轨道内嵌滑块，role=switch 带 aria-checked。
+ *
+ * 有文案时根节点为 label（整行可点），否则为 div；禁用态、选中态各落一个语义类。
+ * 点击切换并回调 onChange(next)；setChecked 默认同样回调，silent 时只改状态。
+ *
+ * @param {{el: Function, checked?: boolean, label?: string, description?: string,
+ *          disabled?: boolean, ariaLabel?: string, onChange?: Function}} options
+ * @returns {{root: any, button: any, setChecked: Function, isChecked: Function,
+ *            setDisabled: Function}}
+ */
+export function createSwitch({
+  el,
+  checked = false,
+  label,
+  description,
+  disabled = false,
+  ariaLabel,
+  onChange,
+}) {
+  const hasLabel = typeof label === "string" && label.length > 0;
+  const hasDescription = typeof description === "string" && description.length > 0;
+
+  const root = el(hasLabel || hasDescription ? "label" : "div", "of-switch");
+  const button = el("button", "of-switch__track");
+  button.type = "button";
+  button.setAttribute("role", "switch");
+  button.appendChild(el("span", "of-switch__thumb"));
+  root.appendChild(button);
+
+  if (hasLabel || hasDescription) {
+    const text = el("span", "of-switch__text");
+    if (hasLabel) text.appendChild(el("span", "of-switch__label", label));
+    if (hasDescription) text.appendChild(el("span", "of-switch__description", description));
+    root.appendChild(text);
+  }
+
+  const state = { checked: checked === true, disabled: disabled === true };
+  const accessibleName = ariaLabel !== undefined ? ariaLabel : hasLabel ? label : undefined;
+  if (accessibleName !== undefined) button.setAttribute("aria-label", accessibleName);
+
+  function paint() {
+    root.classList.toggle("is-checked", state.checked);
+    root.classList.toggle("is-disabled", state.disabled);
+    button.setAttribute("aria-checked", state.checked ? "true" : "false");
+    button.disabled = state.disabled;
+  }
+
+  function setChecked(next, options) {
+    const value = next === true;
+    const changed = state.checked !== value;
+    state.checked = value;
+    paint();
+    const silent = options !== undefined && options !== null && options.silent === true;
+    if (changed && !silent && typeof onChange === "function") onChange(value);
+  }
+
+  button.onclick = (event) => {
+    // 根节点是 label 时阻止冒泡，避免浏览器再激活一次控件。
+    event?.stopPropagation?.();
+    if (state.disabled) return;
+    setChecked(!state.checked);
+  };
+
+  paint();
+
+  return {
+    root,
+    button,
+    setChecked,
+    isChecked() {
+      return state.checked;
+    },
+    setDisabled(next) {
+      state.disabled = next === true;
+      paint();
+    },
+  };
+}
+
+/**
+ * 分段控件：radiogroup 语义的单选按钮条，选中项高亮且只有它可 Tab 聚焦。
+ *
+ * 点击切换；左右方向键在非禁用项间循环并聚焦目标。setValue 默认回调 onChange，
+ * silent 时只更新选中态；非法值或禁用项被忽略。
+ *
+ * @param {{el: Function, items?: Array<{value: string, label: string, disabled?: boolean,
+ *          title?: string}>, value?: string, ariaLabel?: string, size?: "md" | "sm",
+ *          onChange?: Function}} options
+ * @returns {{root: any, setValue: Function, getValue: Function}}
+ */
+export function createSegmented({ el, items = [], value, ariaLabel, size = "md", onChange }) {
+  const root = el("div", size === "sm" ? "of-segmented of-segmented--sm" : "of-segmented");
+  root.setAttribute("role", "radiogroup");
+  if (ariaLabel !== undefined) root.setAttribute("aria-label", ariaLabel);
+
+  const buttons = new Map();
+  let active = "";
+
+  function enabledItems() {
+    return items.filter((item) => item.disabled !== true);
+  }
+
+  function paint() {
+    for (const item of items) {
+      const button = buttons.get(item.value);
+      if (!button) continue;
+      const selected = item.value === active;
+      button.classList.toggle("is-active", selected);
+      button.setAttribute("aria-checked", selected ? "true" : "false");
+      button.setAttribute("aria-pressed", selected ? "true" : "false");
+      button.tabIndex = selected ? 0 : -1;
+    }
+  }
+
+  function setValue(next, options) {
+    const item = items.find((candidate) => candidate.value === next);
+    if (!item || item.disabled === true) return;
+    const changed = active !== next;
+    active = next;
+    paint();
+    const silent = options !== undefined && options !== null && options.silent === true;
+    if (changed && !silent && typeof onChange === "function") onChange(next);
+  }
+
+  function onKeydown(event) {
+    const key = event?.key;
+    if (key !== "ArrowRight" && key !== "ArrowLeft") return;
+    const list = enabledItems();
+    if (list.length === 0) return;
+    event.preventDefault?.();
+    const index = list.findIndex((item) => item.value === active);
+    const step = key === "ArrowRight" ? 1 : -1;
+    const nextIndex = index < 0 ? 0 : (index + step + list.length) % list.length;
+    const target = list[nextIndex];
+    if (!target) return;
+    setValue(target.value);
+    buttons.get(target.value)?.focus?.();
+  }
+
+  for (const item of items) {
+    const button = el("button", "of-segmented__item", item.label);
+    button.type = "button";
+    button.setAttribute("role", "radio");
+    button.setAttribute("aria-checked", "false");
+    button.setAttribute("aria-pressed", "false");
+    button.tabIndex = -1;
+    if (item.title !== undefined) button.title = String(item.title);
+    if (item.disabled === true) button.disabled = true;
+    button.onclick = () => {
+      if (item.disabled === true) return;
+      setValue(item.value);
+    };
+    button.onkeydown = onKeydown;
+    buttons.set(item.value, button);
+    root.appendChild(button);
+  }
+
+  const preferred = items.find((item) => item.value === value && item.disabled !== true);
+  const fallback = items.find((item) => item.disabled !== true);
+  active = preferred ? preferred.value : fallback ? fallback.value : "";
+  paint();
+
+  return {
+    root,
+    setValue,
+    getValue() {
+      return active;
     },
   };
 }

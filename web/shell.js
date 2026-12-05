@@ -1,25 +1,43 @@
 /**
- * 全局应用壳：侧栏导航 + 顶栏状态 + 内容宿主的纯工厂。
+ * 全局应用壳：分组导航 + 单层顶栏 + 内容宿主的纯工厂。
  *
- * 一切依赖（el 构造、storage、doc）由调用方注入；import 期零副作用，
+ * 一切依赖（el 构造、storage、doc、matchMedia）由调用方注入；import 期零副作用，
  * 不读全局、不注册监听。文本一律经 textContent 写入。
- * 折叠态（storage 键 NAV_COLLAPSED_KEY）与窄屏抽屉是壳内部 UI 态，
- * 页面身份由 setActivePage 驱动。
+ * 折叠态（storage 键 NAV_COLLAPSED_KEY）、主题（storage 键 THEME_STORAGE_KEY）
+ * 与窄屏抽屉是壳内部 UI 态，页面身份由 setActivePage 驱动。
  */
 import { CONNECTION } from "./session-store.js";
-import { createBadge } from "./ui/index.js";
+import { createBadge, createIcon } from "./ui/index.js";
 
 /** 侧栏折叠态的持久化键（"1" = 收起，"0" = 展开）。 */
 export const NAV_COLLAPSED_KEY = "ofair.navCollapsed";
 
+/** 明暗主题的持久化键（"light" / "dark"）。 */
+export const THEME_STORAGE_KEY = "ofair.theme";
+
 /** 六个页签的单一出处：id 与 app.js 的 renderers 键一致。 */
 export const NAV_ITEMS = Object.freeze([
-  Object.freeze({ id: "play", label: "游玩", shortLabel: "游" }),
-  Object.freeze({ id: "sessions", label: "会话", shortLabel: "会" }),
-  Object.freeze({ id: "characters", label: "角色", shortLabel: "角" }),
-  Object.freeze({ id: "world", label: "世界", shortLabel: "世" }),
-  Object.freeze({ id: "prompts", label: "提示词", shortLabel: "提" }),
-  Object.freeze({ id: "config", label: "配置", shortLabel: "配" }),
+  Object.freeze({ id: "play", label: "游玩", shortLabel: "游", icon: "play" }),
+  Object.freeze({ id: "sessions", label: "会话", shortLabel: "会", icon: "sessions" }),
+  Object.freeze({ id: "characters", label: "角色", shortLabel: "角", icon: "characters" }),
+  Object.freeze({ id: "world", label: "世界", shortLabel: "世", icon: "world" }),
+  Object.freeze({ id: "prompts", label: "提示词", shortLabel: "提", icon: "prompts" }),
+  Object.freeze({ id: "config", label: "配置", shortLabel: "配", icon: "config" }),
+]);
+
+/** 导航分组单一出处：组内 items 引用 NAV_ITEMS 的 id，顺序即渲染顺序。 */
+export const NAV_GROUPS = Object.freeze([
+  Object.freeze({
+    id: "play-group",
+    label: "游玩",
+    items: Object.freeze(["play", "sessions"]),
+  }),
+  Object.freeze({
+    id: "author-group",
+    label: "创作",
+    items: Object.freeze(["world", "characters", "prompts"]),
+  }),
+  Object.freeze({ id: "system-group", label: "系统", items: Object.freeze(["config"]) }),
 ]);
 
 /**
@@ -85,32 +103,76 @@ function resolveStorage(storage) {
   }
 }
 
+/** 取注入的 matchMedia；未注入时尝试全局（访问即抛时降级 null）。 */
+function resolveMatchMedia(matchMedia) {
+  if (matchMedia !== undefined && matchMedia !== null) return matchMedia;
+  try {
+    return globalThis.matchMedia ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 解析初始主题：已持久化的合法值优先，否则跟随系统深色偏好，最终兜底浅色。
+ *
+ * @param {{storage?: object | null, matchMedia?: Function | null}} [options]
+ * @returns {"light" | "dark"}
+ */
+export function resolveInitialTheme({ storage, matchMedia } = {}) {
+  try {
+    const stored = resolveStorage(storage)?.getItem(THEME_STORAGE_KEY);
+    if (stored === "light" || stored === "dark") return stored;
+  } catch {
+    /* 存储不可用 → 跟随系统 */
+  }
+  try {
+    const query = resolveMatchMedia(matchMedia)?.("(prefers-color-scheme: dark)");
+    return query?.matches === true ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
 /**
  * 创建应用壳。
  *
  * @param {{el: Function, storage?: object | null, doc?: object | null,
- *          items?: ReadonlyArray<{id: string, label: string, shortLabel: string}>,
+ *          matchMedia?: Function | null,
+ *          items?: ReadonlyArray<{id: string, label: string, shortLabel: string, icon?: string}>,
+ *          groups?: ReadonlyArray<{id: string, label: string, items: ReadonlyArray<string>}>,
  *          initialPage?: string, onNavigate?: (page: string) => void}} options
  * @returns {{root: any, nav: any, topbar: any, content: any,
  *            setActivePage: (page: string) => void, setCollapsed: (next: boolean) => void,
  *            setDrawerOpen: (open: boolean) => void,
+ *            setTheme: (next: "light" | "dark") => void,
+ *            setTopbarSlot: (slots?: {left?: any, right?: any} | null) => void,
  *            updateSessionStatus: (state?: object | null) => void,
- *            getState: () => {activePage: string, collapsed: boolean, drawerOpen: boolean},
+ *            getState: () => {activePage: string, collapsed: boolean, drawerOpen: boolean,
+ *                             theme: "light" | "dark"},
  *            dispose: () => void}}
  */
 export function createAppShell({
   el,
   storage,
   doc,
+  matchMedia,
   items = NAV_ITEMS,
+  groups,
   initialPage = "play",
   onNavigate,
 } = {}) {
   const ownerDoc = doc ?? globalThis.document ?? null;
   const store = resolveStorage(storage);
   const navItems = Array.isArray(items) ? items : NAV_ITEMS;
+  const navGroups = groups === undefined ? NAV_GROUPS : Array.isArray(groups) ? groups : [];
 
-  const ui = { activePage: initialPage, collapsed: false, drawerOpen: false };
+  const ui = {
+    activePage: initialPage,
+    collapsed: false,
+    drawerOpen: false,
+    theme: resolveInitialTheme({ storage: store, matchMedia }),
+  };
   let disposed = false;
 
   // ---- 折叠态持久化（读写都容错：不可用时纯内存） ----
@@ -124,6 +186,15 @@ export function createAppShell({
   function writeCollapsed(value) {
     try {
       store?.setItem(NAV_COLLAPSED_KEY, value ? "1" : "0");
+    } catch {
+      /* 存储不可用 → 只保留内存态 */
+    }
+  }
+
+  // ---- 主题持久化（只有用户显式切换才写） ----
+  function writeTheme(value) {
+    try {
+      store?.setItem(THEME_STORAGE_KEY, value);
     } catch {
       /* 存储不可用 → 只保留内存态 */
     }
@@ -147,29 +218,73 @@ export function createAppShell({
 
   const collapseBtn = el("button", "shell-collapse-btn");
   collapseBtn.type = "button";
-  collapseBtn.textContent = "«";
   collapseBtn.setAttribute("aria-label", "收起侧栏");
   collapseBtn.setAttribute("aria-expanded", "true");
+  collapseBtn.appendChild(createIcon({ el, name: "sidebar-left", doc: ownerDoc }));
   collapseBtn.onclick = () => setCollapsed(!ui.collapsed);
   navHead.append(brand, collapseBtn);
 
+  // 分组导航：组标题 + 线性图标 + 文本；未归组条目落在末尾无标题组。
   const navList = el("div", "shell-nav-list");
   const navButtons = new Map();
-  for (const item of navItems) {
-    const button = el("button", "shell-nav-item");
-    button.type = "button";
-    button.title = item.label;
-    button.setAttribute("data-page", item.id);
-    button.append(el("span", "shell-nav-short", item.shortLabel), el("span", "shell-nav-label", item.label));
-    button.onclick = () => {
-      setActivePage(item.id);
-      setDrawerOpen(false);
-      if (typeof onNavigate === "function") onNavigate(item.id);
-    };
-    navButtons.set(item.id, button);
-    navList.appendChild(button);
+  const itemById = new Map(navItems.map((item) => [item.id, item]));
+  const groupedEntries = [];
+  const placedIds = new Set();
+  for (const group of navGroups) {
+    const members = [];
+    for (const id of group.items ?? []) {
+      const item = itemById.get(id);
+      if (!item || placedIds.has(item.id)) continue;
+      placedIds.add(item.id);
+      members.push(item);
+    }
+    if (members.length > 0) groupedEntries.push({ group, members });
   }
-  nav.append(navHead, navList);
+  const ungroupedItems = navItems.filter((item) => !placedIds.has(item.id));
+  if (ungroupedItems.length > 0) groupedEntries.push({ group: null, members: ungroupedItems });
+
+  for (const entry of groupedEntries) {
+    const groupEl = el("div", "shell-nav-group");
+    if (entry.group) groupEl.setAttribute("data-group", entry.group.id);
+    if (entry.group && entry.group.label) {
+      groupEl.appendChild(el("span", "shell-nav-group-label", entry.group.label));
+    }
+    for (const item of entry.members) {
+      const button = el("button", "shell-nav-item");
+      button.type = "button";
+      button.title = item.label;
+      button.setAttribute("data-page", item.id);
+      const icon = createIcon({ el, name: item.icon ?? item.id, doc: ownerDoc });
+      if (icon && icon.classList && typeof icon.classList.add === "function") {
+        icon.classList.add("shell-nav-icon");
+      }
+      button.append(
+        icon,
+        el("span", "shell-nav-label", item.label),
+        el("span", "shell-nav-short", item.shortLabel),
+      );
+      button.onclick = () => {
+        setActivePage(item.id);
+        setDrawerOpen(false);
+        if (typeof onNavigate === "function") onNavigate(item.id);
+      };
+      navButtons.set(item.id, button);
+      groupEl.appendChild(button);
+    }
+    navList.appendChild(groupEl);
+  }
+
+  // 侧栏底部：一键切换明暗主题（图标与文案随当前主题互换）。
+  const navFoot = el("div", "shell-nav-foot");
+  const themeBtn = el("button", "shell-theme-btn of-btn of-btn--ghost of-btn--sm");
+  themeBtn.type = "button";
+  const themeIcon = el("span", "shell-theme-icon");
+  const themeLabel = el("span", "shell-nav-label", "深色模式");
+  themeBtn.append(themeIcon, themeLabel);
+  themeBtn.onclick = () => setTheme(ui.theme === "dark" ? "light" : "dark");
+  navFoot.appendChild(themeBtn);
+
+  nav.append(navHead, navList, navFoot);
 
   const main = el("div", "shell-main");
   main.id = "shell-main";
@@ -177,24 +292,35 @@ export function createAppShell({
   const topbar = el("header", "shell-topbar");
   topbar.id = "topbar";
 
+  // 单层顶栏：左侧页面身份与上下文，右侧状态与页面动作。
   const topbarLeft = el("div", "shell-topbar-left");
   const menuBtn = el("button", "shell-menu-btn");
   menuBtn.type = "button";
-  menuBtn.textContent = "☰";
   menuBtn.setAttribute("aria-label", "打开导航");
   menuBtn.setAttribute("aria-expanded", "false");
+  menuBtn.appendChild(createIcon({ el, name: "menu", doc: ownerDoc }));
   menuBtn.onclick = () => setDrawerOpen(!ui.drawerOpen);
 
   const pageTitle = el("h1", "shell-page-title");
-  topbarLeft.append(menuBtn, pageTitle);
+  const topbarSlot = el("div", "shell-topbar-slot");
+  topbarSlot.hidden = true;
+  topbarLeft.append(menuBtn, pageTitle, topbarSlot);
 
+  const topbarRight = el("div", "shell-topbar-right");
   const topbarStatus = el("div", "shell-topbar-status");
+  const connDot = el("span", "shell-conn-dot is-closed");
+  connDot.setAttribute("role", "img");
+  connDot.setAttribute("aria-label", "未连接");
+  connDot.title = "未连接";
   const runText = el("span", "shell-run-text", "未开始会话");
-  const connectionBadge = createBadge({ el, text: "未连接", tone: "danger" });
   const runStateBadge = createBadge({ el, text: "待命", tone: "neutral" });
-  topbarStatus.append(runText, connectionBadge.root, runStateBadge.root);
+  topbarStatus.append(connDot, runText, runStateBadge.root);
 
-  topbar.append(topbarLeft, topbarStatus);
+  const topbarActions = el("div", "shell-topbar-actions");
+  topbarActions.hidden = true;
+
+  topbarRight.append(topbarStatus, topbarActions);
+  topbar.append(topbarLeft, topbarRight);
 
   const content = el("main", "shell-content");
   content.id = "content";
@@ -223,13 +349,41 @@ export function createAppShell({
     root.classList.toggle("is-nav-collapsed", ui.collapsed);
     collapseBtn.setAttribute("aria-expanded", String(!ui.collapsed));
     collapseBtn.setAttribute("aria-label", ui.collapsed ? "展开侧栏" : "收起侧栏");
-    collapseBtn.textContent = ui.collapsed ? "»" : "«";
   }
 
   /** 折叠/展开侧栏：应用状态并持久化。 */
   function setCollapsed(next) {
     applyCollapsed(next);
     writeCollapsed(ui.collapsed);
+  }
+
+  /** 主题图标随明暗互换（无 SVG 命名空间的替身环境退化为 data-icon 占位）。 */
+  function paintThemeIcon(dark) {
+    themeIcon.textContent = "";
+    themeIcon.appendChild(createIcon({ el, name: dark ? "sun" : "moon", doc: ownerDoc }));
+  }
+
+  /** 主题落到文档根与切换钮语义（不写 storage）。 */
+  function applyTheme(next) {
+    ui.theme = next;
+    const theme = next === "dark" ? "dark" : "light";
+    const rootEl = ownerDoc?.documentElement;
+    if (rootEl && typeof rootEl.setAttribute === "function") {
+      rootEl.setAttribute("data-theme", theme);
+    }
+    const dark = theme === "dark";
+    paintThemeIcon(dark);
+    themeLabel.textContent = dark ? "浅色模式" : "深色模式";
+    const label = dark ? "切换至浅色模式" : "切换至深色模式";
+    themeBtn.setAttribute("aria-label", label);
+    themeBtn.title = label;
+  }
+
+  /** 切换明暗主题并持久化；非 "light" / "dark" 的值忽略。 */
+  function setTheme(next) {
+    if (next !== "light" && next !== "dark") return;
+    applyTheme(next);
+    writeTheme(next);
   }
 
   /** 窄屏抽屉开关：同步类名、遮罩与按钮语义。 */
@@ -240,16 +394,52 @@ export function createAppShell({
     menuBtn.setAttribute("aria-expanded", String(ui.drawerOpen));
   }
 
-  /** 会话状态 → 顶栏文本与徽章（连接态、运行态）。 */
+  /** 清空插槽后追加节点 / 节点数组；无内容时整块隐藏，保持单层顶栏紧凑。 */
+  function fillTopbarSlot(container, content) {
+    container.textContent = "";
+    const nodes = content === undefined || content === null ? [] : Array.isArray(content) ? content : [content];
+    let appended = 0;
+    for (const node of nodes) {
+      if (node === undefined || node === null) continue;
+      container.appendChild(node);
+      appended += 1;
+    }
+    container.hidden = appended === 0;
+  }
+
+  /** 页面上下文与页面动作插槽：每次调用先清空对应插槽，缺省即置空。 */
+  function setTopbarSlot(slots) {
+    const source = slots !== null && typeof slots === "object" ? slots : {};
+    fillTopbarSlot(topbarSlot, source.left);
+    fillTopbarSlot(topbarActions, source.right);
+  }
+
+  /** 会话状态 → 顶栏连接圆点、会话文本与运行态徽章。 */
   function updateSessionStatus(state) {
     const derived = deriveShellStatus(state);
     runText.textContent = derived.runText;
-    connectionBadge.set({ text: derived.connectionText, tone: derived.connectionTone });
+
+    connDot.classList.remove("is-open", "is-connecting", "is-closed");
+    connDot.classList.add(
+      derived.connectionTone === "success"
+        ? "is-open"
+        : derived.connectionTone === "warning"
+          ? "is-connecting"
+          : "is-closed",
+    );
+    connDot.setAttribute("aria-label", derived.connectionText);
+    connDot.title = derived.connectionText;
+
     runStateBadge.set({ text: derived.runStateText, tone: derived.runStateTone });
   }
 
   function getState() {
-    return { activePage: ui.activePage, collapsed: ui.collapsed, drawerOpen: ui.drawerOpen };
+    return {
+      activePage: ui.activePage,
+      collapsed: ui.collapsed,
+      drawerOpen: ui.drawerOpen,
+      theme: ui.theme,
+    };
   }
 
   // ---- 键盘与生命周期 ----
@@ -272,6 +462,7 @@ export function createAppShell({
   // ---- 初始态 ----
   setActivePage(initialPage);
   applyCollapsed(readCollapsed());
+  applyTheme(ui.theme);
 
   return {
     root,
@@ -281,6 +472,8 @@ export function createAppShell({
     setActivePage,
     setCollapsed,
     setDrawerOpen,
+    setTheme,
+    setTopbarSlot,
     updateSessionStatus,
     getState,
     dispose,

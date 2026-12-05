@@ -20,6 +20,35 @@ import { createPlayInput } from "../web/views/play-input.js";
 // 极简 fake element 桩（覆盖 play-input 用到的 DOM 面）
 // ---------------------------------------------------------------------------
 
+class FakeClassList {
+  constructor(private readonly node: FakeEl) {}
+  private tokens(): Set<string> {
+    return new Set(this.node.className.split(/\s+/).filter(Boolean));
+  }
+  private write(tokens: Set<string>): void {
+    this.node.className = [...tokens].join(" ");
+  }
+  add(...tokens: string[]): void {
+    const set = this.tokens();
+    for (const token of tokens) set.add(token);
+    this.write(set);
+  }
+  remove(...tokens: string[]): void {
+    const set = this.tokens();
+    for (const token of tokens) set.delete(token);
+    this.write(set);
+  }
+  contains(token: string): boolean {
+    return this.tokens().has(token);
+  }
+  toggle(token: string, force?: boolean): boolean {
+    const on = force ?? !this.contains(token);
+    if (on) this.add(token);
+    else this.remove(token);
+    return on;
+  }
+}
+
 class FakeEl {
   readonly tag: string;
   id = "";
@@ -31,10 +60,15 @@ class FakeEl {
   title = "";
   checked = false;
   disabled = false;
+  hidden = false;
+  multiple = false;
+  focused = false;
+  parent: FakeEl | null = null;
   readonly children: FakeEl[] = [];
   style: Record<string, string> = {};
   readonly dataset: Record<string, string> = {};
-  readonly classList = { toggle: (_cls: string, _on?: boolean) => {} };
+  readonly classList: FakeClassList;
+  private readonly attrs = new Map<string, string>();
   querySelectorAll(sel: string): FakeEl[] {
     const tag = sel.toLowerCase();
     return this.children.filter((c) => c.tag === tag);
@@ -45,6 +79,7 @@ class FakeEl {
   onkeydown: ((e?: unknown) => unknown) | null = null;
   constructor(tag: string) {
     this.tag = tag;
+    this.classList = new FakeClassList(this);
   }
   // DOM 语义：读 = 自身文本 + 子孙文本聚合；写 = 清空子节点
   get textContent(): string {
@@ -55,11 +90,29 @@ class FakeEl {
     this._text = v;
   }
   appendChild(c: FakeEl): FakeEl {
+    c.parent = this;
     this.children.push(c);
     return c;
   }
   append(...cs: FakeEl[]): void {
+    for (const c of cs) c.parent = this;
     this.children.push(...cs);
+  }
+  setAttribute(name: string, value: string): void {
+    this.attrs.set(name, String(value));
+  }
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+  remove(): void {
+    const parent = this.parent;
+    if (!parent) return;
+    const index = parent.children.indexOf(this);
+    if (index >= 0) parent.children.splice(index, 1);
+    this.parent = null;
+  }
+  focus(): void {
+    this.focused = true;
   }
 }
 
@@ -70,12 +123,22 @@ function fakeEl(tag: string, className?: string | null, text?: string): FakeEl {
   return node;
 }
 
-// pauseBar 用 document.createTextNode：桩为 #text 节点
+// 组件工厂与暂停持久化会触碰文档级能力与本地存储
+const pauseStorage = new Map<string, string>();
 (globalThis as { document?: unknown }).document = {
   createTextNode: (t: string) => {
     const n = new FakeEl("#text");
     n.textContent = t;
     return n;
+  },
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  activeElement: null,
+};
+(globalThis as { localStorage?: unknown }).localStorage = {
+  getItem: (key: string) => pauseStorage.get(key) ?? null,
+  setItem: (key: string, value: string) => {
+    pauseStorage.set(key, value);
   },
 };
 
@@ -203,19 +266,41 @@ function fillBlocks(root: FakeEl): void {
   inner.value = "想打个招呼";
 }
 
-/** 经「记录关系…」小表单添加一条目标为 cid 的条目。 */
+/** 按文本找按钮（组件标签可能同时出现在 aria 名称里）。 */
+function findButton(root: FakeEl, text: string): FakeEl {
+  const hit = walk(root).find((n) => n.tag === "button" && n.textContent === text);
+  assert.ok(hit, `未找到按钮「${text}」`);
+  return hit;
+}
+
+/** 按 class 找节点（多 class 字符串按空白拆分匹配）。 */
+function findByClass(root: FakeEl, className: string): FakeEl {
+  const hit = walk(root).find((n) => n.className.split(/\s+/).includes(className));
+  assert.ok(hit, `未找到 .${className}`);
+  return hit;
+}
+
+/** 关系浮层（触发钮 + 面板）；需要时打开，已打开则不重复点。 */
+function relationPanel(root: FakeEl): FakeEl {
+  const body = walk(root).find((n) => n.className.split(/\s+/).includes("composer-popover-relations"))!;
+  assert.ok(body, "未找到关系浮层");
+  const panel = body.parent;
+  if (panel?.hidden !== false) findButton(root, "关系").onclick!();
+  return body;
+}
+
+/** 经「关系」浮层添加一条目标为 cid 的条目。 */
 function addRelation(root: FakeEl, cid: string): void {
-  findByText(root, "记录关系…").onclick!();
-  const form = walk(root).find((n) => n.className === "marker-form")!;
-  const sel = walk(form).find((n) => n.tag === "select")!;
+  const panel = relationPanel(root);
+  const sel = walk(panel).find((n) => n.tag === "select")!;
   sel.value = cid;
-  findByText(form, "添加").onclick!();
+  findButton(panel, "添加关系").onclick!();
 }
 
 /** 打开「联系…」小表单，返回表单容器。 */
 function openContact(root: FakeEl): FakeEl {
   findByText(root, "联系…").onclick!();
-  return walk(root).find((n) => n.className === "marker-form")!;
+  return walk(root).find((n) => n.className.split(/\s+/).includes("marker-form"))!;
 }
 
 /** 表单内目标候选 checkbox（按渲染顺序）。 */
@@ -724,5 +809,162 @@ describe("联系/确认扩员 mode（private/public 与 publicCids）", () => {
     assert.deepEqual(JSON.parse(view.buildPayload()!).markers, [
       { type: "contact", tool: "电话", targets: ["C1001"], mode: "public" },
     ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 悬浮 Composer：三块紧凑并排 / 摘要行显隐 / 浮层渐进披露 / Toggle 暂停
+// ---------------------------------------------------------------------------
+
+describe("Composer 悬浮结构", () => {
+  it("根为 #inputarea.composer-card：顶部插槽 + 三块并排 + 摘要行 + 底行工具", () => {
+    const { view, root } = makeView();
+    assert.equal(root.id, "inputarea");
+    assert.ok(root.className.split(/\s+/).includes("composer-card"), "根节点带 composer-card");
+
+    const top = findByClass(root, "composer-top-slot");
+    assert.equal(top.hidden, true, "顶部插槽默认隐藏");
+    assert.equal(findByClass(root, "input-blocks").children.length, 3, "三块输入并排");
+    assert.equal(findByClass(root, "composer-chips-row").hidden, true, "无 chip 时摘要行不占位");
+    assert.ok(findByClass(root, "composer-bar"));
+    assert.ok(findByClass(root, "composer-tools-extra"));
+    assert.ok(findByClass(root, "composer-actions"));
+
+    // 挂载后对外插槽均可用
+    assert.ok(view.topSlot);
+    assert.ok(view.extraChipsSlot);
+    assert.ok(view.extraToolsSlot);
+    assert.ok(view.actionsSlot);
+    assert.ok(view.popoverGroup);
+  });
+
+  it("「标记」浮层由触发钮渐进展开，点开「关系」时互斥收起", () => {
+    const { root } = makeView();
+    const markerBody = findByClass(root, "composer-popover-markers");
+    const markerPanel = markerBody.parent!;
+    assert.equal(markerPanel.hidden, true);
+
+    const markerTrigger = findButton(root, "标记");
+    markerTrigger.onclick!();
+    assert.equal(markerPanel.hidden, false);
+    assert.equal(markerTrigger.getAttribute("aria-expanded"), "true");
+
+    const relationBody = findByClass(root, "composer-popover-relations");
+    const relationPanel = relationBody.parent!;
+    findButton(root, "关系").onclick!();
+    assert.equal(relationPanel.hidden, false, "关系浮层展开");
+    assert.equal(markerPanel.hidden, true, "同组浮层互斥收起");
+
+    markerTrigger.onclick!();
+    assert.equal(markerPanel.hidden, false, "再次点开");
+    markerTrigger.onclick!();
+    assert.equal(markerPanel.hidden, true, "再次点按收起");
+  });
+
+  it("标记数量角标与摘要行联动；外部 chip 增删后 syncChipsVisibility 正确显隐", () => {
+    const { view, root } = makeView();
+    const chipsRow = findByClass(root, "composer-chips-row");
+    assert.equal(chipsRow.hidden, true);
+    const markerTrigger = findButton(root, "标记");
+
+    findButton(root, "GM 请求").onclick!();
+    assert.equal(chipsRow.hidden, false, "有标记 chip 即显示摘要行");
+    const badge = walk(markerTrigger).find((n) => n.className.split(/\s+/).includes("composer-tool-count"))!;
+    assert.equal(badge.textContent, "1");
+    assert.equal(badge.hidden, false);
+
+    walk(root).find((n) => n.title === "移除标记")!.onclick!();
+    assert.equal(chipsRow.hidden, true, "移除后摘要行再次隐藏");
+    assert.equal(badge.hidden, true);
+
+    // 外部附加 chips（动作 / 升级）由编排层挂入，增删后可主动刷新
+    const extra = view.extraChipsSlot as FakeEl;
+    extra.appendChild(fakeEl("span", "composer-chip composer-chip--action", "重击 → C1002"));
+    view.syncChipsVisibility();
+    assert.equal(chipsRow.hidden, false);
+    extra.textContent = "";
+    view.syncChipsVisibility();
+    assert.equal(chipsRow.hidden, true);
+  });
+
+  it("「写作」开关按需展开当前模式槽；有文字时保持展开并高亮", () => {
+    const { view, root } = makeView();
+    const slots = walk(root).filter((n) => n.className.split(/\s+/).includes("composer-writing-slot"));
+    assert.equal(slots.length, 2, "主控 / 上帝各一个写作槽");
+    assert.equal(slots[0]!.hidden, true);
+    assert.equal(slots[1]!.hidden, true);
+
+    const toggle = findButton(root, "写作");
+    toggle.onclick!();
+    assert.equal(slots[0]!.hidden, false, "主控写作槽展开");
+    assert.ok(toggle.classList.contains("is-active"));
+
+    const writing = findByPlaceholder(root, "对正文文风/写法的直接指令…");
+    writing.value = "冷峻克制";
+    writing.oninput!();
+    toggle.onclick!();
+    assert.equal(slots[0]!.hidden, false, "有文字时点收不收起");
+
+    writing.value = "";
+    writing.oninput!();
+    toggle.onclick!();
+    assert.equal(slots[0]!.hidden, true, "清空后可收起");
+
+    // 切到上帝模式后，写作开关作用于上帝面板的槽；标记/关系浮层入口仅主控可见
+    findButton(root, "上帝").onclick!();
+    assert.equal(view.getMode(), "god");
+    assert.equal(findButton(root, "标记").hidden, true);
+    assert.equal(findButton(root, "关系").hidden, true);
+    toggle.onclick!();
+    assert.equal(slots[1]!.hidden, false);
+    assert.equal(slots[0]!.hidden, true, "主控槽保持原状");
+  });
+
+  it("「暂停」浮层用 Toggle Switch 渲染 5 项，互斥联动与持久化保持原语义", () => {
+    pauseStorage.clear();
+    const { view, root } = makeView();
+    assert.deepEqual(view.pauseOptionsPayload(), {
+      everyStep: false,
+      beforeGm: false,
+      afterGm: false,
+      afterProse: false,
+    });
+
+    const trackFor = (label: string): FakeEl => {
+      const button = walk(root).find((n) => n.tag === "button" && n.getAttribute("aria-label") === label);
+      assert.ok(button, `未找到开关「${label}」`);
+      return button!;
+    };
+    assert.ok(trackFor("自动继续"), "自动继续以开关呈现");
+
+    trackFor("每步暂停").onclick!();
+    assert.deepEqual(view.pauseOptionsPayload(), {
+      everyStep: true,
+      beforeGm: false,
+      afterGm: false,
+      afterProse: false,
+    });
+    assert.equal(JSON.parse(pauseStorage.get("ofair-pause-options")!).everyStep, true, "持久化到本地存储");
+    assert.ok(findButton(root, "暂停").classList.contains("is-active"), "非自动继续时暂停入口高亮");
+
+    // 自动继续 ⟷ 每步暂停互斥
+    trackFor("自动继续").onclick!();
+    assert.deepEqual(view.pauseOptionsPayload(), {
+      everyStep: false,
+      beforeGm: false,
+      afterGm: false,
+      afterProse: false,
+    });
+    assert.equal(findButton(root, "暂停").classList.contains("is-active"), false);
+
+    // 三个细粒度暂停位可组合，并自动取消自动继续
+    trackFor("GM 裁决前").onclick!();
+    trackFor("正文渲染后").onclick!();
+    assert.deepEqual(view.pauseOptionsPayload(), {
+      everyStep: false,
+      beforeGm: true,
+      afterGm: false,
+      afterProse: true,
+    });
   });
 });

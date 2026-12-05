@@ -5,19 +5,29 @@
  * 每行 = 目标 label + 服务端格式化好的加点模式 modeText + 实例现值 + 可选详情；enabled=false
  * 的行禁用输入、挂 locked 类并给出锁定原因，且不参与合计。
  *
+ * 弹窗骨架由通用 modal 组件构建（role=dialog / 关闭钮 / Escape / Tab 焦点陷阱 / 焦点恢复），
+ * 根盒补升级面板语义类；关闭收敛到单一入口，会话切换（trackModal 登记的 close）与面板内
+ * 取消/确认走同一条路径，保证遮罩、键盘监听与注册表一致摘除。
+ *
  * 面板不发送命令：编排层把 upgrade marker 并入下一次玩家输入（与动作面板同一模式）。
  * DOM 经注入 el / mountModal / trackModal，import 期零副作用。
  */
+import { createModal } from "../ui/index.js";
+
+/**
+ * @param {object} deps
+ * @param {(tag: string, className?: string|null, text?: string) => any} deps.el
+ * @param {object} deps.data 玩家进度视图（bonus / level / attributes）
+ * @param {(overlay: any) => void} [deps.mountModal] 挂载入口（缺省 document.body）
+ * @param {(overlay: any) => (() => void)|void} [deps.trackModal] 会话 modal 注册（返回 close）
+ * @param {(allocations: {target: string, points: number}[]) => void} deps.onConfirm 确认加点回调
+ * @returns {{overlay: any, close: () => void}} 弹窗句柄
+ */
 export function openUpgradePanel({ el, data, mountModal, trackModal, onConfirm }) {
-  const overlay = el("div", "modal-overlay");
-  const box = el("div", "modal-box upgrade-panel");
-  box.appendChild(el("h3", null, "升级加点"));
-  box.appendChild(
-    el(
-      "div",
-      "muted",
-      `可分配点数：${data.bonus}（等级 ${data.level.current}，已兑现 ${data.level.upgraded}）`,
-    ),
+  const summary = el(
+    "div",
+    "upgrade-summary muted",
+    `可分配点数：${data.bonus}（等级 ${data.level.current}，已兑现 ${data.level.upgraded}）`,
   );
 
   const rows = el("div", "upgrade-rows");
@@ -57,17 +67,50 @@ export function openUpgradePanel({ el, data, mountModal, trackModal, onConfirm }
       rows.appendChild(el("div", "muted", `可加点属性全部未解锁：${reasons.join("；")}`));
     }
   }
-  box.appendChild(rows);
 
   const totalLine = el("div", "muted", "已分配 0 点");
   const errorLine = el("div", "line-error");
-  const actions = el("div", "modal-actions");
-  const cancel = el("button", "act", "取消");
-  const confirm = el("button", "act", "确认加点");
+  const cancel = el("button", "act of-btn of-btn--secondary", "取消");
+  cancel.type = "button";
+  const confirm = el("button", "act of-btn of-btn--primary", "确认加点");
+  confirm.type = "button";
   confirm.disabled = true;
-  actions.append(cancel, confirm);
-  box.append(totalLine, errorLine, actions);
-  overlay.appendChild(box);
+
+  /** 会话 modal 注册返回的注销入口（关闭时调用；构造期先占位，close 发生在构造之后）。 */
+  let tracked = null;
+
+  const modal = createModal({
+    el,
+    title: "升级加点",
+    body: [summary, rows, totalLine, errorLine],
+    footer: [cancel, confirm],
+    size: "md",
+    onClose: () => {
+      if (typeof tracked === "function") tracked();
+    },
+  });
+  modal.box.classList?.add?.("upgrade-panel");
+
+  let closed = false;
+
+  /** 唯一关闭入口：摘遮罩并移除文档级键盘监听，再经 onClose 注销会话注册。 */
+  function close() {
+    if (closed) return;
+    closed = true;
+    modal.close();
+  }
+
+  // trackModal 登记的是 overlay 的 remove 入口：任何先摘遮罩的路径（会话切换）也收敛到
+  // close()，保证键盘监听与注册表一并清理，不残留。
+  const overlay = modal.overlay;
+  const removeOverlay = typeof overlay.remove === "function" ? overlay.remove.bind(overlay) : () => {};
+  overlay.remove = () => {
+    removeOverlay();
+    if (!closed) {
+      closed = true;
+      modal.close();
+    }
+  };
 
   const pointsOf = (input) => Math.max(0, Math.floor(Number(input.value) || 0));
   const total = () => entries.reduce((sum, { input }) => sum + pointsOf(input), 0);
@@ -79,16 +122,7 @@ export function openUpgradePanel({ el, data, mountModal, trackModal, onConfirm }
   };
   for (const { input } of entries) input.oninput = refresh;
 
-  let closed = false;
-  const close = () => {
-    if (closed) return;
-    closed = true;
-    overlay.remove();
-  };
-  cancel.onclick = close;
-  overlay.onclick = (event) => {
-    if (event.target === overlay) close();
-  };
+  cancel.onclick = () => close();
   confirm.onclick = () => {
     const allocations = entries
       .map(({ attr, input }) => ({ target: attr.target, points: pointsOf(input) }))
@@ -98,6 +132,9 @@ export function openUpgradePanel({ el, data, mountModal, trackModal, onConfirm }
     close();
   };
 
-  mountModal(overlay);
-  if (typeof trackModal === "function") trackModal(overlay);
+  tracked = typeof trackModal === "function" ? trackModal(overlay) : null;
+  if (typeof mountModal === "function") mountModal(overlay);
+  else globalThis.document?.body?.appendChild(overlay);
+
+  return { overlay, close };
 }

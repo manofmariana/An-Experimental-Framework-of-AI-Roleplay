@@ -27,7 +27,7 @@ export function renderSkillOptions(el, options, chosen, onPick) {
     card.appendChild(el("div", "skill-option-desc", option.describe || "（无描述）"));
     if (option.effects) card.appendChild(el("div", "skill-option-effects", option.effects));
     if (typeof onPick === "function") {
-      const btn = el("button", "act skill-pick", chosen === option.name ? "已选" : "选择");
+      const btn = el("button", "act skill-pick of-btn of-btn--sm", chosen === option.name ? "已选" : "选择");
       btn.disabled = chosen !== null && chosen !== undefined;
       btn.onclick = () => onPick(option.name);
       card.appendChild(btn);
@@ -130,7 +130,7 @@ export function renderSkillDialoguePanel(el, upgrade, opts = {}) {
     if (!canEdit()) return section;
 
     const tools = el("div", "upgrade-round-tools");
-    const regen = el("button", "act", "重新生成");
+    const regen = el("button", "act of-btn of-btn--sm", "重新生成");
     regen.disabled = state.busy;
     regen.onclick = () => {
       run(
@@ -158,7 +158,7 @@ export function renderSkillDialoguePanel(el, upgrade, opts = {}) {
     tools.appendChild(regen);
 
     if (opts.npc === true) {
-      const reselect = el("button", "act", "让角色重新选择");
+      const reselect = el("button", "act of-btn of-btn--sm", "让角色重新选择");
       reselect.disabled = state.busy || round.options.length === 0;
       reselect.onclick = () => chooseFor(index);
       tools.appendChild(reselect);
@@ -170,7 +170,7 @@ export function renderSkillDialoguePanel(el, upgrade, opts = {}) {
     const textarea = el("textarea", "upgrade-json");
     textarea.rows = 10;
     textarea.value = JSON.stringify(round.options, null, 2);
-    const save = el("button", "act", "保存候选");
+    const save = el("button", "act of-btn of-btn--sm", "保存候选");
     save.disabled = state.busy;
     save.onclick = () => {
       try {
@@ -240,7 +240,7 @@ export function renderSkillDialoguePanel(el, upgrade, opts = {}) {
       const pendingRounds = state.rounds.some(
         (round) => round.options.length === 0 && round.chosen === null && round.note === undefined,
       );
-      const apply = el("button", "act", "应用（提交本步）");
+      const apply = el("button", "act of-btn of-btn--sm", "应用（提交本步）");
       apply.disabled = state.busy || pendingRounds;
       if (pendingRounds) body.appendChild(el("div", "muted", "有轮次被回退：请先重新生成这些轮再应用。"));
       apply.onclick = () =>
@@ -316,7 +316,7 @@ export function createSkillDialogue({ el, sendCommand, onChange }) {
     const options = renderSkillOptions(el, current.options, current.settled, (name) => answer(name));
     body.appendChild(options);
     const actions = el("div", "skill-dialogue-actions");
-    const skip = el("button", "act", "放弃本轮");
+    const skip = el("button", "act of-btn of-btn--sm", "放弃本轮");
     skip.disabled = pending || current.settled !== undefined;
     skip.onclick = () => answer(null);
     actions.appendChild(skip);

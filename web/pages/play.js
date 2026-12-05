@@ -1,11 +1,11 @@
 /**
  * 游玩页编排层：store ← transport → protocol 装配 + store 订阅重渲 +
- * 权限/按钮闸 + 会话 modal 统一生命周期；三块输入/标记/暂停选项与指令槽（输入区模式
- * 页签「主控/上帝」：主控 = 三块 + 写作指令槽，上帝 = 上帝指令槽 + 写作指令槽；写作
- * 指令无独立发送——主控随主发送捆绑、上帝随上帝指令捆绑，本层 doSend/onDirective 接线）归
- * views/play-input.js，
- * 流式卡片/panels/历史回显归 views/play-stream.js，动作面板归 views/actions-panel.js，
- * 直编 modal 归 views/state-editor.js。
+ * 权限/按钮闸 + 会话 modal 统一生命周期；悬浮 Composer（三块输入/标记与关系浮层/
+ * 暂停 Toggle/指令槽；模式「主控/上帝」：主控 = 三块 + 写作槽，上帝 = 上帝指令槽 + 写作槽；
+ * 写作指令无独立发送——主控随主发送捆绑、上帝随上帝指令绑定，本层 doSend/onDirective 接线）归
+ * views/play-input.js，流式卡片/panels/历史回显归 views/play-stream.js，动作面板归
+ * views/actions-panel.js，直编 modal 归 views/state-editor.js。
+ * 游玩页不自绘第二层工具栏：世界包/新会话/阅读密度与右栏开关经 setPlayTopbarSlot 注入全局单层顶栏。
  *
  * 状态所有权：
  * ① 服务端权威状态 = web/session-store.js（runId/revision/连接态/world/characters/events/
@@ -18,7 +18,7 @@
  *      保留不 reset：pauseState（localStorage 跨会话持久化）；侧栏视图选择归 side-panel 视图；
  * ③ view 局部态 = views/play-stream.js（streamEl/panels/scrollPinned）+
  *    views/actions-panel.js（每个动作的已选目标/错误行）+ views/side-panel.js（只读侧栏）
- *    + 本模块 DOM 引用（runIdEl/按钮等）——renderPlay 建立，不随会话 reset。
+ *    + 本模块 DOM 引用（按钮/状态横幅/抽屉与桌面右栏开合）——renderPlay 建立，不随会话 reset。
  *
  * busy 语义：
  * - 输入权限 = !selectBusy(store)（streaming 在途 || phase !== await_player || 突发评估挂起即禁用）；
@@ -40,15 +40,17 @@
  * - 会话 modal（竞态 4）：trackModal 统一注册，runId 变化 closeSessionModals 全部关闭
  *   （挂 document.body 的也不例外）；modal 内部 await 后 isModalLive 核验兜底。
  */
-import { api, el } from "../app.js";
+import { api, el, navigate, setPlayTopbarSlot } from "../app.js";
 import { createProtocol } from "../protocol.js";
 import { CONNECTION, createSessionStore, selectBusy } from "../session-store.js";
 import { createSessionTransport } from "../session-transport.js";
 import { buildInvitationAnswerPayload, invitationAnswerVisible } from "../invitation-answer.js";
+import { createBanner, createIcon, createPopover, createSegmented } from "../ui/index.js";
 import { createActionsPanel } from "../views/actions-panel.js";
 import { createPlayInput } from "../views/play-input.js";
 import { createPlayStream } from "../views/play-stream.js";
 import { createSidePanel } from "../views/side-panel.js";
+import { derivePlayBanner, isPlayEmpty } from "../views/play-status-model.js";
 import { createStatusMode, createStatusPanel, openStatusTemplateEditor } from "../views/status-panel.js";
 import { createSkillDialogue } from "../views/skill-dialogue.js";
 import { openStateEditor } from "../views/state-editor.js";
@@ -57,6 +59,43 @@ import { openUpgradePanel } from "../views/upgrade-panel.js";
 // ---------------------------------------------------------------------------
 // 装配：store ← transport → protocol；transport 独占 socket，protocol 路由下行。
 // ---------------------------------------------------------------------------
+
+/** 过程卡阅读密度（"1" = 精简）与桌面右栏收起态（"1" = 收起）的持久化键。 */
+const STREAM_COMPACT_KEY = "ofair.streamCompact";
+const SIDE_COLLAPSED_KEY = "ofair.sideCollapsed";
+const NARROW_VIEWPORT_QUERY = "(max-width: 899px)";
+
+/** 读取布尔偏好（存储不可用 = false）。 */
+function readFlag(key) {
+  try {
+    return localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** 写入布尔偏好（存储不可用只保留内存态）。 */
+function writeFlag(key, value) {
+  try {
+    localStorage.setItem(key, value ? "1" : "0");
+  } catch {
+    /* 存储不可用 */
+  }
+}
+
+/** 当前视口是否走窄屏抽屉布局。 */
+function isNarrowViewport() {
+  try {
+    return window.matchMedia?.(NARROW_VIEWPORT_QUERY)?.matches === true;
+  } catch {
+    return false;
+  }
+}
+
+/** 过程卡初始密度（首屏一次性读取，之后由顶栏分段控件维护）。 */
+const initialCompact = readFlag(STREAM_COMPACT_KEY);
+/** 桌面右栏收起态（模块内 UI 态，不随会话 reset）。 */
+let sideCollapsed = readFlag(SIDE_COLLAPSED_KEY);
 
 const sessionStore = createSessionStore();
 /** store 只读快捷方式（本页一切服务端权威状态的唯一读取口）。 */
@@ -71,13 +110,16 @@ let statusTemplate = null;
 let statusTemplateRunId = null;
 /** 底部状态栏宿主（renderPlay 建立；模板保存后重渲）。 */
 let bottomStatusView = null;
-/** 只读侧栏（状态/事件）：只读 store 投影、无命令通道；编辑按钮由 renderPlay 挂到 head。 */
+/** 只读侧栏（状态/事件）：只读 store 投影、无命令通道；编辑按钮由 renderPlay 挂到 head。
+ *  默认展示状态页；窄屏抽屉模式注入关闭回调。 */
 const sidePanelView = createSidePanel({
   el,
   getState: S,
   statusMode,
   getTemplate: () => statusTemplate,
   onEditTemplate: () => openTemplateEditor(),
+  initialView: "state",
+  onClose: () => closeSidePanel(),
 });
 
 const transport = createSessionTransport({
@@ -176,6 +218,16 @@ const streamView = createPlayStream({
   sendCommand: (type, fields) => protocol.sendCommand(type, fields),
   trackModal,
   confirm: (msg) => window.confirm(msg),
+  // 顶栏密度分段控件的初始值；欢迎舞台快捷入口（新会话 / 历史会话）
+  initialCompact,
+  onNewSession: () => sendCmd("new_session", { worldSetId: worldSel?.value || undefined }),
+  onOpenSessions: () => {
+    void navigate("sessions");
+  },
+  // 钉底状态变化 → 滚动提示按钮显隐（贴底时隐藏，上滑后出现）
+  onScrollPinChange: (pinned) => {
+    if (scrollBottomBtn) scrollBottomBtn.hidden = pinned;
+  },
 });
 
 const inputView = createPlayInput({
@@ -199,13 +251,16 @@ const inputView = createPlayInput({
   onPauseChanged: () => sendPauseOptions(),
 });
 
-// 动作面板（动作定义附加到本次行动：可见集合经 GET /api/actions 取数；互斥与可用性从 store 现算）
+// 动作面板（内嵌进 Composer 的动作浮层：动作定义附加到本次行动；互斥与可用性从 store 现算）
 const actionsView = createActionsPanel({
   el,
   getState: S,
   getMarkers: () => inputView.getMarkers(),
+  embedded: true,
   onSelectionChange: (selected) => {
     inputView.setActionSelected(selected);
+    actionsTrigger?.classList.toggle("is-active", selected);
+    refreshComposerChips();
     refreshSend();
   },
 });
@@ -222,11 +277,24 @@ skillDialogueView = createSkillDialogue({
 // ---------------------------------------------------------------------------
 
 let sendBtn = null;
-let runIdEl = null;
 let continueBtn = null;
 let stopBtn = null;
-let phaseHint = null;
 let worldSel = null;
+let compactSeg = null;
+let sideToggleBtn = null;
+/** 游玩页根元素（窄屏侧栏抽屉与桌面收起态的类挂点）。 */
+let playRoot = null;
+/** 主舞台顶部状态横幅槽与横幅实例（renderPlay 建立）。 */
+let bannerSlot = null;
+let playBanner = null;
+/** 流区滚动提示按钮（钉底时隐藏）。 */
+let scrollBottomBtn = null;
+/** 窄屏侧栏抽屉遮罩。 */
+let sideBackdrop = null;
+/** 窄屏侧栏抽屉是否展开（模块内轻量 UI 态，不随会话 reset）。 */
+let sideDrawerOpen = false;
+/** Escape 关闭抽屉的文档监听是否已注册（游玩页常驻，只注册一次）。 */
+let escapeListenerBound = false;
 /** 输入权限快照（selectBusy/pipeline 驱动，updatePermission 维护） */
 let canInputNow = true;
 /** 状态栏"编辑"按钮（updatePermission 维护禁用态） */
@@ -239,9 +307,49 @@ let actionsRequestSeq = 0;
 let progressionInfo = null;
 let queuedUpgrade = null;
 let upgradeBtn = null;
-/** 邀请应答按钮（待答邀请且玩家回合时显示；updatePermission 维护可见/禁用） */
+let upgradeLabel = null;
+/** 动作浮层触发钮（选中动作时高亮）。 */
+let actionsTrigger = null;
+/** 邀请应答条与文案（待答邀请且玩家回合时显示；updatePermission 维护可见/禁用） */
+let inviteBar = null;
+let inviteMessageEl = null;
 let acceptInviteBtn = null;
 let rejectInviteBtn = null;
+
+/** 窄屏侧栏抽屉开合：切换根类、遮罩显隐与按钮 aria 展开态。 */
+function setSideDrawerOpen(open) {
+  sideDrawerOpen = open === true;
+  playRoot?.classList.toggle("is-side-open", sideDrawerOpen);
+  if (sideBackdrop) sideBackdrop.hidden = !sideDrawerOpen;
+  sideToggleBtn?.setAttribute("aria-expanded", sideDrawerOpen ? "true" : "false");
+}
+
+/** 桌面右栏收起/展开：类名、按钮语义与持久化。 */
+function setSideCollapsed(next) {
+  sideCollapsed = next === true;
+  playRoot?.classList.toggle("is-side-collapsed", sideCollapsed);
+  sideToggleBtn?.setAttribute("aria-expanded", sideCollapsed ? "false" : "true");
+  writeFlag(SIDE_COLLAPSED_KEY, sideCollapsed);
+}
+
+/** 右栏关闭按形态分流：窄屏关抽屉，桌面收起右栏。 */
+function closeSidePanel() {
+  if (isNarrowViewport()) setSideDrawerOpen(false);
+  else setSideCollapsed(true);
+}
+
+/** 顶部状态横幅：按当前会话快照派生；无横幅模型时整槽隐藏。 */
+function refreshBanner() {
+  if (bannerSlot === null || playBanner === null) return;
+  const banner = derivePlayBanner(S());
+  if (banner === null) {
+    bannerSlot.hidden = true;
+    return;
+  }
+  bannerSlot.hidden = false;
+  playBanner.setTone(banner.tone);
+  playBanner.setMessage(banner.message);
+}
 
 /** 进度视图取数：run 变化 / 每次提交后刷新（bonus 随等级与结算变化）。 */
 async function refreshProgression() {
@@ -250,6 +358,7 @@ async function refreshProgression() {
     progressionInfo = null;
     queuedUpgrade = null;
     refreshUpgradeButton();
+    refreshComposerChips();
     return;
   }
   try {
@@ -262,6 +371,7 @@ async function refreshProgression() {
     progressionInfo = null;
   }
   refreshUpgradeButton();
+  refreshComposerChips();
 }
 
 /** 升级按钮：只在玩家回合（输入权限内）且有未处理等级时显示；余额只作预算显示。 */
@@ -280,12 +390,43 @@ function refreshUpgradeButton() {
     return;
   }
   upgradeBtn.style.display = "";
-  upgradeBtn.textContent = queuedUpgrade === null ? `升级（${available} 点）` : `待发送升级：${planned} 点（修改）`;
+  upgradeLabel.textContent = queuedUpgrade === null ? `升级（${available} 点）` : `待发送升级：${planned} 点（修改）`;
+}
+
+/** Composer 摘要 chips：动作选中摘要 + 待发升级；两者都空时整行自动隐藏。 */
+function refreshComposerChips() {
+  if (!inputView.extraChipsSlot) return;
+  const host = inputView.extraChipsSlot;
+  host.textContent = "";
+  const summary = actionsView.getSelectedSummary();
+  if (summary !== null) {
+    const chip = el("span", "composer-chip composer-chip--action", summary.text);
+    const x = el("button", "composer-chip-x", "×");
+    x.type = "button";
+    x.title = "移除动作选择";
+    x.onclick = () => actionsView.clearSelection();
+    chip.appendChild(x);
+    host.appendChild(chip);
+  }
+  if (queuedUpgrade !== null) {
+    const planned = queuedUpgrade.allocations.reduce((sum, item) => sum + item.points, 0);
+    const chip = el("span", "composer-chip composer-chip--upgrade", `升级：${planned} 点`);
+    const x = el("button", "composer-chip-x", "×");
+    x.type = "button";
+    x.title = "取消待发送升级";
+    x.onclick = () => {
+      queuedUpgrade = null;
+      refreshUpgradeButton();
+      refreshComposerChips();
+    };
+    chip.appendChild(x);
+    host.appendChild(chip);
+  }
+  inputView.syncChipsVisibility();
 }
 
 /** 打开加点 modal；确认后把 marker 挂到下一次发送。 */
-function openUpgradeDialog() {
-  const player = progressionInfo?.player ?? null;
+function openUpgradeDialog() {  const player = progressionInfo?.player ?? null;
   if (!canInputNow) return;
   if (progressionInfo?.enabled !== true || player === null || player.canUpgrade !== true) return;
   openUpgradePanel({
@@ -296,6 +437,7 @@ function openUpgradeDialog() {
     onConfirm: (allocations) => {
       queuedUpgrade = { type: "upgrade", allocations };
       refreshUpgradeButton();
+      refreshComposerChips();
     },
   });
 }
@@ -366,11 +508,12 @@ function onStoreChange(state, meta) {
       queuedUpgrade = null;
       skillDialogueView?.reset();
     }
-    runIdEl.textContent = `会话：${state.runId}`;
     streamView.clearStream(); // 全量替换：清流区后按历史重渲
     if (meta.runIdChanged) streamView.appendLine("line-info", `已载入会话（${state.runId}）`);
     if (state.history) streamView.renderHistory(state.history);
+    if (isPlayEmpty(state)) streamView.showEmpty(); // 无会话/零轮历史：居中空态引导
     sidePanelView.render();
+    bottomStatusView?.render(); // 底部状态区随快照同步（模板与兜底树共用一个宿主）
     void refreshStatusTemplate();
     updatePermission();
     refreshSend(); // reset 清空输入不触发 oninput，手动重算发送按钮
@@ -384,6 +527,7 @@ function onStoreChange(state, meta) {
     }
     void refreshActions(); // 快照同 run 也重取：重连/跳号恢复可能错过动作目录变化
     void refreshProgression();
+    refreshBanner();
     return;
   }
   if (meta.type === "transition") {
@@ -402,16 +546,19 @@ function onStoreChange(state, meta) {
     actionsView.refresh(); // 动作计次（action_used）/phase 随提交变化
     void refreshActions(); // 技能升级/直编可能新增或移除动作定义：提交后重取目录
     void refreshProgression(); // 等级/可分配点数随提交变化
+    refreshBanner();
     return;
   }
   if (meta.type === "streaming") {
     updatePermission(); // 流式槽置位/清空 → 输入闸与按钮闸跟随
     actionsView.refresh();
+    refreshBanner(); // 生成中提示随流式槽显隐
     return;
   }
   if (meta.type === "connection") {
-    if (state.connection === CONNECTION.CLOSED) streamView.appendLine("line-error", "[连接断开] 自动重连中…");
+    // 断线重连态由顶部横幅承载，不再写入流区（避免污染阅读流）
     updatePermission();
+    refreshBanner();
   }
 }
 
@@ -419,18 +566,16 @@ function onStoreChange(state, meta) {
 // 权限/发送/暂停选项（编排层）
 // ---------------------------------------------------------------------------
 
-/** 邀请应答按钮：待答邀请（玩家为应答目标）且 phase=await_player 时在主控输入区显示；
+/** 邀请应答条：待答邀请（玩家为应答目标）且 phase=await_player 时显示在 Composer 顶部；
  *  上帝模式主发送钮与主控面板都隐藏，这里一并隐藏（否则点击必然报输入不合法）。
  *  标题由 kind/inviter/tool 现算；可用性只受输入权限/流式/中断约束（与输入是否填好无关）。 */
 function refreshInvitationButtons() {
-  if (acceptInviteBtn === null || rejectInviteBtn === null) return;
+  if (acceptInviteBtn === null || rejectInviteBtn === null || inviteBar === null) return;
   const pipeline = S().pipeline;
   const visible = invitationAnswerVisible(pipeline, inputView.getMode());
-  if (!visible) {
-    acceptInviteBtn.style.display = "none";
-    rejectInviteBtn.style.display = "none";
-    return;
-  }
+  inputView.topSlot.hidden = !visible;
+  inviteBar.hidden = !visible;
+  if (!visible) return;
   const pending = pipeline.pendingInvitation;
   const disabled = !canInputNow || S().streaming !== null || pipeline.interrupted === true;
   const inviterTree = S().characters?.[pending.inviter] ?? null;
@@ -439,10 +584,11 @@ function refreshInvitationButtons() {
     typeof inviterName === "string" && inviterName !== "" ? `${inviterName}（${pending.inviter}）` : pending.inviter;
   const kindLabel = pending.kind === "wake" ? "唤醒" : "联系邀请";
   const tool = typeof pending.tool === "string" && pending.tool !== "" ? `，工具「${pending.tool}」` : "";
+  if (inviteMessageEl !== null) {
+    inviteMessageEl.textContent = `${inviter} 发来${kindLabel}${tool}，请给出你的回应。`;
+  }
   acceptInviteBtn.title = `接受 ${inviter} 的${kindLabel}${tool}：视同确认，随本次输入一起提交`;
   rejectInviteBtn.title = `拒绝 ${inviter} 的${kindLabel}${tool}：不确认，随本次输入一起提交（理由写在台词/行动/内心中）`;
-  acceptInviteBtn.style.display = "";
-  rejectInviteBtn.style.display = "";
   acceptInviteBtn.disabled = disabled;
   rejectInviteBtn.disabled = disabled;
 }
@@ -464,7 +610,8 @@ function updatePermission() {
   canInputNow = !busy;
   inputView.setEnabled(canInputNow);
   refreshUpgradeButton(); // 玩家回合闸：非玩家轮次不显示升级入口
-  refreshInvitationButtons(); // 邀请应答按钮：仅待答邀请 + 玩家回合时显示
+  refreshComposerChips();
+  refreshInvitationButtons(); // 邀请应答条：仅待答邀请 + 玩家回合时显示
   refreshSend();
   if (continueBtn) {
     // 突发评估挂起时 phase 是盲的（await_player 为假相位）：同样显示「继续」先结算
@@ -480,17 +627,6 @@ function updatePermission() {
     editStateBtn.disabled = streaming || state.runId === null;
   }
   if (stopBtn) stopBtn.style.display = streaming || skillDialogueView?.isOpen() === true ? "" : "none";
-  if (phaseHint) {
-    phaseHint.textContent = streaming
-      ? ""
-      : state.pipeline.interrupted
-        ? "当前步已被停止：编辑补全或回滚后继续"
-        : state.pipeline.pending_incident === true
-          ? "突发事件判定中：请继续"
-          : state.pipeline.phase !== "await_player"
-            ? "世界进行中，可继续或回滚"
-            : "";
-  }
 }
 
 /** 下发当前暂停选项（auto 勾选 = 全 false = 自动继续；camelCase 直发，协议权威 = contracts/protocol.ts）。 */
@@ -545,6 +681,7 @@ const doSend = (options = {}) => {
       actionsView.resetAfterSend();
       queuedUpgrade = null;
       refreshUpgradeButton();
+      refreshComposerChips();
       void refreshProgression();
       refreshSend();
     })
@@ -570,12 +707,11 @@ transport.connect();
 export function renderPlay() {
   const root = el("div");
   root.id = "play";
+  playRoot = root;
 
-  // 顶栏
-  const topbar = el("div", "topbar");
-  const newBtn = el("button", "act", "新会话");
-  // 世界设定集选择（data/assets/*；只有一套时默认选中）
-  worldSel = el("select");
+  // ---- 单层顶栏：页面控件注入全局 #topbar，不再自绘第二层工具栏 ----
+  // 左 = 世界包选择 + 新会话 + 展开/精简；右 = 右侧检视栏开关
+  worldSel = el("select", "of-select play-world-select");
   worldSel.title = "世界设定集（新会话生效）";
   worldSel.onchange = () => inputView.refreshCids();
   api("/api/worlds")
@@ -588,18 +724,71 @@ export function renderPlay() {
       inputView.refreshCids();
     })
     .catch(() => {});
+
+  const newBtn = el("button", "of-btn of-btn--secondary of-btn--sm play-new-session");
+  newBtn.type = "button";
+  newBtn.appendChild(createIcon({ el, name: "plus" }));
+  newBtn.appendChild(el("span", "of-btn__label", "新会话"));
   newBtn.onclick = () => {
-    // 未连接/失败由 sendCmd 错误行可见（取代旧的静默不执行）；状态重置等 snapshot 广播回流
+    // 未连接/失败由 sendCmd 错误行可见；状态重置等 snapshot 广播回流
     sendCmd("new_session", { worldSetId: worldSel.value || undefined });
   };
-  runIdEl = el("span", "muted", "会话：（未开始，首次输入自动创建）");
-  topbar.append(worldSel, newBtn, runIdEl);
 
-  // 主区：流（view）+ 右侧面板
-  const main = el("div", "main");
+  compactSeg = createSegmented({
+    el,
+    items: [
+      { value: "expanded", label: "展开" },
+      { value: "compact", label: "精简" },
+    ],
+    value: streamView.getCompactMode() ? "compact" : "expanded",
+    size: "sm",
+    ariaLabel: "过程卡阅读密度",
+    onChange: (value) => {
+      const compact = value === "compact";
+      streamView.setCompactMode(compact);
+      writeFlag(STREAM_COMPACT_KEY, compact);
+    },
+  });
+  compactSeg.root.classList.add("play-compact-toggle");
+
+  sideToggleBtn = el("button", "of-btn of-btn--ghost of-btn--sm play-side-toggle");
+  sideToggleBtn.type = "button";
+  sideToggleBtn.setAttribute("aria-label", "切换右侧检视栏");
+  sideToggleBtn.setAttribute("aria-controls", "sidepanel");
+  sideToggleBtn.title = "切换右侧检视栏";
+  sideToggleBtn.appendChild(createIcon({ el, name: "sidebar-right" }));
+  sideToggleBtn.onclick = () => {
+    if (isNarrowViewport()) setSideDrawerOpen(!sideDrawerOpen);
+    else setSideCollapsed(!sideCollapsed);
+  };
+
+  setPlayTopbarSlot({ left: [worldSel, newBtn, compactSeg.root], right: sideToggleBtn });
+
+  // ---- 中区：主舞台（横幅 + 流 + 回底按钮）+ 侧栏抽屉遮罩 + 只读侧栏 ----
+  const main = el("div", "play-main");
+  const stage = el("div", "play-stage");
+
+  bannerSlot = el("div", "play-banner-slot");
+  bannerSlot.hidden = true;
+  playBanner = createBanner({ el, tone: "info", message: "" });
+  bannerSlot.appendChild(playBanner.root);
+  stage.appendChild(bannerSlot);
+
   const stream = streamView.mount();
+  stage.appendChild(stream);
 
-  editStateBtn = el("button", "act", "编辑");
+  scrollBottomBtn = el("button", "play-scroll-bottom of-btn of-btn--secondary of-btn--sm", "↓ 回到底部");
+  scrollBottomBtn.type = "button";
+  scrollBottomBtn.hidden = true;
+  scrollBottomBtn.onclick = () => streamView.scrollToBottom(true);
+  stage.appendChild(scrollBottomBtn);
+
+  sideBackdrop = el("div", "play-side-backdrop");
+  sideBackdrop.hidden = true;
+  sideBackdrop.onclick = () => setSideDrawerOpen(false);
+
+  editStateBtn = el("button", "act of-btn of-btn--ghost of-btn--sm side-edit-btn", "编辑");
+  editStateBtn.type = "button";
   editStateBtn.disabled = true;
   editStateBtn.title = "直接编辑真相层（变量 + 事件）；LLM 运行中不可用";
   editStateBtn.onclick = () =>
@@ -612,45 +801,21 @@ export function renderPlay() {
       notifyError: (text) => streamView.appendLine("line-error", text),
       confirm: (msg) => window.confirm(msg),
     }).catch((err) => streamView.appendLine("line-error", `[错误] ${err.message}`));
-  sidePanelView.head.appendChild(editStateBtn);
-  main.append(stream, sidePanelView.root);
+  // 编辑按钮紧贴页签右侧、位于关闭钮之前：重渲时先摘旧钮，避免 head 累积重复按钮
+  for (const node of [...(sidePanelView.head.children ?? [])]) {
+    if (node?.classList?.contains?.("side-edit-btn")) node.remove();
+  }
+  const closeBtn = [...(sidePanelView.head.children ?? [])].find((node) =>
+    node?.classList?.contains?.("side-close-btn"),
+  );
+  if (closeBtn) sidePanelView.head.insertBefore(editStateBtn, closeBtn);
+  else sidePanelView.head.appendChild(editStateBtn);
 
-  // 输入区（view：三块输入 + 标记 + 暂停选项）+ 输入行（停止 / 继续 / 邀请接受·拒绝 / 发送 / 升级，编排层）
-  const inputArea = inputView.mount();
-  const bar = el("div");
-  bar.id = "inputbar";
-  stopBtn = el("button", "act danger", "停止");
-  stopBtn.style.display = "none";
-  stopBtn.title = "中止当前生成，冻结为可编辑状态";
-  stopBtn.onclick = () =>
-    sendCmd("stop", S().streaming !== null ? { activationId: S().streaming.activationId } : {});
-  continueBtn = el("button", "act", "继续");
-  continueBtn.style.display = "none";
-  continueBtn.title = "按当前进度继续（角色 → GM → 正文）";
-  continueBtn.onclick = () => {
-    continueBtn.style.display = "none"; // 乐观收起：失败由 sendCmd catch → updatePermission 恢复
-    sendCmd("continue");
-  };
-  acceptInviteBtn = el("button", "act", "接受");
-  acceptInviteBtn.style.display = "none";
-  acceptInviteBtn.title = "接受待答邀请（视同确认，随本次输入一起提交）";
-  acceptInviteBtn.onclick = () => doSend({ invitation: "accept" });
-  rejectInviteBtn = el("button", "act", "拒绝");
-  rejectInviteBtn.style.display = "none";
-  rejectInviteBtn.title = "拒绝待答邀请（不确认，随本次输入一起提交理由）";
-  rejectInviteBtn.onclick = () => doSend({ invitation: "reject" });
-  sendBtn = el("button", "act", "发送");
-  sendBtn.onclick = () => doSend();
-  upgradeBtn = el("button", "act", "升级");
-  upgradeBtn.style.display = "none";
-  upgradeBtn.title = "有待处理等级时可用：加点会并入下一次发送";
-  upgradeBtn.onclick = openUpgradeDialog;
-  bar.append(stopBtn, continueBtn, acceptInviteBtn, rejectInviteBtn, sendBtn, upgradeBtn);
-  inputArea.appendChild(bar);
-  phaseHint = el("div", "muted");
+  main.append(stage, sideBackdrop, sidePanelView.root);
 
-  // 动作面板（折叠）：挂在主区与输入区之间，不改变既有布局
-  const actionsDom = actionsView.mount();
+  // ---- 底部复合区：升级子对话 → 底部状态区 → 悬浮 Composer（严格此顺序） ----
+  const dock = el("div", "play-dock");
+  const dockInner = el("div", "play-dock-inner");
 
   // 底部状态栏（statusbar.json 的 bottom 部件；模板为空时整区隐藏）
   bottomStatusView = createStatusPanel({
@@ -662,14 +827,100 @@ export function renderPlay() {
   });
   bottomStatusView.render();
 
-  root.append(
-    topbar,
-    main,
-    actionsDom,
-    skillDialogueView.mount(),
-    bottomStatusView.root,
-    inputArea,
-    phaseHint,
-  );
+  // 悬浮 Composer（三块输入 + 摘要 chips + 底行工具 + 右侧主操作插槽）
+  const inputArea = inputView.mount();
+
+  // 动作浮层：动作面板内嵌，触发钮随选中高亮
+  actionsTrigger = el("button", "composer-tool-btn composer-action-trigger");
+  actionsTrigger.type = "button";
+  actionsTrigger.title = "选择一条动作附加到本次行动";
+  actionsTrigger.appendChild(createIcon({ el, name: "zap" }));
+  actionsTrigger.appendChild(el("span", "composer-tool-label", "动作"));
+  const actionsPopover = createPopover({
+    el,
+    trigger: actionsTrigger,
+    content: actionsView.mount(),
+    placement: "top-start",
+  });
+  actionsPopover.root.classList.add("composer-popover");
+  inputView.extraToolsSlot.appendChild(actionsPopover.root);
+  inputView.popoverGroup.add(actionsPopover);
+
+  // 升级胶囊：有待处理等级时才显示
+  upgradeBtn = el("button", "composer-tool-btn composer-upgrade-pill");
+  upgradeBtn.type = "button";
+  upgradeBtn.title = "有待处理等级时可用：加点会并入下一次发送";
+  upgradeBtn.appendChild(createIcon({ el, name: "sparkles" }));
+  upgradeLabel = el("span", "composer-tool-label", "升级");
+  upgradeBtn.appendChild(upgradeLabel);
+  upgradeBtn.style.display = "none";
+  upgradeBtn.onclick = openUpgradeDialog;
+  inputView.extraToolsSlot.appendChild(upgradeBtn);
+
+  // 待答邀请应答条：Composer 顶部浅强调条（接受 / 拒绝）
+  inviteBar = el("div", "composer-invite-bar");
+  inviteBar.hidden = true;
+  inviteMessageEl = el("span", "composer-invite-message", "");
+  const inviteActions = el("div", "composer-invite-actions");
+  acceptInviteBtn = el("button", "act of-btn of-btn--primary of-btn--sm", "接受");
+  acceptInviteBtn.type = "button";
+  acceptInviteBtn.title = "接受待答邀请（视同确认，随本次输入一起提交）";
+  acceptInviteBtn.onclick = () => doSend({ invitation: "accept" });
+  rejectInviteBtn = el("button", "act danger of-btn of-btn--danger of-btn--sm", "拒绝");
+  rejectInviteBtn.type = "button";
+  rejectInviteBtn.title = "拒绝待答邀请（不确认，随本次输入一起提交理由）";
+  rejectInviteBtn.onclick = () => doSend({ invitation: "reject" });
+  inviteActions.append(acceptInviteBtn, rejectInviteBtn);
+  inviteBar.append(inviteMessageEl, inviteActions);
+  inputView.topSlot.appendChild(inviteBar);
+
+  // 右侧主操作：停止 / 继续 / 发送
+  const bar = el("div");
+  bar.id = "inputbar";
+  stopBtn = el("button", "act of-btn of-btn--danger of-btn--sm composer-stop-btn");
+  stopBtn.type = "button";
+  stopBtn.style.display = "none";
+  stopBtn.title = "中止当前生成，冻结为可编辑状态";
+  stopBtn.appendChild(createIcon({ el, name: "stop" }));
+  stopBtn.appendChild(el("span", "of-btn__label", "停止"));
+  stopBtn.onclick = () =>
+    sendCmd("stop", S().streaming !== null ? { activationId: S().streaming.activationId } : {});
+  continueBtn = el("button", "act of-btn of-btn--primary of-btn--sm composer-continue-btn");
+  continueBtn.type = "button";
+  continueBtn.style.display = "none";
+  continueBtn.title = "按当前进度继续（角色 → GM → 正文）";
+  continueBtn.appendChild(createIcon({ el, name: "play-circle" }));
+  continueBtn.appendChild(el("span", "of-btn__label", "继续"));
+  continueBtn.onclick = () => {
+    continueBtn.style.display = "none"; // 乐观收起：失败由 sendCmd catch → updatePermission 恢复
+    sendCmd("continue");
+  };
+  sendBtn = el("button", "act of-btn of-btn--primary composer-send-btn");
+  sendBtn.type = "button";
+  sendBtn.appendChild(createIcon({ el, name: "send" }));
+  sendBtn.appendChild(el("span", "of-btn__label", "发送"));
+  sendBtn.onclick = () => doSend();
+  bar.append(stopBtn, continueBtn, sendBtn);
+  inputView.actionsSlot.appendChild(bar);
+
+  dockInner.append(skillDialogueView.mount(), bottomStatusView.root, inputArea);
+  dock.appendChild(dockInner);
+
+  root.append(main, dock);
+
+  // 桌面收起态与窄屏抽屉初始收起；Escape 关闭抽屉只注册一次（游玩页常驻不销毁）
+  playRoot.classList.toggle("is-side-collapsed", sideCollapsed);
+  sideToggleBtn.setAttribute("aria-expanded", sideCollapsed ? "false" : "true");
+  setSideDrawerOpen(false);
+  if (!escapeListenerBound) {
+    escapeListenerBound = true;
+    document.addEventListener("keydown", (event) => {
+      if (event?.key === "Escape" && sideDrawerOpen === true) setSideDrawerOpen(false);
+    });
+  }
+  refreshBanner();
+  updatePermission();
+  refreshSend();
+  refreshComposerChips();
   return root;
 }

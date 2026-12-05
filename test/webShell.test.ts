@@ -1,15 +1,19 @@
 /**
  * 全局应用壳单元测试（unit 层：零 IO、零网络）：
- * 极简 fake DOM + fake storage 覆盖状态投影（deriveShellStatus）、导航渲染与激活态、
- * 折叠态持久化与降级、窄屏抽屉（含遮罩与 Escape）以及顶栏状态更新。
+ * 极简 fake DOM + fake storage 覆盖状态投影（deriveShellStatus）、分组导航与线性图标、
+ * 激活态、折叠态持久化与降级、窄屏抽屉（含遮罩与 Escape）、顶栏左右插槽、
+ * 主题解析与明暗切换以及顶栏状态更新。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   NAV_COLLAPSED_KEY,
+  NAV_GROUPS,
   NAV_ITEMS,
+  THEME_STORAGE_KEY,
   createAppShell,
   deriveShellStatus,
+  resolveInitialTheme,
 } from "../web/shell.js";
 
 // ---------------------------------------------------------------------------
@@ -105,6 +109,7 @@ class FakeEl {
 }
 
 class FakeDoc {
+  readonly documentElement = new FakeEl("html");
   private readonly listeners = new Map<string, Set<Listener>>();
   addEventListener(type: string, listener: Listener): void {
     let set = this.listeners.get(type);
@@ -289,18 +294,18 @@ describe("deriveShellStatus", () => {
 // ---------------------------------------------------------------------------
 
 describe("NAV_ITEMS", () => {
-  it("六项顺序、短标与折叠键固定", () => {
+  it("六项顺序、短标、图标与折叠键固定", () => {
     assert.equal(NAV_COLLAPSED_KEY, "ofair.navCollapsed");
     assert.equal(NAV_ITEMS.length, 6);
     assert.deepEqual(
-      NAV_ITEMS.map((item) => [item.id, item.label, item.shortLabel]),
+      NAV_ITEMS.map((item) => [item.id, item.label, item.shortLabel, item.icon]),
       [
-        ["play", "游玩", "游"],
-        ["sessions", "会话", "会"],
-        ["characters", "角色", "角"],
-        ["world", "世界", "世"],
-        ["prompts", "提示词", "提"],
-        ["config", "配置", "配"],
+        ["play", "游玩", "游", "play"],
+        ["sessions", "会话", "会", "sessions"],
+        ["characters", "角色", "角", "characters"],
+        ["world", "世界", "世", "world"],
+        ["prompts", "提示词", "提", "prompts"],
+        ["config", "配置", "配", "config"],
       ],
     );
   });
@@ -308,6 +313,73 @@ describe("NAV_ITEMS", () => {
   it("数组与条目均冻结", () => {
     assert.equal(Object.isFrozen(NAV_ITEMS), true);
     for (const item of NAV_ITEMS) assert.equal(Object.isFrozen(item), true);
+  });
+});
+
+describe("NAV_GROUPS", () => {
+  it("三段分组固定：游玩 / 创作 / 系统", () => {
+    assert.equal(Object.isFrozen(NAV_GROUPS), true);
+    assert.deepEqual(
+      NAV_GROUPS.map((group) => [group.id, group.label, [...group.items]]),
+      [
+        ["play-group", "游玩", ["play", "sessions"]],
+        ["author-group", "创作", ["world", "characters", "prompts"]],
+        ["system-group", "系统", ["config"]],
+      ],
+    );
+  });
+
+  it("分组与组内条目均冻结，且覆盖全部页签一次", () => {
+    const ids = new Set(NAV_ITEMS.map((item) => item.id));
+    for (const group of NAV_GROUPS) {
+      assert.equal(Object.isFrozen(group), true);
+      assert.equal(Object.isFrozen(group.items), true);
+      for (const id of group.items) assert.equal(ids.has(id), true, `未知页签 ${id}`);
+    }
+    assert.equal(NAV_GROUPS.reduce((count, group) => count + group.items.length, 0), ids.size);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 主题解析
+// ---------------------------------------------------------------------------
+
+const mediaDark = () => ({ matches: true });
+const mediaLight = () => ({ matches: false });
+
+describe("resolveInitialTheme", () => {
+  it("已持久化的合法值优先于系统偏好", () => {
+    const light = new FakeStorage({ [THEME_STORAGE_KEY]: "light" });
+    const dark = new FakeStorage({ [THEME_STORAGE_KEY]: "dark" });
+    assert.equal(resolveInitialTheme({ storage: light, matchMedia: mediaDark }), "light");
+    assert.equal(resolveInitialTheme({ storage: dark, matchMedia: mediaLight }), "dark");
+  });
+
+  it("未存储时跟随系统 prefers-color-scheme", () => {
+    assert.equal(resolveInitialTheme({ storage: new FakeStorage(), matchMedia: mediaDark }), "dark");
+    assert.equal(resolveInitialTheme({ storage: new FakeStorage(), matchMedia: mediaLight }), "light");
+  });
+
+  it("非法存储值或缺媒体查询时兜底浅色", () => {
+    for (const value of ["purple", "light ", "Dark", "", "1"]) {
+      const storage = new FakeStorage({ [THEME_STORAGE_KEY]: value });
+      assert.equal(resolveInitialTheme({ storage, matchMedia: mediaDark }), "dark", `非法值 ${value} 应被忽略`);
+    }
+    assert.equal(resolveInitialTheme({ storage: new FakeStorage() }), "light");
+    assert.equal(resolveInitialTheme({ storage: new FakeStorage(), matchMedia: null }), "light");
+    assert.equal(resolveInitialTheme({ storage: new FakeStorage(), matchMedia: () => null }), "light");
+    assert.equal(resolveInitialTheme(), "light");
+  });
+
+  it("storage 抛错时跟随系统，媒体查询抛错时兜底浅色", () => {
+    assert.equal(resolveInitialTheme({ storage: new ThrowingStorage(), matchMedia: mediaDark }), "dark");
+
+    const throwingMedia = () => {
+      throw new Error("media blocked");
+    };
+    const stored = new FakeStorage({ [THEME_STORAGE_KEY]: "dark" });
+    assert.equal(resolveInitialTheme({ storage: stored, matchMedia: throwingMedia }), "dark");
+    assert.equal(resolveInitialTheme({ storage: new FakeStorage(), matchMedia: throwingMedia }), "light");
   });
 });
 
@@ -360,27 +432,73 @@ describe("createAppShell 结构", () => {
     assert.ok(byClass(root, "shell-brand-short"));
   });
 
-  it("六个导航项带短标、完整标题与 title", () => {
+  it("六个导航项按分组顺序带线性图标、短标、完整标题与 title", () => {
     const { shell } = createShell();
     const root = shell.root as FakeEl;
     const buttons = navButtons(root);
+    const itemById = new Map(NAV_ITEMS.map((item) => [item.id, item]));
 
     assert.deepEqual(
       buttons.map((button) => button.getAttribute("data-page")),
-      ["play", "sessions", "characters", "world", "prompts", "config"],
+      ["play", "sessions", "world", "characters", "prompts", "config"],
     );
-    buttons.forEach((button, index) => {
-      const item = NAV_ITEMS[index];
-      assert.ok(item);
+    for (const button of buttons) {
+      const page = button.getAttribute("data-page") ?? "";
+      const item = itemById.get(page);
+      assert.ok(item, `未知页签 ${page}`);
       assert.equal(button.tag, "button");
       assert.equal(button.type, "button");
       assert.equal(button.title, item.label);
       assert.equal(byClass(button, "shell-nav-label").textContent, item.label);
       assert.equal(byClass(button, "shell-nav-short").textContent, item.shortLabel);
-    });
+
+      const icon = byClass(button, "shell-nav-icon");
+      assert.equal(icon.classList.contains("of-icon"), true);
+      assert.equal(icon.getAttribute("data-icon"), item.icon);
+      assert.equal(icon.getAttribute("aria-hidden"), "true");
+    }
   });
 
-  it("顶栏含菜单按钮、页标题、会话文本与两枚徽章", () => {
+  it("侧栏按 NAV_GROUPS 渲染分组容器与弱标题", () => {
+    const { shell } = createShell();
+    const root = shell.root as FakeEl;
+    const groups = byClassAll(root, "shell-nav-group");
+
+    assert.equal(groups.length, 3);
+    assert.deepEqual(
+      groups.map((group) => group.getAttribute("data-group")),
+      ["play-group", "author-group", "system-group"],
+    );
+    assert.deepEqual(
+      byClassAll(root, "shell-nav-group-label").map((label) => label.textContent),
+      ["游玩", "创作", "系统"],
+    );
+    for (const group of groups) {
+      assert.ok(byClassAll(group, "shell-nav-item").length > 0, "分组至少含一个页签按钮");
+    }
+  });
+
+  it("顶部折叠钮与窄屏菜单钮使用线性图标，并保留无障碍语义", () => {
+    const { shell } = createShell();
+    const root = shell.root as FakeEl;
+
+    const collapseIcon = byClass(byClass(root, "shell-collapse-btn"), "of-icon");
+    assert.equal(collapseIcon.getAttribute("data-icon"), "sidebar-left");
+
+    const menuIcon = byClass(byClass(root, "shell-menu-btn"), "of-icon");
+    assert.equal(menuIcon.getAttribute("data-icon"), "menu");
+  });
+
+  it("groups 传空数组时平铺渲染且无分组标题", () => {
+    const { shell } = createShell({ groups: [] });
+    const root = shell.root as FakeEl;
+
+    assert.equal(navButtons(root).length, 6);
+    assert.equal(byClassAll(root, "shell-nav-group-label").length, 0);
+    assert.equal(byClassAll(root, "shell-nav-group").length, 1);
+  });
+
+  it("顶栏含菜单按钮、页标题、连接圆点、会话文本与运行态徽章", () => {
     const { shell } = createShell();
     const root = shell.root as FakeEl;
 
@@ -392,12 +510,33 @@ describe("createAppShell 结构", () => {
     assert.equal(byClass(root, "shell-page-title").textContent, "游玩");
     assert.equal(byClass(root, "shell-run-text").textContent, "未开始会话");
 
+    const dot = byClass(root, "shell-conn-dot");
+    assert.equal(dot.classList.contains("is-closed"), true);
+    assert.equal(dot.getAttribute("aria-label"), "未连接");
+
     const badges = byClassAll(root, "of-badge");
-    assert.equal(badges.length, 2);
-    assert.equal(badges[0]?.textContent, "未连接");
-    assert.equal(badges[0]?.classList.contains("of-badge--danger"), true);
-    assert.equal(badges[1]?.textContent, "待命");
-    assert.equal(badges[1]?.classList.contains("of-badge--neutral"), true);
+    assert.equal(badges.length, 1);
+    assert.equal(badges[0]?.textContent, "待命");
+    assert.equal(badges[0]?.classList.contains("of-badge--neutral"), true);
+  });
+
+  it("顶栏左区含上下文插槽、右区含状态区与动作插槽", () => {
+    const { shell } = createShell();
+    const root = shell.root as FakeEl;
+
+    const left = byClass(root, "shell-topbar-left");
+    const right = byClass(root, "shell-topbar-right");
+    const slot = byClass(root, "shell-topbar-slot");
+    const status = byClass(root, "shell-topbar-status");
+    const actions = byClass(root, "shell-topbar-actions");
+
+    assert.equal(left.children.includes(slot), true);
+    assert.equal(left.children.includes(byClass(root, "shell-page-title")), true);
+    assert.equal(right.children.includes(status), true);
+    assert.equal(right.children.includes(actions), true);
+    assert.equal(status.children.includes(byClass(root, "shell-conn-dot")), true);
+    assert.equal(slot.hidden, true);
+    assert.equal(actions.hidden, true);
   });
 });
 
@@ -586,10 +725,11 @@ describe("createAppShell 抽屉与生命周期", () => {
 });
 
 describe("createAppShell 顶栏状态", () => {
-  it("会话身份、连接态与运行态实时更新", () => {
+  it("会话身份、连接圆点与运行态实时更新", () => {
     const { shell } = createShell();
     const root = shell.root as FakeEl;
     const runText = byClass(root, "shell-run-text");
+    const dot = byClass(root, "shell-conn-dot");
     const badges = () => byClassAll(root, "of-badge");
 
     shell.updateSessionStatus({
@@ -600,10 +740,11 @@ describe("createAppShell 顶栏状态", () => {
     });
 
     assert.equal(runText.textContent, "会话 r1");
-    const [connectionBadge, runStateBadge] = badges();
-    assert.equal(connectionBadge?.textContent, "已连接");
-    assert.equal(connectionBadge?.classList.contains("of-badge--success"), true);
-    assert.equal(connectionBadge?.classList.contains("of-badge--danger"), false);
+    assert.equal(dot.classList.contains("is-open"), true);
+    assert.equal(dot.classList.contains("is-closed"), false);
+    assert.equal(dot.getAttribute("aria-label"), "已连接");
+    assert.equal(dot.title, "已连接");
+    const [runStateBadge] = badges();
     assert.equal(runStateBadge?.textContent, "生成中");
     assert.equal(runStateBadge?.classList.contains("of-badge--accent"), true);
 
@@ -612,16 +753,203 @@ describe("createAppShell 顶栏状态", () => {
       connection: "connecting",
       pipeline: { phase: "await_player", interrupted: true },
     });
-    const [connectionBadge2, runStateBadge2] = badges();
-    assert.equal(connectionBadge2?.textContent, "连接中");
-    assert.equal(connectionBadge2?.classList.contains("of-badge--warning"), true);
+    assert.equal(dot.classList.contains("is-connecting"), true);
+    assert.equal(dot.classList.contains("is-open"), false);
+    assert.equal(dot.getAttribute("aria-label"), "连接中");
+    const [runStateBadge2] = badges();
     assert.equal(runStateBadge2?.textContent, "已中止");
     assert.equal(runStateBadge2?.classList.contains("of-badge--danger"), true);
 
     shell.updateSessionStatus(null);
-    const [connectionBadge3, runStateBadge3] = badges();
-    assert.equal(connectionBadge3?.textContent, "未连接");
+    assert.equal(dot.classList.contains("is-closed"), true);
+    assert.equal(dot.getAttribute("aria-label"), "未连接");
+    const [runStateBadge3] = badges();
     assert.equal(runStateBadge3?.textContent, "待命");
     assert.equal(runStateBadge3?.classList.contains("of-badge--neutral"), true);
+  });
+});
+
+describe("createAppShell 顶栏插槽", () => {
+  it("注入左区单节点，右区保持置空", () => {
+    const { shell } = createShell();
+    const el = makeEl();
+    const root = shell.root as FakeEl;
+    const slot = byClass(root, "shell-topbar-slot");
+    const actions = byClass(root, "shell-topbar-actions");
+    const worldPicker = el("select", "of-select");
+
+    shell.setTopbarSlot({ left: worldPicker });
+    assert.equal(slot.children.length, 1);
+    assert.equal(slot.children[0], worldPicker);
+    assert.equal(slot.hidden, false);
+    assert.equal(actions.children.length, 0);
+    assert.equal(actions.hidden, true);
+  });
+
+  it("左右同时注入节点数组，替换时先清空旧内容", () => {
+    const { shell } = createShell();
+    const el = makeEl();
+    const root = shell.root as FakeEl;
+    const slot = byClass(root, "shell-topbar-slot");
+    const actions = byClass(root, "shell-topbar-actions");
+
+    const oldPicker = el("select", "of-select");
+    shell.setTopbarSlot({ left: oldPicker });
+
+    const newSession = el("button", "of-btn", "新建会话");
+    const viewToggle = el("button", "of-btn", "视图");
+    const sideToggle = el("button", "of-btn", "收起侧栏");
+    shell.setTopbarSlot({ left: [newSession, viewToggle], right: [sideToggle] });
+
+    assert.equal(slot.children.length, 2);
+    assert.equal(slot.children[0], newSession);
+    assert.equal(slot.children[1], viewToggle);
+    assert.equal(oldPicker.parent, null);
+    assert.equal(slot.hidden, false);
+
+    assert.equal(actions.children.length, 1);
+    assert.equal(actions.children[0], sideToggle);
+    assert.equal(actions.hidden, false);
+  });
+
+  it("空对象、缺省与 null 都清空两槽并隐藏", () => {
+    const { shell } = createShell();
+    const el = makeEl();
+    const root = shell.root as FakeEl;
+    const slot = byClass(root, "shell-topbar-slot");
+    const actions = byClass(root, "shell-topbar-actions");
+    const leftNode = el("div", "left");
+    const rightNode = el("div", "right");
+
+    for (const clear of [{}, undefined, null]) {
+      shell.setTopbarSlot({ left: leftNode, right: rightNode });
+      assert.equal(slot.hidden, false);
+      assert.equal(actions.hidden, false);
+
+      shell.setTopbarSlot(clear);
+      assert.equal(slot.children.length, 0);
+      assert.equal(actions.children.length, 0);
+      assert.equal(slot.hidden, true);
+      assert.equal(actions.hidden, true);
+      assert.equal(leftNode.parent, null);
+      assert.equal(rightNode.parent, null);
+    }
+  });
+
+  it("null 元素被跳过，全为空时插槽保持隐藏", () => {
+    const { shell } = createShell();
+    const el = makeEl();
+    const root = shell.root as FakeEl;
+    const slot = byClass(root, "shell-topbar-slot");
+
+    shell.setTopbarSlot({ left: [null, el("span", "chip", "世界包")] });
+    assert.equal(slot.children.length, 1);
+    assert.equal(slot.hidden, false);
+
+    shell.setTopbarSlot({ left: null });
+    assert.equal(slot.children.length, 0);
+    assert.equal(slot.hidden, true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 明暗主题
+// ---------------------------------------------------------------------------
+
+describe("createAppShell 主题", () => {
+  it("主题钮位于侧栏底部，浅色态展示深色切换语义", () => {
+    const { shell } = createShell();
+    const root = shell.root as FakeEl;
+    const nav = shell.nav as FakeEl;
+    const foot = byClass(root, "shell-nav-foot");
+    const themeBtn = byClass(root, "shell-theme-btn");
+
+    assert.equal(nav.children.includes(foot), true);
+    assert.deepEqual(foot.children, [themeBtn]);
+    assert.equal(themeBtn.tag, "button");
+    assert.equal(themeBtn.type, "button");
+    assert.equal(themeBtn.getAttribute("aria-label"), "切换至深色模式");
+    assert.equal(themeBtn.title, "切换至深色模式");
+    const themeIcon = byClass(themeBtn, "shell-theme-icon");
+    assert.equal(themeIcon.children.length, 1);
+    assert.equal(themeIcon.children[0]?.getAttribute("data-icon"), "moon");
+    assert.equal(themeBtn.textContent.includes("深色模式"), true);
+    assert.equal(shell.getState().theme, "light");
+  });
+
+  it("初始化应用 data-theme 但不写 storage", () => {
+    const storage = new FakeStorage({ [THEME_STORAGE_KEY]: "dark" });
+    const doc = new FakeDoc();
+    const { shell } = createShell({ storage, doc });
+
+    assert.equal(doc.documentElement.getAttribute("data-theme"), "dark");
+    assert.equal(shell.getState().theme, "dark");
+    assert.deepEqual(storage.writes, []);
+  });
+
+  it("未存储时按系统深色偏好初始化", () => {
+    const doc = new FakeDoc();
+    createShell({ doc, matchMedia: mediaDark });
+    assert.equal(doc.documentElement.getAttribute("data-theme"), "dark");
+
+    const lightDoc = new FakeDoc();
+    createShell({ doc: lightDoc, matchMedia: mediaLight });
+    assert.equal(lightDoc.documentElement.getAttribute("data-theme"), "light");
+  });
+
+  it("点击主题钮切到暗色并持久化，再点击切回浅色", () => {
+    const storage = new FakeStorage();
+    const doc = new FakeDoc();
+    const { shell } = createShell({ storage, doc, matchMedia: mediaLight });
+    const root = shell.root as FakeEl;
+    const themeBtn = byClass(root, "shell-theme-btn");
+
+    themeBtn.onclick?.();
+    assert.equal(doc.documentElement.getAttribute("data-theme"), "dark");
+    assert.equal(shell.getState().theme, "dark");
+    assert.equal(themeBtn.getAttribute("aria-label"), "切换至浅色模式");
+    assert.equal(themeBtn.title, "切换至浅色模式");
+    assert.equal(byClass(themeBtn, "shell-theme-icon").children[0]?.getAttribute("data-icon"), "sun");
+    assert.equal(themeBtn.textContent.includes("浅色模式"), true);
+    assert.deepEqual(storage.writes, [{ key: THEME_STORAGE_KEY, value: "dark" }]);
+
+    themeBtn.onclick?.();
+    assert.equal(doc.documentElement.getAttribute("data-theme"), "light");
+    assert.equal(shell.getState().theme, "light");
+    assert.equal(themeBtn.getAttribute("aria-label"), "切换至深色模式");
+    assert.equal(byClass(themeBtn, "shell-theme-icon").children[0]?.getAttribute("data-icon"), "moon");
+    assert.equal(byClass(themeBtn, "shell-theme-icon").children.length, 1, "图标随主题替换而非叠加");
+    assert.deepEqual(storage.writes[1], { key: THEME_STORAGE_KEY, value: "light" });
+  });
+
+  it("setTheme 只接受 light / dark，非法值零副作用", () => {
+    const storage = new FakeStorage();
+    const doc = new FakeDoc();
+    const { shell } = createShell({ storage, doc });
+    const setTheme = shell.setTheme as (next: string) => void;
+
+    shell.setTheme("dark");
+    assert.equal(shell.getState().theme, "dark");
+    assert.equal(doc.documentElement.getAttribute("data-theme"), "dark");
+    assert.deepEqual(storage.writes, [{ key: THEME_STORAGE_KEY, value: "dark" }]);
+
+    for (const bogus of ["purple", "", "Dark", "auto"]) {
+      assert.doesNotThrow(() => setTheme(bogus));
+      assert.equal(shell.getState().theme, "dark", `非法值 ${bogus} 不得改变主题`);
+      assert.equal(doc.documentElement.getAttribute("data-theme"), "dark");
+    }
+    assert.equal(storage.writes.length, 1);
+  });
+
+  it("存储抛错时主题切换只保留内存态", () => {
+    const { shell } = createShell({ storage: new ThrowingStorage() });
+    assert.doesNotThrow(() => shell.setTheme("dark"));
+    assert.equal(shell.getState().theme, "dark");
+  });
+
+  it("未注入 doc 时主题切换不抛错", () => {
+    const shell = createAppShell({ el: makeEl(), storage: new FakeStorage(), doc: null });
+    assert.doesNotThrow(() => shell.setTheme("dark"));
+    assert.equal(shell.getState().theme, "dark");
   });
 });

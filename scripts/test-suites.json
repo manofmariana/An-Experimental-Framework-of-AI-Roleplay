@@ -55,7 +55,8 @@
     "test/progression.test.ts",
     "test/statusBarTemplate.test.ts",
     "test/webUiComponents.test.ts",
-    "test/webShell.test.ts"
+    "test/webShell.test.ts",
+    "test/webPlayLayout.test.ts"
   ],
   "contract": [
     "test/template.test.ts",

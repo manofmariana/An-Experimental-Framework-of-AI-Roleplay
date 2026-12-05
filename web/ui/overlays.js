@@ -1,8 +1,9 @@
 /**
- * 通用浮层组件工厂：弹窗与提示条。
+ * 通用浮层组件工厂：弹窗、提示条与渐进披露浮层。
  *
  * 全部经注入的 el 构造，import 期零副作用；文本只经 textContent 写入。
- * 弹窗的文档级键盘监听在 close 时完整移除，重复关闭无副作用。
+ * 弹窗的文档级键盘监听在 close 时完整移除；浮层的文档监听只在打开期间存在，
+ * 关闭与 dispose 都立即摘除，重复调用无副作用。
  */
 
 /** 焦点陷阱候选：常规可聚焦元素与显式 tabindex。 */
@@ -207,4 +208,161 @@ export function createBanner({
     },
     dismiss,
   };
+}
+
+/**
+ * 节点是否位于容器内：沿 parent 链上溯，不依赖容器自身的 contains 实现。
+ *
+ * @param {any} node 待判定节点
+ * @param {any} container 期望祖先
+ * @returns {boolean}
+ */
+function isInside(node, container) {
+  let current = node;
+  while (current !== null && current !== undefined) {
+    if (current === container) return true;
+    current = current.parent ?? current.parentNode ?? null;
+  }
+  return false;
+}
+
+/**
+ * 渐进披露浮层：触发器 + 绝对定位面板，点击触发器切换显隐。
+ *
+ * 打开期间在文档上挂 pointerdown / mousedown（点在外层自动关闭）与 keydown
+ * （Escape 关闭并把焦点还给触发器）；关闭或 dispose 立即摘除全部文档监听。
+ * 触发器点击走手柄方法，便于分组互斥在调用链上拦截。
+ *
+ * @param {{el: Function, trigger: any, content?: any, placement?: string, doc?: any,
+ *          onOpenChange?: Function}} options
+ * @returns {{root: any, panel: any, open: Function, close: Function, toggle: Function,
+ *            isOpen: Function, dispose: Function}}
+ */
+export function createPopover({ el, trigger, content, placement = "top-start", doc, onOpenChange }) {
+  const scope = doc ?? (typeof globalThis === "object" ? globalThis.document : undefined);
+
+  const root = el("div", "of-popover");
+  const panel = el("div", `of-popover__panel of-popover__panel--${placement}`);
+  panel.hidden = true;
+  appendContent(panel, el, content);
+
+  const triggerNode = trigger ?? el("button", "of-popover__trigger");
+  triggerNode.setAttribute?.("aria-expanded", "false");
+  root.appendChild(triggerNode);
+  root.appendChild(panel);
+
+  let opened = false;
+  let disposed = false;
+
+  function notify(next) {
+    if (typeof onOpenChange === "function") onOpenChange(next);
+  }
+
+  function attach() {
+    scope?.addEventListener?.("pointerdown", onPointerDown);
+    scope?.addEventListener?.("mousedown", onPointerDown);
+    scope?.addEventListener?.("keydown", onKeydown);
+  }
+
+  function detach() {
+    scope?.removeEventListener?.("pointerdown", onPointerDown);
+    scope?.removeEventListener?.("mousedown", onPointerDown);
+    scope?.removeEventListener?.("keydown", onKeydown);
+  }
+
+  function open() {
+    if (opened || disposed) return;
+    opened = true;
+    panel.hidden = false;
+    root.classList.add("is-open");
+    triggerNode.classList?.add("is-open");
+    triggerNode.setAttribute?.("aria-expanded", "true");
+    attach();
+    notify(true);
+  }
+
+  function close() {
+    if (!opened) return;
+    opened = false;
+    panel.hidden = true;
+    root.classList.remove("is-open");
+    triggerNode.classList?.remove("is-open");
+    triggerNode.setAttribute?.("aria-expanded", "false");
+    detach();
+    notify(false);
+  }
+
+  function toggle() {
+    if (opened) close();
+    else handle.open();
+  }
+
+  function onPointerDown(event) {
+    if (isInside(event?.target, root)) return;
+    close();
+  }
+
+  function onKeydown(event) {
+    if (event?.key !== "Escape") return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    close();
+    triggerNode.focus?.();
+  }
+
+  function dispose() {
+    if (disposed) return;
+    close();
+    disposed = true;
+    triggerNode.onclick = null;
+  }
+
+  const handle = { root, panel, open, close, toggle, isOpen: () => opened, dispose };
+  triggerNode.onclick = (event) => {
+    event?.stopPropagation?.();
+    handle.toggle();
+  };
+
+  return handle;
+}
+
+/**
+ * 浮层分组：同一时刻至多一个成员展开。
+ *
+ * 注册时包裹成员的 open，展开前先关闭组内其它已打开成员；closeAll 收起全部，
+ * dispose 收起并清空成员表，之后成员各自独立工作。
+ *
+ * @returns {{add: Function, closeAll: Function, dispose: Function}}
+ */
+export function createPopoverGroup() {
+  const members = new Set();
+
+  function closeOthers(keep) {
+    for (const member of members) {
+      if (member === keep) continue;
+      if (typeof member.isOpen === "function" && member.isOpen()) member.close();
+    }
+  }
+
+  function add(popover) {
+    if (!popover || typeof popover.open !== "function" || members.has(popover)) return popover;
+    const rawOpen = popover.open;
+    popover.open = function groupedOpen(...args) {
+      closeOthers(popover);
+      return rawOpen.apply(popover, args);
+    };
+    members.add(popover);
+    return popover;
+  }
+
+  function closeAll() {
+    closeOthers(null);
+  }
+
+  function dispose() {
+    closeAll();
+    members.clear();
+  }
+
+  return { add, closeAll, dispose };
 }

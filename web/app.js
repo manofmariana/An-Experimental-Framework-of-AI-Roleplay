@@ -56,13 +56,26 @@ const shell = createAppShell({
 });
 const content = shell.content;
 let playContainer = null; // 游玩页常驻
+/** 游玩页注册的顶栏插槽：切离时清空、切回时原样恢复（节点由页面持有）。 */
+let playTopbarSlots = null;
 /** 路由 epoch（D4）：每次导航 ++epoch；renderer await 完成后 epoch 不符 → 结果丢弃，
  *  快速切页时旧页的晚到渲染/错误不落到新页容器。 */
 let routeEpoch = 0;
 
+/** 顶栏页面上下文/动作插槽的转发入口：{ left, right }，缺省即置空。 */
+export function setTopbarSlot(slots) {
+  shell.setTopbarSlot(slots);
+}
+
+/** 登记游玩页的顶栏插槽：当前在游玩页时立即挂载，否则等切回游玩页恢复。 */
+export function setPlayTopbarSlot(slots) {
+  playTopbarSlots = slots ?? null;
+  if (shell.getState().activePage === "play") shell.setTopbarSlot(playTopbarSlots ?? {});
+}
+
 /** 页签切换（页内跳转用，如会话页「读取」后跳游玩页）。
  *  非游玩页先挂加载态、离屏构建页面，成功才整体换入——避免半截渲染闪烁；
- *  失败换入错误态（可重试）。 */
+ *  失败换入错误态（可重试）。顶栏插槽随页签切换清空与恢复。 */
 export async function navigate(name) {
   const epoch = ++routeEpoch;
   shell.setActivePage(name);
@@ -70,9 +83,11 @@ export async function navigate(name) {
     content.textContent = "";
     if (!playContainer) playContainer = renderPlay();
     content.appendChild(playContainer);
+    shell.setTopbarSlot(playTopbarSlots ?? {});
     window.dispatchEvent(new CustomEvent("ofair:page", { detail: { name } }));
     return;
   }
+  shell.setTopbarSlot({});
   const loading = createLoadingState({ el, text: "正在加载页面…" });
   content.textContent = "";
   content.appendChild(loading);

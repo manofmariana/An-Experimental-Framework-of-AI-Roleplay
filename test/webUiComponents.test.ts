@@ -1,23 +1,29 @@
 /**
  * web/ui/ 通用组件单元测试（unit 层：零 IO、零网络）：
- * 极简 fake DOM 覆盖按钮、输入、选择、进度条、徽章、页签、树、弹窗、提示条、
- * 卡片、表格、空态、错误态与加载态的关键状态、键盘交互与生命周期。
+ * 极简 fake DOM 覆盖图标、按钮、输入、选择、进度条、徽章、开关、分段控件、页签、树、
+ * 弹窗、提示条、浮层、卡片、表格、空态、错误态与加载态的关键状态、键盘交互与生命周期。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as ui from "../web/ui/index.js";
 import {
+  ICON_NAMES,
   createBadge,
   createBanner,
   createButton,
   createCard,
   createEmptyState,
   createErrorState,
+  createIcon,
   createInput,
   createLoadingState,
   createModal,
+  createPopover,
+  createPopoverGroup,
   createProgressBar,
+  createSegmented,
   createSelect,
+  createSwitch,
   createTable,
   createTabs,
   createTree,
@@ -194,6 +200,47 @@ function makeEl(doc: FakeDoc = new FakeDoc()) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// 极简 SVG 桩：只覆盖 createElementNS 与属性读写
+// ---------------------------------------------------------------------------
+
+class FakeSvgNode {
+  readonly tag: string;
+  readonly namespace: string;
+  readonly children: FakeSvgNode[] = [];
+  private readonly attrs = new Map<string, string>();
+
+  constructor(namespace: string, tag: string) {
+    this.namespace = namespace;
+    this.tag = tag;
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attrs.set(name, String(value));
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+
+  appendChild(child: FakeSvgNode): FakeSvgNode {
+    this.children.push(child);
+    return child;
+  }
+}
+
+function makeSvgDoc() {
+  const created: FakeSvgNode[] = [];
+  const doc = {
+    createElementNS(namespace: string, tag: string): FakeSvgNode {
+      const node = new FakeSvgNode(namespace, tag);
+      created.push(node);
+      return node;
+    },
+  };
+  return { doc, created };
+}
+
 function makeEvent(fields: Record<string, any> = {}): any {
   const event: any = {
     type: "keydown",
@@ -216,6 +263,10 @@ function byClass(root: FakeEl, token: string): FakeEl {
   const hit = walk(root).find((node) => node.classList.contains(token));
   assert.ok(hit, `未找到 .${token}`);
   return hit;
+}
+
+function byClassAllNodes(root: FakeEl, token: string): FakeEl[] {
+  return walk(root).filter((node) => node.classList.contains(token));
 }
 
 function hasClassSomewhere(root: FakeEl, token: string): boolean {
@@ -479,6 +530,360 @@ describe("createBadge", () => {
 
     badge.set({ text: "失败" });
     assert.equal(badge.root.textContent, "失败");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 线性图标
+// ---------------------------------------------------------------------------
+
+describe("createIcon", () => {
+  it("ICON_NAMES 覆盖导航与常用图标", () => {
+    assert.ok(ICON_NAMES.length >= 24, `图标数量不足：${ICON_NAMES.length}`);
+    for (const name of [
+      "play",
+      "sessions",
+      "characters",
+      "world",
+      "prompts",
+      "config",
+      "sidebar-left",
+      "sidebar-right",
+      "menu",
+      "sun",
+      "moon",
+      "zap",
+      "tag",
+      "users",
+      "edit",
+      "sliders",
+      "send",
+      "stop",
+      "play-circle",
+      "arrow-down",
+      "chevron-down",
+      "chevron-right",
+      "plus",
+      "sparkles",
+      "close",
+      "more",
+      "eye",
+      "code",
+      "list",
+    ]) {
+      assert.equal(ICON_NAMES.includes(name), true, `缺少图标 ${name}`);
+    }
+    assert.equal(Object.isFrozen(ICON_NAMES), true);
+  });
+
+  it("有 SVG 命名空间时构造描边图标：属性、尺寸与形状节点", () => {
+    const { doc, created } = makeSvgDoc();
+    const icon = createIcon({ name: "play", size: 20, doc }) as FakeSvgNode;
+
+    assert.equal(icon.tag, "svg");
+    assert.equal(icon.namespace, "http://www.w3.org/2000/svg");
+    assert.equal(icon.getAttribute("class"), "of-icon");
+    assert.equal(icon.getAttribute("viewBox"), "0 0 24 24");
+    assert.equal(icon.getAttribute("width"), "20");
+    assert.equal(icon.getAttribute("height"), "20");
+    assert.equal(icon.getAttribute("fill"), "none");
+    assert.equal(icon.getAttribute("stroke"), "currentColor");
+    assert.equal(icon.getAttribute("stroke-width"), "1.75");
+    assert.equal(icon.getAttribute("stroke-linecap"), "round");
+    assert.equal(icon.getAttribute("stroke-linejoin"), "round");
+    assert.equal(icon.getAttribute("aria-hidden"), "true");
+    assert.equal(icon.getAttribute("focusable"), "false");
+    assert.equal(icon.getAttribute("data-icon"), "play");
+    assert.equal(icon.children.length, 1);
+    assert.equal(icon.children[0]?.tag, "path");
+    assert.equal(icon.children[0]?.getAttribute("d"), "M9 5.5L19 12L9 18.5Z");
+    assert.ok(created.length >= 2);
+  });
+
+  it("每个图标名都至少产生一个形状节点", () => {
+    for (const name of ICON_NAMES) {
+      const { doc } = makeSvgDoc();
+      const icon = createIcon({ name, doc }) as FakeSvgNode;
+      assert.ok(icon.children.length > 0, `${name} 没有形状节点`);
+    }
+  });
+
+  it("默认尺寸 16，非法尺寸回退 16，未知图标名不抛错", () => {
+    const { doc } = makeSvgDoc();
+    const fallbackSize = createIcon({ name: "close", doc }) as FakeSvgNode;
+    assert.equal(fallbackSize.getAttribute("width"), "16");
+    assert.equal(fallbackSize.getAttribute("height"), "16");
+
+    for (const bogus of [0, -4, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const sized = createIcon({ name: "close", size: bogus, doc }) as FakeSvgNode;
+      assert.equal(sized.getAttribute("width"), "16", `尺寸 ${bogus}`);
+    }
+
+    const unknown = createIcon({ name: "not-a-real-icon", doc }) as FakeSvgNode;
+    assert.equal(unknown.tag, "svg");
+    assert.equal(unknown.children.length, 0);
+    assert.equal(unknown.getAttribute("data-icon"), "not-a-real-icon");
+  });
+
+  it("无 createElementNS 的替身 DOM 退化为 data-icon 占位 span", () => {
+    const el = makeEl();
+    const icon = createIcon({ el, name: "moon", doc: new FakeDoc() });
+
+    assert.equal(icon.tag, "span");
+    assert.equal(icon.classList.contains("of-icon"), true);
+    assert.equal(icon.getAttribute("data-icon"), "moon");
+    assert.equal(icon.getAttribute("aria-hidden"), "true");
+    assert.equal(icon.textContent, "");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 开关
+// ---------------------------------------------------------------------------
+
+describe("createSwitch", () => {
+  it("结构：label 根节点、switch 语义、滑块与文本块", () => {
+    const el = makeEl();
+    const control = createSwitch({ el, checked: true, label: "启用", description: "启用后生效" });
+    const root = control.root as FakeEl;
+    const button = control.button as FakeEl;
+
+    assert.equal(root.tag, "label");
+    assert.equal(root.classList.contains("of-switch"), true);
+    assert.equal(root.classList.contains("is-checked"), true);
+    assert.equal(root.classList.contains("is-disabled"), false);
+    assert.equal(button.tag, "button");
+    assert.equal(button.type, "button");
+    assert.equal(button.classList.contains("of-switch__track"), true);
+    assert.equal(button.getAttribute("role"), "switch");
+    assert.equal(button.getAttribute("aria-checked"), "true");
+    assert.equal(button.getAttribute("aria-label"), "启用");
+    assert.equal(byClass(root, "of-switch__thumb").parent, button);
+    assert.equal(byClass(root, "of-switch__label").textContent, "启用");
+    assert.equal(byClass(root, "of-switch__description").textContent, "启用后生效");
+    assert.equal(control.isChecked(), true);
+  });
+
+  it("点击切换并回调；aria-checked 与选中类同步", () => {
+    const el = makeEl();
+    const seen: boolean[] = [];
+    const control = createSwitch({
+      el,
+      label: "开关",
+      onChange: (next) => {
+        seen.push(next);
+      },
+    });
+    const root = control.root as FakeEl;
+    const button = control.button as FakeEl;
+
+    assert.equal(control.isChecked(), false);
+    button.onclick?.(makeEvent({ type: "click" }));
+    assert.deepEqual(seen, [true]);
+    assert.equal(control.isChecked(), true);
+    assert.equal(button.getAttribute("aria-checked"), "true");
+    assert.equal(root.classList.contains("is-checked"), true);
+
+    button.onclick?.(makeEvent({ type: "click" }));
+    assert.deepEqual(seen, [true, false]);
+    assert.equal(control.isChecked(), false);
+    assert.equal(button.getAttribute("aria-checked"), "false");
+    assert.equal(root.classList.contains("is-checked"), false);
+  });
+
+  it("禁用态忽略点击并落 is-disabled", () => {
+    const el = makeEl();
+    let calls = 0;
+    const control = createSwitch({
+      el,
+      label: "禁用",
+      disabled: true,
+      onChange: () => {
+        calls += 1;
+      },
+    });
+    const root = control.root as FakeEl;
+    const button = control.button as FakeEl;
+
+    assert.equal(root.classList.contains("is-disabled"), true);
+    assert.equal(button.disabled, true);
+    button.onclick?.(makeEvent({ type: "click" }));
+    assert.equal(calls, 0);
+    assert.equal(control.isChecked(), false);
+  });
+
+  it("setChecked 支持静默；setDisabled 切换可用性", () => {
+    const el = makeEl();
+    const seen: boolean[] = [];
+    const control = createSwitch({
+      el,
+      checked: true,
+      ariaLabel: "远程开关",
+      onChange: (next) => {
+        seen.push(next);
+      },
+    });
+    const root = control.root as FakeEl;
+    const button = control.button as FakeEl;
+    assert.equal(button.getAttribute("aria-label"), "远程开关");
+
+    control.setChecked(false);
+    assert.deepEqual(seen, [false]);
+    assert.equal(control.isChecked(), false);
+
+    control.setChecked(true, { silent: true });
+    assert.deepEqual(seen, [false]);
+    assert.equal(control.isChecked(), true);
+    assert.equal(button.getAttribute("aria-checked"), "true");
+
+    control.setDisabled(true);
+    assert.equal(root.classList.contains("is-disabled"), true);
+    assert.equal(button.disabled, true);
+    control.setDisabled(false);
+    assert.equal(root.classList.contains("is-disabled"), false);
+    assert.equal(button.disabled, false);
+  });
+
+  it("无文案时根节点为 div 且不渲染文本块", () => {
+    const el = makeEl();
+    const control = createSwitch({ el });
+    assert.equal(control.root.tag, "div");
+    assert.equal(byClassAllNodes(control.root as FakeEl, "of-switch__text").length, 0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 分段控件
+// ---------------------------------------------------------------------------
+
+describe("createSegmented", () => {
+  const items = [
+    { value: "state", label: "状态" },
+    { value: "events", label: "事件" },
+    { value: "locked", label: "锁定", disabled: true, title: "不可用" },
+  ];
+
+  function setup(initial?: string) {
+    const doc = new FakeDoc();
+    const el = makeEl(doc);
+    const changes: string[] = [];
+    const control = createSegmented({
+      el,
+      items,
+      ...(initial === undefined ? {} : { value: initial }),
+      ariaLabel: "侧栏视图",
+      onChange: (next) => changes.push(next),
+    });
+    const root = control.root as FakeEl;
+    const buttons = root.children as FakeEl[];
+    return { doc, el, changes, control, root, buttons };
+  }
+
+  it("radiogroup 根、aria 语义与选中态", () => {
+    const { root, buttons, control } = setup("events");
+    assert.equal(root.classList.contains("of-segmented"), true);
+    assert.equal(root.classList.contains("of-segmented--sm"), false);
+    assert.equal(root.getAttribute("role"), "radiogroup");
+    assert.equal(root.getAttribute("aria-label"), "侧栏视图");
+    assert.equal(control.getValue(), "events");
+    assert.equal(buttons.length, 3);
+
+    const [state, events, locked] = buttons as [FakeEl, FakeEl, FakeEl];
+    for (const button of buttons) {
+      assert.equal(button.tag, "button");
+      assert.equal(button.type, "button");
+      assert.equal(button.classList.contains("of-segmented__item"), true);
+    }
+    assert.equal(state.classList.contains("is-active"), false);
+    assert.equal(state.getAttribute("aria-checked"), "false");
+    assert.equal(state.getAttribute("aria-pressed"), "false");
+    assert.equal(state.tabIndex, -1);
+    assert.equal(events.classList.contains("is-active"), true);
+    assert.equal(events.getAttribute("aria-checked"), "true");
+    assert.equal(events.getAttribute("aria-pressed"), "true");
+    assert.equal(events.tabIndex, 0);
+    assert.equal(locked.disabled, true);
+    assert.equal(locked.title, "不可用");
+  });
+
+  it("点击切换并回调；点击禁用项与当前项无副作用", () => {
+    const { changes, control, buttons, root } = setup("state");
+    const [state, events, locked] = buttons as [FakeEl, FakeEl, FakeEl];
+
+    state.onclick?.(makeEvent({ type: "click" }));
+    assert.deepEqual(changes, [], "点击已选中项不重复回调");
+    assert.equal(control.getValue(), "state");
+
+    events.onclick?.(makeEvent({ type: "click" }));
+    assert.deepEqual(changes, ["events"]);
+    assert.equal(control.getValue(), "events");
+    assert.equal(events.classList.contains("is-active"), true);
+    assert.equal(state.classList.contains("is-active"), false);
+    assert.equal(byClassAllNodes(root, "of-segmented__item").length, 3);
+
+    locked.onclick?.(makeEvent({ type: "click" }));
+    assert.deepEqual(changes, ["events"]);
+    assert.equal(control.getValue(), "events");
+  });
+
+  it("方向键循环切换并跳过禁用项、聚焦目标", () => {
+    const { doc, changes, control, buttons } = setup("state");
+    const [state, events, locked] = buttons as [FakeEl, FakeEl, FakeEl];
+
+    // 当前 state → 右移到 events（其后是禁用项，不参与循环）
+    const right = makeEvent({ type: "keydown", key: "ArrowRight" });
+    state.onkeydown?.(right);
+    assert.equal(right.defaultPrevented, true);
+    assert.equal(control.getValue(), "events");
+    assert.equal(doc.activeElement, events);
+    assert.deepEqual(changes, ["events"]);
+
+    // events → 右移回绕到 state
+    events.onkeydown?.(makeEvent({ type: "keydown", key: "ArrowRight" }));
+    assert.equal(control.getValue(), "state");
+    assert.equal(doc.activeElement, state);
+
+    // state → 左移回绕到 events
+    state.onkeydown?.(makeEvent({ type: "keydown", key: "ArrowLeft" }));
+    assert.equal(control.getValue(), "events");
+    assert.equal(doc.activeElement, events);
+
+    // 非方向键不切换
+    state.onkeydown?.(makeEvent({ type: "keydown", key: "Enter" }));
+    assert.equal(control.getValue(), "events");
+
+    // 禁用项上的键盘同样只按当前选中项推进
+    locked.onkeydown?.(makeEvent({ type: "keydown", key: "ArrowRight" }));
+    assert.equal(control.getValue(), "state");
+    assert.deepEqual(changes, ["events", "state", "events", "state"]);
+  });
+
+  it("setValue：静默不回调，非法值与禁用值被忽略", () => {
+    const { changes, control, buttons } = setup();
+    const [state, events] = buttons as [FakeEl, FakeEl];
+
+    assert.equal(control.getValue(), "state", "默认选中第一个可用项");
+    control.setValue("events");
+    assert.deepEqual(changes, ["events"]);
+    assert.equal(control.getValue(), "events");
+    assert.equal(events.classList.contains("is-active"), true);
+
+    control.setValue("state", { silent: true });
+    assert.deepEqual(changes, ["events"]);
+    assert.equal(control.getValue(), "state");
+    assert.equal(state.classList.contains("is-active"), true);
+
+    control.setValue("locked");
+    control.setValue("missing");
+    assert.equal(control.getValue(), "state");
+    assert.deepEqual(changes, ["events"]);
+  });
+
+  it("size sm 落修饰类；指向禁用项时回退首个可用项", () => {
+    const el = makeEl();
+    const small = createSegmented({ el, items, size: "sm", value: "locked" });
+    assert.equal(small.root.classList.contains("of-segmented--sm"), true);
+    assert.equal(small.getValue(), "state");
   });
 });
 
@@ -845,6 +1250,199 @@ describe("createModal", () => {
 });
 
 // ---------------------------------------------------------------------------
+// 渐进披露浮层
+// ---------------------------------------------------------------------------
+
+describe("createPopover", () => {
+  function setup(options: Record<string, any> = {}) {
+    const doc = new FakeDoc();
+    const el = makeEl(doc);
+    const trigger = createButton({ el, label: "更多操作" });
+    const changes: boolean[] = [];
+    const popover = createPopover({
+      el,
+      trigger,
+      content: "浮层内容",
+      doc,
+      onOpenChange: (open) => {
+        changes.push(open);
+      },
+      ...options,
+    });
+    return { doc, el, trigger, changes, popover };
+  }
+
+  it("结构：根节点、面板 placement 与默认隐藏态、内容与触发器顺序", () => {
+    const doc = new FakeDoc();
+    const el = makeEl(doc);
+    const block = el("div", "row", "第一行");
+    const trigger = createButton({ el, label: "更多操作" });
+    const popover = createPopover({
+      el,
+      trigger,
+      content: [block, "第二行"],
+      placement: "bottom-end",
+      doc,
+    });
+    const root = popover.root as FakeEl;
+    const panel = popover.panel as FakeEl;
+
+    assert.equal(root.classList.contains("of-popover"), true);
+    assert.equal(panel.classList.contains("of-popover__panel"), true);
+    assert.equal(panel.classList.contains("of-popover__panel--bottom-end"), true);
+    assert.equal(panel.hidden, true);
+    assert.equal(root.children[0], trigger);
+    assert.equal(root.children[1], panel);
+    assert.equal(panel.children[0], block);
+    assert.equal(trigger.getAttribute("aria-expanded"), "false");
+    assert.equal(popover.isOpen(), false);
+    assert.match(panel.textContent, /第一行/);
+    assert.match(panel.textContent, /第二行/);
+  });
+
+  it("点击触发器开关并同步 aria、类名与文档监听", () => {
+    const { doc, trigger, changes, popover } = setup();
+
+    trigger.onclick?.(makeEvent({ type: "click" }));
+    assert.equal(popover.isOpen(), true);
+    assert.equal((popover.panel as FakeEl).hidden, false);
+    assert.equal((popover.root as FakeEl).classList.contains("is-open"), true);
+    assert.equal(trigger.getAttribute("aria-expanded"), "true");
+    assert.equal(doc.listenerCount("pointerdown"), 1);
+    assert.equal(doc.listenerCount("mousedown"), 1);
+    assert.equal(doc.listenerCount("keydown"), 1);
+    assert.deepEqual(changes, [true]);
+
+    trigger.onclick?.(makeEvent({ type: "click" }));
+    assert.equal(popover.isOpen(), false);
+    assert.equal((popover.panel as FakeEl).hidden, true);
+    assert.equal(trigger.getAttribute("aria-expanded"), "false");
+    assert.equal(doc.listenerCount("pointerdown"), 0);
+    assert.equal(doc.listenerCount("mousedown"), 0);
+    assert.equal(doc.listenerCount("keydown"), 0);
+    assert.deepEqual(changes, [true, false]);
+  });
+
+  it("点击外部关闭，点击面板内部不关闭", () => {
+    const { doc, el, popover } = setup();
+    popover.open();
+    assert.equal(popover.isOpen(), true);
+
+    doc.dispatchEvent(makeEvent({ type: "pointerdown", target: popover.panel }));
+    assert.equal(popover.isOpen(), true);
+
+    doc.dispatchEvent(makeEvent({ type: "mousedown", target: popover.root }));
+    assert.equal(popover.isOpen(), true);
+
+    doc.dispatchEvent(makeEvent({ type: "pointerdown", target: el("div", "outside") }));
+    assert.equal(popover.isOpen(), false);
+    assert.equal(doc.listenerCount("pointerdown"), 0);
+    assert.equal(doc.listenerCount("keydown"), 0);
+  });
+
+  it("Escape 关闭并恢复触发器焦点", () => {
+    const { doc, trigger, popover } = setup();
+    assert.equal(doc.activeElement, null);
+    popover.open();
+
+    const event = makeEvent({ type: "keydown", key: "Escape" });
+    doc.dispatchEvent(event);
+    assert.equal(popover.isOpen(), false);
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(doc.activeElement, trigger);
+
+    doc.dispatchEvent(makeEvent({ type: "keydown", key: "Enter" }));
+    assert.equal(popover.isOpen(), false);
+  });
+
+  it("dispose 关闭并摘除文档监听，幂等且之后不再打开", () => {
+    const { doc, trigger, changes, popover } = setup();
+    popover.open();
+    assert.equal(doc.listenerCount("keydown"), 1);
+
+    popover.dispose();
+    assert.equal(popover.isOpen(), false);
+    assert.equal(doc.listenerCount("pointerdown"), 0);
+    assert.equal(doc.listenerCount("mousedown"), 0);
+    assert.equal(doc.listenerCount("keydown"), 0);
+    assert.deepEqual(changes, [true, false]);
+
+    trigger.onclick?.(makeEvent({ type: "click" }));
+    assert.equal(popover.isOpen(), false);
+    assert.doesNotThrow(() => popover.dispose());
+  });
+
+  it("toggle 与 placement 缺省值", () => {
+    const { popover } = setup();
+    assert.equal(
+      (popover.panel as FakeEl).classList.contains("of-popover__panel--top-start"),
+      true,
+    );
+    popover.toggle();
+    assert.equal(popover.isOpen(), true);
+    popover.toggle();
+    assert.equal(popover.isOpen(), false);
+  });
+});
+
+describe("createPopoverGroup", () => {
+  function setupGroup() {
+    const doc = new FakeDoc();
+    const el = makeEl(doc);
+    const group = createPopoverGroup();
+    const first = group.add(
+      createPopover({ el, trigger: createButton({ el, label: "一" }), content: "甲", doc }),
+    );
+    const second = group.add(
+      createPopover({ el, trigger: createButton({ el, label: "二" }), content: "乙", doc }),
+    );
+    return { doc, el, group, first, second };
+  }
+
+  it("打开一个自动关闭组内其它成员（handle 与触发器点击两条路径）", () => {
+    const { first, second } = setupGroup();
+
+    first.open();
+    assert.equal(first.isOpen(), true);
+    second.open();
+    assert.equal(first.isOpen(), false);
+    assert.equal(second.isOpen(), true);
+
+    // 触发器点击走手柄 toggle → 分组包裹的 open 同样互斥
+    const firstTrigger = (first.root as FakeEl).children[0] as FakeEl;
+    firstTrigger.onclick?.(makeEvent({ type: "click" }));
+    assert.equal(first.isOpen(), true);
+    assert.equal(second.isOpen(), false);
+  });
+
+  it("closeAll 收起全部；dispose 收起后成员各自独立", () => {
+    const { group, first, second } = setupGroup();
+    first.open();
+    assert.equal(first.isOpen(), true);
+    second.open();
+    assert.equal(second.isOpen(), true);
+
+    group.closeAll();
+    assert.equal(first.isOpen(), false);
+    assert.equal(second.isOpen(), false);
+
+    group.dispose();
+    assert.doesNotThrow(() => group.dispose());
+    first.open();
+    assert.equal(first.isOpen(), true);
+    assert.doesNotThrow(() => group.closeAll());
+  });
+
+  it("重复注册同一成员不重复包裹", () => {
+    const { group, first } = setupGroup();
+    assert.equal(group.add(first), first);
+    group.add(first);
+    first.open();
+    assert.equal(first.isOpen(), true);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 提示条
 // ---------------------------------------------------------------------------
 
@@ -1087,17 +1685,22 @@ describe("createLoadingState", () => {
 // ---------------------------------------------------------------------------
 
 describe("web/ui/index.js", () => {
-  it("统一导出全部 14 个工厂", () => {
+  it("统一导出全部 19 个工厂与图标名表", () => {
     const names = [
       "createButton",
       "createInput",
       "createSelect",
       "createProgressBar",
       "createBadge",
+      "createSwitch",
+      "createSegmented",
+      "createIcon",
       "createTabs",
       "createTree",
       "createModal",
       "createBanner",
+      "createPopover",
+      "createPopoverGroup",
       "createCard",
       "createTable",
       "createEmptyState",
@@ -1105,8 +1708,11 @@ describe("web/ui/index.js", () => {
       "createLoadingState",
     ];
     for (const name of names) {
-      assert.equal(typeof (ui as Record<string, unknown>)[name], "function");
+      assert.equal(typeof (ui as Record<string, unknown>)[name], "function", name);
     }
+    assert.equal(names.length, 19);
+    assert.equal(Array.isArray(ui.ICON_NAMES), true);
+    assert.equal(ui.ICON_NAMES.length, ICON_NAMES.length);
   });
 
   it("工厂可经统一出口直接调用", () => {
@@ -1116,10 +1722,20 @@ describe("web/ui/index.js", () => {
     assert.equal(createSelect({ el }).tag, "select");
     assert.equal(createProgressBar({ el }).root.classList.contains("of-progress"), true);
     assert.equal(createBadge({ el }).root.classList.contains("of-badge"), true);
+    assert.equal(createSwitch({ el }).root.classList.contains("of-switch"), true);
+    assert.equal(createSegmented({ el }).root.classList.contains("of-segmented"), true);
+    assert.equal(createIcon({ el, name: "plus" }).classList.contains("of-icon"), true);
     assert.equal(createTabs({ el }).root.getAttribute("role"), "tablist");
     assert.equal(createTree({ el }).root.getAttribute("role"), "tree");
     assert.equal(createModal({ el, doc: new FakeDoc() }).box.getAttribute("role"), "dialog");
     assert.equal(createBanner({ el }).root.getAttribute("role"), "status");
+    assert.equal(
+      createPopover({ el, trigger: el("button"), content: "内容", doc: new FakeDoc() }).root.classList.contains(
+        "of-popover",
+      ),
+      true,
+    );
+    assert.equal(typeof createPopoverGroup().add, "function");
     assert.equal(createCard({ el }).root.classList.contains("of-card"), true);
     assert.equal(createTable({ el }).root.classList.contains("of-table-wrap"), true);
     assert.equal(createEmptyState({ el }).classList.contains("of-empty"), true);

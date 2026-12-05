@@ -1,23 +1,51 @@
 /**
  * 游玩页流式区 view：
  * 流式卡片（三 agent 同构 panel + 思维链/原始返回/提示词模态 + 回滚/重 roll/编辑菜单）、
- * panels 卡片 Map、renderHistory 历史回显、dropCardsFrom 重 roll 乐观清卡、钉底滚动。
+ * 过程卡折叠（角色决策 / GM 裁决 / 技能可单卡收起，精简阅读模式默认折叠）、
+ * 流式思考链折叠胶囊、居中白板欢迎舞台、panels 卡片 Map、renderHistory 历史回显、
+ * dropCardsFrom 重 roll 乐观清卡、钉底滚动。
+ *
+ * 阅读焦点的稳定性：正文卡、玩家卡与突发卡永不折叠（正文始终完整呈现）；
+ * 过程卡折叠态只影响过程正文可见性，流式在途恒展开，卡片头摘要保证收起后仍可读核心信息。
  *
  * 竞态 4 收口（会话绑定 modal 晚到）：showPrompts/showHistoryReasoning 打开时捕获 runId，
  * await 后经 isModalLive（捕获 runId === 当前 runId 且 overlay.isConnected）核验才填内容；
  * 所有 modal 经 trackModal 注册统一生命周期——runId 变化由编排层统一 close
  * （挂 document.body 的也不例外），remove 后 isConnected=false 兜住已发出的晚到响应。
  *
- * 状态所有权：本 view 持有 view 局部态——streamEl/panels/scrollPinned（renderPlay 建立，
- * 不随会话 reset；reset 规则表见 play.js 头注）。
+ * 状态所有权：本 view 持有 view 局部态——streamEl/panels/scrollPinned/compactMode（renderPlay
+ * 建立，不随会话 reset；reset 规则表见 play.js 头注）。
  *
  * 纯 ESM：el/api/getState/命令通道/trackModal/confirm 全部注入，不 import app.js
  * （import 期零副作用；浏览器 view，内部函数使用 document 全局）。
  */
 import { isModalLive } from "../async-guards.js";
+import { createEmptyState } from "../ui/index.js";
 import { renderSkillDialoguePanel } from "./skill-dialogue.js";
 
 const BADGE = { character: "【角色】", gm: "【GM】", prose: "【正文】", skill: "【技能】" };
+
+/** 可折叠过程卡的类型（正文/玩家/突发卡不在其中：阅读焦点永不折叠）。 */
+const FOLD_KINDS = new Set(["character", "gm", "skill"]);
+
+/** 空态默认标题。 */
+const EMPTY_TITLE = "开始一段新故事";
+/** 空态默认描述。 */
+const EMPTY_DESCRIPTION =
+  "在下方输入台词、行动或内心想法，按 Enter 发送；也可在顶部切换世界包或新建会话。";
+
+/** 生成中文案（流式在途的过程卡摘要）。 */
+const STREAMING_SUMMARY = "生成中…";
+
+/** 给节点追加类名（类名表缺失时静默跳过）。 */
+function addClass(node, className) {
+  node?.classList?.add?.(className);
+}
+
+/** 移除节点类名（类名表缺失时静默跳过）。 */
+function removeClass(node, className) {
+  node?.classList?.remove?.(className);
+}
 
 /**
  * @param {object} deps
@@ -28,14 +56,36 @@ const BADGE = { character: "【角色】", gm: "【GM】", prose: "【正文】"
  * @param {(type: string, fields?: object) => Promise<any>} deps.sendCommand 精确应答通道（edit_result）
  * @param {(overlay: any) => () => void} deps.trackModal 注册会话绑定 modal，返回 close
  * @param {(msg: string) => boolean} deps.confirm
+ * @param {(pinned: boolean) => void} [deps.onScrollPinChange] 钉底状态变化回调（编排层联动滚动提示）
+ * @param {boolean} [deps.initialCompact] 初始是否精简阅读（true = 过程卡默认折叠；缺省展开）
+ * @param {() => void} [deps.onNewSession] 欢迎舞台「开始新会话」快捷入口
+ * @param {() => void} [deps.onOpenSessions] 欢迎舞台「查看历史会话」快捷入口
  */
-export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trackModal, confirm }) {
+export function createPlayStream({
+  el,
+  api,
+  getState,
+  sendCmd,
+  sendCommand,
+  trackModal,
+  confirm,
+  onScrollPinChange,
+  initialCompact = false,
+  onNewSession,
+  onOpenSessions,
+}) {
   /** 流区根元素（mount 后非空；模块加载早于 renderPlay 的极端时序下方法全部空转） */
   let streamEl = null;
   /** 当前流式卡片：角色按 agent/CID 分轨，避免同轮多角色互相覆盖。 */
   const panels = new Map();
   /** 钉底状态：近底（40px 内）跟随流式输出，用户上滑后松钉不再拽回 */
   let scrollPinned = true;
+  /** 居中空态节点（有卡片/历史行时自动摘除；null = 当前无空态）。 */
+  let emptyEl = null;
+  /** 精简阅读偏好：false = 默认展开过程卡（角色决策 / GM 裁决 / 技能）。 */
+  let compactMode = initialCompact === true;
+  /** 全部可折叠过程卡的卡态登记（切模式统一同步；清流区一并清空）。 */
+  const foldables = new Set();
 
   function agentKind(agent) {
     if (agent === "gm") return "gm";
@@ -54,6 +104,87 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     return `${fallback} · ${rest.split(":")[0]}`;
   }
 
+  // -------------------------------------------------------------------------
+  // 过程卡折叠（角色决策 / GM 裁决 / 技能）：流式在途恒展开，其余跟随精简模式
+  // -------------------------------------------------------------------------
+
+  /** 该类型卡片是否可折叠。 */
+  function isFoldable(kind) {
+    return FOLD_KINDS.has(kind);
+  }
+
+  /** 单卡当前是否展开：流式在途恒展开；单卡手动覆盖优先，缺省跟随精简模式。 */
+  function isCardExpanded(state) {
+    if (state.streaming === true) return true;
+    return state.foldOverride === null ? compactMode === false : state.foldOverride;
+  }
+
+  /** 应用折叠态：根类名 + 正文可见性 + 折叠钮 aria 同步（正文卡不受影响）。 */
+  function applyFoldState(state) {
+    if (!state || !state.root || !state.foldBtn) return;
+    const expanded = isCardExpanded(state);
+    state.expanded = expanded;
+    if (expanded) removeClass(state.root, "is-collapsed");
+    else addClass(state.root, "is-collapsed");
+    if (state.body) state.body.hidden = !expanded;
+    state.foldBtn.setAttribute?.("aria-expanded", expanded ? "true" : "false");
+  }
+
+  /** 摘要压缩为单行并截断（折叠态仍能读出核心信息）。 */
+  function summaryText(value, limit = 36) {
+    const text = String(value ?? "").replace(/\s+/g, " ").trim();
+    return text.length > limit ? `${text.slice(0, limit)}…` : text;
+  }
+
+  /** 写单卡摘要（无摘要节点的卡片静默跳过）。 */
+  function setCardSummary(state, value) {
+    if (!state || !state.summaryEl) return;
+    state.summaryEl.textContent = summaryText(value);
+  }
+
+  /** 决策包摘要：台词优先，其次行动，再次内心想法。 */
+  function summarizeDecision(pkg) {
+    const source = pkg ?? {};
+    for (const key of ["dialogue", "action", "inner"]) {
+      const value = source[key];
+      if (typeof value === "string" && value.trim() !== "") return value;
+    }
+    return "";
+  }
+
+  /** 裁决包摘要：首条事件文本优先，其次叙事项。 */
+  function summarizeAdjudication(pkg) {
+    const source = pkg ?? {};
+    const events = Array.isArray(source.events) ? source.events : [];
+    for (const event of events) {
+      if (event !== null && typeof event === "object" && typeof event.text === "string" && event.text !== "") {
+        return event.location ? `${event.text}（@${event.location}）` : event.text;
+      }
+    }
+    const narrativity = source.narrativity;
+    return typeof narrativity === "string" || typeof narrativity === "number" ? `narrativity ${narrativity}` : "";
+  }
+
+  /** 卡内正文纯文本（排除思考链胶囊）：流式结束仍无结构化内容时的摘要兜底。 */
+  function cardPlainText(state) {
+    if (!state || !state.body) return "";
+    const parts = [];
+    for (const child of state.body.children ?? []) {
+      if (state.reasoningDetails && child === state.reasoningDetails) continue;
+      parts.push(child.textContent ?? "");
+    }
+    return parts.join(" ");
+  }
+
+  /** 清空卡内正文并保留仍在显示的思考链胶囊（结构化内容重渲前调用）。 */
+  function resetCardBody(state) {
+    if (!state || !state.body) return;
+    state.body.textContent = "";
+    if (state.reasoningDetails && state.reasoningBox && state.reasoningBox.textContent !== "") {
+      state.body.appendChild(state.reasoningDetails);
+    }
+  }
+
   function agentSlug(agent) {
     return agent.replace(/[^\w-]/g, "-");
   }
@@ -62,11 +193,64 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
   const renderRefs = (text) => text.replace(/\[\[([^\]|]+)\|@?C\d+\]\]/g, "$1");
 
   function scrollToBottom(force = false) {
-    if (streamEl && (force || scrollPinned)) streamEl.scrollTop = streamEl.scrollHeight;
+    if (!streamEl) return;
+    if (force) setScrollPinned(true);
+    if (scrollPinned) streamEl.scrollTop = streamEl.scrollHeight;
+  }
+
+  /** 更新钉底状态，仅在真正变化时通知编排层（避免流式滚动高频回调）。 */
+  function setScrollPinned(next) {
+    if (next === scrollPinned) return;
+    scrollPinned = next;
+    if (typeof onScrollPinChange === "function") onScrollPinChange(scrollPinned);
+  }
+
+  /** 摘除居中空态（无空态时无副作用）。 */
+  function clearEmpty() {
+    if (emptyEl === null) return;
+    const node = emptyEl;
+    emptyEl = null;
+    node.remove?.();
+  }
+
+  /** 欢迎舞台快捷入口：仅对注入了回调的入口渲染按钮（都缺省则不渲染按钮栏）。 */
+  function emptyActions() {
+    const bar = el("div", "play-empty-actions");
+    if (typeof onNewSession === "function") {
+      const start = el("button", "act of-btn of-btn--primary", "开始新会话");
+      start.type = "button";
+      start.onclick = () => onNewSession();
+      bar.appendChild(start);
+    }
+    if (typeof onOpenSessions === "function") {
+      const browse = el("button", "act of-btn of-btn--ghost", "查看历史会话");
+      browse.type = "button";
+      browse.onclick = () => onOpenSessions();
+      bar.appendChild(browse);
+    }
+    return (bar.children?.length ?? 0) > 0 ? bar : null;
+  }
+
+  /**
+   * 挂入居中白板欢迎舞台（先摘旧节点）：标题/描述缺省用本视图的默认文案，
+   * 快捷入口来自注入的 onNewSession / onOpenSessions。
+   * @param {string} [title] 空态标题
+   * @param {string} [description] 空态描述
+   * @returns {any|null} 空态节点（未挂载时 null）
+   */
+  function showEmpty(title = EMPTY_TITLE, description = EMPTY_DESCRIPTION) {
+    if (!streamEl) return null;
+    clearEmpty();
+    const wrap = el("div", "play-stream-empty");
+    wrap.appendChild(createEmptyState({ el, title, description, action: emptyActions() }));
+    streamEl.appendChild(wrap);
+    emptyEl = wrap;
+    return wrap;
   }
 
   function appendLine(className, text) {
     if (!streamEl) return null;
+    clearEmpty();
     const line = el("div", className, text);
     streamEl.appendChild(line);
     scrollToBottom();
@@ -531,9 +715,9 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
   }
 
   // -------------------------------------------------------------------------
-  // agent 卡片（三 agent 同构）：头部 = 标题 + 右上角 "..." 菜单
+  // agent 卡片（三 agent 同构）：头部 = 折叠钮(过程卡) + 标题 + 摘要 + 右上角 "..." 菜单
   // 菜单项：思维链 / 原始返回 / 提示词 / 回滚 / 重 roll（仅最新步可点，动态判定）
-  // tools="full"：流式轮（思维链/原始返回取本地流式缓存）
+  // tools="full"：流式轮（思维链/原始返回取本地流式缓存；思考链挂 <details> 胶囊）
   // tools="prompt"：历史轮（思维链取 llm-recent 滚动窗、原始返回取 archive raw）
   // 右下角 #N 徽标 = 该卡 seq。
   // -------------------------------------------------------------------------
@@ -544,14 +728,46 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     // seq+kind → 卡片寻址（transition.editedResult 原地重渲用）
     root.dataset.kind = kind;
     root.dataset.seq = String(seq);
-    const head = el("div", "panel-head");
-    head.appendChild(el("span", "panel-title", `${BADGE[kind]} ${title}`));
-
-    const state = { root, body: null, reasoningBox: null, rawBox: null, proseBlock: null, kind, agentName };
+    const foldable = isFoldable(kind);
+    const state = {
+      root,
+      body: null,
+      reasoningBox: null,
+      reasoningDetails: null,
+      rawBox: null,
+      proseBlock: null,
+      kind,
+      agentName,
+      streaming: false,
+      foldOverride: null,
+      foldBtn: null,
+      summaryEl: null,
+      expanded: true,
+    };
     root._cardState = state;
 
+    const head = el("div", "panel-head");
+    if (foldable) {
+      // 折叠切换钮在头左侧：点按只动这一张卡（流式在途恒展开，不响应）
+      const foldBtn = el("button", "panel-fold-btn", "▾");
+      foldBtn.type = "button";
+      foldBtn.title = "展开 / 收起过程";
+      foldBtn.onclick = () => {
+        if (state.streaming) return;
+        state.foldOverride = !state.expanded;
+        applyFoldState(state);
+      };
+      state.foldBtn = foldBtn;
+      head.appendChild(foldBtn);
+    }
+    head.appendChild(el("span", "panel-title", `${BADGE[kind]} ${title}`));
+    if (foldable) {
+      // 折叠后仍可读的核心信息（生成中 / 台词 / 事件摘要）
+      state.summaryEl = el("span", "panel-summary", "");
+      head.appendChild(state.summaryEl);
+    }
+
     // 流式内容累积进游离节点（不进 DOM；"..." 菜单的模态视图读取）
-    state.reasoningBox = el("div", "reasoning");
     state.rawBox = el("div", "json-stream");
 
     const menuItems = [];
@@ -603,8 +819,22 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
       state.proseBlock = el("div", "prose-block");
       state.body.appendChild(state.proseBlock);
     }
+    if (tools === "full") {
+      // 思考链折叠胶囊：默认收起，点开才铺开完整思维链
+      const details = el("details", "reasoning-box");
+      details.open = false;
+      details.hidden = true; // 尚无思维链：先不占位
+      state.reasoningBox = el("div", "reasoning");
+      details.append(el("summary", "reasoning-caption", "思考过程"), state.reasoningBox);
+      state.reasoningDetails = details;
+      state.body.appendChild(details);
+    }
     root.appendChild(state.body);
     if (seq > 0) root.appendChild(el("span", "seq-badge", `#${seq}`));
+    if (foldable) {
+      foldables.add(state);
+      applyFoldState(state);
+    }
     return state;
   }
 
@@ -622,7 +852,12 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
         const title =
           kind === "character" && !msg.agent.endsWith(":upgrade") ? characterTitle(msg.agent) : msg.title;
         const state = makeAgentCard(kind, title, msg.agent, msg.turn);
+        clearEmpty();
         streamEl.appendChild(state.root);
+        addClass(state.root, "is-streaming"); // 流式进行中：卡片根带标记（标题旁呼吸光点）
+        state.streaming = true;
+        setCardSummary(state, STREAMING_SUMMARY);
+        applyFoldState(state); // 流式在途恒展开，即使精简模式也不遮实时输出
         panels.set(panelKey(msg.agent), state);
         scrollToBottom();
         break;
@@ -631,6 +866,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
         const state = panels.get(panelKey(msg.agent));
         if (!state?.reasoningBox) break;
         state.reasoningBox.appendChild(document.createTextNode(msg.text));
+        if (state.reasoningDetails) state.reasoningDetails.hidden = false;
         scrollToBottom();
         break;
       }
@@ -647,17 +883,35 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
         scrollToBottom();
         break;
       }
-      case "agent_end":
-        break; // 槽清空与权限重算由 store 订阅处理
+      case "agent_end": {
+        // 流式结束：摘掉卡片根的进行中标记（槽清空与权限重算由 store 订阅处理）
+        const ended = panels.get(panelKey(msg.agent));
+        if (!ended) break;
+        ended.streaming = false;
+        removeClass(ended.root, "is-streaming");
+        // 无结构化内容兜底摘要；随后按精简模式自动折叠为单行过程胶囊
+        // （用户在该卡手动展开过则保持展开）
+        if (ended.summaryEl && ended.summaryEl.textContent === STREAMING_SUMMARY) {
+          setCardSummary(ended, cardPlainText(ended));
+        }
+        applyFoldState(ended);
+        break;
+      }
       case "decision": {
         const state = panels.get(panelKey(msg.agent ?? "character"));
-        if (state) state.body.appendChild(renderDecisionCard(msg.pkg, undefined, undefined, msg.turn));
+        if (state) {
+          state.body.appendChild(renderDecisionCard(msg.pkg, undefined, undefined, msg.turn));
+          setCardSummary(state, summarizeDecision(msg.pkg));
+        }
         scrollToBottom();
         break;
       }
       case "adjudication": {
         const state = panels.get("gm");
-        if (state) state.body.appendChild(renderAdjudicationCard(msg.pkg));
+        if (state) {
+          state.body.appendChild(renderAdjudicationCard(msg.pkg));
+          setCardSummary(state, summarizeAdjudication(msg.pkg));
+        }
         scrollToBottom();
         break;
       }
@@ -667,6 +921,10 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
         const state = panels.get(panelKey(msg.agent));
         if (state) {
           if (state.reasoningBox) state.reasoningBox.textContent = "";
+          if (state.reasoningDetails) {
+            state.reasoningDetails.hidden = true;
+            state.reasoningDetails.open = false;
+          }
           if (state.rawBox) state.rawBox.textContent = "";
           if (state.proseBlock) state.proseBlock.textContent = "";
         }
@@ -712,11 +970,13 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     if (!state) return;
     const r = edited.result ?? {};
     if (kind === "character" && r.decision) {
-      state.body.textContent = "";
+      resetCardBody(state); // 保留思考链胶囊，只换结构化正文
       state.body.appendChild(renderDecisionCard(r.decision, r.action, r.upgrade, edited.seq));
+      setCardSummary(state, summarizeDecision(r.decision));
     } else if (kind === "gm" && r.adjudication) {
-      state.body.textContent = "";
+      resetCardBody(state);
       state.body.appendChild(renderAdjudicationCard(r.adjudication));
+      setCardSummary(state, summarizeAdjudication(r.adjudication));
     } else if (kind === "prose" && r.prose !== undefined && state.proseBlock) {
       state.proseBlock.textContent = renderRefs(r.prose);
     }
@@ -733,8 +993,16 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
       }
       return;
     }
-    appendLine("line-info", `── 历史（${history.turns.length} 轮）──`);
-    for (const t of history.turns) {
+    const turns = Array.isArray(history.turns) ? history.turns : [];
+    // 零轮历史（空会话）：居中空态替代空历史行；流式卡片在途时保留卡片，不显示空态
+    if (turns.length === 0) {
+      clearEmpty();
+      if (panels.size === 0) showEmpty();
+      scrollToBottom();
+      return;
+    }
+    appendLine("line-info", `── 历史（${turns.length} 轮）──`);
+    for (const t of turns) {
       // 卡片按 seq 归位（玩家卡可能处于一轮中间：无判定轮跨周期时角色先行、玩家后动）
       const items = [];
       if (t.playerInput) {
@@ -760,8 +1028,10 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
           charState.body.appendChild(
             renderDecisionCard(character.decision, character.action, character.upgrade, character.seq),
           );
+          setCardSummary(charState, summarizeDecision(character.decision));
         } else {
           charState.body.appendChild(el("div", "line-info", character.interrupted ? "（已停止，原始返回可编辑补全）" : "（无结构化决策）"));
+          setCardSummary(charState, character.interrupted ? "已停止" : "（无结构化决策）");
         }
         items.push({ seq: character.seq, node: charState.root });
       }
@@ -769,6 +1039,7 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
       if (t.adjudication) {
         const gmState = makeAgentCard("gm", "裁决", "gm", t.seqs.gm ?? t.turn, "prompt", { seq: t.seqs.gm ?? 0, raw: t.raws?.gm });
         gmState.body.appendChild(renderAdjudicationCard(t.adjudication));
+        setCardSummary(gmState, summarizeAdjudication(t.adjudication));
         items.push({ seq: t.seqs.gm ?? t.turn, node: gmState.root });
       }
       // 正文卡
@@ -791,16 +1062,17 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
   // 对外接口
   // -------------------------------------------------------------------------
 
-  /** 构建流区根元素（含钉底滚动监听与初始提示行）。 */
+  /** 构建流区根元素（含钉底滚动监听与初始提示行 + 居中空态）。 */
   function mount() {
     streamEl = el("div");
     streamEl.id = "stream";
     scrollPinned = true;
     // 钉底：用户滚轮上滑（离底 >40px）即松钉，回到底部附近恢复跟随
     streamEl.addEventListener("scroll", () => {
-      scrollPinned = streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight < 40;
+      setScrollPinned(streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight < 40);
     });
     streamEl.appendChild(el("div", "line-info", "输入你的行动或话语，Enter 发送。agent 的活动会实时显示在上方卡片里。"));
+    showEmpty();
     return streamEl;
   }
 
@@ -808,12 +1080,14 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
   function clearStream() {
     if (!streamEl) return;
     streamEl.textContent = "";
-    scrollPinned = true;
+    emptyEl = null; // 清空已摘除空态节点，避免后续 remove 作用在游离节点上
+    setScrollPinned(true);
     panels.clear();
+    foldables.clear(); // 卡片节点已随流区摘除，折叠登记一并清空
   }
 
   function pinScroll() {
-    scrollPinned = true;
+    setScrollPinned(true);
   }
 
   /**
@@ -833,8 +1107,26 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
    *  寻址 seq = 当前已提交步 + 1（即将提交的玩家步 seq；提交后由 historyPatch 整段归位）。 */
   function appendSelfCard(text) {
     if (!streamEl) return;
+    clearEmpty();
     streamEl.appendChild(playerCard(text, getState().pipeline.seq + 1));
     scrollToBottom(true); // 自己发言：强制滚到底看最新进展
+  }
+
+  /**
+   * 精简阅读开关：true = 过程卡默认折叠为单行胶囊，false = 默认展开。
+   * 立即同步全部非流式过程卡，并清空单卡手动覆盖（以新模式为基准重排）。
+   */
+  function setCompactMode(compact) {
+    compactMode = compact === true;
+    for (const state of foldables) {
+      state.foldOverride = null;
+      applyFoldState(state);
+    }
+  }
+
+  /** 当前是否精简阅读。 */
+  function getCompactMode() {
+    return compactMode;
   }
 
   return {
@@ -845,10 +1137,13 @@ export function createPlayStream({ el, api, getState, sendCmd, sendCommand, trac
     clearStream,
     pinScroll,
     scrollToBottom,
+    showEmpty,
     dropCardsFrom,
     playerCard,
     renderHistory,
     onStreaming,
     onEditedResult,
+    setCompactMode,
+    getCompactMode,
   };
 }

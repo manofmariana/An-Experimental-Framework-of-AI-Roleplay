@@ -1,8 +1,13 @@
 /**
- * 游玩页动作面板 view（折叠 details）：可见动作列表 + 目标选择 + 清除选择 + 面板错误行。
+ * 游玩页动作面板 view：可见动作列表 + 目标选择 + 清除选择 + 面板错误行。
  *
- * 面板不再发送任何命令，也不"执行"动作：它把执行者作用域内的一条动作定义**附加到本次行动**
+ * 面板不是"执行"动作：它把执行者作用域内的一条动作定义附加到本次行动
  * （DecisionPackage.markers 的唯一 action 标记，按动作名指定），由 play.js 在主发送时并入决策包。
+ *
+ * 两种宿主形态：
+ * - 默认：`<details class="actions-panel">` 折叠面板；
+ * - embedded：`<div class="actions-popover-content">`，直接放进 Composer 的动作浮层，
+ *   顶部标题栏显示动作数/选中摘要与可用性提示，不嵌套 details。
  *
  * 数据源与状态所有权：
  * - 动作集合 = GET /api/actions 的 {actions}（后端已按玩家作用域过滤：公共可见 ∪ 自己的私有）；
@@ -28,8 +33,9 @@ import {
  * @param {() => any} deps.getState store 只读口
  * @param {() => readonly object[]} [deps.getMarkers] 输入区当前待发标记（互斥判定）
  * @param {(selected: boolean) => void} [deps.onSelectionChange] 选中态变化（编排层联动输入区）
+ * @param {boolean} [deps.embedded] true = 浮层内嵌形态（无 details 外壳）
  */
-export function createActionsPanel({ el, getState, getMarkers, onSelectionChange }) {
+export function createActionsPanel({ el, getState, getMarkers, onSelectionChange, embedded = false }) {
   /** 可见动作定义数组（GET /api/actions 的 actions 原样）。 */
   let actions = null;
   /** 当前选中动作名（null = 未附加动作）。 */
@@ -39,10 +45,19 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
   /** 面板错误行。 */
   let error = "";
 
-  const root = el("details", "actions-panel");
-  const summary = el("summary", null, "动作");
-  const body = el("div", "actions-body");
-  root.append(summary, body);
+  const inPopover = embedded === true;
+  const root = inPopover ? el("div", "actions-popover-content") : el("details", "actions-panel");
+  const head = inPopover ? el("div", "actions-popover-head") : null;
+  const title = inPopover ? el("div", "actions-popover-title") : null;
+  const statusLine = inPopover ? el("div", "actions-popover-status muted") : null;
+  const summary = inPopover ? null : el("summary", null, "动作");
+  const body = el("div", inPopover ? "actions-popover-list" : "actions-body");
+  if (inPopover && head !== null) {
+    head.append(title, statusLine);
+    root.append(head, body);
+  } else {
+    root.append(summary, body);
+  }
 
   function currentMarkers() {
     return typeof getMarkers === "function" ? getMarkers() : [];
@@ -78,6 +93,7 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
       }
       select.onchange = () => {
         selectedTargets = select.value === "" ? [] : [select.value];
+        notify();
         render();
       };
       wrap.appendChild(select);
@@ -99,6 +115,7 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
         if (box.checked) next.add(choice.cid);
         else next.delete(choice.cid);
         selectedTargets = [...next];
+        notify();
         render();
       };
       label.append(box, document.createTextNode(choice.isPlayer ? `${choice.name}（你）` : choice.name));
@@ -109,7 +126,7 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
 
   function renderAction(definition, availability) {
     const block = el("div", selectedName === definition.name ? "action-block selected" : "action-block");
-    const head = el("label", "action-head");
+    const headRow = el("label", "action-head");
     const radio = document.createElement("input");
     radio.type = "radio";
     radio.name = "action-marker-select";
@@ -123,8 +140,8 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
       notify();
       render();
     };
-    head.append(radio, el("span", "action-name", definition.name));
-    block.appendChild(head);
+    headRow.append(radio, el("span", "action-name", definition.name));
+    block.appendChild(headRow);
     block.appendChild(el("div", "action-desc muted", definition.description));
     block.appendChild(renderTargetControl(definition, availability));
 
@@ -145,20 +162,64 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
     return block;
   }
 
+  /** 标题文案：已选动作优先（折叠也能一眼看到附加了什么），否则给动作条数。 */
+  function summaryLabel() {
+    if (selectedName !== null) return `动作 · 已选：${selectedName}`;
+    const list = entries();
+    if (list.length > 0) return `动作（${list.length}）`;
+    return "动作";
+  }
+
+  /** 清除选中动作与目标（不清动作目录与错误以外状态），并通知编排层。 */
+  function clearSelection() {
+    selectedName = null;
+    selectedTargets = [];
+    error = "";
+    notify();
+    render();
+  }
+
+  /** 当前选中摘要：未选中 = null；text 形如「重击 → C1002」或「重击（请选择目标）」。 */
+  function getSelectedSummary() {
+    const definition = selectedDefinition();
+    if (definition === undefined) return null;
+    const valid = targetSelectionValid(definition.group, selectedTargets);
+    return {
+      name: definition.name,
+      valid,
+      text: valid
+        ? `${definition.name} → ${selectedTargets.join("、")}`
+        : `${definition.name}（请选择目标）`,
+    };
+  }
+
   function render() {
     body.textContent = "";
     const state = getState();
     const playerCid = playerCidOf(state.characters);
     const availability = actionPanelAvailability(state, playerCid, { markers: currentMarkers() });
-    body.appendChild(
-      el(
-        "div",
-        "action-status muted",
-        availability.enabled
+    if (inPopover) {
+      if (title !== null) title.textContent = summaryLabel();
+      if (statusLine !== null) {
+        statusLine.textContent = availability.enabled
           ? "选择一条动作附加到本次行动（至多一个；目标齐全后随发送提交）"
-          : availability.reason,
-      ),
-    );
+          : availability.reason;
+        statusLine.classList.toggle("is-blocked", !availability.enabled);
+      }
+    } else if (summary !== null) {
+      summary.textContent = summaryLabel();
+    }
+    if (!inPopover) {
+      body.appendChild(
+        el(
+          "div",
+          "action-status muted",
+          availability.enabled
+            ? "选择一条动作附加到本次行动（至多一个；目标齐全后随发送提交）"
+            : availability.reason,
+        ),
+      );
+    }
     if (actions === null) {
       body.appendChild(el("div", "muted", "（动作载入中…）"));
     } else {
@@ -170,21 +231,15 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
       if (selectedName !== null && availability.enabled) {
         const clear = el("button", "act action-clear", "清除动作选择");
         clear.type = "button";
-        clear.onclick = () => {
-          selectedName = null;
-          selectedTargets = [];
-          error = "";
-          notify();
-          render();
-        };
+        clear.onclick = () => clearSelection();
         body.appendChild(clear);
       }
     }
-    if (error !== "") body.appendChild(el("div", "line-error", error));
+    if (error !== "") body.appendChild(el("div", "of-banner of-banner--error action-status line-error", error));
   }
 
   return {
-    /** 挂载：返回面板根元素（编排层 append 到页面）。 */
+    /** 挂载：返回面板根元素（编排层 append 到页面或浮层）。 */
     mount() {
       render();
       return root;
@@ -235,5 +290,9 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
       notify();
       render();
     },
+    /** 清空当前选中动作与目标，重渲并通知编排层（false）。 */
+    clearSelection,
+    /** 未选中 = null；已选中 = {name, valid, text}（text 给 Composer 摘要 chip）。 */
+    getSelectedSummary,
   };
 }
