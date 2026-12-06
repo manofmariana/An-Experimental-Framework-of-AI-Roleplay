@@ -3946,8 +3946,16 @@ button.act.danger:disabled { opacity: 0.4; }
 @media (max-width: 899px) {
   .shell-menu-btn { display: flex; align-items: center; justify-content: center; }
   .app-shell.is-home .shell-menu-btn { display: none; }
-  #topbar.shell-topbar { padding: 0 var(--of-space-3); }
+  #topbar.shell-topbar {
+    height: auto;
+    min-height: var(--of-topbar-height);
+    flex-wrap: wrap;
+    row-gap: var(--of-space-1);
+    padding: var(--of-space-1) var(--of-space-3);
+  }
+  .shell-topbar-right { flex: 1 1 auto; justify-content: flex-end; max-width: 100%; }
   .shell-topbar-status { flex: 0 1 auto; min-width: 0; }
+  .shell-topbar-actions { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow-x: auto; }
   .shell-run-text { overflow: hidden; text-overflow: ellipsis; }
   .shell-topbar-slot { gap: var(--of-space-1); }
   .play-compact-toggle { display: none; }

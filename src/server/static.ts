@@ -23,6 +23,11 @@ export function serveStatic(res: http.ServerResponse, pathname: string): void {
   const rel = pathname === "/" ? "index.html" : pathname.slice(1);
   const file = path.resolve(WEB_ROOT, rel);
   if (!file.startsWith(WEB_ROOT + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    if (pathname === "/favicon.ico") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
     res.end("404");
     return;
