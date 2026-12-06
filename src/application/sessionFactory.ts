@@ -43,8 +43,8 @@ import {
 import type { UserSettings } from "../contracts/config.js";
 import type { Display } from "../display.js";
 import { CallLogChatPort } from "../llm/callLog.js";
-import type { ChatPort } from "../llm/chatPort.js";
-import { OpenAIChatAdapter } from "../llm/openaiChatAdapter.js";
+import { createChatAdapter } from "../llm/adapterFactory.js";
+import type { ChatPort, ConfigurableChatPort } from "../llm/chatPort.js";
 import { defaultDice, type DicePort } from "../ports.js";
 import {
   readStatusBarFile,
@@ -249,8 +249,8 @@ function resolveSessionWorldDir(setId: string | undefined, assetsDir?: string): 
 export interface SessionOptions {  /** 单骰端口（默认 defaultDice；先攻投掷用，经 rollDice 投 d20） */
   rollDice?: DicePort;
   /**
-   * 逐 agent kind 注入 ChatPort（测试 fake）：注入的 kind 跳过 OpenAIChatAdapter 构造
-   * （无 API key 也能建会话）；未注入的 kind 走生产路径 CallLogChatPort(OpenAIChatAdapter)。
+   * 逐 agent kind 注入 ChatPort（测试 fake）：注入的 kind 跳过 adapter 构造
+   * （无 API key 也能建会话）；未注入的 kind 走生产路径 CallLogChatPort(具体协议 adapter)。
    */
   chatPorts?: Partial<Record<AgentKind, ChatPort>>;
   /** 存档文件目录；省略时使用 save/{runId}。 */
@@ -275,9 +275,9 @@ export function createGameSession(
   worldSetId?: string,
   options?: SessionOptions,
 ): GameSession {
-  // 每个 agent kind 独立的 OpenAI adapter（api_key/base_url/model 可分别配置，缓存埋点按 agent 名分开统计）；
+  // 每个 agent kind 独立 adapter（api_key/base_url/model/协议可分别配置，缓存埋点按 agent 名分开统计）；
   // 注入 fake ChatPort 的 kind 不建 adapter（测试无需 API key）；recordRecent/cacheStats 走 CallLog decorator。
-  const adapters: Partial<Record<AgentKind, OpenAIChatAdapter>> = {};
+  const adapters: Partial<Record<AgentKind, ConfigurableChatPort>> = {};
   const ports = {} as Record<AgentKind, ChatPort>;
   for (const kind of AGENT_KINDS) {
     const injected = options?.chatPorts?.[kind];
@@ -285,7 +285,7 @@ export function createGameSession(
       ports[kind] = injected;
       continue;
     }
-    const adapter = new OpenAIChatAdapter(configs[kind]);
+    const adapter = createChatAdapter(configs[kind]);
     adapters[kind] = adapter;
     ports[kind] = new CallLogChatPort(adapter, runId);
   }

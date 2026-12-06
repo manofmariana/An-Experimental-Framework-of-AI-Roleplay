@@ -78,6 +78,7 @@ describe("web/protocol.js buildCommand × 服务端 schema 对拍", () => {
     pause_options: { options: { everyStep: true, beforeGm: false, afterGm: true, afterProse: false } },
     stop: {},
     skill_choice: { round: 1, choice: "灵光" },
+    overflow_choice: { choiceId: "run-1:ovf:1", resolution: { kind: "evict", index: 1 } },
     upgrade_generate: { seq: 7, round: 1, rounds: [] },
     upgrade_choose: { seq: 7, round: 1, rounds: [] },
     upgrade_apply: { seq: 7, dialogue: { cid: "C1001", rounds: [] } },

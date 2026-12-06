@@ -91,10 +91,16 @@ describe("ResolvedAgentConfigSchema（对齐 LLMConfig）", () => {
       reasoningEffort: "high",
     });
   });
-  it("空 key / 缺字段 / 类型错误拒绝", () => {
-    assert.throws(() =>
-      ResolvedAgentConfigSchema.parse({ apiKey: "", baseURL: "b", model: "m", jsonMode: false }),
-    );
+  it("空 key 允许（authMode none 免密钥，必填性由 resolver 按模式校验）；缺字段/类型错误拒绝", () => {
+    // 契约层放开空串：免密钥本地反代/Ollama 无 secret 也能成形
+    ResolvedAgentConfigSchema.parse({ apiKey: "", baseURL: "b", model: "m", jsonMode: false });
+    ResolvedAgentConfigSchema.parse({
+      apiKey: "",
+      baseURL: "b",
+      model: "m",
+      jsonMode: false,
+      authMode: "none",
+    });
     assert.throws(() =>
       ResolvedAgentConfigSchema.parse({ apiKey: "sk", baseURL: "b", model: "m" }),
     );

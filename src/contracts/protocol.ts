@@ -71,6 +71,24 @@ export const ClientCommandSchema = z.discriminatedUnion("type", [
       ...runIdField,
     })
     .strict(),
+  /**
+   * 分类数组溢出选择：玩家对在途溢出请求的决策（队列外应答，免 baseRevision）。
+   * `choiceId` 关联下行 choice 请求；`requestId` 仍是命令追踪 ID（不再复用为选择 ID）。
+   */
+  z
+    .object({
+      type: z.literal("overflow_choice"),
+      choiceId: z.string().min(1),
+      resolution: z.discriminatedUnion("kind", [
+        z.object({ kind: z.literal("confirm") }).strict(),
+        z.object({ kind: z.literal("evict"), index: z.number().int().min(0) }).strict(),
+        z.object({ kind: z.literal("replace"), index: z.number().int().min(0) }).strict(),
+        z.object({ kind: z.literal("skip") }).strict(),
+      ]),
+      ...requestIdField,
+      ...runIdField,
+    })
+    .strict(),
   /** 升级子对话编辑：重新生成第 round 轮候选（rounds = 保留的前几轮完整对话，应用层严格解析） */
   z
     .object({

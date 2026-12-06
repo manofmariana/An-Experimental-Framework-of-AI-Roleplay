@@ -8,7 +8,13 @@
  */
 import OpenAI from "openai";
 import type { LLMConfig } from "../config.js";
-import { LLMAbortedError, type ChatMessage, type ChatPort, type ChatRequest, type ChatResult } from "./chatPort.js";
+import {
+  LLMAbortedError,
+  type ChatMessage,
+  type ChatRequest,
+  type ChatResult,
+  type ConfigurableChatPort,
+} from "./chatPort.js";
 
 type UsageWithCache =
   | (OpenAI.CompletionUsage & {
@@ -47,31 +53,81 @@ export interface ChatRequestParams {
   model: string;
   messages: ChatMessage[];
   temperature: number;
+  max_tokens?: number;
+  top_p?: number;
+  frequency_penalty?: number;
+  presence_penalty?: number;
   /** jsonMode 时注入：response_format: { type: "json_object" } */
   response_format?: { type: "json_object" };
   /** reasoningEffort 有值时原样透传 */
   reasoning_effort?: string;
   stream?: boolean;
   stream_options?: { include_usage: boolean };
+  /** extraBody 透传的其余字段（不覆盖 model/messages/stream）。 */
+  [key: string]: unknown;
 }
 
 /**
  * 组装 chat.completions 请求参数（纯函数，可单测）：
- * jsonMode → response_format json_object；reasoningEffort → reasoning_effort；stream → 流式 + include_usage。
+ * jsonMode → response_format json_object；reasoningEffort → reasoning_effort；stream → 流式 + include_usage；
+ * 采样参数逐个透传（temperature 缺省 0.7）；extraBody 最后浅合并，不覆盖 model/messages/stream。
  */
 export function buildRequestParams(
-  config: Pick<LLMConfig, "model" | "jsonMode" | "reasoningEffort">,
+  config: Pick<
+    LLMConfig,
+    | "model"
+    | "jsonMode"
+    | "reasoningEffort"
+    | "temperature"
+    | "maxTokens"
+    | "topP"
+    | "frequencyPenalty"
+    | "presencePenalty"
+    | "extraBody"
+  >,
   messages: ChatMessage[],
   stream: boolean,
 ): ChatRequestParams {
-  const params: ChatRequestParams = { model: config.model, messages, temperature: 0.7 };
+  const params: ChatRequestParams = {
+    model: config.model,
+    messages,
+    temperature: config.temperature ?? 0.7,
+  };
+  if (config.maxTokens !== undefined) params.max_tokens = config.maxTokens;
+  if (config.topP !== undefined) params.top_p = config.topP;
+  if (config.frequencyPenalty !== undefined) params.frequency_penalty = config.frequencyPenalty;
+  if (config.presencePenalty !== undefined) params.presence_penalty = config.presencePenalty;
   if (config.jsonMode) params.response_format = { type: "json_object" };
   if (config.reasoningEffort !== undefined) params.reasoning_effort = config.reasoningEffort;
   if (stream) {
     params.stream = true;
     params.stream_options = { include_usage: true };
   }
+  for (const [key, value] of Object.entries(config.extraBody ?? {})) {
+    if (key === "model" || key === "messages" || key === "stream") continue;
+    if (value !== undefined) params[key] = value;
+  }
   return params;
+}
+
+/**
+ * 构造 OpenAI SDK 的默认请求头（纯函数，可单测）：
+ * - header 模式且给头名 → 附加自定义认证头，并清除 SDK 默认 Authorization；
+ * - none 模式 → 清除 Authorization（SDK 仍要求非空 apiKey，调用方传占位值）；
+ * - customHeaders 最后合并（用户显式头优先）。
+ */
+export function buildOpenAIHeaders(
+  config: Pick<LLMConfig, "apiKey" | "authMode" | "authHeaderName" | "customHeaders">,
+): Record<string, string | null> {
+  const headers: Record<string, string | null> = {};
+  if (config.authMode === "header" && config.authHeaderName !== undefined) {
+    headers[config.authHeaderName] = config.apiKey;
+    headers.Authorization = null;
+  } else if (config.authMode === "none") {
+    headers.Authorization = null;
+  }
+  Object.assign(headers, config.customHeaders ?? {});
+  return headers;
 }
 
 /** 收窄到 SDK 非流式参数类型（reasoning_effort 透传的唯一断言点）。 */
@@ -84,19 +140,31 @@ function asStreaming(params: ChatRequestParams): OpenAI.ChatCompletionCreatePara
   return params as OpenAI.ChatCompletionCreateParamsStreaming;
 }
 
-export class OpenAIChatAdapter implements ChatPort {
+export class OpenAIChatAdapter implements ConfigurableChatPort {
   private openai: OpenAI;
   private config: LLMConfig;
+  private readonly fetchImpl: typeof fetch | undefined;
 
-  constructor(config: LLMConfig) {
+  constructor(config: LLMConfig, fetchImpl?: typeof fetch) {
     this.config = config;
-    this.openai = new OpenAI({ apiKey: config.apiKey, baseURL: config.baseURL });
+    this.fetchImpl = fetchImpl;
+    this.openai = this.createClient(config);
   }
 
-  /** 热更新配置（设置页保存即生效）：原地换 key/baseURL/model/jsonMode/reasoningEffort。 */
+  /** 热更新配置（设置页保存即生效）：原地换 key/baseURL/model/采样参数/认证模式。 */
   updateConfig(config: LLMConfig): void {
     this.config = config;
-    this.openai = new OpenAI({ apiKey: config.apiKey, baseURL: config.baseURL });
+    this.openai = this.createClient(config);
+  }
+
+  /** 重建底层 SDK 实例：none 模式用占位 key 绕过 SDK 必填校验，再由 defaultHeaders 清除认证头。 */
+  private createClient(config: LLMConfig): OpenAI {
+    return new OpenAI({
+      apiKey: config.apiKey || "not-needed",
+      baseURL: config.baseURL,
+      defaultHeaders: buildOpenAIHeaders(config),
+      ...(this.fetchImpl !== undefined ? { fetch: this.fetchImpl } : {}),
+    });
   }
 
   /**

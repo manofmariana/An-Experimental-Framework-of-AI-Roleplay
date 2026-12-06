@@ -151,9 +151,31 @@ export interface ContainerDecl {
   projectionOnly?: boolean | undefined;
 }
 
-/** 数组容量溢出策略（只在按分类插入时消费）。 */
-export const ARRAY_OVERFLOW_POLICIES = ["evict-oldest", "reject"] as const;
+/**
+ * 数组容量溢出策略（只在按分类插入时消费）：
+ * - `evict-oldest`：确定性淘汰下标 0（数组顺序即时间序）后追加；
+ * - `reject`：满容量即拒绝；
+ * - `confirm-evict-oldest`：请玩家确认后淘汰下标 0 并追加；
+ * - `choose-victim`：请玩家指定被淘汰下标，新元素追加到末尾；
+ * - `choose-replace`：请玩家指定下标，新元素原地替换该位。
+ * 后三种是交互策略，无 UI（未提供决策）时确定性兜底为淘汰下标 0 并追加。
+ */
+export const ARRAY_OVERFLOW_POLICIES = [
+  "evict-oldest",
+  "reject",
+  "confirm-evict-oldest",
+  "choose-victim",
+  "choose-replace",
+] as const;
 export type ArrayOverflowPolicy = (typeof ARRAY_OVERFLOW_POLICIES)[number];
+
+/** 需要玩家决策的溢出策略（无 UI 时由确定性兜底淘汰下标 0）。 */
+export type InteractiveOverflowPolicy = "confirm-evict-oldest" | "choose-victim" | "choose-replace";
+
+/** 判定溢出策略是否需要玩家决策。 */
+export function isInteractiveOverflowPolicy(p: ArrayOverflowPolicy): p is InteractiveOverflowPolicy {
+  return p === "confirm-evict-oldest" || p === "choose-victim" || p === "choose-replace";
+}
 
 /** 结构化数组：元素 = 对象结构（types 别名已内联，无环保证有限）；typeName = 元素类型引用名（内联元素无）。 */
 export interface ArrayDecl {

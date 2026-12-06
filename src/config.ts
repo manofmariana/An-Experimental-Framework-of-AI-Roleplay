@@ -1,5 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { AuthMode, LLMProtocol } from "./contracts/config.js";
 import { resolveUserDirectories } from "./resources/userDirectories.js";
 import {
   listWorldSets as listWorldSetsIn,
@@ -38,11 +39,30 @@ export interface LLMConfig {
   jsonMode: boolean;
   /** 思考强度（DeepSeek reasoning_effort，如 "low"/"medium"/"high"）；原样透传，不锁枚举 */
   reasoningEffort?: string | undefined;
+  /** 协议（缺省 "openai"；三协议 adapter 由 adapterFactory 按此选择）。 */
+  protocol?: LLMProtocol | undefined;
+  /** 认证模式（缺省 "default"；"none" = 免密钥，本地反代/Ollama）。 */
+  authMode?: AuthMode | undefined;
+  /** authMode === "header" 时的自定义认证头名。 */
+  authHeaderName?: string | undefined;
+  /** 附加请求头（反代鉴权头等）。 */
+  customHeaders?: Record<string, string> | undefined;
+  /** 采样温度（adapter 缺省 0.7）。 */
+  temperature?: number | undefined;
+  /** 最大生成 token 数（Anthropic 必填，缺省 4096）。 */
+  maxTokens?: number | undefined;
+  topP?: number | undefined;
+  frequencyPenalty?: number | undefined;
+  presencePenalty?: number | undefined;
+  /** 思维链预算（Anthropic budget_tokens / Google thinkingBudget）。 */
+  thinkingBudget?: number | undefined;
+  /** 高级透传 JSON 字段（浅合并进请求体）。 */
+  extraBody?: Record<string, unknown> | undefined;
 }
 
 /** 三类 activation（唯一定义在 contracts/config.ts；此处 re-export 保持既有 import 方）。 */
-export { AGENT_KINDS } from "./contracts/config.js";
-export type { AgentKind } from "./contracts/config.js";
+export { AGENT_KINDS, LLM_PROTOCOLS, AUTH_MODES, inferProtocol } from "./contracts/config.js";
+export type { AgentKind, LLMProtocol, AuthMode } from "./contracts/config.js";
 
 /** 本轮存档目录：data/users/{username}/save/{runId}/ */
 export function runDir(runId: string): string {

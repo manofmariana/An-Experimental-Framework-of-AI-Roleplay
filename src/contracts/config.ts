@@ -15,6 +15,39 @@ export const AGENT_KINDS = ["character", "gm", "prose", "skill"] as const;
 export type AgentKind = (typeof AGENT_KINDS)[number];
 
 // ---------------------------------------------------------------------------
+// LLM 协议与认证模式
+// ---------------------------------------------------------------------------
+/** 三大官方原生协议（OpenAI 兼容 / Anthropic Claude 原生 / Google Gemini 原生）。 */
+export const LLM_PROTOCOLS = ["openai", "anthropic", "google"] as const;
+export type LLMProtocol = (typeof LLM_PROTOCOLS)[number];
+
+/** 认证模式：default = 协议原生默认头；bearer = Authorization Bearer；header = 自定义头；none = 免密钥。 */
+export const AUTH_MODES = ["default", "bearer", "header", "none"] as const;
+export type AuthMode = (typeof AUTH_MODES)[number];
+
+/**
+ * 从 preset 推导协议：显式 protocol 优先；否则按 provider 命名（anthropic/claude、google/gemini），
+ * 其余一律 OpenAI 兼容。纯函数，无 IO。
+ */
+export function inferProtocol(preset: {
+  protocol?: LLMProtocol | undefined;
+  provider?: string | undefined;
+  /** 来源渠道（如 google_vertex / claude）；比 provider 更具体，优先于 provider 推导。 */
+  sourceId?: string | undefined;
+}): LLMProtocol {
+  if (preset.protocol !== undefined) return preset.protocol;
+  const source = (preset.sourceId ?? "").toLowerCase();
+  if (source.includes("vertex") || source === "google_ai_studio" || source === "google") {
+    return "google";
+  }
+  if (source === "claude" || source === "anthropic") return "anthropic";
+  const provider = (preset.provider ?? "").toLowerCase();
+  if (provider === "anthropic" || provider === "claude") return "anthropic";
+  if (provider === "google" || provider === "gemini") return "google";
+  return "openai";
+}
+
+// ---------------------------------------------------------------------------
 // config.json 文件形状（迁移闸读取源）
 // 顶层 passthrough——未知字段（如 "_说明" 注释）原样保留；agents/memory 块 strict——
 // 未知 agent / 块内未知字段即拒。
@@ -125,9 +158,21 @@ export type ServerConfig = z.infer<typeof ServerConfigSchema>;
 
 // ---------------------------------------------------------------------------
 // 用户设置（data/<username>/settings.json）
-// agentPresets（四 activation → presetId 绑定）+ configRevision
-// （配置乐观并发版本，与游戏 Generation revision 分离；缺省 0）。
+// agentPresets（四 activation → presetId 绑定）+ proxyPresets（反代预设）
+// + configRevision（配置乐观并发版本，与游戏 Generation revision 分离；缺省 0）。
 // ---------------------------------------------------------------------------
+/** 反代预设：只存 URL 与密钥引用，明文密码在 secrets["proxy"]（绝不落 settings.json）。 */
+export const ProxyPresetSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    url: z.string().min(1),
+    /** 指向 secrets["proxy"] 中的可选代理密码 ID（绝不把明文密码落进 settings.json） */
+    secretId: z.string().min(1).optional(),
+  })
+  .strict();
+export type ProxyPreset = z.infer<typeof ProxyPresetSchema>;
+
 /** 四 activation 的 preset 绑定（值 = presetId；缺省 = 未绑定，resolver 解析不出即 null；
  *  skill 未绑定 = 回落到 gm 的绑定）。 */
 export const AgentPresetBindingsSchema = z.object({
@@ -150,6 +195,8 @@ export const UserSettingsSchema = z.object({
     })
     .optional(),
   agentPresets: AgentPresetBindingsSchema.optional(),
+  /** 反向代理预设（ST proxyPresets 等价物）；密码只经 secretId 引用 secrets["proxy"]。 */
+  proxyPresets: z.array(ProxyPresetSchema).optional(),
   /** 配置事务版本号（mutation 携带 baseConfigRevision 防静默互覆；缺文件/旧文件 = 0）。 */
   configRevision: z.number().int().min(0).default(0),
 });
@@ -164,14 +211,106 @@ export const ApiPresetSchema = z.object({
   provider: z.string().min(1),
   baseUrl: z.string().min(1),
   model: z.string().min(1),
+  /** 密钥种类（引用 secret，不复制 key）；新建时按协议填或填 "custom"/"deepseek" 等。 */
   secretKind: SecretKindSchema,
   /** 省略时使用该 kind 的 active secret */
   secretId: z.string().min(1).optional(),
   jsonMode: z.boolean().optional(),
   reasoningEffort: z.string().optional(),
   parameters: z.record(z.unknown()).optional(),
+  /** 协议（缺省按 provider 推导，见 inferProtocol）；旧 preset JSON 不携带即为 OpenAI 兼容。 */
+  protocol: z.enum(LLM_PROTOCOLS).optional(),
+  /** 认证模式（缺省 "default"）；"none" = 免密钥（本地反代/Ollama）。 */
+  authMode: z.enum(AUTH_MODES).optional(),
+  /** authMode === "header" 时的自定义认证头名（如 "X-Custom-Key"）。 */
+  authHeaderName: z.string().min(1).optional(),
+  /** 附加请求头（反代鉴权头、OpenRouter HTTP-Referer 等）。 */
+  customHeaders: z.record(z.string().min(1), z.string()).optional(),
+  /** 来源渠道（如 custom_openai / google_ai_studio / google_vertex / claude / openrouter）。 */
+  sourceId: z.string().min(1).optional(),
+  /** 地区：Vertex AI 如 us-central1；国内/国际站如 cn / intl。 */
+  region: z.string().min(1).optional(),
+  /** Google Vertex AI 项目 ID（Regional/Full 模式）。 */
+  vertexProjectId: z.string().min(1).optional(),
+  /** Vertex AI 认证模式：express = API Key；full = Regional Bearer Token。 */
+  vertexAuthMode: z.enum(["express", "full"]).optional(),
+  /** 引用 settings.proxyPresets 中的反代预设（URL + 可选密码）。 */
+  proxyPresetId: z.string().min(1).optional(),
+  /** 一次性反代 URL 覆盖（优先于 baseUrl，低于 proxyPresetId 命中的 url）。 */
+  proxyUrl: z.string().min(1).optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  maxTokens: z.number().int().min(1).optional(),
+  topP: z.number().min(0).max(1).optional(),
+  frequencyPenalty: z.number().min(-2).max(2).optional(),
+  presencePenalty: z.number().min(-2).max(2).optional(),
+  /** 思维链预算（Anthropic budget_tokens / Google thinkingBudget）。 */
+  thinkingBudget: z.number().int().min(0).optional(),
+  /** 高级透传 JSON 字段（浅合并进请求体）。 */
+  extraBody: z.record(z.unknown()).optional(),
 });
 export type ApiPreset = z.infer<typeof ApiPresetSchema>;
+
+// ---------------------------------------------------------------------------
+// Google Vertex AI 端点（纯函数：URL 规范化，供 configResolver 与 adapter 共用）
+// ---------------------------------------------------------------------------
+/** 取 URL 主机名（容忍缺协议；不解析端口/路径）。 */
+function urlHostname(url: string): string | undefined {
+  const match = /^(?:[a-z][a-z0-9+.-]*:\/\/)?([^/?#:]+)/i.exec(url.trim());
+  return match?.[1]?.toLowerCase();
+}
+
+/** 是否为 Vertex AI 主机（aiplatform.googleapis.com，含区域前缀）。 */
+export function isVertexAiBaseUrl(url: string): boolean {
+  const host = urlHostname(url);
+  return host === "aiplatform.googleapis.com" || (host?.endsWith("-aiplatform.googleapis.com") ?? false);
+}
+
+/**
+ * Vertex API 根：补 /v1 与 /publishers/google，得到 `.../v1[/projects/.../locations/...]
+ * /publishers/google`。已含版本段与 publisher 段时幂等。
+ */
+export function vertexApiBase(baseURL: string): string {
+  const base = baseURL.replace(/\/+$/, "");
+  const hasVersion = /(^|\/)v1(?:beta1|beta|alpha)?(?=\/|$)/i.test(base);
+  const withVersion = hasVersion ? base : `${base}/v1`;
+  return /\/publishers\/google(?=\/|$)/i.test(withVersion)
+    ? withVersion
+    : `${withVersion}/publishers/google`;
+}
+
+/**
+ * 由 Vertex 预设字段推导调用基址（express = 全球端点；full = Regional 项目路径）。
+ * 仅在预设明确指向 Vertex（sourceId / vertexProjectId / vertexAuthMode）且 baseUrl
+ * 未指向自定义反代时生效；自定义 baseUrl（反代）原样交由调用方使用，返回 undefined。
+ */
+export function resolveVertexBaseUrl(preset: {
+  sourceId?: string | undefined;
+  baseUrl?: string | undefined;
+  region?: string | undefined;
+  vertexProjectId?: string | undefined;
+  vertexAuthMode?: "express" | "full" | undefined;
+}): string | undefined {
+  const isVertexPreset =
+    (preset.sourceId ?? "").toLowerCase() === "google_vertex" ||
+    preset.vertexProjectId !== undefined ||
+    preset.vertexAuthMode !== undefined;
+  if (!isVertexPreset) return undefined;
+
+  const baseUrl = preset.baseUrl ?? "";
+  if (baseUrl !== "" && isVertexAiBaseUrl(baseUrl)) return vertexApiBase(baseUrl);
+  const isGoogleHost = urlHostname(baseUrl) === "generativelanguage.googleapis.com";
+  if (baseUrl !== "" && !isGoogleHost) return undefined; // 自定义反代基址：不覆盖
+
+  if (preset.vertexAuthMode !== "full") {
+    return "https://aiplatform.googleapis.com/v1/publishers/google";
+  }
+  const region = preset.region ?? "global";
+  const host = region === "global" ? "aiplatform.googleapis.com" : `${region}-aiplatform.googleapis.com`;
+  const project = preset.vertexProjectId;
+  if (project === undefined) return `https://${host}/v1/publishers/google`;
+  return `https://${host}/v1/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(region)}/publishers/google`;
+}
+
 
 /** 预设列表状态（api-presets/ 目录的内存投影）。 */
 export const PresetsStateSchema = z.array(ApiPresetSchema);
@@ -193,11 +332,24 @@ export type ConfigStateView = z.infer<typeof ConfigStateViewSchema>;
 // 解析后的单 agent 调用配置（对齐 src/config.ts 的 LLMConfig）
 // ---------------------------------------------------------------------------
 export const ResolvedAgentConfigSchema = z.object({
-  apiKey: z.string().min(1),
+  /** 认证模式为 "none"（免密钥）时允许空串；其余模式由解析器保证非空。 */
+  apiKey: z.string(),
   baseURL: z.string().min(1),
   model: z.string().min(1),
   jsonMode: z.boolean(),
   reasoningEffort: z.string().optional(),
+  /** 协议（缺省 = OpenAI 兼容）。 */
+  protocol: z.enum(LLM_PROTOCOLS).optional(),
+  authMode: z.enum(AUTH_MODES).optional(),
+  authHeaderName: z.string().min(1).optional(),
+  customHeaders: z.record(z.string().min(1), z.string()).optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  maxTokens: z.number().int().min(1).optional(),
+  topP: z.number().min(0).max(1).optional(),
+  frequencyPenalty: z.number().min(-2).max(2).optional(),
+  presencePenalty: z.number().min(-2).max(2).optional(),
+  thinkingBudget: z.number().int().min(0).optional(),
+  extraBody: z.record(z.unknown()).optional(),
 });
 export type ResolvedAgentConfig = z.infer<typeof ResolvedAgentConfigSchema>;
 
@@ -226,6 +378,7 @@ export const SettingsPatchSchema = z
     gmIntervalCycles: z.number().int().min(1).optional(),
     pauseOptions: UserSettingsSchema.shape.pauseOptions,
     agentPresets: AgentPresetBindingsSchema.optional(),
+    proxyPresets: z.array(ProxyPresetSchema).optional(),
   })
   .strict();
 export type SettingsPatch = z.infer<typeof SettingsPatchSchema>;

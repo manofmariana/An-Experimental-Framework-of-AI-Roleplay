@@ -4,7 +4,8 @@
  * 暂停 Toggle/指令槽；模式「主控/上帝」：主控 = 三块 + 写作槽，上帝 = 上帝指令槽 + 写作槽；
  * 写作指令无独立发送——主控随主发送捆绑、上帝随上帝指令绑定，本层 doSend/onDirective 接线）归
  * views/play-input.js，流式卡片/panels/历史回显归 views/play-stream.js，动作面板归
- * views/actions-panel.js，直编 modal 归 views/state-editor.js。
+ * views/actions-panel.js，直编 modal 归 views/state-editor.js，技能子对话与分类数组溢出
+ * 选择归 views/skill-dialogue.js / views/overflow-panel.js。
  * 游玩页不自绘第二层工具栏：正在游玩的世界包品牌位（LOGO/标题/副标）与阅读密度经
  * setPlayTopbarSlot 注入全局单层顶栏；开局新建会话走页内弹窗，悬浮工作台在主舞台底部
  * 25% 区域内可拖动，正文流铺满到屏幕最底。
@@ -55,6 +56,7 @@ import { createSidePanel } from "../views/side-panel.js";
 import { derivePlayBanner, isPlayEmpty } from "../views/play-status-model.js";
 import { createStatusMode, createStatusPanel } from "../views/status-panel.js";
 import { createSkillDialogue } from "../views/skill-dialogue.js";
+import { createOverflowPanel } from "../views/overflow-panel.js";
 import { openStateEditor } from "../views/state-editor.js";
 import { openUpgradePanel } from "../views/upgrade-panel.js";
 
@@ -129,6 +131,8 @@ const sessionStore = createSessionStore();
 const S = () => sessionStore.getState();
 /** 升级子对话窗口（renderPlay 建立；下行 skill_choice_* 消息经此转交）。 */
 let skillDialogueView = null;
+/** 分类数组溢出选择面板（模块初始化建 DOM；下行 overflow_choice_* 消息经此转交）。 */
+let overflowPanelView = null;
 /** 状态栏视角（拟真/全知）持久化偏好：游玩页常驻，跨会话/切页保持。 */
 const statusMode = createStatusMode();
 /** 当前会话的 statusbar.json 模板（runId 变化清空；取数失败静默回退 null = 兜底树）。 */
@@ -180,6 +184,8 @@ const protocol = createProtocol({
   store: sessionStore,
   onStreaming: (msg) => streamView.onStreaming(msg),
   onSkillChoice: (msg) => skillDialogueView?.onMessage(msg),
+  onOverflowChoice: (msg) => overflowPanelView?.handleEvent(msg),
+  onSessionUnloaded: (msg) => handleSessionUnloaded(msg),
   onUncorrelated: (msg) => {
     streamView.appendLine("line-error", `[错误] ${msg.message}`);
   },
@@ -208,6 +214,28 @@ function trackModal(overlay) {
 /** runId 变化信号 → 关闭全部存活会话 modal（迟到响应因 isConnected=false 弃写）。 */
 function closeSessionModals() {
   for (const close of [...modalClosers]) close();
+}
+
+/**
+ * 活跃会话被删除：store 清回无会话态，并让页面回到干净的无会话欢迎态。
+ * 游玩页尚未挂载时只清 store 与面板（首次挂载按空态渲染），避免操作未建 DOM。
+ */
+function handleSessionUnloaded(msg) {
+  sessionStore.dispatch(msg);
+  overflowPanelView?.reset();
+  skillDialogueView?.reset();
+  if (!streamView.isMounted()) return;
+  streamView.clearStream();
+  streamView.showEmpty();
+  inputView.resetTransient();
+  closeSessionModals();
+  queuedUpgrade = null;
+  activeSessionAlias = "";
+  refreshWorldBrand();
+  updatePermission();
+  refreshSend();
+  refreshBanner();
+  inputView.refreshChannelActions();
 }
 
 // ---------------------------------------------------------------------------
@@ -518,6 +546,13 @@ skillDialogueView = createSkillDialogue({
   onChange: () => updatePermission(),
 });
 
+// 分类数组溢出选择面板：同一固定区，busy 期间同样可点；reset 由会话切换/卸载驱动
+overflowPanelView = createOverflowPanel({
+  el,
+  sendCommand: (type, fields) => protocol.sendCommand(type, fields),
+  appendLine: (className, text) => streamView.appendLine(className, text),
+});
+
 // ---------------------------------------------------------------------------
 // 编排层模块态（view 局部态 DOM 引用 + 两个保留的 transient 位）
 // ---------------------------------------------------------------------------
@@ -793,6 +828,7 @@ function onStoreChange(state, meta) {
       closeSessionModals();
       queuedUpgrade = null;
       skillDialogueView?.reset();
+      overflowPanelView?.reset();
     }
     streamView.clearStream(); // 全量替换：清流区后按历史重渲
     if (meta.runIdChanged) streamView.appendLine("line-info", `已载入会话（${state.runId}）`);
@@ -987,6 +1023,11 @@ export function sendSessionCommand(type, fields) {
 export function subscribeSessionState(fn) {
   fn(sessionStore.getState());
   return sessionStore.subscribe((state) => fn(state));
+}
+
+/** 会话权威状态的只读快照（主页/会话页在挂载时读取连接态与活跃会话，不建立订阅）。 */
+export function getPlaySessionState() {
+  return sessionStore.getState();
 }
 
 // 装配收尾：store 订阅 → 重渲；transport 建立首个连接（自动重连由 transport 内部退避负责）。
@@ -1344,7 +1385,7 @@ export function renderPlay() {
   dockGrip.addEventListener("pointerdown", beginDockDrag);
   dockGrip.addEventListener("dblclick", () => resetDockOffset());
 
-  dockInner.append(dockGrip, skillDialogueView.mount(), bottomStatusView.root, inputArea);
+  dockInner.append(dockGrip, skillDialogueView.mount(), overflowPanelView.root, bottomStatusView.root, inputArea);
   dock.appendChild(dockInner);
   // 工作台是主舞台内的悬浮层：正文流与主舞台一起向下铺满到屏幕最底
   stage.appendChild(dock);

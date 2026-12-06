@@ -31,6 +31,7 @@ const COMMAND_FIELDS = {
   pause_options: ["options"],
   stop: ["activationId"],
   skill_choice: ["round", "choice"],
+  overflow_choice: ["choiceId", "resolution"],
   upgrade_generate: ["seq", "round", "rounds"],
   upgrade_choose: ["seq", "round", "rounds"],
   upgrade_apply: ["seq", "dialogue"],
@@ -38,7 +39,15 @@ const COMMAND_FIELDS = {
 };
 
 /** 免 baseRevision 的命令（非 mutation 或自有语义，与 contracts/protocol.ts 注释口径一致）。 */
-const NO_BASE_REVISION = new Set(["pause_options", "stop", "query", "new_session", "load_session", "skill_choice"]);
+const NO_BASE_REVISION = new Set([
+  "pause_options",
+  "stop",
+  "query",
+  "new_session",
+  "load_session",
+  "skill_choice",
+  "overflow_choice",
+]);
 /** 免 runId 身份的命令（new_session 尚无会话；load_session 的 runId 是目标存档参数）。 */
 const NO_RUN_IDENTITY = new Set(["new_session", "load_session"]);
 
@@ -84,9 +93,11 @@ export function serialize(cmd) {
  * @param {{getState: () => object, dispatch: (msg: object) => void}} deps.store session-store 实例
  * @param {(msg: object) => void} [deps.onStreaming] 流式七种（已过 runId + activationId 身份校验）
  * @param {(msg: object) => void} [deps.onSkillChoice] 升级子对话请求/收口（skill_choice_request / settled）
+ * @param {(msg: object) => void} [deps.onOverflowChoice] 分类数组溢出请求/收口（overflow_choice_request / settled）
+ * @param {(msg: object) => void} [deps.onSessionUnloaded] 活跃会话被删除（session_unloaded，前端清回无会话态）
  * @param {(msg: object) => void} [deps.onUncorrelated] 无关联 command_error（协议错误等）兜底
  */
-export function createProtocol({ transport, store, onStreaming, onSkillChoice, onUncorrelated }) {
+export function createProtocol({ transport, store, onStreaming, onSkillChoice, onOverflowChoice, onSessionUnloaded, onUncorrelated }) {
   /** 在途请求（requestId → {resolve, reject, command}；handleMessage 按 requestId 收口）。 */
   const pending = new Map();
 
@@ -161,6 +172,17 @@ export function createProtocol({ transport, store, onStreaming, onSkillChoice, o
         // 升级子对话：只认当前会话；不写 store，直通页面
         if (msg.runId !== store.getState().runId) return;
         onSkillChoice?.(msg);
+        return;
+      case "overflow_choice_request":
+      case "overflow_choice_settled":
+        // 分类数组溢出选择：只认当前会话；不写 store，直通页面（choiceId 关联请求）
+        if (msg.runId !== store.getState().runId) return;
+        onOverflowChoice?.(msg);
+        return;
+      case "session_unloaded":
+        // 活跃会话被删除：只认当前会话，页面据 runId 清回无会话态
+        if (msg.runId !== store.getState().runId) return;
+        onSessionUnloaded?.(msg);
         return;
       default:
         if (STREAMING_TYPES.has(msg.type)) {

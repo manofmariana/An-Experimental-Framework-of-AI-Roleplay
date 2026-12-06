@@ -26,6 +26,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  ARRAY_OVERFLOW_POLICIES,
   classifyRawDecl,
   createVarDeclModel,
   defaultValueFor,
@@ -1023,7 +1024,12 @@ describe("var-decl-model：map 与 number_list 声明", () => {
   it("number_list：简写判别、默认值、视图与新增", () => {
     const t = makeMapTemplate();
     const m = modelOf(t);
-    assert.deepEqual(classifyRawDecl("number_list"), { kind: "terminal", valueType: "number_list", formula: undefined });
+    assert.deepEqual(classifyRawDecl("number_list"), {
+      kind: "terminal",
+      valueType: "number_list",
+      formula: undefined,
+      required: false,
+    });
     assert.deepEqual(defaultValueFor("number_list"), []);
     const node = childAt(m.buildRootView("world"), "nums") as DeclTerminalNode;
     assert.equal(node.kind, "declTerminal");
@@ -1039,12 +1045,14 @@ describe("var-decl-model：map 与 number_list 声明", () => {
       elementType: undefined,
       elementChildren,
       keys: null,
+      required: false,
     });
     assert.deepEqual(classifyRawDecl({ map: { type: "resource", keys: ["A", "B"] } }), {
       kind: "map",
       elementType: "resource",
       elementChildren: undefined,
       keys: ["A", "B"],
+      required: false,
     });
     assert.equal(classifyRawDecl({ map: {} }), null);
     assert.equal(classifyRawDecl({ map: { type: "resource" }, children: {} }).kind, "map");
@@ -1348,5 +1356,311 @@ describe("var-decl-model：map 与 number_list 声明", () => {
       () => m.setDeclFormula("world", "traits.LUCK.current", { expr: "1", binds: {} }),
       /不是已声明的末端/,
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 存在性（required）与结构化数组分类 / 容量
+// ---------------------------------------------------------------------------
+
+/**
+ * 存在性与数组选项夹具：world 覆盖字符串简写 / 完整形派生末端 / 容器 / 引用类型数组 /
+ * 内联分类数组 / 键值映射 / 内联元素内的嵌套数组 / 两个同名（items）数组；types 覆盖
+ * 带 category 末端与内联数组的类型。
+ */
+function makePresenceTemplate() {
+  return {
+    world: {
+      children: {
+        hp: "number",
+        derived_hp: { valueType: "number", formula: { expr: "hp * 2", binds: { hp: "hp" } } },
+        box: { children: { inner: "string" } },
+        bag: { array: { type: "Basket" } },
+        inbox: { array: { children: { category: "string", note: "string" } } },
+        plain: { array: { children: { note: "string" } } },
+        slots: { map: { children: { score: "number" } } },
+        nested: { array: { children: { tag: "string", entries: { array: { children: { value: "number" } } } } } },
+        left: { children: { items: { array: { children: { category: "string" } } } } },
+        right: { children: { items: { array: { children: { category: "string" } } } } },
+      },
+    },
+    character: {
+      children: {
+        attachtags: "string_list",
+        tags: "string_list",
+        buffs: { array: { type: "Basket" }, required: true, maxItems: 2, overflow: "reject" },
+      },
+    },
+    types: {
+      Basket: {
+        children: {
+          category: "string",
+          weight: "number",
+          entries: { array: { children: { value: "number" } } },
+          inner: { children: { score: "number" } },
+        },
+      },
+    },
+  };
+}
+
+describe("var-decl-model：required / 分类容量读投影", () => {
+  it("classifyRawDecl：字符串简写 required 恒 false，对象声明同步读出", () => {
+    assert.deepEqual(classifyRawDecl("number"), {
+      kind: "terminal",
+      valueType: "number",
+      formula: undefined,
+      required: false,
+    });
+    assert.equal(classifyRawDecl({ valueType: "string", required: true }).required, true);
+    assert.equal(classifyRawDecl({ valueType: "string" }).required, false);
+    assert.equal(classifyRawDecl({ children: {}, required: true }).required, true);
+    assert.equal(classifyRawDecl({ map: { children: {} }, required: true }).required, true);
+    assert.equal(classifyRawDecl({ valueType: "string", required: "yes" }).required, false, "只认字面量 true");
+    const array = classifyRawDecl({
+      array: { type: "Basket" },
+      required: true,
+      category: true,
+      maxItems: 3,
+      overflow: "reject",
+    });
+    assert.equal(array.kind, "array");
+    assert.equal(array.required, true);
+    assert.equal(array.category, true);
+    assert.equal(array.maxItems, 3);
+    assert.equal(array.overflow, "reject");
+    // 非法声明值按未声明处理（maxItems 非数值 / overflow 非字符串 / category 非 true）
+    const loose = classifyRawDecl({ array: { children: {} }, category: "yes", maxItems: "3", overflow: 7 });
+    assert.equal(loose.category, false);
+    assert.equal(loose.maxItems, null);
+    assert.equal(loose.overflow, null);
+  });
+
+  it("buildRootView：所有声明节点带 required，数组额外带 category / maxItems / overflow", () => {
+    const m = modelOf(makePresenceTemplate());
+    const view = m.buildRootView("world");
+    const hp = childAt(view, "hp") as DeclTerminalNode;
+    assert.equal(hp.required, false);
+    assert.equal((childAt(view, "box") as DeclContainerNode).required, false);
+    assert.equal((childAt(view, "slots") as DeclMapNode).required, false);
+    const nested = childAt(view, "nested") as DeclArrayNode;
+    assert.equal(nested.required, false);
+    assert.equal(nested.category, false);
+    assert.equal(nested.maxItems, null);
+    assert.equal(nested.overflow, null);
+
+    const character = m.buildRootView("character");
+    const buffs = childAt(character, "buffs") as DeclArrayNode;
+    assert.equal(buffs.required, true);
+    assert.equal(buffs.maxItems, 2);
+    assert.equal(buffs.overflow, "reject");
+    assert.equal(buffs.category, false);
+
+    // 内联元素结构字段同样带 required
+    const inbox = childAt(view, "inbox") as DeclArrayNode;
+    assert.equal(inbox.category, false);
+    assert.equal((inbox.children?.find((n) => n.key === "note") as DeclTerminalNode).required, false);
+  });
+
+  it("buildTypesView：typeDecl* 带 required，typeDeclArray 带分类与容量", () => {
+    const t = makePresenceTemplate();
+    (t.types.Basket.children as any).entries = { array: { children: { value: "number" } }, maxItems: 4, overflow: "evict-oldest" };
+    const m = modelOf(t);
+    const view = m.buildTypesView();
+    const basket = view.children.find((n) => n.key === "Basket") as TypeRootNode;
+    const category = childAt(basket, "category") as TypeDeclTerminalNode;
+    assert.equal(category.required, false);
+    const entries = childAt(basket, "entries") as TypeDeclArrayNode;
+    assert.equal(entries.required, false);
+    assert.equal(entries.category, false);
+    assert.equal(entries.maxItems, 4);
+    assert.equal(entries.overflow, "evict-oldest");
+    assert.equal((childAt(basket, "inner") as any).required, false);
+  });
+});
+
+describe("var-decl-model：存在性编辑（setDeclRequired / setTypeFieldRequired）", () => {
+  it("字符串简写升完整形；取消后回简写（模板保持清晰）", () => {
+    const t = makePresenceTemplate();
+    const m = modelOf(t);
+    m.setDeclRequired("world", "hp", true);
+    assert.deepEqual(t.world.children.hp, { valueType: "number", required: true });
+    assert.equal((childAt(m.buildRootView("world"), "hp") as DeclTerminalNode).required, true);
+
+    m.setDeclRequired("world", "hp", false);
+    assert.equal(t.world.children.hp, "number");
+    assert.equal((childAt(m.buildRootView("world"), "hp") as DeclTerminalNode).required, false);
+  });
+
+  it("完整形末端（含 formula）设置 / 取消 required 不改其它键", () => {
+    const t = makePresenceTemplate();
+    const m = modelOf(t);
+    m.setDeclRequired("world", "derived_hp", true);
+    assert.deepEqual(t.world.children.derived_hp, {
+      valueType: "number",
+      formula: { expr: "hp * 2", binds: { hp: "hp" } },
+      required: true,
+    });
+    m.setDeclRequired("world", "derived_hp", false);
+    assert.deepEqual(t.world.children.derived_hp, {
+      valueType: "number",
+      formula: { expr: "hp * 2", binds: { hp: "hp" } },
+    });
+    // 有 formula 时不回简写（回简写会丢公式）
+    assert.equal(typeof t.world.children.derived_hp, "object");
+  });
+
+  it("容器 / 数组 / 映射 / 内联元素字段均可设置 required", () => {
+    const t = makePresenceTemplate();
+    const m = modelOf(t);
+    m.setDeclRequired("world", "box", true);
+    m.setDeclRequired("world", "bag", true);
+    m.setDeclRequired("world", "slots", true);
+    m.setDeclRequired("world", "inbox[*].note", true);
+    assert.deepEqual(t.world.children.box, { children: { inner: "string" }, required: true });
+    assert.deepEqual(t.world.children.bag, { array: { type: "Basket" }, required: true });
+    assert.deepEqual(t.world.children.slots, { map: { children: { score: "number" } }, required: true });
+    assert.deepEqual((t.world.children.inbox as any).array.children.note, { valueType: "string", required: true });
+
+    m.setDeclRequired("world", "box", false);
+    assert.deepEqual(t.world.children.box, { children: { inner: "string" } });
+  });
+
+  it("系统节点 / 根节点 / 引用类型元素内 / 不可解析路径一律拒写", () => {
+    const m = modelOf(makePresenceTemplate());
+    assert.throws(() => m.setDeclRequired("world", "time.y", true), /框架声明|只读/);
+    assert.throws(() => m.setDeclRequired("world", "", true), /根节点/);
+    assert.throws(() => m.setDeclRequired("world", "bag[*].weight", true), /引用类型数组\/映射元素内/);
+    assert.throws(() => m.setDeclRequired("world", "nosuch", true), /不可解析/);
+  });
+
+  it("类型字段存在性（含内联元素结构路径）", () => {
+    const t = makePresenceTemplate();
+    const m = modelOf(t);
+    m.setTypeFieldRequired("Basket", "category", true);
+    m.setTypeFieldRequired("Basket", "entries[*].value", true);
+    assert.deepEqual(t.types.Basket.children.category, { valueType: "string", required: true });
+    assert.deepEqual((t.types.Basket.children as any).entries.array.children.value, {
+      valueType: "number",
+      required: true,
+    });
+    m.setTypeFieldRequired("Basket", "category", false);
+    assert.equal(t.types.Basket.children.category, "string");
+    assert.throws(() => m.setTypeFieldRequired("Basket", "nosuch", true), /不可解析/);
+  });
+
+  it("改型保留 required 标记", () => {
+    const t = makePresenceTemplate();
+    const m = modelOf(t);
+    m.setDeclRequired("world", "hp", true);
+    m.changeDeclType("world", "hp", { kind: "struct" });
+    assert.deepEqual(t.world.children.hp, { children: {}, required: true });
+    assert.equal((childAt(m.buildRootView("world"), "hp") as DeclContainerNode).required, true);
+  });
+});
+
+describe("var-decl-model：结构化数组分类与容量（setArrayOptions / setTypeFieldArrayOptions）", () => {
+  it("5 种溢出策略都能落声明，清空时两键同时摘除", () => {
+    for (const policy of ARRAY_OVERFLOW_POLICIES) {
+      const t = makePresenceTemplate();
+      const m = modelOf(t);
+      m.setArrayOptions("world", "inbox", { maxItems: 3, overflow: policy });
+      assert.deepEqual((t.world.children.inbox as any).maxItems, 3);
+      assert.deepEqual((t.world.children.inbox as any).overflow, policy);
+      m.setArrayOptions("world", "inbox", { maxItems: null, overflow: null });
+      assert.equal(Object.hasOwn(t.world.children.inbox as any, "maxItems"), false);
+      assert.equal(Object.hasOwn(t.world.children.inbox as any, "overflow"), false);
+    }
+    assert.deepEqual([...ARRAY_OVERFLOW_POLICIES], [
+      "evict-oldest",
+      "reject",
+      "confirm-evict-oldest",
+      "choose-victim",
+      "choose-replace",
+    ]);
+  });
+
+  it("maxItems 与 overflow 必须成对；maxItems 须正整数；overflow 须合法", () => {
+    const t = makePresenceTemplate();
+    const m = modelOf(t);
+    assert.throws(() => m.setArrayOptions("world", "inbox", { maxItems: 3 }), /必须同时提供或同时清空/);
+    assert.throws(() => m.setArrayOptions("world", "inbox", { overflow: "reject" }), /必须同时提供或同时清空/);
+    assert.throws(() => m.setArrayOptions("world", "inbox", { maxItems: 0, overflow: "reject" }), /正整数/);
+    assert.throws(() => m.setArrayOptions("world", "inbox", { maxItems: 1.5, overflow: "reject" }), /正整数/);
+    assert.throws(() => m.setArrayOptions("world", "inbox", { maxItems: -2, overflow: "reject" }), /正整数/);
+    assert.throws(() => m.setArrayOptions("world", "inbox", { maxItems: 2, overflow: "nope" }), /溢出策略/);
+    // 失败不落盘
+    assert.equal(Object.hasOwn(t.world.children.inbox as any, "maxItems"), false);
+  });
+
+  it("分类数组：内联元素结构根 / 引用类型元素结构根都认 string 末端 category", () => {
+    const t = makePresenceTemplate();
+    const m = modelOf(t);
+    m.setArrayOptions("world", "inbox", { category: true });
+    assert.equal((t.world.children.inbox as any).category, true);
+    m.setArrayOptions("world", "bag", { category: true, maxItems: 5, overflow: "choose-victim" });
+    assert.equal((t.world.children.bag as any).category, true);
+    assert.equal((t.world.children.bag as any).maxItems, 5);
+    assert.equal((t.world.children.bag as any).overflow, "choose-victim");
+    const view = m.buildRootView("world");
+    assert.equal((childAt(view, "inbox") as DeclArrayNode).category, true);
+    assert.equal((childAt(view, "bag") as DeclArrayNode).category, true);
+    // 取消分类只删 category（编辑器同时回传容量，容量保留）
+    m.setArrayOptions("world", "bag", { category: false, maxItems: 5, overflow: "choose-victim" });
+    assert.equal(Object.hasOwn(t.world.children.bag as any, "category"), false);
+    assert.equal((t.world.children.bag as any).maxItems, 5);
+    // 只给 category、不给容量 = 同时清空容量限制
+    m.setArrayOptions("world", "bag", { category: false });
+    assert.equal(Object.hasOwn(t.world.children.bag as any, "maxItems"), false);
+    assert.equal(Object.hasOwn(t.world.children.bag as any, "overflow"), false);
+  });
+
+  it("元素结构根缺 string 末端 category = 拒设分类", () => {
+    const m = modelOf(makePresenceTemplate());
+    assert.throws(() => m.setArrayOptions("world", "plain", { category: true }), /必须直接声明 string 末端 category/);
+    // 内联元素结构根同样口径（nested 元素只有 tag / entries，无 category）
+    assert.throws(() => m.setArrayOptions("world", "nested", { category: true }), /必须直接声明 string 末端 category/);
+    // 分类真值只认 true：false 只做删除，不触发元素结构校验
+    assert.doesNotThrow(() => m.setArrayOptions("world", "plain", { category: false }));
+  });
+
+  it("嵌套在数组元素结构内的数组不得注册分类", () => {
+    const m = modelOf(makePresenceTemplate());
+    assert.throws(() => m.setArrayOptions("world", "nested[*].entries", { category: true }), /不得嵌套/);
+  });
+
+  it("同根同名分类数组歧义拒绝（同路径重设放行）", () => {
+    const t = makePresenceTemplate();
+    const m = modelOf(t);
+    m.setArrayOptions("world", "left.items", { category: true });
+    assert.equal((t.world.children.left as any).children.items.category, true);
+    m.setArrayOptions("world", "left.items", { category: true }); // 同路径重设放行
+    assert.throws(() => m.setArrayOptions("world", "right.items", { category: true }), /同名歧义/);
+    assert.equal(Object.hasOwn((t.world.children.right as any).children.items, "category"), false);
+    // 不同名可以共存
+    m.setArrayOptions("world", "inbox", { category: true });
+  });
+
+  it("仅限数组节点；系统路径与引用类型元素内拒写", () => {
+    const m = modelOf(makePresenceTemplate());
+    assert.throws(() => m.setArrayOptions("world", "hp", { maxItems: 2, overflow: "reject" }), /不是已声明的结构化数组/);
+    assert.throws(() => m.setArrayOptions("world", "time.periods", { maxItems: 2, overflow: "reject" }), /框架声明|只读/);
+    assert.throws(() => m.setArrayOptions("world", "bag[*]", { maxItems: 2, overflow: "reject" }), /不是已声明的结构化数组/);
+  });
+
+  it("setTypeFieldArrayOptions：类型内只开放容量，分类明确拒绝", () => {
+    const t = makePresenceTemplate();
+    const m = modelOf(t);
+    m.setTypeFieldArrayOptions("Basket", "entries", { maxItems: 6, overflow: "choose-replace" });
+    assert.deepEqual((t.types.Basket.children as any).entries, {
+      array: { children: { value: "number" } },
+      maxItems: 6,
+      overflow: "choose-replace",
+    });
+    m.setTypeFieldArrayOptions("Basket", "entries", { maxItems: null, overflow: null });
+    assert.deepEqual((t.types.Basket.children as any).entries, { array: { children: { value: "number" } } });
+    assert.throws(() => m.setTypeFieldArrayOptions("Basket", "entries", { category: true }), /分类数组不得声明在类型/);
+    assert.throws(() => m.setTypeFieldArrayOptions("Basket", "weight", { maxItems: 2, overflow: "reject" }), /不是已声明的结构化数组/);
+    assert.throws(() => m.setTypeFieldArrayOptions("Basket", "entries", { maxItems: 2 }), /必须同时提供或同时清空/);
   });
 });

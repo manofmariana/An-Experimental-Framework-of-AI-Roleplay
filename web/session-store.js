@@ -181,6 +181,13 @@ export function createSessionStore() {
       case "transition":
         applyTransition(msg);
         break;
+      case "session_unloaded": {
+        if (state.runId === null || (msg.runId !== undefined && msg.runId !== state.runId)) break;
+        const conn = state.connection;
+        state = { ...initialState(), connection: conn };
+        emit({ type: "session_unloaded", runIdChanged: true });
+        break;
+      }
       case "connection": // transport 内部消息：{type:"connection", status: CONNECTION.*}
         state = { ...state, connection: msg.status };
         emit({ type: "connection" });

@@ -20,6 +20,7 @@
 import type { AgentKind } from "../configResolver.js";
 import type { ResolvedAgentConfig, UserSettings } from "../contracts/config.js";
 import type { Display } from "../display.js";
+import type { OverflowResolution } from "../truth/varCategory.js";
 import { systemIds, type IdPorts } from "../ports.js";
 import { RevisionConflictError, SessionSwitchedError } from "../truth/validation/errors.js";
 import type { CacheStat } from "../types.js";
@@ -92,10 +93,21 @@ export interface QueryResultMap {
 /** 自动继续（缺省）：不停任何步。 */
 const AUTO_CONTINUE: PauseOptions = { everyStep: false, beforeGm: false, afterGm: false, afterProse: false };
 
+/** 协调器外部钩子（server 层挂接；全部可选）。 */
+export interface CoordinatorHooks {
+  /**
+   * 活跃会话被卸载（删除进行中的存档前）：server 层据此广播会话已卸载。
+   * 调用时旧会话已从协调器摘除（currentRunId 已为 null）。
+   */
+  onSessionUnloaded?: (runId: string) => void;
+}
+
 export class SessionCoordinator {
   private session: GameSession | null = null;
   private stale = true;
   private queue: Promise<unknown> = Promise.resolve();
+  /** 未完成的串行命令数（含排队中与执行中）：删除进行中会话的忙碌判据之一。 */
+  private pendingCommands = 0;
   /** 暂停选项（内存态）：记住以便新会话/读档自动套用；自动继续 = 全 false。 */
   private pauseOptions: PauseOptions = AUTO_CONTINUE;
   /** 会话代际（消息身份）：每次原子替换 active session 递增（晚到结果丢弃的判据之一）。 */
@@ -112,16 +124,27 @@ export class SessionCoordinator {
   /** Transition 广播回调（server 挂接；每次提交一条）。 */
   onTransition: ((transition: SessionTransition) => void) | null = null;
 
+  /** 外部钩子（server 挂接；可整体替换或逐字段赋值）。 */
+  hooks: CoordinatorHooks = {};
+
   constructor(
     /** Display 装配（绑定 runId：WebDisplay 的流式消息身份；CLI 实现忽略该参数）。 */
     public displayFactory: (runId: string) => Display,
     private ids: IdPorts = systemIds,
     private factory: SessionFactory = productionSessionFactory,
-  ) {}
+    hooks?: CoordinatorHooks,
+  ) {
+    if (hooks !== undefined) this.hooks = hooks;
+  }
 
   /** 当前 runId（无会话为 null）。 */
   get currentRunId(): string | null {
     return this.session?.runId ?? null;
+  }
+
+  /** 是否有命令在途（LLM 运行中含步间循环、排队中的命令亦算；删除进行中会话前的忙碌闸）。 */
+  get isBusy(): boolean {
+    return this.session?.isBusy === true || this.pendingCommands > 0;
   }
 
   /** 当前 revision（无会话为 null）。 */
@@ -217,6 +240,24 @@ export class SessionCoordinator {
   }
 
   /**
+   * 卸载当前活跃会话（删除进行中的存档前调用，队列外）：忙碌时拒绝（HTTP 层映射 409
+   * SESSION_BUSY），空闲则摘除会话、递增代际并通知钩子，返回被卸载的 runId。
+   * 无活跃会话 = null（幂等，不报错）。摘除后协调器无会话，后续命令按既有规则自动新建。
+   */
+  unloadActiveSession(): string | null {
+    if (this.session === null) return null;
+    if (this.isBusy) {
+      throw new Error("LLM 运行中：请等待当前生成结束或先停止后再删除进行中的会话");
+    }
+    const oldId = this.currentRunId!;
+    this.session = null;
+    this.stale = false;
+    this.epoch += 1;
+    this.hooks.onSessionUnloaded?.(oldId);
+    return oldId;
+  }
+
+  /**
    * 玩家技能选择应答（队列外，与 stop 同层）：步在跑时队列被占，应答直接交给
    * 会话的 Display 在途请求；无活跃会话/无在途 = 抛错（controller 映射 command_error）。
    */
@@ -234,6 +275,18 @@ export class SessionCoordinator {
   /** 重连重发：把在途技能选择请求再广播一次（无在途 = no-op）。 */
   resendSkillChoice(): void {
     this.session?.resendSkillChoice();
+  }
+
+  /** 玩家溢出选择应答（队列外，与 skill_choice 同层）。 */
+  resolveOverflowChoice(choiceId: string, resolution: OverflowResolution): void {
+    const session = this.session;
+    if (session === null) throw new Error("没有活跃会话：溢出选择无落点");
+    session.resolveOverflowChoice(choiceId, resolution);
+  }
+
+  /** 重连重发：把在途溢出选择请求再广播一次（无在途 = no-op）。 */
+  resendOverflowChoice(): void {
+    this.session?.resendOverflowChoice();
   }
 
   /**
@@ -496,11 +549,14 @@ export class SessionCoordinator {
 
   /** 通用串行队列：abort/错误经 catch 自愈，错误只传给本任务的调用方。 */
   private enqueue<T>(task: () => Promise<T> | T): Promise<T> {
+    this.pendingCommands += 1;
     const next = this.queue.then(() => task());
     this.queue = next.then(
       () => undefined,
       () => undefined,
     );
-    return next;
+    return next.finally(() => {
+      this.pendingCommands -= 1;
+    });
   }
 }

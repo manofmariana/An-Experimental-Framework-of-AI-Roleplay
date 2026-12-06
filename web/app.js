@@ -1,11 +1,18 @@
 /**
  * Ofair WebUI 入口：全局应用壳 + 页签路由 + 共用 fetch 助手。
- * 「游玩」页常驻（DOM 不销毁，流式追加不中断），其余页签每次激活重渲染。
+ * 首屏是主页；「游玩」页常驻（DOM 不销毁，流式追加不中断），其余页签每次激活重渲染。
+ * 页面模块经 pageDeps 注入依赖（api/el/navigate/会话命令通道），import 期零副作用。
  * 壳提供导航、顶栏状态与内容宿主；路由只负责把页面挂进内容区。
  */
 import { createAppShell } from "./shell.js";
 import { createErrorState, createLoadingState } from "./ui/index.js";
-import { renderPlay, subscribeSessionState } from "./pages/play.js";
+import {
+  getPlaySessionState,
+  renderPlay,
+  sendSessionCommand,
+  subscribeSessionState,
+} from "./pages/play.js";
+import { renderHome } from "./pages/home.js";
 import { renderSessions } from "./pages/sessions.js";
 import { renderCharacters } from "./pages/characters.js";
 import { renderWorld } from "./pages/world.js";
@@ -39,8 +46,9 @@ export function el(tag, className, text) {
 }
 
 const renderers = {
+  home: (container) => renderHome(container, pageDeps),
   play: renderPlay,
-  sessions: renderSessions,
+  sessions: (container) => renderSessions(container, pageDeps),
   characters: renderCharacters,
   world: renderWorld,
   prompts: renderPrompts,
@@ -49,7 +57,7 @@ const renderers = {
 
 const shell = createAppShell({
   el,
-  initialPage: "play",
+  initialPage: "home",
   onNavigate: (name) => {
     void navigate(name);
   },
@@ -66,6 +74,19 @@ let routeEpoch = 0;
 export function setTopbarSlot(slots) {
   shell.setTopbarSlot(slots);
 }
+
+/** 页面依赖注入面：页面模块只吃注入依赖（import 期零副作用），壳负责把真实实现递进去。
+ *  含会话命令通道与只读会话快照——主页在游玩页尚未挂载时也能拿到真实连接态/活跃会话。 */
+const pageDeps = {
+  el,
+  api,
+  navigate,
+  setTopbarSlot,
+  sendSessionCommand,
+  getSessionState: getPlaySessionState,
+  mountModal: (node) => document.body.appendChild(node),
+  doc: globalThis.document,
+};
 
 /** 登记游玩页的顶栏插槽：当前在游玩页时立即挂载，否则等切回游玩页恢复。 */
 export function setPlayTopbarSlot(slots) {
@@ -117,4 +138,4 @@ export async function navigate(name) {
 
 (document.getElementById("app") ?? document.body).appendChild(shell.root);
 subscribeSessionState((state) => shell.updateSessionStatus(state));
-void navigate("play");
+void navigate("home");

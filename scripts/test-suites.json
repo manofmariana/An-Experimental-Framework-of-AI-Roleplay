@@ -58,7 +58,10 @@
     "test/webShell.test.ts",
     "test/webPlayLayout.test.ts",
     "test/webResizer.test.ts",
-    "test/webVarCanvas.test.ts"
+    "test/webVarCanvas.test.ts",
+    "test/llmProtocols.test.ts",
+    "test/webOverflowPanel.test.ts",
+    "test/webSessionsHome.test.ts"
   ],
   "contract": [
     "test/template.test.ts",

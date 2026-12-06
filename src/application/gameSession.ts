@@ -31,10 +31,10 @@ import {
   type LLMConfig,
 } from "../config.js";
 import type { UserSettings } from "../contracts/config.js";
-import type { Display, SkillChoiceRequest } from "../display.js";
+import type { Display, OverflowChoiceRequest, SkillChoiceRequest } from "../display.js";
+import type { OverflowResolution } from "../truth/varCategory.js";
 import { readCacheStats } from "../llm/cacheStats.js";
-import { LLMAbortedError } from "../llm/chatPort.js";
-import { OpenAIChatAdapter } from "../llm/openaiChatAdapter.js";
+import { LLMAbortedError, type ConfigurableChatPort } from "../llm/chatPort.js";
 import type { DicePort } from "../ports.js";
 import {
   deriveNext,
@@ -206,8 +206,8 @@ export interface GameSessionDeps {
   incidentConfig: IncidentConfig;
   repo: GenerationRepository;
   revision: number;
-  /** 各 agent kind 的 OpenAI adapter（注入 fake 的 kind 无此项）：applyResolvedConfig 热更新目标。 */
-  adapters: Partial<Record<AgentKind, OpenAIChatAdapter>>;
+  /** 各 agent kind 的多协议 adapter（注入 fake 的 kind 无此项）：applyResolvedConfig 热更新目标。 */
+  adapters: Partial<Record<AgentKind, ConfigurableChatPort>>;
   display?: Display;
 }
 export class GameSession {
@@ -234,8 +234,8 @@ export class GameSession {
   private readonly display: Display | undefined;
   /** 提交执行器（唯一提交入口；写盘路径全部经它，见 commitGeneration/commitTruth）。 */
   private readonly executor: CommitExecutor;
-  /** 各 agent kind 的 OpenAI adapter（装配时建立，注入 fake 的 kind 无此项）：配置事务保存后经 applyResolvedConfig 热更新。 */
-  private readonly adapters: Partial<Record<AgentKind, OpenAIChatAdapter>>;
+  /** 各 agent kind 的多协议 adapter（装配时建立，注入 fake 的 kind 无此项）：配置事务保存后经 applyResolvedConfig 热更新。 */
+  private readonly adapters: Partial<Record<AgentKind, ConfigurableChatPort>>;
 
   /**
    * 注入式构造：依赖全部由 sessionFactory 组装。
@@ -309,7 +309,7 @@ export class GameSession {
   /**
    * 热应用已解析配置（配置事务的唯一热更新入口；由 configService 事务在保存成功后
    * 经 SessionCoordinator.applyResolvedConfig 转发——**同一份 resolved 对象**，会话不再
-   * 自读配置文件）：各 OpenAI adapter 原地换配置（在途调用不受影响；注入 fake 的 kind
+   * 自读配置文件）：各 agent adapter 原地换配置（在途调用不受影响；注入 fake 的 kind
    * 无 adapter，跳过），滑窗/GM 间隔立即生效（settings 缺省字段回落默认值）。
    */
   applyResolvedConfig(configs: Record<AgentKind, LLMConfig>, settings: UserSettings): void {
@@ -1987,6 +1987,30 @@ export class GameSession {
   resendSkillChoice(): void {
     if (this.display === undefined || !("resendSkillChoice" in this.display)) return;
     (this.display as unknown as { resendSkillChoice(): void }).resendSkillChoice();
+  }
+
+  /** 玩家溢出选择应答（controller 队列外调用；交给 Display 的在途请求收口）。 */
+  resolveOverflowChoice(choiceId: string, resolution: OverflowResolution): void {
+    if (this.display?.resolveOverflowChoice === undefined) {
+      throw new Error("当前界面不支持溢出选择应答");
+    }
+    this.display.resolveOverflowChoice(choiceId, resolution);
+  }
+
+  /** 重连重发用：当前在途玩家溢出选择（无 = null）。 */
+  pendingOverflowChoice(): { requestId: string; request: OverflowChoiceRequest } | null {
+    if (this.display === undefined || !("pendingOverflowChoice" in this.display)) return null;
+    return (
+      this.display as unknown as {
+        pendingOverflowChoice(): { requestId: string; request: OverflowChoiceRequest } | null;
+      }
+    ).pendingOverflowChoice();
+  }
+
+  /** 重连重发：把在途玩家溢出选择请求再广播一次（无在途 = no-op）。 */
+  resendOverflowChoice(): void {
+    if (this.display === undefined || !("resendOverflowChoice" in this.display)) return;
+    (this.display as unknown as { resendOverflowChoice(): void }).resendOverflowChoice();
   }
 
   /** 当前存档 revision（SessionCoordinator 的 baseRevision 乐观并发校验基准）。 */

@@ -7,10 +7,66 @@
  * 与服务端 D3 路由对齐：worlds/characters 域均已支持 ?set=（resolveWorldDir）。
  * 与 Session 的 runId/revision 身份分离（那是会话域，这是资源域）。
  *
+ * 另含跨页记忆的世界包选择助手（PACK_SELECTION_KEY / loadSelectedWorldSet /
+ * saveSelectedWorldSet）：世界 / 角色 / 提示词三页共享同一包基线，切页不跳回默认包。
+ *
  * 纯 ESM、零 DOM 零网络（node:test 可直接 import；resource-context.d.ts 供 TS 测试）。
  */
 
 export const DEFAULT_USERNAME = "default_user";
+
+/** 跨页记忆的世界包选择键（作者三页共用同一基线包）。 */
+export const PACK_SELECTION_KEY = "ofair.selectedWorldSet";
+
+/** storage 解析：显式传入即用（null = 不持久化），缺省回落 globalThis.localStorage（访问即抛则 null）。 */
+function resolveStorage(storage) {
+  if (storage !== undefined) return storage ?? null;
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 读取记忆的世界包：storage 里的选择命中 availableSets 才采用，否则回落 fallback
+ * （fallback 不在列表内时再回落 availableSets[0]）；storage 不可用 / 内容非法时静默回落。
+ *
+ * @param {readonly string[]} availableSets 当前可用世界包（顺序 = 服务端列表序）
+ * @param {string} [fallback] 记忆缺失时的首选项（通常 = 列表首项）
+ * @param {object|null} [storage] 持久化桩（缺省 globalThis.localStorage）
+ * @returns {string|null} 命中列表的包 id；列表为空 = null
+ */
+export function loadSelectedWorldSet(availableSets, fallback, storage) {
+  const list = Array.isArray(availableSets)
+    ? availableSets.filter((value) => typeof value === "string" && value !== "")
+    : [];
+  if (list.length === 0) return null;
+  let stored = null;
+  try {
+    stored = resolveStorage(storage)?.getItem?.(PACK_SELECTION_KEY) ?? null;
+  } catch {
+    stored = null; // 存储不可读：静默回落
+  }
+  if (typeof stored === "string" && list.includes(stored)) return stored;
+  if (typeof fallback === "string" && list.includes(fallback)) return fallback;
+  return list[0] ?? null;
+}
+
+/**
+ * 记住世界包选择：非空字符串才写入（storage 不可写 / 抛错一律静默）。
+ *
+ * @param {string} worldSetId 选中的世界包 id
+ * @param {object|null} [storage] 持久化桩（缺省 globalThis.localStorage）
+ */
+export function saveSelectedWorldSet(worldSetId, storage) {
+  if (typeof worldSetId !== "string" || worldSetId.trim() === "") return;
+  try {
+    resolveStorage(storage)?.setItem?.(PACK_SELECTION_KEY, worldSetId);
+  } catch {
+    /* 存储不可写：静默容错，选择仅本次页内有效 */
+  }
+}
 
 /**
  * @param {object} identity

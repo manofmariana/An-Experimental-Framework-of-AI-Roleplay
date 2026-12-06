@@ -20,6 +20,15 @@ export type ClientCommandPayload =
   | { type: "pause_options"; options: PauseOptionsPayload }
   | { type: "stop" }
   | { type: "skill_choice"; round: number; choice: string | null }
+  | {
+      type: "overflow_choice";
+      choiceId: string;
+      resolution:
+        | { kind: "confirm" }
+        | { kind: "evict"; index: number }
+        | { kind: "replace"; index: number }
+        | { kind: "skip" };
+    }
   | { type: "upgrade_generate"; seq: number; round: number; rounds: unknown }
   | { type: "upgrade_choose"; seq: number; round: number; rounds: unknown }
   | { type: "upgrade_apply"; seq: number; dialogue: unknown }
@@ -46,6 +55,8 @@ export interface ProtocolDeps {
   store: ProtocolStoreLike;
   onStreaming?: (msg: Record<string, unknown>) => void;
   onSkillChoice?: (msg: Record<string, unknown>) => void;
+  onOverflowChoice?: (msg: Record<string, unknown>) => void;
+  onSessionUnloaded?: (msg: Record<string, unknown>) => void;
   onUncorrelated?: (msg: Record<string, unknown>) => void;
 }
 

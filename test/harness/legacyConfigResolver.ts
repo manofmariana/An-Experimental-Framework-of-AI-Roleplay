@@ -37,6 +37,8 @@ export function resolveAgentConfigs(
       baseURL: override.base_url ?? topBase,
       model: override.model ?? topModel,
       jsonMode: override.json_mode ?? topJsonMode,
+      // 旧配置恒为 OpenAI 兼容协议（新增 protocol 字段的显式缺省，不改动解析值）
+      protocol: "openai",
       // exactOptionalPropertyTypes：缺省不显式赋 undefined，用条件展开
       ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
     };

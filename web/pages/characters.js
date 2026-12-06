@@ -9,7 +9,7 @@
  * 表单基线，不整页重渲、不丢滚动位置与焦点。
  */
 import { api, el, setTopbarSlot } from "../app.js";
-import { createResourceContext } from "../resource-context.js";
+import { createResourceContext, loadSelectedWorldSet, saveSelectedWorldSet } from "../resource-context.js";
 import {
   createBadge,
   createButton,
@@ -121,6 +121,7 @@ export async function renderCharacters(root) {
     options: [],
     ariaLabel: "选择世界包",
     onChange: (value) => {
+      saveSelectedWorldSet(value);
       void selectSet(value);
     },
   });
@@ -282,7 +283,7 @@ export async function renderCharacters(root) {
     installTopbar();
     stateHost.textContent = "";
     setPageMode("workbench");
-    await selectSet(sets[0]);
+    await selectSet(loadSelectedWorldSet(sets, sets[0]) ?? sets[0]);
   }
 
   /** 页级错误态（可重试）。 */

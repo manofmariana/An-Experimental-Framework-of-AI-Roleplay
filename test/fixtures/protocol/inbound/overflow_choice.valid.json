@@ -1,0 +1,8 @@
+{
+  "type": "overflow_choice",
+  "choiceId": "run-1:ovf:1",
+  "resolution": {
+    "kind": "evict",
+    "index": 1
+  }
+}

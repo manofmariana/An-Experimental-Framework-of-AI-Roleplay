@@ -17,6 +17,7 @@ import {
   RevisionConflictError,
   SessionSwitchedError,
 } from "../truth/validation/errors.js";
+import type { OverflowResolution } from "../truth/varCategory.js";
 import type {
   CommandErrorMessage,
   CommandResultMessage,
@@ -24,6 +25,15 @@ import type {
   SnapshotMessage,
 } from "./ws-protocol.js";
 import type { WsTransport } from "./ws-transport.js";
+
+/**
+ * 应用层溢出选择接线（GameSession/SessionCoordinator 提供后自动生效）。
+ * 未接线时 overflow_choice 命令回复明确错误，重连补发为 no-op——不阻断其他命令。
+ */
+interface OverflowChoiceBridge {
+  resolveOverflowChoice?(choiceId: string, resolution: OverflowResolution): void;
+  resendOverflowChoice?(): void;
+}
 
 export class WsController {
   constructor(
@@ -35,9 +45,20 @@ export class WsController {
   onConnect(ws: WebSocket): void {
     if (this.coordinator.currentRunId !== null) {
       this.transport.send(ws, this.snapshotMessage());
-      // 在途玩家技能选择：重连后补发请求（否则该步会一直等一个没人看见的问题）
+      // 在途玩家交互：重连后补发请求（否则该步会一直等一个没人看见的问题）
       this.coordinator.resendSkillChoice();
+      this.overflowBridge.resendOverflowChoice?.();
     }
+  }
+
+  /** 应用层溢出选择接线（未接线时见 OverflowChoiceBridge 注释）。 */
+  private get overflowBridge(): OverflowChoiceBridge {
+    return this.coordinator as unknown as OverflowChoiceBridge;
+  }
+
+  /** 活跃会话被删除：向全体客户端广播（前端清回无会话态）。 */
+  broadcastSessionUnloaded(runId: string): void {
+    this.transport.broadcast({ type: "session_unloaded", runId });
   }
 
   /** 入站文本帧：协议解析 → 命令分发；两层错误都回 command_error。 */
@@ -186,6 +207,17 @@ export class WsController {
         coordinator.resolveSkillChoice(cmd.round, cmd.choice);
         this.sendResult(ws, cmd);
         return;
+      case "overflow_choice": {
+        // 队列外应答（同 skill_choice）：choiceId 是溢出选择请求 ID，requestId 仍属命令追踪
+        this.checkRunIdentity(cmd.runId);
+        const bridge = this.overflowBridge;
+        if (bridge.resolveOverflowChoice === undefined) {
+          throw new Error("当前会话不支持溢出选择应答");
+        }
+        bridge.resolveOverflowChoice(cmd.choiceId, cmd.resolution);
+        this.sendResult(ws, cmd);
+        return;
+      }
       case "upgrade_generate": {
         this.checkRunIdentity(cmd.runId);
         const data = await coordinator.execute({ type: "upgrade_generate", seq: cmd.seq, round: cmd.round, rounds: cmd.rounds, ...base });

@@ -212,7 +212,7 @@ function byClassAll(root: FakeEl, token: string): FakeEl[] {
 
 function navButtons(root: FakeEl): FakeEl[] {
   const buttons = byClassAll(root, "shell-nav-item");
-  assert.equal(buttons.length, 6, "六个页签导航按钮");
+  assert.equal(buttons.length, 6, "工作区六个页签导航按钮");
   return buttons;
 }
 
@@ -327,7 +327,7 @@ describe("deriveShellStatus", () => {
 // ---------------------------------------------------------------------------
 
 describe("NAV_ITEMS", () => {
-  it("六项顺序、短标、图标与折叠键固定", () => {
+  it("工作区六项顺序、短标、图标与折叠键固定（主页 home 在上一级不列入侧栏）", () => {
     assert.equal(NAV_COLLAPSED_KEY, "ofair.navCollapsed");
     assert.equal(NAV_ITEMS.length, 6);
     assert.deepEqual(
@@ -350,7 +350,7 @@ describe("NAV_ITEMS", () => {
 });
 
 describe("NAV_GROUPS", () => {
-  it("三段分组固定：游玩 / 创作 / 系统", () => {
+  it("工作区三段分组固定：游玩 / 创作 / 系统", () => {
     assert.equal(Object.isFrozen(NAV_GROUPS), true);
     assert.deepEqual(
       NAV_GROUPS.map((group) => [group.id, group.label, [...group.items]]),
@@ -465,7 +465,7 @@ describe("createAppShell 结构", () => {
     assert.ok(byClass(root, "shell-brand-short"));
   });
 
-  it("六个导航项按分组顺序带线性图标、短标、完整标题与 title", () => {
+  it("六个工作区导航项按分组顺序带线性图标、短标、完整标题与 title，侧栏顶部设独立返回主菜单钮", () => {
     const { shell } = createShell();
     const root = shell.root as FakeEl;
     const buttons = navButtons(root);
@@ -490,9 +490,16 @@ describe("createAppShell 结构", () => {
       assert.equal(icon.getAttribute("data-icon"), item.icon);
       assert.equal(icon.getAttribute("aria-hidden"), "true");
     }
+
+    const backHome = byClass(root, "shell-back-home");
+    assert.equal(backHome.tag, "button");
+    assert.equal(backHome.getAttribute("data-action"), "back-home");
+    assert.equal(backHome.getAttribute("aria-label"), "返回主菜单");
+    assert.equal(byClass(backHome, "shell-nav-icon").getAttribute("data-icon"), "home");
+    assert.equal(byClass(backHome, "shell-nav-label").textContent, "返回主菜单");
   });
 
-  it("侧栏按 NAV_GROUPS 渲染分组容器与弱标题", () => {
+  it("侧栏按 NAV_GROUPS 渲染三组工作区容器与弱标题", () => {
     const { shell } = createShell();
     const root = shell.root as FakeEl;
     const groups = byClassAll(root, "shell-nav-group");
@@ -531,7 +538,7 @@ describe("createAppShell 结构", () => {
     assert.equal(byClassAll(root, "shell-nav-group").length, 1);
   });
 
-  it("顶栏含菜单按钮、页标题、连接圆点、会话文本与运行态徽章", () => {
+  it("顶栏含菜单按钮、主界面品牌、页标题、连接圆点、会话文本与运行态徽章", () => {
     const { shell } = createShell();
     const root = shell.root as FakeEl;
 
@@ -540,7 +547,8 @@ describe("createAppShell 结构", () => {
     assert.equal(menuBtn.getAttribute("aria-label"), "打开导航");
     assert.equal(menuBtn.getAttribute("aria-expanded"), "false");
 
-    assert.equal(byClass(root, "shell-page-title").textContent, "游玩");
+    assert.equal(byClass(root, "shell-home-brand").textContent, "Ofair");
+    assert.equal(byClass(root, "shell-page-title").textContent, "主菜单");
     assert.equal(byClass(root, "shell-run-text").textContent, "未开始会话");
 
     const dot = byClass(root, "shell-conn-dot");
@@ -574,22 +582,25 @@ describe("createAppShell 结构", () => {
 });
 
 describe("createAppShell 激活页", () => {
-  it("默认激活 play：高亮、aria-current、content-play 与标题", () => {
+  it("默认激活 home 主菜单态：挂 is-home、工作区无高亮项、无 content-play", () => {
     const { shell } = createShell();
     const root = shell.root as FakeEl;
 
-    const play = buttonFor(root, "play");
-    assert.equal(play.classList.contains("active"), true);
-    assert.equal(play.getAttribute("aria-current"), "page");
-    assert.equal((shell.content as FakeEl).classList.contains("content-play"), true);
-    assert.equal(byClass(root, "shell-page-title").textContent, "游玩");
+    assert.equal(root.classList.contains("is-home"), true);
+    for (const button of navButtons(root)) {
+      assert.equal(button.classList.contains("active"), false);
+      assert.equal(button.getAttribute("aria-current"), null);
+    }
+    assert.equal((shell.content as FakeEl).classList.contains("content-play"), false);
+    assert.equal(byClass(root, "shell-page-title").textContent, "主菜单");
   });
 
-  it("切页移动激活态与 aria-current，并同步标题", () => {
+  it("进入工作区页签退出 is-home，移动激活态与 aria-current，并同步标题", () => {
     const { shell } = createShell();
     const root = shell.root as FakeEl;
 
     shell.setActivePage("world");
+    assert.equal(root.classList.contains("is-home"), false);
     const play = buttonFor(root, "play");
     const world = buttonFor(root, "world");
     assert.equal(play.classList.contains("active"), false);
@@ -598,6 +609,22 @@ describe("createAppShell 激活页", () => {
     assert.equal(world.getAttribute("aria-current"), "page");
     assert.equal(byClass(root, "shell-page-title").textContent, "世界");
     assert.equal(shell.getState().activePage, "world");
+  });
+
+  it("点击侧栏「返回主菜单」回到 home 主界面、触发 onNavigate 并收起抽屉", () => {
+    const { shell, navigations } = createShell();
+    const root = shell.root as FakeEl;
+
+    shell.setActivePage("play");
+    shell.setDrawerOpen(true);
+    assert.equal(root.classList.contains("is-home"), false);
+
+    byClass(root, "shell-back-home").onclick?.();
+    assert.deepEqual(navigations, ["home"]);
+    assert.equal(root.classList.contains("is-home"), true);
+    assert.equal(root.classList.contains("is-drawer-open"), false);
+    assert.equal(byClass(root, "shell-backdrop").hidden, true);
+    assert.equal(buttonFor(root, "play").classList.contains("active"), false);
   });
 
   it("content-play 只属于 play 页", () => {
@@ -1007,6 +1034,13 @@ describe("createAppShell 主题", () => {
     assert.equal(byClass(themeBtn, "shell-theme-icon").children[0]?.getAttribute("data-icon"), "moon");
     assert.equal(byClass(themeBtn, "shell-theme-icon").children.length, 1, "图标随主题替换而非叠加");
     assert.deepEqual(storage.writes[1], { key: THEME_STORAGE_KEY, value: "light" });
+
+    // 主界面顶栏主题钮与侧栏主题钮同步
+    const topbarThemeBtn = byClass(root, "shell-topbar-theme-btn");
+    topbarThemeBtn.onclick?.();
+    assert.equal(shell.getState().theme, "dark");
+    assert.equal(byClass(topbarThemeBtn, "shell-topbar-theme-icon").children[0]?.getAttribute("data-icon"), "sun");
+    assert.equal(byClass(themeBtn, "shell-theme-icon").children[0]?.getAttribute("data-icon"), "sun");
   });
 
   it("setTheme 只接受 light / dark，非法值零副作用", () => {

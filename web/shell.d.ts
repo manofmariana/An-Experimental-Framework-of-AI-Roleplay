@@ -30,10 +30,10 @@ export const THEME_STORAGE_KEY: string;
 /** 主题取值域：亮色 / 暗色。 */
 export type ThemeMode = "light" | "dark";
 
-/** 六页签单一出处（冻结数组，顺序即导航顺序）。 */
+/** 工作区六页签单一出处（冻结数组，主页 home 作为上一级主菜单不列入工作区侧栏页签）。 */
 export const NAV_ITEMS: ReadonlyArray<NavItem>;
 
-/** 导航分组单一出处（冻结数组，组内 items 引用 NAV_ITEMS 的 id）。 */
+/** 工作区导航分组单一出处（冻结数组，组内 items 引用 NAV_ITEMS 的 id）。 */
 export const NAV_GROUPS: ReadonlyArray<NavGroup>;
 
 export type ConnectionTone = "success" | "warning" | "danger";

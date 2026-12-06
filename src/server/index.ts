@@ -73,6 +73,7 @@ export function startServer(options?: StartServerOptions): http.Server {
   coordinator.onTransition = (transition) => transport.broadcast(transition);
 
   const controller = new WsController(coordinator, transport);
+  coordinator.hooks.onSessionUnloaded = (runId) => controller.broadcastSessionUnloaded(runId);
   transport.onConnect = (ws) => controller.onConnect(ws);
   transport.onMessage = (raw, ws) => controller.onMessage(raw, ws);
 

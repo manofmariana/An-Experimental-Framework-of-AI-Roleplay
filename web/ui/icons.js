@@ -9,6 +9,11 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** 图标名 → 形状描述（tag 为 SVG 元素名，attrs 为属性表）。 */
 const ICONS = Object.freeze({
+  home: Object.freeze([
+    { tag: "path", attrs: { d: "M3.5 11.5L12 4l8.5 7.5" } },
+    { tag: "path", attrs: { d: "M5.5 10.5v9h13v-9" } },
+    { tag: "path", attrs: { d: "M9.5 19.5v-5.5h5v5.5" } },
+  ]),
   play: Object.freeze([{ tag: "path", attrs: { d: "M9 5.5L19 12L9 18.5Z" } }]),
   sessions: Object.freeze([
     { tag: "rect", attrs: { x: "3.5", y: "4.5", width: "17", height: "15", rx: "2.5" } },

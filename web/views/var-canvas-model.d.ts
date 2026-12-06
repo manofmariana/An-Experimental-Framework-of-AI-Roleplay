@@ -49,6 +49,18 @@ export interface CanvasNode {
   mapElementKind: MapElementKind | null;
   /** 字典封闭键表（声明序；开放动态任意键 = null）。 */
   mapKeys: string[] | null;
+  /** 必须有（required 声明；仅底层声明信息，画布不提供切换入口）。 */
+  required: boolean;
+  /** 结构化数组注册为分类（category）。 */
+  arrayCategory: boolean;
+  /** 结构化数组容量上限（null = 不限）。 */
+  arrayMaxItems: number | null;
+  /** 结构化数组容量溢出策略（null = 未声明容量）。 */
+  arrayOverflow: string | null;
+  /** 可编辑数组分类与容量（结构化数组节点且非系统）。 */
+  canEditArrayOptions: boolean;
+  /** 可切换分类（世界 / 角色根内非嵌套结构化数组）。 */
+  canToggleArrayCategory: boolean;
   /** 引用类型数组 / 字典 → 可跳转的类型名；其余为 null。 */
   jumpType: string | null;
   derived: boolean;
@@ -162,6 +174,13 @@ export interface MoveOptions {
   includeSubtree?: boolean;
 }
 
+/** 结构化数组分类与容量选项（maxItems / overflow 必须成对给出或同时清空）。 */
+export interface CanvasArrayOptions {
+  category?: boolean;
+  maxItems?: number | null;
+  overflow?: string | null;
+}
+
 export interface VarCanvasModel {
   listViews(): { id: string; label: string }[];
   getView(): string;
@@ -184,6 +203,8 @@ export interface VarCanvasModel {
   inspectTypeChange(nodeId: string): TypeChangeReport;
   changeNodeType(nodeId: string, spec: NodeSpec): void;
   updateMapKeys(nodeId: string, keys: string[] | null): void;
+  /** 结构化数组的分类与容量编辑（类型内只开放容量）。 */
+  setArrayOptions(nodeId: string, opts: CanvasArrayOptions): void;
   addType(name: string): void;
   deleteType(typeName: string): void;
   setFormula(nodeId: string, formula: FormulaSpec | null): void;

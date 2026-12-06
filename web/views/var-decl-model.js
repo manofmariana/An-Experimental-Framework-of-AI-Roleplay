@@ -52,10 +52,24 @@
  *   绑定的 formula = 只读，编辑/清空一律拒并提示到 JSON 直编）；
  * - setTypeDeclFormula：类型声明内末端 formula 编辑/清空（binds/base 以类型根为
  *   基准校验与展示，get_buffs 的 sources 指向属主根故不做类型内解析否决；引用类型
- *   数组元素内的末端不开放，到其类型上编辑；含 scan 绑定的 formula 同样只读拒写）。
+ *   数组元素内的末端不开放，到其类型上编辑；含 scan 绑定的 formula 同样只读拒写）；
+ * - setDeclRequired / setTypeFieldRequired：存在性（required）开关（系统节点与根节点
+ *   拒写；字符串简写升为完整形，取消时无 formula 可回简写）；
+ * - setArrayOptions / setTypeFieldArrayOptions：结构化数组的分类（category）与容量
+ *   （maxItems + overflow 成对）编辑（分类仅限根内非嵌套数组，元素结构根须直接声明
+ *   string 末端 category 且同根同名分类数组唯一；类型内只开放容量）。
  */
 
 export const VALUE_TYPES = ["number", "string", "boolean", "number_list", "string_list", "tag_list"];
+
+/** 结构化数组容量溢出策略封闭集（与服务端模板契约一致，顺序即编辑器下拉顺序）。 */
+export const ARRAY_OVERFLOW_POLICIES = [
+  "evict-oldest",
+  "reject",
+  "confirm-evict-oldest",
+  "choose-victim",
+  "choose-replace",
+];
 
 /** 模板容器子键保留名（与服务端模板契约一致；character 根 tags 为契约豁免）。 */
 const RESERVED_NAMES = new Set(["value", "tags", "formula"]);
@@ -137,27 +151,57 @@ function isMapNavSegment(seg, info) {
 /**
  * 原始声明节点判别：末端（简写/完整形）/ 容器 / 结构化数组 / 键值映射；不可判别 = null。
  * 数组/映射元素 = {type} 引用类型（elementType）或 {children} 内联结构（elementChildren）；
- * 映射另带封闭键表 keys（声明序；开放动态 = null）。
+ * 映射另带封闭键表 keys（声明序；开放动态 = null）；结构化数组另带分类与容量
+ * （category / maxItems / overflow，未声明为 false / null）。
+ * 所有对象声明同步读出存在性 required（字符串简写恒为 false）。
  */
 export function classifyRawDecl(raw) {
   if (typeof raw === "string") {
-    return VALUE_TYPES.includes(raw) ? { kind: "terminal", valueType: raw, formula: undefined } : null;
+    return VALUE_TYPES.includes(raw)
+      ? { kind: "terminal", valueType: raw, formula: undefined, required: false }
+      : null;
   }
   if (!isPlainObject(raw)) return null;
+  const required = raw.required === true;
   if (isPlainObject(raw.array)) {
-    if (typeof raw.array.type === "string") return { kind: "array", elementType: raw.array.type, elementChildren: undefined };
-    if (isPlainObject(raw.array.children)) return { kind: "array", elementType: undefined, elementChildren: raw.array.children };
+    const options = {
+      category: raw.category === true,
+      maxItems: typeof raw.maxItems === "number" ? raw.maxItems : null,
+      overflow: typeof raw.overflow === "string" ? raw.overflow : null,
+    };
+    if (typeof raw.array.type === "string") {
+      return {
+        kind: "array",
+        elementType: raw.array.type,
+        elementChildren: undefined,
+        required,
+        ...options,
+      };
+    }
+    if (isPlainObject(raw.array.children)) {
+      return {
+        kind: "array",
+        elementType: undefined,
+        elementChildren: raw.array.children,
+        required,
+        ...options,
+      };
+    }
     return null;
   }
   if (isPlainObject(raw.map)) {
     const keys = Array.isArray(raw.map.keys) ? [...raw.map.keys] : null;
-    if (typeof raw.map.type === "string") return { kind: "map", elementType: raw.map.type, elementChildren: undefined, keys };
-    if (isPlainObject(raw.map.children)) return { kind: "map", elementType: undefined, elementChildren: raw.map.children, keys };
+    if (typeof raw.map.type === "string") {
+      return { kind: "map", elementType: raw.map.type, elementChildren: undefined, keys, required };
+    }
+    if (isPlainObject(raw.map.children)) {
+      return { kind: "map", elementType: undefined, elementChildren: raw.map.children, keys, required };
+    }
     return null;
   }
-  if (isPlainObject(raw.children)) return { kind: "container", children: raw.children };
+  if (isPlainObject(raw.children)) return { kind: "container", children: raw.children, required };
   if (typeof raw.valueType === "string" && VALUE_TYPES.includes(raw.valueType)) {
-    return { kind: "terminal", valueType: raw.valueType, formula: raw.formula };
+    return { kind: "terminal", valueType: raw.valueType, formula: raw.formula, required };
   }
   return null;
 }
@@ -575,8 +619,10 @@ export function createVarDeclModel({ template, framework }) {
   function typeDeclNodeAt(typeName, path) {
     const segs = splitVarPath(path);
     if (segs.length === 0) throw new Error("字段路径为空");
-    const children = typeDeclContainerAt(typeName, segs.slice(0, -1).join("."));
-    const key = segs[segs.length - 1];
+    const dot = path.lastIndexOf(".");
+    // 父容器路径保留 `[*]` / `[数字]` 下标语法（末段拼接会把下标拆成裸 `*` 段）
+    const children = typeDeclContainerAt(typeName, dot < 0 ? "" : path.slice(0, dot));
+    const key = dot < 0 ? path : path.slice(dot + 1);
     const raw = children[key];
     const info = raw === undefined ? null : classifyRawDecl(raw);
     if (info === null) throw new Error(`类型 "${typeName}" 路径 "${path}" 不可解析`);
@@ -645,6 +691,7 @@ export function createVarDeclModel({ template, framework }) {
         valueType: info.valueType,
         derived,
         formula: derived ? formulaViewOf(info.formula) : null,
+        required: info.required === true,
         canDelete: canDelete && !system,
         system,
       };
@@ -653,6 +700,10 @@ export function createVarDeclModel({ template, framework }) {
       const node = {
         key, path, kind: "declArray",
         elementType: info.elementType ?? null,
+        required: info.required === true,
+        category: info.category === true,
+        maxItems: info.maxItems ?? null,
+        overflow: info.overflow ?? null,
         canDelete: canDelete && !system,
         system,
       };
@@ -668,6 +719,7 @@ export function createVarDeclModel({ template, framework }) {
         key, path, kind: "declMap",
         elementType: info.elementType ?? null,
         keys: mapKeysOf(info),
+        required: info.required === true,
         canDelete: canDelete && !system,
         system,
       };
@@ -683,6 +735,7 @@ export function createVarDeclModel({ template, framework }) {
       children: Object.entries(info.children).map(([childKey, childRaw]) =>
         buildNode(childKey, path === "" ? childKey : `${path}.${childKey}`, childRaw, true, system),
       ),
+      required: info.required === true,
       canDelete: canDelete && !system,
       system,
     };
@@ -739,6 +792,124 @@ export function createVarDeclModel({ template, framework }) {
     if (!isPlainObject(original) || original.required !== true) return rawDecl;
     if (typeof rawDecl === "string") return { valueType: rawDecl, required: true };
     return { ...rawDecl, required: true };
+  }
+
+  /**
+   * 存在性写回：true 落 required: true（字符串简写升为 {valueType, required}）；
+   * false 摘键——完整形仅剩 valueType 时回字符串简写，保持模板清晰。
+   */
+  function writeRequiredFlag(rawDecl, required) {
+    if (required === true) {
+      if (typeof rawDecl === "string") return { valueType: rawDecl, required: true };
+      if (isPlainObject(rawDecl)) {
+        rawDecl.required = true;
+        return rawDecl;
+      }
+      throw new Error("声明节点形态不可判别");
+    }
+    if (!isPlainObject(rawDecl)) return rawDecl;
+    delete rawDecl.required;
+    const keys = Object.keys(rawDecl);
+    if (keys.length === 1 && keys[0] === "valueType" && VALUE_TYPES.includes(rawDecl.valueType)) {
+      return rawDecl.valueType;
+    }
+    return rawDecl;
+  }
+
+  /** 结构化数组的元素结构根子键表（引用类型查类型区，内联元素结构查自身；不可解析 = null）。 */
+  function arrayElementChildrenOf(info) {
+    if (info.elementType !== undefined) return typeChildren(info.elementType);
+    return isPlainObject(info.elementChildren) ? info.elementChildren : null;
+  }
+
+  /**
+   * 数组容量选项校验：maxItems 与 overflow 必须同时给出或同时清空
+   * （两者皆 null/undefined = 清空容量限制）；返回 null = 清空，否则 = 待写入的一对值。
+   */
+  function validateArrayOptions(opts) {
+    if (!isPlainObject(opts)) throw new Error("数组分类与容量选项须为对象");
+    const hasMax = opts.maxItems !== null && opts.maxItems !== undefined;
+    const hasOverflow = opts.overflow !== null && opts.overflow !== undefined;
+    if (hasMax !== hasOverflow) {
+      throw new Error("数组容量 maxItems 与 overflow 必须同时提供或同时清空");
+    }
+    if (!hasMax) return null;
+    if (typeof opts.maxItems !== "number" || !Number.isInteger(opts.maxItems) || opts.maxItems <= 0) {
+      throw new Error(`容量上限 maxItems 须为正整数（收到 ${String(opts.maxItems)}）`);
+    }
+    if (typeof opts.overflow !== "string" || !ARRAY_OVERFLOW_POLICIES.includes(opts.overflow)) {
+      throw new Error(`溢出策略 overflow 须为 ${ARRAY_OVERFLOW_POLICIES.join(" / ")} 之一`);
+    }
+    return { maxItems: opts.maxItems, overflow: opts.overflow };
+  }
+
+  /** 容量写回：null = maxItems / overflow 两键都摘，否则成对落声明。 */
+  function writeArrayCapacity(rawDecl, capacity) {
+    if (capacity === null) {
+      delete rawDecl.maxItems;
+      delete rawDecl.overflow;
+      return;
+    }
+    rawDecl.maxItems = capacity.maxItems;
+    rawDecl.overflow = capacity.overflow;
+  }
+
+  /** 分类数组的元素结构根必须直接声明 string 末端 category（引用类型查类型声明，内联查自身）。 */
+  function assertCategoryElementRoot(info, at) {
+    const children = arrayElementChildrenOf(info);
+    const categoryRaw = children === null ? undefined : children["category"];
+    const categoryInfo = categoryRaw === undefined ? null : classifyRawDecl(categoryRaw);
+    if (categoryInfo === null || categoryInfo.kind !== "terminal" || categoryInfo.valueType !== "string") {
+      throw new Error(`分类数组的元素结构根必须直接声明 string 末端 category（${at}）`);
+    }
+  }
+
+  /**
+   * 根内全部已登记分类数组（分类名 = 声明路径末段；引用类型与内联元素结构内的数组一并
+   * 收集，元素结构内的分类数组在服务端拒装，同名歧义判定仍然覆盖）。
+   */
+  function collectCategoryArrayPaths(root) {
+    const types = rawTypes();
+    const out = [];
+    const walk = (raw, path, seenTypes) => {
+      const info = classifyRawDecl(raw);
+      if (info === null || info.kind === "terminal") return;
+      if (info.kind === "array" || info.kind === "map") {
+        if (info.kind === "array" && info.category === true) {
+          const segs = path.split(".");
+          out.push({ path, name: segs[segs.length - 1] ?? "" });
+        }
+        if (info.elementChildren !== undefined) {
+          for (const [key, child] of Object.entries(info.elementChildren)) walk(child, `${path}[*].${key}`, seenTypes);
+          return;
+        }
+        if (info.elementType !== undefined && !seenTypes.has(info.elementType)) {
+          const typeRaw = types[info.elementType];
+          if (typeRaw !== undefined) {
+            const nextSeen = new Set(seenTypes);
+            nextSeen.add(info.elementType);
+            walk(typeRaw, `${path}[*]`, nextSeen);
+          }
+        }
+        return;
+      }
+      for (const [key, child] of Object.entries(info.children)) {
+        walk(child, path === "" ? key : `${path}.${key}`, seenTypes);
+      }
+    };
+    walk(template[root], "", new Set());
+    return out;
+  }
+
+  /** 同根内同名分类数组歧义拒绝（分类名 = 路径末段，自身路径除外）。 */
+  function assertCategoryNameAvailable(root, path) {
+    const segs = path.split(".");
+    const name = segs[segs.length - 1] ?? "";
+    for (const entry of collectCategoryArrayPaths(root)) {
+      if (entry.path !== path && entry.name === name) {
+        throw new Error(`分类数组同名歧义："${name}" 同时声明于 ${entry.path} 与 ${path}`);
+      }
+    }
   }
 
   /** 路径末段（声明节点键）替换为新键；末段之前原样保留。 */
@@ -952,10 +1123,18 @@ export function createVarDeclModel({ template, framework }) {
             key, path, kind: "typeDeclTerminal", typeName, valueType: info.valueType,
             derived,
             formula: derived ? formulaViewOf(info.formula) : null,
+            required: info.required === true,
           };
         }
         if (info.kind === "array") {
-          const node = { key, path, kind: "typeDeclArray", typeName, elementType: info.elementType ?? null };
+          const node = {
+            key, path, kind: "typeDeclArray", typeName,
+            elementType: info.elementType ?? null,
+            required: info.required === true,
+            category: info.category === true,
+            maxItems: info.maxItems ?? null,
+            overflow: info.overflow ?? null,
+          };
           if (info.elementChildren !== undefined) {
             node.children = Object.entries(info.elementChildren).map(([childKey, childRaw]) =>
               buildDeclNode(typeName, childKey, `${path}[*].${childKey}`, childRaw),
@@ -968,6 +1147,7 @@ export function createVarDeclModel({ template, framework }) {
             key, path, kind: "typeDeclMap", typeName,
             elementType: info.elementType ?? null,
             keys: mapKeysOf(info),
+            required: info.required === true,
           };
           if (info.elementChildren !== undefined) {
             node.children = Object.entries(info.elementChildren).map(([childKey, childRaw]) =>
@@ -981,6 +1161,7 @@ export function createVarDeclModel({ template, framework }) {
           children: Object.entries(info.children).map(([childKey, childRaw]) =>
             buildDeclNode(typeName, childKey, `${path}.${childKey}`, childRaw),
           ),
+          required: info.required === true,
         };
       };
       return {
@@ -1080,8 +1261,9 @@ export function createVarDeclModel({ template, framework }) {
     removeTypeField(typeName, path) {
       const segs = splitVarPath(path);
       if (segs.length === 0) throw new Error("字段路径为空");
-      const children = typeDeclContainerAt(typeName, segs.slice(0, -1).join("."));
-      const key = segs[segs.length - 1];
+      const dot = path.lastIndexOf(".");
+      const children = typeDeclContainerAt(typeName, dot < 0 ? "" : path.slice(0, dot));
+      const key = dot < 0 ? path : path.slice(dot + 1);
       if (!Object.hasOwn(children, key)) throw new Error(`类型 "${typeName}" 路径 "${path}" 不可解析`);
       delete children[key];
     },
@@ -1267,6 +1449,65 @@ export function createVarDeclModel({ template, framework }) {
       }
       if (typeof r.raw === "string") r.children[r.key] = { valueType: r.raw, formula: spec };
       else r.raw.formula = spec;
+    },
+
+    /**
+     * 存在性（required）开关：系统节点 / 根节点 / 引用类型元素内的声明拒写。
+     * required = true 时字符串简写升为 {valueType, required: true}；false 时摘 required
+     * 键（完整形仅剩 valueType 时回字符串简写）。
+     */
+    setDeclRequired(root, path, required) {
+      assertNotFrameworkDecl(root, path);
+      const r = resolveDeclPath(root, path);
+      if (r === null) throw new Error(`路径 "${path}" 不可解析`);
+      if (r.crossedElement) throw new Error("引用类型数组/映射元素内的声明请在类型区设置存在性");
+      if (r.parent === null) throw new Error(`根节点不携带存在性标记（${root}）`);
+      r.parent.children[r.parent.key] = writeRequiredFlag(r.parent.children[r.parent.key], required === true);
+    },
+
+    /** 类型声明内字段的存在性开关（口径同 setDeclRequired，作用域 = 类型声明）。 */
+    setTypeFieldRequired(typeName, path, required) {
+      const r = typeDeclNodeAt(typeName, path);
+      r.children[r.key] = writeRequiredFlag(r.children[r.key], required === true);
+    },
+
+    /**
+     * 结构化数组的分类与容量编辑（仅限 array 节点；系统节点 / 引用类型元素内的数组拒写）。
+     * 分类（category = true）只允许根内非嵌套数组：路径不得含 `[*]`，元素结构根须直接
+     * 声明 string 末端 category（引用类型查类型区），同根不得另有同名分类数组。
+     * 容量：maxItems 与 overflow 必须成对给出或同时清空（皆 null/undefined = 解除容量
+     * 限制）；maxItems 须为正整数，overflow ∈ ARRAY_OVERFLOW_POLICIES。
+     */
+    setArrayOptions(root, path, opts) {
+      assertNotFrameworkDecl(root, path);
+      const r = resolveDeclPath(root, path);
+      if (r === null || r.info.kind !== "array") throw new Error(`路径 "${path}" 不是已声明的结构化数组`);
+      if (r.crossedElement) throw new Error("引用类型数组/映射元素内的数组请在类型区设置容量");
+      if (r.parent === null) throw new Error(`路径 "${path}" 不可解析`);
+      const raw = r.parent.children[r.parent.key];
+      if (!isPlainObject(raw) || !isPlainObject(raw.array)) throw new Error(`路径 "${path}" 不是已声明的结构化数组`);
+      const capacity = validateArrayOptions(opts);
+      if (opts.category === true) {
+        if (path.includes("[*]")) throw new Error(`分类数组不得嵌套在数组/映射元素结构内（${path}）`);
+        assertCategoryElementRoot(r.info, `路径 "${path}"`);
+        assertCategoryNameAvailable(root, path);
+        raw.category = true;
+      } else if (opts.category === false) {
+        delete raw.category;
+      }
+      writeArrayCapacity(raw, capacity);
+    },
+
+    /**
+     * 类型声明内结构化数组的容量编辑：types 只允许 maxItems / overflow
+     * （分类数组不得声明在类型或嵌套数组元素结构内）。
+     */
+    setTypeFieldArrayOptions(typeName, path, opts) {
+      const r = typeDeclNodeAt(typeName, path);
+      if (r.info.kind !== "array") throw new Error(`类型 "${typeName}" 路径 "${path}" 不是已声明的结构化数组`);
+      const capacity = validateArrayOptions(opts);
+      if (opts.category === true) throw new Error("分类数组不得声明在类型或嵌套数组元素结构内");
+      writeArrayCapacity(r.children[r.key], capacity);
     },
 
     /** 保存载荷：编辑后的模板工作副本本体（PUT vars-template 的请求体）。 */

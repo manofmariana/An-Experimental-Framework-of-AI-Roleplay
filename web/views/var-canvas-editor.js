@@ -7,20 +7,22 @@
  *
  * 主体：点阵舞台（.vc-stage）全幅铺满，内部一层变换视口（.vc-viewport，translate +
  * scale）——底层 SVG 贝塞尔连线（父右中点 → 子左中点），上层节点卡片（按 nodeTone 落
- * .vc-node--* 语义类，直显公式简览 / TAG 胶囊 / 字典预设键预览，右侧快捷折叠 / 新增
- * 锚点）；左下角类型图例。编辑面板不再是右侧固定工作台：点击节点卡片（或节点上的
+ * .vc-node--* 语义类，直显公式简览 / TAG 胶囊 / 字典预设键预览 / 分类与容量副行，右侧
+ * 快捷折叠 / 新增锚点）；左下角类型图例。编辑面板不再是右侧固定工作台：点击节点卡片（或节点上的
  * 「+」）在节点旁展开浮动菜单 .vc-popover——按舞台内屏幕像素坐标定位（不随画布缩放
  * 变模糊），拖动画布 / 缩放时实时贴合目标节点；点空白、× 或 Esc 关闭。
  *
  * 浮层分区：节点名称与类型（重命名 / 6 类节点类型 + 数组 / 字典元素类型联动 / 破坏性
- * 改型二次确认 / 字典限定键名编辑 / 跳转引用类型 / 删除节点）、添加子节点与新建类型与
- * 从动公式、TAG 附加。浮层按「选中节点 + 结构指纹」重建，输入期间不重渲、不丢焦点；
- * 操作失败原位报错，保存经注入的 onSave 结果对象分流（冲突 = 一键重新加载）。
+ * 改型二次确认 / 字典限定键名编辑 / 跳转引用类型 / 删除节点）、数组分类与容量
+ * （分类数组勾选 + maxItems / overflow 成对容量）、添加子节点与新建
+ * 类型与从动公式、TAG 附加。浮层按「选中节点 + 结构指纹」重建，输入期间不重渲、不丢
+ * 焦点；操作失败原位报错，保存经注入的 onSave 结果对象分流（冲突 = 一键重新加载）。
  *
  * 无 SVG 命名空间的环境（极简 DOM 桩）自动退化为普通 el 节点构造，单测零报错。
  */
 
 import { createButton, createInput, createSegmented, createSelect, createSwitch } from "../ui/index.js";
+import { ARRAY_OVERFLOW_POLICIES } from "./var-decl-model.js";
 import { CANVAS_VIEWS, NODE_TONES, NODE_TONE_LABELS } from "./var-canvas-model.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -47,6 +49,16 @@ const MAP_ELEMENT_OPTIONS = [
   { value: "type", label: "引用类型" },
   { value: "inline", label: "内联结构" },
 ];
+
+/** 数组容量溢出策略中文标签（值封闭集与声明模型 ARRAY_OVERFLOW_POLICIES 同序）。 */
+const OVERFLOW_LABELS = {
+  "evict-oldest": "淘汰最旧",
+  reject: "拒绝插入",
+  "confirm-evict-oldest": "确认淘汰最旧",
+  "choose-victim": "选择剔除",
+  "choose-replace": "选择替换",
+};
+const OVERFLOW_OPTIONS = ARRAY_OVERFLOW_POLICIES.map((value) => ({ value, label: OVERFLOW_LABELS[value] ?? value }));
 
 /** 含 scan 绑定的公式只读保护提示。 */
 const SCAN_READONLY_MSG = "含数值规则扫描绑定的公式请在 JSON 中直接编辑";
@@ -519,6 +531,17 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     return row;
   }
 
+  /** 结构化数组的分类 / 容量副行（无分类也无容量 = 不出行）。 */
+  function arrayMetaRow(node) {
+    const row = el("div", "vc-node-keys");
+    if (node.arrayCategory === true) row.appendChild(el("span", "vc-node-key-chip", "分类"));
+    if (node.arrayMaxItems !== null) row.appendChild(el("span", "vc-node-key-chip", `上限 ${node.arrayMaxItems}`));
+    if (node.arrayMaxItems !== null && typeof node.arrayOverflow === "string") {
+      row.appendChild(el("span", "vc-node-keys-label", OVERFLOW_LABELS[node.arrayOverflow] ?? node.arrayOverflow));
+    }
+    return row;
+  }
+
   function nodeCard(node, graph) {
     const classes = ["vc-node", `vc-node--${node.nodeTone}`];
     if (node.id === graph.selectedId) classes.push("is-selected");
@@ -543,6 +566,7 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
 
     if (node.formulaText !== "") card.appendChild(el("div", "vc-node-formula", node.formulaText));
     if (node.mapElementKind !== null) card.appendChild(keysRow(node));
+    if (node.arrayCategory === true || node.arrayMaxItems !== null) card.appendChild(arrayMetaRow(node));
 
     if (node.tags.length > 0) {
       const row = el("div", "vc-node-tags");
@@ -1111,6 +1135,77 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     return wrap;
   }
 
+  /** 区块 1b：结构化数组的分类与容量（maxItems + overflow 成对）。 */
+  function renderCapacitySection(node) {
+    const sec = section("分类与容量");
+    const err = errorRow();
+    sec.appendChild(err);
+    sec.appendChild(renderArrayOptions(node, err));
+    return sec;
+  }
+
+  /** 「分类与容量」控件：分类勾选（仅世界 / 角色根内非嵌套数组）+ 容量上限 + 溢出策略 + 应用。 */
+  function renderArrayOptions(node, parentErr) {
+    const wrap = el("div", "vc-array-options");
+
+    let categoryRow = null;
+    if (node.canToggleArrayCategory) {
+      categoryRow = checkRow("注册为分类数组（category）", node.arrayCategory === true, "注册为分类数组");
+      categoryRow.label.classList.add("vc-array-category");
+      categoryRow.box.classList.add("vc-array-category-toggle");
+      wrap.appendChild(categoryRow.label);
+      wrap.appendChild(el("div", "vc-pop-note", "分类名 = 数组键名；元素结构根须直接声明 string 末端 category。"));
+    } else {
+      wrap.appendChild(el("div", "vc-pop-note", "分类数组只能声明在世界 / 角色根内且不嵌套在数组元素结构内；此处仅可设置容量。"));
+    }
+
+    const columns = el("div", "vc-pop-row");
+    const maxInput = createInput({
+      el,
+      type: "number",
+      placeholder: "容量上限（留空=不限）",
+      ariaLabel: "容量上限 maxItems",
+      value: node.arrayMaxItems === null ? "" : String(node.arrayMaxItems),
+      min: 1,
+    });
+    maxInput.classList.add("vc-array-max");
+    const overflowSelect = createSelect({
+      el,
+      options: OVERFLOW_OPTIONS,
+      value: typeof node.arrayOverflow === "string" && node.arrayOverflow !== "" ? node.arrayOverflow : "reject",
+      ariaLabel: "溢出策略 overflow",
+    });
+    overflowSelect.classList.add("vc-array-overflow");
+    columns.append(maxInput, overflowSelect);
+    wrap.appendChild(columns);
+
+    const applyBtn = createButton({
+      el,
+      label: "应用容量设置",
+      variant: "secondary",
+      size: "sm",
+      onClick: () => {
+        guard(parentErr, () => {
+          const text = String(maxInput.value ?? "").trim();
+          const options = categoryRow === null ? {} : { category: categoryRow.box.checked === true };
+          if (text === "") {
+            // 留空 = 解除容量限制（maxItems / overflow 成对清空）
+            model.setArrayOptions(node.id, { ...options, maxItems: null, overflow: null });
+            return;
+          }
+          const maxItems = Number(text);
+          if (!Number.isInteger(maxItems) || maxItems <= 0) throw new Error("容量上限须为正整数（留空 = 不限）");
+          model.setArrayOptions(node.id, { ...options, maxItems, overflow: String(overflowSelect.value ?? "") });
+        });
+      },
+    });
+    applyBtn.classList.add("vc-array-apply");
+    const applyRow = el("div", "vc-pop-row");
+    applyRow.appendChild(applyBtn);
+    wrap.appendChild(applyRow);
+    return wrap;
+  }
+
   /** 区块 2a：添加子节点（名称 + 6 类节点类型 + 元素类型 + 可选 Map 初始键名）。 */
   function renderAddSection(node) {
     const sec = section("添加子节点");
@@ -1483,6 +1578,10 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       node.canRename ? 1 : 0,
       node.canChangeType ? 1 : 0,
       node.canDelete ? 1 : 0,
+      node.canToggleArrayCategory ? 1 : 0,
+      node.arrayCategory ? 1 : 0,
+      node.arrayMaxItems === null ? "" : String(node.arrayMaxItems),
+      node.arrayOverflow ?? "",
       node.jumpType ?? "",
       Array.isArray(node.mapKeys) ? node.mapKeys.join(",") : "",
       model.listTypeNames().join(","),
@@ -1549,6 +1648,7 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       if (node.canAddChild) popoverEl.appendChild(renderAddSection(node));
     } else {
       popoverEl.appendChild(renderIdentitySection(node));
+      if (node.canEditArrayOptions) popoverEl.appendChild(renderCapacitySection(node));
       if (node.kind === "declTerminal" || node.kind === "typeDeclTerminal") {
         popoverEl.appendChild(renderFormulaSection(node));
       }

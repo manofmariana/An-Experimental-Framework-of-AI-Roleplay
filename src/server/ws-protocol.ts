@@ -13,6 +13,7 @@ import type {
   SessionSnapshotData,
   SessionTransition,
 } from "../application/transitionProjection.js";
+import type { OverflowResolution } from "../truth/varCategory.js";
 import type { AdjudicationPackage, DecisionPackage, PreviousSkillRound, SkillOptionSummary } from "../types.js";
 
 /** command_error 的稳定错误码。 */
@@ -110,4 +111,23 @@ export type ServerMessage =
       previous: PreviousSkillRound[];
     })
   /** 升级子对话：本轮玩家应答已收口（多端同步/面板落定） */
-  | (StreamIdentity & { type: "skill_choice_settled"; round: number; choice: string | null });
+  | (StreamIdentity & { type: "skill_choice_settled"; round: number; choice: string | null })
+  /** 分类数组满容量：请玩家选择溢出处理（客户端必须以 overflow_choice 命令应答 choiceId） */
+  | (StreamIdentity & {
+      type: "overflow_choice_request";
+      choiceId: string;
+      policy: "confirm-evict-oldest" | "choose-victim" | "choose-replace";
+      category: string;
+      arrayPath: string;
+      maxItems: number;
+      existing: unknown[];
+      incoming: unknown;
+    })
+  /** 分类数组溢出：玩家决策已收口（多端同步/面板落定） */
+  | (StreamIdentity & {
+      type: "overflow_choice_settled";
+      choiceId: string;
+      resolution: OverflowResolution;
+    })
+  /** 活跃会话被删除：前端清回无会话态（无激活身份，只有被删 runId） */
+  | { type: "session_unloaded"; runId: string };

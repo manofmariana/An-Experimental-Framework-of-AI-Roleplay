@@ -683,7 +683,7 @@ describe("prompts 域", () => {
 });
 
 describe("HTTP mutation 与 WS transition 广播（边界联证）", () => {
-  it("直编成功 → WS 恰收一条 transition（admin_edit）；直编失败 → 无广播；删活跃会话 → 409 SESSION_ACTIVE", async (t) => {
+  it("直编成功 → WS 恰收一条 transition（admin_edit）；直编失败 → 无广播", async (t) => {
     const h = await serverHarness(t);
     const ws = await h.connect();
     // 建会话（worldSetId=w；init 提交会先发一条 transition + snapshot 广播）
@@ -713,8 +713,95 @@ describe("HTTP mutation 与 WS transition 广播（边界联证）", () => {
       "失败直编不得广播",
     );
 
-    // 删除活跃会话 → 409 SESSION_ACTIVE
-    failCode(await callApi(h.port, "DELETE", `/api/sessions/${runId}`), 409, "SESSION_ACTIVE");
+    ws.close();
+  });
+
+  it("删除进行中的会话：LLM 在途 → 409 SESSION_BUSY；空闲 → 200 {unloaded:true} 并卸载会话", async (t) => {
+    // 先攻投掷 [20, 1]：玩家先手（初始派生命令 = player），便于玩家输入进入角色步挂起
+    const h = await serverHarness(t, { dice: [20, 1] });
+    const ws = await h.connect();
+    ws.send({ type: "new_session", worldSetId: "w", requestId: "r-new" });
+    const snapshot = await ws.waitFor((m) => m.type === "snapshot");
+    const runId = snapshot.runId as string;
+
+    // LLM 在途（玩家输入挂起在 fake ChatPort）：删进行中的会话 → 409 SESSION_BUSY，会话与存档都保留
+    const pendingInput = h.coordinator.execute({ type: "player_input", text: "我推开门。" });
+    pendingInput.catch(() => undefined);
+    await ws.waitFor((m) => m.type === "agent_start");
+    assert.equal(h.deferred.pendingCount, 1);
+    failCode(await callApi(h.port, "DELETE", `/api/sessions/${runId}`), 409, "SESSION_BUSY");
+    assert.equal(h.coordinator.currentRunId, runId);
+    assert.ok(fs.existsSync(path.join(h.dirs.saveDir, runId)), "忙碌拒删不得动存档目录");
+
+    // 停止在途 → 空闲后删进行中的会话 → 200 {unloaded:true}：会话已卸载、目录已删
+    h.coordinator.stop();
+    await pendingInput.catch(() => undefined);
+    const unloaded: string[] = [];
+    h.coordinator.hooks.onSessionUnloaded = (id) => unloaded.push(id);
+    const del = await callApi(h.port, "DELETE", `/api/sessions/${runId}`);
+    assert.equal(del.status, 200);
+    assert.deepEqual(okData<{ unloaded: boolean }>(del), { unloaded: true });
+    assert.equal(h.coordinator.currentRunId, null, "删除进行中的会话须先卸载当前会话");
+    assert.deepEqual(unloaded, [runId], "卸载钩子拿到被卸载的 runId");
+    assert.ok(!fs.existsSync(path.join(h.dirs.saveDir, runId)), "存档目录已删");
+    const list = okData<{ active: string | null; runs: { id: string }[] }>(
+      await callApi(h.port, "GET", "/api/sessions"),
+    );
+    assert.equal(list.active, null);
+    assert.ok(!list.runs.some((r) => r.id === runId), "已删存档不再出现在列表");
+    ws.close();
+  });
+});
+
+describe("GET /api/sessions 世界包分组契约", () => {
+  it("新会话原生（worldSetId + native）；直改档内 sys/prompts 后 modified 且域名命中", async (t) => {
+    const h = await serverHarness(t);
+    const ws = await h.connect();
+    ws.send({ type: "new_session", worldSetId: "w", requestId: "r-new" });
+    const snapshot = await ws.waitFor((m) => m.type === "snapshot");
+    const runId = snapshot.runId as string;
+
+    interface RunRow {
+      id: string;
+      worldSetId: string;
+      packStatus: string;
+      modifiedDomains: string[];
+    }
+    const first = okData<{ active: string | null; runs: RunRow[] }>(
+      await callApi(h.port, "GET", "/api/sessions"),
+    );
+    assert.equal(first.active, runId);
+    const nativeRow = first.runs.find((r) => r.id === runId)!;
+    assert.equal(nativeRow.worldSetId, "w", "补全所属世界设定集");
+    assert.equal(nativeRow.packStatus, "native", "新会话档内副本与世界包一致");
+    assert.deepEqual(nativeRow.modifiedDomains, []);
+
+    // 直改档内 sys 结构件（磁盘副本）→ sys 域命中
+    const runDir = path.join(h.dirs.saveDir, runId);
+    const genDir = path.join(runDir, "generations", fs.readFileSync(path.join(runDir, "CURRENT"), "utf8").trim());
+    const sysFile = path.join(genDir, "sys.json");
+    const sys = JSON.parse(fs.readFileSync(sysFile, "utf8")) as { tagRegistry: Record<string, unknown> };
+    sys.tagRegistry["额外记号"] = { name: "额外记号", description: "测试直改" };
+    fs.writeFileSync(sysFile, JSON.stringify(sys));
+    const afterSys = okData<{ runs: RunRow[] }>(await callApi(h.port, "GET", "/api/sessions"));
+    const sysRow = afterSys.runs.find((r) => r.id === runId)!;
+    assert.equal(sysRow.packStatus, "modified");
+    assert.ok(sysRow.modifiedDomains.includes("sys"), `应含 sys：${JSON.stringify(sysRow.modifiedDomains)}`);
+
+    // 直改档内 prompts 模板 → prompts 域命中
+    const promptsFile = path.join(genDir, "prompts.json");
+    const prompts = JSON.parse(fs.readFileSync(promptsFile, "utf8")) as {
+      templates: Record<string, { modules: { content: string }[] }>;
+    };
+    prompts.templates["prose.render"]!.modules[0]!.content += "（测试直改）";
+    fs.writeFileSync(promptsFile, JSON.stringify(prompts));
+    const afterPrompts = okData<{ runs: RunRow[] }>(await callApi(h.port, "GET", "/api/sessions"));
+    const promptsRow = afterPrompts.runs.find((r) => r.id === runId)!;
+    assert.equal(promptsRow.packStatus, "modified");
+    assert.ok(
+      promptsRow.modifiedDomains.includes("prompts"),
+      `应含 prompts：${JSON.stringify(promptsRow.modifiedDomains)}`,
+    );
     ws.close();
   });
 });

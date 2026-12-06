@@ -1988,3 +1988,250 @@ describe("变量结构画布编辑器：保存", () => {
     assert.equal(reloaded, 1);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 结构化数组分类 / 容量
+// ---------------------------------------------------------------------------
+
+/** 数组选项夹具（内联分类数组 / 引用类型数组 / 嵌套数组 / 类型内数组）。 */
+function arrayOptionsFixture(): any {
+  return {
+    world: {
+      children: {
+        weather: "string",
+        bag: { array: { type: "Basket" } },
+        inbox: { array: { children: { category: "string", note: "string" } } },
+        nested: { array: { children: { entries: { array: { children: { value: "number" } } } } } },
+      },
+    },
+    character: {
+      children: {
+        attachtags: "string_list",
+        tags: "string_list",
+        allies: { array: { type: "Ally" }, required: true },
+      },
+    },
+    types: {
+      Basket: {
+        children: { category: "string", weight: "number", entries: { array: { children: { value: "number" } } } },
+      },
+      Ally: { children: { name: "string", power: "number" } },
+    },
+  };
+}
+
+function createArrayOptionsModel(): VarCanvasModel {
+  return createVarCanvasModel({ template: arrayOptionsFixture(), varsTags: {}, framework: FRAMEWORK });
+}
+
+/** 按 section 标题定位浮层分区（多分区下各自有独立错误行）。 */
+function sectionByTitle(root: FakeEl, title: string): FakeEl {
+  const hit = allByClass(root, "vc-pop-section").find((section) =>
+    walk(section).some((node) => node.classList.contains("vc-pop-title") && node.textContent === title),
+  );
+  assert.ok(hit, `未找到分区「${title}」`);
+  return hit;
+}
+
+describe("变量结构画布模型：数组分类容量", () => {
+  it("节点投影：required / array* / canEdit* 字段", () => {
+    const model = createArrayOptionsModel();
+    const world = model.buildGraph();
+
+    const inbox = nodeOf(world, "world:inbox");
+    assert.equal(inbox.required, false);
+    assert.equal(inbox.arrayCategory, false);
+    assert.equal(inbox.arrayMaxItems, null);
+    assert.equal(inbox.arrayOverflow, null);
+    assert.equal(inbox.canEditArrayOptions, true);
+    assert.equal(inbox.canToggleArrayCategory, true);
+
+    const weather = nodeOf(world, "world:weather");
+    assert.equal(weather.arrayElementKind, null);
+    assert.equal(weather.canEditArrayOptions, false);
+    assert.equal(weather.canToggleArrayCategory, false);
+
+    // 内联元素结构内的数组：可配置容量，但不能注册分类（嵌套）
+    const nestedEntries = nodeOf(world, "world:nested[*].entries");
+    assert.equal(nestedEntries.arrayElementKind, "inline");
+    assert.equal(nestedEntries.canEditArrayOptions, true);
+    assert.equal(nestedEntries.canToggleArrayCategory, false);
+
+    // 根 / 系统字段不可配置数组选项
+    assert.equal(nodeOf(world, "world:time").canEditArrayOptions, false);
+
+    model.setView("character");
+    const character = model.buildGraph();
+    const allies = nodeOf(character, "character:allies");
+    assert.equal(allies.required, true);
+    assert.equal(allies.arrayElementKind, "type");
+    assert.equal(allies.canToggleArrayCategory, true);
+
+    model.setView("types");
+    const types = model.buildGraph();
+    assert.equal(nodeOf(types, "types:Basket:entries").canEditArrayOptions, true);
+    assert.equal(nodeOf(types, "types:Basket:entries").canToggleArrayCategory, false);
+  });
+
+  it("setArrayOptions：分类 + 容量成对落模板；扁平列表 / 嵌套分类拒绝", () => {
+    const model = createArrayOptionsModel();
+    model.setArrayOptions("world:inbox", { category: true, maxItems: 3, overflow: "confirm-evict-oldest" });
+    assert.deepEqual(model.getTemplate().world.children.inbox, {
+      array: { children: { category: "string", note: "string" } },
+      category: true,
+      maxItems: 3,
+      overflow: "confirm-evict-oldest",
+    });
+    // 引用类型元素结构根同样可注册分类
+    model.setArrayOptions("world:bag", { category: true, maxItems: 2, overflow: "evict-oldest" });
+    assert.equal(model.getTemplate().world.children.bag.category, true);
+    assert.equal(model.getTemplate().world.children.bag.maxItems, 2);
+
+    const inbox = model.getNode("world:inbox");
+    assert.equal(inbox?.arrayCategory, true);
+    assert.equal(inbox?.arrayMaxItems, 3);
+    assert.equal(inbox?.arrayOverflow, "confirm-evict-oldest");
+
+    // 解除容量限制（成对清空）
+    model.setArrayOptions("world:bag", { category: true, maxItems: null, overflow: null });
+    assert.equal(Object.hasOwn(model.getTemplate().world.children.bag, "maxItems"), false);
+    assert.equal(Object.hasOwn(model.getTemplate().world.children.bag, "overflow"), false);
+
+    assert.throws(() => model.setArrayOptions("world:weather", { maxItems: 2, overflow: "reject" }), /不是可配置/);
+    assert.throws(
+      () => model.setArrayOptions("world:nested[*].entries", { category: true }),
+      /不得嵌套/,
+    );
+    assert.throws(() => model.setArrayOptions("world:inbox", { maxItems: 2 }), /同时提供或同时清空/);
+    // 失败不落盘
+    assert.equal(model.getTemplate().world.children.inbox.maxItems, 3);
+  });
+
+  it("setArrayOptions：类型内只开放容量（分类明确拒绝）", () => {
+    const model = createArrayOptionsModel();
+    model.setView("types");
+    model.setArrayOptions("types:Basket:entries", { maxItems: 6, overflow: "choose-victim" });
+    assert.deepEqual(model.getTemplate().types.Basket.children.entries, {
+      array: { children: { value: "number" } },
+      maxItems: 6,
+      overflow: "choose-victim",
+    });
+    model.setArrayOptions("types:Basket:entries", { maxItems: null, overflow: null });
+    assert.deepEqual(model.getTemplate().types.Basket.children.entries, { array: { children: { value: "number" } } });
+    assert.throws(
+      () => model.setArrayOptions("types:Basket:entries", { category: true }),
+      /分类数组不得声明在类型/,
+    );
+  });
+});
+
+describe("变量结构画布编辑器：数组分类容量浮层", () => {
+  it("浮层与卡片都不再提供必要性开关或必填徽记", () => {
+    const model = createArrayOptionsModel();
+    const { editor } = mountEditor({ model });
+    openNode(editor, "world:weather");
+
+    assert.equal(allByClass(editor.root, "vc-required-toggle").length, 0);
+    assert.equal(allByClass(editor.root, "vc-required-row").length, 0);
+    assert.equal(
+      walk(byAttr(editor.root, "data-node-id", "world:weather")).some((node) =>
+        node.classList.contains("vc-node-badge--required"),
+      ),
+      false,
+    );
+    // 扁平列表没有分类 / 容量分区
+    assert.equal(allByClass(editor.root, "vc-array-options").length, 0);
+  });
+
+  it("系统节点不提供分类容量分区", () => {
+    const { editor } = mountEditor({ model: createArrayOptionsModel() });
+    openNode(editor, "world:time");
+    assert.equal(allByClass(editor.root, "vc-required-toggle").length, 0);
+    assert.equal(allByClass(editor.root, "vc-array-options").length, 0);
+  });
+
+  it("分类与容量：勾选 category + 上限 + 溢出策略，应用后写回模板并渲染副行", () => {
+    const model = createArrayOptionsModel();
+    const { editor } = mountEditor({ model });
+    openNode(editor, "world:inbox");
+
+    const popover = oneByClass(editor.root, "vc-popover");
+    const categoryBox = oneByClass(popover, "vc-array-category-toggle");
+    assert.equal(categoryBox.checked, false);
+    categoryBox.checked = true;
+    oneByClass(popover, "vc-array-max").value = "4";
+    oneByClass(popover, "vc-array-overflow").value = "choose-victim";
+    oneByClass(popover, "vc-array-apply").onclick?.();
+
+    assert.deepEqual(model.getTemplate().world.children.inbox, {
+      array: { children: { category: "string", note: "string" } },
+      category: true,
+      maxItems: 4,
+      overflow: "choose-victim",
+    });
+    const card = byAttr(editor.root, "data-node-id", "world:inbox");
+    assert.ok(walk(card).some((node) => node.classList.contains("vc-node-key-chip") && node.textContent === "分类"));
+    assert.ok(walk(card).some((node) => node.classList.contains("vc-node-key-chip") && node.textContent === "上限 4"));
+    assert.ok(walk(card).some((node) => node.classList.contains("vc-node-keys-label") && node.textContent === "选择剔除"));
+    // 浮层重建后回显新值
+    assert.equal(oneByClass(editor.root, "vc-array-category-toggle").checked, true);
+    assert.equal(oneByClass(editor.root, "vc-array-max").value, "4");
+    assert.equal(oneByClass(editor.root, "vc-array-overflow").value, "choose-victim");
+  });
+
+  it("容量溢出策略下拉保留 5 种，逐一应用均写回模板", () => {
+    const model = createArrayOptionsModel();
+    const { editor } = mountEditor({ model });
+    openNode(editor, "world:inbox");
+
+    const select = oneByClass(editor.root, "vc-array-overflow");
+    assert.deepEqual(
+      Array.from(select.children ?? []).map((node: FakeEl) => node.value),
+      ["evict-oldest", "reject", "confirm-evict-oldest", "choose-victim", "choose-replace"],
+    );
+    for (const policy of ["evict-oldest", "reject", "confirm-evict-oldest", "choose-victim", "choose-replace"]) {
+      oneByClass(editor.root, "vc-array-max").value = "3";
+      oneByClass(editor.root, "vc-array-overflow").value = policy;
+      oneByClass(editor.root, "vc-array-apply").onclick?.();
+      assert.equal(model.getNode("world:inbox")?.arrayOverflow, policy);
+      assert.equal(model.getNode("world:inbox")?.arrayMaxItems, 3);
+    }
+  });
+
+  it("容量输入非法时原位报错且不落盘", () => {
+    const model = createArrayOptionsModel();
+    const { editor } = mountEditor({ model });
+    openNode(editor, "world:inbox");
+
+    oneByClass(editor.root, "vc-array-max").value = "0";
+    oneByClass(editor.root, "vc-array-apply").onclick?.();
+
+    const presence = sectionByTitle(editor.root, "分类与容量");
+    const errorRow = oneByClass(presence, "vc-pop-error");
+    assert.equal(errorRow.hidden, false);
+    assert.ok(errorRow.textContent.includes("正整数"));
+    assert.equal(Object.hasOwn(model.getTemplate().world.children.inbox, "maxItems"), false);
+    assert.equal(Object.hasOwn(model.getTemplate().world.children.inbox, "category"), false);
+    assert.equal(model.isDirty(), false);
+  });
+
+  it("嵌套数组不出现分类勾选（只开放容量）；类型内数组同样不出分类", () => {
+    const model = createArrayOptionsModel();
+    const { editor } = mountEditor({ model });
+    openNode(editor, "world:nested[*].entries");
+    assert.equal(allByClass(editor.root, "vc-array-category-toggle").length, 0);
+    assert.ok(oneByClass(editor.root, "vc-array-max"));
+
+    model.setView("types");
+    openNode(editor, "types:Basket:entries");
+    assert.equal(allByClass(editor.root, "vc-array-category-toggle").length, 0);
+    oneByClass(editor.root, "vc-array-max").value = "2";
+    oneByClass(editor.root, "vc-array-overflow").value = "reject";
+    oneByClass(editor.root, "vc-array-apply").onclick?.();
+    assert.deepEqual(model.getTemplate().types.Basket.children.entries, {
+      array: { children: { value: "number" } },
+      maxItems: 2,
+      overflow: "reject",
+    });
+  });
+});

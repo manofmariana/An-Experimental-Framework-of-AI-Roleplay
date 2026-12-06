@@ -4,7 +4,10 @@
  * 零 IO。两个入口：
  * - resolveEffectiveAgentConfigs：settings（agent 绑定）+ presets + secrets + env →
  *   四 activation 的 ResolvedAgentConfig（skill 未显式绑定 = 回落到 gm 的绑定）。key 解析优先级（固定）：
- *     preset 显式 secretId 指向的 key（豁免 env）> 环境变量 > 该 kind 的 active secret。
+ *     preset 显式 secretId 指向的 key（豁免 env）> 环境变量 > 该 kind 的 active secret
+ *     > 反代预设密码（secrets["proxy"]，仅当反代预设带 secretId）。
+ *   base_url：命中的 proxyPreset.url > preset.proxyUrl > Vertex AI 推导端点 > preset.baseUrl；
+ *   openai 协议下部署级 env 覆盖仍恒优先（口径不变）。
  *   base_url/model 上 env（DEEPSEEK_BASE_URL/OPENAI_BASE_URL/DEEPSEEK_MODEL）是部署级
  *   覆盖，恒优先于 preset——与 src/config.ts 的顶层 env 语义对齐（差异见下）。
  *   解析不出（未绑定 preset / preset 不存在 / 显式 secretId 不存在 / 无 active secret
@@ -30,16 +33,19 @@ import {
   ApiPresetSchema,
   ResolvedAgentConfigSchema,
   UserSettingsSchema,
+  inferProtocol,
+  resolveVertexBaseUrl,
   type AgentKind,
   type AgentPresetBindings,
   type ApiPreset,
   type FileConfigPayload,
+  type LLMProtocol,
   type ResolvedAgentConfig,
   type UserSettings,
 } from "./contracts/config.js";
 import { SecretsFileSchema, type SecretRecord, type SecretsFile } from "./contracts/secrets.js";
 
-export { AGENT_KINDS } from "./contracts/config.js";
+export { AGENT_KINDS, inferProtocol } from "./contracts/config.js";
 export type { AgentKind } from "./contracts/config.js";
 
 /** 迁移映射使用的 secret 命名空间（旧 config.json 为 DeepSeek 兼容端点）。 */
@@ -48,6 +54,13 @@ export const MIGRATED_DEFAULT_PRESET_ID = "migrated-default";
 
 const DEFAULT_BASE_URL = "https://api.deepseek.com";
 const DEFAULT_MODEL = "deepseek-chat";
+
+/** 按协议取部署级 key 环境变量（多协议隔离：互不串用）。 */
+function envApiKey(protocol: LLMProtocol, env: Record<string, string | undefined>): string | undefined {
+  if (protocol === "anthropic") return env.ANTHROPIC_API_KEY;
+  if (protocol === "google") return env.GEMINI_API_KEY ?? env.GOOGLE_API_KEY;
+  return env.DEEPSEEK_API_KEY ?? env.OPENAI_API_KEY;
+}
 
 export interface ResolveInput {
   settings: UserSettings;
@@ -74,27 +87,70 @@ export function resolveEffectiveAgentConfigs(
     const preset = presets.find((p) => p.id === presetId);
     if (preset === undefined) return null;
 
-    // key：显式 secretId（豁免 env）> env > 该 kind 的 active secret
-    let apiKey: string | undefined;
-    if (preset.secretId !== undefined) {
-      const record = (secrets[preset.secretKind] ?? []).find((r) => r.id === preset.secretId);
-      if (record === undefined) return null;
-      apiKey = record.value;
-    } else {
-      apiKey =
-        env.DEEPSEEK_API_KEY ??
-        env.OPENAI_API_KEY ??
-        (secrets[preset.secretKind] ?? []).find((r) => r.active)?.value;
-    }
-    if (!apiKey) return null;
+    const protocol = inferProtocol(preset);
 
+    // Vertex AI：Express = 全球端点 + API Key；Regional/Full = 项目路径 + Bearer Token。
+    const vertexBase = protocol === "google" ? resolveVertexBaseUrl(preset) : undefined;
+    const vertexFull = vertexBase !== undefined && preset.vertexAuthMode === "full";
+    const authMode = preset.authMode ?? (vertexFull ? "bearer" : "default");
+
+    // 反代覆盖：命中的 proxyPreset.url 优先，其次一次性 proxyUrl；密码只从 secrets["proxy"] 取。
+    const proxyPreset =
+      preset.proxyPresetId === undefined
+        ? undefined
+        : (settings.proxyPresets ?? []).find((p) => p.id === preset.proxyPresetId);
+    const proxyUrl = proxyPreset?.url ?? preset.proxyUrl;
+    const proxyPassword =
+      proxyPreset?.secretId === undefined
+        ? undefined
+        : (secrets["proxy"] ?? []).find((r) => r.id === proxyPreset.secretId)?.value;
+
+    // 免密钥模式（本地反代/Ollama）：跳过 key 必填检查，apiKey 允许空串
+    // 其余模式：显式 secretId（豁免 env）> 该协议 env > 该 kind 的 active secret > 反代密码
+    let apiKey: string;
+    if (authMode === "none") {
+      apiKey = "";
+    } else if (preset.secretId !== undefined) {
+      const record = (secrets[preset.secretKind] ?? []).find((r) => r.id === preset.secretId);
+      if (record !== undefined) apiKey = record.value;
+      else if (proxyPassword !== undefined) apiKey = proxyPassword;
+      else return null;
+    } else {
+      const resolved =
+        envApiKey(protocol, env) ??
+        (secrets[preset.secretKind] ?? []).find((r) => r.active)?.value;
+      if (resolved !== undefined && resolved !== "") apiKey = resolved;
+      else if (proxyPassword !== undefined) apiKey = proxyPassword;
+      else return null;
+    }
+
+    // base_url/model 的部署级 env 只对 openai 协议生效（多协议隔离）；
+    // 反代 URL 覆盖官方基址，但部署级 env 仍是 openai 下的最高优先级（口径不变）。
+    const baseURL =
+      protocol === "openai"
+        ? (env.DEEPSEEK_BASE_URL ?? env.OPENAI_BASE_URL ?? proxyUrl ?? preset.baseUrl)
+        : (proxyUrl ?? vertexBase ?? preset.baseUrl);
+    const model = protocol === "openai" ? (env.DEEPSEEK_MODEL ?? preset.model) : preset.model;
+
+    const emittedAuthMode = preset.authMode ?? (vertexFull ? "bearer" : undefined);
     const config: ResolvedAgentConfig = {
       apiKey,
-      baseURL: env.DEEPSEEK_BASE_URL ?? env.OPENAI_BASE_URL ?? preset.baseUrl,
-      model: env.DEEPSEEK_MODEL ?? preset.model,
+      baseURL,
+      model,
       jsonMode: preset.jsonMode ?? false,
+      protocol,
       // exactOptionalPropertyTypes：缺省不显式赋 undefined，用条件展开
       ...(preset.reasoningEffort !== undefined ? { reasoningEffort: preset.reasoningEffort } : {}),
+      ...(emittedAuthMode !== undefined ? { authMode: emittedAuthMode } : {}),
+      ...(preset.authHeaderName !== undefined ? { authHeaderName: preset.authHeaderName } : {}),
+      ...(preset.customHeaders !== undefined ? { customHeaders: preset.customHeaders } : {}),
+      ...(preset.temperature !== undefined ? { temperature: preset.temperature } : {}),
+      ...(preset.maxTokens !== undefined ? { maxTokens: preset.maxTokens } : {}),
+      ...(preset.topP !== undefined ? { topP: preset.topP } : {}),
+      ...(preset.frequencyPenalty !== undefined ? { frequencyPenalty: preset.frequencyPenalty } : {}),
+      ...(preset.presencePenalty !== undefined ? { presencePenalty: preset.presencePenalty } : {}),
+      ...(preset.thinkingBudget !== undefined ? { thinkingBudget: preset.thinkingBudget } : {}),
+      ...(preset.extraBody !== undefined ? { extraBody: preset.extraBody } : {}),
     };
     ResolvedAgentConfigSchema.parse(config);
     out[kind] = config;

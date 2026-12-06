@@ -1,7 +1,8 @@
 /**
  * 存档仓储。
  *
- * save/ 目录（data/users/{username}/save/，原 runs/ 改名）的读取与旁路产物（别名 save-meta.json）读写、存档删除、回放产物读取。
+ * save/ 目录（data/users/{username}/save/，原 runs/ 改名）的读取与旁路产物
+ * （别名 save-meta.json、存档元数据 meta.json）读写、存档删除、回放产物读取。
  * 全部函数显式接收 saveDir（组成根经 UserDirectories 注入），本模块不 import config。
  *
  * 错误一律抛 RunRepositoryError（稳定 code），HTTP 层（server/http/errors.ts）负责
@@ -35,9 +36,14 @@ export interface RunInfo {
   mtimeMs: number;
   /** 存档别名（save-meta.json；无则前端回退显示 id） */
   alias?: string;
+  /** 所属世界设定集（meta.json 的 world_set；无/损坏则不落字段） */
+  worldSetId?: string;
 }
 
 const SaveMetaSchema = z.object({ alias: z.string() });
+
+/** 存档元数据（meta.json：世界设定集选择；其余键忽略，损坏按缺失处理）。 */
+const RunMetaSchema = z.object({ world_set: z.string().optional() });
 
 function readAlias(dir: string): string | undefined {
   const file = path.join(dir, "save-meta.json");
@@ -49,7 +55,18 @@ function readAlias(dir: string): string | undefined {
   }
 }
 
-/** 列出 save/ 下的会话目录（按修改时间倒序；只认目录；附别名）。 */
+function readWorldSetId(dir: string): string | undefined {
+  const file = path.join(dir, "meta.json");
+  if (!fs.existsSync(file)) return undefined;
+  try {
+    const id = RunMetaSchema.parse(JSON.parse(fs.readFileSync(file, "utf8"))).world_set;
+    return typeof id === "string" && id.length > 0 ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 列出 save/ 下的会话目录（按修改时间倒序；只认目录；附别名与世界设定集）。 */
 export function listRuns(runsDir: string): RunInfo[] {
   if (!fs.existsSync(runsDir)) return [];
   return fs
@@ -58,8 +75,10 @@ export function listRuns(runsDir: string): RunInfo[] {
     .map((d) => {
       const dir = path.join(runsDir, d.name);
       const alias = readAlias(dir);
+      const worldSetId = readWorldSetId(dir);
       const info: RunInfo = { id: d.name, mtimeMs: fs.statSync(dir).mtimeMs };
       if (alias !== undefined) info.alias = alias;
+      if (worldSetId !== undefined) info.worldSetId = worldSetId;
       return info;
     })
     .sort((a, b) => b.mtimeMs - a.mtimeMs);
@@ -89,10 +108,21 @@ export function writeAlias(runsDir: string, id: string, alias: string): void {
   );
 }
 
-/** 删除存档目录（拒绝删除当前活跃会话）。 */
-export function deleteRun(runsDir: string, id: string, activeRunId: string | null): void {
+/**
+ * 删除存档目录。
+ * 默认拒绝删除当前活跃会话（SESSION_ACTIVE）；调用方已在会话层完成卸载（删除进行中的
+ * 存档）时可传 `{ allowActive: true }` 放行——路径安全与存在性校验照旧。
+ */
+export function deleteRun(
+  runsDir: string,
+  id: string,
+  activeRunId?: string | null,
+  options?: { allowActive?: boolean },
+): void {
   const safe = safeSegment(id);
-  if (safe === activeRunId) throw new RunRepositoryError("SESSION_ACTIVE", "不能删除进行中的会话");
+  if (options?.allowActive !== true && safe === activeRunId) {
+    throw new RunRepositoryError("SESSION_ACTIVE", "不能删除进行中的会话");
+  }
   const dir = path.join(runsDir, safe);
   if (!fs.existsSync(dir)) throw new RunRepositoryError("RUN_NOT_FOUND", `存档不存在: ${safe}`);
   fs.rmSync(dir, { recursive: true, force: true });

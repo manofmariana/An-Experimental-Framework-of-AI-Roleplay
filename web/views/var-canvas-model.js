@@ -30,6 +30,8 @@
  * - inspectTypeChange / changeNodeType：改型前给出「子节点 / 从动公式 / TAG 附加」的
  *   清空预警；改型时先摘掉会被新声明形态作废的 TAG 附加，再按新形态回挂本节点条目；
  * - updateMapKeys：字典封闭键表编辑（空 = 开放动态任意键）；
+ * - setArrayOptions：结构化数组的分类（category）与容量（maxItems + overflow 成对）编辑
+ *   （分类仅限世界 / 角色根内非嵌套数组，类型内只开放容量）；
  * - addChild / changeNodeType 共用统一规格（数组 + 元素类别、字典 + 元素类别 + keys），
  *   同时直接兼容底层 AddSpec（number_list / string_list / tag_list / array / arrayInline /
  *   map / mapInline）。
@@ -344,6 +346,18 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
       mapElementKind: null,
       /** 字典封闭键表（声明序；开放动态键 = null）。 */
       mapKeys: null,
+      /** 必须有（required 声明；仅底层声明信息，画布不提供切换入口）。 */
+      required: false,
+      /** 结构化数组注册为分类（category）。 */
+      arrayCategory: false,
+      /** 结构化数组容量上限（null = 不限）。 */
+      arrayMaxItems: null,
+      /** 结构化数组容量溢出策略（null = 未声明容量）。 */
+      arrayOverflow: null,
+      /** 可编辑数组分类与容量（结构化数组节点且非系统）。 */
+      canEditArrayOptions: false,
+      /** 可切换分类（根内非嵌套结构化数组）。 */
+      canToggleArrayCategory: false,
       jumpType: null,
       derived: false,
       formula: null,
@@ -390,7 +404,7 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
     return "未识别";
   }
 
-  /** 收尾：类型标签与高度估算（公式简览 / TAG 胶囊行 / 字典预设键预览行各占一行高）。 */
+  /** 收尾：类型标签与高度估算（公式简览 / 分类与容量行 / TAG 胶囊行 / 字典预设键预览行各占一行高）。 */
   function finishNode(node) {
     node.formulaText = node.formula !== null ? formulaLabel(node.formula) : "";
     node.typeLabel = labelOfNode(node);
@@ -398,7 +412,8 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
       NODE_HEIGHT_BASE +
       (node.formulaText !== "" ? NODE_HEIGHT_FORMULA : 0) +
       (node.tags.length > 0 ? NODE_HEIGHT_TAGS : 0) +
-      (Array.isArray(node.mapKeys) && node.mapKeys.length > 0 ? NODE_HEIGHT_MAP_KEYS : 0);
+      (Array.isArray(node.mapKeys) && node.mapKeys.length > 0 ? NODE_HEIGHT_MAP_KEYS : 0) +
+      (node.arrayCategory === true || node.arrayMaxItems !== null ? NODE_HEIGHT_FORMULA : 0);
     node.width = NODE_WIDTH;
     node.subtreeHeight = node.height;
     return node;
@@ -440,6 +455,7 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
       root: viewId,
       tags,
       hasLegacyChildren,
+      required: declNode.required === true,
       canAttachTags: !inElement,
       canRename: editable,
       canChangeType: editable,
@@ -472,6 +488,11 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
             nodeTone: "array",
             elementType,
             arrayElementKind: inline ? "inline" : "type",
+            arrayCategory: declNode.category === true,
+            arrayMaxItems: typeof declNode.maxItems === "number" ? declNode.maxItems : null,
+            arrayOverflow: typeof declNode.overflow === "string" ? declNode.overflow : null,
+            canEditArrayOptions: !system,
+            canToggleArrayCategory: !system && !inElement,
             jumpType: elementType,
             canDelete: declNode.canDelete === true,
             canAddChild: inline && !system,
@@ -565,6 +586,7 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
       depth,
       parentId,
       typeName,
+      required: declNode.required === true,
       canAttachTags: false,
       canDelete: true,
       canRename: true,
@@ -596,6 +618,11 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
           nodeTone: "array",
           elementType,
           arrayElementKind: inline ? "inline" : "type",
+          arrayCategory: declNode.category === true,
+          arrayMaxItems: typeof declNode.maxItems === "number" ? declNode.maxItems : null,
+          arrayOverflow: typeof declNode.overflow === "string" ? declNode.overflow : null,
+          canEditArrayOptions: true,
+          canToggleArrayCategory: false,
           jumpType: elementType,
           canAddChild: inline,
           addPath: inline ? `${path}[*]` : null,
@@ -1209,6 +1236,23 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
       if (node.mapElementKind === null) throw new Error(`节点 "${node.label || node.key}" 不是键值字典`);
       if (node.view === "types") declModel.updateTypeMapKeys(node.typeName, node.path, keys);
       else declModel.updateMapKeys(node.view, node.path, keys);
+      markDirty();
+      lastGraph = null;
+      notify();
+    },
+
+    /**
+     * 结构化数组的分类与容量编辑（options 同 var-decl-model 的 ArrayOptions：
+     * category / maxItems / overflow；maxItems 与 overflow 成对）。类型内只开放容量。
+     */
+    setArrayOptions(nodeId, opts) {
+      const graph = currentGraph();
+      const node = requireNode(graph, nodeId);
+      if (!node.canEditArrayOptions) {
+        throw new Error(`节点 "${node.label || node.key}" 不是可配置分类与容量的结构化数组`);
+      }
+      if (node.view === "types") declModel.setTypeFieldArrayOptions(node.typeName, node.path, opts);
+      else declModel.setArrayOptions(node.root ?? node.view, node.path, opts);
       markDirty();
       lastGraph = null;
       notify();

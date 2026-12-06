@@ -1,5 +1,6 @@
-import type { Display, SkillChoiceRequest } from "../display.js";
+import type { Display, OverflowChoiceRequest, SkillChoiceRequest } from "../display.js";
 import { LLMAbortedError } from "../llm/chatPort.js";
+import type { OverflowResolution } from "../truth/varCategory.js";
 import type { AdjudicationPackage, DecisionPackage } from "../types.js";
 import type { ServerMessage } from "./ws-protocol.js";
 
@@ -8,6 +9,14 @@ interface PendingSkillChoice {
   round: number;
   request: SkillChoiceRequest;
   resolve: (choice: string | null) => void;
+}
+
+/** 在途分类数组溢出选择（同一时刻至多一个）。 */
+interface PendingOverflowChoice {
+  /** 本次选择请求 ID（= 下行 choiceId，客户端应答原样回带）。 */
+  choiceId: string;
+  request: OverflowChoiceRequest;
+  resolve: (resolution: OverflowResolution) => void;
 }
 
 /**
@@ -22,6 +31,8 @@ export class WebDisplay implements Display {
   private activationId: string | null = null;
   /** 在途玩家技能选择（resolveSkillChoice 收口；abort 时清空并拒绝）。 */
   private pendingChoice: PendingSkillChoice | null = null;
+  /** 在途分类数组溢出选择（resolveOverflowChoice 收口；abort 时清空并拒绝）。 */
+  private pendingOverflow: PendingOverflowChoice | null = null;
 
   constructor(
     private runId: string,
@@ -124,6 +135,77 @@ export class WebDisplay implements Display {
       options: [...pending.request.options],
       previous: [...pending.request.previous],
     });
+  }
+
+  /** 分类数组溢出选择：广播请求并等待 overflow_choice 命令应答（abort = 交给流程走 interrupted）。 */
+  overflowChoice(request: OverflowChoiceRequest, signal: AbortSignal): Promise<OverflowResolution> {
+    if (this.pendingOverflow !== null) throw new Error("已有待处理的溢出选择");
+    if (signal.aborted) return Promise.reject(new LLMAbortedError("", ""));
+    const choiceId = request.requestId;
+    return new Promise<OverflowResolution>((resolve, reject) => {
+      const onAbort = (): void => {
+        this.pendingOverflow = null;
+        reject(new LLMAbortedError("", ""));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.pendingOverflow = {
+        choiceId,
+        request,
+        resolve: (resolution) => {
+          signal.removeEventListener("abort", onAbort);
+          this.pendingOverflow = null;
+          resolve(resolution);
+        },
+      };
+      this.broadcast(this.overflowChoiceRequestMessage(choiceId, request));
+    });
+  }
+
+  /** controller 收口：校验 choiceId 后交给在途 Promise；无在途/ID 不符 = 抛错。 */
+  resolveOverflowChoice(choiceId: string, resolution: OverflowResolution): void {
+    const pending = this.pendingOverflow;
+    if (pending === null) throw new Error("没有待处理的溢出选择（可能已被停止或会话已切换）");
+    if (pending.choiceId !== choiceId) {
+      throw new Error(`溢出选择请求不符：待处理 ${pending.choiceId}，收到 ${choiceId}`);
+    }
+    pending.resolve(resolution);
+    this.broadcast({
+      ...this.identity(),
+      type: "overflow_choice_settled",
+      agent: `overflow:${pending.request.category}`,
+      choiceId,
+      resolution,
+    });
+  }
+
+  /** 重连重发用：当前在途溢出选择（无 = null）。 */
+  pendingOverflowChoice(): { choiceId: string; request: OverflowChoiceRequest } | null {
+    return this.pendingOverflow === null
+      ? null
+      : { choiceId: this.pendingOverflow.choiceId, request: this.pendingOverflow.request };
+  }
+
+  /** 重连重发：把在途溢出选择请求再广播一次（无在途 = no-op）。 */
+  resendOverflowChoice(): void {
+    const pending = this.pendingOverflow;
+    if (pending === null) return;
+    this.broadcast(this.overflowChoiceRequestMessage(pending.choiceId, pending.request));
+  }
+
+  /** 溢出选择请求下行消息（首发与重连重发同形）。 */
+  private overflowChoiceRequestMessage(choiceId: string, request: OverflowChoiceRequest): ServerMessage {
+    return {
+      ...this.identity(),
+      type: "overflow_choice_request",
+      agent: `overflow:${request.category}`,
+      choiceId,
+      policy: request.policy,
+      category: request.category,
+      arrayPath: request.arrayPath,
+      maxItems: request.maxItems,
+      existing: [...request.existing],
+      incoming: request.incoming,
+    };
   }
 
   retry(agent: string, attempt: number, reason: string): void {

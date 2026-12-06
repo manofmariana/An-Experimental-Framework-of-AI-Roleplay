@@ -5,17 +5,19 @@
  * 容量取值闸、旧模板零变化、普通数组可带容量）；容量与成员不变量（normalize 超容量、
  * 普通数组恰好等于容量通过、分类成员不匹配/缺失拒绝、writeVars 整数组写入同口径）；
  * 按分类插入（缺数组/追加、reject 与 evict-oldest 两组策略、容量 1、无上限、未知分类、
- * item 形状、未知 cid、world 目标、跨根独立、非法元素不落账）。
+ * item 形状、未知 cid、world 目标、跨根独立、非法元素不落账）；
+ * 五种溢出策略（解析/登记、交互策略预检、confirm/evict/replace/skip 决策、非法下标与
+ * 策略不匹配拒写、无 UI 兜底淘汰最旧）。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CharactersStore, type CharacterTree } from "../src/truth/charactersStore.js";
 import { getByPath } from "../src/truth/varChanges.js";
-import { insertByCategory } from "../src/truth/varCategory.js";
+import { insertByCategory, inspectCategoryOverflow } from "../src/truth/varCategory.js";
 import { writeVars, type VarWriteDeps, type VarWriteStores } from "../src/truth/varWrite.js";
 import { WorldStore } from "../src/truth/worldStore.js";
 import { normalizeInstance } from "../src/vars/tree.js";
-import { parseVarsTemplate, type VarsTemplate } from "../src/vars/template.js";
+import { isInteractiveOverflowPolicy, parseVarsTemplate, type VarsTemplate } from "../src/vars/template.js";
 
 // ---------------------------------------------------------------------------
 // 测试基建
@@ -657,6 +659,245 @@ describe("按分类插入", () => {
         ),
       /当前根没有注册任何分类数组/,
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 五种溢出策略与交互溢出预检
+// ---------------------------------------------------------------------------
+
+/** 单分类数组模板（策略 + 容量可配；容量必须与策略成对）。 */
+function policyTemplate(policy: string, maxItems = 2): VarsTemplate {
+  return parse({
+    character: characterRoot({ bag: categoryArray({ maxItems, overflow: policy }) }),
+    types: { slotItem: ITEM_TYPE },
+  });
+}
+
+const INTERACTIVE_POLICIES = ["confirm-evict-oldest", "choose-victim", "choose-replace"] as const;
+
+/** 两个已落盘元素（a/b）。 */
+function seededBag(): Record<string, unknown> {
+  return { bag: [shellItem("a", "bag"), shellItem("b", "bag")] };
+}
+
+function names(list: unknown[]): unknown[] {
+  return list.map((el) => shellValue(el, "name"));
+}
+
+describe("五种溢出策略", () => {
+  it("5 种策略都被模板接受并原样登记；仅后三种是交互策略", () => {
+    for (const policy of ["evict-oldest", "reject", "confirm-evict-oldest", "choose-victim", "choose-replace"]) {
+      const template = policyTemplate(policy);
+      assert.equal(template.categories.character.get("bag")?.decl.overflow, policy);
+    }
+    assert.equal(isInteractiveOverflowPolicy("evict-oldest"), false);
+    assert.equal(isInteractiveOverflowPolicy("reject"), false);
+    for (const policy of INTERACTIVE_POLICIES) assert.equal(isInteractiveOverflowPolicy(policy), true);
+  });
+
+  it("inspectCategoryOverflow：未满 / 无上限 / 确定性策略 = null", () => {
+    for (const policy of INTERACTIVE_POLICIES) {
+      const { stores } = makeStores({ character: { bag: [shellItem("a", "bag")] } });
+      assert.equal(
+        inspectCategoryOverflow(
+          stores,
+          { target: { kind: "character", cid: "C0" }, item: item("c", "bag") },
+          depsOf(policyTemplate(policy)),
+        ),
+        null,
+      );
+    }
+    const unlimited = parse({ character: characterRoot({ bag: categoryArray() }), types: { slotItem: ITEM_TYPE } });
+    const unlimitedStores = makeStores({ character: seededBag() }).stores;
+    assert.equal(
+      inspectCategoryOverflow(
+        unlimitedStores,
+        { target: { kind: "character", cid: "C0" }, item: item("c", "bag") },
+        depsOf(unlimited),
+      ),
+      null,
+    );
+    for (const policy of ["evict-oldest", "reject"]) {
+      const { stores } = makeStores({ character: seededBag() });
+      assert.equal(
+        inspectCategoryOverflow(
+          stores,
+          { target: { kind: "character", cid: "C0" }, item: item("c", "bag") },
+          depsOf(policyTemplate(policy)),
+        ),
+        null,
+      );
+    }
+  });
+
+  it("inspectCategoryOverflow：交互策略满容量返回完整请求载荷（existing 是副本）", () => {
+    const { characters, stores } = makeStores({ character: seededBag() });
+    const current = arrayAt(characters.tree("C0"), "bag");
+    const inspection = inspectCategoryOverflow(
+      stores,
+      { target: { kind: "character", cid: "C0" }, item: item("c", "bag") },
+      depsOf(policyTemplate("choose-victim")),
+    );
+    assert.ok(inspection);
+    assert.equal(inspection.policy, "choose-victim");
+    assert.equal(inspection.category, "bag");
+    assert.equal(inspection.arrayPath, "characters.C0.bag");
+    assert.equal(inspection.maxItems, 2);
+    assert.deepEqual(inspection.existing, current);
+    assert.notEqual(inspection.existing, current);
+    assert.deepEqual(inspection.incoming, item("c", "bag"));
+  });
+
+  it("inspectCategoryOverflow 与 insertByCategory 共用同一套前置校验（未知分类/形状照抛）", () => {
+    const deps = depsOf(policyTemplate("choose-victim"));
+    const { stores } = makeStores({ character: seededBag() });
+    assert.throws(
+      () => inspectCategoryOverflow(stores, { target: { kind: "character", cid: "C0" }, item: item("c", "belt") }, deps),
+      /未知分类 "belt".*现有分类：bag/,
+    );
+    assert.throws(
+      () => inspectCategoryOverflow(stores, { target: { kind: "character", cid: "C0" }, item: { name: "c" } }, deps),
+      /非空 string category/,
+    );
+    assert.throws(
+      () => inspectCategoryOverflow(stores, { target: { kind: "character", cid: "C9" }, item: item("c", "bag") }, deps),
+      /未知角色 CID: C9/,
+    );
+  });
+});
+
+describe("交互溢出决策落账", () => {
+  it("confirm：淘汰下标 0 并追加（confirm-evict-oldest / evict-oldest 都接受）", () => {
+    for (const policy of ["confirm-evict-oldest", "evict-oldest"]) {
+      const { characters, stores } = makeStores({ character: seededBag() });
+      const result = insertByCategory(
+        stores,
+        { target: { kind: "character", cid: "C0" }, item: item("c", "bag"), resolution: { kind: "confirm" } },
+        depsOf(policyTemplate(policy)),
+      );
+      assert.equal(shellValue(result.evicted, "name"), "a");
+      assert.equal(result.index, 1);
+      assert.equal(result.skipped, undefined);
+      assert.deepEqual(names(arrayAt(characters.tree("C0"), "bag")), ["b", "c"]);
+    }
+  });
+
+  it("evict：淘汰指定下标，新元素追加到末尾", () => {
+    const { characters, stores } = makeStores({ character: seededBag() });
+    const result = insertByCategory(
+      stores,
+      { target: { kind: "character", cid: "C0" }, item: item("c", "bag"), resolution: { kind: "evict", index: 1 } },
+      depsOf(policyTemplate("choose-victim")),
+    );
+    assert.equal(shellValue(result.evicted, "name"), "b");
+    assert.equal(result.index, 1);
+    assert.equal(result.replacedIndex, undefined);
+    assert.deepEqual(names(arrayAt(characters.tree("C0"), "bag")), ["a", "c"]);
+  });
+
+  it("replace：原地替换指定下标（长度不变，index/replacedIndex = 被替换位）", () => {
+    const { characters, stores } = makeStores({ character: seededBag() });
+    const result = insertByCategory(
+      stores,
+      { target: { kind: "character", cid: "C0" }, item: item("c", "bag"), resolution: { kind: "replace", index: 0 } },
+      depsOf(policyTemplate("choose-replace")),
+    );
+    assert.equal(shellValue(result.evicted, "name"), "a");
+    assert.equal(result.index, 0);
+    assert.equal(result.replacedIndex, 0);
+    const list = arrayAt(characters.tree("C0"), "bag");
+    assert.equal(list.length, 2);
+    assert.deepEqual(names(list), ["c", "b"]);
+  });
+
+  it("skip：不写盘，返回 skipped 与 index -1", () => {
+    const { characters, stores } = makeStores({ character: seededBag() });
+    const before = JSON.stringify(characters.tree("C0"));
+    const result = insertByCategory(
+      stores,
+      { target: { kind: "character", cid: "C0" }, item: item("c", "bag"), resolution: { kind: "skip" } },
+      depsOf(policyTemplate("choose-victim")),
+    );
+    assert.equal(result.skipped, true);
+    assert.equal(result.index, -1);
+    assert.deepEqual(result.changes, []);
+    assert.equal(JSON.stringify(characters.tree("C0")), before);
+  });
+
+  it("非法下标（越界/负数/非整数）→ 抛错且零落账", () => {
+    for (const resolution of [
+      { kind: "evict", index: 2 },
+      { kind: "evict", index: -1 },
+      { kind: "evict", index: 0.5 },
+    ] as const) {
+      const { characters, stores } = makeStores({ character: seededBag() });
+      const before = JSON.stringify(characters.tree("C0"));
+      assert.throws(
+        () =>
+          insertByCategory(
+            stores,
+            { target: { kind: "character", cid: "C0" }, item: item("c", "bag"), resolution },
+            depsOf(policyTemplate("choose-victim")),
+          ),
+        /越界/,
+      );
+      assert.equal(JSON.stringify(characters.tree("C0")), before);
+    }
+    const { characters, stores } = makeStores({ character: seededBag() });
+    const before = JSON.stringify(characters.tree("C0"));
+    assert.throws(
+      () =>
+        insertByCategory(
+          stores,
+          { target: { kind: "character", cid: "C0" }, item: item("c", "bag"), resolution: { kind: "replace", index: 9 } },
+          depsOf(policyTemplate("choose-replace")),
+        ),
+      /越界/,
+    );
+    assert.equal(JSON.stringify(characters.tree("C0")), before);
+  });
+
+  it("策略与决策不匹配 → 抛错且零落账", () => {
+    const cases: ReadonlyArray<{
+      policy: "evict-oldest" | "reject" | "confirm-evict-oldest" | "choose-victim" | "choose-replace";
+      resolution: { kind: "confirm" } | { kind: "evict"; index: number } | { kind: "replace"; index: number };
+    }> = [
+      { policy: "evict-oldest", resolution: { kind: "evict", index: 0 } },
+      { policy: "choose-victim", resolution: { kind: "confirm" } },
+      { policy: "choose-victim", resolution: { kind: "replace", index: 0 } },
+      { policy: "choose-replace", resolution: { kind: "evict", index: 0 } },
+      { policy: "reject", resolution: { kind: "confirm" } },
+    ];
+    for (const { policy, resolution } of cases) {
+      const { characters, stores } = makeStores({ character: seededBag() });
+      const before = JSON.stringify(characters.tree("C0"));
+      assert.throws(
+        () =>
+          insertByCategory(
+            stores,
+            { target: { kind: "character", cid: "C0" }, item: item("c", "bag"), resolution },
+            depsOf(policyTemplate(policy)),
+          ),
+        /不接受/,
+        `${policy} 不应接受 ${resolution.kind}`,
+      );
+      assert.equal(JSON.stringify(characters.tree("C0")), before);
+    }
+  });
+
+  it("无 UI 兜底：三种交互策略未给决策 = 确定性淘汰下标 0 并追加", () => {
+    for (const policy of INTERACTIVE_POLICIES) {
+      const { characters, stores } = makeStores({ character: seededBag() });
+      const result = insertByCategory(
+        stores,
+        { target: { kind: "character", cid: "C0" }, item: item("c", "bag") },
+        depsOf(policyTemplate(policy)),
+      );
+      assert.equal(shellValue(result.evicted, "name"), "a");
+      assert.equal(result.skipped, undefined);
+      assert.deepEqual(names(arrayAt(characters.tree("C0"), "bag")), ["b", "c"]);
+    }
   });
 });
 

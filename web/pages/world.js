@@ -17,7 +17,7 @@
  * 一并 dispose；反复进出世界页不会累积回调与全局事件监听。所有文本只经 textContent 写入。
  */
 import { api, el, setTopbarSlot } from "../app.js";
-import { createResourceContext } from "../resource-context.js";
+import { createResourceContext, loadSelectedWorldSet, saveSelectedWorldSet } from "../resource-context.js";
 import { subscribeSessionState } from "./play.js";
 import {
   createBadge,
@@ -941,6 +941,7 @@ export async function renderWorld(root) {
   }
 
   picker.onchange = () => {
+    saveSelectedWorldSet(picker.value);
     void load(picker.value);
   };
 
@@ -965,13 +966,14 @@ export async function renderWorld(root) {
     );
     return;
   }
+  const initialSet = loadSelectedWorldSet(sets, sets[0]) ?? sets[0];
   for (const setId of sets) {
     const option = el("option", null, setId);
     option.value = setId;
-    option.selected = setId === sets[0];
+    option.selected = setId === initialSet;
     picker.appendChild(option);
   }
-  picker.value = sets[0];
+  picker.value = initialSet;
 
   // ---- 会话状态订阅：作用域徽章；页面卸载后自动退订并销毁画布 ----
   unsubscribe = subscribeSessionState((sessionState) => {
@@ -987,5 +989,5 @@ export async function renderWorld(root) {
     refreshScopeBadge(sessionState);
   });
 
-  await load(sets[0]);
+  await load(initialSet);
 }

@@ -18,7 +18,7 @@ export const NAV_WIDTH_KEY = "ofair.navWidth";
 /** 明暗主题的持久化键（"light" / "dark"）。 */
 export const THEME_STORAGE_KEY = "ofair.theme";
 
-/** 六个页签的单一出处：id 与 app.js 的 renderers 键一致。 */
+/** 工作区六个页签的单一出处：id 与 app.js 的 renderers 键一致（主页 home 是包裹工作区之上的上一级主菜单）。 */
 export const NAV_ITEMS = Object.freeze([
   Object.freeze({ id: "play", label: "游玩", shortLabel: "游", icon: "play" }),
   Object.freeze({ id: "sessions", label: "会话", shortLabel: "会", icon: "sessions" }),
@@ -28,7 +28,7 @@ export const NAV_ITEMS = Object.freeze([
   Object.freeze({ id: "config", label: "配置", shortLabel: "配", icon: "config" }),
 ]);
 
-/** 导航分组单一出处：组内 items 引用 NAV_ITEMS 的 id，顺序即渲染顺序。 */
+/** 工作区导航分组单一出处：组内 items 引用 NAV_ITEMS 的 id，顺序即渲染顺序。 */
 export const NAV_GROUPS = Object.freeze([
   Object.freeze({
     id: "play-group",
@@ -162,7 +162,7 @@ export function createAppShell({
   matchMedia,
   items = NAV_ITEMS,
   groups,
-  initialPage = "play",
+  initialPage = "home",
   onNavigate,
 } = {}) {
   const ownerDoc = doc ?? globalThis.document ?? null;
@@ -227,6 +227,23 @@ export function createAppShell({
   collapseBtn.onclick = () => setCollapsed(!ui.collapsed);
   navHead.append(brand, collapseBtn);
 
+  // 返回上一级主菜单（独立于工作区平级页签，点此退出工作区回到主界面）。
+  const backHomeBtn = el("button", "shell-back-home");
+  backHomeBtn.type = "button";
+  backHomeBtn.title = "返回主菜单";
+  backHomeBtn.setAttribute("aria-label", "返回主菜单");
+  backHomeBtn.setAttribute("data-action", "back-home");
+  const backHomeIcon = createIcon({ el, name: "home", doc: ownerDoc });
+  if (backHomeIcon && backHomeIcon.classList && typeof backHomeIcon.classList.add === "function") {
+    backHomeIcon.classList.add("shell-nav-icon");
+  }
+  backHomeBtn.append(backHomeIcon, el("span", "shell-nav-label", "返回主菜单"));
+  backHomeBtn.onclick = () => {
+    setActivePage("home");
+    setDrawerOpen(false);
+    if (typeof onNavigate === "function") onNavigate("home");
+  };
+
   // 分组导航：组标题 + 线性图标 + 文本；未归组条目落在末尾无标题组。
   const navList = el("div", "shell-nav-list");
   const navButtons = new Map();
@@ -287,7 +304,7 @@ export function createAppShell({
   themeBtn.onclick = () => setTheme(ui.theme === "dark" ? "light" : "dark");
   navFoot.appendChild(themeBtn);
 
-  nav.append(navHead, navList, navFoot);
+  nav.append(navHead, backHomeBtn, navList, navFoot);
 
   const main = el("div", "shell-main");
   main.id = "shell-main";
@@ -295,7 +312,7 @@ export function createAppShell({
   const topbar = el("header", "shell-topbar");
   topbar.id = "topbar";
 
-  // 单层顶栏：左侧页面身份与上下文，右侧状态与页面动作。
+  // 单层顶栏：左侧页面身份与上下文（主菜单态显示品牌名），右侧状态、页面动作与主界面主题钮。
   const topbarLeft = el("div", "shell-topbar-left");
   const menuBtn = el("button", "shell-menu-btn");
   menuBtn.type = "button";
@@ -304,10 +321,11 @@ export function createAppShell({
   menuBtn.appendChild(createIcon({ el, name: "menu", doc: ownerDoc }));
   menuBtn.onclick = () => setDrawerOpen(!ui.drawerOpen);
 
+  const homeBrand = el("span", "shell-home-brand", "Ofair");
   const pageTitle = el("h1", "shell-page-title");
   const topbarSlot = el("div", "shell-topbar-slot");
   topbarSlot.hidden = true;
-  topbarLeft.append(menuBtn, pageTitle, topbarSlot);
+  topbarLeft.append(menuBtn, homeBrand, pageTitle, topbarSlot);
 
   const topbarRight = el("div", "shell-topbar-right");
   const topbarStatus = el("div", "shell-topbar-status");
@@ -322,7 +340,13 @@ export function createAppShell({
   const topbarActions = el("div", "shell-topbar-actions");
   topbarActions.hidden = true;
 
-  topbarRight.append(topbarStatus, topbarActions);
+  const topbarThemeBtn = el("button", "shell-topbar-theme-btn of-btn of-btn--ghost of-btn--sm");
+  topbarThemeBtn.type = "button";
+  const topbarThemeIcon = el("span", "shell-topbar-theme-icon");
+  topbarThemeBtn.appendChild(topbarThemeIcon);
+  topbarThemeBtn.onclick = () => setTheme(ui.theme === "dark" ? "light" : "dark");
+
+  topbarRight.append(topbarStatus, topbarActions, topbarThemeBtn);
   topbar.append(topbarLeft, topbarRight);
 
   const content = el("main", "shell-content");
@@ -354,9 +378,12 @@ export function createAppShell({
   root.append(backdrop, nav, navSplitter.root, main);
 
   // ---- 状态应用 ----
-  /** 按 activePage 同步导航高亮、当前页标题与游玩页滚动锁。 */
+  /** 按 activePage 同步主菜单态（is-home）、工作区导航高亮、当前页标题与游玩页滚动锁。 */
   function setActivePage(page) {
     ui.activePage = page;
+    const isHome = page === "home";
+    root.classList.toggle("is-home", isHome);
+    if (isHome) setDrawerOpen(false);
     for (const [id, button] of navButtons) {
       const active = id === page;
       button.classList.toggle("active", active);
@@ -364,7 +391,7 @@ export function createAppShell({
       else button.removeAttribute("aria-current");
     }
     const item = navItems.find((entry) => entry.id === page);
-    pageTitle.textContent = item ? item.label : String(page);
+    pageTitle.textContent = isHome ? "主菜单" : item ? item.label : String(page);
     content.classList.toggle("content-play", page === "play");
   }
 
@@ -384,8 +411,11 @@ export function createAppShell({
 
   /** 主题图标随明暗互换（无 SVG 命名空间的替身环境退化为 data-icon 占位）。 */
   function paintThemeIcon(dark) {
+    const iconName = dark ? "sun" : "moon";
     themeIcon.textContent = "";
-    themeIcon.appendChild(createIcon({ el, name: dark ? "sun" : "moon", doc: ownerDoc }));
+    themeIcon.appendChild(createIcon({ el, name: iconName, doc: ownerDoc }));
+    topbarThemeIcon.textContent = "";
+    topbarThemeIcon.appendChild(createIcon({ el, name: iconName, doc: ownerDoc }));
   }
 
   /** 主题落到文档根与切换钮语义（不写 storage）。 */
@@ -402,6 +432,8 @@ export function createAppShell({
     const label = dark ? "切换至浅色模式" : "切换至深色模式";
     themeBtn.setAttribute("aria-label", label);
     themeBtn.title = label;
+    topbarThemeBtn.setAttribute("aria-label", label);
+    topbarThemeBtn.title = label;
   }
 
   /** 切换明暗主题并持久化；非 "light" / "dark" 的值忽略。 */

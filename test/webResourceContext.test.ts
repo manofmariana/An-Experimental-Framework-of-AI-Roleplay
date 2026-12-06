@@ -5,7 +5,13 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createResourceContext, DEFAULT_USERNAME } from "../web/resource-context.js";
+import {
+  createResourceContext,
+  DEFAULT_USERNAME,
+  loadSelectedWorldSet,
+  PACK_SELECTION_KEY,
+  saveSelectedWorldSet,
+} from "../web/resource-context.js";
 
 describe("createResourceContext：URL 构造器", () => {
   it("全部资源 URL 携带 ?set=（world/characters/单角色/单文件）", () => {
@@ -59,5 +65,98 @@ describe("createResourceContext：捕获即不可变", () => {
     const b = createResourceContext({ worldSetId: "set-b" });
     assert.equal(a.worldUrl(), "/api/world?set=set-a");
     assert.equal(b.worldUrl(), "/api/world?set=set-b");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 世界包选择跨页记忆
+// ---------------------------------------------------------------------------
+
+/** 内存 storage 桩（localStorage 形状）。 */
+function memoryStorage(initial: Record<string, string> = {}) {
+  const data = new Map<string, string>(Object.entries(initial));
+  return {
+    data,
+    getItem(key: string): string | null {
+      return data.has(key) ? (data.get(key) as string) : null;
+    },
+    setItem(key: string, value: string): void {
+      data.set(key, value);
+    },
+  };
+}
+
+describe("世界包选择跨页记忆：PACK_SELECTION_KEY", () => {
+  it("键名固定（三页共用同一基线条目）", () => {
+    assert.equal(PACK_SELECTION_KEY, "ofair.selectedWorldSet");
+  });
+});
+
+describe("世界包选择跨页记忆：loadSelectedWorldSet", () => {
+  it("记忆命中可用列表 = 采用记忆值（切页不跳回默认包）", () => {
+    const storage = memoryStorage({ [PACK_SELECTION_KEY]: "set-b" });
+    assert.equal(loadSelectedWorldSet(["set-a", "set-b"], "set-a", storage), "set-b");
+  });
+
+  it("无记忆 / 记忆值不在列表（包已删除）= 回落 fallback", () => {
+    const empty = memoryStorage();
+    assert.equal(loadSelectedWorldSet(["set-a", "set-b"], "set-b", empty), "set-b");
+    const stale = memoryStorage({ [PACK_SELECTION_KEY]: "deleted-set" });
+    assert.equal(loadSelectedWorldSet(["set-a", "set-b"], "set-b", stale), "set-b");
+    // fallback 不在列表内 = 回落到列表首项
+    assert.equal(loadSelectedWorldSet(["set-a", "set-b"], "nosuch", stale), "set-a");
+    assert.equal(loadSelectedWorldSet(["set-a"], undefined, empty), "set-a");
+  });
+
+  it("空列表 = null；非字符串条目被忽略", () => {
+    const storage = memoryStorage({ [PACK_SELECTION_KEY]: "set-a" });
+    assert.equal(loadSelectedWorldSet([], "set-a", storage), null);
+    assert.equal(loadSelectedWorldSet(["", "set-a", null as any, 7 as any], "", storage), "set-a");
+  });
+
+  it("storage 不可用 / 抛错 / 非法值：静默回落 fallback", () => {
+    const throwing = {
+      getItem(): string | null {
+        throw new Error("SecurityError");
+      },
+      setItem(): void {
+        throw new Error("QuotaExceeded");
+      },
+    };
+    assert.equal(loadSelectedWorldSet(["set-a", "set-b"], "set-a", throwing), "set-a");
+    assert.equal(loadSelectedWorldSet(["set-a", "set-b"], "set-b", null), "set-b");
+    // 缺省 storage（node 环境无 localStorage）不抛
+    assert.equal(loadSelectedWorldSet(["set-a", "set-b"], "set-a"), "set-a");
+    const garbage = memoryStorage({ [PACK_SELECTION_KEY]: "   " });
+    assert.equal(loadSelectedWorldSet(["set-a"], "set-a", garbage), "set-a");
+  });
+});
+
+describe("世界包选择跨页记忆：saveSelectedWorldSet", () => {
+  it("非空字符串才写入，可被 load 读回（跨页一致）", () => {
+    const storage = memoryStorage();
+    saveSelectedWorldSet("set-b", storage);
+    assert.equal(storage.data.get(PACK_SELECTION_KEY), "set-b");
+    assert.equal(loadSelectedWorldSet(["set-a", "set-b"], "set-a", storage), "set-b");
+  });
+
+  it("空串 / 空白 / 非字符串不写；storage 抛错静默", () => {
+    const storage = memoryStorage();
+    saveSelectedWorldSet("", storage);
+    saveSelectedWorldSet("   ", storage);
+    saveSelectedWorldSet(null as any, storage);
+    saveSelectedWorldSet(undefined as any, storage);
+    assert.equal(storage.data.has(PACK_SELECTION_KEY), false);
+
+    const throwing = {
+      getItem(): string | null {
+        return null;
+      },
+      setItem(): void {
+        throw new Error("QuotaExceeded");
+      },
+    };
+    assert.doesNotThrow(() => saveSelectedWorldSet("set-a", throwing));
+    assert.doesNotThrow(() => saveSelectedWorldSet("set-a"));
   });
 });
