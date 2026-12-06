@@ -64,6 +64,15 @@ function rawFormulaOf(formula: FormulaDecl): unknown {
       terms: formula.terms.map((term) => (term.kind === "attach" ? { attach: [...term.paths] } : { sys: term.sys })),
     };
   }
+  if (formula.kind === "get_buffs") {
+    return {
+      op: "get_buffs",
+      base: formula.buffs.base,
+      sources: [...formula.buffs.sources],
+      pattern: formula.buffs.pattern,
+      ...(formula.buffs.target !== undefined ? { target: formula.buffs.target } : {}),
+    };
+  }
   const binds: Record<string, unknown> = {};
   for (const [name, bind] of Object.entries(formula.binds)) {
     binds[name] =
@@ -121,6 +130,8 @@ function rawDeclOf(
       ...(required ? { required: true as const } : {}),
     };
   }
+  // 框架声明树（系统分支常量）不含键值映射节点：映射只出现在作者模板，经模板文件下发
+  if (decl.kind === "map") return null;
   return {
     children: rawDeclChildrenOf(decl.children, relPath, policies),
     ...(required ? { required: true as const } : {}),

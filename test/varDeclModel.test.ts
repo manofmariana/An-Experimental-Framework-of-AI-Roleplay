@@ -12,6 +12,9 @@
  * - formula 声明编辑：简写升级完整形 / 清空、expr/union 校验、character 根
  *   attachtags/tags 模板契约保护；类型声明内末端 formula 编辑（路径以类型根为基准，
  *   数组层经 [*] 段）；
+ * - get_buffs 内置算子：视图第三支默认值（pattern/target）、根级与类型内编辑的成功与
+ *   拒绝、内联元素作用域 base 解析与 sources 延后校验、结构化来源字段保留、不触发
+ *   scan 只读锁；
  * - 含 scan 绑定的公式只读保护：视图 hasScan 标记 + binds 原样浅拷贝、无关编辑不丢
  *   scan 字段、setDeclFormula/setTypeDeclFormula 编辑与清空一律拒（纵深：新写入的
  *   binds 含 scan 同口径拒）；
@@ -23,12 +26,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  classifyRawDecl,
   createVarDeclModel,
+  defaultValueFor,
   formulaHasScan,
+  formulaViewOf,
   type DeclArrayNode,
   type DeclContainerNode,
+  type DeclMapNode,
   type DeclTerminalNode,
+  type FormulaSpec,
   type TypeDeclArrayNode,
+  type TypeDeclMapNode,
   type TypeDeclTerminalNode,
   type TypeRootNode,
   type VarDeclModel,
@@ -163,6 +172,37 @@ function makeScanTemplate() {
 
 function modelOf(template: unknown): VarDeclModel {
   return createVarDeclModel({ template, framework: FRAMEWORK });
+}
+
+/**
+ * get_buffs 模板：world 根 number 末端 origin + 字符串来源（equipments.head[*].effects /
+ * skills[*].effects）；types 内同构并带内联元素结构（inline[*]），供根级 / 类型内 /
+ * 内联元素作用域的 get_buffs 编辑测试。
+ */
+function makeGetBuffsTemplate() {
+  return {
+    world: {
+      children: {
+        origin: "number",
+        label: "string",
+        equipments: { children: { head: { array: { children: { effects: "string" } } } } },
+        skills: { array: { children: { effects: "string" } } },
+        slots: { array: { children: { value: "number", power: "number", note: "string" } } },
+      },
+    },
+    character: {
+      children: { attachtags: "string_list", tags: "string_list" },
+    },
+    types: {
+      item: {
+        children: {
+          origin: "number",
+          label: "string",
+          inline: { array: { children: { value: "number", power: "number", note: "string" } } },
+        },
+      },
+    },
+  };
 }
 
 /** 按键取子节点（断言存在）。 */
@@ -613,6 +653,212 @@ describe("var-decl-model：含 scan 绑定的公式只读保护", () => {
 });
 
 // ---------------------------------------------------------------------------
+// get_buffs 内置算子（base 相对作用域；sources 相对属主根）
+// ---------------------------------------------------------------------------
+
+describe("var-decl-model：get_buffs 公式", () => {
+  it("formulaViewOf：第三支默认 pattern = buff / target = null，结构化来源保留全部字段", () => {
+    assert.deepEqual(
+      formulaViewOf({
+        op: "get_buffs",
+        base: "origin",
+        sources: [
+          "equipments.head[*].effects",
+          { path: "skills[*].effects", group: "buff", groupBy: "cid", groupPrefix: "p" },
+        ],
+      }),
+      {
+        kind: "get_buffs",
+        base: "origin",
+        sources: [
+          "equipments.head[*].effects",
+          { path: "skills[*].effects", group: "buff", groupBy: "cid", groupPrefix: "p" },
+        ],
+        pattern: "buff",
+        target: null,
+        hasStructuredSources: true,
+      },
+    );
+    assert.deepEqual(
+      formulaViewOf({ op: "get_buffs", base: "origin", sources: ["label"], pattern: "stat", target: "HP" }),
+      {
+        kind: "get_buffs",
+        base: "origin",
+        sources: ["label"],
+        pattern: "stat",
+        target: "HP",
+        hasStructuredSources: false,
+      },
+    );
+    // 形状残缺也不崩：base 兜底空串、sources 兜底空数组
+    assert.deepEqual(formulaViewOf({ op: "get_buffs" }), {
+      kind: "get_buffs",
+      base: "",
+      sources: [],
+      pattern: "buff",
+      target: null,
+      hasStructuredSources: false,
+    });
+  });
+
+  it("根级 setDeclFormula：只写契约字段、空 pattern/target 省略、结构化来源深拷贝保留", () => {
+    const t = makeGetBuffsTemplate();
+    const m = modelOf(t);
+    const structured = { path: "skills[*].effects", group: "buff", groupBy: "cid" };
+    m.setDeclFormula("world", "origin", {
+      op: "get_buffs",
+      base: " origin ",
+      sources: [" equipments.head[*].effects ", structured],
+    } as FormulaSpec & { extra?: number });
+    assert.deepEqual((t.world.children as any).origin, {
+      valueType: "number",
+      formula: {
+        op: "get_buffs",
+        base: "origin",
+        sources: ["equipments.head[*].effects", { path: "skills[*].effects", group: "buff", groupBy: "cid" }],
+      },
+    });
+    // 结构化来源逐项拷贝：调用方对象被改写不波及落盘副本
+    structured.group = "mutated";
+    assert.equal((t.world.children as any).origin.formula.sources[1].group, "buff");
+
+    // 视图第三支：默认 pattern / target、结构化来源标记
+    const origin = childAt(m.buildRootView("world"), "origin") as DeclTerminalNode;
+    assert.equal(origin.derived, true);
+    assert.equal(origin.formula?.kind, "get_buffs");
+    if (origin.formula === null || origin.formula.kind !== "get_buffs") throw new Error("origin 应呈现 get_buffs 视图");
+    assert.equal(origin.formula.base, "origin");
+    assert.equal(origin.formula.pattern, "buff");
+    assert.equal(origin.formula.target, null);
+    assert.equal(origin.formula.hasStructuredSources, true);
+
+    // 显式 pattern / target 落盘并回显；契约外顶层字段丢弃
+    m.setDeclFormula("world", "origin", {
+      op: "get_buffs",
+      base: "origin",
+      sources: ["equipments.head[*].effects"],
+      pattern: "stat_mod",
+      target: "HP",
+      extra: 1,
+    } as FormulaSpec & { extra: number });
+    assert.deepEqual((t.world.children as any).origin.formula, {
+      op: "get_buffs",
+      base: "origin",
+      sources: ["equipments.head[*].effects"],
+      pattern: "stat_mod",
+      target: "HP",
+    });
+
+    // 清空
+    m.setDeclFormula("world", "origin", null);
+    assert.deepEqual((t.world.children as any).origin, { valueType: "number" });
+  });
+
+  it("根级 get_buffs：仅 number；base/来源/pattern/target 非法一律拒且副本不变", () => {
+    const t = makeGetBuffsTemplate();
+    const m = modelOf(t);
+    const before = JSON.stringify(t);
+    const baseSpec: FormulaSpec = { op: "get_buffs", base: "origin", sources: ["equipments.head[*].effects"] };
+
+    assert.throws(() => m.setDeclFormula("world", "label", baseSpec), /get_buffs 公式只能挂在 number 末端/);
+    assert.throws(() => m.setDeclFormula("world", "origin", { ...baseSpec, base: "   " }), /base 须为非空路径字符串/);
+    assert.throws(() => m.setDeclFormula("world", "origin", { ...baseSpec, base: "label" }), /number 末端/);
+    assert.throws(() => m.setDeclFormula("world", "origin", { ...baseSpec, base: "nosuch" }), /number 末端/);
+    assert.throws(() => m.setDeclFormula("world", "origin", { ...baseSpec, base: "world.origin" }), /相对属主根/);
+    assert.throws(() => m.setDeclFormula("world", "origin", { ...baseSpec, sources: [] }), /sources 须为非空数组/);
+    assert.throws(() => m.setDeclFormula("world", "origin", { ...baseSpec, sources: ["   "] }), /含空路径/);
+    assert.throws(
+      () => m.setDeclFormula("world", "origin", { ...baseSpec, sources: [{ group: "g" }] as never }),
+      /带非空 path 的对象/,
+    );
+    assert.throws(() => m.setDeclFormula("world", "origin", { ...baseSpec, sources: ["world.equipments"] }), /相对属主根/);
+    assert.throws(
+      () => m.setDeclFormula("world", "origin", { ...baseSpec, sources: ["characters.foo"] }),
+      /相对属主根/,
+    );
+    assert.throws(() => m.setDeclFormula("world", "origin", { ...baseSpec, sources: ["origin"] }), /string 末端/);
+    assert.throws(() => m.setDeclFormula("world", "origin", { ...baseSpec, pattern: "  " }), /pattern 须为非空字符串/);
+    assert.throws(() => m.setDeclFormula("world", "origin", { ...baseSpec, target: "" }), /target 须为非空字符串/);
+    assert.throws(() => m.setDeclFormula("world", "origin", { ...baseSpec, target: 1 } as never), /target 须为非空字符串/);
+
+    assert.equal(JSON.stringify(t), before);
+  });
+
+  it("内联元素作用域：base 相对最近元素结构根；sources 不做根内存在性否决（交服务端挂载校验）", () => {
+    const t = makeGetBuffsTemplate();
+    const m = modelOf(t);
+    m.setDeclFormula("world", "slots[*].value", {
+      op: "get_buffs",
+      base: "power",
+      sources: ["missing.path.at.root"],
+    });
+    assert.deepEqual((t.world.children as any).slots.array.children.value, {
+      valueType: "number",
+      formula: { op: "get_buffs", base: "power", sources: ["missing.path.at.root"] },
+    });
+    // 根作用域没有 power：能通过即证明 base 按元素结构根解析
+    assert.throws(
+      () => m.setDeclFormula("world", "slots[*].value", { op: "get_buffs", base: "nosuch", sources: ["label"] }),
+      /number 末端/,
+    );
+  });
+
+  it("类型内 get_buffs：base 以类型根 / 内联元素结构根为基准；sources 指向属主根不否决", () => {
+    const t = makeGetBuffsTemplate();
+    const m = modelOf(t);
+    const structured = { path: "equipments.head[*].effects", groupBy: "cid" };
+    m.setTypeDeclFormula("item", "origin", { op: "get_buffs", base: "origin", sources: ["skills[*].effects", structured] });
+    assert.deepEqual((t.types as any).item.children.origin, {
+      valueType: "number",
+      formula: {
+        op: "get_buffs",
+        base: "origin",
+        sources: ["skills[*].effects", { path: "equipments.head[*].effects", groupBy: "cid" }],
+      },
+    });
+
+    // 内联元素内 base 相对元素结构根（item 根没有 power），根级 sources 路径也不在类型内否决
+    m.setTypeDeclFormula("item", "inline[*].value", {
+      op: "get_buffs",
+      base: "power",
+      sources: ["equipments.head[*].effects"],
+    });
+    assert.deepEqual((t.types as any).item.children.inline.array.children.value, {
+      valueType: "number",
+      formula: { op: "get_buffs", base: "power", sources: ["equipments.head[*].effects"] },
+    });
+
+    assert.throws(
+      () => m.setTypeDeclFormula("item", "label", { op: "get_buffs", base: "origin", sources: ["x"] }),
+      /get_buffs 公式只能挂在 number 末端/,
+    );
+    assert.throws(
+      () => m.setTypeDeclFormula("item", "origin", { op: "get_buffs", base: "nosuch", sources: ["x"] }),
+      /number 末端/,
+    );
+    assert.throws(
+      () => m.setTypeDeclFormula("item", "origin", { op: "get_buffs", base: "label", sources: ["x"] }),
+      /number 末端/,
+    );
+    assert.throws(
+      () => m.setTypeDeclFormula("item", "origin", { op: "get_buffs", base: "origin", sources: ["world.x"] }),
+      /相对属主根/,
+    );
+  });
+
+  it("get_buffs 不触发 scan 只读锁（formulaHasScan = false），已有 get_buffs 可反复编辑", () => {
+    assert.equal(formulaHasScan({ op: "get_buffs", base: "origin", sources: ["label"] }), false);
+    const t = makeGetBuffsTemplate();
+    const m = modelOf(t);
+    m.setDeclFormula("world", "origin", { op: "get_buffs", base: "origin", sources: ["label"] });
+    m.setDeclFormula("world", "origin", { op: "get_buffs", base: "origin", sources: ["skills[*].effects"] });
+    assert.deepEqual((t.world.children as any).origin.formula.sources, ["skills[*].effects"]);
+    m.setDeclFormula("world", "origin", null);
+    assert.equal((t.world.children as any).origin.formula, undefined);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 保存载荷
 // ---------------------------------------------------------------------------
 
@@ -729,5 +975,378 @@ describe("var-decl-model：框架声明并入", () => {
     assert.deepEqual((t.character.children as any).tags.formula, { op: "union", terms: [{ attach: ["gear", "location", "relations"] }] });
     // 系统 string 末端不是合法 binds 目标
     assert.throws(() => m.setDeclFormula("character", "str", { expr: "x + 1", binds: { x: "name" } }), /number 末端/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// map（键值映射）与 number_list：声明投影 / 新增 / 键表 / 改名 / 改型 / 破坏性预检
+// ---------------------------------------------------------------------------
+
+/**
+ * 映射模板：world.resources = 开放动态键（引用类型 resource）、world.traits = 封闭
+ * 定键 HP/MP、world.flags = 内联元素结构；类型区 holder 内含 array/map 引用 item 的
+ * 嵌套字段（验证类型改名的引用同步改写）。
+ */
+function makeMapTemplate() {
+  return {
+    world: {
+      children: {
+        nums: "number_list",
+        flags: { map: { children: { on: "boolean", note: "string" } } },
+        resources: { map: { type: "resource" } },
+        traits: { map: { type: "resource", keys: ["HP", "MP"] } },
+        bag: { array: { type: "item" } },
+      },
+    },
+    character: {
+      children: {
+        attachtags: "string_list",
+        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+        stats: { children: { HP: { children: { current: "number", max: "number" } } } },
+        vitals: { map: { type: "resource" }, required: true as const },
+      },
+    },
+    types: {
+      item: { children: { count: "number", note: "string" } },
+      resource: { children: { current: "number", max: "number", origin: "number" } },
+      holder: {
+        children: {
+          items: { array: { type: "item" } },
+          index: { map: { type: "item" } },
+        },
+      },
+    },
+  };
+}
+
+describe("var-decl-model：map 与 number_list 声明", () => {
+  it("number_list：简写判别、默认值、视图与新增", () => {
+    const t = makeMapTemplate();
+    const m = modelOf(t);
+    assert.deepEqual(classifyRawDecl("number_list"), { kind: "terminal", valueType: "number_list", formula: undefined });
+    assert.deepEqual(defaultValueFor("number_list"), []);
+    const node = childAt(m.buildRootView("world"), "nums") as DeclTerminalNode;
+    assert.equal(node.kind, "declTerminal");
+    assert.equal(node.valueType, "number_list");
+    m.addDecl("world", "", { name: "scores", valueType: "number_list" });
+    assert.equal((t.world.children as any).scores, "number_list");
+  });
+
+  it("classifyRawDecl：map = {type|children, keys?}；不可判别形状 = null", () => {
+    const elementChildren = { a: "number" };
+    assert.deepEqual(classifyRawDecl({ map: { children: elementChildren } }), {
+      kind: "map",
+      elementType: undefined,
+      elementChildren,
+      keys: null,
+    });
+    assert.deepEqual(classifyRawDecl({ map: { type: "resource", keys: ["A", "B"] } }), {
+      kind: "map",
+      elementType: "resource",
+      elementChildren: undefined,
+      keys: ["A", "B"],
+    });
+    assert.equal(classifyRawDecl({ map: {} }), null);
+    assert.equal(classifyRawDecl({ map: { type: "resource" }, children: {} }).kind, "map");
+  });
+
+  it("视图投影：declMap 的 elementType / keys / 内联元素字段经 `[*]` 路径", () => {
+    const m = modelOf(makeMapTemplate());
+    const view = m.buildRootView("world");
+
+    const resources = childAt(view, "resources") as DeclMapNode;
+    assert.equal(resources.kind, "declMap");
+    assert.equal(resources.elementType, "resource");
+    assert.equal(resources.keys, null);
+    assert.equal(resources.children, undefined, "引用类型映射不展开元素字段");
+    assert.equal(resources.canDelete, true);
+    assert.equal(resources.system, false);
+
+    const traits = childAt(view, "traits") as DeclMapNode;
+    assert.deepEqual(traits.keys, ["HP", "MP"]);
+
+    const flags = childAt(view, "flags") as DeclMapNode;
+    assert.equal(flags.elementType, null);
+    assert.deepEqual(
+      flags.children!.map((n) => [n.key, n.path, (n as DeclTerminalNode).valueType]),
+      [
+        ["on", "flags[*].on", "boolean"],
+        ["note", "flags[*].note", "string"],
+      ],
+    );
+  });
+
+  it("类型区 projection：typeDeclMap（引用类型 / 内联元素结构）", () => {
+    const t = makeMapTemplate();
+    const m = modelOf(t);
+    m.addType("bagType");
+    m.addTypeField("bagType", "", { name: "index", kind: "mapInline", keys: ["A"] });
+    m.addTypeField("bagType", "", { name: "note", kind: "map", typeName: "item" });
+    // 内联 map 元素结构可经 [*] 路径增删字段（与内联数组同口径）
+    m.addTypeField("bagType", "index[*]", { name: "score", valueType: "number" });
+    assert.equal(((t.types as any).bagType.children as any).index.map.children.score, "number");
+
+    const types = m.buildTypesView();
+    const holder = types.children.find((n) => n.key === "holder") as TypeRootNode;
+    const indexMap = childAt(holder, "index") as TypeDeclMapNode;
+    assert.equal(indexMap.kind, "typeDeclMap");
+    assert.equal(indexMap.typeName, "holder");
+    assert.equal(indexMap.elementType, "item");
+    assert.equal(indexMap.keys, null);
+    assert.equal(indexMap.children, undefined);
+
+    const bagType = types.children.find((n) => n.key === "bagType") as TypeRootNode;
+    const inlineMap = childAt(bagType, "index") as TypeDeclMapNode;
+    assert.equal(inlineMap.elementType, null);
+    assert.deepEqual(inlineMap.keys, ["A"]);
+    assert.deepEqual(inlineMap.children!.map((n) => [n.key, n.path]), [["score", "index[*].score"]]);
+    const refMap = childAt(bagType, "note") as TypeDeclMapNode;
+    assert.equal(refMap.elementType, "item");
+    // 类型内 formula 编辑可穿越内联 map 的 [*] 段
+    m.setTypeDeclFormula("bagType", "index[*].score", { expr: "1", binds: {} });
+    assert.deepEqual(((t.types as any).bagType.children as any).index.map.children.score, {
+      valueType: "number",
+      formula: { expr: "1", binds: {} },
+    });
+    m.removeTypeField("bagType", "index[*].score");
+    assert.deepEqual(((t.types as any).bagType.children as any).index.map.children, {});
+    assert.throws(() => m.addTypeField("bagType", "note[*]", { name: "x", valueType: "number" }), /引用类型映射/);
+  });
+
+  it("addDecl：map 引用类型 / mapInline / 封闭 keys 校验与落盘（含内联元素结构新增）", () => {
+    const t = makeMapTemplate();
+    const m = modelOf(t);
+    m.addDecl("world", "", { name: "res2", kind: "map", typeName: "resource", keys: ["HP", "MP"] });
+    assert.deepEqual((t.world.children as any).res2, { map: { type: "resource", keys: ["HP", "MP"] } });
+    m.addDecl("world", "", { name: "open2", kind: "mapInline" });
+    assert.deepEqual((t.world.children as any).open2, { map: { children: {} } });
+    // 空 keys 数组 = 开放动态键（不写 keys）
+    m.addDecl("world", "", { name: "open3", kind: "mapInline", keys: [] });
+    assert.deepEqual((t.world.children as any).open3, { map: { children: {} } });
+    // 内联元素结构可经 [*] 路径加字段
+    m.addDecl("world", "flags[*]", { name: "extra", valueType: "number" });
+    assert.equal((t.world.children as any).flags.map.children.extra, "number");
+    assert.deepEqual(classifyRawDecl((t.world.children as any).flags).keys, null);
+
+    assert.throws(() => m.addDecl("world", "", { name: "bad", kind: "map", typeName: "ghost" }), /未声明/);
+    assert.throws(
+      () => m.addDecl("world", "", { name: "dup", kind: "mapInline", keys: ["a", "a"] }),
+      /重复键 "a"/,
+    );
+    for (const key of ["value", "tags", "formula", "a.b", "a[0]", "0", "*", ""]) {
+      assert.throws(
+        () => m.addDecl("world", "", { name: "badkey", kind: "mapInline", keys: [key] }),
+        /动态键名|重复键/,
+      );
+    }
+    assert.throws(
+      () => m.addDecl("world", "resources[*]", { name: "x", valueType: "number" }),
+      /引用类型数组\/映射/,
+    );
+    assert.throws(() => m.addDecl("world", "resources", { name: "x", valueType: "number" }), /不是普通容器/);
+    assert.throws(() => m.addDecl("character", "vitals", { name: "x", valueType: "number" }), /不是普通容器/);
+  });
+
+  it("updateMapKeys：非空写入 / null 与 [] 转开放 / 非法键拒绝 / 引用类型亦可编辑", () => {
+    const t = makeMapTemplate();
+    const m = modelOf(t);
+    m.updateMapKeys("world", "flags", ["note", "on"]);
+    assert.deepEqual((t.world.children as any).flags.map.keys, ["note", "on"]);
+    m.updateMapKeys("world", "flags", null);
+    assert.equal(Object.hasOwn((t.world.children as any).flags.map, "keys"), false, "null = 转开放动态键");
+    m.updateMapKeys("world", "flags", ["a"]);
+    m.updateMapKeys("world", "flags", []);
+    assert.equal(Object.hasOwn((t.world.children as any).flags.map, "keys"), false, "[] = 转开放动态键");
+    // 引用类型映射的 keys 使用点仍在父容器声明上，可编辑
+    m.updateMapKeys("world", "resources", ["A", "B"]);
+    assert.deepEqual((t.world.children as any).resources.map.keys, ["A", "B"]);
+    assert.deepEqual((t.world.children as any).resources.map.type, "resource", "不动元素类型引用");
+
+    assert.throws(() => m.updateMapKeys("world", "flags", ["x", "x"]), /重复键/);
+    assert.throws(() => m.updateMapKeys("world", "flags", ["a.b"]), /动态键名/);
+    assert.throws(() => m.updateMapKeys("world", "flags", ["value"]), /动态键名/);
+    assert.throws(() => m.updateMapKeys("world", "nums", ["a"]), /不是已声明的键值映射/);
+    assert.throws(() => m.updateMapKeys("world", "nosuch", ["a"]), /不是已声明的键值映射/);
+    assert.throws(() => m.updateMapKeys("character", "level", ["a"]), /框架声明/);
+  });
+
+  it("updateTypeMapKeys：类型内映射键表编辑", () => {
+    const t = makeMapTemplate();
+    const m = modelOf(t);
+    m.updateTypeMapKeys("holder", "index", ["left", "right"]);
+    assert.deepEqual((t.types.holder.children as any).index.map.keys, ["left", "right"]);
+    m.updateTypeMapKeys("holder", "index", null);
+    assert.equal(Object.hasOwn((t.types.holder.children as any).index.map, "keys"), false);
+    assert.throws(() => m.updateTypeMapKeys("holder", "items", ["x"]), /不是键值映射/);
+    assert.throws(() => m.updateTypeMapKeys("holder", "index", ["a", "a"]), /重复键/);
+  });
+
+  it("renameDecl：键序原地保留 / 返回新路径 / 保留名与系统节点保护 / 内联元素 `[*]` 改名", () => {
+    const t = makeMapTemplate();
+    const m = modelOf(t);
+    assert.equal(m.renameDecl("world", "flags", "options"), "options");
+    assert.deepEqual(Object.keys(t.world.children), ["nums", "options", "resources", "traits", "bag"], "键序原地保留");
+    assert.equal(m.renameDecl("character", "stats.HP", "hp"), "stats.hp");
+    assert.deepEqual(Object.keys((t.character.children as any).stats.children), ["hp"]);
+    // 内联 map 元素字段可经 [*] 路径改名（与内联数组同口径）
+    assert.equal(m.renameDecl("world", "options[*].note", "memo"), "options[*].memo");
+    assert.deepEqual(Object.keys((t.world.children as any).options.map.children), ["on", "memo"]);
+
+    assert.throws(() => m.renameDecl("world", "", "x"), /不可解析/);
+    assert.throws(() => m.renameDecl("world", "nosuch", "x"), /不可解析/);
+    assert.throws(() => m.renameDecl("character", "attachtags", "x"), /必需声明/);
+    assert.throws(() => m.renameDecl("character", "stats", "tags"), /必需声明/);
+    assert.throws(() => m.renameDecl("character", "stats", "name"), /框架声明/);
+    assert.throws(() => m.renameDecl("character", "name", "x"), /框架声明/);
+    assert.throws(() => m.renameDecl("world", "options", "bag"), /已存在/);
+    assert.throws(() => m.renameDecl("world", "options", "a.b"), /不得包含/);
+    assert.throws(() => m.renameDecl("world", "options", "value"), /保留名/);
+    assert.throws(() => m.renameDecl("world", "options", ""), /不能为空/);
+    assert.throws(() => m.renameDecl("world", "bag[*].count", "n"), /引用类型元素/);
+    // 原名 = 新名：直接返回原路径，不报冲突
+    assert.equal(m.renameDecl("world", "nums", "nums"), "nums");
+  });
+
+  it("renameType：类型键迁移（键序保留）+ array/map 引用全量同步改写", () => {
+    const t = makeMapTemplate();
+    const m = modelOf(t);
+    assert.equal(m.renameType("item", "entry"), "entry");
+    assert.deepEqual(m.listTypeNames(), ["entry", "resource", "holder"], "类型键序原地保留");
+    assert.deepEqual((t.world.children as any).bag, { array: { type: "entry" } });
+    assert.deepEqual((t.types.holder.children as any).items, { array: { type: "entry" } });
+    assert.deepEqual((t.types.holder.children as any).index, { map: { type: "entry" } });
+
+    assert.throws(() => m.renameType("nosuch", "x"), /未声明/);
+    assert.throws(() => m.renameType("entry", "resource"), /已存在/);
+    assert.throws(() => m.renameType("entry", "a.b"), /不得包含/);
+    assert.equal(m.renameType("entry", "entry"), "entry");
+  });
+
+  it("renameTypeField：类型字段改名（键序保留）/ 冲突 / 引用类型元素内不可改", () => {
+    const t = makeMapTemplate();
+    const m = modelOf(t);
+    assert.equal(m.renameTypeField("item", "count", "qty"), "qty");
+    assert.deepEqual(Object.keys((t.types.item.children as any)), ["qty", "note"]);
+    assert.throws(() => m.renameTypeField("item", "qty", "note"), /已存在/);
+    assert.throws(() => m.renameTypeField("item", "nosuch", "x"), /不可解析/);
+    assert.throws(() => m.renameTypeField("holder", "items[*].count", "n"), /引用类型数组/);
+  });
+
+  it("changeDeclType / changeTypeFieldType：原地改型（键序保留、required 保留、保护拒写）", () => {
+    const t = makeMapTemplate();
+    const m = modelOf(t);
+    m.changeDeclType("world", "flags", { kind: "terminal", valueType: "number" });
+    assert.equal((t.world.children as any).flags, "number");
+    // 容器 → 映射（原 children 清空，spec 决定新声明）
+    m.changeDeclType("character", "stats", { kind: "map", typeName: "resource", keys: ["HP"] });
+    assert.deepEqual((t.character.children as any).stats, { map: { type: "resource", keys: ["HP"] } });
+    // map → map 仅更新 keys/typeName
+    m.changeDeclType("world", "traits", { kind: "map", typeName: "resource", keys: ["A", "B"] });
+    assert.deepEqual((t.world.children as any).traits, { map: { type: "resource", keys: ["A", "B"] } });
+    // required 标记跨改型保留
+    m.changeDeclType("character", "vitals", { kind: "map", typeName: "resource", keys: ["HP"] });
+    assert.deepEqual((t.character.children as any).vitals, {
+      map: { type: "resource", keys: ["HP"] },
+      required: true,
+    });
+    // 父容器键序保持
+    assert.deepEqual(Object.keys(t.world.children), ["nums", "flags", "resources", "traits", "bag"]);
+
+    m.changeTypeFieldType("item", "note", { kind: "terminal", valueType: "number" });
+    assert.equal((t.types.item.children as any).note, "number");
+    assert.deepEqual(Object.keys((t.types.item.children as any)), ["count", "note"]);
+
+    assert.throws(
+      () => m.changeDeclType("character", "attachtags", { kind: "terminal", valueType: "string" }),
+      /必需声明/,
+    );
+    assert.throws(
+      () => m.changeDeclType("character", "level", { kind: "terminal", valueType: "number" }),
+      /框架声明/,
+    );
+    assert.throws(
+      () => m.changeDeclType("world", "nosuch", { kind: "terminal", valueType: "number" }),
+      /不可解析/,
+    );
+    assert.throws(() => m.changeDeclType("world", "bag", { kind: "map", typeName: "ghost" }), /未声明/);
+    assert.throws(
+      () => m.changeDeclType("world", "bag[*].count", { kind: "terminal", valueType: "string" }),
+      /引用类型元素/,
+    );
+  });
+
+  it("inspectDestructiveChange / inspectTypeFieldDestructiveChange：子节点数与从动公式预检", () => {
+    const t = makeMapTemplate();
+    (t.world.children as any).calc = {
+      children: {
+        base: "number",
+        dbl: { valueType: "number", formula: { expr: "base * 2", binds: { base: "base" } } },
+      },
+    };
+    const m = modelOf(t);
+    assert.deepEqual(m.inspectDestructiveChange("world", "flags"), {
+      hasChildren: true,
+      hasFormula: false,
+      childCount: 2,
+    });
+    assert.deepEqual(m.inspectDestructiveChange("world", "traits"), {
+      hasChildren: false,
+      hasFormula: false,
+      childCount: 0,
+    }, "引用类型映射的元素字段在类型区，不计入");
+    assert.deepEqual(m.inspectDestructiveChange("world", "calc"), {
+      hasChildren: true,
+      hasFormula: true,
+      childCount: 2,
+    });
+    assert.deepEqual(m.inspectDestructiveChange("world", "calc.dbl"), {
+      hasChildren: false,
+      hasFormula: true,
+      childCount: 0,
+    });
+    assert.deepEqual(m.inspectDestructiveChange("world", "nums"), {
+      hasChildren: false,
+      hasFormula: false,
+      childCount: 0,
+    });
+    assert.deepEqual(m.inspectTypeFieldDestructiveChange("holder", "items"), {
+      hasChildren: false,
+      hasFormula: false,
+      childCount: 0,
+    });
+    assert.deepEqual(m.inspectTypeFieldDestructiveChange("item", "note"), {
+      hasChildren: false,
+      hasFormula: false,
+      childCount: 0,
+    });
+    assert.throws(() => m.inspectDestructiveChange("world", "nosuch"), /不可解析/);
+    assert.throws(() => m.inspectTypeFieldDestructiveChange("item", "nosuch"), /不可解析/);
+  });
+
+  it("map 节点可删；内联元素字段可删；引用类型元素内不可删", () => {
+    const t = makeMapTemplate();
+    const m = modelOf(t);
+    m.deleteDecl("world", "flags[*].note");
+    assert.deepEqual(Object.keys((t.world.children as any).flags.map.children), ["on"]);
+    m.deleteDecl("world", "flags");
+    assert.equal(Object.hasOwn(t.world.children, "flags"), false);
+    assert.throws(() => m.deleteDecl("world", "bag[*].count"), /引用类型数组\/映射/);
+  });
+
+  it("map 内联元素字段可写 formula（`[*]` 路径穿越与内联数组同口径）", () => {
+    const t = makeMapTemplate();
+    const m = modelOf(t);
+    m.addDecl("world", "flags[*]", { name: "score", valueType: "number" });
+    m.setDeclFormula("world", "flags[*].score", { expr: "1", binds: {} });
+    assert.deepEqual((t.world.children as any).flags.map.children.score, {
+      valueType: "number",
+      formula: { expr: "1", binds: {} },
+    });
+    // 封闭键表外的动态键路径不可解析（引用类型元素在其类型上编辑，此处也不穿越）
+    m.updateMapKeys("world", "traits", ["HP", "MP"]);
+    assert.throws(
+      () => m.setDeclFormula("world", "traits.LUCK.current", { expr: "1", binds: {} }),
+      /不是已声明的末端/,
+    );
   });
 });

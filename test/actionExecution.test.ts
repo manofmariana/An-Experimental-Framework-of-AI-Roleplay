@@ -155,8 +155,14 @@ function setupWorld(worldId: string, specs: Parameters<typeof h.setupWorld>[1]):
 }
 
 function statOf(session: GameSession, cid: string, key: string): number {
-  const vars = charState(session, cid).vars as Record<string, { [key: string]: { current: { value: number } } }>;
-  return vars["stats"]![key]!.current.value;
+  const vars = charState(session, cid).vars as {
+    stats?: Record<string, { current: { value: number } }>;
+    resources?: Record<string, { current: { value: number } }>;
+  };
+  // 资源（HP/MP）已拆到 resources；夹具模板仍用 stats.HP/MP，按资源优先回退。
+  const terminal = vars.resources?.[key] ?? vars.stats?.[key];
+  assert.ok(terminal, `角色 ${cid} 缺少 ${key}.current`);
+  return terminal.current.value;
 }
 
 function workingSet(session: GameSession): readonly unknown[] {

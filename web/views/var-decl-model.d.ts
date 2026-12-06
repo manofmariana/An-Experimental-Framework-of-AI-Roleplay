@@ -4,7 +4,7 @@
 
 export const VALUE_TYPES: readonly string[];
 
-export type ValueType = "number" | "string" | "boolean" | "string_list" | "tag_list";
+export type ValueType = "number" | "string" | "boolean" | "number_list" | "string_list" | "tag_list";
 
 /** union sys 项勾选态（三系统字段项）。 */
 export interface UnionSysFlags {
@@ -21,14 +21,37 @@ export interface ScanBindDecl {
 /** formula bind 值：同根 number 末端路径，或 scan 绑定（只读，不在 WebUI 编辑）。 */
 export type BindValue = string | ScanBindDecl;
 
-/** formula 结构化视图（expr 公式 / union 内置算子：attach 项路径序接 + sys 项勾选态）。 */
+/** get_buffs 结构化扫描来源（path 必填，分组字段原样保留）。 */
+export interface BuffSource {
+  path: string;
+  group?: string;
+  groupBy?: string;
+  groupPrefix?: string;
+}
+
+/** formula 结构化视图（expr 公式 / get_buffs buff 汇总 / union 内置算子：attach 项路径序接 + sys 项勾选态）。 */
 export type FormulaView =
   | { kind: "expr"; expr: string; binds: Record<string, BindValue>; hasScan: boolean }
+  | {
+      kind: "get_buffs";
+      base: string;
+      sources: Array<string | BuffSource>;
+      pattern: string;
+      target: string | null;
+      hasStructuredSources: boolean;
+    }
   | { kind: "union"; paths: string[]; sys: UnionSysFlags; hasAttach: boolean };
 
 /** formula 写入形状（null = 清空）。 */
 export type FormulaSpec =
   | { expr: string; binds?: Record<string, string> }
+  | {
+      op: "get_buffs";
+      base: string;
+      sources: Array<string | BuffSource>;
+      pattern?: string;
+      target?: string;
+    }
   | { op: "union"; terms: ({ attach: string[] } | { sys: "cid" | "location" | "channel" })[] };
 
 interface NodeBase {
@@ -58,6 +81,16 @@ export interface DeclContainerNode extends NodeBase {
 export interface DeclArrayNode extends NodeBase {
   kind: "declArray";
   elementType: string | null;
+  children?: VarDeclNode[];
+  canDelete: boolean;
+  system: boolean;
+}
+
+/** 声明键值映射节点（elementType = 元素类型引用名；null = 内联元素结构，children 经 `[*]` 路径可编辑；keys = 封闭键表，null = 开放动态键；system = 系统分支节点）。 */
+export interface DeclMapNode extends NodeBase {
+  kind: "declMap";
+  elementType: string | null;
+  keys: string[] | null;
   children?: VarDeclNode[];
   canDelete: boolean;
   system: boolean;
@@ -99,15 +132,26 @@ export interface TypeDeclArrayNode extends NodeBase {
   children?: VarDeclNode[];
 }
 
+/** 类型声明键值映射字段（elementType = 元素类型引用名；null = 内联元素结构；keys = 封闭键表，null = 开放动态键）。 */
+export interface TypeDeclMapNode extends NodeBase {
+  kind: "typeDeclMap";
+  typeName: string;
+  elementType: string | null;
+  keys: string[] | null;
+  children?: VarDeclNode[];
+}
+
 export type VarDeclNode =
   | DeclTerminalNode
   | DeclContainerNode
   | DeclArrayNode
+  | DeclMapNode
   | DeclUnknownNode
   | TypeRootNode
   | TypeDeclTerminalNode
   | TypeDeclContainerNode
-  | TypeDeclArrayNode;
+  | TypeDeclArrayNode
+  | TypeDeclMapNode;
 
 export interface VarDeclView {
   root?: string;
@@ -119,12 +163,23 @@ export interface VarDeclRoot {
   label: string;
 }
 
-/** 结构新增规格（kind 缺省 = terminal；array = 引用类型数组，arrayInline = 内联元素结构数组；只动声明，无实例联动）。 */
+/** 结构新增规格（kind 缺省 = terminal；array = 引用类型数组，arrayInline = 内联元素结构数组；map = 引用类型映射，mapInline = 内联元素结构映射；keys = 封闭键表，省略/空数组 = 开放动态键；只动声明，无实例联动）。 */
 export interface AddSpec {
   name: string;
-  kind?: "terminal" | "struct" | "array" | "arrayInline";
+  kind?: "terminal" | "struct" | "array" | "arrayInline" | "map" | "mapInline";
   valueType?: ValueType;
   typeName?: string;
+  keys?: string[] | null;
+}
+
+/** 声明改型规格（与 AddSpec 同形但不必带 name；keys 只对 map/mapInline 生效）。 */
+export type ChangeSpec = Omit<AddSpec, "name">;
+
+/** 改型前破坏性预检：直接子节点数 / 是否含将从动公式（内联元素字段计入；引用类型字段不计）。 */
+export interface DestructiveChangeReport {
+  hasChildren: boolean;
+  hasFormula: boolean;
+  childCount: number;
 }
 
 export interface VarDeclModel {
@@ -138,6 +193,21 @@ export interface VarDeclModel {
   deleteType(name: string): void;
   addTypeField(typeName: string, containerPath: string, spec: AddSpec): void;
   removeTypeField(typeName: string, path: string): void;
+  /** 映射封闭键表编辑（null / 空数组 = 转开放动态键）。 */
+  updateMapKeys(root: string, path: string, keys: readonly string[] | null): void;
+  updateTypeMapKeys(typeName: string, path: string, keys: readonly string[] | null): void;
+  /** 变量声明改名；返回改后的根内路径。 */
+  renameDecl(root: string, path: string, newKey: string): string;
+  /** 类型改名（同步改写 array/map 引用）；返回新类型名。 */
+  renameType(oldName: string, newName: string): string;
+  /** 类型字段改名；返回改后的类型内路径。 */
+  renameTypeField(typeName: string, path: string, newKey: string): string;
+  /** 声明改型/改值类型/改目标类型/改封闭键表（清理范围见 inspectDestructiveChange）。 */
+  changeDeclType(root: string, path: string, spec: ChangeSpec): void;
+  changeTypeFieldType(typeName: string, path: string, spec: ChangeSpec): void;
+  /** 改型前破坏性预检（将清空的子节点数与从动公式）。 */
+  inspectDestructiveChange(root: string, path: string): DestructiveChangeReport;
+  inspectTypeFieldDestructiveChange(typeName: string, path: string): DestructiveChangeReport;
   setDeclFormula(root: string, path: string, formula: FormulaSpec | null): void;
   setTypeDeclFormula(typeName: string, path: string, formula: FormulaSpec | null): void;
   getTemplate(): any;
@@ -145,6 +215,8 @@ export interface VarDeclModel {
 
 export function isPlainObject(v: unknown): boolean;
 export function classifyRawDecl(raw: unknown): any;
+/** 映射动态键名合法性（非空、非 value/tags/formula、不含 . [ ]、非纯数字、非 "*"）。 */
+export function isDynamicKeyName(key: string): boolean;
 export function defaultValueFor(valueType: ValueType): unknown;
 export function validateBaseName(name: string): void;
 export function formulaViewOf(raw: unknown): FormulaView | null;

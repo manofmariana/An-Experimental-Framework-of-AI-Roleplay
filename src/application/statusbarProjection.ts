@@ -83,14 +83,14 @@ export function buildStatusProjection(truth: TruthStores, parsed: ParsedSys): St
   };
 
   const worldAttach = resolveAttachTags(parsed.varsTags.world, parsed.template.world, { categories });
-  walk(mergeAttachMounts(truth.world.world, worldAttach), "world", false);
+  walk(mergeAttachMounts(truth.world.world, worldAttach, "", parsed.template.world), "world", false);
 
   for (const cid of cids) {
     const attach = resolveAttachTags(parsed.varsTags.character, parsed.template.character, {
       categories,
       ownerCid: cid,
     });
-    const tree = mergeAttachMounts(truth.characters.tree(cid), attach);
+    const tree = mergeAttachMounts(truth.characters.tree(cid), attach, "", parsed.template.character);
     walk(tree, `characters.${cid}`, states[cid]?.appearance === false && cid !== playerCid);
   }
 

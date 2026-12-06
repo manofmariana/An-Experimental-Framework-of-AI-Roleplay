@@ -1,0 +1,1990 @@
+/**
+ * web/views/var-canvas-model.js + web/views/var-canvas-editor.js 单元测试（unit 层，零 IO）。
+ *
+ * 无 jsdom——极简 fake element 桩（classList / style / 属性 / 事件监听 / closest 齐备，
+ * 无 createElementNS 时编辑器自动退化为 el 构造）。覆盖：
+ * - 模型：三视图节点投影与 ID 约定、七类 nodeTone 分类（数组统一一类：扁平列表三种 +
+ *   结构化数组两种；字典键值一层）、字典预设键行高与自动树排版零重叠、系统字段开关、
+ *   折叠隐藏计数、自由拖动与持久化还原、声明树与 TAG 附加实时融合（含 {tags, map} 整型
+ *   挂载）、公式编辑（expr / get_buffs / union）、类型库增删、fitToView / zoomBy、搜索命中；
+ * - 模型编辑能力：renameNode（变量改名联动 vars-tags 迁移 / 类型改名同步引用 / 系统与
+ *   保留名拦截）、inspectTypeChange 的破坏性预警、changeNodeType 的清理与二次确认数据、
+ *   updateMapKeys 封闭键表增删、统一新增规格（数组 5 种元素 / 字典 2 种元素 + keys）；
+ * - 编辑器：全幅画布（无右侧固定工作台）、七类图例、字典卡片键名预览、节点旁浮层
+ *   （点击节点 / 快捷「+」/ Esc / × / 空白点击）、重命名、字典键名编辑、破坏性改型
+ *   二次确认（取消不动数据、确认才修改）、添加子节点、TAG 与公式、保存回调与 409 重载。
+ */
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { CANVAS_VIEWS, NODE_TONES, NODE_TONE_LABELS, createVarCanvasModel } from "../web/views/var-canvas-model.js";
+import { createVarCanvasEditor } from "../web/views/var-canvas-editor.js";
+import type { CanvasGraph, CanvasNode, VarCanvasModel } from "../web/views/var-canvas-model.js";
+import type { VarCanvasEditor } from "../web/views/var-canvas-editor.js";
+
+// ---------------------------------------------------------------------------
+// 极简 fake element 桩（覆盖两个模块用到的 DOM 面）
+// ---------------------------------------------------------------------------
+
+function splitClasses(value: string): string[] {
+  return value.split(/\s+/).filter((part) => part !== "");
+}
+
+class FakeClassList {
+  private readonly node: FakeEl;
+  constructor(node: FakeEl) {
+    this.node = node;
+  }
+  add(...names: string[]): void {
+    const set = new Set(splitClasses(this.node.className));
+    for (const name of names) set.add(name);
+    this.node.className = Array.from(set).join(" ");
+  }
+  remove(...names: string[]): void {
+    const set = new Set(splitClasses(this.node.className));
+    for (const name of names) set.delete(name);
+    this.node.className = Array.from(set).join(" ");
+  }
+  toggle(name: string, force?: boolean): boolean {
+    const next = force === undefined ? !this.contains(name) : force;
+    if (next) this.add(name);
+    else this.remove(name);
+    return next;
+  }
+  contains(name: string): boolean {
+    return splitClasses(this.node.className).includes(name);
+  }
+}
+
+type EventHandler = (event?: any) => void;
+
+class FakeEl {
+  readonly tag: string;
+  className = "";
+  value = "";
+  type = "";
+  title = "";
+  placeholder = "";
+  id = "";
+  hidden = false;
+  disabled = false;
+  readOnly = false;
+  checked = false;
+  selected = false;
+  rows = 0;
+  min: string | number = "";
+  max: string | number = "";
+  tabIndex = 0;
+  parent: FakeEl | null = null;
+  focusCalls = 0;
+  readonly children: FakeEl[] = [];
+  readonly attributes = new Map<string, string>();
+  readonly classList: FakeClassList;
+  readonly style: Record<string, any>;
+  readonly listeners = new Map<string, EventHandler[]>();
+  onclick: EventHandler | null = null;
+  onchange: EventHandler | null = null;
+  oninput: EventHandler | null = null;
+  onkeydown: EventHandler | null = null;
+  private text = "";
+
+  constructor(tag: string) {
+    this.tag = tag;
+    this.classList = new FakeClassList(this);
+    this.style = { transform: "" };
+    this.style.setProperty = (name: string, value: string) => {
+      this.style[name] = value;
+    };
+  }
+
+  get textContent(): string {
+    return this.text;
+  }
+  /** 与 DOM 同语义：赋值清空子节点（整屏重渲 = root.textContent = ""）。 */
+  set textContent(value: string) {
+    this.text = String(value ?? "");
+    this.children.length = 0;
+  }
+
+  get clientWidth(): number {
+    return 0;
+  }
+  get clientHeight(): number {
+    return 0;
+  }
+
+  appendChild(child: FakeEl): FakeEl {
+    child.parent = this;
+    this.children.push(child);
+    return child;
+  }
+  append(...nodes: FakeEl[]): void {
+    for (const node of nodes) this.appendChild(node);
+  }
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, String(value));
+    if (name === "class") this.className = String(value);
+    if (name === "id") this.id = String(value);
+  }
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+  addEventListener(type: string, handler: EventHandler): void {
+    const list = this.listeners.get(type);
+    if (list === undefined) this.listeners.set(type, [handler]);
+    else list.push(handler);
+  }
+  removeEventListener(type: string, handler: EventHandler): void {
+    const list = this.listeners.get(type);
+    if (list === undefined) return;
+    this.listeners.set(
+      type,
+      list.filter((item) => item !== handler),
+    );
+  }
+  focus(): void {
+    this.focusCalls += 1;
+  }
+  getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
+    return { left: 0, top: 0, width: 0, height: 0 };
+  }
+  closest(selector: string): FakeEl | null {
+    const wantsClass = selector.startsWith(".");
+    const name = wantsClass ? selector.slice(1) : selector;
+    let cur: FakeEl | null = this;
+    while (cur !== null) {
+      const hit = wantsClass ? cur.classList.contains(name) : cur.tag === name;
+      if (hit) return cur;
+      cur = cur.parent;
+    }
+    return null;
+  }
+}
+
+function fakeEl(tag: string, className?: string | null, text?: string): FakeEl {
+  const node = new FakeEl(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+/** 深度遍历（含根）。 */
+function walk(node: FakeEl): FakeEl[] {
+  return [node, ...node.children.flatMap((child) => walk(child))];
+}
+
+function allByClass(root: FakeEl, className: string): FakeEl[] {
+  return walk(root).filter((node) => node.classList.contains(className));
+}
+
+function oneByClass(root: FakeEl, className: string): FakeEl {
+  const hit = allByClass(root, className)[0];
+  assert.ok(hit, `未找到 .${className}`);
+  return hit;
+}
+
+function byAttr(root: FakeEl, name: string, value: string): FakeEl {
+  const hit = walk(root).find((node) => node.getAttribute(name) === value);
+  assert.ok(hit, `未找到 ${name}=${value}`);
+  return hit;
+}
+
+/** 分段控件里按文案找按钮。 */
+function segmentedButton(root: FakeEl, label: string): FakeEl {
+  const hit = allByClass(root, "of-segmented__item").find((node) => node.textContent === label);
+  assert.ok(hit, `未找到分段项「${label}」`);
+  return hit;
+}
+
+/** 触发元素上注册的某个事件（fake DOM 无 dispatchEvent，直接调监听器）。 */
+function fire(node: FakeEl, type: string, event: any = {}): void {
+  for (const handler of [...(node.listeners.get(type) ?? [])]) handler(event);
+}
+
+async function tick(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+// ---------------------------------------------------------------------------
+// 测试夹具（形状对齐 vars-template / vars-tags / GET /api/framework）
+// ---------------------------------------------------------------------------
+
+/**
+ * 声明树：world 覆盖字符串 / 容器 / 三种扁平列表；character 覆盖标量、容器、内联数组、
+ * 引用类型数组、封闭键表字典、开放动态键字典与 union 从动末端。
+ */
+function templateFixture(): any {
+  return {
+    world: {
+      children: {
+        weather: "string",
+        time_of_day: { children: { hour: "number" } },
+        flags: "tag_list",
+        nums: "number_list",
+        titles: "string_list",
+      },
+    },
+    character: {
+      children: {
+        alive: "boolean",
+        stats: { children: { hp: "number", base: "number", title: "string" } },
+        attachtags: "string_list",
+        traits: "string_list",
+        marks: "tag_list",
+        relations: { array: { children: { cid: "string" } } },
+        allies: { array: { type: "Ally" } },
+        registry: { map: { type: "Ally", keys: ["HP", "MP"] } },
+        dynamic: { map: { children: { score: "number" } } },
+        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+      },
+    },
+    types: {
+      Ally: { children: { name: "string", power: "number" } },
+    },
+  };
+}
+
+/** TAG 附加：world.weather 挂名称条目，character.stats.hp 挂 cid 类别条目。 */
+function varsTagsFixture(): any {
+  return {
+    world: { children: { weather: { tags: [{ name: "sunny", level: 1 }] } } },
+    character: { children: { stats: { children: { hp: { tags: [{ category: "cid", level: 2 }] } } } } },
+  };
+}
+
+const FRAMEWORK: any = {
+  world: { time: "string" },
+  character: { name: "string", level: { children: { current: "number" } } },
+};
+
+function createModel(options: { storage?: any; storageKey?: string } = {}): VarCanvasModel {
+  return createVarCanvasModel({
+    template: templateFixture(),
+    varsTags: varsTagsFixture(),
+    framework: FRAMEWORK,
+    ...options,
+  });
+}
+
+function nodeOf(graph: CanvasGraph, id: string): CanvasNode {
+  const hit = graph.nodeMap.get(id);
+  assert.ok(hit, `缺节点 ${id}`);
+  return hit;
+}
+
+function idsOf(graph: CanvasGraph): string[] {
+  return graph.nodes.map((node) => node.id);
+}
+
+/** 内存 storage 桩（getItem / setItem / removeItem）。 */
+function memoryStorage(): { getItem: (k: string) => string | null; setItem: (k: string, v: string) => void; removeItem: (k: string) => void; data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    getItem(key: string): string | null {
+      return data.has(key) ? (data.get(key) as string) : null;
+    },
+    setItem(key: string, value: string): void {
+      data.set(key, String(value));
+    },
+    removeItem(key: string): void {
+      data.delete(key);
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 模型：七类节点边框色（数组统一、字典一类）
+// ---------------------------------------------------------------------------
+
+describe("变量结构画布模型：七类节点边框色", () => {
+  it("NODE_TONES 七类封闭集与中文名", () => {
+    assert.deepEqual([...NODE_TONES], ["root", "container", "array", "map", "number", "string", "boolean"]);
+    assert.equal(NODE_TONES.length, 7);
+    assert.deepEqual(NODE_TONE_LABELS, {
+      root: "根",
+      container: "结构体",
+      array: "数组",
+      map: "键值字典",
+      number: "数值",
+      string: "字符串",
+      boolean: "布尔",
+    });
+    // 旧的扁平数组独立色已并入「数组」一类
+    assert.equal((NODE_TONES as readonly string[]).includes("string_list"), false);
+    assert.equal((NODE_TONES as readonly string[]).includes("tag_list"), false);
+  });
+
+  it("所有数组 / 列表统一归 array，元素类别由 arrayElementKind 区分", () => {
+    const model = createModel();
+    const graph = model.buildGraph();
+
+    // 扁平列表三种：number_list / string_list / tag_list
+    const nums = nodeOf(graph, "world:nums");
+    assert.equal(nums.nodeTone, "array");
+    assert.equal(nums.arrayElementKind, "number");
+    assert.equal(nums.typeLabel, "数组<数值>");
+    assert.equal(nums.valueType, "number_list");
+
+    const titles = nodeOf(graph, "world:titles");
+    assert.equal(titles.nodeTone, "array");
+    assert.equal(titles.arrayElementKind, "string");
+    assert.equal(titles.typeLabel, "数组<字符串>");
+
+    const flags = nodeOf(graph, "world:flags");
+    assert.equal(flags.nodeTone, "array");
+    assert.equal(flags.arrayElementKind, "tag");
+    assert.equal(flags.typeLabel, "数组<TAG>");
+
+    // 结构化数组：内联元素结构 / 引用类型
+    model.setView("character");
+    const character = model.buildGraph();
+    const relations = nodeOf(character, "character:relations");
+    assert.equal(relations.nodeTone, "array");
+    assert.equal(relations.arrayElementKind, "inline");
+    assert.equal(relations.typeLabel, "数组<内联>");
+    assert.equal(relations.mapElementKind, null);
+    assert.equal(relations.mapKeys, null);
+
+    const allies = nodeOf(character, "character:allies");
+    assert.equal(allies.nodeTone, "array");
+    assert.equal(allies.arrayElementKind, "type");
+    assert.equal(allies.typeLabel, "数组<Ally>");
+    assert.equal(allies.elementType, "Ally");
+    assert.equal(allies.jumpType, "Ally");
+
+    // 标量末端：三种独立色
+    assert.equal(nodeOf(character, "character:alive").nodeTone, "boolean");
+    assert.equal(nodeOf(character, "character:stats.hp").nodeTone, "number");
+    assert.equal(nodeOf(character, "character:stats.title").nodeTone, "string");
+    assert.equal(nodeOf(character, "character:stats").nodeTone, "container");
+    assert.equal(nodeOf(character, "character:stats").typeLabel, "结构体");
+    assert.equal(nodeOf(character, "character:").nodeTone, "root");
+
+    // 每个节点都落在七类封闭集内
+    for (const view of CANVAS_VIEWS) {
+      model.setView(view.id);
+      for (const node of model.buildGraph().nodes) assert.ok(NODE_TONES.includes(node.nodeTone), `越界 ${node.id}`);
+    }
+  });
+
+  it("键值字典归 map 一类：封闭键表 / 开放动态与可读标签", () => {
+    const model = createModel();
+    model.setView("character");
+    const graph = model.buildGraph();
+
+    const registry = nodeOf(graph, "character:registry");
+    assert.equal(registry.nodeTone, "map");
+    assert.equal(registry.mapElementKind, "type");
+    assert.equal(registry.typeLabel, "字典<Ally>");
+    assert.deepEqual(registry.mapKeys, ["HP", "MP"]);
+    assert.equal(registry.arrayElementKind, null);
+    assert.equal(registry.elementType, "Ally");
+    assert.equal(registry.jumpType, "Ally");
+    assert.equal(registry.canAddChild, false); // 引用类型元素字段在类型区编辑
+
+    const dynamic = nodeOf(graph, "character:dynamic");
+    assert.equal(dynamic.nodeTone, "map");
+    assert.equal(dynamic.mapElementKind, "inline");
+    assert.equal(dynamic.typeLabel, "字典<内联>");
+    assert.equal(dynamic.mapKeys, null);
+    assert.equal(dynamic.canAddChild, true);
+    assert.equal(dynamic.addPath, "dynamic[*]");
+    assert.equal(nodeOf(graph, "character:dynamic[*].score").nodeTone, "number");
+  });
+
+  it("types 视图的类型根为结构体色且可改名不可改型", () => {
+    const model = createModel();
+    model.setView("types");
+    const graph = model.buildGraph();
+    const typeRoot = nodeOf(graph, "types:Ally");
+    assert.equal(typeRoot.nodeTone, "container");
+    assert.equal(typeRoot.typeLabel, "类型");
+    assert.equal(typeRoot.canRename, true);
+    assert.equal(typeRoot.canChangeType, false);
+    assert.equal(nodeOf(graph, "types:Ally:name").canRename, true);
+    assert.equal(nodeOf(graph, "types:Ally:name").canChangeType, true);
+  });
+
+  it("canRename / canChangeType：根、系统字段与 character 保留名一律 false", () => {
+    const model = createModel();
+    const world = model.buildGraph();
+    assert.equal(nodeOf(world, "world:").canRename, false);
+    assert.equal(nodeOf(world, "world:").canChangeType, false);
+    assert.equal(nodeOf(world, "world:time").canRename, false); // 系统字段
+    assert.equal(nodeOf(world, "world:time").canChangeType, false);
+    assert.equal(nodeOf(world, "world:weather").canRename, true);
+
+    model.setView("character");
+    const character = model.buildGraph();
+    assert.equal(nodeOf(character, "character:attachtags").canRename, false);
+    assert.equal(nodeOf(character, "character:attachtags").canChangeType, false);
+    assert.equal(nodeOf(character, "character:tags").canRename, false);
+    assert.equal(nodeOf(character, "character:tags").canChangeType, false);
+    assert.equal(nodeOf(character, "character:stats").canRename, true);
+    assert.equal(nodeOf(character, "character:relations[*].cid").canChangeType, true);
+
+    model.setView("types");
+    assert.equal(nodeOf(model.buildGraph(), "types:").canRename, false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 模型：三视图投影
+// ---------------------------------------------------------------------------
+
+describe("变量结构画布模型：三视图节点投影", () => {
+  it("world 视图：根 / 作者节点 / 框架系统节点 / TAG 直挂", () => {
+    const model = createModel();
+    assert.deepEqual(
+      model.listViews().map((view) => view.id),
+      CANVAS_VIEWS.map((view) => view.id),
+    );
+    assert.equal(model.getView(), "world");
+
+    const graph = model.buildGraph();
+    const root = nodeOf(graph, "world:");
+    assert.equal(root.path, "");
+    assert.equal(root.nodeTone, "root");
+    assert.equal(root.canAddChild, true);
+    assert.equal(root.canAttachTags, true);
+    assert.deepEqual(root.tags, []);
+    assert.equal(root.parentId, null);
+
+    const weather = nodeOf(graph, "world:weather");
+    assert.equal(weather.nodeTone, "string");
+    assert.equal(weather.path, "weather");
+    assert.deepEqual(weather.tags, [{ name: "sunny", level: 1 }]);
+    assert.equal(weather.canAttachTags, true);
+
+    assert.equal(nodeOf(graph, "world:time_of_day").nodeTone, "container");
+    assert.equal(nodeOf(graph, "world:time_of_day").canAddChild, true);
+    assert.equal(nodeOf(graph, "world:time_of_day.hour").nodeTone, "number");
+
+    // 框架声明注入（显示 + 只读）
+    const system = nodeOf(graph, "world:time");
+    assert.equal(system.system, true);
+    assert.equal(system.canDelete, false);
+    assert.equal(system.canAddChild, false);
+
+    // 连线：父右中点 → 子左中点，选中节点的祖先链路高亮
+    assert.equal(graph.edges.length, graph.nodes.length - 1);
+    const edge = graph.edges.find((item) => item.toId === "world:weather");
+    assert.ok(edge);
+    const parent = nodeOf(graph, "world:");
+    assert.equal(edge.x1, parent.x + parent.width);
+    assert.equal(edge.y1, parent.y + parent.height / 2);
+    assert.equal(edge.x2, weather.x);
+    assert.equal(edge.y2, weather.y + weather.height / 2);
+    assert.equal(edge.tone, "string");
+    assert.equal(edge.active, false); // 选中根 = 祖先链路只有根自身，一级连线不高亮
+
+    model.setSelection("world:time_of_day.hour");
+    const active = model.buildGraph().edges.filter((item) => item.active).map((item) => item.toId);
+    assert.deepEqual(active, ["world:time_of_day", "world:time_of_day.hour"]);
+  });
+
+  it("character 视图：内联数组展开、引用数组不展开、字典元素结构单层展开", () => {
+    const model = createModel();
+    model.setView("character");
+    const graph = model.buildGraph();
+    assert.equal(graph.view, "character");
+
+    assert.equal(nodeOf(graph, "character:").label, "角色模板");
+    assert.equal(nodeOf(graph, "character:relations").addPath, "relations[*]");
+    assert.equal(nodeOf(graph, "character:relations[*].cid").path, "relations[*].cid");
+    assert.equal(nodeOf(graph, "character:relations").canAddChild, true);
+    assert.equal(nodeOf(graph, "character:allies").canAddChild, false);
+    assert.equal(graph.nodeMap.has("character:allies[*].name"), false);
+    assert.equal(nodeOf(graph, "character:stats.hp").tags.length, 1);
+
+    // 派生公式文本：character 根 tags 的 union 视图
+    assert.ok(nodeOf(graph, "character:tags").formulaText.includes("union_attach"));
+  });
+
+  it("types 视图：虚拟根 + 类型根 + 类型字段（不挂 TAG）", () => {
+    const model = createModel();
+    model.setView("types");
+    const graph = model.buildGraph();
+
+    const root = nodeOf(graph, "types:");
+    assert.equal(root.label, "自定义类型库");
+    assert.equal(root.nodeTone, "root");
+    assert.equal(root.canAddChild, false);
+    assert.equal(root.canAddType, true);
+    assert.equal(root.canAttachTags, false);
+
+    const typeRoot = nodeOf(graph, "types:Ally");
+    assert.equal(typeRoot.canAddChild, true);
+    assert.equal(typeRoot.canDelete, true);
+    assert.equal(typeRoot.canAttachTags, false);
+
+    assert.equal(nodeOf(graph, "types:Ally:name").nodeTone, "string");
+    assert.equal(nodeOf(graph, "types:Ally:power").nodeTone, "number");
+    for (const node of graph.nodes) assert.equal(node.canAttachTags, false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 模型：自动树排版（含字典预设键行高）
+// ---------------------------------------------------------------------------
+
+describe("变量结构画布模型：自动树排版", () => {
+  /** 同深度纵向零重叠 + 父节点居中 + 层级步进固定。 */
+  function assertTidyLayout(model: VarCanvasModel, label: string): void {
+    const graph = model.buildGraph();
+    const byDepth = new Map<number, CanvasNode[]>();
+    for (const node of graph.nodes) {
+      const bucket = byDepth.get(node.depth);
+      if (bucket === undefined) byDepth.set(node.depth, [node]);
+      else bucket.push(node);
+    }
+    for (const [depth, bucket] of byDepth) {
+      const sorted = [...bucket].sort((left, right) => left.y - right.y || left.x - right.x);
+      for (let index = 1; index < sorted.length; index++) {
+        const prev = sorted[index - 1] as CanvasNode;
+        const cur = sorted[index] as CanvasNode;
+        assert.ok(prev.y + prev.height <= cur.y, `${label} 深度 ${depth} 重叠：${prev.id} / ${cur.id}`);
+      }
+    }
+    for (const node of graph.nodes) {
+      const kids = node.visibleChildren;
+      if (kids.length === 0) continue;
+      const first = kids[0] as CanvasNode;
+      const last = kids[kids.length - 1] as CanvasNode;
+      const kidsCenter = (first.y + first.height / 2 + last.y + last.height / 2) / 2;
+      assert.ok(Math.abs(node.y + node.height / 2 - kidsCenter) < 1e-9, `${node.id} 未居中对齐子节点`);
+    }
+    for (const node of graph.nodes) {
+      if (node.parentId === null) continue;
+      const parent = nodeOf(graph, node.parentId);
+      assert.equal(node.x - parent.x, node.width + 72);
+    }
+  }
+
+  it("兄弟子树纵向零重叠、父节点居中、层级步进固定（三视图）", () => {
+    for (const view of CANVAS_VIEWS) {
+      const model = createModel();
+      model.setView(view.id);
+      assertTidyLayout(model, view.id);
+    }
+  });
+
+  it("字典预设键行高 +22px，且零重叠仍然成立", () => {
+    const model = createModel();
+    model.setView("character");
+    const graph = model.buildGraph();
+
+    const registry = nodeOf(graph, "character:registry");
+    assert.deepEqual(registry.mapKeys, ["HP", "MP"]);
+    assert.equal(registry.height, 68 + 22); // 基础高 + 预设键预览行
+
+    const dynamic = nodeOf(graph, "character:dynamic");
+    assert.equal(dynamic.mapKeys, null);
+    assert.equal(dynamic.height, 68); // 开放动态键不出预览行
+
+    // 带 TAG 的字典：公式 / TAG / 键名三类行各占一行
+    model.setNodeTags("character:registry", [{ name: "attr", level: 1 }]);
+    const tagged = nodeOf(model.buildGraph(), "character:registry");
+    assert.equal(tagged.height, 68 + 26 + 22);
+    assertTidyLayout(model, "character");
+  });
+
+  it("折叠隐藏后代并统计计数", () => {
+    const model = createModel();
+    const before = model.buildGraph();
+    const target = nodeOf(before, "world:time_of_day");
+    assert.equal(target.totalChildrenCount, 1);
+    assert.equal(target.collapsed, false);
+    assert.equal(target.hiddenDescendantCount, 0);
+
+    model.toggleCollapse("world:time_of_day");
+    const collapsed = model.buildGraph();
+    assert.equal(idsOf(collapsed).includes("world:time_of_day.hour"), false);
+    const folded = nodeOf(collapsed, "world:time_of_day.hour");
+    assert.equal(folded.visible, false);
+    assert.equal(nodeOf(collapsed, "world:time_of_day").hiddenDescendantCount, 1);
+    assert.equal(nodeOf(collapsed, "world:time_of_day").collapsed, true);
+    // 折叠节点自身仍在画布上
+    assert.ok(idsOf(collapsed).includes("world:time_of_day"));
+
+    // 折叠根：全部后代计数
+    model.toggleCollapse("world:");
+    const allFolded = model.buildGraph();
+    assert.equal(idsOf(allFolded).length, 1);
+    assert.equal(nodeOf(allFolded, "world:").hiddenDescendantCount, before.nodes.length - 1);
+
+    model.expandAll();
+    assert.equal(model.buildGraph().nodes.length, before.nodes.length);
+
+    // 折叠二级：只收起深度 1 容器的子级
+    model.collapseSecondLevel();
+    const second = model.buildGraph();
+    assert.equal(nodeOf(second, "world:time_of_day").visible, true);
+    assert.equal(nodeOf(second, "world:time_of_day.hour").visible, false);
+
+    // 展开到指定节点：清掉祖先链上的折叠态
+    model.toggleCollapse("world:");
+    assert.equal(idsOf(model.buildGraph()).length, 1);
+    model.expandTo("world:time_of_day.hour");
+    assert.ok(idsOf(model.buildGraph()).includes("world:time_of_day.hour"));
+  });
+
+  it("系统字段开关过滤框架节点（默认显示）", () => {
+    const model = createModel();
+    assert.equal(model.isShowSystem(), true);
+    assert.equal(nodeOf(model.buildGraph(), "world:time").visible, true);
+
+    model.setShowSystem(false);
+    const hidden = model.buildGraph();
+    assert.equal(hidden.showSystem, false);
+    assert.equal(hidden.nodes.filter((node) => node.system).length, 0);
+    assert.equal(hidden.nodeMap.has("world:time"), true); // 节点仍在全树里，只是不可见
+    assert.equal(nodeOf(hidden, "world:time").visible, false);
+    // 作者节点与根不受影响
+    assert.ok(idsOf(hidden).includes("world:"));
+    assert.ok(idsOf(hidden).includes("world:weather"));
+    assert.equal(hidden.nodes.length, createModel().buildGraph().nodes.length - 1);
+
+    model.setShowSystem(true);
+    assert.equal(nodeOf(model.buildGraph(), "world:time").visible, true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 模型：自由拖动
+// ---------------------------------------------------------------------------
+
+describe("变量结构画布模型：自由拖动与持久化", () => {
+  it("默认连带子树、includeSubtree:false 单拖、自动整理复位", () => {
+    const model = createModel();
+    const before = model.buildGraph();
+    const target = nodeOf(before, "world:time_of_day");
+    const child = nodeOf(before, "world:time_of_day.hour");
+
+    model.moveNode("world:time_of_day", 10, 20);
+    const moved = model.buildGraph();
+    assert.equal(nodeOf(moved, "world:time_of_day").x, target.x + 10);
+    assert.equal(nodeOf(moved, "world:time_of_day").y, target.y + 20);
+    assert.equal(nodeOf(moved, "world:time_of_day.hour").x, child.x + 10);
+    assert.equal(nodeOf(moved, "world:time_of_day.hour").y, child.y + 20);
+
+    model.resetLayout();
+    const reset = model.buildGraph();
+    assert.equal(nodeOf(reset, "world:time_of_day").x, target.baseX);
+    assert.equal(nodeOf(reset, "world:time_of_day").dy, 0);
+
+    // Alt 单拖：只动节点，不带子树
+    model.moveNode("world:time_of_day", -8, 4, { includeSubtree: false });
+    const single = model.buildGraph();
+    assert.equal(nodeOf(single, "world:time_of_day").x, target.baseX - 8);
+    assert.equal(nodeOf(single, "world:time_of_day.hour").x, child.baseX);
+    assert.equal(nodeOf(single, "world:time_of_day.hour").y, child.baseY);
+  });
+
+  it("偏移量按视图分组持久化并在新模型上还原", () => {
+    const storage = memoryStorage();
+    const model = createModel({ storage, storageKey: "ofair.test.offsets" });
+    model.moveNode("world:weather", 12, -6, { includeSubtree: false });
+    assert.equal(model.isDirty(), false); // 拖动只是视图偏好，不算未保存改动
+
+    const raw = storage.getItem("ofair.test.offsets");
+    assert.ok(raw);
+    const parsed = JSON.parse(raw);
+    assert.deepEqual(parsed.world["world:weather"], { dx: 12, dy: -6 });
+
+    // 新模型读同一份存储 → 偏移还原
+    const restored = createModel({ storage, storageKey: "ofair.test.offsets" });
+    const graph = restored.buildGraph();
+    assert.equal(nodeOf(graph, "world:weather").dx, 12);
+    assert.equal(nodeOf(graph, "world:weather").dy, -6);
+    assert.equal(nodeOf(graph, "world:time_of_day.hour").dx, 0);
+
+    // 类型视图偏移单独分组
+    restored.setView("types");
+    restored.moveNode("types:Ally", 5, 5);
+    const merged = JSON.parse(storage.getItem("ofair.test.offsets") as string);
+    assert.deepEqual(merged.world["world:weather"], { dx: 12, dy: -6 });
+    assert.deepEqual(merged.types["types:Ally"], { dx: 5, dy: 5 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 模型：声明树 + TAG 附加融合
+// ---------------------------------------------------------------------------
+
+describe("变量结构画布模型：声明树与 TAG 附加融合", () => {
+  it("新增变量后立刻可挂 TAG（共享实时模板，无需刷新）", () => {
+    const model = createModel();
+    const newId = model.addChild("world:", { name: "mood", kind: "terminal", valueType: "string" });
+    assert.equal(newId, "world:mood");
+    assert.equal(model.getSelection(), newId);
+    assert.equal(model.isDirty(), true);
+
+    model.setNodeTags(newId, [{ name: "happy", level: 3 }]);
+    const graph = model.buildGraph();
+    assert.deepEqual(nodeOf(graph, "world:mood").tags, [{ name: "happy", level: 3 }]);
+    assert.deepEqual(model.getVarsTagsPayload().world.children.mood.tags, [{ name: "happy", level: 3 }]);
+    assert.equal(model.getTemplate().world.children.mood, "string");
+
+    // 结构体 + 内联数组元素结构同样可以立刻挂 TAG
+    const structId = model.addChild("world:", { name: "bag", kind: "struct" });
+    model.setNodeTags(structId, [{ category: "cid", level: 7 }]);
+    assert.deepEqual(model.getVarsTagsPayload().world.children.bag.tags, [{ category: "cid", level: 7 }]);
+
+    // 根节点自身条目（级联到该根全部末端）
+    model.setNodeTags("world:", [{ category: "cid", level: 1 }]);
+    assert.deepEqual(nodeOf(model.buildGraph(), "world:").tags, [{ category: "cid", level: 1 }]);
+    model.setNodeTags("world:", []);
+    assert.deepEqual(nodeOf(model.buildGraph(), "world:").tags, []);
+  });
+
+  it("删除带 TAG 的容器节点联动修剪 vars-tags 残留子树", () => {
+    const model = createModel();
+    model.addChild("world:", { name: "bag", kind: "struct" });
+    model.addChild("world:bag", { name: "item", kind: "terminal", valueType: "number" });
+    model.setNodeTags("world:bag", [{ name: "carry", level: 1 }]);
+    model.setNodeTags("world:bag.item", [{ name: "light", level: 2 }]);
+    assert.equal(model.getVarsTagsPayload().world.children.bag.tags.length, 1);
+
+    model.deleteNode("world:bag");
+    assert.equal(model.getTemplate().world.children.bag, undefined);
+    assert.equal(model.getVarsTagsPayload().world?.children?.bag, undefined);
+    assert.equal(model.getSelection(), "world:");
+
+    // 已存在条目的作者节点删除同样清理
+    model.deleteNode("world:weather");
+    assert.equal(model.getVarsTagsPayload().world?.children?.weather, undefined);
+    assert.equal(model.getTemplate().world.children.weather, undefined);
+    assert.equal(model.isDirty(), true);
+  });
+
+  it("内联元素内部节点不开放 TAG 附加，数组本身整型挂载", () => {
+    const model = createModel();
+    model.setView("character");
+    const graph = model.buildGraph();
+    const inner = nodeOf(graph, "character:relations[*].cid");
+    assert.equal(inner.canAttachTags, false);
+    assert.equal(inner.path, "relations[*].cid");
+    assert.throws(
+      () => model.setNodeTags("character:relations[*].cid", [{ name: "x", level: 1 }]),
+      /不支持 TAG 附加/,
+    );
+    // 数组本身整型挂载
+    const arrayNode = nodeOf(graph, "character:relations");
+    assert.equal(arrayNode.canAttachTags, true);
+    model.setNodeTags("character:relations", [{ name: "relation", level: 2 }]);
+    assert.deepEqual(model.getVarsTagsPayload().character.children.relations, {
+      array: "*",
+      tags: [{ name: "relation", level: 2 }],
+    });
+
+    // 内联数组元素结构下可继续加字段，但新节点同样不挂 TAG
+    const inlineChild = model.addChild("character:relations", { name: "name", kind: "terminal", valueType: "string" });
+    assert.equal(inlineChild, "character:relations[*].name");
+    assert.deepEqual(model.getTemplate().character.children.relations, {
+      array: { children: { cid: "string", name: "string" } },
+    });
+    assert.equal(model.getNode(inlineChild)?.canAttachTags, false);
+  });
+
+  it("字典 {tags, map} 整型挂载与 legacy children 只读提示", () => {
+    const model = createModel();
+    model.setView("character");
+    model.setNodeTags("character:registry", [{ name: "attr", level: 3 }]);
+    assert.deepEqual(model.getVarsTagsPayload().character.children.registry, {
+      map: "Ally",
+      tags: [{ name: "attr", level: 3 }],
+    });
+    const node = nodeOf(model.buildGraph(), "character:registry");
+    assert.deepEqual(node.tags, [{ name: "attr", level: 3 }]);
+    assert.equal(node.hasLegacyChildren, false);
+
+    // 内联元素字典整型标记 = "*"
+    model.setNodeTags("character:dynamic", [{ category: "cid", level: 1 }]);
+    assert.deepEqual(model.getVarsTagsPayload().character.children.dynamic, {
+      map: "*",
+      tags: [{ category: "cid", level: 1 }],
+    });
+
+    // legacy children 旧形态：拒绝整型覆盖、标记只读
+    const legacy = createVarCanvasModel({
+      template: templateFixture(),
+      varsTags: { world: {}, character: { children: { registry: { children: { HP: { tags: [{ name: "old", level: 1 }] } } } } } },
+      framework: FRAMEWORK,
+    });
+    legacy.setView("character");
+    const legacyNode = nodeOf(legacy.buildGraph(), "character:registry");
+    assert.equal(legacyNode.hasLegacyChildren, true);
+    assert.deepEqual(legacyNode.tags, []);
+    assert.throws(() => legacy.setNodeTags("character:registry", [{ name: "x", level: 1 }]), /旧形态/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 模型：公式 / 类型库 / 视口 / 搜索
+// ---------------------------------------------------------------------------
+
+describe("变量结构画布模型：公式 / 类型库 / 视口 / 搜索", () => {
+  it("作者末端与类型末端的公式编辑与清空", () => {
+    const model = createModel();
+    model.setView("character");
+
+    model.setFormula("character:stats.hp", { expr: "base * 2", binds: { base: "stats.base" } });
+    assert.deepEqual(model.getTemplate().character.children.stats.children.hp, {
+      valueType: "number",
+      formula: { expr: "base * 2", binds: { base: "stats.base" } },
+    });
+    const derived = model.getNode("character:stats.hp");
+    assert.ok(derived);
+    assert.equal(derived.derived, true);
+    assert.ok(derived.formulaText.includes("base * 2"));
+    assert.equal(derived.height, 68 + 20 + 26); // 公式简览 + TAG 行
+
+    model.setFormula("character:stats.hp", null);
+    assert.deepEqual(model.getTemplate().character.children.stats.children.hp, { valueType: "number" });
+    assert.equal(model.getNode("character:stats.hp")?.derived, false);
+
+    // union 算子（string_list 末端）
+    model.setFormula("character:traits", { op: "union", terms: [{ attach: ["stats"] }] });
+    assert.deepEqual(model.getTemplate().character.children.traits.formula, {
+      op: "union",
+      terms: [{ attach: ["stats"] }],
+    });
+    model.setFormula("character:traits", null);
+
+    // 类型末端：路径以类型根为基准
+    model.setView("types");
+    model.setFormula("types:Ally:power", { expr: "1 + 1", binds: {} });
+    assert.deepEqual(model.getTemplate().types.Ally.children.power, {
+      valueType: "number",
+      formula: { expr: "1 + 1", binds: {} },
+    });
+
+    // 非末端节点拒绝
+    assert.throws(() => model.setFormula("types:Ally", { expr: "1", binds: {} }), /不是可挂公式的末端/);
+  });
+
+  it("get_buffs 公式：卡片摘要（有无显式 target）与模板回写", () => {
+    const model = createModel();
+    model.setView("character");
+
+    model.setFormula("character:stats.hp", { op: "get_buffs", base: "stats.base", sources: ["stats.title"] });
+    const withoutTarget = model.getNode("character:stats.hp");
+    assert.ok(withoutTarget);
+    assert.equal(withoutTarget.formula?.kind, "get_buffs");
+    assert.ok(withoutTarget.formulaText.includes("get_buffs(stats.base)"));
+    assert.deepEqual(model.getTemplate().character.children.stats.children.hp, {
+      valueType: "number",
+      formula: { op: "get_buffs", base: "stats.base", sources: ["stats.title"] },
+    });
+
+    model.setFormula("character:stats.hp", {
+      op: "get_buffs",
+      base: "stats.base",
+      sources: ["stats.title"],
+      pattern: "stat_mod",
+      target: "HP",
+    });
+    const withTarget = model.getNode("character:stats.hp");
+    assert.ok(withTarget);
+    assert.ok(withTarget.formulaText.includes("get_buffs(stats.base, HP)"));
+    assert.equal(withTarget.formula?.kind === "get_buffs" ? withTarget.formula.target : null, "HP");
+
+    // 类型视图同样畅通：base 以类型根为基准、sources 指向属主根不做类型内否决
+    model.setView("types");
+    model.setFormula("types:Ally:power", { op: "get_buffs", base: "power", sources: ["equipments.head[*].effects"] });
+    assert.deepEqual(model.getTemplate().types.Ally.children.power, {
+      valueType: "number",
+      formula: { op: "get_buffs", base: "power", sources: ["equipments.head[*].effects"] },
+    });
+    assert.ok(model.getNode("types:Ally:power")?.formulaText.includes("get_buffs(power)"));
+
+    model.setView("character");
+    model.setFormula("character:stats.hp", null);
+    assert.deepEqual(model.getTemplate().character.children.stats.children.hp, { valueType: "number" });
+  });
+
+  it("类型库增删类型与字段，被引用类型拒删", () => {
+    const model = createModel();
+    model.setView("types");
+
+    model.addType("Skill");
+    assert.ok(model.getNode("types:Skill"));
+    const fieldId = model.addChild("types:Skill", { name: "name", kind: "terminal", valueType: "string" });
+    assert.equal(fieldId, "types:Skill:name");
+    assert.equal(model.getNode("types:Skill:name")?.nodeTone, "string");
+
+    const structId = model.addChild("types:Skill", { name: "detail", kind: "struct" });
+    model.addChild(structId, { name: "rank", kind: "terminal", valueType: "number" });
+    assert.equal(model.getTemplate().types.Skill.children.detail.children.rank, "number");
+
+    model.deleteNode(fieldId);
+    assert.equal(model.getTemplate().types.Skill.children.name, undefined);
+    model.deleteNode("types:Skill");
+    assert.equal(model.getNode("types:Skill"), null);
+    assert.equal(model.getTemplate().types.Skill, undefined);
+
+    // Ally 被 character.allies 引用 → 拒删
+    assert.throws(() => model.deleteType("Ally"), /引用/);
+    // 根节点不可删
+    model.setView("types");
+    assert.throws(() => model.deleteNode("types:"), /不可删除/);
+  });
+
+  it("fitToView / zoomBy 钳制、锚点不动、无尺寸回落默认", () => {
+    const model = createModel();
+    const vp = model.fitToView(1200, 800);
+    assert.ok(vp.zoom >= 0.35 && vp.zoom <= 1.8);
+    assert.ok(vp.zoom <= 1);
+    const bounds = model.buildGraph().bounds;
+    assert.ok(bounds.minX * vp.zoom + vp.panX >= -0.001);
+    assert.ok(bounds.maxX * vp.zoom + vp.panX <= 1200.001);
+    assert.ok(bounds.minY * vp.zoom + vp.panY >= -0.001);
+    assert.ok(bounds.maxY * vp.zoom + vp.panY <= 800.001);
+
+    assert.equal(model.zoomBy(1000, 10, 10).zoom, 1.8);
+    assert.equal(model.zoomBy(0.00001, 10, 10).zoom, 0.35);
+
+    // 锚点下的内容保持不动
+    model.setViewport({ panX: 100, panY: 50, zoom: 1 });
+    const target = nodeOf(model.buildGraph(), "world:time_of_day");
+    const sx = target.x * 1 + 100;
+    const sy = target.y * 1 + 50;
+    const zoomed = model.zoomBy(1.5, sx, sy);
+    assert.equal(target.x * zoomed.zoom + zoomed.panX, sx);
+    assert.equal(target.y * zoomed.zoom + zoomed.panY, sy);
+
+    // 无舞台尺寸 → 默认视口
+    assert.deepEqual(model.fitToView(0, 0), { panX: 48, panY: 48, zoom: 1 });
+    // centerNode 无尺寸同样回落默认，不抛错
+    assert.deepEqual(model.centerNode("world:weather", 0, 0), { panX: 48, panY: 48, zoom: 1 });
+  });
+
+  it("搜索按名称 / 路径 / 类型标签 / 字典键名 / TAG 匹配且不区分大小写", () => {
+    const model = createModel();
+    assert.deepEqual(model.matchIds(), []);
+
+    assert.deepEqual(model.setSearch("SUNNY"), ["world:weather"]); // TAG 名称
+    assert.deepEqual(model.setSearch("TIME_OF_DAY"), ["world:time_of_day", "world:time_of_day.hour"]); // 路径
+    assert.deepEqual(model.setSearch("number_list"), ["world:nums"]); // valueType
+    assert.deepEqual(model.setSearch("数组<TAG>"), ["world:flags"]); // 类型标签
+    assert.deepEqual(model.setSearch("  "), []); // 空查询 = 清空
+
+    model.setView("character");
+    assert.deepEqual(model.setSearch("cid"), ["character:stats.hp", "character:relations[*].cid"]); // 类别 + 路径
+    assert.deepEqual(model.setSearch("MP"), ["character:registry"]); // 字典预设键名
+    assert.equal(model.getSearch(), "mp");
+
+    // 命中节点带 is-match（编辑器渲染用同一来源）
+    const graph = model.buildGraph();
+    assert.deepEqual(graph.matchIds, ["character:registry"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 模型：重命名
+// ---------------------------------------------------------------------------
+
+describe("变量结构画布模型：重命名节点", () => {
+  it("变量改名联动 vars-tags 迁移，并迁移偏移量 / 折叠态 / 选中态", () => {
+    const model = createModel();
+    model.moveNode("world:time_of_day", 10, 8);
+    model.toggleCollapse("world:time_of_day");
+
+    const nextId = model.renameNode("world:time_of_day", "clock");
+    assert.equal(nextId, "world:clock");
+    assert.equal(model.getSelection(), nextId);
+    assert.equal(model.isDirty(), true);
+    assert.deepEqual(Object.keys(model.getTemplate().world.children), ["weather", "clock", "flags", "nums", "titles"]);
+
+    const graph = model.buildGraph();
+    assert.equal(graph.nodeMap.has("world:time_of_day"), false);
+    assert.equal(nodeOf(graph, "world:clock").canAddChild, true);
+    assert.equal(nodeOf(graph, "world:clock.hour").path, "clock.hour");
+    // 偏移与折叠态迁到新 id
+    assert.equal(nodeOf(graph, "world:clock").dx, 10);
+    assert.equal(nodeOf(graph, "world:clock").dy, 8);
+    assert.equal(nodeOf(graph, "world:clock").collapsed, true);
+    assert.equal(nodeOf(graph, "world:clock.hour").visible, false);
+
+    // TAG 附加同父子树迁移（条目原样保留）
+    model.setView("world");
+    model.renameNode("world:weather", "forecast");
+    assert.deepEqual(model.getVarsTagsPayload().world.children.forecast, { tags: [{ name: "sunny", level: 1 }] });
+    assert.equal(model.getVarsTagsPayload().world.children.weather, undefined);
+    assert.deepEqual(nodeOf(model.buildGraph(), "world:forecast").tags, [{ name: "sunny", level: 1 }]);
+
+    // 带子级 TAG 的子树整体迁移
+    const nested = model.renameNode("world:forecast", "report");
+    assert.equal(nested, "world:report");
+    assert.deepEqual(model.getVarsTagsPayload().world.children.report, { tags: [{ name: "sunny", level: 1 }] });
+  });
+
+  it("系统字段 / character 保留名 / 根节点拒绝改名", () => {
+    const model = createModel();
+    assert.throws(() => model.renameNode("world:", "root2"), /不可重命名/);
+    assert.throws(() => model.renameNode("world:time", "clock"), /不可重命名/);
+
+    model.setView("character");
+    assert.throws(() => model.renameNode("character:attachtags", "attrs"), /不可重命名/);
+    assert.throws(() => model.renameNode("character:tags", "labels"), /不可重命名/);
+
+    // 与既有键重名 / 保留名由声明模型兜底
+    model.setView("world");
+    assert.throws(() => model.renameNode("world:weather", "flags"), /已存在/);
+    assert.throws(() => model.renameNode("world:weather", " "), /不能为空/);
+  });
+
+  it("类型改名同步改写全部引用，类型字段改名移动偏移", () => {
+    const model = createModel();
+    model.setView("types");
+    model.moveNode("types:Ally:name", 4, 4);
+
+    const nextId = model.renameNode("types:Ally", "Buddy");
+    assert.equal(nextId, "types:Buddy");
+    assert.equal(model.getSelection(), "types:Buddy");
+    assert.deepEqual(Object.keys(model.getTemplate().types), ["Buddy"]);
+    // 引用同步改写（数组与字典两种 {type}）
+    assert.deepEqual(model.getTemplate().character.children.allies, { array: { type: "Buddy" } });
+    assert.deepEqual(model.getTemplate().character.children.registry, { map: { type: "Buddy", keys: ["HP", "MP"] } });
+
+    const graph = model.buildGraph();
+    assert.equal(graph.nodeMap.has("types:Ally"), false);
+    assert.equal(nodeOf(graph, "types:Buddy:name").dx, 4); // 偏移随类型名前缀迁移
+
+    const fieldId = model.renameNode("types:Buddy:name", "label");
+    assert.equal(fieldId, "types:Buddy:label");
+    assert.equal(model.getTemplate().types.Buddy.children.label, "string");
+    assert.equal(model.getSelection(), fieldId);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 模型：改型（破坏性预检 + 清理）
+// ---------------------------------------------------------------------------
+
+describe("变量结构画布模型：修改节点类型", () => {
+  it("inspectTypeChange 报出子节点 / 从动公式 / 下级 TAG", () => {
+    const model = createModel();
+    model.setView("character");
+
+    const stats = model.inspectTypeChange("character:stats");
+    assert.equal(stats.destructive, true);
+    assert.equal(stats.hasChildren, true);
+    assert.equal(stats.childCount, 3);
+    assert.equal(stats.hasSubtreeTags, true);
+    assert.equal(stats.hasFormula, false);
+    assert.equal(stats.summary, "修改类型将清空：3 个子节点、下级 TAG 附加");
+
+    // 叶子无内容 = 非破坏
+    const leaf = model.inspectTypeChange("character:stats.title");
+    assert.equal(leaf.destructive, false);
+    assert.equal(leaf.childCount, 0);
+    assert.equal(leaf.summary, "修改类型不会清空现有内容");
+
+    // 子树内从动公式单独计入
+    model.setFormula("character:stats.base", { expr: "1 + 1", binds: {} });
+    const withFormula = model.inspectTypeChange("character:stats");
+    assert.equal(withFormula.hasFormula, true);
+    assert.ok(withFormula.summary.includes("从动公式"));
+
+    // 字典自身整型 TAG = 本节点 TAG 附加（同样算破坏性）
+    model.setNodeTags("character:registry", [{ name: "attr", level: 1 }]);
+    const registry = model.inspectTypeChange("character:registry");
+    assert.equal(registry.childCount, 0);
+    assert.equal(registry.hasSubtreeTags, true);
+    assert.equal(registry.destructive, true);
+    assert.ok(registry.summary.includes("本节点 TAG 附加"));
+
+    // 类型视图字段：内联元素字段计入子节点
+    model.setView("types");
+    const field = model.inspectTypeChange("types:Ally:name");
+    assert.equal(field.destructive, false);
+  });
+
+  it("changeNodeType 清空子节点与残留 TAG，自身条目按新形态回挂", () => {
+    const model = createModel();
+    model.setView("character");
+    model.changeNodeType("character:stats", { kind: "terminal", valueType: "string" });
+
+    assert.equal(model.getTemplate().character.children.stats, "string");
+    assert.equal(model.isDirty(), true);
+    // 子路径 TAG 全部清掉（hp 的 cid 条目）
+    assert.equal(model.getVarsTagsPayload().character.children?.stats, undefined);
+    const node = nodeOf(model.buildGraph(), "character:stats");
+    assert.equal(node.nodeTone, "string");
+    assert.equal(node.totalChildrenCount, 0);
+
+    // 容器 → 内联数组：保留自身条目
+    model.addChild("character:", { name: "bag", kind: "struct" });
+    model.addChild("character:bag", { name: "item", kind: "terminal", valueType: "number" });
+    model.setNodeTags("character:bag", [{ name: "carry", level: 2 }]);
+    model.setNodeTags("character:bag.item", [{ name: "light", level: 1 }]);
+    model.changeNodeType("character:bag", { kind: "array", elementKind: "inline" });
+    assert.deepEqual(model.getTemplate().character.children.bag, { array: { children: {} } });
+    assert.deepEqual(model.getVarsTagsPayload().character.children.bag, {
+      array: "*",
+      tags: [{ name: "carry", level: 2 }],
+    });
+    assert.equal(nodeOf(model.buildGraph(), "character:bag").nodeTone, "array");
+  });
+
+  it("字典 ↔ 数组 / 末端 改型同步重置整型 TAG 形态", () => {
+    const model = createModel();
+    model.setView("character");
+    model.setNodeTags("character:registry", [{ name: "attr", level: 1 }]);
+    // 字典 → 内联数组：{map, tags} 变 {array, tags}
+    model.changeNodeType("character:registry", { kind: "array", elementKind: "inline" });
+    assert.deepEqual(model.getTemplate().character.children.registry, { array: { children: {} } });
+    assert.deepEqual(model.getVarsTagsPayload().character.children.registry, {
+      array: "*",
+      tags: [{ name: "attr", level: 1 }],
+    });
+
+    // 数组 → 数值：整型标记摘掉，普通 tags 保留
+    model.changeNodeType("character:registry", { kind: "terminal", valueType: "number" });
+    assert.equal(model.getTemplate().character.children.registry, "number");
+    assert.deepEqual(model.getVarsTagsPayload().character.children.registry, { tags: [{ name: "attr", level: 1 }] });
+
+    // 无任何附加时改型不留残留
+    model.changeNodeType("character:alive", { kind: "struct" });
+    assert.deepEqual(model.getTemplate().character.children.alive, { children: {} });
+  });
+
+  it("类型字段改型与数组元素类型五种 / 字典元素类型两种", () => {
+    const model = createModel();
+    // 数组 5 种元素类型
+    model.setView("world");
+    assert.equal(model.getNode("world:nums")?.arrayElementKind, "number");
+    model.changeNodeType("world:nums", { kind: "array", elementKind: "tag" });
+    assert.equal(model.getTemplate().world.children.nums, "tag_list");
+    assert.equal(model.getNode("world:nums")?.arrayElementKind, "tag");
+    model.changeNodeType("world:nums", { kind: "array", elementKind: "type", typeName: "Ally" });
+    assert.deepEqual(model.getTemplate().world.children.nums, { array: { type: "Ally" } });
+    model.changeNodeType("world:nums", { kind: "array", elementKind: "inline" });
+    assert.deepEqual(model.getTemplate().world.children.nums, { array: { children: {} } });
+
+    // 字典 2 种元素类型 + 预设键
+    model.changeNodeType("world:flags", { kind: "map", elementKind: "inline", keys: ["HP", "MP"] });
+    assert.deepEqual(model.getTemplate().world.children.flags, { map: { children: {}, keys: ["HP", "MP"] } });
+    assert.deepEqual(model.getNode("world:flags")?.mapKeys, ["HP", "MP"]);
+    model.changeNodeType("world:flags", { kind: "map", elementKind: "type", typeName: "Ally" });
+    assert.deepEqual(model.getTemplate().world.children.flags, { map: { type: "Ally" } });
+
+    // 类型字段改型
+    model.setView("types");
+    model.changeNodeType("types:Ally:power", { kind: "struct" });
+    assert.deepEqual(model.getTemplate().types.Ally.children.power, { children: {} });
+    // 根 / 类型根 / 保留名拒绝
+    assert.throws(() => model.changeNodeType("types:", { kind: "struct" }), /不可修改类型/);
+    assert.throws(() => model.changeNodeType("types:Ally", { kind: "struct" }), /不可修改类型/);
+  });
+
+  it("统一新增规格：数组五种元素 / 字典两种元素 + 可选键名", () => {
+    const model = createModel();
+    const worldRoot = "world:";
+
+    const flat = model.addChild(worldRoot, { name: "flat", kind: "array", elementKind: "number" });
+    assert.equal(model.getTemplate().world.children.flat, "number_list");
+    assert.equal(model.getNode(flat)?.arrayElementKind, "number");
+
+    const strings = model.addChild(worldRoot, { name: "names", kind: "array", elementKind: "string" });
+    assert.equal(model.getTemplate().world.children.names, "string_list");
+    assert.equal(model.getNode(strings)?.typeLabel, "数组<字符串>");
+
+    const tags = model.addChild(worldRoot, { name: "labels", kind: "array", elementKind: "tag" });
+    assert.equal(model.getTemplate().world.children.labels, "tag_list");
+
+    const ref = model.addChild(worldRoot, { name: "party", kind: "array", elementKind: "type", typeName: "Ally" });
+    assert.deepEqual(model.getTemplate().world.children.party, { array: { type: "Ally" } });
+    assert.equal(model.getNode(ref)?.jumpType, "Ally");
+
+    const inline = model.addChild(worldRoot, { name: "rows", kind: "array", elementKind: "inline" });
+    assert.deepEqual(model.getTemplate().world.children.rows, { array: { children: {} } });
+    assert.equal(model.getNode(inline)?.canAddChild, true);
+
+    const mapRef = model.addChild(worldRoot, {
+      name: "attrs",
+      kind: "map",
+      elementKind: "type",
+      typeName: "Ally",
+      keys: ["HP", "MP"],
+    });
+    assert.deepEqual(model.getTemplate().world.children.attrs, { map: { type: "Ally", keys: ["HP", "MP"] } });
+    assert.deepEqual(model.getNode(mapRef)?.mapKeys, ["HP", "MP"]);
+
+    const mapInline = model.addChild(worldRoot, { name: "pool", kind: "map", elementKind: "inline" });
+    assert.deepEqual(model.getTemplate().world.children.pool, { map: { children: {} } });
+    assert.equal(model.getNode(mapInline)?.mapKeys, null);
+    // 内联字典元素结构下继续加字段（元素路径带 [*]）
+    const elemField = model.addChild(mapInline, { name: "v", kind: "terminal", valueType: "number" });
+    assert.equal(elemField, "world:pool[*].v");
+    assert.deepEqual(model.getTemplate().world.children.pool, { map: { children: { v: "number" } } });
+    assert.equal(model.getNode(elemField)?.canAttachTags, false);
+
+    // 底层 AddSpec 直接兼容
+    const legacy = model.addChild(worldRoot, { name: "legacy", kind: "arrayInline" });
+    assert.deepEqual(model.getTemplate().world.children.legacy, { array: { children: {} } });
+    const legacyMap = model.addChild(worldRoot, { name: "legacyMap", kind: "mapInline", keys: ["a"] });
+    assert.deepEqual(model.getTemplate().world.children.legacyMap, { map: { children: {}, keys: ["a"] } });
+    assert.ok(legacy && legacyMap);
+
+    // 未知元素类别拒绝
+    assert.throws(() => model.addChild(worldRoot, { name: "bad", kind: "array", elementKind: "object" }), /未知数组元素类型/);
+    assert.throws(() => model.addChild(worldRoot, { name: "bad2", kind: "map", elementKind: "number" }), /未知字典元素类型/);
+  });
+
+  it("updateMapKeys：封闭键表增删与转开放动态", () => {
+    const model = createModel();
+    model.setView("character");
+    assert.deepEqual(model.getNode("character:registry")?.mapKeys, ["HP", "MP"]);
+
+    model.updateMapKeys("character:registry", ["HP", "MP", "ATK"]);
+    assert.deepEqual(model.getTemplate().character.children.registry, { map: { type: "Ally", keys: ["HP", "MP", "ATK"] } });
+    assert.deepEqual(model.getNode("character:registry")?.mapKeys, ["HP", "MP", "ATK"]);
+    assert.equal(model.isDirty(), true);
+
+    model.updateMapKeys("character:registry", []);
+    assert.deepEqual(model.getTemplate().character.children.registry, { map: { type: "Ally" } });
+    assert.equal(model.getNode("character:registry")?.mapKeys, null);
+
+    // 开放动态键的字典同样可加限定键
+    model.updateMapKeys("character:dynamic", ["score"]);
+    assert.deepEqual(model.getTemplate().character.children.dynamic, { map: { children: { score: "number" }, keys: ["score"] } });
+
+    // 类型视图内的字典
+    model.setView("types");
+    model.addChild("types:Ally", { name: "stats", kind: "map", elementKind: "inline", keys: ["a"] });
+    model.updateMapKeys("types:Ally:stats", ["b", "c"]);
+    assert.deepEqual(model.getTemplate().types.Ally.children.stats, { map: { children: {}, keys: ["b", "c"] } });
+
+    // 非字典节点拒绝
+    model.setView("character");
+    assert.throws(() => model.updateMapKeys("character:alive", ["x"]), /不是键值字典/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 编辑器
+// ---------------------------------------------------------------------------
+
+function mountEditor(options: {
+  model?: VarCanvasModel;
+  tagNames?: string[];
+  onSave?: () => any;
+  onReload?: () => void;
+} = {}): { model: VarCanvasModel; editor: VarCanvasEditor } {
+  const model = options.model ?? createModel();
+  const deps: Parameters<typeof createVarCanvasEditor>[0] = {
+    el: fakeEl,
+    model,
+    tagNames: options.tagNames ?? ["sunny", "rainy"],
+    modeHint: "包基线",
+  };
+  if (options.onSave !== undefined) deps.onSave = options.onSave;
+  if (options.onReload !== undefined) deps.onReload = options.onReload;
+  return { model, editor: createVarCanvasEditor(deps) };
+}
+
+/** 打开某节点编辑浮层（点击卡片本身 = 选中 + 弹出编辑菜单）。 */
+function openNode(editor: VarCanvasEditor, nodeId: string): void {
+  byAttr(editor.root, "data-node-id", nodeId).onclick?.();
+}
+
+/** 打开某节点新增浮层（点击节点右侧 + 钮 = 弹出添加子节点 / 新建类型菜单）。 */
+function openAdd(editor: VarCanvasEditor, nodeId: string): void {
+  const card = byAttr(editor.root, "data-node-id", nodeId);
+  oneByClass(card, "vc-node-quick-add").onclick?.();
+}
+
+describe("变量结构画布编辑器：全幅画布与浮层骨架", () => {
+  it("无右侧固定工作台与分隔线，舞台全宽且浮层初始隐藏", () => {
+    const { editor } = mountEditor();
+    // 旧固定检视面板与中缝分隔线已移除
+    assert.equal(allByClass(editor.root, "vc-inspector").length, 0);
+    assert.equal(allByClass(editor.root, "vc-splitter").length, 0);
+    // 主体只有全宽舞台
+    const body = oneByClass(editor.root, "vc-body");
+    assert.equal(body.children.length, 1);
+    assert.equal(body.children[0]?.classList.contains("vc-stage"), true);
+    // 浮层挂在舞台内且初始隐藏
+    const popover = oneByClass(editor.root, "vc-popover");
+    assert.equal(popover.hidden, true);
+    assert.equal(popover.parent, body.children[0]);
+    assert.equal(oneByClass(editor.root, "vc-stage").tag, "div");
+  });
+
+  it("七类图例 + 节点卡片类型语义类 + 字典键名预览行 + 贝塞尔连线", () => {
+    const { model, editor } = mountEditor();
+    assert.equal(model.getView(), "world");
+    assert.ok(oneByClass(editor.root, "vc-workbench"));
+    assert.ok(allByClass(editor.root, "vc-toolbar").length === 1);
+
+    // 图例七类
+    assert.equal(allByClass(editor.root, "vc-legend-dot").length, 7);
+    for (const tone of NODE_TONES) assert.equal(allByClass(editor.root, `vc-legend-dot--${tone}`).length, 1);
+
+    // 节点卡片：类型语义类 + 直显 TAG 胶囊
+    const weatherCard = byAttr(editor.root, "data-node-id", "world:weather");
+    assert.ok(weatherCard.classList.contains("vc-node"));
+    assert.ok(weatherCard.classList.contains("vc-node--string"));
+    assert.ok(weatherCard.classList.contains("is-selected") === false);
+    const chips = allByClass(weatherCard, "vc-node-tag");
+    assert.equal(chips.length, 1);
+    assert.ok(walk(weatherCard).some((node) => node.textContent === "sunny"));
+    assert.ok(walk(weatherCard).some((node) => node.textContent === "Lv1"));
+    // 类型徽章用可读标签
+    assert.ok(walk(weatherCard).some((node) => node.classList.contains("vc-node-type") && node.textContent === "字符串"));
+    // 扁平列表统一数组色
+    assert.ok(byAttr(editor.root, "data-node-id", "world:flags").classList.contains("vc-node--array"));
+
+    // 根节点卡片：选中态 + 折叠 / 快捷新增锚点
+    const rootCard = byAttr(editor.root, "data-node-id", "world:");
+    assert.ok(rootCard.classList.contains("is-selected"));
+    assert.ok(allByClass(rootCard, "vc-node-quick-add").length === 1);
+
+    // 系统徽标
+    assert.ok(byAttr(editor.root, "data-node-id", "world:time").classList.contains("is-system"));
+
+    // 字典卡片：map 类 + 预设键预览行
+    model.setView("character");
+    const registryCard = byAttr(editor.root, "data-node-id", "character:registry");
+    assert.ok(registryCard.classList.contains("vc-node--map"));
+    const keysRow = oneByClass(registryCard, "vc-node-keys");
+    assert.deepEqual(
+      walk(keysRow)
+        .filter((node) => node.classList.contains("vc-node-key-chip"))
+        .map((node) => node.textContent),
+      ["HP", "MP"],
+    );
+    assert.ok(walk(registryCard).some((node) => node.classList.contains("vc-node-type") && node.textContent === "字典<Ally>"));
+
+    // SVG 连线（无 createElementNS 时退化为 el 构造，仍可断言管线）
+    const edges = allByClass(editor.root, "vc-edge");
+    assert.equal(edges.length, model.buildGraph().edges.length);
+    assert.ok(edges.length > 0);
+    assert.ok(edges[0]?.getAttribute("d")?.startsWith("M "));
+
+    // 缩放：+ 放大到 120%，100% 复位
+    oneByClass(editor.root, "vc-zoom-in").onclick?.();
+    assert.equal(oneByClass(editor.root, "vc-zoom-label").textContent, "120%");
+    oneByClass(editor.root, "vc-zoom-label").onclick?.();
+    assert.equal(oneByClass(editor.root, "vc-zoom-label").textContent, "100%");
+
+    // 视图切换
+    segmentedButton(editor.root, "角色模板").onclick?.();
+    assert.equal(model.getView(), "character");
+    byAttr(editor.root, "data-node-id", "character:stats");
+    assert.ok(allByClass(editor.root, "vc-node--array").length >= 1);
+
+    segmentedButton(editor.root, "自定义类型").onclick?.();
+    assert.equal(model.getView(), "types");
+    byAttr(editor.root, "data-node-id", "types:Ally");
+  });
+
+  it("系统字段开关隐藏框架节点", () => {
+    const { model, editor } = mountEditor();
+    assert.equal(model.isShowSystem(), true);
+    byAttr(editor.root, "data-node-id", "world:time");
+
+    const toggle = oneByClass(editor.root, "vc-system-toggle");
+    const track = toggle.children[0];
+    assert.ok(track);
+    track.onclick?.();
+
+    assert.equal(model.isShowSystem(), false);
+    assert.equal(allByClass(editor.root, "vc-node").filter((card) => card.classList.contains("is-system")).length, 0);
+    assert.equal(walk(editor.root).some((node) => node.getAttribute("data-node-id") === "world:time"), false);
+
+    track.onclick?.();
+    assert.equal(model.isShowSystem(), true);
+    byAttr(editor.root, "data-node-id", "world:time");
+  });
+});
+
+describe("变量结构画布编辑器：节点旁浮层开合", () => {
+  it("点击节点卡片就地弹出浮层（含名称 / 类型 / TAG 区块）", () => {
+    const { model, editor } = mountEditor();
+    assert.equal(oneByClass(editor.root, "vc-popover").hidden, true);
+
+    openNode(editor, "world:weather");
+    assert.equal(model.getSelection(), "world:weather");
+    const popover = oneByClass(editor.root, "vc-popover");
+    assert.equal(popover.hidden, false);
+
+    // 顶头面包屑 + 类型徽标 + 关闭钮
+    assert.ok(oneByClass(popover, "vc-popover-head"));
+    assert.ok(oneByClass(popover, "vc-popover-close"));
+    assert.ok(walk(popover).some((node) => node.textContent === "weather"));
+    assert.ok(oneByClass(popover, "vc-crumb"));
+    assert.equal(allByClass(popover, "vc-pop-section").length, 3); // 名称与类型 / 从动公式 / TAG 附加
+    assert.ok(oneByClass(popover, "vc-rename-input"));
+    assert.ok(oneByClass(popover, "vc-type-kind"));
+    assert.ok(oneByClass(popover, "vc-tag-name"));
+    // 末端节点不出现添加子节点表单
+    assert.equal(allByClass(popover, "vc-add-name").length, 0);
+  });
+
+  it("节点快捷 + 弹出专属新增浮层并聚焦新增名称输入框（点节点本身为编辑浮层）", () => {
+    const { model, editor } = mountEditor();
+    const containerCard = byAttr(editor.root, "data-node-id", "world:time_of_day");
+    assert.equal(model.getSelection(), "world:");
+
+    const quickAdd = oneByClass(containerCard, "vc-node-quick-add");
+    quickAdd.onclick?.();
+    assert.equal(model.getSelection(), "world:time_of_day");
+    const popover = oneByClass(editor.root, "vc-popover");
+    assert.equal(popover.hidden, false);
+    assert.equal(popover.getAttribute("data-popover-mode"), "add");
+
+    const nameInput = oneByClass(editor.root, "vc-add-name");
+    assert.ok(nameInput.focusCalls >= 1);
+    assert.ok(oneByClass(editor.root, "vc-add-kind"));
+    assert.ok(oneByClass(editor.root, "vc-add-map-keys"));
+    // 新增浮层不混入编辑区控件（重命名 / 修改类型提交 / TAG）
+    assert.equal(allByClass(popover, "vc-rename-input").length, 0);
+    assert.equal(allByClass(popover, "vc-type-apply").length, 0);
+    assert.equal(allByClass(popover, "vc-tag-name").length, 0);
+
+    // 同一已选节点点击卡片本身 → 立刻切换为编辑浮层（不含新增表单）
+    openNode(editor, "world:time_of_day");
+    assert.equal(popover.hidden, false);
+    assert.equal(popover.getAttribute("data-popover-mode"), "edit");
+    assert.ok(oneByClass(popover, "vc-rename-input"));
+    assert.equal(allByClass(popover, "vc-add-name").length, 0);
+  });
+
+  it("真实指针点击节点（pointerdown → pointerup 无位移）直接弹出编辑浮层，且重复点击已选节点同样弹出", () => {
+    const { model, editor } = mountEditor();
+    const stage = oneByClass(editor.root, "vc-stage");
+    const card = byAttr(editor.root, "data-node-id", "world:weather");
+
+    // 仅派发 pointerdown → pointerup（模拟浏览器点击节点后 DOM 重建、不依赖后续 click）
+    fire(card, "pointerdown", { button: 0, clientX: 20, clientY: 20, target: card });
+    fire(stage, "pointerup", { clientX: 20, clientY: 20 });
+    assert.equal(model.getSelection(), "world:weather");
+    const popover = oneByClass(editor.root, "vc-popover");
+    assert.equal(popover.hidden, false);
+    assert.equal(popover.getAttribute("data-popover-mode"), "edit");
+
+    // 关闭后再点同一已选节点（selectedId 未变化）依然可靠弹出
+    oneByClass(editor.root, "vc-popover-close").onclick?.();
+    assert.equal(popover.hidden, true);
+    const sameCard = byAttr(editor.root, "data-node-id", "world:weather");
+    fire(sameCard, "pointerdown", { button: 0, clientX: 20, clientY: 20, target: sameCard });
+    fire(stage, "pointerup", { clientX: 20, clientY: 20 });
+    assert.equal(popover.hidden, false);
+    assert.equal(popover.getAttribute("data-popover-mode"), "edit");
+  });
+
+  it("× / Esc / 空白点击都收起浮层（选中态保留）", () => {
+    const { model, editor } = mountEditor();
+    const stage = oneByClass(editor.root, "vc-stage");
+
+    openNode(editor, "world:weather");
+    assert.equal(oneByClass(editor.root, "vc-popover").hidden, false);
+    oneByClass(editor.root, "vc-popover-close").onclick?.();
+    assert.equal(oneByClass(editor.root, "vc-popover").hidden, true);
+    assert.equal(model.getSelection(), "world:weather");
+
+    openNode(editor, "world:time_of_day");
+    assert.equal(oneByClass(editor.root, "vc-popover").hidden, false);
+    fire(stage, "keydown", { key: "Escape" });
+    assert.equal(oneByClass(editor.root, "vc-popover").hidden, true);
+
+    openNode(editor, "world:weather");
+    assert.equal(oneByClass(editor.root, "vc-popover").hidden, false);
+    fire(stage, "pointerdown", {}); // 空白处按下
+    assert.equal(oneByClass(editor.root, "vc-popover").hidden, true);
+  });
+
+  it("拖动节点（有位移）不展开浮层，纯点击才展开", () => {
+    const { model, editor } = mountEditor();
+    const stage = oneByClass(editor.root, "vc-stage");
+    const card = byAttr(editor.root, "data-node-id", "world:weather");
+
+    fire(card, "pointerdown", { button: 0, clientX: 10, clientY: 10, target: card });
+    fire(stage, "pointermove", { clientX: 70, clientY: 50 });
+    fire(stage, "pointerup", { clientX: 70, clientY: 50 });
+    card.onclick?.();
+
+    // 拖拽收尾的 click 被吞掉：节点已位移、浮层未展开、选中未变
+    assert.equal(oneByClass(editor.root, "vc-popover").hidden, true);
+    assert.ok((model.getNode("world:weather")?.dx ?? 0) > 0);
+    assert.equal(model.getSelection(), "world:");
+
+    // 下一次纯点击照常展开
+    byAttr(editor.root, "data-node-id", "world:weather").onclick?.();
+    assert.equal(oneByClass(editor.root, "vc-popover").hidden, false);
+    assert.equal(model.getSelection(), "world:weather");
+  });
+
+  it("浮层内点击不触发平移、不收起浮层", () => {
+    const { editor } = mountEditor();
+    openNode(editor, "world:weather");
+    const popover = oneByClass(editor.root, "vc-popover");
+    const stage = oneByClass(editor.root, "vc-stage");
+    // 事件目标是浮层内的输入框
+    fire(stage, "pointerdown", { target: oneByClass(popover, "vc-rename-input") });
+    assert.equal(oneByClass(editor.root, "vc-popover").hidden, false);
+  });
+
+  it("切换视图收起浮层，且浮层定位随节点几何实时贴合", () => {
+    const { model, editor } = mountEditor();
+    openNode(editor, "world:weather");
+    const popover = oneByClass(editor.root, "vc-popover");
+    assert.equal(popover.hidden, false);
+    // 无舞台尺寸时：默认贴节点右侧 + 14 间距
+    const node = model.getNode("world:weather");
+    assert.ok(node);
+    const vp = model.getViewport();
+    assert.equal(popover.style.left, `${Math.round(node.x * vp.zoom + vp.panX + node.width * vp.zoom + 14)}px`);
+    assert.equal(popover.style.top, `${Math.round(node.y * vp.zoom + vp.panY)}px`);
+
+    // 缩放后定位跟随（只变视口层，不重建节点）
+    oneByClass(editor.root, "vc-zoom-in").onclick?.();
+    const zoomed = model.getViewport();
+    assert.equal(popover.style.top, `${Math.round(node.y * zoomed.zoom + zoomed.panY)}px`);
+
+    segmentedButton(editor.root, "角色模板").onclick?.();
+    assert.equal(popover.hidden, true);
+  });
+});
+
+describe("变量结构画布编辑器：浮层编辑", () => {
+  it("重命名节点：输入框 + Enter / 按钮提交，浮层跟随新节点", () => {
+    const { model, editor } = mountEditor();
+    openNode(editor, "world:weather");
+
+    const input = oneByClass(editor.root, "vc-rename-input");
+    assert.equal(input.value, "weather");
+    input.value = "forecast";
+    input.onkeydown?.({ key: "Enter", preventDefault: () => {} });
+
+    assert.equal(model.getTemplate().world.children.forecast, "string");
+    assert.equal(model.getTemplate().world.children.weather, undefined);
+    assert.deepEqual(model.getVarsTagsPayload().world.children.forecast, { tags: [{ name: "sunny", level: 1 }] });
+    assert.equal(model.getSelection(), "world:forecast");
+    // 浮层已跟随到新节点
+    assert.equal(oneByClass(editor.root, "vc-popover").hidden, false);
+    assert.equal(oneByClass(editor.root, "vc-rename-input").value, "forecast");
+    byAttr(editor.root, "data-node-id", "world:forecast");
+  });
+
+  it("重命名失败在原位报错（重名 / 空名）", () => {
+    const { model, editor } = mountEditor();
+    openNode(editor, "world:weather");
+    const input = oneByClass(editor.root, "vc-rename-input");
+    input.value = "flags";
+    oneByClass(editor.root, "vc-rename-submit").onclick?.();
+    const errorRow = oneByClass(editor.root, "vc-pop-error");
+    assert.equal(errorRow.hidden, false);
+    assert.ok(errorRow.textContent.includes("已存在"));
+    assert.equal(model.getTemplate().world.children.weather, "string");
+  });
+
+  it("字典限定键名：胶囊增删实时落模板", () => {
+    const { model, editor } = mountEditor();
+    model.setView("character");
+    openNode(editor, "character:registry");
+
+    assert.equal(allByClass(editor.root, "vc-map-key-chip").length, 2);
+    const keysInput = oneByClass(editor.root, "vc-map-key-input");
+    keysInput.value = "ATK, DEF";
+    oneByClass(editor.root, "vc-map-key-add").onclick?.();
+    assert.deepEqual(model.getTemplate().character.children.registry, {
+      map: { type: "Ally", keys: ["HP", "MP", "ATK", "DEF"] },
+    });
+    assert.equal(allByClass(editor.root, "vc-map-key-chip").length, 4);
+
+    // 第一个胶囊的 × 移除
+    allByClass(editor.root, "vc-map-key-remove")[0]?.onclick?.();
+    assert.deepEqual(model.getNode("character:registry")?.mapKeys, ["MP", "ATK", "DEF"]);
+
+    // 清空 = 转开放动态键
+    for (let index = 0; index < 3; index++) {
+      allByClass(editor.root, "vc-map-key-remove")[0]?.onclick?.();
+    }
+    assert.equal(model.getNode("character:registry")?.mapKeys, null);
+    assert.deepEqual(model.getTemplate().character.children.registry, { map: { type: "Ally" } });
+  });
+
+  it("破坏性改型先弹原位确认：取消不动数据，确认才修改", () => {
+    const { model, editor } = mountEditor();
+    model.setView("character");
+    openNode(editor, "character:stats");
+
+    const kindSelect = oneByClass(editor.root, "vc-type-kind");
+    assert.equal(kindSelect.value, "struct");
+    kindSelect.value = "string";
+    oneByClass(editor.root, "vc-type-apply").onclick?.();
+
+    const confirm = oneByClass(editor.root, "vc-type-confirm");
+    assert.equal(confirm.hidden, false);
+    assert.ok(oneByClass(confirm, "vc-type-confirm-text").textContent.includes("3 个子节点"));
+    assert.ok(oneByClass(confirm, "vc-type-confirm-text").textContent.includes("下级 TAG 附加"));
+    // 未确认 = 数据不动
+    assert.deepEqual(model.getTemplate().character.children.stats, {
+      children: { hp: "number", base: "number", title: "string" },
+    });
+    assert.equal(model.isDirty(), false);
+
+    // 取消：面板收起、数据仍不动
+    oneByClass(editor.root, "vc-type-confirm-no").onclick?.();
+    assert.equal(oneByClass(editor.root, "vc-type-confirm").hidden, true);
+    assert.equal(model.getTemplate().character.children.stats.children.hp, "number");
+    assert.equal(model.isDirty(), false);
+
+    // 再次应用 → 确认清空并修改
+    oneByClass(editor.root, "vc-type-apply").onclick?.();
+    assert.equal(oneByClass(editor.root, "vc-type-confirm").hidden, false);
+    oneByClass(editor.root, "vc-type-confirm-yes").onclick?.();
+    assert.equal(model.getTemplate().character.children.stats, "string");
+    assert.equal(model.isDirty(), true);
+    assert.equal(model.getVarsTagsPayload().character.children?.stats, undefined);
+    assert.ok(byAttr(editor.root, "data-node-id", "character:stats").classList.contains("vc-node--string"));
+    assert.equal(oneByClass(editor.root, "vc-type-confirm").hidden, true);
+  });
+
+  it("无破坏性内容直接改型，并联动元素类型下拉", () => {
+    const { model, editor } = mountEditor();
+    openNode(editor, "world:titles");
+
+    const kindSelect = oneByClass(editor.root, "vc-type-kind");
+    const elemSelect = oneByClass(editor.root, "vc-type-elem");
+    assert.equal(kindSelect.value, "array"); // 扁平列表也归数组
+    assert.equal(elemSelect.value, "string");
+    assert.equal(elemSelect.hidden, false);
+
+    // 切到字典：元素候选项收敛为 引用类型 / 内联结构
+    kindSelect.value = "map";
+    kindSelect.onchange?.({});
+    assert.equal(elemSelect.children.length, 2);
+    assert.equal(elemSelect.hidden, false);
+
+    // 切到数值：元素类型隐藏，直接应用
+    kindSelect.value = "number";
+    kindSelect.onchange?.({});
+    assert.equal(elemSelect.hidden, true);
+    oneByClass(editor.root, "vc-type-apply").onclick?.();
+    assert.equal(model.getTemplate().world.children.titles, "number");
+    assert.equal(oneByClass(editor.root, "vc-type-confirm").hidden, true);
+  });
+
+  it("添加子节点：统一类型联动 + 字典初始键名", () => {
+    const { model, editor } = mountEditor();
+    openAdd(editor, "world:");
+
+    // 字符串末端
+    const nameInput = oneByClass(editor.root, "vc-add-name");
+    const kindSelect = oneByClass(editor.root, "vc-add-kind");
+    nameInput.value = "mood";
+    kindSelect.value = "string";
+    oneByClass(editor.root, "vc-add-submit").onclick?.();
+    assert.equal(model.getTemplate().world.children.mood, "string");
+    assert.ok(byAttr(editor.root, "data-node-id", "world:mood").classList.contains("is-selected"));
+
+    // 字典 + 初始键名（浮层跟随新节点切编辑态，回根节点点 + 继续新增）
+    openAdd(editor, "world:");
+    const mapName = oneByClass(editor.root, "vc-add-name");
+    const mapKind = oneByClass(editor.root, "vc-add-kind");
+    const mapElem = oneByClass(editor.root, "vc-add-elem");
+    mapName.value = "attrs";
+    mapKind.value = "map";
+    mapKind.onchange?.({});
+    mapElem.value = "type";
+    oneByClass(editor.root, "vc-add-map-keys").value = "HP, MP";
+    oneByClass(editor.root, "vc-add-submit").onclick?.();
+    assert.deepEqual(model.getTemplate().world.children.attrs, { map: { type: "Ally", keys: ["HP", "MP"] } });
+
+    // 空名 / 重名原位报错
+    openAdd(editor, "world:");
+    oneByClass(editor.root, "vc-add-name").value = "   ";
+    oneByClass(editor.root, "vc-add-submit").onclick?.();
+    const errorRow = allByClass(editor.root, "vc-pop-error").find((row) => row.hidden === false);
+    assert.ok(errorRow, "缺原位错误行");
+    assert.ok(errorRow.textContent.includes("变量名不能为空"));
+  });
+
+  it("TAG 附加行内增删并实时刷新卡片胶囊", () => {
+    const { model, editor } = mountEditor();
+    openNode(editor, "world:weather");
+
+    const cardBefore = byAttr(editor.root, "data-node-id", "world:weather");
+    assert.equal(allByClass(cardBefore, "vc-node-tag").length, 1);
+
+    const tagName = oneByClass(editor.root, "vc-tag-name");
+    const tagLevel = oneByClass(editor.root, "vc-tag-level");
+    tagName.value = "rainy";
+    tagLevel.value = "2";
+    oneByClass(editor.root, "vc-tag-submit").onclick?.();
+
+    assert.deepEqual(model.getVarsTagsPayload().world.children.weather.tags, [
+      { name: "sunny", level: 1 },
+      { name: "rainy", level: 2 },
+    ]);
+    const cardAfter = byAttr(editor.root, "data-node-id", "world:weather");
+    assert.equal(allByClass(cardAfter, "vc-node-tag").length, 2);
+    assert.ok(walk(cardAfter).some((node) => node.textContent === "rainy"));
+
+    // 删除第一个条目（浮层内 × 钮）
+    const removeButtons = allByClass(editor.root, "vc-tag-remove");
+    assert.equal(removeButtons.length, 2);
+    removeButtons[0]?.onclick?.();
+    assert.deepEqual(model.getVarsTagsPayload().world.children.weather.tags, [{ name: "rainy", level: 2 }]);
+    assert.equal(allByClass(byAttr(editor.root, "data-node-id", "world:weather"), "vc-node-tag").length, 1);
+  });
+
+  it("字典节点同样支持 {tags, map} 整型挂载与 legacy 只读提示", () => {
+    const { model, editor } = mountEditor();
+    model.setView("character");
+    openNode(editor, "character:registry");
+    const tagName = oneByClass(editor.root, "vc-tag-name");
+    tagName.value = "attr";
+    oneByClass(editor.root, "vc-tag-submit").onclick?.();
+    assert.deepEqual(model.getVarsTagsPayload().character.children.registry, {
+      map: "Ally",
+      tags: [{ name: "attr", level: 1 }],
+    });
+
+    // legacy children 旧形态：只读提示，不出现添加行
+    const legacy = createVarCanvasModel({
+      template: templateFixture(),
+      varsTags: { world: {}, character: { children: { registry: { children: { HP: { tags: [{ name: "old", level: 1 }] } } } } } },
+      framework: FRAMEWORK,
+    });
+    legacy.setView("character");
+    const mounted = mountEditor({ model: legacy });
+    openNode(mounted.editor, "character:registry");
+    assert.equal(allByClass(mounted.editor.root, "vc-tag-submit").length, 0);
+    assert.ok(allByClass(mounted.editor.root, "vc-pop-note").some((node) => node.textContent.includes("旧形态")));
+  });
+
+  it("末端公式编辑与只读 scan 保护", () => {
+    const { model, editor } = mountEditor();
+    model.setView("character");
+    openNode(editor, "character:stats.base");
+    const modeSelect = oneByClass(editor.root, "vc-formula-mode");
+    modeSelect.value = "expr";
+    modeSelect.onchange?.({});
+    oneByClass(editor.root, "vc-formula-expr").value = "1 + 1";
+    oneByClass(editor.root, "vc-formula-submit").onclick?.();
+    assert.deepEqual(model.getTemplate().character.children.stats.children.base, {
+      valueType: "number",
+      formula: { expr: "1 + 1", binds: {} },
+    });
+
+    // 含 scan 绑定的公式只读提示
+    const scanned = createVarCanvasModel({
+      template: {
+        world: {},
+        character: { children: { hp: { valueType: "number", formula: { expr: "x", binds: { x: { scan: { pattern: "a" } } } } } } },
+        types: {},
+      },
+      varsTags: {},
+      framework: {},
+    });
+    scanned.setView("character");
+    const mounted = mountEditor({ model: scanned });
+    openNode(mounted.editor, "character:hp");
+    assert.ok(allByClass(mounted.editor.root, "vc-pop-note").some((node) => node.textContent.includes("扫描绑定")));
+  });
+
+  it("get_buffs 公式面板：number 末端填写 base / sources / pattern / target 应用保存，已有公式可改可清空", () => {
+    const { model, editor } = mountEditor();
+    model.setView("character");
+    openNode(editor, "character:stats.base");
+
+    // number 末端模式候选 = 无 / expr / get_buffs
+    const modeSelect = oneByClass(editor.root, "vc-formula-mode");
+    assert.deepEqual(
+      modeSelect.children.map((option) => option.value),
+      ["none", "expr", "get_buffs"],
+    );
+    const buffsPanel = oneByClass(editor.root, "vc-pop-formula-buffs");
+    assert.equal(buffsPanel.hidden, true);
+
+    modeSelect.value = "get_buffs";
+    modeSelect.onchange?.({});
+    assert.equal(buffsPanel.hidden, false);
+    const baseInput = oneByClass(editor.root, "vc-formula-buffs-base");
+    assert.equal(baseInput.value, "origin"); // 无现有公式时的默认基础值
+    assert.equal(oneByClass(editor.root, "vc-formula-buffs-pattern").value, "buff");
+    assert.equal(oneByClass(editor.root, "vc-formula-buffs-target").value, "");
+
+    baseInput.value = "stats.base";
+    oneByClass(editor.root, "vc-formula-buffs-sources").value = "stats.title";
+    oneByClass(editor.root, "vc-formula-buffs-pattern").value = "buff";
+    oneByClass(editor.root, "vc-formula-buffs-target").value = "HP";
+    oneByClass(editor.root, "vc-formula-submit").onclick?.();
+
+    assert.deepEqual(model.getTemplate().character.children.stats.children.base, {
+      valueType: "number",
+      formula: { op: "get_buffs", base: "stats.base", sources: ["stats.title"], pattern: "buff", target: "HP" },
+    });
+
+    // 再次打开已有 get_buffs：字段回填，清空 target = 省略 target
+    openNode(editor, "character:stats.base");
+    assert.equal(oneByClass(editor.root, "vc-formula-buffs-base").value, "stats.base");
+    assert.equal(oneByClass(editor.root, "vc-formula-buffs-sources").value, "stats.title");
+    assert.equal(oneByClass(editor.root, "vc-formula-buffs-pattern").value, "buff");
+    assert.equal(oneByClass(editor.root, "vc-formula-buffs-target").value, "HP");
+    oneByClass(editor.root, "vc-formula-buffs-target").value = "";
+    oneByClass(editor.root, "vc-formula-submit").onclick?.();
+    assert.deepEqual(model.getTemplate().character.children.stats.children.base.formula, {
+      op: "get_buffs",
+      base: "stats.base",
+      sources: ["stats.title"],
+      pattern: "buff",
+    });
+
+    // 结构化来源行（JSON 对象）= 原样保留 group 等配置
+    openNode(editor, "character:stats.base");
+    oneByClass(editor.root, "vc-formula-buffs-sources").value = '{"path":"stats.title","group":"buff"}';
+    oneByClass(editor.root, "vc-formula-submit").onclick?.();
+    assert.deepEqual(model.getTemplate().character.children.stats.children.base.formula, {
+      op: "get_buffs",
+      base: "stats.base",
+      sources: [{ path: "stats.title", group: "buff" }],
+      pattern: "buff",
+    });
+
+    // 空 sources 原位报错，模板不变
+    const before = JSON.stringify(model.getTemplate());
+    openNode(editor, "character:stats.base");
+    oneByClass(editor.root, "vc-formula-buffs-sources").value = "   ";
+    oneByClass(editor.root, "vc-formula-submit").onclick?.();
+    const errorRow = allByClass(editor.root, "vc-pop-error").find((row) => row.hidden === false);
+    assert.ok(errorRow, "缺原位错误行");
+    assert.ok(errorRow.textContent.includes("sources 须为非空数组"));
+    assert.equal(JSON.stringify(model.getTemplate()), before);
+
+    // 选「无」清空
+    openNode(editor, "character:stats.base");
+    const resetMode = oneByClass(editor.root, "vc-formula-mode");
+    resetMode.value = "none";
+    resetMode.onchange?.({});
+    oneByClass(editor.root, "vc-formula-submit").onclick?.();
+    assert.deepEqual(model.getTemplate().character.children.stats.children.base, { valueType: "number" });
+  });
+
+  it("string_list 末端公式模式候选只有「无 / union」", () => {
+    const { model, editor } = mountEditor();
+    model.setView("character");
+    openNode(editor, "character:traits");
+    assert.deepEqual(
+      oneByClass(editor.root, "vc-formula-mode").children.map((option) => option.value),
+      ["none", "union"],
+    );
+  });
+
+  it("类型视图根点 + 给新建类型入口，类型节点给跳转按钮", () => {
+    const { model, editor } = mountEditor();
+    model.setView("types");
+    openAdd(editor, "types:");
+    const typeName = oneByClass(editor.root, "vc-newtype-name");
+    assert.ok(typeName.focusCalls >= 1);
+    typeName.value = "Skill";
+    oneByClass(editor.root, "vc-newtype-submit").onclick?.();
+    byAttr(editor.root, "data-node-id", "types:Skill");
+
+    // 引用类型数组 → 跳转到类型
+    model.setView("character");
+    openNode(editor, "character:allies");
+    const jump = oneByClass(editor.root, "vc-jump-type");
+    assert.ok(walk(jump).some((node) => node.textContent.includes("Ally")));
+    jump.onclick?.();
+    assert.equal(model.getView(), "types");
+    assert.equal(model.getSelection(), "types:Ally");
+  });
+
+  it("删除节点按钮移除声明并联动清理 TAG", () => {
+    const { model, editor } = mountEditor();
+    openNode(editor, "world:weather");
+    oneByClass(editor.root, "vc-delete").onclick?.();
+    assert.equal(model.getTemplate().world.children.weather, undefined);
+    assert.equal(model.getVarsTagsPayload().world?.children?.weather, undefined);
+    // 浮层关闭，选中回到父节点
+    assert.equal(oneByClass(editor.root, "vc-popover").hidden, true);
+    assert.equal(model.getSelection(), "world:");
+  });
+});
+
+describe("变量结构画布编辑器：保存", () => {
+  it("成功回调清脏态并给成功提示", async () => {
+    let saved = 0;
+    const { model, editor } = mountEditor({
+      onSave: async () => {
+        saved += 1;
+        return { ok: true, note: "变量模板与 TAG 附加已保存" };
+      },
+    });
+    model.addChild("world:", { name: "mood", kind: "terminal", valueType: "string" });
+    assert.equal(model.isDirty(), true);
+    assert.equal(oneByClass(editor.root, "vc-dirty").hidden, false);
+
+    oneByClass(editor.root, "vc-save").onclick?.();
+    await tick();
+
+    assert.equal(saved, 1);
+    assert.equal(model.isDirty(), false);
+    assert.equal(oneByClass(editor.root, "vc-dirty").hidden, true);
+    const feedback = oneByClass(editor.root, "vc-feedback");
+    assert.equal(feedback.hidden, false);
+    assert.ok(feedback.classList.contains("is-success"));
+    assert.ok(walk(feedback).some((node) => node.textContent === "变量模板与 TAG 附加已保存"));
+  });
+
+  it("409 冲突给出一键重新加载", async () => {
+    let reloaded = 0;
+    const { editor } = mountEditor({
+      onSave: async () => ({
+        ok: false,
+        conflict: true,
+        error: "保存失败：会话状态已前进（409）。",
+        onReload: () => {
+          reloaded += 1;
+        },
+      }),
+    });
+
+    oneByClass(editor.root, "vc-save").onclick?.();
+    await tick();
+
+    const feedback = oneByClass(editor.root, "vc-feedback");
+    assert.equal(feedback.hidden, false);
+    assert.ok(feedback.classList.contains("is-error"));
+    assert.ok(walk(feedback).some((node) => node.textContent === "保存失败：会话状态已前进（409）。"));
+
+    const label = walk(feedback).find((node) => node.classList.contains("of-btn__label") && node.textContent === "重新加载");
+    assert.ok(label, "缺「重新加载」动作钮");
+    label.parent?.onclick?.();
+    assert.equal(reloaded, 1);
+  });
+
+  it("保存抛 409 错误同样给重新加载，普通错误只落文案", async () => {
+    let reloaded = 0;
+    const { editor } = mountEditor({
+      onSave: async () => {
+        const error: any = new Error("版本冲突");
+        error.code = "REVISION_CONFLICT";
+        error.status = 409;
+        throw error;
+      },
+      onReload: () => {
+        reloaded += 1;
+      },
+    });
+
+    oneByClass(editor.root, "vc-save").onclick?.();
+    await tick();
+    const feedback = oneByClass(editor.root, "vc-feedback");
+    const label = walk(feedback).find((node) => node.classList.contains("of-btn__label") && node.textContent === "重新加载");
+    assert.ok(label);
+    label.parent?.onclick?.();
+    assert.equal(reloaded, 1);
+  });
+});

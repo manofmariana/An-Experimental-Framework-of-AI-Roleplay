@@ -11,6 +11,10 @@ export interface ResourceContext {
   worldFileUrl(name: string): string;
   charactersUrl(): string;
   characterUrl(id: string): string;
+  statusbarUrl(): string;
+  promptsUrl(): string;
+  promptUrl(id: string): string;
+  placeholdersUrl(): string;
 }
 
 export function createResourceContext(identity?: {

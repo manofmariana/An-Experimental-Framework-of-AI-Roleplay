@@ -16,11 +16,12 @@
  * 逐实例组；同一占位符内全部置后条目首位轴必须一致，机检），identity = false 关闭本段
  * 身份替换后处理（缺省 = 做；服务需要直接输出 @CID/cid 原文的条目）。
  *
- * 条目段模板的路径调用 = 单花括号 {路径}（字符集 [A-Za-z0-9_.[\]*]，单花括号 JSON 示例
- * 不含该字符集子串，不会被误捕）。落盘四根路由链：characters 根下一段 = cid 字面量或
- * [*] 轴，events/lores 根下一段 = 数组下标（[*] 轴或 [数字]）；链内数组层 `键[数字]` /
- * `键[*]`；必须解析到末端（tag_list 原子即止，不得穿越末端；`.tags` 字段选择子取
- * tag_list）。events/lores 的元素结构 = 系统固定结构（本文件登记的代码常量，
+ * 条目段模板的路径调用 = 单花括号 {路径}（字符集 = Unicode 字母/数字、下划线、点、
+ * 括号、星号、连字符；JSON 示例含引号/冒号/空格，不会被误捕）。落盘四根路由链：
+ * characters 根下一段 = cid 字面量或 [*] 轴，events/lores 根下一段 = 数组下标（[*] 轴
+ * 或 [数字]）；链内数组层 `键[数字]` / `键[*]`；必须解析到末端（tag_list 原子即止，不得
+ * 穿越末端；`.tags` 字段选择子取 tag_list；`.key` 选择子取 map 的 [*] 遍历轴动态键名）。
+ * events/lores 的元素结构 = 系统固定结构（本文件登记的代码常量，
  * EVENTS_ROOT_DECL/LORES_ROOT_DECL），world/characters 解析基准 = 档内变量模板。
  *
  * 遍历结构 = 引擎沿路由链找差异点自动归并（无独立轴声明）：条目内全部路径的路由链
@@ -204,7 +205,7 @@ export function parsePlaceholders(data: unknown): PlaceholderCatalog {
 // ---------------------------------------------------------------------------
 
 /** 路径调用词法：{标识符/路由链}（字符集不含引号/冒号/空格——JSON 示例不会被误捕）。 */
-const PATH_CALL_RE = /\{([A-Za-z_][\w.\[\]*]*)\}/g;
+const PATH_CALL_RE = /\{([\p{L}_][\p{L}\p{N}_.\[\]*-]*)\}/gu;
 
 /** 提取模板文本内全部路径调用（去重，按出现顺序）。 */
 export function extractPathCalls(text: string): string[] {
@@ -284,6 +285,18 @@ export function firstAxisId(chains: readonly RoutingChain[]): string {
   return "";
 }
 
+/**
+ * `.key` 选择子形态：characters/world 根的路径以 `[*].key` 结尾（取 map 遍历轴的动态键名）。
+ * `.tags` 选择子不参与该形态（`.key` 不是末端外壳，不能附加 `.tags`）。
+ */
+function isMapKeySelector(chain: RoutingChain): boolean {
+  return (
+    !chain.tagsSelector &&
+    (chain.root === "characters" || chain.root === "world") &&
+    chain.raw.endsWith("[*].key")
+  );
+}
+
 /** 根内声明（events/lores = 系统固定结构；world/characters = 档内变量模板）。 */
 function resolveChainDecl(chain: RoutingChain, template: VarsTemplate): void {
   const pathText = chain.tagsSelector ? chain.raw.slice(0, -".tags".length) : chain.raw;
@@ -296,11 +309,38 @@ function resolveChainDecl(chain: RoutingChain, template: VarsTemplate): void {
     decl = resolveDeclPath(chain.root === "events" ? EVENTS_ROOT_DECL : LORES_ROOT_DECL, rest.join("."));
   } else {
     // characters/world 根走与写路径同一套绝对路径解析：目录（键 = CID）/ 数组 / [*] 遍历同源
-    const abs = parseAbsPath(pathText);
-    decl = resolveAbsPath(abs.root, abs.segments, template, { allowWildcard: true });
+    try {
+      const abs = parseAbsPath(pathText);
+      decl = resolveAbsPath(abs.root, abs.segments, template, { allowWildcard: true });
+    } catch (err) {
+      // 完整路径不存在时，`[*].key` 可作为 map 遍历轴的动态键名选择子（前缀剥掉 .key 与 [*]）
+      if (isMapKeySelector(chain)) {
+        assertMapKeySelectorPrefix(chain, pathText, template);
+        return;
+      }
+      if (chain.tagsSelector && pathText.endsWith("[*].key")) {
+        throw new Error(`路径 "${chain.raw}" 的 .key 选择子不是末端外壳，不能附加 .tags`);
+      }
+      throw err;
+    }
   }
   if (decl.kind !== "terminal") {
-    throw new Error(`路径 "${chain.raw}" 必须解析到末端（当前为容器/数组）`);
+    throw new Error(`路径 "${chain.raw}" 必须解析到末端（当前为容器/数组/键值映射）`);
+  }
+}
+
+/** `.key` 选择子的前缀（剥末尾 .key 与 [*]）必须解析到键值映射。 */
+function assertMapKeySelectorPrefix(chain: RoutingChain, pathText: string, template: VarsTemplate): void {
+  const prefixText = pathText.slice(0, -".key".length).slice(0, -"[*]".length);
+  let prefixDecl: DeclNode;
+  try {
+    const abs = parseAbsPath(prefixText);
+    prefixDecl = resolveAbsPath(abs.root, abs.segments, template, { allowWildcard: true });
+  } catch {
+    throw new Error(`路径 "${chain.raw}" 的 .key 选择子前缀路径 "${prefixText}" 不可解析`);
+  }
+  if (prefixDecl.kind !== "map") {
+    throw new Error(`路径 "${chain.raw}" 的 .key 选择子只能用于键值映射（map）的 [*] 遍历轴`);
   }
 }
 

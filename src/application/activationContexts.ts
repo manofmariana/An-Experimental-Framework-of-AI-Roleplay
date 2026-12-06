@@ -576,7 +576,7 @@ class Projection implements RenderHost {
       this.sortedStates().map(([cid, state]) => {
         const attach = resolveAttachTags(sys.varsTags.character, sys.template.character, { categories, ownerCid: cid });
         const tree = progressGateView(
-          mergeAttachMounts(this.truth.characters.tree(cid), attach) as Record<string, unknown>,
+          mergeAttachMounts(this.truth.characters.tree(cid), attach, "", sys.template.character) as Record<string, unknown>,
         );
         // 两条独立门控：level.upgraded（升级入口/语法段）与 bonus（余额播报）
         mountProgressGate(tree, "bonus", BONUS_TAG);
@@ -607,7 +607,7 @@ class Projection implements RenderHost {
     }
     return {
       template: sys.template,
-      world: mergeAttachMounts(truth.world.world, worldAttach),
+      world: mergeAttachMounts(truth.world.world, worldAttach, "", sys.template.world),
       characters,
       events,
       lores,

@@ -14,13 +14,13 @@
       {
         "id": "HP",
         "label": "生命",
-        "path": "characters.{cid}.stats.HP.origin",
+        "path": "characters.{cid}.resources.HP.origin",
         "mode": { "kind": "dice", "expr": "1d8" }
       },
       {
         "id": "MP",
         "label": "法力",
-        "path": "characters.{cid}.stats.MP.origin",
+        "path": "characters.{cid}.resources.MP.origin",
         "mode": { "kind": "fixed", "value": 5 }
       },
       {

@@ -16,73 +16,25 @@
         "formula": {
           "op": "union",
           "terms": [
-            { "attach": [] },
-            { "sys": "cid" },
-            { "sys": "location" },
-            { "sys": "channel" },
-            { "sys": "upgradable" },
-            { "sys": "has_bonus" }
+            {
+              "attach": []
+            },
+            {
+              "sys": "cid"
+            },
+            {
+              "sys": "location"
+            },
+            {
+              "sys": "channel"
+            },
+            {
+              "sys": "upgradable"
+            },
+            {
+              "sys": "has_bonus"
+            }
           ]
-        }
-      },
-      "stats": {
-        "children": {
-          "HP": {
-            "children": {
-              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.HP.origin" } } },
-              "current": "number",
-              "origin": "number"
-            }
-          },
-          "MP": {
-            "children": {
-              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.MP.origin" } } },
-              "current": "number",
-              "origin": "number"
-            }
-          },
-          "ATKP": {
-            "children": {
-              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.ATKP.origin" } } },
-              "current": "number",
-              "origin": "number"
-            }
-          },
-          "ATKM": {
-            "children": {
-              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.ATKM.origin" } } },
-              "current": "number",
-              "origin": "number"
-            }
-          },
-          "DEFP": {
-            "children": {
-              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.DEFP.origin" } } },
-              "current": "number",
-              "origin": "number"
-            }
-          },
-          "DEFM": {
-            "children": {
-              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.DEFM.origin" } } },
-              "current": "number",
-              "origin": "number"
-            }
-          },
-          "PENP": {
-            "children": {
-              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.PENP.origin" } } },
-              "current": "number",
-              "origin": "number"
-            }
-          },
-          "PENM": {
-            "children": {
-              "max": { "valueType": "number", "formula": { "expr": "o", "binds": { "o": "stats.PENM.origin" } } },
-              "current": "number",
-              "origin": "number"
-            }
-          }
         }
       },
       "items": {
@@ -132,16 +84,48 @@
           "type": "skill"
         }
       },
-      "exp": "number"
+      "exp": "number",
+      "stats": {
+        "map": {
+          "type": "stats",
+          "keys": [
+            "ATKP",
+            "ATKM",
+            "DEFP",
+            "DEFM",
+            "PENP",
+            "PENM"
+          ]
+        }
+      },
+      "resources": {
+        "map": {
+          "type": "resources",
+          "keys": [
+            "HP",
+            "MP"
+          ]
+        }
+      }
     }
   },
   "types": {
+    "effect": {
+      "children": {
+        "effect": "string",
+        "group": "string"
+      }
+    },
     "item": {
       "children": {
         "count": "number",
         "name": "string",
         "describe": "string",
-        "effects": "string",
+        "effects": {
+          "map": {
+            "type": "effect"
+          }
+        },
         "attachtags": "string_list"
       }
     },
@@ -176,8 +160,91 @@
       "children": {
         "name": "string",
         "describe": "string",
-        "effects": "string",
+        "effects": {
+          "map": {
+            "type": "effect"
+          }
+        },
         "attachtags": "string_list"
+      }
+    },
+    "resources": {
+      "children": {
+        "max": {
+          "valueType": "number",
+          "formula": {
+            "op": "get_buffs",
+            "base": "origin",
+            "sources": [
+              {
+                "path": "equipments.head[*].effects[*].effect",
+                "groupBy": "group"
+              },
+              {
+                "path": "equipments.torso[*].effects[*].effect",
+                "groupBy": "group"
+              },
+              {
+                "path": "equipments.hands[*].effects[*].effect",
+                "groupBy": "group"
+              },
+              {
+                "path": "equipments.legs[*].effects[*].effect",
+                "groupBy": "group"
+              },
+              {
+                "path": "equipments.foot[*].effects[*].effect",
+                "groupBy": "group"
+              },
+              {
+                "path": "skills[*].effects[*].effect",
+                "groupBy": "group"
+              }
+            ],
+            "pattern": "buff"
+          }
+        },
+        "current": "number",
+        "origin": "number"
+      }
+    },
+    "stats": {
+      "children": {
+        "origin": "number",
+        "current": {
+          "valueType": "number",
+          "formula": {
+            "op": "get_buffs",
+            "base": "origin",
+            "sources": [
+              {
+                "path": "equipments.head[*].effects[*].effect",
+                "groupBy": "group"
+              },
+              {
+                "path": "equipments.torso[*].effects[*].effect",
+                "groupBy": "group"
+              },
+              {
+                "path": "equipments.hands[*].effects[*].effect",
+                "groupBy": "group"
+              },
+              {
+                "path": "equipments.legs[*].effects[*].effect",
+                "groupBy": "group"
+              },
+              {
+                "path": "equipments.foot[*].effects[*].effect",
+                "groupBy": "group"
+              },
+              {
+                "path": "skills[*].effects[*].effect",
+                "groupBy": "group"
+              }
+            ],
+            "pattern": "buff"
+          }
+        }
       }
     }
   }

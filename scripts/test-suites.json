@@ -57,7 +57,8 @@
     "test/webUiComponents.test.ts",
     "test/webShell.test.ts",
     "test/webPlayLayout.test.ts",
-    "test/webResizer.test.ts"
+    "test/webResizer.test.ts",
+    "test/webVarCanvas.test.ts"
   ],
   "contract": [
     "test/template.test.ts",

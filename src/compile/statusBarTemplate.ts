@@ -4,8 +4,8 @@
  * statusbar.json 形状 = { zones: { side?: Part[], bottom?: Part[] } }：side/bottom 是
  * 有序部件列表（缺省空数组），部件 part ∈ menu / card / progress / text。
  * bind 绑变量声明树的绝对路径（world / world.<rest> / characters.<cid> /
- * characters.<cid>.<rest>）：menu 可绑容器/数组/末端，card 与 text（bind 形态）必须是
- * 末端，progress 必须是 number 末端；repeat 绑结构化数组，bind 随后相对元素结构解析。
+ * characters.<cid>.<rest>）：menu 可绑容器/数组/键值映射/末端，card 与 text（bind 形态）
+ * 必须是末端，progress 必须是 number 末端；repeat 绑结构化数组，bind 随后相对元素结构解析。
  * condition 恒为绝对路径且必须解析到末端。本层只做 JSON 形状与变量体系语义校验，
  * 不含任何脚本/HTML 能力。
  */
@@ -127,6 +127,7 @@ function resolveRelative(root: DeclNode, raw: string, where: string): DeclNode {
 function declKindText(decl: DeclNode): string {
   if (decl.kind === "terminal") return "末端";
   if (decl.kind === "array") return "数组";
+  if (decl.kind === "map") return "键值映射";
   return "容器";
 }
 

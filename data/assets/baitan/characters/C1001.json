@@ -38,10 +38,12 @@
       "灯塔：秘密"
     ],
     "stats": {
+      "ATKP": { "origin": 9, "current": 9 },
+      "DEFP": { "origin": 4, "current": 4 }
+    },
+    "resources": {
       "HP": { "max": 80, "current": 80, "origin": 80 },
-      "MP": { "max": 40, "current": 40, "origin": 40 },
-      "ATKP": { "max": 9, "current": 9, "origin": 9 },
-      "DEFP": { "max": 4, "current": 4, "origin": 4 }
+      "MP": { "max": 40, "current": 40, "origin": 40 }
     }
   }
 }

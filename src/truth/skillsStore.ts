@@ -2,8 +2,9 @@
  * 角色技能数据（characters.{cid}.skills）：形状契约与校验。
  *
  * 技能住在角色树的约定子树 `characters.{cid}.skills`——结构化数组，每个元素
- * = {name, describe, effects, attachtags, category?}：describe / effects 是供注入与人读的
- * 普通 string，attachtags 是 string_list 纯名集合，category 是世界包预置分类（可选，
+ * = {name, describe, effects, attachtags, category?}：describe 是普通 string；effects 是
+ * string 或键值映射（效果名 → {effect, group?}），两种形态都能经 formatSkillEffects 转成
+ * 人读串；attachtags 是 string_list 纯名集合，category 是世界包预置分类（可选，
  * 缺省 other）；name 在角色内唯一。技能随角色变量树落账与回溯。
  *
  * 元素按档内变量模板解码（模板声明 = character 根 `skills` 结构化数组，元素类型 `skill`）：
@@ -19,17 +20,49 @@ export const SKILL_DEFINITION_KEYS = ["name", "describe", "effects", "attachtags
 export const SKILL_OPTIONAL_KEYS = ["category"] as const;
 export type SkillDefinitionKey = (typeof SKILL_DEFINITION_KEYS)[number];
 
+/** 单条结构化效果：effect 必填，group 为可选分组名。 */
+export const SkillEffectEntrySchema = z
+  .object({
+    effect: z.string(),
+    group: z.string().optional(),
+  })
+  .strict();
+export type SkillEffectEntry = z.infer<typeof SkillEffectEntrySchema>;
+
+/** 键值映射形态的效果表：动态键 = 效果名（非空），值 = 结构化条目。 */
+export const SkillEffectsMapSchema = z.record(z.string().min(1), SkillEffectEntrySchema);
+export type SkillEffectsMap = z.infer<typeof SkillEffectsMapSchema>;
+
+/** 技能效果：自由文本 string 或键值映射。 */
+export const SkillEffectsSchema = z.union([z.string(), SkillEffectsMapSchema]);
+export type SkillEffects = z.infer<typeof SkillEffectsSchema>;
+
 /** 单个技能定义（四必需键 + 可选 category，strict；name 非空）。 */
 export const SkillDefinitionSchema = z
   .object({
     name: z.string().min(1),
     describe: z.string(),
-    effects: z.string(),
+    effects: SkillEffectsSchema,
     attachtags: z.array(z.string()),
     category: z.string().min(1).optional(),
   })
   .strict();
 export type SkillDefinition = z.infer<typeof SkillDefinitionSchema>;
+
+/**
+ * 效果的人读文本：string 原样返回；映射逐条格式化为
+ * `效果名（分组）：效果`（分组缺省/空白时省略括号），以「；」拼接；空映射 = 空串。
+ */
+export function formatSkillEffects(effects: SkillEffects): string {
+  if (typeof effects === "string") return effects;
+  return Object.entries(effects)
+    .map(([name, entry]) =>
+      entry.group !== undefined && entry.group.trim() !== ""
+        ? `${name}（${entry.group.trim()}）：${entry.effect}`
+        : `${name}：${entry.effect}`,
+    )
+    .join("；");
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -97,10 +130,29 @@ export function compileCharacterSkills(
     if (rawCategory !== undefined && typeof rawCategory !== "string") {
       throw new Error(`${elementAt} 的 category 必须是字符串`);
     }
+    const effectsDecl = elementDecl.children["effects"];
+    let effects: unknown;
+    if (effectsDecl?.kind === "map") {
+      // 映射形态：实例已按键名与末端类型校验，逐键解包为普通对象交给 schema。
+      const rawEffects = normalized["effects"];
+      const entries: Record<string, { effect: unknown; group?: unknown }> = {};
+      for (const [name, rawEntry] of Object.entries(isPlainObject(rawEffects) ? rawEffects : {})) {
+        const entry = isPlainObject(rawEntry) ? rawEntry : {};
+        const effect = readTerminal(entry, effectsDecl.element, "effect");
+        const group =
+          effectsDecl.element.children["group"] === undefined
+            ? undefined
+            : readTerminal(entry, effectsDecl.element, "group");
+        entries[name] = { effect, ...(group !== undefined ? { group } : {}) };
+      }
+      effects = entries;
+    } else {
+      effects = readTerminal(normalized, elementDecl, "effects");
+    }
     const candidate = {
       name: readTerminal(normalized, elementDecl, "name"),
       describe: readTerminal(normalized, elementDecl, "describe"),
-      effects: readTerminal(normalized, elementDecl, "effects"),
+      effects,
       attachtags: readTerminal(normalized, elementDecl, "attachtags"),
       ...(rawCategory !== undefined ? { category: rawCategory } : {}),
     };

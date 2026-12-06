@@ -13,16 +13,28 @@
 | `events` / `lores` | 内容数组 | 结构由代码固定，与变量共用节点模型与路径语法；不开放从动公式与通用写入口 |
 | `sys` | 程序空间 | `sys.<key>` 是存档元数据，不进变量树，只由程序读写 |
 
-节点只有四类，目录与数组不能互相降级：
+节点只有五类，目录与数组不能互相降级：
 
 | 节点 | 寻址 | 例子 |
 |---|---|---|
 | 容器 | 子键 | `level`、`location`、`stats` |
 | 目录 | 键 | `characters`（键 = CID） |
 | 数组 | 下标 `[n]` | `relations[0]`、`skills[1]`、`world.actions[0]` |
+| 键值映射 | 键名 `.键名` | `resources.HP`、`resources.MP`（动态键，见 §4「键值映射容器（map）」） |
 | 末端 | 字段本身 | `name`、`level.current`、`world.time.h` |
 
-目录段用键，数组段用 `[n]`；`[*]` 在目录上遍历每个键、在数组上遍历每个下标。
+目录段用键，数组段用 `[n]`，键值映射段用 `.键名`；`[*]` 在目录上遍历每个键、在数组上遍历每个下标、在映射上遍历每个动态键。
+
+末端值类型（`valueType`）封闭集：
+
+| 值类型 | 实例值 | 说明 |
+|---|---|---|
+| `number` | 有限数 | 唯一可挂 `expr` 公式的类型；`+=` / `-=` 只对它有效 |
+| `string` | 字符串 | |
+| `boolean` | 布尔 | |
+| `number_list` | 有限数数组 | 整数组读写；渲染为顿号连接（`1、2、3`） |
+| `string_list` | 字符串数组 | 唯一可挂 `union` 公式的类型；`attachtags`/`tags` 用它是纯名集合 |
+| `tag_list` | `{name, level}` 数组 | 内容侧 TAG 挂载表（level 1-7 整数） |
 
 ## 2. 末端的三个属性
 
@@ -174,6 +186,24 @@ binds 的值是根内相对路径（角色根从该角色树顶起算，世界�
 - 可叠加组 flat/percent 各自求和；不可叠加组每个桶取绝对值最大（平手取先出现）；普通组合并成一个普通乘区，独立组各自成区；每区 `max(0, 1 + Σpercent/100)`，四个 -50% 清零；flat 先加到 base，不参与钳制。
 - 技能元素可选 `category`；需在变量模板的 `skill` 元素类型中声明为 string 末端。物品/特性分类由世界包自定义。
 
+内置数值算子 `get_buffs`（与 `expr` / `union` 并列）只挂在 `number` 末端，按同一套规则聚合词条：
+
+```json
+{
+  "valueType": "number",
+  "formula": {
+    "op": "get_buffs",
+    "base": "origin",
+    "sources": ["equipments.head[*].effects", "skills[*].effects"]
+  }
+}
+```
+
+- 字段：`base`（聚合起点，相对声明作用域——根上声明按根、数组/映射元素与 `types` 内声明按元素结构根）、`sources`（词条来源，路径字符串或 `{path, group?, groupBy?, groupPrefix?}`）、`pattern?`（规则 id，缺省 `buff`）、`target?`（目标名，缺省 = 当前 `map` 键名）。
+- `sources` 始终按属主根（`world` / 单个 `character`）解析，不随声明位置加元素前缀；`group` / `groupBy` / `groupPrefix` 与 scan 同口径。
+- 声明在 `map` 元素结构内且省略 `target` 时，每个动态键各自成为目标（`stats.ATKP.max` 取 `target = "ATKP"`），互不串扰；省略 `target` 的非 `map` 位置拒装。
+- 聚合公式与 scan 一致：`(base + Σflat) * max(0, 1 + Σ普通百分比/100) * Π独立乘区`；`base` 有声明无实例时跳过重算。
+
 ### 分类数组与容量
 
 结构化数组可把**数组名注册为分类**（`category: true`），并为它声明容量：
@@ -226,6 +256,39 @@ equipments               容器（不是末端）
 ```
 
 规则：路径必须解析到末端才可读写 / 加点 / 挂公式。`stats.HP`、`relations[0]`、`equipments.head` 都只是中间层，不能当目标；`{value, tags, formula?}` 外壳只出现在末端。
+
+### 键值映射容器（map）
+
+键值映射 = 同质字典：所有动态键共享同一个元素结构。与结构化数组严格对偶——数组按下标 `键[i]` 逐个访问，映射按键名 `键.键名` 访问。
+
+```json
+{
+  "character": {
+    "children": {
+      "resources": { "map": { "type": "resource" } },
+      "traits": { "map": { "type": "resource", "keys": ["HP", "MP"] } },
+      "flags": { "map": { "children": { "on": "boolean", "note": "string" } } }
+    }
+  },
+  "types": {
+    "resource": {
+      "children": {
+        "origin": "number",
+        "max": { "valueType": "number", "formula": { "expr": "origin", "binds": { "origin": "origin" } } },
+        "current": "number"
+      }
+    }
+  }
+}
+```
+
+- 元素声明两种形态：`{type}` 引用 `types` 结构别名（解析期内联），或 `{children}` 内联对象结构；元素结构的根必须是对象结构（不得又是数组或映射）。
+- `map` 节点不得与 `children` / `array` / `valueType` / `formula` / `category` / `maxItems` / `overflow` 混用（分类与容量是数组特性）。
+- 可选 `keys` = 封闭定键表（非空、不得重复、键名须合法）；省略 = 开放动态键，运行期写入未存在的键自动物化。封闭表只约束键集合，不强迫每个键都初始化（缺键按「可缺」）。
+- 实例 = 普通对象：动态键 → 元素对象。动态键名须非空、不是保留名 `value`/`tags`/`formula`、不含 `.`/`[`/`]`、不是纯数字、不是 `*`。
+- 路径：精确键 `resources.HP.current`；只读遍历 `resources[*].current`（写路径不接受通配）；映射层用数字下标（`resources[0]`）= 拒绝。封闭表之外的键在路径解析、实例 normalize 与写入时都拒绝。
+- 元素结构内的 `formula` 以元素结构根为基准声明（与数组元素同口径）：上例 `max = origin` 对每个动态键各自成立，`resources.HP.max` 只依赖 `resources.HP.origin`，互不串扰；写入 `resources.SP.origin` 会自动物化 `SP` 容器并级联算出 `SP.max`。
+- TAG 附加：映射节点整型挂载 `{ "tags": [...], "map": "resource" }`（内联元素用 `"*"`），条目扇出到该映射下所有动态键的元素末端（路径以 `[*]` 占位）。
 
 ### 加点目标
 
@@ -339,7 +402,7 @@ stats.STR
 
 ## 7. 常见装配期报错
 
-路径在解析期一次校验；下面十一类是最常见的结果（错误消息都带完整路径）：
+路径在解析期一次校验；下面十三类是最常见的结果（错误消息都带完整路径）：
 
 | # | 类别 | 例 | 典型消息 |
 |---|---|---|---|
@@ -354,6 +417,8 @@ stats.STR
 | 9 | 同根重名 | 同一根内两个同名分类数组 | `分类数组同名歧义："..." 同时声明于 ... 与 ...` |
 | 10 | 分类数组嵌套 | 分类数组声明在数组元素结构内 | `分类数组不得嵌套在数组元素结构内（...）` |
 | 11 | 数组空洞 | 写 `数组[i]` 跳过了前面的下标 | `结构化数组不得含空洞（路径 "...[i]"）` |
+| 12 | 映射用数字下标 | `characters.C1001.resources[0].origin` | `映射层不能用数字下标（...；映射按键名访问：键.键名）` |
+| 13 | 封闭映射未声明键 | `characters.C1001.traits.LUCK.origin` | `map 节点未声明键 "LUCK"（...；允许键：HP、MP）` |
 
 补充：
 

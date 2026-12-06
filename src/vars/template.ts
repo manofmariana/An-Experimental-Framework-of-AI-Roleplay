@@ -2,10 +2,13 @@
  * 变量模板与 TAG 附加文件契约（纯逻辑，禁 IO/LLM/server/truth/application，审计守护）。
  *
  * 变量模板（vars-template.json）= {world, character, types?} 三棵声明树：容器/结构化
- * 数组/末端三类节点，末端是唯一可携带 TAG、可被路径调用的单元。节点按字段判别：字符串
+ * 数组/键值映射/末端四类节点，末端是唯一可携带 TAG、可被路径调用的单元。节点按字段判别：字符串
  * 简写 = valueType 末端；{valueType, formula?} = 末端完整形；{children} = 容器；
  * {array: 元素声明} = 结构化数组（元素 = {type} 引用 types 结构别名或 {children} 内联
- * 对象结构；元素根不得又是数组）。数组可标 {category: true} 把数组名注册为分类
+ * 对象结构；元素根不得又是数组）；{map: 元素声明} = 键值映射（元素 = 同上；实例 =
+ * 动态键 → 元素对象，键名非空、非保留名 value/tags/formula、不含 "." / "[" / "]"、
+ * 非纯数字与 "*"）。映射与数组严格对偶：数组按下标 `键[i]` 访问、映射按键名 `键.名`
+ * 访问；只读遍历层同形（`[*]` = 每个动态键）。数组可标 {category: true} 把数组名注册为分类
  * （元素结构根须直接声明 string 末端 category，成员值等于数组名；同根重名歧义与嵌套在
  * 数组元素内 = 拒装），可配 {maxItems, overflow}（必须成对）声明容量与溢出策略。
  * 编译产物带分类数组注册表（world / character 各自独立）。容器子键禁用
@@ -15,13 +18,14 @@
  * 声明内联进数组元素，此后路径解析无需类型注册表。
  *
  * 路径语法：根内相对路径（模板 binds / 公式）= 段 = 键，数组层用 `键[数字]`（精确下标）
- * 或 `键[*]`（通配）——如 items[0].name / items[*].name；解析期统一拆为段序列
+ * 或 `键[*]`（通配），映射层用 `键.键名`（动态键）或 `键[*]`（通配）——如
+ * items[0].name / items[*].name / resources.HP.current；映射层不接受数字下标。解析期统一拆为段序列
  * （splitVarPath）。绝对路径（动作定义 / deltas / 占位符 / 直编）= `<根>.<…>`，根 ∈
  * characters / world / events / lores：目录段用键（characters 的键 = CID）、数组段
- * `键[n]`、只读遍历 `键[*]`。parseAbsPath 拆根与段，resolveRootDecl 给根声明
+ * `键[n]`、映射段 `键.键名`、只读遍历 `键[*]`。parseAbsPath 拆根与段，resolveRootDecl 给根声明
  * （characters = 目录，元素 = 合并后的 character 声明；world = 容器），resolveAbsPath
- * 解析到声明节点并给路径级报错（路径不存在 / 穿越末端 / 目录与数组寻址不符 / 写路径含
- * 通配）。角色树只写 `characters.<cid>.<路径>`，没有额外的作者变量层。
+ * 解析到声明节点并给路径级报错（路径不存在 / 穿越末端 / 目录与数组寻址不符 / 映射用了
+ * 数字下标 / 写路径含通配）。角色树只写 `characters.<cid>.<路径>`，没有额外的作者变量层。
  *
  * 末端可带 formula：{expr, binds?} = 数值公式（compileFormula 编译 + 变量闭包校验，
  * binds 值 = 同根模板路径（须解析到 number 末端）或 scan 绑定（{scan: {source, pattern,
@@ -31,8 +35,11 @@
  * 内置算子（terms = 非空项数组，按序并集、按名去重先取者胜；项 = {attach: paths}
  * ——自身 attachtags ∪ 各子树路径下全部 attachtags 末端值，paths = 同根模板路径、
  * 须解析到容器/数组声明，空数组 = 仅自身 attachtags——或 {sys: "cid"|"location"|"channel"}
- * ——读属主角色系统字段，只允许出现在 character 根，terms 内不得重复）。
- * expr 只允许挂在 number 末端，union 只允许挂在 string_list 末端。数组内联元素
+ * ——读属主角色系统字段，只允许出现在 character 根，terms 内不得重复）；
+ * {op: "get_buffs", base, sources, pattern?, target?} = 数值聚合算子（按 effects.json
+ * 规则扫描 sources 词条，与 scan 绑定同一求值引擎：base 相对声明作用域、sources 始终
+ * 相对属主根，target 省略 = 取最近外层 map 的键名）。expr 只允许挂在 number 末端，
+ * union 只允许挂在 string_list 末端，get_buffs 只允许挂在 number 末端。数组/映射内联元素
  * 内的 formula 以元素结构根为基准声明（与 types 类型内 formula 同口径；types 为
  * 双根共享结构别名，sys 项一律拒）。
  *
@@ -47,11 +54,11 @@
  * characterVars = 世界作者声明子树（实例 normalize 用，系统分支键与 time 不接受实例）。
  *
  * TAG 附加文件（vars-tags.json）与模板同构：节点 = {tags?, children?} 或
- * {tags?, array}（数组整型挂载：array = 元素类型名，内联元素为 "*"），TagEntry =
+ * {tags?, array} / {tags?, map}（数组与映射整型挂载：元素类型名，内联元素为 "*"），TagEntry =
  * {name, level} | {category, level}（恰居其一，level ∈ 1-7 整数）。parseVarsTags 做
- * 同构校验（每条路径须在模板中存在且容器/数组/末端位置对应）；resolveAttachTags 把条目
- * 解析为 末端路径 → {name, level}[]：节点级条目扇出到其下全部末端（数组层路径以
- * `[*]` 占位），末端级条目只挂本末端。tags 只存在于末端——数组节点与数组元素对象
+ * 同构校验（每条路径须在模板中存在且容器/数组/映射/末端位置对应）；resolveAttachTags 把条目
+ * 解析为 末端路径 → {name, level}[]：节点级条目扇出到其下全部末端（数组与映射层路径以
+ * `[*]` 占位），末端级条目只挂本末端。tags 只存在于末端——数组/映射节点与元素对象
  * 自身没有挂载位，指向它们的条目一律扇出到末端。{category} 条目：category 须在
  * 调用方注入的开放类别集合内；cid 类按属主分发（提供 ownerCid → {name: ownerCid}，
  * 未提供 = 报错，world 根解析不传 ownerCid），其余类别归一化为类别名记号。
@@ -66,8 +73,8 @@ import { READONLY_TIME_DECL, SYSTEM_WORLD_CHILDREN, SYSTEM_WORLD_KEYS, WORLD_FIE
 // 声明树类型（编译产物）
 // ---------------------------------------------------------------------------
 
-/** 末端值类型封闭集。 */
-export const VALUE_TYPES = ["number", "string", "boolean", "string_list", "tag_list"] as const;
+/** 末端值类型封闭集（number_list = 有限数数组，与 string_list 同为扁平数组末端）。 */
+export const VALUE_TYPES = ["number", "string", "boolean", "number_list", "string_list", "tag_list"] as const;
 export type ValueType = (typeof VALUE_TYPES)[number];
 
 /** 单条 TAG 挂载：{TAG 名, 等级 1-7}。 */
@@ -103,10 +110,23 @@ export interface ScanBinding {
 /** 编译后的单个公式绑定：同根路径取值或数值规则扫描。 */
 export type BindDecl = { kind: "path"; path: string } | { kind: "scan"; scan: ScanBinding };
 
+/** get_buffs 内置算子的编译产物：按效果规则扫描词条，聚合到 base 上。 */
+export interface GetBuffsDecl {
+  base: string;
+  /** 始终相对属主根（world/character），不加元素挂载前缀。 */
+  sources: ScanSource[];
+  pattern: string;
+  /** 省略 = 动态取最近外层 map 的键名；提供 = 字面量目标属性名。 */
+  target?: string | undefined;
+  matcher: RegExp;
+  groupPolicies: Readonly<Record<string, EffectGroupPolicy>>;
+}
+
 /** 编译后的公式声明（判别联合）。 */
 export type FormulaDecl =
   | { kind: "expr"; expr: string; binds: Record<string, BindDecl>; compiled: CompiledFormula }
-  | { kind: "union"; terms: readonly UnionTermDecl[] };
+  | { kind: "union"; terms: readonly UnionTermDecl[] }
+  | { kind: "get_buffs"; buffs: GetBuffsDecl };
 
 export interface TerminalDecl {
   kind: "terminal";
@@ -161,7 +181,28 @@ export interface CategoryArrayEntry {
   decl: ArrayDecl;
 }
 
-export type DeclNode = TerminalDecl | ContainerDecl | ArrayDecl;
+/**
+ * 键值映射（字典）同质容器：所有动态键共享同一个元素结构。与结构化数组严格对偶——
+ * 数组按下标 `键[i]` 逐个访问、映射按键名 `键.键名` 访问；只读遍历 `键[*]` 两边同形
+ * （映射 = 每个动态键）。动态键集合属实例侧事实（声明期未知），故 `element` 为唯一
+ * 元素结构声明，`typeName` 记录引用的类型别名（内联元素无）。
+ */
+export interface MapDecl {
+  kind: "map";
+  element: ContainerDecl;
+  typeName?: string | undefined;
+  /**
+   * 封闭键表（声明顺序）：给出时动态键集合封闭于此（未列出键的读写一律拒绝），
+   * 省略 = 开放动态（任意合法键名，运行期写入自动物化）。
+   */
+  readonly keys?: readonly string[] | undefined;
+  /** 必须有（空对象合法）。 */
+  required?: boolean | undefined;
+  /** 只读求值投影节点（同 TerminalDecl.projectionOnly）。 */
+  projectionOnly?: boolean | undefined;
+}
+
+export type DeclNode = TerminalDecl | ContainerDecl | ArrayDecl | MapDecl;
 
 /** 编译后的变量模板。 */
 export interface VarsTemplate {
@@ -275,10 +316,22 @@ export type RawBind = string | RawScanBind;
 /** 原始公式声明（模板与实例外壳共用 schema）。 */
 export type RawFormula =
   | { expr: string; binds?: Record<string, RawBind> | undefined }
-  | { op: "union"; terms: RawUnionTerm[] };
+  | { op: "union"; terms: RawUnionTerm[] }
+  | {
+      op: "get_buffs";
+      base: string;
+      sources: RawScanSourceSpec[];
+      pattern?: string | undefined;
+      target?: string | undefined;
+    };
 
-/** 数组元素声明：{type} 引用 types 结构别名 / {children} 内联对象结构（元素根不得又是数组——schema 无 array 键保证）。 */
+/** 数组/映射元素声明：{type} 引用 types 结构别名 / {children} 内联对象结构（元素根不得又是数组/映射——schema 无对应键保证）。 */
 type RawElement = { type: string } | { children: Record<string, RawNode> };
+
+/** 映射元素声明 = 元素结构 + 可选封闭键表（keys 与元素结构同层收口）。 */
+type RawMapElement =
+  | { type: string; keys?: string[] | undefined }
+  | { children: Record<string, RawNode>; keys?: string[] | undefined };
 
 type RawNode =
   | ValueType
@@ -291,6 +344,10 @@ type RawNode =
       category?: true | undefined;
       maxItems?: number | undefined;
       overflow?: ArrayOverflowPolicy | undefined;
+    }
+  | {
+      map: RawMapElement;
+      required?: true | undefined;
     };
 
 const UnionTermSchema: z.ZodType<RawUnionTerm> = z.union([
@@ -346,9 +403,32 @@ const FormulaSpecSchema: z.ZodType<RawFormula> = z.union([
     .object({ expr: z.string().min(1), binds: z.record(z.string(), BindSpecSchema).optional() })
     .strict(),
   z.object({ op: z.literal("union"), terms: z.array(UnionTermSchema).min(1) }).strict(),
+  z
+    .object({
+      op: z.literal("get_buffs"),
+      base: z.string().min(1),
+      sources: z.array(RawScanSourceSpecSchema).min(1),
+      pattern: z.string().min(1).optional(),
+      target: z.string().min(1).optional(),
+    })
+    .strict(),
 ]);
 
 const RequiredFlagSchema = z.literal(true).optional();
+
+/** 数组/映射元素声明 schema（引用类型别名或内联对象结构）。 */
+const RawElementSchema = z.union([
+  z.object({ type: z.string().min(1) }).strict(),
+  z.object({ children: z.record(z.string(), z.lazy(() => NodeSchema)) }).strict(),
+]);
+
+/** 映射元素声明 schema：元素结构 + 可选封闭键表（keys 非空/不重复/键名合法由解析期校验）。 */
+const RawMapElementSchema = z.union([
+  z.object({ type: z.string().min(1), keys: z.array(z.string()).optional() }).strict(),
+  z
+    .object({ children: z.record(z.string(), z.lazy(() => NodeSchema)), keys: z.array(z.string()).optional() })
+    .strict(),
+]);
 
 const NodeSchema: z.ZodType<RawNode> = z.lazy(() =>
   z.union([
@@ -368,14 +448,17 @@ const NodeSchema: z.ZodType<RawNode> = z.lazy(() =>
       .strict(),
     z
       .object({
-        array: z.union([
-          z.object({ type: z.string().min(1) }).strict(),
-          z.object({ children: z.record(z.string(), NodeSchema) }).strict(),
-        ]),
+        array: RawElementSchema,
         required: RequiredFlagSchema,
         category: z.literal(true).optional(),
         maxItems: z.number().int().positive().optional(),
         overflow: z.enum(ARRAY_OVERFLOW_POLICIES).optional(),
+      })
+      .strict(),
+    z
+      .object({
+        map: RawMapElementSchema,
+        required: RequiredFlagSchema,
       })
       .strict(),
   ]),
@@ -392,11 +475,36 @@ const TemplateRootSchema = z
 /** 容器子键保留名（消除实例简写二义性；character 根的保留名 tags 是唯一豁免）。 */
 const RESERVED_CHILD_KEYS = new Set(["value", "tags", "formula"]);
 
+/**
+ * 映射动态键名合法性：非空、非保留名（value/tags/formula）、不含 `.` / `[` / `]`
+ * （与路径分段/下标语法冲突）、非纯数字（与数组下标寻址冲突）、非 `*`（与通配冲突）。
+ * 声明期（封闭键表）与实例期（动态键）同一口径。
+ */
+export function isDynamicKeyName(key: string): boolean {
+  if (key === "" || key === "*") return false;
+  if (RESERVED_CHILD_KEYS.has(key)) return false;
+  if (key.includes(".") || key.includes("[") || key.includes("]")) return false;
+  if (/^\d+$/.test(key)) return false;
+  return true;
+}
+
+/** 动态键名校验（非法 = 抛错，消息带定位）。 */
+export function assertDynamicKeyName(key: string, at: string): void {
+  if (isDynamicKeyName(key)) return;
+  throw new Error(
+    `字典动态键名 "${key}" 非法（${at}）：不得为空 / 保留名 value、tags、formula / "*" / 纯数字 / 含 "." "[" "]"`,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // 路径解析（声明树上；数组层按下标段（数字/`*`）穿越到元素结构）
 // ---------------------------------------------------------------------------
 
-/** 解析根内点分路径到声明节点；不存在/穿越末端/数组层缺下标 = 抛错（消息带路径）。 */
+/**
+ * 解析根内点分路径到声明节点；不存在/穿越末端/数组层缺下标/映射层用数字下标 = 抛错
+ * （消息带路径）。映射层按键名进入元素结构（封闭键表时须命中声明键），`[*]` 通配
+ * 同样进入元素结构（只读遍历的声明侧）。
+ */
 export function resolveDeclPath(root: DeclNode, dottedPath: string): DeclNode {
   let node = root;
   for (const seg of splitVarPath(dottedPath)) {
@@ -409,6 +517,8 @@ export function resolveDeclPath(root: DeclNode, dottedPath: string): DeclNode {
         throw new Error(`模板路径 "${dottedPath}" 不可解析：容器缺子键 "${seg}"`);
       }
       node = child;
+    } else if (node.kind === "map") {
+      node = descendMapDecl(node, seg, `模板路径 "${dottedPath}"`);
     } else {
       if (!isIndexSegment(seg)) {
         throw new Error(`模板路径 "${dottedPath}" 的数组层需要 [数字] 或 [*] 下标（段 "${seg}"）`);
@@ -417,6 +527,24 @@ export function resolveDeclPath(root: DeclNode, dottedPath: string): DeclNode {
     }
   }
   return node;
+}
+
+/**
+ * 映射段的声明侧下行：`*` = 只读遍历（进入元素结构）；纯数字 = 拒绝（映射按键名访问）；
+ * 其余 = 动态键名（封闭键表时须命中）。返回元素结构声明。
+ */
+function descendMapDecl(decl: MapDecl, seg: string, at: string): ContainerDecl {
+  if (seg === "*") return decl.element;
+  if (/^\d+$/.test(seg)) {
+    throw new Error(`${at} 的映射层不能用数字下标（段 "${seg}"；映射按键名访问：键.键名）`);
+  }
+  if (!isDynamicKeyName(seg)) {
+    throw new Error(`${at} 的映射键名 "${seg}" 非法（不得为保留名 value、tags、formula）`);
+  }
+  if (decl.keys !== undefined && !decl.keys.includes(seg)) {
+    throw new Error(`${at} 的 map 节点未声明键 "${seg}"（允许键：${decl.keys.join("、")}）`);
+  }
+  return decl.element;
 }
 
 // ---------------------------------------------------------------------------
@@ -572,6 +700,32 @@ export function resolveAbsPath(
       cursor = { kind: "node", decl: decl.element };
       continue;
     }
+    if (decl.kind === "map") {
+      if (segment.kind === "index") {
+        throw new Error(
+          `路径 "${pathText}" 的映射层不能用数字下标（第 ${at} 段是 [${segment.index}]；映射按键名访问：键.键名）`,
+        );
+      }
+      if (segment.kind === "wildcard") {
+        if (!allowWildcard) {
+          throw new Error(`路径 "${pathText}" 含 [*] 通配（写路径不接受通配；通配只用于读取遍历）`);
+        }
+        cursor = { kind: "node", decl: decl.element };
+        continue;
+      }
+      if (!isDynamicKeyName(segment.key)) {
+        throw new Error(
+          `路径 "${pathText}" 的映射键名 "${segment.key}" 非法（第 ${at} 段；不得为保留名 value、tags、formula）`,
+        );
+      }
+      if (decl.keys !== undefined && !decl.keys.includes(segment.key)) {
+        throw new Error(
+          `路径 "${pathText}" 的 map 节点未声明键 "${segment.key}"（第 ${at} 段；允许键：${decl.keys.join("、")}）`,
+        );
+      }
+      cursor = { kind: "node", decl: decl.element };
+      continue;
+    }
     if (segment.kind === "wildcard") {
       throw new Error(`路径 "${pathText}" 的容器层不支持 [*] 遍历（第 ${at} 段）`);
     }
@@ -602,9 +756,13 @@ export function resolveAbsPath(
  * + binds 逐项校验（字符串 = 同根路径且指向 number 末端；scan = pattern 必须命中
  * effects 注册表、source 逐项指向 string 末端、base 指向 number 末端、source/base
  * 均须同根相对路径，target 只要求非空）；union = 逐 term 校验（attach 路径可解析且指向
- * 容器/数组声明；sys 项须 allowSys（仅 character 根）且 terms 内不得重复）。
- * rootDecl = 同根声明树（binds/attach 路径的解析基准；数组内联元素内公式以元素结构根
- * 为基准）；atPath 仅用于报错定位；effects = 数值规则注册表（含 scan 绑定必需）。
+ * 容器/数组声明；sys 项须 allowSys（仅 character 根）且 terms 内不得重复）；
+ * get_buffs = 仅 number 末端，pattern 必须命中注册表、base 指向 number 末端，sources
+ * 在根作用域立即校验、在元素作用域只做语法预检（挂载后按属主根校验）。
+ * rootDecl = 同根声明树（binds/attach 路径的解析基准；数组/映射内联元素与 types 内公式
+ * 以元素结构根为基准）；atPath 仅用于报错定位；effects = 数值规则注册表（scan 与
+ * get_buffs 必需）；deferSourceCheck = get_buffs 的 sources 路径存在性延后到挂载根校验
+ * （元素作用域编译时使用）。
  */
 export function validateFormulaSpec(
   raw: RawFormula,
@@ -613,8 +771,12 @@ export function validateFormulaSpec(
   atPath: string,
   allowSys: boolean,
   effects?: EffectsRegistry,
+  deferSourceCheck = false,
 ): FormulaDecl {
   if ("op" in raw) {
+    if (raw.op === "get_buffs") {
+      return validateGetBuffsSpec(raw, valueType, rootDecl, atPath, effects, deferSourceCheck);
+    }
     if (valueType !== "string_list") {
       throw new Error(`公式 union 只能挂在 string_list 末端（${atPath} 为 ${valueType}）`);
     }
@@ -662,6 +824,53 @@ export function validateFormulaSpec(
   return { kind: "expr", expr: compiled.expr, binds, compiled };
 }
 
+/**
+ * get_buffs 内置算子：复用 scan 求值引擎，按效果规则把 sources 的词条聚合到 base 上。
+ * base 相对声明作用域（根或元素结构根）；sources 始终相对属主根，元素作用域内只做
+ * 语法预检；target 省略 = 取最近外层 map 的键名，挂载阶段再校验该形态。
+ */
+function validateGetBuffsSpec(
+  raw: Extract<RawFormula, { op: "get_buffs" }>,
+  valueType: ValueType,
+  rootDecl: DeclNode,
+  atPath: string,
+  effects: EffectsRegistry | undefined,
+  deferSourceCheck: boolean,
+): FormulaDecl {
+  if (valueType !== "number") {
+    throw new Error(`公式 get_buffs 只能挂在 number 末端（${atPath} 为 ${valueType}）`);
+  }
+  if (effects === undefined) {
+    throw new Error(`公式 get_buffs 需要 effects 注册表（${atPath}）`);
+  }
+  const pattern = raw.pattern ?? "buff";
+  const registered = effects.patterns[pattern];
+  if (registered === undefined) {
+    throw new Error(`公式 get_buffs 引用了未注册的 pattern "${pattern}"（${atPath}）`);
+  }
+  assertScanRelativePath("get_buffs", raw.base, atPath);
+  const baseDecl = resolveDeclPath(rootDecl, raw.base);
+  if (baseDecl.kind !== "terminal" || baseDecl.valueType !== "number") {
+    throw new Error(`公式 get_buffs 的 base "${raw.base}" 必须解析到 number 末端（${atPath}）`);
+  }
+  const sources = raw.sources.map((source) =>
+    deferSourceCheck
+      ? normalizeElementScanSource("get_buffs", source, atPath)
+      : normalizeScanSource("get_buffs", source, rootDecl, atPath),
+  );
+  return {
+    kind: "get_buffs",
+    buffs: {
+      base: raw.base,
+      sources,
+      pattern,
+      ...(raw.target !== undefined ? { target: raw.target } : {}),
+      matcher: registered.matcher,
+      groupPolicies: effects.groups,
+    },
+  };
+}
+
 /** 同根限定：扫描绑定的 source/base 不得含 world./characters. 前缀。 */
 function assertScanRelativePath(key: string, path: string, atPath: string): void {
   const head = splitVarPath(path)[0];
@@ -685,7 +894,69 @@ function scanSourceOwnerPath(sourcePath: string): string {
   return segments.slice(0, -1).join(".");
 }
 
-/** 规范化并校验一条扫描来源；groupBy 相对 owner，只允许无通配的字段路径。 */
+/** 规范化来源对象：groupBy 存在时 group 恒为 other，缺省 group = other。 */
+function scanSourceOf(spec: RawScanSource): ScanSource {
+  return {
+    path: spec.path,
+    group: spec.groupBy === undefined ? (spec.group ?? "other") : "other",
+    ...(spec.groupBy !== undefined ? { groupBy: spec.groupBy } : {}),
+    ...(spec.groupPrefix !== undefined ? { groupPrefix: spec.groupPrefix } : {}),
+  };
+}
+
+/** groupBy 语法预检：相对宿主对象的字段路径，不允许通配/下标。 */
+function assertScanGroupBySyntax(key: string, groupBy: string | undefined, atPath: string): void {
+  if (groupBy === undefined) return;
+  if (groupBy.includes("*") || groupBy.includes("[")) {
+    throw new Error(`公式绑定 "${key}" 的 scan groupBy "${groupBy}" 不允许通配/下标（${atPath}）`);
+  }
+}
+
+/** 一条扫描来源在根上的存在性校验：源路径 → string 末端；groupBy → 宿主对象的 string 末端。 */
+function assertScanSourceResolvable(
+  key: string,
+  sourcePath: string,
+  groupBy: string | undefined,
+  rootDecl: DeclNode,
+  atPath: string,
+): void {
+  assertScanRelativePath(key, sourcePath, atPath);
+  const target = resolveDeclPath(rootDecl, sourcePath);
+  if (target.kind !== "terminal" || target.valueType !== "string") {
+    throw new Error(`公式绑定 "${key}" 的 scan source "${sourcePath}" 必须解析到 string 末端（${atPath}）`);
+  }
+  assertScanGroupBySyntax(key, groupBy, atPath);
+  if (groupBy === undefined) return;
+  const ownerPath = scanSourceOwnerPath(sourcePath);
+  let ownerDecl: DeclNode;
+  try {
+    ownerDecl = ownerPath === "" ? rootDecl : resolveDeclPath(rootDecl, ownerPath);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `公式绑定 "${key}" 的 scan groupBy 宿主 "${ownerPath}" 不可解析（${atPath}）：${detail}`,
+    );
+  }
+  if (ownerDecl.kind === "terminal") {
+    throw new Error(`公式绑定 "${key}" 的 scan groupBy 宿主 "${ownerPath}" 不能是末端（${atPath}）`);
+  }
+  let groupDecl: DeclNode;
+  try {
+    groupDecl = resolveDeclPath(ownerDecl, groupBy);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `公式绑定 "${key}" 的 scan groupBy "${groupBy}" 必须解析到宿主对象的 string 末端（${atPath}）：${detail}`,
+    );
+  }
+  if (groupDecl.kind !== "terminal" || groupDecl.valueType !== "string") {
+    throw new Error(
+      `公式绑定 "${key}" 的 scan groupBy "${groupBy}" 必须解析到宿主对象的 string 末端（${atPath}）`,
+    );
+  }
+}
+
+/** 规范化并校验一条扫描来源（路径存在性在给定根上校验）。 */
 function normalizeScanSource(
   key: string,
   raw: RawScanSourceSpec,
@@ -693,49 +964,30 @@ function normalizeScanSource(
   atPath: string,
 ): ScanSource {
   const spec: RawScanSource = typeof raw === "string" ? { path: raw } : raw;
+  assertScanSourceResolvable(key, spec.path, spec.groupBy, rootDecl, atPath);
+  return scanSourceOf(spec);
+}
+
+/** 元素作用域内的扫描来源：只做语法预检并规范化，路径存在性留到挂载根校验。 */
+function normalizeElementScanSource(
+  key: string,
+  raw: RawScanSourceSpec,
+  atPath: string,
+): ScanSource {
+  const spec: RawScanSource = typeof raw === "string" ? { path: raw } : raw;
   assertScanRelativePath(key, spec.path, atPath);
-  const target = resolveDeclPath(rootDecl, spec.path);
-  if (target.kind !== "terminal" || target.valueType !== "string") {
-    throw new Error(`公式绑定 "${key}" 的 scan source "${spec.path}" 必须解析到 string 末端（${atPath}）`);
-  }
-  if (spec.groupBy !== undefined) {
-    if (spec.groupBy.includes("*") || spec.groupBy.includes("[")) {
-      throw new Error(`公式绑定 "${key}" 的 scan groupBy "${spec.groupBy}" 不允许通配/下标（${atPath}）`);
-    }
-    const ownerPath = scanSourceOwnerPath(spec.path);
-    let ownerDecl: DeclNode;
-    try {
-      ownerDecl = ownerPath === "" ? rootDecl : resolveDeclPath(rootDecl, ownerPath);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      throw new Error(
-        `公式绑定 "${key}" 的 scan groupBy 宿主 "${ownerPath}" 不可解析（${atPath}）：${detail}`,
-      );
-    }
-    if (ownerDecl.kind === "terminal") {
-      throw new Error(`公式绑定 "${key}" 的 scan groupBy 宿主 "${ownerPath}" 不能是末端（${atPath}）`);
-    }
-    let groupDecl: DeclNode;
-    try {
-      groupDecl = resolveDeclPath(ownerDecl, spec.groupBy);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      throw new Error(
-        `公式绑定 "${key}" 的 scan groupBy "${spec.groupBy}" 必须解析到宿主对象的 string 末端（${atPath}）：${detail}`,
-      );
-    }
-    if (groupDecl.kind !== "terminal" || groupDecl.valueType !== "string") {
-      throw new Error(
-        `公式绑定 "${key}" 的 scan groupBy "${spec.groupBy}" 必须解析到宿主对象的 string 末端（${atPath}）`,
-      );
-    }
-  }
-  return {
-    path: spec.path,
-    group: spec.groupBy === undefined ? (spec.group ?? "other") : "other",
-    ...(spec.groupBy !== undefined ? { groupBy: spec.groupBy } : {}),
-    ...(spec.groupPrefix !== undefined ? { groupPrefix: spec.groupPrefix } : {}),
-  };
+  assertScanGroupBySyntax(key, spec.groupBy, atPath);
+  return scanSourceOf(spec);
+}
+
+/** 已规范化来源在属主根下的存在性校验（get_buffs 的 sources 固定按属主根解析）。 */
+function assertMountedScanSource(
+  key: string,
+  source: ScanSource,
+  ownerRoot: DeclNode,
+  atPath: string,
+): void {
+  assertScanSourceResolvable(key, source.path, source.groupBy, ownerRoot, atPath);
 }
 
 /**
@@ -781,7 +1033,7 @@ function validateScanBind(
 // 模板解析
 // ---------------------------------------------------------------------------
 
-/** 收集原始子树内全部类型引用名（类型引用图建边用；数组元素 {type} 引用同样建边）。 */
+/** 收集原始子树内全部类型引用名（类型引用图建边用；数组/映射元素 {type} 引用同样建边）。 */
 function collectTypeRefs(raw: RawNode, out: string[]): void {
   if (typeof raw === "string") return;
   if ("array" in raw) {
@@ -789,9 +1041,28 @@ function collectTypeRefs(raw: RawNode, out: string[]): void {
     else for (const child of Object.values(raw.array.children)) collectTypeRefs(child, out);
     return;
   }
+  if ("map" in raw) {
+    if ("type" in raw.map) out.push(raw.map.type);
+    else for (const child of Object.values(raw.map.children)) collectTypeRefs(child, out);
+    return;
+  }
   if ("children" in raw) {
     for (const child of Object.values(raw.children)) collectTypeRefs(child, out);
   }
+}
+
+/** 映射封闭键表校验：非空数组、键名合法、不得重复（声明顺序即语义顺序）；省略 = 开放动态。 */
+function validateMapKeys(raw: readonly string[], path: string): string[] {
+  if (raw.length === 0) {
+    throw new Error(`map 的 keys 不得为空数组（${path}）：省略 keys = 开放动态键，给出则须封闭定键`);
+  }
+  const seen = new Set<string>();
+  for (const key of raw) {
+    if (seen.has(key)) throw new Error(`map 的 keys 含重复键 "${key}"（${path}）`);
+    seen.add(key);
+    assertDynamicKeyName(key, `${path} 的 map keys`);
+  }
+  return [...raw];
 }
 
 /** 类型引用图成环检测（DFS，消息带环路径）；引用未声明类型 = 抛错。直接与间接递归都拒。 */
@@ -839,6 +1110,35 @@ function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, allowTagsChild
   if (typeof raw === "string") {
     return { kind: "terminal", valueType: raw };
   }
+  if ("map" in raw) {
+    // 键值映射：元素结构与数组同口径（{type} 引用内联 / {children} 内联子根），
+    // 内联元素的 formula 以元素结构根为基准校验；可选封闭键表 keys。
+    let element: ContainerDecl;
+    if ("type" in raw.map) {
+      element = ctx.resolveType(raw.map.type);
+    } else {
+      const pending: ConvertCtx["pendingFormulas"] = [];
+      const converted = convertNode(
+        { children: raw.map.children },
+        { ...ctx, pendingFormulas: pending },
+        `${path}[*]`,
+      );
+      if (converted.kind !== "container") {
+        throw new Error(`map 元素必须是对象结构（${path}）`);
+      }
+      element = converted;
+      // 元素作用域：get_buffs 的 sources 固定按属主根解析，路径存在性留到挂载后校验
+      compilePendingFormulas(element, pending, ctx.allowSys, ctx.effects, true);
+    }
+    const node: MapDecl = {
+      kind: "map",
+      element,
+      ...("type" in raw.map ? { typeName: raw.map.type } : {}),
+      ...(raw.map.keys !== undefined ? { keys: validateMapKeys(raw.map.keys, path) } : {}),
+    };
+    if (raw.required === true) node.required = true;
+    return node;
+  }
   if ("array" in raw) {
     if ((raw.maxItems === undefined) !== (raw.overflow === undefined)) {
       throw new Error(`数组容量 maxItems 与 overflow 必须同时提供（${path}）`);
@@ -853,7 +1153,7 @@ function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, allowTagsChild
       if (element.kind !== "container") {
         throw new Error(`数组元素必须是对象结构（${path}）`);
       }
-      compilePendingFormulas(element, pending, ctx.allowSys, ctx.effects);
+      compilePendingFormulas(element, pending, ctx.allowSys, ctx.effects, true);
       node = { kind: "array", element };
     }
     if (raw.required === true) node.required = true;
@@ -901,15 +1201,27 @@ function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, allowTagsChild
   return decl;
 }
 
-/** 编译根下全部待校验公式并回填末端声明。 */
+/**
+ * 编译根下全部待校验公式并回填末端声明；deferSourceCheck = 元素作用域（内联元素结构 /
+ * types），get_buffs 的 sources 路径存在性延后到挂载根校验。
+ */
 function compilePendingFormulas(
   root: DeclNode,
   pending: ConvertCtx["pendingFormulas"],
   allowSys: boolean,
   effects: EffectsRegistry | undefined,
+  deferSourceCheck = false,
 ): void {
   for (const { decl, spec, path } of pending) {
-    decl.formula = validateFormulaSpec(spec, decl.valueType, root, path || "<根>", allowSys, effects);
+    decl.formula = validateFormulaSpec(
+      spec,
+      decl.valueType,
+      root,
+      path || "<根>",
+      allowSys,
+      effects,
+      deferSourceCheck,
+    );
   }
 }
 
@@ -920,7 +1232,7 @@ function compilePendingFormulas(
 /** 声明节点深拷贝（系统分支常量并入模板前复制，required 标记不得回写模块常量）。 */
 function cloneDeclNode(decl: DeclNode): DeclNode {
   if (decl.kind === "terminal") return { ...decl };
-  if (decl.kind === "array") {
+  if (decl.kind === "array" || decl.kind === "map") {
     return { ...decl, element: cloneDeclNode(decl.element) as ContainerDecl };
   }
   const children: Record<string, DeclNode> = {};
@@ -948,8 +1260,8 @@ function collectCategoryArrays(
   rootLabel: string,
 ): void {
   if (node.kind === "terminal") return;
-  if (node.kind === "array") {
-    if (node.category !== undefined) {
+  if (node.kind === "array" || node.kind === "map") {
+    if (node.kind === "array" && node.category !== undefined) {
       if (path.includes("[*]")) {
         throw new Error(`分类数组不得嵌套在数组元素结构内（${rootLabel}.${path}）`);
       }
@@ -966,6 +1278,45 @@ function collectCategoryArrays(
   }
   for (const [key, child] of Object.entries(node.children)) {
     collectCategoryArrays(child, path === "" ? key : `${path}.${key}`, out, rootLabel);
+  }
+}
+
+/**
+ * 挂载后校验 get_buffs：遍历整棵属主根，省略 target 只允许出现在 map 元素结构内（当前
+ * 键名在求值时动态解析）；sources 一律按属主根解析——元素作用域编译时只做了语法预检，
+ * 路径存在性在这里统一收口。
+ */
+function validateMountedGetBuffs(
+  ownerRoot: DeclNode,
+  node: DeclNode,
+  path: string,
+  hasEnclosingMap: boolean,
+  rootLabel: string,
+): void {
+  if (node.kind === "terminal") {
+    const formula = node.formula;
+    if (formula?.kind !== "get_buffs") return;
+    const at = path === "" ? rootLabel : `${rootLabel}.${path}`;
+    if (formula.buffs.target === undefined && !hasEnclosingMap) {
+      throw new Error(`公式 get_buffs 省略 target 时只能声明在 map 元素结构内（${at}）`);
+    }
+    for (const source of formula.buffs.sources) {
+      assertMountedScanSource("get_buffs", source, ownerRoot, at);
+    }
+    return;
+  }
+  if (node.kind === "array" || node.kind === "map") {
+    validateMountedGetBuffs(
+      ownerRoot,
+      node.element,
+      `${path}[*]`,
+      node.kind === "map" ? true : hasEnclosingMap,
+      rootLabel,
+    );
+    return;
+  }
+  for (const [key, child] of Object.entries(node.children)) {
+    validateMountedGetBuffs(ownerRoot, child, path === "" ? key : `${path}.${key}`, hasEnclosingMap, rootLabel);
   }
 }
 
@@ -995,7 +1346,8 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
       throw new Error(`类型 "${name}" 必须是 {children} 结构别名`);
     }
     typeDecls.set(name, decl);
-    compilePendingFormulas(decl, pending, false, effects);
+    // 类型 = 元素结构根作用域：get_buffs 的 sources 在挂载后按属主根校验
+    compilePendingFormulas(decl, pending, false, effects, true);
     return decl;
   };
 
@@ -1018,6 +1370,7 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
     children: { ...systemWorldChildren, ...worldAuthor.children },
   };
   markRequiredPaths(world, WORLD_FIELD_POLICY);
+  validateMountedGetBuffs(world, world, "", false, "world");
 
   const charPending: ConvertCtx["pendingFormulas"] = [];
   const characterVars = convertNode(parsed.character, { resolveType, pendingFormulas: charPending, allowSys: true, effects }, "character", true);
@@ -1068,6 +1421,7 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
     throw new Error(`character 根必须声明 tags 为 union 公式的 string_list 末端`);
   }
   markRequiredPaths(character, CHARACTER_FIELD_POLICY);
+  validateMountedGetBuffs(character, character, "", false, "character");
 
   const types: Record<string, ContainerDecl> = {};
   for (const sysType of Object.keys(SYSTEM_CHAR_TYPES)) {
@@ -1112,18 +1466,21 @@ const AttachTagEntrySchema: z.ZodType<AttachTagEntry> = z.union([
 ]);
 
 /**
- * 附加文件节点：{tags?, children?} 或 {tags?, array}（数组整型挂载：array = 元素类型名，
- * 内联元素为 "*"）。数组不支持 children 形态（实例键已废弃，按元素逐挂没有意义）。
+ * 附加文件节点：{tags?, children?} 或 {tags?, array} / {tags?, map}（数组与映射整型
+ * 挂载：array/map = 元素类型名，内联元素为 "*"）。数组与映射都不支持 children 形态
+ * （动态键/实例键不可在声明期枚举，按元素结构整型扇出）。
  */
 export interface VarsTagsNode {
   tags?: AttachTagEntry[] | undefined;
   children?: Record<string, VarsTagsNode> | undefined;
   array?: string | undefined;
+  map?: string | undefined;
 }
 
 const VarsTagsNodeSchema: z.ZodType<VarsTagsNode> = z.lazy(() =>
   z.union([
     z.object({ tags: z.array(AttachTagEntrySchema).optional(), array: z.string().min(1) }).strict(),
+    z.object({ tags: z.array(AttachTagEntrySchema).optional(), map: z.string().min(1) }).strict(),
     z
       .object({
         tags: z.array(AttachTagEntrySchema).optional(),
@@ -1133,11 +1490,11 @@ const VarsTagsNodeSchema: z.ZodType<VarsTagsNode> = z.lazy(() =>
   ]),
 );
 
-/** 同构校验：附加文件每条路径必须在模板中存在且容器/数组/末端位置对应。 */
+/** 同构校验：附加文件每条路径必须在模板中存在且容器/数组/映射/末端位置对应。 */
 function checkIsomorphic(node: VarsTagsNode, decl: DeclNode, path: string): void {
   if (decl.kind === "terminal") {
-    if (node.children !== undefined || node.array !== undefined) {
-      throw new Error(`TAG 附加文件路径 "${path}" 在模板中为末端，不得带 children/array`);
+    if (node.children !== undefined || node.array !== undefined || node.map !== undefined) {
+      throw new Error(`TAG 附加文件路径 "${path}" 在模板中为末端，不得带 children/array/map`);
     }
     return;
   }
@@ -1151,8 +1508,18 @@ function checkIsomorphic(node: VarsTagsNode, decl: DeclNode, path: string): void
     }
     return;
   }
-  if (node.array !== undefined) {
-    throw new Error(`TAG 附加文件路径 "${path}" 在模板中为普通容器，不得带 array`);
+  if (decl.kind === "map") {
+    if (node.map === undefined) {
+      throw new Error(`TAG 附加文件路径 "${path}" 在模板中为键值映射，整型挂载须带 map 键`);
+    }
+    const expected = decl.typeName ?? "*";
+    if (node.map !== expected) {
+      throw new Error(`TAG 附加文件路径 "${path}" 的 map "${node.map}" 与模板元素结构 "${expected}" 不符`);
+    }
+    return;
+  }
+  if (node.array !== undefined || node.map !== undefined) {
+    throw new Error(`TAG 附加文件路径 "${path}" 在模板中为普通容器，不得带 array/map`);
   }
   for (const [key, child] of Object.entries(node.children ?? {})) {
     const childDecl = decl.children[key];
@@ -1221,13 +1588,13 @@ export function resolveAttachTags(
     result.set(path, list);
   };
 
-  /** 把级联条目挂到声明子树的全部后代末端（path = 子树根路径；数组层以 `[*]` 占位）。 */
+  /** 把级联条目挂到声明子树的全部后代末端（path = 子树根路径；数组/映射层以 `[*]` 占位）。 */
   const cascadeDecl = (decl: DeclNode, path: string, inherited: readonly TagMount[]): void => {
     if (decl.kind === "terminal") {
       attach(path, inherited);
       return;
     }
-    if (decl.kind === "array") {
+    if (decl.kind === "array" || decl.kind === "map") {
       cascadeDecl(decl.element, `${path}[*]`, inherited);
       return;
     }
@@ -1243,8 +1610,8 @@ export function resolveAttachTags(
       attach(path, mounts);
       return;
     }
-    if (decl.kind === "array") {
-      // 数组整型挂载：扇出到元素结构全部末端（同构校验已保证 node.array 形态）
+    if (decl.kind === "array" || decl.kind === "map") {
+      // 整数型挂载：扇出到元素结构全部末端（同构校验已保证 node.array / node.map 形态）
       cascadeDecl(decl.element, `${path}[*]`, mounts);
       return;
     }

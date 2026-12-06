@@ -7,7 +7,7 @@
  */
 import type { SkillCandidatePackage } from "../agents/skill.js";
 import { ActionDefinitionSchema, assertActionScopeNameUnique, compileCharacterActions, compileWorldActions, type ActionDefinition } from "../truth/actionsStore.js";
-import { compileCharacterSkills, SkillDefinitionSchema, type SkillDefinition } from "../truth/skillsStore.js";
+import { compileCharacterSkills, formatSkillEffects, SkillDefinitionSchema, type SkillDefinition } from "../truth/skillsStore.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { ParsedSys } from "../truth/sysStore.js";
 import type { SkillOptionSummary } from "../types.js";
@@ -72,12 +72,12 @@ export function validateSkillCandidates(
   return { options };
 }
 
-/** 候选展示摘要（技能名/描述/效果/对应动作名；被动技能省略 action）。 */
+/** 候选展示摘要（技能名/描述/效果人读文本/对应动作名；被动技能省略 action）。 */
 export function skillOptionSummary(option: ValidatedSkillOption): SkillOptionSummary {
   return {
     name: option.skill.name,
     describe: option.skill.describe,
-    effects: option.skill.effects,
+    effects: formatSkillEffects(option.skill.effects),
     ...(option.skill.category !== undefined ? { category: option.skill.category } : {}),
     ...(option.action !== undefined ? { action: option.action.name } : {}),
   };

@@ -240,6 +240,9 @@ export function createVarTreeEditor({ el, model, onEdit }) {
         .join("，");
       return `ƒ ${f.expr}${binds ? `（${binds}）` : ""}`;
     }
+    if (f.kind === "get_buffs") {
+      return `ƒ get_buffs(${f.base}${f.target ? `, ${f.target}` : ""})`;
+    }
     const parts = [];
     if (f.hasAttach) parts.push(`union_attach(${f.paths.join(", ")})`);
     if (f.sys.cid) parts.push("get_cid()");

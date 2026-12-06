@@ -4,10 +4,11 @@
  * 三部分：
  * ① buildRefMenu = 「引用」级联菜单数据：顶层两大类——「路径」= 落盘四根
  *    events/lores/characters/world 逐级树（容器逐级展开，数组层经 expandArray 按 [*]/下标
- *    展开，characters 根下一段 = cid 字面量或 [*] 轴；tag_list 末端出 值/.tags 两个末端项，
- *    末端止步）；「程序」= 组装源列表 → content/owner 两末端。characters/world 根并入
- *    服务端框架声明（框架字段由 GET /api/framework 下发，无本地镜像），数组元素内联元素
- *    结构直接展开（成环护断：循环类型展开为空）。
+ *    展开，映射层经 expandMap 按 [*]/动态键名展开，characters 根下一段 = cid 字面量或 [*]
+ *    轴；tag_list 末端出 值/.tags 两个末端项，末端止步）；「程序」= 组装源列表 →
+ *    content/owner 两末端。characters/world 根并入服务端框架声明（框架字段由
+ *    GET /api/framework 下发，无本地镜像），数组/映射元素内联元素结构直接展开（成环护断：
+ *    循环类型展开为空）。
  * ② deriveEntrySource = 占位符 source 推导（编辑器保存口径）：扫描条目全部路径调用，
  *    出现组装类路径（{<source>.content}/{<source>.owner}）→ 全部组装路径必须同属一个
  *    source 且不得与落盘根路径混用（违反 = 抛错不提交）；纯落盘根路径/无路径 → undefined
@@ -19,13 +20,17 @@
  * - EVENTS_ELEMENT_RAW / LORES_ELEMENT_RAW 镜像 src/compile/placeholders.ts
  *   EVENTS_ROOT_DECL / LORES_ROOT_DECL 的数组元素结构（系统固定结构）。
  *
- * 菜单节点三态：
+ * 菜单节点四态：
  * - {kind:"endpoint", label, path} 末端项，path = 不含花括号的路径文本（选定即插入 {path}）；
  * - {kind:"branch", label, children} 容器项；
  * - {kind:"array", label, join, axis, prefix, elementChildren, types} 数组层项——join =
  *   "bracket"（键[下标]，events/lores 与链内数组）| "dot"（characters 根 cid 轴）；
  *   axis = "index"（数字下标）| "cid"；展开 = expandArray(node, seg)，seg = "*" 或合法
- *   下标/cid 字面量。
+ *   下标/cid 字面量；
+ * - {kind:"map", label, prefix, keys, elementChildren, types, children} 映射层项——
+ *   keys = 封闭键表（声明序；开放动态 = null）；children = 预设键分支 + `[*]` 遍历分支
+ *   （遍历分支与 expandMap 同源），手输动态键名走 expandMap(node, key)（路径 `前缀.键名`），
+ *   [*] 走 `前缀[*]`；元素结构没有 `key` 字段时 `[*]` 列首给 `.key` 末端（取当前动态键名）。
  */
 import { classifyRawDecl, isPlainObject } from "./var-decl-model.js";
 
@@ -53,7 +58,10 @@ export const LORES_ELEMENT_RAW = {
 // 级联菜单数据
 // ---------------------------------------------------------------------------
 
-/** 容器子键 → 菜单项序列（prefix = 到该容器为止的路径文本，不含根外花括号）。 */
+/**
+ * 容器子键 → 菜单项序列（prefix = 到该容器为止的路径文本，不含根外花括号）。
+ * 结构化数组 = array 项；键值映射 = map 项（预设键直接出常规子级 + [*] 遍历项）。
+ */
 function childrenItems(children, prefix, types, typeStack) {
   const items = [];
   for (const [key, raw] of Object.entries(children)) {
@@ -71,7 +79,7 @@ function childrenItems(children, prefix, types, typeStack) {
       items.push({ kind: "branch", label: key, children: childrenItems(cls.children, path, types, typeStack) });
       continue;
     }
-    // 结构化数组：内联元素结构直接用；{type} 引用内联（成环护断 = 展开为空）
+    // 结构化数组/键值映射：内联元素结构直接用；{type} 引用内联（成环护断 = 展开为空）
     let elementChildren = cls.elementChildren;
     if (cls.elementType !== undefined) {
       if (typeStack.includes(cls.elementType)) {
@@ -82,6 +90,21 @@ function childrenItems(children, prefix, types, typeStack) {
         elementChildren = typeCls !== null && typeCls.kind === "container" ? typeCls.children : {};
       }
     }
+    const nextStack = cls.elementType !== undefined ? [...typeStack, cls.elementType] : typeStack;
+    if (cls.kind === "map") {
+      const node = {
+        kind: "map",
+        label: `${key}{…}`,
+        prefix: path,
+        keys: Array.isArray(cls.keys) && cls.keys.length > 0 ? [...cls.keys] : null,
+        elementChildren,
+        types,
+        typeStack: nextStack,
+      };
+      node.children = mapChildrenItems(node);
+      items.push(node);
+      continue;
+    }
     items.push({
       kind: "array",
       label: `${key}[…]`,
@@ -90,9 +113,27 @@ function childrenItems(children, prefix, types, typeStack) {
       prefix: path,
       elementChildren,
       types,
-      typeStack: cls.elementType !== undefined ? [...typeStack, cls.elementType] : typeStack,
+      typeStack: nextStack,
     });
   }
+  return items;
+}
+
+/** 映射项子级：预设键（有封闭 keys 时按声明序）直接列常规子级，随后是 `[*]` 遍历项。 */
+function mapChildrenItems(node) {
+  const items = [];
+  for (const key of node.keys ?? []) {
+    items.push({
+      kind: "branch",
+      label: key,
+      children: childrenItems(node.elementChildren, `${node.prefix}.${key}`, node.types, node.typeStack ?? []),
+    });
+  }
+  items.push({
+    kind: "branch",
+    label: "[*]",
+    children: expandMap(node, "*"),
+  });
   return items;
 }
 
@@ -158,6 +199,20 @@ export function expandArray(node, seg) {
   return childrenItems(node.elementChildren, prefix, node.types, node.typeStack ?? []);
 }
 
+/**
+ * 展开键值映射层节点：seg = "*"（只读遍历，路径 `前缀[*]`）或动态键名（路径
+ * `前缀.键名`）；封闭 keys 的预设键在 node.children 里已直接列出，手输轴走本函数。
+ * `[*]` 遍历时若元素结构没有名为 `key` 的字段，列首给 `.key` 末端（取当前动态键名）。
+ */
+export function expandMap(node, seg) {
+  const prefix = seg === "*" ? `${node.prefix}[*]` : `${node.prefix}.${seg}`;
+  const items = childrenItems(node.elementChildren, prefix, node.types, node.typeStack ?? []);
+  if (seg === "*" && !Object.hasOwn(node.elementChildren ?? {}, "key")) {
+    items.unshift({ kind: "endpoint", label: ".key（键名）", path: `${prefix}.key` });
+  }
+  return items;
+}
+
 // ---------------------------------------------------------------------------
 // source 推导（编辑器保存口径：source 不再手选，由路径调用推得）
 // ---------------------------------------------------------------------------
@@ -215,7 +270,7 @@ export function deriveEntrySource(segments, sources) {
 // ---------------------------------------------------------------------------
 
 /** 路径调用词法镜像（与 src/compile/placeholders.ts PATH_CALL_RE 同则，变更需两侧同步）。 */
-const PATH_CALL_RE = /\{([A-Za-z_][\w.\[\]*]*)\}/g;
+const PATH_CALL_RE = /\{([\p{L}_][\p{L}\p{N}_.\[\]*-]*)\}/gu;
 
 /**
  * 模板文本 → token 序列（{type:"text"|"path", value}；path 值不含花括号，按出现顺序）。

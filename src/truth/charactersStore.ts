@@ -683,7 +683,7 @@ export class CharactersStore {
 // 内部工具
 // ---------------------------------------------------------------------------
 
-/** 树内相对路径 → 声明节点（数字段按数组下标穿越）。 */
+/** 树内相对路径 → 声明节点（数字段按数组下标穿越，其余段按映射键/容器子键穿越）。 */
 function resolveRel(decl: DeclNode, rel: string): DeclNode {
   let node = decl;
   for (const segment of splitVarPath(rel)) {
@@ -692,6 +692,11 @@ function resolveRel(decl: DeclNode, rel: string): DeclNode {
       const child = node.children[segment];
       if (child === undefined) throw new Error(`路径 "${rel}" 不可解析`);
       node = child;
+      continue;
+    }
+    if (node.kind === "map") {
+      if (/^\d+$/.test(segment) || segment === "*") throw new Error(`路径 "${rel}" 的映射层需要键名`);
+      node = node.element;
       continue;
     }
     if (!/^\d+$/.test(segment)) throw new Error(`路径 "${rel}" 的数组层需要下标`);

@@ -13,14 +13,21 @@ import {
 } from "../src/vars/template.js";
 import {
   normalizeInstance,
+  mergeAttachMounts,
   readTerminal,
   resolvePath,
+  validateRequiredNodes,
   validateTagListWrite,
   validateTagNamesWrite,
   type InstanceNode,
   type TagMount,
 } from "../src/vars/tree.js";
 import { buildDerivedPlan, buildRootDerivedPlan, evalDerived, evalDerivedTarget, targetsUseTimeDependencies, unionTerms } from "../src/vars/derived.js";
+import { CharactersStore, type CharacterTree } from "../src/truth/charactersStore.js";
+import { getByPath } from "../src/truth/varChanges.js";
+import { writeVars, type VarWriteDeps, type VarWriteStores } from "../src/truth/varWrite.js";
+import { WorldStore } from "../src/truth/worldStore.js";
+import { parseEffectsRegistry } from "../src/vars/effects.js";
 
 // ---------------------------------------------------------------------------
 // 测试基建
@@ -1103,5 +1110,584 @@ describe("绝对路径（parseAbsPath / resolveRootDecl / resolveAbsPath）", ()
     assert.throws(() => resolve("characters.C1001.time.h"), /只读时间投影/);
     assert.throws(() => resolve("characters.C1001.time"), /只读时间投影/);
     assert.throws(() => resolve("characters[*].time.min"), /只读时间投影/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 末端值类型 number_list（数值数组）
+// ---------------------------------------------------------------------------
+
+describe("number_list 末端", () => {
+  it("声明解析与简写/外壳展开（有限数数组；非数值元素拒收）", () => {
+    assert.equal(TPL.resolve("world", "location").kind, "terminal");
+    const tpl = parseVarsTemplate({
+      world: { children: { nums: "number_list" } },
+      character: VALID_CHARACTER,
+    });
+    assert.deepEqual(tpl.resolve("world", "nums"), { kind: "terminal", valueType: "number_list" });
+    assert.deepEqual(normalizeInstance({ nums: [1, 2.5] }, tpl.world, "w"), {
+      nums: { value: [1, 2.5], tags: [] },
+    });
+    assert.deepEqual(normalizeInstance({ nums: { value: [3] } }, tpl.world, "w"), {
+      nums: { value: [3], tags: [] },
+    });
+    // 空数组合法（与 string_list 同口径）
+    assert.deepEqual(normalizeInstance({ nums: [] }, tpl.world, "w"), { nums: { value: [], tags: [] } });
+    // 非法元素：字符串 / NaN / Infinity / 非数组
+    for (const bad of [[1, "2"], [Number.NaN], [Number.POSITIVE_INFINITY], 3, "1,2"]) {
+      assert.throws(() => normalizeInstance({ nums: bad }, tpl.world, "w"), /类型错配（路径 "w\.nums"，期望 number_list/);
+    }
+  });
+
+  it("number_list 整数组写入放行；+=/-= 仍只支持 number 末端", () => {
+    const tpl = parseVarsTemplate({
+      world: { children: { nums: "number_list" } },
+      character: VALID_CHARACTER,
+    });
+    const world = new WorldStore({});
+    const deps: VarWriteDeps = { template: tpl, registeredNames: new Set(), categories: {}, progression: null };
+    const stores: VarWriteStores = { world };
+    writeVars(stores, [{ path: "world.nums", op: "=", value: [4, 5] }], "generic", deps);
+    assert.deepEqual(normalizeInstance(world.world, tpl.world, "w"), {
+      nums: { value: [4, 5], tags: [] },
+    });
+    assert.throws(
+      () => writeVars(stores, [{ path: "world.nums", op: "+=", value: [1] }], "generic", deps),
+      /仅支持 number 末端/,
+    );
+    // 非法元素整数组 = 拒写（值校验先于落账）
+    assert.throws(
+      () => writeVars(stores, [{ path: "world.nums", op: "=", value: [1, "2"] }], "generic", deps),
+      /类型错配/,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 键值映射（map）：声明 / 路径 / 实例 / 从动 / 附加 / 写入级联
+// ---------------------------------------------------------------------------
+
+/** 资源元素结构：origin 普通、max 从动（= origin）、attachtags 附加扇出目标。 */
+const RESOURCE_TYPE = {
+  children: {
+    origin: "number",
+    max: { valueType: "number", formula: { expr: "origin", binds: { origin: "origin" } } },
+    attachtags: "string_list",
+  },
+};
+
+/** 映射模板：resources = 开放动态键（引用类型），traits = 封闭定键（HP/MP），flags = 内联元素结构。 */
+const MAP_TEMPLATE_RAW = {
+  world: {
+    children: {
+      nums: "number_list",
+      flags: { map: { children: { on: "boolean", note: "string" } } },
+    },
+  },
+  character: {
+    children: {
+      attachtags: "string_list",
+      tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: ["resources"] }] } },
+      resources: { map: { type: "resource" } },
+      traits: { map: { type: "resource", keys: ["HP", "MP"] } },
+      total: {
+        valueType: "number",
+        formula: { expr: "a + b", binds: { a: "traits.HP.max", b: "traits.MP.max" } },
+      },
+    },
+  },
+  types: { resource: RESOURCE_TYPE },
+};
+
+const MAP_TPL: VarsTemplate = parseVarsTemplate(MAP_TEMPLATE_RAW);
+
+/** 最小角色树（保留名齐；写入测试自建 Store）。 */
+function mapStores(template: VarsTemplate = MAP_TPL): { stores: VarWriteStores; characters: CharactersStore; deps: VarWriteDeps } {
+  const world = new WorldStore({});
+  const tree = {
+    attachtags: { value: [], tags: [] },
+    tags: { value: [], tags: [] },
+  } as unknown as CharacterTree;
+  const characters = new CharactersStore({ C0: tree }, template.characterVars);
+  const deps: VarWriteDeps = { template, registeredNames: new Set(), categories: {}, progression: null };
+  return { stores: { world, characters }, characters, deps };
+}
+
+describe("map 声明与路径解析", () => {
+  it("引用类型别名与内联元素结构都可声明；kind = map、typeName 与封闭键表按声明保留", () => {
+    const resources = MAP_TPL.resolve("character", "resources");
+    assert.equal(resources.kind, "map");
+    assert.equal((resources as { typeName?: string }).typeName, "resource");
+    assert.equal((resources as { keys?: readonly string[] }).keys, undefined, "省略 keys = 开放动态");
+    const traits = MAP_TPL.resolve("character", "traits") as { kind: string; keys?: readonly string[] };
+    assert.deepEqual(traits.keys, ["HP", "MP"], "keys 保持声明顺序");
+    const flags = MAP_TPL.resolve("world", "flags");
+    assert.equal(flags.kind, "map");
+    // 内联元素结构：根为容器，末端按声明
+    assert.deepEqual(MAP_TPL.resolve("world", "flags.anyKey.on"), { kind: "terminal", valueType: "boolean" });
+    // 引用类型内 formula 以元素结构根为基准（max = origin 合法）
+    const max = MAP_TPL.resolve("character", "resources.HP.max") as TerminalDecl;
+    assert.equal(max.kind, "terminal");
+    assert.equal(max.valueType, "number");
+    assert.equal(max.formula?.kind, "expr");
+    assert.deepEqual(max.formula?.kind === "expr" ? max.formula.binds : undefined, {
+      origin: { kind: "path", path: "origin" },
+    });
+  });
+
+  it("精确键名与 [*] 通配都进入元素结构；数字下标与保留键名拒绝", () => {
+    // 精确键：进入元素结构（键不存在于封闭表时另行拒绝）
+    assert.equal(MAP_TPL.resolve("character", "resources.HP").kind, "container");
+    assert.equal(MAP_TPL.resolve("character", "resources[*].max").kind, "terminal");
+    assert.equal(MAP_TPL.resolve("character", "resources.SP.origin").kind, "terminal");
+    // 数字下标 = 拒绝（映射按键名访问）
+    assert.throws(() => MAP_TPL.resolve("character", "resources[0].origin"), /不能用数字下标/);
+    // 保留键 = 拒绝
+    assert.throws(() => MAP_TPL.resolve("character", "resources.value.origin"), /键名 "value" 非法/);
+    // 封闭键表：未声明的键拒绝、声明键与通配放行
+    assert.equal(MAP_TPL.resolve("character", "traits.HP.origin").kind, "terminal");
+    assert.throws(() => MAP_TPL.resolve("character", "traits.LUCK.origin"), /map 节点未声明键 "LUCK".*允许键：HP、MP/);
+    assert.equal(MAP_TPL.resolve("character", "traits[*].origin").kind, "terminal");
+  });
+
+  it("绝对路径：精确动态键与 [*] 遍历可解析，写路径拒绝通配/数字下标/未声明键", () => {
+    const resolve = (path: string, allowWildcard = true) => {
+      const abs = parseAbsPath(path);
+      return resolveAbsPath(abs.root, abs.segments, MAP_TPL, { allowWildcard });
+    };
+    assert.deepEqual(resolve("characters.C1.resources.HP.origin"), { kind: "terminal", valueType: "number" });
+    assert.deepEqual(resolve("characters[*].resources[*].origin"), { kind: "terminal", valueType: "number" });
+    assert.equal(resolve("characters[*].traits.HP.max").kind, "terminal");
+    assert.equal(resolve("characters.C1.resources").kind, "map");
+    assert.throws(() => resolve("characters.C1.resources[*].max", false), /通配/);
+    assert.throws(() => resolve("characters.C1.resources[0].origin"), /不能用数字下标/);
+    assert.throws(() => resolve("characters.C1.resources.value.origin"), /键名 "value" 非法/);
+    assert.throws(() => resolve("characters.C1.traits.LUCK.origin"), /map 节点未声明键 "LUCK"/);
+  });
+
+  it("声明形状：map 不得与 children/array/valueType/category/maxItems 混用", () => {
+    const bad = (node: unknown): unknown =>
+      parseVarsTemplate({
+        world: { children: { m: node } },
+        character: VALID_CHARACTER,
+        types: { resource: RESOURCE_TYPE },
+      });
+    assert.throws(() => bad({ map: { type: "resource" }, children: { x: "number" } }));
+    assert.throws(() => bad({ map: { type: "resource" }, valueType: "number" }));
+    assert.throws(() => bad({ map: { type: "resource" }, array: { type: "resource" } }));
+    assert.throws(() => bad({ map: { type: "resource" }, category: true }));
+    assert.throws(() => bad({ map: { type: "resource" }, maxItems: 2 }));
+    assert.throws(() => bad({ map: { type: "resource" }, formula: { expr: "1" } }));
+    // 元素根不得是数组/映射：schema 只接受 {type} / {children}
+    assert.throws(() => bad({ map: { array: { type: "resource" } } }));
+    assert.throws(() => bad({ map: "resource" }));
+  });
+
+  it("类型引用：未声明类型 / 经 map 的循环引用 = 拒装", () => {
+    const withTypes = (types: unknown, character?: unknown): unknown =>
+      parseVarsTemplate({ world: { children: {} }, character: character ?? VALID_CHARACTER, types });
+    assert.throws(
+      () => withTypes({ a: { children: { m: { map: { type: "ghost" } } } } }),
+      /引用了未声明的类型 "ghost"/,
+    );
+    assert.throws(
+      () =>
+        withTypes({
+          A: { children: { m: { map: { type: "A" } } } },
+        }),
+      /类型引用成环/,
+    );
+    assert.throws(
+      () =>
+        withTypes({
+          A: { children: { m: { map: { type: "B" } } } },
+          B: { children: { a: { array: { type: "A" } } } },
+        }),
+      /类型引用成环/,
+    );
+    // 类型别名本身不得是 map（types 只能是 {children} 结构别名）
+    assert.throws(() => withTypes({ bad: { map: { children: { x: "number" } } } }), /必须是 \{children\} 结构别名/);
+  });
+
+  it("keys 封闭键表：空数组 / 重复键 / 非法键名 = 拒装", () => {
+    const bad = (map: unknown): unknown =>
+      parseVarsTemplate({
+        world: { children: {} },
+        character: {
+          children: {
+            attachtags: "string_list",
+            tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+            m: map,
+          },
+        },
+      });
+    assert.throws(() => bad({ map: { children: { x: "number" }, keys: [] } }), /keys 不得为空数组/);
+    assert.throws(() => bad({ map: { children: { x: "number" }, keys: ["a", "a"] } }), /重复键 "a"/);
+    for (const key of ["value", "tags", "formula", "a.b", "a[0]", "0", "*", ""]) {
+      assert.throws(() => bad({ map: { children: { x: "number" }, keys: [key] } }), /字典动态键名|重复键/);
+    }
+  });
+});
+
+describe("map 实例 normalize / 读取", () => {
+  it("动态键逐个按元素结构展开；空对象合法；有声明无实例合法", () => {
+    const inst = normalizeInstance(
+      { resources: { HP: { origin: 100 }, SP: { origin: 5 } } },
+      MAP_TPL.character,
+      "c",
+    );
+    assert.deepEqual(inst, {
+      resources: {
+        HP: { origin: { value: 100, tags: [] } },
+        SP: { origin: { value: 5, tags: [] } },
+      },
+    });
+    assert.deepEqual(normalizeInstance({ resources: {} }, MAP_TPL.character, "c"), { resources: {} });
+    assert.deepEqual(normalizeInstance({}, MAP_TPL.character, "c"), {});
+    // 元素内末端类型错配（路径带动态键）
+    assert.throws(
+      () => normalizeInstance({ resources: { HP: { origin: "x" } } }, MAP_TPL.character, "c"),
+      /类型错配（路径 "c\.resources\.HP\.origin"/,
+    );
+  });
+
+  it("映射实例必须是对象；非法动态键与封闭表外的键拒绝", () => {
+    assert.throws(() => normalizeInstance({ resources: [] }, MAP_TPL.character, "c"), /必须是对象/);
+    assert.throws(() => normalizeInstance({ resources: 3 }, MAP_TPL.character, "c"), /必须是对象/);
+    assert.throws(
+      () => normalizeInstance({ resources: { value: { origin: 1 } } }, MAP_TPL.character, "c"),
+      /动态键名 "value" 非法/,
+    );
+    assert.throws(
+      () => normalizeInstance({ resources: { "a.b": { origin: 1 } } }, MAP_TPL.character, "c"),
+      /动态键名 "a\.b" 非法/,
+    );
+    assert.throws(
+      () => normalizeInstance({ traits: { LUCK: { origin: 1 } } }, MAP_TPL.character, "c"),
+      /map 实例含未声明的键（路径 "c\.traits\.LUCK"；允许键：HP、MP）/,
+    );
+    // 封闭表只约束键集合，不强迫每个键都初始化
+    assert.doesNotThrow(() => normalizeInstance({ traits: { HP: { origin: 1 } } }, MAP_TPL.character, "c"));
+  });
+
+  it("readTerminal 精确键读取；键不存在 = undefined", () => {
+    const inst = normalizeInstance(
+      { resources: { HP: { origin: 100 } }, traits: { HP: { origin: 7 }, MP: { origin: 8 } } },
+      MAP_TPL.character,
+      "c",
+    );
+    assert.equal(readTerminal(inst, MAP_TPL.character, "resources.HP.origin"), 100);
+    assert.equal(readTerminal(inst, MAP_TPL.character, "traits.MP.origin"), 8);
+    assert.equal(readTerminal(inst, MAP_TPL.character, "resources.MP.origin"), undefined);
+    assert.throws(() => readTerminal(inst, MAP_TPL.character, "traits.LUCK.origin"), /未声明键/);
+    assert.throws(() => readTerminal(inst, MAP_TPL.character, "resources.value.origin"), /非法/);
+  });
+
+  it("validateRequiredNodes：required 的映射缺失 = 拒绝，空对象合法", () => {
+    const tpl = parseVarsTemplate({
+      world: { children: {} },
+      character: {
+        children: {
+          attachtags: "string_list",
+          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+          vitals: { map: { type: "resource" }, required: true },
+        },
+      },
+      types: { resource: RESOURCE_TYPE },
+    });
+    assert.throws(
+      () => validateRequiredNodes("characters.C0", tpl.characterVars, {}),
+      /必须有字段缺失（路径 "characters\.C0\.vitals"）/,
+    );
+    assert.doesNotThrow(() => validateRequiredNodes("characters.C0", tpl.characterVars, { vitals: {} }));
+  });
+});
+
+describe("map 从动公式（元素内按各动态键独立级联）", () => {
+  it("模板计划：元素内从动以 * 通配段展开一次（依赖为元素结构根基准，根级计划才补齐前缀）", () => {
+    const plan = buildDerivedPlan(MAP_TPL.character);
+    assert.deepEqual(plan.deps["resources.*.max"], ["origin"]);
+    assert.deepEqual(plan.deps["traits.*.max"], ["origin"]);
+    assert.deepEqual(plan.deps["total"], ["traits.HP.max", "traits.MP.max"]);
+    // 元素内从动在前（total 依赖它们）
+    assert.ok(plan.order.indexOf("traits.*.max") < plan.order.indexOf("total"));
+  });
+
+  it("实例侧目标按动态键枚举并各自求值（互不串扰）；根级公式绑具体键可解析", () => {
+    const inst = normalizeInstance(
+      {
+        resources: { HP: { origin: 100 }, MP: { origin: 30 } },
+        traits: { HP: { origin: 10, max: 10 }, MP: { origin: 5, max: 5 } },
+      },
+      MAP_TPL.character,
+      "c",
+    ) as InstanceNode;
+    const plan = buildRootDerivedPlan(MAP_TPL.character, inst);
+    const target = (path: string) => {
+      const hit = plan.find((t) => t.path === path);
+      assert.ok(hit !== undefined, `缺少目标 ${path}`);
+      return hit;
+    };
+    assert.equal(evalDerivedTarget(target("resources.HP.max"), MAP_TPL.character, inst), 100);
+    assert.equal(evalDerivedTarget(target("resources.MP.max"), MAP_TPL.character, inst), 30);
+    assert.equal(evalDerivedTarget(target("traits.HP.max"), MAP_TPL.character, inst), 10);
+    // 根级公式绑 map 内具体键：元素从动（traits.*.max）在 total 之前求值
+    assert.equal(
+      plan.findIndex((t) => t.path === "traits.*.max") < plan.findIndex((t) => t.path === "total"),
+      true,
+    );
+    assert.equal(evalDerivedTarget(target("total"), MAP_TPL.character, inst), 15);
+  });
+
+  it("未物化的动态键不产生目标；依赖缺失 = 跳过重算", () => {
+    const inst = normalizeInstance({ resources: {} }, MAP_TPL.character, "c") as InstanceNode;
+    const plan = buildRootDerivedPlan(MAP_TPL.character, inst);
+    assert.equal(plan.some((t) => t.path.startsWith("resources.")), false);
+    const partial = normalizeInstance({ resources: { HP: {} } }, MAP_TPL.character, "c") as InstanceNode;
+    const target = buildRootDerivedPlan(MAP_TPL.character, partial).find((t) => t.path === "resources.HP.max");
+    assert.ok(target !== undefined);
+    assert.equal(evalDerivedTarget(target, MAP_TPL.character, partial), undefined);
+  });
+});
+
+describe("map TAG 附加（整型挂载扇出到所有动态键末端）", () => {
+  it("parseVarsTags：{tags, map} 与模板元素结构对拍（引用名 / 内联 *）", () => {
+    const ok = parseVarsTags(
+      { children: { resources: { tags: [{ name: "资源", level: 2 }], map: "resource" } } },
+      MAP_TPL.character,
+    );
+    assert.ok(ok);
+    const inlineOk = parseVarsTags(
+      { children: { flags: { tags: [{ name: "旗", level: 1 }], map: "*" } } },
+      MAP_TPL.world,
+    );
+    assert.ok(inlineOk);
+    assert.throws(
+      () => parseVarsTags({ children: { resources: { map: "other" } } }, MAP_TPL.character),
+      /map "other" 与模板元素结构 "resource" 不符/,
+    );
+    assert.throws(
+      () => parseVarsTags({ children: { resources: { tags: [{ name: "x", level: 1 }] } } }, MAP_TPL.character),
+      /整型挂载须带 map 键/,
+    );
+    assert.throws(
+      () =>
+        parseVarsTags(
+          { children: { resources: { children: { HP: { tags: [{ name: "x", level: 1 }] } } } } },
+          MAP_TPL.character,
+        ),
+      /键值映射/,
+    );
+    assert.throws(
+      () => parseVarsTags({ children: { resources: { array: "resource" } } }, MAP_TPL.character),
+      /整型挂载须带 map 键/,
+    );
+  });
+
+  it("resolveAttachTags：映射节点条目扇出到元素结构全部末端（路径以 [*] 占位）", () => {
+    const tags = parseVarsTags(
+      { children: { resources: { tags: [{ name: "资源", level: 2 }], map: "resource" } } },
+      MAP_TPL.character,
+    );
+    const resolved = resolveAttachTags(tags, MAP_TPL.character, { categories: new Set() });
+    assert.deepEqual(resolved.get("resources[*].origin"), [{ name: "资源", level: 2 }]);
+    assert.deepEqual(resolved.get("resources[*].max"), [{ name: "资源", level: 2 }]);
+    assert.deepEqual(resolved.get("resources[*].attachtags"), [{ name: "资源", level: 2 }]);
+    // 映射节点与元素对象自身没有挂载位
+    assert.equal(resolved.get("resources"), undefined);
+    assert.equal(resolved.get("resources[*]"), undefined);
+    // 其它节点的末端不受影响
+    assert.equal(resolved.get("traits[*].origin"), undefined);
+  });
+
+  it("mergeAttachMounts：带上声明根时把 [*] 条目扇入每个动态键（不动入参）", () => {
+    const tags = parseVarsTags(
+      { children: { resources: { tags: [{ name: "资源", level: 2 }], map: "resource" } } },
+      MAP_TPL.character,
+    );
+    const attach = resolveAttachTags(tags, MAP_TPL.character, { categories: new Set() });
+    const inst = normalizeInstance(
+      { resources: { HP: { origin: 1 }, MP: { origin: 2 } }, traits: { HP: { origin: 3 } } },
+      MAP_TPL.character,
+      "c",
+    ) as Record<string, unknown>;
+    const merged = mergeAttachMounts(inst, attach, "", MAP_TPL.character) as Record<string, unknown>;
+    const hpOrigin = getByPath(merged, "resources.HP.origin") as { tags: TagMount[] };
+    const mpOrigin = getByPath(merged, "resources.MP.origin") as { tags: TagMount[] };
+    assert.deepEqual(hpOrigin.tags, [{ name: "资源", level: 2 }]);
+    assert.deepEqual(mpOrigin.tags, [{ name: "资源", level: 2 }]);
+    // 封闭映射（未挂载）不被扇入
+    assert.deepEqual((getByPath(merged, "traits.HP.origin") as { tags: TagMount[] }).tags, []);
+    // 不物化：入参未被改写
+    assert.deepEqual((getByPath(inst, "resources.HP.origin") as { tags: TagMount[] }).tags, []);
+  });
+
+  it("内联映射（*）扇出：世界根每个动态键的元素末端都拿到条目", () => {
+    const tags = parseVarsTags(
+      { children: { flags: { tags: [{ name: "旗", level: 1 }], map: "*" } } },
+      MAP_TPL.world,
+    );
+    const resolved = resolveAttachTags(tags, MAP_TPL.world, { categories: new Set() });
+    assert.deepEqual(resolved.get("flags[*].on"), [{ name: "旗", level: 1 }]);
+    assert.deepEqual(resolved.get("flags[*].note"), [{ name: "旗", level: 1 }]);
+  });
+});
+
+describe("map 写入、自动物化与级联回滚（单一写入口）", () => {
+  it("未存在的动态键写入自动物化，元素内从动公式按该键独立级联", () => {
+    const { stores, characters, deps } = mapStores();
+    const changes = writeVars(
+      stores,
+      [{ path: "characters.C0.resources.SP.origin", op: "=", value: 100 }],
+      "generic",
+      deps,
+    );
+    const tree = characters.tree("C0");
+    assert.equal(readTerminal(tree, MAP_TPL.character, "resources.SP.origin"), 100);
+    assert.equal(readTerminal(tree, MAP_TPL.character, "resources.SP.max"), 100, "级联自动算出 max");
+    assert.deepEqual(
+      changes.map((c) => c.path).sort(),
+      ["characters.C0.resources.SP.max", "characters.C0.resources.SP.origin"],
+    );
+    // 另一个动态键独立：写 MP 不影响 HP
+    writeVars(stores, [{ path: "characters.C0.resources.MP.origin", op: "=", value: 30 }], "generic", deps);
+    assert.equal(readTerminal(characters.tree("C0"), MAP_TPL.character, "resources.SP.max"), 100);
+    assert.equal(readTerminal(characters.tree("C0"), MAP_TPL.character, "resources.MP.max"), 30);
+  });
+
+  it("封闭键表：写入未声明键 = 拒绝且不落账；声明键放行", () => {
+    const { stores, characters, deps } = mapStores();
+    assert.throws(
+      () => writeVars(stores, [{ path: "characters.C0.traits.LUCK.origin", op: "=", value: 1 }], "generic", deps),
+      /map 节点未声明键 "LUCK"/,
+    );
+    assert.equal(getByPath(characters.tree("C0"), "traits.LUCK"), undefined, "拒绝写入不留脏键");
+    writeVars(stores, [{ path: "characters.C0.traits.HP.origin", op: "=", value: 9 }], "generic", deps);
+    assert.equal(readTerminal(characters.tree("C0"), MAP_TPL.character, "traits.HP.max"), 9);
+  });
+
+  it("整键写入（元素结构容器）= 物化该动态键并按元素结构 normalize", () => {
+    const { stores, characters, deps } = mapStores();
+    writeVars(
+      stores,
+      [{ path: "characters.C0.resources.SP", op: "=", value: { origin: 40, attachtags: ["x"] } }],
+      "generic",
+      deps,
+    );
+    const tree = characters.tree("C0");
+    assert.equal(readTerminal(tree, MAP_TPL.character, "resources.SP.origin"), 40);
+    assert.equal(readTerminal(tree, MAP_TPL.character, "resources.SP.max"), 40);
+    assert.deepEqual(readTerminal(tree, MAP_TPL.character, "resources.SP.attachtags"), ["x"]);
+    // union attach 指向映射：动态键下的 attachtags 经级联并入 tags 池
+    assert.deepEqual(readTerminal(tree, MAP_TPL.character, "tags"), ["x"]);
+  });
+
+  it("非法动态键写入 = 拒绝（保留名/含分隔符/数字下标）", () => {
+    const { stores, deps } = mapStores();
+    assert.throws(
+      () => writeVars(stores, [{ path: "characters.C0.resources.value.origin", op: "=", value: 1 }], "generic", deps),
+      /键名 "value" 非法/,
+    );
+    assert.throws(
+      () => writeVars(stores, [{ path: "characters.C0.resources[0].origin", op: "=", value: 1 }], "generic", deps),
+      /不能用数字下标/,
+    );
+    assert.throws(
+      () => writeVars(stores, [{ path: "characters.C0.resources.a.b.origin", op: "=", value: 1 }], "generic", deps),
+      /不可解析|不存在/,
+    );
+  });
+
+  it("回滚：按 VarChange 逆序还原动态键末端与元素从动值（含删除新键的 prune）", () => {
+    const { stores, characters, deps } = mapStores();
+    writeVars(stores, [{ path: "characters.C0.resources.SP.origin", op: "=", value: 100 }], "generic", deps);
+    const second = writeVars(
+      stores,
+      [{ path: "characters.C0.resources.SP.origin", op: "=", value: 200 }],
+      "generic",
+      deps,
+    );
+    assert.equal(readTerminal(characters.tree("C0"), MAP_TPL.character, "resources.SP.max"), 200);
+    // 逆序回滚第二条写入：max 先还原为 100，再还原 origin
+    for (const change of [...second].reverse()) characters.revertChange(change);
+    assert.equal(readTerminal(characters.tree("C0"), MAP_TPL.character, "resources.SP.origin"), 100);
+    assert.equal(readTerminal(characters.tree("C0"), MAP_TPL.character, "resources.SP.max"), 100);
+    // 删除动态键：首条写入的逆 = 删除该键（空父层 prune，resources 保留）
+    const first = writeVars(
+      stores,
+      [{ path: "characters.C0.resources.NEW.origin", op: "=", value: 5 }],
+      "generic",
+      deps,
+    );
+    for (const change of [...first].reverse()) characters.revertChange(change);
+    assert.equal(getByPath(characters.tree("C0"), "resources.NEW"), undefined);
+    assert.notEqual(getByPath(characters.tree("C0"), "resources"), undefined, "映射容器本身保留");
+  });
+});
+
+describe("map 参与 scan 与 union（源/子树路径穿过映射）", () => {
+  const REGISTRY = parseEffectsRegistry({
+    patterns: { stat_mod: { regex: String.raw`(?<stat>[A-Za-z]+)\s*(?<op>[+\-])\s*(?<value>\d+)` } },
+  });
+
+  const tpl = parseVarsTemplate(
+    {
+      world: { children: {} },
+      character: {
+        children: {
+          attachtags: "string_list",
+          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: ["resources"] }] } },
+          base: "number",
+          resources: { map: { type: "entry" } },
+          score: {
+            valueType: "number",
+            formula: {
+              expr: "hit",
+              binds: {
+                hit: { scan: { source: ["resources[*].text"], pattern: "stat_mod", target: "HP", base: "base" } },
+              },
+            },
+          },
+          single: {
+            valueType: "number",
+            formula: {
+              expr: "hit",
+              binds: {
+                hit: { scan: { source: ["resources.HP.text"], pattern: "stat_mod", target: "HP", base: "base" } },
+              },
+            },
+          },
+        },
+      },
+      types: { entry: { children: { text: "string", attachtags: "string_list" } } },
+    },
+    REGISTRY,
+  );
+
+  const inst = normalizeInstance(
+    {
+      base: 0,
+      resources: {
+        HP: { text: "HP+10", attachtags: ["锋利"] },
+        MP: { text: "HP+5" },
+      },
+    },
+    tpl.character,
+    "c",
+  ) as InstanceNode;
+
+  const target = (path: string) => {
+    const hit = buildRootDerivedPlan(tpl.character, inst).find((t) => t.path === path);
+    assert.ok(hit !== undefined, `缺少目标 ${path}`);
+    return hit;
+  };
+
+  it("scan 源路径 [*] 遍历所有动态键、精确键只扫该键", () => {
+    assert.equal(evalDerivedTarget(target("score"), tpl.character, inst), 15);
+    assert.equal(evalDerivedTarget(target("single"), tpl.character, inst), 10);
+  });
+
+  it("union attach 指向映射节点 = 枚举全部动态键下元素的 attachtags 末端", () => {
+    assert.deepEqual(evalDerivedTarget(target("tags"), tpl.character, inst), ["锋利"]);
   });
 });

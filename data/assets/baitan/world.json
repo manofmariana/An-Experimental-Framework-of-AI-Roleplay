@@ -20,7 +20,7 @@
       ],
       "effects": [
         {
-          "path": "characters.{target}.stats.HP.current",
+          "path": "characters.{target}.resources.HP.current",
           "op": "-=",
           "expr": "result1"
         }

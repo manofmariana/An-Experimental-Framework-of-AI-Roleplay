@@ -17,6 +17,10 @@ describe("createResourceContext：URL 构造器", () => {
     assert.equal(ctx.worldFileUrl("lorebook"), "/api/world/lorebook?set=baitan");
     assert.equal(ctx.charactersUrl(), "/api/characters?set=baitan");
     assert.equal(ctx.characterUrl("C1001"), "/api/characters/C1001?set=baitan");
+    assert.equal(ctx.statusbarUrl(), "/api/statusbar?set=baitan");
+    assert.equal(ctx.promptsUrl(), "/api/prompts?set=baitan");
+    assert.equal(ctx.promptUrl("character.decision"), "/api/prompts/character.decision?set=baitan");
+    assert.equal(ctx.placeholdersUrl(), "/api/prompts/placeholders?set=baitan");
   });
 
   it("set 与路径段经 encodeURIComponent 编码", () => {

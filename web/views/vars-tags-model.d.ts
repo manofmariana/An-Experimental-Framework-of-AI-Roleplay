@@ -2,7 +2,7 @@
  * web/views/vars-tags-model.js 的类型声明（供 TS 测试 import；权威运行时行为见 vars-tags-model.js）。
  */
 
-export type ValueType = "number" | "string" | "boolean" | "string_list" | "tag_list";
+export type ValueType = "number" | "string" | "boolean" | "number_list" | "string_list" | "tag_list";
 
 /** 附加条目：{name, level} | {category, level}（恰居其一，level 1-7 整数）。 */
 export type AttachEntry = { name: string; level: number } | { category: string; level: number };
@@ -34,13 +34,22 @@ export interface TagsArrayNode extends NodeBase {
   hasLegacyChildren: boolean;
 }
 
+/** 附加编辑键值映射节点（整型 {tags, map} 挂载，扇出到元素结构全部末端；keys = 封闭键表，null = 开放动态键；hasLegacyChildren = 存在 children 旧形态，整型挂载被拒）。 */
+export interface TagsMapNode extends NodeBase {
+  kind: "tagsMap";
+  elementType: string | null;
+  keys: string[] | null;
+  entries: AttachEntry[];
+  hasLegacyChildren: boolean;
+}
+
 /** 不可判别声明节点（只读呈现）。 */
 export interface TagsUnknownNode extends NodeBase {
   kind: "unknown";
   display: string;
 }
 
-export type VarsTagsNodeView = TagsTerminalNode | TagsContainerNode | TagsArrayNode | TagsUnknownNode;
+export type VarsTagsNodeView = TagsTerminalNode | TagsContainerNode | TagsArrayNode | TagsMapNode | TagsUnknownNode;
 
 export interface VarsTagsView {
   root?: string;
@@ -57,7 +66,11 @@ export interface VarsTagsRoot {
 export interface VarsTagsModel {
   listRoots(): VarsTagsRoot[];
   buildRootView(root: string): VarsTagsView;
+  /** 节点附加条目整条目表替换（数组/映射节点 = 整型挂载；空表 = 摘条目并稀疏回剪）。 */
   setNodeTags(root: string, path: string, entries: AttachEntry[]): void;
+  removeSubtree(root: string, path: string): void;
+  /** 变量节点改名时迁移同父下的附加子树（键序保留；路径不存在/目标键冲突 = 静默跳过）。 */
+  renameSubtree(root: string, oldPath: string, newKey: string): void;
   getPayload(): any;
 }
 

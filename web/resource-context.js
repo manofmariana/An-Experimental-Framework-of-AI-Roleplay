@@ -37,5 +37,13 @@ export function createResourceContext({ username = DEFAULT_USERNAME, worldSetId 
     charactersUrl: () => `/api/characters${setQuery}`,
     /** 单角色 manifest 读/写。 */
     characterUrl: (id) => `/api/characters/${encodeURIComponent(id)}${setQuery}`,
+    /** 状态栏模板读/写（无会话包基线携带 ?set=）。 */
+    statusbarUrl: () => `/api/statusbar${setQuery}`,
+    /** 提示词模板列表读（无会话包基线携带 ?set=）。 */
+    promptsUrl: () => `/api/prompts${setQuery}`,
+    /** 单份提示词模板写（无会话包基线携带 ?set=）。 */
+    promptUrl: (id) => `/api/prompts/${encodeURIComponent(id)}${setQuery}`,
+    /** 占位符目录读/写（无会话包基线携带 ?set=）。 */
+    placeholdersUrl: () => `/api/prompts/placeholders${setQuery}`,
   });
 }

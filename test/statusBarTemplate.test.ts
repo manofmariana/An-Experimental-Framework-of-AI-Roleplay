@@ -231,3 +231,104 @@ describe("progress min/max 范围", () => {
     expectSemanticError(withSide({ part: "progress", bind: "world.hp", max: 0 }), /min 必须小于 max/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 键值映射节点（map）：menu 可绑映射本身/动态键，card/progress/text 绑动态键下的末端
+// ---------------------------------------------------------------------------
+
+/** 映射模板：resources 开放动态键（元素 = origin/current 两个 number 末端），traits 封闭键。 */
+const MAP_VARS = parseVarsTemplate({
+  world: { children: {} },
+  character: {
+    children: {
+      attachtags: "string_list",
+      tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+      resources: { map: { type: "resource" } },
+      traits: { map: { type: "resource", keys: ["HP", "MP"] } },
+    },
+  },
+  types: { resource: { children: { origin: "number", current: "number" } } },
+});
+
+function expectMapError(zones: unknown, re: RegExp): void {
+  const template = parse(zones);
+  assert.throws(() => validateStatusBarTemplate(template, { template: MAP_VARS }), re);
+}
+
+describe("键值映射 bind：menu 可绑映射本身与动态键，card/progress/text 绑动态键下的末端", () => {
+  it("menu 可绑映射节点本身、元素结构（动态键）与动态键下的末端", () => {
+    for (const bind of [
+      "characters.C0.resources",
+      "characters.C0.resources.HP",
+      "characters.C0.resources.HP.current",
+      "characters.C0.traits",
+    ]) {
+      const template = parse(withSide({ part: "menu", bind }));
+      assert.doesNotThrow(() => validateStatusBarTemplate(template, { template: MAP_VARS }), bind);
+    }
+  });
+
+  it("card/text 绑动态键下的末端放行；绑映射本身或元素结构 = 拒绝（带节点类别）", () => {
+    const ok = parse(
+      withSide({ part: "card", bind: "characters.C0.resources.HP.current" }),
+    );
+    assert.doesNotThrow(() => validateStatusBarTemplate(ok, { template: MAP_VARS }));
+    const okText = parse(withSide({ part: "text", bind: "characters.C0.resources.HP.current" }));
+    assert.doesNotThrow(() => validateStatusBarTemplate(okText, { template: MAP_VARS }));
+    expectMapError(withSide({ part: "card", bind: "characters.C0.resources" }), /必须解析到末端（当前为键值映射）/);
+    expectMapError(withSide({ part: "card", bind: "characters.C0.resources.HP" }), /必须解析到末端（当前为容器）/);
+  });
+
+  it("progress 绑动态键下的 number 末端放行", () => {
+    const template = parse(
+      withSide({ part: "progress", bind: "characters.C0.resources.HP.current", min: 0, max: 100 }),
+    );
+    assert.doesNotThrow(() => validateStatusBarTemplate(template, { template: MAP_VARS }));
+  });
+
+  it("映射层拒绝 [*] 通配、数字下标与封闭键表外的键", () => {
+    expectMapError(withSide({ part: "menu", bind: "characters.C0.resources[*].current" }), /不允许使用 \[\*\] 通配/);
+    expectMapError(withSide({ part: "menu", bind: "characters.C0.resources[0].current" }), /不可解析/);
+    expectMapError(withSide({ part: "card", bind: "characters.C0.traits.LUCK.origin" }), /不可解析/);
+    expectMapError(withSide({ part: "menu", bind: "characters.C0.resources.value" }), /不可解析/);
+  });
+
+  it("repeat 必须结构化数组：映射节点拒绝（带节点类别）", () => {
+    expectMapError(
+      withSide({ part: "card", bind: "current", repeat: "characters.C0.resources" }),
+      /必须解析到结构化数组（当前为键值映射）/,
+    );
+  });
+
+  it("condition 绑动态键下的末端放行", () => {
+    const template = parse(
+      withSide({
+        part: "card",
+        bind: "characters.C0.resources.HP.current",
+        condition: "characters.C0.resources.HP.origin",
+      }),
+    );
+    assert.doesNotThrow(() => validateStatusBarTemplate(template, { template: MAP_VARS }));
+  });
+});
+
+describe("number_list 末端：按普通末端放行（card），progress 仍只接受 number", () => {
+  const NUMS_VARS = parseVarsTemplate({
+    world: { children: { nums: "number_list" } },
+    character: {
+      children: {
+        attachtags: "string_list",
+        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+      },
+    },
+  });
+  it("card 可绑 number_list；progress 拒绝（必须是 number）", () => {
+    const card = parse(withSide({ part: "card", bind: "world.nums" }));
+    assert.doesNotThrow(() => validateStatusBarTemplate(card, { template: NUMS_VARS }));
+    const progress = parse(withSide({ part: "progress", bind: "world.nums" }));
+    assert.throws(
+      () => validateStatusBarTemplate(progress, { template: NUMS_VARS }),
+      /必须是 number 末端（当前为 number_list）/,
+    );
+  });
+});

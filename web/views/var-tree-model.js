@@ -12,8 +12,11 @@
  * - 角色树 = 框架字段 + 作者变量同树，末端值从外壳直读（简写裸值容错为无外壳末端）；
  * - 结构化数组渲染为可折叠分支：元素可增删（增 = 按元素结构物化空元素追加；删 =
  *   按下标摘除），元素内字段按元素结构递归渲染；元素自身无 tags 挂载位；
+ * - 键值映射渲染为按键分支（封闭 keys 声明序优先，实例动态键随后；键名即分支键），
+ *   条目内字段按元素结构递归渲染；条目自身无 tags 挂载位（最小兼容呈现，映射键
+ *   增删不在本编辑器开放）；
  * - 数组元素路径用 `键[下标]` 语法（如 items[0].name；通配 [*] 只出现在附加来源
- *   合并的查询变体中）；
+ *   合并的查询变体中），映射条目路径用 `键.键名` 语法（如 stats.HP.current）；
  * - 修改权按服务端策略表（policies）判定：末端的 write = program 即「仅程序」——
  *   角色身份字段 {cid, isPlayer}、调度字段 {acted, action_used, group, channel, timer,
  *   appearance} 与 world.time 整棵子树一律只读，编辑器不渲染输入；其余字段按声明自由
@@ -47,6 +50,7 @@ import {
   classifyRawDecl,
   defaultValueFor,
   formulaViewOf,
+  isDynamicKeyName,
   isIndexSegment,
   isPlainObject,
   splitVarPath,
@@ -115,6 +119,9 @@ function validateValueFor(valueType, value, at) {
     case "boolean":
       if (typeof value === "boolean") return value;
       break;
+    case "number_list":
+      if (Array.isArray(value) && value.every((v) => typeof v === "number" && Number.isFinite(v))) return value;
+      break;
     case "string_list":
       if (Array.isArray(value) && value.every((v) => typeof v === "string")) return value;
       break;
@@ -135,6 +142,14 @@ function headKey(path) {
   } catch {
     return "";
   }
+}
+
+/** 映射条目段判定：`*` 通配或合法动态键名（封闭键表时须命中声明键）。 */
+function isMapKeySegment(seg, info) {
+  if (seg === "*") return true;
+  if (!isDynamicKeyName(seg)) return false;
+  const keys = Array.isArray(info.keys) && info.keys.length > 0 ? info.keys : null;
+  return keys === null || keys.includes(seg);
 }
 
 // ---------------------------------------------------------------------------
@@ -187,11 +202,11 @@ function resolveAttachTagsMirror(node, rootChildren, typeChildrenOf, opts) {
     result.set(path, list);
   };
 
-  /** 数组元素结构子键表（引用类型经 typeChildrenOf，内联直接取）。 */
+  /** 数组/映射元素结构子键表（引用类型经 typeChildrenOf，内联直接取）。 */
   const elementChildrenOf = (info) =>
     info.elementType !== undefined ? typeChildrenOf(info.elementType) : info.elementChildren;
 
-  /** 把级联条目挂到原始声明子树的全部后代末端（path = 子树根路径；数组层以 `[*]` 占位）。 */
+  /** 把级联条目挂到原始声明子树的全部后代末端（path = 子树根路径；数组/映射层以 `[*]` 占位）。 */
   const cascadeDecl = (raw, path, inherited) => {
     const info = classifyRawDecl(raw);
     if (info === null) return;
@@ -199,7 +214,7 @@ function resolveAttachTagsMirror(node, rootChildren, typeChildrenOf, opts) {
       attach(path, inherited);
       return;
     }
-    if (info.kind === "array") {
+    if (info.kind === "array" || info.kind === "map") {
       const children = elementChildrenOf(info);
       if (children == null) return;
       for (const [key, child] of Object.entries(children)) {
@@ -219,10 +234,11 @@ function resolveAttachTagsMirror(node, rootChildren, typeChildrenOf, opts) {
       attach(path, mounts);
       return;
     }
-    if (info.kind === "array") {
+    if (info.kind === "array" || info.kind === "map") {
       const children = elementChildrenOf(info);
       if (children == null) return;
-      if (typeof tagNode.array === "string") {
+      const integral = info.kind === "array" ? tagNode.array : tagNode.map;
+      if (typeof integral === "string") {
         // 整型挂载：扇出到元素结构全部末端（[*] 占位）
         for (const [key, child] of Object.entries(children)) {
           cascadeDecl(child, `${path}[*].${key}`, mounts);
@@ -370,9 +386,12 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
       }
     };
     collect(path);
-    // 通配变体：数组元素段（items[0]）同时生成 items[*] 变体
+    // 通配变体：数组元素段（items[0]）同时生成 items[*] 变体；映射条目段（stats.HP）
+    // 同时生成 stats[*] 变体
     let variants = [[]];
     let layerMap = declarationRootChildren(scope);
+    let pendingMap = null; // 上一段是映射节点：当前段 = 动态键（派生 [*] 变体）
+    let pendingMapKey = ""; // 映射节点所在路径段（[*] 挂在映射节点键上，如 stats[*].HP 的 stats[*]）
     let ok = true;
     for (const rawSeg of splitPath(path)) {
       const m = SEG_RE.exec(rawSeg);
@@ -382,6 +401,25 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
       }
       const key = m[1];
       const index = m[2];
+      if (pendingMap !== null) {
+        if (index !== undefined) {
+          ok = false; // 映射条目键不带下标语法
+          break;
+        }
+        const next = elementChildrenOf(pendingMap);
+        if (next == null) {
+          ok = false;
+          break;
+        }
+        variants = [
+          ...variants.map((v) => [...v, key]),
+          ...variants.map((v) => [...v.slice(0, -1), `${pendingMapKey}[*]`]),
+        ];
+        layerMap = next;
+        pendingMap = null;
+        pendingMapKey = "";
+        continue;
+      }
       const raw = layerMap[key];
       const info = raw !== undefined ? classifyRawDecl(raw) : null;
       if (info === null) {
@@ -407,6 +445,10 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
       }
       variants = variants.map((v) => [...v, key]);
       if (info.kind === "container") layerMap = info.children;
+      else if (info.kind === "map") {
+        pendingMap = info;
+        pendingMapKey = key;
+      }
     }
     if (ok) {
       for (const v of variants) {
@@ -449,6 +491,16 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
         const idx = segs[i + 1];
         if (idx === undefined || !isIndexSegment(idx)) return null;
         i += 1; // 消费下标段
+        const next = elementChildrenOf(info);
+        if (next == null) return null;
+        if (i === segs.length - 1) return { raw: null, info: { kind: "container", children: next }, parent: null };
+        map = next;
+        continue;
+      }
+      if (info.kind === "map") {
+        const seg = segs[i + 1];
+        if (seg === undefined || !isMapKeySegment(seg, info)) return null;
+        i += 1; // 消费动态键/通配段
         const next = elementChildrenOf(info);
         if (next == null) return null;
         if (i === segs.length - 1) return { raw: null, info: { kind: "container", children: next }, parent: null };
@@ -511,7 +563,7 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
           ? null
           : info.kind === "container"
             ? info.children
-            : info.kind === "array"
+            : info.kind === "array" || info.kind === "map"
               ? elementChildrenOf(info)
               : null;
     }
@@ -569,6 +621,26 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
       );
       return { key, path, kind: "array", elementType: info.elementType ?? null, children };
     }
+    if (info.kind === "map") {
+      // 映射：动态键 = 元素结构子树（按声明键序优先，实例多出的键随后；元素自身无 tags 挂载位）
+      const instObj = isPlainObject(instValue) && !isShell(instValue) ? instValue : {};
+      const elemChildren = elementChildrenOf(info);
+      const keys = [];
+      const seen = new Set();
+      for (const declared of Array.isArray(info.keys) ? info.keys : []) {
+        keys.push(declared);
+        seen.add(declared);
+      }
+      for (const instKey of Object.keys(instObj)) {
+        if (!seen.has(instKey)) keys.push(instKey);
+      }
+      return {
+        key, path, kind: "container",
+        children: keys.map((entryKey) =>
+          buildMapEntryNode(scope, entryKey, `${path}.${entryKey}`, elemChildren, instObj[entryKey]),
+        ),
+      };
+    }
     // 普通容器：声明子键 + 实例侧未声明键（unknown 只读呈现）
     const instObj = isPlainObject(instValue) && !isShell(instValue) ? instValue : {};
     const children = Object.entries(info.children).map(([childKey, childRaw]) =>
@@ -600,6 +672,22 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
       children.push({ key: instKey, path: `${path}.${instKey}`, kind: "unknown", display: JSON.stringify(instObj[instKey]) ?? "undefined" });
     }
     return { key, path, kind: "arrayElement", children, canRemoveElement: true };
+  }
+
+  /** 映射条目节点：按元素结构构建子树（动态键 = 键名，元素自身无 tags 挂载位）。 */
+  function buildMapEntryNode(scope, key, path, elemChildren, instValue) {
+    const instObj = isPlainObject(instValue) && !isShell(instValue) ? instValue : {};
+    const children =
+      elemChildren == null
+        ? []
+        : Object.entries(elemChildren).map(([childKey, childRaw]) =>
+            buildNode(scope, childKey, `${path}.${childKey}`, childRaw, instObj[childKey]),
+          );
+    for (const instKey of Object.keys(instObj)) {
+      if (elemChildren != null && Object.hasOwn(elemChildren, instKey)) continue;
+      children.push({ key: instKey, path: `${path}.${instKey}`, kind: "unknown", display: JSON.stringify(instObj[instKey]) ?? "undefined" });
+    }
+    return { key, path, kind: "container", children };
   }
 
   // ---- 写入（工作副本 = 实例树本体） ------------------------------------------
@@ -791,7 +879,7 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
   };
 }
 
-/** 按元素结构物化空白元素：末端取默认值、容器递归、嵌套数组留空数组。 */
+/** 按元素结构物化空白元素：末端取默认值、容器递归、嵌套数组/映射留空容器。 */
 function materializeBlank(childrenRaw) {
   const out = {};
   for (const [key, raw] of Object.entries(childrenRaw)) {
@@ -799,7 +887,8 @@ function materializeBlank(childrenRaw) {
     if (info === null) continue;
     if (info.kind === "terminal") out[key] = { value: defaultValueFor(info.valueType), tags: [] };
     else if (info.kind === "container") out[key] = materializeBlank(info.children);
-    else out[key] = []; // 嵌套数组：空白起步
+    else if (info.kind === "array") out[key] = [];
+    else out[key] = {}; // 嵌套映射：空对象起步
   }
   return out;
 }

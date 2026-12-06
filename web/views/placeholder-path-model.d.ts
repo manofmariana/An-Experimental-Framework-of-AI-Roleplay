@@ -34,7 +34,20 @@ export interface RefMenuArray {
   types: Record<string, unknown>;
   typeStack: string[];
 }
-export type RefMenuNode = RefMenuEndpoint | RefMenuBranch | RefMenuArray;
+
+/** 映射层项：keys = 封闭键表（声明序，null = 开放动态键）；children = 预设键分支 + [*] 遍历分支（元素无 `key` 字段时含 `.key` 键名末端）；手输动态键走 expandMap。 */
+export interface RefMenuMap {
+  kind: "map";
+  label: string;
+  prefix: string;
+  keys: string[] | null;
+  elementChildren: Record<string, unknown>;
+  types: Record<string, unknown>;
+  typeStack: string[];
+  children: RefMenuNode[];
+}
+
+export type RefMenuNode = RefMenuEndpoint | RefMenuBranch | RefMenuArray | RefMenuMap;
 
 /**
  * 引用寻路菜单根级项：顶层两大类——「路径」（落盘四根逐级树；varsTemplate 为
@@ -49,6 +62,12 @@ export function buildRefMenu(
 
 /** 展开数组层节点：seg = "*" / 数字下标 / cid 字面量。 */
 export function expandArray(node: RefMenuArray, seg: string): RefMenuNode[];
+
+/**
+ * 展开映射层节点：seg = "*"（只读遍历，含元素无 `key` 字段时的 `.key` 键名末端）或
+ * 动态键名（封闭 keys 预设键已直接列在 children 里）。
+ */
+export function expandMap(node: RefMenuMap, seg: string): RefMenuNode[];
 
 /**
  * 占位符 source 推导（编辑器保存口径）：组装类路径全同一 source 且不混落盘根路径，

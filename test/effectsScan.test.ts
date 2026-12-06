@@ -5,7 +5,8 @@
  * 分桶、可叠加求和/不可叠加取强、普通/独立乘区、逐区钳零、count 有效词条数）、目标不匹配
  * 与自然语言碎片忽略、条件表达式过滤与缺变量抛错、除零/非正系数抛错、空贡献、多 source
  * 合并；分类 groupBy/groupPrefix、依赖图（scan 的 source/groupBy/base 进 deps、数组通配段
- * 归一化、数组元素内公式挂载前缀补齐）。
+ * 归一化、数组元素内公式挂载前缀补齐）；get_buffs 内置算子的 types 声明 + map 挂载
+ * （省略 target 取键名）、显式 target、依赖图、校验闸与 time 依赖。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -14,13 +15,19 @@ import {
   buildRootDerivedPlan,
   evalDerived,
   evalDerivedTarget,
+  targetsUseTimeDependencies,
 } from "../src/vars/derived.js";
 import {
   EMPTY_EFFECTS_REGISTRY,
   parseEffectsRegistry,
   parseEffectsRegistryOrEmpty,
 } from "../src/vars/effects.js";
-import { parseVarsTemplate, type TerminalDecl } from "../src/vars/template.js";
+import {
+  parseVarsTemplate,
+  type FormulaDecl,
+  type ScanSource,
+  type TerminalDecl,
+} from "../src/vars/template.js";
 import { normalizeInstance, readTerminal, type InstanceNode } from "../src/vars/tree.js";
 
 // ---------------------------------------------------------------------------
@@ -802,5 +809,560 @@ describe("scan 分类与叠加策略", () => {
       "items.*.category",
       "base",
     ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// get_buffs 内置公式算子（types 声明 + map 挂载 / 显式 target / 校验闸 / time 依赖）
+// ---------------------------------------------------------------------------
+
+/** 词条规则：`ATKP+10` / `ATKP+20%` / `ATKP*1.5`（缺省 pattern id = buff）。 */
+const BUFF_MOD = String.raw`(?<stat>[A-Za-z]+)\s*(?<op>[+\-*/])\s*(?<value>\d+(?:\.\d+)?)(?<percent>%)?`;
+
+const BUFF_REGISTRY = parseEffectsRegistry({
+  patterns: { buff: { regex: BUFF_MOD } },
+  groups: {
+    "no:potion": { stackable: false },
+    "indep:aura": { independentMultiplier: true },
+  },
+});
+
+const BUFF_CHARACTER = {
+  children: {
+    attachtags: "string_list",
+    tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+    equipments: { children: { head: { array: { children: { effects: "string", category: "string" } } } } },
+    skills: { array: { children: { effects: "string", category: "string" } } },
+    stats: { map: { type: "statBlock", keys: ["ATKP"] } },
+    resources: { map: { type: "statBlock", keys: ["HP"] } },
+    abilities: { map: { type: "buffBlock", keys: ["ATK"] } },
+    summary: {
+      valueType: "number",
+      formula: {
+        expr: "atkp + hp",
+        binds: { atkp: "stats.ATKP.max", hp: "resources.HP.max" },
+      },
+    },
+  },
+};
+
+const BUFF_TYPES = {
+  statBlock: {
+    children: {
+      origin: "number",
+      max: {
+        valueType: "number",
+        formula: {
+          op: "get_buffs",
+          base: "origin",
+          sources: ["equipments.head[*].effects", "skills[*].effects"],
+        },
+      },
+    },
+  },
+  buffBlock: {
+    children: {
+      origin: "number",
+      max: {
+        valueType: "number",
+        formula: {
+          op: "get_buffs",
+          base: "origin",
+          sources: [
+            { path: "equipments.head[*].effects", groupBy: "category", groupPrefix: "no" },
+            { path: "skills[*].effects", groupBy: "category", groupPrefix: "indep" },
+          ],
+        },
+      },
+    },
+  },
+};
+
+const BUFF_TEMPLATE = parseVarsTemplate(
+  { world: { children: {} }, character: BUFF_CHARACTER, types: BUFF_TYPES },
+  BUFF_REGISTRY,
+);
+
+function buffInstance(raw: Record<string, unknown>): InstanceNode {
+  return normalizeInstance(raw, BUFF_TEMPLATE.character, "c") as InstanceNode;
+}
+
+function buffTargetOf(instance: InstanceNode, path: string) {
+  const target = buildRootDerivedPlan(BUFF_TEMPLATE.character, instance).find((t) => t.path === path);
+  if (target === undefined) throw new Error(`缺少目标 ${path}`);
+  return target;
+}
+
+function buffEval(instance: InstanceNode, path: string): unknown {
+  return evalDerivedTarget(buffTargetOf(instance, path), BUFF_TEMPLATE.character, instance);
+}
+
+describe("get_buffs 内置公式算子", () => {
+  it("types 内声明、挂载到封闭 map：省略 target 自动取当前 map 键名，flat/percent/*f 混合聚合", () => {
+    const instance = buffInstance({
+      equipments: { head: [{ effects: "ATKP+10", category: "sword" }] },
+      skills: [
+        { effects: "ATKP+20%", category: "aura" },
+        { effects: "ATKP*1.5", category: "aura" },
+        { effects: "HP+5", category: "potion" },
+      ],
+      stats: { ATKP: { origin: 100 } },
+      resources: { HP: { origin: 50 } },
+    });
+    // stats.ATKP：(100 + 10) * (1 + 20% + 50%)；resources.HP：(50 + 5) * 1
+    assert.equal(buffEval(instance, "stats.ATKP.max"), 187);
+    assert.equal(buffEval(instance, "resources.HP.max"), 55);
+  });
+
+  it("多键互不串扰：ATKP 词条只进 stats.ATKP，HP 词条只进 resources.HP", () => {
+    const atkpOnly = buffInstance({
+      equipments: { head: [{ effects: "ATKP+10" }] },
+      stats: { ATKP: { origin: 100 } },
+      resources: { HP: { origin: 50 } },
+    });
+    assert.equal(buffEval(atkpOnly, "stats.ATKP.max"), 110);
+    assert.equal(buffEval(atkpOnly, "resources.HP.max"), 50);
+
+    const hpOnly = buffInstance({
+      skills: [{ effects: "HP+7" }],
+      stats: { ATKP: { origin: 100 } },
+      resources: { HP: { origin: 50 } },
+    });
+    assert.equal(buffEval(hpOnly, "stats.ATKP.max"), 100);
+    assert.equal(buffEval(hpOnly, "resources.HP.max"), 57);
+  });
+
+  it("多来源合并 + groupBy 分类：不可叠加组取绝对值最大，独立乘区各自连乘", () => {
+    const instance = buffInstance({
+      equipments: {
+        head: [
+          { effects: "ATK+3", category: "potion" },
+          { effects: "ATK+1", category: "potion" },
+        ],
+      },
+      skills: [
+        { effects: "ATK+20%", category: "aura" },
+        { effects: "ATK+50%", category: "aura" },
+      ],
+      abilities: { ATK: { origin: 100 } },
+    });
+    // 不可叠加组 flat 取 +3；独立乘区 indep:aura = +20% +50% → (100 + 3) * 1.7
+    assert.equal(buffEval(instance, "abilities.ATK.max"), 175.1);
+  });
+
+  it("嵌套 Map effects[*].effect + groupBy：同槽位两件装备的不同 group 词条分别按可叠/不可叠/独立乘区结算", () => {
+    const registry = parseEffectsRegistry({
+      patterns: { buff: { regex: BUFF_MOD } },
+      groups: {
+        附魔: { stackable: false },
+        祝福: { independentMultiplier: true },
+      },
+    });
+    const template = parseVarsTemplate(
+      {
+        world: { children: {} },
+        character: {
+          children: {
+            attachtags: "string_list",
+            tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+            equipments: { children: { head: { array: { type: "item" } } } },
+            stats: { map: { type: "statBlock", keys: ["ATKP"] } },
+          },
+        },
+        types: {
+          effect: { children: { effect: "string", group: "string" } },
+          item: { children: { name: "string", effects: { map: { type: "effect" } } } },
+          statBlock: {
+            children: {
+              origin: "number",
+              max: {
+                valueType: "number",
+                formula: {
+                  op: "get_buffs",
+                  base: "origin",
+                  sources: [{ path: "equipments.head[*].effects[*].effect", groupBy: "group" }],
+                },
+              },
+            },
+          },
+        },
+      },
+      registry,
+    );
+    const decl = template.resolve("character", "stats.ATKP.max") as TerminalDecl;
+    assert.equal(decl.formula?.kind, "get_buffs");
+    if (decl.formula?.kind === "get_buffs") {
+      assert.deepEqual(decl.formula.buffs.sources, [
+        { path: "equipments.head[*].effects[*].effect", group: "other", groupBy: "group" },
+      ]);
+    }
+
+    const instance = normalizeInstance(
+      {
+        equipments: {
+          head: [
+            {
+              name: "剑",
+              effects: {
+                锋锐: { effect: "ATKP+10", group: "附魔" },
+                祝福一: { effect: "ATKP+20%", group: "祝福" },
+                常驻一: { effect: "ATKP+2" },
+              },
+            },
+            {
+              name: "盾",
+              effects: {
+                钝击: { effect: "ATKP+4", group: "附魔" },
+                祝福二: { effect: "ATKP+50%", group: "祝福" },
+                常驻二: { effect: "ATKP+3" },
+              },
+            },
+          ],
+        },
+        stats: { ATKP: { origin: 100 } },
+      },
+      template.character,
+      "C0",
+    ) as InstanceNode;
+    const target = buildRootDerivedPlan(template.character, instance).find(
+      (item) => item.path === "stats.ATKP.max",
+    );
+    assert.ok(target !== undefined);
+    // 附魔（不可叠加）flat 取绝对值最大 = 10（10 与 4，求和会是 14）；
+    // 祝福（独立乘区）percent 组内可叠 = 20% + 50% = 70%，作为单一乘区 ×1.7（分开乘会是 ×1.2×1.5）；
+    // 无 group 词条归 other（可叠）flat = 2 + 3 = 5。
+    assert.equal(evalDerivedTarget(target, template.character, instance), 195.5);
+  });
+
+  it("编译产物：pattern 缺省 buff、sources 保留 group/groupBy/groupPrefix、target 省略", () => {
+    const plainMax = BUFF_TEMPLATE.resolve("character", "stats.ATKP.max") as TerminalDecl;
+    const plainFormula = plainMax.formula;
+    assert.equal(plainFormula?.kind, "get_buffs");
+    if (plainFormula?.kind === "get_buffs") {
+      assert.equal(plainFormula.buffs.base, "origin");
+      assert.equal(plainFormula.buffs.pattern, "buff");
+      assert.equal(plainFormula.buffs.target, undefined);
+      assert.equal(plainFormula.buffs.matcher.global, true);
+    }
+
+    const categorized = BUFF_TEMPLATE.resolve("character", "abilities.ATK.max") as TerminalDecl;
+    const categorizedFormula = categorized.formula;
+    assert.equal(categorizedFormula?.kind, "get_buffs");
+    if (categorizedFormula?.kind === "get_buffs") {
+      assert.deepEqual(categorizedFormula.buffs.sources, [
+        { path: "equipments.head[*].effects", group: "other", groupBy: "category", groupPrefix: "no" },
+        { path: "skills[*].effects", group: "other", groupBy: "category", groupPrefix: "indep" },
+      ]);
+    }
+  });
+
+  it("依赖图：get_buffs 的 source（含 groupBy）∪ base 进 deps，根级下游按拓扑序求值", () => {
+    const plan = buildDerivedPlan(BUFF_TEMPLATE.character);
+    assert.deepEqual(plan.deps["stats.*.max"], [
+      "equipments.head.*.effects",
+      "skills.*.effects",
+      "origin",
+    ]);
+    assert.deepEqual(plan.deps["resources.*.max"], [
+      "equipments.head.*.effects",
+      "skills.*.effects",
+      "origin",
+    ]);
+    assert.deepEqual(plan.deps["abilities.*.max"], [
+      "equipments.head.*.effects",
+      "equipments.head.*.category",
+      "skills.*.effects",
+      "skills.*.category",
+      "origin",
+    ]);
+    assert.deepEqual(plan.deps["summary"], ["stats.ATKP.max", "resources.HP.max"]);
+    assert.ok(plan.order.indexOf("stats.*.max") < plan.order.indexOf("summary"));
+
+    const before = buffInstance({
+      equipments: { head: [{ effects: "ATKP+10" }] },
+      skills: [],
+      stats: { ATKP: { origin: 100 } },
+      resources: { HP: { origin: 50 } },
+    });
+    const after = buffInstance({
+      equipments: { head: [{ effects: "ATKP+40" }] },
+      skills: [],
+      stats: { ATKP: { origin: 100 } },
+      resources: { HP: { origin: 50 } },
+    });
+    assert.equal(buffEval(before, "stats.ATKP.max"), 110);
+    assert.equal(buffEval(after, "stats.ATKP.max"), 140);
+
+    const paths = buildRootDerivedPlan(BUFF_TEMPLATE.character, before).map((t) => t.path);
+    assert.ok(paths.indexOf("stats.ATKP.max") < paths.indexOf("summary"));
+  });
+
+  it("base 有声明无实例：跳过重算返回 undefined（不报错）", () => {
+    const missing = buffInstance({ stats: { ATKP: {} } });
+    assert.equal(buffEval(missing, "stats.ATKP.max"), undefined);
+    // origin 存在时正常求值
+    const present = buffInstance({ stats: { ATKP: { origin: 10 } } });
+    assert.equal(buffEval(present, "stats.ATKP.max"), 10);
+  });
+
+  it("显式 target 挂在根级普通 number 末端（非 map）合法并正确求值", () => {
+    const tpl = parseVarsTemplate(
+      {
+        world: {
+          children: {
+            base: "number",
+            effects: { array: { children: { text: "string" } } },
+            total: {
+              valueType: "number",
+              formula: { op: "get_buffs", base: "base", sources: ["effects[*].text"], target: "ATK" },
+            },
+          },
+        },
+        character: CHARACTER,
+      },
+      BUFF_REGISTRY,
+    );
+    const instance = normalizeInstance(
+      { base: 100, effects: [{ text: "ATK+10" }, { text: "OTHER+5" }, { text: "ATK+20%" }] },
+      tpl.world,
+      "w",
+    ) as InstanceNode;
+    const decl = tpl.resolve("world", "total") as TerminalDecl;
+    const formula = decl.formula;
+    assert.equal(formula?.kind, "get_buffs");
+    if (formula?.kind === "get_buffs") assert.equal(formula.buffs.target, "ATK");
+    const expected = (100 + 10) * 1.2;
+    assert.equal(
+      evalDerived(decl, instance, {
+        resolve: (p) => readTerminal(instance, tpl.world, p, "value"),
+        declRoot: tpl.world,
+      }),
+      expected,
+    );
+    const target = buildRootDerivedPlan(tpl.world, instance).find((t) => t.path === "total");
+    assert.ok(target !== undefined);
+    assert.equal(evalDerivedTarget(target, tpl.world, instance), expected);
+  });
+
+  it("校验拒绝：非 number 末端 / 缺注册表 / 未知 pattern / 非 map 省略 target", () => {
+    assert.throws(
+      () =>
+        parseVarsTemplate(
+          {
+            world: {
+              children: {
+                base: "number",
+                note: "string",
+                label: {
+                  valueType: "string",
+                  formula: { op: "get_buffs", base: "base", sources: ["note"], target: "ATK" },
+                },
+              },
+            },
+            character: CHARACTER,
+          },
+          BUFF_REGISTRY,
+        ),
+      /get_buffs 只能挂在 number 末端（world\.label 为 string）/,
+    );
+
+    const buffWorld = (formula: unknown): unknown => ({
+      world: {
+        children: {
+          base: "number",
+          effects: { array: { children: { text: "string" } } },
+          target: { valueType: "number", formula },
+        },
+      },
+      character: CHARACTER,
+    });
+    const valid = { op: "get_buffs", base: "base", sources: ["effects[*].text"], target: "ATK" };
+    assert.throws(() => parseVarsTemplate(buffWorld(valid)), /get_buffs 需要 effects 注册表/);
+    assert.throws(
+      () => parseVarsTemplate(buffWorld({ ...valid, pattern: "nope" }), BUFF_REGISTRY),
+      /未注册的 pattern "nope"/,
+    );
+    assert.throws(
+      () =>
+        parseVarsTemplate(
+          buffWorld({ op: "get_buffs", base: "base", sources: ["effects[*].text"] }),
+          BUFF_REGISTRY,
+        ),
+      /省略 target 时只能声明在 map 元素结构内（world\.target）/,
+    );
+  });
+
+  it("校验拒绝：types 内 sources 挂载后按属主根解析（不存在 / 非 string / 只存在于元素内）", () => {
+    const typeTemplate = (type: unknown): unknown => ({
+      world: { children: {} },
+      character: {
+        children: {
+          attachtags: "string_list",
+          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+          equipments: { children: { head: { array: { children: { effects: "string" } } } } },
+          stats: { map: { type: "badBlock", keys: ["ATKP"] } },
+          amount: "number",
+          note: "string",
+        },
+      },
+      types: { badBlock: type },
+    });
+    const block = (formula: unknown): unknown => ({
+      children: {
+        origin: "number",
+        effects: "string",
+        max: { valueType: "number", formula },
+      },
+    });
+    assert.throws(
+      () =>
+        parseVarsTemplate(
+          typeTemplate(block({ op: "get_buffs", base: "origin", sources: ["nope[*].text"] })),
+          BUFF_REGISTRY,
+        ),
+      /不可解析/,
+    );
+    assert.throws(
+      () =>
+        parseVarsTemplate(
+          typeTemplate(block({ op: "get_buffs", base: "origin", sources: ["amount"] })),
+          BUFF_REGISTRY,
+        ),
+      /必须解析到 string 末端/,
+    );
+    // 元素内存在的 origin 在属主根上不存在：sources 固定按属主根解析
+    assert.throws(
+      () =>
+        parseVarsTemplate(
+          typeTemplate(block({ op: "get_buffs", base: "origin", sources: ["origin"] })),
+          BUFF_REGISTRY,
+        ),
+      /不可解析/,
+    );
+  });
+
+  it("校验拒绝：base 解析不到元素内 number 末端 / sources 空数组或带根前缀", () => {
+    const typeTemplate = (type: unknown): unknown => ({
+      world: { children: {} },
+      character: {
+        children: {
+          attachtags: "string_list",
+          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+          equipments: { children: { head: { array: { children: { effects: "string" } } } } },
+          stats: { map: { type: "badBlock", keys: ["ATKP"] } },
+        },
+      },
+      types: { badBlock: type },
+    });
+    const block = (formula: unknown): unknown => ({
+      children: { origin: "number", effects: "string", max: { valueType: "number", formula } },
+    });
+    assert.throws(
+      () =>
+        parseVarsTemplate(
+          typeTemplate(block({ op: "get_buffs", base: "effects", sources: ["equipments.head[*].effects"] })),
+          BUFF_REGISTRY,
+        ),
+      /base "effects" 必须解析到 number 末端/,
+    );
+    assert.throws(
+      () =>
+        parseVarsTemplate(
+          typeTemplate(block({ op: "get_buffs", base: "missing", sources: ["equipments.head[*].effects"] })),
+          BUFF_REGISTRY,
+        ),
+      /不可解析/,
+    );
+
+    const buffWorld = (formula: unknown): unknown => ({
+      world: {
+        children: {
+          base: "number",
+          effects: { array: { children: { text: "string" } } },
+          target: { valueType: "number", formula },
+        },
+      },
+      character: CHARACTER,
+    });
+    assert.throws(() =>
+      parseVarsTemplate(
+        buffWorld({ op: "get_buffs", base: "base", sources: [], target: "ATK" }),
+        BUFF_REGISTRY,
+      ),
+    );
+    assert.throws(
+      () =>
+        parseVarsTemplate(
+          buffWorld({
+            op: "get_buffs",
+            base: "base",
+            sources: ["characters.stats.ATKP.max"],
+            target: "ATK",
+          }),
+          BUFF_REGISTRY,
+        ),
+      /必须是同根相对路径/,
+    );
+    assert.throws(
+      () =>
+        parseVarsTemplate(
+          buffWorld({ op: "get_buffs", base: "world.base", sources: ["effects[*].text"], target: "ATK" }),
+          BUFF_REGISTRY,
+        ),
+      /必须是同根相对路径/,
+    );
+  });
+
+  it("实例外壳携带 get_buffs = 拒装（实例校验无注册表上下文）", () => {
+    assert.throws(
+      () =>
+        normalizeInstance(
+          {
+            stats: {
+              ATKP: {
+                max: {
+                  value: 1,
+                  formula: { op: "get_buffs", base: "origin", sources: ["equipments.head[*].effects"] },
+                },
+              },
+            },
+          },
+          BUFF_TEMPLATE.character,
+          "c",
+        ),
+      /get_buffs 需要 effects 注册表/,
+    );
+  });
+
+  it("targetsUseTimeDependencies：get_buffs 的 sources / base 命中 time.* 即真", () => {
+    const buffFormula = (base: string, sources: ScanSource[]): FormulaDecl => ({
+      kind: "get_buffs",
+      buffs: {
+        base,
+        sources,
+        pattern: "buff",
+        target: "ATK",
+        matcher: BUFF_REGISTRY.patterns["buff"]!.matcher,
+        groupPolicies: BUFF_REGISTRY.groups,
+      },
+    });
+    assert.equal(
+      targetsUseTimeDependencies([
+        { path: "x", formula: buffFormula("origin", [{ path: "time.effects", group: "other" }]) },
+      ]),
+      true,
+    );
+    assert.equal(
+      targetsUseTimeDependencies([
+        { path: "x", formula: buffFormula("time.h", [{ path: "effects", group: "other" }]) },
+      ]),
+      true,
+    );
+    assert.equal(
+      targetsUseTimeDependencies([
+        { path: "x", formula: buffFormula("origin", [{ path: "effects", group: "other" }]) },
+      ]),
+      false,
+    );
   });
 });

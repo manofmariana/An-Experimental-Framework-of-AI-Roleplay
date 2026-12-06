@@ -39,7 +39,7 @@
     {
       "key": "tail",
       "role": "user",
-      "content": "时间：{{time}}\n\n# 变量结构（deltas 只能写下列路径；不在列表中的量对你不可见，也不要臆测）\ncharacters.{cid}.stats.{属性}.current：number（运行值；上限与基础值由程序结算，不直接写）\ncharacters.{cid}.attachtags：string_list\ncharacters.{cid}.exp：number（当前等级内经验；GM 只授予经验，溢出升级与发点由程序处理）\ncharacters.{cid}.items[*].{name,count,describe,effects}\ncharacters.{cid}.equipments.{head,torso,hands,legs,foot}[*]\ncharacters.{cid}.location：{name, level}（可写：整体 = 替换）\nworld.actions[*]：机械动作目录\n\n# 全部角色面板（上限/当前）\n{{gm_panel}}\n\n# 全部角色物品\n{{character_items}}\n\n# 全部角色关系\n{{character_relations}}\n\n# 机械动作目录\n{{action_catalog}}\n\n# 各角色剩余时间\n{{timers}}\n\n# 良恶程度判定（机械判定结果；本轮裁决的事件走向与烈度应与此一致）\n{{fortune}}\n\n# 角色言行（你撰写摘要的全部内容来源）\n{{current_scene}}\n\n只输出裁决 JSON（各字段含义见裁决协议；事件中人物一律 @CID，禁止真名）："
+      "content": "时间：{{time}}\n\n# 变量结构（deltas 只能写下列路径；不在列表中的量对你不可见，也不要臆测）\ncharacters.{cid}.resources.{HP,MP}.{max,current}：number（运行值 current 可写；上限由程序从动结算，不直接写）\ncharacters.{cid}.stats.{ATKP,ATKM,DEFP,DEFM,PENP,PENM}.{origin,current}：number（基础/当前；当前值由程序从动结算，不直接写）\ncharacters.{cid}.attachtags：string_list\ncharacters.{cid}.exp：number（当前等级内经验；GM 只授予经验，溢出升级与发点由程序处理）\ncharacters.{cid}.items[*].{name,count,describe,effects}（effects 为映射：<效果名>.{effect, group}；group 为叙事分类名，可省略）\ncharacters.{cid}.equipments.{head,torso,hands,legs,foot}[*]\ncharacters.{cid}.location：{name, level}（可写：整体 = 替换）\nworld.actions[*]：机械动作目录\n\n# 全部角色面板（上限/当前）\n{{gm_panel}}\n\n# 全部角色物品\n{{character_items}}\n\n# 全部角色关系\n{{character_relations}}\n\n# 机械动作目录\n{{action_catalog}}\n\n# 各角色剩余时间\n{{timers}}\n\n# 良恶程度判定（机械判定结果；本轮裁决的事件走向与烈度应与此一致）\n{{fortune}}\n\n# 角色言行（你撰写摘要的全部内容来源）\n{{current_scene}}\n\n只输出裁决 JSON（各字段含义见裁决协议；事件中人物一律 @CID，禁止真名）："
     },
     {
       "key": "god_directive",

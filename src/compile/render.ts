@@ -15,8 +15,9 @@
  *   共享、[*] 差异点产生子循环，轴序 = 首次出现序）。逐实例：pass 模板全部路径调用逐
  *   末端过 evaluateTagFilter → 全部放行 = 放行侧、任一不放行 = 不放行侧；分支键 =
  *   pass+fail 两缺省模板全部路径的 matched 并集（排序去重）精确匹配，未命中走该侧
- *   缺省模板；渲染选中模板时不放行路径给空串。首位轴实例间按 separator、更深轴按
- *   merge（缺省 = separator）拼接。events 根的 string 末端值过 host.renderIdentity
+ *   缺省模板；渲染选中模板时不放行路径给空串。map 遍历轴上的 `[*].key` 输出当前动态
+ *   键名（与同段其余路径共用实例，不参与 TAG 过滤）。首位轴实例间按 separator、更深轴
+ *   按 merge（缺省 = separator）拼接。events 根的 string 末端值过 host.renderIdentity
  *   身份替换后处理（cid 模式；GM 该模式 = @ID 原文；条目段 identity:false 同样关闭）
  *   ——事件注入文本写入时定型，
  *   读取侧只有这一层后处理；其余根（lores/characters/world）的值不做身份替换。
@@ -372,16 +373,25 @@ interface PathResult extends FilterResult {
 }
 
 function resolvePathResult(chain: RoutingChain, binding: Record<string, string>, view: VarsView): PathResult {
-  const inst = walkInstance(view, chain.root, concreteSegs(chain.segs, chain.root, binding));
-  if (!isTerminalInstance(inst)) {
-    return { status: "pass", content: null, matched: [], terminal: undefined };
+  const concrete = concreteSegs(chain.segs, chain.root, binding);
+  const inst = walkInstance(view, chain.root, concrete);
+  if (isTerminalInstance(inst)) {
+    const result = evaluateTagFilter(
+      { content: chain.tagsSelector ? inst.tags : inst.value, tags: inst.tags },
+      view.filter.scope,
+      view.filter.registry,
+    );
+    return { ...result, terminal: result.status === "pass" ? result.content : undefined };
   }
-  const result = evaluateTagFilter(
-    { content: chain.tagsSelector ? inst.tags : inst.value, tags: inst.tags },
-    view.filter.scope,
-    view.filter.registry,
-  );
-  return { ...result, terminal: result.status === "pass" ? result.content : undefined };
+  // `[*].key` = map 遍历轴的动态键名：父实例（该键的元素）存在即输出键名，不参与 TAG 过滤
+  if (!chain.tagsSelector && chain.raw.endsWith("[*].key") && concrete.length >= 2) {
+    const parentInst = walkInstance(view, chain.root, concrete.slice(0, -1));
+    if (parentInst !== undefined) {
+      const mapKey = concrete[concrete.length - 2]!;
+      return { status: "pass", content: mapKey, matched: [], terminal: mapKey };
+    }
+  }
+  return { status: "pass", content: null, matched: [], terminal: undefined };
 }
 
 /** 末端值 → 注入文本（string 原样；number/boolean String()；string_list/tag_list 顿号连接取 name）。 */

@@ -14,6 +14,22 @@
  * 纯 ESM：el/sendCommand/appendLine 注入，import 期零副作用。
  */
 
+/**
+ * 技能效果展示文本：string 原样；键值映射按「效果名（分组）：效果」以「；」拼接，
+ * 分组缺省或空白时省略括号；其余形态（含空映射）为空串。
+ */
+function formatEffectsText(effects) {
+  if (typeof effects === "string") return effects;
+  if (effects === null || typeof effects !== "object" || Array.isArray(effects)) return "";
+  const parts = [];
+  for (const [name, entry] of Object.entries(effects)) {
+    if (entry === null || typeof entry !== "object" || typeof entry.effect !== "string") continue;
+    const group = typeof entry.group === "string" ? entry.group.trim() : "";
+    parts.push(group === "" ? `${name}：${entry.effect}` : `${name}（${group}）：${entry.effect}`);
+  }
+  return parts.join("；");
+}
+
 /** 单轮候选列表（历史只读面板与在途窗口共用）。 */
 export function renderSkillOptions(el, options, chosen, onPick) {
   const list = el("div", "skill-options");
@@ -25,7 +41,8 @@ export function renderSkillOptions(el, options, chosen, onPick) {
     if (option.action !== undefined) head.appendChild(el("span", "skill-option-action", `动作：${option.action}`));
     card.appendChild(head);
     card.appendChild(el("div", "skill-option-desc", option.describe || "（无描述）"));
-    if (option.effects) card.appendChild(el("div", "skill-option-effects", option.effects));
+    const effectsText = formatEffectsText(option.effects);
+    if (effectsText) card.appendChild(el("div", "skill-option-effects", effectsText));
     if (typeof onPick === "function") {
       const btn = el("button", "act skill-pick of-btn of-btn--sm", chosen === option.name ? "已选" : "选择");
       btn.disabled = chosen !== null && chosen !== undefined;

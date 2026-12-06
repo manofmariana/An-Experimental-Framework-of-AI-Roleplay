@@ -603,3 +603,88 @@ describe("从动级联：求值作用域 = 投影树 + 只读 time（系统字�
     assert.ok(!changes.some((c) => c.path.startsWith("characters.")), "changes 不含任何角色路径");
   });
 });
+
+// ---------------------------------------------------------------------------
+// 键值映射（map）：会话级写入 / 动态键自动物化 / 元素内从动级联 / 回溯
+// ---------------------------------------------------------------------------
+
+const MAP_WORLD_ID = `w-map-${process.pid}`;
+
+/** 会话级映射模板：resources 开放动态键（元素 = origin / max 从动）。 */
+const MAP_SESSION_TEMPLATE_RAW = {
+  world: { children: {} },
+  character: {
+    children: {
+      attachtags: "string_list",
+      tags: {
+        valueType: "string_list",
+        formula: {
+          op: "union",
+          terms: [{ attach: [] as string[] }, { sys: "cid" }, { sys: "location" }, { sys: "channel" }],
+        },
+      },
+      resources: { map: { type: "resource" } },
+      actions: { array: { type: "action" } },
+    },
+  },
+  types: {
+    action: { children: ACTION_TYPE_CHILDREN },
+    resource: {
+      children: {
+        origin: "number",
+        max: { valueType: "number", formula: { expr: "origin", binds: { origin: "origin" } } },
+      },
+    },
+  },
+};
+
+h.setupWorld(
+  MAP_WORLD_ID,
+  [
+    { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
+    {
+      id: "C1001",
+      name: "甲",
+      location: "loc_A",
+      timer: 0,
+      vars: { resources: { HP: { origin: 100 } } },
+    },
+  ],
+  { varsTemplate: MAP_SESSION_TEMPLATE_RAW },
+);
+
+describe("键值映射：动态键自动物化、元素内从动级联与回溯", () => {
+  it("装配期物化已有动态键的从动末端；GM delta 写新动态键自动建容器并按元素结构级联", async () => {
+    const runId = `run-map-${process.pid}`;
+    const session = h.makeSession(runId, MAP_WORLD_ID, {
+      dice: [5, 20, ...Array<number>(40).fill(50)],
+      gmIntervalCycles: 1,
+      gm: [gmSkip([{ path: "characters.C1001.resources.MP.origin", op: "=", value: 50 }])],
+    });
+    session.setPauseOptions(PAUSE_AFTER_GM);
+    const resourcesOf = (): Record<string, Record<string, unknown>> =>
+      varsOf(session, "C1001")["resources"] as Record<string, Record<string, unknown>>;
+
+    // 装配初算：HP 元素内的从动末端 max 已物化为 100
+    assert.equal(valueOf(resourcesOf()["HP"]?.["max"]), 100);
+
+    await runGmStep(session);
+    assert.equal(valueOf(resourcesOf()["MP"]?.["origin"]), 50, "未存在的动态键自动物化");
+    assert.equal(valueOf(resourcesOf()["MP"]?.["max"]), 50, "该键下的元素从动独立级联");
+    assert.equal(valueOf(resourcesOf()["HP"]?.["max"]), 100, "别的动态键不受影响");
+    const effects = currentEffects(runId);
+    assert.ok(
+      effects.find((c) => c.path === "characters.C1001.resources.MP.origin"),
+      "写入产生 VarChange",
+    );
+    assert.ok(
+      effects.find((c) => c.path === "characters.C1001.resources.MP.max"),
+      "元素从动级联产生 VarChange",
+    );
+
+    // 回溯该 GM 步：整个动态键随 before_exists=false 的变更删除
+    session.rollbackTo(2);
+    assert.equal(resourcesOf()["MP"], undefined, "回溯删除新增动态键");
+    assert.equal(valueOf(resourcesOf()["HP"]?.["origin"]), 100, "既有动态键保留");
+  });
+});

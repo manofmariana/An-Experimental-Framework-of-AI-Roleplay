@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  extractPathCalls,
   parsePlaceholders,
   validatePlaceholders,
   type PlaceholderCatalog,
@@ -503,5 +504,240 @@ describe("落盘四根同构：events/lores 路由与逐末端过滤", () => {
     // {events[*].content.tags} 选择子与 location/t 末端合法
     check(catalogOf([entry("{events[*].content.tags}")]));
     check(catalogOf([entry("{events[*].location} {events[*].t}")]));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 键值映射（map）与末端 number_list：精确键路径 / [*] 遍历渲染
+// ---------------------------------------------------------------------------
+
+/** 映射模板：resources 开放动态键（元素 = current number / note string），world.nums = number_list。 */
+const MAP_TEMPLATE: VarsTemplate = parseVarsTemplate({
+  world: { children: { nums: "number_list" } },
+  character: {
+    children: {
+      attachtags: "string_list",
+      tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+      resources: { map: { type: "resource" } },
+    },
+  },
+  types: { resource: { children: { current: "number", note: "string" } } },
+});
+
+const MAP_WORLD: unknown = { nums: { value: [1, 2, 3], tags: [] } };
+
+/** 实例：C1 三资源（MP 无 note），C2 一资源；键序 = 对象属性序。 */
+const MAP_CHARS: Record<string, unknown> = {
+  C1: {
+    attachtags: { value: [], tags: [] },
+    resources: {
+      HP: { current: { value: 100, tags: [] }, note: { value: "血", tags: [] } },
+      MP: { current: { value: 50, tags: [] } },
+      SP: { current: { value: 80, tags: [] }, note: { value: "体", tags: [] } },
+    },
+  },
+  C2: {
+    attachtags: { value: [], tags: [] },
+    resources: { HP: { current: { value: 10, tags: [] } } },
+  },
+};
+
+const MAP_HOST: RenderHost = {
+  reader: { kind: "character", cid: "C1" },
+  readerLabel: "测试者",
+  entries: () => [],
+  vars: () => ({
+    template: MAP_TEMPLATE,
+    world: MAP_WORLD,
+    characters: MAP_CHARS,
+    events: [],
+    lores: [],
+    filter: { scope: { tags: new Set<string>(), omniscienceWeight: 0 }, registry: REGISTRY },
+  }),
+  renderIdentity: (text) => text,
+};
+
+function mapCatalog(pass: string, extra?: Record<string, unknown>): PlaceholderCatalog {
+  return catalogOf([entry(pass, extra)]);
+}
+
+function checkMap(catalog: PlaceholderCatalog): void {
+  validatePlaceholders(catalog, { template: MAP_TEMPLATE, registry: REGISTRY });
+}
+
+// ---------------------------------------------------------------------------
+// 路径调用词法：Unicode 键名与 JSON 误捕防护
+// ---------------------------------------------------------------------------
+
+describe("路径调用词法", () => {
+  it("识别中文/连字符键名；JSON 示例不误捕", () => {
+    assert.deepEqual(extractPathCalls("{characters[*].stats.生命.current}"), ["characters[*].stats.生命.current"]);
+    assert.deepEqual(extractPathCalls("{characters[*].items[*].effects.毒-弱.effect}"), [
+      "characters[*].items[*].effects.毒-弱.effect",
+    ]);
+    assert.deepEqual(extractPathCalls('{"name": "林", "nested": {"a": 1}, "items": [1, 2]}'), []);
+    assert.deepEqual(extractPathCalls("{a:1} { a }"), []);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 键值映射（map）的 .key 选择子：取 [*] 遍历轴的动态键名
+// ---------------------------------------------------------------------------
+
+/** `.key` 模板：items 数组 → effects 开放 map；stats 开放 map；world.periods 元素含真实 key 字段。 */
+const KEY_TEMPLATE: VarsTemplate = parseVarsTemplate({
+  world: { children: { periods: { array: { children: { key: "string", from: "number" } } } } },
+  character: {
+    children: {
+      attachtags: "string_list",
+      tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+      items: { array: { children: { name: "string", effects: { map: { type: "effect" } } } } },
+      stats: { map: { type: "stat" } },
+    },
+  },
+  types: {
+    effect: { children: { effect: "string", stacks: "number" } },
+    stat: { children: { current: "number" } },
+  },
+});
+
+const KEY_WORLD: unknown = {
+  periods: [{ key: { value: "晨", tags: [] }, from: { value: 5, tags: [] } }],
+};
+
+/** 实例：C1 一件装备两种效果（毒-弱 的 effect 挂「秘密」）；stats 键 = 中文；C2 空 map。 */
+const KEY_CHARS: Record<string, unknown> = {
+  C1: {
+    attachtags: { value: [], tags: [] },
+    items: [
+      {
+        name: { value: "剑", tags: [] },
+        effects: {
+          "毒-弱": { effect: { value: "中毒", tags: [{ name: "秘密", level: 1 }] }, stacks: { value: 2, tags: [] } },
+          灼烧: { effect: { value: "灼烧", tags: [] }, stacks: { value: 1, tags: [] } },
+        },
+      },
+    ],
+    stats: { 生命: { current: { value: 100, tags: [] } }, 法力: { current: { value: 50, tags: [] } } },
+  },
+  C2: { attachtags: { value: [], tags: [] }, items: [], stats: {} },
+};
+
+function keyHost(readerTags: string[] = []): RenderHost {
+  return {
+    reader: { kind: "character", cid: "C1" },
+    readerLabel: "测试者",
+    entries: () => [],
+    vars: () => ({
+      template: KEY_TEMPLATE,
+      world: KEY_WORLD,
+      characters: KEY_CHARS,
+      events: [],
+      lores: [],
+      filter: { scope: { tags: new Set(readerTags), omniscienceWeight: 0 }, registry: REGISTRY },
+    }),
+    renderIdentity: (text) => text,
+  };
+}
+
+function checkKey(catalog: PlaceholderCatalog): void {
+  validatePlaceholders(catalog, { template: KEY_TEMPLATE, registry: REGISTRY });
+}
+
+describe("键值映射 .key 选择子：取 [*] 遍历轴的动态键名", () => {
+  const KEY = "{characters[*].items[*].effects[*].key}";
+  const EFFECT = "{characters[*].items[*].effects[*].effect}";
+
+  it("与同 map 的 [*].effect 同轴：键名与末端值逐实例成对输出", () => {
+    const catalog = mapCatalog(`${KEY}：${EFFECT}`);
+    checkKey(catalog);
+    assert.equal(render(catalog, keyHost(["秘密"])), "毒-弱：中毒\n灼烧：灼烧");
+    // 更深轴 merge 自定义：同一遍历树下的键名与值共用实例
+    const merged = mapCatalog(`${KEY}：${EFFECT}`, { separator: "/", merge: "," });
+    assert.equal(render(merged, keyHost(["秘密"])), "毒-弱：中毒,灼烧：灼烧");
+  });
+
+  it("TAG 过滤失败整条落不放行侧：.key 与同轴路径同实例判定", () => {
+    const catalog = mapCatalog(`${KEY}：${EFFECT}`, { fail: { template: `？（${KEY}）` } });
+    // 不持「秘密」：毒-弱 的 effect 不放行 → 该实例走 fail 侧；灼烧 无 TAG 照常放行
+    assert.equal(render(catalog, keyHost()), "？（毒-弱）\n灼烧：灼烧");
+  });
+
+  it("空 map / 键实例缺失：.key 产出空串（空模块丢弃）", () => {
+    assert.equal(render(mapCatalog("{characters.C2.stats[*].key}"), keyHost()), "");
+    assert.equal(render(mapCatalog("{characters.C9.stats[*].key}"), keyHost()), "");
+  });
+
+  it("静态 Unicode map 键名（中文与连字符）可直接寻址", () => {
+    assert.equal(render(mapCatalog("{characters[*].stats.生命.current}"), keyHost()), "100");
+    assert.equal(render(mapCatalog("{characters[*].items[*].effects.毒-弱.effect}"), keyHost(["秘密"])), "中毒");
+  });
+
+  it("元素真实声明 key 末端时按常规末端字段读取（不是动态键名）", () => {
+    assert.equal(render(mapCatalog("{world.periods[*].key}"), keyHost()), "晨");
+  });
+
+  it("机检：map 的 [*].key 接受（含多层嵌套），与同轴 .effect 兼容；静态中文键接受", () => {
+    for (const path of [
+      "{characters[*].items[*].effects[*].key}",
+      "{characters[*].stats[*].key}",
+      "{characters[*].items[*].effects.毒-弱.effect}",
+      "{characters[*].stats.生命.current}",
+      "{world.periods[*].key}",
+    ]) {
+      checkKey(mapCatalog(path));
+    }
+    checkKey(mapCatalog(`${KEY}：${EFFECT}`));
+  });
+
+  it("机检：array 上的 [*].key 拒绝（元素无 key 字段）", () => {
+    assert.throws(() => checkKey(mapCatalog("{characters[*].items[*].key}")), /只能用于键值映射/);
+  });
+
+  it("机检：.key 不是末端外壳，不能附加 .tags", () => {
+    assert.throws(() => checkKey(mapCatalog("{characters[*].items[*].effects[*].key.tags}")), /选择子/);
+  });
+});
+
+describe("键值映射：精确键与 [*] 遍历渲染", () => {
+  it("精确动态键路径取末端值；键不存在 = 放行侧空内容", () => {
+    assert.equal(render(mapCatalog("{characters.C1.resources.HP.current}"), MAP_HOST), "100");
+    assert.equal(render(mapCatalog("{characters.C1.resources.HP.note}"), MAP_HOST), "血");
+    // MP 无 note 实例：放行侧空内容 → 空渲染整条丢弃
+    assert.equal(render(mapCatalog("{characters.C1.resources.MP.note}"), MAP_HOST), "");
+    assert.equal(render(mapCatalog("{characters.C9.resources.HP.current}"), MAP_HOST), "");
+  });
+
+  it("[*] 遍历动态键：外层 separator、内层 merge，键序 = Object.keys 顺序", () => {
+    assert.equal(
+      render(mapCatalog("{characters[*].resources[*].current}"), MAP_HOST),
+      "100\n50\n80\n10",
+    );
+    // 缺失键的实例整条丢弃（与数组元素同口径）
+    assert.equal(render(mapCatalog("{characters[*].resources[*].note}"), MAP_HOST), "血\n体");
+    // 更深轴 merge 自定义
+    assert.equal(
+      render(mapCatalog("{characters[*].resources[*].current}", { separator: "/", merge: "," }), MAP_HOST),
+      "100,50,80/10",
+    );
+  });
+
+  it("映射层与末端同段混用：同轴多路径一次遍历逐实例取多值", () => {
+    assert.equal(
+      render(mapCatalog("{characters.C1.resources.HP.current}/{characters.C1.resources.HP.note}"), MAP_HOST),
+      "100/血",
+    );
+  });
+
+  it("number_list 末端渲染为顿号连接的数值序列", () => {
+    assert.equal(render(mapCatalog("{world.nums}"), MAP_HOST), "1、2、3");
+  });
+
+  it("机检：精确键与 [*] 路径放行；映射节点本身不是末端 = 拒绝", () => {
+    assert.doesNotThrow(() => checkMap(mapCatalog("{characters.C1.resources.HP.current}")));
+    assert.doesNotThrow(() => checkMap(mapCatalog("{characters[*].resources[*].current}")));
+    assert.doesNotThrow(() => checkMap(mapCatalog("{world.nums}")));
+    const invalid = mapCatalog("{characters.C1.resources}");
+    assert.throws(() => checkMap(invalid), /必须解析到末端（当前为容器\/数组\/键值映射）/);
   });
 });

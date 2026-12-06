@@ -7,7 +7,9 @@
  * 集合，子树按项内 paths 顺序）；sys 项 = 属主角色系统字段，直接从求值作用域的投影
  * 实例取值：cid → [cid]、location → [当前地点名]、channel → 无频道时 [] 否则
  * [频道号字符串]、upgradable → level.current > level.upgraded 时并入升级入口 TAG、
- * has_bonus → bonus > 0 时并入余额播报 TAG）。
+ * has_bonus → bonus > 0 时并入余额播报 TAG）；get_buffs = 数值聚合算子（按效果规则
+ * 扫描 sources 词条，复用 scan 求值：base + Σflat 后按普通/独立乘区聚合；target 省略
+ * 时取最近外层 map 的键名，sources 始终相对属主根）。
  *
  * 求值作用域 = 所属根整棵实例树（角色根 + 只读 time 分支；world 根 = world 树自身）。
  * 系统字段与作者变量同在一棵树，本模块不区分来源；sys 项取不到实例字段 = 抛错
@@ -16,16 +18,17 @@
  * buildDerivedPlan = 依赖图构建：expr 依赖 = binds 逐项路径（path 项 = 该路径；
  * scan 项 = 全部 source 路径 ∪ groupBy 路径 ∪ base 路径；依赖路径统一按段归一化，
  * `键[*]` → `键.*`）；union 依赖 = 各 attach 项 paths（粗粒度：子树任意写入触发重算，
- * 即子树下每个从动末端都是被依赖项）；sys 项不产生图边（系统字段变化触发整根级联，
- * 不做细粒度失效）。
+ * 即子树下每个从动末端都是被依赖项）；get_buffs 依赖 = 全部 source（含 groupBy）∪
+ * base；union 的 sys 项不产生图边（系统字段变化触发整根级联，不做细粒度失效）。
  * 拓扑排序输出求值顺序供写时级联重算；成环 = 抛错（消息带环路径）。
- * 同根限定：依赖路径不得含 world./characters. 前缀（纯相对模板路径）。结构化数组在
- * 静态计划中按通配段 "*" 展开一次（实例无关的依赖形状）。
+ * 同根限定：依赖路径不得含 world./characters. 前缀（纯相对模板路径）。结构化数组与
+ * 键值映射在静态计划中按通配段 "*" 展开一次（实例无关的依赖形状）。
  *
  * buildRootDerivedPlan = 写时级联用的根级计划：模板声明 formula ∪ 实例携带 formula
- * （实例覆盖同路径模板声明），拓扑排序后把 "*" 通配段按实例树枚举为元素下标，输出
- * 实例侧求值目标序列。数组元素结构内的 formula 的 binds/attach paths 以元素结构根为
- * 基准，并入计划时按挂载路径补齐前缀（"*" 段在求值时逐位替换为具体下标）。
+ * （实例覆盖同路径模板声明），拓扑排序后把 "*" 通配段按实例树枚举为元素下标/动态键，
+ * 输出实例侧求值目标序列。数组元素结构内的 formula 的 binds/attach paths 以元素结构根为
+ * 基准，并入计划时按挂载路径补齐前缀（"*" 段在求值时逐位替换为具体下标/动态键）；
+ * 键值映射同理，每个动态键各自成为一个求值目标（互不串扰）。
  *
  * evalDerived = 按声明的 formula 求值：expr 先逐项取全部 path 绑定（scope.resolve 取
  * number）再逐项算 scan 绑定（source 逐段文本、matcher 全局匹配，按 stat/运算符/数值/
@@ -44,6 +47,7 @@ import {
   type ContainerDecl,
   type DeclNode,
   type FormulaDecl,
+  type GetBuffsDecl,
   type ScanBinding,
   type ScanSource,
   type TerminalDecl,
@@ -222,25 +226,30 @@ function bindDeps(bind: BindDecl): readonly string[] {
   return bind.kind === "path" ? [bind.path] : [...bind.scan.sources.flatMap(scanSourceDeps), bind.scan.base];
 }
 
-/** 提取 formula 的直接依赖路径（expr = binds 逐项；union = 各 attach 项 paths，sys 项无边）并做同根限定。 */
+/**
+ * 提取 formula 的直接依赖路径（expr = binds 逐项；union = 各 attach 项 paths，sys 项
+ * 无边；get_buffs = 全部 source（含 groupBy）∪ base）并做同根限定。
+ */
 function formulaDeps(path: string, f: FormulaDecl): readonly string[] {
   const list =
     f.kind === "expr"
       ? Object.values(f.binds).flatMap(bindDeps)
-      : f.terms.flatMap((t) => (t.kind === "attach" ? [...t.paths] : []));
+      : f.kind === "union"
+        ? f.terms.flatMap((t) => (t.kind === "attach" ? [...t.paths] : []))
+        : [...f.buffs.sources.flatMap(scanSourceDeps), f.buffs.base];
   // 依赖路径按段归一化（`键[数字]` / `键[*]` → 点分下标/通配段），否则数组路径的依赖匹配失效
   const normalized = list.map((p) => splitVarPath(p).join("."));
   for (const p of normalized) checkRelativePath(p, path);
   return normalized;
 }
 
-/** 收集根下全部带 formula 的末端声明（结构化数组按 "*" 通配段展开一次）。 */
+/** 收集根下全部带 formula 的末端声明（结构化数组与键值映射按 "*" 通配段展开一次）。 */
 function collectDerived(decl: DeclNode, path: string, out: Array<{ path: string; decl: TerminalDecl }>): void {
   if (decl.kind === "terminal") {
     if (decl.formula !== undefined) out.push({ path, decl });
     return;
   }
-  if (decl.kind === "array") {
+  if (decl.kind === "array" || decl.kind === "map") {
     collectDerived(decl.element, `${path}.*`, out);
     return;
   }
@@ -505,8 +514,51 @@ function evalScanBinding(
 }
 
 /**
+ * get_buffs 编译声明 + 已解析目标名 → 等价 scan 绑定（与 scan 共用求值引擎：
+ * base + Σflat 后按普通/独立乘区聚合）。
+ */
+function getBuffsScan(decl: GetBuffsDecl, target: string, base: string): ScanBinding {
+  return {
+    sources: decl.sources,
+    pattern: decl.pattern,
+    target,
+    base,
+    op: "sum",
+    matcher: decl.matcher,
+    groupPolicies: decl.groupPolicies,
+  };
+}
+
+/**
+ * 实例侧具体路径上最近外层 map 的键名：沿声明树下行，每次进入 map 节点时记录当前段，
+ * 无外层 map = undefined。
+ */
+function enclosingMapKeyOf(declRoot: DeclNode, concretePath: string): string | undefined {
+  let node: DeclNode = declRoot;
+  let mapKey: string | undefined;
+  for (const seg of splitVarPath(concretePath)) {
+    if (node.kind === "terminal") break;
+    if (node.kind === "map") {
+      mapKey = seg;
+      node = node.element;
+      continue;
+    }
+    if (node.kind === "array") {
+      node = node.element;
+      continue;
+    }
+    const child = node.children[seg];
+    if (child === undefined) break;
+    node = child;
+  }
+  return mapKey;
+}
+
+/**
  * 按声明的 formula 求值：expr = 先取齐全部 path 绑定数值（scope.resolve），再逐项算
- * scan 绑定（条件作用域只含 path 绑定值），最后交给编译闭包；union 走算子。
+ * scan 绑定（条件作用域只含 path 绑定值），最后交给编译闭包；union 走算子；
+ * get_buffs 只在显式 target 时可直接求值（省略 target 需实例侧路径，见
+ * evalDerivedTarget）。
  */
 export function evalDerived(
   declNode: TerminalDecl,
@@ -540,6 +592,20 @@ export function evalDerived(
     }
     return f.compiled.evaluate({ ...pathValues, ...scanValues });
   }
+  if (f.kind === "get_buffs") {
+    if (scope.declRoot === undefined) {
+      throw new Error("get_buffs 求值需要 scope.declRoot");
+    }
+    if (f.buffs.target === undefined) {
+      throw new Error("get_buffs 省略 target 时需要实例侧路径（经 evalDerivedTarget 求值）");
+    }
+    return evalScanBinding(
+      getBuffsScan(f.buffs, f.buffs.target, f.buffs.base),
+      instanceRoot,
+      scope.declRoot,
+      {},
+    );
+  }
   if (scope.declRoot === undefined) {
     throw new Error("union 求值需要 scope.declRoot");
   }
@@ -556,13 +622,13 @@ export interface DerivedTarget {
   formula: FormulaDecl;
 }
 
-/** 实例侧具体路径 → 模板侧路径（数组层以 "*" 占位；按声明树下行，不可下行时原样返回）。 */
+/** 实例侧具体路径 → 模板侧路径（数组/映射层以 "*" 占位；按声明树下行，不可下行时原样返回）。 */
 function patternPathOf(declRoot: DeclNode, concretePath: string): string {
   let node = declRoot;
   const out: string[] = [];
   for (const seg of splitVarPath(concretePath)) {
     if (node.kind === "terminal") return concretePath;
-    if (node.kind === "array") {
+    if (node.kind === "array" || node.kind === "map") {
       out.push("*");
       node = node.element;
       continue;
@@ -620,6 +686,13 @@ function collectInstanceFormulas(
     inst.forEach((el, i) => collectInstanceFormulas(decl.element, el, `${path}.${i}`, out));
     return;
   }
+  if (decl.kind === "map") {
+    if (!isPlainObject(inst) || isTerminalInstance(inst)) return;
+    for (const [key, element] of Object.entries(inst)) {
+      collectInstanceFormulas(decl.element, element, path === "" ? key : `${path}.${key}`, out);
+    }
+    return;
+  }
   if (!isPlainObject(inst) || isTerminalInstance(inst)) return;
   for (const [key, child] of Object.entries(decl.children)) {
     collectInstanceFormulas(child, inst[key], path === "" ? key : `${path}.${key}`, out);
@@ -633,7 +706,11 @@ function mountPrefixOf(patternPath: string): string {
   return last < 0 ? "" : segs.slice(0, last + 1).join(".");
 }
 
-/** 数组元素结构内的 formula 改写到挂载路径基准（binds/attach paths 与 scan 的 source/base 补前缀，sys 项原样；"*" 段求值时替换为元素下标）。 */
+/**
+ * 数组/映射元素结构内的 formula 改写到挂载路径基准：expr 的 binds / scan 的 source+base
+ * 与 union 的 attach paths 补前缀（sys 项原样）；get_buffs 只给 base 补前缀，sources
+ * 保持属主根路径不变。"*" 段求值时替换为元素下标/动态键。
+ */
 function rebaseFormula(f: FormulaDecl, mount: string): FormulaDecl {
   if (mount === "") return f;
   if (f.kind === "expr") {
@@ -653,12 +730,15 @@ function rebaseFormula(f: FormulaDecl, mount: string): FormulaDecl {
     }
     return { ...f, binds };
   }
-  return {
-    kind: "union",
-    terms: f.terms.map((t): UnionTermDecl =>
-      t.kind === "attach" ? { kind: "attach", paths: t.paths.map((p) => `${mount}.${p}`) } : t,
-    ),
-  };
+  if (f.kind === "union") {
+    return {
+      kind: "union",
+      terms: f.terms.map((t): UnionTermDecl =>
+        t.kind === "attach" ? { kind: "attach", paths: t.paths.map((p) => `${mount}.${p}`) } : t,
+      ),
+    };
+  }
+  return { kind: "get_buffs", buffs: { ...f.buffs, base: `${mount}.${f.buffs.base}` } };
 }
 
 /**
@@ -709,7 +789,8 @@ export function buildRootDerivedPlan(declRoot: DeclNode, instanceRoot: InstanceN
  * readTerminal，scan 的 source/base 同样替换）；path 依赖末端或 scan 的 base 无实例
  * （取不到值）= 返回 undefined（跳过重算，保持现值，不报错），scan 的 source 缺实例 =
  * 该路径无文本；union = 内置算子（attach 子树缺失按空集；sys 项直接从投影实例取属主
- * 系统字段）。
+ * 系统字段）；get_buffs 的 base 无实例同 expr 的跳过口径，省略 target 时按实例侧路径
+ * 取最近外层 map 的键名。
  */
 export function evalDerivedTarget(
   target: DerivedTarget,
@@ -752,6 +833,17 @@ export function evalDerivedTarget(
       declRoot,
     });
   }
+  if (f.kind === "get_buffs") {
+    const base = subst(f.buffs.base);
+    // base 有声明无实例 = 跳过重算（与 scan 的 sum 口径一致）
+    if (readTerminal(instanceRoot, declRoot, base, "value") === undefined) return undefined;
+    const resolvedTarget = f.buffs.target ?? enclosingMapKeyOf(declRoot, target.path);
+    if (resolvedTarget === undefined) {
+      throw new Error(`get_buffs 省略 target 时只能声明在 map 元素结构内（${target.path}）`);
+    }
+    // sources 固定按属主根解析，不做实例路径替换
+    return evalScanBinding(getBuffsScan(f.buffs, resolvedTarget, base), instanceRoot, declRoot, {});
+  }
   const decl: TerminalDecl = {
     kind: "terminal",
     valueType: "string_list",
@@ -771,16 +863,19 @@ export function evalDerivedTarget(
  */
 export function targetsUseTimeDependencies(targets: readonly DerivedTarget[]): boolean {
   const pathUsesTime = (path: string): boolean => splitVarPath(path)[0] === "time";
+  const sourceUsesTime = (source: ScanSource): boolean => {
+    if (pathUsesTime(source.path)) return true;
+    if (source.groupBy === undefined) return false;
+    const owner = source.path.split(".").slice(0, -1).join(".");
+    return pathUsesTime(owner === "" ? source.groupBy : `${owner}.${source.groupBy}`);
+  };
   const formulaUsesTime = (f: FormulaDecl): boolean => {
     if (f.kind === "union") {
       return f.terms.some((t) => t.kind === "attach" && t.paths.some(pathUsesTime));
     }
-    const sourceUsesTime = (source: ScanSource): boolean => {
-      if (pathUsesTime(source.path)) return true;
-      if (source.groupBy === undefined) return false;
-      const owner = source.path.split(".").slice(0, -1).join(".");
-      return pathUsesTime(owner === "" ? source.groupBy : `${owner}.${source.groupBy}`);
-    };
+    if (f.kind === "get_buffs") {
+      return f.buffs.sources.some(sourceUsesTime) || pathUsesTime(f.buffs.base);
+    }
     return Object.values(f.binds).some((bind) =>
       bind.kind === "path"
         ? pathUsesTime(bind.path)

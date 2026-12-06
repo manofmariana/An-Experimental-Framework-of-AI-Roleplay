@@ -502,3 +502,11 @@ describe("前端通用组件导入契约（防纯 JS 漏导）", () => {
     }
   });
 });
+
+describe("作者工作台布局防错位契约", () => {
+  it("空加载态不占位、世界书右栏防挤压重叠", () => {
+    const css = readWebFile("style.css");
+    assert.match(css, /\.world-loadstate:empty\s*\{\s*display:\s*none;/);
+    assert.match(css, /\.world-lore-detail\s*>\s*\*\s*\{\s*flex:\s*none;/);
+  });
+});

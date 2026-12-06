@@ -93,6 +93,7 @@ describe("出厂模板 × 占位符目录（data/assets/{包}/prompts/）", () =
       tagRegistry: read("tags.json"),
       varsTemplate: read("vars-template.json"),
       varsTags: read("vars-tags.json"),
+      effectsRegistry: read("effects.json"),
     });
     validatePlaceholders(catalog, { template: sys.template, registry: sys.tagRegistry });
   });

@@ -2,21 +2,24 @@
  * 变量实例树（纯逻辑，禁 IO/LLM/server/truth/application，审计守护）。
  *
  * 实例树与模板声明树同构：容器 = 嵌套对象，结构化数组 = 元素对象数组（元素字段为
- * 末端外壳/嵌套对象/嵌套数组；元素自身无 tags 挂载位），末端 = 外壳
+ * 末端外壳/嵌套对象/嵌套数组；元素自身无 tags 挂载位），键值映射 = 动态键 → 元素
+ * 对象的普通对象（键名合法性见 template 的动态键口径；封闭 keys 时表外键拒收），末端 = 外壳
  * {value, tags, formula?}（tags = {name, level 1-7}[]，原子值，元素不是树节点；
  * formula 与模板侧同 schema，允许实例覆盖/补充，校验规则相同）。原始值
- * （number/string/boolean）或扁平数组（string_list 等）= 末端简写，展开为
+ * （number/string/boolean）或扁平数组（number_list/string_list 等）= 末端简写，展开为
  * {value, tags: []}。
  *
  * normalizeInstance 做简写展开 + 模板对拍：无声明有实例 = 抛错拒绝（消息带路径）；
  * 有声明无实例 = 合法（跳过）；值类型按声明 valueType 校验（number = 有限数、
- * string_list = string[]、tag_list = {name, level 1-7}[]）；声明 nullable 的末端
+ * number_list = 有限数数组、string_list = string[]、tag_list = {name, level 1-7}[]）；
+ * 声明 nullable 的末端
  * 接受 null（null = 无值，不参与类型校验）；结构化数组实例必须是数组，逐元素按元素
  * 结构展开；数组声明 maxItems 时长度不得超容量；分类数组（声明 category）逐成员校验
- * 其 category 末端值等于数组名（整数组写入同样强制）。
+ * 其 category 末端值等于数组名（整数组写入同样强制）；映射实例必须是普通对象，逐动态键
+ * 按元素结构展开（缺键合法）。
  *
  * 路径解析：resolvePath 解析声明树（容器查子键、数组层按 `键[数字]`/`键[*]` 下标
- * 穿越到元素结构、不得穿越末端）；readTerminal 读末端实例——裸路径默认取 value，
+ * 穿越到元素结构、映射层按 `键.键名`/`键[*]` 穿越到元素结构、不得穿越末端）；readTerminal 读末端实例——裸路径默认取 value，
  * .tags 后缀 = 字段选择子取 tag_list，末端后还有段 = 抛错（该末端的 .tags 选择子
  * 除外）；路径必须解析到末端，有声明无实例 = 返回 undefined。
  *
@@ -28,16 +31,19 @@
  * 不感知注册表）。
  *
  * mergeAttachMounts = TAG 附加的读取期合并：resolveAttachTags 的 末端路径 → 挂载表
- * 并入实例树（纯函数出新树；数组层 [*] 占位路径逐元素查表；实例 tags 优先、附加
- * 按名去重追加），供提示词组装层在投影时合并，绝不写回实例。
+ * 并入实例树（纯函数出新树；数组层与映射层 [*] 占位路径逐元素/逐动态键查表，按声明
+ * 根判别节点类别；实例 tags 优先、附加按名去重追加），供提示词组装层在投影时合并，
+ * 绝不写回实例。
  */
 import { z } from "zod";
 import type { TagCategory } from "../tags/registry.js";
 import {
+  assertDynamicKeyName,
   resolveDeclPath,
   splitVarPath,
   validateFormulaSpec,
   type DeclNode,
+  type MapDecl,
   type RawFormula,
   type TagMount,
   type TerminalDecl,
@@ -51,7 +57,7 @@ import {
 export type { TagMount } from "./template.js";
 
 /** 末端值（按声明 valueType 分派；声明 nullable 的末端值可为 null = 无值）。 */
-export type TerminalValue = number | string | boolean | string[] | TagMount[] | null;
+export type TerminalValue = number | string | boolean | number[] | string[] | TagMount[] | null;
 
 /** 末端外壳：value + tags + 可选 formula 覆盖。 */
 export interface TerminalInstance {
@@ -89,6 +95,10 @@ function validateValue(value: unknown, valueType: ValueType, path: string): Term
     case "boolean":
       if (typeof value !== "boolean") fail();
       return value as boolean;
+    case "number_list": {
+      if (!Array.isArray(value) || value.some((v) => typeof v !== "number" || !Number.isFinite(v))) fail();
+      return value as number[];
+    }
     case "string_list": {
       if (!Array.isArray(value) || value.some((v) => typeof v !== "string")) fail();
       return value as string[];
@@ -238,6 +248,21 @@ function normalize(
     }
     return normalized;
   }
+  if (decl.kind === "map") {
+    if (!isPlainObject(raw)) {
+      throw new Error(`键值映射实例必须是对象（路径 "${path}"）`);
+    }
+    const out: Record<string, InstanceNode> = {};
+    for (const [key, value] of Object.entries(raw)) {
+      const at = path === "" ? key : `${path}.${key}`;
+      assertDynamicKeyName(key, `实例路径 "${path}"`);
+      if (decl.keys !== undefined && !decl.keys.includes(key)) {
+        throw new Error(`map 实例含未声明的键（路径 "${at}"；允许键：${decl.keys.join("、")}）`);
+      }
+      out[key] = normalize(value, decl.element, at, rootDecl, scope, allowSys);
+    }
+    return out;
+  }
   if (!isPlainObject(raw)) {
     throw new Error(`容器实例必须是对象（路径 "${path}"）`);
   }
@@ -293,6 +318,13 @@ export function validateRequiredNodes(root: string, template: DeclNode, instance
       node.forEach((element, index) => walk(decl.element, element, `${path}[${index}]`));
       return;
     }
+    if (decl.kind === "map") {
+      if (!isPlainObject(node)) return;
+      for (const [key, child] of Object.entries(node)) {
+        walk(decl.element, child, path === "" ? key : `${path}.${key}`);
+      }
+      return;
+    }
     if (!isPlainObject(node)) return;
     for (const [key, child] of Object.entries(decl.children)) {
       walk(child, node[key], path === "" ? key : `${path}.${key}`);
@@ -339,7 +371,7 @@ export function readTerminal(
   // 声明侧全量解析：穿越末端/不可解析/非末端 = 抛错（与实例是否存在无关）
   const decl = resolveDeclPath(declRoot, path);
   if (decl.kind !== "terminal") {
-    throw new Error(`路径 "${dottedPath}" 必须解析到末端（当前为容器/数组）`);
+    throw new Error(`路径 "${dottedPath}" 必须解析到末端（当前为容器/数组/键值映射）`);
   }
   // 实例侧下行：有声明无实例 = undefined（数组层按数字字符串下标穿越）
   let inst: unknown = instanceRoot;
@@ -363,13 +395,15 @@ export function readTerminal(
 /**
  * 把 resolveAttachTags 解析出的 末端路径 → 挂载表 并入实例树（读取期合并，不物化）：
  * 纯函数，返回新树、不动入参（真相恒冻结），无附加命中的子树原引用返回。附加表
- * 路径的数组层以 `[*]` 占位——实例侧数组逐元素按 [*] 路径查表。每末端合并 =
- * 实例 tags 优先、附加条目按名去重追加（与状态编辑器「附加」只读显示同口径）。
+ * 路径的数组层与映射层都以 `[*]` 占位——数组逐元素、映射逐动态键按同一 `[*]` 路径查表
+ * （decl 给出声明根时按声明判别数组/映射/容器；缺省按实例形状：数组 `[*]`、对象逐键）。
+ * 每末端合并 = 实例 tags 优先、附加条目按名去重追加（与状态编辑器「附加」只读显示同口径）。
  */
 export function mergeAttachMounts(
   node: unknown,
   attach: ReadonlyMap<string, readonly TagMount[]>,
   path = "",
+  decl?: DeclNode,
 ): unknown {
   if (attach.size === 0) return node;
   // tags 数组护栏：带 value 子键的容器（如系统分支 initiative）按容器递归下行
@@ -380,10 +414,11 @@ export function mergeAttachMounts(
     const extra = mounts.filter((m) => !held.has(m.name));
     return extra.length === 0 ? node : { ...node, tags: [...node.tags, ...extra] };
   }
+  const isMapDecl = decl?.kind === "map";
   if (Array.isArray(node)) {
     let changed = false;
     const out = node.map((el) => {
-      const next = mergeAttachMounts(el, attach, `${path}[*]`);
+      const next = mergeAttachMounts(el, attach, `${path}[*]`, decl?.kind === "array" ? decl.element : undefined);
       if (next !== el) changed = true;
       return next;
     });
@@ -393,7 +428,10 @@ export function mergeAttachMounts(
     let changed = false;
     const out: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(node)) {
-      const next = mergeAttachMounts(value, attach, path === "" ? key : `${path}.${key}`);
+      // 映射动态键共享元素结构：路径以 `[*]` 占位（与 resolveAttachTags 的扇出路径同形）
+      const nextPath = isMapDecl ? `${path}[*]` : path === "" ? key : `${path}.${key}`;
+      const nextDecl = isMapDecl ? (decl as MapDecl).element : decl?.kind === "container" ? decl.children[key] : undefined;
+      const next = mergeAttachMounts(value, attach, nextPath, nextDecl);
       if (next !== value) changed = true;
       out[key] = next;
     }

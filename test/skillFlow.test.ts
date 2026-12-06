@@ -8,6 +8,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { GameSession } from "../src/application/gameSession.js";
+import { skillOptionSummary } from "../src/application/skillValidation.js";
+import { compileCharacterSkills, formatSkillEffects } from "../src/truth/skillsStore.js";
+import { parseVarsTemplate } from "../src/vars/template.js";
 import {
   ACTION_TYPE_CHILDREN,
   SKILL_TYPE_CHILDREN,
@@ -51,7 +54,26 @@ const SKILL_TEMPLATE_RAW = {
 
 const PAUSE_EVERY_STEP = { everyStep: true, beforeGm: false, afterGm: false, afterProse: false };
 
-function setupWorld(tag: string, progression?: unknown, exp = 10): string {
+/** 同一技能模板，但 effects 声明为键值映射：动态键 = 效果名，元素 = {effect, group?}。 */
+const MAP_EFFECTS_TEMPLATE_RAW = {
+  ...SKILL_TEMPLATE_RAW,
+  types: {
+    action: { children: ACTION_TYPE_CHILDREN },
+    skill: {
+      children: {
+        ...SKILL_TYPE_CHILDREN,
+        effects: { map: { children: { effect: "string", group: "string" } } },
+      },
+    },
+  },
+};
+
+function setupWorld(
+  tag: string,
+  progression?: unknown,
+  exp = 10,
+  template: unknown = SKILL_TEMPLATE_RAW,
+): string {
   const worldId = `w-skill-${tag}-${process.pid}`;
   h.setupWorld(
     worldId,
@@ -69,7 +91,7 @@ function setupWorld(tag: string, progression?: unknown, exp = 10): string {
       { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
     ],
     {
-      varsTemplate: SKILL_TEMPLATE_RAW,
+      varsTemplate: template,
       ...(progression !== undefined ? { progression } : {}),
     },
   );
@@ -428,5 +450,103 @@ describe("私有动作目录的提示词注入（cid 类 TAG 作用域）", () =
       .join("\n");
     assert.ok(prompt.includes("独门剑法"), "自己的私有动作出现在决策提示词里");
     assert.ok(!prompt.includes("他人秘技"), "他人的私有动作不可见");
+  });
+});
+
+describe("技能效果：string 与键值映射（map）", () => {
+  /** 用 map 模板解码一份技能的效果字段。 */
+  function compileEffects(effects: unknown) {
+    return compileCharacterSkills(
+      { skills: [{ name: "淬毒", describe: "给武器上毒", effects, attachtags: [] }] },
+      parseVarsTemplate(MAP_EFFECTS_TEMPLATE_RAW),
+      "characters.C0.skills",
+    );
+  }
+
+  it("compileCharacterSkills 解码 map：空映射 / 单条无分组 / 多条分组均通过", () => {
+    assert.deepEqual(compileEffects({})[0]?.effects, {});
+    assert.deepEqual(compileEffects({ 灼烧: { effect: "每回合 1 点" } })[0]?.effects, {
+      灼烧: { effect: "每回合 1 点" },
+    });
+    assert.deepEqual(
+      compileEffects({
+        中毒: { effect: "每回合 2 点", group: "负面" },
+        迅捷: { effect: "速度 +1", group: "增益" },
+      })[0]?.effects,
+      {
+        中毒: { effect: "每回合 2 点", group: "负面" },
+        迅捷: { effect: "速度 +1", group: "增益" },
+      },
+    );
+  });
+
+  it("compileCharacterSkills 拒装非法键名与缺 effect 的映射条目", () => {
+    assert.throws(() => compileEffects({ "bad.key": { effect: "x" } }), /元素结构非法：字典动态键名 "bad\.key" 非法/);
+    assert.throws(() => compileEffects({ 中毒: { group: "负面" } }), /定义形状非法：.*effect/);
+  });
+
+  it("formatSkillEffects：string / 空映射 / 无分组 / 有分组多条", () => {
+    assert.equal(formatSkillEffects("造成 1d6 伤害"), "造成 1d6 伤害");
+    assert.equal(formatSkillEffects({}), "");
+    assert.equal(formatSkillEffects({ 灼烧: { effect: "每回合 1 点" } }), "灼烧：每回合 1 点");
+    assert.equal(
+      formatSkillEffects({
+        中毒: { effect: "每回合 2 点", group: "负面" },
+        迅捷: { effect: "速度 +1", group: "  " },
+      }),
+      "中毒（负面）：每回合 2 点；迅捷：速度 +1",
+    );
+    assert.equal(
+      formatSkillEffects({ 中毒: { effect: "每回合 2 点", group: " 负面 " } }),
+      "中毒（负面）：每回合 2 点",
+    );
+  });
+
+  it("skillOptionSummary 以人读串输出 Map 效果", () => {
+    const summary = skillOptionSummary({
+      skill: {
+        name: "淬毒",
+        describe: "给武器上毒",
+        effects: { 中毒: { effect: "每回合 2 点", group: "负面" } },
+        attachtags: [],
+      },
+    });
+    assert.equal(summary.effects, "中毒（负面）：每回合 2 点");
+    assert.equal(typeof summary.effects, "string");
+  });
+
+  it("validateSkillCandidates 兼容 Map：摘要为人读串、子对话保留 Map、落库为映射实例", async () => {
+    const worldId = setupWorld("map", PROGRESSION, 10, MAP_EFFECTS_TEMPLATE_RAW);
+    const session = makeSession("map", worldId);
+    const effects = {
+      中毒: { effect: "每回合 2 点", group: "负面" },
+      淬毒: { effect: "武器附毒" },
+    };
+    h.llm.skillQueues["skill:C0"] = [
+      { options: [{ skill: { name: "淬毒", describe: "给武器上毒", effects, attachtags: [] } }] },
+    ];
+    h.llm.upgradeQueue = [{ choice: "淬毒" }];
+
+    await session.handlePlayerInput(upgradeInput());
+
+    const upgrade = currentResult(session).upgrade;
+    assert.equal(
+      upgrade.skills.rounds[0].options[0].effects,
+      "中毒（负面）：每回合 2 点；淬毒：武器附毒",
+      "result 摘要按人读串输出",
+    );
+    assert.deepEqual(
+      upgrade.dialogue.rounds[0].options[0].skill.effects,
+      effects,
+      "子对话保留原始 Map（重开编辑/提交写盘底稿）",
+    );
+    assert.deepEqual(
+      skillsOf(session)[0]!["effects"],
+      {
+        中毒: { effect: { value: "每回合 2 点", tags: [] }, group: { value: "负面", tags: [] } },
+        淬毒: { effect: { value: "武器附毒", tags: [] } },
+      },
+      "落库为映射实例（末端外壳）",
+    );
   });
 });

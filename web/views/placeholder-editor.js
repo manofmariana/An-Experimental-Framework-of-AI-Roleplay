@@ -1,14 +1,17 @@
 /**
- * 提示词页「占位符」页签 DOM 层（el 注入，import 期零副作用）。
+ * 提示词页「占位符目录」主从分栏编辑器 DOM 层（el 注入，import 期零副作用）。
  *
- * 两态页内切换：
- * - 列表态 = nameplate 陈列（每占位符一牌：名 + description 摘要）+ 末尾加号牌
- *   （新增占位符并直接进入子页面）；
- * - 编辑子页面 = 占位符名 / description / 段列（静态文本 = 文本域；条目 = pass/fail
- *   模板 + 分支动态行（记号集 datalist 候选）+ 「关闭身份过滤」勾选 +
- *   order/separator/merge）+ 删除占位符；「← 返回列表」先落回工作副本再回列表。
- *   source 不设手选控件：保存时由全部路径调用推导（deriveEntrySource——组装类路径
- *   全同一 source 且不混落盘根，违反 = 本地报错不提交；服务端机检同口径）。
+ * 左栏 = 搜索框 + 「新增占位符」按钮 + 占位符列表（名 + description 摘要 + 段数，
+ * 选中项高亮），上下滚动并在重渲前后保留滚动位；右栏 = 当前选中占位符的完整编辑区
+ * （占位符名 / description / 只读 source 徽标 / 段列 / 删除占位符）。切换选中项先
+ * flushEditor 把当前编辑内容写回工作副本，改动永不丢失。
+ *
+ * source 不设手选控件：保存时由全部路径调用推导（deriveEntrySource——组装类路径
+ * 全同一 source 且不混落盘根，违反 = 本地报错不提交；服务端机检同口径）。徽标本体
+ * 也按同一推导实时刷新（混用组装源 = 冲突色）。
+ *
+ * 段列 = 静态文本（文本域）| 条目（pass/fail 模板 + 分支动态行（记号集 datalist 候选）+
+ * 「关闭身份过滤」勾选 + order/separator/merge）。
  *
  * 模板文本域 = contenteditable + 引用 chip：「引用」钮 → 级联 dropdown（贴钮弹出、逐列
  * 展开、数组列带 [*]/下标/cid 手输行；列外点击 / Esc 关闭）→ 末端选定在光标处插入原子
@@ -19,32 +22,99 @@
  * chip），粘贴文本中的路径调用形态自动还原为 chip。
  *
  * 保存 = 整份工作副本 → catalog（空名/重名/零段前端预检）经注入 save 回调（PUT 由调用方
- * 负责），机检 400 原文回显；成功后以服务端规范化目录替换工作副本。
+ * 负责），机检 400 原文回显；成功后以服务端规范化目录替换工作副本。工具条按钮与页面
+ * 顶栏主保存按钮共用同一入口（返回的 saveNow）。
  */
-import { buildRefMenu, deriveEntrySource, expandArray, splitPathCalls } from "./placeholder-path-model.js";
+import { createBadge, createButton, createInput, createSplitter } from "../ui/index.js";
+import { buildRefMenu, deriveEntrySource, expandArray, expandMap, splitPathCalls } from "./placeholder-path-model.js";
 
 const ORDER_OPTIONS = [
   ["pre", "前置（默认）"],
   ["post", "置后"],
 ];
 
-export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTemplate, framework, save }) {
-  /** 工作副本（nameplate 列表与编辑子页面共用；保存成功后被规范化目录整份替换）。 */
-  let workEntries = entries;
-  /** 当前编辑下标（-1 = 列表态）。 */
-  let editIndex = -1;
-  /** 段读出器（编辑子页面打开期间有效；删段/删分支从各自闭包剔除）。 */
-  let segReaders = [];
-  /** 编辑子页面字段引用（flushEditor 用）。 */
-  let editRefs = null;
+/** 列表栏宽度偏好（localStorage 键与钳制区间）。 */
+const LIST_WIDTH_KEY = "ofair.phListWidth";
+const LIST_MIN_WIDTH = 200;
+const LIST_MAX_WIDTH = 460;
+const LIST_DEFAULT_WIDTH = 260;
 
-  const root = el("div", "ph-editor");
-  const toolbar = el("div", "module-actions ph-toolbar");
-  const saveBtn = el("button", "act", "保存占位符目录");
-  const status = el("span", "muted");
+export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTemplate, framework, save }) {
+  /** 工作副本（列表与编辑区共用；保存成功后被规范化目录整份替换）。 */
+  let workEntries = Array.isArray(entries) ? entries : [];
+  /** 当前编辑下标（-1 = 未选中 / 目录为空）。 */
+  let activeIndex = workEntries.length > 0 ? 0 : -1;
+  /** 段读出器（编辑区打开期间有效；删段/删分支从各自闭包剔除）。 */
+  let segReaders = [];
+  /** 编辑区字段引用（flushEditor 用）。 */
+  let editRefs = null;
+  /** 引用 chip 落点后刷新 source 徽标（编辑区重渲时重挂，空态置空）。 */
+  let refreshSourceBadge = null;
+
+  const root = el("div", "ph-workbench");
+
+  const toolbar = el("div", "ph-toolbar");
+  const saveBtn = createButton({
+    el,
+    label: "保存占位符目录",
+    variant: "primary",
+    size: "sm",
+    onClick: () => {
+      void saveNow();
+    },
+  });
+  const status = el("span", "ph-status muted");
+  status.setAttribute("role", "status");
   toolbar.append(saveBtn, status);
-  const view = el("div", "ph-view");
-  root.append(toolbar, view);
+
+  const body = el("div", "ph-workbench-body");
+
+  const listPane = el("div", "ph-list-pane");
+  const listHead = el("div", "ph-list-head");
+  const search = createInput({
+    el,
+    type: "search",
+    placeholder: "搜索占位符…",
+    ariaLabel: "搜索占位符",
+    onInput: () => renderList(),
+  });
+  search.classList.add("ph-search");
+  const addBtn = createButton({
+    el,
+    label: "+ 新增占位符",
+    variant: "secondary",
+    size: "sm",
+    onClick: () => addEntry(),
+  });
+  addBtn.classList.add("ph-add");
+  listHead.append(search, addBtn);
+  const listScroll = el("div", "ph-list-scroll");
+  listPane.append(listHead, listScroll);
+
+  // 左栏宽度经拖动柄调整（偏好持久化；样式侧读 --ph-list-width）
+  let listWidth = LIST_DEFAULT_WIDTH;
+  root.style.setProperty("--ph-list-width", `${listWidth}px`);
+  const splitter = createSplitter({
+    el,
+    axis: "horizontal",
+    direction: 1,
+    min: LIST_MIN_WIDTH,
+    max: LIST_MAX_WIDTH,
+    defaultSize: LIST_DEFAULT_WIDTH,
+    storageKey: LIST_WIDTH_KEY,
+    ariaLabel: "调整占位符列表宽度",
+    getSize: () => listWidth,
+    setSize: (size) => {
+      listWidth = size ?? LIST_DEFAULT_WIDTH;
+      root.style.setProperty("--ph-list-width", `${listWidth}px`);
+    },
+  });
+  splitter.root.classList.add("ph-list-splitter");
+
+  const detailPane = el("div", "ph-detail-pane");
+  body.append(listPane, splitter.root, detailPane);
+  root.append(toolbar, body);
+
   if (tagNames.length > 0) {
     const datalist = document.createElement("datalist");
     datalist.id = "ph-tag-candidates";
@@ -118,6 +188,7 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     range.collapse(true);
     sel.removeAllRanges();
     sel.addRange(range);
+    if (refreshSourceBadge !== null) refreshSourceBadge();
   };
 
   /** 在记忆的光标处插入引用 chip（chip 后保证有文本节点收容光标）。 */
@@ -132,6 +203,7 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     }
     if (chip.nextSibling === null) tpl.appendChild(document.createTextNode(""));
     placeCaretAfter(chip);
+    if (refreshSourceBadge !== null) refreshSourceBadge();
   };
 
   /** 模板字段：「引用」钮 + contenteditable 文本域；get() 出序列化模板文本。 */
@@ -227,7 +299,12 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
       b.onclick = () => {
         markActive(b);
         if (item.kind === "branch") renderColumn(item.children, depth + 1);
-        else renderArrayColumn(item, depth + 1, "*");
+        else if (item.kind === "map") {
+          // 封闭键表：预设键与 `[*]` 已由 buildRefMenu 填在 children，按常规下级列展开；
+          // 开放动态键：列顶给手输键名轴（同数组轴风格），`[*]` 遍历项照常可点
+          if (Array.isArray(item.keys)) renderColumn(item.children, depth + 1);
+          else renderMapColumn(item, depth + 1, "*");
+        } else renderArrayColumn(item, depth + 1, "*");
       };
       return b;
     };
@@ -272,6 +349,43 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
       for (const child of children) col.appendChild(itemButton(child, depth));
       menu.appendChild(col);
     };
+    // 键值映射列：手输动态键名轴（同数组轴风格），`[*]` 遍历项照常可点
+    const renderMapColumn = (node, depth, seg) => {
+      trimTo(depth);
+      const col = el("div", "ph-menu-col");
+      const form = el("div", "ph-menu-axis");
+      const input = document.createElement("input");
+      input.type = "text";
+      input.value = seg;
+      input.placeholder = "* 或键名（如 HP）";
+      const ok = el("button", "act", "确定");
+      ok.type = "button";
+      const apply = () => {
+        const v = input.value.trim();
+        const valid = v === "*" || (v !== "" && !v.includes(".") && !v.includes("[") && !v.includes("]") && !/\s/.test(v));
+        if (!valid) {
+          input.classList.add("ph-axis-bad");
+          return;
+        }
+        renderMapColumn(node, depth, v);
+      };
+      ok.onclick = apply;
+      input.onkeydown = (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") {
+          e.preventDefault();
+          apply();
+        }
+      };
+      form.append(input, ok);
+      col.appendChild(form);
+      const children = expandMap(node, seg);
+      if (children.length === 0) col.appendChild(el("div", "ph-menu-hint", "（无子级）"));
+      for (const child of children) col.appendChild(itemButton(child, depth));
+      // 开放字典的 `[*]` 遍历项照常可点（`*` 轴已展开同一组子级时不重复列）
+      if (seg !== "*") for (const child of node.children ?? []) col.appendChild(itemButton(child, depth));
+      menu.appendChild(col);
+    };
 
     renderColumn(buildRefMenu(varsTemplate, sources, framework), 0);
 
@@ -291,7 +405,7 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
   };
 
   // -------------------------------------------------------------------------
-  // 编辑子页面（段/分支/条目读出器闭包登记；删块即摘读出器）
+  // 编辑区（段/分支/条目读出器闭包登记；删块即摘读出器）
   // -------------------------------------------------------------------------
 
   /** 分支行动态行：记号集输入（datalist 候选）+ 模板字段 + 删除钮。 */
@@ -355,7 +469,7 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
   const segmentBlock = (seg) => {
     const isStatic = seg.kind === "static";
     const block = el("div", isStatic ? "ph-seg ph-seg-static" : "ph-seg ph-seg-entry");
-    const head = el("div", "module-head");
+    const head = el("div", "module-head ph-seg-head");
     head.appendChild(el("span", "muted", isStatic ? "静态文本" : "条目"));
     const del = el("button", "act danger", "删除");
     del.type = "button";
@@ -371,6 +485,7 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
       del.onclick = () => {
         segReaders = segReaders.filter((r) => r !== reader);
         block.remove();
+        if (refreshSourceBadge !== null) refreshSourceBadge();
       };
       segReaders.push(reader);
       return block;
@@ -403,7 +518,7 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     merge.type = "text";
     merge.placeholder = "merge（缺省 = separator）";
     merge.value = seg.merge ?? "";
-    const tail = el("div", "module-head");
+    const tail = el("div", "module-head ph-seg-tail");
     tail.append(el("span", "muted", "遍历序"), orderSel, sep, merge);
     block.appendChild(tail);
 
@@ -427,73 +542,24 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     del.onclick = () => {
       segReaders = segReaders.filter((r) => r !== reader);
       block.remove();
+      if (refreshSourceBadge !== null) refreshSourceBadge();
     };
     segReaders.push(reader);
     return block;
   };
 
-  /** 编辑子页面 DOM → 工作副本当前条目。 */
+  /** 编辑区 DOM → 工作副本当前条目。 */
   const flushEditor = () => {
-    if (editIndex < 0 || editRefs === null) return;
-    const entry = workEntries[editIndex];
+    if (activeIndex < 0 || editRefs === null) return;
+    const entry = workEntries[activeIndex];
+    if (entry === undefined || entry === null) return;
     entry.key = editRefs.keyIn.value.trim();
     entry.description = editRefs.desc.value;
     entry.segments = segReaders.map((r) => r.read());
   };
 
-  const renderEdit = (index) => {
-    editIndex = index;
-    segReaders = [];
-    const entry = workEntries[index];
-    view.textContent = "";
-    const detail = el("div", "ph-detail");
-
-    const head = el("div", "module-head");
-    const back = el("button", "act", "← 返回列表");
-    back.type = "button";
-    back.onclick = () => {
-      flushEditor();
-      renderList();
-    };
-    const keyIn = document.createElement("input");
-    keyIn.className = "ph-key";
-    keyIn.type = "text";
-    keyIn.placeholder = "占位符名（\\w+）";
-    keyIn.value = entry.key;
-    const del = el("button", "act danger", "删除占位符");
-    del.type = "button";
-    del.onclick = () => {
-      workEntries.splice(index, 1);
-      editIndex = -1;
-      editRefs = null;
-      renderList();
-    };
-    head.append(back, keyIn, del);
-
-    const desc = el("textarea", "ph-desc");
-    desc.rows = 2;
-    desc.placeholder = "description（占位符说明）";
-    desc.value = entry.description ?? "";
-
-    editRefs = { keyIn, desc };
-
-    const segs = el("div", "ph-segs");
-    for (const seg of entry.segments ?? []) segs.appendChild(segmentBlock(seg));
-    const addEntry = el("button", "act", "+ 条目");
-    addEntry.type = "button";
-    addEntry.onclick = () => segs.appendChild(segmentBlock({ kind: "entry", pass: { template: "" } }));
-    const addStatic = el("button", "act", "+ 静态文本");
-    addStatic.type = "button";
-    addStatic.onclick = () => segs.appendChild(segmentBlock({ kind: "static", text: "" }));
-    const addRow = el("div", "module-actions");
-    addRow.append(addEntry, addStatic);
-
-    detail.append(head, desc, segs, addRow);
-    view.appendChild(detail);
-  };
-
   // -------------------------------------------------------------------------
-  // 列表态（nameplate 陈列 + 加号牌）
+  // 左栏列表（搜索 + 新增 + 选中；滚动位保留）
   // -------------------------------------------------------------------------
 
   const summaryOf = (text) => {
@@ -510,36 +576,148 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     return `new_placeholder_${i}`;
   };
 
+  const matchesQuery = (entry, query) =>
+    String(entry.key ?? "").toLowerCase().includes(query) ||
+    String(entry.description ?? "").toLowerCase().includes(query);
+
   const renderList = () => {
-    editIndex = -1;
+    const scrollTop = listScroll.scrollTop;
+    const query = search.value.trim().toLowerCase();
+    listScroll.textContent = "";
+    const visible = [];
+    workEntries.forEach((entry, index) => {
+      if (query !== "" && !matchesQuery(entry, query)) return;
+      visible.push(index);
+    });
+    if (visible.length === 0) {
+      const hint = workEntries.length === 0 ? "（目录为空，点上方新增）" : "（没有匹配的占位符）";
+      listScroll.appendChild(el("div", "ph-list-empty muted", hint));
+    }
+    for (const index of visible) {
+      const entry = workEntries[index];
+      const item = el("button", index === activeIndex ? "ph-list-item is-active" : "ph-list-item");
+      item.type = "button";
+      item.title = entry.description ?? "";
+      item.dataset.index = String(index);
+      const top = el("div", "ph-list-row");
+      top.append(el("code", "ph-list-key", `{{${entry.key}}}`));
+      top.appendChild(el("span", "ph-list-meta", `${(entry.segments ?? []).length} 段`));
+      item.append(top, el("div", "ph-list-desc", summaryOf(entry.description)));
+      item.onclick = () => selectEntry(index);
+      listScroll.appendChild(item);
+    }
+    listScroll.scrollTop = scrollTop;
+  };
+
+  /** 切换选中项：先把当前编辑内容写回工作副本，再重渲列表与右栏（永不丢改动）。 */
+  const selectEntry = (index) => {
+    if (index === activeIndex && editRefs !== null) return;
+    flushEditor();
+    activeIndex = index;
+    renderList();
+    renderDetail();
+  };
+
+  const addEntry = () => {
+    flushEditor();
+    workEntries.push({ key: uniqueName(), description: "", segments: [{ kind: "static", text: "" }] });
+    activeIndex = workEntries.length - 1;
+    renderList();
+    renderDetail();
+    listScroll.scrollTop = listScroll.scrollHeight;
+  };
+
+  const deleteEntry = () => {
+    if (activeIndex < 0) return;
+    workEntries.splice(activeIndex, 1);
     editRefs = null;
     segReaders = [];
+    refreshSourceBadge = null;
+    if (activeIndex >= workEntries.length) activeIndex = workEntries.length - 1;
+    renderList();
+    renderDetail();
+  };
+
+  // -------------------------------------------------------------------------
+  // 右栏编辑区（占位符名 / description / source 徽标 / 段列 / 删除）
+  // -------------------------------------------------------------------------
+
+  const renderDetail = () => {
     closeRefMenu();
-    view.textContent = "";
-    const grid = el("div", "ph-plates");
-    workEntries.forEach((entry, i) => {
-      const plate = el("div", "ph-plate");
-      plate.tabIndex = 0;
-      const head = el("div", "ph-plate-head");
-      head.appendChild(el("code", null, `{{${entry.key}}}`));
-      plate.append(head, el("div", "ph-plate-desc", summaryOf(entry.description)));
-      plate.onclick = () => renderEdit(i);
-      plate.onkeydown = (e) => {
-        if (e.key === "Enter") renderEdit(i);
-      };
-      grid.appendChild(plate);
+    detailPane.textContent = "";
+    refreshSourceBadge = null;
+    segReaders = [];
+    editRefs = null;
+    if (activeIndex < 0 || activeIndex >= workEntries.length) {
+      detailPane.appendChild(el("div", "ph-empty muted", "选择左侧占位符，或点「+ 新增占位符」创建一条。"));
+      return;
+    }
+    const entry = workEntries[activeIndex];
+    const detail = el("div", "ph-detail");
+
+    const head = el("div", "module-head ph-detail-head");
+    const keyIn = document.createElement("input");
+    keyIn.className = "ph-key";
+    keyIn.type = "text";
+    keyIn.placeholder = "占位符名（\\w+）";
+    keyIn.value = entry.key;
+    keyIn.oninput = () => {
+      const label = listScroll.querySelector(".ph-list-item.is-active .ph-list-key");
+      if (label !== null) label.textContent = `{{${keyIn.value.trim()}}}`;
+    };
+    const sourceBadge = createBadge({ el, text: "[落盘四根]", tone: "neutral" });
+    sourceBadge.root.classList.add("ph-source-badge");
+    const del = createButton({
+      el,
+      label: "删除占位符",
+      variant: "danger",
+      size: "sm",
+      onClick: () => deleteEntry(),
     });
-    const add = el("div", "ph-plate ph-plate-add", "＋ 新增占位符");
-    add.tabIndex = 0;
-    add.onclick = () => {
-      workEntries.push({ key: uniqueName(), description: "", segments: [{ kind: "static", text: "" }] });
-      renderEdit(workEntries.length - 1);
+    del.classList.add("ph-delete");
+    head.append(keyIn, sourceBadge.root, del);
+
+    const desc = el("textarea", "ph-desc");
+    desc.rows = 2;
+    desc.placeholder = "description（占位符说明）";
+    desc.value = entry.description ?? "";
+
+    editRefs = { keyIn, desc };
+
+    const segs = el("div", "ph-segs");
+    for (const seg of entry.segments ?? []) segs.appendChild(segmentBlock(seg));
+    const addEntryBtn = el("button", "act", "+ 条目");
+    addEntryBtn.type = "button";
+    addEntryBtn.onclick = () => segs.appendChild(segmentBlock({ kind: "entry", pass: { template: "" } }));
+    const addStaticBtn = el("button", "act", "+ 静态文本");
+    addStaticBtn.type = "button";
+    addStaticBtn.onclick = () => segs.appendChild(segmentBlock({ kind: "static", text: "" }));
+    const addRow = el("div", "module-actions ph-seg-actions");
+    addRow.append(addEntryBtn, addStaticBtn);
+
+    // source 只读徽标 = 当前段列全部路径调用的推导结果（组装源 = 强调；混用 = 冲突色）
+    const refreshSource = () => {
+      let label = "落盘四根";
+      let tone = "neutral";
+      try {
+        const derived = deriveEntrySource(segReaders.map((r) => r.read()), sources);
+        if (derived !== undefined) {
+          label = derived;
+          tone = "accent";
+        }
+      } catch {
+        label = "来源冲突";
+        tone = "danger";
+      }
+      sourceBadge.set({ text: `[${label}]`, tone });
     };
-    add.onkeydown = (e) => {
-      if (e.key === "Enter") add.onclick();
-    };
-    grid.appendChild(add);
-    view.appendChild(grid);
+    refreshSourceBadge = refreshSource;
+    detail.addEventListener("input", refreshSource);
+    detail.addEventListener("focusout", refreshSource);
+
+    detail.append(head, desc, segs, addRow);
+    detailPane.appendChild(detail);
+    refreshSource();
   };
 
   // -------------------------------------------------------------------------
@@ -571,26 +749,33 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     return catalog;
   };
 
-  saveBtn.onclick = async () => {
+  /** 保存入口（工具条按钮与页面顶栏主保存按钮共用）。 */
+  const saveNow = async () => {
     status.textContent = "";
-    status.className = "muted";
+    status.className = "ph-status muted";
     flushEditor();
     let catalog;
     try {
       catalog = buildCatalog();
     } catch (err) {
-      status.className = "line-error";
-      status.textContent = ` ${err.message}`;
+      status.className = "ph-status line-error";
+      status.textContent = err.message;
       return;
     }
+    saveBtn.disabled = true;
     try {
       const result = await save(catalog);
-      workEntries = result.entries;
-      status.textContent = ` ${result.note}`;
-      if (editIndex < 0) renderList(); // 列表态重渲反映服务端规范化结果
+      if (Array.isArray(result?.entries)) workEntries = result.entries;
+      if (activeIndex >= workEntries.length) activeIndex = workEntries.length - 1;
+      // 只重渲左栏（服务端规范化结果可见），右栏保持原样以不丢焦点与滚动位
+      renderList();
+      status.className = "ph-status muted";
+      status.textContent = result?.note ?? "已保存";
     } catch (err) {
-      status.className = "line-error";
-      status.textContent = ` 保存失败：${err.message}`;
+      status.className = "ph-status line-error";
+      status.textContent = `保存失败：${err.message}`;
+    } finally {
+      saveBtn.disabled = false;
     }
   };
 
@@ -598,6 +783,8 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     mount(parent) {
       parent.appendChild(root);
       renderList();
+      renderDetail();
     },
+    saveNow,
   };
 }

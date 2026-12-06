@@ -17,6 +17,7 @@ import {
   createVarsTagsModel,
   type TagsArrayNode,
   type TagsContainerNode,
+  type TagsMapNode,
   type TagsTerminalNode,
   type VarsTagsModel,
   type VarsTagsNodeView,
@@ -343,5 +344,157 @@ describe("vars-tags-model：框架声明并入", () => {
     const m = modelOf(makeTemplate(), makeVarsTags());
     assert.throws(() => m.setNodeTags("character", "nosuch", [{ name: "x", level: 1 }]), /不可解析/);
     assert.throws(() => m.setNodeTags("character", "name.sub", [{ name: "x", level: 1 }]), /不可解析/);
+  });
+
+  it("removeSubtree：整棵摘除已删变量子树并回剪空祖先，无对应节点静默跳过", () => {
+    const t = makeTemplate();
+    const v = makeVarsTags();
+    const m = modelOf(t, v);
+    m.setNodeTags("character", "level.current", [{ name: "核心", level: 1 }]);
+    m.setNodeTags("character", "level.upgraded", [{ name: "核心", level: 2 }]);
+    m.removeSubtree("character", "level");
+    assert.equal(Object.hasOwn((v.character as any).children ?? {}, "level"), false);
+    // 路径不存在静默无副作用
+    assert.doesNotThrow(() => m.removeSubtree("character", "nonexistent.path"));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// map（键值映射）整型挂载与变量节点改名迁移
+// ---------------------------------------------------------------------------
+
+/** 映射模板：traits = 封闭 keys 引用类型 / flags = 开放动态内联元素结构。 */
+function makeMapTemplate() {
+  return {
+    world: {
+      children: {
+        hp: "number",
+        loc: { children: { name: "string" } },
+        traits: { map: { type: "item", keys: ["HP", "MP"] } },
+        flags: { map: { children: { on: "boolean", note: "string" } } },
+      },
+    },
+    character: {
+      children: {
+        attachtags: "string_list",
+        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+        vitals: { map: { type: "item" } },
+      },
+    },
+    types: { item: { children: { count: "number", note: "string" } } },
+  };
+}
+
+describe("vars-tags-model：map 整型挂载", () => {
+  it("map 投影：elementType / keys / 整型条目读出 / children 旧形态标记", () => {
+    const varsTags = {
+      world: {
+        children: {
+          traits: { tags: [{ name: "核心", level: 3 }], map: "item" },
+          flags: { tags: [{ name: "旗标", level: 1 }], map: "*" },
+        },
+      },
+      character: {},
+    };
+    const m = modelOf(makeMapTemplate(), varsTags);
+    const view = m.buildRootView("world");
+    const traits = childAt(view, "traits") as TagsMapNode;
+    assert.equal(traits.kind, "tagsMap");
+    assert.equal(traits.elementType, "item");
+    assert.deepEqual(traits.keys, ["HP", "MP"]);
+    assert.deepEqual(traits.entries, [{ name: "核心", level: 3 }]);
+    assert.equal(traits.hasLegacyChildren, false);
+
+    const flags = childAt(view, "flags") as TagsMapNode;
+    assert.equal(flags.elementType, null);
+    assert.equal(flags.keys, null);
+    assert.deepEqual(flags.entries, [{ name: "旗标", level: 1 }]);
+
+    // children 旧形态：不展开、不出条目表、保留不丢
+    const legacy = {
+      world: { children: { flags: { children: { HP: { tags: [{ name: "旧", level: 2 }] } } } } },
+      character: {},
+    };
+    const m2 = modelOf(makeMapTemplate(), legacy);
+    const flags2 = childAt(m2.buildRootView("world"), "flags") as TagsMapNode;
+    assert.equal(flags2.hasLegacyChildren, true);
+    assert.deepEqual(flags2.entries, []);
+  });
+
+  it("setNodeTags：map 整型挂载 {tags, map}（内联元素为 \"*\"）；清空整体摘除并回剪", () => {
+    const t = makeMapTemplate();
+    const v: Record<string, any> = { world: {}, character: {} };
+    const m = modelOf(t, v);
+    m.setNodeTags("world", "traits", [{ name: "核心", level: 3 }]);
+    assert.deepEqual((v.world.children as any).traits, {
+      tags: [{ name: "核心", level: 3 }],
+      map: "item",
+    });
+    m.setNodeTags("world", "flags", [{ name: "旗标", level: 2 }]);
+    assert.deepEqual((v.world.children as any).flags, {
+      tags: [{ name: "旗标", level: 2 }],
+      map: "*",
+    });
+    m.setNodeTags("character", "vitals", [{ category: "cid", level: 1 }]);
+    assert.deepEqual((v.character as any).children.vitals, {
+      tags: [{ category: "cid", level: 1 }],
+      map: "item",
+    });
+
+    // 清空：整型节点无论有无条目都整体摘除（保持文件稀疏）
+    m.setNodeTags("world", "traits", []);
+    m.setNodeTags("world", "flags", []);
+    assert.deepEqual(v.world, {});
+    assert.deepEqual(m.buildRootView("world").children.map((n) => n.key), ["time", "hp", "loc", "traits", "flags"]);
+  });
+
+  it("children 旧形态拒绝整型覆盖且不丢数据", () => {
+    const legacy = {
+      world: { children: { flags: { children: { HP: { tags: [{ name: "旧", level: 2 }] } } } } },
+      character: {},
+    };
+    const m = modelOf(makeMapTemplate(), legacy);
+    assert.throws(
+      () => m.setNodeTags("world", "flags", [{ name: "旗标", level: 1 }]),
+      /旧形态/,
+    );
+    assert.deepEqual((legacy.world.children as any).flags.children.HP, { tags: [{ name: "旧", level: 2 }] });
+  });
+
+  it("map 路径不可穿越（整型挂载点，模板外子路径拒绝）", () => {
+    const m = modelOf(makeMapTemplate(), makeVarsTags());
+    assert.throws(() => m.setNodeTags("world", "traits.HP", [{ name: "x", level: 1 }]), /不可解析/);
+    assert.throws(() => m.setNodeTags("world", "flags.on", [{ name: "x", level: 1 }]), /不可解析/);
+  });
+
+  it("renameSubtree：同父改键（键序保留）迁移整型节点与嵌套子树；不存在/冲突静默", () => {
+    const t = makeMapTemplate();
+    const v: Record<string, any> = { world: {}, character: {} };
+    const m = modelOf(t, v);
+    m.setNodeTags("world", "hp", [{ name: "血量", level: 2 }]);
+    m.setNodeTags("world", "traits", [{ name: "核心", level: 1 }]);
+    m.renameSubtree("world", "traits", "attrs");
+    assert.deepEqual(Object.keys(v.world.children), ["hp", "attrs"], "键序原地保留");
+    assert.deepEqual((v.world.children as any).attrs, { tags: [{ name: "核心", level: 1 }], map: "item" });
+    // 模板声明同步改名后，视图按新名读出迁移后的条目（附加文件本身只按路径存）
+    (t.world.children as any).attrs = (t.world.children as any).traits;
+    delete (t.world.children as any).traits;
+    assert.deepEqual((childAt(m.buildRootView("world"), "attrs") as TagsMapNode).entries, [
+      { name: "核心", level: 1 },
+    ]);
+
+    // 嵌套子树改名
+    m.setNodeTags("world", "loc.name", [{ name: "地名", level: 3 }]);
+    m.renameSubtree("world", "loc.name", "label");
+    assert.deepEqual((v.world.children as any).loc.children.label, { tags: [{ name: "地名", level: 3 }] });
+
+    // 目标键已存在 = 静默跳过（不覆盖、不丢原条目）
+    m.renameSubtree("world", "hp", "attrs");
+    assert.deepEqual((v.world.children as any).hp, { tags: [{ name: "血量", level: 2 }] });
+    // 路径不存在 / 根路径 = 静默无副作用
+    assert.doesNotThrow(() => m.renameSubtree("world", "nosuch", "x"));
+    assert.doesNotThrow(() => m.renameSubtree("world", "", "x"));
+    assert.doesNotThrow(() => m.renameSubtree("bogus", "hp", "x"));
+    assert.doesNotThrow(() => m.renameSubtree("world", "hp", ""));
   });
 });

@@ -54,6 +54,9 @@ function formulaLabel(f) {
       .join("，");
     return `ƒ ${f.expr}${binds ? `（${binds}）` : ""}`;
   }
+  if (f.kind === "get_buffs") {
+    return `ƒ get_buffs(${f.base}${f.target ? `, ${f.target}` : ""})`;
+  }
   const parts = [];
   if (f.hasAttach) parts.push(`union_attach(${f.paths.join(", ")})`);
   if (f.sys.cid) parts.push("get_cid()");
@@ -77,8 +80,34 @@ export function createVarDeclEditor({ el, model }) {
   let formulaForm = null; // {path, mode, exprText, bindsText, pathsText, sysCid, sysLocation, sysChannel}
 
   const rootEl = el("div", "vte");
+  rootEl.setAttribute("role", "group");
+  rootEl.setAttribute("aria-label", "变量模板声明树编辑器");
   const tree = el("div", "vte-tree"); // 树区滚动容器：跨整树重渲复用同一节点，滚动位才保得住
+  tree.setAttribute("role", "tree");
+  tree.setAttribute("aria-label", "变量声明树");
   const errEl = el("div", "vte-error");
+  errEl.setAttribute("role", "status");
+  errEl.setAttribute("aria-live", "polite");
+
+  // 头行（声明根切换）与树区同样跨重渲复用：折叠/重渲不重建控件，键盘焦点不丢
+  const head = el("div", "vte-head");
+  head.appendChild(el("span", "muted", "声明根"));
+  const scopeSelect = el("select", "vte-scope");
+  for (const r of model.listRoots()) {
+    const opt = el("option", null, r.label);
+    opt.value = r.id;
+    scopeSelect.appendChild(opt);
+  }
+  scopeSelect.value = root;
+  scopeSelect.setAttribute("aria-label", "选择声明根（世界 / 角色共享模板）");
+  scopeSelect.onchange = () => {
+    root = scopeSelect.value;
+    addForm = null;
+    formulaForm = null;
+    tree.scrollTop = 0; // 换声明根 = 换一棵树，回顶
+    render();
+  };
+  head.appendChild(scopeSelect);
 
   /** 模型操作统一出口：报错落错误行，随后整树重渲。 */
   function runOp(fn) {
@@ -96,6 +125,7 @@ export function createVarDeclEditor({ el, model }) {
   function iconBtn(text, title, onclick) {
     const b = el("button", "vte-icon", text);
     b.title = title;
+    b.setAttribute("aria-label", title);
     b.onclick = onclick;
     return b;
   }
@@ -127,6 +157,7 @@ export function createVarDeclEditor({ el, model }) {
     name.type = "text";
     name.placeholder = addForm.target === "newType" ? "类型名" : "名称";
     name.value = addForm.name;
+    name.setAttribute("aria-label", addForm.target === "newType" ? "类型名" : "新增声明名称");
     name.onchange = () => {
       addForm.name = name.value;
     };
@@ -134,6 +165,7 @@ export function createVarDeclEditor({ el, model }) {
 
     if (addForm.target !== "newType") {
       const kind = el("select");
+      kind.setAttribute("aria-label", "新增声明种类");
       for (const [value, label] of KIND_OPTIONS) {
         const opt = el("option", null, label);
         opt.value = value;
@@ -152,6 +184,7 @@ export function createVarDeclEditor({ el, model }) {
           form.appendChild(el("span", "muted", "尚无类型：请先在「类型」区新建"));
         } else {
           const sel = el("select");
+          sel.setAttribute("aria-label", "数组元素引用的类型");
           for (const tn of typeNames) {
             const opt = el("option", null, tn);
             opt.value = tn;
@@ -200,13 +233,19 @@ export function createVarDeclEditor({ el, model }) {
     return form;
   }
 
-  /** formula 行内表单：无 / expr 公式（表达式 + binds 每行 标识符=路径）/ union（attach paths 每行一个 + sys 项三勾选）。 */
+  /** formula 行内表单：无 / expr 公式（表达式 + binds 每行 标识符=路径）/ union（attach paths 每行一个 + sys 项三勾选）；get_buffs 只读提示（到画布编辑）。 */
   function renderFormulaForm() {
     const form = el("div", "vte-form-col");
     const head = el("div", "vte-form");
     head.appendChild(el("span", "muted", "formula"));
     const mode = el("select");
-    for (const [value, label] of [["none", "无（普通末端）"], ["expr", "expr 公式"], ["union", "union 并集"]]) {
+    mode.setAttribute("aria-label", "formula 种类");
+    for (const [value, label] of [
+      ["none", "无（普通末端）"],
+      ["expr", "expr 公式"],
+      ["union", "union 并集"],
+      ["get_buffs", "buff 汇总 (get_buffs)"],
+    ]) {
       const opt = el("option", null, label);
       opt.value = value;
       mode.appendChild(opt);
@@ -223,11 +262,17 @@ export function createVarDeclEditor({ el, model }) {
       hint.appendChild(el("span", "muted", "类型内公式路径以类型为根（sys 项不可用）"));
       form.appendChild(hint);
     }
+    if (formulaForm.mode === "get_buffs") {
+      const hint = el("div", "vte-form");
+      hint.appendChild(el("span", "muted", "buff 汇总公式（base / sources / pattern / target）在变量结构画布的从动公式面板中编辑，此处只读展示。"));
+      form.appendChild(hint);
+    }
 
     if (formulaForm.mode === "expr") {
       const expr = el("input");
       expr.type = "text";
       expr.placeholder = "表达式，如 str * 2";
+      expr.setAttribute("aria-label", "formula 表达式");
       expr.value = formulaForm.exprText;
       expr.onchange = () => {
         formulaForm.exprText = expr.value;
@@ -235,6 +280,7 @@ export function createVarDeclEditor({ el, model }) {
       const binds = el("textarea", "vte-list");
       binds.rows = 2;
       binds.placeholder = "binds（每行 标识符=模板路径）";
+      binds.setAttribute("aria-label", "binds（每行 标识符=模板路径）");
       binds.value = formulaForm.bindsText;
       binds.onchange = () => {
         formulaForm.bindsText = binds.value;
@@ -244,6 +290,7 @@ export function createVarDeclEditor({ el, model }) {
       const paths = el("textarea", "vte-list");
       paths.rows = 2;
       paths.placeholder = "attach paths（每行一个同根模板路径；空 = 仅自身 attachtags）";
+      paths.setAttribute("aria-label", "attach paths（每行一个同根模板路径）");
       paths.value = formulaForm.pathsText;
       paths.onchange = () => {
         formulaForm.pathsText = paths.value;
@@ -266,7 +313,9 @@ export function createVarDeclEditor({ el, model }) {
 
     const foot = el("div", "vte-form");
     const ok = el("button", "vte-btn", "确定");
-    ok.onclick = () =>
+    ok.disabled = formulaForm.mode === "get_buffs";
+    ok.onclick = () => {
+      if (formulaForm.mode === "get_buffs") return;
       runOp(() => {
         let formula = null;
         if (formulaForm.mode === "expr") {
@@ -292,6 +341,7 @@ export function createVarDeclEditor({ el, model }) {
         else model.setDeclFormula(root, formulaForm.path, formula);
         formulaForm = null;
       });
+    };
     const cancel = el("button", "vte-btn", "取消");
     cancel.onclick = () => {
       formulaForm = null;
@@ -304,16 +354,29 @@ export function createVarDeclEditor({ el, model }) {
 
   // ---- 树渲染 ---------------------------------------------------------------
 
-  function chevron(fk, foldable) {
-    if (!foldable) return el("span", "vte-fold");
-    const isFolded = folded.has(fk);
-    const span = el("span", "vte-fold", isFolded ? "▸" : "▾");
-    span.onclick = () => {
+  /** 折叠箭头：可折叠时是键盘可达的按钮（Enter/Space 切换，aria-expanded 同步）。 */
+  function foldControl(isFolded, foldable, label, toggle) {
+    const span = el("span", "vte-fold", foldable ? (isFolded ? "▸" : "▾") : "");
+    if (!foldable) return span;
+    span.setAttribute("role", "button");
+    span.setAttribute("tabindex", "0");
+    span.setAttribute("aria-expanded", isFolded ? "false" : "true");
+    span.setAttribute("aria-label", `${label}${isFolded ? "：已折叠，展开" : "：已展开，折叠"}`);
+    span.onclick = toggle;
+    span.onkeydown = (event) => {
+      if (event?.key !== "Enter" && event?.key !== " ") return;
+      event?.preventDefault?.();
+      toggle();
+    };
+    return span;
+  }
+
+  function chevron(fk, foldable, label = "子项") {
+    return foldControl(folded.has(fk), foldable, label, () => {
       if (folded.has(fk)) folded.delete(fk);
       else folded.add(fk);
       render();
-    };
-    return span;
+    });
   }
 
   /** 只读行（不可判别声明）。 */
@@ -383,7 +446,7 @@ export function createVarDeclEditor({ el, model }) {
     const expandable = node.kind === "declContainer" || (isArray && node.elementType === null);
     const fk = foldKey(node.path);
     const row = el("div", "vte-row");
-    row.appendChild(chevron(fk, expandable));
+    row.appendChild(chevron(fk, expandable, node.key));
     row.appendChild(el("span", "vte-key vte-key-dir", node.key));
     if (isArray) row.appendChild(el("span", "vte-badge vte-type", node.elementType ?? "内联数组"));
     if (node.system) row.appendChild(el("span", "vte-badge", "系统"));
@@ -418,7 +481,7 @@ export function createVarDeclEditor({ el, model }) {
   function renderTypeRoot(node, out) {
     const fk = foldKey(`types|${node.path}`);
     const row = el("div", "vte-row");
-    row.appendChild(chevron(fk, true));
+    row.appendChild(chevron(fk, true, node.key));
     row.appendChild(el("span", "vte-key vte-key-dir", node.key));
     row.appendChild(el("span", "vte-badge vte-type", "类型"));
     row.appendChild(el("span", "vte-count", `${node.children.length}`));
@@ -448,7 +511,7 @@ export function createVarDeclEditor({ el, model }) {
     const kidsPath = isArray ? `${node.path}[*]` : node.path;
     const fk = foldKey(`types|${node.typeName}|${node.path}`);
     const row = el("div", "vte-row");
-    row.appendChild(chevron(fk, true));
+    row.appendChild(chevron(fk, true, node.key));
     row.appendChild(el("span", "vte-key vte-key-dir", node.key));
     if (isArray) row.appendChild(el("span", "vte-badge vte-type", "内联数组"));
     row.appendChild(el("span", "vte-count", `${node.children.length}`));
@@ -565,17 +628,17 @@ export function createVarDeclEditor({ el, model }) {
   /** 可折叠区块：箭头 + 标题 + 头部操作 + 子级参考线容器。 */
   function renderSection(title, secId, out, headerActions, renderKids) {
     const sk = `${root}|${secId}`;
-    const head = el("div", "vte-sec-head");
-    const ch = el("span", "vte-fold", secFolded.has(sk) ? "▸" : "▾");
-    ch.onclick = () => {
-      if (secFolded.has(sk)) secFolded.delete(sk);
-      else secFolded.add(sk);
-      render();
-    };
-    head.appendChild(ch);
-    head.appendChild(el("span", null, title));
-    if (headerActions !== null) head.appendChild(headerActions);
-    out.appendChild(head);
+    const sectionHead = el("div", "vte-sec-head");
+    sectionHead.appendChild(
+      foldControl(secFolded.has(sk), true, `${title}区块`, () => {
+        if (secFolded.has(sk)) secFolded.delete(sk);
+        else secFolded.add(sk);
+        render();
+      }),
+    );
+    sectionHead.appendChild(el("span", null, title));
+    if (headerActions !== null) sectionHead.appendChild(headerActions);
+    out.appendChild(sectionHead);
     if (secFolded.has(sk)) return;
     const kids = el("div", "vte-kids");
     renderKids(kids);
@@ -585,25 +648,7 @@ export function createVarDeclEditor({ el, model }) {
   function render() {
     const treeTop = tree.scrollTop; // 重渲前暂存树区滚动位
     rootEl.textContent = "";
-    // 头行：声明根切换
-    const head = el("div", "vte-head");
-    head.appendChild(el("span", "muted", "声明根"));
-    const select = el("select", "vte-scope");
-    for (const r of model.listRoots()) {
-      const opt = el("option", null, r.label);
-      opt.value = r.id;
-      select.appendChild(opt);
-    }
-    select.value = root;
-    select.onchange = () => {
-      root = select.value;
-      addForm = null;
-      formulaForm = null;
-      tree.scrollTop = 0; // 换声明根 = 换一棵树，回顶
-      render();
-    };
-    head.appendChild(select);
-    rootEl.appendChild(head);
+    rootEl.appendChild(head); // 头行复用同一节点：重渲不重建声明根控件
 
     tree.textContent = "";
     renderSection(
@@ -662,9 +707,41 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
   const folded = new Set();
 
   const rootEl = el("div", "vte");
+  rootEl.setAttribute("role", "group");
+  rootEl.setAttribute("aria-label", "TAG 附加编辑器");
   const tree = el("div", "vte-tree"); // 树区滚动容器：跨整树重渲复用同一节点，滚动位才保得住
+  tree.setAttribute("role", "tree");
+  tree.setAttribute("aria-label", "按变量声明树挂附加 TAG");
   const errEl = el("div", "vte-error");
+  errEl.setAttribute("role", "status");
+  errEl.setAttribute("aria-live", "polite");
   const datalistId = "vde-tag-names";
+
+  // 头行（声明根切换 + TAG 名候选 datalist）跨重渲复用：折叠/重渲不重建控件，焦点不丢
+  const head = el("div", "vte-head");
+  head.appendChild(el("span", "muted", "声明根"));
+  const scopeSelect = el("select", "vte-scope");
+  for (const r of model.listRoots()) {
+    const opt = el("option", null, r.label);
+    opt.value = r.id;
+    scopeSelect.appendChild(opt);
+  }
+  scopeSelect.value = root;
+  scopeSelect.setAttribute("aria-label", "选择声明根（世界 / 角色共享模板）");
+  scopeSelect.onchange = () => {
+    root = scopeSelect.value;
+    tree.scrollTop = 0; // 换声明根 = 换一棵树，回顶
+    render();
+  };
+  head.appendChild(scopeSelect);
+  const datalist = el("datalist");
+  datalist.id = datalistId;
+  for (const name of tagNames) {
+    const opt = el("option");
+    opt.value = name;
+    datalist.appendChild(opt);
+  }
+  head.appendChild(datalist);
 
   function runOp(fn) {
     errEl.textContent = "";
@@ -681,6 +758,7 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
   function iconBtn(text, title, onclick) {
     const b = el("button", "vte-icon", text);
     b.title = title;
+    b.setAttribute("aria-label", title);
     b.onclick = onclick;
     return b;
   }
@@ -694,11 +772,13 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
       chip.appendChild(el("span", "vte-chip-level", `Lv${entry.level}`));
       const x = el("button", "vte-chip-x", "×");
       x.title = "移除";
+      x.setAttribute("aria-label", `移除 ${"name" in entry ? entry.name : `类·${entry.category}`}`);
       x.onclick = () => runOp(() => model.setNodeTags(root, node.path, node.entries.filter((_, j) => j !== i)));
       chip.appendChild(x);
       box.appendChild(chip);
     });
     const kind = el("select");
+    kind.setAttribute("aria-label", "附加条目类别");
     for (const [value, label] of [["name", "名称"], ["cid", "cid 类别（按属主分发）"]]) {
       const opt = el("option", null, label);
       opt.value = value;
@@ -708,6 +788,7 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
     name.type = "text";
     name.setAttribute("list", datalistId);
     name.placeholder = "TAG 名";
+    name.setAttribute("aria-label", "TAG 名");
     kind.onchange = () => {
       name.disabled = kind.value !== "name";
     };
@@ -717,6 +798,7 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
     level.max = "7";
     level.value = "1";
     level.title = "等级 1-7";
+    level.setAttribute("aria-label", "TAG 等级（1-7）");
     const add = iconBtn("+", "添加附加条目", () =>
       runOp(() => {
         const lv = Number(level.value);
@@ -733,16 +815,29 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
     return box;
   }
 
-  function chevron(fk, foldable) {
-    if (!foldable) return el("span", "vte-fold");
-    const isFolded = folded.has(fk);
-    const span = el("span", "vte-fold", isFolded ? "▸" : "▾");
-    span.onclick = () => {
+  /** 折叠箭头：可折叠时是键盘可达的按钮（Enter/Space 切换，aria-expanded 同步）。 */
+  function foldControl(isFolded, foldable, label, toggle) {
+    const span = el("span", "vte-fold", foldable ? (isFolded ? "▸" : "▾") : "");
+    if (!foldable) return span;
+    span.setAttribute("role", "button");
+    span.setAttribute("tabindex", "0");
+    span.setAttribute("aria-expanded", isFolded ? "false" : "true");
+    span.setAttribute("aria-label", `${label}${isFolded ? "：已折叠，展开" : "：已展开，折叠"}`);
+    span.onclick = toggle;
+    span.onkeydown = (event) => {
+      if (event?.key !== "Enter" && event?.key !== " ") return;
+      event?.preventDefault?.();
+      toggle();
+    };
+    return span;
+  }
+
+  function chevron(fk, foldable, label = "子项") {
+    return foldControl(folded.has(fk), foldable, label, () => {
       if (folded.has(fk)) folded.delete(fk);
       else folded.add(fk);
       render();
-    };
-    return span;
+    });
   }
 
   function renderNode(node, out) {
@@ -775,7 +870,7 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
     // tagsContainer：折叠箭头 + 自身条目 chips + 子级
     const fk = foldKey(node.path);
     const row = el("div", "vte-row");
-    row.appendChild(chevron(fk, true));
+    row.appendChild(chevron(fk, true, node.key));
     row.appendChild(el("span", "vte-key vte-key-dir", node.key));
     row.appendChild(renderChips(node));
     out.appendChild(row);
@@ -788,30 +883,7 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
   function render() {
     const treeTop = tree.scrollTop; // 重渲前暂存树区滚动位
     rootEl.textContent = "";
-    const head = el("div", "vte-head");
-    head.appendChild(el("span", "muted", "声明根"));
-    const select = el("select", "vte-scope");
-    for (const r of model.listRoots()) {
-      const opt = el("option", null, r.label);
-      opt.value = r.id;
-      select.appendChild(opt);
-    }
-    select.value = root;
-    select.onchange = () => {
-      root = select.value;
-      tree.scrollTop = 0; // 换声明根 = 换一棵树，回顶
-      render();
-    };
-    head.appendChild(select);
-    const datalist = el("datalist");
-    datalist.id = datalistId;
-    for (const name of tagNames) {
-      const opt = el("option");
-      opt.value = name;
-      datalist.appendChild(opt);
-    }
-    head.appendChild(datalist);
-    rootEl.appendChild(head);
+    rootEl.appendChild(head); // 头行复用同一节点：重渲不重建声明根控件与候选表
 
     tree.textContent = "";
     const view = model.buildRootView(root);

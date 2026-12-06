@@ -5,11 +5,13 @@ import {
   buildRefMenu,
   deriveEntrySource,
   expandArray,
+  expandMap,
   joinPathTokens,
   splitPathCalls,
   type RefMenuArray,
   type RefMenuBranch,
   type RefMenuEndpoint,
+  type RefMenuMap,
   type RefMenuNode,
 } from "../web/views/placeholder-path-model.js";
 
@@ -86,6 +88,18 @@ test("splitPathCalls 提取路径（去花括号、按出现顺序）", () => {
     { type: "path", value: "lores[*].id" },
     { type: "text", value: "c" },
   ]);
+});
+
+test("splitPathCalls 识别含中文键名/连字符的路径调用；JSON 示例保留为文本", () => {
+  assert.deepEqual(splitPathCalls("前{characters[*].stats.生命.current}后"), [
+    { type: "text", value: "前" },
+    { type: "path", value: "characters[*].stats.生命.current" },
+    { type: "text", value: "后" },
+  ]);
+  assert.deepEqual(splitPathCalls("{characters[*].items[*].effects.毒-弱.effect}"), [
+    { type: "path", value: "characters[*].items[*].effects.毒-弱.effect" },
+  ]);
+  assert.deepEqual(splitPathCalls('{"a": 1}'), [{ type: "text", value: '{"a": 1}' }]);
 });
 
 const SOURCES = ["working_set", "cast"] as const;
@@ -203,6 +217,144 @@ test("类型引用成环护断：循环类型展开为空", () => {
   assert.ok(endpointsOf(level1).includes("characters.*.links[*].label"));
   const next = level1.find((n) => n.kind === "array") as RefMenuArray;
   assert.deepEqual(expandArray(next, "*"), []); // 循环类型不再展开
+});
+
+// ---------------------------------------------------------------------------
+// map（键值映射）寻路：封闭 keys 预设项 + [*]、开放动态键 + 手输轴
+// ---------------------------------------------------------------------------
+
+/** 映射菜单模板：traits 封闭 keys 引用类型 / index 开放动态引用类型 / flags 内联元素结构。 */
+const MAP_TEMPLATE = {
+  world: {
+    children: {
+      flags: { map: { children: { on: "boolean", note: "string" } } },
+      slots: { map: { children: { key: "string", from: "number" } } },
+      regions: { children: { name: "string" } },
+    },
+  },
+  character: {
+    children: {
+      attachtags: "string_list",
+      tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+      traits: { map: { type: "trait", keys: ["HP", "MP"] } },
+      index: { map: { type: "trait" } },
+      links: { map: { type: "node" } },
+    },
+  },
+  types: {
+    trait: { children: { label: "string", marks: "tag_list" } },
+    node: { children: { next: { map: { type: "node" } }, label: "string" } },
+  },
+};
+
+function mapItems() {
+  const roots = diskItems(buildRefMenu(MAP_TEMPLATE, SOURCES, FRAMEWORK));
+  const chars = roots[2] as RefMenuArray;
+  return { roots, star: expandArray(chars, "*") };
+}
+
+test("封闭 map：预设 keys 直接列常规子级 + [*] 遍历项（引用类型元素内联）", () => {
+  const { star } = mapItems();
+  const traits = star.find((n) => n.kind === "map" && n.prefix === "characters.*.traits") as RefMenuMap;
+  assert.ok(traits, "缺 traits map 菜单项");
+  assert.deepEqual(traits.keys, ["HP", "MP"]);
+  assert.deepEqual(traits.children.map((n) => n.label), ["HP", "MP", "[*]"]);
+
+  const hp = traits.children[0] as RefMenuBranch;
+  assert.deepEqual(endpointsOf(hp.children), [
+    "characters.*.traits.HP.label",
+    "characters.*.traits.HP.marks",
+    "characters.*.traits.HP.marks.tags",
+  ]);
+  const wildcard = traits.children[2] as RefMenuBranch;
+  assert.deepEqual(endpointsOf(wildcard.children), [
+    "characters.*.traits[*].key",
+    "characters.*.traits[*].label",
+    "characters.*.traits[*].marks",
+    "characters.*.traits[*].marks.tags",
+  ]);
+});
+
+test("map 手输动态键轴：expandMap 按 `前缀.键名` 展开（[*] 走 `前缀[*]`）", () => {
+  const { star } = mapItems();
+  const traits = star.find((n) => n.kind === "map" && n.prefix === "characters.*.traits") as RefMenuMap;
+  assert.deepEqual(endpointsOf(expandMap(traits, "LUCK")), [
+    "characters.*.traits.LUCK.label",
+    "characters.*.traits.LUCK.marks",
+    "characters.*.traits.LUCK.marks.tags",
+  ]);
+  assert.deepEqual(endpointsOf(expandMap(traits, "*")), [
+    "characters.*.traits[*].key",
+    "characters.*.traits[*].label",
+    "characters.*.traits[*].marks",
+    "characters.*.traits[*].marks.tags",
+  ]);
+});
+
+test("开放动态 map：keys = null，子级只有 [*] 遍历项", () => {
+  const { star } = mapItems();
+  const index = star.find((n) => n.kind === "map" && n.prefix === "characters.*.index") as RefMenuMap;
+  assert.equal(index.keys, null);
+  assert.deepEqual(index.children.map((n) => n.label), ["[*]"]);
+  assert.deepEqual(endpointsOf(expandMap(index, "HP")), [
+    "characters.*.index.HP.label",
+    "characters.*.index.HP.marks",
+    "characters.*.index.HP.marks.tags",
+  ]);
+});
+
+test("内联元素结构的 map（world.flags）展开为常规子级", () => {
+  const roots = diskItems(buildRefMenu(MAP_TEMPLATE, SOURCES, FRAMEWORK));
+  const world = roots[3] as RefMenuBranch;
+  const flags = world.children.find((n) => n.kind === "map") as RefMenuMap;
+  assert.ok(flags, "缺 flags map 菜单项");
+  assert.equal(flags.elementChildren != null, true);
+  assert.equal(flags.keys, null);
+  assert.deepEqual(endpointsOf(expandMap(flags, "A")), ["world.flags.A.on", "world.flags.A.note"]);
+  assert.deepEqual(endpointsOf(expandMap(flags, "*")), [
+    "world.flags[*].key",
+    "world.flags[*].on",
+    "world.flags[*].note",
+  ]);
+});
+
+test("expandMap(node, \"*\"): 元素无 key 字段时列首给 .key 键名末端", () => {
+  const { star } = mapItems();
+  const index = star.find((n) => n.kind === "map" && n.prefix === "characters.*.index") as RefMenuMap;
+  const items = expandMap(index, "*");
+  assert.deepEqual(items[0], { kind: "endpoint", label: ".key（键名）", path: "characters.*.index[*].key" });
+  assert.deepEqual(endpointsOf(items).slice(0, 2), [
+    "characters.*.index[*].key",
+    "characters.*.index[*].label",
+  ]);
+  // 手输具体键名（非 [*]）不给 .key 选择子
+  assert.deepEqual(endpointsOf(expandMap(index, "HP")), [
+    "characters.*.index.HP.label",
+    "characters.*.index.HP.marks",
+    "characters.*.index.HP.marks.tags",
+  ]);
+});
+
+test("expandMap(node, \"*\"): 元素已有 key 字段时不重复添加 .key 末端", () => {
+  const roots = diskItems(buildRefMenu(MAP_TEMPLATE, SOURCES, FRAMEWORK));
+  const world = roots[3] as RefMenuBranch;
+  const slots = world.children.find((n) => n.kind === "map" && n.prefix === "world.slots") as RefMenuMap;
+  const keys = expandMap(slots, "*").filter(
+    (n): n is RefMenuEndpoint => n.kind === "endpoint" && n.path === "world.slots[*].key",
+  );
+  assert.equal(keys.length, 1);
+  assert.equal(keys[0]!.label, "key", "元素真实 key 字段照常出末端，不追加 .key（键名）项");
+});
+
+test("map 类型引用成环护断：循环类型展开为空", () => {
+  const { star } = mapItems();
+  const links = star.find((n) => n.kind === "map" && n.prefix === "characters.*.links") as RefMenuMap;
+  const level1 = expandMap(links, "L1");
+  assert.ok(endpointsOf(level1).includes("characters.*.links.L1.label"));
+  const next = level1.find((n) => n.kind === "map") as RefMenuMap;
+  assert.ok(next, "缺嵌套 map 菜单项");
+  assert.deepEqual(next.children.map((n) => n.label), ["[*]"]);
+  assert.deepEqual(expandMap(next, "L2"), []); // 循环类型不再展开
 });
 
 // ---------------------------------------------------------------------------

@@ -323,6 +323,12 @@ function invariantArrayAncestors(
       cursor = cursor.element;
       continue;
     }
+    if (cursor.kind === "map") {
+      // 映射层按键名下行到元素结构（数字下标已由路径解析拒绝；数组不变量只看数组）
+      if (segment.kind === "wildcard") break;
+      cursor = cursor.element;
+      continue;
+    }
     if (segment.kind === "wildcard") break;
     const key = segment.kind === "key" ? segment.key : String(segment.index);
     const child: DeclNode | undefined = cursor.children[key];

@@ -772,7 +772,10 @@ async function refreshActions() {
 window.addEventListener("ofair:page", (event) => {
   if (event.detail?.name !== "play") return;
   if (S().runId) void refreshActions();
-  if (S().runId !== null) void refreshVarsTemplate();
+  if (S().runId !== null) {
+    void refreshVarsTemplate();
+    void refreshStatusTemplate();
+  }
 });
 
 // ---------------------------------------------------------------------------

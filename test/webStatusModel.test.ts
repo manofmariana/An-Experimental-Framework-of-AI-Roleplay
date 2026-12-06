@@ -1272,6 +1272,178 @@ describe("status-model：模板驱动的资源条与属性归一", () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// map（键值映射）驱动：封闭 keys 资源条 / 开放动态键 KPI / 未初始化占位
+// ---------------------------------------------------------------------------
+
+/** map 模板：resources = 封闭 keys 引用 types.resources；stats = 开放动态引用 types.stats。 */
+function mapTemplate(): Record<string, unknown> {
+  return {
+    world: {
+      children: {
+        actions: { array: { type: "action" } },
+        regions: { map: { type: "region" } },
+      },
+    },
+    character: {
+      children: {
+        attachtags: "string_list",
+        tags: { valueType: "string_list" },
+        resources: { map: { type: "resources", keys: ["HP", "MP"] } },
+        stats: { map: { type: "stats" } },
+        items: { array: { type: "item" } },
+        exp: "number",
+      },
+    },
+    types: {
+      resources: { children: { max: "number", current: "number" } },
+      stats: { children: { origin: "number", current: "number", max: "number" } },
+      region: { children: { name: "string", danger: "number" } },
+      item: { children: { name: "string" } },
+      action: { children: { name: "string" } },
+    },
+  };
+}
+
+/** map 模板的玩家实例：resources 封闭两键齐备，stats 开放动态键 2 项。 */
+function mapCharacter(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    cid: shell("C0"),
+    name: shell("林凡"),
+    isPlayer: shell(true),
+    level: { current: shell(1), upgraded: shell(1) },
+    bonus: shell(0),
+    location: { name: shell("旧灯塔"), level: shell(1) },
+    timer: shell(0),
+    group: shell(0),
+    acted: shell(false),
+    action_used: shell(false),
+    reaction: shell(5),
+    omniscience: shell(0),
+    tags: shell([]),
+    attachtags: shell([]),
+    exp: shell(0),
+    resources: {
+      HP: { max: shell(100), current: shell(100) },
+      MP: { max: shell(50), current: shell(50) },
+    },
+    stats: {
+      ATKP: { max: shell(10), current: shell(10), origin: shell(10) },
+      DEFP: { max: shell(5), current: shell(5), origin: shell(5) },
+    },
+    ...overrides,
+  };
+}
+
+function mapView(overrides: Record<string, unknown> = {}) {
+  return buildBaselineStatusView(
+    {
+      runId: "run-map",
+      world: {
+        time: {
+          y: shell(0), m: shell(1), d: shell(1), h: shell(9), min: shell(0),
+          periods: [{ key: shell("白天"), from: shell(6), to: shell(18) }],
+        },
+        regions: { north: { name: shell("北境"), danger: shell(3) } },
+        actions: [],
+      },
+      characters: { C0: mapCharacter() },
+      status: { playerCid: "C0", denied: [] },
+      ...overrides,
+    },
+    STATUS_MODE.OMNISCIENT,
+    mapTemplate(),
+  );
+}
+
+describe("status-model：模板驱动的 map 容器", () => {
+  it("resources = map 引用 types.resources + keys [HP, MP]：自动渲染资源条", () => {
+    const character = mapView().characters[0]!;
+    assert.deepEqual(
+      character.resources.map((resource) => [resource.key, resource.tone, resource.display, resource.percent]),
+      [
+        ["HP", "hp", "100 / 100", 100],
+        ["MP", "mp", "50 / 50", 100],
+      ],
+    );
+    for (const resource of character.resources) {
+      assert.equal(resource.initialized, true);
+      assert.equal(resource.path, `characters.C0.resources.${resource.key}.current`);
+    }
+  });
+
+  it("封闭 keys 未初始化：仍按声明序给资源条占位 — / —", () => {
+    const missing = mapView({
+      characters: { C0: mapCharacter({ resources: undefined }) },
+    }).characters[0]!;
+    assert.deepEqual(
+      missing.resources.map((resource) => [resource.key, resource.display, resource.initialized]),
+      [
+        ["HP", "— / —", false],
+        ["MP", "— / —", false],
+      ],
+    );
+    assert.equal(missing.resources[0]!.path, "characters.C0.resources.HP.current");
+  });
+
+  it("stats = map 引用 types.stats（开放动态键）：按实例实际键序渲染 KPI", () => {
+    const character = mapView().characters[0]!;
+    const stats = blockOfTitle(character.customBlocks, "stats") as AuthorKpiBlock;
+    assert.equal(stats.kind, "kpi");
+    assert.deepEqual(
+      stats.items.map((item) => [item.key, item.display, item.initialized]),
+      [
+        ["ATKP", "10", true],
+        ["DEFP", "5", true],
+      ],
+    );
+  });
+
+  it("开放 map 的元素值走复合数值 KPI（基础/上限简注同容器口径）", () => {
+    const character = mapView({
+      characters: {
+        C0: mapCharacter({
+          stats: { ATKP: { max: shell(10), current: shell(8), origin: shell(6) } },
+        }),
+      },
+    }).characters[0]!;
+    const stats = blockOfTitle(character.customBlocks, "stats") as AuthorKpiBlock;
+    assert.deepEqual(
+      stats.items.map((item) => [item.key, item.display, item.subtext]),
+      [["ATKP", "8", "基础 6 · 上限 10"]],
+    );
+  });
+
+  it("开放 map 实例为空：给空容器占位块（不隐藏容器）", () => {
+    const character = mapView({
+      characters: { C0: mapCharacter({ stats: undefined }) },
+    }).characters[0]!;
+    assert.deepEqual(character.resources.map((resource) => resource.key), ["HP", "MP"], "资源条不受影响");
+    const stats = blockOfTitle(character.customBlocks, "stats") as AuthorGroupBlock;
+    assert.equal(stats.kind, "group");
+    assert.equal(stats.title, "stats");
+    assert.deepEqual(stats.children, []);
+  });
+
+  it("map 元素结构解析 types 别名：world.regions 分组渲染 + 元素末端 KPI", () => {
+    const world = mapView().world;
+    const regions = blockOfTitle(world.customBlocks, "regions") as AuthorGroupBlock;
+    assert.equal(regions.kind, "group");
+    const groupChildren = regions.children ?? [];
+    assert.equal(groupChildren.length, 1);
+    const north = groupChildren[0] as AuthorKpiBlock;
+    assert.equal(north.kind, "kpi");
+    assert.equal(north.title, "north");
+    assert.deepEqual(
+      north.items.map((item) => [item.key, item.display]),
+      [
+        ["name", "北境"],
+        ["danger", "3"],
+      ],
+    );
+  });
+});
+
 describe("status-model：无模板回退与简卡摘要", () => {
   it("纯实例回退：实例级 current/max 资源条仍被识别", () => {
     const view = buildBaselineStatusView(

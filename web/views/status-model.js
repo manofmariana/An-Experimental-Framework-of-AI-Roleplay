@@ -1026,6 +1026,45 @@ function declIsArray(decl) {
   return info !== null && info.kind === "array";
 }
 
+/** 声明是否为键值映射。 */
+function declIsMap(decl) {
+  const info = classifyRawDecl(decl);
+  return info !== null && info.kind === "map";
+}
+
+/** 映射声明的元素结构声明（引用类型经 varsTemplate.types 解析别名；内联元素直接用）；不可解析 = undefined。 */
+function mapElementDeclOf(decl, types) {
+  const info = classifyRawDecl(decl);
+  if (info === null || info.kind !== "map") return undefined;
+  if (info.elementType !== undefined) {
+    return isPlainObject(types) && Object.hasOwn(types, info.elementType) ? types[info.elementType] : undefined;
+  }
+  return info.elementChildren !== undefined ? { children: info.elementChildren } : undefined;
+}
+
+/**
+ * 映射节点的展示键序：封闭 keys 按声明序，随后追加实例实际存在的动态键（去重）。
+ * 开放动态 Map 的实例为空 = 空表（呈现层给空容器占位）。
+ */
+function mapDeclaredKeys(info, instance) {
+  const keys = [];
+  const seen = new Set();
+  if (Array.isArray(info.keys)) {
+    for (const key of info.keys) {
+      keys.push(key);
+      seen.add(key);
+    }
+  }
+  if (isPlainObject(instance) && !isTerminalShell(instance)) {
+    for (const key of Object.keys(instance)) {
+      if (seen.has(key)) continue;
+      keys.push(key);
+      seen.add(key);
+    }
+  }
+  return keys;
+}
+
 /** 声明是否为普通容器。 */
 function declIsContainer(decl) {
   const info = classifyRawDecl(decl);
@@ -1177,6 +1216,11 @@ function buildContainerBundle(key, path, node, decl, ctx) {
       nested.push(buildDeclaredCardsBlock(childKey, childPath, child, ctx.denied));
       continue;
     }
+    if (declIsMap(childDecl)) {
+      const block = buildMapBundle(childKey, childPath, child, childDecl, ctx);
+      if (block !== null) nested.push(block);
+      continue;
+    }
     if (declIsComposite(childDecl) || instanceIsComposite(child)) {
       if (key === "resources" || RESOURCE_KEY_RE.test(childKey)) {
         ctx.resources.push(buildResourceBar(childKey, childPath, child, ctx.denied));
@@ -1209,10 +1253,56 @@ function buildContainerBundle(key, path, node, decl, ctx) {
   return { kind: "group", id: path, title: key, children };
 }
 
-/** 模板驱动的作者变量块：根级散落末端聚合基础属性，容器/数组按声明结构展开。 */
-function buildTemplateAuthorBlocks(tree, basePath, declChildren, denied, systemKeys) {
+/**
+ * 键值映射节点 → 作者变量块：封闭 keys 按声明序逐个应用元素结构（实例缺失按元素模板
+ * 占位），开放动态 Map 按实例实际键序；每个动态键按元素结构递归归类——复合数值 →
+ * 资源条（父键 resources / 资源类键名）或 KPI 项，其余 → 分组/叶子。空映射给空容器
+ * 占位块（全部键都归入资源条时与普通容器同口径 = 不另出块）。
+ */
+function buildMapBundle(key, path, node, decl, ctx) {
+  const info = classifyRawDecl(decl);
+  if (info === null || info.kind !== "map") return null;
+  const elementDecl = mapElementDeclOf(decl, ctx.types);
+  const tree = isPlainObject(node) && !isTerminalShell(node) ? node : {};
+  const displayKeys = mapDeclaredKeys(info, node);
+  const kpiItems = [];
+  const nested = [];
+  for (const childKey of displayKeys) {
+    const child = tree[childKey];
+    const childPath = `${path}.${childKey}`;
+    if (declIsComposite(elementDecl) || instanceIsComposite(child)) {
+      if (key === "resources" || RESOURCE_KEY_RE.test(childKey)) {
+        ctx.resources.push(buildResourceBar(childKey, childPath, child, ctx.denied));
+      } else {
+        kpiItems.push(buildCompositeKpiItem(childKey, childPath, child, ctx.denied));
+      }
+      continue;
+    }
+    if (declIsContainer(elementDecl) || (isPlainObject(child) && !isTerminalShell(child))) {
+      const block = buildContainerBundle(childKey, childPath, child, elementDecl, ctx);
+      if (block !== null) nested.push(block);
+      continue;
+    }
+    kpiItems.push(buildLeafKpiItem(childKey, childPath, child, ctx.denied, Object.hasOwn(tree, childKey)));
+  }
+  if (nested.length === 0) {
+    if (kpiItems.length === 0) {
+      // 空映射（开放动态且实例为空）= 空容器占位分组（不静默隐藏）
+      return displayKeys.length === 0 ? { kind: "group", id: path, title: key, children: [] } : null;
+    }
+    return { kind: "kpi", id: path, title: key, items: kpiItems };
+  }
+  const children = [];
+  if (kpiItems.length > 0) children.push({ kind: "kpi", id: `${path}:kpi`, title: key, items: kpiItems });
+  children.push(...nested);
+  return { kind: "group", id: path, title: key, children };
+}
+
+/** 模板驱动的作者变量块：根级散落末端聚合基础属性，容器/数组/映射按声明结构展开。 */
+function buildTemplateAuthorBlocks(tree, basePath, declChildren, denied, systemKeys, types) {
   const blocks = [];
   const resources = [];
+  const ctx = { denied, resources, types };
   const node = isPlainObject(tree) && !isTerminalShell(tree) ? tree : {};
   const keys = orderedDeclaredKeys(node, declChildren);
   let basics = null;
@@ -1233,13 +1323,18 @@ function buildTemplateAuthorBlocks(tree, basePath, declChildren, denied, systemK
       blocks.push(buildDeclaredCardsBlock(key, path, child, denied));
       continue;
     }
+    if (declIsMap(childDecl)) {
+      const block = buildMapBundle(key, path, child, childDecl, ctx);
+      if (block !== null) blocks.push(block);
+      continue;
+    }
     if (declIsComposite(childDecl) || instanceIsComposite(child)) {
       if (RESOURCE_KEY_RE.test(key)) resources.push(buildResourceBar(key, path, child, denied));
       else pushBasics(buildCompositeKpiItem(key, path, child, denied));
       continue;
     }
     if (declIsContainer(childDecl) || (isPlainObject(child) && !isTerminalShell(child))) {
-      const block = buildContainerBundle(key, path, child, childDecl, { denied, resources });
+      const block = buildContainerBundle(key, path, child, childDecl, ctx);
       if (block !== null) blocks.push(block);
       continue;
     }
@@ -1398,6 +1493,7 @@ function buildCharacterView(cid, tree, access, builder, templateContext) {
           templateContext.charChildren,
           denied,
           CHARACTER_AUTHOR_SKIP_KEYS,
+          templateContext.types,
         );
 
   const resources = sortResources(authorView.resources);
@@ -1455,7 +1551,13 @@ export function buildBaselineStatusView(input, mode, varsTemplate = null) {
   const empty = runId === null || world === null;
   const template = normalizeVarsTemplate(varsTemplate) ?? normalizeVarsTemplate(state.varsTemplate);
   const templateContext =
-    template === null ? null : { template, charChildren: templateRootChildren(template, "character") };
+    template === null
+      ? null
+      : {
+          template,
+          charChildren: templateRootChildren(template, "character"),
+          types: isPlainObject(template.types) ? template.types : {},
+        };
 
   if (empty) {
     return {
@@ -1487,6 +1589,7 @@ export function buildBaselineStatusView(input, mode, varsTemplate = null) {
           templateRootChildren(template, "world"),
           access.denied,
           SYSTEM_WORLD_KEYS,
+          templateContext.types,
         ).blocks;
 
   return {

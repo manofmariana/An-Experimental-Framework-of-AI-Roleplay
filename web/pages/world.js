@@ -1,273 +1,991 @@
-/** 世界页：世界包选择器 + lorebook 条目表格（增删改、enabled 开关）
- *  + 变量结构区（变量模板声明树编辑 + TAG 附加编辑，双模式：有活跃会话 = 档内副本
- *  （GET /api/session/state/sys 取数，PUT /api/session/state 带 sys 保存，立即生效），
- *  无 = 包基线（PUT 包文件，新会话生效）；模式指示行常显）
- *  + 进度配置区（档内模式编辑 progression.json 副本并单键提交；包基线 / 本档无配置只给提示）。
- *  ResourceContext：打开即捕获不可变 ctx
- *  （GET/PUT 全程携带 ?set=——修复「无法编辑非默认包」）；切换包 = 重新捕获 ctx + 重载表单
- *  （旧表单不存活）；保存写打开时捕获的同一 ctx，不重读 picker；界面上持续显示「正在编辑」的包名。 */
-import { api, el } from "../app.js";
+/**
+ * 世界页：世界包作者工作台（主从分栏 + 两个子工作区）。
+ *
+ * 结构：全局顶栏注入世界包选择器 + 双模式作用域徽章；页内 .world-subnav 在两个子
+ * 工作区之间切换（世界书 / 变量结构）。子工作区 DOM 一次构建，切换只改 hidden——未保存
+ * 编辑、滚动位与焦点都留在原节点上；只有切换世界包才整页重载（重新捕获不可变
+ * ResourceContext + epoch 守卫，旧包晚到响应不落新包）。
+ *
+ * 变量结构子工作区是一块思维导图画布：声明树与 TAG 附加由同一编辑模型承载，一次保存
+ * 把两份载荷一起提交。数据源仍是双模式：GET /api/session/state/sys 成功 = 档内副本（保存
+ * PUT /api/session/state，带 baseRevision 乐观闸；409 原位提示并可一键重拉最新 sys，不做
+ * 整页刷新）；404 NO_ACTIVE_SESSION = 包基线（读写世界包文件，新会话生效）。世界书始终
+ * 写包文件（运行中会话的副本不随之改变，编辑器里明示）。状态栏模板与进度配置改由文件直编
+ * 维护，不在此页提供表单。
+ *
+ * 生命周期：会话状态订阅在页面被卸载（root.isConnected === false）后自动退订，画布编辑器
+ * 一并 dispose；反复进出世界页不会累积回调与全局事件监听。所有文本只经 textContent 写入。
+ */
+import { api, el, setTopbarSlot } from "../app.js";
 import { createResourceContext } from "../resource-context.js";
-import { createVarDeclEditor, createVarsTagsEditor } from "../views/var-decl-editor.js";
-import { createVarDeclModel } from "../views/var-decl-model.js";
-import { createVarsTagsModel } from "../views/vars-tags-model.js";
+import { subscribeSessionState } from "./play.js";
+import {
+  createBadge,
+  createButton,
+  createEmptyState,
+  createErrorState,
+  createInput,
+  createLoadingState,
+  createSegmented,
+  createSelect,
+  createSplitter,
+  createSwitch,
+  createTabs,
+} from "../ui/index.js";
+import { createVarCanvasEditor } from "../views/var-canvas-editor.js";
+import { createVarCanvasModel } from "../views/var-canvas-model.js";
 import {
   STRUCT_MODE_HINT,
-  buildProgressionSaveBody,
   buildSysSaveBody,
   isNoActiveSession,
   savedRevision,
 } from "../views/var-struct-source.js";
 
-export async function renderWorld(root) {
-  root.appendChild(el("h2", null, "世界"));
-  const { sets } = await api("/api/worlds");
-  if (!sets || sets.length === 0) {
-    root.appendChild(el("div", "muted", "（没有可用的世界设定集）"));
-    return;
-  }
+/** 子工作区定义（顺序即导航顺序）。 */
+const PANE_DEFS = [
+  { id: "lore", label: "世界书" },
+  { id: "vars", label: "变量结构" },
+];
 
-  // 世界包选择器（数据源 = /api/worlds 列表端点）
-  const bar = el("div", "world-set-bar");
-  bar.appendChild(el("span", "muted", "世界包："));
-  const picker = el("select");
-  for (const s of sets) {
-    const opt = el("option", null, s);
-    opt.value = s;
-    picker.appendChild(opt);
-  }
-  const editing = el("span", "muted");
-  bar.append(picker, editing);
-  const host = el("div");
-  root.append(bar, host);
+/** 世界书左栏宽度偏好（拖动分隔线持久化）。 */
+const LORE_WIDTH_KEY = "ofair.worldLoreWidth";
+const LORE_WIDTH_DEFAULT = 300;
+const LORE_WIDTH_MIN = 220;
+const LORE_WIDTH_MAX = 520;
 
-  const load = async (setId) => {
-    const ctx = createResourceContext({ worldSetId: setId }); // 捕获即不可变
-    editing.textContent = `　正在编辑：${ctx.worldSetId}`;
-    host.textContent = "";
-    await renderWorldForm(host, ctx);
-  };
-  picker.onchange = () => {
-    load(picker.value).catch((err) => {
-      host.textContent = "";
-      host.appendChild(el("div", "line-error", `加载失败：${err.message}`));
-    });
-  };
-  await load(picker.value);
+/** TAG 等级候选（1-7）。 */
+const TAG_LEVEL_OPTIONS = [1, 2, 3, 4, 5, 6, 7].map((level) => ({ value: String(level), label: `Lv${level}` }));
+
+/** datalist id 序号：同页多条详情复用同一组件也不撞 id。 */
+let datalistSeq = 0;
+
+/** JSON 深拷贝：编辑工作副本与原始数据解耦（非 JSON 值按原样返回）。 */
+function cloneJson(value) {
+  if (value === undefined || value === null) return value ?? null;
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return value;
+  }
 }
 
-/** 表单整体（lorebook 表格 + 变量结构区 + 进度配置区）；所有 URL 经捕获的 ctx 构造。 */
-async function renderWorldForm(host, ctx) {
-  const data = await api(ctx.worldUrl());
+/** TAG 等级归一到 1-7（非法一律 1，与 lorebook 标签文本形态的默认值一致）。 */
+function normalizeTagLevel(value) {
+  const level = typeof value === "number" ? Math.trunc(value) : Number.parseInt(String(value ?? ""), 10);
+  return Number.isInteger(level) && level >= 1 && level <= 7 ? level : 1;
+}
 
-  // ---- lorebook 表格 ----
-  host.appendChild(el("h3", null, "Lorebook 条目"));
-  const table = el("table");
-  const head = el("tr");
-  for (const h of ["ID", "标签（名称:等级，逗号分隔；等级 1-7 可省略=1）", "内容", "启用", ""]) head.appendChild(el("th", null, h));
-  table.appendChild(head);
+/** 内容首行摘要：折叠空白、跳过空行、超长截断。 */
+function firstLineSummary(text, limit = 64) {
+  const line =
+    String(text ?? "")
+      .split("\n")
+      .map((part) => part.trim())
+      .find((part) => part !== "") ?? "";
+  return line.length > limit ? `${line.slice(0, limit)}…` : line;
+}
 
-  // 标签列文本形态："名称:等级, 名称2"（等级省略 = 1；名称里的全角冒号不影响解析，只认半角冒号）
-  const tagsToText = (tags) => (tags ?? []).map((t) => `${t.name}:${t.level ?? 1}`).join(", ");
-  const textToTags = (text) =>
-    text
-      .split(/[,，]/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .map((item) => {
-        const at = item.lastIndexOf(":");
-        if (at < 0) return { name: item, level: 1 };
-        const level = Number.parseInt(item.slice(at + 1), 10);
-        return { name: item.slice(0, at).trim(), level: Number.isInteger(level) && level >= 1 && level <= 7 ? level : 1 };
-      })
-      .filter((t) => t.name !== "");
+/** 按钮忙碌态（保存请求在途）。 */
+function setBusy(button, busy) {
+  if (button === null || button === undefined) return;
+  button.disabled = busy === true;
+  button.classList.toggle("is-busy", busy === true);
+}
 
-  // 条目 = {id, content, enabled?} 全末端外壳（TAG 挂载全部落在 content.tags）
-  const addRow = (entry) => {
-    const tr = el("tr");
-    const idIn = document.createElement("input");
-    idIn.value = entry?.id?.value ?? "";
-    const tagsIn = document.createElement("input");
-    tagsIn.value = tagsToText(entry?.content?.tags);
-    const contentIn = el("textarea");
-    contentIn.rows = 2;
-    contentIn.value = entry?.content?.value ?? "";
-    const enabledIn = document.createElement("input");
-    enabledIn.type = "checkbox";
-    enabledIn.checked = entry?.enabled?.value !== false;
-    const del = el("button", "act", "删");
-    del.onclick = () => tr.remove();
-    for (const node of [idIn, tagsIn, contentIn, enabledIn, del]) {
-      const td = el("td");
-      td.appendChild(node);
-      tr.appendChild(td);
+/** 确认框：无 globalThis.confirm（测试/极简宿主）时按同意处理。 */
+function confirmAction(message) {
+  const ask = typeof globalThis.confirm === "function" ? globalThis.confirm : null;
+  return ask === null ? true : ask(message);
+}
+
+/**
+ * 原位反馈条：默认隐藏；成功/信息/错误各自落语义类，可带一个行内动作按钮
+ * （如 409 的「重新加载」）。返回的 root 由调用方决定挂载位置。
+ */
+function createFeedback() {
+  const root = el("div", "world-feedback");
+  const text = el("span", "world-feedback-text");
+  const action = el("span", "world-feedback-action");
+  root.append(text, action);
+  root.hidden = true;
+  root.setAttribute("role", "status");
+  root.setAttribute("aria-live", "polite");
+
+  function set(message, options = {}) {
+    const { tone = "info", actionLabel = "", onAction = null } = options;
+    root.hidden = false;
+    root.classList.remove("is-error", "is-success", "is-info");
+    root.classList.add(`is-${tone}`);
+    root.setAttribute("role", tone === "error" ? "alert" : "status");
+    text.textContent = message ?? "";
+    action.textContent = "";
+    if (typeof actionLabel === "string" && actionLabel !== "" && typeof onAction === "function") {
+      action.appendChild(
+        createButton({
+          el,
+          label: actionLabel,
+          variant: "ghost",
+          size: "sm",
+          onClick: () => onAction(),
+        }),
+      );
     }
-    table.appendChild(tr);
+  }
+
+  return {
+    root,
+    clear() {
+      root.hidden = true;
+      text.textContent = "";
+      action.textContent = "";
+      root.classList.remove("is-error", "is-success", "is-info");
+    },
+    set,
+    note(message) {
+      set(message, { tone: "success" });
+    },
+    error(message, options = {}) {
+      set(message, { tone: "error", ...options });
+    },
   };
-  for (const entry of data.lorebook) addRow(entry);
-  host.appendChild(table);
+}
 
-  const addBtn = el("button", "act", "新增条目");
-  addBtn.onclick = () => addRow();
-  const saveBtn = el("button", "act", "保存 lorebook");
-  const status = el("span", "muted");
-  saveBtn.onclick = async () => {
-    status.textContent = "";
-    const entries = [];
-    for (const tr of table.querySelectorAll("tr")) {
-      const inputs = tr.querySelectorAll("input, textarea");
-      if (inputs.length < 4) continue; // 表头
-      const [idIn, tagsIn, contentIn, enabledIn] = inputs;
-      if (!idIn.value.trim()) continue;
-      entries.push({
-        id: { value: idIn.value.trim(), tags: [] },
-        content: { value: contentIn.value, tags: textToTags(tagsIn.value) },
-        enabled: { value: enabledIn.checked, tags: [] },
-      });
-    }
-    try {
-      const resp = await api(ctx.worldFileUrl("lorebook"), "PUT", entries);
-      status.textContent = ` ${resp.note}`;
-    } catch (err) {
-      status.textContent = ` 保存失败：${err.message}`;
-    }
-  };
-  host.append(el("div"), addBtn, saveBtn, status);
+/** 子工作区顶部操作栏：左 = 标题 + 说明，右 = 动作组（返回动作容器供追加按钮）。 */
+function createPaneBar(titleText, hintText) {
+  const root = el("div", "world-pane-bar");
+  const text = el("span", "world-pane-bar-text");
+  text.appendChild(el("strong", "world-pane-title", titleText));
+  if (typeof hintText === "string" && hintText !== "") text.appendChild(el("span", "world-pane-hint", hintText));
+  const actions = el("div", "world-pane-actions");
+  root.append(text, actions);
+  return { root, text, actions };
+}
 
-  // ---- 变量结构（双模式：有活跃会话 = 档内副本立即生效；无 = 包基线新会话生效） ----
-  host.appendChild(el("h3", null, "变量结构"));
-  // 模式探测：GET sys 端点成功 = 档内模式；404 NO_ACTIVE_SESSION = 包基线模式（其余错误上抛）
-  let mode = "pack";
-  let varsTemplate;
-  let varsTags;
-  let tagNames;
-  let baseRevision = 0; // 档内模式乐观并发闸值（保存成功随应答推进）
-  let progression = null; // 档内模式进度配置原文（null = 本档无升级机制）
-  // 框架声明（GET /api/framework：框架字段原始声明 + 策略表；两种模式共用，无会话依赖）
+/** 世界书条目草稿（可编辑模型）：uid 是行身份，id 才是落盘值（允许编辑中暂时为空/重复）。 */
+function loreDraftsOf(raw) {
+  // 世界书文件本体是条目数组；兼容 {entries: []} 包装形态（两者都按数组处理）
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.entries) ? raw.entries : [];
+  return list.map((entry, index) => {
+    const tagList = Array.isArray(entry?.content?.tags) ? entry.content.tags : [];
+    return {
+      uid: `lore-${index + 1}`,
+      id: typeof entry?.id?.value === "string" ? entry.id.value : "",
+      content: typeof entry?.content?.value === "string" ? entry.content.value : "",
+      enabled: entry?.enabled?.value !== false,
+      tags: tagList
+        .filter((tag) => tag !== null && typeof tag === "object" && typeof tag.name === "string" && tag.name.trim() !== "")
+        .map((tag) => ({ name: tag.name, level: normalizeTagLevel(tag.level) })),
+    };
+  });
+}
+
+/** 双模式结构数据采集：session = GET sys 成功；pack = 404 NO_ACTIVE_SESSION（其余错误上抛）。 */
+async function probeStructSource(ctx) {
   let framework = null;
   try {
     framework = await api("/api/framework");
   } catch {
-    framework = null; // 取不到 = 只呈现作者声明（不阻塞结构编辑）
+    framework = null; // 取不到框架声明不阻塞结构编辑（只呈现作者声明）
   }
   try {
     const sysData = await api("/api/session/state/sys");
-    mode = "session";
-    varsTemplate = sysData.varsTemplate;
-    varsTags = sysData.varsTags;
-    tagNames = Object.keys(sysData.tagRegistry ?? {}); // 档内模式注册表 = 会话 sys 根 tagRegistry
-    baseRevision = sysData.baseRevision;
-    progression = sysData.progression ?? null;
+    return {
+      mode: "session",
+      framework,
+      varsTemplate: sysData?.varsTemplate ?? null,
+      varsTags: sysData?.varsTags ?? null,
+      tagNames: Object.keys(sysData?.tagRegistry ?? {}),
+      baseRevision: Number.isInteger(sysData?.baseRevision) ? sysData.baseRevision : 0,
+    };
   } catch (err) {
     if (!isNoActiveSession(err)) throw err;
-    [varsTemplate, varsTags] = await Promise.all([
+    const [varsTemplate, varsTags, tagRegistry] = await Promise.all([
       api(ctx.worldFileUrl("vars-template")),
       api(ctx.worldFileUrl("vars-tags")),
+      api(ctx.worldFileUrl("tags")),
     ]);
-    const tagRegistry = await api(ctx.worldFileUrl("tags")); // 包基线模式注册表 = 包 tags.json
-    tagNames = Object.keys(tagRegistry ?? {});
+    return {
+      mode: "pack",
+      framework,
+      varsTemplate,
+      varsTags,
+      tagNames: Object.keys(tagRegistry ?? {}),
+      baseRevision: 0,
+    };
   }
-  // 模式指示行（常显）
-  host.appendChild(el("div", "muted", STRUCT_MODE_HINT[mode]));
+}
 
-  /** 统一保存出口：档内 = PUT 直编通道带 sys（两份整体上送 + 乐观闸）；包基线 = PUT 包文件。 */
-  const saveStruct = async (fileName, payload, status) => {
-    status.textContent = "";
-    try {
-      if (mode === "session") {
+export async function renderWorld(root) {
+  root.id = "world";
+  root.classList.add("world-page");
+
+  // ---- 顶栏：世界包选择器 + 双模式作用域徽章（先同步挂节点，异步只改节点内容）----
+  const picker = createSelect({ el, options: [], ariaLabel: "选择要编辑的世界包" });
+  picker.classList.add("world-set-select");
+  const scopeBadge = createBadge({ el, text: "读取作用域…", tone: "neutral" });
+  scopeBadge.root.classList.add("world-scope-badge");
+  const topbarLeft = el("div", "world-topbar-context");
+  topbarLeft.append(el("span", "world-topbar-label", "世界包"), picker, scopeBadge.root);
+  setTopbarSlot({ left: [topbarLeft] });
+
+  // ---- 工作台骨架：标题 + 子工作区导航 + 加载/错误槽 + 两个面板 ----
+  const workbench = el("div", "world-workbench");
+  const head = el("div", "world-workbench-head");
+  head.append(
+    el("h2", "world-workbench-title", "世界构建台"),
+    el(
+      "div",
+      "world-workbench-subtitle",
+      "世界书 · 变量结构（声明画布 + TAG 附加）—— 同一世界包的作者工作台；切换子工作区不丢未保存编辑、滚动位与焦点。",
+    ),
+  );
+  const subnav = createTabs({
+    el,
+    items: PANE_DEFS.map((def) => ({ id: def.id, label: def.label })),
+    activeId: PANE_DEFS[0].id,
+    ariaLabel: "世界子工作区",
+    onChange: (id) => showPane(id),
+  });
+  subnav.root.classList.add("world-subnav");
+  const noticeSlot = el("div", "world-loadstate");
+  noticeSlot.hidden = true;
+  const pageFeedback = createFeedback();
+  const body = el("div", "world-body");
+  const panes = new Map();
+  for (const def of PANE_DEFS) {
+    const pane = el("section", `world-pane world-pane--${def.id}`);
+    pane.hidden = def.id !== PANE_DEFS[0].id;
+    pane.setAttribute("role", "tabpanel");
+    pane.setAttribute("aria-label", def.label);
+    panes.set(def.id, pane);
+    body.appendChild(pane);
+  }
+  workbench.append(head, subnav.root, noticeSlot, pageFeedback.root, body);
+  root.appendChild(workbench);
+
+  // ---- 页面状态：ctx 在每次切包时重新捕获且不可变；epoch 守卫丢弃旧包晚到结果 ----
+  const state = {
+    ctx: null,
+    mode: "pack",
+    baseRevision: 0,
+    framework: null,
+    varsTemplate: null,
+    varsTags: null,
+    tagNames: [],
+    canvasModel: null,
+    canvasEditor: null,
+    loadFailed: false,
+  };
+  let loadEpoch = 0;
+  let snapshot = null;
+  let wasConnected = false;
+  let unsubscribe = null;
+  /** 变量结构子工作区当前是否可见（画布隐藏期容器尺寸为 0，显示时需重排）。 */
+  let canvasPaneVisible = false;
+  /** 画布是否已在可见状态下自适应过一次（首次显示 fitView，之后 render）。 */
+  let canvasPaneVisibleOnce = false;
+
+  /** 销毁画布编辑器：解绑其全局事件监听（切包/重载/页面卸载都必须走这里）。 */
+  function disposeCanvasEditor() {
+    const editor = state.canvasEditor;
+    state.canvasEditor = null;
+    state.canvasModel = null;
+    if (editor === null || editor === undefined) return;
+    editor.dispose?.();
+  }
+
+  /** 切换子工作区：只改显隐，已构建 DOM 保活（编辑/滚动/焦点都留在原节点）。 */
+  function showPane(id) {
+    if (!panes.has(id)) return;
+    const wasVisible = canvasPaneVisible;
+    for (const [paneId, node] of panes) node.hidden = paneId !== id;
+    canvasPaneVisible = id === "vars";
+    if (!canvasPaneVisible || wasVisible) return;
+    // 画布刚从 hidden 显示：隐藏期量不到尺寸，显示后重排一次；首次显示顺带自适应视图
+    const editor = state.canvasEditor;
+    if (editor === null || editor === undefined) return;
+    if (canvasPaneVisibleOnce) {
+      editor.render?.();
+    } else {
+      editor.fitView?.();
+    }
+    canvasPaneVisibleOnce = true;
+  }
+
+  /** 会话是否活跃（store 侧判据：runId 非空）。 */
+  function hasActiveSession(value) {
+    return value !== null && value !== undefined && typeof value.runId === "string" && value.runId !== "";
+  }
+
+  /** 作用域徽章：加载模式与服务端/客户端会话态不一致时提示重新进入（不静默混用来源）。 */
+  function refreshScopeBadge(sessionState) {
+    if (state.ctx === null) {
+      scopeBadge.set({ text: state.loadFailed ? "加载失败" : "未选择世界包", tone: state.loadFailed ? "danger" : "neutral" });
+      return;
+    }
+    const loadedSession = state.mode === "session";
+    if (hasActiveSession(sessionState) !== loadedSession) {
+      scopeBadge.set({ text: "作用域已变化 · 重新进入世界页", tone: "warning" });
+      return;
+    }
+    scopeBadge.set(
+      loadedSession
+        ? { text: "档内副本（变量与 TAG 附加）", tone: "accent" }
+        : { text: `包基线 · ${state.ctx.worldSetId}`, tone: "neutral" },
+    );
+  }
+
+  /** 采集结果 → 页面状态。 */
+  function applyStructSource(source) {
+    state.mode = source.mode;
+    state.framework = source.framework;
+    state.varsTemplate = source.varsTemplate;
+    state.varsTags = source.varsTags;
+    state.tagNames = Array.isArray(source.tagNames) ? source.tagNames : [];
+    state.baseRevision = Number.isInteger(source.baseRevision) ? source.baseRevision : 0;
+  }
+
+  /**
+   * 变量结构统一保存出口：返回编辑器约定结果对象（成功 / 409 冲突 / 普通错误）。
+   * session = 一次原子 PUT 直编通道（模板 + TAG 附加整体上送 + 乐观闸）；
+   * pack = 顺序写包两文件（模板先、附加后，前者失败即停，后者失败明确告知前半已落盘）。
+   */
+  async function saveStructAll() {
+    if (state.ctx === null) return { ok: false, error: "变量结构尚未就绪，请重新进入本页。" };
+    const model = state.canvasModel;
+    if (model === null) return { ok: false, error: "变量结构尚未就绪，请重新进入本页。" };
+    if (state.mode === "session") {
+      try {
         const resp = await api(
           "/api/session/state",
           "PUT",
           buildSysSaveBody({
-            varsTemplate: declModel.getTemplate(),
-            varsTags: tagsModel.getPayload(),
-            baseRevision,
+            varsTemplate: model.getTemplate(),
+            varsTags: model.getVarsTagsPayload(),
+            baseRevision: state.baseRevision,
           }),
         );
-        baseRevision = savedRevision(resp, baseRevision);
-        status.textContent = ` ${resp.note}`;
-      } else {
-        const resp = await api(ctx.worldFileUrl(fileName), "PUT", payload);
-        status.textContent = ` ${resp.note}`;
+        state.baseRevision = savedRevision(resp, state.baseRevision);
+        state.varsTemplate = cloneJson(model.getTemplate());
+        state.varsTags = cloneJson(model.getVarsTagsPayload());
+        return { ok: true, note: resp?.note ?? "变量模板与 TAG 附加已保存，立即生效" };
+      } catch (err) {
+        if (err?.code === "REVISION_CONFLICT") {
+          return {
+            ok: false,
+            conflict: true,
+            error: "保存失败：会话状态已前进（409）。请重新加载最新会话状态后再编辑。",
+            onReload: () => void reloadStruct(),
+          };
+        }
+        return { ok: false, error: `保存失败：${err?.message ?? String(err)}` };
       }
-    } catch (err) {
-      // 档内模式 409 = 会话 revision 已前进：提示重取，不静默覆盖
-      status.textContent =
-        err.code === "REVISION_CONFLICT"
-          ? " 保存失败：会话状态已前进，请重新加载本区后再编辑"
-          : ` 保存失败：${err.message}`; // 400 校验错误原样展示
     }
+    try {
+      await api(state.ctx.worldFileUrl("vars-template"), "PUT", model.getTemplate());
+    } catch (err) {
+      return { ok: false, error: `变量模板保存失败：${err?.message ?? String(err)}` };
+    }
+    try {
+      await api(state.ctx.worldFileUrl("vars-tags"), "PUT", model.getVarsTagsPayload());
+    } catch (err) {
+      return { ok: false, error: `变量模板已保存，但 TAG 附加保存失败：${err?.message ?? String(err)}` };
+    }
+    state.varsTemplate = cloneJson(model.getTemplate());
+    state.varsTags = cloneJson(model.getVarsTagsPayload());
+    return { ok: true, note: "变量模板与 TAG 附加已保存，新会话生效" };
+  }
+
+  /** 重拉最新会话/包结构数据并重建变量结构画布（409 与模板变更后的统一动作）。 */
+  async function reloadStruct() {
+    if (state.ctx === null) return;
+    const epoch = loadEpoch;
+    const ctx = state.ctx;
+    pageFeedback.set("正在重新加载最新结构数据…", { tone: "info" });
+    try {
+      const source = await probeStructSource(ctx);
+      if (epoch !== loadEpoch) return;
+      applyStructSource(source);
+      const varsPane = panes.get("vars");
+      if (varsPane !== undefined) mountVarsPane(varsPane);
+      refreshScopeBadge(snapshot);
+      pageFeedback.set(
+        state.mode === "session"
+          ? "已重新加载最新会话状态；变量结构的未保存编辑已丢弃。"
+          : "已重新加载世界包基线；变量结构的未保存编辑已丢弃。",
+        { tone: "success" },
+      );
+    } catch (err) {
+      if (epoch !== loadEpoch) return;
+      pageFeedback.error(`重新加载失败：${err?.message ?? String(err)}`);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 子工作区 1：世界书（左 = 条目列表，右 = 选中条目详情，中缝可拖动）
+  // -------------------------------------------------------------------------
+
+  /**
+   * 世界书主从工作台。条目以本地草稿数组持有（保存前不触网），列表与详情共用同一
+   * 草稿对象：编辑正文只刷新对应行的摘要，不重建左栏，所以滚动位与焦点都不动。
+   */
+  function mountLorePane(pane, rawLorebook) {
+    const entries = loreDraftsOf(rawLorebook);
+    let nextUid = entries.length;
+    let selectedUid = entries.length > 0 ? entries[0].uid : null;
+    let searchText = "";
+    let filterMode = "all";
+    const rows = new Map(); // uid → 行节点引用（摘要就地刷新用）
+    const tagNames = state.tagNames;
+
+    pane.textContent = "";
+    const bar = createPaneBar(
+      "世界书（Lorebook）",
+      "条目 = ID + 正文 + 内容 TAG。启用状态只是管理标记，不参与过滤/激活；保存写世界包基线（lorebook），新会话生效——运行中会话的副本不随之改变。",
+    );
+    const feedback = createFeedback();
+    const saveBtn = createButton({
+      el,
+      label: "保存世界书",
+      variant: "primary",
+      size: "sm",
+      onClick: () => void save(),
+    });
+    bar.actions.appendChild(saveBtn);
+
+    const view = el("div", "world-lore-workbench");
+    view.style.setProperty(`--world-lore-width`, `${LORE_WIDTH_DEFAULT}px`);
+
+    // ---- 左栏：搜索 + 启用态筛选 + 新增 + 条目列表 ----
+    const side = el("aside", "world-lore-side");
+    const sideHead = el("div", "world-lore-side-head");
+    const searchInput = createInput({
+      el,
+      placeholder: "搜索 ID / TAG / 正文",
+      ariaLabel: "搜索世界书条目",
+      onInput: (value) => {
+        searchText = String(value ?? "").trim().toLowerCase();
+        renderList();
+      },
+    });
+    searchInput.classList.add("world-lore-search");
+    const filter = createSegmented({
+      el,
+      size: "sm",
+      value: "all",
+      ariaLabel: "按启用状态筛选条目",
+      items: [
+        { value: "all", label: "全部" },
+        { value: "on", label: "已启用" },
+        { value: "off", label: "已停用" },
+      ],
+      onChange: (value) => {
+        filterMode = value;
+        renderList();
+      },
+    });
+    filter.root.classList.add("world-lore-filter");
+    const addBtn = createButton({
+      el,
+      label: "+ 新增条目",
+      variant: "secondary",
+      size: "sm",
+      title: "在列表末尾新增一条空白世界书条目",
+      onClick: () => addEntry(),
+    });
+    addBtn.classList.add("world-lore-add");
+    sideHead.append(searchInput, filter.root, addBtn);
+    const list = el("div", "world-lore-list");
+    list.setAttribute("role", "group");
+    list.setAttribute("aria-label", "世界书条目列表");
+    const listEmpty = el("div", "world-lore-side-empty muted", "没有匹配的条目");
+    listEmpty.hidden = false;
+    side.append(sideHead, list, listEmpty);
+
+    // ---- 中缝：拖动改左栏宽度（偏好持久化）----
+    let loreWidth = LORE_WIDTH_DEFAULT;
+    const splitter = createSplitter({
+      el,
+      axis: "horizontal",
+      direction: 1,
+      min: LORE_WIDTH_MIN,
+      max: () =>
+        Math.max(LORE_WIDTH_MIN, Math.min(LORE_WIDTH_MAX, Math.round((globalThis.innerWidth ?? 1280) * 0.45))),
+      defaultSize: LORE_WIDTH_DEFAULT,
+      storageKey: LORE_WIDTH_KEY,
+      ariaLabel: "调整世界书条目列表宽度",
+      getSize: () => loreWidth,
+      setSize: (size) => {
+        loreWidth = Number.isFinite(size) ? size : LORE_WIDTH_DEFAULT;
+        view.style.setProperty(`--world-lore-width`, `${loreWidth}px`);
+      },
+    });
+    splitter.root.classList.add("world-lore-splitter");
+
+    // ---- 右栏：选中条目详情 ----
+    const detail = el("section", "world-lore-detail");
+    view.append(side, splitter.root, detail);
+    pane.append(bar.root, feedback.root, view);
+
+    function entryOf(uid) {
+      return entries.find((entry) => entry.uid === uid) ?? null;
+    }
+
+    function visibleEntries() {
+      return entries.filter((entry) => {
+        if (filterMode === "on" && !entry.enabled) return false;
+        if (filterMode === "off" && entry.enabled) return false;
+        if (searchText === "") return true;
+        const haystack = `${entry.id}\n${entry.content}\n${entry.tags.map((tag) => tag.name).join(" ")}`.toLowerCase();
+        return haystack.includes(searchText);
+      });
+    }
+
+    function refreshRowRefs(refs, entry) {
+      refs.idEl.textContent = entry.id.trim() === "" ? "（未命名）" : entry.id;
+      refs.idEl.classList.toggle("is-placeholder", entry.id.trim() === "");
+      refs.metaEl.textContent = `${entry.tags.length} TAG`;
+      refs.summaryEl.textContent = firstLineSummary(entry.content) || "（正文为空）";
+      refs.badgeEl.textContent = entry.enabled ? "启用" : "停用";
+      refs.badgeEl.classList.toggle("is-on", entry.enabled);
+      refs.badgeEl.classList.toggle("is-off", !entry.enabled);
+    }
+
+    function refreshRow(entry) {
+      const refs = rows.get(entry.uid);
+      if (refs !== undefined) refreshRowRefs(refs, entry);
+    }
+
+    function applyActive() {
+      for (const [uid, refs] of rows) {
+        const active = uid === selectedUid;
+        refs.row.classList.toggle("is-active", active);
+        refs.row.setAttribute("aria-pressed", active ? "true" : "false");
+      }
+    }
+
+    function renderRow(entry) {
+      const row = el("button", "world-lore-item");
+      row.type = "button";
+      row.setAttribute("aria-pressed", "false");
+      const top = el("span", "world-lore-item-top");
+      const idEl = el("span", "world-lore-item-id");
+      const badgeEl = el("span", "world-lore-badge");
+      top.append(idEl, badgeEl);
+      const metaEl = el("span", "world-lore-item-meta");
+      const summaryEl = el("span", "world-lore-item-summary");
+      row.append(top, metaEl, summaryEl);
+      row.onclick = () => select(entry.uid);
+      const refs = { row, idEl, badgeEl, metaEl, summaryEl };
+      rows.set(entry.uid, refs);
+      refreshRowRefs(refs, entry);
+      return row;
+    }
+
+    /** 重渲列表：保留左栏滚动位（增删/筛选/搜索都不跳顶）。 */
+    function renderList() {
+      const top = list.scrollTop;
+      list.textContent = "";
+      rows.clear();
+      const items = visibleEntries();
+      for (const entry of items) list.appendChild(renderRow(entry));
+      listEmpty.hidden = items.length > 0;
+      list.scrollTop = top;
+      applyActive();
+    }
+
+    function select(uid) {
+      if (selectedUid === uid) return;
+      selectedUid = uid;
+      applyActive();
+      renderDetail();
+    }
+
+    function addEntry() {
+      nextUid += 1;
+      const entry = { uid: `lore-new-${nextUid}`, id: "", content: "", enabled: true, tags: [] };
+      entries.push(entry);
+      selectedUid = entry.uid;
+      // 新条目必须在列表里可见：清掉会把空条目筛掉的搜索/筛选（不改用户其它编辑）
+      if (searchText !== "") {
+        searchText = "";
+        searchInput.value = "";
+      }
+      if (filterMode === "off") {
+        filterMode = "all";
+        filter.setValue("all", { silent: true });
+      }
+      renderList();
+      renderDetail();
+      const refs = rows.get(entry.uid);
+      refs?.row?.scrollIntoView?.({ block: "nearest" });
+    }
+
+    function removeEntry(entry) {
+      const label = entry.id.trim() === "" ? "（未命名条目）" : entry.id;
+      if (!confirmAction(`删除条目「${label}」？保存世界书后生效。`)) return;
+      const index = entries.findIndex((item) => item.uid === entry.uid);
+      if (index < 0) return;
+      entries.splice(index, 1);
+      if (selectedUid === entry.uid) {
+        const next = entries[index] ?? entries[index - 1] ?? null;
+        selectedUid = next === null ? null : next.uid;
+      }
+      renderList();
+      renderDetail();
+    }
+
+    /** 右栏详情：ID / 启用 / TAG chip 编辑器 / 正文 / 删除。 */
+    function renderDetail() {
+      detail.textContent = "";
+      const entry = entryOf(selectedUid);
+      if (entry === null) {
+        detail.appendChild(
+          createEmptyState({
+            el,
+            title: "未选择条目",
+            description: "在左侧选择一条世界书条目，或点「+ 新增条目」开始编写。",
+          }),
+        );
+        return;
+      }
+
+      const detailHead = el("div", "world-lore-detail-head");
+      const heading = el("div", "world-lore-detail-title");
+      const nameEl = el("span", "world-lore-detail-name");
+      const metaEl = el("span", "world-lore-detail-meta");
+      heading.append(nameEl, metaEl);
+      const enableSwitch = createSwitch({
+        el,
+        checked: entry.enabled,
+        label: "启用",
+        ariaLabel: "条目启用状态",
+        onChange: (checked) => {
+          entry.enabled = checked;
+          refreshRow(entry);
+        },
+      });
+      enableSwitch.root.classList.add("world-lore-enable");
+      detailHead.append(heading, enableSwitch.root);
+
+      function syncHeading() {
+        nameEl.textContent = entry.id.trim() === "" ? "（未命名条目）" : entry.id;
+        metaEl.textContent = `${entry.content.length} 字 · ${entry.tags.length} TAG`;
+      }
+      syncHeading();
+
+      // ID
+      const idField = el("div", "world-lore-field");
+      const idInput = createInput({
+        el,
+        value: entry.id,
+        placeholder: "如 city_heiyan（同一世界包内唯一）",
+        ariaLabel: "条目 ID",
+        onInput: (value) => {
+          entry.id = value;
+          syncHeading();
+          refreshRow(entry);
+        },
+      });
+      idInput.id = `world-lore-id-${entry.uid}`;
+      idInput.classList.add("world-lore-id-input");
+      const idLabel = el("label", "world-lore-field-label", "条目 ID");
+      idLabel.setAttribute("for", idInput.id);
+      idField.append(idLabel, idInput);
+
+      // TAG chip 编辑器
+      const tagsField = el("div", "world-lore-field");
+      tagsField.appendChild(el("label", "world-lore-field-label", "内容 TAG（决定谁读到这条；等级 1-7）"));
+      const tagList = el("div", "world-lore-tag-list");
+      const tagFeedback = createFeedback();
+      const tagAdd = el("div", "world-lore-tag-add");
+      const datalistId = `world-lore-tag-names-${(datalistSeq += 1)}`;
+      const tagNameInput = createInput({ el, placeholder: "TAG 名称", ariaLabel: "新 TAG 名称" });
+      tagNameInput.setAttribute("list", datalistId);
+      const datalist = el("datalist");
+      datalist.id = datalistId;
+      for (const name of tagNames) {
+        const option = el("option");
+        option.value = name;
+        datalist.appendChild(option);
+      }
+      const tagLevelSelect = createSelect({
+        el,
+        options: TAG_LEVEL_OPTIONS,
+        value: "1",
+        ariaLabel: "新 TAG 等级",
+      });
+      tagLevelSelect.classList.add("world-lore-tag-level-select");
+      const tagAddBtn = createButton({
+        el,
+        label: "添加 TAG",
+        variant: "secondary",
+        size: "sm",
+        onClick: () => addTag(),
+      });
+      tagAdd.append(tagNameInput, datalist, tagLevelSelect, tagAddBtn);
+      tagsField.append(tagList, tagFeedback.root, tagAdd);
+
+      function renderTagChips() {
+        tagList.textContent = "";
+        if (entry.tags.length === 0) {
+          tagList.appendChild(el("span", "muted", "（未附加 TAG）"));
+          return;
+        }
+        entry.tags.forEach((tag, index) => {
+          const chip = el("span", "world-lore-tag-chip");
+          chip.appendChild(el("span", "world-lore-tag-name", tag.name));
+          chip.appendChild(el("span", "world-lore-tag-level", `Lv${tag.level}`));
+          const remove = createButton({
+            el,
+            label: "×",
+            variant: "ghost",
+            size: "sm",
+            title: `移除 TAG ${tag.name}`,
+            ariaLabel: `移除 TAG ${tag.name}`,
+            onClick: () => {
+              entry.tags.splice(index, 1);
+              renderTagChips();
+              syncHeading();
+              refreshRow(entry);
+            },
+          });
+          remove.classList.add("world-lore-tag-remove");
+          chip.appendChild(remove);
+          tagList.appendChild(chip);
+        });
+      }
+
+      function addTag() {
+        const name = tagNameInput.value.trim();
+        if (name === "") {
+          tagFeedback.set("TAG 名称不能为空。", { tone: "error" });
+          return;
+        }
+        if (entry.tags.some((tag) => tag.name === name)) {
+          tagFeedback.set(`TAG「${name}」已在列表中。`, { tone: "error" });
+          return;
+        }
+        entry.tags.push({ name, level: normalizeTagLevel(tagLevelSelect.value) });
+        tagFeedback.clear();
+        tagNameInput.value = "";
+        renderTagChips();
+        syncHeading();
+        refreshRow(entry);
+      }
+
+      renderTagChips();
+
+      // 正文
+      const contentField = el("div", "world-lore-field world-lore-field--content");
+      const contentArea = createInput({
+        el,
+        type: "textarea",
+        rows: 16,
+        value: entry.content,
+        placeholder: "条目正文（玩家 / 角色读到的那段世界设定）",
+        ariaLabel: "条目正文",
+        onInput: (value) => {
+          entry.content = value;
+          syncHeading();
+          refreshRow(entry);
+        },
+      });
+      contentArea.id = `world-lore-content-${entry.uid}`;
+      contentArea.classList.add("world-lore-content");
+      const contentLabel = el("label", "world-lore-field-label", "正文");
+      contentLabel.setAttribute("for", contentArea.id);
+      contentField.append(contentLabel, contentArea);
+
+      const actions = el("div", "world-lore-detail-actions");
+      actions.appendChild(
+        createButton({
+          el,
+          label: "删除条目",
+          variant: "danger",
+          size: "sm",
+          onClick: () => removeEntry(entry),
+        }),
+      );
+
+      detail.append(detailHead, idField, tagsField, contentField, actions);
+    }
+
+    /** 保存：整份条目数组 PUT 世界包 lorebook（不发请求于本地校验失败）。 */
+    async function save() {
+      feedback.clear();
+      const payload = [];
+      let skipped = 0;
+      for (const entry of entries) {
+        const id = entry.id.trim();
+        if (id === "") {
+          skipped += 1;
+          continue;
+        }
+        payload.push({
+          id: { value: id, tags: [] },
+          content: { value: entry.content, tags: entry.tags.map((tag) => ({ name: tag.name, level: tag.level })) },
+          enabled: { value: entry.enabled, tags: [] },
+        });
+      }
+      if (payload.length === 0) {
+        feedback.error("没有可保存的条目：请先新增条目并填写条目 ID。");
+        return;
+      }
+      setBusy(saveBtn, true);
+      try {
+        const resp = await api(state.ctx.worldFileUrl("lorebook"), "PUT", payload);
+        const suffix = skipped > 0 ? `（跳过 ${skipped} 条未填写 ID 的条目）` : "";
+        feedback.note(`${resp?.note ?? "已保存"}${suffix}`);
+      } catch (err) {
+        feedback.error(`保存失败：${err?.message ?? String(err)}`); // 400（如 ID 重复）原位展示
+      } finally {
+        setBusy(saveBtn, false);
+      }
+    }
+
+    renderList();
+    renderDetail();
+  }
+
+  // -------------------------------------------------------------------------
+  // 子工作区 2：变量结构（思维导图画布；声明树 + TAG 附加合一，双模式）
+  // -------------------------------------------------------------------------
+
+  /**
+   * 挂载画布工作区：画布编辑器自带工具栏、模式提示与保存钮，页内只铺一个宿主容器。
+   * 重建前先销毁旧编辑器——其全局事件监听不随 DOM 移除而解绑。
+   */
+  function mountVarsPane(pane) {
+    disposeCanvasEditor();
+    pane.textContent = "";
+    const host = el("div", "world-canvas-host");
+    pane.appendChild(host);
+
+    const canvasModel = createVarCanvasModel({
+      template: cloneJson(state.varsTemplate) ?? {},
+      varsTags: cloneJson(state.varsTags) ?? {},
+      framework: cloneJson(state.framework ?? {}) ?? {},
+      storage: globalThis.localStorage,
+      storageKey: `ofair.varCanvasOffsets:${state.ctx.worldSetId}`,
+    });
+    const canvasEditor = createVarCanvasEditor({
+      el,
+      model: canvasModel,
+      tagNames: state.tagNames,
+      modeHint: STRUCT_MODE_HINT[state.mode],
+      onSave: async () => saveStructAll(),
+      onReload: () => void reloadStruct(),
+    });
+    state.canvasModel = canvasModel;
+    state.canvasEditor = canvasEditor;
+    host.appendChild(canvasEditor.root);
+    // 已是可见态：构造期就量到了真实尺寸，之后的切换走 render 重排即可
+    if (!pane.hidden) canvasPaneVisibleOnce = true;
+  }
+
+  // -------------------------------------------------------------------------
+  // 加载：切包重载全部子工作区（重新捕获不可变 ctx + epoch 守卫）
+  // -------------------------------------------------------------------------
+
+  async function load(setId) {
+    const epoch = ++loadEpoch;
+    const ctx = createResourceContext({ worldSetId: setId });
+    disposeCanvasEditor();
+    state.ctx = ctx;
+    state.mode = "pack";
+    state.baseRevision = 0;
+    state.varsTemplate = null;
+    state.varsTags = null;
+    state.tagNames = [];
+    state.framework = null;
+    state.loadFailed = false;
+    pageFeedback.clear();
+    for (const node of panes.values()) node.textContent = "";
+    body.hidden = true;
+    noticeSlot.hidden = false;
+    noticeSlot.textContent = "";
+    noticeSlot.appendChild(createLoadingState({ el, text: `正在加载世界包「${ctx.worldSetId}」…` }));
+
+    try {
+      const [worldData, source] = await Promise.all([api(ctx.worldUrl()), probeStructSource(ctx)]);
+      if (epoch !== loadEpoch) return;
+
+      applyStructSource(source);
+
+      mountLorePane(panes.get("lore"), worldData?.lorebook);
+      mountVarsPane(panes.get("vars"));
+
+      refreshScopeBadge(snapshot);
+      noticeSlot.textContent = "";
+      noticeSlot.hidden = true;
+      body.hidden = false;
+    } catch (err) {
+      if (epoch !== loadEpoch) return;
+      state.ctx = null;
+      state.loadFailed = true;
+      body.hidden = true;
+      noticeSlot.hidden = false;
+      noticeSlot.textContent = "";
+      noticeSlot.appendChild(
+        createErrorState({
+          el,
+          title: "世界包加载失败",
+          message: err?.message ?? String(err),
+          code: err?.code,
+          onRetry: () => void load(setId),
+        }),
+      );
+      scopeBadge.set({ text: "加载失败", tone: "danger" });
+    }
+  }
+
+  picker.onchange = () => {
+    void load(picker.value);
   };
 
-  // 变量模板：world / character / types 三根的声明树结构编辑（无实例列、无值编辑）
-  host.appendChild(el("h4", null, "变量模板"));
-  const declModel = createVarDeclModel({
-    template: JSON.parse(JSON.stringify(varsTemplate)),
-    framework: JSON.parse(JSON.stringify(framework ?? {})),
-  });
-  host.appendChild(createVarDeclEditor({ el, model: declModel }).root);
-  const tplSave = el("button", "act", "保存变量模板");
-  const tplStatus = el("span", "muted");
-  tplSave.onclick = () => saveStruct("vars-template", declModel.getTemplate(), tplStatus);
-  host.append(el("div"), tplSave, tplStatus);
-
-  // TAG 附加：按打开时加载的模板对拍（与服务端保存校验同一基准）；改过模板先保存再切包重载
-  host.appendChild(el("h4", null, "TAG 附加"));
-  host.appendChild(el("div", "muted", "节点上挂附加 TAG（按打开时加载的变量模板对拍；改过模板请先保存并切换包重载）。"));
-  const tagsModel = createVarsTagsModel({
-    template: JSON.parse(JSON.stringify(varsTemplate)),
-    varsTags: JSON.parse(JSON.stringify(varsTags)),
-    framework: JSON.parse(JSON.stringify(framework ?? {})),
-  });
-  host.appendChild(createVarsTagsEditor({ el, model: tagsModel, tagNames }).root);
-  const tagsSave = el("button", "act", "保存 TAG 附加");
-  const tagsStatus = el("span", "muted");
-  tagsSave.onclick = () => saveStruct("vars-tags", tagsModel.getPayload(), tagsStatus);
-  host.append(el("div"), tagsSave, tagsStatus);
-
-  // ---- 进度配置（档内：编辑 progression.json 副本并单键提交；包基线无可改的档内文件） ----
-  host.appendChild(el("h3", null, "进度配置"));
-  if (mode !== "session") {
-    host.appendChild(el("div", "muted", "包基线：直接编辑世界包的 progression.json，新会话生效"));
+  // ---- 世界包列表 → 选择器 ----
+  let sets = [];
+  try {
+    const data = await api("/api/worlds");
+    sets = Array.isArray(data?.sets) ? data.sets : [];
+  } catch (err) {
+    setTopbarSlot({});
+    throw err;
+  }
+  if (sets.length === 0) {
+    picker.disabled = true;
+    scopeBadge.set({ text: "无世界包", tone: "warning" });
+    root.appendChild(
+      createEmptyState({
+        el,
+        title: "没有可用的世界包",
+        description: "在 data/assets/ 下创建世界设定集后重新进入本页。",
+      }),
+    );
     return;
   }
-  if (progression === null) {
-    host.appendChild(el("div", "muted", "本档没有进度配置（无升级机制）"));
-    return;
+  for (const setId of sets) {
+    const option = el("option", null, setId);
+    option.value = setId;
+    option.selected = setId === sets[0];
+    picker.appendChild(option);
   }
-  host.appendChild(
-    el("div", "muted", "只提交进度配置这一项（单键替换档内 progression.json），不影响变量模板与 TAG 附加。"),
-  );
-  const progressionText = el("textarea", "upgrade-json");
-  progressionText.rows = 16;
-  progressionText.value = JSON.stringify(progression, null, 2);
-  host.appendChild(progressionText);
-  const progressionSave = el("button", "act", "保存进度配置");
-  const progressionStatus = el("span", "muted");
-  progressionSave.onclick = async () => {
-    progressionStatus.textContent = "";
-    let parsed;
-    try {
-      parsed = JSON.parse(progressionText.value);
-    } catch (err) {
-      progressionStatus.textContent = `JSON 解析失败：${err.message}`; // 不发请求
+  picker.value = sets[0];
+
+  // ---- 会话状态订阅：作用域徽章；页面卸载后自动退订并销毁画布 ----
+  unsubscribe = subscribeSessionState((sessionState) => {
+    snapshot = sessionState;
+    if (root.isConnected) {
+      wasConnected = true;
+    } else if (wasConnected) {
+      if (typeof unsubscribe === "function") unsubscribe();
+      unsubscribe = null;
+      disposeCanvasEditor();
       return;
     }
-    try {
-      const resp = await api(
-        "/api/session/state",
-        "PUT",
-        buildProgressionSaveBody({ progression: parsed, baseRevision }),
-      );
-      baseRevision = savedRevision(resp, baseRevision);
-      progressionStatus.textContent = ` ${resp.note}`;
-    } catch (err) {
-      // 档内模式 409 = 会话 revision 已前进：提示重取，不静默覆盖
-      progressionStatus.textContent =
-        err.code === "REVISION_CONFLICT"
-          ? " 保存失败：会话状态已前进，请重新加载本区后再编辑"
-          : ` 保存失败：${err.message}`; // 400 校验错误原样展示
-    }
-  };
-  host.append(progressionSave, progressionStatus);
+    refreshScopeBadge(sessionState);
+  });
+
+  await load(sets[0]);
 }
