@@ -47,15 +47,15 @@ describe("setVars 系统字段级联 tags 池", () => {
 
   it("location 变化 → 池重算并追加 VarChange；回溯恢复池旧值", () => {
     const store = CharactersStore.fromManifests([manifest()], 1000, DECL);
-    const changes = store.setVars("C1001", { location: { name: "集市", level: 1 } });
+    const changes = store.setVars("C1001", { location: { name: "集市" } });
     assert.deepEqual(store.tagNames("C1001"), ["C1001", "集市"]);
-    const poolChange = changes.find((c) => c.path === "characters.C1001.tags");
+    const poolChange = changes.find((c) => c.path === "characters.C1001.has_tag");
     assert.ok(poolChange, "池变更追加 VarChange");
     assert.deepEqual(poolChange.before, { value: ["C1001", "灯塔"], tags: [] });
     assert.deepEqual(poolChange.after, { value: ["C1001", "集市"], tags: [] });
     for (const change of [...changes].reverse()) store.revertChange(change);
     assert.deepEqual(store.tagNames("C1001"), ["C1001", "灯塔"], "回溯恢复池旧值");
-    assert.deepEqual(store.get("C1001").location, { name: "灯塔", level: 1 });
+    assert.deepEqual(store.get("C1001").location, { name: "灯塔", level: 1 }, "程序写容器保留作者扩展键");
   });
 
   it("level 有未处理等级 → 池并入 upgrade TAG；处理完移除；回溯恢复", () => {
@@ -63,7 +63,7 @@ describe("setVars 系统字段级联 tags 池", () => {
     assert.ok(!store.tagNames("C1001").includes("upgrade"), "开局 upgraded = current");
     const changes = store.setVars("C1001", { level: { current: 3, upgraded: 1 } });
     assert.ok(store.tagNames("C1001").includes("upgrade"), "有未处理等级 → upgrade TAG 入池");
-    assert.ok(changes.some((c) => c.path === "characters.C1001.tags"), "池变更随 level 写入追加");
+    assert.ok(changes.some((c) => c.path === "characters.C1001.has_tag"), "池变更随 level 写入追加");
     const settled = store.setVars("C1001", { level: { current: 3, upgraded: 3 } });
     assert.ok(!store.tagNames("C1001").includes("upgrade"), "处理完移除");
     for (const change of [...settled].reverse()) store.revertChange(change);
@@ -78,12 +78,12 @@ describe("setVars 系统字段级联 tags 池", () => {
     const pending = store.setVars("C1001", { level: { current: 3, upgraded: 1 } });
     assert.ok(store.tagNames("C1001").includes("upgrade"));
     assert.ok(!store.tagNames("C1001").includes("bonus"), "bonus = 0 不并入余额 TAG");
-    assert.ok(pending.some((c) => c.path === "characters.C1001.tags"));
+    assert.ok(pending.some((c) => c.path === "characters.C1001.has_tag"));
     // 仅余额：无等级差、有 bonus
     const bonusOnly = store.setVars("C1001", { level: { current: 3, upgraded: 3 }, bonus: 2 });
     assert.ok(store.tagNames("C1001").includes("bonus"), "bonus > 0 → bonus TAG 入池");
     assert.ok(!store.tagNames("C1001").includes("upgrade"), "等级已处理完 → upgrade TAG 不入池");
-    assert.ok(bonusOnly.some((c) => c.path === "characters.C1001.tags"));
+    assert.ok(bonusOnly.some((c) => c.path === "characters.C1001.has_tag"));
     // 两者同时成立
     store.setVars("C1001", { level: { current: 4, upgraded: 3 } });
     assert.ok(store.tagNames("C1001").includes("upgrade"));
@@ -92,17 +92,17 @@ describe("setVars 系统字段级联 tags 池", () => {
     const none = store.setVars("C1001", { level: { current: 4, upgraded: 4 }, bonus: 0 });
     assert.ok(!store.tagNames("C1001").includes("upgrade"));
     assert.ok(!store.tagNames("C1001").includes("bonus"));
-    assert.ok(none.some((c) => c.path === "characters.C1001.tags"));
+    assert.ok(none.some((c) => c.path === "characters.C1001.has_tag"));
   });
 
   it("channel 建立/挂断 → 池增减频道号；location 同名（仅 level 变）→ 池不变不追加", () => {
     const store = CharactersStore.fromManifests([manifest()], 1000, DECL);
     const up = store.setVars("C1001", { channel: 7 });
     assert.deepEqual(store.tagNames("C1001"), ["C1001", "灯塔", "7"]);
-    assert.ok(up.some((c) => c.path === "characters.C1001.tags"), "频道建立 → 池追加 VarChange");
-    const noop = store.setVars("C1001", { location: { name: "灯塔", level: 2 } });
+    assert.ok(up.some((c) => c.path === "characters.C1001.has_tag"), "频道建立 → 池追加 VarChange");
+    const noop = store.setVars("C1001", { location: { name: "灯塔" } });
     assert.deepEqual(store.tagNames("C1001"), ["C1001", "灯塔", "7"]);
-    assert.ok(!noop.some((c) => c.path === "characters.C1001.tags"), "池值不变不追加 VarChange");
+    assert.ok(!noop.some((c) => c.path === "characters.C1001.has_tag"), "池值不变不追加 VarChange");
     store.setVars("C1001", { channel: null });
     assert.deepEqual(store.tagNames("C1001"), ["C1001", "灯塔"]);
   });
@@ -116,8 +116,8 @@ describe("setVars 系统字段级联 tags 池", () => {
 
   it("未持有模板（characterDecl 缺省）→ setVars 不重算池（提交边界由存档安全网兜底）", () => {
     const store = new CharactersStore({ C1001: CharactersStore.fromManifests([manifest()], 1000, DECL).tree("C1001") });
-    const changes = store.setVars("C1001", { location: { name: "集市", level: 1 } });
-    assert.ok(!changes.some((c) => c.path === "characters.C1001.tags"));
+    const changes = store.setVars("C1001", { location: { name: "集市" } });
+    assert.ok(!changes.some((c) => c.path === "characters.C1001.has_tag"));
   });
 
   it("作者 required 节点：装配 normalize 后缺失 = 拒装并报路径；存在则放行", () => {
@@ -126,7 +126,7 @@ describe("setVars 系统字段级联 tags 池", () => {
       character: {
         children: {
           attachtags: "string_list",
-          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
           quest: {
             required: true,
             children: { title: { valueType: "string", required: true } },
@@ -156,7 +156,7 @@ describe("setVars 系统字段级联 tags 池", () => {
       character: {
         children: {
           attachtags: "string_list",
-          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
           inventory: { required: true, array: { children: { id: "string" } } },
         },
       },
@@ -224,5 +224,141 @@ describe("联系方式工具与频道程序字段（tools / channel_role / chann
     } as unknown as Parameters<CharactersStore["setVars"]>[1]);
     assert.deepEqual(ignored, []);
     assert.deepEqual(store.get("C1001").tools, [{ name: "电话", methods: ["A", "V"], list: ["@C0", "C1002"] }]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 系统末端路径契约：系统沿途容器/数组接受作者扩展，系统末端仍走 typed 顶层
+// ---------------------------------------------------------------------------
+
+const TAG_DECL_RAW = {
+  valueType: "string_list",
+  formula: { op: "union", terms: [{ attach: [] as string[] }] },
+};
+
+/** 作者扩展模板：location/level/initiative 容器、relations/tools 数组元素都带扩展字段。 */
+const EXTENDED_RAW = {
+  world: { children: {} },
+  character: {
+    children: {
+      attachtags: "string_list",
+      has_tag: TAG_DECL_RAW,
+      gender: "string",
+      age: "string",
+      personality: "string",
+      location: { children: { level: "number", region: "string" } },
+      level: { children: { realm: "string" } },
+      initiative: { children: { note: "string" } },
+      relations: { array: { children: { favor: "number" } } },
+      tools: { array: { children: { memo: "string" } } },
+    },
+  },
+};
+const EXTENDED = parseVarsTemplate(EXTENDED_RAW);
+
+/** 不声明四个降级字段的极简模板（轻度卡）。 */
+const MINIMAL = parseVarsTemplate({
+  world: { children: {} },
+  character: { children: { attachtags: "string_list", has_tag: TAG_DECL_RAW } },
+});
+
+function forkManifest(): CharacterManifest {
+  return buildManifest({
+    id: "C1001",
+    name: "林雾",
+    gender: "女",
+    age: "26",
+    personality: "寡言谨慎。",
+    location: { name: "灯塔", level: 3, region: "北境" },
+    level: { current: 2, upgraded: 1, realm: "筑基" },
+    initiative: { value: 9, group: 1, note: "待投" },
+    relations: [{ cid: "C0", name: "玩家", favor: 5 }],
+    tools: [{ name: "电话", methods: ["A"], list: ["C0"], memo: "备用" }],
+  });
+}
+
+describe("作者分叉：manifest 装配 / 程序写保留 / 系统末端拒收", () => {
+  it("manifest 嵌套对象上的扩展字段纳入 normalize 并落树（系统末端仍成外壳）", () => {
+    const store = CharactersStore.fromManifests([forkManifest()], 0, EXTENDED.characterVars, EXTENDED.character);
+    const tree = store.tree("C1001") as Record<string, any>;
+    assert.deepEqual(tree["location"], {
+      name: { value: "灯塔", tags: [] },
+      level: { value: 3, tags: [] },
+      region: { value: "北境", tags: [] },
+    });
+    assert.equal(tree["level"]["realm"].value, "筑基");
+    assert.equal(tree["level"]["current"].value, 2);
+    assert.equal(tree["initiative"]["note"].value, "待投");
+    assert.equal(tree["relations"][0]["favor"].value, 5);
+    assert.equal(tree["tools"][0]["memo"].value, "备用");
+    const state = store.get("C1001");
+    assert.equal(state.gender, "女");
+    assert.equal(state.age, "26");
+    assert.equal(state.personality, "寡言谨慎。");
+    assert.deepEqual(state.location, { name: "灯塔", level: 3 });
+  });
+
+  it("极简模板不声明四字段：装配通过、遗留值丢弃、系统分支照常", () => {
+    const legacy = buildManifest({
+      id: "C1001",
+      name: "林雾",
+      gender: "女",
+      age: "26",
+      personality: "寡言谨慎。",
+      location: { name: "灯塔", level: 3 },
+    });
+    const store = CharactersStore.fromManifests([legacy], 0, MINIMAL.characterVars, MINIMAL.character);
+    const tree = store.tree("C1001");
+    for (const key of ["gender", "age", "personality"]) {
+      assert.equal(Object.hasOwn(tree, key), false, `${key} 未声明不落树`);
+    }
+    const state = store.get("C1001");
+    assert.equal(state.gender, undefined);
+    assert.equal(state.personality, undefined);
+    assert.deepEqual(state.location, { name: "灯塔" }, "location.level 未声明 = 丢弃");
+    assert.equal(state.name, "林雾");
+  });
+
+  it("程序写 level / initiative 清空：作者兄弟键原样保留", () => {
+    const store = CharactersStore.fromManifests([forkManifest()], 0, EXTENDED.characterVars, EXTENDED.character);
+    store.setVars("C1001", { level: { current: 4, upgraded: 4 } });
+    let tree = store.tree("C1001") as Record<string, any>;
+    assert.equal(tree["level"]["current"].value, 4);
+    assert.equal(tree["level"]["realm"].value, "筑基", "写系统等级末端不抹作者分叉");
+    store.setVars("C1001", { initiative: null });
+    tree = store.tree("C1001") as Record<string, any>;
+    assert.equal(tree["initiative"]["value"].value, null);
+    assert.equal(tree["initiative"]["group"].value, null);
+    assert.equal(tree["initiative"]["note"].value, "待投", "清空先攻不抹作者分叉");
+  });
+
+  it("toCharacterTree：vars 的容器扩展深合并、嵌套裸值转外壳、系统末端拒收", () => {
+    const tree = toCharacterTree(
+      {
+        cid: "C1",
+        name: "甲",
+        location: { name: "灯塔" },
+        relations: [{ cid: "C0" }],
+        gender: "女",
+        vars: {
+          location: { region: "北境" },
+          level: { realm: "筑基" },
+          relations: [{ favor: 3 }],
+        },
+      },
+      "characters.C1",
+    ) as Record<string, any>;
+    assert.equal(tree["gender"].value, "女");
+    assert.equal(tree["location"]["region"].value, "北境");
+    assert.equal(tree["level"]["realm"].value, "筑基");
+    assert.equal(tree["relations"][0]["favor"].value, 3);
+    assert.throws(
+      () => toCharacterTree({ cid: "C1", name: "甲", vars: { location: { name: "x" } } }, "c"),
+      /不得含系统末端 "location\.name"/,
+    );
+    assert.throws(
+      () => toCharacterTree({ cid: "C1", name: "甲", vars: { cid: "C2" } }, "c"),
+      /不得含系统末端 "cid"/,
+    );
   });
 });

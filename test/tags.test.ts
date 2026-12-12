@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  DEFAULT_PERCEPTION_LEVELS,
+  FAPPEAR_LEVEL,
   FORCE_OMNISCIENT_TAG,
   OMNISCIENT_TAG,
+  SYSTEM_OMNISCIENT_TAG,
+  SYSTEM_TAG_NAMES,
+  progressGateLevel,
   parseTagRegistry,
   type TagRegistry,
 } from "../src/tags/registry.js";
 import {
+  MAX_AUTHOR_TAG_LEVEL,
+  MAX_OMNISCIENCE_WEIGHT,
+  MAX_TAG_LEVEL,
+  MIN_TAG_LEVEL,
+  applyTagDelta,
   evalCondition,
   evaluateTagFilter,
   type MountedTag,
@@ -31,6 +41,7 @@ const REGISTRY: TagRegistry = parseTagRegistry({
   A: { name: "A", system: true },
   V: { name: "V", system: true },
   全知: { name: "全知", system: true },
+  系统全知: { name: "系统全知", system: true },
   强制全知: { name: "强制全知", system: true },
   ...CATEGORY_ENTRIES,
   魔法师: { name: "魔法师" },
@@ -120,7 +131,36 @@ describe("parseTagRegistry", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 等级表达式：T =（一级 ∨）∧ … ∧（七级 ∨）
+// 等级常量与程序化名称
+// ---------------------------------------------------------------------------
+
+describe("等级常量", () => {
+  it("1-20 级硬范围：1 下界、20 系统全知独占上界、作者侧 1-19、叙事全知权重 0-19", () => {
+    assert.equal(MIN_TAG_LEVEL, 1);
+    assert.equal(MAX_TAG_LEVEL, 20);
+    assert.equal(MAX_AUTHOR_TAG_LEVEL, 19);
+    assert.equal(MAX_OMNISCIENCE_WEIGHT, 19);
+    assert.equal(FAPPEAR_LEVEL, 19);
+  });
+
+  it("感知层与进度门控：缺省 P=1，门控等级 = P+1", () => {
+    assert.equal(DEFAULT_PERCEPTION_LEVELS, 1);
+    assert.equal(progressGateLevel(), 2);
+    assert.equal(progressGateLevel(2), 3);
+    assert.equal(progressGateLevel(5), 6);
+  });
+
+  it("系统全知是代码常量，强制全知保留为兼容别名", () => {
+    const names = new Set<string>(SYSTEM_TAG_NAMES);
+    assert.ok(names.has(SYSTEM_OMNISCIENT_TAG));
+    assert.ok(names.has(FORCE_OMNISCIENT_TAG));
+    assert.equal(SYSTEM_OMNISCIENT_TAG, "系统全知");
+    assert.equal(FORCE_OMNISCIENT_TAG, "强制全知");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 等级表达式：T =（一级 ∨）∧ … ∧（二十级 ∨）
 // ---------------------------------------------------------------------------
 
 describe("等级表达式求值", () => {
@@ -169,14 +209,19 @@ describe("等级表达式求值", () => {
     assert.equal(no.content, null);
   });
 
-  it("等级越界拒绝（1-7 封闭）", () => {
+  it("等级越界拒绝（1-20 封闭）", () => {
     assert.throws(
-      () => evaluateTagFilter({ content: 1, tags: mount(["魔法师", 8]) }, reader(["魔法师"]), REGISTRY),
+      () => evaluateTagFilter({ content: 1, tags: mount(["魔法师", 21]) }, reader(["魔法师"]), REGISTRY),
       RangeError,
     );
     assert.throws(
       () => evaluateTagFilter({ content: 1, tags: mount(["魔法师", 0]) }, reader(["魔法师"]), REGISTRY),
       RangeError,
+    );
+    // 20 级组合法（系统全知独占）：普通读者持有同名 TAG 也可命中
+    assert.equal(
+      evaluateTagFilter({ content: 1, tags: mount(["魔法师", 20]) }, reader(["魔法师"]), REGISTRY).status,
+      "pass",
     );
   });
 });
@@ -185,8 +230,8 @@ describe("等级表达式求值", () => {
 // 全知权重 + 虚拟挂载
 // ---------------------------------------------------------------------------
 
-describe("全知权重", () => {
-  it("权重 N 覆盖每一级 ≤ N 的非空组；N+1 级即全知打破", () => {
+describe("叙事全知权重", () => {
+  it("权重 N 覆盖每一级 ≤ N 的非空组；N+1 级不被覆盖", () => {
     const low = mount(["魔法师", 1], ["密探", 2]);
     const high = mount(["王室", 3]);
     const w2 = reader([], { omniscienceWeight: 2 });
@@ -194,30 +239,69 @@ describe("全知权重", () => {
     assert.equal(evaluateTagFilter({ content: 1, tags: high }, w2, REGISTRY).status, "fail");
   });
 
+  it("逐级穿透：权重 1..19 覆盖到对应级，永不穿透 20 级", () => {
+    for (let weight = 1; weight <= MAX_OMNISCIENCE_WEIGHT; weight++) {
+      const covered = mount(["魔法师", weight]);
+      assert.equal(
+        evaluateTagFilter({ content: 1, tags: covered }, reader([], { omniscienceWeight: weight }), REGISTRY).status,
+        "pass",
+        `权重 ${weight} 应覆盖 ${weight} 级`,
+      );
+      if (weight < MAX_TAG_LEVEL) {
+        const uncovered = mount(["魔法师", weight + 1]);
+        assert.equal(
+          evaluateTagFilter({ content: 1, tags: uncovered }, reader([], { omniscienceWeight: weight }), REGISTRY).status,
+          "fail",
+          `权重 ${weight} 不应覆盖 ${weight + 1} 级`,
+        );
+      }
+    }
+    // 最高叙事全知（19）也无法穿透 20 级独占组
+    assert.equal(
+      evaluateTagFilter(
+        { content: 1, tags: mount(["王室", MAX_TAG_LEVEL]) },
+        reader([], { omniscienceWeight: MAX_OMNISCIENCE_WEIGHT }),
+        REGISTRY,
+      ).status,
+      "fail",
+    );
+  });
+
   it("匹配扁平：多个等级组被覆盖，matched 中全知只出现一次", () => {
     const tags = mount(["魔法师", 1], ["密探", 2]);
-    const r = evaluateTagFilter({ content: 1, tags }, reader([], { omniscienceWeight: 6 }), REGISTRY);
+    const r = evaluateTagFilter({ content: 1, tags }, reader([], { omniscienceWeight: 19 }), REGISTRY);
     assert.equal(r.status, "pass");
     assert.deepEqual(r.matched, [OMNISCIENT_TAG]);
   });
 
-  it("GM 配置（权重 6 + 持强制全知）全集可见，matched = {全知, 强制全知}", () => {
-    const tags = mount(["魔法师", 1], ["王室", 7]);
-    const gm = reader([FORCE_OMNISCIENT_TAG], { omniscienceWeight: 6 });
+  it("系统全知（权重 19 + 持系统全知）穿透 1-20 级全部非空组", () => {
+    const tags = mount(["魔法师", 1], ["王室", 16], ["密探", MAX_TAG_LEVEL]);
+    const gm = reader([SYSTEM_OMNISCIENT_TAG], { omniscienceWeight: MAX_OMNISCIENCE_WEIGHT });
     const r = evaluateTagFilter({ content: 1, tags }, gm, REGISTRY);
     assert.equal(r.status, "pass");
-    assert.deepEqual(r.matched, [OMNISCIENT_TAG, FORCE_OMNISCIENT_TAG].sort());
+    assert.deepEqual(r.matched, [OMNISCIENT_TAG, SYSTEM_OMNISCIENT_TAG].sort());
   });
 
-  it("强制全知只覆盖七级组：权重 6 不持强制全知 → 七级内容不可见", () => {
-    const tags = mount(["王室", 7]);
+  it("强制全知（兼容别名）同样独占 20 级，matched 报别名本身", () => {
+    const tags = mount(["王室", MAX_TAG_LEVEL]);
+    const gm = reader([FORCE_OMNISCIENT_TAG], { omniscienceWeight: MAX_OMNISCIENCE_WEIGHT });
+    const r = evaluateTagFilter({ content: 1, tags }, gm, REGISTRY);
+    assert.equal(r.status, "pass");
+    // 只有 20 级组 → 叙事全知记号不出现，matched 报别名本身
+    assert.deepEqual(r.matched, [FORCE_OMNISCIENT_TAG]);
+  });
+
+  it("系统全知只持 TAG 不配权重 19 时只穿透 20 级组（等级面由权重决定）", () => {
     assert.equal(
-      evaluateTagFilter({ content: 1, tags }, reader([], { omniscienceWeight: 6 }), REGISTRY).status,
-      "fail",
+      evaluateTagFilter(
+        { content: 1, tags: mount(["王室", MAX_TAG_LEVEL]) },
+        reader([SYSTEM_OMNISCIENT_TAG]),
+        REGISTRY,
+      ).status,
+      "pass",
     );
-    // 强制全知对一至六级无覆盖（权重 0 + 持强制全知见不了低级组）
     assert.equal(
-      evaluateTagFilter({ content: 1, tags: mount(["魔法师", 1]) }, reader([FORCE_OMNISCIENT_TAG]), REGISTRY).status,
+      evaluateTagFilter({ content: 1, tags: mount(["魔法师", 1]) }, reader([SYSTEM_OMNISCIENT_TAG]), REGISTRY).status,
       "fail",
     );
   });
@@ -229,20 +313,51 @@ describe("全知权重", () => {
   });
 
   it("无 TAG 内容不追加虚拟挂载，任何权重下恒通过且 matched 为空", () => {
-    const r = evaluateTagFilter({ content: 1, tags: [] }, reader([], { omniscienceWeight: 6 }), REGISTRY);
+    const r = evaluateTagFilter({ content: 1, tags: [] }, reader([], { omniscienceWeight: 19 }), REGISTRY);
     assert.equal(r.status, "pass");
     assert.deepEqual(r.matched, []);
   });
 
-  it("权重越界拒绝（0-6 整数）", () => {
+  it("权重越界拒绝（0-19 整数）", () => {
     assert.throws(
-      () => evaluateTagFilter({ content: 1, tags: [] }, reader([], { omniscienceWeight: 7 }), REGISTRY),
+      () => evaluateTagFilter({ content: 1, tags: [] }, reader([], { omniscienceWeight: 20 }), REGISTRY),
       RangeError,
     );
     assert.throws(
       () => evaluateTagFilter({ content: 1, tags: [] }, reader([], { omniscienceWeight: 1.5 }), REGISTRY),
       RangeError,
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 挂载表增量变换（正向叠加 / 负向剥离 / 20 级硬保护）
+// ---------------------------------------------------------------------------
+
+describe("applyTagDelta", () => {
+  it("先叠加 addTags（按 name + level 去重保序），再扣除 removeDetags", () => {
+    const base = mount(["vis", 1]);
+    const out = applyTagDelta(base, mount(["vis", 1], ["aud", 1]), mount(["vis", 1]));
+    assert.deepEqual(out, mount(["aud", 1]));
+    assert.deepEqual(base, mount(["vis", 1]), "不改入参");
+  });
+
+  it("同名异级是两条独立挂载：detags 只剥离精确匹配", () => {
+    const out = applyTagDelta(mount(["vis", 1], ["vis", 2]), [], mount(["vis", 1]));
+    assert.deepEqual(out, mount(["vis", 2]));
+  });
+
+  it("20 级系统全知恒不可被 detags 剥离", () => {
+    const base = mount(["系统全知", MAX_TAG_LEVEL], ["vis", 1]);
+    const out = applyTagDelta(base, [], mount(["系统全知", MAX_TAG_LEVEL], ["vis", 1]));
+    assert.deepEqual(out, mount(["系统全知", MAX_TAG_LEVEL]));
+  });
+
+  it("缺省参数 = 拷贝", () => {
+    const base = mount(["vis", 1]);
+    const out = applyTagDelta(base);
+    assert.deepEqual(out, base);
+    assert.notEqual(out, base);
   });
 });
 

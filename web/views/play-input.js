@@ -13,19 +13,18 @@
  * 标记与关系不再平铺，收进 Popover；暂停选项用 Toggle Switch 渲染。两者都保留原
  * 业务契约：标记过滤、public 扩员、挂断可见性、暂停互斥与 localStorage 持久化不变。
  *
- * 挂断按钮只在玩家角色树 channel 非空时可见/可用（远程通话中的 leave 标记）；
+ * 挂断按钮只在玩家角色的频道投影 canLeave 为真时可见/可用（远程通话中的 leave 标记）；
  * 普通同地点组离场不提供按钮，由 GM 结算。
  *
- * 联系表单从玩家角色树的 tools 取工具：工具下拉只列玩家角色的工具，目标候选 =
- * 选中工具 list 内的 knownChars（排除自己），mode 下拉 private/public（缺省 private）；
- * public 可再勾选本方同组同地同时钟、无频道的成员作为 publicCids（全不选 = 缺省全员），
- * 产出 {type:"contact", tool, targets, mode}（只在 public 且有勾选时带 publicCids）。
+ * 联系 / 确认 / 唤醒表单与扩员候选纯消费 store 的角色注入投影（actorView）：
+ * - 联系工具与目标候选 = contact.tools（后端已归一化、排除自己、现存校验并排序，直接渲染）；
+ * - contact 的 public 扩员候选 = contact.publicCandidates（同组同地同时钟且无频道）；
+ * - confirm 的 public 扩员候选 = confirm.publicCandidates（不比时钟）；
+ * - 唤醒目标候选 = wake.candidates（同地、后台、无频道、非当前组）。
+ * 产出 {type:"contact", tool, targets, mode}（public 且有勾选时带 publicCids）、
+ * {type:"confirm", mode}（同上）与 {type:"wake", target}。投影缺失 = 一律空面，不本地重算。
  *
- * 确认表单：mode 下拉 private/public（缺省 private），public 可勾选本方同组、同地、无频道的
- * 成员作为 publicCids，产出 {type:"confirm", mode}（public 且有勾选时带 publicCids）。
- *
- * 唤醒表单的目标候选从 store 直接解析（与后端 wake_candidates 同口径）：同地点、
- * 后台（timer 为 null 或 > 当前时钟）、无频道、不在玩家当前组；产出 {type:"wake", target}。
+ * 关系记录的目标候选仍来自会话角色列表 knownChars（不含玩家自己）。
  *
  * 状态所有权：本 view 持有 transient UI 态——markers 与 relations 草稿 / knownChars /
  * blockEls / directiveEls / pauseState（localStorage 跨会话持久化）。
@@ -54,12 +53,25 @@ const EXPAND_FIELDS = Object.freeze({
   god: Object.freeze({ label: "上帝指令", note: "仅 GM 可见", placeholder: "对世界/剧情的直接指令…" }),
 });
 
+/** 能力门控覆盖的通道键集（与 actorView.abilities.channels 的键集一致）。 */
+const ABILITY_CHANNELS = [
+  "dialogue",
+  "action",
+  "inner",
+  "contact",
+  "wake",
+  "leave",
+  "confirm",
+  "gm_request",
+  "upgrade",
+];
+
 /**
  * @param {object} deps
  * @param {(tag: string, className?: string|null, text?: string) => any} deps.el
  * @param {(path: string) => Promise<any>} deps.api GET JSON 助手
  * @param {() => {runId: string|null, worldSetId: string}} deps.getCharsIdentity CID 数据源身份
- * @param {() => any} deps.getState 当前 store 快照（玩家角色树 tools 的唯一数据源）
+ * @param {() => any} deps.getState 当前 store 快照（角色注入投影 actorView 的唯一数据源）
  * @param {() => void} deps.onInputChange 输入/标记变化（重算发送按钮）
  * @param {() => void} [deps.onMarkersChange] 标记集合变化（重算动作面板互斥）
  * @param {() => void} deps.onEnter Enter 发送
@@ -69,6 +81,12 @@ const EXPAND_FIELDS = Object.freeze({
 export function createPlayInput({ el, api, getCharsIdentity, getState, onInputChange, onEnter, onDirective, onPauseChanged, onMarkersChange }) {
   /** 三块输入元素 {dialogue, action, inner}（mount 后非空） */
   let blockEls = null;
+  /** 三块输入副说明元素 {dialogue, action, inner}（能力门控改写用） */
+  let blockNotes = {};
+  /** 外部输入权限闸当前态（能力门控放行时输入框可用性跟随它） */
+  let inputDisabled = false;
+  /** 系统标记按钮引用（type → button；能力门控统一置灰用） */
+  let markerButtons = {};
   /** 指令输入元素（槽位键 → input；写作槽 = "writing"（主控）与 "god_writing"（上帝）） */
   let directiveEls = null;
   /** 写作槽包装 {wrap, input}（按槽位键；wrap 受写作开关显隐） */
@@ -89,7 +107,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
   let relations = [];
   let relationsEl = null;
   let relationSelect = null;
-  /** 会话角色列表（标记 CID 下拉数据源；不含 C0 玩家自己） */
+  /** 会话角色列表（关系表单目标下拉数据源；不含玩家自己） */
   let knownChars = [];
   /** 五选项 UI 态（auto 为展示态，不下发；其余四项映射 pause_options 消息字段） */
   let pauseState = { auto: true, everyStep: false, beforeGm: false, afterGm: false, afterProse: false };
@@ -147,136 +165,142 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
   let relationBadge = null;
 
   // -------------------------------------------------------------------------
-  // 玩家角色树读取：联系表单的工具与可达目标（末端外壳形态；缺失/空一律按空处理）
+  // 角色注入投影读取：玩家频道 / 联系方式工具与候选 / 唤醒与扩员候选
+  // （后端统一投影 actorView 的唯一前端消费口；缺失一律空面，不本地重算）
   // -------------------------------------------------------------------------
 
-  /** 末端外壳的值（{value, tags}；缺键/非外壳 = undefined）。 */
-  function terminalValue(node, key) {
-    if (node === null || typeof node !== "object") return undefined;
-    const terminal = node[key];
-    if (terminal === null || typeof terminal !== "object") return undefined;
-    return Object.hasOwn(terminal, "value") ? terminal.value : undefined;
+  /** 角色注入投影（store.actorView；缺失/非对象 = null）。 */
+  function actorViewOf(state) {
+    const view = state?.actorView;
+    return view !== null && typeof view === "object" ? view : null;
   }
 
-  /** CID 归一化（去掉可选的 @ 前缀，与后端同口径）。 */
-  function normalizeCid(cid) {
-    return cid.startsWith("@") ? cid.slice(1) : cid;
-  }
-
-  /** 玩家操控角色 CID：status.playerCid 优先，否则 isPlayer 末端；都没有 = null。 */
-  function playerCidOf(state) {
-    const statusCid = state?.status?.playerCid;
-    if (typeof statusCid === "string" && statusCid !== "") return statusCid;
-    const characters = state?.characters;
-    if (characters === null || typeof characters !== "object") return null;
-    for (const [cid, tree] of Object.entries(characters)) {
-      if (terminalValue(tree, "isPlayer") === true) return cid;
-    }
-    return null;
-  }
-
-  /** 玩家角色树 tools 的可联系工具 [{name, list}]（元素 = {name, methods, list} 三末端外壳）。 */
-  function playerToolsOf(state) {
-    const characters = state?.characters;
-    const cid = playerCidOf(state);
-    if (cid === null || characters === null || typeof characters !== "object") return [];
-    const tree = characters[cid];
-    const tools = tree !== null && typeof tree === "object" ? tree.tools : undefined;
-    if (!Array.isArray(tools)) return [];
+  /** 候选数组归一化：非数组 = 空；条目只保 {cid, name}（name 缺失回退 cid）。 */
+  function actorCandidatesOf(list) {
+    if (!Array.isArray(list)) return [];
     const result = [];
-    for (const item of tools) {
+    for (const item of list) {
       if (item === null || typeof item !== "object") continue;
-      const rawName = terminalValue(item, "name");
-      if (typeof rawName !== "string" || rawName.trim() === "") continue;
-      const rawList = terminalValue(item, "list");
-      const list = Array.isArray(rawList) ? rawList.filter((entry) => typeof entry === "string") : [];
-      result.push({ name: rawName.trim(), list });
+      if (typeof item.cid !== "string" || item.cid === "") continue;
+      result.push({ cid: item.cid, name: typeof item.name === "string" && item.name !== "" ? item.name : item.cid });
     }
     return result;
   }
 
-  /** 玩家角色树 channel 末端值（number = 持频道；null/缺键 = 无频道）。 */
-  function playerChannelOf(state) {
-    const characters = state?.characters;
-    const cid = playerCidOf(state);
-    if (cid === null || characters === null || typeof characters !== "object") return null;
-    const value = terminalValue(characters[cid], "channel");
-    return typeof value === "number" ? value : null;
+  /** 联系工具（名称 + 已归一化的目标候选）：直接取 contact.tools，空名工具跳过。 */
+  function contactToolsOf(state) {
+    const tools = actorViewOf(state)?.contact?.tools;
+    if (!Array.isArray(tools)) return [];
+    const result = [];
+    for (const tool of tools) {
+      if (tool === null || typeof tool !== "object") continue;
+      const name = typeof tool.name === "string" ? tool.name.trim() : "";
+      if (name === "") continue;
+      result.push({ name, targets: actorCandidatesOf(tool.targets) });
+    }
+    return result;
   }
 
-  /** world.time 锚 → 绝对分钟（与后端 y=365d、m=30d 同口径）；缺键/非数字 = null。 */
-  function worldClockOf(state) {
-    const time = state?.world?.time;
-    if (time === null || typeof time !== "object") return null;
-    const value = (key) => terminalValue(time, key);
-    const y = value("y");
-    const m = value("m");
-    const d = value("d");
-    const h = value("h");
-    const min = value("min");
-    if (![y, m, d, h, min].every((part) => typeof part === "number" && Number.isFinite(part))) return null;
-    return ((((y * 365 + (m - 1) * 30 + (d - 1)) * 24 + h) * 60) + min);
+  /** 挂断可用性（持有频道才可挂断；投影缺失 = 不可用）。 */
+  function canLeaveNow() {
+    return actorViewOf(getState?.() ?? null)?.channel?.canLeave === true;
+  }
+
+  // -------------------------------------------------------------------------
+  // 能力门控：纯消费 actorView.abilities（enabled !== true 或缺失 = 全放行）
+  // -------------------------------------------------------------------------
+
+  /** 统一能力门控视图（仅 enabled === true 时启用；其余 = null，所有通道放行）。 */
+  function abilitiesOf(state) {
+    const abilities = state?.actorView?.abilities;
+    if (abilities === null || typeof abilities !== "object" || abilities.enabled !== true) return null;
+    return abilities;
+  }
+
+  /** 单通道门控（缺失/非法 = 放行；缺失能力名归一化为非空字符串数组）。 */
+  function channelGate(key) {
+    const abilities = abilitiesOf(getState?.() ?? null);
+    if (abilities === null) return { allowed: true, missingAbilities: [] };
+    const channels = abilities.channels;
+    const gate = channels !== null && typeof channels === "object" ? channels[key] : null;
+    if (gate === null || typeof gate !== "object") return { allowed: true, missingAbilities: [] };
+    return {
+      allowed: gate.allowed !== false,
+      missingAbilities: Array.isArray(gate.missingAbilities)
+        ? gate.missingAbilities.filter((name) => typeof name === "string" && name !== "")
+        : [],
+    };
+  }
+
+  function channelAllowed(key) {
+    return channelGate(key).allowed;
+  }
+
+  /** 动态放行开关（仅门控启用时读取；缺失 = 两项均 false）。 */
+  function abilityFlags() {
+    const abilities = abilitiesOf(getState?.() ?? null);
+    return {
+      allowInnerOnly: abilities !== null && abilities.allowInnerOnly === true,
+      allowEmpty: abilities !== null && abilities.allowEmpty === true,
+    };
+  }
+
+  /** 通道可用时的副说明原文（inner 在仅内心模式追加提示）。 */
+  function baseBlockNote(key) {
+    if (key !== "inner") return "可空";
+    return abilityFlags().allowInnerOnly && channelAllowed("inner")
+      ? "GM 可见 · 必填（可仅提交内心）"
+      : "GM 可见 · 必填";
+  }
+
+  /** 能力缺失文案（无缺失名 = 通用受限提示）。 */
+  function abilityLockedText(gate) {
+    return gate.missingAbilities.length > 0 ? `缺少能力：${gate.missingAbilities.join("、")}` : "能力受限";
   }
 
   /**
-   * 可唤醒目标（与后端 wake_candidates 同口径）：同地点、后台、无频道、不在玩家当前组。
-   * group=0 是单人组：两个单人各是独立组，不按"同组"排除。
+   * 同步能力门控 UI：三块输入的禁用/副说明/锁定样式、系统标记按钮置灰、
+   * 已被能力禁用的残留标记清理。整体禁用闸（inputDisabled）优先于放行态。
    */
-  function wakeCandidatesOf(state) {
-    const characters = state?.characters;
-    const playerCid = playerCidOf(state);
-    if (playerCid === null || characters === null || typeof characters !== "object") return [];
-    const self = characters[playerCid];
-    const selfLocation = self?.location;
-    const locationName = terminalValue(selfLocation, "name");
-    const group = terminalValue(self, "group");
-    const clock = worldClockOf(state);
-    if (typeof locationName !== "string" || clock === null) return [];
-    return Object.entries(characters)
-      .filter(([cid, tree]) => {
-        if (cid === playerCid || tree === null || typeof tree !== "object") return false;
-        if (terminalValue(tree.location, "name") !== locationName) return false;
-        if ((terminalValue(tree, "channel") ?? null) !== null) return false;
-        const timer = terminalValue(tree, "timer");
-        if (!(timer === null || (typeof timer === "number" && timer > clock))) return false;
-        return !(typeof group === "number" && group !== 0 && terminalValue(tree, "group") === group);
-      })
-      .map(([cid, tree]) => ({
-        cid,
-        name: typeof terminalValue(tree, "name") === "string" ? terminalValue(tree, "name") : cid,
-      }))
-      .sort((a, b) => a.cid.localeCompare(b.cid));
-  }
-
-  /**
-   * 本方 public 扩员候选（后端 eligibleGuestCids 的本地近似；同组、同地点、无频道、非自己，
-   * group=0 单人组无成员）：
-   * - contact（sameTimer=true）：另要求与玩家同一 timer；
-   * - confirm（sameTimer=false）：不比 timer。
-   */
-  function publicMemberCandidatesOf(state, { sameTimer = true } = {}) {
-    const characters = state?.characters;
-    const playerCid = playerCidOf(state);
-    if (playerCid === null || characters === null || typeof characters !== "object") return [];
-    const self = characters[playerCid];
-    if (self === null || typeof self !== "object") return [];
-    const group = terminalValue(self, "group");
-    const locationName = terminalValue(self.location, "name");
-    const timer = terminalValue(self, "timer") ?? null;
-    if (typeof group !== "number" || group === 0 || typeof locationName !== "string") return [];
-    return Object.entries(characters)
-      .filter(([cid, tree]) => {
-        if (cid === playerCid || tree === null || typeof tree !== "object") return false;
-        if (terminalValue(tree, "group") !== group) return false;
-        if (terminalValue(tree.location, "name") !== locationName) return false;
-        if (sameTimer && (terminalValue(tree, "timer") ?? null) !== timer) return false;
-        return (terminalValue(tree, "channel") ?? null) === null;
-      })
-      .map(([cid, tree]) => ({
-        cid,
-        name: typeof terminalValue(tree, "name") === "string" ? terminalValue(tree, "name") : cid,
-      }))
-      .sort((a, b) => a.cid.localeCompare(b.cid));
+  function syncAbilitiesUi() {
+    if (blockEls !== null) {
+      for (const key of ["dialogue", "action", "inner"]) {
+        const input = blockEls[key];
+        if (!input) continue;
+        const wrap = blockWraps[key];
+        const noteEl = blockNotes[key];
+        const gate = channelGate(key);
+        if (!gate.allowed) {
+          input.disabled = true;
+          wrap?.classList?.add?.("is-ability-locked");
+          if (noteEl) noteEl.textContent = abilityLockedText(gate);
+          if (expandedField === key) closeExpand();
+        } else {
+          wrap?.classList?.remove?.("is-ability-locked");
+          input.disabled = inputDisabled;
+          if (noteEl) noteEl.textContent = baseBlockNote(key);
+        }
+      }
+    }
+    for (const [type, btn] of Object.entries(markerButtons)) {
+      if (!btn) continue;
+      const gate = channelGate(type);
+      if (!gate.allowed) {
+        btn.disabled = true;
+        btn.title = abilityLockedText(gate);
+      } else {
+        btn.title = "";
+        btn.disabled = type === "leave" ? !canLeaveNow() || actionSelected : actionSelected && type !== "gm_request";
+      }
+    }
+    const before = markers.length;
+    if (before > 0) {
+      markers = markers.filter((m) => !ABILITY_CHANNELS.includes(m.type) || channelAllowed(m.type));
+      if (markers.length !== before) {
+        renderMarkerChips();
+        onInputChange();
+      }
+    }
   }
 
   /** 扩员 mode 下拉（private 缺省 / public 同组扩员）。 */
@@ -293,9 +317,10 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
 
   /**
    * mode 下拉 + public 扩员勾选区：private 时勾选区隐藏且不渲染候选（不产出 publicCids）；
-   * public 时列本方候选（sameTimer 决定是否按同时钟过滤；全不选 = 缺省全员）。
+   * public 时列 getCandidates() 给出的本方候选（全不选 = 缺省全员）。
+   * sameTimer 只决定空态提示文案（contact 按同时钟、confirm 不比时钟）。
    */
-  function inviteModePicker({ sameTimer = true } = {}) {
+  function inviteModePicker({ sameTimer = true, getCandidates = () => [] } = {}) {
     const modeSel = inviteModeSelect();
     const host = el("span", "contact-public");
     host.style.display = "none";
@@ -307,7 +332,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       readSelected = () => [];
       if (modeSel.value !== "public") return;
       host.style.display = "";
-      const candidates = publicMemberCandidatesOf(getState?.() ?? null, { sameTimer });
+      const candidates = actorCandidatesOf(getCandidates());
       if (candidates.length === 0) {
         host.appendChild(
           el(
@@ -340,12 +365,13 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     };
   }
 
-  /** 挂断按钮可见性（仅持频道角色；无频道隐藏并禁用）。 */
+  /** 挂断按钮可见性（投影 channel.canLeave；不可挂断 = 隐藏并禁用）+ 能力门控同步。 */
   function refreshChannelActions() {
     if (!leaveBtn) return;
-    const hasChannel = playerChannelOf(getState?.() ?? null) !== null;
-    leaveBtn.style.display = hasChannel ? "" : "none";
-    leaveBtn.disabled = !hasChannel || actionSelected;
+    const canLeave = canLeaveNow();
+    leaveBtn.style.display = canLeave ? "" : "none";
+    leaveBtn.disabled = !canLeave || actionSelected || !channelAllowed("leave");
+    syncAbilitiesUi();
   }
 
   // -------------------------------------------------------------------------
@@ -369,10 +395,12 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
   }
 
   function addMarker(m) {
+    // 能力门控禁用该通道：按钮已置灰，直加与表单入口同样拒绝
+    if (!channelAllowed(m.type)) return;
     // action 只能与 gm_request 共存：动作已选中时拒绝其它标记（按钮已禁用，表单入口兜底）
     if (actionSelected && m.type !== "gm_request") return;
-    // 挂断只对频道持有者可用（按钮已隐藏/禁用，状态变化间隙兜底）
-    if (m.type === "leave" && playerChannelOf(getState?.() ?? null) === null) return;
+    // 挂断只对持有频道的玩家可用（按钮已隐藏/禁用，状态变化间隙兜底）
+    if (m.type === "leave" && !canLeaveNow()) return;
     if (m.type === "gm_request") markers = markers.filter((x) => x.type !== "leave");
     if (m.type === "leave") markers = markers.filter((x) => x.type !== "gm_request");
     // 单例标记去重（gm_request/leave/wake/confirm 至多各一条）
@@ -485,25 +513,23 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
 
   /** 联系/确认/唤醒需要参数：在标记浮层内展开小表单，确定后加标记并收起。 */
   function openMarkerForm(kind) {
+    if (!channelAllowed(kind)) return;
     if (!markerFormEl) return;
     markerFormEl.textContent = "";
     const close = () => {
       markerFormEl.textContent = "";
     };
     if (kind === "contact") {
-      const state = getState?.() ?? null;
-      const tools = playerToolsOf(state);
+      const tools = contactToolsOf(getState?.() ?? null);
       if (tools.length === 0) {
         const cancel = el("button", "act marker-btn", "取消");
         cancel.onclick = close;
         markerFormEl.append(
-          el("span", "muted contact-empty", "你没有可用的联系方式工具（角色 tools 为空），无法发起联系"),
+          el("span", "muted contact-empty", "你没有可用的联系方式工具，无法发起联系"),
           cancel,
         );
         return;
       }
-      const playerCid = playerCidOf(state);
-      const selfCids = new Set(playerCid === null ? [] : [normalizeCid(playerCid)]);
       const toolByName = new Map(tools.map((tool) => [tool.name, tool]));
       const toolSel = el("select");
       for (const tool of tools) {
@@ -513,22 +539,21 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       }
       toolSel.value = tools[0].name;
       const targetHost = el("span", "contact-targets");
-      const modePicker = inviteModePicker();
+      const modePicker = inviteModePicker({
+        getCandidates: () => actorViewOf(getState?.() ?? null)?.contact?.publicCandidates,
+      });
       const ok = el("button", "act marker-btn", "添加");
-      /** 当前工具下勾选的目标（knownChars 顺序） */
+      /** 当前工具下勾选的目标 */
       const targetBoxes = [];
       const selectedTargets = () => targetBoxes.filter((box) => box.checked).map((box) => box.value);
       const syncAddState = () => {
         ok.disabled = selectedTargets().length === 0;
       };
-      /** 目标候选 = 选中工具 list 内的 knownChars（排除玩家自己；工具 list 为空 = 空态） */
+      /** 目标候选 = 该工具投影的 targets（后端已归一化、排除自己并排序；空 = 空态） */
       const renderTargets = (tool) => {
         targetHost.textContent = "";
         targetBoxes.length = 0;
-        const allowed = new Set(tool.list.map(normalizeCid));
-        const candidates = knownChars.filter(
-          (candidate) => allowed.has(normalizeCid(candidate.cid)) && !selfCids.has(normalizeCid(candidate.cid)),
-        );
+        const candidates = tool.targets;
         if (candidates.length === 0) {
           targetHost.appendChild(el("span", "muted contact-empty", "该工具没有可联系的对象"));
           syncAddState();
@@ -574,8 +599,11 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       );
       renderTargets(tools[0]);
     } else if (kind === "confirm") {
-      // 应答步 setup 已把玩家 timer 置为当前时钟，原组成员仍是原 timer；不比 timer
-      const modePicker = inviteModePicker({ sameTimer: false });
+      // 本方扩员候选由投影给定（不比时钟）
+      const modePicker = inviteModePicker({
+        sameTimer: false,
+        getCandidates: () => actorViewOf(getState?.() ?? null)?.confirm?.publicCandidates,
+      });
       const ok = el("button", "act marker-btn", "确定");
       ok.onclick = () => {
         const marker = { type: "confirm", mode: modePicker.mode() };
@@ -595,7 +623,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
         cancel,
       );
     } else if (kind === "wake") {
-      const candidates = wakeCandidatesOf(getState?.() ?? null);
+      const candidates = actorCandidatesOf(actorViewOf(getState?.() ?? null)?.wake?.candidates);
       const cancel = el("button", "act marker-btn", "取消");
       cancel.onclick = close;
       if (candidates.length === 0) {
@@ -781,6 +809,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     const meta = Object.hasOwn(EXPAND_FIELDS, field) ? EXPAND_FIELDS[field] : null;
     const input = expandedInputOf(field);
     if (meta === null || input === null || expandPanel === null || expandTextarea === null) return false;
+    if (field !== "god" && !channelAllowed(field)) return false;
     if (input.disabled === true) return false;
     // 已展开在该字段：只确保焦点，不重载内容（避免打断正在编辑的文字）
     if (expandedField === field) {
@@ -850,6 +879,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     composerRoot = inputArea;
     expandedField = null;
     blockWraps = {};
+    blockNotes = {};
 
     // 上弹扩展大框：位于卡片最顶部（topSlot 之前），浮在 Composer 上方独立编辑一个字段
     expandPanel = el("div", "composer-expand-panel");
@@ -949,7 +979,8 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     const addBlock = (key, label, placeholder, note) => {
       const wrap = el("label", "input-block");
       const head = el("span", "input-block-label", label);
-      if (note) head.appendChild(el("span", "muted input-block-note", note));
+      const noteEl = note ? el("span", "muted input-block-note", note) : null;
+      if (noteEl !== null) head.appendChild(noteEl);
       const input = el("input", "of-input input-block-input");
       input.type = "text";
       input.placeholder = placeholder;
@@ -969,10 +1000,11 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       blocks.appendChild(wrap);
       blockEls[key] = input;
       blockWraps[key] = wrap;
+      blockNotes[key] = noteEl;
     };
     addBlock("dialogue", "台词", "说出的话…", "可空");
     addBlock("action", "行动", "做的事…", "可空");
-    addBlock("inner", "内心（含意图）", "内心想法与意图（必填）", "GM 可见");
+    addBlock("inner", "内心（含意图）", "内心想法与意图（必填）", "GM 可见 · 必填");
     panelMain.appendChild(blocks);
 
     // 已选摘要行：本视图标记 chips + 外部附加 chips（动作/升级），全空则整行隐藏
@@ -1075,6 +1107,13 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       confirmBtn.onclick = () => openMarkerForm("confirm");
       conflictMarkerButtons.push(confirmBtn);
       grid.append(gmBtn, contactBtn, wakeBtn, confirmBtn, leaveBtn);
+      markerButtons = {
+        gm_request: gmBtn,
+        contact: contactBtn,
+        wake: wakeBtn,
+        confirm: confirmBtn,
+        leave: leaveBtn,
+      };
       markerFormEl = el("span", "marker-form");
       ui.body.append(grid, markerFormEl);
       tools.appendChild(ui.popover.root);
@@ -1164,15 +1203,23 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
   }
 
   /** 三块输入 + 标记 + 关系记录 → DecisionPackage JSON（内心必填；台词与行动至少其一；
-   *  relations 条目 name/impression 至少其一；不合法返回 null）。 */
+   *  relations 条目 name/impression 至少其一；不合法返回 null）。能力门控禁用某通道时该
+   *  字段视为未填写；仅内心模式只要求内心；三者全禁时允许空决策包。 */
   function buildPayload() {
     if (blockEls === null) return null;
-    const dialogue = blockEls.dialogue.value.trim();
-    const action = blockEls.action.value.trim();
-    const inner = blockEls.inner.value.trim();
-    if (!inner) return null;
-    if (!dialogue && !action) return null;
-    const pkg = { inner };
+    const dialogueAllowed = channelAllowed("dialogue");
+    const actionAllowed = channelAllowed("action");
+    const innerAllowed = channelAllowed("inner");
+    const { allowInnerOnly, allowEmpty } = abilityFlags();
+    const dialogue = dialogueAllowed ? blockEls.dialogue.value.trim() : "";
+    const action = actionAllowed ? blockEls.action.value.trim() : "";
+    const inner = innerAllowed ? blockEls.inner.value.trim() : "";
+    if (!allowEmpty) {
+      if (innerAllowed && !inner) return null;
+      if (!allowInnerOnly && (dialogueAllowed || actionAllowed) && !dialogue && !action) return null;
+    }
+    const pkg = {};
+    if (inner) pkg.inner = inner;
     if (action) pkg.action = action;
     if (dialogue) pkg.dialogue = dialogue;
     if (markers.length > 0) pkg.markers = markers;
@@ -1253,15 +1300,17 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     syncChipsVisibility();
   }
 
-  /** 输入权限闸：三块禁用/解禁，解禁时聚焦台词框。 */
+  /** 输入权限闸：三块禁用/解禁，解禁时聚焦台词框（能力门控禁用的字段保持禁用）。 */
   function setEnabled(can) {
     if (!blockEls) return;
+    inputDisabled = !can;
     for (const k of Object.keys(blockEls)) blockEls[k].disabled = !can;
+    syncAbilitiesUi();
     if (!can) closeExpand(); // 禁用（流式在途 / 非玩家位）时收回大框
     if (can) {
       // 大框展开时保持焦点在大框内，不夺回下方输入
       if (expandedField !== null) expandTextarea?.focus?.();
-      else blockEls.dialogue.focus();
+      else if (!blockEls.dialogue.disabled) blockEls.dialogue.focus();
     }
   }
 
@@ -1295,6 +1344,7 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
     clearDirective,
     refreshCids,
     refreshChannelActions,
+    syncAbilitiesUi,
     setEnabled,
     pauseOptionsPayload,
     getMarkers,

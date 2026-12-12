@@ -1,27 +1,31 @@
 /**
- * 占位符引用寻路与 chip 序列化纯逻辑（零 DOM 零网络，node:test 可直接 import）。
+ * 占位符引用寻路、chip 序列化与遍历/排序规范化纯逻辑（零 DOM 零网络，node:test 可直接 import）。
  *
- * 三部分：
+ * 四部分：
  * ① buildRefMenu = 「引用」级联菜单数据：顶层两大类——「路径」= 落盘四根
  *    events/lores/characters/world 逐级树（容器逐级展开，数组层经 expandArray 按 [*]/下标
  *    展开，映射层经 expandMap 按 [*]/动态键名展开，characters 根下一段 = cid 字面量或 [*]
- *    轴；tag_list 末端出 值/.tags 两个末端项，末端止步）；「程序」= 组装源列表 →
- *    content/owner 两末端。characters/world 根并入服务端框架声明（框架字段由
- *    GET /api/framework 下发，无本地镜像），数组/映射元素内联元素结构直接展开（成环护断：
- *    循环类型展开为空）。
- * ② deriveEntrySource = 占位符 source 推导（编辑器保存口径）：扫描条目全部路径调用，
+ *    轴；带等级 TAG 列表末端（tag_list / tag_content_list）出 值/.tags 两个末端项，
+ *    对象侧纯名列表（tag_object_list）只出值末端，末端止步）；「程序」= 组装源列表 →
+ *    content/owner 两末端。characters/world 根并入服务端框架声明并与作者模板深合并
+ *    （框架字段由 GET /api/framework 下发，无本地镜像；系统沿途容器/数组下的作者分叉
+ *    同样逐级呈现），数组/映射元素内联元素结构直接展开（成环护断：循环类型展开为空）。
+ * ② buildSortPathMenu = 排序键选路级联菜单数据：仅含落盘四根逐级树（不含「程序」分支），
+ *    并过滤掉不可作排序键的 `.tags` 末端，保留 `.key` 与常规末端。
+ * ③ deriveEntrySource = 占位符 source 推导（编辑器保存口径）：扫描条目全部路径调用，
  *    出现组装类路径（{<source>.content}/{<source>.owner}）→ 全部组装路径必须同属一个
  *    source 且不得与落盘根路径混用（违反 = 抛错不提交）；纯落盘根路径/无路径 → undefined
  *    （source 省略）。无法归类的路径不在此判非法，留给服务端机检。
- * ③ splitPathCalls / joinPathTokens = 模板文本 ↔ 文本/路径 token 序列（chip 序列化基准；
- *    PATH_CALL_RE 为 src/compile/placeholders.ts 同则镜像，存储/校验格式不变）。
+ * ④ splitPathCalls / joinPathTokens = 模板文本 ↔ 文本/路径 token 序列（chip 序列化基准；
+ *    PATH_CALL_RE 为 src/compile/placeholders.ts 同则镜像）；
+ *    normalizeSortSpec / serializeSortSpec = 排序键（sortBy）读写规范化与最小化序列化。
  *
  * 镜像常量（原始声明形态，变更需与服务端两侧同步；变量根的框架/作者声明由调用方注入）：
  * - EVENTS_ELEMENT_RAW / LORES_ELEMENT_RAW 镜像 src/compile/placeholders.ts
  *   EVENTS_ROOT_DECL / LORES_ROOT_DECL 的数组元素结构（系统固定结构）。
  *
  * 菜单节点四态：
- * - {kind:"endpoint", label, path} 末端项，path = 不含花括号的路径文本（选定即插入 {path}）；
+ * - {kind:"endpoint", label, path} 末端项，path = 不含花括号的路径文本；
  * - {kind:"branch", label, children} 容器项；
  * - {kind:"array", label, join, axis, prefix, elementChildren, types} 数组层项——join =
  *   "bracket"（键[下标]，events/lores 与链内数组）| "dot"（characters 根 cid 轴）；
@@ -32,10 +36,19 @@
  *   （遍历分支与 expandMap 同源），手输动态键名走 expandMap(node, key)（路径 `前缀.键名`），
  *   [*] 走 `前缀[*]`；元素结构没有 `key` 字段时 `[*]` 列首给 `.key` 末端（取当前动态键名）。
  */
-import { classifyRawDecl, isPlainObject } from "./var-decl-model.js";
+import { HIDDEN_META_KEYS, classifyRawDecl, isPlainObject, mergeRawDeclChildren } from "./var-decl-model.js";
 
 /** 落盘四根（路径首段即根）。 */
 export const DISK_ROOTS = ["events", "lores", "characters", "world"];
+
+/** 占位符遍历模式枚举。 */
+export const TRAVERSAL_MODES = ["per-entry", "per-placeholder"];
+
+/** 排序键显式比较类型枚举（缺省 = 自动推断）。 */
+export const SORT_TYPES = ["number", "string"];
+
+/** 排序方向枚举（缺省 = asc 升序）。 */
+export const SORT_DIRS = ["asc", "desc"];
 
 /** events 根数组元素结构镜像（系统固定结构；原始声明形态）。 */
 export const EVENTS_ELEMENT_RAW = {
@@ -62,21 +75,26 @@ export const LORES_ELEMENT_RAW = {
  * 容器子键 → 菜单项序列（prefix = 到该容器为止的路径文本，不含根外花括号）。
  * 结构化数组 = array 项；键值映射 = map 项（预设键直接出常规子级 + [*] 遍历项）。
  */
-function childrenItems(children, prefix, types, typeStack) {
+function childrenItems(children, prefix, types, typeStack, includeTags = true) {
   const items = [];
   for (const [key, raw] of Object.entries(children)) {
+    if (HIDDEN_META_KEYS.has(key)) continue;
     const path = `${prefix}.${key}`;
     const cls = classifyRawDecl(raw);
     if (cls === null) continue;
     if (cls.kind === "terminal") {
       items.push({ kind: "endpoint", label: key, path });
-      if (cls.valueType === "tag_list") {
+      if (includeTags && (cls.valueType === "tag_list" || cls.valueType === "tag_content_list")) {
         items.push({ kind: "endpoint", label: `${key}.tags`, path: `${path}.tags` });
       }
       continue;
     }
     if (cls.kind === "container") {
-      items.push({ kind: "branch", label: key, children: childrenItems(cls.children, path, types, typeStack) });
+      items.push({
+        kind: "branch",
+        label: key,
+        children: childrenItems(cls.children, path, types, typeStack, includeTags),
+      });
       continue;
     }
     // 结构化数组/键值映射：内联元素结构直接用；{type} 引用内联（成环护断 = 展开为空）
@@ -100,8 +118,9 @@ function childrenItems(children, prefix, types, typeStack) {
         elementChildren,
         types,
         typeStack: nextStack,
+        ...(includeTags ? {} : { excludeTags: true }),
       };
-      node.children = mapChildrenItems(node);
+      node.children = mapChildrenItems(node, includeTags);
       items.push(node);
       continue;
     }
@@ -114,19 +133,20 @@ function childrenItems(children, prefix, types, typeStack) {
       elementChildren,
       types,
       typeStack: nextStack,
+      ...(includeTags ? {} : { excludeTags: true }),
     });
   }
   return items;
 }
 
 /** 映射项子级：预设键（有封闭 keys 时按声明序）直接列常规子级，随后是 `[*]` 遍历项。 */
-function mapChildrenItems(node) {
+function mapChildrenItems(node, includeTags = true) {
   const items = [];
   for (const key of node.keys ?? []) {
     items.push({
       kind: "branch",
       label: key,
-      children: childrenItems(node.elementChildren, `${node.prefix}.${key}`, node.types, node.typeStack ?? []),
+      children: childrenItems(node.elementChildren, `${node.prefix}.${key}`, node.types, node.typeStack ?? [], includeTags),
     });
   }
   items.push({
@@ -143,6 +163,36 @@ function containerChildrenOf(raw) {
   return cls !== null && cls.kind === "container" ? cls.children : {};
 }
 
+/** 落盘四根逐级树（includeTags=false 时过滤 `.tags` 外壳末端，供 sortBy 选路使用）。 */
+function buildDiskRoots(varsTemplate, framework, includeTags = true) {
+  const template = isPlainObject(varsTemplate) ? varsTemplate : {};
+  const fw = isPlainObject(framework) ? framework : {};
+  const types = isPlainObject(template.types) ? template.types : {};
+  const fwWorld = isPlainObject(fw.world) ? fw.world : {};
+  const fwCharacter = isPlainObject(fw.character) ? fw.character : {};
+  const worldChildren = mergeRawDeclChildren(fwWorld, containerChildrenOf(template.world));
+  const charChildren = mergeRawDeclChildren(fwCharacter, containerChildrenOf(template.character));
+  const tagFlag = includeTags ? {} : { excludeTags: true };
+  return [
+    {
+      kind: "array", label: "events 事件", join: "bracket", axis: "index",
+      prefix: "events", elementChildren: EVENTS_ELEMENT_RAW, types, typeStack: [],
+      ...tagFlag,
+    },
+    {
+      kind: "array", label: "lores 世界书", join: "bracket", axis: "index",
+      prefix: "lores", elementChildren: LORES_ELEMENT_RAW, types, typeStack: [],
+      ...tagFlag,
+    },
+    {
+      kind: "array", label: "characters 角色", join: "dot", axis: "cid",
+      prefix: "characters", elementChildren: charChildren, types, typeStack: [],
+      ...tagFlag,
+    },
+    { kind: "branch", label: "world 世界", children: childrenItems(worldChildren, "world", types, [], includeTags) },
+  ];
+}
+
 /**
  * 引用寻路菜单根级项：顶层两大类——「路径」（落盘四根逐级树，varsTemplate 为
  * characters/world 两根的作者声明基准，framework 为框架声明基准）与「程序」（组装源
@@ -150,31 +200,10 @@ function containerChildrenOf(raw) {
  * @param {object|null|undefined} varsTemplate 当前模式 vars-template 原始声明树
  * @param {readonly string[]} sources 程序组装类 source 封闭枚举（服务端供给）
  * @param {object|null|undefined} framework GET /api/framework 载荷（{character, world, policies}）
- * @returns {Array<object>} 菜单节点（三态见文件头注释）
+ * @returns {Array<object>} 菜单节点（四态见文件头注释）
  */
 export function buildRefMenu(varsTemplate, sources, framework) {
-  const template = isPlainObject(varsTemplate) ? varsTemplate : {};
-  const fw = isPlainObject(framework) ? framework : {};
-  const types = isPlainObject(template.types) ? template.types : {};
-  const fwWorld = isPlainObject(fw.world) ? fw.world : {};
-  const fwCharacter = isPlainObject(fw.character) ? fw.character : {};
-  const worldChildren = { ...fwWorld, ...containerChildrenOf(template.world) };
-  const charChildren = { ...fwCharacter, ...containerChildrenOf(template.character) };
-  const diskItems = [
-    {
-      kind: "array", label: "events 事件", join: "bracket", axis: "index",
-      prefix: "events", elementChildren: EVENTS_ELEMENT_RAW, types, typeStack: [],
-    },
-    {
-      kind: "array", label: "lores 世界书", join: "bracket", axis: "index",
-      prefix: "lores", elementChildren: LORES_ELEMENT_RAW, types, typeStack: [],
-    },
-    {
-      kind: "array", label: "characters 角色", join: "dot", axis: "cid",
-      prefix: "characters", elementChildren: charChildren, types, typeStack: [],
-    },
-    { kind: "branch", label: "world 世界", children: childrenItems(worldChildren, "world", types, []) },
-  ];
+  const diskItems = buildDiskRoots(varsTemplate, framework, true);
   const programItems = (Array.isArray(sources) ? sources : []).map((s) => ({
     kind: "branch",
     label: s,
@@ -190,13 +219,24 @@ export function buildRefMenu(varsTemplate, sources, framework) {
 }
 
 /**
+ * 排序键选路菜单根级项：仅含落盘四根逐级树（不含「程序」分支），并过滤掉不可作排序键的
+ * `.tags` 末端，保留 `.key` 与常规末端。
+ * @param {object|null|undefined} varsTemplate 当前模式 vars-template 原始声明树
+ * @param {object|null|undefined} framework GET /api/framework 载荷（{character, world, policies}）
+ * @returns {Array<object>} 落盘四根菜单节点列表
+ */
+export function buildSortPathMenu(varsTemplate, framework) {
+  return buildDiskRoots(varsTemplate, framework, false);
+}
+
+/**
  * 展开数组层节点：按轴段（"*" / 数字下标 / cid 字面量）出元素结构子级。
  * 路径形态按 node.join：bracket = `前缀[seg]`（events[*].content）；dot = `前缀.seg`
  * （characters.C1001.name / characters.*.name）。
  */
 export function expandArray(node, seg) {
   const prefix = node.join === "dot" ? `${node.prefix}.${seg}` : `${node.prefix}[${seg}]`;
-  return childrenItems(node.elementChildren, prefix, node.types, node.typeStack ?? []);
+  return childrenItems(node.elementChildren, prefix, node.types, node.typeStack ?? [], !node.excludeTags);
 }
 
 /**
@@ -206,7 +246,7 @@ export function expandArray(node, seg) {
  */
 export function expandMap(node, seg) {
   const prefix = seg === "*" ? `${node.prefix}[*]` : `${node.prefix}.${seg}`;
-  const items = childrenItems(node.elementChildren, prefix, node.types, node.typeStack ?? []);
+  const items = childrenItems(node.elementChildren, prefix, node.types, node.typeStack ?? [], !node.excludeTags);
   if (seg === "*" && !Object.hasOwn(node.elementChildren ?? {}, "key")) {
     items.unshift({ kind: "endpoint", label: ".key（键名）", path: `${prefix}.key` });
   }
@@ -291,4 +331,125 @@ export function splitPathCalls(text) {
 /** token 序列 → 模板文本（path token 回填 {…}；splitPathCalls 的逆，往返恒等）。 */
 export function joinPathTokens(tokens) {
   return tokens.map((t) => (t.type === "path" ? `{${t.value}}` : t.value)).join("");
+}
+
+// ---------------------------------------------------------------------------
+// 排序键（sortBy）读写规范化与最小化序列化
+// ---------------------------------------------------------------------------
+
+/**
+ * 将 `undefined | SortKey | SortKey[]` 规范化为编辑器行列表 `{ path, type, dir }[]`。
+ * 过滤无效项（非纯对象或空路径）；`type` 规范为 `"" | "number" | "string"`（缺省为 `""` 自动推断），
+ * `dir` 规范为 `"asc" | "desc"`（缺省为 `"asc"` 升序）。
+ *
+ * @param {object|Array<object>|null|undefined} spec 原始 sortBy 配置
+ * @returns {Array<{path: string, type: ""|"number"|"string", dir: "asc"|"desc"}>}
+ */
+export function normalizeSortSpec(spec) {
+  if (spec === undefined || spec === null) return [];
+  const rawList = Array.isArray(spec) ? spec : isPlainObject(spec) ? [spec] : [];
+  const out = [];
+  for (const item of rawList) {
+    if (!isPlainObject(item)) continue;
+    const path = typeof item.path === "string" ? item.path.trim() : "";
+    if (path === "") continue;
+    const type = item.type === "number" || item.type === "string" ? item.type : "";
+    const dir = item.dir === "desc" ? "desc" : "asc";
+    out.push({ path, type, dir });
+  }
+  return out;
+}
+
+/**
+ * 将编辑器读取的行列表序列化为 wire `sortBy`：
+ * - 跳过 `path.trim() === ""` 的空行；自动剥除不小心带上的首尾 `{` / `}`；
+ * - 0 条有效排序键 → `undefined`（省略）；
+ * - 1 条有效排序键 → 单个 `SortKey` 对象（省略默认的 `type` 与 `"asc"` 方向）；
+ * - 2 条及以上有效排序键 → `SortKey[]` 数组。
+ *
+ * @param {Array<{path?: string|null, type?: string|null, dir?: string|null}>|null|undefined} rows
+ * @returns {object|Array<object>|undefined}
+ */
+export function serializeSortSpec(rows) {
+  if (!Array.isArray(rows)) return undefined;
+  const out = [];
+  for (const row of rows) {
+    if (!isPlainObject(row)) continue;
+    const rawPath = typeof row.path === "string" ? row.path.trim() : "";
+    const path = rawPath.replace(/^\{+|\}+$/g, "").trim();
+    if (path === "") continue;
+    const key = { path };
+    if (row.type === "number" || row.type === "string") key.type = row.type;
+    if (row.dir === "desc") key.dir = "desc";
+    out.push(key);
+  }
+  if (out.length === 0) return undefined;
+  if (out.length === 1) return out[0];
+  return out;
+}
+
+/**
+ * 工作副本条目列表 → placeholders.json 保存载荷：
+ * - 前端预检空名 / 重名 / 零段 / source 混用；
+ * - 仅落盘条目段（kind === "entry" 且无 source）保留非默认的 activeOnly（false）、
+ *   expandRef（false）、dedupeRef（true）；默认值与组装类占位符一律省略以保持旧文件零差异。
+ *
+ * @param {Array<object>} entries
+ * @param {readonly string[]} sources
+ * @returns {Record<string, object>}
+ */
+export function buildPlaceholderCatalog(entries, sources) {
+  const catalog = {};
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const key = typeof entry?.key === "string" ? entry.key.trim() : "";
+    if (key === "") throw new Error("存在空占位符名");
+    if (key in catalog) throw new Error(`占位符名重复: ${key}`);
+    if (!Array.isArray(entry.segments) || entry.segments.length === 0) {
+      throw new Error(`占位符 "${key}" 至少需要一段（条目或静态文本）`);
+    }
+    // source 由全部路径调用推导（组装类全同一 source 且不混落盘根，否则本地报错不提交）
+    let source;
+    try {
+      source = deriveEntrySource(entry.segments, sources);
+    } catch (err) {
+      throw new Error(`占位符 "${key}"：${err.message}`);
+    }
+    const isPerPlaceholder = entry.traversal === "per-placeholder";
+    const allowDiskOpts = source === undefined;
+    const segments = entry.segments.map((seg) => {
+      if (!seg || seg.kind !== "entry") return seg;
+      const {
+        order: _dropOrder,
+        sortBy: rawSegSort,
+        skipIfEmpty,
+        activeOnly,
+        expandRef,
+        dedupeRef,
+        ...rest
+      } = seg;
+      const base = { ...rest };
+      if (skipIfEmpty === true) base.skipIfEmpty = true;
+      if (allowDiskOpts) {
+        if (activeOnly === false) base.activeOnly = false;
+        if (expandRef === false) base.expandRef = false;
+        if (dedupeRef === true) base.dedupeRef = true;
+        if (!isPerPlaceholder) {
+          const segSort = serializeSortSpec(normalizeSortSpec(rawSegSort));
+          if (segSort !== undefined) base.sortBy = segSort;
+        }
+      }
+      return base;
+    });
+    const topSort = isPerPlaceholder && allowDiskOpts
+      ? serializeSortSpec(normalizeSortSpec(entry.sortBy))
+      : undefined;
+    catalog[key] = {
+      description: entry.description ?? "",
+      ...(source !== undefined ? { source } : {}),
+      ...(isPerPlaceholder ? { traversal: "per-placeholder" } : {}),
+      ...(topSort !== undefined ? { sortBy: topSort } : {}),
+      segments,
+    };
+  }
+  return catalog;
 }

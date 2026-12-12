@@ -6,24 +6,29 @@
  * - 树形缩进（.vte-kids 左侧参考线）+ 容器折叠箭头（默认展开，按 root|path 持有）；
  * - 树区滚动容器自持（重渲复用节点并还原 scrollTop，换声明根回顶）；
  * - 结构操作（+/×/ƒ）收在行尾 .vte-actions，行 hover 才浮现；
- * - 容器「+」开行内设定表单（名称 + 种类：五 valueType 扁平末端/结构体/结构化数组
+ * - 容器「+」开行内设定表单（名称 + 种类：九 valueType 扁平末端/结构体/结构化数组
  *   （引用类型或内联结构）——纯声明，无初始值/实例列）；类型区「+」= 新建类型，
  *   类型/内联数组字段上同一表单逐字段定义；删除（声明/类型/类型字段）一点即删
  *   （模型保护 character 根必需声明）；
  * - ƒ 开 formula 行内表单（expr = 表达式 + binds 每行 `标识符=路径`；union =
- *   attach paths 每行一个 + sys 项三勾选 get_cid/get_location/get_channel；选「无」
- *   清空），从动末端带「从动」徽记 + formula 可读文本；
- * - 框架声明节点（服务端下发）带「系统」徽记，全部结构操作（+/×/ƒ）不渲染
- *   （只读展示；模型层对系统路径写操作同样抛错兜底）。
+ *   attach paths 每行一个 + 可选 ban 扣除路径每行一个 + sys 项三勾选
+ *   get_cid/get_location/get_channel（ability_list 不开放 sys 项）；选「无」清空），
+ *   从动末端带「从动」徽记 + formula 可读文本；
+ * - 系统核心末端（框架树上的末端）带「系统核心」徽记，全部结构操作（+/×/ƒ）不渲染；
+ *   系统沿途容器/数组不标锁定徽记，作为普通可扩展节点呈现——自身不可删/改名/改型，
+ *   但开放「+ 新增子字段」（作者模板稀疏物化沿途壳；模型层对系统路径写操作同样
+ *   抛错兜底）。
  *
  * createVarsTagsEditor：渲染 vars-tags-model 视图模型——声明树每个节点（含根节点
  * 自身）挂附加条目 chip（名称/类别 + 等级小字 + ×），行尾小型添加（下拉选「名称」
  * （datalist 来自同包 tags.json 注册表，允许自由输入）或「cid 类别」（按属主分发）
- * + level 1-7）；结构化数组节点整型挂载（{tags, array} 形式，扇出到元素结构全部
+ * + level 1-19）；结构化数组节点整型挂载（{tags, array} 形式，扇出到元素结构全部
  * 末端），存在 children 旧形态时只读提示（不在本编辑器管理面）。
  *
  * el/model 注入，import 期零副作用。
  */
+
+import { VALUE_ROUTE_DIRECTIONS, VALUE_ROUTE_MODES } from "./var-decl-model.js";
 
 /** 结构新增种类选项（值 = 内部令牌：vt:* 扁平末端 / struct 结构体 / array 结构化数组（引用类型）/ arrayInline 结构化数组（内联结构））。 */
 const KIND_OPTIONS = [
@@ -32,6 +37,9 @@ const KIND_OPTIONS = [
   ["vt:boolean", "布尔"],
   ["vt:string_list", "扁平数组"],
   ["vt:tag_list", "TAG 数组"],
+  ["vt:tag_content_list", "TAG（内容）数组"],
+  ["vt:tag_object_list", "TAG（对象）数组"],
+  ["vt:ability_list", "行动能力数组"],
   ["struct", "结构体"],
   ["array", "结构化数组（引用类型）"],
   ["arrayInline", "结构化数组（内联结构）"],
@@ -46,8 +54,7 @@ function isScanBind(p) {
 }
 
 /** formula 可读表达式文本。 */
-function formulaLabel(f) {
-  if (f === null) return "";
+function formulaLabel(f) {  if (f === null) return "";
   if (f.kind === "expr") {
     const binds = Object.entries(f.binds)
       .map(([k, p]) => `${k}=${isScanBind(p) ? `scan(${p.scan.pattern})` : p}`)
@@ -62,7 +69,73 @@ function formulaLabel(f) {
   if (f.sys.cid) parts.push("get_cid()");
   if (f.sys.location) parts.push("get_location()");
   if (f.sys.channel) parts.push("get_channel()");
-  return `ƒ ${parts.join(" + ")}`;
+  const base = parts.join(" + ");
+  const bans = Array.isArray(f.bans) ? f.bans : [];
+  if (bans.length === 0) return `ƒ ${base}`;
+  return `ƒ ${base === "" ? "" : `${base} \\ `}ban(${bans.join(", ")})`;
+}
+
+/** 数值路由模式与方向中文标签（值封闭集来自 var-decl-model）。 */
+const ROUTE_MODE_LABELS = {
+  intercept: "前置拦截 (intercept)",
+  overflow: "阈值溢出 (overflow)",
+};
+const ROUTE_DIRECTION_LABELS = {
+  increase: "增量 (increase)",
+  decrease: "减量 (decrease)",
+  both: "双向 (both)",
+};
+const NUMBER_LITERAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+/** 数值路由摘要文本。 */
+function routingSummaryLabel(routing) {
+  if (!Array.isArray(routing) || routing.length === 0) return "";
+  return routing.map((rule) => `${rule.mode === "overflow" ? "溢出" : "拦截"}→${rule.target}`).join("，");
+}
+
+/** 阈值文本解析：有限数字字面量转 number，否则按相对路径字符串透传。 */
+function parseThresholdInput(text) {
+  const trimmed = String(text ?? "").trim();
+  if (trimmed === "") throw new Error("阈值不能为空");
+  if (NUMBER_LITERAL_RE.test(trimmed)) {
+    const n = Number(trimmed);
+    if (!Number.isFinite(n)) throw new Error("阈值数字无效");
+    return n;
+  }
+  return trimmed;
+}
+
+/** 可选数字解析：留空返回 undefined，否则须为有限数字。 */
+function parseOptionalNumberInput(text, label) {
+  const trimmed = String(text ?? "").trim();
+  if (trimmed === "") return undefined;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) throw new Error(`${label} 须为有限数字`);
+  return n;
+}
+
+/** formula 模式候选：按末端类型限定（number 全三态、string/boolean 可 expr、string_list / tag_object_list / ability_list 可 union、其余仅无）。 */
+function formulaModeOptions(valueType) {
+  if (valueType === "number") {
+    return [
+      ["none", "无（普通末端）"],
+      ["expr", "expr 公式"],
+      ["get_buffs", "buff 汇总 (get_buffs)"],
+    ];
+  }
+  if (valueType === "string" || valueType === "boolean") {
+    return [
+      ["none", "无（普通末端）"],
+      ["expr", "expr 公式"],
+    ];
+  }
+  if (valueType === "string_list" || valueType === "tag_object_list" || valueType === "ability_list") {
+    return [
+      ["none", "无（普通末端）"],
+      ["union", "union 并集"],
+    ];
+  }
+  return [["none", "无（普通末端）"]];
 }
 
 /**
@@ -77,7 +150,9 @@ export function createVarDeclEditor({ el, model }) {
   const folded = new Set(); // 折叠的容器 `${root}|${path}`
   const secFolded = new Set(); // 折叠的区块 `${root}|${section}`
   let addForm = null; // {target, root, path, typeName, name, kind, typeRef}
-  let formulaForm = null; // {path, mode, exprText, bindsText, pathsText, sysCid, sysLocation, sysChannel}
+  let formulaForm = null; // {target, path, valueType, mode, exprText, bindsText, pathsText, bansText, sysCid, sysLocation, sysChannel}
+  let routingForm = null; // {target, typeName, path, rules: [{mode, direction, target, thresholdText, ratioText, priorityText}]}
+  let activeWhenForm = null; // {target, typeName, path, exprText}
 
   const rootEl = el("div", "vte");
   rootEl.setAttribute("role", "group");
@@ -104,6 +179,8 @@ export function createVarDeclEditor({ el, model }) {
     root = scopeSelect.value;
     addForm = null;
     formulaForm = null;
+    routingForm = null;
+    activeWhenForm = null;
     tree.scrollTop = 0; // 换声明根 = 换一棵树，回顶
     render();
   };
@@ -140,6 +217,7 @@ export function createVarDeclEditor({ el, model }) {
 
   /** 空白结构新增表单状态。 */
   function openAddForm(target, info) {
+    activeWhenForm = null;
     addForm = {
       target,
       path: info.path ?? "",
@@ -233,19 +311,14 @@ export function createVarDeclEditor({ el, model }) {
     return form;
   }
 
-  /** formula 行内表单：无 / expr 公式（表达式 + binds 每行 标识符=路径）/ union（attach paths 每行一个 + sys 项三勾选）；get_buffs 只读提示（到画布编辑）。 */
+  /** formula 行内表单：模式按末端类型限定（number = 无 / expr / get_buffs；string·boolean = 无 / expr；string_list = 无 / union）；expr 表单 = 表达式 + binds 每行 标识符=路径；get_buffs 只读提示（到画布编辑）。 */
   function renderFormulaForm() {
     const form = el("div", "vte-form-col");
     const head = el("div", "vte-form");
     head.appendChild(el("span", "muted", "formula"));
     const mode = el("select");
     mode.setAttribute("aria-label", "formula 种类");
-    for (const [value, label] of [
-      ["none", "无（普通末端）"],
-      ["expr", "expr 公式"],
-      ["union", "union 并集"],
-      ["get_buffs", "buff 汇总 (get_buffs)"],
-    ]) {
+    for (const [value, label] of formulaModeOptions(formulaForm.valueType)) {
       const opt = el("option", null, label);
       opt.value = value;
       mode.appendChild(opt);
@@ -295,20 +368,30 @@ export function createVarDeclEditor({ el, model }) {
       paths.onchange = () => {
         formulaForm.pathsText = paths.value;
       };
-      form.appendChild(paths);
-      const sysRow = el("div", "vte-form");
-      for (const [field, name] of [["sysCid", "get_cid"], ["sysLocation", "get_location"], ["sysChannel", "get_channel"]]) {
-        const box = el("input");
-        box.type = "checkbox";
-        box.checked = formulaForm[field];
-        box.onchange = () => {
-          formulaForm[field] = box.checked;
-        };
-        const label = el("label", "muted", ` ${name}()`);
-        label.prepend(box);
-        sysRow.appendChild(label);
+      const bans = el("textarea", "vte-list");
+      bans.rows = 2;
+      bans.placeholder = "ban 扣除路径（每行一个；可空）";
+      bans.setAttribute("aria-label", "ban 扣除路径（每行一个）");
+      bans.value = formulaForm.bansText;
+      bans.onchange = () => {
+        formulaForm.bansText = bans.value;
+      };
+      form.append(paths, bans);
+      if (formulaForm.valueType !== "ability_list") {
+        const sysRow = el("div", "vte-form");
+        for (const [field, name] of [["sysCid", "get_cid"], ["sysLocation", "get_location"], ["sysChannel", "get_channel"]]) {
+          const box = el("input");
+          box.type = "checkbox";
+          box.checked = formulaForm[field];
+          box.onchange = () => {
+            formulaForm[field] = box.checked;
+          };
+          const label = el("label", "muted", ` ${name}()`);
+          label.prepend(box);
+          sysRow.appendChild(label);
+        }
+        form.appendChild(sysRow);
       }
-      form.appendChild(sysRow);
     }
 
     const foot = el("div", "vte-form");
@@ -332,9 +415,16 @@ export function createVarDeclEditor({ el, model }) {
           const terms = [
             { attach: formulaForm.pathsText.split("\n").map((s) => s.trim()).filter((s) => s !== "") },
           ];
-          if (formulaForm.sysCid) terms.push({ sys: "cid" });
-          if (formulaForm.sysLocation) terms.push({ sys: "location" });
-          if (formulaForm.sysChannel) terms.push({ sys: "channel" });
+          const bans = formulaForm.bansText
+            .split("\n")
+            .map((s) => s.trim())
+            .filter((s) => s !== "");
+          if (bans.length > 0) terms.push({ ban: bans });
+          if (formulaForm.valueType !== "ability_list") {
+            if (formulaForm.sysCid) terms.push({ sys: "cid" });
+            if (formulaForm.sysLocation) terms.push({ sys: "location" });
+            if (formulaForm.sysChannel) terms.push({ sys: "channel" });
+          }
           formula = { op: "union", terms };
         }
         if (formulaForm.target === "type") model.setTypeDeclFormula(formulaForm.typeName, formulaForm.path, formula);
@@ -349,6 +439,225 @@ export function createVarDeclEditor({ el, model }) {
     };
     foot.append(ok, cancel);
     form.appendChild(foot);
+    return form;
+  }
+
+  /** 打开数值路由编辑表单（已有规则转草稿；空则预置一条空白规则便于填写）。 */
+  function openRoutingForm(target, node) {
+    addForm = null;
+    formulaForm = null;
+    activeWhenForm = null;
+    const existing = Array.isArray(node.routing) ? node.routing : [];
+    const rules =
+      existing.length > 0
+        ? existing.map((rule) => ({
+            mode: VALUE_ROUTE_MODES.includes(rule.mode) ? rule.mode : "intercept",
+            direction: VALUE_ROUTE_DIRECTIONS.includes(rule.direction) ? rule.direction : "both",
+            target: typeof rule.target === "string" ? rule.target : "",
+            thresholdText: rule.threshold === undefined || rule.threshold === null ? "0" : String(rule.threshold),
+            ratioText: rule.ratio === undefined || rule.ratio === null ? "" : String(rule.ratio),
+            priorityText: rule.priority === undefined || rule.priority === null ? "" : String(rule.priority),
+          }))
+        : [{ mode: "intercept", direction: "both", target: "", thresholdText: "0", ratioText: "", priorityText: "" }];
+    routingForm = {
+      target,
+      typeName: node.typeName ?? "",
+      path: node.path,
+      rules,
+    };
+    render();
+  }
+
+  /** 数值路由行内增删改表单（mode / direction / target / threshold / ratio / priority）。 */
+  function renderRoutingForm() {
+    const form = el("div", "vte-form-col vte-routing-form");
+    const headRow = el("div", "vte-form");
+    headRow.appendChild(el("span", "muted", "数值路由（routing）"));
+    const addBtn = el("button", "vte-btn vte-routing-add", "+ 添加规则");
+    addBtn.onclick = () => {
+      routingForm.rules.push({
+        mode: "intercept",
+        direction: "both",
+        target: "",
+        thresholdText: "0",
+        ratioText: "",
+        priorityText: "",
+      });
+      render();
+    };
+    headRow.appendChild(addBtn);
+    form.appendChild(headRow);
+
+    if (routingForm.rules.length === 0) {
+      form.appendChild(el("span", "muted", "暂无路由规则（确定将清空 routing）"));
+    }
+
+    const rowControls = [];
+    routingForm.rules.forEach((draft, idx) => {
+      const row = el("div", "vte-form vte-routing-row");
+
+      const modeSel = el("select", "vte-routing-mode");
+      modeSel.setAttribute("aria-label", "路由模式");
+      for (const mode of VALUE_ROUTE_MODES) {
+        const opt = el("option", null, ROUTE_MODE_LABELS[mode] ?? mode);
+        opt.value = mode;
+        modeSel.appendChild(opt);
+      }
+      modeSel.value = draft.mode;
+      modeSel.onchange = () => {
+        draft.mode = modeSel.value;
+      };
+
+      const dirSel = el("select", "vte-routing-direction");
+      dirSel.setAttribute("aria-label", "路由方向");
+      for (const dir of VALUE_ROUTE_DIRECTIONS) {
+        const opt = el("option", null, ROUTE_DIRECTION_LABELS[dir] ?? dir);
+        opt.value = dir;
+        dirSel.appendChild(opt);
+      }
+      dirSel.value = draft.direction;
+      dirSel.onchange = () => {
+        draft.direction = dirSel.value;
+      };
+
+      const targetInput = el("input", "vte-routing-target");
+      targetInput.type = "text";
+      targetInput.placeholder = "目标路径（同作用域相对路径）";
+      targetInput.setAttribute("aria-label", "路由目标路径");
+      targetInput.value = draft.target;
+      targetInput.onchange = () => {
+        draft.target = targetInput.value;
+      };
+
+      const thresholdInput = el("input", "vte-routing-threshold");
+      thresholdInput.type = "text";
+      thresholdInput.placeholder = "阈值（数字或相对路径）";
+      thresholdInput.setAttribute("aria-label", "路由阈值");
+      thresholdInput.value = draft.thresholdText;
+      thresholdInput.onchange = () => {
+        draft.thresholdText = thresholdInput.value;
+      };
+
+      const ratioInput = el("input", "vte-routing-ratio");
+      ratioInput.type = "number";
+      ratioInput.step = "any";
+      ratioInput.placeholder = "换算比（可选，默认 1）";
+      ratioInput.setAttribute("aria-label", "换算比");
+      ratioInput.value = draft.ratioText;
+      ratioInput.onchange = () => {
+        draft.ratioText = ratioInput.value;
+      };
+
+      const priorityInput = el("input", "vte-routing-priority");
+      priorityInput.type = "number";
+      priorityInput.step = "any";
+      priorityInput.placeholder = "优先级（可选，默认 0）";
+      priorityInput.setAttribute("aria-label", "优先级");
+      priorityInput.value = draft.priorityText;
+      priorityInput.onchange = () => {
+        draft.priorityText = priorityInput.value;
+      };
+
+      const rmBtn = el("button", "vte-icon vte-routing-remove", "×");
+      rmBtn.title = "删除该条规则";
+      rmBtn.setAttribute("aria-label", "删除该条规则");
+      rmBtn.onclick = () => {
+        routingForm.rules.splice(idx, 1);
+        render();
+      };
+
+      rowControls.push({ draft, modeSel, dirSel, targetInput, thresholdInput, ratioInput, priorityInput });
+      row.append(modeSel, dirSel, targetInput, thresholdInput, ratioInput, priorityInput, rmBtn);
+      form.appendChild(row);
+    });
+
+    const commitRules = (rules) => {
+      if (routingForm.target === "type") model.setTypeFieldRouting(routingForm.typeName, routingForm.path, rules);
+      else model.setDeclRouting(root, routingForm.path, rules);
+      routingForm = null;
+    };
+
+    const foot = el("div", "vte-form");
+    const ok = el("button", "vte-btn vte-routing-save", "确定");
+    ok.onclick = () => {
+      runOp(() => {
+        const rules = rowControls.map(({ draft, modeSel, dirSel, targetInput, thresholdInput, ratioInput, priorityInput }) => {
+          draft.mode = modeSel.value;
+          draft.direction = dirSel.value;
+          draft.target = targetInput.value;
+          draft.thresholdText = thresholdInput.value;
+          draft.ratioText = ratioInput.value;
+          draft.priorityText = priorityInput.value;
+          const rule = {
+            mode: draft.mode,
+            direction: draft.direction,
+            target: draft.target.trim(),
+            threshold: parseThresholdInput(draft.thresholdText),
+          };
+          const ratio = parseOptionalNumberInput(draft.ratioText, "换算比");
+          if (ratio !== undefined) rule.ratio = ratio;
+          const priority = parseOptionalNumberInput(draft.priorityText, "优先级");
+          if (priority !== undefined) rule.priority = priority;
+          return rule;
+        });
+        commitRules(rules);
+      });
+    };
+    const clearBtn = el("button", "vte-btn vte-routing-clear", "清空");
+    clearBtn.onclick = () => runOp(() => commitRules([]));
+    const cancel = el("button", "vte-btn vte-routing-cancel", "取消");
+    cancel.onclick = () => {
+      routingForm = null;
+      render();
+    };
+    foot.append(ok, clearBtn, cancel);
+    form.appendChild(foot);
+    return form;
+  }
+
+  /** 打开条件激活表达式（active_when）行内编辑表单。 */
+  function openActiveWhenForm(target, node) {
+    addForm = null;
+    formulaForm = null;
+    routingForm = null;
+    activeWhenForm = {
+      target,
+      typeName: node.typeName ?? "",
+      path: node.path,
+      exprText: typeof node.activeWhen === "string" ? node.activeWhen : "",
+    };
+    render();
+  }
+
+  /** 条件激活表达式行内编辑表单（留空或点清空均删除 active_when 键）。 */
+  function renderActiveWhenForm() {
+    const form = el("div", "vte-form vte-active-when-form");
+    const input = el("input", "vte-active-when-input");
+    input.type = "text";
+    input.placeholder = "active_when 条件激活表达式（留空删除）";
+    input.setAttribute("aria-label", "条件激活表达式");
+    input.value = activeWhenForm.exprText;
+    input.onchange = () => {
+      activeWhenForm.exprText = input.value;
+    };
+    const commit = (expr) => {
+      if (activeWhenForm.target === "type") {
+        model.setTypeFieldActiveWhen(activeWhenForm.typeName, activeWhenForm.path, expr);
+      } else {
+        model.setDeclActiveWhen(root, activeWhenForm.path, expr);
+      }
+      activeWhenForm = null;
+    };
+    const ok = el("button", "vte-btn vte-active-when-save", "确定");
+    ok.onclick = () => runOp(() => commit(input.value));
+    const clear = el("button", "vte-btn vte-active-when-clear", "清空");
+    clear.onclick = () => runOp(() => commit(null));
+    const cancel = el("button", "vte-btn vte-active-when-cancel", "取消");
+    cancel.onclick = () => {
+      activeWhenForm = null;
+      render();
+    };
+    form.append(input, ok, clear, cancel);
     return form;
   }
 
@@ -389,28 +698,36 @@ export function createVarDeclEditor({ el, model }) {
     out.appendChild(row);
   }
 
-  /** 声明末端行：名称 + valueType 徽记（+ 从动徽记与 formula 文本）+ hover ƒ/×；系统节点只读。 */
+  /** 声明末端行：名称 + valueType 徽记（+ 从动徽记与 formula 文本 / 数值路由摘要）+ hover ƒ/⇄/×；系统核心末端只读。 */
   function renderDeclTerminal(node, out) {
     const row = el("div", "vte-row");
     row.appendChild(chevron("", false));
     row.appendChild(el("span", "vte-key", node.key));
     row.appendChild(el("span", "vte-badge", node.valueType));
-    if (node.system) row.appendChild(el("span", "vte-badge", "系统"));
+    if (node.systemTerminal) row.appendChild(el("span", "vte-badge", "系统核心"));
     if (node.derived) {
       row.appendChild(el("span", "vte-badge vte-derived", "从动"));
       row.appendChild(el("span", "vte-formula", formulaLabel(node.formula)));
     }
+    const routingList = Array.isArray(node.routing) ? node.routing : [];
+    if (!node.systemTerminal && !node.derived && node.valueType === "number" && routingList.length > 0) {
+      row.appendChild(el("span", "vte-badge vte-routing-badge", `路由 ${routingList.length}`));
+      row.appendChild(el("span", "vte-routing-summary", routingSummaryLabel(routingList)));
+    }
     const btns = [];
-    if (!node.system) {
+    if (!node.systemTerminal) {
       btns.push(
         iconBtn("ƒ", "编辑 formula 声明（选「无」清空）", () => {
           if (node.formula !== null && node.formula.hasScan) {
             errEl.textContent = SCAN_READONLY_MSG;
             return;
           }
+          routingForm = null;
+          activeWhenForm = null;
           formulaForm = {
             target: "decl",
             path: node.path,
+            valueType: node.valueType,
             mode: node.formula === null ? "none" : node.formula.kind,
             exprText: node.formula !== null && node.formula.kind === "expr" ? node.formula.expr : "",
             bindsText:
@@ -418,6 +735,7 @@ export function createVarDeclEditor({ el, model }) {
                 ? Object.entries(node.formula.binds).map(([k, p]) => `${k}=${p}`).join("\n")
                 : "",
             pathsText: node.formula !== null && node.formula.kind === "union" ? node.formula.paths.join("\n") : "",
+            bansText: node.formula !== null && node.formula.kind === "union" ? (node.formula.bans ?? []).join("\n") : "",
             sysCid: node.formula !== null && node.formula.kind === "union" ? node.formula.sys.cid : false,
             sysLocation: node.formula !== null && node.formula.kind === "union" ? node.formula.sys.location : false,
             sysChannel: node.formula !== null && node.formula.kind === "union" ? node.formula.sys.channel : false,
@@ -425,6 +743,9 @@ export function createVarDeclEditor({ el, model }) {
           render();
         }),
       );
+      if (!node.derived && node.valueType === "number") {
+        btns.push(iconBtn("⇄", "编辑数值路由（routing）", () => openRoutingForm("decl", node)));
+      }
     }
     if (node.canDelete) {
       btns.push(iconBtn("×", "删除声明", () => runOp(() => model.deleteDecl(root, node.path))));
@@ -437,29 +758,47 @@ export function createVarDeclEditor({ el, model }) {
       kids.appendChild(renderFormulaForm());
       out.appendChild(kids);
     }
+    if (routingForm !== null && routingForm.target === "decl" && routingForm.path === node.path) {
+      const kids = el("div", "vte-kids");
+      kids.appendChild(renderRoutingForm());
+      out.appendChild(kids);
+    }
   }
 
-  /** 声明容器/结构化数组行：折叠箭头 + 加粗名称 + 计数 + hover 操作；系统节点只读（无 +/×）。
-   *  引用类型数组不展开（元素字段到类型区编辑）；内联元素结构可折叠展开并经 `[*]` 路径新增字段。 */
+  /** 声明容器/结构化数组/映射行：折叠箭头 + 加粗名称 + 计数 + hover 操作；系统核心末端只读，
+   *  系统沿途容器/数组/映射开放新增子字段（无 ×）。
+   *  引用类型数组/映射不展开（元素字段到类型区编辑）；内联元素结构可折叠展开并经 `[*]` 路径新增字段。 */
   function renderDeclContainerLike(node, out) {
     const isArray = node.kind === "declArray";
-    const expandable = node.kind === "declContainer" || (isArray && node.elementType === null);
+    const isMap = node.kind === "declMap";
+    const expandable = node.kind === "declContainer" || ((isArray || isMap) && node.elementType === null);
     const fk = foldKey(node.path);
     const row = el("div", "vte-row");
     row.appendChild(chevron(fk, expandable, node.key));
     row.appendChild(el("span", "vte-key vte-key-dir", node.key));
     if (isArray) row.appendChild(el("span", "vte-badge vte-type", node.elementType ?? "内联数组"));
-    if (node.system) row.appendChild(el("span", "vte-badge", "系统"));
+    if (isMap) {
+      row.appendChild(el("span", "vte-badge vte-type", node.elementType ? `字典<${node.elementType}>` : "内联字典"));
+    }
+    if (node.systemTerminal) row.appendChild(el("span", "vte-badge", "系统核心"));
+    if (typeof node.activeWhen === "string" && node.activeWhen !== "") {
+      row.appendChild(el("span", "vte-badge vte-active-when", `激活: ${node.activeWhen}`));
+    }
     if (expandable) row.appendChild(el("span", "vte-count", `${node.children.length}`));
 
     const btns = [];
-    if (expandable && !node.system) {
+    if (expandable && node.canAddChild) {
       btns.push(
         iconBtn("+", "新增声明（扁平末端/结构体/结构化数组）", () => {
-          openAddForm("decl", { path: isArray ? `${node.path}[*]` : node.path });
+          openAddForm("decl", { path: isArray || isMap ? `${node.path}[*]` : node.path });
           folded.delete(fk); // 展开以露出表单
           render();
         }),
+      );
+    }
+    if (!node.systemTerminal && !node.systemPath) {
+      btns.push(
+        iconBtn("⚡", "编辑条件激活表达式（active_when；留空清空）", () => openActiveWhenForm("decl", node)),
       );
     }
     if (node.canDelete) {
@@ -468,9 +807,18 @@ export function createVarDeclEditor({ el, model }) {
     if (btns.length > 0) row.appendChild(actionsOf(...btns));
     out.appendChild(row);
 
+    const showActiveWhenForm =
+      activeWhenForm !== null && activeWhenForm.target === "decl" && activeWhenForm.path === node.path;
+    if (showActiveWhenForm && (!expandable || folded.has(fk))) {
+      const kids = el("div", "vte-kids");
+      kids.appendChild(renderActiveWhenForm());
+      out.appendChild(kids);
+    }
+
     if (!expandable || folded.has(fk)) return;
     const kids = el("div", "vte-kids");
-    if (addForm !== null && addForm.target === "decl" && addForm.path === (isArray ? `${node.path}[*]` : node.path)) {
+    if (showActiveWhenForm) kids.appendChild(renderActiveWhenForm());
+    if (addForm !== null && addForm.target === "decl" && addForm.path === (isArray || isMap ? `${node.path}[*]` : node.path)) {
       kids.appendChild(renderAddForm());
     }
     for (const child of node.children) renderNode(child, kids);
@@ -505,15 +853,20 @@ export function createVarDeclEditor({ el, model }) {
     out.appendChild(kids);
   }
 
-  /** 类型声明容器/内联数组字段行：+ 递归加子字段 / × 删字段。 */
+  /** 类型声明容器/内联数组/内联字典字段行：+ 递归加子字段 / ⚡ 条件激活 / × 删字段。 */
   function renderTypeDeclContainer(node, out) {
     const isArray = node.kind === "typeDeclArray";
-    const kidsPath = isArray ? `${node.path}[*]` : node.path;
+    const isMap = node.kind === "typeDeclMap";
+    const kidsPath = isArray || isMap ? `${node.path}[*]` : node.path;
     const fk = foldKey(`types|${node.typeName}|${node.path}`);
     const row = el("div", "vte-row");
     row.appendChild(chevron(fk, true, node.key));
     row.appendChild(el("span", "vte-key vte-key-dir", node.key));
     if (isArray) row.appendChild(el("span", "vte-badge vte-type", "内联数组"));
+    if (isMap) row.appendChild(el("span", "vte-badge vte-type", "内联字典"));
+    if (typeof node.activeWhen === "string" && node.activeWhen !== "") {
+      row.appendChild(el("span", "vte-badge vte-active-when", `激活: ${node.activeWhen}`));
+    }
     row.appendChild(el("span", "vte-count", `${node.children.length}`));
     row.appendChild(
       actionsOf(
@@ -522,12 +875,26 @@ export function createVarDeclEditor({ el, model }) {
           folded.delete(fk);
           render();
         }),
+        iconBtn("⚡", "编辑条件激活表达式（active_when；留空清空）", () => openActiveWhenForm("type", node)),
         iconBtn("×", "删除字段", () => runOp(() => model.removeTypeField(node.typeName, node.path))),
       ),
     );
     out.appendChild(row);
-    if (folded.has(fk)) return;
+    const showActiveWhenForm =
+      activeWhenForm !== null &&
+      activeWhenForm.target === "type" &&
+      activeWhenForm.typeName === node.typeName &&
+      activeWhenForm.path === node.path;
+    if (folded.has(fk)) {
+      if (showActiveWhenForm) {
+        const kids = el("div", "vte-kids");
+        kids.appendChild(renderActiveWhenForm());
+        out.appendChild(kids);
+      }
+      return;
+    }
     const kids = el("div", "vte-kids");
+    if (showActiveWhenForm) kids.appendChild(renderActiveWhenForm());
     if (
       addForm !== null &&
       addForm.target === "typeField" &&
@@ -540,7 +907,7 @@ export function createVarDeclEditor({ el, model }) {
     out.appendChild(kids);
   }
 
-  /** 类型声明叶子字段行（末端 / 引用类型数组）：末端带 ƒ formula 表单；× 删字段。 */
+  /** 类型声明叶子字段行（末端 / 引用类型数组）：末端带 ƒ formula 与 ⇄ 数值路由表单；× 删字段。 */
   function renderTypeDeclLeaf(node, out) {
     const row = el("div", "vte-row");
     row.appendChild(chevron("", false));
@@ -552,16 +919,24 @@ export function createVarDeclEditor({ el, model }) {
         row.appendChild(el("span", "vte-badge vte-derived", "从动"));
         row.appendChild(el("span", "vte-formula", formulaLabel(node.formula)));
       }
+      const routingList = Array.isArray(node.routing) ? node.routing : [];
+      if (!node.derived && node.valueType === "number" && routingList.length > 0) {
+        row.appendChild(el("span", "vte-badge vte-routing-badge", `路由 ${routingList.length}`));
+        row.appendChild(el("span", "vte-routing-summary", routingSummaryLabel(routingList)));
+      }
       btns.push(
         iconBtn("ƒ", "编辑 formula 声明（路径以类型为根；选「无」清空）", () => {
           if (node.formula != null && node.formula.hasScan) {
             errEl.textContent = SCAN_READONLY_MSG;
             return;
           }
+          routingForm = null;
+          activeWhenForm = null;
           formulaForm = {
             target: "type",
             typeName: node.typeName,
             path: node.path,
+            valueType: node.valueType,
             mode: node.formula === null || node.formula === undefined ? "none" : node.formula.kind,
             exprText: node.formula != null && node.formula.kind === "expr" ? node.formula.expr : "",
             bindsText:
@@ -569,6 +944,7 @@ export function createVarDeclEditor({ el, model }) {
                 ? Object.entries(node.formula.binds).map(([k, p]) => `${k}=${p}`).join("\n")
                 : "",
             pathsText: node.formula != null && node.formula.kind === "union" ? node.formula.paths.join("\n") : "",
+            bansText: node.formula != null && node.formula.kind === "union" ? (node.formula.bans ?? []).join("\n") : "",
             sysCid: node.formula != null && node.formula.kind === "union" ? node.formula.sys.cid : false,
             sysLocation: node.formula != null && node.formula.kind === "union" ? node.formula.sys.location : false,
             sysChannel: node.formula != null && node.formula.kind === "union" ? node.formula.sys.channel : false,
@@ -576,12 +952,32 @@ export function createVarDeclEditor({ el, model }) {
           render();
         }),
       );
+      if (!node.derived && node.valueType === "number") {
+        btns.push(iconBtn("⇄", "编辑数值路由（routing）", () => openRoutingForm("type", node)));
+      }
     } else {
-      row.appendChild(el("span", "vte-badge vte-type", `${node.elementType}[]`));
+      row.appendChild(
+        el("span", "vte-badge vte-type", node.kind === "typeDeclMap" ? `字典<${node.elementType}>` : `${node.elementType}[]`),
+      );
+      if (typeof node.activeWhen === "string" && node.activeWhen !== "") {
+        row.appendChild(el("span", "vte-badge vte-active-when", `激活: ${node.activeWhen}`));
+      }
+      btns.push(iconBtn("⚡", "编辑条件激活表达式（active_when；留空清空）", () => openActiveWhenForm("type", node)));
     }
     btns.push(iconBtn("×", "删除字段", () => runOp(() => model.removeTypeField(node.typeName, node.path))));
     row.appendChild(actionsOf(...btns));
     out.appendChild(row);
+
+    if (
+      activeWhenForm !== null &&
+      activeWhenForm.target === "type" &&
+      activeWhenForm.typeName === node.typeName &&
+      activeWhenForm.path === node.path
+    ) {
+      const kids = el("div", "vte-kids");
+      kids.appendChild(renderActiveWhenForm());
+      out.appendChild(kids);
+    }
 
     if (
       formulaForm !== null &&
@@ -591,6 +987,16 @@ export function createVarDeclEditor({ el, model }) {
     ) {
       const kids = el("div", "vte-kids");
       kids.appendChild(renderFormulaForm());
+      out.appendChild(kids);
+    }
+    if (
+      routingForm !== null &&
+      routingForm.target === "type" &&
+      routingForm.typeName === node.typeName &&
+      routingForm.path === node.path
+    ) {
+      const kids = el("div", "vte-kids");
+      kids.appendChild(renderRoutingForm());
       out.appendChild(kids);
     }
   }
@@ -605,6 +1011,7 @@ export function createVarDeclEditor({ el, model }) {
         return;
       case "declContainer":
       case "declArray":
+      case "declMap":
         renderDeclContainerLike(node, out);
         return;
       case "typeRoot":
@@ -614,6 +1021,7 @@ export function createVarDeclEditor({ el, model }) {
         renderTypeDeclContainer(node, out);
         return;
       case "typeDeclArray":
+      case "typeDeclMap":
         if (node.elementType === null) renderTypeDeclContainer(node, out);
         else renderTypeDeclLeaf(node, out);
         return;
@@ -795,10 +1203,10 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
     const level = el("input");
     level.type = "number";
     level.min = "1";
-    level.max = "7";
+    level.max = "19";
     level.value = "1";
-    level.title = "等级 1-7";
-    level.setAttribute("aria-label", "TAG 等级（1-7）");
+    level.title = "等级 1-19（20 级为系统全知独占层）";
+    level.setAttribute("aria-label", "TAG 等级（1-19）");
     const add = iconBtn("+", "添加附加条目", () =>
       runOp(() => {
         const lv = Number(level.value);

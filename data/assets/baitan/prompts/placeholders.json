@@ -24,14 +24,99 @@
     ]
   },
   "current_scene": {
-    "description": "本轮未裁决言行（角色视角带同值批隔离与突发前缀）",
-    "source": "working_set",
+    "description": "本轮未裁决言行与通知（角色根 workingset[] 按 seq 升序拼装）",
+    "traversal": "per-placeholder",
+    "sortBy": {
+      "path": "characters[*].workingset[*].seq",
+      "type": "number",
+      "dir": "asc"
+    },
     "segments": [
       {
         "kind": "entry",
         "pass": {
-          "template": "{working_set.content}"
-        }
+          "template": "##@{characters[*].cid} 行动：{characters[*].workingset[*].action}"
+        },
+        "skipIfEmpty": true
+      },
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "##@{characters[*].cid} 内心：{characters[*].workingset[*].inner}"
+        },
+        "skipIfEmpty": true
+      },
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "##@{characters[*].cid} 发言：{characters[*].workingset[*].dialogue}"
+        },
+        "skipIfEmpty": true
+      },
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "{characters[*].workingset[*].leave}"
+        },
+        "skipIfEmpty": true
+      },
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "{characters[*].workingset[*].contact}"
+        },
+        "skipIfEmpty": true
+      },
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "{characters[*].workingset[*].gm_request}"
+        },
+        "skipIfEmpty": true
+      },
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "{characters[*].workingset[*].action_notice}"
+        },
+        "skipIfEmpty": true
+      }
+    ]
+  },
+  "current_speech": {
+    "description": "本轮各角色发言与内心（正文专用：按 seq 升序拼装 dialogue 与 inner）",
+    "traversal": "per-placeholder",
+    "sortBy": {
+      "path": "characters[*].workingset[*].seq",
+      "type": "number",
+      "dir": "asc"
+    },
+    "segments": [
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "##@{characters[*].cid} 发言：{characters[*].workingset[*].dialogue}"
+        },
+        "skipIfEmpty": true
+      },
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "##@{characters[*].cid} 内心：{characters[*].workingset[*].inner}"
+        },
+        "skipIfEmpty": true
+      }
+    ]
+  },
+  "pending_incident": {
+    "description": "未裁决突发事件文本（仅目标组角色与系统全知可见）",
+    "segments": [
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "{world.incident.text}"
+        },
+        "skipIfEmpty": true
       }
     ]
   },
@@ -61,14 +146,14 @@
     ]
   },
   "time": {
-    "description": "结构时间机械渲染文本",
-    "source": "clock",
+    "description": "世界历法时间（world.calendars 各历法 format 派生文本；按读者 TAG 过滤）",
     "segments": [
       {
         "kind": "entry",
         "pass": {
-          "template": "{clock.content}"
-        }
+          "template": "{world.calendars[*].format}"
+        },
+        "separator": "\n"
       }
     ]
   },
@@ -255,13 +340,13 @@
   },
   "character_items": {
     "description": "角色物品清单与效果明细（角色读者 = 自身，GM = 全体）",
+    "traversal": "per-placeholder",
     "segments": [
       {
         "kind": "entry",
         "pass": {
           "template": "{characters[*].name}｜{characters[*].items[*].name} ×{characters[*].items[*].count}：{characters[*].items[*].describe}"
         },
-        "order": "post",
         "separator": "\n"
       },
       {
@@ -269,7 +354,6 @@
         "pass": {
           "template": "{characters[*].name}｜{characters[*].items[*].name} · {characters[*].items[*].effects[*].key}：{characters[*].items[*].effects[*].effect}"
         },
-        "order": "post",
         "separator": "\n"
       }
     ]
@@ -350,28 +434,28 @@
     ]
   },
   "god_directive": {
-    "description": "上帝指令（玩家对世界/剧情的直接指令；仅 GM 读者可见）",
-    "source": "god_directive",
+    "description": "上帝指令（玩家对世界/剧情的直接指令；仅系统全知/GM 可见）",
     "segments": [
       {
         "kind": "entry",
         "pass": {
-          "template": "{god_directive.content}"
+          "template": "{world.directives.god}"
         },
-        "identity": false
+        "identity": false,
+        "skipIfEmpty": true
       }
     ]
   },
   "writing_directive": {
-    "description": "写作指令（玩家对正文文风/写法的直接指令；仅正文读者可见）",
-    "source": "writing_directive",
+    "description": "写作指令（玩家对正文文风/写法的直接指令；仅系统全知/正文可见）",
     "segments": [
       {
         "kind": "entry",
         "pass": {
-          "template": "{writing_directive.content}"
+          "template": "{world.directives.writing}"
         },
-        "identity": false
+        "identity": false,
+        "skipIfEmpty": true
       }
     ]
   },

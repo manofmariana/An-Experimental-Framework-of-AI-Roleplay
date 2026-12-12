@@ -13,28 +13,38 @@ import { runStructuredActivation } from "./structuredActivation.js";
 export const UpgradeChoiceSchema = z.object({ choice: z.string().min(1).nullable() }).strict();
 export type UpgradeChoice = z.infer<typeof UpgradeChoiceSchema>;
 
-/** 联系方式工具（作者内容）：name 唯一、methods = A/V 非空子集、list = 可达 CID（可带 @）。 */
+/** 联系方式工具（作者内容）：name 唯一、methods = A/V 非空子集、list = 可达 CID（可带 @）；
+ *  额外键 = 作者在模板里声明的工具扩展字段。 */
 export const CharacterToolSchema = z.object({
   name: z.string().min(1),
   methods: z.array(z.enum(TOOL_METHODS)).min(1),
   list: z.array(z.string().min(1)),
-});
+}).passthrough();
 export type CharacterToolManifest = z.infer<typeof CharacterToolSchema>;
 
+/** 角色 manifest：资料字段 gender/age/personality 是作者可选扩展（模板声明才落树）。 */
 export const CharacterManifestSchema = z.object({
-  id: z.string(), name: z.string().min(1), gender: z.string(), age: z.string(), personality: z.string().min(1),
+  id: z.string(), name: z.string().min(1),
+  gender: z.string().optional(), age: z.string().optional(), personality: z.string().optional(),
   reaction: z.number(), location: LocationSchema,
   timer: z.number().int().finite().nonnegative().nullable(),
   group: z.number().default(0), initiative: InitiativeSchema.nullable().default(null),
   channel: z.number().nullable().default(null), acted: z.boolean().default(false),
   level: LevelSchema,
-  /** 全知权重（0-6；恒定系统字段，不开放写通道） */
-  omniscience: z.number().int().min(0).max(6).default(0),
+  /** 叙事全知权重（0-19；恒定系统字段，不开放写通道） */
+  omniscience: z.number().int().min(0).max(19).default(0),
   isPlayer: z.boolean(),
-  relations: z.array(z.object({ cid: z.string().min(1), name: z.string().optional(), impression: z.string().optional() })),
+  alive: z.boolean().optional(),
+  relations: z.array(z.object({
+    cid: z.string().min(1),
+    name: z.string().optional(),
+    impression: z.string().optional(),
+  }).passthrough()),
   initial_memories: z.array(z.string()),
   /** 联系方式工具表（角色根 tools；缺省空表，装配后为必须有字段） */
   tools: z.array(CharacterToolSchema).default([]),
+  /** 持续状态数组（缺省空表，支持 ref/active_when 与标准状态字段） */
+  statuses: z.array(z.unknown()).optional(),
   /** 变量树初值（允许末端简写；形状校验在装配层按 character 模板 normalize 时做） */
   vars: z.record(z.string(), z.unknown()).default({}),
 });
@@ -50,7 +60,17 @@ export type CharacterManifest = z.infer<typeof CharacterManifestSchema>;
 export class CharacterActivation {
   constructor(private llm: ChatPort, private prompts: PromptsStore) {}
 
-  async decide(host: RenderHost, turn: number, signal: AbortSignal, display?: Display): Promise<{ raw: string; pkg: DecisionPackage }> {
+  /**
+   * 角色决策。validate = 语义校验（能力通道门控/动作可用性等），在 schema 解析通过后
+   * 立即调用；抛错即视为本次尝试失败，由结构化激活把具体错误喂回 LLM 重试。
+   */
+  async decide(
+    host: RenderHost,
+    turn: number,
+    signal: AbortSignal,
+    display?: Display,
+    validate?: (pkg: DecisionPackage) => void,
+  ): Promise<{ raw: string; pkg: DecisionPackage }> {
     if (host.reader.kind !== "character") throw new Error("角色 activation 需要 character 读者投影");
     const catalog = this.prompts.placeholders();
     const template = validateTemplate(this.prompts.template(PROMPT_MATRIX.character.decision), Object.keys(catalog));
@@ -59,7 +79,11 @@ export class CharacterActivation {
     return runStructuredActivation<DecisionPackage>({
       port: this.llm, agentName, seq: turn, messages, signal,
       ...(display !== undefined ? { display } : {}),
-      parse: (text) => DecisionPackageSchema.parse(extractJson(text)),
+      parse: (text) => {
+        const pkg = DecisionPackageSchema.parse(extractJson(text));
+        validate?.(pkg);
+        return pkg;
+      },
       failureLabel: `角色 ${host.readerLabel} 决策包解析失败`,
     });
   }

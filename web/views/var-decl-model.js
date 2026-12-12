@@ -5,10 +5,10 @@
  * 后传入，全部编辑原地作用于副本），服务世界页「变量模板」子区：纯声明树结构编辑——
  * 无实例列、无值编辑（实例状态编辑在游玩页直编 modal，见 var-tree-model）。
  *
- * 同时是声明树共享原语的唯一出处（var-tree-model / vars-tags-model 复用）：
- * VALUE_TYPES / defaultValueFor / isPlainObject / classifyRawDecl / validateBaseName /
- * isDynamicKeyName / formulaViewOf / formulaHasScan / collectTypeRefs / splitVarPath /
- * isIndexSegment。
+ * 同时是声明树共享原语的唯一出处（var-tree-model / vars-tags-model /
+ * placeholder-path-model 复用）：VALUE_TYPES / defaultValueFor / isPlainObject /
+ * classifyRawDecl / validateBaseName / isDynamicKeyName / formulaViewOf / formulaHasScan /
+ * collectTypeRefs / splitVarPath / isIndexSegment / mergeRawDeclChildren。
  *
  * 声明节点形态：末端（字符串简写 / {valueType, formula?}）/ 容器（{children}）/
  * 结构化数组（{array: {type} 引用类型 | {array: {children}} 内联元素结构；元素根不得
@@ -24,32 +24,37 @@
  * - 末端 = declTerminal（valueType + 结构化 formula 视图）；容器 = declContainer
  *   （可递归新增）；结构化数组 = declArray、键值映射 = declMap（引用类型只显示徽记，
  *   字段到类型区编辑；内联元素结构可经 `[*]` 路径递归编辑；映射带 keys 封闭键表）；
- * - character 根必需声明 attachtags/tags 保护性拒删（服务端 parse 仍是最终闸）；
- * - **两个根视图都并入服务端框架声明显示**（注入自 GET /api/framework，框架节点
- *   system 标记 + 全部操作禁用，作者子树原序随后）。框架声明只是显示注入：一切写
- *   操作对框架路径抛错，保存载荷仍是原始作者模板。formula 校验的根内路径解析同样
- *   并入框架声明（作者公式可绑框架 number 末端，与服务端 parseVarsTemplate 并入后
- *   解析口径一致）。
+ * - character 根必需声明 attachtags/has_tag 保护性拒删（服务端 parse 仍是最终闸）；
+ * - **两个根视图都并入服务端框架声明显示**（注入自 GET /api/framework，与作者子树
+ *   深合并后呈现：同名系统节点只出现一次，作者扩展子节点随后）。框架树形态是权限的
+ *   唯一口径——末端 = 系统核心末端（只读锁），容器/数组 = 系统沿途路径（自身不可删/
+ *   改名/改型，但可稀疏扩展作者子节点），系统树之外的节点 = 普通作者节点（含挂在
+ *   系统沿途节点下的分叉，完整可编；删空后自动回剪空系统壳）。框架声明只是显示注入：
+ *   绝不把系统末端复制进保存载荷。formula 校验的根内路径解析同样并入框架声明（作者
+ *   公式可绑系统 number 末端与系统沿途下的作者扩展末端，与服务端并入后解析口径一致）。
  *
  * 编辑操作（先校验后落副本，非法即抛错，消息给编辑器错误行原样展示）：
- * - addDecl / deleteDecl：容器「+」——扁平末端（六 valueType 字符串简写声明）/
+ * - addDecl / deleteDecl：容器「+」——扁平末端（九 valueType 字符串简写声明）/
  *   结构体（{children:{}}）/ 结构化数组（引用类型或内联元素结构）/ 键值映射
  *   （引用类型或内联元素结构，可带封闭 keys）；删除 = 摘声明；
  * - renameDecl / renameType / renameTypeField：变量/类型/类型字段改名（键序原地
- *   保留；系统节点与 character 根必需声明保护；类型改名同步改写 array/map 引用）；
+ *   保留；系统核心末端、系统沿途路径与 character 根必需声明保护；类型改名同步改写
+ *   array/map 引用）；
  * - changeDeclType / changeTypeFieldType：原地切换声明种类/值类型/目标类型/封闭键
- *   表（系统节点与 character 根必需声明保护；inspectDestructiveChange /
+ *   表（系统核心末端、系统沿途路径与 character 根必需声明保护；inspectDestructiveChange /
  *   inspectTypeFieldDestructiveChange 供界面提示将被清空的子节点与从动公式）；
  * - updateMapKeys / updateTypeMapKeys：封闭键表编辑（null / 空数组 = 转开放动态）；
  * - addType / deleteType / addTypeField / removeTypeField：类型区——新建类型 = 命名
  *   空结构体；删除类型前端预检引用（含数组元素 {type} 引用；服务端保存时严格解析
  *   仍是最终闸）；
- * - setDeclFormula：末端 formula 声明编辑/清空（expr + binds 仅 number 末端，
- *   binds 值 = 同根 number 末端路径；get_buffs 仅 number 末端，base = 同根 number
- *   末端路径、sources = 同根 string 末端路径或结构化来源对象；union 仅 string_list
- *   末端，terms = attach 子树路径项 + sys 系统字段项（仅 character 根、不重复）；
- *   character 根 attachtags 不得挂 formula、tags 必须保持 union；末端已有含 scan
- *   绑定的 formula = 只读，编辑/清空一律拒并提示到 JSON 直编）；
+ * - setDeclFormula：末端 formula 声明编辑/清空（expr + binds 可挂 number / string /
+ *   boolean 末端，binds 值 = 同根三标量末端路径；get_buffs 仅 number 末端，base =
+ *   同根 number 末端路径、sources = 同根 string 末端路径或结构化来源对象；union 仅
+ *   string_list / tag_object_list / ability_list 末端，terms = attach 子树路径项 +
+ *   可选 ban 扣除路径项 + sys 系统字段项（sys 仅 character 根、不重复，ability_list
+ *   不接受 sys 项）；
+ *   character 根 attachtags / removetags 不得挂 formula、has_tag 必须保持 union；末端
+ *   已有含 scan 绑定的 formula = 只读，编辑/清空一律拒并提示到 JSON 直编）；
  * - setTypeDeclFormula：类型声明内末端 formula 编辑/清空（binds/base 以类型根为
  *   基准校验与展示，get_buffs 的 sources 指向属主根故不做类型内解析否决；引用类型
  *   数组元素内的末端不开放，到其类型上编辑；含 scan 绑定的 formula 同样只读拒写）；
@@ -60,22 +65,44 @@
  *   string 末端 category 且同根同名分类数组唯一；类型内只开放容量）。
  */
 
-export const VALUE_TYPES = ["number", "string", "boolean", "number_list", "string_list", "tag_list"];
+export const VALUE_TYPES = [
+  "number",
+  "string",
+  "boolean",
+  "number_list",
+  "string_list",
+  "tag_list",
+  "tag_content_list",
+  "tag_object_list",
+  "ability_list",
+];
 
 /** 结构化数组容量溢出策略封闭集（与服务端模板契约一致，顺序即编辑器下拉顺序）。 */
 export const ARRAY_OVERFLOW_POLICIES = [
-  "evict-oldest",
+  "force-oldest",
   "reject",
-  "confirm-evict-oldest",
-  "choose-victim",
-  "choose-replace",
+  "ask-oldest",
+  "force-choose",
+  "ask-choose",
 ];
 
-/** 模板容器子键保留名（与服务端模板契约一致；character 根 tags 为契约豁免）。 */
-const RESERVED_NAMES = new Set(["value", "tags", "formula"]);
+/** 数值末端路由模式封闭集（intercept = 前置拦截；overflow = 阈值溢出）。 */
+export const VALUE_ROUTE_MODES = ["intercept", "overflow"];
+
+/** 数值末端路由方向封闭集（increase = 增量；decrease = 减量；both = 双向）。 */
+export const VALUE_ROUTE_DIRECTIONS = ["increase", "decrease", "both"];
+
+/** 模板容器子键保留名（与服务端模板契约一致；隐藏元槽不占业务键名）。 */
+const RESERVED_NAMES = new Set(["value", "tags", "detags", "formula", "ref", "active_when"]);
+
+/** 实例节点隐藏元槽键（内容侧 tags / detags 与实例行为 ref / active_when；不占业务键名）。 */
+export const HIDDEN_META_KEYS = new Set(["tags", "detags", "ref", "active_when"]);
 
 /** character 根模板必需声明（删了服务端必拒，前端直接保护）。 */
-const CHAR_ROOT_REQUIRED = new Set(["attachtags", "tags"]);
+const CHAR_ROOT_REQUIRED = new Set(["attachtags", "has_tag"]);
+
+/** 可挂 union 公式的末端类型：字符串列表、对象侧 TAG 纯名列表与行动能力列表。 */
+const UNION_VALUE_TYPES = new Set(["string_list", "tag_object_list", "ability_list"]);
 
 /** 公式标识符合法性（binds 键）。 */
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -93,7 +120,7 @@ export function isPlainObject(v) {
 
 /**
  * 映射动态键名合法性（与服务端 isDynamicKeyName 同口径）：非空、非保留名
- * （value/tags/formula）、不含 `.` / `[` / `]`（与路径分段/下标语法冲突）、
+ * （value/tags/detags/formula/ref/active_when）、不含 `.` / `[` / `]`（与路径分段/下标语法冲突）、
  * 非纯数字（与数组下标寻址冲突）、非 `*`（与通配冲突）。
  */
 export function isDynamicKeyName(key) {
@@ -115,7 +142,7 @@ function validateMapKeys(keys, at) {
   for (const key of keys) {
     if (!isDynamicKeyName(key)) {
       throw new Error(
-        `字典动态键名 "${key}" 非法（${at}）：不得为空 / 保留名 value、tags、formula / "*" / 纯数字 / 含 "." "[" "]"`,
+        `字典动态键名 "${key}" 非法（${at}）：不得为空 / 保留名 value、tags、detags、formula、ref、active_when / "*" / 纯数字 / 含 "." "[" "]"`,
       );
     }
     if (seen.has(key)) throw new Error(`map 的 keys 含重复键 "${key}"（${at}）`);
@@ -148,21 +175,27 @@ function isMapNavSegment(seg, info) {
   return keys === null || keys.includes(seg);
 }
 
+/** 浅拷贝路由规则数组（非数组 = []）。 */
+function cloneRoutingRules(raw) {
+  return Array.isArray(raw) ? raw.map((rule) => (isPlainObject(rule) ? { ...rule } : rule)) : [];
+}
+
 /**
  * 原始声明节点判别：末端（简写/完整形）/ 容器 / 结构化数组 / 键值映射；不可判别 = null。
  * 数组/映射元素 = {type} 引用类型（elementType）或 {children} 内联结构（elementChildren）；
  * 映射另带封闭键表 keys（声明序；开放动态 = null）；结构化数组另带分类与容量
  * （category / maxItems / overflow，未声明为 false / null）。
- * 所有对象声明同步读出存在性 required（字符串简写恒为 false）。
+ * 所有对象声明同步读出存在性 required（字符串简写恒为 false）；末端同步读出 routing（无则 []）。
  */
 export function classifyRawDecl(raw) {
   if (typeof raw === "string") {
     return VALUE_TYPES.includes(raw)
-      ? { kind: "terminal", valueType: raw, formula: undefined, required: false }
+      ? { kind: "terminal", valueType: raw, formula: undefined, required: false, routing: [] }
       : null;
   }
   if (!isPlainObject(raw)) return null;
   const required = raw.required === true;
+  const activeWhen = typeof raw.active_when === "string" && raw.active_when.trim() !== "" ? raw.active_when : null;
   if (isPlainObject(raw.array)) {
     const options = {
       category: raw.category === true,
@@ -175,6 +208,7 @@ export function classifyRawDecl(raw) {
         elementType: raw.array.type,
         elementChildren: undefined,
         required,
+        activeWhen,
         ...options,
       };
     }
@@ -184,6 +218,7 @@ export function classifyRawDecl(raw) {
         elementType: undefined,
         elementChildren: raw.array.children,
         required,
+        activeWhen,
         ...options,
       };
     }
@@ -192,16 +227,22 @@ export function classifyRawDecl(raw) {
   if (isPlainObject(raw.map)) {
     const keys = Array.isArray(raw.map.keys) ? [...raw.map.keys] : null;
     if (typeof raw.map.type === "string") {
-      return { kind: "map", elementType: raw.map.type, elementChildren: undefined, keys, required };
+      return { kind: "map", elementType: raw.map.type, elementChildren: undefined, keys, required, activeWhen };
     }
     if (isPlainObject(raw.map.children)) {
-      return { kind: "map", elementType: undefined, elementChildren: raw.map.children, keys, required };
+      return { kind: "map", elementType: undefined, elementChildren: raw.map.children, keys, required, activeWhen };
     }
     return null;
   }
-  if (isPlainObject(raw.children)) return { kind: "container", children: raw.children, required };
+  if (isPlainObject(raw.children)) return { kind: "container", children: raw.children, required, activeWhen };
   if (typeof raw.valueType === "string" && VALUE_TYPES.includes(raw.valueType)) {
-    return { kind: "terminal", valueType: raw.valueType, formula: raw.formula, required };
+    return {
+      kind: "terminal",
+      valueType: raw.valueType,
+      formula: raw.formula,
+      required,
+      routing: cloneRoutingRules(raw.routing),
+    };
   }
   return null;
 }
@@ -221,9 +262,81 @@ export function defaultValueFor(valueType) {
       return [];
     case "tag_list":
       return [];
+    case "tag_content_list":
+      return [];
+    case "tag_object_list":
+      return [];
+    case "ability_list":
+      return [];
     default:
       throw new Error(`未知 valueType "${valueType}"`);
   }
+}
+
+/** 声明对象是否只含给定键（判别「空壳」用；键序无关）。 */
+function hasOnlyKeys(raw, keys) {
+  if (!isPlainObject(raw)) return false;
+  const own = Object.keys(raw);
+  return own.length === keys.length && keys.every((key) => Object.hasOwn(raw, key));
+}
+
+/**
+ * 同名声明合并：系统树形态优先——末端恒以系统契约为准；两侧同为容器 / 同为内联
+ * 数组 / 同为内联映射时递归合并子键（作者其余属性原样保留）。返回新对象，不改入参。
+ */
+function mergeRawDecl(fwRaw, authorRaw) {
+  const fwInfo = classifyRawDecl(fwRaw);
+  const authorInfo = classifyRawDecl(authorRaw);
+  if (fwInfo === null) return authorRaw; // 系统声明不可判别：按作者声明呈现
+  if (fwInfo.kind === "terminal") return fwRaw; // 系统末端为准
+  if (authorInfo === null) return fwRaw;
+  if (fwInfo.kind === "container") {
+    if (authorInfo.kind !== "container") return fwRaw;
+    return { ...authorRaw, children: mergeRawDeclChildren(fwInfo.children, authorInfo.children) };
+  }
+  if (fwInfo.kind === "array") {
+    if (authorInfo.kind !== "array") return fwRaw;
+    if (fwInfo.elementType !== undefined || authorInfo.elementType !== undefined) return fwRaw;
+    if (!isPlainObject(fwRaw.array) || !isPlainObject(authorRaw.array)) return fwRaw;
+    return {
+      ...authorRaw,
+      array: {
+        ...authorRaw.array,
+        children: mergeRawDeclChildren(fwInfo.elementChildren, authorInfo.elementChildren),
+      },
+    };
+  }
+  if (fwInfo.kind === "map") {
+    if (authorInfo.kind !== "map") return fwRaw;
+    if (fwInfo.elementType !== undefined || authorInfo.elementType !== undefined) return fwRaw;
+    if (!isPlainObject(fwRaw.map) || !isPlainObject(authorRaw.map)) return fwRaw;
+    return {
+      ...authorRaw,
+      map: {
+        ...authorRaw.map,
+        children: mergeRawDeclChildren(fwInfo.elementChildren, authorInfo.elementChildren),
+      },
+    };
+  }
+  return fwRaw;
+}
+
+/**
+ * 声明子键表深合并（显示层唯一口径；四处共用）：系统键序在前，作者新增键原序随后。
+ * 同名键按系统树形态归一——系统末端覆盖同名作者声明；两侧同为容器 / 内联数组 /
+ * 内联映射时递归合并子键（返回新对象，绝不 mutate 入参，也绝不复制系统末端）。
+ */
+export function mergeRawDeclChildren(fwChildren, authorChildren) {
+  const fw = isPlainObject(fwChildren) ? fwChildren : {};
+  const author = isPlainObject(authorChildren) ? authorChildren : {};
+  const out = {};
+  for (const [key, fwRaw] of Object.entries(fw)) {
+    out[key] = Object.hasOwn(author, key) ? mergeRawDecl(fwRaw, author[key]) : fwRaw;
+  }
+  for (const [key, authorRaw] of Object.entries(author)) {
+    if (!Object.hasOwn(fw, key)) out[key] = authorRaw;
+  }
+  return out;
 }
 
 /** 变量名基础合法性：非空、无路径分隔符/下标括号、非保留名。 */
@@ -236,6 +349,9 @@ export function validateBaseName(name) {
 
 /** union sys 项名封闭集（与服务端模板契约一致）。 */
 const SYS_TERM_NAMES = ["cid", "location", "channel"];
+
+/** expr 从动公式可挂的标量末端类型（与服务端模板契约一致）。 */
+const SCALAR_FORMULA_VALUE_TYPES = new Set(["number", "string", "boolean"]);
 
 /**
  * 单个 bind 值是否为数值规则扫描绑定（对象且带 scan 键；内部形状不在此校验——
@@ -256,8 +372,9 @@ export function formulaHasScan(raw) {
 
 /**
  * formula 原始声明 → 结构化视图（expr / get_buffs / union；不可判别 = null）。
- * union 视图扁平化：paths = 全部 attach 项路径序接，sys = 三个系统字段项勾选态，
- * hasAttach = 含至少一个 attach 项（编辑器按「一个 attach 块 + 三个 sys 勾选」重写 terms）。
+ * union 视图扁平化：paths = 全部 attach 项路径序接，bans = 全部 ban 项路径序接，
+ * sys = 三个系统字段项勾选态，hasAttach = 含至少一个 attach 项（编辑器按「一个 attach
+ * 块 + 一个可选 ban 块 + 三个 sys 勾选」重写 terms）。
  * get_buffs 视图固定四个参数默认：pattern 缺省 = "buff"、target 缺省 = null（map 元素内
  * 动态取当前字典键），sources 逐项拷贝（结构化来源对象保留 group/groupBy/groupPrefix）。
  * expr 视图的 binds 保持原始浅拷贝（scan 绑定不转换，仅以 hasScan 标记只读）。
@@ -279,17 +396,20 @@ export function formulaViewOf(raw) {
   }
   if (raw.op === "union") {
     const paths = [];
+    const bans = [];
     const sys = { cid: false, location: false, channel: false };
     let hasAttach = false;
     for (const term of Array.isArray(raw.terms) ? raw.terms : []) {
       if (isPlainObject(term) && Array.isArray(term.attach)) {
         hasAttach = true;
         paths.push(...term.attach);
+      } else if (isPlainObject(term) && Array.isArray(term.ban)) {
+        bans.push(...term.ban);
       } else if (isPlainObject(term) && Object.hasOwn(sys, term.sys)) {
         sys[term.sys] = true;
       }
     }
-    return { kind: "union", paths, sys, hasAttach };
+    return { kind: "union", paths, bans, sys, hasAttach };
   }
   if (typeof raw.expr === "string") {
     return {
@@ -304,10 +424,10 @@ export function formulaViewOf(raw) {
 
 /**
  * union terms 校验（与服务端 parse 同口径）：terms 非空；attach 路径经 resolveTarget
- * 对拍（须解析到容器/数组声明）；sys 项须 allowSys 且不重复。
- * resolveTarget(p) 返回 {kind} 或 null（不可解析）。
+ * 对拍（须解析到容器/数组/映射声明）；ban 路径须解析到列表末端或容器/数组/映射
+ * 声明；sys 项须 allowSys 且不重复。resolveTarget(p) 返回 {kind, valueType?} 或 null。
  */
-function checkUnionTerms(terms, allowSys, resolveTarget, scopeLabel) {
+function checkUnionTerms(terms, allowSys, resolveTarget, scopeLabel, valueType = null) {
   if (!Array.isArray(terms) || terms.length === 0) throw new Error("union 须带非空 terms 数组");
   const seenSys = new Set();
   for (const term of terms) {
@@ -320,14 +440,28 @@ function checkUnionTerms(terms, allowSys, resolveTarget, scopeLabel) {
       }
       continue;
     }
+    if (isPlainObject(term) && Array.isArray(term.ban)) {
+      for (const p of term.ban) {
+        if (typeof p !== "string" || p.trim() === "") throw new Error("union ban 含空路径");
+        const target = resolveTarget(p);
+        if (target === null) throw new Error(`union ban 路径 "${p}" 在${scopeLabel}内不可解析`);
+        if (target.kind === "terminal" && !UNION_VALUE_TYPES.has(target.valueType)) {
+          throw new Error(`union ban 路径 "${p}" 必须解析到列表类型末端或容器/数组/映射声明`);
+        }
+      }
+      continue;
+    }
     if (isPlainObject(term) && typeof term.sys === "string") {
       if (!SYS_TERM_NAMES.includes(term.sys)) throw new Error(`未知 union sys 项 "${term.sys}"`);
       if (!allowSys) throw new Error(`union sys 项 "${term.sys}" 只允许出现在 character 根`);
+      if (valueType === "ability_list") {
+        throw new Error(`union sys 项 "${term.sys}" 只服务对象侧 TAG 池`);
+      }
       if (seenSys.has(term.sys)) throw new Error(`union terms 内 sys 项 "${term.sys}" 重复`);
       seenSys.add(term.sys);
       continue;
     }
-    throw new Error('union term 须为 {attach: [...]} 或 {sys: "cid|location|channel"}');
+    throw new Error('union term 须为 {attach: [...]}、{ban: [...]} 或 {sys: "cid|location|channel"}');
   }
 }
 
@@ -406,6 +540,12 @@ export function createVarDeclModel({ template, framework }) {
     { id: "character", label: "角色（共享模板）" },
   ];
 
+  /** 系统末端（框架树上的末端）：任何结构写都拒绝。 */
+  const systemTerminalMsg = (path) => `"${path}" 属系统核心末端（代码持有），只读不写回`;
+
+  /** 系统沿途容器/数组：自身不可删/改名/改型，只开放稀疏新增子节点。 */
+  const systemPathMsg = (path, verb) => `"${path}" 属系统沿途路径（代码持有），不可${verb}`;
+
   // ---- 声明树导航 -----------------------------------------------------------
 
   function rootChildren(root) {
@@ -414,18 +554,276 @@ export function createVarDeclModel({ template, framework }) {
   }
 
   /**
-   * 框架声明写护栏：根首段（先拆 `键[下标]` 取键）命中框架声明键即拒——框架字段由
-   * 服务端声明树持有（显示注入，不进模板文件），任何写操作不得落工作副本。
+   * 系统树形态判定（权限唯一口径）：沿框架声明按路径下行（支持容器键与 `[*]` / 数字
+   * 下标穿越系统数组/映射的元素结构）。不可解析 = null（含挂在系统沿途节点下的作者
+   * 分叉）→ 普通作者节点。路径止于数组/映射元素作用域时带 element 标记。
+   * @returns {{kind: string, info: object, raw: any, element?: boolean} | null}
    */
-  function assertNotFrameworkDecl(root, path) {
-    let head = "";
+  function resolveFrameworkNode(root, path) {
+    let segs;
     try {
-      head = splitVarPath(path)[0] ?? "";
+      segs = splitVarPath(path);
     } catch {
-      head = "";
+      return null;
     }
-    if (frameworkKeysOf(root).has(head)) {
-      throw new Error(`"${head}" 属框架声明（代码持有），只读不写回`);
+    if (segs.length === 0) return null; // 根不是系统节点
+    let map = FRAMEWORK[root === "world" ? "world" : "character"];
+    for (let i = 0; i < segs.length; i++) {
+      const key = segs[i];
+      if (!isPlainObject(map) || !Object.hasOwn(map, key)) return null;
+      const raw = map[key];
+      const info = classifyRawDecl(raw);
+      if (info === null) return null;
+      if (i === segs.length - 1) return { kind: info.kind, info, raw };
+      if (info.kind === "container") {
+        map = info.children;
+        continue;
+      }
+      if (info.kind === "array" || info.kind === "map") {
+        const axis = segs[i + 1];
+        if (axis === undefined) return null;
+        if (info.kind === "array" && !isIndexSegment(axis)) return null;
+        i += 1; // 消费下标 / 动态键段
+        const next = info.elementType !== undefined ? null : info.elementChildren;
+        if (i === segs.length - 1) return { kind: info.kind, info, raw, element: true };
+        if (next == null) return null;
+        map = next;
+        continue;
+      }
+      return null; // 穿越末端
+    }
+    return null;
+  }
+
+  /** 系统节点的写护栏：末端任何写都拒；沿途节点只拒自身结构写（新增子节点另放行）。 */
+  function assertNotSystemTerminal(root, path) {
+    const node = resolveFrameworkNode(root, path);
+    if (node !== null && node.kind === "terminal") throw new Error(systemTerminalMsg(path));
+  }
+
+  /** 系统沿途节点自身的结构写护栏（删除/改名/改型/数组选项/键表）。 */
+  function assertNotSystemPath(root, path, verb) {
+    const node = resolveFrameworkNode(root, path);
+    if (node === null) return;
+    if (node.kind === "terminal") throw new Error(systemTerminalMsg(path));
+    throw new Error(systemPathMsg(path, verb));
+  }
+
+  /** 分段数组 → 路径文本（下标段还原为 `[数字]` / `[*]`）。 */
+  function joinVarSegments(segs) {
+    let out = "";
+    for (const seg of segs) {
+      out = isIndexSegment(seg) ? `${out}[${seg}]` : out === "" ? seg : `${out}.${seg}`;
+    }
+    return out;
+  }
+
+  /** 作者根子键表；根缺失时物化空容器（只动作者模板）。 */
+  function authorRootChildren(root) {
+    const children = rootChildren(root);
+    if (children !== null) return children;
+    template[root] = { children: {} };
+    return template[root].children;
+  }
+
+  /** 作者容器壳：缺失则物化 {children:{}}；形态冲突（同名作者非容器）= 抛错。 */
+  function ensureAuthorContainer(children, key, at) {
+    const raw = children[key];
+    if (raw === undefined) {
+      children[key] = { children: {} };
+      return children[key].children;
+    }
+    const info = classifyRawDecl(raw);
+    if (info === null || info.kind !== "container") {
+      throw new Error(`路径 "${at}" 在作者模板中的声明形态与系统容器冲突`);
+    }
+    return info.children;
+  }
+
+  /** 作者内联数组壳：缺失则物化 {array:{children:{}}}；引用类型/形态冲突 = 抛错。 */
+  function ensureAuthorInlineArray(children, key, at) {
+    const raw = children[key];
+    if (raw === undefined) {
+      children[key] = { array: { children: {} } };
+      return children[key].array.children;
+    }
+    const info = classifyRawDecl(raw);
+    if (info === null || info.kind !== "array") {
+      throw new Error(`路径 "${at}" 在作者模板中的声明形态与系统数组冲突`);
+    }
+    if (info.elementType !== undefined) {
+      throw new Error(`系统数组 "${at}" 的元素结构由类型 "${info.elementType}" 持有，不开放新增字段`);
+    }
+    return info.elementChildren;
+  }
+
+  /** 作者内联映射壳：缺失则物化 {map:{children:{}}}；引用类型/形态冲突 = 抛错。 */
+  function ensureAuthorInlineMap(children, key, at) {
+    const raw = children[key];
+    if (raw === undefined) {
+      children[key] = { map: { children: {} } };
+      return children[key].map.children;
+    }
+    const info = classifyRawDecl(raw);
+    if (info === null || info.kind !== "map") {
+      throw new Error(`路径 "${at}" 在作者模板中的声明形态与系统映射冲突`);
+    }
+    if (info.elementType !== undefined) {
+      throw new Error(`系统映射 "${at}" 的元素结构由类型 "${info.elementType}" 持有，不开放新增字段`);
+    }
+    return info.elementChildren;
+  }
+
+  /**
+   * 稀疏物化系统沿途壳：沿 containerPath 在作者模板工作副本中按需建出容器 / 内联数组 /
+   * 内联映射壳（绝不复制系统末端），返回该作用域的作者子键表。路径可止于系统数组 /
+   * 映射本身（如 relations）或元素作用域（如 relations[*]）。形态与系统树不符（如把
+   * 系统容器写成末端、把系统数组写成引用类型）即抛错。
+   */
+  function materializeAuthorScope(root, containerPath) {
+    let children = authorRootChildren(root);
+    const segs = containerPath === "" ? [] : splitVarPath(containerPath);
+    const prefix = [];
+    for (let i = 0; i < segs.length; i++) {
+      const key = segs[i];
+      const axis = segs[i + 1];
+      prefix.push(key);
+      if (axis !== undefined && isIndexSegment(axis)) {
+        children = ensureAuthorInlineArray(children, key, containerPath);
+        prefix.push(axis);
+        i += 1; // 消费下标段
+        continue;
+      }
+      const node = resolveFrameworkNode(root, joinVarSegments(prefix));
+      if (node !== null && (node.kind === "array" || node.kind === "map")) {
+        children =
+          node.kind === "array"
+            ? ensureAuthorInlineArray(children, key, containerPath)
+            : ensureAuthorInlineMap(children, key, containerPath);
+        continue;
+      }
+      children = ensureAuthorContainer(children, key, containerPath);
+    }
+    return children;
+  }
+
+  /** 该作用域合并后的子键表（碰撞校验用；不落盘）。 */
+  function mergedChildrenAt(root, containerPath) {
+    const fwNode = resolveFrameworkNode(root, containerPath);
+    if (fwNode === null) return null;
+    const fwChildren =
+      fwNode.kind === "container"
+        ? fwNode.info.children
+        : fwNode.kind === "array" || fwNode.kind === "map"
+          ? fwNode.info.elementType !== undefined
+            ? null
+            : fwNode.info.elementChildren
+          : null;
+    if (fwChildren == null) return null;
+    const authorChildren = authorScopeIfPresent(root, containerPath);
+    return mergeRawDeclChildren(fwChildren, authorChildren);
+  }
+
+  /** 已存在的作者作用域子键表（只读、不物化；不存在 = {}）。 */
+  function authorScopeIfPresent(root, containerPath) {
+    let children = rootChildren(root);
+    if (children === null) return {};
+    const segs = containerPath === "" ? [] : splitVarPath(containerPath);
+    for (let i = 0; i < segs.length; i++) {
+      const key = segs[i];
+      const axis = segs[i + 1];
+      const raw = isPlainObject(children) ? children[key] : undefined;
+      const info = raw === undefined ? null : classifyRawDecl(raw);
+      if (info === null) return {};
+      const last = axis === undefined || (i === segs.length - 1);
+      if (axis !== undefined && isIndexSegment(axis)) {
+        if (info.kind !== "array" || info.elementType !== undefined) return {};
+        children = info.elementChildren;
+        i += 1;
+        if (i === segs.length - 1) return isPlainObject(children) ? children : {};
+        continue;
+      }
+      if (last) {
+        if (info.kind === "container") return info.children;
+        if ((info.kind === "array" || info.kind === "map") && info.elementType === undefined) {
+          return isPlainObject(info.elementChildren) ? info.elementChildren : {};
+        }
+        return {};
+      }
+      if (info.kind !== "container") return {};
+      children = info.children;
+    }
+    return isPlainObject(children) ? children : {};
+  }
+
+  /** 空系统壳判定：容器仅剩空 children / 内联数组仅剩空元素结构（无作者扩展、无必需标记）。 */
+  function isEmptyFrameworkShell(raw, kind) {
+    if (kind === "container") {
+      return hasOnlyKeys(raw, ["children"]) && Object.keys(raw.children).length === 0;
+    }
+    if (kind === "array") {
+      return (
+        hasOnlyKeys(raw, ["array"]) &&
+        isPlainObject(raw.array) &&
+        hasOnlyKeys(raw.array, ["children"]) &&
+        isPlainObject(raw.array.children) &&
+        Object.keys(raw.array.children).length === 0
+      );
+    }
+    return false;
+  }
+
+  /** 在作者副本中按分段定位节点；不可解析 = null。 */
+  function locateAuthorNode(root, segs) {
+    let children = rootChildren(root);
+    if (children === null) return null;
+    let parent = null;
+    let raw = undefined;
+    for (let i = 0; i < segs.length; i++) {
+      const key = segs[i];
+      if (!isPlainObject(children) || !Object.hasOwn(children, key)) return null;
+      raw = children[key];
+      parent = { children, key };
+      if (i === segs.length - 1) return { raw, parent };
+      const info = classifyRawDecl(raw);
+      if (info === null) return null;
+      const axis = segs[i + 1];
+      if (axis !== undefined && isIndexSegment(axis)) {
+        if (info.kind !== "array" && info.kind !== "map") return null;
+        const next = info.elementType !== undefined ? null : info.elementChildren;
+        if (next == null) return null;
+        children = next;
+        i += 1;
+        continue;
+      }
+      if (info.kind !== "container") return null;
+      children = info.children;
+    }
+    return null;
+  }
+
+  /**
+   * 删空回剪：目标路径的各级祖先里，凡属系统沿途节点且已只剩空壳的，一律从作者副本
+   * 摘除（自深向浅；某一级仍有内容即停止）。保持保存载荷稀疏、不残留空系统壳。
+   */
+  function pruneEmptyFrameworkShells(root, path) {
+    let segs;
+    try {
+      segs = splitVarPath(path);
+    } catch {
+      return;
+    }
+    for (let end = segs.length - 1; end >= 1; end--) {
+      const prefix = segs.slice(0, end);
+      while (prefix.length > 0 && isIndexSegment(prefix[prefix.length - 1])) prefix.pop();
+      if (prefix.length === 0) continue;
+      const prefixPath = joinVarSegments(prefix);
+      const fwNode = resolveFrameworkNode(root, prefixPath);
+      if (fwNode === null || (fwNode.kind !== "container" && fwNode.kind !== "array")) continue;
+      const located = locateAuthorNode(root, prefix);
+      if (located === null) continue;
+      if (!isEmptyFrameworkShell(located.raw, fwNode.kind)) break;
+      delete located.parent.children[located.parent.key];
     }
   }
 
@@ -441,9 +839,9 @@ export function createVarDeclModel({ template, framework }) {
   /**
    * 解析根内路径到原始声明节点（`键[数字]`/`键[*]` 下标段穿越数组元素结构，映射层
    * 按键名或 `[*]` 段穿越元素结构——引用类型的元素解析为类型声明且 crossedElement
-   * 置位，其下节点不开放增删；内联元素结构可编辑）。根首层带服务端框架声明 overlay：
-   * 查找并入框架字段（formula 校验可解析系统末端），parent 仍指作者子树表——系统节点
-   * 的写操作由各写操作的系统护栏先拒，不会落到这里。
+   * 置位，其下节点不开放增删；内联元素结构可编辑）。沿途逐层并入服务端框架声明：
+   * 系统节点与作者扩展节点都能解析（formula 校验可解析系统末端与系统沿途下的作者
+   * 分叉）；parent 指向所在子键表本身——系统节点的写操作由系统护栏先拒，不会落到这里。
    * @returns {{raw: any, info: object, parent: {children: object, key: string}|null,
    *            crossedElement: boolean} | null} 不可解析 = null
    */
@@ -459,55 +857,88 @@ export function createVarDeclModel({ template, framework }) {
     } catch {
       return null;
     }
-    // layer：map = 当前可按键查找的子键表（sys = 根首层的框架声明 overlay）；
+    // layer：author / sys = 当前作用域两侧的子键表（只有一侧存在 = 单侧声明）；
     // locked = 引用类型数组/映射的元素结构（只读导航，不开放增删）
-    let layer = { map: children, sys: FRAMEWORK[root === "world" ? "world" : "character"], locked: false };
+    let layer = {
+      author: children,
+      sys: FRAMEWORK[root === "world" ? "world" : "character"],
+      locked: false,
+    };
     let crossedElement = false;
     for (let i = 0; i < segs.length; i++) {
       const key = segs[i];
-      let raw = layer.map[key];
-      if (raw === undefined) {
-        if (layer.sys === null || !Object.hasOwn(layer.sys, key)) return null;
-        raw = layer.sys[key];
-      }
-      const info = classifyRawDecl(raw);
-      if (info === null) return null;
-      const parent = { children: layer.map, key };
-      if (i === segs.length - 1) return { raw, info, parent, crossedElement };
-      if (info.kind === "container") {
-        layer = { map: info.children, sys: null, locked: layer.locked };
+      const authorRaw = layer.author !== null && Object.hasOwn(layer.author, key) ? layer.author[key] : undefined;
+      const sysRaw = layer.sys !== null && Object.hasOwn(layer.sys, key) ? layer.sys[key] : undefined;
+      if (authorRaw === undefined && sysRaw === undefined) return null;
+      const authorInfo = authorRaw === undefined ? null : classifyRawDecl(authorRaw);
+      const sysInfo = sysRaw === undefined ? null : classifyRawDecl(sysRaw);
+      // 生效形态：框架末端恒为准；两侧同为容器/数组/映射时作者侧承载作者扩展
+      const effectiveInfo = sysInfo !== null && (sysInfo.kind === "terminal" || (authorInfo !== null && authorInfo.kind !== sysInfo.kind))
+        ? sysInfo
+        : authorInfo ?? sysInfo;
+      if (effectiveInfo === null) return null;
+      const effectiveRaw = effectiveInfo === sysInfo ? sysRaw : authorRaw;
+      const parent = effectiveInfo === sysInfo
+        ? { children: layer.sys, key }
+        : { children: layer.author, key };
+      if (i === segs.length - 1) return { raw: effectiveRaw, info: effectiveInfo, parent, crossedElement };
+      if (effectiveInfo.kind === "container") {
+        layer = {
+          author: authorInfo !== null && authorInfo.kind === "container" ? authorInfo.children : null,
+          sys: sysInfo !== null && sysInfo.kind === "container" ? sysInfo.children : null,
+          locked: layer.locked,
+        };
         continue;
       }
-      if (info.kind === "array") {
+      if (effectiveInfo.kind === "array") {
         const idx = segs[i + 1];
         if (idx === undefined || !isIndexSegment(idx)) return null;
         i += 1; // 消费下标段
+        const authorMap = authorInfo !== null && authorInfo.elementType === undefined ? authorInfo.elementChildren : null;
+        const sysMap = sysInfo !== null && sysInfo.elementType === undefined ? sysInfo.elementChildren : null;
         if (i === segs.length - 1) {
           // 路径止于元素本身（如 items[*]）：呈现为元素结构容器（引用类型 = 只读导航）
-          const map = info.elementType !== undefined ? typeChildren(info.elementType) : info.elementChildren;
+          const refType = effectiveInfo.elementType;
+          if (refType !== undefined) {
+            const map = typeChildren(refType);
+            if (map === null) return null;
+            return {
+              raw: null,
+              info: { kind: "container", children: map },
+              parent: null,
+              crossedElement: true,
+            };
+          }
+          const map = authorMap ?? sysMap;
           if (map == null) return null;
           return {
             raw: null,
             info: { kind: "container", children: map },
             parent: null,
-            crossedElement: info.elementType !== undefined,
+            crossedElement: false,
           };
         }
-        if (info.elementType !== undefined) {
-          const map = typeChildren(info.elementType);
+        const refType = effectiveInfo.elementType;
+        if (refType !== undefined) {
+          const map = typeChildren(refType);
           if (map === null) return null;
-          layer = { map, sys: null, locked: true };
+          layer = { author: map, sys: null, locked: true };
           crossedElement = true;
-        } else {
-          layer = { map: info.elementChildren, sys: null, locked: layer.locked };
+          continue;
         }
+        layer = { author: authorMap, sys: sysMap, locked: layer.locked };
         continue;
       }
-      if (info.kind === "map") {
+      if (effectiveInfo.kind === "map") {
         const seg = segs[i + 1];
-        if (seg === undefined || !isMapNavSegment(seg, info)) return null;
+        if (seg === undefined || !isMapNavSegment(seg, effectiveInfo)) return null;
         i += 1; // 消费动态键/通配段
-        const map = info.elementType !== undefined ? typeChildren(info.elementType) : info.elementChildren;
+        const authorMap = authorInfo !== null && authorInfo.elementType === undefined ? authorInfo.elementChildren : null;
+        const sysMap = sysInfo !== null && sysInfo.elementType === undefined ? sysInfo.elementChildren : null;
+        const map =
+          effectiveInfo.elementType !== undefined
+            ? typeChildren(effectiveInfo.elementType)
+            : authorMap ?? sysMap;
         if (map == null) return null;
         if (i === segs.length - 1) {
           // 路径止于映射条目（如 stats.HP / stats[*]）：呈现为元素结构容器
@@ -515,20 +946,28 @@ export function createVarDeclModel({ template, framework }) {
             raw: null,
             info: { kind: "container", children: map },
             parent: null,
-            crossedElement: info.elementType !== undefined,
+            crossedElement: elementCrossedRef(authorInfo, sysInfo),
           };
         }
-        if (info.elementType !== undefined) {
-          layer = { map, sys: null, locked: true };
+        if (effectiveInfo.elementType !== undefined) {
+          layer = { author: map, sys: null, locked: true };
           crossedElement = true;
         } else {
-          layer = { map, sys: null, locked: layer.locked };
+          layer = { author: authorMap, sys: sysMap, locked: layer.locked };
         }
         continue;
       }
       return null; // 穿越末端
     }
     return null;
+  }
+
+  /** 元素层是否穿越引用类型声明（两侧任一为 {type} 引用即计）。 */
+  function elementCrossedRef(authorInfo, sysInfo) {
+    return (
+      (authorInfo !== null && authorInfo.elementType !== undefined) ||
+      (sysInfo !== null && sysInfo.elementType !== undefined)
+    );
   }
 
   /**
@@ -650,12 +1089,16 @@ export function createVarDeclModel({ template, framework }) {
       return;
     }
     if (isPlainObject(formula) && formula.op === "union") {
-      if (valueType !== "string_list") throw new Error("union 只能挂在 string_list 末端");
-      checkUnionTerms(formula.terms, false, (p) => resolveInType(typeName, p), `类型 "${typeName}"`);
+      if (!UNION_VALUE_TYPES.has(valueType)) {
+        throw new Error("union 只能挂在 string_list / tag_object_list / ability_list 末端");
+      }
+      checkUnionTerms(formula.terms, false, (p) => resolveInType(typeName, p), `类型 "${typeName}"`, valueType);
       return;
     }
     if (isPlainObject(formula) && typeof formula.expr === "string") {
-      if (valueType !== "number") throw new Error("expr 公式只能挂在 number 末端");
+      if (!SCALAR_FORMULA_VALUE_TYPES.has(valueType)) {
+        throw new Error("expr 公式只能挂在 number / string / boolean 末端");
+      }
       if (formula.expr.trim() === "") throw new Error("表达式不能为空");
       const binds = isPlainObject(formula.binds) ? formula.binds : {};
       for (const [ident, p] of Object.entries(binds)) {
@@ -663,8 +1106,8 @@ export function createVarDeclModel({ template, framework }) {
         if (isScanBind(p)) throw new Error(SCAN_READONLY_MSG);
         if (typeof p !== "string" || p.trim() === "") throw new Error(`binds "${ident}" 的路径为空`);
         const target = resolveInType(typeName, p);
-        if (target === null || target.kind !== "terminal" || target.valueType !== "number") {
-          throw new Error(`binds "${ident}" 的路径 "${p}" 必须解析到类型内 number 末端`);
+        if (target === null || target.kind !== "terminal" || !SCALAR_FORMULA_VALUE_TYPES.has(target.valueType)) {
+          throw new Error(`binds "${ident}" 的路径 "${p}" 必须解析到类型内 number / string / boolean 末端`);
         }
       }
       return;
@@ -676,68 +1119,96 @@ export function createVarDeclModel({ template, framework }) {
 
   /**
    * 声明子树 → 视图节点（引用类型数组不展开——元素字段到类型区编辑）。
-   * system = 框架声明节点：system 标记（呈现层徽记）+ canDelete 强制 false，
-   * 容器/内联数组子节点递归继承（系统容器内全禁）。
+   * 每个节点由框架树形态定权限：系统核心末端（systemTerminal）全操作禁用；
+   * 系统沿途容器/数组（systemPath）自身不可删/改名/改型、可新增子节点；系统树之外的
+   * 节点（含挂在系统沿途节点下的作者分叉）= 普通作者节点，按 canDelete 基准判定。
+   * system 保持「系统核心末端」语义（兼容既有消费者），细分权限走 systemTerminal /
+   * systemPath / canRename / canChangeType / canAddChild。
    */
-  function buildNode(key, path, raw, canDelete, system = false) {
+  function buildNode(root, key, path, raw, canDelete) {
     const info = classifyRawDecl(raw);
     if (info === null) {
-      return { key, path, kind: "unknown", display: JSON.stringify(raw) ?? "undefined" };
+      return {
+        key, path, kind: "unknown", display: JSON.stringify(raw) ?? "undefined",
+        system: false, systemTerminal: false, systemPath: false,
+        canDelete: false, canRename: false, canChangeType: false, canAddChild: false,
+      };
     }
+    const fwNode = resolveFrameworkNode(root, path);
+    const systemTerminal = fwNode !== null && fwNode.kind === "terminal";
+    const systemPath =
+      fwNode !== null && (fwNode.kind === "container" || fwNode.kind === "array" || fwNode.kind === "map");
+    const locked = systemTerminal || systemPath;
+    const writable = !locked;
+    const nodeCanDelete = canDelete === true && !locked;
+    const common = {
+      system: systemTerminal,
+      systemTerminal,
+      systemPath,
+      canDelete: nodeCanDelete,
+      canRename: writable,
+      canChangeType: writable,
+    };
     if (info.kind === "terminal") {
       const derived = info.formula !== undefined;
       return {
+        ...common,
         key, path, kind: "declTerminal",
         valueType: info.valueType,
         derived,
         formula: derived ? formulaViewOf(info.formula) : null,
+        routing: cloneRoutingRules(info.routing),
         required: info.required === true,
-        canDelete: canDelete && !system,
-        system,
+        canAddChild: false,
       };
     }
     if (info.kind === "array") {
+      const inline = info.elementType === undefined;
       const node = {
+        ...common,
         key, path, kind: "declArray",
         elementType: info.elementType ?? null,
         required: info.required === true,
+        activeWhen: info.activeWhen,
         category: info.category === true,
         maxItems: info.maxItems ?? null,
         overflow: info.overflow ?? null,
-        canDelete: canDelete && !system,
-        system,
+        canAddChild: inline && !systemTerminal,
       };
       if (info.elementChildren !== undefined) {
         node.children = Object.entries(info.elementChildren).map(([childKey, childRaw]) =>
-          buildNode(childKey, `${path}[*].${childKey}`, childRaw, true, system),
+          buildNode(root, childKey, `${path}[*].${childKey}`, childRaw, true),
         );
       }
       return node;
     }
     if (info.kind === "map") {
+      const inline = info.elementType === undefined;
       const node = {
+        ...common,
         key, path, kind: "declMap",
         elementType: info.elementType ?? null,
         keys: mapKeysOf(info),
         required: info.required === true,
-        canDelete: canDelete && !system,
-        system,
+        activeWhen: info.activeWhen,
+        canAddChild: inline && !systemTerminal,
       };
       if (info.elementChildren !== undefined) {
         node.children = Object.entries(info.elementChildren).map(([childKey, childRaw]) =>
-          buildNode(childKey, `${path}[*].${childKey}`, childRaw, true, system),
+          buildNode(root, childKey, `${path}[*].${childKey}`, childRaw, true),
         );
       }
       return node;
     }
     return {
+      ...common,
       key, path, kind: "declContainer",
       children: Object.entries(info.children).map(([childKey, childRaw]) =>
-        buildNode(childKey, path === "" ? childKey : `${path}.${childKey}`, childRaw, true, system),
+        buildNode(root, childKey, path === "" ? childKey : `${path}.${childKey}`, childRaw, true),
       ),
       required: info.required === true,
-      canDelete: canDelete && !system,
-      system,
+      activeWhen: info.activeWhen,
+      canAddChild: !systemTerminal,
     };
   }
 
@@ -794,6 +1265,126 @@ export function createVarDeclModel({ template, framework }) {
     return { ...rawDecl, required: true };
   }
 
+  /** 改型保留可写 number 末端的存量 routing（切到非 number 类型或含 formula 时清除）。 */
+  function withPreservedNumberRouting(rawDecl, original) {
+    if (!isPlainObject(original) || !Array.isArray(original.routing) || original.routing.length === 0) {
+      return rawDecl;
+    }
+    if (original.formula !== undefined) return rawDecl;
+    const isWritableNumber =
+      rawDecl === "number" ||
+      (isPlainObject(rawDecl) && rawDecl.valueType === "number" && rawDecl.formula === undefined);
+    if (!isWritableNumber) return rawDecl;
+    const routing = cloneRoutingRules(original.routing);
+    if (typeof rawDecl === "string") return { valueType: rawDecl, routing };
+    return { ...rawDecl, routing };
+  }
+
+  /**
+   * 数值末端路由规则校验与规范化：
+   * mode ∈ VALUE_ROUTE_MODES，direction ∈ VALUE_ROUTE_DIRECTIONS，
+   * target 为非空相对路径（不含 [*]，不等于自身路径），
+   * threshold 为有限数字或非空相对路径（不含 [*]），
+   * ratio 可选有限数（intercept 须 > 0，overflow 须 !== 0），priority 可选有限数。
+   */
+  function validateAndNormalizeRouting(rules, selfScopePath) {
+    if (!Array.isArray(rules)) throw new Error("routing 须为规则数组");
+    const out = [];
+    for (let i = 0; i < rules.length; i++) {
+      const rule = rules[i];
+      if (!isPlainObject(rule)) throw new Error(`routing[${i}] 须为对象`);
+      if (typeof rule.mode !== "string" || !VALUE_ROUTE_MODES.includes(rule.mode)) {
+        throw new Error(`routing[${i}].mode 须为 ${VALUE_ROUTE_MODES.join(" / ")} 之一`);
+      }
+      if (typeof rule.direction !== "string" || !VALUE_ROUTE_DIRECTIONS.includes(rule.direction)) {
+        throw new Error(`routing[${i}].direction 须为 ${VALUE_ROUTE_DIRECTIONS.join(" / ")} 之一`);
+      }
+      if (typeof rule.target !== "string" || rule.target.trim() === "") {
+        throw new Error(`routing[${i}].target 须为非空路径字符串`);
+      }
+      const target = rule.target.trim();
+      if (target.includes("[*]")) {
+        throw new Error(`routing[${i}].target "${target}" 不得包含 [*] 通配`);
+      }
+      const targetSegs = splitVarPath(target);
+      if (targetSegs[0] === "world" || targetSegs[0] === "characters") {
+        throw new Error(`routing[${i}].target "${target}" 须为同作用域相对路径（不得以 world / characters 开头）`);
+      }
+      if (targetSegs.includes("*")) {
+        throw new Error(`routing[${i}].target "${target}" 不得包含 [*] 通配`);
+      }
+      if (target === selfScopePath) {
+        throw new Error(`routing[${i}].target "${target}" 不得指向自身路径`);
+      }
+      let threshold;
+      if (typeof rule.threshold === "number") {
+        if (!Number.isFinite(rule.threshold)) {
+          throw new Error(`routing[${i}].threshold 数字须为有限数`);
+        }
+        threshold = rule.threshold;
+      } else if (typeof rule.threshold === "string") {
+        const th = rule.threshold.trim();
+        if (th === "") throw new Error(`routing[${i}].threshold 路径不能为空`);
+        if (th.includes("[*]")) {
+          throw new Error(`routing[${i}].threshold "${th}" 不得包含 [*] 通配`);
+        }
+        const thSegs = splitVarPath(th);
+        if (thSegs[0] === "world" || thSegs[0] === "characters") {
+          throw new Error(`routing[${i}].threshold "${th}" 须为同作用域相对路径（不得以 world / characters 开头）`);
+        }
+        if (thSegs.includes("*")) {
+          throw new Error(`routing[${i}].threshold "${th}" 不得包含 [*] 通配`);
+        }
+        threshold = th;
+      } else {
+        throw new Error(`routing[${i}].threshold 须为有限数字或非空路径字符串`);
+      }
+      if (rule.ratio !== undefined) {
+        if (typeof rule.ratio !== "number" || !Number.isFinite(rule.ratio)) {
+          throw new Error(`routing[${i}].ratio 须为有限数`);
+        }
+        if (rule.mode === "intercept" && rule.ratio <= 0) {
+          throw new Error(`routing[${i}].ratio 在 intercept 模式下须大于 0`);
+        }
+        if (rule.mode === "overflow" && rule.ratio === 0) {
+          throw new Error(`routing[${i}].ratio 在 overflow 模式下不得为 0`);
+        }
+      }
+      if (rule.priority !== undefined) {
+        if (typeof rule.priority !== "number" || !Number.isFinite(rule.priority)) {
+          throw new Error(`routing[${i}].priority 须为有限数`);
+        }
+      }
+      const normalized = { mode: rule.mode, direction: rule.direction, target, threshold };
+      if (rule.ratio !== undefined) normalized.ratio = rule.ratio;
+      if (rule.priority !== undefined) normalized.priority = rule.priority;
+      out.push(normalized);
+    }
+    return out;
+  }
+
+  /**
+   * 数值路由写回：非空规则自动把简写 "number" 升为 {valueType: "number", routing}；
+   * 空数组删除 routing 键，若仅剩 valueType（无 formula / required 等）则回退为字符串简写。
+   */
+  function writeRoutingRules(rawDecl, normalizedRules) {
+    if (normalizedRules.length === 0) {
+      if (!isPlainObject(rawDecl)) return rawDecl;
+      delete rawDecl.routing;
+      const keys = Object.keys(rawDecl);
+      if (keys.length === 1 && keys[0] === "valueType" && VALUE_TYPES.includes(rawDecl.valueType)) {
+        return rawDecl.valueType;
+      }
+      return rawDecl;
+    }
+    if (typeof rawDecl === "string") return { valueType: rawDecl, routing: normalizedRules };
+    if (isPlainObject(rawDecl)) {
+      rawDecl.routing = normalizedRules;
+      return rawDecl;
+    }
+    throw new Error("声明节点形态不可判别");
+  }
+
   /**
    * 存在性写回：true 落 required: true（字符串简写升为 {valueType, required}）；
    * false 摘键——完整形仅剩 valueType 时回字符串简写，保持模板清晰。
@@ -814,6 +1405,19 @@ export function createVarDeclModel({ template, framework }) {
       return rawDecl.valueType;
     }
     return rawDecl;
+  }
+
+  /** 条件激活表达式写回：null / undefined / 空串删除 active_when 键，非空字符串 trim 后写入。 */
+  function writeActiveWhen(rawDecl, expr, label) {
+    if (!isPlainObject(rawDecl)) throw new Error(`${label} 不可解析`);
+    if (expr === null || expr === undefined) {
+      delete rawDecl.active_when;
+      return;
+    }
+    if (typeof expr !== "string") throw new Error("active_when 须为字符串或 null");
+    const trimmed = expr.trim();
+    if (trimmed === "") delete rawDecl.active_when;
+    else rawDecl.active_when = trimmed;
   }
 
   /** 结构化数组的元素结构根子键表（引用类型查类型区，内联元素结构查自身；不可解析 = null）。 */
@@ -929,19 +1533,30 @@ export function createVarDeclModel({ template, framework }) {
     return Object.values(info.elementChildren).some(hasFormulaDeep);
   }
 
-  /** 修改声明类型前的破坏性提示数据（子节点数 / 内联元素字段是否清空 / 从动公式是否丢失）。 */
+  /** 声明子树内是否含非空 routing（含自身与内联元素结构；引用类型的元素字段不在本节点内）。 */
+  function hasRoutingDeep(raw) {
+    const info = classifyRawDecl(raw);
+    if (info === null) return false;
+    if (info.kind === "terminal") return info.routing.length > 0;
+    if (info.kind === "container") return Object.values(info.children).some(hasRoutingDeep);
+    if (info.elementType !== undefined) return false;
+    return Object.values(info.elementChildren).some(hasRoutingDeep);
+  }
+
+  /** 修改声明类型前的破坏性提示数据（子节点数 / 内联元素字段是否清空 / 从动公式或数值路由是否丢失）。 */
   function destructiveReportOf(raw, info) {
+    const hasRouting = hasRoutingDeep(raw);
     if (info.kind === "terminal") {
-      return { hasChildren: false, hasFormula: hasFormulaDeep(raw), childCount: 0 };
+      return { hasChildren: false, hasFormula: hasFormulaDeep(raw), hasRouting, childCount: 0 };
     }
     if (info.kind === "container") {
       const childCount = Object.keys(info.children).length;
-      return { hasChildren: childCount > 0, hasFormula: hasFormulaDeep(raw), childCount };
+      return { hasChildren: childCount > 0, hasFormula: hasFormulaDeep(raw), hasRouting, childCount };
     }
     // 数组/映射：引用类型的元素字段在类型区（不随本节点改型丢失），仅内联元素结构计入
     const elementChildren = info.elementType !== undefined ? null : info.elementChildren;
     const childCount = isPlainObject(elementChildren) ? Object.keys(elementChildren).length : 0;
-    return { hasChildren: childCount > 0, hasFormula: hasFormulaDeep(raw), childCount };
+    return { hasChildren: childCount > 0, hasFormula: hasFormulaDeep(raw), hasRouting, childCount };
   }
 
   /** get_buffs 路径的同根相对限定（base/sources 不得带 world / characters 前缀）。 */
@@ -1035,7 +1650,9 @@ export function createVarDeclModel({ template, framework }) {
       return;
     }
     if (isPlainObject(formula) && formula.op === "union") {
-      if (valueType !== "string_list") throw new Error("union 只能挂在 string_list 末端");
+      if (!UNION_VALUE_TYPES.has(valueType)) {
+        throw new Error("union 只能挂在 string_list / tag_object_list / ability_list 末端");
+      }
       checkUnionTerms(
         formula.terms,
         root === "character",
@@ -1044,11 +1661,14 @@ export function createVarDeclModel({ template, framework }) {
           return r === null ? null : r.info;
         },
         "同根模板",
+        valueType,
       );
       return;
     }
     if (isPlainObject(formula) && typeof formula.expr === "string") {
-      if (valueType !== "number") throw new Error("expr 公式只能挂在 number 末端");
+      if (!SCALAR_FORMULA_VALUE_TYPES.has(valueType)) {
+        throw new Error("expr 公式只能挂在 number / string / boolean 末端");
+      }
       if (formula.expr.trim() === "") throw new Error("表达式不能为空");
       const binds = isPlainObject(formula.binds) ? formula.binds : {};
       for (const [ident, p] of Object.entries(binds)) {
@@ -1056,8 +1676,8 @@ export function createVarDeclModel({ template, framework }) {
         if (isScanBind(p)) throw new Error(SCAN_READONLY_MSG);
         if (typeof p !== "string" || p.trim() === "") throw new Error(`binds "${ident}" 的路径为空`);
         const target = resolveDeclPath(root, p);
-        if (target === null || target.info.kind !== "terminal" || target.info.valueType !== "number") {
-          throw new Error(`binds "${ident}" 的路径 "${p}" 必须解析到同根 number 末端`);
+        if (target === null || target.info.kind !== "terminal" || !SCALAR_FORMULA_VALUE_TYPES.has(target.info.valueType)) {
+          throw new Error(`binds "${ident}" 的路径 "${p}" 必须解析到同根 number / string / boolean 末端`);
         }
       }
       return;
@@ -1089,22 +1709,17 @@ export function createVarDeclModel({ template, framework }) {
 
     /**
      * 构建根声明树视图：{root, children}（declTerminal/declContainer/declArray）。
-     * 每根 = 框架声明（服务端下发，显示注入，system 标记 + 全操作禁，键序 = 呈现序）
-     * + 作者子树（原序随后）；作者声明与框架键同名（服务端拒装的非法模板）同样按
-     * 框架节点只读呈现，与写护栏口径一致。
+     * 框架声明与作者子树深合并后呈现：同名系统节点只出现一次（系统键序在前，作者
+     * 扩展子节点随后），系统树之外的作者节点原序随后；作者声明与系统键同名（服务端
+     * 拒装的非法模板）按系统节点只读呈现，与写护栏口径一致。
      */
     buildRootView(root) {
-      const children = rootChildren(root);
-      if (children === null) return { root, children: [] };
-      const frameworkKeys = frameworkKeysOf(root);
-      const out = [];
-      for (const [key, raw] of Object.entries(FRAMEWORK[root === "world" ? "world" : "character"])) {
-        out.push(buildNode(key, key, raw, false, true));
-      }
-      for (const [key, raw] of Object.entries(children)) {
-        const system = frameworkKeys.has(key);
-        out.push(buildNode(key, key, raw, !(root === "character" && CHAR_ROOT_REQUIRED.has(key)), system));
-      }
+      const authorChildren = rootChildren(root);
+      if (authorChildren === null) return { root, children: [] };
+      const merged = mergeRawDeclChildren(FRAMEWORK[root === "world" ? "world" : "character"], authorChildren);
+      const out = Object.entries(merged).map(([key, raw]) =>
+        buildNode(root, key, key, raw, !(root === "character" && CHAR_ROOT_REQUIRED.has(key))),
+      );
       return { root, children: out };
     },
 
@@ -1123,6 +1738,7 @@ export function createVarDeclModel({ template, framework }) {
             key, path, kind: "typeDeclTerminal", typeName, valueType: info.valueType,
             derived,
             formula: derived ? formulaViewOf(info.formula) : null,
+            routing: cloneRoutingRules(info.routing),
             required: info.required === true,
           };
         }
@@ -1131,6 +1747,7 @@ export function createVarDeclModel({ template, framework }) {
             key, path, kind: "typeDeclArray", typeName,
             elementType: info.elementType ?? null,
             required: info.required === true,
+            activeWhen: info.activeWhen,
             category: info.category === true,
             maxItems: info.maxItems ?? null,
             overflow: info.overflow ?? null,
@@ -1148,6 +1765,7 @@ export function createVarDeclModel({ template, framework }) {
             elementType: info.elementType ?? null,
             keys: mapKeysOf(info),
             required: info.required === true,
+            activeWhen: info.activeWhen,
           };
           if (info.elementChildren !== undefined) {
             node.children = Object.entries(info.elementChildren).map(([childKey, childRaw]) =>
@@ -1162,6 +1780,7 @@ export function createVarDeclModel({ template, framework }) {
             buildDeclNode(typeName, childKey, `${path}.${childKey}`, childRaw),
           ),
           required: info.required === true,
+          activeWhen: info.activeWhen,
         };
       };
       return {
@@ -1178,13 +1797,14 @@ export function createVarDeclModel({ template, framework }) {
 
     /**
      * 普通容器/内联数组/映射元素结构下结构新增（只动声明，无实例联动；数组/映射目标
-     * 路径以 `[*]` 段结尾，如 items[*] / stats[*]）。系统分支路径护栏拒写；character
-     * 根与系统声明分支键同名 = 冲突拒绝。
+     * 路径以 `[*]` 段结尾，如 items[*] / stats[*]）。系统沿途容器/数组同样开放新增：
+     * 作者模板里按需稀疏物化沿途壳（绝不复制系统末端）。系统核心末端、引用类型元素
+     * 结构不开放新增；character 根与系统声明键同名 = 冲突拒绝。
      * spec = {name, kind: "terminal"(缺省)|"struct"|"array"|"arrayInline"|"map"|"mapInline",
      *         valueType?, typeName?, keys?}
      */
     addDecl(root, containerPath, spec) {
-      assertNotFrameworkDecl(root, containerPath);
+      assertNotSystemTerminal(root, containerPath);
       if (root === "character" && containerPath === "" && CHAR_ROOT_REQUIRED.has(spec.name)) {
         // 必需声明补齐：保留名豁免，只过空名/分隔符基础校验
         if (spec.name.trim() === "") throw new Error("变量名不能为空");
@@ -1195,22 +1815,33 @@ export function createVarDeclModel({ template, framework }) {
       if (containerPath === "" && frameworkKeysOf(root).has(spec.name)) {
         throw new Error(`变量名 "${spec.name}" 与框架声明同名冲突`);
       }
-      const r = resolveDeclPath(root, containerPath);
-      if (r === null) throw new Error(`路径 "${containerPath || "<根>"}" 不是普通容器/内联元素结构`);
-      if (r.crossedElement) throw new Error("引用类型数组/映射的元素结构不开放新增（请到类型区编辑该类型）");
+      const frameworkNode = resolveFrameworkNode(root, containerPath);
       let map = null;
-      if (r.info.kind === "container") map = r.info.children;
-      else if ((r.info.kind === "array" || r.info.kind === "map") && r.info.elementChildren !== undefined) {
-        map = r.info.elementChildren;
+      if (frameworkNode !== null) {
+        // 系统沿途作用域：作者副本稀疏物化沿途壳，再落新子节点
+        map = materializeAuthorScope(root, containerPath);
+        const merged = mergedChildrenAt(root, containerPath);
+        if (merged !== null && Object.hasOwn(merged, spec.name)) {
+          throw new Error(`变量 "${spec.name}" 与系统声明或既有声明同名冲突`);
+        }
+        if (Object.hasOwn(map, spec.name)) throw new Error(`变量 "${spec.name}" 已存在`);
+      } else {
+        const r = resolveDeclPath(root, containerPath);
+        if (r === null) throw new Error(`路径 "${containerPath || "<根>"}" 不是普通容器/内联元素结构`);
+        if (r.crossedElement) throw new Error("引用类型数组/映射的元素结构不开放新增（请到类型区编辑该类型）");
+        if (r.info.kind === "container") map = r.info.children;
+        else if ((r.info.kind === "array" || r.info.kind === "map") && r.info.elementChildren !== undefined) {
+          map = r.info.elementChildren;
+        }
+        if (map === null) throw new Error(`路径 "${containerPath || "<根>"}" 不是普通容器/内联元素结构`);
+        if (Object.hasOwn(map, spec.name)) throw new Error(`变量 "${spec.name}" 已存在`);
       }
-      if (map === null) throw new Error(`路径 "${containerPath || "<根>"}" 不是普通容器/内联元素结构`);
-      if (Object.hasOwn(map, spec.name)) throw new Error(`变量 "${spec.name}" 已存在`);
       map[spec.name] = buildDeclForSpec(spec, `变量 "${spec.name}"`);
     },
 
-    /** 删除声明节点（character 根必需声明保护；框架声明路径拒删；引用类型元素内的节点不可删）。 */
+    /** 删除声明节点（character 根必需声明保护；系统核心末端/系统沿途路径拒删；删空后回剪空系统壳）。 */
     deleteDecl(root, path) {
-      assertNotFrameworkDecl(root, path);
+      assertNotSystemPath(root, path, "删除");
       const r = resolveDeclPath(root, path);
       if (r === null) throw new Error(`路径 "${path}" 不可解析`);
       if (r.crossedElement) throw new Error("引用类型数组/映射元素内的节点不可删（请到类型区编辑该类型）");
@@ -1219,6 +1850,7 @@ export function createVarDeclModel({ template, framework }) {
         throw new Error(`character 根必需声明 "${r.parent.key}" 不可删`);
       }
       delete r.parent.children[r.parent.key];
+      pruneEmptyFrameworkShells(root, path);
     },
 
     /** 新建类型：命名 + 空结构体（随后用 addTypeField 逐字段定义）。 */
@@ -1270,10 +1902,10 @@ export function createVarDeclModel({ template, framework }) {
 
     /**
      * 映射封闭键表编辑（null / 空数组 = 摘 keys 转开放动态键；非空 = 校验动态键名合法
-     * 且不重复后按声明序写入）。系统分支路径拒写；引用类型元素内的映射请到类型区编辑。
+     * 且不重复后按声明序写入）。系统沿途映射拒写；引用类型元素内的映射请到类型区编辑。
      */
     updateMapKeys(root, path, keys) {
-      assertNotFrameworkDecl(root, path);
+      assertNotSystemPath(root, path, "编辑键表");
       const r = resolveDeclPath(root, path);
       if (r === null || r.info.kind !== "map") throw new Error(`路径 "${path}" 不是已声明的键值映射`);
       if (r.parent === null) throw new Error(`路径 "${path}" 不可解析`);
@@ -1290,12 +1922,12 @@ export function createVarDeclModel({ template, framework }) {
 
     /**
      * 变量声明改名（键序原地保留；返回改后的根内路径）。校验与新增键名同口径：非空、
-     * 不含 "." / "[" / "]"、非保留名、不与同父现有键冲突；系统节点、character 根必需
-     * 声明 attachtags/tags 与改名目标命中这些保留名均拒绝；引用类型元素内的声明请到
-     * 类型区改名。
+     * 不含 "." / "[" / "]"、非保留名、不与同父现有键冲突；系统核心末端、系统沿途路径、
+     * character 根必需声明 attachtags/has_tag 与改名目标命中这些保留名均拒绝；引用类型
+     * 元素内的声明请到类型区改名。
      */
     renameDecl(root, path, newKey) {
-      assertNotFrameworkDecl(root, path);
+      assertNotSystemPath(root, path, "改名");
       const r = resolveDeclPath(root, path);
       if (r === null || r.parent === null) throw new Error(`路径 "${path}" 不可解析`);
       if (r.crossedElement) throw new Error("引用类型元素内的声明请在类型区改名");
@@ -1360,11 +1992,11 @@ export function createVarDeclModel({ template, framework }) {
 
     /**
      * 声明改型/改值类型/改目标类型/改封闭键表（spec 与 AddSpec 同形，不必带 name；
-     * 原声明 required 标记保留）。原地替换保持父容器键序；系统节点与 character 根必需
-     * 声明保护；引用类型元素内的声明请到类型区改型。
+     * 原声明 required 标记保留）。原地替换保持父容器键序；系统核心末端、系统沿途路径
+     * 与 character 根必需声明保护；引用类型元素内的声明请到类型区改型。
      */
     changeDeclType(root, path, spec) {
-      assertNotFrameworkDecl(root, path);
+      assertNotSystemPath(root, path, "修改类型");
       const r = resolveDeclPath(root, path);
       if (r === null || r.parent === null) throw new Error(`路径 "${path}" 不可解析`);
       if (r.crossedElement) throw new Error("引用类型元素内的声明请在类型区改型");
@@ -1372,13 +2004,21 @@ export function createVarDeclModel({ template, framework }) {
       if (root === "character" && segs.length === 1 && CHAR_ROOT_REQUIRED.has(r.parent.key)) {
         throw new Error(`character 根必需声明 "${r.parent.key}" 不可修改类型`);
       }
-      r.parent.children[r.parent.key] = withRequiredFlag(buildDeclForSpec(spec, `路径 "${path}"`), r.raw);
+      const next = withPreservedNumberRouting(
+        withRequiredFlag(buildDeclForSpec(spec, `路径 "${path}"`), r.raw),
+        r.raw,
+      );
+      r.parent.children[r.parent.key] = next;
     },
 
     /** 类型字段改型（口径同 changeDeclType，作用域 = 类型声明）。 */
     changeTypeFieldType(typeName, path, spec) {
       const r = typeDeclNodeAt(typeName, path);
-      r.children[r.key] = withRequiredFlag(buildDeclForSpec(spec, `类型 "${typeName}" 路径 "${path}"`), r.raw);
+      const next = withPreservedNumberRouting(
+        withRequiredFlag(buildDeclForSpec(spec, `类型 "${typeName}" 路径 "${path}"`), r.raw),
+        r.raw,
+      );
+      r.children[r.key] = next;
     },
 
     /**
@@ -1399,25 +2039,29 @@ export function createVarDeclModel({ template, framework }) {
 
     /**
      * 末端 formula 声明编辑/清空（formula = null 清空；只动声明层，简写声明升级为
-     * {valueType, formula} 完整形）。校验：expr 仅 number 末端（binds 键 = 标识符、
-     * 值 = 同根 number 末端路径），get_buffs 仅 number 末端（base = 同根 number 末端
-     * 路径，sources = 同根 string 末端路径或带 path 的结构化来源对象），union 仅
-     * string_list 末端（terms = attach 同根容器/数组路径项 + sys 系统字段项，sys 仅
-     * character 根且不重复）；character 根 attachtags 不得挂 formula、tags 必须保持
-     * union（模板契约保护）；系统分支路径拒写（显示注入，不落模板）；末端现有 formula
-     * 含 scan 绑定 = 只读拒写（请在 JSON 中直接编辑）。
+     * {valueType, formula} 完整形）。校验：expr 可挂 number / string / boolean 末端
+     * （binds 键 = 标识符、值 = 同根三标量末端路径），get_buffs 仅 number 末端（base =
+     * 同根 number 末端路径，sources = 同根 string 末端路径或带 path 的结构化来源对象），
+     * union 仅 string_list / tag_object_list / ability_list 末端（terms = attach 同根
+     * 容器/数组路径项 + 可选 ban 扣除路径项 + sys 系统字段项，sys 仅 character 根且
+     * 不重复、ability_list 不接受）；character 根 attachtags / removetags
+     * 不得挂 formula、has_tag 必须保持 union（模板契约保护）；系统核心末端拒写（显示注入，
+     * 不落模板）；末端现有 formula 含 scan 绑定 = 只读拒写（请在 JSON 中直接编辑）。
      */
     setDeclFormula(root, path, formula) {
-      assertNotFrameworkDecl(root, path);
+      assertNotSystemTerminal(root, path);
       const r = resolveDeclPath(root, path);
       if (r === null || r.info.kind !== "terminal") throw new Error(`路径 "${path}" 不是已声明的末端`);
       assertFormulaWritable(r.raw);
       if (root === "character" && path === "attachtags" && formula !== null) {
         throw new Error("character 根 attachtags 不得携带 formula（模板契约）");
       }
-      if (root === "character" && path === "tags") {
+      if (root === "character" && path === "removetags" && formula !== null) {
+        throw new Error("character 根 removetags 不得携带 formula（模板契约）");
+      }
+      if (root === "character" && path === "has_tag") {
         if (formula === null || formula.op !== "union") {
-          throw new Error("character 根 tags 必须保持 union formula（模板契约）");
+          throw new Error("character 根 has_tag 必须保持 union formula（模板契约）");
         }
       }
       const spec = isPlainObject(formula) && formula.op === "get_buffs" ? normalizeGetBuffsSpec(formula) : formula;
@@ -1429,7 +2073,10 @@ export function createVarDeclModel({ template, framework }) {
         return;
       }
       if (typeof raw === "string") r.parent.children[r.parent.key] = { valueType: raw, formula: spec };
-      else raw.formula = spec;
+      else {
+        raw.formula = spec;
+        delete raw.routing;
+      }
     },
 
     /**
@@ -1448,7 +2095,45 @@ export function createVarDeclModel({ template, framework }) {
         return;
       }
       if (typeof r.raw === "string") r.children[r.key] = { valueType: r.raw, formula: spec };
-      else r.raw.formula = spec;
+      else {
+        r.raw.formula = spec;
+        delete r.raw.routing;
+      }
+    },
+
+    /**
+     * 可写 number 末端数值路由编辑/清空：仅允许非系统、valueType === "number" 且无 formula
+     * 的末端；非空规则自动将简写 "number" 升级为 {valueType: "number", routing}，
+     * 空数组删除 routing 键并按需回退字符串简写。
+     */
+    setDeclRouting(root, path, rules) {
+      assertNotSystemPath(root, path, "配置数值路由");
+      const r = resolveDeclPath(root, path);
+      if (r === null) throw new Error(`路径 "${path}" 不可解析`);
+      if (r.crossedElement) throw new Error("引用类型数组/映射元素内的声明请在类型区配置数值路由");
+      if (r.info.kind !== "terminal") throw new Error(`路径 "${path}" 不是已声明的末端`);
+      if (r.info.valueType !== "number") throw new Error(`数值路由只能挂在 number 末端（"${path}" 为 ${r.info.valueType}）`);
+      if (r.info.formula !== undefined) throw new Error(`从动末端 "${path}"（含 formula）不可配置数值路由`);
+      if (r.parent === null) throw new Error(`路径 "${path}" 不可解析`);
+      const elemPath = inlineElementPathOf(path);
+      const selfScopePath = elemPath === null ? path : path.slice(elemPath.length + 1);
+      const normalized = validateAndNormalizeRouting(rules, selfScopePath);
+      r.parent.children[r.parent.key] = writeRoutingRules(r.parent.children[r.parent.key], normalized);
+    },
+
+    /** 类型声明内可写 number 末端数值路由编辑/清空（口径同 setDeclRouting）。 */
+    setTypeFieldRouting(typeName, fieldPath, rules) {
+      const r = typeDeclTerminalAt(typeName, fieldPath);
+      if (r.info.valueType !== "number") {
+        throw new Error(`数值路由只能挂在 number 末端（类型 "${typeName}" 路径 "${fieldPath}" 为 ${r.info.valueType}）`);
+      }
+      if (r.info.formula !== undefined) {
+        throw new Error(`从动末端（类型 "${typeName}" 路径 "${fieldPath}"）不可配置数值路由`);
+      }
+      const elemPath = inlineElementPathOf(fieldPath);
+      const selfScopePath = elemPath === null ? fieldPath : fieldPath.slice(elemPath.length + 1);
+      const normalized = validateAndNormalizeRouting(rules, selfScopePath);
+      r.children[r.key] = writeRoutingRules(r.children[r.key], normalized);
     },
 
     /**
@@ -1457,7 +2142,7 @@ export function createVarDeclModel({ template, framework }) {
      * 键（完整形仅剩 valueType 时回字符串简写）。
      */
     setDeclRequired(root, path, required) {
-      assertNotFrameworkDecl(root, path);
+      assertNotSystemPath(root, path, "设置存在性");
       const r = resolveDeclPath(root, path);
       if (r === null) throw new Error(`路径 "${path}" 不可解析`);
       if (r.crossedElement) throw new Error("引用类型数组/映射元素内的声明请在类型区设置存在性");
@@ -1472,14 +2157,39 @@ export function createVarDeclModel({ template, framework }) {
     },
 
     /**
-     * 结构化数组的分类与容量编辑（仅限 array 节点；系统节点 / 引用类型元素内的数组拒写）。
-     * 分类（category = true）只允许根内非嵌套数组：路径不得含 `[*]`，元素结构根须直接
-     * 声明 string 末端 category（引用类型查类型区），同根不得另有同名分类数组。
+     * 容器 / 数组 / 映射的条件激活表达式（active_when）编辑/清空：
+     * 空串 / null / undefined 删除 active_when 键；系统节点、根节点、引用类型元素与末端节点拒设。
+     */
+    setDeclActiveWhen(root, path, expr) {
+      assertNotSystemPath(root, path, "设置激活条件");
+      const r = resolveDeclPath(root, path);
+      if (r === null) throw new Error(`路径 "${path}" 不可解析`);
+      if (r.crossedElement) throw new Error("引用类型数组/映射元素内的声明请在类型区设置激活条件");
+      if (r.parent === null) throw new Error(`根节点不携带激活条件（${root}）`);
+      if (r.info.kind === "terminal") {
+        throw new Error(`末端节点 "${path}" 不支持 active_when（仅容器、数组、映射支持）`);
+      }
+      writeActiveWhen(r.parent.children[r.parent.key], expr, `路径 "${path}"`);
+    },
+
+    /** 类型声明内容器 / 数组 / 映射的条件激活表达式编辑/清空（口径同 setDeclActiveWhen）。 */
+    setTypeFieldActiveWhen(typeName, path, expr) {
+      const r = typeDeclNodeAt(typeName, path);
+      if (r.info.kind === "terminal") {
+        throw new Error(`末端节点 "${path}" 不支持 active_when（仅容器、数组、映射支持）`);
+      }
+      writeActiveWhen(r.children[r.key], expr, `类型 "${typeName}" 路径 "${path}"`);
+    },
+
+    /**
+     * 结构化数组的分类与容量编辑（仅限 array 节点；系统沿途数组 / 引用类型元素内的数组
+     * 拒写）。分类（category = true）只允许根内非嵌套数组：路径不得含 `[*]`，元素结构
+     * 根须直接声明 string 末端 category（引用类型查类型区），同根不得另有同名分类数组。
      * 容量：maxItems 与 overflow 必须成对给出或同时清空（皆 null/undefined = 解除容量
      * 限制）；maxItems 须为正整数，overflow ∈ ARRAY_OVERFLOW_POLICIES。
      */
     setArrayOptions(root, path, opts) {
-      assertNotFrameworkDecl(root, path);
+      assertNotSystemPath(root, path, "配置分类与容量");
       const r = resolveDeclPath(root, path);
       if (r === null || r.info.kind !== "array") throw new Error(`路径 "${path}" 不是已声明的结构化数组`);
       if (r.crossedElement) throw new Error("引用类型数组/映射元素内的数组请在类型区设置容量");

@@ -8,7 +8,7 @@ import type { ReaderRef, RenderHost } from "../../src/compile/render.js";
 import { TAG_CATEGORIES, SYSTEM_TAG_NAMES } from "../../src/tags/registry.js";
 import type { ActionDefinition } from "../../src/truth/actionsStore.js";
 import { ArchiveStore } from "../../src/truth/archive.js";
-import { CharactersStore, toCharacterTree, type CharacterState, type CharacterTree } from "../../src/truth/charactersStore.js";
+import { CharactersStore, toCharacterTree, type CharacterState, type CharacterTree, type CharacterWorkingSetItem } from "../../src/truth/charactersStore.js";
 import { EventsStore } from "../../src/truth/events.js";
 import type { SaveSet } from "../../src/truth/generationRepository.js";
 import { LoreStore } from "../../src/truth/loreStore.js";
@@ -19,20 +19,21 @@ import { SysStore, parseSys, type SysFile } from "../../src/truth/sysStore.js";
 import { WorldStore } from "../../src/truth/worldStore.js";
 import { bindCascade, varWriteDepsOf } from "../../src/truth/varWrite.js";
 import type { Event, LoreEntry } from "../../src/types.js";
-import { defaultWorldTimeInstance } from "../../src/vars/systemWorld.js";
+import { defaultWorldSystemInstance } from "../../src/vars/systemWorld.js";
 import { evalTagsPool } from "../../src/vars/derived.js";
-import { characterEvalScope, SYSTEM_CHAR_CHILDREN } from "../../src/vars/systemChar.js";
+import { characterEvalScope, SYSTEM_CHAR_CHILDREN, type CharacterPendingInvitation, type PendingInvitationKind, type PendingInvitationMode } from "../../src/vars/systemChar.js";
 import { parseVarsTemplate, type VarsTemplate } from "../../src/vars/template.js";
 import type { InstanceNode } from "../../src/vars/tree.js";
 
 /**
  * 测试变量模板原始形状：world 根 children 覆盖测试用到的世界变量
- * （region.fog/region.harbor.fog/omen/A/hp/fresh）；character 根 = attachtags
- * （固有 TAG 末端，string_list 纯名集合）+ tags（string_list 池，union terms =
- * 自身 attachtags ∪ cid/location/channel 系统字段常驻项，与出厂基线同形）+
- * actions/skills（私有动作与技能的结构化数组声明；实例可缺省）。
+ * （region.fog/region.harbor.fog/omen/A/hp/fresh）；character 根 = attachtags /
+ * removetags（对象侧 TAG 纯名集合，tag_object_list）+ has_tag（tag_object_list 池，
+ * union terms = 自身 attachtags ∪ cid/location/channel 系统字段常驻项，并扣除
+ * removetags，与出厂基线同形）+ actions/skills（私有动作与技能的结构化数组声明；
+ * 实例可缺省）。
  */
-/** 动作元素类型（八键）的声明形状（仅供测试模板声明 character.actions/world.actions 复用）。 */
+/** 动作元素类型（八键 + 可选 required_abilities）的声明形状（仅供测试模板声明 character.actions/world.actions 复用）。 */
 export const ACTION_TYPE_CHILDREN = {
   id: "string",
   name: "string",
@@ -42,6 +43,8 @@ export const ACTION_TYPE_CHILDREN = {
   formulas: "string_list",
   effects: { array: { children: { path: "string", op: "string", expr: "string" } } },
   notice: "string",
+  required_abilities: "ability_list",
+  target_alive: "string",
 };
 
 /** 技能元素类型（四必需键 + 可选 category）的声明形状（测试模板复用）。 */
@@ -60,13 +63,25 @@ export const TEST_VARS_TEMPLATE_RAW = {
       A: "number",
       hp: "number",
       fresh: "number",
+      /** 世界历法数组（占位符 {world.calendars[*].format} 的声明基准；实例可缺省）。 */
+      calendars: {
+        array: {
+          children: {
+            name: "string",
+            format: "string",
+            period: "string",
+            T: { array: { children: { name: "string", text: "string" } } },
+          },
+        },
+      },
     },
   },
   character: {
     children: {
-      attachtags: "string_list",
-      tags: {
-        valueType: "string_list",
+      attachtags: "tag_object_list",
+      removetags: "tag_object_list",
+      has_tag: {
+        valueType: "tag_object_list",
         formula: {
           op: "union",
           terms: [
@@ -79,6 +94,10 @@ export const TEST_VARS_TEMPLATE_RAW = {
           ],
         },
       },
+      gender: "string",
+      age: "string",
+      personality: "string",
+      location: { children: { level: "number" } },
       actions: { array: { type: "action" } },
       skills: { array: { type: "skill" } },
     },
@@ -100,6 +119,11 @@ export function buildVarsTemplate(): VarsTemplate {
  * 生产包的面板路径由各自模板保证，不经过本覆盖）。
  */
 export const TEST_PLACEHOLDER_OVERRIDES: Record<string, unknown> = {
+  /** 测试世界包通常不带历法实例：time 占位符静态化（生产包的历法路径由真实包对拍验证）。 */
+  time: {
+    description: "测试世界无历法实例（静态占位）",
+    segments: [{ kind: "static", text: "" }],
+  },
   character_panel: {
     description: "测试角色面板（仅系统字段）",
     segments: [
@@ -241,13 +265,14 @@ export function buildTagRegistryRaw(): Record<string, unknown> {
   );
 }
 
-/** sys 根结构件原始形状（SysStore.initial 入参；effectsRegistry = 空注册表，测试可覆盖）。 */
+/** sys 根结构件原始形状（SysStore.initial 入参；effectsRegistry/abilitiesRegistry = 空注册表，测试可覆盖）。 */
 export function buildSysStructsRaw(overrides?: Record<string, unknown>): Record<string, unknown> {
   return {
     tagRegistry: buildTagRegistryRaw(),
     varsTemplate: TEST_VARS_TEMPLATE_RAW,
     varsTags: { world: {}, character: {} },
     effectsRegistry: { patterns: {} },
+    abilitiesRegistry: { abilities: {}, channels: {} },
     progression: null,
     ...overrides,
   };
@@ -261,33 +286,21 @@ export function buildSysFile(overrides?: Record<string, unknown>): SysFile {
     cycles_since_gm: 0,
     gm_trigger: false,
     gm_trigger_batch: null,
-    pipeline: { seq: 0, working_set: [], current: null },
+    pipeline: { seq: 0, current: null },
     ...overrides,
   } as unknown as SysFile;
 }
 
-/** world 变量树（纯内容根；缺省 = 仅 time 系统分支代码缺省实例，periods/anchor 可覆盖）。 */
-export function buildWorldTree(
-  periods?: { key: string; from: number; to: number }[],
-  anchor?: { y: number; m: number; d: number; h: number; min: number },
-): Record<string, unknown> {
-  const tree = defaultWorldTimeInstance();
-  if (anchor !== undefined) {
-    for (const key of ["y", "m", "d", "h", "min"] as const) {
-      (tree as Record<string, unknown>)[key] = { value: anchor[key], tags: [] };
-    }
+/** world 变量树（纯内容根；缺省 = 含 time / directives / incident 完整系统分支，clock 按分钟入参）。 */
+export function buildWorldTree(clock?: number): Record<string, unknown> {
+  const tree = defaultWorldSystemInstance();
+  if (clock !== undefined) {
+    (tree["time"] as Record<string, unknown>)["clock"] = { value: clock, tags: [] };
   }
-  if (periods !== undefined) {
-    (tree as Record<string, unknown>)["periods"] = periods.map((p) => ({
-      key: { value: p.key, tags: [] },
-      from: { value: p.from, tags: [] },
-      to: { value: p.to, tags: [] },
-    }));
-  }
-  return { time: tree };
+  return tree;
 }
 
-/** tags 池末端外壳：对象侧附加名 ∪ 系统字段常驻/派生项（sys 项从投影实例取值；手搭角色夹具的 vars.tags 用）。 */
+/** has_tag 池末端外壳：对象侧附加名 ∪ 系统字段常驻/派生项（sys 项从投影实例取值；手搭角色夹具的 vars.has_tag 用）。 */
 export function buildTagsPool(
   attachtags: string[],
   sys: {
@@ -341,7 +354,7 @@ export function buildManifest(overrides: Partial<CharacterManifest> & { id: stri
 }
 
 /** 运行时角色状态（characters.json 条目形状；long_term_memory 为状态专有字段）。
- *  vars 缺省 = attachtags 空壳 + tags 池物化值（按测试模板对合并后状态重算，与
+ *  vars 缺省 = attachtags 空壳 + has_tag 池物化值（按测试模板对合并后状态重算，与
  *  fromManifest/saveSet 安全网同口径）；overrides.vars 提供时原样采用（调用方负责池一致性）。 */
 export function buildCharacterState(overrides?: Partial<CharacterState>): CharacterState {
   const state: CharacterState = {
@@ -364,8 +377,12 @@ export function buildCharacterState(overrides?: Partial<CharacterState>): Charac
     bonus: 0,
     omniscience: 0,
     isPlayer: false,
+    alive: true,
     relations: [],
     appearance: false,
+    workingset: [],
+    pending_invitation: null,
+    statuses: [],
     long_term_memory: [],
     tools: [],
     systemTags: {},
@@ -375,7 +392,7 @@ export function buildCharacterState(overrides?: Partial<CharacterState>): Charac
   if (overrides?.vars === undefined) {
     const attachtags = { value: [] as string[], tags: [] };
     state.vars = { attachtags };
-    state.vars["tags"] = {
+    state.vars["has_tag"] = {
       value: evalTagsPool(characterEvalScope(toCharacterTree(state)), buildVarsTemplate().character),
       tags: [],
     };
@@ -410,16 +427,53 @@ export function characterStateOf(tree: CharacterTree): CharacterState {
     if (impression !== undefined) out.impression = impression as string;
     return out;
   });
+  const workingset: CharacterWorkingSetItem[] = (Array.isArray(source["workingset"]) ? source["workingset"] : []).map((entry) => {
+    const rec = (entry ?? {}) as Record<string, unknown>;
+    const item: {
+      seq: number;
+      dialogue?: string;
+      action?: string;
+      inner?: string;
+      leave?: string;
+      contact?: string;
+      gm_request?: string;
+      action_notice?: string;
+    } = { seq: (shellValueOf(rec, "seq") ?? 0) as number };
+    for (const field of ["dialogue", "action", "inner", "leave", "contact", "gm_request", "action_notice"] as const) {
+      const val = shellValueOf(rec, field);
+      if (typeof val === "string") item[field] = val;
+    }
+    return item;
+  });
+  const pendingRaw = (source["pending_invitation"] ?? {}) as Record<string, unknown>;
+  const pendingKind = shellValueOf(pendingRaw, "kind");
+  const pending_invitation: CharacterPendingInvitation | null =
+    pendingKind === "contact" || pendingKind === "wake"
+      ? {
+          kind: pendingKind as PendingInvitationKind,
+          contact_seq: (shellValueOf(pendingRaw, "contact_seq") ?? 0) as number,
+          inviter: (shellValueOf(pendingRaw, "inviter") ?? "") as string,
+          tool: (shellValueOf(pendingRaw, "tool") ?? "") as string,
+          mode: (shellValueOf(pendingRaw, "mode") ?? null) as PendingInvitationMode | null,
+          public_cids: (shellValueOf(pendingRaw, "public_cids") ?? []) as string[],
+          pre_wake_timer: (shellValueOf(pendingRaw, "pre_wake_timer") ?? null) as number | null,
+          armed: Boolean(shellValueOf(pendingRaw, "armed")),
+        }
+      : null;
+  const gender = shellValueOf(source, "gender");
+  const age = shellValueOf(source, "age");
+  const personality = shellValueOf(source, "personality");
+  const locationLevel = shellValueOf(location, "level");
   return {
     cid: shellValueOf(source, "cid") as string,
     name: shellValueOf(source, "name") as string,
-    gender: shellValueOf(source, "gender") as string,
-    age: shellValueOf(source, "age") as string,
-    personality: shellValueOf(source, "personality") as string,
+    ...(typeof gender === "string" ? { gender } : {}),
+    ...(typeof age === "string" ? { age } : {}),
+    ...(typeof personality === "string" ? { personality } : {}),
     reaction: shellValueOf(source, "reaction") as number,
     location: {
       name: shellValueOf(location, "name") as string,
-      level: shellValueOf(location, "level") as number,
+      ...(typeof locationLevel === "number" ? { level: locationLevel } : {}),
     },
     timer: (shellValueOf(source, "timer") ?? null) as number | null,
     group: shellValueOf(source, "group") as number,
@@ -443,8 +497,12 @@ export function characterStateOf(tree: CharacterTree): CharacterState {
     bonus: shellValueOf(source, "bonus") as number,
     omniscience: shellValueOf(source, "omniscience") as number,
     isPlayer: shellValueOf(source, "isPlayer") as boolean,
+    alive: (shellValueOf(source, "alive") ?? true) as boolean,
     relations,
     appearance: shellValueOf(source, "appearance") as boolean,
+    workingset,
+    pending_invitation,
+    statuses: Array.isArray(source["statuses"]) ? (source["statuses"] as Record<string, unknown>[]) : [],
     long_term_memory: (shellValueOf(source, "long_term_memory") ?? []) as string[],
     tools: (Array.isArray(source["tools"]) ? source["tools"] : []).map((entry) => {
       const tool = (entry ?? {}) as Record<string, unknown>;
@@ -476,7 +534,7 @@ export function buildCharacterTree(overrides?: Partial<CharacterState>): Charact
   return toCharacterTree(buildCharacterState(overrides), "characters.C0");
 }
 
-/** 角色决策包（fake LLM 脚本队列的 JSON 形状；inner 必填，action/dialogue 至少其一）。 */
+/** 角色决策包（fake LLM 脚本队列的 JSON 形状；纯结构，inner/action/dialogue 均可省略）。 */
 export function buildDecision(overrides?: Record<string, unknown>): Record<string, unknown> {
   return { action: "行动", inner: "内心", ...overrides };
 }
@@ -515,9 +573,15 @@ export function buildTruthStores(overrides?: {
   characters?: Record<string, CharacterState>;
   events?: Event[];
   lores?: LoreEntry[];
+  world?: Record<string, unknown>;
+  sysStructs?: Record<string, unknown>;
 }): TruthStores {
-  const world = new WorldStore(buildWorldTree([{ key: "白天", from: 0, to: 24 }]));
-  const sys = new SysStore(buildSysFile());
+  const world = new WorldStore(overrides?.world ?? buildWorldTree());
+  const sys = new SysStore(
+    overrides?.sysStructs !== undefined
+      ? buildSysFile(buildSysStructsRaw(overrides.sysStructs))
+      : buildSysFile(),
+  );
   const characters = new CharactersStore(
     characterTreesOf(overrides?.characters ?? { C0: buildCharacterState({ isPlayer: true }) }),
   );

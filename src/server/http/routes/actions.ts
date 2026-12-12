@@ -6,7 +6,8 @@
  *
  * GET 双模式（与 prompts 同判据）：
  * - 有活跃会话 → 玩家作用域目录（公共条目按玩家 TAG/condition 过滤 ∪ 自己的私有条目，
- *   私有恒可见）的完整定义数组、mode = "session"；
+ *   私有恒可见）的完整定义数组、mode = "session"；与快照/增量下行的 actorView.actions.available
+ *   同源（同一 readActionScope 出口，动作判定只有一份）；
  * - 无活跃会话 → 读世界包基线 world.json（?set= 定位包，缺省 DEFAULT_WORLD_SET，
  *   包不存在 → WORLD_SET_NOT_FOUND 404；缺 world.json/缺 actions = 空动作表），
  *   按包内 vars-template + effects.json 解析模板后 normalize + 编译；
@@ -58,7 +59,7 @@ export function actionRoutes(deps: ApiDeps): Route[] {
       method: "GET",
       pattern: "/api/actions",
       handler: ({ url }) => {
-        // 档内模式：定义与可见集都来自活跃会话的玩家作用域
+        // 档内模式：定义与可见集都来自活跃会话的玩家作用域（与 actorView.actions.available 同一出口）
         const active = deps.coordinator.actionsView();
         if (active !== null) {
           return { actions: active.actions, mode: "session" };

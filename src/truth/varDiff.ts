@@ -6,8 +6,10 @@ import { makeVarChange, type VarChange } from "./varChanges.js";
  * characters 域树内相对路径 `characters.C1001.timer` / `characters.C1001.stats.HP.current`，
  * 其它域按传入前缀原样，数组按索引，如 `long_term_memory.3`）。
  * 入参 = 单树（characters 域传 cid → 实例树表）；单树存储下不存在存储层前缀。
- * 末端外壳（{value, tags?, formula?}）= 原子叶——与 varWrite 的末端级 VarChange 同粒度，
- * 直编差异才能与 GM deltas 记录按同路径净额合并。
+ * 末端外壳（{value, tags?, detags?, formula?}）= 原子叶——与 varWrite 的末端级 VarChange
+ * 同粒度，直编差异才能与 GM deltas 记录按同路径净额合并。非末端容器/数组元素/字典条目
+ * 上的隐藏内容侧挂载槽（tags / detags）按整表比较，产出 `<路径>.tags` / `<路径>.detags`
+ * 一条记录。
  *
  * 三类差异：
  * - 值变化：{path, before, after}；
@@ -31,7 +33,10 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-const SHELL_KEYS = new Set(["value", "tags", "formula"]);
+const SHELL_KEYS = new Set(["value", "tags", "detags", "formula"]);
+
+/** 非末端节点的隐藏挂载槽键（整表比较，不逐条下钻成 `.tags.0.name` 之类假业务路径）。 */
+const META_KEYS = new Set(["tags", "detags"]);
 
 /** 末端外壳判定：键集 ⊆ {value, tags, formula} 且含 value（树模型容器子键禁用这三个保留名，无二义）。 */
 function isShell(v: unknown): boolean {
@@ -67,7 +72,9 @@ function walk(oldNode: unknown, newNode: unknown, path: string, out: VarChange[]
     for (const key of Object.keys(oldNode)) {
       const childPath = joinPath(path, key);
       if (!(key in newNode)) out.push(deleteChange(childPath, oldNode[key]));
-      else walk(oldNode[key], newNode[key], childPath, out);
+      else if (META_KEYS.has(key) && (Array.isArray(oldNode[key]) || Array.isArray(newNode[key]))) {
+        if (!leafEqual(oldNode[key], newNode[key])) out.push(makeVarChange(childPath, oldNode[key], newNode[key]));
+      } else walk(oldNode[key], newNode[key], childPath, out);
     }
     for (const key of Object.keys(newNode)) {
       if (!(key in oldNode)) out.push(addChange(joinPath(path, key), newNode[key]));

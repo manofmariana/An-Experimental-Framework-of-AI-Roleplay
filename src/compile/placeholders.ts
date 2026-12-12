@@ -1,20 +1,23 @@
 /**
  * 占位符目录契约与编辑期机检（纯逻辑；compile → vars/tags 为合法边，审计守护）。
  *
- * 占位符全声明式、定义读者无关：条目 = {description, source?, segments[]}，取数范围由
- * 投影层按读者供给（同一占位符跨对象复用）。source 二分类：
+ * 占位符全声明式、定义读者无关：条目 = {description, source?, traversal?, sortBy?, segments[]}，
+ * 取数范围由投影层按读者供给（同一占位符跨对象复用）。source 二分类：
  * - 程序组装类（source 在场，封闭枚举 ASSEMBLED_SOURCES）：投影层组装的扁平条目集，
  *   每个源暴露 content/owner 两个固定可调用末端，命名路径 = {<source>.content} /
  *   {<source>.owner}；
  * - 本地落盘四根（source 缺省）：路径首段即根（events/lores/characters/world），
  *   模板直接写全路由链路径（如 {events[*].content}）。
  *
+ * 遍历模式（traversal）：
+ * - per-entry（缺省）：按段顺序各自独立遍历渲染，sortBy 可配置在各条目段上；
+ * - per-placeholder：将首个到末个条目段之间的主体按外层切片融合渲染，sortBy 仅可配置在
+ *   占位符顶层（无 sortBy 时要求全部条目段首位轴一致）。
+ *
  * 段两类：静态段 {kind:"static", text} 原样输出；条目段 {kind:"entry", pass, fail?,
- * order?, identity?, separator?, merge?}——pass/fail 各 = {template, branches?}（该侧缺省注入 +
+ * sortBy?, identity?, separator?, merge?}——pass/fail 各 = {template, branches?}（该侧缺省注入 +
  * "匹配记号集 → 模板"精确匹配分支，未命中走该侧缺省兜底；fail 缺省 = 空模板），
- * order = 前置（默认，条目轴独立滚完再进下一条目）/ 置后（与同首位轴的置后条目融合为
- * 逐实例组；同一占位符内全部置后条目首位轴必须一致，机检），identity = false 关闭本段
- * 身份替换后处理（缺省 = 做；服务需要直接输出 @CID/cid 原文的条目）。
+ * identity = false 关闭本段身份替换后处理（缺省 = 做；服务需要直接输出 @CID/cid 原文的条目）。
  *
  * 条目段模板的路径调用 = 单花括号 {路径}（字符集 = Unicode 字母/数字、下划线、点、
  * 括号、星号、连字符；JSON 示例含引号/冒号/空格，不会被误捕）。落盘四根路由链：
@@ -41,6 +44,7 @@ import {
   splitVarPath,
   type ContainerDecl,
   type DeclNode,
+  type ValueType,
   type VarsTemplate,
 } from "../vars/template.js";
 
@@ -49,10 +53,8 @@ import {
 // ---------------------------------------------------------------------------
 
 export const ASSEMBLED_SOURCES = [
-  "working_set",
   "prose_window",
   "last_prose",
-  "clock",
   "cast",
   "contacts",
   "channel_actions",
@@ -66,8 +68,7 @@ export const ASSEMBLED_SOURCES = [
   "group_members",
   "long_term_memory",
   "character_tools",
-  "god_directive",
-  "writing_directive",
+  "available_outputs",
 ] as const;
 export type AssembledSource = (typeof ASSEMBLED_SOURCES)[number];
 
@@ -131,6 +132,27 @@ const SideSchema = z
   .strict();
 export type PlaceholderSide = z.infer<typeof SideSchema>;
 
+export const TRAVERSAL_MODES = ["per-entry", "per-placeholder"] as const;
+export type PlaceholderTraversal = (typeof TRAVERSAL_MODES)[number];
+
+export const SORT_TYPES = ["number", "string"] as const;
+export type PlaceholderSortType = (typeof SORT_TYPES)[number];
+
+export const SORT_DIRS = ["asc", "desc"] as const;
+export type PlaceholderSortDir = (typeof SORT_DIRS)[number];
+
+export const SortKeySchema = z
+  .object({
+    path: z.string().min(1),
+    type: z.enum(SORT_TYPES).optional(),
+    dir: z.enum(SORT_DIRS).optional(),
+  })
+  .strict();
+export type PlaceholderSortKey = z.infer<typeof SortKeySchema>;
+
+export const SortSpecSchema = z.union([SortKeySchema, z.array(SortKeySchema).min(1)]);
+export type PlaceholderSortSpec = z.infer<typeof SortSpecSchema>;
+
 const StaticSegmentSchema = z.object({ kind: z.literal("static"), text: z.string() }).strict();
 const EntrySegmentSchema = z
   .object({
@@ -138,11 +160,19 @@ const EntrySegmentSchema = z
     pass: SideSchema,
     /** 不放行侧（缺省 = 空模板） */
     fail: SideSchema.optional(),
-    /** 遍历序：pre = 前置（默认）；post = 置后（同首位轴融合） */
-    order: z.enum(["pre", "post"]).optional(),
+    /** 条目段级排序规格（per-entry 模式下生效） */
+    sortBy: SortSpecSchema.optional(),
     /** 关闭身份过滤（缺省 = 做身份替换后处理；直接输出 @CID/cid 原文的条目置 false） */
     identity: z.literal(false).optional(),
-    /** 最外层实例（首位轴/条目轴）之间的拼接串（缺省 "\n"） */
+    /** pass 侧任一路径末端为空值（undefined / null / ""）时跳过本段输出（不留空壳静态前缀）；fail 侧不受影响 */
+    skipIfEmpty: z.boolean().optional(),
+    /** 仅渲染 active_when 激活的条目/节点（缺省 true；设为 false 可预览休眠条目） */
+    activeOnly: z.boolean().optional(),
+    /** 展开节点上的 ref 超链接 Overlay（缺省 true；设为 false 仅读实例自身字段） */
+    expandRef: z.boolean().optional(),
+    /** 同占位符内重复引用同一 ref 路径时折叠基底未覆盖字段（缺省 false） */
+    dedupeRef: z.boolean().optional(),
+    /** 最外层实例（首位轴/条目轴/排序切片）之间的拼接串（缺省 "\n"） */
     separator: z.string().optional(),
     /** 更深轴实例之间的拼接串（缺省 = separator） */
     merge: z.string().optional(),
@@ -158,10 +188,20 @@ const PlaceholderEntrySchema = z
     description: z.string(),
     /** 程序组装类源（封闭枚举）；缺省 = 本地落盘四根（路径首段判定） */
     source: z.enum(ASSEMBLED_SOURCES).optional(),
+    /** 遍历模式（缺省 "per-entry"） */
+    traversal: z.enum(TRAVERSAL_MODES).optional(),
+    /** 占位符级排序规格（per-placeholder 模式下生效） */
+    sortBy: SortSpecSchema.optional(),
     segments: z.array(PlaceholderSegmentSchema).min(1),
   })
   .strict();
 export type PlaceholderEntry = z.infer<typeof PlaceholderEntrySchema>;
+
+/** 将排序规格统一规范为排序键数组。 */
+export function normalizeSortSpec(spec: PlaceholderSortSpec | undefined): PlaceholderSortKey[] {
+  if (spec === undefined) return [];
+  return Array.isArray(spec) ? spec : [spec];
+}
 
 /** 占位符名（{{name}} 引用语法 \w+）。 */
 const PlaceholderNameSchema = z.string().regex(/^\w+$/, "占位符名必须是 \\w+");
@@ -297,8 +337,8 @@ function isMapKeySelector(chain: RoutingChain): boolean {
   );
 }
 
-/** 根内声明（events/lores = 系统固定结构；world/characters = 档内变量模板）。 */
-function resolveChainDecl(chain: RoutingChain, template: VarsTemplate): void {
+/** 解析路由链的声明末端类型（events/lores = 系统固定结构；world/characters = 档内变量模板；[*].key = "map_key"）。 */
+export function resolveChainValueType(chain: RoutingChain, template: VarsTemplate): ValueType | "map_key" {
   const pathText = chain.tagsSelector ? chain.raw.slice(0, -".tags".length) : chain.raw;
   let decl: DeclNode;
   if (chain.root === "events" || chain.root === "lores") {
@@ -316,7 +356,7 @@ function resolveChainDecl(chain: RoutingChain, template: VarsTemplate): void {
       // 完整路径不存在时，`[*].key` 可作为 map 遍历轴的动态键名选择子（前缀剥掉 .key 与 [*]）
       if (isMapKeySelector(chain)) {
         assertMapKeySelectorPrefix(chain, pathText, template);
-        return;
+        return "map_key";
       }
       if (chain.tagsSelector && pathText.endsWith("[*].key")) {
         throw new Error(`路径 "${chain.raw}" 的 .key 选择子不是末端外壳，不能附加 .tags`);
@@ -327,6 +367,12 @@ function resolveChainDecl(chain: RoutingChain, template: VarsTemplate): void {
   if (decl.kind !== "terminal") {
     throw new Error(`路径 "${chain.raw}" 必须解析到末端（当前为容器/数组/键值映射）`);
   }
+  return decl.valueType;
+}
+
+/** 推断排序键比较类型（number 末端推断为 "number"，其余末端及 map_key 推断为 "string"）。 */
+export function inferSortKeyType(chain: RoutingChain, template: VarsTemplate): PlaceholderSortType {
+  return resolveChainValueType(chain, template) === "number" ? "number" : "string";
 }
 
 /** `.key` 选择子的前缀（剥末尾 .key 与 [*]）必须解析到键值映射。 */
@@ -381,21 +427,92 @@ export interface ValidatePlaceholdersDeps {
   registry: TagRegistry;
 }
 
+/** 校验 sortBy 规格：路径到末端、非 .tags、至少含一个 [*] 轴、多键共享轴序列、与目标路由链兼容。 */
+function validateSortSpec(
+  spec: PlaceholderSortSpec,
+  targetChains: readonly RoutingChain[],
+  template: VarsTemplate,
+  at: string,
+): void {
+  const keys = normalizeSortSpec(spec);
+  const sortChains: RoutingChain[] = [];
+  let refAxes: ChainAxis[] | undefined;
+
+  for (const key of keys) {
+    let chain: RoutingChain;
+    try {
+      chain = parseRoutingChain(key.path);
+      resolveChainValueType(chain, template);
+    } catch (err) {
+      throw new Error(`${at}sortBy 路径无效：${(err as Error).message}`);
+    }
+    if (chain.tagsSelector) {
+      throw new Error(`${at}sortBy 路径 "${key.path}" 使用了 .tags 选择子，标签列表不能作为排序键`);
+    }
+    const axes = axesOfChain(chain);
+    if (axes.length === 0) {
+      throw new Error(`${at}sortBy 路径 "${key.path}" 必须包含至少一个 [*] 遍历轴`);
+    }
+    if (refAxes === undefined) {
+      refAxes = axes;
+    } else if (axes.length !== refAxes.length || axes.some((ax, i) => ax.id !== refAxes![i]!.id)) {
+      throw new Error(
+        `${at}复合 sortBy 的多键必须共享相同的 [*] 遍历轴序列（"${keys[0]!.path}" 与 "${key.path}" 轴序列不一致）`,
+      );
+    }
+    sortChains.push(chain);
+  }
+
+  checkChainCompat([...targetChains, ...sortChains], at);
+}
+
 /**
  * 占位符目录语义机检（任何违规 = 抛错拒装，消息带占位符名）：
  * ① 组装源条目段只允许 {<source>.content}/{<source>.owner} 命名路径；落盘四根条目段
  *   只允许路由链路径且至少一条；
  * ② 落盘路径必须解析到末端（tag_list 原子即止，不得穿越末端）；
  * ③ 条目内多路径路由链兼容性（最前差异点规则）；
- * ④ 置后条目首位轴一致（同一占位符内全部 order=post 条目段）；
- * ⑤ branches 记号合法性（注册表条目名——全知/强制全知/开放类别为同名 system 条目）。
+ * ④ traversal × sortBy 归属与组装源限制；
+ * ⑤ sortBy 排序键路由链校验与兼容性（per-placeholder 无 sortBy 时要求全部条目段首位轴一致）；
+ * ⑥ branches 记号合法性（注册表条目名——全知/强制全知/开放类别为同名 system 条目）。
  */
 export function validatePlaceholders(catalog: PlaceholderCatalog, deps: ValidatePlaceholdersDeps): void {
   for (const [name, entry] of Object.entries(catalog)) {
     const at = `占位符 "${name}"：`;
-    const postAxes: string[] = [];
+    const traversal = entry.traversal ?? "per-entry";
+
+    if (entry.source !== undefined) {
+      if (
+        entry.sortBy !== undefined ||
+        entry.segments.some((s) => s.kind === "entry" && s.sortBy !== undefined)
+      ) {
+        throw new Error(`${at}程序组装源（${entry.source}）不支持 sortBy`);
+      }
+      if (
+        entry.segments.some(
+          (s) =>
+            s.kind === "entry" &&
+            (s.activeOnly !== undefined || s.expandRef !== undefined || s.dedupeRef !== undefined),
+        )
+      ) {
+        throw new Error(`${at}程序组装源（${entry.source}）不支持 activeOnly / expandRef / dedupeRef`);
+      }
+    }
+
+    if (traversal === "per-entry" && entry.sortBy !== undefined) {
+      throw new Error(`${at}按条目遍历（per-entry）模式下不得在占位符顶层设置 sortBy（应配置在条目段上）`);
+    }
+    if (traversal === "per-placeholder" && entry.segments.some((s) => s.kind === "entry" && s.sortBy !== undefined)) {
+      throw new Error(`${at}按占位符遍历（per-placeholder）模式下 sortBy 只能配置在占位符顶层`);
+    }
+
+    const firstAxes: string[] = [];
+    const allEntryChains: RoutingChain[] = [];
+    let entrySegCount = 0;
+
     for (const segment of entry.segments) {
       if (segment.kind !== "entry") continue;
+      entrySegCount++;
       const texts = [segment.pass.template, segment.fail?.template ?? ""];
       for (const side of [segment.pass, segment.fail] as const) {
         for (const branch of side?.branches ?? []) texts.push(branch.template);
@@ -410,7 +527,6 @@ export function validatePlaceholders(catalog: PlaceholderCatalog, deps: Validate
             `${at}组装源（${source}）条目段只允许 {${source}.content}/{${source}.owner} 命名路径，收到 {${bad.join("}、{")}}`,
           );
         }
-        if (segment.order === "post") postAxes.push("E");
       } else {
         const named = paths.filter((p) => !(CONTENT_ROOTS as readonly string[]).includes(splitVarPath(p)[0] ?? ""));
         if (named.length > 0) {
@@ -422,13 +538,17 @@ export function validatePlaceholders(catalog: PlaceholderCatalog, deps: Validate
         const parsed = paths.map(parseRoutingChain);
         for (const chain of parsed) {
           try {
-            resolveChainDecl(chain, deps.template);
+            resolveChainValueType(chain, deps.template);
           } catch (err) {
             throw new Error(`${at}${(err as Error).message}`);
           }
         }
         checkChainCompat(parsed, at);
-        if (segment.order === "post") postAxes.push(firstAxisId(parsed));
+        if (traversal === "per-entry" && segment.sortBy !== undefined) {
+          validateSortSpec(segment.sortBy, parsed, deps.template, at);
+        }
+        allEntryChains.push(...parsed);
+        firstAxes.push(firstAxisId(parsed));
       }
 
       // branches 记号合法性（两側；加载期已规范化排序）
@@ -442,8 +562,18 @@ export function validatePlaceholders(catalog: PlaceholderCatalog, deps: Validate
         }
       }
     }
-    if (postAxes.length > 0 && !postAxes.every((axis) => axis === postAxes[0])) {
-      throw new Error(`${at}全部置后（order=post）条目的首位轴必须一致（收到 ${postAxes.map((a) => (a === "" ? "无轴" : a)).join("、")}）`);
+
+    if (entry.source === undefined && traversal === "per-placeholder") {
+      if (entry.sortBy !== undefined) {
+        if (entrySegCount === 0) {
+          throw new Error(`${at}per-placeholder 模式配置 sortBy 时至少需要一个条目段`);
+        }
+        validateSortSpec(entry.sortBy, allEntryChains, deps.template, at);
+      } else if (firstAxes.length > 0 && !firstAxes.every((axis) => axis === firstAxes[0])) {
+        throw new Error(
+          `${at}per-placeholder 模式下无 sortBy 时全部条目段的首位轴必须一致（收到 ${firstAxes.map((a) => (a === "" ? "无轴" : a)).join("、")}）`,
+        );
+      }
     }
   }
 }

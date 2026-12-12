@@ -2,10 +2,15 @@
  * web/views/actions-panel-model.js 的类型声明（供 TS 测试 import；权威运行时行为见 actions-panel-model.js）。
  */
 
-export interface ActionCharacterChoice {
+export interface ActionTargetChoice {
   cid: string;
   name: string;
   isPlayer: boolean;
+  alive: boolean;
+}
+
+export interface ActionDefinitionLike {
+  target_alive?: "alive" | "dead" | "any";
 }
 
 export interface ActionPanelAvailability {
@@ -21,9 +26,7 @@ export interface ActionMarkerPayload {
 
 export const ACTION_CONFLICT_MARKER_TYPES: string[];
 
-export function playerCidOf(characters: unknown): string;
-
-export function characterChoices(characters: unknown): ActionCharacterChoice[];
+export function actionTargetChoices(state: any, actionDef?: ActionDefinitionLike | null): ActionTargetChoice[];
 
 export function phaseWaitReason(phase: string): string;
 
@@ -33,7 +36,6 @@ export function actionConflictReason(markers: readonly { type?: string }[] | und
 
 export function actionPanelAvailability(
   state: any,
-  playerCid: string,
   options?: { markers?: readonly { type?: string }[] },
 ): ActionPanelAvailability;
 

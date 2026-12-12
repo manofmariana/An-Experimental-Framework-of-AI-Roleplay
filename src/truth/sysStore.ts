@@ -2,14 +2,18 @@
  * sys 第五根：sys.json 档内容器（纯内存，无 IO）+ 严格解析唯一出口。
  *
  * sys.json = {schema_version, tagRegistry, varsTemplate, varsTags, effectsRegistry,
- * progression, cycles_since_gm, gm_trigger, gm_trigger_batch, pipeline}——schema_version 是全档唯一
+ * abilitiesRegistry, progression, cycles_since_gm, gm_trigger, gm_trigger_batch,
+ * pipeline}——schema_version 是全档唯一
  * 盖章点（其余真相文件不再逐文件盖章）；变量体系三件套 + 数值规则注册表（世界包
- * effects.json 的原始形状）+ 进度配置（世界包 progression.json 的原始形状，null = 无升级机制）
+ * effects.json 的原始形状）+ 能力注册表（世界包 abilities.json 的原始形状，缺省空表）+
+ * 进度配置（世界包 progression.json 的原始形状，null = 无升级机制）
  * 与程序计数键（原 world._sys 程序分支）与 pipeline（步边界状态）同归本根。codec 层只验形状
  * （schema_version literal + 键存在），tagRegistry/varsTemplate/varsTags/effectsRegistry/
- * progression 的严格解析唯一出口 = 本模块 parseSys（装配/续档/直编/占位符机检上下文共用）——
+ * abilitiesRegistry/progression 的严格解析唯一出口 = 本模块 parseSys（装配/续档/直编/
+ * 占位符机检上下文共用）——
  * 先解析注册表，再以它为上下文解析模板（含 scan 绑定的模板需要注册表），并在此做一次从动
- * 依赖成环闸（模板双根各建一次计划）。
+ * 依赖成环闸（模板双根各建一次计划）。能力注册表配置了通道所需能力而模板未声明
+ * character.has_abilities 时拒装（防能力门控静默不生效）。
  *
  * 写入口分工：程序计数键经 writeRaw（产出 `sys.…` VarChange，回溯可逆）；pipeline 经
  * setPipeline（不落 VarChange，步状态由归档/回溯专门管理）；结构件、注册表与进度配置经
@@ -17,6 +21,11 @@
  */
 import { z } from "zod";
 import { parseTagRegistry, type TagRegistry } from "../tags/registry.js";
+import {
+  EMPTY_ABILITIES_REGISTRY,
+  parseAbilitiesRegistryOrEmpty,
+  type AbilitiesRegistry,
+} from "../vars/abilities.js";
 import { buildDerivedPlan } from "../vars/derived.js";
 import { parseEffectsRegistry, type EffectsRegistry } from "../vars/effects.js";
 import { compileProgression, type CompiledProgression } from "../vars/progression.js";
@@ -29,7 +38,6 @@ import {
 import { SAVE_SCHEMA_VERSION } from "./saveSchema.js";
 import { deleteByPath, getByPath, makeVarChange, setByPath, type VarChange } from "./varChanges.js";
 import { StepChangesSchema, type StepChanges } from "./worldStore.js";
-import { WorkingSetEntrySchema } from "./workingSet.js";
 
 // ---------------------------------------------------------------------------
 // pipeline 契约（步边界状态；phase 不落盘，派生量由消费方 phaseOf(deriveNext(...)) 现算）
@@ -41,13 +49,13 @@ export const PipelineCurrentSchema = z.object({
 });
 export type PipelineCurrent = z.infer<typeof PipelineCurrentSchema>;
 export const PipelineSchema = z.object({
-  seq: z.number(), working_set: z.array(WorkingSetEntrySchema), current: PipelineCurrentSchema.nullable(),
+  seq: z.number(), current: PipelineCurrentSchema.nullable(),
 });
 export type Pipeline = z.infer<typeof PipelineSchema>;
 
-/** 空 pipeline（每次调用新建，防共享数组被改写）。 */
+/** 空 pipeline（每次调用新建）。 */
 export function emptyPipeline(): Pipeline {
-  return { seq: 0, working_set: [], current: null };
+  return { seq: 0, current: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -61,6 +69,8 @@ export const SysFileSchema = z.object({
   varsTemplate: z.unknown(),
   varsTags: z.object({ world: z.unknown(), character: z.unknown() }).strict(),
   effectsRegistry: z.unknown(),
+  /** 能力注册表原始形状（缺省 = 空注册表：未启用能力体系）。 */
+  abilitiesRegistry: z.unknown().default(EMPTY_ABILITIES_REGISTRY),
   progression: z.unknown(),
   cycles_since_gm: z.number(),
   gm_trigger: z.boolean(),
@@ -75,6 +85,8 @@ export interface ParsedSys {
   template: VarsTemplate;
   varsTags: { world: VarsTagsNode; character: VarsTagsNode };
   effectsRegistry: EffectsRegistry;
+  /** 能力注册表（世界包 abilities.json 档内副本；空表 = 未启用能力体系） */
+  abilitiesRegistry: AbilitiesRegistry;
   /** 进度配置（世界包 progression.json 档内副本；null = 无升级机制） */
   progression: CompiledProgression | null;
   cycles_since_gm: number;
@@ -83,12 +95,13 @@ export interface ParsedSys {
 }
 
 /** parseSys 输入形状：计数键可缺省（装配期世界包三件套不带计数键），缺省 = 归零初值；
- *  注册表缺省 = 空注册表（不含 scan 的模板不依赖它）。 */
+ *  注册表缺省 = 空注册表（不含 scan 的模板不依赖它；能力注册表缺省 = 空表）。 */
 const SysParseSchema = z.object({
   tagRegistry: z.unknown(),
   varsTemplate: z.unknown(),
   varsTags: z.object({ world: z.unknown(), character: z.unknown() }).strict(),
   effectsRegistry: z.unknown().default({ patterns: {} }),
+  abilitiesRegistry: z.unknown().default({ abilities: {}, channels: {} }),
   progression: z.unknown().default(null),
   cycles_since_gm: z.number().default(0),
   gm_trigger: z.boolean().default(false),
@@ -99,9 +112,19 @@ const SysParseSchema = z.object({
 export function parseSys(raw: unknown): ParsedSys {
   const parsed = SysParseSchema.parse(raw);
   const tagRegistry = parseTagRegistry(parsed.tagRegistry);
-  // 先解析数值规则注册表：含 scan 绑定的模板需要它作为编译上下文
+  // 先解析数值规则注册表与能力注册表：含 scan 绑定的模板需要前者作为编译上下文
   const effectsRegistry = parseEffectsRegistry(parsed.effectsRegistry);
+  const abilitiesRegistry = parseAbilitiesRegistryOrEmpty(parsed.abilitiesRegistry);
   const template = parseVarsTemplate(parsed.varsTemplate, effectsRegistry);
+  // 能力门控防呆：注册表要求的能力通道必须由模板声明有效持有池，否则门控会静默失效
+  if (template.character.children["has_abilities"] === undefined) {
+    for (const [id, spec] of Object.entries(abilitiesRegistry.channels)) {
+      if (spec === undefined || spec.required_abilities.length === 0) continue;
+      throw new Error(
+        `能力注册表的通道 "${id}" 配置了 required_abilities，但变量模板未声明 character.has_abilities（能力门控不会生效；请先声明该末端）`,
+      );
+    }
+  }
   // 进度配置在模板之后解析（expPath 需按作者变量声明校验）
   const progression = parsed.progression === null ? null : compileProgression(parsed.progression, template);
   // 成环闸：双根各建一次从动计划，成环即拒（装配/续档/直编共用本出口）
@@ -115,6 +138,7 @@ export function parseSys(raw: unknown): ParsedSys {
       character: parseVarsTags(parsed.varsTags.character, template.character),
     },
     effectsRegistry,
+    abilitiesRegistry,
     progression,
     cycles_since_gm: parsed.cycles_since_gm,
     gm_trigger: parsed.gm_trigger,
@@ -129,6 +153,8 @@ export interface SysStructs {
   varsTags: { world?: unknown; character?: unknown };
   /** 数值规则注册表原始形状（parseSys 严格解析）。 */
   effectsRegistry: unknown;
+  /** 能力注册表原始形状（parseSys 严格解析；缺省空表）。 */
+  abilitiesRegistry: unknown;
   /** 进度配置原始形状（null = 无升级机制；parseSys 严格解析）。 */
   progression: unknown;
 }
@@ -191,6 +217,7 @@ export class SysStore {
       varsTemplate: this.data.varsTemplate,
       varsTags: this.data.varsTags,
       effectsRegistry: this.data.effectsRegistry,
+      abilitiesRegistry: this.data.abilitiesRegistry,
       progression: this.data.progression,
     };
   }
@@ -201,6 +228,7 @@ export class SysStore {
     varsTemplate?: unknown;
     varsTags?: unknown;
     effectsRegistry?: unknown;
+    abilitiesRegistry?: unknown;
     progression?: unknown;
   }): void {
     const next: Record<string, unknown> = { ...this.data };
@@ -208,6 +236,7 @@ export class SysStore {
     if (patch.varsTemplate !== undefined) next["varsTemplate"] = patch.varsTemplate;
     if (patch.varsTags !== undefined) next["varsTags"] = patch.varsTags;
     if (patch.effectsRegistry !== undefined) next["effectsRegistry"] = patch.effectsRegistry;
+    if (patch.abilitiesRegistry !== undefined) next["abilitiesRegistry"] = patch.abilitiesRegistry;
     if (patch.progression !== undefined) next["progression"] = patch.progression;
     this.data = next as unknown as SysFile;
   }

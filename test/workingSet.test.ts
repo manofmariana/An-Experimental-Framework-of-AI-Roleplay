@@ -1,212 +1,214 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-  actionNoticeEntryOf,
-  appendNotices,
-  isNoticeEntry,
-  noticesOfMarkers,
-  renderNoticeText,
-  renderScene,
-  renderSpeech,
-  speechEntryTagsOf,
-  WorkingSetEntrySchema,
-  WorkingSetNoticeSchema,
-  type WorkingSetEntry,
-  type WorkingSetNoticeEntry,
-} from "../src/truth/workingSet.js";
+import type { PlaceholderCatalog } from "../src/compile/placeholders.js";
+import { renderPrompt } from "../src/compile/render.js";
+import type { PromptTemplate } from "../src/compile/template.js";
+import { buildWorkingSetItemNode } from "../src/truth/charactersStore.js";
+import { buildCharacterState, buildProjectionHost, buildTagsPool, buildTruthStores } from "./builders/index.js";
 
-const entries: WorkingSetEntry[] = [
-  { cid: "C0", input: "你好" },
-  { cid: "C1001", decision: { action: "点头", inner: "先观察", dialogue: "雾大，路滑。" } },
-];
-describe("working set 新决策字段", () => {
-  it("GM 场景含 action/inner 与真实 dialogue（intent 已并入 inner）", () => {
-    const text = renderScene(entries);
-    assert.ok(text.includes("行动：点头") && text.includes("内心：先观察") && text.includes("发言：雾大"));
-    assert.ok(!text.includes("意图："));
-    assert.doesNotThrow(() => WorkingSetEntrySchema.parse(entries[1]));
-  });
-  it("action 缺省时不渲染行动段（纯台词轮）", () => {
-    const text = renderScene([{ cid: "C1001", decision: { inner: "警觉", dialogue: "谁？" } }]);
-    assert.ok(text.includes("发言：谁？") && text.includes("内心：警觉"));
-    assert.ok(!text.includes("行动："));
-  });
-  it("正文只含台词与内心，不含 action", () => {
-    const text = renderSpeech(entries);
-    assert.ok(text.includes("发言：") && text.includes("内心："));
-    assert.ok(!text.includes("行动：") && !text.includes("意图："));
-  });
-  it("角色视角：他人条目隐藏内心，本人条目保留", () => {
-    const text = renderScene(entries, "C0");
-    assert.ok(text.includes("言行：你好"));
-    assert.ok(text.includes("行动：点头") && text.includes("发言：雾大"));
-    assert.ok(!text.includes("内心：先观察"));
-    const self = renderScene(entries, "C1001");
-    assert.ok(self.includes("内心：先观察"));
-  });
-});
+describe("workingset_item 构造、TAG 规则与占位符渲染", () => {
+  it("buildWorkingSetItemNode：seq 剥离 cid@1；仅写非空可选末端；dialogue/action 按 A/B 挂 TAG", () => {
+    const localItem = buildWorkingSetItemNode({
+      stepSeq: 3,
+      actorCid: "C1001",
+      visibility: "B",
+      locationName: "旧灯塔",
+      channel: null,
+      channelMethods: [],
+      inner: "警觉",
+      dialogue: "谁？",
+    });
+    assert.deepEqual(localItem["seq"], { value: 3, tags: [], detags: [{ name: "C1001", level: 1 }] });
+    assert.deepEqual(localItem["dialogue"], {
+      value: "谁？",
+      tags: [
+        { name: "aud", level: 1 },
+        { name: "vis", level: 1 },
+        { name: "旧灯塔", level: 2 },
+      ],
+    });
+    assert.deepEqual(localItem["inner"], { value: "警觉", tags: [] });
+    assert.equal(Object.hasOwn(localItem, "action"), false, "无值可选末端不写入键");
 
-describe("通知条目与焊死映射挂载派生（纯函数）", () => {
-  it("标记 → 通知条目：confirm 不生成；contact 携带已解析 targets/methods + tags = 感知/归属/方法三档", () => {
-    const contact = { type: "contact" as const, tool: "视频", targets: ["@C1002", "C1001"] };
-    const notices = noticesOfMarkers(
-      "C1001",
-      [contact, { type: "confirm" }],
-      new Map([[contact, { targets: ["C1002"], methods: ["A"] }]]),
-    );
-    assert.equal(notices.length, 1, "confirm 是应答本身不生成；目标含自己 = 剔除");
-    assert.deepEqual(notices[0], {
-      id: "notice:contact",
-      author: "system",
-      notice: { type: "contact", actor: "C1001", tool: "视频", targets: ["C1002"], methods: ["A"] },
+    const channelItem = buildWorkingSetItemNode({
+      stepSeq: 4,
+      actorCid: "C1001",
+      visibility: "A",
+      locationName: "旧灯塔",
+      channel: 5,
+      channelMethods: ["A"],
+      action: "比划",
+      dialogue: "通话中",
+    });
+    assert.deepEqual(channelItem["action"], {
+      value: "比划",
+      tags: [
+        { name: "vis", level: 1 },
+        { name: "5", level: 2 },
+        { name: "A", level: 3 },
+      ],
+    });
+    assert.deepEqual(channelItem["dialogue"], {
+      value: "通话中",
+      tags: [
+        { name: "aud", level: 1 },
+        { name: "vis", level: 1 },
+        { name: "5", level: 2 },
+        { name: "A", level: 3 },
+      ],
+    });
+  });
+
+  it("contact / gm_request / leave / action_notice 通知末端构造正确 TAG 与文案", () => {
+    const item = buildWorkingSetItemNode({
+      stepSeq: 5,
+      actorCid: "C1001",
+      visibility: "B",
+      locationName: "loc",
+      channel: null,
+      channelMethods: [],
+      gmRequest: true,
+      leave: true,
+      contact: { tool: "视频", targets: ["C1002"], methods: ["A", "V"] },
+      actionNotice: "甲 对 乙 使用了攻击",
+    });
+    assert.deepEqual(item["gm_request"], { value: "【系统通知】@C1001 请求 GM 裁决", tags: [{ name: "vis", level: 1 }] });
+    assert.deepEqual(item["leave"], { value: "【系统通知】@C1001 结束了远程通话", tags: [{ name: "vis", level: 1 }] });
+    assert.deepEqual(item["action_notice"], { value: "【行动】甲 对 乙 使用了攻击", tags: [{ name: "vis", level: 1 }] });
+    assert.deepEqual(item["contact"], {
+      value: "【系统通知】@C1001 通过「视频」联系 @C1002",
       tags: [
         { name: "aud", level: 1 },
         { name: "vis", level: 1 },
         { name: "C1002", level: 2 },
         { name: "A", level: 3 },
-      ],
-    });
-    assert.ok(WorkingSetEntrySchema.parse(notices[0]) !== undefined, "通知条目过 codec");
-  });
-
-  it("contact 缺少已解析数据 → 抛错（非法联系不留通知）", () => {
-    assert.throws(
-      () => noticesOfMarkers("C1001", [{ type: "contact", tool: "电话", targets: ["C0"] }]),
-      /缺少已解析数据/,
-    );
-  });
-
-  it("appendNotices：同 ID 复用（先摘后附，后来者居上）；无通知 = 原样", () => {
-    const speech: WorkingSetEntry = { cid: "C0", decision: { inner: "x", dialogue: "y" } };
-    const n1 = noticesOfMarkers("C1001", [{ type: "leave" }]);
-    const n2 = noticesOfMarkers("C1002", [{ type: "leave" }]);
-    const merged = appendNotices(appendNotices([speech], n1), n2);
-    assert.equal(merged.filter(isNoticeEntry).length, 1);
-    assert.equal((merged[1] as WorkingSetNoticeEntry).notice.actor, "C1002");
-    assert.deepEqual(appendNotices([speech], []), [speech]);
-  });
-
-  it("言行条目挂载派生：默认按地点@2；字段 A 持频道挂频道@2 + methods 三级；无频道按 B", () => {
-    const actor = { channel: 5, channel_methods: ["A", "V"], location: { name: "旧灯塔" } };
-    assert.deepEqual(speechEntryTagsOf({ cid: "C1", decision: { inner: "x", dialogue: "说" } }, actor), [
-      { name: "aud", level: 1 },
-      { name: "vis", level: 1 },
-      { name: "旧灯塔", level: 2 },
-    ]);
-    assert.deepEqual(speechEntryTagsOf({ cid: "C1", decision: { inner: "x", action: "做" } }, actor), [
-      { name: "vis", level: 1 },
-      { name: "旧灯塔", level: 2 },
-    ]);
-    assert.deepEqual(
-      speechEntryTagsOf({ cid: "C1", decision: { inner: "x", dialogue: "说", visibility: "A" } }, actor),
-      [
-        { name: "aud", level: 1 },
-        { name: "vis", level: 1 },
-        { name: "5", level: 2 },
-        { name: "A", level: 3 },
         { name: "V", level: 3 },
       ],
-    );
-    assert.deepEqual(
-      speechEntryTagsOf(
-        { cid: "C1", decision: { inner: "x", dialogue: "说", visibility: "A" } },
-        { ...actor, channel_methods: ["A"] },
-      ),
-      [
-        { name: "aud", level: 1 },
-        { name: "vis", level: 1 },
-        { name: "5", level: 2 },
-        { name: "A", level: 3 },
-      ],
-      "三级组只挂 channel_methods 持有的方法",
-    );
-    assert.deepEqual(
-      speechEntryTagsOf(
-        { cid: "C1", decision: { inner: "x", dialogue: "说", visibility: "A" } },
-        { ...actor, channel: null, channel_methods: [] },
-      ),
-      [
-        { name: "aud", level: 1 },
-        { name: "vis", level: 1 },
-        { name: "旧灯塔", level: 2 },
-      ],
-      "无频道者输出字段 A：运行时按 B（地点@2）",
-    );
-    assert.deepEqual(
-      speechEntryTagsOf({ cid: "C1", decision: { inner: "x", action: "做", visibility: "B" } }, actor),
-      [
-        { name: "vis", level: 1 },
-        { name: "旧灯塔", level: 2 },
-      ],
-    );
-  });
-
-  it("渲染：renderScene 含通知机械文案（GM 恒见路径）；renderSpeech 跳过通知条目", () => {
-    const contact = { type: "contact" as const, tool: "电话", targets: ["C0"] };
-    const withNotice: WorkingSetEntry[] = [
-      ...entries,
-      noticesOfMarkers("C1001", [contact], new Map([[contact, { targets: ["C0"], methods: ["A", "V"] }]]))[0]!,
-    ];
-    const scene = renderScene(withNotice);
-    assert.ok(scene.includes("【系统通知】@C1001 通过「电话」联系 @C0"));
-    const speech = renderSpeech(withNotice);
-    assert.ok(!speech.includes("系统通知"), "正文取材不含系统通知");
-    assert.equal(renderNoticeText({ type: "leave", actor: "C0", targets: [] }), "【系统通知】@C0 结束了远程通话");
-  });
-});
-
-describe("动作通知条目（type: action）", () => {
-  it("actionNoticeEntryOf：id 按 actor 区分、tags = {vis@1}、载荷带动作身份与文案；过 codec", () => {
-    const entry = actionNoticeEntryOf({
-      actor: "C0",
-      targets: ["C1001"],
-      actionId: "attack",
-      actionName: "攻击",
-      text: "玩家 对 甲 使用了攻击",
     });
-    assert.deepEqual(entry, {
-      id: "notice:action:C0",
-      author: "system",
-      notice: {
-        type: "action",
-        actor: "C0",
-        targets: ["C1001"],
-        actionId: "attack",
-        actionName: "攻击",
-        text: "玩家 对 甲 使用了攻击",
+  });
+
+  it("current_scene vs current_speech（skipIfEmpty）：跨角色按 seq 升序拼装且正文跳过通知/action", () => {
+    const truth = buildTruthStores({
+      sysStructs: {
+        varsTags: {
+          world: {},
+          character: {
+            tags: [{ category: "cid", level: 1 }],
+            children: { cid: { detags: [{ category: "cid", level: 1 }] } },
+          },
+        },
       },
-      tags: [{ name: "vis", level: 1 }],
+      characters: {
+        C0: buildCharacterState({
+          cid: "C0",
+          isPlayer: true,
+          appearance: true,
+          vars: { has_tag: buildTagsPool(["aud", "vis"], { cid: "C0", locationName: "loc", channel: null }) },
+        }),
+        C1001: buildCharacterState({
+          cid: "C1001",
+          appearance: true,
+          vars: { has_tag: buildTagsPool(["aud", "vis"], { cid: "C1001", locationName: "loc", channel: null }) },
+        }),
+      },
     });
-    assert.deepEqual(WorkingSetEntrySchema.parse(entry), entry);
-    assert.equal(renderNoticeText(entry.notice), "【行动】玩家 对 甲 使用了攻击");
+    truth.characters.appendWorkingSetItem(
+      "C1001",
+      buildWorkingSetItemNode({
+        stepSeq: 2,
+        actorCid: "C1001",
+        visibility: "B",
+        locationName: "loc",
+        channel: null,
+        channelMethods: [],
+        action: "点头",
+        inner: "先观察",
+        dialogue: "雾大。",
+        actionNotice: "甲 看了 玩家",
+      }),
+    );
+    truth.characters.appendWorkingSetItem(
+      "C0",
+      buildWorkingSetItemNode({
+        stepSeq: 1,
+        actorCid: "C0",
+        visibility: "B",
+        locationName: "loc",
+        channel: null,
+        channelMethods: [],
+        dialogue: "你好",
+      }),
+    );
+
+    const catalog: PlaceholderCatalog = {
+      scene: {
+        description: "场景",
+        traversal: "per-placeholder",
+        sortBy: { path: "characters[*].workingset[*].seq", type: "number", dir: "asc" },
+        segments: [
+          { kind: "entry", skipIfEmpty: true, pass: { template: "##@{characters[*].cid} 行动：{characters[*].workingset[*].action}" } },
+          { kind: "entry", skipIfEmpty: true, pass: { template: "##@{characters[*].cid} 内心：{characters[*].workingset[*].inner}" } },
+          { kind: "entry", skipIfEmpty: true, pass: { template: "##@{characters[*].cid} 发言：{characters[*].workingset[*].dialogue}" } },
+          { kind: "entry", skipIfEmpty: true, pass: { template: "{characters[*].workingset[*].action_notice}" } },
+        ],
+      },
+      speech: {
+        description: "正文",
+        traversal: "per-placeholder",
+        sortBy: { path: "characters[*].workingset[*].seq", type: "number", dir: "asc" },
+        segments: [
+          { kind: "entry", skipIfEmpty: true, pass: { template: "##@{characters[*].cid} 发言：{characters[*].workingset[*].dialogue}" } },
+          { kind: "entry", skipIfEmpty: true, pass: { template: "##@{characters[*].cid} 内心：{characters[*].workingset[*].inner}" } },
+        ],
+      },
+    };
+    const tpl: PromptTemplate = {
+      id: "t",
+      modules: [
+        { key: "s", role: "user", content: "{{scene}}" },
+        { key: "p", role: "user", content: "{{speech}}" },
+      ],
+    };
+
+    const gmText = renderPrompt(tpl, catalog, buildProjectionHost({ kind: "gm" }, truth))[0]!.content;
+    assert.ok(gmText.indexOf("你好") < gmText.indexOf("雾大。"), "按 workingset[*].seq 升序交错排列");
+    assert.ok(gmText.includes("行动：点头") && gmText.includes("内心：先观察") && gmText.includes("【行动】甲 看了 玩家"));
+
+    const charText = renderPrompt(tpl, catalog, buildProjectionHost({ kind: "character", cid: "C0" }, truth))[0]!.content;
+    assert.ok(charText.includes("行动：点头") && charText.includes("发言：雾大。"));
+    assert.ok(!charText.includes("先观察"), "他人 inner 受角色根 cid@1 继承隔离");
+
+    const proseText = renderPrompt(tpl, catalog, buildProjectionHost({ kind: "prose" }, truth))[1]!.content;
+    assert.ok(proseText.includes("发言：雾大。") && proseText.includes("内心：先观察"));
+    assert.ok(!proseText.includes("行动：点头") && !proseText.includes("【行动】"), "current_speech 只含对话与内心");
   });
 
-  it("schema 按 type 判别：actionId/actionName/text 只允许出现在 action 通知", () => {
-    assert.doesNotThrow(() =>
-      WorkingSetNoticeSchema.parse({ type: "leave", actor: "C0", targets: [] }),
-    );
-    assert.throws(() =>
-      WorkingSetNoticeSchema.parse({ type: "leave", actor: "C0", targets: [], actionId: "x" }),
-    );
-    assert.throws(() =>
-      WorkingSetNoticeSchema.parse({ type: "action", actor: "C0", targets: [], extra: 1 }),
-    );
-  });
+  it("CharactersStore.appendWorkingSetItem / clearWorkingSet 产出标准 VarChange 并支持倒序回滚", () => {
+    const truth = buildTruthStores({
+      characters: { C0: buildCharacterState({ cid: "C0", isPlayer: true }) },
+    });
+    const node = buildWorkingSetItemNode({
+      stepSeq: 1,
+      actorCid: "C0",
+      visibility: "B",
+      locationName: "loc",
+      channel: null,
+      channelMethods: [],
+      dialogue: "第一句",
+    });
+    const addChange = truth.characters.appendWorkingSetItem("C0", node);
+    assert.equal(addChange.path, "characters.C0.workingset");
+    assert.equal(truth.characters.get("C0").workingset.length, 1);
 
-  it("同一 actor 的同 ID 后来者居上；不同 actor 各留一条（同轮动作互不覆盖）", () => {
-    const first = actionNoticeEntryOf({ actor: "C0", targets: ["C1001"], actionId: "attack", actionName: "攻击", text: "一" });
-    const second = actionNoticeEntryOf({ actor: "C0", targets: [], actionId: "drain", actionName: "推进", text: "二" });
-    const merged = appendNotices([first], [second]);
-    assert.equal(merged.length, 1);
-    const notice = (merged[0] as WorkingSetNoticeEntry).notice;
-    assert.equal(notice.type, "action");
-    assert.equal(notice.type === "action" ? notice.text : undefined, "二");
+    const clearChanges = truth.characters.clearWorkingSet("C0");
+    assert.equal(clearChanges.length, 1);
+    assert.deepEqual(truth.characters.get("C0").workingset, []);
+    assert.deepEqual(truth.characters.clearWorkingSet("C0"), [], "已空不再产出多余 VarChange");
 
-    const other = actionNoticeEntryOf({ actor: "C1001", targets: ["C0"], actionId: "attack", actionName: "攻击", text: "三" });
-    const both = appendNotices(merged, [other]);
-    assert.deepEqual(
-      both.map((entry) => ("notice" in entry ? entry.id : "actor")),
-      ["notice:action:C0", "notice:action:C1001"],
-    );
+    // 倒序回滚：清空还原为 1 条 → 追加还原为 0 条
+    truth.characters.revertChange(clearChanges[0]!);
+    assert.equal(truth.characters.get("C0").workingset[0]?.dialogue, "第一句");
+    truth.characters.revertChange(addChange);
+    assert.deepEqual(truth.characters.get("C0").workingset, []);
   });
 });

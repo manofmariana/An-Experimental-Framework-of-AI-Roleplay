@@ -29,8 +29,8 @@ const ACTION_TEMPLATE = {
   character: {
     children: {
       attachtags: "string_list",
-      tags: {
-        valueType: "string_list",
+      has_tag: {
+        valueType: "tag_object_list",
         formula: {
           op: "union",
           terms: [{ attach: [] as string[] }, { sys: "cid" }, { sys: "location" }, { sys: "channel" }],
@@ -165,18 +165,22 @@ function statOf(session: GameSession, cid: string, key: string): number {
   return terminal.current.value;
 }
 
-function workingSet(session: GameSession): readonly unknown[] {
-  return session.snapshot().sys.pipeline.working_set as readonly unknown[];
-}
-
-function actionNotices(session: GameSession): Record<string, unknown>[] {
-  return workingSet(session).filter(
-    (entry) =>
-      typeof entry === "object" &&
-      entry !== null &&
-      "notice" in entry &&
-      (entry as { notice: { type?: string } }).notice.type === "action",
-  ) as Record<string, unknown>[];
+function actionNotices(session: GameSession): { cid: string; text: string; tags: { name: string; level: number }[] }[] {
+  const out: { cid: string; text: string; tags: { name: string; level: number }[] }[] = [];
+  for (const [cid, tree] of Object.entries(session.snapshot().characters)) {
+    const ws = (tree as Record<string, unknown>)["workingset"];
+    if (!Array.isArray(ws)) continue;
+    for (const item of ws) {
+      if (typeof item !== "object" || item === null) continue;
+      const notice = (item as Record<string, unknown>)["action_notice"] as
+        | { value?: string; tags?: { name: string; level: number }[] }
+        | undefined;
+      if (notice !== undefined && typeof notice.value === "string") {
+        out.push({ cid, text: notice.value, tags: notice.tags ?? [] });
+      }
+    }
+  }
+  return out;
 }
 
 function currentResult(session: GameSession): Record<string, unknown> {
@@ -245,12 +249,9 @@ describe("玩家一步内结算 action 标记（与台词同 commit）", () => {
 
     const notices = actionNotices(session);
     assert.equal(notices.length, 1);
-    assert.equal(notices[0]!["id"], "notice:action:C0");
-    assert.deepEqual(notices[0]!["tags"], [{ name: "vis", level: 1 }]);
-    assert.equal(
-      (notices[0]!["notice"] as { text: string }).text,
-      "玩家 攻击了 甲",
-    );
+    assert.equal(notices[0]!.cid, "C0");
+    assert.deepEqual(notices[0]!.tags, [{ name: "vis", level: 1 }]);
+    assert.equal(notices[0]!.text, "【行动】玩家 攻击了 甲");
 
     // GM 步 setup 复位 acted 与 action_used（同一落账点）
     session.setPauseOptions({ everyStep: false, beforeGm: false, afterGm: false, afterProse: false });
@@ -310,7 +311,7 @@ describe("NPC 一步内结算 action 标记", () => {
       targets: ["C0"],
       noticeText: "甲 攻击了 玩家",
     });
-    assert.equal(actionNotices(session)[0]!["id"], "notice:action:C1001");
+    assert.equal(actionNotices(session)[0]!.cid, "C1001");
   });
 });
 
@@ -440,11 +441,8 @@ describe("编辑含 action 的步 = 重投", () => {
     assert.equal(statOf(session, "C0", "MP"), 20, "旧动作的一次性效果已随反转撤销");
     assert.equal(charState(session, "C0").action_used, true);
     assert.equal((currentResult(session)["action"] as { actionId: string }).actionId, "heavy");
-    assert.equal(actionNotices(session)[0]!["id"], "notice:action:C0");
-    assert.equal(
-      (actionNotices(session)[0]!["notice"] as { text: string }).text,
-      "玩家 重击了 甲",
-    );
+    assert.equal(actionNotices(session)[0]!.cid, "C0");
+    assert.equal(actionNotices(session)[0]!.text, "【行动】玩家 重击了 甲");
   });
 });
 
@@ -613,5 +611,259 @@ describe("动作路径指向框架字段（合并 character 根）", () => {
       }),
     );
     assert.equal(charState(session, "C1001").level.current, 2, "effects 写框架字段经 level.current 专用口");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 能力体系：NPC 违规输出在 activation 层结构化重试（GameSession 端到端）
+// ---------------------------------------------------------------------------
+
+/** 带能力保留名的动作测试模板：has_abilities = 自身 attachabilities（无负向源）。 */
+const ABILITY_ACTION_TEMPLATE = {
+  world: { children: { ...ACTION_TEMPLATE.world.children } },
+  character: {
+    children: {
+      ...ACTION_TEMPLATE.character.children,
+      attachabilities: "ability_list",
+      has_abilities: {
+        valueType: "ability_list",
+        formula: { op: "union", terms: [{ attach: [] as string[] }] },
+      },
+    },
+  },
+  types: {
+    action: {
+      children: {
+        ...ACTION_TEMPLATE.types.action.children,
+        required_abilities: "ability_list",
+      },
+    },
+  },
+};
+
+/** 能力动作：chant 需要 voice，instant 无要求。 */
+const ABILITY_ACTIONS = {
+  actions: {
+    chant: {
+      name: "吟唱",
+      description: "需要声音的法术",
+      group: false,
+      inputs: [],
+      formulas: ["3"],
+      effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result" }],
+      notice: "{actor} 吟唱了法术",
+      required_abilities: ["voice"],
+    },
+    instant: {
+      name: "默发",
+      description: "无需声音的法术",
+      group: false,
+      inputs: [],
+      formulas: ["2"],
+      effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result" }],
+      notice: "{actor} 默发了法术",
+    },
+  },
+};
+
+/** 能力注册表：dialogue 需要 voice（NPC 无 voice = 沉默）。 */
+const ABILITY_REGISTRY = {
+  abilities: { voice: { description: "能开口" } },
+  channels: { dialogue: { required_abilities: ["voice"] } },
+};
+
+function setupAbilityWorld(worldId: string): void {
+  h.setupWorld(
+    worldId,
+    [
+      { id: "C0", name: "玩家", timer: 100, isPlayer: true, vars: combatVars({ hp: 100 }) },
+      { id: "C1001", name: "哑者", timer: 0, vars: { ...combatVars({ hp: 20 }), attachabilities: [] } },
+    ],
+    {
+      varsTemplate: ABILITY_ACTION_TEMPLATE,
+      abilities: ABILITY_REGISTRY,
+      actions: ABILITY_ACTIONS,
+      world: buildWorldActionsTree(Object.keys(ABILITY_ACTIONS.actions)),
+    },
+  );
+}
+
+describe("NPC 能力违规输出在 activation 层结构化重试", () => {
+  it("被沉默的 NPC 首次吐台词 → 重试携带缺失能力 → 第二次仅行动成功提交", async () => {
+    const worldId = `w-ability-silence-${process.pid}`;
+    setupAbilityWorld(worldId);
+    const session = h.makeSession(`run-ability-silence-${process.pid}`, worldId, {
+      options: { rollDice: () => 10 },
+    });
+    session.setPauseOptions(PLAY_PAUSE);
+    assert.equal(session.pipelineInfo.phase, "await_character");
+    h.llm.characterQueues["character:C1001"] = [
+      { inner: "我想开口", dialogue: "你好" },
+      { inner: "默然", action: "点头" },
+    ];
+
+    await session.continuePipeline();
+
+    const calls = h.calls.filter((call) => call.agent === "character:C1001" && call.seq === 1);
+    assert.equal(calls.length, 2, "首次违规触发一次结构化重试");
+    const retry = calls[1]!.messages.at(-1)!.content;
+    assert.ok(retry.includes("台词（dialogue）"), retry);
+    assert.ok(retry.includes("voice"), retry);
+    const decision = currentResult(session)["decision"] as Record<string, unknown>;
+    assert.equal(decision["dialogue"], undefined);
+    assert.equal(decision["action"], "点头");
+    assert.equal(session.getPipelineCurrent()?.kind, "character:C1001");
+  });
+
+  it("缺 voice 的 NPC 首次选中吟唱动作 → 重试携带所需能力 → 第二次改默发成功", async () => {
+    const worldId = `w-ability-action-${process.pid}`;
+    setupAbilityWorld(worldId);
+    const session = h.makeSession(`run-ability-action-${process.pid}`, worldId, {
+      options: { rollDice: () => 10 },
+    });
+    session.setPauseOptions(PLAY_PAUSE);
+    h.llm.characterQueues["character:C1001"] = [
+      { inner: "想吟唱", action: "尝试吟唱", markers: [{ type: "action", action: "吟唱", targetIds: ["C0"] }] },
+      { inner: "改默发", action: "默发法术", markers: [{ type: "action", action: "默发", targetIds: ["C0"] }] },
+    ];
+
+    await session.continuePipeline();
+
+    const calls = h.calls.filter((call) => call.agent === "character:C1001" && call.seq === 1);
+    assert.equal(calls.length, 2, "动作能力预检失败触发结构化重试");
+    assert.ok(calls[1]!.messages.at(-1)!.content.includes("需要能力 [voice]"));
+    assert.deepEqual(currentResult(session)["action"], {
+      actionId: "instant",
+      actionName: "默发",
+      targets: ["C0"],
+      noticeText: "哑者 默发了法术",
+    });
+    assert.equal(statOf(session, "C0", "HP"), 98, "默发落账 2 点伤害");
+    assert.equal(charState(session, "C1001").action_used, true);
+  });
+});
+
+describe("动作 target_alive 三态硬校验", () => {
+  const TARGET_ALIVE_TEMPLATE = {
+    ...ACTION_TEMPLATE,
+    types: {
+      action: {
+        children: {
+          ...ACTION_TEMPLATE.types.action.children,
+          target_alive: "string",
+        },
+      },
+    },
+  };
+  const TARGET_ALIVE_ACTIONS = {
+    actions: {
+      alive_only: {
+        name: "活体打击",
+        description: "默认只打活人",
+        group: false,
+        inputs: [],
+        formulas: ["5"],
+        effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result" }],
+        notice: "{actor} 打击了 {target}",
+      },
+      dead_only: {
+        name: "搜尸",
+        description: "只能以死者为目标",
+        group: false,
+        target_alive: "dead",
+        inputs: [],
+        formulas: ["1"],
+        effects: [{ path: "characters.{actor}.stats.MP.current", op: "+=", expr: "result" }],
+        notice: "{actor} 搜索了 {target}",
+      },
+      any_target: {
+        name: "探查",
+        description: "不限生死",
+        group: false,
+        target_alive: "any",
+        inputs: [],
+        formulas: ["1"],
+        effects: [{ path: "characters.{actor}.stats.MP.current", op: "+=", expr: "result" }],
+        notice: "{actor} 探查了 {target}",
+      },
+    },
+  };
+
+  function setupTargetAliveSession(tag: string) {
+    const worldId = `w-target-alive-${tag}-${process.pid}`;
+    h.setupWorld(
+      worldId,
+      [
+        { id: "C0", name: "玩家", timer: 0, isPlayer: true, vars: combatVars({ hp: 100, mp: 10 }) },
+        { id: "C1001", name: "活靶", timer: 100, vars: combatVars({ hp: 50 }) },
+        { id: "C1002", name: "死靶", timer: null, vars: combatVars({ hp: 0 }) },
+      ],
+      {
+        varsTemplate: TARGET_ALIVE_TEMPLATE,
+        actions: TARGET_ALIVE_ACTIONS,
+        world: buildWorldActionsTree(Object.keys(TARGET_ALIVE_ACTIONS.actions)),
+      },
+    );
+    const session = h.makeSession(`run-target-alive-${tag}-${process.pid}`, worldId, {
+      options: { rollDice: () => 10 },
+    });
+    session.setPauseOptions(PLAY_PAUSE);
+    // 通过状态直编将 C1002 置死
+    const chars = structuredClone(session.getState().characters) as Record<string, Record<string, unknown>>;
+    chars["C1002"]!["alive"] = { value: false, tags: [] };
+    session.applyDirectEdit({ characters: chars });
+    return session;
+  }
+
+  it("缺省 target_alive='alive' 拒绝死者；'dead' 拒绝活人且允许死者；'any' 生死皆可", async () => {
+    {
+      const session = setupTargetAliveSession("alive-rejects-dead");
+      await assert.rejects(
+        () => session.handlePlayerInput(JSON.stringify({
+          inner: "打死者",
+          action: "打",
+          markers: [{ type: "action", action: "活体打击", targetIds: ["C1002"] }],
+        })),
+        /动作「活体打击」只能以存活角色为目标（@C1002 已死亡）/,
+      );
+    }
+    {
+      const session = setupTargetAliveSession("dead-rejects-alive");
+      await assert.rejects(
+        () => session.handlePlayerInput(JSON.stringify({
+          inner: "搜活人",
+          action: "搜",
+          markers: [{ type: "action", action: "搜尸", targetIds: ["C1001"] }],
+        })),
+        /动作「搜尸」只能以已死亡角色为目标（@C1001 仍存活）/,
+      );
+    }
+    {
+      const session = setupTargetAliveSession("dead-accepts-dead");
+      await session.handlePlayerInput(JSON.stringify({
+        inner: "搜尸体",
+        action: "搜",
+        markers: [{ type: "action", action: "搜尸", targetIds: ["C1002"] }],
+      }));
+      assert.equal(statOf(session, "C0", "MP"), 11);
+    }
+    {
+      const session = setupTargetAliveSession("any-accepts-both");
+      await session.handlePlayerInput(JSON.stringify({
+        inner: "探死者",
+        action: "探",
+        markers: [{ type: "action", action: "探查", targetIds: ["C1002"] }],
+      }));
+      assert.equal(statOf(session, "C0", "MP"), 11);
+    }
+    {
+      const session = setupTargetAliveSession("any-accepts-alive");
+      await session.handlePlayerInput(JSON.stringify({
+        inner: "探活人",
+        action: "探",
+        markers: [{ type: "action", action: "探查", targetIds: ["C1001"] }],
+      }));
+      assert.equal(statOf(session, "C0", "MP"), 11);
+    }
   });
 });

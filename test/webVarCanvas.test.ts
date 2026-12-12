@@ -73,6 +73,7 @@ class FakeEl {
   rows = 0;
   min: string | number = "";
   max: string | number = "";
+  step: string | number = "";
   tabIndex = 0;
   parent: FakeEl | null = null;
   focusCalls = 0;
@@ -98,6 +99,10 @@ class FakeEl {
 
   get textContent(): string {
     return this.text;
+  }
+  /** 与 DOM 同语义：祖先链遍历（可见性判定）用。 */
+  get parentElement(): FakeEl | null {
+    return this.parent;
   }
   /** 与 DOM 同语义：赋值清空子节点（整屏重渲 = root.textContent = ""）。 */
   set textContent(value: string) {
@@ -237,7 +242,7 @@ function templateFixture(): any {
         allies: { array: { type: "Ally" } },
         registry: { map: { type: "Ally", keys: ["HP", "MP"] } },
         dynamic: { map: { children: { score: "number" } } },
-        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
       },
     },
     types: {
@@ -255,8 +260,18 @@ function varsTagsFixture(): any {
 }
 
 const FRAMEWORK: any = {
-  world: { time: "string" },
-  character: { name: "string", level: { children: { current: "number" } } },
+  world: {
+    time: {
+      children: {
+        clock: { valueType: "number", required: true },
+      },
+    },
+  },
+  character: {
+    name: "string",
+    level: { children: { current: "number" } },
+    location: { children: { name: "string" } },
+  },
 };
 
 function createModel(options: { storage?: any; storageKey?: string } = {}): VarCanvasModel {
@@ -421,8 +436,8 @@ describe("变量结构画布模型：七类节点边框色", () => {
     const character = model.buildGraph();
     assert.equal(nodeOf(character, "character:attachtags").canRename, false);
     assert.equal(nodeOf(character, "character:attachtags").canChangeType, false);
-    assert.equal(nodeOf(character, "character:tags").canRename, false);
-    assert.equal(nodeOf(character, "character:tags").canChangeType, false);
+    assert.equal(nodeOf(character, "character:has_tag").canRename, false);
+    assert.equal(nodeOf(character, "character:has_tag").canChangeType, false);
     assert.equal(nodeOf(character, "character:stats").canRename, true);
     assert.equal(nodeOf(character, "character:relations[*].cid").canChangeType, true);
 
@@ -463,11 +478,19 @@ describe("变量结构画布模型：三视图节点投影", () => {
     assert.equal(nodeOf(graph, "world:time_of_day").canAddChild, true);
     assert.equal(nodeOf(graph, "world:time_of_day.hour").nodeTone, "number");
 
-    // 框架声明注入（显示 + 只读）
+    // 框架声明注入：系统沿途容器可扩展，其系统核心末端只读
     const system = nodeOf(graph, "world:time");
-    assert.equal(system.system, true);
+    assert.equal(system.system, false, "system 仅标记系统核心末端");
+    assert.equal(system.systemTerminal, false);
+    assert.equal(system.systemPath, true);
     assert.equal(system.canDelete, false);
-    assert.equal(system.canAddChild, false);
+    assert.equal(system.canAddChild, true);
+    assert.equal(system.addPath, "time");
+    const systemLeaf = nodeOf(graph, "world:time.clock");
+    assert.equal(systemLeaf.system, true);
+    assert.equal(systemLeaf.systemTerminal, true);
+    assert.equal(systemLeaf.canDelete, false);
+    assert.equal(systemLeaf.canRename, false);
 
     // 连线：父右中点 → 子左中点，选中节点的祖先链路高亮
     assert.equal(graph.edges.length, graph.nodes.length - 1);
@@ -500,8 +523,8 @@ describe("变量结构画布模型：三视图节点投影", () => {
     assert.equal(graph.nodeMap.has("character:allies[*].name"), false);
     assert.equal(nodeOf(graph, "character:stats.hp").tags.length, 1);
 
-    // 派生公式文本：character 根 tags 的 union 视图
-    assert.ok(nodeOf(graph, "character:tags").formulaText.includes("union_attach"));
+    // 派生公式文本：character 根 has_tag 的 union 视图
+    assert.ok(nodeOf(graph, "character:has_tag").formulaText.includes("union_attach"));
   });
 
   it("types 视图：虚拟根 + 类型根 + 类型字段（不挂 TAG）", () => {
@@ -632,24 +655,23 @@ describe("变量结构画布模型：自动树排版", () => {
     assert.ok(idsOf(model.buildGraph()).includes("world:time_of_day.hour"));
   });
 
-  it("系统字段开关过滤框架节点（默认显示）", () => {
+  it("系统末端与系统沿途节点始终显示、不可隐藏（showSystem 恒 true）", () => {
     const model = createModel();
+    const before = model.buildGraph();
     assert.equal(model.isShowSystem(), true);
-    assert.equal(nodeOf(model.buildGraph(), "world:time").visible, true);
+    assert.equal(before.showSystem, true);
+    assert.equal(nodeOf(before, "world:time").visible, true);
+    assert.equal(nodeOf(before, "world:time.clock").visible, true);
+    assert.equal(nodeOf(before, "world:time.clock").systemTerminal, true);
 
     model.setShowSystem(false);
-    const hidden = model.buildGraph();
-    assert.equal(hidden.showSystem, false);
-    assert.equal(hidden.nodes.filter((node) => node.system).length, 0);
-    assert.equal(hidden.nodeMap.has("world:time"), true); // 节点仍在全树里，只是不可见
-    assert.equal(nodeOf(hidden, "world:time").visible, false);
-    // 作者节点与根不受影响
-    assert.ok(idsOf(hidden).includes("world:"));
-    assert.ok(idsOf(hidden).includes("world:weather"));
-    assert.equal(hidden.nodes.length, createModel().buildGraph().nodes.length - 1);
-
-    model.setShowSystem(true);
-    assert.equal(nodeOf(model.buildGraph(), "world:time").visible, true);
+    const after = model.buildGraph();
+    assert.equal(after.showSystem, true, "显隐开关已废弃：showSystem 恒为 true");
+    assert.equal(model.isShowSystem(), true);
+    assert.deepEqual(idsOf(after), idsOf(before), "节点集合不因显隐调用变化");
+    assert.equal(nodeOf(after, "world:time").visible, true);
+    assert.equal(nodeOf(after, "world:time.clock").visible, true);
+    assert.equal(nodeOf(after, "world:weather").visible, true);
   });
 });
 
@@ -761,33 +783,36 @@ describe("变量结构画布模型：声明树与 TAG 附加融合", () => {
     assert.equal(model.isDirty(), true);
   });
 
-  it("内联元素内部节点不开放 TAG 附加，数组本身整型挂载", () => {
+  it("内联数组元素子字段可细粒度挂 TAG，数组本身仍整型挂载", () => {
     const model = createModel();
     model.setView("character");
     const graph = model.buildGraph();
     const inner = nodeOf(graph, "character:relations[*].cid");
-    assert.equal(inner.canAttachTags, false);
+    assert.equal(inner.canAttachTags, true);
     assert.equal(inner.path, "relations[*].cid");
-    assert.throws(
-      () => model.setNodeTags("character:relations[*].cid", [{ name: "x", level: 1 }]),
-      /不支持 TAG 附加/,
-    );
-    // 数组本身整型挂载
+    model.setNodeTags("character:relations[*].cid", [{ name: "x", level: 1 }]);
+    assert.deepEqual(model.getVarsTagsPayload().character.children.relations, {
+      array: "*",
+      element: { children: { cid: { tags: [{ name: "x", level: 1 }] } } },
+    });
+
+    // 数组本身整型挂载（与 element 细粒度挂载并存）
     const arrayNode = nodeOf(graph, "character:relations");
     assert.equal(arrayNode.canAttachTags, true);
     model.setNodeTags("character:relations", [{ name: "relation", level: 2 }]);
     assert.deepEqual(model.getVarsTagsPayload().character.children.relations, {
-      array: "*",
       tags: [{ name: "relation", level: 2 }],
+      array: "*",
+      element: { children: { cid: { tags: [{ name: "x", level: 1 }] } } },
     });
 
-    // 内联数组元素结构下可继续加字段，但新节点同样不挂 TAG
+    // 内联数组元素结构下可继续加字段，新节点同样可细粒度挂 TAG
     const inlineChild = model.addChild("character:relations", { name: "name", kind: "terminal", valueType: "string" });
     assert.equal(inlineChild, "character:relations[*].name");
     assert.deepEqual(model.getTemplate().character.children.relations, {
       array: { children: { cid: "string", name: "string" } },
     });
-    assert.equal(model.getNode(inlineChild)?.canAttachTags, false);
+    assert.equal(model.getNode(inlineChild)?.canAttachTags, true);
   });
 
   it("字典 {tags, map} 整型挂载与 legacy children 只读提示", () => {
@@ -855,7 +880,19 @@ describe("变量结构画布模型：公式 / 类型库 / 视口 / 搜索", () =
     });
     model.setFormula("character:traits", null);
 
+    // ability_list 末端可挂 union：ban 扣除项进入卡片摘要
+    model.setView("world");
+    const abilityNodeId = model.addChild("world:", { name: "abilities", kind: "array", elementKind: "ability" });
+    model.setFormula(abilityNodeId, { op: "union", terms: [{ attach: [] }, { ban: ["abilities"] }] });
+    const abilityNode = model.getNode(abilityNodeId);
+    assert.ok(abilityNode);
+    assert.equal(abilityNode.valueType, "ability_list");
+    assert.deepEqual(abilityNode.formula?.kind === "union" ? abilityNode.formula.bans : null, ["abilities"]);
+    assert.match(abilityNode.formulaText, /union_attach\(\)/);
+    assert.match(abilityNode.formulaText, / \\ ban\(abilities\)/);
+
     // 类型末端：路径以类型根为基准
+    model.setView("types");
     model.setView("types");
     model.setFormula("types:Ally:power", { expr: "1 + 1", binds: {} });
     assert.deepEqual(model.getTemplate().types.Ally.children.power, {
@@ -1030,7 +1067,7 @@ describe("变量结构画布模型：重命名节点", () => {
 
     model.setView("character");
     assert.throws(() => model.renameNode("character:attachtags", "attrs"), /不可重命名/);
-    assert.throws(() => model.renameNode("character:tags", "labels"), /不可重命名/);
+    assert.throws(() => model.renameNode("character:has_tag", "labels"), /不可重命名/);
 
     // 与既有键重名 / 保留名由声明模型兜底
     model.setView("world");
@@ -1183,7 +1220,7 @@ describe("变量结构画布模型：修改节点类型", () => {
     assert.throws(() => model.changeNodeType("types:Ally", { kind: "struct" }), /不可修改类型/);
   });
 
-  it("统一新增规格：数组五种元素 / 字典两种元素 + 可选键名", () => {
+  it("统一新增规格：数组八种元素 / 字典两种元素 + 可选键名", () => {
     const model = createModel();
     const worldRoot = "world:";
 
@@ -1197,6 +1234,22 @@ describe("变量结构画布模型：修改节点类型", () => {
 
     const tags = model.addChild(worldRoot, { name: "labels", kind: "array", elementKind: "tag" });
     assert.equal(model.getTemplate().world.children.labels, "tag_list");
+    assert.equal(model.getNode(tags)?.typeLabel, "数组<TAG>");
+
+    const contentTags = model.addChild(worldRoot, { name: "content_tags", kind: "array", elementKind: "tag_content" });
+    assert.equal(model.getTemplate().world.children.content_tags, "tag_content_list");
+    assert.equal(model.getNode(contentTags)?.arrayElementKind, "tag_content");
+    assert.equal(model.getNode(contentTags)?.typeLabel, "数组<TAG(内容)>");
+
+    const objectTags = model.addChild(worldRoot, { name: "object_tags", kind: "array", elementKind: "tag_object" });
+    assert.equal(model.getTemplate().world.children.object_tags, "tag_object_list");
+    assert.equal(model.getNode(objectTags)?.arrayElementKind, "tag_object");
+    assert.equal(model.getNode(objectTags)?.typeLabel, "数组<TAG(对象)>");
+
+    const abilities = model.addChild(worldRoot, { name: "abilities", kind: "array", elementKind: "ability" });
+    assert.equal(model.getTemplate().world.children.abilities, "ability_list");
+    assert.equal(model.getNode(abilities)?.arrayElementKind, "ability");
+    assert.equal(model.getNode(abilities)?.typeLabel, "数组<行动能力>");
 
     const ref = model.addChild(worldRoot, { name: "party", kind: "array", elementKind: "type", typeName: "Ally" });
     assert.deepEqual(model.getTemplate().world.children.party, { array: { type: "Ally" } });
@@ -1223,7 +1276,7 @@ describe("变量结构画布模型：修改节点类型", () => {
     const elemField = model.addChild(mapInline, { name: "v", kind: "terminal", valueType: "number" });
     assert.equal(elemField, "world:pool[*].v");
     assert.deepEqual(model.getTemplate().world.children.pool, { map: { children: { v: "number" } } });
-    assert.equal(model.getNode(elemField)?.canAttachTags, false);
+    assert.equal(model.getNode(elemField)?.canAttachTags, true);
 
     // 底层 AddSpec 直接兼容
     const legacy = model.addChild(worldRoot, { name: "legacy", kind: "arrayInline" });
@@ -1346,8 +1399,13 @@ describe("变量结构画布编辑器：全幅画布与浮层骨架", () => {
     assert.ok(rootCard.classList.contains("is-selected"));
     assert.ok(allByClass(rootCard, "vc-node-quick-add").length === 1);
 
-    // 系统徽标
-    assert.ok(byAttr(editor.root, "data-node-id", "world:time").classList.contains("is-system"));
+    // 系统核心徽标只在系统末端；系统沿途容器不标锁定徽记
+    const systemLeafCard = byAttr(editor.root, "data-node-id", "world:time.clock");
+    assert.ok(systemLeafCard.classList.contains("is-system"));
+    assert.ok(walk(systemLeafCard).some((node) => node.textContent === "系统核心"));
+    const systemPathCard = byAttr(editor.root, "data-node-id", "world:time");
+    assert.equal(systemPathCard.classList.contains("is-system"), false);
+    assert.equal(walk(systemPathCard).some((node) => node.textContent === "系统核心"), false);
 
     // 字典卡片：map 类 + 预设键预览行
     model.setView("character");
@@ -1385,23 +1443,92 @@ describe("变量结构画布编辑器：全幅画布与浮层骨架", () => {
     byAttr(editor.root, "data-node-id", "types:Ally");
   });
 
-  it("系统字段开关隐藏框架节点", () => {
+  it("系统节点始终只读显示、工具栏无隐藏开关；仅系统末端带「系统核心」徽记", () => {
     const { model, editor } = mountEditor();
     assert.equal(model.isShowSystem(), true);
     byAttr(editor.root, "data-node-id", "world:time");
+    byAttr(editor.root, "data-node-id", "world:time.clock");
+    assert.equal(allByClass(editor.root, "vc-system-toggle").length, 0, "工具栏不再提供系统字段隐藏开关");
 
-    const toggle = oneByClass(editor.root, "vc-system-toggle");
-    const track = toggle.children[0];
-    assert.ok(track);
-    track.onclick?.();
+    // 系统末端：只读锁徽记；检视浮层标「系统核心 / 系统必备」且无改名/改型/删除入口
+    const leafCard = byAttr(editor.root, "data-node-id", "world:time.clock");
+    assert.ok(walk(leafCard).some((node) => node.textContent === "系统核心"));
+    assert.equal(leafCard.classList.contains("is-system"), true);
+    openNode(editor, "world:time.clock");
+    const leafPopover = oneByClass(editor.root, "vc-popover");
+    assert.ok(walk(leafPopover).some((node) => node.textContent === "系统核心"));
+    assert.ok(walk(leafPopover).some((node) => node.textContent === "系统必备"));
+    assert.equal(allByClass(leafPopover, "vc-rename-input").length, 0);
+    assert.equal(allByClass(leafPopover, "vc-type-kind").length, 0);
+    assert.equal(allByClass(leafPopover, "vc-delete").length, 0);
 
-    assert.equal(model.isShowSystem(), false);
-    assert.equal(allByClass(editor.root, "vc-node").filter((card) => card.classList.contains("is-system")).length, 0);
-    assert.equal(walk(editor.root).some((node) => node.getAttribute("data-node-id") === "world:time"), false);
+    // 系统沿途容器：无锁定徽记，带「+ 新增子节点」入口
+    segmentedButton(editor.root, "角色模板").onclick?.();
+    const pathCard = byAttr(editor.root, "data-node-id", "character:location");
+    assert.equal(pathCard.classList.contains("is-system"), false);
+    assert.equal(walk(pathCard).some((node) => node.textContent === "系统核心"), false);
+    assert.ok(walk(pathCard).some((node) => node.classList.contains("vc-node-quick-add")));
+  });
 
-    track.onclick?.();
-    assert.equal(model.isShowSystem(), true);
-    byAttr(editor.root, "data-node-id", "world:time");
+  it("系统沿途容器下可新增 / 删除作者分叉（系统末端只读锁不被破坏）", () => {
+    const { model, editor } = mountEditor();
+    segmentedButton(editor.root, "角色模板").onclick?.();
+
+    // 通过节点旁「+」在系统沿途容器下新增作者分叉（走 UI 同一通道）
+    openAdd(editor, "character:location");
+    oneByClass(editor.root, "vc-add-name").value = "region";
+    oneByClass(editor.root, "vc-add-kind").value = "string";
+    oneByClass(editor.root, "vc-add-submit").onclick?.();
+    assert.deepEqual(model.getTemplate().character.children.location, { children: { region: "string" } });
+    const regionCard = byAttr(editor.root, "data-node-id", "character:location.region");
+    assert.equal(regionCard.classList.contains("is-system"), false);
+    assert.equal(walk(regionCard).some((node) => node.textContent === "系统核心"), false);
+
+    const graph = model.buildGraph();
+    assert.deepEqual(
+      nodeOf(graph, "character:location").children.map((node) => node.key),
+      ["name", "region"],
+      "系统子节点在前、作者扩展随后",
+    );
+    assert.equal(nodeOf(graph, "character:location.name").systemTerminal, true);
+    assert.equal(nodeOf(graph, "character:location.region").systemTerminal, false);
+    assert.equal(nodeOf(graph, "character:location.region").canRename, true);
+
+    // 作者分叉可改型 / 改名 / 删除，TAG 附加随节点迁移；删空后系统壳回剪，系统末端不受影响
+    model.setNodeTags("character:location.region", [{ name: "sunny", level: 1 }]);
+    assert.deepEqual(model.getVarsTagsPayload().character.children.location.children.region, {
+      tags: [{ name: "sunny", level: 1 }],
+    });
+    model.changeNodeType("character:location.region", { kind: "terminal", valueType: "number" });
+    assert.equal(model.getTemplate().character.children.location.children.region, "number");
+    model.renameNode("character:location.region", "area");
+    assert.deepEqual(model.getVarsTagsPayload().character.children.location.children.area, {
+      tags: [{ name: "sunny", level: 1 }],
+    });
+    assert.ok(nodeOf(model.buildGraph(), "character:location.area"));
+    openNode(editor, "character:location.area");
+    oneByClass(editor.root, "vc-delete").onclick?.();
+    const pruned = model.buildGraph();
+    assert.equal(pruned.nodeMap.has("character:location.area"), false);
+    assert.deepEqual(
+      nodeOf(pruned, "character:location").children.map((node) => node.key),
+      ["name"],
+    );
+    assert.deepEqual(model.getTemplate().character.children.location, undefined, "空系统壳回剪，模板保持稀疏");
+
+    // 系统末端仍不可删 / 改名
+    assert.throws(() => model.deleteNode("character:location.name"), /不可删除/);
+    assert.throws(() => model.renameNode("character:location.name", "label"), /不可重命名/);
+  });
+
+  it("双层存在性文案：作者 required 节点标「必须启用」", () => {
+    const { model, editor } = mountEditor();
+    (model.getTemplate().character.children.stats as any).required = true;
+    segmentedButton(editor.root, "角色模板").onclick?.();
+    openNode(editor, "character:stats");
+    const popover = oneByClass(editor.root, "vc-popover");
+    assert.ok(walk(popover).some((node) => node.textContent === "必须启用"));
+    assert.equal(walk(popover).some((node) => node.textContent === "系统必备"), false);
   });
 });
 
@@ -1881,6 +2008,58 @@ describe("变量结构画布编辑器：浮层编辑", () => {
     );
   });
 
+  it("string / boolean 末端公式模式候选只有「无 / expr」，可配置表达式与 binds 保存", () => {
+    const { model, editor } = mountEditor();
+    model.setView("character");
+    openNode(editor, "character:alive");
+    let modeSelect = oneByClass(editor.root, "vc-formula-mode");
+    assert.deepEqual(
+      modeSelect.children.map((option) => option.value),
+      ["none", "expr"],
+    );
+    modeSelect.value = "expr";
+    modeSelect.onchange?.({});
+    oneByClass(editor.root, "vc-formula-expr").value = "stats.hp > 0";
+    oneByClass(editor.root, "vc-formula-binds").value = "hp=stats.hp";
+    oneByClass(editor.root, "vc-formula-submit").onclick?.();
+    assert.deepEqual(model.getTemplate().character.children.alive, {
+      valueType: "boolean",
+      formula: { expr: "stats.hp > 0", binds: { hp: "stats.hp" } },
+    });
+
+    model.setView("world");
+    openNode(editor, "world:weather");
+    modeSelect = oneByClass(editor.root, "vc-formula-mode");
+    assert.deepEqual(
+      modeSelect.children.map((option) => option.value),
+      ["none", "expr"],
+    );
+    modeSelect.value = "expr";
+    modeSelect.onchange?.({});
+    oneByClass(editor.root, "vc-formula-expr").value = "'晴天'";
+    oneByClass(editor.root, "vc-formula-submit").onclick?.();
+    assert.deepEqual(model.getTemplate().world.children.weather, {
+      valueType: "string",
+      formula: { expr: "'晴天'", binds: {} },
+    });
+  });
+
+  it("其他列表末端（number_list / tag_list）公式模式候选只有「无」", () => {
+    const { model, editor } = mountEditor();
+    model.setView("character");
+    openNode(editor, "character:marks");
+    assert.deepEqual(
+      oneByClass(editor.root, "vc-formula-mode").children.map((option) => option.value),
+      ["none"],
+    );
+    model.setView("world");
+    openNode(editor, "world:nums");
+    assert.deepEqual(
+      oneByClass(editor.root, "vc-formula-mode").children.map((option) => option.value),
+      ["none"],
+    );
+  });
+
   it("类型视图根点 + 给新建类型入口，类型节点给跳转按钮", () => {
     const { model, editor } = mountEditor();
     model.setView("types");
@@ -1932,15 +2111,39 @@ describe("变量结构画布编辑器：保存", () => {
     assert.equal(saved, 1);
     assert.equal(model.isDirty(), false);
     assert.equal(oneByClass(editor.root, "vc-dirty").hidden, true);
+    assert.equal(oneByClass(editor.root, "vc-save").disabled, true);
     const feedback = oneByClass(editor.root, "vc-feedback");
     assert.equal(feedback.hidden, false);
     assert.ok(feedback.classList.contains("is-success"));
     assert.ok(walk(feedback).some((node) => node.textContent === "变量模板与 TAG 附加已保存"));
   });
 
+  it("保存按钮干净态禁用，点保存不触发回调；修改后可用", async () => {
+    let saved = 0;
+    const { model, editor } = mountEditor({
+      onSave: async () => {
+        saved += 1;
+        return { ok: true };
+      },
+    });
+    assert.equal(oneByClass(editor.root, "vc-save").disabled, true);
+
+    oneByClass(editor.root, "vc-save").onclick?.();
+    await tick();
+    assert.equal(saved, 0);
+
+    model.addChild("world:", { name: "mood", kind: "terminal", valueType: "string" });
+    assert.equal(oneByClass(editor.root, "vc-save").disabled, false);
+
+    oneByClass(editor.root, "vc-save").onclick?.();
+    await tick();
+    assert.equal(saved, 1);
+    assert.equal(oneByClass(editor.root, "vc-save").disabled, true);
+  });
+
   it("409 冲突给出一键重新加载", async () => {
     let reloaded = 0;
-    const { editor } = mountEditor({
+    const { model, editor } = mountEditor({
       onSave: async () => ({
         ok: false,
         conflict: true,
@@ -1950,6 +2153,7 @@ describe("变量结构画布编辑器：保存", () => {
         },
       }),
     });
+    model.addChild("world:", { name: "mood", kind: "terminal", valueType: "string" });
 
     oneByClass(editor.root, "vc-save").onclick?.();
     await tick();
@@ -1958,6 +2162,9 @@ describe("变量结构画布编辑器：保存", () => {
     assert.equal(feedback.hidden, false);
     assert.ok(feedback.classList.contains("is-error"));
     assert.ok(walk(feedback).some((node) => node.textContent === "保存失败：会话状态已前进（409）。"));
+    // 保存失败保留未保存态：按钮仍可用
+    assert.equal(model.isDirty(), true);
+    assert.equal(oneByClass(editor.root, "vc-save").disabled, false);
 
     const label = walk(feedback).find((node) => node.classList.contains("of-btn__label") && node.textContent === "重新加载");
     assert.ok(label, "缺「重新加载」动作钮");
@@ -1967,7 +2174,7 @@ describe("变量结构画布编辑器：保存", () => {
 
   it("保存抛 409 错误同样给重新加载，普通错误只落文案", async () => {
     let reloaded = 0;
-    const { editor } = mountEditor({
+    const { model, editor } = mountEditor({
       onSave: async () => {
         const error: any = new Error("版本冲突");
         error.code = "REVISION_CONFLICT";
@@ -1978,6 +2185,7 @@ describe("变量结构画布编辑器：保存", () => {
         reloaded += 1;
       },
     });
+    model.addChild("world:", { name: "mood", kind: "terminal", valueType: "string" });
 
     oneByClass(editor.root, "vc-save").onclick?.();
     await tick();
@@ -1986,6 +2194,231 @@ describe("变量结构画布编辑器：保存", () => {
     assert.ok(label);
     label.parent?.onclick?.();
     assert.equal(reloaded, 1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 撤销 / 重做
+// ---------------------------------------------------------------------------
+
+describe("变量结构画布模型：撤销 / 重做", () => {
+  /** 五步连续修改（新增 / 改名 / TAG / 新增数组 / 容量）后的模型。 */
+  function editedModel(): { model: VarCanvasModel; initialTemplate: string; initialTags: string } {
+    const model = createModel();
+    const initialTemplate = JSON.stringify(model.getTemplate());
+    const initialTags = JSON.stringify(model.getVarsTagsPayload());
+    model.addChild("world:", { name: "mood", kind: "terminal", valueType: "string" });
+    model.renameNode("world:weather", "forecast");
+    model.setNodeTags("world:forecast", [{ name: "rainy", level: 2 }]);
+    const inbox = model.addChild("world:", { name: "inbox", kind: "array", elementKind: "inline" });
+    model.setArrayOptions(inbox, { maxItems: 3, overflow: "reject" });
+    return { model, initialTemplate, initialTags };
+  }
+
+  it("逐步撤销回到初始点，再逐步重做回最新态", () => {
+    const { model, initialTemplate, initialTags } = editedModel();
+    assert.equal(model.isDirty(), true);
+    assert.equal(model.canUndo(), true);
+    assert.equal(model.canRedo(), false);
+    const rev = model.buildGraph().historyRev;
+    assert.ok(rev > 0);
+
+    // 撤销容量
+    assert.equal(model.undo(), true);
+    assert.equal(model.getNode("world:inbox")?.arrayMaxItems, null);
+    // 撤销新增数组
+    assert.equal(model.undo(), true);
+    assert.equal(model.getNode("world:inbox"), null);
+    // 撤销 TAG
+    assert.equal(model.undo(), true);
+    assert.deepEqual(model.getVarsTagsPayload().world?.children?.forecast, { tags: [{ name: "sunny", level: 1 }] });
+    // 撤销改名
+    assert.equal(model.undo(), true);
+    assert.equal(model.getTemplate().world.children.weather, "string");
+    assert.equal(model.getTemplate().world.children.forecast, undefined);
+    // 撤销新增末端：回到初始点，脏态归零
+    assert.equal(model.undo(), true);
+    assert.equal(JSON.stringify(model.getTemplate()), initialTemplate);
+    assert.equal(JSON.stringify(model.getVarsTagsPayload()), initialTags);
+    assert.equal(model.isDirty(), false);
+    assert.equal(model.canUndo(), false);
+    assert.equal(model.undo(), false);
+    assert.ok(model.buildGraph().historyRev > rev);
+
+    // 逐步重做回最新态
+    for (let step = 0; step < 5; step++) assert.equal(model.redo(), true);
+    assert.equal(model.canRedo(), false);
+    assert.equal(model.redo(), false);
+    assert.equal(model.isDirty(), true);
+    assert.equal(model.getNode("world:inbox")?.arrayMaxItems, 3);
+    assert.deepEqual(model.getNode("world:forecast")?.tags, [{ name: "rainy", level: 2 }]);
+  });
+
+  it("失败操作原子回滚、不入历史栈", () => {
+    const model = createModel();
+    assert.throws(() => model.renameNode("world:weather", "flags"), /已存在/);
+    assert.throws(() => model.addChild("world:weather", { name: "x", kind: "terminal", valueType: "string" }), /不支持新增/);
+    assert.equal(model.isDirty(), false);
+    assert.equal(model.canUndo(), false);
+    assert.equal(model.canRedo(), false);
+    assert.equal(model.getTemplate().world.children.weather, "string");
+    assert.equal(model.getTemplate().world.children.flags, "tag_list");
+    assert.deepEqual(model.getVarsTagsPayload().world.children.weather, { tags: [{ name: "sunny", level: 1 }] });
+
+    // 失败后仍可正常编辑并入栈
+    model.addChild("world:", { name: "mood", kind: "terminal", valueType: "string" });
+    assert.equal(model.canUndo(), true);
+    assert.equal(model.undo(), true);
+    assert.equal(model.getTemplate().world.children.mood, undefined);
+  });
+
+  it("保存只移动干净点：保存后仍可撤销，离开保存点自动重标脏，重做回干净点", () => {
+    const model = createModel();
+    model.addChild("world:", { name: "mood", kind: "terminal", valueType: "string" });
+    model.addChild("world:", { name: "mood2", kind: "terminal", valueType: "string" });
+    model.markClean();
+    assert.equal(model.isDirty(), false);
+    assert.equal(model.canUndo(), true);
+    assert.equal(model.buildGraph().dirty, false);
+
+    assert.equal(model.undo(), true);
+    assert.equal(model.isDirty(), true);
+    assert.equal(model.buildGraph().dirty, true);
+    assert.equal(model.getTemplate().world.children.mood2, undefined);
+
+    assert.equal(model.redo(), true);
+    assert.equal(model.isDirty(), false);
+    assert.equal(model.canRedo(), false);
+
+    // 干净点在历史中间时撤销后新编辑：离开保存点即脏，重做分支被截断
+    assert.equal(model.undo(), true);
+    model.addChild("world:", { name: "mood3", kind: "terminal", valueType: "string" });
+    assert.equal(model.canRedo(), false);
+    assert.equal(model.isDirty(), true);
+    assert.equal(model.getTemplate().world.children.mood3, "string");
+  });
+
+  it("历史栈上限 100 步：最旧快照被移出后仍可逐步撤销到底", () => {
+    const model = createModel();
+    for (let index = 0; index < 105; index++) {
+      model.addChild("world:", { name: `n${index}`, kind: "terminal", valueType: "number" });
+    }
+    let undone = 0;
+    while (model.canUndo()) {
+      assert.equal(model.undo(), true);
+      undone += 1;
+    }
+    assert.equal(undone, 99);
+    assert.equal(model.undo(), false);
+  });
+});
+
+describe("变量结构画布编辑器：撤销 / 重做工具栏与快捷键", () => {
+  it("工具栏按钮随可用性启停，并与快捷键一起驱动模型", () => {
+    const { model, editor } = mountEditor();
+    assert.equal(oneByClass(editor.root, "vc-undo").disabled, true);
+    assert.equal(oneByClass(editor.root, "vc-redo").disabled, true);
+
+    model.addChild("world:", { name: "mood", kind: "terminal", valueType: "string" });
+    assert.equal(oneByClass(editor.root, "vc-undo").disabled, false);
+    assert.equal(oneByClass(editor.root, "vc-redo").disabled, true);
+
+    oneByClass(editor.root, "vc-undo").onclick?.();
+    assert.equal(model.getTemplate().world.children.mood, undefined);
+    assert.equal(oneByClass(editor.root, "vc-undo").disabled, true);
+    assert.equal(oneByClass(editor.root, "vc-redo").disabled, false);
+
+    oneByClass(editor.root, "vc-redo").onclick?.();
+    assert.equal(model.getTemplate().world.children.mood, "string");
+    assert.equal(oneByClass(editor.root, "vc-redo").disabled, true);
+  });
+
+  it("Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z（含 Meta）联动；文本输入内不拦截", () => {
+    const { model, editor } = mountEditor();
+    const stage = oneByClass(editor.root, "vc-stage");
+    const hasMood = () => Object.hasOwn(model.getTemplate().world.children, "mood");
+    model.addChild("world:", { name: "mood", kind: "terminal", valueType: "string" });
+    assert.equal(hasMood(), true);
+
+    // 文本输入框焦点：不拦截 Ctrl+Z（让给浏览器原生文本撤销）
+    let prevented = 0;
+    const textInput = fakeEl("input");
+    textInput.type = "text";
+    fire(stage, "keydown", { key: "z", ctrlKey: true, target: textInput, preventDefault: () => (prevented += 1) });
+    const area = fakeEl("textarea");
+    fire(stage, "keydown", { key: "z", ctrlKey: true, target: area, preventDefault: () => (prevented += 1) });
+    assert.equal(hasMood(), true);
+    assert.equal(prevented, 0);
+
+    // 非文本控件（复选框）与画布焦点：拦截并执行
+    const checkbox = fakeEl("input");
+    checkbox.type = "checkbox";
+    let undoPrevented = 0;
+    fire(stage, "keydown", {
+      key: "z",
+      ctrlKey: true,
+      target: checkbox,
+      preventDefault: () => (undoPrevented += 1),
+    });
+    assert.equal(hasMood(), false);
+    assert.equal(undoPrevented, 1);
+
+    // Ctrl+Y 重做
+    fire(stage, "keydown", { key: "y", ctrlKey: true, target: stage });
+    assert.equal(hasMood(), true);
+
+    // Ctrl+Z 再撤销，Ctrl+Shift+Z 重做（大写 Z 同样识别）
+    fire(stage, "keydown", { key: "z", ctrlKey: true, target: stage });
+    assert.equal(hasMood(), false);
+    fire(stage, "keydown", { key: "Z", ctrlKey: true, shiftKey: true, target: stage });
+    assert.equal(hasMood(), true);
+
+    // Meta+Z 同样撤销（macOS 风格）
+    fire(stage, "keydown", { key: "z", metaKey: true, target: stage });
+    assert.equal(hasMood(), false);
+  });
+
+  it("祖先 hidden 时快捷键不生效，也不阻止默认行为", () => {
+    const { model, editor } = mountEditor();
+    model.addChild("world:", { name: "mood", kind: "terminal", valueType: "string" });
+    const wrapper = fakeEl("div");
+    wrapper.hidden = true;
+    wrapper.appendChild(editor.root);
+
+    let prevented = 0;
+    fire(oneByClass(editor.root, "vc-stage"), "keydown", {
+      key: "z",
+      ctrlKey: true,
+      target: oneByClass(editor.root, "vc-stage"),
+      preventDefault: () => (prevented += 1),
+    });
+    assert.equal(model.getTemplate().world.children.mood, "string");
+    assert.equal(prevented, 0);
+  });
+
+  it("撤销 / 重做后已打开浮层刷新为新值；目标节点消失时安全跟随或收起", () => {
+    const { model, editor } = mountEditor();
+    const stage = oneByClass(editor.root, "vc-stage");
+    const inbox = model.addChild("world:", { name: "inbox", kind: "array", elementKind: "inline" });
+    model.setArrayOptions(inbox, { maxItems: 4, overflow: "ask-choose" });
+    openNode(editor, inbox);
+    assert.equal(oneByClass(editor.root, "vc-array-max").value, "4");
+
+    fire(stage, "keydown", { key: "z", ctrlKey: true, target: stage });
+    assert.equal(oneByClass(editor.root, "vc-array-max").value, "");
+    fire(stage, "keydown", { key: "y", ctrlKey: true, target: stage });
+    assert.equal(oneByClass(editor.root, "vc-array-max").value, "4");
+    assert.equal(oneByClass(editor.root, "vc-array-overflow").value, "ask-choose");
+
+    // 打开新节点浮层后撤销新增：节点消失，浮层安全跟随到当前选中节点（根）
+    const mood = model.addChild("world:", { name: "mood", kind: "terminal", valueType: "string" });
+    openNode(editor, mood);
+    assert.equal(oneByClass(editor.root, "vc-popover").hidden, false);
+    fire(stage, "keydown", { key: "z", ctrlKey: true, target: stage });
+    assert.equal(model.getNode(mood), null);
+    const popover = oneByClass(editor.root, "vc-popover");
+    assert.equal(popover.hidden, false);
+    assert.ok(walk(popover).some((node) => node.textContent === "世界变量"));
   });
 });
 
@@ -2075,22 +2508,22 @@ describe("变量结构画布模型：数组分类容量", () => {
 
   it("setArrayOptions：分类 + 容量成对落模板；扁平列表 / 嵌套分类拒绝", () => {
     const model = createArrayOptionsModel();
-    model.setArrayOptions("world:inbox", { category: true, maxItems: 3, overflow: "confirm-evict-oldest" });
+    model.setArrayOptions("world:inbox", { category: true, maxItems: 3, overflow: "ask-oldest" });
     assert.deepEqual(model.getTemplate().world.children.inbox, {
       array: { children: { category: "string", note: "string" } },
       category: true,
       maxItems: 3,
-      overflow: "confirm-evict-oldest",
+      overflow: "ask-oldest",
     });
     // 引用类型元素结构根同样可注册分类
-    model.setArrayOptions("world:bag", { category: true, maxItems: 2, overflow: "evict-oldest" });
+    model.setArrayOptions("world:bag", { category: true, maxItems: 2, overflow: "force-oldest" });
     assert.equal(model.getTemplate().world.children.bag.category, true);
     assert.equal(model.getTemplate().world.children.bag.maxItems, 2);
 
     const inbox = model.getNode("world:inbox");
     assert.equal(inbox?.arrayCategory, true);
     assert.equal(inbox?.arrayMaxItems, 3);
-    assert.equal(inbox?.arrayOverflow, "confirm-evict-oldest");
+    assert.equal(inbox?.arrayOverflow, "ask-oldest");
 
     // 解除容量限制（成对清空）
     model.setArrayOptions("world:bag", { category: true, maxItems: null, overflow: null });
@@ -2110,11 +2543,11 @@ describe("变量结构画布模型：数组分类容量", () => {
   it("setArrayOptions：类型内只开放容量（分类明确拒绝）", () => {
     const model = createArrayOptionsModel();
     model.setView("types");
-    model.setArrayOptions("types:Basket:entries", { maxItems: 6, overflow: "choose-victim" });
+    model.setArrayOptions("types:Basket:entries", { maxItems: 6, overflow: "ask-choose" });
     assert.deepEqual(model.getTemplate().types.Basket.children.entries, {
       array: { children: { value: "number" } },
       maxItems: 6,
-      overflow: "choose-victim",
+      overflow: "ask-choose",
     });
     model.setArrayOptions("types:Basket:entries", { maxItems: null, overflow: null });
     assert.deepEqual(model.getTemplate().types.Basket.children.entries, { array: { children: { value: "number" } } });
@@ -2160,41 +2593,61 @@ describe("变量结构画布编辑器：数组分类容量浮层", () => {
     assert.equal(categoryBox.checked, false);
     categoryBox.checked = true;
     oneByClass(popover, "vc-array-max").value = "4";
-    oneByClass(popover, "vc-array-overflow").value = "choose-victim";
+    oneByClass(popover, "vc-array-overflow").value = "ask-choose";
     oneByClass(popover, "vc-array-apply").onclick?.();
 
     assert.deepEqual(model.getTemplate().world.children.inbox, {
       array: { children: { category: "string", note: "string" } },
       category: true,
       maxItems: 4,
-      overflow: "choose-victim",
+      overflow: "ask-choose",
     });
     const card = byAttr(editor.root, "data-node-id", "world:inbox");
     assert.ok(walk(card).some((node) => node.classList.contains("vc-node-key-chip") && node.textContent === "分类"));
     assert.ok(walk(card).some((node) => node.classList.contains("vc-node-key-chip") && node.textContent === "上限 4"));
-    assert.ok(walk(card).some((node) => node.classList.contains("vc-node-keys-label") && node.textContent === "选择剔除"));
+    assert.ok(
+      walk(card).some(
+        (node) => node.classList.contains("vc-node-keys-label") && node.textContent === "可选插入·自选淘汰",
+      ),
+    );
     // 浮层重建后回显新值
     assert.equal(oneByClass(editor.root, "vc-array-category-toggle").checked, true);
     assert.equal(oneByClass(editor.root, "vc-array-max").value, "4");
-    assert.equal(oneByClass(editor.root, "vc-array-overflow").value, "choose-victim");
+    assert.equal(oneByClass(editor.root, "vc-array-overflow").value, "ask-choose");
   });
 
-  it("容量溢出策略下拉保留 5 种，逐一应用均写回模板", () => {
+  it("容量溢出策略下拉保留 5 种（含中文标签），逐一应用均写回模板并渲染卡片副行", () => {
     const model = createArrayOptionsModel();
     const { editor } = mountEditor({ model });
     openNode(editor, "world:inbox");
 
+    const labels: Record<string, string> = {
+      "force-oldest": "强制插入·淘汰最旧",
+      reject: "禁止插入",
+      "ask-oldest": "可选插入·淘汰最旧",
+      "force-choose": "强制插入·自选淘汰",
+      "ask-choose": "可选插入·自选淘汰",
+    };
     const select = oneByClass(editor.root, "vc-array-overflow");
     assert.deepEqual(
       Array.from(select.children ?? []).map((node: FakeEl) => node.value),
-      ["evict-oldest", "reject", "confirm-evict-oldest", "choose-victim", "choose-replace"],
+      ["force-oldest", "reject", "ask-oldest", "force-choose", "ask-choose"],
     );
-    for (const policy of ["evict-oldest", "reject", "confirm-evict-oldest", "choose-victim", "choose-replace"]) {
+    assert.deepEqual(
+      Array.from(select.children ?? []).map((node: FakeEl) => node.textContent),
+      Object.values(labels),
+    );
+    for (const [policy, label] of Object.entries(labels)) {
       oneByClass(editor.root, "vc-array-max").value = "3";
       oneByClass(editor.root, "vc-array-overflow").value = policy;
       oneByClass(editor.root, "vc-array-apply").onclick?.();
       assert.equal(model.getNode("world:inbox")?.arrayOverflow, policy);
       assert.equal(model.getNode("world:inbox")?.arrayMaxItems, 3);
+      const card = byAttr(editor.root, "data-node-id", "world:inbox");
+      assert.ok(
+        walk(card).some((node) => node.classList.contains("vc-node-keys-label") && node.textContent === label),
+        `卡片副行未显示「${policy}」的中文标签`,
+      );
     }
   });
 
@@ -2233,5 +2686,190 @@ describe("变量结构画布编辑器：数组分类容量浮层", () => {
       maxItems: 2,
       overflow: "reject",
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 1-19 级 / detags / 双侧 TAG 列表（含浮层 DOM）
+// ---------------------------------------------------------------------------
+
+describe("变量结构画布：负向 TAG 与等级范围", () => {
+  it("setNodeDetags 与 setNodeTags 对称：模型读写、稀疏回剪、元素子字段路径", () => {
+    const model = createModel();
+    model.setNodeDetags("world:weather", [{ name: "vis", level: 1 }]);
+    assert.deepEqual(model.getVarsTagsPayload().world.children.weather, {
+      tags: [{ name: "sunny", level: 1 }],
+      detags: [{ name: "vis", level: 1 }],
+    });
+    const weather = nodeOf(model.buildGraph(), "world:weather");
+    assert.deepEqual(weather.tags, [{ name: "sunny", level: 1 }]);
+    assert.deepEqual(weather.detags, [{ name: "vis", level: 1 }]);
+
+    // 元素子字段细粒度 detags
+    model.setView("character");
+    model.setNodeDetags("character:relations[*].cid", [{ name: "辨识", level: 19 }]);
+    assert.deepEqual(model.getVarsTagsPayload().character.children.relations, {
+      array: "*",
+      element: { children: { cid: { detags: [{ name: "辨识", level: 19 }] } } },
+    });
+    assert.equal(model.getNode("character:relations[*].cid")?.canAttachTags, true);
+
+    // 清空 detags 删键且不波及 tags
+    model.setView("world");
+    model.setNodeDetags("world:weather", []);
+    assert.equal(Object.hasOwn(model.getVarsTagsPayload().world.children.weather, "detags"), false);
+    assert.deepEqual(model.getVarsTagsPayload().world.children.weather.tags, [{ name: "sunny", level: 1 }]);
+
+    // 20 级拒收
+    assert.throws(() => model.setNodeDetags("world:weather", [{ name: "x", level: 20 }]), /1-19/);
+  });
+
+  it("浮层：等级候选 1-19、正负两组编辑区与负向卡片标记", () => {
+    const { model, editor } = mountEditor();
+    openNode(editor, "world:weather");
+
+    const levelSelect = oneByClass(editor.root, "vc-tag-level");
+    assert.equal(levelSelect.children.length, 19);
+    assert.equal(levelSelect.children[0]?.value, "1");
+    assert.equal(levelSelect.children[18]?.value, "19");
+
+    const detagName = oneByClass(editor.root, "vc-detag-name");
+    const detagLevel = oneByClass(editor.root, "vc-detag-level");
+    assert.equal(detagLevel.children.length, 19);
+    detagName.value = "vis";
+    detagLevel.value = "19";
+    oneByClass(editor.root, "vc-detag-submit").onclick?.();
+
+    assert.deepEqual(model.getVarsTagsPayload().world.children.weather.detags, [{ name: "vis", level: 19 }]);
+    const card = byAttr(editor.root, "data-node-id", "world:weather");
+    const detagChips = allByClass(card, "vc-node-tag--detag");
+    assert.equal(detagChips.length, 1);
+    assert.ok(walk(detagChips[0]!).some((node) => node.textContent === "−vis"));
+
+    // 负向条目删除（浮层内第 2 个 × = detags 组）
+    const removeButtons = allByClass(editor.root, "vc-tag-remove");
+    assert.equal(removeButtons.length, 2);
+    removeButtons[1]?.onclick?.();
+    assert.equal(Object.hasOwn(model.getVarsTagsPayload().world.children.weather, "detags"), false);
+    assert.equal(allByClass(byAttr(editor.root, "data-node-id", "world:weather"), "vc-node-tag--detag").length, 0);
+  });
+
+  it("character 根 has_tag 保留保护：不可改名 / 不可改型；attachtags 同口径", () => {
+    const model = createModel();
+    model.setView("character");
+    assert.throws(() => model.renameNode("character:has_tag", "labels"), /不可重命名/);
+    assert.throws(() => model.changeNodeType("character:has_tag", { kind: "struct" }), /不可修改类型/);
+    assert.throws(() => model.changeNodeType("character:attachtags", { kind: "struct" }), /不可修改类型/);
+  });
+
+  it("TAG（内容）/ TAG（对象）末端节点的画布标签区分", () => {
+    const model = createModel();
+    model.setView("world");
+    assert.equal(model.getNode("world:flags")?.typeLabel, "数组<TAG>");
+    const content = model.addChild("world:", { name: "content_tags", kind: "array", elementKind: "tag_content" });
+    const object = model.addChild("world:", { name: "object_tags", kind: "array", elementKind: "tag_object" });
+    assert.equal(model.getNode(content)?.typeLabel, "数组<TAG(内容)>");
+    assert.equal(model.getNode(object)?.typeLabel, "数组<TAG(对象)>");
+    assert.equal(model.getNode(content)?.arrayElementKind, "tag_content");
+    assert.equal(model.getNode(object)?.arrayElementKind, "tag_object");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 数值末端路由规则（routing）：画布模型 + 浮层交互
+// ---------------------------------------------------------------------------
+
+describe("变量结构画布：数值末端路由规则（routing）", () => {
+  it("模型：setRouting 读写、撤销重做、inspectTypeChange 反映 hasRouting 与改型/加公式清理", () => {
+    const model = createModel();
+    model.setView("character");
+
+    model.setRouting("character:stats.hp", [
+      { mode: "intercept", direction: "decrease", target: "stats.base", threshold: 0, ratio: 1, priority: 2 },
+    ]);
+    assert.equal(model.isDirty(), true);
+    const hp = nodeOf(model.buildGraph(), "character:stats.hp");
+    assert.equal(hp.routing.length, 1);
+    assert.ok(hp.routingText.includes("stats.base"));
+
+    // 破坏性预检如实反映数值路由
+    const report = model.inspectTypeChange("character:stats.hp");
+    assert.equal(report.destructive, true);
+    assert.equal(report.hasRouting, true);
+    assert.ok(report.summary.includes("数值路由"));
+
+    // 撤销 / 重做生效
+    assert.equal(model.undo(), true);
+    model.setView("character");
+    assert.deepEqual(nodeOf(model.buildGraph(), "character:stats.hp").routing, []);
+    assert.equal(model.redo(), true);
+    assert.equal(nodeOf(model.buildGraph(), "character:stats.hp").routing.length, 1);
+
+    // 挂上 formula 自动清除 routing
+    model.setFormula("character:stats.hp", { expr: "base * 2", binds: { base: "stats.base" } });
+    assert.deepEqual(nodeOf(model.buildGraph(), "character:stats.hp").routing, []);
+
+    // 切到非 number 类型自动清除 routing
+    model.setRouting("character:stats.base", [
+      { mode: "overflow", direction: "increase", target: "stats.hp", threshold: 100, ratio: -0.5 },
+    ]);
+    assert.equal(nodeOf(model.buildGraph(), "character:stats.base").routing.length, 1);
+    model.changeNodeType("character:stats.base", { kind: "terminal", valueType: "string" });
+    assert.deepEqual(nodeOf(model.buildGraph(), "character:stats.base").routing, []);
+
+    // 类型视图字段同样支持 setRouting
+    model.setView("types");
+    model.setRouting("types:Ally:power", [{ mode: "intercept", direction: "both", target: "power_pool", threshold: 0 }]);
+    assert.equal(nodeOf(model.buildGraph(), "types:Ally:power").routing.length, 1);
+  });
+
+  it("浮层与卡片：可写 number 末端展示数值路由面板并支持增删改与清空", () => {
+    const { model, editor } = mountEditor();
+    model.setView("character");
+    editor.render();
+
+    // 非 number 末端不出数值路由分区
+    openNode(editor, "character:stats.title");
+    assert.equal(allByClass(editor.root, "vc-routing-add").length, 0);
+
+    // 系统核心末端不出数值路由分区
+    openNode(editor, "character:level.current");
+    assert.equal(allByClass(editor.root, "vc-routing-add").length, 0);
+
+    // 可写 number 末端出现数值路由分区，支持添加规则并应用
+    openNode(editor, "character:stats.hp");
+    assert.equal(allByClass(editor.root, "vc-routing-add").length, 1);
+    oneByClass(editor.root, "vc-routing-add").onclick?.();
+
+    oneByClass(editor.root, "vc-routing-mode").value = "overflow";
+    oneByClass(editor.root, "vc-routing-direction").value = "increase";
+    oneByClass(editor.root, "vc-routing-target").value = "stats.base";
+    oneByClass(editor.root, "vc-routing-threshold").value = "stats.base";
+    oneByClass(editor.root, "vc-routing-ratio").value = "-1";
+    oneByClass(editor.root, "vc-routing-priority").value = "3";
+    oneByClass(editor.root, "vc-routing-submit").onclick?.();
+
+    assert.deepEqual(model.getTemplate().character.children.stats.children.hp, {
+      valueType: "number",
+      routing: [{ mode: "overflow", direction: "increase", target: "stats.base", threshold: "stats.base", ratio: -1, priority: 3 }],
+    });
+
+    // 卡片上显示路由徽章与简览文本
+    const card = byAttr(editor.root, "data-node-id", "character:stats.hp");
+    assert.equal(oneByClass(card, "vc-node-badge--routing").textContent, "路由×1");
+    assert.ok(oneByClass(card, "vc-node-routing").textContent.includes("stats.base"));
+
+    // 非法自引用报错留在浮层内且不落模板
+    oneByClass(editor.root, "vc-routing-target").value = "stats.hp";
+    oneByClass(editor.root, "vc-routing-submit").onclick?.();
+    const errs = allByClass(editor.root, "vc-pop-error").filter((e) => !e.hidden && e.textContent !== "");
+    assert.equal(errs.length, 1);
+    assert.match(errs[0]!.textContent, /自身路径/);
+
+    // 清空路由还原简写并移除卡片徽章
+    oneByClass(editor.root, "vc-routing-clear").onclick?.();
+    assert.equal(model.getTemplate().character.children.stats.children.hp, "number");
+    const updatedCard = byAttr(editor.root, "data-node-id", "character:stats.hp");
+    assert.equal(allByClass(updatedCard, "vc-node-badge--routing").length, 0);
   });
 });

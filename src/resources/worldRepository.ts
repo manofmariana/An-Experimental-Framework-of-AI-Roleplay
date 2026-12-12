@@ -4,7 +4,7 @@
  * data/assets/{setId}/ 世界包：lores.json 世界书、突发公式配置
  * （incident.json）、变量体系文件（tags.json 注册表只读 + vars-template.json / vars-tags.json 可写，
  * 缺文件读 → null 由路由层给缺省空结构）、数值规则注册表（effects.json，可选，缺文件 =
- * 空注册表）、角色 manifest
+ * 空注册表）、能力注册表（abilities.json，可选，缺文件 = 空注册表）、角色 manifest
  * （player.json + characters/*.json）、包内提示词模板（prompts/{object}.{function}.prompt.json，每包
  * 矩阵全量副本，无全局默认；键集 = truth/promptsStore 的 PROMPT_MATRIX）与占位符目录
  * （prompts/placeholders.json，可写）的读写，以及世界设定集列表/目录解析（canonical 实现——config.ts 的
@@ -135,6 +135,21 @@ export function readEffectsFile(worldDir: string): unknown | null {
   const file = path.join(worldDir, EFFECTS_FILE);
   if (!fs.existsSync(file)) return null;
   return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+}
+
+/** 能力注册表文件名（世界包可选文件；缺文件 = 空注册表 = 未启用能力体系）。 */
+export const ABILITIES_FILE = "abilities.json";
+
+/** 读能力注册表原始形状（缺文件 → null，调用方按空注册表处理；JSON 损坏 → 原生解析错误，HTTP 层 500）。 */
+export function readAbilitiesFile(worldDir: string): unknown | null {
+  const file = path.join(worldDir, ABILITIES_FILE);
+  if (!fs.existsSync(file)) return null;
+  return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+}
+
+/** 写能力注册表（缺文件即创建；调用方已完成严格解析）。 */
+export function writeAbilitiesFile(worldDir: string, raw: unknown): void {
+  fs.writeFileSync(path.join(worldDir, ABILITIES_FILE), JSON.stringify(raw, null, 2) + "\n", "utf8");
 }
 
 /** 初始世界变量树文件名（世界包可选文件；缺文件 = 仅代码缺省 time 分支）。 */

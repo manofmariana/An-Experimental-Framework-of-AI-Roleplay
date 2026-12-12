@@ -98,6 +98,22 @@ describe("web/protocol.js buildCommand × 服务端 schema 对拍", () => {
     }
   });
 
+  it("overflow_choice 接受 evict 决策、拒绝 replace 决策（resolution 仅 confirm / evict / skip）", () => {
+    const evict = { type: "overflow_choice", choiceId: "run-1:ovf:1", resolution: { kind: "evict", index: 1 } };
+    assert.deepEqual(parseClientCommand(serialize(evict)), evict);
+    assert.throws(
+      () =>
+        parseClientCommand(
+          serialize({
+            type: "overflow_choice",
+            choiceId: "run-1:ovf:1",
+            resolution: { kind: "replace", index: 0 },
+          }),
+        ),
+      ProtocolError,
+    );
+  });
+
   it("new_session 省略 worldSetId 同样合法（缺省世界设定集）", () => {
     assert.deepEqual(parseClientCommand(serialize(buildCommand("new_session"))), { type: "new_session" });
   });

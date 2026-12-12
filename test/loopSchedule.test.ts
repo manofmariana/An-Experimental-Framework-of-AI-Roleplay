@@ -107,7 +107,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     assert.equal(charState(session, "C0").acted, false);
     assert.equal(charState(session, "C1001").acted, true, "seq7 已再次行动");
 
-    // 事件 commit：tags 空数组程序补全 = 本轮行动者的 cid 类 TAG 一级（工作集顺序去重），t = 当前 clock
+    // 事件 commit：tags 空数组程序补全 = 本轮行动者的 cid 类 TAG 一级（按 cid 排序去重），t = 当前 clock
     const events = session.getEvents();
     assert.deepEqual(
       events.map((e) => ({ payload: e.content.value, tags: e.content.tags, t: e.t.value, seq: e.seq.value })),
@@ -115,8 +115,8 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
         {
           payload: "GM事件",
           tags: [
-            { name: "C1001", level: 1 },
             { name: "C0", level: 1 },
+            { name: "C1001", level: 1 },
           ],
           t: 0,
           seq: 5,
@@ -124,21 +124,27 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
       ],
     );
 
-    // seq7 是 current（组 1 第三周期首步）：changes 含时钟跳转（setup 段）
+    // seq7 是 current（组 1 第三周期首步）：changes 含时钟跳转（setup 段），上轮工作集已在 seq6 清空
     const world = JSON.parse(readRun(runId, "world.json")) as {
-      world: { time: { min: { value: number } } };
+      world: { time: { clock: { value: number } } };
     };
-    const sysFile = JSON.parse(readRun(runId, "sys.json")) as {
-      pipeline: { working_set: { cid: string }[] };
+    const charsFile = JSON.parse(readRun(runId, "characters.json")) as {
+      characters: Record<string, { workingset?: { seq: { value: number } }[] }>;
     };
-    assert.equal(world.world.time.min.value, 5);
-    assert.deepEqual(sysFile.pipeline.working_set.map((w) => w.cid), ["C1001"], "GM 步已清算工作集");
+    assert.equal(world.world.time.clock.value, 5);
+    assert.deepEqual(charsFile.characters["C0"]?.workingset ?? [], [], "C0 上轮工作集已清空");
+    assert.deepEqual(
+      (charsFile.characters["C1001"]?.workingset ?? []).map((w) => w.seq.value),
+      [7],
+      "GM/正文步已清算旧工作集，仅保留下一周期 seq7",
+    );
     const seq7 = session.getPipelineCurrent()!;
     assert.deepEqual(flat(seq7).map((c) => c.path), [
-      "world.time",
+      "world.time.clock",
       "characters.C0.appearance",
       "characters.C1001.appearance",
       "characters.C1001.acted",
+      "characters.C1001.workingset",
     ]);
 
     // 正文输入：台词+内心（无标记）+ GM 事件包
@@ -489,7 +495,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     const current = session.getPipelineCurrent()!;
     assert.equal(current.interrupted, true);
     assert.deepEqual(flat(current).map((change) => change.path), [
-      "world.time",
+      "world.time.clock",
       "characters.C0.appearance",
       "characters.C1001.appearance",
     ]);

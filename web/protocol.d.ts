@@ -23,11 +23,7 @@ export type ClientCommandPayload =
   | {
       type: "overflow_choice";
       choiceId: string;
-      resolution:
-        | { kind: "confirm" }
-        | { kind: "evict"; index: number }
-        | { kind: "replace"; index: number }
-        | { kind: "skip" };
+      resolution: { kind: "confirm" } | { kind: "evict"; index: number } | { kind: "skip" };
     }
   | { type: "upgrade_generate"; seq: number; round: number; rounds: unknown }
   | { type: "upgrade_choose"; seq: number; round: number; rounds: unknown }

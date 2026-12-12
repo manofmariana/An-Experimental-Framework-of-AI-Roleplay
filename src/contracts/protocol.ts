@@ -82,7 +82,6 @@ export const ClientCommandSchema = z.discriminatedUnion("type", [
       resolution: z.discriminatedUnion("kind", [
         z.object({ kind: z.literal("confirm") }).strict(),
         z.object({ kind: z.literal("evict"), index: z.number().int().min(0) }).strict(),
-        z.object({ kind: z.literal("replace"), index: z.number().int().min(0) }).strict(),
         z.object({ kind: z.literal("skip") }).strict(),
       ]),
       ...requestIdField,

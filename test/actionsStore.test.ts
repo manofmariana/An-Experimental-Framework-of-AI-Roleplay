@@ -26,8 +26,8 @@ const TEMPLATE_RAW = {
   character: {
     children: {
       attachtags: "string_list",
-      tags: {
-        valueType: "string_list",
+      has_tag: {
+        valueType: "tag_object_list",
         formula: {
           op: "union",
           terms: [{ attach: [] as string[] }, { sys: "cid" }, { sys: "location" }, { sys: "channel" }],
@@ -151,6 +151,21 @@ describe("compileActionElements（语义闸：公式与结果别名）", () => {
     assert.equal(compiled.formulas[0]?.expr, "3d8 + atk");
     assert.deepEqual(compiled.formulas[0]?.variables, ["atk"]);
     assert.equal(compiled.formulas[0]?.hasDice, true);
+  });
+
+  it("一等 roll(face, dice)、if/match、mod 与 % 可编译；含 roll = 非 once", () => {
+    const compiled = compile(
+      action({
+        inputs: [
+          { name: "atk", path: "characters.{actor}.stats.ATKP" },
+          { name: "faces", path: "characters.{actor}.stats.DEFP" },
+        ],
+        formulas: ["roll(faces, 2) + if(atk > 5, 1, 0) + match(atk > 5, 3, 0) + mod(atk, 4) + atk % 5"],
+      }),
+    ).definitions["attack"]!;
+    assert.equal(compiled.formulas[0]?.hasDice, true);
+    assert.deepEqual(compiled.onceFormulas, [false]);
+    assert.deepEqual(compiled.formulas[0]?.variables, ["faces", "atk"]);
   });
 
   it("复数公式：按序编译，第 i 项结果标识符 = result{i}（1 起）", () => {
@@ -424,7 +439,7 @@ describe("compileActionElements（路径口径）", () => {
       action({
         inputs: [],
         formulas: ["1"],
-        effects: [{ path: "characters.{target}.tags", op: "=" }],
+        effects: [{ path: "characters.{target}.has_tag", op: "=" }],
       }),
       /必须解析到 number 末端/,
     );

@@ -41,10 +41,10 @@ const TEMPLATE: PromptTemplate = {
 function makeTruth() {
   return buildTruthStores({
     characters: {
-      // 读者三档：全持 / 只持 vis（失聪）/ 皆无（tags 池 = 对象侧有效 TAG 纯名集）
-      C0: buildCharacterState({ isPlayer: true, appearance: true, vars: { tags: { value: ["aud", "vis"], tags: [] } } }),
-      C2: buildCharacterState({ appearance: true, vars: { tags: { value: ["vis"], tags: [] } } }),
-      C3: buildCharacterState({ appearance: true, vars: { tags: { value: [], tags: [] } } }),
+      // 读者三档：全持 / 只持 vis（失聪）/ 皆无（has_tag 池 = 对象侧有效 TAG 纯名集）
+      C0: buildCharacterState({ isPlayer: true, appearance: true, vars: { has_tag: { value: ["aud", "vis"], tags: [] } } }),
+      C2: buildCharacterState({ appearance: true, vars: { has_tag: { value: ["vis"], tags: [] } } }),
+      C3: buildCharacterState({ appearance: true, vars: { has_tag: { value: [], tags: [] } } }),
       // 内容侧：同一末端挂 aud 1 级 + vis 2 级（前台在场，无 fappear 虚拟挂载）
       C1001: buildCharacterState({
         appearance: true,

@@ -12,11 +12,11 @@ export interface SkillChoiceRequest {
   previous: readonly PreviousSkillRound[];
 }
 
-/** 分类数组满容量的溢出选择请求（交互策略 confirm-evict-oldest / choose-victim / choose-replace）。 */
+/** 分类数组满容量的溢出选择请求（交互策略 ask-oldest / force-choose / ask-choose）。 */
 export interface OverflowChoiceRequest {
   /** 本次选择请求 ID（客户端应答原样回带）。 */
   requestId: string;
-  policy: "confirm-evict-oldest" | "choose-victim" | "choose-replace";
+  policy: "ask-oldest" | "force-choose" | "ask-choose";
   category: string;
   /** 绝对真值路径，如 characters.C0.equipments.head。 */
   arrayPath: string;

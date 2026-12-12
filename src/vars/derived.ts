@@ -1,13 +1,18 @@
 /**
  * 从动变量纯逻辑（禁 IO/LLM/server/truth/application，审计守护）。
  *
- * 从动末端 = 带 formula 的末端声明：expr = 数值公式（binds 逐键取值求值）；
+ * 从动末端 = 带 formula 的末端声明：expr = 标量表达式（binds 逐键取值求值，值可为
+ * number / string / boolean；结果按末端声明类型收口）；
  * union = 内置算子（terms 按序并集、按名去重——先取者胜；attach 项 = 实例根部
- * attachtags 末端值 ∪ 各子树路径下所有名为 attachtags 的末端实例值（string[] 纯名
- * 集合，子树按项内 paths 顺序）；sys 项 = 属主角色系统字段，直接从求值作用域的投影
- * 实例取值：cid → [cid]、location → [当前地点名]、channel → 无频道时 [] 否则
- * [频道号字符串]、upgradable → level.current > level.upgraded 时并入升级入口 TAG、
- * has_bonus → bonus > 0 时并入余额播报 TAG）；get_buffs = 数值聚合算子（按效果规则
+ * 正向池末端值 ∪ 各子树路径下所有同名末端实例值（string[] 纯名集合，子树按项内 paths
+ * 顺序），并扣除根与对应子树下全部负向池末端值（对称负向通道：有效池 =
+ * (⋃ 正向池 ∪ sys) \ (⋃ 负向池)；mode = tag 走 attachtags/removetags，mode = ability
+ * 走 attachabilities/removeabilities）；ban 项 = 显式负向源（列表末端直接取其值、
+ * 容器/数组/映射子树递归收集负向池末端值）；sys 项 = 属主角色
+ * 系统字段，直接从求值作用域的投影实例取值：cid → [cid]、location → [当前地点名]、
+ * channel → 无频道时 [] 否则 [频道号字符串]、upgradable → level.current >
+ * level.upgraded 时并入升级入口 TAG、has_bonus → bonus > 0 时并入余额播报 TAG）；
+ * get_buffs = 数值聚合算子（按效果规则
  * 扫描 sources 词条，复用 scan 求值：base + Σflat 后按普通/独立乘区聚合；target 省略
  * 时取最近外层 map 的键名，sources 始终相对属主根）。
  *
@@ -17,7 +22,7 @@
  *
  * buildDerivedPlan = 依赖图构建：expr 依赖 = binds 逐项路径（path 项 = 该路径；
  * scan 项 = 全部 source 路径 ∪ groupBy 路径 ∪ base 路径；依赖路径统一按段归一化，
- * `键[*]` → `键.*`）；union 依赖 = 各 attach 项 paths（粗粒度：子树任意写入触发重算，
+ * `键[*]` → `键.*`）；union 依赖 = 各 attach/ban 项 paths（粗粒度：子树任意写入触发重算，
  * 即子树下每个从动末端都是被依赖项）；get_buffs 依赖 = 全部 source（含 groupBy）∪
  * base；union 的 sys 项不产生图边（系统字段变化触发整根级联，不做细粒度失效）。
  * 拓扑排序输出求值顺序供写时级联重算；成环 = 抛错（消息带环路径）。
@@ -30,19 +35,23 @@
  * 基准，并入计划时按挂载路径补齐前缀（"*" 段在求值时逐位替换为具体下标/动态键）；
  * 键值映射同理，每个动态键各自成为一个求值目标（互不串扰）。
  *
- * evalDerived = 按声明的 formula 求值：expr 先逐项取全部 path 绑定（scope.resolve 取
- * number）再逐项算 scan 绑定（source 逐段文本、matcher 全局匹配，按 stat/运算符/数值/
- * 条件过滤后按对象分类归组，flat/percent 两桶合并，普通/独立乘区逐区钳 0；条件表达式
- * 作用域 = 本公式全部 path 绑定值）；union 走本模块算子（需要 scope.declRoot 做子树
- * 路径解析）。
+ * evalDerived = 按声明的 formula 求值：expr 先逐项取全部 path 绑定标量（scope.resolve
+ * 取 number / string / boolean，数值子集另作 scan 条件作用域）再逐项算 scan 绑定（source
+ * 逐段文本、matcher 全局匹配，按 stat/运算符/数值/条件过滤后按对象分类归组，flat/percent
+ * 两桶合并，普通/独立乘区逐区钳 0；条件表达式作用域 = 本公式数值 path 绑定值），最后按
+ * 末端声明类型收口结果；union 走本模块算子（需要 scope.declRoot 做子树路径解析）。
  * evalDerivedTarget = 求值一个实例侧目标：expr 依赖末端无实例（取不到值）时返回
  * undefined（跳过重算，保持现值），不报错；scan 的 base 同此口径，source 缺实例 = 空文本。
  */
-import { compileFormula, type CompiledFormula } from "../shared/formula.js";
+import { compileFormula, type CompiledFormula, type FormulaValue } from "../shared/formula.js";
 import { BONUS_TAG, UPGRADE_TAG } from "../tags/registry.js";
+import { isNodeActive } from "./activeWhen.js";
+import { resolveNodeOverlay, type RefResolveContext } from "./refs.js";
 import {
+  isAbilityListType,
   resolveDeclPath,
   splitVarPath,
+  validateFormulaSpec,
   type BindDecl,
   type ContainerDecl,
   type DeclNode,
@@ -53,7 +62,7 @@ import {
   type TerminalDecl,
   type UnionTermDecl,
 } from "./template.js";
-import { isTerminalInstance, readTerminal, type InstanceNode } from "./tree.js";
+import { INSTANCE_META_KEYS, isTerminalInstance, readTerminal, type InstanceNode } from "./tree.js";
 
 // ---------------------------------------------------------------------------
 // union 算子
@@ -63,15 +72,78 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** 取实例子树（仅按实例形状下行，数组层按数字字符串下标穿越；缺段 = undefined）。 */
-function instanceAtPath(instanceRoot: unknown, dottedPath: string): unknown {
+/** 节点启用判定：容器携带 enabled=false（外壳或简写）视为停用。 */
+function isNodeEnabled(node: unknown): boolean {
+  if (!isPlainObject(node)) return true;
+  const raw = node["enabled"];
+  if (raw === false) return false;
+  if (isTerminalInstance(raw) && raw.value === false) return false;
+  return true;
+}
+
+/** 取实例子树（沿途展开 ref 与校验 active_when / enabled；休眠或缺失返回 undefined）。 */
+function instanceAtPath(
+  instanceRoot: unknown,
+  dottedPath: string,
+  ctx?: RefResolveContext,
+  declRoot?: DeclNode,
+): unknown {
   let node = instanceRoot;
+  let curDecl = declRoot;
   for (const seg of splitVarPath(dottedPath)) {
+    if (isPlainObject(node) && !isTerminalInstance(node)) {
+      if (ctx !== undefined && typeof node["ref"] === "string") {
+        node = resolveNodeOverlay(node, ctx).resolved;
+      }
+      if (!isNodeEnabled(node)) return undefined;
+      if (ctx !== undefined) {
+        const declActiveWhen = curDecl !== undefined && curDecl.kind !== "terminal" ? curDecl.activeWhen : undefined;
+        if (!isNodeActive(node, ctx, declActiveWhen)) return undefined;
+      }
+    } else if (Array.isArray(node)) {
+      if (ctx !== undefined && curDecl?.kind === "array" && !isNodeActive(node, ctx, curDecl.activeWhen)) {
+        return undefined;
+      }
+    }
     if ((!isPlainObject(node) && !Array.isArray(node)) || isTerminalInstance(node)) return undefined;
     node = (node as Record<string, unknown>)[seg];
     if (node === undefined) return undefined;
+    if (curDecl !== undefined && curDecl.kind !== "terminal") {
+      curDecl = curDecl.kind === "array" || curDecl.kind === "map" ? curDecl.element : curDecl.children[seg];
+    }
+  }
+  if (isPlainObject(node) && !isTerminalInstance(node)) {
+    if (ctx !== undefined && typeof node["ref"] === "string") {
+      node = resolveNodeOverlay(node, ctx).resolved;
+    }
+    if (!isNodeEnabled(node)) return undefined;
+    if (ctx !== undefined) {
+      const declActiveWhen = curDecl !== undefined && curDecl.kind !== "terminal" ? curDecl.activeWhen : undefined;
+      if (!isNodeActive(node, ctx, declActiveWhen)) return undefined;
+    }
+  } else if (ctx !== undefined && Array.isArray(node) && curDecl?.kind === "array") {
+    if (!isNodeActive(node, ctx, curDecl.activeWhen)) return undefined;
   }
   return node;
+}
+
+/** 按路径读取末端值（支持沿途 ref overlay 展开与 active_when/enabled 拦截）。 */
+function readTerminalResolved(
+  instanceRoot: unknown,
+  declRoot: DeclNode,
+  dottedPath: string,
+  ctx: RefResolveContext,
+): unknown {
+  const decl = resolveDeclPath(declRoot, dottedPath);
+  if (decl.kind !== "terminal") {
+    throw new Error(`路径 "${dottedPath}" 必须解析到末端（当前为容器/数组/键值映射）`);
+  }
+  const inst = instanceAtPath(instanceRoot, dottedPath, ctx, declRoot);
+  if (isTerminalInstance(inst)) return inst.value;
+  if (typeof inst === "string" || (Array.isArray(inst) && inst.every((x) => typeof x === "string"))) {
+    return inst;
+  }
+  return undefined;
 }
 
 /** 投影实例的末端值（union sys 项用：按实例形状直接下行，不依赖声明路径解析）。 */
@@ -124,36 +196,85 @@ function sysTermItems(instanceRoot: InstanceNode, sys: UnionTermDecl & { kind: "
   }
 }
 
-/** 递归收集实例子树内所有名为 attachtags 的末端实例值（string[] 纯名集合；数组逐元素递归）。 */
-function collectAttachTags(node: unknown, sink: (items: readonly string[]) => void): void {
+/** 纯名池模式：tag = 对象侧 TAG 池（attachtags/removetags）；ability = 能力池（attachabilities/removeabilities）。 */
+export type PoolMode = "tag" | "ability";
+
+/** 模式对应的正向/负向末端键。 */
+function poolKeysOf(mode: PoolMode): { positive: string; negative: string } {
+  return mode === "ability"
+    ? { positive: "attachabilities", negative: "removeabilities" }
+    : { positive: "attachtags", negative: "removetags" };
+}
+
+/**
+ * 递归收集实例子树内所有名为 key 的末端实例值
+ *（string[] 纯名集合；数组逐元素递归；休眠节点整棵跳过，ref 先展开 overlay）。
+ */
+function collectPoolNames(
+  node: unknown,
+  key: string,
+  sink: (items: readonly string[]) => void,
+  ctx: RefResolveContext,
+  decl?: DeclNode,
+): void {
   if (isTerminalInstance(node)) return;
   if (Array.isArray(node)) {
-    for (const el of node) collectAttachTags(el, sink);
+    if (decl?.kind === "array" && !isNodeActive(node, ctx, decl.activeWhen)) return;
+    const elemDecl = decl?.kind === "array" ? decl.element : undefined;
+    for (const el of node) collectPoolNames(el, key, sink, ctx, elemDecl);
     return;
   }
   if (!isPlainObject(node)) return;
-  for (const [key, value] of Object.entries(node)) {
-    if (key === "attachtags" && isTerminalInstance(value) && Array.isArray(value.value)) {
-      sink(value.value as string[]);
-      continue;
+  const effectiveNode =
+    typeof node["ref"] === "string" ? resolveNodeOverlay(node, ctx).resolved : node;
+  if (!isPlainObject(effectiveNode) || isTerminalInstance(effectiveNode)) return;
+  if (!isNodeEnabled(effectiveNode)) return;
+  const declActiveWhen = decl !== undefined && decl.kind !== "terminal" ? decl.activeWhen : undefined;
+  if (!isNodeActive(effectiveNode, ctx, declActiveWhen)) return;
+
+  for (const [childKey, value] of Object.entries(effectiveNode)) {
+    if (INSTANCE_META_KEYS.has(childKey)) continue;
+    const childDecl =
+      decl?.kind === "container"
+        ? decl.children[childKey]
+        : decl?.kind === "map"
+          ? decl.element
+          : undefined;
+    if (childKey === key) {
+      if (isTerminalInstance(value) && Array.isArray(value.value)) {
+        sink(value.value as string[]);
+        continue;
+      }
+      if (Array.isArray(value) && value.every((v) => typeof v === "string")) {
+        sink(value as string[]);
+        continue;
+      }
     }
-    collectAttachTags(value, sink);
+    collectPoolNames(value, key, sink, ctx, childDecl);
   }
 }
 
 /**
- * union 求值：terms 按序并集、按名去重（先取者胜）。attach 项 = 实例根部 attachtags
- * 末端值 ∪ 各子树路径下所有名为 attachtags 的末端实例值（子树路径必须解析到容器/数组
- * 声明；实例子树缺失按空集处理）；sys 项 = 属主角色系统字段，直接从投影实例取值
- * （求值作用域必须携带 cid/location/channel/level/bonus；world 根校验期已拒 sys 项）。
+ * union 求值：terms 按序并集、按名去重（先取者胜）。attach 项 = 实例根部正向池末端值 ∪
+ * 各子树路径下所有同名末端实例值（子树路径必须解析到容器/数组声明；实例子树缺失按空集
+ * 处理），并以根与对应子树下全部负向池末端值为扣除项（对称负向通道）；ban 项 = 显式
+ * 负向源：解析到列表末端时直接取其值，解析到容器/数组/映射子树时递归收集其下全部负向
+ * 池末端值。mode = tag 走 attachtags/removetags（20 级系统全知是程序虚拟挂载、不在
+ * 对象侧池内，故不受影响），mode = ability 走 attachabilities/removeabilities（根级
+ * 两键均可选声明，未声明按空集处理）。sys 项 = 属主角色系统字段，直接从投影实例取值
+ *（求值作用域必须携带 cid/location/channel/level/bonus；world 根校验期已拒 sys 项）。
  */
 export function unionTerms(
   instanceRoot: InstanceNode,
   declRoot: DeclNode,
   terms: readonly UnionTermDecl[],
+  mode: PoolMode = "tag",
+  worldRoot?: unknown,
 ): string[] {
+  const ctx: RefResolveContext = { ownerRoot: instanceRoot, worldRoot };
   const out: string[] = [];
   const seen = new Set<string>();
+  const removals = new Set<string>();
   const pushAll = (items: readonly string[]): void => {
     for (const item of items) {
       if (seen.has(item)) continue;
@@ -161,35 +282,104 @@ export function unionTerms(
       out.push(item);
     }
   };
+  const removeAll = (items: readonly string[]): void => {
+    for (const item of items) removals.add(item);
+  };
+  // 根级池是可选声明：模板未声明时不做根级收集/扣除（子树同名池照常收集）
+  const rootDeclared = (key: string): boolean =>
+    declRoot.kind === "container" && declRoot.children[key] !== undefined;
+  const readRootPool = (key: string): readonly string[] => {
+    if (!rootDeclared(key)) return [];
+    const value = readTerminal(instanceRoot, declRoot, key);
+    return Array.isArray(value) ? (value as string[]) : [];
+  };
+  const { positive, negative } = poolKeysOf(mode);
   for (const term of terms) {
     if (term.kind === "attach") {
-      pushAll((readTerminal(instanceRoot, declRoot, "attachtags") as string[] | undefined) ?? []);
+      pushAll(readRootPool(positive));
+      removeAll(readRootPool(negative));
+      let includesStatuses = false;
       for (const p of term.paths) {
+        if (splitVarPath(p).join(".") === "statuses") includesStatuses = true;
         const decl = resolveDeclPath(declRoot, p);
         if (decl.kind === "terminal") {
           throw new Error(`union attach 子树路径 "${p}" 必须解析到容器/数组声明`);
         }
-        collectAttachTags(instanceAtPath(instanceRoot, p), pushAll);
+        const subtree = instanceAtPath(instanceRoot, p, ctx, declRoot);
+        collectPoolNames(subtree, positive, pushAll, ctx, decl);
+        collectPoolNames(subtree, negative, removeAll, ctx, decl);
+      }
+      if (
+        !includesStatuses &&
+        isPlainObject(instanceRoot) &&
+        Array.isArray(instanceRoot["statuses"])
+      ) {
+        const statusesDecl =
+          declRoot.kind === "container" ? declRoot.children["statuses"] : undefined;
+        const subtree = instanceAtPath(instanceRoot, "statuses", ctx, declRoot);
+        collectPoolNames(subtree, positive, pushAll, ctx, statusesDecl);
+        collectPoolNames(subtree, negative, removeAll, ctx, statusesDecl);
+      }
+      continue;
+    }
+    if (term.kind === "ban") {
+      for (const p of term.paths) {
+        const decl = resolveDeclPath(declRoot, p);
+        if (decl.kind === "terminal") {
+          const value = readTerminalResolved(instanceRoot, declRoot, p, ctx);
+          if (Array.isArray(value)) removeAll(value as string[]);
+          continue;
+        }
+        collectPoolNames(instanceAtPath(instanceRoot, p, ctx, declRoot), negative, removeAll, ctx, decl);
       }
       continue;
     }
     pushAll(sysTermItems(instanceRoot, term));
   }
-  return out;
+  return removals.size === 0 ? out : out.filter((name) => !removals.has(name));
 }
 
 /**
- * character 根 tags 池求值：按根 tags 末端声明的 union terms 求 unionTerms
- * （模板解析已保证该末端存在且为 union 从动末端；instanceRoot = 该角色投影后的
- * 求值作用域——sys 项直接从投影实例取值）。
+ * character 根对象侧有效池（has_tag）求值：按根 has_tag 末端声明的 union terms 求
+ * unionTerms（模板解析已保证该末端存在且为 union 从动末端；instanceRoot = 该角色
+ * 投影后的求值作用域——sys 项直接从投影实例取值）。
  */
-export function evalTagsPool(instanceRoot: InstanceNode, characterDecl: ContainerDecl): string[] {
-  const tagsDecl = characterDecl.children["tags"] as TerminalDecl;
-  const formula = tagsDecl.formula;
+export function evalTagsPool(
+  instanceRoot: InstanceNode,
+  characterDecl: ContainerDecl,
+  worldRoot?: unknown,
+): string[] {
+  const poolDecl = characterDecl.children["has_tag"] as TerminalDecl | undefined;
+  const formula = poolDecl?.formula;
   if (formula?.kind !== "union") {
-    throw new Error("character 根 tags 末端必须是 union 从动末端");
+    throw new Error("character 根 has_tag 末端必须是 union 从动末端");
   }
-  return unionTerms(instanceRoot, characterDecl, formula.terms);
+  return unionTerms(instanceRoot, characterDecl, formula.terms, "tag", worldRoot);
+}
+
+/**
+ * character 根能力池（has_abilities）求值：模板未声明该末端 = null（该世界包未启用能力
+ * 体系）；声明为 union 从动末端（或实例侧 union 覆盖）= 按 ability 模式求 unionTerms；
+ * 声明为普通 ability_list 末端 = 直接读其值。instanceRoot = 该角色投影后的求值作用域。
+ */
+export function evalAbilitiesPool(
+  instanceRoot: InstanceNode,
+  characterDecl: ContainerDecl,
+  worldRoot?: unknown,
+): string[] | null {
+  const poolDecl = characterDecl.children["has_abilities"];
+  if (poolDecl === undefined) return null;
+  if (poolDecl.kind !== "terminal" || !isAbilityListType(poolDecl.valueType)) {
+    throw new Error("character 根 has_abilities 末端必须是 ability_list");
+  }
+  if (poolDecl.formula?.kind === "union") {
+    return unionTerms(instanceRoot, characterDecl, poolDecl.formula.terms, "ability", worldRoot);
+  }
+  if (poolDecl.formula !== undefined) {
+    throw new Error("character 根 has_abilities 的 formula 必须是 union");
+  }
+  const value = readTerminal(instanceRoot, characterDecl, "has_abilities");
+  return Array.isArray(value) ? [...(value as string[])] : [];
 }
 
 // ---------------------------------------------------------------------------
@@ -227,7 +417,7 @@ function bindDeps(bind: BindDecl): readonly string[] {
 }
 
 /**
- * 提取 formula 的直接依赖路径（expr = binds 逐项；union = 各 attach 项 paths，sys 项
+ * 提取 formula 的直接依赖路径（expr = binds 逐项；union = 各 attach/ban 项 paths，sys 项
  * 无边；get_buffs = 全部 source（含 groupBy）∪ base）并做同根限定。
  */
 function formulaDeps(path: string, f: FormulaDecl): readonly string[] {
@@ -235,7 +425,7 @@ function formulaDeps(path: string, f: FormulaDecl): readonly string[] {
     f.kind === "expr"
       ? Object.values(f.binds).flatMap(bindDeps)
       : f.kind === "union"
-        ? f.terms.flatMap((t) => (t.kind === "attach" ? [...t.paths] : []))
+        ? f.terms.flatMap((t) => (t.kind === "attach" || t.kind === "ban" ? [...t.paths] : []))
         : [...f.buffs.sources.flatMap(scanSourceDeps), f.buffs.base];
   // 依赖路径按段归一化（`键[数字]` / `键[*]` → 点分下标/通配段），否则数组路径的依赖匹配失效
   const normalized = list.map((p) => splitVarPath(p).join("."));
@@ -338,6 +528,8 @@ export interface DerivedScope {
   resolve: (path: string) => unknown;
   /** 同根声明树（union attach 子树解析与 scan 绑定求值用；只含 path 绑定的 expr 公式可不传） */
   declRoot?: DeclNode | undefined;
+  /** 世界根实例（ref: "world.*" 与 active_when 的 world.* 求值用） */
+  worldRoot?: unknown;
 }
 
 /** scan 命中词条：flat（加减）或 percent（百分比/旧乘除换算）。 */
@@ -379,11 +571,12 @@ function scanGroupOf(
   concretePath: string,
   instanceRoot: InstanceNode,
   declRoot: DeclNode,
+  ctx: RefResolveContext,
 ): string {
   if (source.groupBy === undefined) return source.group;
   const owner = concretePath.split(".").slice(0, -1).join(".");
   const groupPath = owner === "" ? source.groupBy : `${owner}.${source.groupBy}`;
-  const raw = readTerminal(instanceRoot, declRoot, groupPath, "value");
+  const raw = readTerminalResolved(instanceRoot, declRoot, groupPath, ctx);
   if (typeof raw !== "string" || raw.trim() === "") return "other";
   const name = raw.trim();
   if (name === "other") return "other";
@@ -404,11 +597,13 @@ function evalScanBinding(
   instanceRoot: InstanceNode,
   declRoot: DeclNode,
   pathValues: Record<string, number>,
+  worldRoot?: unknown,
 ): number {
+  const ctx: RefResolveContext = { ownerRoot: instanceRoot, worldRoot };
   // count 只数条数，不读 base（base 末端允许有声明无实例）
   let base = 0;
   if (scan.op === "sum") {
-    const rawBase = readTerminal(instanceRoot, declRoot, scan.base, "value");
+    const rawBase = readTerminalResolved(instanceRoot, declRoot, scan.base, ctx);
     if (typeof rawBase !== "number" || !Number.isFinite(rawBase)) {
       throw new Error(`scan 绑定（pattern "${scan.pattern}"）的 base 路径 "${scan.base}" 取不到有限数值`);
     }
@@ -418,62 +613,70 @@ function evalScanBinding(
   const terms: ScanTerm[] = [];
   let order = 0;
   for (const source of scan.sources) {
-    for (const concrete of expandWildcard(instanceRoot, splitVarPath(source.path).join("."))) {
-      const text = readTerminal(instanceRoot, declRoot, concrete, "value");
-      if (typeof text !== "string") continue;
+    for (const concrete of expandWildcard(instanceRoot, splitVarPath(source.path).join("."), declRoot, ctx)) {
+      const rawText = readTerminalResolved(instanceRoot, declRoot, concrete, ctx);
+      const texts =
+        typeof rawText === "string"
+          ? [rawText]
+          : Array.isArray(rawText)
+            ? rawText.filter((item): item is string => typeof item === "string")
+            : [];
+      if (texts.length === 0) continue;
       let group: string | undefined;
-      scan.matcher.lastIndex = 0;
-      for (;;) {
-        const match = scan.matcher.exec(text);
-        if (match === null) break;
-        if (match[0] === "") {
-          // 零长匹配：强制推进，防死循环
-          scan.matcher.lastIndex += 1;
-          continue;
-        }
-        const captures = match.groups ?? {};
-        if (captures["stat"] !== scan.target) continue;
-        const op = captures["op"];
-        if (!isScanOperator(op)) continue;
-        const rawValue = captures["value"];
-        // 空 value 组 = 未给出数值，按自然语言忽略（Number("") 会误当 0 贡献）
-        if (rawValue === undefined || rawValue.trim() === "") continue;
-        const value = Number(rawValue);
-        if (!Number.isFinite(value)) continue;
-        const condText = captures["cond"]?.trim();
-        if (condText !== undefined && condText !== "") {
-          let compiled = condCache.get(condText);
-          if (compiled === undefined) {
-            compiled = compileFormula(condText);
-            condCache.set(condText, compiled);
+      for (const text of texts) {
+        scan.matcher.lastIndex = 0;
+        for (;;) {
+          const match = scan.matcher.exec(text);
+          if (match === null) break;
+          if (match[0] === "") {
+            // 零长匹配：强制推进，防死循环
+            scan.matcher.lastIndex += 1;
+            continue;
           }
-          const truth = compiled.evaluate(pathValues);
-          if (truth === 0 || Number.isNaN(truth)) continue;
+          const captures = match.groups ?? {};
+          if (captures["stat"] !== scan.target) continue;
+          const op = captures["op"];
+          if (!isScanOperator(op)) continue;
+          const rawValue = captures["value"];
+          // 空 value 组 = 未给出数值，按自然语言忽略（Number("") 会误当 0 贡献）
+          if (rawValue === undefined || rawValue.trim() === "") continue;
+          const value = Number(rawValue);
+          if (!Number.isFinite(value)) continue;
+          const condText = captures["cond"]?.trim();
+          if (condText !== undefined && condText !== "") {
+            let compiled = condCache.get(condText);
+            if (compiled === undefined) {
+              compiled = compileFormula(condText);
+              condCache.set(condText, compiled);
+            }
+            const truth = compiled.evaluate(pathValues);
+            if (truth === 0 || Number.isNaN(truth)) continue;
+          }
+          group ??= scanGroupOf(source, concrete, instanceRoot, declRoot, ctx);
+          if (op === "+" || op === "-") {
+            const isPercent = captures["percent"] === "%";
+            terms.push({
+              kind: isPercent ? "percent" : "flat",
+              value: op === "-" ? -value : value,
+              group,
+              order: order++,
+            });
+            continue;
+          }
+          // 旧 *// 语法：语义上自动换算为百分比；非正系数拒绝
+          if (op === "/" && value === 0) {
+            throw new Error(
+              `scan 绑定（pattern "${scan.pattern}"，target "${scan.target}"）的除法除数为 0`,
+            );
+          }
+          const factor = op === "*" ? value : 1 / value;
+          if (!Number.isFinite(factor) || factor <= 0) {
+            throw new Error(
+              `scan 绑定（pattern "${scan.pattern}"，target "${scan.target}"）的乘除系数必须为正数`,
+            );
+          }
+          terms.push({ kind: "percent", value: (factor - 1) * 100, group, order: order++ });
         }
-        group ??= scanGroupOf(source, concrete, instanceRoot, declRoot);
-        if (op === "+" || op === "-") {
-          const isPercent = captures["percent"] === "%";
-          terms.push({
-            kind: isPercent ? "percent" : "flat",
-            value: op === "-" ? -value : value,
-            group,
-            order: order++,
-          });
-          continue;
-        }
-        // 旧 *// 语法：语义上自动换算为百分比；非正系数拒绝
-        if (op === "/" && value === 0) {
-          throw new Error(
-            `scan 绑定（pattern "${scan.pattern}"，target "${scan.target}"）的除法除数为 0`,
-          );
-        }
-        const factor = op === "*" ? value : 1 / value;
-        if (!Number.isFinite(factor) || factor <= 0) {
-          throw new Error(
-            `scan 绑定（pattern "${scan.pattern}"，target "${scan.target}"）的乘除系数必须为正数`,
-          );
-        }
-        terms.push({ kind: "percent", value: (factor - 1) * 100, group, order: order++ });
       }
     }
   }
@@ -555,42 +758,83 @@ function enclosingMapKeyOf(declRoot: DeclNode, concretePath: string): string | u
 }
 
 /**
- * 按声明的 formula 求值：expr = 先取齐全部 path 绑定数值（scope.resolve），再逐项算
- * scan 绑定（条件作用域只含 path 绑定值），最后交给编译闭包；union 走算子；
- * get_buffs 只在显式 target 时可直接求值（省略 target 需实例侧路径，见
+ * path 绑定的标量取值：数字须有限，string / boolean 原样，其余类型（列表、null 等）报错。
+ */
+function pathFormulaValue(raw: unknown, key: string, path: string): FormulaValue {
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw)) throw new Error(`从动公式绑定 "${key}"（路径 "${path}"）取不到有限数值`);
+    return raw;
+  }
+  if (typeof raw === "string" || typeof raw === "boolean") return raw;
+  throw new Error(
+    `从动公式绑定 "${key}"（路径 "${path}"）取不到标量值（number / string / boolean）`,
+  );
+}
+
+/**
+ * 从动公式结果按末端声明类型收口：number 须为有限数值；boolean 接受布尔或非 NaN 数值
+ * （数值按 != 0 归真）；string 须为字符串。
+ */
+function coerceDerivedValue(valueType: TerminalDecl["valueType"], raw: FormulaValue): FormulaValue {
+  if (valueType === "number") {
+    if (typeof raw !== "number" || !Number.isFinite(raw)) {
+      throw new Error(`从动 number 末端的公式结果必须是有限数值，实为 ${typeof raw}`);
+    }
+    return raw;
+  }
+  if (valueType === "boolean") {
+    if (typeof raw === "boolean") return raw;
+    if (typeof raw === "number" && !Number.isNaN(raw)) return raw !== 0;
+    throw new Error(`从动 boolean 末端的公式结果必须是布尔或数值，实为 ${typeof raw}`);
+  }
+  if (valueType === "string") {
+    if (typeof raw !== "string") {
+      throw new Error(`从动 string 末端的公式结果必须是字符串，实为 ${typeof raw}`);
+    }
+    return raw;
+  }
+  throw new Error(`从动 expr 公式不支持 ${valueType} 末端`);
+}
+
+/**
+ * 按声明的 formula 求值：expr = 先取齐全部 path 绑定标量（scope.resolve），数值子集
+ * 另作 scan 条件作用域，再逐项算 scan 绑定，最后交给编译闭包并按末端类型收口；
+ * union 走算子；get_buffs 只在显式 target 时可直接求值（省略 target 需实例侧路径，见
  * evalDerivedTarget）。
  */
 export function evalDerived(
   declNode: TerminalDecl,
   instanceRoot: InstanceNode,
   scope: DerivedScope,
+  worldRoot?: unknown,
 ): unknown {
+  const effectiveWorld = worldRoot ?? scope.worldRoot;
   const f = declNode.formula;
   if (f === undefined) {
     throw new Error("evalDerived 要求末端声明带 formula");
   }
   if (f.kind === "expr") {
-    const pathValues: Record<string, number> = {};
+    const pathValues: Record<string, FormulaValue> = {};
+    const numericPathValues: Record<string, number> = {};
     const scans: Array<{ key: string; scan: ScanBinding }> = [];
     for (const [key, bind] of Object.entries(f.binds)) {
       if (bind.kind === "scan") {
         scans.push({ key, scan: bind.scan });
         continue;
       }
-      const v = scope.resolve(bind.path);
-      if (typeof v !== "number" || !Number.isFinite(v)) {
-        throw new Error(`从动公式绑定 "${key}"（路径 "${bind.path}"）取不到有限数值`);
-      }
+      const v = pathFormulaValue(scope.resolve(bind.path), key, bind.path);
       pathValues[key] = v;
+      if (typeof v === "number") numericPathValues[key] = v;
     }
     const scanValues: Record<string, number> = {};
     for (const { key, scan } of scans) {
       if (scope.declRoot === undefined) {
         throw new Error(`scan 绑定 "${key}" 求值需要 scope.declRoot`);
       }
-      scanValues[key] = evalScanBinding(scan, instanceRoot, scope.declRoot, pathValues);
+      scanValues[key] = evalScanBinding(scan, instanceRoot, scope.declRoot, numericPathValues, effectiveWorld);
     }
-    return f.compiled.evaluate({ ...pathValues, ...scanValues });
+    const raw = f.compiled.evaluateValue({ ...pathValues, ...scanValues });
+    return coerceDerivedValue(declNode.valueType, raw);
   }
   if (f.kind === "get_buffs") {
     if (scope.declRoot === undefined) {
@@ -604,12 +848,19 @@ export function evalDerived(
       instanceRoot,
       scope.declRoot,
       {},
+      effectiveWorld,
     );
   }
   if (scope.declRoot === undefined) {
     throw new Error("union 求值需要 scope.declRoot");
   }
-  return unionTerms(instanceRoot, scope.declRoot, f.terms);
+  return unionTerms(
+    instanceRoot,
+    scope.declRoot,
+    f.terms,
+    declNode.valueType === "ability_list" ? "ability" : "tag",
+    effectiveWorld,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -646,23 +897,64 @@ function patternPathOf(declRoot: DeclNode, concretePath: string): string {
  * 普通段实例缺失不截断——从动末端允许有声明无实例，求值时再判定）。characters 根
  * 等 cid 键控记录枚举键，结构化数组枚举数字下标——两种通配语义按实例形状分派。
  */
-function expandWildcard(instanceRoot: unknown, patternPath: string): string[] {
-  let fronts: Array<{ node: unknown; segs: string[] }> = [{ node: instanceRoot, segs: [] }];
+function expandWildcard(
+  instanceRoot: unknown,
+  patternPath: string,
+  declRoot?: DeclNode,
+  ctx?: RefResolveContext,
+): string[] {
+  let fronts: Array<{ node: unknown; segs: string[]; decl: DeclNode | undefined }> = [
+    { node: instanceRoot, segs: [], decl: declRoot },
+  ];
   for (const seg of patternPath.split(".")) {
-    const next: Array<{ node: unknown; segs: string[] }> = [];
+    const next: Array<{ node: unknown; segs: string[]; decl: DeclNode | undefined }> = [];
     for (const f of fronts) {
+      let curNode = f.node;
+      if (ctx !== undefined) {
+        if (isPlainObject(curNode) && !isTerminalInstance(curNode)) {
+          if (typeof curNode["ref"] === "string") {
+            curNode = resolveNodeOverlay(curNode, ctx).resolved;
+          }
+          if (!isNodeEnabled(curNode)) continue;
+          const declActiveWhen =
+            f.decl !== undefined && f.decl.kind !== "terminal" ? f.decl.activeWhen : undefined;
+          if (!isNodeActive(curNode, ctx, declActiveWhen)) continue;
+        } else if (Array.isArray(curNode) && f.decl?.kind === "array") {
+          if (!isNodeActive(curNode, ctx, f.decl.activeWhen)) continue;
+        }
+      } else if (isPlainObject(curNode) && !isTerminalInstance(curNode) && !isNodeEnabled(curNode)) {
+        continue;
+      }
       const container =
-        isPlainObject(f.node) && !isTerminalInstance(f.node)
-          ? (f.node as Record<string, unknown>)
-          : Array.isArray(f.node)
-            ? (f.node as unknown as Record<string, unknown>)
+        isPlainObject(curNode) && !isTerminalInstance(curNode)
+          ? (curNode as Record<string, unknown>)
+          : Array.isArray(curNode)
+            ? (curNode as unknown as Record<string, unknown>)
             : undefined;
       if (seg === "*") {
+        const isArr = Array.isArray(curNode);
         for (const key of Object.keys(container ?? {})) {
-          next.push({ node: (container as Record<string, unknown>)[key], segs: [...f.segs, key] });
+          if (!isArr && INSTANCE_META_KEYS.has(key)) continue;
+          const childDecl =
+            f.decl?.kind === "array" || f.decl?.kind === "map"
+              ? f.decl.element
+              : f.decl?.kind === "container"
+                ? f.decl.children[key]
+                : undefined;
+          next.push({
+            node: (container as Record<string, unknown>)[key],
+            segs: [...f.segs, key],
+            decl: childDecl,
+          });
         }
       } else {
-        next.push({ node: container?.[seg], segs: [...f.segs, seg] });
+        const childDecl =
+          f.decl?.kind === "array" || f.decl?.kind === "map"
+            ? f.decl.element
+            : f.decl?.kind === "container"
+              ? f.decl.children[seg]
+              : undefined;
+        next.push({ node: container?.[seg], segs: [...f.segs, seg], decl: childDecl });
       }
     }
     fronts = next;
@@ -670,32 +962,65 @@ function expandWildcard(instanceRoot: unknown, patternPath: string): string[] {
   return fronts.map((f) => f.segs.join("."));
 }
 
-/** 按声明树下行收集实例携带的 formula（实例侧具体路径；声明外实例不感知）。 */
+/** 根声明是否为角色根（attachtags/has_tag 两个保留末端是角色根的必备声明）。 */
+function rootAllowsSys(declRoot: DeclNode): boolean {
+  if (declRoot.kind !== "container") return false;
+  return Object.hasOwn(declRoot.children, "attachtags") && Object.hasOwn(declRoot.children, "has_tag");
+}
+
+/**
+ * 按声明树下行收集实例携带的 formula（实例侧具体路径；声明外实例不感知）。实例树节点
+ * 只存 JSON 纯净的原始声明；这里按同根声明现场编译（与模板声明同一套闭包/路径校验），
+ * 编译产物只进求值计划，不回写实例。
+ */
 function collectInstanceFormulas(
+  declRoot: DeclNode,
   decl: DeclNode,
   inst: unknown,
   path: string,
+  allowSys: boolean,
   out: Array<{ path: string; formula: FormulaDecl }>,
+  ctx?: RefResolveContext,
 ): void {
   if (decl.kind === "terminal") {
-    if (isTerminalInstance(inst) && inst.formula !== undefined) out.push({ path, formula: inst.formula });
+    if (isTerminalInstance(inst) && inst.formula !== undefined) {
+      out.push({
+        path,
+        formula: validateFormulaSpec(
+          inst.formula,
+          decl.valueType,
+          declRoot,
+          path === "" ? "<根>" : path,
+          allowSys,
+        ),
+      });
+    }
     return;
   }
   if (decl.kind === "array") {
     if (!Array.isArray(inst)) return;
-    inst.forEach((el, i) => collectInstanceFormulas(decl.element, el, `${path}.${i}`, out));
+    if (ctx !== undefined && !isNodeActive(inst, ctx, decl.activeWhen)) return;
+    inst.forEach((el, i) => collectInstanceFormulas(declRoot, decl.element, el, `${path}.${i}`, allowSys, out, ctx));
     return;
   }
+  let effectiveInst = inst;
+  if (ctx !== undefined && isPlainObject(inst) && !isTerminalInstance(inst)) {
+    if (typeof inst["ref"] === "string") {
+      effectiveInst = resolveNodeOverlay(inst, ctx).resolved;
+    }
+    if (!isNodeActive(effectiveInst, ctx, decl.activeWhen)) return;
+  }
   if (decl.kind === "map") {
-    if (!isPlainObject(inst) || isTerminalInstance(inst)) return;
-    for (const [key, element] of Object.entries(inst)) {
-      collectInstanceFormulas(decl.element, element, path === "" ? key : `${path}.${key}`, out);
+    if (!isPlainObject(effectiveInst) || isTerminalInstance(effectiveInst)) return;
+    for (const [key, element] of Object.entries(effectiveInst)) {
+      if (INSTANCE_META_KEYS.has(key)) continue;
+      collectInstanceFormulas(declRoot, decl.element, element, path === "" ? key : `${path}.${key}`, allowSys, out, ctx);
     }
     return;
   }
-  if (!isPlainObject(inst) || isTerminalInstance(inst)) return;
+  if (!isPlainObject(effectiveInst) || isTerminalInstance(effectiveInst)) return;
   for (const [key, child] of Object.entries(decl.children)) {
-    collectInstanceFormulas(child, inst[key], path === "" ? key : `${path}.${key}`, out);
+    collectInstanceFormulas(declRoot, child, effectiveInst[key], path === "" ? key : `${path}.${key}`, allowSys, out, ctx);
   }
 }
 
@@ -708,7 +1033,7 @@ function mountPrefixOf(patternPath: string): string {
 
 /**
  * 数组/映射元素结构内的 formula 改写到挂载路径基准：expr 的 binds / scan 的 source+base
- * 与 union 的 attach paths 补前缀（sys 项原样）；get_buffs 只给 base 补前缀，sources
+ * 与 union 的 attach/ban paths 补前缀（sys 项原样）；get_buffs 只给 base 补前缀，sources
  * 保持属主根路径不变。"*" 段求值时替换为元素下标/动态键。
  */
 function rebaseFormula(f: FormulaDecl, mount: string): FormulaDecl {
@@ -733,9 +1058,11 @@ function rebaseFormula(f: FormulaDecl, mount: string): FormulaDecl {
   if (f.kind === "union") {
     return {
       kind: "union",
-      terms: f.terms.map((t): UnionTermDecl =>
-        t.kind === "attach" ? { kind: "attach", paths: t.paths.map((p) => `${mount}.${p}`) } : t,
-      ),
+      terms: f.terms.map((t): UnionTermDecl => {
+        if (t.kind === "attach") return { kind: "attach", paths: t.paths.map((p) => `${mount}.${p}`) };
+        if (t.kind === "ban") return { kind: "ban", paths: t.paths.map((p) => `${mount}.${p}`) };
+        return t;
+      }),
     };
   }
   return { kind: "get_buffs", buffs: { ...f.buffs, base: `${mount}.${f.buffs.base}` } };
@@ -745,15 +1072,22 @@ function rebaseFormula(f: FormulaDecl, mount: string): FormulaDecl {
  * 根级从动计划（写时级联用）：模板声明 formula ∪ 实例携带 formula（实例覆盖同路径
  * 模板声明），依赖图拓扑排序（成环 = 抛错）后把 "*" 通配段按实例树枚举为元素下标。
  * 输出 = 按求值顺序排列的实例侧求值目标。数组元素结构内的 formula 的依赖以元素
- * 结构根为基准，并入计划时按挂载路径补齐前缀。
+ * 结构根为基准，并入计划时按挂载路径补齐前缀。实例携带的 formula 按同根声明现场编译
+ * （allowSys 缺省按根形态推断：角色根放行 union sys 项，world 根一律拒）。
  */
-export function buildRootDerivedPlan(declRoot: DeclNode, instanceRoot: InstanceNode): DerivedTarget[] {
+export function buildRootDerivedPlan(
+  declRoot: DeclNode,
+  instanceRoot: InstanceNode,
+  allowSys: boolean = rootAllowsSys(declRoot),
+  worldRoot?: unknown,
+): DerivedTarget[] {
+  const ctx: RefResolveContext = { ownerRoot: instanceRoot, worldRoot };
   const tplDerived: Array<{ path: string; decl: TerminalDecl }> = [];
   collectDerived(declRoot, "", tplDerived);
   const tplPaths = new Set(tplDerived.map((d) => d.path));
 
   const instFormulas: Array<{ path: string; formula: FormulaDecl }> = [];
-  collectInstanceFormulas(declRoot, instanceRoot, "", instFormulas);
+  collectInstanceFormulas(declRoot, declRoot, instanceRoot, "", allowSys, instFormulas, ctx);
 
   const nodes: PlanNode[] = [];
   const tplFormulaByPath = new Map<string, FormulaDecl>();
@@ -777,11 +1111,24 @@ export function buildRootDerivedPlan(declRoot: DeclNode, instanceRoot: InstanceN
       targets.push({ path: node.path, formula: instFormulaByPath.get(node.path)! });
       continue;
     }
-    for (const concrete of expandWildcard(instanceRoot, node.path)) {
+    for (const concrete of expandWildcard(instanceRoot, node.path, declRoot, ctx)) {
       targets.push({ path: concrete, formula: instFormulaByPath.get(concrete) ?? tplFormula });
     }
   }
   return targets;
+}
+
+/**
+ * 实例侧路径的真实末端类型：按声明树下行取 terminal 的 valueType，
+ * 不可解析 / 非末端（理论上不出现）= 兜底 number。
+ */
+function derivedValueTypeOf(declRoot: DeclNode, path: string): TerminalDecl["valueType"] {
+  try {
+    const decl = resolveDeclPath(declRoot, path);
+    return decl.kind === "terminal" ? decl.valueType : "number";
+  } catch {
+    return "number";
+  }
 }
 
 /**
@@ -790,13 +1137,16 @@ export function buildRootDerivedPlan(declRoot: DeclNode, instanceRoot: InstanceN
  * （取不到值）= 返回 undefined（跳过重算，保持现值，不报错），scan 的 source 缺实例 =
  * 该路径无文本；union = 内置算子（attach 子树缺失按空集；sys 项直接从投影实例取属主
  * 系统字段）；get_buffs 的 base 无实例同 expr 的跳过口径，省略 target 时按实例侧路径
- * 取最近外层 map 的键名。
+ * 取最近外层 map 的键名。expr 结果按实例侧路径的真实末端类型收口（number / string /
+ * boolean）。
  */
 export function evalDerivedTarget(
   target: DerivedTarget,
   declRoot: DeclNode,
   instanceRoot: InstanceNode,
+  worldRoot?: unknown,
 ): unknown {
+  const ctx: RefResolveContext = { ownerRoot: instanceRoot, worldRoot };
   const segs = target.path.split(".");
   const subst = (p: string): string =>
     p
@@ -809,13 +1159,13 @@ export function evalDerivedTarget(
     for (const [key, bind] of Object.entries(f.binds)) {
       if (bind.kind === "path") {
         const path = subst(bind.path);
-        if (readTerminal(instanceRoot, declRoot, path, "value") === undefined) return undefined;
+        if (readTerminalResolved(instanceRoot, declRoot, path, ctx) === undefined) return undefined;
         binds[key] = { kind: "path", path };
         continue;
       }
       const base = subst(bind.scan.base);
       // count 不依赖 base 实例；sum 的 base 无实例 = 跳过重算（保持现值）
-      if (bind.scan.op === "sum" && readTerminal(instanceRoot, declRoot, base, "value") === undefined) {
+      if (bind.scan.op === "sum" && readTerminalResolved(instanceRoot, declRoot, base, ctx) === undefined) {
         return undefined;
       }
       binds[key] = {
@@ -827,34 +1177,46 @@ export function evalDerivedTarget(
         },
       };
     }
-    const decl: TerminalDecl = { kind: "terminal", valueType: "number", formula: { ...f, binds } };
-    return evalDerived(decl, instanceRoot, {
-      resolve: (p) => readTerminal(instanceRoot, declRoot, p, "value"),
-      declRoot,
-    });
+    const decl: TerminalDecl = {
+      kind: "terminal",
+      valueType: derivedValueTypeOf(declRoot, target.path),
+      formula: { ...f, binds },
+    };
+    return evalDerived(
+      decl,
+      instanceRoot,
+      {
+        resolve: (p) => readTerminalResolved(instanceRoot, declRoot, p, ctx),
+        declRoot,
+        worldRoot,
+      },
+      worldRoot,
+    );
   }
   if (f.kind === "get_buffs") {
     const base = subst(f.buffs.base);
     // base 有声明无实例 = 跳过重算（与 scan 的 sum 口径一致）
-    if (readTerminal(instanceRoot, declRoot, base, "value") === undefined) return undefined;
+    if (readTerminalResolved(instanceRoot, declRoot, base, ctx) === undefined) return undefined;
     const resolvedTarget = f.buffs.target ?? enclosingMapKeyOf(declRoot, target.path);
     if (resolvedTarget === undefined) {
       throw new Error(`get_buffs 省略 target 时只能声明在 map 元素结构内（${target.path}）`);
     }
     // sources 固定按属主根解析，不做实例路径替换
-    return evalScanBinding(getBuffsScan(f.buffs, resolvedTarget, base), instanceRoot, declRoot, {});
+    return evalScanBinding(getBuffsScan(f.buffs, resolvedTarget, base), instanceRoot, declRoot, {}, worldRoot);
   }
   const decl: TerminalDecl = {
     kind: "terminal",
-    valueType: "string_list",
+    valueType: derivedValueTypeOf(declRoot, target.path),
     formula: {
       kind: "union",
-      terms: f.terms.map((t): UnionTermDecl =>
-        t.kind === "attach" ? { kind: "attach", paths: t.paths.map(subst) } : t,
-      ),
+      terms: f.terms.map((t): UnionTermDecl => {
+        if (t.kind === "attach") return { kind: "attach", paths: t.paths.map(subst) };
+        if (t.kind === "ban") return { kind: "ban", paths: t.paths.map(subst) };
+        return t;
+      }),
     },
   };
-  return evalDerived(decl, instanceRoot, { resolve: () => undefined, declRoot });
+  return evalDerived(decl, instanceRoot, { resolve: () => undefined, declRoot, worldRoot }, worldRoot);
 }
 
 /**
@@ -871,7 +1233,9 @@ export function targetsUseTimeDependencies(targets: readonly DerivedTarget[]): b
   };
   const formulaUsesTime = (f: FormulaDecl): boolean => {
     if (f.kind === "union") {
-      return f.terms.some((t) => t.kind === "attach" && t.paths.some(pathUsesTime));
+      return f.terms.some(
+        (t) => (t.kind === "attach" || t.kind === "ban") && t.paths.some(pathUsesTime),
+      );
     }
     if (f.kind === "get_buffs") {
       return f.buffs.sources.some(sourceUsesTime) || pathUsesTime(f.buffs.base);

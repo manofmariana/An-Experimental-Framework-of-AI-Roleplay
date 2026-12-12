@@ -27,5 +27,110 @@
       ],
       "notice": "{actor} 攻击了 {target}"
     }
-  ]
+  ],
+  "calendars": [
+      {
+        "name": "标准历",
+        "T": [
+          {
+            "name": "年",
+            "text": {
+              "value": "",
+              "tags": [],
+              "formula": {
+                "expr": "floor(clock / 518400) + \"\"",
+                "binds": {
+                  "clock": "time.clock"
+                }
+              }
+            }
+          },
+          {
+            "name": "月",
+            "text": {
+              "value": "",
+              "tags": [],
+              "formula": {
+                "expr": "(floor(mod(clock, 518400) / 43200) + 1) + \"\"",
+                "binds": {
+                  "clock": "time.clock"
+                }
+              }
+            }
+          },
+          {
+            "name": "日",
+            "text": {
+              "value": "",
+              "tags": [],
+              "formula": {
+                "expr": "(floor(mod(clock, 43200) / 1440) + 1) + \"\"",
+                "binds": {
+                  "clock": "time.clock"
+                }
+              }
+            }
+          },
+          {
+            "name": "时",
+            "text": {
+              "value": "",
+              "tags": [],
+              "formula": {
+                "expr": "floor(mod(clock, 1440) / 60) + \"\"",
+                "binds": {
+                  "clock": "time.clock"
+                }
+              }
+            }
+          },
+          {
+            "name": "分",
+            "text": {
+              "value": "",
+              "tags": [],
+              "formula": {
+                "expr": "mod(clock, 60) + \"\"",
+                "binds": {
+                  "clock": "time.clock"
+                }
+              }
+            }
+          },
+          {
+            "name": "时段",
+            "text": {
+              "value": "",
+              "tags": [],
+              "formula": {
+                "expr": "match(floor(mod(clock, 1440) / 60) >= 6 && floor(mod(clock, 1440) / 60) < 18, \"白天\", \"夜晚\")",
+                "binds": {
+                  "clock": "time.clock"
+                }
+              }
+            }
+          }
+        ],
+        "format": {
+          "value": "",
+          "tags": [],
+          "formula": {
+            "expr": "floor(clock / 518400) + \"年\" + (floor(mod(clock, 518400) / 43200) + 1) + \"月\" + (floor(mod(clock, 43200) / 1440) + 1) + \"日·\" + match(floor(mod(clock, 1440) / 60) >= 6 && floor(mod(clock, 1440) / 60) < 18, \"白天\", \"夜晚\")",
+            "binds": {
+              "clock": "time.clock"
+            }
+          }
+        },
+        "period": {
+          "value": "",
+          "tags": [],
+          "formula": {
+            "expr": "match(floor(mod(clock, 1440) / 60) >= 6 && floor(mod(clock, 1440) / 60) < 18, \"白天\", \"夜晚\")",
+            "binds": {
+              "clock": "time.clock"
+            }
+          }
+        }
+      }
+    ]
 }

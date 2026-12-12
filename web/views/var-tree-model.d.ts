@@ -4,9 +4,18 @@
 
 export const WORLD_SCOPE: "world";
 export const VALUE_TYPES: readonly string[];
-export type ValueType = "number" | "string" | "boolean" | "string_list" | "tag_list";
+export type ValueType =
+  | "number"
+  | "string"
+  | "boolean"
+  | "number_list"
+  | "string_list"
+  | "tag_list"
+  | "tag_content_list"
+  | "tag_object_list"
+  | "ability_list";
 
-/** 单条内容侧 TAG 挂载：{TAG 名, 等级 1-7}（末端外壳 tags；对象侧池为 string[] 纯名集合）。 */
+/** 单条内容侧 TAG 挂载：{TAG 名, 等级 1-19}（对象侧池为 string[] 纯名集合；20 级系统全知独占不可挂载）。 */
 export interface TagMount {
   name: string;
   level: number;
@@ -51,6 +60,10 @@ export interface TerminalNode extends NodeBase {
   hasInstance: boolean;
   value: unknown;
   tags: TagMount[];
+  /** 本节点负向移除条目（隐藏槽 detags）。 */
+  detags: TagMount[];
+  /** 本节点可编辑 tags / detags（数组本体不可挂载）。 */
+  tagsMountable: boolean;
   /** 附加来源 tags（vars-tags 读取期合并的只读展示，与实例 tags 按名去重；绝不写回工作副本/保存载荷）。 */
   attachTags: TagMount[];
   derived: boolean;
@@ -66,20 +79,34 @@ export interface TerminalNode extends NodeBase {
 export interface ContainerNode extends NodeBase {
   kind: "container";
   children: VarTreeNode[];
+  /** 本节点隐藏槽正向 tags（普通容器 / 字典条目）。 */
+  tags: TagMount[];
+  /** 本节点隐藏槽负向 detags。 */
+  detags: TagMount[];
+  tagsMountable: boolean;
 }
 
 /** 结构化数组节点：children = 各元素（elementType = 引用类型名；null = 内联元素结构；框架数组 relations 同为数组）。 */
+/** 结构化数组节点：canAddElement = 可新增元素（程序维护的数组为 false）。 */
 export interface ArrayNode extends NodeBase {
   kind: "array";
   elementType: string | null;
   children: VarTreeNode[];
+  canAddElement: boolean;
+  tags: TagMount[];
+  detags: TagMount[];
+  /** 数组本体不挂载（JSON 数组无法持久化隐藏键）。 */
+  tagsMountable: boolean;
 }
 
-/** 数组元素节点：canRemoveElement = 可删元素（只动实例不动模板；元素自身无 tags 挂载位）。 */
+/** 数组元素节点：canRemoveElement = 可删元素（只动实例不动模板；元素自身无 tags 挂载位；程序维护的数组为 false）。 */
 export interface ArrayElementNode extends NodeBase {
   kind: "arrayElement";
   children: VarTreeNode[];
   canRemoveElement: boolean;
+  tags: TagMount[];
+  detags: TagMount[];
+  tagsMountable: boolean;
 }
 
 /** 实例侧未声明键只读呈现（正常态不存在；不静默隐藏数据）。 */
@@ -97,6 +124,10 @@ export type VarTreeNode =
 
 export interface VarTreeView {
   scope?: string;
+  /** 根级隐藏槽正向 tags。 */
+  tags: TagMount[];
+  /** 根级隐藏槽负向 detags。 */
+  detags: TagMount[];
   children: VarTreeNode[];
 }
 
@@ -111,6 +142,10 @@ export interface VarTreeModel {
   buildTree(scope: string): VarTreeView;
   writeTerminalValue(scope: string, path: string, value: unknown): void;
   writeTerminalTags(scope: string, path: string, tagList: TagMount[]): void;
+  /** 全类型实例节点正向 tags 编辑（path = "" 写根级隐藏槽；空表删除该键保持稀疏）。 */
+  setNodeTags(scope: string, path: string, tags: TagMount[]): void;
+  /** 全类型实例节点负向 detags 编辑（与 setNodeTags 对称；空表删除该键保持稀疏）。 */
+  setNodeDetags(scope: string, path: string, detags: TagMount[]): void;
   addRelationEntry(scope: string, cid: string): void;
   addArrayElement(scope: string, arrayPath: string): void;
   removeArrayElement(scope: string, arrayPath: string, index: number): void;

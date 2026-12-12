@@ -23,6 +23,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 interface Rule {
   from: string;
   forbid: string[];
+  /** forbid 的精确反向放行（同层互引等）：命中即不判违规，但仍继续深入其依赖。 */
+  except?: string[];
   reason: string;
 }
 
@@ -80,7 +82,8 @@ const RULES: Rule[] = [
   {
     from: "src/shared/",
     forbid: ["src/"],
-    reason: "shared 是跨层基础工具（safeSegment 等），不依赖 src 内任何模块",
+    except: ["src/shared/"],
+    reason: "shared 是跨层基础工具（safeSegment / dice / formula）：只允许同层文件互引，不依赖 src 其它模块（含传递依赖）",
   },
   {
     from: "src/contracts/",
@@ -233,7 +236,8 @@ function checkForbidden(graph: Map<string, Edge[]>): Violation[] {
         const current = chain[chain.length - 1]!;
         for (const edge of graph.get(current) ?? []) {
           if (exceptionKeys.has(`${current} -> ${edge.to}`)) continue; // 例外：放行且不再深入
-          if (rule.forbid.some((p) => matchesPattern(p, edge.to))) {
+          const excepted = (rule.except ?? []).some((p) => matchesPattern(p, edge.to));
+          if (!excepted && rule.forbid.some((p) => matchesPattern(p, edge.to))) {
             violations.push({ rule, source: file, path: [...chain, edge.to] });
             continue;
           }

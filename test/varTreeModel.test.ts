@@ -2,18 +2,21 @@
  * web/views/var-tree-model.js 单元测试（unit 层）：
  * 纯逻辑数据核心，零 DOM 零网络。只做实例状态编辑（结构编辑已迁世界页 var-decl-model，
  * 见 test/varDeclModel.test.ts）。覆盖：
- * - 视图模型：世界树滤 time 程序分支、实例简写读出、未声明键 unknown 呈现；
- * - 角色树 = 框架声明（注入自 GET /api/framework）+ 作者模板合并后的单树，末端值直接
- *   读外壳（框架字段与作者变量同树，无 typed 投影、无 vars 层、无侧车）；框架字段里的
- *   身份字段 {cid, isPlayer} 与调度字段 {acted, action_used, group, channel, timer,
- *   appearance} 同为仅程序字段，一律只读；
+ * - 视图模型：世界树 = 框架 time + 作者子树（系统末端照常呈现、只读）、实例简写
+ *   读出、未声明键 unknown 呈现；
+ * - 角色树 = 框架声明（注入自 GET /api/framework）与作者模板深合并后的单树，末端值
+ *   直接读外壳（框架字段与作者变量同树，无 typed 投影、无 vars 层、无侧车）；框架字段
+ *   里的身份字段 {cid, isPlayer} 与调度字段 {acted, action_used, group, channel,
+ *   timer, appearance} 同为仅程序字段，一律只读；
  * - 仅程序字段：值恒只读（徽记与提示），任何写调用拒写；自由字段照常可编；
- *   world.time 恒拒写；从动末端恒拒写；
+ *   world.time.clock 恒拒写，作者在 time 下新增的分叉与 world.calendars 照常可编；
+ *   从动末端恒拒写；
  * - 结构化数组：可折叠分支、元素增删（按元素结构物化空元素/按下标摘除）、元素内
  *   字段经 `键[下标]` 路径写值（嵌套数组递归）；
- * - 末端写值：直接落实例树外壳（omniscience 钳制 0-6、level 子字段、initiative 子字段/
- *   容器整体写入、relations 元素字段、long_term_memory）；world.time 恒拒写；
- * - 外壳 tags：全部末端可编（唯一 TAG 存储，无侧车）——框架末端与作者末端同口径；
+ * - 末端写值：直接落实例树外壳（omniscience 钳制 0-19、level 子字段、initiative 子字段/
+ *   容器整体写入、relations 元素字段、long_term_memory）；world.time.clock 恒拒写；
+ * - 隐藏 TAG 槽：角色根/世界根/容器/数组元素/字典条目/末端全部可编（tags 与 detags，
+ *   等级 1-19）——框架末端与作者末端同口径；数组本体不挂载；
  * - 从动判定：声明带 formula / 实例外壳带 formula 均只读且出结构化 formula 只读标注
  *   （含 scan 绑定的公式视图带 hasScan 标记）；
  * - 作者末端写值：外壳改写 / 无实例物化 / 简写物化 / 从动拒写 / valueType 校验；
@@ -48,14 +51,11 @@ const FRAMEWORK = {
   character: {
     cid: "string",
     name: "string",
-    gender: "string",
-    age: "string",
-    personality: "string",
     reaction: "number",
     level: { children: { current: "number", upgraded: "number" } },
     bonus: "number",
     omniscience: "number",
-    location: { children: { name: "string", level: "number" } },
+    location: { children: { name: "string" } },
     initiative: {
       children: {
         value: { valueType: "number", nullable: true, required: true },
@@ -64,6 +64,7 @@ const FRAMEWORK = {
     },
     relations: { array: { children: { cid: "string", name: "string", impression: "string" } }, required: true },
     long_term_memory: "string_list",
+    tools: { array: { children: { name: "string", methods: "string_list", list: "string_list" } } },
     acted: "boolean",
     action_used: "boolean",
     group: "number",
@@ -75,12 +76,7 @@ const FRAMEWORK = {
   world: {
     time: {
       children: {
-        y: "number",
-        m: "number",
-        d: "number",
-        h: "number",
-        min: "number",
-        periods: { array: { children: { key: "string", from: "number", to: "number" } } },
+        clock: { valueType: "number", required: true },
       },
     },
   },
@@ -96,7 +92,6 @@ const FRAMEWORK = {
       omniscience: { presence: "required", write: "free" },
       location: { presence: "required", write: "free" },
       "location.name": { presence: "required", write: "free" },
-      "location.level": { presence: "required", write: "free" },
       initiative: { presence: "required", write: "free" },
       "initiative.value": { presence: "required", write: "free" },
       "initiative.group": { presence: "required", write: "free" },
@@ -111,12 +106,7 @@ const FRAMEWORK = {
     },
     world: {
       time: { presence: "required", write: "program" },
-      "time.y": { presence: "required", write: "program" },
-      "time.m": { presence: "required", write: "program" },
-      "time.d": { presence: "required", write: "program" },
-      "time.h": { presence: "required", write: "program" },
-      "time.min": { presence: "required", write: "program" },
-      "time.periods": { presence: "required", write: "program" },
+      "time.clock": { presence: "required", write: "program" },
     },
   },
 };
@@ -129,6 +119,7 @@ function frameworkTree(overrides: Record<string, unknown> = {}): Record<string, 
     gender: shell("女"),
     age: shell("20"),
     personality: shell("谨慎。"),
+    tools: [],
     reaction: shell(3),
     level: { current: shell(2), upgraded: shell(1) },
     bonus: shell(4),
@@ -162,11 +153,16 @@ function makeWorking() {
     character: {
       children: {
         attachtags: "string_list",
-        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
         mood: "string",
         str: "number",
         double_str: { valueType: "number", formula: { expr: "str * 2", binds: { str: "str" } } },
         gear: { array: { type: "item" } },
+        // 已移出系统末端的作者档案字段（作者模板自行声明，稀疏挂在系统沿途节点下）
+        location: { children: { level: "number" } },
+        gender: "string",
+        age: "string",
+        personality: "string",
       },
     },
     types: {
@@ -182,7 +178,7 @@ function makeWorking() {
       varsTags: { world: {}, character: {} },
     },
     world: {
-      time: { y: shell(1), m: shell(1), d: shell(1), h: shell(0), min: shell(0), periods: [] }, // 程序分支（编辑器不呈现）
+      time: { clock: shell(1440) }, // 程序分支（编辑器不呈现）
       hp: 5, // 简写末端
       luck: { value: 7, tags: [], formula: { expr: "1 + 1" } }, // 实例携带 formula → 从动
       loc: { name: "酒馆" }, // items 无实例
@@ -248,11 +244,17 @@ function charTree(w: Working, cid = "C1001"): Record<string, any> {
 // ---------------------------------------------------------------------------
 
 describe("var-tree-model：视图模型", () => {
-  it("世界树滤掉 time 程序分支；简写末端读出值；结构化数组展开元素", () => {
+  it("世界树 = 框架 time + 作者子树；系统末端只读、简写末端读出值、结构化数组展开元素", () => {
     const m = modelOf(makeWorking());
     const tree = m.buildTree("world");
     const keys = tree.children.map((n) => n.key);
-    assert.deepEqual(keys, ["hp", "luck", "pool", "loc", "bag"]); // time 程序分支不显示
+    assert.deepEqual(keys, ["time", "hp", "luck", "pool", "loc", "bag"]);
+
+    // 框架 time：系统沿途容器照常呈现；其系统末端只读
+    const time = childAt(tree, "time") as ContainerNode;
+    assert.equal(time.kind, "container");
+    assert.equal(terminalOf(time, "clock").system, true);
+    assert.match(terminalOf(time, "clock").systemHint!, /仅程序/);
 
     const hp = terminalOf(tree, "hp");
     assert.equal(hp.valueType, "number");
@@ -299,11 +301,13 @@ describe("var-tree-model：视图模型", () => {
     assert.equal(dbl.derived, true);
     assert.deepEqual(dbl.formula, { kind: "expr", expr: "str * 2", binds: { str: "str" }, hasScan: false });
 
-    const tags = terminalOf(char, "tags"); // union 从动
-    assert.equal(tags.derived, true);
-    assert.deepEqual(tags.formula, {
+    const hasTag = terminalOf(char, "has_tag"); // union 从动
+    assert.equal(hasTag.valueType, "tag_object_list");
+    assert.equal(hasTag.derived, true);
+    assert.deepEqual(hasTag.formula, {
       kind: "union",
       paths: [],
+      bans: [],
       sys: { cid: false, location: false, channel: false },
       hasAttach: true,
     });
@@ -336,10 +340,11 @@ describe("var-tree-model：视图模型", () => {
     const tree = m.buildTree("C1001");
     const keys = tree.children.map((n) => n.key);
     assert.deepEqual(keys, [
-      "cid", "name", "gender", "age", "personality", "reaction", "level", "bonus", "omniscience",
-      "location", "initiative", "relations", "long_term_memory",
+      "cid", "name", "reaction", "level", "bonus", "omniscience",
+      "location", "initiative", "relations", "long_term_memory", "tools",
       "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance",
-      "attachtags", "tags", "mood", "str", "double_str", "gear",
+      "attachtags", "has_tag", "mood", "str", "double_str", "gear",
+      "gender", "age", "personality",
     ]);
 
     // 框架末端 = 标准末端节点（值直接读外壳）
@@ -361,11 +366,18 @@ describe("var-tree-model：视图模型", () => {
       assert.equal(terminalOf(tree, key).system, false, key);
     }
 
-    // location / initiative = 普通容器（initiative 两末端值 null，容器恒存在）
+    // 已移出系统末端的作者档案字段：普通作者末端（可编、无「仅程序」徽记）
+    for (const key of ["gender", "age", "personality"]) {
+      assert.equal(terminalOf(tree, key).system, false, key);
+      assert.equal(terminalOf(tree, key).hasInstance, true, key);
+    }
+
+    // location = 系统沿途容器（name 为系统末端），level 为作者在沿途路径下的分叉
     const location = childAt(tree, "location") as ContainerNode;
     assert.equal(location.kind, "container");
     assert.equal(terminalOf(location, "name").value, "酒馆");
     assert.equal(terminalOf(location, "level").value, 2);
+    assert.equal(terminalOf(location, "level").system, false, "location.level 已移出系统末端");
     const initiative = childAt(tree, "initiative") as ContainerNode;
     assert.equal(initiative.kind, "container");
     assert.deepEqual(initiative.children.map((c) => (c as TerminalNode).value), [null, null]);
@@ -414,7 +426,7 @@ describe("var-tree-model：视图模型", () => {
 // ---------------------------------------------------------------------------
 
 describe("var-tree-model：框架末端写值", () => {
-  it("string/number/string_list 框架末端写值；omniscience 钳制 0-6", () => {
+  it("string/number/string_list 框架末端写值；omniscience 钳制 0-19", () => {
     const w = makeWorking();
     const m = modelOf(w);
     m.writeTerminalValue("C1001", "name", "新名");
@@ -424,8 +436,8 @@ describe("var-tree-model：框架末端写值", () => {
     m.writeTerminalValue("C1001", "long_term_memory", ["甲一", "乙二"]);
     assert.deepEqual(charTree(w)["long_term_memory"].value, ["甲一", "乙二"]);
 
-    m.writeTerminalValue("C1001", "omniscience", 9);
-    assert.equal(charTree(w)["omniscience"].value, 6); // 上钳
+    m.writeTerminalValue("C1001", "omniscience", 99);
+    assert.equal(charTree(w)["omniscience"].value, 19); // 上钳（20 级为系统全知独占层）
     m.writeTerminalValue("C1001", "omniscience", -3);
     assert.equal(charTree(w)["omniscience"].value, 0); // 下钳
   });
@@ -460,7 +472,7 @@ describe("var-tree-model：框架末端写值", () => {
     assert.throws(() => m.writeTerminalValue("C1001", "nosuch", 1), /不是已声明的末端/);
     assert.throws(() => m.writeTerminalValue("world", "name", "x"), /不是已声明的末端/);
     // world.time 整棵子树 = 仅程序（直编不可写，模型层同样拒）
-    assert.throws(() => m.writeTerminalValue("world", "time.h", 5), /只读/);
+    assert.throws(() => m.writeTerminalValue("world", "time.clock", 5), /只读/);
     assert.throws(() => m.writeTerminalValue("world", "time", { y: 1 }), /只读/);
   });
 
@@ -521,9 +533,48 @@ describe("var-tree-model：仅程序字段恒只读、自由字段可写", () =>
       assert.match(node.systemHint!, /仅程序/, key);
       assert.throws(() => m.writeTerminalValue("C1001", key, value), /只读/, key);
     }
-    // world.time 程序分支不呈现，写路径同样拒写
-    assert.equal(m.buildTree("world").children.some((n) => n.key === "time"), false);
-    assert.throws(() => m.writeTerminalValue("world", "time.h", 1), /只读/);
+    // world.time 整容器与系统末端一律只读
+    const time = childAt(m.buildTree("world"), "time") as ContainerNode;
+    assert.equal(terminalOf(time, "clock").system, true);
+    assert.throws(() => m.writeTerminalValue("world", "time.clock", 1), /只读/);
+    assert.throws(() => m.writeTerminalValue("world", "time", { clock: 1 }), /只读/);
+  });
+
+  it("world.time 下作者扩展字段可直编（season），系统末端仍拒写", () => {
+    const w = makeWorking();
+    (w.sys.varsTemplate as any).world.children.time = { children: { season: "string" } };
+    (w.world as any).time.season = shell("夏");
+    const m = modelOf(w);
+    const time = childAt(m.buildTree("world"), "time") as ContainerNode;
+    assert.equal(terminalOf(time, "season").system, false, "作者分叉不继承 time 的仅程序标记");
+    assert.equal(terminalOf(time, "clock").system, true);
+    m.writeTerminalValue("world", "time.season", "秋");
+    assert.equal((w.world as any).time.season.value, "秋");
+    assert.throws(() => m.writeTerminalValue("world", "time.clock", 2), /只读/);
+    assert.throws(() => m.writeTerminalValue("world", "time", { season: "冬" }), /只读/);
+  });
+
+  it("world.calendars 是作者结构化数组：自由可编（含元素内字段）", () => {
+    const w = makeWorking();
+    (w.sys.varsTemplate as any).world.children.calendars = {
+      array: { children: { name: "string", T: { array: { children: { name: "string", value: "string" } } } } },
+    };
+    (w.world as any).calendars = [
+      { name: shell("安历"), T: [{ name: shell("年"), value: shell("12") }] },
+    ];
+    const m = modelOf(w);
+    const calendars = childAt(m.buildTree("world"), "calendars") as ArrayNode;
+    assert.equal(calendars.canAddElement, true, "作者数组开放元素增删");
+    const element = calendars.children[0] as ArrayElementNode;
+    assert.equal(terminalOf(element, "name").value, "安历");
+    m.writeTerminalValue("world", "calendars[0].name", "公约历");
+    assert.equal((w.world as any).calendars[0].name.value, "公约历");
+    m.writeTerminalValue("world", "calendars[0].T[0].value", "99");
+    assert.equal((w.world as any).calendars[0].T[0].value.value, "99");
+    m.addArrayElement("world", "calendars");
+    assert.equal((w.world as any).calendars.length, 2);
+    m.removeArrayElement("world", "calendars", 1);
+    assert.equal((w.world as any).calendars.length, 1);
   });
 
   it("自由字段与作者变量照常可写；从动末端仍拒写；值类型校验照旧", () => {
@@ -546,7 +597,7 @@ describe("var-tree-model：仅程序字段恒只读、自由字段可写", () =>
     assert.equal(charTree(w)["mood"].value, "低落");
 
     // 从动末端任何通道不接收手写值；值类型错配照旧抛
-    assert.throws(() => m.writeTerminalValue("C1001", "tags", ["冷静"]), /从动/);
+    assert.throws(() => m.writeTerminalValue("C1001", "has_tag", ["冷静"]), /从动/);
     assert.throws(() => m.writeTerminalValue("C1001", "double_str", 6), /从动/);
     assert.throws(() => m.writeTerminalValue("C1001", "level.current", "3"), /错配/);
     assert.throws(() => m.writeTerminalValue("C1001", "bonus", true), /错配/);
@@ -623,11 +674,11 @@ describe("var-tree-model：外壳 tags 编辑", () => {
     assert.equal(charTree(w)["str"].value, 3); // 原值保留
     assert.deepEqual(charTree(w)["str"].tags, [{ name: "暴怒", level: 2 }]);
 
-    m.writeTerminalTags("C1001", "mood", [{ name: "冷静", level: 7 }]); // 简写物化
-    assert.deepEqual(charTree(w)["mood"], { value: "开心", tags: [{ name: "冷静", level: 7 }] });
+    m.writeTerminalTags("C1001", "mood", [{ name: "冷静", level: 19 }]); // 简写物化
+    assert.deepEqual(charTree(w)["mood"], { value: "开心", tags: [{ name: "冷静", level: 19 }] });
 
     assert.throws(() => m.writeTerminalTags("C1001", "str", [{ name: "x", level: 0 }]), /形状非法/);
-    assert.throws(() => m.writeTerminalTags("C1001", "str", [{ name: "x", level: 8 }]), /形状非法/);
+    assert.throws(() => m.writeTerminalTags("C1001", "str", [{ name: "x", level: 20 }]), /形状非法/);
     assert.throws(() => m.writeTerminalTags("C1001", "str", [{ name: "", level: 1 }]), /形状非法/);
   });
 
@@ -691,6 +742,20 @@ describe("var-tree-model：数组元素增删", () => {
 
     const bag = childAt(m.buildTree("world"), "bag") as ArrayNode;
     assert.deepEqual(bag.children.map((n) => n.key), ["0", "1"]);
+  });
+
+  it("系统数组 tools 与作者数组同口径开放元素增删（relations 仍走 cid 通道）", () => {
+    const w = makeWorking();
+    const m = modelOf(w);
+    m.addArrayElement("C1001", "tools");
+    const tools = charTree(w)["tools"] as any[];
+    assert.equal(tools.length, 1);
+    assert.deepEqual(tools[0], { name: shell(""), methods: shell([]), list: shell([]) });
+    m.writeTerminalValue("C1001", "tools[0].name", "罗盘");
+    assert.equal(tools[0].name.value, "罗盘");
+    m.removeArrayElement("C1001", "tools", 0);
+    assert.deepEqual(charTree(w)["tools"], []);
+    assert.throws(() => m.addArrayElement("C1001", "relations"), /addRelationEntry/);
   });
 
   it("非数组路径拒绝；框架数组走 addRelationEntry", () => {
@@ -851,5 +916,246 @@ describe("var-tree-model：附加来源 tags 合并显示（只读）", () => {
       };
       walk(m.buildTree(scope).children);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 全类型实例节点隐藏 TAG 槽（tags / detags，1-19 级）
+// ---------------------------------------------------------------------------
+
+/** 追加映射声明与实例的夹具（字典条目隐藏槽用）。 */
+function withMap(working: Working) {
+  (working.sys.varsTemplate.world.children as any).stats = { map: { children: { value: "number" } } };
+  (working.world as any).stats = { HP: { value: 3, tags: [] }, MP: { value: 5, tags: [] } };
+  return working;
+}
+
+describe("var-tree-model：全类型隐藏 TAG 槽", () => {
+  it("根 / 容器 / 数组元素 / 字典条目均可读写 tags 与 detags（空表删键保持稀疏）", () => {
+    const w = withMap(makeWorking());
+    const m = modelOf(w);
+
+    // 角色根 / 世界根
+    m.setNodeTags("C1001", "", [{ name: "公开", level: 2 }]);
+    m.setNodeDetags("C1001", "", [{ name: "vis", level: 1 }]);
+    assert.deepEqual(charTree(w).tags, [{ name: "公开", level: 2 }]);
+    assert.deepEqual(charTree(w).detags, [{ name: "vis", level: 1 }]);
+    assert.deepEqual(m.buildTree("C1001").tags, [{ name: "公开", level: 2 }]);
+    assert.deepEqual(m.buildTree("C1001").detags, [{ name: "vis", level: 1 }]);
+    m.setNodeDetags("C1001", "", []);
+    assert.equal(Object.hasOwn(charTree(w), "detags"), false, "空 detags 删键");
+    m.setNodeTags("world", "", [{ name: "雾", level: 3 }]);
+    assert.deepEqual((w.world as any).tags, [{ name: "雾", level: 3 }]);
+
+    // 普通容器
+    m.setNodeTags("world", "loc", [{ name: "室内", level: 4 }]);
+    m.setNodeDetags("world", "loc", [{ name: "aud", level: 2 }]);
+    assert.deepEqual((w.world.loc as any).tags, [{ name: "室内", level: 4 }]);
+    assert.deepEqual((w.world.loc as any).detags, [{ name: "aud", level: 2 }]);
+    const loc = childAt(m.buildTree("world"), "loc") as ContainerNode;
+    assert.deepEqual(loc.tags, [{ name: "室内", level: 4 }]);
+    assert.deepEqual(loc.detags, [{ name: "aud", level: 2 }]);
+
+    // 数组元素
+    m.setNodeTags("world", "bag[0]", [{ name: "防火", level: 5 }]);
+    assert.deepEqual((w.world.bag as any)[0].tags, [{ name: "防火", level: 5 }]);
+    const element = (childAt(m.buildTree("world"), "bag") as ArrayNode).children[0] as ArrayElementNode;
+    assert.deepEqual(element.tags, [{ name: "防火", level: 5 }]);
+
+    // 字典条目
+    m.setNodeDetags("world", "stats.HP", [{ name: "辨识", level: 1 }]);
+    assert.deepEqual(((w.world as any).stats as any).HP.detags, [{ name: "辨识", level: 1 }]);
+    const stats = childAt(m.buildTree("world"), "stats") as ContainerNode;
+    const hpEntry = stats.children.find((n) => n.key === "HP") as ContainerNode;
+    assert.deepEqual(hpEntry.detags, [{ name: "辨识", level: 1 }]);
+
+    // 数组本体不挂载
+    assert.throws(() => m.setNodeTags("world", "bag", []), /本体不挂载/);
+  });
+
+  it("1-19 级合法，20 级与非法形状拒收", () => {
+    const w = makeWorking();
+    const m = modelOf(w);
+    m.setNodeTags("C1001", "mood", [{ name: "x", level: 19 }]);
+    assert.deepEqual(charTree(w)["mood"].tags, [{ name: "x", level: 19 }]);
+    assert.throws(() => m.setNodeTags("C1001", "mood", [{ name: "x", level: 20 }]), /1-19/);
+    assert.throws(() => m.setNodeDetags("C1001", "mood", [{ name: "x", level: 0 }]), /1-19/);
+    assert.throws(() => m.setNodeTags("C1001", "mood", [{ name: "", level: 1 }]), /形状非法/);
+  });
+
+  it("隐藏 tags / detags 不被渲染为未声明业务子节点", () => {
+    const w = withMap(makeWorking());
+    (w.world.loc as any).tags = [{ name: "隐藏", level: 1 }];
+    (w.world.loc as any).detags = [{ name: "vis", level: 1 }];
+    (w.world.bag as any)[0].tags = [{ name: "元素隐藏", level: 2 }];
+    const m = modelOf(w);
+    const loc = childAt(m.buildTree("world"), "loc") as ContainerNode;
+    assert.deepEqual(loc.children.map((n) => n.key), ["name", "items"]);
+    const element = (childAt(m.buildTree("world"), "bag") as ArrayNode).children[0] as ArrayElementNode;
+    assert.deepEqual(element.children.map((n) => n.key), ["count", "note", "parts"], "元素隐藏槽不出现");
+  });
+
+  it("附加来源镜像：detags 扣除继承挂载、element.children 细粒度叠加", () => {
+    const w = withMap(makeWorking());
+    const template = w.sys.varsTemplate as any;
+    template.world.children.skills = { array: { children: { effects: "string", note: "string" } } };
+    (w.world as any).skills = [{ effects: "a", note: "b" }];
+    (w.sys as any).varsTags = { world: {}, character: {} };
+    (w.sys.varsTags.world as any) = {
+      tags: [{ name: "世界", level: 1 }],
+      children: {
+        loc: { detags: [{ name: "世界", level: 1 }], tags: [{ name: "场景", level: 2 }] },
+        skills: {
+          array: "*",
+          element: { children: { effects: { tags: [{ name: "声音", level: 1 }] } } },
+        },
+      },
+    };
+    const m = modelOf(w);
+    const world = m.buildTree("world");
+    // loc 子末端：祖先「世界」被本节点 detags 扣除，本节点 tags 生效
+    assert.deepEqual(terminalOf(childAt(world, "loc") as ContainerNode, "name").attachTags, [{ name: "场景", level: 2 }]);
+    // 数组元素子字段：element.children 只叠加到 effects
+    const skills = childAt(world, "skills") as ArrayNode;
+    const element = skills.children[0] as ArrayElementNode;
+    assert.deepEqual(terminalOf(element, "effects").attachTags, [
+      { name: "世界", level: 1 },
+      { name: "声音", level: 1 },
+    ]);
+    assert.deepEqual(terminalOf(element, "note").attachTags, [{ name: "世界", level: 1 }]);
+    // 附加来源零泄漏：实例树元素对象仍是业务字段本体，不含附加挂载
+    assert.deepEqual(Object.keys(((w.world as any).skills as any)[0]), ["effects", "note"]);
+  });
+});
+
+describe("var-tree-model：双侧 TAG 列表值", () => {
+  it("tag_content_list 收 {name, level 1-19}[]；tag_object_list 收 string[]", () => {
+    const w = makeWorking();
+    (w.sys.varsTemplate.character.children as any).content_tags = "tag_content_list";
+    (w.sys.varsTemplate.character.children as any).removetags = "tag_object_list";
+    (w.characters.C1001 as any).content_tags = shell([]);
+    (w.characters.C1001 as any).removetags = shell([]);
+    const m = modelOf(w);
+    m.writeTerminalValue("C1001", "content_tags", [{ name: "公开", level: 19 }]);
+    assert.deepEqual((charTree(w)["content_tags"] as any).value, [{ name: "公开", level: 19 }]);
+    assert.throws(() => m.writeTerminalValue("C1001", "content_tags", [{ name: "x", level: 20 }]), /1-19/);
+    m.writeTerminalValue("C1001", "removetags", ["vis", "aud"]);
+    assert.deepEqual((charTree(w)["removetags"] as any).value, ["vis", "aud"]);
+    assert.throws(() => m.writeTerminalValue("C1001", "removetags", [{ name: "x", level: 1 }]), /错配/);
+  });
+});
+
+describe("var-tree-model：角色与世界系统容器仅程序策略判定", () => {
+  it("policies 下发 write=program 时 workingset / pending_invitation / directives / incident 均为只读程序字段", () => {
+    const w = makeWorking();
+    const framework = {
+      ...w.framework,
+      character: {
+        ...w.framework.character,
+        workingset: { children: { speech: { valueType: "string", nullable: true } } },
+        pending_invitation: { children: { from: { valueType: "string", nullable: true } } },
+      },
+      world: {
+        ...w.framework.world,
+        directives: { array: { children: { kind: "string", content: "string" } } },
+        incident: { children: { pending: "boolean" } },
+      },
+      policies: {
+        character: {
+          ...w.framework.policies.character,
+          workingset: { presence: "required", write: "program" },
+          "workingset.speech": { presence: "required", write: "program" },
+          pending_invitation: { presence: "required", write: "program" },
+          "pending_invitation.from": { presence: "required", write: "program" },
+        },
+        world: {
+          ...w.framework.policies.world,
+          directives: { presence: "required", write: "program" },
+          incident: { presence: "required", write: "program" },
+          "incident.pending": { presence: "required", write: "program" },
+        },
+      },
+    };
+    const c0 = frameworkTree({
+      cid: shell("C0"),
+      workingset: { speech: shell("准备发言") },
+      pending_invitation: { from: shell("C1001") },
+    });
+    const m = createVarTreeModel({
+      world: {
+        ...w.world,
+        directives: [{ kind: shell("god"), content: shell("指令") }],
+        incident: { pending: shell(false) },
+      },
+      characters: { C0: c0 },
+      sys: w.sys,
+      framework,
+    });
+
+    const c0Tree = m.buildTree("C0");
+    const ws = childAt(c0Tree, "workingset") as ContainerNode;
+    assert.equal(terminalOf(ws, "speech").system, true);
+    assert.match(terminalOf(ws, "speech").systemHint!, /仅程序/);
+    assert.throws(() => m.writeTerminalValue("C0", "workingset.speech", "篡改"), /只读/);
+    assert.throws(() => m.writeTerminalValue("C0", "workingset", { speech: "篡改" }), /只读/);
+
+    const inv = childAt(c0Tree, "pending_invitation") as ContainerNode;
+    assert.equal(terminalOf(inv, "from").system, true);
+    assert.match(terminalOf(inv, "from").systemHint!, /仅程序/);
+    assert.throws(() => m.writeTerminalValue("C0", "pending_invitation.from", "C999"), /只读/);
+    assert.throws(() => m.writeTerminalValue("C0", "pending_invitation", { from: "C999" }), /只读/);
+
+    const worldTree = m.buildTree("world");
+    const directives = childAt(worldTree, "directives") as ArrayNode;
+    assert.equal(directives.canAddElement, false);
+    assert.equal((directives.children[0] as ArrayElementNode).canRemoveElement, false);
+    assert.equal(terminalOf(directives.children[0] as ArrayElementNode, "content").system, true);
+    assert.throws(() => m.addArrayElement("world", "directives"), /只读/);
+    assert.throws(() => m.removeArrayElement("world", "directives", 0), /只读/);
+    assert.throws(() => m.writeTerminalValue("world", "directives[0].content", "篡改"), /只读/);
+
+    const incident = childAt(worldTree, "incident") as ContainerNode;
+    assert.equal(terminalOf(incident, "pending").system, true);
+    assert.match(terminalOf(incident, "pending").systemHint!, /仅程序/);
+    assert.throws(() => m.writeTerminalValue("world", "incident.pending", true), /只读/);
+    assert.throws(() => m.writeTerminalValue("world", "incident", { pending: true }), /只读/);
+  });
+
+  it("容器、数组元素、map 本体与 map 条目上的 ref / active_when 元槽跳过不渲染，且容器整写保留元槽", () => {
+    const w = withMap(makeWorking());
+    (w.world as any).ref = "world.origin";
+    (w.world as any).active_when = "true";
+    (w.world.loc as any).ref = "world.places[0]";
+    (w.world.loc as any).active_when = "true";
+    (w.world.bag as any)[0].ref = "world.items[0]";
+    (w.world.bag as any)[0].active_when = "true";
+    (w.world as any).stats.ref = "world.stats_base";
+    (w.world as any).stats.active_when = "true";
+    (w.world as any).stats.HP.ref = "world.hp_base";
+    (w.world as any).stats.HP.active_when = "true";
+    (w.sys.varsTemplate.world.children as any).pair = { children: { a: "number", b: "string" } };
+    (w.world as any).pair = { a: shell(1), b: shell("x"), tags: [{ name: "t", level: 1 }], ref: "world.p0", active_when: "a > 0" };
+
+    const m = modelOf(w);
+    const world = m.buildTree("world");
+    const rootKeys = world.children.map((n) => n.key);
+    assert.equal(rootKeys.includes("ref"), false);
+    assert.equal(rootKeys.includes("active_when"), false);
+
+    const loc = childAt(world, "loc") as ContainerNode;
+    assert.deepEqual(loc.children.map((n) => n.key), ["name", "items"]);
+
+    const element = (childAt(world, "bag") as ArrayNode).children[0] as ArrayElementNode;
+    assert.deepEqual(element.children.map((n) => n.key), ["count", "note", "parts"]);
+
+    const stats = childAt(world, "stats") as ContainerNode;
+    assert.deepEqual(stats.children.map((n) => n.key), ["HP", "MP"]);
+    const hpEntry = childAt(stats, "HP") as ContainerNode;
+    assert.deepEqual(hpEntry.children.map((n) => n.key), ["value"]);
+
+    m.writeTerminalValue("world", "pair", { a: 9, b: "y" });
+    assert.equal((w.world as any).pair.ref, "world.p0");
+    assert.equal((w.world as any).pair.active_when, "a > 0");
+    assert.deepEqual((w.world as any).pair.tags, [{ name: "t", level: 1 }]);
   });
 });

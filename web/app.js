@@ -69,6 +69,15 @@ let playTopbarSlots = null;
 /** 路由 epoch（D4）：每次导航 ++epoch；renderer await 完成后 epoch 不符 → 结果丢弃，
  *  快速切页时旧页的晚到渲染/错误不落到新页容器。 */
 let routeEpoch = 0;
+/** 当前页签名（离开提醒据此判定是否真的换页）。 */
+let currentPage = "home";
+/** 页面注册的离开守卫：返回 false 则中止跳转（换页成功后自动清空）。 */
+let beforeLeave = null;
+
+/** 登记离开守卫（页面卸载时传 null 解除）；非函数入参按解除处理。 */
+export function setBeforeLeave(guard) {
+  beforeLeave = typeof guard === "function" ? guard : null;
+}
 
 /** 顶栏页面上下文/动作插槽的转发入口：{ left, right }，缺省即置空。 */
 export function setTopbarSlot(slots) {
@@ -98,6 +107,16 @@ export function setPlayTopbarSlot(slots) {
  *  非游玩页先挂加载态、离屏构建页面，成功才整体换入——避免半截渲染闪烁；
  *  失败换入错误态（可重试）。顶栏插槽随页签切换清空与恢复。 */
 export async function navigate(name) {
+  if (typeof beforeLeave === "function") {
+    const allowed = beforeLeave(name);
+    if (allowed === false) {
+      // 守卫拒绝：还原侧栏选中项，本次跳转完全中止（不推进路由 epoch）
+      shell.setActivePage(currentPage);
+      return;
+    }
+  }
+  beforeLeave = null;
+  currentPage = name;
   const epoch = ++routeEpoch;
   shell.setActivePage(name);
   if (name === "play") {

@@ -1,5 +1,6 @@
 {
   "unit": [
+    "test/abilities.test.ts",
     "test/simulator.test.ts",
     "test/ports.test.ts",
     "test/derive.test.ts",
@@ -16,11 +17,11 @@
     "test/actionsStore.test.ts",
     "test/actorEffects.test.ts",
     "test/gmEffects.test.ts",
-    "test/workingSetProjection.test.ts",
     "test/prepareNextCommand.test.ts",
     "test/structuredActivation.test.ts",
     "test/transitionProjection.test.ts",
     "test/statusbarProjection.test.ts",
+    "test/actorProjection.test.ts",
     "test/webStore.test.ts",
     "test/webInvitationAnswer.test.ts",
     "test/webTransport.test.ts",
@@ -49,6 +50,8 @@
     "test/formula.test.ts",
     "test/tags.test.ts",
     "test/vars.test.ts",
+    "test/varRouting.test.ts",
+    "test/refsAndActiveWhen.test.ts",
     "test/categoryArrays.test.ts",
     "test/effectsScan.test.ts",
     "test/systemChar.test.ts",
@@ -61,7 +64,8 @@
     "test/webVarCanvas.test.ts",
     "test/llmProtocols.test.ts",
     "test/webOverflowPanel.test.ts",
-    "test/webSessionsHome.test.ts"
+    "test/webSessionsHome.test.ts",
+    "test/statusEffectsUnit.test.ts"
   ],
   "contract": [
     "test/template.test.ts",
@@ -114,13 +118,16 @@
     "test/privateActions.test.ts",
     "test/sessionCoordinator.test.ts",
     "test/statusbarWire.test.ts",
+    "test/actorViewWire.test.ts",
     "test/configService.test.ts",
     "test/incidentFlow.test.ts",
     "test/derivedCascade.test.ts",
     "test/progressionFlow.test.ts",
     "test/skillFlow.test.ts",
     "test/skillDialogue.test.ts",
-    "test/statusBarFlow.test.ts"
+    "test/statusBarFlow.test.ts",
+    "test/deathLifecycle.test.ts",
+    "test/statusEffects.test.ts"
   ],
   "integration": [
     "test/serverApi.test.ts",

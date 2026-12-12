@@ -32,6 +32,8 @@ class FakeEl {
   value = "";
   type = "";
   checked = false;
+  min: string | number = "";
+  max: string | number = "";
   title = "";
   placeholder = "";
   disabled = false;
@@ -159,11 +161,15 @@ function harness(options: {
   varsTemplate?: unknown;
   /** 覆盖角色树夹具（默认 characterTree("甲")）。 */
   characters?: Record<string, unknown>;
+  /** 覆盖世界树夹具（默认只有 hp）。 */
+  world?: Record<string, unknown>;
+  /** 覆盖框架声明载荷（默认 FRAMEWORK）。 */
+  framework?: unknown;
 }) {
   const state: StateEditorState = {
     runId: options.runId,
     revision: options.revision ?? 7,
-    world: { hp: { value: 1, tags: [] } },
+    world: options.world ?? { hp: { value: 1, tags: [] } },
     characters: options.characters ?? { C1001: characterTree("甲") },
     events: [{ id: "e1", seq: 1 }],
   };
@@ -181,7 +187,7 @@ function harness(options: {
       }
       if (path === "/api/framework" && method === "GET") {
         // 框架声明取数（框架字段声明 + 写权策略；Web 不持有本地镜像）
-        return FRAMEWORK;
+        return options.framework ?? FRAMEWORK;
       }
       puts.push({ path, method, body: body as Record<string, unknown> });
       if (options.apiError) throw options.apiError;
@@ -516,5 +522,265 @@ describe("状态编辑器：容器按完整层级展开", () => {
     const headRow = rowByKey(overlay, "head");
     assert.equal(inputInRow(headRow), undefined);
     assert.ok(walk(headRow).some((n) => n.className.split(" ").includes("vte-badge") && (n.textContent === "内联数组" || n.textContent.includes("[]"))));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 系统沿途容器下的作者分叉：直编状态树可写、系统末端仍只读
+// ---------------------------------------------------------------------------
+
+describe("状态编辑器：系统沿途容器下作者分叉可直编", () => {
+  it("world.time 下 season 可编、clock 仍「仅程序」只读；gender / location.level 为普通作者字段", async () => {
+    const shell = (value: unknown) => ({ value, tags: [] });
+    const framework = {
+      character: {
+        name: "string",
+        level: { children: { current: "number", upgraded: "number" } },
+        gender: "string",
+        location: { children: { name: "string" } },
+      },
+      world: {
+        time: {
+          children: {
+            clock: { valueType: "number", required: true },
+          },
+        },
+      },
+      policies: {
+        character: {
+          name: { presence: "required", write: "free" },
+          level: { presence: "required", write: "free" },
+          "level.current": { presence: "required", write: "free" },
+          "level.upgraded": { presence: "required", write: "free" },
+          gender: { presence: "optional", write: "free" },
+          location: { presence: "required", write: "free" },
+          "location.name": { presence: "required", write: "free" },
+        },
+        world: {
+          time: { presence: "required", write: "program" },
+          "time.clock": { presence: "required", write: "program" },
+        },
+      },
+    };
+    const varsTemplate = {
+      world: { children: { time: { children: { season: "string" } } } },
+      character: { children: { location: { children: { level: "number" } } } },
+    };
+    const characters = {
+      C1001: {
+        ...characterTree("甲"),
+        gender: shell("女"),
+        location: { name: shell("酒馆"), level: shell(2) },
+      },
+    };
+    const h = harness({
+      runId: "000001",
+      varsTemplate,
+      characters,
+      framework,
+      world: { time: { clock: shell(1440), season: shell("夏") } },
+    });
+    await openStateEditor(h.deps);
+    const overlay = h.mounted[0]!;
+
+    // 世界作用域：time.season 普通作者末端可编，time.clock 仍「仅程序」只读
+    const scope = findByClass(overlay, "vte-scope");
+    scope.value = "world";
+    scope.onchange!();
+    const seasonInput = inputInRow(rowByKey(overlay, "season"));
+    assert.ok(seasonInput, "time.season 应有输入");
+    seasonInput.value = "秋";
+    seasonInput.onchange!();
+    const clockRow = rowByKey(overlay, "clock");
+    assert.equal(inputInRow(clockRow), undefined, "系统时钟末端无输入");
+    assert.ok(walk(clockRow).some((n) => n.className === "vte-badge" && n.textContent === "仅程序"));
+
+    // 角色作用域：gender 与 location.level 是普通作者末端（可编）
+    selectCharScope(overlay, "C1001");
+    assert.ok(inputInRow(rowByKey(overlay, "gender")), "gender 不再只读");
+    const levelRows = walk(overlay).filter(
+      (n) =>
+        n.className === "vte-row" &&
+        n.children.some((c) => c.className.split(" ").includes("vte-key") && c.textContent === "level"),
+    );
+    assert.equal(levelRows.length, 2, "角色等级容器 + location.level 末端各一行");
+    const locationLevelRow = levelRows[1]!;
+    assert.ok(inputInRow(locationLevelRow), "location.level 作为作者末端可编");
+
+    // 保存载荷：作者分叉写进工作副本，系统字段保持原值
+    await findByText(overlay, "button", "保存").onclick!();
+    const chars = h.puts[0]!.body.characters as Record<string, any>;
+    assert.equal(chars["C1001"].location.level.value, 2);
+    assert.equal(chars["C1001"].gender.value, "女");
+    const world = h.puts[0]!.body.world as Record<string, any>;
+    assert.equal(world.time.season.value, "秋");
+    assert.equal(world.time.clock.value, 1440);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 全类型隐藏 TAG 槽编辑（tags / detags，1-19 级）
+// ---------------------------------------------------------------------------
+
+/** 全层级夹具：普通容器 / 数组元素 / 字典条目 / 末端都带隐藏槽。 */
+function tagHarness() {
+  const shell = (value: unknown) => ({ value, tags: [] });
+  const varsTemplate = {
+    world: { children: {} },
+    character: {
+      children: {
+        mood: "string",
+        profile: { children: { nickname: "string" } },
+        bag: { array: { children: { name: "string" } } },
+        registry: { map: { children: { v: "number" } } },
+      },
+    },
+  };
+  const characters = {
+    C1001: {
+      ...characterTree("甲"),
+      mood: shell("开心"),
+      profile: {
+        nickname: shell("小王"),
+        tags: [{ name: "公开", level: 2 }],
+        detags: [{ name: "vis", level: 1 }],
+      },
+      bag: [{ name: shell("铁剑"), tags: [{ name: "元素", level: 3 }], detags: [{ name: "辨识", level: 1 }] }],
+      registry: { A: { v: shell(1), tags: [{ name: "条目", level: 2 }] } },
+    },
+  };
+  return harness({ runId: "000001", varsTemplate, characters });
+}
+
+/** 指定文本所在的 .vte-form 表单。 */
+function formWithText(root: FakeEl, text: string): FakeEl {
+  const hit = walk(root).find((n) => n.className === "vte-form" && walk(n).some((c) => c.textContent === text));
+  assert.ok(hit, `未找到表单「${text}」`);
+  return hit;
+}
+
+/** 行内 tags 操作钮。 */
+function tagsButtonIn(root: FakeEl, key: string): FakeEl {
+  const row = rowByKey(root, key);
+  const hit = walk(row).find((n) => n.tag === "button" && n.textContent.startsWith("tags·"));
+  assert.ok(hit, `未找到 ${key} 的 tags 钮`);
+  return hit;
+}
+
+/** 表单内的添加钮（行尾 +）。 */
+function addButtonIn(form: FakeEl): FakeEl {
+  const hit = walk(form).find((n) => n.tag === "button" && n.textContent === "+");
+  assert.ok(hit, "未找到添加钮");
+  return hit;
+}
+
+/** 切换树编辑器作用域到指定角色。 */
+function switchScope(root: FakeEl, scope: string): void {
+  const select = findByClass(root, "vte-scope");
+  select.value = scope;
+  select.onchange!();
+}
+
+describe("状态编辑器：全类型隐藏 TAG 槽", () => {
+  it("非末端隐藏 tags / detags 不渲染为业务子节点；根 / 容器 / 元素 / 条目均有 tags 入口", async () => {
+    const h = tagHarness();
+    await openStateEditor(h.deps);
+    const overlay = h.mounted[0]!;
+    switchScope(overlay, "C1001");
+    const keys = walk(overlay)
+      .filter((n) => n.className === "vte-key")
+      .map((n) => n.textContent);
+    assert.equal(keys.includes("tags"), false, "隐藏 tags 不作变量行");
+    assert.equal(keys.includes("detags"), false, "隐藏 detags 不作变量行");
+    // 根行 + 容器 / 数组元素 / 字典条目行都有 tags 钮
+    assert.ok(walk(rowByKey(overlay, "角色根")).some((n) => n.tag === "button" && n.textContent.startsWith("tags·")));
+    assert.ok(tagsButtonIn(overlay, "profile"));
+    assert.ok(tagsButtonIn(overlay, "0"));
+    assert.ok(tagsButtonIn(overlay, "A"));
+    assert.ok(tagsButtonIn(overlay, "mood"));
+  });
+
+  it("根级 tags 与 detags 编辑：等级 1-19、20 级原位报错、保存载荷落根隐藏槽", async () => {
+    const h = tagHarness();
+    await openStateEditor(h.deps);
+    const overlay = h.mounted[0]!;
+    switchScope(overlay, "C1001");
+    tagsButtonIn(overlay, "角色根").onclick!();
+
+    const tagsForm = formWithText(overlay, "内容侧 tags（正向附加）");
+    const detagsForm = formWithText(overlay, "内容侧 detags（负向移除）");
+    const levelInputs = walk(tagsForm).filter((n) => n.tag === "input" && n.type === "number");
+    assert.equal(levelInputs[0]!.min, "1");
+    assert.equal(levelInputs[0]!.max, "19");
+
+    // 20 级拒收：原位错误行提示
+    const nameInput = walk(tagsForm).find((n) => n.tag === "input" && n.type === "text")!;
+    nameInput.value = "公开";
+    levelInputs[0]!.value = "20";
+    addButtonIn(tagsForm).onclick!();
+    assert.ok(walk(overlay).some((n) => n.textContent.includes("1-19")), "20 级应原位报错");
+
+    // 19 级合法
+    const form2 = formWithText(overlay, "内容侧 tags（正向附加）");
+    walk(form2).find((n) => n.tag === "input" && n.type === "text")!.value = "公开";
+    walk(form2).filter((n) => n.tag === "input" && n.type === "number")[0]!.value = "19";
+    addButtonIn(form2).onclick!();
+    assert.ok(walk(overlay).some((n) => n.textContent === "Lv19"));
+
+    const negName = walk(formWithText(overlay, "内容侧 detags（负向移除）")).find(
+      (n) => n.tag === "input" && n.type === "text",
+    )!;
+    negName.value = "vis";
+    addButtonIn(formWithText(overlay, "内容侧 detags（负向移除）")).onclick!();
+
+    await findByText(overlay, "button", "保存").onclick!();
+    const saved = h.puts.at(-1)!.body.characters as Record<string, any>;
+    assert.deepEqual(saved.C1001.tags, [{ name: "公开", level: 19 }]);
+    assert.deepEqual(saved.C1001.detags, [{ name: "vis", level: 1 }]);
+  });
+
+  it("容器 / 数组元素 / 字典条目的 detags 与 tags 编辑各自落位", async () => {
+    const h = tagHarness();
+    await openStateEditor(h.deps);
+    const overlay = h.mounted[0]!;
+    switchScope(overlay, "C1001");
+
+    // 普通容器：追加 detags 条目（编辑完收起，避免多节点编辑区混淆）
+    tagsButtonIn(overlay, "profile").onclick!();
+    const detagName = walk(formWithText(overlay, "内容侧 detags（负向移除）")).find(
+      (n) => n.tag === "input" && n.type === "text",
+    )!;
+    detagName.value = "aud";
+    addButtonIn(formWithText(overlay, "内容侧 detags（负向移除）")).onclick!();
+    tagsButtonIn(overlay, "profile").onclick!();
+
+    // 数组元素：追加 tags 条目
+    tagsButtonIn(overlay, "0").onclick!();
+    const elemTags = formWithText(overlay, "内容侧 tags（正向附加）");
+    walk(elemTags).find((n) => n.tag === "input" && n.type === "text")!.value = "防火";
+    addButtonIn(elemTags).onclick!();
+    tagsButtonIn(overlay, "0").onclick!();
+
+    // 字典条目：追加 tags 条目
+    tagsButtonIn(overlay, "A").onclick!();
+    const mapTags = formWithText(overlay, "内容侧 tags（正向附加）");
+    walk(mapTags).find((n) => n.tag === "input" && n.type === "text")!.value = "条目二";
+    addButtonIn(mapTags).onclick!();
+
+    await findByText(overlay, "button", "保存").onclick!();
+    const saved = h.puts.at(-1)!.body.characters as Record<string, any>;
+    assert.deepEqual(saved.C1001.profile.detags, [
+      { name: "vis", level: 1 },
+      { name: "aud", level: 1 },
+    ]);
+    assert.deepEqual(saved.C1001.profile.tags, [{ name: "公开", level: 2 }]);
+    assert.deepEqual(saved.C1001.bag[0].tags, [
+      { name: "元素", level: 3 },
+      { name: "防火", level: 1 },
+    ]);
+    assert.deepEqual(saved.C1001.registry.A.tags, [
+      { name: "条目", level: 2 },
+      { name: "条目二", level: 1 },
+    ]);
   });
 });

@@ -127,6 +127,31 @@ describe("diffStateTrees（状态树叶级 diff）", () => {
     ]);
   });
 
+  it("非末端隐藏挂载槽：容器/数组元素/字典条目的 tags 与 detags 按整表产出 path.tags / path.detags", () => {
+    const mount = (name: string, level: number) => ({ name, level });
+    const oldTree = {
+      box: { items: [{ name: { value: "a", tags: [] }, tags: [mount("vis", 1)] }] },
+      bag: { HP: { value: 1, tags: [] } },
+      tags: [mount("vis", 1)],
+    };
+    const newTree = {
+      box: { items: [{ name: { value: "a", tags: [] }, tags: [mount("vis", 1), mount("感光", 1)] }] },
+      bag: { HP: { value: 1, tags: [] }, detags: [mount("辨识", 1)] },
+      tags: [mount("vis", 1)],
+      detags: [mount("cid", 1)],
+    };
+    assert.deepEqual(diffStateTrees(oldTree, newTree, "world"), [
+      { path: "world.box.items.0.tags", before: [mount("vis", 1)], after: [mount("vis", 1), mount("感光", 1)] },
+      { path: "world.bag.detags", before: null, after: [mount("辨识", 1)], before_exists: false },
+      { path: "world.detags", before: null, after: [mount("cid", 1)], before_exists: false },
+    ]);
+    // 与末端外壳比较同口径：末端外壳整体原子（不下钻 .tags）
+    assert.deepEqual(
+      diffStateTrees({ hp: { value: 1, tags: [mount("vis", 1)] } }, { hp: { value: 1, tags: [] } }, "w"),
+      [{ path: "w.hp", before: { value: 1, tags: [mount("vis", 1)] }, after: { value: 1, tags: [] } }],
+    );
+  });
+
   it("纯函数：不改入参", () => {
     const oldTree = { a: { b: [1, 2] } };
     const newTree = { a: { b: [1, 3], c: true } };

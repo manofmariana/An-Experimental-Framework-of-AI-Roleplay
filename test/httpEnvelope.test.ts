@@ -66,7 +66,7 @@ function mkRun(runsDir: string, id: string): void {
   fs.writeFileSync(path.join(gen, "prompts.json"), JSON.stringify({}));
   fs.writeFileSync(
     path.join(gen, "sys.json"),
-    JSON.stringify({ schema_version: SAVE_SCHEMA_VERSION, pipeline: { seq: 1, working_set: [], current: null } }),
+    JSON.stringify({ schema_version: SAVE_SCHEMA_VERSION, pipeline: { seq: 1, current: null } }),
   );
 }
 
@@ -349,7 +349,7 @@ describe("world / characters 域", () => {
       await callApi(h.port, "GET", "/api/world/vars-template?set=w"),
     );
     assert.deepEqual(emptyTpl.world, { children: {} });
-    assert.ok("attachtags" in emptyTpl.character.children && "tags" in emptyTpl.character.children);
+    assert.ok("attachtags" in emptyTpl.character.children && "has_tag" in emptyTpl.character.children);
     assert.deepEqual(emptyTpl.types, {});
     assert.deepEqual(await callApi(h.port, "GET", "/api/world/vars-tags?set=w").then(okData), {
       world: {},
@@ -572,14 +572,27 @@ describe("prompts 域", () => {
     ws.send({ type: "new_session", worldSetId: "w", requestId: "r-new" });
     await ws.waitFor((m) => m.type === "snapshot");
 
-    const got = okData<{ entries: { key: string; description: string; source?: string; segments: unknown[] }[] }>(
-      await callApi(h.port, "GET", "/api/prompts/placeholders"),
-    );
+    const got = okData<{
+      entries: {
+        key: string;
+        description: string;
+        source?: string;
+        traversal?: string;
+        sortBy?: unknown;
+        segments: unknown[];
+      }[];
+    }>(await callApi(h.port, "GET", "/api/prompts/placeholders"));
     const baseCatalog = () =>
       Object.fromEntries(
         got.entries.map((e) => [
           e.key,
-          { description: e.description, ...(e.source !== undefined ? { source: e.source } : {}), segments: e.segments },
+          {
+            description: e.description,
+            ...(e.source !== undefined ? { source: e.source } : {}),
+            ...(e.traversal !== undefined ? { traversal: e.traversal } : {}),
+            ...(e.sortBy !== undefined ? { sortBy: e.sortBy } : {}),
+            segments: e.segments,
+          },
         ]),
       );
 
@@ -595,19 +608,28 @@ describe("prompts 域", () => {
     failCode(await callApi(h.port, "PUT", "/api/prompts/placeholders", badToken), 400, "VALIDATION_ERROR");
     assert.equal(h.coordinator.currentRevision, revisionBefore, "机检失败不得推进 revision");
 
-    // 合法整份提交（新增一个静态段条目）→ 200 附 revision，下一轮可见 = Store 已更新
+    // 合法整份提交（新增静态段条目 + 带 traversal/sortBy 条目）→ 200 附 revision，下一轮可见 = Store 已更新
     const catalog = baseCatalog();
-    catalog["test_ph"] = { description: "测试新增", source: "clock", segments: [{ kind: "static", text: "测试文本" }] };
+    catalog["test_ph"] = { description: "测试新增", source: "timers", segments: [{ kind: "static", text: "测试文本" }] };
+    catalog["test_sorted"] = {
+      description: "按事件时间倒序",
+      traversal: "per-placeholder",
+      sortBy: { path: "events[*].t", dir: "desc" },
+      segments: [{ kind: "entry", pass: { template: "{events[*].content}" } }],
+    };
     const put = await callApi(h.port, "PUT", "/api/prompts/placeholders", catalog);
     assert.equal(put.status, 200);
     const data = okData<{ note: string; revision: number }>(put);
     assert.ok(data.revision > (revisionBefore ?? 0), "档内写入应推进 revision");
     await ws.waitFor((m) => m.type === "transition" && m.reason === "admin_edit");
 
-    const after = okData<{ entries: { key: string; description: string }[] }>(
-      await callApi(h.port, "GET", "/api/prompts/placeholders"),
-    );
+    const after = okData<{
+      entries: { key: string; description: string; traversal?: string; sortBy?: unknown }[];
+    }>(await callApi(h.port, "GET", "/api/prompts/placeholders"));
     assert.ok(after.entries.some((e) => e.key === "test_ph" && e.description === "测试新增"), "档内副本往返一致");
+    const sortedRow = after.entries.find((e) => e.key === "test_sorted");
+    assert.equal(sortedRow?.traversal, "per-placeholder");
+    assert.deepEqual(sortedRow?.sortBy, { path: "events[*].t", dir: "desc" });
     // 包基线文件未被污染
     const packRaw = JSON.parse(
       fs.readFileSync(path.join(h.dirs.assetsDir, "w", "prompts", "placeholders.json"), "utf8"),
@@ -619,25 +641,39 @@ describe("prompts 域", () => {
   it("PUT placeholders 包基线模式：写包文件新会话生效；机检 400 三连 + 未知 source 全部零落盘；未知包 404", async (t) => {
     const h = await serverHarness(t); // 不开会话 = 包基线模式
     const packFile = path.join(h.dirs.assetsDir, "w", "prompts", "placeholders.json");
-    const got = okData<{ entries: { key: string; description: string; source?: string; segments: unknown[] }[] }>(
-      await callApi(h.port, "GET", "/api/prompts/placeholders?set=w"),
-    );
+    const got = okData<{
+      entries: {
+        key: string;
+        description: string;
+        source?: string;
+        traversal?: string;
+        sortBy?: unknown;
+        segments: unknown[];
+      }[];
+    }>(await callApi(h.port, "GET", "/api/prompts/placeholders?set=w"));
     const baseCatalog = () =>
       Object.fromEntries(
         got.entries.map((e) => [
           e.key,
-          { description: e.description, ...(e.source !== undefined ? { source: e.source } : {}), segments: e.segments },
+          {
+            description: e.description,
+            ...(e.source !== undefined ? { source: e.source } : {}),
+            ...(e.traversal !== undefined ? { traversal: e.traversal } : {}),
+            ...(e.sortBy !== undefined ? { sortBy: e.sortBy } : {}),
+            segments: e.segments,
+          },
         ]),
       );
     const fileBefore = fs.readFileSync(packFile, "utf8");
 
-    // 机检 400 ① 置后不同轴（characters[*] 轴 vs 无轴）
+    // 机检 400 ① per-placeholder 无 sortBy 不同轴（characters[*] 轴 vs 无轴）
     const badAxis = baseCatalog();
     badAxis["bad_axis"] = {
       description: "d",
+      traversal: "per-placeholder",
       segments: [
-        { kind: "entry", pass: { template: "{characters[*].attachtags}" }, order: "post" },
-        { kind: "entry", pass: { template: "{world.omen}" }, order: "post" },
+        { kind: "entry", pass: { template: "{characters[*].attachtags}" } },
+        { kind: "entry", pass: { template: "{world.omen}" } },
       ],
     };
     failCode(await callApi(h.port, "PUT", "/api/prompts/placeholders?set=w", badAxis), 400, "VALIDATION_ERROR");
@@ -670,7 +706,7 @@ describe("prompts 域", () => {
 
     // 合法整份提交 → 200 写包文件（新会话生效）
     const catalog = baseCatalog();
-    catalog["pack_added"] = { description: "包基线新增", source: "clock", segments: [{ kind: "static", text: "T" }] };
+    catalog["pack_added"] = { description: "包基线新增", source: "timers", segments: [{ kind: "static", text: "T" }] };
     const put = await callApi(h.port, "PUT", "/api/prompts/placeholders?set=w", catalog);
     assert.equal(put.status, 200);
     assert.match(okData<{ note: string }>(put).note, /新会话生效/);

@@ -4,12 +4,26 @@ import { loadPackPlaceholders, loadPackPrompts } from "../src/application/sessio
 import { renderPrompt, type RenderHost } from "../src/compile/render.js";
 import { resolveWorldDir } from "../src/config.js";
 import type { CharacterState } from "../src/truth/charactersStore.js";
-import { buildProjectionHost, buildTruthStores } from "./builders/index.js";
+import { buildCharacterState, buildProjectionHost, buildTruthStores } from "./builders/index.js";
 
 /** 出厂世界包目录（data/assets/baitan/）。 */
 const FACTORY_WORLD_DIR = resolveWorldDir();
 
-function state(name: string, cid = "C0"): CharacterState { return { cid, name, gender: "女", age: "26", personality: `${name}性格`, reaction: 5, location: { name: "灯塔", level: 1 }, timer: 10, group: 1, initiative: null, channel: null, channel_role: null, channel_methods: [], acted: false, action_used: false, level: { current: 1, upgraded: 1 }, bonus: 0, omniscience: 0, isPlayer: false, relations: [], appearance: false, long_term_memory: [`${name}记忆`], tools: [], systemTags: {}, vars: { hp: 10 } }; }
+function state(name: string, cid = "C0"): CharacterState {
+  return buildCharacterState({
+    cid,
+    name,
+    gender: "女",
+    age: "26",
+    personality: `${name}性格`,
+    reaction: 5,
+    location: { name: "灯塔", level: 1 },
+    timer: 10,
+    group: 1,
+    long_term_memory: [`${name}记忆`],
+    vars: { hp: 10 },
+  });
+}
 const states = { C1001: state("林雾", "C1001"), C1002: state("周砚", "C1002") };
 const charHost = (selfCid: string, s: Record<string, CharacterState> = states): RenderHost =>
   buildProjectionHost({ kind: "character", cid: selfCid }, buildTruthStores({ characters: s }));
@@ -41,10 +55,10 @@ describe("角色快照隔离", () => {
   it("角色决策注入自身联系方式工具（contact 示例的 tool 有来源）", () => {
     const withTools: Record<string, CharacterState> = {
       ...states,
-      C1001: { ...states.C1001!, tools: [{ name: "电话", methods: ["A", "V"], list: ["@C0"] }] },
+      C1001: { ...states.C1001!, tools: [{ name: "电话", methods: ["A", "V"], list: ["@C1002"] }] },
     };
     const text = renderCharacterPrompt(charHost("C1001", withTools));
-    assert.ok(text.includes("电话：A/V（可联系 @C0）"), "工具名/methods/list 注入角色决策提示词");
+    assert.ok(text.includes("电话：A/V（可联系 @C1002）"), "工具名/methods/list 注入角色决策提示词");
     assert.ok(text.includes('"tool":"电话"'), "contact 示例的工具名有来源");
   });
   it("channel_actions 模块：持频道角色含挂断说明；无频道整段丢弃", () => {

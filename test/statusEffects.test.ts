@@ -1,0 +1,591 @@
+/**
+ * 抽象持续效果应用层集成测试（application 套件）：
+ * - applyStatusEffect：immune_tags 免疫、apply_save（negate / half）、同 ID 叠层与刷新、delay_timer 延后；
+ * - settleTimeStatuses（fixed_time）：周期点燃扣血（走护盾路由、致死触发死亡收口）、tick 期豁免提前解除、
+ *   到期 resume_actor 唤醒恢复行动、到期 trigger_gm 触发 GM 裁决；
+ * - settleTurnStatuses（fixed_turns）与 planGmAdjudication：回合制中毒每轮结算与到期清除；
+ * - indefinite 封锁与 actorProjection / planActorDecision 禁行拦截及解除恢复；
+ * - statuses 内容侧 tags 可见性隔离（视觉者可见、致盲者不可见）；
+ * - GameSession 全链路 status_tick、致死收口、resume_actor、trigger_gm 与 rollbackTo 精确回溯。
+ */
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { planActorDecision } from "../src/application/actorEffects.js";
+import { buildActorInjectionProjection } from "../src/application/actorProjection.js";
+import { planGmAdjudication } from "../src/application/gmEffects.js";
+import {
+  applyStatusEffect,
+  settleTimeStatuses,
+  settleTurnStatuses,
+} from "../src/application/statusEffects.js";
+import { parsePlaceholders } from "../src/compile/placeholders.js";
+import { renderPrompt } from "../src/compile/render.js";
+import type { DicePort } from "../src/ports.js";
+import { ArchiveStore } from "../src/truth/archive.js";
+import { CharactersStore } from "../src/truth/charactersStore.js";
+import { EventsStore } from "../src/truth/events.js";
+import { LoreStore } from "../src/truth/loreStore.js";
+import type { TruthStores } from "../src/truth/stores.js";
+import { parseSys, SysStore } from "../src/truth/sysStore.js";
+import { bindCascade, cascadeAllRoots, varWriteDepsOf, writeVars } from "../src/truth/varWrite.js";
+import { WorldStore } from "../src/truth/worldStore.js";
+import { readCharacterStatuses } from "../src/vars/statusEffects.js";
+import { defaultWorldTimeInstance } from "../src/vars/systemWorld.js";
+import {
+  TEST_VARS_TEMPLATE_RAW,
+  buildAdjudication,
+  buildDecision,
+  buildManifest,
+  buildProjectionHost,
+  buildPromptsStore,
+  buildSysFile,
+  buildSysStructsRaw,
+  buildTagRegistryRaw,
+  buildWorldTree,
+} from "./builders/index.js";
+import { SessionHarness } from "./harness/session.js";
+
+const h = new SessionHarness("airp-status-effects-");
+
+const STATUS_TEMPLATE_RAW = {
+  ...TEST_VARS_TEMPLATE_RAW,
+  character: {
+    children: {
+      ...TEST_VARS_TEMPLATE_RAW.character.children,
+      hp: "number",
+      shield: "number",
+      con_mod: "number",
+      attachtags: "tag_object_list",
+      removetags: "tag_object_list",
+      has_tag: {
+        valueType: "tag_object_list",
+        formula: {
+          op: "union",
+          terms: [
+            { attach: [] as string[] },
+            { sys: "cid" },
+            { sys: "location" },
+            { sys: "channel" },
+          ],
+        },
+      },
+      attachabilities: "ability_list",
+      removeabilities: "ability_list",
+      has_abilities: {
+        valueType: "ability_list",
+        formula: {
+          op: "union",
+          terms: [{ attach: [] as string[] }],
+        },
+      },
+    },
+  },
+};
+
+const PAUSE_EVERY_STEP = { everyStep: true, beforeGm: false, afterGm: false, afterProse: false };
+
+function fixedDice(value: number): DicePort {
+  return () => value;
+}
+
+function makeStatusTruth(clock = 0): TruthStores {
+  const sysFile = buildSysFile(
+    buildSysStructsRaw({
+      varsTemplate: STATUS_TEMPLATE_RAW,
+      tagRegistry: {
+        ...buildTagRegistryRaw(),
+        角色感知: { name: "角色感知", description: "感知在场角色" },
+        fire_immune: { name: "fire_immune", description: "火焰免疫" },
+      },
+    }),
+  );
+  const sys = new SysStore(sysFile);
+  const parsed = parseSys(sys.saveData());
+  const world = new WorldStore({
+    ...buildWorldTree(clock),
+    status_defs: {
+      ignite: {
+        id: "ignite",
+        name: "点燃",
+        duration_mode: "fixed_time",
+        tick_interval: 5,
+        on_expire: "clear",
+        periodic_effects: [{ path: "hp", op: "-=", expr: "15 * self.stacks" }],
+      },
+    },
+  });
+
+  const c0 = buildManifest({
+    id: "C0",
+    name: "主角",
+    isPlayer: true,
+    timer: 10,
+    location: { name: "loc_A", level: 1 },
+    vars: { hp: 100, shield: 0, con_mod: 2, attachtags: ["vis", "aud"] },
+  });
+  const c1 = buildManifest({
+    id: "C1",
+    name: "火灵",
+    isPlayer: false,
+    timer: 20,
+    location: { name: "loc_A", level: 1 },
+    vars: { hp: 100, shield: 0, con_mod: 3, attachtags: ["vis", "aud", "fire_immune"] },
+  });
+
+  const characters = CharactersStore.fromManifests(
+    [c0, c1],
+    world.clock,
+    parsed.template.characterVars,
+    parsed.template.character,
+  );
+  const truth: TruthStores = {
+    sys,
+    world,
+    characters,
+    loreStore: LoreStore.initFrom([]),
+    events: new EventsStore([]),
+    promptsStore: buildPromptsStore(),
+    archive: new ArchiveStore([]),
+  };
+  characters.setVars("C0", { appearance: true });
+  characters.setVars("C1", { appearance: true });
+  const deps = varWriteDepsOf(parsed, new Set(characters.cids()));
+  bindCascade({ world, characters }, deps);
+  cascadeAllRoots({ world, characters }, deps);
+  return truth;
+}
+
+describe("statusEffects：应用层生命周期与会话内核集成", () => {
+  it("applyStatusEffect：免疫拦截、apply_save(negate/half)、同 ID 叠层与刷新、delay_timer 延后", () => {
+    const truth = makeStatusTruth(10);
+
+    // 1. 免疫拦截：C1 持有 fire_immune
+    const immuneRes = applyStatusEffect(
+      truth,
+      "C1",
+      {
+        id: "burn_1",
+        name: "烈焰灼烧",
+        immune_tags: ["fire_immune"],
+        duration_mode: "fixed_time",
+        durationMinutes: 20,
+      },
+      { rollDice: fixedDice(1), sourceCid: "C0" },
+    );
+    assert.deepEqual(immuneRes, { applied: false, reason: "immune", changes: [] });
+    assert.equal((truth.characters.tree("C1")["statuses"] as unknown[]).length, 0);
+
+    // 2. 施加豁免 negate：掷骰 15 + con_mod(2) = 17 >= DC 15 → 免疫施加
+    const negateRes = applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "charm",
+        name: "魅惑",
+        duration_mode: "fixed_turns",
+        remaining_turns: 4,
+        apply_save: { formula: "roll(20) + owner.con_mod", dc: 15, on_pass: "negate" },
+      },
+      { rollDice: fixedDice(15) },
+    );
+    assert.deepEqual(negateRes, { applied: false, reason: "saved", changes: [] });
+
+    // 3. 施加豁免 half：掷骰 15 + 2 = 17 >= DC 15 → 时长与层数减半并生效
+    const halfRes = applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "chill",
+        name: "寒霜迟滞",
+        stacks: 4,
+        duration_mode: "fixed_time",
+        durationMinutes: 20,
+        tick_interval: 5,
+        apply_save: { formula: "roll(20) + owner.con_mod", dc: 15, on_pass: "half" },
+      },
+      { rollDice: fixedDice(15) },
+    );
+    assert.equal(halfRes.applied, true);
+    assert.equal(halfRes.halfEffect, true);
+    const chillEntry = readCharacterStatuses(truth.characters.tree("C0"), truth.world.world)[0]!;
+    assert.equal(chillEntry.stacks, 2);
+    assert.equal(chillEntry.expires_at, 20); // 10 + floor(20/2)
+    assert.equal(chillEntry.next_tick_at, 15);
+
+    // 4. stackMode: stack 叠加层数，ignore 跳过，add_separate 独立附加
+    const stackRes = applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "chill",
+        name: "寒霜迟滞",
+        stacks: 2,
+        duration_mode: "fixed_time",
+        durationMinutes: 30,
+        stackMode: "stack",
+      },
+      { rollDice: fixedDice(1) },
+    );
+    assert.equal(stackRes.applied, true);
+    assert.equal(readCharacterStatuses(truth.characters.tree("C0"), truth.world.world)[0]!.stacks, 4);
+
+    const ignoreRes = applyStatusEffect(
+      truth,
+      "C0",
+      { id: "chill", name: "寒霜迟滞", stackMode: "ignore" },
+      { rollDice: fixedDice(1) },
+    );
+    assert.equal(ignoreRes.applied, false);
+
+    // 5. delay_timer 延后目标 timer（clock=10 + manifest.timer=10 → 初始 timer=20）
+    assert.equal(truth.characters.get("C0").timer, 20);
+    const delayRes = applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "stagger",
+        name: "趔趄失衡",
+        duration_mode: "indefinite",
+        delay_timer: 15,
+      },
+      { rollDice: fixedDice(5) },
+    );
+    assert.equal(delayRes.applied, true);
+    assert.equal(truth.characters.get("C0").timer, 35);
+  });
+
+  it("settleTimeStatuses：点燃走护盾路由、致死触发死亡收口、周期豁免与到期 resume_actor / trigger_gm", () => {
+    const truth = makeStatusTruth(0);
+    const deps = varWriteDepsOf(parseSys(truth.sys.saveData()), new Set(truth.characters.cids()));
+
+    // 给 C0 挂护盾与点燃（ref 模板）+ 晕厥（resume_actor）
+    writeVars(truth, [{ path: "characters.C0.shield", op: "=", value: 20 }], "generic", deps);
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "shield_buff",
+        name: "火抗护盾",
+        duration_mode: "fixed_time",
+        durationMinutes: 30,
+        routes: [
+          {
+            source: "hp",
+            mode: "intercept",
+            direction: "decrease",
+            target: "shield",
+            threshold: "0",
+            ratio: 1,
+            priority: 1,
+          },
+        ],
+      },
+      { rollDice: fixedDice(1) },
+    );
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        ref: "world.status_defs.ignite",
+        stacks: 2, // 每次 tick 扣 30
+        duration_mode: "fixed_time",
+        durationMinutes: 15,
+        tick_interval: 5,
+      },
+      { rollDice: fixedDice(1) },
+    );
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "stun",
+        name: "震荡晕厥",
+        block_action: true,
+        duration_mode: "fixed_time",
+        durationMinutes: 10,
+        on_expire: "resume_actor",
+      },
+      { rollDice: fixedDice(1) },
+    );
+
+    // 给 C1 挂高伤倒计时炸弹，到期 trigger_gm
+    applyStatusEffect(
+      truth,
+      "C1",
+      {
+        id: "bomb",
+        name: "蓄力爆裂",
+        duration_mode: "fixed_time",
+        durationMinutes: 10,
+        on_expire: "trigger_gm",
+        periodic_effects: [
+          { path: "hp", op: "-=", expr: "120" },
+          { path: "alive", op: "=", expr: "owner.hp > 0" },
+        ],
+        tick_interval: 10,
+      },
+      { rollDice: fixedDice(1) },
+    );
+
+    // 时钟跳到 5：C0 点燃第一次 tick (-30)：护盾吸收 20 -> 0，HP 扣 10 -> 90
+    truth.world.setClock(5);
+    const s5 = settleTimeStatuses(truth, 5, fixedDice(1));
+    assert.equal(s5.triggeredGm, false);
+    assert.equal((truth.characters.tree("C0")["shield"] as { value: unknown }).value, 0);
+    assert.equal((truth.characters.tree("C0")["hp"] as { value: unknown }).value, 90);
+
+    // 时钟跳到 10：
+    // - C0 点燃第二次 tick (-30) -> HP 60
+    // - C0 stun 到期（resume_actor）-> stun 移除且 C0.timer 复位为 10（因为原本也是 10，设成比如 40 测试唤醒）
+    // - C1 bomb 到期同时触发 tick (-120) -> C1.hp = -20 -> alive = false，triggeredGm = true
+    truth.world.setClock(10);
+    const s10 = settleTimeStatuses(truth, 10, fixedDice(1));
+    assert.equal((truth.characters.tree("C0")["hp"] as { value: unknown }).value, 60);
+    assert.equal(truth.characters.get("C0").timer, 10);
+    assert.equal(s10.triggeredGm, true);
+    assert.equal(truth.sys.saveData().gm_trigger, true);
+    assert.equal(truth.characters.get("C1").alive, false);
+
+    // 再测试周期豁免（interval_mode: "tick"）：掷骰通过即提前移除状态
+    const t2 = makeStatusTruth(0);
+    applyStatusEffect(
+      t2,
+      "C0",
+      {
+        id: "acid",
+        name: "强酸腐蚀",
+        duration_mode: "fixed_time",
+        durationMinutes: 25,
+        tick_interval: 5,
+        periodic_effects: [{ path: "hp", op: "-=", expr: "10" }],
+        periodic_save: { formula: "roll(20) + owner.con_mod", dc: 14, interval_mode: "tick" },
+      },
+      { rollDice: fixedDice(1) },
+    );
+    t2.world.setClock(5);
+    settleTimeStatuses(t2, 5, fixedDice(12)); // 本次 tick 扣 10（100->90）后豁免 12+2=14>=14 通过移除
+    assert.equal((t2.characters.tree("C0")["hp"] as { value: unknown }).value, 90);
+    assert.equal((t2.characters.tree("C0")["statuses"] as unknown[]).length, 0);
+    t2.world.setClock(10);
+    settleTimeStatuses(t2, 10, fixedDice(1));
+    assert.equal((t2.characters.tree("C0")["hp"] as { value: unknown }).value, 90);
+  });
+
+  it("settleTurnStatuses 与 planGmAdjudication：fixed_turns 每轮扣血、turn 豁免与到期清除", () => {
+    const truth = makeStatusTruth(0);
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "poison",
+        name: "剧毒",
+        duration_mode: "fixed_turns",
+        remaining_turns: 2,
+        on_expire: "clear",
+        periodic_effects: [{ path: "hp", op: "-=", expr: "12" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+
+    // 经 GM 裁决入口自动结算一轮 fixed_turns
+    let seq = 1;
+    planGmAdjudication(truth, {
+      seq: 1,
+      pkg: buildAdjudication({ roundCids: ["C0"], durations: [{ cid: "C0", span: { min: 10 } }] }) as unknown as Parameters<typeof planGmAdjudication>[1]["pkg"],
+      roundCids: ["C0"],
+      allocateEventId: () => `e${++seq}`,
+      rollDice: fixedDice(1),
+    });
+    assert.equal((truth.characters.tree("C0")["hp"] as { value: unknown }).value, 88);
+    assert.equal(
+      readCharacterStatuses(truth.characters.tree("C0"), truth.world.world)[0]!.remaining_turns,
+      1,
+    );
+
+    // 第二轮直接用 settleTurnStatuses：扣血至 76，remaining_turns 归零到期清除
+    settleTurnStatuses(truth, ["C0"], fixedDice(1));
+    assert.equal((truth.characters.tree("C0")["hp"] as { value: unknown }).value, 76);
+    assert.equal((truth.characters.tree("C0")["statuses"] as unknown[]).length, 0);
+  });
+
+  it("indefinite 封锁与内容侧可见性：禁行抛错、actorProjection 标记封锁，vis TAG 隔离状态条目", () => {
+    const truth = makeStatusTruth(0);
+    const parsed = parseSys(truth.sys.saveData());
+
+    // 挂永久冰封 + 带视觉可见标签的显形燃烧状态
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "frozen",
+        name: "永久冰封",
+        duration_mode: "indefinite",
+        block_action: true,
+        tags: [{ name: "vis", level: 1 }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+
+    const viewBlocked = buildActorInjectionProjection(truth, parsed, "C0");
+    assert.equal(viewBlocked.actionBlocked, true);
+    assert.equal(viewBlocked.contact.available, false);
+    assert.equal(viewBlocked.channel.canLeave, false);
+
+    assert.throws(
+      () =>
+        planActorDecision(truth, {
+          cid: "C0",
+          pkg: buildDecision() as unknown as Parameters<typeof planActorDecision>[1]["pkg"],
+          rollDice: fixedDice(1),
+          abilitiesView: viewBlocked.abilities,
+        }),
+      /行动封锁/,
+    );
+
+    // 验证内容侧 tags：持 vis 的 C1 可经占位符渲染看见 C0 的 frozen 状态名称，被致盲后不可见
+    const catalog = parsePlaceholders({
+      c0_statuses: {
+        description: "状态名称列表",
+        segments: [
+          {
+            kind: "entry",
+            pass: { template: "{characters[*].statuses[*].name}" },
+          },
+        ],
+      },
+    });
+    const promptTpl = {
+      id: "character" as const,
+      modules: [{ key: "status", role: "user" as const, content: "{{c0_statuses}}" }],
+    };
+
+    const renderedByC1 = renderPrompt(promptTpl, catalog, buildProjectionHost({ kind: "character", cid: "C1" }, truth));
+    assert.match(renderedByC1.map((m) => m.content).join("\n"), /永久冰封/);
+
+    // 致盲 C1（移除 vis）
+    applyStatusEffect(
+      truth,
+      "C1",
+      {
+        id: "blind",
+        name: "致盲",
+        duration_mode: "indefinite",
+        removetags: ["vis"],
+      },
+      { rollDice: fixedDice(1) },
+    );
+    assert.equal(truth.characters.tagNames("C1").includes("vis"), false);
+    const renderedByBlindC1 = renderPrompt(
+      promptTpl,
+      catalog,
+      buildProjectionHost({ kind: "character", cid: "C1" }, truth),
+    );
+    assert.doesNotMatch(renderedByBlindC1.map((m) => m.content).join("\n"), /永久冰封/);
+
+    // 外部解除 C0 冰封 → actionBlocked 恢复 false，可正常决策
+    const deps = varWriteDepsOf(parsed, new Set(truth.characters.cids()));
+    writeVars(truth, [{ path: "characters.C0.statuses", op: "=", value: [] }], "generic", deps);
+    const viewUnblocked = buildActorInjectionProjection(truth, parsed, "C0");
+    assert.equal(viewUnblocked.actionBlocked, false);
+    assert.equal(viewUnblocked.contact.available, true);
+  });
+
+  it("GameSession 全链路：status_tick 周期扣血致死、resume_actor 唤醒与 rollbackTo 100% 可逆", async () => {
+    const worldId = `w-status-sess-${process.pid}`;
+    h.setupWorld(
+      worldId,
+      [
+        {
+          id: "C0",
+          name: "主角",
+          isPlayer: true,
+          timer: 40,
+          vars: { hp: 100, shield: 0, con_mod: 0, attachtags: ["vis", "aud"] },
+          statuses: [
+            {
+              id: "stun_init",
+              name: "开局晕眩",
+              block_action: true,
+              duration_mode: "fixed_time",
+              expires_at: 10,
+              on_expire: "resume_actor",
+            },
+          ],
+        },
+        {
+          id: "C1",
+          name: "燃烧魔像",
+          isPlayer: false,
+          timer: 20,
+          vars: { hp: 100, shield: 0, con_mod: 0, attachtags: ["vis", "aud"] },
+          statuses: [
+            {
+              id: "burn_fatal",
+              name: "致命烈焰",
+              duration_mode: "fixed_time",
+              tick_interval: 5,
+              next_tick_at: 5,
+              expires_at: 10,
+              on_expire: "trigger_gm",
+              periodic_effects: [
+                { path: "hp", op: "-=", expr: "60" },
+                { path: "alive", op: "=", expr: "owner.hp > 0" },
+              ],
+            },
+          ],
+        },
+      ],
+      { varsTemplate: STATUS_TEMPLATE_RAW },
+    );
+
+    const gmReply = buildAdjudication({
+      durations: [{ cid: "C0", span: { min: 15 } }],
+      narrativity: "skip",
+    });
+    const session = h.makeSession(`run-status-1-${process.pid}`, worldId, {
+      dice: [12, 8, 10, 10, 10],
+      gm: [gmReply],
+    });
+    session.setPauseOptions(PAUSE_EVERY_STEP);
+
+    // seq=0 时派生应先调度 status_tick（due=5 < C1.timer=20），暂停在 await_status
+    assert.equal(session.pipelineInfo.phase, "await_status");
+    assert.equal(h.charState(session, "C0").timer, 40);
+
+    // 步进 1：t=5 灼烧扣血 100 -> 40（PAUSE_EVERY_STEP 停在下一步）
+    await session.continuePipeline();
+    assert.equal(session.pipelineInfo.seq, 1);
+    assert.equal(h.worldVars(session)["time"] && (session.snapshot().world["time"] as Record<string, { value: number }>)["clock"]!.value, 5);
+    assert.equal((session.getState().characters["C1"]!["hp"] as { value: unknown }).value, 40);
+
+    // 步进 2：t=10 C0 晕厥到期唤醒（C0.timer -> 10）且 C1 灼烧致死（40 - 60 = -20 -> alive: false）并 trigger_gm
+    await session.continuePipeline();
+    assert.equal(session.pipelineInfo.seq, 2);
+    assert.equal(h.charState(session, "C0").timer, 10);
+    assert.equal(h.charState(session, "C0").statuses.length, 0);
+    assert.equal(h.charState(session, "C1").alive, false);
+    assert.equal(session.snapshot().sys.gm_trigger, true);
+    assert.equal(session.pipelineInfo.phase, "await_player");
+
+    // 步进 3：已被唤醒的玩家输入行动（恢复主动调度）
+    await session.handlePlayerInput("查看四周状况");
+    assert.equal(session.pipelineInfo.seq, 3);
+    assert.equal(session.pipelineInfo.phase, "await_gm");
+
+    // 步进 4：GM 裁决执行并复位 gm_trigger
+    await session.continuePipeline();
+    assert.equal(session.pipelineInfo.seq, 4);
+    assert.equal(session.snapshot().sys.gm_trigger, false);
+
+    // 验证 rollbackTo(1) 精确还原第 2~4 步（clock=5, C1 存活 40 血, C0 恢复 stun_init 且 timer=40, gm_trigger=false）
+    session.rollbackTo(1);
+    assert.equal(session.pipelineInfo.seq, 1);
+    assert.equal(session.pipelineInfo.phase, "await_status");
+    assert.equal((session.snapshot().world["time"] as Record<string, { value: number }>)["clock"]!.value, 5);
+    assert.equal(h.charState(session, "C1").alive, true);
+    assert.equal((session.getState().characters["C1"]!["hp"] as { value: unknown }).value, 40);
+    assert.equal(h.charState(session, "C0").timer, 40);
+    assert.equal(h.charState(session, "C0").statuses.length, 1);
+    assert.equal(session.snapshot().sys.gm_trigger, false);
+  });
+});

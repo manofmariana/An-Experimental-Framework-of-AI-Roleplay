@@ -61,6 +61,9 @@ export function resolveContact(truth: TruthStores, inviter: string, marker: Cont
     if (state === undefined) {
       fail(`目标 @${target} 不存在`);
     }
+    if (state.alive === false) {
+      throw new Error(`联系目标 @${target} 已死亡，无法建立远程通话`);
+    }
     if (!list.has(target)) {
       fail(`目标 @${target} 不在工具「${marker.tool}」的 list 中`);
     }

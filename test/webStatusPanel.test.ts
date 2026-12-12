@@ -1,7 +1,7 @@
 /**
  * web/views/status-panel.js 单元测试（unit 层：零 IO）：
  * 侧栏底部视角分段胶囊（默认拟真、无玩家禁用并强制全知、胶囊吸底不随内容滚走）、
- * CRPG 精简侧栏（世界时间条、紧凑角色名片、基础资源条）、
+ * CRPG 精简侧栏（世界时间条、历法切换、紧凑角色名片、基础资源条）、
  * 角色/世界详情弹窗（完整属性、装备与技能、默认折叠的底层系统区）、
  * denied 模糊与点击揭示（资源条揭示不误开详卡）、换 runId 关闭详卡与回顶、
  * statusbar.json 模板模式、只读契约、视角偏好持久化与模板编辑器。
@@ -195,7 +195,8 @@ function panelTemplate(): Record<string, unknown> {
     character: {
       children: {
         attachtags: "string_list",
-        tags: "string_list",
+        has_tag: "tag_object_list",
+        removetags: "string_list",
         stats: {
           children: {
             HP: stat(),
@@ -230,11 +231,7 @@ function makeState(overrides: Record<string, unknown> = {}) {
     runId: "000001",
     world: {
       time: {
-        y: shell(0),
-        m: shell(1),
-        d: shell(1),
-        h: shell(9),
-        min: shell(30),
+        clock: shell(9 * 60 + 30),
         periods: [
           { key: shell("白天"), from: shell(6), to: shell(18) },
           { key: shell("夜晚"), from: shell(18), to: shell(6) },
@@ -291,8 +288,9 @@ function makeState(overrides: Record<string, unknown> = {}) {
         relations: [{ cid: shell("C1002"), name: shell("乙"), impression: shell("信任") }],
         long_term_memory: shell(["记得约定"]),
         tools: [{ name: shell("传讯"), methods: shell(["A", "V"]), list: shell(["C1002"]) }],
-        tags: shell(["aud"]),
+        has_tag: shell(["aud"]),
         attachtags: shell(["aud", "vis"]),
+        removetags: shell([]),
         exp: shell(0),
         skills: [{ name: shell("剑术"), category: shell("战斗"), describe: shell("斩击"), level: shell(2) }],
         stats: {
@@ -472,9 +470,10 @@ describe("状态面板：CRPG 精简侧栏", () => {
     const bar = findOne(panel.root, "sb-world-bar");
     assert.equal(bar.tag, "button");
     assert.equal(bar.type, "button");
-    assert.equal(findOne(bar, "sb-clock").textContent, "0年1月1日 09:30");
+    assert.equal(findOne(bar, "sb-clock").textContent, "第 1 天 09:30");
     assert.equal(findOne(bar, "sb-period-badge").textContent, "白天");
     assert.equal(findOne(bar, "sb-world-detail-hint").textContent, "详情");
+    assert.equal(findAll(bar, "sb-calendar-switch").length, 0, "单历法不出切换控件");
     assert.equal(treeOf(panel).textContent.includes("突进"), false, "世界条不直接堆 actions");
   });
 
@@ -520,7 +519,7 @@ describe("状态面板：CRPG 精简侧栏", () => {
   it("无资源条时用 quickStats 精简数值行兜底", () => {
     const state = {
       runId: "000001",
-      world: { time: { y: shell(0), m: shell(1), d: shell(1), h: shell(9), min: shell(0) } },
+      world: { time: { clock: shell(9 * 60) } },
       characters: {
         C1: {
           name: shell("甲"),
@@ -561,6 +560,133 @@ describe("状态面板：CRPG 精简侧栏", () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// 多历法切换：世界条微按钮 + 详卡分段按钮
+// ---------------------------------------------------------------------------
+
+/** 两套历法：安历（T[] 分量）+ 公约历（format 文本）。 */
+function twoCalendars(): unknown[] {
+  return [
+    {
+      name: shell("安历"),
+      T: [
+        { name: shell("年"), value: shell(-12) },
+        { name: shell("月"), value: shell(3) },
+        { name: shell("日"), value: shell(5) },
+      ],
+    },
+    { name: shell("公约历"), format: shell("公约 3021 年") },
+  ];
+}
+
+function calendarState(calendars: unknown[], denied: string[] = []): any {
+  const base = makeState();
+  return {
+    ...base,
+    world: { ...base.world, time: { clock: shell(600) }, calendars },
+    status: { playerCid: "C1001", denied },
+  };
+}
+
+/** 点击事件桩：记录是否阻止冒泡（避免误开详卡）。 */
+function clickEvent() {
+  const state = { stopped: false, prevented: false };
+  const event = {
+    stopPropagation: () => {
+      state.stopped = true;
+    },
+    preventDefault: () => {
+      state.prevented = true;
+    },
+  };
+  return { event, state };
+}
+
+describe("状态面板：多历法切换", () => {
+  it("单历法：不渲染切换器；详卡展示分量明细与绝对时钟", () => {
+    const { panel, mounted } = makePanel(calendarState([twoCalendars()[0]]));
+    assert.equal(findAll(panel.root, "sb-calendar-switch").length, 0);
+    assert.equal(findOne(panel.root, "sb-clock").textContent, "-12年3月5日");
+
+    findOne(panel.root, "sb-world-bar").onclick!();
+    const overlay = mounted[mounted.length - 1]!;
+    assert.equal(findAll(overlay, "sb-calendar-tabs").length, 0, "单历法不出分段按钮组");
+    assert.deepEqual(
+      findAll(overlay, "sb-calendar-field-name").map((node) => node.textContent),
+      ["年", "月", "日"],
+    );
+    assert.deepEqual(
+      findAll(overlay, "sb-calendar-field-value").map((node) => node.textContent),
+      ["-12", "3", "5"],
+    );
+    assert.equal(findOne(overlay, "sb-clock-absolute").textContent, "绝对时钟：600 分钟");
+  });
+
+  it("多可见历法：时间条微按钮循环切换且不打开详卡", () => {
+    const { panel, mounted } = makePanel(calendarState(twoCalendars()));
+    const bar = findOne(panel.root, "sb-world-bar");
+    assert.equal(findOne(bar, "sb-clock").textContent, "-12年3月5日");
+    const control = findOne(bar, "sb-calendar-switch");
+    assert.equal(control.textContent, "安历");
+    assert.equal(control.getAttribute("role"), "button");
+
+    const before = mounted.length;
+    const first = clickEvent();
+    control.onclick!(first.event);
+    assert.equal(first.state.stopped, true, "切换历法阻止冒泡，避免打开详卡");
+    assert.equal(mounted.length, before, "切换历法不打开详情弹窗");
+    assert.equal(findOne(panel.root, "sb-clock").textContent, "公约 3021 年");
+    assert.equal(findOne(panel.root, "sb-calendar-switch").textContent, "公约历");
+
+    findOne(panel.root, "sb-calendar-switch").onclick!(clickEvent().event);
+    assert.equal(findOne(panel.root, "sb-clock").textContent, "-12年3月5日", "循环回到第一套");
+  });
+
+  it("详卡分段按钮组实时切换详卡与侧栏展示的历法", () => {
+    const { panel, mounted } = makePanel(calendarState(twoCalendars()));
+    findOne(panel.root, "sb-world-bar").onclick!();
+    const overlay = mounted[mounted.length - 1]!;
+    const tabs = findAll(overlay, "sb-calendar-tab");
+    assert.deepEqual(
+      tabs.map((tab) => tab.textContent),
+      ["安历", "公约历"],
+    );
+    assert.equal(hasClass(tabs[0]!, "is-active"), true);
+    assert.equal(tabs[0]!.getAttribute("aria-selected"), "true");
+
+    tabs[1]!.onclick!(clickEvent().event);
+    assert.equal(findOne(overlay, "sb-world-clock").textContent, "公约 3021 年");
+    assert.equal(hasClass(findAll(overlay, "sb-calendar-tab")[1]!, "is-active"), true);
+    assert.equal(findOne(panel.root, "sb-clock").textContent, "公约 3021 年", "侧栏同步切换");
+    assert.equal(findAll(overlay, "sb-calendar-field").length, 0, "该历法无 T[] 分量则不出明细");
+  });
+
+  it("换 runId 重置选中历法", () => {
+    const state = calendarState(twoCalendars());
+    const { panel } = makePanel(state);
+    findOne(panel.root, "sb-calendar-switch").onclick!(clickEvent().event);
+    assert.equal(findOne(panel.root, "sb-clock").textContent, "公约 3021 年");
+    state.runId = "000002";
+    panel.render();
+    assert.equal(findOne(panel.root, "sb-clock").textContent, "-12年3月5日");
+  });
+
+  it("全知切回拟真：所选历法被 denied 时自动回落第一套可见历法", () => {
+    const state = calendarState(twoCalendars(), ["world.calendars[1]"]);
+    const { panel } = makePanel(state);
+    assert.equal(findAll(panel.root, "sb-calendar-switch").length, 0, "拟真下只剩一套可见历法");
+
+    modeButtonsOf(panel)[1]!.onclick!();
+    assert.equal(findAll(panel.root, "sb-calendar-switch").length, 1);
+    findOne(panel.root, "sb-calendar-switch").onclick!(clickEvent().event);
+    assert.equal(findOne(panel.root, "sb-clock").textContent, "公约 3021 年");
+
+    modeButtonsOf(panel)[0]!.onclick!();
+    assert.equal(findOne(panel.root, "sb-clock").textContent, "-12年3月5日", "自动回落可见历法");
+    assert.equal(findAll(panel.root, "sb-calendar-switch").length, 0);
+  });
+});
+
 describe("状态面板：完整详情弹窗", () => {
   it("点击角色名片打开 .sb-sheet-modal，展示全部 6 项属性与默认折叠的系统区", () => {
     const { panel, mounted } = makePanel(makeState());
@@ -590,7 +716,7 @@ describe("状态面板：完整详情弹窗", () => {
     assert.equal(system.tag, "details");
     assert.equal(system.open, false, "底层系统区默认收起");
     const systemKeys = findAll(system, "sb-row-name").map((node) => node.textContent);
-    for (const label of ["CID", "标签", "附加标签", "计时器", "组", "行动", "动作", "反应", "全知"]) {
+    for (const label of ["CID", "持有标签", "附加标签", "移除标签", "计时器", "组", "行动", "动作", "反应", "全知"]) {
       assert.ok(systemKeys.includes(label), `系统区缺少 ${label}`);
     }
     assert.ok(findAll(sheet, "sb-item-card").length > 0, "装备/技能卡片可增殖");
@@ -601,7 +727,7 @@ describe("状态面板：完整详情弹窗", () => {
     findOne(panel.root, "sb-world-bar").onclick!();
     const overlay = mounted[mounted.length - 1]!;
     assert.equal(findAll(overlay, "sb-sheet-modal").length, 1);
-    assert.equal(findOne(overlay, "sb-world-clock").textContent, "0年1月1日 09:30");
+    assert.equal(findOne(overlay, "sb-world-clock").textContent, "第 1 天 09:30");
     assert.deepEqual(
       findAll(overlay, "sb-period-key").map((node) => node.textContent),
       ["白天", "夜晚"],
@@ -651,11 +777,11 @@ describe("状态面板：完整详情弹窗", () => {
   });
 
   it("世界时钟被 denied：时钟文本模糊，点击揭示", () => {
-    const state = makeState({ status: { playerCid: "C1001", denied: ["world.time.h"] } });
+    const state = makeState({ status: { playerCid: "C1001", denied: ["world.time.clock"] } });
     const { panel } = makePanel(state);
     const clock = findOne(panel.root, "sb-clock");
     assert.equal(hasClass(clock, "status-denied"), true);
-    assert.equal(clock.textContent, "0年1月1日 09:30", "文本仍在，仅视觉遮蔽");
+    assert.equal(clock.textContent, "第 1 天 09:30", "文本仍在，仅视觉遮蔽");
     clock.onclick!();
     assert.equal(hasClass(findOne(panel.root, "sb-clock"), "status-revealed"), true);
   });
@@ -886,5 +1012,175 @@ describe("状态栏模板编辑器", () => {
     });
     assert.deepEqual(saved, { side: [{ part: "text", text: "新" }], bottom: [] });
     assert.equal(closed, 1);
+  });
+});
+
+describe("状态面板：角色死亡态渲染与拟真遮蔽", () => {
+  it("alive: false 时名片、展开卡与详卡头均带 .is-dead 与「已死亡」微标，系统区显示状态", () => {
+    const state = makeState({
+      status: { playerCid: "C1001", denied: [] },
+    });
+    (state.characters as any).C1001.alive = shell(true);
+    (state.characters as any).C1002.alive = shell(false);
+
+    // 1. side zone：紧凑名片
+    const { panel, mounted } = makePanel(state);
+    const cards = findAll(panel.root, "sb-roster-card");
+    assert.equal(hasClass(cards[0]!, "is-dead"), false);
+    assert.equal(findAll(cards[0]!, "sb-dead-badge").length, 0);
+    assert.equal(hasClass(cards[1]!, "is-dead"), true);
+    assert.equal(findOne(cards[1]!, "sb-dead-badge").textContent, "已死亡");
+
+    // 详卡头 + 系统区
+    const npcSheet = openPlayerSheet(panel, mounted, 1);
+    const profile = findOne(npcSheet, "sb-sheet-profile");
+    assert.equal(hasClass(profile, "is-dead"), true);
+    assert.equal(findOne(profile, "sb-dead-badge").textContent, "已死亡");
+    const npcSystem = findOne(npcSheet, "sb-system-section");
+    const npcAliveRow = findAll(npcSystem, "sb-detail-row").find(
+      (row) => findOne(row, "sb-row-name").textContent === "状态",
+    );
+    assert.ok(npcAliveRow, "系统区应有「状态」行");
+    assert.equal(findOne(npcAliveRow!, "sb-row-text").textContent, "已死亡");
+
+    const playerSheet = openPlayerSheet(panel, mounted, 0);
+    const playerProfile = findOne(playerSheet, "sb-sheet-profile");
+    assert.equal(hasClass(playerProfile, "is-dead"), false);
+    assert.equal(findAll(playerProfile, "sb-dead-badge").length, 0);
+    const playerSystem = findOne(playerSheet, "sb-system-section");
+    const playerAliveRow = findAll(playerSystem, "sb-detail-row").find(
+      (row) => findOne(row, "sb-row-name").textContent === "状态",
+    );
+    assert.equal(findOne(playerAliveRow!, "sb-row-text").textContent, "存活");
+
+    // 2. bottom zone（展开式基线卡）：.sb-char-card 带 .is-dead 与「已死亡」微标
+    const bottom = makePanel(state, { zone: "bottom" });
+    const charCards = findAll(bottom.panel.root, "sb-char-card");
+    assert.equal(hasClass(charCards[0]!, "is-dead"), false);
+    assert.equal(hasClass(charCards[1]!, "is-dead"), true);
+    assert.equal(findOne(charCards[1]!, "sb-dead-badge").textContent, "已死亡");
+  });
+
+  it("拟真模式 alive 被 denied 时卡片不泄露死亡徽标/样式，系统区按常规 denied 模糊展示", () => {
+    const state = makeState({
+      status: { playerCid: "C1001", denied: ["characters.C1002.alive"] },
+    });
+    (state.characters as any).C1002.alive = shell(false);
+
+    const { panel, mounted } = makePanel(state);
+    const npcCard = findAll(panel.root, "sb-roster-card")[1]!;
+    assert.equal(hasClass(npcCard, "is-dead"), false);
+    assert.equal(findAll(npcCard, "sb-dead-badge").length, 0);
+
+    const npcSheet = openPlayerSheet(panel, mounted, 1);
+    const profile = findOne(npcSheet, "sb-sheet-profile");
+    assert.equal(hasClass(profile, "is-dead"), false);
+    assert.equal(findAll(profile, "sb-dead-badge").length, 0);
+
+    const npcSystem = findOne(npcSheet, "sb-system-section");
+    const aliveRow = findAll(npcSystem, "sb-detail-row").find(
+      (row) => findOne(row, "sb-row-name").textContent === "状态",
+    )!;
+    const valEl = findOne(aliveRow, "sb-row-text");
+    assert.equal(hasClass(valEl, "status-denied"), true);
+    assert.equal(hasClass(valEl, "status-revealed"), false);
+    valEl.onclick!();
+    assert.equal(hasClass(valEl, "status-revealed"), true);
+  });
+});
+
+describe("状态面板：持续状态徽章条渲染", () => {
+  it("有激活 statuses 时在名片、展开卡与详卡渲染 .sb-statuses / .sb-status-chip，含层数、时长、阻塞态与 tooltip", () => {
+    const state = makeState({
+      status: { playerCid: "C1001", denied: [] },
+    });
+    (state.world as any).time = { clock: shell(100) };
+    (state.characters as any).C1001.statuses = [
+      {
+        id: shell("burn"),
+        name: shell("灼烧"),
+        describe: shell("每轮造成火焰伤害"),
+        stacks: shell(3),
+        enabled: shell(true),
+        duration_mode: shell("fixed_time"),
+        expires_at: shell(115),
+        block_action: shell(false),
+      },
+      {
+        id: shell("stun"),
+        name: shell("眩晕"),
+        describe: shell("无法主动行动"),
+        stacks: shell(1),
+        enabled: shell(true),
+        duration_mode: shell("fixed_turns"),
+        remaining_turns: shell(2),
+        block_action: shell(true),
+      },
+      {
+        id: shell("hidden_off"),
+        name: shell("未激活"),
+        enabled: shell(false),
+        duration_mode: shell("indefinite"),
+      },
+    ];
+
+    // 1. side zone：紧凑名片显示 .sb-statuses 与徽章
+    const { panel, mounted } = makePanel(state);
+    const cards = findAll(panel.root, "sb-roster-card");
+    const playerStrip = findOne(cards[0]!, "sb-statuses");
+    assert.equal(hasClass(playerStrip, "sb-statuses--compact"), true);
+    const chips = findAll(playerStrip, "sb-status-chip");
+    assert.equal(chips.length, 2, "enabled: false 条目不渲染");
+
+    // 灼烧：层数 ×3、剩余 15 分、无 --blocked、带 tooltip
+    assert.equal(findOne(chips[0]!, "sb-status-name").textContent, "灼烧");
+    assert.equal(findOne(chips[0]!, "sb-status-stacks").textContent, "×3");
+    assert.equal(findOne(chips[0]!, "sb-status-duration").textContent, "剩余 15 分");
+    assert.equal(hasClass(chips[0]!, "sb-status-chip--blocked"), false);
+    assert.equal(chips[0]!.title, "每轮造成火焰伤害");
+
+    // 眩晕：层数 1 不渲染 ×1、剩余 2 轮、带 --blocked 与 tooltip
+    assert.equal(findOne(chips[1]!, "sb-status-name").textContent, "眩晕");
+    assert.equal(findAll(chips[1]!, "sb-status-stacks").length, 0);
+    assert.equal(findOne(chips[1]!, "sb-status-duration").textContent, "剩余 2 轮");
+    assert.equal(hasClass(chips[1]!, "sb-status-chip--blocked"), true);
+    assert.equal(chips[1]!.title, "无法主动行动");
+
+    // 无 statuses 的角色（C1002）不渲染 .sb-statuses
+    assert.equal(findAll(cards[1]!, "sb-statuses").length, 0);
+
+    // 2. 详情弹窗：渲染「持续状态」区块与完整徽章
+    const sheet = openPlayerSheet(panel, mounted, 0);
+    const sheetStatuses = findOne(sheet, "sb-sheet-statuses");
+    assert.equal(findOne(sheetStatuses, "sb-block-title").textContent, "持续状态");
+    assert.equal(findAll(sheetStatuses, "sb-status-chip").length, 2);
+
+    // 3. bottom zone（展开卡）：渲染 .sb-statuses
+    const bottom = makePanel(state, { zone: "bottom" });
+    const charCards = findAll(bottom.panel.root, "sb-char-card");
+    assert.equal(findAll(charCards[0]!, "sb-status-chip").length, 2);
+    assert.equal(findAll(charCards[1]!, "sb-statuses").length, 0);
+  });
+
+  it("拟真模式下被 denied 的状态条目不渲染任何徽章", () => {
+    const state = makeState({
+      status: {
+        playerCid: "C1001",
+        denied: ["characters.C1002.statuses[0]"],
+      },
+    });
+    (state.characters as any).C1002.statuses = [
+      {
+        id: shell("secret_curse"),
+        name: shell("隐秘诅咒"),
+        describe: shell("不可见"),
+        duration_mode: shell("indefinite"),
+      },
+    ];
+
+    const { panel } = makePanel(state);
+    const npcCard = findAll(panel.root, "sb-roster-card")[1]!;
+    assert.equal(findAll(npcCard, "sb-statuses").length, 0);
+    assert.equal(npcCard.textContent.includes("隐秘诅咒"), false);
   });
 });

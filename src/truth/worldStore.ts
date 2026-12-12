@@ -1,16 +1,17 @@
 /**
  * world 内容根：纯变量树容器（纯内存，无 IO）。
  *
- * world.json = {world: 变量树}——变量树含系统声明分支 time（时间锚五末端 + periods
- * 时段表，见 vars/systemWorld）；程序分支（结构三件套/计数键/pipeline）在 sys 根
- * （sysStore），本根不持。时钟 = world.time 锚派生（worldTimeToMinutes）；setClock
- * 是时间推进的唯一写口（调度专用，保留各末端外壳 tags）；接线后写后整根级联
- * （world 根 + 声明了 time.* 依赖的角色根）。
+ * world.json = 变量树——含系统声明分支 time（唯一系统时间末端 clock，见
+ * vars/systemWorld）；程序分支（结构三件套/计数键/pipeline）在 sys 根（sysStore），
+ * 本根不持。时钟 = world.time.clock 绝对分钟标量（readWorldClock）；setClock 是时间
+ * 推进的唯一写口（调度专用，保留 clock 外壳 tags），接线后写后整根级联（world 根 +
+ * 声明了 time.* 依赖的角色根）。
  *
  * 每次变异只改内存；落盘由 GenerationRepository 在步边界整代提交（唯一写盘出口）。
  */
 import { z } from "zod";
-import { readWorldTime, worldTimeToMinutes } from "../vars/systemWorld.js";
+import type { DirectiveMode } from "../types.js";
+import { readWorldClock, worldDirectiveTags } from "../vars/systemWorld.js";
 import { VarChangeSchema, deleteByPath, getByPath, makeVarChange, setByPath, type VarChange } from "./varChanges.js";
 import { writeWorldClock, type ClockCascadeBinding } from "./varWrite.js";
 import type { CharactersStore } from "./charactersStore.js";
@@ -56,7 +57,7 @@ export class WorldStore {
   }
 
   /**
-   * 时钟级联接线：setClock 写 world.time 后先级联 world 根，再对声明了 time.* 依赖的
+   * 时钟级联接线：setClock 写 world.time.clock 后先级联 world 根，再对声明了 time.* 依赖的
    * 角色根级联（时钟未变 = 角色根不重算）。
    */
   bindClockCascade(characters: CharactersStore, deps: ClockCascadeBinding["deps"]): void {
@@ -84,9 +85,105 @@ export class WorldStore {
     return this.data;
   }
 
-  /** 世界时钟（分钟标量）= world.time 锚派生。 */
+  /** 世界时钟（绝对分钟标量）= world.time.clock 末端值。 */
   get clock(): number {
-    return worldTimeToMinutes(readWorldTime(this.data).anchor);
+    return readWorldClock(this.data);
+  }
+
+  /** 临时指令视图：从 world.directives.{god,writing} 末端读取。 */
+  get directives(): { god: string; writing: string } {
+    const node = this.data["directives"];
+    const rec = typeof node === "object" && node !== null && !Array.isArray(node)
+      ? (node as Record<string, unknown>)
+      : {};
+    const readStr = (key: DirectiveMode): string => {
+      const shell = rec[key];
+      if (typeof shell === "object" && shell !== null && !Array.isArray(shell)) {
+        const val = (shell as Record<string, unknown>)["value"];
+        if (typeof val === "string") return val;
+      }
+      return "";
+    };
+    return { god: readStr("god"), writing: readStr("writing") };
+  }
+
+  /** 写入临时指令：外壳携带系统全知@最高级 TAG，产出标准 VarChange。 */
+  setDirective(mode: DirectiveMode, text: string): VarChange {
+    return this.writeRaw(`directives.${mode}`, {
+      value: text,
+      tags: [...worldDirectiveTags()],
+    });
+  }
+
+  /** 清空指定模式的临时指令（置空字符串并保留系统全知 TAG；值未变不产出多余 VarChange）。 */
+  clearDirectives(modes: readonly DirectiveMode[]): VarChange[] {
+    const out: VarChange[] = [];
+    const current = this.directives;
+    for (const mode of modes) {
+      if (current[mode] === "") continue;
+      out.push(this.setDirective(mode, ""));
+    }
+    return out;
+  }
+
+  /** 未裁决突发视图：从 world.incident.{text,target_cids} 末端读取。 */
+  get incident(): { text: string; target_cids: string[] } {
+    const node = this.data["incident"];
+    const rec = typeof node === "object" && node !== null && !Array.isArray(node)
+      ? (node as Record<string, unknown>)
+      : {};
+    const textShell = rec["text"];
+    const text =
+      typeof textShell === "object" && textShell !== null && !Array.isArray(textShell)
+        && typeof (textShell as Record<string, unknown>)["value"] === "string"
+        ? ((textShell as Record<string, unknown>)["value"] as string)
+        : "";
+    const cidsShell = rec["target_cids"];
+    const rawCids =
+      typeof cidsShell === "object" && cidsShell !== null && !Array.isArray(cidsShell)
+        ? (cidsShell as Record<string, unknown>)["value"]
+        : undefined;
+    const target_cids = Array.isArray(rawCids)
+      ? rawCids.filter((item): item is string => typeof item === "string")
+      : [];
+    return { text, target_cids };
+  }
+
+  /** 写入未裁决突发：incident.text 挂载各目标 cid@1，incident.target_cids 记录目标列表。 */
+  setIncident(text: string, targetCids: readonly string[]): VarChange[] {
+    return [
+      this.writeRaw("incident.text", {
+        value: text,
+        tags: targetCids.map((cid) => ({ name: cid, level: 1 })),
+      }),
+      this.writeRaw("incident.target_cids", {
+        value: [...targetCids],
+        tags: [],
+      }),
+    ];
+  }
+
+  /** 清空未裁决突发（已为空则不产生多余 VarChange）。 */
+  clearIncident(): VarChange[] {
+    const cur = this.incident;
+    const node = this.data["incident"];
+    const rec = typeof node === "object" && node !== null && !Array.isArray(node)
+      ? (node as Record<string, unknown>)
+      : {};
+    const textShell = rec["text"];
+    const textTags =
+      typeof textShell === "object" && textShell !== null && !Array.isArray(textShell)
+        && Array.isArray((textShell as Record<string, unknown>)["tags"])
+        ? ((textShell as Record<string, unknown>)["tags"] as unknown[])
+        : [];
+    const out: VarChange[] = [];
+    if (cur.text !== "" || textTags.length > 0) {
+      out.push(this.writeRaw("incident.text", { value: "", tags: [] }));
+    }
+    if (cur.target_cids.length > 0) {
+      out.push(this.writeRaw("incident.target_cids", { value: [], tags: [] }));
+    }
+    return out;
   }
 
   /**
@@ -103,10 +200,10 @@ export class WorldStore {
   }
 
   /**
-   * 时钟推进（调度专用写口）：经单一写入口的 program 通道写 `world.time`（整棵容器
-   * `=`，保留各末端外壳 tags；策略表 world.time = 仅程序），产出 `world.time`
-   * VarChange；接线后同批追加该根级联与世界根级联，以及声明了 time.* 依赖的角色根
-   * 级联。generic/admin 通道由写入口策略拒绝。
+   * 时钟推进（调度专用写口）：经单一写入口的 program 通道写 `world.time.clock`
+   * （保留外壳 tags；策略表 world.time.clock = 仅程序），产出该末端 VarChange；
+   * 接线后同批追加 world 根级联与声明了 time.* 依赖的角色根级联。
+   * generic/admin 通道由写入口策略拒绝。
    */
   setClock(to: number): VarChange[] {
     return writeWorldClock(this, to, this.clockCascade);
@@ -121,10 +218,10 @@ export class WorldStore {
     this.data = world;
   }
 
-  /** 整体替换世界变量树（状态直编用）：先校验（记录形状 + time 锚可回读），失败抛错不变更；级联由直编调用方随后触发。 */
+  /** 整体替换世界变量树（状态直编用）：先校验（记录形状 + world.time.clock 可回读），失败抛错不变更；级联由直编调用方随后触发。 */
   replaceWorld(world: unknown): void {
     const parsed = z.record(z.string(), z.unknown()).parse(world);
-    readWorldTime(parsed); // time 系统分支必备（缺失/畸形 = 拒写）
+    readWorldClock(parsed); // world.time.clock 必备（缺失/畸形 = 拒写）
     this.data = parsed;
   }
 }

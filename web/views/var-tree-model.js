@@ -8,36 +8,42 @@
  * 与作者模板（sys.varsTemplate）合并；本模块不再持有任何手写声明镜像。
  *
  * 把实例树直接投影为单棵视图树（一棵树就是全部存储字段，末端外壳自带 tags）：
- * - 世界树根滤掉 time 程序分支（时钟/时段只由调度推进，直编不可写）；
+ * - 世界树与角色树都按框架声明 + 作者模板深合并后的同一棵树呈现；系统沿途容器/数组
+ *   下的作者分叉（如 world.time.season）与系统节点同树可见、按策略表独立判定写权；
  * - 角色树 = 框架字段 + 作者变量同树，末端值从外壳直读（简写裸值容错为无外壳末端）；
  * - 结构化数组渲染为可折叠分支：元素可增删（增 = 按元素结构物化空元素追加；删 =
- *   按下标摘除），元素内字段按元素结构递归渲染；元素自身无 tags 挂载位；
+ *   按下标摘除），元素内字段按元素结构递归渲染；元素对象可携带隐藏 tags / detags 槽；
  * - 键值映射渲染为按键分支（封闭 keys 声明序优先，实例动态键随后；键名即分支键），
- *   条目内字段按元素结构递归渲染；条目自身无 tags 挂载位（最小兼容呈现，映射键
- *   增删不在本编辑器开放）；
+ *   条目内字段按元素结构递归渲染；条目对象可携带隐藏 tags / detags 槽（最小兼容呈现，
+ *   映射键增删不在本编辑器开放）；
  * - 数组元素路径用 `键[下标]` 语法（如 items[0].name；通配 [*] 只出现在附加来源
  *   合并的查询变体中），映射条目路径用 `键.键名` 语法（如 stats.HP.current）；
  * - 修改权按服务端策略表（policies）判定：末端的 write = program 即「仅程序」——
  *   角色身份字段 {cid, isPlayer}、调度字段 {acted, action_used, group, channel, timer,
- *   appearance} 与 world.time 整棵子树一律只读，编辑器不渲染输入；其余字段按声明自由
- *   可写。仅程序末端带「仅程序」徽记与只读提示；
- * - 全部末端的 tags 就是外壳 tags（唯一 TAG 存储，无侧车），可直接编；
+ *   appearance} 与 world.time.clock 一律只读，编辑器不渲染输入；写在程序维护的数组/
+ *   映射内的末端同口径只读（整棵元素结构由程序持有）；其余路径（含 world.time 下作者
+ *   新增的分叉与作者声明的 world.calendars）按声明自由可写。仅程序末端带「仅程序」
+ *   徽记与只读提示；
+ * - 全部实例节点（角色根、世界根、容器、数组元素、字典条目与末端）的内容侧 TAG 都是
+ *   节点自身的隐藏槽 tags / detags（不占业务键名，渲染时跳过）：末端写外壳，其余写
+ *   实例对象上的隐藏键；数组本体不挂载（JSON 数组无法持久化隐藏键），在元素上挂载；
  * - 从动末端 = 声明带 formula 或实例外壳带 formula：值只读，formula 出结构化只读标注；
  * - 实例缺声明的键（正常态不存在）以 unknown 只读节点呈现，不静默隐藏；
  * - 附加来源 tags（sys.varsTags 读取期合并结果）以只读 attachTags 呈现在每个末端
  *   节点上（「附加」徽记、不可删改）——解析逻辑是 src/vars/template.ts
  *   resolveAttachTags 的镜像（节点级扇出到全部后代末端/末端级单挂/数组整型挂载
- *   `[*]` 通配/cid 类别按当前 scope 角色 CID 分发，world 域无属主遇 cid 条目跳过）；
- *   **只作显示，绝不写进实例值**：工作副本、getPayload 保存载荷、normalize 输入都不含
+ *   `[*]` 通配/元素子字段细粒度挂载/自顶向下叠加 tags 并扣除 detags/cid 类别按当前
+ *   scope 角色 CID 分发，world 域无属主遇 cid 条目跳过）；
+ *   **只作显示，绝不写进实例值**：工作副本、getPayload 保存载荷与 normalize 输入都不含
  *   附加来源条目。
  *
  * 本模型只做**实例状态编辑**（游玩页直编 modal）；声明树结构编辑（增删声明/类型区/
  * formula 声明）在世界页包级编辑，见 var-decl-model（共享原语亦由该模块出）。
  *
  * 编辑操作（全部先校验后落副本，非法即抛错，消息给编辑器错误行原样展示）：
- * - writeTerminalValue / writeTerminalTags：末端写值（按声明 valueType 校验，nullable
- *   末端收 null；从动拒写）与外壳 tags 编辑——都直接落实例树外壳（无侧车、无 typed
- *   回写）；
+ * - writeTerminalValue / writeTerminalTags / setNodeTags / setNodeDetags：末端写值（按
+ *   声明 valueType 校验，nullable 末端收 null；从动拒写）与全类型实例节点隐藏槽编辑
+ *   ——都直接落实例树（无侧车、无 typed 回写）；
  * - 容器整体写入（inactive 的 null 容器通道）：仅限声明子全为末端的容器（子字段齐全
  *   才落对象）；
  * - addRelationEntry / removeArrayElement：relations 条目增（按 cid 追加外壳元素）删
@@ -46,6 +52,7 @@
  */
 
 import {
+  HIDDEN_META_KEYS,
   VALUE_TYPES,
   classifyRawDecl,
   defaultValueFor,
@@ -53,6 +60,7 @@ import {
   isDynamicKeyName,
   isIndexSegment,
   isPlainObject,
+  mergeRawDeclChildren,
   splitVarPath,
   validateBaseName,
 } from "./var-decl-model.js";
@@ -60,9 +68,6 @@ import {
 export { VALUE_TYPES, defaultValueFor };
 
 export const WORLD_SCOPE = "world";
-
-/** 世界根程序分支键（程序维护的时间锚与时段表；状态编辑器不呈现，也不允许写入）。 */
-const WORLD_PROGRAM_KEYS = new Set(["time"]);
 
 /** 仅程序字段的只读提示：身份字段给具体后果，其余给通用口径。 */
 const HINT_READONLY_FIELD = {
@@ -75,8 +80,11 @@ function systemHintOf(path) {
   return HINT_READONLY_FIELD[path] ?? `系统字段 "${path}"：仅程序通道可写，编辑界面只读`;
 }
 
-/** omniscience 前端钳制范围（0-6 整数）。 */
-const OMNISCIENCE_CLAMP = { min: 0, max: 6 };
+/** omniscience 前端钳制范围（0-19 整数；20 级为系统全知强制独占层）。 */
+const OMNISCIENCE_CLAMP = { min: 0, max: 19 };
+
+/** 实例节点隐藏元槽键（内容侧 tags / detags 与实例行为 ref / active_when，不占业务键名）。 */
+const HIDDEN_TAG_KEYS = HIDDEN_META_KEYS;
 
 // ---------------------------------------------------------------------------
 // 形状判定与值校验
@@ -90,8 +98,8 @@ function isShell(v) {
   return isPlainObject(v) && Object.hasOwn(v, "value") && Array.isArray(v.tags);
 }
 
-/** 内容侧挂载表形状校验：{name 非空, level 1-7 整数}[]（名称自由输入，不查注册表）。 */
-function validateTagList(value, at) {
+/** 内容侧挂载表形状校验：{name 非空, level 1-19 整数}[]（名称自由输入，不查注册表）。 */
+function validateTagList(value, at, label = "tags") {
   const ok =
     Array.isArray(value) &&
     value.every(
@@ -101,9 +109,9 @@ function validateTagList(value, at) {
         item.name !== "" &&
         Number.isInteger(item.level) &&
         item.level >= 1 &&
-        item.level <= 7,
+        item.level <= 19,
     );
-  if (!ok) throw new Error(`tags 形状非法（${at}）：期望 {name, level 1-7 整数}[]`);
+  if (!ok) throw new Error(`${label} 形状非法（${at}）：期望 {name, level 1-19 整数}[]`);
   return value;
 }
 
@@ -127,6 +135,14 @@ function validateValueFor(valueType, value, at) {
       break;
     case "tag_list":
       return validateTagList(value, at);
+    case "tag_content_list":
+      return validateTagList(value, at);
+    case "tag_object_list":
+      if (Array.isArray(value) && value.every((v) => typeof v === "string")) return value;
+      break;
+    case "ability_list":
+      if (Array.isArray(value) && value.every((v) => typeof v === "string")) return value;
+      break;
   }
   throw new Error(`值类型错配（${at}，期望 ${valueType}）`);
 }
@@ -160,12 +176,14 @@ function isMapKeySegment(seg, info) {
  * src/vars/template.ts resolveAttachTags 的镜像（变更需同步）：把 TAG 附加条目解析为
  * 末端路径 → {name, level}[]（Map）——节点级条目扇出到全部后代末端、末端级条目
  * 只挂本末端、同名去重（先取者胜）；数组层无实例可枚举，以 `[*]` 占位（显示时按
- * 下标通配匹配）。
+ * 下标通配匹配）。每个节点自顶向下生效：继承挂载 + 本节点 tags，再扣除本节点
+ * detags（负向移除只剥离继承来的同名挂载，同级新增条目保留）；数组/映射节点的
+ * element.children 对元素子字段细粒度叠加，未显式子节点的字段按整型挂载扇出。
  * 显示特化差异：{category} 条目的 category 须在注册表声明的开放类别集合内（服务端
  * parse 已拒装未知类别，镜像防御性跳过）；cid 类按属主分发（ownerCid →
  * {name: ownerCid}），world 域无属主——遇 cid 条目跳过；其余类别归一化为类别名记号。
  *
- * @param {object} node 附加文件节点（{tags?, children?} | {tags?, array}）
+ * @param {object} node 附加文件节点（{tags?, detags?, children?, element?} | {tags?, detags?, array}）
  * @param {object} rootChildren 根声明子键表（character 域 = 框架声明 + 作者模板合并后）
  * @param {(typeName: string) => (object|null)} typeChildrenOf 类型名 → 类型声明子键表
  * @param {{categories: Set<string>, ownerCid?: string}} opts
@@ -186,17 +204,21 @@ function resolveAttachTagsMirror(node, rootChildren, typeChildrenOf, opts) {
     return [{ name: entry.category, level: entry.level }];
   };
 
+  /** 挂载键：名称 + 等级（同名异级是两条独立挂载，与服务端合并口径一致）。 */
+  const mountKey = (m) => `${m.name}\u0000${m.level}`;
+
   const attach = (path, mounts) => {
     if (mounts.length === 0) return;
-    let names = seen.get(path);
-    if (names === undefined) {
-      names = new Set();
-      seen.set(path, names);
+    let keys = seen.get(path);
+    if (keys === undefined) {
+      keys = new Set();
+      seen.set(path, keys);
     }
     const list = result.get(path) ?? [];
     for (const m of mounts) {
-      if (names.has(m.name)) continue;
-      names.add(m.name);
+      const key = mountKey(m);
+      if (keys.has(key)) continue;
+      keys.add(key);
       list.push(m);
     }
     result.set(path, list);
@@ -206,12 +228,34 @@ function resolveAttachTagsMirror(node, rootChildren, typeChildrenOf, opts) {
   const elementChildrenOf = (info) =>
     info.elementType !== undefined ? typeChildrenOf(info.elementType) : info.elementChildren;
 
+  /** 条目表 → 挂载表（{category} 按注册表类别/属主分发）。 */
+  const mountsOf = (entries) => (Array.isArray(entries) ? entries : []).flatMap(entryToMounts);
+
+  /** 作用域挂载表叠加本节点正向条目（同名同率先取者胜；同名异级并存）。 */
+  const applyTags = (map, entries) => {
+    for (const m of mountsOf(entries)) {
+      const key = mountKey(m);
+      if (!map.has(key)) map.set(key, m);
+    }
+  };
+
+  /** 作用域挂载表扣除本节点负向条目（按名称 + 等级精确剥离继承挂载）。 */
+  const applyDetags = (map, entries) => {
+    for (const m of mountsOf(entries)) map.delete(mountKey(m));
+  };
+
+  /** 作用域挂载表整体落到末端路径（结果按首次出现顺序去重）。 */
+  const attachMap = (path, map) => {
+    if (map.size === 0) return;
+    attach(path, [...map.values()]);
+  };
+
   /** 把级联条目挂到原始声明子树的全部后代末端（path = 子树根路径；数组/映射层以 `[*]` 占位）。 */
   const cascadeDecl = (raw, path, inherited) => {
     const info = classifyRawDecl(raw);
     if (info === null) return;
     if (info.kind === "terminal") {
-      attach(path, inherited);
+      attachMap(path, inherited);
       return;
     }
     if (info.kind === "array" || info.kind === "map") {
@@ -228,20 +272,28 @@ function resolveAttachTagsMirror(node, rootChildren, typeChildrenOf, opts) {
   };
 
   const walk = (tagNode, info, path, inherited) => {
-    const own = (Array.isArray(tagNode.tags) ? tagNode.tags : []).flatMap(entryToMounts);
-    const mounts = [...inherited, ...own];
+    const map = new Map(inherited);
+    applyTags(map, tagNode.tags);
+    applyDetags(map, tagNode.detags);
     if (info.kind === "terminal") {
-      attach(path, mounts);
+      attachMap(path, map);
       return;
     }
     if (info.kind === "array" || info.kind === "map") {
       const children = elementChildrenOf(info);
       if (children == null) return;
-      const integral = info.kind === "array" ? tagNode.array : tagNode.map;
-      if (typeof integral === "string") {
-        // 整型挂载：扇出到元素结构全部末端（[*] 占位）
-        for (const [key, child] of Object.entries(children)) {
-          cascadeDecl(child, `${path}[*].${key}`, mounts);
+      const elementChildren =
+        isPlainObject(tagNode.element) && isPlainObject(tagNode.element.children) ? tagNode.element.children : null;
+      for (const [key, childRaw] of Object.entries(children)) {
+        const childPath = `${path}[*].${key}`;
+        const childInfo = classifyRawDecl(childRaw);
+        if (childInfo === null) continue;
+        const childNode = elementChildren !== null ? elementChildren[key] : undefined;
+        if (childNode !== undefined) {
+          walk(childNode, childInfo, childPath, map);
+        } else {
+          // 本节点与继承挂载扇出到未显式挂载的元素子字段（[*] 占位）
+          cascadeDecl(childRaw, childPath, map);
         }
       }
       return;
@@ -254,14 +306,14 @@ function resolveAttachTagsMirror(node, rootChildren, typeChildrenOf, opts) {
       const childInfo = classifyRawDecl(childRaw);
       if (childInfo === null) continue;
       if (childNode !== undefined) {
-        walk(childNode, childInfo, childPath, mounts);
+        walk(childNode, childInfo, childPath, map);
       } else {
-        cascadeDecl(childRaw, childPath, mounts);
+        cascadeDecl(childRaw, childPath, map);
       }
     }
   };
 
-  walk(node, { kind: "container", children: rootChildren }, "", []);
+  walk(node, { kind: "container", children: rootChildren }, "", new Map());
   return result;
 }
 
@@ -304,9 +356,9 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
     return info !== null && info.kind === "container" ? info.children : null;
   }
 
-  /** 根声明子键表：框架字段在前（服务端键序），作者声明随后（同名冲突服务端已拒装）。 */
+  /** 根声明子键表：框架字段在前（服务端键序），作者声明与其在系统沿途节点下的扩展随后。 */
   function declarationRootChildren(scope) {
-    return { ...fwDecl[scope === WORLD_SCOPE ? WORLD_SCOPE : "character"], ...(authorRootChildren(scope) ?? {}) };
+    return mergeRawDeclChildren(fwDecl[scope === WORLD_SCOPE ? WORLD_SCOPE : "character"], authorRootChildren(scope) ?? {});
   }
 
   function typeChildren(typeName) {
@@ -333,10 +385,30 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
     return isPlainObject(policy) ? policy : null;
   }
 
-  /** 仅程序字段判定（服务端策略表）：write = program = 任何编辑通道都拒写。 */
+  /**
+   * 仅程序字段判定（服务端策略表）：write = program = 任何编辑通道都拒写。
+   * 另按声明形态继承——程序维护的数组/映射，其元素结构内全部末端同口径只读，
+   * 作者在普通容器下新增的分叉不受牵连。
+   */
   function isProgramField(scope, path) {
     const policy = policyAt(scope, path);
-    return policy !== null && policy.write === "program";
+    if (policy !== null && policy.write === "program") return true;
+    let segs;
+    try {
+      segs = splitVarPath(path);
+    } catch {
+      return false;
+    }
+    for (let end = segs.length - 1; end >= 1; end--) {
+      const prefixSegs = segs.slice(0, end);
+      while (prefixSegs.length > 0 && isIndexSegment(prefixSegs[prefixSegs.length - 1])) prefixSegs.pop();
+      if (prefixSegs.length === 0) continue;
+      const ancestorPolicy = policyAt(scope, prefixSegs.join("."));
+      if (ancestorPolicy === null || ancestorPolicy.write !== "program") continue;
+      const resolved = resolveTemplatePath(scope, prefixSegs.join("."));
+      if (resolved !== null && (resolved.info.kind === "array" || resolved.info.kind === "map")) return true;
+    }
+    return false;
   }
 
   // ---- TAG 附加解析（每 scope 一次缓存；状态编辑不动 sys.varsTags/模板） ---------------
@@ -583,6 +655,11 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
 
   // ---- 视图模型构建 -----------------------------------------------------------
 
+  /** 实例对象上的隐藏内容侧条目（tags / detags；非数组 = 空表）。 */
+  function hiddenEntriesOf(obj, key) {
+    return isPlainObject(obj) && Array.isArray(obj[key]) ? obj[key] : [];
+  }
+
   /** 构建一棵声明子树的视图节点。 */
   function buildNode(scope, key, path, raw, instValue) {
     const info = classifyRawDecl(raw);
@@ -594,9 +671,10 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
       const hasInstance = instValue !== undefined;
       const value = shell !== null ? shell.value : hasInstance ? instValue : undefined; // 简写容错
       const tags = shell !== null && Array.isArray(shell.tags) ? shell.tags : [];
+      const detags = shell !== null && Array.isArray(shell.detags) ? shell.detags : [];
       const formula = shell !== null && shell.formula !== undefined ? shell.formula : info.formula;
       const derived = formula !== undefined;
-      // 仅程序字段（服务端策略表）：身份/调度字段与 world.time 一律只读
+      // 仅程序字段（服务端策略表）：身份/调度字段与 world.time.clock 一律只读
       const system = isProgramField(scope, path);
       return {
         key, path, kind: "terminal",
@@ -605,6 +683,8 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
         hasInstance,
         value,
         tags,
+        detags,
+        tagsMountable: true,
         attachTags: attachedTagsFor(scope, path, tags),
         derived,
         system,
@@ -619,10 +699,18 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
       const children = arr.map((el, i) =>
         buildArrayElement(scope, String(i), `${path}[${i}]`, elemChildren, el),
       );
-      return { key, path, kind: "array", elementType: info.elementType ?? null, children };
+      return {
+        key, path, kind: "array", elementType: info.elementType ?? null, children,
+        // 数组本体不是可挂载对象（隐藏键无法在 JSON 数组上持久化；在元素上挂载）
+        tags: [],
+        detags: [],
+        tagsMountable: false,
+        // 程序维护的数组（write = program）不开放元素增删
+        canAddElement: !isProgramField(scope, path),
+      };
     }
     if (info.kind === "map") {
-      // 映射：动态键 = 元素结构子树（按声明键序优先，实例多出的键随后；元素自身无 tags 挂载位）
+      // 映射：动态键 = 元素结构子树（按声明键序优先，实例多出的键随后；隐藏 TAG 槽跳过）
       const instObj = isPlainObject(instValue) && !isShell(instValue) ? instValue : {};
       const elemChildren = elementChildrenOf(info);
       const keys = [];
@@ -632,21 +720,26 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
         seen.add(declared);
       }
       for (const instKey of Object.keys(instObj)) {
+        if (HIDDEN_TAG_KEYS.has(instKey)) continue;
         if (!seen.has(instKey)) keys.push(instKey);
       }
       return {
         key, path, kind: "container",
+        tags: hiddenEntriesOf(instObj, "tags"),
+        detags: hiddenEntriesOf(instObj, "detags"),
+        tagsMountable: true,
         children: keys.map((entryKey) =>
           buildMapEntryNode(scope, entryKey, `${path}.${entryKey}`, elemChildren, instObj[entryKey]),
         ),
       };
     }
-    // 普通容器：声明子键 + 实例侧未声明键（unknown 只读呈现）
+    // 普通容器：声明子键 + 实例侧未声明键（unknown 只读呈现；隐藏 TAG 槽跳过）
     const instObj = isPlainObject(instValue) && !isShell(instValue) ? instValue : {};
     const children = Object.entries(info.children).map(([childKey, childRaw]) =>
       buildNode(scope, childKey, path === "" ? childKey : `${path}.${childKey}`, childRaw, instObj[childKey]),
     );
     for (const instKey of Object.keys(instObj)) {
+      if (HIDDEN_TAG_KEYS.has(instKey)) continue;
       if (Object.hasOwn(info.children, instKey)) continue;
       children.push({
         key: instKey,
@@ -655,10 +748,15 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
         display: JSON.stringify(instObj[instKey]) ?? "undefined",
       });
     }
-    return { key, path, kind: "container", children };
+    return {
+      key, path, kind: "container", children,
+      tags: hiddenEntriesOf(instObj, "tags"),
+      detags: hiddenEntriesOf(instObj, "detags"),
+      tagsMountable: true,
+    };
   }
 
-  /** 数组元素节点：按元素结构构建子树（元素自身无 tags 挂载位）。 */
+  /** 数组元素节点：按元素结构构建子树（元素对象可携带隐藏 tags / detags）。 */
   function buildArrayElement(scope, key, path, elemChildren, instValue) {
     const instObj = isPlainObject(instValue) && !isShell(instValue) ? instValue : {};
     const children =
@@ -668,13 +766,20 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
             buildNode(scope, childKey, `${path}.${childKey}`, childRaw, instObj[childKey]),
           );
     for (const instKey of Object.keys(instObj)) {
+      if (HIDDEN_TAG_KEYS.has(instKey)) continue;
       if (elemChildren != null && Object.hasOwn(elemChildren, instKey)) continue;
       children.push({ key: instKey, path: `${path}.${instKey}`, kind: "unknown", display: JSON.stringify(instObj[instKey]) ?? "undefined" });
     }
-    return { key, path, kind: "arrayElement", children, canRemoveElement: true };
+    return {
+      key, path, kind: "arrayElement", children,
+      tags: hiddenEntriesOf(instObj, "tags"),
+      detags: hiddenEntriesOf(instObj, "detags"),
+      tagsMountable: true,
+      canRemoveElement: !isProgramField(scope, path),
+    };
   }
 
-  /** 映射条目节点：按元素结构构建子树（动态键 = 键名，元素自身无 tags 挂载位）。 */
+  /** 映射条目节点：按元素结构构建子树（动态键 = 键名，条目对象可携带隐藏 tags / detags）。 */
   function buildMapEntryNode(scope, key, path, elemChildren, instValue) {
     const instObj = isPlainObject(instValue) && !isShell(instValue) ? instValue : {};
     const children =
@@ -684,10 +789,16 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
             buildNode(scope, childKey, `${path}.${childKey}`, childRaw, instObj[childKey]),
           );
     for (const instKey of Object.keys(instObj)) {
+      if (HIDDEN_TAG_KEYS.has(instKey)) continue;
       if (elemChildren != null && Object.hasOwn(elemChildren, instKey)) continue;
       children.push({ key: instKey, path: `${path}.${instKey}`, kind: "unknown", display: JSON.stringify(instObj[instKey]) ?? "undefined" });
     }
-    return { key, path, kind: "container", children };
+    return {
+      key, path, kind: "container", children,
+      tags: hiddenEntriesOf(instObj, "tags"),
+      detags: hiddenEntriesOf(instObj, "detags"),
+      tagsMountable: true,
+    };
   }
 
   // ---- 写入（工作副本 = 实例树本体） ------------------------------------------
@@ -723,7 +834,59 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
       out[childKey] = { value: validateValueFor(childInfo.valueType, value[childKey], `${path}.${childKey}`), tags: [] };
     }
     const { parent, key } = ensureInstanceParent(scope, path);
+    const prev = parent[key];
+    if (isPlainObject(prev)) {
+      // 隐藏元槽随容器整体写入保留（不当作业务子字段）
+      for (const hiddenKey of HIDDEN_TAG_KEYS) {
+        if (hiddenKey === "tags" || hiddenKey === "detags") {
+          if (Array.isArray(prev[hiddenKey])) out[hiddenKey] = prev[hiddenKey];
+        } else if (prev[hiddenKey] !== undefined) {
+          out[hiddenKey] = prev[hiddenKey];
+        }
+      }
+    }
     parent[key] = out;
+  }
+
+  /**
+   * 全类型实例节点隐藏 TAG 槽写入（prop = "tags" | "detags"）：根节点直接落根对象；
+   * 末端写外壳（缺失/简写时物化并保留原值）；容器 / 数组元素 / 字典条目写实例对象上的
+   * 隐藏键。空表删除该键（保持稀疏），数组本体拒写（JSON 数组无法持久化隐藏键）。
+   */
+  function writeNodeTags(scope, path, prop, entries) {
+    const label = prop === "detags" ? "detags" : "tags";
+    const list = validateTagList(entries, path === "" ? "<根>" : path, label).map((e) => ({ ...e }));
+    if (path === "") {
+      const rootInst = instanceRoot(scope);
+      if (list.length === 0) delete rootInst[prop];
+      else rootInst[prop] = list;
+      return;
+    }
+    const r = resolveTemplatePath(scope, path);
+    if (r === null) throw new Error(`路径 "${path}" 不可解析`);
+    if (r.info.kind === "array") {
+      throw new Error(`数组 "${path}" 本体不挂载 TAG（请在该数组的元素上挂载）`);
+    }
+    const { parent, key } = ensureInstanceParent(scope, path);
+    const cur = parent[key];
+    if (r.info.kind === "terminal") {
+      if (isShell(cur)) {
+        // 末端外壳恒带 tags 数组（空表即清空）；detags 空表删除该键保持稀疏
+        if (list.length === 0 && prop !== "tags") delete cur[prop];
+        else cur[prop] = list;
+        return;
+      }
+      if (cur === undefined && list.length === 0 && prop !== "tags") return;
+      const shell = { value: cur === undefined ? defaultValueFor(r.info.valueType) : cur, tags: [] };
+      if (list.length > 0 || prop === "tags") shell[prop] = list;
+      parent[key] = shell;
+      return;
+    }
+    if (cur === undefined && list.length === 0) return;
+    if (!isPlainObject(cur) || isShell(cur)) parent[key] = {};
+    const target = parent[key];
+    if (list.length === 0) delete target[prop];
+    else target[prop] = list;
   }
 
   // ---- 对外接口 -------------------------------------------------------------
@@ -741,29 +904,34 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
     },
 
     /**
-     * 构建作用域视图树：{scope, children}。世界树滤 time 程序分支；角色树 = 框架声明 +
-     * 作者声明的合并单树，末端值直接读外壳 tags/value（无投影、无侧车）；角色顶层未声明
-     * 键以 unknown 只读节点呈现。无声明时实例侧键全部以 unknown 节点呈现。
+     * 构建作用域视图树：{scope, children}。世界树与角色树同口径——框架声明 + 作者声明
+     * 深合并后的单树（系统沿途节点下的作者分叉同树可见），末端值直接读外壳 tags/value
+     * （无投影、无侧车）；实例侧未声明键以 unknown 只读节点呈现。无声明时实例侧键全部
+     * 以 unknown 节点呈现。
      */
     buildTree(scope) {
       const children = [];
       const rootChildren = declarationRootChildren(scope);
       const rootInst = instanceRoot(scope);
       for (const [key, raw] of Object.entries(rootChildren)) {
-        if (scope === WORLD_SCOPE && WORLD_PROGRAM_KEYS.has(key)) continue; // time 程序分支不呈现
         children.push(buildNode(scope, key, key, raw, rootInst[key]));
       }
       for (const instKey of Object.keys(rootInst)) {
+        if (HIDDEN_TAG_KEYS.has(instKey)) continue;
         if (Object.hasOwn(rootChildren, instKey)) continue;
-        if (scope === WORLD_SCOPE && WORLD_PROGRAM_KEYS.has(instKey)) continue;
         children.push({ key: instKey, path: instKey, kind: "unknown", display: JSON.stringify(rootInst[instKey]) ?? "undefined" });
       }
-      return { scope, children };
+      return {
+        scope,
+        tags: hiddenEntriesOf(rootInst, "tags"),
+        detags: hiddenEntriesOf(rootInst, "detags"),
+        children,
+      };
     },
 
     /**
      * 末端写值：按声明 valueType 校验（nullable 末端接受 null）；从动末端（声明/实例带
-     * formula）拒写；仅程序字段按策略表拒写（身份/调度字段与 world.time 一律只读）。
+     * formula）拒写；仅程序字段按策略表拒写（身份/调度字段与 world.time.clock 一律只读）。
      * 实例缺失/简写时物化外壳（沿途按声明补建容器/数组）。
      * 容器路径 = 整容器写入（仅声明子全为末端的容器；子字段齐全才落对象）。
      */
@@ -795,23 +963,26 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
     },
 
     /**
-     * 外壳 tags 编辑（内容侧 TAG 挂载位，唯一 TAG 存储；从动末端的外壳 tags 同样可编）：
-     * 直接写实例末端外壳 tags（缺失/简写时物化，保留原值）。
+     * 末端外壳 tags 编辑（兼容入口；内部转调全类型实例写通道）。
+     * 从动末端的外壳 tags 同样可编。
      */
     writeTerminalTags(scope, path, tagList) {
       const r = resolveTemplatePath(scope, path);
       if (r === null || r.info.kind !== "terminal") throw new Error(`路径 "${path}" 不是已声明的末端`);
-      const list = validateTagList(tagList, path);
-      const { parent, key } = ensureInstanceParent(scope, path);
-      const cur = parent[key];
-      if (isShell(cur)) {
-        cur.tags = list;
-        return;
-      }
-      parent[key] =
-        cur === undefined
-          ? { value: defaultValueFor(r.info.valueType), tags: list }
-          : { value: cur, tags: list }; // 简写物化，保留原值
+      writeNodeTags(scope, path, "tags", tagList);
+    },
+
+    /**
+     * 全类型实例节点正向 tags 编辑（角色根 / 世界根 path = "" 写根级隐藏槽；容器、数组
+     * 元素、字典条目与末端写各自隐藏槽；空表删除该键保持稀疏）。数组本体不挂载。
+     */
+    setNodeTags(scope, path, tags) {
+      writeNodeTags(scope, path, "tags", tags);
+    },
+
+    /** 全类型实例节点负向 detags 编辑（与 setNodeTags 对称；空表删除该键保持稀疏）。 */
+    setNodeDetags(scope, path, detags) {
+      writeNodeTags(scope, path, "detags", detags);
     },
 
     /**
@@ -842,17 +1013,18 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
 
     /**
      * 结构化数组新增元素：按元素结构物化空白元素追加（只动实例，不动模板）。
-     * 框架数组（relations）走 addRelationEntry（cid 必填），此处拒绝。
+     * 框架数组里元素以 cid 为身份键的（relations）走 addRelationEntry；其余框架数组
+     * （如 tools）与作者数组同口径开放元素新增。
      */
     addArrayElement(scope, arrayPath) {
       assertWritable(scope, arrayPath);
-      if (scope !== WORLD_SCOPE && isFrameworkKey(scope, headKey(arrayPath))) {
-        throw new Error(`框架数组 "${arrayPath}" 的元素新增走 addRelationEntry（cid 必填）`);
-      }
       const r = resolveTemplatePath(scope, arrayPath);
       if (r === null || r.info.kind !== "array") throw new Error(`路径 "${arrayPath}" 不是结构化数组`);
       const elemChildren = elementChildrenOf(r.info);
       if (elemChildren == null) throw new Error(`数组 "${arrayPath}" 的元素结构不可解析`);
+      if (scope !== WORLD_SCOPE && isFrameworkKey(scope, headKey(arrayPath)) && Object.hasOwn(elemChildren, "cid")) {
+        throw new Error(`框架数组 "${arrayPath}" 的元素新增走 addRelationEntry（cid 必填）`);
+      }
       const { parent, key } = ensureInstanceParent(scope, arrayPath);
       if (!Array.isArray(parent[key])) parent[key] = [];
       parent[key].push(materializeBlank(elemChildren));

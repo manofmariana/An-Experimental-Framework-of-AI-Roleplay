@@ -9,7 +9,6 @@ import { LoreStore } from "../src/truth/loreStore.js";
 import type { TruthStores } from "../src/truth/stores.js";
 import { SysStore } from "../src/truth/sysStore.js";
 import type { VarChange } from "../src/truth/varChanges.js";
-import { isDirectiveEntry, isNoticeEntry } from "../src/truth/workingSet.js";
 import { WorldStore } from "../src/truth/worldStore.js";
 import {
   buildManifest,
@@ -29,7 +28,7 @@ const DECL = buildVarsTemplate().characterVars;
 
 function makeTruth(specs: (Parameters<typeof buildManifest>[0])[]): TruthStores {
   return {
-    world: new WorldStore(buildWorldTree(undefined, { y: 0, m: 1, d: 1, h: 0, min: 0 })),
+    world: new WorldStore(buildWorldTree(0)),
     sys: new SysStore(buildSysFile()),
     characters: CharactersStore.fromManifests(specs.map(buildManifest), 0, DECL),
     events: new EventsStore(),
@@ -72,24 +71,23 @@ describe("planActorDecision（同一 DecisionPackage：正常与编辑重放产�
     const pkg = decision({ dialogue: "台词", relations: [{ target: "C0", name: "玩家", impression: "友好" }] });
     const a = makeTruth(trio());
     const b = makeTruth(trio());
-    const ea = planActorDecision(a, { cid: "C1001", pkg, rollDice: diceQueue([]) });
-    const eb = planActorDecision(b, { cid: "C1001", pkg, rollDice: diceQueue([]) });
+    const ea = planActorDecision(a, { cid: "C1001", pkg, stepSeq: 1, rollDice: diceQueue([]) });
+    const eb = planActorDecision(b, { cid: "C1001", pkg, stepSeq: 1, rollDice: diceQueue([]) });
     assert.deepEqual(ea.changes, eb.changes);
-    assert.deepEqual(a.sys.pipeline.working_set, b.sys.pipeline.working_set);
     assert.deepEqual(a.characters.all(), b.characters.all());
   });
 
-  it("普通行动：relations 落账 + 工作集追加 + acted 置位（效应顺序 = relations → acted → markers）", () => {
+  it("普通行动：relations 落账 + 工作集追加 + acted 置位（效应顺序 = relations → acted → markers → workingset）", () => {
     const truth = makeTruth(trio());
     const pkg = decision({ relations: [{ target: "C0", name: "玩家" }] });
-    const { changes } = planActorDecision(truth, { cid: "C1001", pkg, rollDice: diceQueue([]) });
+    const { changes } = planActorDecision(truth, { cid: "C1001", pkg, stepSeq: 1, rollDice: diceQueue([]) });
     assert.deepEqual(
       changes.map((c) => c.path),
-      ["characters.C1001.relations.0", "characters.C1001.acted"],
+      ["characters.C1001.relations.0", "characters.C1001.acted", "characters.C1001.workingset"],
     );
     assert.equal(truth.characters.get("C1001").acted, true);
     assert.deepEqual(truth.characters.get("C1001").relations, [{ cid: "C0", name: "玩家" }]);
-    assert.deepEqual(truth.sys.pipeline.working_set, [{ cid: "C1001", decision: pkg }]);
+    assert.deepEqual(truth.characters.get("C1001").workingset, [{ seq: 1, action: "行动", inner: "内心" }]);
   });
 });
 
@@ -272,7 +270,7 @@ describe("planActorDecision（标记谱系：程序即时执行，全走 VarChan
       pkg: decision({ markers: [{ type: "confirm" }] }),
       rollDice: diceQueue([]),
     });
-    assert.deepEqual(changes.map((c) => c.path), ["characters.C1001.acted"]);
+    assert.deepEqual(changes.map((c) => c.path), ["characters.C1001.acted", "characters.C1001.workingset"]);
   });
 });
 
@@ -299,7 +297,7 @@ describe("contact 解析与校验（工具/list/交集/拒绝）", () => {
       () => planActorDecision(truth, { cid: "C1001", pkg: contact("视频", ["C0"]), rollDice: diceQueue([]) }),
       /没有名为「视频」的工具/,
     );
-    assert.deepEqual(truth.sys.pipeline.working_set, [], "非法联系不留通知");
+    assert.deepEqual(truth.characters.get("C1001").workingset, [], "非法联系不留工作集");
     assert.equal(truth.characters.get("C1001").channel, null);
     assert.notEqual(truth.sys.counters.gm_trigger, true);
   });
@@ -326,8 +324,9 @@ describe("contact 解析与校验（工具/list/交集/拒绝）", () => {
     });
     assert.equal(truth.characters.get("C0").channel, 1, "去 @/去重后仅 C0 入频道");
     assert.equal(truth.characters.get("C1001").channel_role, "principal");
-    const notice = truth.sys.pipeline.working_set.find((e) => isNoticeEntry(e) && e.notice.type === "contact");
-    assert.deepEqual(notice !== undefined && isNoticeEntry(notice) ? notice.notice.targets : [], ["C0"]);
+    assert.equal(truth.characters.get("C1001").workingset[0]?.contact, "【系统通知】@C1001 通过「电话」联系 @C0");
+    assert.equal(truth.characters.get("C0").pending_invitation?.kind, "contact");
+    assert.equal(truth.characters.get("C0").pending_invitation?.armed, false);
 
     const empty = makeTruth(specs());
     assert.throws(
@@ -427,11 +426,21 @@ describe("planActorDecision（wake：同地后台目标 + 接受/拒绝复用邀
     assert.equal(target.appearance, false, "入场位仍由目标应答步处理");
     assert.equal(target.acted, false, "唤醒本身不置 acted");
     assert.equal(truth.sys.counters.gm_trigger, false, "wake 不触发 GM");
-    assert.deepEqual(
-      truth.sys.pipeline.working_set.map((e) => (isNoticeEntry(e) ? e.notice.type : "speech")),
-      ["speech"],
-      "只有言行条目，wake 不生成通知条目",
-    );
+    const c1001Ws = truth.characters.get("C1001").workingset;
+    assert.equal(c1001Ws.length, 1);
+    assert.equal(c1001Ws[0]?.contact, undefined);
+    assert.equal(c1001Ws[0]?.leave, undefined);
+    assert.equal(c1001Ws[0]?.gm_request, undefined);
+    assert.deepEqual(target.pending_invitation, {
+      kind: "wake",
+      contact_seq: 1,
+      inviter: "C1001",
+      tool: "",
+      mode: null,
+      public_cids: [],
+      pre_wake_timer: 60,
+      armed: true,
+    });
   });
 
   it("非法唤醒整步拒绝：不同地 / 前台 / 当前组 / 持频道 / 自己 / 未知", () => {
@@ -496,7 +505,7 @@ describe("planActorDecision（wake：同地后台目标 + 接受/拒绝复用邀
       /不存在/,
     );
     // 非法唤醒不留工作集/真相变更
-    assert.deepEqual(unknown.sys.pipeline.working_set, []);
+    assert.deepEqual(unknown.characters.get("C1001").workingset, []);
     assert.equal(unknown.characters.get("C1002").timer, 60);
   });
 
@@ -599,10 +608,36 @@ describe("planActorDecision（邀请应答：confirm 接受 / 拒绝两分支）
     assert.equal(invitee.acted, true, "首轮回复计入已行动");
   });
 
+  it("先攻投掷经统一 rollDice 入口：每次收到 face 20（无裸调 DicePort）", () => {
+    const truth = inviteTruth();
+    const faces: number[] = [];
+    const queue = [10, 8];
+    planActorDecision(truth, {
+      cid: "C1002",
+      pkg: decision({ markers: [{ type: "confirm" }] }),
+      invitation,
+      rollDice: (face) => {
+        faces.push(face);
+        const v = queue.shift();
+        if (v === undefined) throw new Error("骰子队列耗尽");
+        return v;
+      },
+    });
+    assert.deepEqual(faces, [20, 20], "邀请者补投 + 受邀者先攻各一次 d20");
+    assert.deepEqual(truth.characters.get("C1001").initiative, {
+      value: 15,
+      group: truth.characters.get("C1002").group,
+    });
+    assert.deepEqual(truth.characters.get("C1002").initiative, {
+      value: 12,
+      group: truth.characters.get("C1002").group,
+    });
+  });
+
   it("拒绝：timer 还原邀请前值 + 失去频道；全体持有者同地 → 频道自动清除；不计入已行动", () => {
     const truth = inviteTruth();
     // 双方都在 loc_A（同地）→ 拒绝后持有者只剩 C1001 且同地 → 频道清理 pass 全清
-    truth.characters.setVars("C1002", { location: { name: "loc_A", level: 1 } });
+    truth.characters.setVars("C1002", { location: { name: "loc_A" } });
     planActorDecision(truth, {
       cid: "C1002",
       pkg: decision({ dialogue: "走不开。" }),
@@ -628,11 +663,6 @@ describe("planActorDecision（邀请应答：confirm 接受 / 拒绝两分支）
       rollDice: diceQueue([10, 8]),
     });
     revert(replayed, accepted.changes);
-    replayed.sys.setPipeline({
-      working_set: replayed.sys.pipeline.working_set.filter((e) =>
-        isNoticeEntry(e) ? e.notice.actor !== "C1002" : isDirectiveEntry(e) ? true : e.cid !== "C1002",
-      ),
-    });
     const replayEffects = planActorDecision(replayed, { cid: "C1002", pkg, invitation, rollDice: diceQueue([]) });
 
     const fresh = inviteTruth();
@@ -717,7 +747,8 @@ describe("planActorDecision（邀请应答：public 扩员）", () => {
     assert.equal(truth.characters.get("C1005").channel, null, "不同 timer 不扩");
     assert.equal(truth.characters.get("C1006").channel, 2, "已持频道不覆盖");
     assert.equal(truth.characters.get("C1002").group, 5, "受邀者照常入组");
-    assert.equal(truth.sys.pipeline.working_set.length, 1, "guest 不生成额外工作集条目");
+    assert.equal(guest.workingset.length, 0, "guest 不生成额外工作集条目");
+    assert.equal(truth.characters.get("C1002").workingset.length, 1);
   });
 
   it("被邀请者侧 public：原组同地同时钟成员随其并入邀请者组（timer=clock / appearance / acted / initiative 补投）", () => {

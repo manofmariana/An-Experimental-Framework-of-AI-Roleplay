@@ -4,12 +4,11 @@
  * 面板是注入式纯工厂：el / sendCommand / appendLine 由游玩页注入，import 期零副作用。
  * DOM 节点统一以 any 表述（与 web/ui/*.d.ts 的注入式约定一致）。
  */
-export type OverflowPolicy = "confirm-evict-oldest" | "choose-victim" | "choose-replace";
+export type OverflowPolicy = "ask-oldest" | "force-choose" | "ask-choose";
 
 export type OverflowResolution =
   | { kind: "confirm" }
   | { kind: "evict"; index: number }
-  | { kind: "replace"; index: number }
   | { kind: "skip" };
 
 export interface OverflowPanelDeps {

@@ -10,12 +10,12 @@
  */
 import { z } from "zod";
 
-/** 人际关系库单条：对方 CID + 认识的名字 / 印象称谓。 */
+/** 人际关系库单条：对方 CID + 认识的名字 / 印象称谓；额外键 = 作者声明的元素扩展字段。 */
 export const RelationEntrySchema = z.object({
   cid: z.string().min(1),
   name: z.string().optional(),
   impression: z.string().optional(),
-});
+}).passthrough();
 export type RelationEntry = z.infer<typeof RelationEntrySchema>;
 
 /** 人际关系库文件形状：条目数组（消费侧按元素 cid 字段匹配）。 */

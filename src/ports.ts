@@ -22,27 +22,5 @@ export function createRunIdGenerator(clock: Clock = systemClock): IdPorts {
 
 export const systemIds: IdPorts = createRunIdGenerator();
 
-/** 单骰端口：投一个 face 面骰，返回 1..face（测试注入确定性序列，回滚不重投）。 */
-export type DicePort = (face: number) => number;
-
-export const defaultDice: DicePort = (face) => 1 + Math.floor(Math.random() * face);
-
-export type DiceKeep = "high" | "low";
-
-/**
- * 统一投掷（骰子随机源唯一出口）：每次投掷 = dice 个 face 面骰全部投出求和；
- * 共投 times 次，从 times 个总和中取最高（keep="high"）或最低（keep="low"）的一次。
- * face/dice/times 须为正整数，否则抛错。
- */
-export function rollDice(port: DicePort, face: number, dice = 1, times = 1, keep: DiceKeep = "high"): number {
-  for (const [name, v] of [["face", face], ["dice", dice], ["times", times]] as const) {
-    if (!Number.isInteger(v) || v <= 0) throw new Error(`rollDice: ${name} 须为正整数，收到 ${v}`);
-  }
-  let best: number | undefined;
-  for (let t = 0; t < times; t++) {
-    let sum = 0;
-    for (let d = 0; d < dice; d++) sum += port(face);
-    if (best === undefined || (keep === "high" ? sum > best : sum < best)) best = sum;
-  }
-  return best!;
-}
+/** 骰子端口与统一投掷出口由 shared/dice.ts 提供，此处原样 re-export（调用方零改动）。 */
+export { defaultDice, rollDice, type DiceKeep, type DicePort } from "./shared/dice.js";

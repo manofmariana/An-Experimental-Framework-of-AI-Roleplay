@@ -14,7 +14,7 @@ import { buildCharacterState, buildDecision, buildProjectionHost, buildTruthStor
 // ---------------------------------------------------------------------------
 // 在场性 TAG 化契约：
 // ① appearance 程序维护（组弹出前台/结算进后台/入组含远程按组籍/离组，回溯可逆）；
-// ② vars 源全量遍历 + 后台角色末端虚拟挂载 {fappear, 6 级} 的四档可见性。
+// ② vars 源全量遍历 + 后台角色末端虚拟挂载 {fappear, 19 级} 的可见性档位。
 // 零 IO：全内存七 Store + 效果规划器直调。
 // ---------------------------------------------------------------------------
 
@@ -133,10 +133,10 @@ describe("appearance 程序维护（writeRaw 白名单通道，随 changes 落�
   });
 });
 
-describe("vars 源：全量遍历 + 后台角色末端虚拟挂载 fappear 六级", () => {
+describe("vars 源：全量遍历 + 后台角色末端虚拟挂载 fappear 19 级", () => {
   const speakerVars = (): Record<string, unknown> => ({
     hp: { value: 10, tags: [] },
-    tags: { value: [], tags: [] },
+    has_tag: { value: [], tags: [] },
   });
 
   function makeTruth(readerOverrides?: Partial<Parameters<typeof buildCharacterState>[0]>): TruthStores {
@@ -166,7 +166,7 @@ describe("vars 源：全量遍历 + 后台角色末端虚拟挂载 fappear 六�
     assert.deepEqual((truth.characters.get("C1001").vars["hp"] as TerminalInstance).tags, []);
   });
 
-  it("四档可见性：权重 0 不见后台；权重 6 恒见；对象侧持 fappear 纯名可见；权重 5 全知不见", () => {
+  it("四档可见性：权重 0 不见后台；系统全知恒见；对象侧持 fappear 纯名可见；权重 5 叙事全知不见", () => {
     const truth = makeTruth();
     const host = buildProjectionHost({ kind: "character", cid: "C0" }, truth);
     const view = host.vars();
@@ -177,9 +177,9 @@ describe("vars 源：全量遍历 + 后台角色末端虚拟挂载 fappear 六�
     assert.equal(filter(view.filter.scope), "fail");
     // 对象侧持 fappear 纯名 = 感知后台 escape hatch
     assert.equal(filter({ tags: new Set(["C0", FAPPEAR_TAG]) }), "pass");
-    // 权重 5 全知 NPC：虚拟全知只覆盖 ≤5 级组，六级组不见
+    // 权重 5 叙事全知 NPC：权重只覆盖 ≤5 级组，19 级 fappear 组不见
     assert.equal(filter({ tags: new Set<string>(), omniscienceWeight: 5 }), "fail");
-    // 权重 6（GM/正文上下文）：虚拟全知覆盖六级组恒见
+    // 系统全知（GM/正文上下文：权重 19 + 20 级独占）：19 级 fappear 组恒见
     const gmView = buildProjectionHost({ kind: "gm" }, truth).vars();
     const gmBg = terminalOf(gmView, "C1001");
     assert.equal(

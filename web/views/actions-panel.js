@@ -11,8 +11,10 @@
  *   自适应多列网格，不嵌套 details。
  *
  * 数据源与状态所有权：
- * - 动作集合 = GET /api/actions 的 {actions}（后端已按玩家作用域过滤：公共可见 ∪ 自己的私有）；
- * - 角色/phase/action_used/待发标记 = 注入的 getState / getMarkers（store 与输入区只读口）；
+ * - 动作集合 = store 的角色注入投影 actorView.actions.available（后端已按玩家作用域过滤：
+ *   公共可见 ∪ 自己的私有；编排层在每次快照/增量后同步喂入）；
+ * - 角色候选 = actorView.actions.targetCandidates；phase/action_used/待发标记 = 注入的
+ *   getState / getMarkers（store 与输入区只读口）；
  * - 局部态 = 当前选中动作名（作用域内唯一）+ 已选目标（切换动作清空）+ 面板错误行。
  *
  * 可用性（判据在 actions-panel-model）：仅玩家回合、非 interrupted、未 action_used、
@@ -22,9 +24,8 @@
 import {
   actionEntries,
   actionPanelAvailability,
+  actionTargetChoices,
   buildActionMarker,
-  characterChoices,
-  playerCidOf,
   targetSelectionValid,
 } from "./actions-panel-model.js";
 
@@ -37,7 +38,7 @@ import {
  * @param {boolean} [deps.embedded] true = 浮层内嵌形态（无 details 外壳）
  */
 export function createActionsPanel({ el, getState, getMarkers, onSelectionChange, embedded = false }) {
-  /** 可见动作定义数组（GET /api/actions 的 actions 原样）。 */
+  /** 可见动作定义数组（投影的 actions.available 原样）。 */
   let actions = null;
   /** 当前选中动作名（null = 未附加动作）。 */
   let selectedName = null;
@@ -80,17 +81,37 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
     return entries().find((definition) => definition.name === selectedName);
   }
 
+  function targetChoiceLabel(choice) {
+    const base = choice.isPlayer ? `${choice.name}（你）` : choice.name;
+    return choice.alive === false ? `${base}（已死亡）` : base;
+  }
+
+  /** 剔除不再匹配当前动作 target_alive 模式或已不在候选中的已选目标。 */
+  function pruneSelectedTargets() {
+    if (selectedTargets.length === 0) return false;
+    const definition = selectedDefinition();
+    if (definition === undefined) {
+      selectedTargets = [];
+      return true;
+    }
+    const allowed = new Set(actionTargetChoices(getState(), definition).map((choice) => choice.cid));
+    const filtered = selectedTargets.filter((cid) => allowed.has(cid));
+    if (filtered.length === selectedTargets.length) return false;
+    selectedTargets = filtered;
+    return true;
+  }
+
   function renderTargetControl(definition, availability) {
     const wrap = el("div", "action-targets");
     if (selectedName !== definition.name || !availability.enabled) return wrap;
-    const choices = characterChoices(getState().characters);
+    const choices = actionTargetChoices(getState(), definition);
     if (definition.group === false) {
       const select = document.createElement("select");
       const blank = el("option", null, "— 选择目标 —");
       blank.value = "";
       select.appendChild(blank);
       for (const choice of choices) {
-        const option = el("option", null, choice.isPlayer ? `${choice.name}（你）` : choice.name);
+        const option = el("option", null, targetChoiceLabel(choice));
         option.value = choice.cid;
         if (selectedTargets[0] === choice.cid) option.selected = true;
         select.appendChild(option);
@@ -105,7 +126,7 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
     }
     // group：checkbox 多选
     if (choices.length === 0) {
-      wrap.appendChild(el("span", "muted", "（角色表为空）"));
+      wrap.appendChild(el("span", "muted", "（无目标候选）"));
       return wrap;
     }
     for (const choice of choices) {
@@ -122,7 +143,7 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
         notify();
         render();
       };
-      label.append(box, document.createTextNode(choice.isPlayer ? `${choice.name}（你）` : choice.name));
+      label.append(box, document.createTextNode(targetChoiceLabel(choice)));
       wrap.appendChild(label);
     }
     return wrap;
@@ -140,6 +161,7 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
       if (!radio.checked) return;
       if (selectedName !== definition.name) selectedTargets = [];
       selectedName = definition.name;
+      pruneSelectedTargets();
       error = "";
       notify();
       render();
@@ -208,8 +230,7 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
   function render() {
     body.textContent = "";
     const state = getState();
-    const playerCid = playerCidOf(state.characters);
-    const availability = actionPanelAvailability(state, playerCid, { markers: currentMarkers() });
+    const availability = actionPanelAvailability(state, { markers: currentMarkers() });
     if (inPopover) {
       if (title !== null) title.textContent = summaryLabel();
       if (headActions !== null) {
@@ -259,14 +280,18 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
       render();
       return root;
     },
-    /** 动作定义数组整体替换（GET 后调用）；选中按集合剪枝。 */
+    /** 动作定义数组整体替换（投影同步时调用）；选中按集合剪枝。 */
     setActions(nextActions) {
       actions = Array.isArray(nextActions) ? nextActions : [];
+      let changed = false;
       if (selectedName !== null && selectedDefinition() === undefined) {
         selectedName = null;
         selectedTargets = [];
-        notify();
+        changed = true;
+      } else if (pruneSelectedTargets()) {
+        changed = true;
       }
+      if (changed) notify();
       error = "";
       render();
     },
@@ -286,6 +311,7 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
     },
     /** 可用性/待发标记/角色表重渲（transition/streaming 后调用；不清选中）。 */
     refresh() {
+      if (pruneSelectedTargets()) notify();
       render();
     },
     /** 是否有选中的动作（含目标未选全的状态：编排层据此阻止发送）。 */

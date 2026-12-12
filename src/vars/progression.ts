@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { compileFormula, type CompiledFormula, type DiceLike } from "../shared/formula.js";
 import {
+  isObjectTagListType,
   parseAbsPath,
   resolveAbsPath,
   type ContainerDecl,
@@ -17,7 +18,7 @@ import { isTerminalInstance } from "./tree.js";
  * - curve：分段线性累计表——每段声明「到 untilLevel 为止，每级多少经验」，
  *   起始 1 级（0 经验）；一级一阈值 = 每段只覆盖一级；末段 null = 无上限；
  * - allocate：配置驱动的加点目标表——每个目标 = id + 绝对路径（与 expPath 同形） + 每点增量模式
- *   （fixed 固定值 / dice 掷骰公式）与可选启用门槛（等级 / tags 池）；缺省 = 无目标
+ *   （fixed 固定值 / dice 掷骰公式）与可选启用门槛（等级 / has_tag 池）；缺省 = 无目标
  *   （加点目标表的唯一来源，不按 stats 子树推导）；
  * - skillOptions（缺省 3）：升级时生成几个技能候选，0 = 不做技能流程；
  *   skillChoices（缺省 1，当前只支持 1）：从候选里选几个；
@@ -45,7 +46,7 @@ export type AllocMode = z.infer<typeof AllocModeSchema>;
 /** 加点目标的启用门槛（tags 与 minLevel 同时给出 = AND；缺省 = 恒启用）。 */
 export const AllocGateSchema = z
   .object({
-    /** 角色 tags 池（模板 union 的从动结果）须包含这些 TAG */
+    /** 角色 has_tag 池（模板 union 的从动结果）须包含这些 TAG */
     tags: z.array(z.string().min(1)).optional(),
     /** 等级下限：level.current >= minLevel */
     minLevel: z.number().int().positive().optional(),
@@ -89,7 +90,7 @@ export const ProgressionConfigSchema = z
   .strict();
 export type ProgressionConfig = z.infer<typeof ProgressionConfigSchema>;
 
-/** 加点目标的启用条件：tags = 角色 tags 池须包含全部项；minLevel = 等级下限；两者 AND。 */
+/** 加点目标的启用条件：tags = 角色 has_tag 池须包含全部项；minLevel = 等级下限；两者 AND。 */
 export interface AllocGate {
   readonly tags: readonly string[];
   readonly minLevel?: number;
@@ -176,9 +177,13 @@ function compileAllocTargets(config: AllocateConfig, template: VarsTemplate): Co
       );
     }
     if ((raw.gate?.tags?.length ?? 0) > 0) {
-      const tagsPool = template.characterVars.children["tags"];
-      if (tagsPool === undefined || tagsPool.kind !== "terminal" || tagsPool.valueType !== "string_list") {
-        throw new Error(`progression.json：加点目标 "${raw.id}" 使用 gate.tags 需要变量模板声明 tags 池`);
+      const tagsPool = template.characterVars.children["has_tag"];
+      if (
+        tagsPool === undefined ||
+        tagsPool.kind !== "terminal" ||
+        !isObjectTagListType(tagsPool.valueType)
+      ) {
+        throw new Error(`progression.json：加点目标 "${raw.id}" 使用 gate.tags 需要变量模板声明 has_tag 池`);
       }
     }
     const mode = raw.mode ?? ({ kind: "fixed", value: 1 } as const);
@@ -261,10 +266,10 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** 读角色 vars 的 tags 池实例（{value: string[], tags: []} 外壳或裸数组；缺省/非 string[] = 空集）。 */
+/** 读角色 has_tag 池实例（{value: string[], tags: []} 外壳或裸数组；缺省/非 string[] = 空集）。 */
 function readTagPool(vars: unknown): Set<string> {
   if (!isPlainRecord(vars)) return new Set();
-  const raw = vars["tags"];
+  const raw = vars["has_tag"];
   const value = isTerminalInstance(raw) ? raw.value : raw;
   if (!Array.isArray(value)) return new Set();
   const out = new Set<string>();
@@ -275,8 +280,8 @@ function readTagPool(vars: unknown): Set<string> {
 }
 
 /**
- * 加点目标启用判定：minLevel 未达 / tags 池缺 TAG 各自成段，两段同时不满足用「；」连接。
- * gate 缺省 = 恒启用；tags 判定读角色 vars.tags 池（模板 union 的从动结果）。
+ * 加点目标启用判定：minLevel 未达 / has_tag 池缺 TAG 各自成段，两段同时不满足用「；」连接。
+ * gate 缺省 = 恒启用；tags 判定读角色 has_tag 池（模板 union 的从动结果）。
  */
 export function gateState(
   gate: AllocGate | undefined,

@@ -10,10 +10,12 @@ import { LoreStore } from "../src/truth/loreStore.js";
 import type { TruthStores } from "../src/truth/stores.js";
 import { SysStore } from "../src/truth/sysStore.js";
 import { WorldStore } from "../src/truth/worldStore.js";
-import { worldTimeToMinutes, readWorldTime, type TimeAnchor } from "../src/vars/systemWorld.js";
+import { parsePlaceholders } from "../src/compile/placeholders.js";
+import { renderPrompt } from "../src/compile/render.js";
 import {
   buildCharacterState,
   buildEvent,
+  characterTreeOf,
   characterTreesOf,
   buildLoreEntry,
   buildManifest,
@@ -37,19 +39,15 @@ import { factoryPromptsStore } from "./harness/session.js";
 // 零服务零存档：七真相 Store 全内存构造 + fake ChatPort（decide 读档内 PromptsStore 模板）。
 // ---------------------------------------------------------------------------
 
-const START: TimeAnchor = { y: 0, m: 1, d: 1, h: 8, min: 0 };
+const START = 8 * 60; // 绝对分钟：08:00
 
 /** 出厂模板档内副本（activation 构造注入）。 */
 const FACTORY_PROMPTS = factoryPromptsStore();
 
 /** 全内存七真相 Store（与 sessionFactory 新档装配同序：NPC manifests → ensurePlayer）。 */
 function makeTruth(options?: { visibleEvent?: string; tagRegistry?: Record<string, unknown> }): TruthStores {
-  const start = worldTimeToMinutes(START);
-  const worldTree = buildWorldTree([{ key: "白天", from: 0, to: 24 }]);
-  // 本测试的时间锚 = START（覆盖代码缺省；世界作者可调的先例）
-  const time = worldTree["time"] as Record<string, unknown>;
-  for (const key of ["y", "m", "d", "h", "min"] as const) time[key] = { value: START[key], tags: [] };
-  const world = new WorldStore(worldTree);
+  const start = START;
+  const world = new WorldStore(buildWorldTree(start));
   const sys = new SysStore(
     options?.tagRegistry === undefined ? buildSysFile() : buildSysFile({ tagRegistry: options.tagRegistry }),
   );
@@ -78,7 +76,7 @@ describe("TAG condition 求值作用域（与从动公式同源）", () => {
       ...buildTagRegistryRaw(),
       此地: { name: "此地", condition: { path: "location.name", op: "eq", value: "loc_A" } },
       高阶: { name: "高阶", condition: { path: "level.current", op: "ge", value: 3 } },
-      白昼: { name: "白昼", condition: { path: "time.h", op: "between", value: [6, 18] } },
+      白昼: { name: "白昼", condition: { path: "time.clock", op: "between", value: [360, 1080] } },
     };
     const truth = makeTruth({ tagRegistry: registry });
     const builder = new ProjectionBuilder();
@@ -92,7 +90,7 @@ describe("TAG condition 求值作用域（与从动公式同源）", () => {
     const host = builder.for({ kind: "character", cid: "C1001" }, { truth, proseWindowTurns: 5 });
     assert.equal(passOf(host, "此地"), true, "C1001 当前地点 loc_A → condition 成立");
     assert.equal(passOf(host, "高阶"), false, "level.current 1 < 3 → 不成立（fail-closed 正确）");
-    assert.equal(passOf(host, "白昼"), true, "START 08:00 → time.h 在 [6,18]");
+    assert.equal(passOf(host, "白昼"), true, "START 08:00 → time.clock 在 [360,1080]");
 
     // 等级提升后重新投影：varReader 每次现算
     const raised = JSON.parse(JSON.stringify(truth.characters.all())) as Record<string, CharacterState>;
@@ -104,7 +102,7 @@ describe("TAG condition 求值作用域（与从动公式同源）", () => {
     // 时钟推进：time 分支来自 world.time（只读投影），条件随之变化
     truth.world.setClock(0);
     const hostNight = builder.for({ kind: "character", cid: "C1001" }, { truth, proseWindowTurns: 5 });
-    assert.equal(passOf(hostNight, "白昼"), false, "time.h = 0 → between[6,18] 不成立");
+    assert.equal(passOf(hostNight, "白昼"), false, "time.clock = 0 → between[360,1080] 不成立");
   });
 });
 
@@ -174,7 +172,7 @@ describe("activationContexts（内容源投影层）", () => {
       builder
         .for(
           { kind: "gm" },
-          { truth, proseWindowTurns: 5, sceneText: "", roundScenes: {}, fortune: "良恶判定：良性；程度 30（1–100）" },
+          { truth, proseWindowTurns: 5, roundScenes: {}, fortune: "良恶判定：良性；程度 30（1–100）" },
         )
         .vars()
         .lores.map((entry) => (entry as { content: { value: string } }).content.value);
@@ -191,13 +189,60 @@ describe("activationContexts（内容源投影层）", () => {
     assert.deepEqual(gmLores(), ["灯塔旧事B"], "lore 编辑后下一次 GM 投影即读新内容");
   });
 
-  it("clock 源从 world.time 读锚与时段表（机械渲染）", () => {
+  it("{{time}} = world.calendars[*].format：GM 见全部历法，角色按 TAG 只见所属历法", () => {
     const truth = makeTruth();
-    const { anchor, periods } = readWorldTime(truth.world.world);
-    assert.deepEqual(anchor, START);
-    assert.deepEqual(periods, [{ key: "白天", from: 0, to: 24 }]);
-    const host = new ProjectionBuilder().for({ kind: "gm" }, { truth, proseWindowTurns: 5 });
-    assert.equal(host.entries("clock")[0]!.content, "0年1月1日·白天");
+    // 两套历法：format 末端带内容侧 TAG（持有该名的读者才放行）
+    truth.world.writeRaw("calendars", [
+      {
+        name: { value: "标准历", tags: [] },
+        format: { value: "0年1月1日·白天", tags: [{ name: "标准历", level: 1 }] },
+        period: { value: "白天", tags: [] },
+        T: [],
+      },
+      {
+        name: { value: "星落历", tags: [] },
+        format: { value: "星落前100年·夜", tags: [{ name: "星落历", level: 1 }] },
+        period: { value: "夜", tags: [] },
+        T: [],
+      },
+    ]);
+    // 两个角色各持一套历法的标记（has_tag 池 = 读者有效 TAG 集的落盘部分）
+    truth.characters.restoreSnapshot({
+      ...truth.characters.trees(),
+      C1002: characterTreeOf(buildCharacterState({ cid: "C1002", name: "星落客" })),
+    });
+    truth.characters.writeRaw("C1001", "has_tag", { value: ["旧闻", "标准历"], tags: [] });
+    truth.characters.writeRaw("C1002", "has_tag", { value: ["星落历"], tags: [] });
+    const catalog = parsePlaceholders({
+      time: {
+        description: "历法",
+        segments: [
+          {
+            kind: "entry",
+            pass: { template: "{world.calendars[*].format}" },
+            separator: "\n",
+          },
+        ],
+      },
+    });
+    const template = {
+      id: "time.probe",
+      modules: [{ key: "time", role: "system" as const, content: "{{time}}" }],
+    };
+    const render = (reader: { kind: "character"; cid: string } | { kind: "gm" } | { kind: "prose" }): string =>
+      renderPrompt(template, catalog, new ProjectionBuilder().for(reader, { truth, proseWindowTurns: 5 }))
+        .map((message) => message.content)
+        .join("\n");
+    const gmText = render({ kind: "gm" });
+    assert.ok(gmText.includes("0年1月1日·白天"));
+    assert.ok(gmText.includes("星落前100年·夜"), "GM 全知见全部历法");
+    const characterText = render({ kind: "character", cid: "C1001" });
+    assert.ok(characterText.includes("0年1月1日·白天"));
+    assert.equal(characterText.includes("星落前100年·夜"), false, "角色只见所属历法");
+    const starfallText = render({ kind: "character", cid: "C1002" });
+    assert.ok(starfallText.includes("星落前100年·夜"));
+    assert.equal(starfallText.includes("0年1月1日·白天"), false, "另一角色只见自己的历法");
+    assert.equal(render({ kind: "character", cid: "C0" }), "", "无历法标记的角色整段空渲染");
   });
 });
 

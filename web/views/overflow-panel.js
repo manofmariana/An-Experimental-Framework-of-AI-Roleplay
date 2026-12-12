@@ -1,13 +1,14 @@
 /**
  * 分类数组溢出选择面板（游玩页固定区，与技能升级子对话同构）。
  *
- * 服务端在分类数组满容量时下发 overflow_choice_request（三种交互策略），本面板把
- * existing / incoming 渲染成可读候选，并把玩家决策经 protocol 的 overflow_choice
- * 命令回带 choiceId 与 resolution：
- * - confirm-evict-oldest → { kind: "confirm" }（淘汰下标 0 并追加）
- * - choose-victim        → { kind: "evict", index }（剔除所选，新元素追加）
- * - choose-replace       → { kind: "replace", index }（原地替换所选）
- * - 跳过                 → { kind: "skip" }
+ * 服务端在分类数组满容量且策略要求玩家决策时下发 overflow_choice_request（三种交互
+ * 策略），本面板把 existing / incoming 渲染成可读候选，并把玩家决策经 protocol 的
+ * overflow_choice 命令回带 choiceId 与 resolution：
+ * - ask-oldest   → 确认最旧面板（允许跳过）：{ kind: "confirm" }（淘汰下标 0 并追加）
+ *                  或 { kind: "skip" }
+ * - force-choose → 候选剔除面板（不提供跳过）：{ kind: "evict", index }（剔除所选，
+ *                  新元素追加）
+ * - ask-choose   → 候选剔除面板（允许跳过）：{ kind: "evict", index } 或 { kind: "skip" }
  *
  * 与 skill-dialogue 一致：面板不随游玩页输入闸禁用（busy 期间仍可点）；提交中靠
  * pending 标志防连点，失败原地显示原因。overflow_choice_settled 携带同一 choiceId
@@ -18,11 +19,7 @@
 import { createButton } from "../ui/index.js";
 
 /** 三种交互策略（与服务端契约同值域）。 */
-export const OVERFLOW_POLICIES = Object.freeze([
-  "confirm-evict-oldest",
-  "choose-victim",
-  "choose-replace",
-]);
+export const OVERFLOW_POLICIES = Object.freeze(["ask-oldest", "force-choose", "ask-choose"]);
 
 /** 把未知值压成一行可读摘要（优先 name.value / name，其次 JSON 简览）。 */
 export function overflowItemLabel(item) {
@@ -58,7 +55,6 @@ export function describeOverflowResolution(resolution) {
   if (resolution === null || typeof resolution !== "object") return "已提交";
   if (resolution.kind === "confirm") return "确认淘汰最旧并插入";
   if (resolution.kind === "evict") return `剔除下标 ${resolution.index} 并插入`;
-  if (resolution.kind === "replace") return `替换下标 ${resolution.index}`;
   if (resolution.kind === "skip") return "跳过本次插入";
   return "已提交";
 }
@@ -73,7 +69,7 @@ export function describeOverflowResolution(resolution) {
 export function createOverflowPanel({ el, sendCommand, appendLine }) {
   /** 当前在途请求（settled / reset 清空）。 */
   let current = null;
-  /** choose-* 策略下选中的下标（null = 未选）。 */
+  /** 自选淘汰策略下选中的下标（null = 未选）。 */
   let selected = null;
   let pending = false;
   let error = "";
@@ -126,8 +122,8 @@ export function createOverflowPanel({ el, sendCommand, appendLine }) {
     }
     body.appendChild(incoming);
 
-    if (current.policy === "confirm-evict-oldest") renderConfirmOldest();
-    else renderCandidateList();
+    if (current.policy === "ask-oldest") renderConfirmOldest();
+    else renderCandidateList(current.policy === "ask-choose");
 
     if (status !== "") body.appendChild(el("div", "overflow-status muted", status));
     if (error !== "") body.appendChild(el("div", "overflow-error line-error", error));
@@ -165,11 +161,17 @@ export function createOverflowPanel({ el, sendCommand, appendLine }) {
     body.appendChild(actions);
   }
 
-  function renderCandidateList() {
-    const replace = current.policy === "choose-replace";
+  /**
+   * 候选剔除面板。allowSkip = false（强制纳入）时在列表上方给出必选提示且不渲染跳过钮；
+   * allowSkip = true（可选纳入）时额外提供跳过钮。两种情况确认钮都提交 evict(index)。
+   */
+  function renderCandidateList(allowSkip) {
+    if (!allowSkip) {
+      body.appendChild(el("div", "overflow-hint muted", "必须插入新元素，请选择一项淘汰"));
+    }
     const list = el("div", "overflow-candidates");
     list.setAttribute("role", "radiogroup");
-    list.setAttribute("aria-label", replace ? "选择要替换的项" : "选择要剔除的项");
+    list.setAttribute("aria-label", "选择要剔除的项");
 
     for (const [index, item] of current.existing.entries()) {
       const classes = ["overflow-candidate"];
@@ -196,26 +198,31 @@ export function createOverflowPanel({ el, sendCommand, appendLine }) {
     body.appendChild(list);
 
     const actions = el("div", "overflow-actions");
-    actions.append(
+    const buttons = [
       createButton({
         el,
-        label: replace ? "替换所选" : "剔除所选并插入",
+        label: "剔除所选并插入",
         variant: "primary",
         size: "sm",
         disabled: selected === null,
         onClick: () => {
           if (selected === null) return;
-          resolve(replace ? { kind: "replace", index: selected } : { kind: "evict", index: selected });
+          resolve({ kind: "evict", index: selected });
         },
       }),
-      createButton({
-        el,
-        label: "跳过",
-        variant: "ghost",
-        size: "sm",
-        onClick: () => resolve({ kind: "skip" }),
-      }),
-    );
+    ];
+    if (allowSkip) {
+      buttons.push(
+        createButton({
+          el,
+          label: "跳过",
+          variant: "ghost",
+          size: "sm",
+          onClick: () => resolve({ kind: "skip" }),
+        }),
+      );
+    }
+    actions.append(...buttons);
     body.appendChild(actions);
   }
 
@@ -252,7 +259,7 @@ export function createOverflowPanel({ el, sendCommand, appendLine }) {
     if (msg.type === "overflow_choice_request") {
       current = {
         choiceId: typeof msg.choiceId === "string" ? msg.choiceId : String(msg.choiceId ?? ""),
-        policy: OVERFLOW_POLICIES.includes(msg.policy) ? msg.policy : "confirm-evict-oldest",
+        policy: OVERFLOW_POLICIES.includes(msg.policy) ? msg.policy : "ask-oldest",
         category: typeof msg.category === "string" && msg.category !== "" ? msg.category : "分类数组",
         arrayPath: typeof msg.arrayPath === "string" ? msg.arrayPath : "",
         maxItems: Number.isFinite(Number(msg.maxItems)) ? Number(msg.maxItems) : 0,

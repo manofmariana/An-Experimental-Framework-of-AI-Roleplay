@@ -245,7 +245,21 @@ function detailRoutes(path: string): unknown {
     return { events: [{ id: { value: "e1" }, seq: { value: 1 }, content: { value: "开场" } }] };
   }
   if (path.endsWith("/world")) {
-    return { world: { time: { y: { value: 1 }, m: { value: 2 }, d: { value: 3 }, h: { value: 4 }, min: { value: 5 } } } };
+    return {
+      world: {
+        time: { clock: { value: 570 } },
+        calendars: [
+          {
+            name: { value: "安历" },
+            T: [
+              { name: { value: "年" }, value: { value: 1 } },
+              { name: { value: "月" }, value: { value: 2 } },
+              { name: { value: "日" }, value: { value: 3 } },
+            ],
+          },
+        ],
+      },
+    };
   }
   if (path.endsWith("/characters")) return { characters: { C0: { name: "旅人" } } };
   if (path.endsWith("/archive")) return { entries: [{ seq: 1, kind: "prose", edited: true }] };
@@ -461,7 +475,7 @@ describe("会话页主从工作台", () => {
 
     const detail = byClass(root, "sessions-detail-pane")!;
     assert.match(detail.textContent, /事件时间线（1）/);
-    assert.match(detail.textContent, /1年2月3日 04:05/);
+    assert.match(detail.textContent, /世界时间：1年2月3日/, "多历法优先读 calendars[0] 的 T[]");
     assert.match(detail.textContent, /开场/);
 
     const segmented = byClass(detail, "of-segmented")!;
@@ -489,6 +503,88 @@ describe("会话页主从工作台", () => {
       snapshots.map((node) => node.getAttribute("data-snapshot")),
       ["world", "pipeline", "characters"],
     );
+  });
+
+  it("世界时间：历法 format 优先于 T[] 拼装", async () => {
+    const { api } = makeApi((path) => {
+      if (path === "/api/worlds") return { sets: ["alpha", "beta", "gone"] };
+      if (path === "/api/sessions") return { active: "r2", runs: RUNS };
+      if (path.endsWith("/world")) {
+        return {
+          world: {
+            calendars: [
+              {
+                name: { value: "公约历" },
+                format: { value: "公约 3021 年" },
+                T: [
+                  { name: { value: "年" }, value: { value: 9 } },
+                  { name: { value: "月" }, value: { value: 9 } },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return detailRoutes(path);
+    });
+    const root = el("div");
+    await renderSessions(root, {
+      el,
+      api,
+      navigate: async () => {},
+      setTopbarSlot: () => {},
+      storage: new FakeStorage(),
+    });
+    const card = byClassAll(root, "session-card").find((node) => node.getAttribute("data-run-id") === "r1")!;
+    click(card);
+    await settle();
+    const detail = byClass(root, "sessions-detail-pane")!;
+    assert.match(detail.textContent, /世界时间：公约 3021 年/);
+  });
+
+  it("世界时间：无历法时由 world.time.clock 兜底，无数据为占位符", async () => {
+    const clockWorld = { world: { time: { clock: { value: 1440 + 570 } } } };
+    const { api } = makeApi((path) => {
+      if (path === "/api/worlds") return { sets: ["alpha", "beta", "gone"] };
+      if (path === "/api/sessions") return { active: "r2", runs: RUNS };
+      if (path.endsWith("/world")) return clockWorld;
+      return detailRoutes(path);
+    });
+    const root = el("div");
+    await renderSessions(root, {
+      el,
+      api,
+      navigate: async () => {},
+      setTopbarSlot: () => {},
+      storage: new FakeStorage(),
+    });
+    const card = byClassAll(root, "session-card").find((node) => node.getAttribute("data-run-id") === "r1")!;
+    click(card);
+    await settle();
+    const detail = byClass(root, "sessions-detail-pane")!;
+    assert.match(detail.textContent, /世界时间：第 2 天 09:30（2010 分钟）/);
+  });
+
+  it("世界时间：world 无时间数据时显示占位符", async () => {
+    const { api } = makeApi((path) => {
+      if (path === "/api/worlds") return { sets: ["alpha", "beta", "gone"] };
+      if (path === "/api/sessions") return { active: "r2", runs: RUNS };
+      if (path.endsWith("/world")) return { world: {} };
+      return detailRoutes(path);
+    });
+    const root = el("div");
+    await renderSessions(root, {
+      el,
+      api,
+      navigate: async () => {},
+      setTopbarSlot: () => {},
+      storage: new FakeStorage(),
+    });
+    const card = byClassAll(root, "session-card").find((node) => node.getAttribute("data-run-id") === "r1")!;
+    click(card);
+    await settle();
+    const detail = byClass(root, "sessions-detail-pane")!;
+    assert.match(detail.textContent, /世界时间：—/);
   });
 });
 

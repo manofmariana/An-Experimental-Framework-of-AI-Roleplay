@@ -32,6 +32,54 @@ const detailGuard = createEpochGuard();
 /** 详情请求 AbortController（只停无用工作；最终正确性靠 epoch 核验）。 */
 let detailAbort = null;
 
+/** 两位补零（时刻展示）。 */
+const pad2 = (value) => String(value).padStart(2, "0");
+
+/** 历法分量名可作后缀的单位（拼出「1年2月3日」这类紧凑文本）。 */
+const CALENDAR_UNIT_NAMES = new Set(["年", "月", "日", "号", "天", "周", "季", "刻", "时", "小时", "分", "分钟", "秒"]);
+
+/** 日内时刻单位：与日期单位之间空一格，避免「3日9时」黏连。 */
+const CALENDAR_CLOCK_UNIT_NAMES = new Set(["时", "小时", "分", "分钟", "秒"]);
+
+/** 变量末端读取：外壳 {value} 取 value，裸值原样。 */
+function terminalValueOf(node) {
+  if (node === null || typeof node !== "object") return node;
+  return Object.hasOwn(node, "value") ? node.value : undefined;
+}
+
+/** 单套历法 → 单行文本：优先 format，否则按 T[] 分量拼装（空串 = 无可用文本）。 */
+function calendarTimeText(calendar) {
+  if (calendar === null || typeof calendar !== "object") return "";
+  const format = terminalValueOf(calendar.format);
+  if (typeof format === "string" && format !== "") return format;
+  const parts = Array.isArray(calendar.T) ? calendar.T : [];
+  const pieces = [];
+  let suffixOnly = true;
+  let clockStarted = false;
+  for (const part of parts) {
+    if (part === null || typeof part !== "object") continue;
+    const name = terminalValueOf(part.name);
+    const value = terminalValueOf(part.text ?? part.value);
+    if (typeof name !== "string" || name === "" || value === undefined || value === null) continue;
+    if (CALENDAR_UNIT_NAMES.has(name)) {
+      const clockUnit = CALENDAR_CLOCK_UNIT_NAMES.has(name);
+      const lead = clockUnit && !clockStarted && pieces.length > 0 ? " " : "";
+      if (clockUnit) clockStarted = true;
+      pieces.push(`${lead}${String(value)}${name}`);
+    } else {
+      suffixOnly = false;
+      pieces.push(`${name}: ${String(value)}`);
+    }
+  }
+  if (pieces.length === 0) return "";
+  return suffixOnly
+    ? pieces.join("")
+    : pieces
+        .map((piece) => piece.trim())
+        .filter((piece) => piece !== "")
+        .join(" ");
+}
+
 /** 详情视图定义（分段控件选项，顺序即展示顺序）。 */
 const DETAIL_VIEWS = Object.freeze([
   Object.freeze({ value: "overview", label: "概览与时间线" }),
@@ -561,11 +609,28 @@ export async function renderSessions(root, deps = {}) {
     const stats = Array.isArray(data.stats) ? data.stats : [];
 
     function worldTimeText() {
-      const time = world.time ?? {};
-      const valueOf = (key) => time[key]?.value;
-      const hour = String(valueOf("h") ?? 0).padStart(2, "0");
-      const minute = String(valueOf("min") ?? 0).padStart(2, "0");
-      return `${valueOf("y") ?? "?"}年${valueOf("m") ?? "?"}月${valueOf("d") ?? "?"}日 ${hour}:${minute}`;
+      const calendars = Array.isArray(world.calendars) ? world.calendars : [];
+      const calendarText = calendarTimeText(calendars[0]);
+      if (calendarText !== "") return calendarText;
+
+      const time = world.time !== null && typeof world.time === "object" ? world.time : {};
+      const y = terminalValueOf(time.y);
+      const m = terminalValueOf(time.m);
+      const d = terminalValueOf(time.d);
+      const h = terminalValueOf(time.h);
+      const min = terminalValueOf(time.min);
+      if ([y, m, d, h, min].every((part) => Number.isFinite(part))) {
+        return `${y}年${m}月${d}日 ${pad2(h)}:${pad2(min)}`;
+      }
+
+      const clock = terminalValueOf(time.clock);
+      if (typeof clock === "number" && Number.isFinite(clock) && clock >= 0) {
+        const total = Math.floor(clock);
+        const day = Math.floor(total / 1440) + 1;
+        const hour = Math.floor((total % 1440) / 60);
+        return `第 ${day} 天 ${pad2(hour)}:${pad2(total % 60)}（${total} 分钟）`;
+      }
+      return "—";
     }
 
     function paintOverview() {

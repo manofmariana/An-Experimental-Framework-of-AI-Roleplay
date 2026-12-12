@@ -14,7 +14,7 @@ import { validateFrameworkValue } from "../src/vars/systemChar.js";
 import { LoresFileSchema, LoreStore, rollbackLore, type LoresFile } from "../src/truth/loreStore.js";
 import { SaveLoadError, type SaveLoadErrorKind } from "../src/truth/validation/errors.js";
 import { WorldStore } from "../src/truth/worldStore.js";
-import { DEFAULT_TIME_ANCHOR, worldTimeToMinutes } from "../src/vars/systemWorld.js";
+import { DEFAULT_WORLD_CLOCK } from "../src/vars/systemWorld.js";
 import { DecisionPackageSchema, SpanSchema, type LoreEntry } from "../src/types.js";
 import {
   buildCharacterState,
@@ -61,12 +61,12 @@ function decision(relations: unknown) {
 }
 
 describe("WorldStore 原子性与回滚路径契约", () => {
-  it("setClock 拒绝 NaN、Infinity 与小数分钟且不改时钟", () => {
+  it("setClock 拒绝 NaN、Infinity、小数与负数分钟且不改时钟", () => {
     const store = new WorldStore(buildWorldTree());
-    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
-      assert.throws(() => store.setClock(value), /有限整数分钟/);
+    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, 1.5, -1]) {
+      assert.throws(() => store.setClock(value), /非负安全整数分钟/);
     }
-    assert.equal(store.clock, worldTimeToMinutes(DEFAULT_TIME_ANCHOR), "时钟不动（代码缺省锚）");
+    assert.equal(store.clock, DEFAULT_WORLD_CLOCK, "时钟不动（代码缺省值）");
   });
 
   it("WorldStore 只接受精确 world. 前缀的回滚路径", () => {
@@ -130,7 +130,6 @@ describe("Recent upsert 与投影层按需取数", () => {
     const truth = buildTruthStores({ characters: { C1001: buildCharacterState({ name: "林雾" }) } });
     const host = buildProjectionHost({ kind: "prose" }, truth, {
       adjudication: { events: [], narrativity: "skip", deltas: [], durations: [] },
-      currentScene: "",
       participantCids: ["C1001"],
     });
     assert.deepEqual(host.vars().events, []);

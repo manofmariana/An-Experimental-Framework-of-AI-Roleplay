@@ -32,10 +32,12 @@ import { ASSEMBLED_SOURCES } from "../src/compile/placeholders.js";
 import { loadPackPlaceholders } from "../src/application/sessionFactory.js";
 import { SAVE_SCHEMA_VERSION } from "../src/truth/saveSchema.js";
 import type { SessionCoordinator } from "../src/application/sessionCoordinator.js";
+import { buildPlayerActorProjection } from "../src/application/actorProjection.js";
 import { RevisionConflictError } from "../src/truth/validation/errors.js";
 import { tempDir } from "./harness/tempDir.js";
 import type { CharacterState } from "../src/truth/charactersStore.js";
-import { buildCharacterState, buildSysFile, characterTreeOf } from "./builders/index.js";
+import { parseSys, type SysFile } from "../src/truth/sysStore.js";
+import { buildCharacterState, buildSysFile, buildTruthStores, characterTreeOf } from "./builders/index.js";
 
 /** 出厂世界包目录（data/assets/baitan/）与其内 prompts/。 */
 const FACTORY_WORLD_DIR = resolveWorldDir();
@@ -138,12 +140,12 @@ describe("listRuns / readRunArtifact（存档 v7 Generation 布局）", () => {
       fs.mkdirSync(gen, { recursive: true });
       fs.writeFileSync(path.join(d, "CURRENT"), "000001");
       fs.writeFileSync(path.join(gen, "events.json"), `{"events":[{"id":{"value":"evt_1","tags":[]},"t":{"value":0,"tags":[]},"seq":{"value":3,"tags":[]},"kind":{"value":"world","tags":[]},"content":{"value":"甲","tags":[]}}]}`);
-      fs.writeFileSync(path.join(gen, "world.json"), `{"world":{"time":{"y":{"value":1,"tags":[]},"m":{"value":1,"tags":[]},"d":{"value":1,"tags":[]},"h":{"value":0,"tags":[]},"min":{"value":5,"tags":[]},"periods":[]},"weather":"雾"}}`);
+      fs.writeFileSync(path.join(gen, "world.json"), `{"world":{"time":{"clock":{"value":120,"tags":[]}},"weather":"雾"}}`);
       fs.writeFileSync(path.join(gen, "characters.json"), `{"characters":{"C1001":{"name":"林雾","gender":"女","age":"26","personality":"寡言谨慎。","tags":[],"reaction":0,"location":{"name":"灯塔","level":1},"timer":5,"group":0,"initiative":null,"channel":null,"acted":false,"level":1,"isPlayer":false,"relations":[],"long_term_memory":[],"vars":{}}}}`);
       fs.writeFileSync(path.join(gen, "archive.json"), `{"entries":[{"seq":1,"kind":"player","result":{"input":"你好"},"changes":{"setup":[],"effects":[]}}]}`);
       fs.writeFileSync(path.join(gen, "lores.json"), `{"entries":[],"changelog":[]}`);
       fs.writeFileSync(path.join(gen, "prompts.json"), `{"templates":{},"placeholders":{}}`);
-      fs.writeFileSync(path.join(gen, "sys.json"), `{"schema_version":${v},"tagRegistry":{},"varsTemplate":{},"varsTags":{"world":{},"character":{}},"cycles_since_gm":0,"gm_trigger":false,"gm_trigger_batch":null,"pipeline":{"seq":3,"working_set":[],"current":null}}`);
+      fs.writeFileSync(path.join(gen, "sys.json"), `{"schema_version":${v},"tagRegistry":{},"varsTemplate":{},"varsTags":{"world":{},"character":{}},"cycles_since_gm":0,"gm_trigger":false,"gm_trigger_batch":null,"pipeline":{"seq":3,"current":null}}`);
       fs.utimesSync(d, mtime, mtime);
     };
     mk("run-old", new Date(2020, 0, 1));
@@ -159,8 +161,8 @@ describe("listRuns / readRunArtifact（存档 v7 Generation 布局）", () => {
     assert.deepEqual(readRunArtifact(dir, "run-new", "events"), {
       events: [{ id: { value: "evt_1", tags: [] }, t: { value: 0, tags: [] }, seq: { value: 3, tags: [] }, kind: { value: "world", tags: [] }, content: { value: "甲", tags: [] } }],
     });
-    const world = readRunArtifact(dir, "run-new", "world") as { world: { time: { min: { value: number } } } };
-    assert.equal(world.world.time.min.value, 5);
+    const world = readRunArtifact(dir, "run-new", "world") as { world: { time: { clock: { value: number } } } };
+    assert.equal(world.world.time.clock.value, 120);
     const sys = readRunArtifact(dir, "run-new", "sys") as { schema_version: number; pipeline: { seq: number } };
     assert.equal(sys.schema_version, v);
     assert.equal(sys.pipeline.seq, 3);
@@ -427,11 +429,12 @@ describe("GET /api/framework（框架声明下发）", () => {
     assert.equal(body.ok, true);
     const data = body.data;
 
-    // character = 框架字段声明（原始 spec；投影节点不进下发）
+    // character = 框架字段声明（原始 spec；投影节点不进下发；资料字段已降级为作者扩展）
     assert.deepEqual(Object.keys(data["character"]), [
-      "cid", "name", "gender", "age", "personality", "reaction", "level", "bonus", "omniscience",
+      "cid", "name", "reaction", "level", "bonus", "omniscience",
       "location", "initiative", "relations", "long_term_memory", "tools",
-      "acted", "action_used", "group", "channel", "channel_role", "channel_methods", "timer", "isPlayer", "appearance",
+      "acted", "action_used", "group", "channel", "channel_role", "channel_methods", "timer", "isPlayer", "alive", "appearance",
+      "workingset", "pending_invitation", "statuses",
     ]);
     assert.equal(Object.hasOwn(data["character"], "time"), false, "只读 time 投影不随框架声明的实例树下发");
     assert.deepEqual(data["character"]["cid"], { valueType: "string", required: true });
@@ -461,17 +464,15 @@ describe("GET /api/framework（框架声明下发）", () => {
       required: true,
     });
 
-    // world = time（含 periods 时段表内联元素）
+    // world = time / directives / incident
     const time = data["world"]["time"];
-    assert.deepEqual(time.children["y"], { valueType: "number", required: true });
-    assert.deepEqual(time.children["periods"], {
-      array: { children: { key: "string", from: "number", to: "number" } },
-      required: true,
-    });
+    assert.deepEqual(Object.keys(time.children), ["clock"]);
+    assert.deepEqual(time.children["clock"], { valueType: "number", required: true });
+    assert.deepEqual(Object.keys(data["world"]), ["time", "directives", "incident"]);
 
-    // raw 形态：无编译闭包/编译产物键（kind/compiled/matcher/projectionOnly）
+    // raw 形态：无编译闭包/编译产物键（kind="terminal"|.../compiled/matcher/projectionOnly）
     const flat = JSON.stringify(data);
-    for (const banned of ["\"kind\"", "compiled", "matcher", "projectionOnly", "typeName"]) {
+    for (const banned of ['"kind":"', "compiled", "matcher", "projectionOnly", "typeName"]) {
       assert.equal(flat.includes(banned), false, `下发不得含 ${banned}`);
     }
 
@@ -479,11 +480,12 @@ describe("GET /api/framework（框架声明下发）", () => {
     assert.deepEqual(data["policies"]["character"]["timer"], { presence: "required", write: "program" });
     assert.deepEqual(data["policies"]["character"]["name"], { presence: "required", write: "free" });
     assert.deepEqual(data["policies"]["character"]["isPlayer"], { presence: "required", write: "program" });
+    assert.deepEqual(data["policies"]["character"]["alive"], { presence: "required", write: "free" });
     assert.deepEqual(data["policies"]["character"]["tools"], { presence: "required", write: "free" });
     assert.deepEqual(data["policies"]["character"]["channel_role"], { presence: "required", write: "program" });
     assert.deepEqual(data["policies"]["character"]["channel_methods"], { presence: "required", write: "program" });
     assert.deepEqual(data["policies"]["world"]["time"], { presence: "required", write: "program" });
-    assert.deepEqual(data["policies"]["world"]["time.h"], { presence: "required", write: "program" });
+    assert.deepEqual(data["policies"]["world"]["time.clock"], { presence: "required", write: "program" });
   });
 });
 
@@ -544,7 +546,7 @@ const STUB_SYS = {
   cycles_since_gm: 0,
   gm_trigger: false,
   gm_trigger_batch: null,
-  pipeline: { seq: 0, working_set: [], current: null },
+  pipeline: { seq: 0, current: null },
 };
 
 describe("GET /api/session/state/sys（结构编辑档内模式取数）", () => {
@@ -677,8 +679,8 @@ describe("GET /api/progression（加点目标表与升级入口）", () => {
     character: {
       children: {
         attachtags: "string_list",
-        tags: {
-          valueType: "string_list",
+        has_tag: {
+          valueType: "tag_object_list",
           formula: {
             op: "union",
             terms: [
@@ -722,12 +724,16 @@ describe("GET /api/progression（加点目标表与升级入口）", () => {
     player: CharacterState,
     sys?: Record<string, unknown>,
   ): Promise<{ enabled: boolean; player: Record<string, unknown>; [key: string]: unknown }> {
+    // 档内模式下玩家视图取自统一角色注入投影（与 NPC 注入/下行快照同源）
+    const activeSys = sys ?? (SYS_WITH_PROGRESSION as unknown as Record<string, unknown>);
+    const truth = buildTruthStores({ characters: { C0: player } });
+    const actorView = buildPlayerActorProjection(truth, parseSys(activeSys as unknown as SysFile));
     // wire = 单树：快照 characters 是实例树目录
     const handleApi = createApiHandler(
       stubDeps(() => {}, {
-        activeSys: sys ?? (SYS_WITH_PROGRESSION as unknown as Record<string, unknown>),
+        activeSys,
         revision: 5,
-        snapshot: { state: { characters: { C0: characterTreeOf(player) } } },
+        snapshot: { state: { characters: { C0: characterTreeOf(player) } }, actorView },
       }),
     );
     const { res, out } = mockRes();
@@ -771,7 +777,7 @@ describe("GET /api/progression（加点目标表与升级入口）", () => {
         bonus: 3,
         vars: {
           attachtags: { value: [], tags: [] },
-          tags: { value: [], tags: [] },
+          has_tag: { value: [], tags: [] },
           stats: {
             HP: {
               origin: { value: 10, tags: [] },

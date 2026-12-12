@@ -2,11 +2,13 @@
  * 角色系统声明分支与框架字段语义（纯逻辑；对 template/tree 仅 type-import，保持零运行时
  * 出边——template.ts 解析期并入本模块常量，反向运行时会成环）。
  *
- * 角色顶层字段（cid/name/gender/age/personality/reaction/level/omniscience/location/
- * initiative/relations/long_term_memory/tools + 调度字段 acted/action_used/group/channel/
- * channel_role/channel_methods/timer/isPlayer/appearance）与世界作者变量同住一棵实例树：
+ * 角色顶层字段（cid/name/reaction/level/omniscience/location/initiative/relations/
+ * long_term_memory/tools + 调度字段 acted/action_used/group/channel/channel_role/
+ * channel_methods/timer/isPlayer/appearance）与世界作者变量同住一棵实例树：
  * 本模块持有系统声明子树（代码常量，不进世界包模板文件），parseVarsTemplate 解析时并入
- * character 根（与世界作者声明同名 = 拒装）。cid 与调度字段的声明节点带 system 元数据
+ * character 根（系统末端与作者同名 = 拒装；系统沿途容器/数组接受作者扩展字段）。
+ * 资料字段 gender/age/personality 与 location.level 属作者可选扩展：需要它们的模板在
+ * 作者声明里显式声明，系统分支不占用这些键。cid 与调度字段的声明节点带 system 元数据
  * （呈现层徽记；写权由 CHARACTER_FIELD_POLICY 判定）；relations/tools = 结构化数组
  * （元素 = 系统类型 relation {cid, name, impression} / tool {name, methods, list}，
  * 消费侧按元素的 cid 字段匹配、按 name 定位工具）。
@@ -21,8 +23,8 @@
  * 系统字段（level.current / bonus / location.name）与只读时间都可绑。
  *
  * validateFrameworkValue = 框架字段值语义校验（类型之外的不变量：非空文本、整数区间、
- * 非负数、地点形状、先攻可空数）；writeVars 对框架路径逐次调用，装配/续档/直编末尾用
- * validateFrameworkTree 对整树跑一次。
+ * 非负数、先攻可空数）；容器路径只校验系统末端，作者扩展键原样放行。writeVars 对框架
+ * 路径逐次调用，装配/续档/直编末尾用 validateFrameworkTree 对整树跑一次。
  */
 import { projectReadonlyTime } from "./systemWorld.js";
 import type { ArrayDecl, ContainerDecl, DeclNode, TerminalDecl, ValueType } from "./template.js";
@@ -64,20 +66,121 @@ export const SYSTEM_CHAR_TYPES: Readonly<Record<string, ContainerDecl>> = {
     methods: terminal("string_list", { required: true }),
     list: terminal("string_list", { required: true }),
   }),
+  /** 当轮工作集条目：按步骤 seq 升序拼装角色言行与系统通知。 */
+  workingset_item: container({
+    seq: terminal("number", { system: true, required: true }),
+    dialogue: terminal("string", { system: true }),
+    action: terminal("string", { system: true }),
+    inner: terminal("string", { system: true }),
+    leave: terminal("string", { system: true }),
+    contact: terminal("string", { system: true }),
+    gm_request: terminal("string", { system: true }),
+    action_notice: terminal("string", { system: true }),
+  }),
+  /** 抽象持续效果条目（参数化模板、计时器、TAG/能力压制、内容侧隐身、动态数值路由、封锁与豁免）。 */
+  status_effect: container({
+    id: terminal("string", { required: true }),
+    name: terminal("string", { required: true }),
+    describe: terminal("string"),
+    source_cid: terminal("string", { nullable: true }),
+    stacks: terminal("number"),
+    enabled: terminal("boolean"),
+    duration_mode: terminal("string"),
+    expires_at: terminal("number", { nullable: true }),
+    remaining_turns: terminal("number", { nullable: true }),
+    tick_interval: terminal("number", { nullable: true }),
+    next_tick_at: terminal("number", { nullable: true }),
+    turns_until_tick: terminal("number", { nullable: true }),
+    on_expire: terminal("string"),
+    block_action: terminal("boolean"),
+    delay_timer: terminal("number", { nullable: true }),
+    attachtags: terminal("tag_object_list"),
+    removetags: terminal("tag_object_list"),
+    attachabilities: terminal("ability_list"),
+    removeabilities: terminal("ability_list"),
+    host_detags: terminal("tag_content_list"),
+    immune_tags: terminal("tag_object_list"),
+    modifiers: terminal("string_list"),
+    periodic_effects: {
+      kind: "array",
+      element: container({
+        path: terminal("string", { required: true }),
+        op: terminal("string", { required: true }),
+        expr: terminal("string", { required: true }),
+      }),
+    } satisfies ArrayDecl,
+    routes: {
+      kind: "array",
+      element: container({
+        source: terminal("string", { required: true }),
+        mode: terminal("string", { required: true }),
+        direction: terminal("string", { required: true }),
+        target: terminal("string", { required: true }),
+        threshold: terminal("string", { required: true }),
+        ratio: terminal("number", { nullable: true }),
+        priority: terminal("number", { nullable: true }),
+      }),
+    } satisfies ArrayDecl,
+    apply_save: container({
+      formula: terminal("string", { required: true }),
+      dc: terminal("number", { required: true }),
+      on_pass: terminal("string"),
+    }),
+    periodic_save: container({
+      formula: terminal("string", { required: true }),
+      dc: terminal("number", { required: true }),
+      interval_mode: terminal("string"),
+    }),
+  }),
+};
+
+export type PendingInvitationKind = "contact" | "wake";
+export type PendingInvitationMode = "private" | "public";
+
+export interface CharacterPendingInvitation {
+  readonly kind: PendingInvitationKind;
+  readonly contact_seq: number;
+  readonly inviter: string;
+  readonly tool: string;
+  readonly mode: PendingInvitationMode | null;
+  readonly public_cids: readonly string[];
+  readonly pre_wake_timer: number | null;
+  readonly armed: boolean;
+}
+
+export interface EmptyPendingInvitation {
+  readonly kind: null;
+  readonly contact_seq: null;
+  readonly inviter: null;
+  readonly tool: null;
+  readonly mode: null;
+  readonly public_cids: readonly string[];
+  readonly pre_wake_timer: null;
+  readonly armed: boolean;
+}
+
+/** 待答邀请空态常量（pending_invitation 恒存在，kind 为 null 表示当前无待答邀请）。 */
+export const EMPTY_PENDING_INVITATION: EmptyPendingInvitation = {
+  kind: null,
+  contact_seq: null,
+  inviter: null,
+  tool: null,
+  mode: null,
+  public_cids: [],
+  pre_wake_timer: null,
+  armed: false,
 };
 
 /** character 根系统声明子树（键序 = 呈现序；cid 与调度字段带 system 元数据）。 */
 export const SYSTEM_CHAR_CHILDREN: Readonly<Record<string, DeclNode>> = {
   cid: terminal("string", { system: true }),
   name: terminal("string"),
-  gender: terminal("string"),
-  age: terminal("string"),
-  personality: terminal("string"),
   reaction: terminal("number"),
   level: container({ current: terminal("number"), upgraded: terminal("number") }),
   bonus: terminal("number"),
   omniscience: terminal("number"),
-  location: container({ name: terminal("string"), level: terminal("number") }),
+  /** 地点：系统只声明 name；level 等语义由作者在模板里作可选扩展声明。 */
+  location: container({ name: terminal("string") }),
   initiative: container({
     value: terminal("number", { nullable: true }),
     group: terminal("number", { nullable: true }),
@@ -104,11 +207,65 @@ export const SYSTEM_CHAR_CHILDREN: Readonly<Record<string, DeclNode>> = {
   channel_methods: terminal("string_list", { system: true }),
   timer: terminal("number", { system: true, nullable: true }),
   isPlayer: terminal("boolean", { system: true }),
+  alive: terminal("boolean", { system: true }),
   appearance: terminal("boolean", { system: true }),
+  workingset: {
+    kind: "array",
+    element: SYSTEM_CHAR_TYPES["workingset_item"]!,
+    typeName: "workingset_item",
+  } satisfies ArrayDecl,
+  pending_invitation: container({
+    kind: terminal("string", { system: true, nullable: true }),
+    contact_seq: terminal("number", { system: true, nullable: true }),
+    inviter: terminal("string", { system: true, nullable: true }),
+    tool: terminal("string", { system: true, nullable: true }),
+    mode: terminal("string", { system: true, nullable: true }),
+    public_cids: terminal("string_list", { system: true }),
+    pre_wake_timer: terminal("number", { system: true, nullable: true }),
+    armed: terminal("boolean", { system: true }),
+  }),
+  statuses: {
+    kind: "array",
+    element: SYSTEM_CHAR_TYPES["status_effect"]!,
+    typeName: "status_effect",
+  } satisfies ArrayDecl,
 };
 
-/** 系统声明并入键集（parseVarsTemplate 的单一用途：并入前做同名冲突闸）。 */
+/** 系统声明键集（character 根顶层系统键全集；并入/筛选与 UI 保留名判定用）。 */
 export const SYSTEM_CHAR_DECL_KEYS: ReadonlySet<string> = new Set(Object.keys(SYSTEM_CHAR_CHILDREN));
+
+/** 根内相对路径 → 声明树段序列（数组层 `[n]` 与裸数字段都不参与下钻）。 */
+function declPathSegments(relPath: string): string[] {
+  return relPath
+    .split(".")
+    .map((segment) => segment.replace(/\[\d+\]$/, ""))
+    .filter((segment) => segment !== "" && !/^\d+$/.test(segment));
+}
+
+/**
+ * 系统末端路径判定：从根子键起按段下钻（数组/映射层先落入元素结构），终点为末端
+ * 即系统末端。作者扩展字段（挂在系统沿途容器/数组元素下的新增键）返回 false ——
+ * 它们按作者声明派生策略处理。
+ */
+export function isSystemTerminalPath(
+  rootDeclChildren: Readonly<Record<string, DeclNode>>,
+  relPath: string,
+): boolean {
+  const segments = declPathSegments(relPath);
+  const head = segments[0];
+  if (head === undefined) return false;
+  const descend = (node: DeclNode, segment: string): DeclNode | undefined => {
+    if (node.kind === "terminal") return undefined;
+    if (node.kind === "array" || node.kind === "map") return descend(node.element, segment);
+    return node.children[segment];
+  };
+  let node: DeclNode | undefined = rootDeclChildren[head];
+  for (const segment of segments.slice(1)) {
+    if (node === undefined) return false;
+    node = descend(node, segment);
+  }
+  return node?.kind === "terminal";
+}
 
 // ---------------------------------------------------------------------------
 // 修改权 / 存在性策略表（框架字段）
@@ -128,15 +285,14 @@ export interface FieldPolicy {
 
 /**
  * 角色框架字段策略表（路径 = 角色根内相对点分路径，数组下标不参与查表）。
- * 容器行只承载存在性；修改权按末端/元素判定（与 ADR 口径一致）。
+ * 容器/数组行只承载存在性（保障系统分支可达）；修改权按末端/元素判定。
+ * gender/age/personality/location.level 是作者可选扩展，不占本表行。
  */
 export const CHARACTER_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
   cid: { presence: "required", write: "program" },
   isPlayer: { presence: "required", write: "program" },
+  alive: { presence: "required", write: "free" },
   name: { presence: "required", write: "free" },
-  gender: { presence: "required", write: "free" },
-  age: { presence: "required", write: "free" },
-  personality: { presence: "required", write: "free" },
   reaction: { presence: "required", write: "free" },
   level: { presence: "required", write: "free" },
   "level.current": { presence: "required", write: "free" },
@@ -145,7 +301,6 @@ export const CHARACTER_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
   omniscience: { presence: "required", write: "free" },
   location: { presence: "required", write: "free" },
   "location.name": { presence: "required", write: "free" },
-  "location.level": { presence: "required", write: "free" },
   initiative: { presence: "required", write: "free" },
   "initiative.value": { presence: "required", write: "free" },
   "initiative.group": { presence: "required", write: "free" },
@@ -160,6 +315,25 @@ export const CHARACTER_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
   channel_methods: { presence: "required", write: "program" },
   timer: { presence: "required", write: "program" },
   appearance: { presence: "required", write: "program" },
+  workingset: { presence: "required", write: "program" },
+  "workingset.seq": { presence: "required", write: "program" },
+  "workingset.dialogue": { presence: "optional", write: "program" },
+  "workingset.action": { presence: "optional", write: "program" },
+  "workingset.inner": { presence: "optional", write: "program" },
+  "workingset.leave": { presence: "optional", write: "program" },
+  "workingset.contact": { presence: "optional", write: "program" },
+  "workingset.gm_request": { presence: "optional", write: "program" },
+  "workingset.action_notice": { presence: "optional", write: "program" },
+  pending_invitation: { presence: "required", write: "program" },
+  "pending_invitation.kind": { presence: "required", write: "program" },
+  "pending_invitation.contact_seq": { presence: "required", write: "program" },
+  "pending_invitation.inviter": { presence: "required", write: "program" },
+  "pending_invitation.tool": { presence: "required", write: "program" },
+  "pending_invitation.mode": { presence: "required", write: "program" },
+  "pending_invitation.public_cids": { presence: "required", write: "program" },
+  "pending_invitation.pre_wake_timer": { presence: "required", write: "program" },
+  "pending_invitation.armed": { presence: "required", write: "program" },
+  statuses: { presence: "required", write: "free" },
 };
 
 /**
@@ -263,12 +437,14 @@ export function validateFrameworkValue(rel: string, value: unknown): void {
   switch (key) {
     case "cid":
     case "name":
-    case "personality":
       if (typeof value !== "string" || value.length === 0) fail(key, "必须是非空字符串");
       return;
+    case "alive":
+      if (typeof value !== "boolean") fail(key, "必须是布尔值");
+      return;
     case "omniscience":
-      if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 6) {
-        fail(key, "必须是 0-6 整数");
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 19) {
+        fail(key, "必须是 0-19 整数");
       }
       return;
     case "timer":
@@ -299,11 +475,6 @@ export function validateFrameworkValue(rel: string, value: unknown): void {
     case "location.name":
       if (typeof value !== "string" || value.length === 0) fail(key, "必须是非空字符串");
       return;
-    case "location.level":
-      if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-        fail(key, "必须是非负有限数值");
-      }
-      return;
     case "reaction":
     case "bonus":
     case "level.current":
@@ -311,28 +482,27 @@ export function validateFrameworkValue(rel: string, value: unknown): void {
       assertFiniteNumber(key, value);
       return;
     case "level":
-      if (!isPlainObject(value)) fail(key, "必须是 {current, upgraded} 对象");
-      validateFrameworkValue("level.current", value["current"]);
-      validateFrameworkValue("level.upgraded", value["upgraded"]);
+      if (!isPlainObject(value)) fail(key, "必须是含 current/upgraded 的对象");
+      if (value["current"] !== undefined) validateFrameworkValue("level.current", value["current"]);
+      if (value["upgraded"] !== undefined) validateFrameworkValue("level.upgraded", value["upgraded"]);
       return;
     case "location":
-      if (!isPlainObject(value)) fail(key, "必须是 {name, level} 对象");
-      validateFrameworkValue("location.name", value["name"]);
-      validateFrameworkValue("location.level", value["level"]);
+      if (!isPlainObject(value)) fail(key, "必须是含 name 的对象");
+      if (value["name"] !== undefined) validateFrameworkValue("location.name", value["name"]);
       return;
     case "initiative":
-      if (!isPlainObject(value)) fail(key, "必须是 {value, group} 对象");
-      validateFrameworkValue("initiative.value", value["value"]);
-      validateFrameworkValue("initiative.group", value["group"]);
+      if (!isPlainObject(value)) fail(key, "必须是含 value/group 的对象");
+      if (value["value"] !== undefined) validateFrameworkValue("initiative.value", value["value"]);
+      if (value["group"] !== undefined) validateFrameworkValue("initiative.group", value["group"]);
       return;
     default:
       return;
   }
 }
 
-const SHELL_KEYS = new Set(["value", "tags", "formula"]);
+const SHELL_KEYS = new Set(["value", "tags", "detags", "formula"]);
 
-/** 末端外壳判定：键集 ⊆ {value, tags, formula} 且含 value（容器子键名可为 value，不能只凭该键判定）。 */
+/** 末端外壳判定：键集 ⊆ {value, tags, detags, formula} 且含 value（容器子键名可为 value，不能只凭该键判定）。 */
 function isShellNode(node: Record<string, unknown>): boolean {
   return Object.hasOwn(node, "value") && Object.keys(node).every((key) => SHELL_KEYS.has(key));
 }

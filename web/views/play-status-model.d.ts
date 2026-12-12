@@ -9,6 +9,9 @@ export type PlayBannerKind =
   | "streaming"
   | "interrupted"
   | "incident"
+  | "player_dead"
+  | "player_dead_spectate"
+  | "await_status"
   | "pending"
   | "invitation";
 
@@ -24,6 +27,14 @@ export interface PlayBanner {
   detail?: string;
 }
 
+/** 主控死亡出口态模型。 */
+export interface PlayerDeathState {
+  dead: boolean;
+  halted: boolean;
+  canSpectate: boolean;
+  rollbackSeq: number | null;
+}
+
 /** 待答邀请的最小形状（contact 带 inviter/tool，wake 只有固定提示）。 */
 export interface PendingInvitationLike {
   kind?: "contact" | "wake" | string;
@@ -37,6 +48,9 @@ export function buildInviteNotice(pending: PendingInvitationLike | null | undefi
 
 /** 顶部状态横幅：按严格优先级派生，就绪/空会话返回 null。 */
 export function derivePlayBanner(state: any): PlayBanner | null;
+
+/** 主控死亡出口状态：区分停机终态与旁观模式，并提供上一步回溯目标 seq。 */
+export function derivePlayerDeathState(state: any): PlayerDeathState;
 
 /** 流区空态判定：无会话、无历史或历史零轮（且无流式在途）即为空。 */
 export function isPlayEmpty(state: any): boolean;

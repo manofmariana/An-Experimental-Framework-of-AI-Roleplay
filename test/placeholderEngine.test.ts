@@ -14,8 +14,9 @@ import { buildTagRegistryRaw } from "./builders/index.js";
 
 // ---------------------------------------------------------------------------
 // 声明式占位符引擎契约测试（unit：零 IO，模板/实例/注册表全内存构造）：
-// 遍历序两选项、置后同轴机检、pass/fail 侧判定、分支精确匹配与缺省兜底、
-// 路径到末端机检、最前差异点兼容、空模块丢弃、扁平源 {_content}/{_owner}、懒求值。
+// traversal 两模式（per-entry/per-placeholder）、自下而上 sortBy（复合键/自动推断/
+// TAG 防泄漏）、pass/fail 侧判定、分支精确匹配与缺省兜底、路径到末端机检、
+// 最前差异点兼容、空模块丢弃、扁平源 content/owner、懒求值。
 // ---------------------------------------------------------------------------
 
 const TEMPLATE: VarsTemplate = parseVarsTemplate({
@@ -23,7 +24,7 @@ const TEMPLATE: VarsTemplate = parseVarsTemplate({
   character: {
     children: {
       attachtags: "string_list",
-      tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+      has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
       hp: "number",
       note: "string",
       items: { array: { children: { name: "string", secret: "string" } } },
@@ -157,7 +158,7 @@ describe("组装源：{<source>.content}/{<source>.owner} 命名路径、identit
   it("渲染后 content 为空的模块整条丢弃；静态段原样输出", () => {
     const empty = catalogOf([entry("{contacts.content}")], "contacts");
     assert.equal(render(empty, makeHost()), "", "空条目集 → 空 → 模块丢弃");
-    const withStatic = catalogOf([{ kind: "static", text: "固定文案" }], "clock");
+    const withStatic = catalogOf([{ kind: "static", text: "固定文案" }], "contacts");
     assert.equal(render(withStatic, makeHost()), "固定文案");
   });
 });
@@ -208,7 +209,7 @@ describe("落盘根：TAG 过滤、pass/fail 侧与分支精确匹配", () => {
     assert.equal(render(catalog, makeHost()), "（未知装备）,无,无".replace(/,/g, "\n"));
     // 读者持「秘密」：全部放行
     assert.equal(render(catalog, makeHost({ readerTags: ["秘密"] })), "毒刃\n无\n无");
-    // GM 口径（权重 6 + 强制全知）：虚拟挂载全集可见
+    // GM 口径（权重 19 + 系统全知）：虚拟挂载全集可见
     assert.equal(render(catalog, makeHost({ weight: 6, force: true })), "毒刃\n无\n无");
   });
 
@@ -237,7 +238,7 @@ describe("落盘根：TAG 过滤、pass/fail 侧与分支精确匹配", () => {
     ]);
     // 持「秘密」：matched = [秘密] → 命中分支
     assert.equal(render(catalog, makeHost({ readerTags: ["秘密"] })), "【识破】毒刃\n无\n无");
-    // 权重 6：matched = [全知]（虚拟挂载）→ 命中全知分支
+    // 权重 19：matched = [全知]（虚拟挂载）→ 命中全知分支
     assert.equal(render(catalog, makeHost({ weight: 6, force: true })), "【全知】毒刃\n无\n无");
     // 不持有：该实例落不放行侧缺省
     assert.equal(render(catalog, makeHost()), "（未知装备）\n无\n无");
@@ -276,51 +277,86 @@ describe("落盘根：TAG 过滤、pass/fail 侧与分支精确匹配", () => {
   });
 });
 
-describe("遍历序置后（order=post）：同首位轴融合为逐实例组", () => {
-  it("两个置后条目同首位轴：逐实例组内段序渲染、组间 separator 拼接", () => {
-    const catalog = catalogOf([
-      entry("{characters[*].hp}", { order: "post" }),
-      entry("{characters[*].note}", { order: "post" }),
-    ]);
+describe("遍历模式 per-placeholder（无 sortBy）：按首位轴融合与静态前后缀", () => {
+  it("两个条目同首位轴：逐切片融合、过滤空条目段与全空切片、切片间 separator 拼接", () => {
+    const catalog = parsePlaceholders({
+      p: {
+        description: "测试",
+        traversal: "per-placeholder",
+        segments: [entry("{characters[*].hp}"), entry("{characters[*].note}")],
+      },
+    });
     check(catalog);
-    assert.equal(render(catalog, makeHost()), "10\n甲的笔记\n20\n");
+    // C2 无 note 实例：空条目段过滤不留尾随换行
+    assert.equal(render(catalog, makeHost()), "10\n甲的笔记\n20");
   });
 
-  it("前置与置后混排：前置段独立滚完，融合组输出在首个置后段位置", () => {
-    const catalog = catalogOf([
-      entry("{characters[*].hp}"),
-      { kind: "static", text: "|" },
-      entry("{characters[*].note}", { order: "post" }),
-    ]);
+  it("首尾静态段作为整体前缀/后缀只输出一次；中间偶发静态段随非空切片保留、全空切片丢弃", () => {
+    const catalog = parsePlaceholders({
+      p: {
+        description: "测试",
+        traversal: "per-placeholder",
+        segments: [
+          { kind: "static", text: "===开始===\n" },
+          entry("{characters[*].note}"),
+          { kind: "static", text: "---" },
+          entry("{characters[*].note}"),
+          { kind: "static", text: "\n===结束===" },
+        ],
+      },
+    });
     check(catalog);
-    assert.equal(render(catalog, makeHost()), "10\n20|甲的笔记\n");
+    // C1 有 note -> 保留切片（含中间静态段 "---"）；C2 无 note -> 全空切片丢弃
+    assert.equal(render(catalog, makeHost()), "===开始===\n甲的笔记\n---\n甲的笔记\n===结束===");
   });
 
-  it("扁平源置后：逐条目融合多个置后段", () => {
-    const catalog = catalogOf(
-      [
-        entry("{cast.content}", { order: "post" }),
-        entry("（属主 {cast.owner}）", { order: "post" }),
-      ],
-      "cast",
-    );
+  it("全静态段占位符在 per-placeholder 模式下原样拼接输出", () => {
+    const catalog = parsePlaceholders({
+      p: {
+        description: "测试",
+        traversal: "per-placeholder",
+        segments: [
+          { kind: "static", text: "前" },
+          { kind: "static", text: "后" },
+        ],
+      },
+    });
+    check(catalog);
+    assert.equal(render(catalog, makeHost()), "前后");
+  });
+
+  it("组装源 per-placeholder：逐条目融合多个条目段并过滤空段/空条目", () => {
+    const catalog = parsePlaceholders({
+      p: {
+        description: "测试",
+        source: "cast",
+        traversal: "per-placeholder",
+        segments: [entry("{cast.content}"), entry("（属主 {cast.owner}）")],
+      },
+    });
     check(catalog);
     const host = makeHost({ entries: [{ content: "林雾", owner: "C1" }, { content: "周砚", owner: "C2" }] });
     assert.equal(render(catalog, host), "林雾\n（属主 C1）\n周砚\n（属主 C2）");
   });
 
-  it("机检：同一占位符内置后条目首位轴必须一致", () => {
-    const bad = catalogOf([
-      entry("{characters[*].hp}", { order: "post" }),
-      entry("{world.omen}", { order: "post" }),
-    ]);
+  it("机检：per-placeholder 无 sortBy 时全部条目段首位轴必须一致", () => {
+    const bad = parsePlaceholders({
+      p: {
+        description: "测试",
+        traversal: "per-placeholder",
+        segments: [entry("{characters[*].hp}"), entry("{world.omen}")],
+      },
+    });
     assert.throws(() => check(bad), /首位轴必须一致/);
     // 同首位轴（含共享轴下的更深分叉）合法
     check(
-      catalogOf([
-        entry("{characters[*].hp}", { order: "post" }),
-        entry("{characters[*].items[*].name}", { order: "post" }),
-      ]),
+      parsePlaceholders({
+        p: {
+          description: "测试",
+          traversal: "per-placeholder",
+          segments: [entry("{characters[*].hp}"), entry("{characters[*].items[*].name}")],
+        },
+      }),
     );
   });
 });
@@ -432,7 +468,7 @@ describe("落盘四根同构：events/lores 路由与逐末端过滤", () => {
       ["@C1 进了灯塔", "钟声响起", "密谋"].join(NL),
     );
     assert.equal(render(catalog, makeHost({ events: EVENTS })), "钟声响起");
-    // 权重 6 = 全量（GM/正文口径）
+    // 权重 19 = 全量（GM/正文口径）
     assert.equal(
       render(catalog, makeHost({ weight: 6, force: true, events: EVENTS })),
       ["@C1 进了灯塔", "@C2 的低语", "钟声响起", "密谋"].join(NL),
@@ -517,7 +553,7 @@ const MAP_TEMPLATE: VarsTemplate = parseVarsTemplate({
   character: {
     children: {
       attachtags: "string_list",
-      tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+      has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
       resources: { map: { type: "resource" } },
     },
   },
@@ -590,7 +626,7 @@ const KEY_TEMPLATE: VarsTemplate = parseVarsTemplate({
   character: {
     children: {
       attachtags: "string_list",
-      tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+      has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
       items: { array: { children: { name: "string", effects: { map: { type: "effect" } } } } },
       stats: { map: { type: "stat" } },
     },
@@ -739,5 +775,792 @@ describe("键值映射：精确键与 [*] 遍历渲染", () => {
     assert.doesNotThrow(() => checkMap(mapCatalog("{world.nums}")));
     const invalid = mapCatalog("{characters.C1.resources}");
     assert.throws(() => checkMap(invalid), /必须解析到末端（当前为容器\/数组\/键值映射）/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 自下而上排序（sortBy）与 traversal 完整契约测试
+// ---------------------------------------------------------------------------
+
+const SORT_TEMPLATE: VarsTemplate = parseVarsTemplate({
+  world: { children: { omen: "number" } },
+  character: {
+    children: {
+      attachtags: "string_list",
+      has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+      rank: "number",
+      skills: { array: { children: { name: "string" } } },
+      items: {
+        array: {
+          children: {
+            name: "string",
+            count: "number",
+            priority: "number",
+            secretScore: "number",
+            effects: { array: { children: { label: "string" } } },
+          },
+        },
+      },
+    },
+  },
+});
+
+const SORT_CHARS: Record<string, unknown> = {
+  C1: {
+    cid: { value: "C1", tags: [] },
+    attachtags: { value: [], tags: [] },
+    rank: { value: 20, tags: [] },
+    skills: [{ name: { value: "剑术", tags: [] } }, { name: { value: "格挡", tags: [] } }],
+    items: [
+      {
+        name: { value: "铁剑", tags: [] },
+        count: { value: 2, tags: [] },
+        priority: { value: 5, tags: [] },
+        secretScore: { value: 99, tags: [{ name: "秘密", level: 1 }] },
+        effects: [{ label: { value: "锋利", tags: [] } }, { label: { value: "流血", tags: [] } }],
+      },
+      {
+        name: { value: "药水", tags: [] },
+        count: { value: 5, tags: [] },
+        priority: { value: 1, tags: [] },
+        effects: [],
+      },
+    ],
+  },
+  C2: {
+    cid: { value: "C2", tags: [] },
+    attachtags: { value: [], tags: [] },
+    rank: { value: 10, tags: [] },
+    skills: [{ name: { value: "火球", tags: [] } }],
+    items: [
+      {
+        name: { value: "木盾", tags: [] },
+        count: { value: 5, tags: [] },
+        priority: { value: 3, tags: [] },
+        secretScore: { value: 50, tags: [] },
+        effects: [{ label: { value: "坚固", tags: [] } }],
+      },
+      {
+        name: { value: "短弓", tags: [] },
+        count: { value: 2, tags: [] },
+        priority: { value: 5, tags: [] },
+        secretScore: { value: 10, tags: [] },
+        effects: [],
+      },
+    ],
+  },
+};
+
+function sortHost(readerTags: string[] = []): RenderHost {
+  return {
+    reader: { kind: "character", cid: "C1" },
+    readerLabel: "测试者",
+    entries: () => [],
+    vars: () => ({
+      template: SORT_TEMPLATE,
+      world: { omen: { value: 7, tags: [] } },
+      characters: SORT_CHARS,
+      events: [],
+      lores: [],
+      filter: { scope: { tags: new Set(readerTags), omniscienceWeight: 0 }, registry: REGISTRY },
+    }),
+    renderIdentity: (text) => text,
+  };
+}
+
+function checkSort(catalog: PlaceholderCatalog): void {
+  validatePlaceholders(catalog, { template: SORT_TEMPLATE, registry: REGISTRY });
+}
+
+describe("自下而上排序（sortBy）与 traversal 契约", () => {
+  it("per-entry 各自独立 sortBy：数值升降序、字符串升降序、缺省 type/dir 自动推断", () => {
+    const catalog = parsePlaceholders({
+      p: {
+        description: "per-entry 多段独立排序",
+        segments: [
+          // 缺省 type（推断为 number）与缺省 dir（asc）：10 < 20
+          entry("{characters[*].cid}:{characters[*].rank}", {
+            sortBy: { path: "characters[*].rank" },
+            separator: ",",
+          }),
+          { kind: "static", text: " | " },
+          // 数值降序：药水(5), 木盾(5), 铁剑(2), 短弓(2)（同值保原序）
+          entry("{characters[*].items[*].name}:{characters[*].items[*].count}", {
+            sortBy: { path: "characters[*].items[*].count", type: "number", dir: "desc" },
+            separator: ",",
+          }),
+          { kind: "static", text: " | " },
+          // 字符串升序（缺省推断为 string）
+          entry("{characters[*].items[*].name}", {
+            sortBy: { path: "characters[*].items[*].name", dir: "asc" },
+            separator: ",",
+          }),
+          { kind: "static", text: " | " },
+          // 字符串降序
+          entry("{characters[*].items[*].name}", {
+            sortBy: { path: "characters[*].items[*].name", type: "string", dir: "desc" },
+            separator: ",",
+          }),
+        ],
+      },
+    });
+    checkSort(catalog);
+    const expectedAsc = ["铁剑", "药水", "木盾", "短弓"].sort((a, b) => a.localeCompare(b)).join(",");
+    const expectedDesc = ["铁剑", "药水", "木盾", "短弓"].sort((a, b) => b.localeCompare(a)).join(",");
+    assert.equal(
+      render(catalog, sortHost()),
+      `C2:10,C1:20 | 药水:5,木盾:5,铁剑:2,短弓:2 | ${expectedAsc} | ${expectedDesc}`,
+    );
+  });
+
+  it("per-placeholder + sortBy：跨角色深层轴融合排序，兼容同轴/父轴/下级轴/兄弟轴，切片内用 merge", () => {
+    const catalog = parsePlaceholders({
+      p: {
+        description: "跨角色物品降序融合",
+        traversal: "per-placeholder",
+        sortBy: [
+          { path: "characters[*].items[*].count", dir: "desc" },
+          { path: "characters[*].items[*].priority", dir: "asc" },
+        ],
+        segments: [
+          { kind: "static", text: "# 物品总榜\n" },
+          entry("[{characters[*].cid}] {characters[*].items[*].name}×{characters[*].items[*].count}", {
+            separator: "\n",
+          }),
+          entry("  {characters[*].items[*].effects[*].label}", { merge: "、" }),
+          entry("  {characters[*].skills[*].name}", { merge: "/" }),
+          { kind: "static", text: "\n# 结束" },
+        ],
+      },
+    });
+    checkSort(catalog);
+    // 排序结果：
+    // 1. C1 药水 (count=5, priority=1) -> 无 effects（该段空过滤），skills=剑术/格挡
+    // 2. C2 木盾 (count=5, priority=3) -> effects=坚固，skills=火球
+    // 3. C1 铁剑 (count=2, priority=5) -> effects=锋利、流血，skills=剑术/格挡
+    // 4. C2 短弓 (count=2, priority=5) -> 无 effects，skills=火球（原序 C1 铁剑在 C2 短弓前）
+    assert.equal(
+      render(catalog, sortHost()),
+      [
+        "# 物品总榜",
+        "[C1] 药水×5",
+        "  剑术/  格挡",
+        "[C2] 木盾×5",
+        "  坚固",
+        "  火球",
+        "[C1] 铁剑×2",
+        "  锋利、  流血",
+        "  剑术/  格挡",
+        "[C2] 短弓×2",
+        "  火球",
+        "# 结束",
+      ].join("\n"),
+    );
+  });
+
+  it("复合排序（tie-breaker）：先按键 1，同值按键 2，全同严格保原序", () => {
+    const catalog = parsePlaceholders({
+      p: {
+        description: "复合排序",
+        segments: [
+          entry("{characters[*].cid}.{characters[*].items[*].name}", {
+            sortBy: [
+              { path: "characters[*].items[*].count", dir: "desc" },
+              { path: "characters[*].items[*].priority", dir: "desc" },
+            ],
+            separator: ",",
+          }),
+        ],
+      },
+    });
+    checkSort(catalog);
+    // count=5: 木盾(priority=3) > 药水(priority=1)
+    // count=2: 铁剑(priority=5) 与 短弓(priority=5) 全同，保原枚举序 C1.铁剑 在前
+    assert.equal(render(catalog, sortHost()), "C2.木盾,C1.药水,C1.铁剑,C2.短弓");
+  });
+
+  it("TAG 过滤防泄漏：不可见与缺失键在 asc 与 desc 下均恒排末尾", () => {
+    const makeSortedCatalog = (dir: "asc" | "desc") =>
+      parsePlaceholders({
+        p: {
+          description: "TAG 防泄漏",
+          segments: [
+            entry("{characters[*].items[*].name}", {
+              sortBy: { path: "characters[*].items[*].secretScore", dir },
+              separator: ",",
+            }),
+          ],
+        },
+      });
+    const ascCatalog = makeSortedCatalog("asc");
+    const descCatalog = makeSortedCatalog("desc");
+    checkSort(ascCatalog);
+    checkSort(descCatalog);
+
+    // 未持「秘密」：铁剑 secretScore=99 被过滤为不可见（missing），药水本身缺失（missing）
+    // 可见者：短弓(10), 木盾(50)；missing 者（铁剑、药水）在 asc/desc 下均排末尾并保原序（铁剑在药水前）
+    assert.equal(render(ascCatalog, sortHost()), "短弓,木盾,铁剑,药水");
+    assert.equal(render(descCatalog, sortHost()), "木盾,短弓,铁剑,药水");
+
+    // 持有「秘密」：铁剑 secretScore=99 放行可见！仅药水缺失仍排末尾
+    assert.equal(render(ascCatalog, sortHost(["秘密"])), "短弓,木盾,铁剑,药水");
+    assert.equal(render(descCatalog, sortHost(["秘密"])), "铁剑,木盾,短弓,药水");
+  });
+
+  it("per-placeholder 无轴条目段融合与全空切片丢弃", () => {
+    const noAxis = parsePlaceholders({
+      p: {
+        description: "无轴 per-placeholder",
+        traversal: "per-placeholder",
+        segments: [
+          { kind: "static", text: "[" },
+          entry("{world.omen}"),
+          entry("{characters.C2.rank}"),
+          { kind: "static", text: "]" },
+        ],
+      },
+    });
+    checkSort(noAxis);
+    assert.equal(render(noAxis, sortHost()), "[7\n10]");
+  });
+
+  it("机检拒装：错位 sortBy、组装源 sortBy、.tags 键、无轴键、多键轴不一致、跨根冲突、per-placeholder 首位轴不一致", () => {
+    // 1. per-entry 顶层 sortBy 拒绝
+    assert.throws(
+      () =>
+        checkSort(
+          parsePlaceholders({
+            p: {
+              description: "bad",
+              sortBy: { path: "characters[*].rank" },
+              segments: [entry("{characters[*].rank}")],
+            },
+          }),
+        ),
+      /per-entry/,
+    );
+
+    // 2. per-placeholder 段级 sortBy 拒绝
+    assert.throws(
+      () =>
+        checkSort(
+          parsePlaceholders({
+            p: {
+              description: "bad",
+              traversal: "per-placeholder",
+              segments: [entry("{characters[*].rank}", { sortBy: { path: "characters[*].rank" } })],
+            },
+          }),
+        ),
+      /per-placeholder/,
+    );
+
+    // 3. 组装源配 sortBy 拒绝（段级与顶层）
+    assert.throws(
+      () =>
+        checkSort(
+          parsePlaceholders({
+            p: {
+              description: "bad",
+              source: "cast",
+              segments: [entry("{cast.content}", { sortBy: { path: "characters[*].rank" } })],
+            },
+          }),
+        ),
+      /组装源.*sortBy/,
+    );
+    assert.throws(
+      () =>
+        checkSort(
+          parsePlaceholders({
+            p: {
+              description: "bad",
+              source: "cast",
+              traversal: "per-placeholder",
+              sortBy: { path: "characters[*].rank" },
+              segments: [entry("{cast.content}")],
+            },
+          }),
+        ),
+      /组装源.*sortBy/,
+    );
+
+    // 4. .tags 作排序键拒绝
+    assert.throws(
+      () =>
+        checkSort(
+          parsePlaceholders({
+            p: {
+              description: "bad",
+              segments: [entry("{characters[*].rank}", { sortBy: { path: "characters[*].rank.tags" } })],
+            },
+          }),
+        ),
+      /\.tags/,
+    );
+
+    // 5. 无 [*] 轴排序键拒绝
+    assert.throws(
+      () =>
+        checkSort(
+          parsePlaceholders({
+            p: {
+              description: "bad",
+              segments: [entry("{characters[*].rank}", { sortBy: { path: "world.omen" } })],
+            },
+          }),
+        ),
+      /至少一个 \[\*\] 遍历轴/,
+    );
+
+    // 6. 复合 sortBy 多键轴序列不一致拒绝
+    assert.throws(
+      () =>
+        checkSort(
+          parsePlaceholders({
+            p: {
+              description: "bad",
+              segments: [
+                entry("{characters[*].items[*].name}", {
+                  sortBy: [
+                    { path: "characters[*].items[*].count" },
+                    { path: "characters[*].rank" },
+                  ],
+                }),
+              ],
+            },
+          }),
+        ),
+      /共享相同的 \[\*\] 遍历轴序列/,
+    );
+
+    // 7. 跨根不兼容路径拒绝
+    assert.throws(
+      () =>
+        checkSort(
+          parsePlaceholders({
+            p: {
+              description: "bad",
+              segments: [entry("{world.omen}", { sortBy: { path: "characters[*].rank" } })],
+            },
+          }),
+        ),
+      /路由链不兼容/,
+    );
+
+    // 8. per-placeholder 有 sortBy 但无条目段拒绝
+    assert.throws(
+      () =>
+        checkSort(
+          parsePlaceholders({
+            p: {
+              description: "bad",
+              traversal: "per-placeholder",
+              sortBy: { path: "characters[*].rank" },
+              segments: [{ kind: "static", text: "只有静态段" }],
+            },
+          }),
+        ),
+      /至少需要一个条目段/,
+    );
+
+    // 9. 旧 order 字段被 schema 拒绝
+    assert.throws(() =>
+      parsePlaceholders({
+        p: {
+          description: "bad",
+          segments: [{ kind: "entry", pass: { template: "{world.omen}" }, order: "post" }],
+        },
+      }),
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when/activeOnly 与展示插值
+// ---------------------------------------------------------------------------
+
+describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与展示插值", () => {
+  const REF_TEMPLATE: VarsTemplate = parseVarsTemplate({
+    world: {
+      children: {
+        omen: "number",
+        skills: {
+          map: {
+            children: {
+              id: "string",
+              name: "string",
+              describe: "string",
+              priority: "number",
+            },
+          },
+        },
+        skill_arr: {
+          array: {
+            children: {
+              id: "string",
+              name: "string",
+              describe: "string",
+              priority: "number",
+            },
+          },
+        },
+        status_defs: {
+          map: {
+            children: {
+              id: "string",
+              name: "string",
+              describe: "string",
+            },
+          },
+        },
+      },
+    },
+    character: {
+      children: {
+        attachtags: "string_list",
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+        name: "string",
+        level: "number",
+        secret: "string",
+        skills: {
+          map: {
+            children: {
+              id: "string",
+              name: "string",
+              describe: "string",
+              stacks: "number",
+              priority: "number",
+            },
+          },
+        },
+        arr_skills: {
+          array: {
+            children: {
+              id: "string",
+              name: "string",
+              describe: "string",
+              stacks: "number",
+              priority: "number",
+            },
+          },
+        },
+        statuses: {
+          map: {
+            children: {
+              id: "string",
+              name: "string",
+              describe: "string",
+              stacks: "number",
+            },
+          },
+        },
+        ult: {
+          active_when: "owner.level >= 5",
+          children: {
+            name: "string",
+            describe: "string",
+          },
+        },
+      },
+    },
+  });
+
+  const REF_WORLD: unknown = {
+    omen: sh(7),
+    skills: {
+      fireball: {
+        id: sh("fireball"),
+        name: sh("火球术"),
+        describe: sh("造成火焰伤害"),
+        priority: sh(10),
+      },
+      secret_art: {
+        id: sh("secret_art"),
+        name: sh("禁术·星陨"),
+        describe: { value: "引动天火焚城", tags: [{ name: "秘密", level: 5 }] },
+        priority: sh(30),
+      },
+      icebolt: {
+        id: sh("icebolt"),
+        name: sh("冰箭术"),
+        describe: sh("造成冰霜减速"),
+        priority: sh(20),
+        active_when: "owner.level >= 3",
+      },
+    },
+    skill_arr: [
+      {
+        id: sh("slash"),
+        name: sh("斩击"),
+        describe: sh("基础物理挥砍"),
+        priority: sh(5),
+      },
+    ],
+    status_defs: {
+      burn: {
+        id: sh("burn"),
+        name: sh("燃烧"),
+        describe: sh("燃烧(${self.stacks}层，施法者:${owner.name}，秘:${owner.secret})"),
+      },
+    },
+  };
+
+  const REF_CHARS: Record<string, unknown> = {
+    C1: {
+      attachtags: { value: [], tags: [] },
+      name: sh("艾琳"),
+      level: sh(2),
+      secret: { value: "暗夜刺客", tags: [{ name: "秘密", level: 5 }] },
+      skills: {
+        s_fire: { ref: "world.skills.fireball", stacks: sh(3) },
+        s_ice: { ref: "world.skills.icebolt", stacks: sh(1) },
+      },
+      arr_skills: [{ ref: "world.skill_arr[id=slash]", stacks: sh(2) }],
+      statuses: {
+        burn: { ref: "world.status_defs.burn", stacks: sh(3) },
+      },
+      ult: { name: sh("陨石"), describe: sh("未解锁大招") },
+    },
+    C2: {
+      attachtags: { value: [], tags: [] },
+      name: sh("巴德"),
+      level: sh(5),
+      secret: { value: "王室密探", tags: [{ name: "秘密", level: 5 }] },
+      skills: {
+        s_secret: { ref: "world.skills.secret_art", stacks: sh(1) },
+        s_ice: { ref: "world.skills.icebolt", stacks: sh(4) },
+      },
+      arr_skills: [],
+      statuses: {
+        burn: { ref: "world.status_defs.burn", stacks: sh(1) },
+      },
+      ult: { name: sh("圣光"), describe: sh("已解锁大招") },
+    },
+  };
+
+  function refHost(options?: {
+    readerTags?: string[];
+    weight?: number;
+    force?: boolean;
+    characters?: Record<string, unknown>;
+    world?: unknown;
+  }): RenderHost {
+    const chars = options?.characters ?? REF_CHARS;
+    const scope: VarsView["filter"]["scope"] = {
+      tags: new Set([...(options?.readerTags ?? []), ...(options?.force === true ? ["强制全知"] : [])]),
+      omniscienceWeight: options?.weight ?? 0,
+      categoryInstances: { cid: new Set(Object.keys(chars)) },
+    };
+    return {
+      reader: { kind: "character", cid: "C1" },
+      readerLabel: "测试者",
+      entries: () => [],
+      vars: () => ({
+        template: REF_TEMPLATE,
+        world: options?.world ?? REF_WORLD,
+        characters: chars,
+        events: [],
+        lores: [],
+        filter: { scope, registry: REGISTRY },
+      }),
+      renderIdentity: (text) => text,
+    };
+  }
+
+  function checkRef(catalog: PlaceholderCatalog): void {
+    validatePlaceholders(catalog, { template: REF_TEMPLATE, registry: REGISTRY });
+  }
+
+  it("ref 超链接渲染展开：支持 map 与 array[id=...] 寻址，expandRef: false 时不展开基底", () => {
+    const mapCatalog = catalogOf([
+      entry("{characters.C1.skills[*].name}(x{characters.C1.skills[*].stacks}): {characters.C1.skills[*].describe}"),
+    ]);
+    checkRef(mapCatalog);
+    // C1 level=2，s_ice(level>=3) 自动隐藏，仅渲染 s_fire
+    assert.equal(render(mapCatalog, refHost()), "火球术(x3): 造成火焰伤害");
+
+    // array[id=...] 寻址展开
+    const arrCatalog = catalogOf([
+      entry("{characters.C1.arr_skills[*].name}(x{characters.C1.arr_skills[*].stacks}): {characters.C1.arr_skills[*].describe}"),
+    ]);
+    checkRef(arrCatalog);
+    assert.equal(render(arrCatalog, refHost()), "斩击(x2): 基础物理挥砍");
+
+    // expandRef: false 时仅读实例自身字段，不展开基底 name/describe
+    const noExpandCatalog = catalogOf([
+      entry("{characters.C1.skills[*].key}:name={characters.C1.skills[*].name},stacks={characters.C1.skills[*].stacks}", {
+        expandRef: false,
+      }),
+    ]);
+    checkRef(noExpandCatalog);
+    assert.equal(render(noExpandCatalog, refHost()), "s_fire:name=,stacks=3");
+  });
+
+  it("渲染期 TAG 隔离硬验证：ref 引用来源末端的高阶秘密 TAG 绝不被绕过", () => {
+    const catalog = catalogOf([
+      entry("{characters.C2.skills.s_secret.name}: {characters.C2.skills.s_secret.describe}", {
+        fail: { template: "{characters.C2.skills.s_secret.name}: [不可见]" },
+      }),
+    ]);
+    checkRef(catalog);
+
+    // 普通读者：describe 携带「秘密」(level 5)，严格进 fail 侧
+    assert.equal(render(catalog, refHost()), "禁术·星陨: [不可见]");
+
+    // 持「秘密」且权重达标的读者 / 全知读者：放行渲染完整 describe
+    assert.equal(render(catalog, refHost({ readerTags: ["秘密"], weight: 5 })), "禁术·星陨: 引动天火焚城");
+    assert.equal(render(catalog, refHost({ force: true })), "禁术·星陨: 引动天火焚城");
+  });
+
+  it("dedupeRef: true 同源去重：首次完整展开 describe，后续折叠仅留实例字段与 name/id", () => {
+    const catalog = parsePlaceholders({
+      p: {
+        description: "同源状态去重",
+        traversal: "per-placeholder",
+        segments: [
+          entry("[{characters[*].name}] {characters[*].statuses[*].name}({characters[*].statuses[*].stacks}层)", {
+            dedupeRef: true,
+          }),
+          entry("  说明：{characters[*].statuses[*].describe}", {
+            dedupeRef: true,
+            skipIfEmpty: true,
+          }),
+        ],
+      },
+    });
+    checkRef(catalog);
+
+    // 首次（C1）完整展开 describe；第二次（C2）保留 name 与实例 stacks，describe 因折叠而由 skipIfEmpty 跳过
+    assert.equal(
+      render(catalog, refHost()),
+      [
+        "[艾琳] 燃烧(3层)",
+        "  说明：燃烧(3层，施法者:艾琳，秘:)",
+        "[巴德] 燃烧(1层)",
+      ].join(NL),
+    );
+  });
+
+  it("active_when 与 activeOnly 开关：缺省隐藏休眠条目，activeOnly: false 可预览，且绝不把 ref/active_when 枚举为 map 键", () => {
+    // 1. enumerateAxis 永不把 ref / active_when 枚举为 map 动态键
+    const keysCatalog = catalogOf([entry("{characters.C1.skills[*].key}", { separator: ",", activeOnly: false })]);
+    checkRef(keysCatalog);
+    assert.equal(render(keysCatalog, refHost()), "s_fire,s_ice");
+
+    // 2. activeOnly 缺省（true）隐藏 C1 的 s_ice（owner.level >= 3）与 C1.ult（owner.level >= 5），仅展示已激活项
+    const iceCatalog = catalogOf([
+      entry("{characters[*].name}:{characters[*].skills[*].name}", { separator: "," }),
+    ]);
+    checkRef(iceCatalog);
+    assert.equal(render(iceCatalog, refHost()), "艾琳:火球术,巴德:禁术·星陨,巴德:冰箭术");
+
+    // 3. activeOnly: false 可预览未解锁阶位
+    const previewCatalog = catalogOf([
+      entry("{characters.C1.skills[*].name}", { separator: ",", activeOnly: false }),
+    ]);
+    checkRef(previewCatalog);
+    assert.equal(render(previewCatalog, refHost()), "火球术,冰箭术");
+
+    // 4. 单路径无轴访问休眠容器（模板声明 active_when）：activeOnly 缺省返回空，activeOnly: false 可展示
+    const singleDormant = catalogOf([entry("大招：{characters.C1.ult.name}")]);
+    const singlePreview = catalogOf([entry("大招：{characters.C1.ult.name}", { activeOnly: false })]);
+    checkRef(singleDormant);
+    checkRef(singlePreview);
+    assert.equal(render(singleDormant, refHost()), "");
+    assert.equal(render(singlePreview, refHost()), "大招：陨石");
+  });
+
+  it("纯展示文案 ${self.*} / ${owner.*} 只读插值 + TAG 防泄漏 + 原树不可变", () => {
+    const worldSnapshot = structuredClone(REF_WORLD);
+    const charsSnapshot = structuredClone(REF_CHARS);
+    const catalog = catalogOf([entry("{characters[*].statuses[*].describe}")]);
+    checkRef(catalog);
+
+    // 普通读者：${self.stacks} 与 ${owner.name} 正常插值，${owner.secret} 因未持「秘密」TAG 安全替换为空串
+    assert.equal(
+      render(catalog, refHost()),
+      ["燃烧(3层，施法者:艾琳，秘:)", "燃烧(1层，施法者:巴德，秘:)"].join(NL),
+    );
+
+    // 持「秘密」读者可见 ${owner.secret}
+    assert.equal(
+      render(catalog, refHost({ readerTags: ["秘密"], weight: 5 })),
+      ["燃烧(3层，施法者:艾琳，秘:暗夜刺客)", "燃烧(1层，施法者:巴德，秘:王室密探)"].join(NL),
+    );
+
+    // 只读插值绝不修改原树
+    assert.deepEqual(REF_WORLD, worldSnapshot);
+    assert.deepEqual(REF_CHARS, charsSnapshot);
+  });
+
+  it("per-placeholder 与 sortBy 结合 ref + active_when 正常工作", () => {
+    const catalog = parsePlaceholders({
+      p: {
+        description: "per-placeholder + sortBy + ref + active_when",
+        traversal: "per-placeholder",
+        sortBy: { path: "characters[*].skills[*].priority", dir: "desc" },
+        segments: [
+          entry("{characters[*].name}:{characters[*].skills[*].name}"),
+          entry("  优先级={characters[*].skills[*].priority}"),
+        ],
+      },
+    });
+    checkRef(catalog);
+
+    // C1 的 s_ice 因 level<3 休眠被跳过；其余按 priority 降序：secret_art(30) > icebolt(20) > fireball(10)
+    assert.equal(
+      render(catalog, refHost()),
+      [
+        "巴德:禁术·星陨",
+        "  优先级=30",
+        "巴德:冰箭术",
+        "  优先级=20",
+        "艾琳:火球术",
+        "  优先级=10",
+      ].join(NL),
+    );
+  });
+
+  it("环形 ref 在渲染期安全降级且不崩溃", () => {
+    const cyclicWorld = {
+      ...(REF_WORLD as Record<string, unknown>),
+      skills: {
+        ...(REF_WORLD as { skills: Record<string, unknown> }).skills,
+        loopA: { ref: "world.skills.loopB", name: sh("循环A") },
+        loopB: { ref: "world.skills.loopA" },
+      },
+    };
+    const cyclicChars = {
+      C1: {
+        ...(REF_CHARS["C1"] as Record<string, unknown>),
+        skills: {
+          broken: { ref: "world.skills.loopA", stacks: sh(9) },
+        },
+      },
+    };
+    const catalog = catalogOf([
+      entry("{characters.C1.skills[*].key}:name={characters.C1.skills[*].name},stacks={characters.C1.skills[*].stacks}"),
+    ]);
+    checkRef(catalog);
+    assert.equal(render(catalog, refHost({ world: cyclicWorld, characters: cyclicChars })), "broken:name=,stacks=9");
+  });
+
+  it("目录机检：组装源禁止设置 activeOnly/expandRef/dedupeRef；.ref/.active_when 元键路径拒绝", () => {
+    for (const opt of [{ activeOnly: false }, { expandRef: false }, { dedupeRef: true }]) {
+      assert.throws(
+        () => checkRef(catalogOf([entry("{cast.content}", opt)], "cast")),
+        /组装源.*(activeOnly|expandRef|dedupeRef)/,
+      );
+    }
+
+    for (const badPath of [
+      "{characters[*].skills[*].ref}",
+      "{characters[*].skills[*].active_when}",
+      "{world.skills.fireball.ref}",
+      "{world.skills.fireball.active_when}",
+    ]) {
+      assert.throws(() => checkRef(catalogOf([entry(badPath)])), /不存在|非法|不可解析/);
+    }
   });
 });

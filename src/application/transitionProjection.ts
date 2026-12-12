@@ -21,6 +21,7 @@ import type { CommitReason } from "../truth/commitExecutor.js";
 import type { DeepReadonly } from "../truth/snapshot.js";
 import type { StateTree } from "../truth/worldStore.js";
 import type { Event } from "../types.js";
+import type { ActorInjectionProjection } from "./actorProjection.js";
 import type { HistoryPayload } from "./historyProjection.js";
 import type { StatusProjection } from "./statusbarProjection.js";
 
@@ -35,6 +36,8 @@ export interface PipelineView {
   interrupted: boolean;
   /** 当前步 kind（"player" | "gm" | "prose" | `character:<cid>`），无当前步为 null */
   kind: string | null;
+  /** 是否存在至少一名存活的玩家角色 */
+  playerAlive: boolean;
 }
 
 /** 变量库状态视图（旧 state 下行消息的 data 同形；characters = 实例树目录）。 */
@@ -56,6 +59,8 @@ export interface SessionSnapshotData {
   pipeline: PipelineView;
   /** 人类用户状态投影（拟真模式 denied 路径；全知恒空） */
   status: StatusProjection;
+  /** 玩家角色的统一注入投影（无玩家角色 = null） */
+  actorView: ActorInjectionProjection | null;
 }
 
 /** 历史 patch：v1 恒 replace（整段历史回显替换，前端先清流区再重渲）。 */
@@ -80,6 +85,8 @@ export interface TransitionChanges {
   editedResult?: { seq: number; kind: string; result: unknown };
   /** 人类用户状态投影有变 → 携带（前端据此更新不可见末端标志） */
   status?: StatusProjection;
+  /** 玩家角色注入投影有变 → 携带（null = 无玩家角色） */
+  actorView?: ActorInjectionProjection | null;
 }
 
 /** 增量 Transition（每次提交一条；广播）。 */
@@ -119,13 +126,15 @@ export interface TransitionExtra {
   pipeline: PipelineView;
   editedResult?: { seq: number; kind: string; result: unknown };
   status?: StatusProjection;
+  actorView?: ActorInjectionProjection | null;
 }
 
 // ---------------------------------------------------------------------------
 // 引用差分（引用相同 → 未变；引用不同 → JSON 值比较过滤 draft 深拷贝造成的假变化）
 // ---------------------------------------------------------------------------
 
-function sameJson(a: unknown, b: unknown): boolean {
+/** 值相等（引用相同或 JSON 序列化相同；下行投影的「是否有变」判据）。 */
+export function sameJson(a: unknown, b: unknown): boolean {
   return a === b || JSON.stringify(a) === JSON.stringify(b);
 }
 
@@ -185,6 +194,7 @@ export function buildTransition(
   changed.historyPatch = { type: "replace", history: extra.history };
   if (extra.editedResult !== undefined) changed.editedResult = extra.editedResult;
   if (extra.status !== undefined) changed.status = extra.status;
+  if (extra.actorView !== undefined) changed.actorView = extra.actorView;
 
   return {
     type: "transition",

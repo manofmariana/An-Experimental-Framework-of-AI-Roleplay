@@ -4,7 +4,8 @@
  * PUT 生效规则：markStale 后下次 new_session 生效。
  * 变量体系端点：GET/PUT /api/world/vars-template、GET/PUT /api/world/vars-tags、
  * GET /api/world/tags（注册表只读）；缺文件 GET 回缺省空结构（EMPTY_VARS_TEMPLATE /
- * EMPTY_VARS_TAGS / 空注册表），PUT 创建。PUT 校验失败 400 零落盘：
+ * EMPTY_VARS_TAGS / 空注册表），PUT 创建。能力注册表端点：GET/PUT /api/world/abilities，
+ * 缺文件 GET 回空注册表，PUT 过 parseAbilitiesRegistry（失败 400 零落盘）。PUT 校验失败 400 零落盘：
  * vars-template 过 parseVarsTemplate（编译上下文 = 同包 effects.json 的数值规则注册表，
  * 缺文件按空注册表）；vars-tags 过 parseVarsTags 对拍同包模板。
  *
@@ -19,14 +20,17 @@ import {
   isWorldFileName,
   isWorldVarsFileName,
   listWorldSets,
+  readAbilitiesFile,
   readEffectsFile,
   readWorldFile,
   readWorldVarsFile,
   resolveWorldDir,
   validateLorebookPayload,
+  writeAbilitiesFile,
   writeWorldFile,
   writeWorldVarsFile,
 } from "../../../resources/worldRepository.js";
+import { EMPTY_ABILITIES_REGISTRY, parseAbilitiesRegistry } from "../../../vars/abilities.js";
 import { parseEffectsRegistryOrEmpty } from "../../../vars/effects.js";
 import { CHARACTER_FIELD_POLICY, SYSTEM_CHAR_CHILDREN, type FieldPolicy } from "../../../vars/systemChar.js";
 import { SYSTEM_WORLD_CHILDREN, WORLD_FIELD_POLICY } from "../../../vars/systemWorld.js";
@@ -61,7 +65,11 @@ function rawFormulaOf(formula: FormulaDecl): unknown {
   if (formula.kind === "union") {
     return {
       op: "union",
-      terms: formula.terms.map((term) => (term.kind === "attach" ? { attach: [...term.paths] } : { sys: term.sys })),
+      terms: formula.terms.map((term) => {
+        if (term.kind === "attach") return { attach: [...term.paths] };
+        if (term.kind === "ban") return { ban: [...term.paths] };
+        return { sys: term.sys };
+      }),
     };
   }
   if (formula.kind === "get_buffs") {
@@ -174,6 +182,24 @@ export function worldRoutes(deps: ApiDeps): Route[] {
         return {
           lorebook: JSON.parse(readWorldFile(worldDir, "lorebook")) as unknown,
         };
+      },
+    },
+    {
+      method: "GET",
+      pattern: "/api/world/abilities",
+      handler: ({ url }) => readAbilitiesFile(worldDirOf(url)) ?? EMPTY_ABILITIES_REGISTRY,
+    },
+    {
+      method: "PUT",
+      pattern: "/api/world/abilities",
+      handler: async ({ req, url }) => {
+        const worldDir = worldDirOf(url);
+        const body = parseJsonBody(await readBody(req));
+        // 严格解析失败 = 400 零落盘（注册表引用未登记能力/未知通道键都在此拦截）
+        validate(() => parseAbilitiesRegistry(body));
+        writeAbilitiesFile(worldDir, body);
+        deps.coordinator.markStale();
+        return { note: "已保存，修改在新会话生效" };
       },
     },
     {

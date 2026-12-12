@@ -29,6 +29,88 @@ export interface StreamingSlot {
   title: string;
 }
 
+/** 角色候选（CID + 展示名）。 */
+export interface ActorCandidateState {
+  cid: string;
+  name: string;
+}
+
+/** 联系工具（工具名 + 后端归一化后的可联系对象）。 */
+export interface ActorContactToolState {
+  name: string;
+  methods: string[];
+  targets: ActorCandidateState[];
+}
+
+/** 玩家频道视图：canLeave 与 active 同判据（持有频道才可挂断）。 */
+export interface ActorChannelViewState {
+  active: boolean;
+  channel: number | null;
+  role: string | null;
+  methods: string[];
+  canLeave: boolean;
+}
+
+/** 联系视图：可用性 + 工具面 + 本方 public 扩员候选。 */
+export interface ActorContactViewState {
+  available: boolean;
+  tools: ActorContactToolState[];
+  reachableCids: ActorCandidateState[];
+  publicCandidates: ActorCandidateState[];
+}
+
+/** 确认视图：待答邀请 + 本方 public 扩员候选（不比时钟）。 */
+export interface ActorConfirmViewState {
+  pending: PendingInvitationState | null;
+  publicCandidates: ActorCandidateState[];
+}
+
+/** 唤醒视图：合法唤醒目标。 */
+export interface ActorWakeViewState {
+  candidates: ActorCandidateState[];
+}
+
+/** 动作视图：本步是否已用动作 + 可见动作定义 + 目标候选（全部角色）。 */
+export interface ActorActionsViewState {
+  used: boolean;
+  available: unknown[];
+  targetCandidates: Array<ActorCandidateState & { isPlayer: boolean }>;
+}
+
+/** 加点面板的一行（按配置目标逐项求值）。 */
+export interface ActorAttributeViewState {
+  target: string;
+  label: string;
+  path: string;
+  value: number | null;
+  detail: string | null;
+  mode: unknown;
+  modeText: string;
+  enabled: boolean;
+  lockedReason?: string;
+}
+
+/** 升级视图：加点面板的数据面。 */
+export interface ActorUpgradeViewState {
+  enabled: boolean;
+  canUpgrade: boolean;
+  pendingLevels: number;
+  bonus: number;
+  level: { current: number; upgraded: number };
+  attributes: ActorAttributeViewState[];
+}
+
+/** 玩家角色的统一注入投影（频道/联系/确认/唤醒/动作/升级）。 */
+export interface ActorViewState {
+  cid: string;
+  channel: ActorChannelViewState;
+  contact: ActorContactViewState;
+  confirm: ActorConfirmViewState;
+  wake: ActorWakeViewState;
+  actions: ActorActionsViewState;
+  upgrade: ActorUpgradeViewState;
+}
+
 /** 人类用户状态投影（服务端 statusbarProjection 的投影结果）。 */
 export interface StatusProjectionState {
   /** isPlayer 角色 CID；null = 无玩家角色（拟真不可用） */
@@ -48,6 +130,8 @@ export interface SessionState {
   pipeline: PipelineViewState;
   /** 人类用户状态投影；null = 尚未收到（transition 无变化时沿用上次） */
   status: StatusProjectionState | null;
+  /** 玩家角色注入投影；null = 无玩家角色/尚未收到（transition 无变化时沿用上次） */
+  actorView: ActorViewState | null;
   streaming: StreamingSlot | null;
   needsResync: boolean;
 }

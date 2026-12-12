@@ -24,8 +24,8 @@ const CASCADE_TEMPLATE_RAW = {
   character: {
     children: {
       attachtags: "string_list",
-      tags: {
-        valueType: "string_list",
+      has_tag: {
+        valueType: "tag_object_list",
         formula: { op: "union", terms: [{ attach: ["armor"] }, { sys: "cid" }, { sys: "location" }, { sys: "channel" }] },
       },
       armor: { array: { type: "item" } },
@@ -123,15 +123,15 @@ describe("从动级联：union 装备穿脱 + 结构化数组元素枚举", () =
       gmSkip([{ path: "characters.C1001.armor", op: "=", value: [SWORD] }]),
     ]);
     // 装配物化：池 = 自身 attachtags（空）∪ armor 子树（两件装备）∪ 常驻系统项
-    assert.deepEqual(valueOf(varsOf(session, "C1001")["tags"]), ["aud", "vis", "C1001", "loc_A"]);
+    assert.deepEqual(valueOf(varsOf(session, "C1001")["has_tag"]), ["aud", "vis", "C1001", "loc_A"]);
 
     // 脱掉一件：池同步移除 vis；armor[0].load 经 "*" 枚举重算（weight 3 → 6）
     await runGmStep(session);
-    assert.deepEqual(valueOf(varsOf(session, "C1001")["tags"]), ["aud", "C1001", "loc_A"]);
+    assert.deepEqual(valueOf(varsOf(session, "C1001")["has_tag"]), ["aud", "C1001", "loc_A"]);
     const armor = varsOf(session, "C1001")["armor"] as Record<string, unknown>[];
     assert.equal(valueOf(armor[0]?.["load"]), 6);
     const effects = currentEffects(runId);
-    const pool = effects.find((c) => c.path === "characters.C1001.tags");
+    const pool = effects.find((c) => c.path === "characters.C1001.has_tag");
     assert.ok(pool, "池重算追加 VarChange");
     assert.deepEqual(pool.after, { value: ["aud", "C1001", "loc_A"], tags: [] });
     assert.deepEqual(pool.before, { value: ["aud", "vis", "C1001", "loc_A"], tags: [] });
@@ -144,7 +144,7 @@ describe("从动级联：union 装备穿脱 + 结构化数组元素枚举", () =
       gmSkip([{ path: "characters.C1001.armor", op: "=", value: [SWORD, SHIELD] }]),
     );
     await runGmStep(session);
-    assert.deepEqual(valueOf(varsOf(session, "C1001")["tags"]), ["aud", "vis", "C1001", "loc_A"]);
+    assert.deepEqual(valueOf(varsOf(session, "C1001")["has_tag"]), ["aud", "vis", "C1001", "loc_A"]);
     const armor2 = varsOf(session, "C1001")["armor"] as Record<string, unknown>[];
     assert.equal(valueOf(armor2[1]?.["load"]), 10);
   });
@@ -233,7 +233,7 @@ describe("从动依赖成环", () => {
           character: {
             children: {
               attachtags: "string_list",
-              tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+              has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
               a: { valueType: "number", formula: { expr: "b + 1", binds: { b: "b" } } },
               b: { valueType: "number", formula: { expr: "a + 1", binds: { a: "a" } } },
             },
@@ -263,8 +263,8 @@ const SCAN_TEMPLATE_RAW = {
   character: {
     children: {
       attachtags: "string_list",
-      tags: {
-        valueType: "string_list",
+      has_tag: {
+        valueType: "tag_object_list",
         formula: {
           op: "union",
           terms: [{ attach: [] as string[] }, { sys: "cid" }, { sys: "location" }, { sys: "channel" }],
@@ -412,19 +412,35 @@ describe("数值规则扫描级联：scan 绑定经 items[*].effects 重算", ()
 
 // ---------------------------------------------------------------------------
 // 从动求值作用域：系统字段与只读 time（公式 binds 走合并后的声明根）
-// max = origin + level.current；hour2 = time.h * 2（time 依赖模板公式）。
+// max = origin + level.current；clock2 = time.clock * 2 与 season_copy = time.season 后缀
+// （time 依赖模板公式：角色根读 world 级联后的 world.time 分叉）。
 // tags 池 union terms 含 upgradable/has_bonus sys 项（池由级联维护，无专用刷新通道）。
 // ---------------------------------------------------------------------------
 
 const SCOPE_WORLD_ID = `w-cascade-scope-${process.pid}`;
 
 const SCOPE_TEMPLATE_RAW = {
-  world: { children: {} },
+  world: {
+    children: {
+      // 作者挂在 world.time 下的派生分叉（从 world.time.clock 换算；角色公式可绑）
+      time: {
+        children: {
+          season: {
+            valueType: "string",
+            formula: {
+              expr: 'match(clock < 100, "冬", clock < 200, "春", "夏")',
+              binds: { clock: "time.clock" },
+            },
+          },
+        },
+      },
+    },
+  },
   character: {
     children: {
       attachtags: "string_list",
-      tags: {
-        valueType: "string_list",
+      has_tag: {
+        valueType: "tag_object_list",
         formula: {
           op: "union",
           terms: [
@@ -439,7 +455,8 @@ const SCOPE_TEMPLATE_RAW = {
       },
       origin: "number",
       max: { valueType: "number", formula: { expr: "origin + lv", binds: { origin: "origin", lv: "level.current" } } },
-      hour2: { valueType: "number", formula: { expr: "h * 2", binds: { h: "time.h" } } },
+      clock2: { valueType: "number", formula: { expr: "clock * 2", binds: { clock: "time.clock" } } },
+      season_copy: { valueType: "string", formula: { expr: 'season + "!"', binds: { season: "time.season" } } },
       plain: { valueType: "number", formula: { expr: "origin + 1", binds: { origin: "origin" } } },
       // 基线提示词引用 private_action_catalog：模板须声明角色 actions
       actions: { array: { type: "action" } },
@@ -465,8 +482,8 @@ const NO_TIME_TEMPLATE_RAW = {
   character: {
     children: {
       attachtags: "string_list",
-      tags: {
-        valueType: "string_list",
+      has_tag: {
+        valueType: "tag_object_list",
         formula: { op: "union", terms: [{ attach: [] as string[] }, { sys: "cid" }] },
       },
       origin: "number",
@@ -511,16 +528,16 @@ function makeScopeSession(tag: string, gm: Record<string, unknown>[] = []): { se
 }
 
 function tagNamesOf(session: GameSession, cid: string): string[] {
-  const pool = varsOf(session, cid)["tags"] as { value: string[] };
+  const pool = varsOf(session, cid)["has_tag"] as { value: string[] };
   return pool.value;
 }
 
 describe("从动级联：求值作用域 = 投影树 + 只读 time（系统字段可绑）", () => {
-  it("装配初算：max 绑 level.current、hour2 绑 time.h；tags 池由级联合成", () => {
+  it("装配初算：max 绑 level.current、clock2 绑 time.clock；tags 池由级联合成", () => {
     const { session } = makeScopeSession("assemble");
     assert.equal(valueOf(varsOf(session, "C1001")["max"]), 12, "origin 10 + level.current 2");
     assert.equal(valueOf(varsOf(session, "C0")["max"]), 11, "origin 10 + level.current 1");
-    assert.equal(valueOf(varsOf(session, "C1001")["hour2"]), 0, "time.h = 0");
+    assert.equal(valueOf(varsOf(session, "C1001")["clock2"]), 0, "time.clock = 0");
     assert.equal(valueOf(varsOf(session, "C1001")["plain"]), 11);
     assert.deepEqual(tagNamesOf(session, "C1001"), ["C1001", "loc_A"], "level 已兑现、bonus 0 = 无派生项");
   });
@@ -529,7 +546,7 @@ describe("从动级联：求值作用域 = 投影树 + 只读 time（系统字�
     const { session, runId } = makeScopeSession("gm-delta", [
       gmSkip([
         { path: "characters.C1001.level.current", op: "=", value: 4 },
-        { path: "characters.C1001.location", op: "=", value: { name: "loc_C", level: 1 } },
+        { path: "characters.C1001.location", op: "=", value: { name: "loc_C" } },
         { path: "characters.C1001.bonus", op: "=", value: 3 },
       ]),
     ]);
@@ -555,12 +572,12 @@ describe("从动级联：求值作用域 = 投影树 + 只读 time（系统字�
     assert.equal(valueOf(varsOf(session, "C1001")["max"]), 15, "level.current 5 → 10 + 5");
     assert.deepEqual(tagNamesOf(session, "C1001"), ["C1001", "loc_A", "upgrade", "bonus"]);
     assert.equal(changes.filter((c) => c.path === "characters.C1001.max").length, 1, "派生值写回只出现一次");
-    assert.equal(changes.filter((c) => c.path === "characters.C1001.tags").length, 1, "池写回只出现一次（无递归级联）");
+    assert.equal(changes.filter((c) => c.path === "characters.C1001.has_tag").length, 1, "池写回只出现一次（无递归级联）");
 
     // 处理完等级、花光点数 → 两个派生项都出池（同一级联维护进/出）
     const cleared = internals.characters.setVars("C1001", { level: { current: 5, upgraded: 5 }, bonus: 0 });
     assert.deepEqual(tagNamesOf(session, "C1001"), ["C1001", "loc_A"], "upgrade / bonus TAG 出池");
-    assert.ok(cleared.some((c) => c.path === "characters.C1001.tags"), "出池同样追加池 VarChange");
+    assert.ok(cleared.some((c) => c.path === "characters.C1001.has_tag"), "出池同样追加池 VarChange");
   });
 
   it("直编改 level.current（含把从动 max 改成脏值）→ 级联回归计算值", () => {
@@ -576,20 +593,23 @@ describe("从动级联：求值作用域 = 投影树 + 只读 time（系统字�
     assert.equal(valueOf(varsOf(session, "C1001")["max"]), 17, "direct edit 后 max 回归 origin + level.current");
   });
 
-  it("setClock 推进 time.h → 声明 time 依赖的角色根重算；时钟未变不重算", () => {
+  it("setClock 推进时钟：先级联 world（time.* 扩展分叉）再级联角色根；时钟未变不重算", () => {
     const { session } = makeScopeSession("clock");
     const internals = scopeInternals(session);
-    assert.equal(valueOf(varsOf(session, "C1001")["hour2"]), 0, "time.h = 0");
+    assert.equal(valueOf(varsOf(session, "C1001")["clock2"]), 0, "time.clock = 0");
+    assert.equal(valueOf(varsOf(session, "C1001")["season_copy"]), "冬!", "起始时钟落在冬（world.time.season）");
 
-    const changes = internals.world.setClock(180); // 03:00
-    assert.equal(valueOf(varsOf(session, "C1001")["hour2"]), 6, "time.h = 3 → hour2 = 6");
-    assert.equal(valueOf(varsOf(session, "C0")["hour2"]), 6, "同一模板的角色根都声明了 time 依赖");
-    assert.ok(changes.some((c) => c.path === "characters.C1001.hour2"), "时间依赖角色根产出 VarChange");
+    const changes = internals.world.setClock(180);
+    assert.equal(valueOf(varsOf(session, "C1001")["clock2"]), 360, "time.clock = 180 → clock2 = 360");
+    assert.equal(valueOf(varsOf(session, "C1001")["season_copy"]), "春!", "角色根看到 world 级联后的 time.season");
+    assert.equal(valueOf(varsOf(session, "C0")["clock2"]), 360, "同一模板的角色根都声明了 time 依赖");
+    assert.ok(changes.some((c) => c.path === "characters.C1001.clock2"), "时间依赖角色根产出 VarChange");
+    assert.ok(changes.some((c) => c.path === "world.time.season"), "world 根先因子时钟重算派生分叉");
 
     // 时钟未变（写入同一分钟）= 角色根不重算：低层制造的脏值保持
-    internals.characters.writeRaw("C1001", "hour2", { value: 99, tags: [] });
+    internals.characters.writeRaw("C1001", "clock2", { value: 99, tags: [] });
     internals.world.setClock(180);
-    assert.equal(valueOf(varsOf(session, "C1001")["hour2"]), 99, "时钟未变 → 角色根不重算");
+    assert.equal(valueOf(varsOf(session, "C1001")["clock2"]), 99, "时钟未变 → 角色根不重算");
   });
 
   it("没有 time 依赖的角色根不重算（模板无 time.* 绑定：changes 对比）", () => {
@@ -616,8 +636,8 @@ const MAP_SESSION_TEMPLATE_RAW = {
   character: {
     children: {
       attachtags: "string_list",
-      tags: {
-        valueType: "string_list",
+      has_tag: {
+        valueType: "tag_object_list",
         formula: {
           op: "union",
           terms: [{ attach: [] as string[] }, { sys: "cid" }, { sys: "location" }, { sys: "channel" }],
@@ -686,5 +706,242 @@ describe("键值映射：动态键自动物化、元素内从动级联与回溯"
     session.rollbackTo(2);
     assert.equal(resourcesOf()["MP"], undefined, "回溯删除新增动态键");
     assert.equal(valueOf(resourcesOf()["HP"]?.["origin"]), 100, "既有动态键保留");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 标量从动：string / boolean 末端（match / if / 比较归真）与元素结构内类型收口
+// ---------------------------------------------------------------------------
+
+const SCALAR_TEMPLATE_RAW = {
+  world: {
+    children: {
+      prof: "number",
+      realm: "string",
+      hp: "number",
+      is_ready: "boolean",
+      level: "number",
+      title: {
+        valueType: "string",
+        formula: {
+          expr: 'match(prof >= 100 && realm == "金丹", "大成", prof >= 50, "熟练", "入门")',
+          binds: { prof: "prof", realm: "realm" },
+        },
+      },
+      label: {
+        valueType: "string",
+        formula: { expr: 'realm + "·" + title', binds: { realm: "realm", title: "title" } },
+      },
+      alive: { valueType: "boolean", formula: { expr: "hp > 0", binds: { hp: "hp" } } },
+      ready: {
+        valueType: "boolean",
+        formula: { expr: "is_ready && level >= 5", binds: { is_ready: "is_ready", level: "level" } },
+      },
+      slots: {
+        array: {
+          children: {
+            score: "number",
+            grade: {
+              valueType: "string",
+              formula: { expr: 'if(score >= 10, "上", "下")', binds: { score: "score" } },
+            },
+            pass: { valueType: "boolean", formula: { expr: "score >= 10", binds: { score: "score" } } },
+          },
+        },
+      },
+    },
+  },
+  character: {
+    children: {
+      attachtags: "string_list",
+      has_tag: {
+        valueType: "tag_object_list",
+        formula: { op: "union", terms: [{ attach: [] }, { sys: "cid" }, { sys: "location" }, { sys: "channel" }] },
+      },
+      actions: { array: { type: "action" } },
+    },
+  },
+  types: { action: { children: ACTION_TYPE_CHILDREN } },
+};
+
+const SCALAR_WORLD_ID = `w-scalar-${process.pid}`;
+h.setupWorld(
+  SCALAR_WORLD_ID,
+  [
+    { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
+    { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
+  ],
+  {
+    varsTemplate: SCALAR_TEMPLATE_RAW,
+    world: {
+      prof: 120,
+      realm: "金丹",
+      hp: 10,
+      is_ready: true,
+      level: 5,
+      slots: [{ score: 12 }, { score: 3 }],
+    },
+  },
+);
+
+describe("从动级联：string / boolean 末端（多态表达式 + 元素枚举）", () => {
+  it("装配期物化 string / boolean 从动末端；GM delta 写依赖 → 同 commit 级联重算", async () => {
+    const runId = `run-scalar-${process.pid}`;
+    const gm = [
+      gmSkip([
+        { path: "world.prof", op: "=", value: 60 },
+        { path: "world.hp", op: "=", value: 0 },
+        { path: "world.is_ready", op: "=", value: false },
+        { path: "world.slots[1].score", op: "=", value: 20 },
+      ]),
+    ];
+    const session = h.makeSession(runId, SCALAR_WORLD_ID, {
+      dice: [5, 20, ...Array<number>(40).fill(50)],
+      gmIntervalCycles: 1,
+      gm,
+    });
+    session.setPauseOptions(PAUSE_AFTER_GM);
+    const worldVars = (): Record<string, unknown> => h.worldVars(session);
+
+    // 装配初算：match 命中最长分支；label 依赖 title（拓扑序在前）
+    assert.equal(valueOf(worldVars()["title"]), "大成");
+    assert.equal(valueOf(worldVars()["label"]), "金丹·大成");
+    assert.equal(valueOf(worldVars()["alive"]), true, "hp > 0 数值结果归真为 boolean");
+    assert.equal(valueOf(worldVars()["ready"]), true);
+    const slots = (): Record<string, unknown>[] => worldVars()["slots"] as Record<string, unknown>[];
+    assert.equal(valueOf(slots()[0]?.["grade"]), "上");
+    assert.equal(valueOf(slots()[0]?.["pass"]), true);
+    assert.equal(valueOf(slots()[1]?.["grade"]), "下");
+    assert.equal(valueOf(slots()[1]?.["pass"]), false);
+
+    await runGmStep(session);
+    assert.equal(valueOf(worldVars()["title"]), "熟练", "match 条件变化 → 命中下一分支");
+    assert.equal(valueOf(worldVars()["label"]), "金丹·熟练");
+    assert.equal(valueOf(worldVars()["alive"]), false);
+    assert.equal(valueOf(worldVars()["ready"]), false);
+    assert.equal(valueOf(slots()[1]?.["score"]), 20);
+    assert.equal(valueOf(slots()[1]?.["grade"]), "上", "元素内 string 从动末端随下标写重算");
+    assert.equal(valueOf(slots()[1]?.["pass"]), true);
+
+    const effects = currentEffects(runId);
+    const title = effects.find((c) => c.path === "world.title");
+    assert.ok(title, "string 从动末端级联追加 VarChange");
+    assert.deepEqual(title.after, { value: "熟练", tags: [] });
+    const pass = effects.find((c) => c.path === "world.slots.1.pass");
+    assert.ok(pass, "元素内 boolean 从动末端级联追加 VarChange");
+    assert.deepEqual(pass.after, { value: true, tags: [] });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 实例级 formula：JSON 纯净保存、存盘/续档往返、续档后继续级联
+// ---------------------------------------------------------------------------
+
+const ROUNDTRIP_WORLD_ID = `w-roundtrip-${process.pid}`;
+const ROUNDTRIP_TEMPLATE_RAW = {
+  world: { children: { base: "number", derived: "number" } },
+  character: {
+    children: {
+      attachtags: "string_list",
+      has_tag: {
+        valueType: "tag_object_list",
+        formula: { op: "union", terms: [{ attach: [] as string[] }, { sys: "cid" }] },
+      },
+      actions: { array: { type: "action" } },
+    },
+  },
+  types: { action: { children: ACTION_TYPE_CHILDREN } },
+};
+h.setupWorld(
+  ROUNDTRIP_WORLD_ID,
+  [
+    { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
+    { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
+  ],
+  {
+    varsTemplate: ROUNDTRIP_TEMPLATE_RAW,
+    world: {
+      base: 2,
+      derived: { value: 0, tags: [], formula: { expr: "base + 1", binds: { base: "base" } } },
+    },
+  },
+);
+
+describe("实例级 formula：JSON 往返与续档后仍驱动级联", () => {
+  it("formula 以原始声明随树落盘；JSON 克隆/续档后继续按同一公式重算", () => {
+    const runId = `run-roundtrip-${process.pid}`;
+    const session = h.makeSession(runId, ROUNDTRIP_WORLD_ID, { dice: [5, 20], gmIntervalCycles: 3 });
+    const world = h.worldVars(session) as Record<string, any>;
+    assert.equal(valueOf(world["derived"]), 3, "装配级联：base 2 + 1");
+    const originalFormula = { expr: "base + 1", binds: { base: "base" } };
+    assert.deepEqual(world["derived"].formula, originalFormula, "树节点只存 JSON 纯净原始声明");
+
+    // JSON 往返（落盘/克隆/回溯同口径）：formula 原样保留
+    const clone = JSON.parse(JSON.stringify(world)) as Record<string, any>;
+    assert.deepEqual(clone["derived"].formula, originalFormula);
+    const persisted = JSON.parse(h.runFile(runId, "world.json")) as { world: Record<string, any> };
+    assert.deepEqual(persisted.world["derived"].formula, originalFormula, "存盘副本携带原始 formula");
+
+    // 续档（重新 normalize + 全量级联）：原始 formula 重新编译成功
+    const resumed = h.resumeSession(runId);
+    assert.equal(valueOf((h.worldVars(resumed) as Record<string, any>)["derived"]), 3);
+
+    // 直编改依赖值：续档后的实例 formula 仍参与级联
+    const edit = JSON.parse(JSON.stringify(h.worldVars(resumed))) as Record<string, any>;
+    edit["base"] = { value: 10, tags: [] };
+    resumed.applyDirectEdit({ world: edit });
+    const after = h.worldVars(resumed) as Record<string, any>;
+    assert.equal(valueOf(after["derived"]), 11, "base 10 + 1");
+    assert.deepEqual(after["derived"].formula, originalFormula, "级联写回保留实例 formula");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 多历法：world.calendars[] 实例公式（含负年份）随时钟级联
+// ---------------------------------------------------------------------------
+
+const CALENDARS_WORLD_ID = `w-calendars-${process.pid}`;
+const calendarElement = (name: string, expr: string): Record<string, unknown> => ({
+  name: { value: name, tags: [] },
+  T: [],
+  format: { value: "", tags: [], formula: { expr, binds: { clock: "time.clock" } } },
+});
+h.setupWorld(
+  CALENDARS_WORLD_ID,
+  [
+    { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
+    { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
+  ],
+  {
+    world: {
+      calendars: [
+        calendarElement(
+          "标准历",
+          'floor(clock / 518400) + "年" + (floor(mod(clock, 518400) / 43200) + 1) + "月" + (floor(mod(clock, 43200) / 1440) + 1) + "日"',
+        ),
+        calendarElement("星落历", '(floor(clock / 518400) - 100) + "年"'),
+      ],
+    },
+  },
+);
+
+describe("多历法：world.calendars[] 实例公式含负年份，随时钟级联重算", () => {
+  it("两套历法各自按 time.clock 换算；推进时钟后 world 级联更新", () => {
+    const runId = `run-calendars-${process.pid}`;
+    const session = h.makeSession(runId, CALENDARS_WORLD_ID, { dice: [5, 20], gmIntervalCycles: 3 });
+    const calendars = (): Record<string, any>[] => h.worldVars(session)["calendars"] as Record<string, any>[];
+    assert.equal(valueOf(calendars()[0]!["format"]), "0年1月1日", "标准历原点");
+    assert.equal(valueOf(calendars()[1]!["format"]), "-100年", "星落历负年份");
+
+    const internals = scopeInternals(session);
+    const clock = 518400 * 2 + 43200 * 3 + 1440 * 5;
+    const changes = internals.world.setClock(clock);
+    assert.equal(valueOf(calendars()[0]!["format"]), "2年4月6日", "标准历随时钟重算");
+    assert.equal(valueOf(calendars()[1]!["format"]), "-98年", "负年份按 floor 继续换算");
+    assert.ok(
+      changes.some((change) => change.path === "world.calendars.0.format"),
+      "world 根级联产出历法 VarChange",
+    );
+    assert.ok(changes.some((change) => change.path === "world.calendars.1.format"));
   });
 });

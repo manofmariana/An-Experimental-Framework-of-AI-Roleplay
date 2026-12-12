@@ -1,20 +1,23 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { planGmAdjudication } from "../src/application/gmEffects.js";
-import { applyVarDeltas, writeVars, type VarWriteRequest } from "../src/truth/varWrite.js";
+import { applyVarDeltas, varWriteDepsOf, writeVars, type VarWriteRequest } from "../src/truth/varWrite.js";
 import { ArchiveStore } from "../src/truth/archive.js";
 import { CharactersStore } from "../src/truth/charactersStore.js";
 import { EventsStore } from "../src/truth/events.js";
 import { LoreStore } from "../src/truth/loreStore.js";
 import type { TruthStores } from "../src/truth/stores.js";
-import { SysStore } from "../src/truth/sysStore.js";
+import { parseSys, SysStore } from "../src/truth/sysStore.js";
 import { WorldStore } from "../src/truth/worldStore.js";
+import { getByPath } from "../src/truth/varChanges.js";
+import { buildWorkingSetItemNode } from "../src/truth/charactersStore.js";
 import {
   buildManifest,
   buildPromptsStore,
   buildSysFile,
   buildVarsTemplate,
   buildWorldTree,
+  TEST_VARS_TEMPLATE_RAW,
 } from "./builders/index.js";
 import { parseVarsTemplate } from "../src/vars/template.js";
 import { AdjudicationPackageSchema, type AdjudicationPackage } from "../src/types.js";
@@ -28,7 +31,7 @@ const DECL = buildVarsTemplate().characterVars;
 
 function makeTruth(): TruthStores {
   const truth: TruthStores = {
-    world: new WorldStore(buildWorldTree(undefined, { y: 0, m: 1, d: 1, h: 0, min: 0 })),
+    world: new WorldStore(buildWorldTree(0)),
     // 周期计数与触发标记的既有值（GM 激活后须复位）
     sys: new SysStore(buildSysFile({ cycles_since_gm: 2, gm_trigger: true })),
     characters: CharactersStore.fromManifests(
@@ -44,7 +47,20 @@ function makeTruth(): TruthStores {
     loreStore: LoreStore.initFrom([]),
     promptsStore: buildPromptsStore(),
   };
-  truth.sys.setPipeline({ working_set: [{ cid: "C0" }, { cid: "C1001" }] });
+  for (const [idx, cid] of (["C0", "C1001"] as const).entries()) {
+    truth.characters.appendWorkingSetItem(
+      cid,
+      buildWorkingSetItemNode({
+        stepSeq: idx + 1,
+        actorCid: cid,
+        visibility: "B",
+        locationName: "loc_A",
+        channel: null,
+        channelMethods: [],
+        dialogue: "测试",
+      }),
+    );
+  }
   return truth;
 }
 
@@ -121,7 +137,8 @@ describe("planGmAdjudication（提交形状）", () => {
     assert.deepEqual(g0.initiative, { value: 8, group: g0.group });
     assert.deepEqual(g1.initiative, { value: 9, group: g0.group });
     // 工作集清算
-    assert.deepEqual(truth.sys.pipeline.working_set, []);
+    assert.deepEqual(truth.characters.get("C0").workingset, []);
+    assert.deepEqual(truth.characters.get("C1001").workingset, []);
     // 变更记录覆盖关键路径
     const paths = changes.map((c) => c.path);
     for (const p of ["world.region.fog", "characters.C0.timer", "characters.C1001.timer", "sys.cycles_since_gm", "sys.gm_trigger", "characters.C0.acted", "characters.C1001.group"]) {
@@ -211,8 +228,8 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
   }
 
   it("拒写 world.time / sys 程序分支 / 无声明路径（抛错拒绝该条；之前的 delta 已落账，原子性归 draft 丢弃）", () => {
-    const a = planWith([{ path: "world.omen", op: "=", value: 1 }, { path: "world.time.h", op: "=", value: 2 }]);
-    assert.throws(a.plan, /world.time/);
+    const a = planWith([{ path: "world.omen", op: "=", value: 1 }, { path: "world.time.clock", op: "=", value: 2 }]);
+    assert.throws(a.plan, /world\.time/);
     assert.equal(((a.truth.world.world["omen"] as { value: unknown }).value), 1, "前序 delta 已落账（draft 级原子性由调用方保证）");
     // sys 第五根不开放 GM deltas：程序分支键不在 world 变量树内，模板解析即拒
     assert.throws(planWith([{ path: "world._sys.cycles_since_gm", op: "=", value: 9 }]).plan, /不可解析/);
@@ -238,21 +255,31 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
     assert.throws(planWith([{ path: "world.region.fog", op: "+=", value: 1 }]).plan, /仅支持 number 末端/);
   });
 
-  it("角色域：只可写 vars 子树；写 attachtags 后 tags 池重算并追加 VarChange；不合法 TAG 名拒绝", () => {
+  it("角色域：只可写 vars 子树；写 attachtags 后 has_tag 池重算并追加 VarChange；不合法 TAG 名拒绝", () => {
     const { truth, plan } = planWith([
       { path: "characters.C1001.attachtags", op: "=", value: ["aud"] },
     ]);
     const { changes } = plan();
     // 池 = attachtags ∪ cid/location/channel 常驻项（C1001 在 loc_A、无频道）
     assert.deepEqual(truth.characters.tagNames("C1001"), ["aud", "C1001", "loc_A"]);
-    const pool = changes.find((c) => c.path === "characters.C1001.tags");
-    assert.ok(pool, "tags 池重算追加 VarChange");
+    const pool = changes.find((c) => c.path === "characters.C1001.has_tag");
+    assert.ok(pool, "has_tag 池重算追加 VarChange");
     assert.deepEqual(pool.after, { value: ["aud", "C1001", "loc_A"], tags: [] });
     assert.throws(planWith([{ path: "characters.C1001.timer", op: "=", value: 1 }]).plan, /仅程序字段/);
-    assert.throws(planWith([{ path: "characters.C1001.tags", op: "=", value: [] }]).plan, /从动末端拒写/);
-    // CID 形态名按 cid 类别判定：未知 CID = 手误拒绝（channel/location 放行不兜底）
+    assert.throws(planWith([{ path: "characters.C1001.has_tag", op: "=", value: [] }]).plan, /从动末端拒写/);
+    // CID 形态名按 cid 类别判定：未知 CID = 手误；generic 静默清洗（不污染实例），
+    // admin 直编严格报错（channel/location 放行不兜底 CID 形态名）
+    const unknownCid = planWith([{ path: "characters.C1001.attachtags", op: "=", value: ["C9999"] }]);
+    unknownCid.plan();
+    assert.deepEqual(getByPath(unknownCid.truth.characters.tree("C1001"), "attachtags.value"), []);
     assert.throws(
-      planWith([{ path: "characters.C1001.attachtags", op: "=", value: ["C9999"] }]).plan,
+      () =>
+        writeVars(
+          unknownCid.truth,
+          [{ path: "characters.C1001.attachtags", op: "=", value: ["C9999"] }],
+          "admin",
+          varWriteDepsOf(parseSys(unknownCid.truth.sys.saveData()), new Set(unknownCid.truth.characters.cids())),
+        ),
       /未注册 TAG 名 "C9999"/,
     );
     assert.throws(planWith([{ path: "characters.C9999.attachtags", op: "=", value: [] }]).plan, /未知角色/);
@@ -279,9 +306,10 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
       planWith([{ path: "characters.C1001.location", op: "=", value: { name: "", level: 1 } }]).plan,
       /非空字符串/,
     );
+    // location.level 是作者扩展（模板声明即作者末端）；未在模板声明的脏键仍严格拒绝
     assert.throws(
-      planWith([{ path: "characters.C1001.location", op: "=", value: { name: "x", level: -1 } }]).plan,
-      /非负有限数值/,
+      planWith([{ path: "characters.C1001.location", op: "=", value: { name: "x", region: "北境" } }]).plan,
+      /未声明的键/,
     );
   });
 
@@ -291,13 +319,22 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
     ]);
     plan();
     assert.deepEqual(truth.characters.tagNames("C1001"), ["C1001", "C0", "loc_A"]);
-    // 未声明类别（空 categories）= 实例名不放行（deps 单元口径，生产注册表三类别齐备）
+    // 未声明类别（空 categories）= 实例名不放行：generic 通道静默清洗（不报错、不污染实例），
+    // admin 直编仍严格报清晰错
     const truth2 = makeTruth();
+    const dropped = applyVarDeltas(
+      truth2,
+      [{ path: "characters.C1001.attachtags", op: "=", value: ["C1001"] }],
+      { template: buildVarsTemplate(), registeredNames: new Set(["aud"]), categories: {}, progression: null },
+    );
+    assert.ok(dropped.length > 0);
+    assert.deepEqual(getByPath(truth2.characters.tree("C1001"), "attachtags.value"), []);
     assert.throws(
       () =>
-        applyVarDeltas(
+        writeVars(
           truth2,
           [{ path: "characters.C1001.attachtags", op: "=", value: ["C1001"] }],
+          "admin",
           { template: buildVarsTemplate(), registeredNames: new Set(["aud"]), categories: {}, progression: null },
         ),
       /未注册 TAG 名 "C1001"/,
@@ -310,7 +347,7 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
       character: {
         children: {
           attachtags: "string_list",
-          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
         },
       },
     });
@@ -360,8 +397,8 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
     ]) {
       assert.throws(planWith([{ path, op: "=", value: 1 }]).plan, /仅程序字段/, path);
     }
-    // world.time 整棵子树 = 仅程序
-    assert.throws(planWith([{ path: "world.time.h", op: "=", value: 3 }]).plan, /仅程序字段/, "world.time");
+    // world.time.clock = 仅程序
+    assert.throws(planWith([{ path: "world.time.clock", op: "=", value: 3 }]).plan, /仅程序字段/, "world.time.clock");
   });
 
   it("program 通道：仅程序字段与自由字段都可写（含 null 值与 world.time 末端）；admin 仍拒绝仅程序字段", () => {
@@ -383,7 +420,7 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
       { path: "characters.C1001.initiative.group", op: "=", value: 2 },
       { path: "characters.C1001.level.current", op: "=", value: 4 },
       { path: "characters.C1001.name", op: "=", value: "程序改名" },
-      { path: "world.time.h", op: "=", value: 5 },
+      { path: "world.time.clock", op: "=", value: 5 },
     ];
     writeVars(truth, programRequests, "program", deps);
     const state = truth.characters.get("C1001");
@@ -396,7 +433,7 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
     assert.deepEqual(state.initiative, { value: 5, group: 2 });
     assert.equal(state.level.current, 4);
     assert.equal(state.name, "程序改名");
-    assert.equal((truth.world.world["time"] as Record<string, { value: unknown }>)["h"]!.value, 5);
+    assert.equal((truth.world.world["time"] as Record<string, { value: unknown }>)["clock"]!.value, 5);
 
     // admin（直编通道）与 generic 同权：仅程序字段拒绝、自由字段可写
     const adminTruth = makeTruth();
@@ -405,7 +442,7 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
       /仅程序字段/,
     );
     assert.throws(
-      () => writeVars(adminTruth, [{ path: "world.time.h", op: "=", value: 1 }], "admin", deps),
+      () => writeVars(adminTruth, [{ path: "world.time.clock", op: "=", value: 1 }], "admin", deps),
       /仅程序字段/,
     );
     writeVars(adminTruth, [{ path: "characters.C1001.name", op: "=", value: "直编改名" }], "admin", deps);
@@ -422,7 +459,7 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
     for (const channel of ["generic", "program", "admin"] as const) {
       const truth = makeTruth();
       assert.throws(
-        () => writeVars(truth, [{ path: "characters.C1001.time.h", op: "=", value: 3 }], channel, deps),
+        () => writeVars(truth, [{ path: "characters.C1001.time.clock", op: "=", value: 3 }], channel, deps),
         /只读时间投影/,
         channel,
       );
@@ -449,7 +486,7 @@ describe("GM deltas 结构化数组写入（`键[数字]` 下标语法）", () =
       character: {
         children: {
           attachtags: "string_list",
-          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
           items: { array: { children: { count: "number", name: "string" } } },
         },
       },
@@ -506,7 +543,7 @@ describe("角色绝对路径（无 vars 层）与存储适配", () => {
     character: {
       children: {
         attachtags: "string_list",
-        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
         stats: {
           children: {
             HP: { children: { current: "number", max: "number" } },
@@ -525,7 +562,7 @@ describe("角色绝对路径（无 vars 层）与存储适配", () => {
 
   function truthWithStats(): TruthStores {
     return {
-      world: new WorldStore(buildWorldTree(undefined, { y: 0, m: 1, d: 1, h: 0, min: 0 })),
+      world: new WorldStore(buildWorldTree(0)),
       sys: new SysStore(buildSysFile({})),
       characters: CharactersStore.fromManifests(
         [
@@ -581,8 +618,124 @@ describe("角色绝对路径（无 vars 层）与存储适配", () => {
       /vars/,
     );
     assert.throws(
-      () => applyVarDeltas(truth, [{ path: "world.time.h", op: "=", value: 1 }], DEPS),
+      () => applyVarDeltas(truth, [{ path: "world.time.clock", op: "=", value: 1 }], DEPS),
       /world\.time/,
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GM delta 写作者分叉：系统沿途容器/数组/时间容器下的作者字段走作者声明策略
+// ---------------------------------------------------------------------------
+
+describe("GM delta 写作者分叉", () => {
+  it("location.region / level.realm / relations[0].favor 与 world.time.season 可写；时间锚不动", () => {
+    const raw = {
+      world: {
+        children: {
+          ...TEST_VARS_TEMPLATE_RAW.world.children,
+          time: { children: { season: "string" } },
+        },
+      },
+      character: {
+        children: {
+          ...TEST_VARS_TEMPLATE_RAW.character.children,
+          location: { children: { level: "number", region: "string" } },
+          level: { children: { realm: "string" } },
+          relations: { array: { children: { favor: "number" } } },
+        },
+      },
+      types: TEST_VARS_TEMPLATE_RAW.types,
+    };
+    const template = parseVarsTemplate(raw);
+    const characters = CharactersStore.fromManifests(
+      [
+        {
+          id: "C0", name: "玩家", isPlayer: true, timer: 0,
+          location: { name: "loc_A", level: 1 }, relations: [{ cid: "C1001" }], vars: { attachtags: [] },
+        },
+        { id: "C1001", name: "甲", timer: 0, location: { name: "loc_A", level: 1 }, vars: { attachtags: [] } },
+      ].map(buildManifest),
+      0,
+      template.characterVars,
+      template.character,
+    );
+    const truth: TruthStores = {
+      world: new WorldStore(buildWorldTree()),
+      sys: new SysStore(buildSysFile({ varsTemplate: raw })),
+      characters,
+      events: new EventsStore(),
+      archive: new ArchiveStore(),
+      loreStore: LoreStore.initFrom([]),
+      promptsStore: buildPromptsStore(),
+    };
+    const deps = varWriteDepsOf(parseSys(truth.sys.saveData()), new Set(Object.keys(truth.characters.all())));
+    applyVarDeltas(
+      truth,
+      [
+        { path: "characters.C0.location.region", op: "=", value: "北境" },
+        { path: "characters.C0.level.realm", op: "=", value: "筑基" },
+        { path: "characters.C0.relations.0.favor", op: "=", value: 5 },
+        { path: "world.time.season", op: "=", value: "春" },
+      ],
+      deps,
+    );
+    const tree = truth.characters.tree("C0") as Record<string, any>;
+    assert.equal(tree["location"]["region"].value, "北境");
+    assert.equal(tree["level"]["realm"].value, "筑基");
+    assert.equal(tree["relations"][0]["favor"].value, 5);
+    assert.equal(((truth.world.world["time"] as Record<string, any>)["season"] as { value: unknown }).value, "春");
+    assert.equal(((truth.world.world["time"] as Record<string, any>)["clock"] as { value: unknown }).value, 0);
+    // 时钟仍仅程序：generic 写 world.time.clock 拒绝
+    assert.throws(
+      () => applyVarDeltas(truth, [{ path: "world.time.clock", op: "=", value: 3 }], deps),
+      /仅程序字段.*world\.time\.clock/,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 自定义时间单位：durations 的 span 折算到期时刻与提示词时长文案同口径
+// ---------------------------------------------------------------------------
+
+describe("自定义时间单位（timeUnits）", () => {
+  it("异世界 1 天 = 1200 分钟 / 1 小时 = 100 分钟：durations 按档内 timeUnits 折算 timer", () => {
+    const raw = {
+      ...TEST_VARS_TEMPLATE_RAW,
+      timeUnits: { y: 480000, m: 40000, d: 1200, h: 100, min: 1 },
+    };
+    const template = parseVarsTemplate(raw);
+    const characters = CharactersStore.fromManifests(
+      [
+        { id: "C0", name: "玩家", isPlayer: true, timer: 0, location: { name: "loc_A", level: 1 } },
+        { id: "C1001", name: "甲", timer: 0, location: { name: "loc_A", level: 1 } },
+      ].map(buildManifest),
+      30,
+      template.characterVars,
+      template.character,
+    );
+    const truth: TruthStores = {
+      world: new WorldStore(buildWorldTree(30)),
+      sys: new SysStore(buildSysFile({ varsTemplate: raw })),
+      characters,
+      events: new EventsStore(),
+      archive: new ArchiveStore(),
+      loreStore: LoreStore.initFrom([]),
+      promptsStore: buildPromptsStore(),
+    };
+    planGmAdjudication(truth, {
+      seq: 1,
+      pkg: adjudication({
+        durations: [
+          { cid: "C0", span: { h: 1 } },
+          { cid: "C1001", span: { d: 1 } },
+        ],
+      }),
+      roundCids: ["C0", "C1001"],
+      allocateEventId: idAllocator(),
+      rollDice: diceQueue([3, 4]),
+    });
+    assert.equal(truth.characters.get("C0").timer, 30 + 100, "1 小时 = 100 分钟");
+    assert.equal(truth.characters.get("C1001").timer, 30 + 1200, "1 天 = 1200 分钟");
   });
 });

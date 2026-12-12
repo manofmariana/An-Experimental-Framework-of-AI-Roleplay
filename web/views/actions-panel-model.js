@@ -2,9 +2,11 @@
  * 游玩页动作面板纯逻辑（零 DOM 零网络，node:test 可直接 import）。
  *
  * 面板不是"执行动作"，而是**把一条动作定义附加到本次行动**：
- * - 动作集合 = GET /api/actions 的 actions（后端已按玩家作用域过滤：公共可见 ∪ 自己的私有）；
+ * - 动作集合 = store 的角色注入投影 actorView.actions.available（后端已按玩家作用域过滤：
+ *   公共可见 ∪ 自己的私有）；
  * - 每条定义以 `name` 标识（执行者作用域内唯一），面板显示与 marker 都用 name；
  * - 选中动作后按定义的 group 形态选目标：false = 恰好 1；true = ≥1；
+ * - 目标候选 = actorView.actions.targetCandidates（含玩家，按 CID 排序）；
  * - getMarker（view 层）产出 DecisionPackage.markers 的唯一 action 标记；无选择/目标不全 = null。
  *
  * 互斥：action 只能与 gm_request 共存。已选 leave/contact/confirm 时任一项 →
@@ -21,33 +23,26 @@ const CONFLICT_MARKER_LABELS = {
   confirm: "确认",
 };
 
-/** 角色树末端的值（末端 = {value, tags} 外壳；缺键/非外壳 = undefined）。 */
-function terminalValue(tree, key) {
-  if (tree === null || typeof tree !== "object") return undefined;
-  const node = tree[key];
-  if (node === null || typeof node !== "object") return undefined;
-  return Object.hasOwn(node, "value") ? node.value : undefined;
-}
-
-/** 玩家操控角色 CID（isPlayer 末端值为 true；缺省回落 C0——与后端 playerCidOf 同口径）。 */
-export function playerCidOf(characters) {
-  const table = characters !== null && typeof characters === "object" ? characters : {};
-  for (const [cid, character] of Object.entries(table)) {
-    if (terminalValue(character, "isPlayer") === true) return cid;
+/** 动作目标候选（角色注入投影单一出处；缺省 = 空数组，条目归一化为 {cid, name, isPlayer, alive}）。 */
+export function actionTargetChoices(state, actionDef) {
+  const list = state?.actorView?.actions?.targetCandidates;
+  if (!Array.isArray(list)) return [];
+  const result = [];
+  for (const choice of list) {
+    if (choice === null || typeof choice !== "object") continue;
+    if (typeof choice.cid !== "string" || choice.cid === "") continue;
+    result.push({
+      cid: choice.cid,
+      name: typeof choice.name === "string" && choice.name !== "" ? choice.name : choice.cid,
+      isPlayer: choice.isPlayer === true,
+      alive: choice.alive !== false,
+    });
   }
-  return "C0";
-}
-
-/** 目标候选（角色表全部角色，含玩家；按 CID 排序保证稳定）。 */
-export function characterChoices(characters) {
-  const table = characters !== null && typeof characters === "object" ? characters : {};
-  return Object.entries(table)
-    .map(([cid, character]) => ({
-      cid,
-      name: typeof terminalValue(character, "name") === "string" ? terminalValue(character, "name") : cid,
-      isPlayer: terminalValue(character, "isPlayer") === true,
-    }))
-    .sort((a, b) => a.cid.localeCompare(b.cid));
+  if (actionDef === undefined || actionDef === null) return result;
+  const mode = actionDef?.target_alive ?? "alive";
+  if (mode === "any") return result;
+  if (mode === "dead") return result.filter((choice) => choice.alive === false);
+  return result.filter((choice) => choice.alive === true);
 }
 
 /** 非玩家回合的等待原因文案（phase 派生值 → 可读提示）。 */
@@ -55,6 +50,8 @@ export function phaseWaitReason(phase) {
   if (phase === "await_character") return "等待角色行动";
   if (phase === "await_gm") return "等待 GM 裁决";
   if (phase === "await_prose") return "等待正文渲染";
+  if (phase === "await_status") return "持续状态结算中";
+  if (phase === "player_dead") return "主控已阵亡";
   return "世界进行中";
 }
 
@@ -79,15 +76,13 @@ export function actionConflictReason(markers) {
 
 /**
  * 动作面板可用性（单一判据；UI 只渲染结果）。
- * @param {object} state store 快照（pipeline/streaming/characters）
- * @param {string} playerCid 玩家 CID
+ * @param {object} state store 快照（runId/pipeline/streaming/actorView）
  * @param {{markers?: readonly object[]}} [options] 输入区当前待发标记（互斥判定）
  * @returns {{enabled: boolean, reason: string}}
  */
-export function actionPanelAvailability(state, playerCid, options = {}) {
+export function actionPanelAvailability(state, options = {}) {
   const pipeline = state?.pipeline ?? {};
   const streaming = state?.streaming ?? null;
-  const player = state?.characters?.[playerCid];
   if (state?.runId === null) return { enabled: false, reason: "尚未建立会话" };
   if (streaming !== null) return { enabled: false, reason: "世界生成中，请稍候" };
   if (pipeline.interrupted === true) {
@@ -96,10 +91,14 @@ export function actionPanelAvailability(state, playerCid, options = {}) {
   if (pipeline.pending_incident === true) {
     return { enabled: false, reason: "突发事件判定中：请先继续" };
   }
+  if (pipeline.phase === "player_dead" || state?.actorView?.alive === false) {
+    return { enabled: false, reason: "主控已阵亡" };
+  }
   if (pipeline.phase !== "await_player") {
     return { enabled: false, reason: phaseWaitReason(pipeline.phase) };
   }
-  if (terminalValue(player, "action_used") === true) {
+  // 本步动作计次由投影给出（与后端结算同一判定）
+  if (state?.actorView?.actions?.used === true) {
     return { enabled: false, reason: "本回合已使用过动作" };
   }
   const conflict = actionConflictReason(options.markers);
@@ -114,7 +113,7 @@ export function targetSelectionValid(group, selectedIds) {
   return group ? count >= 1 : count === 1;
 }
 
-/** 动作定义数组（GET /api/actions 的 actions 原样；数组按目录顺序，非对象条目跳过）。 */
+/** 动作定义数组（后端目录顺序原样；非对象条目跳过）。 */
 export function actionEntries(actions) {
   if (!Array.isArray(actions)) return [];
   return actions.filter((definition) => definition !== null && typeof definition === "object");

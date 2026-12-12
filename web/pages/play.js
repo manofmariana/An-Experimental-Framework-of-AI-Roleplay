@@ -53,7 +53,7 @@ import { createActionsPanel } from "../views/actions-panel.js";
 import { createPlayInput } from "../views/play-input.js";
 import { createPlayStream } from "../views/play-stream.js";
 import { createSidePanel } from "../views/side-panel.js";
-import { derivePlayBanner, isPlayEmpty } from "../views/play-status-model.js";
+import { derivePlayBanner, derivePlayerDeathState, isPlayEmpty } from "../views/play-status-model.js";
 import { createStatusMode, createStatusPanel } from "../views/status-panel.js";
 import { createSkillDialogue } from "../views/skill-dialogue.js";
 import { createOverflowPanel } from "../views/overflow-panel.js";
@@ -588,12 +588,9 @@ let escapeListenerBound = false;
 let canInputNow = true;
 /** 状态栏"编辑"按钮（updatePermission 维护禁用态） */
 let editStateBtn = null;
-/** 动作定义已取数的 runId（snapshot / 每次提交 / 回到游玩页都会重新 GET /api/actions） */
+/** 动作定义已同步的 runId（snapshot 换档时清空动作选中；同 run 快照保留选择） */
 let actionsRunId = null;
-/** 动作列表请求序号（晚到应答弃写；每次提交都可能新增技能/动作，重取必须有竞态闸） */
-let actionsRequestSeq = 0;
-/** 进度视图（GET /api/progression；无配置 = null）与待发送的 upgrade marker */
-let progressionInfo = null;
+/** 待发送的 upgrade marker（加点面板数据直接取 store 的 actorView.upgrade） */
 let queuedUpgrade = null;
 let upgradeBtn = null;
 let upgradeLabel = null;
@@ -604,6 +601,12 @@ let inviteBar = null;
 let inviteMessageEl = null;
 let acceptInviteBtn = null;
 let rejectInviteBtn = null;
+/** 主控阵亡出口条与操作钮（dead === true && streaming === null 时显示） */
+let deadBar = null;
+let deadMessageEl = null;
+let deadRollbackBtn = null;
+let deadSpectateBtn = null;
+let deadSessionsBtn = null;
 
 /** 窄屏侧栏抽屉开合：切换根类、遮罩显隐与按钮 aria 展开态。 */
 function setSideDrawerOpen(open) {
@@ -640,37 +643,25 @@ function refreshBanner() {
   playBanner.setMessage(banner.message);
 }
 
-/** 进度视图取数：run 变化 / 每次提交后刷新（bonus 随等级与结算变化）。 */
-async function refreshProgression() {
-  const runId = S().runId;
-  if (runId === null) {
-    progressionInfo = null;
-    queuedUpgrade = null;
-    refreshUpgradeButton();
-    refreshComposerChips();
-    return;
-  }
-  try {
-    const data = await api("/api/progression");
-    if (S().runId !== runId) return; // 晚到弃写（会话已切换）
-    progressionInfo = data?.enabled === true ? data : null;
-    if (progressionInfo === null || progressionInfo.player === null) queuedUpgrade = null;
-  } catch {
-    if (S().runId !== runId) return;
-    progressionInfo = null;
-  }
-  refreshUpgradeButton();
-  refreshComposerChips();
+/** 动作面板数据同步：可见动作与目标候选都来自 store 的角色注入投影（无异步取数竞态）。 */
+function syncActionsFromStore(state) {
+  actionsView.setActions(state?.actorView?.actions?.available ?? []);
+}
+
+/** 当前玩家升级视图（store 的 actorView.upgrade；无玩家角色/无进度配置 = null）。 */
+function currentUpgrade() {
+  const upgrade = S().actorView?.upgrade;
+  return upgrade !== null && typeof upgrade === "object" ? upgrade : null;
 }
 
 /** 升级按钮：只在玩家回合（输入权限内）且有未处理等级时显示；余额只作预算显示。 */
 function refreshUpgradeButton() {
   if (upgradeBtn === null) return;
-  const player = progressionInfo?.player ?? null;
-  const available = player?.bonus ?? 0;
+  const upgrade = currentUpgrade();
+  const available = upgrade?.bonus ?? 0;
   const planned = queuedUpgrade === null ? 0 : queuedUpgrade.allocations.reduce((sum, item) => sum + item.points, 0);
   if (queuedUpgrade !== null && available < planned) queuedUpgrade = null; // 余额已变：待发加点作废
-  const canUpgrade = progressionInfo?.enabled === true && player?.canUpgrade === true;
+  const canUpgrade = upgrade?.enabled === true && upgrade.canUpgrade === true;
   if (!canUpgrade) queuedUpgrade = null; // 没有待处理等级：入口关闭，待发加点作废
   // 非玩家回合 / 流式在途 / interrupted：入口不可用（避免把升级标记塞进别人的轮次）
   const ready = canInputNow && S().pipeline.interrupted !== true;
@@ -715,12 +706,21 @@ function refreshComposerChips() {
 }
 
 /** 打开加点 modal；确认后把 marker 挂到下一次发送。 */
-function openUpgradeDialog() {  const player = progressionInfo?.player ?? null;
+function openUpgradeDialog() {
   if (!canInputNow) return;
-  if (progressionInfo?.enabled !== true || player === null || player.canUpgrade !== true) return;
+  const actorView = S().actorView;
+  const upgrade = actorView?.upgrade;
+  if (actorView === null || upgrade?.enabled !== true || upgrade.canUpgrade !== true) return;
   openUpgradePanel({
     el,
-    data: player,
+    data: {
+      cid: actorView.cid,
+      level: upgrade.level,
+      pendingLevels: upgrade.pendingLevels,
+      bonus: upgrade.bonus,
+      canUpgrade: upgrade.canUpgrade,
+      attributes: upgrade.attributes,
+    },
     mountModal: (overlay) => document.body.appendChild(overlay),
     trackModal,
     onConfirm: (allocations) => {
@@ -787,26 +787,10 @@ async function refreshVarsTemplate() {
   sidePanelView.render();
 }
 
-/** 动作定义取数：runId 变化/每次提交后重取（技能与直编都可能新增动作）；
- *  晚到应答按请求序号 + runId 双重弃写，避免旧列表覆盖新列表。 */
-async function refreshActions() {
-  const runId = S().runId;
-  const seq = ++actionsRequestSeq;
-  try {
-    const data = await api("/api/actions");
-    if (seq !== actionsRequestSeq || S().runId !== runId) return; // 有更新的请求 / 会话已切换
-    actionsView.setActions(data?.actions ?? []);
-  } catch (err) {
-    if (seq !== actionsRequestSeq || S().runId !== runId) return;
-    actionsView.setError(`动作列表加载失败：${err.message}`);
-  }
-}
-
-// 回到游玩页时重取动作定义与变量模板：配置页保存动作、世界页改档内变量模板后
-// 无需切换会话即可看到新结果
+// 回到游玩页时重新对齐变量模板与状态栏模板：配置页保存动作、世界页改档内变量模板后
+// 无需切换会话即可看到新结果；动作面板数据由 store 权威持有，不在此重取。
 window.addEventListener("ofair:page", (event) => {
   if (event.detail?.name !== "play") return;
-  if (S().runId) void refreshActions();
   if (S().runId !== null) {
     void refreshVarsTemplate();
     void refreshStatusTemplate();
@@ -843,13 +827,12 @@ function onStoreChange(state, meta) {
     inputView.refreshCids();
     inputView.refreshChannelActions(); // 持频道 → 挂断按钮可见/可用；无频道 → 隐藏
     sendPauseOptions(); // 会话开始/恢复：重发本地持久化的暂停选项
-    // 动作面板：run 变化（含首次 snapshot）清空选中并重新取数；其余刷新可用性
+    // 动作面板：换档清空选中；动作目录与目标候选同源来自 actorView，同步喂入
     if (state.runId !== actionsRunId) {
       actionsRunId = state.runId;
       actionsView.reset();
     }
-    void refreshActions(); // 快照同 run 也重取：重连/跳号恢复可能错过动作目录变化
-    void refreshProgression();
+    syncActionsFromStore(state);
     refreshBanner();
     void refreshSessionAlias(); // 顶栏品牌副标：当前 run 的存档别名
     return;
@@ -868,9 +851,8 @@ function onStoreChange(state, meta) {
     skillDialogueView?.reset();
     updatePermission();
     inputView.refreshChannelActions(); // 提交通话状态变化后刷新挂断按钮可见性
-    actionsView.refresh(); // 动作计次（action_used）/phase 随提交变化
-    void refreshActions(); // 技能升级/直编可能新增或移除动作定义：提交后重取目录
-    void refreshProgression(); // 等级/可分配点数随提交变化
+    // 动作目录 / action_used / 升级面板全部随 actorView 同步（无异步取数）
+    syncActionsFromStore(state);
     refreshBanner();
     return;
   }
@@ -901,7 +883,9 @@ function refreshInvitationButtons() {
   inputView.topSlot.hidden = !visible;
   inviteBar.hidden = !visible;
   if (!visible) return;
-  const pending = pipeline.pendingInvitation;
+  // 邀请投影优先（与 NPC 注入同一判定）；旧快照缺投影时回落到流水线视图
+  const pending = S().actorView?.confirm?.pending ?? pipeline.pendingInvitation;
+  if (pending === null || pending === undefined) return;
   const disabled = !canInputNow || S().streaming !== null || pipeline.interrupted === true;
   const inviterTree = S().characters?.[pending.inviter] ?? null;
   const inviterName = inviterTree?.name?.value;
@@ -918,13 +902,34 @@ function refreshInvitationButtons() {
   rejectInviteBtn.disabled = disabled;
 }
 
+/** 主控阵亡出口条：仅 dead === true 且非流式在途时显示，提供回溯 / 继续旁观 / 返回会话列表。 */
+function refreshDeadBar(state, death, streaming) {
+  if (deadBar === null) return;
+  const show = death.dead === true && !streaming;
+  deadBar.hidden = !show;
+  if (!show) return;
+  deadBar.classList.toggle("is-halted", death.halted === true);
+  if (deadMessageEl !== null) {
+    deadMessageEl.textContent = death.halted
+      ? "主控角色已阵亡，世界推进已停止"
+      : "主控角色已阵亡（旁观模式）";
+  }
+  if (deadRollbackBtn !== null) {
+    deadRollbackBtn.disabled = death.rollbackSeq === null;
+  }
+  if (deadSpectateBtn !== null) {
+    deadSpectateBtn.hidden = !(death.canSpectate === true && state?.pipeline?.interrupted !== true);
+  }
+}
+
 function refreshSend() {
   if (!sendBtn) return;
   // 上帝模式 = 指令通道（各槽自带发送钮），无主决策包可发——主发送钮收起
   sendBtn.style.display = inputView.getMode() === "god" ? "none" : "";
   // 动作选择未选全目标时不可发送（面板保留选择，等目标补齐）
   const actionIncomplete = actionsView.hasSelection() && actionsView.getMarker() === null;
-  sendBtn.disabled = !canInputNow || inputView.buildPayload() === null || actionIncomplete;
+  const death = derivePlayerDeathState(S());
+  sendBtn.disabled = !canInputNow || death.dead || inputView.buildPayload() === null || actionIncomplete;
 }
 
 function updatePermission() {
@@ -932,16 +937,19 @@ function updatePermission() {
   const state = S();
   const busy = selectBusy(state); // 输入权限闸（头注「busy 语义终稿」：流式在途 || 非玩家位）
   const streaming = state.streaming !== null; // 按钮类闸（暂停点 busy=true 但须可继续/可编辑）
-  canInputNow = !busy;
+  const death = derivePlayerDeathState(state);
+  canInputNow = !busy && !death.dead;
   inputView.setEnabled(canInputNow);
   refreshUpgradeButton(); // 玩家回合闸：非玩家轮次不显示升级入口
   refreshComposerChips();
   refreshInvitationButtons(); // 邀请应答条：仅待答邀请 + 玩家回合时显示
+  refreshDeadBar(state, death, streaming);
   refreshSend();
   if (continueBtn) {
-    // 突发评估挂起时 phase 是盲的（await_player 为假相位）：同样显示「继续」先结算
+    // 突发评估挂起时 phase 是盲的（await_player 为假相位）：同样显示「继续」先结算；主控阵亡停机态隐藏
     continueBtn.style.display =
       !streaming &&
+      !death.halted &&
       !state.pipeline.interrupted &&
       (state.pipeline.phase !== "await_player" || state.pipeline.pending_incident === true)
         ? ""
@@ -964,6 +972,7 @@ function send(text) {
 }
 
 const doSend = (options = {}) => {
+  if (derivePlayerDeathState(S()).dead) return;
   const invitation =
     options?.invitation === "accept" || options?.invitation === "reject" ? options.invitation : null;
   const text = inputView.buildPayload();
@@ -1007,7 +1016,6 @@ const doSend = (options = {}) => {
       queuedUpgrade = null;
       refreshUpgradeButton();
       refreshComposerChips();
-      void refreshProgression();
       refreshSend();
     })
     .catch(() => {});
@@ -1377,6 +1385,31 @@ export function renderPlay() {
   bar.append(stopBtn, continueBtn, sendBtn);
   inputView.actionsSlot.appendChild(bar);
 
+  // 主控阵亡出口条：悬浮在输入区上方（默认隐藏，仅 dead === true && streaming === null 时显示）
+  deadBar = el("div", "play-dead-bar");
+  deadBar.hidden = true;
+  deadMessageEl = el("span", "play-dead-message", "");
+  const deadActions = el("div", "play-dead-actions");
+  deadRollbackBtn = el("button", "act of-btn of-btn--secondary of-btn--sm", "回溯到上一步");
+  deadRollbackBtn.type = "button";
+  deadRollbackBtn.onclick = () => {
+    const { rollbackSeq } = derivePlayerDeathState(S());
+    if (rollbackSeq !== null) sendCmd("rollback", { targetSeq: rollbackSeq });
+  };
+  deadSpectateBtn = el("button", "act of-btn of-btn--primary of-btn--sm", "继续旁观");
+  deadSpectateBtn.type = "button";
+  deadSpectateBtn.hidden = true;
+  deadSpectateBtn.onclick = () => {
+    sendCmd("continue");
+  };
+  deadSessionsBtn = el("button", "act of-btn of-btn--ghost of-btn--sm", "返回会话列表");
+  deadSessionsBtn.type = "button";
+  deadSessionsBtn.onclick = () => {
+    void navigate("sessions");
+  };
+  deadActions.append(deadRollbackBtn, deadSpectateBtn, deadSessionsBtn);
+  deadBar.append(deadMessageEl, deadActions);
+
   // 拖动把手：悬浮在工作台上缘中央，只此一处可拖，不干扰输入框点击、文字选中与按钮点击
   const dockGrip = el("div", "play-dock-grip");
   dockGrip.setAttribute("role", "presentation");
@@ -1385,7 +1418,14 @@ export function renderPlay() {
   dockGrip.addEventListener("pointerdown", beginDockDrag);
   dockGrip.addEventListener("dblclick", () => resetDockOffset());
 
-  dockInner.append(dockGrip, skillDialogueView.mount(), overflowPanelView.root, bottomStatusView.root, inputArea);
+  dockInner.append(
+    dockGrip,
+    skillDialogueView.mount(),
+    overflowPanelView.root,
+    bottomStatusView.root,
+    deadBar,
+    inputArea,
+  );
   dock.appendChild(dockInner);
   // 工作台是主舞台内的悬浮层：正文流与主舞台一起向下铺满到屏幕最底
   stage.appendChild(dock);

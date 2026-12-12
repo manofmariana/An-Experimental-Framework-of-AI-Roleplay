@@ -54,7 +54,7 @@ const SESSION_SYS = {
   cycles_since_gm: 0,
   gm_trigger: false,
   gm_trigger_batch: null,
-  pipeline: { seq: 0, working_set: [], current: null },
+  pipeline: { seq: 0, current: null },
 };
 
 function mockReq(method: string, url: string, body?: unknown): IncomingMessage {

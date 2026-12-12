@@ -1,5 +1,5 @@
 /**
- * 游玩页升级加点 modal：把 GET /api/progression 的玩家视图按目标表渲染成逐属性点数输入，
+ * 游玩页升级加点 modal：把玩家角色的升级投影（加点目标表 + 可分配点数 + 等级）渲染成逐属性点数输入，
  * 合计校验（0 < 总额 ≤ bonus）后回调 onConfirm(allocations)。
  *
  * 每行 = 目标 label + 服务端格式化好的加点模式 modeText + 实例现值 + 可选详情；enabled=false
@@ -17,7 +17,7 @@ import { createModal } from "../ui/index.js";
 /**
  * @param {object} deps
  * @param {(tag: string, className?: string|null, text?: string) => any} deps.el
- * @param {object} deps.data 玩家进度视图（bonus / level / attributes）
+ * @param {object} deps.data 升级投影（bonus / level / attributes；其余字段不参与渲染）
  * @param {(overlay: any) => void} [deps.mountModal] 挂载入口（缺省 document.body）
  * @param {(overlay: any) => (() => void)|void} [deps.trackModal] 会话 modal 注册（返回 close）
  * @param {(allocations: {target: string, points: number}[]) => void} deps.onConfirm 确认加点回调

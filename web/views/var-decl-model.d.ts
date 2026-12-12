@@ -4,15 +4,38 @@
 
 export const VALUE_TYPES: readonly string[];
 
+/** 实例节点隐藏元槽键（tags / detags / ref / active_when；不占业务键名）。 */
+export const HIDDEN_META_KEYS: ReadonlySet<string>;
+
 /** 结构化数组容量溢出策略封闭集（与服务端模板契约一致）。 */
 export type ArrayOverflowPolicy =
-  | "evict-oldest"
+  | "force-oldest"
   | "reject"
-  | "confirm-evict-oldest"
-  | "choose-victim"
-  | "choose-replace";
+  | "ask-oldest"
+  | "force-choose"
+  | "ask-choose";
 
 export const ARRAY_OVERFLOW_POLICIES: readonly ArrayOverflowPolicy[];
+
+/** 数值末端路由模式封闭集。 */
+export type ValueRouteMode = "intercept" | "overflow";
+
+export const VALUE_ROUTE_MODES: readonly ValueRouteMode[];
+
+/** 数值末端路由方向封闭集。 */
+export type ValueRouteDirection = "increase" | "decrease" | "both";
+
+export const VALUE_ROUTE_DIRECTIONS: readonly ValueRouteDirection[];
+
+/** 单条数值末端路由规则（与后端契约一致）。 */
+export interface ValueRouteRule {
+  mode: ValueRouteMode;
+  direction: ValueRouteDirection;
+  target: string;
+  threshold: number | string;
+  ratio?: number;
+  priority?: number;
+}
 
 /** 结构化数组的分类与容量编辑选项：maxItems / overflow 必须成对给出或同时清空。 */
 export interface ArrayOptions {
@@ -21,7 +44,16 @@ export interface ArrayOptions {
   overflow?: string | null;
 }
 
-export type ValueType = "number" | "string" | "boolean" | "number_list" | "string_list" | "tag_list";
+export type ValueType =
+  | "number"
+  | "string"
+  | "boolean"
+  | "number_list"
+  | "string_list"
+  | "tag_list"
+  | "tag_content_list"
+  | "tag_object_list"
+  | "ability_list";
 
 /** union sys 项勾选态（三系统字段项）。 */
 export interface UnionSysFlags {
@@ -46,7 +78,7 @@ export interface BuffSource {
   groupPrefix?: string;
 }
 
-/** formula 结构化视图（expr 公式 / get_buffs buff 汇总 / union 内置算子：attach 项路径序接 + sys 项勾选态）。 */
+/** formula 结构化视图（expr 公式 / get_buffs buff 汇总 / union 内置算子：attach 项路径序接 + ban 扣除项路径序接 + sys 项勾选态）。 */
 export type FormulaView =
   | { kind: "expr"; expr: string; binds: Record<string, BindValue>; hasScan: boolean }
   | {
@@ -57,7 +89,7 @@ export type FormulaView =
       target: string | null;
       hasStructuredSources: boolean;
     }
-  | { kind: "union"; paths: string[]; sys: UnionSysFlags; hasAttach: boolean };
+  | { kind: "union"; paths: string[]; bans: string[]; sys: UnionSysFlags; hasAttach: boolean };
 
 /** formula 写入形状（null = 清空）。 */
 export type FormulaSpec =
@@ -69,103 +101,117 @@ export type FormulaSpec =
       pattern?: string;
       target?: string;
     }
-  | { op: "union"; terms: ({ attach: string[] } | { sys: "cid" | "location" | "channel" })[] };
+  | {
+      op: "union";
+      terms: ({ attach: string[] } | { ban: string[] } | { sys: "cid" | "location" | "channel" })[];
+    };
 
 interface NodeBase {
   key: string;
   path: string;
+  /** 系统核心末端（框架树上的末端；只读锁）。 */
+  systemTerminal: boolean;
+  /** 系统沿途容器/数组（框架树上的容器/数组；自身不可删/改名/改型，可新增子节点）。 */
+  systemPath: boolean;
+  /** = systemTerminal（兼容既有消费者）；细分权限看 can* 字段。 */
+  system: boolean;
+  /** 可删除（作者节点且非 character 根必需声明）。 */
+  canDelete: boolean;
+  /** 可改名（仅作者节点）。 */
+  canRename: boolean;
+  /** 可改型（仅作者节点）。 */
+  canChangeType: boolean;
+  /** 可新增子节点（容器 / 内联元素结构；系统沿途节点同样开放）。 */
+  canAddChild: boolean;
 }
 
-/** 声明末端节点（valueType + 结构化 formula 视图；required = 必须存在；canDelete 含 character 根必需声明保护；system = 框架声明节点，全部操作禁用）。 */
+/** 声明末端节点（valueType + 结构化 formula 视图 + routing；required = 必须存在）。 */
 export interface DeclTerminalNode extends NodeBase {
   kind: "declTerminal";
   valueType: ValueType;
   derived: boolean;
   formula: FormulaView | null;
+  routing: ValueRouteRule[];
   required: boolean;
-  canDelete: boolean;
-  system: boolean;
 }
 
-/** 声明容器节点（可递归新增子声明；required = 必须存在；system = 系统分支容器，新增/删除全禁，子节点同禁）。 */
+/** 声明容器节点（可递归新增子声明；required = 必须存在；activeWhen = 条件激活表达式）。 */
 export interface DeclContainerNode extends NodeBase {
   kind: "declContainer";
   children: VarDeclNode[];
   required: boolean;
-  canDelete: boolean;
-  system: boolean;
+  activeWhen: string | null;
 }
 
-/** 声明结构化数组节点（elementType = 引用类型名，元素字段到类型区编辑；null = 内联元素结构，children 经 `[*]` 路径可编辑；category/maxItems/overflow = 分类与容量声明；system = 系统分支节点）。 */
+/** 声明结构化数组节点（elementType = 引用类型名，元素字段到类型区编辑；null = 内联元素结构，children 经 `[*]` 路径可编辑；category/maxItems/overflow = 分类与容量声明；activeWhen = 条件激活表达式）。 */
 export interface DeclArrayNode extends NodeBase {
   kind: "declArray";
   elementType: string | null;
   children?: VarDeclNode[];
   required: boolean;
+  activeWhen: string | null;
   /** 数组名注册为分类（元素结构根直接声明 string 末端 category）。 */
   category: boolean;
   /** 容量上限（null = 无上限）；与 overflow 成对声明。 */
   maxItems: number | null;
   /** 容量溢出策略（null = 未声明容量）。 */
   overflow: string | null;
-  canDelete: boolean;
-  system: boolean;
 }
 
-/** 声明键值映射节点（elementType = 元素类型引用名；null = 内联元素结构，children 经 `[*]` 路径可编辑；keys = 封闭键表，null = 开放动态键；required = 必须存在；system = 系统分支节点）。 */
+/** 声明键值映射节点（elementType = 元素类型引用名；null = 内联元素结构，children 经 `[*]` 路径可编辑；keys = 封闭键表，null = 开放动态键；required = 必须存在；activeWhen = 条件激活表达式）。 */
 export interface DeclMapNode extends NodeBase {
   kind: "declMap";
   elementType: string | null;
   keys: string[] | null;
   children?: VarDeclNode[];
   required: boolean;
-  canDelete: boolean;
-  system: boolean;
+  activeWhen: string | null;
 }
 
 /** 不可判别声明节点（只读呈现）。 */
 export interface DeclUnknownNode extends NodeBase {
   kind: "unknown";
   display: string;
-}
-
-/** 类型区类型根节点：children = 声明字段。 */
+}/** 类型区类型根节点：children = 声明字段。 */
 export interface TypeRootNode extends NodeBase {
   kind: "typeRoot";
   children: VarDeclNode[];
 }
 
-/** 类型声明末端字段（derived/formula = 结构化 formula 视图；binds/paths 以类型根为基准；required = 必须存在）。 */
+/** 类型声明末端字段（derived/formula = 结构化 formula 视图 + routing；binds/paths 以类型根为基准；required = 必须存在）。 */
 export interface TypeDeclTerminalNode extends NodeBase {
   kind: "typeDeclTerminal";
   typeName: string;
   valueType: ValueType;
   derived: boolean;
   formula: FormulaView | null;
+  routing: ValueRouteRule[];
   required: boolean;
 }
 
-/** 类型声明容器字段（可递归加子字段；required = 必须存在）。 */
+/** 类型声明容器字段（可递归加子字段；required = 必须存在；activeWhen = 条件激活表达式）。 */
 export interface TypeDeclContainerNode extends NodeBase {
   kind: "typeDeclContainer";
   typeName: string;
   children: VarDeclNode[];
   required: boolean;
+  activeWhen: string | null;
 }
 
-/** 类型声明结构化数组字段（elementType = 引用类型名；null = 内联元素结构，children 可编辑；category/maxItems/overflow = 分类与容量声明，类型内只开放容量）。 */
+/** 类型声明结构化数组字段（elementType = 引用类型名；null = 内联元素结构，children 可编辑；category/maxItems/overflow = 分类与容量声明，类型内只开放容量；activeWhen = 条件激活表达式）。 */
 export interface TypeDeclArrayNode extends NodeBase {
   kind: "typeDeclArray";
   typeName: string;
   elementType: string | null;
   children?: VarDeclNode[];
   required: boolean;
+  activeWhen: string | null;
   category: boolean;
   maxItems: number | null;
   overflow: string | null;
 }
 
-/** 类型声明键值映射字段（elementType = 元素类型引用名；null = 内联元素结构；keys = 封闭键表，null = 开放动态键；required = 必须存在）。 */
+/** 类型声明键值映射字段（elementType = 元素类型引用名；null = 内联元素结构；keys = 封闭键表，null = 开放动态键；required = 必须存在；activeWhen = 条件激活表达式）。 */
 export interface TypeDeclMapNode extends NodeBase {
   kind: "typeDeclMap";
   typeName: string;
@@ -173,6 +219,7 @@ export interface TypeDeclMapNode extends NodeBase {
   keys: string[] | null;
   children?: VarDeclNode[];
   required: boolean;
+  activeWhen: string | null;
 }
 
 export type VarDeclNode =
@@ -209,10 +256,11 @@ export interface AddSpec {
 /** 声明改型规格（与 AddSpec 同形但不必带 name；keys 只对 map/mapInline 生效）。 */
 export type ChangeSpec = Omit<AddSpec, "name">;
 
-/** 改型前破坏性预检：直接子节点数 / 是否含将从动公式（内联元素字段计入；引用类型字段不计）。 */
+/** 改型前破坏性预检：直接子节点数 / 是否含将从动公式 / 是否含数值路由（内联元素字段计入；引用类型字段不计）。 */
 export interface DestructiveChangeReport {
   hasChildren: boolean;
   hasFormula: boolean;
+  hasRouting: boolean;
   childCount: number;
 }
 
@@ -242,11 +290,20 @@ export interface VarDeclModel {
   /** 改型前破坏性预检（将清空的子节点数与从动公式）。 */
   inspectDestructiveChange(root: string, path: string): DestructiveChangeReport;
   inspectTypeFieldDestructiveChange(typeName: string, path: string): DestructiveChangeReport;
+  /** 末端 formula 编辑/清空：expr 可挂 number/string/boolean，get_buffs 仅 number，union 可挂 string_list / tag_object_list / ability_list。 */
   setDeclFormula(root: string, path: string, formula: FormulaSpec | null): void;
+  /** 类型内末端 formula 编辑/清空（binds/base 以类型根为基准；类型同享同一套末端类型口径）。 */
   setTypeDeclFormula(typeName: string, path: string, formula: FormulaSpec | null): void;
+  /** 可写 number 末端数值路由编辑/清空：非系统且无 formula 的 number 末端允许挂 routing，空数组清空并按需回简写。 */
+  setDeclRouting(root: string, path: string, rules: ValueRouteRule[]): void;
+  /** 类型声明内可写 number 末端数值路由编辑/清空（口径同 setDeclRouting）。 */
+  setTypeFieldRouting(typeName: string, fieldPath: string, rules: ValueRouteRule[]): void;
   /** 存在性（required）开关：系统节点 / 根节点 / 引用类型元素内拒写；字符串简写自动升完整形。 */
   setDeclRequired(root: string, path: string, required: boolean): void;
   setTypeFieldRequired(typeName: string, path: string, required: boolean): void;
+  /** 条件激活表达式（active_when）编辑/清空：仅容器/数组/映射可设，空串/null 删除 active_when 键。 */
+  setDeclActiveWhen(root: string, path: string, expr: string | null): void;
+  setTypeFieldActiveWhen(typeName: string, path: string, expr: string | null): void;
   /** 结构化数组分类与容量（分类仅限根内非嵌套数组；maxItems 与 overflow 成对）。 */
   setArrayOptions(root: string, path: string, opts: ArrayOptions): void;
   /** 类型声明内数组容量（types 只开放 maxItems / overflow）。 */
@@ -256,7 +313,12 @@ export interface VarDeclModel {
 
 export function isPlainObject(v: unknown): boolean;
 export function classifyRawDecl(raw: unknown): any;
-/** 映射动态键名合法性（非空、非 value/tags/formula、不含 . [ ]、非纯数字、非 "*"）。 */
+/**
+ * 声明子键表深合并（显示层唯一口径）：系统键序在前、作者新增键原序随后；同名系统
+ * 末端覆盖作者声明，两侧同为容器 / 内联数组 / 内联映射时递归合并子键。返回新对象。
+ */
+export function mergeRawDeclChildren(fwChildren: unknown, authorChildren: unknown): Record<string, unknown>;
+/** 映射动态键名合法性（非空、非 value/tags/detags/formula/ref/active_when、不含 . [ ]、非纯数字、非 "*"）。 */
 export function isDynamicKeyName(key: string): boolean;
 export function defaultValueFor(valueType: ValueType): unknown;
 export function validateBaseName(name: string): void;

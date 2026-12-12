@@ -1,18 +1,24 @@
 /**
  * web/views/status-model.js 单元测试（unit 层：零 IO）：
- * 末端/容器/数组识别、世界时间与 timer 边界、末端值显示、服务端 denied 投影 → 视图模型
+ * 末端/容器/数组识别、世界时钟（clock 绝对分钟 / 作者多历法 / 时段表）、timer 边界、
+ * 末端值显示、服务端 denied 投影 → 视图模型
  * （拟真/全知、玩家优先排序、denied 路径、角色名遮蔽、数组绝对路径、变量增删反映）。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  EARTH_TIME_UNITS,
+  HEADER_RENDERED_CHAR_KEYS,
   STATUS_MODE,
   SYSTEM_CHAR_KEYS,
   SYSTEM_META_AUTHOR_KEYS,
   SYSTEM_WORLD_KEYS,
+  WORLD_HEADER_SKIP_KEYS,
   buildBaselineStatusView,
   buildStatusView,
   buildTemplateZones,
+  extractCharacterStatuses,
+  formatClockMinutes,
   formatStatusValue,
   formatTimer,
   formatWorldTime,
@@ -67,13 +73,28 @@ describe("status-model：形状判定", () => {
 });
 
 describe("status-model：formatWorldTime / formatTimer", () => {
-  it("绝对分钟 → 30 日/月、12 月/年、365 日/年", () => {
+  it("绝对分钟 → 地球参考历法（12 月/年、30 日/月、360 日/年）", () => {
+    assert.deepEqual(EARTH_TIME_UNITS, { y: 518400, m: 43200, d: 1440, h: 60, min: 1 });
     assert.deepEqual(formatWorldTime(0), { y: 0, m: 1, d: 1, h: 0, min: 0 });
     assert.deepEqual(formatWorldTime(90), { y: 0, m: 1, d: 1, h: 1, min: 30 });
     assert.deepEqual(formatWorldTime(30 * 1440), { y: 0, m: 2, d: 1, h: 0, min: 0 });
-    assert.deepEqual(formatWorldTime(365 * 1440), { y: 1, m: 1, d: 1, h: 0, min: 0 });
+    assert.deepEqual(formatWorldTime(360 * 1440), { y: 1, m: 1, d: 1, h: 0, min: 0 });
     assert.deepEqual(formatWorldTime(-5), { y: 0, m: 1, d: 1, h: 0, min: 0 }, "负数钳到 0");
     assert.deepEqual(formatWorldTime(Number.NaN), { y: 0, m: 1, d: 1, h: 0, min: 0 });
+  });
+
+  it("timeUnits 覆盖年/月长度（缺项回落地球参考，非法值忽略）", () => {
+    // 100 日/年、10 日/月：120 日 = 第 2 年第 1 月第 1 日
+    const units = { y: 100 * 1440, m: 10 * 1440, d: 1440, h: 60, min: 1 };
+    assert.deepEqual(formatWorldTime(120 * 1440, units), { y: 1, m: 3, d: 1, h: 0, min: 0 });
+    assert.deepEqual(formatWorldTime(90, { y: Number.NaN, m: -1 }), formatWorldTime(90), "非法项回落参考");
+  });
+
+  it("绝对值 → 第 D 天 HH:MM（1 基天数）", () => {
+    assert.equal(formatClockMinutes(0), "第 1 天 00:00");
+    assert.equal(formatClockMinutes(570), "第 1 天 09:30");
+    assert.equal(formatClockMinutes(1440 + 570), "第 2 天 09:30");
+    assert.equal(formatClockMinutes(-1), "第 1 天 00:00", "负数钳到 0");
   });
 
   it("timer：null + group=0 已离开待结算；null + 其他 无计时器；数值 → 世界时间", () => {
@@ -83,6 +104,7 @@ describe("status-model：formatWorldTime / formatTimer", () => {
     assert.equal(formatTimer(null, undefined), "无计时器");
     assert.equal(formatTimer(90, 1), "0年1月1日 01:30");
     assert.equal(formatTimer(0, 0), "0年1月1日 00:00", "数值 0 是合法 timer，不算离开");
+    assert.equal(formatTimer(360 * 1440, 0), "1年1月1日 00:00", "分钟标量按参考历法换算");
   });
 });
 
@@ -111,7 +133,7 @@ describe("status-model：formatStatusValue", () => {
 });
 
 describe("status-model：buildStatusView 视角与 denied", () => {
-  const world = { hp: shell(10), time: { h: shell(9), min: shell(30) } };
+  const world = { hp: shell(10), time: { clock: shell(570) } };
   const characters = {
     C1002: {
       name: shell("乙"),
@@ -139,7 +161,7 @@ describe("status-model：buildStatusView 视角与 denied", () => {
     assert.deepEqual(labels(view.roots), ["世界", "C1001 · 甲", "C1002"]);
 
     assert.equal(terminalAt(view.roots, "world.hp").denied, true);
-    assert.equal(terminalAt(view.roots, "world.time.h").denied, false);
+    assert.equal(terminalAt(view.roots, "world.time.clock").denied, false);
     assert.equal(terminalAt(view.roots, "characters.C1001.timer").denied, true);
     assert.equal(terminalAt(view.roots, "characters.C1002.name").denied, true);
     assert.equal(terminalAt(view.roots, "characters.C1002.skills[0].name").denied, true);
@@ -499,17 +521,14 @@ describe("status-model：buildTemplateZones 模板展开", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 基线状态栏：world.time 时钟 + 系统角色卡 + 作者变量可增殖块
+// 基线状态栏：world.time.clock 时钟 + 系统角色卡 + 作者变量可增殖块
 // ---------------------------------------------------------------------------
 
+/** 基线世界：绝对分钟时钟（hour 决定时段命中）+ 时段表 + 作者变量。 */
 function baselineWorld(hour = 7) {
   return {
     time: {
-      y: shell(1),
-      m: shell(2),
-      d: shell(3),
-      h: shell(hour),
-      min: shell(5),
+      clock: shell(hour * 60 + 5),
       periods: [
         { key: shell("清晨"), from: shell(6), to: shell(10) },
         { key: shell("夜"), from: shell(22), to: shell(6) },
@@ -606,15 +625,39 @@ function blockOfTitle(blocks: readonly AuthorBlock[], title: string): AuthorBloc
 }
 
 describe("status-model：buildBaselineStatusView 世界时钟", () => {
-  it("时间锚格式化 + 时段按小时命中（含跨午夜）", () => {
-    assert.equal(baselineView().world.clock.text, "1年2月3日 07:05");
-    assert.equal(baselineView().world.clock.period, "清晨");
+  it("world.time.clock 格式化 + 时段按小时命中（含跨午夜）", () => {
+    const clock = baselineView().world.clock;
+    assert.equal(clock.text, "第 1 天 07:05");
+    assert.equal(clock.period, "清晨");
+    assert.equal(clock.clockMinutes, 425);
+    assert.equal(clock.clockPath, "world.time.clock");
+    assert.equal(clock.clockDenied, false);
+    assert.deepEqual(clock.calendars, [], "无历法声明 = 空数组");
+    assert.equal(clock.path, "world.time.clock");
 
     const at = (hour: number) => baselineView({ world: baselineWorld(hour) }).world.clock.period;
     assert.equal(at(23), "夜", "22→6 跨午夜");
     assert.equal(at(5), "夜");
     assert.equal(at(6), "清晨");
     assert.equal(at(10), null, "10 点不落在任何时段");
+  });
+
+  it("无历法时从 clock 优雅兜底；旧时间锚仍在（兼容兜底用例）", () => {
+    const clockOnly = baselineView({
+      world: { time: { clock: shell(1440 + 570) } },
+    }).world.clock;
+    assert.equal(clockOnly.text, "第 2 天 09:30");
+    assert.equal(clockOnly.clockMinutes, 2010);
+
+    const emptyTime = baselineView({ world: { time: {} } }).world.clock;
+    assert.equal(emptyTime.text, "—");
+    assert.equal(emptyTime.clockMinutes, null);
+
+    const legacy = baselineView({
+      world: { time: { y: shell(1), m: shell(2), d: shell(3), h: shell(7), min: shell(5) } },
+    }).world.clock;
+    assert.equal(legacy.text, "1年2月3日 07:05", "作者扩展的 y/m/d/h/min 时间锚仍可展示");
+    assert.equal(legacy.clockMinutes, null);
   });
 
   it("time 缺失：占位文本，世界作者变量仍成块", () => {
@@ -644,6 +687,214 @@ describe("status-model：buildBaselineStatusView 世界时钟", () => {
         ["season", "冬"],
         ["festival", "灯会"],
       ],
+    );
+  });
+
+  it("模板 timeUnits 覆盖角色 timer 的年/月长度（分钟标量口径不变）", () => {
+    const chars = baselineCharacters();
+    (chars.C2 as Record<string, any>).timer = shell(120 * 1440);
+    const input = {
+      runId: "run-1",
+      world: baselineWorld(),
+      characters: chars,
+      status: { playerCid: "C1", denied: [] },
+    };
+    const template = { world: { children: {} }, character: { children: {} } };
+    const timerOf = (withUnits: unknown) => {
+      const view = buildBaselineStatusView(input, STATUS_MODE.OMNISCIENT, withUnits);
+      const c2 = view.characters.find((character) => character.cid === "C2")!;
+      return c2.systemDetails.find((detail) => detail.key === "timer")!.display;
+    };
+    assert.equal(timerOf(template), "0年5月1日 00:00", "地球参考：12 月/年、30 日/月");
+    assert.equal(
+      timerOf({ ...template, timeUnits: { y: 100 * 1440, m: 10 * 1440 } }),
+      "1年3月1日 00:00",
+      "模板 timeUnits 覆盖年/月长度",
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 多历法：world.calendars[] 走变量路径 + 按 denied 隔离
+// ---------------------------------------------------------------------------
+
+/** 双历法世界：安历（T[] 分量、负年份）+ 公约历（format 文本优先）。 */
+function calendarWorld() {
+  return {
+    time: { clock: shell(600) },
+    calendars: [
+      {
+        name: shell("安历"),
+        period: shell("清晨"),
+        T: [
+          { name: shell("年"), value: shell(-12) },
+          { name: shell("月"), value: shell(3) },
+          { name: shell("日"), value: shell(5) },
+          { name: shell("时段"), value: shell("清晨") },
+        ],
+      },
+      {
+        name: shell("公约历"),
+        format: shell("公约 3021 年 7 月 18 日"),
+        T: [
+          { name: shell("年"), value: shell(3021) },
+          { name: shell("月"), value: shell(7) },
+          { name: shell("日"), value: shell(18) },
+        ],
+      },
+    ],
+    weather: shell("雨"),
+  };
+}
+
+function calendarView(mode: string, denied: string[] = []) {
+  return buildBaselineStatusView(
+    {
+      runId: "run-cal",
+      world: calendarWorld(),
+      characters: baselineCharacters(),
+      status: { playerCid: "C1", denied },
+    },
+    mode,
+  );
+}
+
+describe("status-model：多历法（world.calendars）", () => {
+  it("全知：双历法均可见，主展示取第一套；T[] 拼装与 format 文本各自成形", () => {
+    const clock = calendarView(STATUS_MODE.OMNISCIENT).world.clock;
+    assert.equal(clock.clockMinutes, 600);
+    assert.deepEqual(
+      clock.calendars.map((calendar) => [calendar.index, calendar.name, calendar.denied]),
+      [
+        [0, "安历", false],
+        [1, "公约历", false],
+      ],
+    );
+
+    const [an, convention] = clock.calendars as [
+      (typeof clock.calendars)[number],
+      (typeof clock.calendars)[number],
+    ];
+    assert.equal(an!.namePath, "world.calendars[0].name");
+    assert.equal(an!.text, "-12年3月5日", "T[] 单位分量紧凑拼装（含负年份）");
+    assert.equal(an!.period, "清晨", "T[] 时段分量成为时段徽章");
+    assert.deepEqual(
+      an!.fields.map((field) => [field.name, field.value]),
+      [
+        ["年", "-12"],
+        ["月", "3"],
+        ["日", "5"],
+        ["时段", "清晨"],
+      ],
+    );
+    assert.equal(an!.fields[0]!.path, "world.calendars[0].T[0].value");
+    assert.equal(an!.path, "world.calendars[0].name", "无 denied 时代表路径取 format/name");
+
+    assert.equal(convention!.text, "公约 3021 年 7 月 18 日", "format 非空时优先 format");
+    assert.equal(convention!.period, null);
+
+    assert.equal(clock.text, "-12年3月5日", "主展示取第一套可见历法");
+    assert.equal(clock.period, "清晨");
+    assert.equal(clock.denied, false);
+
+    // 日内时刻单位与日期之间空一格（避免「3日9时」黏连）
+    const withTime = buildBaselineStatusView(
+      {
+        runId: "run-cal",
+        world: {
+          time: { clock: shell(600) },
+          calendars: [
+            {
+              name: shell("钟历"),
+              T: [
+                { name: shell("年"), value: shell(1) },
+                { name: shell("月"), value: shell(2) },
+                { name: shell("日"), value: shell(3) },
+                { name: shell("时"), value: shell(9) },
+                { name: shell("分"), value: shell(30) },
+              ],
+            },
+          ],
+        },
+        characters: baselineCharacters(),
+        status: { playerCid: "C1", denied: [] },
+      },
+      STATUS_MODE.OMNISCIENT,
+    );
+    assert.equal(withTime.world.clock.text, "1年2月3日 9时30分");
+  });
+
+  it("拟真：denied 只遮对应历法，主展示自动落到下一套可见历法", () => {
+    const hiddenFirst = calendarView(STATUS_MODE.REALISTIC, ["world.calendars[0]"]).world.clock;
+    assert.equal(hiddenFirst.calendars[0]!.denied, true);
+    assert.equal(hiddenFirst.calendars[0]!.path, "world.calendars[0]");
+    assert.equal(hiddenFirst.calendars[1]!.denied, false);
+    assert.equal(hiddenFirst.text, "公约 3021 年 7 月 18 日");
+    assert.equal(hiddenFirst.denied, false);
+
+    const hiddenSecond = calendarView(STATUS_MODE.REALISTIC, ["world.calendars[1].name"]).world.clock;
+    assert.equal(hiddenSecond.calendars[0]!.denied, false);
+    assert.equal(hiddenSecond.calendars[1]!.denied, true, "name 被 denied = 整套历法不可见");
+    assert.equal(hiddenSecond.calendars[1]!.path, "world.calendars[1].name", "代表路径取 denied 末端");
+    assert.equal(hiddenSecond.text, "-12年3月5日");
+
+    // 部分分量被 denied：历法仍可见，对应明细逐项带 denied
+    const partial = calendarView(STATUS_MODE.REALISTIC, ["world.calendars[0].T[0].value"]).world.clock;
+    assert.equal(partial.calendars[0]!.denied, false);
+    assert.equal(partial.calendars[0]!.fields[0]!.denied, true);
+    assert.equal(partial.calendars[0]!.fields[1]!.denied, false);
+  });
+
+  it("全部历法被 denied：仍展示第 0 套并标 denied（供揭示）", () => {
+    const clock = calendarView(STATUS_MODE.REALISTIC, ["world.calendars"]).world.clock;
+    assert.equal(clock.calendars.every((calendar) => calendar.denied), true);
+    assert.equal(clock.text, "-12年3月5日");
+    assert.equal(clock.denied, true);
+    assert.equal(clock.path, "world.calendars", "代表路径取整体 denied 路径");
+  });
+
+  it("world.calendars 不进作者变量块（不在 customBlocks 重复堆原始数组）", () => {    const blocks = calendarView(STATUS_MODE.OMNISCIENT).world.customBlocks;
+    assert.equal(
+      blocks.some((block) => block.title === "calendars"),
+      false,
+    );
+    assert.equal(
+      blocks.some((block) => block.id === "world.calendars"),
+      false,
+    );
+    const basics = blockOfTitle(blocks, "基础属性") as AuthorKpiBlock;
+    assert.deepEqual(
+      basics.items.map((item) => item.key),
+      ["weather"],
+    );
+
+    // 模板路径同样跳过：声明了 calendars 也不出块，作者其余键照常展开
+    const templated = buildBaselineStatusView(
+      {
+        runId: "run-cal",
+        world: calendarWorld(),
+        characters: baselineCharacters(),
+        status: { playerCid: "C1", denied: [] },
+      },
+      STATUS_MODE.OMNISCIENT,
+      {
+        world: {
+          children: {
+            calendars: { array: { children: { name: "string" } } },
+            weather: "string",
+          },
+        },
+        character: { children: {} },
+      },
+    );
+    assert.equal(
+      templated.world.customBlocks.some((block) => block.title === "calendars"),
+      false,
+    );
+    const templatedBasics = blockOfTitle(templated.world.customBlocks, "基础属性") as AuthorKpiBlock;
+    assert.deepEqual(
+      templatedBasics.items.map((item) => item.key),
+      ["weather"],
     );
   });
 });
@@ -762,8 +1013,9 @@ describe("status-model：buildBaselineStatusView 角色卡", () => {
       [details.get("initiative")!.display, details.get("initiative")!.path],
       ["8", "characters.C2.initiative.value"],
     );
-    assert.equal(details.has("tags"), false, "实例无 tags 且无模板声明时不占位");
+    assert.equal(details.has("has_tag"), false, "实例无 has_tag 且无模板声明时不占位");
     assert.equal(details.has("attachtags"), false);
+    assert.equal(details.has("removetags"), false);
   });
 });
 
@@ -875,7 +1127,7 @@ describe("status-model：buildBaselineStatusView 作者变量可增殖块", () =
 describe("status-model：buildBaselineStatusView denied 透传", () => {
   const denied = [
     "world.weather",
-    "world.time.h",
+    "world.time.clock",
     "characters.C1.name",
     "characters.C1.gender",
     "characters.C1.stamina",
@@ -900,7 +1152,9 @@ describe("status-model：buildBaselineStatusView denied 透传", () => {
   it("拟真：每个被 denied 的末端带 true 与绝对路径；名字遮蔽回退 cid", () => {
     const view = realistic();
     assert.equal(view.world.clock.denied, true);
-    assert.equal(view.world.clock.path, "world.time.h");
+    assert.equal(view.world.clock.clockDenied, true);
+    assert.equal(view.world.clock.path, "world.time.clock");
+    assert.equal(view.world.clock.text, "第 1 天 07:05", "文本仍在，仅视觉遮蔽");
     const basics = blockOfTitle(view.world.customBlocks, "基础属性") as AuthorKpiBlock;
     assert.equal(basics.items[0]!.denied, true);
 
@@ -984,12 +1238,16 @@ describe("status-model：buildBaselineStatusView 空态与系统键集", () => {
   it("系统键集覆盖世界与角色固定字段", () => {
     assert.equal(SYSTEM_WORLD_KEYS.has("time"), true);
     assert.equal(SYSTEM_WORLD_KEYS.has("weather"), false);
+    // 世界头已渲染或系统内部持有的跳过键：time/calendars 由时钟与历法区消费，directives/incident 为系统内部容器
+    assert.equal(WORLD_HEADER_SKIP_KEYS.has("time"), true);
+    assert.equal(WORLD_HEADER_SKIP_KEYS.has("calendars"), true);
+    assert.equal(WORLD_HEADER_SKIP_KEYS.has("directives"), true);
+    assert.equal(WORLD_HEADER_SKIP_KEYS.has("incident"), true);
+    assert.equal(WORLD_HEADER_SKIP_KEYS.has("weather"), false);
     for (const key of [
       "cid",
       "name",
-      "gender",
-      "age",
-      "personality",
+      "alive",
       "reaction",
       "level",
       "bonus",
@@ -1008,14 +1266,31 @@ describe("status-model：buildBaselineStatusView 空态与系统键集", () => {
       "timer",
       "isPlayer",
       "appearance",
+      "workingset",
+      "pending_invitation",
+      "statuses",
     ]) {
       assert.equal(SYSTEM_CHAR_KEYS.has(key), true, key);
     }
     assert.equal(SYSTEM_CHAR_KEYS.has("mood"), false);
     assert.equal(SYSTEM_CHAR_KEYS.has("tags"), false, "标签类单独归底层系统区");
-    for (const key of ["tags", "attachtags"]) {
+    // 已移出系统末端：普通作者字段（头部已渲染，不进作者变量块）
+    for (const key of ["gender", "age", "personality"]) {
+      assert.equal(SYSTEM_CHAR_KEYS.has(key), false, key);
+      assert.equal(HEADER_RENDERED_CHAR_KEYS.has(key), true, key);
+    }
+    assert.equal(HEADER_RENDERED_CHAR_KEYS.has("mood"), false);
+    for (const key of [
+      "has_tag",
+      "attachtags",
+      "removetags",
+      "has_abilities",
+      "attachabilities",
+      "removeabilities",
+    ]) {
       assert.equal(SYSTEM_META_AUTHOR_KEYS.has(key), true, key);
     }
+    assert.equal(SYSTEM_META_AUTHOR_KEYS.has("tags"), false, "内容侧 tags 是隐藏槽，不作标签池");
     assert.equal(SYSTEM_META_AUTHOR_KEYS.has("stats"), false);
   });
 });
@@ -1035,7 +1310,8 @@ function baitanTemplate(): Record<string, unknown> {
     character: {
       children: {
         attachtags: "string_list",
-        tags: { valueType: "string_list" },
+        has_tag: { valueType: "tag_object_list" },
+        removetags: { valueType: "string_list" },
         stats: {
           children: {
             HP: compositeDecl(),
@@ -1091,8 +1367,9 @@ function baitanCharacter(overrides: Record<string, unknown> = {}): Record<string
     action_used: shell(false),
     reaction: shell(5),
     omniscience: shell(0),
-    tags: shell(["aud", "白滩镇：访客"]),
+    has_tag: shell(["aud", "白滩镇：访客"]),
     attachtags: shell(["aud", "vis"]),
+    removetags: shell([]),
     exp: shell(0),
     stats: {
       HP: { max: shell(100), current: shell(100), origin: shell(100) },
@@ -1113,11 +1390,7 @@ function baitanView(
       runId: "run-baitan",
       world: {
         time: {
-          y: shell(0),
-          m: shell(1),
-          d: shell(1),
-          h: shell(9),
-          min: shell(0),
+          clock: shell(9 * 60),
           periods: [{ key: shell("白天"), from: shell(6), to: shell(18) }],
         },
       },
@@ -1226,13 +1499,14 @@ describe("status-model：模板驱动的资源条与属性归一", () => {
     }
   });
 
-  it("tags / attachtags 归入 systemDetails，不进作者变量块", () => {
+  it("has_tag / attachtags / removetags 归入 systemDetails，不进作者变量块", () => {
     const character = baitanView().characters[0]!;
     const keys = character.systemDetails.map((detail) => detail.key);
     assert.deepEqual(keys, [
       "cid",
-      "tags",
+      "has_tag",
       "attachtags",
+      "removetags",
       "timer",
       "group",
       "acted",
@@ -1240,9 +1514,67 @@ describe("status-model：模板驱动的资源条与属性归一", () => {
       "reaction",
       "omniscience",
     ]);
-    assert.equal(character.customBlocks.some((block) => block.title === "tags"), false);
-    assert.equal(character.customBlocks.some((block) => block.title === "attachtags"), false);
+    for (const title of ["has_tag", "attachtags", "removetags", "tags"]) {
+      assert.equal(character.customBlocks.some((block) => block.title === title), false, title);
+    }
     assert.equal(character.location.level.display, "1", "地点层级保留数值");
+  });
+
+  it("has_abilities / attachabilities / removeabilities 归入 systemDetails，ability_list 顿号连接", () => {
+    const template = baitanTemplate();
+    const decl = (template.character as any).children;
+    decl.has_abilities = { valueType: "ability_list", formula: { op: "union", terms: [{ attach: [] }] } };
+    decl.attachabilities = "ability_list";
+    decl.removeabilities = "ability_list";
+
+    const character = baitanView(
+      {
+        characters: {
+          C0: baitanCharacter({
+            has_abilities: shell(["潜行", "格挡"]),
+            attachabilities: shell(["潜行"]),
+            removeabilities: shell([]),
+          }),
+        },
+      },
+      template,
+    ).characters[0]!;
+    const details = new Map(character.systemDetails.map((detail) => [detail.key, detail]));
+    assert.equal(details.get("has_abilities")?.display, "潜行、格挡");
+    assert.equal(details.get("attachabilities")?.display, "潜行");
+    assert.equal(details.get("removeabilities")?.display, "—");
+    for (const title of ["has_abilities", "attachabilities", "removeabilities"]) {
+      assert.equal(character.customBlocks.some((block) => block.title === title), false, title);
+    }
+  });
+
+  it("gender / age / personality / location.level 只在头部展示，不进作者变量块（无重复渲染）", () => {
+    const template = baitanTemplate();
+    const decl = (template.character as any).children;
+    decl.gender = "string";
+    decl.age = "string";
+    decl.personality = "string";
+    decl.location = { children: { level: "number" } };
+
+    const character = baitanView({}, template).characters[0]!;
+    assert.equal(character.gender.display, "男");
+    assert.equal(character.age.display, "25");
+    assert.equal(character.personality.display, "疯疯癫癫的神秘人");
+    assert.equal(character.location.level.display, "1", "地点等级仍由头部地点行消费");
+
+    const blockTitles = character.customBlocks.map((block) => block.title);
+    const basics = blockOfTitle(character.customBlocks, "基础属性") as AuthorKpiBlock;
+    for (const key of ["gender", "age", "personality", "location"]) {
+      assert.equal(blockTitles.includes(key), false, `模板路径不重复出块：${key}`);
+      assert.equal(basics.items.some((item) => item.key === key), false, `模板路径不重复出 KPI：${key}`);
+    }
+
+    // 无模板回退路径同样跳过头部已渲染键
+    const fallback = baitanView({}, null).characters[0]!;
+    const fallbackBasics = blockOfTitle(fallback.customBlocks, "基础属性") as AuthorKpiBlock;
+    for (const key of ["gender", "age", "personality"]) {
+      assert.equal(fallbackBasics.items.some((item) => item.key === key), false, `回退路径不重复：${key}`);
+    }
   });
 
   it("世界模板声明 actions：即使实例缺失也有空卡片块", () => {
@@ -1258,7 +1590,7 @@ describe("status-model：模板驱动的资源条与属性归一", () => {
     const viaState = buildBaselineStatusView(
       {
         runId: "run-baitan",
-        world: { time: { y: shell(0), m: shell(1), d: shell(1), h: shell(9), min: shell(0) } },
+        world: { time: { clock: shell(9 * 60) } },
         characters: { C0: baitanCharacter() },
         status: { playerCid: "C0", denied: [] },
         varsTemplate: template,
@@ -1288,7 +1620,8 @@ function mapTemplate(): Record<string, unknown> {
     character: {
       children: {
         attachtags: "string_list",
-        tags: { valueType: "string_list" },
+        has_tag: { valueType: "tag_object_list" },
+        removetags: { valueType: "string_list" },
         resources: { map: { type: "resources", keys: ["HP", "MP"] } },
         stats: { map: { type: "stats" } },
         items: { array: { type: "item" } },
@@ -1320,8 +1653,9 @@ function mapCharacter(overrides: Record<string, unknown> = {}): Record<string, u
     action_used: shell(false),
     reaction: shell(5),
     omniscience: shell(0),
-    tags: shell([]),
+    has_tag: shell([]),
     attachtags: shell([]),
+    removetags: shell([]),
     exp: shell(0),
     resources: {
       HP: { max: shell(100), current: shell(100) },
@@ -1513,6 +1847,37 @@ describe("status-model：无模板回退与简卡摘要", () => {
     );
     assert.equal(watcher.quickStats.every((item) => item.initialized === true), true);
   });
+
+  it("calendar_field {name, text} 契约（避开外壳保留名 value）正常解析分量与 denied 路径", () => {
+    const view = buildBaselineStatusView(
+      {
+        runId: "r-cal-text",
+        world: {
+          time: { clock: { value: 480, tags: [] } },
+          calendars: [
+            {
+              name: { value: "标准历", tags: [] },
+              T: [
+                { name: { value: "年", tags: [] }, text: { value: "-12", tags: [] } },
+                { name: { value: "月", tags: [] }, text: { value: "3", tags: [] } },
+                { name: { value: "时段", tags: [] }, text: { value: "白天", tags: [] } },
+              ],
+            },
+          ],
+        },
+        characters: {},
+        status: { playerCid: "C0", denied: ["world.calendars[0].T[1].text"] },
+      },
+      "realistic",
+    );
+    const cal = view.world.clock.calendars[0]!;
+    assert.equal(cal.name, "标准历");
+    assert.equal(cal.period, "白天");
+    assert.equal(cal.fields[0]!.value, "-12");
+    assert.equal(cal.fields[0]!.path, "world.calendars[0].T[0].text");
+    assert.equal(cal.fields[1]!.denied, true);
+    assert.equal(cal.text, "-12年");
+  });
 });
 
 /** 类型导出使用（保证声明文件可被 TS 消费）。 */
@@ -1524,3 +1889,584 @@ const _typeCheck: [
   BaselineCharacterView | null,
 ] = [null, null, null, null, null];
 void _typeCheck;
+
+// ---------------------------------------------------------------------------
+// 隐藏 TAG 槽（全类型实例节点）不泄漏进作者变量块
+// ---------------------------------------------------------------------------
+
+describe("status-model：隐藏 TAG 槽不泄漏", () => {
+  it("容器与数组元素上的 tags / detags 不作业务子变量呈现", () => {
+    const template = baitanTemplate();
+    (template.character as any).children.profile = { children: { nickname: "string" } };
+    (template.types as any).item.children.note = "string";
+    const character = baitanCharacter({
+      profile: {
+        nickname: shell("小王"),
+        tags: [{ name: "隐藏", level: 1 }],
+        detags: [{ name: "vis", level: 1 }],
+      },
+      items: [
+        {
+          name: shell("铁剑"),
+          note: shell("旧"),
+          tags: [{ name: "隐藏", level: 2 }],
+          detags: [{ name: "辨识", level: 1 }],
+        },
+      ],
+    });
+    const view = baitanView({ characters: { C0: character } }, template);
+    const row = view.characters[0]! as any;
+    const profileBlock = row.customBlocks.find((block: any) => block.title === "profile");
+    assert.ok(profileBlock, "容器块照常呈现");
+    assert.deepEqual(profileBlock.items.map((item: any) => item.key), ["nickname"]);
+
+    const itemBlock = row.customBlocks.find((block: any) => block.title === "items");
+    assert.ok(itemBlock, "数组卡片块照常呈现");
+    const card = itemBlock.items[0];
+    assert.equal(card.title, "铁剑");
+    assert.deepEqual(card.fields.map((field: any) => field.label), ["note"]);
+    // 根级隐藏槽同样不成立为作者块
+    assert.equal(row.customBlocks.some((block: any) => block.title === "tags" || block.title === "detags"), false);
+  });
+});
+
+describe("status-model：嵌套分组树的隐藏槽", () => {
+  it("递归分组渲染同样跳过容器上的 tags / detags", () => {
+    const template = baitanTemplate();
+    (template.character as any).children.profile = {
+      children: { meta: { children: { nickname: "string", bio: "string" } } },
+    };
+    const character = baitanCharacter({
+      profile: {
+        meta: {
+          nickname: shell("小王"),
+          bio: shell("简介"),
+          tags: [{ name: "隐藏", level: 1 }],
+          detags: [{ name: "vis", level: 1 }],
+        },
+      },
+    });
+    const row = baitanView({ characters: { C0: character } }, template).characters[0]! as any;
+    const profile = row.customBlocks.find((block: any) => block.title === "profile");
+    assert.ok(profile);
+    assert.equal(profile.kind, "group");
+    const meta = profile.children.find((block: any) => block.title === "meta");
+    assert.ok(meta);
+    assert.deepEqual(meta.items.map((item: any) => item.key), ["nickname", "bio"]);
+  });
+});
+
+describe("status-model：角色根与世界根新增系统容器不混入作者变量区", () => {
+  it("无模板与模板驱动模式下均跳过 workingset / pending_invitation / directives / incident", () => {
+    const collectBlockAndItemNames = (blocks: readonly AuthorBlock[]): string[] => {
+      const names: string[] = [];
+      for (const block of blocks) {
+        names.push(block.title);
+        if (block.kind === "kpi") {
+          for (const item of block.items) names.push(item.key);
+        }
+      }
+      return names;
+    };
+
+    const world = {
+      time: { clock: shell(480) },
+      weather: shell("晴"),
+      directives: { god: [shell("勿动")], writing: [shell("慢节奏")] },
+      incident: { pending: shell(false), target: shell("C0") },
+    };
+    const charC0 = baitanCharacter({
+      mood: shell("平静"),
+      workingset: { speech: shell("待发送"), actions: [] },
+      pending_invitation: { from: shell("C1"), channel: shell(1) },
+    });
+
+    // 1. 无模板回退路径
+    const fallback = buildBaselineStatusView(
+      {
+        runId: "run-sys-skip-fallback",
+        world,
+        characters: { C0: charC0 },
+        status: { playerCid: "C0", denied: [] },
+      },
+      STATUS_MODE.OMNISCIENT,
+    );
+    const fallbackWorldNames = collectBlockAndItemNames(fallback.world.customBlocks);
+    assert.equal(fallbackWorldNames.includes("directives"), false);
+    assert.equal(fallbackWorldNames.includes("incident"), false);
+    assert.equal(fallbackWorldNames.includes("weather"), true);
+
+    const fallbackChar = fallback.characters[0]!;
+    const fallbackCharNames = collectBlockAndItemNames(fallbackChar.customBlocks);
+    assert.equal(fallbackCharNames.includes("workingset"), false);
+    assert.equal(fallbackCharNames.includes("pending_invitation"), false);
+    assert.equal(fallbackCharNames.includes("mood"), true);
+    assert.equal(
+      fallbackChar.quickStats.some((item) => item.key === "workingset" || item.key === "pending_invitation"),
+      false,
+    );
+
+    // 2. 模板驱动路径（即便声明树合并后含这些键）
+    const template = baitanTemplate();
+    (template.world as any).children.weather = "string";
+    (template.character as any).children.mood = "string";
+    const templated = buildBaselineStatusView(
+      {
+        runId: "run-sys-skip-template",
+        world,
+        characters: { C0: charC0 },
+        status: { playerCid: "C0", denied: [] },
+      },
+      STATUS_MODE.OMNISCIENT,
+      template,
+    );
+    const templatedWorldNames = collectBlockAndItemNames(templated.world.customBlocks);
+    assert.equal(templatedWorldNames.includes("directives"), false);
+    assert.equal(templatedWorldNames.includes("incident"), false);
+    assert.equal(templatedWorldNames.includes("weather"), true);
+
+    const templatedChar = templated.characters[0]!;
+    const templatedCharNames = collectBlockAndItemNames(templatedChar.customBlocks);
+    assert.equal(templatedCharNames.includes("workingset"), false);
+    assert.equal(templatedCharNames.includes("pending_invitation"), false);
+    assert.equal(templatedCharNames.includes("mood"), true);
+  });
+});
+
+describe("status-model：角色 alive 系统字段与拟真遮蔽", () => {
+  it("alive 不进作者变量区/quickStats；缺省 true；系统区展示「存活」/「已死亡」；denied 不泄露真相", () => {
+    const template = baitanTemplate();
+    (template.character as any).children.mood = "string";
+    const world = { time: { clock: shell(480) } };
+    const charAlive = baitanCharacter({ alive: shell(true), mood: shell("平静") });
+    const charDead = baitanCharacter({ cid: shell("C1"), name: shell("路人"), isPlayer: shell(false), alive: shell(false), mood: shell("沉默") });
+
+    // 1. 全知模式下，死亡角色 card.alive === false，系统区显示「已死亡」
+    const omni = buildBaselineStatusView(
+      {
+        runId: "run-alive-omni",
+        world,
+        characters: { C0: charAlive, C1: charDead },
+        status: { playerCid: "C0", denied: ["characters.C1.alive"] },
+      },
+      STATUS_MODE.OMNISCIENT,
+      template,
+    );
+    const omniC0 = omni.characters.find((c) => c.cid === "C0")!;
+    const omniC1 = omni.characters.find((c) => c.cid === "C1")!;
+    assert.equal(omniC0.alive, true);
+    assert.equal(omniC1.alive, false);
+    assert.equal(omniC0.systemDetails.find((d) => d.key === "alive")?.display, "存活");
+    assert.equal(omniC1.systemDetails.find((d) => d.key === "alive")?.display, "已死亡");
+    assert.equal(omniC1.systemDetails.find((d) => d.key === "alive")?.denied, false);
+    assert.equal(
+      omniC1.customBlocks.some((b) => b.title === "alive" || (b.kind === "kpi" && b.items.some((i) => i.key === "alive"))),
+      false,
+    );
+
+    // 2. 拟真模式下，C1.alive 被 denied 时 card.alive 保持 true（不泄露死亡真相），systemDetails 按常规 denied 标记
+    const real = buildBaselineStatusView(
+      {
+        runId: "run-alive-real",
+        world,
+        characters: { C0: charAlive, C1: charDead },
+        status: { playerCid: "C0", denied: ["characters.C1.alive"] },
+      },
+      STATUS_MODE.REALISTIC,
+      template,
+    );
+    const realC1 = real.characters.find((c) => c.cid === "C1")!;
+    assert.equal(realC1.alive, true, "拟真被 denied 时卡片不泄露死亡态");
+    const aliveDetail = realC1.systemDetails.find((d) => d.key === "alive");
+    assert.ok(aliveDetail);
+    assert.equal(aliveDetail!.denied, true);
+    assert.equal(aliveDetail!.path, "characters.C1.alive");
+
+    // 3. 缺省无 alive 字段时默认 true，且系统区无冗余状态行；无模板回退也不进作者变量区
+    const noAliveChar = baitanCharacter({ mood: shell("警觉") });
+    const fallback = buildBaselineStatusView(
+      {
+        runId: "run-alive-default",
+        world,
+        characters: { C0: noAliveChar, C1: charDead },
+        status: { playerCid: "C0", denied: [] },
+      },
+      STATUS_MODE.OMNISCIENT,
+    );
+    assert.equal(fallback.characters.find((c) => c.cid === "C0")!.alive, true);
+    assert.equal(fallback.characters.find((c) => c.cid === "C0")!.systemDetails.find((d) => d.key === "alive"), undefined);
+    assert.equal(fallback.characters.find((c) => c.cid === "C1")!.alive, false);
+    assert.equal(
+      fallback.characters.find((c) => c.cid === "C1")!.quickStats.some((i) => i.key === "alive"),
+      false,
+    );
+  });
+});
+
+describe("status-model：实例行为元槽 ref / active_when 跳过不泄漏", () => {
+  it("容器、数组元素与 map 条目上的 ref / active_when 在模板驱动、无模板回退与树投影下均不作业务子变量渲染", () => {
+    const template = baitanTemplate();
+    (template.character as any).children.profile = { children: { nickname: "string" } };
+    (template.character as any).children.attrs = { map: { children: { current: "number" } } };
+    (template.types as any).item.children.note = "string";
+
+    const character = baitanCharacter({
+      ref: "characters.C1",
+      active_when: "true",
+      profile: {
+        nickname: shell("阿明"),
+        ref: "world.places[0]",
+        active_when: "level.current >= 1",
+      },
+      items: [
+        {
+          name: shell("长剑"),
+          note: shell("锋利"),
+          ref: "world.catalog.weapons.sword",
+          active_when: "true",
+        },
+      ],
+      attrs: {
+        ref: "world.base_attrs",
+        active_when: "true",
+        STR: {
+          current: shell(12),
+          ref: "world.templates.str",
+          active_when: "true",
+        },
+      },
+    });
+
+    // 1. 模板驱动视图
+    const templated = baitanView({ characters: { C0: character } }, template).characters[0]! as any;
+    const profileBlock = templated.customBlocks.find((b: any) => b.title === "profile");
+    assert.deepEqual(profileBlock.items.map((i: any) => i.key), ["nickname"]);
+    const itemCard = templated.customBlocks.find((b: any) => b.title === "items").items[0];
+    assert.deepEqual(itemCard.fields.map((f: any) => f.label), ["note"]);
+    const attrsBlock = templated.customBlocks.find((b: any) => b.title === "attrs");
+    assert.deepEqual(attrsBlock.children.map((c: any) => c.title), ["STR"]);
+    assert.deepEqual(attrsBlock.children[0].items.map((i: any) => i.key), ["current"]);
+    assert.equal(
+      templated.customBlocks.some((b: any) => b.title === "ref" || b.title === "active_when"),
+      false,
+    );
+
+    // 2. 无模板回退视图
+    const fallback = buildBaselineStatusView(
+      {
+        runId: "run-meta-skip-fallback",
+        world: { time: { clock: shell(0) }, ref: "x", active_when: "true" },
+        characters: { C0: character },
+        status: { playerCid: "C0", denied: [] },
+      },
+      STATUS_MODE.OMNISCIENT,
+    );
+    const fbChar = fallback.characters[0]!;
+    const fbProfile = fbChar.customBlocks.find((b: any) => b.title === "profile") as any;
+    assert.deepEqual(fbProfile.items.map((i: any) => i.key), ["nickname"]);
+    const fbAttrs = fbChar.customBlocks.find((b: any) => b.title === "attrs") as any;
+    assert.deepEqual(fbAttrs.node.children.map((c: any) => c.key), ["STR"]);
+    assert.deepEqual(fbAttrs.node.children[0].children.map((c: any) => c.key), ["current"]);
+    assert.equal(
+      fbChar.customBlocks.some((b: any) => b.title === "ref" || b.title === "active_when"),
+      false,
+    );
+
+    // 3. 完整状态树视图（buildStatusView）
+    const treeView = buildStatusView({
+      world: { time: { clock: shell(0) }, ref: "x", active_when: "true" },
+      characters: { C0: character },
+      status: { playerCid: "C0", denied: [] },
+      mode: STATUS_MODE.OMNISCIENT,
+    });
+    const worldKeys = (treeView.roots[0] as any).children.map((n: any) => n.key);
+    assert.equal(worldKeys.includes("ref"), false);
+    assert.equal(worldKeys.includes("active_when"), false);
+    const c0Keys = (treeView.roots[1] as any).children.map((n: any) => n.key);
+    assert.equal(c0Keys.includes("ref"), false);
+    assert.equal(c0Keys.includes("active_when"), false);
+  });
+});
+
+describe("status-model：角色 statuses[] 持续状态提取与拟真遮蔽", () => {
+  it("statuses 不混入作者变量区或 quickStats（模板与无模板均隔离）", () => {
+    const template = baitanTemplate();
+    (template.character as any).children.mood = "string";
+    const world = { time: { clock: shell(100) } };
+    const char = baitanCharacter({
+      mood: shell("警惕"),
+      statuses: [
+        {
+          id: shell("burn"),
+          name: shell("灼烧"),
+          duration_mode: shell("fixed_time"),
+          expires_at: shell(115),
+        },
+      ],
+    });
+
+    const templated = buildBaselineStatusView(
+      { runId: "r-st-1", world, characters: { C0: char }, status: { playerCid: "C0", denied: [] } },
+      STATUS_MODE.REALISTIC,
+      template,
+    );
+    const cTemplated = templated.characters[0]!;
+    assert.equal(cTemplated.statuses.length, 1);
+    assert.equal(cTemplated.customBlocks.some((b) => b.title === "statuses"), false);
+    assert.equal(cTemplated.quickStats.some((q) => q.key === "statuses"), false);
+
+    const fallback = buildBaselineStatusView(
+      { runId: "r-st-2", world, characters: { C0: char }, status: { playerCid: "C0", denied: [] } },
+      STATUS_MODE.OMNISCIENT,
+    );
+    const cFallback = fallback.characters[0]!;
+    assert.equal(cFallback.statuses.length, 1);
+    assert.equal(cFallback.customBlocks.some((b) => b.title === "statuses"), false);
+    assert.equal(cFallback.quickStats.some((q) => q.key === "statuses"), false);
+  });
+
+  it("extractCharacterStatuses：三种 duration_mode、层数、block_action 与 enabled: false 跳过", () => {
+    const charNode = {
+      cid: shell("C0"),
+      statuses: [
+        {
+          id: shell("burn"),
+          name: shell("灼烧"),
+          describe: shell("持续火焰伤害"),
+          stacks: shell(3),
+          enabled: shell(true),
+          duration_mode: shell("fixed_time"),
+          expires_at: shell(115),
+          block_action: shell(false),
+        },
+        {
+          id: "expired_poison",
+          name: "剧毒",
+          duration_mode: "fixed_time",
+          expires_at: 90,
+        },
+        {
+          id: shell("stun"),
+          name: shell("眩晕"),
+          describe: shell("无法行动"),
+          enabled: shell(true),
+          duration_mode: shell("fixed_turns"),
+          remaining_turns: shell(2),
+          block_action: shell(true),
+        },
+        {
+          id: "bless",
+          name: "祝福",
+          duration_mode: "indefinite",
+        },
+        {
+          id: "disabled_buff",
+          name: "休眠印记",
+          enabled: shell(false),
+          duration_mode: shell("indefinite"),
+        },
+      ],
+    };
+
+    const statuses = extractCharacterStatuses(charNode, { clock: 100 });
+    assert.deepEqual(statuses, [
+      {
+        id: "burn",
+        name: "灼烧",
+        describe: "持续火焰伤害",
+        stacks: 3,
+        durationText: "剩余 15 分",
+        blocked: false,
+      },
+      {
+        id: "expired_poison",
+        name: "剧毒",
+        describe: "",
+        stacks: 1,
+        durationText: "已到期",
+        blocked: false,
+      },
+      {
+        id: "stun",
+        name: "眩晕",
+        describe: "无法行动",
+        stacks: 1,
+        durationText: "剩余 2 轮",
+        blocked: true,
+      },
+      {
+        id: "bless",
+        name: "祝福",
+        describe: "",
+        stacks: 1,
+        durationText: "持续",
+        blocked: false,
+      },
+    ]);
+
+    // clock === 0 也应正常参与 fixed_time 计算
+    const atZero = extractCharacterStatuses(
+      { statuses: [{ id: "a", name: "甲", duration_mode: "fixed_time", expires_at: 10 }] },
+      { clock: 0 },
+    );
+    assert.equal(atZero[0]?.durationText, "剩余 10 分");
+  });
+
+  it("ref 回落 world 状态定义（缺 name/describe 时），且严格尊重 denied 遮蔽", () => {
+    const world = {
+      time: { clock: shell(50) },
+      status_defs: {
+        burn: {
+          id: shell("burn"),
+          name: shell("烈焰灼烧"),
+          describe: shell("源自世界定义"),
+          duration_mode: shell("fixed_time"),
+          block_action: shell(false),
+        },
+        curse: {
+          id: shell("curse"),
+          name: shell("隐秘诅咒"),
+          describe: shell("世界定义被遮蔽"),
+        },
+      },
+    };
+    const charNode = {
+      cid: shell("C1"),
+      statuses: [
+        {
+          ref: "world.status_defs.burn",
+          expires_at: shell(65),
+          stacks: shell(2),
+        },
+        {
+          ref: "world.status_defs.curse",
+          duration_mode: shell("indefinite"),
+        },
+      ],
+    };
+
+    const visible = extractCharacterStatuses(charNode, { world });
+    assert.equal(visible.length, 2);
+    assert.deepEqual(visible[0], {
+      id: "burn",
+      name: "烈焰灼烧",
+      describe: "源自世界定义",
+      stacks: 2,
+      durationText: "剩余 15 分",
+      blocked: false,
+    });
+
+    // 若 world.status_defs.curse 或其 name 被 denied，回落不得泄露
+    const masked = extractCharacterStatuses(charNode, {
+      world,
+      deniedPaths: new Set(["world.status_defs.curse.name"]),
+    });
+    assert.equal(masked.length, 1);
+    assert.equal(masked[0]?.id, "burn");
+  });
+
+  it("拟真模式下整条/name/末端被 denied 或省略时不泄露任何真相", () => {
+    const world = {
+      time: { clock: shell(100) },
+      status_defs: {
+        burn: { name: shell("燃烧"), describe: shell("不能绕过") },
+      },
+    };
+    const charNode = {
+      cid: shell("C2"),
+      statuses: [
+        {
+          id: shell("s0"),
+          name: shell("整条被遮蔽"),
+          duration_mode: shell("indefinite"),
+        },
+        {
+          id: shell("s1"),
+          name: shell("名称路径被遮蔽"),
+          ref: "world.status_defs.burn",
+          duration_mode: shell("indefinite"),
+        },
+        {
+          id: shell("s2"),
+          name: { denied: true },
+          duration_mode: shell("indefinite"),
+        },
+        {
+          denied: true,
+          id: "s3",
+          name: "对象本身被标 denied",
+        },
+        {
+          id: "s4_omitted_name",
+          duration_mode: "indefinite",
+        },
+        {
+          id: shell("s5_partial"),
+          name: shell("可见外伤"),
+          describe: shell("私密伤因"),
+          stacks: shell(4),
+          expires_at: shell(120),
+          duration_mode: shell("fixed_time"),
+          block_action: shell(true),
+        },
+      ],
+    };
+
+    const deniedPaths = new Set([
+      "characters.C2.statuses[0]",
+      "characters.C2.statuses[1].name",
+      "characters.C2.statuses[5].describe",
+      "characters.C2.statuses[5].stacks",
+      "characters.C2.statuses[5].expires_at",
+      "characters.C2.statuses[5].block_action",
+    ]);
+
+    const extracted = extractCharacterStatuses(charNode, { world, deniedPaths });
+    assert.deepEqual(extracted, [
+      {
+        id: "s5_partial",
+        name: "可见外伤",
+        describe: "",
+        stacks: 1,
+        durationText: "",
+        blocked: false,
+      },
+    ]);
+
+    // 整条 statuses 数组被 denied 时全部清空
+    assert.deepEqual(
+      extractCharacterStatuses(charNode, {
+        world,
+        deniedPaths: new Set(["characters.C2.statuses"]),
+      }),
+      [],
+    );
+
+    // world.time.clock 被 denied 时 fixed_time 不计算剩余分钟
+    const clockDeniedView = buildBaselineStatusView(
+      {
+        runId: "r-clock-denied",
+        world,
+        characters: {
+          C0: baitanCharacter({ cid: shell("C0"), isPlayer: shell(true) }),
+          C2: baitanCharacter({
+            cid: shell("C2"),
+            isPlayer: shell(false),
+            statuses: [
+              {
+                id: shell("burn"),
+                name: shell("灼烧"),
+                duration_mode: shell("fixed_time"),
+                expires_at: shell(125),
+              },
+            ],
+          }),
+        },
+        status: { playerCid: "C0", denied: ["world.time.clock"] },
+      },
+      STATUS_MODE.REALISTIC,
+    );
+    const c2View = clockDeniedView.characters.find((c) => c.cid === "C2")!;
+    assert.equal(c2View.statuses[0]?.durationText, "");
+  });
+});

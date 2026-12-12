@@ -24,8 +24,13 @@ import { PLAYER_CID, type RelationUpdate } from "../types.js";
 import { evalTagsPool } from "../vars/derived.js";
 import {
   characterEvalScope,
+  EMPTY_PENDING_INVITATION,
+  isSystemTerminalPath,
   SYSTEM_CHAR_CHILDREN,
   type ChannelRole,
+  type CharacterPendingInvitation,
+  type PendingInvitationKind,
+  type PendingInvitationMode,
 } from "../vars/systemChar.js";
 import {
   dotPathOf,
@@ -36,6 +41,8 @@ import {
   type DeclNode,
 } from "../vars/template.js";
 import {
+  INSTANCE_META_KEYS,
+  isShellInstance,
   isTerminalInstance,
   normalizeInstance,
   validateRequiredNodes,
@@ -77,6 +84,109 @@ export interface CharacterTool {
   list: string[];
 }
 
+/** 当轮工作集条目只读摘要视图。 */
+export interface CharacterWorkingSetItem {
+  readonly seq: number;
+  readonly dialogue?: string;
+  readonly action?: string;
+  readonly inner?: string;
+  readonly leave?: string;
+  readonly contact?: string;
+  readonly gm_request?: string;
+  readonly action_notice?: string;
+}
+
+/** contact 通知挂载输入：已解析的目标 CID 列表与当前频道可用方法。 */
+export interface WorkingSetContactNotice {
+  readonly tool: string;
+  readonly targets: readonly string[];
+  readonly methods: readonly string[];
+}
+
+/** 构造一条 workingset_item 实例树节点的输入。 */
+export interface WorkingSetItemInput {
+  readonly stepSeq: number;
+  readonly actorCid: string;
+  readonly visibility: "A" | "B";
+  readonly locationName: string;
+  readonly channel: number | null;
+  readonly channelMethods: readonly string[];
+  readonly dialogue?: string;
+  readonly action?: string;
+  readonly inner?: string;
+  readonly gmRequest?: boolean;
+  readonly leave?: boolean;
+  readonly contact?: WorkingSetContactNotice;
+  readonly actionNotice?: string;
+}
+
+/** 构造单条 workingset_item 树节点：按内容侧 TAG 规则为各末端写入外壳与挂载（空/无值字段不写入）。 */
+export function buildWorkingSetItemNode(input: WorkingSetItemInput): Record<string, InstanceNode> {
+  const item: Record<string, InstanceNode> = {
+    seq: {
+      value: input.stepSeq,
+      tags: [],
+      detags: [{ name: input.actorCid, level: 1 }],
+    },
+  };
+  const domainTags: TagMount[] =
+    input.visibility === "A" && input.channel !== null
+      ? [
+          { name: String(input.channel), level: 2 },
+          ...input.channelMethods.map((method) => ({ name: method, level: 3 })),
+        ]
+      : [{ name: input.locationName, level: 2 }];
+
+  if (input.dialogue !== undefined && input.dialogue !== "") {
+    item["dialogue"] = {
+      value: input.dialogue,
+      tags: [{ name: "aud", level: 1 }, { name: "vis", level: 1 }, ...domainTags],
+    };
+  }
+  if (input.action !== undefined && input.action !== "") {
+    item["action"] = {
+      value: input.action,
+      tags: [{ name: "vis", level: 1 }, ...domainTags],
+    };
+  }
+  if (input.inner !== undefined && input.inner !== "") {
+    item["inner"] = {
+      value: input.inner,
+      tags: [],
+    };
+  }
+  if (input.gmRequest === true) {
+    item["gm_request"] = {
+      value: `【系统通知】@${input.actorCid} 请求 GM 裁决`,
+      tags: [{ name: "vis", level: 1 }],
+    };
+  }
+  if (input.leave === true) {
+    item["leave"] = {
+      value: `【系统通知】@${input.actorCid} 结束了远程通话`,
+      tags: [{ name: "vis", level: 1 }],
+    };
+  }
+  if (input.contact !== undefined && input.contact.targets.length > 0) {
+    item["contact"] = {
+      value: `【系统通知】@${input.actorCid} 通过「${input.contact.tool}」联系 ${input.contact.targets.map((t) => `@${t}`).join("、")}`,
+      tags: [
+        { name: "aud", level: 1 },
+        { name: "vis", level: 1 },
+        ...input.contact.targets.map((t) => ({ name: t, level: 2 })),
+        ...input.contact.methods.map((m) => ({ name: m, level: 3 })),
+      ],
+    };
+  }
+  if (input.actionNotice !== undefined && input.actionNotice !== "") {
+    item["action_notice"] = {
+      value: `【行动】${input.actionNotice}`,
+      tags: [{ name: "vis", level: 1 }],
+    };
+  }
+  return item;
+}
+
 /**
  * 角色 typed 视图（读侧门面；application 层的调度/进度/动作消费方使用，不进 wire）。
  * vars = 作者变量子树视图；systemTags = 系统末端 tags 视图（数组层路径 `键[下标]`）。
@@ -84,11 +194,14 @@ export interface CharacterTool {
 export interface CharacterState {
   cid: string;
   name: string;
-  gender: string;
-  age: string;
-  personality: string;
+  /** 作者可选扩展：模板声明且树里有值时才出现。 */
+  gender?: string;
+  /** 作者可选扩展：模板声明且树里有值时才出现。 */
+  age?: string;
+  /** 作者可选扩展：模板声明且树里有值时才出现。 */
+  personality?: string;
   reaction: number;
-  location: { name: string; level: number };
+  location: { name: string; level?: number };
   timer: number | null;
   group: number;
   initiative: CharacterInitiative | null;
@@ -101,8 +214,12 @@ export interface CharacterState {
   bonus: number;
   omniscience: number;
   isPlayer: boolean;
+  alive: boolean;
   relations: RelationEntry[];
   appearance: boolean;
+  workingset: readonly CharacterWorkingSetItem[];
+  pending_invitation: CharacterPendingInvitation | null;
+  statuses: readonly Record<string, unknown>[];
   long_term_memory: string[];
   tools: CharacterTool[];
   systemTags: Record<string, TagMount[]>;
@@ -122,9 +239,26 @@ const CHARACTER_VAR_KEYS = [
   "level",
   "bonus",
   "location",
+  "alive",
   "appearance",
+  "pending_invitation",
 ] as const;
-export type CharacterVarPatch = Partial<Pick<CharacterState, (typeof CHARACTER_VAR_KEYS)[number]>>;
+export type CharacterVarPatch = {
+  timer?: number | null;
+  group?: number;
+  initiative?: CharacterInitiative | null;
+  channel?: number | null;
+  channel_role?: ChannelRole | null;
+  channel_methods?: string[];
+  acted?: boolean;
+  action_used?: boolean;
+  level?: { current: number; upgraded: number };
+  bonus?: number;
+  location?: { name: string; level?: number };
+  alive?: boolean;
+  appearance?: boolean;
+  pending_invitation?: CharacterPendingInvitation | null;
+};
 
 // ---------------------------------------------------------------------------
 // typed 状态 → 单树
@@ -191,10 +325,108 @@ function applySystemTags(tree: CharacterTree, raw: unknown, at: string): void {
   }
 }
 
+/** 关系元素 / 联系工具元素 / 三个系统容器上的系统末端键集（其余键 = 作者扩展字段）。 */
+const RELATION_SYSTEM_KEYS: ReadonlySet<string> = new Set(["cid", "name", "impression"]);
+const TOOL_SYSTEM_KEYS: ReadonlySet<string> = new Set(["name", "methods", "list"]);
+const LEVEL_SYSTEM_KEYS: ReadonlySet<string> = new Set(["current", "upgraded"]);
+const LOCATION_SYSTEM_KEYS: ReadonlySet<string> = new Set(["name"]);
+const INITIATIVE_SYSTEM_KEYS: ReadonlySet<string> = new Set(["value", "group"]);
+const PENDING_INVITATION_SYSTEM_KEYS: ReadonlySet<string> = new Set([
+  "kind",
+  "contact_seq",
+  "inviter",
+  "tool",
+  "mode",
+  "public_cids",
+  "pre_wake_timer",
+  "armed",
+]);
+const WORKINGSET_SYSTEM_KEYS: ReadonlySet<string> = new Set([
+  "seq",
+  "dialogue",
+  "action",
+  "inner",
+  "leave",
+  "contact",
+  "gm_request",
+  "action_notice",
+]);
+
+/** 作者扩展字段抽取：跳过系统末端键与 undefined 值（裸值原样保留，由 normalize 归一）。 */
+function authorExtrasOf(
+  record: Readonly<Record<string, unknown>>,
+  systemKeys: ReadonlySet<string>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (systemKeys.has(key) || value === undefined) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+/** 作者扩展字段值 → 实例节点：裸值包末端外壳，已是外壳/容器对象原样保留。 */
+function asInstanceValue(value: unknown): InstanceNode {
+  if (isTerminalInstance(value)) return value as InstanceNode;
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) return value as InstanceNode;
+  return shell(value);
+}
+
+/** 持续状态条目 → 实例树节点（递归保留 ref / active_when / tags / detags，叶值包末端外壳）。 */
+function toStatusEntryNode(raw: unknown): Record<string, InstanceNode> {
+  const rec = recordOf(raw);
+  const out: Record<string, InstanceNode> = {};
+  for (const [key, value] of Object.entries(rec)) {
+    if (value === undefined) continue;
+    if (INSTANCE_META_KEYS.has(key)) {
+      (out as Record<string, unknown>)[key] = value;
+      continue;
+    }
+    if (key === "periodic_effects" || key === "routes") {
+      out[key] = listOf(value).map((item) => toStatusEntryNode(item));
+      continue;
+    }
+    if (key === "apply_save" || key === "periodic_save") {
+      out[key] = toStatusEntryNode(value);
+      continue;
+    }
+    out[key] = asInstanceValue(value);
+  }
+  return out;
+}
+
+/** 持续状态实例树节点 → 轻量只读视图（拆掉末端外壳，保留 ref / active_when / tags / detags）。 */
+function materializeStatusEntry(raw: unknown): Record<string, unknown> {
+  const rec = recordOf(raw);
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rec)) {
+    if (INSTANCE_META_KEYS.has(key)) {
+      out[key] = value;
+      continue;
+    }
+    if (isTerminalInstance(value)) {
+      out[key] = value.value;
+      continue;
+    }
+    if (Array.isArray(value)) {
+      out[key] = value.map((item) =>
+        isPlainObject(item) && !isTerminalInstance(item) ? materializeStatusEntry(item) : isTerminalInstance(item) ? item.value : item,
+      );
+      continue;
+    }
+    if (isPlainObject(value)) {
+      out[key] = materializeStatusEntry(value);
+      continue;
+    }
+    out[key] = value;
+  }
+  return Object.freeze(out);
+}
+
 /**
  * typed 状态 → 单树。
- * 只做结构转换（框架字段成外壳、systemTags 落位、initiative null → 两 null 末端、
- * 缺省值补齐、作者 vars 原样并入根）。
+ * 只做结构转换（系统末端成外壳、systemTags 落位、initiative null → 两 null 末端、
+ * 缺省值补齐、作者 vars 与嵌套对象上的作者扩展字段深合并进根）。
  * 用途限定：装配（manifest → tree，见 buildManifestTree）与测试 builders；运行期直编/
  * 写入入参已是树，不经过本函数。类型/存在性/框架语义由调用方随后用档内模板
  * normalizeInstance + validateRequiredNodes + validateFrameworkTree 收口。
@@ -209,34 +441,100 @@ export function toCharacterTree(
     const out: Record<string, InstanceNode> = { cid: shell(rel["cid"]) };
     if (rel["name"] !== undefined) out["name"] = shell(rel["name"]);
     if (rel["impression"] !== undefined) out["impression"] = shell(rel["impression"]);
+    for (const [key, value] of Object.entries(authorExtrasOf(rel, RELATION_SYSTEM_KEYS))) {
+      out[key] = asInstanceValue(value);
+    }
     return out;
   });
   const toolEntries = listOf(source["tools"]).map((entry): Record<string, InstanceNode> => {
     const tool = recordOf(entry);
-    return {
+    const out: Record<string, InstanceNode> = {
       name: shell(tool["name"]),
       methods: shell([...listOf(tool["methods"])]),
       list: shell([...listOf(tool["list"])]),
     };
+    for (const [key, value] of Object.entries(authorExtrasOf(tool, TOOL_SYSTEM_KEYS))) {
+      out[key] = asInstanceValue(value);
+    }
+    return out;
   });
   const level = recordOf(source["level"]);
+  const levelTree: Record<string, InstanceNode> = {
+    current: shell(level["current"]),
+    upgraded: shell(level["upgraded"]),
+  };
+  for (const [key, value] of Object.entries(authorExtrasOf(level, LEVEL_SYSTEM_KEYS))) {
+    levelTree[key] = asInstanceValue(value);
+  }
   const location = recordOf(source["location"]);
+  const locationTree: Record<string, InstanceNode> = { name: shell(location["name"]) };
+  for (const [key, value] of Object.entries(authorExtrasOf(location, LOCATION_SYSTEM_KEYS))) {
+    locationTree[key] = asInstanceValue(value);
+  }
   const initiativeRaw = source["initiative"];
-  const initiative =
+  const initiativeRecord = recordOf(initiativeRaw);
+  const initiative: Record<string, InstanceNode> =
     initiativeRaw === undefined || initiativeRaw === null
       ? { value: shell(null), group: shell(null) }
-      : { value: shell(recordOf(initiativeRaw)["value"]), group: shell(recordOf(initiativeRaw)["group"]) };
+      : { value: shell(initiativeRecord["value"]), group: shell(initiativeRecord["group"]) };
+  if (initiativeRaw !== undefined && initiativeRaw !== null) {
+    for (const [key, value] of Object.entries(authorExtrasOf(initiativeRecord, INITIATIVE_SYSTEM_KEYS))) {
+      initiative[key] = asInstanceValue(value);
+    }
+  }
+  const cidStr = typeof source["cid"] === "string" ? source["cid"] : "";
+  const workingsetEntries = listOf(source["workingset"]).map((entry): Record<string, InstanceNode> => {
+    const rec = recordOf(entry);
+    const seqRaw = rec["seq"];
+    const out: Record<string, InstanceNode> = {
+      seq: isTerminalInstance(seqRaw)
+        ? (seqRaw as InstanceNode)
+        : { value: (seqRaw ?? 0) as TerminalInstance["value"], tags: [], detags: cidStr !== "" ? [{ name: cidStr, level: 1 }] : [] },
+    };
+    for (const field of ["dialogue", "action", "inner", "leave", "contact", "gm_request", "action_notice"] as const) {
+      const val = rec[field];
+      if (val !== undefined) out[field] = asInstanceValue(val);
+    }
+    for (const [key, value] of Object.entries(authorExtrasOf(rec, WORKINGSET_SYSTEM_KEYS))) {
+      out[key] = asInstanceValue(value);
+    }
+    return out;
+  });
+  const pendingRaw = source["pending_invitation"];
+  const pendingRec = recordOf(pendingRaw);
+  const pendingShell = <K extends keyof typeof EMPTY_PENDING_INVITATION>(
+    key: K,
+    fallback: unknown = EMPTY_PENDING_INVITATION[key],
+  ): InstanceNode => {
+    if (pendingRaw === undefined || pendingRaw === null) {
+      return shell(Array.isArray(fallback) ? [...fallback] : fallback);
+    }
+    const v = pendingRec[key];
+    return v === undefined ? shell(Array.isArray(fallback) ? [...fallback] : fallback) : asInstanceValue(v);
+  };
+  const pending_invitation: Record<string, InstanceNode> = {
+    kind: pendingShell("kind"),
+    contact_seq: pendingShell("contact_seq"),
+    inviter: pendingShell("inviter"),
+    tool: pendingShell("tool"),
+    mode: pendingShell("mode"),
+    public_cids: pendingShell("public_cids", []),
+    pre_wake_timer: pendingShell("pre_wake_timer"),
+    armed: pendingShell("armed"),
+  };
+  if (pendingRaw !== undefined && pendingRaw !== null) {
+    for (const [key, value] of Object.entries(authorExtrasOf(pendingRec, PENDING_INVITATION_SYSTEM_KEYS))) {
+      pending_invitation[key] = asInstanceValue(value);
+    }
+  }
   const tree: CharacterTree = {
     cid: shell(source["cid"]),
     name: shell(source["name"]),
-    gender: shell(source["gender"]),
-    age: shell(source["age"]),
-    personality: shell(source["personality"]),
     reaction: shell(source["reaction"]),
-    level: { current: shell(level["current"]), upgraded: shell(level["upgraded"]) },
+    level: levelTree,
     bonus: shell(source["bonus"] ?? 0),
     omniscience: shell(source["omniscience"] ?? 0),
-    location: { name: shell(location["name"]), level: shell(location["level"]) },
+    location: locationTree,
     initiative,
     relations: relationEntries,
     long_term_memory: shell([...listOf(source["long_term_memory"])]),
@@ -249,17 +547,104 @@ export function toCharacterTree(
     channel_methods: shell([...listOf(source["channel_methods"])]),
     timer: shell(source["timer"] === undefined ? null : source["timer"]),
     isPlayer: shell(source["isPlayer"]),
+    alive: shell(source["alive"] ?? true),
     appearance: shell(source["appearance"] ?? false),
+    workingset: workingsetEntries,
+    pending_invitation,
+    statuses: listOf(source["statuses"]).map((entry) => toStatusEntryNode(entry)),
   };
+  // 资料字段已降级为作者可选扩展：有值才挂外壳（未在模板声明时由装配层丢弃）
+  for (const key of ["gender", "age", "personality"] as const) {
+    const value = source[key];
+    if (value !== undefined) tree[key] = shell(value);
+  }
   const vars = recordOf(source["vars"]);
   for (const [key, value] of Object.entries(vars)) {
-    if (Object.hasOwn(SYSTEM_CHAR_CHILDREN, key)) {
-      throw new Error(`角色 vars 不得含系统字段 "${key}"（系统字段走 typed 顶层；${at}）`);
-    }
-    tree[key] = value as InstanceNode;
+    mergeAuthorVar(tree, key, value, at);
   }
   applySystemTags(tree, source["systemTags"], at);
+  // 角色根隐藏内容侧挂载槽（如持续状态向宿主根注入 detags 造成整体隐身）：typed 源可带
+  const rootMeta = instanceMetaSlotsOf(source);
+  if (rootMeta.tags !== undefined) (tree as Record<string, unknown>)["tags"] = rootMeta.tags;
+  if (rootMeta.detags !== undefined) (tree as Record<string, unknown>)["detags"] = rootMeta.detags;
   return tree;
+}
+
+/** 角色根隐藏挂载槽的 typed 源抽取（数组形状非法 = 抛错；空表不收）。 */
+function instanceMetaSlotsOf(source: Readonly<Record<string, unknown>>): {
+  tags?: TagMount[];
+  detags?: TagMount[];
+} {
+  const out: { tags?: TagMount[]; detags?: TagMount[] } = {};
+  for (const key of ["tags", "detags"] as const) {
+    const raw = source[key];
+    if (raw === undefined) continue;
+    if (!Array.isArray(raw)) throw new Error(`角色根隐藏挂载槽 "${key}" 必须是挂载表数组`);
+    if (raw.length > 0) out[key] = raw as TagMount[];
+  }
+  return out;
+}
+
+/**
+ * 作者 vars 与系统分支的递归深合并：非系统顶层键原样挂到根；系统沿途容器/数组保留
+ * 系统形状，只把作者新增子键/元素字段并入（写系统末端 = 抛错——系统末端走 typed 顶层）。
+ */
+function mergeAuthorVar(tree: CharacterTree, key: string, value: unknown, at: string): void {
+  if (!Object.hasOwn(SYSTEM_CHAR_CHILDREN, key)) {
+    tree[key] = value as InstanceNode;
+    return;
+  }
+  if (isSystemTerminalPath(SYSTEM_CHAR_CHILDREN, key)) {
+    throw new Error(`角色 vars 不得含系统末端 "${key}"（系统末端走 typed 顶层；${at}）`);
+  }
+  const sysDecl = SYSTEM_CHAR_CHILDREN[key];
+  if (sysDecl === undefined) {
+    tree[key] = value as InstanceNode;
+    return;
+  }
+  if (sysDecl.kind === "container") {
+    if (!isPlainObject(value)) {
+      throw new Error(`角色 vars 的 "${key}" 必须是对象（系统沿途容器只接受作者扩展字段；${at}）`);
+    }
+    const target = tree[key];
+    if (!isPlainObject(target)) {
+      throw new Error(`角色实例缺少系统沿途容器 "${key}"（${at}）`);
+    }
+    for (const [child, childValue] of Object.entries(value)) {
+      if (isSystemTerminalPath(SYSTEM_CHAR_CHILDREN, `${key}.${child}`)) {
+        throw new Error(`角色 vars 不得含系统末端 "${key}.${child}"（${at}）`);
+      }
+      target[child] = asInstanceValue(childValue);
+    }
+    return;
+  }
+  if (sysDecl.kind === "array") {
+    if (!Array.isArray(value)) {
+      throw new Error(`角色 vars 的 "${key}" 必须是数组（系统沿途数组只接受按元素扩展字段；${at}）`);
+    }
+    const target = tree[key];
+    if (!Array.isArray(target)) {
+      throw new Error(`角色实例缺少系统沿途数组 "${key}"（${at}）`);
+    }
+    value.forEach((entry, index) => {
+      if (!isPlainObject(entry)) {
+        throw new Error(`角色 vars 的 "${key}[${index}]" 必须是对象（${at}）`);
+      }
+      const slot = target[index];
+      if (!isPlainObject(slot)) {
+        throw new Error(`角色 vars 的 "${key}[${index}]" 没有对应的系统元素（${at}）`);
+      }
+      const elementChildren = sysDecl.element.children;
+      for (const [child, childValue] of Object.entries(entry)) {
+        if (Object.hasOwn(elementChildren, child)) {
+          throw new Error(`角色 vars 不得含系统末端 "${key}[${index}].${child}"（${at}）`);
+        }
+        slot[child] = asInstanceValue(childValue);
+      }
+    });
+    return;
+  }
+  tree[key] = value as InstanceNode;
 }
 
 // ---------------------------------------------------------------------------
@@ -274,6 +659,12 @@ function stringOf(tree: Record<string, unknown>, key: string): string {
   return shellValue(tree[key]) as string;
 }
 
+/** 可选作者扩展文本：树里没有字符串值 = undefined（不挂视图键）。 */
+function optionalStringOf(tree: Record<string, unknown>, key: string): string | undefined {
+  const value = shellValue(tree[key]);
+  return typeof value === "string" ? value : undefined;
+}
+
 function numberOf(tree: Record<string, unknown>, key: string): number {
   return shellValue(tree[key]) as number;
 }
@@ -284,8 +675,8 @@ function boolOf(tree: Record<string, unknown>, key: string): boolean {
 
 /** 系统末端 tags 视图重建（数组层路径 = `键[下标]`；只收非空挂载表）。 */
 function collectSystemTags(node: unknown, decl: DeclNode, path: string, out: Record<string, TagMount[]>): void {
-  // 外壳判定需带 tags 数组：initiative 等容器的子键名就是 value，不能只凭 value 键判定
-  if (isTerminalInstance(node) && Array.isArray(node.tags)) {
+  // 外壳判定需同时看键集：initiative 等容器的子键名就是 value，不能只凭 value 键判定
+  if (isShellInstance(node)) {
     if (node.tags.length > 0) out[path] = node.tags.map((mount) => ({ ...mount }));
     return;
   }
@@ -341,6 +732,11 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
     if (name !== undefined) out.name = name as string;
     const impression = shellValue(rel["impression"]);
     if (impression !== undefined) out.impression = impression as string;
+    for (const [key, value] of Object.entries(rel)) {
+      if (key === "cid" || key === "name" || key === "impression") continue;
+      const extra = shellValue(value);
+      if (extra !== undefined) out[key] = extra;
+    }
     return Object.freeze(out);
   });
   const tools = listOf(source["tools"]).map((entry) => {
@@ -354,19 +750,60 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
   const vars: Record<string, unknown> = {};
   for (const [key, node] of Object.entries(source)) {
     if (Object.hasOwn(SYSTEM_CHAR_CHILDREN, key)) continue;
+    if (INSTANCE_META_KEYS.has(key)) continue; // 角色根隐藏挂载槽不是业务变量
     vars[key] = node;
   }
+  const gender = optionalStringOf(source, "gender");
+  const age = optionalStringOf(source, "age");
+  const personality = optionalStringOf(source, "personality");
+  const workingset: CharacterWorkingSetItem[] = listOf(source["workingset"]).map((entry) => {
+    const rec = recordOf(entry);
+    const seqVal = shellValue(rec["seq"]);
+    const item: {
+      seq: number;
+      dialogue?: string;
+      action?: string;
+      inner?: string;
+      leave?: string;
+      contact?: string;
+      gm_request?: string;
+      action_notice?: string;
+    } = {
+      seq: typeof seqVal === "number" ? seqVal : 0,
+    };
+    for (const field of ["dialogue", "action", "inner", "leave", "contact", "gm_request", "action_notice"] as const) {
+      const val = shellValue(rec[field]);
+      if (typeof val === "string") item[field] = val;
+    }
+    return Object.freeze(item);
+  });
+  const pendingNode = recordOf(source["pending_invitation"]);
+  const pendingKind = shellValue(pendingNode["kind"]);
+  const pending_invitation: CharacterPendingInvitation | null =
+    pendingKind === "contact" || pendingKind === "wake"
+      ? Object.freeze({
+          kind: pendingKind as PendingInvitationKind,
+          contact_seq: (shellValue(pendingNode["contact_seq"]) ?? 0) as number,
+          inviter: (shellValue(pendingNode["inviter"]) ?? "") as string,
+          tool: (shellValue(pendingNode["tool"]) ?? "") as string,
+          mode: (shellValue(pendingNode["mode"]) ?? null) as PendingInvitationMode | null,
+          public_cids: Object.freeze(stringListOf(pendingNode["public_cids"])) as string[],
+          pre_wake_timer: (shellValue(pendingNode["pre_wake_timer"]) ?? null) as number | null,
+          armed: Boolean(shellValue(pendingNode["armed"])),
+        })
+      : null;
   const view: CharacterState = {
     cid,
     name: stringOf(source, "name"),
-    gender: stringOf(source, "gender"),
-    age: stringOf(source, "age"),
-    personality: stringOf(source, "personality"),
+    ...(gender !== undefined ? { gender } : {}),
+    ...(age !== undefined ? { age } : {}),
+    ...(personality !== undefined ? { personality } : {}),
     reaction: numberOf(source, "reaction"),
-    location: Object.freeze({
-      name: shellValue(location["name"]) as string,
-      level: shellValue(location["level"]) as number,
-    }),
+    location: Object.freeze(
+      typeof shellValue(location["level"]) === "number"
+        ? { name: shellValue(location["name"]) as string, level: shellValue(location["level"]) as number }
+        : { name: shellValue(location["name"]) as string },
+    ),
     timer: (shellValue(source["timer"]) ?? null) as number | null,
     group: numberOf(source, "group"),
     initiative,
@@ -382,8 +819,12 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
     bonus: numberOf(source, "bonus"),
     omniscience: numberOf(source, "omniscience"),
     isPlayer: boolOf(source, "isPlayer"),
+    alive: source["alive"] === undefined ? true : boolOf(source, "alive"),
     relations: Object.freeze(relations) as RelationEntry[],
     appearance: boolOf(source, "appearance"),
+    workingset: Object.freeze(workingset) as readonly CharacterWorkingSetItem[],
+    pending_invitation,
+    statuses: Object.freeze(listOf(source["statuses"]).map(materializeStatusEntry)) as readonly Record<string, unknown>[],
     long_term_memory: Object.freeze([...(shellValue(source["long_term_memory"]) as string[])]) as string[],
     tools: Object.freeze(tools) as CharacterTool[],
     systemTags: systemTagsOf(source),
@@ -440,6 +881,7 @@ export class CharactersStore {
       declRoot,
       () => characterEvalScope(this.tree(cid), this.cascade?.world.world),
       (path, terminal) => this.writeRaw(cid, path, terminal),
+      this.cascade?.world.world,
     );
   }
 
@@ -515,9 +957,9 @@ export class CharactersStore {
     return this.get(cid).long_term_memory.join("\n");
   }
 
-  /** 角色有效 TAG 名集（tags 池末端 value = string[] 纯名集合；池缺失/形状异常返回 []）。 */
+  /** 角色有效 TAG 名集（对象侧 has_tag 池末端 value = string[] 纯名集合；池缺失/形状异常返回 []）。 */
   tagNames(cid: string): string[] {
-    const pool: unknown = this.tree(cid)["tags"];
+    const pool: unknown = this.tree(cid)["has_tag"];
     if (!isTerminalInstance(pool) || !Array.isArray(pool.value)) return [];
     return pool.value.filter((item): item is string => typeof item === "string");
   }
@@ -568,6 +1010,21 @@ export class CharactersStore {
     ]);
   }
 
+  /** 向角色工作集追加一条带内容侧 TAG/detags 外壳的条目（产出标准 VarChange，支持回溯）。 */
+  appendWorkingSetItem(cid: string, itemNode: Record<string, InstanceNode>): VarChange {
+    const raw = this.tree(cid)["workingset"];
+    const current = Array.isArray(raw) ? raw : [];
+    const next = [...current, itemNode];
+    return this.writeRaw(cid, "workingset", next);
+  }
+
+  /** 清空角色当轮工作集（已空则不产生多余 VarChange；非空走 writeRaw 产出标准 VarChange）。 */
+  clearWorkingSet(cid: string): VarChange[] {
+    const raw = this.tree(cid)["workingset"];
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    return [this.writeRaw(cid, "workingset", [])];
+  }
+
   /**
    * 程序字段写通道（program）：timer/group/initiative/channel/channel_role/
    * channel_methods/acted/action_used/level/bonus/location/appearance。逐键转成
@@ -614,7 +1071,7 @@ export class CharactersStore {
     );
     validateRequiredNodes(`characters.${PLAYER_CID}`, formulaRoot ?? characterDecl, player);
     this.data = { ...this.data, [PLAYER_CID]: player };
-    // 建角 = 程序写：初始从动末端按整根级联物化（tags 池已在 buildManifestTree 物化）
+    // 建角 = 程序写：初始从动末端按整根级联物化（has_tag 池已在 buildManifestTree 物化）
     this.cascadeCharacter(PLAYER_CID);
   }
 
@@ -705,7 +1162,63 @@ function resolveRel(decl: DeclNode, rel: string): DeclNode {
   return node;
 }
 
-/** manifest → 单树（作者 vars 按作者声明 normalize；tags 池末端物化初值）。 */
+/** 树内相对路径是否在声明树内可解析（数组元素路径用下标段）。 */
+function declaresPath(decl: ContainerDecl | undefined, relPath: string): boolean {
+  if (decl === undefined) return false;
+  try {
+    resolveRel(decl, relPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 低优先级 base 与高优先级 overlay 的递归合并（不修改入参；overlay 决定同名标量）。 */
+function deepMerge(
+  base: Readonly<Record<string, unknown>>,
+  overlay: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(overlay)) {
+    const prior = out[key];
+    out[key] = isPlainObject(prior) && isPlainObject(value) ? deepMerge(prior, value) : value;
+  }
+  return out;
+}
+
+/** manifest 嵌套对象上的作者扩展字段（不含系统末端键）；四个遗留资料键只在模板声明时纳入。 */
+function manifestAuthorExtras(
+  manifest: CharacterManifest,
+  declRoot: ContainerDecl | undefined,
+): Record<string, unknown> {
+  const extras: Record<string, unknown> = {};
+  for (const key of ["gender", "age", "personality"] as const) {
+    if (!declaresPath(declRoot, key)) continue;
+    const value = manifest[key];
+    if (value !== undefined) extras[key] = value;
+  }
+  const locationExtras: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(
+    authorExtrasOf(manifest.location as Record<string, unknown>, LOCATION_SYSTEM_KEYS),
+  )) {
+    if (key === "level" && !declaresPath(declRoot, "location.level")) continue;
+    locationExtras[key] = value;
+  }
+  if (Object.keys(locationExtras).length > 0) extras["location"] = locationExtras;
+  const levelExtras = authorExtrasOf(manifest.level as Record<string, unknown>, LEVEL_SYSTEM_KEYS);
+  if (Object.keys(levelExtras).length > 0) extras["level"] = levelExtras;
+  if (manifest.initiative !== null) {
+    const initiativeExtras = authorExtrasOf(manifest.initiative, INITIATIVE_SYSTEM_KEYS);
+    if (Object.keys(initiativeExtras).length > 0) extras["initiative"] = initiativeExtras;
+  }
+  const relationExtras = manifest.relations.map((entry) => authorExtrasOf(entry, RELATION_SYSTEM_KEYS));
+  if (relationExtras.some((entry) => Object.keys(entry).length > 0)) extras["relations"] = relationExtras;
+  const toolExtras = manifest.tools.map((entry) => authorExtrasOf(entry, TOOL_SYSTEM_KEYS));
+  if (toolExtras.some((entry) => Object.keys(entry).length > 0)) extras["tools"] = toolExtras;
+  return extras;
+}
+
+/** manifest → 单树（作者 vars 按作者声明 normalize；has_tag 池末端物化初值）。 */
 function buildManifestTree(
   manifest: CharacterManifest,
   startMinutes: number,
@@ -713,8 +1226,10 @@ function buildManifestTree(
   formulaRoot?: ContainerDecl,
 ): CharacterTree {
   const at = `characters.${manifest.id}`;
+  const declRoot = formulaRoot ?? characterDecl;
+  const authorVars = deepMerge(manifestAuthorExtras(manifest, declRoot), recordOf(manifest.vars));
   const vars = normalizeInstance(
-    manifest.vars,
+    authorVars,
     characterDecl,
     at,
     undefined,
@@ -725,11 +1240,8 @@ function buildManifestTree(
     {
       cid: manifest.id,
       name: manifest.name,
-      gender: manifest.gender,
-      age: manifest.age,
-      personality: manifest.personality,
       reaction: manifest.reaction,
-      location: manifest.location,
+      location: { name: manifest.location.name },
       timer: manifest.timer === null ? null : startMinutes + manifest.timer,
       group: manifest.group,
       initiative: manifest.initiative,
@@ -740,21 +1252,29 @@ function buildManifestTree(
       bonus: 0,
       omniscience: manifest.omniscience,
       isPlayer: manifest.isPlayer,
+      alive: manifest.alive ?? true,
       relations: manifest.relations,
       appearance: false,
       long_term_memory: [...manifest.initial_memories],
       tools: manifest.tools,
+      statuses: manifest.statuses ?? [],
       channel_role: null,
       channel_methods: [],
       vars,
     },
     at,
   );
-  tree["tags"] = {
-    value: evalTagsPool(characterEvalScope(tree), characterDecl),
+  // 合并后的 character 根 = 完整声明基准：系统沿途容器/数组元素里的作者扩展字段在此
+  // 统一过类型/公式/分类数组/容量校验（未声明的脏键仍严格拒绝）
+  const normalized =
+    formulaRoot === undefined
+      ? tree
+      : (normalizeInstance(tree, formulaRoot, at, undefined, true, formulaRoot) as CharacterTree);
+  normalized["has_tag"] = {
+    value: evalTagsPool(characterEvalScope(normalized), formulaRoot ?? characterDecl),
     tags: [],
   } satisfies TerminalInstance;
-  return tree;
+  return normalized;
 }
 
 /** `characters.<cid>.<rest>` → cid。 */

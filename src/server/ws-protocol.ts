@@ -116,7 +116,7 @@ export type ServerMessage =
   | (StreamIdentity & {
       type: "overflow_choice_request";
       choiceId: string;
-      policy: "confirm-evict-oldest" | "choose-victim" | "choose-replace";
+      policy: "ask-oldest" | "force-choose" | "ask-choose";
       category: string;
       arrayPath: string;
       maxItems: number;

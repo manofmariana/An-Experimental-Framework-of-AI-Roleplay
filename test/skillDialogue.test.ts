@@ -21,8 +21,8 @@ const SKILL_TEMPLATE_RAW = {
   character: {
     children: {
       attachtags: "string_list",
-      tags: {
-        valueType: "string_list",
+      has_tag: {
+        valueType: "tag_object_list",
         formula: {
           op: "union",
           terms: [

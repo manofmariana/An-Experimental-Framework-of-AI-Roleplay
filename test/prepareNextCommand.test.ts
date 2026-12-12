@@ -31,7 +31,7 @@ const DECL = buildVarsTemplate().characterVars;
 
 function makeTruth(): TruthStores {
   return {
-    world: new WorldStore(buildWorldTree(undefined, { y: 0, m: 1, d: 1, h: 0, min: 0 })),
+    world: new WorldStore(buildWorldTree(0)),
     sys: new SysStore(buildSysFile()),
     characters: CharactersStore.fromManifests(
       [buildManifest({ id: "C0", name: "玩家", isPlayer: true, timer: 0 })],

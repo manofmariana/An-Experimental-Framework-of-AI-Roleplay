@@ -22,7 +22,7 @@ function proseHost(): RenderHost {
   return buildProjectionHost(
     { kind: "prose" },
     truth,
-    { adjudication: ADJUDICATION, currentScene: "##@C1001\n  内心：警惕", participantCids: ["C1001"] },
+    { adjudication: ADJUDICATION, participantCids: ["C1001"] },
   );
 }
 

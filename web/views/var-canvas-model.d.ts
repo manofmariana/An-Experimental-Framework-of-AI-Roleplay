@@ -3,10 +3,10 @@
  * var-canvas-model.js）。
  */
 
-import type { FormulaSpec, FormulaView } from "./var-decl-model.js";
+import type { FormulaSpec, FormulaView, ValueRouteRule } from "./var-decl-model.js";
 import type { AttachEntry } from "./vars-tags-model.js";
 
-export type { AttachEntry, FormulaSpec, FormulaView };
+export type { AttachEntry, FormulaSpec, FormulaView, ValueRouteRule };
 
 export const CANVAS_VIEWS: readonly { id: string; label: string }[];
 
@@ -17,8 +17,16 @@ export type NodeTone = "root" | "container" | "array" | "map" | "number" | "stri
 
 export const NODE_TONE_LABELS: Record<NodeTone, string>;
 
-/** 数组元素类别：扁平列表 number / string / tag，结构化数组 type（引用类型）或 inline（内联结构）。 */
-export type ArrayElementKind = "number" | "string" | "tag" | "type" | "inline";
+/** 数组元素类别：扁平列表 number / string / tag / tag_content / tag_object / ability，结构化数组 type（引用类型）或 inline（内联结构）。 */
+export type ArrayElementKind =
+  | "number"
+  | "string"
+  | "tag"
+  | "tag_content"
+  | "tag_object"
+  | "ability"
+  | "type"
+  | "inline";
 
 /** 字典元素类别：type（引用类型）或 inline（内联结构）。 */
 export type MapElementKind = "type" | "inline";
@@ -37,7 +45,12 @@ export interface CanvasNode {
   nodeTone: NodeTone;
   /** 直观可读类型标签（根 / 结构体 / 类型 / 数组<数值> / 数组<TAG> / 数组<item> / 数组<内联> / 字典<resources> / 字典<内联> / 数值 / 字符串 / 布尔）。 */
   typeLabel: string;
+  /** = systemTerminal（兼容既有消费者：系统核心末端才带只读徽记与系统连线样式）。 */
   system: boolean;
+  /** 系统核心末端（框架树上的末端；只读锁，不可删/改名/改型/新增子节点）。 */
+  systemTerminal: boolean;
+  /** 系统沿途容器/数组（自身不可删/改名/改型，开放新增作者子节点）。 */
+  systemPath: boolean;
   /** world / character 根名；类型视图节点为 null。 */
   root: string | null;
   typeName: string | null;
@@ -66,21 +79,28 @@ export interface CanvasNode {
   derived: boolean;
   formula: FormulaView | null;
   formulaText: string;
+  /** 可写 number 末端的数值路由规则（无则 []）。 */
+  routing: ValueRouteRule[];
+  /** 卡片数值路由简览文本（无则 ""）。 */
+  routingText: string;
+  /** 本节点正向 TAG 附加（模板 tags）。 */
   tags: AttachEntry[];
+  /** 本节点负向 TAG 移除（模板 detags）。 */
+  detags: AttachEntry[];
   hasLegacyChildren: boolean;
   canDelete: boolean;
   canAddChild: boolean;
   canAddType: boolean;
   canAttachTags: boolean;
-  /** 可重命名（根 / 系统字段 / character 根保留声明为 false）。 */
+  /** 可重命名（根 / 系统核心末端 / 系统沿途节点 / character 根保留声明为 false）。 */
   canRename: boolean;
-  /** 可改类型（根 / 系统字段 / character 根保留声明 / 类型根为 false）。 */
+  /** 可改类型（根 / 系统核心末端 / 系统沿途节点 / character 根保留声明 / 类型根为 false）。 */
   canChangeType: boolean;
   /** 结构新增的容器路径（内联数组 / 内联字典元素结构以 `[*]` 结尾）；不可新增为 null。 */
   addPath: string | null;
   /** 全部子节点（含折叠隐藏的）。 */
   children: CanvasNode[];
-  /** 当前可见子节点（折叠 / 系统字段隐藏后）。 */
+  /** 当前可见子节点（折叠隐藏后；系统节点不会被隐藏）。 */
   visibleChildren: CanvasNode[];
   totalChildrenCount: number;
   descendantCount: number;
@@ -127,7 +147,7 @@ export interface CanvasViewport {
   zoom: number;
 }
 
-/** 当前视图完整图谱。 */
+/** 当前视图完整图谱（showSystem 恒为 true：系统节点始终完整显示，不提供隐藏开关）。 */
 export interface CanvasGraph {
   view: string;
   showSystem: boolean;
@@ -139,6 +159,12 @@ export interface CanvasGraph {
   matchIds: string[];
   selectedId: string | null;
   dirty: boolean;
+  /** 当前历史位置之前还有可撤销的步。 */
+  canUndo: boolean;
+  /** 当前历史位置之后还有可重做的步。 */
+  canRedo: boolean;
+  /** 历史修订号：撤销 / 重做与每次数据变更都会递增（浮层刷新指纹用）。 */
+  historyRev: number;
 }
 
 /**
@@ -164,6 +190,7 @@ export interface TypeChangeReport {
   destructive: boolean;
   hasChildren: boolean;
   hasFormula: boolean;
+  hasRouting: boolean;
   hasSubtreeTags: boolean;
   childCount: number;
   /** 中文提示（destructive 时列出将清空的内容）。 */
@@ -192,7 +219,14 @@ export interface VarCanvasModel {
   buildGraph(): CanvasGraph;
   listTypeNames(): string[];
   isDirty(): boolean;
+  /** 保存成功点：不清历史栈，仅把当前历史位置记为干净点。 */
   markClean(): void;
+  /** 撤销一步；无可撤销步返回 false 且不触发重绘。 */
+  undo(): boolean;
+  /** 重做一步；无可重做步返回 false 且不触发重绘。 */
+  redo(): boolean;
+  canUndo(): boolean;
+  canRedo(): boolean;
   getTemplate(): any;
   getVarsTagsPayload(): any;
   subscribe(listener: () => void): () => void;
@@ -204,16 +238,20 @@ export interface VarCanvasModel {
   changeNodeType(nodeId: string, spec: NodeSpec): void;
   updateMapKeys(nodeId: string, keys: string[] | null): void;
   /** 结构化数组的分类与容量编辑（类型内只开放容量）。 */
-  setArrayOptions(nodeId: string, opts: CanvasArrayOptions): void;
-  addType(name: string): void;
+  setArrayOptions(nodeId: string, opts: CanvasArrayOptions): void;  addType(name: string): void;
   deleteType(typeName: string): void;
   setFormula(nodeId: string, formula: FormulaSpec | null): void;
+  /** 可写 number 末端数值路由编辑/清空（rules = [] 清空）。 */
+  setRouting(nodeId: string, rules: ValueRouteRule[]): void;
   setNodeTags(nodeId: string, entries: AttachEntry[]): void;
+  /** TAG 负向移除条目整条目表替换（与 setNodeTags 同构）。 */
+  setNodeDetags(nodeId: string, entries: AttachEntry[]): void;
 
   toggleCollapse(nodeId: string): void;
   expandAll(): void;
   collapseSecondLevel(): void;
   expandTo(nodeId: string): void;
+  /** 已废弃的显隐开关：保留 API，恒不改动可见性（系统节点始终显示）。 */
   setShowSystem(next: boolean): void;
   isShowSystem(): boolean;
   setSearch(query: string): string[];

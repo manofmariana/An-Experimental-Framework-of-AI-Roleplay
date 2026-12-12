@@ -4,7 +4,9 @@
  * 动作定义住在变量树的两处约定子树——公共 = `world.actions`，私有 =
  * `characters.{cid}.actions`；两处都是结构化数组，每个元素就是一份完整定义，
  * 严格键 = id / name / description / group / inputs / formulas / effects / notice
- * （多一个键、少一个键都拒）。`group` 是唯一的目标形态声明：false = 单体、true = 群体。
+ * （八键必填，另允许可选第 9 键 required_abilities；多一个未声明键、少一个必填键都拒）。
+ * required_abilities 是使用该动作所需的角色能力名（缺省 = 无要求）；给了能力注册表且
+ * 注册表非空时，逐个校验能力名已登记（未注册 = 拒装）。`group` 是唯一的目标形态声明：false = 单体、true = 群体。
  * `id` 与 `name` 在各自来源内唯一；执行者可见作用域内 `name` 还不得与公共定义重名
  * （私有不得覆盖公共，跨角色私有可同名，见 assertActionScopeNameUnique /
  * compileActionScopes）。公共元素 `id` 末端的外壳 tags 是该动作的可见性挂载
@@ -37,6 +39,9 @@
  */
 import { z } from "zod";
 import { compileFormula, type CompiledFormula } from "../shared/formula.js";
+import type { AbilitiesRegistry } from "../vars/abilities.js";
+import { assertValidActiveWhen } from "../vars/activeWhen.js";
+import { assertValidRefPath, resolveNodeOverlay, type RefResolveContext } from "../vars/refs.js";
 import {
   parseAbsPath,
   resolveAbsPath,
@@ -57,7 +62,11 @@ import type { ActionCatalogEntry } from "./actionCatalog.js";
 export const ACTION_EFFECT_OPS = ["=", "+=", "-="] as const;
 export type ActionEffectOp = (typeof ACTION_EFFECT_OPS)[number];
 
-/** 动作元素的严格键（完整定义；多/少都拒）。 */
+/** 动作允许目标生命态：alive = 仅存活（缺省）/ dead = 仅已死亡 / any = 不限生死。 */
+export const ACTION_TARGET_ALIVE_MODES = ["alive", "dead", "any"] as const;
+export type ActionTargetAliveMode = (typeof ACTION_TARGET_ALIVE_MODES)[number];
+
+/** 动作元素的严格键（八键必填；可选第 9 键 required_abilities，多/少必填键都拒）。 */
 export const ACTION_DEFINITION_KEYS = [
   "id",
   "name",
@@ -69,6 +78,9 @@ export const ACTION_DEFINITION_KEYS = [
   "notice",
 ] as const;
 export type ActionDefinitionKey = (typeof ACTION_DEFINITION_KEYS)[number];
+
+/** 可选的动作元素键（可缺省，出现了仍须通过 schema/types 声明）。 */
+export const ACTION_DEFINITION_OPTIONAL_KEYS = ["required_abilities", "target_alive"] as const;
 
 /** 输入声明：name 供公式引用，path 指向档内变量末端。 */
 export const ActionInputSchema = z
@@ -87,7 +99,7 @@ export const ActionEffectSchema = z
   })
   .strict();
 
-/** 单个动作定义（八键，strict；formulas 非空；group = 唯一目标形态声明）。 */
+/** 单个动作定义（八键必需 + 可选 required_abilities，strict；formulas 非空；group = 唯一目标形态声明）。 */
 export const ActionDefinitionSchema = z
   .object({
     id: z.string().min(1),
@@ -98,6 +110,10 @@ export const ActionDefinitionSchema = z
     formulas: z.array(z.string().min(1)).min(1),
     effects: z.array(ActionEffectSchema),
     notice: z.string().min(1),
+    /** 使用该动作所需的角色能力名（缺省 = 无要求）。 */
+    required_abilities: z.array(z.string().min(1)).optional(),
+    /** 允许目标生命态（缺省 = "alive"：仅限存活目标）。 */
+    target_alive: z.enum(ACTION_TARGET_ALIVE_MODES).optional(),
   })
   .strict();
 export type ActionDefinition = z.infer<typeof ActionDefinitionSchema>;
@@ -154,6 +170,12 @@ export interface CompiledAction {
   onceFormulas: readonly boolean[];
   effects: readonly CompiledActionEffect[];
   notice: string;
+  /** 使用该动作所需的角色能力名（缺省 = 无要求；按能力纯与过滤与执行期硬校验）。 */
+  requiredAbilities: readonly string[];
+  /** 允许目标生命态（缺省 = "alive"：仅限存活目标）。 */
+  targetAlive: ActionTargetAliveMode;
+  /** 条目级条件激活表达式（缺省 = 恒激活）。 */
+  activeWhen?: string | undefined;
 }
 
 /** 世界树/角色树动作编译产物：按 id 的编译定义 + 原始定义 + 目录条目（含 id 末端 TAG 挂载）。 */
@@ -317,39 +339,68 @@ function assertOnceEffectClosure(
   }
 }
 
-/** 严格键闸：元素字段必须恰为八键（多/少都报，消息带元素定位）。 */
+/** 严格键闸：八键必填 + 可选 required_abilities；其余键一律拒（消息带元素定位）。 */
 function assertDefinitionKeys(element: Record<string, unknown>, at: string): void {
-  const expected = new Set<string>(ACTION_DEFINITION_KEYS);
+  const expected = new Set<string>([...ACTION_DEFINITION_KEYS, ...ACTION_DEFINITION_OPTIONAL_KEYS]);
   const extra = Object.keys(element).filter((key) => !expected.has(key));
   const missing = ACTION_DEFINITION_KEYS.filter((key) => !Object.hasOwn(element, key));
   if (extra.length > 0 || missing.length > 0) {
     throw new Error(
-      `${at} 的键必须恰为 ${ACTION_DEFINITION_KEYS.join("/")}（多出 [${extra.join(", ")}]，缺少 [${missing.join(", ")}]）`,
+      `${at} 的键必须恰为 ${ACTION_DEFINITION_KEYS.join("/")}（另允许可选 ${ACTION_DEFINITION_OPTIONAL_KEYS.join("/")}；多出 [${extra.join(", ")}]，缺少 [${missing.join(", ")}]）`,
     );
   }
 }
 
-/** 元素解码产物：原始定义 + id 末端 TAG 挂载。 */
+/** 元素解码产物：原始定义 + id 末端 TAG 挂载 + 可选激活条件。 */
 interface DecodedActionElement {
   definition: ActionDefinition;
   tags: TagMount[];
+  activeWhen?: string | undefined;
 }
 
 /**
- * 解码一个 world.actions 元素：按档内模板 normalize（接受外壳或简写），逐字段读值后过
- * 八键 strict 形状闸。
+ * 解码一个 actions 元素：若带 `ref` 则先按 Overlay 展开，提取可选 `active_when` 并校验，
+ * 再按档内模板 normalize（接受外壳或简写），逐字段读值后过八键必需 + 可选键的 strict 形状闸。
  */
 function decodeActionElement(
   element: unknown,
   elementDecl: ContainerDecl,
   template: VarsTemplate,
   at: string,
+  refCtx?: RefResolveContext,
 ): DecodedActionElement {
   if (!isPlainObject(element)) throw new Error(`${at} 必须是对象`);
-  assertDefinitionKeys(element, at);
+
+  let effectiveElement: Record<string, unknown> = element;
+  if (Object.hasOwn(element, "ref") && element["ref"] !== undefined) {
+    if (typeof element["ref"] !== "string") {
+      throw new Error(`${at} 的 ref 必须是字符串`);
+    }
+    assertValidRefPath(element["ref"], at);
+    if (refCtx !== undefined) {
+      const { resolved } = resolveNodeOverlay(element, refCtx);
+      if (!isPlainObject(resolved)) {
+        throw new Error(`${at} 的 ref 展开结果必须是对象`);
+      }
+      effectiveElement = resolved;
+    }
+  }
+
+  let activeWhen: string | undefined;
+  if (Object.hasOwn(effectiveElement, "active_when") && effectiveElement["active_when"] !== undefined) {
+    activeWhen = assertValidActiveWhen(effectiveElement["active_when"], at);
+  }
+
+  const stripped: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(effectiveElement)) {
+    if (k === "ref" || k === "active_when") continue;
+    stripped[k] = v;
+  }
+
+  assertDefinitionKeys(stripped, at);
   let normalized: Record<string, unknown>;
   try {
-    normalized = normalizeInstance(element, elementDecl, at) as Record<string, unknown>;
+    normalized = normalizeInstance(stripped, elementDecl, at) as Record<string, unknown>;
   } catch (error) {
     throw new Error(`${at} 元素结构非法：${errorText(error)}`);
   }
@@ -387,6 +438,12 @@ function decodeActionElement(
     formulas: read("formulas"),
     effects,
     notice: read("notice"),
+    ...(Object.hasOwn(stripped, "required_abilities")
+      ? { required_abilities: read("required_abilities") }
+      : {}),
+    ...(Object.hasOwn(stripped, "target_alive")
+      ? { target_alive: read("target_alive") }
+      : {}),
   };
   let definition: ActionDefinition;
   try {
@@ -404,12 +461,29 @@ function decodeActionElement(
     }
   }
   const tags = read("id.tags");
-  return { definition, tags: Array.isArray(tags) ? [...(tags as TagMount[])] : [] };
+  return {
+    definition,
+    tags: Array.isArray(tags) ? [...(tags as TagMount[])] : [],
+    ...(activeWhen !== undefined ? { activeWhen } : {}),
+  };
 }
 
-/** 编译单个定义（路径/公式/闭包/一次性分类；错误消息带 id）。 */
-function compileDefinition(definition: ActionDefinition, template: VarsTemplate): CompiledAction {
+/** 编译单个定义（路径/公式/闭包/一次性分类/能力声明；错误消息带 id）。 */
+function compileDefinition(
+  definition: ActionDefinition,
+  template: VarsTemplate,
+  abilitiesRegistry?: AbilitiesRegistry | undefined,
+  activeWhen?: string | undefined,
+): CompiledAction {
   const at = `动作 "${definition.id}"`;
+  const requiredAbilities = [...(definition.required_abilities ?? [])];
+  if (abilitiesRegistry !== undefined && Object.keys(abilitiesRegistry.abilities).length > 0) {
+    for (const name of requiredAbilities) {
+      if (!Object.hasOwn(abilitiesRegistry.abilities, name)) {
+        throw new Error(`${at} 的 required_abilities 引用了未注册的能力 "${name}"`);
+      }
+    }
+  }
   const inputNames = new Set<string>();
   const inputs: CompiledActionInput[] = [];
   for (const [index, input] of definition.inputs.entries()) {
@@ -479,6 +553,9 @@ function compileDefinition(definition: ActionDefinition, template: VarsTemplate)
     onceFormulas,
     effects,
     notice: definition.notice,
+    requiredAbilities,
+    targetAlive: definition.target_alive ?? "alive",
+    ...(activeWhen !== undefined ? { activeWhen } : {}),
   };
 }
 
@@ -519,6 +596,8 @@ function compileElements(
   template: VarsTemplate,
   at: string,
   elementDecl: ContainerDecl,
+  abilitiesRegistry?: AbilitiesRegistry | undefined,
+  refCtx?: RefResolveContext | undefined,
 ): CompiledActionSet {
   const entries: ActionCatalogEntry[] = [];
   const byId = new Map<string, ActionCatalogEntry>();
@@ -529,8 +608,8 @@ function compileElements(
 
   for (const [index, element] of elements.entries()) {
     const elementAt = `${at}[${index}]`;
-    const decoded = decodeActionElement(element, elementDecl, template, elementAt);
-    const { definition, tags } = decoded;
+    const decoded = decodeActionElement(element, elementDecl, template, elementAt, refCtx);
+    const { definition, tags, activeWhen } = decoded;
     if (byId.has(definition.id)) {
       throw new Error(`${at} 目录 id 重复: ${definition.id}`);
     }
@@ -541,15 +620,17 @@ function compileElements(
       );
     }
     nameOwner.set(definition.name, definition.id);
+    const compiled = compileDefinition(definition, template, abilitiesRegistry, activeWhen);
     byId.set(definition.id, {
       id: definition.id,
       name: definition.name,
       description: definition.description,
       group: definition.group,
       tags,
+      requiredAbilities: compiled.requiredAbilities,
+      ...(activeWhen !== undefined ? { activeWhen } : {}),
     });
     entries.push(byId.get(definition.id)!);
-    const compiled = compileDefinition(definition, template);
     definitions[definition.id] = compiled;
     byName.set(definition.name, compiled);
     raw[definition.id] = definition;
@@ -560,18 +641,20 @@ function compileElements(
 
 /**
  * 按元素数组编译公共动作定义（world.actions 的现算入口）。
- * 元素可接受外壳形或简写（按档内模板 normalize）；每个元素必须是完整八键定义。
- * 校验 id/name 唯一、公式/路径口径；返回编译产物 + 目录条目。
+ * 元素可接受外壳形或简写（按档内模板 normalize）；每个元素必须是完整定义。
+ * 校验 id/name 唯一、公式/路径口径、能力声明登记；返回编译产物 + 目录条目。
  */
 export function compileActionElements(
   elements: readonly unknown[],
   template: VarsTemplate,
+  abilitiesRegistry?: AbilitiesRegistry | undefined,
+  refCtx?: RefResolveContext | undefined,
 ): CompiledActionSet {
   if (!Array.isArray(elements)) throw new Error("world.actions 必须是数组");
   if (elements.length === 0) return emptyActionSet(true);
   const elementDecl = declaredActionElementDecl(template, "world", "world.actions");
   if (elementDecl === null) throw new Error("world.actions 目录未在变量模板中声明");
-  return compileElements(elements, template, "world.actions", elementDecl);
+  return compileElements(elements, template, "world.actions", elementDecl, abilitiesRegistry, refCtx);
 }
 
 /**
@@ -582,6 +665,7 @@ export function compileActionElements(
 export function compileWorldActions(
   world: Record<string, unknown>,
   template: VarsTemplate,
+  abilitiesRegistry?: AbilitiesRegistry | undefined,
 ): CompiledActionSet {
   const rawElements = world["actions"];
   if (rawElements === undefined) return emptyActionSet(false);
@@ -590,7 +674,10 @@ export function compileWorldActions(
     declaredActionElementDecl(template, "world", "world.actions");
     return emptyActionSet(true);
   }
-  return compileActionElements(rawElements, template);
+  return compileActionElements(rawElements, template, abilitiesRegistry, {
+    ownerRoot: world,
+    worldRoot: world,
+  });
 }
 
 /**
@@ -602,6 +689,8 @@ export function compileCharacterActions(
   state: Record<string, unknown>,
   template: VarsTemplate,
   at: string,
+  abilitiesRegistry?: AbilitiesRegistry | undefined,
+  worldRoot?: unknown,
 ): CompiledActionSet {
   const rawElements = state["actions"];
   if (rawElements === undefined) return emptyActionSet(false);
@@ -609,7 +698,10 @@ export function compileCharacterActions(
   const elementDecl = declaredActionElementDecl(template, "character", at);
   if (elementDecl === null) throw new Error(`${at} 目录未在变量模板中声明`);
   if (rawElements.length === 0) return emptyActionSet(true);
-  return compileElements(rawElements, template, at, elementDecl);
+  return compileElements(rawElements, template, at, elementDecl, abilitiesRegistry, {
+    ownerRoot: state,
+    worldRoot,
+  });
 }
 
 /**
@@ -636,12 +728,13 @@ export function compileActionScopes(
   world: Record<string, unknown>,
   characters: Readonly<Record<string, Record<string, unknown>>>,
   template: VarsTemplate,
+  abilitiesRegistry?: AbilitiesRegistry | undefined,
 ): CompiledActionScopes {
-  const publicSet = compileWorldActions(world, template);
+  const publicSet = compileWorldActions(world, template, abilitiesRegistry);
   const byCharacter = new Map<string, CompiledActionSet>();
   for (const [cid, state] of Object.entries(characters)) {
     const at = `characters.${cid}.actions`;
-    const privateSet = compileCharacterActions(state, template, at);
+    const privateSet = compileCharacterActions(state, template, at, abilitiesRegistry, world);
     assertActionScopeNameUnique(publicSet, privateSet, at);
     byCharacter.set(cid, privateSet);
   }

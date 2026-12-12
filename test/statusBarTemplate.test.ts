@@ -242,7 +242,7 @@ const MAP_VARS = parseVarsTemplate({
   character: {
     children: {
       attachtags: "string_list",
-      tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+      has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
       resources: { map: { type: "resource" } },
       traits: { map: { type: "resource", keys: ["HP", "MP"] } },
     },
@@ -318,7 +318,7 @@ describe("number_list 末端：按普通末端放行（card），progress 仍只
     character: {
       children: {
         attachtags: "string_list",
-        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
       },
     },
   });

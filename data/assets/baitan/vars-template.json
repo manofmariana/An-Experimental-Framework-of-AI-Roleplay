@@ -5,14 +5,20 @@
         "array": {
           "type": "action"
         }
+      },
+      "calendars": {
+        "array": {
+          "type": "calendar"
+        }
       }
     }
   },
   "character": {
     "children": {
-      "attachtags": "string_list",
-      "tags": {
-        "valueType": "string_list",
+      "attachtags": "tag_object_list",
+      "removetags": "tag_object_list",
+      "has_tag": {
+        "valueType": "tag_object_list",
         "formula": {
           "op": "union",
           "terms": [
@@ -37,6 +43,26 @@
           ]
         }
       },
+      "gender": {
+        "valueType": "string",
+        "required": true
+      },
+      "age": {
+        "valueType": "string",
+        "required": true
+      },
+      "personality": {
+        "valueType": "string",
+        "required": true
+      },
+      "location": {
+        "children": {
+          "level": {
+            "valueType": "number",
+            "required": true
+          }
+        }
+      },
       "items": {
         "array": {
           "type": "item"
@@ -47,27 +73,32 @@
           "head": {
             "array": {
               "type": "item"
-            }
+            },
+            "category": true
           },
           "torso": {
             "array": {
               "type": "item"
-            }
+            },
+            "category": true
           },
           "hands": {
             "array": {
               "type": "item"
-            }
+            },
+            "category": true
           },
           "legs": {
             "array": {
               "type": "item"
-            }
+            },
+            "category": true
           },
           "foot": {
             "array": {
               "type": "item"
-            }
+            },
+            "category": true
           }
         }
       },
@@ -110,6 +141,34 @@
     }
   },
   "types": {
+    "calendar_field": {
+      "children": {
+        "name": {
+          "valueType": "string",
+          "required": true
+        },
+        "text": {
+          "valueType": "string",
+          "required": true
+        }
+      }
+    },
+    "calendar": {
+      "children": {
+        "name": {
+          "valueType": "string",
+          "required": true
+        },
+        "format": "string",
+        "period": "string",
+        "T": {
+          "array": {
+            "type": "calendar_field"
+          },
+          "required": true
+        }
+      }
+    },
     "effect": {
       "children": {
         "effect": "string",
@@ -126,7 +185,8 @@
             "type": "effect"
           }
         },
-        "attachtags": "string_list"
+        "attachtags": "string_list",
+        "category": "string"
       }
     },
     "action": {

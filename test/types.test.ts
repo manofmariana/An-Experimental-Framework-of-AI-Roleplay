@@ -1,20 +1,27 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { AdjudicationPackageSchema, DecisionPackageSchema, MarkerSchema, spanToMinutes } from "../src/types.js";
+import {
+  EMPTY_ABILITIES_REGISTRY,
+  evaluateChannelGates,
+  parseAbilitiesRegistry,
+  validateDecisionAbilities,
+} from "../src/vars/abilities.js";
 
 describe("SpanSchema 仅供 GM durations", () => {
-  it("按 y=365d、m=30d 换算并钳制负总量", () => {
-    assert.equal(spanToMinutes({ y: 1, m: 1, d: 1, h: 1, min: 1 }), (365 + 30 + 1) * 1440 + 61);
+  it("按缺省时间单位（360 天年 / 30 天月）换算并钳制负总量", () => {
+    assert.equal(spanToMinutes({ y: 1, m: 1, d: 1, h: 1, min: 1 }), 518400 + 43200 + 1440 + 61);
     assert.equal(spanToMinutes({ h: -2 }), 0);
+    // 自定义时间单位（异世界历法）同口径折算
+    assert.equal(spanToMinutes({ d: 1 }, { d: 1200, h: 100 }), 1200);
   });
-  it("DecisionPackage 必填 inner，action 可选且与 dialogue 至少其一，可选非空 relations，拒绝 intent/span", () => {
+
+  it("DecisionPackage 纯结构：inner/action/dialogue 均可省略，非空约束保留，可选非空 relations，拒绝 intent/span", () => {
     const pkg = DecisionPackageSchema.parse({ action: "下山", inner: "得快些", dialogue: "我去去就回。" });
     assert.equal(pkg.action, "下山");
-    // action 可省略（纯台词轮）；dialogue 可省略（纯行动轮）
-    assert.equal(DecisionPackageSchema.parse({ inner: "x", dialogue: "台词" }).action, undefined);
-    assert.equal(DecisionPackageSchema.parse({ inner: "x", action: "行动" }).dialogue, undefined);
-    // dialogue 与 action 皆无 → refine 拒绝（只有内心不构成一轮言行）
-    assert.throws(() => DecisionPackageSchema.parse({ inner: "x" }), /dialogue 与 action 至少其一/);
+    assert.equal(DecisionPackageSchema.parse({ inner: "x" }).action, undefined);
+    // 静态 schema 不再要求最低内容：纯内心/空包都可解析（完整性由能力视图动态判定）
+    assert.deepEqual(DecisionPackageSchema.parse({}), {});
     for (const bad of [
       { action: "", inner: "x" },
       { inner: "x", dialogue: "" },
@@ -25,12 +32,63 @@ describe("SpanSchema 仅供 GM durations", () => {
     assert.throws(() => DecisionPackageSchema.parse({ action: "x", inner: "x", intent: "x" }));
     assert.throws(() => DecisionPackageSchema.parse({ action: "x", inner: "x", span: { h: 1 } }));
   });
+
+  it("能力体系未启用（默认视图）：inner 必填 + dialogue|action 至少其一", () => {
+    const view = evaluateChannelGates(EMPTY_ABILITIES_REGISTRY, new Set(), false);
+    assert.throws(
+      () => validateDecisionAbilities(DecisionPackageSchema.parse({ inner: "x" }), view),
+      /dialogue 与 action 至少其一/,
+    );
+    assert.throws(
+      () => validateDecisionAbilities(DecisionPackageSchema.parse({ action: "x" }), view),
+      /inner 为必填字段/,
+    );
+    assert.doesNotThrow(() =>
+      validateDecisionAbilities(DecisionPackageSchema.parse({ inner: "x", action: "下山" }), view),
+    );
+  });
+
+  it("沉默+定身只余内心通道：放行仅 inner；全禁：放行空决策", () => {
+    const registry = parseAbilitiesRegistry({
+      abilities: { voice: {}, body: {}, mind: {} },
+      channels: {
+        dialogue: { required_abilities: ["voice"] },
+        action: { required_abilities: ["body"] },
+        inner: { required_abilities: ["mind"] },
+      },
+    });
+    const innerOnly = evaluateChannelGates(registry, new Set(["mind"]), true);
+    assert.equal(innerOnly.allowInnerOnly, true);
+    assert.doesNotThrow(() => validateDecisionAbilities(DecisionPackageSchema.parse({ inner: "默然" }), innerOnly));
+    assert.throws(
+      () => validateDecisionAbilities(DecisionPackageSchema.parse({ inner: "默然", dialogue: "喂" }), innerOnly),
+      /台词（dialogue）.*缺少能力 \[voice\]/,
+    );
+    const allDisabled = evaluateChannelGates(registry, new Set(), true);
+    assert.equal(allDisabled.allowEmpty, true);
+    assert.doesNotThrow(() => validateDecisionAbilities(DecisionPackageSchema.parse({}), allDisabled));
+    assert.throws(
+      () => validateDecisionAbilities(DecisionPackageSchema.parse({ inner: "想" }), allDisabled),
+      /内心（inner）.*缺少能力 \[mind\]/,
+    );
+  });
 });
 
 describe("AdjudicationPackageSchema", () => {
   it("durations span 与 world delta 合法", () => {
     const pkg = AdjudicationPackageSchema.parse({ events: [{ text: "@C0 下山", tags: [{ name: "C0", level: 1 }] }], narrativity: "full", deltas: [{ path: "world.weather", op: "=", value: "fog" }], durations: [{ cid: "C0", span: { min: 5 } }] });
     assert.equal(pkg.durations[0]!.span.min, 5);
+  });
+
+  it("事件 tags 等级上限 19（20 级系统全知独占，GM 写入一律拒收）", () => {
+    const pkgWith = (level: number) => ({
+      events: [{ text: "x", tags: [{ name: "C0", level }] }],
+      narrativity: "skip",
+      deltas: [],
+      durations: [],
+    });
+    assert.doesNotThrow(() => AdjudicationPackageSchema.parse(pkgWith(19)));
+    assert.throws(() => AdjudicationPackageSchema.parse(pkgWith(20)));
   });
 
   it("StateDelta：path 必须双根（world. / characters.{cid}.），value 形状不限", () => {

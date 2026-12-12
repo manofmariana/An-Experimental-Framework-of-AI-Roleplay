@@ -5,6 +5,7 @@ import {
   type SessionCommand,
 } from "../src/application/sessionCoordinator.js";
 import type { SessionFactory } from "../src/application/sessionFactory.js";
+import type { ActorInjectionProjection } from "../src/application/actorProjection.js";
 import type { StatusProjection } from "../src/application/statusbarProjection.js";
 import type { SessionTransition } from "../src/application/transitionProjection.js";
 import { RevisionConflictError, SessionSwitchedError } from "../src/truth/validation/errors.js";
@@ -77,9 +78,11 @@ class FakeSession {
     phase: "await_player";
     interrupted: boolean;
     kind: null;
+    playerAlive: boolean;
+    pending_incident: boolean;
     pendingInvitation: null;
   } {
-    return { seq: 0, phase: "await_player", interrupted: false, kind: null, pendingInvitation: null };
+    return { seq: 0, phase: "await_player", interrupted: false, kind: null, playerAlive: true, pending_incident: false, pendingInvitation: null };
   }
   getState(): unknown { return { world: {}, characters: {} }; }
   getEvents(): unknown[] { return [buildEvent({ id: `events-of-${this.runId}` })]; }
@@ -89,6 +92,9 @@ class FakeSession {
   /** 人类用户状态投影桩（协调器快照/Transition 接线用；用例可替换）。 */
   status: StatusProjection = { playerCid: "C0", denied: [] };
   humanStatus(): StatusProjection { return this.status; }
+  /** 玩家角色注入投影桩（协调器快照/Transition 接线用；用例可替换）。 */
+  actorView: ActorInjectionProjection | null = null;
+  humanActorView(): ActorInjectionProjection | null { return this.actorView; }
 }
 
 function makeCoordinator(session?: FakeSession): { coordinator: SessionCoordinator; session: FakeSession } {

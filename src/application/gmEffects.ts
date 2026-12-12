@@ -7,9 +7,10 @@
  * 真相段：deltas 落库 + durations（时长 → 到期时刻 timer 变量）/location 应用 + 周期计数/
  * 触发复位 + 结算成员 acted 清零 + reconcileGroups 回写 group 与先攻补投 + 频道清理
  * pass + 事件逐条 commit（ID 经注入分配器，调用方只在 commit 成功后推进水位）+
- * 无 timer 校验 + **工作集清算**（GM 转写后言行已入事件库；narrativity ≠ skip 时
- * 豁免指令条目——正文取数不走工作集，写作指令须活到 prose 步；narrativity=skip
- * 无正文步，指令条目一并全清）。
+ * 无 timer 校验 + **工作集/指令/突发/邀请生命期清算**：
+ * - 激活全部 contact 待答邀请（armed 置 true）；
+ * - 总是清空 world.directives.god；若 world.incident.target_cids 与 roundCids 有交集，清空 world.incident；
+ * - narrativity = skip 时同步清空 world.directives.writing 与全部角色的 workingset；否则保留给后续正文步消费。
  *
  * 规划器只变异传入的 draft（或 live）视图并返回常规 VarChange[] 与本步提交的事件，
  * 永不持久化；提交由调用方负责。
@@ -19,9 +20,9 @@ import type { TruthStores } from "../truth/stores.js";
 import type { VarChange } from "../truth/varChanges.js";
 import { parseSys } from "../truth/sysStore.js";
 import { applyVarDeltas, varWriteDepsOf } from "../truth/varWrite.js";
-import { isDirectiveEntry } from "../truth/workingSet.js";
 import { spanToMinutes, type AdjudicationPackage, type Event } from "../types.js";
-import { cleanupChannels, playableCharacters, rederiveGroups, setAppearance } from "./scheduleEffects.js";
+import { cleanupChannels, playableCharacters, reconcileDeadCharacters, rederiveGroups, setAppearance } from "./scheduleEffects.js";
+import { settleTurnStatuses } from "./statusEffects.js";
 
 export interface GmAdjudicationContext {
   /** 本步 seq（事件落账用）。 */
@@ -44,18 +45,27 @@ export interface GmStepEffects {
 export function planGmAdjudication(draft: TruthStores, ctx: GmAdjudicationContext): GmStepEffects {
   const { seq, pkg, roundCids } = ctx;
   const known = draft.characters.all();
+  const parsedSys = parseSys(draft.sys.saveData());
   const changes = applyVarDeltas(
     draft,
     pkg.deltas,
-    varWriteDepsOf(parseSys(draft.sys.saveData()), new Set(Object.keys(known))),
+    varWriteDepsOf(parsedSys, new Set(Object.keys(known))),
   );
-  // durations：时长 → 到期时刻（timer = 世界时钟 + spanToMinutes(span)，契约保证非 0）
+  // 死亡进入确定性清理（先于 durations/rederiveGroups，保证死者不重获 timer 或并入活人组）
+  changes.push(...reconcileDeadCharacters(draft));
+  // durations：时长 → 到期时刻（timer = 世界时钟 + spanToMinutes(span)，契约保证非 0；
+  // 折算口径 = 档内时间单位表，异世界历法 GM 的 span 与解析期零时长判定同源）
   for (const t of pkg.durations) {
     if (!(t.cid in known)) {
       console.warn(`GM 裁决包 durations 指向未知角色 ${t.cid}，已跳过`);
       continue;
     }
-    changes.push(...draft.characters.setVars(t.cid, { timer: draft.world.clock + spanToMinutes(t.span) }));
+    if (draft.characters.get(t.cid).alive === false) continue;
+    changes.push(
+      ...draft.characters.setVars(t.cid, {
+        timer: draft.world.clock + spanToMinutes(t.span, parsedSys.template.timeUnits),
+      }),
+    );
   }
   // 地点经普通 deltas 写入（characters.{cid}.location 整体替换），分组由程序派生
   // 任何 GM 激活后：周期计数 X 清零 + 立即触发标记复位
@@ -67,6 +77,7 @@ export function planGmAdjudication(draft: TruthStores, ctx: GmAdjudicationContex
   // 动作计次与 acted 同点复位（值未变不产生额外 VarChange）
   for (const t of pkg.durations) {
     if (t.cid in known) {
+      if (draft.characters.get(t.cid).alive === false) continue;
       const actionUsed = draft.characters.all()[t.cid]?.action_used === true;
       changes.push(
         ...draft.characters.setVars(t.cid, {
@@ -76,6 +87,13 @@ export function planGmAdjudication(draft: TruthStores, ctx: GmAdjudicationContex
       );
     }
     changes.push(...setAppearance(draft, t.cid, false));
+  }
+  // 回合制持续状态结算（对本轮参与结算的存活角色，在死亡初清之后、组重派生之前）
+  const turnActorCids = [...new Set([...roundCids, ...pkg.durations.map((d) => d.cid)])]
+    .filter((cid) => cid in known && draft.characters.get(cid).alive !== false)
+    .sort();
+  if (turnActorCids.length > 0) {
+    changes.push(...settleTurnStatuses(draft, turnActorCids, ctx.rollDice).changes);
   }
   // 组派生 + 先攻补投（location/timer 是分组判据；组 id 保稳，缺投者单独补投）
   changes.push(...rederiveGroups(draft, ctx.rollDice));
@@ -111,12 +129,27 @@ export function planGmAdjudication(draft: TruthStores, ctx: GmAdjudicationContex
       console.warn(`GM 裁决后 ${cid} 无计时器（durations 须覆盖本轮全部行动者）`);
     }
   }
-  // 工作集清算（改到 GM 步，不再等正文步）：narrativity ≠ skip 时豁免指令条目
-  //（正文读者的场景文本不走工作集，写作指令须活到 prose 步）；narrativity = skip
-  //（无正文步）全清，指令含在内
-  draft.sys.setPipeline({
-    working_set:
-      pkg.narrativity === "skip" ? [] : draft.sys.pipeline.working_set.filter(isDirectiveEntry),
-  });
+  // 激活全体待激活的 contact 邀请（wake 邀请创建时已 armed，此处仅推进 armed=false 的 contact）
+  for (const [cid, state] of Object.entries(draft.characters.all())) {
+    const pending = state.pending_invitation;
+    if (pending !== null && pending.kind === "contact" && !pending.armed) {
+      changes.push(
+        ...draft.characters.setVars(cid, {
+          pending_invitation: { ...pending, armed: true },
+        }),
+      );
+    }
+  }
+  // 清算指令、突发与（skip 时）角色工作集（全部走标准 VarChange）
+  changes.push(...draft.world.clearDirectives(["god"]));
+  if (draft.world.incident.target_cids.some((cid) => roundCids.includes(cid))) {
+    changes.push(...draft.world.clearIncident());
+  }
+  if (pkg.narrativity === "skip") {
+    changes.push(...draft.world.clearDirectives(["writing"]));
+    for (const cid of Object.keys(known)) {
+      changes.push(...draft.characters.clearWorkingSet(cid));
+    }
+  }
   return { changes, committed };
 }

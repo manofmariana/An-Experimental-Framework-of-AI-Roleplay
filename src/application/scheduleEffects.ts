@@ -7,13 +7,27 @@
  * 只变异传入的 truth 视图（live 或 draft）并返回 VarChange[]；永不持久化。
  * session 内核（轮首步）与两个效果规划器（actorEffects/gmEffects）共用本模块。
  */
-import type { DicePort } from "../ports.js";
+import { defaultDice, type DicePort } from "../ports.js";
 import type { ScheduleSetup } from "../scheduler/derive.js";
 import { groupLocation, reconcileGroups, rerollInitiative, type SimChar } from "../scheduler/simulator.js";
-import type { CharacterState } from "../truth/charactersStore.js";
+import type { CharacterState, CharacterVarPatch } from "../truth/charactersStore.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { VarChange } from "../truth/varChanges.js";
 import { PLAYER_CID } from "../types.js";
+import { isActorActionBlockedByStatus, nextStatusEventTimeOf } from "../vars/statusEffects.js";
+
+export type TimeStatusSettler = (
+  truth: TruthStores,
+  clock: number,
+  rollDice: DicePort,
+) => { changes: VarChange[]; triggeredGm: boolean };
+
+let registeredTimeStatusSettler: TimeStatusSettler | null = null;
+
+/** 注册时钟推进后的定长状态结算回调（由 statusEffects 模块加载时注册，避免循环依赖）。 */
+export function registerTimeStatusSettler(settler: TimeStatusSettler): void {
+  registeredTimeStatusSettler = settler;
+}
 
 /** 全部角色同构条目（characters.json 不再存 GM 伪角色）。 */
 export function playableCharacters(truth: TruthStores): Record<string, CharacterState> {
@@ -30,18 +44,25 @@ export function playerCidOf(truth: TruthStores): string {
 
 /** 调度视图（SimChar）：timer 直传存储原值（未结算离开者 timer 本就是 null = 无计时器，永不弹出）。 */
 export function simCharsOf(truth: TruthStores): Record<string, SimChar> {
+  const worldRoot = truth.world.world;
   return Object.fromEntries(
-    Object.entries(playableCharacters(truth)).map(([cid, s]) => [
-      cid,
-      {
-        timer: s.timer,
-        group: s.group,
-        location: s.location,
-        isPlayer: s.isPlayer,
-        initiative: s.initiative,
-        channel: s.channel,
-      },
-    ]),
+    Object.entries(playableCharacters(truth)).map(([cid, s]) => {
+      const tree = truth.characters.tree(cid);
+      return [
+        cid,
+        {
+          timer: s.timer,
+          group: s.group,
+          location: s.location,
+          isPlayer: s.isPlayer,
+          initiative: s.initiative,
+          channel: s.channel,
+          alive: s.alive,
+          actionBlocked: isActorActionBlockedByStatus(tree, worldRoot),
+          nextStatusEventAt: nextStatusEventTimeOf(tree, worldRoot),
+        },
+      ];
+    }),
   );
 }
 
@@ -51,14 +72,51 @@ export function cycleCountOf(truth: TruthStores): number {
 }
 
 /**
+ * 一侧的 guest 合格集：同组（group=0 单人组无成员）、同地、无频道，排除给定 CID 后按 CID 排序。
+ * sameTimer = true（缺省）时另要求 timer 与入参一致（contact 扩员要求同时钟）；
+ * false 时忽略 timer（扩员候选面只按组/地/频道筛人，实际选取在结算时另行校验）。
+ */
+export function eligibleGuestCids(
+  truth: TruthStores,
+  group: number,
+  locationName: string,
+  timer: number | null | undefined,
+  excluded: readonly string[],
+  sameTimer = true,
+): string[] {
+  if (group === 0) return [];
+  return Object.keys(truth.characters.all())
+    .filter((other) => !excluded.includes(other))
+    .filter((other) => {
+      const state = truth.characters.get(other);
+      return (
+        state.alive !== false &&
+        state.group === group &&
+        state.location.name === locationName &&
+        (!sameTimer || state.timer === timer) &&
+        state.channel === null
+      );
+    })
+    .sort();
+}
+
+/**
  * 轮首步的调度落账：时钟跳转到弹出时刻 + 维护性变更（周期计数 X+1、后台/周期完成
  * acted + action_used 清零、前台组成员在场位置位）——产出 StepChanges.setup 段，回溯天然可逆。
  */
-export function applyScheduleSetup(truth: TruthStores, setup: ScheduleSetup): VarChange[] {
+export function applyScheduleSetup(
+  truth: TruthStores,
+  setup: ScheduleSetup,
+  rollDice: DicePort = defaultDice,
+): VarChange[] {
   const changes: VarChange[] = [];
+  const beforeClock = truth.world.clock;
   if (setup.due !== undefined) {
     const to = Math.max(setup.due, truth.world.clock); // 防御：时钟不倒退
     if (to > truth.world.clock) changes.push(...truth.world.setClock(to));
+  }
+  if (truth.world.clock > beforeClock && registeredTimeStatusSettler !== null) {
+    changes.push(...registeredTimeStatusSettler(truth, truth.world.clock, rollDice).changes);
   }
   if (setup.cycleIncrement) {
     changes.push(truth.sys.writeRaw("cycles_since_gm", cycleCountOf(truth) + 1));
@@ -77,7 +135,7 @@ export function applyScheduleSetup(truth: TruthStores, setup: ScheduleSetup): Va
 /**
  * 在场位置位唯一写口（setVars 程序写，随 changes 落账，回溯可逆）：
  * appearance = 角色是否在场（组弹出前台/入组 = true；结算进后台/离组 = false），
- * vars 源对不在场角色的全部末端虚拟挂载 fappear 六级。未知角色/值已到位 = 空。
+ * vars 源对不在场角色的全部末端虚拟挂载 fappear 19 级。未知角色/值已到位 = 空。
  */
 export function setAppearance(truth: TruthStores, cid: string, value: boolean): VarChange[] {
   const state = truth.characters.all()[cid];
@@ -161,6 +219,64 @@ export function cleanupChannels(truth: TruthStores): VarChange[] {
     if (gl !== null && truth.characters.get(cid).location.name !== gl) {
       changes.push(...truth.characters.setVars(cid, { group: 0, timer: null }));
       changes.push(...setAppearance(truth, cid, false));
+    }
+  }
+  return changes;
+}
+
+/** 仅写入与当前不同的频道清零字段，幂等不产生多余 VarChange。 */
+function clearChannelVars(truth: TruthStores, cid: string): VarChange[] {
+  const s = truth.characters.get(cid);
+  const patch: CharacterVarPatch = {};
+  if (s.channel !== null) patch.channel = null;
+  if (s.channel_role !== null) patch.channel_role = null;
+  if (s.channel_methods.length > 0) patch.channel_methods = [];
+  return Object.keys(patch).length === 0 ? [] : truth.characters.setVars(cid, patch);
+}
+
+/**
+ * 死亡角色进入后的幂等确定性清理（全走标准 VarChange，复活/回溯可逆）：
+ * 1. 频道清理（principal 死亡解散同频道全部成员；否则只清自身）；
+ * 2. 调度与在场状态清零（timer/group/acted/action_used/pending_invitation/appearance）；
+ * 3. 清理全体角色中由死者发起的待答邀请。
+ * 保留尸体、物品、变量、历史事件与既有 workingset 真相，不删除角色。
+ */
+export function reconcileDeadCharacters(truth: TruthStores): VarChange[] {
+  const cids = Object.keys(truth.characters.all()).sort();
+  const deadCids = cids.filter((cid) => truth.characters.get(cid).alive === false);
+  if (deadCids.length === 0) return [];
+  const changes: VarChange[] = [];
+  for (const cid of deadCids) {
+    const state = truth.characters.get(cid);
+    if (state.channel !== null) {
+      if (state.channel_role === "principal") {
+        const channelId = state.channel;
+        const others = Object.keys(truth.characters.all())
+          .filter((other) => other !== cid && truth.characters.all()[other]!.channel === channelId)
+          .sort();
+        for (const other of others) {
+          changes.push(...clearChannelVars(truth, other));
+        }
+      }
+      changes.push(...clearChannelVars(truth, cid));
+    }
+    const current = truth.characters.get(cid);
+    const patch: CharacterVarPatch = {};
+    if (current.timer !== null) patch.timer = null;
+    if (current.group !== 0) patch.group = 0;
+    if (current.acted !== false) patch.acted = false;
+    if (current.action_used !== false) patch.action_used = false;
+    if (current.pending_invitation !== null) patch.pending_invitation = null;
+    if (Object.keys(patch).length > 0) {
+      changes.push(...truth.characters.setVars(cid, patch));
+    }
+    changes.push(...setAppearance(truth, cid, false));
+  }
+  const deadSet = new Set(deadCids);
+  for (const otherCid of cids) {
+    const other = truth.characters.get(otherCid);
+    if (other.pending_invitation !== null && deadSet.has(other.pending_invitation.inviter)) {
+      changes.push(...truth.characters.setVars(otherCid, { pending_invitation: null }));
     }
   }
   return changes;

@@ -19,36 +19,47 @@
  *   scan 字段、setDeclFormula/setTypeDeclFormula 编辑与清空一律拒（纵深：新写入的
  *   binds 含 scan 同口径拒）；
  * - getTemplate 返回编辑后的模板工作副本本体；
- * - 系统声明分支并入：character 根视图 = 系统分支（system 标记 + 全操作禁）+ 作者
- *   子树原序；系统路径写操作全拒且副本不波及；保存载荷不含系统分支；character 根
- *   新增与系统键同名 = 冲突拒绝；作者 formula 可绑系统 number 末端。
+ * - 系统声明并入（系统树形态定权限）：character 根视图 = 框架声明与作者子树深合并
+ *   （同名系统节点只出现一次，作者扩展子节点随后）；系统核心末端只读锁，系统沿途
+ *   容器/数组不可删/改名/改型但可稀疏新增作者分叉（删空后自动回剪空系统壳）；保存
+ *   载荷不含系统末端；character 根新增与系统键同名 = 冲突拒绝；作者 formula 可绑
+ *   系统 number 末端与系统沿途下的作者扩展末端。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   ARRAY_OVERFLOW_POLICIES,
+  HIDDEN_META_KEYS,
   classifyRawDecl,
   createVarDeclModel,
   defaultValueFor,
   formulaHasScan,
   formulaViewOf,
+  isDynamicKeyName,
+  mergeRawDeclChildren,
+  VALUE_ROUTE_DIRECTIONS,
+  VALUE_ROUTE_MODES,
+  VALUE_TYPES,
   type DeclArrayNode,
   type DeclContainerNode,
   type DeclMapNode,
   type DeclTerminalNode,
   type FormulaSpec,
+  type FormulaView,
   type TypeDeclArrayNode,
+  type TypeDeclContainerNode,
   type TypeDeclMapNode,
   type TypeDeclTerminalNode,
   type TypeRootNode,
+  type ValueRouteRule,
   type VarDeclModel,
   type VarDeclNode,
 } from "../web/views/var-decl-model.js";
 
 /** 框架声明键序（= character 根视图呈现序前缀；与服务端 GET /api/framework 同形）。 */
 const SYSTEM_KEYS = [
-  "cid", "name", "gender", "age", "personality", "reaction", "level", "bonus", "omniscience",
-  "location", "initiative", "relations", "long_term_memory",
+  "cid", "name", "reaction", "level", "bonus", "omniscience",
+  "location", "initiative", "relations", "long_term_memory", "tools",
   "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance",
 ];
 
@@ -57,17 +68,15 @@ const FRAMEWORK = {
   character: {
     cid: "string",
     name: "string",
-    gender: "string",
-    age: "string",
-    personality: "string",
     reaction: "number",
     level: { children: { current: "number", upgraded: "number" } },
     bonus: "number",
     omniscience: "number",
-    location: { children: { name: "string", level: "number" } },
+    location: { children: { name: "string" } },
     initiative: { children: { value: { valueType: "number", nullable: true }, group: { valueType: "number", nullable: true } } },
     relations: { array: { children: { cid: "string", name: "string", impression: "string" } } },
     long_term_memory: "string_list",
+    tools: { array: { children: { name: "string", methods: "string_list", list: "string_list" } } },
     acted: "boolean",
     action_used: "boolean",
     group: "number",
@@ -79,12 +88,7 @@ const FRAMEWORK = {
   world: {
     time: {
       children: {
-        y: "number",
-        m: "number",
-        d: "number",
-        h: "number",
-        min: "number",
-        periods: { array: { children: { key: "string", from: "number", to: "number" } } },
+        clock: { valueType: "number", required: true },
       },
     },
   },
@@ -108,8 +112,8 @@ function makeTemplate() {
     character: {
       children: {
         attachtags: "string_list",
-        tags: {
-          valueType: "string_list",
+        has_tag: {
+          valueType: "tag_object_list",
           formula: { op: "union", terms: [{ attach: [] as string[] }, { sys: "cid" }, { sys: "location" }, { sys: "channel" }] },
         },
         mood: "string",
@@ -150,7 +154,7 @@ function makeScanTemplate() {
     character: {
       children: {
         attachtags: "string_list",
-        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
       },
     },
     types: {
@@ -192,7 +196,10 @@ function makeGetBuffsTemplate() {
       },
     },
     character: {
-      children: { attachtags: "string_list", tags: "string_list" },
+      children: {
+        attachtags: "string_list",
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
+      },
     },
     types: {
       item: {
@@ -251,17 +258,19 @@ describe("var-decl-model：视图模型", () => {
     assert.deepEqual(bag.children!.map((n) => [n.key, n.path]), [["count", "bag[*].count"]]);
   });
 
-  it("character 根必需声明保护（attachtags/tags 不可删），formula 出结构化视图", () => {
+  it("character 根必需声明保护（attachtags/has_tag 不可删），formula 出结构化视图", () => {
     const m = modelOf(makeTemplate());
     const view = m.buildRootView("character");
     const attachtags = childAt(view, "attachtags") as DeclTerminalNode;
     assert.equal(attachtags.canDelete, false);
-    const tags = childAt(view, "tags") as DeclTerminalNode;
-    assert.equal(tags.canDelete, false);
-    assert.equal(tags.derived, true);
-    assert.deepEqual(tags.formula, {
+    const hasTag = childAt(view, "has_tag") as DeclTerminalNode;
+    assert.equal(hasTag.canDelete, false);
+    assert.equal(hasTag.valueType, "tag_object_list");
+    assert.equal(hasTag.derived, true);
+    assert.deepEqual(hasTag.formula, {
       kind: "union",
       paths: [],
+      bans: [],
       sys: { cid: true, location: true, channel: true },
       hasAttach: true,
     });
@@ -343,6 +352,7 @@ describe("var-decl-model：结构新增", () => {
     const m = modelOf(makeTemplate());
     assert.throws(() => m.addDecl("world", "", { name: "value", valueType: "number" }), /保留名/);
     assert.throws(() => m.addDecl("world", "", { name: "tags", valueType: "number" }), /保留名/);
+    assert.throws(() => m.addDecl("world", "", { name: "detags", valueType: "number" }), /保留名/);
     assert.throws(() => m.addDecl("world", "", { name: "a.b", valueType: "number" }), /不得包含/);
     assert.throws(() => m.addDecl("world", "", { name: "a[0]", valueType: "number" }), /不得包含/);
     assert.throws(() => m.addDecl("world", "", { name: "hp", valueType: "number" }), /已存在/);
@@ -358,9 +368,11 @@ describe("var-decl-model：结构新增", () => {
     const m = modelOf(t);
     m.addDecl("character", "", { name: "attachtags", valueType: "string_list" });
     assert.equal((t.character.children as any).attachtags, "string_list");
-    m.addDecl("character", "", { name: "tags", valueType: "string_list" });
-    assert.equal((t.character.children as any).tags, "string_list");
-    assert.throws(() => m.addDecl("character", "", { name: "tags", valueType: "string_list" }), /已存在/);
+    m.addDecl("character", "", { name: "has_tag", valueType: "tag_object_list" });
+    assert.equal((t.character.children as any).has_tag, "tag_object_list");
+    assert.throws(() => m.addDecl("character", "", { name: "has_tag", valueType: "tag_object_list" }), /已存在/);
+    // tags 不再是 character 根豁免名：保留名一律拒绝
+    assert.throws(() => m.addDecl("character", "", { name: "tags", valueType: "string_list" }), /保留名/);
   });
 });
 
@@ -391,7 +403,7 @@ describe("var-decl-model：删除声明", () => {
   it("character 根必需声明保护；不可解析拒绝", () => {
     const m = modelOf(makeTemplate());
     assert.throws(() => m.deleteDecl("character", "attachtags"), /不可删/);
-    assert.throws(() => m.deleteDecl("character", "tags"), /不可删/);
+    assert.throws(() => m.deleteDecl("character", "has_tag"), /不可删/);
     assert.throws(() => m.deleteDecl("world", "nosuch"), /不可解析/);
   });
 });
@@ -488,35 +500,205 @@ describe("var-decl-model：formula 声明编辑", () => {
     assert.throws(() => m.setDeclFormula("world", "pool", { op: "union", terms: [{ sys: "cid" }] }), /只允许出现在 character 根/);
     assert.throws(() => m.setDeclFormula("world", "pool", { op: "union", terms: [] }), /terms/);
     assert.throws(
-      () => m.setDeclFormula("character", "tags", { op: "union", terms: [{ sys: "cid" }, { sys: "cid" }] }),
+      () => m.setDeclFormula("character", "has_tag", { op: "union", terms: [{ sys: "cid" }, { sys: "cid" }] }),
       /重复/,
     );
   });
 
-  it("expr：仅 number 末端；binds 须解析到同根 number 末端（数组层经下标段）；标识符合法", () => {
-    const m = modelOf(makeTemplate());
+  it("expr：可挂 number / string / boolean 末端；binds 须解析到同根标量末端（数组层经下标段）；标识符合法", () => {
+    const t = makeTemplate();
+    const m = modelOf(t);
     // 数组元素内末端可作 binds 目标（[*] 通配或精确下标）
     m.setDeclFormula("world", "hp", { expr: "w + 1", binds: { w: "bag[*].count" } });
     m.setDeclFormula("world", "hp", { expr: "w + 1", binds: { w: "bag[0].count" } });
-    assert.throws(() => m.setDeclFormula("world", "loc.name", { expr: "1", binds: {} }), /number 末端/);
+    // string 末端可挂 expr；binds 也可指向同根 string 末端
+    m.setDeclFormula("world", "loc.name", { expr: '"固定"', binds: {} });
+    assert.deepEqual((t.world.children as any).loc.children.name, {
+      valueType: "string",
+      formula: { expr: '"固定"', binds: {} },
+    });
+    m.setDeclFormula("world", "hp", { expr: "x", binds: { x: "loc.name" } });
+    // 列表末端仍拒挂 expr / 拒作 binds 目标
+    assert.throws(() => m.setDeclFormula("world", "pool", { expr: "1", binds: {} }), /number \/ string \/ boolean 末端/);
     assert.throws(() => m.setDeclFormula("world", "hp", { expr: "  ", binds: {} }), /不能为空/);
-    assert.throws(() => m.setDeclFormula("world", "hp", { expr: "x + 1", binds: { x: "loc.name" } }), /number 末端/);
-    assert.throws(() => m.setDeclFormula("world", "hp", { expr: "x + 1", binds: { x: "nosuch" } }), /number 末端/);
+    assert.throws(() => m.setDeclFormula("world", "hp", { expr: "x + 1", binds: { x: "nosuch" } }), /number \/ string \/ boolean 末端/);
+    assert.throws(() => m.setDeclFormula("world", "hp", { expr: "x + 1", binds: { x: "pool" } }), /number \/ string \/ boolean 末端/);
     assert.throws(() => m.setDeclFormula("world", "hp", { expr: "x + 1", binds: { "1x": "hp" } }), /标识符/);
     assert.throws(() => m.setDeclFormula("world", "hp", { wat: true } as never), /formula 须为/);
   });
 
-  it("character 根模板契约保护：attachtags 不得挂 formula；tags 必须保持 union", () => {
+  it("character 根模板契约保护：attachtags / removetags 不得挂 formula；has_tag 必须保持 union", () => {
     const m = modelOf(makeTemplate());
+    m.addDecl("character", "", { name: "removetags", valueType: "string_list" });
     assert.throws(() => m.setDeclFormula("character", "attachtags", { op: "union", terms: [{ attach: [] }] }), /attachtags/);
-    assert.throws(() => m.setDeclFormula("character", "tags", null), /union/);
+    assert.throws(() => m.setDeclFormula("character", "removetags", { op: "union", terms: [{ attach: [] }] }), /removetags/);
+    assert.throws(() => m.setDeclFormula("character", "has_tag", null), /union/);
   });
 
-  it("character 根 tags 维持 union 的合法改写放行（attach + sys 项）", () => {
+  it("character 根 has_tag 维持 union 的合法改写放行（attach + sys 项）", () => {
     const t = makeTemplate();
     const m = modelOf(t);
-    m.setDeclFormula("character", "tags", { op: "union", terms: [{ attach: ["gear"] }, { sys: "cid" }] });
-    assert.deepEqual((t.character.children as any).tags.formula, { op: "union", terms: [{ attach: ["gear"] }, { sys: "cid" }] });
+    m.setDeclFormula("character", "has_tag", { op: "union", terms: [{ attach: ["gear"] }, { sys: "cid" }] });
+    assert.deepEqual((t.character.children as any).has_tag.formula, { op: "union", terms: [{ attach: ["gear"] }, { sys: "cid" }] });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ability_list 类型与 union ban 扣除项
+// ---------------------------------------------------------------------------
+
+/** 能力列表模板：世界/角色/类型三处 ability_list 末端 + 可扣除的列表与容器。 */
+function makeAbilityTemplate() {
+  return {
+    world: {
+      children: {
+        hp: "number",
+        pool: "string_list",
+        abilities: "ability_list",
+        loc: { children: { name: "string", abilities: "ability_list" } },
+        bag: { array: { children: { w: "number" } } },
+      },
+    },
+    character: {
+      children: {
+        attachtags: "string_list",
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+        attachabilities: "ability_list",
+        has_abilities: "ability_list",
+      },
+    },
+    types: {
+      item: {
+        children: {
+          abilities: "ability_list",
+          pool: "string_list",
+          rank: "number",
+          loc: { children: { abilities: "ability_list" } },
+        },
+      },
+    },
+  };
+}
+
+describe("var-decl-model：ability_list 与 union ban", () => {
+  /** union 视图的 ban 路径（非 union = null）。 */
+  function unionBans(formula: FormulaView | null): string[] | null {
+    return formula !== null && formula.kind === "union" ? formula.bans : null;
+  }
+
+  it("VALUE_TYPES / defaultValueFor / classifyRawDecl / addDecl 识别 ability_list", () => {
+    assert.equal(VALUE_TYPES.includes("ability_list"), true);
+    assert.deepEqual(defaultValueFor("ability_list"), []);
+    assert.deepEqual(classifyRawDecl("ability_list"), {
+      kind: "terminal",
+      valueType: "ability_list",
+      formula: undefined,
+      required: false,
+      routing: [],
+    });
+
+    const t = makeAbilityTemplate();
+    const m = modelOf(t);
+    m.addDecl("world", "", { name: "abilities2", valueType: "ability_list" });
+    assert.equal((t.world.children as any).abilities2, "ability_list");
+    const node = childAt(m.buildRootView("world"), "abilities2") as DeclTerminalNode;
+    assert.equal(node.kind, "declTerminal");
+    assert.equal(node.valueType, "ability_list");
+  });
+
+  it("formulaViewOf：union 视图带 bans（路径序接），无 ban 时为空数组", () => {
+    assert.deepEqual(formulaViewOf({ op: "union", terms: [{ attach: ["loc", "bag"] }, { ban: ["abilities"] }, { sys: "cid" }] }), {
+      kind: "union",
+      paths: ["loc", "bag"],
+      bans: ["abilities"],
+      sys: { cid: true, location: false, channel: false },
+      hasAttach: true,
+    });
+    assert.deepEqual(formulaViewOf({ op: "union", terms: [{ attach: [] }] }), {
+      kind: "union",
+      paths: [],
+      bans: [],
+      sys: { cid: false, location: false, channel: false },
+      hasAttach: true,
+    });
+  });
+
+  it("setDeclFormula：ability_list 可挂 union（attach + ban），写入原样保留", () => {
+    const t = makeAbilityTemplate();
+    const m = modelOf(t);
+    m.setDeclFormula("world", "abilities", { op: "union", terms: [{ attach: ["loc"] }, { ban: ["pool"] }] });
+    assert.deepEqual((t.world.children as any).abilities, {
+      valueType: "ability_list",
+      formula: { op: "union", terms: [{ attach: ["loc"] }, { ban: ["pool"] }] },
+    });
+    const node = childAt(m.buildRootView("world"), "abilities") as DeclTerminalNode;
+    assert.equal(node.derived, true);
+    assert.deepEqual(node.formula, {
+      kind: "union",
+      paths: ["loc"],
+      bans: ["pool"],
+      sys: { cid: false, location: false, channel: false },
+      hasAttach: true,
+    });
+
+    // string_list 同样可保留 ban 扣除路径
+    m.setDeclFormula("world", "pool", { op: "union", terms: [{ attach: [] }, { ban: ["abilities"] }] });
+    assert.deepEqual(unionBans((childAt(m.buildRootView("world"), "pool") as DeclTerminalNode).formula), ["abilities"]);
+  });
+
+  it("setDeclFormula：ability_list 拒绝 sys / expr；ban 路径须解析到列表类型末端或容器", () => {
+    const m = modelOf(makeAbilityTemplate());
+    m.setDeclFormula("character", "has_abilities", {
+      op: "union",
+      terms: [{ attach: [] }, { ban: ["attachabilities"] }],
+    });
+
+    const m2 = modelOf(makeAbilityTemplate());
+    assert.throws(
+      () => m2.setDeclFormula("character", "has_abilities", { op: "union", terms: [{ attach: [] }, { sys: "cid" }] }),
+      /只服务对象侧 TAG 池/,
+    );
+    assert.throws(
+      () => m2.setDeclFormula("world", "abilities", { op: "union", terms: [{ attach: [] }, { sys: "cid" }] }),
+      /只允许出现在 character 根/,
+    );
+    assert.throws(() => m2.setDeclFormula("world", "abilities", { expr: "1", binds: {} }), /number \/ string \/ boolean 末端/);
+    assert.throws(() => m2.setDeclFormula("world", "hp", { op: "union", terms: [{ attach: [] }] }), /string_list/);
+
+    m2.setDeclFormula("world", "abilities", { op: "union", terms: [{ attach: [] }, { ban: ["loc"] }] });
+    assert.deepEqual(unionBans((childAt(m2.buildRootView("world"), "abilities") as DeclTerminalNode).formula), ["loc"]);
+    assert.throws(() => m2.setDeclFormula("world", "abilities", { op: "union", terms: [{ ban: ["nosuch"] }] }), /不可解析/);
+    assert.throws(() => m2.setDeclFormula("world", "abilities", { op: "union", terms: [{ ban: [""] }] }), /空路径/);
+    assert.throws(
+      () => m2.setDeclFormula("world", "abilities", { op: "union", terms: [{ ban: ["loc.name"] }] }),
+      /列表类型末端/,
+    );
+    assert.throws(
+      () => m2.setDeclFormula("world", "abilities", { op: "union", terms: [{ attach: ["loc.name"] }] }),
+      /容器\/数组声明/,
+    );
+  });
+
+  it("setTypeDeclFormula：类型内 ability_list 可挂 union + ban，sys 项拒绝", () => {
+    const t = makeAbilityTemplate();
+    const m = modelOf(t);
+    m.setTypeDeclFormula("item", "abilities", { op: "union", terms: [{ attach: [] }, { ban: ["pool"] }] });
+    assert.deepEqual((t.types as any).item.children.abilities, {
+      valueType: "ability_list",
+      formula: { op: "union", terms: [{ attach: [] }, { ban: ["pool"] }] },
+    });
+    const item = m.buildTypesView().children[0] as TypeRootNode;
+    const node = childAt(item, "abilities") as TypeDeclTerminalNode;
+    assert.deepEqual(unionBans(node.formula), ["pool"]);
+
+    assert.throws(
+      () => m.setTypeDeclFormula("item", "abilities", { op: "union", terms: [{ attach: [] }, { sys: "cid" }] }),
+      /sys/,
+    );
+    assert.throws(
+      () => m.setTypeDeclFormula("item", "abilities", { op: "union", terms: [{ ban: ["rank"] }] }),
+      /列表类型末端/,
+    );
   });
 });
 
@@ -543,15 +725,23 @@ describe("var-decl-model：类型内 formula 编辑", () => {
     assert.deepEqual((t.types as any).item.children.count, { valueType: "number" });
   });
 
-  it("binds 可穿越嵌套数组元素解析（与服务端内联口径一致）；跨元素结构末端拒绝", () => {
+  it("binds 可穿越嵌套数组元素解析（与服务端内联口径一致）；列表末端拒绝", () => {
     const t = makeTemplate();
     const m = modelOf(t);
     // parts = {array:{type:part}} 嵌套数组：parts[*].w / parts[0].w 均可解析
     m.setTypeDeclFormula("item", "count", { expr: "w * 2", binds: { w: "parts[*].w" } });
     m.setTypeDeclFormula("item", "count", { expr: "w * 2", binds: { w: "parts[0].w" } });
-    assert.throws(() => m.setTypeDeclFormula("item", "count", { expr: "x + 1", binds: { x: "note" } }), /number 末端/);
-    assert.throws(() => m.setTypeDeclFormula("item", "count", { expr: "x + 1", binds: { x: "nosuch" } }), /number 末端/);
-    assert.throws(() => m.setTypeDeclFormula("item", "note", { expr: "1" }), /number 末端/);
+    // string 末端可挂 expr、string 末端也可作 binds 目标（同一类型根内）
+    m.setTypeDeclFormula("item", "note", { expr: "x", binds: { x: "count" } });
+    assert.deepEqual((t.types as any).item.children.note, {
+      valueType: "string",
+      formula: { expr: "x", binds: { x: "count" } },
+    });
+    m.addTypeField("item", "", { name: "labels", valueType: "string_list" });
+    m.setTypeDeclFormula("item", "count", { expr: "x", binds: { x: "note" } });
+    assert.throws(() => m.setTypeDeclFormula("item", "count", { expr: "x + 1", binds: { x: "nosuch" } }), /number \/ string \/ boolean 末端/);
+    assert.throws(() => m.setTypeDeclFormula("item", "count", { expr: "1", binds: { x: "labels" } }), /number \/ string \/ boolean 末端/);
+    assert.throws(() => m.setTypeDeclFormula("item", "labels", { expr: "1" }), /number \/ string \/ boolean 末端/);
   });
 
   it("union 仅 string_list 末端；attach 路径以类型根为基准解析到容器/数组；sys 项类型内一律拒", () => {
@@ -877,43 +1067,53 @@ describe("var-decl-model：保存载荷", () => {
     const m = modelOf(t);
     m.addDecl("character", "", { name: "mp", valueType: "number" });
     const out = m.getTemplate();
-    assert.deepEqual(Object.keys(out.character.children), ["attachtags", "tags", "mood", "str", "double_str", "gear", "mp"]);
+    assert.deepEqual(Object.keys(out.character.children), ["attachtags", "has_tag", "mood", "str", "double_str", "gear", "mp"]);
     assert.deepEqual(Object.keys(out.world.children), ["hp", "pool", "loc", "bag"]);
   });
 });
 
 // ---------------------------------------------------------------------------
-// 框架声明并入（显示注入：只读呈现，绝不写回）
+// 框架声明并入（系统树形态定权限：末端只读锁 / 沿途路径可扩展）
 // ---------------------------------------------------------------------------
 
 describe("var-decl-model：框架声明并入", () => {
-  it("character 根视图 = 框架声明（system 标记 + 全操作禁）+ 作者子树原序；world 根 = 框架 time + 作者子树", () => {
+  it("character 根视图 = 系统核心末端只读 + 系统沿途容器/数组可扩展；作者子树原序随后", () => {
     const m = modelOf(makeTemplate());
     const view = m.buildRootView("character");
-    assert.deepEqual(view.children.map((n) => n.key), [...SYSTEM_KEYS, "attachtags", "tags", "mood", "str", "double_str", "gear"]);
+    assert.deepEqual(view.children.map((n) => n.key), [...SYSTEM_KEYS, "attachtags", "has_tag", "mood", "str", "double_str", "gear"]);
 
-    // 系统节点：system 标记 + 不可删
+    // 系统核心末端：systemTerminal 标记 + 全部操作禁用
     const name = childAt(view, "name") as DeclTerminalNode;
     assert.equal(name.kind, "declTerminal");
     assert.equal(name.valueType, "string");
     assert.equal(name.system, true);
+    assert.equal(name.systemTerminal, true);
+    assert.equal(name.systemPath, false);
     assert.equal(name.canDelete, false);
+    assert.equal(name.canRename, false);
+    assert.equal(name.canChangeType, false);
+    assert.equal(name.canAddChild, false);
     const timer = childAt(view, "timer") as DeclTerminalNode;
+    assert.equal(timer.systemTerminal, true);
     assert.equal(timer.system, true);
     assert.equal(timer.valueType, "number");
 
-    // 系统容器：子字段递归同禁
+    // 系统沿途容器：自身不可删/改名/改型，但开放新增子节点（普通节点外观）
     const location = childAt(view, "location") as DeclContainerNode;
     assert.equal(location.kind, "declContainer");
-    assert.equal(location.system, true);
+    assert.equal(location.system, false, "system 仅标记系统核心末端");
+    assert.equal(location.systemTerminal, false);
+    assert.equal(location.systemPath, true);
     assert.equal(location.canDelete, false);
-    assert.deepEqual(location.children.map((n) => n.key), ["name", "level"]);
-    for (const c of location.children as DeclTerminalNode[]) {
-      assert.equal(c.system, true);
-      assert.equal(c.canDelete, false);
-    }
+    assert.equal(location.canRename, false);
+    assert.equal(location.canChangeType, false);
+    assert.equal(location.canAddChild, true);
+    assert.deepEqual(location.children.map((n) => n.key), ["name"]);
+    const locationName = location.children[0] as DeclTerminalNode;
+    assert.equal(locationName.systemTerminal, true);
+    assert.equal(locationName.canDelete, false);
 
-    // relations = 框架结构化数组（declArray；元素结构内联，无类型引用）
+    // relations = 框架结构化数组（declArray；元素结构内联）：沿途路径可扩展
     const relations = childAt(view, "relations") as DeclArrayNode;
     assert.equal(relations.kind, "declArray");
     assert.equal(relations.elementType, null);
@@ -922,49 +1122,172 @@ describe("var-decl-model：框架声明并入", () => {
       ["cid", "name", "impression"],
       "框架数组元素结构内联展开（与 /api/framework 的下发形态一致）",
     );
-    assert.equal(relations.system, true);
+    assert.equal(relations.system, false);
+    assert.equal(relations.systemTerminal, false);
+    assert.equal(relations.systemPath, true);
     assert.equal(relations.canDelete, false);
+    assert.equal(relations.canAddChild, true);
+    for (const c of relations.children as DeclTerminalNode[]) {
+      assert.equal(c.systemTerminal, true);
+      assert.equal(c.canDelete, false);
+    }
 
-    // 作者子树不受影响：非 system，必需声明保护不变
+    // 作者子树不受影响：普通作者节点，必需声明保护不变
     const mood = childAt(view, "mood") as DeclTerminalNode;
     assert.equal(mood.system, false);
+    assert.equal(mood.systemTerminal, false);
+    assert.equal(mood.systemPath, false);
     assert.equal(mood.canDelete, true);
-    const tags = childAt(view, "tags") as DeclTerminalNode;
-    assert.equal(tags.system, false);
-    assert.equal(tags.canDelete, false);
+    assert.equal(mood.canRename, true);
+    const hasTag = childAt(view, "has_tag") as DeclTerminalNode;
+    assert.equal(hasTag.system, false);
+    assert.equal(hasTag.canDelete, false);
 
-    // world 根 = 框架 time（system，只读）+ 作者子树
+    // world 根 = 框架 time（系统沿途容器）+ 作者子树
     const wview = m.buildRootView("world");
     assert.deepEqual(wview.children.map((n) => n.key), ["time", "hp", "pool", "loc", "bag"]);
     const time = childAt(wview, "time") as DeclContainerNode;
-    assert.equal(time.system, true);
+    assert.equal(time.systemTerminal, false);
+    assert.equal(time.systemPath, true);
     assert.equal(time.canDelete, false);
-    for (const n of wview.children.slice(1)) assert.equal((n as DeclTerminalNode).system, false);
+    assert.equal(time.canAddChild, true);
+    const timeClock = (childAt({ children: time.children }, "clock") as DeclTerminalNode);
+    assert.equal(timeClock.systemTerminal, true);
+    for (const n of wview.children.slice(1)) {
+      assert.equal((n as DeclTerminalNode).systemTerminal, false);
+      assert.equal((n as DeclTerminalNode).systemPath, false);
+    }
   });
 
-  it("框架声明路径一切写操作抛错，工作副本不被波及", () => {
+  it("系统核心末端禁止 addDecl/deleteDecl/renameDecl/changeDeclType/setDeclFormula，副本不被波及", () => {
     const t = makeTemplate();
     const m = modelOf(t);
     const before = JSON.stringify(t);
-    assert.throws(() => m.addDecl("character", "location", { name: "x", valueType: "number" }), /框架声明/);
-    assert.throws(() => m.addDecl("character", "relations", { name: "x", valueType: "number" }), /框架声明/);
-    assert.throws(() => m.deleteDecl("character", "name"), /框架声明/);
-    assert.throws(() => m.deleteDecl("character", "location.name"), /框架声明/);
-    assert.throws(() => m.deleteDecl("character", "relations[*].name"), /框架声明/);
-    assert.throws(() => m.setDeclFormula("character", "level", { expr: "1", binds: {} }), /框架声明/);
-    assert.throws(() => m.setDeclFormula("character", "timer", null), /框架声明/);
+    assert.throws(() => m.addDecl("character", "cid", { name: "x", valueType: "number" }), /系统核心末端/);
+    assert.throws(() => m.addDecl("character", "location.name", { name: "x", valueType: "number" }), /系统核心末端/);
+    assert.throws(() => m.addDecl("world", "time.clock", { name: "x", valueType: "number" }), /系统核心末端/);
+    assert.throws(() => m.deleteDecl("character", "name"), /系统核心末端/);
+    assert.throws(() => m.deleteDecl("character", "location.name"), /系统核心末端/);
+    assert.throws(() => m.deleteDecl("character", "relations[*].name"), /系统核心末端/);
+    assert.throws(() => m.renameDecl("character", "name", "x"), /系统核心末端/);
+    assert.throws(() => m.renameDecl("character", "cid", "id"), /系统核心末端/);
+    assert.throws(() => m.deleteDecl("world", "time.clock"), /系统核心末端/);
+    assert.throws(() => m.renameDecl("world", "time.clock", "minutes"), /系统核心末端/);
+    assert.throws(() => m.changeDeclType("world", "time.clock", { kind: "terminal", valueType: "string" }), /系统核心末端/);
+    assert.throws(() => m.changeDeclType("character", "timer", { kind: "terminal", valueType: "string" }), /系统核心末端/);
+    assert.throws(() => m.setDeclFormula("character", "level.current", null), /系统核心末端/);
+    assert.throws(() => m.setDeclFormula("character", "timer", null), /系统核心末端/);
     assert.equal(JSON.stringify(t), before);
   });
 
-  it("character 根新增与框架声明键同名 = 冲突拒绝（name/location/timer/…）", () => {
+  it("系统沿途容器/数组：稀疏物化作者分叉，绝不复制系统末端进模板", () => {
+    const t = makeTemplate();
+    const m = modelOf(t);
+    m.addDecl("character", "location", { name: "region", valueType: "string" });
+    assert.deepEqual((t.character.children as any).location, { children: { region: "string" } });
+    m.addDecl("character", "relations[*]", { name: "favor", valueType: "number" });
+    assert.deepEqual((t.character.children as any).relations, { array: { children: { favor: "number" } } });
+    // 系统内联数组也可直接以数组键为容器路径新增元素字段
+    m.addDecl("character", "relations", { name: "trust", valueType: "number" });
+    assert.deepEqual((t.character.children as any).relations, {
+      array: { children: { favor: "number", trust: "number" } },
+    });
+    // 系统沿途容器 level / 系统数组 tools 同口径（稀疏物化）
+    m.addDecl("character", "level", { name: "cap", valueType: "number" });
+    assert.deepEqual((t.character.children as any).level, { children: { cap: "number" } });
+    m.addDecl("character", "tools[*]", { name: "durability", valueType: "number" });
+    assert.deepEqual((t.character.children as any).tools, { array: { children: { durability: "number" } } });
+    m.addDecl("world", "time", { name: "season", valueType: "string" });
+    assert.deepEqual((t.world.children as any).time, { children: { season: "string" } });
+
+    // 系统末端 / 系统子键绝不复制进作者模板（上面逐节点 deepEqual 已钉死：location 只剩 region、relations 只剩 favor、time 只剩 season）
+    assert.deepEqual(Object.keys((t.character.children as any).location.children), ["region"]);
+    assert.deepEqual(Object.keys((t.character.children as any).relations.array.children), ["favor", "trust"]);
+    assert.deepEqual(Object.keys((t.character.children as any).level.children), ["cap"]);
+    assert.deepEqual(Object.keys((t.character.children as any).tools.array.children), ["durability"]);
+    assert.deepEqual(Object.keys((t.world.children as any).time.children), ["season"]);
+
+    // 视图：同名系统节点只出现一次，作者扩展子节点排系统子节点之后
+    const view = m.buildRootView("character");
+    assert.equal(view.children.filter((n) => n.key === "location").length, 1);
+    const location = childAt(view, "location") as DeclContainerNode;
+    assert.deepEqual(location.children.map((n) => n.key), ["name", "region"]);
+    assert.equal((location.children[0] as DeclTerminalNode).systemTerminal, true);
+    assert.equal((location.children[1] as DeclTerminalNode).systemTerminal, false);
+    assert.equal((location.children[1] as DeclTerminalNode).canDelete, true);
+    const relations = childAt(view, "relations") as DeclArrayNode;
+    assert.deepEqual((relations.children ?? []).map((n) => n.key), ["cid", "name", "impression", "favor", "trust"]);
+    const level = childAt(view, "level") as DeclContainerNode;
+    assert.deepEqual(level.children.map((n) => n.key), ["current", "upgraded", "cap"]);
+    const tools = childAt(view, "tools") as DeclArrayNode;
+    assert.deepEqual((tools.children ?? []).map((n) => n.key), ["name", "methods", "list", "durability"]);
+    const wview = m.buildRootView("world");
+    const time = childAt(wview, "time") as DeclContainerNode;
+    assert.deepEqual(time.children.map((n) => n.key).slice(-1), ["season"]);
+    assert.deepEqual(time.children.map((n) => n.key).slice(0, 1), ["clock"]);
+  });
+
+  it("同名系统子键冲突拒绝；系统末端下的新增拒绝", () => {
     const m = modelOf(makeTemplate());
+    assert.throws(() => m.addDecl("character", "location", { name: "name", valueType: "string" }), /同名冲突/);
+    assert.throws(() => m.addDecl("character", "relations[*]", { name: "cid", valueType: "string" }), /同名冲突/);
+    assert.throws(() => m.addDecl("world", "time", { name: "clock", valueType: "number" }), /同名冲突/);
     assert.throws(() => m.addDecl("character", "", { name: "name", valueType: "string" }), /框架声明同名冲突/);
     assert.throws(() => m.addDecl("character", "", { name: "location", kind: "struct" }), /框架声明同名冲突/);
     assert.throws(() => m.addDecl("character", "", { name: "timer", valueType: "number" }), /框架声明同名冲突/);
     assert.throws(() => m.addDecl("character", "", { name: "isPlayer", valueType: "boolean" }), /框架声明同名冲突/);
+    // gender/age/personality/location.level 已移出系统末端：根级作者声明放行
+    m.addDecl("character", "", { name: "gender", valueType: "string" });
+    m.addDecl("character", "", { name: "personality", valueType: "string" });
+    m.addDecl("character", "location", { name: "level", valueType: "number" });
   });
 
-  it("作者 formula 可绑框架 number 末端 / union attach 项可指框架容器或数组（与服务端并入后解析口径一致）", () => {
+  it("删空最后一个作者分叉后自动回剪空系统沿途壳（保持模板稀疏）", () => {
+    const t = makeTemplate();
+    const m = modelOf(t);
+    m.addDecl("character", "location", { name: "region", valueType: "string" });
+    m.deleteDecl("character", "location.region");
+    assert.equal(Object.hasOwn(t.character.children as any, "location"), false, "空容器壳回剪");
+
+    m.addDecl("character", "relations[*]", { name: "favor", valueType: "number" });
+    m.addDecl("character", "relations[*]", { name: "trust", valueType: "number" });
+    m.deleteDecl("character", "relations[*].favor");
+    assert.deepEqual((t.character.children as any).relations, { array: { children: { trust: "number" } } });
+    m.deleteDecl("character", "relations[*].trust");
+    assert.equal(Object.hasOwn(t.character.children as any, "relations"), false, "空内联数组壳回剪");
+
+    // 世界：time 下作者分叉删空后整壳回剪
+    m.addDecl("world", "time", { name: "season", valueType: "string" });
+    m.addDecl("world", "time", { name: "weather", valueType: "string" });
+    m.deleteDecl("world", "time.season");
+    assert.deepEqual((t.world.children as any).time, { children: { weather: "string" } });
+    m.deleteDecl("world", "time.weather");
+    assert.equal(Object.hasOwn(t.world.children as any, "time"), false);
+
+    // 作者自有空容器不受回剪影响（只回剪系统沿途壳）
+    m.addDecl("character", "", { name: "mood_box", kind: "struct" });
+    m.addDecl("character", "mood_box", { name: "note", valueType: "string" });
+    m.deleteDecl("character", "mood_box.note");
+    assert.deepEqual((t.character.children as any).mood_box, { children: {} });
+  });
+
+  it("系统沿途容器/数组自身拒删/改名/改型/键表/数组选项", () => {
+    const t = makeTemplate();
+    const m = modelOf(t);
+    const before = JSON.stringify(t);
+    assert.throws(() => m.deleteDecl("character", "location"), /系统沿途路径/);
+    assert.throws(() => m.deleteDecl("character", "relations"), /系统沿途路径/);
+    assert.throws(() => m.deleteDecl("world", "time"), /系统沿途路径/);
+    assert.throws(() => m.renameDecl("character", "location", "place"), /系统沿途路径/);
+    assert.throws(() => m.renameDecl("character", "relations", "links"), /系统沿途路径/);
+    assert.throws(() => m.changeDeclType("character", "location", { kind: "terminal", valueType: "string" }), /系统沿途路径/);
+    assert.throws(() => m.changeDeclType("character", "relations", { kind: "arrayInline" }), /系统沿途路径/);
+    assert.throws(() => m.updateMapKeys("character", "level", ["a"]), /系统沿途路径/);
+    assert.throws(() => m.setArrayOptions("character", "relations", { maxItems: 2, overflow: "reject" }), /系统沿途路径/);
+    assert.equal(JSON.stringify(t), before);
+  });
+
+  it("作者 formula 可绑系统 number 末端与系统沿途下的作者扩展末端（union attach 可指系统容器/数组）", () => {
     const t = makeTemplate();
     const m = modelOf(t);
     m.setDeclFormula("character", "str", { expr: "lv * 2", binds: { lv: "level.current" } });
@@ -972,10 +1295,67 @@ describe("var-decl-model：框架声明并入", () => {
       valueType: "number",
       formula: { expr: "lv * 2", binds: { lv: "level.current" } },
     });
-    m.setDeclFormula("character", "tags", { op: "union", terms: [{ attach: ["gear", "location", "relations"] }] });
-    assert.deepEqual((t.character.children as any).tags.formula, { op: "union", terms: [{ attach: ["gear", "location", "relations"] }] });
-    // 系统 string 末端不是合法 binds 目标
-    assert.throws(() => m.setDeclFormula("character", "str", { expr: "x + 1", binds: { x: "name" } }), /number 末端/);
+    // 系统沿途容器下的作者扩展末端：可作 binds 目标
+    m.addDecl("character", "location", { name: "danger", valueType: "number" });
+    m.setDeclFormula("character", "str", { expr: "lv + dg", binds: { lv: "level.current", dg: "location.danger" } });
+    assert.deepEqual((t.character.children as any).str.formula, {
+      expr: "lv + dg",
+      binds: { lv: "level.current", dg: "location.danger" },
+    });
+    // world.time 下作者扩展末端同样可绑
+    m.addDecl("world", "time", { name: "season_id", valueType: "number" });
+    m.setDeclFormula("world", "hp", { expr: "sid", binds: { sid: "time.season_id" } });
+    assert.deepEqual((t.world.children as any).hp, {
+      valueType: "number",
+      formula: { expr: "sid", binds: { sid: "time.season_id" } },
+    });
+    m.setDeclFormula("character", "has_tag", { op: "union", terms: [{ attach: ["gear", "location", "relations"] }] });
+    assert.deepEqual((t.character.children as any).has_tag.formula, { op: "union", terms: [{ attach: ["gear", "location", "relations"] }] });
+    // 系统 string / boolean 末端可作为 binds 目标（新增 boolean 末端也可挂 expr）
+    m.setDeclFormula("character", "str", { expr: "x", binds: { x: "name" } });
+    assert.deepEqual((t.character.children as any).str.formula, { expr: "x", binds: { x: "name" } });
+    m.setDeclFormula("character", "str", { expr: "x + 1", binds: { x: "acted" } });
+    m.addDecl("character", "", { name: "is_ready", valueType: "boolean" });
+    m.setDeclFormula("character", "is_ready", { expr: "str > 0 && acted", binds: { str: "str", acted: "acted" } });
+    assert.deepEqual((t.character.children as any).is_ready, {
+      valueType: "boolean",
+      formula: { expr: "str > 0 && acted", binds: { str: "str", acted: "acted" } },
+    });
+  });
+});
+
+describe("var-decl-model：mergeRawDeclChildren 深合并原语", () => {
+  it("系统键序在前、作者新增键原序随后；不 mutate 入参、不复制系统末端", () => {
+    const fw = { a: "number", b: { children: { x: "number" } }, c: { array: { children: { i: "string" } } } };
+    const author = {
+      b: { children: { y: "string" } },
+      c: { array: { children: { j: "number" } }, maxItems: 3, overflow: "reject" },
+      d: "boolean",
+    };
+    const fwCopy = JSON.parse(JSON.stringify(fw));
+    const authorCopy = JSON.parse(JSON.stringify(author));
+    const merged = mergeRawDeclChildren(fw, author) as any;
+    assert.deepEqual(Object.keys(merged), ["a", "b", "c", "d"]);
+    assert.equal(merged.a, "number");
+    assert.deepEqual(merged.b, { children: { x: "number", y: "string" } }, "同名容器递归合并（系统子键在前）");
+    assert.deepEqual(merged.c, {
+      array: { children: { i: "string", j: "number" } },
+      maxItems: 3,
+      overflow: "reject",
+    }, "同名内联数组递归合并并保留作者属性");    assert.equal(merged.d, "boolean");
+    assert.deepEqual(fw, fwCopy, "不 mutate 系统声明");
+    assert.deepEqual(author, authorCopy, "不 mutate 作者声明");
+    assert.notEqual(merged.b, author.b);
+  });
+
+  it("同名系统末端 / 异形声明一律以系统契约为准；不可判别的系统声明按作者声明呈现", () => {
+    const fw = { t: "number", c: { children: {} }, arr: { array: { type: "T" } } };
+    const author = { t: { valueType: "string" }, c: "string", arr: { array: { children: {} } } };
+    const merged = mergeRawDeclChildren(fw, author) as any;
+    assert.equal(merged.t, "number");
+    assert.deepEqual(merged.c, { children: {} });
+    assert.deepEqual(merged.arr, { array: { type: "T" } });
+    assert.deepEqual(mergeRawDeclChildren({}, author), { t: { valueType: "string" }, c: "string", arr: { array: { children: {} } } });
   });
 });
 
@@ -1002,7 +1382,7 @@ function makeMapTemplate() {
     character: {
       children: {
         attachtags: "string_list",
-        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
         stats: { children: { HP: { children: { current: "number", max: "number" } } } },
         vitals: { map: { type: "resource" }, required: true as const },
       },
@@ -1029,6 +1409,7 @@ describe("var-decl-model：map 与 number_list 声明", () => {
       valueType: "number_list",
       formula: undefined,
       required: false,
+      routing: [],
     });
     assert.deepEqual(defaultValueFor("number_list"), []);
     const node = childAt(m.buildRootView("world"), "nums") as DeclTerminalNode;
@@ -1046,6 +1427,7 @@ describe("var-decl-model：map 与 number_list 声明", () => {
       elementChildren,
       keys: null,
       required: false,
+      activeWhen: null,
     });
     assert.deepEqual(classifyRawDecl({ map: { type: "resource", keys: ["A", "B"] } }), {
       kind: "map",
@@ -1053,6 +1435,7 @@ describe("var-decl-model：map 与 number_list 声明", () => {
       elementChildren: undefined,
       keys: ["A", "B"],
       required: false,
+      activeWhen: null,
     });
     assert.equal(classifyRawDecl({ map: {} }), null);
     assert.equal(classifyRawDecl({ map: { type: "resource" }, children: {} }).kind, "map");
@@ -1175,7 +1558,7 @@ describe("var-decl-model：map 与 number_list 声明", () => {
     assert.throws(() => m.updateMapKeys("world", "flags", ["value"]), /动态键名/);
     assert.throws(() => m.updateMapKeys("world", "nums", ["a"]), /不是已声明的键值映射/);
     assert.throws(() => m.updateMapKeys("world", "nosuch", ["a"]), /不是已声明的键值映射/);
-    assert.throws(() => m.updateMapKeys("character", "level", ["a"]), /框架声明/);
+    assert.throws(() => m.updateMapKeys("character", "level", ["a"]), /系统沿途路径/);
   });
 
   it("updateTypeMapKeys：类型内映射键表编辑", () => {
@@ -1203,9 +1586,11 @@ describe("var-decl-model：map 与 number_list 声明", () => {
     assert.throws(() => m.renameDecl("world", "", "x"), /不可解析/);
     assert.throws(() => m.renameDecl("world", "nosuch", "x"), /不可解析/);
     assert.throws(() => m.renameDecl("character", "attachtags", "x"), /必需声明/);
-    assert.throws(() => m.renameDecl("character", "stats", "tags"), /必需声明/);
+    assert.throws(() => m.renameDecl("character", "has_tag", "x"), /必需声明/);
+    assert.throws(() => m.renameDecl("character", "stats", "has_tag"), /必需声明/);
+    assert.throws(() => m.renameDecl("character", "stats", "tags"), /保留名/);
     assert.throws(() => m.renameDecl("character", "stats", "name"), /框架声明/);
-    assert.throws(() => m.renameDecl("character", "name", "x"), /框架声明/);
+    assert.throws(() => m.renameDecl("character", "name", "x"), /系统核心末端/);
     assert.throws(() => m.renameDecl("world", "options", "bag"), /已存在/);
     assert.throws(() => m.renameDecl("world", "options", "a.b"), /不得包含/);
     assert.throws(() => m.renameDecl("world", "options", "value"), /保留名/);
@@ -1270,7 +1655,7 @@ describe("var-decl-model：map 与 number_list 声明", () => {
     );
     assert.throws(
       () => m.changeDeclType("character", "level", { kind: "terminal", valueType: "number" }),
-      /框架声明/,
+      /系统沿途路径/,
     );
     assert.throws(
       () => m.changeDeclType("world", "nosuch", { kind: "terminal", valueType: "number" }),
@@ -1295,36 +1680,43 @@ describe("var-decl-model：map 与 number_list 声明", () => {
     assert.deepEqual(m.inspectDestructiveChange("world", "flags"), {
       hasChildren: true,
       hasFormula: false,
+      hasRouting: false,
       childCount: 2,
     });
     assert.deepEqual(m.inspectDestructiveChange("world", "traits"), {
       hasChildren: false,
       hasFormula: false,
+      hasRouting: false,
       childCount: 0,
     }, "引用类型映射的元素字段在类型区，不计入");
     assert.deepEqual(m.inspectDestructiveChange("world", "calc"), {
       hasChildren: true,
       hasFormula: true,
+      hasRouting: false,
       childCount: 2,
     });
     assert.deepEqual(m.inspectDestructiveChange("world", "calc.dbl"), {
       hasChildren: false,
       hasFormula: true,
+      hasRouting: false,
       childCount: 0,
     });
     assert.deepEqual(m.inspectDestructiveChange("world", "nums"), {
       hasChildren: false,
       hasFormula: false,
+      hasRouting: false,
       childCount: 0,
     });
     assert.deepEqual(m.inspectTypeFieldDestructiveChange("holder", "items"), {
       hasChildren: false,
       hasFormula: false,
+      hasRouting: false,
       childCount: 0,
     });
     assert.deepEqual(m.inspectTypeFieldDestructiveChange("item", "note"), {
       hasChildren: false,
       hasFormula: false,
+      hasRouting: false,
       childCount: 0,
     });
     assert.throws(() => m.inspectDestructiveChange("world", "nosuch"), /不可解析/);
@@ -1387,7 +1779,7 @@ function makePresenceTemplate() {
     character: {
       children: {
         attachtags: "string_list",
-        tags: "string_list",
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
         buffs: { array: { type: "Basket" }, required: true, maxItems: 2, overflow: "reject" },
       },
     },
@@ -1411,6 +1803,7 @@ describe("var-decl-model：required / 分类容量读投影", () => {
       valueType: "number",
       formula: undefined,
       required: false,
+      routing: [],
     });
     assert.equal(classifyRawDecl({ valueType: "string", required: true }).required, true);
     assert.equal(classifyRawDecl({ valueType: "string" }).required, false);
@@ -1464,7 +1857,7 @@ describe("var-decl-model：required / 分类容量读投影", () => {
 
   it("buildTypesView：typeDecl* 带 required，typeDeclArray 带分类与容量", () => {
     const t = makePresenceTemplate();
-    (t.types.Basket.children as any).entries = { array: { children: { value: "number" } }, maxItems: 4, overflow: "evict-oldest" };
+    (t.types.Basket.children as any).entries = { array: { children: { value: "number" } }, maxItems: 4, overflow: "force-oldest" };
     const m = modelOf(t);
     const view = m.buildTypesView();
     const basket = view.children.find((n) => n.key === "Basket") as TypeRootNode;
@@ -1474,7 +1867,7 @@ describe("var-decl-model：required / 分类容量读投影", () => {
     assert.equal(entries.required, false);
     assert.equal(entries.category, false);
     assert.equal(entries.maxItems, 4);
-    assert.equal(entries.overflow, "evict-oldest");
+    assert.equal(entries.overflow, "force-oldest");
     assert.equal((childAt(basket, "inner") as any).required, false);
   });
 });
@@ -1528,7 +1921,7 @@ describe("var-decl-model：存在性编辑（setDeclRequired / setTypeFieldRequi
 
   it("系统节点 / 根节点 / 引用类型元素内 / 不可解析路径一律拒写", () => {
     const m = modelOf(makePresenceTemplate());
-    assert.throws(() => m.setDeclRequired("world", "time.y", true), /框架声明|只读/);
+    assert.throws(() => m.setDeclRequired("world", "time.clock", true), /框架声明|只读/);
     assert.throws(() => m.setDeclRequired("world", "", true), /根节点/);
     assert.throws(() => m.setDeclRequired("world", "bag[*].weight", true), /引用类型数组\/映射元素内/);
     assert.throws(() => m.setDeclRequired("world", "nosuch", true), /不可解析/);
@@ -1560,7 +1953,12 @@ describe("var-decl-model：存在性编辑（setDeclRequired / setTypeFieldRequi
 });
 
 describe("var-decl-model：结构化数组分类与容量（setArrayOptions / setTypeFieldArrayOptions）", () => {
-  it("5 种溢出策略都能落声明，清空时两键同时摘除", () => {
+  it("5 种溢出策略都能落声明，清空时两键同时摘除；旧策略名被拒绝", () => {
+    assert.equal(ARRAY_OVERFLOW_POLICIES.length, 5);
+    assert.deepEqual(
+      [...ARRAY_OVERFLOW_POLICIES],
+      ["force-oldest", "reject", "ask-oldest", "force-choose", "ask-choose"],
+    );
     for (const policy of ARRAY_OVERFLOW_POLICIES) {
       const t = makePresenceTemplate();
       const m = modelOf(t);
@@ -1571,13 +1969,12 @@ describe("var-decl-model：结构化数组分类与容量（setArrayOptions / se
       assert.equal(Object.hasOwn(t.world.children.inbox as any, "maxItems"), false);
       assert.equal(Object.hasOwn(t.world.children.inbox as any, "overflow"), false);
     }
-    assert.deepEqual([...ARRAY_OVERFLOW_POLICIES], [
-      "evict-oldest",
-      "reject",
-      "confirm-evict-oldest",
-      "choose-victim",
-      "choose-replace",
-    ]);
+    const t = makePresenceTemplate();
+    const m = modelOf(t);
+    for (const legacy of ["evict-oldest", "confirm-evict-oldest", "choose-victim", "choose-replace"]) {
+      assert.throws(() => m.setArrayOptions("world", "inbox", { maxItems: 2, overflow: legacy }), /溢出策略/);
+    }
+    assert.equal(Object.hasOwn(t.world.children.inbox as any, "overflow"), false);
   });
 
   it("maxItems 与 overflow 必须成对；maxItems 须正整数；overflow 须合法", () => {
@@ -1598,15 +1995,15 @@ describe("var-decl-model：结构化数组分类与容量（setArrayOptions / se
     const m = modelOf(t);
     m.setArrayOptions("world", "inbox", { category: true });
     assert.equal((t.world.children.inbox as any).category, true);
-    m.setArrayOptions("world", "bag", { category: true, maxItems: 5, overflow: "choose-victim" });
+    m.setArrayOptions("world", "bag", { category: true, maxItems: 5, overflow: "ask-choose" });
     assert.equal((t.world.children.bag as any).category, true);
     assert.equal((t.world.children.bag as any).maxItems, 5);
-    assert.equal((t.world.children.bag as any).overflow, "choose-victim");
+    assert.equal((t.world.children.bag as any).overflow, "ask-choose");
     const view = m.buildRootView("world");
     assert.equal((childAt(view, "inbox") as DeclArrayNode).category, true);
     assert.equal((childAt(view, "bag") as DeclArrayNode).category, true);
     // 取消分类只删 category（编辑器同时回传容量，容量保留）
-    m.setArrayOptions("world", "bag", { category: false, maxItems: 5, overflow: "choose-victim" });
+    m.setArrayOptions("world", "bag", { category: false, maxItems: 5, overflow: "ask-choose" });
     assert.equal(Object.hasOwn(t.world.children.bag as any, "category"), false);
     assert.equal((t.world.children.bag as any).maxItems, 5);
     // 只给 category、不给容量 = 同时清空容量限制
@@ -1644,23 +2041,401 @@ describe("var-decl-model：结构化数组分类与容量（setArrayOptions / se
   it("仅限数组节点；系统路径与引用类型元素内拒写", () => {
     const m = modelOf(makePresenceTemplate());
     assert.throws(() => m.setArrayOptions("world", "hp", { maxItems: 2, overflow: "reject" }), /不是已声明的结构化数组/);
-    assert.throws(() => m.setArrayOptions("world", "time.periods", { maxItems: 2, overflow: "reject" }), /框架声明|只读/);
+    assert.throws(() => m.setArrayOptions("character", "relations", { maxItems: 2, overflow: "reject" }), /系统沿途路径/);
     assert.throws(() => m.setArrayOptions("world", "bag[*]", { maxItems: 2, overflow: "reject" }), /不是已声明的结构化数组/);
   });
 
   it("setTypeFieldArrayOptions：类型内只开放容量，分类明确拒绝", () => {
     const t = makePresenceTemplate();
     const m = modelOf(t);
-    m.setTypeFieldArrayOptions("Basket", "entries", { maxItems: 6, overflow: "choose-replace" });
+    m.setTypeFieldArrayOptions("Basket", "entries", { maxItems: 6, overflow: "ask-choose" });
     assert.deepEqual((t.types.Basket.children as any).entries, {
       array: { children: { value: "number" } },
       maxItems: 6,
-      overflow: "choose-replace",
+      overflow: "ask-choose",
     });
     m.setTypeFieldArrayOptions("Basket", "entries", { maxItems: null, overflow: null });
     assert.deepEqual((t.types.Basket.children as any).entries, { array: { children: { value: "number" } } });
     assert.throws(() => m.setTypeFieldArrayOptions("Basket", "entries", { category: true }), /分类数组不得声明在类型/);
     assert.throws(() => m.setTypeFieldArrayOptions("Basket", "weight", { maxItems: 2, overflow: "reject" }), /不是已声明的结构化数组/);
     assert.throws(() => m.setTypeFieldArrayOptions("Basket", "entries", { maxItems: 2 }), /必须同时提供或同时清空/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 双侧 TAG 类型（内容侧带等级 / 对象侧纯名）
+// ---------------------------------------------------------------------------
+
+describe("var-decl-model：双侧 TAG 列表类型", () => {
+  it("tag_content_list / tag_object_list 为合法末端类型，默认值均为空数组", () => {
+    const t = makeTemplate();
+    const m = modelOf(t);
+    m.addDecl("world", "", { name: "content_pool", valueType: "tag_content_list" });
+    m.addDecl("world", "", { name: "object_pool", valueType: "tag_object_list" });
+    const view = m.buildRootView("world");
+    const content = childAt(view, "content_pool") as DeclTerminalNode;
+    const object = childAt(view, "object_pool") as DeclTerminalNode;
+    assert.equal(content.valueType, "tag_content_list");
+    assert.equal(object.valueType, "tag_object_list");
+    assert.deepEqual(defaultValueFor("tag_content_list"), []);
+    assert.deepEqual(defaultValueFor("tag_object_list"), []);
+  });
+
+  it("union 可挂 string_list 与 tag_object_list 末端；内容侧列表拒挂 union", () => {
+    const t = makeTemplate();
+    const m = modelOf(t);
+    m.addDecl("world", "", { name: "object_pool", valueType: "tag_object_list" });
+    m.addDecl("world", "", { name: "content_pool", valueType: "tag_content_list" });
+    m.setDeclFormula("world", "object_pool", { op: "union", terms: [{ attach: ["loc", "bag"] }] });
+    assert.deepEqual((t.world.children as any).object_pool, {
+      valueType: "tag_object_list",
+      formula: { op: "union", terms: [{ attach: ["loc", "bag"] }] },
+    });
+    assert.throws(
+      () => m.setDeclFormula("world", "content_pool", { op: "union", terms: [{ attach: [] }] }),
+      /string_list \/ tag_object_list/,
+    );
+    assert.throws(() => m.setDeclFormula("world", "content_pool", { expr: "1", binds: {} }), /number \/ string \/ boolean 末端/);
+  });
+
+  it("detags 与 tags 同为容器子键保留名（映射键 / 变量名一律拒绝）", () => {
+    const t = makeTemplate();
+    const m = modelOf(t);
+    (t.world.children as any).table = { map: { children: { on: "boolean" } } };
+    for (const key of ["value", "tags", "detags", "formula"]) {
+      assert.throws(() => m.addDecl("world", "", { name: key, valueType: "number" }), /保留名/);
+      assert.throws(() => m.updateMapKeys("world", "table", [key]), /保留名/);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 数值末端路由规则（routing）
+// ---------------------------------------------------------------------------
+
+describe("var-decl-model：数值末端路由规则（routing）", () => {
+  function makeRoutingTemplate() {
+    return {
+      world: {
+        children: {
+          hp: "number",
+          shield: "number",
+          max_hp: "number",
+          label: "string",
+          derived_hp: { valueType: "number", formula: { expr: "hp * 2", binds: { hp: "hp" } } },
+          stats: {
+            children: {
+              mp: "number",
+              reserve: "number",
+            },
+          },
+          slots: {
+            array: {
+              children: {
+                cur: "number",
+                overflow_pool: "number",
+              },
+            },
+          },
+          bag: { array: { type: "item" } },
+        },
+      },
+      character: {
+        children: {
+          attachtags: "string_list",
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
+          vital: { valueType: "number", required: true },
+          barrier: "number",
+        },
+      },
+      types: {
+        item: {
+          children: {
+            durability: "number",
+            backup: "number",
+            note: "string",
+            nested: { array: { children: { val: "number", cap: "number" } } },
+          },
+        },
+      },
+    };
+  }
+
+  it("常量与视图透出：VALUE_ROUTE_MODES / VALUE_ROUTE_DIRECTIONS、classifyRawDecl 与节点视图", () => {
+    assert.deepEqual(VALUE_ROUTE_MODES, ["intercept", "overflow"]);
+    assert.deepEqual(VALUE_ROUTE_DIRECTIONS, ["increase", "decrease", "both"]);
+
+    const rule: ValueRouteRule = {
+      mode: "intercept",
+      direction: "decrease",
+      target: "shield",
+      threshold: 0,
+      ratio: 1,
+      priority: 10,
+    };
+    const classified = classifyRawDecl({ valueType: "number", routing: [rule] });
+    assert.deepEqual(classified.routing, [rule]);
+
+    const t = makeRoutingTemplate();
+    (t.world.children as any).hp = { valueType: "number", routing: [rule] };
+    const m = modelOf(t);
+    const hp = childAt(m.buildRootView("world"), "hp") as DeclTerminalNode;
+    const shield = childAt(m.buildRootView("world"), "shield") as DeclTerminalNode;
+    assert.deepEqual(hp.routing, [rule]);
+    assert.deepEqual(shield.routing, []);
+
+    // 视图中的数组是浅/深拷贝，外部改写不污染模板
+    hp.routing[0]!.target = "mutated";
+    assert.equal((t.world.children as any).hp.routing[0].target, "shield");
+  });
+
+  it("setDeclRouting：正常写入、简写升级、路径阈值、负数 overflow ratio、清空回简写与 required 保留", () => {
+    const t = makeRoutingTemplate();
+    const m = modelOf(t);
+
+    const rules: ValueRouteRule[] = [
+      { mode: "intercept", direction: "decrease", target: "shield", threshold: 0, ratio: 0.5, priority: 10 },
+      { mode: "overflow", direction: "increase", target: "max_hp", threshold: "max_hp", ratio: -1, priority: 0 },
+    ];
+    m.setDeclRouting("world", "hp", rules);
+    assert.deepEqual((t.world.children as any).hp, {
+      valueType: "number",
+      routing: rules,
+    });
+    assert.deepEqual((childAt(m.buildRootView("world"), "hp") as DeclTerminalNode).routing, rules);
+
+    // 清空后无 formula / required：回退为字符串简写 "number"
+    m.setDeclRouting("world", "hp", []);
+    assert.equal(t.world.children.hp, "number");
+    assert.deepEqual((childAt(m.buildRootView("world"), "hp") as DeclTerminalNode).routing, []);
+
+    // 带 required 的末端：写入后再清空，保留 { valueType: "number", required: true } 不回简写
+    m.setDeclRouting("character", "vital", [{ mode: "intercept", direction: "both", target: "barrier", threshold: 0 }]);
+    assert.deepEqual(t.character.children.vital, {
+      valueType: "number",
+      required: true,
+      routing: [{ mode: "intercept", direction: "both", target: "barrier", threshold: 0 }],
+    });
+    m.setDeclRouting("character", "vital", []);
+    assert.deepEqual(t.character.children.vital, { valueType: "number", required: true });
+
+    // 内联数组元素末端按元素作用域解析自身路径
+    m.setDeclRouting("world", "slots[*].cur", [
+      { mode: "overflow", direction: "increase", target: "overflow_pool", threshold: 100 },
+    ]);
+    assert.deepEqual((t.world.children as any).slots.array.children.cur, {
+      valueType: "number",
+      routing: [{ mode: "overflow", direction: "increase", target: "overflow_pool", threshold: 100 }],
+    });
+  });
+
+  it("setTypeFieldRouting：类型内字段与内联数组字段写入、视图透出与清空回简写", () => {
+    const t = makeRoutingTemplate();
+    const m = modelOf(t);
+
+    const rule: ValueRouteRule = { mode: "overflow", direction: "decrease", target: "backup", threshold: 0 };
+    m.setTypeFieldRouting("item", "durability", [rule]);
+    assert.deepEqual((t.types.item.children as any).durability, { valueType: "number", routing: [rule] });
+
+    const typesView = m.buildTypesView();
+    const item = typesView.children.find((n) => n.key === "item") as TypeRootNode;
+    assert.deepEqual((childAt(item, "durability") as TypeDeclTerminalNode).routing, [rule]);
+
+    m.setTypeFieldRouting("item", "nested[*].val", [
+      { mode: "intercept", direction: "decrease", target: "cap", threshold: 0 },
+    ]);
+    assert.deepEqual((t.types.item.children as any).nested.array.children.val, {
+      valueType: "number",
+      routing: [{ mode: "intercept", direction: "decrease", target: "cap", threshold: 0 }],
+    });
+
+    m.setTypeFieldRouting("item", "durability", []);
+    assert.equal(t.types.item.children.durability, "number");
+  });
+
+  it("拒绝非法类型、从动末端、系统节点、引用类型元素、非法字段、非法 ratio 与自引用", () => {
+    const t = makeRoutingTemplate();
+    const m = modelOf(t);
+    const valid: ValueRouteRule = { mode: "intercept", direction: "decrease", target: "shield", threshold: 0 };
+
+    // 非法类型 / 非末端 / 从动末端 / 系统节点 / 引用类型元素
+    assert.throws(() => m.setDeclRouting("world", "label", [valid]), /number 末端/);
+    assert.throws(() => m.setDeclRouting("world", "stats", [valid]), /不是已声明的末端/);
+    assert.throws(() => m.setDeclRouting("world", "derived_hp", [valid]), /从动末端/);
+    assert.throws(() => m.setDeclRouting("world", "time.clock", [valid]), /系统核心末端/);
+    assert.throws(() => m.setDeclRouting("character", "reaction", [valid]), /系统核心末端/);
+    assert.throws(() => m.setDeclRouting("character", "level", [valid]), /系统沿途路径/);
+    assert.throws(() => m.setDeclRouting("world", "bag[*].durability", [valid]), /类型区/);
+    assert.throws(() => m.setTypeFieldRouting("item", "note", [valid]), /number 末端/);
+
+    // 规则数组与字段合法性
+    assert.throws(() => m.setDeclRouting("world", "hp", null as never), /数组/);
+    assert.throws(() => m.setDeclRouting("world", "hp", [{ ...valid, mode: "bad" as never }]), /mode/);
+    assert.throws(() => m.setDeclRouting("world", "hp", [{ ...valid, direction: "bad" as never }]), /direction/);
+    assert.throws(() => m.setDeclRouting("world", "hp", [{ ...valid, target: "  " }]), /target/);
+    assert.throws(() => m.setDeclRouting("world", "hp", [{ ...valid, target: "slots[*].cur" }]), /\[\*\]/);
+    assert.throws(() => m.setDeclRouting("world", "hp", [{ ...valid, target: "world.shield" }]), /同作用域相对路径/);
+    assert.throws(() => m.setDeclRouting("world", "hp", [{ ...valid, threshold: "" }]), /threshold/);
+    assert.throws(() => m.setDeclRouting("world", "hp", [{ ...valid, threshold: "slots[*].cur" }]), /\[\*\]/);
+    assert.throws(() => m.setDeclRouting("world", "hp", [{ ...valid, threshold: "characters.max_hp" }]), /同作用域相对路径/);
+    assert.throws(() => m.setDeclRouting("world", "hp", [{ ...valid, threshold: Number.NaN }]), /有限数/);
+
+    // ratio 校验：intercept > 0，overflow !== 0（允许负数）
+    assert.throws(() => m.setDeclRouting("world", "hp", [{ ...valid, ratio: 0 }]), /大于 0/);
+    assert.throws(() => m.setDeclRouting("world", "hp", [{ ...valid, ratio: -1 }]), /大于 0/);
+    assert.throws(() => m.setDeclRouting("world", "hp", [{ ...valid, ratio: Number.POSITIVE_INFINITY }]), /有限数/);
+    assert.throws(
+      () => m.setDeclRouting("world", "hp", [{ mode: "overflow", direction: "increase", target: "shield", threshold: 10, ratio: 0 }]),
+      /不得为 0/,
+    );
+    assert.throws(() => m.setDeclRouting("world", "hp", [{ ...valid, priority: Number.NaN }]), /有限数/);
+
+    // 自引用拒绝（根作用域、嵌套容器、内联元素作用域、类型作用域）
+    assert.throws(() => m.setDeclRouting("world", "hp", [{ ...valid, target: "hp" }]), /自身路径/);
+    assert.throws(() => m.setDeclRouting("world", "stats.mp", [{ ...valid, target: "stats.mp" }]), /自身路径/);
+    assert.throws(() => m.setDeclRouting("world", "slots[*].cur", [{ ...valid, target: "cur" }]), /自身路径/);
+    assert.throws(() => m.setTypeFieldRouting("item", "durability", [{ ...valid, target: "durability" }]), /自身路径/);
+  });
+
+  it("切换类型或挂上 formula 自动清除 routing，并在破坏性检查中如实反映", () => {
+    const t = makeRoutingTemplate();
+    const m = modelOf(t);
+    const rule: ValueRouteRule = { mode: "intercept", direction: "decrease", target: "shield", threshold: 0 };
+
+    m.setDeclRouting("world", "hp", [rule]);
+    assert.deepEqual(m.inspectDestructiveChange("world", "hp"), {
+      hasChildren: false,
+      hasFormula: false,
+      hasRouting: true,
+      childCount: 0,
+    });
+
+    // 容器包含挂有 routing 的子字段：破坏性预检同样报 hasRouting: true
+    m.setDeclRouting("world", "stats.mp", [{ mode: "intercept", direction: "decrease", target: "stats.reserve", threshold: 0 }]);
+    assert.equal(m.inspectDestructiveChange("world", "stats").hasRouting, true);
+
+    // changeDeclType 切到同类型 number 时保留 routing；切到非 number 类型时自动清除 routing
+    m.changeDeclType("world", "hp", { kind: "terminal", valueType: "number" });
+    assert.deepEqual((t.world.children as any).hp.routing, [rule]);
+    m.changeDeclType("world", "hp", { kind: "terminal", valueType: "string" });
+    assert.equal(t.world.children.hp, "string");
+
+    // 挂上非法 formula 失败时保留原 routing；挂上合法 formula 时自动清除 routing
+    m.setDeclRouting("world", "shield", [{ mode: "overflow", direction: "increase", target: "max_hp", threshold: 100 }]);
+    assert.throws(() => m.setDeclFormula("world", "shield", { expr: "x", binds: { x: "nosuch" } }), /末端/);
+    assert.equal((t.world.children as any).shield.routing.length, 1);
+
+    m.setDeclFormula("world", "shield", { expr: "max_hp + 1", binds: { max_hp: "max_hp" } });
+    assert.deepEqual((t.world.children as any).shield, {
+      valueType: "number",
+      formula: { expr: "max_hp + 1", binds: { max_hp: "max_hp" } },
+    });
+    assert.equal(Object.hasOwn((t.world.children as any).shield, "routing"), false);
+
+    // 类型内：破坏性预检、changeTypeFieldType 与 setTypeDeclFormula 对称清理 routing
+    m.setTypeFieldRouting("item", "durability", [{ mode: "overflow", direction: "decrease", target: "backup", threshold: 0 }]);
+    assert.equal(m.inspectTypeFieldDestructiveChange("item", "durability").hasRouting, true);
+    m.setTypeDeclFormula("item", "durability", { expr: "backup + 1", binds: { backup: "backup" } });
+    assert.equal(Object.hasOwn((t.types.item.children as any).durability, "routing"), false);
+
+    m.setTypeFieldRouting("item", "backup", [{ mode: "intercept", direction: "decrease", target: "durability", threshold: 0 }]);
+    m.changeTypeFieldType("item", "backup", { kind: "terminal", valueType: "boolean" });
+    assert.equal(t.types.item.children.backup, "boolean");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 隐藏元键保留名与声明级条件激活（active_when）
+// ---------------------------------------------------------------------------
+
+describe("var-decl-model：ref / active_when 保留名与声明级 active_when", () => {
+  it("保留名集合包含 ref 与 active_when（变量名、类型名、类型字段与 map 键一律拒绝）", () => {
+    assert.deepEqual([...HIDDEN_META_KEYS], ["tags", "detags", "ref", "active_when"]);
+    const t: any = {
+      world: { children: { hp: "number", table: { map: { children: { on: "boolean" } } } } },
+      character: { children: { attachtags: "string_list", has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } } } },
+      types: { item: { children: { label: "string" } } },
+    };
+    const m = modelOf(t);
+    for (const key of ["value", "tags", "detags", "formula", "ref", "active_when"]) {
+      assert.equal(isDynamicKeyName(key), false);
+      assert.throws(() => m.addDecl("world", "", { name: key, valueType: "number" }), /保留名/);
+      assert.throws(() => m.renameDecl("world", "hp", key), /保留名/);
+      assert.throws(() => m.addType(key), /保留名/);
+      assert.throws(() => m.addTypeField("item", "", { name: key, valueType: "string" }), /保留名/);
+      assert.throws(() => m.updateMapKeys("world", "table", [key]), /保留名/);
+    }
+  });
+
+  it("容器 / 数组 / 映射声明视图透出 activeWhen（string | null），setDeclActiveWhen / setTypeFieldActiveWhen 读写与清空", () => {
+    const t: any = {
+      world: {
+        children: {
+          hp: "number",
+          box: { children: { x: "number" }, active_when: "hp > 0" },
+          arr: { array: { children: { inner: { children: { k: "string" } } } } },
+          bag: { array: { type: "item" } },
+          dict: { map: { children: { v: "number" } } },
+        },
+      },
+      character: {
+        children: {
+          attachtags: "string_list",
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
+        },
+      },
+      types: {
+        item: {
+          children: {
+            sub: { children: { n: "number" }, active_when: "n > 0" },
+            note: "string",
+          },
+        },
+      },
+    };
+    const m = modelOf(t);
+
+    const wv = m.buildRootView("world");
+    assert.equal((childAt(wv, "box") as DeclContainerNode).activeWhen, "hp > 0");
+    assert.equal((childAt(wv, "arr") as DeclArrayNode).activeWhen, null);
+    assert.equal((childAt(wv, "dict") as DeclMapNode).activeWhen, null);
+
+    const tv = m.buildTypesView();
+    const itemType = tv.children.find((n) => n.key === "item") as TypeRootNode;
+    const subNode = itemType.children.find((n) => n.key === "sub") as TypeDeclContainerNode;
+    assert.equal(subNode.activeWhen, "n > 0");
+
+    // 设置与 trim
+    m.setDeclActiveWhen("world", "arr", "  hp >= 10  ");
+    m.setDeclActiveWhen("world", "arr[*].inner", "hp > 0");
+    m.setDeclActiveWhen("world", "dict", "hp == 0");
+    assert.equal(t.world.children.arr.active_when, "hp >= 10");
+    assert.equal(t.world.children.arr.array.children.inner.active_when, "hp > 0");
+    assert.equal(t.world.children.dict.active_when, "hp == 0");
+    assert.equal((childAt(m.buildRootView("world"), "arr") as DeclArrayNode).activeWhen, "hp >= 10");
+    assert.equal((childAt(m.buildRootView("world"), "dict") as DeclMapNode).activeWhen, "hp == 0");
+
+    // 空串 / 空白 / null 删除键
+    m.setDeclActiveWhen("world", "box", "   ");
+    assert.equal(Object.hasOwn(t.world.children.box, "active_when"), false);
+    assert.equal((childAt(m.buildRootView("world"), "box") as DeclContainerNode).activeWhen, null);
+
+    m.setDeclActiveWhen("world", "dict", null);
+    assert.equal(Object.hasOwn(t.world.children.dict, "active_when"), false);
+
+    // 类型内设置与清空
+    m.setTypeFieldActiveWhen("item", "sub", "n >= 5");
+    assert.equal(t.types.item.children.sub.active_when, "n >= 5");
+    m.setTypeFieldActiveWhen("item", "sub", "");
+    assert.equal(Object.hasOwn(t.types.item.children.sub, "active_when"), false);
+
+    // 系统节点、根节点、引用类型元素与末端节点一律拒绝
+    assert.throws(() => m.setDeclActiveWhen("world", "time", "true"), /系统|只读/);
+    assert.throws(() => m.setDeclActiveWhen("world", "time.clock", "true"), /系统|只读/);
+    assert.throws(() => m.setDeclActiveWhen("world", "", "true"), /根节点/);
+    assert.throws(() => m.setDeclActiveWhen("world", "hp", "true"), /末端节点/);
+    assert.throws(() => m.setDeclActiveWhen("world", "bag[*].sub", "true"), /引用类型/);
+    assert.throws(() => m.setTypeFieldActiveWhen("item", "note", "true"), /末端节点/);
+    assert.throws(() => m.setDeclActiveWhen("world", "box", 123 as any), /字符串/);
   });
 });

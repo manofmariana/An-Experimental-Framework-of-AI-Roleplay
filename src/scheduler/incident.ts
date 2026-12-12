@@ -5,7 +5,8 @@
  * 标定 v1；**公式结构（表达式）与参数的唯一出处均为世界包 incident.json**，
  * 本文件只有求值编排与变量面约定。各公式可用变量（包作者与代码之间的契约）：
  *
- *   d.log_ratio / d.absolute_diff   L_loc（地点 level）/ L_geo（组内 level 几何平均）/ L_avg（算术平均）
+ *   d.log_ratio / d.absolute_diff   L_loc（地点 level；未声明层级 → D = 0）/ L_geo（组内 level
+ *                                   几何平均）/ L_avg（算术平均）
  *   f              D（错位度 = d 公式结果，method 选择算法）
  *   g              T（剩余休眠分钟；T ≤ 0 短路为 0，ln 定义域保护，不求值表达式）
  *   p_hit          f / g（前两公式结果）
@@ -116,9 +117,15 @@ export function compileIncidentConfig(raw: unknown): IncidentConfig {
  * - log_ratio：数量级比值，level 无上限世界观下保持自由度（L̄_geo = 几何平均）；
  * - absolute_diff：绝对差值（L̄_avg = 算术平均）——旧版设计，备用留档。
  * 几何/算术平均在代码内现算（组内聚合不是表达式能力），结果作为 L_geo/L_avg 注入。
+ * 地点未声明层级（location.level 是作者可选扩展）= 无错位基线，D 取 0（纯时长驱动）。
  */
-export function mismatchD(config: IncidentConfig, locationLevel: number, memberLevels: readonly number[]): number {
+export function mismatchD(
+  config: IncidentConfig,
+  locationLevel: number | undefined,
+  memberLevels: readonly number[],
+): number {
   if (memberLevels.length === 0) throw new Error("mismatchD：组内至少一名成员");
+  if (locationLevel === undefined) return 0;
   const scope = {
     L_loc: locationLevel,
     L_geo: Math.exp(memberLevels.reduce((s, l) => s + Math.log(l), 0) / memberLevels.length),
@@ -186,7 +193,8 @@ export interface SleepingGroup {
   key: string;
   cids: string[];
   locationName: string;
-  locationLevel: number;
+  /** 地点层级（作者可选扩展；undefined = 未声明，错位度按 0 中性基线） */
+  locationLevel?: number | undefined;
   memberLevels: number[];
   /** 剩余休眠分钟（组内最小 timer − 时钟；> 0） */
   remainingMinutes: number;
@@ -204,6 +212,7 @@ export interface IncidentHit {
  * 命中评估（常规 GM 步及其正文步结束后的标准动作；incident 步后不评估）：
  * 逐组投 d100 ≤ p·100 即命中（骰子按组 key 字典序消费，确定性）；
  * 多组命中只取 p 最高者（同 p 按 key 字典序）；无命中 → null。
+ * 组地点未声明层级时错位度 D = 0（中性基线，仍按 f(0)/g(T) 求 p）。
  */
 export function evaluateIncident(
   groups: readonly SleepingGroup[],

@@ -308,23 +308,100 @@ describe("deriveNext：分支序全谱（快照字面量 → NextCommand）", ()
 });
 
 describe("phaseOf / expectedGmDurationCids", () => {
-  it("phaseOf 四分支映射", () => {
+  it("phaseOf 五分支映射（含 player_dead）", () => {
     assert.equal(phaseOf({ type: "player", reason: "turn", setup: NO_SETUP }), "await_player");
     assert.equal(phaseOf({ type: "player", reason: "deadlock", setup: NO_SETUP }), "await_player");
+    assert.equal(phaseOf({ type: "player_dead", setup: NO_SETUP }), "player_dead");
     assert.equal(phaseOf({ type: "character", cid: "C1", setup: NO_SETUP }), "await_character");
     assert.equal(phaseOf({ type: "gm", setup: NO_SETUP }), "await_gm");
     assert.equal(phaseOf({ type: "prose", setup: NO_SETUP }), "await_prose");
   });
 
-  it("expectedGmDurationCids：同步组全体成员（含 timer=null 者）∪ 行动者；后台他组不进", () => {
+  it("expectedGmDurationCids：同步组全体成员（含 timer=null 者）∪ 行动者；排除死亡角色", () => {
     const chars = {
       C0: ch({ group: 1 }),
       C1001: ch({ group: 1, timer: null }),
       C1002: ch({ group: 2 }),
       C1003: ch({ group: 0 }),
+      C1004: ch({ group: 1, alive: false }),
     };
     assert.deepEqual(expectedGmDurationCids(chars, ["C0"]), ["C0", "C1001"]);
     assert.deepEqual(expectedGmDurationCids(chars, ["C0", "C1002"]), ["C0", "C1001", "C1002"]);
     assert.deepEqual(expectedGmDurationCids(chars, ["C1003"]), ["C1003"], "单人组行动者：期望集 = 自身");
+    assert.deepEqual(expectedGmDurationCids(chars, ["C1004"]), [], "死者不进 durations 期望集");
+  });
+
+  it("主控死亡分支：全员无 timer 且主控全灭 → player_dead；有存活 NPC timer → 旁观继续", () => {
+    const deadOnly = deriveNext(
+      snap({
+        C0: ch({ isPlayer: true, alive: false, timer: null }),
+        C1001: ch({ isPlayer: false, alive: true, timer: null }),
+      }),
+    );
+    assert.deepEqual(deadOnly, { type: "player_dead", setup: NO_SETUP } satisfies NextCommand);
+
+    const spectator = deriveNext(
+      snap({
+        C0: ch({ isPlayer: true, alive: false, timer: null }),
+        C1001: ch({ isPlayer: false, alive: true, timer: 50 }),
+      }),
+    );
+    assert.equal(spectator.type, "character");
+    if (spectator.type === "character") assert.equal(spectator.cid, "C1001");
+  });
+
+  it("selectFront 与 selectPendingInvitation 跳过死亡角色", () => {
+    const sel = selectFront(
+      {
+        C1001: ch({ timer: 10, group: 1, alive: true }),
+        C1002: ch({ timer: 10, group: 1, alive: false }),
+      },
+      10,
+    )!;
+    assert.deepEqual(sel.front, ["C1001"]);
+
+    const deadInvitee = deriveNext(
+      snap({
+        C1001: ch({ timer: 10, group: 1, acted: false }),
+        C1002: ch({
+          timer: null,
+          alive: false,
+          pendingInvitation: {
+            kind: "contact",
+            contact_seq: 1,
+            inviter: "C1001",
+            tool: "电话",
+            mode: "private",
+            public_cids: [],
+            pre_wake_timer: null,
+            armed: true,
+          },
+        }),
+      }),
+    );
+    assert.equal(deadInvitee.type, "character");
+    if (deadInvitee.type === "character") assert.equal(deadInvitee.invitation, undefined);
+
+    const deadInviter = deriveNext(
+      snap({
+        C1001: ch({ timer: null, alive: false }),
+        C1002: ch({
+          timer: 10,
+          group: 0,
+          pendingInvitation: {
+            kind: "wake",
+            contact_seq: 1,
+            inviter: "C1001",
+            tool: "",
+            mode: null,
+            public_cids: [],
+            pre_wake_timer: null,
+            armed: true,
+          },
+        }),
+      }),
+    );
+    assert.equal(deadInviter.type, "character");
+    if (deadInviter.type === "character") assert.equal(deadInviter.invitation, undefined);
   });
 });

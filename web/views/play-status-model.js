@@ -1,9 +1,10 @@
 /**
- * 游玩页状态派生纯逻辑：顶部状态横幅与流区空态判定。
+ * 游玩页状态派生纯逻辑：顶部状态横幅、主控死亡出口态与流区空态判定。
  *
- * 横幅按严格优先级从会话快照派生（连接态 → 流式在途 → 中断 / 突发事件 / 非玩家回合 →
- * 待答邀请），命中即返回，优先级最高的那条胜出；已连接且就绪（含空会话）返回 null，
- * 由编排层据此隐藏横幅。空态判定消费 runId / history.turns / 流式槽：流式在途一律不算空态。
+ * 横幅按严格优先级从会话快照派生（连接态 → 流式在途 → 中断 / 突发事件 /
+ * 主控阵亡（停机 / 旁观） / 非玩家回合 → 待答邀请），命中即返回，优先级最高的那条胜出；
+ * 已连接且就绪（含空会话）返回 null，由编排层据此隐藏横幅。
+ * 空态判定消费 runId / history.turns / 流式槽：流式在途一律不算空态。
  *
  * 零 DOM 零网络，node:test 可直接 import。
  */
@@ -14,6 +15,10 @@ const CONNECTION_CLOSED = "closed";
 const CONNECTION_CONNECTING = "connecting";
 /** 玩家输入位的流水线相位。 */
 const PHASE_AWAIT_PLAYER = "await_player";
+/** 持续状态计时器/周期结算过渡相位。 */
+const PHASE_AWAIT_STATUS = "await_status";
+/** 全员无可用角色且主控已死亡的流水线终态相位。 */
+const PHASE_PLAYER_DEAD = "player_dead";
 
 /** 待答唤醒请求的提示文案。 */
 const INVITATION_WAKE_TEXT = "有待应答的唤醒请求，请在下方面板选择接受或拒绝";
@@ -65,6 +70,23 @@ export function derivePlayBanner(state) {
   if (pipeline.pending_incident === true) {
     return { kind: "incident", tone: "warning", message: "突发事件判定中，请点击「继续」结算" };
   }
+  if (pipeline.phase === PHASE_PLAYER_DEAD) {
+    return {
+      kind: "player_dead",
+      tone: "error",
+      message: "主控角色已阵亡，世界推进已停止：可回溯到死亡前，或返回会话列表结束本局",
+    };
+  }
+  if (pipeline.playerAlive === false) {
+    return {
+      kind: "player_dead_spectate",
+      tone: "warning",
+      message: "主控角色已阵亡（旁观模式）：可点击「继续」旁观世界推进、回溯到死亡前或结束本局",
+    };
+  }
+  if (pipeline.phase === PHASE_AWAIT_STATUS) {
+    return { kind: "await_status", tone: "info", message: "正在结算持续状态…" };
+  }
   if (typeof pipeline.phase === "string" && pipeline.phase !== PHASE_AWAIT_PLAYER) {
     return { kind: "pending", tone: "info", message: "世界推进暂停中，可点击「继续」或回滚" };
   }
@@ -76,6 +98,24 @@ export function derivePlayBanner(state) {
     };
   }
   return null;
+}
+
+/**
+ * 主控死亡出口状态：供游玩页与单测统一消费，区分停机终态与旁观模式。
+ * @param {object|null|undefined} state 会话 store 快照
+ * @returns {{dead: boolean, halted: boolean, canSpectate: boolean, rollbackSeq: number|null}}
+ */
+export function derivePlayerDeathState(state) {
+  const pipeline = state?.pipeline ?? null;
+  const dead =
+    state?.runId !== null &&
+    state?.runId !== undefined &&
+    (pipeline?.phase === PHASE_PLAYER_DEAD || pipeline?.playerAlive === false);
+  const halted = pipeline?.phase === PHASE_PLAYER_DEAD;
+  const canSpectate = dead && !halted;
+  const seq = pipeline?.seq;
+  const rollbackSeq = typeof seq === "number" && Number.isFinite(seq) && seq > 1 ? seq - 1 : null;
+  return { dead, halted, canSpectate, rollbackSeq };
 }
 
 /**

@@ -1,9 +1,13 @@
 /**
  * 变量结构思维导图画布 DOM 层（el 注入，import 期零副作用，零 innerHTML）。
  *
- * 顶栏：三视图分段切换（世界变量 / 角色模板 / 自定义类型）+ 模式提示；搜索框（回车跳到
- * 下一个命中并居中）+ 系统字段开关；右侧缩放（−/百分比/+）、适应画布、自动整理、展开
- * 全部、折叠二级、未保存徽标与主保存按钮。
+ * 顶栏：三视图分段切换（世界变量 / 角色模板 / 自定义类型）+ 模式提示 + 搜索框（回车跳到
+ * 下一个命中并居中）；右侧缩放（−/百分比/+）、适应画布、自动整理、展开
+ * 全部、折叠二级、撤销 / 重做、未保存徽标与主保存按钮（无未保存修改时置灰）。系统末端与
+ * 系统沿途节点始终完整显示，不提供隐藏开关。
+ *
+ * 键盘：Esc 收起浮层；画布可见且焦点不在文本输入时 Ctrl/Meta+Z 撤销、Ctrl/Meta+Y 或
+ * Ctrl+Shift+Z 重做（文本输入内保持浏览器原生撤销）。
  *
  * 主体：点阵舞台（.vc-stage）全幅铺满，内部一层变换视口（.vc-viewport，translate +
  * scale）——底层 SVG 贝塞尔连线（父右中点 → 子左中点），上层节点卡片（按 nodeTone 落
@@ -21,8 +25,8 @@
  * 无 SVG 命名空间的环境（极简 DOM 桩）自动退化为普通 el 节点构造，单测零报错。
  */
 
-import { createButton, createInput, createSegmented, createSelect, createSwitch } from "../ui/index.js";
-import { ARRAY_OVERFLOW_POLICIES } from "./var-decl-model.js";
+import { createButton, createInput, createSegmented, createSelect } from "../ui/index.js";
+import { ARRAY_OVERFLOW_POLICIES, VALUE_ROUTE_DIRECTIONS, VALUE_ROUTE_MODES } from "./var-decl-model.js";
 import { CANVAS_VIEWS, NODE_TONES, NODE_TONE_LABELS } from "./var-canvas-model.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -42,6 +46,9 @@ const ARRAY_ELEMENT_OPTIONS = [
   { value: "number", label: "数值" },
   { value: "string", label: "字符串" },
   { value: "tag", label: "TAG（带等级）" },
+  { value: "tag_content", label: "TAG（内容）" },
+  { value: "tag_object", label: "TAG（对象）" },
+  { value: "ability", label: "行动能力" },
   { value: "type", label: "引用类型" },
   { value: "inline", label: "内联结构" },
 ];
@@ -52,25 +59,58 @@ const MAP_ELEMENT_OPTIONS = [
 
 /** 数组容量溢出策略中文标签（值封闭集与声明模型 ARRAY_OVERFLOW_POLICIES 同序）。 */
 const OVERFLOW_LABELS = {
-  "evict-oldest": "淘汰最旧",
-  reject: "拒绝插入",
-  "confirm-evict-oldest": "确认淘汰最旧",
-  "choose-victim": "选择剔除",
-  "choose-replace": "选择替换",
+  "force-oldest": "强制插入·淘汰最旧",
+  reject: "禁止插入",
+  "ask-oldest": "可选插入·淘汰最旧",
+  "force-choose": "强制插入·自选淘汰",
+  "ask-choose": "可选插入·自选淘汰",
 };
 const OVERFLOW_OPTIONS = ARRAY_OVERFLOW_POLICIES.map((value) => ({ value, label: OVERFLOW_LABELS[value] ?? value }));
 
 /** 含 scan 绑定的公式只读保护提示。 */
 const SCAN_READONLY_MSG = "含数值规则扫描绑定的公式请在 JSON 中直接编辑";
 
-/** TAG 等级候选（1-7）。 */
-const TAG_LEVEL_OPTIONS = [1, 2, 3, 4, 5, 6, 7].map((level) => ({ value: String(level), label: `Lv${level}` }));
+const ROUTE_MODE_OPTIONS = VALUE_ROUTE_MODES.map((value) => ({
+  value,
+  label: value === "intercept" ? "前置拦截 (intercept)" : "阈值溢出 (overflow)",
+}));
+const ROUTE_DIRECTION_OPTIONS = VALUE_ROUTE_DIRECTIONS.map((value) => ({
+  value,
+  label: value === "increase" ? "增量 (increase)" : value === "decrease" ? "减量 (decrease)" : "双向 (both)",
+}));
+const NUMBER_LITERAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 
-/** 公式种类候选（number = 无 / 数值表达式 / buff 汇总；string_list = 无 / union；其余 valueType 沿用通用三项保底）。 */
-const FORMULA_MODE_OPTIONS = [
+function parseRouteThreshold(text) {
+  const trimmed = String(text ?? "").trim();
+  if (trimmed === "") throw new Error("阈值不能为空");
+  if (NUMBER_LITERAL_RE.test(trimmed)) {
+    const n = Number(trimmed);
+    if (!Number.isFinite(n)) throw new Error("阈值数字无效");
+    return n;
+  }
+  return trimmed;
+}
+
+function parseRouteOptionalNumber(text, label) {
+  const trimmed = String(text ?? "").trim();
+  if (trimmed === "") return undefined;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) throw new Error(`${label} 须为有限数字`);
+  return n;
+}
+
+/** TAG 等级候选（1-19；20 级为系统全知强制独占层，不可挂载）。 */
+const TAG_LEVEL_OPTIONS = Array.from({ length: 19 }, (_, index) => {
+  const level = index + 1;
+  return { value: String(level), label: `Lv${level}` };
+});
+
+/** 公式种类候选（number = 无 / 表达式 / buff 汇总；string/boolean = 无 / 表达式；
+ *  string_list / tag_object_list / ability_list = 无 / union；其余列表类型只能无公式）。 */
+const FORMULA_MODE_OPTIONS_NONE = [{ value: "none", label: "无（普通末端）" }];
+const FORMULA_MODE_OPTIONS_SCALAR = [
   { value: "none", label: "无（普通末端）" },
   { value: "expr", label: "expr 表达式" },
-  { value: "union", label: "union 算子" },
 ];
 const FORMULA_MODE_OPTIONS_NUMBER = [
   { value: "none", label: "无（普通末端）" },
@@ -167,6 +207,8 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
   let dragScope = null;
   /** 刚刚发生过拖拽位移：吞掉紧随其后的 click（拖节点不应展开浮层）。 */
   let suppressClick = false;
+  /** 保存请求在途（期间保存按钮保持禁用，重复点击直接返回）。 */
+  let saving = false;
 
   // ---- 顶栏 -----------------------------------------------------------------
 
@@ -214,17 +256,7 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     event.preventDefault?.();
     jumpToNextMatch();
   };
-  const systemSwitch = createSwitch({
-    el,
-    checked: model.isShowSystem(),
-    label: "系统字段",
-    ariaLabel: "显示框架系统字段（只读）",
-    onChange: (checked) => {
-      model.setShowSystem(checked);
-    },
-  });
-  systemSwitch.root.classList.add("vc-system-toggle");
-  toolbarMid.append(searchInput, systemSwitch.root);
+  toolbarMid.append(searchInput);
 
   const zoomLabel = el("button", "vc-zoom-label", "100%");
   zoomLabel.type = "button";
@@ -287,10 +319,45 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     onClick: () => model.collapseSecondLevel(),
   });
   collapseBtn.classList.add("vc-collapse-second");
+  const undoBtn = createButton({
+    el,
+    label: "撤销",
+    variant: "ghost",
+    size: "sm",
+    title: "撤销 (Ctrl+Z)",
+    ariaLabel: "撤销",
+    onClick: () => {
+      model.undo();
+    },
+  });
+  undoBtn.classList.add("vc-undo");
+  const redoBtn = createButton({
+    el,
+    label: "重做",
+    variant: "ghost",
+    size: "sm",
+    title: "重做 (Ctrl+Y)",
+    ariaLabel: "重做",
+    onClick: () => {
+      model.redo();
+    },
+  });
+  redoBtn.classList.add("vc-redo");
   const dirtyBadge = el("span", "vc-dirty", "未保存");
   dirtyBadge.setAttribute("role", "status");
   dirtyBadge.hidden = true;
-  toolbarRight.append(zoomOutBtn, zoomLabel, zoomInBtn, fitBtn, autoBtn, expandBtn, collapseBtn, dirtyBadge);
+  toolbarRight.append(
+    zoomOutBtn,
+    zoomLabel,
+    zoomInBtn,
+    fitBtn,
+    autoBtn,
+    expandBtn,
+    collapseBtn,
+    undoBtn,
+    redoBtn,
+    dirtyBadge,
+  );
 
   const saveBtn =
     typeof onSave === "function"
@@ -560,11 +627,21 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     const head = el("div", "vc-node-head");
     head.appendChild(el("span", "vc-node-key", node.label === "" ? node.key : node.label));
     head.appendChild(el("span", "vc-node-type", node.typeLabel));
-    if (node.system) head.appendChild(el("span", "vc-node-badge vc-node-badge--system", "系统"));
+    if (node.systemTerminal) head.appendChild(el("span", "vc-node-badge vc-node-badge--system", "系统核心"));
     if (node.derived) head.appendChild(el("span", "vc-node-badge vc-node-badge--derived", "ƒ"));
+    if (
+      !node.systemTerminal &&
+      !node.derived &&
+      node.valueType === "number" &&
+      Array.isArray(node.routing) &&
+      node.routing.length > 0
+    ) {
+      head.appendChild(el("span", "vc-node-badge vc-node-badge--routing", `路由×${node.routing.length}`));
+    }
     card.appendChild(head);
 
     if (node.formulaText !== "") card.appendChild(el("div", "vc-node-formula", node.formulaText));
+    if (node.routingText !== "") card.appendChild(el("div", "vc-node-routing", node.routingText));
     if (node.mapElementKind !== null) card.appendChild(keysRow(node));
     if (node.arrayCategory === true || node.arrayMaxItems !== null) card.appendChild(arrayMetaRow(node));
 
@@ -573,6 +650,17 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       for (const entry of node.tags) {
         const chip = el("span", "vc-node-tag");
         chip.appendChild(el("span", "vc-node-tag-name", entryLabel(entry)));
+        chip.appendChild(el("span", "vc-node-tag-level", `Lv${entry.level}`));
+        row.appendChild(chip);
+      }
+      card.appendChild(row);
+    }
+
+    if (node.detags.length > 0) {
+      const row = el("div", "vc-node-tags vc-node-detags");
+      for (const entry of node.detags) {
+        const chip = el("span", "vc-node-tag vc-node-tag--detag");
+        chip.appendChild(el("span", "vc-node-tag-name", `−${entryLabel(entry)}`));
         chip.appendChild(el("span", "vc-node-tag-level", `Lv${entry.level}`));
         row.appendChild(chip);
       }
@@ -771,11 +859,52 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
   stage.addEventListener("mousedown", startPan);
   stage.addEventListener("wheel", onWheel);
 
-  /** Esc 收起浮层（有 document 时全局监听，否则挂在舞台上）。 */
+  /** 画布是否可见：自身或任一祖先带 hidden 即视为不可见（极简 DOM 桩无 parentElement 时按可见）。 */
+  function isEditorVisible() {
+    let cur = root;
+    while (cur !== null && cur !== undefined) {
+      if (cur.hidden === true) return false;
+      cur = cur.parentElement ?? null;
+    }
+    return true;
+  }
+
+  /** 非文本类 input 类型（焦点在这些控件上时快捷键照常生效）。 */
+  const NON_TEXT_INPUT_TYPES = new Set(["checkbox", "radio", "button", "submit", "reset", "range", "color", "file"]);
+
+  /** 事件目标是否可编辑文本输入（文本撤销 / 重做交还浏览器原生行为）。 */
+  function isTextEditingTarget(target) {
+    if (target === null || typeof target !== "object") return false;
+    if (target.isContentEditable === true) return true;
+    const tag =
+      typeof target.tagName === "string" ? target.tagName.toUpperCase() : typeof target.tag === "string" ? target.tag.toUpperCase() : "";
+    if (tag === "TEXTAREA") return true;
+    if (tag === "INPUT") {
+      const type = typeof target.type === "string" ? target.type.toLowerCase() : "";
+      return !NON_TEXT_INPUT_TYPES.has(type);
+    }
+    return false;
+  }
+
+  /** Esc 收起浮层；可见态下 Ctrl/Meta+Z 撤销、Ctrl/Meta+Y（或 Ctrl+Shift+Z）重做。 */
   function onKeyDown(event) {
-    if (event?.key !== "Escape") return;
-    if (!popoverOpen) return;
-    closePopover();
+    if (event?.key === "Escape") {
+      if (popoverOpen) closePopover();
+      return;
+    }
+    if (!isEditorVisible()) return;
+    if (event?.altKey === true) return;
+    if (event?.ctrlKey !== true && event?.metaKey !== true) return;
+    const key = typeof event?.key === "string" ? event.key.toLowerCase() : "";
+    const shift = event?.shiftKey === true;
+    const wantsUndo = key === "z" && !shift;
+    const wantsRedo = (key === "y" && !shift) || (key === "z" && shift);
+    if (!wantsUndo && !wantsRedo) return;
+    // 焦点在文本输入里时不拦截：让浏览器原生文本撤销继续工作
+    if (isTextEditingTarget(event?.target) || isTextEditingTarget(docScope()?.activeElement)) return;
+    event.preventDefault?.();
+    if (wantsUndo) model.undo();
+    else model.redo();
   }
   const keyScope = docScope() ?? stage;
   keyScope.addEventListener?.("keydown", onKeyDown);
@@ -974,7 +1103,16 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       row.append(input, btn);
       sec.appendChild(row);
     } else {
-      sec.appendChild(el("div", "vc-pop-note", "该节点名称固定（框架保留），不可重命名。"));
+      // 系统核心末端与系统沿途路径都不开放改名：前者是核心契约，后者仍可新增子节点
+      sec.appendChild(
+        el(
+          "div",
+          "vc-pop-note",
+          node.systemPath
+            ? "系统沿途路径名称固定（不可删/改名/改型），可在其下新增子节点。"
+            : "该节点名称固定（框架保留），不可重命名。",
+        ),
+      );
     }
 
     if (node.canChangeType) {
@@ -1037,7 +1175,8 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       sec.appendChild(applyRow);
     }
 
-    if (node.mapElementKind !== null) sec.appendChild(renderMapKeys(node, err));
+    // 系统沿途映射的封闭键表由代码持有，不开放编辑
+    if (node.mapElementKind !== null && node.canChangeType) sec.appendChild(renderMapKeys(node, err));
 
     if (node.jumpType !== null) {
       const jump = createButton({
@@ -1278,9 +1417,13 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     const modeOptions =
       node.valueType === "number"
         ? FORMULA_MODE_OPTIONS_NUMBER
-        : node.valueType === "string_list"
+        : node.valueType === "string_list" ||
+            node.valueType === "tag_object_list" ||
+            node.valueType === "ability_list"
           ? FORMULA_MODE_OPTIONS_STRING_LIST
-          : FORMULA_MODE_OPTIONS;
+          : node.valueType === "string" || node.valueType === "boolean"
+            ? FORMULA_MODE_OPTIONS_SCALAR
+            : FORMULA_MODE_OPTIONS_NONE;
     const modeSelect = createSelect({
       el,
       options: modeOptions,
@@ -1323,6 +1466,18 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     if (formula !== null && formula.kind === "union") attachArea.value = formula.paths.join("\n");
     attachArea.classList.add("vc-formula-attach");
     unionRow.appendChild(attachArea);
+
+    const banRow = el("div", "vc-pop-row");
+    const banArea = createInput({
+      el,
+      type: "textarea",
+      rows: 2,
+      placeholder: "ban 扣除路径（每行一个，可空）",
+      ariaLabel: "union ban 扣除路径（每行一个）",
+    });
+    if (formula !== null && formula.kind === "union") banArea.value = (formula.bans ?? []).join("\n");
+    banArea.classList.add("vc-formula-ban");
+    banRow.appendChild(banArea);
 
     const sysRow = el("div", "vc-pop-row");
     const sysCid = checkRow("get_cid()", formula !== null && formula.kind === "union" && formula.sys.cid, "union 含系统字段 cid");
@@ -1395,9 +1550,16 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
             const terms = [
               { attach: String(attachArea.value ?? "").split("\n").map((item) => item.trim()).filter((item) => item !== "") },
             ];
-            if (sysCid.box.checked) terms.push({ sys: "cid" });
-            if (sysLocation.box.checked) terms.push({ sys: "location" });
-            if (sysChannel.box.checked) terms.push({ sys: "channel" });
+            const bans = String(banArea.value ?? "")
+              .split("\n")
+              .map((item) => item.trim())
+              .filter((item) => item !== "");
+            if (bans.length > 0) terms.push({ ban: bans });
+            if (node.valueType !== "ability_list") {
+              if (sysCid.box.checked) terms.push({ sys: "cid" });
+              if (sysLocation.box.checked) terms.push({ sys: "location" });
+              if (sysChannel.box.checked) terms.push({ sys: "channel" });
+            }
             spec = { op: "union", terms };
           } else if (modeSelect.value === "get_buffs") {
             const sources = [];
@@ -1441,56 +1603,270 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       exprRow.hidden = mode !== "expr";
       bindsRow.hidden = mode !== "expr";
       unionRow.hidden = mode !== "union";
-      sysRow.hidden = mode !== "union";
+      banRow.hidden = mode !== "union";
+      sysRow.hidden = mode !== "union" || node.valueType === "ability_list";
       buffsPanel.hidden = mode !== "get_buffs";
     }
     paint();
 
-    sec.append(exprRow, bindsRow, unionRow, sysRow, buffsPanel, applyBtn, err);
+    sec.append(exprRow, bindsRow, unionRow, banRow, sysRow, buffsPanel, applyBtn, err);
     return sec;
   }
 
-  /** 区块 3：TAG 附加（条目胶囊 + 行内添加；数组与字典均整型挂载）。 */
+  /** 区块 2c：可写 number 末端的数值路由规则（intercept / overflow）。 */
+  function renderRoutingSection(node) {
+    const sec = section("数值路由");
+    const err = errorRow();
+    const existing = Array.isArray(node.routing) ? node.routing : [];
+    const drafts = existing.map((rule) => ({
+      mode: VALUE_ROUTE_MODES.includes(rule.mode) ? rule.mode : "intercept",
+      direction: VALUE_ROUTE_DIRECTIONS.includes(rule.direction) ? rule.direction : "both",
+      target: typeof rule.target === "string" ? rule.target : "",
+      thresholdText: rule.threshold === undefined || rule.threshold === null ? "0" : String(rule.threshold),
+      ratioText: rule.ratio === undefined || rule.ratio === null ? "" : String(rule.ratio),
+      priorityText: rule.priority === undefined || rule.priority === null ? "" : String(rule.priority),
+    }));
+
+    const summaryNote = el(
+      "div",
+      "vc-pop-note vc-routing-summary",
+      existing.length > 0 ? `已配置 ${existing.length} 条路由规则` : "未配置数值路由（可添加前置拦截或阈值溢出规则）",
+    );
+    sec.appendChild(summaryNote);
+
+    const listEl = el("div", "vc-routing-list");
+    let rowRefs = [];
+
+    function syncDraftsFromRefs() {
+      for (const ref of rowRefs) {
+        ref.draft.mode = String(ref.modeSelect.value ?? "intercept");
+        ref.draft.direction = String(ref.dirSelect.value ?? "both");
+        ref.draft.target = String(ref.targetInput.value ?? "");
+        ref.draft.thresholdText = String(ref.thresholdInput.value ?? "");
+        ref.draft.ratioText = String(ref.ratioInput.value ?? "");
+        ref.draft.priorityText = String(ref.priorityInput.value ?? "");
+      }
+    }
+
+    function paintList() {
+      listEl.textContent = "";
+      rowRefs = [];
+      drafts.forEach((draft, idx) => {
+        const item = el("div", "vc-routing-item");
+        const topRow = el("div", "vc-pop-row");
+        const modeSelect = createSelect({
+          el,
+          options: ROUTE_MODE_OPTIONS,
+          value: draft.mode,
+          ariaLabel: "路由模式",
+          onChange: (value) => {
+            draft.mode = value;
+          },
+        });
+        modeSelect.classList.add("vc-routing-mode");
+        const dirSelect = createSelect({
+          el,
+          options: ROUTE_DIRECTION_OPTIONS,
+          value: draft.direction,
+          ariaLabel: "路由方向",
+          onChange: (value) => {
+            draft.direction = value;
+          },
+        });
+        dirSelect.classList.add("vc-routing-direction");
+        const rmBtn = el("button", "vc-routing-remove", "×");
+        rmBtn.type = "button";
+        rmBtn.title = "删除该条规则";
+        rmBtn.setAttribute("aria-label", "删除该条规则");
+        rmBtn.onclick = () => {
+          syncDraftsFromRefs();
+          drafts.splice(idx, 1);
+          paintList();
+          positionPopover(model.getViewport());
+        };
+        topRow.append(modeSelect, dirSelect, rmBtn);
+
+        const pathRow = el("div", "vc-pop-row");
+        const targetInput = createInput({
+          el,
+          placeholder: "目标路径（同作用域相对路径）",
+          ariaLabel: "路由目标路径",
+          value: draft.target,
+          onChange: (value) => {
+            draft.target = value;
+          },
+        });
+        targetInput.classList.add("vc-routing-target");
+        const thresholdInput = createInput({
+          el,
+          placeholder: "阈值（数字或相对路径）",
+          ariaLabel: "路由阈值",
+          value: draft.thresholdText,
+          onChange: (value) => {
+            draft.thresholdText = value;
+          },
+        });
+        thresholdInput.classList.add("vc-routing-threshold");
+        pathRow.append(targetInput, thresholdInput);
+
+        const numRow = el("div", "vc-pop-row");
+        const ratioInput = createInput({
+          el,
+          type: "number",
+          step: "any",
+          placeholder: "换算比（可选，默认 1）",
+          ariaLabel: "换算比",
+          value: draft.ratioText,
+          onChange: (value) => {
+            draft.ratioText = value;
+          },
+        });
+        ratioInput.classList.add("vc-routing-ratio");
+        const priorityInput = createInput({
+          el,
+          type: "number",
+          step: "any",
+          placeholder: "优先级（可选，默认 0）",
+          ariaLabel: "优先级",
+          value: draft.priorityText,
+          onChange: (value) => {
+            draft.priorityText = value;
+          },
+        });
+        priorityInput.classList.add("vc-routing-priority");
+        numRow.append(ratioInput, priorityInput);
+
+        item.append(topRow, pathRow, numRow);
+        listEl.appendChild(item);
+        rowRefs.push({ draft, modeSelect, dirSelect, targetInput, thresholdInput, ratioInput, priorityInput });
+      });
+    }
+
+    paintList();
+
+    const addBtn = createButton({
+      el,
+      label: "+ 添加规则",
+      variant: "ghost",
+      size: "sm",
+      onClick: () => {
+        syncDraftsFromRefs();
+        drafts.push({
+          mode: "intercept",
+          direction: "both",
+          target: "",
+          thresholdText: "0",
+          ratioText: "",
+          priorityText: "",
+        });
+        paintList();
+        positionPopover(model.getViewport());
+      },
+    });
+    addBtn.classList.add("vc-routing-add");
+
+    const applyBtn = createButton({
+      el,
+      label: "应用路由",
+      variant: "secondary",
+      size: "sm",
+      onClick: () => {
+        guard(err, () => {
+          syncDraftsFromRefs();
+          const rules = drafts.map((draft) => {
+            const rule = {
+              mode: draft.mode,
+              direction: draft.direction,
+              target: String(draft.target ?? "").trim(),
+              threshold: parseRouteThreshold(draft.thresholdText),
+            };
+            const ratio = parseRouteOptionalNumber(draft.ratioText, "换算比");
+            if (ratio !== undefined) rule.ratio = ratio;
+            const priority = parseRouteOptionalNumber(draft.priorityText, "优先级");
+            if (priority !== undefined) rule.priority = priority;
+            return rule;
+          });
+          model.setRouting(node.id, rules);
+        });
+      },
+    });
+    applyBtn.classList.add("vc-routing-submit");
+
+    const clearBtn = createButton({
+      el,
+      label: "清空路由",
+      variant: "ghost",
+      size: "sm",
+      onClick: () => {
+        guard(err, () => {
+          model.setRouting(node.id, []);
+        });
+      },
+    });
+    clearBtn.classList.add("vc-routing-clear");
+
+    const actionsRow = el("div", "vc-pop-row");
+    actionsRow.append(addBtn, applyBtn, clearBtn);
+    sec.append(listEl, actionsRow, err);
+    return sec;
+  }
+
+  /** 区块 3：TAG 附加（正向 tags 与负向 detags 两组芯片 + 行内添加；数组与字典均整型挂载，元素子字段可细粒度挂载）。 */
   function renderTagsSection(node) {
     const sec = section("TAG 附加");
     if (!node.canAttachTags) {
-      if (node.view === "types") {
-        sec.appendChild(el("div", "vc-pop-note", "类型库视图不支持 TAG 附加：TAG 只挂在世界变量 / 角色模板的声明节点上。"));
-      } else {
-        sec.appendChild(
-          el("div", "vc-pop-note", "内联数组 / 内联字典元素内部的节点不支持 TAG 附加：请在该数组 / 字典节点本身整型挂载（扇出到元素结构全部末端）。"),
-        );
-      }
+      sec.appendChild(
+        el("div", "vc-pop-note", node.view === "types" ? "类型库视图不支持 TAG 附加：TAG 只挂在世界变量 / 角色模板的声明节点上。" : "该节点不支持 TAG 附加。"),
+      );
       return sec;
     }
 
     const err = errorRow();
-    const list = el("div", "vc-pop-tags");
-    if (node.tags.length === 0) list.appendChild(el("span", "muted", "（未附加 TAG）"));
-    node.tags.forEach((entry, index) => {
-      const chip = el("span", "vc-node-tag");
-      chip.appendChild(el("span", "vc-node-tag-name", entryLabel(entry)));
-      chip.appendChild(el("span", "vc-node-tag-level", `Lv${entry.level}`));
-      const remove = el("button", "vc-tag-remove", "×");
-      remove.type = "button";
-      remove.title = "移除该 TAG";
-      remove.setAttribute("aria-label", `移除 ${entryLabel(entry)}`);
-      remove.onclick = () => {
-        guard(err, () => model.setNodeTags(node.id, node.tags.filter((_, index2) => index2 !== index)));
-      };
-      chip.appendChild(remove);
-      list.appendChild(chip);
-    });
-    sec.appendChild(list);
-
+    sec.appendChild(entryGroup(node, "tags", err));
+    sec.appendChild(entryGroup(node, "detags", err));
     if (node.hasLegacyChildren) {
       sec.appendChild(el("div", "vc-pop-note", "该节点存在 children 旧形态附加（本编辑器只读呈现，整型挂载被拒）。"));
       return sec;
     }
+    sec.appendChild(err);
+    sec.appendChild(el("div", "vc-pop-note", "等级范围 1–19；20 级为系统全知强制独占层，不可挂载。"));
+    return sec;
+  }
 
-    const row = el("div", "vc-pop-row vc-tag-add");
-    const nameInput = createInput({ el, placeholder: "TAG 名", ariaLabel: "TAG 名" });
-    nameInput.classList.add("vc-tag-name");
+  /** 单侧条目组（正向 tags / 负向 detags）：已有芯片列表 + 行内添加行；旧形态节点只读。 */
+  function entryGroup(node, prop, err) {
+    const isDetag = prop === "detags";
+    const entries = isDetag ? node.detags : node.tags;
+    const group = el("div", isDetag ? "vc-pop-tag-group vc-pop-detags" : "vc-pop-tag-group");
+    group.appendChild(el("div", "vc-pop-subtitle", isDetag ? "负向移除（detags）" : "正向附加（tags）"));
+
+    const list = el("div", isDetag ? "vc-pop-tags vc-pop-detags-list" : "vc-pop-tags");
+    if (entries.length === 0) list.appendChild(el("span", "muted", isDetag ? "（未移除 TAG）" : "（未附加 TAG）"));
+    entries.forEach((entry, index) => {
+      const chip = el("span", isDetag ? "vc-node-tag vc-node-tag--detag" : "vc-node-tag");
+      chip.appendChild(el("span", "vc-node-tag-name", isDetag ? `−${entryLabel(entry)}` : entryLabel(entry)));
+      chip.appendChild(el("span", "vc-node-tag-level", `Lv${entry.level}`));
+      const remove = el("button", "vc-tag-remove", "×");
+      remove.type = "button";
+      remove.title = isDetag ? "移除该负向条目" : "移除该 TAG";
+      remove.setAttribute("aria-label", `${isDetag ? "移除负向条目" : "移除"} ${entryLabel(entry)}`);
+      remove.onclick = () => {
+        const rest = entries.filter((_, index2) => index2 !== index);
+        guard(err, () => {
+          if (isDetag) model.setNodeDetags(node.id, rest);
+          else model.setNodeTags(node.id, rest);
+        });
+      };
+      chip.appendChild(remove);
+      list.appendChild(chip);
+    });
+    group.appendChild(list);
+
+    if (node.hasLegacyChildren) return group;
+
+    const row = el("div", isDetag ? "vc-pop-row vc-detag-add" : "vc-pop-row vc-tag-add");
+    const nameInput = createInput({ el, placeholder: isDetag ? "要移除的 TAG 名" : "TAG 名", ariaLabel: "TAG 名" });
+    nameInput.classList.add(isDetag ? "vc-detag-name" : "vc-tag-name");
     nameInput.setAttribute("list", datalistId);
     const kindSelect = createSelect({
       el,
@@ -1504,32 +1880,35 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
         nameInput.disabled = kindSelect.value !== "name";
       },
     });
-    kindSelect.classList.add("vc-tag-kind");
-    const levelSelect = createSelect({ el, options: TAG_LEVEL_OPTIONS, value: "1", ariaLabel: "TAG 等级（1-7）" });
-    levelSelect.classList.add("vc-tag-level");
+    kindSelect.classList.add(isDetag ? "vc-detag-kind" : "vc-tag-kind");
+    const levelSelect = createSelect({ el, options: TAG_LEVEL_OPTIONS, value: "1", ariaLabel: "TAG 等级（1-19）" });
+    levelSelect.classList.add(isDetag ? "vc-detag-level" : "vc-tag-level");
     const addBtn = createButton({
       el,
-      label: "添加 TAG",
+      label: isDetag ? "添加移除条目" : "添加 TAG",
       variant: "secondary",
       size: "sm",
       onClick: () => {
         guard(err, () => {
           const level = Number(levelSelect.value);
-          if (!Number.isInteger(level) || level < 1 || level > 7) throw new Error("TAG 等级须为 1-7 的整数");
-          if (kindSelect.value === "cid") {
-            model.setNodeTags(node.id, [...node.tags, { category: "cid", level }]);
-            return;
-          }
-          const name = String(nameInput.value ?? "").trim();
-          if (name === "") throw new Error("TAG 名不能为空");
-          model.setNodeTags(node.id, [...node.tags, { name, level }]);
+          if (!Number.isInteger(level) || level < 1 || level > 19) throw new Error("TAG 等级须为 1-19 的整数");
+          const entry =
+            kindSelect.value === "cid"
+              ? { category: "cid", level }
+              : (() => {
+                  const name = String(nameInput.value ?? "").trim();
+                  if (name === "") throw new Error("TAG 名不能为空");
+                  return { name, level };
+                })();
+          if (isDetag) model.setNodeDetags(node.id, [...entries, entry]);
+          else model.setNodeTags(node.id, [...entries, entry]);
         });
       },
     });
-    addBtn.classList.add("vc-tag-submit");
+    addBtn.classList.add(isDetag ? "vc-detag-submit" : "vc-tag-submit");
     row.append(kindSelect, nameInput, levelSelect, addBtn);
-    sec.append(row, err);
-    return sec;
+    group.appendChild(row);
+    return group;
   }
 
   /** 区块 2c：类型库根的新建类型（命名 + 空结构体）。 */
@@ -1560,9 +1939,13 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     return sec;
   }
 
-  /** 结构指纹：模式 / 选中节点 / 视图 / 子节点数 / TAG 数 / 公式文本 / 字典键表变化才重建浮层。 */
-  function popoverSignature(node) {
+  /**
+   * 结构指纹：历史修订号 / 模式 / 选中节点 / 视图 / 子节点数 / 正负 TAG 数 / 公式文本 /
+   * 字典键表变化才重建浮层（含撤销 / 重做后的值回滚）。
+   */
+  function popoverSignature(node, graph) {
     return [
+      graph.historyRev,
       popoverMode,
       node.view,
       node.id,
@@ -1571,7 +1954,10 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       node.typeLabel,
       node.totalChildrenCount,
       node.tags.length,
+      node.detags.length,
       node.formulaText,
+      node.derived ? 1 : 0,
+      JSON.stringify(node.routing ?? []),
       node.hasLegacyChildren ? 1 : 0,
       node.canAttachTags ? 1 : 0,
       node.canAddChild ? 1 : 0,
@@ -1608,7 +1994,7 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       closePopover();
       return;
     }
-    const sig = popoverSignature(node);
+    const sig = popoverSignature(node, graph);
     if (sig === popoverSig && popoverEl.hidden === false) {
       // 结构未变：只跟随节点几何（重排 / 拖动后浮层仍贴着目标节点）
       popoverBox = { x: node.x, y: node.y, width: node.width, height: node.height };
@@ -1631,8 +2017,16 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       meta.appendChild(el("span", "vc-node-badge", node.canAddType ? "新建自定义类型" : "添加子节点"));
     } else {
       meta.appendChild(el("span", `vc-node-type vc-node-type--${node.nodeTone}`, node.typeLabel));
-      if (node.system) meta.appendChild(el("span", "vc-node-badge", "系统"));
+      if (node.systemTerminal) {
+        meta.appendChild(el("span", "vc-node-badge vc-node-badge--system", "系统核心"));
+        meta.appendChild(el("span", "vc-node-badge", "系统必备"));
+      } else if (node.required && !node.systemPath) {
+        meta.appendChild(el("span", "vc-node-badge", "必须启用"));
+      }
       if (node.derived) meta.appendChild(el("span", "vc-node-badge", "从动"));
+      if (Array.isArray(node.routing) && node.routing.length > 0) {
+        meta.appendChild(el("span", "vc-node-badge vc-node-badge--routing", `路由 ${node.routing.length}`));
+      }
     }
     headMain.appendChild(meta);
     const closeBtn = el("button", "vc-popover-close", "×");
@@ -1649,8 +2043,16 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     } else {
       popoverEl.appendChild(renderIdentitySection(node));
       if (node.canEditArrayOptions) popoverEl.appendChild(renderCapacitySection(node));
-      if (node.kind === "declTerminal" || node.kind === "typeDeclTerminal") {
+      if ((node.kind === "declTerminal" || node.kind === "typeDeclTerminal") && !node.systemTerminal) {
         popoverEl.appendChild(renderFormulaSection(node));
+      }
+      if (
+        (node.kind === "declTerminal" || node.kind === "typeDeclTerminal") &&
+        !node.systemTerminal &&
+        node.valueType === "number" &&
+        !node.derived
+      ) {
+        popoverEl.appendChild(renderRoutingSection(node));
       }
       popoverEl.appendChild(renderTagsSection(node));
     }
@@ -1667,7 +2069,10 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     segmented.setValue(graph.view, { silent: true });
     zoomLabel.textContent = `${Math.round(graph.viewport.zoom * 100)}%`;
     dirtyBadge.hidden = graph.dirty !== true;
-    if (systemSwitch.isChecked() !== graph.showSystem) systemSwitch.setChecked(graph.showSystem, { silent: true });
+    if (saveBtn !== null) saveBtn.disabled = saving || graph.dirty !== true;
+    undoBtn.disabled = graph.canUndo !== true;
+    redoBtn.disabled = graph.canRedo !== true;
+    void graph.showSystem; // 系统节点恒为显示态：无显隐开关需要同步
   }
 
   /** 视口变换落地：只改变换层、百分比标签与浮层定位（平移/缩放期不重建节点 DOM）。 */
@@ -1719,6 +2124,8 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
 
   async function runSave() {
     if (typeof onSave !== "function") return;
+    if (saving || model.isDirty() !== true) return;
+    saving = true;
     if (saveBtn !== null) saveBtn.disabled = true;
     try {
       const result = await onSave();
@@ -1745,7 +2152,8 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
         setFeedback({ tone: "error", text: `保存失败：${err?.message ?? String(err)}` });
       }
     } finally {
-      if (saveBtn !== null) saveBtn.disabled = false;
+      saving = false;
+      if (saveBtn !== null) saveBtn.disabled = model.isDirty() !== true;
     }
   }
 

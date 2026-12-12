@@ -994,6 +994,13 @@ th { color: var(--of-text-secondary); font-weight: 500; }
 }
 .input-block .input-block-input:disabled { opacity: 0.55; cursor: not-allowed; }
 
+/* 能力门控禁用的输入块：危险色轻量提示，禁用态由 input 自身承担 */
+.input-block.is-ability-locked .input-block-note { color: var(--of-danger); font-weight: 600; }
+.input-block.is-ability-locked .input-block-input {
+  border-color: var(--of-danger-border);
+  background: var(--of-danger-bg);
+}
+
 /* 上帝面板 */
 .input-mode-panel { display: flex; flex-direction: column; gap: var(--of-space-2); }
 .directive-row { display: flex; align-items: center; gap: var(--of-space-2); }
@@ -1614,6 +1621,11 @@ th { color: var(--of-text-secondary); font-weight: 500; }
 }
 .vte-badge.vte-derived { border-color: var(--of-warning-border); color: var(--of-warning); }
 .vte-badge.vte-type { border-color: var(--of-accent-border); color: var(--of-accent-soft); }
+.vte-badge.vte-routing-badge { border-color: var(--of-accent-border); color: var(--of-accent-soft); }
+.vte-badge.vte-active-when { border-color: var(--of-accent-border); color: var(--of-accent-soft); }
+.vte-routing-summary { color: var(--of-text-code); font-family: var(--of-font-mono); font-size: var(--of-text-xs); }
+.vte-routing-form { width: 100%; }
+.vte-routing-row { gap: var(--of-space-1); }
 .vte-actions { display: inline-flex; gap: var(--of-space-1); opacity: 0; transition: opacity var(--of-duration-fast); }
 .vte-row:hover .vte-actions,
 .vte-sec-head:hover .vte-actions { opacity: 1; }
@@ -2450,13 +2462,20 @@ th { color: var(--of-text-secondary); font-weight: 500; }
   width: 180px;
   min-width: 120px;
 }
-.vc-system-toggle { flex: none; }
 .vc-zoom-label {
   min-width: 52px;
   font-variant-numeric: tabular-nums;
 }
 .vc-dirty { flex: none; }
 .vc-save { flex: none; }
+.vc-save:disabled {
+  background: var(--of-bg-panel-deep);
+  border-color: var(--of-border-default);
+  color: var(--of-text-muted);
+  box-shadow: none;
+  opacity: 1;
+  cursor: not-allowed;
+}
 
 .vc-feedback {
   flex: none;
@@ -2667,10 +2686,24 @@ th { color: var(--of-text-secondary); font-weight: 500; }
   color: var(--of-warning);
   font-weight: 600;
 }
+.vc-node-badge--routing {
+  border: 1px solid var(--of-accent-border);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-accent-soft);
+  font-weight: 600;
+}
 .vc-node-formula {
   font-family: var(--of-font-mono);
   font-size: var(--of-text-2xs);
   color: var(--of-text-warm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vc-node-routing {
+  font-family: var(--of-font-mono);
+  font-size: var(--of-text-2xs);
+  color: var(--of-text-code);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3057,6 +3090,48 @@ th { color: var(--of-text-secondary); font-weight: 500; }
 }
 .vc-delete,
 .vc-jump-type { align-self: flex-start; }
+
+/* 数值路由表单 */
+.vc-routing-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-2);
+}
+.vc-routing-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-1);
+  padding: var(--of-space-2);
+  border: 1px solid var(--of-border-default);
+  border-radius: var(--of-radius-sm);
+  background: var(--of-bg-surface);
+}
+.vc-routing-mode,
+.vc-routing-direction,
+.vc-routing-target,
+.vc-routing-threshold,
+.vc-routing-ratio,
+.vc-routing-priority {
+  flex: 1;
+  min-width: 108px;
+}
+.vc-routing-remove {
+  border: 0;
+  background: transparent;
+  color: var(--of-text-muted);
+  cursor: pointer;
+  padding: 0 var(--of-space-1);
+  line-height: 1;
+  border-radius: var(--of-radius-pill);
+  flex: none;
+}
+.vc-routing-remove:hover {
+  background: var(--of-danger-bg);
+  color: var(--of-danger);
+}
+.vc-routing-add,
+.vc-routing-submit,
+.vc-routing-clear { flex: none; }
 
 /* ---- 提示词页三栏工作台与占位符主从分栏 ---- */
 #prompts {
@@ -3539,6 +3614,58 @@ th { color: var(--of-text-secondary); font-weight: 500; }
 .ph-source-badge { flex: none; }
 .ph-delete { flex: none; }
 .ph-detail .ph-desc { width: 100%; }
+.ph-traversal-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--of-space-2);
+  flex-wrap: wrap;
+}
+.ph-traversal {
+  min-width: 180px;
+}
+.ph-sort-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-2);
+  padding: var(--of-space-2) var(--of-space-3);
+  border: 1px solid var(--of-border-subtle);
+  border-radius: var(--of-radius-md);
+  background: var(--of-bg-panel-subtle);
+}
+.ph-seg .ph-sort-block {
+  margin-top: var(--of-space-2);
+}
+.ph-sort-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--of-space-2);
+  flex-wrap: wrap;
+}
+.ph-sort-hint {
+  font-size: var(--of-text-xs);
+  color: var(--of-warning);
+}
+.ph-sort-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-1);
+}
+.ph-sort-row {
+  display: flex;
+  align-items: center;
+  gap: var(--of-space-2);
+  flex-wrap: nowrap;
+}
+.ph-sort-path {
+  flex: 1;
+  min-width: 160px;
+  font-family: var(--of-font-mono);
+  font-size: var(--of-text-sm);
+}
+.ph-sort-pick { flex: none; }
+.ph-sort-type { flex: none; }
+.ph-sort-dir { flex: none; }
 .ph-detail .ph-identity {
   display: flex;
   align-items: center;
@@ -3546,6 +3673,11 @@ th { color: var(--of-text-secondary); font-weight: 500; }
   margin: var(--of-space-1) 0;
   color: var(--of-text-secondary);
   font-size: var(--of-text-sm);
+}
+.ph-detail .ph-disk-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 .ph-segs {
   display: flex;
@@ -3910,6 +4042,119 @@ button.act.danger:disabled { opacity: 0.4; }
 .play-dock-inner .upgrade-dialogue,
 .play-dock-inner .status-zone-bottom { margin: 0; max-width: 100%; }
 
+/* 主控阵亡出口条：悬浮在 Composer 上方，提供回溯 / 旁观继续 / 返回会话列表入口 */
+.play-dead-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--of-space-2);
+  flex-wrap: wrap;
+  padding: var(--of-space-2) var(--of-space-3);
+  border: 1px solid var(--of-warning-border);
+  border-radius: var(--of-radius-lg);
+  background: var(--of-warning-bg);
+  box-shadow: var(--of-shadow-sm);
+}
+.play-dead-bar.is-halted {
+  border-color: var(--of-danger-border);
+  background: var(--of-danger-bg);
+}
+.play-dead-message {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--of-warning);
+  font-size: var(--of-text-sm);
+  font-weight: 500;
+  line-height: var(--of-leading-base);
+}
+.play-dead-bar.is-halted .play-dead-message { color: var(--of-danger); }
+.play-dead-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--of-space-2);
+  flex: none;
+}
+
+/* 角色死亡微标与卡片弱化态 */
+.sb-dead-badge {
+  flex: none;
+  padding: 0 var(--of-space-1);
+  border: 1px solid var(--of-danger-border);
+  border-radius: var(--of-radius-pill);
+  background: var(--of-danger-bg);
+  color: var(--of-danger);
+  font-size: var(--of-text-2xs);
+  line-height: var(--of-leading-base);
+  white-space: nowrap;
+}
+.sb-roster-card.is-dead,
+.sb-char-card.is-dead,
+.sb-sheet-profile.is-dead {
+  opacity: 0.72;
+  border-color: var(--of-danger-border);
+}
+.sb-roster-card.is-dead .sb-avatar,
+.sb-char-card.is-dead .sb-avatar,
+.sb-sheet-profile.is-dead .sb-avatar {
+  filter: grayscale(1);
+}
+
+/* 角色持续状态徽章条 */
+.sb-statuses {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--of-space-1);
+  min-width: 0;
+}
+.sb-statuses--compact {
+  gap: var(--of-space-1);
+}
+.sb-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--of-space-1);
+  max-width: 100%;
+  padding: 1px var(--of-space-2);
+  border: 1px solid var(--of-border-chip);
+  border-radius: var(--of-radius-pill);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-accent-soft);
+  font-size: var(--of-text-2xs);
+  line-height: var(--of-leading-base);
+}
+.sb-status-chip--blocked {
+  border-color: var(--of-danger-border);
+  background: var(--of-danger-bg);
+  color: var(--of-danger);
+  font-weight: 600;
+}
+.sb-status-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-status-stacks {
+  flex: none;
+  font-family: var(--of-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.sb-status-duration {
+  flex: none;
+  color: var(--of-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.sb-status-chip--blocked .sb-status-duration {
+  color: var(--of-danger);
+  font-weight: 400;
+}
+.sb-sheet-statuses {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-1);
+}
+
 /* 拖动把手：极简胶囊滑杠，常规柔和、悬停与拖动时亮起强调色 */
 .play-dock-grip {
   flex: none;
@@ -4098,6 +4343,8 @@ button.act.danger:disabled { opacity: 0.4; }
   #prompts .ph-branch { flex-wrap: wrap; }
   #prompts .ph-branch .br-tokens { width: 100%; margin-top: 0; }
   #prompts .ph-branch button { margin-top: 0; }
+  .ph-sort-row { flex-wrap: wrap; }
+  .ph-sort-path { flex: 1 1 100%; }
 }
 
 /* =========================================================================

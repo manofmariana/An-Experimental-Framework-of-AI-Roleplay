@@ -16,10 +16,14 @@
  * 解析（无 repeat 时 bind 为绝对路径）。输出 PartView 供部件 DOM 工厂消费；缺路径
  * （实例未物化）显式标记 missing，不抛错。模板只是数据，本模块不做任何求值/脚本。
  *
+ * 基线世界时间：绝对分钟 world.time.clock + 作者声明的 world.calendars[]（每套历法
+ * 按各自末端的绝对路径独立判定 denied）；主展示取第一套可见历法，无历法时回落
+ * 作者扩展的时间锚（time.y/m/d/h/min）或「第 D 天 HH:MM」，不假设地球公历。
+ *
  * 本模块不读 store、不写 store，纯函数；视图渲染在 status-parts / status-panel。
  */
 
-import { classifyRawDecl, isPlainObject, splitVarPath } from "./var-decl-model.js";
+import { HIDDEN_META_KEYS, classifyRawDecl, isPlainObject, splitVarPath } from "./var-decl-model.js";
 
 /** 状态栏视角：拟真（玩家可见性求值）/ 全知。 */
 export const STATUS_MODE = { REALISTIC: "realistic", OMNISCIENT: "omniscient" };
@@ -37,25 +41,61 @@ export function isTerminalShell(value) {
 
 const pad2 = (n) => String(n).padStart(2, "0");
 
-/** 绝对分钟 → 结构化世界时间（30 日/月、12 月/年、365 日/年历法；只读展示）。 */
-export function formatWorldTime(totalMinutes) {
-  let value = Math.max(0, Math.floor(Number.isFinite(totalMinutes) ? totalMinutes : 0));
-  const min = value % 60;
-  value = Math.floor(value / 60);
-  const h = value % 24;
-  value = Math.floor(value / 24);
-  const y = Math.floor(value / 365);
-  const dayOfYear = value % 365;
-  const m = Math.min(12, Math.floor(dayOfYear / 30) + 1);
-  const d = dayOfYear - (m - 1) * 30 + 1;
+/** 地球参考时间单位（分钟）：y 360 日 / m 30 日 / d 24 时 / h 60 分 / min 1 分。 */
+export const EARTH_TIME_UNITS = Object.freeze({ y: 518400, m: 43200, d: 1440, h: 60, min: 1 });
+
+/**
+ * 时间单位表归一：模板顶层 timeUnits 可覆盖任一项，缺项/非法/非递增项回落地球参考。
+ * 分钟是最小刻度（min 恒 1），其余单位按「必须是上一级的整数倍」钳制。
+ */
+function resolveTimeUnits(timeUnits) {
+  const source = isPlainObject(timeUnits) ? timeUnits : {};
+  const positive = (key) => {
+    const value = source[key];
+    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+  };
+  const min = EARTH_TIME_UNITS.min;
+  const h = Math.max(min, positive("h") ?? EARTH_TIME_UNITS.h);
+  const d = Math.max(h, positive("d") ?? EARTH_TIME_UNITS.d);
+  const m = Math.max(d, positive("m") ?? EARTH_TIME_UNITS.m);
+  const y = Math.max(m, positive("y") ?? EARTH_TIME_UNITS.y);
   return { y, m, d, h, min };
 }
 
-/** 角色 timer 显示：null 且单人组（group=0）→ 已离开待结算；其余 null → 无计时器；数值 → 世界时间。 */
-export function formatTimer(timer, group) {
+/** 绝对分钟 + 时间单位表 → 结构化世界时间（月按单位表定长，年 = 若干整月；只读展示）。 */
+export function formatWorldTime(totalMinutes, timeUnits) {
+  const units = resolveTimeUnits(timeUnits);
+  const total = Math.max(0, Math.floor(Number.isFinite(totalMinutes) ? totalMinutes : 0));
+  const hoursPerDay = Math.max(1, Math.round(units.d / units.h));
+  const daysPerMonth = Math.max(1, Math.round(units.m / units.d));
+  const monthsPerYear = Math.max(1, Math.round(units.y / units.m));
+  const totalHours = Math.floor(total / units.h);
+  const min = Math.round(total - totalHours * units.h);
+  const totalDays = Math.floor(totalHours / hoursPerDay);
+  const h = totalHours - totalDays * hoursPerDay;
+  const y = Math.floor(totalDays / (daysPerMonth * monthsPerYear));
+  const dayOfYear = totalDays - y * daysPerMonth * monthsPerYear;
+  const m = Math.min(monthsPerYear, Math.floor(dayOfYear / daysPerMonth) + 1);
+  const d = dayOfYear - (m - 1) * daysPerMonth + 1;
+  return { y, m, d, h, min };
+}
+
+/** 绝对分钟 → 最朴素的「第 D 天 HH:MM」（1 基天数；世界无历法时的兜底展示）。 */
+export function formatClockMinutes(totalMinutes) {
+  const total = Math.max(0, Math.floor(Number.isFinite(totalMinutes) ? totalMinutes : 0));
+  const day = Math.floor(total / 1440) + 1;
+  const h = Math.floor((total % 1440) / 60);
+  return `第 ${day} 天 ${pad2(h)}:${pad2(total % 60)}`;
+}
+
+/**
+ * 角色 timer 显示：null 且单人组（group=0）→ 已离开待结算；其余 null → 无计时器；
+ * 数值 → 世界时间（按分钟标量换算，可传模板 timeUnits 覆盖年/月长度）。
+ */
+export function formatTimer(timer, group, timeUnits) {
   if (timer === null || timer === undefined) return group === 0 ? "已离开待结算" : "无计时器";
   if (typeof timer !== "number") return formatStatusValue(timer);
-  const t = formatWorldTime(timer);
+  const t = formatWorldTime(timer, timeUnits);
   return `${t.y}年${t.m}月${t.d}日 ${pad2(t.h)}:${pad2(t.min)}`;
 }
 
@@ -134,11 +174,14 @@ function createNodeBuilder({ world, characters, denied }) {
     };
   }
 
-  /** 对象逐条目 → 节点数组；path 为该对象的绝对路径前缀。 */
+  /** 对象逐条目 → 节点数组；path 为该对象的绝对路径前缀（隐藏 TAG 槽跳过）。 */
   function objectChildren(object, path, ctx) {
-    return Object.entries(object).map(([key, value]) =>
-      valueNode(key, `${path}.${key}`, key, value, ctx),
-    );
+    const out = [];
+    for (const [key, value] of Object.entries(object)) {
+      if (HIDDEN_TAG_KEYS.has(key)) continue;
+      out.push(valueNode(key, `${path}.${key}`, key, value, ctx));
+    }
+    return out;
   }
 
   /** 数组逐下标 → 节点数组（元素路径 = `前缀[下标]`）。 */
@@ -515,13 +558,17 @@ export function buildTemplateZones(input) {
 /** 世界根系统键：time 由世界时钟头卡固定呈现，不再进作者变量区。 */
 export const SYSTEM_WORLD_KEYS = new Set(["time"]);
 
-/** 角色根系统键：固定字段由角色卡分区消费，其余键都视为作者自定义变量。 */
+/**
+ * 世界头已渲染或系统内部持有的跳过键：time 由时间条消费，calendars 由历法区消费，
+ * directives / incident 为系统内部容器，均不进世界作者变量块。
+ */
+export const WORLD_HEADER_SKIP_KEYS = new Set(["time", "calendars", "directives", "incident"]);
+
+/** 角色根系统键：固定字段由角色卡分区或系统内部消费，其余键都视为作者自定义变量。 */
 export const SYSTEM_CHAR_KEYS = new Set([
   "cid",
   "name",
-  "gender",
-  "age",
-  "personality",
+  "alive",
   "reaction",
   "level",
   "bonus",
@@ -540,13 +587,36 @@ export const SYSTEM_CHAR_KEYS = new Set([
   "timer",
   "isPlayer",
   "appearance",
+  "workingset",
+  "pending_invitation",
+  "statuses",
 ]);
 
-/** 标签类底层衍生键：收进详卡默认折叠的「系统与标签」区，不占主属性区。 */
-export const SYSTEM_META_AUTHOR_KEYS = new Set(["tags", "attachtags"]);
+/** 标签 / 能力类底层衍生键：收进详卡默认折叠的「系统与标签」区，不占主属性区。 */
+export const SYSTEM_META_AUTHOR_KEYS = new Set([
+  "has_tag",
+  "attachtags",
+  "removetags",
+  "has_abilities",
+  "attachabilities",
+  "removeabilities",
+]);
 
-/** 角色作者变量区的排除键 = 固定系统字段 + 标签类衍生键。 */
-const CHARACTER_AUTHOR_SKIP_KEYS = new Set([...SYSTEM_CHAR_KEYS, ...SYSTEM_META_AUTHOR_KEYS]);
+/** 实例节点隐藏元槽键（内容侧 tags / detags 与实例行为 ref / active_when；不当作业务子变量呈现）。 */
+const HIDDEN_TAG_KEYS = HIDDEN_META_KEYS;
+
+/**
+ * 头部身份卡已渲染的键：这些字段是作者声明的普通变量，但值已在角色卡头部
+ * （性别 / 年龄 / 性格）消费，不再进作者变量块，避免同一值重复呈现。
+ */
+export const HEADER_RENDERED_CHAR_KEYS = new Set(["gender", "age", "personality"]);
+
+/** 角色作者变量区的排除键 = 固定系统字段 + 标签类衍生键 + 头部已渲染键。 */
+const CHARACTER_AUTHOR_SKIP_KEYS = new Set([
+  ...SYSTEM_CHAR_KEYS,
+  ...SYSTEM_META_AUTHOR_KEYS,
+  ...HEADER_RENDERED_CHAR_KEYS,
+]);
 
 /** 卡片标题候选键（按优先级取第一个可见者）。 */
 const CARD_TITLE_KEYS = ["name", "title", "id"];
@@ -563,8 +633,13 @@ const CARD_DESCRIPTION_KEYS = ["describe", "description", "effects"];
  */
 const SYSTEM_DETAIL_KEYS = [
   { key: "cid", label: "CID", segments: ["cid"] },
-  { key: "tags", label: "标签", segments: ["tags"], meta: true },
+  { key: "alive", label: "状态", segments: ["alive"], format: "alive" },
+  { key: "has_tag", label: "持有标签", segments: ["has_tag"], meta: true },
   { key: "attachtags", label: "附加标签", segments: ["attachtags"], meta: true },
+  { key: "removetags", label: "移除标签", segments: ["removetags"], meta: true },
+  { key: "has_abilities", label: "持有能力", segments: ["has_abilities"], meta: true },
+  { key: "attachabilities", label: "附加能力", segments: ["attachabilities"], meta: true },
+  { key: "removeabilities", label: "移除能力", segments: ["removeabilities"], meta: true },
   { key: "timer", label: "计时器", segments: ["timer"], format: "timer" },
   { key: "group", label: "组", segments: ["group"] },
   { key: "acted", label: "行动", segments: ["acted"], format: "acted" },
@@ -574,9 +649,10 @@ const SYSTEM_DETAIL_KEYS = [
   { key: "initiative", label: "先攻", segments: ["initiative", "value"] },
 ];
 
-/** 底层系统区条目专用显示格式。 */
+/** 底层系统区条目专用显示格式（timer 可随模板 timeUnits 覆盖年/月长度）。 */
 const SYSTEM_DETAIL_FORMATTERS = {
-  timer: (value, group) => formatTimer(value, group),
+  alive: (value) => (value === false ? "已死亡" : value === true ? "存活" : "—"),
+  timer: (value, group, timeUnits) => formatTimer(value, group, timeUnits),
   acted: (value) => (value === true ? "已行动" : value === false ? "未行动" : "—"),
   actionUsed: (value) => (value === true ? "已用" : value === false ? "可用" : "—"),
 };
@@ -651,36 +727,242 @@ function matchPeriod(periods, hour) {
   return null;
 }
 
-/** 世界时钟：时间锚五末端 → 等宽文本；时段按当前小时查 periods。 */
-function buildWorldClock(world, denied) {
-  const deniedPaths = [...denied].filter(
-    (path) => path === "world.time" || path.startsWith("world.time."),
-  );
-  const clockDenied = deniedPaths.length > 0;
-  const fallbackPath = deniedPaths[0] ?? "world.time.h";
-  const time = isPlainObject(world) ? world.time : undefined;
-  if (!isPlainObject(time) || isTerminalShell(time)) {
-    return { text: "—", period: null, periods: [], path: fallbackPath, denied: clockDenied };
+/** 历法缺省名（作者未声明 name 末端时按下标）。 */
+const calendarNameOf = (index) => `历法 #${index}`;
+
+/** 历法分量名可作后缀的单位（拼出「1年2月3日」这类紧凑文本）。 */
+const CALENDAR_UNIT_NAMES = new Set([
+  "年",
+  "月",
+  "日",
+  "号",
+  "天",
+  "周",
+  "季",
+  "刻",
+  "时",
+  "小时",
+  "分",
+  "分钟",
+  "秒",
+]);
+
+/** 历法 T[] 中视作时段徽章的分量名。 */
+const CALENDAR_PERIOD_NAMES = new Set(["时段", "period"]);
+
+/**
+ * 历法结构化数组（world.calendars）逐元素 → 视图；整体仍是纯变量路径读取。
+ * 元素约定：{ name, format?, period?, T: [{ name, text }] }（兼容旧夹具 value），各末端自带内容侧 tags。
+ */
+function buildCalendars(world, denied) {
+  const group = isPlainObject(world) && !isTerminalShell(world) ? world.calendars : undefined;
+  if (!Array.isArray(group)) return [];
+  return group.map((raw, index) => buildCalendarView(raw, index, denied));
+}
+
+/** 单个历法 → 视图（名/文本/时段/分量明细/代表路径/整体可见性）。 */
+function buildCalendarView(raw, index, denied) {
+  const base = `world.calendars[${index}]`;
+  const namePath = `${base}.name`;
+  const formatPath = `${base}.format`;
+  const entry = isPlainObject(raw) && !isTerminalShell(raw) ? raw : {};
+  const name = textOf(entry.name) || calendarNameOf(index);
+  const formatText = textOf(entry.format);
+  const groupDenied = denied.has("world.calendars") || denied.has(base);
+  const nameDenied = groupDenied || denied.has(namePath);
+  const parts = calendarParts(entry.T, base, denied);
+  const periodRow = parts.find((part) => CALENDAR_PERIOD_NAMES.has(part.rawName)) ?? null;
+  const fields = parts.map((part) => ({
+    name: part.name,
+    value: part.display,
+    path: part.path,
+    denied: part.denied,
+  }));
+  const textDenied =
+    groupDenied ||
+    (formatText !== ""
+      ? denied.has(formatPath)
+      : fields.length > 0 && fields.every((field) => field.denied));
+  const period = calendarPeriodOf(entry, base, periodRow, denied);
+  const text = formatText !== "" ? formatText : calendarPartsText(parts, periodRow);
+  return {
+    index,
+    name,
+    namePath,
+    text: text !== "" ? text : "—",
+    period,
+    fields,
+    path: representDeniedPath(denied, base) ?? (formatText !== "" ? formatPath : namePath),
+    denied: nameDenied || textDenied,
+  };
+}
+
+/** 历法 T 分量原始条目 → 内部行（保留原始分量名，供时段识别与后缀拼装）。 */
+function calendarParts(t, base, denied) {
+  const rows = [];
+  if (Array.isArray(t)) {
+    t.forEach((raw, index) => rows.push(calendarPartRow(raw, index, base, denied, null)));
+    return rows;
   }
-  const y = terminalValueOf(time, "y");
-  const m = terminalValueOf(time, "m");
-  const d = terminalValueOf(time, "d");
-  const h = terminalValueOf(time, "h");
-  const min = terminalValueOf(time, "min");
-  const known = [y, m, d, h, min].every((part) => Number.isFinite(part));
-  const text = known ? `${y}年${m}月${d}日 ${pad2(h)}:${pad2(min)}` : "—";
-  const periods = Array.isArray(time.periods) ? time.periods : [];
-  const periodRows = [];
+  if (isPlainObject(t) && !isTerminalShell(t)) {
+    let index = 0;
+    for (const [key, raw] of Object.entries(t)) {
+      if (HIDDEN_TAG_KEYS.has(key)) continue; // 隐藏 TAG 槽不是历法分量
+      rows.push(calendarPartRow(raw, index, base, denied, key));
+      index += 1;
+    }
+  }
+  return rows;
+}
+
+/** 单个分量行：{name, rawName, display, path, denied}；优先读 text 末端（避开外壳保留名 value），兼容旧夹具 value。 */
+function calendarPartRow(raw, index, base, denied, fallbackName) {
+  const path = `${base}.T[${index}]`;
+  const node = isPlainObject(raw) && !isTerminalShell(raw) ? raw : null;
+  const namePath = `${path}.name`;
+  const hasText = node !== null && Object.hasOwn(node, "text");
+  const hasValue = node !== null && Object.hasOwn(node, "value");
+  const fieldKey = hasText ? "text" : "value";
+  const valuePath = `${path}.${fieldKey}`;
+  const rawName = node === null ? "" : textOf(node.name);
+  const name = rawName !== "" ? rawName : fallbackName ?? `#${index + 1}`;
+  const value = node === null ? unwrapValue(raw) : terminalValueOf(node, fieldKey);
+  return {
+    name,
+    rawName,
+    display: formatStatusValue(value),
+    path: hasText || hasValue ? valuePath : namePath,
+    denied: denied.has(namePath) || denied.has(`${path}.text`) || denied.has(`${path}.value`) || denied.has(path),
+  };
+}
+
+/** 历法分量里日内时刻单位：与日期单位之间空一格，避免「3日9时」黏连。 */
+const CALENDAR_CLOCK_UNIT_NAMES = new Set(["时", "小时", "分", "分钟", "秒"]);
+
+/** T[] 分量 → 紧凑文本：单位分量拼后缀（1年2月3日），其余写「名: 值」；时段走徽章不重复。 */
+function calendarPartsText(parts, periodRow) {
+  const pieces = [];
+  let suffixOnly = parts.length > 0;
+  let clockStarted = false;
+  for (const part of parts) {
+    if (part === periodRow || part.denied) continue;
+    if (part.display === "" || part.display === "—") continue;
+    if (CALENDAR_UNIT_NAMES.has(part.rawName)) {
+      const clockUnit = CALENDAR_CLOCK_UNIT_NAMES.has(part.rawName);
+      const lead = clockUnit && !clockStarted && pieces.length > 0 ? " " : "";
+      if (clockUnit) clockStarted = true;
+      pieces.push(`${lead}${part.display}${part.name}`);
+    } else {
+      suffixOnly = false;
+      pieces.push(`${part.name}: ${part.display}`);
+    }
+  }
+  if (pieces.length === 0) return "";
+  return suffixOnly
+    ? pieces.join("")
+    : pieces
+        .map((piece) => piece.trim())
+        .filter((piece) => piece !== "")
+        .join(" ");
+}
+
+/** 历法时段徽章：优先 period 末端，其次 T[] 里名为时段/period 的可见分量。 */
+function calendarPeriodOf(entry, base, periodRow, denied) {
+  const periodText = textOf(entry.period);
+  if (periodText !== "" && !denied.has(`${base}.period`)) return periodText;
+  return periodRow !== null && !periodRow.denied ? periodRow.display : null;
+}
+
+/** denied 集合里落在 path 子树内（或整体遮蔽其祖先）的首个绝对路径，作代表路径。 */
+function representDeniedPath(denied, path) {
+  const prefix = `${path}.`;
+  for (const candidate of denied) {
+    if (candidate === path || candidate.startsWith(prefix)) return candidate;
+  }
+  let ancestor = path;
+  while (ancestor.length > 0) {
+    const end = Math.max(ancestor.lastIndexOf("."), ancestor.lastIndexOf("["));
+    if (end <= 0) break;
+    ancestor = ancestor.slice(0, end);
+    if (denied.has(ancestor)) return ancestor;
+  }
+  return null;
+}
+
+/** 世界时段表（world.time.periods 兼容读）：{key, from, to} 行。 */
+function buildPeriodRows(periods) {
+  const rows = [];
   for (const raw of periods) {
     if (!isPlainObject(raw) || isTerminalShell(raw)) continue;
     const key = terminalValueOf(raw, "key");
     const from = terminalValueOf(raw, "from");
     const to = terminalValueOf(raw, "to");
     if (typeof key !== "string" || !Number.isFinite(from) || !Number.isFinite(to)) continue;
-    periodRows.push({ key, from, to });
+    rows.push({ key, from, to });
   }
-  const period = known ? matchPeriod(periods, h) : null;
-  return { text, period, periods: periodRows, path: fallbackPath, denied: clockDenied };
+  return rows;
+}
+
+/**
+ * 世界时间：绝对分钟（world.time.clock）+ 作者声明的多历法（world.calendars[]）。
+ * 主展示优先取第一套未 denied 的历法；无历法时依次回落到作者扩展的时间锚
+ * （time.y/m/d/h/min）与 clock 的「第 D 天 HH:MM」。denied 只按路径集合判定。
+ */
+function buildWorldClock(world, denied) {
+  const rawTime = isPlainObject(world) && !isTerminalShell(world) ? world.time : undefined;
+  const time = isPlainObject(rawTime) && !isTerminalShell(rawTime) ? rawTime : {};
+  const clockValue = terminalValueOf(time, "clock");
+  const clockMinutes =
+    typeof clockValue === "number" && Number.isFinite(clockValue) && clockValue >= 0
+      ? Math.floor(clockValue)
+      : null;
+  const clockPath = "world.time.clock";
+  const clockDenied = denied.has("world.time") || denied.has(clockPath);
+  const periods = Array.isArray(time.periods) ? time.periods : [];
+  const periodRows = buildPeriodRows(periods);
+  const calendars = buildCalendars(world, denied);
+  const visibleCalendars = calendars.filter((calendar) => !calendar.denied);
+  const primary = visibleCalendars[0] ?? calendars[0] ?? null;
+
+  if (primary !== null) {
+    return {
+      clockMinutes,
+      clockPath,
+      clockDenied,
+      calendars,
+      text: primary.text,
+      period: primary.period,
+      periods: periodRows,
+      path: primary.path,
+      denied: primary.denied,
+    };
+  }
+
+  const anchors = ["y", "m", "d", "h", "min"].map((key) => terminalValueOf(time, key));
+  const anchored = anchors.every((part) => Number.isFinite(part));
+  const anchorDenied = anchors.some((_, index) => denied.has(`world.time.${["y", "m", "d", "h", "min"][index]}`));
+  const deniedPath = representDeniedPath(denied, "world.time");
+  const hour = anchored
+    ? anchors[3]
+    : clockMinutes !== null
+      ? Math.floor((clockMinutes % 1440) / 60)
+      : null;
+  const text = anchored
+    ? `${anchors[0]}年${anchors[1]}月${anchors[2]}日 ${pad2(anchors[3])}:${pad2(anchors[4])}`
+    : clockMinutes !== null
+      ? formatClockMinutes(clockMinutes)
+      : "—";
+  return {
+    clockMinutes,
+    clockPath,
+    clockDenied,
+    calendars,
+    text,
+    period: hour === null ? null : matchPeriod(periods, hour),
+    periods: periodRows,
+    path: deniedPath ?? clockPath,
+    denied: anchored ? anchorDenied : clockDenied,
+  };
 }
 
 /** KPI 指标项：作者末端（外壳解包后格式化）。 */
@@ -703,6 +985,7 @@ function flatAuthorItems(value, path, denied, skipPaths) {
   if (entries.length === 0) return null;
   const items = [];
   for (const [childKey, child] of entries) {
+    if (HIDDEN_TAG_KEYS.has(childKey)) continue; // 隐藏 TAG 槽不是业务子变量
     const childPath = `${path}.${childKey}`;
     if (skipPaths.has(childPath)) continue;
     if (isScalarLeaf(child)) {
@@ -769,6 +1052,7 @@ function flattenLeaves(node, relativePath, absolutePath, denied, out) {
       return;
     }
     for (const [key, child] of entries) {
+      if (HIDDEN_TAG_KEYS.has(key)) continue; // 隐藏 TAG 槽不渲染为子变量
       const nextRelative = relativePath === "" ? key : `${relativePath}.${key}`;
       flattenLeaves(child, nextRelative, `${absolutePath}.${key}`, denied, out);
     }
@@ -838,6 +1122,7 @@ function buildItemCard(element, path, index, denied) {
   const fields = [];
   for (const [key, child] of Object.entries(element)) {
     if (consumed.has(key)) continue;
+    if (HIDDEN_TAG_KEYS.has(key)) continue; // 元素隐藏 TAG 槽不是业务字段
     flattenLeaves(child, key, `${path}.${key}`, denied, fields);
   }
 
@@ -879,6 +1164,7 @@ function buildAuthorBlocks(tree, basePath, systemKeys, denied, builder, ctx, ski
   let basics = null;
   for (const [key, value] of Object.entries(tree)) {
     if (systemKeys.has(key)) continue;
+    if (HIDDEN_TAG_KEYS.has(key)) continue; // 根级隐藏 TAG 槽不进作者块
     const path = `${basePath}.${key}`;
     if (skipPaths.has(path)) continue;
     if (isScalarLeaf(value)) {
@@ -963,6 +1249,215 @@ function buildTools(tree, basePath, denied) {
         denied.has(`${path}.list`),
     };
   });
+}
+
+/** 规范化 deniedPaths（支持 Set / 字符串数组 / 空值）。 */
+function normalizeDeniedPaths(deniedPaths) {
+  if (deniedPaths instanceof Set) return deniedPaths;
+  if (Array.isArray(deniedPaths)) {
+    return new Set(deniedPaths.filter((item) => typeof item === "string"));
+  }
+  return new Set();
+}
+
+/** 节点本身被标记为 { denied: true } 时视为受限。 */
+function isDeniedNode(node) {
+  return isPlainObject(node) && node.denied === true;
+}
+
+/** 按 world.* 路径解析状态定义只读回落对象；沿途或目标被 denied 时拒绝透传。 */
+function resolveWorldStatusRef(world, refPath, denied) {
+  if (!isPlainObject(world) || isTerminalShell(world)) return { node: null, path: "", denied: false };
+  if (typeof refPath !== "string" || !refPath.startsWith("world.")) {
+    return { node: null, path: "", denied: false };
+  }
+  const tokens = parseStatusPath(refPath);
+  if (tokens === null || tokens.length < 2 || tokens[0] !== "world") {
+    return { node: null, path: "", denied: false };
+  }
+  let current = world;
+  let currentPath = "world";
+  if (denied.has(currentPath) || isDeniedNode(current)) {
+    return { node: null, path: currentPath, denied: true };
+  }
+  for (const token of tokens.slice(1)) {
+    if (isTerminalShell(current)) return { node: null, path: currentPath, denied: false };
+    if (Array.isArray(current)) {
+      if (!/^\d+$/.test(token)) return { node: null, path: currentPath, denied: false };
+      const index = Number(token);
+      if (index >= current.length) return { node: null, path: currentPath, denied: false };
+      current = current[index];
+      currentPath += `[${index}]`;
+    } else if (isPlainObject(current)) {
+      if (!Object.hasOwn(current, token)) return { node: null, path: currentPath, denied: false };
+      current = current[token];
+      currentPath += `.${token}`;
+    } else {
+      return { node: null, path: currentPath, denied: false };
+    }
+    if (denied.has(currentPath) || isDeniedNode(current)) {
+      return { node: null, path: currentPath, denied: true };
+    }
+  }
+  if (!isPlainObject(current) || isTerminalShell(current)) {
+    return { node: null, path: currentPath, denied: false };
+  }
+  return { node: current, path: currentPath, denied: false };
+}
+
+/** 解析当前世界时钟分钟（world.time / world.time.clock 被 denied 时返回 null）。 */
+function resolveStatusClock(clock, world, denied) {
+  const timeNode = isPlainObject(world) && !isTerminalShell(world) ? world.time : undefined;
+  const clockNode = isPlainObject(timeNode) && !isTerminalShell(timeNode) ? timeNode.clock : undefined;
+  if (
+    denied.has("world.time") ||
+    denied.has("world.time.clock") ||
+    isDeniedNode(timeNode) ||
+    isDeniedNode(clockNode)
+  ) {
+    return null;
+  }
+  if (clock !== undefined && clock !== null) {
+    const raw = unwrapValue(clock);
+    return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+  }
+  if (isPlainObject(timeNode) && !isTerminalShell(timeNode)) {
+    const raw = terminalValueOf(timeNode, "clock");
+    return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+  }
+  return null;
+}
+
+/**
+ * 提取角色激活且可见的持续状态徽章列表（纯函数，严格尊重拟真 denied 遮蔽）。
+ *
+ * @param {unknown} charNode 角色树节点
+ * @param {{clock?: number|null, world?: unknown, deniedPaths?: ReadonlySet<string>|readonly string[]|null, basePath?: string}} [options]
+ * @returns {Array<{id: string, name: string, describe: string, stacks: number, durationText: string, blocked: boolean}>}
+ */
+export function extractCharacterStatuses(charNode, options = {}) {
+  if (!isPlainObject(charNode) || isTerminalShell(charNode)) return [];
+  const opts = isPlainObject(options) ? options : {};
+  const denied = normalizeDeniedPaths(opts.deniedPaths);
+  const world = isPlainObject(opts.world) && !isTerminalShell(opts.world) ? opts.world : null;
+  const explicitBase = typeof opts.basePath === "string" && opts.basePath !== "" ? opts.basePath : "";
+  const cidVal = unwrapValue(charNode.cid);
+  const basePath =
+    explicitBase !== "" ? explicitBase : typeof cidVal === "string" && cidVal !== "" ? `characters.${cidVal}` : "";
+  const isRelDenied = (rel) => denied.has(rel) || (basePath !== "" && denied.has(`${basePath}.${rel}`));
+
+  const rawStatuses = charNode.statuses;
+  if (isRelDenied("statuses") || isDeniedNode(rawStatuses)) return [];
+  const list = Array.isArray(rawStatuses)
+    ? rawStatuses
+    : isTerminalShell(rawStatuses) && Array.isArray(rawStatuses.value)
+      ? rawStatuses.value
+      : null;
+  if (!Array.isArray(list)) return [];
+
+  const clock = resolveStatusClock(opts.clock, world, denied);
+  const result = [];
+
+  for (let index = 0; index < list.length; index++) {
+    const item = list[index];
+    const itemRel = `statuses[${index}]`;
+    if (!isPlainObject(item) || isTerminalShell(item)) continue;
+    if (isRelDenied(itemRel) || isDeniedNode(item)) continue;
+
+    const readOwn = (key) => {
+      const hasOwn = Object.hasOwn(item, key);
+      const raw = hasOwn ? item[key] : undefined;
+      if (isRelDenied(`${itemRel}.${key}`) || isDeniedNode(raw)) {
+        return { present: hasOwn, denied: true, value: undefined };
+      }
+      if (!hasOwn || raw === undefined) return { present: false, denied: false, value: undefined };
+      return { present: true, denied: false, value: unwrapValue(raw) };
+    };
+
+    const refField = readOwn("ref");
+    const refInfo =
+      !refField.denied && typeof refField.value === "string" && refField.value !== ""
+        ? resolveWorldStatusRef(world, refField.value, denied)
+        : { node: null, path: "", denied: false };
+
+    const readWithRef = (key, { allowRefFallback = false, treatEmptyAsMissing = false } = {}) => {
+      const own = readOwn(key);
+      if (own.denied) return own;
+      if (own.present) {
+        const isEmpty = own.value === undefined || own.value === null || own.value === "";
+        if (!(treatEmptyAsMissing && isEmpty)) return own;
+      }
+      if (allowRefFallback) {
+        if (refInfo.denied) return { present: true, denied: true, value: undefined };
+        if (refInfo.node !== null && Object.hasOwn(refInfo.node, key)) {
+          const refRaw = refInfo.node[key];
+          if (denied.has(`${refInfo.path}.${key}`) || isDeniedNode(refRaw)) {
+            return { present: true, denied: true, value: undefined };
+          }
+          return { present: true, denied: false, value: unwrapValue(refRaw) };
+        }
+      }
+      return own;
+    };
+
+    const enabledField = readWithRef("enabled");
+    if (enabledField.denied || enabledField.value === false) continue;
+
+    const nameField = readWithRef("name", { allowRefFallback: true, treatEmptyAsMissing: true });
+    if (nameField.denied || typeof nameField.value !== "string" || nameField.value.trim() === "") continue;
+
+    const idField = readWithRef("id", { allowRefFallback: true, treatEmptyAsMissing: true });
+    const id = !idField.denied && typeof idField.value === "string" ? idField.value : "";
+
+    const describeField = readWithRef("describe", { allowRefFallback: true, treatEmptyAsMissing: true });
+    const describe = !describeField.denied && typeof describeField.value === "string" ? describeField.value : "";
+
+    const stacksField = readWithRef("stacks");
+    const stacks =
+      !stacksField.denied &&
+      typeof stacksField.value === "number" &&
+      Number.isFinite(stacksField.value) &&
+      stacksField.value > 0
+        ? Math.floor(stacksField.value)
+        : 1;
+
+    const blockField = readWithRef("block_action", { allowRefFallback: true });
+    const blocked = !blockField.denied && blockField.value === true;
+
+    const modeField = readWithRef("duration_mode", { allowRefFallback: true, treatEmptyAsMissing: true });
+    const durationMode = !modeField.denied && typeof modeField.value === "string" ? modeField.value : "";
+    let durationText = "";
+    if (durationMode === "fixed_time") {
+      const expiresField = readWithRef("expires_at");
+      if (
+        !expiresField.denied &&
+        typeof expiresField.value === "number" &&
+        Number.isFinite(expiresField.value) &&
+        clock !== null
+      ) {
+        const remaining = Math.max(0, expiresField.value - clock);
+        durationText = remaining <= 0 ? "已到期" : `剩余 ${remaining} 分`;
+      }
+    } else if (durationMode === "fixed_turns") {
+      const turnsField = readWithRef("remaining_turns");
+      if (!turnsField.denied && typeof turnsField.value === "number" && Number.isFinite(turnsField.value)) {
+        durationText = `剩余 ${Math.max(0, Math.floor(turnsField.value))} 轮`;
+      }
+    } else if (durationMode === "indefinite") {
+      durationText = "持续";
+    }
+
+    result.push({
+      id,
+      name: nameField.value,
+      describe,
+      stacks,
+      durationText,
+      blocked,
+    });
+  }
+
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -1057,6 +1552,7 @@ function mapDeclaredKeys(info, instance) {
   }
   if (isPlainObject(instance) && !isTerminalShell(instance)) {
     for (const key of Object.keys(instance)) {
+      if (HIDDEN_TAG_KEYS.has(key)) continue; // 隐藏 TAG 槽不是映射条目
       if (seen.has(key)) continue;
       keys.push(key);
       seen.add(key);
@@ -1102,6 +1598,7 @@ function orderedDeclaredKeys(instanceNode, declChildren) {
   }
   if (isPlainObject(instanceNode) && !isTerminalShell(instanceNode)) {
     for (const key of Object.keys(instanceNode)) {
+      if (HIDDEN_TAG_KEYS.has(key)) continue; // 隐藏 TAG 槽不是业务子键
       if (seen.has(key)) continue;
       keys.push(key);
       seen.add(key);
@@ -1316,6 +1813,7 @@ function buildTemplateAuthorBlocks(tree, basePath, declChildren, denied, systemK
 
   for (const key of keys) {
     if (systemKeys.has(key)) continue;
+    if (HIDDEN_TAG_KEYS.has(key)) continue; // 根级隐藏 TAG 槽不进作者块
     const childDecl = isPlainObject(declChildren) ? declChildren[key] : undefined;
     const child = node[key];
     const path = `${basePath}.${key}`;
@@ -1351,6 +1849,7 @@ function collectResourceBars(tree, basePath, denied) {
   if (!isPlainObject(tree) || isTerminalShell(tree)) return resources;
   const visit = (node, path, parentKey) => {
     for (const [key, child] of Object.entries(node)) {
+      if (HIDDEN_TAG_KEYS.has(key)) continue; // 隐藏 TAG 槽不是资源条
       if (!isPlainObject(child) || isTerminalShell(child)) continue;
       const childPath = `${path}.${key}`;
       if (instanceIsComposite(child)) {
@@ -1394,13 +1893,16 @@ function buildQuickStats(blocks, resources) {
 }
 
 /** 底层系统区条目（标签类声明过即占位，其余实例存在才出现）。 */
-function buildSystemDetails(tree, basePath, denied, groupValue, declaredMeta) {
+function buildSystemDetails(tree, basePath, denied, groupValue, declaredMeta, timeUnits) {
   const details = [];
   for (const detail of SYSTEM_DETAIL_KEYS) {
     const declared = detail.meta === true && declaredMeta.has(detail.key);
     if (detail.meta === true && !declared && !Object.hasOwn(tree, detail.key)) continue;
     const formatter = detail.format === undefined ? undefined : SYSTEM_DETAIL_FORMATTERS[detail.format];
-    const format = formatter === undefined ? formatStatusValue : (value) => formatter(value, groupValue);
+    const format =
+      formatter === undefined
+        ? formatStatusValue
+        : (value) => formatter(value, groupValue, timeUnits);
     const field = fieldView(tree, detail.segments, basePath, denied, format);
     if (!field.present && !declared) continue;
     details.push({
@@ -1415,13 +1917,16 @@ function buildSystemDetails(tree, basePath, denied, groupValue, declaredMeta) {
 }
 
 /** 单个角色 → 基线角色卡视图（系统字段精确抽取，作者变量智能归类）。 */
-function buildCharacterView(cid, tree, access, builder, templateContext) {
+function buildCharacterView(cid, tree, access, builder, templateContext, worldContext) {
   const base = `characters.${cid}`;
   const denied = access.denied;
   const safeTree = isPlainObject(tree) && !isTerminalShell(tree) ? tree : {};
 
   const name = fieldView(safeTree, ["name"], base, denied);
   const isPlayer = fieldView(safeTree, ["isPlayer"], base, denied);
+  const aliveField = fieldView(safeTree, ["alive"], base, denied, SYSTEM_DETAIL_FORMATTERS.alive);
+  // 拟真模式下 alive 被 denied 时按存活对待，不通过卡片徽标或弱化样式泄露死亡真相；详卡系统区仍按常规 denied 模糊展示
+  const alive = aliveField.present && !aliveField.denied ? aliveField.value !== false : true;
   const title =
     name.present && !name.denied && name.display !== "—" && name.display !== "" ? name.display : cid;
   const avatarChar = [...title][0] ?? "?";
@@ -1501,6 +2006,7 @@ function buildCharacterView(cid, tree, access, builder, templateContext) {
   return {
     cid,
     isPlayer: isPlayer.present ? isPlayer.value === true : false,
+    alive,
     title,
     avatarChar,
     gender,
@@ -1518,9 +2024,22 @@ function buildCharacterView(cid, tree, access, builder, templateContext) {
     relations: buildRelations(safeTree, base, denied),
     memories: buildMemories(safeTree, base, denied),
     tools: buildTools(safeTree, base, denied),
+    statuses: extractCharacterStatuses(safeTree, {
+      clock: worldContext?.clock ?? null,
+      world: worldContext?.world ?? null,
+      deniedPaths: denied,
+      basePath: base,
+    }),
     resources,
     quickStats: buildQuickStats(authorView.blocks, resources),
-    systemDetails: buildSystemDetails(safeTree, base, denied, groupValue, declaredMeta),
+    systemDetails: buildSystemDetails(
+      safeTree,
+      base,
+      denied,
+      groupValue,
+      declaredMeta,
+      templateContext === null ? null : templateContext.timeUnits,
+    ),
     customBlocks: authorView.blocks,
   };
 }
@@ -1557,6 +2076,7 @@ export function buildBaselineStatusView(input, mode, varsTemplate = null) {
           template,
           charChildren: templateRootChildren(template, "character"),
           types: isPlainObject(template.types) ? template.types : {},
+          timeUnits: isPlainObject(template.timeUnits) ? template.timeUnits : null,
         };
 
   if (empty) {
@@ -1565,16 +2085,31 @@ export function buildBaselineStatusView(input, mode, varsTemplate = null) {
       effectiveMode: access.effectiveMode,
       realisticAvailable: access.realisticAvailable,
       world: {
-        clock: { text: "—", period: null, periods: [], path: "world.time", denied: false },
+        clock: {
+          clockMinutes: null,
+          clockPath: "world.time.clock",
+          clockDenied: false,
+          calendars: [],
+          text: "—",
+          period: null,
+          periods: [],
+          path: "world.time.clock",
+          denied: false,
+        },
         customBlocks: [],
       },
       characters: [],
     };
   }
 
+  const worldClock = buildWorldClock(world, access.denied);
+  const worldContext = {
+    world,
+    clock: worldClock.clockDenied ? null : worldClock.clockMinutes,
+  };
   const builder = createNodeBuilder({ world, characters, denied: access.denied });
   const views = Object.entries(characters).map(([cid, tree]) =>
-    buildCharacterView(cid, tree, access, builder, templateContext),
+    buildCharacterView(cid, tree, access, builder, templateContext, worldContext),
   );
   const playerIndex = views.findIndex((view) => view.isPlayer);
   const ordered =
@@ -1582,13 +2117,13 @@ export function buildBaselineStatusView(input, mode, varsTemplate = null) {
 
   const worldBlocks =
     template === null
-      ? buildAuthorBlocks(world, "world", SYSTEM_WORLD_KEYS, access.denied, builder, builder.worldCtx)
+      ? buildAuthorBlocks(world, "world", WORLD_HEADER_SKIP_KEYS, access.denied, builder, builder.worldCtx)
       : buildTemplateAuthorBlocks(
           world,
           "world",
           templateRootChildren(template, "world"),
           access.denied,
-          SYSTEM_WORLD_KEYS,
+          WORLD_HEADER_SKIP_KEYS,
           templateContext.types,
         ).blocks;
 
@@ -1597,7 +2132,7 @@ export function buildBaselineStatusView(input, mode, varsTemplate = null) {
     effectiveMode: access.effectiveMode,
     realisticAvailable: access.realisticAvailable,
     world: {
-      clock: buildWorldClock(world, access.denied),
+      clock: worldClock,
       customBlocks: worldBlocks,
     },
     characters: ordered,

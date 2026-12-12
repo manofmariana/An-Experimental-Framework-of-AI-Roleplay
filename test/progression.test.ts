@@ -147,7 +147,7 @@ describe("加点目标表", () => {
 
   it("gate.tags 要求模板声明 tags 池（否则门控永远打不开）", () => {
     const tpl = templateWithExp();
-    delete tpl.characterVars.children["tags"];
+    delete tpl.characterVars.children["has_tag"];
     assert.throws(
       () =>
         compileProgression(
@@ -157,7 +157,7 @@ describe("加点目标表", () => {
           },
           tpl,
         ),
-      /使用 gate\.tags 需要变量模板声明 tags 池/,
+      /使用 gate\.tags 需要变量模板声明 has_tag 池/,
     );
   });
 
@@ -222,20 +222,20 @@ describe("加点目标门槛 gateState", () => {
     assert.deepEqual(gateState({ tags: [], minLevel: 10 }, {}, { current: 10 }), { open: true });
   });
 
-  it("tags 池命中（外壳与裸数组都兼容）", () => {
-    const pool = { tags: { value: ["aud", "怒气值"], tags: [] } };
+  it("has_tag 池命中（外壳与裸数组都兼容）", () => {
+    const pool = { has_tag: { value: ["aud", "怒气值"], tags: [] } };
     assert.deepEqual(gateState({ tags: ["aud", "怒气值"] }, pool, { current: 1 }), { open: true });
-    assert.deepEqual(gateState({ tags: ["aud"] }, { tags: ["aud"] }, { current: 1 }), { open: true });
+    assert.deepEqual(gateState({ tags: ["aud"] }, { has_tag: ["aud"] }, { current: 1 }), { open: true });
     assert.deepEqual(gateState({ tags: ["怒气值", "missing"] }, pool, { current: 1 }), {
       open: false,
       reason: "需要 TAG：missing",
     });
   });
 
-  it("不再看原始 attachtags：未进 tags 池 = 未持有", () => {
+  it("不再看原始 attachtags：未进 has_tag 池 = 未持有", () => {
     const vars = {
       attachtags: { value: ["怒气值"], tags: [] },
-      tags: { value: ["aud"], tags: [] },
+      has_tag: { value: ["aud"], tags: [] },
       slot: { inner: { attachtags: ["怒气值"] } },
     };
     assert.deepEqual(gateState({ tags: ["怒气值"] }, vars, { current: 1 }), {

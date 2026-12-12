@@ -147,6 +147,19 @@ describe("突发公式层（标定 v1 锚点）", () => {
     assert.equal(evaluateIncident([low, high], CONFIG, queueDice([100, 100])), null);
   });
 
+  it("地点未声明层级：D = 0（中性基线），仍按 f(0)/g(T) 求 p 且可命中", () => {
+    assert.equal(mismatchD(CONFIG, undefined, [1]), 0);
+    const neutral = group({ key: "g0", locationLevel: undefined });
+    const p = hitProbability(CONFIG, 0, neutral.remainingMinutes);
+    assert.ok(Math.abs(p - 0.1167) < 0.01, `p=${p}`);
+    const hit = evaluateIncident([neutral], CONFIG, queueDice([5]));
+    assert.equal(hit?.group.key, "g0");
+    assert.equal(hit?.D, 0);
+    assert.ok((hit?.p ?? 0) > 0, "时长驱动仍产出非零命中概率");
+    // 骰点超过中性 p 的百分制阈值 = 未命中
+    assert.equal(evaluateIncident([neutral], CONFIG, queueDice([100])), null);
+  });
+
   it("evaluateIncident：同 p 按组 key 字典序决胜（确定性）", () => {
     const a = group({ key: "g1" });
     const b = group({ key: "g2", cids: ["C1002"] });

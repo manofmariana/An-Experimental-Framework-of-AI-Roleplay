@@ -289,11 +289,11 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
       );
       assert.throws(() => session.applyDirectEdit({ characters: edit.characters }), /仅程序字段/, field);
     }
-    // world.time 整棵子树 = 仅程序：直编同样拒绝
+    // world.time.clock = 仅程序：直编同样拒绝
     const timeEdit = stateClone(session);
     const time = timeEdit.world["time"] as Record<string, { value: number }>;
-    time["h"]!.value += 1;
-    assert.throws(() => session.applyDirectEdit({ world: timeEdit.world }), /仅程序字段.*world\.time/);
+    time["clock"]!.value += 1;
+    assert.throws(() => session.applyDirectEdit({ world: timeEdit.world }), /仅程序字段.*world\.time\.clock/);
     assert.equal(session.pipelineInfo.phase, phase);
     assert.deepEqual(JSON.parse(JSON.stringify(session.getState())), before);
   });
@@ -584,7 +584,7 @@ describe("动作定义随 world 变量树直编（world.actions）", () => {
     assert.throws(
       () =>
         session.applyDirectEdit({
-          world: worldWith(baseWorld, { ...DRAIN, effects: [{ path: "world.time.y", op: "=", expr: "result" }] }),
+          world: worldWith(baseWorld, { ...DRAIN, effects: [{ path: "world.time.clock", op: "=", expr: "result" }] }),
         }),
       /时间系统分支/,
     );
@@ -617,8 +617,8 @@ function assertPoolsMatchTemplate(save: {
   const parsed = parseSys(save.sys);
   for (const [cid, tree] of Object.entries(save.characters)) {
     const expected = evalTagsPool(characterEvalScope(tree, save.world), parsed.template.character);
-    const shell = tree["tags"] as { value: string[] };
-    assert.deepEqual(shell.value, expected, `角色 ${cid} 的 tags 池应与模板重算一致`);
+    const shell = tree["has_tag"] as { value: string[] };
+    assert.deepEqual(shell.value, expected, `角色 ${cid} 的 has_tag 池应与模板重算一致`);
   }
 }
 
@@ -643,7 +643,7 @@ describe("直编系统变量值：池重算与身份字段闸", () => {
     assert.equal(readLeaf(got, "omniscience"), 4);
     assert.deepEqual(got["location"], { name: { value: "loc_B", tags: [] }, level: { value: 2, tags: [] } });
     // 池 = attachtags ∪ cid ∪ 新地点 ∪ upgrade（等级差）∪ bonus（余额）
-    const pool = readLeaf(got, "tags") as string[];
+    const pool = readLeaf(got, "has_tag") as string[];
     for (const name of ["loc_B", "C1001", "upgrade", "bonus"]) assert.ok(pool.includes(name), `池缺 ${name}：${pool.join(",")}`);
     assert.ok(!pool.includes("loc_A"), "旧地点应离开池");
 
@@ -692,7 +692,7 @@ describe("直编系统变量值：池重算与身份字段闸", () => {
     }
   });
 
-  it("location 形状闸：name 空 / level 负 → 拒绝且零副作用（characters schema 之外的直编口径）", () => {
+  it("location 形状闸：name 空 → 拒绝且零副作用；level 是作者扩展，直编按模板声明写值", () => {
     const { session } = makeSession("loc-shape");
     const snapshot = JSON.parse(JSON.stringify(session.getState())) as unknown;
     const revBefore = session.revision;
@@ -701,12 +701,15 @@ describe("直编系统变量值：池重算与身份字段闸", () => {
     writeLeaf(emptyName.characters["C1001"]!, "location.name", "");
     assert.throws(() => session.applyDirectEdit({ characters: emptyName.characters }), /location\.name.*非空字符串/);
 
-    const negLevel = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Tree> };
-    writeLeaf(negLevel.characters["C1001"]!, "location.level", -1);
-    assert.throws(() => session.applyDirectEdit({ characters: negLevel.characters }), /location\.level.*非负有限数值/);
-
     assert.equal(session.revision, revBefore);
     assert.deepEqual(JSON.parse(JSON.stringify(session.getState())), snapshot);
+
+    // location.level 不再是框架字段（模板声明即作者数值末端），直编可写
+    const levelEdit = JSON.parse(JSON.stringify(snapshot)) as { characters: Record<string, Tree> };
+    writeLeaf(levelEdit.characters["C1001"]!, "location.level", 2);
+    session.applyDirectEdit({ characters: levelEdit.characters });
+    const after = session.getState() as unknown as { characters: Record<string, Tree> };
+    assert.equal(readLeaf(after.characters["C1001"]!, "location.level"), 2);
   });
 
   it("有进度配置时直编 level/bonus 不发点（事件式发点只走机制写通道）", () => {
@@ -734,7 +737,7 @@ describe("直编系统变量值：池重算与身份字段闸", () => {
       upgraded: { value: 1, tags: [] },
     });
     assert.equal(readLeaf(after.characters["C0"]!, "bonus"), 2, "直编升级不按曲线发点（只写账本原值）");
-    const pool = readLeaf(after.characters["C0"]!, "tags") as string[];
+    const pool = readLeaf(after.characters["C0"]!, "has_tag") as string[];
     assert.ok(pool.includes("upgrade"), `level.current > upgraded 应并入 upgrade TAG：${pool.join(",")}`);
   });
 });
@@ -802,6 +805,83 @@ describe("直编必须有节点（required）：删除拒绝、装配缺失拒�
     assert.throws(
       () => h.makeSession(`run-edit-required-missing-${process.pid}`, rawWorldId),
       /必须有字段缺失.*characters\.C1001\.quest/,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 系统末端路径契约：直编作者分叉（系统沿途容器/数组/时间容器）
+// world.json 只写 time.season 时，装配以代码缺省补齐 world.time.clock。
+// ---------------------------------------------------------------------------
+
+const FORK_WORLD_ID = `w-edit-forks-${process.pid}`;
+const FORK_TEMPLATE_RAW = {
+  world: {
+    children: {
+      ...TEST_VARS_TEMPLATE_RAW.world.children,
+      time: { children: { season: "string" } },
+    },
+  },
+  character: {
+    children: {
+      ...TEST_VARS_TEMPLATE_RAW.character.children,
+      location: { children: { level: "number", region: "string" } },
+      level: { children: { realm: "string" } },
+      relations: { array: { children: { favor: "number" } } },
+      tools: { array: { children: { memo: "string" } } },
+    },
+  },
+  types: TEST_VARS_TEMPLATE_RAW.types,
+};
+h.setupWorld(
+  FORK_WORLD_ID,
+  [
+    { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
+    { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
+  ],
+  { varsTemplate: FORK_TEMPLATE_RAW, world: { time: { season: "春" } } },
+);
+
+describe("直编作者分叉（系统沿途容器/数组/时间容器）", () => {
+  it("world.json 只写 time.season → 代码缺省补齐 clock；直编分叉可写、时钟仍拒写", () => {
+    const { session } = makeSession("forks", { worldId: FORK_WORLD_ID });
+    const world = session.getState().world as Record<string, any>;
+    assert.equal(world["time"]["season"].value, "春");
+    assert.equal(world["time"]["clock"].value, 0, "world.time.clock 由代码缺省补齐");
+
+    const edit = stateClone(session);
+    const c = edit.characters["C1001"]!;
+    (c["location"] as Tree)["region"] = { value: "北境", tags: [] };
+    ((c["level"] as Tree))["realm"] = { value: "筑基", tags: [] };
+    c["relations"] = [{ cid: { value: "C0", tags: [] }, favor: { value: 5, tags: [] } }];
+    c["tools"] = [
+      {
+        name: { value: "电话", tags: [] },
+        methods: { value: ["A"], tags: [] },
+        list: { value: ["C0"], tags: [] },
+        memo: { value: "备用", tags: [] },
+      },
+    ];
+    (edit.world["time"] as Tree)["season"] = { value: "夏", tags: [] };
+    session.applyDirectEdit({ world: edit.world, characters: edit.characters });
+
+    const after = session.getState() as unknown as {
+      world: Record<string, any>;
+      characters: Record<string, Record<string, any>>;
+    };
+    const c1 = after.characters["C1001"]!;
+    assert.equal(c1["location"]["region"].value, "北境");
+    assert.equal(c1["level"]["realm"].value, "筑基");
+    assert.equal(c1["relations"][0]["favor"].value, 5);
+    assert.equal(c1["tools"][0]["memo"].value, "备用");
+    assert.equal(after.world["time"]["season"].value, "夏", "time 下的作者分叉可直编");
+    assert.equal(after.world["time"]["clock"].value, 0, "直编未动时钟");
+
+    const bad = stateClone(session);
+    (bad.world["time"] as Tree)["clock"] = { value: 5, tags: [] };
+    assert.throws(
+      () => session.applyDirectEdit({ world: bad.world }),
+      /仅程序字段（world\.time\.clock）直接编辑拒绝写入/,
     );
   });
 });

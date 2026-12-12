@@ -3,16 +3,28 @@
  *
  * 组合复用 simulator 基础算法（nextDue/orderGroups/initiativeBatches），不复制实现。
  * 不读 Store / archive / LLM，无任何 IO——表驱动单测只喂内存快照字面量。
- * 邀请历史解释不在此模块（见 invitations.ts）：快照只携带当前 pending invitation 视图。
+ * 待答邀请从各角色的 pendingInvitation 持久化状态直接选出，无内存投影缓存。
  */
-import { initiativeBatches, nextDue, orderGroups } from "./simulator.js";
+import { initiativeBatches, nextDue, nextStatusDue, orderGroups } from "./simulator.js";
 import type { InvitationMode } from "../types.js";
 
 /** 无先攻值角色的触发批哨兵（任何真实投掷都取不到：批内无他人 → 批完成判定真空成立 → 立即 GM）。 */
 export const NO_INITIATIVE_BATCH = -Number.MAX_SAFE_INTEGER;
 
+/** 角色根落盘的待答邀请快照字段（纯数据接口）。 */
+export interface StoredPendingInvitation {
+  readonly kind: "contact" | "wake";
+  readonly contact_seq: number;
+  readonly inviter: string;
+  readonly tool: string;
+  readonly mode: InvitationMode | null;
+  readonly public_cids: readonly string[];
+  readonly pre_wake_timer: number | null;
+  readonly armed: boolean;
+}
+
 /**
- * 调度视图中的角色（SimChar + acted 行动位）。
+ * 调度视图中的角色（SimChar + acted 行动位 + 待答邀请）。
  * timer 即存储原值：null = 无计时器（含未结算离开者），调度永不弹出。
  */
 export interface SchedulerCharacter {
@@ -23,9 +35,16 @@ export interface SchedulerCharacter {
   initiative: { value: number | null; group: number | null } | null;
   channel: number | null;
   acted: boolean;
+  pendingInvitation?: StoredPendingInvitation | null;
+  /** 存活状态（缺省视为 true；仅 false 判定死亡） */
+  alive?: boolean;
+  /** 是否被持续状态封锁主动行动（缺省 false） */
+  actionBlocked?: boolean;
+  /** 下一次定长分钟状态事件时刻（null/undefined = 无） */
+  nextStatusEventAt?: number | null;
 }
 
-/** 待答邀请视图（InvitationProjection.nextPending 的输出；应答步激活上下文：incoming_contact/incoming_wake 注入 + 拒绝还原依据）。 */
+/** 待答邀请视图（应答步激活上下文：incoming_contact/incoming_wake 注入 + 拒绝还原依据）。 */
 export interface PendingInvitationView {
   /** contact = 联系邀请；wake = 同地唤醒 */
   kind: "contact" | "wake";
@@ -78,23 +97,35 @@ export interface ScheduleSetup {
 /** 下一命令（判别联合：每个分支携带执行所需的全部字段，调用方无非空断言）。 */
 export type NextCommand =
   | { type: "player"; reason: "turn" | "deadlock"; setup: ScheduleSetup; invitation?: PendingInvitationView }
+  | { type: "player_dead"; setup: ScheduleSetup }
   | { type: "character"; cid: string; setup: ScheduleSetup; invitation?: PendingInvitationView }
   | { type: "gm"; setup: ScheduleSetup }
-  | { type: "prose"; setup: ScheduleSetup };
+  | { type: "prose"; setup: ScheduleSetup }
+  | { type: "status_tick"; due: number; setup: ScheduleSetup };
 
-export type DerivedPhase = "await_player" | "await_character" | "await_gm" | "await_prose";
+export type DerivedPhase =
+  | "await_player"
+  | "await_character"
+  | "await_gm"
+  | "await_prose"
+  | "await_status"
+  | "player_dead";
 
 /** 命令 → 流水线 phase（pipeline.phase 落盘值的唯一来源；phase 是派生缓存非权威）。 */
 export function phaseOf(cmd: NextCommand): DerivedPhase {
   switch (cmd.type) {
     case "player":
       return "await_player";
+    case "player_dead":
+      return "player_dead";
     case "character":
       return "await_character";
     case "gm":
       return "await_gm";
     case "prose":
       return "await_prose";
+    case "status_tick":
+      return "await_status";
   }
 }
 
@@ -122,12 +153,85 @@ export function selectFront(chars: Record<string, SchedulerCharacter>, clock: nu
     frontGroup !== 0
       ? Object.keys(chars)
           .filter((c) => {
-            const t = chars[c]!.timer;
-            return chars[c]!.group === frontGroup && t !== null && t <= effClock;
+            const ch = chars[c]!;
+            const t = ch.timer;
+            return (
+              ch.alive !== false &&
+              ch.actionBlocked !== true &&
+              ch.group === frontGroup &&
+              t !== null &&
+              t <= effClock
+            );
           })
           .sort()
       : firstUnit;
   return { due: nd.due, effClock, front };
+}
+
+/**
+ * 从各角色落盘 pending_invitation 选出当前应应答的一条邀请视图（纯函数）：
+ * 仅考虑 armed=true 的候选：
+ * - contact：邀请者存在且在前台组、目标不是邀请者自身、邀请者独处（group=0）或目标不在邀请者当前组；
+ * - wake：邀请者存在、目标不是邀请者自身、与邀请者同地、邀请者独处（group=0）或不在邀请者当前组、
+ *   目标无频道，且唤醒前处于后台（pre_wake_timer === null 或 > clock）。
+ * 排序：contact_seq 升序 → 目标先攻 value 降序（null 视 -Infinity）→ 目标 cid 升序，取首条。
+ */
+export function selectPendingInvitation(
+  front: readonly string[],
+  chars: Record<string, SchedulerCharacter>,
+  clock: number = Number.POSITIVE_INFINITY,
+): PendingInvitationView | null {
+  interface Candidate {
+    cid: string;
+    inv: StoredPendingInvitation;
+  }
+  const candidates: Candidate[] = [];
+  for (const [cid, state] of Object.entries(chars)) {
+    if (state.alive === false) continue;
+    const inv = state.pendingInvitation;
+    if (inv === undefined || inv === null || !inv.armed) continue;
+    if (cid === inv.inviter) continue;
+    const inviter = chars[inv.inviter];
+    if (inviter === undefined || inviter.alive === false) continue;
+    if (inviter.group !== 0 && state.group === inviter.group) continue;
+    if (inv.kind === "contact") {
+      if (!front.includes(inv.inviter)) continue;
+      candidates.push({ cid, inv });
+      continue;
+    }
+    if (state.location.name !== inviter.location.name) continue;
+    if (state.channel !== null) continue;
+    if (!(inv.pre_wake_timer === null || inv.pre_wake_timer > clock)) continue;
+    candidates.push({ cid, inv });
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort(
+    (a, b) =>
+      a.inv.contact_seq - b.inv.contact_seq ||
+      (chars[b.cid]!.initiative?.value ?? Number.NEGATIVE_INFINITY) -
+        (chars[a.cid]!.initiative?.value ?? Number.NEGATIVE_INFINITY) ||
+      a.cid.localeCompare(b.cid),
+  );
+  const picked = candidates[0]!;
+  if (picked.inv.kind === "wake") {
+    return {
+      kind: "wake",
+      contactSeq: picked.inv.contact_seq,
+      inviter: picked.inv.inviter,
+      tool: "",
+      target: picked.cid,
+      preWakeTimer: picked.inv.pre_wake_timer,
+    };
+  }
+  return {
+    kind: "contact",
+    contactSeq: picked.inv.contact_seq,
+    inviter: picked.inv.inviter,
+    tool: picked.inv.tool,
+    target: picked.cid,
+    mode: picked.inv.mode ?? "private",
+    ...(picked.inv.public_cids.length > 0 ? { publicCids: [...picked.inv.public_cids] } : {}),
+  };
 }
 
 /**
@@ -142,9 +246,33 @@ export function deriveNext(snapshot: SchedulerSnapshot): NextCommand {
     return { type: "prose", setup: { actedClears: [], cycleIncrement: false, foreground: [] } };
   }
 
-  // 2. 调度：nextDue 弹出最近到期者 → 同刻多组串行取首组；全员无计时器 → 死锁防御停等玩家
+  // 2. 状态时钟与行动调度：定长状态事件先于/等于当前时钟或早于最近行动者时触发 status_tick；
+  //    否则由 selectFront 弹出最近到期者；全员无计时器且无待触发状态事件 → 全部玩家死亡停机 / 死锁防御
+  const statusDue = nextStatusDue(chars);
   const sel = selectFront(chars, snapshot.clock);
+  if (
+    statusDue !== null &&
+    (sel === null || statusDue < sel.due || statusDue <= snapshot.clock)
+  ) {
+    return {
+      type: "status_tick",
+      due: Math.max(snapshot.clock, statusDue),
+      setup: {
+        ...(statusDue > snapshot.clock ? { due: statusDue } : {}),
+        actedClears: [],
+        cycleIncrement: false,
+        foreground: [],
+      },
+    };
+  }
   if (sel === null) {
+    const players = Object.values(chars).filter((c) => c.isPlayer);
+    if (players.length > 0 && players.every((c) => c.alive === false)) {
+      return { type: "player_dead", setup: { actedClears: [], cycleIncrement: false, foreground: [] } };
+    }
+    if (snapshot.gmTrigger) {
+      return { type: "gm", setup: { actedClears: [], cycleIncrement: false, foreground: [] } };
+    }
     return { type: "player", reason: "deadlock", setup: { actedClears: [], cycleIncrement: false, foreground: [] } };
   }
   const front = sel.front;
@@ -172,8 +300,8 @@ export function deriveNext(snapshot: SchedulerSnapshot): NextCommand {
       ? { type: "player", reason: "turn", setup, ...(invitation !== undefined ? { invitation } : {}) }
       : { type: "character", cid, setup, ...(invitation !== undefined ? { invitation } : {}) };
 
-  // 3. 邀请应答：contact 经 GM 立即结算后，邀请者组下次弹出时异组受邀者按原有先攻逐个应答
-  const invitation = snapshot.pendingInvitation;
+  // 3. 邀请应答：contact 经 GM 立即结算或 wake 立即生效后，受邀者逐个应答
+  const invitation = snapshot.pendingInvitation ?? selectPendingInvitation(front, chars, snapshot.clock);
   if (invitation !== null) return actorCmd(invitation.target, withSetup(), invitation);
 
   // 4. 标记触发：gm_request/contact 立标 → 同先攻批全员行动完 → GM 立即激活
@@ -207,10 +335,11 @@ export function expectedGmDurationCids(
   chars: Record<string, SchedulerCharacter>,
   roundCids: readonly string[],
 ): string[] {
-  const groups = new Set(roundCids.map((cid) => chars[cid]?.group ?? 0).filter((group) => group !== 0));
-  const expected = new Set(roundCids);
+  const aliveRoundCids = roundCids.filter((cid) => chars[cid]?.alive !== false);
+  const groups = new Set(aliveRoundCids.map((cid) => chars[cid]?.group ?? 0).filter((group) => group !== 0));
+  const expected = new Set(aliveRoundCids);
   for (const [cid, state] of Object.entries(chars)) {
-    if (state.group !== 0 && groups.has(state.group)) {
+    if (state.alive !== false && state.group !== 0 && groups.has(state.group)) {
       expected.add(cid);
     }
   }

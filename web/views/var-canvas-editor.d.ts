@@ -1,6 +1,9 @@
 /**
  * web/views/var-canvas-editor.js 的类型声明（供 TS 测试 import；权威运行时行为见
  * var-canvas-editor.js）。
+ *
+ * 顶栏含撤销 / 重做按钮；画布可见且焦点不在文本输入时，Ctrl+Z / Ctrl+Y 快捷键同样驱动
+ * 模型历史（编辑器对外接口不变，历史栈由 VarCanvasModel 承载）。
  */
 
 import type { VarCanvasModel } from "./var-canvas-model.js";

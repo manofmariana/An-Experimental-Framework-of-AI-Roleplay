@@ -7,7 +7,7 @@
  * 事件页维持 raw JSON 数组编辑；保存走 PUT /api/session/state（直编，commit →
  * transition 广播刷新面板）。
  *
- * 仅程序字段：变量树上 write = program 的框架字段（身份/调度字段与 world.time）在直编
+ * 仅程序字段：变量树上 write = program 的框架字段（身份/调度字段与 world.time.clock）在直编
  * 中只读——不渲染输入，显示「仅程序」徽记；自由字段与外壳 tags 照常可编。只读不随
  * modal 状态变化，也没有额外开关。
  *
@@ -36,7 +36,7 @@ import { createVarTreeEditor } from "./var-tree-editor.js";
 export const DIRECT_EDIT_WARNING =
   "直接编辑真相层：保存后立即生效并写入存档。变量编辑会并入当前轮的变量变更记录，回溯时随该轮一并还原；" +
   "事件替换不走变更记录，回溯按轮次截断事件。" +
-  "身份/调度字段（cid/isPlayer/timer/group/channel 等）与 world.time 时钟仅程序可写，直编只读。";
+  "身份/调度字段（cid/isPlayer/timer/group/channel 等）与 world.time.clock 世界时钟仅程序可写，直编只读。";
 
 /**
  * @param {object} deps

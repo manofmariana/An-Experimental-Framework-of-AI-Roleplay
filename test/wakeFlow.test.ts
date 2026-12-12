@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { GameSession } from "../src/application/gameSession.js";
-import type { WorkingSetEntry } from "../src/truth/workingSet.js";
 import { buildDecision as decision } from "./builders/index.js";
 import { SessionHarness } from "./harness/session.js";
 
@@ -96,17 +95,11 @@ describe("wake：同地后台角色进入邀请应答，不触发 GM、不生成
     assert.equal(invitee.appearance, true, "入组在场位置位");
     assert.equal(invitee.acted, true, "接受算已行动");
     assert.equal(invitee.channel, null, "wake 不分配频道");
-    // 工作集只有两条言行、无通知条目
-    const workingSet = JSON.parse(
-      JSON.stringify(session.snapshot().sys.pipeline.working_set),
-    ) as WorkingSetEntry[];
-    assert.deepEqual(
-      workingSet.map((entry) =>
-        "notice" in entry ? entry.notice.type : "cid" in entry ? entry.cid : "directive",
-      ),
-      ["C1001", "C1002"],
-      "wake 不生成通知条目",
-    );
+    assert.equal(inviter.workingset.length, 1, "C1001 工作集 1 条");
+    assert.equal(invitee.workingset.length, 1, "C1002 工作集 1 条");
+    assert.equal(inviter.workingset[0]?.contact, undefined);
+    assert.equal(inviter.workingset[0]?.gm_request, undefined);
+    assert.equal(invitee.workingset[0]?.dialogue, "我醒了。");
   });
 
   it("拒绝：恢复 preWakeTimer、group 不变、无频道/不计已行动", async () => {

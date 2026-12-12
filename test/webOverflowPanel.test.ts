@@ -1,12 +1,14 @@
 /**
  * 溢出选择面板单元测试（unit 层：严格零 IO、零网络、无 jsdom）。
  *
- * 纯 fake DOM 覆盖三种交互策略的渲染、confirm / evict / replace / skip 命令载荷、
+ * 纯 fake DOM 覆盖三种交互策略（ask-oldest / force-choose / ask-choose）的渲染、
+ * confirm / evict / skip 命令载荷、force-choose 无跳过钮、未知策略回落 ask-oldest、
  * overflow_choice_settled 按 choiceId 收口关闭、reset() 清空，以及未选中时确认钮禁用。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  OVERFLOW_POLICIES,
   createOverflowPanel,
   describeOverflowResolution,
   overflowItemDetail,
@@ -129,6 +131,12 @@ function buttonByText(root: FakeEl, text: string): FakeEl {
   return hit;
 }
 
+function hasButtonByText(root: FakeEl, text: string): boolean {
+  return walk(root).some(
+    (node) => node.tag === "button" && !node.classList.contains("overflow-candidate") && node.textContent.includes(text),
+  );
+}
+
 function click(node: FakeEl): void {
   node.onclick?.({ stopPropagation() {}, preventDefault() {} });
 }
@@ -157,7 +165,7 @@ function request(overrides: Record<string, unknown> = {}) {
   return {
     type: "overflow_choice_request",
     choiceId: "ch-1",
-    policy: "confirm-evict-oldest",
+    policy: "ask-oldest",
     category: "knownSpells",
     arrayPath: "characters.C0.knownSpells",
     maxItems: 2,
@@ -185,19 +193,22 @@ describe("overflow 摘要辅助", () => {
     assert.equal(overflowItemDetail("纯字符串"), "");
   });
 
-  it("决策摘要覆盖四种 kind", () => {
+  it("决策摘要覆盖三种 kind", () => {
     assert.equal(describeOverflowResolution({ kind: "confirm" }), "确认淘汰最旧并插入");
     assert.equal(describeOverflowResolution({ kind: "evict", index: 2 }), "剔除下标 2 并插入");
-    assert.equal(describeOverflowResolution({ kind: "replace", index: 1 }), "替换下标 1");
     assert.equal(describeOverflowResolution({ kind: "skip" }), "跳过本次插入");
+  });
+
+  it("交互策略封闭集只有 ask-oldest / force-choose / ask-choose", () => {
+    assert.deepEqual([...OVERFLOW_POLICIES], ["ask-oldest", "force-choose", "ask-choose"]);
   });
 });
 
 // ---------------------------------------------------------------------------
-// confirm-evict-oldest
+// ask-oldest
 // ---------------------------------------------------------------------------
 
-describe("confirm-evict-oldest 策略", () => {
+describe("ask-oldest 策略", () => {
   it("高亮最旧项，确认发送 confirm、跳过发送 skip", async () => {
     const { panel, calls } = makePanel();
     panel.handleEvent(request());
@@ -224,46 +235,82 @@ describe("confirm-evict-oldest 策略", () => {
 });
 
 // ---------------------------------------------------------------------------
-// choose-victim / choose-replace
+// force-choose
 // ---------------------------------------------------------------------------
 
-describe("选择下标类策略", () => {
-  it("未选时确认钮禁用；选中后发送 evict(index)", async () => {
+describe("force-choose 策略", () => {
+  it("渲染强制插入提示、不渲染跳过钮；选中后发送 evict(index)", async () => {
     const { panel, calls } = makePanel();
-    panel.handleEvent(request({ policy: "choose-victim" }));
+    panel.handleEvent(request({ policy: "force-choose" }));
     const panelRoot = panel.root as FakeEl;
+
+    assert.match(panelRoot.textContent, /必须插入新元素，请选择一项淘汰/);
+    assert.ok(byClass(panelRoot, "overflow-hint"));
+    assert.equal(hasButtonByText(panelRoot, "跳过"), false);
 
     const candidates = byClassAll(panelRoot, "overflow-candidate");
     assert.equal(candidates.length, 2);
+    assert.equal(byClass(panelRoot, "overflow-candidates")?.getAttribute("aria-label"), "选择要剔除的项");
 
     const evictButton = buttonByText(panelRoot, "剔除所选并插入");
     assert.equal(evictButton.disabled, true);
 
-    click(candidates[1]!);
+    click(candidates[0]!);
     const selectedOption = byClassAll(panelRoot, "overflow-candidate").find((node) =>
       node.classList.contains("is-selected"),
     );
-    assert.equal(selectedOption?.getAttribute("data-index"), "1");
+    assert.equal(selectedOption?.getAttribute("data-index"), "0");
     const enabled = buttonByText(panelRoot, "剔除所选并插入");
     assert.equal(enabled.disabled, false);
+    assert.equal(hasButtonByText(panelRoot, "跳过"), false);
 
     click(enabled);
     await flush();
-    assert.deepEqual(calls[0]?.fields, { choiceId: "ch-1", resolution: { kind: "evict", index: 1 } });
+    assert.deepEqual(calls[0]?.fields, { choiceId: "ch-1", resolution: { kind: "evict", index: 0 } });
   });
+});
 
-  it("choose-replace 发送 replace(index)", async () => {
+// ---------------------------------------------------------------------------
+// ask-choose
+// ---------------------------------------------------------------------------
+
+describe("ask-choose 策略", () => {
+  it("无强制提示、带跳过钮；evict 发送所选下标、跳过发送 skip", async () => {
     const { panel, calls } = makePanel();
-    panel.handleEvent(request({ policy: "choose-replace" }));
+    panel.handleEvent(request({ policy: "ask-choose" }));
     const panelRoot = panel.root as FakeEl;
 
-    const replaceButton = buttonByText(panelRoot, "替换所选");
-    assert.equal(replaceButton.disabled, true);
+    assert.equal(byClass(panelRoot, "overflow-hint"), undefined);
+    assert.equal(hasButtonByText(panelRoot, "剔除所选并插入"), true);
+    assert.equal(hasButtonByText(panelRoot, "跳过"), true);
 
-    click(byClassAll(panelRoot, "overflow-candidate")[0]!);
-    click(buttonByText(panelRoot, "替换所选"));
+    const candidates = byClassAll(panelRoot, "overflow-candidate");
+    assert.equal(candidates.length, 2);
+    click(candidates[1]!);
+    click(buttonByText(panelRoot, "剔除所选并插入"));
     await flush();
-    assert.deepEqual(calls[0]?.fields, { choiceId: "ch-1", resolution: { kind: "replace", index: 0 } });
+    assert.deepEqual(calls[0]?.fields, { choiceId: "ch-1", resolution: { kind: "evict", index: 1 } });
+
+    click(buttonByText(panelRoot, "跳过"));
+    await flush();
+    assert.deepEqual(calls[1]?.fields, { choiceId: "ch-1", resolution: { kind: "skip" } });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 未知 / 旧策略名
+// ---------------------------------------------------------------------------
+
+describe("未知 / 已移除的策略名", () => {
+  it("按 ask-oldest 渲染确认最旧面板（含确认与跳过钮）", () => {
+    const { panel } = makePanel();
+    panel.handleEvent(request({ policy: "choose-victim" }));
+    const panelRoot = panel.root as FakeEl;
+    assert.equal(panelRoot.getAttribute("data-policy"), "ask-oldest");
+    assert.equal(byClass(panelRoot, "overflow-candidates"), undefined);
+    assert.match(panelRoot.textContent, /将淘汰最旧/);
+    assert.equal(hasButtonByText(panelRoot, "确认淘汰并插入"), true);
+    assert.equal(hasButtonByText(panelRoot, "跳过"), true);
   });
 });
 

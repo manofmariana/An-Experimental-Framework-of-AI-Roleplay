@@ -45,7 +45,7 @@ function gmHost(): RenderHost {
   return buildProjectionHost(
     { kind: "gm" },
     buildTruthStores({ characters: store.all() }),
-    { sceneText: "场景", roundScenes: {}, fortune: "良恶判定：良性；程度 30（1–100）" },
+    { roundScenes: {}, fortune: "良恶判定：良性；程度 30（1–100）" },
   );
 }
 
@@ -136,11 +136,11 @@ describe("abort 不触发重试（停止 ≠ 可重试的失败）", () => {
     const { pkg } = await gm.adjudicate(gmHost(), 1, ["C1001"], scope, new AbortController().signal);
     assert.equal(state.calls, 2, "未注册 TAG 名首次拒绝并重试一次");
     assert.deepEqual(pkg.events[0]!.tags, [{ name: "C1001", level: 1 }]);
-    // 等级越界由 schema 机检（不走名称校验）：level 0/8 均拒
+    // 等级越界由 schema 机检（不走名称校验）：level 0/21 均拒（1-20 为硬范围）
     const badLevel = {
       chat: async () => ({
         text: JSON.stringify({
-          events: [{ text: "x", tags: [{ name: "C1001", level: 8 }] }],
+          events: [{ text: "x", tags: [{ name: "C1001", level: 21 }] }],
           narrativity: "skip", deltas: [], durations: [{ cid: "C1001", span: { min: 1 } }],
         }),
         reasoning: "",

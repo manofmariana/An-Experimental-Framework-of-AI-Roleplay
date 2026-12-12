@@ -3,34 +3,45 @@
  *
  * 左栏 = 搜索框 + 「新增占位符」按钮 + 占位符列表（名 + description 摘要 + 段数，
  * 选中项高亮），上下滚动并在重渲前后保留滚动位；右栏 = 当前选中占位符的完整编辑区
- * （占位符名 / description / 只读 source 徽标 / 段列 / 删除占位符）。切换选中项先
- * flushEditor 把当前编辑内容写回工作副本，改动永不丢失。
+ * （占位符名 / description / 只读 source 徽标 / 遍历模式 / 顶层排序 / 段列 / 删除占位符）。
+ * 切换选中项先 flushEditor 把当前编辑内容写回工作副本，改动永不丢失。
  *
  * source 不设手选控件：保存时由全部路径调用推导（deriveEntrySource——组装类路径
  * 全同一 source 且不混落盘根，违反 = 本地报错不提交；服务端机检同口径）。徽标本体
  * 也按同一推导实时刷新（混用组装源 = 冲突色）。
  *
  * 段列 = 静态文本（文本域）| 条目（pass/fail 模板 + 分支动态行（记号集 datalist 候选）+
- * 「关闭身份过滤」勾选 + order/separator/merge）。
+ * 「关闭身份过滤」勾选 +「空值跳过本段」勾选 + separator/merge + 条目级 sortBy）。
  *
  * 模板文本域 = contenteditable + 引用 chip：「引用」钮 → 级联 dropdown（贴钮弹出、逐列
  * 展开、数组列带 [*]/下标/cid 手输行；列外点击 / Esc 关闭）→ 末端选定在光标处插入原子
  * chip（contenteditable=false，文本 = `{路径}` 原文——复制/剪切/粘贴天然携带路径文本，
  * 整体删除、内部不可编辑）。菜单顶层两大类：路径（落盘四根逐级树）/ 程序（组装源 →
  * content/owner 两末端）。加载经 splitPathCalls 把路径调用解析为 chip，保存序列化回
- * `{路径}` 文本——存储/校验格式零改动。Enter/粘贴/拖放拦截保持 DOM 扁平（文本节点 +
- * chip），粘贴文本中的路径调用形态自动还原为 chip。
+ * `{路径}` 文本。Enter/粘贴/拖放拦截保持 DOM 扁平（文本节点 + chip），粘贴文本中的
+ * 路径调用形态自动还原为 chip。
  *
  * 保存 = 整份工作副本 → catalog（空名/重名/零段前端预检）经注入 save 回调（PUT 由调用方
  * 负责），机检 400 原文回显；成功后以服务端规范化目录替换工作副本。工具条按钮与页面
  * 顶栏主保存按钮共用同一入口（返回的 saveNow）。
  */
 import { createBadge, createButton, createInput, createSplitter } from "../ui/index.js";
-import { buildRefMenu, deriveEntrySource, expandArray, expandMap, splitPathCalls } from "./placeholder-path-model.js";
+import {
+  TRAVERSAL_MODES,
+  buildPlaceholderCatalog,
+  buildRefMenu,
+  buildSortPathMenu,
+  deriveEntrySource,
+  expandArray,
+  expandMap,
+  normalizeSortSpec,
+  serializeSortSpec,
+  splitPathCalls,
+} from "./placeholder-path-model.js";
 
-const ORDER_OPTIONS = [
-  ["pre", "前置（默认）"],
-  ["post", "置后"],
+const TRAVERSAL_OPTIONS = [
+  [TRAVERSAL_MODES[0], "按条目遍历（默认）"],
+  [TRAVERSAL_MODES[1], "按占位符融合遍历"],
 ];
 
 /** 列表栏宽度偏好（localStorage 键与钳制区间）。 */
@@ -268,7 +279,7 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     }
   };
 
-  const openRefMenu = (anchor, onPick) => {
+  const openRefMenu = (anchor, onPick, rootItems) => {
     closeRefMenu();
     const menu = el("div", "ph-menu");
     document.body.appendChild(menu);
@@ -287,7 +298,7 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
       if (item.kind === "endpoint") {
         const b = el("button", "ph-menu-item ph-menu-leaf", item.label);
         b.type = "button";
-        b.title = `{${item.path}}`;
+        b.title = rootItems !== undefined ? item.path : `{${item.path}}`;
         b.onclick = () => {
           onPick(item.path);
           closeRefMenu();
@@ -387,7 +398,7 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
       menu.appendChild(col);
     };
 
-    renderColumn(buildRefMenu(varsTemplate, sources, framework), 0);
+    renderColumn(rootItems ?? buildRefMenu(varsTemplate, sources, framework), 0);
 
     const onDocDown = (e) => {
       if (!menu.contains(e.target)) closeRefMenu();
@@ -465,7 +476,112 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     };
   };
 
-  /** 段编辑块（静态文本 = 文本域；条目 = pass/fail 两侧 + order/separator/merge）。 */
+  /** 排序键区块（顶层融合模式与条目段共用）：多行构成同轴次级排序。 */
+  const sortByBlock = (initialSpec) => {
+    const wrap = el("div", "ph-sort-block");
+    const head = el("div", "module-head ph-sort-head");
+    head.appendChild(el("span", "muted", "排序（sortBy，可选；多行 = 同轴次级排序）"));
+    const addBtn = el("button", "act", "+ 添加排序键");
+    addBtn.type = "button";
+    head.appendChild(addBtn);
+
+    const hint = el("div", "ph-sort-hint muted");
+    hint.hidden = true;
+
+    const rows = el("div", "ph-sort-rows");
+    let rowReaders = [];
+
+    const addRow = (rowSpec) => {
+      const row = el("div", "ph-sort-row");
+      const pathIn = document.createElement("input");
+      pathIn.className = "ph-sort-path";
+      pathIn.type = "text";
+      pathIn.placeholder = "如 characters[*].items[*].count";
+      pathIn.value = rowSpec?.path ?? "";
+
+      const pickBtn = el("button", "act ph-sort-pick", "选路");
+      pickBtn.type = "button";
+      pickBtn.onclick = () => {
+        openRefMenu(
+          pickBtn,
+          (path) => {
+            pathIn.value = path;
+          },
+          buildSortPathMenu(varsTemplate, framework),
+        );
+      };
+
+      const typeSel = document.createElement("select");
+      typeSel.className = "ph-sort-type";
+      for (const [value, label] of [
+        ["", "自动"],
+        ["number", "数值"],
+        ["string", "字符串"],
+      ]) {
+        const opt = el("option", null, label);
+        opt.value = value;
+        if ((rowSpec?.type ?? "") === value) opt.selected = true;
+        typeSel.appendChild(opt);
+      }
+
+      const dirSel = document.createElement("select");
+      dirSel.className = "ph-sort-dir";
+      for (const [value, label] of [
+        ["asc", "升序"],
+        ["desc", "降序"],
+      ]) {
+        const opt = el("option", null, label);
+        opt.value = value;
+        if ((rowSpec?.dir ?? "asc") === value) opt.selected = true;
+        dirSel.appendChild(opt);
+      }
+
+      const delBtn = el("button", "act danger", "×");
+      delBtn.type = "button";
+      delBtn.title = "删除排序键";
+
+      const reader = {
+        read: () => ({
+          path: pathIn.value,
+          type: typeSel.value,
+          dir: dirSel.value,
+        }),
+        setDisabled: (disabled) => {
+          pathIn.disabled = disabled;
+          pickBtn.disabled = disabled;
+          typeSel.disabled = disabled;
+          dirSel.disabled = disabled;
+        },
+      };
+      delBtn.onclick = () => {
+        rowReaders = rowReaders.filter((r) => r !== reader);
+        row.remove();
+      };
+      rowReaders.push(reader);
+      row.append(pathIn, pickBtn, typeSel, dirSel, delBtn);
+      rows.appendChild(row);
+    };
+
+    for (const rowSpec of normalizeSortSpec(initialSpec)) addRow(rowSpec);
+    addBtn.onclick = () => addRow(null);
+    wrap.append(head, hint, rows);
+
+    return {
+      element: wrap,
+      read: () => serializeSortSpec(rowReaders.map((r) => r.read())),
+      setAssembledSource: (source) => {
+        const disabled = source !== undefined;
+        addBtn.disabled = disabled;
+        hint.hidden = !disabled;
+        hint.textContent = disabled
+          ? `程序组装源（${source}）不支持 sortBy，保存时将自动忽略。`
+          : "";
+        for (const r of rowReaders) r.setDisabled(disabled);
+      },
+    };
+  };
+
+  /** 段编辑块（静态文本 = 文本域；条目 = pass/fail 两侧 + 身份过滤 + 空值跳过 + separator/merge + sortBy）。 */
   const segmentBlock = (seg) => {
     const isStatic = seg.kind === "static";
     const block = el("div", isStatic ? "ph-seg ph-seg-static" : "ph-seg ph-seg-entry");
@@ -500,14 +616,41 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     identityBox.checked = seg.identity === false;
     identityWrap.append(identityBox, document.createTextNode("关闭身份过滤（直接输出 @CID/cid 原文）"));
     block.appendChild(identityWrap);
-    const orderSel = document.createElement("select");
-    orderSel.className = "seg-order";
-    for (const [value, label] of ORDER_OPTIONS) {
-      const opt = el("option", null, label);
-      opt.value = value;
-      if ((seg.order ?? "pre") === value) opt.selected = true;
-      orderSel.appendChild(opt);
-    }
+    const skipEmptyWrap = el("label", "ph-identity ph-skip-empty");
+    const skipEmptyBox = document.createElement("input");
+    skipEmptyBox.type = "checkbox";
+    skipEmptyBox.checked = seg.skipIfEmpty === true;
+    skipEmptyWrap.append(skipEmptyBox, document.createTextNode("空值跳过本段（有路径放行值为空时不输出）"));
+    block.appendChild(skipEmptyWrap);
+
+    const diskOptsWrap = el("div", "ph-disk-opts");
+    const makeDiskOpt = (cls, checked, text) => {
+      const wrap = el("label", `ph-identity ph-disk-opt ${cls}-wrap`);
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.className = cls;
+      box.checked = checked;
+      wrap.append(box, document.createTextNode(text));
+      diskOptsWrap.appendChild(wrap);
+      return box;
+    };
+    const activeOnlyBox = makeDiskOpt(
+      "ph-active-only",
+      seg.activeOnly !== false,
+      "仅激活条目（activeOnly：隐藏 active_when 为假的休眠条目）",
+    );
+    const expandRefBox = makeDiskOpt(
+      "ph-expand-ref",
+      seg.expandRef !== false,
+      "展开引用（expandRef：展开 ref 超链接覆盖字段）",
+    );
+    const dedupeRefBox = makeDiskOpt(
+      "ph-dedupe-ref",
+      seg.dedupeRef === true,
+      "引用去重（dedupeRef：同占位符多实例引用同一 ref 源时去重折叠定义体）",
+    );
+    block.appendChild(diskOptsWrap);
+
     const sep = document.createElement("input");
     sep.className = "seg-sep";
     sep.type = "text";
@@ -519,9 +662,13 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     merge.placeholder = "merge（缺省 = separator）";
     merge.value = seg.merge ?? "";
     const tail = el("div", "module-head ph-seg-tail");
-    tail.append(el("span", "muted", "遍历序"), orderSel, sep, merge);
+    tail.append(sep, merge);
     block.appendChild(tail);
 
+    const sortBlock = sortByBlock(seg.sortBy);
+    block.appendChild(sortBlock.element);
+
+    let isAssembled = false;
     const reader = {
       read: () => {
         const pass = passSide.read();
@@ -532,11 +679,29 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
           out.fail = { template: fail.template };
           if (fail.branches.length > 0) out.fail.branches = fail.branches;
         }
-        if (orderSel.value === "post") out.order = "post";
         if (identityBox.checked) out.identity = false;
+        if (skipEmptyBox.checked) out.skipIfEmpty = true;
+        if (!isAssembled) {
+          if (!activeOnlyBox.checked) out.activeOnly = false;
+          if (!expandRefBox.checked) out.expandRef = false;
+          if (dedupeRefBox.checked) out.dedupeRef = true;
+        }
         if (sep.value !== "") out.separator = sep.value;
         if (merge.value !== "") out.merge = merge.value;
+        const sortBy = sortBlock.read();
+        if (sortBy !== undefined) out.sortBy = sortBy;
         return out;
+      },
+      setTraversalMode: (mode) => {
+        sortBlock.element.hidden = mode === "per-placeholder";
+      },
+      setAssembledSource: (source) => {
+        isAssembled = source !== undefined;
+        diskOptsWrap.hidden = isAssembled;
+        activeOnlyBox.disabled = isAssembled;
+        expandRefBox.disabled = isAssembled;
+        dedupeRefBox.disabled = isAssembled;
+        sortBlock.setAssembledSource(source);
       },
     };
     del.onclick = () => {
@@ -555,6 +720,11 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     if (entry === undefined || entry === null) return;
     entry.key = editRefs.keyIn.value.trim();
     entry.description = editRefs.desc.value;
+    if (editRefs.traversalSel.value === "per-placeholder") entry.traversal = "per-placeholder";
+    else delete entry.traversal;
+    const topSortBy = editRefs.topSort.read();
+    if (topSortBy !== undefined) entry.sortBy = topSortBy;
+    else delete entry.sortBy;
     entry.segments = segReaders.map((r) => r.read());
   };
 
@@ -682,25 +852,39 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     desc.placeholder = "description（占位符说明）";
     desc.value = entry.description ?? "";
 
-    editRefs = { keyIn, desc };
+    const traversalBar = el("div", "module-head ph-traversal-bar");
+    traversalBar.appendChild(el("span", "muted", "遍历模式"));
+    const traversalSel = document.createElement("select");
+    traversalSel.className = "ph-traversal";
+    const initialMode = entry.traversal === "per-placeholder" ? "per-placeholder" : "per-entry";
+    for (const [value, label] of TRAVERSAL_OPTIONS) {
+      const opt = el("option", null, label);
+      opt.value = value;
+      if (initialMode === value) opt.selected = true;
+      traversalSel.appendChild(opt);
+    }
+    traversalBar.appendChild(traversalSel);
+
+    const topSort = sortByBlock(entry.sortBy);
+
+    editRefs = { keyIn, desc, traversalSel, topSort };
 
     const segs = el("div", "ph-segs");
     for (const seg of entry.segments ?? []) segs.appendChild(segmentBlock(seg));
-    const addEntryBtn = el("button", "act", "+ 条目");
-    addEntryBtn.type = "button";
-    addEntryBtn.onclick = () => segs.appendChild(segmentBlock({ kind: "entry", pass: { template: "" } }));
-    const addStaticBtn = el("button", "act", "+ 静态文本");
-    addStaticBtn.type = "button";
-    addStaticBtn.onclick = () => segs.appendChild(segmentBlock({ kind: "static", text: "" }));
-    const addRow = el("div", "module-actions ph-seg-actions");
-    addRow.append(addEntryBtn, addStaticBtn);
+
+    const syncTraversalUI = () => {
+      const mode = traversalSel.value;
+      topSort.element.hidden = mode !== "per-placeholder";
+      for (const r of segReaders) r.setTraversalMode?.(mode);
+    };
 
     // source 只读徽标 = 当前段列全部路径调用的推导结果（组装源 = 强调；混用 = 冲突色）
     const refreshSource = () => {
       let label = "落盘四根";
       let tone = "neutral";
+      let derived;
       try {
-        const derived = deriveEntrySource(segReaders.map((r) => r.read()), sources);
+        derived = deriveEntrySource(segReaders.map((r) => r.read()), sources);
         if (derived !== undefined) {
           label = derived;
           tone = "accent";
@@ -710,13 +894,34 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
         tone = "danger";
       }
       sourceBadge.set({ text: `[${label}]`, tone });
+      topSort.setAssembledSource(derived);
+      for (const r of segReaders) r.setAssembledSource?.(derived);
     };
     refreshSourceBadge = refreshSource;
+
+    traversalSel.onchange = () => {
+      syncTraversalUI();
+    };
+
+    const addEntryBtn = el("button", "act", "+ 条目");
+    addEntryBtn.type = "button";
+    addEntryBtn.onclick = () => {
+      segs.appendChild(segmentBlock({ kind: "entry", pass: { template: "" } }));
+      syncTraversalUI();
+      refreshSource();
+    };
+    const addStaticBtn = el("button", "act", "+ 静态文本");
+    addStaticBtn.type = "button";
+    addStaticBtn.onclick = () => segs.appendChild(segmentBlock({ kind: "static", text: "" }));
+    const addRow = el("div", "module-actions ph-seg-actions");
+    addRow.append(addEntryBtn, addStaticBtn);
+
     detail.addEventListener("input", refreshSource);
     detail.addEventListener("focusout", refreshSource);
 
-    detail.append(head, desc, segs, addRow);
+    detail.append(head, desc, traversalBar, topSort.element, segs, addRow);
     detailPane.appendChild(detail);
+    syncTraversalUI();
     refreshSource();
   };
 
@@ -724,30 +929,7 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
   // 保存（整份工作副本 → catalog；前端预检空名/重名/零段，机检 400 原文回显）
   // -------------------------------------------------------------------------
 
-  const buildCatalog = () => {
-    const catalog = {};
-    for (const entry of workEntries) {
-      const key = entry.key.trim();
-      if (key === "") throw new Error("存在空占位符名");
-      if (key in catalog) throw new Error(`占位符名重复: ${key}`);
-      if (!Array.isArray(entry.segments) || entry.segments.length === 0) {
-        throw new Error(`占位符 "${key}" 至少需要一段（条目或静态文本）`);
-      }
-      // source 由全部路径调用推导（组装类全同一 source 且不混落盘根，否则本地报错不提交）
-      let source;
-      try {
-        source = deriveEntrySource(entry.segments, sources);
-      } catch (err) {
-        throw new Error(`占位符 "${key}"：${err.message}`);
-      }
-      catalog[key] = {
-        description: entry.description ?? "",
-        ...(source !== undefined ? { source } : {}),
-        segments: entry.segments,
-      };
-    }
-    return catalog;
-  };
+  const buildCatalog = () => buildPlaceholderCatalog(workEntries, sources);
 
   /** 保存入口（工具条按钮与页面顶栏主保存按钮共用）。 */
   const saveNow = async () => {

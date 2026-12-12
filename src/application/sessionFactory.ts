@@ -52,7 +52,12 @@ import {
   writeStatusBarFile,
 } from "../resources/statusBarRepository.js";
 import { resolveUserDirectories } from "../resources/userDirectories.js";
-import { packPromptsDir, readEffectsFile, readWorldInstanceFile } from "../resources/worldRepository.js";
+import {
+  packPromptsDir,
+  readAbilitiesFile,
+  readEffectsFile,
+  readWorldInstanceFile,
+} from "../resources/worldRepository.js";
 import { compileIncidentConfig, type IncidentConfig } from "../scheduler/incident.js";
 import { safeSegment } from "../shared/safeSegment.js";
 import { compileActionScopes } from "../truth/actionsStore.js";
@@ -68,9 +73,9 @@ import { parseSys, SysStore, type ParsedSys, type SysStructs } from "../truth/sy
 import { bindCascade, cascadeAllRoots, varWriteDepsOf } from "../truth/varWrite.js";
 import { WorldStore } from "../truth/worldStore.js";
 import {
-  defaultWorldTimeInstance,
-  readWorldTime,
-  worldTimeToMinutes,
+  DEFAULT_WORLD_CLOCK,
+  defaultWorldSystemInstance,
+  readWorldClock,
 } from "../vars/systemWorld.js";
 import { normalizeInstance, isTerminalInstance, readTerminal, validateRequiredNodes } from "../vars/tree.js";
 import { validateFrameworkTree } from "../vars/systemChar.js";
@@ -105,8 +110,8 @@ function loadIncidentConfig(worldDir: string): IncidentConfig {
 
 /**
  * 世界包变量体系文件原始内容（tags.json / vars-template.json / vars-tags.json 缺文件即拒装，
- * incident.json 先例；effects.json 可选，缺文件 = 空注册表）——原始形状进 sys 文件，
- * 严格解析统一在 parseSys。
+ * incident.json 先例；effects.json 与 abilities.json 可选，缺文件 = 空注册表）——原始形状
+ * 进 sys 文件，严格解析统一在 parseSys。
  */
 function loadVarsPackFiles(worldDir: string): SysStructs {
   const read = (name: string): unknown => {
@@ -119,6 +124,7 @@ function loadVarsPackFiles(worldDir: string): SysStructs {
     varsTemplate: read("vars-template.json"),
     varsTags: read("vars-tags.json") as { world: unknown; character: unknown },
     effectsRegistry: readEffectsFile(worldDir) ?? { patterns: {} },
+    abilitiesRegistry: readAbilitiesFile(worldDir) ?? { abilities: {}, channels: {} },
     progression: readProgressionFile(worldDir),
   };
 }
@@ -133,7 +139,7 @@ function readProgressionFile(worldDir: string): unknown {
 /**
  * 新档初始经验结算：种子 `exp` 是等级内相对经验，装配时按曲线溢出一次
  * （写回余数、推进等级、事件式发点）；写后由 setVars 与装配尾的全量级联物化
- * tags 池与其他从动末端。
+ * has_tag 池与其他从动末端。
  */
 function settleInitialProgress(characters: CharactersStore, parsed: ParsedSys): void {
   const progression = parsed.progression;
@@ -162,15 +168,34 @@ function settleInitialProgress(characters: CharactersStore, parsed: ParsedSys): 
 
 /**
  * 新档初始 world 变量树：世界包 world.json（可选）按档内模板 normalize；缺文件 =
- * 仅业务子树为空；缺 time 系统分支时补代码缺省时间（世界作者可只写业务子树）。
+ * 系统分支（time / directives / incident）。缺系统分支或 clock 时以代码缺省补齐
+ * （作者只写容器下扩展分叉也合法），作者分叉原样保留；补齐后经 normalize + clock 回读 + 存在性校验收口。
  */
 function loadInitialWorldTree(worldDir: string, template: ParsedSys["template"]): Record<string, unknown> {
-  const raw = readWorldInstanceFile(worldDir) ?? {};
-  const normalized = normalizeInstance(raw, template.world, "world") as Record<string, unknown>;
-  if (normalized["time"] === undefined) normalized["time"] = defaultWorldTimeInstance();
-  readWorldTime(normalized); // time 系统分支必备回读校验（缺项/畸形 = 拒装）
-  validateRequiredNodes("world", template.world, normalized); // 必须有（含 time 子系统与作者 required）
+  const raw = (readWorldInstanceFile(worldDir) ?? {}) as Record<string, unknown>;
+  const seeded = withDefaultWorldSystem(raw);
+  const normalized = normalizeInstance(seeded, template.world, "world") as Record<string, unknown>;
+  readWorldClock(normalized); // clock 系统末端必备回读校验（缺项/畸形 = 拒装）
+  validateRequiredNodes("world", template.world, normalized); // 必须有（含系统分支与作者 required）
   return normalized;
+}
+
+/** world.json 补齐系统分支（time / directives / incident 缺项时以代码缺省补全；作者分叉保留）。 */
+function withDefaultWorldSystem(raw: Record<string, unknown>): Record<string, unknown> {
+  const defaults = defaultWorldSystemInstance();
+  const out: Record<string, unknown> = { ...raw };
+  for (const key of ["time", "directives", "incident"] as const) {
+    const existing = raw[key];
+    const defBranch = defaults[key] as Record<string, unknown>;
+    if (existing === undefined) {
+      out[key] = defBranch;
+      continue;
+    }
+    if (typeof existing === "object" && existing !== null && !Array.isArray(existing)) {
+      out[key] = { ...defBranch, ...(existing as Record<string, unknown>) };
+    }
+  }
+  return out;
 }
 
 /**
@@ -308,8 +333,8 @@ export function createGameSession(
   if (manifests.length === 0) throw new Error(`世界设定集 ${worldSet} 没有角色 manifest`);
 
   const repo = new GenerationRepository(dir);
-  // 初始时间 = world 变量树 time 锚（新档 = 代码缺省实例，世界作者经状态直编调整）
-  const startMinutes = worldTimeToMinutes(readWorldTime({ time: defaultWorldTimeInstance() }).anchor);
+  // 开局时钟 = world 变量树 world.time.clock（世界先于角色构造；新档支持非 0 开局分钟数）
+  let startMinutes = DEFAULT_WORLD_CLOCK;
   // 变量体系三文件（tags/vars-template/vars-tags）：装配时读取（缺文件即拒装）；
   // 新会话解析校验后拷入 sys 第五根，续档改从档内 sys.json 读（校验同理）
   const packVars = loadVarsPackFiles(worldDir);
@@ -333,9 +358,10 @@ export function createGameSession(
     parsedSys = parseSys(save.sys);
     // 续档同样过一遍 normalize（幂等：已 normalize 数据再 normalize 结果相同）
     const normalizedWorld = normalizeInstance(save.world, parsedSys.template.world, "world") as Record<string, unknown>;
-    readWorldTime(normalizedWorld); // time 系统分支必备回读校验
+    readWorldClock(normalizedWorld); // clock 系统末端必备回读校验
     validateRequiredNodes("world", parsedSys.template.world, normalizedWorld); // 续档必须有（含作者 required）
     world = new WorldStore(normalizedWorld);
+    startMinutes = world.clock;
     sysStore = new SysStore(save.sys);
     events = new EventsStore(save.events);
     const normalizedChars: Record<string, CharacterTree> = {};
@@ -378,6 +404,7 @@ export function createGameSession(
       writeStatusBarFile(dir, JSON.stringify(statusBar, null, 2) + "\n");
     }
     world = new WorldStore(loadInitialWorldTree(worldDir, parsedSys.template));
+    startMinutes = world.clock;
     sysStore = SysStore.initial(packVars);
     events = new EventsStore();
     characters = CharactersStore.fromManifests(
@@ -415,7 +442,12 @@ export function createGameSession(
   // 来源内 id·name 唯一/私有×公共名字唯一/公式与路径口径）与技能声明校验：
   // 新档与续档同一口径，违规即拒装
   const allCharacters = characters.trees();
-  compileActionScopes(world.world, allCharacters, parsedSys.template);
+  compileActionScopes(
+    world.world,
+    allCharacters,
+    parsedSys.template,
+    parsedSys.abilitiesRegistry,
+  );
   compileAllCharacterSkills(allCharacters, parsedSys.template);
 
   // 无状态 activation：四个调用规则各持对应 kind 的 ChatPort + 档内 PromptsStore（每轮

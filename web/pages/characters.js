@@ -36,6 +36,9 @@ function asText(value) {
   return String(value);
 }
 
+/** 可选档案字段（已移出系统末端）：留空 = 不声明该键；有值 = 原样保存并展示。 */
+const OPTIONAL_PROFILE_FIELDS = ["gender", "age", "personality"];
+
 /** manifest → 表单值快照；表单与基线共用同一形状，脏态即两者 JSON 不同。 */
 function formStateOf(manifest) {
   const source = manifest ?? {};
@@ -49,7 +52,8 @@ function formStateOf(manifest) {
     personality: asText(source.personality),
     level: asText(source.level?.current ?? 1),
     locationName: asText(source.location?.name),
-    locationLevel: asText(source.location?.level ?? 1),
+    // 地点等级已移出系统末端：缺失时留空，不再默认显示 1
+    locationLevel: source.location?.level === undefined || source.location?.level === null ? "" : asText(source.location.level),
     timer: source.timer === undefined || source.timer === null ? "" : asText(source.timer),
     reaction: asText(source.reaction ?? 0),
     attachtags: attached.map((name) => asText(name)),
@@ -617,15 +621,15 @@ export async function renderCharacters(root) {
     idInput.classList.add("char-readonly");
     basicsGrid.appendChild(buildField("ID", idInput));
     basicsGrid.appendChild(textField("name", "名字", seed.name, { placeholder: "角色名字" }));
-    basicsGrid.appendChild(textField("gender", "性别", seed.gender, { placeholder: "性别" }));
-    basicsGrid.appendChild(textField("age", "年龄", seed.age, { placeholder: "年龄（字符串）" }));
+    basicsGrid.appendChild(textField("gender", "性别（可选）", seed.gender, { placeholder: "性别" }));
+    basicsGrid.appendChild(textField("age", "年龄（可选）", seed.age, { placeholder: "年龄（字符串）" }));
     basicsGrid.appendChild(textField("level", "角色等级", seed.level, { number: true, min: 1, step: 1 }));
     basicsGrid.appendChild(
-      textField("personality", "性格", seed.personality, {
+      textField("personality", "性格（可选）", seed.personality, {
         multiline: true,
         rows: 4,
         wide: true,
-        placeholder: "1-2 句性格描述",
+        placeholder: "1-2 句性格描述（可留空）",
       }),
     );
     basics.body.appendChild(basicsGrid);
@@ -634,7 +638,14 @@ export async function renderCharacters(root) {
     const schedule = buildSection("初始位置与调度", "初始快照，新会话生效");
     const scheduleGrid = el("div", "char-field-grid");
     scheduleGrid.appendChild(textField("locationName", "初始地点名", seed.locationName, { placeholder: "地点名" }));
-    scheduleGrid.appendChild(textField("locationLevel", "地点等级", seed.locationLevel, { number: true, min: 1, step: 1 }));
+    scheduleGrid.appendChild(
+      textField("locationLevel", "地点等级（可选）", seed.locationLevel, {
+        number: true,
+        min: 1,
+        step: 1,
+        placeholder: "留空为不声明",
+      }),
+    );
     scheduleGrid.appendChild(
       textField("timer", "初始 timer 偏移（分钟）", seed.timer, {
         number: true,
@@ -874,8 +885,9 @@ export async function renderCharacters(root) {
 
   /**
    * 保存当前角色：payload 契约保持既有形状（剔除废弃顶层 tags、level 保留 upgraded、
-   * location/timer/reaction 归一、vars 只覆盖 attachtags）。成功后原地更新列表摘要
-   * 与表单基线，不重建右栏。
+   * location/timer/reaction 归一、vars 只覆盖 attachtags）。三项档案字段与地点等级
+   * 为可选：留空不写该键（缺省不报错），有值原样保存。成功后原地更新列表摘要与表单
+   * 基线，不重建右栏。
    */
   async function saveCurrent() {
     const id = selectedId;
@@ -896,14 +908,16 @@ export async function renderCharacters(root) {
     const source = entry.manifest ?? {};
     const { tags: _legacyTags, ...base } = source; // 顶层 tags 已废除，不进 payload
     const levelValue = Number(form.level) || 1;
+    const locationSource = source.location !== null && typeof source.location === "object" ? source.location : {};
+    const location = { ...locationSource, name: form.locationName.trim() };
+    const locationLevel = Number(form.locationLevel);
+    if (form.locationLevel.trim() === "" || !Number.isFinite(locationLevel)) delete location.level;
+    else location.level = locationLevel;
     const manifest = {
       ...base,
       id,
       name: form.name.trim(),
-      gender: form.gender.trim(),
-      age: form.age.trim(),
-      personality: form.personality.trim(),
-      location: { name: form.locationName.trim(), level: Number(form.locationLevel) || 1 },
+      location,
       timer: form.timer.trim() === "" ? null : Number(form.timer),
       reaction: Number(form.reaction) || 0,
       level: { current: levelValue, upgraded: source.level?.upgraded ?? levelValue },
@@ -914,6 +928,11 @@ export async function renderCharacters(root) {
         attachtags: form.attachtags.map((name) => name.trim()).filter(Boolean),
       },
     };
+    for (const key of OPTIONAL_PROFILE_FIELDS) {
+      const text = form[key].trim();
+      if (text === "") delete manifest[key];
+      else manifest[key] = text;
+    }
 
     saving = true;
     saveButton.disabled = true;

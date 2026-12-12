@@ -55,8 +55,8 @@ const PRIVATE_TEMPLATE = {
   character: {
     children: {
       attachtags: "string_list",
-      tags: {
-        valueType: "string_list",
+      has_tag: {
+        valueType: "tag_object_list",
         formula: {
           op: "union",
           terms: [{ attach: [] as string[] }, { sys: "cid" }, { sys: "location" }, { sys: "channel" }],
@@ -177,8 +177,8 @@ describe("私有动作定义（characters.{cid}.actions）", () => {
       character: {
         children: {
           attachtags: "string_list",
-          tags: {
-            valueType: "string_list",
+          has_tag: {
+            valueType: "tag_object_list",
             formula: { op: "union", terms: [{ attach: [] as string[] }, { sys: "cid" }] },
           },
         },

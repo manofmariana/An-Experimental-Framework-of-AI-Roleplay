@@ -14,9 +14,10 @@
  * 维护，不在此页提供表单。
  *
  * 生命周期：会话状态订阅在页面被卸载（root.isConnected === false）后自动退订，画布编辑器
- * 一并 dispose；反复进出世界页不会累积回调与全局事件监听。所有文本只经 textContent 写入。
+ * 一并 dispose；变量结构有未保存修改时，页内跳转经离开守卫确认、关闭/刷新浏览器经
+ * beforeunload 兜底。反复进出世界页不会累积回调与全局事件监听。所有文本只经 textContent 写入。
  */
-import { api, el, setTopbarSlot } from "../app.js";
+import { api, el, setBeforeLeave, setTopbarSlot } from "../app.js";
 import { createResourceContext, loadSelectedWorldSet, saveSelectedWorldSet } from "../resource-context.js";
 import { subscribeSessionState } from "./play.js";
 import {
@@ -53,8 +54,11 @@ const LORE_WIDTH_DEFAULT = 300;
 const LORE_WIDTH_MIN = 220;
 const LORE_WIDTH_MAX = 520;
 
-/** TAG 等级候选（1-7）。 */
-const TAG_LEVEL_OPTIONS = [1, 2, 3, 4, 5, 6, 7].map((level) => ({ value: String(level), label: `Lv${level}` }));
+/** TAG 等级候选（1-19；20 级为系统全知强制独占层，不可挂载）。 */
+const TAG_LEVEL_OPTIONS = Array.from({ length: 19 }, (_, index) => {
+  const level = index + 1;
+  return { value: String(level), label: `Lv${level}` };
+});
 
 /** datalist id 序号：同页多条详情复用同一组件也不撞 id。 */
 let datalistSeq = 0;
@@ -69,10 +73,10 @@ function cloneJson(value) {
   }
 }
 
-/** TAG 等级归一到 1-7（非法一律 1，与 lorebook 标签文本形态的默认值一致）。 */
+/** TAG 等级归一到 1-19（非法一律 1，与 lorebook 标签文本形态的默认值一致）。 */
 function normalizeTagLevel(value) {
   const level = typeof value === "number" ? Math.trunc(value) : Number.parseInt(String(value ?? ""), 10);
-  return Number.isInteger(level) && level >= 1 && level <= 7 ? level : 1;
+  return Number.isInteger(level) && level >= 1 && level <= 19 ? level : 1;
 }
 
 /** 内容首行摘要：折叠空白、跳过空行、超长截断。 */
@@ -292,6 +296,26 @@ export async function renderWorld(root) {
     state.canvasModel = null;
     if (editor === null || editor === undefined) return;
     editor.dispose?.();
+  }
+
+  /** 关闭浏览器 / 刷新页面：变量结构有未保存修改时弹原生确认。 */
+  function onBeforeUnload(event) {
+    if (state.canvasModel?.isDirty() === true) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  }
+
+  /** 页面级统一卸载（幂等）：解绑 beforeunload、退订会话状态、销毁画布、解除离开守卫。 */
+  let pageCleaned = false;
+  function cleanupPage() {
+    if (pageCleaned) return;
+    pageCleaned = true;
+    globalThis.removeEventListener?.("beforeunload", onBeforeUnload);
+    if (typeof unsubscribe === "function") unsubscribe();
+    unsubscribe = null;
+    disposeCanvasEditor();
+    setBeforeLeave(null);
   }
 
   /** 切换子工作区：只改显隐，已构建 DOM 保活（编辑/滚动/焦点都留在原节点）。 */
@@ -695,7 +719,7 @@ export async function renderWorld(root) {
 
       // TAG chip 编辑器
       const tagsField = el("div", "world-lore-field");
-      tagsField.appendChild(el("label", "world-lore-field-label", "内容 TAG（决定谁读到这条；等级 1-7）"));
+      tagsField.appendChild(el("label", "world-lore-field-label", "内容 TAG（决定谁读到这条；等级 1-19）"));
       const tagList = el("div", "world-lore-tag-list");
       const tagFeedback = createFeedback();
       const tagAdd = el("div", "world-lore-tag-add");
@@ -941,6 +965,13 @@ export async function renderWorld(root) {
   }
 
   picker.onchange = () => {
+    if (
+      state.canvasModel?.isDirty() === true &&
+      !confirmAction("变量结构有未保存的修改，切换世界包将丢失这些改动。确定切换？")
+    ) {
+      picker.value = state.ctx?.worldSetId ?? picker.value;
+      return;
+    }
     saveSelectedWorldSet(picker.value);
     void load(picker.value);
   };
@@ -975,15 +1006,27 @@ export async function renderWorld(root) {
   }
   picker.value = initialSet;
 
+  // ---- 离开提醒：页内切换由守卫拦截，关闭 / 刷新浏览器由 beforeunload 兜底 ----
+  globalThis.addEventListener?.("beforeunload", onBeforeUnload);
+  setBeforeLeave(() => {
+    if (state.canvasModel?.isDirty() !== true) {
+      cleanupPage();
+      return true;
+    }
+    if (confirmAction("变量结构有未保存的修改，离开页面将丢失这些改动。确定离开？")) {
+      cleanupPage();
+      return true;
+    }
+    return false;
+  });
+
   // ---- 会话状态订阅：作用域徽章；页面卸载后自动退订并销毁画布 ----
   unsubscribe = subscribeSessionState((sessionState) => {
     snapshot = sessionState;
     if (root.isConnected) {
       wasConnected = true;
     } else if (wasConnected) {
-      if (typeof unsubscribe === "function") unsubscribe();
-      unsubscribe = null;
-      disposeCanvasEditor();
+      cleanupPage();
       return;
     }
     refreshScopeBadge(sessionState);

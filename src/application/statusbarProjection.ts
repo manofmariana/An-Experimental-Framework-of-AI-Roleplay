@@ -4,23 +4,24 @@
  * 的末端绝对路径；前端只消费 denied 标志位，不移植 TAG 求值器。
  *
  * playerCid 由 isPlayer 末端显式定位（多个取 CID 字典序最小），一个都没有 = null
- * （拟真不可用，不回落 C0）。读者上下文与注入侧同口径（tags 池 + 工具 AV + 全知权重
- * + cid/channel/location 实例 + condition varReader），两棵树读之前先做 vars-tags 附加的
- * 读取期合并（cid 类按属主分发）；appearance=false 且非玩家自身的角色子树逐末端虚拟
- * 挂载 {fappear, 6 级}（与注入侧同规则，玩家自己的变量自豁免）。
+ * （拟真不可用，不回落 C0）。读者上下文与注入侧同口径（has_tag 池 + 工具 AV + 叙事
+ * 全知权重 + cid/channel/location 实例 + condition varReader），两棵树读之前先做
+ * vars-tags 附加层的读取期合并（cid 类按属主分发，自顶向下合并 tags 并剥离 detags）；
+ * appearance=false 且非玩家自身的角色子树逐末端虚拟挂载 {fappear, 19 级}（与注入侧
+ * 同规则，玩家自己的变量自豁免）。
  *
  * 不套用升级/余额的进度门控——那是 GM/正文的可见性，玩家自己的点数必须可见。
- * 全知恒空 = 权重 6 + 强制全知已覆盖全部非空组：同一套求值自然零 denied，不需要
- * 第二套计算。
+ * 全知恒空 = 权重 19 + 系统全知已覆盖全部非空组（含 20 级独占）：同一套求值自然零
+ * denied，不需要第二套计算。
  */
 import { evaluateTagFilter } from "../tags/evaluate.js";
 import { FAPPEAR_LEVEL, FAPPEAR_TAG } from "../tags/registry.js";
 import { actionReaderScope } from "../truth/actionCatalog.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { ParsedSys } from "../truth/sysStore.js";
-import { resolveAttachTags } from "../vars/template.js";
+import { resolveAttachLayers } from "../vars/template.js";
 import {
-  isTerminalInstance,
+  isShellInstance,
   mergeAttachMounts,
   type TagMount,
   type TerminalInstance,
@@ -40,11 +41,11 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * 末端外壳判定：isTerminalInstance 且带 tags 数组——initiative 等容器的子键名就是
- * value，只凭 value 键会把容器误判为末端（与注入侧挂载变换、前端树模型同判据）。
+ * 末端外壳判定：键集 ⊆ {value, tags, detags, formula} 且含 value——initiative 等容器的
+ * 子键名就是 value，只凭 value 键会把容器误判为末端（与注入侧挂载变换同判据）。
  */
 function isShell(node: unknown): node is TerminalInstance {
-  return isTerminalInstance(node) && Array.isArray(node.tags);
+  return isShellInstance(node);
 }
 
 /** 人类用户状态投影：拟真模式逐末端求值；全知模式同一套求值自然恒空。 */
@@ -82,15 +83,19 @@ export function buildStatusProjection(truth: TruthStores, parsed: ParsedSys): St
     }
   };
 
-  const worldAttach = resolveAttachTags(parsed.varsTags.world, parsed.template.world, { categories });
+  const worldAttach = resolveAttachLayers(parsed.varsTags.world, parsed.template.world, { categories });
   walk(mergeAttachMounts(truth.world.world, worldAttach, "", parsed.template.world), "world", false);
 
   for (const cid of cids) {
-    const attach = resolveAttachTags(parsed.varsTags.character, parsed.template.character, {
+    const attach = resolveAttachLayers(parsed.varsTags.character, parsed.template.character, {
       categories,
       ownerCid: cid,
     });
-    const tree = mergeAttachMounts(truth.characters.tree(cid), attach, "", parsed.template.character);
+    const charTree = truth.characters.tree(cid);
+    const tree = mergeAttachMounts(charTree, attach, "", parsed.template.character, [], {
+      ownerRoot: charTree,
+      worldRoot: truth.world.world,
+    });
     walk(tree, `characters.${cid}`, states[cid]?.appearance === false && cid !== playerCid);
   }
 

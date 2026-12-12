@@ -1,23 +1,27 @@
 /**
  * web/views/play-input.js 单元测试（unit 层）：
- * 无 jsdom——极简 fake element 桩（与 webStateEditor.test.ts 同型），覆盖关系记录区与联系表单：
- * - 「记录关系…」小表单添加条目（目标选择复用 CID 下拉模式）→ buildPayload 组装进 relations；
- * - name/impression 皆空 → buildPayload 返回 null（契约：至少其一）；
- * - 删除条目 → 不再进包；clearAfterSend 清空条目；
- * - 联系表单：工具下拉只列玩家角色树 tools，目标候选只显示选中工具 list 内的 knownChars，
- *   payload marker = {type:"contact", tool, targets, mode}，marker chip 显示工具名；
- * - 联系/确认表单的扩员 mode（缺省 private；public 列本方同组同地、无频道成员，
- *   contact 另要求同时钟、confirm 不比 timer；勾选 = publicCids，全不选 = 省略），
- *   private 时 public 区不渲染、不产出 publicCids；
+ * 无 jsdom——极简 fake element 桩（与 webStateEditor.test.ts 同型）。输入区的联系 / 确认 /
+ * 唤醒 / 挂断候选全部来自 store 的角色注入投影 actorView（前端不本地重算），覆盖：
+ * - 联系表单：工具下拉与目标候选直接读 contact.tools；
+ *   payload = {type:"contact", tool, targets, mode}，marker chip 显示工具名；
+ * - 扩员 mode（缺省 private；public 分别读 contact.publicCandidates / confirm.publicCandidates，
+ *   勾选 = publicCids，全不选 = 省略），private 时 public 区不渲染；
  * - 确认小表单：确定才立 {type:"confirm", mode}（取消 = 拒绝不立标记），chip 显示 mode；
- * - 玩家无工具 / 工具 list 为空 / 单人组无公开成员 → 空态与禁用添加，不产出非法 marker；
+ * - 唤醒表单目标候选读 wake.candidates；挂断按钮跟随 channel.canLeave；
+ * - 投影缺失 / 工具目标为空 / 本方无公开成员 → 空态与禁用添加，不产出非法 marker；
+ * - 关系记录区仍用 knownChars 下拉；源码不含已删除的本地重算函数；
  * - 上弹扩展大框：点输入块展开（标题/说明/placeholder/字数/下方高亮）、大框多行输入实时写回、
  *   普通 Enter 只换行不发送而 Ctrl/Cmd+Enter 发送、点另一块原地切换、右下角按钮与 Escape 收回、
  *   发送/重置/切模式自动收回、上帝指令框同样可扩展。
  */
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createPlayInput } from "../web/views/play-input.js";
+
+const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
 
 // ---------------------------------------------------------------------------
 // 极简 fake element 桩（覆盖 play-input 用到的 DOM 面）
@@ -163,73 +167,80 @@ function findByPlaceholder(root: FakeEl, placeholder: string): FakeEl {
 
 // ---------------------------------------------------------------------------
 
-interface FakeTool {
+interface ActorCandidateFixture {
+  cid: string;
   name: string;
-  methods?: string[];
-  list: string[];
 }
 
-interface FakeCharacterSpec {
-  isPlayer?: boolean;
-  name?: string;
-  channel?: number | null;
-  location?: string;
-  timer?: number | null;
-  group?: number;
-  tools?: FakeTool[];
-  /** true = 角色树缺 tools 键（兼容缺失） */
-  missingTools?: boolean;
+interface ActorViewSpec {
+  cid?: string;
+  canLeave?: boolean;
+  tools?: { name: string; methods?: string[]; targets: ActorCandidateFixture[] }[];
+  contactPublic?: ActorCandidateFixture[];
+  confirmPending?: Record<string, unknown> | null;
+  confirmPublic?: ActorCandidateFixture[];
+  wake?: ActorCandidateFixture[];
+  actionsUsed?: boolean;
+  targetCandidates?: { cid: string; name: string; isPlayer: boolean }[];
+  upgrade?: Record<string, unknown>;
+  abilities?: Record<string, unknown>;
 }
 
-/** 角色树夹具：tools 元素 = {name, methods, list} 三末端外壳（与单树实例同形）。 */
-function characterTree(cid: string, spec: FakeCharacterSpec = {}): Record<string, unknown> {
-  const tree: Record<string, unknown> = {
-    cid: { value: cid, tags: [] },
-    name: { value: spec.name ?? cid, tags: [] },
-    isPlayer: { value: spec.isPlayer === true, tags: [] },
-    channel: { value: spec.channel ?? null, tags: [] },
-    location: {
-      name: { value: spec.location ?? "loc_A", tags: [] },
-      level: { value: 1, tags: [] },
-    },
-    timer: { value: spec.timer ?? null, tags: [] },
-    group: { value: spec.group ?? 0, tags: [] },
-  };
-  if (spec.missingTools !== true) {
-    tree.tools = (spec.tools ?? []).map((tool) => ({
-      name: { value: tool.name, tags: [] },
-      methods: { value: tool.methods ?? ["A", "V"], tags: [] },
-      list: { value: tool.list, tags: [] },
-    }));
-  }
-  return tree;
-}
-
-function makeState(options: {
-  playerCid?: string;
-  characters: Record<string, FakeCharacterSpec>;
-}): Record<string, unknown> {
-  const characters: Record<string, unknown> = {};
-  for (const [cid, spec] of Object.entries(options.characters)) {
-    characters[cid] = characterTree(cid, spec);
-  }
+/** 角色注入投影夹具：前端只消费这一份参考面（缺省 = 全空面）。 */
+function actorViewFixture(spec: ActorViewSpec = {}): Record<string, unknown> {
+  const canLeave = spec.canLeave === true;
   return {
-    status: options.playerCid === undefined ? null : { playerCid: options.playerCid, denied: [] },
-    characters,
-    world: {
-      time: {
-        y: { value: 0, tags: [] },
-        m: { value: 1, tags: [] },
-        d: { value: 1, tags: [] },
-        h: { value: 0, tags: [] },
-        min: { value: 0, tags: [] },
-      },
+    cid: spec.cid ?? "C0",
+    channel: {
+      active: canLeave,
+      channel: canLeave ? 1 : null,
+      role: canLeave ? "principal" : null,
+      methods: canLeave ? ["A"] : [],
+      canLeave,
     },
+    contact: {
+      available: true,
+      tools: (spec.tools ?? []).map((tool) => ({
+        name: tool.name,
+        methods: tool.methods ?? ["A", "V"],
+        targets: tool.targets,
+      })),
+      reachableCids: [],
+      publicCandidates: spec.contactPublic ?? [],
+    },
+    confirm: { pending: spec.confirmPending ?? null, publicCandidates: spec.confirmPublic ?? [] },
+    wake: { candidates: spec.wake ?? [] },
+    actions: {
+      used: spec.actionsUsed === true,
+      available: [],
+      targetCandidates: spec.targetCandidates ?? [],
+    },
+    upgrade: {
+      enabled: false,
+      canUpgrade: false,
+      pendingLevels: 0,
+      bonus: 0,
+      level: { current: 1, upgraded: 1 },
+      attributes: [],
+      ...(spec.upgrade ?? {}),
+    },
+    ...(spec.abilities !== undefined ? { abilities: spec.abilities } : {}),
+  };
+}
+
+/** store 快照夹具：characters 保留为空（输入区不再读角色树，只消费 actorView）。 */
+function makeState(actorView: Record<string, unknown> | null = null): Record<string, unknown> {
+  return {
+    runId: "r1",
+    status: null,
+    characters: {},
+    world: {},
+    actorView,
   };
 }
 
 function defaultState(): Record<string, unknown> {
-  return makeState({ characters: { C0: { isPlayer: true } } });
+  return makeState(actorViewFixture());
 }
 
 const KNOWN_CHARS = [
@@ -456,37 +467,29 @@ describe("play-input 关系记录区（relations 组装进决策包）", () => {
   });
 });
 
-describe("play-input 联系表单（工具下拉 + 工具 list 目标过滤）", () => {
-  it("工具下拉只列玩家 tools；目标候选只显示选中工具 list 内的 knownChars；payload = {type, tool, targets}", async () => {
-    const state = makeState({
-      characters: {
-        C0: {
-          isPlayer: true,
-          tools: [
-            { name: "电话", methods: ["A", "V"], list: ["C0", "@C1001", "C1002", "C9999"] },
-            { name: "远程开门", methods: ["A"], list: ["C1003"] },
-          ],
-        },
-        C1001: {},
-        C1002: {},
-        C1003: {},
-        C1004: {},
-      },
+describe("play-input 联系表单（工具与目标候选全部取自 actorView）", () => {
+  const contactView = () =>
+    actorViewFixture({
+      tools: [
+        { name: "电话", methods: ["A", "V"], targets: [{ cid: "C1001", name: "甲" }, { cid: "C1002", name: "乙" }] },
+        { name: "远程开门", methods: ["A"], targets: [{ cid: "C1003", name: "丙" }] },
+      ],
     });
-    const { view, root } = makeView(state, KNOWN_CHARS);
-    await view.refreshCids();
 
+  it("工具下拉与目标候选直接取投影 contact.tools；payload = {type, tool, targets}", () => {
+    const { view, root } = makeView(makeState(contactView()));
     const form = openContact(root);
     const toolSel = walk(form).find((n) => n.tag === "select")!;
     assert.deepEqual(
       walk(toolSel).filter((n) => n.tag === "option").map((n) => n.value),
       ["电话", "远程开门"],
-      "工具下拉只列玩家角色树 tools",
+      "工具下拉来自投影",
     );
-    // 默认首个工具：list 内 ∩ knownChars，且排除玩家自己；C9999 不在 knownChars、C1004 不在 list
+    // 默认首个工具：直接渲染该工具的 targets（后端已归一化、排除自己并排序）
     assert.deepEqual(targetBoxes(form).map((n) => n.value), ["C1001", "C1002"]);
+    assert.ok(walk(form).some((n) => n.textContent === "甲（C1001）"), "候选文案用投影给的展示名");
 
-    // 切换工具 → 目标候选换成该工具 list 的交集
+    // 切换工具 → 目标候选换成该工具的 targets
     toolSel.value = "远程开门";
     toolSel.onchange!();
     assert.deepEqual(targetBoxes(form).map((n) => n.value), ["C1003"]);
@@ -507,30 +510,33 @@ describe("play-input 联系表单（工具下拉 + 工具 list 目标过滤）",
     assert.match(chip.textContent, /联系（远程开门）C1003/);
   });
 
-  it("status.playerCid 优先于 isPlayer 定位玩家工具", async () => {
-    const state = makeState({
-      playerCid: "C7",
-      characters: {
-        C0: { isPlayer: true },
-        C7: { tools: [{ name: "无线电", list: ["C1001"] }] },
-        C1001: {},
+  it("工具与目标只读投影：原始角色树里的 tools 不再参与渲染", () => {
+    const state = makeState(
+      actorViewFixture({ tools: [{ name: "无线电", targets: [{ cid: "C1001", name: "甲" }] }] }),
+    );
+    // 角色树故意给一份不同的工具表：输入区不得回退扫描它
+    state.characters = {
+      C0: {
+        isPlayer: { value: true, tags: [] },
+        tools: [
+          {
+            name: { value: "电话", tags: [] },
+            methods: { value: ["A"], tags: [] },
+            list: { value: ["C9999"], tags: [] },
+          },
+        ],
       },
-    });
-    const { view, root } = makeView(state, KNOWN_CHARS);
-    await view.refreshCids();
-
+    };
+    const { root } = makeView(state);
     const form = openContact(root);
     const toolSel = walk(form).find((n) => n.tag === "select")!;
     assert.deepEqual(walk(toolSel).filter((n) => n.tag === "option").map((n) => n.value), ["无线电"]);
     assert.deepEqual(targetBoxes(form).map((n) => n.value), ["C1001"]);
   });
 
-  it("玩家没有工具（缺键或空数组）→ 空态，不产出 marker", async () => {
-    for (const spec of [{ missingTools: true }, { tools: [] }] as FakeCharacterSpec[]) {
-      const state = makeState({ characters: { C0: { isPlayer: true, ...spec }, C1001: {} } });
-      const { view, root } = makeView(state, KNOWN_CHARS);
-      await view.refreshCids();
-
+  it("投影里没有工具（空数组）→ 空态，不产出 marker", () => {
+    for (const actorView of [actorViewFixture({ tools: [] }), null]) {
+      const { view, root } = makeView(makeState(actorView));
       const form = openContact(root);
       assert.equal(walk(form).find((n) => n.tag === "select"), undefined, "无工具时不渲染工具下拉");
       assert.equal(walk(form).find((n) => n.textContent === "添加"), undefined, "无工具时没有添加入口");
@@ -545,16 +551,16 @@ describe("play-input 联系表单（工具下拉 + 工具 list 目标过滤）",
     }
   });
 
-  it("工具 list 为空 → 空态且添加按钮禁用，不产出 marker", async () => {
-    const state = makeState({
-      characters: { C0: { isPlayer: true, tools: [{ name: "电话", list: [] }] }, C1001: {} },
-    });
-    const { view, root } = makeView(state, KNOWN_CHARS);
-    await view.refreshCids();
+  it("工具没有目标候选 → 空态且添加按钮禁用，不产出 marker", () => {
+    const { view, root } = makeView(makeState(actorViewFixture({ tools: [{ name: "电话", targets: [] }] })));
 
     const form = openContact(root);
-    assert.equal(walk(form).find((n) => n.tag === "select")!.children.filter((n) => n.tag === "option").length, 1, "工具本身仍在下拉里");
-    assert.deepEqual(targetBoxes(form), [], "list 为空 = 无候选");
+    assert.equal(
+      walk(form).find((n) => n.tag === "select")!.children.filter((n) => n.tag === "option").length,
+      1,
+      "工具本身仍在下拉里",
+    );
+    assert.deepEqual(targetBoxes(form), [], "无目标 = 无候选");
     assert.ok(walk(form).some((n) => n.textContent === "该工具没有可联系的对象"));
     assert.equal(findByText(form, "添加").disabled, true, "无候选时添加禁用");
 
@@ -564,26 +570,23 @@ describe("play-input 联系表单（工具下拉 + 工具 list 目标过滤）",
   });
 });
 
-describe("唤醒表单（目标候选与后端 wake_candidates 同口径）", () => {
+describe("唤醒表单（候选来自投影 wake.candidates）", () => {
   const wakeState = () =>
-    makeState({
-      characters: {
-        C0: { isPlayer: true, location: "loc_A", timer: 0, group: 1 },
-        C1001: { location: "loc_A", timer: 60, group: 0 },
-        C1002: { location: "loc_A", timer: null, group: 0 },
-        C1003: { location: "loc_A", timer: 60, group: 1 }, // 当前组 → 排除
-        C1004: { location: "loc_B", timer: 60, group: 0 }, // 异地 → 排除
-        C1005: { location: "loc_A", timer: 0, group: 0 }, // 前台 → 排除
-        C1006: { location: "loc_A", timer: 60, group: 0, channel: 3 }, // 持频道 → 排除
-      },
-    });
+    makeState(
+      actorViewFixture({
+        wake: [
+          { cid: "C1001", name: "甲" },
+          { cid: "C1002", name: "乙" },
+        ],
+      }),
+    );
 
   function openWake(root: FakeEl): FakeEl {
     findByText(root, "唤醒…").onclick!();
     return walk(root).find((n) => n.className === "marker-form")!;
   }
 
-  it("候选 = 同地、后台、无频道、非当前组；产出 {type:\"wake\", target} 与 chip", () => {
+  it("候选按投影顺序渲染；产出 {type:\"wake\", target} 与 chip", () => {
     const { view, root } = makeView(wakeState());
     fillBlocks(root);
     const form = openWake(root);
@@ -601,19 +604,32 @@ describe("唤醒表单（目标候选与后端 wake_candidates 同口径）", ()
     assert.ok(walk(root).some((n) => n.textContent.includes("唤醒（C1002）")), "chip 文案");
   });
 
-  it("无可唤醒对象 → 空态且不产出 marker", () => {
-    const state = makeState({
-      characters: {
-        C0: { isPlayer: true, location: "loc_A", timer: 0, group: 1 },
-        C1001: { location: "loc_A", timer: 0, group: 0 },
-      },
-    });
-    const { view, root } = makeView(state);
-    fillBlocks(root);
-    const form = openWake(root);
-    assert.equal(walk(form).find((n) => n.tag === "select"), undefined);
-    assert.ok(walk(form).some((n) => n.textContent.includes("没有可唤醒的对象")));
-    assert.equal(JSON.parse(view.buildPayload()!).markers, undefined);
+  it("无可唤醒对象（含投影缺失）→ 空态且不产出 marker", () => {
+    for (const actorView of [actorViewFixture(), null]) {
+      const { view, root } = makeView(makeState(actorView));
+      fillBlocks(root);
+      const form = openWake(root);
+      assert.equal(walk(form).find((n) => n.tag === "select"), undefined);
+      assert.ok(walk(form).some((n) => n.textContent.includes("没有可唤醒的对象")));
+      assert.equal(JSON.parse(view.buildPayload()!).markers, undefined);
+    }
+  });
+
+  it("候选跟随投影变化：重开表单读到新候选", () => {
+    const state = wakeState();
+    const { root } = makeView(state);
+    const first = openWake(root);
+    assert.deepEqual(
+      walk(first).find((n) => n.tag === "select")!.children.map((n) => n.value),
+      ["C1001", "C1002"],
+    );
+    findByText(first, "取消").onclick!();
+    (state.actorView as { wake: { candidates: unknown[] } }).wake.candidates = [{ cid: "C1003", name: "丙" }];
+    const second = openWake(root);
+    assert.deepEqual(
+      walk(second).find((n) => n.tag === "select")!.children.map((n) => n.value),
+      ["C1003"],
+    );
   });
 
   it("动作选中时唤醒按钮禁用；选唤醒后动作面板判为冲突", () => {
@@ -624,57 +640,61 @@ describe("唤醒表单（目标候选与后端 wake_candidates 同口径）", ()
   });
 });
 
-describe("挂断按钮（仅玩家持频道时可见/可用）", () => {
-  it("持频道 → 显示且可用；无频道 → 隐藏禁用；状态刷新跟随 store", () => {
-    const holder = makeState({ characters: { C0: { isPlayer: true, channel: 3 } } });
-    const { view, root } = makeView(holder);
+describe("挂断按钮（跟随投影 channel.canLeave）", () => {
+  it("canLeave=true → 显示且可用；false → 隐藏禁用；投影刷新后跟随", () => {
+    const state = makeState(actorViewFixture({ canLeave: true }));
+    const { view, root } = makeView(state);
     const btn = findByText(root, "挂断");
     assert.equal(btn.style.display, "");
     assert.equal(btn.disabled, false);
 
-    // 无频道：初始隐藏并禁用
-    const quiet = makeView(makeState({ characters: { C0: { isPlayer: true } } }));
+    // 不可挂断：初始隐藏并禁用
+    const quiet = makeView(makeState(actorViewFixture()));
     const hidden = findByText(quiet.root, "挂断");
     assert.equal(hidden.style.display, "none");
     assert.equal(hidden.disabled, true);
 
-    // 模拟 snapshot/transition：频道消失后刷新可见性
-    const characters = holder.characters as Record<string, Record<string, unknown>>;
-    characters.C0!.channel = { value: null, tags: [] };
+    // 模拟 snapshot/transition：投影变为不可挂断后刷新可见性
+    (state.actorView as { channel: { canLeave: boolean } }).channel.canLeave = false;
     view.refreshChannelActions();
     assert.equal(btn.style.display, "none");
     assert.equal(btn.disabled, true);
 
-    // 动作选中时即使持频道也禁用（action 互斥）
-    characters.C0!.channel = { value: 3, tags: [] };
+    // 动作选中时即使可挂断也禁用（action 互斥）
+    (state.actorView as { channel: { canLeave: boolean } }).channel.canLeave = true;
     view.refreshChannelActions();
     view.setActionSelected(true);
     assert.equal(btn.disabled, true);
     assert.ok(!walk(root).some((n) => n.textContent === "离开"), "通用离开按钮已移除");
   });
+
+  it("投影缺失（无玩家角色）→ 隐藏禁用，不读角色树 channel", () => {
+    const state = makeState(null);
+    state.characters = { C0: { channel: { value: 3, tags: [] } } };
+    const { root } = makeView(state);
+    const btn = findByText(root, "挂断");
+    assert.equal(btn.style.display, "none");
+    assert.equal(btn.disabled, true);
+  });
 });
 
 describe("联系/确认扩员 mode（private/public 与 publicCids）", () => {
-  /** 玩家组 1；contact 口径合格 = C1002/C1007；confirm 口径不比 timer，另含 C1003。 */
+  /** contact 扩员候选 = contact.publicCandidates（C1002/C1007）；confirm 候选另含 C1003。 */
   function groupState(): Record<string, unknown> {
-    return makeState({
-      characters: {
-        C0: {
-          isPlayer: true,
-          group: 1,
-          location: "loc_A",
-          timer: 60,
-          tools: [{ name: "电话", list: ["C1001"] }],
-        },
-        C1001: { group: 0, location: "loc_B", timer: null }, // 目标：异组异地
-        C1002: { name: "乙", group: 1, location: "loc_A", timer: 60 }, // 可公开
-        C1003: { group: 1, location: "loc_A", timer: 61 }, // 时钟不同 → contact 排除（confirm 保留）
-        C1004: { group: 1, location: "loc_A", timer: 60, channel: 7 }, // 持频道 → 排除
-        C1005: { group: 1, location: "loc_B", timer: 60 }, // 异地 → 排除
-        C1006: { group: 2, location: "loc_A", timer: 60 }, // 异组 → 排除
-        C1007: { name: "丁", group: 1, location: "loc_A", timer: 60 }, // 可公开
-      },
-    });
+    return makeState(
+      actorViewFixture({
+        tools: [{ name: "电话", targets: [{ cid: "C1001", name: "甲" }] }],
+        contactPublic: [
+          { cid: "C1002", name: "乙" },
+          { cid: "C1007", name: "丁" },
+        ],
+        confirmPublic: [
+          { cid: "C1002", name: "乙" },
+          { cid: "C1003", name: "丙" },
+          { cid: "C1007", name: "丁" },
+        ],
+      }),
+    );
   }
 
   function confirmButton(root: FakeEl): FakeEl {
@@ -707,7 +727,7 @@ describe("联系/确认扩员 mode（private/public 与 publicCids）", () => {
     assert.ok(chip.textContent.startsWith("联系（电话）C1001"), `chip 文案：${chip.textContent}`);
   });
 
-  it("contact public：只列本方同组同地同时钟无频道成员；勾选 → publicCids，不勾 → 省略", async () => {
+  it("contact public：候选直接取 contact.publicCandidates；勾选 → publicCids，不勾 → 省略", async () => {
     const { view, root } = makeView(groupState(), KNOWN_CHARS);
     await view.refreshCids();
     const form = openContact(root);
@@ -716,7 +736,7 @@ describe("联系/确认扩员 mode（private/public 与 publicCids）", () => {
     sel.onchange!();
 
     assert.equal(publicHost(form).style.display, "");
-    assert.deepEqual(publicBoxes(form).map((n) => n.value), ["C1002", "C1007"], "同组/同地/同时钟/无频道/非自己");
+    assert.deepEqual(publicBoxes(form).map((n) => n.value), ["C1002", "C1007"], "直接渲染投影候选");
 
     // 勾选其一 → publicCids 只含勾选项
     publicBoxes(form)[1]!.checked = true;
@@ -803,40 +823,33 @@ describe("联系/确认扩员 mode（private/public 与 publicCids）", () => {
     assert.ok(walk(root).find((n) => n.className === "marker-chip")!.textContent.startsWith("确认（public）"));
   });
 
-  it("确认候选不比 timer：玩家 timer 已被 setup 置为 clock，仍列出原组同地成员", () => {
-    // 应答步 setup 把玩家 timer 置为当前时钟 5；原组成员仍持原 timer 60
-    const state = makeState({
-      characters: {
-        C0: {
-          isPlayer: true,
-          group: 1,
-          location: "loc_A",
-          timer: 5,
-          tools: [{ name: "电话", list: ["C1001"] }],
-        },
-        C1001: { group: 0, location: "loc_B", timer: null }, // 目标
-        C1002: { name: "乙", group: 1, location: "loc_A", timer: 60 }, // 原组同地 → 应列出
-        C1007: { name: "丁", group: 1, location: "loc_A", timer: 60 }, // 原组同地 → 应列出
-        C1008: { group: 1, location: "loc_A", timer: 60, channel: 4 }, // 持频道 → 仍排除
-      },
-    });
+  it("contact 与 confirm 各取自己的候选：互不重算、互不串用", () => {
+    // contact 候选为空、confirm 候选非空：两个表单分别渲染各自的投影分区
+    const state = makeState(
+      actorViewFixture({
+        tools: [{ name: "电话", targets: [{ cid: "C1001", name: "甲" }] }],
+        contactPublic: [],
+        confirmPublic: [
+          { cid: "C1002", name: "乙" },
+          { cid: "C1007", name: "丁" },
+        ],
+      }),
+    );
     const { view, root } = makeView(state, KNOWN_CHARS);
     fillBlocks(root);
 
-    // contact 口径不变：玩家 timer=5 与成员 60 不同 → 无公开候选
     const contactForm = openContact(root);
     const contactMode = modeSelect(contactForm);
     contactMode.value = "public";
     contactMode.onchange!();
-    assert.deepEqual(publicBoxes(contactForm), [], "contact 仍按同时钟过滤");
+    assert.deepEqual(publicBoxes(contactForm), [], "contact 用自己的候选（空）");
     findByText(contactForm, "取消").onclick!();
 
-    // confirm 口径：同组 + 同地 + 无频道 + 非自己（不比 timer），不受玩家当前 clock 影响
     const form = openConfirm(root);
     const sel = modeSelect(form);
     sel.value = "public";
     sel.onchange!();
-    assert.deepEqual(publicBoxes(form).map((n) => n.value), ["C1002", "C1007"], "确认表单仍列出原组成员");
+    assert.deepEqual(publicBoxes(form).map((n) => n.value), ["C1002", "C1007"], "confirm 用自己的候选");
     publicBoxes(form)[1]!.checked = true;
     findByText(form, "确定").onclick!();
     assert.deepEqual(JSON.parse(view.buildPayload()!).markers, [
@@ -844,19 +857,10 @@ describe("联系/确认扩员 mode（private/public 与 publicCids）", () => {
     ]);
   });
 
-  it("单人组（group=0）无公开成员：public 区空态，marker 不产出 publicCids", async () => {
-    const state = makeState({
-      characters: {
-        C0: {
-          isPlayer: true,
-          group: 0,
-          location: "loc_A",
-          timer: 60,
-          tools: [{ name: "电话", list: ["C1001"] }],
-        },
-        C1001: { group: 0, location: "loc_A", timer: 60 },
-      },
-    });
+  it("本方没有公开成员（投影为空）→ public 区空态，marker 不产出 publicCids", async () => {
+    const state = makeState(
+      actorViewFixture({ tools: [{ name: "电话", targets: [{ cid: "C1001", name: "甲" }] }] }),
+    );
     const { view, root } = makeView(state, KNOWN_CHARS);
     await view.refreshCids();
     const form = openContact(root);
@@ -877,6 +881,26 @@ describe("联系/确认扩员 mode（private/public 与 publicCids）", () => {
     assert.deepEqual(JSON.parse(view.buildPayload()!).markers, [
       { type: "contact", tool: "电话", targets: ["C1001"], mode: "public" },
     ]);
+  });
+
+  it("扩员候选跟随投影变化：重开表单读到新候选", () => {
+    const state = groupState();
+    const { root } = makeView(state, KNOWN_CHARS);
+    const first = openContact(root);
+    const firstMode = modeSelect(first);
+    firstMode.value = "public";
+    firstMode.onchange!();
+    assert.deepEqual(publicBoxes(first).map((n) => n.value), ["C1002", "C1007"]);
+    findByText(first, "取消").onclick!();
+
+    (state.actorView as { contact: { publicCandidates: unknown[] } }).contact.publicCandidates = [
+      { cid: "C1008", name: "戊" },
+    ];
+    const second = openContact(root);
+    const secondMode = modeSelect(second);
+    secondMode.value = "public";
+    secondMode.onchange!();
+    assert.deepEqual(publicBoxes(second).map((n) => n.value), ["C1008"]);
   });
 });
 
@@ -1326,5 +1350,233 @@ describe("输入框点击上弹扩展大框", () => {
     assert.equal(view.expandField("dialogue"), true);
     assert.ok(expandPanel(root).classList.contains("is-open"));
     assert.equal(expandPanel(root).getAttribute("aria-hidden"), "false");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 能力门控：纯消费 actorView.abilities（缺失 / enabled !== true = 既有行为）
+// ---------------------------------------------------------------------------
+
+type GateSpec = { allowed?: boolean; missing?: string[] };
+
+/** 全通道能力视图夹具（enabled 缺省 true；channels 按通道覆盖）。 */
+function abilitiesFixture(
+  spec: {
+    enabled?: boolean;
+    allowInnerOnly?: boolean;
+    allowEmpty?: boolean;
+    channels?: Record<string, GateSpec>;
+  } = {},
+): Record<string, unknown> {
+  const channels: Record<string, unknown> = {};
+  for (const id of ["dialogue", "action", "inner", "contact", "wake", "leave", "confirm", "gm_request", "upgrade"]) {
+    const gate = spec.channels?.[id];
+    const missing = gate?.missing ?? [];
+    channels[id] = {
+      allowed: gate?.allowed ?? true,
+      requiredAbilities: missing,
+      missingAbilities: missing,
+    };
+  }
+  return {
+    enabled: spec.enabled ?? true,
+    held: [],
+    channels,
+    allowInnerOnly: spec.allowInnerOnly ?? false,
+    allowEmpty: spec.allowEmpty ?? false,
+  };
+}
+
+describe("play-input 能力门控（actorView.abilities）", () => {
+  const DIALOGUE = "说出的话…";
+  const ACTION = "做的事…";
+  const INNER = "内心想法与意图（必填）";
+
+  /** 输入块副说明元素（按 placeholder 定位外层块）。 */
+  function blockNoteOf(root: FakeEl, placeholder: string): FakeEl {
+    const wrap = blockWrapOf(root, placeholder);
+    const note = walk(wrap).find((n) => n.classList.contains("input-block-note"));
+    assert.ok(note, `未找到 placeholder=${placeholder} 的副说明`);
+    return note;
+  }
+
+  it("台词通道禁用：输入框禁用 + 缺失能力副说明，不能弹大框，残留台词不进包", () => {
+    const { view, root } = makeView(
+      makeState(
+        actorViewFixture({
+          abilities: abilitiesFixture({ channels: { dialogue: { allowed: false, missing: ["voice"] } } }),
+        }),
+      ),
+    );
+    const dialogue = lowerInput(root, DIALOGUE);
+    assert.equal(dialogue.disabled, true);
+    assert.ok(blockWrapOf(root, DIALOGUE).classList.contains("is-ability-locked"));
+    assert.match(blockNoteOf(root, DIALOGUE).textContent, /缺少能力：voice/);
+
+    dialogue.onclick!();
+    assert.equal(view.getExpandedField(), null, "被能力锁定的输入块不弹大框");
+    assert.equal(expandPanel(root).classList.contains("is-open"), false);
+
+    view.setEnabled(true);
+    assert.equal(dialogue.disabled, true, "外部解禁不回冲能力禁用");
+
+    dialogue.value = "残留台词";
+    lowerInput(root, ACTION).value = "转身离开";
+    lowerInput(root, INNER).value = "不想说话";
+    const pkg = JSON.parse(view.buildPayload()!) as { inner: string; action?: string; dialogue?: string };
+    assert.equal(pkg.dialogue, undefined, "被禁用通道的残留文本视为未填写");
+    assert.equal(pkg.action, "转身离开");
+    assert.equal(pkg.inner, "不想说话");
+  });
+
+  it("沉默 + 定身（仅内心）：副说明提示可仅提交内心，只填内心即合法", () => {
+    const { view, root } = makeView(
+      makeState(
+        actorViewFixture({
+          abilities: abilitiesFixture({
+            allowInnerOnly: true,
+            channels: {
+              dialogue: { allowed: false, missing: ["voice"] },
+              action: { allowed: false, missing: ["move"] },
+            },
+          }),
+        }),
+      ),
+    );
+    assert.equal(lowerInput(root, DIALOGUE).disabled, true);
+    assert.equal(lowerInput(root, ACTION).disabled, true);
+    assert.equal(lowerInput(root, INNER).disabled, false);
+    assert.equal(blockNoteOf(root, INNER).textContent, "GM 可见 · 必填（可仅提交内心）");
+    assert.equal(view.buildPayload(), null, "内心未填仍拒绝");
+
+    lowerInput(root, INNER).value = "被定住，只能想";
+    assert.deepEqual(JSON.parse(view.buildPayload()!), { inner: "被定住，只能想" });
+  });
+
+  it("三者全禁（allowEmpty）：允许空决策包，仍可携带允许的标记", () => {
+    const { view, root } = makeView(
+      makeState(
+        actorViewFixture({
+          abilities: abilitiesFixture({
+            allowEmpty: true,
+            channels: {
+              dialogue: { allowed: false, missing: ["voice"] },
+              action: { allowed: false, missing: ["move"] },
+              inner: { allowed: false, missing: ["mind"] },
+            },
+          }),
+        }),
+      ),
+    );
+    assert.deepEqual(JSON.parse(view.buildPayload()!), {});
+    findButton(root, "GM 请求").onclick!();
+    const pkg = JSON.parse(view.buildPayload()!) as { markers?: unknown };
+    assert.deepEqual(pkg.markers, [{ type: "gm_request" }]);
+  });
+
+  it("标记通道禁用：按钮置灰、拒绝打开表单、已添加的残留标记自动清理", () => {
+    const state = makeState(
+      actorViewFixture({
+        tools: [{ name: "电话", targets: [{ cid: "C1001", name: "甲" }] }],
+        abilities: abilitiesFixture(),
+      }),
+    );
+    const { view, root } = makeView(state);
+    const form = openContact(root);
+    const box = contactTargetBoxes(form)[0]!;
+    box.checked = true;
+    box.onchange!();
+    findByText(form, "添加").onclick!();
+    assert.equal(view.getMarkers().length, 1);
+
+    const abilities = (state.actorView as Record<string, any>).abilities;
+    abilities.channels.contact = { allowed: false, requiredAbilities: ["voice"], missingAbilities: ["voice"] };
+    view.refreshChannelActions();
+
+    const contactBtn = findButton(root, "联系…");
+    assert.equal(contactBtn.disabled, true);
+    assert.match(contactBtn.title, /缺少能力：voice/);
+    assert.deepEqual(view.getMarkers(), [], "能力禁用的残留标记被自动清理");
+
+    const formEl = walk(root).find((n) => n.className === "marker-form")!;
+    contactBtn.onclick!();
+    assert.equal(formEl.textContent, "", "被能力禁用的标记入口不打开表单");
+  });
+
+  it("无 abilities / enabled !== true：完全保持既有行为（含禁用通道不生效）", () => {
+    const plain = makeView(makeState(actorViewFixture()));
+    assert.equal(lowerInput(plain.root, DIALOGUE).disabled, false);
+    plain.view.setEnabled(false);
+    assert.equal(lowerInput(plain.root, DIALOGUE).disabled, true);
+    plain.view.setEnabled(true);
+    assert.equal(lowerInput(plain.root, DIALOGUE).disabled, false);
+    assert.equal(blockWrapOf(plain.root, DIALOGUE).classList.contains("is-ability-locked"), false);
+    assert.equal(blockNoteOf(plain.root, INNER).textContent, "GM 可见 · 必填");
+    fillBlocks(plain.root);
+    assert.deepEqual(JSON.parse(plain.view.buildPayload()!), { inner: "想打个招呼", dialogue: "你好" });
+    lowerInput(plain.root, INNER).value = "";
+    assert.equal(plain.view.buildPayload(), null, "内心仍必填");
+    lowerInput(plain.root, INNER).value = "想";
+    lowerInput(plain.root, DIALOGUE).value = "";
+    assert.equal(plain.view.buildPayload(), null, "台词与行动仍至少其一");
+
+    const off = makeView(
+      makeState(
+        actorViewFixture({
+          abilities: abilitiesFixture({
+            enabled: false,
+            channels: {
+              dialogue: { allowed: false },
+              action: { allowed: false },
+              inner: { allowed: false },
+            },
+          }),
+        }),
+      ),
+    );
+    assert.equal(lowerInput(off.root, DIALOGUE).disabled, false, "enabled=false 时通道门控不生效");
+    assert.equal(lowerInput(off.root, INNER).disabled, false);
+    fillBlocks(off.root);
+    assert.notEqual(off.view.buildPayload(), null);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 静态契约：输入区纯消费角色注入投影，不再本地重算业务判定
+// ---------------------------------------------------------------------------
+
+describe("静态契约：play-input 纯消费 actorView", () => {
+  const source = fs
+    .readFileSync(path.join(WEB_DIR, "views/play-input.js"), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "");
+
+  it("已删除本地重算函数（工具/频道/世界时钟/唤醒/扩员）", () => {
+    for (const name of [
+      "playerToolsOf",
+      "playerChannelOf",
+      "playerCidOf",
+      "worldClockOf",
+      "wakeCandidatesOf",
+      "publicMemberCandidatesOf",
+      "terminalValue",
+      "normalizeCid",
+    ]) {
+      assert.doesNotMatch(source, new RegExp(`\\b${name}\\b`), `play-input.js 仍包含 ${name}`);
+    }
+  });
+
+  it("不再扫描原始角色树，也不做历法换算", () => {
+    assert.doesNotMatch(source, /\bcharacters\b/, "play-input.js 不得读取 state.characters");
+    assert.doesNotMatch(source, /365/, "play-input.js 不得重算世界时钟历法");
+    assert.doesNotMatch(source, /\.timer\b|\.group\b|\.location\b/, "不得本地比对调度字段");
+  });
+
+  it("投影读取入口齐备", () => {
+    assert.match(source, /channel\?\.canLeave/);
+    assert.match(source, /contact\?\.tools/);
+    assert.match(source, /contact\?\.publicCandidates/);
+    assert.match(source, /confirm\?\.publicCandidates/);
+    assert.match(source, /wake\?\.candidates/);
   });
 });

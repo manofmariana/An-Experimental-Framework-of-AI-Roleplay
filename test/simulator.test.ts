@@ -34,9 +34,17 @@ describe("nextDue（调度 = 扫描角色 timer 取最小）", () => {
     assert.deepEqual(nextDue(chars), { due: 30, cids: ["C0", "C1001"] });
   });
 
-  it("全员无计时器 → null；空表 → null", () => {
+  it("全员无计时器 → null；空表 → null；死亡角色不参与到期判定", () => {
     assert.equal(nextDue({ C0: simChar({}), C1001: simChar({}) }), null);
     assert.equal(nextDue({}), null);
+    assert.deepEqual(
+      nextDue({
+        C0: simChar({ timer: 10, alive: false }),
+        C1001: simChar({ timer: 50, alive: true }),
+      }),
+      { due: 50, cids: ["C1001"] },
+    );
+    assert.equal(nextDue({ C0: simChar({ timer: 10, alive: false }) }), null);
   });
 });
 
@@ -177,6 +185,31 @@ describe("reconcileGroups（组调和：自动并组 + 身份保稳 + id 继承�
       { C1001: 0, C1002: 0 },
     );
     assert.deepEqual(group, { C1001: 0, C1002: 0 });
+  });
+
+  it("死亡角色跳过并组与身份保留，最终组号恒为 0", () => {
+    const { group, changed } = reconcileGroups(
+      {
+        C0: { location: { name: "灯塔" }, timer: 0, alive: false },
+        C1001: { location: { name: "灯塔" }, timer: 0, alive: true },
+        C1002: { location: { name: "灯塔" }, timer: 0, alive: true },
+      },
+      { C0: 1, C1001: 1, C1002: 1 },
+    );
+    assert.equal(group.C0, 0);
+    assert.equal(group.C1001, 1);
+    assert.equal(group.C1002, 1);
+    assert.equal(changed, true);
+
+    const soloSurvivor = reconcileGroups(
+      {
+        C0: { location: { name: "灯塔" }, timer: 0, alive: false },
+        C1001: { location: { name: "灯塔" }, timer: 0, alive: true },
+      },
+      { C0: 1, C1001: 1 },
+    );
+    assert.deepEqual(soloSurvivor.group, { C0: 0, C1001: 0 });
+    assert.equal(soloSurvivor.changed, true);
   });
 });
 

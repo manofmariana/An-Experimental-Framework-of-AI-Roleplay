@@ -9,11 +9,14 @@
  * 由调用方决定）。
  *
  * 容量：当前长度 < maxItems 或 maxItems 缺省 = 追加到末尾；已满时按 overflow 策略
- * 处理——`reject` 抛错，确定性策略 `evict-oldest` 淘汰下标 0 并追加（数组顺序即时间序，
- * 插入永远追加）。交互策略（`confirm-evict-oldest` / `choose-victim` / `choose-replace`）
- * 由调用方经 `inspectCategoryOverflow` 预检后给出 `resolution`：confirm = 淘汰下标 0 并追加、
- * evict = 淘汰指定下标并追加、replace = 原地替换指定下标、skip = 放弃插入。未提供
- * resolution（无 UI 的 headless/CLI 路径）= 三种交互策略确定性兜底为淘汰下标 0 并追加。
+ * 处理，所有分支统一为「淘汰后把新元素追加到末尾」（数组顺序即时间序，从不原地替换）：
+ * `force-oldest` 确定性淘汰下标 0 并追加；`reject` 拒绝（数组不变）。交互策略
+ * （`ask-oldest` / `force-choose` / `ask-choose`）由调用方经 `inspectCategoryOverflow`
+ * 预检后给出 `resolution`：confirm = 淘汰下标 0 并追加（仅 `ask-oldest` /
+ * `force-oldest` 接受）、evict = 淘汰指定下标并追加（仅 `force-choose` /
+ * `ask-choose` 接受）、skip = 放弃插入且零落账（仅 `ask-oldest` / `ask-choose` 接受；
+ * `force-oldest` / `force-choose` / `reject` 硬拒绝）。未提供 resolution（无 UI 的
+ * headless/CLI 路径）= `force-oldest` 与三种交互策略确定性兜底为淘汰下标 0 并追加。
  * 决策与策略不匹配或下标越界 = 抛错且零落账。脏数据超容量 = 直接抛错（不静默淘汰多个）。
  * 元素须补齐元素结构声明的全部 required 字段（插入 API 是元素创建主入口）；元素类型、
  * 分类成员与容量最终由 writeVars 再校验。
@@ -23,6 +26,7 @@
  */
 import {
   isInteractiveOverflowPolicy,
+  isSkippableOverflowPolicy,
   type ArrayOverflowPolicy,
   type CategoryArrayEntry,
   type InteractiveOverflowPolicy,
@@ -38,13 +42,11 @@ export type CategoryInsertTarget =
 
 /** 满容量时的一次溢出决策（无 UI 场景省略 = 确定性兜底淘汰下标 0）。 */
 export type OverflowResolution =
-  /** 确认淘汰最旧（仅 confirm-evict-oldest / evict-oldest）。 */
+  /** 确认淘汰最旧（仅 ask-oldest / force-oldest）。 */
   | { kind: "confirm" }
-  /** 淘汰指定下标，新元素追加到末尾（仅 choose-victim）。 */
+  /** 淘汰指定下标，新元素追加到末尾（仅 force-choose / ask-choose）。 */
   | { kind: "evict"; index: number }
-  /** 用新元素原地替换指定下标（仅 choose-replace）。 */
-  | { kind: "replace"; index: number }
-  /** 放弃本次插入（不写盘）。 */
+  /** 放弃本次插入（不写盘；仅 ask-oldest / ask-choose 接受）。 */
   | { kind: "skip" };
 
 /** 按分类插入请求：item 必须是普通对象，含非空 string `category` 并补齐元素结构全部 required 字段。 */
@@ -54,7 +56,7 @@ export interface InsertByCategorySpec {
   item: unknown;
   /** 写入通道，缺省 program。 */
   channel?: WriteChannel;
-  /** 满容量决策；省略 = 无 UI 确定性兜底（交互策略淘汰下标 0，等价 evict-oldest）。 */
+  /** 满容量决策；省略 = 无 UI 确定性兜底（交互策略与 force-oldest 淘汰下标 0）。 */
   resolution?: OverflowResolution;
 }
 
@@ -63,14 +65,12 @@ export interface InsertByCategoryResult {
   category: string;
   /** 绝对真值路径，如 characters.C0.equipments.head / world.slots.head。 */
   arrayPath: string;
-  /** 新元素在数组中的下标（skip = -1；replace = 被替换位）。 */
+  /** 新元素在数组中的下标（skip = -1）。 */
   index: number;
-  /** 被淘汰/被替换的旧元素（确实发生淘汰时存在）；不做深拷贝。 */
+  /** 被淘汰的旧元素（确实发生淘汰时存在）；不做深拷贝。 */
   evicted?: unknown;
   /** 玩家放弃插入（仅 resolution = skip）：不写盘、changes 为空。 */
   skipped?: true;
-  /** 原地替换的落点（仅 replace 决策）。 */
-  replacedIndex?: number;
   changes: VarChange[];
 }
 
@@ -165,9 +165,9 @@ function locateCategoryArray(
 }
 
 /** 决策下标校验（整数且落在 [0, length)）。 */
-function assertDecisionIndex(arrayPath: string, kind: "evict" | "replace", index: number, length: number): number {
+function assertDecisionIndex(arrayPath: string, index: number, length: number): number {
   if (!Number.isInteger(index) || index < 0 || index >= length) {
-    throw new Error(`分类数组 "${arrayPath}" 的 ${kind} 决策下标 ${index} 越界（当前长度 ${length}）`);
+    throw new Error(`分类数组 "${arrayPath}" 的 evict 决策下标 ${index} 越界（当前长度 ${length}）`);
   }
   return index;
 }
@@ -218,44 +218,40 @@ export function insertByCategory(
   const resolution = spec.resolution;
   const policy = entry.decl.overflow;
 
-  // 玩家放弃插入：不写盘（未满时同样成立——选择语义优先于容量）
-  if (resolution?.kind === "skip") {
+  // 玩家放弃插入：不写盘（未满时同样成立——选择语义优先于容量）；
+  // 仅允许跳过的策略放行，其余策略硬拒绝 skip
+  if (resolution !== undefined && resolution.kind === "skip") {
+    if (policy !== undefined && !isSkippableOverflowPolicy(policy)) {
+      assertPolicyAccepts(arrayPath, policy, resolution.kind);
+    }
     return { category, arrayPath, index: -1, skipped: true, changes: [] };
   }
 
   let evicted: unknown;
   let evictedAny = false;
-  let replacedIndex: number | undefined;
   let next: unknown[];
   if (maxItems === undefined || list.length < maxItems) {
     next = [...list, spec.item];
   } else if (resolution !== undefined) {
     // 满容量且调用方给了决策：策略与决策必须匹配，下标必须落在当前长度内
     if (resolution.kind === "confirm") {
-      if (policy !== "confirm-evict-oldest" && policy !== "evict-oldest") {
+      if (policy !== "ask-oldest" && policy !== "force-oldest") {
         assertPolicyAccepts(arrayPath, policy, resolution.kind);
       }
       evicted = list[0];
       evictedAny = true;
       next = [...list.slice(1), spec.item];
-    } else if (resolution.kind === "evict") {
-      if (policy !== "choose-victim") assertPolicyAccepts(arrayPath, policy, resolution.kind);
-      const victim = assertDecisionIndex(arrayPath, "evict", resolution.index, list.length);
+    } else {
+      if (policy !== "force-choose" && policy !== "ask-choose") {
+        assertPolicyAccepts(arrayPath, policy, resolution.kind);
+      }
+      const victim = assertDecisionIndex(arrayPath, resolution.index, list.length);
       evicted = list[victim];
       evictedAny = true;
       next = [...list.slice(0, victim), ...list.slice(victim + 1), spec.item];
-    } else {
-      // replace：原地替换，长度不变
-      if (policy !== "choose-replace") assertPolicyAccepts(arrayPath, policy, resolution.kind);
-      const target = assertDecisionIndex(arrayPath, "replace", resolution.index, list.length);
-      evicted = list[target];
-      evictedAny = true;
-      replacedIndex = target;
-      next = [...list];
-      next[target] = spec.item;
     }
-  } else if (policy === "evict-oldest" || (policy !== undefined && isInteractiveOverflowPolicy(policy))) {
-    // 无 UI 确定性兜底：淘汰下标 0 并追加（交互策略与 evict-oldest 同口径）
+  } else if (policy === "force-oldest" || (policy !== undefined && isInteractiveOverflowPolicy(policy))) {
+    // 无 UI 确定性兜底：淘汰下标 0 并追加（交互策略与 force-oldest 同口径）
     evicted = list[0];
     evictedAny = true;
     next = [...list.slice(1), spec.item];
@@ -276,10 +272,9 @@ export function insertByCategory(
   const result: InsertByCategoryResult = {
     category,
     arrayPath,
-    index: replacedIndex ?? next.length - 1,
+    index: next.length - 1,
     changes,
   };
   if (evictedAny) result.evicted = evicted;
-  if (replacedIndex !== undefined) result.replacedIndex = replacedIndex;
   return result;
 }

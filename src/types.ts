@@ -13,11 +13,22 @@ export const EventKindSchema = z.enum([
 ]);
 export type EventKind = z.infer<typeof EventKindSchema>;
 
-/** 内容侧单条 TAG 挂载：{TAG 名, 等级 1-7}；等级范围由 schema 机检，名称合法性由写入层对档内注册表校验。 */
-export const TagMountRefSchema = z
-  .object({ name: z.string().min(1), level: z.number().int().min(1).max(7) })
+/**
+ * 内容侧单条 TAG 挂载：{TAG 名, 等级 1-20}；等级范围由 schema 机检，名称合法性由
+ * 写入层对档内注册表校验。20 级 = 系统全知独占级（仅程序生成，如指令条目），
+ * 作者与 GM 的写入通道一律用 AuthorTagMountSchema 拒收 20 级。
+ */
+export const TagMountSchema = z
+  .object({ name: z.string().min(1), level: z.number().int().min(1).max(20) })
   .strict();
-export type TagMountRef = z.infer<typeof TagMountRefSchema>;
+export type TagMountRef = z.infer<typeof TagMountSchema>;
+/** 兼容旧名的同一 schema（事件/工作集/世界书外壳的挂载字段）。 */
+export const TagMountRefSchema = TagMountSchema;
+
+/** 作者/GM 可写的内容侧挂载：等级 1-19（20 级系统全知独占，作者侧一律拒绝）。 */
+export const AuthorTagMountSchema = z
+  .object({ name: z.string().min(1), level: z.number().int().min(1).max(19) })
+  .strict();
 
 /**
  * 末端外壳（四内容根同构的唯一叶子形态）：{value, tags, formula?}——
@@ -85,19 +96,58 @@ export type Activation = z.infer<typeof ActivationSchema>;
 // 地点与计时器
 // ---------------------------------------------------------------------------
 
-/** 角色地点（结构化）：name 是 GM 自由文本（同地判定按 name），level 供突发鉴定用。 */
+/** 角色地点（结构化）：name 是 GM 自由文本（同地判定按 name），level 可选、供突发鉴定用；
+ *  额外键 = 作者在模板里声明的地点扩展字段（结构由模板与声明树约束）。 */
 export const LocationSchema = z.object({
   name: z.string(),
-  level: z.number(),
-});
+  level: z.number().optional(),
+}).passthrough();
 export type Location = z.infer<typeof LocationSchema>;
 
-/** 角色等级容器：current = 当前等级（事实，可 delta 写）；upgraded = 已兑现奖励的等级（机制账本）。 */
+/** 角色等级容器：current = 当前等级（事实，可 delta 写）；upgraded = 已兑现奖励的等级（机制账本）；
+ *  额外键 = 作者声明的等级扩展字段（如 realm）。 */
 export const LevelSchema = z.object({
   current: z.number(),
   upgraded: z.number(),
-}).strict();
+}).passthrough();
 export type CharacterLevel = z.infer<typeof LevelSchema>;
+
+/**
+ * 时间单位换算表（分钟数）：y/m/d/h/min = 各单位的分钟长度（一年/一月/一天/一小时/一分钟）。
+ * 世界包经模板 timeUnits 覆盖（异世界历法）；缺省 = 地球参考值（360 天年、30 天月）。
+ */
+export const TimeUnitsSchema = z
+  .object({
+    y: z.number().int().positive(),
+    m: z.number().int().positive(),
+    d: z.number().int().positive(),
+    h: z.number().int().positive(),
+    min: z.number().int().positive(),
+  })
+  .strict();
+/** 时间单位补丁（只覆盖声明到的键，其余回落缺省）。 */
+export const TimeUnitsPatchSchema = TimeUnitsSchema.partial().strict();
+export type TimeUnitsConfig = z.infer<typeof TimeUnitsSchema>;
+
+/** 地球参考时间单位：1 年 = 360 天 = 12 月、1 月 = 30 天、1 天 = 24 小时、1 小时 = 60 分钟。 */
+export const DEFAULT_TIME_UNITS: Readonly<TimeUnitsConfig> = Object.freeze({
+  y: 518400,
+  m: 43200,
+  d: 1440,
+  h: 60,
+  min: 1,
+});
+
+/** 合并时间单位补丁与缺省：未提供的键回落地球参考值。 */
+export function resolveTimeUnits(patch?: Partial<TimeUnitsConfig>): TimeUnitsConfig {
+  return {
+    y: patch?.y ?? DEFAULT_TIME_UNITS.y,
+    m: patch?.m ?? DEFAULT_TIME_UNITS.m,
+    d: patch?.d ?? DEFAULT_TIME_UNITS.d,
+    h: patch?.h ?? DEFAULT_TIME_UNITS.h,
+    min: patch?.min ?? DEFAULT_TIME_UNITS.min,
+  };
+}
 
 /** 相对时间偏移（仅 GM 裁决包 durations；程序 到期时刻 = 世界时钟 + spanToMinutes(span)）。 */
 export const SpanSchema = z.object({
@@ -109,20 +159,25 @@ export const SpanSchema = z.object({
 });
 export type Span = z.infer<typeof SpanSchema>;
 
-/** span → 分钟（y=365d、m=30d、d=24h、h=60min；全部缺省 0；负值钳制为 0）。 */
-export function spanToMinutes(span: Span): number {
-  const days = (span.y ?? 0) * 365 + (span.m ?? 0) * 30 + (span.d ?? 0);
-  const minutes = days * 1440 + (span.h ?? 0) * 60 + (span.min ?? 0);
+/** span → 分钟（按时间单位表折算；全部缺省 0；负值钳制为 0）。 */
+export function spanToMinutes(span: Span, units?: Partial<TimeUnitsConfig>): number {
+  const u = resolveTimeUnits(units);
+  const minutes =
+    (span.y ?? 0) * u.y + (span.m ?? 0) * u.m + (span.d ?? 0) * u.d + (span.h ?? 0) * u.h + (span.min ?? 0) * u.min;
   return Math.max(0, minutes);
 }
 
 /** 分钟数 → 中文时长文本（如 "3天2小时5分钟"；≤0 → "0分钟"）。
- *  快照注入用（各角色 timer 剩余时间）——程序机械渲染，LLM 不自由算时间。 */
-export function minutesToText(minutes: number): string {
+ *  快照注入用（各角色 timer 剩余时间）——程序机械渲染，LLM 不自由算时间。
+ *  units 缺省 = 地球参考值；传入异世界时间单位表时按同一口径折算。 */
+export function minutesToText(minutes: number, units?: Partial<TimeUnitsConfig>): string {
+  const u = resolveTimeUnits(units);
   const m = Math.max(0, Math.round(minutes));
-  const d = Math.floor(m / 1440);
-  const h = Math.floor((m % 1440) / 60);
-  const r = m % 60;
+  const d = Math.floor(m / u.d);
+  const remD = m % u.d;
+  const h = Math.floor(remD / u.h);
+  const remH = remD % u.h;
+  const r = Math.floor(remH / u.min);
   const parts: string[] = [];
   if (d > 0) parts.push(`${d}天`);
   if (h > 0) parts.push(`${h}小时`);
@@ -134,11 +189,12 @@ export function minutesToText(minutes: number): string {
 // 标记（Marker）与结构化先攻
 // ---------------------------------------------------------------------------
 
-/** 最近先攻结果（角色变量）：{先攻值, 组编号}；组编号变化即重置（归 0 除外，留待重新入组复用）。 */
+/** 最近先攻结果（角色变量）：{先攻值, 组编号}；组编号变化即重置（归 0 除外，留待重新入组复用）；
+ *  额外键 = 作者声明的先攻扩展字段（如 note）。 */
 export const InitiativeSchema = z.object({
   value: z.number(),
   group: z.number(),
-});
+}).passthrough();
 export type Initiative = z.infer<typeof InitiativeSchema>;
 
 /**
@@ -297,7 +353,9 @@ export const RelationUpdateSchema = z.object({
 export type RelationUpdate = z.infer<typeof RelationUpdateSchema>;
 
 /**
- * 角色决策包 = inner 必填 + action/dialogue 至少其一 + 按需扩展字段。
+ * 角色决策包 = 纯结构（action/dialogue/inner 均可省略，字段非空；标记互斥等结构 refine）。
+ * 最低内容完整性不在此静态约束：由能力通道视图动态判定（内心通道开放则 inner 必填；
+ * 台词或行动通道开放则 dialogue/action 至少其一；沉默+定身放行纯内心，全禁放行空包）。
  * 当前扩展仅落实 relations/markers；未来装备、消耗品等角色自写变量将新增明确的
  * 可选字段，并经确定性的 CharactersStore/var_changes 通道落账，不引入 generic changes。
  */
@@ -305,7 +363,7 @@ export const DecisionPackageSchema = z.object({
   /** 行动（角色明确做什么；交给 GM 裁决，不直接成为真相；纯台词轮可省略） */
   action: z.string().min(1).optional(),
   /** 内心活动与意图（角色为何这样想/做）：给角色连续性与正文情绪参考，不作为旁人可知事实 */
-  inner: z.string().min(1),
+  inner: z.string().min(1).optional(),
   /** 台词原文（正文 agent 无权改写）；没有说话时必须省略 */
   dialogue: z.string().min(1).optional(),
   /** 人际关系库更新：本轮真实得知名字或印象实际变化时登记 */
@@ -317,9 +375,7 @@ export const DecisionPackageSchema = z.object({
    * 条目级 TAG 挂载由程序按焊死映射安插（渲染时派生），本字段只是 LLM 的域声明。
    */
   visibility: z.enum(["A", "B"]).optional(),
-}).strict().refine((pkg) => pkg.action !== undefined || pkg.dialogue !== undefined, {
-  message: "dialogue 与 action 至少其一",
-}).refine((pkg) => {
+}).strict().refine((pkg) => {
   const types = new Set((pkg.markers ?? []).map((m) => m.type));
   return !(types.has("gm_request") && types.has("leave"));
 }, { message: "gm_request 与 leave 标记互斥（二选一）" }).refine((pkg) => {
@@ -365,9 +421,10 @@ export const AdjudicationEventSchema = z.object({
   text: z.string(),
   /**
    * 内容侧 TAG 挂载（{name, level}[]；感知过滤按读者有效 TAG 集求值）；
-   * 空数组 = 程序补全本轮全部行动者的 cid 类 TAG（level 1）。
+   * 空数组 = 程序补全本轮全部行动者的 cid 类 TAG（level 1）；等级上限 19
+   *（20 级系统全知独占，GM 写入一律拒收）。
    */
-  tags: z.array(TagMountRefSchema),
+  tags: z.array(AuthorTagMountSchema),
   /** 叙事记录用地点名（跨场景对话事件置空；不参与感知过滤） */
   location: z.string().optional(),
 });
@@ -431,3 +488,10 @@ export const LoreEntrySchema = z.object({
   enabled: FieldShellSchema(z.boolean()).optional(),
 });
 export type LoreEntry = z.infer<typeof LoreEntrySchema>;
+
+// ---------------------------------------------------------------------------
+// 临时导演 / 文本指令模式（随会话存档 world.directives 持久化）
+// ---------------------------------------------------------------------------
+
+export const DIRECTIVE_MODES = ["god", "writing"] as const;
+export type DirectiveMode = (typeof DIRECTIVE_MODES)[number];

@@ -25,6 +25,7 @@ import {
 import { readStatusBarFile } from "../../../resources/statusBarRepository.js";
 import {
   packPromptsDir,
+  readAbilitiesFile,
   readEffectsFile,
   readPlaceholdersFile,
   readWorldFile,
@@ -99,7 +100,7 @@ function sortLoreEntries(entries: unknown[]): unknown[] {
   return [...entries].sort((a, b) => idOf(a).localeCompare(idOf(b)));
 }
 
-/** sys 域：档内结构件 vs 世界包变量体系文件（含可选数值规则/进度配置）。 */
+/** sys 域：档内结构件 vs 世界包变量体系文件（含可选数值规则/能力注册表/进度配置）。 */
 function sysMatchesPack(worldDir: string, sys: Record<string, unknown>): boolean {
   try {
     return (
@@ -107,6 +108,7 @@ function sysMatchesPack(worldDir: string, sys: Record<string, unknown>): boolean
       sameJson(sys["varsTemplate"], readWorldVarsFile(worldDir, "vars-template")) &&
       sameJson(sys["varsTags"], readWorldVarsFile(worldDir, "vars-tags")) &&
       sameJson(sys["effectsRegistry"], readEffectsFile(worldDir) ?? { patterns: {} }) &&
+      sameJson(sys["abilitiesRegistry"], readAbilitiesFile(worldDir) ?? { abilities: {}, channels: {} }) &&
       sameJson(sys["progression"], readProgressionFile(worldDir))
     );
   } catch {

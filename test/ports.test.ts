@@ -48,4 +48,8 @@ describe("rollDice（统一投掷：按次求和后取优，非逐骰取优）",
       assert.throws(() => rollDice(queue([]), args[0], args[1], args[2]));
     }
   });
+
+  it("keep 非 high/low → 抛错（统一入口不静默按 low 处理）", () => {
+    assert.throws(() => rollDice(queue([1]), 6, 1, 1, "mid" as never), /keep 须为 "high" 或 "low"/);
+  });
 });

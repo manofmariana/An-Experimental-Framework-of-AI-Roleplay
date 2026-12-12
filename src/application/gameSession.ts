@@ -41,6 +41,7 @@ import {
   expectedGmDurationCids,
   phaseOf,
   selectFront,
+  selectPendingInvitation,
   type DerivedPhase,
   type NextCommand,
   type PendingInvitationView,
@@ -56,10 +57,9 @@ import {
   type IncidentHit,
   type SleepingGroup,
 } from "../scheduler/incident.js";
-import { InvitationProjection, type InvitationStepView } from "../scheduler/invitations.js";
 import { groupLocation, type SimChar } from "../scheduler/simulator.js";
 import type { ActionDefinition } from "../truth/actionsStore.js";
-import { readActionScope } from "../truth/actionCatalog.js";
+import { actorAbilitiesViewOf, readActionScope } from "../truth/actionCatalog.js";
 import { ArchiveStore, buildArchiveEntry, type ArchiveEntry } from "../truth/archive.js";
 import { CharactersStore, type CharacterState, type CharacterTree } from "../truth/charactersStore.js";
 import { CommitExecutor, type CommitReason } from "../truth/commitExecutor.js";
@@ -71,22 +71,14 @@ import { PromptsStore } from "../truth/promptsStore.js";
 import { deepFreeze, type DeepReadonly } from "../truth/snapshot.js";
 import { adoptTruth, cloneTruth, collectSave, type TruthStores } from "../truth/stores.js";
 import { parseSys, SysStore, type ParsedSys, type Pipeline, type PipelineCurrent } from "../truth/sysStore.js";
-import type { VarChange } from "../truth/varChanges.js";
+import { getByPath, type VarChange } from "../truth/varChanges.js";
 import { diffStateTrees } from "../truth/varDiff.js";
 import { applyVarDeltas, bindCascade, cascadeAllRoots, varWriteDepsOf } from "../truth/varWrite.js";
 import { CHARACTER_FIELD_POLICY, validateFrameworkTree } from "../vars/systemChar.js";
+import { WORLD_FIELD_POLICY } from "../vars/systemWorld.js";
 import { normalizeInstance, validateRequiredNodes } from "../vars/tree.js";
+import { validateDecisionAbilities, type ActorAbilitiesView } from "../vars/abilities.js";
 import { DisposedSessionError } from "../truth/validation/errors.js";
-import {
-  appendDirectives,
-  directiveEntryOf,
-  isDirectiveEntry,
-  isNoticeEntry,
-  renderScene,
-  renderSpeech,
-  type DirectiveMode,
-  type WorkingSetEntry,
-} from "../truth/workingSet.js";
 import {
   emptyStepChanges,
   flatChanges,
@@ -97,16 +89,17 @@ import {
   AdjudicationPackageSchema,
   DecisionPackageSchema,
   IncidentPackageSchema,
+  type ActionMarker,
   type AdjudicationPackage,
   type CacheStat,
   type DecisionPackage,
+  type DirectiveMode,
   type Event,
   type PreviousSkillRound,
   type SkillOptionSummary,
 } from "../types.js";
 import { planActorDecision, type ActorInvitationContext } from "./actorEffects.js";
-import { resolveContact } from "./contactEffects.js";
-import type { ActionRuntime } from "./actionEffects.js";
+import { assertActionUsable, type ActionRuntime } from "./actionEffects.js";
 import {
   appendSkillVars,
   applySkillDialogue,
@@ -124,14 +117,16 @@ import { executeUpgradeFlow, type UpgradeSkillFlowResult } from "./upgradeFlow.j
 import { skillOptionSummary, validateSkillCandidates } from "./skillValidation.js";
 import { compileCharacterSkills } from "../truth/skillsStore.js";
 import { openAllocTargets } from "../vars/progression.js";
-import { ProjectionBuilder, remoteCidsOf } from "./activationContexts.js";
+import { ProjectionBuilder } from "./activationContexts.js";
 import { planGmAdjudication } from "./gmEffects.js";
-import {
-  type ArchivedProseResult,
-  type StepLike,
-} from "./historyProjection.js";
+import { type ArchivedProseResult } from "./historyProjection.js";
 import type { CommitNotice, TruthRoots } from "./transitionProjection.js";
 import { buildStatusProjection, type StatusProjection } from "./statusbarProjection.js";
+import {
+  buildPlayerActorProjection,
+  pendingInvitationViewOf,
+  type ActorInjectionProjection,
+} from "./actorProjection.js";
 import {
   prepareNextCommand as runPrepareNextCommand,
   type DeterministicRulePort,
@@ -142,11 +137,12 @@ import {
   cycleCountOf,
   playableCharacters,
   playerCidOf,
+  reconcileDeadCharacters,
   rederiveGroups,
   setAppearance,
   simCharsOf,
 } from "./scheduleEffects.js";
-import { projectWorkingSet } from "./workingSetProjection.js";
+import { settleTimeStatuses } from "./statusEffects.js";
 
 // ---------------------------------------------------------------------------
 // 调度派生：时间轴与轮状态全派生，无独立存储
@@ -159,6 +155,8 @@ type PlayerCommand = Extract<NextCommand, { type: "player" }>;
 type CharacterCommand = Extract<NextCommand, { type: "character" }>;
 /** GM 命令分支（stepGm 的调度上下文）。 */
 type GmCommand = Extract<NextCommand, { type: "gm" }>;
+/** 定长状态事件命令分支（stepStatusTick 的调度上下文）。 */
+type StatusTickCommand = Extract<NextCommand, { type: "status_tick" }>;
 
 /**
  * 暂停选项：自动继续 = 全部 false。
@@ -271,6 +269,7 @@ export class GameSession {
     const isNew = this.currentRevision === 0;
     if (isNew) {
       const truth = this.liveTruth();
+      reconcileDeadCharacters(truth);
       this.rederiveGroups(truth, false);
       // 新档初始前台组在场位置位（init 初始状态的一部分，同开局组派生不产生变更记录）
       const sel = selectFront(this.schedulerChars(truth), truth.world.clock);
@@ -444,8 +443,6 @@ export class GameSession {
     this.eventSeq = scanEventWatermark(this.events.readAll());
     // 磁盘态可能来自另一版模板：接线按重建后的 sys 根刷新
     this.rebindCascade();
-    // 邀请投影重建（派生缓存：内存可能已偏离磁盘，与七 Store 同步重推）
-    this.invitations = this.rebuildInvitationProjection();
     this.freezeTruth();
   }
 
@@ -455,15 +452,13 @@ export class GameSession {
 
     // 流水线断点（工作集未清/有未归档步骤）：提示，按现算 phase 继续
     const p = this.sys.pipeline;
-    if (p.working_set.length > 0 || p.current !== null) {
-      const pending = p.working_set.flatMap((e) => (isNoticeEntry(e) || isDirectiveEntry(e) ? [] : [e.cid])).length;
+    const pending = Object.values(this.characters.all()).reduce((sum, s) => sum + s.workingset.length, 0);
+    if (pending > 0 || p.current !== null) {
       this.display?.summary(
         "session",
         `流水线断点恢复：seq=${p.seq} phase=${phaseOf(this.deriveCommand(this.liveTruth()))}（未裁决言行 ${pending} 条将并入后续裁决）`,
       );
     }
-    // 邀请投影全量重建（读档：从 archive + current 重推；派生缓存不落盘）
-    this.invitations = this.rebuildInvitationProjection();
   }
 
   // eventSeq 是 ID 水位（scanEventWatermark 扫 evt_(\d+) 最大后缀），不是事件数：
@@ -493,6 +488,11 @@ export class GameSession {
     return playerCidOf(truth);
   }
 
+  /** 是否存在至少一名存活的玩家角色（全灭为 false）。 */
+  private isPlayerAlive(truth: TruthStores): boolean {
+    return Object.values(this.playable(truth)).some((s) => s.isPlayer && s.alive !== false);
+  }
+
   /** 调度视图（SimChar；委托 scheduleEffects.simCharsOf，timer 直传存储原值）。 */
   private simChars(truth: TruthStores): Record<string, SimChar> {
     return simCharsOf(truth);
@@ -503,84 +503,21 @@ export class GameSession {
     return cycleCountOf(truth);
   }
 
-  /**
-   * 邀请投影（派生缓存：不进 Generation/CommitPlan）。
-   * 正常推进：finishStep 的 commitGeneration 成功后 applyStep 增量一步；
-   * 读档/rehydrate/回滚/编辑/直编后一律 rebuildInvitationProjection 全量重建（成本低）。
-   */
-  private invitations = new InvitationProjection();
-
-  /**
-   * 提交步 → 邀请投影步视图（kind/seq/decision.markers/invitation.accepted 显式构造）。
-   * player 步转写为 character:<playerCid>（投影无 player 概念）；
-   * accepted = decision.markers 有无 confirm；wake 标记附带该步 result.wake 记下的
-   * preWakeTimer（拒绝还原依据；投影重建逐字节同源）。
-   */
-  private invitationStepView(truth: TruthStores, seq: number, kind: string, result: unknown): InvitationStepView {
-    const r = result as {
-      decision?: DecisionPackage;
-      invitation?: { contactSeq: number };
-      wake?: { target: string; preWakeTimer: number | null }[];
-    } | null;
-    const view: InvitationStepView = {
-      seq,
-      kind: kind === "player" ? `character:${this.playerCid(truth)}` : kind,
-    };
-    const markers = r?.decision?.markers;
-    if (markers !== undefined && markers.length > 0) {
-      const preWakeTimers = new Map((r?.wake ?? []).map((w) => [normalizeCid(w.target), w.preWakeTimer]));
-      // contact 目标归一化（CID_PATTERN 允许 @ 前缀，落库一律去 @；与原 derivePendingInvitee 同口径）
-      view.decisionMarkers = markers.map((m) => {
-        if (m.type === "contact") {
-          return {
-            type: m.type,
-            tool: m.tool,
-            targets: m.targets.map(normalizeCid),
-            ...(m.mode !== undefined ? { mode: m.mode } : {}),
-            ...(m.publicCids !== undefined ? { publicCids: [...m.publicCids] } : {}),
-          };
-        }
-        if (m.type === "wake") {
-          const target = normalizeCid(m.target);
-          const preWakeTimer = preWakeTimers.get(target);
-          return preWakeTimer === undefined
-            ? { type: m.type, target }
-            : { type: m.type, target, preWakeTimer };
-        }
-        return m;
-      });
-    }
-    if (r?.invitation !== undefined) {
-      view.invitation = {
-        contactSeq: r.invitation.contactSeq,
-        accepted: (markers ?? []).some((m) => m.type === "confirm"),
-      };
-    }
-    return view;
-  }
-
-  /** 从 archive + current 全量重建邀请投影（读档/回滚/编辑/直编后；不判断是否影响邀请语义）。 */
-  private rebuildInvitationProjection(): InvitationProjection {
-    const truth = this.liveTruth();
-    const current = truth.sys.pipeline.current;
-    const steps: StepLike[] = [...truth.archive.readAll(), ...(current !== null ? [current] : [])];
-    return InvitationProjection.rebuild(
-      steps.map((s) => this.invitationStepView(truth, s.seq, s.kind, s.result)),
-    );
-  }
-
-  /** 调度视图（SchedulerCharacter = SimChar + acted）：timer 直传存储原值。 */
+  /** 调度视图（SchedulerCharacter = SimChar + acted + pendingInvitation）：timer 直传存储原值。 */
   private schedulerChars(truth: TruthStores): Record<string, SchedulerCharacter> {
     const sim = this.simChars(truth);
     return Object.fromEntries(
-      Object.entries(this.playable(truth)).map(([cid, s]) => [cid, { ...sim[cid]!, acted: s.acted }]),
+      Object.entries(this.playable(truth)).map(([cid, s]) => [
+        cid,
+        { ...sim[cid]!, acted: s.acted, pendingInvitation: s.pending_invitation },
+      ]),
     );
   }
 
   /**
    * 最小调度快照（scheduler/derive.ts deriveNext 的输入面）：
    * 角色调度变量 + 时钟 + 周期/触发变量 + 末步 kind/narrativity + 邀请 pending 视图。
-   * pendingInvitation 两阶段得出（front 是派生量：先 selectFront，再交投影 nextPending）。
+   * pendingInvitation 两阶段得出（front 是派生量：先 selectFront，再由 selectPendingInvitation 现选）。
    */
   private buildSnapshot(truth: TruthStores): SchedulerSnapshot {
     const chars = this.schedulerChars(truth);
@@ -603,7 +540,7 @@ export class GameSession {
       gmTriggerBatch: counters.gm_trigger_batch,
       lastStepKind: last?.kind ?? null,
       lastGmNarrativity: lastGmPkg?.narrativity ?? null,
-      pendingInvitation: sel === null ? null : this.invitations.nextPending(sel.front, chars, clock),
+      pendingInvitation: sel === null ? null : selectPendingInvitation(sel.front, chars, clock),
     };
   }
 
@@ -632,9 +569,7 @@ export class GameSession {
       liveTruth: this.liveTruth(),
       cloneTruth,
       commit: (draft, changes) => this.commitTruth(draft, "step", changes),
-      rebuildProjections: () => {
-        this.invitations = this.rebuildInvitationProjection();
-      },
+      rebuildProjections: () => {},
       buildSnapshot: (truth) => this.buildSnapshot(truth),
       rules: this.deterministicRules,
     });
@@ -655,16 +590,7 @@ export class GameSession {
   /** 收步：本步结果 + StepChanges（setup/effects 分段）暂存流水线 current（下一步启动时归档），随后整代提交。 */
   private finishStep(seq: number, kind: string, result: unknown, changes: StepChanges): void {
     this.sys.setPipeline({ current: { seq, kind, result, changes } });
-    const truth = this.liveTruth();
-    const stepView = this.invitationStepView(truth, seq, kind, result);
     this.commitGeneration(kind === "gm" ? "gm" : "step", flatChanges(changes));
-    // 真相已提交：邀请投影正式增量。失败 → 丢弃投影并从已提交历史重建，不得反向撤销真相
-    try {
-      this.invitations.applyStep(stepView);
-    } catch (err) {
-      console.warn(`[GameSession] 邀请投影增量失败，已从已提交历史重建：${(err as Error).message}`);
-      this.invitations = this.rebuildInvitationProjection();
-    }
   }
 
   /** 组派生 + 先攻补投（application/scheduleEffects 的薄委托：开局（record=false）与规划器外部调用点用）。 */
@@ -688,28 +614,36 @@ export class GameSession {
 
   /**
    * 动作结算运行时（按当前真相现建）：执行者作用域定义（公共可见 ∪ 自己的私有，按名称）+
-   * 公共目录 + 注册表 + 写值依赖。
+   * 公共目录 + 注册表 + 写值依赖 + 角色持有能力。parsed 传入 = 复用调用方已解析的档内
+   * 结构（避免同一校验内重复解析）。
    */
-  private actionRuntime(truth: TruthStores, actor: string): ActionRuntime {
-    const parsed = parseSys(truth.sys.saveData());
+  private actionRuntime(
+    truth: TruthStores,
+    actor: string,
+    parsed: ParsedSys = parseSys(truth.sys.saveData()),
+  ): ActionRuntime {
     const scope = readActionScope(truth, actor, parsed);
+    const abilities = actorAbilitiesViewOf(truth, actor, parsed);
     return {
       definitions: scope.definitions,
       catalog: scope.publicCatalog,
       privateNames: scope.privateNames,
       registry: parsed.tagRegistry,
       deps: varWriteDepsOf(parsed, new Set(Object.keys(truth.characters.all()))),
+      abilities: { enabled: abilities.enabled, held: new Set(abilities.held) },
     };
   }
 
   /**
    * 统一决策规划入口（玩家/NPC/编辑重放共用）：只有存在 action 标记时才装配动作运行时，
    * 其余决策不付目录读取成本；技能线结果（升级流程异步产物）随升级标记一并交给规划器。
+   * 返回侧硬校验在规划器最开头执行（本方法不重复校验）。
    */
   private planDecision(
     truth: TruthStores,
     cid: string,
     pkg: DecisionPackage,
+    stepSeq: number,
     invitation: ActorInvitationContext | undefined,
     skillFlow?: UpgradeSkillFlowResult,
     upgradeResolved?: UpgradeAllocationResult[],
@@ -717,11 +651,15 @@ export class GameSession {
     const markers = pkg.markers ?? [];
     const hasAction = markers.some((marker) => marker.type === "action");
     const hasUpgrade = markers.some((marker) => marker.type === "upgrade");
+    const parsed = parseSys(truth.sys.saveData());
+    const abilitiesView = actorAbilitiesViewOf(truth, cid, parsed);
     return planActorDecision(truth, {
       cid,
       pkg,
+      stepSeq,
+      abilitiesView,
       ...(invitation !== undefined ? { invitation } : {}),
-      ...(hasAction ? { actionRuntime: this.actionRuntime(truth, cid) } : {}),
+      ...(hasAction ? { actionRuntime: this.actionRuntime(truth, cid, parsed) } : {}),
       ...(hasUpgrade ? { upgradeRuntime: this.upgradeRuntime(truth) } : {}),
       ...(hasUpgrade && skillFlow !== undefined ? { skillFlow } : {}),
       ...(upgradeResolved !== undefined ? { upgradeResolved } : {}),
@@ -1052,13 +990,13 @@ export class GameSession {
     const seq = this.startStep();
     const invitation = this.invitationCtx(truth, cid, cmd.invitation);
     try {
-      const setup = applyScheduleSetup(truth, cmd.setup);
+      const setup = applyScheduleSetup(truth, cmd.setup, this.rollDice);
       // 邀请应答激活：timer 置当前时钟弹出（立即到期；setup 段 before = 邀请前值，拒绝时据此还原）
       if (invitation !== undefined) setup.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
       const pkg = this.parsePlayerInput(input) ?? { inner: input, dialogue: input };
       // 升级标记 → 技能线（加点 → 生成候选 → 二次选择）；普通玩家步不占用 activation 身份
       const skillFlow = await this.playerSkillFlow(truth, cid, pkg, seq);
-      const effects = this.planDecision(truth, cid, pkg, invitation, skillFlow);
+      const effects = this.planDecision(truth, cid, pkg, seq, invitation, skillFlow);
       // 邀请应答步记邀请上下文（与角色步同形）：邀请投影增量/重建的应答判据（显式 contactSeq + accepted）
       this.finishStep(
         seq,
@@ -1141,7 +1079,7 @@ export class GameSession {
     const truth = this.liveTruth();
     const seq = this.startStep();
     const invitation = this.invitationCtx(truth, cid, cmd.invitation);
-    const setup = applyScheduleSetup(truth, cmd.setup);
+    const setup = applyScheduleSetup(truth, cmd.setup, this.rollDice);
     // 邀请应答激活：timer 置当前时钟弹出（立即到期；setup 段 before = 邀请前值，拒绝时据此还原）
     if (invitation !== undefined) setup.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
     const kind = `character:${cid}`;
@@ -1170,7 +1108,25 @@ export class GameSession {
     const controller = new AbortController();
     this.activationController = controller;
     try {
-      const { raw, pkg } = await this.character.decide(host, seq, controller.signal, this.display);
+      // 返回侧硬校验在 activation 层执行：通道门控 + 动作可用性预检；违规直接抛错，
+      // 结构化激活把精确原因（如缺少的能力名）喂回 LLM 重试，不进入任何写路径
+      const gateParsed = parseSys(truth.sys.saveData());
+      const gateView = actorAbilitiesViewOf(truth, cid, gateParsed);
+      const validateDecision = (pkg: DecisionPackage): void => {
+        validateDecisionAbilities(pkg, gateView);
+        const marker = (pkg.markers ?? []).find(
+          (item): item is ActionMarker => item.type === "action",
+        );
+        if (marker === undefined) return;
+        assertActionUsable(truth, cid, this.actionRuntime(truth, cid, gateParsed), marker);
+      };
+      const { raw, pkg } = await this.character.decide(
+        host,
+        seq,
+        controller.signal,
+        this.display,
+        validateDecision,
+      );
       // 升级标记 → 技能线（加点 → 生成候选 → 二次选择 → 选中项随该步一次提交）
       const skillFlow = await this.runUpgradeSkillFlow(
         truth,
@@ -1181,7 +1137,7 @@ export class GameSession {
         activationId,
       );
       // 统一效果规划器（与玩家步/编辑重放同一入口）：relations + 工作集 + acted/邀请应答 + action + 标记
-      const effects = this.planDecision(truth, cid, pkg, invitation, skillFlow);
+      const effects = this.planDecision(truth, cid, pkg, seq, invitation, skillFlow);
       // 邀请应答步另记邀请上下文（contactSeq/inviter/tool/preInviteTimer）——编辑重放的应答输入
       this.finishStep(
         seq,
@@ -1202,8 +1158,7 @@ export class GameSession {
         `${pkg.action !== undefined ? `行动：${pkg.action}` : "（无行动）"}${pkg.dialogue ? `；台词：${pkg.dialogue}` : ""}${pkg.relations?.length ? `（人际关系更新 ${pkg.relations.length} 条）` : ""}`,
       );
     } catch (err) {
-      // 邀请应答步被停止：邀请上下文随 interrupted 结果留存（编辑补全后投影重建仍按已应答处理——
-      // setup 已落账 timer = 当前时钟）；
+      // 邀请应答步被停止：邀请上下文随 interrupted 结果留存；
       // 中止未应用业务输出：effects 空段（setup 保留）
       this.handleStepError(seq, kind, err, {
         changes: { setup, effects: [] },
@@ -1216,28 +1171,12 @@ export class GameSession {
     }
   }
 
-  /** 最后一个 gm 步所闭合那轮的 actor 步（本轮台词+内心的取材范围）。 */
-  private roundSteps(): StepLike[] {
-    const current = this.sys.pipeline.current;
-    const steps: StepLike[] = [...this.archive.readAll(), ...(current !== null ? [current] : [])];
-    let lastGm = -1;
-    for (let i = steps.length - 1; i >= 0; i--) {
-      if (steps[i]!.kind === "gm") {
-        lastGm = i;
-        break;
-      }
-    }
-    if (lastGm < 0) return [];
-    let before = -1;
-    for (let i = lastGm - 1; i >= 0; i--) {
-      if (steps[i]!.kind === "gm" || steps[i]!.kind === "prose") {
-        before = i;
-        break;
-      }
-    }
-    return steps
-      .slice(before + 1, lastGm)
-      .filter((s) => s.kind === "player" || s.kind.startsWith("character:"));
+  /** 本轮工作集非空的角色 CID 集合（按 CID 升序，用于 GM 裁决与正文参与者派生）。 */
+  private roundCidsOf(truth: TruthStores): string[] {
+    return Object.entries(truth.characters.all())
+      .filter(([, state]) => state.workingset.length > 0)
+      .map(([cid]) => cid)
+      .sort((a, b) => a.localeCompare(b));
   }
 
   /** GM 激活闸：工作集非空且本轮行动者都有计时器；未结算离开者（group=0 + timer=null）豁免，其 durations 覆盖由 GM 契约 validateAdjudicationRound 强校验。 */
@@ -1264,14 +1203,12 @@ export class GameSession {
   /** GM 轮。 */
   private async stepGm(cmd: GmCommand): Promise<void> {
     const truth = this.liveTruth();
-    const workingSet = truth.sys.pipeline.working_set;
-    // 本轮行动者 = 言行条目作者（系统通知条目与指令条目无 cid，不计入行动者）
-    const roundCids = [...new Set(workingSet.flatMap((e) => (isNoticeEntry(e) || isDirectiveEntry(e) ? [] : [e.cid])))];
+    const roundCids = this.roundCidsOf(truth);
     this.validateWorkingSetRound(roundCids);
     // roundCids（工作集行动者）语义不变；durations 契约基准另算（中途 GM 含同步组全体未行动成员）
     const durationCids = this.expectedGmDurationCids(truth, roundCids);
     const seq = this.startStep();
-    const setup = applyScheduleSetup(truth, cmd.setup);
+    const setup = applyScheduleSetup(truth, cmd.setup, this.rollDice);
     const roundScenes = Object.fromEntries(
       roundCids.map((cid) => [cid, truth.characters.get(cid).group]),
     );
@@ -1283,7 +1220,6 @@ export class GameSession {
       {
         truth,
         proseWindowTurns: this.proseWindowTurns,
-        sceneText: renderScene(workingSet, undefined, remoteCidsOf(truth)),
         roundScenes,
         fortune: renderFortune(fortune),
       },
@@ -1296,13 +1232,15 @@ export class GameSession {
     // GM 步正常完成（提交成功）才突发评估：中断/失败时不得在半状态上投骰
     let settledDurations: string[] | null = null;
     try {
+      const parsedSys = parseSys(truth.sys.saveData());
       const { raw, pkg } = await this.gm.adjudicate(
         host,
         seq,
         durationCids,
-        varWriteDepsOf(parseSys(truth.sys.saveData()), new Set(Object.keys(this.playable(truth)))),
+        varWriteDepsOf(parsedSys, new Set(Object.keys(this.playable(truth)))),
         controller.signal,
         this.display,
+        parsedSys.template.timeUnits,
       );
       // 真相段：统一规划器（含事件 ID 闭包分配）→ finishStep 提交 → 成功后才推进水位
       const allocator = this.eventIdAllocator(this.eventSeq);
@@ -1341,32 +1279,18 @@ export class GameSession {
   private async stepProse(): Promise<string> {
     const truth = this.liveTruth();
     const seq = this.startStep();
-    // 本轮各角色台词+内心（不含行为意图）：从 archive 本轮角色步现取（这些步已归档）
-    const round = this.roundSteps();
-    const speech = renderSpeech(
-      round.map((s): WorkingSetEntry => {
-        if (s.kind === "player") {
-          return { cid: this.playerCid(truth), input: (s.result as { input: string }).input };
-        }
-        return {
-          cid: s.kind.slice("character:".length),
-          decision: (s.result as { decision: DecisionPackage }).decision,
-        };
-      }),
-    );
-    const roundCids = [...new Set(round.map((s) => (s.kind === "player" ? this.playerCid(truth) : s.kind.slice("character:".length))))];
+    const roundCids = this.roundCidsOf(truth);
     const gmStep = [...this.archive.readAll()].reverse().find((e) => e.kind === "gm");
     if (gmStep === undefined) throw new Error("正文轮找不到本轮 GM 场景元数据");
     const scenes = (gmStep.result as { round_scenes: Record<string, number> }).round_scenes;
     const adjudication = this.currentAdjudication();
-    // 无状态 activation：正文注入内容（近期事件/触发 lore/上轮正文/演员表）逐调用现算
+    // 无状态 activation：正文注入内容（近期事件/触发 lore/上轮正文/演员表/当轮言行）逐调用现算
     const host = this.contexts.for(
       { kind: "prose" },
       {
         truth,
         proseWindowTurns: this.proseWindowTurns,
         adjudication,
-        currentScene: speech,
         participantCids: roundCids,
       },
     );
@@ -1386,9 +1310,12 @@ export class GameSession {
         participants: roundCids,
         scenes,
       };
-      // 指令条目当轮一次性：正文步提交清除 GM 清算豁免的残留（narrativity=skip 已在 GM 步全清）
-      this.sys.setPipeline({ working_set: this.sys.pipeline.working_set.filter((e) => !isDirectiveEntry(e)) });
-      this.finishStep(seq, "prose", result, emptyStepChanges());
+      // 正文步提交：清空 writing 指令与全体角色 workingset（全部记入 effects，回溯可完整还原）
+      const effects: VarChange[] = [...truth.world.clearDirectives(["writing"])];
+      for (const cid of Object.keys(truth.characters.all())) {
+        effects.push(...truth.characters.clearWorkingSet(cid));
+      }
+      this.finishStep(seq, "prose", result, { setup: [], effects });
       // 前序 GM 轮召唤了正文 → 突发等到正文结束后才激活（评估输入 = 该轮 durations）
       settledDurations = adjudication.durations.map((d) => d.cid);
     } catch (err) {
@@ -1546,9 +1473,16 @@ export class GameSession {
         pkg.deltas,
         varWriteDepsOf(parseSys(truth.sys.saveData()), new Set(Object.keys(truth.characters.all()))),
       );
+      const deathChanges = reconcileDeadCharacters(truth);
+      effects.push(...deathChanges);
       for (const cid of hit.group.cids) {
+        if (truth.characters.get(cid).alive === false) continue;
         effects.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
       }
+      if (deathChanges.length > 0) {
+        effects.push(...rederiveGroups(truth, this.rollDice));
+      }
+      effects.push(...truth.world.setIncident(`【突发事件】${pkg.text}`, hit.group.cids));
       this.finishStep(
         seq,
         "incident",
@@ -1576,6 +1510,29 @@ export class GameSession {
     }
   }
 
+  /** 定长状态事件步：在 draft 上推进时钟 + 结算到期/周期持续效果，作为可回溯系统步提交。 */
+  private stepStatusTick(cmd: StatusTickCommand): void {
+    const draft = cloneTruth(this.liveTruth());
+    const seq = draft.sys.pipeline.seq + 1;
+    const entry = buildArchiveEntry(draft.sys.pipeline.current);
+    if (entry !== null) draft.archive.append(entry);
+    draft.sys.setPipeline({ seq, current: null });
+
+    const setup: VarChange[] = [];
+    if (cmd.setup.due !== undefined && cmd.setup.due > draft.world.clock) {
+      setup.push(...draft.world.setClock(cmd.setup.due));
+    }
+    const settled = settleTimeStatuses(draft, draft.world.clock, this.rollDice);
+    const current: PipelineCurrent = {
+      seq,
+      kind: "status_tick",
+      result: { clock: draft.world.clock, triggeredGm: settled.triggeredGm },
+      changes: { setup, effects: settled.changes },
+    };
+    draft.sys.setPipeline({ seq, current });
+    this.commitTruth(draft, "step", flatChanges(current.changes));
+  }
+
   /**
    * 按派生状态续跑直到 await_player、撞上 interrupted 步或命中暂停选项（内部；
    * 入口校验见 continuePipeline）。暂停 = 一次性闸门：只在本次续跑已执行过步后生效
@@ -1588,6 +1545,7 @@ export class GameSession {
       this.assertAlive(); // 强制切换兜底：已销毁会话不得再开新步（在途 LLM 由 abort 中止）
       if (this.sys.pipeline.current?.interrupted === true) return prose; // 冻结在暂停态
       const cmd = this.prepareNextCommand().command;
+      if (cmd.type === "player_dead") return prose;
       if (cmd.type === "player") {
         if (cmd.reason === "deadlock") {
           console.warn("调度死锁防御：全员无计时器，停等玩家输入（请检查 GM 是否漏设 timer）");
@@ -1603,6 +1561,7 @@ export class GameSession {
       }
       if (cmd.type === "character") await this.stepCharacter(cmd.cid, cmd);
       else if (cmd.type === "gm") await this.stepGm(cmd);
+      else if (cmd.type === "status_tick") this.stepStatusTick(cmd);
       else prose = await this.stepProse();
       lastKind = this.sys.pipeline.current?.kind ?? null;
     }
@@ -1627,6 +1586,9 @@ export class GameSession {
     }
     await this.drainPendingIncidentEval();
     const cmd = this.prepareNextCommand().command; // 权限检查走统一入口
+    if (cmd.type === "player_dead" || !this.isPlayerAlive(this.liveTruth())) {
+      throw new Error("主控角色已阵亡，无法继续行动：请回溯或结束本局");
+    }
     if (cmd.type !== "player") {
       // 指明当前在等谁（直编调度变量后 phase 可能刚变，模糊措辞会误导玩家反复输入）
       const waiting =
@@ -1634,7 +1596,9 @@ export class GameSession {
           ? `角色 ${this.characters.get(cmd.cid).name}（${cmd.cid}）行动`
           : cmd.type === "gm"
             ? "GM 裁决"
-            : "正文渲染";
+            : cmd.type === "status_tick"
+              ? "状态计时结算"
+              : "正文渲染";
       throw new Error(`现在不是玩家回合：正在等待${waiting}。请先继续、回溯或编辑`);
     }
     await this.stepPlayer(input, cmd);
@@ -1643,18 +1607,16 @@ export class GameSession {
   }
 
   /**
-   * 指令提交（上帝/写作指令，WS directive 命令）：指令条目并入工作集（同 mode 固定 ID
-   * 复用，后来者居上），author = 主控角色 cid。一次 commitTruth 提交（revision 前移 +
-   * transition 广播），不产生 archive 步。受理窗口 = 有活跃会话且 LLM 不在途
-   * （与直接编辑同闸）；不校验 phase/interrupted——指令是工作集内容单元，
-   * 等玩家位与暂停态均可提交，随下一次 GM/正文激活生效（当轮一次性）。
+   * 指令提交（上帝/写作指令，WS directive 命令）：写入 world.directives.{god,writing}
+   *（后来者居上）。一次 commitTruth 提交（revision 前移 + transition 广播），不产生 archive 步。
+   * 受理窗口 = 有活跃会话且 LLM 不在途（与直接编辑同闸）；不校验 phase/interrupted，
+   * 随下一次 GM/正文激活生效（当轮一次性，由对应步骤清空并记入 VarChange）。
    */
   submitDirective(mode: DirectiveMode, text: string): void {
     if (this.llmBusy) throw new Error("LLM 运行中：请等待当前生成结束后再提交指令");
     const draft = cloneTruth(this.liveTruth());
-    const entry = directiveEntryOf(mode, text, this.playerCid(draft));
-    draft.sys.setPipeline({ working_set: appendDirectives(draft.sys.pipeline.working_set, [entry]) });
-    this.commitTruth(draft, "admin_edit", []);
+    const change = draft.world.setDirective(mode, text);
+    this.commitTruth(draft, "admin_edit", [change]);
   }
 
   /**
@@ -1664,7 +1626,8 @@ export class GameSession {
    * （倒序 effects 再倒序 setup ≡ 扁平倒序；只消费记录的 before，
    * 不重新解析旧输出、不调规划器、不重投骰），直到 current = 第 targetSeq 条、
    * archive ≤ targetSeq-1（不变量：归档只到上一步、current = 最新步）。
-   * 回滚后变量与第 targetSeq 步结束时逐字节一致。
+   * 回滚后变量（含角色 workingset / pending_invitation 与世界 directives / incident）
+   * 与第 targetSeq 步结束时逐字节一致。
    * events 截到 seq ≤ targetSeq；lore 按 changelog 反向回滚（均不留底）；
    * phase 不落盘（pipelineInfo 现算）；llm-recent 不动。
    * 全程在 draft 上执行，一次 commitTruth（reason="rollback"）后 adopt——
@@ -1707,8 +1670,7 @@ export class GameSession {
     draft.events.truncateToSeq(targetSeq);
     draft.loreStore.rollbackToSeq(targetSeq);
 
-    // 4. 流水线：current = 弹出步（丢弃原 current——那正是被回溯掉的内容）；
-    // 工作集投影：切片 = 截断后 archive + 目标 current（目标本身是 gm/prose 时自然为空）
+    // 4. 流水线：current = 弹出步（丢弃原 current——那正是被回溯掉的内容）
     const current: PipelineCurrent = {
       seq: popped.seq,
       kind: popped.kind,
@@ -1719,11 +1681,6 @@ export class GameSession {
     draft.sys.setPipeline({
       seq: targetSeq,
       current,
-      working_set: projectWorkingSet(
-        [...draft.archive.readAll(), current],
-        this.playerCid(draft),
-        (actor, marker) => resolveContact(draft, actor, marker),
-      ),
     });
 
     // 5. 一次提交（回滚结果 = 新 Generation）→ adopt；commit 成功后才推进水位
@@ -1732,8 +1689,6 @@ export class GameSession {
     // 回溯落点是结算轮终点（skip GM 步/正文步）时重挂命中评估：执行钩子只随步运行触发，
     // 已完成的落点步不会重跑——续跑/玩家输入前必须按回溯后的变量重投（变量消费重算纪律）
     this.armPendingIncidentEval();
-    // 邀请投影全量重建（commit 后 live == draft，统一走重建出口）
-    this.invitations = this.rebuildInvitationProjection();
     // commit 后立即经统一入口刷新派生态（下一次权限检查必须立即得到新顺序；短路路径成本可忽略）
     this.prepareNextCommand();
   }
@@ -1783,19 +1738,12 @@ export class GameSession {
       // interrupted 步 effects 为空段，反向为无操作）
       const setup = [...(current.changes?.setup ?? [])];
       this.revertVarChanges(draft, current.changes?.effects ?? []);
-      // 编辑 = 重读整个输出完整重放：旧工作集条目移除后与正常路径同一 planner（追加同位置语义）；
-      // 该角色旧决策标记派生的通知条目一并摘除（重放按新决策重新生成）
-      draft.sys.setPipeline({
-        working_set: draft.sys.pipeline.working_set.filter((entry) =>
-          isNoticeEntry(entry) ? entry.notice.actor !== cid : isDirectiveEntry(entry) ? true : entry.cid !== cid,
-        ),
-      });
       // 编辑决策包不重跑技能子对话，但保留已有 dialogue/摘要与选中技能（仍带 upgrade 标记时）；
       // 编辑后去掉 upgrade 标记则一并丢弃（旧 effects 已随上方整段反向）。
       const keepsUpgrade = (pkg.markers ?? []).some((marker) => marker.type === "upgrade");
       // 加点请求未变时复用原投掷（改变点数/目标 = 新请求，重新掷骰）
       const upgradeResolved = keepsUpgrade ? this.upgradeResolvedForEdit(pkg, prior?.upgrade) : undefined;
-      const effects = this.planDecision(draft, cid, pkg, prior?.invitation, undefined, upgradeResolved);
+      const effects = this.planDecision(draft, cid, pkg, current.seq, prior?.invitation, undefined, upgradeResolved);
       const priorDialogue = prior?.upgrade?.dialogue;
       if (keepsUpgrade && effects.upgrade !== undefined && priorDialogue !== undefined) {
         const writeDeps = this.upgradeRuntime(draft).writeDeps;
@@ -1836,10 +1784,12 @@ export class GameSession {
       const setup = [...(current.changes?.setup ?? [])];
       if (current.interrupted === true) {
         // 暂停态：效应从未应用（effects 空段）——直接按编辑包补做（工作集仍是 GM 前的完整轮）
-        const roundCids = [
-          ...new Set(draft.sys.pipeline.working_set.flatMap((e) => (isNoticeEntry(e) || isDirectiveEntry(e) ? [] : [e.cid]))),
-        ];
-        validateAdjudicationRound(pkg, this.expectedGmDurationCids(draft, roundCids));
+        const roundCids = this.roundCidsOf(draft);
+        validateAdjudicationRound(
+          pkg,
+          this.expectedGmDurationCids(draft, roundCids),
+          parseSys(draft.sys.saveData()).template.timeUnits,
+        );
         const roundScenes = previous?.round_scenes ?? Object.fromEntries(roundCids.map((cid) => [cid, draft.characters.get(cid).group]));
         const allocator = this.eventIdAllocator(scanEventWatermark(draft.events.readAll()));
         const effects = planGmAdjudication(draft, {
@@ -1853,18 +1803,17 @@ export class GameSession {
         edited.changes = { setup, effects: effects.changes };
       } else {
         // 已完成 GM 步（含回滚到 GM 步）：旧 effects 已应用——
-        // draft 上先整体反向（变量倒序 + 事件按 seq 截断）、后校验编辑包：
+        // draft 上先整体反向（变量倒序还原 workingset / pending_invitation / directives / incident + 事件按 seq 截断）、后校验编辑包：
         // 校验失败 → draft 整体丢弃，live 内存/CURRENT/磁盘三不变。
-        const preSet = projectWorkingSet(draft.archive.readAll(), this.playerCid(draft), (actor, marker) =>
-          resolveContact(draft, actor, marker),
-        );
-        const roundCids = [...new Set(preSet.flatMap((e) => (isNoticeEntry(e) || isDirectiveEntry(e) ? [] : [e.cid])))];
-        // 变量反向先行（setup 保留：编辑不触碰调度落账）：状态回到 GM 前后才能按 GM 前视角派生 durations 覆盖契约
         this.revertVarChanges(draft, current.changes?.effects ?? []);
-        validateAdjudicationRound(pkg, this.expectedGmDurationCids(draft, roundCids));
+        const roundCids = this.roundCidsOf(draft);
+        validateAdjudicationRound(
+          pkg,
+          this.expectedGmDurationCids(draft, roundCids),
+          parseSys(draft.sys.saveData()).template.timeUnits,
+        );
         draft.events.truncateToSeq(current.seq - 1);
         const roundScenes = previous?.round_scenes ?? Object.fromEntries(roundCids.map((cid) => [cid, draft.characters.get(cid).group]));
-        draft.sys.setPipeline({ working_set: preSet });
         const allocator = this.eventIdAllocator(scanEventWatermark(draft.events.readAll()));
         const effects = planGmAdjudication(draft, {
           seq: current.seq,
@@ -1883,8 +1832,8 @@ export class GameSession {
       this.armPendingIncidentEval();
     } else if (current.kind === "incident") {
       // 突发步编辑（同 GM 步语义 = 该步的一次新输出）：draft 上反转旧 effects
-      // （deltas + timer 对齐）后用编辑包重放——deltas 重落库 + 目标组全员 timer 重新对齐
-      // 时钟；target/roll 快照是命中投骰凭据，不随编辑改变。评估已发生，重挂助手归 null。
+      // （deltas + timer 对齐 + world.incident）后用编辑包重放——deltas 重落库 + 目标组全员 timer 重新对齐
+      // 时钟 + world.incident 重写；target/roll 快照是命中投骰凭据，不随编辑改变。评估已发生，重挂助手归 null。
       const pkg = this.parseJsonField(text, IncidentPackageSchema, "突发包");
       const previous = current.result as {
         target?: { cids: string[]; location: string };
@@ -1902,33 +1851,41 @@ export class GameSession {
         pkg.deltas,
         varWriteDepsOf(parseSys(draft.sys.saveData()), new Set(Object.keys(draft.characters.all()))),
       );
+      const deathChanges = reconcileDeadCharacters(draft);
+      effects.push(...deathChanges);
       for (const cid of target.cids) {
+        if (draft.characters.get(cid).alive === false) continue;
         effects.push(...draft.characters.setVars(cid, { timer: draft.world.clock }));
       }
+      if (deathChanges.length > 0) {
+        effects.push(...rederiveGroups(draft, this.rollDice));
+      }
+      effects.push(...draft.world.setIncident(`【突发事件】${pkg.text}`, target.cids));
       edited.result = { raw: text, incident: pkg, target, roll };
       edited.changes = { setup: [], effects };
       draft.sys.setPipeline({ current: edited });
       this.commitTruth(draft, "admin_edit", flatChanges(edited.changes));
       this.armPendingIncidentEval();
     } else {
-      // prose 编辑只替换正文文本，参与者与行动时场景必须原样保留（无真相变异，走统一出口）。
+      // prose 编辑替换正文文本，参与者与行动时场景原样保留；若正文前曾中断或尚存残留 writing/workingset 一并清空并记入 effects。
       const previous = current.result as Partial<ArchivedProseResult> | null;
       if (!previous?.participants || !previous.scenes) throw new Error("正文归档缺少 participants/scenes，请新建会话/重启服务");
       edited.result = { raw: text, prose: text, participants: previous.participants, scenes: previous.scenes };
-      if (current.changes !== undefined) edited.changes = current.changes;
       const draft = cloneTruth(this.liveTruth());
-      // 编辑补全 = 正文步提交：一并清除残留的指令条目（与 stepProse 同一口径）
-      draft.sys.setPipeline({
-        current: edited,
-        working_set: draft.sys.pipeline.working_set.filter((e) => !isDirectiveEntry(e)),
-      });
+      const extraEffects: VarChange[] = [...draft.world.clearDirectives(["writing"])];
+      for (const cid of Object.keys(draft.characters.all())) {
+        extraEffects.push(...draft.characters.clearWorkingSet(cid));
+      }
+      edited.changes = {
+        setup: [...(current.changes?.setup ?? [])],
+        effects: [...(current.changes?.effects ?? []), ...extraEffects],
+      };
+      draft.sys.setPipeline({ current: edited });
       this.commitTruth(draft, "admin_edit", flatChanges(edited.changes));
       // 正文编辑 = 该步的一次新输出：结算轮重置——按当前步重挂突发命中评估，续跑/玩家输入前重投
       this.armPendingIncidentEval();
     }
 
-    // 邀请投影全量重建（编辑可能改变 contact/confirm 语义；成本低，不判断影响面）
-    this.invitations = this.rebuildInvitationProjection();
     // commit 后立即经统一入口刷新派生态（下一次权限检查必须立即得到新顺序；短路路径成本可忽略）
     this.prepareNextCommand();
   }
@@ -2044,6 +2001,20 @@ export class GameSession {
     return buildStatusProjection(this.liveTruth(), parseSys(this.sys.saveData()));
   }
 
+  /**
+   * 玩家角色的统一注入投影（无玩家角色 = null）。
+   * 每次调用现算、不缓存；待答邀请与 pipelineInfo 同一派生口径。
+   */
+  humanActorView(): ActorInjectionProjection | null {
+    const truth = this.liveTruth();
+    const cmd = this.deriveCommand(truth);
+    return buildPlayerActorProjection(
+      truth,
+      parseSys(truth.sys.saveData()),
+      cmd.type === "player" ? (cmd.invitation ?? null) : null,
+    );
+  }
+
   getState(): DeepReadonly<{
     world: Record<string, unknown>;
     characters: Readonly<Record<string, CharacterTree>>;
@@ -2074,6 +2045,7 @@ export class GameSession {
     phase: DerivedPhase;
     interrupted: boolean;
     kind: string | null;
+    playerAlive: boolean;
     pending_incident: boolean;
     pendingInvitation: {
       kind: "contact" | "wake";
@@ -2083,32 +2055,19 @@ export class GameSession {
       mode?: "private" | "public";
     } | null;
   } {
+    const truth = this.liveTruth();
     const p: Pipeline = this.sys.pipeline;
-    const cmd = this.deriveCommand(this.liveTruth());
+    const cmd = this.deriveCommand(truth);
     const invitation = cmd.type === "player" ? cmd.invitation : undefined;
     return {
       seq: p.seq,
       phase: phaseOf(cmd),
       interrupted: p.current?.interrupted === true,
       kind: p.current?.kind ?? null,
+      playerAlive: this.isPlayerAlive(truth),
       pending_incident: this.pendingIncidentEval !== null,
       pendingInvitation:
-        invitation === undefined
-          ? null
-          : invitation.kind === "contact"
-            ? {
-                kind: "contact",
-                inviter: invitation.inviter,
-                tool: invitation.tool,
-                target: invitation.target,
-                mode: invitation.mode ?? "private",
-              }
-            : {
-                kind: "wake",
-                inviter: invitation.inviter,
-                tool: invitation.tool,
-                target: invitation.target,
-              },
+        invitation === undefined ? null : pendingInvitationViewOf(invitation, invitation.target),
     };
   }
 
@@ -2164,7 +2123,7 @@ export class GameSession {
    * 角色集合必须与当前一致（只改内容，不增删角色——cast 由 builder 逐调用现建，无需同步）；
    * 身份字段直编拒绝：cid（与角色表键不一致会断引用）与 isPlayer（玩家身份建档期确定）。
    * 替换后对 draft 做双根全量从动级联（world 根 + 全部角色根：求值作用域 = 投影树 +
-   * 只读 time；被直编的从动值与 tags 池回归计算值，不靠存档安全网兜底），级联结果随
+   * 只读 time；被直编的从动值与 has_tag 池回归计算值，不靠存档安全网兜底），级联结果随
    * diff 净额并入本次直编 changes。
    * 提交前对 draft 重派生编组（rederiveGroups：直编对齐 timer 后立即并组，组未变则零变更），
    * 派生变更与直编差异并入同一次 commit（回溯随该步一并还原）。直编 level/bonus 不发点
@@ -2215,12 +2174,16 @@ export class GameSession {
     const editDeps = varWriteDepsOf(parsedSys, new Set(this.characters.cids()));
     if (payload.world !== undefined) {
       const parsedWorld = z.record(z.string(), z.unknown()).parse(payload.world);
-      // world 变量树按（新）模板 normalize（外壳 tags 同口径名称校验；time 系统分支必备由 replaceWorld 校验）
+      // world 变量树按（新）模板 normalize（外壳 tags 同口径名称校验；world.time.clock 必备由 replaceWorld 校验）
       const normalized = normalizeInstance(parsedWorld, parsedSys.template.world, "world", editDeps) as Record<string, unknown>;
       validateRequiredNodes("world", parsedSys.template.world, normalized);
-      // world.time 整棵子树 = 仅程序：直编（admin）拒绝写入（含外壳 tags）
-      if (canonicalJson(this.world.world["time"]) !== canonicalJson(normalized["time"])) {
-        throw new Error("仅程序字段（world.time）直接编辑拒绝写入（时钟只由调度推进）");
+      // world.time.clock = 仅程序：直编（admin）拒绝写入；time 下的作者分叉
+      // （如 time.season）与 world.calendars 不属于时钟末端，允许直编
+      for (const [path, policy] of Object.entries(WORLD_FIELD_POLICY)) {
+        if (policy.write !== "program" || !path.startsWith("time.")) continue;
+        if (canonicalJson(getByPath(this.world.world, path)) !== canonicalJson(getByPath(normalized, path))) {
+          throw new Error(`仅程序字段（world.${path}）直接编辑拒绝写入（时钟只由调度推进）`);
+        }
       }
       draft.world.replaceWorld(normalized);
     }
@@ -2280,7 +2243,7 @@ export class GameSession {
     cascadeAllRoots(draft, editDeps);
 
     // 变量域差异（live vs draft）并入当前步 effects 段（以替换后的落盘状态为 newTree——
-    // 被 schema 剥离的键不产生幻觉差异；world.time 系统分支必备由 replaceWorld 校验）
+    // 被 schema 剥离的键不产生幻觉差异；world.time.clock 必备由 replaceWorld 校验）
     const editChanges: VarChange[] = [];
     if (payload.world !== undefined) {
       editChanges.push(...diffStateTrees(this.world.world, draft.world.world, "world"));
@@ -2292,6 +2255,9 @@ export class GameSession {
     if (payload.characters !== undefined) {
       editChanges.push(...diffStateTrees(this.characters.trees(), draft.characters.trees(), "characters"));
     }
+    // 绑定级联使直编后的死亡清理/重派生按最新模板更新派生末端（如清频道后同步重算 has_tag）
+    bindCascade({ world: draft.world, characters: draft.characters }, editDeps);
+    editChanges.push(...reconcileDeadCharacters(draft));
     // 直编只改变量不跑组派生：提交前对 draft 重派生编组（与 GM 步/开局同一通道，
     // 保稳幂等——组未变则零变更零补投），直编对齐 timer 后立即并组；派生变更并入同一次 commit
     editChanges.push(...rederiveGroups(draft, this.rollDice));
@@ -2303,8 +2269,6 @@ export class GameSession {
     // 直编可改动命中评估自变量（地点 level/角色 level/timer）：变量消费重算纪律——
     // 按当前步重挂命中评估，续跑/玩家输入前基于新变量重投
     this.armPendingIncidentEval();
-    // 邀请投影全量重建（直编可改 group/channel/timer 等投影过滤输入；成本低，统一重建）
-    this.invitations = this.rebuildInvitationProjection();
     // commit 后立即经统一入口刷新派生态（直编改 initiative/timer 后旧 await_player 不得放行）
     this.prepareNextCommand();
   }

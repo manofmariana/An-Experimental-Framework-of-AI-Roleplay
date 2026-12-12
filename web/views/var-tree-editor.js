@@ -12,14 +12,16 @@
  * - 状态操作按钮（数组元素 +/×、tags）收在行尾 .vte-actions，行 hover 才浮现；
  *   结构化数组行尾「+」追加空白元素（只动实例不动模板；relations 开行内 CID
  *   表单追加条目）；
- * - 外壳 tags = chip 胶囊（名称 + 等级小字 + ×），行尾小型添加（名称 datalist 来自
- *   _sys.tagRegistry 允许自由输入 + level 1-7）；全部末端（含框架字段）可编——tags
- *   就是末端外壳（唯一 TAG 存储）；附加来源 tags（模型 attachTags）以「附加」徽记
- *   只读 chip 并入同一 chips 区（无 ×、不出添加控件），tags 钮计数 `n+m`；
- * - attachtags/tags 池 = string_list 纯名集合：名称 chips（无等级列；池只读从动）；
+ * - 内容侧 TAG 槽 = 节点自身 tags / detags 两组 chip 胶囊（名称 + 等级小字 + ×），
+ *   行尾小型添加（名称 datalist 来自 _sys.tagRegistry 允许自由输入 + level 1-19）；
+ *   角色根 / 世界根、容器、数组元素、字典条目与末端全部可编（数组本体不挂载）；
+ *   附加来源 tags（模型 attachTags）以「附加」徽记只读 chip 并入正向 chips 区
+ *   （无 ×、不出添加控件），tags 钮计数 `n−m`；
+ * - attachtags / removetags 池 = 对象侧纯名集合：名称 chips（无等级列）；
  * - 仅程序字段值恒只读：身份/调度字段（cid/isPlayer/acted/action_used/group/channel/
- *   timer/appearance）与 world.time 一律不可编，显示「仅程序」徽记与只读提示；自由
- *   字段照常可编；tags 仍可编；
+ *   timer/appearance）与 world.time.clock 世界时钟一律不可编，显示「仅程序」徽记与
+ *   只读提示；作者在 world.time 下新增的分叉与 world.calendars 照常可编；自由字段
+ *   照常可编；tags 仍可编；
  * - 从动末端只读值 + formula 只读标注 +「从动」徽记（formula 结构编辑在世界页变量结构区，
  *   此处不开放）；
  * - 容器的声明子末端全无实例时（异常树）出整容器写入表单，子字段齐全才整体写回对象。
@@ -90,17 +92,19 @@ export function createVarTreeEditor({ el, model, onEdit }) {
   /** string_list 文本域 ↔ 数组：每行一个，尾部空行丢弃。 */
   const linesToList = (text) => (text.trim() === "" ? [] : text.replace(/\n+$/, "").split("\n"));
 
-  /** 内容侧挂载 chips（外壳 tags）：chip = 名称 + 等级小字 + ×；行尾小型添加。
-   *  attachItems = 附加来源只读 chips（「附加」徽记、无 × 不参与编辑），只作显示。 */
-  function renderChips(items, apply, readonly, attachItems) {
+  /** 内容侧挂载 chips（外壳 / 节点隐藏 tags 与 detags）：chip = 名称 + 等级小字 + ×；行尾小型添加。
+   *  attachItems = 附加来源只读 chips（「附加」徽记、无 × 不参与编辑），只作显示；
+   *  opts.detag = 负向移除条目（chip 带 − 前缀与负向样式）。 */
+  function renderChips(items, apply, readonly, attachItems, opts = {}) {
+    const detag = opts.detag === true;
     const box = el("span", "vte-chips");
     items.forEach((item, i) => {
-      const chip = el("span", "vte-chip");
-      chip.appendChild(el("span", null, item.name));
+      const chip = el("span", detag ? "vte-chip vte-chip-detag" : "vte-chip");
+      chip.appendChild(el("span", null, detag ? `−${item.name}` : item.name));
       chip.appendChild(el("span", "vte-chip-level", `Lv${item.level}`));
       if (!readonly) {
         const x = el("button", "vte-chip-x", "×");
-        x.title = "移除";
+        x.title = detag ? "移除该负向条目" : "移除";
         x.onclick = () => runOp(() => apply(items.filter((_, j) => j !== i)));
         chip.appendChild(x);
       }
@@ -118,14 +122,14 @@ export function createVarTreeEditor({ el, model, onEdit }) {
       const name = el("input");
       name.type = "text";
       name.setAttribute("list", datalistId);
-      name.placeholder = "TAG 名";
+      name.placeholder = detag ? "要移除的 TAG 名" : "TAG 名";
       const level = el("input");
       level.type = "number";
       level.min = "1";
-      level.max = "7";
+      level.max = "19";
       level.value = "1";
-      level.title = "等级 1-7";
-      const add = iconBtn("+", "添加 TAG", () =>
+      level.title = "等级 1-19（20 级为系统全知独占层）";
+      const add = iconBtn("+", detag ? "添加负向移除条目" : "添加 TAG", () =>
         runOp(() => {
           const nm = name.value.trim();
           if (nm === "") throw new Error("TAG 名不能为空");
@@ -137,7 +141,7 @@ export function createVarTreeEditor({ el, model, onEdit }) {
     return box;
   }
 
-  /** 对象侧纯名集合 chips（attachtags/tags 池 string_list）：chip = 名称 + ×（无等级列）。 */
+  /** 对象侧纯名集合 chips（attachtags 池 string_list / tag_object_list）：chip = 名称 + ×（无等级列）。 */
   function renderNameChips(items, apply, readonly) {
     const box = el("span", "vte-chips");
     items.forEach((item, i) => {
@@ -195,8 +199,8 @@ export function createVarTreeEditor({ el, model, onEdit }) {
       }
       case "string_list": {
         const items = Array.isArray(node.value) ? node.value : [];
-        // attachtags = 对象侧纯名集合：名称 chips（无等级列）
-        if (node.key === "attachtags") {
+        // 对象侧 TAG 池（attachtags / removetags）：名称 chips（无等级列）
+        if (node.key === "attachtags" || node.key === "removetags") {
           return renderNameChips(items, (list) => model.writeTerminalValue(scope, path, list), false);
         }
         const ta = el("textarea", "vte-list");
@@ -205,23 +209,30 @@ export function createVarTreeEditor({ el, model, onEdit }) {
         ta.onchange = () => runOp(() => model.writeTerminalValue(scope, path, linesToList(ta.value)));
         return ta;
       }
-      case "tag_list": {
+      case "tag_list":
+      case "tag_content_list": {
         const items = Array.isArray(node.value) ? node.value : [];
         return renderChips(items, (list) => model.writeTerminalValue(scope, path, list), false);
+      }
+      case "tag_object_list": {
+        // 对象侧纯名集合（string[]）：名称 chips（无等级列）
+        const items = Array.isArray(node.value) ? node.value.filter((v) => typeof v === "string") : [];
+        return renderNameChips(items, (list) => model.writeTerminalValue(scope, path, list), false);
       }
       default:
         return el("span", "muted", `未知类型 ${node.valueType}`);
     }
   }
 
-  /** 从动末端的只读值呈现：数值/字符串原样、string_list 纯名只读 chips、tag_list 只读 chips。 */
+  /** 从动末端的只读值呈现：数值/字符串原样、纯名列表只读 chips、内容侧 TAG 只读 chips。 */
   function renderDerivedValue(node) {
     if (!node.hasInstance) return el("span", "muted", "（无实例）");
-    if (node.valueType === "tag_list") {
+    if (node.valueType === "tag_list" || node.valueType === "tag_content_list") {
       return renderChips(Array.isArray(node.value) ? node.value : [], null, true);
     }
-    if (node.valueType === "string_list") {
-      return renderNameChips(Array.isArray(node.value) ? node.value : [], null, true);
+    if (node.valueType === "string_list" || node.valueType === "tag_object_list") {
+      const items = Array.isArray(node.value) ? node.value.filter((v) => typeof v === "string") : [];
+      return renderNameChips(items, null, true);
     }
     return el("span", "vte-readonly", String(node.value));
   }
@@ -304,27 +315,39 @@ export function createVarTreeEditor({ el, model, onEdit }) {
     out.appendChild(row);
   }
 
-  /** 外壳 tags 行内编辑展开区（直接写末端外壳 tags）。 */
+  /** 节点隐藏 TAG 槽行内编辑展开区（正向 tags + 负向 detags；末端写外壳，其余写实例对象隐藏键）。 */
   function renderTagsEditor(node, out) {
+    if (node.tagsMountable === false) return;
     const tk = foldKey(node.path);
     if (!tagsOpen.has(tk)) return;
     const kids = el("div", "vte-kids");
     const box = el("div", "vte-form");
-    box.appendChild(el("span", "muted", "外壳 tags"));
-    box.appendChild(renderChips(node.tags, (list) => model.writeTerminalTags(scope, node.path, list), false, node.attachTags));
+    box.appendChild(el("span", "muted", "内容侧 tags（正向附加）"));
+    box.appendChild(renderChips(node.tags, (list) => model.setNodeTags(scope, node.path, list), false, node.attachTags));
     kids.appendChild(box);
+    const negBox = el("div", "vte-form");
+    negBox.appendChild(el("span", "muted", "内容侧 detags（负向移除）"));
+    negBox.appendChild(
+      renderChips(node.detags, (list) => model.setNodeDetags(scope, node.path, list), false, null, { detag: true }),
+    );
+    kids.appendChild(negBox);
     out.appendChild(kids);
   }
 
-  /** tags 操作钮（全部末端含系统字段可编；附加来源计数 +n 只读展示）。 */
+  /** tags 操作钮（容器 / 数组元素 / 字典条目 / 末端含系统字段可编；附加来源计数 +n 只读展示）。 */
   function tagsButton(node) {
     const attach = Array.isArray(node.attachTags) ? node.attachTags.length : 0;
-    return iconBtn(`tags·${node.tags.length}${attach > 0 ? `+${attach}` : ""}`, "外壳 tags（TAG 挂载位；+n = 附加来源只读）", () => {
-      const tk = foldKey(node.path);
-      if (tagsOpen.has(tk)) tagsOpen.delete(tk);
-      else tagsOpen.add(tk);
-      render();
-    });
+    const suffix = attach > 0 ? `+${attach}` : "";
+    return iconBtn(
+      `tags·${node.tags.length}−${node.detags.length}${suffix}`,
+      "内容侧 tags / detags（正向附加与负向移除；+n = 附加来源只读）",
+      () => {
+        const tk = foldKey(node.path);
+        if (tagsOpen.has(tk)) tagsOpen.delete(tk);
+        else tagsOpen.add(tk);
+        render();
+      },
+    );
   }
 
   /** 变量末端行：名称 + 控件（仅程序字段恒只读「仅程序」徽记；从动只读）+ hover tags。 */
@@ -332,7 +355,9 @@ export function createVarTreeEditor({ el, model, onEdit }) {
     const row = el("div", "vte-row");
     row.appendChild(chevron("", false));
     row.appendChild(el("span", "vte-key", node.key));
-    if (node.valueType === "tag_list") row.appendChild(el("span", "vte-badge", "tag_list"));
+    if (node.valueType === "tag_list" || node.valueType === "tag_content_list" || node.valueType === "tag_object_list") {
+      row.appendChild(el("span", "vte-badge", node.valueType));
+    }
     if (node.system) {
       const badge = el("span", "vte-badge", "仅程序");
       if (node.systemHint !== null) {
@@ -405,6 +430,8 @@ export function createVarTreeEditor({ el, model, onEdit }) {
     row.appendChild(el("span", "vte-count", `${node.children.length}`));
 
     const btns = [];
+    // 全类型实例节点（容器 / 数组元素 / 字典条目）均可挂内容侧 tags / detags；数组本体不可挂载
+    if (node.tagsMountable !== false) btns.push(tagsButton(node));
     if (node.kind === "array") {
       if (node.path === "relations" && scope !== WORLD_SCOPE) {
         // relations 条目 = 系统数组元素：CID 必填（行内表单）
@@ -415,7 +442,7 @@ export function createVarTreeEditor({ el, model, onEdit }) {
             render();
           }),
         );
-      } else {
+      } else if (node.canAddElement !== false) {
         btns.push(
           iconBtn("+", "新增元素（按元素结构物化空白，只动实例不动模板）", () =>
             runOp(() => {
@@ -436,6 +463,7 @@ export function createVarTreeEditor({ el, model, onEdit }) {
     out.appendChild(row);
 
     if (folded.has(fk)) return;
+    renderTagsEditor(node, out);
     const kids = el("div", "vte-kids");
     if (cidForm !== null && cidForm.path === node.path) kids.appendChild(renderCidForm());
     if (isNullInitiative) {
@@ -462,6 +490,25 @@ export function createVarTreeEditor({ el, model, onEdit }) {
       default:
         renderReadonlyRow({ key: node.key ?? "?", kind: "unknown", display: "未知节点" }, out);
     }
+  }
+
+  /** 根节点行：根级隐藏 tags / detags 编辑入口（角色根 / 世界根）。 */
+  function renderRootRow(view, out) {
+    const node = {
+      key: scope === WORLD_SCOPE ? "世界根" : "角色根",
+      path: "",
+      tags: Array.isArray(view.tags) ? view.tags : [],
+      detags: Array.isArray(view.detags) ? view.detags : [],
+      tagsMountable: true,
+      attachTags: [],
+    };
+    const row = el("div", "vte-row");
+    row.appendChild(chevron("", false));
+    row.appendChild(el("span", "vte-key vte-key-dir", node.key));
+    row.appendChild(el("span", "vte-badge", "根"));
+    row.appendChild(actionsOf(tagsButton(node)));
+    out.appendChild(row);
+    renderTagsEditor(node, out);
   }
 
   /** 可折叠区块：箭头 + 标题 + 子级参考线容器。 */
@@ -514,8 +561,10 @@ export function createVarTreeEditor({ el, model, onEdit }) {
     root.appendChild(head);
 
     tree.textContent = "";
+    const view = model.buildTree(scope);
     renderSection(scope === WORLD_SCOPE ? "世界变量" : "角色变量", "sec-vars", tree, (kids) => {
-      for (const node of model.buildTree(scope).children) renderNode(node, kids);
+      renderRootRow(view, kids);
+      for (const node of view.children) renderNode(node, kids);
     });
     root.appendChild(tree);
     root.appendChild(errEl);

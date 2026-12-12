@@ -15,6 +15,10 @@
  * 纯展示 + 一处本地偏好：拟真/全知视角经 localStorage 持久化（key 见 MODE_KEY），
  * 无玩家角色时拟真不可用、强制全知。不注入命令通道、不发快照查询、不触碰流式槽。
  *
+ * 世界时间展示作者声明的历法（world.calendars[]）：多套可见历法时，时间条给循环
+ * 切换微按钮、详卡给分段按钮组；选中下标只在页内有效，换 runId 重置，所选历法变为
+ * denied 时自动回落第一套可见历法。
+ *
  * 基线名片与模板部件共用同一揭示 Set：denied 末端模糊、点击揭示（资源条上的揭示会
  * 阻止冒泡，不误开详情），换 runId 清空；已打开的详情弹窗随视角切换重渲、换 runId 关闭。
  * 树节点保持同一实例，重渲保存/还原 scrollTop。
@@ -54,6 +58,9 @@ const SHEET_HINT_TEXT = "点击查看完整角色";
 
 /** 世界条右侧的详情入口提示。 */
 const WORLD_DETAIL_TEXT = "详情";
+
+/** 历法切换控件的无障碍提示。 */
+const CALENDAR_SWITCH_TEXT = "切换历法";
 
 /** 详卡底层系统区的标题。 */
 const SYSTEM_SECTION_TITLE = "系统与标签";
@@ -241,6 +248,47 @@ export function createStatusPanel({
     if (next) revealed.add(path);
     else revealed.delete(path);
     return next;
+  }
+
+  /** 当前选中的历法下标（world.calendars 的下标；默认 0，换 runId 重置）。 */
+  let selectedCalendarIndex = 0;
+
+  /** 可见历法：未被 denied，或已在详卡里手动揭示的 denied 历法。 */
+  function visibleCalendarsOf(clockView) {
+    const calendars = Array.isArray(clockView?.calendars) ? clockView.calendars : [];
+    return calendars.filter((calendar) => !calendar.denied || revealed.has(calendar.path));
+  }
+
+  /** 当前展示的历法：按选中下标取可见历法；选不中/被 denied 时回落第一套可见历法。 */
+  function activeCalendarOf(clockView) {
+    const calendars = Array.isArray(clockView?.calendars) ? clockView.calendars : [];
+    const visible = visibleCalendarsOf(clockView);
+    const selected = calendars[selectedCalendarIndex];
+    const active = selected !== undefined && visible.includes(selected) ? selected : visible[0];
+    if (active !== undefined) {
+      selectedCalendarIndex = active.index;
+      return active;
+    }
+    return {
+      index: -1,
+      name: "",
+      namePath: clockView?.clockPath ?? "world.time.clock",
+      text: clockView?.text ?? "—",
+      period: clockView?.period ?? null,
+      fields: [],
+      path: clockView?.path ?? "world.time.clock",
+      denied: clockView?.denied === true,
+    };
+  }
+
+  /** 在可见历法间循环切换（时间条小按钮；详卡分段按钮直接按下标选中）。 */
+  function cycleCalendar(calendars) {
+    if (calendars.length <= 1) return;
+    const current = calendars.findIndex((calendar) => calendar.index === selectedCalendarIndex);
+    const next = calendars[(current + 1) % calendars.length];
+    if (next === undefined) return;
+    selectedCalendarIndex = next.index;
+    render();
   }
 
   /** 给节点挂 denied 模糊与点击揭示；非 denied 原样返回。 */
@@ -433,16 +481,22 @@ export function createStatusPanel({
     return body;
   }
 
-  /** 世界时间条：单行时钟 + 时段徽章；有作者变量时给详情入口。 */
+  /** 世界时间条：当前历法时钟 + 时段徽章 + （多历法时）历法切换；有作者变量时给详情入口。 */
   function renderWorldBar(view) {
     const bar = el("button", "sb-world-bar");
     bar.type = "button";
+    const clockView = view.world.clock;
+    const active = activeCalendarOf(clockView);
+    const calendars = visibleCalendarsOf(clockView);
     const row = el("span", "sb-world-clock-row");
-    const clock = el("span", "sb-clock", view.world.clock.text);
-    attachDenied(clock, view.world.clock);
+    const clock = el("span", "sb-clock", active.text);
+    attachDenied(clock, active);
     row.appendChild(clock);
-    if (typeof view.world.clock.period === "string" && view.world.clock.period !== "") {
-      row.appendChild(el("span", "sb-period-badge", view.world.clock.period));
+    if (typeof active.period === "string" && active.period !== "") {
+      row.appendChild(el("span", "sb-period-badge", active.period));
+    }
+    if (calendars.length > 1) {
+      row.appendChild(renderCalendarSwitch(calendars, active));
     }
     bar.appendChild(row);
     if (view.world.customBlocks.length > 0) {
@@ -452,11 +506,26 @@ export function createStatusPanel({
     return bar;
   }
 
+  /** 时间条上的历法切换微按钮：显示当前历法名，点击循环可见历法且不触发详卡。 */
+  function renderCalendarSwitch(calendars, active) {
+    const control = el("span", "sb-calendar-switch", active.name);
+    control.setAttribute?.("role", "button");
+    control.setAttribute?.("tabindex", "0");
+    control.setAttribute?.("title", CALENDAR_SWITCH_TEXT);
+    control.onclick = (event) => {
+      event?.stopPropagation?.();
+      event?.preventDefault?.();
+      cycleCalendar(calendars);
+    };
+    return control;
+  }
+
   /** 紧凑角色名片：身份行 + 基础资源条（无资源则取简卡摘要）。 */
   function renderRosterCard(character) {
     const card = el("button", "sb-roster-card");
     card.type = "button";
     if (character.isPlayer) card.classList.add("is-player");
+    if (character.alive === false) card.classList.add("is-dead");
 
     const head = el("div", "sb-roster-head");
     head.appendChild(el("span", "sb-avatar", character.avatarChar));
@@ -474,6 +543,7 @@ export function createStatusPanel({
       }
     }
     if (character.isPlayer) nameRow.appendChild(el("span", "sb-player-badge", "主控"));
+    if (character.alive === false) nameRow.appendChild(el("span", "sb-dead-badge", "已死亡"));
     const presence = el("span", "sb-presence");
     const presenceDot = el("span", "sb-presence-dot");
     if (character.appearance.display !== "在场") presenceDot.classList.add("is-background");
@@ -513,6 +583,10 @@ export function createStatusPanel({
       card.appendChild(quick);
     }
 
+    if (Array.isArray(character.statuses) && character.statuses.length > 0) {
+      card.appendChild(renderStatusesStrip(character.statuses, { compact: true }));
+    }
+
     card.appendChild(el("div", "sb-card-hint", SHEET_HINT_TEXT));
     card.onclick = () => openSheet("character", character.cid);
     return card;
@@ -529,12 +603,13 @@ export function createStatusPanel({
 
   function renderWorldCard(view) {
     const card = el("div", "sb-world-card");
+    const active = activeCalendarOf(view.world.clock);
     const head = el("div", "sb-world-head");
-    // 时钟与时段是同一被遮蔽字段的两种呈现：整体挂揭示，避免只亮半边
-    attachDenied(head, view.world.clock);
-    head.appendChild(el("div", "sb-clock", view.world.clock.text));
-    if (typeof view.world.clock.period === "string" && view.world.clock.period !== "") {
-      head.appendChild(el("span", "sb-period-badge", view.world.clock.period));
+    // 时间与时段是同一被遮蔽字段的两种呈现：整体挂揭示，避免只亮半边
+    attachDenied(head, active);
+    head.appendChild(el("div", "sb-clock", active.text));
+    if (typeof active.period === "string" && active.period !== "") {
+      head.appendChild(el("span", "sb-period-badge", active.period));
     }
     card.appendChild(head);
     if (view.world.customBlocks.length > 0) {
@@ -570,6 +645,7 @@ export function createStatusPanel({
     nameRow.appendChild(el("span", "sb-char-name", character.title));
     nameRow.appendChild(el("span", "sb-cid", character.cid));
     if (character.isPlayer) nameRow.appendChild(el("span", "sb-player-badge", "主控"));
+    if (character.alive === false) nameRow.appendChild(el("span", "sb-dead-badge", "已死亡"));
     const presence = el("span", "sb-presence");
     const presenceDot = el("span", "sb-presence-dot");
     if (character.appearance.display !== "在场") presenceDot.classList.add("is-background");
@@ -652,6 +728,34 @@ export function createStatusPanel({
     return details;
   }
 
+  /** 角色持续状态徽章条：名称、层数 ×N（>1）、剩余时间/轮次短文、封锁行动强调与 tooltip。 */
+  function renderStatusesStrip(statuses, { compact = false } = {}) {
+    const strip = el("div", compact ? "sb-statuses sb-statuses--compact" : "sb-statuses");
+    for (const status of statuses) {
+      const chip = el("span", status.blocked ? "sb-status-chip sb-status-chip--blocked" : "sb-status-chip");
+      if (typeof status.describe === "string" && status.describe !== "") {
+        chip.title = status.describe;
+        chip.setAttribute?.("title", status.describe);
+      }
+      chip.appendChild(el("span", "sb-status-name", status.name));
+      if (typeof status.stacks === "number" && status.stacks > 1) {
+        chip.appendChild(el("span", "sb-status-stacks", `×${status.stacks}`));
+      }
+      if (typeof status.durationText === "string" && status.durationText !== "") {
+        chip.appendChild(el("span", "sb-status-duration", status.durationText));
+      }
+      strip.appendChild(chip);
+    }
+    return strip;
+  }
+
+  function renderSheetStatuses(character) {
+    const section = el("div", "sb-sheet-section sb-sheet-statuses");
+    section.appendChild(el("div", "sb-block-title", "持续状态"));
+    section.appendChild(renderStatusesStrip(character.statuses));
+    return section;
+  }
+
   function renderCharacterBody(character) {
     const body = el("div", "sb-char-body");
 
@@ -669,6 +773,10 @@ export function createStatusPanel({
       chips.appendChild(renderChip("动作", character.schedule.actionUsed));
     }
     if (chips.children.length > 0) body.appendChild(chips);
+
+    if (Array.isArray(character.statuses) && character.statuses.length > 0) {
+      body.appendChild(renderStatusesStrip(character.statuses));
+    }
 
     if (character.channel !== null) {
       const bar = el("div", "sb-channel-bar");
@@ -716,6 +824,7 @@ export function createStatusPanel({
   function renderCharacterCard(character) {
     const details = el("details", "sb-char-card");
     if (character.isPlayer) details.classList.add("is-player");
+    if (character.alive === false) details.classList.add("is-dead");
     const remembered = charOpen.get(character.cid);
     details.open = remembered === undefined ? character.isPlayer : remembered;
 
@@ -802,12 +911,14 @@ export function createStatusPanel({
 
   function renderSheetProfile(character) {
     const head = el("div", "sb-sheet-profile");
+    if (character.alive === false) head.classList.add("is-dead");
     head.appendChild(el("span", "sb-avatar sb-sheet-avatar", character.avatarChar));
 
     const info = el("div", "sb-sheet-id");
     info.appendChild(el("div", "sb-sheet-name", character.title));
 
     const meta = el("div", "sb-sheet-meta");
+    if (character.alive === false) meta.appendChild(el("span", "sb-dead-badge", "已死亡"));
     const pushMeta = (text, field) => {
       const item = el("span", "sb-sheet-meta-item", text);
       attachDenied(item, field);
@@ -873,6 +984,10 @@ export function createStatusPanel({
 
     if (character.resources.length > 0) wrap.appendChild(renderSheetResources(character));
 
+    if (Array.isArray(character.statuses) && character.statuses.length > 0) {
+      wrap.appendChild(renderSheetStatuses(character));
+    }
+
     if (character.customBlocks.length > 0) {
       const sections = el("div", "sb-custom-sections sb-sheet-sections");
       for (const block of character.customBlocks) sections.appendChild(renderAuthorBlock(block));
@@ -897,14 +1012,62 @@ export function createStatusPanel({
   function renderWorldSheet(worldView) {
     const wrap = el("div", "sb-world-sheet");
 
+    const clockView = worldView.clock;
+    const active = activeCalendarOf(clockView);
+    const calendars = visibleCalendarsOf(clockView);
+
     const head = el("div", "sb-world-sheet-head");
-    const clock = el("span", "sb-clock sb-world-clock", worldView.clock.text);
-    attachDenied(clock, worldView.clock);
+    const clock = el("span", "sb-clock sb-world-clock", active.text);
+    attachDenied(clock, active);
     head.appendChild(clock);
-    if (typeof worldView.clock.period === "string" && worldView.clock.period !== "") {
-      head.appendChild(el("span", "sb-period-badge", worldView.clock.period));
+    if (typeof active.period === "string" && active.period !== "") {
+      head.appendChild(el("span", "sb-period-badge", active.period));
     }
     wrap.appendChild(head);
+
+    // 多套可见历法：分段按钮组，点击实时切换侧栏与详卡展示的历法
+    if (calendars.length > 1) {
+      const tabs = el("div", "sb-calendar-tabs");
+      tabs.setAttribute?.("role", "tablist");
+      tabs.setAttribute?.("aria-label", CALENDAR_SWITCH_TEXT);
+      for (const calendar of calendars) {
+        const tab = el("button", "sb-calendar-tab", calendar.name);
+        tab.type = "button";
+        const selected = calendar.index === active.index;
+        tab.setAttribute?.("role", "tab");
+        tab.setAttribute?.("aria-selected", selected ? "true" : "false");
+        if (selected) tab.classList.add("is-active");
+        tab.onclick = (event) => {
+          event?.stopPropagation?.();
+          if (calendar.index === selectedCalendarIndex) return;
+          selectedCalendarIndex = calendar.index;
+          render();
+        };
+        tabs.appendChild(tab);
+      }
+      wrap.appendChild(tabs);
+    }
+
+    // 当前历法的分量明细（年/月/日/时/分/时段等，逐项走 denied 揭示）
+    if (active.fields.length > 0) {
+      const fields = el("div", "sb-calendar-fields");
+      for (const field of active.fields) {
+        const row = el("div", "sb-calendar-field");
+        row.appendChild(el("span", "sb-calendar-field-name", field.name));
+        const value = el("span", "sb-calendar-field-value", field.value);
+        attachDenied(value, field);
+        row.appendChild(value);
+        fields.appendChild(row);
+      }
+      wrap.appendChild(fields);
+    }
+
+    // 底层绝对分钟：一切历法换算的共同基准（clock 被 denied 时整体模糊）
+    if (clockView.clockMinutes !== null) {
+      const absolute = el("div", "sb-clock-absolute", `绝对时钟：${clockView.clockMinutes} 分钟`);
+      attachDenied(absolute, { path: clockView.clockPath, denied: clockView.clockDenied });
+      wrap.appendChild(absolute);
+    }
 
     if (worldView.clock.periods.length > 0) {
       const table = el("div", "sb-period-table");
@@ -965,6 +1128,7 @@ export function createStatusPanel({
       collapsed.clear();
       expanded.clear();
       charOpen.clear();
+      selectedCalendarIndex = 0;
       closeSheet();
     }
     const scrollTop = runChanged ? 0 : tree.scrollTop;

@@ -5,6 +5,40 @@
 /** 落盘四根（路径首段即根）。 */
 export const DISK_ROOTS: readonly ["events", "lores", "characters", "world"];
 
+/** 占位符遍历模式枚举。 */
+export const TRAVERSAL_MODES: readonly ["per-entry", "per-placeholder"];
+
+/** 排序键显式比较类型枚举（缺省 = 自动推断）。 */
+export const SORT_TYPES: readonly ["number", "string"];
+
+/** 排序方向枚举（缺省 = asc 升序）。 */
+export const SORT_DIRS: readonly ["asc", "desc"];
+
+export type TraversalMode = (typeof TRAVERSAL_MODES)[number];
+export type SortType = (typeof SORT_TYPES)[number];
+export type SortDir = (typeof SORT_DIRS)[number];
+
+/** 排序键（Wire 契约）。 */
+export interface PlaceholderSortKey {
+  path: string;
+  type?: SortType;
+  dir?: SortDir;
+}
+
+/** 编辑器规范化后的排序行。 */
+export interface NormalizedSortRow {
+  path: string;
+  type: "" | SortType;
+  dir: SortDir;
+}
+
+/** 序列化排序行输入形态。 */
+export interface SortRowInput {
+  path?: string | null;
+  type?: string | null;
+  dir?: string | null;
+}
+
 /** events 根数组元素结构镜像（原始声明形态）。 */
 export const EVENTS_ELEMENT_RAW: Record<string, unknown>;
 /** lores 根数组元素结构镜像（原始声明形态）。 */
@@ -33,6 +67,7 @@ export interface RefMenuArray {
   elementChildren: Record<string, unknown>;
   types: Record<string, unknown>;
   typeStack: string[];
+  excludeTags?: boolean;
 }
 
 /** 映射层项：keys = 封闭键表（声明序，null = 开放动态键）；children = 预设键分支 + [*] 遍历分支（元素无 `key` 字段时含 `.key` 键名末端）；手输动态键走 expandMap。 */
@@ -45,6 +80,7 @@ export interface RefMenuMap {
   types: Record<string, unknown>;
   typeStack: string[];
   children: RefMenuNode[];
+  excludeTags?: boolean;
 }
 
 export type RefMenuNode = RefMenuEndpoint | RefMenuBranch | RefMenuArray | RefMenuMap;
@@ -57,6 +93,15 @@ export type RefMenuNode = RefMenuEndpoint | RefMenuBranch | RefMenuArray | RefMe
 export function buildRefMenu(
   varsTemplate: unknown,
   sources: readonly string[],
+  framework?: unknown,
+): RefMenuNode[];
+
+/**
+ * 排序键选路菜单根级项：仅含落盘四根逐级树（不含「程序」分支），并过滤掉不可作排序键的
+ * `.tags` 末端，保留 `.key` 与常规末端。
+ */
+export function buildSortPathMenu(
+  varsTemplate: unknown,
   framework?: unknown,
 ): RefMenuNode[];
 
@@ -85,3 +130,28 @@ export function splitPathCalls(text: string): PathToken[];
 
 /** token 序列 → 模板文本（splitPathCalls 的逆，往返恒等）。 */
 export function joinPathTokens(tokens: readonly PathToken[]): string;
+
+/**
+ * 将 `undefined | PlaceholderSortKey | PlaceholderSortKey[]` 规范化为 `{ path, type, dir }[]`
+ * （过滤无效项；`type` 规范为 `"" | "number" | "string"`，`dir` 规范为 `"asc" | "desc"`）。
+ */
+export function normalizeSortSpec(
+  spec: PlaceholderSortKey | readonly PlaceholderSortKey[] | null | undefined,
+): NormalizedSortRow[];
+
+/**
+ * 将编辑器读取的排序行列表序列化为 `undefined | PlaceholderSortKey | PlaceholderSortKey[]`
+ * （跳过空行、剥除首尾 `{}`；单键出对象并省略默认 `type`/`dir`，多键出数组）。
+ */
+export function serializeSortSpec(
+  rows: readonly SortRowInput[] | null | undefined,
+): PlaceholderSortKey | PlaceholderSortKey[] | undefined;
+
+/**
+ * 工作副本条目列表 → placeholders.json 保存载荷（预检空名/重名/零段/source 推导；
+ * 落盘条目段默认选项省略、非默认选项保留，组装类占位符剥离落盘专用选项）。
+ */
+export function buildPlaceholderCatalog(
+  entries: readonly Record<string, any>[],
+  sources: readonly string[],
+): Record<string, any>;

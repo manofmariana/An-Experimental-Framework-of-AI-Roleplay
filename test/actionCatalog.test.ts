@@ -213,7 +213,7 @@ describe("isActionVisibleTo（id 末端 TAG × 角色读者）", () => {
       ...buildTagRegistryRaw(),
       此地: { name: "此地", condition: { path: "location.name", op: "eq", value: "loc_A" } },
       高阶: { name: "高阶", condition: { path: "level.current", op: "ge", value: 3 } },
-      昼: { name: "昼", condition: { path: "time.h", op: "ge", value: 6 } },
+      昼: { name: "昼", condition: { path: "time.clock", op: "ge", value: 360 } },
     });
     const truth = makeTruth(
       [
@@ -244,12 +244,12 @@ describe("isActionVisibleTo（id 末端 TAG × 角色读者）", () => {
     assert.equal(visible("C1001", "here"), false, "location.name 不命中 → 不可见（旧实现恒 undefined = fail-closed 误判）");
     assert.equal(visible("C1001", "elite"), true, "level.current 3 ≥ 3");
     assert.equal(visible("C0", "elite"), false, "level.current 1 < 3");
-    assert.equal(visible("C0", "day"), false, "只读 time.h = 0 < 6");
+    assert.equal(visible("C0", "day"), false, "只读 time.clock = 0 < 360");
     truth.world.setClock(600); // 10:00
-    assert.equal(visible("C0", "day"), true, "time.h = 10 ≥ 6（只读 time 求值作用域）");
+    assert.equal(visible("C0", "day"), true, "time.clock = 600 ≥ 360（只读 time 求值作用域）");
   });
 
-  it("全知权重覆盖对应等级组（权重 6 读者可见六级挂载）", () => {
+  it("叙事全知权重覆盖对应等级组（权重 6 读者可见六级挂载）", () => {
     const truth = makeTruth(
       [{ id: "hidden", tags: [{ name: "秘密", level: 6 }] }],
       [

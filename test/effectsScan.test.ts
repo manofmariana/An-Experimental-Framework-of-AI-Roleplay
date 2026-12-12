@@ -42,7 +42,7 @@ const REGISTRY = parseEffectsRegistry({ patterns: { stat_mod: { regex: STAT_MOD 
 const CHARACTER = {
   children: {
     attachtags: "string_list",
-    tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+    has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
   },
 };
 
@@ -830,7 +830,7 @@ const BUFF_REGISTRY = parseEffectsRegistry({
 const BUFF_CHARACTER = {
   children: {
     attachtags: "string_list",
-    tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+    has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
     equipments: { children: { head: { array: { children: { effects: "string", category: "string" } } } } },
     skills: { array: { children: { effects: "string", category: "string" } } },
     stats: { map: { type: "statBlock", keys: ["ATKP"] } },
@@ -964,7 +964,7 @@ describe("get_buffs 内置公式算子", () => {
         character: {
           children: {
             attachtags: "string_list",
-            tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+            has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
             equipments: { children: { head: { array: { type: "item" } } } },
             stats: { map: { type: "statBlock", keys: ["ATKP"] } },
           },
@@ -1198,7 +1198,7 @@ describe("get_buffs 内置公式算子", () => {
       character: {
         children: {
           attachtags: "string_list",
-          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
           equipments: { children: { head: { array: { children: { effects: "string" } } } } },
           stats: { map: { type: "badBlock", keys: ["ATKP"] } },
           amount: "number",
@@ -1247,7 +1247,7 @@ describe("get_buffs 内置公式算子", () => {
       character: {
         children: {
           attachtags: "string_list",
-          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
           equipments: { children: { head: { array: { children: { effects: "string" } } } } },
           stats: { map: { type: "badBlock", keys: ["ATKP"] } },
         },

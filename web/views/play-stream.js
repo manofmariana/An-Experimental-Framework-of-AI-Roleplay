@@ -272,13 +272,19 @@ export function createPlayStream({
     }
   }
 
+  /** 决策包对象形态判定（允许全禁空包 {} 与仅 inner 包，键须落在决策包白名单内）。 */
+  const DECISION_PKG_KEYS = new Set(["action", "inner", "dialogue", "relations", "markers", "visibility"]);
+
   /** 尝试把玩家输入解析为 DecisionPackage（前端仅用于展示，校验以后端 schema 为准）。 */
   function tryParsePlayerPkg(text) {
     const t = text.trim();
     if (!t.startsWith("{")) return null;
     try {
       const obj = JSON.parse(t);
-      return obj !== null && typeof obj === "object" && typeof obj.inner === "string" ? obj : null;
+      if (obj === null || typeof obj !== "object" || Array.isArray(obj)) return null;
+      const keys = Object.keys(obj);
+      if (keys.some((k) => !DECISION_PKG_KEYS.has(k))) return null;
+      return obj;
     } catch {
       return null;
     }

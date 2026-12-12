@@ -14,8 +14,8 @@ const PROGRESS_TEMPLATE_RAW = {
   character: {
     children: {
       attachtags: "string_list",
-      tags: {
-        valueType: "string_list",
+      has_tag: {
+        valueType: "tag_object_list",
         formula: {
           op: "union",
           terms: [
@@ -151,7 +151,7 @@ describe("进度：等级内相对经验 → 溢出升级", () => {
     assert.equal(h.charState(session, "C1001").bonus, 27, "升 9 级 × 3 点");
     await session.continuePipeline();
     assert.deepEqual(h.charState(session, "C1001").level, { current: 10, upgraded: 1 }, "不再物化/不重复结算");
-    const pool = (h.charState(session, "C1001").vars["tags"] as { value: string[] }).value;
+    const pool = (h.charState(session, "C1001").vars["has_tag"] as { value: string[] }).value;
     assert.ok(pool.includes("upgrade"), "有未处理等级 → upgrade TAG 入池");
     assert.ok(pool.includes("bonus"), "有余额 → bonus TAG 入池（两条独立）");
     const prompt = h.calls
@@ -193,8 +193,8 @@ describe("进度：等级内相对经验 → 溢出升级", () => {
     assert.equal(hp, 5, "1 点 = +2（allocate mode fixed），投 2 点 → origin +4");
     assert.deepEqual(state.level, { current: 10, upgraded: 10 });
     assert.equal(state.bonus, 25, "9 级 × 3 点 − 2 点");
-    assert.ok((state.vars["tags"] as { value: string[] }).value.includes("bonus"), "仍有可分配点数 → bonus TAG 保留");
-    assert.ok(!(state.vars["tags"] as { value: string[] }).value.includes("upgrade"), "等级已处理完 → upgrade TAG 移出");
+    assert.ok((state.vars["has_tag"] as { value: string[] }).value.includes("bonus"), "仍有可分配点数 → bonus TAG 保留");
+    assert.ok(!(state.vars["has_tag"] as { value: string[] }).value.includes("upgrade"), "等级已处理完 → upgrade TAG 移出");
     const playerStep = session.getArchive().filter((entry) => entry.kind === "player").at(-1);
     assert.deepEqual((playerStep?.result as { upgrade?: unknown }).upgrade, {
       level: 10,
@@ -346,7 +346,7 @@ describe("进度：等级内相对经验 → 溢出升级", () => {
     await runGmStep(session);
     assert.deepEqual(h.charState(session, "C1001").level, { current: 4, upgraded: 1 });
     assert.equal(h.charState(session, "C1001").bonus, 9, "3 级 × 3 点（GM delta 路径同口径发点）");
-    const pool = (h.charState(session, "C1001").vars["tags"] as { value: string[] }).value;
+    const pool = (h.charState(session, "C1001").vars["has_tag"] as { value: string[] }).value;
     assert.ok(pool.includes("upgrade"), "等级增加 → upgrade TAG 入池");
     assert.ok(pool.includes("bonus"), "等级增加发点 → bonus TAG 入池");
     await runGmStep(session);

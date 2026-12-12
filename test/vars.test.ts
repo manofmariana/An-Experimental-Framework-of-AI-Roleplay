@@ -5,6 +5,7 @@ import {
   parseVarsTags,
   parseVarsTemplate,
   resolveAbsPath,
+  resolveAttachLayers,
   resolveAttachTags,
   resolveRootDecl,
   splitVarPath,
@@ -22,12 +23,14 @@ import {
   type InstanceNode,
   type TagMount,
 } from "../src/vars/tree.js";
-import { buildDerivedPlan, buildRootDerivedPlan, evalDerived, evalDerivedTarget, targetsUseTimeDependencies, unionTerms } from "../src/vars/derived.js";
+import { buildDerivedPlan, buildRootDerivedPlan, evalDerived, evalDerivedTarget, evalTagsPool, targetsUseTimeDependencies, unionTerms } from "../src/vars/derived.js";
+import { evaluateTagFilter } from "../src/tags/evaluate.js";
 import { CharactersStore, type CharacterTree } from "../src/truth/charactersStore.js";
 import { getByPath } from "../src/truth/varChanges.js";
-import { writeVars, type VarWriteDeps, type VarWriteStores } from "../src/truth/varWrite.js";
+import { writeVars, writeWorldClock, type VarWriteDeps, type VarWriteStores } from "../src/truth/varWrite.js";
 import { WorldStore } from "../src/truth/worldStore.js";
 import { parseEffectsRegistry } from "../src/vars/effects.js";
+import { defaultWorldTimeInstance, worldFieldPolicy } from "../src/vars/systemWorld.js";
 
 // ---------------------------------------------------------------------------
 // 测试基建
@@ -45,7 +48,7 @@ const TEMPLATE_RAW = {
   character: {
     children: {
       attachtags: "string_list",
-      tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: ["inventory"] }] } },
+      has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: ["inventory"] }] } },
       hp: "number",
       inventory: {
         children: {
@@ -71,7 +74,7 @@ const TPL: VarsTemplate = parseVarsTemplate(TEMPLATE_RAW);
 const VALID_CHARACTER = {
   children: {
     attachtags: "string_list",
-    tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: ["inv"] }] } },
+    has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: ["inv"] }] } },
     inv: { children: { x: "number" } },
   },
 };
@@ -192,7 +195,7 @@ describe("parseVarsTemplate", () => {
     );
   });
 
-  it("binds 闭包校验：未声明标识符/路径不可解析/非 number 末端", () => {
+  it("binds 闭包校验：未声明标识符/路径不可解析/列表末端", () => {
     assert.throws(
       () =>
         parseVarsTemplate(
@@ -217,13 +220,13 @@ describe("parseVarsTemplate", () => {
           rawTemplate({
             world: {
               children: {
-                s: "string",
-                a: { valueType: "number", formula: { expr: "x + 1", binds: { x: "s" } } },
+                sl: "string_list",
+                a: { valueType: "number", formula: { expr: "x + 1", binds: { x: "sl" } } },
               },
             },
           }),
         ),
-      /number 末端/,
+      /number \/ string \/ boolean 末端/,
     );
   });
 
@@ -236,7 +239,7 @@ describe("parseVarsTemplate", () => {
               children: {
                 attachtags: "string_list",
                 hp: "number",
-                tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: ["hp"] }] } },
+                has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: ["hp"] }] } },
               },
             },
           }),
@@ -250,7 +253,7 @@ describe("parseVarsTemplate", () => {
         children: {
           attachtags: "string_list",
           bag: { array: { children: { attachtags: "string_list" } } },
-          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: ["bag"] }] } },
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: ["bag"] }] } },
         },
       },
     });
@@ -277,9 +280,9 @@ describe("parseVarsTemplate", () => {
           rawTemplate({
             character: {
               children: {
-                attachtags: "string_list",
-                tags: {
-                  valueType: "string_list",
+                attachtags: "tag_object_list",
+                has_tag: {
+                  valueType: "tag_object_list",
                   formula: { op: "union", terms: [{ sys: "cid" }, { sys: "location" }, { sys: "cid" }] },
                 },
               },
@@ -295,7 +298,7 @@ describe("parseVarsTemplate", () => {
             character: {
               children: {
                 attachtags: "string_list",
-                tags: { valueType: "string_list", formula: { op: "union", terms: [] } },
+                has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [] } },
               },
             },
           }),
@@ -303,34 +306,78 @@ describe("parseVarsTemplate", () => {
     );
   });
 
-  it("union 挂在非 string_list 末端 = 拒绝", () => {
+  it("union 挂在非对象侧池末端 = 拒绝", () => {
     assert.throws(
       () =>
         parseVarsTemplate(
           rawTemplate({
             character: {
               children: {
-                attachtags: "string_list",
+                attachtags: "tag_object_list",
                 hp: { valueType: "number", formula: { op: "union", terms: [{ attach: [] }] } },
-                tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+                has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
               },
             },
           }),
         ),
-      /只能挂在 string_list 末端/,
+      /只能挂在 string_list \/ tag_object_list \/ ability_list 末端/,
     );
-  });
-
-  it("expr 挂在非 number 末端 = 拒绝", () => {
+    // 内容侧带等级池（tag_content_list）不是对象侧纯名池：union 拒装
     assert.throws(
       () =>
         parseVarsTemplate(
           rawTemplate({
-            world: { children: { s: { valueType: "string", formula: { expr: "1" } } } },
+            character: {
+              children: {
+                attachtags: "tag_object_list",
+                has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
+                content_pool: { valueType: "tag_content_list", formula: { op: "union", terms: [{ attach: [] }] } },
+              },
+            },
           }),
         ),
-      /只能挂在 number 末端/,
+      /只能挂在 string_list \/ tag_object_list \/ ability_list 末端/,
     );
+  });
+
+  it("expr 可挂 number / string / boolean 末端；列表末端 = 拒绝", () => {
+    const tpl = parseVarsTemplate(
+      rawTemplate({
+        world: {
+          children: {
+            s: { valueType: "string", formula: { expr: '"固定"' } },
+            b: { valueType: "boolean", formula: { expr: "true" } },
+          },
+        },
+      }),
+    );
+    assert.equal(tpl.resolve("world", "s").kind, "terminal");
+    assert.equal(tpl.resolve("world", "b").kind, "terminal");
+    for (const valueType of ["string_list", "number_list", "tag_list"]) {
+      assert.throws(
+        () =>
+          parseVarsTemplate(
+            rawTemplate({
+              world: { children: { s: { valueType, formula: { expr: "1" } } } },
+            }),
+          ),
+        /只能挂在 number \/ string \/ boolean 末端/,
+      );
+    }
+  });
+
+  it("从动 expr 含骰子 = 装配期拒绝（从动级联不提供骰子端口）", () => {
+    for (const expr of ["1d6", "roll(6)", "if(1, 2d6, 0)"]) {
+      assert.throws(
+        () =>
+          parseVarsTemplate(
+            rawTemplate({
+              world: { children: { s: { valueType: "number", formula: { expr } } } },
+            }),
+          ),
+        /不得包含骰子表达式/,
+      );
+    }
   });
 
   it("character 根保留名缺/错 = 拒绝", () => {
@@ -338,28 +385,68 @@ describe("parseVarsTemplate", () => {
       () => parseVarsTemplate(rawTemplate({ character: { children: { hp: "number" } } })),
       /attachtags/,
     );
+    // attachtags 不得带 formula（对象侧附加池是自由写字段）
     assert.throws(
       () =>
         parseVarsTemplate(
           rawTemplate({
             character: {
               children: {
-                attachtags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: ["inv"] }] } },
-                tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: ["inv"] }] } },
+                attachtags: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: ["inv"] }] } },
+                has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: ["inv"] }] } },
                 inv: { children: { x: "number" } },
               },
             },
           }),
         ),
-      /attachtags 为无 formula 的 string_list 末端/,
+      /attachtags 为无 formula/,
     );
+    // has_tag 必须是 union 从动末端
     assert.throws(
       () =>
         parseVarsTemplate(
-          rawTemplate({ character: { children: { attachtags: "string_list", tags: "string_list" } } }),
+          rawTemplate({
+            character: { children: { attachtags: "tag_object_list", has_tag: "tag_object_list" } },
+          }),
         ),
-      /tags 为 union 公式的 string_list 末端/,
+      /has_tag 为 union 公式/,
     );
+    // removetags 可选，但若声明须为无 formula 的对象侧列表末端
+    assert.throws(
+      () =>
+        parseVarsTemplate(
+          rawTemplate({
+            character: {
+              children: {
+                attachtags: "tag_object_list",
+                has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
+                removetags: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
+              },
+            },
+          }),
+        ),
+      /removetags 必须是无 formula/,
+    );
+  });
+
+  it("内容侧隐藏槽 tags / detags 不得声明为业务子键（character 根同样保留）", () => {
+    for (const key of ["tags", "detags"]) {
+      assert.throws(
+        () =>
+          parseVarsTemplate(
+            rawTemplate({
+              character: {
+                children: {
+                  attachtags: "tag_object_list",
+                  has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
+                  [key]: "string",
+                },
+              },
+            }),
+          ),
+        /保留名/,
+      );
+    }
   });
 });
 
@@ -486,14 +573,23 @@ describe("normalizeInstance", () => {
     assert.throws(() => normalizeInstance({ hp: Number.NaN }, TPL.characterVars, "c"), /类型错配/);
   });
 
-  it("外壳 tags（内容侧挂载）level 越界 = 拒绝", () => {
+  it("外壳 tags/detags（内容侧挂载）level 越界 = 拒绝（1-19；20 级系统全知独占）", () => {
     assert.throws(
       () => normalizeInstance({ hp: { value: 1, tags: [{ name: "a", level: 0 }] } }, TPL.characterVars, "c"),
       /形状非法/,
     );
     assert.throws(
-      () => normalizeInstance({ hp: { value: 1, tags: [{ name: "a", level: 8 }] } }, TPL.characterVars, "c"),
+      () => normalizeInstance({ hp: { value: 1, tags: [{ name: "a", level: 20 }] } }, TPL.characterVars, "c"),
       /形状非法/,
+    );
+    assert.throws(
+      () => normalizeInstance({ hp: { value: 1, detags: [{ name: "a", level: 20 }] } }, TPL.characterVars, "c"),
+      /形状非法/,
+    );
+    // 19 级合法（叙事全知储备上界）
+    assert.deepEqual(
+      normalizeInstance({ hp: { value: 1, tags: [{ name: "a", level: 19 }] } }, TPL.characterVars, "c"),
+      { hp: { value: 1, tags: [{ name: "a", level: 19 }] } },
     );
   });
 
@@ -519,7 +615,7 @@ describe("normalizeInstance", () => {
     );
   });
 
-  it("数组元素结构校验：错型/未声明键/元素自身挂 tags = 拒绝", () => {
+  it("数组元素结构校验：错型/未声明键 = 拒绝；元素可带隐藏 tags/detags 槽", () => {
     assert.throws(
       () => normalizeInstance({ inventory: { weapon: [{ name: 1 }] } }, TPL.character, "c"),
       /类型错配（路径 "c.inventory.weapon\[0\].name"/,
@@ -528,11 +624,20 @@ describe("normalizeInstance", () => {
       () => normalizeInstance({ inventory: { weapon: [{ ghost: 1 }] } }, TPL.character, "c"),
       /未声明的键（路径 "c.inventory.weapon\[0\].ghost"）/,
     );
-    // 元素对象自身没有 tags 挂载位：stray tags 键 = 未声明
-    assert.throws(
-      () => normalizeInstance({ inventory: { weapon: [{ name: "x", tags: [] }] } }, TPL.character, "c"),
-      /未声明的键（路径 "c.inventory.weapon\[0\].tags"）/,
-    );
+    // 元素自身是隐藏挂载位：tags/detags 保留在节点上，不报未声明键
+    const inst = normalizeInstance(
+      { inventory: { weapon: [{ name: "x", tags: [{ name: "vis", level: 1 }], detags: [{ name: "cid", level: 1 }] }] } },
+      TPL.character,
+      "c",
+    ) as { inventory: { weapon: Array<Record<string, unknown>> } };
+    assert.deepEqual(inst.inventory.weapon[0]?.["tags"], [{ name: "vis", level: 1 }]);
+    assert.deepEqual(inst.inventory.weapon[0]?.["detags"], [{ name: "cid", level: 1 }]);
+    assert.deepEqual(inst.inventory.weapon[0]?.["name"], { value: "x", tags: [] });
+    // 空表不落节点（等价缺省）
+    const empty = normalizeInstance({ inventory: { weapon: [{ name: "x", tags: [] }] } }, TPL.character, "c") as {
+      inventory: { weapon: Array<Record<string, unknown>> };
+    };
+    assert.ok(!Object.hasOwn(empty.inventory.weapon[0] ?? {}, "tags"));
   });
 
   it("实例外壳 formula 与模板侧同规则校验", () => {
@@ -571,6 +676,18 @@ describe("resolvePath / readTerminal", () => {
     ]);
   });
 
+  it(".detags 选择子镜像 .tags；未挂 detags = 空表（与末端外壳同口径）", () => {
+    const inst = normalizeInstance(
+      { hp: { value: 3, tags: [{ name: "vis", level: 1 }], detags: [{ name: "vis", level: 1 }] } },
+      TPL.characterVars,
+      "c",
+    );
+    assert.deepEqual(readTerminal(inst, TPL.characterVars, "hp.detags"), [{ name: "vis", level: 1 }]);
+    assert.deepEqual(readTerminal(inst, TPL.characterVars, "hp", "detags"), [{ name: "vis", level: 1 }]);
+    assert.deepEqual(readTerminal(normalizeInstance({ hp: 1 }, TPL.characterVars, "c"), TPL.characterVars, "hp.detags"), []);
+    assert.throws(() => readTerminal(inst, TPL.characterVars, "hp.tags", "detags"), /冲突/);
+  });
+
   it("[数字] 精确下标读取数组元素末端", () => {
     assert.equal(readTerminal(CHAR_INST, TPL.character, "inventory.weapon[0].name"), "铁剑");
     // 点分数字下标同效（内部归一形态）
@@ -594,7 +711,7 @@ describe("resolvePath / readTerminal", () => {
 
 describe("validateTagListWrite", () => {
   it("形状非法 = 拒绝", () => {
-    assert.throws(() => validateTagListWrite([{ name: "a", level: 9 }]), /形状非法/);
+    assert.throws(() => validateTagListWrite([{ name: "a", level: 20 }]), /形状非法/);
     assert.throws(() => validateTagListWrite("x"), /形状非法/);
   });
 
@@ -756,14 +873,14 @@ describe("buildDerivedPlan", () => {
       rawTemplate({
         character: {
           children: {
-            attachtags: "string_list",
+            attachtags: "tag_object_list",
             inv: {
               children: {
                 gold: { valueType: "number", formula: { expr: "1" } },
               },
             },
-            tags: {
-              valueType: "string_list",
+            has_tag: {
+              valueType: "tag_object_list",
               formula: { op: "union", terms: [{ attach: ["inv"] }, { sys: "cid" }] },
             },
           },
@@ -771,8 +888,8 @@ describe("buildDerivedPlan", () => {
       }),
     );
     const plan = buildDerivedPlan(tpl.character);
-    assert.ok(plan.order.indexOf("inv.gold") < plan.order.indexOf("tags"));
-    assert.deepEqual(plan.deps["tags"], ["inv"]);
+    assert.ok(plan.order.indexOf("inv.gold") < plan.order.indexOf("has_tag"));
+    assert.deepEqual(plan.deps["has_tag"], ["inv"]);
   });
 
   it("依赖成环 = 抛错（消息带环路径）", () => {
@@ -805,20 +922,21 @@ describe("buildDerivedPlan", () => {
 });
 
 describe("evalDerived", () => {
-  it("expr 公式：binds 逐键 resolve 取 number", () => {
+  it("expr 公式：binds 逐键 resolve 取标量（number / string / boolean）", () => {
     const decl = terminal("danger");
     assert.equal(
       evalDerived(decl, {}, { resolve: (p) => (p === "base" ? 4 : undefined) }),
       8,
     );
+    // 数值公式收到非数值 = 运算符类型错（不再是取不到有限数值）
     assert.throws(
       () => evalDerived(decl, {}, { resolve: () => "x" }),
-      /取不到有限数值/,
+      /需要数值/,
     );
   });
 
   it("union 公式：走算子（需 scope.declRoot）", () => {
-    const decl = terminal("tags", "character");
+    const decl = terminal("has_tag", "character");
     const out = evalDerived(decl, DERIVED_CHAR_INST, {
       resolve: () => undefined,
       declRoot: TPL.character,
@@ -835,13 +953,72 @@ describe("evalDerived", () => {
   });
 });
 
+describe("evalDerived：string / boolean 末端与多态表达式", () => {
+  const T = parseVarsTemplate({
+    world: {
+      children: {
+        prof: "number",
+        realm: "string",
+        hp: "number",
+        is_ready: "boolean",
+        level: "number",
+        title: {
+          valueType: "string",
+          formula: {
+            expr: 'match(prof >= 100 && realm == "金丹", "大成", prof >= 50, "熟练", "入门")',
+            binds: { prof: "prof", realm: "realm" },
+          },
+        },
+        label: {
+          valueType: "string",
+          formula: { expr: 'realm + "·" + title', binds: { realm: "realm", title: "title" } },
+        },
+        alive: { valueType: "boolean", formula: { expr: "hp > 0", binds: { hp: "hp" } } },
+        ready: {
+          valueType: "boolean",
+          formula: { expr: "is_ready && level >= 5", binds: { is_ready: "is_ready", level: "level" } },
+        },
+        bad_string: { valueType: "string", formula: { expr: "1" } },
+        bad_boolean: { valueType: "boolean", formula: { expr: '"是"' } },
+      },
+    },
+    character: VALID_CHARACTER,
+  });
+
+  const evalAt = (path: string, values: Record<string, number | string | boolean>): unknown => {
+    const decl = T.resolve("world", path);
+    assert.equal(decl.kind, "terminal");
+    return evalDerived(decl as TerminalDecl, {}, { resolve: (p) => values[p] });
+  };
+
+  it("字符串末端：match 分支 + 字符串 + 拼接", () => {
+    assert.equal(evalAt("title", { prof: 120, realm: "金丹" }), "大成");
+    assert.equal(evalAt("title", { prof: 60, realm: "金丹" }), "熟练");
+    assert.equal(evalAt("title", { prof: 10, realm: "凡俗" }), "入门");
+    assert.equal(evalAt("label", { realm: "金丹", title: "大成" }), "金丹·大成");
+  });
+
+  it("布尔末端：比较数值自动归真（hp <= 0 / is_ready && level >= 5）", () => {
+    assert.equal(evalAt("alive", { hp: 10 }), true);
+    assert.equal(evalAt("alive", { hp: 0 }), false);
+    assert.equal(evalAt("ready", { is_ready: true, level: 5 }), true);
+    assert.equal(evalAt("ready", { is_ready: true, level: 4 }), false);
+    assert.equal(evalAt("ready", { is_ready: false, level: 9 }), false);
+  });
+
+  it("末端类型错配 = 明确类型错", () => {
+    assert.throws(() => evalAt("bad_string", {}), /string 末端的公式结果必须是字符串/);
+    assert.throws(() => evalAt("bad_boolean", {}), /boolean 末端的公式结果必须是布尔或数值/);
+  });
+});
+
 describe("buildRootDerivedPlan / evalDerivedTarget", () => {
   const ROOT_TPL = parseVarsTemplate({
     world: { children: {} },
     character: {
       children: {
         attachtags: "string_list",
-        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
         armor: { array: { type: "item" } },
       },
     },
@@ -868,7 +1045,7 @@ describe("buildRootDerivedPlan / evalDerivedTarget", () => {
       "c",
     ) as InstanceNode;
     const plan = buildRootDerivedPlan(ROOT_TPL.character, inst);
-    const loads = plan.filter((t) => t.path !== "tags");
+    const loads = plan.filter((t) => t.path !== "has_tag");
     assert.deepEqual(
       loads.map((t) => t.path),
       ["armor.0.load", "armor.1.load"],
@@ -893,7 +1070,7 @@ describe("buildRootDerivedPlan / evalDerivedTarget", () => {
       character: {
         children: {
           attachtags: "string_list",
-          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
           bag: { array: { type: "box" } },
         },
       },
@@ -918,7 +1095,7 @@ describe("buildRootDerivedPlan / evalDerivedTarget", () => {
       character: {
         children: {
           attachtags: "string_list",
-          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
           bag: {
             array: {
               children: {
@@ -936,6 +1113,79 @@ describe("buildRootDerivedPlan / evalDerivedTarget", () => {
     assert.ok(d, "内联元素从动末端按下标枚举");
     assert.equal(evalDerivedTarget(d!, tpl.character, inst), 8);
   });
+
+  it("元素结构内的 string / boolean 从动末端按真实 valueType 收口", () => {
+    const tpl = parseVarsTemplate({
+      world: { children: {} },
+      character: {
+        children: {
+          attachtags: "string_list",
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
+          bag: {
+            array: {
+              children: {
+                score: "number",
+                grade: {
+                  valueType: "string",
+                  formula: { expr: 'if(score >= 10, "上", "下")', binds: { score: "score" } },
+                },
+                pass: { valueType: "boolean", formula: { expr: "score >= 10", binds: { score: "score" } } },
+              },
+            },
+          },
+        },
+      },
+    });
+    const inst = normalizeInstance({ bag: [{ score: 12 }, { score: 3 }] }, tpl.character, "c") as InstanceNode;
+    const target = (path: string) => {
+      const hit = buildRootDerivedPlan(tpl.character, inst).find((t) => t.path === path);
+      assert.ok(hit, `应枚举从动目标 ${path}`);
+      return hit!;
+    };
+    assert.equal(evalDerivedTarget(target("bag.0.grade"), tpl.character, inst), "上");
+    assert.equal(evalDerivedTarget(target("bag.1.grade"), tpl.character, inst), "下");
+    assert.equal(evalDerivedTarget(target("bag.0.pass"), tpl.character, inst), true);
+    assert.equal(evalDerivedTarget(target("bag.1.pass"), tpl.character, inst), false);
+  });
+
+  it("映射元素结构内的 string / boolean 从动末端同样按真实 valueType 收口", () => {
+    const tpl = parseVarsTemplate({
+      world: { children: {} },
+      character: {
+        children: {
+          attachtags: "string_list",
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
+          resources: {
+            map: {
+              children: {
+                base: "number",
+                note: {
+                  valueType: "string",
+                  formula: { expr: 'if(base > 10, "高", "低")', binds: { base: "base" } },
+                },
+                hot: { valueType: "boolean", formula: { expr: "base > 10", binds: { base: "base" } } },
+              },
+            },
+          },
+        },
+      },
+    });
+    const inst = normalizeInstance(
+      { resources: { HP: { base: 20 }, MP: { base: 5 } } },
+      tpl.character,
+      "c",
+    ) as InstanceNode;
+    const plan = buildRootDerivedPlan(tpl.character, inst);
+    const target = (path: string) => {
+      const hit = plan.find((t) => t.path === path);
+      assert.ok(hit, `应枚举从动目标 ${path}`);
+      return hit!;
+    };
+    assert.equal(evalDerivedTarget(target("resources.HP.note"), tpl.character, inst), "高");
+    assert.equal(evalDerivedTarget(target("resources.MP.note"), tpl.character, inst), "低");
+    assert.equal(evalDerivedTarget(target("resources.HP.hot"), tpl.character, inst), true);
+    assert.equal(evalDerivedTarget(target("resources.MP.hot"), tpl.character, inst), false);
+  });
 });
 
 describe("公式 binds 按合并后的声明根解析（系统字段 + 只读 time）", () => {
@@ -944,20 +1194,21 @@ describe("公式 binds 按合并后的声明根解析（系统字段 + 只读 ti
     character: {
       children: {
         attachtags: "string_list",
-        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
         origin: "number",
+        location: { children: { level: "number" } },
         max: {
           valueType: "number",
           formula: {
             expr: "o + lv + b + loc + t",
-            binds: { o: "origin", lv: "level.current", b: "bonus", loc: "location.level", t: "time.h" },
+            binds: { o: "origin", lv: "level.current", b: "bonus", loc: "location.level", t: "time.clock" },
           },
         },
       },
     },
   };
 
-  it("系统字段（level.current/bonus/location.level）与 time.h 均可绑；依赖进入计划", () => {
+  it("系统字段（level.current/bonus）与作者扩展 location.level、只读 time.clock 均可绑；依赖进入计划", () => {
     const tpl = parseVarsTemplate(SCOPED_RAW);
     const decl = tpl.resolve("character", "max") as TerminalDecl;
     assert.equal(decl.formula?.kind, "expr");
@@ -967,11 +1218,11 @@ describe("公式 binds 按合并后的声明根解析（系统字段 + 只读 ti
       lv: { kind: "path", path: "level.current" },
       b: { kind: "path", path: "bonus" },
       loc: { kind: "path", path: "location.level" },
-      t: { kind: "path", path: "time.h" },
+      t: { kind: "path", path: "time.clock" },
     });
     const plan = buildDerivedPlan(tpl.character);
     assert.ok(plan.deps["max"]?.includes("level.current"), "系统字段依赖不产生图边但记录在 deps");
-    assert.ok(plan.deps["max"]?.includes("time.h"));
+    assert.ok(plan.deps["max"]?.includes("time.clock"));
   });
 
   it("character 根声明与只读 time 投影同名 = 拒装", () => {
@@ -982,7 +1233,7 @@ describe("公式 binds 按合并后的声明根解析（系统字段 + 只读 ti
           character: {
             children: {
               attachtags: "string_list",
-              tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+              has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
               time: "number",
             },
           },
@@ -1000,7 +1251,7 @@ describe("公式 binds 按合并后的声明根解析（系统字段 + 只读 ti
       character: {
         children: {
           attachtags: "string_list",
-          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
           origin: "number",
           plain: { valueType: "number", formula: { expr: "o + 1", binds: { o: "origin" } } },
         },
@@ -1008,6 +1259,60 @@ describe("公式 binds 按合并后的声明根解析（系统字段 + 只读 ti
     });
     const plainInstance = normalizeInstance({ origin: 1 }, noTime.characterVars, "c") as InstanceNode;
     assert.equal(targetsUseTimeDependencies(buildRootDerivedPlan(noTime.character, plainInstance)), false);
+  });
+});
+
+describe("world.time 递归深合并：作者分叉保留、系统锚仍仅程序", () => {
+  const TIME_RAW = {
+    world: {
+      children: {
+        time: {
+          children: {
+            season: "string",
+            phase: { valueType: "number", formula: { expr: "clock + 1", binds: { clock: "time.clock" } } },
+          },
+        },
+      },
+    },
+    character: {
+      children: {
+        attachtags: "string_list",
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+      },
+    },
+  };
+
+  it("time 下作者分叉与系统 clock 共存；从动公式可绑 time.clock；策略按路径收窄", () => {
+    const tpl = parseVarsTemplate(TIME_RAW);
+    assert.equal(tpl.resolve("world", "time.season").kind, "terminal");
+    assert.equal((tpl.resolve("world", "time.clock") as TerminalDecl).valueType, "number");
+    const phase = tpl.resolve("world", "time.phase") as TerminalDecl;
+    assert.equal(phase.formula?.kind, "expr");
+    const plan = buildDerivedPlan(tpl.world);
+    assert.ok(plan.deps["time.phase"]?.includes("time.clock"), "作者分叉公式绑定系统时钟");
+    // time 容器与 clock = 必须有 + 仅程序；作者分叉交回作者声明策略
+    assert.deepEqual(worldFieldPolicy("time"), { presence: "required", write: "program" });
+    assert.deepEqual(worldFieldPolicy("time.clock"), { presence: "required", write: "program" });
+    assert.equal(worldFieldPolicy("time.season"), undefined);
+    assert.equal(worldFieldPolicy("time.phase"), undefined);
+  });
+
+  it("writeWorldClock 推进时钟：作者分叉原样保留、从动分叉按新时钟重算", () => {
+    const tpl = parseVarsTemplate(TIME_RAW);
+    const time = defaultWorldTimeInstance() as Record<string, unknown>;
+    time["season"] = { value: "春", tags: [] };
+    const world = new WorldStore({ time });
+    const tree = {
+      attachtags: { value: [], tags: [] },
+      has_tag: { value: [], tags: [] },
+    } as unknown as CharacterTree;
+    const characters = new CharactersStore({ C0: tree }, tpl.characterVars);
+    const deps: VarWriteDeps = { template: tpl, registeredNames: new Set(), categories: {}, progression: null };
+    writeWorldClock(world, 90, { characters, deps });
+    const after = world.world["time"] as Record<string, Record<string, unknown>>;
+    assert.equal(after["clock"]!["value"], 90);
+    assert.deepEqual(after["season"], { value: "春", tags: [] }, "写时钟不抹作者兄弟分叉");
+    assert.equal(after["phase"]!["value"], 91, "作者分叉的从动公式随新时钟级联");
   });
 });
 
@@ -1106,10 +1411,10 @@ describe("绝对路径（parseAbsPath / resolveRootDecl / resolveAbsPath）", ()
       return resolveAbsPath(abs.root, abs.segments, TPL, { allowWildcard: true });
     };
     // 模板声明可解析（公式 binds / TAG condition 用），但绝对路径解析一律拒绝
-    assert.equal(TPL.resolve("character", "time.h").kind, "terminal");
-    assert.throws(() => resolve("characters.C1001.time.h"), /只读时间投影/);
+    assert.equal(TPL.resolve("character", "time.clock").kind, "terminal");
+    assert.throws(() => resolve("characters.C1001.time.clock"), /只读时间投影/);
     assert.throws(() => resolve("characters.C1001.time"), /只读时间投影/);
-    assert.throws(() => resolve("characters[*].time.min"), /只读时间投影/);
+    assert.throws(() => resolve("characters[*].time.clock"), /只读时间投影/);
   });
 });
 
@@ -1187,7 +1492,7 @@ const MAP_TEMPLATE_RAW = {
   character: {
     children: {
       attachtags: "string_list",
-      tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: ["resources"] }] } },
+      has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: ["resources"] }] } },
       resources: { map: { type: "resource" } },
       traits: { map: { type: "resource", keys: ["HP", "MP"] } },
       total: {
@@ -1206,7 +1511,7 @@ function mapStores(template: VarsTemplate = MAP_TPL): { stores: VarWriteStores; 
   const world = new WorldStore({});
   const tree = {
     attachtags: { value: [], tags: [] },
-    tags: { value: [], tags: [] },
+    has_tag: { value: [], tags: [] },
   } as unknown as CharacterTree;
   const characters = new CharactersStore({ C0: tree }, template.characterVars);
   const deps: VarWriteDeps = { template, registeredNames: new Set(), categories: {}, progression: null };
@@ -1316,7 +1621,7 @@ describe("map 声明与路径解析", () => {
         character: {
           children: {
             attachtags: "string_list",
-            tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+            has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
             m: map,
           },
         },
@@ -1389,7 +1694,7 @@ describe("map 实例 normalize / 读取", () => {
       character: {
         children: {
           attachtags: "string_list",
-          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
           vitals: { map: { type: "resource" }, required: true },
         },
       },
@@ -1578,8 +1883,8 @@ describe("map 写入、自动物化与级联回滚（单一写入口）", () => 
     assert.equal(readTerminal(tree, MAP_TPL.character, "resources.SP.origin"), 40);
     assert.equal(readTerminal(tree, MAP_TPL.character, "resources.SP.max"), 40);
     assert.deepEqual(readTerminal(tree, MAP_TPL.character, "resources.SP.attachtags"), ["x"]);
-    // union attach 指向映射：动态键下的 attachtags 经级联并入 tags 池
-    assert.deepEqual(readTerminal(tree, MAP_TPL.character, "tags"), ["x"]);
+    // union attach 指向映射：动态键下的 attachtags 经级联并入 has_tag 池
+    assert.deepEqual(readTerminal(tree, MAP_TPL.character, "has_tag"), ["x"]);
   });
 
   it("非法动态键写入 = 拒绝（保留名/含分隔符/数字下标）", () => {
@@ -1636,7 +1941,7 @@ describe("map 参与 scan 与 union（源/子树路径穿过映射）", () => {
       character: {
         children: {
           attachtags: "string_list",
-          tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: ["resources"] }] } },
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: ["resources"] }] } },
           base: "number",
           resources: { map: { type: "entry" } },
           score: {
@@ -1688,6 +1993,416 @@ describe("map 参与 scan 与 union（源/子树路径穿过映射）", () => {
   });
 
   it("union attach 指向映射节点 = 枚举全部动态键下元素的 attachtags 末端", () => {
-    assert.deepEqual(evalDerivedTarget(target("tags"), tpl.character, inst), ["锋利"]);
+    assert.deepEqual(evalDerivedTarget(target("has_tag"), tpl.character, inst), ["锋利"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 内容侧隐藏挂载槽：vars-tags tags/detags 分层 + 自顶向下合并 / 剥离
+// ---------------------------------------------------------------------------
+
+/** 隐藏槽夹具模板：数组 / 映射 / 容器 / 末端齐备，character 根保留名齐。 */
+const LAYER_TPL_RAW = {
+  world: { children: { fog: "boolean", region: { children: { fog: "boolean" } } } },
+  character: {
+    children: {
+      attachtags: "tag_object_list",
+      has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+      hp: "number",
+      bag: { children: { label: "string" } },
+      inventory: { array: { children: { name: "string" } } },
+      skills: { map: { children: { note: "string" } } },
+      background: { array: { children: { text: "string" } } },
+    },
+  },
+};
+const LAYER_TPL: VarsTemplate = parseVarsTemplate(LAYER_TPL_RAW);
+const LAYER_CATEGORIES = new Set(["cid", "channel", "location"]);
+const EMPTY_REGISTRY = {} as Parameters<typeof evaluateTagFilter>[2];
+
+/** 附加层 + 实例树合并 → 投影树（读取期视图，不写回）。 */
+function mergedOf(attachRaw: unknown, instance: Record<string, unknown>, ownerCid = "C1001"): Record<string, unknown> {
+  const tags = parseVarsTags(attachRaw, LAYER_TPL.character);
+  const layers = resolveAttachLayers(tags, LAYER_TPL.character, {
+    categories: LAYER_CATEGORIES,
+    ownerCid,
+  });
+  const inst = normalizeInstance(instance, LAYER_TPL.character, `characters.${ownerCid}`) as InstanceNode;
+  return mergeAttachMounts(inst, layers, "", LAYER_TPL.character) as Record<string, unknown>;
+}
+
+/** 投影树内末端外壳的有效挂载表（容器层级路径按数字下标 / 动态键下行）。 */
+function mountsAt(tree: Record<string, unknown>, dotted: string): TagMount[] {
+  let node: unknown = tree;
+  for (const seg of splitVarPath(dotted)) {
+    node = (node as Record<string, unknown>)[seg];
+  }
+  return (node as { tags: TagMount[] }).tags;
+}
+
+describe("vars-tags：tags / detags 分层与 element.children 细粒度附加", () => {
+  it("解析保留每层 tags 与 detags（不提前打平）；array/map 的 element.children 逐子字段挂载", () => {
+    const node = parseVarsTags(
+      {
+        tags: [{ category: "cid", level: 1 }],
+        children: {
+          inventory: {
+            array: "*",
+            tags: [{ name: "辨识", level: 1 }],
+            detags: [{ name: "辨识", level: 1 }],
+            element: { children: { name: { tags: [{ name: "感光", level: 1 }] } } },
+          },
+        },
+      },
+      LAYER_TPL.character,
+    );
+    const layers = resolveAttachLayers(node, LAYER_TPL.character, {
+      categories: LAYER_CATEGORIES,
+      ownerCid: "C1001",
+    });
+    assert.deepEqual(layers.get("")?.tags, [{ name: "C1001", level: 1 }]);
+    assert.deepEqual(layers.get("inventory")?.tags, [{ name: "辨识", level: 1 }]);
+    assert.deepEqual(layers.get("inventory")?.detags, [{ name: "辨识", level: 1 }]);
+    assert.deepEqual(layers.get("inventory[*].name")?.tags, [{ name: "感光", level: 1 }]);
+    // 打平入口：末端最终表 = 自顶向下合并后扣除
+    const flat = resolveAttachTags(node, LAYER_TPL.character, { categories: LAYER_CATEGORIES, ownerCid: "C1001" });
+    assert.deepEqual(flat.get("inventory[*].name"), [{ name: "C1001", level: 1 }, { name: "感光", level: 1 }]);
+  });
+
+  it("element.children 的子键必须在模板元素结构内（拼错 = 拒装）；等级 20 附加 = 拒装", () => {
+    assert.throws(
+      () =>
+        parseVarsTags(
+          { children: { inventory: { array: "*", element: { children: { ghost: { tags: [] } } } } } },
+          LAYER_TPL.character,
+        ),
+      /不存在/,
+    );
+    assert.throws(
+      () => parseVarsTags({ tags: [{ name: "系统全知", level: 20 }] }, LAYER_TPL.character),
+      /Too big|less than or equal|invalid/i,
+    );
+    assert.throws(
+      () =>
+        parseVarsTags(
+          { children: { inventory: { array: "*", children: { name: { tags: [] } } } } },
+          LAYER_TPL.character,
+        ),
+      /unrecognized_keys|不得带 children/,
+    );
+  });
+
+  it("典范用例 1（不透明背包 + 发光体）：inventory 的 detags 剥掉辨识，普通物品仅剩自身 cid；魔晶自带感光保留", () => {
+    const attach = {
+      tags: [{ category: "cid", level: 1 }],
+      children: {
+        inventory: {
+          array: "*",
+          tags: [{ name: "辨识", level: 1 }],
+          detags: [{ name: "辨识", level: 1 }],
+        },
+      },
+    };
+    const tree = mergedOf(attach, {
+      inventory: [{ name: "短袍" }, { name: "魔晶", tags: [{ name: "感光", level: 1 }, { name: "辨识", level: 1 }] }],
+    });
+    assert.deepEqual(mountsAt(tree, "inventory.0.name"), [{ name: "C1001", level: 1 }], "普通物品仅剩自身 cid");
+    assert.deepEqual(mountsAt(tree, "inventory.1.name"), [
+      { name: "C1001", level: 1 },
+      { name: "感光", level: 1 },
+      { name: "辨识", level: 1 },
+    ]);
+    // 他人（持辨识、不持该角色 cid）：普通物品不可见；魔晶经辨识/感光可见
+    const other = { tags: new Set(["辨识"]) };
+    assert.equal(
+      evaluateTagFilter({ content: null, tags: mountsAt(tree, "inventory.0.name") }, other, EMPTY_REGISTRY).status,
+      "fail",
+    );
+    const crystal = evaluateTagFilter(
+      { content: null, tags: mountsAt(tree, "inventory.1.name") },
+      other,
+      EMPTY_REGISTRY,
+    );
+    assert.equal(crystal.status, "pass");
+    // matched 只记录读者实际命中/持有的记号（读者只持辨识，感光不出现）
+    assert.deepEqual(crystal.matched, ["辨识"]);
+  });
+
+  it("典范用例 2（角色公开经历）：条目自带 detags[cid@1] + tags[公开常识@2] 对知情者可读", () => {
+    const attach = { tags: [{ category: "cid", level: 1 }] };
+    const tree = mergedOf(attach, {
+      background: [
+        { text: "少年时救过一只白鹿", detags: [{ name: "C1001", level: 1 }], tags: [{ name: "公开常识", level: 2 }] },
+        { text: "他其实是魔王的转世" },
+      ],
+    });
+    assert.deepEqual(mountsAt(tree, "background.0.text"), [{ name: "公开常识", level: 2 }], "cid 被剥离");
+    assert.deepEqual(mountsAt(tree, "background.1.text"), [{ name: "C1001", level: 1 }], "未公开条目仍只见自身");
+    const insider = { tags: new Set(["公开常识"]) };
+    assert.equal(
+      evaluateTagFilter({ content: null, tags: mountsAt(tree, "background.0.text") }, insider, EMPTY_REGISTRY).status,
+      "pass",
+    );
+    assert.equal(
+      evaluateTagFilter({ content: null, tags: mountsAt(tree, "background.1.text") }, insider, EMPTY_REGISTRY).status,
+      "fail",
+    );
+    // 自身（持 cid）读未公开条目
+    const self = { tags: new Set(["C1001"]) };
+    assert.equal(
+      evaluateTagFilter({ content: null, tags: mountsAt(tree, "background.1.text") }, self, EMPTY_REGISTRY).status,
+      "pass",
+    );
+  });
+
+  it("典范用例 3（隐身角色）：角色根隐藏 detags 剥离整棵树的 vis@1，仅保留自身 cid 可见", () => {
+    const attach = { tags: [{ category: "cid", level: 1 }, { name: "vis", level: 1 }] };
+    const hidden = mergedOf(attach, {
+      name: "隐者",
+      detags: [{ name: "vis", level: 1 }],
+      hp: 3,
+      inventory: [{ name: "斗篷" }],
+    });
+    assert.deepEqual(mountsAt(hidden, "name"), [{ name: "C1001", level: 1 }]);
+    assert.deepEqual(mountsAt(hidden, "hp"), [{ name: "C1001", level: 1 }]);
+    assert.deepEqual(mountsAt(hidden, "inventory.0.name"), [{ name: "C1001", level: 1 }], "整棵树都被剥离");
+    const observer = { tags: new Set(["vis"]) };
+    assert.equal(
+      evaluateTagFilter({ content: null, tags: mountsAt(hidden, "name") }, observer, EMPTY_REGISTRY).status,
+      "fail",
+    );
+    const self = { tags: new Set(["C1001"]) };
+    assert.equal(
+      evaluateTagFilter({ content: null, tags: mountsAt(hidden, "name") }, self, EMPTY_REGISTRY).status,
+      "pass",
+    );
+  });
+
+  it("容器 / 数组元素 / 字典条目 / 末端各自的隐藏槽都参与合并（20 级保护另在求值层单测）", () => {
+    const attach = { tags: [{ name: "vis", level: 1 }] };
+    const tree = mergedOf(attach, {
+      bag: { label: "袋", tags: [{ name: "辨识", level: 1 }], detags: [{ name: "vis", level: 1 }] },
+      skills: { fire: { note: "火焰", tags: [{ name: "魔法工艺", level: 3 }] } },
+      hp: { value: 1, tags: [{ name: "系统全知", level: 19 }], detags: [{ name: "系统全知", level: 19 }] },
+    });
+    assert.deepEqual(mountsAt(tree, "bag.label"), [{ name: "辨识", level: 1 }], "容器 detags 剥离上级 + 自身 tags 保留");
+    assert.deepEqual(mountsAt(tree, "skills.fire.note"), [{ name: "vis", level: 1 }, { name: "魔法工艺", level: 3 }]);
+    assert.deepEqual(mountsAt(tree, "hp"), [{ name: "vis", level: 1 }], "末端 detags 剥离自身同级挂载");
+  });
+
+  it("隐藏槽经 normalize 幂等保留（角色根 / 容器 / 数组元素 / 字典条目）", () => {
+    const raw = {
+      tags: [{ name: "公开", level: 2 }],
+      detags: [{ name: "vis", level: 1 }],
+      bag: { label: "袋", tags: [{ name: "辨识", level: 1 }] },
+      inventory: [{ name: "剑", detags: [{ name: "cid", level: 1 }] }],
+      skills: { fire: { note: "火焰", tags: [{ name: "魔法工艺", level: 3 }] } },
+    };
+    const once = normalizeInstance(raw, LAYER_TPL.character, "c");
+    const twice = normalizeInstance(JSON.parse(JSON.stringify(once)), LAYER_TPL.character, "c");
+    assert.deepEqual(twice, once);
+    assert.deepEqual((once as Record<string, unknown>)["detags"], [{ name: "vis", level: 1 }]);
+  });
+
+  it("投影树不保留非末端节点的隐藏槽（防遍历器把容器 tags 当业务子变量）", () => {
+    const attach = { tags: [{ name: "vis", level: 1 }] };
+    const tree = mergedOf(attach, { bag: { label: "袋", tags: [{ name: "辨识", level: 1 }] } });
+    assert.equal(Object.hasOwn(tree, "tags"), false);
+    const bag = tree["bag"] as Record<string, unknown>;
+    assert.equal(Object.hasOwn(bag, "tags"), false);
+    assert.equal(Object.hasOwn(bag, "detags"), false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 对象侧正负对称：has_tag = (⋃ attachtags ∪ sys) \ (⋃ removetags)
+// ---------------------------------------------------------------------------
+
+const REMOVE_TPL_RAW = {
+  world: { children: {} },
+  character: {
+    children: {
+      attachtags: "tag_object_list",
+      removetags: "tag_object_list",
+      has_tag: {
+        valueType: "tag_object_list",
+        formula: {
+          op: "union",
+          terms: [{ attach: [] as string[] }, { attach: ["skills"] }, { sys: "cid" }],
+        },
+      },
+      skills: {
+        array: {
+          children: { name: "string", attachtags: "tag_object_list", removetags: "tag_object_list" },
+        },
+      },
+    },
+  },
+};
+const REMOVE_TPL: VarsTemplate = parseVarsTemplate(REMOVE_TPL_RAW);
+
+function poolOf(raw: Record<string, unknown>): string[] {
+  const inst = normalizeInstance(raw, REMOVE_TPL.character, "character") as InstanceNode;
+  return evalTagsPool(inst, REMOVE_TPL.character);
+}
+
+describe("对象侧 TAG 池正负对称（removetags 扣除）", () => {
+  const base = {
+    cid: "C1001",
+    attachtags: ["vis", "aud"],
+    removetags: ["vis"],
+    skills: [
+      { name: "潜行", attachtags: ["感光"], removetags: ["感光"] },
+      { name: "学识", attachtags: ["辨识"], removetags: [] },
+    ],
+  };
+
+  it("根级与装备/技能子树级 removetags 同时扣除（可逆）", () => {
+    assert.deepEqual(poolOf(base), ["aud", "辨识", "C1001"]);
+    // 撤回根级禁用 → vis 回到池（技能级禁感光仍生效）
+    const rootLifted = { ...base, removetags: [] };
+    assert.deepEqual(poolOf(rootLifted), ["vis", "aud", "辨识", "C1001"]);
+    const skillLifted = {
+      ...base,
+      skills: [
+        { name: "潜行", attachtags: ["感光"], removetags: [] },
+        { name: "学识", attachtags: ["辨识"], removetags: [] },
+      ],
+    };
+    assert.deepEqual(poolOf(skillLifted), ["aud", "感光", "辨识", "C1001"]);
+  });
+
+  it("移除项不影响未命中的 TAG；sys 项照常并入且可被移除", () => {
+    const removed = { ...base, removetags: ["vis", "C1001", "不存在"] };
+    assert.deepEqual(poolOf(removed), ["aud", "辨识"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 内容侧隐藏挂载槽写通道（<任意路径>.tags / .detags）
+// ---------------------------------------------------------------------------
+
+const META_TPL: VarsTemplate = parseVarsTemplate({
+  world: { children: { fog: "boolean", region: { children: { fog: "boolean" } } } },
+  character: {
+    children: {
+      attachtags: "tag_object_list",
+      has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+      hp: "number",
+      bag: { children: { label: "string" } },
+      inventory: { array: { children: { name: "string" } } },
+      skills: { map: { children: { note: "string" } } },
+    },
+  },
+});
+
+function metaStores(): { stores: VarWriteStores; characters: CharactersStore; world: WorldStore } {
+  const world = new WorldStore({ ...defaultWorldTimeInstance(), fog: { value: false, tags: [] }, region: { fog: { value: true, tags: [] } } });
+  const tree = {
+    cid: { value: "C1001", tags: [] },
+    attachtags: { value: ["vis"], tags: [] },
+    has_tag: { value: ["vis"], tags: [] },
+    location: { name: { value: "loc", tags: [] } },
+    channel: { value: null, tags: [] },
+    level: { current: { value: 1, tags: [] }, upgraded: { value: 1, tags: [] } },
+    bonus: { value: 0, tags: [] },
+    hp: { value: 5, tags: [] },
+    bag: { label: { value: "袋", tags: [] } },
+    inventory: [{ name: { value: "剑", tags: [] } }],
+    skills: { fire: { note: { value: "火焰", tags: [] } } },
+  } as unknown as CharacterTree;
+  const characters = new CharactersStore({ C1001: tree });
+  return { stores: { world, characters }, characters, world };
+}
+
+function metaDeps(overrides?: Partial<VarWriteDeps>): VarWriteDeps {
+  return {
+    template: META_TPL,
+    registeredNames: new Set(["vis", "辨识", "感光", "系统全知"]),
+    categories: { cid: new Set(["C1001"]), channel: new Set(), location: new Set() },
+    progression: null,
+    varsTags: {
+      world: {},
+      character: { tags: [{ name: "辨识", level: 1 }] },
+    },
+    ...overrides,
+  };
+}
+
+describe("内容侧隐藏槽写通道（.tags / .detags）", () => {
+  it("角色根 / 容器 / 数组元素 / 字典条目 / 末端 / world 根都支持 = / += / -=", () => {
+    const { stores, characters, world } = metaStores();
+    const deps = metaDeps({ varsTags: undefined });
+    writeVars(stores, [{ path: "characters.C1001.tags", op: "=", value: [{ name: "感光", level: 1 }] }], "generic", deps);
+    writeVars(stores, [{ path: "characters.C1001.tags", op: "+=", value: { name: "辨识", level: 1 } }], "generic", deps);
+    assert.deepEqual(getByPath(characters.tree("C1001"), "tags"), [{ name: "感光", level: 1 }, { name: "辨识", level: 1 }]);
+    writeVars(stores, [{ path: "characters.C1001.tags", op: "-=", value: [{ name: "感光", level: 1 }] }], "generic", deps);
+    assert.deepEqual(getByPath(characters.tree("C1001"), "tags"), [{ name: "辨识", level: 1 }]);
+
+    writeVars(stores, [{ path: "characters.C1001.bag.tags", op: "=", value: [{ name: "辨识", level: 1 }] }], "generic", deps);
+    writeVars(stores, [{ path: "characters.C1001.inventory.0.tags", op: "+=", value: { name: "感光", level: 1 } }], "generic", deps);
+    writeVars(stores, [{ path: "characters.C1001.skills.fire.tags", op: "=", value: [{ name: "感光", level: 1 }] }], "generic", deps);
+    writeVars(stores, [{ path: "characters.C1001.hp.tags", op: "=", value: [{ name: "辨识", level: 1 }] }], "generic", deps);
+    writeVars(stores, [{ path: "characters.C1001.hp.detags", op: "=", value: [{ name: "vis", level: 1 }] }], "generic", deps);
+    writeVars(stores, [{ path: "world.tags", op: "=", value: [{ name: "辨识", level: 1 }] }], "generic", deps);
+    writeVars(stores, [{ path: "world.region.tags", op: "=", value: [{ name: "感光", level: 1 }] }], "generic", deps);
+
+    const tree = characters.tree("C1001");
+    assert.deepEqual(getByPath(tree, "bag.tags"), [{ name: "辨识", level: 1 }]);
+    assert.deepEqual(getByPath(tree, "inventory.0.tags"), [{ name: "感光", level: 1 }]);
+    assert.deepEqual(getByPath(tree, "skills.fire.tags"), [{ name: "感光", level: 1 }]);
+    assert.deepEqual(getByPath(tree, "hp.tags"), [{ name: "辨识", level: 1 }]);
+    assert.deepEqual(getByPath(tree, "hp.detags"), [{ name: "vis", level: 1 }]);
+    assert.deepEqual(world.world["tags"], [{ name: "辨识", level: 1 }]);
+    assert.deepEqual(getByPath(world.world, "region.tags"), [{ name: "感光", level: 1 }]);
+  });
+
+  it("写通道产出可回溯 VarChange（= / += / -= 逐条反向恢复）", () => {
+    const { stores, characters } = metaStores();
+    const deps = metaDeps();
+    const first = writeVars(stores, [{ path: "characters.C1001.tags", op: "=", value: [{ name: "感光", level: 1 }] }], "generic", deps);
+    assert.equal(first[0]?.path, "characters.C1001.tags");
+    for (const change of [...first].reverse()) characters.revertChange(change);
+    assert.equal(getByPath(characters.tree("C1001"), "tags"), undefined, "新增路径的反向 = 删除");
+
+    const second = writeVars(stores, [{ path: "characters.C1001.hp.tags", op: "=", value: [{ name: "辨识", level: 1 }] }], "admin", deps);
+    assert.equal(second[0]?.path, "characters.C1001.hp.tags");
+    for (const change of [...second].reverse()) characters.revertChange(change);
+    assert.deepEqual(getByPath(characters.tree("C1001"), "hp"), { value: 5, tags: [] }, "末端外壳恢复原表");
+  });
+
+  it("20 级 / 越界等级一律硬拒（所有通道）；admin 拼错野 TAG 报错，generic 静默清洗", () => {
+    const { stores, characters } = metaStores();
+    // 只声明 cid 类别：channel/location 未声明时未注册名 = 野 TAG（声明即放行的开放类别见求值层）
+    const deps = metaDeps({ categories: { cid: new Set(["C1001"]) } });
+    for (const channel of ["generic", "admin", "program"] as const) {
+      assert.throws(
+        () => writeVars(stores, [{ path: "characters.C1001.tags", op: "=", value: [{ name: "系统全知", level: 20 }] }], channel, deps),
+        /形状非法/,
+      );
+      assert.throws(
+        () => writeVars(stores, [{ path: "characters.C1001.hp.detags", op: "=", value: [{ name: "vis", level: 0 }] }], channel, deps),
+        /形状非法/,
+      );
+    }
+    // admin：未注册名严格报错
+    assert.throws(
+      () =>
+        writeVars(
+          stores,
+          [{ path: "characters.C1001.tags", op: "=", value: [{ name: "野TAG", level: 1 }] }],
+          "admin",
+          deps,
+        ),
+      /未注册 TAG 名 "野TAG"/,
+    );
+    // generic：静默吞掉野 TAG（只写入合法项）
+    writeVars(
+      stores,
+      [{ path: "characters.C1001.bag.tags", op: "=", value: [{ name: "野TAG", level: 1 }, { name: "感光", level: 1 }] }],
+      "generic",
+      deps,
+    );
+    assert.deepEqual(getByPath(characters.tree("C1001"), "bag.tags"), [{ name: "感光", level: 1 }]);
   });
 });

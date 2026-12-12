@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { GameSession } from "../src/application/gameSession.js";
-import { buildAdjudication as gmPkg } from "./builders/index.js";
+import { buildAdjudication as gmPkg, TEST_VARS_TEMPLATE_RAW } from "./builders/index.js";
 import { SessionHarness } from "./harness/session.js";
 
 // ---------------------------------------------------------------------------
@@ -366,5 +366,61 @@ describe("突发事件管线", () => {
       ["1:player", "2:gm", "3:incident", "4:character:C1001"],
       "直编变量后重投命中，incident 步照常归档",
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 轻度卡：模板未声明 location.level（作者可选扩展）——装配通过，错位度按 0 中性基线
+// ---------------------------------------------------------------------------
+
+const LIGHT_WORLD_ID = `w-inc-light-${process.pid}`;
+const LIGHT_TEMPLATE_RAW = {
+  world: TEST_VARS_TEMPLATE_RAW.world,
+  character: {
+    children: {
+      attachtags: "tag_object_list",
+      has_tag: TEST_VARS_TEMPLATE_RAW.character.children["has_tag"],
+      actions: { array: { type: "action" } },
+      skills: { array: { type: "skill" } },
+    },
+  },
+  types: TEST_VARS_TEMPLATE_RAW.types,
+};
+h.setupWorld(
+  LIGHT_WORLD_ID,
+  [
+    { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
+    { id: "C1001", name: "甲", location: "山谷", timer: 43200 },
+  ],
+  { varsTemplate: LIGHT_TEMPLATE_RAW },
+);
+
+describe("轻度卡（未声明 location.level）", () => {
+  it("装配通过；错位度 D = 0（中性基线）仍按 f(0)/g(T) 求 p 并可命中，注入不带 level", async () => {
+    const session = h.makeSession(`run-inc-light-${process.pid}`, LIGHT_WORLD_ID, {
+      // GM#seq2 fortune 4 骰 → 评估 10 ≤ p·100（D=0 → p≈0.117 命中）→ 突发 GM fortune 4 骰
+      // → 甲行动 → 周期末 GM fortune 4 骰 → 评估 100 未命中
+      dice: [40, 5, 5, 10, 10, 77, 12, 8, 15, 90, 3, 3, 3, 100],
+      gmIntervalCycles: 3,
+      gm: [GM_ROUND1, GM_INCIDENT, GM_ROUND2],
+    });
+    assert.equal(charState(session, "C1001").location.level, undefined, "未声明即无 level");
+
+    await session.handlePlayerInput("玩家在村里走动");
+    assert.deepEqual(
+      session.getArchive().map((e) => `${e.seq}:${e.kind}`),
+      ["1:player", "2:gm", "3:incident", "4:character:C1001"],
+    );
+    const result = session.getArchive()[2]!.result as {
+      roll: { D: number; T: number; p: number };
+      target: { location: string };
+    };
+    assert.equal(result.roll.D, 0, "地点层级未声明 → 错位度中性基线");
+    assert.equal(result.roll.T, 43200);
+    assert.ok(result.roll.p > 0 && result.roll.p < 1, `p=${result.roll.p}`);
+    assert.equal(result.target.location, "山谷");
+    const incidentPrompt = callsText("gm", 3);
+    assert.ok(incidentPrompt.includes("地点：山谷；"), "注入不带 level");
+    assert.ok(!incidentPrompt.includes("山谷（level"), "无 level 时省略括号");
   });
 });

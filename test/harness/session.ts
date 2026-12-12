@@ -51,6 +51,8 @@ export interface CharSpec {
   isPlayer?: boolean;
   /** 联系方式工具表（缺省空） */
   tools?: CharacterToolManifest[];
+  /** 初始持续状态数组（缺省空） */
+  statuses?: unknown[];
   /** manifest 初始变量树（原始形状，装配时按 character 模板 normalize） */
   vars?: Record<string, unknown>;
 }
@@ -102,6 +104,12 @@ function definitionOf(id: string, raw: unknown): ActionDefinition {
     formulas: raw["formulas"] as string[],
     effects: (raw["effects"] ?? []) as ActionDefinition["effects"],
     notice: raw["notice"] as string,
+    ...(raw["required_abilities"] !== undefined
+      ? { required_abilities: raw["required_abilities"] as string[] }
+      : {}),
+    ...(raw["target_alive"] !== undefined
+      ? { target_alive: raw["target_alive"] as ActionDefinition["target_alive"] }
+      : {}),
   };
 }
 
@@ -169,6 +177,8 @@ export class SessionHarness {
     opts?: {
       varsTemplate?: unknown;
       effects?: unknown;
+      /** 能力注册表原始形状（可选世界包文件 abilities.json；缺省不写 = 空注册表） */
+      abilities?: unknown;
       /** 动作定义表（{actions: {id: 定义}}）；按 id 并入 world.json 的 actions 元素 */
       actions?: unknown;
       /** 初始世界树（world.actions 元素可只带 id/name/description/group 与 id tags） */
@@ -209,6 +219,10 @@ export class SessionHarness {
     fs.writeFileSync(path.join(dir, "vars-template.json"), JSON.stringify(opts?.varsTemplate ?? TEST_VARS_TEMPLATE_RAW, null, 2) + "\n");
     fs.writeFileSync(path.join(dir, "vars-tags.json"), JSON.stringify(opts?.varsTags ?? { world: {}, character: {} }, null, 2) + "\n");
     fs.writeFileSync(path.join(dir, "effects.json"), JSON.stringify(opts?.effects ?? { patterns: {} }, null, 2) + "\n");
+    // 能力注册表（可选世界包文件；缺省不写 = 空注册表 = 未启用能力体系）
+    if (opts?.abilities !== undefined) {
+      fs.writeFileSync(path.join(dir, "abilities.json"), JSON.stringify(opts.abilities, null, 2) + "\n");
+    }
     // 进度配置（可选世界包文件，缺省 = 无升级机制）
     if (opts?.progression !== undefined) {
       fs.writeFileSync(path.join(dir, "progression.json"), JSON.stringify(opts.progression, null, 2) + "\n");
@@ -234,6 +248,7 @@ export class SessionHarness {
         channel: spec.channel ?? null,
         isPlayer: spec.isPlayer === true,
         tools: spec.tools ?? [],
+        ...(spec.statuses !== undefined ? { statuses: spec.statuses } : {}),
         vars: spec.vars ?? { attachtags: ["aud", "vis"] }, // 测试世界角色默认可听可视（感知 TAG = 内容侧持有）
       })));
     }

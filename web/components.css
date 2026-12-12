@@ -1900,6 +1900,29 @@ body.of-resizing .of-splitter--vertical {
   color: var(--of-accent-soft);
 }
 
+/* 时间条内的历法切换微按钮：只换历法、不触发打开详卡 */
+.sb-calendar-switch {
+  flex: none;
+  padding: 0 var(--of-space-2);
+  border: 1px solid var(--of-border-chip);
+  border-radius: var(--of-radius-pill);
+  background: var(--of-bg-interactive);
+  color: var(--of-text-secondary);
+  font-size: var(--of-text-2xs);
+  line-height: var(--of-leading-base);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--of-duration-fast) var(--of-ease),
+    color var(--of-duration-fast) var(--of-ease);
+}
+
+.sb-calendar-switch:hover,
+.sb-calendar-switch:focus-visible {
+  background: var(--of-bg-interactive-hover);
+  color: var(--of-accent-soft);
+}
+
 .sb-roster {
   display: flex;
   flex-direction: column;
@@ -2238,6 +2261,78 @@ body.of-resizing .of-splitter--vertical {
 
 .sb-world-clock {
   font-size: var(--of-text-xl);
+}
+
+/* 世界详卡的历法分段按钮组：多套可见历法时才出现 */
+.sb-calendar-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--of-space-1);
+}
+
+.sb-calendar-tab {
+  padding: var(--of-space-1) var(--of-space-3);
+  border: 1px solid var(--of-border-subtle);
+  border-radius: var(--of-radius-pill);
+  background: var(--of-bg-panel-subtle);
+  color: var(--of-text-secondary);
+  font-family: inherit;
+  font-size: var(--of-text-xs);
+  line-height: var(--of-leading-base);
+  cursor: pointer;
+  transition:
+    background-color var(--of-duration-fast) var(--of-ease),
+    border-color var(--of-duration-fast) var(--of-ease),
+    color var(--of-duration-fast) var(--of-ease);
+}
+
+.sb-calendar-tab:hover {
+  border-color: var(--of-border-default);
+  color: var(--of-text-primary);
+}
+
+.sb-calendar-tab.is-active {
+  border-color: var(--of-border-accent);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-accent-soft);
+}
+
+/* 历法分量明细：年/月/日/时/分/时段逐项一行，等宽数值 */
+.sb-calendar-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--of-space-2);
+  padding: var(--of-space-3);
+  border: 1px solid var(--of-border-subtle);
+  border-radius: var(--of-radius-lg);
+  background: var(--of-bg-panel-subtle);
+}
+
+.sb-calendar-field {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--of-space-1);
+  min-width: 96px;
+}
+
+.sb-calendar-field-name {
+  color: var(--of-text-faint);
+  font-size: var(--of-text-2xs);
+}
+
+.sb-calendar-field-value {
+  color: var(--of-text-strong);
+  font-family: var(--of-font-mono);
+  font-size: var(--of-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 绝对时钟：所有历法换算的共同基准，弱化为注脚 */
+.sb-clock-absolute {
+  color: var(--of-text-faint);
+  font-family: var(--of-font-mono);
+  font-size: var(--of-text-2xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .sb-period-table {

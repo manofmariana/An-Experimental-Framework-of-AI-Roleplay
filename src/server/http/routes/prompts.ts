@@ -51,20 +51,33 @@ import type { ApiDeps, Route } from "../router.js";
 
 /** 目录只读视图（档内冻结副本与包基线解析产物同形；source 缺省 = 本地落盘四根条目）。 */
 type CatalogView = Readonly<
-  Record<string, { readonly description: string; readonly source?: string | undefined; readonly segments: readonly unknown[] }>
+  Record<
+    string,
+    {
+      readonly description: string;
+      readonly source?: string | undefined;
+      readonly traversal?: string | undefined;
+      readonly sortBy?: unknown;
+      readonly segments: readonly unknown[];
+    }
+  >
 >;
 
-/** 占位符平铺目录（GET /api/prompts/placeholders 的 entries 段）：条目名 + description + source（缺省 = 落盘四根，键省略保证往返可写回）+ 段列全文。 */
+/** 占位符平铺目录（GET /api/prompts/placeholders 的 entries 段）：条目名 + description + source/traversal/sortBy（缺省键省略保证往返可写回）+ 段列全文。 */
 export function placeholdersCatalog(catalog: CatalogView): {
   key: string;
   description: string;
   source?: string;
+  traversal?: string;
+  sortBy?: unknown;
   segments: readonly unknown[];
 }[] {
   return Object.entries(catalog).map(([key, entry]) => ({
     key,
     description: entry.description,
     ...(entry.source !== undefined ? { source: entry.source } : {}),
+    ...(entry.traversal !== undefined ? { traversal: entry.traversal } : {}),
+    ...(entry.sortBy !== undefined ? { sortBy: entry.sortBy } : {}),
     segments: entry.segments,
   }));
 }

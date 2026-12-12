@@ -22,26 +22,47 @@ export interface SimChar {
   initiative: { value: number | null; group: number | null } | null;
   /** 频道变量（跨地点联系"通话中"标识；null = 无） */
   channel: number | null;
+  /** 存活状态（缺省视为 true；仅 false 判定死亡） */
+  alive?: boolean;
+  /** 是否被持续状态封锁主动行动（缺省 false） */
+  actionBlocked?: boolean;
+  /** 下一次定长分钟状态事件时刻（null/undefined = 无） */
+  nextStatusEventAt?: number | null;
 }
 
-/** 最小非空 timer 及该时刻全部到期角色；全员无计时器 → null。cids 排序（确定性）。 */
+/** 最小非空 timer 及该时刻全部到期角色（跳过死亡与行动封锁角色）；全员无计时器 → null。cids 排序（确定性）。 */
 export function nextDue(chars: Record<string, SimChar>): { due: number; cids: string[] } | null {
   let due: number | null = null;
   for (const c of Object.values(chars)) {
+    if (c.alive === false || c.actionBlocked === true) continue;
     if (c.timer === null) continue;
     if (due === null || c.timer < due) due = c.timer;
   }
   if (due === null) return null;
   const cids = Object.keys(chars)
-    .filter((cid) => chars[cid]!.timer === due)
+    .filter((cid) => chars[cid]!.alive !== false && chars[cid]!.actionBlocked !== true && chars[cid]!.timer === due)
     .sort();
   return { due, cids };
 }
 
-/** reconcileGroups 输入：分组判据 = (location.name, timer)。 */
+/** 最小非空状态事件时刻（扫描所有存活角色，无论 actionBlocked 真假）；无状态事件 → null。 */
+export function nextStatusDue(chars: Record<string, SimChar>): number | null {
+  let due: number | null = null;
+  for (const c of Object.values(chars)) {
+    if (c.alive === false) continue;
+    const t = c.nextStatusEventAt;
+    if (typeof t !== "number" || !Number.isFinite(t)) continue;
+    if (due === null || t < due) due = t;
+  }
+  return due;
+}
+
+/** reconcileGroups 输入：分组判据 = (location.name, timer)（跳过 alive === false 的角色）。 */
 export interface GroupableChar {
   location: { name: string };
   timer: number | null;
+  alive?: boolean;
+  actionBlocked?: boolean;
 }
 
 function bucketKey(c: GroupableChar): string {
@@ -81,7 +102,8 @@ export function reconcileGroups(
   chars: Record<string, GroupableChar>,
   prev: Record<string, number>,
 ): { group: Record<string, number>; changed: boolean } {
-  const cids = Object.keys(chars).sort();
+  const allCids = Object.keys(chars).sort();
+  const cids = allCids.filter((cid) => chars[cid]!.alive !== false);
 
   // prev 组 id → 成员集（0 = 单人组，不参与保稳匹配；只计仍在 chars 中的成员）
   const prevSets = new Map<number, Set<string>>();
@@ -211,7 +233,7 @@ export function reconcileGroups(
   }
 
   const group: Record<string, number> = {};
-  for (const cid of cids) group[cid] = 0;
+  for (const cid of allCids) group[cid] = 0;
   for (const s of sets) for (const cid of s.members) group[cid] = s.id;
 
   const keys = new Set([...Object.keys(group), ...Object.keys(prev)]);

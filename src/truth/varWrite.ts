@@ -4,7 +4,8 @@
  * 三通道：`generic` = GM deltas / 动作 effects / 加点；`program` = 调度 / 升级账本 /
  * 技能线 / 建角 / 迁移；`admin` = 状态直编。逐条 `parseAbsPath` + `resolveAbsPath`
  * （写路径拒 `[*]` 通配）→ 取策略（框架字段表 / 作者声明）→ 从动拒写 → 修改权
- * （`仅程序` 字段在 generic/admin 拒）→ 值校验（框架字段值语义 + normalizeInstance）→
+ * （`仅程序` 字段在 generic/admin 拒）→ 值校验（框架字段值语义 + normalizeInstance；
+ * ability_list 写值按能力注册表校验：generic 静默清洗未注册野能力名、其余通道严格报错）→
  * 落账 → 该根整根从动级联（任何通道的写入都触发同一级联；级联求值作用域 = 该根整棵树）。
  *
  * 角色树是单根单树：框架字段与作者变量同住 `characters.<cid>` 下，写路径直接落到树
@@ -17,39 +18,56 @@
  * 发点/降级结算；`location` 保留整体 `=` 与非空/非负校验；作者经验末端的 generic 写
  * 保留逐级溢出结算（系统不变量不走本入口）。
  */
-import type { TagCategory } from "../tags/registry.js";
-import type { StateDelta } from "../types.js";
+import { applyTagDelta } from "../tags/evaluate.js";
+import {
+  FORCE_OMNISCIENT_TAG,
+  SYSTEM_OMNISCIENT_TAG,
+  type TagCategory,
+} from "../tags/registry.js";
+import { DEFAULT_TIME_UNITS, type StateDelta } from "../types.js";
+import { assertValidActiveWhen } from "../vars/activeWhen.js";
 import {
   buildRootDerivedPlan,
   evalDerivedTarget,
   targetsUseTimeDependencies,
 } from "../vars/derived.js";
+import { assertValidRefPath } from "../vars/refs.js";
+import { collectStatusRoutes } from "../vars/statusEffects.js";
 import type { CompiledProgression } from "../vars/progression.js";
 import { consumeExp, settleLevelChange } from "../vars/progression.js";
+import type { AbilitiesRegistry } from "../vars/abilities.js";
 import {
   characterEvalScope,
   characterFieldPolicy,
   declaredFieldPolicy,
+  EMPTY_PENDING_INVITATION,
   SYSTEM_CHAR_CHILDREN,
   validateFrameworkValue,
   type FieldPolicy,
 } from "../vars/systemChar.js";
-import { minutesToWorldTime, SYSTEM_WORLD_CHILDREN, worldFieldPolicy } from "../vars/systemWorld.js";
+import { SYSTEM_WORLD_CHILDREN, SYSTEM_WORLD_KEYS, worldFieldPolicy } from "../vars/systemWorld.js";
+import { isRoutePathActive, planRoutedNumericWrites, type ValueRouteRule } from "../vars/routing.js";
 import {
   dotPathOf,
   parseAbsPath,
   resolveAbsPath,
+  resolveAttachLayers,
   splitVarPath,
   type AbsPath,
   type AbsPathSegment,
   type ArrayDecl,
   type ContainerDecl,
   type DeclNode,
+  type VarsTagsNode,
   type VarsTemplate,
 } from "../vars/template.js";
 import {
+  inheritedMountsAt,
+  isShellInstance,
+  isTagNameLegal,
   isTerminalInstance,
   normalizeInstance,
+  parseTagMountList,
   validateTagListWrite,
   validateTagNamesWrite,
   type InstanceNode,
@@ -71,15 +89,28 @@ export interface VarWriteRequest {
   value: unknown;
 }
 
-/** deltas 应用所需依赖：档内模板 + TAG 写值名称校验上下文（注册名集合 + 开放类别声明）+ 进度配置。 */
+/** deltas 应用所需依赖：档内模板 + TAG 写值名称校验上下文（注册名集合 + 开放类别声明）+ 能力注册表 + 进度配置。 */
 export interface VarWriteDeps {
   template: VarsTemplate;
   /** 档内注册表条目名集合。 */
   registeredNames: ReadonlySet<string>;
   /** 开放类别声明：键 = 注册表已声明该类别；cid 的值 = 现存角色 CID 集合（channel/location 已声明即放行）。 */
   categories: Partial<Record<TagCategory, ReadonlySet<string>>>;
+  /** 能力注册表（ability_list 写值校验/清洗；缺省 = 不做能力名校验）。 */
+  abilitiesRegistry?: AbilitiesRegistry | undefined;
   /** 档内进度配置（level.current 写入的事件式发点；无配置 = null）。 */
   progression: CompiledProgression | null;
+  /**
+   * 档内 TAG 附加文件（内容侧隐藏挂载槽写入的冗余判定基准：模板附加与上级容器已下发的
+   * 有效挂载集合；缺省 = 不做模板冗余清洗，只按实例祖先判定）。
+   */
+  varsTags?:
+    | { world: VarsTagsNode; character: VarsTagsNode }
+    | undefined;
+  /** 动态数值路由回调：按属主根与根内点分路径返回运行期注入的数值流路由规则（缺省 = 空）。 */
+  dynamicRoutes?:
+    | ((root: { kind: "world" } | { kind: "character"; cid: string }, relPath: string) => readonly ValueRouteRule[])
+    | undefined;
 }
 
 /**
@@ -97,7 +128,9 @@ export function varWriteDepsOf(sys: ParsedSys, cidInstances?: ReadonlySet<string
     template: sys.template,
     registeredNames: new Set(Object.keys(sys.tagRegistry)),
     categories,
+    abilitiesRegistry: sys.abilitiesRegistry,
     progression: sys.progression,
+    varsTags: sys.varsTags,
   };
 }
 
@@ -124,11 +157,12 @@ export function cascadeRoot(
   declRoot: DeclNode,
   scopeRoot: () => InstanceNode,
   writeBack: (path: string, shell: TerminalInstance) => VarChange,
+  worldRoot?: unknown,
 ): VarChange[] {
   const changes: VarChange[] = [];
-  for (const target of buildRootDerivedPlan(declRoot, scopeRoot())) {
+  for (const target of buildRootDerivedPlan(declRoot, scopeRoot(), undefined, worldRoot)) {
     const instanceRoot = scopeRoot();
-    const value = evalDerivedTarget(target, declRoot, instanceRoot);
+    const value = evalDerivedTarget(target, declRoot, instanceRoot, worldRoot);
     if (value === undefined) continue;
     const existing = getByPath(instanceRoot, target.path);
     const shell = isTerminalInstance(existing) ? existing : undefined;
@@ -136,6 +170,7 @@ export function cascadeRoot(
     const next: TerminalInstance = {
       value: value as TerminalInstance["value"],
       tags: shell?.tags ?? [],
+      ...(shell?.detags !== undefined && shell.detags.length > 0 ? { detags: shell.detags } : {}),
       ...(shell?.formula !== undefined ? { formula: shell.formula } : {}),
     };
     changes.push(writeBack(target.path, next));
@@ -160,6 +195,7 @@ export function cascadeDerived(
       deps.template.world,
       () => world.world as InstanceNode,
       (path, shell) => world.writeRaw(path, shell),
+      world.world,
     );
   }
   const characters = stores.characters;
@@ -169,6 +205,7 @@ export function cascadeDerived(
     deps.template.character,
     () => characterEvalScope(characters.tree(root.cid), stores.world?.world),
     (path, shell) => characters.writeRaw(root.cid, path, shell),
+    stores.world?.world,
   );
 }
 
@@ -184,6 +221,8 @@ function cascadeTimeDependentCharacters(stores: VarWriteStores, deps: VarWriteDe
     const plan = buildRootDerivedPlan(
       deps.template.character,
       characterEvalScope(characters.tree(cid), stores.world?.world),
+      undefined,
+      stores.world?.world,
     );
     if (!targetsUseTimeDependencies(plan)) continue;
     changes.push(...cascadeDerived(stores, { kind: "character", cid }, deps));
@@ -229,6 +268,107 @@ function existingTags(before: unknown): TagMount[] {
   return isTerminalInstance(before) ? before.tags : [];
 }
 
+/** 末端的既有实例公式（写值只改 value/tags，实例级 formula 原地保留）。 */
+function existingFormula(before: unknown): TerminalInstance["formula"] {
+  return isTerminalInstance(before) ? before.formula : undefined;
+}
+
+/** 末端的既有内容侧负向挂载（写值只改 value/tags，detags 原地保留）。 */
+function existingDetags(before: unknown): TagMount[] | undefined {
+  const detags = isTerminalInstance(before) ? before.detags : undefined;
+  return detags === undefined || detags.length === 0 ? undefined : detags;
+}
+
+/** 容器写入值的语义形态（末端外壳取 value，其余原样），供框架值校验使用。 */
+function containerSemanticOf(value: unknown): unknown {
+  if (!isPlainObject(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value)) {
+    out[key] = isTerminalInstance(child) ? child.value : child;
+  }
+  return out;
+}
+
+/**
+ * 程序整体写系统沿途容器时保留作者扩展字段：before 中存在、本次写入未覆盖的兄弟键
+ * 原样带回（作者分叉不因系统末端更新被抹掉）。
+ */
+function withAuthorSiblings(before: unknown, written: unknown): unknown {
+  if (!isPlainObject(before) || !isPlainObject(written)) return written;
+  const merged: Record<string, unknown> = { ...written };
+  for (const [key, value] of Object.entries(before)) {
+    if (Object.hasOwn(merged, key)) continue;
+    merged[key] = value;
+  }
+  return merged;
+}
+
+/** 对象侧 TAG 池的保留名（纯名集合：正向附加 / 负向移除）。 */
+const OBJECT_TAG_POOL_NAMES: ReadonlySet<string> = new Set(["attachtags", "removetags"]);
+
+/** 对象侧 TAG 池判定：声明类型是对象侧列表且末段是保留名（或直接声明为 tag_object_list）。 */
+function isObjectTagPoolWrite(decl: DeclNode, atPath: string): boolean {
+  if (decl.kind !== "terminal") return false;
+  if (decl.valueType === "tag_object_list") return true;
+  return decl.valueType === "string_list" && OBJECT_TAG_POOL_NAMES.has(splitVarPath(atPath).at(-1) ?? "");
+}
+
+/**
+ * 对象侧 TAG 纯名集合清洗：任何通道拒绝系统全知（含兼容别名）；generic 通道静默吞掉
+ * 未注册野 TAG（不报错、不污染实例），其余通道严格报错。
+ */
+function sanitizeObjectTagNames(
+  value: unknown,
+  deps: VarWriteDeps | undefined,
+  channel: WriteChannel,
+  atPath: string,
+): string[] {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new Error(`TAG 名集合写值形状非法：期望 string[]（${atPath}）`);
+  }
+  const names = value as string[];
+  for (const name of names) {
+    if (name === SYSTEM_OMNISCIENT_TAG || name === FORCE_OMNISCIENT_TAG) {
+      throw new Error(`对象侧 TAG 池拒绝写入系统全知 TAG "${name}"（${atPath}；系统全知是程序独占级）`);
+    }
+  }
+  if (deps === undefined) return names;
+  if (channel !== "generic") {
+    for (const name of names) {
+      if (!isTagNameLegal(name, deps)) throw new Error(`TAG 名集合写值含未注册 TAG 名 "${name}"（${atPath}）`);
+    }
+    return names;
+  }
+  return names.filter((name) => isTagNameLegal(name, deps));
+}
+
+/**
+ * 能力名集合清洗：形状闸 + 能力注册表校验。generic 通道静默吞掉未注册野能力名
+ *（不报错、不污染实例），其余通道严格报错；注册表为空 = 只验形状。
+ */
+function sanitizeAbilityNames(
+  value: unknown,
+  deps: VarWriteDeps | undefined,
+  channel: WriteChannel,
+  atPath: string,
+): string[] {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new Error(`能力名集合写值形状非法：期望 string[]（${atPath}）`);
+  }
+  const names = value as string[];
+  const registry = deps?.abilitiesRegistry;
+  if (registry === undefined || Object.keys(registry.abilities).length === 0) return names;
+  if (channel === "generic") {
+    return names.filter((name) => Object.hasOwn(registry.abilities, name));
+  }
+  for (const name of names) {
+    if (!Object.hasOwn(registry.abilities, name)) {
+      throw new Error(`能力名集合写值含未注册能力名 "${name}"（${atPath}）`);
+    }
+  }
+  return names;
+}
+
 /** 计算写入值（末端 = 外壳整体，容器/数组 = normalize 后的子树）。 */
 function computeWriteValue(
   decl: DeclNode,
@@ -237,6 +377,7 @@ function computeWriteValue(
   atPath: string,
   deps: VarWriteDeps | undefined,
   allowSys: boolean,
+  channel: WriteChannel,
 ): unknown {
   if (decl.kind !== "terminal") {
     if (request.op !== "=") throw new Error(`${request.op} 只能用于 number 末端（${atPath} 为容器/数组）`);
@@ -246,21 +387,45 @@ function computeWriteValue(
     throw new Error(`从动末端拒写（${atPath} 由程序按 formula 维护）`);
   }
   const tags = existingTags(before);
+  const detags = existingDetags(before);
+  const detagsField = detags === undefined ? {} : { detags };
+  // 实例级 formula 不因值写入丢失（写值只改 value/tags；级联随后按公式重算）
+  const beforeFormula = existingFormula(before);
+  const formulaField = beforeFormula === undefined ? {} : { formula: beforeFormula };
   if (request.op === "=") {
     // nullable 末端：null = 无值（不走 valueType 校验）
-    if (request.value === null && decl.nullable === true) return { value: null, tags };
-    if (decl.valueType === "tag_list") {
-      return { value: validateTagListWrite(request.value, deps), tags };
+    if (request.value === null && decl.nullable === true) {
+      return { value: null, tags, ...detagsField, ...formulaField };
     }
-    // attachtags = 对象侧纯名集合（string_list 保留名末端）：名称校验
-    if (decl.valueType === "string_list" && splitVarPath(atPath).at(-1) === "attachtags") {
-      return { value: validateTagNamesWrite(request.value, deps), tags };
+    if (decl.valueType === "tag_list" || decl.valueType === "tag_content_list") {
+      return { value: validateTagListWrite(request.value, deps), tags, ...detagsField, ...formulaField };
+    }
+    // attachtags / removetags = 对象侧纯名集合（名称校验 + 系统全知拒收；generic 清洗野 TAG）
+    if (isObjectTagPoolWrite(decl, atPath)) {
+      return { value: sanitizeObjectTagNames(request.value, deps, channel, atPath), tags, ...detagsField, ...formulaField };
+    }
+    // ability_list = 能力名集合（注册名校验；generic 清洗未注册野能力）
+    if (decl.valueType === "ability_list") {
+      return { value: sanitizeAbilityNames(request.value, deps, channel, atPath), tags, ...detagsField, ...formulaField };
     }
     if (isPlainObject(request.value)) {
       throw new Error(`末端写值必须是原始值而非外壳对象（${atPath}，声明类型 ${decl.valueType}）`);
     }
     const shell = normalizeInstance(request.value, decl, atPath, deps, allowSys) as TerminalInstance;
-    return { value: shell.value, tags };
+    return { value: shell.value, tags, ...detagsField, ...formulaField };
+  }
+  if (decl.valueType === "ability_list") {
+    const current = isTerminalInstance(before) && Array.isArray(before.value) ? (before.value as string[]) : [];
+    const requested = sanitizeAbilityNames(request.value, deps, channel, atPath);
+    if (request.op === "+=") {
+      const value = [...current];
+      for (const name of requested) {
+        if (!value.includes(name)) value.push(name);
+      }
+      return { value, tags, ...detagsField, ...formulaField };
+    }
+    const drop = new Set(requested);
+    return { value: current.filter((name) => !drop.has(name)), tags, ...detagsField, ...formulaField };
   }
   if (decl.valueType !== "number") {
     throw new Error(`${request.op} 仅支持 number 末端（${atPath} 为 ${decl.valueType}）`);
@@ -271,7 +436,12 @@ function computeWriteValue(
       `${request.op} 需要当前值与增量均为数值（${atPath}，当前 ${JSON.stringify(current ?? null)}）`,
     );
   }
-  return { value: request.op === "+=" ? current + request.value : current - request.value, tags };
+  return {
+    value: request.op === "+=" ? current + request.value : current - request.value,
+    tags,
+    ...detagsField,
+    ...formulaField,
+  };
 }
 
 /** 策略判定：显式框架表优先，作者声明按 required/formula 派生。 */
@@ -407,6 +577,8 @@ const FRAMEWORK_ONLY_TEMPLATE: VarsTemplate = {
   characterVars: container({}),
   types: {},
   categories: { world: new Map(), character: new Map() },
+  timeUnits: DEFAULT_TIME_UNITS,
+  perceptionLevels: 1,
   resolve: () => {
     throw new Error("框架声明模板不提供点分路径解析");
   },
@@ -419,7 +591,9 @@ function resolveRequestDecl(abs: AbsPath, deps: VarWriteDeps | undefined, path: 
   const head = abs.segments[0];
   if (abs.root === "world") {
     const headKey = head?.kind === "key" ? head.key : undefined;
-    if (headKey !== "time") throw new Error(`作者变量写入需要档内模板：${path}`);
+    if (headKey === undefined || !SYSTEM_WORLD_KEYS.has(headKey)) {
+      throw new Error(`作者变量写入需要档内模板：${path}`);
+    }
   } else if (abs.root === "characters") {
     // 角色路径首段 = CID（目录键），框架字段判定看第 2 段
     const relHead = abs.segments[1];
@@ -432,8 +606,400 @@ function resolveRequestDecl(abs: AbsPath, deps: VarWriteDeps | undefined, path: 
 }
 
 // ---------------------------------------------------------------------------
+// 内容侧隐藏挂载槽写通道（<任意合法路径>.tags / .detags）
+// ---------------------------------------------------------------------------
+
+/** 内容侧挂载与节点行为元键选择子：tags / detags / ref / active_when。 */
+type MetaSelector = "tags" | "detags" | "ref" | "active_when";
+
+interface MetaWriteTarget {
+  selector: MetaSelector;
+  /** 选择子去掉后的前缀绝对路径（可为 `world` / `characters.<cid>`） */
+  prefix: string;
+}
+
+/** 路径尾部选择子识别：`.tags` / `.detags` / `.ref` / `.active_when`（前缀缺失 = 交给路径解析报错）。 */
+function metaSelectorOf(path: string): MetaWriteTarget | undefined {
+  for (const selector of ["tags", "detags", "ref", "active_when"] as const) {
+    const suffix = `.${selector}`;
+    if (path.endsWith(suffix)) return { selector, prefix: path.slice(0, -suffix.length) };
+  }
+  return undefined;
+}
+
+/** 挂载身份键（名称 + 等级）。 */
+function mountKeyOf(mount: TagMount): string {
+  return `${mount.name}\u0000${mount.level}`;
+}
+
+/** 开放类别名集合（vars-tags 的 category 条目合法性基准）。 */
+function categorySetOf(deps: VarWriteDeps | undefined): Set<string> {
+  return new Set(deps === undefined ? [] : Object.keys(deps.categories));
+}
+
+/** 正向/负向操作数解析：单条挂载或挂载数组（等级 1-19 严格，任何通道拒 20 级）。 */
+function parseMetaOperand(value: unknown, what: string): TagMount[] {
+  if (Array.isArray(value)) return parseTagMountList(value, what);
+  if (isPlainObject(value)) return parseTagMountList([value], what);
+  throw new Error(`${what}形状非法：期望 {name, level} 或 {name, level}[]`);
+}
+
+/**
+ * 挂载表清洗：
+ * - 名称合法性——generic 通道静默吞掉未注册野 TAG（不报错、不污染实例），
+ *   admin/program 通道严格报错；
+ * - 冗余——generic 通道写正向附加时，凡已被模板附加或上级容器等价覆盖（同 name + level）
+ *   的条目静默吞掉（负向移除不参与该判定）。
+ */
+function sanitizeMounts(
+  entries: readonly TagMount[],
+  deps: VarWriteDeps | undefined,
+  channel: WriteChannel,
+  selector: MetaSelector,
+  op: VarWriteRequest["op"],
+  inherited: readonly TagMount[],
+  atPath: string,
+): TagMount[] {
+  let out = entries.map((mount) => ({ name: mount.name, level: mount.level }));
+  if (deps !== undefined) {
+    if (channel === "generic") {
+      out = out.filter((mount) => isTagNameLegal(mount.name, deps));
+    } else {
+      for (const mount of out) {
+        if (!isTagNameLegal(mount.name, deps)) {
+          throw new Error(`内容侧挂载写值含未注册 TAG 名 "${mount.name}"（${atPath}）`);
+        }
+      }
+    }
+  }
+  if (channel === "generic" && selector === "tags" && op !== "-=") {
+    const covered = new Set(inherited.map(mountKeyOf));
+    out = out.filter((mount) => !covered.has(mountKeyOf(mount)));
+  }
+  return out;
+}
+
+/** 目标节点上的现有挂载表（末端外壳取选择子字段，非末端取隐藏槽）。 */
+function currentMetaTable(target: unknown, selector: MetaSelector): TagMount[] {
+  if (isShellInstance(target)) {
+    const list = selector === "tags" ? target.tags : (target.detags ?? []);
+    return Array.isArray(list) ? list.map((mount) => ({ name: mount.name, level: mount.level })) : [];
+  }
+  if (!isPlainObject(target)) return [];
+  const list = target[selector];
+  return Array.isArray(list) ? (list as TagMount[]).map((mount) => ({ name: mount.name, level: mount.level })) : [];
+}
+
+/**
+ * 计算挂载槽新表：
+ * `=` 整表替换（值须为挂载数组）、`+=` 追加（单条或数组，按 name + level 去重保序）、
+ * `-=` 按 name + level 移除（20 级系统全知恒不可剥离）。所有等级严格 1-19。
+ */
+function computeMetaTable(
+  selector: MetaSelector,
+  target: unknown,
+  request: VarWriteRequest,
+  channel: WriteChannel,
+  deps: VarWriteDeps | undefined,
+  inherited: readonly TagMount[],
+): TagMount[] {
+  const atPath = request.path;
+  const current = currentMetaTable(target, selector);
+  if (request.op === "=") {
+    if (!Array.isArray(request.value)) {
+      throw new Error(`内容侧挂载整表替换要求 {name, level}[]（${atPath}）`);
+    }
+    const parsed = parseTagMountList(request.value, `${atPath} 写值`);
+    const filtered = sanitizeMounts(parsed, deps, channel, selector, request.op, inherited, atPath);
+    return applyTagDelta([], filtered);
+  }
+  const operand = parseMetaOperand(request.value, `${atPath} 写值`);
+  const filtered = sanitizeMounts(operand, deps, channel, selector, request.op, inherited, atPath);
+  if (request.op === "+=") return applyTagDelta(current, filtered);
+  return applyTagDelta(current, [], filtered);
+}
+
+/** 计算节点行为元键写入值（ref / active_when 仅允许对非末端对象节点用 = 写入）。 */
+function computeBehaviorMetaValue(
+  selector: "ref" | "active_when",
+  decl: DeclNode,
+  target: unknown,
+  request: VarWriteRequest,
+): string {
+  if (decl.kind === "terminal") {
+    throw new Error(`末端节点不支持写入 .${selector}（${request.path}）`);
+  }
+  if (decl.kind === "array" || Array.isArray(target)) {
+    throw new Error(`数组节点不支持写入 .${selector}，请定位到具体元素（${request.path}）`);
+  }
+  if (request.op !== "=") {
+    throw new Error(`.${selector} 只支持 = 写入（${request.path}）`);
+  }
+  if (typeof request.value !== "string") {
+    throw new Error(`${selector} 必须是字符串（${request.path}）`);
+  }
+  if (selector === "ref") {
+    assertValidRefPath(request.value, request.path);
+    return request.value;
+  }
+  return assertValidActiveWhen(request.value, request.path);
+}
+
+/** world 根内容侧挂载与行为元键写：host 可为根自身或任意容器/数组元素/字典条目/末端。 */
+function writeWorldMeta(
+  stores: VarWriteStores,
+  abs: AbsPath,
+  selector: MetaSelector,
+  request: VarWriteRequest,
+  channel: WriteChannel,
+  deps: VarWriteDeps | undefined,
+): VarChange[] {
+  const world = stores.world;
+  if (world === undefined) throw new Error(`world 写入需要世界根：${request.path}`);
+  const rel = dotPathOf(abs.segments);
+  const decl = abs.segments.length === 0 ? (deps?.template.world ?? FRAMEWORK_ONLY_TEMPLATE.world) : resolveRequestDecl(abs, deps, request.path);
+  const policy = policyFor(decl, worldFieldPolicy(rel));
+  assertWriteAuthority(policy, channel, request.path);
+  const target = rel === "" ? world.world : getByPath(world.world, rel);
+  const writePath = rel === "" ? selector : `${rel}.${selector}`;
+  if (selector === "ref" || selector === "active_when") {
+    const next = computeBehaviorMetaValue(selector, decl, target, request);
+    return [world.writeRaw(writePath, next)];
+  }
+  if (decl.kind === "terminal" && !isTerminalInstance(target)) {
+    throw new Error(`末端实例不存在，不能写入其内容侧挂载（${request.path}）`);
+  }
+  const layers =
+    deps?.varsTags === undefined
+      ? undefined
+      : resolveAttachLayers(deps.varsTags.world, deps.template.world, { categories: categorySetOf(deps) });
+  const inherited =
+    layers === undefined || deps === undefined
+      ? []
+      : inheritedMountsAt(world.world, deps.template.world, layers, rel);
+  const next = computeMetaTable(selector, target, request, channel, deps, inherited);
+  return [world.writeRaw(writePath, next)];
+}
+
+/** 角色根内容侧挂载与行为元键写：host 可为角色根自身或任意容器/数组元素/字典条目/末端。 */
+function writeCharacterMeta(
+  stores: VarWriteStores,
+  abs: AbsPath,
+  selector: MetaSelector,
+  request: VarWriteRequest,
+  channel: WriteChannel,
+  deps: VarWriteDeps | undefined,
+): VarChange[] {
+  const characters = stores.characters;
+  if (characters === undefined) throw new Error(`角色变量写入需要角色表：${request.path}`);
+  const [cidSeg, ...rest] = abs.segments;
+  if (cidSeg === undefined || cidSeg.kind !== "key") {
+    throw new Error(`角色路径 "${request.path}" 的 CID 段必须是具体角色键`);
+  }
+  const cid = cidSeg.key;
+  if (characters.trees()[cid] === undefined) throw new Error(`deltas 指向未知角色 ${cid}：${request.path}`);
+  const rel = dotPathOf(rest);
+  const decl =
+    rest.length === 0
+      ? (deps?.template.character ?? FRAMEWORK_ONLY_TEMPLATE.character)
+      : resolveRequestDecl(abs, deps, request.path);
+  const policy = policyFor(decl, characterFieldPolicy(rel));
+  assertWriteAuthority(policy, channel, request.path);
+  const tree = characters.tree(cid);
+  const target = rel === "" ? (tree as unknown) : getByPath(tree, rel);
+  const writePath = rel === "" ? selector : `${rel}.${selector}`;
+  if (selector === "ref" || selector === "active_when") {
+    const next = computeBehaviorMetaValue(selector, decl, target, request);
+    return [characters.writeRaw(cid, writePath, next)];
+  }
+  if (decl.kind === "terminal" && !isTerminalInstance(target)) {
+    throw new Error(`末端实例不存在，不能写入其内容侧挂载（${request.path}）`);
+  }
+  const layers =
+    deps?.varsTags === undefined
+      ? undefined
+      : resolveAttachLayers(deps.varsTags.character, deps.template.character, {
+          categories: categorySetOf(deps),
+          ownerCid: cid,
+        });
+  const inherited =
+    layers === undefined || deps === undefined
+      ? []
+      : inheritedMountsAt(tree, deps.template.character, layers, rel);
+  const next = computeMetaTable(selector, target, request, channel, deps, inherited);
+  return [characters.writeRaw(cid, writePath, next)];
+}
+
+// ---------------------------------------------------------------------------
 // 单条写入（world / characters）
 // ---------------------------------------------------------------------------
+
+/** 解析根内段序列对应的声明节点与最近外层数组/映射元素上下文前缀（用于静态路由相对路径补齐）。 */
+function resolveDeclAndElementPrefix(
+  rootDecl: ContainerDecl,
+  segments: readonly AbsPathSegment[],
+): { decl: DeclNode; elementPrefix: string } | undefined {
+  let cursor: DeclNode = rootDecl;
+  let elementPrefix = "";
+  for (const [index, segment] of segments.entries()) {
+    if (cursor.kind === "terminal") return undefined;
+    if (cursor.kind === "array") {
+      if (segment.kind !== "index") return undefined;
+      elementPrefix = dotPathOf(segments.slice(0, index + 1));
+      cursor = cursor.element;
+      continue;
+    }
+    if (cursor.kind === "map") {
+      if (segment.kind !== "key") return undefined;
+      if (cursor.keys !== undefined && !cursor.keys.includes(segment.key)) return undefined;
+      elementPrefix = dotPathOf(segments.slice(0, index + 1));
+      cursor = cursor.element;
+      continue;
+    }
+    if (segment.kind === "wildcard") return undefined;
+    const key = segment.kind === "key" ? segment.key : String(segment.index);
+    const child: DeclNode | undefined = cursor.children[key];
+    if (child === undefined) return undefined;
+    cursor = child;
+  }
+  return { decl: cursor, elementPrefix };
+}
+
+function prefixRouteRelPath(elementPrefix: string, relPath: string): string {
+  const normalized = splitVarPath(relPath).join(".");
+  return elementPrefix === "" ? normalized : `${elementPrefix}.${normalized}`;
+}
+
+function rebaseStaticRule(rule: ValueRouteRule, elementPrefix: string): ValueRouteRule {
+  return {
+    ...rule,
+    target: prefixRouteRelPath(elementPrefix, rule.target),
+    threshold:
+      typeof rule.threshold === "string"
+        ? prefixRouteRelPath(elementPrefix, rule.threshold)
+        : rule.threshold,
+  };
+}
+
+/**
+ * 尝试对 generic 通道的 number 末端写入执行数值流路由（intercept / overflow）：
+ * 返回 undefined 表示不触发路由，交回常规直写；触发则返回分流后的 VarChange[]。
+ */
+function tryRoutedNumericWrite(input: {
+  root: WrittenRoot;
+  rootDecl: ContainerDecl;
+  rel: string;
+  decl: DeclNode;
+  before: unknown;
+  request: VarWriteRequest;
+  channel: WriteChannel;
+  deps: VarWriteDeps | undefined;
+  readTree: Readonly<Record<string, unknown>>;
+  rawTree: Readonly<Record<string, unknown>>;
+  worldRoot?: unknown;
+  allowSys: boolean;
+  writeRaw: (relPath: string, written: unknown) => VarChange;
+}): VarChange[] | undefined {
+  const { root, rootDecl, rel, decl, before, request, channel, deps, readTree, rawTree, worldRoot, allowSys, writeRaw } = input;
+  if (channel !== "generic" || deps === undefined) return undefined;
+  if (decl.kind !== "terminal" || decl.valueType !== "number") return undefined;
+  if (typeof request.value !== "number" || !Number.isFinite(request.value)) return undefined;
+  const beforeVal = isTerminalInstance(before) ? before.value : undefined;
+  if (typeof beforeVal !== "number" || !Number.isFinite(beforeVal)) return undefined;
+
+  const delta =
+    request.op === "+="
+      ? request.value
+      : request.op === "-="
+        ? -request.value
+        : request.value - beforeVal;
+  if (delta === 0) return undefined;
+
+  const hasStatic = decl.routing !== undefined && decl.routing.length > 0;
+  const hasDynamic = deps.dynamicRoutes !== undefined && deps.dynamicRoutes(root, rel).length > 0;
+  const hasStatusRoutes =
+    root.kind === "character" && collectStatusRoutes(readTree, rel, worldRoot).length > 0;
+  if (!hasStatic && !hasDynamic && !hasStatusRoutes) return undefined;
+
+  const pathPrefix = root.kind === "world" ? "world" : `characters.${root.cid}`;
+
+  const rulesFor = (relPath: string): readonly ValueRouteRule[] => {
+    const abs = parseAbsPath(`${pathPrefix}.${relPath}`);
+    const relSegs = root.kind === "world" ? abs.segments : abs.segments.slice(1);
+    const resolved = resolveDeclAndElementPrefix(rootDecl, relSegs);
+    const staticRules =
+      resolved !== undefined && resolved.decl.kind === "terminal" && resolved.decl.routing !== undefined
+        ? resolved.decl.routing.map((rule) => rebaseStaticRule(rule, resolved.elementPrefix))
+        : [];
+    const dynamicRules =
+      deps.dynamicRoutes === undefined
+        ? []
+        : deps.dynamicRoutes(root, relPath).map((rule) => rebaseStaticRule(rule, ""));
+    const statusRules =
+      root.kind === "character" ? collectStatusRoutes(readTree, relPath, worldRoot) : [];
+    return [...staticRules, ...dynamicRules, ...statusRules];
+  };
+
+  const readNumber = (relPath: string): number | undefined => {
+    const node = getByPath(readTree, relPath);
+    if (!isTerminalInstance(node)) return undefined;
+    return typeof node.value === "number" && Number.isFinite(node.value) ? node.value : undefined;
+  };
+
+  const writes = planRoutedNumericWrites({
+    sourcePath: rel,
+    delta,
+    readNumber,
+    rulesFor,
+    isPathActive: (relPath) =>
+      isRoutePathActive(relPath, {
+        ownerRoot: readTree,
+        worldRoot,
+        declRoot: rootDecl,
+      }),
+  });
+
+  const prepared: Array<{ relPath: string; written: unknown }> = [];
+  for (const write of writes) {
+    const targetPath = `${pathPrefix}.${write.path}`;
+    const targetAbs = parseAbsPath(targetPath);
+    const targetDecl = resolveRequestDecl(targetAbs, deps, targetPath);
+    const targetRelSegs = root.kind === "world" ? targetAbs.segments : targetAbs.segments.slice(1);
+    const targetRel = dotPathOf(targetRelSegs);
+    const explicit =
+      root.kind === "world" ? worldFieldPolicy(targetRel) : characterFieldPolicy(targetRel);
+    const targetPolicy = policyFor(targetDecl, explicit);
+    assertNotDerived(targetDecl, targetPath);
+    assertWriteAuthority(targetPolicy, channel, targetPath);
+
+    const targetBefore = getByPath(rawTree, targetRel);
+    const targetWritten = computeWriteValue(
+      targetDecl,
+      targetBefore,
+      { path: targetPath, op: "=", value: write.after },
+      targetPath,
+      deps,
+      allowSys,
+      channel,
+    );
+    if (root.kind === "character" && explicit !== undefined) {
+      const semantic = isTerminalInstance(targetWritten) ? targetWritten.value : write.after;
+      validateFrameworkValue(targetRel, semantic);
+    }
+    assertArrayAncestors(
+      rootDecl,
+      rawTree,
+      targetRelSegs,
+      pathPrefix,
+      targetWritten,
+      deps,
+      targetPath,
+    );
+    prepared.push({ relPath: targetRel, written: targetWritten });
+  }
+
+  return prepared.map((item) => writeRaw(item.relPath, item.written));
+}
 
 /** world 域：策略 → 从动 → 值校验 → writeRaw → 整根级联。 */
 function writeWorldRequest(
@@ -451,7 +1017,25 @@ function writeWorldRequest(
   assertNotDerived(decl, request.path);
   assertWriteAuthority(policy, channel, request.path);
   const before = getByPath(world.world, rel);
-  const written = computeWriteValue(decl, before, request, request.path, deps, false);
+  if (deps !== undefined) {
+    const routed = tryRoutedNumericWrite({
+      root: { kind: "world" },
+      rootDecl: deps.template.world,
+      rel,
+      decl,
+      before,
+      request,
+      channel,
+      deps,
+      readTree: world.world,
+      rawTree: world.world,
+      worldRoot: world.world,
+      allowSys: false,
+      writeRaw: (relPath, written) => world.writeRaw(relPath, written),
+    });
+    if (routed !== undefined) return routed;
+  }
+  const written = computeWriteValue(decl, before, request, request.path, deps, false, channel);
   if (deps !== undefined) {
     assertArrayAncestors(deps.template.world, world.world, abs.segments, "world", written, deps, request.path);
   }
@@ -491,20 +1075,73 @@ function writeCharacterRequest(
   if (rel === "initiative" && request.op !== "=") {
     throw new Error(`initiative 只支持整体 = 写入：${request.path}`);
   }
+  if (rel === "pending_invitation" && request.op !== "=") {
+    throw new Error(`pending_invitation 只支持整体 = 写入：${request.path}`);
+  }
 
   const tree = characters.tree(cid);
   const before = getByPath(tree, rel);
+  const progression = deps?.progression ?? null;
+  const isExpOverflowTerminal =
+    progression !== null && progression.expVarsPath === rel && progression.curve !== undefined;
+  if (deps !== undefined && !isExpOverflowTerminal) {
+    const routed = tryRoutedNumericWrite({
+      root: { kind: "character", cid },
+      rootDecl: deps.template.character,
+      rel,
+      decl,
+      before,
+      request,
+      channel,
+      deps,
+      readTree: characterEvalScope(tree, stores.world?.world) as Readonly<Record<string, unknown>>,
+      rawTree: tree,
+      worldRoot: stores.world?.world,
+      allowSys: true,
+      writeRaw: (relPath, written) => characters.writeRaw(cid, relPath, written),
+    });
+    if (routed !== undefined) return routed;
+  }
   let written: unknown;
   if (rel === "initiative" && request.value === null) {
     // initiative 容器恒存在：整体 null = 两个末端清回 null（不是容器缺失）
     const held = isPlainObject(before) ? before : {};
     const leaf = (key: string): TerminalInstance => ({ value: null, tags: existingTags(held[key]) });
     written = { value: leaf("value"), group: leaf("group") };
+  } else if (rel === "pending_invitation" && request.value === null) {
+    // pending_invitation 容器恒存在：整体 null = 清回空态容器
+    const held = isPlainObject(before) ? before : {};
+    const leaf = <K extends keyof typeof EMPTY_PENDING_INVITATION>(
+      key: K,
+    ): TerminalInstance => ({
+      value: EMPTY_PENDING_INVITATION[key] as TerminalInstance["value"],
+      tags: existingTags(held[key]),
+    });
+    written = {
+      kind: leaf("kind"),
+      contact_seq: leaf("contact_seq"),
+      inviter: leaf("inviter"),
+      tool: leaf("tool"),
+      mode: leaf("mode"),
+      public_cids: { value: [...EMPTY_PENDING_INVITATION.public_cids], tags: existingTags(held["public_cids"]) },
+      pre_wake_timer: leaf("pre_wake_timer"),
+      armed: leaf("armed"),
+    };
   } else {
-    written = computeWriteValue(decl, before, request, request.path, deps, true);
+    written = computeWriteValue(decl, before, request, request.path, deps, true, channel);
+  }
+  // 程序写系统沿途容器 = 整体替换该容器：作者挂在其下的扩展字段（level.realm /
+  // location.region / initiative.note 等）原样保留，不因系统末端更新而丢失
+  if (channel === "program" && decl.kind === "container") {
+    written = withAuthorSiblings(before, written);
   }
   if (explicit !== undefined) {
-    const semantic = request.op === "=" ? request.value : isTerminalInstance(written) ? written.value : undefined;
+    const semantic =
+      request.op === "=" && request.value !== null
+        ? request.value
+        : isTerminalInstance(written)
+          ? written.value
+          : containerSemanticOf(written);
     validateFrameworkValue(rel, semantic);
   }
   if (deps !== undefined) {
@@ -519,9 +1156,8 @@ function writeCharacterRequest(
     );
   }
   // 经验末端：等级内相对经验，写入时结算溢出（升级 + 余数结转 + 事件式发点）
-  const progression = deps?.progression ?? null;
-  if (progression !== null && progression.expVarsPath === rel && progression.curve !== undefined) {
-    return applyExpDelta(stores, cid, written, rel, deps!, progression);
+  if (isExpOverflowTerminal) {
+    return applyExpDelta(stores, cid, written, rel, deps!, progression!);
   }
   return [characters.writeRaw(cid, rel, written)];
 }
@@ -562,7 +1198,7 @@ function applyExpDelta(
  * level.current 写入（generic）：数值 =/+=/-= 校验后与账本一次落账。
  * 有进度配置时同批结算事件式发点（`credit = floor(new − max(old, upgraded)) × pointsPerLevel`，
  * 仅在等级增加时加进 bonus）与降级语义（`downgrade=regrant` 且降级 → upgraded 下调）；
- * 无配置 = 只写等级。level 容器整体写（回溯按 before 容器还原），tags 池随级联重算。
+ * 无配置 = 只写等级。level 容器整体写（回溯按 before 容器还原），has_tag 池随级联重算。
  */
 function applyLevelCurrentDelta(
   stores: VarWriteStores,
@@ -620,6 +1256,25 @@ function writeRequests(
     roots.push(root);
   };
   for (const request of requests) {
+    const meta = metaSelectorOf(request.path);
+    if (meta !== undefined) {
+      const metaAbs = parseAbsPath(meta.prefix);
+      if (metaAbs.root === "events" || metaAbs.root === "lores") {
+        throw new Error(`内容根 "${metaAbs.root}" 的结构由代码固定，不走变量写入口：${request.path}`);
+      }
+      if (metaAbs.root === "world") {
+        touch({ kind: "world" });
+        changes.push(...writeWorldMeta(stores, metaAbs, meta.selector, request, channel, deps));
+        continue;
+      }
+      const metaCid = metaAbs.segments[0];
+      if (metaCid === undefined || metaCid.kind !== "key") {
+        throw new Error(`角色路径 "${request.path}" 的 CID 段必须是具体角色键`);
+      }
+      touch({ kind: "character", cid: metaCid.key });
+      changes.push(...writeCharacterMeta(stores, metaAbs, meta.selector, request, channel, deps));
+      continue;
+    }
     const abs = parseAbsPath(request.path);
     if (abs.root === "events" || abs.root === "lores") {
       throw new Error(`内容根 "${abs.root}" 的结构由代码固定，不走变量写入口：${request.path}`);
@@ -665,29 +1320,26 @@ export interface ClockCascadeBinding {
 }
 
 /**
- * 时钟写口（调度专用）：把分钟标量折算为 world.time 整棵容器 `=` 请求，经同一
- * `writeVars` 的 program 通道落账（world.time 策略 + normalize + writeRaw），产出一条
- * `world.time` VarChange；接线后同批追加 world 根级联与声明了 `time.*` 依赖的角色根
- * 级联（时钟未变 = 角色根不重算）。未接线 = 仅框架写（装配前/裸 store 单元测试）。
+ * 时钟写口（调度专用）：把绝对分钟标量经同一 `writeVars` 的 program 通道写到
+ * `world.time.clock`（末端 `=`，保留外壳 tags；策略表 world.time.clock = 仅程序），
+ * 产出该末端 VarChange；写入先触发 world 根级联（重算 world.time.* 派生分叉与
+ * world.calendars[]），随后时钟有变时再级联声明了 `time.*` 依赖的角色根——角色根因此
+ * 看到刚重算完的完整 world.time。未接线 = 仅框架写（装配前/裸 store 单元测试）。
  */
 export function writeWorldClock(
   world: WorldStore,
   to: number,
   binding?: ClockCascadeBinding,
 ): VarChange[] {
-  if (!Number.isFinite(to) || !Number.isInteger(to)) throw new Error(`clock 必须是有限整数分钟: ${to}`);
+  if (!Number.isSafeInteger(to) || to < 0) {
+    throw new Error(`world.time.clock 必须是非负安全整数分钟: ${to}`);
+  }
   const beforeClock = world.clock;
   const time = world.world["time"];
-  if (!isPlainObject(time)) throw new Error("world.time 系统分支缺失（时间锚是必备结构）");
-  const anchor = minutesToWorldTime(to);
-  const next: Record<string, unknown> = { ...time };
-  for (const key of ["y", "m", "d", "h", "min"] as const) {
-    const shell = time[key] as { tags?: unknown } | undefined;
-    next[key] = { value: anchor[key], tags: shell?.tags ?? [] };
-  }
+  if (!isPlainObject(time)) throw new Error("world.time 系统分支缺失（时钟是必备结构）");
   const stores: VarWriteStores = binding === undefined ? { world } : { world, characters: binding.characters };
-  const changes = writeVars(stores, [{ path: "world.time", op: "=", value: next }], "program", binding?.deps);
-  if (changes.length === 0) throw new Error("world.time 写入未产出变更记录");
+  const changes = writeVars(stores, [{ path: "world.time.clock", op: "=", value: to }], "program", binding?.deps);
+  if (changes.length === 0) throw new Error("world.time.clock 写入未产出变更记录");
   if (binding !== undefined && world.clock !== beforeClock) {
     changes.push(...cascadeTimeDependentCharacters(stores, binding.deps));
   }

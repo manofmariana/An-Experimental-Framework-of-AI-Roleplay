@@ -5,23 +5,27 @@
  * NPC LLM + schema 校验），随后统一进入 planActorDecision；编辑重放 = 在 draft 上
  * 反转旧 effects 后用同一规划器生成新 effects（见 gameSession.ts editResult）。
  *
- * 统一处理：working set 追加（言行条目 + 标记派生的系统通知条目）、relations、普通行动
- * acted、动作标记（world.actions 动作定义在该步内结算：目标/可见性/输入/公式/effects/
- * action_used/动作通知，见 actionEffects.ts）、邀请接受/拒绝（confirm/还原 timer；
- * contact 另清频道并按两侧 mode/publicCids 扩 guest；wake 只还原 preWake timer）、markers（gm_request/leave/contact/wake；
- * 游离 confirm 忽略；leave 仅频道持有者可用，否则拒绝该步）。wake 不生成通知、不触发 GM。
- * 处理顺序 = relations → acted/邀请应答 → action → 其它标记。
+ * 规划器最开头是返回侧硬校验（先于任何工作集写入与变量变更）：能力通道门控 + 动态最低
+ * 内容完整性（inner 必填 / dialogue|action 至少其一的开放通道口径），以及对 action 标记
+ * 的可用性预检（存在/可见/所需能力/未 action_used）——玩家输入、NPC 决策、编辑重放
+ * 三条入口因此 100% 过同一道闸。
+ * 统一处理：acted/邀请应答、action 标记结算、其它标记（gm_request/leave/contact/wake，写入
+ * pending_invitation 或立即生效）、relations 与角色根 workingset[] 条目追加。
+ * 游离 confirm 忽略；leave 仅频道持有者可用，否则拒绝该步；wake 不生成通知、不触发 GM。
+ * 处理顺序 = relations → acted/邀请应答 → upgrade → action → 其它标记 → workingset 追加。
  *
  * 规划器只变异传入的 draft（或 live）视图并返回常规 VarChange[]（StepChanges.effects
  * 段）+ 可选动作/升级/唤醒摘要；永不持久化；提交由调用方负责。
  */
-import type { DicePort } from "../ports.js";
+import { rollDice, type DicePort } from "../ports.js";
 import { NO_INITIATIVE_BATCH } from "../scheduler/derive.js";
 import { groupLocation } from "../scheduler/simulator.js";
+import { actorAbilitiesViewOf } from "../truth/actionCatalog.js";
+import { buildWorkingSetItemNode, type WorkingSetContactNotice } from "../truth/charactersStore.js";
 import type { TruthStores } from "../truth/stores.js";
+import { parseSys } from "../truth/sysStore.js";
 import type { VarChange } from "../truth/varChanges.js";
 import { normalizeCid } from "../truth/identity.js";
-import { appendNotices, noticesOfMarkers, type ContactNoticeData } from "../truth/workingSet.js";
 import type {
   ActionMarker,
   ConfirmMarker,
@@ -31,7 +35,14 @@ import type {
   Marker,
   WakeMarker,
 } from "../types.js";
-import { executeActionMarker, type ActionRuntime, type ActionSummary } from "./actionEffects.js";
+import { validateDecisionAbilities, type ActorAbilitiesView } from "../vars/abilities.js";
+import { isActorActionBlockedByStatus } from "../vars/statusEffects.js";
+import {
+  assertActionUsable,
+  executeActionMarker,
+  type ActionRuntime,
+  type ActionSummary,
+} from "./actionEffects.js";
 import { resolveContact, type ResolvedContact } from "./contactEffects.js";
 import {
   appendSkillVars,
@@ -44,8 +55,8 @@ import {
 import type { UpgradeSkillFlowResult } from "./upgradeFlow.js";
 import {
   cleanupChannels,
+  eligibleGuestCids,
   playableCharacters,
-  playerCidOf,
   rederiveGroups,
   setAppearance,
   simCharsOf,
@@ -81,6 +92,10 @@ export interface WakeOutcome {
 export interface ActorDecisionContext {
   cid: string;
   pkg: DecisionPackage;
+  /** 本步 seq（写入 workingset_item.seq 与 pending_invitation.contact_seq；省略 = sys.pipeline.seq + 1）。 */
+  stepSeq?: number;
+  /** 预计算的能力视图（调用方已按当前真相解析时传入；缺省 = 本规划器现解析）。 */
+  abilitiesView?: ActorAbilitiesView;
   /** 邀请应答步携带；普通行动步省略。 */
   invitation?: ActorInvitationContext;
   /** 动作结算依赖（pkg 含 action 标记时必填；由 GameSession 按当前真相现建）。 */
@@ -118,6 +133,9 @@ export function resolveWakeTarget(truth: TruthStores, actor: string, rawTarget: 
   if (target === actor) throw new Error("wake 不能以自己为目标：拒绝该步");
   const targetState = all[target];
   if (targetState === undefined) throw new Error(`wake 目标 @${target} 不存在：拒绝该步`);
+  if (targetState.alive === false) {
+    throw new Error(`wake 目标 @${target} 已死亡，不能被唤醒`);
+  }
   if (targetState.location.name !== actorState.location.name) {
     throw new Error(
       `wake 目标 @${target} 不在同一地点（你在「${actorState.location.name}」，目标在「${targetState.location.name}」）：拒绝该步`,
@@ -156,9 +174,10 @@ function applyMarkers(
   truth: TruthStores,
   cid: string,
   markers: Marker[],
-  rollDice: DicePort,
+  dicePort: DicePort,
   contacts: ReadonlyMap<ContactMarker, ResolvedContact>,
   wakes: ReadonlyMap<WakeMarker, WakeOutcome>,
+  stepSeq: number,
 ): VarChange[] {
   const changes: VarChange[] = [];
   for (const marker of markers) {
@@ -192,7 +211,7 @@ function applyMarkers(
         if (local) {
           // 本地：组归 0 后立即重派生（同地同 timer 回到原组；单人仍为 0），timer/appearance/acted 不变
           changes.push(...truth.characters.setVars(cid, { group: 0 }));
-          changes.push(...rederiveGroups(truth, rollDice));
+          changes.push(...rederiveGroups(truth, dicePort));
         } else {
           // 异地：组归 0 + timer 置 null + 在场位复位（待下一次 GM 统一结算），acted 不变
           changes.push(...truth.characters.setVars(cid, { group: 0, timer: null }));
@@ -215,12 +234,24 @@ function applyMarkers(
             channel_methods: [...resolved.methods],
           }),
         );
+        const mode = marker.mode ?? "private";
+        const publicCids = marker.publicCids ? [...marker.publicCids] : [];
         for (const target of resolved.targets) {
           changes.push(
             ...truth.characters.setVars(target, {
               channel: id,
               channel_role: "principal",
               channel_methods: [...resolved.methods],
+              pending_invitation: {
+                kind: "contact",
+                contact_seq: stepSeq,
+                inviter: cid,
+                tool: marker.tool,
+                mode,
+                public_cids: publicCids,
+                pre_wake_timer: null,
+                armed: false,
+              },
             }),
           );
         }
@@ -230,13 +261,26 @@ function applyMarkers(
       case "confirm":
         break; // 仅在邀请应答步生效（applyInvitationAnswer）
       case "wake": {
-        // 唤醒：目标 timer 归当前时钟（立即到期进入应答），group/频道/acted 全部不动；
-        // 不触发 GM、不生成通知。应答由邀请投影（wake 记录）驱动
+        // 唤醒：目标 timer 归当前时钟并写 armed=true 的 pending_invitation（group/频道/acted 不动；不触发 GM）
         const resolved = wakes.get(marker);
         if (resolved === undefined) {
           throw new Error(`wake 标记缺少解析结果（@${marker.target}）：拒绝该步`);
         }
-        changes.push(...truth.characters.setVars(resolved.target, { timer: truth.world.clock }));
+        changes.push(
+          ...truth.characters.setVars(resolved.target, {
+            timer: truth.world.clock,
+            pending_invitation: {
+              kind: "wake",
+              contact_seq: stepSeq,
+              inviter: cid,
+              tool: "",
+              mode: null,
+              public_cids: [],
+              pre_wake_timer: resolved.preWakeTimer,
+              armed: true,
+            },
+          }),
+        );
         break;
       }
       case "action":
@@ -246,18 +290,21 @@ function applyMarkers(
   return changes;
 }
 
-/** 邀请应答分派：有 confirm 标记 → 接受入组；否则拒绝（contact 还原 timer + 清频道；wake 只还原 timer）。 */
+/** 邀请应答分派：有 confirm 标记 → 接受入组；否则拒绝（contact 还原 timer + 清频道；wake 只还原 timer），并清空应答者 pending_invitation。 */
 function applyInvitationAnswer(
   truth: TruthStores,
   cid: string,
   pkg: DecisionPackage,
   invitation: ActorInvitationContext,
-  rollDice: DicePort,
+  dicePort: DicePort,
 ): VarChange[] {
   const confirm = (pkg.markers ?? []).find((m): m is ConfirmMarker => m.type === "confirm");
-  return confirm === undefined
-    ? applyReject(truth, cid, invitation)
-    : applyConfirm(truth, cid, invitation, confirm, rollDice);
+  const changes =
+    confirm === undefined
+      ? applyReject(truth, cid, invitation)
+      : applyConfirm(truth, cid, invitation, confirm, dicePort);
+  changes.push(...truth.characters.setVars(cid, { pending_invitation: null }));
+  return changes;
 }
 
 /**
@@ -281,29 +328,6 @@ function applyReject(truth: TruthStores, cid: string, invitation: ActorInvitatio
   });
   changes.push(...cleanupChannels(truth));
   return changes;
-}
-
-/** 一侧的 guest 合格集：同组（group=0 单人组无成员）、同地、同时钟、无频道，排除给定 CID。 */
-function eligibleGuestCids(
-  truth: TruthStores,
-  group: number,
-  locationName: string,
-  timer: number | null,
-  excluded: readonly string[],
-): string[] {
-  if (group === 0) return [];
-  return Object.keys(truth.characters.all())
-    .filter((other) => !excluded.includes(other))
-    .filter((other) => {
-      const state = truth.characters.get(other);
-      return (
-        state.group === group &&
-        state.location.name === locationName &&
-        state.timer === timer &&
-        state.channel === null
-      );
-    })
-    .sort();
 }
 
 /**
@@ -348,18 +372,13 @@ function applyConfirm(
   cid: string,
   invitation: ActorInvitationContext,
   confirm: ConfirmMarker,
-  rollDice: DicePort,
+  dicePort: DicePort,
 ): VarChange[] {
-  const contactSeq = invitation.contactSeq;
-  const current = truth.sys.pipeline.current;
-  const steps = [...truth.archive.readAll(), ...(current !== null ? [current] : [])];
-  const contactStep = steps.find((s) => s.seq === contactSeq);
-  if (contactStep === undefined) {
-    console.warn(`confirm 找不到对应 contact 步（seq ${contactSeq}），已忽略`);
+  const inviter = invitation.inviter;
+  if (truth.characters.all()[inviter] === undefined) {
+    console.warn(`confirm 找不到对应邀请者（@${inviter}），已忽略`);
     return [];
   }
-  const inviter =
-    contactStep.kind === "player" ? playerCidOf(truth) : contactStep.kind.slice("character:".length);
   // 捕获被邀请者原始 group/location/timer（改 target group 之前）与两侧合格集；
   // 应答步 setup 已把 timer 置当前时钟，邀请前值取 invitation.preInviteTimer。
   // 非法白名单/缺失频道在任何变异前抛错，整步拒绝。
@@ -412,7 +431,7 @@ function applyConfirm(
     if (inviterInit === null || inviterInit.group !== g) {
       changes.push(
         ...truth.characters.setVars(inviter, {
-          initiative: { value: rollDice(20) + truth.characters.get(inviter).reaction, group: g },
+          initiative: { value: rollDice(dicePort, 20) + truth.characters.get(inviter).reaction, group: g },
         }),
       );
     }
@@ -422,7 +441,7 @@ function applyConfirm(
   let value =
     existing !== null && existing.group === g && existing.value !== null
       ? existing.value
-      : rollDice(20) + truth.characters.get(cid).reaction;
+      : rollDice(dicePort, 20) + truth.characters.get(cid).reaction;
   // 入组位置 ≠ 组位置 → 先攻 -1（远程参与的劣后）
   const gl = groupLocation(simCharsOf(truth), g);
   if (gl !== null && truth.characters.get(cid).location.name !== gl) value -= 1;
@@ -455,7 +474,7 @@ function applyConfirm(
       const guestValue =
         guestInit !== null && guestInit.group === g && guestInit.value !== null
           ? guestInit.value
-          : rollDice(20) + truth.characters.get(guest).reaction;
+          : rollDice(dicePort, 20) + truth.characters.get(guest).reaction;
       const remotePenalty = gl !== null && truth.characters.get(guest).location.name !== gl ? 1 : 0;
       changes.push(
         ...truth.characters.setVars(guest, {
@@ -474,34 +493,44 @@ function applyConfirm(
  * 或邀请应答效应 → action 标记结算 → 其它标记执行。返回 StepChanges.effects 段 + 动作摘要。
  */
 export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext): StepEffects {
-  const changes: VarChange[] = [];
-  if (ctx.pkg.relations?.length) changes.push(...draft.characters.updateRelations(ctx.cid, ctx.pkg.relations));
+  if (draft.characters.get(ctx.cid).alive === false) {
+    throw new Error(`角色 @${ctx.cid} 已死亡，不能执行行动决策`);
+  }
+  if (isActorActionBlockedByStatus(draft.characters.tree(ctx.cid), draft.world.world)) {
+    throw new Error(`角色当前处于行动封锁状态，无法主动行动（@${ctx.cid}）`);
+  }
+  // 返回侧硬校验先于任何工作集写入与变量变更：玩家输入/NPC 决策/编辑重放同一道闸。
+  // 能力通道门控 + 动态最低内容由同一份视图判定；动作标记另做可用性预检
+  //（存在/可见/所需能力/未 action_used），拦截能力违规执行。
+  const abilitiesView =
+    ctx.abilitiesView ?? actorAbilitiesViewOf(draft, ctx.cid, parseSys(draft.sys.saveData()));
+  validateDecisionAbilities(ctx.pkg, abilitiesView);
   const markers = ctx.pkg.markers ?? [];
   const actionMarker = markers.find((marker): marker is ActionMarker => marker.type === "action");
+  if (actionMarker !== undefined) {
+    if (ctx.actionRuntime === undefined) {
+      throw new Error("动作标记缺少结算依赖（actionRuntime）：拒绝该步");
+    }
+    assertActionUsable(draft, ctx.cid, ctx.actionRuntime, actionMarker);
+  }
+  const stepSeq = ctx.stepSeq ?? draft.sys.pipeline.seq + 1;
+  const changes: VarChange[] = [];
+  if (ctx.pkg.relations?.length) changes.push(...draft.characters.updateRelations(ctx.cid, ctx.pkg.relations));
   const upgradeMarker = markers.find((marker) => marker.type === "upgrade");
   const otherMarkers = markers.filter((marker) => marker.type !== "action" && marker.type !== "upgrade");
-  // contact 校验/解析必须先于通知生成：非法联系在此抛错，整步拒绝且不留工作集通知
+  // contact/wake 校验/解析必须先于任何状态写入：非法联系/唤醒在此抛错，整步拒绝
   const resolvedContacts = new Map<ContactMarker, ResolvedContact>();
-  const noticeContacts = new Map<Marker, ContactNoticeData>();
+  let contactNotice: WorkingSetContactNotice | undefined;
   const resolvedWakes = new Map<WakeMarker, WakeOutcome>();
   for (const marker of otherMarkers) {
     if (marker.type === "contact") {
       const resolved = resolveContact(draft, ctx.cid, marker);
       resolvedContacts.set(marker, resolved);
-      noticeContacts.set(marker, { targets: resolved.targets, methods: resolved.methods });
+      contactNotice = { tool: marker.tool, targets: resolved.targets, methods: resolved.methods };
     } else if (marker.type === "wake") {
-      // 唤醒校验同样先于工作集写入：非法唤醒整步拒绝、不留任何条目
       resolvedWakes.set(marker, resolveWakeTarget(draft, ctx.cid, marker.target));
     }
   }
-  // 决策入工作集 + 非动作标记派生的系统通知条目（纯函数镜像；同 type 固定 ID 复用，
-  // 后来者居上）。动作通知由 action 结算追加（id 按 actor 区分）。
-  draft.sys.setPipeline({
-    working_set: appendNotices(
-      [...draft.sys.pipeline.working_set, { cid: ctx.cid, decision: ctx.pkg }],
-      noticesOfMarkers(ctx.cid, otherMarkers, noticeContacts),
-    ),
-  });
   if (ctx.invitation === undefined) changes.push(...draft.characters.setVars(ctx.cid, { acted: true }));
   else changes.push(...applyInvitationAnswer(draft, ctx.cid, ctx.pkg, ctx.invitation, ctx.rollDice));
   // 先加点后动作：升级结算在动作与其它标记之前
@@ -549,7 +578,25 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
     changes.push(...result.changes);
     action = result.action;
   }
-  changes.push(...applyMarkers(draft, ctx.cid, otherMarkers, ctx.rollDice, resolvedContacts, resolvedWakes));
+  // 捕获言行发布时的频道快照（confirm 已入频道；leave 尚未挂断）
+  const wsActorState = draft.characters.get(ctx.cid);
+  changes.push(...applyMarkers(draft, ctx.cid, otherMarkers, ctx.rollDice, resolvedContacts, resolvedWakes, stepSeq));
+  const itemNode = buildWorkingSetItemNode({
+    stepSeq,
+    actorCid: ctx.cid,
+    visibility: ctx.pkg.visibility ?? "B",
+    locationName: wsActorState.location.name,
+    channel: wsActorState.channel,
+    channelMethods: wsActorState.channel_methods,
+    ...(ctx.pkg.dialogue !== undefined ? { dialogue: ctx.pkg.dialogue } : {}),
+    ...(ctx.pkg.action !== undefined ? { action: ctx.pkg.action } : {}),
+    ...(ctx.pkg.inner !== undefined ? { inner: ctx.pkg.inner } : {}),
+    gmRequest: otherMarkers.some((m) => m.type === "gm_request"),
+    leave: otherMarkers.some((m) => m.type === "leave"),
+    ...(contactNotice !== undefined ? { contact: contactNotice } : {}),
+    ...(action?.noticeText !== undefined ? { actionNotice: action.noticeText } : {}),
+  });
+  changes.push(draft.characters.appendWorkingSetItem(ctx.cid, itemNode));
   const wake = [...resolvedWakes.values()];
   return {
     changes,

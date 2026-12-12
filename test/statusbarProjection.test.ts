@@ -112,11 +112,11 @@ describe("buildStatusProjection 拟真模式（逐末端 denied）", () => {
       });
       return project(truth).denied;
     };
-    assert.deepEqual(deniedAt(0), ["characters.C0.name", "world.hp"]);
-    assert.deepEqual(deniedAt(2), ["characters.C0.name", "world.hp"]);
-    assert.deepEqual(deniedAt(3), []);
-    // 全知模式恒空：权重 6 已覆盖全部非空等级组，同一套求值自然零结果
-    assert.deepEqual(deniedAt(6), []);
+    assert.deepEqual(deniedAt(0), ["characters.C0.name", "world.directives.god", "world.directives.writing", "world.hp"]);
+    assert.deepEqual(deniedAt(2), ["characters.C0.name", "world.directives.god", "world.directives.writing", "world.hp"]);
+    assert.deepEqual(deniedAt(3), ["world.directives.god", "world.directives.writing"]);
+    // 权重仅覆盖 1-19 级；world.directives.* 持 20 级系统全知对角色不可见
+    assert.deepEqual(deniedAt(6), ["world.directives.god", "world.directives.writing"]);
   });
 
   it("appearance=false 且非玩家：子树每个末端被 denied（fappear 虚拟挂载）；玩家自身子树自豁免", () => {
@@ -163,6 +163,8 @@ describe("buildStatusProjection 拟真模式（逐末端 denied）", () => {
       // C1 的 cid 类挂载解析为 C1：玩家池只持 C0 → 不可见；C0 自己的同名挂载解析为 C0 → 可见
       "characters.C1.location.level",
       "characters.C1.name",
+      "world.directives.god",
+      "world.directives.writing",
       "world.hp",
     ]);
     // 读取期合并：附加挂载不物化进真相树
@@ -181,7 +183,11 @@ describe("buildStatusProjection 拟真模式（逐末端 denied）", () => {
         C1: character({ cid: "C1" }),
       },
     });
-    assert.deepEqual(project(truth).denied, ["characters.C0.relations[0].name"]);
+    assert.deepEqual(project(truth).denied, [
+      "characters.C0.relations[0].name",
+      "world.directives.god",
+      "world.directives.writing",
+    ]);
   });
 
   it("denied 按绝对路径字典序排序且去重", () => {
@@ -215,13 +221,13 @@ describe("buildStatusProjection 拟真模式（逐末端 denied）", () => {
         isPlayer: true,
         vars: {
           attachtags: { value: attached, tags: [] },
-          tags: buildTagsPool(attached, { cid: "C0", locationName: "灯塔", channel: null }),
+          has_tag: buildTagsPool(attached, { cid: "C0", locationName: "灯塔", channel: null }),
         },
         systemTags: { name: [{ name: "secret", level: 3 }] },
       });
     const deniedOf = (attached: string[]): readonly string[] =>
       project(truthOf({ characters: { C0: player(attached) }, secretCondition: condition })).denied;
-    assert.deepEqual(deniedOf([]), ["characters.C0.name"], "condition 不成立（权重 0 + 无记号）");
-    assert.deepEqual(deniedOf(["条件"]), [], "condition 成立即放行（与等级组无关）");
+    assert.deepEqual(deniedOf([]), ["characters.C0.name", "world.directives.god", "world.directives.writing"], "condition 不成立（权重 0 + 无记号）");
+    assert.deepEqual(deniedOf(["条件"]), ["world.directives.god", "world.directives.writing"], "condition 成立即放行（与等级组无关）");
   });
 });

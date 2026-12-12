@@ -5,13 +5,17 @@
  * 新增变量后无需刷新即可对新路径挂 TAG；删除变量节点时同步修剪 vars-tags 残留子树。
  * 入参在构造时深拷贝一次，调用方对象不被编辑波及。
  *
+ * 编辑历史：每次数据变更前拍完整快照（模板 / TAG 附加 / 视图 / 选中 / 偏移 / 折叠），
+ * 失败操作原子回滚且不入栈；撤销 / 重做在整次编辑内可用，保存只移动干净点而不清栈。
+ *
  * 三视图图谱（buildGraph）：
  * - world / character：根 = 声明树根（作者节点 + 框架系统节点），TAG 附加直挂同名节点；
  * - types：虚拟根「自定义类型库」→ 各类型根 → 类型字段（该视图不挂 TAG）。
  *
  * 节点边框色分类（nodeTone，七类封闭集）：根 / 结构体 / 数组 / 键值字典 / 数值 /
  * 字符串 / 布尔。数组一律归「数组」一类（扁平列表 number_list / string_list /
- * tag_list 与结构化数组同色，元素类型由 arrayElementKind 区分）；字典归「键值字典」
+ * tag_list / tag_content_list / tag_object_list / ability_list 与结构化数组同色，
+ * 元素类型由 arrayElementKind 区分）；字典归「键值字典」
  * （元素类型由 mapElementKind 区分，封闭键表由 mapKeys 承载）；不可判别声明回退
  * 结构体色。每个节点带直观可读的 typeLabel（如 数组<数值> / 字典<resources>）。
  *
@@ -24,7 +28,9 @@
  * 视口变换 zoom 钳在 [0.35, 1.8]；未拿到舞台尺寸时回落到 panX/panY = 48、zoom = 1
  * 的默认视口。
  *
- * 节点编辑（只对作者节点开放，根 / 系统字段 / character 根保留声明除外）：
+ * 节点编辑（只对作者节点开放，根 / 系统核心末端 / 系统沿途路径 / character 根保留
+ * 声明除外）：系统核心末端与系统沿途节点始终完整呈现、只读不隐藏；系统沿途容器/数组
+ * 自身不可删/改名/改型，但开放新增作者子节点（作者模板稀疏物化沿途壳）。
  * - renameNode：world / character 改名联动声明树与 vars-tags 同父子树迁移，types 视图
  *   改类型名（同步改写全部引用）或改类型字段名；偏移量与折叠态随节点 id 前缀迁移；
  * - inspectTypeChange / changeNodeType：改型前给出「子节点 / 从动公式 / TAG 附加」的
@@ -65,16 +71,37 @@ export const NODE_TONE_LABELS = {
 const VIEW_ROOT_LABELS = { world: "世界变量", character: "角色模板", types: "自定义类型库" };
 
 /** character 根保留声明名（服务端模板契约必需，前端一律禁止改名/改型）。 */
-const CHARACTER_RESERVED_NAMES = new Set(["attachtags", "tags"]);
+const CHARACTER_RESERVED_NAMES = new Set(["attachtags", "has_tag"]);
 
 /** 扁平列表 valueType → 数组元素类别（画布上与其他数组统一归「数组」色）。 */
-const LIST_ELEMENT_KINDS = { number_list: "number", string_list: "string", tag_list: "tag" };
+const LIST_ELEMENT_KINDS = {
+  number_list: "number",
+  string_list: "string",
+  tag_list: "tag",
+  tag_content_list: "tag_content",
+  tag_object_list: "tag_object",
+  ability_list: "ability",
+};
 
 /** 数组元素类别 → 可读短名（type 用引用类型名，inline 单独成词）。 */
-const ARRAY_ELEMENT_LABELS = { number: "数值", string: "字符串", tag: "TAG" };
+const ARRAY_ELEMENT_LABELS = {
+  number: "数值",
+  string: "字符串",
+  tag: "TAG",
+  tag_content: "TAG(内容)",
+  tag_object: "TAG(对象)",
+  ability: "行动能力",
+};
 
 /** 元素类别（统一 UI 规格）→ 扁平列表 valueType。 */
-const LIST_VALUE_TYPES = { number: "number_list", string: "string_list", tag: "tag_list" };
+const LIST_VALUE_TYPES = {
+  number: "number_list",
+  string: "string_list",
+  tag: "tag_list",
+  tag_content: "tag_content_list",
+  tag_object: "tag_object_list",
+  ability: "ability_list",
+};
 
 // ---- 排版与视口常量 ---------------------------------------------------------
 
@@ -143,7 +170,17 @@ function formulaLabel(formula) {
   if (formula.sys?.cid === true) parts.push("get_cid()");
   if (formula.sys?.location === true) parts.push("get_location()");
   if (formula.sys?.channel === true) parts.push("get_channel()");
-  return `ƒ ${parts.join(" + ")}`;
+  const base = parts.join(" + ");
+  const bans = Array.isArray(formula.bans) ? formula.bans : [];
+  if (bans.length === 0) return `ƒ ${base}`;
+  return `ƒ ${base === "" ? "" : `${base} \\ `}ban(${bans.join(", ")})`;
+}
+
+/** 数值路由规则数组 → 卡片简览文本（无规则 = ""）。 */
+function routingLabel(routing) {
+  if (!Array.isArray(routing) || routing.length === 0) return "";
+  const targets = routing.map((rule) => `→${rule.target}`).join("，");
+  return `路由(${routing.length}): ${targets}`;
 }
 
 /** 标量 valueType → nodeTone（未知回退结构体色）。 */
@@ -175,11 +212,21 @@ function isElementPath(path) {
   return typeof path === "string" && path.includes("[*]");
 }
 
-/** 单个可见节点是否命中搜索词（名称 / 路径 / 类型标签 / 引用类型 / 预设键 / TAG 名）。 */
+/** 单个可见节点是否命中搜索词（名称 / 路径 / 类型标签 / 引用类型 / 预设键 / 路由目标 / TAG 名）。 */
 function matchesQuery(node, query) {
-  const fields = [node.key, node.label, node.path, node.valueType, node.elementType, node.typeLabel];
+  const fields = [node.key, node.label, node.path, node.valueType, node.elementType, node.typeLabel, node.routingText];
   if (Array.isArray(node.mapKeys)) for (const key of node.mapKeys) fields.push(key);
+  if (Array.isArray(node.routing)) {
+    for (const rule of node.routing) {
+      if (typeof rule?.target === "string") fields.push(rule.target);
+      if (typeof rule?.threshold === "string") fields.push(rule.threshold);
+    }
+  }
   for (const entry of node.tags) {
+    if (typeof entry.name === "string") fields.push(entry.name);
+    if (typeof entry.category === "string") fields.push(entry.category);
+  }
+  for (const entry of node.detags) {
     if (typeof entry.name === "string") fields.push(entry.name);
     if (typeof entry.category === "string") fields.push(entry.category);
   }
@@ -203,12 +250,14 @@ function matchesQuery(node, query) {
  */
 export function createVarCanvasModel({ template, varsTags, framework, storage, storageKey }) {
   if (!isPlainObject(template)) throw new Error("变量模板须为对象");
-  const templateWork = cloneJson(template);
-  const varsTagsWork = isPlainObject(varsTags) ? cloneJson(varsTags) : {};
+  let templateWork = cloneJson(template);
+  let varsTagsWork = isPlainObject(varsTags) ? cloneJson(varsTags) : {};
+  /** 框架声明只读注入：深拷贝一次供每次快照重建子模型复用（空 = 不注入）。 */
+  const frameworkWork = isPlainObject(framework) && Object.keys(framework).length > 0 ? cloneJson(framework) : undefined;
 
   // 两个子模型共享同一份模板工作副本：结构编辑立刻对 TAG 附加可见
-  const declModel = createVarDeclModel({ template: templateWork, framework });
-  const tagsModel = createVarsTagsModel({ template: templateWork, varsTags: varsTagsWork, framework });
+  let declModel = createVarDeclModel({ template: templateWork, framework: frameworkWork });
+  let tagsModel = createVarsTagsModel({ template: templateWork, varsTags: varsTagsWork, framework: frameworkWork });
 
   let store = null;
   try {
@@ -221,11 +270,18 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
   // ---- 页内状态 -------------------------------------------------------------
 
   let view = "world";
-  let showSystem = true;
   let selectedId = `${view}:`;
   let searchQuery = "";
   let dirty = false;
   let lastGraph = null;
+  /** 历史快照上限（含初始快照）。 */
+  const HISTORY_LIMIT = 100;
+  /** 数据快照栈（下标 0 = 初始状态），用于整次编辑内的撤销 / 重做。 */
+  let history = [];
+  let historyIndex = 0;
+  /** 最近一次保存对应的快照下标（-1 = 保存点已不在栈中）。 */
+  let savedIndex = 0;
+  let historyRev = 0;
   /** view → 折叠节点 id 集合。 */
   const collapsedByView = new Map();
   /** view → (nodeId → {dx, dy}) 自由拖动偏移。 */
@@ -316,9 +372,109 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
     }
   }
 
-  function markDirty() {
-    dirty = true;
+  // ---- 历史快照（整次编辑内撤销 / 重做） -------------------------------------
+
+  /** 偏移量快照：view → nodeId → {dx, dy}（普通对象，便于深拷贝与恢复）。 */
+  function snapshotOffsets() {
+    const out = {};
+    for (const [viewId, map] of offsetsByView) {
+      const rows = {};
+      for (const [id, off] of map) rows[id] = { dx: off.dx, dy: off.dy };
+      out[viewId] = rows;
+    }
+    return out;
   }
+
+  /** 折叠态快照：view → 折叠节点 id 数组。 */
+  function snapshotCollapsed() {
+    const out = {};
+    for (const [viewId, set] of collapsedByView) out[viewId] = [...set];
+    return out;
+  }
+
+  /** 拍当前完整快照：模板 / TAG 附加深拷贝，视图、选中、偏移与折叠态一并记录。 */
+  function takeSnapshot() {
+    return {
+      template: cloneJson(templateWork),
+      varsTags: cloneJson(varsTagsWork),
+      view,
+      selectedId,
+      offsets: snapshotOffsets(),
+      collapsed: snapshotCollapsed(),
+    };
+  }
+
+  /** 原地恢复到某份快照：重建两个子模型与工作副本，恢复视图 / 选中 / 偏移 / 折叠。 */
+  function restoreSnapshot(snap) {
+    templateWork = cloneJson(snap.template) ?? {};
+    varsTagsWork = cloneJson(snap.varsTags) ?? {};
+    declModel = createVarDeclModel({ template: templateWork, framework: frameworkWork });
+    tagsModel = createVarsTagsModel({ template: templateWork, varsTags: varsTagsWork, framework: frameworkWork });
+    view = snap.view;
+    selectedId = snap.selectedId;
+    offsetsByView.clear();
+    for (const [viewId, rows] of Object.entries(snap.offsets ?? {})) {
+      const map = new Map();
+      if (isPlainObject(rows)) {
+        for (const [id, off] of Object.entries(rows)) {
+          if (!isPlainObject(off)) continue;
+          map.set(id, { dx: finiteOr(off.dx, 0), dy: finiteOr(off.dy, 0) });
+        }
+      }
+      offsetsByView.set(viewId, map);
+    }
+    collapsedByView.clear();
+    for (const [viewId, ids] of Object.entries(snap.collapsed ?? {})) {
+      const set = new Set();
+      if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string") set.add(id);
+      collapsedByView.set(viewId, set);
+    }
+    writeStoredOffsets();
+    lastGraph = null;
+  }
+
+  /** 变更后入栈：截断重做分支、维护保存点下标与上限，并重算脏态。 */
+  function commitSnapshot(snap) {
+    history.length = historyIndex + 1;
+    if (savedIndex > historyIndex) savedIndex = -1;
+    history.push(snap);
+    while (history.length > HISTORY_LIMIT) {
+      history.shift();
+      savedIndex = savedIndex - 1;
+      if (savedIndex < 0) savedIndex = -1;
+    }
+    historyIndex = history.length - 1;
+    historyRev += 1;
+    dirty = historyIndex !== savedIndex;
+  }
+
+  /**
+   * 统一事务助手：执行前拍快照；失败原子回滚到执行前状态且不入栈；成功且数据确
+   * 有变化才入栈（如改名同名直接返回不产生历史步），随后通知订阅者重绘。
+   */
+  function transact(action) {
+    const before = takeSnapshot();
+    let result;
+    try {
+      result = action();
+    } catch (err) {
+      restoreSnapshot(before);
+      dirty = historyIndex !== savedIndex;
+      throw err;
+    }
+    const after = takeSnapshot();
+    const changed =
+      JSON.stringify(after.template) !== JSON.stringify(before.template) ||
+      JSON.stringify(after.varsTags) !== JSON.stringify(before.varsTags);
+    if (!changed) return result;
+    commitSnapshot(after);
+    lastGraph = null;
+    notify();
+    return result;
+  }
+
+  // 初始快照：撤销回到这里即回到进入页面时的结构，脏态随之归零
+  history = [takeSnapshot()];
 
   // ---- 节点构造 -------------------------------------------------------------
 
@@ -336,6 +492,10 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
       typeLabel: "结构体",
       parentId: null,
       system: false,
+      /** 系统核心末端（框架树上的末端；只读锁）。 */
+      systemTerminal: false,
+      /** 系统沿途容器/数组（自身不可删/改名/改型，可新增作者子节点）。 */
+      systemPath: false,
       root: null,
       typeName: null,
       valueType: null,
@@ -362,7 +522,10 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
       derived: false,
       formula: null,
       formulaText: "",
+      routing: [],
+      routingText: "",
       tags: [],
+      detags: [],
       hasLegacyChildren: false,
       canDelete: false,
       canAddChild: false,
@@ -404,14 +567,17 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
     return "未识别";
   }
 
-  /** 收尾：类型标签与高度估算（公式简览 / 分类与容量行 / TAG 胶囊行 / 字典预设键预览行各占一行高）。 */
+  /** 收尾：类型标签与高度估算（公式简览 / 路由简览 / 分类与容量行 / TAG 胶囊行 / 字典预设键预览行各占一行高）。 */
   function finishNode(node) {
     node.formulaText = node.formula !== null ? formulaLabel(node.formula) : "";
+    node.routingText = Array.isArray(node.routing) && node.routing.length > 0 ? routingLabel(node.routing) : "";
     node.typeLabel = labelOfNode(node);
     node.height =
       NODE_HEIGHT_BASE +
       (node.formulaText !== "" ? NODE_HEIGHT_FORMULA : 0) +
+      (node.routingText !== "" ? NODE_HEIGHT_FORMULA : 0) +
       (node.tags.length > 0 ? NODE_HEIGHT_TAGS : 0) +
+      (node.detags.length > 0 ? NODE_HEIGHT_TAGS : 0) +
       (Array.isArray(node.mapKeys) && node.mapKeys.length > 0 ? NODE_HEIGHT_MAP_KEYS : 0) +
       (node.arrayCategory === true || node.arrayMaxItems !== null ? NODE_HEIGHT_FORMULA : 0);
     node.width = NODE_WIDTH;
@@ -421,7 +587,7 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
 
   /** TAG 附加视图 → path → 附加节点索引（含根节点自身条目单列）。 */
   function tagsIndexOf(viewId) {
-    if (viewId !== "world" && viewId !== "character") return { index: new Map(), rootEntries: [] };
+    if (viewId !== "world" && viewId !== "character") return { index: new Map(), rootEntries: [], rootDetags: [] };
     const tagsView = tagsModel.buildRootView(viewId);
     const index = new Map();
     const visit = (node) => {
@@ -429,20 +595,28 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
       if (Array.isArray(node?.children)) for (const child of node.children) visit(child);
     };
     for (const child of tagsView.children) visit(child);
-    return { index, rootEntries: Array.isArray(tagsView.rootEntries) ? tagsView.rootEntries : [] };
+    return {
+      index,
+      rootEntries: Array.isArray(tagsView.rootEntries) ? tagsView.rootEntries : [],
+      rootDetags: Array.isArray(tagsView.rootDetags) ? tagsView.rootDetags : [],
+    };
   }
 
   /** 声明树视图节点 → 画布节点（world / character；TAG 附加直挂同名节点）。 */
   function declCanvasNode(viewId, declNode, parentId, depth, tagsIndex) {
     const path = typeof declNode.path === "string" ? declNode.path : "";
-    const inElement = isElementPath(path);
     const tagNode = tagsIndex.get(path) ?? null;
     const tags = tagNode !== null && Array.isArray(tagNode.entries) ? tagNode.entries.map((entry) => ({ ...entry })) : [];
+    const detags = tagNode !== null && Array.isArray(tagNode.detags) ? tagNode.detags.map((entry) => ({ ...entry })) : [];
     const hasLegacyChildren = tagNode !== null && tagNode.hasLegacyChildren === true;
-    const system = declNode.system === true;
+    // systemTerminal = 系统核心末端（只读锁）；systemPath = 系统沿途容器/数组（可扩展）
+    const systemTerminal = declNode.systemTerminal === true;
+    const systemPath = declNode.systemPath === true;
+    const system = systemTerminal;
+    const locked = systemTerminal || systemPath;
     const key = typeof declNode.key === "string" ? declNode.key : path;
-    // 系统字段、character 根保留声明一律禁改名/改型（作者节点与内联元素字段开放）
-    const editable = !system && !(viewId === "character" && depth === 1 && CHARACTER_RESERVED_NAMES.has(key));
+    // 系统末端、系统沿途路径、character 根保留声明一律禁改名/改型（作者节点与内联元素字段开放）
+    const editable = !locked && !(viewId === "character" && depth === 1 && CHARACTER_RESERVED_NAMES.has(key));
     const common = {
       id: `${viewId}:${path}`,
       view: viewId,
@@ -452,11 +626,14 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
       depth,
       parentId,
       system,
+      systemTerminal,
+      systemPath,
       root: viewId,
       tags,
+      detags,
       hasLegacyChildren,
       required: declNode.required === true,
-      canAttachTags: !inElement,
+      canAttachTags: true,
       canRename: editable,
       canChangeType: editable,
     };
@@ -474,7 +651,8 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
             arrayElementKind: listKind,
             derived: declNode.derived === true,
             formula: declNode.formula ?? null,
-            canDelete: declNode.canDelete === true,
+            routing: Array.isArray(declNode.routing) ? declNode.routing.map((rule) => ({ ...rule })) : [],
+            canDelete: declNode.canDelete === true && !locked,
           }),
         );
       }
@@ -491,11 +669,11 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
             arrayCategory: declNode.category === true,
             arrayMaxItems: typeof declNode.maxItems === "number" ? declNode.maxItems : null,
             arrayOverflow: typeof declNode.overflow === "string" ? declNode.overflow : null,
-            canEditArrayOptions: !system,
-            canToggleArrayCategory: !system && !inElement,
+            canEditArrayOptions: !locked,
+            canToggleArrayCategory: !locked && !isElementPath(path),
             jumpType: elementType,
-            canDelete: declNode.canDelete === true,
-            canAddChild: inline && !system,
+            canDelete: declNode.canDelete === true && !locked,
+            canAddChild: inline && !systemTerminal,
             addPath: inline ? `${path}[*]` : null,
           }),
         );
@@ -512,8 +690,8 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
             mapElementKind: inline ? "inline" : "type",
             mapKeys: Array.isArray(declNode.keys) && declNode.keys.length > 0 ? [...declNode.keys] : null,
             jumpType: elementType,
-            canDelete: declNode.canDelete === true,
-            canAddChild: inline && !system,
+            canDelete: declNode.canDelete === true && !locked,
+            canAddChild: inline && !systemTerminal,
             addPath: inline ? `${path}[*]` : null,
           }),
         );
@@ -524,8 +702,8 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
             ...common,
             kind: "declContainer",
             nodeTone: "container",
-            canDelete: declNode.canDelete === true,
-            canAddChild: !system,
+            canDelete: declNode.canDelete === true && !locked,
+            canAddChild: !systemTerminal,
             addPath: path,
           }),
         );
@@ -544,7 +722,7 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
 
   /** world / character 视图：根节点 + 作者/框架声明子树。 */
   function buildRootTree(viewId) {
-    const { index, rootEntries } = tagsIndexOf(viewId);
+    const { index, rootEntries, rootDetags } = tagsIndexOf(viewId);
     const root = finishNode(
       makeNode({
         id: `${viewId}:`,
@@ -557,6 +735,7 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
         nodeTone: "root",
         root: viewId,
         tags: rootEntries.map((entry) => ({ ...entry })),
+        detags: rootDetags.map((entry) => ({ ...entry })),
         canAddChild: true,
         canAttachTags: true,
         addPath: "",
@@ -605,6 +784,7 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
           arrayElementKind: listKind,
           derived: declNode.derived === true,
           formula: declNode.formula ?? null,
+          routing: Array.isArray(declNode.routing) ? declNode.routing.map((rule) => ({ ...rule })) : [],
         }),
       );
     }
@@ -738,13 +918,12 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
     return nodeMap;
   }
 
-  /** 可见性：折叠隐藏后代、系统字段开关过滤框架节点（根节点恒可见）。 */
+  /** 可见性：折叠隐藏后代；系统末端与系统沿途节点始终显示（不提供隐藏开关）。 */
   function markVisible(node, ancestorHidden, collapsed) {
     node.collapsed = collapsed.has(node.id);
-    const selfVisible = node.system !== true || showSystem === true;
-    node.visible = !ancestorHidden && selfVisible;
+    node.visible = !ancestorHidden;
     node.hiddenDescendantCount = node.collapsed && node.visible ? node.descendantCount : 0;
-    const childHidden = ancestorHidden || !selfVisible || node.collapsed;
+    const childHidden = ancestorHidden || node.collapsed;
     for (const child of node.children) markVisible(child, childHidden, collapsed);
   }
 
@@ -869,7 +1048,7 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
 
     const graph = {
       view: activeView,
-      showSystem,
+      showSystem: true,
       nodes: visible,
       nodeMap,
       edges,
@@ -878,6 +1057,9 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
       matchIds,
       selectedId,
       dirty,
+      canUndo: historyIndex > 0,
+      canRedo: historyIndex < history.length - 1,
+      historyRev,
     };
     lastGraph = graph;
     return graph;
@@ -899,10 +1081,11 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
   /**
    * 统一新增/改型规格 → 声明模型 AddSpec。
    * 统一 UI 规格：{kind:"terminal", valueType} / {kind:"struct"} /
-   * {kind:"array", elementKind:"number"|"string"|"tag"|"type"|"inline", typeName?} /
+   * {kind:"array", elementKind:"number"|"string"|"tag"|"tag_content"|"tag_object"|"type"|"inline", typeName?} /
    * {kind:"map", elementKind:"type"|"inline", typeName?, keys?}；
-   * 同时直接兼容底层 AddSpec（number_list / string_list / tag_list / array / arrayInline /
-   * map / mapInline）。数组元素类别 number|string|tag 落到对应扁平列表 valueType。
+   * 同时直接兼容底层 AddSpec（number_list / string_list / tag_list / tag_content_list /
+   * tag_object_list / array / arrayInline / map / mapInline）。数组元素类别落到对应扁平
+   * 列表 valueType（tag_content = 内容侧带等级列表，tag_object = 对象侧纯名列表）。
    */
   function toAddSpec(spec) {
     if (!isPlainObject(spec)) throw new Error("新增规格须为对象");
@@ -960,15 +1143,18 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
     writeStoredOffsets();
   }
 
-  /** 该路径自身与全部子路径上已挂载的 TAG 条目数（仅 world / character 视图有附加）。 */
+  /** 该路径自身与全部子路径上已挂载的 TAG 条目数（正向与负向合并计数；仅 world / character 视图有附加）。 */
   function tagEntryCountUnder(viewId, path) {
     const counts = { self: 0, subtree: 0 };
     if (viewId !== "world" && viewId !== "character") return counts;
     const { index } = tagsIndexOf(viewId);
     for (const [p, tagNode] of index) {
-      if (!Array.isArray(tagNode.entries) || tagNode.entries.length === 0) continue;
-      if (p === path) counts.self += tagNode.entries.length;
-      else if (path === "" || p.startsWith(`${path}.`) || p.startsWith(`${path}[`)) counts.subtree += tagNode.entries.length;
+      const total =
+        (Array.isArray(tagNode.entries) ? tagNode.entries.length : 0) +
+        (Array.isArray(tagNode.detags) ? tagNode.detags.length : 0);
+      if (total === 0) continue;
+      if (p === path) counts.self += total;
+      else if (path === "" || p.startsWith(`${path}.`) || p.startsWith(`${path}[`)) counts.subtree += total;
     }
     return counts;
   }
@@ -1048,10 +1234,41 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
       return dirty;
     },
 
-    /** 保存成功后清脏态。 */
+    /** 保存成功后标记干净点：保留历史栈，撤销离开保存点会自动重新标脏。 */
     markClean() {
+      savedIndex = historyIndex;
       dirty = false;
       if (lastGraph !== null) lastGraph.dirty = false;
+    },
+
+    /** 撤销一步（无历史可退返回 false，且不触发重绘）。 */
+    undo() {
+      if (historyIndex <= 0) return false;
+      historyIndex -= 1;
+      restoreSnapshot(history[historyIndex]);
+      historyRev += 1;
+      dirty = historyIndex !== savedIndex;
+      notify();
+      return true;
+    },
+
+    /** 重做一步（无重做分支返回 false，且不触发重绘）。 */
+    redo() {
+      if (historyIndex >= history.length - 1) return false;
+      historyIndex += 1;
+      restoreSnapshot(history[historyIndex]);
+      historyRev += 1;
+      dirty = historyIndex !== savedIndex;
+      notify();
+      return true;
+    },
+
+    canUndo() {
+      return historyIndex > 0;
+    },
+
+    canRedo() {
+      return historyIndex < history.length - 1;
     },
 
     /** 保存载荷：声明模板工作副本本体。 */
@@ -1080,26 +1297,25 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
      * 选中新节点并标脏。返回新节点 id。
      */
     addChild(parentNodeId, spec) {
-      const graph = currentGraph();
-      const node = requireNode(graph, parentNodeId);
-      if (!node.canAddChild || node.addPath === null) {
-        throw new Error(`节点 "${node.label || node.key}" 不支持新增子节点`);
-      }
-      const normalized = toAddSpec(spec);
-      const viewId = node.view;
-      if (viewId === "types") {
-        declModel.addTypeField(node.typeName, node.addPath, normalized);
-      } else {
-        declModel.addDecl(viewId, node.addPath, normalized);
-      }
-      const newPath = node.addPath === "" ? normalized.name : `${node.addPath}.${normalized.name}`;
-      const newId = viewId === "types" ? `types:${node.typeName}:${newPath}` : `${viewId}:${newPath}`;
-      collapsedSet(viewId).delete(parentNodeId); // 展开父节点露出新子节点
-      markDirty();
-      selectedId = newId;
-      lastGraph = null;
-      notify();
-      return newId;
+      return transact(() => {
+        const graph = currentGraph();
+        const node = requireNode(graph, parentNodeId);
+        if (!node.canAddChild || node.addPath === null) {
+          throw new Error(`节点 "${node.label || node.key}" 不支持新增子节点`);
+        }
+        const normalized = toAddSpec(spec);
+        const viewId = node.view;
+        if (viewId === "types") {
+          declModel.addTypeField(node.typeName, node.addPath, normalized);
+        } else {
+          declModel.addDecl(viewId, node.addPath, normalized);
+        }
+        const newPath = node.addPath === "" ? normalized.name : `${node.addPath}.${normalized.name}`;
+        const newId = viewId === "types" ? `types:${node.typeName}:${newPath}` : `${viewId}:${newPath}`;
+        collapsedSet(viewId).delete(parentNodeId); // 展开父节点露出新子节点
+        selectedId = newId;
+        return newId;
+      });
     },
 
     /**
@@ -1107,22 +1323,21 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
      * 或类型字段。成功后选中父节点并标脏。
      */
     deleteNode(nodeId) {
-      const graph = currentGraph();
-      const node = requireNode(graph, nodeId);
-      if (!node.canDelete) throw new Error(`节点 "${node.label || node.key}" 不可删除`);
-      const parentId = node.parentId;
-      if (node.view === "types") {
-        if (node.kind === "typeRoot") declModel.deleteType(node.typeName ?? node.key);
-        else declModel.removeTypeField(node.typeName, node.path);
-      } else {
-        declModel.deleteDecl(node.view, node.path);
-        // 声明删掉后附加树里同路径的条目已无对拍对象：一并修剪，避免残留
-        tagsModel.removeSubtree(node.view, node.path);
-      }
-      markDirty();
-      selectedId = parentId ?? `${node.view}:`;
-      lastGraph = null;
-      notify();
+      return transact(() => {
+        const graph = currentGraph();
+        const node = requireNode(graph, nodeId);
+        if (!node.canDelete) throw new Error(`节点 "${node.label || node.key}" 不可删除`);
+        const parentId = node.parentId;
+        if (node.view === "types") {
+          if (node.kind === "typeRoot") declModel.deleteType(node.typeName ?? node.key);
+          else declModel.removeTypeField(node.typeName, node.path);
+        } else {
+          declModel.deleteDecl(node.view, node.path);
+          // 声明删掉后附加树里同路径的条目已无对拍对象：一并修剪，避免残留
+          tagsModel.removeSubtree(node.view, node.path);
+        }
+        selectedId = parentId ?? `${node.view}:`;
+      });
     },
 
     /**
@@ -1131,38 +1346,37 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
      * 根节点、系统字段、character 根保留声明一律拒绝。
      */
     renameNode(nodeId, newKey) {
-      const graph = currentGraph();
-      const node = requireNode(graph, nodeId);
-      if (!node.canRename) throw new Error(`节点 "${node.label || node.key}" 不可重命名`);
-      const key = typeof newKey === "string" ? newKey.trim() : "";
-      if (key === "") throw new Error("节点名称不能为空");
-      if (key === node.key) return nodeId; // 同名 = 无改动
-      const viewId = node.view;
-      let nextId;
-      if (viewId === "types") {
-        if (node.kind === "typeRoot") {
-          const oldName = node.typeName ?? node.key;
-          const nextName = declModel.renameType(oldName, key);
-          nextId = `types:${nextName}`;
-          migrateNodeIds(viewId, (id) => remapIdPrefix(id, `types:${oldName}`, nextId));
+      return transact(() => {
+        const graph = currentGraph();
+        const node = requireNode(graph, nodeId);
+        if (!node.canRename) throw new Error(`节点 "${node.label || node.key}" 不可重命名`);
+        const key = typeof newKey === "string" ? newKey.trim() : "";
+        if (key === "") throw new Error("节点名称不能为空");
+        if (key === node.key) return nodeId; // 同名 = 无改动
+        const viewId = node.view;
+        let nextId;
+        if (viewId === "types") {
+          if (node.kind === "typeRoot") {
+            const oldName = node.typeName ?? node.key;
+            const nextName = declModel.renameType(oldName, key);
+            nextId = `types:${nextName}`;
+            migrateNodeIds(viewId, (id) => remapIdPrefix(id, `types:${oldName}`, nextId));
+          } else {
+            const nextPath = declModel.renameTypeField(node.typeName, node.path, key);
+            const oldId = `types:${node.typeName}:${node.path}`;
+            nextId = `types:${node.typeName}:${nextPath}`;
+            migrateNodeIds(viewId, (id) => remapIdPrefix(id, oldId, nextId));
+          }
         } else {
-          const nextPath = declModel.renameTypeField(node.typeName, node.path, key);
-          const oldId = `types:${node.typeName}:${node.path}`;
-          nextId = `types:${node.typeName}:${nextPath}`;
+          const oldId = `${viewId}:${node.path}`;
+          const nextPath = declModel.renameDecl(viewId, node.path, key);
+          tagsModel.renameSubtree(viewId, node.path, key);
+          nextId = `${viewId}:${nextPath}`;
           migrateNodeIds(viewId, (id) => remapIdPrefix(id, oldId, nextId));
         }
-      } else {
-        const oldId = `${viewId}:${node.path}`;
-        const nextPath = declModel.renameDecl(viewId, node.path, key);
-        tagsModel.renameSubtree(viewId, node.path, key);
-        nextId = `${viewId}:${nextPath}`;
-        migrateNodeIds(viewId, (id) => remapIdPrefix(id, oldId, nextId));
-      }
-      markDirty();
-      selectedId = nextId;
-      lastGraph = null;
-      notify();
-      return nextId;
+        selectedId = nextId;
+        return nextId;
+      });
     },
 
     /**
@@ -1172,30 +1386,33 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
     inspectTypeChange(nodeId) {
       const graph = currentGraph();
       const node = requireNode(graph, nodeId);
-      let report = { hasChildren: false, hasFormula: false, childCount: 0 };
+      let report = { hasChildren: false, hasFormula: false, hasRouting: false, childCount: 0 };
       try {
         report =
           node.view === "types"
             ? declModel.inspectTypeFieldDestructiveChange(node.typeName, node.path)
             : declModel.inspectDestructiveChange(node.view, node.path);
       } catch {
-        report = { hasChildren: false, hasFormula: false, childCount: 0 };
+        report = { hasChildren: false, hasFormula: false, hasRouting: false, childCount: 0 };
       }
       const childCount = Number.isInteger(report.childCount) && report.childCount > 0 ? report.childCount : 0;
       const hasChildren = report.hasChildren === true || childCount > 0;
       const hasFormula = report.hasFormula === true;
+      const hasRouting = report.hasRouting === true;
       const tagCounts = tagEntryCountUnder(node.view, node.path);
       const hasSubtreeTags = tagCounts.self + tagCounts.subtree > 0;
       const parts = [];
       if (childCount > 0) parts.push(`${childCount} 个子节点`);
       if (hasFormula) parts.push("从动公式");
+      if (hasRouting) parts.push("数值路由");
       if (tagCounts.subtree > 0) parts.push("下级 TAG 附加");
       else if (tagCounts.self > 0) parts.push("本节点 TAG 附加");
-      const destructive = hasChildren || hasFormula || hasSubtreeTags;
+      const destructive = hasChildren || hasFormula || hasRouting || hasSubtreeTags;
       return {
         destructive,
         hasChildren,
         hasFormula,
+        hasRouting,
         hasSubtreeTags,
         childCount,
         summary: destructive ? `修改类型将清空：${parts.join("、")}` : "修改类型不会清空现有内容",
@@ -1208,37 +1425,39 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
      * 改型后把节点自身的条目按新形态回挂——避免保存时服务端对拍 400。
      */
     changeNodeType(nodeId, spec) {
-      const graph = currentGraph();
-      const node = requireNode(graph, nodeId);
-      if (!node.canChangeType) throw new Error(`节点 "${node.label || node.key}" 不可修改类型`);
-      const addSpec = toAddSpec(spec);
-      delete addSpec.name;
-      if (node.view === "types") {
-        declModel.changeTypeFieldType(node.typeName, node.path, addSpec);
-      } else {
-        const selfEntries = node.tags.map((entry) => ({ ...entry }));
-        const counts = tagEntryCountUnder(node.view, node.path);
-        const mustReset =
-          selfEntries.length + counts.subtree > 0 || node.hasLegacyChildren === true || isArrayOrMapKind(node.kind);
-        if (mustReset) tagsModel.removeSubtree(node.view, node.path);
-        declModel.changeDeclType(node.view, node.path, addSpec);
-        if (mustReset && selfEntries.length > 0) tagsModel.setNodeTags(node.view, node.path, selfEntries);
-      }
-      markDirty();
-      lastGraph = null;
-      notify();
+      return transact(() => {
+        const graph = currentGraph();
+        const node = requireNode(graph, nodeId);
+        if (!node.canChangeType) throw new Error(`节点 "${node.label || node.key}" 不可修改类型`);
+        const addSpec = toAddSpec(spec);
+        delete addSpec.name;
+        if (node.view === "types") {
+          declModel.changeTypeFieldType(node.typeName, node.path, addSpec);
+        } else {
+          const selfEntries = node.tags.map((entry) => ({ ...entry }));
+          const selfDetags = node.detags.map((entry) => ({ ...entry }));
+          const counts = tagEntryCountUnder(node.view, node.path);
+          const mustReset =
+            selfEntries.length + selfDetags.length + counts.subtree > 0 ||
+            node.hasLegacyChildren === true ||
+            isArrayOrMapKind(node.kind);
+          if (mustReset) tagsModel.removeSubtree(node.view, node.path);
+          declModel.changeDeclType(node.view, node.path, addSpec);
+          if (mustReset && selfEntries.length > 0) tagsModel.setNodeTags(node.view, node.path, selfEntries);
+          if (mustReset && selfDetags.length > 0) tagsModel.setNodeDetags(node.view, node.path, selfDetags);
+        }
+      });
     },
 
     /** 编辑字典封闭键表（null / 空数组 = 转开放动态任意键）。 */
     updateMapKeys(nodeId, keys) {
-      const graph = currentGraph();
-      const node = requireNode(graph, nodeId);
-      if (node.mapElementKind === null) throw new Error(`节点 "${node.label || node.key}" 不是键值字典`);
-      if (node.view === "types") declModel.updateTypeMapKeys(node.typeName, node.path, keys);
-      else declModel.updateMapKeys(node.view, node.path, keys);
-      markDirty();
-      lastGraph = null;
-      notify();
+      return transact(() => {
+        const graph = currentGraph();
+        const node = requireNode(graph, nodeId);
+        if (node.mapElementKind === null) throw new Error(`节点 "${node.label || node.key}" 不是键值字典`);
+        if (node.view === "types") declModel.updateTypeMapKeys(node.typeName, node.path, keys);
+        else declModel.updateMapKeys(node.view, node.path, keys);
+      });
     },
 
     /**
@@ -1246,65 +1465,83 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
      * category / maxItems / overflow；maxItems 与 overflow 成对）。类型内只开放容量。
      */
     setArrayOptions(nodeId, opts) {
-      const graph = currentGraph();
-      const node = requireNode(graph, nodeId);
-      if (!node.canEditArrayOptions) {
-        throw new Error(`节点 "${node.label || node.key}" 不是可配置分类与容量的结构化数组`);
-      }
-      if (node.view === "types") declModel.setTypeFieldArrayOptions(node.typeName, node.path, opts);
-      else declModel.setArrayOptions(node.root ?? node.view, node.path, opts);
-      markDirty();
-      lastGraph = null;
-      notify();
+      return transact(() => {
+        const graph = currentGraph();
+        const node = requireNode(graph, nodeId);
+        if (!node.canEditArrayOptions) {
+          throw new Error(`节点 "${node.label || node.key}" 不是可配置分类与容量的结构化数组`);
+        }
+        if (node.view === "types") declModel.setTypeFieldArrayOptions(node.typeName, node.path, opts);
+        else declModel.setArrayOptions(node.root ?? node.view, node.path, opts);
+      });
     },
 
     /** 新建类型（命名 + 空结构体）。 */
     addType(name) {
-      declModel.addType(name);
-      markDirty();
-      lastGraph = null;
-      notify();
+      return transact(() => {
+        declModel.addType(name);
+      });
     },
 
     /** 删除类型（被引用时声明模型拒删）。 */
     deleteType(typeName) {
-      declModel.deleteType(typeName);
-      markDirty();
-      lastGraph = null;
-      notify();
+      return transact(() => {
+        declModel.deleteType(typeName);
+      });
     },
 
     /** 末端公式编辑/清空（formula = null 清空）；只接受作者末端与类型末端字段。 */
     setFormula(nodeId, formula) {
-      const graph = currentGraph();
-      const node = requireNode(graph, nodeId);
-      if (node.kind === "declTerminal") {
-        declModel.setDeclFormula(node.root ?? node.view, node.path, formula);
-      } else if (node.kind === "typeDeclTerminal") {
-        declModel.setTypeDeclFormula(node.typeName, node.path, formula);
-      } else {
-        throw new Error(`节点 "${node.label || node.key}" 不是可挂公式的末端`);
-      }
-      markDirty();
-      lastGraph = null;
-      notify();
+      return transact(() => {
+        const graph = currentGraph();
+        const node = requireNode(graph, nodeId);
+        if (node.kind === "declTerminal") {
+          declModel.setDeclFormula(node.root ?? node.view, node.path, formula);
+        } else if (node.kind === "typeDeclTerminal") {
+          declModel.setTypeDeclFormula(node.typeName, node.path, formula);
+        } else {
+          throw new Error(`节点 "${node.label || node.key}" 不是可挂公式的末端`);
+        }
+      });
+    },
+
+    /** 可写 number 末端数值路由编辑/清空（rules = [] 清空）；只接受非系统、无 formula 的 number 末端。 */
+    setRouting(nodeId, rules) {
+      return transact(() => {
+        const graph = currentGraph();
+        const node = requireNode(graph, nodeId);
+        if (node.kind === "declTerminal") {
+          declModel.setDeclRouting(node.root ?? node.view, node.path, rules);
+        } else if (node.kind === "typeDeclTerminal") {
+          declModel.setTypeFieldRouting(node.typeName, node.path, rules);
+        } else {
+          throw new Error(`节点 "${node.label || node.key}" 不是可配置数值路由的末端`);
+        }
+      });
     },
 
     /** TAG 附加条目整条目表替换（融合核心：与声明树同一份实时模板）。 */
     setNodeTags(nodeId, entries) {
-      const graph = currentGraph();
-      const node = requireNode(graph, nodeId);
-      if (!node.canAttachTags) {
-        throw new Error(
-          node.view === "types"
-            ? "类型库视图不支持 TAG 附加"
-            : "内联数组 / 字典元素内部的节点不支持 TAG 附加（请在数组 / 字典本身整型挂载）",
-        );
-      }
-      tagsModel.setNodeTags(node.view, node.path, entries);
-      markDirty();
-      lastGraph = null;
-      notify();
+      return transact(() => {
+        const graph = currentGraph();
+        const node = requireNode(graph, nodeId);
+        if (!node.canAttachTags) {
+          throw new Error(node.view === "types" ? "类型库视图不支持 TAG 附加" : "该节点不支持 TAG 附加");
+        }
+        tagsModel.setNodeTags(node.view, node.path, entries);
+      });
+    },
+
+    /** TAG 负向移除条目整条目表替换（与 setNodeTags 同构）。 */
+    setNodeDetags(nodeId, entries) {
+      return transact(() => {
+        const graph = currentGraph();
+        const node = requireNode(graph, nodeId);
+        if (!node.canAttachTags) {
+          throw new Error(node.view === "types" ? "类型库视图不支持 TAG 附加" : "该节点不支持 TAG 附加");
+        }
+        tagsModel.setNodeDetags(node.view, node.path, entries);
+      });
     },
 
     // ---- 折叠 / 系统字段 / 搜索 ---------------------------------------------
@@ -1356,17 +1593,16 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
       }
     },
 
-    /** 系统字段（框架只读节点）显隐；默认显示。 */
+    /**
+     * 系统节点显隐开关已废弃：系统核心末端与系统沿途节点始终完整显示（只读呈现）。
+     * 保留方法仅为 API 兼容——任何入参都不改变节点可见性，也不触发重绘。
+     */
     setShowSystem(next) {
-      const value = next === true;
-      if (showSystem === value) return;
-      showSystem = value;
-      lastGraph = null;
-      notify();
+      void next; // 恒为显示态
     },
 
     isShowSystem() {
-      return showSystem;
+      return true;
     },
 
     /** 搜索：空串 = 清空命中；返回命中节点 id 列表（顺序 = 图谱呈现序）。 */

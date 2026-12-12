@@ -141,7 +141,7 @@ function resourceTemplate(): Record<string, unknown> {
 function makeState() {
   return {
     runId: "000001",
-    world: { time: { y: shell(1), m: shell(1), d: shell(1), h: shell(0), min: shell(0) } },
+    world: { time: { clock: shell(0) } },
     characters: { C1001: { name: shell("林雾"), timer: shell(90), group: shell(1) } },
     events: [{ id: shell("evt_1"), content: shell("测试事件") }],
     status: { playerCid: "C1001", denied: [] },
@@ -186,7 +186,7 @@ describe("只读侧栏（状态 / 事件）", () => {
     assert.equal(statusRoot.style.display, "");
     assert.equal(eventsPanelOf(panel).style.display, "none");
     const treeText = statusTreeOf(panel).textContent;
-    assert.match(treeText, /1年1月1日 00:00/, "世界时间条");
+    assert.match(treeText, /第 1 天 00:00/, "世界时间条");
     assert.match(treeText, /林雾/);
     assert.ok(
       walk(statusTreeOf(panel)).some((node) => node.classList.contains("sb-roster-card")),
@@ -452,7 +452,7 @@ describe("只读侧栏：状态栏模板透传", () => {
     findByText(panel.root, "button", "状态").onclick!();
     assert.ok(findByText(panel.root, "p", "模板侧栏"));
     assert.equal(statusTreeOf(panel).style.display, "none", "模板有部件时隐藏基线树");
-    assert.equal(statusTreeOf(panel).textContent.includes("1年1月1日 00:00"), false);
+    assert.equal(statusTreeOf(panel).textContent.includes("第 1 天 00:00"), false);
 
     assert.equal(
       walk(panel.root).some((node) => node.tag === "button" && node.textContent === "模板"),

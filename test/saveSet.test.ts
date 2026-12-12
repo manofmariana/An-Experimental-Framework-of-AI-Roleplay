@@ -29,7 +29,6 @@ function runningSave(overrides?: Partial<SaveSet>): SaveSet {
     sys: buildSysFile({
       pipeline: {
         seq: 2,
-        working_set: [{ cid: "C0" }, { cid: "C1001" }],
         current: { seq: 2, kind: "gm", result: null },
       },
     }),
@@ -75,7 +74,7 @@ describe("validateSaveSet（可提交态基线）", () => {
 
 describe("validateSaveSet（pipeline / archive 边界）", () => {
   it("pipeline.seq 非整数 → invariant", () => {
-    expectInvariant(buildSaveSet({ sys: buildSysFile({ pipeline: { seq: 1.5, working_set: [], current: null } }) }), /pipeline\.seq 必须为非负整数/);
+    expectInvariant(buildSaveSet({ sys: buildSysFile({ pipeline: { seq: 1.5, current: null } }) }), /pipeline\.seq 必须为非负整数/);
   });
 
   it("current.seq ≠ pipeline.seq → invariant", () => {
@@ -85,7 +84,7 @@ describe("validateSaveSet（pipeline / archive 边界）", () => {
   });
 
   it("current=null 但 pipeline.seq ≠ 0 → invariant", () => {
-    expectInvariant(buildSaveSet({ sys: buildSysFile({ pipeline: { seq: 1, working_set: [], current: null } }) }), /current=null.*pipeline\.seq 必须为 0/);
+    expectInvariant(buildSaveSet({ sys: buildSysFile({ pipeline: { seq: 1, current: null } }) }), /current=null.*pipeline\.seq 必须为 0/);
   });
 
   it("current=null 但 archive 非空 → invariant", () => {
@@ -100,7 +99,7 @@ describe("validateSaveSet（pipeline / archive 边界）", () => {
         { seq: 1, kind: "gm", result: null, changes: { setup: [], effects: [] } },
       ],
     });
-    save.sys.pipeline = { seq: 3, working_set: [], current: { seq: 3, kind: "gm", result: null } };
+    save.sys.pipeline = { seq: 3, current: { seq: 3, kind: "gm", result: null } };
     expectInvariant(save, /严格递增/);
   });
 
@@ -158,26 +157,6 @@ describe("validateSaveSet（events）", () => {
 });
 
 describe("validateSaveSet（引用闭包与角色表）", () => {
-  it("working_set 引用未知 cid → invariant", () => {
-    const save = runningSave();
-    save.sys.pipeline.working_set = [{ cid: "C0" }, { cid: "C9999" }];
-    expectInvariant(save, /working_set 引用未知角色: C9999/);
-  });
-
-  it("working_set 通知条目引用未知 actor → invariant", () => {
-    const save = runningSave();
-    save.sys.pipeline.working_set = [
-      { cid: "C0" },
-      {
-        id: "notice:leave",
-        author: "system",
-        notice: { type: "leave", actor: "C9999", targets: [] },
-        tags: [{ name: "vis", level: 1 }],
-      },
-    ];
-    expectInvariant(save, /working_set 通知条目引用未知角色: C9999/);
-  });
-
   it("archive 角色步引用未知 cid → invariant", () => {
     const save = runningSave({
       archive: [{ seq: 1, kind: "character:C9999", result: null, changes: { setup: [], effects: [] } }],
@@ -209,27 +188,27 @@ describe("validateSaveSet（lore）", () => {
   });
 });
 
-describe("validateSaveSet（tags 池安全网）", () => {
+describe("validateSaveSet（has_tag 池安全网）", () => {
   it("池与档内模板重算值不一致 → invariant（写路径漏挂当场报错）", () => {
     const save = buildSaveSet({
       characters: {
         C0: buildCharacterState({
           isPlayer: true,
-          vars: { attachtags: { value: [], tags: [] }, tags: { value: ["stale"], tags: [] } },
+          vars: { attachtags: { value: [], tags: [] }, has_tag: { value: ["stale"], tags: [] } },
         }),
       },
     });
-    expectInvariant(save, /角色 C0 的 tags 池与档内模板重算值不一致/);
+    expectInvariant(save, /角色 C0 的 has_tag 池与档内模板重算值不一致/);
   });
 
-  it("池缺 tags 末端 → invariant", () => {
+  it("池缺 has_tag 末端 → invariant", () => {
     const save = buildSaveSet({ characters: { C0: buildCharacterState({ isPlayer: true, vars: {} }) } });
-    expectInvariant(save, /tags 池/);
+    expectInvariant(save, /has_tag 池/);
   });
 
   it("池含 attachtags/cid/location/channel 且与重算一致 → 通过（含持频道）", () => {
     const c0 = buildCharacterState({ isPlayer: true, channel: 7 });
-    assert.deepEqual(c0.vars["tags"], { value: ["C0", "loc", "7"], tags: [] });
+    assert.deepEqual(c0.vars["has_tag"], { value: ["C0", "loc", "7"], tags: [] });
     assert.doesNotThrow(() => validateSaveSet(buildSaveSet({ characters: { C0: c0 } })));
   });
 });
@@ -291,7 +270,7 @@ describe("validateSaveSet（actions 语义闸）", () => {
     );
   });
 
-  /** 角色带额外变量子树（私有动作/技能；tags 池沿用 buildCharacterState 的物化值）。 */
+  /** 角色带额外变量子树（私有动作/技能；has_tag 池沿用 buildCharacterState 的物化值）。 */
   function characterWithVars(vars: Record<string, unknown>, isPlayer = true): ReturnType<typeof buildCharacterState> {
     const state = buildCharacterState({ isPlayer });
     return { ...state, vars: { ...(state.vars as Record<string, unknown>), ...vars } };

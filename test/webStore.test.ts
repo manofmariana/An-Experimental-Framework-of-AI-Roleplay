@@ -257,6 +257,60 @@ describe("session-store：status 投影（人类用户可见性）", () => {
   });
 });
 
+describe("session-store：actorView 投影（玩家角色注入参考面）", () => {
+  /** 最小的角色注入投影夹具（前端只消费这些分区）。 */
+  function actorViewFixture(cid: string, canLeave = false) {
+    return {
+      cid,
+      channel: { active: canLeave, channel: canLeave ? 1 : null, role: null, methods: [], canLeave },
+      contact: { available: true, tools: [], reachableCids: [], publicCandidates: [] },
+      confirm: { pending: null, publicCandidates: [] },
+      wake: { candidates: [] },
+      actions: { used: false, available: [], targetCandidates: [] },
+      upgrade: {
+        enabled: false,
+        canUpgrade: false,
+        pendingLevels: 0,
+        bonus: 0,
+        level: { current: 1, upgraded: 1 },
+        attributes: [],
+      },
+    };
+  }
+
+  it("初始 null；snapshot 带则整体替换（缺省清 null）", () => {
+    const store = createSessionStore();
+    assert.equal(store.getState().actorView, null);
+
+    const view = actorViewFixture("C0", true);
+    store.dispatch(snapshotMsg("000001", 3, { actorView: view }));
+    assert.deepEqual(store.getState().actorView, view);
+
+    // 快照是权威：缺 actorView 时清回 null（与换 run 无关）
+    store.dispatch(snapshotMsg("000001", 4));
+    assert.equal(store.getState().actorView, null);
+  });
+
+  it("transition：有 changed.actorView 替换；缺省沿用上次；显式 null 清空", () => {
+    const store = createSessionStore();
+    const first = actorViewFixture("C0", true);
+    store.dispatch(snapshotMsg("000001", 3, { actorView: first }));
+    assert.deepEqual(store.getState().actorView, first);
+
+    // 无变化时服务端不带 actorView：沿用上次（不是清空）
+    store.dispatch(transitionMsg("000001", 3, 4, { world: { x: 2 } }));
+    assert.deepEqual(store.getState().actorView, first);
+
+    const second = actorViewFixture("C0", false);
+    store.dispatch(transitionMsg("000001", 4, 5, { actorView: second }));
+    assert.deepEqual(store.getState().actorView, second);
+
+    // 显式 null = 无玩家角色/投影消失
+    store.dispatch(transitionMsg("000001", 5, 6, { actorView: null }));
+    assert.equal(store.getState().actorView, null);
+  });
+});
+
 describe("session-store：pipeline.pendingInvitation 透传", () => {
   it("snapshot 携带邀请视图原样持有；transition 清空（按钮可见性数据源）", () => {
     const store = createSessionStore();

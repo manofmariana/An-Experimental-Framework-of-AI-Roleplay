@@ -6,6 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { ActorInjectionProjection } from "../src/application/actorProjection.js";
 import { buildHistory } from "../src/application/historyProjection.js";
 import {
   buildTransition,
@@ -14,12 +15,36 @@ import {
   type TruthRoots,
 } from "../src/application/transitionProjection.js";
 import type { CommitReason } from "../src/truth/commitExecutor.js";
+import { EMPTY_ABILITIES_REGISTRY, evaluateChannelGates } from "../src/vars/abilities.js";
 import { buildCharacterState, buildEvent, characterTreeOf } from "./builders/index.js";
 
 const EXTRA: TransitionExtra = {
   history: buildHistory([], [], null),
-  pipeline: { seq: 1, phase: "await_player", interrupted: false, kind: null },
+  pipeline: { seq: 1, phase: "await_player", interrupted: false, kind: null, playerAlive: true },
 };
+
+/** 最小角色注入投影字面量（透传测试用；字段形状与生产一致）。 */
+function minimalActorView(): ActorInjectionProjection {
+  return {
+    cid: "C0",
+    alive: true,
+    actionBlocked: false,
+    abilities: evaluateChannelGates(EMPTY_ABILITIES_REGISTRY, new Set(), false),
+    channel: { active: false, channel: null, role: null, methods: [], canLeave: false },
+    contact: { available: true, tools: [], reachableCids: [], publicCandidates: [] },
+    confirm: { pending: null, publicCandidates: [] },
+    wake: { candidates: [] },
+    actions: { used: false, available: [], targetCandidates: [] },
+    upgrade: {
+      enabled: false,
+      canUpgrade: false,
+      pendingLevels: 0,
+      bonus: 0,
+      level: { current: 1, upgraded: 1 },
+      attributes: [],
+    },
+  };
+}
 
 function roots(over?: Partial<TruthRoots>): TruthRoots {
   return {
@@ -139,6 +164,18 @@ describe("buildTransition 引用差分", () => {
       status: { playerCid: "C0", denied: ["characters.C1.name"] },
     });
     assert.deepEqual(carried.changed.status, { playerCid: "C0", denied: ["characters.C1.name"] });
+  });
+
+  it("actorView 透传：extra 给出（含 null = 无玩家角色）才携带，缺省不带", () => {
+    const plain = buildTransition(notice("step", roots(), roots()), "run-x", EXTRA);
+    assert.equal(plain.changed.actorView, undefined);
+
+    const noPlayer = buildTransition(notice("step", roots(), roots()), "run-x", { ...EXTRA, actorView: null });
+    assert.equal(noPlayer.changed.actorView, null);
+
+    const view = minimalActorView();
+    const carried = buildTransition(notice("step", roots(), roots()), "run-x", { ...EXTRA, actorView: view });
+    assert.equal(carried.changed.actorView, view);
   });
 
   it("六类 reason 透传（init/step/gm/rollback/admin_edit + 合并的 fromRevision→终 revision）", () => {

@@ -67,9 +67,32 @@ export interface StatusViewInput {
 
 export function isTerminalShell(value: unknown): boolean;
 
-export function formatWorldTime(totalMinutes: number): { y: number; m: number; d: number; h: number; min: number };
+/** 时间单位表（分钟）：y 年 / m 月 / d 日 / h 时 / min 分。 */
+export interface TimeUnits {
+  y: number;
+  m: number;
+  d: number;
+  h: number;
+  min: number;
+}
 
-export function formatTimer(timer: unknown, group: unknown): string;
+/** 地球参考时间单位（分钟）：y 360 日 / m 30 日 / d 24 时 / h 60 分 / min 1 分。 */
+export const EARTH_TIME_UNITS: Readonly<TimeUnits>;
+
+/** 绝对分钟 → 结构化世界时间；timeUnits 可覆盖年/月长度（缺项回落地球参考）。 */
+export function formatWorldTime(
+  totalMinutes: number,
+  timeUnits?: Partial<TimeUnits> | null,
+): { y: number; m: number; d: number; h: number; min: number };
+
+/** 绝对分钟 → 「第 D 天 HH:MM」（1 基天数；无历法世界的兜底展示）。 */
+export function formatClockMinutes(totalMinutes: number): string;
+
+export function formatTimer(
+  timer: unknown,
+  group: unknown,
+  timeUnits?: Partial<TimeUnits> | null,
+): string;
 
 export function formatStatusValue(value: unknown): string;
 
@@ -147,7 +170,13 @@ export function buildTemplateZones(input: {
 
 export const SYSTEM_WORLD_KEYS: ReadonlySet<string>;
 
+/** 世界头已渲染或系统内部持有的跳过键（time / calendars / directives / incident），不进作者变量块。 */
+export const WORLD_HEADER_SKIP_KEYS: ReadonlySet<string>;
+
 export const SYSTEM_CHAR_KEYS: ReadonlySet<string>;
+
+/** 头部身份卡已渲染的普通作者字段（性别 / 年龄 / 性格），不进作者变量块以免重复。 */
+export const HEADER_RENDERED_CHAR_KEYS: ReadonlySet<string>;
 
 /** 标签类底层衍生键（进详卡「系统与标签」区，不进主属性区）。 */
 export const SYSTEM_META_AUTHOR_KEYS: ReadonlySet<string>;
@@ -298,6 +327,28 @@ export interface BaselineToolView {
   denied: boolean;
 }
 
+export interface StatusBadgeView {
+  id: string;
+  name: string;
+  describe: string;
+  stacks: number;
+  durationText: string;
+  blocked: boolean;
+}
+
+export interface ExtractCharacterStatusesOptions {
+  clock?: number | null;
+  world?: unknown;
+  deniedPaths?: ReadonlySet<string> | readonly string[] | null;
+  basePath?: string;
+}
+
+/** 提取角色激活且可见的持续状态徽章列表（严格尊重拟真 denied 遮蔽）。 */
+export function extractCharacterStatuses(
+  charNode: unknown,
+  options?: ExtractCharacterStatusesOptions,
+): StatusBadgeView[];
+
 export interface BaselineSystemDetail {
   key: string;
   label: string;
@@ -309,6 +360,7 @@ export interface BaselineSystemDetail {
 export interface BaselineCharacterView {
   cid: string;
   isPlayer: boolean;
+  alive: boolean;
   title: string;
   avatarChar: string;
   gender: BaselineFieldView;
@@ -326,6 +378,7 @@ export interface BaselineCharacterView {
   relations: BaselineRelationView[];
   memories: BaselineMemoryView[];
   tools: BaselineToolView[];
+  statuses: StatusBadgeView[];
   /** 基础资源条（HP → MP → SP → 其余，未初始化给占位） */
   resources: ResourceBarView[];
   /** 无资源条时的简卡兜底摘要（前 3 个已初始化作者 KPI） */
@@ -334,7 +387,39 @@ export interface BaselineCharacterView {
   customBlocks: AuthorBlock[];
 }
 
+/** 单套历法的分量明细（world.calendars[i].T[] 的逐项呈现）。 */
+export interface BaselineCalendarFieldView {
+  name: string;
+  value: string;
+  /** 绝对路径（`键[下标]` 语法，与 denied 路径同口径） */
+  path: string;
+  denied: boolean;
+}
+
+/** 作者声明的单套历法（world.calendars[i]）。 */
+export interface BaselineCalendarView {
+  index: number;
+  /** 历法名（缺省「历法 #i」） */
+  name: string;
+  namePath: string;
+  /** 优先 format 文本；否则由 T[] 分量拼装（如「1年2月3日」） */
+  text: string;
+  period: string | null;
+  fields: BaselineCalendarFieldView[];
+  /** 代表路径（denied 揭示基准；优先 denied 路径，否则 format/name） */
+  path: string;
+  /** 该套历法整体对读者不可见（name 被 denied，或 format/全部 T 字段被 denied） */
+  denied: boolean;
+}
+
 export interface BaselineClockView {
+  /** world.time.clock 的绝对分钟（缺失 = null） */
+  clockMinutes: number | null;
+  clockPath: "world.time.clock";
+  /** world.time.clock 或 world.time 在 denied 中 */
+  clockDenied: boolean;
+  /** 作者声明的历法（world.calendars[]）；无声明 = 空数组 */
+  calendars: BaselineCalendarView[];
   text: string;
   period: string | null;
   /** 时段表（世界详情弹窗展示） */

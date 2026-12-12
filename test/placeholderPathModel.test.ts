@@ -1,12 +1,20 @@
 // web 占位符引用寻路与 chip 序列化单测（零 IO 纯逻辑，unit 层）。
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createPlaceholderEditor } from "../web/views/placeholder-editor.js";
 import {
+  SORT_DIRS,
+  SORT_TYPES,
+  TRAVERSAL_MODES,
+  buildPlaceholderCatalog,
   buildRefMenu,
+  buildSortPathMenu,
   deriveEntrySource,
   expandArray,
   expandMap,
   joinPathTokens,
+  normalizeSortSpec,
+  serializeSortSpec,
   splitPathCalls,
   type RefMenuArray,
   type RefMenuBranch,
@@ -25,7 +33,7 @@ const TEMPLATE = {
   character: {
     children: {
       attachtags: "string_list",
-      tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+      has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
       items: { array: { children: { name: "string", count: "number" } } },
       traits: { array: { type: "trait" } },
     },
@@ -41,18 +49,14 @@ const FRAMEWORK = {
     cid: "string",
     name: "string",
     level: { children: { current: "number", upgraded: "number" } },
+    location: { children: { name: "string" } },
     relations: { array: { children: { cid: "string", name: "string", impression: "string" } } },
     timer: "number",
   },
   world: {
     time: {
       children: {
-        y: "number",
-        m: "number",
-        d: "number",
-        h: "number",
-        min: "number",
-        periods: { array: { children: { key: "string", from: "number", to: "number" } } },
+        clock: { valueType: "number", required: true },
       },
     },
   },
@@ -69,7 +73,7 @@ test("splitPathCalls/joinPathTokens 往返恒等", () => {
     "纯文本无调用",
     "{events[*].content}",
     "前{events[*].content}中{characters.*.name}后",
-    "{working_set.content}{working_set.owner}",
+    "{prose_window.content}{prose_window.owner}",
     "含空格 { not-a-path } 与双花 {{x}} 原样保留",
     "{world.time.periods[*].key}\n{characters.C1001.items[0].name}",
     "{world.regions[*].marks.tags}",
@@ -102,7 +106,7 @@ test("splitPathCalls 识别含中文键名/连字符的路径调用；JSON 示�
   assert.deepEqual(splitPathCalls('{"a": 1}'), [{ type: "text", value: '{"a": 1}' }]);
 });
 
-const SOURCES = ["working_set", "cast"] as const;
+const SOURCES = ["prose_window", "cast"] as const;
 
 /** 顶层两大类：「路径」= 落盘四根逐级树；「程序」= 组装源 → content/owner。 */
 function diskItems(roots: RefMenuNode[]): RefMenuNode[] {
@@ -116,9 +120,9 @@ test("buildRefMenu：顶层 = 路径/程序两大类；程序 = 组装源列表 
   const roots = buildRefMenu(TEMPLATE, SOURCES, FRAMEWORK);
   assert.deepEqual(roots.map((n) => n.label), ["路径", "程序"]);
   const program = roots[1] as RefMenuBranch;
-  assert.deepEqual(program.children.map((n) => n.label), ["working_set", "cast"]);
-  const ws = program.children[0] as RefMenuBranch;
-  assert.deepEqual(endpointsOf(ws.children), ["working_set.content", "working_set.owner"]);
+  assert.deepEqual(program.children.map((n) => n.label), ["prose_window", "cast"]);
+  const pw = program.children[0] as RefMenuBranch;
+  assert.deepEqual(endpointsOf(pw.children), ["prose_window.content", "prose_window.owner"]);
 });
 
 test("buildRefMenu：路径类 = 落盘四根，events/lores 镜像结构逐级到末端", () => {
@@ -180,12 +184,45 @@ test("tag_list 末端出 值/.tags 两末端项；类型引用内联；world 框
   const world = roots[3] as RefMenuBranch;
   assert.equal(world.kind, "branch");
   const time = world.children.find((n) => n.kind === "branch" && n.label === "time") as RefMenuBranch;
-  assert.ok(endpointsOf(time.children).includes("world.time.y"));
+  assert.ok(endpointsOf(time.children).includes("world.time.clock"));
   const regions = world.children.find((n) => n.kind === "array") as RefMenuArray;
   assert.deepEqual(endpointsOf(expandArray(regions, "*")), [
     "world.regions[*].name",
     "world.regions[*].danger",
   ]);
+});
+
+test("框架沿途节点下的作者分叉并入菜单：location 同时出 name/region、time 同时出 clock 与 season", () => {
+  const template = {
+    ...TEMPLATE,
+    character: {
+      children: {
+        ...TEMPLATE.character.children,
+        location: { children: { region: "string" } },
+      },
+    },
+    world: {
+      children: {
+        ...TEMPLATE.world.children,
+        time: { children: { season: "string" } },
+      },
+    },
+  };
+  const roots = diskItems(buildRefMenu(template, SOURCES, FRAMEWORK));
+  const chars = roots[2] as RefMenuArray;
+  const cidItems = expandArray(chars, "C1001");
+  const location = cidItems.find((n) => n.kind === "branch" && n.label === "location") as RefMenuBranch;
+  assert.ok(location, "框架系统的 location 容器应逐级展开");
+  assert.deepEqual(endpointsOf(location.children), [
+    "characters.C1001.location.name",
+    "characters.C1001.location.region",
+  ]);
+
+  const world = roots[3] as RefMenuBranch;
+  const time = world.children.find((n) => n.kind === "branch" && n.label === "time") as RefMenuBranch;
+  const timePaths = endpointsOf(time.children);
+  assert.ok(timePaths.includes("world.time.clock"), "系统时间字段");
+  assert.ok(timePaths.includes("world.time.season"), "作者扩展字段");
 });
 
 test("varsTemplate 缺失降级：events/lores 与框架声明（characters/world）仍可展开", () => {
@@ -194,7 +231,7 @@ test("varsTemplate 缺失降级：events/lores 与框架声明（characters/worl
   assert.ok(endpointsOf(expandArray(chars, "*")).includes("characters.*.name"));
   const world = roots[3] as RefMenuBranch;
   const time = world.children.find((n) => n.kind === "branch" && n.label === "time") as RefMenuBranch;
-  assert.ok(endpointsOf(time.children).includes("world.time.min"));
+  assert.ok(endpointsOf(time.children).includes("world.time.clock"));
 });
 
 test("类型引用成环护断：循环类型展开为空", () => {
@@ -203,7 +240,7 @@ test("类型引用成环护断：循环类型展开为空", () => {
     character: {
       children: {
         attachtags: "string_list",
-        tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
         links: { array: { type: "node" } },
       },
     },
@@ -235,7 +272,7 @@ const MAP_TEMPLATE = {
   character: {
     children: {
       attachtags: "string_list",
-      tags: { valueType: "string_list", formula: { op: "union", terms: [{ attach: [] }] } },
+      has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
       traits: { map: { type: "trait", keys: ["HP", "MP"] } },
       index: { map: { type: "trait" } },
       links: { map: { type: "node" } },
@@ -369,7 +406,7 @@ const entrySeg = (pass: string, extra?: Record<string, unknown>): Record<string,
 
 test("deriveEntrySource：纯落盘根路径/纯静态/无路径 = undefined（source 省略）", () => {
   assert.equal(deriveEntrySource([entrySeg("{events[*].content}")], SOURCES), undefined);
-  assert.equal(deriveEntrySource([entrySeg("{characters[*].cid} 与 {world.time.y}")], SOURCES), undefined);
+  assert.equal(deriveEntrySource([entrySeg("{characters[*].cid} 与 {world.time.clock}")], SOURCES), undefined);
   assert.equal(deriveEntrySource([{ kind: "static", text: "纯文本" }], SOURCES), undefined);
   assert.equal(deriveEntrySource([entrySeg("无路径文本")], SOURCES), undefined);
   // 无法归类的路径（首段既非组装源也非落盘四根）不在此判非法，留给服务端机检
@@ -377,7 +414,7 @@ test("deriveEntrySource：纯落盘根路径/纯静态/无路径 = undefined（s
 });
 
 test("deriveEntrySource：组装类路径全同一 source（含分支模板扫描）→ 推得该 source", () => {
-  assert.equal(deriveEntrySource([entrySeg("{working_set.content}")], SOURCES), "working_set");
+  assert.equal(deriveEntrySource([entrySeg("{prose_window.content}")], SOURCES), "prose_window");
   const seg = entrySeg("{cast.content}", {
     fail: { template: "", branches: [{ tokens: ["x"], template: "{cast.owner}" }] },
   });
@@ -386,8 +423,448 @@ test("deriveEntrySource：组装类路径全同一 source（含分支模板扫�
 
 test("deriveEntrySource：混多个组装源 / 组装源混落盘根 = 抛错不提交", () => {
   assert.throws(
-    () => deriveEntrySource([entrySeg("{cast.content}"), entrySeg("{working_set.content}")], SOURCES),
+    () => deriveEntrySource([entrySeg("{cast.content}"), entrySeg("{prose_window.content}")], SOURCES),
     /混用多个组装源/,
   );
   assert.throws(() => deriveEntrySource([entrySeg("{cast.content}{events[*].content}")], SOURCES), /混用组装源/);
+});
+
+// ---------------------------------------------------------------------------
+// 双侧 TAG 列表末端的占位符寻路
+// ---------------------------------------------------------------------------
+
+/** 递归收集菜单全部末端路径。 */
+function allEndpointPaths(nodes: RefMenuNode[]): string[] {
+  const out: string[] = [];
+  const visit = (node: RefMenuNode) => {
+    if (node.kind === "endpoint") out.push(node.path);
+    else if (node.kind === "branch") for (const child of node.children) visit(child);
+    else if (node.kind === "array") for (const child of expandArray(node, "*")) visit(child);
+    else if (node.kind === "map") for (const child of expandMap(node, "*")) visit(child);
+  };
+  for (const node of nodes) visit(node);
+  return out;
+}
+
+test("tag_content_list 出 .tags 末端；tag_object_list 只出值末端", () => {
+  const template = {
+    ...TEMPLATE,
+    character: {
+      children: {
+        ...TEMPLATE.character.children,
+        content_pool: "tag_content_list",
+        object_pool: "tag_object_list",
+      },
+    },
+  };
+  const paths = allEndpointPaths(buildRefMenu(template, [], FRAMEWORK));
+  assert.ok(paths.includes("characters.*.content_pool"));
+  assert.ok(paths.includes("characters.*.content_pool.tags"));
+  assert.ok(paths.includes("characters.*.object_pool"));
+  assert.equal(paths.includes("characters.*.object_pool.tags"), false, "对象侧纯名列表无外壳 tags 末端");
+});
+
+test("ability_list 是原子末端：只出值末端，无 .tags 展开", () => {
+  const template = {
+    ...TEMPLATE,
+    character: {
+      children: {
+        ...TEMPLATE.character.children,
+        abilities: "ability_list",
+        ability_pool: "ability_list",
+      },
+    },
+  };
+  const paths = allEndpointPaths(buildRefMenu(template, [], FRAMEWORK));
+  assert.ok(paths.includes("characters.*.abilities"));
+  assert.ok(paths.includes("characters.*.ability_pool"));
+  assert.equal(paths.includes("characters.*.abilities.tags"), false);
+  assert.equal(paths.includes("characters.*.ability_pool.tags"), false);
+});
+
+test("程序组装源：available_outputs 与其它组装源同口径（content/owner 两末端 + source 推导）", () => {
+  const sources = [...SOURCES, "available_outputs"];
+  const roots = buildRefMenu(TEMPLATE, sources, FRAMEWORK);
+  const program = roots[1] as RefMenuBranch;
+  const entry = program.children.find(
+    (node): node is RefMenuBranch => node.kind === "branch" && node.label === "available_outputs",
+  );
+  assert.ok(entry, "程序组装源缺失 available_outputs");
+  assert.deepEqual(endpointsOf(entry.children), ["available_outputs.content", "available_outputs.owner"]);
+  assert.equal(deriveEntrySource([entrySeg("{available_outputs.content}")], sources), "available_outputs");
+});
+
+// ---------------------------------------------------------------------------
+// 遍历模式枚举 & 排序键（sortBy）读写规范化 / 选路菜单
+// ---------------------------------------------------------------------------
+
+test("常量枚举：TRAVERSAL_MODES / SORT_TYPES / SORT_DIRS 与 Wire 契约对齐", () => {
+  assert.deepEqual(TRAVERSAL_MODES, ["per-entry", "per-placeholder"]);
+  assert.deepEqual(SORT_TYPES, ["number", "string"]);
+  assert.deepEqual(SORT_DIRS, ["asc", "desc"]);
+});
+
+test("normalizeSortSpec：支持 undefined / 单键对象 / 多键数组，过滤无效项并填充默认值", () => {
+  assert.deepEqual(normalizeSortSpec(undefined), []);
+  assert.deepEqual(normalizeSortSpec(null), []);
+  assert.deepEqual(normalizeSortSpec({ path: "characters[*].items[*].count" }), [
+    { path: "characters[*].items[*].count", type: "", dir: "asc" },
+  ]);
+  assert.deepEqual(
+    normalizeSortSpec([
+      { path: " events[*].t ", type: "number", dir: "desc" },
+      { path: "   " },
+      { path: "events[*].seq", type: "string" },
+    ]),
+    [
+      { path: "events[*].t", type: "number", dir: "desc" },
+      { path: "events[*].seq", type: "string", dir: "asc" },
+    ],
+  );
+  // 非法元素被安全跳过
+  assert.deepEqual(
+    normalizeSortSpec([null as never, { path: "" }, { path: "world.time.clock", dir: "asc" }]),
+    [{ path: "world.time.clock", type: "", dir: "asc" }],
+  );
+});
+
+test("serializeSortSpec：空列表省略、单键出对象并省略默认值、多键出数组、剥离花括号", () => {
+  assert.equal(serializeSortSpec([]), undefined);
+  assert.equal(serializeSortSpec([{ path: "   ", type: "number", dir: "desc" }]), undefined);
+  assert.equal(serializeSortSpec([{ path: "{}" }]), undefined);
+
+  // 单键省略默认 type 与 dir="asc"
+  assert.deepEqual(
+    serializeSortSpec([{ path: "{characters[*].items[*].count}", type: "", dir: "asc" }]),
+    { path: "characters[*].items[*].count" },
+  );
+  assert.deepEqual(
+    serializeSortSpec([{ path: " { events[*].t } ", type: "number", dir: "desc" }]),
+    { path: "events[*].t", type: "number", dir: "desc" },
+  );
+
+  // 多键出数组（含跳空行与剥花括号）
+  assert.deepEqual(
+    serializeSortSpec([
+      { path: "{world.regions[*].danger}", type: "number", dir: "desc" },
+      { path: "" },
+      { path: "world.regions[*].name", type: "auto", dir: "asc" },
+    ]),
+    [
+      { path: "world.regions[*].danger", type: "number", dir: "desc" },
+      { path: "world.regions[*].name" },
+    ],
+  );
+});
+
+test("buildSortPathMenu：仅含落盘四根、不含程序分支、过滤 .tags 末端并保留 .key 与常规末端", () => {
+  const sortRoots = buildSortPathMenu(MAP_TEMPLATE, FRAMEWORK);
+  assert.equal(sortRoots.length, 4);
+  assert.deepEqual(
+    sortRoots.map((n) => n.label),
+    ["events 事件", "lores 世界书", "characters 角色", "world 世界"],
+  );
+  assert.equal(sortRoots.some((n) => n.label === "程序"), false);
+
+  const paths = allEndpointPaths(sortRoots);
+  // 过滤 .tags 末端
+  assert.equal(paths.some((p) => p.endsWith(".tags")), false);
+  // 保留常规末端与 tag_list 值末端
+  assert.ok(paths.includes("events[*].t"));
+  assert.ok(paths.includes("characters.*.traits[*].label"));
+  assert.ok(paths.includes("characters.*.traits[*].marks"));
+  // 保留开放 map 的 .key 键名末端
+  assert.ok(paths.includes("characters.*.index[*].key"));
+  assert.ok(paths.includes("world.flags[*].key"));
+
+  // 封闭键表预设分支同样过滤 .tags，保留常规末端
+  const chars = sortRoots[2] as RefMenuArray;
+  const star = expandArray(chars, "*");
+  const traits = star.find((n): n is RefMenuMap => n.kind === "map" && n.prefix === "characters.*.traits");
+  assert.ok(traits);
+  const hp = traits.children.find((n): n is RefMenuBranch => n.kind === "branch" && n.label === "HP");
+  assert.ok(hp);
+  assert.equal(endpointsOf(hp.children).some((p) => p.endsWith(".tags")), false);
+  assert.ok(endpointsOf(hp.children).includes("characters.*.traits.HP.marks"));
+  assert.ok(endpointsOf(hp.children).includes("characters.*.traits.HP.label"));
+});
+
+test("buildRefMenu / buildSortPathMenu 跳过 ref / active_when / tags / detags 元键", () => {
+  const dirtyTemplate = {
+    world: {
+      children: {
+        note: "string",
+        ref: "string",
+        active_when: "string",
+        tags: "string_list",
+        detags: "string_list",
+        box: {
+          children: {
+            title: "string",
+            ref: "string",
+            active_when: "string",
+          },
+        },
+      },
+    },
+    character: {
+      children: {
+        attachtags: "string_list",
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
+        ref: "string",
+        active_when: "string",
+      },
+    },
+  };
+  const refPaths = allEndpointPaths(buildRefMenu(dirtyTemplate, SOURCES, FRAMEWORK));
+  const sortPaths = allEndpointPaths(buildSortPathMenu(dirtyTemplate, FRAMEWORK));
+  for (const list of [refPaths, sortPaths]) {
+    assert.equal(list.some((p) => p.endsWith(".ref") || p.endsWith(".active_when") || p.endsWith(".detags")), false);
+    assert.ok(list.includes("world.note"));
+    assert.ok(list.includes("world.box.title"));
+  }
+});
+
+test("buildPlaceholderCatalog：落盘条目段 activeOnly/expandRef/dedupeRef 默认值省略，非默认保留，组装类剥离", () => {
+  const catalog = buildPlaceholderCatalog(
+    [
+      {
+        key: "disk_default",
+        description: "默认态",
+        segments: [
+          {
+            kind: "entry",
+            pass: { template: "{world.note}" },
+            activeOnly: true,
+            expandRef: true,
+            dedupeRef: false,
+          },
+        ],
+      },
+      {
+        key: "disk_custom",
+        description: "非默认态",
+        segments: [
+          {
+            kind: "entry",
+            pass: { template: "{characters.*.name}" },
+            activeOnly: false,
+            expandRef: false,
+            dedupeRef: true,
+          },
+          { kind: "static", text: "---" },
+        ],
+      },
+      {
+        key: "assembled_entry",
+        description: "组装源",
+        segments: [
+          {
+            kind: "entry",
+            pass: { template: "{prose_window.content}" },
+            activeOnly: false,
+            expandRef: false,
+            dedupeRef: true,
+          },
+        ],
+      },
+    ],
+    SOURCES,
+  );
+
+  assert.deepEqual(catalog.disk_default.segments[0], {
+    kind: "entry",
+    pass: { template: "{world.note}" },
+  });
+  assert.deepEqual(catalog.disk_custom.segments[0], {
+    kind: "entry",
+    pass: { template: "{characters.*.name}" },
+    activeOnly: false,
+    expandRef: false,
+    dedupeRef: true,
+  });
+  assert.equal(catalog.assembled_entry.source, "prose_window");
+  assert.deepEqual(catalog.assembled_entry.segments[0], {
+    kind: "entry",
+    pass: { template: "{prose_window.content}" },
+  });
+});
+
+test("createPlaceholderEditor：落盘条目段 activeOnly / expandRef / dedupeRef 勾选与序列化", async () => {
+  class FakeClassList {
+    constructor(private readonly owner: FakeDomEl) {}
+    add(...tokens: string[]): void {
+      const set = new Set(this.owner.className.split(/\s+/).filter(Boolean));
+      for (const t of tokens) set.add(t);
+      this.owner.className = [...set].join(" ");
+    }
+    remove(...tokens: string[]): void {
+      const set = new Set(this.owner.className.split(/\s+/).filter(Boolean));
+      for (const t of tokens) set.delete(t);
+      this.owner.className = [...set].join(" ");
+    }
+    contains(token: string): boolean {
+      return this.owner.className.split(/\s+/).filter(Boolean).includes(token);
+    }
+  }
+
+  class FakeDomEl {
+    readonly nodeType = 1;
+    readonly tagName: string;
+    className = "";
+    type = "";
+    value = "";
+    placeholder = "";
+    title = "";
+    rows = 0;
+    checked = false;
+    disabled = false;
+    hidden = false;
+    contentEditable = "";
+    spellcheck = false;
+    scrollTop = 0;
+    scrollHeight = 0;
+    readonly dataset: Record<string, string> = {};
+    readonly style: Record<string, any> = {
+      setProperty(k: string, v: string) {
+        this[k] = v;
+      },
+    };
+    readonly classList = new FakeClassList(this);
+    readonly childNodes: any[] = [];
+    onclick: ((e?: any) => void) | null = null;
+    onchange: ((e?: any) => void) | null = null;
+    oninput: ((e?: any) => void) | null = null;
+    onkeydown: ((e?: any) => void) | null = null;
+    private text = "";
+
+    constructor(tag: string) {
+      this.tagName = tag.toUpperCase();
+    }
+    get textContent(): string {
+      return this.text;
+    }
+    set textContent(v: string) {
+      this.text = v;
+      this.childNodes.length = 0;
+    }
+    get children(): FakeDomEl[] {
+      return this.childNodes.filter((c): c is FakeDomEl => c?.nodeType === 1);
+    }
+    appendChild(c: any): any {
+      this.childNodes.push(c);
+      return c;
+    }
+    append(...cs: any[]): void {
+      this.childNodes.push(...cs);
+    }
+    prepend(...cs: any[]): void {
+      this.childNodes.unshift(...cs);
+    }
+    setAttribute(_k: string, _v: string): void {}
+    addEventListener(_ev: string, _fn: any): void {}
+    removeEventListener(_ev: string, _fn: any): void {}
+    querySelector(sel: string): FakeDomEl | null {
+      const cls = sel.startsWith(".") ? sel.slice(1) : sel;
+      for (const c of this.children) {
+        if (c.classList.contains(cls)) return c;
+        const hit = c.querySelector(sel);
+        if (hit !== null) return hit;
+      }
+      return null;
+    }
+    remove(): void {}
+  }
+
+  const fakeEl = (tag: string, className?: string | null, text?: string) => {
+    const node = new FakeDomEl(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const walk = (n: FakeDomEl): FakeDomEl[] => [n, ...n.children.flatMap(walk)];
+  const findByCls = (root: FakeDomEl, cls: string) => {
+    const hit = walk(root).find((n) => n.classList.contains(cls));
+    assert.ok(hit, `未找到 .${cls}`);
+    return hit;
+  };
+
+  const prevDoc = (globalThis as any).document;
+  (globalThis as any).document = {
+    createElement: (tag: string) => new FakeDomEl(tag),
+    createTextNode: (data: string) => ({ nodeType: 3, data }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  try {
+    let savedCatalog: Record<string, any> | null = null;
+    const host = new FakeDomEl("div");
+    const editor = createPlaceholderEditor({
+      el: fakeEl,
+      entries: [
+        {
+          key: "disk_entry",
+          description: "落盘占位符",
+          segments: [{ kind: "entry", pass: { template: "{world.note}" } }],
+        },
+        {
+          key: "asm_entry",
+          description: "组装源占位符",
+          segments: [{ kind: "entry", pass: { template: "{prose_window.content}" } }],
+        },
+      ],
+      sources: SOURCES,
+      tagNames: [],
+      varsTemplate: TEMPLATE,
+      framework: FRAMEWORK,
+      save: async (catalog) => {
+        savedCatalog = catalog;
+      },
+    });
+    editor.mount(host);
+
+    // 1. 落盘条目段默认勾选：activeOnly=true, expandRef=true, dedupeRef=false
+    const diskOpts = findByCls(host, "ph-disk-opts");
+    assert.equal(diskOpts.hidden, false);
+    const activeBox = findByCls(host, "ph-active-only");
+    const expandBox = findByCls(host, "ph-expand-ref");
+    const dedupeBox = findByCls(host, "ph-dedupe-ref");
+    assert.equal(activeBox.checked, true);
+    assert.equal(expandBox.checked, true);
+    assert.equal(dedupeBox.checked, false);
+
+    // 默认态保存：三个字段均省略
+    await editor.saveNow();
+    assert.deepEqual(savedCatalog!.disk_entry.segments[0], {
+      kind: "entry",
+      pass: { template: "{world.note}" },
+    });
+
+    // 2. 切换为非默认态后保存：写出 activeOnly:false, expandRef:false, dedupeRef:true
+    activeBox.checked = false;
+    expandBox.checked = false;
+    dedupeBox.checked = true;
+    await editor.saveNow();
+    assert.deepEqual(savedCatalog!.disk_entry.segments[0], {
+      kind: "entry",
+      pass: { template: "{world.note}" },
+      activeOnly: false,
+      expandRef: false,
+      dedupeRef: true,
+    });
+
+    // 3. 切换到组装源条目：选项隐藏且禁用
+    const items = walk(host).filter((n) => n.classList.contains("ph-list-item"));
+    assert.equal(items.length, 2);
+    items[1]!.onclick!();
+    const asmDiskOpts = findByCls(host, "ph-disk-opts");
+    assert.equal(asmDiskOpts.hidden, true);
+    assert.equal(findByCls(host, "ph-active-only").disabled, true);
+    assert.equal(findByCls(host, "ph-expand-ref").disabled, true);
+    assert.equal(findByCls(host, "ph-dedupe-ref").disabled, true);
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = prevDoc;
+  }
 });

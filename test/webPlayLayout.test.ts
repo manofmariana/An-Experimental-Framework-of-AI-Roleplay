@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createPlayStream } from "../web/views/play-stream.js";
-import { derivePlayBanner, isPlayEmpty } from "../web/views/play-status-model.js";
+import { derivePlayBanner, derivePlayerDeathState, isPlayEmpty } from "../web/views/play-status-model.js";
 import { createSidePanel } from "../web/views/side-panel.js";
 import { createStatusMode, createStatusPanel } from "../web/views/status-panel.js";
 // 这两个视图模块只随本测试首次被消费，运行时行为以 .js 为准
@@ -319,6 +319,25 @@ describe("derivePlayBanner：八级优先级", () => {
     assert.equal(banner?.tone, "info");
   });
 
+  it("持续状态结算过渡态（await_status）：中性信息横幅且受高优先级状态覆盖", () => {
+    const banner = derivePlayBanner(makeState({ pipeline: { phase: "await_status" } }));
+    assert.deepEqual(banner, {
+      kind: "await_status",
+      tone: "info",
+      message: "正在结算持续状态…",
+    });
+
+    const interruptedWins = derivePlayBanner(
+      makeState({ pipeline: { phase: "await_status", interrupted: true } }),
+    );
+    assert.equal(interruptedWins?.kind, "interrupted");
+
+    const incidentWins = derivePlayBanner(
+      makeState({ pipeline: { phase: "await_status", pending_incident: true } }),
+    );
+    assert.equal(incidentWins?.kind, "incident");
+  });
+
   it("待答邀请：唤醒用统一提示，联系邀请补邀请人与工具", () => {
     const wake = derivePlayBanner(
       makeState({ pipeline: { phase: "await_player", pendingInvitation: { kind: "wake" } } }),
@@ -343,6 +362,83 @@ describe("derivePlayBanner：八级优先级", () => {
 
   it("就绪：玩家回合且无待答请求 → null", () => {
     assert.equal(derivePlayBanner(makeState()), null);
+  });
+
+  it("主控阵亡（停机 / 旁观）：优先级低于流式、中断与突发事件，高于非玩家回合与邀请", () => {
+    const halted = derivePlayBanner(
+      makeState({
+        pipeline: { phase: "player_dead", playerAlive: false, pendingInvitation: { kind: "wake" } },
+      }),
+    );
+    assert.equal(halted?.kind, "player_dead");
+    assert.equal(halted?.tone, "error");
+    assert.match(halted!.message, /世界推进已停止/);
+
+    const spectate = derivePlayBanner(
+      makeState({
+        pipeline: { phase: "await_character", playerAlive: false, pendingInvitation: { kind: "wake" } },
+      }),
+    );
+    assert.equal(spectate?.kind, "player_dead_spectate");
+    assert.equal(spectate?.tone, "warning");
+    assert.match(spectate!.message, /旁观模式/);
+
+    const streamingWins = derivePlayBanner(
+      makeState({
+        streaming: { activationId: "a", title: "旁观正文" },
+        pipeline: { phase: "player_dead", playerAlive: false },
+      }),
+    );
+    assert.equal(streamingWins?.kind, "streaming");
+
+    const interruptedWins = derivePlayBanner(
+      makeState({
+        pipeline: { phase: "player_dead", playerAlive: false, interrupted: true },
+      }),
+    );
+    assert.equal(interruptedWins?.kind, "interrupted");
+
+    const incidentWins = derivePlayBanner(
+      makeState({
+        pipeline: { phase: "await_gm", playerAlive: false, pending_incident: true },
+      }),
+    );
+    assert.equal(incidentWins?.kind, "incident");
+  });
+});
+
+describe("derivePlayerDeathState：主控死亡出口态", () => {
+  it("空会话 / 存活态 / 停机终态 / 旁观模式与回溯 seq 边界", () => {
+    assert.deepEqual(derivePlayerDeathState(null), {
+      dead: false,
+      halted: false,
+      canSpectate: false,
+      rollbackSeq: null,
+    });
+    assert.deepEqual(derivePlayerDeathState(makeState({ runId: null, pipeline: { phase: "player_dead", seq: 3 } })), {
+      dead: false,
+      halted: true,
+      canSpectate: false,
+      rollbackSeq: 2,
+    });
+    assert.deepEqual(derivePlayerDeathState(makeState({ pipeline: { phase: "await_player", seq: 4 } })), {
+      dead: false,
+      halted: false,
+      canSpectate: false,
+      rollbackSeq: 3,
+    });
+    assert.deepEqual(
+      derivePlayerDeathState(makeState({ pipeline: { phase: "player_dead", playerAlive: false, seq: 5 } })),
+      { dead: true, halted: true, canSpectate: false, rollbackSeq: 4 },
+    );
+    assert.deepEqual(
+      derivePlayerDeathState(makeState({ pipeline: { phase: "await_character", playerAlive: false, seq: 1 } })),
+      { dead: true, halted: false, canSpectate: true, rollbackSeq: null },
+    );
+    assert.deepEqual(
+      derivePlayerDeathState(makeState({ pipeline: { phase: "await_gm", playerAlive: false, seq: 2 } })),
+      { dead: true, halted: false, canSpectate: true, rollbackSeq: 1 },
+    );
   });
 });
 
@@ -465,7 +561,7 @@ describe("createPlayStream：空态与流式卡片", () => {
 
 const SIDEBAR_STATE = {
   runId: "run-1",
-  world: { time: { y: shell(1), m: shell(1), d: shell(1), h: shell(0), min: shell(0) } },
+  world: { time: { clock: shell(0) } },
   characters: { C0: { name: shell("林凡"), isPlayer: shell(true) } },
   events: [{ id: shell("evt_1"), content: shell("测试事件") }],
   status: { playerCid: "C0", denied: [] },
@@ -612,7 +708,7 @@ describe("createStatusPanel：游玩页侧栏状态工具条", () => {
     const worldBar = findAll(root, "sb-world-bar");
     assert.equal(worldBar.length, 1);
     assert.equal(worldBar[0]!.tag, "button");
-    assert.equal(findAll(worldBar[0]!, "sb-clock")[0]!.textContent, "1年1月1日 00:00");
+    assert.equal(findAll(worldBar[0]!, "sb-clock")[0]!.textContent, "第 1 天 00:00");
     const rosterCard = findAll(root, "sb-roster-card");
     assert.equal(rosterCard.length, 1);
     assert.equal(rosterCard[0]!.tag, "button");
@@ -648,6 +744,30 @@ const ACTIONS_STATE = {
   characters: {
     C0: { name: shell("林凡"), isPlayer: shell(true) },
     C1: { name: shell("林雾"), isPlayer: shell(false) },
+  },
+  // 动作面板的目标候选与可用性都只读角色注入投影（characters 已不参与）
+  actorView: {
+    cid: "C0",
+    channel: { active: false, channel: null, role: null, methods: [], canLeave: false },
+    contact: { available: true, tools: [], reachableCids: [], publicCandidates: [] },
+    confirm: { pending: null, publicCandidates: [] },
+    wake: { candidates: [] },
+    actions: {
+      used: false,
+      available: [],
+      targetCandidates: [
+        { cid: "C0", name: "林凡", isPlayer: true },
+        { cid: "C1", name: "林雾", isPlayer: false },
+      ],
+    },
+    upgrade: {
+      enabled: false,
+      canUpgrade: false,
+      pendingLevels: 0,
+      bonus: 0,
+      level: { current: 1, upgraded: 1 },
+      attributes: [],
+    },
   },
   pipeline: { phase: "await_player", interrupted: false },
 };
@@ -792,6 +912,81 @@ describe("createActionsPanel：浮层内嵌形态", () => {
     assert.equal(findAll(root, "actions-popover-clear").length, 0);
     assert.equal(findAll(root, "actions-popover-note")[0]!.textContent, "未选择");
     assert.equal(walk(root).some((node) => node.tag === "button" && node.textContent === "清除动作选择"), false);
+  });
+
+  it("target_alive 过滤候选、死亡目标带（已死亡）尾注、切换动作与刷新自动剔除不匹配目标", () => {
+    const doc = new FakeDoc();
+    (globalThis as any).document = doc;
+    const state: any = {
+      ...ACTIONS_STATE,
+      actorView: {
+        ...ACTIONS_STATE.actorView,
+        actions: {
+          used: false,
+          available: [],
+          targetCandidates: [
+            { cid: "C0", name: "林凡", isPlayer: true, alive: true },
+            { cid: "C1", name: "林雾", isPlayer: false, alive: true },
+            { cid: "C2", name: "周砚", isPlayer: false, alive: false },
+          ],
+        },
+      },
+    };
+    const view = createActionsPanel({
+      el: fakeEl,
+      getState: () => state,
+      getMarkers: () => [],
+      onSelectionChange: () => {},
+      embedded: true,
+    });
+    const root = view.mount() as FakeEl;
+    view.setActions([
+      { name: "察看", description: "任意生死", group: false, target_alive: "any" },
+      { name: "交谈", description: "默认存活", group: false },
+      { name: "验尸", description: "仅死亡", group: true, target_alive: "dead" },
+    ]);
+
+    const radios = walk(root).filter((node) => node.tag === "input" && node.type === "radio");
+    assert.equal(radios.length, 3);
+
+    // 1. 选「察看」(any)：含死亡目标，带（已死亡）尾注
+    radios[0]!.checked = true;
+    radios[0]!.onchange!();
+    const selectAny = walk(root).find((node) => node.tag === "select")!;
+    assert.deepEqual(
+      selectAny.children.map((opt) => opt.textContent),
+      ["— 选择目标 —", "林凡（你）", "林雾", "周砚（已死亡）"],
+    );
+    selectAny.value = "C2";
+    selectAny.onchange!();
+    assert.deepEqual(view.getMarker(), { type: "action", action: "察看", targetIds: ["C2"] });
+
+    // 2. 切换到「交谈」(默认 alive)：剔除已选死亡目标，仅列存活候选
+    const radios2 = walk(root).filter((node) => node.tag === "input" && node.type === "radio");
+    radios2[1]!.checked = true;
+    radios2[1]!.onchange!();
+    assert.equal(view.getMarker(), null);
+    assert.equal(view.getSelectedSummary()?.text, "交谈（请选择目标）");
+    const selectAlive = walk(root).find((node) => node.tag === "select")!;
+    assert.deepEqual(
+      selectAlive.children.map((opt) => opt.textContent),
+      ["— 选择目标 —", "林凡（你）", "林雾"],
+    );
+    selectAlive.value = "C1";
+    selectAlive.onchange!();
+    assert.deepEqual(view.getMarker(), { type: "action", action: "交谈", targetIds: ["C1"] });
+
+    // 3. 候选状态变更刷新：C1 死亡后，不匹配当前「交谈」(alive) 的已选目标被自动剔除
+    state.actorView.actions.targetCandidates[1].alive = false;
+    view.refresh();
+    assert.equal(view.getMarker(), null);
+
+    // 4. 切到「验尸」(dead, group=true)：只列死亡候选并带（已死亡）尾注
+    const radios3 = walk(root).filter((node) => node.tag === "input" && node.type === "radio");
+    radios3[2]!.checked = true;
+    radios3[2]!.onchange!();
+    const targetLabels = findAll(root, "action-target").map((label) => label.textContent);
+    assert.deepEqual(targetLabels, ["林雾（已死亡）", "周砚（已死亡）"]);
   });
 });
 
