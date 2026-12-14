@@ -24,6 +24,7 @@ import type { Event } from "../types.js";
 import type { ActorInjectionProjection } from "./actorProjection.js";
 import type { HistoryPayload } from "./historyProjection.js";
 import type { StatusProjection } from "./statusbarProjection.js";
+import type { UiEventItem } from "./triggerEffects.js";
 
 // ---------------------------------------------------------------------------
 // 视图与载荷类型（下行协议的数据部分；WS 信封在 server/ws-protocol.ts 加 type 字段）
@@ -87,6 +88,8 @@ export interface TransitionChanges {
   status?: StatusProjection;
   /** 玩家角色注入投影有变 → 携带（null = 无玩家角色） */
   actorView?: ActorInjectionProjection | null;
+  /** 本轮提交产生的触发器前端具名事件（非空才携带；前端按事件名消费） */
+  uiEvents?: UiEventItem[];
 }
 
 /** 增量 Transition（每次提交一条；广播）。 */
@@ -118,6 +121,8 @@ export interface CommitNotice {
   revision: number;
   prev: TruthRoots;
   next: TruthRoots;
+  /** 本轮提交产生的触发器前端具名事件（非空才携带） */
+  uiEvents?: UiEventItem[];
 }
 
 /** buildTransition 的外部输入（调用方在提交点现算：历史回显 / 流水线视图 / 编辑结果）。 */
@@ -127,6 +132,7 @@ export interface TransitionExtra {
   editedResult?: { seq: number; kind: string; result: unknown };
   status?: StatusProjection;
   actorView?: ActorInjectionProjection | null;
+  uiEvents?: UiEventItem[];
 }
 
 // ---------------------------------------------------------------------------
@@ -195,6 +201,8 @@ export function buildTransition(
   if (extra.editedResult !== undefined) changed.editedResult = extra.editedResult;
   if (extra.status !== undefined) changed.status = extra.status;
   if (extra.actorView !== undefined) changed.actorView = extra.actorView;
+  const uiEvents = extra.uiEvents ?? notice.uiEvents;
+  if (uiEvents !== undefined && uiEvents.length > 0) changed.uiEvents = uiEvents;
 
   return {
     type: "transition",

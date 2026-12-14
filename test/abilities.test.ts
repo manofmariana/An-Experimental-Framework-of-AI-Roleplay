@@ -574,6 +574,7 @@ describe("sys.json 的 abilitiesRegistry", () => {
       effectsRegistry: { patterns: {} },
       abilitiesRegistry: ABILITY_REGISTRY_RAW,
       progression: null,
+      triggers: [],
     });
     const parsed = parseSys(store.saveData());
     assert.deepEqual(Object.keys(parsed.abilitiesRegistry.abilities).sort(), ["magic", "sight", "voice"]);

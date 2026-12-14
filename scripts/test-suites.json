@@ -50,6 +50,8 @@
     "test/formula.test.ts",
     "test/tags.test.ts",
     "test/vars.test.ts",
+    "test/triggerExpr.test.ts",
+    "test/triggers.test.ts",
     "test/varRouting.test.ts",
     "test/refsAndActiveWhen.test.ts",
     "test/categoryArrays.test.ts",
@@ -128,7 +130,8 @@
     "test/skillDialogue.test.ts",
     "test/statusBarFlow.test.ts",
     "test/deathLifecycle.test.ts",
-    "test/statusEffects.test.ts"
+    "test/statusEffects.test.ts",
+    "test/triggerEffects.test.ts"
   ],
   "integration": [
     "test/serverApi.test.ts",
@@ -137,6 +140,7 @@
     "test/wsReroll.test.ts",
     "test/wsProtocol.test.ts",
     "test/accessControlApi.test.ts",
-    "test/statusbarApi.test.ts"
+    "test/statusbarApi.test.ts",
+    "test/triggerEffectsApi.test.ts"
   ]
 }

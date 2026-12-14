@@ -24,14 +24,17 @@ import {
   readEffectsFile,
   readWorldFile,
   readWorldVarsFile,
+  readTriggersFile,
   resolveWorldDir,
   validateLorebookPayload,
   writeAbilitiesFile,
+  writeTriggersFile,
   writeWorldFile,
   writeWorldVarsFile,
 } from "../../../resources/worldRepository.js";
 import { EMPTY_ABILITIES_REGISTRY, parseAbilitiesRegistry } from "../../../vars/abilities.js";
 import { parseEffectsRegistryOrEmpty } from "../../../vars/effects.js";
+import { parseTriggersRegistry } from "../../../vars/triggers.js";
 import { CHARACTER_FIELD_POLICY, SYSTEM_CHAR_CHILDREN, type FieldPolicy } from "../../../vars/systemChar.js";
 import { SYSTEM_WORLD_CHILDREN, WORLD_FIELD_POLICY } from "../../../vars/systemWorld.js";
 import {
@@ -156,7 +159,33 @@ function policyOf(policies: Readonly<Record<string, FieldPolicy>>): Record<strin
 export function worldRoutes(deps: ApiDeps): Route[] {
   const worldDirOf = (url: URL): string =>
     resolveWorldDir(deps.dirs.assetsDir, url.searchParams.get("set") ?? undefined, DEFAULT_WORLD_SET);
+  const worldDirOfSet = (setId: string): string =>
+    resolveWorldDir(deps.dirs.assetsDir, setId, DEFAULT_WORLD_SET);
   return [
+    {
+      method: "GET",
+      pattern: "/api/worlds/:setId/triggers",
+      handler: ({ params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const raw = readTriggersFile(worldDir);
+        // 合并内置只读核心触发器后的规范视图 + 原始配置；损坏/非法配置在解析处抛错 → 500
+        const registry = parseTriggersRegistry(raw ?? []);
+        return { triggers: registry.triggers, raw: raw ?? [] };
+      },
+    },
+    {
+      method: "PUT",
+      pattern: "/api/worlds/:setId/triggers",
+      handler: async ({ req, params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const body = parseJsonBody(await readBody(req));
+        // 严格解析失败或篡改内置只读分支 = 400 零落盘
+        validate(() => parseTriggersRegistry(body));
+        writeTriggersFile(worldDir, body);
+        deps.coordinator.markStale();
+        return { note: "已保存，修改在新会话生效" };
+      },
+    },
     {
       method: "GET",
       pattern: "/api/worlds",

@@ -36,6 +36,7 @@ import {
   type SessionSnapshotData,
   type SessionTransition,
 } from "./transitionProjection.js";
+import type { UiEventItem } from "./triggerEffects.js";
 
 /** 状态栏直接编辑载荷（world/characters/events 三域整体替换 + prompts 单份模板/占位符目录替换）。 */
 export interface DirectEditPayload {
@@ -117,6 +118,8 @@ export class SessionCoordinator {
   private suppressTransitions = false;
   private mergedFrom: CommitNotice | null = null;
   private mergedTo: CommitNotice | null = null;
+  /** 抑制窗口内累积的触发器前端事件（随合并 Transition 一并广播）。 */
+  private mergedUiEvents: UiEventItem[] = [];
   /** edit_result 命令上下文：onCommit 钩子据此给 Transition 附 editedResult。 */
   private editingResult = false;
   /** 上次下发的人类用户状态投影（null = 尚无基准，下一次必带；会话切换后重置）。 */
@@ -396,6 +399,7 @@ export class SessionCoordinator {
           this.suppressTransitions = true;
           this.mergedFrom = null;
           this.mergedTo = null;
+          this.mergedUiEvents = [];
           try {
             s.rollbackTo(cmd.targetSeq - 1);
             await s.continuePipeline();
@@ -479,6 +483,9 @@ export class SessionCoordinator {
     if (this.suppressTransitions) {
       if (this.mergedFrom === null) this.mergedFrom = notice;
       this.mergedTo = notice;
+      if (notice.uiEvents !== undefined && notice.uiEvents.length > 0) {
+        this.mergedUiEvents.push(...notice.uiEvents);
+      }
       return;
     }
     this.emitTransition(session, notice);
@@ -490,6 +497,8 @@ export class SessionCoordinator {
     const to = this.mergedTo;
     this.mergedFrom = null;
     this.mergedTo = null;
+    const uiEvents = this.mergedUiEvents;
+    this.mergedUiEvents = [];
     if (from === null || to === null) return;
     this.emitTransition(session, {
       reason: "rollback",
@@ -497,6 +506,7 @@ export class SessionCoordinator {
       revision: to.revision,
       prev: from.prev,
       next: to.next,
+      ...(uiEvents.length > 0 ? { uiEvents } : {}),
     });
   }
 
@@ -518,6 +528,9 @@ export class SessionCoordinator {
         ...(editedResult !== undefined ? { editedResult } : {}),
         ...(statusChanged ? { status } : {}),
         ...(actorViewChanged ? { actorView } : {}),
+        ...(notice.uiEvents !== undefined && notice.uiEvents.length > 0
+          ? { uiEvents: notice.uiEvents }
+          : {}),
       }),
     );
     this.lastStatus = status;

@@ -271,6 +271,7 @@ export function buildSysStructsRaw(overrides?: Record<string, unknown>): Record<
     effectsRegistry: { patterns: {} },
     abilitiesRegistry: { abilities: {}, channels: {} },
     progression: null,
+    triggers: [],
     ...overrides,
   };
 }
@@ -283,6 +284,7 @@ export function buildSysFile(overrides?: Record<string, unknown>): SysFile {
     cycles_since_gm: 0,
     gm_trigger: false,
     gm_trigger_batch: null,
+    trigger_active: {},
     pipeline: { seq: 0, current: null },
     ...overrides,
   } as unknown as SysFile;

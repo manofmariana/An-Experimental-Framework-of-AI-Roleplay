@@ -61,6 +61,7 @@ import {
   setAppearance,
   simCharsOf,
 } from "./scheduleEffects.js";
+import { evaluateTriggers, type UiEventItem } from "./triggerEffects.js";
 
 /** 邀请应答上下文（重放输入：正常步来自调度派生，编辑重放来自 result 里保留的 invitation 记录）。 */
 export interface ActorInvitationContext {
@@ -118,6 +119,8 @@ export interface StepEffects {
   upgrade?: UpgradeSummary;
   /** 唤醒摘要（step result.wake 的数据源；无 wake 标记时省略）。 */
   wake?: WakeOutcome[];
+  /** 本轮提交产生的触发器前端事件（随提交挂到 Transition.changed.uiEvents）。 */
+  uiEvents?: UiEventItem[];
 }
 
 /**
@@ -613,11 +616,15 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
     ...(actionNoticeKeys !== undefined ? { actionNoticeKeys } : {}),
   });
   changes.push(draft.characters.appendWorkingSetItem(ctx.cid, itemNode));
+  // 通用触发器：在决策步全部效应落定后求值（边沿检测 + while_true 生命周期 + 级联收敛）
+  const triggered = evaluateTriggers(draft, { rollDice: ctx.rollDice });
+  changes.push(...triggered.changes);
   const wake = [...resolvedWakes.values()];
   return {
     changes,
     ...(action === undefined ? {} : { action }),
     ...(upgrade === undefined ? {} : { upgrade }),
     ...(wake.length === 0 ? {} : { wake }),
+    ...(triggered.uiEvents.length === 0 ? {} : { uiEvents: triggered.uiEvents }),
   };
 }

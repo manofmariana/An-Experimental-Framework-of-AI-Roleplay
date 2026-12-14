@@ -67,7 +67,7 @@ export interface CommandErrorMessage {
 /** 完整快照（重连单播 / 会话切换广播 / 跳号恢复应答；requestId 仅 query 应答携带）。 */
 export type SnapshotMessage = SessionSnapshotData & { type: "snapshot"; requestId?: string };
 
-/** 增量 Transition（每次提交一条，广播；rollback_and_continue 只发合并一条）。 */
+/** 增量 Transition（每次提交一条，广播；rollback_and_continue 只发合并一条；非空 Trigger uiEvents 随 changed.uiEvents 下发）。 */
 export type { SessionTransition } from "../application/transitionProjection.js";
 export type TransitionMessage = SessionTransition;
 

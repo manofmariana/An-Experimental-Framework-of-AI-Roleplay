@@ -143,6 +143,7 @@ import {
   simCharsOf,
 } from "./scheduleEffects.js";
 import { settleTimeStatuses } from "./statusEffects.js";
+import { evaluateTriggers, type UiEventItem } from "./triggerEffects.js";
 
 // ---------------------------------------------------------------------------
 // 调度派生：时间轴与轮状态全派生，无独立存储
@@ -292,6 +293,8 @@ export class GameSession {
   onCommit: ((notice: CommitNotice) => void) | null = null;
   /** 最近一次提交后的三域根引用（下一次提交的 prev；引用差分基准）。 */
   private committedRoots: TruthRoots;
+  /** 本次提交待携带的触发器前端事件（提交成功后随 CommitNotice 下发并清空）。 */
+  private pendingUiEvents: UiEventItem[] = [];
   /** activationId 会话内单调计数器（`${runId}:act:${n}`，确定性，不扩 IdPorts）。 */
   private activationSeq = 0;
   /** 当前在途 activation 的 ID（stop 的定向中止核对用；无在途为 null）。 */
@@ -361,12 +364,33 @@ export class GameSession {
     const prev = this.committedRoots;
     const next = this.currentRoots();
     this.committedRoots = next;
+    const uiEvents = this.consumePendingUiEvents();
     if (this.onCommit === null) return;
     try {
-      this.onCommit({ reason, fromRevision, revision: this.currentRevision, prev, next });
+      this.onCommit({
+        reason,
+        fromRevision,
+        revision: this.currentRevision,
+        prev,
+        next,
+        ...(uiEvents.length > 0 ? { uiEvents } : {}),
+      });
     } catch (err) {
       console.warn(`[GameSession] onCommit 回调异常（提交已完成，不受影响）：${(err as Error).message}`);
     }
+  }
+
+  /** 登记本轮提交产生的触发器前端事件（提交成功后随 CommitNotice 下发）。 */
+  private recordUiEvents(events: readonly UiEventItem[] | undefined): void {
+    if (events === undefined || events.length === 0) return;
+    this.pendingUiEvents.push(...events);
+  }
+
+  /** 取出并清空待下发事件（提交失败时由失败路径丢弃）。 */
+  private consumePendingUiEvents(): UiEventItem[] {
+    const events = this.pendingUiEvents;
+    this.pendingUiEvents = [];
+    return events;
   }
 
   /** 销毁闸（强制切换）：dispose 后旧任务的任何提交一律拒绝（晚到结果不得落真相/触发广播）。 */
@@ -383,10 +407,15 @@ export class GameSession {
   private commitGeneration(reason: CommitReason, changes: VarChange[]): void {
     this.assertAlive();
     const fromRevision = this.currentRevision;
-    this.currentRevision = this.executor.commit(
-      { transactionId: `tx-${this.currentRevision + 1}`, baseRevision: this.currentRevision, reason, changes },
-      collectSave(this.liveTruth()),
-    );
+    try {
+      this.currentRevision = this.executor.commit(
+        { transactionId: `tx-${this.currentRevision + 1}`, baseRevision: this.currentRevision, reason, changes },
+        collectSave(this.liveTruth()),
+      );
+    } catch (error) {
+      this.pendingUiEvents = [];
+      throw error;
+    }
     this.freezeTruth();
     this.notifyCommit(reason, fromRevision);
   }
@@ -400,10 +429,15 @@ export class GameSession {
   private commitTruth(draft: TruthStores, reason: CommitReason, changes: VarChange[]): void {
     this.assertAlive();
     const fromRevision = this.currentRevision;
-    this.currentRevision = this.executor.commit(
-      { transactionId: `tx-${this.currentRevision + 1}`, baseRevision: this.currentRevision, reason, changes },
-      collectSave(draft),
-    );
+    try {
+      this.currentRevision = this.executor.commit(
+        { transactionId: `tx-${this.currentRevision + 1}`, baseRevision: this.currentRevision, reason, changes },
+        collectSave(draft),
+      );
+    } catch (error) {
+      this.pendingUiEvents = [];
+      throw error;
+    }
     adoptTruth(this.liveTruth(), draft);
     // 直编/回溯可能更换档内模板（sys 结构件随变更记录回滚）：接线按当前 sys 根重建，
     // 避免后续 setVars/setClock 用旧模板级联
@@ -997,6 +1031,7 @@ export class GameSession {
       // 升级标记 → 技能线（加点 → 生成候选 → 二次选择）；普通玩家步不占用 activation 身份
       const skillFlow = await this.playerSkillFlow(truth, cid, pkg, seq);
       const effects = this.planDecision(truth, cid, pkg, seq, invitation, skillFlow);
+      this.recordUiEvents(effects.uiEvents);
       // 邀请应答步记邀请上下文（与角色步同形）：邀请投影增量/重建的应答判据（显式 contactSeq + accepted）
       this.finishStep(
         seq,
@@ -1138,6 +1173,7 @@ export class GameSession {
       );
       // 统一效果规划器（与玩家步/编辑重放同一入口）：relations + 工作集 + acted/邀请应答 + action + 标记
       const effects = this.planDecision(truth, cid, pkg, seq, invitation, skillFlow);
+      this.recordUiEvents(effects.uiEvents);
       // 邀请应答步另记邀请上下文（contactSeq/inviter/tool/preInviteTimer）——编辑重放的应答输入
       this.finishStep(
         seq,
@@ -1251,6 +1287,7 @@ export class GameSession {
         allocateEventId: allocator.allocate,
         rollDice: this.rollDice,
       });
+      this.recordUiEvents(effects.uiEvents);
       this.finishStep(
         seq,
         "gm",
@@ -1523,11 +1560,14 @@ export class GameSession {
       setup.push(...draft.world.setClock(cmd.setup.due));
     }
     const settled = settleTimeStatuses(draft, draft.world.clock, this.rollDice);
+    // 状态事件步是独立提交路径：定长状态结算后求值通用触发器（边沿副作用并入本步 effects）
+    const triggered = evaluateTriggers(draft, { rollDice: this.rollDice });
+    this.recordUiEvents(triggered.uiEvents);
     const current: PipelineCurrent = {
       seq,
       kind: "status_tick",
-      result: { clock: draft.world.clock, triggeredGm: settled.triggeredGm },
-      changes: { setup, effects: settled.changes },
+      result: { clock: draft.world.clock, triggeredGm: settled.triggeredGm || triggered.triggerGm },
+      changes: { setup, effects: [...settled.changes, ...triggered.changes] },
     };
     draft.sys.setPipeline({ seq, current });
     this.commitTruth(draft, "step", flatChanges(current.changes));
@@ -1744,6 +1784,7 @@ export class GameSession {
       // 加点请求未变时复用原投掷（改变点数/目标 = 新请求，重新掷骰）
       const upgradeResolved = keepsUpgrade ? this.upgradeResolvedForEdit(pkg, prior?.upgrade) : undefined;
       const effects = this.planDecision(draft, cid, pkg, current.seq, prior?.invitation, undefined, upgradeResolved);
+      this.recordUiEvents(effects.uiEvents);
       const priorDialogue = prior?.upgrade?.dialogue;
       if (keepsUpgrade && effects.upgrade !== undefined && priorDialogue !== undefined) {
         const writeDeps = this.upgradeRuntime(draft).writeDeps;
@@ -1799,6 +1840,7 @@ export class GameSession {
           allocateEventId: allocator.allocate,
           rollDice: this.rollDice,
         });
+        this.recordUiEvents(effects.uiEvents);
         edited.result = { raw: text, adjudication: pkg, round_scenes: roundScenes };
         edited.changes = { setup, effects: effects.changes };
       } else {
@@ -1822,6 +1864,7 @@ export class GameSession {
           allocateEventId: allocator.allocate,
           rollDice: this.rollDice,
         });
+        this.recordUiEvents(effects.uiEvents);
         edited.result = { raw: text, adjudication: pkg, round_scenes: roundScenes };
         edited.changes = { setup, effects: effects.changes };
       }
@@ -2261,6 +2304,10 @@ export class GameSession {
     // 直编只改变量不跑组派生：提交前对 draft 重派生编组（与 GM 步/开局同一通道，
     // 保稳幂等——组未变则零变更零补投），直编对齐 timer 后立即并组；派生变更并入同一次 commit
     editChanges.push(...rederiveGroups(draft, this.rollDice));
+    // 直编直接改变量后的提交点：求值通用触发器（边沿副作用与前端事件并入同一次提交）
+    const triggered = evaluateTriggers(draft, { rollDice: this.rollDice });
+    editChanges.push(...triggered.changes);
+    this.recordUiEvents(triggered.uiEvents);
     this.mergeDirectEditChanges(draft, editChanges);
     this.commitTruth(draft, "admin_edit", editChanges);
 

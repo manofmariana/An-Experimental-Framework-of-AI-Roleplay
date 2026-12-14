@@ -482,6 +482,7 @@ describe("世界包端到端（历法与占位符）", () => {
         effectsRegistry: read("effects.json"),
         abilitiesRegistry: { abilities: {}, channels: {} },
         progression: null,
+        triggers: [],
       }),
       characters,
       events: new EventsStore(),
