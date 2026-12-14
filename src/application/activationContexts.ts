@@ -489,6 +489,31 @@ class Projection implements RenderHost {
         }
         return entries;
       }
+      // 可见动作的行动槽/目标开关与选择器候选摘要（玩家与 NPC 同源）
+      case "action_options": {
+        if (reader.kind !== "character") return [];
+        const actions = this.actor().actions;
+        if (actions.available.length === 0) return [];
+        const lines: string[] = [];
+        for (const definition of actions.available) {
+          const requiresTarget = definition.requires_target !== false;
+          const consumesSlot = definition.consumes_action_slot !== false;
+          lines.push(
+            `- [${definition.name}] ${definition.description}（需要目标：${requiresTarget ? "是" : "否"}；消耗行动槽：${consumesSlot ? "是" : "否"}）`,
+          );
+          const selectors = actions.selectorCandidates[definition.name];
+          if (selectors !== undefined) {
+            for (const [name, candidates] of Object.entries(selectors)) {
+              const options =
+                candidates.length === 0
+                  ? "（无可选项）"
+                  : candidates.map((candidate) => `${candidate.key}=${candidate.label}`).join("、");
+              lines.push(`  - 选择器 ${name}：${options}`);
+            }
+          }
+        }
+        return [e(lines.join("\n"), { owner: reader.cid })];
+      }
     }
   }
 

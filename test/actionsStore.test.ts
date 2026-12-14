@@ -9,18 +9,20 @@ import {
 import { parseVarsTemplate, type VarsTemplate } from "../src/vars/template.js";
 
 // ---------------------------------------------------------------------------
-// world.actions 动作定义：严格八键形状 + 加载期语义（公式闭包/复数结果别名/一次性分类
-// 与效果闭包/路径口径/target 两值/时间分支与通配禁用）+ 元素数组编译入口。unit 层零 IO。
+// world.actions 动作定义：严格七键形状 + 可选管线键 + 多阶段管线编译语义
+// + 数据条目选择器声明 + 动作管线声明补充。unit 层零 IO。
 // ---------------------------------------------------------------------------
 
-/** 测试模板：world 根含 actions 声明 + 世界数值末端；character 作者子树（含 number 末端、
- *  非 number 末端、结构化数组）。 */
+/** 测试模板：world 根含 actions 声明 + 世界数值末端；character 作者子树（含标量末端、
+ *  结构化数组与字典，供选择器来源测试）。types.action 只声明基础字段，管线字段由解析期补入。 */
 const TEMPLATE_RAW = {
   world: {
     children: {
       hp: "number",
       flag: "boolean",
+      title: "string",
       actions: { array: { type: "action" } },
+      items: { array: { children: { id: "string", name: "string" } } },
     },
   },
   character: {
@@ -34,7 +36,10 @@ const TEMPLATE_RAW = {
         },
       },
       stats: { children: { HP: "number", MP: "number", ATKP: "number", DEFP: "number" } },
-      items: { array: { children: { hp: "number", name: "string" } } },
+      flag: "boolean",
+      title: "string",
+      items: { array: { children: { id: "string", name: "string", hp: "number" } } },
+      beliefs: { map: { children: { id: "string", name: "string", power: "number" } } },
     },
   },
   types: {
@@ -45,8 +50,6 @@ const TEMPLATE_RAW = {
         description: "string",
         group: "boolean",
         inputs: { array: { children: { name: "string", path: "string" } } },
-        formulas: "string_list",
-        effects: { array: { children: { path: "string", op: "string", expr: "string" } } },
         notice: "string",
       },
     },
@@ -55,7 +58,7 @@ const TEMPLATE_RAW = {
 
 const template: VarsTemplate = parseVarsTemplate(TEMPLATE_RAW);
 
-/** 合法定义基线：攻击（actor 读取攻击力，target 扣 HP）；group = 唯一目标形态声明。 */
+/** 合法定义基线：攻击（actor 读取攻击力，target 扣 HP）；stages 承载多阶段管线。 */
 function action(overrides: Record<string, unknown> = {}): ActionDefinition {
   const merged: Record<string, unknown> = {
     id: "attack",
@@ -63,29 +66,24 @@ function action(overrides: Record<string, unknown> = {}): ActionDefinition {
     description: "对目标造成伤害",
     group: false,
     inputs: [{ name: "atk", path: "characters.{actor}.stats.ATKP" }],
-    formulas: ["2d6 + atk"],
-    effects: [{ path: "characters.{target}.stats.HP", op: "-=", expr: "result" }],
+    stages: [
+      {
+        id: "damage",
+        vars: [{ name: "dmg", expr: "2d6 + atk" }],
+        ops: [
+          {
+            kind: "set",
+            path: "characters.{target}.stats.HP",
+            op: "-=",
+            expr: "dmg",
+          },
+        ],
+      },
+    ],
     notice: "{actor} 对 {target} 使用了攻击",
     ...overrides,
   };
   return merged as unknown as ActionDefinition;
-}
-
-/** 双输入双公式基线（actor atk / target def；result1 逐目标、result2 一次性）。 */
-function multiAction(overrides: Record<string, unknown> = {}): ActionDefinition {
-  return action({
-    group: true,
-    inputs: [
-      { name: "atk", path: "characters.{actor}.stats.ATKP" },
-      { name: "def", path: "characters.{target}.stats.DEFP" },
-    ],
-    formulas: ["2d6 + atk - def", "3"],
-    effects: [
-      { path: "characters.{target}.stats.HP", op: "-=", expr: "result1" },
-      { path: "characters.{actor}.stats.MP", op: "-=", expr: "result2" },
-    ],
-    ...overrides,
-  });
 }
 
 function compile(...definitions: ActionDefinition[]) {
@@ -96,25 +94,46 @@ function expectReject(definition: Record<string, unknown>, pattern: RegExp): voi
   assert.throws(() => compileActionElements([definition], template), pattern);
 }
 
-/** 断言抛出形状错误（只看抛不抛；具体措辞由 zod/元素解码决定）。 */
 function expectShapeReject(raw: unknown): void {
   assert.throws(() => compileActionElements([raw], template));
 }
 
-describe("动作定义形状闸（严格八键）", () => {
-  it("元素只允许八个键（多一个 / 少一个都拒）", () => {
+describe("动作定义形状闸（严格七键 + 可选管线键）", () => {
+  it("元素只允许七键与可选管线键（多一个 / 少一个都拒）", () => {
     expectShapeReject({ ...action(), extra: 1 });
     const missing = { ...action() } as Record<string, unknown>;
     delete missing["notice"];
     expectShapeReject(missing);
   });
 
-  it("name/description/formulas/notice 非空（formulas 至少一项且每项非空）", () => {
+  it("旧键 effects / 顶层 formulas 明确拒绝", () => {
+    expectReject(action({ effects: [] }), /不支持的动作键 \[effects\]/);
+    expectReject(action({ formulas: ["1"] }), /不支持的动作键 \[formulas\]/);
+    expectReject(action({ effects: [], formulas: ["1"] }), /不支持的动作键 \[effects, formulas\]/);
+  });
+
+  it("可选键允许出现：required_abilities / target_alive / consumes_action_slot / requires_target / selectors", () => {
+    assert.doesNotThrow(() =>
+      compile(
+        action({
+          required_abilities: [],
+          target_alive: "any",
+          consumes_action_slot: false,
+          requires_target: false,
+          selectors: [],
+          inputs: [],
+          stages: [{ ops: [] }],
+        }),
+      ),
+    );
+  });
+
+  it("name/description/notice 非空；stages 至少一项", () => {
     expectShapeReject(action({ name: "" }));
     expectShapeReject(action({ description: "" }));
-    expectShapeReject(action({ formulas: [] }));
-    expectShapeReject(action({ formulas: [""] }));
-    expectShapeReject(action({ formulas: undefined }));
+    expectShapeReject(action({ stages: [] }));
+    expectShapeReject(action({ stages: undefined }));
+    expectShapeReject(action({ stages: [{ ops: [], gate: "" }] }));
     expectShapeReject(action({ notice: "" }));
   });
 
@@ -126,13 +145,21 @@ describe("动作定义形状闸（严格八键）", () => {
     }
   });
 
-  it("inputs 每项只允许 name/path，effects 每项只允许 path/op/expr", () => {
+  it("inputs 每项只允许 name/path；set 每项只允许 kind/path/op/expr", () => {
     expectShapeReject(action({ inputs: [{ name: "atk", path: "world.hp", bonus: 1 }] }));
-    expectShapeReject(action({ effects: [{ path: "world.hp", op: "=", extra: 1 }] }));
+    expectShapeReject(
+      action({
+        stages: [
+          { ops: [{ kind: "set", path: "world.hp", op: "=", expr: "1", extra: 1 }] },
+        ],
+      }),
+    );
   });
 
-  it("effects.op 只接受 =/+=/-=", () => {
-    expectShapeReject(action({ effects: [{ path: "world.hp", op: "*=" }] }));
+  it("set.op 只接受 =/+=/-=", () => {
+    expectShapeReject(
+      action({ stages: [{ ops: [{ kind: "set", path: "world.hp", op: "*=", expr: "1" }] }] }),
+    );
   });
 
   it("空元素数组 = 空编译产物", () => {
@@ -141,316 +168,502 @@ describe("动作定义形状闸（严格八键）", () => {
   });
 });
 
-describe("compileActionElements（语义闸：公式与结果别名）", () => {
-  it("公式闭包：引用未声明的标识符 → 拒绝", () => {
-    expectReject(action({ formulas: ["2d6 + atk + def"] }), /未声明的标识符 "def"/);
+describe("compileActionElements（阶段表达式闭包与作用域）", () => {
+  it("vars/gate 表达式引用未声明的标识符 → 拒绝", () => {
+    expectReject(
+      action({
+        stages: [{ ops: [], vars: [{ name: "v", expr: "1 + atk + missing" }] }],
+      }),
+      /未声明的标识符 "missing"/,
+    );
+    expectReject(
+      action({
+        stages: [{ ops: [], gate: "missing > 1" }],
+      }),
+      /未声明的标识符 "missing"/,
+    );
   });
 
-  it("骰子公式 NdM 可编译，hasDice 为 true", () => {
-    const compiled = compile(action({ formulas: ["3d8 + atk"] })).definitions["attack"]!;
-    assert.equal(compiled.formulas[0]?.expr, "3d8 + atk");
-    assert.deepEqual(compiled.formulas[0]?.variables, ["atk"]);
-    assert.equal(compiled.formulas[0]?.hasDice, true);
-  });
-
-  it("一等 roll(face, dice)、if/match、mod 与 % 可编译；含 roll = 非 once", () => {
+  it("前序阶段 vars 对后续阶段可见；同阶段 vars 对 gate/ops 可见", () => {
     const compiled = compile(
       action({
-        inputs: [
-          { name: "atk", path: "characters.{actor}.stats.ATKP" },
-          { name: "faces", path: "characters.{actor}.stats.DEFP" },
-        ],
-        formulas: ["roll(faces, 2) + if(atk > 5, 1, 0) + match(atk > 5, 3, 0) + mod(atk, 4) + atk % 5"],
-      }),
-    ).definitions["attack"]!;
-    assert.equal(compiled.formulas[0]?.hasDice, true);
-    assert.deepEqual(compiled.onceFormulas, [false]);
-    assert.deepEqual(compiled.formulas[0]?.variables, ["faces", "atk"]);
-  });
-
-  it("复数公式：按序编译，第 i 项结果标识符 = result{i}（1 起）", () => {
-    const compiled = compile(multiAction()).definitions["attack"]!;
-    assert.equal(compiled.formulas.length, 2);
-    assert.deepEqual(compiled.formulas.map((f) => f.expr), ["2d6 + atk - def", "3"]);
-    assert.deepEqual(compiled.onceFormulas, [false, true], "result1 含骰且引用目标输入，result2 为 once");
-  });
-
-  it("effects.expr 缺省 = result（result1 的别名）", () => {
-    const compiled = compile(
-      action({ effects: [{ path: "characters.{target}.stats.HP", op: "=" }] }),
-    ).definitions["attack"]!;
-    const effect = compiled.effects[0];
-    assert.equal(effect?.expr.expr, "result");
-    assert.deepEqual(effect?.expr.variables, ["result"]);
-  });
-
-  it("逐目标效果可引用全部输入与全部结果别名", () => {
-    const compiled = compile(
-      multiAction({
-        effects: [
-          { path: "characters.{target}.stats.HP", op: "-=", expr: "result1 + result2 + atk + def" },
+        stages: [
+          { vars: [{ name: "base", expr: "atk" }], ops: [] },
+          {
+            vars: [{ name: "dmg", expr: "base + 2" }],
+            gate: "dmg > 0",
+            ops: [{ kind: "set", path: "characters.{target}.stats.HP", op: "-=", expr: "dmg" }],
+          },
         ],
       }),
     ).definitions["attack"]!;
-    assert.deepEqual(compiled.effects[0]?.expr.variables, ["result1", "result2", "atk", "def"]);
+    assert.equal(compiled.stages[1]?.gate?.variables[0], "dmg");
+    assert.equal(compiled.stages[1]?.vars[0]?.expr.variables[0], "base");
   });
 
-  it("一次性效果可引用一次性输入与 onceFormula 结果；result 别名 = result1", () => {
+  it("作用域路径 actor.* / target.* / world.* / selected.<name>.* 可编译", () => {
     const compiled = compile(
-      multiAction({
-        inputs: [{ name: "atk", path: "characters.{actor}.stats.ATKP" }],
-        formulas: ["3", "atk + 1"],
-        effects: [
-          { path: "characters.{actor}.stats.MP", op: "-=", expr: "result + result2 + atk" },
+      action({
+        inputs: [],
+        selectors: [
+          {
+            name: "item",
+            source: "characters.{actor}.items",
+          },
+        ],
+        stages: [
+          {
+            vars: [
+              { name: "a", expr: "actor.stats.ATKP" },
+              { name: "d", expr: "target.stats.DEFP" },
+              { name: "w", expr: "world.hp" },
+              { name: "s", expr: "selected.item.hp" },
+            ],
+            ops: [],
+          },
         ],
       }),
     ).definitions["attack"]!;
-    assert.deepEqual(compiled.onceFormulas, [true, true]);
-    assert.deepEqual(compiled.effects[0]?.expr.variables, ["result", "result2", "atk"]);
+    assert.deepEqual(compiled.stages[0]?.vars.map((v) => v.expr.variables), [
+      ["actor.stats.ATKP"],
+      ["target.stats.DEFP"],
+      ["world.hp"],
+      ["selected.item.hp"],
+    ]);
+    assert.equal(compiled.stages[0]?.scope, "per_target", "引用 target.* 推断 per_target");
   });
 
-  it("一次性效果引用目标输入 → 拒绝", () => {
+  it("selected 选择器未声明 / 路径不可解析 → 拒绝", () => {
     expectReject(
-      multiAction({
-        effects: [{ path: "characters.{actor}.stats.MP", op: "-=", expr: "def" }],
+      action({
+        stages: [{ ops: [], vars: [{ name: "v", expr: "selected.nope.x" }] }],
       }),
-      /一次性效果不能引用目标输入\/目标相关结果.*"def"/,
+      /未声明的选择器 "nope"/,
     );
-  });
-
-  it("一次性效果引用目标相关结果（含 result 别名）→ 拒绝", () => {
-    // result1 含骰且引用目标输入 → 非 once：result1 与 result 别名都不可用于一次性效果
     expectReject(
-      multiAction({
-        effects: [{ path: "characters.{actor}.stats.MP", op: "-=", expr: "result1" }],
+      action({
+        inputs: [],
+        selectors: [{ name: "item", source: "characters.{actor}.items" }],
+        stages: [{ ops: [], vars: [{ name: "v", expr: "selected.item.nope" }] }],
       }),
-      /一次性效果不能引用目标输入\/目标相关结果.*"result1"/,
+      /不可解析/,
     );
-    expectReject(
-      multiAction({
-        effects: [{ path: "characters.{actor}.stats.MP", op: "-=", expr: "result" }],
+  });
+
+  it("作用域声明方向与允许集合：支持骰子；未知点分前缀拒绝", () => {
+    const compiled = compile(
+      action({
+        inputs: [],
+        stages: [{ ops: [], gate: "actor.stats.ATKP + 2d6 > target.stats.DEFP" }],
       }),
-      /一次性效果不能引用目标输入\/目标相关结果.*"result"/,
+    ).definitions["attack"]!;
+    assert.equal(compiled.stages[0]?.gate?.hasDice, true);
+    expectReject(
+      action({ stages: [{ ops: [], gate: "owner.level.current > 1" }] }),
+      /不支持：可用作用域/,
     );
   });
 
-  it("effects.expr 引用未声明变量 → 拒绝（逐目标效果）", () => {
+  it("阶段变量名合法标识符、不得与输入/选择器/保留名/其它阶段重复", () => {
     expectReject(
-      action({ effects: [{ path: "characters.{target}.stats.HP", op: "-=", expr: "result + luck" }] }),
-      /未声明的标识符 "luck"/,
-    );
-  });
-
-  it("公式词法器不支持 $（统一 result）", () => {
-    expectReject(
-      action({ effects: [{ path: "characters.{target}.stats.HP", op: "-=", expr: "$result" }] }),
-      /公式编译失败/,
-    );
-  });
-
-  it("inputs.name 必须是合法标识符、在定义内唯一、且不得占用结果保留名", () => {
-    expectReject(
-      action({ inputs: [{ name: "1atk", path: "characters.{actor}.stats.ATKP" }], formulas: ["atk"] }),
+      action({ stages: [{ vars: [{ name: "1bad", expr: "1" }], ops: [] }] }),
       /不是合法标识符/,
     );
     expectReject(
+      action({ stages: [{ vars: [{ name: "atk", expr: "1" }], ops: [] }] }),
+      /与输入或选择器重名/,
+    );
+    expectReject(
       action({
-        inputs: [
-          { name: "atk", path: "characters.{actor}.stats.ATKP" },
-          { name: "atk", path: "characters.{actor}.stats.DEFP" },
+        stages: [
+          { vars: [{ name: "v", expr: "1" }], ops: [] },
+          { vars: [{ name: "v", expr: "2" }], ops: [] },
         ],
       }),
-      /重复/,
-    );
-    expectReject(
-      action({ inputs: [{ name: "result", path: "characters.{actor}.stats.ATKP" }] }),
-      /结果保留名/,
-    );
-    expectReject(
-      action({ inputs: [{ name: "result2", path: "characters.{actor}.stats.ATKP" }] }),
-      /结果保留名/,
+      /在动作内重复/,
     );
   });
 });
 
-describe("compileActionElements（一次性公式分类）", () => {
-  it("含骰子 → 非 once", () => {
-    const compiled = compile(action({ formulas: ["2d6"] })).definitions["attack"]!;
-    assert.deepEqual(compiled.onceFormulas, [false]);
-  });
-
-  it("引用 {target} 输入 → 非 once（无骰也算）", () => {
-    const compiled = compile(
+describe("compileActionElements（阶段作用域推断与目标开关）", () => {
+  it("无目标引用 → once；引用 {target} / target.* / target-role 输入 → per_target", () => {
+    const once = compile(
       action({
-        inputs: [{ name: "def", path: "characters.{target}.stats.DEFP" }],
-        formulas: ["def"],
-        effects: [],
+        inputs: [{ name: "atk", path: "characters.{actor}.stats.ATKP" }],
+        stages: [{ ops: [{ kind: "set", path: "characters.{actor}.stats.MP", op: "-=", expr: "atk" }] }],
       }),
     ).definitions["attack"]!;
-    assert.deepEqual(compiled.onceFormulas, [false]);
+    assert.equal(once.stages[0]?.scope, "once");
+
+    const unusedTargetInput = compile(
+      action({
+        inputs: [{ name: "def", path: "characters.{target}.stats.DEFP" }],
+        stages: [{ ops: [] }],
+      }),
+    ).definitions["attack"]!;
+    assert.equal(unusedTargetInput.stages[0]?.scope, "once");
+
+    const roleInput = compile(
+      action({
+        inputs: [{ name: "def", path: "characters.{target}.stats.DEFP" }],
+        stages: [{ vars: [{ name: "v", expr: "def" }], ops: [] }],
+      }),
+    ).definitions["attack"]!;
+    assert.equal(roleInput.stages[0]?.scope, "per_target");
+
+    const exprTarget = compile(
+      action({
+        inputs: [],
+        stages: [{ ops: [], gate: "target.stats.HP > 0" }],
+      }),
+    ).definitions["attack"]!;
+    assert.equal(exprTarget.stages[0]?.scope, "per_target");
   });
 
-  it("无骰且只用一次性输入 → once", () => {
+  it("显式 scope 覆盖推断", () => {
     const compiled = compile(
       action({
         inputs: [{ name: "atk", path: "characters.{actor}.stats.ATKP" }],
-        formulas: ["atk - 1"],
-        effects: [{ path: "characters.{actor}.stats.MP", op: "-=", expr: "result" }],
+        stages: [{ scope: "per_target", ops: [] }],
       }),
     ).definitions["attack"]!;
-    assert.deepEqual(compiled.onceFormulas, [true]);
+    assert.equal(compiled.stages[0]?.scope, "per_target");
   });
 
-  it("纯数字公式 → once；world 输入 → once", () => {
+  it("requires_target = false 拒绝任何目标引用（输入/路径/表达式/状态/通知）", () => {
+    expectReject(
+      action({
+        requires_target: false,
+        inputs: [{ name: "def", path: "characters.{target}.stats.DEFP" }],
+      }),
+      /requires_target = false/,
+    );
+    expectReject(
+      action({
+        requires_target: false,
+        stages: [
+          {
+            ops: [{ kind: "set", path: "characters.{target}.stats.HP", op: "-=", expr: "1" }],
+          },
+        ],
+      }),
+      /requires_target = false/,
+    );
+    expectReject(
+      action({
+        requires_target: false,
+        stages: [{ ops: [], gate: "target.stats.HP > 0" }],
+      }),
+      /未启用目标/,
+    );
+    expectReject(
+      action({
+        requires_target: false,
+        stages: [{ ops: [{ kind: "apply_status", target: "{target}", status: { id: "x", name: "y" } }] }],
+      }),
+      /未启用目标/,
+    );
+    expectReject(
+      action({
+        requires_target: false,
+        stages: [{ ops: [], notice: "命中 {target}" }],
+      }),
+      /不得引用 \{target\}/,
+    );
+    assert.doesNotThrow(() =>
+      compile(
+        action({
+          requires_target: false,
+          inputs: [],
+          stages: [{ ops: [], notice: "无需目标" }],
+        }),
+      ),
+    );
+  });
+});
+
+describe("compileActionElements（操作路径与状态操作校验）", () => {
+  it("set 路径须为标量末端；+=/-= 仅 number；禁止世界时间分支与通配", () => {
+    expectReject(
+      action({
+        stages: [{ ops: [{ kind: "set", path: "characters.{target}.stats", op: "=", expr: "1" }] }],
+      }),
+      /必须解析到 number \/ string \/ boolean 末端/,
+    );
+    expectReject(
+      action({
+        stages: [{ ops: [{ kind: "set", path: "world.flag", op: "+=", expr: "1" }] }],
+      }),
+      /只能用于 number 末端/,
+    );
+    expectReject(
+      action({
+        stages: [{ ops: [{ kind: "set", path: "world.time.clock", op: "=", expr: "1" }] }],
+      }),
+      /时间系统分支/,
+    );
+    expectReject(
+      action({
+        stages: [{ ops: [{ kind: "set", path: "characters.{actor}.items[*].hp", op: "=", expr: "1" }] }],
+      }),
+      /不允许数组通配/,
+    );
+    assert.doesNotThrow(() =>
+      compile(
+        action({
+          stages: [
+            {
+              ops: [
+                { kind: "set", path: "world.title", op: "=", expr: '"ok"' },
+                { kind: "set", path: "world.flag", op: "=", expr: "true" },
+                { kind: "set", path: "world.hp", op: "=", expr: "1" },
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+  });
+
+  it("copy / remove 路径与选择器引用校验", () => {
+    assert.doesNotThrow(() =>
+      compile(
+        action({
+          inputs: [],
+          selectors: [{ name: "item", source: "characters.{actor}.items" }],
+          stages: [
+            {
+              ops: [
+                { kind: "copy", from: "selected.item", to: "characters.{actor}.items" },
+                { kind: "copy", from: "selected.item", to: "category", target: "{actor}" },
+                { kind: "remove", target: "characters.{actor}.items[id=x]" },
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+    expectReject(
+      action({
+        stages: [{ ops: [{ kind: "copy", from: "selected.nope", to: "world.hp" }] }],
+      }),
+      /未声明的选择器/,
+    );
+    expectReject(
+      action({
+        stages: [{ ops: [{ kind: "copy", from: "world.hp", to: "world.hp", target: "nope" }] }],
+      }),
+      /copy\.target/,
+    );
+    expectReject(
+      action({
+        stages: [{ ops: [{ kind: "remove", target: "world.time" }] }],
+      }),
+      /时间系统分支/,
+    );
+  });
+
+  it("remove_status 至少提供三个匹配键之一；apply_status 目标校验", () => {
+    assert.doesNotThrow(() =>
+      compile(
+        action({
+          stages: [
+            {
+              ops: [
+                { kind: "remove_status", target: "{actor}", status_id: "burn" },
+                { kind: "remove_status", target: "{target}", tag: "火" },
+                { kind: "apply_status", target: "{target}", status: { id: "burn", name: "灼烧" } },
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+    expectShapeReject(
+      action({
+        stages: [{ ops: [{ kind: "remove_status", target: "{actor}" }] }],
+      }),
+    );
+    expectShapeReject(
+      action({
+        stages: [{ ops: [{ kind: "apply_status", target: "someone", status: { id: "x", name: "y" } }] }],
+      }),
+    );
+  });
+
+  it("trigger_gm / notice 幂等键 / on_fail 编译", () => {
     const compiled = compile(
       action({
-        inputs: [{ name: "hp", path: "world.hp" }],
-        formulas: ["3", "hp - 1"],
-        effects: [{ path: "world.hp", op: "=", expr: "result2" }],
+        stages: [
+          {
+            gate: "world.hp > 0",
+            ops: [{ kind: "trigger_gm" }],
+            on_fail: { ops: [{ kind: "notice", text: "失败", idempotent_key: "fail" }], stop: false },
+            notice: "成功",
+          },
+        ],
       }),
     ).definitions["attack"]!;
-    assert.deepEqual(compiled.onceFormulas, [true, true]);
+    assert.equal(compiled.stages[0]?.onFail?.stop, false);
+    assert.equal(compiled.stages[0]?.onFail?.ops[0]?.kind, "notice");
+    assert.equal(compiled.stages[0]?.notice, "成功");
+  });
+});
+
+describe("compileActionElements（数据条目选择器声明）", () => {
+  it("source 须解析到数组或字典；支持数组与字典来源", () => {
+    const compiled = compile(
+      action({
+        inputs: [],
+        selectors: [
+          { name: "item", source: "characters.{actor}.items", filter_by_tags: false, required: false },
+          { name: "belief", source: "characters.{actor}.beliefs", label_path: "name", key_path: "id" },
+          { name: "worldThing", source: "world.items" },
+        ],
+        stages: [{ ops: [] }],
+      }),
+    ).definitions["attack"]!;
+    assert.equal(compiled.selectors[0]?.sourceRoot, "character");
+    assert.equal(compiled.selectors[0]?.sourceRelative, "items");
+    assert.equal(compiled.selectors[0]?.filterByTags, false);
+    assert.equal(compiled.selectors[0]?.required, false);
+    assert.equal(compiled.selectors[1]?.labelPath, "name");
+    assert.equal(compiled.selectors[1]?.keyPath, "id");
+  });
+
+  it("source 非数组/字典、目标角色来源、非法 filter、重名保留名 → 拒", () => {
+    expectReject(
+      action({ inputs: [], selectors: [{ name: "x", source: "world.title" }], stages: [{ ops: [] }] }),
+      /必须解析到数组或字典声明/,
+    );
+    expectReject(
+      action({
+        inputs: [],
+        selectors: [{ name: "x", source: "characters.{target}.items" }],
+        stages: [{ ops: [] }],
+      }),
+      /只能指向行动者或世界/,
+    );
+    expectReject(
+      action({
+        inputs: [],
+        selectors: [{ name: "x", source: "characters.{actor}.items", filter: "1d6 > 2" }],
+        stages: [{ ops: [] }],
+      }),
+      /骰子/,
+    );
+    expectReject(
+      action({
+        inputs: [{ name: "atk", path: "characters.{actor}.stats.ATKP" }],
+        selectors: [{ name: "atk", source: "characters.{actor}.items" }],
+        stages: [{ ops: [] }],
+      }),
+      /与保留名、输入重名/,
+    );
+    expectReject(
+      action({
+        inputs: [],
+        selectors: [
+          { name: "x", source: "characters.{actor}.items" },
+          { name: "x", source: "characters.{actor}.items" },
+        ],
+        stages: [{ ops: [] }],
+      }),
+      /在定义内重复/,
+    );
   });
 });
 
 describe("compileActionElements（路径口径）", () => {
-  it("world 与 characters 两类合法路径", () => {
+  it("inputs 允许 number / string / boolean 标量末端", () => {
     const compiled = compile(
       action({
-        inputs: [{ name: "worldHp", path: "world.hp" }],
-        formulas: ["worldHp"],
-        effects: [{ path: "world.hp", op: "=", expr: "worldHp" }],
+        inputs: [
+          { name: "hp", path: "characters.{actor}.stats.HP" },
+          { name: "title", path: "world.title" },
+          { name: "flag", path: "characters.{actor}.flag" },
+        ],
+        stages: [{ ops: [] }],
       }),
     ).definitions["attack"]!;
-    assert.equal(compiled.inputs[0]?.root, "world");
-    assert.equal(compiled.inputs[0]?.relative, "hp");
-    assert.equal(compiled.effects[0]?.root, "world");
-  });
-
-  it("group 两种形态都允许 {target} 输入/效果", () => {
-    for (const group of [false, true]) {
-      const compiled = compile(
-        action({
-          group,
-          inputs: [{ name: "hp", path: "characters.{target}.stats.HP" }],
-          formulas: ["hp"],
-          effects: [{ path: "characters.{target}.stats.HP", op: "-=", expr: "result" }],
-        }),
-      ).definitions["attack"]!;
-      assert.equal(compiled.group, group);
-      assert.equal(compiled.inputs[0]?.role, "{target}");
-    }
-  });
-
-  it("actors 占位段合法", () => {
-    const compiled = compile(
-      action({
-        inputs: [{ name: "atk", path: "characters.{actor}.stats.ATKP" }],
-        formulas: ["atk"],
-        effects: [],
-      }),
-    ).definitions["attack"]!;
-    assert.equal(compiled.inputs[0]?.role, "{actor}");
-  });
-
-  it("字面 CID 段拒绝（提示用占位段）", () => {
+    assert.deepEqual(compiled.inputs.map((input) => input.valueType), ["number", "string", "boolean"]);
     expectReject(
-      action({ inputs: [{ name: "hp", path: "characters.C1001.stats.HP" }], formulas: ["hp"] }),
+      action({
+        inputs: [{ name: "tags", path: "characters.{actor}.has_tag" }],
+        stages: [{ ops: [] }],
+      }),
+      /必须解析到 number \/ string \/ boolean 末端/,
+    );
+  });
+
+  it("字面 CID / vars 层 / 占位段位置 / 路径根 / 时间分支 / 通配均按口径校验", () => {
+    expectReject(
+      action({
+        inputs: [{ name: "hp", path: "characters.C1001.stats.HP" }],
+        stages: [{ ops: [] }],
+      }),
       /不支持字面 CID/,
     );
-  });
-
-  it("角色路径没有 vars 层：characters.{actor}.vars.… 拒绝，框架字段可解析", () => {
     expectReject(
-      action({ inputs: [{ name: "hp", path: "characters.{actor}.vars.stats.HP" }], formulas: ["hp"] }),
+      action({
+        inputs: [{ name: "hp", path: "characters.{actor}.vars.stats.HP" }],
+        stages: [{ ops: [] }],
+      }),
       /不可解析/,
     );
-    const compiled = compile(
-      action({
-        inputs: [{ name: "level", path: "characters.{actor}.level.current" }],
-        formulas: ["level"],
-        effects: [],
-      }),
-    ).definitions["attack"]!;
-    assert.equal(compiled.inputs[0]?.relative, "level.current");
-  });
-
-  it("占位段必须独占一段且只能出现在 CID 位", () => {
     expectReject(
-      action({ inputs: [{ name: "hp", path: "characters.{actor}.stats.{target}" }], formulas: ["hp"] }),
+      action({
+        inputs: [{ name: "hp", path: "characters.{actor}.stats.{target}" }],
+        stages: [{ ops: [] }],
+      }),
       /占位段/,
     );
     expectReject(
-      action({ inputs: [{ name: "hp", path: "world.{actor}.hp" }], formulas: ["hp"] }),
+      action({
+        inputs: [{ name: "hp", path: "world.{actor}.hp" }],
+        stages: [{ ops: [] }],
+      }),
       /占位段/,
-    );
-  });
-
-  it("路径终点必须是 number 末端（inputs 与 effects）", () => {
-    expectReject(
-      action({ inputs: [{ name: "flag", path: "world.flag" }], formulas: ["flag"] }),
-      /必须解析到 number 末端/,
     );
     expectReject(
       action({
-        inputs: [{ name: "atk", path: "characters.{actor}.stats.ATKP" }],
-        formulas: ["atk"],
-        effects: [{ path: "characters.{target}.stats", op: "=" }],
+        inputs: [{ name: "hp", path: "sys.cycles_since_gm" }],
+        stages: [{ ops: [] }],
       }),
-      /必须解析到 number 末端/,
-    );
-  });
-
-  it("路径必须以 world. 或 characters. 开头", () => {
-    expectReject(
-      action({ inputs: [{ name: "hp", path: "sys.cycles_since_gm" }], formulas: ["hp"] }),
       /必须以 world\. 或 characters\. 开头/,
     );
-  });
-
-  it("时间系统分支拒绝（时间只能经调度时钟推进）", () => {
     expectReject(
-      action({ inputs: [{ name: "min", path: "world.time.min" }], formulas: ["min"] }),
+      action({
+        inputs: [{ name: "min", path: "world.time.min" }],
+        stages: [{ ops: [] }],
+      }),
       /时间系统分支/,
     );
     expectReject(
-      action({ inputs: [], formulas: ["1"], effects: [{ path: "world.time", op: "=" }] }),
-      /时间系统分支/,
-    );
-  });
-
-  it("数组通配 [*] 拒绝；精确下标可解析", () => {
-    expectReject(
-      action({ inputs: [{ name: "hp", path: "characters.{actor}.items[*].hp" }], formulas: ["hp"] }),
+      action({
+        inputs: [{ name: "hp", path: "characters.{actor}.items[*].hp" }],
+        stages: [{ ops: [] }],
+      }),
       /数组通配/,
     );
+  });
+
+  it("精确下标与框架字段可解析", () => {
     const compiled = compile(
       action({
-        inputs: [{ name: "hp", path: "characters.{actor}.items[0].hp" }],
-        formulas: ["hp"],
-        effects: [],
+        inputs: [
+          { name: "hp", path: "characters.{actor}.items[0].hp" },
+          { name: "level", path: "characters.{actor}.level.current" },
+        ],
+        stages: [
+          {
+            ops: [{ kind: "set", path: "characters.{target}.level.current", op: "+=", expr: "1" }],
+          },
+        ],
       }),
     ).definitions["attack"]!;
     assert.equal(compiled.inputs[0]?.relative, "items[0].hp");
-  });
-
-  it("框架字段在合并 character 根内可解析；非 number 末端仍拒", () => {
-    expectReject(
-      action({
-        inputs: [],
-        formulas: ["1"],
-        effects: [{ path: "characters.{target}.has_tag", op: "=" }],
-      }),
-      /必须解析到 number 末端/,
-    );
-    const compiled = compile(
-      action({
-        inputs: [{ name: "level", path: "characters.{actor}.level.current" }],
-        formulas: ["level"],
-        effects: [{ path: "characters.{target}.level.current", op: "+=", expr: "result" }],
-      }),
-    ).definitions["attack"]!;
-    assert.equal(compiled.effects[0]?.relative, "level.current");
+    assert.equal(compiled.inputs[1]?.relative, "level.current");
   });
 });
 
@@ -458,7 +671,7 @@ describe("compileActionElements（目录身份）", () => {
   it("id 唯一、name 唯一；按 id 产出编译产物与 raw 定义", () => {
     const compiled = compile(
       action(),
-      action({ id: "guard", name: "防御", formulas: ["1"], effects: [] }),
+      action({ id: "guard", name: "防御", stages: [{ ops: [] }] }),
     );
     assert.deepEqual(Object.keys(compiled.definitions), ["attack", "guard"]);
     assert.deepEqual(
@@ -468,7 +681,7 @@ describe("compileActionElements（目录身份）", () => {
         ["guard", "防御", false],
       ],
     );
-    assert.deepEqual(compiled.raw["guard"], action({ id: "guard", name: "防御", formulas: ["1"], effects: [] }));
+    assert.deepEqual(compiled.raw["guard"], action({ id: "guard", name: "防御", stages: [{ ops: [] }] }));
   });
 
   it("id 重复 = 拒（错误带 id）；name 重复 = 拒（公共作用域）", () => {
@@ -481,12 +694,12 @@ describe("compileActionElements（目录身份）", () => {
 
   it("错误消息带元素定位（索引 + 动作 id）", () => {
     assert.throws(
-      () => compileActionElements([action(), action({ id: "guard", name: "防御", formulas: ["nope"] })], template),
-      /动作 "guard" 的 formulas\[0\]/,
-    );
-    assert.throws(
-      () => compileActionElements([action({ formulas: ["2d6 + missing"] })], template),
-      /动作 "attack" 的 formulas\[0\]/,
+      () =>
+        compileActionElements(
+          [action(), action({ id: "guard", name: "防御", stages: [{ ops: [], gate: "nope > 1" }] })],
+          template,
+        ),
+      /动作 "guard" 的 stages\[0\] 的 gate.*未声明的标识符 "nope"/,
     );
   });
 });

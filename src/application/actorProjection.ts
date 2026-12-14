@@ -12,7 +12,11 @@
  * 只读真相（Store 只读门面 + 档内 sys 解析结果），不写任何状态、不做 IO。
  */
 import type { PendingInvitationView } from "../scheduler/derive.js";
-import { actorAbilitiesViewOf, readActionScope } from "../truth/actionCatalog.js";
+import {
+  actorAbilitiesViewOf,
+  readActionScope,
+  resolveActionSelectorCandidates,
+} from "../truth/actionCatalog.js";
 import type { ActionDefinition } from "../truth/actionsStore.js";
 import type { CharacterState } from "../truth/charactersStore.js";
 import { normalizeCid } from "../truth/identity.js";
@@ -119,6 +123,8 @@ export interface ActorActionsView {
   used: boolean;
   available: ActionDefinition[];
   targetCandidates: Array<ActorCandidate & { isPlayer: boolean; alive: boolean }>;
+  /** 数据条目选择器候选：动作名 → 选择器名 → [{ key, label }]（玩家与 NPC 同源）。 */
+  selectorCandidates: Record<string, Record<string, Array<{ key: string; label: string }>>>;
 }
 
 /** 升级视图：加点面板的数据面（enabled=false 时 attributes 为空）。 */
@@ -379,10 +385,28 @@ function actionsViewOf(
   actionBlocked: boolean,
 ): ActorActionsView {
   const all = truth.characters.all();
+  const visible = state.alive !== false && !actionBlocked ? readActionScope(truth, cid, parsed) : null;
+  const selectorCandidates: Record<string, Record<string, Array<{ key: string; label: string }>>> = {};
+  if (visible !== null) {
+    for (const definition of visible.raw) {
+      if ((definition.selectors ?? []).length === 0) continue;
+      const compiled = visible.definitions.get(definition.name);
+      if (compiled === undefined) continue;
+      const resolved = resolveActionSelectorCandidates(truth, parsed, cid, compiled);
+      const perSelector: Record<string, Array<{ key: string; label: string }>> = {};
+      for (const selector of definition.selectors ?? []) {
+        perSelector[selector.name] = (resolved[selector.name] ?? []).map((candidate) => ({
+          key: candidate.key,
+          label: candidate.label,
+        }));
+      }
+      selectorCandidates[definition.name] = perSelector;
+    }
+  }
   return {
     used: state.action_used === true,
     available:
-      state.alive !== false && !actionBlocked ? [...readActionScope(truth, cid, parsed).raw] : [],
+      visible !== null ? [...visible.raw] : [],
     targetCandidates: Object.keys(all)
       .sort()
       .map((other) => ({
@@ -391,6 +415,7 @@ function actionsViewOf(
         isPlayer: all[other]!.isPlayer === true,
         alive: all[other]!.alive !== false,
       })),
+    selectorCandidates,
   };
 }
 

@@ -17,15 +17,26 @@ import { tempDir } from "./harness/tempDir.js";
 // PUT 已停用：一律 400（动作定义经状态编辑器维护），不写文件、不触达协调器。
 // ---------------------------------------------------------------------------
 
-/** 合法动作定义（完整八键；group=false：{actor} 输入 + {target} 效果）。 */
+/** 合法动作定义（完整七键；group=false：{actor} 输入 + {target} 阶段操作）。 */
 const ATTACK: ActionDefinition = {
   id: "attack",
   name: "攻击",
   description: "对目标造成伤害",
   group: false,
   inputs: [{ name: "atk", path: "characters.{actor}.stats.ATKP.current" }],
-  formulas: ["max(1, 1d6 + atk)"],
-  effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result1" }],
+  stages: [
+    {
+      vars: [{ name: "dmg", expr: "max(1, 1d6 + atk)" }],
+      ops: [
+        {
+          kind: "set",
+          path: "characters.{target}.stats.HP.current",
+          op: "-=",
+          expr: "dmg",
+        },
+      ],
+    },
+  ],
   notice: "{actor} 攻击了 {target}",
 };
 
@@ -194,7 +205,12 @@ describe("GET /api/actions（双模式）", () => {
 
   it("包基线 world.actions 定义非法：400（不返回半成品）", async () => {
     const assets = makeAssets("w", {
-      actions: [buildActionElement({ ...ATTACK, formulas: ["nope"] })],
+      actions: [
+        buildActionElement({
+          ...ATTACK,
+          stages: [{ vars: [{ name: "dmg", expr: "nope" }], ops: [] }],
+        }),
+      ],
     });
     const handle = createApiHandler(stubDeps(assets, {}));
     const { res, out } = mockRes();

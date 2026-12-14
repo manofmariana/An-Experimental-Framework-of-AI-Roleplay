@@ -209,11 +209,27 @@ export const ActionMarkerSchema = z
     type: z.literal("action"),
     /** 动作名（执行者可见作用域内唯一；公共与私有同名在编译期被拒绝） */
     action: z.string().min(1),
-    /** 目标 CID 集（至少 1；按动作定义的 group 形态再校验 false = 恰好 1 / true = ≥1） */
-    targetIds: z.array(z.string().regex(CID_PATTERN)).min(1),
+    /** 目标 CID 集（空数组合法；requires_target = false 必须为空，其余按 group 形态在执行期校验） */
+    targetIds: z.array(z.string().regex(CID_PATTERN)).default([]),
+    /** 数据条目选择器的选中 key（选择器名 → 候选 key） */
+    selections: z.record(z.string().min(1), z.string().min(1)).optional(),
   })
   .strict();
 export type ActionMarker = z.infer<typeof ActionMarkerSchema>;
+
+/**
+ * GM 裁决包内直接调用的确定性动作：不消耗角色行动槽（action_used 不检查、不置位），
+ * 不触发 trigger_gm 递归，其余动作管线（可见性之外的校验、选择器、阶段与操作）照常执行。
+ */
+export const GmActionCallSchema = z
+  .object({
+    actor: z.string().regex(CID_PATTERN),
+    action: z.string().min(1),
+    targetIds: z.array(z.string().regex(CID_PATTERN)).default([]),
+    selections: z.record(z.string().min(1), z.string().min(1)).optional(),
+  })
+  .strict();
+export type GmActionCall = z.infer<typeof GmActionCallSchema>;
 
 /**
  * 升级标记：把已兑现等级对应的可分配点数花到档内配置的加点目标上。
@@ -440,6 +456,8 @@ export const AdjudicationPackageSchema = z.object({
   narrativity: NarrativityLevelSchema,
   /** 变量变更，由确定性应用器落库 */
   deltas: z.array(StateDeltaSchema),
+  /** 直接调用的确定性动作（在 deltas 之后结算，不消耗角色行动槽） */
+  actions: z.array(GmActionCallSchema).optional(),
   /** 各角色时长（相对偏移；程序 到期时刻 = 世界时钟 + spanToMinutes(span)；须覆盖本轮全部行动者） */
   durations: z.array(z.object({ cid: z.string(), span: SpanSchema })),
 });

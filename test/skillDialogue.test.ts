@@ -92,8 +92,19 @@ function option(name: string, opts?: { id?: string; passive?: boolean }): Record
       description: `${name}的动作`,
       group: false,
       inputs: [],
-      formulas: ["1"],
-      effects: [{ path: "characters.{target}.stats.HP.current", op: "-=" }],
+      stages: [
+        {
+          vars: [{ name: "dmg", expr: "1" }],
+          ops: [
+            {
+              kind: "set",
+              path: "characters.{target}.stats.HP.current",
+              op: "-=",
+              expr: "dmg",
+            },
+          ],
+        },
+      ],
       notice: `{actor} 对 {target} 使用${name}`,
     },
   };

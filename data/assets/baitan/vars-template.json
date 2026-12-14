@@ -203,17 +203,90 @@
             }
           }
         },
-        "formulas": "string_list",
-        "effects": {
+        "stages": {
           "array": {
             "children": {
-              "path": "string",
-              "op": "string",
-              "expr": "string"
+              "id": "string",
+              "scope": "string",
+              "vars": {
+                "array": {
+                  "children": {
+                    "name": "string",
+                    "expr": "string"
+                  }
+                }
+              },
+              "gate": "string",
+              "ops": {
+                "array": {
+                  "children": {
+                    "kind": "string",
+                    "path": "string",
+                    "op": "string",
+                    "expr": "string",
+                    "from": "string",
+                    "to": "string",
+                    "preserve_tags": "boolean",
+                    "as_ref": "boolean",
+                    "overflow": "string",
+                    "target": "string",
+                    "status_id": "string",
+                    "status_name": "string",
+                    "tag": "string",
+                    "text": "string",
+                    "idempotent_key": "string"
+                  }
+                }
+              },
+              "on_fail": {
+                "children": {
+                  "ops": {
+                    "array": {
+                      "children": {
+                        "kind": "string",
+                        "path": "string",
+                        "op": "string",
+                        "expr": "string",
+                        "from": "string",
+                        "to": "string",
+                        "preserve_tags": "boolean",
+                        "as_ref": "boolean",
+                        "overflow": "string",
+                        "target": "string",
+                        "status_id": "string",
+                        "status_name": "string",
+                        "tag": "string",
+                        "text": "string",
+                        "idempotent_key": "string"
+                      }
+                    }
+                  },
+                  "notice": "string",
+                  "stop": "boolean"
+                }
+              },
+              "notice": "string"
             }
           }
         },
-        "notice": "string"
+        "selectors": {
+          "array": {
+            "children": {
+              "name": "string",
+              "source": "string",
+              "filter": "string",
+              "label_path": "string",
+              "key_path": "string",
+              "filter_by_tags": "boolean",
+              "required": "boolean"
+            }
+          }
+        },
+        "notice": "string",
+        "required_abilities": "ability_list",
+        "target_alive": "string",
+        "consumes_action_slot": "boolean",
+        "requires_target": "boolean"
       }
     },
     "skill": {

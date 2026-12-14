@@ -118,6 +118,8 @@ export interface WorkingSetItemInput {
   readonly leave?: boolean;
   readonly contact?: WorkingSetContactNotice;
   readonly actionNotice?: string;
+  /** 动作 notice 的幂等键（防重复写入工作集通知）。 */
+  readonly actionNoticeKeys?: readonly string[];
 }
 
 /** 构造单条 workingset_item 树节点：按内容侧 TAG 规则为各末端写入外壳与挂载（空/无值字段不写入）。 */
@@ -183,6 +185,9 @@ export function buildWorkingSetItemNode(input: WorkingSetItemInput): Record<stri
       value: `【行动】${input.actionNotice}`,
       tags: [{ name: "vis", level: 1 }],
     };
+  }
+  if (input.actionNoticeKeys !== undefined && input.actionNoticeKeys.length > 0) {
+    item["action_notice_keys"] = { value: [...input.actionNoticeKeys], tags: [] };
   }
   return item;
 }

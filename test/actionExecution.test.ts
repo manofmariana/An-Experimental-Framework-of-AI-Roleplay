@@ -56,8 +56,6 @@ const ACTION_TEMPLATE = {
         description: "string",
         group: "boolean",
         inputs: { array: { children: { name: "string", path: "string" } } },
-        formulas: "string_list",
-        effects: { array: { children: { path: "string", op: "string", expr: "string" } } },
         notice: "string",
       },
     },
@@ -89,10 +87,33 @@ const ACTIONS = {
         { name: "atk", path: "characters.{actor}.stats.ATKP.current" },
         { name: "def", path: "characters.{target}.stats.DEFP.current" },
       ],
-      formulas: ["atk - def", "3"],
-      effects: [
-        { path: "characters.{target}.stats.HP.current", op: "-=", expr: "result1" },
-        { path: "characters.{actor}.stats.MP.current", op: "-=", expr: "result2" },
+      stages: [
+        {
+          id: "cost",
+          scope: "once",
+          vars: [{ name: "cost", expr: "3" }],
+          ops: [
+            {
+              kind: "set",
+              path: "characters.{actor}.stats.MP.current",
+              op: "-=",
+              expr: "cost",
+            },
+          ],
+        },
+        {
+          id: "hit",
+          scope: "per_target",
+          vars: [{ name: "dmg", expr: "atk - def" }],
+          ops: [
+            {
+              kind: "set",
+              path: "characters.{target}.stats.HP.current",
+              op: "-=",
+              expr: "dmg",
+            },
+          ],
+        },
       ],
       notice: "{actor} 攻击了 {target}",
     },
@@ -104,8 +125,19 @@ const ACTIONS = {
         { name: "atk", path: "characters.{actor}.stats.ATKP.current" },
         { name: "def", path: "characters.{target}.stats.DEFP.current" },
       ],
-      formulas: ["atk * 2 - def"],
-      effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result" }],
+      stages: [
+        {
+          vars: [{ name: "dmg", expr: "atk * 2 - def" }],
+          ops: [
+            {
+              kind: "set",
+              path: "characters.{target}.stats.HP.current",
+              op: "-=",
+              expr: "dmg",
+            },
+          ],
+        },
+      ],
       notice: "{actor} 重击了 {target}",
     },
     barrage: {
@@ -116,10 +148,33 @@ const ACTIONS = {
         { name: "atk", path: "characters.{actor}.stats.ATKP.current" },
         { name: "def", path: "characters.{target}.stats.DEFP.current" },
       ],
-      formulas: ["atk - def", "3"],
-      effects: [
-        { path: "characters.{target}.stats.HP.current", op: "-=", expr: "result1" },
-        { path: "characters.{actor}.stats.MP.current", op: "-=", expr: "result2" },
+      stages: [
+        {
+          id: "cost",
+          scope: "once",
+          vars: [{ name: "cost", expr: "3" }],
+          ops: [
+            {
+              kind: "set",
+              path: "characters.{actor}.stats.MP.current",
+              op: "-=",
+              expr: "cost",
+            },
+          ],
+        },
+        {
+          id: "hit",
+          scope: "per_target",
+          vars: [{ name: "dmg", expr: "atk - def" }],
+          ops: [
+            {
+              kind: "set",
+              path: "characters.{target}.stats.HP.current",
+              op: "-=",
+              expr: "dmg",
+            },
+          ],
+        },
       ],
       notice: "{actor} 横扫了 {target}",
     },
@@ -128,8 +183,19 @@ const ACTIONS = {
       description: "目录不可见的动作",
       group: false,
       inputs: [],
-      formulas: ["1"],
-      effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result" }],
+      stages: [
+        {
+          vars: [{ name: "dmg", expr: "1" }],
+          ops: [
+            {
+              kind: "set",
+              path: "characters.{target}.stats.HP.current",
+              op: "-=",
+              expr: "dmg",
+            },
+          ],
+        },
+      ],
       notice: "{actor} 使用了秘技",
     },
     missingInput: {
@@ -137,8 +203,7 @@ const ACTIONS = {
       description: "输入末端无实例",
       group: false,
       inputs: [{ name: "omen", path: "world.omen" }],
-      formulas: ["omen"],
-      effects: [],
+      stages: [{ vars: [{ name: "v", expr: "omen" }], ops: [] }],
       notice: "世界预兆变化",
     },
   },
@@ -569,8 +634,19 @@ describe("动作路径指向框架字段（合并 character 根）", () => {
     description: "按施术者等级改写目标等级（框架字段读写示例）",
     group: false,
     inputs: [{ name: "lv", path: "characters.{actor}.level.current" }],
-    formulas: ["lv"],
-    effects: [{ path: "characters.{target}.level.current", op: "=" as const, expr: "result" }],
+    stages: [
+      {
+        vars: [{ name: "targetLevel", expr: "lv" }],
+        ops: [
+          {
+            kind: "set" as const,
+            path: "characters.{target}.level.current",
+            op: "=" as const,
+            expr: "targetLevel",
+          },
+        ],
+      },
+    ],
     notice: "{actor} 对 {target} 施加等级压制",
   };
 
@@ -649,8 +725,19 @@ const ABILITY_ACTIONS = {
       description: "需要声音的法术",
       group: false,
       inputs: [],
-      formulas: ["3"],
-      effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result" }],
+      stages: [
+        {
+          vars: [{ name: "dmg", expr: "3" }],
+          ops: [
+            {
+              kind: "set",
+              path: "characters.{target}.stats.HP.current",
+              op: "-=",
+              expr: "dmg",
+            },
+          ],
+        },
+      ],
       notice: "{actor} 吟唱了法术",
       required_abilities: ["voice"],
     },
@@ -659,8 +746,19 @@ const ABILITY_ACTIONS = {
       description: "无需声音的法术",
       group: false,
       inputs: [],
-      formulas: ["2"],
-      effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result" }],
+      stages: [
+        {
+          vars: [{ name: "dmg", expr: "2" }],
+          ops: [
+            {
+              kind: "set",
+              path: "characters.{target}.stats.HP.current",
+              op: "-=",
+              expr: "dmg",
+            },
+          ],
+        },
+      ],
       notice: "{actor} 默发了法术",
     },
   },
@@ -762,8 +860,19 @@ describe("动作 target_alive 三态硬校验", () => {
         description: "默认只打活人",
         group: false,
         inputs: [],
-        formulas: ["5"],
-        effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result" }],
+        stages: [
+          {
+            vars: [{ name: "dmg", expr: "5" }],
+            ops: [
+              {
+                kind: "set",
+                path: "characters.{target}.stats.HP.current",
+                op: "-=",
+                expr: "dmg",
+              },
+            ],
+          },
+        ],
         notice: "{actor} 打击了 {target}",
       },
       dead_only: {
@@ -772,8 +881,19 @@ describe("动作 target_alive 三态硬校验", () => {
         group: false,
         target_alive: "dead",
         inputs: [],
-        formulas: ["1"],
-        effects: [{ path: "characters.{actor}.stats.MP.current", op: "+=", expr: "result" }],
+        stages: [
+          {
+            vars: [{ name: "gain", expr: "1" }],
+            ops: [
+              {
+                kind: "set",
+                path: "characters.{actor}.stats.MP.current",
+                op: "+=",
+                expr: "gain",
+              },
+            ],
+          },
+        ],
         notice: "{actor} 搜索了 {target}",
       },
       any_target: {
@@ -782,8 +902,19 @@ describe("动作 target_alive 三态硬校验", () => {
         group: false,
         target_alive: "any",
         inputs: [],
-        formulas: ["1"],
-        effects: [{ path: "characters.{actor}.stats.MP.current", op: "+=", expr: "result" }],
+        stages: [
+          {
+            vars: [{ name: "gain", expr: "1" }],
+            ops: [
+              {
+                kind: "set",
+                path: "characters.{actor}.stats.MP.current",
+                op: "+=",
+                expr: "gain",
+              },
+            ],
+          },
+        ],
         notice: "{actor} 探查了 {target}",
       },
     },

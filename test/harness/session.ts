@@ -92,7 +92,7 @@ function directoryEntryOf(raw: unknown): { id: string; tags: { name: string; lev
   return null;
 }
 
-/** 定义表条目 → 完整八键定义（id 来自键名；group 由定义显式给出）。 */
+/** 定义表条目 → 完整动作定义（id 来自键名；group 由定义显式给出）。 */
 function definitionOf(id: string, raw: unknown): ActionDefinition {
   if (!isPlainObject(raw)) throw new Error(`动作定义 "${id}" 必须是对象`);
   return {
@@ -101,14 +101,22 @@ function definitionOf(id: string, raw: unknown): ActionDefinition {
     description: raw["description"] as string,
     group: raw["group"] as boolean,
     inputs: (raw["inputs"] ?? []) as ActionDefinition["inputs"],
-    formulas: raw["formulas"] as string[],
-    effects: (raw["effects"] ?? []) as ActionDefinition["effects"],
+    stages: raw["stages"] as ActionDefinition["stages"],
     notice: raw["notice"] as string,
     ...(raw["required_abilities"] !== undefined
       ? { required_abilities: raw["required_abilities"] as string[] }
       : {}),
     ...(raw["target_alive"] !== undefined
       ? { target_alive: raw["target_alive"] as ActionDefinition["target_alive"] }
+      : {}),
+    ...(raw["consumes_action_slot"] !== undefined
+      ? { consumes_action_slot: raw["consumes_action_slot"] as boolean }
+      : {}),
+    ...(raw["requires_target"] !== undefined
+      ? { requires_target: raw["requires_target"] as boolean }
+      : {}),
+    ...(raw["selectors"] !== undefined
+      ? { selectors: raw["selectors"] as ActionDefinition["selectors"] }
       : {}),
   };
 }

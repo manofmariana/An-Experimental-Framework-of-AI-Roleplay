@@ -76,6 +76,8 @@ export const SYSTEM_CHAR_TYPES: Readonly<Record<string, ContainerDecl>> = {
     contact: terminal("string", { system: true }),
     gm_request: terminal("string", { system: true }),
     action_notice: terminal("string", { system: true }),
+    /** 动作 notice 的幂等键（防重复写入工作集通知） */
+    action_notice_keys: terminal("string_list", { system: true }),
   }),
   /** 抽象持续效果条目（参数化模板、计时器、TAG/能力压制、内容侧隐身、动态数值路由、封锁与豁免）。 */
   status_effect: container({
@@ -324,6 +326,7 @@ export const CHARACTER_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
   "workingset.contact": { presence: "optional", write: "program" },
   "workingset.gm_request": { presence: "optional", write: "program" },
   "workingset.action_notice": { presence: "optional", write: "program" },
+  "workingset.action_notice_keys": { presence: "optional", write: "program" },
   pending_invitation: { presence: "required", write: "program" },
   "pending_invitation.kind": { presence: "required", write: "program" },
   "pending_invitation.contact_seq": { presence: "required", write: "program" },

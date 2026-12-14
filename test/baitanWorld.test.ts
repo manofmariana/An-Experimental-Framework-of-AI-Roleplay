@@ -158,9 +158,13 @@ describe("白滩镇统一角色数据", () => {
       "description",
       "group",
       "inputs",
-      "formulas",
-      "effects",
+      "stages",
+      "selectors",
       "notice",
+      "required_abilities",
+      "target_alive",
+      "consumes_action_slot",
+      "requires_target",
     ]);
 
     const parsed = parseVarsTemplate(raw, effects);
@@ -195,9 +199,16 @@ describe("白滩镇统一角色数据", () => {
     assert.equal(attack.inputs[0]?.path, "characters.{actor}.stats.ATKP.current");
     assert.equal(attack.inputs[1]?.name, "def");
     assert.equal(attack.inputs[1]?.path, "characters.{target}.stats.DEFP.current");
-    assert.deepEqual(attack.formulas.map((formula) => formula.expr), ["max(1, 1d6 + atk - def)"]);
-    assert.equal(attack.effects[0]?.path, "characters.{target}.resources.HP.current");
-    assert.equal(attack.effects[0]?.op, "-=");
+    assert.deepEqual(
+      attack.stages[0]?.vars.map((variable) => variable.expr.expr),
+      ["max(1, 1d6 + atk - def)"],
+    );
+    const attackOp = attack.stages[0]?.ops[0];
+    assert.equal(attackOp?.kind, "set");
+    if (attackOp?.kind === "set") {
+      assert.equal(attackOp.path.relative, "resources.HP.current");
+      assert.equal(attackOp.op, "-=");
+    }
     assert.equal(compiled.raw["attack"]?.notice, "{actor} 攻击了 {target}");
 
     // world.json 初始世界树：attack 元素（id 外壳 + 完整定义字段）

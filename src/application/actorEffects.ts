@@ -565,6 +565,7 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
     changes.push(...draft.characters.setVars(ctx.cid, { level: { current: level.current, upgraded: level.current } }));
   }
   let action: ActionSummary | undefined;
+  let actionNoticeKeys: readonly string[] | undefined;
   if (actionMarker !== undefined) {
     if (ctx.actionRuntime === undefined) {
       throw new Error("动作标记缺少结算依赖（actionRuntime）：拒绝该步");
@@ -576,7 +577,21 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
       rollDice: ctx.rollDice,
     });
     changes.push(...result.changes);
-    action = result.action;
+    if (result.triggeredGm) {
+      changes.push(...setGmTrigger(draft, ctx.cid));
+    }
+    action =
+      result.stageNotices.length > 0
+        ? {
+            ...result.action,
+            noticeText: [result.action.noticeText, ...result.stageNotices]
+              .filter((text) => text !== "")
+              .join("\n"),
+          }
+        : result.action;
+    if (result.noticeKeys !== undefined && result.noticeKeys.length > 0) {
+      actionNoticeKeys = result.noticeKeys;
+    }
   }
   // 捕获言行发布时的频道快照（confirm 已入频道；leave 尚未挂断）
   const wsActorState = draft.characters.get(ctx.cid);
@@ -595,6 +610,7 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
     leave: otherMarkers.some((m) => m.type === "leave"),
     ...(contactNotice !== undefined ? { contact: contactNotice } : {}),
     ...(action?.noticeText !== undefined ? { actionNotice: action.noticeText } : {}),
+    ...(actionNoticeKeys !== undefined ? { actionNoticeKeys } : {}),
   });
   changes.push(draft.characters.appendWorkingSetItem(ctx.cid, itemNode));
   const wake = [...resolvedWakes.values()];

@@ -15,14 +15,24 @@
           "path": "characters.{target}.stats.DEFP.current"
         }
       ],
-      "formulas": [
-        "max(1, 1d6 + atk - def)"
-      ],
-      "effects": [
+      "stages": [
         {
-          "path": "characters.{target}.resources.HP.current",
-          "op": "-=",
-          "expr": "result1"
+          "id": "damage",
+          "scope": "per_target",
+          "vars": [
+            {
+              "name": "dmg",
+              "expr": "max(1, 1d6 + atk - def)"
+            }
+          ],
+          "ops": [
+            {
+              "kind": "set",
+              "path": "characters.{target}.resources.HP.current",
+              "op": "-=",
+              "expr": "dmg"
+            }
+          ]
         }
       ],
       "notice": "{actor} 攻击了 {target}"

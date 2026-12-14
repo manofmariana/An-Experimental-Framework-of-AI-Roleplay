@@ -220,8 +220,12 @@ describe("validateSaveSet（actions 语义闸）", () => {
     description: "按世界 HP 结算",
     group: false,
     inputs: [{ name: "hp", path: "world.hp" }],
-    formulas: ["hp - 1"],
-    effects: [{ path: "world.hp", op: "=", expr: "result" }],
+    stages: [
+      {
+        vars: [{ name: "next", expr: "hp - 1" }],
+        ops: [{ kind: "set", path: "world.hp", op: "=", expr: "next" }],
+      },
+    ],
     notice: "世界 HP 变化",
   };
   const actionSave = (
@@ -237,20 +241,22 @@ describe("validateSaveSet（actions 语义闸）", () => {
       ...overrides,
     });
 
-  it("合法动作定义通过（严格八键 + 公式闭包 + 路径解析到 number 末端）", () => {
+  it("合法动作定义通过（严格七键 + 阶段表达式闭包 + 路径解析到 number 末端）", () => {
     assert.doesNotThrow(() => validateSaveSet(actionSave()));
   });
 
   it("公式引用未声明标识符 → invariant", () => {
     expectInvariant(
-      actionSave([{ ...definition, formulas: ["hp + missing"] }]),
+      actionSave([
+        { ...definition, stages: [{ vars: [{ name: "v", expr: "hp + missing" }], ops: [] }] },
+      ]),
       /actions 语义校验失败.*未声明的标识符 "missing"/,
     );
   });
 
   it("路径不可解析 → invariant", () => {
     expectInvariant(
-      actionSave([{ ...definition, inputs: [{ name: "hp", path: "world.nope" }], formulas: ["hp"] }]),
+      actionSave([{ ...definition, inputs: [{ name: "hp", path: "world.nope" }] }]),
       /actions 语义校验失败.*不可解析/,
     );
   });
@@ -265,7 +271,7 @@ describe("validateSaveSet（actions 语义闸）", () => {
       /actions 语义校验失败.*动作 name 重复/,
     );
     expectInvariant(
-      actionSave([{ ...definition, formulas: [] }]),
+      actionSave([{ ...definition, stages: [] }]),
       /actions 语义校验失败.*定义形状非法/,
     );
   });
@@ -290,7 +296,14 @@ describe("validateSaveSet（actions 语义闸）", () => {
       actionSave([definition], {
         characters: {
           C0: characterWithVars({
-            actions: [buildActionElement({ ...definition, id: "copy", name: "私货", formulas: ["hp + missing"] })],
+            actions: [
+              buildActionElement({
+                ...definition,
+                id: "copy",
+                name: "私货",
+                stages: [{ vars: [{ name: "v", expr: "hp + missing" }], ops: [] }],
+              }),
+            ],
           }),
         },
       }),

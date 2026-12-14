@@ -535,8 +535,12 @@ describe("动作定义随 world 变量树直编（world.actions）", () => {
     description: "机械推进一格",
     group: false,
     inputs: [],
-    formulas: ["1"],
-    effects: [{ path: "world.hp", op: "=", expr: "result" }],
+    stages: [
+      {
+        vars: [{ name: "v", expr: "1" }],
+        ops: [{ kind: "set", path: "world.hp", op: "=", expr: "v" }],
+      },
+    ],
     notice: "{actor} 推进了世界",
   } as const;
   const ACTION_WORLD_ID = `w-edit-actions-${process.pid}`;
@@ -572,10 +576,16 @@ describe("动作定义随 world 变量树直编（world.actions）", () => {
       "推进",
     );
 
-    // 公式引用未声明标识符 → 整代 actions 编译拒绝，live/磁盘不变
+    // 阶段表达式引用未声明标识符 → 整代 actions 编译拒绝，live/磁盘不变
     const revBefore = session.revision;
     assert.throws(
-      () => session.applyDirectEdit({ world: worldWith(baseWorld, { ...DRAIN, formulas: ["1 + missing"] }) }),
+      () =>
+        session.applyDirectEdit({
+          world: worldWith(baseWorld, {
+            ...DRAIN,
+            stages: [{ vars: [{ name: "v", expr: "1 + missing" }], ops: [] }],
+          }),
+        }),
       /actions 语义校验失败.*未声明的标识符 "missing"/,
     );
     assert.equal(session.revision, revBefore);
@@ -584,19 +594,28 @@ describe("动作定义随 world 变量树直编（world.actions）", () => {
     assert.throws(
       () =>
         session.applyDirectEdit({
-          world: worldWith(baseWorld, { ...DRAIN, effects: [{ path: "world.time.clock", op: "=", expr: "result" }] }),
+          world: worldWith(baseWorld, {
+            ...DRAIN,
+            stages: [
+              { ops: [{ kind: "set", path: "world.time.clock", op: "=", expr: "1" }] },
+            ],
+          }),
         }),
       /时间系统分支/,
     );
     assert.equal(session.revision, revBefore);
     const afterFail = session.snapshot() as unknown as {
-      world: { actions: { effects: { path: { value: string } }[] }[] };
+      world: { actions: { stages: { ops: { path: { value: string } }[] }[] }[] };
     };
-    assert.equal(afterFail.world.actions[0]?.effects[0]?.path.value, "world.hp");
+    assert.equal(afterFail.world.actions[0]?.stages[0]?.ops[0]?.path.value, "world.hp");
     const loadedAfterFail = new GenerationRepository(dir).loadCurrent();
     assert.equal(loadedAfterFail.revision, revBefore);
     assert.equal(
-      (loadedAfterFail.save.world["actions"] as { effects: { path: { value: string } }[] }[])[0]?.effects[0]?.path.value,
+      (
+        loadedAfterFail.save.world["actions"] as {
+          stages: { ops: { path: { value: string } }[] }[];
+        }[]
+      )[0]?.stages[0]?.ops[0]?.path.value,
       "world.hp",
     );
   });

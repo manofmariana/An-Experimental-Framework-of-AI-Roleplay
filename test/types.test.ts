@@ -244,16 +244,29 @@ describe("ActionMarker（动作标记）", () => {
   const base = { action: "x", inner: "x" };
   const actionMarker = { type: "action", action: "攻击", targetIds: ["C1001"] };
 
-  it("形状：action（动作名）非空、targetIds 至少 1 且为严格 CID 或 @CID", () => {
+  it("形状：action（动作名）非空、targetIds 允许空数组且元素为严格 CID 或 @CID", () => {
     for (const marker of [actionMarker, { ...actionMarker, targetIds: ["@C0", "C1001"] }]) {
       assert.deepEqual(MarkerSchema.parse(marker), marker);
     }
+    assert.deepEqual(
+      MarkerSchema.parse({ type: "action", action: "攻击", targetIds: [] }),
+      { type: "action", action: "攻击", targetIds: [] },
+    );
+    assert.deepEqual(
+      MarkerSchema.parse({ type: "action", action: "攻击" }),
+      { type: "action", action: "攻击", targetIds: [] },
+      "targetIds 缺省 = []",
+    );
+    assert.deepEqual(
+      MarkerSchema.parse({ type: "action", action: "攻击", selections: { item: "sword" } }),
+      { type: "action", action: "攻击", targetIds: [], selections: { item: "sword" } },
+    );
     for (const marker of [
       { ...actionMarker, action: "" },
-      { ...actionMarker, targetIds: [] },
       { ...actionMarker, targetIds: ["player"] },
       { ...actionMarker, targetIds: ["c1001"] },
       { ...actionMarker, extra: true },
+      { ...actionMarker, selections: { "": "x" } },
     ]) {
       assert.throws(() => MarkerSchema.parse(marker));
     }

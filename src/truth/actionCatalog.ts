@@ -18,7 +18,7 @@
  *
  * 本模块只读真相（纯内存），不做 IO；执行期二次校验由动作结算层调用。
  */
-import { evaluateTagFilter, type ReaderScope } from "../tags/evaluate.js";
+import { applyTagDelta, evaluateTagFilter, type ReaderScope } from "../tags/evaluate.js";
 import type { TagRegistry } from "../tags/registry.js";
 import {
   evaluateChannelGates,
@@ -26,10 +26,11 @@ import {
   isAbilitiesRegistryEmpty,
   type ActorAbilitiesView,
 } from "../vars/abilities.js";
-import { evalActiveWhen } from "../vars/activeWhen.js";
+import { evalActiveWhen, isNodeActive } from "../vars/activeWhen.js";
+import { assertValidRefPath, resolveNodeOverlay } from "../vars/refs.js";
 import { characterEvalScope } from "../vars/systemChar.js";
-import type { VarsTemplate } from "../vars/template.js";
-import { readTerminal, type TagMount } from "../vars/tree.js";
+import { resolveAttachLayers, splitVarPath, type VarsTemplate } from "../vars/template.js";
+import { inheritedMountsAt, isShellInstance, readTerminal, type TagMount } from "../vars/tree.js";
 import {
   assertActionScopeNameUnique,
   compileCharacterActions,
@@ -60,6 +61,14 @@ export interface ActionCatalog {
   list: readonly ActionCatalogEntry[];
   /** world 实例是否携带 actions 键。 */
   present: boolean;
+}
+
+/** TAG 过滤数据条目选择器候选（供玩家面板与 NPC 注入共用）。 */
+export interface ActionSelectorCandidate {
+  key: string;
+  label: string;
+  absPath: string;
+  refPath?: string;
 }
 
 /** 执行者可见作用域：公共可见目录 ∪ 自己的私有目录（私有恒可见）。 */
@@ -249,4 +258,238 @@ export function isActionVisibleTo(
 ): boolean {
   const scope = actionReaderScope(truth, cid);
   return evaluateTagFilter({ content: null, tags: entry.tags }, scope, registry).status === "pass";
+}
+
+// ---------------------------------------------------------------------------
+// 数据条目选择器候选
+// ---------------------------------------------------------------------------
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function candidateScalarOf(value: unknown): string | undefined {
+  const raw = isShellInstance(value) ? value.value : value;
+  if (typeof raw === "string") return raw;
+  if (typeof raw === "number" && Number.isFinite(raw)) return String(raw);
+  if (typeof raw === "boolean") return String(raw);
+  return undefined;
+}
+
+function readElementField(element: unknown, fieldPath: string): string | undefined {
+  let node: unknown = element;
+  for (const segment of fieldPath.split(".")) {
+    if (!isPlainRecord(node)) return undefined;
+    node = node[segment];
+  }
+  return candidateScalarOf(node);
+}
+
+function collectMountList(value: unknown): TagMount[] {
+  if (!Array.isArray(value)) return [];
+  const out: TagMount[] = [];
+  for (const item of value) {
+    if (!isPlainRecord(item)) continue;
+    const name = item["name"];
+    const level = item["level"];
+    if (typeof name === "string" && typeof level === "number") out.push({ name, level });
+  }
+  return out;
+}
+
+function readRelativeNode(root: unknown, relative: string): unknown {
+  let node: unknown = root;
+  for (const segment of splitVarPath(relative)) {
+    if (typeof node !== "object" || node === null) return undefined;
+    node = (node as Record<string, unknown>)[segment];
+  }
+  return node;
+}
+
+function candidateElementTags(element: unknown): TagMount[] {
+  if (!isPlainRecord(element)) return [];
+  const own = collectMountList(element["tags"]);
+  const detags = collectMountList(element["detags"]);
+  let mounts = applyTagDelta([], own, detags);
+  const idNode = element["id"];
+  if (isPlainRecord(idNode)) {
+    mounts = applyTagDelta(
+      mounts,
+      collectMountList((idNode as Record<string, unknown>)["tags"]),
+      collectMountList((idNode as Record<string, unknown>)["detags"]),
+    );
+  }
+  return mounts;
+}
+
+/**
+ * 解析一个动作的全部选择器候选（按声明序返回 选择器名 → 候选数组）：
+ * - 按 source 读取行动者（或世界）的数组/字典条目；
+ * - 先经 isNodeActive（ref 展开 + active_when）剔除休眠项；
+ * - 默认按 TAG 过滤（模板附加层 + 元素自身及 id 末端的 tags/detags，按行动者读取上下文
+ *   过 evaluateTagFilter，仅放行 pass）；
+ * - 声明 filter 时再经 evalActiveWhen 求真（selfNode = 展开后的候选元素）；
+ * - 候选稳定 key / label / absPath / 可选 refPath，数组保持源顺序、字典按键字典序。
+ */
+export function resolveActionSelectorCandidates(
+  truth: TruthStores,
+  parsed: ParsedSys,
+  cid: string,
+  action: Pick<CompiledAction, "selectors">,
+): Record<string, ActionSelectorCandidate[]> {
+  const result: Record<string, ActionSelectorCandidate[]> = {};
+  if (action.selectors.length === 0) return result;
+  const actorRoot = characterEvalScope(truth.characters.tree(cid), truth.world.world);
+  const worldRoot = truth.world.world;
+  const readerScope = actionReaderScope(truth, cid, parsed);
+  const categories = new Set(
+    Object.values(parsed.tagRegistry).flatMap((entry) =>
+      entry.category !== undefined ? [entry.category] : [],
+    ),
+  );
+  const worldLayers =
+    action.selectors.some((selector) => selector.sourceRoot === "world")
+      ? resolveAttachLayers(parsed.varsTags.world, parsed.template.world, { categories })
+      : undefined;
+  const characterLayers =
+    action.selectors.some((selector) => selector.sourceRoot === "character")
+      ? resolveAttachLayers(parsed.varsTags.character, parsed.template.character, {
+          categories,
+          ownerCid: cid,
+        })
+      : undefined;
+
+  for (const selector of action.selectors) {
+    const isWorld = selector.sourceRoot === "world";
+    const rootTree: Record<string, unknown> = isWorld
+      ? truth.world.world
+      : (truth.characters.tree(cid) as unknown as Record<string, unknown>);
+    const rootDecl = isWorld ? parsed.template.world : parsed.template.character;
+    const rootPrefix = isWorld ? "world" : `characters.${cid}`;
+    const layers = isWorld ? worldLayers! : characterLayers!;
+    const sourceNode = readRelativeNode(rootTree, selector.sourceRelative);
+    const candidates: ActionSelectorCandidate[] = [];
+    const refBase = isWorld ? `world.${selector.sourceRelative}` : selector.sourceRelative;
+    const baseAbsPath = `${rootPrefix}.${selector.sourceRelative}`;
+
+    const consider = (rawElement: unknown, dynamicKey: string | undefined, index: number | undefined, elementRelPath: string): void => {
+      let effectiveElement = rawElement;
+      if (
+        isPlainRecord(rawElement) &&
+        typeof rawElement["ref"] === "string"
+      ) {
+        effectiveElement = resolveNodeOverlay(rawElement, {
+          ownerRoot: actorRoot,
+          worldRoot,
+        }).resolved;
+      }
+      if (!isNodeActive(rawElement, { ownerRoot: actorRoot, worldRoot }, selector.elementDecl.activeWhen)) {
+        return;
+      }
+      if (selector.filterByTags) {
+        const hasIdField = Object.hasOwn(selector.elementDecl.children, "id");
+        const inherited = inheritedMountsAt(
+          rootTree,
+          rootDecl,
+          layers,
+          hasIdField ? `${elementRelPath}.id` : elementRelPath,
+        );
+        const own = candidateElementTags(effectiveElement);
+        const effectiveElementRecord = isPlainRecord(effectiveElement) ? effectiveElement : {};
+        const ownDetags = collectMountList(effectiveElementRecord["detags"]);
+        let mounts = applyTagDelta(inherited, own, ownDetags);
+        const idNode = effectiveElementRecord["id"];
+        if (isPlainRecord(idNode)) {
+          mounts = applyTagDelta(mounts, [], collectMountList((idNode as Record<string, unknown>)["detags"]));
+          mounts = applyTagDelta(
+            mounts,
+            collectMountList((idNode as Record<string, unknown>)["tags"]),
+            collectMountList((idNode as Record<string, unknown>)["detags"]),
+          );
+        }
+        if (evaluateTagFilter({ content: null, tags: mounts }, readerScope, parsed.tagRegistry).status !== "pass") {
+          return;
+        }
+      }
+      if (selector.filter !== undefined) {
+        if (
+          !evalActiveWhen(selector.filter, {
+            selfNode: effectiveElement,
+            ownerRoot: actorRoot,
+            worldRoot,
+          })
+        ) {
+          return;
+        }
+      }
+      let key: string | undefined;
+      if (selector.keyPath !== undefined) {
+        key = readElementField(effectiveElement, selector.keyPath);
+      }
+      if (key === undefined) {
+        if (dynamicKey !== undefined) key = dynamicKey;
+      }
+      if (key === undefined) {
+        key = readElementField(effectiveElement, "id");
+      }
+      if (key === undefined && index !== undefined) key = String(index);
+      if (key === undefined || key === "") return;
+      let label: string | undefined;
+      if (selector.labelPath !== undefined) {
+        label = readElementField(effectiveElement, selector.labelPath);
+      }
+      if (label === undefined) {
+        for (const field of ["name", "label", "title", "id"]) {
+          label = readElementField(effectiveElement, field);
+          if (label !== undefined) break;
+        }
+      }
+      if (label === undefined) label = key;
+      const absPath =
+        index !== undefined ? `${baseAbsPath}[${index}]` : `${baseAbsPath}.${dynamicKey ?? ""}`;
+      let refPath: string | undefined;
+      if (isPlainRecord(effectiveElement)) {
+        if (index !== undefined) {
+          const idValue = readElementField(effectiveElement, "id");
+          if (idValue !== undefined) {
+            const candidateRef = `${refBase}[id=${idValue}]`;
+            try {
+              assertValidRefPath(candidateRef);
+              refPath = candidateRef;
+            } catch {
+              refPath = undefined;
+            }
+          }
+        } else if (dynamicKey !== undefined) {
+          const candidateRef = `${refBase}.${dynamicKey}`;
+          try {
+            assertValidRefPath(candidateRef);
+            refPath = candidateRef;
+          } catch {
+            refPath = undefined;
+          }
+        }
+      }
+      const candidate: ActionSelectorCandidate = { key, label, absPath };
+      if (refPath !== undefined) candidate.refPath = refPath;
+      candidates.push(candidate);
+    };
+
+    if (selector.sourceRelative === "" || sourceNode === undefined) {
+      result[selector.name] = candidates;
+      continue;
+    }
+    if (Array.isArray(sourceNode)) {
+      for (const [index, rawElement] of sourceNode.entries()) {
+        consider(rawElement, undefined, index, `${selector.sourceRelative}[${index}]`);
+      }
+    } else if (isPlainRecord(sourceNode)) {
+      for (const key of Object.keys(sourceNode).sort()) {
+        if (key === "tags" || key === "detags") continue;
+        consider(sourceNode[key], key, undefined, `${selector.sourceRelative}.${key}`);
+      }
+    }
+    result[selector.name] = candidates;
+  }
+  return result;
 }

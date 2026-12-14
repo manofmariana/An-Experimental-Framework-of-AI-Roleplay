@@ -39,8 +39,6 @@ const ACTION_TYPE_CHILDREN = {
   description: "string",
   group: "boolean",
   inputs: { array: { children: { name: "string", path: "string" } } },
-  formulas: "string_list",
-  effects: { array: { children: { path: "string", op: "string", expr: "string" } } },
   notice: "string",
 };
 
@@ -89,8 +87,19 @@ const ATTACK: ActionDefinition = {
     { name: "atk", path: "characters.{actor}.stats.ATKP.current" },
     { name: "def", path: "characters.{target}.stats.DEFP.current" },
   ],
-  formulas: ["atk - def"],
-  effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result" }],
+  stages: [
+    {
+      vars: [{ name: "dmg", expr: "atk - def" }],
+      ops: [
+        {
+          kind: "set",
+          path: "characters.{target}.stats.HP.current",
+          op: "-=",
+          expr: "dmg",
+        },
+      ],
+    },
+  ],
   notice: "{actor} 攻击了 {target}",
 };
 
@@ -116,8 +125,19 @@ const STRIKE: ActionDefinition = {
     { name: "atk", path: "characters.{actor}.stats.ATKP.current" },
     { name: "def", path: "characters.{target}.stats.DEFP.current" },
   ],
-  formulas: ["atk + 5 - def"],
-  effects: [{ path: "characters.{target}.stats.HP.current", op: "-=", expr: "result" }],
+  stages: [
+    {
+      vars: [{ name: "dmg", expr: "atk + 5 - def" }],
+      ops: [
+        {
+          kind: "set",
+          path: "characters.{target}.stats.HP.current",
+          op: "-=",
+          expr: "dmg",
+        },
+      ],
+    },
+  ],
   notice: "{actor} 潜袭了 {target}",
 };
 

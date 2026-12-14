@@ -505,5 +505,17 @@
         "identity": false
       }
     ]
+  },
+  "action_options": {
+    "description": "可见动作的行动槽/目标开关与选择器候选摘要（仅角色读者）",
+    "source": "action_options",
+    "segments": [
+      {
+        "kind": "entry",
+        "pass": {
+          "template": "{action_options.content}"
+        }
+      }
+    ]
   }
 }
