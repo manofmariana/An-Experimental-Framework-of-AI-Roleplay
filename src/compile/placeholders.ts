@@ -69,6 +69,7 @@ export const ASSEMBLED_SOURCES = [
   "long_term_memory",
   "character_tools",
   "available_outputs",
+  "action_options",
 ] as const;
 export type AssembledSource = (typeof ASSEMBLED_SOURCES)[number];
 

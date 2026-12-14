@@ -33,15 +33,13 @@ import type { InstanceNode } from "../../src/vars/tree.js";
  * removetags，与出厂基线同形）+ actions/skills（私有动作与技能的结构化数组声明；
  * 实例可缺省）。
  */
-/** 动作元素类型（八键 + 可选 required_abilities）的声明形状（仅供测试模板声明 character.actions/world.actions 复用）。 */
+/** 动作元素类型（七键 + 可选管线字段）的声明形状（仅供测试模板声明 character.actions/world.actions 复用）。 */
 export const ACTION_TYPE_CHILDREN = {
   id: "string",
   name: "string",
   description: "string",
   group: "boolean",
   inputs: { array: { children: { name: "string", path: "string" } } },
-  formulas: "string_list",
-  effects: { array: { children: { path: "string", op: "string", expr: "string" } } },
   notice: "string",
   required_abilities: "ability_list",
   target_alive: "string",
@@ -188,7 +186,7 @@ export function buildActionVarsTemplate(): VarsTemplate {
   return parseVarsTemplate(ACTION_VARS_TEMPLATE_RAW);
 }
 
-/** 最小完整动作定义（测试世界树的占位定义：无输入/无效果、公式常量 1）。 */
+/** 最小完整动作定义（测试世界树的占位定义：无输入、无操作）。 */
 function minimalActionDefinition(id: string, group: boolean): ActionDefinition {
   return {
     id,
@@ -196,8 +194,7 @@ function minimalActionDefinition(id: string, group: boolean): ActionDefinition {
     description: `${id} 动作`,
     group,
     inputs: [],
-    formulas: ["1"],
-    effects: [],
+    stages: [{ ops: [] }],
     notice: `${id} 通知`,
   };
 }

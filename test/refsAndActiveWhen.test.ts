@@ -846,8 +846,23 @@ describe("全系统联动（derived / routing / varWrite / actionCatalog）", ()
                 description: "string",
                 group: "boolean",
                 inputs: { array: { children: { name: "string", path: "string" } } },
-                formulas: "string_list",
-                effects: { array: { children: { path: "string", op: "string", expr: "string" } } },
+                stages: {
+                  array: {
+                    children: {
+                      vars: { array: { children: { name: "string", expr: "string" } } },
+                      ops: {
+                        array: {
+                          children: {
+                            kind: "string",
+                            path: "string",
+                            op: "string",
+                            expr: "string",
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
                 notice: "string",
               },
             },
@@ -871,8 +886,19 @@ describe("全系统联动（derived / routing / varWrite / actionCatalog）", ()
       description: "强力打击",
       group: false,
       inputs: [],
-      formulas: ["10"],
-      effects: [{ path: "characters.{target}.stats.HP", op: "-=", expr: "result" }],
+      stages: [
+        {
+          vars: [{ name: "dmg", expr: "10" }],
+          ops: [
+            {
+              kind: "set",
+              path: "characters.{target}.stats.HP",
+              op: "-=",
+              expr: "dmg",
+            },
+          ],
+        },
+      ],
       notice: "{actor} 重击了 {target}",
     });
 
@@ -895,8 +921,19 @@ describe("全系统联动（derived / routing / varWrite / actionCatalog）", ()
       description: "高阶秘技",
       group: false,
       inputs: [],
-      formulas: ["20"],
-      effects: [{ path: "characters.{target}.stats.HP", op: "-=", expr: "result" }],
+      stages: [
+        {
+          vars: [{ name: "dmg", expr: "20" }],
+          ops: [
+            {
+              kind: "set",
+              path: "characters.{target}.stats.HP",
+              op: "-=",
+              expr: "dmg",
+            },
+          ],
+        },
+      ],
       notice: "{actor} 发动秘技攻击 {target}",
     });
     const characters = CharactersStore.fromManifests(

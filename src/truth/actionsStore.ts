@@ -1,46 +1,43 @@
 /**
- * 动作定义（世界树与角色树的约定子树）：形状契约 + 编译与语义校验。
+ * 动作定义（世界树与角色树的约定子树）：形状契约 + 多阶段管线编译与语义校验。
  *
  * 动作定义住在变量树的两处约定子树——公共 = `world.actions`，私有 =
  * `characters.{cid}.actions`；两处都是结构化数组，每个元素就是一份完整定义，
- * 严格键 = id / name / description / group / inputs / formulas / effects / notice
- * （八键必填，另允许可选第 9 键 required_abilities；多一个未声明键、少一个必填键都拒）。
+ * 严格键 = id / name / description / group / inputs / stages / notice
+ * （七键必填，另允许可选 required_abilities / target_alive / consumes_action_slot /
+ * requires_target / selectors；多一个未声明键、少一个必填键都拒）。
  * required_abilities 是使用该动作所需的角色能力名（缺省 = 无要求）；给了能力注册表且
- * 注册表非空时，逐个校验能力名已登记（未注册 = 拒装）。`group` 是唯一的目标形态声明：false = 单体、true = 群体。
- * `id` 与 `name` 在各自来源内唯一；执行者可见作用域内 `name` 还不得与公共定义重名
- * （私有不得覆盖公共，跨角色私有可同名，见 assertActionScopeNameUnique /
- * compileActionScopes）。公共元素 `id` 末端的外壳 tags 是该动作的可见性挂载
- * （truth/actionCatalog）；私有元素恒对属主可见。
+ * 注册表非空时，逐个校验能力名已登记（未注册 = 拒装）。`group` 是唯一的目标形态声明：
+ * false = 单体、true = 群体。`id` 与 `name` 在各自来源内唯一；执行者可见作用域内
+ * `name` 还不得与公共定义重名（私有不得覆盖公共，跨角色私有可同名，见
+ * assertActionScopeNameUnique / compileActionScopes）。公共元素 `id` 末端的外壳 tags
+ * 是该动作的可见性挂载（truth/actionCatalog）；私有元素恒对属主可见。
  *
- * 元素按档内变量模板解码：inputs / effects 是嵌套结构化数组（元素内 field 为末端外壳），
- * formulas 是 string_list 末端（数组元素内的嵌套数组由模板解析支持）。解码后过
+ * 元素按档内变量模板解码：inputs / stages / selectors 是嵌套结构化数组，解码后过
  * ActionDefinitionSchema（strict）再编译。
  *
  * 路径 = 绝对真值路径，按档内变量模板解析：
  * - world.<相对路径> → 世界根（template.world）；
  * - characters.{actor}.<相对路径> / characters.{target}.<相对路径> → 角色根
  *   （template.character：框架字段与作者变量同树；占位段解析时以目录通配代替）；
- * 占位段必须独占一段且只能出现在 CID 位；{target} 恒可用；不支持字面 CID；
- * 路径终点必须是 number 末端；时间系统分支只能经调度时钟推进；通配下标 [*] 不接受
- * （执行期一次性落账，必须指向具体末端）。
+ * 占位段必须独占一段且只能出现在 CID 位；不支持字面 CID；时间系统分支只能经调度时钟推进；
+ * 通配下标 [*] 不接受（执行期一次性落账，必须指向具体末端）。
  *
- * formulas = 非空公式数组（按序求值）：第 i 项结果标识符 = result{i}（1 起），
- * result 是 result1 的别名；inputs 的 name 不得占用 result / result<数字>。
- * 公式闭包：每个公式引用的标识符 ⊆ inputs 名集合。
- *
- * 静态分类（供执行链决定"逐目标"还是"一次性"）：onceFormula = 不含骰子项 **且**
- * 未引用任何 role 为 {target} 的 input——其结果对全部目标相同。effects.expr 缺省 "result"：
- * - role = {target} 的效果逐目标执行，expr 闭包 ⊆ 全部 input 名 ∪ 全部结果别名；
- * - role ≠ {target} 的效果一次性执行，expr 闭包 ⊆ 一次性 input 名 ∪ onceFormula 的结果
- *   别名（result 别名仅在 result1 为 onceFormula 时可用）。
+ * 多阶段管线（stages）：每个阶段顺序声明 vars / gate / ops / on_fail / notice。vars 与
+ * gate 表达式可引用 inputs、前序阶段 vars、作用域路径（actor.* / target.* / world.* /
+ * selected.<name>.*），gate 允许骰子；stage.scope 缺省按是否引用目标推断为 per_target，
+ * 否则 once。selectors 声明可从行动者数组/字典中选取的数据条目来源，执行期用 TAG 过滤、
+ * active_when 与 filter 表达式求出合法候选；marker.selections 给出每个选择器的 key。
+ * requires_target = false 的动作不接受目标（marker.targetIds 必须为空），且拒绝任何
+ * {target} / target.* 引用；consumes_action_slot = false 的动作不检查、不置位 action_used。
  *
  * 本模块不实现执行（无投骰/落账）；编译产物供执行链消费。执行者作用域目录（公共可见 ∪
  * 私有）与可见性求值在 truth/actionCatalog.ts（按当前树内元素现算，不做双源对拍）。
  */
 import { z } from "zod";
-import { compileFormula, type CompiledFormula } from "../shared/formula.js";
+import { compileScopedFormula, assertValidActiveWhen } from "../vars/activeWhen.js";
+import type { CompiledFormula } from "../shared/formula.js";
 import type { AbilitiesRegistry } from "../vars/abilities.js";
-import { assertValidActiveWhen } from "../vars/activeWhen.js";
 import { assertValidRefPath, resolveNodeOverlay, type RefResolveContext } from "../vars/refs.js";
 import {
   parseAbsPath,
@@ -51,14 +48,19 @@ import {
   type DeclNode,
   type VarsTemplate,
 } from "../vars/template.js";
-import { normalizeInstance, readTerminal, type TagMount } from "../vars/tree.js";
+import {
+  isShellInstance,
+  normalizeInstance,
+  readTerminal,
+  type TagMount,
+} from "../vars/tree.js";
 import type { ActionCatalogEntry } from "./actionCatalog.js";
 
 // ---------------------------------------------------------------------------
 // 形状契约
 // ---------------------------------------------------------------------------
 
-/** effect 落账算子：覆盖/加/减。 */
+/** set 落账算子：覆盖/加/减。 */
 export const ACTION_EFFECT_OPS = ["=", "+=", "-="] as const;
 export type ActionEffectOp = (typeof ACTION_EFFECT_OPS)[number];
 
@@ -66,23 +68,28 @@ export type ActionEffectOp = (typeof ACTION_EFFECT_OPS)[number];
 export const ACTION_TARGET_ALIVE_MODES = ["alive", "dead", "any"] as const;
 export type ActionTargetAliveMode = (typeof ACTION_TARGET_ALIVE_MODES)[number];
 
-/** 动作元素的严格键（八键必填；可选第 9 键 required_abilities，多/少必填键都拒）。 */
+/** 动作元素的严格键（七键必填；其余管线字段可选）。 */
 export const ACTION_DEFINITION_KEYS = [
   "id",
   "name",
   "description",
   "group",
   "inputs",
-  "formulas",
-  "effects",
+  "stages",
   "notice",
 ] as const;
 export type ActionDefinitionKey = (typeof ACTION_DEFINITION_KEYS)[number];
 
 /** 可选的动作元素键（可缺省，出现了仍须通过 schema/types 声明）。 */
-export const ACTION_DEFINITION_OPTIONAL_KEYS = ["required_abilities", "target_alive"] as const;
+export const ACTION_DEFINITION_OPTIONAL_KEYS = [
+  "required_abilities",
+  "target_alive",
+  "consumes_action_slot",
+  "requires_target",
+  "selectors",
+] as const;
 
-/** 输入声明：name 供公式引用，path 指向档内变量末端。 */
+/** 输入声明：name 供表达式引用，path 指向档内变量标量末端。 */
 export const ActionInputSchema = z
   .object({
     name: z.string(),
@@ -90,16 +97,118 @@ export const ActionInputSchema = z
   })
   .strict();
 
-/** 数值效果：expr 缺省 = "result"（第 1 条公式的求值结果）。 */
-export const ActionEffectSchema = z
+/** 数据条目选择器声明：从行动者（或世界）数组/字典中选出合法候选项。 */
+export const ActionSelectorSchema = z
   .object({
-    path: z.string().min(1),
-    op: z.enum(ACTION_EFFECT_OPS),
-    expr: z.string().min(1).optional(),
+    name: z.string().min(1),
+    source: z.string().min(1),
+    filter: z.string().min(1).optional(),
+    label_path: z.string().min(1).optional(),
+    key_path: z.string().min(1).optional(),
+    filter_by_tags: z.boolean().optional(),
+    required: z.boolean().optional(),
   })
   .strict();
 
-/** 单个动作定义（八键必需 + 可选 required_abilities，strict；formulas 非空；group = 唯一目标形态声明）。 */
+const ActionOpUnionSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("set"),
+      path: z.string().min(1),
+      op: z.enum(ACTION_EFFECT_OPS),
+      expr: z.string().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("copy"),
+      from: z.string().min(1),
+      to: z.string().min(1),
+      preserve_tags: z.boolean().optional(),
+      as_ref: z.boolean().optional(),
+      overflow: z.enum(["force-oldest", "reject"]).optional(),
+      target: z.string().min(1).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("remove"),
+      target: z.string().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("apply_status"),
+      target: z.enum(["{actor}", "{target}"]),
+      status: z.record(z.string(), z.unknown()),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("remove_status"),
+      target: z.enum(["{actor}", "{target}"]),
+      status_id: z.string().min(1).optional(),
+      status_name: z.string().min(1).optional(),
+      tag: z.string().min(1).optional(),
+    })
+    .strict(),
+  z.object({ kind: z.literal("trigger_gm") }).strict(),
+  z
+    .object({
+      kind: z.literal("notice"),
+      text: z.string().min(1),
+      idempotent_key: z.string().min(1).optional(),
+    })
+    .strict(),
+]);
+
+/** 动作操作（按 kind 判别的封闭联合；remove_status 至少提供三个匹配键之一）。 */
+export const ActionOpSchema = ActionOpUnionSchema.superRefine((value, ctx) => {
+  if (
+    value.kind === "remove_status" &&
+    value.status_id === undefined &&
+    value.status_name === undefined &&
+    value.tag === undefined
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "remove_status 至少需要提供 status_id / status_name / tag 之一",
+    });
+  }
+});
+export type ActionOp = z.infer<typeof ActionOpSchema>;
+
+/** 阶段变量声明。 */
+export const ActionStageVarSchema = z
+  .object({
+    name: z.string().min(1),
+    expr: z.string().min(1),
+  })
+  .strict();
+
+/** 阶段失败分支。 */
+export const ActionStageOnFailSchema = z
+  .object({
+    ops: z.array(ActionOpSchema).optional(),
+    notice: z.string().min(1).optional(),
+    stop: z.boolean().optional(),
+  })
+  .strict();
+
+/** 动作阶段：vars → gate → ops（或 on_fail 分支）。 */
+export const ActionStageSchema = z
+  .object({
+    id: z.string().min(1).optional(),
+    scope: z.enum(["per_target", "once"]).optional(),
+    vars: z.array(ActionStageVarSchema).optional(),
+    gate: z.string().min(1).optional(),
+    ops: z.array(ActionOpSchema),
+    on_fail: ActionStageOnFailSchema.optional(),
+    notice: z.string().min(1).optional(),
+  })
+  .strict();
+
+/** 单个动作定义（七键必需 + 五个可选管线键，strict；stages 非空）。 */
 export const ActionDefinitionSchema = z
   .object({
     id: z.string().min(1),
@@ -107,13 +216,13 @@ export const ActionDefinitionSchema = z
     description: z.string().min(1),
     group: z.boolean(),
     inputs: z.array(ActionInputSchema),
-    formulas: z.array(z.string().min(1)).min(1),
-    effects: z.array(ActionEffectSchema),
+    stages: z.array(ActionStageSchema).min(1),
     notice: z.string().min(1),
-    /** 使用该动作所需的角色能力名（缺省 = 无要求）。 */
     required_abilities: z.array(z.string().min(1)).optional(),
-    /** 允许目标生命态（缺省 = "alive"：仅限存活目标）。 */
     target_alive: z.enum(ACTION_TARGET_ALIVE_MODES).optional(),
+    consumes_action_slot: z.boolean().optional(),
+    requires_target: z.boolean().optional(),
+    selectors: z.array(ActionSelectorSchema).optional(),
   })
   .strict();
 export type ActionDefinition = z.infer<typeof ActionDefinitionSchema>;
@@ -122,16 +231,14 @@ export type ActionDefinition = z.infer<typeof ActionDefinitionSchema>;
 // 编译产物
 // ---------------------------------------------------------------------------
 
-/** 公式引用的合法标识符名形。 */
+/** 表达式引用的合法标识符名形。 */
 const INPUT_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** 结果标识符保留名形（result / result<数字>）：inputs 不得占用。 */
+/** 结果标识符保留名形（result / result<数字>）：inputs / 选择器 / 阶段变量不得占用。 */
 const RESULT_NAME_PATTERN = /^result(?:\d+)?$/;
 
-/** 第 index 项公式（0 起）的结果标识符。 */
-export function actionResultName(index: number): string {
-  return `result${index + 1}`;
-}
+/** 作用域根保留名。 */
+const SCOPE_ROOT_NAMES: ReadonlySet<string> = new Set(["actor", "target", "world", "selected"]);
 
 /** 路径绑定的解析口：root 决定执行期按世界根还是角色根取值。 */
 export interface ActionPathBinding {
@@ -148,12 +255,71 @@ export interface ActionPathBinding {
 /** 编译后的输入绑定。 */
 export interface CompiledActionInput extends ActionPathBinding {
   name: string;
+  /** 输入末端的标量类型。 */
+  valueType: "number" | "string" | "boolean";
 }
 
-/** 编译后的效果绑定（expr 缺省按 result 编译）。 */
-export interface CompiledActionEffect extends ActionPathBinding {
-  op: ActionEffectOp;
+/** 编译后的数据条目选择器。 */
+export interface CompiledActionSelector {
+  name: string;
+  sourceRoot: "world" | "character";
+  /** 来源根内相对路径（数组/字典节点）。 */
+  sourceRelative: string;
+  /** 来源元素结构声明（selected.<name>.* 路径校验基准）。 */
+  elementDecl: ContainerDecl;
+  filter?: string | undefined;
+  labelPath?: string | undefined;
+  keyPath?: string | undefined;
+  filterByTags: boolean;
+  required: boolean;
+}
+
+/** 编译后阶段变量。 */
+export interface CompiledStageVar {
+  name: string;
   expr: CompiledFormula;
+}
+
+/** 编译后操作（按 kind 判别）。 */
+export type CompiledActionOp =
+  | { kind: "set"; path: ActionPathBinding; op: ActionEffectOp; expr: CompiledFormula; valueType: "number" | "string" | "boolean" }
+  | {
+      kind: "copy";
+      from: string;
+      to: string;
+      preserveTags: boolean;
+      asRef: boolean;
+      overflow?: "force-oldest" | "reject";
+      target?: string;
+    }
+  | { kind: "remove"; target: string }
+  | { kind: "apply_status"; target: "{actor}" | "{target}"; status: Record<string, unknown> }
+  | {
+      kind: "remove_status";
+      target: "{actor}" | "{target}";
+      statusId?: string;
+      statusName?: string;
+      tag?: string;
+    }
+  | { kind: "trigger_gm" }
+  | { kind: "notice"; text: string; idempotentKey?: string };
+
+/** 编译后的阶段失败分支。 */
+export interface CompiledStageOnFail {
+  ops: readonly CompiledActionOp[];
+  notice?: string | undefined;
+  stop: boolean;
+}
+
+/** 编译后的动作阶段。 */
+export interface CompiledActionStage {
+  id?: string | undefined;
+  scope: "per_target" | "once";
+  vars: readonly CompiledStageVar[];
+  gate?: CompiledFormula | undefined;
+  ops: readonly CompiledActionOp[];
+  onFail?: CompiledStageOnFail | undefined;
+  notice?: string | undefined;
 }
 
 /** 编译后的动作定义（供执行链消费；raw 定义另由 CompiledActionSet 携带）。 */
@@ -164,16 +330,17 @@ export interface CompiledAction {
   /** false = 单体（目标集恰好 1）；true = 群体（目标集 ≥1） */
   group: boolean;
   inputs: readonly CompiledActionInput[];
-  /** 按序求值的公式（第 i 项结果标识符 = result{i}，1 起） */
-  formulas: readonly CompiledFormula[];
-  /** 与 formulas 同序：该公式是否为一次性（不含骰子且不引用目标输入） */
-  onceFormulas: readonly boolean[];
-  effects: readonly CompiledActionEffect[];
+  selectors: readonly CompiledActionSelector[];
+  stages: readonly CompiledActionStage[];
   notice: string;
-  /** 使用该动作所需的角色能力名（缺省 = 无要求；按能力纯与过滤与执行期硬校验）。 */
+  /** 使用该动作所需的角色能力名（缺省 = 无要求）。 */
   requiredAbilities: readonly string[];
   /** 允许目标生命态（缺省 = "alive"：仅限存活目标）。 */
   targetAlive: ActionTargetAliveMode;
+  /** 是否消耗本回合行动槽（缺省 = true）。 */
+  consumesActionSlot: boolean;
+  /** 是否需要目标（缺省 = true）。 */
+  requiresTarget: boolean;
   /** 条目级条件激活表达式（缺省 = 恒激活）。 */
   activeWhen?: string | undefined;
 }
@@ -214,13 +381,43 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function clonePlain<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
 /**
- * 校验一条绝对真值路径并解析到 number 末端；at 只用于报错定位。
+ * 归一化实例树 → 纯语义值（末端外壳取 value）。preserveMeta = 保留嵌套对象上的
+ * 隐藏挂载槽与行为元键（供内联状态定义携带 ref/active_when/tags/detags）。
  */
-function resolveActionPath(path: string, template: VarsTemplate, at: string): ActionPathBinding {
+function plainInstanceValue(node: unknown, preserveMeta = false): unknown {
+  if (Array.isArray(node)) return node.map((item) => plainInstanceValue(item, true));
+  if (!isPlainObject(node)) return node;
+  if (isShellInstance(node)) return clonePlain(node.value);
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (!preserveMeta && (key === "tags" || key === "detags" || key === "ref" || key === "active_when")) {
+      continue;
+    }
+    out[key] = plainInstanceValue(value, true);
+  }
+  return out;
+}
+
+/** 路径内 `[id=...]` 段替换为通配下标，用于模板声明解析（运行期按实例解析 id）。 */
+function normalizeIdLookupsForTemplate(path: string): string {
+  return path.replace(/\[id=[^\]]+\]/g, "[0]");
+}
+
+interface ResolvedActionDecl {
+  binding: ActionPathBinding;
+  decl: DeclNode;
+}
+
+/** 绝对动作路径 → 绑定 + 模板声明节点（通用：可为端子/容器/数组/映射）。 */
+function resolveActionDecl(path: string, template: VarsTemplate, at: string): ResolvedActionDecl {
   let segments: string[];
   try {
-    segments = splitVarPath(path);
+    segments = splitVarPath(normalizeIdLookupsForTemplate(path));
   } catch (error) {
     throw new Error(`${at} 路径 "${path}" 非法：${errorText(error)}`);
   }
@@ -247,8 +444,14 @@ function resolveActionPath(path: string, template: VarsTemplate, at: string): Ac
       throw new Error(`${at} 路径 "${path}" 不得指向时间系统分支（时间只能经调度时钟推进）`);
     }
     const relative = path.slice("world.".length);
-    assertNumberTerminal(template.world, relative, path, at);
-    return { path, root: "world", relative, role: null };
+    const normalizedRelative = normalizeIdLookupsForTemplate(relative);
+    let decl: DeclNode;
+    try {
+      decl = resolveDeclPath(template.world, normalizedRelative);
+    } catch (error) {
+      throw new Error(`${at} 路径 "${path}" 不可解析：${errorText(error)}`);
+    }
+    return { binding: { path, root: "world", relative, role: null }, decl };
   }
 
   if (head === "characters") {
@@ -262,85 +465,50 @@ function resolveActionPath(path: string, template: VarsTemplate, at: string): Ac
       throw new Error(`${at} 路径 "${path}" 缺少角色段之后的相对路径`);
     }
     const relative = path.slice(`characters.${role}.`.length);
-    assertCharacterNumberTerminal(relative, template, path, at);
-    return { path, root: "character", relative, role };
+    const normalizedRelative = normalizeIdLookupsForTemplate(relative);
+    let decl: DeclNode;
+    try {
+      const abs = parseAbsPath(`characters[*].${normalizedRelative}`);
+      decl = resolveAbsPath(abs.root, abs.segments, template, { allowWildcard: true });
+    } catch (error) {
+      throw new Error(`${at} 路径 "${path}" 不可解析：${errorText(error)}`);
+    }
+    return { binding: { path, root: "character", relative, role }, decl };
   }
 
   throw new Error(`${at} 路径 "${path}" 必须以 world. 或 characters. 开头`);
 }
 
-/** 同根相对路径必须解析到 number 末端（inputs/effects 都是数值读写）。 */
-function assertNumberTerminal(root: DeclNode, relative: string, path: string, at: string): void {
-  let decl: DeclNode;
-  try {
-    decl = resolveDeclPath(root, relative);
-  } catch (error) {
-    throw new Error(`${at} 路径 "${path}" 不可解析：${errorText(error)}`);
-  }
-  if (decl.kind !== "terminal" || decl.valueType !== "number") {
-    throw new Error(`${at} 路径 "${path}" 必须解析到 number 末端`);
-  }
+function isScalarTerminal(decl: DeclNode): decl is Extract<DeclNode, { kind: "terminal" }> & {
+  valueType: "number" | "string" | "boolean";
+} {
+  return (
+    decl.kind === "terminal" &&
+    (decl.valueType === "number" || decl.valueType === "string" || decl.valueType === "boolean")
+  );
 }
 
-/**
- * 角色路径（占位段以目录通配 [*] 代替）按合并后的 character 根声明解析到 number 末端：
- * 框架字段与作者变量同一棵树，`vars` 层不是合法的路径段。
- */
-function assertCharacterNumberTerminal(
-  relative: string,
-  template: VarsTemplate,
+/** 输入路径必须解析到 number / string / boolean 末端。 */
+function resolveScalarPath(
   path: string,
+  template: VarsTemplate,
   at: string,
-): void {
-  let decl: DeclNode;
-  try {
-    const abs = parseAbsPath(`characters[*].${relative}`);
-    decl = resolveAbsPath(abs.root, abs.segments, template, { allowWildcard: true });
-  } catch (error) {
-    throw new Error(`${at} 路径 "${path}" 不可解析：${errorText(error)}`);
+): ResolvedActionDecl & { valueType: "number" | "string" | "boolean" } {
+  const resolved = resolveActionDecl(path, template, at);
+  if (!isScalarTerminal(resolved.decl)) {
+    throw new Error(`${at} 路径 "${path}" 必须解析到 number / string / boolean 末端`);
   }
-  if (decl.kind !== "terminal" || decl.valueType !== "number") {
-    throw new Error(`${at} 路径 "${path}" 必须解析到 number 末端`);
-  }
+  return { ...resolved, valueType: resolved.decl.valueType };
 }
 
-/** 编译表达式，错误消息带动作与字段定位。 */
-function compileAt(text: string, at: string): CompiledFormula {
-  try {
-    return compileFormula(text);
-  } catch (error) {
-    throw new Error(`${at} 公式编译失败：${errorText(error)}`);
-  }
-}
-
-/** 标识符闭包闸：引用集合必须 ⊆ 允许集合。 */
-function assertClosure(compiled: CompiledFormula, allowed: ReadonlySet<string>, at: string): void {
-  for (const variable of compiled.variables) {
-    if (!allowed.has(variable)) {
-      throw new Error(`${at} 引用了未声明的标识符 "${variable}"（表达式：${compiled.expr}）`);
-    }
-  }
-}
-
-/**
- * 一次性效果闭包闸：引用集合必须 ⊆ 一次性 input 名 ∪ onceFormula 结果别名。
- * 越界一律报"不能引用目标输入/目标相关结果"（含普通输入越界：该输入只属于逐目标执行）。
- */
-function assertOnceEffectClosure(
-  compiled: CompiledFormula,
-  allowed: ReadonlySet<string>,
-  at: string,
-): void {
-  for (const variable of compiled.variables) {
-    if (allowed.has(variable)) continue;
+/** 严格键闸：七键必填 + 五个可选键；effects / formulas 不属于动作键，直接给出明确拒绝。 */
+function assertDefinitionKeys(element: Record<string, unknown>, at: string): void {
+  const legacy = ["effects", "formulas"].filter((key) => Object.hasOwn(element, key));
+  if (legacy.length > 0) {
     throw new Error(
-      `${at} 的 expr 一次性效果不能引用目标输入/目标相关结果（"${variable}"；表达式：${compiled.expr}）`,
+      `${at} 含不支持的动作键 [${legacy.join(", ")}]：动作效果与公式由 stages 描述`,
     );
   }
-}
-
-/** 严格键闸：八键必填 + 可选 required_abilities；其余键一律拒（消息带元素定位）。 */
-function assertDefinitionKeys(element: Record<string, unknown>, at: string): void {
   const expected = new Set<string>([...ACTION_DEFINITION_KEYS, ...ACTION_DEFINITION_OPTIONAL_KEYS]);
   const extra = Object.keys(element).filter((key) => !expected.has(key));
   const missing = ACTION_DEFINITION_KEYS.filter((key) => !Object.hasOwn(element, key));
@@ -360,7 +528,7 @@ interface DecodedActionElement {
 
 /**
  * 解码一个 actions 元素：若带 `ref` 则先按 Overlay 展开，提取可选 `active_when` 并校验，
- * 再按档内模板 normalize（接受外壳或简写），逐字段读值后过八键必需 + 可选键的 strict 形状闸。
+ * 再按档内模板 normalize（接受外壳或简写），逐字段读值后过 strict 形状闸。
  */
 function decodeActionElement(
   element: unknown,
@@ -392,9 +560,9 @@ function decodeActionElement(
   }
 
   const stripped: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(effectiveElement)) {
-    if (k === "ref" || k === "active_when") continue;
-    stripped[k] = v;
+  for (const [key, value] of Object.entries(effectiveElement)) {
+    if (key === "ref" || key === "active_when") continue;
+    stripped[key] = value;
   }
 
   assertDefinitionKeys(stripped, at);
@@ -405,46 +573,20 @@ function decodeActionElement(
     throw new Error(`${at} 元素结构非法：${errorText(error)}`);
   }
 
-  const read = (path: string): unknown => readTerminal(normalized, elementDecl, path);
-
-  const inputsRaw = normalized["inputs"];
-  if (!Array.isArray(inputsRaw)) throw new Error(`${at} 的 inputs 必须是数组`);
-  const inputs = inputsRaw.map((_item, index) => ({
-    name: read(`inputs[${index}].name`),
-    path: read(`inputs[${index}].path`),
-  }));
-
-  const effectsRaw = normalized["effects"];
-  if (!Array.isArray(effectsRaw)) throw new Error(`${at} 的 effects 必须是数组`);
-  const effects = effectsRaw.map((_item, index) => {
-    const effect: Record<string, unknown> = {
-      path: read(`effects[${index}].path`),
-      op: read(`effects[${index}].op`),
-    };
-    // 可选 expr：无实例则交给 ActionEffectSchema 的缺省语义（编译时回落 result）
-    const rawEffect = effectsRaw[index] as Record<string, unknown>;
-    if (isPlainObject(rawEffect) && Object.hasOwn(rawEffect, "expr")) {
-      effect["expr"] = read(`effects[${index}].expr`);
-    }
-    return effect;
-  });
-
-  const candidate = {
-    id: read("id"),
-    name: read("name"),
-    description: read("description"),
-    group: read("group"),
-    inputs,
-    formulas: read("formulas"),
-    effects,
-    notice: read("notice"),
-    ...(Object.hasOwn(stripped, "required_abilities")
-      ? { required_abilities: read("required_abilities") }
-      : {}),
-    ...(Object.hasOwn(stripped, "target_alive")
-      ? { target_alive: read("target_alive") }
-      : {}),
+  const decoded = plainInstanceValue(normalized) as Record<string, unknown>;
+  const candidate: Record<string, unknown> = {
+    id: decoded["id"],
+    name: decoded["name"],
+    description: decoded["description"],
+    group: decoded["group"],
+    inputs: decoded["inputs"],
+    stages: decoded["stages"],
+    notice: decoded["notice"],
   };
+  for (const key of ACTION_DEFINITION_OPTIONAL_KEYS) {
+    if (Object.hasOwn(decoded, key)) candidate[key] = decoded[key];
+  }
+
   let definition: ActionDefinition;
   try {
     definition = ActionDefinitionSchema.parse(candidate);
@@ -460,7 +602,7 @@ function decodeActionElement(
       throw new Error(`${at} 的 ${key} 必须是非空字符串`);
     }
   }
-  const tags = read("id.tags");
+  const tags = readTerminal(normalized, elementDecl, "id.tags");
   return {
     definition,
     tags: Array.isArray(tags) ? [...(tags as TagMount[])] : [],
@@ -468,7 +610,405 @@ function decodeActionElement(
   };
 }
 
-/** 编译单个定义（路径/公式/闭包/一次性分类/能力声明；错误消息带 id）。 */
+// ---------------------------------------------------------------------------
+// 阶段表达式与路径作用域校验
+// ---------------------------------------------------------------------------
+
+interface StageCompileContext {
+  template: VarsTemplate;
+  inputRoles: ReadonlyMap<string, "{actor}" | "{target}" | null>;
+  selectorMap: ReadonlyMap<string, CompiledActionSelector>;
+  /** 动作内已声明的阶段变量名（含当前阶段已编译的前序变量）。 */
+  stageVarNames: Set<string>;
+  /** 前序阶段与当前阶段的全部已声明变量名（供闭包校验）。 */
+  visibleVars: Set<string>;
+  requiresTarget: boolean;
+  at: string;
+}
+
+interface TokenClassification {
+  referencesTarget: boolean;
+}
+
+/** 模板路径存在性校验（读取用相对路径；世界/角色根各自独立）。 */
+function assertTemplateRelativePath(
+  root: "world" | "character",
+  relative: string,
+  template: VarsTemplate,
+  at: string,
+): void {
+  const normalized = normalizeIdLookupsForTemplate(relative);
+  try {
+    if (root === "world") {
+      resolveDeclPath(template.world, normalized);
+    } else {
+      const abs = parseAbsPath(`characters[*].${normalized}`);
+      resolveAbsPath(abs.root, abs.segments, template, { allowWildcard: true });
+    }
+  } catch (error) {
+    throw new Error(`${at} 路径 "${relative}" 不可解析：${errorText(error)}`);
+  }
+}
+
+/** 校验并分类一个表达式引用标识符（inputs/阶段变量/作用域路径/选择器）。 */
+function classifyExpressionToken(token: string, ctx: StageCompileContext, at: string): TokenClassification {
+  if (token.startsWith("selected.")) {
+    const rest = token.slice("selected.".length);
+    const dot = rest.indexOf(".");
+    const name = dot < 0 ? rest : rest.slice(0, dot);
+    const selector = ctx.selectorMap.get(name);
+    if (selector === undefined) {
+      throw new Error(`${at} 引用了未声明的选择器 "${name}"（${token}）`);
+    }
+    if (dot >= 0) {
+      const relative = rest.slice(dot + 1);
+      try {
+        resolveDeclPath(selector.elementDecl, normalizeIdLookupsForTemplate(relative));
+      } catch (error) {
+        throw new Error(`${at} 的选择器路径 "${token}" 不可解析：${errorText(error)}`);
+      }
+    }
+    return { referencesTarget: false };
+  }
+  if (token.startsWith("actor.")) {
+    assertTemplateRelativePath("character", token.slice("actor.".length), ctx.template, at);
+    return { referencesTarget: false };
+  }
+  if (token.startsWith("world.")) {
+    assertTemplateRelativePath("world", token.slice("world.".length), ctx.template, at);
+    return { referencesTarget: false };
+  }
+  if (token.startsWith("target.")) {
+    if (!ctx.requiresTarget) {
+      throw new Error(`${at} 的动作未启用目标（requires_target = false），不得引用 "${token}"`);
+    }
+    assertTemplateRelativePath("character", token.slice("target.".length), ctx.template, at);
+    return { referencesTarget: true };
+  }
+  if (token.includes(".")) {
+    throw new Error(
+      `${at} 的表达式路径 "${token}" 不支持：可用作用域为 actor.* / target.* / world.* / selected.<name>.*`,
+    );
+  }
+  if (testBareToken(token, ctx)) {
+    const role = ctx.inputRoles.get(token);
+    return { referencesTarget: role === "{target}" };
+  }
+  throw new Error(`${at} 引用了未声明的标识符 "${token}"`);
+}
+
+function testBareToken(token: string, ctx: StageCompileContext): boolean {
+  return ctx.inputRoles.has(token) || ctx.visibleVars.has(token);
+}
+
+/** 编译并校验阶段表达式（允许骰子）。 */
+function compileStageExpression(
+  text: string,
+  ctx: StageCompileContext,
+  at: string,
+  label: string,
+): { formula: CompiledFormula; referencesTarget: boolean } {
+  let formula: CompiledFormula;
+  try {
+    formula = compileScopedFormula(text, { allowDice: true, atPath: at, label });
+  } catch (error) {
+    throw new Error(`${at} 的 ${label} 编译失败：${errorText(error)}`);
+  }
+  let referencesTarget = false;
+  for (const token of formula.variables) {
+    const classified = classifyExpressionToken(token, ctx, `${at} 的 ${label}`);
+    if (classified.referencesTarget) referencesTarget = true;
+  }
+  return { formula, referencesTarget };
+}
+
+/** 选择器路径校验（支持 selected.<name> 前缀与 {selected.<name>} 占位形态）。 */
+function validateSelectorElementPath(
+  path: string,
+  ctx: StageCompileContext,
+  at: string,
+  label: string,
+): { referencesTarget: boolean; selectedName?: string } {
+  const braceMatch = /^\{selected\.([A-Za-z_][A-Za-z0-9_]*)\}(.*)$/.exec(path);
+  let selectedName: string | undefined;
+  let rest: string;
+  if (braceMatch !== null) {
+    selectedName = braceMatch[1]!;
+    rest = braceMatch[2]!;
+  } else {
+    const plainMatch = /^selected\.([A-Za-z_][A-Za-z0-9_]*)(.*)$/.exec(path);
+    if (plainMatch !== null) {
+      selectedName = plainMatch[1]!;
+      rest = plainMatch[2]!;
+    } else {
+      rest = path;
+    }
+  }
+  if (selectedName !== undefined) {
+    const selector = ctx.selectorMap.get(selectedName);
+    if (selector === undefined) {
+      throw new Error(`${at} 的 ${label} 引用了未声明的选择器 "${selectedName}"`);
+    }
+    if (rest !== "" && !rest.startsWith(".") && !rest.startsWith("[")) {
+      throw new Error(`${at} 的 ${label} 路径 "${path}" 在选择器之后语法非法`);
+    }
+    const relative = rest.startsWith(".") ? rest.slice(1) : rest.startsWith("[") ? rest : "";
+    if (relative !== "") {
+      try {
+        resolveDeclPath(selector.elementDecl, normalizeIdLookupsForTemplate(relative));
+      } catch (error) {
+        throw new Error(`${at} 的 ${label} 路径 "${path}" 不可解析：${errorText(error)}`);
+      }
+    }
+    return { referencesTarget: false, selectedName };
+  }
+  const resolved = resolveActionDecl(path, ctx.template, `${at} 的 ${label}`);
+  const referencesTarget = resolved.binding.role === "{target}";
+  if (referencesTarget && !ctx.requiresTarget) {
+    throw new Error(`${at} 的动作未启用目标（requires_target = false），不得引用目标路径 "${path}"`);
+  }
+  return { referencesTarget };
+}
+
+/** 选择器复制的目标根选择子校验。 */
+function validateCopyTargetRoot(
+  target: string,
+  ctx: StageCompileContext,
+  at: string,
+): { referencesTarget: boolean } {
+  if (target === "world" || target === "{actor}") return { referencesTarget: false };
+  if (target === "{target}") {
+    if (!ctx.requiresTarget) {
+      throw new Error(`${at} 的动作未启用目标（requires_target = false），不得引用 {target}`);
+    }
+    return { referencesTarget: true };
+  }
+  const match = /^(?:\{selected\.([A-Za-z_][A-Za-z0-9_]*)\}|selected\.([A-Za-z_][A-Za-z0-9_]*))$/.exec(target);
+  if (match !== null) {
+    const name = match[1] ?? match[2]!;
+    if (!ctx.selectorMap.has(name)) {
+      throw new Error(`${at} 的 copy.target 引用了未声明的选择器 "${name}"`);
+    }
+    return { referencesTarget: false };
+  }
+  throw new Error(
+    `${at} 的 copy.target "${target}" 非法：可用 world / {actor} / {target} / selected.<name>`,
+  );
+}
+
+/** 通知文案是否引用目标占位/目标作用域。 */
+function noticeReferencesTarget(text: string): boolean {
+  if (text.includes("{target}")) return true;
+  const placeholders = text.match(/\$\{[^}]+\}/g) ?? [];
+  for (const placeholder of placeholders) {
+    const expr = placeholder.slice(2, -1).trim();
+    if (expr.startsWith("target.") || expr === "target") return true;
+  }
+  return false;
+}
+
+interface CompileOpResult {
+  op: CompiledActionOp;
+  referencesTarget: boolean;
+}
+
+function compileOp(
+  op: ActionOp,
+  ctx: StageCompileContext,
+  at: string,
+): CompileOpResult {
+  switch (op.kind) {
+    case "set": {
+      if (op.path.includes("[id=")) {
+        throw new Error(`${at} 的 set 路径不支持 [id=...] 寻址`);
+      }
+      const resolved = resolveActionDecl(op.path, ctx.template, `${at} 的 set`);
+      if (resolved.decl.kind !== "terminal" || !isScalarTerminal(resolved.decl)) {
+        throw new Error(`${at} 的 set 路径 "${op.path}" 必须解析到 number / string / boolean 末端`);
+      }
+      const valueType = resolved.decl.valueType;
+      if ((op.op === "+=" || op.op === "-=") && valueType !== "number") {
+        throw new Error(`${at} 的 set ${op.op} 只能用于 number 末端（${op.path}）`);
+      }
+      if (resolved.binding.role === "{target}" && !ctx.requiresTarget) {
+        throw new Error(`${at} 的动作未启用目标（requires_target = false），不得写目标路径 "${op.path}"`);
+      }
+      const compiledExpr = compileStageExpression(op.expr, ctx, `${at} 的 set`, "expr");
+      return {
+        op: { kind: "set", path: resolved.binding, op: op.op, expr: compiledExpr.formula, valueType },
+        referencesTarget: compiledExpr.referencesTarget || resolved.binding.role === "{target}",
+      };
+    }
+    case "copy": {
+      const fromCheck = validateSelectorElementPath(op.from, ctx, at, "copy.from");
+      const toIsCategory = op.to === "category";
+      const toCheck = toIsCategory
+        ? { referencesTarget: false }
+        : validateSelectorElementPath(op.to, ctx, at, "copy.to");
+      let targetCheck = { referencesTarget: false };
+      if (op.target !== undefined) {
+        targetCheck = validateCopyTargetRoot(op.target, ctx, at);
+      }
+      const result: CompiledActionOp = {
+        kind: "copy",
+        from: op.from,
+        to: op.to,
+        preserveTags: op.preserve_tags === true,
+        asRef: op.as_ref === true,
+      };
+      if (op.overflow !== undefined) result.overflow = op.overflow;
+      if (op.target !== undefined) result.target = op.target;
+      return {
+        op: result,
+        referencesTarget:
+          fromCheck.referencesTarget || toCheck.referencesTarget || targetCheck.referencesTarget,
+      };
+    }
+    case "remove": {
+      const check = validateSelectorElementPath(op.target, ctx, at, "remove.target");
+      return {
+        op: { kind: "remove", target: op.target },
+        referencesTarget: check.referencesTarget,
+      };
+    }
+    case "apply_status": {
+      if (op.target === "{target}" && !ctx.requiresTarget) {
+        throw new Error(`${at} 的动作未启用目标（requires_target = false），不得向 {target} 施加状态`);
+      }
+      return {
+        op: { kind: "apply_status", target: op.target, status: clonePlain(op.status) },
+        referencesTarget: op.target === "{target}",
+      };
+    }
+    case "remove_status": {
+      if (op.target === "{target}" && !ctx.requiresTarget) {
+        throw new Error(`${at} 的动作未启用目标（requires_target = false），不得移除 {target} 的状态`);
+      }
+      const compiled: CompiledActionOp = { kind: "remove_status", target: op.target };
+      if (op.status_id !== undefined) compiled.statusId = op.status_id;
+      if (op.status_name !== undefined) compiled.statusName = op.status_name;
+      if (op.tag !== undefined) compiled.tag = op.tag;
+      return { op: compiled, referencesTarget: op.target === "{target}" };
+    }
+    case "trigger_gm":
+      return { op: { kind: "trigger_gm" }, referencesTarget: false };
+    case "notice": {
+      const compiled: CompiledActionOp = { kind: "notice", text: op.text };
+      if (op.idempotent_key !== undefined) compiled.idempotentKey = op.idempotent_key;
+      const refs = noticeReferencesTarget(op.text);
+      if (refs && !ctx.requiresTarget) {
+        throw new Error(`${at} 的动作未启用目标（requires_target = false），通知不得引用 {target}`);
+      }
+      return { op: compiled, referencesTarget: refs };
+    }
+  }
+  const unexpected: never = op;
+  throw new Error(`${at} 的未知操作：${JSON.stringify(unexpected)}`);
+}
+
+function compileOps(
+  ops: readonly ActionOp[],
+  ctx: StageCompileContext,
+  at: string,
+): { ops: CompiledActionOp[]; referencesTarget: boolean } {
+  const compiled: CompiledActionOp[] = [];
+  let referencesTarget = false;
+  for (const [index, op] of ops.entries()) {
+    const result = compileOp(op, ctx, `${at} 的 ops[${index}]`);
+    compiled.push(result.op);
+    if (result.referencesTarget) referencesTarget = true;
+  }
+  return { ops: compiled, referencesTarget };
+}
+
+interface CompileStageResult {
+  stage: CompiledActionStage;
+  referencesTarget: boolean;
+}
+
+/** 编译单个阶段（vars → gate → ops → on_fail，推断作用域与目标引用）。 */
+function compileStage(
+  stage: ActionDefinition["stages"][number],
+  index: number,
+  ctx: StageCompileContext,
+  at: string,
+): CompileStageResult {
+  const stageAt = `${at} 的 stages[${index}]`;
+  let referencesTarget = false;
+  const stageVars: CompiledStageVar[] = [];
+  for (const [varIndex, variable] of (stage.vars ?? []).entries()) {
+    const varAt = `${stageAt} 的 vars[${varIndex}]`;
+    if (!INPUT_NAME_PATTERN.test(variable.name)) {
+      throw new Error(`${varAt} 的 name "${variable.name}" 不是合法标识符`);
+    }
+    if (RESULT_NAME_PATTERN.test(variable.name) || SCOPE_ROOT_NAMES.has(variable.name)) {
+      throw new Error(`${varAt} 的 name "${variable.name}" 是保留名`);
+    }
+    if (ctx.inputRoles.has(variable.name) || ctx.selectorMap.has(variable.name)) {
+      throw new Error(`${varAt} 的 name "${variable.name}" 与输入或选择器重名`);
+    }
+    if (ctx.stageVarNames.has(variable.name)) {
+      throw new Error(`${varAt} 的 name "${variable.name}" 在动作内重复`);
+    }
+    const compiled = compileStageExpression(variable.expr, ctx, varAt, "vars.expr");
+    if (compiled.referencesTarget) referencesTarget = true;
+    stageVars.push({ name: variable.name, expr: compiled.formula });
+    ctx.stageVarNames.add(variable.name);
+    ctx.visibleVars.add(variable.name);
+  }
+
+  let gate: CompiledFormula | undefined;
+  if (stage.gate !== undefined) {
+    const compiledGate = compileStageExpression(stage.gate, ctx, stageAt, "gate");
+    gate = compiledGate.formula;
+    if (compiledGate.referencesTarget) referencesTarget = true;
+  }
+
+  const opsResult = compileOps(stage.ops, ctx, stageAt);
+  if (opsResult.referencesTarget) referencesTarget = true;
+
+  let onFail: CompiledStageOnFail | undefined;
+  if (stage.on_fail !== undefined) {
+    const failAt = `${stageAt} 的 on_fail`;
+    const failOps = compileOps(stage.on_fail.ops ?? [], ctx, failAt);
+    if (failOps.referencesTarget) referencesTarget = true;
+    if (stage.on_fail.notice !== undefined) {
+      const refs = noticeReferencesTarget(stage.on_fail.notice);
+      if (refs && !ctx.requiresTarget) {
+        throw new Error(`${failAt} 的通知不得引用 {target}（requires_target = false）`);
+      }
+      if (refs) referencesTarget = true;
+    }
+    onFail = { ops: failOps.ops, stop: stage.on_fail.stop !== false };
+    if (stage.on_fail.notice !== undefined) onFail.notice = stage.on_fail.notice;
+  }
+
+  if (stage.notice !== undefined) {
+    const refs = noticeReferencesTarget(stage.notice);
+    if (refs && !ctx.requiresTarget) {
+      throw new Error(`${stageAt} 的通知不得引用 {target}（requires_target = false）`);
+    }
+    if (refs) referencesTarget = true;
+  }
+
+  if (referencesTarget && !ctx.requiresTarget) {
+    throw new Error(`${stageAt} 引用了目标，但动作 requires_target = false`);
+  }
+
+  const scope = stage.scope ?? (referencesTarget ? "per_target" : "once");
+  const compiledStage: CompiledActionStage = {
+    scope,
+    vars: stageVars,
+    ops: opsResult.ops,
+  };
+  if (stage.id !== undefined) compiledStage.id = stage.id;
+  if (gate !== undefined) compiledStage.gate = gate;
+  if (onFail !== undefined) compiledStage.onFail = onFail;
+  if (stage.notice !== undefined) compiledStage.notice = stage.notice;
+  return { stage: compiledStage, referencesTarget };
+}
+
+/** 编译单个定义（路径/表达式/选择器/阶段；错误消息带 id）。 */
 function compileDefinition(
   definition: ActionDefinition,
   template: VarsTemplate,
@@ -484,79 +1024,121 @@ function compileDefinition(
       }
     }
   }
+  const requiresTarget = definition.requires_target !== false;
+  const consumesActionSlot = definition.consumes_action_slot !== false;
+
   const inputNames = new Set<string>();
+  const inputRoles = new Map<string, "{actor}" | "{target}" | null>();
   const inputs: CompiledActionInput[] = [];
   for (const [index, input] of definition.inputs.entries()) {
     const inputAt = `${at} 的 inputs[${index}]`;
     if (!INPUT_NAME_PATTERN.test(input.name)) {
       throw new Error(`${inputAt} 的 name "${input.name}" 不是合法标识符`);
     }
-    if (RESULT_NAME_PATTERN.test(input.name)) {
-      throw new Error(`${inputAt} 的 name "${input.name}" 是结果保留名（result / result<数字>）`);
+    if (RESULT_NAME_PATTERN.test(input.name) || SCOPE_ROOT_NAMES.has(input.name)) {
+      throw new Error(`${inputAt} 的 name "${input.name}" 是保留名（result / result<数字> / 作用域根）`);
     }
     if (inputNames.has(input.name)) {
       throw new Error(`${inputAt} 的 name "${input.name}" 在定义内重复`);
     }
+    const resolved = resolveScalarPath(input.path, template, inputAt);
+    if (resolved.binding.role === "{target}" && !requiresTarget) {
+      throw new Error(`${inputAt} 引用了目标路径，但动作 requires_target = false`);
+    }
     inputNames.add(input.name);
+    inputRoles.set(input.name, resolved.binding.role);
     inputs.push({
       name: input.name,
-      ...resolveActionPath(input.path, template, inputAt),
+      valueType: resolved.valueType,
+      ...resolved.binding,
     });
   }
 
-  const formulas = definition.formulas.map((text, index) =>
-    compileAt(text, `${at} 的 formulas[${index}]`),
-  );
-  for (const [index, formula] of formulas.entries()) {
-    assertClosure(formula, inputNames, `${at} 的 formulas[${index}]`);
-  }
-
-  // 一次性分类：无骰子且不引用任何目标输入 → 结果对全部目标相同
-  const targetInputNames = new Set(
-    inputs.filter((input) => input.role === "{target}").map((input) => input.name),
-  );
-  const onceFormulas = formulas.map(
-    (formula) => !formula.hasDice && !formula.variables.some((name) => targetInputNames.has(name)),
-  );
-  const onceInputNames = new Set(
-    inputs.filter((input) => input.role !== "{target}").map((input) => input.name),
-  );
-  const allResultNames = new Set<string>(formulas.map((_formula, index) => actionResultName(index)));
-  allResultNames.add("result");
-  const onceResultNames = new Set<string>();
-  for (const [index, once] of onceFormulas.entries()) {
-    if (once) onceResultNames.add(actionResultName(index));
-  }
-  if (onceFormulas[0] === true) onceResultNames.add("result");
-
-  const targetEffectAllowed = new Set([...inputNames, ...allResultNames]);
-  const onceEffectAllowed = new Set([...onceInputNames, ...onceResultNames]);
-  const effects: CompiledActionEffect[] = definition.effects.map((effect, index) => {
-    const effectAt = `${at} 的 effects[${index}]`;
-    const binding = resolveActionPath(effect.path, template, effectAt);
-    const expr = compileAt(effect.expr ?? "result", `${effectAt} 的 expr`);
-    if (binding.role === "{target}") {
-      assertClosure(expr, targetEffectAllowed, `${effectAt} 的 expr`);
-    } else {
-      assertOnceEffectClosure(expr, onceEffectAllowed, `${effectAt} 的 expr`);
+  const selectorNames = new Set<string>();
+  const selectorMap = new Map<string, CompiledActionSelector>();
+  const selectors: CompiledActionSelector[] = [];
+  for (const [index, selector] of (definition.selectors ?? []).entries()) {
+    const selectorAt = `${at} 的 selectors[${index}]`;
+    if (!INPUT_NAME_PATTERN.test(selector.name)) {
+      throw new Error(`${selectorAt} 的 name "${selector.name}" 不是合法标识符`);
     }
-    return { op: effect.op, expr, ...binding };
-  });
+    if (
+      RESULT_NAME_PATTERN.test(selector.name) ||
+      SCOPE_ROOT_NAMES.has(selector.name) ||
+      inputNames.has(selector.name)
+    ) {
+      throw new Error(`${selectorAt} 的 name "${selector.name}" 与保留名、输入重名`);
+    }
+    if (selectorNames.has(selector.name)) {
+      throw new Error(`${selectorAt} 的 name "${selector.name}" 在定义内重复`);
+    }
+    if (selector.source.includes("[id=")) {
+      throw new Error(`${selectorAt} 的 source 不支持 [id=...] 寻址`);
+    }
+    const sourcePath =
+      selector.source.startsWith("world.") || selector.source.startsWith("characters.")
+        ? selector.source
+        : `characters.{actor}.${selector.source}`;
+    const resolved = resolveActionDecl(sourcePath, template, `${selectorAt} 的 source`);
+    if (resolved.binding.role === "{target}") {
+      throw new Error(`${selectorAt} 的 source 只能指向行动者或世界（不支持 {target}）`);
+    }
+    if (resolved.binding.root === "character" && resolved.binding.role !== "{actor}") {
+      throw new Error(`${selectorAt} 的 source 只能指向行动者或世界（不支持字面 CID）`);
+    }
+    if (resolved.decl.kind !== "array" && resolved.decl.kind !== "map") {
+      throw new Error(`${selectorAt} 的 source "${selector.source}" 必须解析到数组或字典声明`);
+    }
+    let filter: string | undefined;
+    if (selector.filter !== undefined) {
+      filter = assertValidActiveWhen(selector.filter, selectorAt);
+    }
+    const compiledSelector: CompiledActionSelector = {
+      name: selector.name,
+      sourceRoot: resolved.binding.root,
+      sourceRelative: resolved.binding.relative,
+      elementDecl: resolved.decl.element,
+      filterByTags: selector.filter_by_tags !== false,
+      required: selector.required !== false,
+    };
+    if (filter !== undefined) compiledSelector.filter = filter;
+    if (selector.label_path !== undefined) compiledSelector.labelPath = selector.label_path;
+    if (selector.key_path !== undefined) compiledSelector.keyPath = selector.key_path;
+    selectorNames.add(selector.name);
+    selectorMap.set(selector.name, compiledSelector);
+    selectors.push(compiledSelector);
+  }
 
-  return {
+  const ctx: StageCompileContext = {
+    template,
+    inputRoles,
+    selectorMap,
+    stageVarNames: new Set<string>(),
+    visibleVars: new Set<string>(),
+    requiresTarget,
+    at,
+  };
+  const stages: CompiledActionStage[] = [];
+  for (const [index, stage] of definition.stages.entries()) {
+    stages.push(compileStage(stage, index, ctx, at).stage);
+  }
+
+  const compiled: CompiledAction = {
     id: definition.id,
     name: definition.name,
     description: definition.description,
     group: definition.group,
     inputs,
-    formulas,
-    onceFormulas,
-    effects,
+    selectors,
+    stages,
     notice: definition.notice,
     requiredAbilities,
     targetAlive: definition.target_alive ?? "alive",
-    ...(activeWhen !== undefined ? { activeWhen } : {}),
+    consumesActionSlot,
+    requiresTarget,
   };
+  if (activeWhen !== undefined) compiled.activeWhen = activeWhen;
+  return compiled;
 }
 
 // ---------------------------------------------------------------------------
@@ -587,9 +1169,8 @@ function declaredActionElementDecl(
 }
 
 /**
- * 按元素数组编译动作定义：每个元素必须是完整八键定义（接受外壳形或简写，按档内模板
- * normalize）；校验来源内 id/name 唯一、公式/路径口径；返回编译
- * 产物 + 目录条目。at = 错误定位前缀（"world.actions" / "characters.C1001.actions"）。
+ * 按元素数组编译动作定义：每个元素必须是完整定义（接受外壳形或简写，按档内模板
+ * normalize）；校验来源内 id/name 唯一、表达式/路径口径；返回编译产物 + 目录条目。
  */
 function compileElements(
   elements: readonly unknown[],
@@ -641,8 +1222,6 @@ function compileElements(
 
 /**
  * 按元素数组编译公共动作定义（world.actions 的现算入口）。
- * 元素可接受外壳形或简写（按档内模板 normalize）；每个元素必须是完整定义。
- * 校验 id/name 唯一、公式/路径口径、能力声明登记；返回编译产物 + 目录条目。
  */
 export function compileActionElements(
   elements: readonly unknown[],
@@ -659,8 +1238,6 @@ export function compileActionElements(
 
 /**
  * 从世界实例树读取并编译 world.actions（装配/续档/整代校验/动作执行共用）。
- * 缺键 = 空动作集（present=false）；空数组只校验声明形态（声明存在但类型不是
- * 结构化数组 = 拒装）。
  */
 export function compileWorldActions(
   world: Record<string, unknown>,
@@ -682,8 +1259,6 @@ export function compileWorldActions(
 
 /**
  * 从角色树读取并编译私有动作定义（characters.{cid}.actions）。
- * 缺键 = 空动作集（present=false）；带键但模板未声明 / 不是结构化数组 = 拒装
- * （"有实例无声明 = 拒绝"的既有纪律）。
  */
 export function compileCharacterActions(
   state: Record<string, unknown>,
@@ -705,8 +1280,7 @@ export function compileCharacterActions(
 }
 
 /**
- * 执行者可见作用域的名字唯一闸：私有定义名不得与公共定义名相同（同名时私有本可覆盖
- * 公共，但正常情况一律拒绝；不同角色的私有之间可同名）。at = 私有来源定位。
+ * 执行者可见作用域的名字唯一闸：私有定义名不得与公共定义名相同。
  */
 export function assertActionScopeNameUnique(
   publicSet: CompiledActionSet,
@@ -721,8 +1295,7 @@ export function assertActionScopeNameUnique(
 }
 
 /**
- * 整档动作作用域编译（装配/续档/整代提交同一口径）：公共 world.actions + 每个角色的
- * 私有 actions，逐角色校验私有与公共的名字冲突；任何形状/语义违规即抛错。
+ * 整档动作作用域编译（装配/续档/整代提交同一口径）。
  */
 export function compileActionScopes(
   world: Record<string, unknown>,

@@ -1497,6 +1497,136 @@ function cloneAsProjectionOnly(decl: DeclNode): DeclNode {
   return projection;
 }
 
+// ---------------------------------------------------------------------------
+// 动作管线声明补充：动作数组元素类型缺少的管线字段按默认声明补齐
+// ---------------------------------------------------------------------------
+
+function actionTerminal(valueType: ValueType): TerminalDecl {
+  return { kind: "terminal", valueType };
+}
+
+function actionContainer(children: Record<string, DeclNode>): ContainerDecl {
+  return { kind: "container", children };
+}
+
+function actionArray(element: ContainerDecl): ArrayDecl {
+  return { kind: "array", element };
+}
+
+/** 单个动作操作声明（覆盖全部操作变体；status = 系统持续效果条目结构）。 */
+function actionOpDeclNode(): ContainerDecl {
+  return actionContainer({
+    kind: actionTerminal("string"),
+    path: actionTerminal("string"),
+    op: actionTerminal("string"),
+    expr: actionTerminal("string"),
+    from: actionTerminal("string"),
+    to: actionTerminal("string"),
+    preserve_tags: actionTerminal("boolean"),
+    as_ref: actionTerminal("boolean"),
+    overflow: actionTerminal("string"),
+    target: actionTerminal("string"),
+    status: cloneDeclNode(SYSTEM_CHAR_TYPES["status_effect"]!) as ContainerDecl,
+    status_id: actionTerminal("string"),
+    status_name: actionTerminal("string"),
+    tag: actionTerminal("string"),
+    text: actionTerminal("string"),
+    idempotent_key: actionTerminal("string"),
+  });
+}
+
+/** 单个动作阶段的声明结构。 */
+function actionStageElementNode(): ContainerDecl {
+  return actionContainer({
+    id: actionTerminal("string"),
+    scope: actionTerminal("string"),
+    vars: actionArray(actionContainer({ name: actionTerminal("string"), expr: actionTerminal("string") })),
+    gate: actionTerminal("string"),
+    ops: actionArray(actionOpDeclNode()),
+    on_fail: actionContainer({
+      ops: actionArray(actionOpDeclNode()),
+      notice: actionTerminal("string"),
+      stop: actionTerminal("boolean"),
+    }),
+    notice: actionTerminal("string"),
+  });
+}
+
+/** 动作定义的可选管线字段默认声明（只补作者未显式声明的键）。 */
+function actionPipelineFieldNodes(): Record<string, DeclNode> {
+  return {
+    required_abilities: actionTerminal("ability_list"),
+    target_alive: actionTerminal("string"),
+    consumes_action_slot: actionTerminal("boolean"),
+    requires_target: actionTerminal("boolean"),
+    selectors: actionArray(
+      actionContainer({
+        name: actionTerminal("string"),
+        source: actionTerminal("string"),
+        filter: actionTerminal("string"),
+        label_path: actionTerminal("string"),
+        key_path: actionTerminal("string"),
+        filter_by_tags: actionTerminal("boolean"),
+        required: actionTerminal("boolean"),
+      }),
+    ),
+    stages: actionArray(actionStageElementNode()),
+  };
+}
+
+/** 补齐单个操作声明容器缺少的字段（status 使用系统持续效果结构）。 */
+function ensureActionOpDeclComplete(decl: ContainerDecl): void {
+  const defaults = actionOpDeclNode().children;
+  for (const [key, node] of Object.entries(defaults)) {
+    if (Object.hasOwn(decl.children, key)) continue;
+    decl.children[key] = node;
+  }
+}
+
+/** 补齐动作阶段元素结构缺少的字段（并递归补齐 ops / on_fail.ops 的操作声明）。 */
+function ensureActionStageDeclComplete(stageDecl: ContainerDecl): void {
+  const defaults = actionStageElementNode().children;
+  for (const [key, node] of Object.entries(defaults)) {
+    if (Object.hasOwn(stageDecl.children, key)) continue;
+    stageDecl.children[key] = node;
+  }
+  const ops = stageDecl.children["ops"];
+  if (ops !== undefined && ops.kind === "array") ensureActionOpDeclComplete(ops.element);
+  const onFail = stageDecl.children["on_fail"];
+  if (onFail !== undefined && onFail.kind === "container") {
+    const failDefaults = actionStageElementNode().children["on_fail"]!;
+    if (failDefaults.kind === "container") {
+      for (const [key, node] of Object.entries(failDefaults.children)) {
+        if (Object.hasOwn(onFail.children, key)) continue;
+        onFail.children[key] = node;
+      }
+    }
+    const failOps = onFail.children["ops"];
+    if (failOps !== undefined && failOps.kind === "array") ensureActionOpDeclComplete(failOps.element);
+  }
+}
+
+/**
+ * 为 world.actions / character.actions 的元素结构补入默认动作管线字段：只补作者未
+ * 显式声明的键，不覆盖既有声明，也不改动系统保留类型；已声明的 stages 元素结构同样
+ * 按需补齐缺失的 stage / op 字段。
+ */
+function augmentActionPipelineDeclarations(root: DeclNode): void {
+  if (root.kind !== "container") return;
+  const actions = root.children["actions"];
+  if (actions === undefined || actions.kind !== "array") return;
+  const element = actions.element;
+  const defaults = actionPipelineFieldNodes();
+  for (const [key, node] of Object.entries(defaults)) {
+    if (Object.hasOwn(element.children, key)) continue;
+    element.children[key] = node;
+  }
+  const stages = element.children["stages"];
+  if (stages !== undefined && stages.kind === "array") {
+    ensureActionStageDeclComplete(stages.element);
+  }
+}
+
 /**
  * 系统声明与作者声明的递归深合并：系统子键顺序在前，作者新增子键按原序附后。
  * 系统末端不得被作者重复声明或改型（系统字段走专用通道）；系统沿途容器/数组必须
@@ -1739,6 +1869,7 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
   // 作者公式在深合并之后按合并根编译（可绑系统时钟末端与作者分叉）
   compilePendingFormulas(world, worldPending, false, effects);
   compilePendingRoutings(world, worldPendingRoutings, "world");
+  augmentActionPipelineDeclarations(world);
   markRequiredPaths(world, WORLD_FIELD_POLICY);
   validateMountedGetBuffs(world, world, "", false, "world");
 
@@ -1777,6 +1908,7 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
     characterChildren[key] = decl;
   }
   const character: ContainerDecl = { kind: "container", children: characterChildren };
+  augmentActionPipelineDeclarations(character);
   // 作者公式按合并后的声明根编译（可绑系统字段与只读 time.*；同根相对、不跨根）
   compilePendingFormulas(character, charPending, true, effects);
   compilePendingRoutings(character, charPendingRoutings, "character");

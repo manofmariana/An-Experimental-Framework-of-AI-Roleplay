@@ -1890,7 +1890,7 @@ export class GameSession {
     this.prepareNextCommand();
   }
 
-  private parseJsonField<T>(text: string, schema: z.ZodType<T>, label: string): T {
+  private parseJsonField<T>(text: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>, label: string): T {
     try {
       return schema.parse(extractJson(text));
     } catch (err) {
@@ -2338,4 +2338,3 @@ function canonicalJson(value: unknown): string {
   }
   return JSON.stringify(value) ?? "undefined";
 }
-

@@ -279,6 +279,87 @@ function writeStatusesArray(
   );
 }
 
+/** 读取状态条目上的标量字段（外壳或原始值均兼容）。 */
+function statusFieldScalar(node: unknown, key: string): unknown {
+  if (!isPlainObject(node)) return undefined;
+  const field = node[key];
+  if (isPlainObject(field) && Object.hasOwn(field, "value")) return field["value"];
+  return field;
+}
+
+/** 收集状态条目携带的 TAG 名（内容侧隐藏挂载与对象侧附加/移除池）。 */
+function collectStatusTagNames(node: unknown): Set<string> {
+  const names = new Set<string>();
+  if (!isPlainObject(node)) return names;
+  const collectMountList = (value: unknown): void => {
+    const raw = isPlainObject(value) && Object.hasOwn(value, "value") ? value["value"] : value;
+    if (!Array.isArray(raw)) return;
+    for (const item of raw) {
+      if (isPlainObject(item) && typeof item["name"] === "string") names.add(item["name"]);
+      else if (typeof item === "string") names.add(item);
+    }
+  };
+  collectMountList(node["tags"]);
+  collectMountList(node["detags"]);
+  collectMountList(node["attachtags"]);
+  collectMountList(node["removetags"]);
+  return names;
+}
+
+/**
+ * 移除匹配的持续状态条目：按 statusId / statusName / 携带指定 tag（可同时给出多个条件
+ * 取与）过滤 `characters.<cid>.statuses[]`，经 writeVars(program) 写回并自动级联重算
+ * 从动池（has_tag / has_abilities 等），返回移除条数与全部标准 VarChange。
+ */
+export function removeStatusEffect(
+  truth: TruthStores,
+  targetCid: string,
+  matcher: { statusId?: string; statusName?: string; tag?: string },
+): { removed: number; changes: VarChange[] } {
+  if (
+    matcher.statusId === undefined &&
+    matcher.statusName === undefined &&
+    matcher.tag === undefined
+  ) {
+    throw new Error("removeStatusEffect 至少需要 statusId / statusName / tag 之一");
+  }
+  const targetTree = truth.characters.tree(targetCid);
+  const raw = targetTree["statuses"];
+  const list = Array.isArray(raw) ? [...raw] : [];
+  const worldRoot = truth.world.world;
+  let removed = 0;
+  const next: unknown[] = [];
+  for (const entry of list) {
+    let effective: unknown = entry;
+    if (isPlainObject(entry) && typeof entry["ref"] === "string") {
+      try {
+        effective = resolveNodeOverlay(entry, { ownerRoot: targetTree, worldRoot }).resolved;
+      } catch {
+        effective = entry;
+      }
+    }
+    const idValue = statusFieldScalar(effective, "id") ?? statusFieldScalar(entry, "id");
+    const nameValue = statusFieldScalar(effective, "name") ?? statusFieldScalar(entry, "name");
+    const tagNames = new Set<string>([
+      ...collectStatusTagNames(effective),
+      ...collectStatusTagNames(entry),
+    ]);
+    const matches =
+      (matcher.statusId === undefined || idValue === matcher.statusId) &&
+      (matcher.statusName === undefined || nameValue === matcher.statusName) &&
+      (matcher.tag === undefined || tagNames.has(matcher.tag));
+    if (matches) {
+      removed += 1;
+      continue;
+    }
+    next.push(entry);
+  }
+  if (removed === 0) return { removed: 0, changes: [] };
+  const deps = writeDepsOf(truth);
+  const changes = writeStatusesArray(truth, targetCid, next, deps);
+  return { removed, changes };
+}
+
 function removeStatusAt(
   truth: TruthStores,
   cid: string,

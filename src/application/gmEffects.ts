@@ -21,6 +21,7 @@ import type { VarChange } from "../truth/varChanges.js";
 import { parseSys } from "../truth/sysStore.js";
 import { applyVarDeltas, varWriteDepsOf } from "../truth/varWrite.js";
 import { spanToMinutes, type AdjudicationPackage, type Event } from "../types.js";
+import { executeGmActionCall } from "./actionEffects.js";
 import { cleanupChannels, playableCharacters, reconcileDeadCharacters, rederiveGroups, setAppearance } from "./scheduleEffects.js";
 import { settleTurnStatuses } from "./statusEffects.js";
 
@@ -46,11 +47,17 @@ export function planGmAdjudication(draft: TruthStores, ctx: GmAdjudicationContex
   const { seq, pkg, roundCids } = ctx;
   const known = draft.characters.all();
   const parsedSys = parseSys(draft.sys.saveData());
+  const writeDeps = varWriteDepsOf(parsedSys, new Set(Object.keys(known)));
   const changes = applyVarDeltas(
     draft,
     pkg.deltas,
-    varWriteDepsOf(parsedSys, new Set(Object.keys(known))),
+    writeDeps,
   );
+  // GM 裁决包直接调用的确定性动作：在 deltas 落账之后、死亡清理之前逐条结算
+  //（不消耗角色行动槽、不触发 GM 递归）；其余管线与选择器校验照常执行。
+  for (const call of pkg.actions ?? []) {
+    changes.push(...executeGmActionCall(draft, call, writeDeps, ctx.rollDice).changes);
+  }
   // 死亡进入确定性清理（先于 durations/rederiveGroups，保证死者不重获 timer 或并入活人组）
   changes.push(...reconcileDeadCharacters(draft));
   // durations：时长 → 到期时刻（timer = 世界时钟 + spanToMinutes(span)，契约保证非 0；

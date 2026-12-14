@@ -318,8 +318,7 @@ const ATTACK: ActionDefinition = {
   description: "对单个目标造成伤害",
   group: false,
   inputs: [],
-  formulas: ["1"],
-  effects: [],
+  stages: [{ ops: [] }],
   notice: "{actor} 攻击了 {target}",
 };
 

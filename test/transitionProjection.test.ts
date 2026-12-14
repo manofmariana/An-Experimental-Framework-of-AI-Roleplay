@@ -34,7 +34,7 @@ function minimalActorView(): ActorInjectionProjection {
     contact: { available: true, tools: [], reachableCids: [], publicCandidates: [] },
     confirm: { pending: null, publicCandidates: [] },
     wake: { candidates: [] },
-    actions: { used: false, available: [], targetCandidates: [] },
+    actions: { used: false, available: [], targetCandidates: [], selectorCandidates: {} },
     upgrade: {
       enabled: false,
       canUpgrade: false,

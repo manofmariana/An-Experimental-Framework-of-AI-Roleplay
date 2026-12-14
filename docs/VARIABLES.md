@@ -74,7 +74,7 @@
 
 ## 3. 系统末端路径契约（框架变量表）
 
-下表由代码常量生成（声明树与存在性/修改权策略表），共 53 行：`characters` 45 行、`world` 8 行。
+下表由代码常量生成（声明树与存在性/修改权策略表），共 54 行：`characters` 46 行、`world` 8 行。
 
 说明：
 
@@ -87,7 +87,7 @@
 - `vars-template.json` 另支持可选顶层 `timeUnits: { y?, m?, d?, h?, min? }`（正整数分钟，默认地球参考 `y=518400（360 天）/ m=43200 / d=1440 / h=60 / min=1`），统一驱动 GM `span` 折算与剩余时长文案。
 - `world` 根、`characters` 目录与 `events` / `lores` 数组本身为系统必备（空容器/空数组合法），不占上表行。
 
-### 3.1 characters（45 行）
+### 3.1 characters（46 行）
 
 | 路径 | 存在性 | 修改权 | 可空 | 是否从动 |
 |---|---|---|---|---|
@@ -126,6 +126,7 @@
 | `characters.<cid>.workingset.contact` | 可选启用 | 仅程序 | 否 | 否 |
 | `characters.<cid>.workingset.gm_request` | 可选启用 | 仅程序 | 否 | 否 |
 | `characters.<cid>.workingset.action_notice` | 可选启用 | 仅程序 | 否 | 否 |
+| `characters.<cid>.workingset.action_notice_keys` | 可选启用 | 仅程序 | 否 | 否 |
 | `characters.<cid>.pending_invitation` | 系统必备 | 仅程序 | — | 否 |
 | `characters.<cid>.pending_invitation.kind` | 系统必备 | 仅程序 | 是 | 否 |
 | `characters.<cid>.pending_invitation.contact_seq` | 系统必备 | 仅程序 | 是 | 否 |

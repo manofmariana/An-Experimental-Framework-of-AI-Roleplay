@@ -120,8 +120,19 @@ function option(name: string, opts?: { id?: string; actionName?: string; passive
       description: `${name}的动作`,
       group: false,
       inputs: [],
-      formulas: ["1"],
-      effects: [{ path: "characters.{target}.stats.HP.current", op: "-=" }],
+      stages: [
+        {
+          vars: [{ name: "dmg", expr: "1" }],
+          ops: [
+            {
+              kind: "set",
+              path: "characters.{target}.stats.HP.current",
+              op: "-=",
+              expr: "dmg",
+            },
+          ],
+        },
+      ],
       notice: `{actor} 对 {target} 使用${name}`,
     },
   };
@@ -407,8 +418,7 @@ describe("私有动作目录的提示词注入（cid 类 TAG 作用域）", () =
           description: `${name}描述`,
           group: false,
           inputs: [],
-          formulas: ["1"],
-          effects: [],
+          stages: [{ ops: [] }],
           notice: `${name}通知`,
         },
         [],

@@ -160,8 +160,7 @@ function actionDefinition(
     description: `${id} 动作`,
     group: false,
     inputs: [],
-    formulas: ["1"],
-    effects: [],
+    stages: [{ ops: [] }],
     notice: `${id} 通知`,
     ...extra,
   };

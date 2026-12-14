@@ -50,8 +50,7 @@ function definitionOf(entry: EntrySpec): ActionDefinition {
     description: entry.description ?? `${entry.id} 动作`,
     group: entry.group ?? false,
     inputs: [],
-    formulas: ["1"],
-    effects: [],
+    stages: [{ ops: [] }],
     notice: `${entry.id} 通知`,
   };
 }
@@ -160,7 +159,7 @@ describe("compileWorldActions（定义形状）", () => {
     const compiled = compileWorldActions(worldOf([{ id: "attack" }]), TEMPLATE);
     assert.equal(compiled.present, true);
     assert.deepEqual(Object.keys(compiled.definitions), ["attack"]);
-    assert.equal(compiled.definitions["attack"]?.formulas[0]?.expr, "1");
+    assert.equal(compiled.definitions["attack"]?.stages[0]?.ops.length, 0);
     assert.deepEqual(compiled.raw["attack"], definitionOf({ id: "attack" }));
 
     const empty = compileWorldActions({ actions: [] }, TEMPLATE);

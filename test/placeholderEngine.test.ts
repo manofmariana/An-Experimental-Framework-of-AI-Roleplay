@@ -1214,14 +1214,22 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
             },
           },
         },
+        secret_skills: {
+          map: {
+            children: {
+              id: "string",
+              name: "string",
+              describe: "string",
+            },
+          },
+        },
       },
     },
     character: {
       children: {
         attachtags: "string_list",
         has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
-        name: "string",
-        level: "number",
+        rank: "number",
         secret: "string",
         skills: {
           map: {
@@ -1245,7 +1253,17 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
             },
           },
         },
-        statuses: {
+        conditions: {
+          map: {
+            children: {
+              id: "string",
+              name: "string",
+              describe: "string",
+              stacks: "number",
+            },
+          },
+        },
+        secret_skills: {
           map: {
             children: {
               id: "string",
@@ -1256,7 +1274,7 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
           },
         },
         ult: {
-          active_when: "owner.level >= 5",
+          active_when: "owner.rank >= 5",
           children: {
             name: "string",
             describe: "string",
@@ -1286,7 +1304,7 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
         name: sh("冰箭术"),
         describe: sh("造成冰霜减速"),
         priority: sh(20),
-        active_when: "owner.level >= 3",
+        active_when: "owner.rank >= 3",
       },
     },
     skill_arr: [
@@ -1304,20 +1322,27 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
         describe: sh("燃烧(${self.stacks}层，施法者:${owner.name}，秘:${owner.secret})"),
       },
     },
+    secret_skills: {
+      secret_art: {
+        id: sh("secret_art"),
+        name: sh("禁术·星陨"),
+        describe: { value: "引动天火焚城", tags: [{ name: "秘密", level: 5 }] },
+      },
+    },
   };
 
   const REF_CHARS: Record<string, unknown> = {
     C1: {
       attachtags: { value: [], tags: [] },
       name: sh("艾琳"),
-      level: sh(2),
+      rank: sh(2),
       secret: { value: "暗夜刺客", tags: [{ name: "秘密", level: 5 }] },
       skills: {
         s_fire: { ref: "world.skills.fireball", stacks: sh(3) },
         s_ice: { ref: "world.skills.icebolt", stacks: sh(1) },
       },
       arr_skills: [{ ref: "world.skill_arr[id=slash]", stacks: sh(2) }],
-      statuses: {
+      conditions: {
         burn: { ref: "world.status_defs.burn", stacks: sh(3) },
       },
       ult: { name: sh("陨石"), describe: sh("未解锁大招") },
@@ -1325,15 +1350,18 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
     C2: {
       attachtags: { value: [], tags: [] },
       name: sh("巴德"),
-      level: sh(5),
+      rank: sh(5),
       secret: { value: "王室密探", tags: [{ name: "秘密", level: 5 }] },
       skills: {
         s_secret: { ref: "world.skills.secret_art", stacks: sh(1) },
         s_ice: { ref: "world.skills.icebolt", stacks: sh(4) },
       },
       arr_skills: [],
-      statuses: {
+      conditions: {
         burn: { ref: "world.status_defs.burn", stacks: sh(1) },
+      },
+      secret_skills: {
+        s_secret: { ref: "world.skills.secret_art", stacks: sh(1) },
       },
       ult: { name: sh("圣光"), describe: sh("已解锁大招") },
     },
@@ -1394,23 +1422,27 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
       }),
     ]);
     checkRef(noExpandCatalog);
-    assert.equal(render(noExpandCatalog, refHost()), "s_fire:name=,stacks=3");
+    assert.equal(
+      render(noExpandCatalog, refHost()),
+      ["s_fire:name=,stacks=3", "s_ice:name=,stacks=1"].join(NL),
+      "expandRef: false 不展开基底 active_when（仅读实例自身字段）",
+    );
   });
 
   it("渲染期 TAG 隔离硬验证：ref 引用来源末端的高阶秘密 TAG 绝不被绕过", () => {
     const catalog = catalogOf([
-      entry("{characters.C2.skills.s_secret.name}: {characters.C2.skills.s_secret.describe}", {
-        fail: { template: "{characters.C2.skills.s_secret.name}: [不可见]" },
+      entry("{characters.C2.secret_skills[*].name}: {characters.C2.secret_skills[*].describe}", {
+        fail: { template: "{characters.C2.secret_skills[*].name}: [不可见]" },
       }),
     ]);
     checkRef(catalog);
 
-    // 普通读者：describe 携带「秘密」(level 5)，严格进 fail 侧
+    // 普通读者：ref 展开来源 describe 携带「秘密」(level 5)，严格进 fail 侧
     assert.equal(render(catalog, refHost()), "禁术·星陨: [不可见]");
 
     // 持「秘密」且权重达标的读者 / 全知读者：放行渲染完整 describe
     assert.equal(render(catalog, refHost({ readerTags: ["秘密"], weight: 5 })), "禁术·星陨: 引动天火焚城");
-    assert.equal(render(catalog, refHost({ force: true })), "禁术·星陨: 引动天火焚城");
+    assert.equal(render(catalog, refHost({ force: true, weight: 19 })), "禁术·星陨: 引动天火焚城");
   });
 
   it("dedupeRef: true 同源去重：首次完整展开 describe，后续折叠仅留实例字段与 name/id", () => {
@@ -1419,10 +1451,10 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
         description: "同源状态去重",
         traversal: "per-placeholder",
         segments: [
-          entry("[{characters[*].name}] {characters[*].statuses[*].name}({characters[*].statuses[*].stacks}层)", {
+          entry("[{characters[*].name}] {characters[*].conditions[*].name}({characters[*].conditions[*].stacks}层)", {
             dedupeRef: true,
           }),
-          entry("  说明：{characters[*].statuses[*].describe}", {
+          entry("  说明：{characters[*].conditions[*].describe}", {
             dedupeRef: true,
             skipIfEmpty: true,
           }),
@@ -1474,7 +1506,7 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
   it("纯展示文案 ${self.*} / ${owner.*} 只读插值 + TAG 防泄漏 + 原树不可变", () => {
     const worldSnapshot = structuredClone(REF_WORLD);
     const charsSnapshot = structuredClone(REF_CHARS);
-    const catalog = catalogOf([entry("{characters[*].statuses[*].describe}")]);
+    const catalog = catalogOf([entry("{characters[*].conditions[*].describe}")]);
     checkRef(catalog);
 
     // 普通读者：${self.stacks} 与 ${owner.name} 正常插值，${owner.secret} 因未持「秘密」TAG 安全替换为空串
