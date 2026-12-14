@@ -27,6 +27,7 @@ import { parseVarsTemplate, type VarsTemplate } from "../../vars/template.js";
 import { isTerminalInstance, validateRequiredNodes } from "../../vars/tree.js";
 import { compileActionScopes } from "../actionsStore.js";
 import { compileAllCharacterSkills } from "../skillsStore.js";
+import { parseTriggersRegistry } from "../../vars/triggers.js";
 import { SaveLoadError } from "./errors.js";
 
 /** 角色表键：C0 或 C+非零编号（去 @ 归一化后的落盘形态）。 */
@@ -173,6 +174,18 @@ function checkSkills(save: SaveSet, template: VarsTemplate): void {
 }
 
 /**
+ * ⑪ triggers：档内触发器定义经 parseTriggersRegistry（合并内置只读核心触发器、表达式/模板
+ * 编译、防篡改）完整校验；违规即拒绝提交/加载。
+ */
+function checkTriggers(save: SaveSet): void {
+  try {
+    parseTriggersRegistry(save.sys.triggers);
+  } catch (error) {
+    invariant(`triggers 语义校验失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/**
  * ⑩ 角色框架字段：必须有节点存在性 + 类型之外的语义不变量（tools 名称唯一 /
  * methods A/V 非空无重复 / list CID、channel_role 枚举等）——装配/续档/直编与提交
  * 同一口径，可提交态不得携带非法框架字段。
@@ -223,4 +236,5 @@ export function validateSaveSet(save: SaveSet): void {
   checkActions(save, template, abilitiesRegistry);
   checkSkills(save, template);
   checkFrameworkFields(save, template);
+  checkTriggers(save);
 }

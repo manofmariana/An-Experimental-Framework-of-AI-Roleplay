@@ -24,6 +24,7 @@ import { spanToMinutes, type AdjudicationPackage, type Event } from "../types.js
 import { executeGmActionCall } from "./actionEffects.js";
 import { cleanupChannels, playableCharacters, reconcileDeadCharacters, rederiveGroups, setAppearance } from "./scheduleEffects.js";
 import { settleTurnStatuses } from "./statusEffects.js";
+import { evaluateTriggers, type UiEventItem } from "./triggerEffects.js";
 
 export interface GmAdjudicationContext {
   /** 本步 seq（事件落账用）。 */
@@ -41,6 +42,8 @@ export interface GmStepEffects {
   changes: VarChange[];
   /** 本步提交的事件（供 commit 后的 agent 通知段使用）。 */
   committed: Event[];
+  /** 本轮提交产生的触发器前端事件（随提交挂到 Transition.changed.uiEvents）。 */
+  uiEvents?: UiEventItem[];
 }
 
 export function planGmAdjudication(draft: TruthStores, ctx: GmAdjudicationContext): GmStepEffects {
@@ -158,5 +161,8 @@ export function planGmAdjudication(draft: TruthStores, ctx: GmAdjudicationContex
       changes.push(...draft.characters.clearWorkingSet(cid));
     }
   }
-  return { changes, committed };
+  // 通用触发器：在 GM 裁决全部效应落定后求值（边沿检测 + while_true 生命周期 + 级联收敛）
+  const triggered = evaluateTriggers(draft, { rollDice: ctx.rollDice });
+  changes.push(...triggered.changes);
+  return { changes, committed, ...(triggered.uiEvents.length === 0 ? {} : { uiEvents: triggered.uiEvents }) };
 }

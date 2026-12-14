@@ -56,6 +56,7 @@ import {
   packPromptsDir,
   readAbilitiesFile,
   readEffectsFile,
+  readTriggersFile,
   readWorldInstanceFile,
 } from "../resources/worldRepository.js";
 import { compileIncidentConfig, type IncidentConfig } from "../scheduler/incident.js";
@@ -126,6 +127,7 @@ function loadVarsPackFiles(worldDir: string): SysStructs {
     effectsRegistry: readEffectsFile(worldDir) ?? { patterns: {} },
     abilitiesRegistry: readAbilitiesFile(worldDir) ?? { abilities: {}, channels: {} },
     progression: readProgressionFile(worldDir),
+    triggers: readTriggersFile(worldDir) ?? [],
   };
 }
 
