@@ -6,11 +6,17 @@ import { fileURLToPath } from "node:url";
 import {
   actionConflictMarkers,
   actionConflictReason,
+  actionConsumesSlot,
   actionEntries,
+  actionItemAvailability,
   actionPanelAvailability,
+  actionRequiresTarget,
+  actionSelectorChoices,
+  actionSelectorSpecs,
   actionTargetChoices,
   buildActionMarker,
   phaseWaitReason,
+  selectorSelectionValid,
   targetSelectionValid,
 } from "../web/views/actions-panel-model.js";
 
@@ -31,7 +37,13 @@ const TARGET_CANDIDATES = [
 
 /** 角色注入投影夹具（只保前端消费的分区）。 */
 function actorViewFixture(
-  options: { used?: boolean; alive?: boolean; targetCandidates?: unknown[] } = {},
+  options: {
+    used?: boolean;
+    alive?: boolean;
+    targetCandidates?: unknown[];
+    available?: unknown[];
+    selectorCandidates?: Record<string, Record<string, Array<{ key: string; label: string }>>>;
+  } = {},
 ) {
   return {
     cid: "C0",
@@ -42,8 +54,9 @@ function actorViewFixture(
     wake: { candidates: [] },
     actions: {
       used: options.used === true,
-      available: [],
+      available: options.available ?? [],
       targetCandidates: options.targetCandidates ?? TARGET_CANDIDATES,
+      selectorCandidates: options.selectorCandidates ?? {},
     },
     upgrade: {
       enabled: false,
@@ -213,6 +226,48 @@ describe("actionPanelAvailability（禁用原因）", () => {
     const availability = actionPanelAvailability({ ...BASE_STATE, actorView: null });
     assert.equal(availability.enabled, true);
   });
+
+  it("已用过动作但仍有不占槽动作：面板保持可用，耗槽动作逐条禁用并给原因", () => {
+    const freeAction = { name: "观察", group: false, consumes_action_slot: false };
+    const slotAction = { name: "攻击", group: false, consumes_action_slot: true };
+    const state = {
+      ...BASE_STATE,
+      actorView: actorViewFixture({ used: true, available: [slotAction, freeAction] }),
+    };
+    assert.deepEqual(actionPanelAvailability(state), { enabled: true, reason: "" });
+    assert.deepEqual(actionItemAvailability(state, freeAction), { enabled: true, reason: "" });
+    const slot = actionItemAvailability(state, slotAction);
+    assert.equal(slot.enabled, false);
+    assert.match(slot.reason, /耗槽/);
+    assert.equal(actionConsumesSlot(undefined), true);
+    assert.equal(actionConsumesSlot({ consumes_action_slot: false }), false);
+    assert.equal(actionConsumesSlot({ consumes_action_slot: true }), true);
+
+    const onlySlot = actionPanelAvailability({
+      ...BASE_STATE,
+      actorView: actorViewFixture({ used: true, available: [slotAction] }),
+    });
+    assert.equal(onlySlot.enabled, false);
+    assert.match(onlySlot.reason, /已使用过动作/);
+    const noAction = actionPanelAvailability({
+      ...BASE_STATE,
+      actorView: actorViewFixture({ used: true, available: [] }),
+    });
+    assert.equal(noAction.enabled, false);
+    assert.match(noAction.reason, /已使用过动作/);
+  });
+
+  it("未用过动作时缺省占槽动作仍可用", () => {
+    const state = {
+      ...BASE_STATE,
+      actorView: actorViewFixture({ used: false, available: [{ name: "攻击", group: false }] }),
+    };
+    assert.deepEqual(actionPanelAvailability(state), { enabled: true, reason: "" });
+    assert.deepEqual(actionItemAvailability(state, { name: "攻击", group: false }), {
+      enabled: true,
+      reason: "",
+    });
+  });
 });
 
 describe("标记互斥（action 只能与 gm_request 共存）", () => {
@@ -260,6 +315,155 @@ describe("targetSelectionValid / buildActionMarker", () => {
       action: "横扫",
       targetIds: ["C0", "C1001"],
     });
+  });
+
+  it("actionRequiresTarget 缺省 true；requires_target=false 时目标校验恒通过且目标为空", () => {
+    assert.equal(actionRequiresTarget(undefined), true);
+    assert.equal(actionRequiresTarget({}), true);
+    assert.equal(actionRequiresTarget({ requires_target: true }), true);
+    assert.equal(actionRequiresTarget({ requires_target: false }), false);
+    assert.equal(targetSelectionValid(false, [], false), true);
+    assert.equal(targetSelectionValid("single" as unknown as boolean, undefined, false), true);
+    assert.deepEqual(buildActionMarker("观察", false, [], { requiresTarget: false }), {
+      type: "action",
+      action: "观察",
+      targetIds: [],
+    });
+    // requires_target=false 时即使传了目标也不收进 marker
+    assert.deepEqual(buildActionMarker("观察", true, ["C0"], { requiresTarget: false }), {
+      type: "action",
+      action: "观察",
+      targetIds: [],
+    });
+  });
+});
+
+describe("数据条目选择器（selectors）", () => {
+  const actionDef = {
+    name: "使用物品",
+    group: false,
+    selectors: [
+      { name: "item", label: "物品", source: "items[*]" },
+      { name: "slot", source: "slots[*]", required: false },
+    ],
+  };
+  const selectorState = {
+    actorView: {
+      actions: {
+        selectorCandidates: {
+          使用物品: {
+            item: [
+              { key: "a", label: "甲" },
+              { key: "b" },
+            ],
+            slot: [{ key: "s1", label: "槽位 1" }],
+          },
+        },
+      },
+    },
+  };
+
+  it("actionSelectorSpecs 归一化并跳过非法/重名条目", () => {
+    assert.deepEqual(actionSelectorSpecs(actionDef), [
+      { name: "item", label: "物品", source: "items[*]" },
+      { name: "slot", source: "slots[*]", required: false },
+    ]);
+    assert.deepEqual(
+      actionSelectorSpecs({
+        selectors: [null, { name: "" }, { name: "x", label: " X " }, { name: "x", label: "重复" }, { name: " y " }],
+      }),
+      [
+        { name: "x", label: "X" },
+        { name: "y" },
+      ],
+    );
+    assert.deepEqual(actionSelectorSpecs({}), []);
+    assert.deepEqual(actionSelectorSpecs(null), []);
+  });
+
+  it("actionSelectorChoices 读取 actorView.actions.selectorCandidates 并归一化", () => {
+    assert.deepEqual(actionSelectorChoices(selectorState, actionDef, "item"), [
+      { key: "a", label: "甲" },
+      { key: "b", label: "b" },
+    ]);
+    assert.deepEqual(actionSelectorChoices(selectorState, actionDef, "slot"), [
+      { key: "s1", label: "槽位 1" },
+    ]);
+    assert.deepEqual(actionSelectorChoices(selectorState, actionDef, "missing"), []);
+    assert.deepEqual(actionSelectorChoices({}, actionDef, "item"), []);
+    assert.deepEqual(actionSelectorChoices(selectorState, null, "item"), []);
+  });
+
+  it("selectorSelectionValid：必选须命中当前候选，required=false 可留空", () => {
+    assert.equal(selectorSelectionValid(selectorState, actionDef, { item: "a" }), true);
+    assert.equal(selectorSelectionValid(selectorState, actionDef, { item: "a", slot: "s1" }), true);
+    assert.equal(selectorSelectionValid(selectorState, actionDef, {}), false);
+    assert.equal(selectorSelectionValid(selectorState, actionDef, { item: "bad" }), false);
+    assert.equal(selectorSelectionValid(selectorState, actionDef, { item: "a", slot: "bad" }), false);
+    assert.equal(selectorSelectionValid(selectorState, actionDef, null), false);
+    assert.equal(selectorSelectionValid(selectorState, { name: "无选择器", selectors: [] }, {}), true);
+    const requiredOnly = { name: "使用物品", selectors: [{ name: "item" }] };
+    assert.equal(selectorSelectionValid(selectorState, requiredOnly, {}), false);
+    assert.equal(selectorSelectionValid(selectorState, requiredOnly, { item: "a" }), true);
+  });
+
+  it("buildActionMarker：选择器校验通过才附带 selections，未声明选择器时保持旧契约", () => {
+    const markerState = {
+      actorView: {
+        actions: {
+          selectorCandidates: { 使用物品: { item: [{ key: "a", label: "甲" }], slot: [{ key: "s1", label: "槽" }] } },
+        },
+      },
+    };
+    const single = { name: "使用物品", group: false, selectors: [{ name: "item", label: "物品", source: "items[*]" }] };
+    assert.deepEqual(
+      buildActionMarker("使用物品", false, ["C0"], {
+        selections: { item: "a" },
+        state: markerState,
+        actionDef: single,
+      }),
+      { type: "action", action: "使用物品", targetIds: ["C0"], selections: { item: "a" } },
+    );
+    assert.equal(
+      buildActionMarker("使用物品", false, ["C0"], { selections: {}, state: markerState, actionDef: single }),
+      null,
+    );
+    assert.equal(
+      buildActionMarker("使用物品", false, ["C0"], {
+        selections: { item: "bad" },
+        state: markerState,
+        actionDef: single,
+      }),
+      null,
+    );
+    // 仅传 selectorSpecs + selections 时做结构性必选校验（无候选可对比）
+    assert.deepEqual(
+      buildActionMarker("使用物品", false, ["C0"], {
+        selectorSpecs: single.selectors,
+        selections: { item: "a" },
+      }),
+      { type: "action", action: "使用物品", targetIds: ["C0"], selections: { item: "a" } },
+    );
+    assert.equal(
+      buildActionMarker("使用物品", false, ["C0"], { selectorSpecs: single.selectors, selections: {} }),
+      null,
+    );
+    // 无 selectors 时不产出 selections 字段
+    assert.deepEqual(buildActionMarker("攻击", false, ["C1001"]), {
+      type: "action",
+      action: "攻击",
+      targetIds: ["C1001"],
+    });
+    // requiresTarget=false 与 selectors 可同时成立
+    assert.deepEqual(
+      buildActionMarker("使用物品", true, [], {
+        requiresTarget: false,
+        selections: { item: "a" },
+        state: markerState,
+        actionDef: single,
+      }),
+      { type: "action", action: "使用物品", targetIds: [], selections: { item: "a" } },
+    );
   });
 });
 

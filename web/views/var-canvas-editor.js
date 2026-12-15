@@ -176,7 +176,7 @@ function parseKeyList(text) {
  * @returns {{root: any, render: () => void, fitView: () => void, focusNode: (id: string) => void,
  *            setFeedback: (spec: object|null) => void, dispose: () => void}}
  */
-export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "", onSave, onReload }) {
+export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "", onSave, onReload, onAddTrigger }) {
   const root = el("div", "vc-workbench");
   root.setAttribute("role", "group");
   root.setAttribute("aria-label", "变量结构思维导图画布");
@@ -694,6 +694,27 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
         render();
       };
       ports.appendChild(quickAdd);
+    }
+    if (
+      typeof onAddTrigger === "function" &&
+      (node.view === "world" || node.view === "character") &&
+      typeof node.path === "string" &&
+      node.path.trim() !== ""
+    ) {
+      const root = node.root ?? node.view;
+      const triggerBtn = el("button", "vc-node-trigger-add", "+ Trigger");
+      triggerBtn.type = "button";
+      triggerBtn.title = "为此变量新增触发器";
+      triggerBtn.setAttribute("aria-label", `为此变量 ${root}.${node.path} 新增触发器`);
+      triggerBtn.onclick = (event) => {
+        event?.stopPropagation?.();
+        onAddTrigger({
+          root,
+          path: `${root}.${node.path}`,
+          type: typeof node.valueType === "string" && node.valueType !== "" ? node.valueType : node.nodeTone,
+        });
+      };
+      ports.appendChild(triggerBtn);
     }
     if (ports.children.length > 0) card.appendChild(ports);
 

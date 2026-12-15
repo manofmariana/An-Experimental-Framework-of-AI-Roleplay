@@ -1,8 +1,8 @@
 /**
- * 世界页：世界包作者工作台（主从分栏 + 两个子工作区）。
+ * 世界页：世界包作者工作台（主从分栏 + 三个子工作区）。
  *
- * 结构：全局顶栏注入世界包选择器 + 双模式作用域徽章；页内 .world-subnav 在两个子
- * 工作区之间切换（世界书 / 变量结构）。子工作区 DOM 一次构建，切换只改 hidden——未保存
+ * 结构：全局顶栏注入世界包选择器 + 双模式作用域徽章；页内 .world-subnav 在三个子
+ * 工作区之间切换（世界书 / 变量结构 / 触发器）。子工作区 DOM 一次构建，切换只改 hidden——未保存
  * 编辑、滚动位与焦点都留在原节点上；只有切换世界包才整页重载（重新捕获不可变
  * ResourceContext + epoch 守卫，旧包晚到响应不落新包）。
  *
@@ -13,8 +13,12 @@
  * 写包文件（运行中会话的副本不随之改变，编辑器里明示）。状态栏模板与进度配置改由文件直编
  * 维护，不在此页提供表单。
  *
- * 生命周期：会话状态订阅在页面被卸载（root.isConnected === false）后自动退订，画布编辑器
- * 一并 dispose；变量结构有未保存修改时，页内跳转经离开守卫确认、关闭/刷新浏览器经
+ * 触发器子工作区挂 views/triggers-editor：GET/PUT /api/worlds/:setId/triggers；保存失败
+ * （含 400 校验错误）原位展示后端错误且不落盘；变量结构画布的「+ Trigger」快捷钮会切到
+ * 触发器页签并预填该变量的触发草稿。
+ *
+ * 生命周期：会话状态订阅在页面被卸载（root.isConnected === false）后自动退订，画布与触发器
+ * 编辑器一并 dispose；变量结构或触发器有未保存修改时，页内跳转经离开守卫确认、关闭/刷新浏览器经
  * beforeunload 兜底。反复进出世界页不会累积回调与全局事件监听。所有文本只经 textContent 写入。
  */
 import { api, el, setBeforeLeave, setTopbarSlot } from "../app.js";
@@ -35,6 +39,7 @@ import {
 } from "../ui/index.js";
 import { createVarCanvasEditor } from "../views/var-canvas-editor.js";
 import { createVarCanvasModel } from "../views/var-canvas-model.js";
+import { createTriggersEditor } from "../views/triggers-editor.js";
 import {
   STRUCT_MODE_HINT,
   buildSysSaveBody,
@@ -46,6 +51,7 @@ import {
 const PANE_DEFS = [
   { id: "lore", label: "世界书" },
   { id: "vars", label: "变量结构" },
+  { id: "triggers", label: "触发器" },
 ];
 
 /** 世界书左栏宽度偏好（拖动分隔线持久化）。 */
@@ -100,6 +106,11 @@ function setBusy(button, busy) {
 function confirmAction(message) {
   const ask = typeof globalThis.confirm === "function" ? globalThis.confirm : null;
   return ask === null ? true : ask(message);
+}
+
+/** 世界包触发器文件 URL（跨会话身份 + 世界包 id 编码）。 */
+function triggersUrlOf(ctx) {
+  return `/api/worlds/${encodeURIComponent(ctx.worldSetId)}/triggers`;
 }
 
 /**
@@ -232,7 +243,7 @@ export async function renderWorld(root) {
   topbarLeft.append(el("span", "world-topbar-label", "世界包"), picker, scopeBadge.root);
   setTopbarSlot({ left: [topbarLeft] });
 
-  // ---- 工作台骨架：标题 + 子工作区导航 + 加载/错误槽 + 两个面板 ----
+  // ---- 工作台骨架：标题 + 子工作区导航 + 加载/错误槽 + 三个面板 ----
   const workbench = el("div", "world-workbench");
   const head = el("div", "world-workbench-head");
   head.append(
@@ -240,7 +251,7 @@ export async function renderWorld(root) {
     el(
       "div",
       "world-workbench-subtitle",
-      "世界书 · 变量结构（声明画布 + TAG 附加）—— 同一世界包的作者工作台；切换子工作区不丢未保存编辑、滚动位与焦点。",
+      "世界书 · 变量结构（声明画布 + TAG 附加）· 触发器（DNF 规则）—— 同一世界包的作者工作台；切换子工作区不丢未保存编辑、滚动位与焦点。",
     ),
   );
   const subnav = createTabs({
@@ -278,6 +289,7 @@ export async function renderWorld(root) {
     tagNames: [],
     canvasModel: null,
     canvasEditor: null,
+    triggersEditor: null,
     loadFailed: false,
   };
   let loadEpoch = 0;
@@ -298,9 +310,17 @@ export async function renderWorld(root) {
     editor.dispose?.();
   }
 
-  /** 关闭浏览器 / 刷新页面：变量结构有未保存修改时弹原生确认。 */
+  /** 销毁触发器编辑器（切包/重载/页面卸载都必须走这里）。 */
+  function disposeTriggersEditor() {
+    const editor = state.triggersEditor;
+    state.triggersEditor = null;
+    if (editor === null || editor === undefined) return;
+    editor.dispose?.();
+  }
+
+  /** 关闭浏览器 / 刷新页面：变量结构或触发器有未保存修改时弹原生确认。 */
   function onBeforeUnload(event) {
-    if (state.canvasModel?.isDirty() === true) {
+    if (state.canvasModel?.isDirty() === true || state.triggersEditor?.isDirty?.() === true) {
       event.preventDefault();
       event.returnValue = "";
     }
@@ -315,6 +335,7 @@ export async function renderWorld(root) {
     if (typeof unsubscribe === "function") unsubscribe();
     unsubscribe = null;
     disposeCanvasEditor();
+    disposeTriggersEditor();
     setBeforeLeave(null);
   }
 
@@ -900,12 +921,42 @@ export async function renderWorld(root) {
       modeHint: STRUCT_MODE_HINT[state.mode],
       onSave: async () => saveStructAll(),
       onReload: () => void reloadStruct(),
+      onAddTrigger: (info) => {
+        if (state.ctx === null) return;
+        subnav.setActive("triggers");
+        state.triggersEditor?.prefillForVariable?.(info);
+      },
     });
     state.canvasModel = canvasModel;
     state.canvasEditor = canvasEditor;
     host.appendChild(canvasEditor.root);
     // 已是可见态：构造期就量到了真实尺寸，之后的切换走 render 重排即可
     if (!pane.hidden) canvasPaneVisibleOnce = true;
+  }
+
+  // -------------------------------------------------------------------------
+  // 子工作区 3：触发器（左列表 + 右 DNF 编辑器，写世界包基线）
+  // -------------------------------------------------------------------------
+
+  function mountTriggersPane(pane, payload) {
+    disposeTriggersEditor();
+    if (pane === undefined) return;
+    pane.textContent = "";
+    const editor = createTriggersEditor({
+      el,
+      onSave: async (next) => {
+        if (state.ctx === null) return { ok: false, error: "触发器尚未就绪，请重新进入本页。" };
+        try {
+          const resp = await api(triggersUrlOf(state.ctx), "PUT", next);
+          return { ok: true, note: resp?.note ?? "已保存，修改在新会话生效" };
+        } catch (err) {
+          return { ok: false, error: `保存失败：${err?.message ?? String(err)}` };
+        }
+      },
+    });
+    state.triggersEditor = editor;
+    pane.appendChild(editor.root);
+    editor.load(payload);
   }
 
   // -------------------------------------------------------------------------
@@ -916,6 +967,7 @@ export async function renderWorld(root) {
     const epoch = ++loadEpoch;
     const ctx = createResourceContext({ worldSetId: setId });
     disposeCanvasEditor();
+    disposeTriggersEditor();
     state.ctx = ctx;
     state.mode = "pack";
     state.baseRevision = 0;
@@ -932,13 +984,18 @@ export async function renderWorld(root) {
     noticeSlot.appendChild(createLoadingState({ el, text: `正在加载世界包「${ctx.worldSetId}」…` }));
 
     try {
-      const [worldData, source] = await Promise.all([api(ctx.worldUrl()), probeStructSource(ctx)]);
+      const [worldData, source, triggersPayload] = await Promise.all([
+        api(ctx.worldUrl()),
+        probeStructSource(ctx),
+        api(triggersUrlOf(ctx)),
+      ]);
       if (epoch !== loadEpoch) return;
 
       applyStructSource(source);
 
       mountLorePane(panes.get("lore"), worldData?.lorebook);
       mountVarsPane(panes.get("vars"));
+      mountTriggersPane(panes.get("triggers"), triggersPayload);
 
       refreshScopeBadge(snapshot);
       noticeSlot.textContent = "";
@@ -965,9 +1022,11 @@ export async function renderWorld(root) {
   }
 
   picker.onchange = () => {
+    const canvasDirty = state.canvasModel?.isDirty() === true;
+    const triggersDirty = state.triggersEditor?.isDirty?.() === true;
     if (
-      state.canvasModel?.isDirty() === true &&
-      !confirmAction("变量结构有未保存的修改，切换世界包将丢失这些改动。确定切换？")
+      (canvasDirty || triggersDirty) &&
+      !confirmAction("变量结构或触发器有未保存的修改，切换世界包将丢失这些改动。确定切换？")
     ) {
       picker.value = state.ctx?.worldSetId ?? picker.value;
       return;
@@ -1009,11 +1068,11 @@ export async function renderWorld(root) {
   // ---- 离开提醒：页内切换由守卫拦截，关闭 / 刷新浏览器由 beforeunload 兜底 ----
   globalThis.addEventListener?.("beforeunload", onBeforeUnload);
   setBeforeLeave(() => {
-    if (state.canvasModel?.isDirty() !== true) {
+    if (state.canvasModel?.isDirty() !== true && state.triggersEditor?.isDirty?.() !== true) {
       cleanupPage();
       return true;
     }
-    if (confirmAction("变量结构有未保存的修改，离开页面将丢失这些改动。确定离开？")) {
+    if (confirmAction("变量结构或触发器有未保存的修改，离开页面将丢失这些改动。确定离开？")) {
       cleanupPage();
       return true;
     }
