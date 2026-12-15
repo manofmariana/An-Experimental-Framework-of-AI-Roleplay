@@ -27,7 +27,7 @@
 
 import { createButton, createInput, createSegmented, createSelect } from "../ui/index.js";
 import { ARRAY_OVERFLOW_POLICIES, VALUE_ROUTE_DIRECTIONS, VALUE_ROUTE_MODES } from "./var-decl-model.js";
-import { CANVAS_VIEWS, NODE_TONES, NODE_TONE_LABELS } from "./var-canvas-model.js";
+import { CANVAS_LAYOUTS, CANVAS_VIEWS, NODE_TONES, NODE_TONE_LABELS } from "./var-canvas-model.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -237,8 +237,20 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     },
   });
   segmented.root.classList.add("vc-views");
+  const layoutSegmented = createSegmented({
+    el,
+    size: "sm",
+    items: CANVAS_LAYOUTS.map((item) => ({ value: item.id, label: item.label })),
+    value: model.getLayoutMode?.() ?? "grid",
+    ariaLabel: "切换变量画布布局（分区 / 树形）",
+    onChange: (value) => {
+      model.setLayoutMode?.(value);
+      fitView();
+    },
+  });
+  layoutSegmented.root.classList.add("vc-layout-seg");
   const modeHintEl = el("span", "vc-mode-hint", modeHint === "" ? DEFAULT_HINT : modeHint);
-  toolbarLeft.append(segmented.root, modeHintEl);
+  toolbarLeft.append(segmented.root, layoutSegmented.root, modeHintEl);
 
   const searchInput = createInput({
     el,
@@ -420,10 +432,11 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
   const stage = el("div", "vc-stage");
   const viewportEl = el("div", "vc-viewport");
   const edgesRoot = createSvgNode("svg", "vc-edges");
+  const groupsRoot = el("div", "vc-groups");
   const nodesRoot = el("div", "vc-nodes");
   nodesRoot.setAttribute("role", "tree");
   nodesRoot.setAttribute("aria-label", "变量结构节点");
-  viewportEl.append(edgesRoot, nodesRoot);
+  viewportEl.append(edgesRoot, groupsRoot, nodesRoot);
 
   const legend = el("div", "vc-legend");
   legend.setAttribute("aria-hidden", "true");
@@ -576,6 +589,7 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
 
   function edgeNode(edge) {
     const classes = ["vc-edge", `vc-edge--${edge.tone}`];
+    if (edge.kind === "group") classes.push("vc-edge--group");
     if (edge.active) classes.push("is-active");
     if (edge.system) classes.push("is-system");
     const path = createSvgNode("path", classes.join(" "));
@@ -584,6 +598,55 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     path.setAttribute("fill", "none");
     path.setAttribute("aria-hidden", "true");
     return path;
+  }
+
+  function groupBox(group) {
+    const classes = ["vc-group", `vc-group--${group.kind}`];
+    if (group.collapsed) classes.push("is-collapsed");
+    const box = el("div", classes.join(" "));
+    box.setAttribute("data-group-id", group.id);
+    box.style.transform = `translate(${round1(group.x)}px, ${round1(group.y)}px)`;
+    box.style.width = `${round1(group.width)}px`;
+    box.style.height = `${round1(group.height)}px`;
+
+    const head = el("div", "vc-group-head");
+    const titleWrap = el("div", "vc-group-title-wrap");
+    titleWrap.appendChild(el("span", "vc-group-title", group.label));
+    titleWrap.appendChild(el("span", "vc-group-count", String(group.count)));
+    head.appendChild(titleWrap);
+
+    const toggleBtn = el("button", "vc-group-toggle", group.collapsed ? "展开" : "收起");
+    toggleBtn.type = "button";
+    toggleBtn.title = group.collapsed ? `展开${group.label}` : `收起${group.label}`;
+    toggleBtn.setAttribute("aria-expanded", group.collapsed ? "false" : "true");
+    toggleBtn.onclick = (event) => {
+      event?.stopPropagation?.();
+      model.toggleGroupCollapse?.(group.id);
+    };
+    toggleBtn.addEventListener?.("pointerdown", (event) => event?.stopPropagation?.());
+    toggleBtn.addEventListener?.("mousedown", (event) => event?.stopPropagation?.());
+    head.appendChild(toggleBtn);
+    box.appendChild(head);
+    return box;
+  }
+
+  function canEmitAddTrigger(node) {
+    return (
+      typeof onAddTrigger === "function" &&
+      (node.view === "world" || node.view === "character") &&
+      typeof node.path === "string" &&
+      node.path.trim() !== ""
+    );
+  }
+
+  function emitAddTrigger(node) {
+    if (!canEmitAddTrigger(node)) return;
+    const rootName = node.root ?? node.view;
+    onAddTrigger({
+      root: rootName,
+      path: `${rootName}.${node.path}`,
+      type: typeof node.valueType === "string" && node.valueType !== "" ? node.valueType : node.nodeTone,
+    });
   }
 
   /** 字典预设键预览行（封闭键表才出现；开放动态键不出行）。 */
@@ -695,28 +758,21 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       };
       ports.appendChild(quickAdd);
     }
-    if (
-      typeof onAddTrigger === "function" &&
-      (node.view === "world" || node.view === "character") &&
-      typeof node.path === "string" &&
-      node.path.trim() !== ""
-    ) {
-      const root = node.root ?? node.view;
+    if (ports.children.length > 0) card.appendChild(ports);
+    if (canEmitAddTrigger(node)) {
+      const rootName = node.root ?? node.view;
       const triggerBtn = el("button", "vc-node-trigger-add", "+ Trigger");
       triggerBtn.type = "button";
       triggerBtn.title = "为此变量新增触发器";
-      triggerBtn.setAttribute("aria-label", `为此变量 ${root}.${node.path} 新增触发器`);
+      triggerBtn.setAttribute("aria-label", `为此变量 ${rootName}.${node.path} 新增触发器`);
       triggerBtn.onclick = (event) => {
         event?.stopPropagation?.();
-        onAddTrigger({
-          root,
-          path: `${root}.${node.path}`,
-          type: typeof node.valueType === "string" && node.valueType !== "" ? node.valueType : node.nodeTone,
-        });
+        emitAddTrigger(node);
       };
-      ports.appendChild(triggerBtn);
+      triggerBtn.addEventListener?.("pointerdown", (event) => event?.stopPropagation?.());
+      triggerBtn.addEventListener?.("mousedown", (event) => event?.stopPropagation?.());
+      card.appendChild(triggerBtn);
     }
-    if (ports.children.length > 0) card.appendChild(ports);
 
     card.onclick = (event) => {
       event?.stopPropagation?.();
@@ -2050,12 +2106,26 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       }
     }
     headMain.appendChild(meta);
+    const headActions = el("div", "vc-popover-head-actions");
+    if (!isAddMode && canEmitAddTrigger(node)) {
+      const popTriggerBtn = createButton({
+        el,
+        label: "+ Trigger",
+        variant: "ghost",
+        size: "sm",
+        title: "为此变量新增触发器",
+        onClick: () => emitAddTrigger(node),
+      });
+      popTriggerBtn.classList.add("vc-popover-trigger-add");
+      headActions.appendChild(popTriggerBtn);
+    }
     const closeBtn = el("button", "vc-popover-close", "×");
     closeBtn.type = "button";
     closeBtn.title = "关闭（Esc）";
     closeBtn.setAttribute("aria-label", "关闭节点编辑器");
     closeBtn.onclick = () => closePopover();
-    head.append(headMain, closeBtn);
+    headActions.appendChild(closeBtn);
+    head.append(headMain, headActions);
     popoverEl.appendChild(head);
 
     if (isAddMode) {
@@ -2088,6 +2158,7 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
 
   function syncToolbar(graph) {
     segmented.setValue(graph.view, { silent: true });
+    layoutSegmented.setValue(graph.layoutMode ?? "grid", { silent: true });
     zoomLabel.textContent = `${Math.round(graph.viewport.zoom * 100)}%`;
     dirtyBadge.hidden = graph.dirty !== true;
     if (saveBtn !== null) saveBtn.disabled = saving || graph.dirty !== true;
@@ -2109,6 +2180,8 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     edgesRoot.setAttribute("height", String(Math.max(1, Math.ceil(graph.bounds.maxY + 480))));
     edgesRoot.textContent = "";
     for (const edge of graph.edges) edgesRoot.appendChild(edgeNode(edge));
+    groupsRoot.textContent = "";
+    for (const group of graph.groups ?? []) groupsRoot.appendChild(groupBox(group));
     nodesRoot.textContent = "";
     for (const node of graph.nodes) nodesRoot.appendChild(nodeCard(node, graph));
   }
