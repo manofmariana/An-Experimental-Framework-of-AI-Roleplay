@@ -10,6 +10,10 @@ export type { AttachEntry, FormulaSpec, FormulaView, ValueRouteRule };
 
 export const CANVAS_VIEWS: readonly { id: string; label: string }[];
 
+export type CanvasLayoutMode = "grid" | "tree";
+
+export const CANVAS_LAYOUTS: readonly { id: CanvasLayoutMode; label: string }[];
+
 export const NODE_TONES: readonly ["root", "container", "array", "map", "number", "string", "boolean"];
 
 /** 节点边框色分类（七类封闭集：数组一律归 array、键值字典归 map）。 */
@@ -123,6 +127,7 @@ export interface CanvasEdge {
   id: string;
   fromId: string;
   toId: string;
+  kind?: "group" | "node";
   x1: number;
   y1: number;
   x2: number;
@@ -130,6 +135,20 @@ export interface CanvasEdge {
   active: boolean;
   system: boolean;
   tone: NodeTone;
+}
+
+/** 分区矩阵布局的一级分组容器。 */
+export interface CanvasGroup {
+  id: string;
+  kind: "author" | "system";
+  label: string;
+  count: number;
+  collapsed: boolean;
+  itemIds: string[];
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export interface CanvasBounds {
@@ -150,10 +169,12 @@ export interface CanvasViewport {
 /** 当前视图完整图谱（showSystem 恒为 true：系统节点始终完整显示，不提供隐藏开关）。 */
 export interface CanvasGraph {
   view: string;
+  layoutMode: CanvasLayoutMode;
   showSystem: boolean;
   nodes: CanvasNode[];
   nodeMap: Map<string, CanvasNode>;
   edges: CanvasEdge[];
+  groups: CanvasGroup[];
   bounds: CanvasBounds;
   viewport: CanvasViewport;
   matchIds: string[];
@@ -248,6 +269,9 @@ export interface VarCanvasModel {
   setNodeDetags(nodeId: string, entries: AttachEntry[]): void;
 
   toggleCollapse(nodeId: string): void;
+  toggleGroupCollapse(groupId: string): void;
+  getLayoutMode(): CanvasLayoutMode;
+  setLayoutMode(next: CanvasLayoutMode): CanvasLayoutMode;
   expandAll(): void;
   collapseSecondLevel(): void;
   expandTo(nodeId: string): void;
@@ -274,4 +298,5 @@ export function createVarCanvasModel(deps: {
   framework?: any;
   storage?: any;
   storageKey?: string;
+  layoutMode?: CanvasLayoutMode;
 }): VarCanvasModel;

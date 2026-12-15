@@ -95,13 +95,6 @@ function firstLineSummary(text, limit = 64) {
   return line.length > limit ? `${line.slice(0, limit)}…` : line;
 }
 
-/** 按钮忙碌态（保存请求在途）。 */
-function setBusy(button, busy) {
-  if (button === null || button === undefined) return;
-  button.disabled = busy === true;
-  button.classList.toggle("is-busy", busy === true);
-}
-
 /** 确认框：无 globalThis.confirm（测试/极简宿主）时按同意处理。 */
 function confirmAction(message) {
   const ask = typeof globalThis.confirm === "function" ? globalThis.confirm : null;
@@ -192,6 +185,20 @@ function loreDraftsOf(raw) {
         .map((tag) => ({ name: tag.name, level: normalizeTagLevel(tag.level) })),
     };
   });
+}
+
+/** 世界书条目脏态快照（忽略临时 uid，仅比较实际落盘内容）。 */
+function loreSnapshotOf(entries) {
+  return JSON.stringify(
+    entries.map((entry) => ({
+      id: String(entry.id ?? ""),
+      content: String(entry.content ?? ""),
+      enabled: entry.enabled !== false,
+      tags: Array.isArray(entry.tags)
+        ? entry.tags.map((tag) => ({ name: String(tag.name ?? ""), level: normalizeTagLevel(tag.level) }))
+        : [],
+    })),
+  );
 }
 
 /** 双模式结构数据采集：session = GET sys 成功；pack = 404 NO_ACTIVE_SESSION（其余错误上抛）。 */
@@ -290,6 +297,7 @@ export async function renderWorld(root) {
     canvasModel: null,
     canvasEditor: null,
     triggersEditor: null,
+    isLoreDirty: () => false,
     loadFailed: false,
   };
   let loadEpoch = 0;
@@ -318,9 +326,18 @@ export async function renderWorld(root) {
     editor.dispose?.();
   }
 
-  /** 关闭浏览器 / 刷新页面：变量结构或触发器有未保存修改时弹原生确认。 */
+  /** 检查三个子工作区是否存在未保存修改。 */
+  function hasUnsavedChanges() {
+    return (
+      state.isLoreDirty?.() === true ||
+      state.canvasModel?.isDirty() === true ||
+      state.triggersEditor?.isDirty?.() === true
+    );
+  }
+
+  /** 关闭浏览器 / 刷新页面：世界书、变量结构或触发器有未保存修改时弹原生确认。 */
   function onBeforeUnload(event) {
-    if (state.canvasModel?.isDirty() === true || state.triggersEditor?.isDirty?.() === true) {
+    if (hasUnsavedChanges()) {
       event.preventDefault();
       event.returnValue = "";
     }
@@ -476,12 +493,16 @@ export async function renderWorld(root) {
    */
   function mountLorePane(pane, rawLorebook) {
     const entries = loreDraftsOf(rawLorebook);
+    let savedSnapshot = loreSnapshotOf(entries);
+    let loreSaving = false;
     let nextUid = entries.length;
     let selectedUid = entries.length > 0 ? entries[0].uid : null;
     let searchText = "";
     let filterMode = "all";
     const rows = new Map(); // uid → 行节点引用（摘要就地刷新用）
     const tagNames = state.tagNames;
+    const isLoreDirty = () => loreSnapshotOf(entries) !== savedSnapshot;
+    state.isLoreDirty = isLoreDirty;
 
     pane.textContent = "";
     const bar = createPaneBar(
@@ -489,14 +510,29 @@ export async function renderWorld(root) {
       "条目 = ID + 正文 + 内容 TAG。启用状态只是管理标记，不参与过滤/激活；保存写世界包基线（lorebook），新会话生效——运行中会话的副本不随之改变。",
     );
     const feedback = createFeedback();
+    const dirtyBadge = el("span", "world-lore-dirty", "未保存");
+    dirtyBadge.setAttribute("role", "status");
+    dirtyBadge.hidden = true;
     const saveBtn = createButton({
       el,
       label: "保存世界书",
       variant: "primary",
       size: "sm",
-      onClick: () => void save(),
+      disabled: true,
+      onClick: () => {
+        if (loreSaving || !isLoreDirty()) return;
+        void save();
+      },
     });
-    bar.actions.appendChild(saveBtn);
+    saveBtn.classList.add("world-lore-save");
+    bar.actions.append(dirtyBadge, saveBtn);
+
+    function syncLoreSaveState() {
+      const dirty = isLoreDirty();
+      dirtyBadge.hidden = !dirty;
+      saveBtn.disabled = loreSaving || !dirty;
+      saveBtn.classList.toggle("is-busy", loreSaving);
+    }
 
     const view = el("div", "world-lore-workbench");
     view.style.setProperty(`--world-lore-width`, `${LORE_WIDTH_DEFAULT}px`);
@@ -662,6 +698,7 @@ export async function renderWorld(root) {
       }
       renderList();
       renderDetail();
+      syncLoreSaveState();
       const refs = rows.get(entry.uid);
       refs?.row?.scrollIntoView?.({ block: "nearest" });
     }
@@ -678,6 +715,7 @@ export async function renderWorld(root) {
       }
       renderList();
       renderDetail();
+      syncLoreSaveState();
     }
 
     /** 右栏详情：ID / 启用 / TAG chip 编辑器 / 正文 / 删除。 */
@@ -708,6 +746,7 @@ export async function renderWorld(root) {
         onChange: (checked) => {
           entry.enabled = checked;
           refreshRow(entry);
+          syncLoreSaveState();
         },
       });
       enableSwitch.root.classList.add("world-lore-enable");
@@ -730,6 +769,7 @@ export async function renderWorld(root) {
           entry.id = value;
           syncHeading();
           refreshRow(entry);
+          syncLoreSaveState();
         },
       });
       idInput.id = `world-lore-id-${entry.uid}`;
@@ -793,6 +833,7 @@ export async function renderWorld(root) {
               renderTagChips();
               syncHeading();
               refreshRow(entry);
+              syncLoreSaveState();
             },
           });
           remove.classList.add("world-lore-tag-remove");
@@ -817,6 +858,7 @@ export async function renderWorld(root) {
         renderTagChips();
         syncHeading();
         refreshRow(entry);
+        syncLoreSaveState();
       }
 
       renderTagChips();
@@ -834,6 +876,7 @@ export async function renderWorld(root) {
           entry.content = value;
           syncHeading();
           refreshRow(entry);
+          syncLoreSaveState();
         },
       });
       contentArea.id = `world-lore-content-${entry.uid}`;
@@ -858,6 +901,7 @@ export async function renderWorld(root) {
 
     /** 保存：整份条目数组 PUT 世界包 lorebook（不发请求于本地校验失败）。 */
     async function save() {
+      if (loreSaving || !isLoreDirty()) return;
       feedback.clear();
       const payload = [];
       let skipped = 0;
@@ -877,20 +921,24 @@ export async function renderWorld(root) {
         feedback.error("没有可保存的条目：请先新增条目并填写条目 ID。");
         return;
       }
-      setBusy(saveBtn, true);
+      loreSaving = true;
+      syncLoreSaveState();
       try {
         const resp = await api(state.ctx.worldFileUrl("lorebook"), "PUT", payload);
+        savedSnapshot = loreSnapshotOf(entries);
         const suffix = skipped > 0 ? `（跳过 ${skipped} 条未填写 ID 的条目）` : "";
         feedback.note(`${resp?.note ?? "已保存"}${suffix}`);
       } catch (err) {
         feedback.error(`保存失败：${err?.message ?? String(err)}`); // 400（如 ID 重复）原位展示
       } finally {
-        setBusy(saveBtn, false);
+        loreSaving = false;
+        syncLoreSaveState();
       }
     }
 
     renderList();
     renderDetail();
+    syncLoreSaveState();
   }
 
   // -------------------------------------------------------------------------
@@ -1022,11 +1070,9 @@ export async function renderWorld(root) {
   }
 
   picker.onchange = () => {
-    const canvasDirty = state.canvasModel?.isDirty() === true;
-    const triggersDirty = state.triggersEditor?.isDirty?.() === true;
     if (
-      (canvasDirty || triggersDirty) &&
-      !confirmAction("变量结构或触发器有未保存的修改，切换世界包将丢失这些改动。确定切换？")
+      hasUnsavedChanges() &&
+      !confirmAction("世界书、变量结构或触发器有未保存的修改，切换世界包将丢失这些改动。确定切换？")
     ) {
       picker.value = state.ctx?.worldSetId ?? picker.value;
       return;
@@ -1068,11 +1114,11 @@ export async function renderWorld(root) {
   // ---- 离开提醒：页内切换由守卫拦截，关闭 / 刷新浏览器由 beforeunload 兜底 ----
   globalThis.addEventListener?.("beforeunload", onBeforeUnload);
   setBeforeLeave(() => {
-    if (state.canvasModel?.isDirty() !== true && state.triggersEditor?.isDirty?.() !== true) {
+    if (!hasUnsavedChanges()) {
       cleanupPage();
       return true;
     }
-    if (confirmAction("变量结构或触发器有未保存的修改，离开页面将丢失这些改动。确定离开？")) {
+    if (confirmAction("世界书、变量结构或触发器有未保存的修改，离开页面将丢失这些改动。确定离开？")) {
       cleanupPage();
       return true;
     }

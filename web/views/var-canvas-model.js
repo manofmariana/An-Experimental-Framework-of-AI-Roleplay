@@ -53,6 +53,12 @@ export const CANVAS_VIEWS = [
   { id: "types", label: "自定义类型" },
 ];
 
+/** 画布布局模式（grid = 分区多列矩阵，默认；tree = 经典水平树形）。 */
+export const CANVAS_LAYOUTS = [
+  { id: "grid", label: "分区" },
+  { id: "tree", label: "树形" },
+];
+
 /** 节点类型边框色封闭集（对应 tokens 的七条 --of-vc-node-* 令牌）。 */
 export const NODE_TONES = ["root", "container", "array", "map", "number", "string", "boolean"];
 
@@ -119,6 +125,15 @@ const NODE_HEIGHT_MAP_KEYS = 22;
 const H_GAP = 72;
 /** 兄弟子树垂直间距。 */
 const V_GAP = 18;
+/** 分区矩阵布局常量：分组容器内边距、标题栏高、多列网格间距与分组间距。 */
+const GROUP_PAD_X = 18;
+const GROUP_PAD_BOTTOM = 16;
+const GROUP_HEADER_H = 42;
+const GROUP_GAP = 22;
+const GROUP_SECTION_GAP = 18;
+const GRID_COL_GAP = 16;
+const GRID_ROW_GAP = 14;
+const GROUP_MIN_W = NODE_WIDTH + GROUP_PAD_X * 2;
 /** 自适应视图的内容内边距。 */
 const FIT_PAD = 48;
 const ZOOM_MIN = 0.35;
@@ -248,7 +263,7 @@ function matchesQuery(node, query) {
  * @param {object|null} [deps.storage] 偏移量持久化桩（缺省 globalThis.localStorage）
  * @param {string} [deps.storageKey] 偏移量持久化键（缺省不持久化）
  */
-export function createVarCanvasModel({ template, varsTags, framework, storage, storageKey }) {
+export function createVarCanvasModel({ template, varsTags, framework, storage, storageKey, layoutMode: initialLayout }) {
   if (!isPlainObject(template)) throw new Error("变量模板须为对象");
   let templateWork = cloneJson(template);
   let varsTagsWork = isPlainObject(varsTags) ? cloneJson(varsTags) : {};
@@ -274,6 +289,8 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
   let searchQuery = "";
   let dirty = false;
   let lastGraph = null;
+  /** view → 折叠的一级分组 id 集合（仅分区矩阵布局使用；默认全展开，系统节点完整可见）。 */
+  const collapsedGroupsByView = new Map();
   /** 历史快照上限（含初始快照）。 */
   const HISTORY_LIMIT = 100;
   /** 数据快照栈（下标 0 = 初始状态），用于整次编辑内的撤销 / 重做。 */
@@ -291,6 +308,10 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
   const listeners = new Set();
 
   let storedCache = null;
+
+  function normalizeLayoutMode(value) {
+    return value === "tree" ? "tree" : "grid";
+  }
 
   /** storage 里的偏移表（首读缓存；读写全程容错）。 */
   function storedOffsets() {
@@ -321,11 +342,26 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
         for (const [id, off] of map) rows[id] = { dx: off.dx, dy: off.dy };
         payload[viewId] = rows;
       }
+      payload.__layoutMode = layoutMode;
       store?.setItem?.(persistKey, JSON.stringify(payload));
       storedCache = payload;
     } catch {
       /* 存储不可写：偏移量仅本次页内有效 */
     }
+  }
+
+  let layoutMode =
+    initialLayout === "grid" || initialLayout === "tree"
+      ? initialLayout
+      : normalizeLayoutMode(storedOffsets().__layoutMode);
+
+  function collapsedGroupsSet(viewId) {
+    let set = collapsedGroupsByView.get(viewId);
+    if (set === undefined) {
+      set = new Set();
+      collapsedGroupsByView.set(viewId, set);
+    }
+    return set;
   }
 
   function offsetsOf(viewId) {
@@ -975,6 +1011,141 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
     node.baseY = center - node.height / 2;
   }
 
+  /** 递归把节点及其后代标为不可见（用于分区折叠）。 */
+  function hideSubtree(node) {
+    node.visible = false;
+    node.visibleChildren = [];
+    for (const child of node.children) hideSubtree(child);
+  }
+
+  /** 子树内可见节点的最大右边界（用于分区容器自适应宽度）。 */
+  function subtreeMaxRight(node) {
+    let right = node.baseX + node.width;
+    for (const child of node.visibleChildren) {
+      right = Math.max(right, subtreeMaxRight(child));
+    }
+    return right;
+  }
+
+  /** 一级子节点归属的分区标识（与 layoutGrid 保持同源，供 expandTo 展开分组）。 */
+  function groupIdOfTopNode(activeView, node) {
+    if (activeView === "types") return "types:group:types";
+    const isSys = node.systemTerminal === true || node.systemPath === true;
+    return `${activeView}:group:${isSys ? "system" : "author"}`;
+  }
+
+  /** 分区多列矩阵布局：一级节点按自定义/系统分区，叶子与折叠项自动多列排布，展开分支向右伸展。 */
+  function layoutGrid(root, activeView) {
+    const kids = root.visibleChildren;
+    if (kids.length === 0) {
+      root.baseX = 0;
+      root.baseY = 0;
+      return [];
+    }
+    const specs = [];
+    if (activeView === "types") {
+      specs.push({ id: "types:group:types", kind: "author", label: "自定义类型", kids });
+    } else {
+      const authorKids = kids.filter((kid) => !kid.systemTerminal && !kid.systemPath);
+      const systemKids = kids.filter((kid) => kid.systemTerminal || kid.systemPath);
+      if (authorKids.length > 0) {
+        specs.push({ id: `${activeView}:group:author`, kind: "author", label: "自定义变量", kids: authorKids });
+      }
+      if (systemKids.length > 0) {
+        specs.push({ id: `${activeView}:group:system`, kind: "system", label: "系统变量", kids: systemKids });
+      }
+    }
+    const collapsedGroups = collapsedGroupsSet(activeView);
+    const groupX = root.width + H_GAP;
+    let groupY = 0;
+    const groups = [];
+
+    for (const spec of specs) {
+      const isCollapsed = collapsedGroups.has(spec.id);
+      const itemIds = spec.kids.map((kid) => kid.id);
+      if (isCollapsed) {
+        for (const kid of spec.kids) hideSubtree(kid);
+        const width = Math.max(GROUP_MIN_W, NODE_WIDTH * 2 + GRID_COL_GAP + GROUP_PAD_X * 2);
+        const height = GROUP_HEADER_H + 8;
+        groups.push({
+          id: spec.id,
+          kind: spec.kind,
+          label: spec.label,
+          count: spec.kids.length,
+          collapsed: true,
+          itemIds,
+          x: groupX,
+          y: groupY,
+          width,
+          height,
+        });
+        groupY += height + GROUP_GAP;
+        continue;
+      }
+
+      const leafKids = spec.kids.filter((kid) => kid.visibleChildren.length === 0);
+      const branchKids = spec.kids.filter((kid) => kid.visibleChildren.length > 0);
+      const innerX = groupX + GROUP_PAD_X;
+      let cursorY = groupY + GROUP_HEADER_H;
+      let maxRight = innerX + NODE_WIDTH;
+
+      if (leafKids.length > 0) {
+        const cols = leafKids.length <= 2 ? leafKids.length : leafKids.length <= 9 ? 3 : 4;
+        for (let index = 0; index < leafKids.length; index += cols) {
+          const rowItems = leafKids.slice(index, index + cols);
+          let rowH = 0;
+          for (let col = 0; col < rowItems.length; col++) {
+            const item = rowItems[col];
+            item.baseX = innerX + col * (NODE_WIDTH + GRID_COL_GAP);
+            item.baseY = cursorY;
+            item.subtreeHeight = item.height;
+            maxRight = Math.max(maxRight, item.baseX + item.width);
+            rowH = Math.max(rowH, item.height);
+          }
+          cursorY += rowH + GRID_ROW_GAP;
+        }
+        cursorY -= GRID_ROW_GAP;
+        if (branchKids.length > 0) cursorY += GROUP_SECTION_GAP;
+      }
+
+      if (branchKids.length > 0) {
+        for (const kid of branchKids) {
+          measureSubtree(kid);
+          placeSubtree(kid, innerX, cursorY);
+          maxRight = Math.max(maxRight, subtreeMaxRight(kid));
+          cursorY += kid.subtreeHeight + V_GAP;
+        }
+        cursorY -= V_GAP;
+      }
+
+      const width = Math.max(GROUP_MIN_W, maxRight - groupX + GROUP_PAD_X);
+      const height = Math.max(GROUP_HEADER_H + 16, cursorY - groupY + GROUP_PAD_BOTTOM);
+      groups.push({
+        id: spec.id,
+        kind: spec.kind,
+        label: spec.label,
+        count: spec.kids.length,
+        collapsed: false,
+        itemIds,
+        x: groupX,
+        y: groupY,
+        width,
+        height,
+      });
+      groupY += height + GROUP_GAP;
+    }
+
+    if (groups.length > 1) {
+      const uniformWidth = Math.max(...groups.map((group) => group.width));
+      for (const group of groups) group.width = uniformWidth;
+    }
+    const first = groups[0];
+    const last = groups[groups.length - 1];
+    root.baseX = 0;
+    root.baseY = (first.y + first.height / 2 + last.y + last.height / 2) / 2 - root.height / 2;
+    return groups;
+  }
+
   // ---- 图谱构建 -------------------------------------------------------------
 
   /**
@@ -989,9 +1160,14 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
     markVisible(root, false, collapsed);
     linkVisibleChildren(root);
 
+    let groups = [];
+    if (layoutMode === "grid") {
+      groups = layoutGrid(root, activeView);
+    } else {
+      measureSubtree(root);
+      placeSubtree(root, 0, 0);
+    }
     const visible = collectVisible(root, []);
-    measureSubtree(root);
-    placeSubtree(root, 0, 0);
 
     const offsets = offsetsOf(activeView);
     for (const node of visible) {
@@ -1015,12 +1191,32 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
     let minY = Number.POSITIVE_INFINITY;
     let maxX = Number.NEGATIVE_INFINITY;
     let maxY = Number.NEGATIVE_INFINITY;
+    for (const group of groups) {
+      minX = Math.min(minX, group.x);
+      minY = Math.min(minY, group.y);
+      maxX = Math.max(maxX, group.x + group.width);
+      maxY = Math.max(maxY, group.y + group.height);
+      edges.push({
+        id: `${root.id}->${group.id}`,
+        fromId: root.id,
+        toId: group.id,
+        kind: "group",
+        x1: root.x + root.width,
+        y1: root.y + root.height / 2,
+        x2: group.x,
+        y2: group.y + group.height / 2,
+        active: group.itemIds.some((id) => chain.has(id)),
+        system: group.kind === "system",
+        tone: group.kind === "system" ? "container" : "root",
+      });
+    }
     for (const node of visible) {
       minX = Math.min(minX, node.x);
       minY = Math.min(minY, node.y);
       maxX = Math.max(maxX, node.x + node.width);
       maxY = Math.max(maxY, node.y + node.height);
       if (node.parentId === null) continue;
+      if (layoutMode === "grid" && node.depth === 1) continue;
       const parent = nodeMap.get(node.parentId);
       if (parent === undefined || !parent.visible) continue;
       edges.push({
@@ -1048,10 +1244,12 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
 
     const graph = {
       view: activeView,
+      layoutMode,
       showSystem: true,
       nodes: visible,
       nodeMap,
       edges,
+      groups,
       bounds: { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY },
       viewport: { ...viewportOf(activeView) },
       matchIds,
@@ -1546,6 +1744,29 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
 
     // ---- 折叠 / 系统字段 / 搜索 ---------------------------------------------
 
+    getLayoutMode() {
+      return layoutMode;
+    },
+
+    setLayoutMode(next) {
+      const normalized = normalizeLayoutMode(next);
+      if (normalized === layoutMode) return layoutMode;
+      layoutMode = normalized;
+      writeStoredOffsets();
+      lastGraph = null;
+      notify();
+      return layoutMode;
+    },
+
+    toggleGroupCollapse(groupId) {
+      if (typeof groupId !== "string" || groupId === "") return;
+      const set = collapsedGroupsSet(view);
+      if (set.has(groupId)) set.delete(groupId);
+      else set.add(groupId);
+      lastGraph = null;
+      notify();
+    },
+
     toggleCollapse(nodeId) {
       const graph = currentGraph();
       const node = requireNode(graph, nodeId);
@@ -1559,6 +1780,7 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
     /** 展开当前视图全部节点。 */
     expandAll() {
       collapsedSet(view).clear();
+      collapsedGroupsSet(view).clear();
       lastGraph = null;
       notify();
     },
@@ -1568,7 +1790,8 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
       const graph = currentGraph();
       const set = collapsedSet(view);
       set.clear();
-      for (const node of graph.nodes) {
+      collapsedGroupsSet(view).clear();
+      for (const node of graph.nodeMap.values()) {
         if (node.depth === 1 && node.totalChildrenCount > 0) set.add(node.id);
       }
       lastGraph = null;
@@ -1581,11 +1804,17 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
       const target = graph.nodeMap.get(nodeId);
       if (target === undefined) return;
       const collapsed = collapsedSet(target.view);
+      const collapsedGroups = collapsedGroupsSet(target.view);
       let cur = target;
+      let topChild = null;
       let changed = false;
       while (cur !== undefined && cur !== null) {
+        if (cur.depth === 1) topChild = cur;
         if (collapsed.delete(cur.id)) changed = true;
         cur = cur.parentId === null ? undefined : graph.nodeMap.get(cur.parentId);
+      }
+      if (topChild !== null && collapsedGroups.delete(groupIdOfTopNode(target.view, topChild))) {
+        changed = true;
       }
       if (changed) {
         lastGraph = null;

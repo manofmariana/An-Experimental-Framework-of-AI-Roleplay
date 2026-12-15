@@ -86,8 +86,21 @@ export function createTriggersEditor({ el, onSave }) {
 
   let feedback = { tone: "", text: "" };
   let feedbackEl = null;
+  let dirtyBadgeEl = null;
+  let saveBtnEl = null;
+  let resetBtnEl = null;
   let saving = false;
   let disposed = false;
+
+  function syncSaveControls() {
+    const dirty = model.isDirty();
+    if (dirtyBadgeEl !== null) dirtyBadgeEl.hidden = !dirty;
+    if (saveBtnEl !== null) {
+      saveBtnEl.disabled = saving || !dirty;
+      saveBtnEl.classList?.toggle?.("is-busy", saving);
+    }
+    if (resetBtnEl !== null) resetBtnEl.disabled = saving || !dirty;
+  }
 
   function paintFeedback() {
     if (feedbackEl === null) return;
@@ -185,6 +198,7 @@ export function createTriggersEditor({ el, onSave }) {
         try {
           model.setTriggerField(trigger.id, { name: value });
           refs.nameEl.textContent = String(value).trim() === "" ? "（未命名触发器）" : String(value);
+          syncSaveControls();
         } catch (err) {
           requireTriggerError(err);
         }
@@ -205,6 +219,7 @@ export function createTriggersEditor({ el, onSave }) {
           model.setTriggerField(trigger.id, { id: value });
           refs.metaEl.textContent = trigger.id;
           setFeedback("", "");
+          syncSaveControls();
         } catch (err) {
           idInput.value = trigger.id;
           requireTriggerError(err);
@@ -224,6 +239,7 @@ export function createTriggersEditor({ el, onSave }) {
       onInput: (value) => {
         try {
           model.setTriggerField(trigger.id, { description: value });
+          syncSaveControls();
         } catch (err) {
           requireTriggerError(err);
         }
@@ -291,6 +307,7 @@ export function createTriggersEditor({ el, onSave }) {
         onInput: (value) => {
           try {
             model.updateBinding(trigger.id, index, { var: value });
+            syncSaveControls();
           } catch (err) {
             requireTriggerError(err);
           }
@@ -305,6 +322,7 @@ export function createTriggersEditor({ el, onSave }) {
         onInput: (value) => {
           try {
             model.updateBinding(trigger.id, index, { source: value });
+            syncSaveControls();
           } catch (err) {
             requireTriggerError(err);
           }
@@ -420,6 +438,7 @@ export function createTriggersEditor({ el, onSave }) {
           onInput: (value) => {
             try {
               model.updateCondition(trigger.id, branchIndex, conditionIndex, value);
+              syncSaveControls();
             } catch (err) {
               requireTriggerError(err);
             }
@@ -603,6 +622,7 @@ export function createTriggersEditor({ el, onSave }) {
       try {
         model.updateEffect(trigger.id, effectIndex, clean);
         if (shouldRender) render();
+        else syncSaveControls();
       } catch (err) {
         requireTriggerError(err);
       }
@@ -891,6 +911,9 @@ export function createTriggersEditor({ el, onSave }) {
   function renderDetail() {
     detail.textContent = "";
     feedbackEl = null;
+    dirtyBadgeEl = null;
+    saveBtnEl = null;
+    resetBtnEl = null;
     const trigger = model.getSelected();
     if (trigger === null) {
       detail.appendChild(
@@ -924,7 +947,9 @@ export function createTriggersEditor({ el, onSave }) {
       variant: "primary",
       size: "sm",
       title: "保存触发器配置（新会话生效）",
+      disabled: saving || !model.isDirty(),
       onClick: () => {
+        if (saving || !model.isDirty()) return;
         void runSave();
       },
     });
@@ -935,13 +960,18 @@ export function createTriggersEditor({ el, onSave }) {
       variant: "ghost",
       size: "sm",
       title: "丢弃未保存修改，恢复为上次加载或保存的内容",
+      disabled: saving || !model.isDirty(),
       onClick: () => {
+        if (saving || !model.isDirty()) return;
         model.resetToSaved();
         setFeedback("info", "已重置为上次保存的内容");
         render();
       },
     });
     resetBtn.classList.add("triggers-reset");
+    dirtyBadgeEl = dirtyBadge;
+    saveBtnEl = saveBtn;
+    resetBtnEl = resetBtn;
     const deleteBtn = createButton({
       el,
       label: "删除触发器",
@@ -1009,16 +1039,19 @@ export function createTriggersEditor({ el, onSave }) {
       return;
     }
     saving = true;
+    syncSaveControls();
     let result = null;
     try {
       result = await onSave(payload);
     } catch (err) {
       saving = false;
+      syncSaveControls();
       setFeedback("error", `保存失败：${err?.message ?? String(err)}`);
       return;
     }
     saving = false;
     if (result !== null && typeof result === "object" && result.ok === false) {
+      syncSaveControls();
       setFeedback(
         "error",
         typeof result.error === "string" && result.error !== "" ? result.error : "保存失败",

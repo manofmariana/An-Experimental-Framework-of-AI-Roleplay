@@ -686,15 +686,44 @@ describe("createTriggersEditor：新建/删除/重置/保存错误", () => {
   it("重置恢复上次保存内容并清脏态", () => {
     const { view, root } = makeEditor();
     view.load({ triggers: builtinsClone(), raw: [] });
+    assert.equal(findAll(root, "triggers-save")[0]!.disabled, true, "无修改时保存按钮禁用");
+    assert.equal(findAll(root, "triggers-reset")[0]!.disabled, true, "无修改时重置按钮禁用");
+    assert.equal(findAll(root, "triggers-dirty")[0]!.hidden, true, "无修改时未保存徽标隐藏");
     const original = view.model.getTrigger("sys_gm_interval")?.description;
     const descInput = findAll(root, "trigger-description-input")[0]!;
     descInput.value = "临时说明";
     descInput.oninput!();
     assert.equal(view.isDirty(), true);
+    assert.equal(findAll(root, "triggers-save")[0]!.disabled, false, "输入修改后保存按钮实时启用");
+    assert.equal(findAll(root, "triggers-reset")[0]!.disabled, false, "输入修改后重置按钮实时启用");
+    assert.equal(findAll(root, "triggers-dirty")[0]!.hidden, false, "输入修改后显示未保存徽标");
     findAll(root, "triggers-reset")[0]!.onclick!();
     assert.equal(view.isDirty(), false);
     assert.equal(view.model.getTrigger("sys_gm_interval")?.description, original);
     assert.equal(findAll(root, "triggers-feedback")[0]!.hidden, false);
+    assert.equal(findAll(root, "triggers-save")[0]!.disabled, true, "重置后保存按钮重新禁用");
+    assert.equal(findAll(root, "triggers-reset")[0]!.disabled, true, "重置后重置按钮重新禁用");
+  });
+
+  it("保存按钮干净态点击不触发 onSave；保存成功后重新禁用", async () => {
+    let saveCalls = 0;
+    const { view, root } = makeEditor(async () => {
+      saveCalls += 1;
+      return { ok: true, note: "已保存" };
+    });
+    view.load({ triggers: builtinsClone(), raw: [] });
+    const saveBtn = findAll(root, "triggers-save")[0]!;
+    assert.equal(saveBtn.disabled, true);
+    saveBtn.onclick!();
+    assert.equal(saveCalls, 0);
+
+    const descInput = findAll(root, "trigger-description-input")[0]!;
+    descInput.value = "已修改说明";
+    descInput.oninput!();
+    assert.equal(saveBtn.disabled, false);
+    await view.save();
+    assert.equal(saveCalls, 1);
+    assert.equal(findAll(root, "triggers-save")[0]!.disabled, true);
   });
 });
 

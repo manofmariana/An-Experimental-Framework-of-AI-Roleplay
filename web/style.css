@@ -2468,7 +2468,9 @@ th { color: var(--of-text-secondary); font-weight: 500; }
 }
 .vc-dirty { flex: none; }
 .vc-save { flex: none; }
-.vc-save:disabled {
+.vc-save:disabled,
+.triggers-save:disabled,
+.world-lore-save:disabled {
   background: var(--of-bg-panel-deep);
   border-color: var(--of-border-default);
   color: var(--of-text-muted);
@@ -2476,6 +2478,16 @@ th { color: var(--of-text-secondary); font-weight: 500; }
   opacity: 1;
   cursor: not-allowed;
 }
+.world-lore-dirty {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--of-warning-border);
+  border-radius: var(--of-radius-pill);
+  background: var(--of-warning-bg);
+  color: var(--of-warning);
+  font-size: var(--of-text-2xs);
+}
+.vc-layout-seg { flex: none; }
 
 .vc-feedback {
   flex: none;
@@ -2545,6 +2557,80 @@ th { color: var(--of-text-secondary); font-weight: 500; }
   left: 0;
   top: 0;
 }
+.vc-groups {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+.vc-group {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--of-border-default);
+  border-radius: var(--of-radius-lg);
+  background: var(--of-bg-surface);
+  box-shadow: var(--of-shadow-sm);
+  pointer-events: none;
+}
+.vc-group--system {
+  border-style: dashed;
+  border-color: var(--of-border-strong);
+  background: var(--of-bg-panel-subtle);
+}
+.vc-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--of-space-2);
+  height: 36px;
+  padding: 0 var(--of-space-3);
+  border-bottom: 1px solid var(--of-border-subtle);
+  pointer-events: auto;
+}
+.vc-group.is-collapsed .vc-group-head {
+  border-bottom: none;
+}
+.vc-group-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--of-space-2);
+  min-width: 0;
+}
+.vc-group-title {
+  font-size: var(--of-text-xs);
+  font-weight: 600;
+  color: var(--of-text-heading);
+  white-space: nowrap;
+}
+.vc-group-count {
+  padding: 0 6px;
+  border: 1px solid var(--of-border-default);
+  border-radius: var(--of-radius-pill);
+  background: var(--of-bg-panel-deep);
+  color: var(--of-text-muted);
+  font-size: var(--of-text-2xs);
+  font-variant-numeric: tabular-nums;
+}
+.vc-group-toggle {
+  padding: 2px 8px;
+  border: 1px solid var(--of-border-default);
+  border-radius: var(--of-radius-pill);
+  background: var(--of-bg-surface);
+  color: var(--of-text-secondary);
+  font-size: var(--of-text-2xs);
+  cursor: pointer;
+  transition:
+    border-color var(--of-duration-fast) var(--of-ease),
+    background var(--of-duration-fast) var(--of-ease),
+    color var(--of-duration-fast) var(--of-ease);
+}
+.vc-group-toggle:hover {
+  border-color: var(--of-accent);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-accent);
+}
 
 /* 7 类节点类型边框色变量映射（根 / 结构体 / 数组 / 键值字典 / 数值 / 字符串 / 布尔） */
 .vc-node--root,
@@ -2605,7 +2691,7 @@ th { color: var(--of-text-secondary); font-weight: 500; }
   flex-direction: column;
   justify-content: center;
   gap: 3px;
-  padding: 8px 12px 8px 11px;
+  padding: 8px 15px 8px 11px;
   border: 1.5px solid var(--vc-tone, var(--of-border-strong));
   border-left: 4px solid var(--vc-tone, var(--of-accent));
   border-radius: var(--of-radius-lg);
@@ -2745,11 +2831,13 @@ th { color: var(--of-text-secondary); font-weight: 500; }
 /* 节点右侧快捷折叠与添加锚点 */
 .vc-node-ports {
   position: absolute;
-  right: -11px;
+  right: -10px;
   top: 50%;
   transform: translateY(-50%);
+  width: 20px;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 4px;
   z-index: 3;
 }
@@ -5463,12 +5551,15 @@ button.act.danger:disabled { opacity: 0.4; }
 .action-selector-empty { font-size: var(--of-text-2xs); }
 
 /* =========================================================================
-   变量画布变量卡片的「+ Trigger」快捷钮
+   变量画布变量卡片的「+ Trigger」快捷钮（右上外缘浮现，不遮挡徽章与端口）
    ========================================================================= */
 .vc-node-trigger-add {
-  align-self: flex-end;
+  position: absolute;
+  top: -11px;
+  right: 12px;
+  z-index: 4;
   width: auto;
-  height: 20px;
+  height: 19px;
   padding: 0 7px;
   border: 1px solid var(--of-border-chip);
   border-radius: var(--of-radius-pill);
@@ -5483,15 +5574,36 @@ button.act.danger:disabled { opacity: 0.4; }
   white-space: nowrap;
   cursor: pointer;
   box-shadow: var(--of-shadow-sm);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(2px);
   transition:
+    opacity var(--of-duration-fast) var(--of-ease),
+    transform var(--of-duration-fast) var(--of-ease),
     border-color var(--of-duration-fast) var(--of-ease),
     background var(--of-duration-fast) var(--of-ease),
     color var(--of-duration-fast) var(--of-ease);
+}
+.vc-node:hover .vc-node-trigger-add,
+.vc-node.is-selected .vc-node-trigger-add,
+.vc-node:focus-within .vc-node-trigger-add {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
 }
 .vc-node-trigger-add:hover {
   border-color: var(--of-accent);
   background: var(--of-bg-accent-subtle);
   color: var(--of-accent);
+}
+.vc-popover-head-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--of-space-1);
+}
+.vc-popover-trigger-add {
+  flex: none;
 }
 
 /* =========================================================================

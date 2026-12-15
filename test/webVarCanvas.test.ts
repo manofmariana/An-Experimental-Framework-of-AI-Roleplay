@@ -274,7 +274,7 @@ const FRAMEWORK: any = {
   },
 };
 
-function createModel(options: { storage?: any; storageKey?: string } = {}): VarCanvasModel {
+function createModel(options: { storage?: any; storageKey?: string; layoutMode?: "grid" | "tree" } = {}): VarCanvasModel {
   return createVarCanvasModel({
     template: templateFixture(),
     varsTags: varsTagsFixture(),
@@ -452,7 +452,7 @@ describe("变量结构画布模型：七类节点边框色", () => {
 
 describe("变量结构画布模型：三视图节点投影", () => {
   it("world 视图：根 / 作者节点 / 框架系统节点 / TAG 直挂", () => {
-    const model = createModel();
+    const model = createModel({ layoutMode: "tree" });
     assert.deepEqual(
       model.listViews().map((view) => view.id),
       CANVAS_VIEWS.map((view) => view.id),
@@ -589,14 +589,14 @@ describe("变量结构画布模型：自动树排版", () => {
 
   it("兄弟子树纵向零重叠、父节点居中、层级步进固定（三视图）", () => {
     for (const view of CANVAS_VIEWS) {
-      const model = createModel();
+      const model = createModel({ layoutMode: "tree" });
       model.setView(view.id);
       assertTidyLayout(model, view.id);
     }
   });
 
   it("字典预设键行高 +22px，且零重叠仍然成立", () => {
-    const model = createModel();
+    const model = createModel({ layoutMode: "tree" });
     model.setView("character");
     const graph = model.buildGraph();
 
@@ -2893,8 +2893,20 @@ describe("变量结构画布：+ Trigger 快捷入口", () => {
     const weatherCard = byAttr(editor.root, "data-node-id", "world:weather");
     const weatherTrigger = oneByClass(weatherCard, "vc-node-trigger-add");
     assert.equal(weatherTrigger.textContent, "+ Trigger");
+    // + Trigger 独立于右侧圆形锚点容器，不遮挡卡片类型徽章与端口
+    const ports = allByClass(weatherCard, "vc-node-ports");
+    for (const port of ports) {
+      assert.equal(allByClass(port, "vc-node-trigger-add").length, 0);
+    }
     weatherTrigger.onclick?.({ stopPropagation: () => {} });
     assert.deepEqual(calls, [{ root: "world", path: "world.weather", type: "string" }]);
+
+    // 点击节点展开浮层，头部也提供 + Trigger 快捷入口
+    weatherCard.onclick?.({ stopPropagation: () => {} });
+    const popTrigger = oneByClass(editor.root, "vc-popover-trigger-add");
+    popTrigger.onclick?.();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls.at(-1), { root: "world", path: "world.weather", type: "string" });
 
     model.setView("character");
     editor.render();
@@ -2915,5 +2927,96 @@ describe("变量结构画布：+ Trigger 快捷入口", () => {
     // 未注入 onAddTrigger 时不渲染
     const plain = createVarCanvasEditor({ el: fakeEl, model: createModel(), tagNames: [], modeHint: "" });
     assert.equal(allByClass(plain.root, "vc-node-trigger-add").length, 0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 分区多列矩阵布局（默认 grid）与布局切换
+// ---------------------------------------------------------------------------
+
+describe("变量结构画布：分区多列矩阵布局与切换", () => {
+  function assertNoRectOverlap(graph: CanvasGraph, label: string): void {
+    for (let i = 0; i < graph.nodes.length; i++) {
+      const a = graph.nodes[i]!;
+      for (let j = i + 1; j < graph.nodes.length; j++) {
+        const b = graph.nodes[j]!;
+        const separated =
+          a.x + a.width <= b.x ||
+          b.x + b.width <= a.x ||
+          a.y + a.height <= b.y ||
+          b.y + b.height <= a.y;
+        assert.ok(separated, `${label} 卡片二维重叠：${a.id} 与 ${b.id}`);
+      }
+    }
+  }
+
+  it("默认启用分区矩阵布局，三视图任意卡片二维零重叠且按自定义/系统分组", () => {
+    for (const view of CANVAS_VIEWS) {
+      const model = createModel();
+      model.setView(view.id);
+      const graph = model.buildGraph();
+      assert.equal(graph.layoutMode, "grid");
+      assert.ok(graph.groups.length >= 1);
+      assertNoRectOverlap(graph, view.id);
+    }
+    const model = createModel();
+    const worldGraph = model.buildGraph();
+    assert.deepEqual(
+      worldGraph.groups.map((g) => g.kind),
+      ["author", "system"],
+    );
+    // 选中组内节点，对应主干分组边与子树边均高亮
+    model.setSelection("world:time_of_day.hour");
+    const activeIds = model.buildGraph().edges.filter((edge) => edge.active).map((edge) => edge.toId);
+    assert.deepEqual(activeIds, ["world:group:author", "world:time_of_day.hour"]);
+  });
+
+  it("大量一级变量时分区矩阵显著压缩纵向高度（相比水平树低于一半）", () => {
+    const manyAuthor: Record<string, any> = {};
+    for (let i = 0; i < 10; i++) manyAuthor[`field_${i}`] = "string";
+    const manySystem: Record<string, any> = {};
+    for (let i = 0; i < 20; i++) manySystem[`sys_${i}`] = "number";
+    const template = { world: { children: {} }, character: { children: manyAuthor }, types: {} };
+    const framework = { world: {}, character: manySystem };
+    const gridModel = createVarCanvasModel({ template, varsTags: {}, framework, layoutMode: "grid" });
+    gridModel.setView("character");
+    const gridGraph = gridModel.buildGraph();
+    assertNoRectOverlap(gridGraph, "character-30-grid");
+    assert.equal(gridGraph.groups.length, 2);
+    assert.equal(gridGraph.groups[0]!.count, 10);
+    assert.equal(gridGraph.groups[1]!.count, 20);
+
+    const treeModel = createVarCanvasModel({ template, varsTags: {}, framework, layoutMode: "tree" });
+    treeModel.setView("character");
+    const treeGraph = treeModel.buildGraph();
+    assert.ok(
+      gridGraph.bounds.height < treeGraph.bounds.height * 0.45,
+      `期望分区布局高度 (${gridGraph.bounds.height}) 显著小于树形高度 (${treeGraph.bounds.height})`,
+    );
+  });
+
+  it("支持分区折叠/展开、expandTo 自动展开已折叠分区，以及布局模式持久化与工具栏切换", () => {
+    const storage = memoryStorage();
+    const model = createModel({ storage, storageKey: "vc-layout-test" });
+    assert.equal(model.getLayoutMode(), "grid");
+    const editor = createVarCanvasEditor({ el: fakeEl, model, tagNames: [], modeHint: "" });
+    assert.equal(allByClass(editor.root, "vc-group").length, 2);
+
+    // 收起系统分区
+    model.toggleGroupCollapse("world:group:system");
+    const afterFold = model.buildGraph();
+    assert.equal(afterFold.groups.find((g) => g.id === "world:group:system")?.collapsed, true);
+    assert.equal(idsOf(afterFold).includes("world:time"), false);
+    // expandTo 自动展开所属分区
+    model.expandTo("world:time.clock");
+    assert.equal(idsOf(model.buildGraph()).includes("world:time.clock"), true);
+
+    // 切换到树形模式并持久化
+    model.setLayoutMode("tree");
+    assert.equal(model.buildGraph().groups.length, 0);
+    assert.equal(allByClass(editor.root, "vc-group").length, 0);
+
+    const restored = createModel({ storage, storageKey: "vc-layout-test" });
+    assert.equal(restored.getLayoutMode(), "tree");
   });
 });
