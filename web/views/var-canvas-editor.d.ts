@@ -31,6 +31,8 @@ export interface VarCanvasEditorDeps {
   modeHint?: string;
   onSave?: () => SaveResult | void | Promise<SaveResult | void>;
   onReload?: () => void;
+  /** 变量卡片「+ Trigger」快捷入口：传入根名、完整变量路径与值类型。 */
+  onAddTrigger?: (info: { root: string; path: string; type: string }) => void;
 }
 
 export interface VarCanvasEditor {

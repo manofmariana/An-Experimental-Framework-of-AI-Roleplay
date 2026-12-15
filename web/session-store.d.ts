@@ -75,6 +75,7 @@ export interface ActorActionsViewState {
   used: boolean;
   available: unknown[];
   targetCandidates: Array<ActorCandidateState & { isPlayer: boolean }>;
+  selectorCandidates?: Record<string, Record<string, Array<{ key: string; label: string }>>>;
 }
 
 /** 加点面板的一行（按配置目标逐项求值）。 */

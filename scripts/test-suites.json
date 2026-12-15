@@ -39,6 +39,8 @@
     "test/varsTagsModel.test.ts",
     "test/placeholderPathModel.test.ts",
     "test/actionPanelModel.test.ts",
+    "test/triggersEditor.test.ts",
+    "test/playUiEvents.test.ts",
     "test/webPlayInput.test.ts",
     "test/webPlayStream.test.ts",
     "test/webDisplay.test.ts",

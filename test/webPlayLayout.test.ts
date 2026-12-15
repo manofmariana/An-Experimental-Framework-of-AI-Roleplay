@@ -991,6 +991,223 @@ describe("createActionsPanel：浮层内嵌形态", () => {
 });
 
 // ---------------------------------------------------------------------------
+// 动作面板：不占槽动作 / 无需目标 / 数据条目选择器
+// ---------------------------------------------------------------------------
+
+function makeActionsPanelWith(state: any, onSelectionChange: (selected: boolean) => void = () => {}) {
+  const doc = new FakeDoc();
+  (globalThis as any).document = doc;
+  const view = createActionsPanel({
+    el: fakeEl,
+    getState: () => state,
+    getMarkers: () => [],
+    onSelectionChange,
+    embedded: true,
+  });
+  const root = view.mount() as FakeEl;
+  view.setActions(state.actorView.actions.available);
+  return { view, root };
+}
+
+function makeActionsState(actions: any[], selectorCandidates: Record<string, any> = {}, used = false) {
+  return {
+    ...ACTIONS_STATE,
+    actorView: {
+      ...ACTIONS_STATE.actorView,
+      actions: {
+        used,
+        available: actions,
+        targetCandidates: ACTIONS_STATE.actorView.actions.targetCandidates,
+        selectorCandidates,
+      },
+    },
+  };
+}
+
+describe("createActionsPanel：不占槽动作", () => {
+  it("已用过动作时耗槽动作禁用并标示原因，不占槽动作仍可选、面板整体可用", () => {
+    const state = makeActionsState(
+      [
+        { name: "观察", description: "不占槽", group: false, consumes_action_slot: false },
+        { name: "攻击", description: "耗槽", group: false },
+      ],
+      {},
+      true,
+    );
+    const { view, root } = makeActionsPanelWith(state);
+    assert.equal(findAll(root, "action-badge--free").length, 1);
+    assert.equal(findAll(root, "action-badge--free")[0]!.textContent, "不占槽");
+
+    const radios = walk(root).filter((node) => node.tag === "input" && node.type === "radio");
+    assert.equal(radios.length, 2);
+    assert.equal(radios[0]!.disabled, false, "不占槽动作仍可选");
+    assert.equal(radios[1]!.disabled, true, "耗槽动作禁用");
+    assert.ok(
+      walk(root).some((node) => node.textContent.includes("本回合已用过耗槽动作")),
+      "耗槽动作应标示原因",
+    );
+    const status = findAll(root, "actions-popover-status")[0]!;
+    assert.equal(status.classList.contains("is-blocked"), false);
+    assert.match(status.textContent, /不占槽/);
+
+    radios[0]!.checked = true;
+    radios[0]!.onchange!();
+    assert.equal(view.getSelectedSummary()?.name, "观察");
+  });
+
+  it("所有可用动作都占槽且已用过动作时：面板整体禁用并显示已使用过动作", () => {
+    const state = makeActionsState(
+      [{ name: "攻击", description: "耗槽", group: false }],
+      {},
+      true,
+    );
+    const { root } = makeActionsPanelWith(state);
+    const status = findAll(root, "actions-popover-status")[0]!;
+    assert.equal(status.classList.contains("is-blocked"), true);
+    assert.match(status.textContent, /已使用过动作/);
+    const radios = walk(root).filter((node) => node.tag === "input" && node.type === "radio");
+    assert.equal(radios[0]!.disabled, true);
+  });
+});
+
+describe("createActionsPanel：无需目标（requires_target=false）", () => {
+  it("不渲染目标控件，徽记「无目标」，marker 的 targetIds 为空数组", () => {
+    const state = makeActionsState([
+      { name: "调息", description: "无目标", group: false, requires_target: false },
+    ]);
+    const { view, root } = makeActionsPanelWith(state);
+    assert.equal(findAll(root, "action-badge--no-target").length, 1);
+    assert.equal(findAll(root, "action-badge--no-target")[0]!.textContent, "无目标");
+
+    const radio = walk(root).find((node) => node.tag === "input" && node.type === "radio")!;
+    radio.checked = true;
+    radio.onchange!();
+    assert.equal(findAll(root, "action-targets").length, 0, "不渲染目标选择控件");
+    assert.equal(walk(root).some((node) => node.tag === "select"), false);
+    assert.deepEqual(view.getMarker(), { type: "action", action: "调息", targetIds: [] });
+    assert.deepEqual(view.getSelectedSummary(), { name: "调息", valid: true, text: "调息（无需目标）" });
+  });
+});
+
+describe("createActionsPanel：数据条目选择器", () => {
+  const SELECTOR_ACTION = {
+    name: "施法",
+    description: "选法术与目标条目",
+    group: false,
+    selectors: [
+      { name: "spell", label: "法术", source: "spells[*]" },
+      { name: "focus", label: "焦点", source: "focus[*]" },
+    ],
+  };
+
+  function selectorState() {
+    return makeActionsState([SELECTOR_ACTION], {
+      施法: {
+        spell: [
+          { key: "fire", label: "火焰" },
+          { key: "ice", label: "冰霜" },
+        ],
+        focus: [{ key: "f1", label: "焦点甲" }],
+      },
+    });
+  }
+
+  it("渲染带标签的下拉与占位项；选齐目标与选择器后 selections 进入 marker", () => {
+    const state = selectorState();
+    const { view, root } = makeActionsPanelWith(state);
+    const radio = walk(root).find((node) => node.tag === "input" && node.type === "radio")!;
+    radio.checked = true;
+    radio.onchange!();
+
+    let selectorSelects = findAll(root, "action-selector-select");
+    assert.equal(selectorSelects.length, 2);
+    assert.deepEqual(
+      selectorSelects[0]!.children.map((node) => node.textContent),
+      ["— 请选择 —", "火焰", "冰霜"],
+    );
+    assert.deepEqual(
+      selectorSelects[1]!.children.map((node) => node.textContent),
+      ["— 请选择 —", "焦点甲"],
+    );
+    const selectorLabels = findAll(root, "action-selector-label").map((node) => node.textContent);
+    assert.deepEqual(selectorLabels, ["法术", "焦点"]);
+    assert.equal(view.getMarker(), null, "目标与选择器未选齐时 marker 为 null");
+
+    // 先选目标
+    const targetSelect = walk(root).find(
+      (node) => node.tag === "select" && !node.classList.contains("action-selector-select"),
+    )!;
+    targetSelect.value = "C1";
+    targetSelect.onchange!();
+    assert.equal(view.getMarker(), null);
+
+    // 只选一个选择器仍不完整
+    selectorSelects = findAll(root, "action-selector-select");
+    selectorSelects[0]!.value = "fire";
+    selectorSelects[0]!.onchange!();
+    assert.equal(view.getMarker(), null);
+    assert.match(findAll(root, "action-hint")[0]!.textContent, /焦点/);
+
+    selectorSelects = findAll(root, "action-selector-select");
+    selectorSelects[1]!.value = "f1";
+    selectorSelects[1]!.onchange!();
+    assert.deepEqual(view.getMarker(), {
+      type: "action",
+      action: "施法",
+      targetIds: ["C1"],
+      selections: { spell: "fire", focus: "f1" },
+    });
+    assert.equal(view.getSelectedSummary()?.valid, true);
+  });
+
+  it("候选刷新剔除失效 key，选中后重新可满足；候选为空显示无可用条目提示", () => {
+    const state = selectorState();
+    const { view, root } = makeActionsPanelWith(state);
+    const radio = walk(root).find((node) => node.tag === "input" && node.type === "radio")!;
+    radio.checked = true;
+    radio.onchange!();
+    const targetSelect = walk(root).find(
+      (node) => node.tag === "select" && !node.classList.contains("action-selector-select"),
+    )!;
+    targetSelect.value = "C1";
+    targetSelect.onchange!();
+    let selectorSelects = findAll(root, "action-selector-select");
+    selectorSelects[0]!.value = "fire";
+    selectorSelects[0]!.onchange!();
+    selectorSelects = findAll(root, "action-selector-select");
+    selectorSelects[1]!.value = "f1";
+    selectorSelects[1]!.onchange!();
+    assert.deepEqual(view.getMarker()?.selections, { spell: "fire", focus: "f1" });
+
+    // 法术候选只剩冰霜：已选 fire 失效，被剔除后 marker 回到 null
+    state.actorView.actions.selectorCandidates.施法.spell = [{ key: "ice", label: "冰霜" }];
+    view.refresh();
+    assert.equal(view.getMarker(), null);
+    const refreshed = findAll(root, "action-selector-select");
+    assert.deepEqual(
+      refreshed[0]!.children.map((node) => node.textContent),
+      ["— 请选择 —", "冰霜"],
+    );
+    assert.equal(refreshed[0]!.value, "");
+    refreshed[0]!.value = "ice";
+    refreshed[0]!.onchange!();
+    assert.deepEqual(view.getMarker(), {
+      type: "action",
+      action: "施法",
+      targetIds: ["C1"],
+      selections: { spell: "ice", focus: "f1" },
+    });
+
+    // 候选清空：不渲染下拉，显示「（无可用条目）」提示
+    state.actorView.actions.selectorCandidates.施法.spell = [];
+    view.refresh();
+    assert.equal(findAll(root, "action-selector-select").length, 1);
+    assert.equal(findAll(root, "action-selector-empty")[0]!.textContent, "（无可用条目）");
+    assert.equal(view.getMarker(), null);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 升级加点 modal：统一弹窗骨架与幂等关闭
 // ---------------------------------------------------------------------------
 

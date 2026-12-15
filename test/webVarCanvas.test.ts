@@ -2873,3 +2873,47 @@ describe("变量结构画布：数值末端路由规则（routing）", () => {
     assert.equal(allByClass(updatedCard, "vc-node-badge--routing").length, 0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 变量卡片「+ Trigger」快捷入口
+// ---------------------------------------------------------------------------
+
+describe("变量结构画布：+ Trigger 快捷入口", () => {
+  it("仅在提供 onAddTrigger 且节点有有效变量路径时渲染；点击传出 root/path/type", () => {
+    const calls: Array<{ root: string; path: string; type: string }> = [];
+    const model = createModel();
+    const editor = createVarCanvasEditor({
+      el: fakeEl,
+      model,
+      tagNames: [],
+      modeHint: "",
+      onAddTrigger: (info: { root: string; path: string; type: string }) => calls.push(info),
+    });
+
+    const weatherCard = byAttr(editor.root, "data-node-id", "world:weather");
+    const weatherTrigger = oneByClass(weatherCard, "vc-node-trigger-add");
+    assert.equal(weatherTrigger.textContent, "+ Trigger");
+    weatherTrigger.onclick?.({ stopPropagation: () => {} });
+    assert.deepEqual(calls, [{ root: "world", path: "world.weather", type: "string" }]);
+
+    model.setView("character");
+    editor.render();
+    const hpCard = byAttr(editor.root, "data-node-id", "character:stats.hp");
+    oneByClass(hpCard, "vc-node-trigger-add").onclick?.({ stopPropagation: () => {} });
+    assert.deepEqual(calls.at(-1), { root: "character", path: "character.stats.hp", type: "number" });
+
+    // 根节点路径为空：不渲染
+    const rootCard = byAttr(editor.root, "data-node-id", "character:");
+    assert.equal(allByClass(rootCard, "vc-node-trigger-add").length, 0);
+
+    // 类型库视图不渲染
+    model.setView("types");
+    editor.render();
+    const typeCard = byAttr(editor.root, "data-node-id", "types:Ally");
+    assert.equal(allByClass(typeCard, "vc-node-trigger-add").length, 0);
+
+    // 未注入 onAddTrigger 时不渲染
+    const plain = createVarCanvasEditor({ el: fakeEl, model: createModel(), tagNames: [], modeHint: "" });
+    assert.equal(allByClass(plain.root, "vc-node-trigger-add").length, 0);
+  });
+});

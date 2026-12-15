@@ -59,6 +59,7 @@ import { createSkillDialogue } from "../views/skill-dialogue.js";
 import { createOverflowPanel } from "../views/overflow-panel.js";
 import { openStateEditor } from "../views/state-editor.js";
 import { openUpgradePanel } from "../views/upgrade-panel.js";
+import { createUiToastStack, dispatchUiEvents } from "../views/play-ui-events.js";
 
 // ---------------------------------------------------------------------------
 // 装配：store ← transport → protocol；transport 独占 socket，protocol 路由下行。
@@ -133,6 +134,8 @@ const S = () => sessionStore.getState();
 let skillDialogueView = null;
 /** 分类数组溢出选择面板（模块初始化建 DOM；下行 overflow_choice_* 消息经此转交）。 */
 let overflowPanelView = null;
+/** 触发器 UI 事件的默认 Toast 堆叠容器（renderPlay 建立；事件未取消时推入）。 */
+let toastStack = null;
 /** 状态栏视角（拟真/全知）持久化偏好：游玩页常驻，跨会话/切页保持。 */
 const statusMode = createStatusMode();
 /** 当前会话的 statusbar.json 模板（runId 变化清空；取数失败静默回退 null = 兜底树）。 */
@@ -787,6 +790,15 @@ async function refreshVarsTemplate() {
   sidePanelView.render();
 }
 
+/** 建立/复用页面 Toast 堆叠容器（挂在 document.body）；事件未取消时作为默认提示通道。 */
+function ensureToastStack() {
+  if (toastStack !== null) return toastStack;
+  const doc = typeof globalThis.document !== "undefined" ? globalThis.document : null;
+  toastStack = createUiToastStack({ el, document: doc });
+  doc?.body?.appendChild?.(toastStack.root);
+  return toastStack;
+}
+
 // 回到游玩页时重新对齐变量模板与状态栏模板：配置页保存动作、世界页改档内变量模板后
 // 无需切换会话即可看到新结果；动作面板数据由 store 权威持有，不在此重取。
 window.addEventListener("ofair:page", (event) => {
@@ -813,6 +825,7 @@ function onStoreChange(state, meta) {
       queuedUpgrade = null;
       skillDialogueView?.reset();
       overflowPanelView?.reset();
+      toastStack?.clear();
     }
     streamView.clearStream(); // 全量替换：清流区后按历史重渲
     if (meta.runIdChanged) streamView.appendLine("line-info", `已载入会话（${state.runId}）`);
@@ -854,6 +867,12 @@ function onStoreChange(state, meta) {
     // 动作目录 / action_used / 升级面板全部随 actorView 同步（无异步取数）
     syncActionsFromStore(state);
     refreshBanner();
+    if (Array.isArray(changed.uiEvents) && changed.uiEvents.length > 0) {
+      const stack = ensureToastStack();
+      dispatchUiEvents(changed.uiEvents, {
+        onToast: (item) => stack.pushUiEvent(item),
+      });
+    }
     return;
   }
   if (meta.type === "streaming") {
@@ -1470,5 +1489,6 @@ export function renderPlay() {
   updatePermission();
   refreshSend();
   refreshComposerChips();
+  ensureToastStack();
   return root;
 }
