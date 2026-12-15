@@ -961,6 +961,7 @@ export async function renderWorld(root) {
       framework: cloneJson(state.framework ?? {}) ?? {},
       storage: globalThis.localStorage,
       storageKey: `ofair.varCanvasOffsets:${state.ctx.worldSetId}`,
+      defaultCollapseSecondLevel: true,
     });
     const canvasEditor = createVarCanvasEditor({
       el,

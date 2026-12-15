@@ -299,4 +299,6 @@ export function createVarCanvasModel(deps: {
   storage?: any;
   storageKey?: string;
   layoutMode?: CanvasLayoutMode;
+  /** 打开时是否默认将三视图初始化为二级折叠状态（只展示根与一级节点）。 */
+  defaultCollapseSecondLevel?: boolean;
 }): VarCanvasModel;

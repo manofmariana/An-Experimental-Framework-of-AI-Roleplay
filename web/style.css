@@ -2549,6 +2549,7 @@ th { color: var(--of-text-secondary); font-weight: 500; }
   position: absolute;
   left: 0;
   top: 0;
+  z-index: 1;
   overflow: visible;
   pointer-events: none;
 }
@@ -2556,11 +2557,13 @@ th { color: var(--of-text-secondary); font-weight: 500; }
   position: absolute;
   left: 0;
   top: 0;
+  z-index: 2;
 }
 .vc-groups {
   position: absolute;
   left: 0;
   top: 0;
+  z-index: 0;
   pointer-events: none;
 }
 .vc-group {
