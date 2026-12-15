@@ -3019,4 +3019,41 @@ describe("变量结构画布：分区多列矩阵布局与切换", () => {
     const restored = createModel({ storage, storageKey: "vc-layout-test" });
     assert.equal(restored.getLayoutMode(), "tree");
   });
+
+  it("SVG 连线层位于分区底板之上、节点卡片之下，避免被分区背景遮挡", () => {
+    const model = createModel();
+    const editor = createVarCanvasEditor({ el: fakeEl, model, tagNames: [], modeHint: "" });
+    const viewport = oneByClass(editor.root, "vc-viewport");
+    const layerClasses = viewport.children.map((child) => child.className);
+    assert.deepEqual(layerClasses, ["vc-groups", "vc-edges", "vc-nodes"]);
+  });
+
+  it("defaultCollapseSecondLevel: true 打开时三视图均为二级折叠且保持干净态", () => {
+    const model = createVarCanvasModel({
+      template: templateFixture(),
+      varsTags: varsTagsFixture(),
+      framework: FRAMEWORK,
+      defaultCollapseSecondLevel: true,
+    });
+    assert.equal(model.isDirty(), false);
+    for (const view of CANVAS_VIEWS) {
+      model.setView(view.id);
+      const graph = model.buildGraph();
+      // 仅展示根（depth 0）与一级节点（depth 1），所有二级及以下默认收起
+      assert.ok(
+        graph.nodes.every((node) => node.depth <= 1),
+        `${view.id} 存在未默认折叠的二级节点`,
+      );
+      const containers = graph.nodes.filter((node) => node.depth === 1 && node.totalChildrenCount > 0);
+      assert.ok(containers.length > 0, `${view.id} 应存在带子节点的容器`);
+      for (const container of containers) {
+        assert.equal(container.collapsed, true);
+        assert.ok(container.hiddenDescendantCount > 0);
+      }
+    }
+    // 仍可随时展开单个容器或全部展开
+    model.setView("world");
+    model.toggleCollapse("world:time_of_day");
+    assert.ok(idsOf(model.buildGraph()).includes("world:time_of_day.hour"));
+  });
 });

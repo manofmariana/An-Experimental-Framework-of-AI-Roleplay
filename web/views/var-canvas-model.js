@@ -263,7 +263,15 @@ function matchesQuery(node, query) {
  * @param {object|null} [deps.storage] 偏移量持久化桩（缺省 globalThis.localStorage）
  * @param {string} [deps.storageKey] 偏移量持久化键（缺省不持久化）
  */
-export function createVarCanvasModel({ template, varsTags, framework, storage, storageKey, layoutMode: initialLayout }) {
+export function createVarCanvasModel({
+  template,
+  varsTags,
+  framework,
+  storage,
+  storageKey,
+  layoutMode: initialLayout,
+  defaultCollapseSecondLevel = false,
+}) {
   if (!isPlainObject(template)) throw new Error("变量模板须为对象");
   let templateWork = cloneJson(template);
   let varsTagsWork = isPlainObject(varsTags) ? cloneJson(varsTags) : {};
@@ -1266,6 +1274,18 @@ export function createVarCanvasModel({ template, varsTags, framework, storage, s
   /** 取当前图谱（优先复用最近一次构建结果）。 */
   function currentGraph() {
     return lastGraph ?? buildGraph();
+  }
+
+  if (defaultCollapseSecondLevel === true) {
+    for (const viewDef of CANVAS_VIEWS) {
+      const viewRoot = viewDef.id === "types" ? buildTypesTree() : buildRootTree(viewDef.id);
+      const set = collapsedSet(viewDef.id);
+      set.clear();
+      for (const child of viewRoot.children) {
+        if (child.children.length > 0) set.add(child.id);
+      }
+    }
+    history = [takeSnapshot()];
   }
 
   // ---- 节点路由 -------------------------------------------------------------

@@ -436,7 +436,8 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
   const nodesRoot = el("div", "vc-nodes");
   nodesRoot.setAttribute("role", "tree");
   nodesRoot.setAttribute("aria-label", "变量结构节点");
-  viewportEl.append(edgesRoot, groupsRoot, nodesRoot);
+  // 层叠顺序：底板分区 < SVG 连线 < 节点卡片，确保分区底板不遮挡内部节点连线
+  viewportEl.append(groupsRoot, edgesRoot, nodesRoot);
 
   const legend = el("div", "vc-legend");
   legend.setAttribute("aria-hidden", "true");
