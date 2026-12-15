@@ -274,6 +274,14 @@ _Avoid_: 把负百分比自动拆独立乘区；允许负乘数翻转符号；�
 物品类型的两段文本末端：`describe` = 给人/GM 看的描述（注入只读它，省 token）；`effects` = 给 **Scan Bind** 扫的文本（程序只读它）。两者都是普通 string 末端，扫描只依赖模板声明的路径、不依赖字段名之外的结构。示例包 baitan 的 item 按此形态。
 _Avoid_: 把效果写成结构化数值字典；在 effects 里放需要注入给读者的正文
 
+**Action Pipeline（动作多阶段管线）**:
+定义在 `world.actions` 或 `characters.{cid}.actions` 中的主动确定性操作，由 1..N 个 `stages` 顺序编排。每个阶段可独立声明 `vars`、通过检定 `gate`、通过操作 `ops`（`set`/`copy`/`remove`/`apply_status`/`remove_status`/`trigger_gm`/`notice`）与失败分支 `on_fail`（默认 `stop: true` 中止后续阶段）；支持 `selectors`（过行动者 TAG 过滤的数据条目选择器）、`requires_target: false` 与 `consumes_action_slot: false`，可由角色决策标记或 GM 裁决包 `actions` 确定性调用，全部变更走标准 `VarChange`。
+_Avoid_: 把动作阶段操作叫作 `effects`（与持续状态 `status_effect` 及物品扫描词条文本混名）
+
+**Trigger（通用触发器）**:
+由纯变量条件驱动的 DNF 析取范式（多分支 `∨` × 分支内条件合取 `∧`）自动联动原语，用于承接不经 GM 的确定性副作用（对象/内容侧 TAG 增删、变量赋值、条目搬运/移除、持续状态施加/移除、死亡态、唤醒 GM、推送前端 `ui_event`）。支持 0..N 个外层绑定轴与嵌套集合量词（`all`/`any`/`count_where`/`sum_where`），通过 `sys.trigger_active` 追踪上升沿触发与 `while_true` 下降沿自动撤回（全走 `VarChange` 可回溯），并内置 4 条含只读 `R` 分支的核心触发器。
+_Avoid_: 独立的“禁用 Trigger”（能力剥夺统一走行动能力池与持续状态 `ban`）
+
 ## Relationships
 
 - **Sync Group** 是派生状态：程序按 **Character** 变量机械划分（timer+location 一致自动成组；**Invitation** 可跨地点并入）并指派保稳 id；**Group = {组编号， 组位置}**，组位置绑定先攻最高者 CID，组不持有任何变量
@@ -289,6 +297,7 @@ _Avoid_: 把效果写成结构化数值字典；在 effects 里放需要注入�
 - **TAG** 可见性 = 对象有效 TAG 集（落盘 ∪ 程序派生，纯名称集合）× 内容侧末端挂载（{name, level}）按等级表达式求值（adr/0007）；过滤返回 matched 记号集供 **Placeholder** 分支渲染；归属问题先于过滤由抓取层解决（adr/0011）
 - **Variable Tree** 末端身份 ← **Variable Template** 静态声明（存储与装配已落地）；**Derived Variable** 同步级联随 changes 落账；attachtags 末端与 cid/location/channel 系统字段经 union terms 汇入角色 `tags` 池（**TAG** 求值的对象侧输入）
 - **Scan Bind** 在从动级联内求值：source 文本 → **Effect Fragment**（flat/percent）→ 按 **Effect Category** 归组 → 按 **Stacking Policy** 合并 → 普通/独立乘区逐区钳 0；条件只读同公式 path 绑定；规则来自档内 **Effects Registry**（世界包 effects.json 的副本），认不出 = 自然语言忽略，求值失败 = 拒写
+- **Action Pipeline** 承接角色与 GM 主动发起的确定性多阶段操作；**Trigger** 承接伴随变量变化自动发生的边沿联动与 `while_true` 门控，两者共享 `varOps` 结构化操作与 `statusEffects` 持续状态入口，全部持久化变更统一走 `VarChange` 支持回溯
 
 ## Flagged ambiguities
 

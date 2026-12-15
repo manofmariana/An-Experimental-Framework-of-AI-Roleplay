@@ -1,6 +1,6 @@
 # GAP-005｜通用 Trigger（事件与条件触发机制）
 
-- **状态**：`open`
+- **状态**：`fixed`
 - **类型**：GAP（⑥ 机制语义 / ① 数据契约缺失 / ③ 作者工具）
 - **严重度**：P0
 - **发现阶段**：阶段 1（模拟 — StarFall 规则/移动/远程联系与隐身讨论收敛）
@@ -66,6 +66,6 @@
 目前只能靠提示词嘱咐 GM 手动维护 `attachtags` 和状态变更，容易遗漏且无法在无 GM 步（如直接移动、加点、机制战斗）时生效，也无法推送前端事件。
 
 ## 改动方案与迁移记录（状态变为 fixed 时填写）
-- **改动摘要**：
-- **已迁移至 DESIGN.md**：
-- **关联提交**：
+- **改动摘要**：落地纯变量 DNF 通用触发器体系：`src/vars/triggerExpr.ts`（无骰子、确定性、`ref`/`active_when` 感知的嵌套集合量词与 `${...}`/`%` 模板引擎，深度上限 3）、`src/vars/triggers.ts`（DNF 契约、4 条内置只读 `R` 核心触发器防篡改校验、跨轴等值键哈希剪枝）、`src/application/triggerEffects.ts`（`MAX_TRIGGER_PASSES = 8` 级联收敛、经 `sys.trigger_active` 的上升沿激活与 `while_true` 下降沿倒序撤回、10 类效果）；存档升至 `SAVE_SCHEMA_VERSION = 41`，新增世界包 `triggers.json` 与 `GET/PUT /api/worlds/:setId/triggers` 路由，贯通 WS `SessionTransition.changed.uiEvents` → 游玩页 `ofair:ui-event` CustomEvent 与 Toast；世界页新增「触发器」DNF 编辑器（虚线只读 `R` 分支）及变量画布「+ Trigger」快捷跳转。
+- **已迁移至 DESIGN.md**：`docs/DESIGN.md` §3.4、§5.2、§10.2、§10.4；同步更新 `docs/GLOSSARY.md`、`docs/CODEINDEX.md`。
+- **关联提交**：`eb01b07`（PR #3 后端引擎/v41/API/WS）、`944ab22`（PR #4 前端编辑器与 Toast）。

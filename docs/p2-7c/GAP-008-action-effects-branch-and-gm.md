@@ -1,6 +1,6 @@
 # GAP-008｜`action`/`skill`/`effect` 概念统一与动作多阶段独立检定管线
 
-- **状态**：`open`
+- **状态**：`fixed`
 - **类型**：GAP（⑥ 机制语义 / ① 数据契约缺失）
 - **严重度**：P0
 - **发现阶段**：阶段 1（模拟 — StarFall 力量体系与 baitan 类型图审视）
@@ -54,6 +54,6 @@
 目前只能把所有法术效果简化为单一无条件数值增减，其余叙事后果与状态附着全部写进 `description` 祈祷玩家记得同时勾选 `gm_request` 并靠 GM 临场自由发挥。
 
 ## 改动方案与迁移记录（状态变为 fixed 时填写）
-- **改动摘要**：
-- **已迁移至 DESIGN.md**：
-- **关联提交**：
+- **改动摘要**：全面移除动作旧 `effects` 与顶层 `formulas`，落地严格 7 必填键 + 5 可选键的 `stages` 多阶段独立检定管线（`vars`/`gate`/`ops`/`on_fail`）；新增 `src/truth/varOps.ts` 共享结构化操作（`stripInstanceTags`/`copyVarElement`/`removeVarElement`/`mutateContentTags`/`setScalarIdempotent`）；落地 `selectors` TAG 过滤数据条目选择器（玩家/NPC/执行期同源 `resolveActionSelectorCandidates`）、`consumes_action_slot`/`requires_target` 开关、`removeStatusEffect`、幂等通知 `workingset_item.action_notice_keys`、GM 确定性调用 `AdjudicationPackage.actions` 以及前端动作面板完整适配。
+- **已迁移至 DESIGN.md**：`docs/DESIGN.md` §5.3、§10.2；同步更新 `docs/GLOSSARY.md`、`docs/CODEINDEX.md`、`docs/VARIABLES.md`。
+- **关联提交**：`5bd94d3`（PR #2 后端内核与示例包/测试迁移）、`944ab22`（PR #4 前端动作面板适配）。
