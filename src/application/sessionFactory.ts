@@ -79,7 +79,7 @@ import {
   readWorldClock,
 } from "../vars/systemWorld.js";
 import { normalizeInstance, isTerminalInstance, readTerminal, validateRequiredNodes } from "../vars/tree.js";
-import { validateFrameworkTree } from "../vars/systemChar.js";
+import { unitTierOfTree, validateFrameworkTree } from "../vars/systemChar.js";
 import { consumeExp, settleLevelChange } from "../vars/progression.js";
 import { getByPath } from "../truth/varChanges.js";
 import { GameSession } from "./gameSession.js";
@@ -298,8 +298,12 @@ export interface SessionOptions {  /** 单骰端口（默认 defaultDice；先�
  * 存档 v6+：Generation 布局（CURRENT + generations/{rev}/）；
  * 旧平铺档（run 根有六平铺文件之一但无 CURRENT）明确拒绝，不迁移。
  */
+export type SessionAgentConfigs =
+  | Record<AgentKind, LLMConfig>
+  | (Omit<Record<AgentKind, LLMConfig>, "secondary"> & { secondary?: LLMConfig });
+
 export function createGameSession(
-  configs: Record<AgentKind, LLMConfig>,
+  configs: SessionAgentConfigs,
   runId: string,
   display?: Display,
   worldSetId?: string,
@@ -310,12 +314,15 @@ export function createGameSession(
   const adapters: Partial<Record<AgentKind, ConfigurableChatPort>> = {};
   const ports = {} as Record<AgentKind, ChatPort>;
   for (const kind of AGENT_KINDS) {
-    const injected = options?.chatPorts?.[kind];
+    const injected =
+      options?.chatPorts?.[kind] ??
+      (kind === "secondary" ? options?.chatPorts?.character : undefined);
     if (injected !== undefined) {
       ports[kind] = injected;
       continue;
     }
-    const adapter = createChatAdapter(configs[kind]);
+    const cfg = configs[kind] ?? configs.character;
+    const adapter = createChatAdapter(cfg);
     adapters[kind] = adapter;
     ports[kind] = new CallLogChatPort(adapter, runId);
   }
@@ -380,8 +387,9 @@ export function createGameSession(
         true,
         parsedSys.template.character,
       ) as CharacterTree;
-      validateRequiredNodes(at, parsedSys.template.character, normalized);
-      validateFrameworkTree(normalized as Record<string, unknown>);
+      const tier = unitTierOfTree(normalized as Record<string, unknown>);
+      validateRequiredNodes(at, parsedSys.template.character, normalized, { tier });
+      validateFrameworkTree(normalized as Record<string, unknown>, { tier });
       normalizedChars[cid] = normalized;
     }
     characters = new CharactersStore(normalizedChars, parsedSys.template.character);
@@ -417,6 +425,7 @@ export function createGameSession(
       startMinutes,
       parsedSys.template.characterVars,
       parsedSys.template.character,
+      parsedSys.template.swarmScale,
     );
     loreStore = LoreStore.initFrom(worldLoreBooks);
     archive = new ArchiveStore();
@@ -441,7 +450,8 @@ export function createGameSession(
   cascadeAllRoots({ world, characters }, startupDeps);
   // 装配末尾框架字段语义校验（整树一次；迁移终态同一口径）
   for (const cid of characters.cids()) {
-    validateFrameworkTree(characters.tree(cid) as Record<string, unknown>);
+    const tree = characters.tree(cid) as Record<string, unknown>;
+    validateFrameworkTree(tree, { tier: unitTierOfTree(tree) });
   }
   // 动作定义（公共 world.actions + 各角色私有 actions）加载期完整编译（严格八键/
   // 来源内 id·name 唯一/私有×公共名字唯一/公式与路径口径）与技能声明校验：
@@ -455,12 +465,11 @@ export function createGameSession(
   );
   compileAllCharacterSkills(allCharacters, parsedSys.template);
 
-  // 无状态 activation：四个调用规则各持对应 kind 的 ChatPort + 档内 PromptsStore（每轮
-  // 激活读档内模板副本与占位符目录），单一 CharacterActivation
-  // 服务全部 NPC；技能生成是升级技能线的第四通道（同一角色视角的投影）。
-  // cast/lore/事件等注入内容由投影层（activationContexts.ts）逐调用从真相现算，
-  // 不在装配期固化（动态改名/lore 编辑下一次调用即生效）。
+  // 无状态 activation：五类调用规则各持对应 kind 的 ChatPort + 档内 PromptsStore（每轮
+  // 激活读档内模板副本与占位符目录），CharacterActivation 服务全部 NPC；
+  // 次级单位持独立 secondary ChatPort（未配置时回落 character）。
   const character = new CharacterActivation(ports.character, promptsStore);
+  const secondary = new CharacterActivation(ports.secondary, promptsStore);
   const gm = new GmActivation(ports.gm, promptsStore);
   const prose = new ProseActivation(ports.prose, promptsStore);
   const skill = new SkillActivation(ports.skill, promptsStore);
@@ -468,6 +477,7 @@ export function createGameSession(
   return new GameSession({
     runId,
     character,
+    secondary,
     gm,
     prose,
     skill,
@@ -495,7 +505,7 @@ export function createGameSession(
  * 不触发任何 LLM 调用（纯数据操作）。
  */
 export function resumeGameSession(
-  configs: Record<AgentKind, LLMConfig>,
+  configs: SessionAgentConfigs,
   runId: string,
   display?: Display,
   options?: SessionOptions,

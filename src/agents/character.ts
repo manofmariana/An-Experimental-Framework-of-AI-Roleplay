@@ -3,9 +3,9 @@ import { renderPrompt, type RenderHost } from "../compile/render.js";
 import { validateTemplate } from "../compile/template.js";
 import type { Display } from "../display.js";
 import type { ChatMessage, ChatPort } from "../llm/chatPort.js";
-import { PROMPT_MATRIX, type PromptsStore } from "../truth/promptsStore.js";
+import { PROMPT_MATRIX, type PromptTemplateId, type PromptsStore } from "../truth/promptsStore.js";
 import { DecisionPackageSchema, InitiativeSchema, LevelSchema, LocationSchema, type DecisionPackage, type PreviousSkillRound, type SkillOptionSummary } from "../types.js";
-import { TOOL_METHODS } from "../vars/systemChar.js";
+import { TOOL_METHODS, UNIT_TIERS } from "../vars/systemChar.js";
 import { extractJson } from "./json.js";
 import { runStructuredActivation } from "./structuredActivation.js";
 
@@ -30,7 +30,9 @@ export const CharacterManifestSchema = z.object({
   timer: z.number().int().finite().nonnegative().nullable(),
   group: z.number().default(0), initiative: InitiativeSchema.nullable().default(null),
   channel: z.number().nullable().default(null), acted: z.boolean().default(false),
-  level: LevelSchema,
+  unit_tier: z.enum(UNIT_TIERS).optional(),
+  unit_count: z.number().int().nonnegative().optional(),
+  level: LevelSchema.optional(),
   /** 叙事全知权重（0-19；恒定系统字段，不开放写通道） */
   omniscience: z.number().int().min(0).max(19).default(0),
   isPlayer: z.boolean(),
@@ -39,8 +41,8 @@ export const CharacterManifestSchema = z.object({
     cid: z.string().min(1),
     name: z.string().optional(),
     impression: z.string().optional(),
-  }).passthrough()),
-  initial_memories: z.array(z.string()),
+  }).passthrough()).optional(),
+  initial_memories: z.array(z.string()).optional(),
   /** 联系方式工具表（角色根 tools；缺省空表，装配后为必须有字段） */
   tools: z.array(CharacterToolSchema).default([]),
   /** 持续状态数组（缺省空表，支持 ref/active_when 与标准状态字段） */
@@ -49,6 +51,18 @@ export const CharacterManifestSchema = z.object({
   routes: z.record(z.string(), z.unknown()).optional(),
   /** 变量树初值（允许末端简写；形状校验在装配层按 character 模板 normalize 时做） */
   vars: z.record(z.string(), z.unknown()).default({}),
+}).superRefine((m, ctx) => {
+  if ((m.unit_tier ?? "primary") === "primary") {
+    if (m.level === undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["level"], message: "主角色必须提供 level" });
+    }
+    if (m.relations === undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["relations"], message: "主角色必须提供 relations" });
+    }
+    if (m.initial_memories === undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["initial_memories"], message: "主角色必须提供 initial_memories" });
+    }
+  }
 });
 export type CharacterManifest = z.infer<typeof CharacterManifestSchema>;
 
@@ -72,12 +86,16 @@ export class CharacterActivation {
     signal: AbortSignal,
     display?: Display,
     validate?: (pkg: DecisionPackage) => void,
+    templateId: PromptTemplateId = PROMPT_MATRIX.character.decision,
   ): Promise<{ raw: string; pkg: DecisionPackage }> {
     if (host.reader.kind !== "character") throw new Error("角色 activation 需要 character 读者投影");
     const catalog = this.prompts.placeholders();
-    const template = validateTemplate(this.prompts.template(PROMPT_MATRIX.character.decision), Object.keys(catalog));
+    const template = validateTemplate(this.prompts.template(templateId), Object.keys(catalog));
     const messages = renderPrompt(template, catalog, host);
-    const agentName = `character:${host.reader.cid}`;
+    const agentName =
+      templateId === PROMPT_MATRIX.secondary.decision
+        ? `secondary:${host.reader.cid}`
+        : `character:${host.reader.cid}`;
     return runStructuredActivation<DecisionPackage>({
       port: this.llm, agentName, seq: turn, messages, signal,
       ...(display !== undefined ? { display } : {}),

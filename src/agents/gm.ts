@@ -3,7 +3,17 @@ import { validateTemplate } from "../compile/template.js";
 import type { Display } from "../display.js";
 import type { ChatPort } from "../llm/chatPort.js";
 import { PROMPT_MATRIX, type PromptsStore } from "../truth/promptsStore.js";
-import { AdjudicationPackageSchema, IncidentPackageSchema, spanToMinutes, type AdjudicationPackage, type IncidentPackage, type TimeUnitsConfig } from "../types.js";
+import {
+  AdjudicationPackageSchema,
+  CharCreatePackageSchema,
+  IncidentPackageSchema,
+  spanToMinutes,
+  type AdjudicationPackage,
+  type CharCreatePackage,
+  type CharOpRequest,
+  type IncidentPackage,
+  type TimeUnitsConfig,
+} from "../types.js";
 import { validateTagListWrite, type TagWriteScope } from "../vars/tree.js";
 import { extractJson } from "./json.js";
 import { runStructuredActivation } from "./structuredActivation.js";
@@ -74,6 +84,43 @@ export class GmActivation {
       ...(display !== undefined ? { display } : {}),
       parse: (text) => IncidentPackageSchema.parse(extractJson(text)),
       failureLabel: "突发 GM 突发包解析失败",
+    });
+  }
+
+  /**
+   * 建角 GM：同一身份/全知视野，使用 gm.create_character 模板并附带本轮建角/晋升请求。
+   */
+  async createCharacter(
+    host: RenderHost,
+    request: CharOpRequest,
+    turn: number,
+    signal: AbortSignal,
+    display?: Display,
+    existingSummary?: string,
+    validate?: (pkg: CharCreatePackage) => void,
+  ): Promise<{ raw: string; pkg: CharCreatePackage }> {
+    const baseMessages = this.messagesFor(PROMPT_MATRIX.gm.create_character, host);
+    const lines = [
+      "# 建角请求",
+      JSON.stringify(request, null, 2),
+    ];
+    if (existingSummary !== undefined && existingSummary.length > 0) {
+      lines.push("", "# 目标现有状态（晋升基线）", existingSummary);
+    }
+    const messages = [...baseMessages, { role: "user" as const, content: lines.join("\n") }];
+    return runStructuredActivation<CharCreatePackage>({
+      port: this.llm,
+      agentName: this.agentName,
+      seq: turn,
+      messages,
+      signal,
+      ...(display !== undefined ? { display } : {}),
+      parse: (text) => {
+        const pkg = CharCreatePackageSchema.parse(extractJson(text));
+        validate?.(pkg);
+        return pkg;
+      },
+      failureLabel: "GM 建角包解析失败",
     });
   }
 }

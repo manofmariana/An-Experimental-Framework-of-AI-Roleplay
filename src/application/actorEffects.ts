@@ -496,11 +496,27 @@ function applyConfirm(
  * 或邀请应答效应 → action 标记结算 → 其它标记执行。返回 StepChanges.effects 段 + 动作摘要。
  */
 export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext): StepEffects {
-  if (draft.characters.get(ctx.cid).alive === false) {
+  const actorState = draft.characters.get(ctx.cid);
+  if (actorState.alive === false) {
     throw new Error(`角色 @${ctx.cid} 已死亡，不能执行行动决策`);
   }
   if (isActorActionBlockedByStatus(draft.characters.tree(ctx.cid), draft.world.world)) {
     throw new Error(`角色当前处于行动封锁状态，无法主动行动（@${ctx.cid}）`);
+  }
+  if (actorState.unit_tier === "secondary") {
+    if (ctx.pkg.relations?.length) {
+      throw new Error(`次级单位 @${ctx.cid} 不支持关系更新（relations）`);
+    }
+    for (const marker of ctx.pkg.markers ?? []) {
+      if (
+        marker.type === "contact" ||
+        marker.type === "upgrade" ||
+        marker.type === "leave" ||
+        marker.type === "wake"
+      ) {
+        throw new Error(`次级单位 @${ctx.cid} 不支持 ${marker.type} 标记`);
+      }
+    }
   }
   // 返回侧硬校验先于任何工作集写入与变量变更：玩家输入/NPC 决策/编辑重放同一道闸。
   // 能力通道门控 + 动态最低内容由同一份视图判定；动作标记另做可用性预检

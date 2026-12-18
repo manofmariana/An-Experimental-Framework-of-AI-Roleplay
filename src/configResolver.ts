@@ -82,7 +82,11 @@ export function resolveEffectiveAgentConfigs(
   for (const kind of AGENT_KINDS) {
     const presetId =
       settings.agentPresets?.[kind] ??
-      (kind === "skill" ? settings.agentPresets?.gm : undefined);
+      (kind === "skill"
+        ? settings.agentPresets?.gm
+        : kind === "secondary"
+          ? settings.agentPresets?.character
+          : undefined);
     if (presetId === undefined) return null;
     const preset = presets.find((p) => p.id === presetId);
     if (preset === undefined) return null;
@@ -204,12 +208,12 @@ export function mapLegacyConfig(file: FileConfigPayload): LegacyMigration {
     },
   ];
 
-  // ③ agents.* 覆盖块 → 按旧回落规则物化完整有效配置 → migrated-{kind}（skill 无覆盖块 = 绑 default）
+  // ③ agents.* 覆盖块 → 按旧回落规则物化完整有效配置 → migrated-{kind}（secondary 无覆盖块 = 省略键保持四键兼容）
   const agentPresets: AgentPresetBindings = {};
   for (const kind of AGENT_KINDS) {
     const override = file.agents?.[kind];
     if (override === undefined || Object.keys(override).length === 0) {
-      agentPresets[kind] = MIGRATED_DEFAULT_PRESET_ID;
+      if (kind !== "secondary") agentPresets[kind] = MIGRATED_DEFAULT_PRESET_ID;
       continue;
     }
     // 仅覆盖块自带 api_key 时显式绑 secretId（旧语义 override key 连 env 都压过）；

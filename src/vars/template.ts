@@ -218,6 +218,8 @@ export interface TerminalDecl {
   routing?: readonly ValueRouteRule[] | undefined;
   /** 必须有（缺失 = 装配/续档/直编拒绝）；缺省 = 可缺。 */
   required?: boolean | undefined;
+  /** 次级单位启用（缺失与否及必须有语义面向次级单位生效）。 */
+  secondary?: boolean | undefined;
   /** 值可为 null（null = 无值，不是末端缺失；声明只对系统分支的可空字段开放）。 */
   nullable?: true;
   /** 系统只读元数据（仅系统声明分支的调度字段为 true；值走专用通道，不开放变量写）。 */
@@ -233,6 +235,8 @@ export interface ContainerDecl {
   activeWhen?: string | undefined;
   /** 必须有（空容器合法）。 */
   required?: boolean | undefined;
+  /** 次级单位启用。 */
+  secondary?: boolean | undefined;
   /** 只读求值投影节点（同 TerminalDecl.projectionOnly）。 */
   projectionOnly?: boolean | undefined;
 }
@@ -286,6 +290,8 @@ export interface ArrayDecl {
   activeWhen?: string | undefined;
   /** 必须有（空数组合法）。 */
   required?: boolean | undefined;
+  /** 次级单位启用。 */
+  secondary?: boolean | undefined;
   /** 只读求值投影节点（同 TerminalDecl.projectionOnly）。 */
   projectionOnly?: boolean | undefined;
 }
@@ -318,11 +324,18 @@ export interface MapDecl {
   activeWhen?: string | undefined;
   /** 必须有（空对象合法）。 */
   required?: boolean | undefined;
+  /** 次级单位启用。 */
+  secondary?: boolean | undefined;
   /** 只读求值投影节点（同 TerminalDecl.projectionOnly）。 */
   projectionOnly?: boolean | undefined;
 }
 
 export type DeclNode = TerminalDecl | ContainerDecl | ArrayDecl | MapDecl;
+
+/** 集群衰减配置（次级单位按人数缩放战斗效能；缺省 = 恒返回 1）。 */
+export type SwarmScaleConfig =
+  | { kind: "table"; values: number[]; overflow?: "clamp" | "linear" | undefined }
+  | { kind: "formula"; expr: string; compiled?: CompiledFormula | undefined };
 
 /** 编译后的变量模板。 */
 export interface VarsTemplate {
@@ -339,6 +352,8 @@ export interface VarsTemplate {
   readonly timeUnits: TimeUnitsConfig;
   /** 感知层层数 P（1..5，缺省 1）：1..P 为感知层，普通认知层从 P+1 起步。 */
   readonly perceptionLevels: number;
+  /** 集群衰减配置（缺省 = undefined，即恒返回 1）。 */
+  readonly swarmScale?: SwarmScaleConfig | undefined;
   /** 分类数组注册表：分类名（= 数组键名）→ 注册项；world 与 character 各自独立解析。 */
   readonly categories: {
     readonly world: ReadonlyMap<string, CategoryArrayEntry>;
@@ -476,11 +491,18 @@ type RawNode =
       formula?: RawFormula | undefined;
       routing?: RawValueRouteRule[] | undefined;
       required?: true | undefined;
+      secondary?: true | undefined;
     }
-  | { children: Record<string, RawNode>; required?: true | undefined; active_when?: string | undefined }
+  | {
+      children: Record<string, RawNode>;
+      required?: true | undefined;
+      secondary?: true | undefined;
+      active_when?: string | undefined;
+    }
   | {
       array: RawElement;
       required?: true | undefined;
+      secondary?: true | undefined;
       /** 字面量 true：数组名注册为分类（false/字符串一律拒绝）。 */
       category?: true | undefined;
       maxItems?: number | undefined;
@@ -490,6 +512,7 @@ type RawNode =
   | {
       map: RawMapElement;
       required?: true | undefined;
+      secondary?: true | undefined;
       active_when?: string | undefined;
     };
 
@@ -560,6 +583,23 @@ export const RawFormulaSchema: z.ZodType<RawFormula> = z.union([
 ]);
 
 const RequiredFlagSchema = z.literal(true).optional();
+const SecondaryFlagSchema = z.literal(true).optional();
+
+export const RawSwarmScaleSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("table"),
+      values: z.array(z.number().finite().nonnegative()).min(1),
+      overflow: z.enum(["clamp", "linear"]).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("formula"),
+      expr: z.string().min(1),
+    })
+    .strict(),
+]);
 
 /** 数组/映射元素声明 schema（引用类型别名或内联对象结构）。 */
 const RawElementSchema = z.union([
@@ -584,12 +624,14 @@ const NodeSchema: z.ZodType<RawNode> = z.lazy(() =>
         formula: RawFormulaSchema.optional(),
         routing: z.array(RawValueRouteRuleSchema).optional(),
         required: RequiredFlagSchema,
+        secondary: SecondaryFlagSchema,
       })
       .strict(),
     z
       .object({
         children: z.record(z.string(), NodeSchema),
         required: RequiredFlagSchema,
+        secondary: SecondaryFlagSchema,
         active_when: z.string().min(1).optional(),
       })
       .strict(),
@@ -597,6 +639,7 @@ const NodeSchema: z.ZodType<RawNode> = z.lazy(() =>
       .object({
         array: RawElementSchema,
         required: RequiredFlagSchema,
+        secondary: SecondaryFlagSchema,
         category: z.literal(true).optional(),
         maxItems: z.number().int().positive().optional(),
         overflow: z.enum(ARRAY_OVERFLOW_POLICIES).optional(),
@@ -607,6 +650,7 @@ const NodeSchema: z.ZodType<RawNode> = z.lazy(() =>
       .object({
         map: RawMapElementSchema,
         required: RequiredFlagSchema,
+        secondary: SecondaryFlagSchema,
         active_when: z.string().min(1).optional(),
       })
       .strict(),
@@ -621,8 +665,11 @@ const TemplateRootSchema = z
     timeUnits: TimeUnitsPatchSchema.optional(),
     /** 感知层层数（1..5）：1..P 为感知层，普通认知层从 P+1 起步；缺省 1。 */
     perceptionLevels: z.number().int().min(1).max(5).optional(),
+    swarm_scale: RawSwarmScaleSchema.optional(),
   })
   .strict();
+
+export const RawVarsTemplateSchema = TemplateRootSchema;
 
 /**
  * 容器子键保留名：value/formula 消除实例简写二义性；tags/detags 是内容侧隐藏挂载槽；
@@ -1330,6 +1377,7 @@ function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, scopePath = ""
       ...(raw.map.keys !== undefined ? { keys: validateMapKeys(raw.map.keys, path) } : {}),
     };
     if (raw.required === true) node.required = true;
+    if (raw.secondary === true) node.secondary = true;
     if (raw.active_when !== undefined) {
       node.activeWhen = assertValidActiveWhen(raw.active_when, path || "<根>");
     }
@@ -1360,6 +1408,7 @@ function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, scopePath = ""
       node = { kind: "array", element };
     }
     if (raw.required === true) node.required = true;
+    if (raw.secondary === true) node.secondary = true;
     if (raw.maxItems !== undefined) node.maxItems = raw.maxItems;
     if (raw.overflow !== undefined) node.overflow = raw.overflow;
     if (raw.active_when !== undefined) {
@@ -1402,6 +1451,7 @@ function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, scopePath = ""
     }
     const node: ContainerDecl = { kind: "container", children };
     if (raw.required === true) node.required = true;
+    if (raw.secondary === true) node.secondary = true;
     if (raw.active_when !== undefined) {
       node.activeWhen = assertValidActiveWhen(raw.active_when, path || "<根>");
     }
@@ -1409,6 +1459,7 @@ function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, scopePath = ""
   }
   const decl: TerminalDecl = { kind: "terminal", valueType: raw.valueType };
   if (raw.required === true) decl.required = true;
+  if (raw.secondary === true) decl.secondary = true;
   if (raw.formula !== undefined) {
     ctx.pendingFormulas.push({ decl, spec: raw.formula, path });
   }
@@ -1686,6 +1737,7 @@ function mergeSystemNode(
     };
     if (sysNode.projectionOnly === true || authorNode.projectionOnly === true) merged.projectionOnly = true;
     if (sysNode.required === true || authorNode.required === true) merged.required = true;
+    if (sysNode.secondary === true || authorNode.secondary === true) merged.secondary = true;
     const activeWhen = authorNode.activeWhen ?? sysNode.activeWhen;
     if (activeWhen !== undefined) merged.activeWhen = activeWhen;
     return merged;
@@ -1723,6 +1775,7 @@ function mergeSystemNode(
     if (activeWhen !== undefined) merged.activeWhen = activeWhen;
     if (sysNode.projectionOnly === true || authorNode.projectionOnly === true) merged.projectionOnly = true;
     if (sysNode.required === true || authorNode.required === true) merged.required = true;
+    if (sysNode.secondary === true || authorNode.secondary === true) merged.secondary = true;
     return merged;
   }
   if (sysNode.kind === "map") {
@@ -1756,6 +1809,7 @@ function mergeSystemNode(
       ...(activeWhen !== undefined ? { activeWhen } : {}),
       ...(sysNode.projectionOnly === true || authorNode.projectionOnly === true ? { projectionOnly: true } : {}),
       ...(sysNode.required === true || authorNode.required === true ? { required: true } : {}),
+      ...(sysNode.secondary === true || authorNode.secondary === true ? { secondary: true } : {}),
     };
     return merged;
   }
@@ -2075,6 +2129,27 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
   const characterCategories = new Map<string, CategoryArrayEntry>();
   collectCategoryArrays(character, "", characterCategories, "character");
 
+  let swarmScale: SwarmScaleConfig | undefined;
+  if (parsed.swarm_scale !== undefined) {
+    if (parsed.swarm_scale.kind === "formula") {
+      const compiled = compileFormula(parsed.swarm_scale.expr);
+      if (compiled.hasDice) {
+        throw new Error(`swarm_scale 公式不得含骰子表达式（${parsed.swarm_scale.expr}）`);
+      }
+      const extraVars = compiled.variables.filter((v) => v !== "count");
+      if (extraVars.length > 0) {
+        throw new Error(`swarm_scale 公式仅允许引用变量 count（实为 ${extraVars.join(", ")}）`);
+      }
+      swarmScale = { kind: "formula", expr: parsed.swarm_scale.expr, compiled };
+    } else {
+      swarmScale = {
+        kind: "table",
+        values: [...parsed.swarm_scale.values],
+        ...(parsed.swarm_scale.overflow !== undefined ? { overflow: parsed.swarm_scale.overflow } : {}),
+      };
+    }
+  }
+
   return {
     world,
     character,
@@ -2084,8 +2159,35 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
     routeSlots: { world: worldRouteSlots, character: characterRouteSlots },
     timeUnits: resolveTimeUnits(parsed.timeUnits as Partial<TimeUnitsConfig> | undefined),
     perceptionLevels: parsed.perceptionLevels ?? 1,
+    ...(swarmScale !== undefined ? { swarmScale } : {}),
     resolve: (root, dottedPath) => resolveDeclPath(root === "world" ? world : character, dottedPath),
   };
+}
+
+/** 计算集群效能倍率（缺省配置恒为 1；count <= 0 返回 0；线性外推下限 0）。 */
+export function computeSwarmMultiplier(count: number, scale?: SwarmScaleConfig): number {
+  if (scale === undefined) return 1;
+  if (!Number.isFinite(count) || count <= 0) return 0;
+  if (scale.kind === "table") {
+    const idx = Math.floor(count);
+    if (idx <= 0) return 0;
+    if (idx <= scale.values.length) return scale.values[idx - 1]!;
+    const overflow = scale.overflow ?? "clamp";
+    const last = scale.values[scale.values.length - 1]!;
+    if (overflow === "clamp") return last;
+    const step = scale.values.length >= 2 ? last - scale.values[scale.values.length - 2]! : 0;
+    return Math.max(0, last + (idx - scale.values.length) * step);
+  }
+  const compiled = scale.compiled ?? compileFormula(scale.expr);
+  if (compiled.hasDice) {
+    throw new Error(`swarm_scale 公式不得含骰子表达式（${scale.expr}）`);
+  }
+  const extraVars = compiled.variables.filter((v) => v !== "count");
+  if (extraVars.length > 0) {
+    throw new Error(`swarm_scale 公式仅允许引用变量 count（实为 ${extraVars.join(", ")}）`);
+  }
+  const raw = compiled.evaluate({ count });
+  return Number.isFinite(raw) ? Math.max(0, raw) : 0;
 }
 
 // ---------------------------------------------------------------------------

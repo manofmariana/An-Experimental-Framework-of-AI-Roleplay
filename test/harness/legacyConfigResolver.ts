@@ -30,7 +30,10 @@ export function resolveAgentConfigs(
 
   const out = {} as Record<AgentKind, LLMConfig>;
   for (const kind of AGENT_KINDS) {
-    const override = file.agents?.[kind] ?? {};
+    const override =
+      file.agents?.[kind] ??
+      (kind === "secondary" ? file.agents?.character : undefined) ??
+      {};
     const reasoningEffort = override.reasoning_effort ?? file.reasoning_effort;
     const config: LLMConfig = {
       apiKey: override.api_key ?? topKey,

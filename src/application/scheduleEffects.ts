@@ -243,9 +243,15 @@ function clearChannelVars(truth: TruthStores, cid: string): VarChange[] {
  */
 export function reconcileDeadCharacters(truth: TruthStores): VarChange[] {
   const cids = Object.keys(truth.characters.all()).sort();
-  const deadCids = cids.filter((cid) => truth.characters.get(cid).alive === false);
-  if (deadCids.length === 0) return [];
   const changes: VarChange[] = [];
+  for (const cid of cids) {
+    const state = truth.characters.get(cid);
+    if (state.unit_tier === "secondary" && state.unit_count <= 0 && state.alive !== false) {
+      changes.push(...truth.characters.setVars(cid, { alive: false }));
+    }
+  }
+  const deadCids = cids.filter((cid) => truth.characters.get(cid).alive === false);
+  if (deadCids.length === 0) return changes;
   for (const cid of deadCids) {
     const state = truth.characters.get(cid);
     if (state.channel !== null) {

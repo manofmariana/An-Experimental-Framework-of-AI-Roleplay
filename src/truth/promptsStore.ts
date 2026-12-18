@@ -24,19 +24,25 @@ import { PromptTemplateSchema, type PromptTemplate } from "../compile/template.j
  */
 export const PROMPT_MATRIX = {
   character: { decision: "character.decision", upgrade: "character.upgrade" },
+  secondary: { decision: "secondary.decision" },
   skill: { generate: "skill.generate" },
-  gm: { adjudication: "gm.adjudication", incident: "gm.incident" },
+  gm: {
+    adjudication: "gm.adjudication",
+    incident: "gm.incident",
+    create_character: "gm.create_character",
+  },
   prose: { render: "prose.render" },
 } as const;
 
-/** 矩阵派生的模板键封闭集（顺序稳定：character.decision / character.upgrade / skill.generate /
- *  gm.adjudication / gm.incident / prose.render）。 */
+/** 矩阵派生的模板键封闭集。 */
 export const PROMPT_TEMPLATE_IDS = [
   PROMPT_MATRIX.character.decision,
   PROMPT_MATRIX.character.upgrade,
+  PROMPT_MATRIX.secondary.decision,
   PROMPT_MATRIX.skill.generate,
   PROMPT_MATRIX.gm.adjudication,
   PROMPT_MATRIX.gm.incident,
+  PROMPT_MATRIX.gm.create_character,
   PROMPT_MATRIX.prose.render,
 ] as const;
 export type PromptTemplateId = (typeof PROMPT_TEMPLATE_IDS)[number];
@@ -56,9 +62,11 @@ export const PromptsFileSchema = z
       .object({
         "character.decision": PromptTemplateSchema,
         "character.upgrade": PromptTemplateSchema,
+        "secondary.decision": PromptTemplateSchema,
         "skill.generate": PromptTemplateSchema,
         "gm.adjudication": PromptTemplateSchema,
         "gm.incident": PromptTemplateSchema,
+        "gm.create_character": PromptTemplateSchema,
         "prose.render": PromptTemplateSchema,
       })
       .strict()

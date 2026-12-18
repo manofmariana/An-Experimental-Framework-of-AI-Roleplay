@@ -568,15 +568,18 @@ describe("prompts 域", () => {
     assert.deepEqual(listed.templates.map((tpl) => tpl.id), [
       "character.decision",
       "character.upgrade",
+      "secondary.decision",
       "skill.generate",
       "gm.adjudication",
       "gm.incident",
+      "gm.create_character",
       "prose.render",
     ]);
     assert.deepEqual(listed.matrix, {
       character: ["decision", "upgrade"],
+      secondary: ["decision"],
       skill: ["generate"],
-      gm: ["adjudication", "incident"],
+      gm: ["adjudication", "incident", "create_character"],
       prose: ["render"],
     });
     // 不存在的包 → 404 WORLD_SET_NOT_FOUND
@@ -600,9 +603,11 @@ describe("prompts 域", () => {
     assert.deepEqual(before.map((tpl) => tpl.id), [
       "character.decision",
       "character.upgrade",
+      "secondary.decision",
       "skill.generate",
       "gm.adjudication",
       "gm.incident",
+      "gm.create_character",
       "prose.render",
     ]);
     const revisionBefore = h.coordinator.currentRevision;

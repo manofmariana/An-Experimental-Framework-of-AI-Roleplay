@@ -447,6 +447,91 @@ export const AdjudicationEventSchema = z.object({
 export type AdjudicationEvent = z.infer<typeof AdjudicationEventSchema>;
 
 /**
+ * GM 裁决包内嵌建角/晋升指令（create_secondary / create_primary / promote）。
+ * 由 GM 裁决包输出，经 gm.create_character 与 charCreateEffects 确定性落盘。
+ */
+export const CharOpRequestSchema = z.discriminatedUnion("op", [
+  z
+    .object({
+      op: z.literal("create_secondary"),
+      name: z.string().min(1),
+      location: z.string().min(1),
+      unit_count: z.number().int().nonnegative().optional(),
+      brief: z.string().optional(),
+      group: z.number().optional(),
+      reaction: z.number().optional(),
+      timer: z.number().int().nonnegative().nullable().optional(),
+      vars: z.record(z.string(), z.unknown()).optional(),
+      cid: z.string().regex(/^C(?:0|[1-9]\d*)$/).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("create_primary"),
+      name: z.string().min(1),
+      location: z.string().min(1),
+      brief: z.string().optional(),
+      group: z.number().optional(),
+      reaction: z.number().optional(),
+      timer: z.number().int().nonnegative().nullable().optional(),
+      level: LevelSchema.optional(),
+      vars: z.record(z.string(), z.unknown()).optional(),
+      cid: z.string().regex(/^C(?:0|[1-9]\d*)$/).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("promote"),
+      cid: z.string().regex(CID_PATTERN),
+      name: z.string().min(1).optional(),
+      brief: z.string().optional(),
+      vars: z.record(z.string(), z.unknown()).optional(),
+    })
+    .strict(),
+]);
+export type CharOpRequest = z.infer<typeof CharOpRequestSchema>;
+
+/** 建角 GM（gm.create_character）结构化输出包：补全角色资料/数值/关系/工具/变量。 */
+export const CharCreatePackageSchema = z
+  .object({
+    name: z.string().min(1),
+    gender: z.string().optional(),
+    age: z.string().optional(),
+    personality: z.string().optional(),
+    reaction: z.number().optional(),
+    location: z.union([z.string().min(1), LocationSchema]).optional(),
+    unit_count: z.number().int().nonnegative().optional(),
+    level: LevelSchema.optional(),
+    omniscience: z.number().int().min(0).max(19).optional(),
+    relations: z
+      .array(
+        z
+          .object({
+            cid: z.string().min(1),
+            name: z.string().optional(),
+            impression: z.string().optional(),
+          })
+          .passthrough(),
+      )
+      .optional(),
+    initial_memories: z.array(z.string()).optional(),
+    tools: z
+      .array(
+        z
+          .object({
+            name: z.string().min(1),
+            methods: z.array(z.enum(["A", "V"])).min(1),
+            list: z.array(z.string().min(1)),
+          })
+          .passthrough(),
+      )
+      .optional(),
+    vars: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
+export type CharCreatePackage = z.infer<typeof CharCreatePackageSchema>;
+
+/**
  * 裁决包：先写事件、后定 durations（地点经普通 deltas 写，不再有专用字段）。
  */
 export const AdjudicationPackageSchema = z.object({
@@ -458,6 +543,8 @@ export const AdjudicationPackageSchema = z.object({
   deltas: z.array(StateDeltaSchema),
   /** 直接调用的确定性动作（在 deltas 之后结算，不消耗角色行动槽） */
   actions: z.array(GmActionCallSchema).optional(),
+  /** 建角 / 晋升请求列表（在动作结算后经 gm.create_character 与确定性落盘执行） */
+  char_ops: z.array(CharOpRequestSchema).optional(),
   /** 各角色时长（相对偏移；程序 到期时刻 = 世界时钟 + spanToMinutes(span)；须覆盖本轮全部行动者） */
   durations: z.array(z.object({ cid: z.string(), span: SpanSchema })),
 });

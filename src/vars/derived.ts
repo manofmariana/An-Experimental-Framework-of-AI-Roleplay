@@ -161,8 +161,9 @@ function requireInstanceValue(instanceRoot: InstanceNode, path: string, what: st
   return value;
 }
 
-/** union sys 项 → 并入池的 TAG 名列表（channel null / 条件为假 = 空集）。 */
+/** union sys 项 → 并入池的 TAG 名列表（channel null / 条件为假 = 空集；次级单位缺省重型字段视为空集）。 */
 function sysTermItems(instanceRoot: InstanceNode, sys: UnionTermDecl & { kind: "sys" }): string[] {
+  const isSecondary = instanceTerminalValue(instanceRoot, "unit_tier") === "secondary";
   switch (sys.sys) {
     case "cid": {
       const value = requireInstanceValue(instanceRoot, "cid", sys.sys);
@@ -175,21 +176,31 @@ function sysTermItems(instanceRoot: InstanceNode, sys: UnionTermDecl & { kind: "
       return [value];
     }
     case "channel": {
-      const value = requireInstanceValue(instanceRoot, "channel", sys.sys);
-      if (value === null) return [];
+      const value = isSecondary
+        ? instanceTerminalValue(instanceRoot, "channel")
+        : requireInstanceValue(instanceRoot, "channel", sys.sys);
+      if (value === undefined || value === null) return [];
       if (typeof value !== "number") throw new Error(`union sys 项 "channel" 的投影实例值必须是 number 或 null`);
       return [String(value)];
     }
     case "upgradable": {
-      const current = requireInstanceValue(instanceRoot, "level.current", sys.sys);
-      const upgraded = requireInstanceValue(instanceRoot, "level.upgraded", sys.sys);
+      const current = isSecondary
+        ? instanceTerminalValue(instanceRoot, "level.current")
+        : requireInstanceValue(instanceRoot, "level.current", sys.sys);
+      const upgraded = isSecondary
+        ? instanceTerminalValue(instanceRoot, "level.upgraded")
+        : requireInstanceValue(instanceRoot, "level.upgraded", sys.sys);
+      if (isSecondary && (current === undefined || upgraded === undefined)) return [];
       if (typeof current !== "number" || typeof upgraded !== "number") {
         throw new Error(`union sys 项 "upgradable" 需要投影实例的 level.current / level.upgraded 数值`);
       }
       return current > upgraded ? [UPGRADE_TAG] : [];
     }
     case "has_bonus": {
-      const bonus = requireInstanceValue(instanceRoot, "bonus", sys.sys);
+      const bonus = isSecondary
+        ? instanceTerminalValue(instanceRoot, "bonus")
+        : requireInstanceValue(instanceRoot, "bonus", sys.sys);
+      if (isSecondary && bonus === undefined) return [];
       if (typeof bonus !== "number") throw new Error(`union sys 项 "has_bonus" 需要投影实例的 bonus 数值`);
       return bonus > 0 ? [BONUS_TAG] : [];
     }
