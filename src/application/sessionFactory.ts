@@ -182,7 +182,7 @@ function loadInitialWorldTree(worldDir: string, template: ParsedSys["template"])
   return normalized;
 }
 
-/** world.json 补齐系统分支（time / directives / incident 缺项时以代码缺省补全；作者分叉保留）。 */
+/** world.json 补齐系统分支（time / directives / incident / routes 缺项时以代码缺省补全；作者分叉保留）。 */
 function withDefaultWorldSystem(raw: Record<string, unknown>): Record<string, unknown> {
   const defaults = defaultWorldSystemInstance();
   const out: Record<string, unknown> = { ...raw };
@@ -196,6 +196,9 @@ function withDefaultWorldSystem(raw: Record<string, unknown>): Record<string, un
     if (typeof existing === "object" && existing !== null && !Array.isArray(existing)) {
       out[key] = { ...defBranch, ...(existing as Record<string, unknown>) };
     }
+  }
+  if (raw["routes"] === undefined) {
+    out["routes"] = {};
   }
   return out;
 }

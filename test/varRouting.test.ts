@@ -1,19 +1,26 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { CharacterManifestSchema } from "../src/agents/character.js";
 import { CharactersStore, type CharacterTree } from "../src/truth/charactersStore.js";
 import type { VarChange } from "../src/truth/varChanges.js";
 import { applyVarDeltas, writeVars, type VarWriteDeps, type VarWriteStores } from "../src/truth/varWrite.js";
 import { WorldStore } from "../src/truth/worldStore.js";
 import {
+  collectMapValueRoutes,
+  collectSlotValueRoutes,
+  expandValueRouteRule,
   normalizeValueRouteRule,
   planRoutedNumericWrites,
+  resolveRouteScopePath,
   validateRoutingGraph,
   validateValueRouteRule,
   type ValueRouteRule,
 } from "../src/vars/routing.js";
+import { collectStatusAbsRoutes } from "../src/vars/statusEffects.js";
 import { defaultWorldSystemInstance } from "../src/vars/systemWorld.js";
 import { parseVarsTemplate, type TerminalDecl, type VarsTemplate } from "../src/vars/template.js";
 import { readTerminal } from "../src/vars/tree.js";
+import { buildManifest } from "./builders/index.js";
 
 // ---------------------------------------------------------------------------
 // 测试基建（严格零 IO）
@@ -48,6 +55,7 @@ function makeStores(
     normalizedChars[cid] = {
       attachtags: { value: [], tags: [] },
       has_tag: { value: [], tags: [] },
+      routes: {},
       ...tree,
     } as CharacterTree;
   }
@@ -805,5 +813,478 @@ describe("writeVars / applyVarDeltas 数值路由集成", () => {
       /从动末端拒写/,
     );
     assert.equal(readTerminal(characters.tree("C2"), INTEGRATED_TPL.character, "hp"), 100);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 四、生长式通用/私有/槽位/跨角色数值流路由与字典维护
+// ---------------------------------------------------------------------------
+
+describe("生长式数值流路由（绝对路径展开 / world.routes / character.routes / routeSlots / statuses / 跨角色）", () => {
+  it("resolveRouteScopePath 与 expandValueRouteRule 按作用域正确展开相对/source.*/绝对路径", () => {
+    assert.equal(resolveRouteScopePath("hp", { kind: "world_slot" }), "world.hp");
+    assert.equal(resolveRouteScopePath("hp", { kind: "character_private", ownerCid: "C1" }), "characters.C1.hp");
+    assert.equal(resolveRouteScopePath("hp", { kind: "world_universal", writtenCid: "C2" }), "characters.C2.hp");
+    assert.equal(resolveRouteScopePath("hp", { kind: "world_universal" }), undefined);
+    assert.equal(
+      resolveRouteScopePath("source.hp", { kind: "character_status", ownerCid: "C1", sourceCid: "@C0" }),
+      "characters.C0.hp",
+    );
+    assert.equal(
+      resolveRouteScopePath("source.hp", { kind: "character_status", ownerCid: "C1", sourceCid: null }),
+      undefined,
+    );
+    assert.equal(resolveRouteScopePath("world.threat", { kind: "character_private", ownerCid: "C1" }), "world.threat");
+    assert.equal(resolveRouteScopePath("events.0", { kind: "world_slot" }), undefined);
+    assert.equal(resolveRouteScopePath("items[*].hp", { kind: "character_private", ownerCid: "C1" }), undefined);
+
+    const expanded = expandValueRouteRule(
+      {
+        source: "hp",
+        mode: "intercept",
+        direction: "decrease",
+        target: "source.shield",
+        threshold: "source.min_shield",
+        ratio: 0.5,
+        priority: 3,
+      },
+      { kind: "character_status", ownerCid: "C1", sourceCid: "@C0" },
+      "test",
+      "status",
+    );
+    assert.deepEqual(expanded, {
+      source: "characters.C1.hp",
+      rule: {
+        mode: "intercept",
+        direction: "decrease",
+        target: "characters.C0.shield",
+        threshold: "characters.C0.min_shield",
+        ratio: 0.5,
+        priority: 3,
+        origin: "status",
+      },
+    });
+  });
+
+  it("同 priority 下按 origin 确定性排序：status -> private -> universal -> static", () => {
+    const writes = planRoutedNumericWrites({
+      sourcePath: "characters.C1.hp",
+      delta: -25,
+      readNumber: (path) => {
+        const vals: Record<string, number> = {
+          "characters.C1.hp": 100,
+          "characters.C1.s_buf": 10,
+          "characters.C1.p_buf": 10,
+          "characters.C1.u_buf": 10,
+          "characters.C1.d_buf": 10,
+        };
+        return vals[path];
+      },
+      rulesFor: (path) =>
+        path === "characters.C1.hp"
+          ? [
+              { mode: "intercept", direction: "decrease", target: "characters.C1.d_buf", threshold: 0, ratio: 1, priority: 0, origin: "static" },
+              { mode: "intercept", direction: "decrease", target: "characters.C1.u_buf", threshold: 0, ratio: 1, priority: 0, origin: "universal" },
+              { mode: "intercept", direction: "decrease", target: "characters.C1.p_buf", threshold: 0, ratio: 1, priority: 0, origin: "private" },
+              { mode: "intercept", direction: "decrease", target: "characters.C1.s_buf", threshold: 0, ratio: 1, priority: 0, origin: "status" },
+            ]
+          : [],
+    });
+    assert.deepEqual(
+      writes.map((w) => [w.path, w.after]),
+      [
+        ["characters.C1.s_buf", 0],
+        ["characters.C1.p_buf", 0],
+        ["characters.C1.u_buf", 5],
+      ],
+    );
+  });
+
+  it("模板解析收集作者 value_route 槽位并排除顶层系统 routes/statuses", () => {
+    const tpl = makeTemplate({
+      world: {
+        children: {
+          threat: "number",
+          auras: {
+            array: {
+              children: {
+                active: "boolean",
+                routes: { map: { type: "value_route" } },
+              },
+            },
+          },
+          world_routes: { map: { type: "value_route" } },
+        },
+      },
+      character: {
+        children: {
+          ...BASE_CHAR_HEADER,
+          hp: "number",
+          shield: "number",
+          equipments: {
+            map: {
+              children: {
+                equipped: "boolean",
+                routes: { array: { type: "value_route" } },
+              },
+            },
+          },
+        },
+      },
+    });
+    assert.deepEqual(tpl.routeSlots.world, ["auras[*].routes", "world_routes"]);
+    assert.deepEqual(tpl.routeSlots.character, ["equipments[*].routes"]);
+    assert.ok(tpl.types["value_route"] !== undefined);
+  });
+
+  it("world.routes 通用路由（含 evalOwnerRoot active_when）、character.routes（含 ref）、author routeSlots 与开放键删除", () => {
+    const tpl = makeTemplate({
+      world: {
+        children: {
+          threat: "number",
+          route_presets: {
+            map: { type: "value_route" },
+          },
+          world_slots: {
+            map: { type: "value_route" },
+          },
+        },
+      },
+      character: {
+        children: {
+          ...BASE_CHAR_HEADER,
+          hp: "number",
+          shield: "number",
+          barrier: "number",
+          rage: "number",
+          rage_double: { valueType: "number", formula: { expr: "rage * 2", binds: { rage: "rage" } } },
+          equipments: {
+            map: {
+              children: {
+                equipped: "boolean",
+                routes: { map: { type: "value_route" } },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const { stores, world, characters, deps } = makeStores(
+      tpl,
+      {
+        threat: { value: 0, tags: [] },
+        route_presets: {
+          rage_convert: {
+            source: { value: "hp", tags: [] },
+            mode: { value: "overflow", tags: [] },
+            direction: { value: "decrease", tags: [] },
+            target: { value: "rage", tags: [] },
+            threshold: { value: "20", tags: [] },
+            ratio: { value: -1, tags: [] },
+            priority: { value: 1, tags: [] },
+          },
+        },
+        world_slots: {
+          threat_up: {
+            source: { value: "threat", tags: [] },
+            mode: { value: "overflow", tags: [] },
+            direction: { value: "increase", tags: [] },
+            target: { value: "characters.C1.rage", tags: [] },
+            threshold: { value: "10", tags: [] },
+          },
+        },
+        routes: {
+          universal_shield: {
+            source: { value: "hp", tags: [] },
+            mode: { value: "intercept", tags: [] },
+            direction: { value: "decrease", tags: [] },
+            target: { value: "shield", tags: [] },
+            threshold: { value: "0", tags: [] },
+            priority: { value: 10, tags: [] },
+            active_when: "shield > 0",
+          },
+        },
+      },
+      {
+        C1: {
+          hp: { value: 50, tags: [] },
+          shield: { value: 15, tags: [] },
+          barrier: { value: 10, tags: [] },
+          rage: { value: 0, tags: [] },
+          rage_double: { value: 0, tags: [] },
+          routes: {
+            preset_rage: {
+              ref: "world.route_presets.rage_convert",
+            },
+          },
+          equipments: {
+            armor: {
+              equipped: { value: true, tags: [] },
+              active_when: "self.equipped == true",
+              routes: {
+                armor_block: {
+                  source: { value: "hp", tags: [] },
+                  mode: { value: "intercept", tags: [] },
+                  direction: { value: "decrease", tags: [] },
+                  target: { value: "barrier", tags: [] },
+                  threshold: { value: "0", tags: [] },
+                  priority: { value: 5, tags: [] },
+                },
+              },
+            },
+          },
+        },
+        C2: {
+          hp: { value: 50, tags: [] },
+          shield: { value: 0, tags: [] },
+          barrier: { value: 0, tags: [] },
+          rage: { value: 0, tags: [] },
+          rage_double: { value: 0, tags: [] },
+          routes: {},
+        },
+      },
+    );
+
+    // 修正上面测试数据里 universal_shield.mode 外壳
+    const changes1 = writeVars(stores, [{ path: "characters.C1.hp", op: "-=", value: 65 }], "generic", deps);
+    // -65: shield 吸 15 (-50), barrier 吸 10 (-40), hp 50 -> 20 吃 30, 溢出 -10 * ratio(-1) = +10 到 rage -> rage_double = 20
+    assert.equal(readTerminal(characters.tree("C1"), tpl.character, "shield"), 0);
+    assert.equal(readTerminal(characters.tree("C1"), tpl.character, "barrier"), 0);
+    assert.equal(readTerminal(characters.tree("C1"), tpl.character, "hp"), 20);
+    assert.equal(readTerminal(characters.tree("C1"), tpl.character, "rage"), 10);
+    assert.equal(readTerminal(characters.tree("C1"), tpl.character, "rage_double"), 20);
+
+    // C2 shield=0，universal_shield 对 C2 休眠，hp 直接扣减
+    writeVars(stores, [{ path: "characters.C2.hp", op: "-=", value: 10 }], "generic", deps);
+    assert.equal(readTerminal(characters.tree("C2"), tpl.character, "hp"), 40);
+
+    // world_slots 跨根路由：world.threat += 15 (threshold=10) -> threat=10，溢出 +5 到 C1.rage (10 -> 15, rage_double -> 30)
+    writeVars(stores, [{ path: "world.threat", op: "+=", value: 15 }], "generic", deps);
+    assert.equal(readTerminal(world.world, tpl.world, "threat"), 10);
+    assert.equal(readTerminal(characters.tree("C1"), tpl.character, "rage"), 15);
+    assert.equal(readTerminal(characters.tree("C1"), tpl.character, "rage_double"), 30);
+
+    // 回溯 C1 伤害并验证开放字典键删除（value: null）与幂等性
+    const delCharRoute = writeVars(
+      stores,
+      [{ path: "characters.C1.routes.preset_rage", op: "=", value: null }],
+      "generic",
+      deps,
+    );
+    assert.equal(Object.hasOwn(characters.tree("C1")["routes"] as Record<string, unknown>, "preset_rage"), false);
+    // 再次删除同一键 = 幂等 []
+    assert.deepEqual(
+      writeVars(stores, [{ path: "characters.C1.routes.preset_rage", op: "=", value: null }], "generic", deps),
+      [],
+    );
+    revertAll(stores, delCharRoute);
+    assert.equal(Object.hasOwn(characters.tree("C1")["routes"] as Record<string, unknown>, "preset_rage"), true);
+
+    // world.routes 写入新通用路由、删除（value: null），且 world.routes = null 拒绝
+    writeVars(
+      stores,
+      [
+        {
+          path: "world.routes.new_rule",
+          op: "=",
+          value: {
+            source: "hp",
+            mode: "intercept",
+            direction: "decrease",
+            target: "barrier",
+            threshold: "0",
+          },
+        },
+      ],
+      "generic",
+      deps,
+    );
+    assert.equal(Object.hasOwn(world.world["routes"] as Record<string, unknown>, "new_rule"), true);
+    writeVars(stores, [{ path: "world.routes.new_rule", op: "=", value: null }], "generic", deps);
+    assert.equal(Object.hasOwn(world.world["routes"] as Record<string, unknown>, "new_rule"), false);
+    assert.throws(() => writeVars(stores, [{ path: "world.routes", op: "=", value: null }], "generic", deps));
+
+    // 回溯最初 C1 变化（需先还原 world.threat 对 C1.rage 的增量，或仅确认前面 changes1 结构完整）
+    assert.ok(changes1.some((c) => c.path === "characters.C1.rage_double"));
+  });
+
+  it("statuses[] 跨角色与 source.* 数值路由（含级联重算与完整回滚）及 statuses += / -= 增量补丁", () => {
+    const tpl = makeTemplate({
+      world: {
+        children: {
+          doom: "number",
+          doom_text: { valueType: "string", formula: { expr: "if(doom >= 5, 'high', 'low')", binds: { doom: "doom" } } },
+        },
+      },
+      character: {
+        children: {
+          ...BASE_CHAR_HEADER,
+          hp: "number",
+          hp_ratio: { valueType: "number", formula: { expr: "hp / 100", binds: { hp: "hp" } } },
+        },
+      },
+    });
+
+    const { stores, world, characters, deps } = makeStores(
+      tpl,
+      { doom: { value: 0, tags: [] }, doom_text: { value: "low", tags: [] } },
+      {
+        C0: {
+          hp: { value: 100, tags: [] },
+          hp_ratio: { value: 1, tags: [] },
+          statuses: [],
+        },
+        C1: {
+          hp: { value: 100, tags: [] },
+          hp_ratio: { value: 1, tags: [] },
+          statuses: [
+            {
+              id: { value: "soul_link", tags: [] },
+              name: { value: "灵魂链接", tags: [] },
+              source_cid: { value: "@C0", tags: [] },
+              enabled: { value: true, tags: [] },
+              duration_mode: { value: "indefinite", tags: [] },
+              routes: [
+                {
+                  source: { value: "hp", tags: [] },
+                  mode: { value: "intercept", tags: [] },
+                  direction: { value: "decrease", tags: [] },
+                  target: { value: "source.hp", tags: [] },
+                  threshold: { value: "0", tags: [] },
+                  ratio: { value: 0.5, tags: [] },
+                  priority: { value: 10, tags: [] },
+                },
+                {
+                  source: { value: "source.hp", tags: [] },
+                  mode: { value: "overflow", tags: [] },
+                  direction: { value: "decrease", tags: [] },
+                  target: { value: "world.doom", tags: [] },
+                  threshold: { value: "80", tags: [] },
+                  ratio: { value: -1, tags: [] },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    );
+
+    // collectStatusAbsRoutes 直接提取 source.* 展开后的跨角色规则
+    const statusRules = collectStatusAbsRoutes(characters.tree("C1"), "C1", "characters.C0.hp", world.world);
+    assert.equal(statusRules.length, 1);
+    assert.equal(statusRules[0]?.target, "world.doom");
+
+    // 写 C1.hp -= 60:
+    // 1) soul_link intercept (ratio=0.5) => C0.hp 需承担 30 (100 -> 70)，消耗 C1 全部 60
+    // 2) C0.hp 降到 70 触发第二条 overflow (threshold=80, ratio=-1):
+    //    C0.hp 吃到 80（从 100 降到 80），溢出 -10 * (-1) = +10 转入 world.doom (0 -> 10)
+    // 3) 级联更新 C0.hp_ratio (= 0.8) 与 world.doom_text (= "high")
+    const crossChanges = writeVars(stores, [{ path: "characters.C1.hp", op: "-=", value: 60 }], "generic", deps);
+    assert.equal(readTerminal(characters.tree("C1"), tpl.character, "hp"), 100);
+    assert.equal(readTerminal(characters.tree("C0"), tpl.character, "hp"), 80);
+    assert.equal(readTerminal(characters.tree("C0"), tpl.character, "hp_ratio"), 0.8);
+    assert.equal(readTerminal(world.world, tpl.world, "doom"), 10);
+    assert.equal(readTerminal(world.world, tpl.world, "doom_text"), "high");
+
+    // 完整回滚三根变更
+    revertAll(stores, crossChanges);
+    assert.equal(readTerminal(characters.tree("C0"), tpl.character, "hp"), 100);
+    assert.equal(readTerminal(characters.tree("C0"), tpl.character, "hp_ratio"), 1);
+    assert.equal(readTerminal(world.world, tpl.world, "doom"), 0);
+    assert.equal(readTerminal(world.world, tpl.world, "doom_text"), "low");
+
+    // statuses += 增量追加与同 id 覆写、statuses -= 按 id 移除（均支持回滚）
+    const addChanges = writeVars(
+      stores,
+      [
+        {
+          path: "characters.C0.statuses",
+          op: "+=",
+          value: {
+            id: "burn",
+            name: "灼烧",
+            duration_mode: "fixed_turns",
+            remaining_turns: 3,
+          },
+        },
+      ],
+      "generic",
+      deps,
+    );
+    assert.equal((characters.tree("C0")["statuses"] as unknown[]).length, 1);
+
+    // 同 id += 替换而非重复追加
+    writeVars(
+      stores,
+      [
+        {
+          path: "characters.C0.statuses",
+          op: "+=",
+          value: [{ id: "burn", name: "剧烈灼烧", duration_mode: "fixed_turns", remaining_turns: 5 }],
+        },
+      ],
+      "generic",
+      deps,
+    );
+    assert.equal((characters.tree("C0")["statuses"] as unknown[]).length, 1);
+    assert.equal(
+      ((characters.tree("C0")["statuses"] as Record<string, Record<string, unknown>>[])[0]!["name"] as { value: string }).value,
+      "剧烈灼烧",
+    );
+
+    // -= 移除后清空，再删同一 id 幂等
+    const removeChanges = writeVars(stores, [{ path: "characters.C0.statuses", op: "-=", value: "burn" }], "generic", deps);
+    assert.equal((characters.tree("C0")["statuses"] as unknown[]).length, 0);
+    assert.deepEqual(
+      writeVars(stores, [{ path: "characters.C0.statuses", op: "-=", value: ["burn"] }], "generic", deps),
+      [],
+    );
+    revertAll(stores, removeChanges);
+    assert.equal((characters.tree("C0")["statuses"] as unknown[]).length, 1);
+    revertAll(stores, addChanges);
+    assert.equal((characters.tree("C0")["statuses"] as unknown[]).length, 0);
+  });
+
+  it("CharacterManifestSchema 与 CharactersStore 支持 routes 字典读写与视图物化", () => {
+    const manifest = CharacterManifestSchema.parse(
+      buildManifest({
+        id: "C0",
+        name: "主角",
+        isPlayer: true,
+        routes: {
+          shield_guard: {
+            source: "hp",
+            mode: "intercept",
+            direction: "decrease",
+            target: "shield",
+            threshold: "0",
+            active_when: "shield > 0",
+          },
+        },
+        vars: {
+          attachtags: [],
+          hp: 100,
+          shield: 20,
+        },
+      }),
+    );
+    assert.ok(manifest.routes?.["shield_guard"] !== undefined);
+
+    const tpl = makeTemplate({
+      character: {
+        children: {
+          ...BASE_CHAR_HEADER,
+          hp: "number",
+          shield: "number",
+        },
+      },
+    });
+    const store = CharactersStore.fromManifests([manifest], 0, tpl.character);
+    const state = store.get("C0");
+    assert.equal(state.routes["shield_guard"]?.["source"], "hp");
+    assert.equal(state.routes["shield_guard"]?.["active_when"], "shield > 0");
+    assert.equal(typeof collectMapValueRoutes, "function");
+    assert.equal(typeof collectSlotValueRoutes, "function");
   });
 });

@@ -13,6 +13,7 @@ import type { FormulaValue } from "../shared/formula.js";
 import { compileScopedFormula, isNodeActive, readScopedVariable } from "./activeWhen.js";
 import { resolveNodeOverlay } from "./refs.js";
 import {
+  expandValueRouteRule,
   normalizeValueRouteRule,
   splitRoutePath,
   type RawValueRouteRule,
@@ -183,11 +184,17 @@ function decodePeriodicEffects(v: unknown): StatusPeriodicEffect[] {
   return out;
 }
 
-function decodeRoutes(v: unknown): StatusDynamicRoute[] {
+function decodeRoutes(v: unknown, scope?: { ownerRoot: unknown; worldRoot?: unknown }): StatusDynamicRoute[] {
   if (!Array.isArray(v)) return [];
   const out: StatusDynamicRoute[] = [];
-  for (const item of v) {
+  for (const rawItem of v) {
+    if (!isPlainObject(rawItem)) continue;
+    const item =
+      scope !== undefined && typeof rawItem["ref"] === "string"
+        ? resolveNodeOverlay(rawItem, scope).resolved
+        : rawItem;
     if (!isPlainObject(item)) continue;
+    if (scope !== undefined && !isNodeActive(item, scope)) continue;
     const source = asString(item["source"]);
     const mode = asString(item["mode"]);
     const direction = asString(item["direction"]);
@@ -292,7 +299,7 @@ export function resolveStatusEffectNode(
     immune_tags: asStringList(overlayed["immune_tags"]),
     modifiers: asStringList(overlayed["modifiers"]),
     periodic_effects: decodePeriodicEffects(overlayed["periodic_effects"]),
-    routes: decodeRoutes(overlayed["routes"]),
+    routes: decodeRoutes(overlayed["routes"], { ownerRoot, worldRoot }),
     apply_save: decodeApplySave(overlayed["apply_save"]),
     periodic_save: decodePeriodicSave(overlayed["periodic_save"]),
   };
@@ -311,7 +318,7 @@ export function readCharacterStatuses(charTree: unknown, worldRoot?: unknown): R
   return out;
 }
 
-/** 收集所有生效状态中源路径命中 `relPath` 的动态数值路由规则。 */
+/** 收集所有生效状态中源路径命中 `relPath` 的动态数值路由规则（同根相对路径兼容出口）。 */
 export function collectStatusRoutes(
   charTree: unknown,
   relPath: string,
@@ -338,6 +345,32 @@ export function collectStatusRoutes(
         ...(route.priority !== null ? { priority: route.priority } : {}),
       };
       out.push(normalizeValueRouteRule(rawRule, `statuses[${status.index}].routes(${route.source})`));
+    }
+  }
+  return out;
+}
+
+/** 收集宿主角色全部生效状态中展开后源路径命中 `absSourcePath` 的绝对路径数值路由规则（支持 `source.*` 与跨根路径）。 */
+export function collectStatusAbsRoutes(
+  charTree: unknown,
+  ownerCid: string,
+  absSourcePath: string,
+  worldRoot?: unknown,
+): ValueRouteRule[] {
+  const out: ValueRouteRule[] = [];
+  for (const status of readCharacterStatuses(charTree, worldRoot)) {
+    if (!status.active) continue;
+    const ctx = { kind: "character_status" as const, ownerCid, sourceCid: status.source_cid };
+    for (const route of status.routes) {
+      const expanded = expandValueRouteRule(
+        route,
+        ctx,
+        `characters.${ownerCid}.statuses[${status.index}].routes(${route.source})`,
+        "status",
+      );
+      if (expanded !== undefined && expanded.source === absSourcePath) {
+        out.push(expanded.rule);
+      }
     }
   }
   return out;

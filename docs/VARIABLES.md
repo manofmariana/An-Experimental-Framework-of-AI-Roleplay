@@ -74,7 +74,7 @@
 
 ## 3. 系统末端路径契约（框架变量表）
 
-下表由代码常量生成（声明树与存在性/修改权策略表），共 54 行：`characters` 46 行、`world` 8 行。
+下表由代码常量生成（声明树与存在性/修改权策略表），共 56 行：`characters` 47 行、`world` 9 行。
 
 说明：
 
@@ -87,7 +87,7 @@
 - `vars-template.json` 另支持可选顶层 `timeUnits: { y?, m?, d?, h?, min? }`（正整数分钟，默认地球参考 `y=518400（360 天）/ m=43200 / d=1440 / h=60 / min=1`），统一驱动 GM `span` 折算与剩余时长文案。
 - `world` 根、`characters` 目录与 `events` / `lores` 数组本身为系统必备（空容器/空数组合法），不占上表行。
 
-### 3.1 characters（46 行）
+### 3.1 characters（47 行）
 
 | 路径 | 存在性 | 修改权 | 可空 | 是否从动 |
 |---|---|---|---|---|
@@ -137,8 +137,9 @@
 | `characters.<cid>.pending_invitation.pre_wake_timer` | 系统必备 | 仅程序 | 是 | 否 |
 | `characters.<cid>.pending_invitation.armed` | 系统必备 | 仅程序 | 否 | 否 |
 | `characters.<cid>.statuses` | 系统必备 | 自由 | — | 否 |
+| `characters.<cid>.routes` | 系统必备 | 自由 | — | 否 |
 
-### 3.2 world（8 行）
+### 3.2 world（9 行）
 
 | 路径 | 存在性 | 修改权 | 可空 | 是否从动 |
 |---|---|---|---|---|
@@ -150,6 +151,7 @@
 | `world.incident` | 系统必备 | 仅程序 | — | 否 |
 | `world.incident.text` | 系统必备 | 仅程序 | 否 | 否 |
 | `world.incident.target_cids` | 系统必备 | 仅程序 | 否 | 否 |
+| `world.routes` | 系统必备 | 自由 | — | 否 |
 
 ## 4. 作者变量
 

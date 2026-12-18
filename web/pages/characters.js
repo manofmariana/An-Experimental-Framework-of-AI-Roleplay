@@ -20,6 +20,7 @@ import {
   createSelect,
   createSplitter,
 } from "../ui/index.js";
+import { createRoutesEditor, normalizeRoutesMap } from "../views/routes-editor.js";
 
 /** 固定标签校验失败的统一文案：attachtags 是无等级纯名集合，不接受「名称,等级」。 */
 const TAG_PURE_NAME_HINT = "固定标签是无等级纯名：不要带 ,等级";
@@ -58,15 +59,17 @@ function formStateOf(manifest) {
     reaction: asText(source.reaction ?? 0),
     attachtags: attached.map((name) => asText(name)),
     memories: memories.map((text) => asText(text)),
+    routes: normalizeRoutesMap(source.routes),
   };
 }
 
-/** 快照浅拷贝（数组独立），避免草稿与基线共用可变数组。 */
+/** 快照浅拷贝（数组与路由字典独立），避免草稿与基线共用可变引用。 */
 function copyForm(form) {
   return {
     ...form,
     attachtags: [...form.attachtags],
     memories: [...form.memories],
+    routes: JSON.parse(JSON.stringify(form.routes ?? {})),
   };
 }
 
@@ -164,6 +167,8 @@ export async function renderCharacters(root) {
   let memoryRows = [];
   /** 当前角色的表单基线：与表单形状一致，用于判脏。 */
   let currentBaseline = null;
+  /** 当前角色内嵌私有数值路由编辑器实例。 */
+  let routesEditor = null;
   /** 未保存草稿：id → { form, baseline }，切包清空。 */
   const drafts = new Map();
   /** 请求序号：切包自增，晚到响应按 epoch 丢弃。 */
@@ -327,6 +332,8 @@ export async function renderCharacters(root) {
     tags = [];
     memoryRows = [];
     currentBaseline = null;
+    routesEditor?.dispose?.();
+    routesEditor = null;
     setSelect.value = setId;
     setBadge.set({ text: `包基线 · ${ctx.worldSetId}`, tone: "accent" });
     setBadgeVisible(setBadge, true);
@@ -481,6 +488,8 @@ export async function renderCharacters(root) {
 
   /** 清空右栏内容区（反馈条在读状态位，不在此清）。 */
   function showDetailState(node) {
+    routesEditor?.dispose?.();
+    routesEditor = null;
     detailBody.textContent = "";
     detailBody.appendChild(node);
   }
@@ -534,6 +543,7 @@ export async function renderCharacters(root) {
       reaction: fieldRefs.reaction.value,
       attachtags: [...tags],
       memories: memoryRows.map((row) => row.text),
+      routes: routesEditor ? routesEditor.getRoutes() : {},
     };
   }
 
@@ -607,8 +617,10 @@ export async function renderCharacters(root) {
     return buildField(label, control, options.wide === true);
   }
 
-  /** 按角色快照重建右栏三张卡片。 */
+  /** 按角色快照重建右栏卡片。 */
   function buildDetail(entry, seed) {
+    routesEditor?.dispose?.();
+    routesEditor = null;
     detailBody.textContent = "";
     fieldRefs = {};
     tags = [...seed.attachtags];
@@ -660,6 +672,16 @@ export async function renderCharacters(root) {
     // 卡片 3：固有标签与初始记忆
     const extras = buildSection("固有标签与初始记忆", "固定标签是无等级纯名");
     extras.body.append(buildTagBlock(), buildMemoryBlock());
+
+    // 卡片 4：私有数值路由
+    const routesSection = buildSection("私有数值路由", "存在即生效，删除即失效");
+    routesEditor = createRoutesEditor({
+      el,
+      scope: "character",
+      onChange: () => refreshDirtyUi(),
+    });
+    routesEditor.load(seed.routes ?? {});
+    routesSection.body.appendChild(routesEditor.root);
   }
 
   /** 固定标签块：chips + 行内输入（回车 / 粘贴多行添加）。 */
@@ -904,6 +926,12 @@ export async function renderCharacters(root) {
       showFeedback("error", TAG_PURE_NAME_HINT);
       return;
     }
+    const routesValidation = routesEditor?.validate?.();
+    if (routesValidation && !routesValidation.ok) {
+      showFeedback("error", routesValidation.error ?? "私有数值路由校验失败");
+      return;
+    }
+    const nextRoutes = routesValidation?.routes ?? form.routes ?? {};
 
     const source = entry.manifest ?? {};
     const { tags: _legacyTags, ...base } = source; // 顶层 tags 已废除，不进 payload
@@ -933,6 +961,8 @@ export async function renderCharacters(root) {
       if (text === "") delete manifest[key];
       else manifest[key] = text;
     }
+    if (Object.keys(nextRoutes).length > 0) manifest.routes = nextRoutes;
+    else delete manifest.routes;
 
     saving = true;
     saveButton.disabled = true;
@@ -947,6 +977,7 @@ export async function renderCharacters(root) {
       drafts.delete(id);
       // 保存期间可能已切到别的角色：基线只属于当前打开的角色
       if (selectedId === id) {
+        routesEditor?.markSaved?.();
         currentBaseline = copyForm(form);
         showFeedback("success", response?.note ?? "已保存");
       }

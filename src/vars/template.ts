@@ -344,6 +344,11 @@ export interface VarsTemplate {
     readonly world: ReadonlyMap<string, CategoryArrayEntry>;
     readonly character: ReadonlyMap<string, CategoryArrayEntry>;
   };
+  /** 作者声明的 value_route 槽位路径索引（排除顶层系统 routes 与 statuses）。 */
+  readonly routeSlots: {
+    readonly world: readonly string[];
+    readonly character: readonly string[];
+  };
   /** 按根名 + 根内点分路径取声明节点（不可解析/穿越末端 = 抛错）。 */
   resolve(root: "world" | "character", dottedPath: string): DeclNode;
 }
@@ -1713,8 +1718,67 @@ function mergeSystemNode(
     if (sysNode.required === true || authorNode.required === true) merged.required = true;
     return merged;
   }
-  // map：系统声明分支不含键值映射（防御性拒装）
-  throw new Error(`${rootLabel} 根的系统分支 "${fullPath}" 不支持键值映射形态`);
+  if (sysNode.kind === "map") {
+    if (authorNode.kind !== "map") {
+      throw new Error(
+        `${rootLabel} 根的系统沿途映射 "${fullPath}" 必须保持键值映射形态（不得改型为末端/容器/数组）`,
+      );
+    }
+    const element: ContainerDecl = {
+      kind: "container",
+      children: mergeSystemChildren(
+        sysNode.element.children,
+        authorNode.element.children,
+        rootLabel,
+        `${fullPath}[*]`,
+      ),
+    };
+    if (sysNode.element.projectionOnly === true || authorNode.element.projectionOnly === true) {
+      element.projectionOnly = true;
+    }
+    const elementActiveWhen = authorNode.element.activeWhen ?? sysNode.element.activeWhen;
+    if (elementActiveWhen !== undefined) element.activeWhen = elementActiveWhen;
+    const typeName = authorNode.typeName ?? sysNode.typeName;
+    const keys = authorNode.keys ?? sysNode.keys;
+    const activeWhen = authorNode.activeWhen ?? sysNode.activeWhen;
+    const merged: MapDecl = {
+      kind: "map",
+      element,
+      ...(typeName !== undefined ? { typeName } : {}),
+      ...(keys !== undefined ? { keys } : {}),
+      ...(activeWhen !== undefined ? { activeWhen } : {}),
+      ...(sysNode.projectionOnly === true || authorNode.projectionOnly === true ? { projectionOnly: true } : {}),
+      ...(sysNode.required === true || authorNode.required === true ? { required: true } : {}),
+    };
+    return merged;
+  }
+  // 防御性兜底：未知节点形态
+  throw new Error(`${rootLabel} 根的系统分支 "${fullPath}" 形态不匹配`);
+}
+
+/** 递归收集所有作者声明的 value_route 槽位路径（排除顶层系统 routes 与 statuses）。 */
+function collectRouteSlots(root: ContainerDecl, isCharacterRoot: boolean): readonly string[] {
+  const slots: string[] = [];
+  const walk = (decl: DeclNode, path: string): void => {
+    if (decl.projectionOnly === true) return;
+    if (decl.kind === "terminal") return;
+    if (decl.kind === "array" || decl.kind === "map") {
+      if (decl.typeName === "value_route") {
+        slots.push(path);
+        return;
+      }
+      walk(decl.element, `${path}[*]`);
+      return;
+    }
+    for (const [key, child] of Object.entries(decl.children)) {
+      if (path === "") {
+        if (key === "routes" || (isCharacterRoot && key === "statuses")) continue;
+      }
+      walk(child, path === "" ? key : `${path}.${key}`);
+    }
+  };
+  walk(root, "");
+  return slots;
 }
 
 /** 框架策略表里声明为「必须有」的路径 → 编译后声明树标记 required。 */
@@ -1829,6 +1893,12 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
     if (hit !== undefined) return hit;
     const rawType = rawTypes[name];
     if (rawType === undefined) {
+      const sysType = SYSTEM_CHAR_TYPES[name];
+      if (sysType !== undefined) {
+        const cloned = cloneDeclNode(sysType) as ContainerDecl;
+        typeDecls.set(name, cloned);
+        return cloned;
+      }
       throw new Error(`引用了未声明的类型 "${name}"`);
     }
     const pending: ConvertCtx["pendingFormulas"] = [];
@@ -1869,6 +1939,7 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
   // 作者公式在深合并之后按合并根编译（可绑系统时钟末端与作者分叉）
   compilePendingFormulas(world, worldPending, false, effects);
   compilePendingRoutings(world, worldPendingRoutings, "world");
+  const worldRouteSlots = collectRouteSlots(world, false);
   augmentActionPipelineDeclarations(world);
   markRequiredPaths(world, WORLD_FIELD_POLICY);
   validateMountedGetBuffs(world, world, "", false, "world");
@@ -1908,6 +1979,7 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
     characterChildren[key] = decl;
   }
   const character: ContainerDecl = { kind: "container", children: characterChildren };
+  const characterRouteSlots = collectRouteSlots(character, true);
   augmentActionPipelineDeclarations(character);
   // 作者公式按合并后的声明根编译（可绑系统字段与只读 time.*；同根相对、不跨根）
   compilePendingFormulas(character, charPending, true, effects);
@@ -2002,6 +2074,7 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
     characterVars,
     types: { ...SYSTEM_CHAR_TYPES, ...types },
     categories: { world: worldCategories, character: characterCategories },
+    routeSlots: { world: worldRouteSlots, character: characterRouteSlots },
     timeUnits: resolveTimeUnits(parsed.timeUnits as Partial<TimeUnitsConfig> | undefined),
     perceptionLevels: parsed.perceptionLevels ?? 1,
     resolve: (root, dottedPath) => resolveDeclPath(root === "world" ? world : character, dottedPath),

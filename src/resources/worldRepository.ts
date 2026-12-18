@@ -181,6 +181,13 @@ export function readWorldInstanceFile(worldDir: string): unknown | null {
   return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
 }
 
+/**
+ * 写初始 world 变量树（缺文件即创建；调用方已完成字段校验）。
+ */
+export function writeWorldInstanceFile(worldDir: string, content: unknown): void {
+  fs.writeFileSync(path.join(worldDir, WORLD_INSTANCE_FILE), JSON.stringify(content, null, 2) + "\n", "utf8");
+}
+
 // ---------------------------------------------------------------------------
 // 角色 manifest（结构校验在 server 路由层——schema 属 agents/character）
 // ---------------------------------------------------------------------------

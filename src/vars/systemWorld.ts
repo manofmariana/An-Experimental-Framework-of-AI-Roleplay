@@ -18,46 +18,74 @@
 import { MAX_TAG_LEVEL } from "../tags/evaluate.js";
 import { SYSTEM_OMNISCIENT_TAG } from "../tags/registry.js";
 import type { FieldPolicy } from "./systemChar.js";
-import type { ContainerDecl, DeclNode, TerminalDecl, ValueType } from "./template.js";
+import type { ContainerDecl, DeclNode, MapDecl, TerminalDecl, ValueType } from "./template.js";
 import type { InstanceNode, TerminalInstance } from "./tree.js";
 
 // ---------------------------------------------------------------------------
 // 系统声明分支（编译形态常量）
 // ---------------------------------------------------------------------------
 
-function terminal(valueType: ValueType): TerminalDecl {
-  return { kind: "terminal", valueType, system: true };
+function terminal(
+  valueType: ValueType,
+  options: { system?: boolean; nullable?: boolean; required?: boolean } = {},
+): TerminalDecl {
+  const decl: TerminalDecl = { kind: "terminal", valueType };
+  if (options.system === true) decl.system = true;
+  if (options.nullable === true) decl.nullable = true;
+  if (options.required === true) decl.required = true;
+  return decl;
+}
+
+function sysTerminal(valueType: ValueType): TerminalDecl {
+  return terminal(valueType, { system: true });
 }
 
 function container(children: Record<string, DeclNode>): ContainerDecl {
   return { kind: "container", children };
 }
 
-/** world 根系统声明子树（time / directives / incident 三个系统容器）。 */
+/** 共享系统类型 value_route（world.routes / character.routes / statuses[].routes / 作者槽位共用）。 */
+export const VALUE_ROUTE_TYPE_DECL: ContainerDecl = container({
+  source: terminal("string", { required: true }),
+  mode: terminal("string", { required: true }),
+  direction: terminal("string", { required: true }),
+  target: terminal("string", { required: true }),
+  threshold: terminal("string", { required: true }),
+  ratio: terminal("number", { nullable: true }),
+  priority: terminal("number", { nullable: true }),
+  describe: terminal("string"),
+});
+
+/** world 根系统声明子树（time / directives / incident / routes）。 */
 export const SYSTEM_WORLD_CHILDREN: Readonly<Record<string, DeclNode>> = {
   time: container({
-    clock: terminal("number"),
+    clock: sysTerminal("number"),
   }),
   directives: container({
-    god: terminal("string"),
-    writing: terminal("string"),
+    god: sysTerminal("string"),
+    writing: sysTerminal("string"),
   }),
   incident: container({
-    text: terminal("string"),
-    target_cids: terminal("string_list"),
+    text: sysTerminal("string"),
+    target_cids: sysTerminal("string_list"),
   }),
+  routes: {
+    kind: "map",
+    element: VALUE_ROUTE_TYPE_DECL,
+    typeName: "value_route",
+  } satisfies MapDecl,
 };
 
 /** 系统分支键集（同名冲突拒装与 UI 保留名判定用）。 */
 export const SYSTEM_WORLD_KEYS: ReadonlySet<string> = new Set(Object.keys(SYSTEM_WORLD_CHILDREN));
 
 // ---------------------------------------------------------------------------
-// 修改权 / 存在性策略（world.time / directives / incident 容器与系统末端 = 必须有 + 仅程序）
+// 修改权 / 存在性策略（world.time / directives / incident = 必须有 + 仅程序；routes = 必须有 + 自由）
 // ---------------------------------------------------------------------------
 
 /**
- * world 框架字段策略表：time / directives / incident 容器及其系统末端 = 必须有 + 仅程序。
- * 作者挂在其下的扩展分叉不在本表，按作者声明派生策略处理。
+ * world 框架字段策略表：time / directives / incident 容器及其系统末端 = 必须有 + 仅程序；
+ * routes 通用路由字典 = 必须有 + 自由可写。作者挂在其下的扩展分叉不在本表，按作者声明派生策略处理。
  */
 export const WORLD_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
   time: { presence: "required", write: "program" },
@@ -68,6 +96,7 @@ export const WORLD_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
   incident: { presence: "required", write: "program" },
   "incident.text": { presence: "required", write: "program" },
   "incident.target_cids": { presence: "required", write: "program" },
+  routes: { presence: "required", write: "free" },
 };
 
 /**
@@ -101,7 +130,7 @@ export function worldDirectiveTags(): readonly { readonly name: string; readonly
   return [{ name: SYSTEM_OMNISCIENT_TAG, level: MAX_TAG_LEVEL }];
 }
 
-/** 新档 world 根系统分支完整初始实例（time / directives / incident）。 */
+/** 新档 world 根系统分支完整初始实例（time / directives / incident / routes）。 */
 export function defaultWorldSystemInstance(): Record<string, unknown> {
   return {
     time: defaultWorldTimeInstance(),
@@ -113,6 +142,7 @@ export function defaultWorldSystemInstance(): Record<string, unknown> {
       text: { value: "", tags: [] },
       target_cids: { value: [], tags: [] },
     },
+    routes: {},
   };
 }
 

@@ -247,11 +247,12 @@ function parseKeyList(text) {
  * @param {string} [deps.modeHint] 顶栏模式简短提示
  * @param {() => any} [deps.onSave] 主保存入口（可返回结果对象：{ok, note, error, conflict, onReload}）
  * @param {() => void} [deps.onReload] 冲突/过期时重新加载入口
+ * @param {(info: {routeId?: string, source?: string, target?: string}) => void} [deps.onAddRoute] 通用数值路由快捷入口
  * @param {(text: string) => void | Promise<void>} [deps.onCopyText] 剪贴板写入回调（可选，测试可注入）
  * @returns {{root: any, render: () => void, fitView: () => void, focusNode: (id: string) => void,
  *            setFeedback: (spec: object|null) => void, dispose: () => void}}
  */
-export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "", onSave, onReload, onAddTrigger, onCopyText }) {
+export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "", onSave, onReload, onAddTrigger, onAddRoute, onCopyText }) {
   const root = el("div", "vc-workbench");
   root.setAttribute("role", "group");
   root.setAttribute("aria-label", "变量结构思维导图画布");
@@ -813,6 +814,62 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       path: `${rootName}.${node.path}`,
       type: typeof node.valueType === "string" && node.valueType !== "" ? node.valueType : node.nodeTone,
     });
+  }
+
+  function canEmitAddRoute(node) {
+    if (typeof onAddRoute !== "function") return false;
+    if (node.view !== "world" && node.view !== "character") return false;
+    if (node.path === "routes" && node.kind === "declMap") return true;
+    return node.kind === "declMap" && Array.isArray(node.mapKeys) && node.mapKeys.length > 0;
+  }
+
+  function resolveMapLeafSuffix(node) {
+    if (Array.isArray(node.children) && node.children.length > 0) {
+      const currentChild = node.children.find((c) => c.key === "current" && c.valueType === "number");
+      if (currentChild) return ".current";
+      const numChild = node.children.find((c) => c.kind === "declTerminal" && c.valueType === "number");
+      if (numChild) return `.${numChild.key}`;
+    }
+    if (typeof node.elementType === "string" && node.elementType !== "" && typeof model.getTemplate === "function") {
+      const tpl = model.getTemplate();
+      const typeChildren = tpl?.types?.[node.elementType]?.children;
+      if (typeChildren && typeof typeChildren === "object") {
+        const keys = Object.keys(typeChildren);
+        if (keys.includes("current")) return ".current";
+        const numKey = keys.find((k) => {
+          const v = typeChildren[k];
+          return v === "number" || (v && typeof v === "object" && v.valueType === "number");
+        });
+        if (numKey) return `.${numKey}`;
+      }
+    }
+    return "";
+  }
+
+  function emitAddRoute(node) {
+    if (!canEmitAddRoute(node)) return;
+    if (node.path === "routes") {
+      onAddRoute({});
+      return;
+    }
+    const mapKeys = Array.isArray(node.mapKeys) ? node.mapKeys : [];
+    let srcKey = mapKeys[0] ?? "";
+    let dstKey = mapKeys[1] ?? "";
+    if (mapKeys.includes("HP") && mapKeys.includes("SHIELD")) {
+      srcKey = "HP";
+      dstKey = "SHIELD";
+    }
+    const suffix = resolveMapLeafSuffix(node);
+    const prefix = node.view === "world" ? `world.${node.path}` : node.path;
+    const source = srcKey !== "" ? `${prefix}.${srcKey}${suffix}` : "";
+    const target = dstKey !== "" ? `${prefix}.${dstKey}${suffix}` : "";
+    const routeId =
+      srcKey !== "" && dstKey !== ""
+        ? `${srcKey.toLowerCase()}_to_${dstKey.toLowerCase()}`
+        : srcKey !== ""
+          ? `${node.key}_${srcKey.toLowerCase()}`
+          : `${node.key}_route`;
+    onAddRoute({ routeId, source, target });
   }
 
   /** 字典预设键预览行（封闭键表才出现；开放动态键不出行）。 */
@@ -1917,6 +1974,15 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
   /** 区块 2c：可写 number 末端的数值路由规则（intercept / overflow）。 */
   function renderRoutingSection(node) {
     const sec = section("数值路由");
+    if (node.view === "types") {
+      sec.appendChild(
+        el(
+          "div",
+          "vc-routing-scope-hint",
+          "类型内静态路由仅适用于同类型内部字段；跨字典键或跨角色路由请到世界页「数值路由」配置通用路由，或在角色页配置私有路由。",
+        ),
+      );
+    }
     const err = errorRow();
     const existing = Array.isArray(node.routing) ? node.routing : [];
     const drafts = existing.map((rule) => ({
@@ -2375,6 +2441,19 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     }
     headMain.appendChild(meta);
     const headActions = el("div", "vc-popover-head-actions");
+    if (!isAddMode && canEmitAddRoute(node)) {
+      const isSystemRoutes = node.path === "routes";
+      const popRouteBtn = createButton({
+        el,
+        label: isSystemRoutes ? "管理通用路由" : "+ 通用路由",
+        variant: "ghost",
+        size: "sm",
+        title: isSystemRoutes ? "前往世界页「数值路由」管理通用路由" : "基于此字典预填通用数值路由草稿",
+        onClick: () => emitAddRoute(node),
+      });
+      popRouteBtn.classList.add("vc-popover-route-add");
+      headActions.appendChild(popRouteBtn);
+    }
     if (!isAddMode && canEmitAddTrigger(node)) {
       const popTriggerBtn = createButton({
         el,

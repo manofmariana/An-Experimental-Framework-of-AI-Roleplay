@@ -823,3 +823,274 @@ describe("GET /api/progression（加点目标表与升级入口）", () => {
     assert.equal(pen["detail"], null, "非 .origin 路径无同层详情");
   });
 });
+
+// ---------------------------------------------------------------------------
+// GET/PUT /api/worlds/:setId/routes 与 PUT /api/characters/:id manifest.routes
+// ---------------------------------------------------------------------------
+
+describe("GET/PUT /api/worlds/:setId/routes 与角色私有 routes 往返校验", () => {
+  function setupWorldPack() {
+    const root = tempDir("airp-routes-api-");
+    const assetsDir = path.join(root, "assets");
+    const worldDir = path.join(assetsDir, "demo");
+    fs.mkdirSync(path.join(worldDir, "characters"), { recursive: true });
+    let markedStale = 0;
+    const baseDeps = stubDeps(() => {});
+    const deps: ApiDeps = {
+      ...baseDeps,
+      coordinator: {
+        ...baseDeps.coordinator,
+        markStale: () => {
+          markedStale += 1;
+        },
+      } as unknown as SessionCoordinator,
+      dirs: {
+        ...baseDeps.dirs,
+        assetsDir,
+      },
+    };
+    const handleApi = createApiHandler(deps);
+    return { assetsDir, worldDir, handleApi, getMarkedStale: () => markedStale };
+  }
+
+  it("缺 world.json 时 GET 返回 { routes: {} }；存在外壳与裸值时物化并保留可选字段", async () => {
+    const { worldDir, handleApi } = setupWorldPack();
+    const res1 = mockRes();
+    assert.equal(await handleApi(mockReq("GET", "/api/worlds/demo/routes"), res1.res), true);
+    assert.equal(res1.out.status, 200);
+    assert.deepEqual(JSON.parse(res1.out.text), { ok: true, data: { routes: {} } });
+
+    fs.writeFileSync(
+      path.join(worldDir, "world.json"),
+      JSON.stringify({
+        actions: [{ id: "keep" }],
+        routes: {
+          shield_absorb: {
+            source: { value: "resources.HP.current", tags: [] },
+            mode: { value: "intercept", tags: [] },
+            direction: { value: "decrease", tags: [] },
+            target: { value: "resources.SHIELD.current", tags: [] },
+            threshold: { value: "0", tags: [] },
+            ratio: { value: 1, tags: [] },
+            priority: { value: 10, tags: [] },
+            describe: { value: "护盾抵伤", tags: [] },
+            active_when: "resources.SHIELD.current > 0",
+          },
+          cross_transfer: {
+            source: "characters.C1.resources.HP.current",
+            mode: "overflow",
+            direction: "decrease",
+            target: "characters.C2.resources.HP.current",
+            threshold: 0,
+            ref: "world.presets.transfer",
+          },
+        },
+      }),
+    );
+
+    const res2 = mockRes();
+    await handleApi(mockReq("GET", "/api/worlds/demo/routes"), res2.res);
+    assert.equal(res2.out.status, 200);
+    const body2 = JSON.parse(res2.out.text) as { ok: true; data: { routes: Record<string, any> } };
+    assert.deepEqual(body2.data.routes["shield_absorb"], {
+      source: "resources.HP.current",
+      mode: "intercept",
+      direction: "decrease",
+      target: "resources.SHIELD.current",
+      threshold: "0",
+      ratio: 1,
+      priority: 10,
+      describe: "护盾抵伤",
+      active_when: "resources.SHIELD.current > 0",
+    });
+    assert.deepEqual(body2.data.routes["cross_transfer"], {
+      source: "characters.C1.resources.HP.current",
+      mode: "overflow",
+      direction: "decrease",
+      target: "characters.C2.resources.HP.current",
+      threshold: "0",
+      ref: "world.presets.transfer",
+    });
+  });
+
+  it("PUT /api/worlds/:setId/routes 写入合法通用与跨角色路由、保留 world.json 其余字段并 markStale", async () => {
+    const { worldDir, handleApi, getMarkedStale } = setupWorldPack();
+    const worldFile = path.join(worldDir, "world.json");
+    fs.writeFileSync(
+      worldFile,
+      JSON.stringify({
+        time: { clock: { value: 120, tags: [] } },
+        actions: [{ id: "attack" }],
+        calendars: [{ name: "标准历", T: [] }],
+      }),
+    );
+
+    const payload = {
+      shield_absorb: {
+        source: "resources.HP.current",
+        mode: "intercept",
+        direction: "decrease",
+        target: "resources.SHIELD.current",
+        threshold: 0,
+        ratio: 1,
+        priority: 10,
+        active_when: "resources.SHIELD.current > 0",
+        describe: "护盾前置吸收",
+      },
+      damage_transfer: {
+        source: "characters.C1.resources.HP.current",
+        mode: "overflow",
+        direction: "decrease",
+        target: "characters.C2.resources.HP.current",
+        threshold: "10",
+        ratio: 0.5,
+      },
+    };
+    const putRes = mockRes();
+    await handleApi(mockReq("PUT", "/api/worlds/demo/routes", payload), putRes.res);
+    assert.equal(putRes.out.status, 200);
+    const putBody = JSON.parse(putRes.out.text) as { ok: true; data: Record<string, any> };
+    assert.equal(putBody.data["ok"], true);
+    assert.equal(putBody.data["note"], "已保存，修改在新会话生效");
+    assert.equal(putBody.data["routes"]["shield_absorb"]["threshold"], "0");
+    assert.equal(getMarkedStale(), 1);
+
+    const disk = JSON.parse(fs.readFileSync(worldFile, "utf8")) as Record<string, unknown>;
+    assert.deepEqual(disk["time"], { clock: { value: 120, tags: [] } });
+    assert.deepEqual(disk["actions"], [{ id: "attack" }]);
+    assert.deepEqual(disk["calendars"], [{ name: "标准历", T: [] }]);
+    assert.equal((disk["routes"] as Record<string, any>)["damage_transfer"]["ratio"], 0.5);
+
+    // 兼容 { routes: ... } 包装形态与空字典清空
+    const putWrapRes = mockRes();
+    await handleApi(mockReq("PUT", "/api/worlds/demo/routes", { routes: {} }), putWrapRes.res);
+    assert.equal(putWrapRes.out.status, 200);
+    const getRes = mockRes();
+    await handleApi(mockReq("GET", "/api/worlds/demo/routes"), getRes.res);
+    assert.deepEqual(JSON.parse(getRes.out.text), { ok: true, data: { routes: {} } });
+  });
+
+  it("PUT /api/worlds/:setId/routes 非法键名、enabled 开关、坏比例或坏 active_when 返回 400 且零落盘", async () => {
+    const { worldDir, handleApi, getMarkedStale } = setupWorldPack();
+    const worldFile = path.join(worldDir, "world.json");
+    const original = JSON.stringify({ actions: [{ id: "keep" }], routes: {} });
+    fs.writeFileSync(worldFile, original);
+
+    const badPayloads: unknown[] = [
+      [],
+      { "bad.key": { source: "hp", mode: "intercept", direction: "decrease", target: "shield", threshold: "0" } },
+      { active_when: { source: "hp", mode: "intercept", direction: "decrease", target: "shield", threshold: "0" } },
+      { "123": { source: "hp", mode: "intercept", direction: "decrease", target: "shield", threshold: "0" } },
+      { "*": { source: "hp", mode: "intercept", direction: "decrease", target: "shield", threshold: "0" } },
+      { r1: { source: "hp", mode: "intercept", direction: "decrease", target: "shield", threshold: "0", enabled: true } },
+      { r1: { source: "", mode: "intercept", direction: "decrease", target: "shield", threshold: "0" } },
+      { r1: { source: "hp", mode: "bad_mode", direction: "decrease", target: "shield", threshold: "0" } },
+      { r1: { source: "hp", mode: "intercept", direction: "bad_dir", target: "shield", threshold: "0" } },
+      { r1: { source: "hp", mode: "intercept", direction: "decrease", target: "shield", threshold: "0", ratio: 0 } },
+      { r1: { source: "hp", mode: "overflow", direction: "increase", target: "rage", threshold: "10", ratio: 0 } },
+      { r1: { source: "hp", mode: "intercept", direction: "decrease", target: "shield", threshold: "0", active_when: "1d6 > 0" } },
+      { r1: { source: "hp", mode: "intercept", direction: "decrease", target: "shield", threshold: "0", active_when: "hp > (" } },
+    ];
+
+    for (const bad of badPayloads) {
+      const { res, out } = mockRes();
+      await handleApi(mockReq("PUT", "/api/worlds/demo/routes", bad), res);
+      assert.equal(out.status, 400, JSON.stringify(bad));
+      assert.equal((JSON.parse(out.text) as { error: { code: string } }).error.code, "VALIDATION_ERROR");
+    }
+    assert.equal(fs.readFileSync(worldFile, "utf8"), original);
+    assert.equal(getMarkedStale(), 0);
+  });
+
+  it("PUT /api/characters/:id 支持 manifest.routes 校验与完整往返，非法路由 400 零落盘", async () => {
+    const { worldDir, handleApi } = setupWorldPack();
+    const c1File = path.join(worldDir, "characters", "C1.json");
+    const baseChar = {
+      id: "C1",
+      name: "卫兵",
+      reaction: 0,
+      location: { name: "门前" },
+      timer: 0,
+      group: 0,
+      initiative: null,
+      channel: null,
+      acted: false,
+      level: { current: 1, upgraded: 1 },
+      omniscience: 0,
+      isPlayer: false,
+      relations: [],
+      tools: [],
+      initial_memories: [],
+      vars: {},
+    };
+    fs.writeFileSync(c1File, JSON.stringify(baseChar));
+
+    const withRoutes = {
+      ...baseChar,
+      routes: {
+        rage_absorb: {
+          source: "resources.HP.current",
+          mode: "overflow",
+          direction: "decrease",
+          target: "resources.RAGE.current",
+          threshold: 0,
+          ratio: -1,
+          priority: 2,
+          active_when: "resources.RAGE.current < 100",
+          describe: "掉血转怒气",
+        },
+      },
+    };
+    const put1 = mockRes();
+    await handleApi(mockReq("PUT", "/api/characters/C1?set=demo", withRoutes), put1.res);
+    assert.equal(put1.out.status, 200);
+
+    const get1 = mockRes();
+    await handleApi(mockReq("GET", "/api/characters/C1?set=demo", undefined), get1.res);
+    assert.equal(get1.out.status, 200);
+    const saved = (JSON.parse(get1.out.text) as { ok: true; data: Record<string, any> }).data;
+    assert.deepEqual(saved["routes"], {
+      rage_absorb: {
+        source: "resources.HP.current",
+        mode: "overflow",
+        direction: "decrease",
+        target: "resources.RAGE.current",
+        threshold: "0",
+        ratio: -1,
+        priority: 2,
+        active_when: "resources.RAGE.current < 100",
+        describe: "掉血转怒气",
+      },
+    });
+
+    // 非法路由 400 且不覆盖磁盘
+    const snapshotBeforeBad = fs.readFileSync(c1File, "utf8");
+    const badPut = mockRes();
+    await handleApi(
+      mockReq("PUT", "/api/characters/C1?set=demo", {
+        ...baseChar,
+        routes: {
+          bad_rule: {
+            source: "resources.HP.current",
+            mode: "intercept",
+            direction: "decrease",
+            target: "resources.SHIELD.current",
+            threshold: "0",
+            ratio: -1,
+          },
+        },
+      }),
+      badPut.res,
+    );
+    assert.equal(badPut.out.status, 400);
+    assert.equal(fs.readFileSync(c1File, "utf8"), snapshotBeforeBad);
+
+    // 空 {} 路由字典可保存往返
+    const emptyPut = mockRes();
+    await handleApi(mockReq("PUT", "/api/characters/C1?set=demo", { ...baseChar, routes: {} }), emptyPut.res);
+    assert.equal(emptyPut.out.status, 200);
+    const get2 = mockRes();
+    await handleApi(mockReq("GET", "/api/characters/C1?set=demo"), get2.res);
+    assert.deepEqual((JSON.parse(get2.out.text) as { data: Record<string, any> }).data["routes"], {});
+  });
+});

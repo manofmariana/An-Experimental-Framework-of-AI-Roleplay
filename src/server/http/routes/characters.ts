@@ -11,16 +11,21 @@ import {
   resolveWorldDir,
   writeCharacterManifest,
 } from "../../../resources/worldRepository.js";
+import { validateRoutesDictionary } from "../../../vars/routing.js";
 import { validate } from "../errors.js";
 import { parseJsonBody, readBody } from "../response.js";
 import type { ApiDeps, Route } from "../router.js";
 
-/** 校验 manifest 并与路径 id 对拍（C0 唯一 isPlayer）。 */
+/** 校验 manifest 并与路径 id 对拍（C0 唯一 isPlayer），存在 routes 时逐条校验。 */
 export function validateCharacterManifestForPath(id: string, raw: unknown) {
   const manifest = CharacterManifestSchema.parse(raw);
   if (manifest.id !== id) throw new Error(`manifest.id（${manifest.id}）与路径 id（${id}）不一致`);
   if (id === "C0" && !manifest.isPlayer) throw new Error("C0 必须标记 isPlayer=true");
   if (id !== "C0" && manifest.isPlayer) throw new Error(`只有 C0 可以标记 isPlayer=true: ${id}`);
+  if (manifest.routes !== undefined) {
+    const normalizedRoutes = validateRoutesDictionary(manifest.routes, "manifest.routes");
+    return { ...manifest, routes: normalizedRoutes };
+  }
   return manifest;
 }
 

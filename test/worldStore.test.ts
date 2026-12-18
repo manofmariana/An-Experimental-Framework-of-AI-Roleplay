@@ -8,7 +8,7 @@ describe("WorldStore（纯变量树容器）", () => {
     const store = new WorldStore({ ...buildWorldTree(), weather: "fog" });
     store.writeRaw("weather", "clear");
     const tree = store.saveData();
-    assert.deepEqual(Object.keys(tree).sort(), ["directives", "incident", "time", "weather"]);
+    assert.deepEqual(Object.keys(tree).sort(), ["directives", "incident", "routes", "time", "weather"]);
     assert.equal(tree["weather"], "clear");
     // saveData → 重建回环（纯内存，无落盘）
     assert.equal(new WorldStore(store.saveData()).world["weather"], "clear");

@@ -2470,6 +2470,7 @@ th { color: var(--of-text-secondary); font-weight: 500; }
 .vc-save { flex: none; }
 .vc-save:disabled,
 .triggers-save:disabled,
+.routes-save:disabled,
 .world-lore-save:disabled {
   background: var(--of-bg-panel-deep);
   border-color: var(--of-border-default);
@@ -3265,6 +3266,19 @@ th { color: var(--of-text-secondary); font-weight: 500; }
 }
 .vc-delete,
 .vc-jump-type { align-self: flex-start; }
+
+.vc-routing-scope-hint {
+  padding: var(--of-space-2);
+  border: 1px solid var(--of-accent-border);
+  border-radius: var(--of-radius-sm);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-accent-soft);
+  font-size: var(--of-text-xs);
+  line-height: var(--of-leading-base);
+}
+.vc-popover-route-add {
+  flex: none;
+}
 
 /* 数值路由表单 */
 .vc-routing-list {
@@ -5990,6 +6004,156 @@ button.act.danger:disabled { opacity: 0.4; }
 .trigger-effect-add-row { display: flex; align-items: center; gap: var(--of-space-2); flex-wrap: wrap; }
 .trigger-effect-add-row select { width: auto; max-width: 100%; }
 .triggers-empty { padding: var(--of-space-6); text-align: center; font-size: var(--of-text-sm); }
+
+/* =========================================================================
+   通用 / 私有数值路由编辑器（.routes-editor*）
+   ========================================================================= */
+.routes-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-3);
+  min-width: 0;
+}
+.routes-editor--world {
+  height: 100%;
+  min-height: 0;
+  padding: var(--of-space-4);
+  overflow-y: auto;
+  background: var(--of-bg-canvas);
+}
+.routes-editor--character {
+  gap: var(--of-space-2);
+}
+.routes-bar,
+.routes-char-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--of-space-3);
+  flex-wrap: wrap;
+}
+.routes-bar {
+  padding-bottom: var(--of-space-3);
+  border-bottom: 1px solid var(--of-border-default);
+}
+.routes-bar-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-1);
+  min-width: 0;
+}
+.routes-title {
+  color: var(--of-text-strong);
+  font-size: var(--of-text-base);
+  font-weight: 600;
+}
+.routes-scope-hint {
+  color: var(--of-text-secondary);
+  font-size: var(--of-text-xs);
+  line-height: var(--of-leading-base);
+}
+.routes-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--of-space-2);
+  flex-wrap: wrap;
+}
+.routes-dirty {
+  flex: none;
+  padding: 0 var(--of-space-2);
+  border: 1px solid var(--of-warning-border);
+  border-radius: var(--of-radius-pill);
+  background: var(--of-warning-bg);
+  color: var(--of-warning);
+  font-size: var(--of-text-2xs);
+  line-height: var(--of-leading-base);
+}
+.routes-save { flex: none; }
+.routes-feedback {
+  padding: var(--of-space-2) var(--of-space-3);
+  border: 1px solid var(--of-border-default);
+  border-radius: var(--of-radius-md);
+  background: var(--of-bg-panel-subtle);
+  color: var(--of-text-primary);
+  font-size: var(--of-text-sm);
+}
+.routes-feedback.is-info {
+  border-color: var(--of-accent-border);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-accent-soft);
+}
+.routes-feedback.is-success {
+  border-color: var(--of-success-border);
+  background: var(--of-success-bg);
+  color: var(--of-success);
+}
+.routes-feedback.is-error {
+  border-color: var(--of-danger-border);
+  background: var(--of-danger-bg);
+  color: var(--of-danger);
+}
+.routes-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-3);
+}
+.routes-empty {
+  padding: var(--of-space-4);
+  border: 1px dashed var(--of-border-default);
+  border-radius: var(--of-radius-md);
+  background: var(--of-bg-surface);
+  color: var(--of-text-muted);
+  font-size: var(--of-text-sm);
+  text-align: center;
+}
+.routes-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-3);
+  padding: var(--of-space-3);
+  border: 1px solid var(--of-border-default);
+  border-radius: var(--of-radius-lg);
+  background: var(--of-bg-surface);
+  box-shadow: var(--of-shadow-sm);
+}
+.routes-card-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--of-space-2);
+  flex-wrap: wrap;
+}
+.routes-card-head .routes-field {
+  flex: 1 1 240px;
+}
+.routes-remove { flex: none; }
+.routes-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: var(--of-space-2);
+}
+.routes-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-1);
+  min-width: 0;
+}
+.routes-field--wide {
+  grid-column: 1 / -1;
+}
+.routes-field-label {
+  color: var(--of-text-secondary);
+  font-size: var(--of-text-xs);
+  font-weight: 500;
+}
+.routes-source-input,
+.routes-target-input,
+.routes-threshold-input,
+.routes-active-when-input,
+.routes-id-input {
+  font-family: var(--of-font-mono);
+  font-size: var(--of-text-xs);
+}
 
 /* =========================================================================
    游玩页触发器 UI 事件 Toast

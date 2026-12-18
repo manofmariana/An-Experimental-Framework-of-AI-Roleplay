@@ -41,6 +41,8 @@ export interface VarCanvasEditorDeps {
   onReload?: () => void;
   /** 变量卡片「+ Trigger」快捷入口：传入根名、完整变量路径与值类型。 */
   onAddTrigger?: (info: { root: string; path: string; type: string }) => void;
+  /** 通用数值路由快捷入口：从 routes 系统节点或封闭键表字典节点跳转预填。 */
+  onAddRoute?: (info: { routeId?: string; source?: string; target?: string }) => void;
   /** 剪贴板写入回调（可选，测试可注入）。 */
   onCopyText?: (text: string) => void | Promise<void>;
 }
