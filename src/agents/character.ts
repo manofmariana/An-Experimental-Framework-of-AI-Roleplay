@@ -45,6 +45,8 @@ export const CharacterManifestSchema = z.object({
   tools: z.array(CharacterToolSchema).default([]),
   /** 持续状态数组（缺省空表，支持 ref/active_when 与标准状态字段） */
   statuses: z.array(z.unknown()).optional(),
+  /** 角色私有数值路由字典（缺省空表，支持 ref/active_when 与 value_route 字段） */
+  routes: z.record(z.string(), z.unknown()).optional(),
   /** 变量树初值（允许末端简写；形状校验在装配层按 character 模板 normalize 时做） */
   vars: z.record(z.string(), z.unknown()).default({}),
 });

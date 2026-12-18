@@ -282,6 +282,10 @@ _Avoid_: 把动作阶段操作叫作 `effects`（与持续状态 `status_effect`
 由纯变量条件驱动的 DNF 析取范式（多分支 `∨` × 分支内条件合取 `∧`）自动联动原语，用于承接不经 GM 的确定性副作用（对象/内容侧 TAG 增删、变量赋值、条目搬运/移除、持续状态施加/移除、死亡态、唤醒 GM、推送前端 `ui_event`）。支持 0..N 个外层绑定轴与嵌套集合量词（`all`/`any`/`count_where`/`sum_where`），通过 `sys.trigger_active` 追踪上升沿触发与 `while_true` 下降沿自动撤回（全走 `VarChange` 可回溯），并内置 4 条含只读 `R` 分支的核心触发器。
 _Avoid_: 独立的“禁用 Trigger”（能力剥夺统一走行动能力池与持续状态 `ban`）
 
+**Value Route（数值流路由）**:
+声明式数值写入分流原语（`value_route` 系统类型），提供 `intercept`（前置拦截）与 `overflow`（阈值溢出）两种模式，在 `generic` 写通道经 `planRoutedNumericWrites` 拆解为标准 `VarChange[]`（支持链式、防环路与 `active_when` 条件存续；遵循「存在即生效，移除即失效」，无 `enabled` 开关）。按作用域与来源分为三类：① **通用路由**（`world.routes` 字典，世界包 `world.json` 维护：不含根前缀的相对路径按当前被写角色根解析，对所有启用对应键的角色生效）；② **私有路由**（`characters.<cid>.routes` 或角色根内 `value_route` 槽位及 `statuses[].routes`，随角色或状态持有并按宿主解析相对路径）；③ **跨角色路由**（规则中显式写明 `characters.<cid>.*`、`world.*` 或持续状态 `source.*` 绝对路径，实现跨角色/跨根数值分流如伤害转移、共担或溢出充能）。
+_Avoid_: 为数值路由添加 `enabled` 布尔开关或独立的全局启停表；把数值流路由当作 `admin` 直编路径的拦截器
+
 ## Relationships
 
 - **Sync Group** 是派生状态：程序按 **Character** 变量机械划分（timer+location 一致自动成组；**Invitation** 可跨地点并入）并指派保稳 id；**Group = {组编号， 组位置}**，组位置绑定先攻最高者 CID，组不持有任何变量

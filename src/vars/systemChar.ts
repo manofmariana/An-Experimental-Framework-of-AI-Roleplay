@@ -26,8 +26,8 @@
  * 非负数、先攻可空数）；容器路径只校验系统末端，作者扩展键原样放行。writeVars 对框架
  * 路径逐次调用，装配/续档/直编末尾用 validateFrameworkTree 对整树跑一次。
  */
-import { projectReadonlyTime } from "./systemWorld.js";
-import type { ArrayDecl, ContainerDecl, DeclNode, TerminalDecl, ValueType } from "./template.js";
+import { projectReadonlyTime, VALUE_ROUTE_TYPE_DECL } from "./systemWorld.js";
+import type { ArrayDecl, ContainerDecl, DeclNode, MapDecl, TerminalDecl, ValueType } from "./template.js";
 import type { InstanceNode } from "./tree.js";
 
 // ---------------------------------------------------------------------------
@@ -79,6 +79,8 @@ export const SYSTEM_CHAR_TYPES: Readonly<Record<string, ContainerDecl>> = {
     /** 动作 notice 的幂等键（防重复写入工作集通知） */
     action_notice_keys: terminal("string_list", { system: true }),
   }),
+  /** 数值路由条目：源路径、模式、方向、目标路径、阈值与可选倍率/优先级/描述。 */
+  value_route: VALUE_ROUTE_TYPE_DECL,
   /** 抽象持续效果条目（参数化模板、计时器、TAG/能力压制、内容侧隐身、动态数值路由、封锁与豁免）。 */
   status_effect: container({
     id: terminal("string", { required: true }),
@@ -113,15 +115,8 @@ export const SYSTEM_CHAR_TYPES: Readonly<Record<string, ContainerDecl>> = {
     } satisfies ArrayDecl,
     routes: {
       kind: "array",
-      element: container({
-        source: terminal("string", { required: true }),
-        mode: terminal("string", { required: true }),
-        direction: terminal("string", { required: true }),
-        target: terminal("string", { required: true }),
-        threshold: terminal("string", { required: true }),
-        ratio: terminal("number", { nullable: true }),
-        priority: terminal("number", { nullable: true }),
-      }),
+      element: VALUE_ROUTE_TYPE_DECL,
+      typeName: "value_route",
     } satisfies ArrayDecl,
     apply_save: container({
       formula: terminal("string", { required: true }),
@@ -231,6 +226,11 @@ export const SYSTEM_CHAR_CHILDREN: Readonly<Record<string, DeclNode>> = {
     element: SYSTEM_CHAR_TYPES["status_effect"]!,
     typeName: "status_effect",
   } satisfies ArrayDecl,
+  routes: {
+    kind: "map",
+    element: VALUE_ROUTE_TYPE_DECL,
+    typeName: "value_route",
+  } satisfies MapDecl,
 };
 
 /** 系统声明键集（character 根顶层系统键全集；并入/筛选与 UI 保留名判定用）。 */
@@ -337,6 +337,7 @@ export const CHARACTER_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
   "pending_invitation.pre_wake_timer": { presence: "required", write: "program" },
   "pending_invitation.armed": { presence: "required", write: "program" },
   statuses: { presence: "required", write: "free" },
+  routes: { presence: "required", write: "free" },
 };
 
 /**

@@ -69,6 +69,7 @@
     "test/llmProtocols.test.ts",
     "test/webOverflowPanel.test.ts",
     "test/webSessionsHome.test.ts",
+    "test/webRoutesEditor.test.ts",
     "test/statusEffectsUnit.test.ts"
   ],
   "contract": [

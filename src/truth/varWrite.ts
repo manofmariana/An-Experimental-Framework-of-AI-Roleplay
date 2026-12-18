@@ -32,7 +32,7 @@ import {
   targetsUseTimeDependencies,
 } from "../vars/derived.js";
 import { assertValidRefPath } from "../vars/refs.js";
-import { collectStatusRoutes } from "../vars/statusEffects.js";
+import { collectStatusAbsRoutes } from "../vars/statusEffects.js";
 import type { CompiledProgression } from "../vars/progression.js";
 import { consumeExp, settleLevelChange } from "../vars/progression.js";
 import type { AbilitiesRegistry } from "../vars/abilities.js";
@@ -46,7 +46,14 @@ import {
   type FieldPolicy,
 } from "../vars/systemChar.js";
 import { SYSTEM_WORLD_CHILDREN, SYSTEM_WORLD_KEYS, worldFieldPolicy } from "../vars/systemWorld.js";
-import { isRoutePathActive, planRoutedNumericWrites, type ValueRouteRule } from "../vars/routing.js";
+import {
+  collectMapValueRoutes,
+  collectSlotValueRoutes,
+  expandValueRouteRule,
+  isRoutePathActive,
+  planRoutedNumericWrites,
+  type ValueRouteRule,
+} from "../vars/routing.js";
 import {
   dotPathOf,
   parseAbsPath,
@@ -577,6 +584,7 @@ const FRAMEWORK_ONLY_TEMPLATE: VarsTemplate = {
   characterVars: container({}),
   types: {},
   categories: { world: new Map(), character: new Map() },
+  routeSlots: { world: [], character: [] },
   timeUnits: DEFAULT_TIME_UNITS,
   perceptionLevels: 1,
   resolve: () => {
@@ -881,26 +889,166 @@ function rebaseStaticRule(rule: ValueRouteRule, elementPrefix: string): ValueRou
   };
 }
 
+function rebaseStaticRuleAbs(
+  rule: ValueRouteRule,
+  rootPrefix: string,
+  elementPrefix: string,
+): ValueRouteRule {
+  const rebased = rebaseStaticRule(rule, elementPrefix);
+  return {
+    ...rebased,
+    target: `${rootPrefix}.${rebased.target}`,
+    threshold:
+      typeof rebased.threshold === "string"
+        ? `${rootPrefix}.${rebased.threshold}`
+        : rebased.threshold,
+    origin: "static",
+  };
+}
+
+function statusEntryIdOf(entry: unknown): string {
+  if (!isPlainObject(entry)) return "";
+  const idNode = entry["id"];
+  if (isTerminalInstance(idNode)) return typeof idNode.value === "string" ? idNode.value : "";
+  return typeof idNode === "string" ? idNode : "";
+}
+
 /**
- * 尝试对 generic 通道的 number 末端写入执行数值流路由（intercept / overflow）：
- * 返回 undefined 表示不触发路由，交回常规直写；触发则返回分流后的 VarChange[]。
+ * 开放字典单键删除（value: null）：
+ * 仅当父节点声明为开放 map（keys === undefined）、op === "="、value === null 时触发；
+ * 存在则通过父字典浅拷贝经 writeRaw(parentRel, nextMap) 落账，缺失则幂等返回 []。
+ */
+function tryDeleteOpenMapKey(input: {
+  root: WrittenRoot;
+  segments: readonly AbsPathSegment[];
+  request: VarWriteRequest;
+  channel: WriteChannel;
+  deps: VarWriteDeps | undefined;
+  tree: Readonly<Record<string, unknown>>;
+  writeRaw: (relPath: string, written: unknown) => VarChange;
+}): VarChange[] | undefined {
+  const { root, segments, request, channel, deps, tree, writeRaw } = input;
+  if (request.op !== "=" || request.value !== null || segments.length < 2) return undefined;
+  const leafSeg = segments[segments.length - 1]!;
+  if (leafSeg.kind !== "key") return undefined;
+  const parentSegs = segments.slice(0, -1);
+  const parentAbs: AbsPath =
+    root.kind === "world"
+      ? { root: "world", segments: parentSegs }
+      : { root: "characters", segments: [{ kind: "key", key: root.cid }, ...parentSegs] };
+  const parentPrefix = root.kind === "world" ? "world" : `characters.${root.cid}`;
+  const parentRel = dotPathOf(parentSegs);
+  const parentPath = `${parentPrefix}.${parentRel}`;
+  const parentDecl = resolveRequestDecl(parentAbs, deps, parentPath);
+  if (parentDecl.kind !== "map" || parentDecl.keys !== undefined) return undefined;
+  const parentExplicit =
+    root.kind === "world" ? worldFieldPolicy(parentRel) : characterFieldPolicy(parentRel);
+  assertWriteAuthority(policyFor(parentDecl, parentExplicit), channel, parentPath);
+  const currentParent = getByPath(tree, parentRel);
+  if (!isPlainObject(currentParent) || !Object.hasOwn(currentParent, leafSeg.key)) {
+    return [];
+  }
+  const nextMap: Record<string, unknown> = { ...currentParent };
+  delete nextMap[leafSeg.key];
+  return [writeRaw(parentRel, nextMap)];
+}
+
+/**
+ * 持续效果 statuses 增量追加（+=）与按 id 移除（-=）：
+ * 仅对 `characters.<cid>.statuses` 生效，经整数组 writeRaw 落账以保证标准可回溯。
+ */
+function writeStatusesPatch(input: {
+  cid: string;
+  decl: DeclNode;
+  before: unknown;
+  request: VarWriteRequest;
+  deps: VarWriteDeps | undefined;
+  tree: Readonly<Record<string, unknown>>;
+  rest: readonly AbsPathSegment[];
+  characters: CharactersStore;
+}): VarChange[] {
+  const { cid, decl, before, request, deps, tree, rest, characters } = input;
+  if (decl.kind !== "array") {
+    throw new Error(`statuses 声明必须是数组（${request.path}）`);
+  }
+  const currentRaw = Array.isArray(before) ? before : [];
+  const formulaRoot = deps?.template.character ?? FRAMEWORK_ONLY_TEMPLATE.character;
+  if (request.op === "+=") {
+    const items = Array.isArray(request.value)
+      ? request.value
+      : isPlainObject(request.value)
+        ? [request.value]
+        : null;
+    if (items === null) {
+      throw new Error(`statuses += 需要持续效果对象或对象数组（${request.path}）`);
+    }
+    if (items.length === 0) return [];
+    const nextList = [...currentRaw];
+    for (const [idx, item] of items.entries()) {
+      const normalized = normalizeInstance(
+        item,
+        decl.element,
+        `${request.path}[${idx}]`,
+        deps,
+        true,
+        formulaRoot,
+      );
+      const id = statusEntryIdOf(normalized);
+      if (id !== "") {
+        const existingIdx = nextList.findIndex((existing) => statusEntryIdOf(existing) === id);
+        if (existingIdx >= 0) {
+          nextList[existingIdx] = normalized;
+          continue;
+        }
+      }
+      nextList.push(normalized);
+    }
+    if (deps !== undefined) {
+      assertArrayAncestors(
+        deps.template.character,
+        tree,
+        rest,
+        `characters.${cid}`,
+        nextList,
+        deps,
+        request.path,
+      );
+    }
+    return [characters.writeRaw(cid, "statuses", nextList)];
+  }
+  const rawIds =
+    typeof request.value === "string"
+      ? [request.value]
+      : Array.isArray(request.value) && request.value.every((v) => typeof v === "string")
+        ? (request.value as string[])
+        : null;
+  if (rawIds === null) {
+    throw new Error(`statuses -= 需要 id 字符串或 id 字符串数组（${request.path}）`);
+  }
+  const dropIds = new Set(rawIds.filter((id) => id !== ""));
+  if (dropIds.size === 0) return [];
+  const nextList = currentRaw.filter((entry) => !dropIds.has(statusEntryIdOf(entry)));
+  if (nextList.length === currentRaw.length) return [];
+  return [characters.writeRaw(cid, "statuses", nextList)];
+}
+
+/**
+ * 尝试对 generic 通道的 number 末端写入执行全系统绝对路径数值流路由（intercept / overflow）：
+ * 汇总末端静态路由、dynamicRoutes、world.routes、各角色私有 routes/statuses/routeSlots 及跨角色规则；
+ * 返回 undefined 表示无匹配路由、交回常规直写，触发则原子校验并写回全部受影响根且逐根标记 cascadeDerived。
  */
 function tryRoutedNumericWrite(input: {
   root: WrittenRoot;
-  rootDecl: ContainerDecl;
   rel: string;
   decl: DeclNode;
   before: unknown;
   request: VarWriteRequest;
   channel: WriteChannel;
   deps: VarWriteDeps | undefined;
-  readTree: Readonly<Record<string, unknown>>;
-  rawTree: Readonly<Record<string, unknown>>;
-  worldRoot?: unknown;
-  allowSys: boolean;
-  writeRaw: (relPath: string, written: unknown) => VarChange;
+  stores: VarWriteStores;
+  touch: (root: WrittenRoot) => void;
 }): VarChange[] | undefined {
-  const { root, rootDecl, rel, decl, before, request, channel, deps, readTree, rawTree, worldRoot, allowSys, writeRaw } = input;
+  const { root, rel, decl, before, request, channel, deps, stores, touch } = input;
   if (channel !== "generic" || deps === undefined) return undefined;
   if (decl.kind !== "terminal" || decl.valueType !== "number") return undefined;
   if (typeof request.value !== "number" || !Number.isFinite(request.value)) return undefined;
@@ -915,90 +1063,300 @@ function tryRoutedNumericWrite(input: {
         : request.value - beforeVal;
   if (delta === 0) return undefined;
 
-  const hasStatic = decl.routing !== undefined && decl.routing.length > 0;
-  const hasDynamic = deps.dynamicRoutes !== undefined && deps.dynamicRoutes(root, rel).length > 0;
-  const hasStatusRoutes =
-    root.kind === "character" && collectStatusRoutes(readTree, rel, worldRoot).length > 0;
-  if (!hasStatic && !hasDynamic && !hasStatusRoutes) return undefined;
+  const worldRoot = stores.world?.world;
+  const charScopeCache = new Map<string, Readonly<Record<string, unknown>>>();
+  const charScopeOf = (cid: string): Readonly<Record<string, unknown>> | undefined => {
+    const cached = charScopeCache.get(cid);
+    if (cached !== undefined) return cached;
+    const tree = stores.characters?.trees()[cid];
+    if (tree === undefined) return undefined;
+    const scope = characterEvalScope(tree, worldRoot) as Readonly<Record<string, unknown>>;
+    charScopeCache.set(cid, scope);
+    return scope;
+  };
 
-  const pathPrefix = root.kind === "world" ? "world" : `characters.${root.cid}`;
+  const rulesFor = (absPath: string): readonly ValueRouteRule[] => {
+    let abs: AbsPath;
+    try {
+      abs = parseAbsPath(absPath);
+    } catch {
+      return [];
+    }
+    if (abs.root !== "world" && abs.root !== "characters") return [];
+    const writtenCid =
+      abs.root === "characters" && abs.segments[0]?.kind === "key" ? abs.segments[0].key : undefined;
+    if (abs.root === "characters" && writtenCid === undefined) return [];
+    const relSegs = abs.root === "world" ? abs.segments : abs.segments.slice(1);
+    if (relSegs.length === 0) return [];
+    const relPath = dotPathOf(relSegs);
+    const rootPrefix = abs.root === "world" ? "world" : `characters.${writtenCid!}`;
+    const targetRootDecl = abs.root === "world" ? deps.template.world : deps.template.character;
 
-  const rulesFor = (relPath: string): readonly ValueRouteRule[] => {
-    const abs = parseAbsPath(`${pathPrefix}.${relPath}`);
-    const relSegs = root.kind === "world" ? abs.segments : abs.segments.slice(1);
-    const resolved = resolveDeclAndElementPrefix(rootDecl, relSegs);
+    // 1. 末端静态路由
+    const resolved = resolveDeclAndElementPrefix(targetRootDecl, relSegs);
     const staticRules =
       resolved !== undefined && resolved.decl.kind === "terminal" && resolved.decl.routing !== undefined
-        ? resolved.decl.routing.map((rule) => rebaseStaticRule(rule, resolved.elementPrefix))
+        ? resolved.decl.routing.map((rule) =>
+            rebaseStaticRuleAbs(rule, rootPrefix, resolved.elementPrefix),
+          )
         : [];
-    const dynamicRules =
-      deps.dynamicRoutes === undefined
+
+    // 2. dynamicRoutes（兼容注入）
+    const dynRoot: WrittenRoot =
+      abs.root === "world" ? { kind: "world" } : { kind: "character", cid: writtenCid! };
+    const dynCtx =
+      abs.root === "world"
+        ? ({ kind: "world_slot" } as const)
+        : ({ kind: "character_private", ownerCid: writtenCid! } as const);
+    const dynamicRules: ValueRouteRule[] = [];
+    if (deps.dynamicRoutes !== undefined) {
+      for (const rule of deps.dynamicRoutes(dynRoot, relPath)) {
+        const expanded = expandValueRouteRule(
+          {
+            source: absPath,
+            mode: rule.mode,
+            direction: rule.direction,
+            target: rule.target,
+            threshold: rule.threshold,
+            ratio: rule.ratio,
+            priority: rule.priority,
+          },
+          dynCtx,
+          `${absPath}:dynamicRoutes`,
+          rule.origin ?? "private",
+        );
+        if (expanded !== undefined) dynamicRules.push(expanded.rule);
+      }
+    }
+
+    // 3. world.routes 通用路由
+    const writtenCharScope = writtenCid !== undefined ? charScopeOf(writtenCid) : undefined;
+    const universalRules =
+      worldRoot === undefined
         ? []
-        : deps.dynamicRoutes(root, relPath).map((rule) => rebaseStaticRule(rule, ""));
-    const statusRules =
-      root.kind === "character" ? collectStatusRoutes(readTree, relPath, worldRoot) : [];
-    return [...staticRules, ...dynamicRules, ...statusRules];
+        : collectMapValueRoutes({
+            mapNode: worldRoot["routes"],
+            mapDecl: deps.template.world.children["routes"],
+            ownerRoot: worldRoot,
+            evalOwnerRoot: writtenCharScope ?? worldRoot,
+            worldRoot,
+            scopeCtx: { kind: "world_universal", writtenCid },
+            absSourcePath: absPath,
+            origin: "universal",
+            pathLabel: "world.routes",
+          });
+
+    // 4. world.routeSlots
+    const worldSlotRules =
+      abs.root === "world" && worldRoot !== undefined
+        ? collectSlotValueRoutes({
+            slotPaths: deps.template.routeSlots.world,
+            ownerRoot: worldRoot,
+            worldRoot,
+            declRoot: deps.template.world,
+            scopeCtx: { kind: "world_slot" },
+            absSourcePath: absPath,
+            origin: "private",
+          })
+        : [];
+
+    // 5. 全角色扫描（宿主私有 routes / statuses[].routes / routeSlots + 显式跨角色 / source.* 规则）
+    const charRules: ValueRouteRule[] = [];
+    if (stores.characters !== undefined) {
+      for (const ownerCid of Object.keys(stores.characters.trees())) {
+        const ownerScope = charScopeOf(ownerCid);
+        if (ownerScope === undefined) continue;
+        charRules.push(
+          ...collectStatusAbsRoutes(ownerScope, ownerCid, absPath, worldRoot),
+          ...collectMapValueRoutes({
+            mapNode: ownerScope["routes"],
+            mapDecl: deps.template.character.children["routes"],
+            ownerRoot: ownerScope,
+            worldRoot,
+            scopeCtx: { kind: "character_private", ownerCid },
+            absSourcePath: absPath,
+            origin: "private",
+            pathLabel: `characters.${ownerCid}.routes`,
+          }),
+          ...collectSlotValueRoutes({
+            slotPaths: deps.template.routeSlots.character,
+            ownerRoot: ownerScope,
+            worldRoot,
+            declRoot: deps.template.character,
+            scopeCtx: { kind: "character_private", ownerCid },
+            absSourcePath: absPath,
+            origin: "private",
+          }),
+        );
+      }
+    }
+
+    return [...staticRules, ...dynamicRules, ...universalRules, ...worldSlotRules, ...charRules];
   };
 
-  const readNumber = (relPath: string): number | undefined => {
-    const node = getByPath(readTree, relPath);
-    if (!isTerminalInstance(node)) return undefined;
-    return typeof node.value === "number" && Number.isFinite(node.value) ? node.value : undefined;
+  const readNumber = (absPath: string): number | undefined => {
+    let abs: AbsPath;
+    try {
+      abs = parseAbsPath(absPath);
+    } catch {
+      return undefined;
+    }
+    if (abs.root === "world") {
+      if (worldRoot === undefined) return undefined;
+      const node = getByPath(worldRoot, dotPathOf(abs.segments));
+      if (!isTerminalInstance(node)) return undefined;
+      return typeof node.value === "number" && Number.isFinite(node.value) ? node.value : undefined;
+    }
+    if (abs.root === "characters") {
+      const [cidSeg, ...rest] = abs.segments;
+      if (cidSeg?.kind !== "key" || rest.length === 0) return undefined;
+      const scope = charScopeOf(cidSeg.key);
+      if (scope === undefined) return undefined;
+      const node = getByPath(scope, dotPathOf(rest));
+      if (!isTerminalInstance(node)) return undefined;
+      return typeof node.value === "number" && Number.isFinite(node.value) ? node.value : undefined;
+    }
+    return undefined;
   };
+
+  const isPathActive = (absPath: string): boolean => {
+    let abs: AbsPath;
+    try {
+      abs = parseAbsPath(absPath);
+    } catch {
+      return false;
+    }
+    if (abs.root === "world") {
+      if (worldRoot === undefined) return false;
+      return isRoutePathActive(dotPathOf(abs.segments), {
+        ownerRoot: worldRoot,
+        worldRoot,
+        declRoot: deps.template.world,
+      });
+    }
+    if (abs.root === "characters") {
+      const [cidSeg, ...rest] = abs.segments;
+      if (cidSeg?.kind !== "key" || rest.length === 0) return false;
+      const scope = charScopeOf(cidSeg.key);
+      if (scope === undefined) return false;
+      return isRoutePathActive(dotPathOf(rest), {
+        ownerRoot: scope,
+        worldRoot,
+        declRoot: deps.template.character,
+      });
+    }
+    return false;
+  };
+
+  const initialAbsPath = root.kind === "world" ? `world.${rel}` : `characters.${root.cid}.${rel}`;
+  if (rulesFor(initialAbsPath).length === 0) return undefined;
 
   const writes = planRoutedNumericWrites({
-    sourcePath: rel,
+    sourcePath: initialAbsPath,
     delta,
     readNumber,
     rulesFor,
-    isPathActive: (relPath) =>
-      isRoutePathActive(relPath, {
-        ownerRoot: readTree,
-        worldRoot,
-        declRoot: rootDecl,
-      }),
+    isPathActive,
   });
 
-  const prepared: Array<{ relPath: string; written: unknown }> = [];
+  const prepared: Array<{ targetRoot: WrittenRoot; relPath: string; written: unknown }> = [];
   for (const write of writes) {
-    const targetPath = `${pathPrefix}.${write.path}`;
-    const targetAbs = parseAbsPath(targetPath);
-    const targetDecl = resolveRequestDecl(targetAbs, deps, targetPath);
-    const targetRelSegs = root.kind === "world" ? targetAbs.segments : targetAbs.segments.slice(1);
-    const targetRel = dotPathOf(targetRelSegs);
-    const explicit =
-      root.kind === "world" ? worldFieldPolicy(targetRel) : characterFieldPolicy(targetRel);
-    const targetPolicy = policyFor(targetDecl, explicit);
-    assertNotDerived(targetDecl, targetPath);
-    assertWriteAuthority(targetPolicy, channel, targetPath);
+    const targetAbs = parseAbsPath(write.path);
+    if (targetAbs.root === "world") {
+      if (stores.world === undefined) {
+        throw new Error(`world 写入需要世界根：${write.path}`);
+      }
+      const targetRel = dotPathOf(targetAbs.segments);
+      const targetDecl = resolveRequestDecl(targetAbs, deps, write.path);
+      const targetPolicy = policyFor(targetDecl, worldFieldPolicy(targetRel));
+      assertNotDerived(targetDecl, write.path);
+      assertWriteAuthority(targetPolicy, channel, write.path);
 
-    const targetBefore = getByPath(rawTree, targetRel);
-    const targetWritten = computeWriteValue(
-      targetDecl,
-      targetBefore,
-      { path: targetPath, op: "=", value: write.after },
-      targetPath,
-      deps,
-      allowSys,
-      channel,
-    );
-    if (root.kind === "character" && explicit !== undefined) {
-      const semantic = isTerminalInstance(targetWritten) ? targetWritten.value : write.after;
-      validateFrameworkValue(targetRel, semantic);
+      const targetBefore = getByPath(stores.world.world, targetRel);
+      const targetWritten = computeWriteValue(
+        targetDecl,
+        targetBefore,
+        { path: write.path, op: "=", value: write.after },
+        write.path,
+        deps,
+        false,
+        channel,
+      );
+      assertArrayAncestors(
+        deps.template.world,
+        stores.world.world,
+        targetAbs.segments,
+        "world",
+        targetWritten,
+        deps,
+        write.path,
+      );
+      prepared.push({ targetRoot: { kind: "world" }, relPath: targetRel, written: targetWritten });
+      continue;
     }
-    assertArrayAncestors(
-      rootDecl,
-      rawTree,
-      targetRelSegs,
-      pathPrefix,
-      targetWritten,
-      deps,
-      targetPath,
-    );
-    prepared.push({ relPath: targetRel, written: targetWritten });
+    if (targetAbs.root === "characters") {
+      if (stores.characters === undefined) {
+        throw new Error(`角色变量写入需要角色表：${write.path}`);
+      }
+      const [cidSeg, ...rest] = targetAbs.segments;
+      if (cidSeg === undefined || cidSeg.kind !== "key") {
+        throw new Error(`角色路径 "${write.path}" 的 CID 段必须是具体角色键`);
+      }
+      const targetCid = cidSeg.key;
+      const targetRawTree = stores.characters.trees()[targetCid];
+      if (targetRawTree === undefined) {
+        throw new Error(`deltas 指向未知角色 ${targetCid}：${write.path}`);
+      }
+      const targetRel = dotPathOf(rest);
+      const targetDecl = resolveRequestDecl(targetAbs, deps, write.path);
+      const targetExplicit = characterFieldPolicy(targetRel);
+      const targetPolicy = policyFor(targetDecl, targetExplicit);
+      assertNotDerived(targetDecl, write.path);
+      assertWriteAuthority(targetPolicy, channel, write.path);
+
+      const targetBefore = getByPath(targetRawTree, targetRel);
+      const targetWritten = computeWriteValue(
+        targetDecl,
+        targetBefore,
+        { path: write.path, op: "=", value: write.after },
+        write.path,
+        deps,
+        true,
+        channel,
+      );
+      if (targetExplicit !== undefined) {
+        const semantic = isTerminalInstance(targetWritten) ? targetWritten.value : write.after;
+        validateFrameworkValue(targetRel, semantic);
+      }
+      assertArrayAncestors(
+        deps.template.character,
+        targetRawTree,
+        rest,
+        `characters.${targetCid}`,
+        targetWritten,
+        deps,
+        write.path,
+      );
+      prepared.push({
+        targetRoot: { kind: "character", cid: targetCid },
+        relPath: targetRel,
+        written: targetWritten,
+      });
+      continue;
+    }
+    throw new Error(`内容根 "${targetAbs.root}" 不支持数值路由写回：${write.path}`);
   }
 
-  return prepared.map((item) => writeRaw(item.relPath, item.written));
+  const out: VarChange[] = [];
+  for (const item of prepared) {
+    touch(item.targetRoot);
+    if (item.targetRoot.kind === "world") {
+      out.push(stores.world!.writeRaw(item.relPath, item.written));
+    } else {
+      out.push(stores.characters!.writeRaw(item.targetRoot.cid, item.relPath, item.written));
+    }
+  }
+  return out;
 }
 
 /** world 域：策略 → 从动 → 值校验 → writeRaw → 整根级联。 */
@@ -1008,6 +1366,7 @@ function writeWorldRequest(
   request: VarWriteRequest,
   channel: WriteChannel,
   deps: VarWriteDeps | undefined,
+  touch: (root: WrittenRoot) => void,
 ): VarChange[] {
   const world = stores.world;
   if (world === undefined) throw new Error(`world 写入需要世界根：${request.path}`);
@@ -1016,22 +1375,28 @@ function writeWorldRequest(
   const policy = policyFor(decl, worldFieldPolicy(rel));
   assertNotDerived(decl, request.path);
   assertWriteAuthority(policy, channel, request.path);
+  const deleted = tryDeleteOpenMapKey({
+    root: { kind: "world" },
+    segments: abs.segments,
+    request,
+    channel,
+    deps,
+    tree: world.world,
+    writeRaw: (relPath, written) => world.writeRaw(relPath, written),
+  });
+  if (deleted !== undefined) return deleted;
   const before = getByPath(world.world, rel);
   if (deps !== undefined) {
     const routed = tryRoutedNumericWrite({
       root: { kind: "world" },
-      rootDecl: deps.template.world,
       rel,
       decl,
       before,
       request,
       channel,
       deps,
-      readTree: world.world,
-      rawTree: world.world,
-      worldRoot: world.world,
-      allowSys: false,
-      writeRaw: (relPath, written) => world.writeRaw(relPath, written),
+      stores,
+      touch,
     });
     if (routed !== undefined) return routed;
   }
@@ -1049,6 +1414,7 @@ function writeCharacterRequest(
   request: VarWriteRequest,
   channel: WriteChannel,
   deps: VarWriteDeps | undefined,
+  touch: (root: WrittenRoot) => void,
 ): VarChange[] {
   const characters = stores.characters;
   if (characters === undefined) throw new Error(`角色变量写入需要角色表：${request.path}`);
@@ -1080,25 +1446,34 @@ function writeCharacterRequest(
   }
 
   const tree = characters.tree(cid);
+  const deleted = tryDeleteOpenMapKey({
+    root: { kind: "character", cid },
+    segments: rest,
+    request,
+    channel,
+    deps,
+    tree,
+    writeRaw: (relPath, written) => characters.writeRaw(cid, relPath, written),
+  });
+  if (deleted !== undefined) return deleted;
   const before = getByPath(tree, rel);
+  if (rel === "statuses" && (request.op === "+=" || request.op === "-=")) {
+    return writeStatusesPatch({ cid, decl, before, request, deps, tree, rest, characters });
+  }
   const progression = deps?.progression ?? null;
   const isExpOverflowTerminal =
     progression !== null && progression.expVarsPath === rel && progression.curve !== undefined;
   if (deps !== undefined && !isExpOverflowTerminal) {
     const routed = tryRoutedNumericWrite({
       root: { kind: "character", cid },
-      rootDecl: deps.template.character,
       rel,
       decl,
       before,
       request,
       channel,
       deps,
-      readTree: characterEvalScope(tree, stores.world?.world) as Readonly<Record<string, unknown>>,
-      rawTree: tree,
-      worldRoot: stores.world?.world,
-      allowSys: true,
-      writeRaw: (relPath, written) => characters.writeRaw(cid, relPath, written),
+      stores,
+      touch,
     });
     if (routed !== undefined) return routed;
   }
@@ -1281,7 +1656,7 @@ function writeRequests(
     }
     if (abs.root === "world") {
       touch({ kind: "world" });
-      changes.push(...writeWorldRequest(stores, abs, request, channel, deps));
+      changes.push(...writeWorldRequest(stores, abs, request, channel, deps, touch));
       continue;
     }
     const [cidSeg] = abs.segments;
@@ -1289,7 +1664,7 @@ function writeRequests(
       throw new Error(`角色路径 "${request.path}" 的 CID 段必须是具体角色键`);
     }
     touch({ kind: "character", cid: cidSeg.key });
-    changes.push(...writeCharacterRequest(stores, abs, request, channel, deps));
+    changes.push(...writeCharacterRequest(stores, abs, request, channel, deps, touch));
   }
   // 批量写入：同一根只级联一次（直编/批量程序写不产生中间态级联记录）
   if (deps !== undefined) {

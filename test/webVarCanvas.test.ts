@@ -2940,6 +2940,102 @@ describe("变量结构画布：+ Trigger 快捷入口", () => {
 });
 
 // ---------------------------------------------------------------------------
+// 数值路由作用域提示与快捷入口（types 提示 + onAddRoute）
+// ---------------------------------------------------------------------------
+
+describe("变量结构画布：types 静态路由提示与 onAddRoute 快捷入口", () => {
+  it("types 视图静态路由区渲染作用域提示条，world/character 视图不渲染", () => {
+    const model = createModel();
+    const editor = createVarCanvasEditor({
+      el: fakeEl,
+      model,
+      tagNames: [],
+      modeHint: "",
+    });
+
+    // character 视图可写 number 末端无 types 提示条
+    model.setView("character");
+    editor.render();
+    byAttr(editor.root, "data-node-id", "character:stats.hp").onclick?.({ stopPropagation: () => {} });
+    assert.equal(allByClass(editor.root, "vc-routing-scope-hint").length, 0);
+
+    // types 视图可写 number 末端渲染清晰提示条
+    model.setView("types");
+    editor.render();
+    byAttr(editor.root, "data-node-id", "types:Ally:power").onclick?.({ stopPropagation: () => {} });
+    const hint = oneByClass(editor.root, "vc-routing-scope-hint");
+    assert.ok(hint.textContent.includes("类型内静态路由仅适用于同类型内部字段"));
+    assert.ok(hint.textContent.includes("数值路由"));
+  });
+
+  it("提供 onAddRoute 时，routes 系统节点与封闭键表字典节点（如 resources）提供快捷预填入口", () => {
+    const calls: Array<{ routeId?: string; source?: string; target?: string }> = [];
+    const model = createVarCanvasModel({
+      template: {
+        world: {
+          children: {
+            routes: { map: { children: { source: "string", target: "string" } } },
+          },
+        },
+        character: {
+          children: {
+            attachtags: "string_list",
+            resources: {
+              map: {
+                keys: ["HP", "SHIELD"],
+                children: { current: "number", max: "number" },
+              },
+            },
+          },
+        },
+        types: {
+          Ally: { children: { name: "string", power: "number" } },
+        },
+      },
+      varsTags: {},
+      framework: FRAMEWORK,
+    });
+
+    const editor = createVarCanvasEditor({
+      el: fakeEl,
+      model,
+      tagNames: [],
+      modeHint: "",
+      onAddRoute: (info) => calls.push(info),
+    });
+
+    // world 视图 routes 节点显示「管理通用路由」
+    byAttr(editor.root, "data-node-id", "world:routes").onclick?.({ stopPropagation: () => {} });
+    const worldRouteBtn = oneByClass(editor.root, "vc-popover-route-add");
+    assert.equal(oneByClass(worldRouteBtn, "of-btn__label").textContent, "管理通用路由");
+    worldRouteBtn.onclick?.();
+    assert.deepEqual(calls.at(-1), {});
+
+    // character 视图 resources 封闭字典显示「+ 通用路由」，点击预填 HP -> SHIELD
+    model.setView("character");
+    editor.render();
+    byAttr(editor.root, "data-node-id", "character:resources").onclick?.({ stopPropagation: () => {} });
+    const mapRouteBtn = oneByClass(editor.root, "vc-popover-route-add");
+    assert.equal(oneByClass(mapRouteBtn, "of-btn__label").textContent, "+ 通用路由");
+    mapRouteBtn.onclick?.();
+    assert.deepEqual(calls.at(-1), {
+      routeId: "hp_to_shield",
+      source: "resources.HP.current",
+      target: "resources.SHIELD.current",
+    });
+
+    // 普通标量节点与 types 视图不显示
+    byAttr(editor.root, "data-node-id", "character:attachtags").onclick?.({ stopPropagation: () => {} });
+    assert.equal(allByClass(editor.root, "vc-popover-route-add").length, 0);
+
+    model.setView("types");
+    editor.render();
+    byAttr(editor.root, "data-node-id", "types:Ally").onclick?.({ stopPropagation: () => {} });
+    assert.equal(allByClass(editor.root, "vc-popover-route-add").length, 0);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 分区多列矩阵布局（默认 grid）与布局切换
 // ---------------------------------------------------------------------------
 

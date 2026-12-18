@@ -23,6 +23,7 @@ import {
   readAbilitiesFile,
   readEffectsFile,
   readWorldFile,
+  readWorldInstanceFile,
   readWorldVarsFile,
   readTriggersFile,
   resolveWorldDir,
@@ -30,10 +31,12 @@ import {
   writeAbilitiesFile,
   writeTriggersFile,
   writeWorldFile,
+  writeWorldInstanceFile,
   writeWorldVarsFile,
 } from "../../../resources/worldRepository.js";
 import { EMPTY_ABILITIES_REGISTRY, parseAbilitiesRegistry } from "../../../vars/abilities.js";
 import { parseEffectsRegistryOrEmpty } from "../../../vars/effects.js";
+import { materializeRoutesDictionary, parseRoutesPutPayload } from "../../../vars/routing.js";
 import { parseTriggersRegistry } from "../../../vars/triggers.js";
 import { CHARACTER_FIELD_POLICY, SYSTEM_CHAR_CHILDREN, type FieldPolicy } from "../../../vars/systemChar.js";
 import { SYSTEM_WORLD_CHILDREN, WORLD_FIELD_POLICY } from "../../../vars/systemWorld.js";
@@ -184,6 +187,38 @@ export function worldRoutes(deps: ApiDeps): Route[] {
         writeTriggersFile(worldDir, body);
         deps.coordinator.markStale();
         return { note: "已保存，修改在新会话生效" };
+      },
+    },
+    {
+      method: "GET",
+      pattern: "/api/worlds/:setId/routes",
+      handler: ({ params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const rawWorld = readWorldInstanceFile(worldDir);
+        if (rawWorld === null) return { routes: {} };
+        if (typeof rawWorld !== "object" || Array.isArray(rawWorld)) {
+          throw new Error("world.json 顶层必须是对象");
+        }
+        const rawRoutes = (rawWorld as Record<string, unknown>)["routes"];
+        return { routes: materializeRoutesDictionary(rawRoutes) };
+      },
+    },
+    {
+      method: "PUT",
+      pattern: "/api/worlds/:setId/routes",
+      handler: async ({ req, params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const body = parseJsonBody(await readBody(req));
+        const routes = validate(() => parseRoutesPutPayload(body));
+        const existingRaw = readWorldInstanceFile(worldDir);
+        if (existingRaw !== null && (typeof existingRaw !== "object" || Array.isArray(existingRaw))) {
+          throw new Error("world.json 顶层必须是对象");
+        }
+        const existing = existingRaw === null ? {} : (existingRaw as Record<string, unknown>);
+        const nextWorld = { ...existing, routes };
+        writeWorldInstanceFile(worldDir, nextWorld);
+        deps.coordinator.markStale();
+        return { ok: true, routes, note: "已保存，修改在新会话生效" };
       },
     },
     {

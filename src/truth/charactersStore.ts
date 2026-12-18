@@ -225,6 +225,7 @@ export interface CharacterState {
   workingset: readonly CharacterWorkingSetItem[];
   pending_invitation: CharacterPendingInvitation | null;
   statuses: readonly Record<string, unknown>[];
+  routes: Readonly<Record<string, Record<string, unknown>>>;
   long_term_memory: string[];
   tools: CharacterTool[];
   systemTags: Record<string, TagMount[]>;
@@ -428,6 +429,62 @@ function materializeStatusEntry(raw: unknown): Record<string, unknown> {
   return Object.freeze(out);
 }
 
+/** 数值路由条目 → 实例树节点（递归保留 ref / active_when / tags / detags，叶值包末端外壳）。 */
+function toRouteEntryNode(raw: unknown): Record<string, InstanceNode> {
+  const rec = recordOf(raw);
+  const out: Record<string, InstanceNode> = {};
+  for (const [key, value] of Object.entries(rec)) {
+    if (value === undefined) continue;
+    if (INSTANCE_META_KEYS.has(key)) {
+      (out as Record<string, unknown>)[key] = value;
+      continue;
+    }
+    if (isTerminalInstance(value)) {
+      out[key] = value as InstanceNode;
+      continue;
+    }
+    if (Array.isArray(value)) {
+      out[key] = value.map((item) =>
+        isPlainObject(item) && !isTerminalInstance(item) ? toRouteEntryNode(item) : asInstanceValue(item),
+      );
+      continue;
+    }
+    if (isPlainObject(value)) {
+      out[key] = toRouteEntryNode(value);
+      continue;
+    }
+    out[key] = asInstanceValue(value);
+  }
+  return out;
+}
+
+/** 数值路由字典 → 实例树字典节点（保留字典自身与条目的 ref / active_when / tags / detags）。 */
+function toRouteMapNode(raw: unknown): Record<string, InstanceNode> {
+  if (!isPlainObject(raw)) return {};
+  const out: Record<string, InstanceNode> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined) continue;
+    if (INSTANCE_META_KEYS.has(key)) {
+      (out as Record<string, unknown>)[key] = value;
+      continue;
+    }
+    out[key] = toRouteEntryNode(value);
+  }
+  return out;
+}
+
+/** 数值路由实例树字典 → 轻量只读视图（拆掉末端外壳，保留 ref / active_when / tags / detags）。 */
+function materializeRouteMap(raw: unknown): Readonly<Record<string, Record<string, unknown>>> {
+  if (!isPlainObject(raw)) return Object.freeze({});
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (INSTANCE_META_KEYS.has(key)) continue;
+    if (!isPlainObject(value)) continue;
+    out[key] = materializeStatusEntry(value);
+  }
+  return Object.freeze(out);
+}
+
 /**
  * typed 状态 → 单树。
  * 只做结构转换（系统末端成外壳、systemTags 落位、initiative null → 两 null 末端、
@@ -557,6 +614,7 @@ export function toCharacterTree(
     workingset: workingsetEntries,
     pending_invitation,
     statuses: listOf(source["statuses"]).map((entry) => toStatusEntryNode(entry)),
+    routes: toRouteMapNode(source["routes"]),
   };
   // 资料字段已降级为作者可选扩展：有值才挂外壳（未在模板声明时由装配层丢弃）
   for (const key of ["gender", "age", "personality"] as const) {
@@ -649,6 +707,24 @@ function mergeAuthorVar(tree: CharacterTree, key: string, value: unknown, at: st
     });
     return;
   }
+  if (sysDecl.kind === "map") {
+    if (!isPlainObject(value)) {
+      throw new Error(`角色 vars 的 "${key}" 必须是对象（系统沿途映射只接受动态键条目；${at}）`);
+    }
+    const target = tree[key];
+    if (!isPlainObject(target)) {
+      throw new Error(`角色实例缺少系统沿途映射 "${key}"（${at}）`);
+    }
+    for (const [entryKey, entryValue] of Object.entries(value)) {
+      if (entryValue === undefined) continue;
+      if (INSTANCE_META_KEYS.has(entryKey)) {
+        (target as Record<string, unknown>)[entryKey] = entryValue;
+        continue;
+      }
+      target[entryKey] = toRouteEntryNode(entryValue);
+    }
+    return;
+  }
   tree[key] = value as InstanceNode;
 }
 
@@ -688,6 +764,14 @@ function collectSystemTags(node: unknown, decl: DeclNode, path: string, out: Rec
   if (decl.kind === "array") {
     if (!Array.isArray(node)) return;
     node.forEach((element, index) => collectSystemTags(element, decl.element, `${path}[${index}]`, out));
+    return;
+  }
+  if (decl.kind === "map") {
+    if (!isPlainObject(node)) return;
+    for (const [key, element] of Object.entries(node)) {
+      if (INSTANCE_META_KEYS.has(key)) continue;
+      collectSystemTags(element, decl.element, `${path}.${key}`, out);
+    }
     return;
   }
   if (decl.kind !== "container" || !isPlainObject(node)) return;
@@ -830,6 +914,7 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
     workingset: Object.freeze(workingset) as readonly CharacterWorkingSetItem[],
     pending_invitation,
     statuses: Object.freeze(listOf(source["statuses"]).map(materializeStatusEntry)) as readonly Record<string, unknown>[],
+    routes: materializeRouteMap(source["routes"]),
     long_term_memory: Object.freeze([...(shellValue(source["long_term_memory"]) as string[])]) as string[],
     tools: Object.freeze(tools) as CharacterTool[],
     systemTags: systemTagsOf(source),
@@ -1263,6 +1348,7 @@ function buildManifestTree(
       long_term_memory: [...manifest.initial_memories],
       tools: manifest.tools,
       statuses: manifest.statuses ?? [],
+      routes: manifest.routes ?? {},
       channel_role: null,
       channel_methods: [],
       vars,

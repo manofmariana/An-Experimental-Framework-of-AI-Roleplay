@@ -39,6 +39,7 @@ import {
 } from "../ui/index.js";
 import { createVarCanvasEditor } from "../views/var-canvas-editor.js";
 import { createVarCanvasModel } from "../views/var-canvas-model.js";
+import { createRoutesEditor } from "../views/routes-editor.js";
 import { createTriggersEditor } from "../views/triggers-editor.js";
 import {
   STRUCT_MODE_HINT,
@@ -51,6 +52,7 @@ import {
 const PANE_DEFS = [
   { id: "lore", label: "世界书" },
   { id: "vars", label: "变量结构" },
+  { id: "routes", label: "数值路由" },
   { id: "triggers", label: "触发器" },
 ];
 
@@ -104,6 +106,11 @@ function confirmAction(message) {
 /** 世界包触发器文件 URL（跨会话身份 + 世界包 id 编码）。 */
 function triggersUrlOf(ctx) {
   return `/api/worlds/${encodeURIComponent(ctx.worldSetId)}/triggers`;
+}
+
+/** 世界包通用数值路由 URL（读写 world.json 的 routes 字典）。 */
+function routesUrlOf(ctx) {
+  return `/api/worlds/${encodeURIComponent(ctx.worldSetId)}/routes`;
 }
 
 /**
@@ -258,7 +265,7 @@ export async function renderWorld(root) {
     el(
       "div",
       "world-workbench-subtitle",
-      "世界书 · 变量结构（声明画布 + TAG 附加）· 触发器（DNF 规则）—— 同一世界包的作者工作台；切换子工作区不丢未保存编辑、滚动位与焦点。",
+      "世界书 · 变量结构（声明画布 + TAG 附加）· 数值路由（通用/跨角色路由）· 触发器（DNF 规则）—— 同一世界包的作者工作台；切换子工作区不丢未保存编辑、滚动位与焦点。",
     ),
   );
   const subnav = createTabs({
@@ -296,6 +303,7 @@ export async function renderWorld(root) {
     tagNames: [],
     canvasModel: null,
     canvasEditor: null,
+    routesEditor: null,
     triggersEditor: null,
     isLoreDirty: () => false,
     loadFailed: false,
@@ -318,6 +326,14 @@ export async function renderWorld(root) {
     editor.dispose?.();
   }
 
+  /** 销毁通用路由编辑器（切包/重载/页面卸载都必须走这里）。 */
+  function disposeRoutesEditor() {
+    const editor = state.routesEditor;
+    state.routesEditor = null;
+    if (editor === null || editor === undefined) return;
+    editor.dispose?.();
+  }
+
   /** 销毁触发器编辑器（切包/重载/页面卸载都必须走这里）。 */
   function disposeTriggersEditor() {
     const editor = state.triggersEditor;
@@ -326,16 +342,17 @@ export async function renderWorld(root) {
     editor.dispose?.();
   }
 
-  /** 检查三个子工作区是否存在未保存修改。 */
+  /** 检查四个子工作区是否存在未保存修改。 */
   function hasUnsavedChanges() {
     return (
       state.isLoreDirty?.() === true ||
       state.canvasModel?.isDirty() === true ||
+      state.routesEditor?.isDirty?.() === true ||
       state.triggersEditor?.isDirty?.() === true
     );
   }
 
-  /** 关闭浏览器 / 刷新页面：世界书、变量结构或触发器有未保存修改时弹原生确认。 */
+  /** 关闭浏览器 / 刷新页面：世界书、变量结构、数值路由或触发器有未保存修改时弹原生确认。 */
   function onBeforeUnload(event) {
     if (hasUnsavedChanges()) {
       event.preventDefault();
@@ -352,6 +369,7 @@ export async function renderWorld(root) {
     if (typeof unsubscribe === "function") unsubscribe();
     unsubscribe = null;
     disposeCanvasEditor();
+    disposeRoutesEditor();
     disposeTriggersEditor();
     setBeforeLeave(null);
   }
@@ -975,6 +993,11 @@ export async function renderWorld(root) {
         subnav.setActive("triggers");
         state.triggersEditor?.prefillForVariable?.(info);
       },
+      onAddRoute: (info) => {
+        if (state.ctx === null) return;
+        subnav.setActive("routes");
+        state.routesEditor?.prefillRoute?.(info);
+      },
     });
     state.canvasModel = canvasModel;
     state.canvasEditor = canvasEditor;
@@ -984,7 +1007,33 @@ export async function renderWorld(root) {
   }
 
   // -------------------------------------------------------------------------
-  // 子工作区 3：触发器（左列表 + 右 DNF 编辑器，写世界包基线）
+  // 子工作区 3：数值路由（通用/跨角色路由字典，写世界包 world.json）
+  // -------------------------------------------------------------------------
+
+  function mountRoutesPane(pane, payload) {
+    disposeRoutesEditor();
+    if (pane === undefined) return;
+    pane.textContent = "";
+    const editor = createRoutesEditor({
+      el,
+      scope: "world",
+      onSave: async (nextRoutes) => {
+        if (state.ctx === null) return { ok: false, error: "数值路由尚未就绪，请重新进入本页。" };
+        try {
+          const resp = await api(routesUrlOf(state.ctx), "PUT", nextRoutes);
+          return { ok: true, note: resp?.note ?? "已保存，修改在新会话生效" };
+        } catch (err) {
+          return { ok: false, error: `保存失败：${err?.message ?? String(err)}` };
+        }
+      },
+    });
+    state.routesEditor = editor;
+    pane.appendChild(editor.root);
+    editor.load(payload?.routes ?? payload ?? {});
+  }
+
+  // -------------------------------------------------------------------------
+  // 子工作区 4：触发器（左列表 + 右 DNF 编辑器，写世界包基线）
   // -------------------------------------------------------------------------
 
   function mountTriggersPane(pane, payload) {
@@ -1016,6 +1065,7 @@ export async function renderWorld(root) {
     const epoch = ++loadEpoch;
     const ctx = createResourceContext({ worldSetId: setId });
     disposeCanvasEditor();
+    disposeRoutesEditor();
     disposeTriggersEditor();
     state.ctx = ctx;
     state.mode = "pack";
@@ -1033,9 +1083,10 @@ export async function renderWorld(root) {
     noticeSlot.appendChild(createLoadingState({ el, text: `正在加载世界包「${ctx.worldSetId}」…` }));
 
     try {
-      const [worldData, source, triggersPayload] = await Promise.all([
+      const [worldData, source, routesPayload, triggersPayload] = await Promise.all([
         api(ctx.worldUrl()),
         probeStructSource(ctx),
+        api(routesUrlOf(ctx)),
         api(triggersUrlOf(ctx)),
       ]);
       if (epoch !== loadEpoch) return;
@@ -1044,6 +1095,7 @@ export async function renderWorld(root) {
 
       mountLorePane(panes.get("lore"), worldData?.lorebook);
       mountVarsPane(panes.get("vars"));
+      mountRoutesPane(panes.get("routes"), routesPayload);
       mountTriggersPane(panes.get("triggers"), triggersPayload);
 
       refreshScopeBadge(snapshot);
@@ -1073,7 +1125,7 @@ export async function renderWorld(root) {
   picker.onchange = () => {
     if (
       hasUnsavedChanges() &&
-      !confirmAction("世界书、变量结构或触发器有未保存的修改，切换世界包将丢失这些改动。确定切换？")
+      !confirmAction("世界书、变量结构、数值路由或触发器有未保存的修改，切换世界包将丢失这些改动。确定切换？")
     ) {
       picker.value = state.ctx?.worldSetId ?? picker.value;
       return;

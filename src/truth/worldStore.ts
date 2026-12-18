@@ -213,8 +213,11 @@ export class WorldStore {
     if (!change.path.startsWith("world.")) throw new Error(`worldStore 无法反向的路径: ${change.path}`);
     const world = JSON.parse(JSON.stringify(this.data)) as StateTree;
     const dotted = change.path.slice("world.".length);
-    if (change.before_exists === false) deleteByPath(world, dotted);
-    else setByPath(world, dotted, change.before);
+    if (change.before_exists === false) {
+      deleteByPath(world, dotted, dotted.startsWith("routes.") ? 1 : 0);
+    } else {
+      setByPath(world, dotted, change.before);
+    }
     this.data = world;
   }
 

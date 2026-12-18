@@ -382,6 +382,7 @@ export function buildCharacterState(overrides?: Partial<CharacterState>): Charac
     workingset: [],
     pending_invitation: null,
     statuses: [],
+    routes: {},
     long_term_memory: [],
     tools: [],
     systemTags: {},
@@ -502,6 +503,10 @@ export function characterStateOf(tree: CharacterTree): CharacterState {
     workingset,
     pending_invitation,
     statuses: Array.isArray(source["statuses"]) ? (source["statuses"] as Record<string, unknown>[]) : [],
+    routes:
+      source["routes"] !== null && typeof source["routes"] === "object" && !Array.isArray(source["routes"])
+        ? (source["routes"] as Record<string, Record<string, unknown>>)
+        : {},
     long_term_memory: (shellValueOf(source, "long_term_memory") ?? []) as string[],
     tools: (Array.isArray(source["tools"]) ? source["tools"] : []).map((entry) => {
       const tool = (entry ?? {}) as Record<string, unknown>;
