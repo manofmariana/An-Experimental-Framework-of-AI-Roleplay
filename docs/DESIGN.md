@@ -111,7 +111,7 @@ ST 式结构 = **单上下文、单人格、全知视角的文本拼接**：
 ### 3.4 变量体系
 
 - **变量应用 = 确定性代码**：GM 输出的 deltas 直接落库，零 LLM、可审计、可回滚——全部变量变更带 `{path, before, after}` 记录。GM 的写权限**由注入决定**：作者在提示词/占位符里暴露哪些路径，GM 才能写哪些；框架不做内容审查，只在 `仅程序` 字段与从动末端上兜底。
-- **一根一树**：`characters` = 目录（CID → 角色树）、`world` = 单实例树、`events`/`lores` = 内容数组、`sys` = 存档元数据（结构副本 + 计数 + pipeline，不进变量树）。角色树与世界树都是实例树：容器 / 目录 / 数组 / 末端四类节点，末端 = `{value, tags, formula?}` 外壳。**末端是逻辑末端（可挂 TAG、可声明 formula 的值位），不是数据结构的叶子**：外壳自身是对象，`value` 才是标量或扁平数组，`tags` 挂在同一外壳上；程序侧真正的叶子在外壳内部，框架语义以整个外壳为末端。TAG 只存末端外壳（无 `vars` 层、无 `systemTags` 侧车）。`characters.json` = `{characters:{cid:tree}}`、`world.json` = `{world:tree}`。
+- **一根一树**：`characters` = 目录（CID → 角色树）、`world` = 单实例树、`events` = 内容数组、`lores` = 多世界书键值映射（bookId → 条目数组）、`sys` = 存档元数据（结构副本 + 计数 + pipeline，不进变量树）。角色树与世界树都是实例树：容器 / 目录 / 数组 / 末端四类节点，末端 = `{value, tags, formula?}` 外壳。**末端是逻辑末端（可挂 TAG、可声明 formula 的值位），不是数据结构的叶子**：外壳自身是对象，`value` 才是标量或扁平数组，`tags` 挂在同一外壳上；程序侧真正的叶子在外壳内部，框架语义以整个外壳为末端。TAG 只存末端外壳（无 `vars` 层、无 `systemTags` 侧车）。`characters.json` = `{characters:{cid:tree}}`、`world.json` = `{world:tree}`。
 - **节点与路径**：目录段用键（`characters.C1001`）、数组段用 `[n]`、遍历用 `[*]`（目录 = 每个键、数组 = 每个下标）；写路径拒 `[*]`。绝对路径（动作定义、deltas、占位符、直编）= `<root>.<...>`；根内相对路径（模板 binds、公式）= 省略根前缀。`{cid}`/`{actor}`/`{target}` 是模板键名占位，不是路径语法。
 - **末端三属性与双层存在性口径**：存在性、修改权（`自由`/`仅程序`）、从动（有 formula）三者正交。存在性分两层：**系统必备（必须存在，框架静态契约层）** = 引擎最小运行所需的系统末端路径与沿途骨架，模板不可删改、全体实例必有；**必须启用 / 可选启用（作者实例约束层）** = 作者变量默认「可选启用」（缺 = 无值；未启用的可选容器不触发子约束，启用后其下 `required: true` 子项生效），声明 `required: true` 为「必须启用」。`仅程序` 只限制写权（generic 与直编拒、program 放行）；从动不接收任何手写值。
 - **系统末端路径契约与沿途自由分叉**：框架不再封锁系统容器/数组，改为由代码常量（`SYSTEM_CHAR_CHILDREN`/`SYSTEM_WORLD_CHILDREN` + `CHARACTER_FIELD_POLICY`/`WORLD_FIELD_POLICY`）定义最小运行系统末端路径并在 `parseVarsTemplate` 递归深合并——沿途容器/数组（`location`、`level`、`initiative`、`relations`、`tools`、`world.time`、`world.time.periods`）须保持同形态且不可删除，作者可在其下自由挂载任意自定义子字段、子容器或从动公式（如 `location.level`、`location.region`、`relations[*].favor`、`world.time.season`）；系统末端本身不得重复声明、向下分叉或变更类型/可空/写权。`gender`、`age`、`personality` 与 `location.level` 均属作者可选扩展（由需要的世界包如 `baitan` 在模板中显式声明）；程序写系统沿途容器（`setVars` / `writeWorldClock`）原样保留已有作者兄弟分叉；`world.time` 仅其系统末端与整容器写为仅程序，其下作者分叉按作者声明开放读写与直编。完整字段表见生成式手册 `docs/VARIABLES.md`。
@@ -383,8 +383,8 @@ ST 式结构 = **单上下文、单人格、全知视角的文本拼接**：
 
 ## 8. Lorebook 治理
 
-- **触发制**：GM 不为正文激活/禁知条目；正文 lore = 本轮参与者有效 TAG 集（各角色 tags 池 ∪ 自身 cid）并集按 TAG 求值激活的条目（投影供给侧截取，去重、按 ID 排序）；秘密条目访问控制 = 标签（挂在 content 末端，如 `灯塔：秘密` 只随持该标签的角色进正文）；无挂载条目 = 广播恒过。角色/GM 的 lore = 全量供给 + 引擎按读者有效 TAG 集逐末端过滤（GM 权重 6 恒见全量）。条目 = {id, content, enabled?} 全末端外壳；enabled = 管理界面元数据开关，不参与过滤/激活逻辑。
-- **档内副本**：新会话把世界包 lores.json 拷入存档 Generation 内 `lores.json`，运行期增删改只动副本，不污染 `data/assets/` 原始世界包；changelog 逐条记录严格可逆变更（回溯按 changelog 反向回滚）。
+- **触发制与多书本定向编排**：GM 不为正文激活/禁知条目；正文 lore = 本轮参与者有效 TAG 集（各角色 tags 池 ∪ 自身 cid）并集按 TAG 求值激活的条目（投影供给侧逐书本截取，保留各自确定性排序）；秘密条目访问控制 = 标签（挂在 content 末端，如 `灯塔：秘密` 只随持该标签的角色进正文）；无挂载条目 = 广播恒过。角色/GM 的 lore = 全量供给 + 引擎按读者有效 TAG 集逐末端过滤（GM 权重 6 恒见全量）。条目 = `{id, content, order?, enabled?}` 全末端外壳；`order`（缺省视作 0）与同权重下的 `id` 字典序共同决定书内确定性排序（`sortLoreEntries`）；`enabled` = 管理界面元数据开关，不参与过滤/激活逻辑。占位符支持按书本 ID 定向遍历（`{lores.<bookId>[*].content}`）、跨书本全量遍历（`{lores[*][*].content}`）与 `{lores[*].key}` 书本键名选择子，亦可在条目段 `sortBy` 中使用 `order` 排序。
+- **档内副本与多世界书存储**：世界包以 `data/assets/{setId}/lores/{bookId}.json`（向后兼容旧单文件 `lores.json` 按 `default` 读取，写入/重命名自动迁移）存放多本独立世界书（`bookId` 允许字母/数字/下划线/连字符）；新会话把世界包全部世界书拷入存档 Generation 内 `lores.json`（`{books, changelog}`），运行期增删改只动副本，不污染 `data/assets/` 原始世界包；`changelog` 逐条记录严格可逆变更（含条目级 `add`/`delete`/`update` 与书本级 `create_book`/`delete_book` + `bookId` + `seq` 锚，回溯按 `changelog` 反向回滚）。前端「世界」页提供多世界书新建/切换/重命名/删除与书内条目 `order` 编辑、上下移及拖拽重排。
 - 角色固定携带标签（出身/职业等），**GM 可在游戏中授予/摘除标签**（转职、获得知识、状态变化），属于 GM 转写职责的一部分。
 
 ---

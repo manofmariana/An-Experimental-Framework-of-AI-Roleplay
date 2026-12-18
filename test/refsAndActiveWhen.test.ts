@@ -962,7 +962,7 @@ describe("全系统联动（derived / routing / varWrite / actionCatalog）", ()
       characters,
       events: new EventsStore(),
       archive: new ArchiveStore(),
-      loreStore: LoreStore.initFrom([]),
+      loreStore: LoreStore.initFrom({}),
       promptsStore: buildPromptsStore(),
     };
 

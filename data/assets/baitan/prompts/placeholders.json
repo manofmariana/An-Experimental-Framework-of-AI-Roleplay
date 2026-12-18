@@ -5,7 +5,7 @@
       {
         "kind": "entry",
         "pass": {
-          "template": "[{lores[*].id}] {lores[*].content}"
+          "template": "[{lores[*][*].id}] {lores[*][*].content}"
         },
         "separator": "\n"
       }

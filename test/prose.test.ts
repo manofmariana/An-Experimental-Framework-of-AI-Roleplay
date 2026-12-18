@@ -55,7 +55,7 @@ describe("prose 输入", () => {
       { adjudication: ADJUDICATION, participantCids: ["C1001"] },
     );
     assert.deepEqual(
-      host.vars().lores.map((entry) => (entry as { id: { value: string } }).id.value),
+      (host.vars().lores["default"] ?? []).map((entry) => (entry as { id: { value: string } }).id.value),
       ["hit"],
     );
   });

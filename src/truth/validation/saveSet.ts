@@ -25,6 +25,7 @@ import { parseEffectsRegistry } from "../../vars/effects.js";
 import { characterEvalScope, validateFrameworkTree } from "../../vars/systemChar.js";
 import { parseVarsTemplate, type VarsTemplate } from "../../vars/template.js";
 import { isTerminalInstance, validateRequiredNodes } from "../../vars/tree.js";
+import { isValidLorebookId } from "../../types.js";
 import { compileActionScopes } from "../actionsStore.js";
 import { compileAllCharacterSkills } from "../skillsStore.js";
 import { parseTriggersRegistry } from "../../vars/triggers.js";
@@ -112,14 +113,20 @@ function checkCharacters(save: SaveSet): void {
   }
 }
 
-/** ⑥ lore：entries id 唯一；changelog seq 为整数（回滚锚）。 */
+/** ⑥ lore：书本 ID 合法；同书本内 entries id 唯一；changelog seq 为整数且 bookId 合法（回滚锚）。 */
 function checkLore(save: SaveSet): void {
-  const seen = new Set<string>();
-  for (const entry of save.lores.entries) {
-    if (seen.has(entry.id.value)) invariant(`lore 条目 id 重复: ${entry.id.value}`);
-    seen.add(entry.id.value);
+  for (const [bookId, entries] of Object.entries(save.lores.books)) {
+    if (!isValidLorebookId(bookId)) invariant(`非法世界书 id: ${bookId}`);
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      if (seen.has(entry.id.value)) invariant(`lore 条目 id 重复（${bookId}）: ${entry.id.value}`);
+      seen.add(entry.id.value);
+    }
   }
   for (const change of save.lores.changelog) {
+    if (!isValidLorebookId(change.bookId)) {
+      invariant(`lore changelog bookId 非法: ${change.bookId}`);
+    }
     if (!Number.isInteger(change.seq)) {
       invariant(`lore changelog seq 必须为整数，实为 ${String(change.seq)}`);
     }

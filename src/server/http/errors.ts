@@ -34,6 +34,8 @@ export type ApiErrorCode =
   | "LEGACY_RUN_UNSUPPORTED"
   | "CHARACTER_NOT_FOUND"
   | "WORLD_SET_NOT_FOUND"
+  | "LOREBOOK_NOT_FOUND"
+  | "LOREBOOK_CONFLICT"
   | "REVISION_CONFLICT"
   | "SESSION_BUSY"
   | "NO_ACTIVE_SESSION"
@@ -79,6 +81,9 @@ const WORLD_ERROR_STATUS: Record<string, { status: number; code: ApiErrorCode }>
   WORLD_SET_NOT_FOUND: { status: 404, code: "WORLD_SET_NOT_FOUND" },
   CHARACTER_NOT_FOUND: { status: 404, code: "CHARACTER_NOT_FOUND" },
   INVALID_WORLD_SET: { status: 400, code: "VALIDATION_ERROR" },
+  INVALID_LOREBOOK_ID: { status: 400, code: "VALIDATION_ERROR" },
+  LOREBOOK_NOT_FOUND: { status: 404, code: "LOREBOOK_NOT_FOUND" },
+  LOREBOOK_CONFLICT: { status: 409, code: "LOREBOOK_CONFLICT" },
 };
 
 const SECRETS_ERROR_STATUS: Record<string, { status: number; code: ApiErrorCode }> = {

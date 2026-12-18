@@ -1,8 +1,8 @@
 /**
  * 世界设定集仓储。
  *
- * data/assets/{setId}/ 世界包：lores.json 世界书、突发公式配置
- * （incident.json）、变量体系文件（tags.json 注册表只读 + vars-template.json / vars-tags.json 可写，
+ * data/assets/{setId}/ 世界包：lores/{bookId}.json 多世界书（向后兼容旧单文件 lores.json）、
+ * 突发公式配置（incident.json）、变量体系文件（tags.json 注册表只读 + vars-template.json / vars-tags.json 可写，
  * 缺文件读 → null 由路由层给缺省空结构）、数值规则注册表（effects.json，可选，缺文件 =
  * 空注册表）、能力注册表（abilities.json，可选，缺文件 = 空注册表）、触发器定义
  * （triggers.json，可选，缺文件 = 仅内置只读核心触发器）、角色 manifest
@@ -19,10 +19,24 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { safeSegment } from "../shared/safeSegment.js";
-import { LoreEntrySchema, type LoreEntry } from "../types.js";
+import {
+  assertLorebookId,
+  isValidLorebookId,
+  LoreEntrySchema,
+  sortLoreEntries,
+  type LoreEntry,
+} from "../types.js";
 
-/** 仓储错误码（HTTP 映射：WORLD_SET_NOT_FOUND/CHARACTER_NOT_FOUND→404，INVALID_WORLD_SET→400）。 */
-export type WorldErrorCode = "WORLD_SET_NOT_FOUND" | "INVALID_WORLD_SET" | "CHARACTER_NOT_FOUND";
+export { assertLorebookId, isValidLorebookId };
+
+/** 仓储错误码（HTTP 映射：NOT_FOUND→404，INVALID_*→400，CONFLICT→409）。 */
+export type WorldErrorCode =
+  | "WORLD_SET_NOT_FOUND"
+  | "INVALID_WORLD_SET"
+  | "CHARACTER_NOT_FOUND"
+  | "INVALID_LOREBOOK_ID"
+  | "LOREBOOK_NOT_FOUND"
+  | "LOREBOOK_CONFLICT";
 
 export class WorldRepositoryError extends Error {
   constructor(
@@ -68,8 +82,11 @@ export function resolveWorldDir(worldsDir: string, setId: string | undefined, de
 }
 
 // ---------------------------------------------------------------------------
-// 世界三文件
+// 多世界书存储（lores/{bookId}.json，向后兼容旧单文件 lores.json）
 // ---------------------------------------------------------------------------
+
+export const LORES_DIR = "lores";
+export const DEFAULT_LOREBOOK_ID = "default";
 
 export const WORLD_FILES = {
   lorebook: "lores.json",
@@ -90,7 +107,7 @@ export function writeWorldFile(worldDir: string, name: WorldFileName, content: s
   fs.writeFileSync(path.join(worldDir, WORLD_FILES[name]), content, "utf8");
 }
 
-/** 校验 lorebook 条目数组（PUT /api/world/lorebook 前置闸），ID 重复即拒。 */
+/** 校验 lorebook 条目数组（写盘前置闸），ID 重复即拒。 */
 export function validateLorebookPayload(raw: unknown): LoreEntry[] {
   const entries = z.array(LoreEntrySchema).parse(raw);
   const seen = new Set<string>();
@@ -99,6 +116,149 @@ export function validateLorebookPayload(raw: unknown): LoreEntry[] {
     seen.add(e.id.value);
   }
   return entries;
+}
+
+function requireLorebookId(bookId: string): string {
+  if (!isValidLorebookId(bookId)) {
+    throw new WorldRepositoryError(
+      "INVALID_LOREBOOK_ID",
+      `非法世界书 ID: ${JSON.stringify(bookId)}（只允许非空字母、数字、下划线或连字符）`,
+    );
+  }
+  return bookId;
+}
+
+function loresDirPath(worldDir: string): string {
+  return path.join(worldDir, LORES_DIR);
+}
+
+function legacyLorebookPath(worldDir: string): string {
+  return path.join(worldDir, WORLD_FILES.lorebook);
+}
+
+/**
+ * 若旧单文件 lores.json 存在且新目录 lores/ 尚未建立，先迁移为 lores/default.json 并删除旧文件，
+ * 避免新旧两套布局并存造成歧义或数据丢失。
+ */
+function migrateLegacyLorebookIfNeeded(worldDir: string, skipDefault = false): void {
+  const loresDir = loresDirPath(worldDir);
+  const legacyFile = legacyLorebookPath(worldDir);
+  if (fs.existsSync(loresDir) || !fs.existsSync(legacyFile)) return;
+  if (skipDefault) {
+    fs.mkdirSync(loresDir, { recursive: true });
+    fs.rmSync(legacyFile);
+    return;
+  }
+  const raw = JSON.parse(fs.readFileSync(legacyFile, "utf8")) as unknown;
+  const entries = sortLoreEntries(validateLorebookPayload(raw));
+  fs.mkdirSync(loresDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(loresDir, `${DEFAULT_LOREBOOK_ID}.json`),
+    JSON.stringify(entries, null, 2) + "\n",
+    "utf8",
+  );
+  fs.rmSync(legacyFile);
+}
+
+/** 列出世界包全部世界书 ID（按字典序；不存在 lores/ 时向后兼容旧单文件 lores.json）。 */
+export function listLorebookIds(worldDir: string): string[] {
+  const loresDir = loresDirPath(worldDir);
+  if (fs.existsSync(loresDir)) {
+    if (!fs.statSync(loresDir).isDirectory()) {
+      throw new Error(`世界书目录不是有效文件夹: ${loresDir}`);
+    }
+    return fs
+      .readdirSync(loresDir, { withFileTypes: true })
+      .filter((d) => d.isFile() && d.name.endsWith(".json"))
+      .map((d) => requireLorebookId(d.name.slice(0, -".json".length)))
+      .sort((a, b) => a.localeCompare(b));
+  }
+  if (fs.existsSync(legacyLorebookPath(worldDir))) {
+    return [DEFAULT_LOREBOOK_ID];
+  }
+  return [];
+}
+
+/** 读取单本世界书（校验条目结构、同书内 ID 唯一并按确定性序返回；不存在返回 null）。 */
+export function readLorebook(worldDir: string, bookId: string): LoreEntry[] | null {
+  requireLorebookId(bookId);
+  const loresDir = loresDirPath(worldDir);
+  if (fs.existsSync(loresDir)) {
+    const file = path.join(loresDir, `${bookId}.json`);
+    if (!fs.existsSync(file)) return null;
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+    return sortLoreEntries(validateLorebookPayload(raw));
+  }
+  if (bookId === DEFAULT_LOREBOOK_ID) {
+    const legacyFile = legacyLorebookPath(worldDir);
+    if (!fs.existsSync(legacyFile)) return null;
+    const raw = JSON.parse(fs.readFileSync(legacyFile, "utf8")) as unknown;
+    return sortLoreEntries(validateLorebookPayload(raw));
+  }
+  return null;
+}
+
+/** 读取世界包全部世界书字典（键按 bookId 字典序，每本书内按 order + id 确定性排序）。 */
+export function readLorebooks(worldDir: string): Record<string, LoreEntry[]> {
+  const out: Record<string, LoreEntry[]> = {};
+  for (const bookId of listLorebookIds(worldDir)) {
+    out[bookId] = readLorebook(worldDir, bookId) ?? [];
+  }
+  return out;
+}
+
+/** 写入单本世界书（校验 bookId 与条目数组；确保迁移旧布局后写盘）。 */
+export function writeLorebook(worldDir: string, bookId: string, entries: LoreEntry[]): LoreEntry[] {
+  requireLorebookId(bookId);
+  const sorted = sortLoreEntries(validateLorebookPayload(entries));
+  migrateLegacyLorebookIfNeeded(worldDir, bookId === DEFAULT_LOREBOOK_ID);
+  const loresDir = loresDirPath(worldDir);
+  fs.mkdirSync(loresDir, { recursive: true });
+  fs.writeFileSync(path.join(loresDir, `${bookId}.json`), JSON.stringify(sorted, null, 2) + "\n", "utf8");
+  return sorted;
+}
+
+/** 删除单本世界书（成功返回 true，不存在返回 false；旧单文件布局支持删除 default）。 */
+export function deleteLorebook(worldDir: string, bookId: string): boolean {
+  requireLorebookId(bookId);
+  const loresDir = loresDirPath(worldDir);
+  if (!fs.existsSync(loresDir)) {
+    const legacyFile = legacyLorebookPath(worldDir);
+    if (bookId === DEFAULT_LOREBOOK_ID && fs.existsSync(legacyFile)) {
+      fs.rmSync(legacyFile);
+      return true;
+    }
+    return false;
+  }
+  const file = path.join(loresDir, `${bookId}.json`);
+  if (!fs.existsSync(file)) return false;
+  fs.rmSync(file);
+  return true;
+}
+
+/** 重命名单本世界书（校验新旧 ID，源不存在报 LOREBOOK_NOT_FOUND，目标已存在报 LOREBOOK_CONFLICT）。 */
+export function renameLorebook(worldDir: string, fromId: string, toId: string): void {
+  requireLorebookId(fromId);
+  requireLorebookId(toId);
+  const loresDir = loresDirPath(worldDir);
+  if (!fs.existsSync(loresDir)) {
+    const legacyFile = legacyLorebookPath(worldDir);
+    if (fromId !== DEFAULT_LOREBOOK_ID || !fs.existsSync(legacyFile)) {
+      throw new WorldRepositoryError("LOREBOOK_NOT_FOUND", `世界书不存在: ${fromId}`);
+    }
+    if (fromId === toId) return;
+    migrateLegacyLorebookIfNeeded(worldDir, false);
+  }
+  const fromFile = path.join(loresDir, `${fromId}.json`);
+  if (!fs.existsSync(fromFile)) {
+    throw new WorldRepositoryError("LOREBOOK_NOT_FOUND", `世界书不存在: ${fromId}`);
+  }
+  if (fromId === toId) return;
+  const toFile = path.join(loresDir, `${toId}.json`);
+  if (fs.existsSync(toFile)) {
+    throw new WorldRepositoryError("LOREBOOK_CONFLICT", `目标世界书已存在: ${toId}`);
+  }
+  fs.renameSync(fromFile, toFile);
 }
 
 // ---------------------------------------------------------------------------

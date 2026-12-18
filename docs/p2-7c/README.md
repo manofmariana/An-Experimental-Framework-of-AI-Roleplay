@@ -94,7 +94,7 @@
 | ID | 状态 | 类型/分类 | 严重度 | 标题 | 文件 | 迁移/备注 |
 |---|---|---|---|---|---|---|
 | **GAP-020** | `fixed` | ⑥/① | **P0（最高）** | 统一角色注入参考面（Player / NPC 同源过滤投影接口） | [GAP-020-unified-actor-injection-interface.md](GAP-020-unified-actor-injection-interface.md) | 已迁入 `DESIGN.md` §9：`actorProjection.ts` 单源参考面 + `actorView` 下行 + 前端纯消费，彻底删除 `play-input`/`actions-panel` 重复判定 |
-| GAP-001 | `open` | ①/③/④ | P1 | 不支持多世界书与世界书内部条目排序 | [GAP-001-multi-lorebook-and-ordering.md](GAP-001-multi-lorebook-and-ordering.md) | 统一文件夹 + 占位符按书本调用 + 内部深度排序 |
+| GAP-001 | `fixed` | ①/③/④ | P1 | 不支持多世界书与世界书内部条目排序 | [GAP-001-multi-lorebook-and-ordering.md](GAP-001-multi-lorebook-and-ordering.md) | 已迁入 `DESIGN.md` §3.1/§8、`GLOSSARY.md`、`VARIABLES.md` 与 `CODEINDEX.md`：`lores/{bookId}.json` 多世界书（v43）+ `LoreEntry.order` 排序 + `lores.<bookId>[*]`/`lores[*][*]` 占位符路由 + 世界页多书本管理与拖拽排序 |
 | GAP-002 | `fixed` | ⑥/① | P0 | 缺乏角色与主控死亡机制 | [GAP-002-character-death-lifecycle.md](GAP-002-character-death-lifecycle.md) | 已迁入 `DESIGN.md` §4.9 与 `VARIABLES.md`：角色根 `alive`（v39）+ `reconcileDeadCharacters` 确定性清理 + `player_dead`/旁观推进 + 禁 `wake`/`contact` + 动作 `target_alive` + 前端死亡出口与徽记 |
 | GAP-003 | `open` | ①/③ | P2 | 不支持角色图片头像的导入、剪裁与展示 | [GAP-003-avatar-import-and-crop.md](GAP-003-avatar-import-and-crop.md) | 世界包资产目录 + 原生 Canvas 剪裁 + 全视图展示 |
 | GAP-004 | `open` | ①/③/⑥ | P1 | 缺乏开场白（开局叙事与多开场）机制 | [GAP-004-opening-greeting.md](GAP-004-opening-greeting.md) | 开局正文呈现 + 正文滑窗定调 + 初始事件/多开场选择 |

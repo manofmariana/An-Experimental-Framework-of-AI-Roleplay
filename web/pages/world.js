@@ -31,6 +31,7 @@ import {
   createErrorState,
   createInput,
   createLoadingState,
+  createModal,
   createSegmented,
   createSelect,
   createSplitter,
@@ -176,22 +177,38 @@ function createPaneBar(titleText, hintText) {
   return { root, text, actions };
 }
 
+/** 世界书书本 ID 合法性正则（与后端 LOREBOOK_ID_PATTERN 对齐）。 */
+const LOREBOOK_ID_RE = /^[A-Za-z0-9_-]+$/;
+
+/** 世界书条目确定性排序：order 升序，同 order 按 id 字典序升序。 */
+function compareLoreDrafts(a, b) {
+  const oa = typeof a.order === "number" && Number.isFinite(a.order) ? a.order : 0;
+  const ob = typeof b.order === "number" && Number.isFinite(b.order) ? b.order : 0;
+  if (oa !== ob) return oa - ob;
+  return String(a.id ?? "").localeCompare(String(b.id ?? ""));
+}
+
 /** 世界书条目草稿（可编辑模型）：uid 是行身份，id 才是落盘值（允许编辑中暂时为空/重复）。 */
 function loreDraftsOf(raw) {
   // 世界书文件本体是条目数组；兼容 {entries: []} 包装形态（两者都按数组处理）
   const list = Array.isArray(raw) ? raw : Array.isArray(raw?.entries) ? raw.entries : [];
-  return list.map((entry, index) => {
+  const drafts = list.map((entry, index) => {
     const tagList = Array.isArray(entry?.content?.tags) ? entry.content.tags : [];
+    const rawOrder = entry?.order?.value;
+    const order = typeof rawOrder === "number" && Number.isFinite(rawOrder) ? rawOrder : 0;
     return {
       uid: `lore-${index + 1}`,
       id: typeof entry?.id?.value === "string" ? entry.id.value : "",
       content: typeof entry?.content?.value === "string" ? entry.content.value : "",
+      order,
       enabled: entry?.enabled?.value !== false,
       tags: tagList
         .filter((tag) => tag !== null && typeof tag === "object" && typeof tag.name === "string" && tag.name.trim() !== "")
         .map((tag) => ({ name: tag.name, level: normalizeTagLevel(tag.level) })),
     };
   });
+  drafts.sort(compareLoreDrafts);
+  return drafts;
 }
 
 /** 世界书条目脏态快照（忽略临时 uid，仅比较实际落盘内容）。 */
@@ -200,6 +217,7 @@ function loreSnapshotOf(entries) {
     entries.map((entry) => ({
       id: String(entry.id ?? ""),
       content: String(entry.content ?? ""),
+      order: typeof entry.order === "number" && Number.isFinite(entry.order) ? entry.order : 0,
       enabled: entry.enabled !== false,
       tags: Array.isArray(entry.tags)
         ? entry.tags.map((tag) => ({ name: String(tag.name ?? ""), level: normalizeTagLevel(tag.level) }))
@@ -506,26 +524,56 @@ export async function renderWorld(root) {
   // -------------------------------------------------------------------------
 
   /**
-   * 世界书主从工作台。条目以本地草稿数组持有（保存前不触网），列表与详情共用同一
-   * 草稿对象：编辑正文只刷新对应行的摘要，不重建左栏，所以滚动位与焦点都不动。
+   * 多世界书主从工作台：支持书本新建/切换/重命名/删除与单本书内条目排序（order 数值 + 上下移 + 拖拽重排）。
+   * 每本书独立持有草稿数组（切换书本时若当前有未保存修改先确认）；列表与详情共用同一草稿对象。
    */
-  function mountLorePane(pane, rawLorebook) {
-    const entries = loreDraftsOf(rawLorebook);
-    let savedSnapshot = loreSnapshotOf(entries);
+  function mountLorePane(pane, rawWorldData) {
+    const booksMap = new Map();
+    const rawBooks =
+      rawWorldData?.lorebooks !== null &&
+      typeof rawWorldData?.lorebooks === "object" &&
+      !Array.isArray(rawWorldData?.lorebooks)
+        ? rawWorldData.lorebooks
+        : Array.isArray(rawWorldData?.lorebook)
+          ? { default: rawWorldData.lorebook }
+          : Array.isArray(rawWorldData)
+            ? { default: rawWorldData }
+            : {};
+
+    for (const bookId of Object.keys(rawBooks).sort((a, b) => a.localeCompare(b))) {
+      const drafts = loreDraftsOf(rawBooks[bookId]);
+      booksMap.set(bookId, {
+        entries: drafts,
+        savedSnapshot: loreSnapshotOf(drafts),
+      });
+    }
+
+    let currentBookId = booksMap.has("default")
+      ? "default"
+      : (booksMap.keys().next().value ?? null);
     let loreSaving = false;
-    let nextUid = entries.length;
-    let selectedUid = entries.length > 0 ? entries[0].uid : null;
+    let bookBusy = false;
+    let nextUid = 1000;
+    const activeEntries = () => (currentBookId !== null ? booksMap.get(currentBookId)?.entries ?? [] : []);
+    let selectedUid = activeEntries().length > 0 ? activeEntries()[0].uid : null;
     let searchText = "";
     let filterMode = "all";
+    let dragUid = null;
     const rows = new Map(); // uid → 行节点引用（摘要就地刷新用）
     const tagNames = state.tagNames;
-    const isLoreDirty = () => loreSnapshotOf(entries) !== savedSnapshot;
+
+    const isLoreDirty = () => {
+      if (currentBookId === null) return false;
+      const stateOfBook = booksMap.get(currentBookId);
+      if (stateOfBook === undefined) return false;
+      return loreSnapshotOf(stateOfBook.entries) !== stateOfBook.savedSnapshot;
+    };
     state.isLoreDirty = isLoreDirty;
 
     pane.textContent = "";
     const bar = createPaneBar(
       "世界书（Lorebook）",
-      "条目 = ID + 正文 + 内容 TAG。启用状态只是管理标记，不参与过滤/激活；保存写世界包基线（lorebook），新会话生效——运行中会话的副本不随之改变。",
+      "支持多书本隔离管理（lores/{bookId}.json）与书内排序（order 升序 + id 字典序）；保存写世界包基线，新会话生效——运行中会话的副本不随之改变。",
     );
     const feedback = createFeedback();
     const dirtyBadge = el("span", "world-lore-dirty", "未保存");
@@ -533,23 +581,288 @@ export async function renderWorld(root) {
     dirtyBadge.hidden = true;
     const saveBtn = createButton({
       el,
-      label: "保存世界书",
+      label: "保存当前世界书",
       variant: "primary",
       size: "sm",
       disabled: true,
       onClick: () => {
-        if (loreSaving || !isLoreDirty()) return;
+        if (loreSaving || bookBusy || !isLoreDirty()) return;
         void save();
       },
     });
     saveBtn.classList.add("world-lore-save");
     bar.actions.append(dirtyBadge, saveBtn);
 
+    // ---- 多书本切换与管理栏 ----
+    const bookBar = el("div", "world-lore-bookbar");
+    const bookLabel = el("label", "world-lore-bookbar-label", "当前世界书");
+    const bookSelect = el("select", "of-select world-lore-book-select");
+    bookSelect.id = "world-lore-book-select";
+    bookSelect.setAttribute("aria-label", "选择世界书");
+    bookLabel.setAttribute("for", bookSelect.id);
+    const bookPathHint = el("code", "world-lore-book-path");
+    const newBookBtn = createButton({
+      el,
+      label: "+ 新建世界书",
+      variant: "secondary",
+      size: "sm",
+      onClick: () => openCreateBookModal(),
+    });
+    const renameBookBtn = createButton({
+      el,
+      label: "重命名",
+      variant: "ghost",
+      size: "sm",
+      onClick: () => openRenameBookModal(),
+    });
+    const deleteBookBtn = createButton({
+      el,
+      label: "删除世界书",
+      variant: "danger",
+      size: "sm",
+      onClick: () => openDeleteBookModal(),
+    });
+    bookBar.append(bookLabel, bookSelect, bookPathHint, newBookBtn, renameBookBtn, deleteBookBtn);
+
+    function syncBookBar() {
+      const sortedIds = [...booksMap.keys()].sort((a, b) => a.localeCompare(b));
+      bookSelect.textContent = "";
+      if (sortedIds.length === 0) {
+        const opt = el("option", null, "（暂无世界书）");
+        opt.value = "";
+        bookSelect.appendChild(opt);
+        bookSelect.value = "";
+        bookSelect.disabled = true;
+      } else {
+        bookSelect.disabled = bookBusy || loreSaving;
+        for (const id of sortedIds) {
+          const count = booksMap.get(id)?.entries.length ?? 0;
+          const opt = el("option", null, `${id} (${count})`);
+          opt.value = id;
+          opt.selected = id === currentBookId;
+          bookSelect.appendChild(opt);
+        }
+        bookSelect.value = currentBookId ?? sortedIds[0];
+      }
+      const hasBook = currentBookId !== null && booksMap.has(currentBookId);
+      renameBookBtn.disabled = !hasBook || bookBusy || loreSaving;
+      deleteBookBtn.disabled = !hasBook || bookBusy || loreSaving;
+      newBookBtn.disabled = bookBusy || loreSaving;
+      bookPathHint.textContent = hasBook ? `{lores.${currentBookId}[*].content}` : "请先新建一本世界书";
+    }
+
     function syncLoreSaveState() {
       const dirty = isLoreDirty();
       dirtyBadge.hidden = !dirty;
-      saveBtn.disabled = loreSaving || !dirty;
+      saveBtn.disabled = loreSaving || bookBusy || !dirty || currentBookId === null;
       saveBtn.classList.toggle("is-busy", loreSaving);
+      syncBookBar();
+    }
+
+    function switchBook(nextBookId) {
+      if (nextBookId === currentBookId) return;
+      currentBookId = nextBookId;
+      const listNow = activeEntries();
+      selectedUid = listNow.length > 0 ? listNow[0].uid : null;
+      searchText = "";
+      searchInput.value = "";
+      filterMode = "all";
+      filter.setValue("all", { silent: true });
+      feedback.clear();
+      renderList();
+      renderDetail();
+      syncLoreSaveState();
+    }
+
+    function restoreCurrentBookDraft() {
+      if (currentBookId === null || !booksMap.has(currentBookId)) return;
+      const cur = booksMap.get(currentBookId);
+      const restored = JSON.parse(cur.savedSnapshot).map((item, idx) => ({
+        uid: `lore-restored-${(nextUid += 1)}-${idx}`,
+        ...item,
+      }));
+      restored.sort(compareLoreDrafts);
+      cur.entries = restored;
+    }
+
+    bookSelect.onchange = () => {
+      const targetId = bookSelect.value;
+      if (!targetId || targetId === currentBookId) return;
+      if (isLoreDirty() && !confirmAction("当前世界书有未保存的修改，切换世界书将丢失这些改动。确定切换？")) {
+        bookSelect.value = currentBookId ?? "";
+        return;
+      }
+      restoreCurrentBookDraft();
+      switchBook(targetId);
+    };
+
+    function openBookNameModal({ title, initialValue = "", confirmLabel, hint, onSubmit }) {
+      const input = createInput({
+        el,
+        value: initialValue,
+        placeholder: "只允许字母、数字、下划线或连字符（如 geo / magic_rules）",
+        ariaLabel: "世界书 ID",
+      });
+      const errText = el("div", "world-lore-modal-err");
+      errText.hidden = true;
+      const bodyWrap = el("div", "world-lore-modal-body");
+      if (hint) bodyWrap.appendChild(el("div", "muted", hint));
+      bodyWrap.append(input, errText);
+
+      const cancel = createButton({ el, label: "取消", variant: "ghost" });
+      const confirm = createButton({ el, label: confirmLabel, variant: "primary" });
+      const modal = createModal({
+        el,
+        title,
+        body: bodyWrap,
+        footer: [cancel, confirm],
+        size: "md",
+        triggerEl: globalThis.document?.activeElement,
+      });
+
+      const showErr = (msg) => {
+        errText.textContent = msg;
+        errText.hidden = !msg;
+      };
+
+      const submit = async () => {
+        const val = input.value.trim();
+        if (!LOREBOOK_ID_RE.test(val)) {
+          showErr("书本 ID 非法：只允许非空字母、数字、下划线或连字符。");
+          return;
+        }
+        confirm.disabled = true;
+        cancel.disabled = true;
+        try {
+          await onSubmit(val, showErr, modal);
+        } finally {
+          confirm.disabled = false;
+          cancel.disabled = false;
+        }
+      };
+
+      cancel.onclick = () => modal.close();
+      confirm.onclick = () => void submit();
+      input.onkeydown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          void submit();
+        }
+      };
+      globalThis.document?.body?.appendChild(modal.overlay);
+      input.focus?.();
+    }
+
+    function openCreateBookModal() {
+      if (isLoreDirty() && !confirmAction("当前世界书有未保存的修改，新建并切换将丢失未保存改动。继续？")) {
+        return;
+      }
+      openBookNameModal({
+        title: "新建世界书",
+        confirmLabel: "创建",
+        hint: "新世界书将保存在世界包 lores/{bookId}.json。",
+        onSubmit: async (bookId, showErr, modal) => {
+          if (booksMap.has(bookId)) {
+            showErr(`世界书「${bookId}」已存在。`);
+            return;
+          }
+          bookBusy = true;
+          syncLoreSaveState();
+          try {
+            await api(state.ctx.worldLorebookUrl(bookId), "PUT", []);
+            restoreCurrentBookDraft();
+            booksMap.set(bookId, { entries: [], savedSnapshot: loreSnapshotOf([]) });
+            modal.close();
+            switchBook(bookId);
+            feedback.note(`已创建世界书「${bookId}」`);
+          } catch (err) {
+            showErr(err?.message ?? String(err));
+          } finally {
+            bookBusy = false;
+            syncLoreSaveState();
+          }
+        },
+      });
+    }
+
+    function openRenameBookModal() {
+      if (currentBookId === null) return;
+      if (isLoreDirty()) {
+        feedback.error("请先保存或放弃当前世界书的未保存改动，再重命名书本。");
+        return;
+      }
+      const fromId = currentBookId;
+      openBookNameModal({
+        title: `重命名世界书「${fromId}」`,
+        initialValue: fromId,
+        confirmLabel: "确认重命名",
+        hint: "注意：重命名后需同步更新占位符中显式引用旧书本 ID 的路径。",
+        onSubmit: async (toId, showErr, modal) => {
+          if (toId === fromId) {
+            modal.close();
+            return;
+          }
+          if (booksMap.has(toId)) {
+            showErr(`目标世界书「${toId}」已存在。`);
+            return;
+          }
+          bookBusy = true;
+          syncLoreSaveState();
+          try {
+            await api(state.ctx.worldLorebookRenameUrl(fromId), "POST", { toId });
+            const bookState = booksMap.get(fromId);
+            booksMap.delete(fromId);
+            if (bookState !== undefined) booksMap.set(toId, bookState);
+            currentBookId = toId;
+            modal.close();
+            syncLoreSaveState();
+            feedback.note(`已将世界书「${fromId}」重命名为「${toId}」`);
+          } catch (err) {
+            showErr(err?.message ?? String(err));
+          } finally {
+            bookBusy = false;
+            syncLoreSaveState();
+          }
+        },
+      });
+    }
+
+    function openDeleteBookModal() {
+      if (currentBookId === null) return;
+      const targetId = currentBookId;
+      const cancel = createButton({ el, label: "取消", variant: "ghost" });
+      const confirm = createButton({ el, label: "确认删除", variant: "danger" });
+      const modal = createModal({
+        el,
+        title: `删除世界书「${targetId}」`,
+        body: el("div", "world-lore-modal-body", `确定从世界包永久删除「${targetId}」（lores/${targetId}.json）？新会话将不再包含该书本。`),
+        footer: [cancel, confirm],
+        size: "md",
+        triggerEl: globalThis.document?.activeElement,
+      });
+      cancel.onclick = () => modal.close();
+      confirm.onclick = async () => {
+        confirm.disabled = true;
+        cancel.disabled = true;
+        bookBusy = true;
+        syncLoreSaveState();
+        try {
+          await api(state.ctx.worldLorebookUrl(targetId), "DELETE");
+          booksMap.delete(targetId);
+          modal.close();
+          const nextId = [...booksMap.keys()].sort((a, b) => a.localeCompare(b))[0] ?? null;
+          currentBookId = null;
+          switchBook(nextId);
+          feedback.note(`已删除世界书「${targetId}」`);
+        } catch (err) {
+          modal.close();
+          feedback.error(`删除失败：${err?.message ?? String(err)}`);
+        } finally {
+          bookBusy = false;
+          syncLoreSaveState();
+        }
+      };
+      globalThis.document?.body?.appendChild(modal.overlay);
     }
 
     const view = el("div", "world-lore-workbench");
@@ -589,7 +902,7 @@ export async function renderWorld(root) {
       label: "+ 新增条目",
       variant: "secondary",
       size: "sm",
-      title: "在列表末尾新增一条空白世界书条目",
+      title: "在当前世界书末尾新增一条空白条目",
       onClick: () => addEntry(),
     });
     addBtn.classList.add("world-lore-add");
@@ -624,14 +937,18 @@ export async function renderWorld(root) {
     // ---- 右栏：选中条目详情 ----
     const detail = el("section", "world-lore-detail");
     view.append(side, splitter.root, detail);
-    pane.append(bar.root, feedback.root, view);
+    pane.append(bar.root, bookBar, feedback.root, view);
 
     function entryOf(uid) {
-      return entries.find((entry) => entry.uid === uid) ?? null;
+      return activeEntries().find((entry) => entry.uid === uid) ?? null;
+    }
+
+    function isFiltered() {
+      return searchText !== "" || filterMode !== "all";
     }
 
     function visibleEntries() {
-      return entries.filter((entry) => {
+      return activeEntries().filter((entry) => {
         if (filterMode === "on" && !entry.enabled) return false;
         if (filterMode === "off" && entry.enabled) return false;
         if (searchText === "") return true;
@@ -640,9 +957,25 @@ export async function renderWorld(root) {
       });
     }
 
+    /** 移动条目并按顺序重分配等距 order（0, 10, 20...）以维持确定性排序。 */
+    function moveEntryToIndex(fromIndex, toIndex) {
+      const listNow = activeEntries();
+      if (fromIndex < 0 || toIndex < 0 || fromIndex >= listNow.length || toIndex >= listNow.length) return;
+      if (fromIndex === toIndex) return;
+      const [moved] = listNow.splice(fromIndex, 1);
+      listNow.splice(toIndex, 0, moved);
+      listNow.forEach((item, idx) => {
+        item.order = idx * 10;
+      });
+      renderList();
+      if (selectedUid === moved.uid) renderDetail();
+      syncLoreSaveState();
+    }
+
     function refreshRowRefs(refs, entry) {
       refs.idEl.textContent = entry.id.trim() === "" ? "（未命名）" : entry.id;
       refs.idEl.classList.toggle("is-placeholder", entry.id.trim() === "");
+      refs.orderEl.textContent = `#${entry.order}`;
       refs.metaEl.textContent = `${entry.tags.length} TAG`;
       refs.summaryEl.textContent = firstLineSummary(entry.content) || "（正文为空）";
       refs.badgeEl.textContent = entry.enabled ? "启用" : "停用";
@@ -659,23 +992,85 @@ export async function renderWorld(root) {
       for (const [uid, refs] of rows) {
         const active = uid === selectedUid;
         refs.row.classList.toggle("is-active", active);
-        refs.row.setAttribute("aria-pressed", active ? "true" : "false");
+        refs.mainBtn.setAttribute("aria-pressed", active ? "true" : "false");
       }
     }
 
-    function renderRow(entry) {
-      const row = el("button", "world-lore-item");
-      row.type = "button";
-      row.setAttribute("aria-pressed", "false");
+    function renderRow(entry, index, totalCount, filtered) {
+      const row = el("div", "world-lore-item");
+      row.draggable = !filtered;
+
+      const mainBtn = el("button", "world-lore-item-main");
+      mainBtn.type = "button";
+      mainBtn.setAttribute("aria-pressed", "false");
       const top = el("span", "world-lore-item-top");
+      const idGroup = el("span", "world-lore-item-id-group");
+      const orderEl = el("span", "world-lore-order-badge");
       const idEl = el("span", "world-lore-item-id");
+      idGroup.append(orderEl, idEl);
       const badgeEl = el("span", "world-lore-badge");
-      top.append(idEl, badgeEl);
+      top.append(idGroup, badgeEl);
       const metaEl = el("span", "world-lore-item-meta");
       const summaryEl = el("span", "world-lore-item-summary");
-      row.append(top, metaEl, summaryEl);
-      row.onclick = () => select(entry.uid);
-      const refs = { row, idEl, badgeEl, metaEl, summaryEl };
+      mainBtn.append(top, metaEl, summaryEl);
+      mainBtn.onclick = () => select(entry.uid);
+
+      const ops = el("div", "world-lore-item-ops");
+      const upBtn = createButton({
+        el,
+        label: "↑",
+        variant: "ghost",
+        size: "sm",
+        disabled: filtered || index === 0,
+        title: filtered ? "筛选模式下禁用排序调整" : "上移",
+        ariaLabel: "上移条目",
+        onClick: () => moveEntryToIndex(index, index - 1),
+      });
+      const downBtn = createButton({
+        el,
+        label: "↓",
+        variant: "ghost",
+        size: "sm",
+        disabled: filtered || index >= totalCount - 1,
+        title: filtered ? "筛选模式下禁用排序调整" : "下移",
+        ariaLabel: "下移条目",
+        onClick: () => moveEntryToIndex(index, index + 1),
+      });
+      ops.append(upBtn, downBtn);
+
+      if (!filtered) {
+        row.ondragstart = (e) => {
+          dragUid = entry.uid;
+          row.classList.add("is-dragging");
+          e.dataTransfer?.setData?.("text/plain", entry.uid);
+        };
+        row.ondragover = (e) => {
+          if (dragUid === null || dragUid === entry.uid) return;
+          e.preventDefault();
+          row.classList.add("is-drop-target");
+        };
+        row.ondragleave = () => {
+          row.classList.remove("is-drop-target");
+        };
+        row.ondrop = (e) => {
+          e.preventDefault();
+          row.classList.remove("is-drop-target");
+          if (dragUid === null || dragUid === entry.uid) return;
+          const listNow = activeEntries();
+          const fromIdx = listNow.findIndex((x) => x.uid === dragUid);
+          const toIdx = listNow.findIndex((x) => x.uid === entry.uid);
+          dragUid = null;
+          moveEntryToIndex(fromIdx, toIdx);
+        };
+        row.ondragend = () => {
+          dragUid = null;
+          row.classList.remove("is-dragging");
+          for (const r of rows.values()) r.row.classList.remove("is-drop-target");
+        };
+      }
+
+      row.append(mainBtn, ops);
+      const refs = { row, mainBtn, idEl, orderEl, badgeEl, metaEl, summaryEl };
       rows.set(entry.uid, refs);
       refreshRowRefs(refs, entry);
       return row;
@@ -686,8 +1081,16 @@ export async function renderWorld(root) {
       const top = list.scrollTop;
       list.textContent = "";
       rows.clear();
+      addBtn.disabled = currentBookId === null || bookBusy || loreSaving;
+      const filtered = isFiltered();
       const items = visibleEntries();
-      for (const entry of items) list.appendChild(renderRow(entry));
+      items.forEach((entry, idx) => list.appendChild(renderRow(entry, idx, items.length, filtered)));
+      listEmpty.textContent =
+        currentBookId === null
+          ? "暂无世界书，请先在上方新建"
+          : activeEntries().length === 0
+            ? "当前世界书为空，点上方「+ 新增条目」"
+            : "没有匹配的条目";
       listEmpty.hidden = items.length > 0;
       list.scrollTop = top;
       applyActive();
@@ -701,9 +1104,19 @@ export async function renderWorld(root) {
     }
 
     function addEntry() {
+      if (currentBookId === null) return;
+      const listNow = activeEntries();
       nextUid += 1;
-      const entry = { uid: `lore-new-${nextUid}`, id: "", content: "", enabled: true, tags: [] };
-      entries.push(entry);
+      const maxOrder = listNow.reduce((m, item) => Math.max(m, item.order ?? 0), -10);
+      const entry = {
+        uid: `lore-new-${nextUid}`,
+        id: "",
+        content: "",
+        order: listNow.length === 0 ? 0 : maxOrder + 10,
+        enabled: true,
+        tags: [],
+      };
+      listNow.push(entry);
       selectedUid = entry.uid;
       // 新条目必须在列表里可见：清掉会把空条目筛掉的搜索/筛选（不改用户其它编辑）
       if (searchText !== "") {
@@ -722,13 +1135,14 @@ export async function renderWorld(root) {
     }
 
     function removeEntry(entry) {
+      const listNow = activeEntries();
       const label = entry.id.trim() === "" ? "（未命名条目）" : entry.id;
       if (!confirmAction(`删除条目「${label}」？保存世界书后生效。`)) return;
-      const index = entries.findIndex((item) => item.uid === entry.uid);
+      const index = listNow.findIndex((item) => item.uid === entry.uid);
       if (index < 0) return;
-      entries.splice(index, 1);
+      listNow.splice(index, 1);
       if (selectedUid === entry.uid) {
-        const next = entries[index] ?? entries[index - 1] ?? null;
+        const next = listNow[index] ?? listNow[index - 1] ?? null;
         selectedUid = next === null ? null : next.uid;
       }
       renderList();
@@ -736,9 +1150,19 @@ export async function renderWorld(root) {
       syncLoreSaveState();
     }
 
-    /** 右栏详情：ID / 启用 / TAG chip 编辑器 / 正文 / 删除。 */
+    /** 右栏详情：ID / 排序权重 / 启用 / TAG chip 编辑器 / 正文 / 删除。 */
     function renderDetail() {
       detail.textContent = "";
+      if (currentBookId === null) {
+        detail.appendChild(
+          createEmptyState({
+            el,
+            title: "未选择世界书",
+            description: "在上方工具栏点「+ 新建世界书」创建一本世界书后即可编写条目。",
+          }),
+        );
+        return;
+      }
       const entry = entryOf(selectedUid);
       if (entry === null) {
         detail.appendChild(
@@ -772,16 +1196,17 @@ export async function renderWorld(root) {
 
       function syncHeading() {
         nameEl.textContent = entry.id.trim() === "" ? "（未命名条目）" : entry.id;
-        metaEl.textContent = `${entry.content.length} 字 · ${entry.tags.length} TAG`;
+        metaEl.textContent = `#${entry.order} · ${entry.content.length} 字 · ${entry.tags.length} TAG`;
       }
       syncHeading();
 
-      // ID
-      const idField = el("div", "world-lore-field");
+      // ID + 排序权重（order）同行排列
+      const identityRow = el("div", "world-lore-identity-row");
+      const idField = el("div", "world-lore-field world-lore-field--id");
       const idInput = createInput({
         el,
         value: entry.id,
-        placeholder: "如 city_heiyan（同一世界包内唯一）",
+        placeholder: "如 city_heiyan（同一世界书内唯一）",
         ariaLabel: "条目 ID",
         onInput: (value) => {
           entry.id = value;
@@ -795,6 +1220,43 @@ export async function renderWorld(root) {
       const idLabel = el("label", "world-lore-field-label", "条目 ID");
       idLabel.setAttribute("for", idInput.id);
       idField.append(idLabel, idInput);
+
+      const orderField = el("div", "world-lore-field world-lore-field--order");
+      const orderInput = createInput({
+        el,
+        type: "number",
+        step: 1,
+        value: String(entry.order ?? 0),
+        placeholder: "0",
+        ariaLabel: "排序权重（order）",
+        onInput: (value) => {
+          const trimmed = String(value ?? "").trim();
+          if (trimmed === "" || trimmed === "-" || trimmed === "." || trimmed === "-.") return;
+          const num = Number(trimmed);
+          if (!Number.isFinite(num)) return;
+          entry.order = num;
+          syncHeading();
+          refreshRow(entry);
+          syncLoreSaveState();
+        },
+        onChange: (value) => {
+          const trimmed = String(value ?? "").trim();
+          const parsed = trimmed === "" ? 0 : Number(trimmed);
+          const nextOrder = Number.isFinite(parsed) ? parsed : 0;
+          entry.order = nextOrder;
+          orderInput.value = String(nextOrder);
+          activeEntries().sort(compareLoreDrafts);
+          syncHeading();
+          renderList();
+          syncLoreSaveState();
+        },
+      });
+      orderInput.id = `world-lore-order-${entry.uid}`;
+      orderInput.classList.add("world-lore-order-input");
+      const orderLabel = el("label", "world-lore-field-label", "排序权重（order，升序）");
+      orderLabel.setAttribute("for", orderInput.id);
+      orderField.append(orderLabel, orderInput);
+      identityRow.append(idField, orderField);
 
       // TAG chip 编辑器
       const tagsField = el("div", "world-lore-field");
@@ -914,13 +1376,17 @@ export async function renderWorld(root) {
         }),
       );
 
-      detail.append(detailHead, idField, tagsField, contentField, actions);
+      detail.append(detailHead, identityRow, tagsField, contentField, actions);
     }
 
-    /** 保存：整份条目数组 PUT 世界包 lorebook（不发请求于本地校验失败）。 */
+    /** 保存：整份条目数组 PUT 到当前世界书（不发请求于本地校验失败）。 */
     async function save() {
-      if (loreSaving || !isLoreDirty()) return;
+      if (loreSaving || bookBusy || !isLoreDirty() || currentBookId === null) return;
+      const bookId = currentBookId;
+      const bookState = booksMap.get(bookId);
+      if (bookState === undefined) return;
       feedback.clear();
+      const entries = bookState.entries;
       const payload = [];
       let skipped = 0;
       for (const entry of entries) {
@@ -932,18 +1398,22 @@ export async function renderWorld(root) {
         payload.push({
           id: { value: id, tags: [] },
           content: { value: entry.content, tags: entry.tags.map((tag) => ({ name: tag.name, level: tag.level })) },
+          order: { value: typeof entry.order === "number" && Number.isFinite(entry.order) ? entry.order : 0, tags: [] },
           enabled: { value: entry.enabled, tags: [] },
         });
       }
-      if (payload.length === 0) {
-        feedback.error("没有可保存的条目：请先新增条目并填写条目 ID。");
+      if (entries.length > 0 && payload.length === 0) {
+        feedback.error("没有可保存的条目：请填写条目 ID。");
         return;
       }
       loreSaving = true;
       syncLoreSaveState();
       try {
-        const resp = await api(state.ctx.worldFileUrl("lorebook"), "PUT", payload);
-        savedSnapshot = loreSnapshotOf(entries);
+        const resp = await api(state.ctx.worldLorebookUrl(bookId), "PUT", payload);
+        entries.sort(compareLoreDrafts);
+        bookState.savedSnapshot = loreSnapshotOf(entries);
+        renderList();
+        renderDetail();
         const suffix = skipped > 0 ? `（跳过 ${skipped} 条未填写 ID 的条目）` : "";
         feedback.note(`${resp?.note ?? "已保存"}${suffix}`);
       } catch (err) {
@@ -1093,7 +1563,7 @@ export async function renderWorld(root) {
 
       applyStructSource(source);
 
-      mountLorePane(panes.get("lore"), worldData?.lorebook);
+      mountLorePane(panes.get("lore"), worldData);
       mountVarsPane(panes.get("vars"));
       mountRoutesPane(panes.get("routes"), routesPayload);
       mountTriggersPane(panes.get("triggers"), triggersPayload);

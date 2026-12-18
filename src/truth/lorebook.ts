@@ -1,12 +1,23 @@
 import fs from "node:fs";
 import { z } from "zod";
-import { LoreEntrySchema, type LoreEntry } from "../types.js";
+import {
+  assertLorebookId,
+  compareLoreEntries,
+  isValidLorebookId,
+  LoreEntrySchema,
+  LOREBOOK_ID_PATTERN,
+  sortLoreEntries,
+  type LoreEntry,
+} from "../types.js";
+
+export { assertLorebookId, compareLoreEntries, isValidLorebookId, LOREBOOK_ID_PATTERN, sortLoreEntries };
 
 const LorebookFileSchema = z.array(LoreEntrySchema);
 
 /**
  * Lorebook（静态条目库容器）：ID 唯一性校验 + 确定性排序。
- * TAG 过滤已移交引擎（投影全量供给 {lores[*].content} 路由 + 逐末端求值），本类不做事前求值。
+ * 排序规则：按 (order?.value ?? 0) 升序，同 order 按 id.value 字典序升序。
+ * TAG 过滤已移交引擎，本类不做事前求值。
  */
 export class Lorebook {
   private byId: Map<string, LoreEntry>;
@@ -27,22 +38,22 @@ export class Lorebook {
   }
 
   /**
-   * 按 ID 取条目。铁律：返回顺序按 ID 字典序排序（不按传入顺序/分数），
+   * 按 ID 取条目。铁律：去重校验存在性后返回确定性序（order 升序 + id 字典序），
    * 保证注入正文的内容是缓存稳定的确定性序列。
    */
   getByIds(ids: string[]): LoreEntry[] {
-    const sorted = [...new Set(ids)].sort((a, b) => a.localeCompare(b));
+    const uniqueIds = [...new Set(ids)];
     const out: LoreEntry[] = [];
-    for (const id of sorted) {
+    for (const id of uniqueIds) {
       const entry = this.byId.get(id);
       if (!entry) throw new Error(`lorebook 条目不存在: ${id}`);
       out.push(entry);
     }
-    return out;
+    return sortLoreEntries(out);
   }
 
-  /** 全部条目（按 ID 排序），供 GM 提示词列出可选 ID。 */
+  /** 全部条目（按 order 升序、同 order 按 id 字典序升序）。 */
   all(): LoreEntry[] {
-    return [...this.byId.values()].sort((a, b) => a.id.value.localeCompare(b.id.value));
+    return sortLoreEntries([...this.byId.values()]);
   }
 }

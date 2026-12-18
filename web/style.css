@@ -2205,6 +2205,47 @@ th { color: var(--of-text-secondary); font-weight: 500; }
 .world-feedback-text { flex: 1; min-width: 0; word-break: break-word; }
 .world-feedback-action { flex: none; }
 
+/* 世界书多书本切换栏 */
+.world-lore-bookbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--of-space-2);
+  padding: var(--of-space-2) var(--of-space-3);
+  border: 1px solid var(--of-border-default);
+  border-radius: var(--of-radius-lg);
+  background: var(--of-bg-panel-subtle);
+}
+.world-lore-bookbar-label {
+  font-size: var(--of-text-xs);
+  font-weight: 500;
+  color: var(--of-text-secondary);
+}
+.world-lore-book-select {
+  min-width: 180px;
+  max-width: 280px;
+}
+.world-lore-book-path {
+  margin-right: auto;
+  padding: 2px var(--of-space-2);
+  border-radius: var(--of-radius-sm);
+  background: var(--of-bg-surface);
+  border: 1px solid var(--of-border-subtle);
+  color: var(--of-text-muted);
+  font-family: var(--of-font-mono);
+  font-size: var(--of-text-xs);
+}
+.world-lore-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-2);
+}
+.world-lore-modal-err {
+  font-size: var(--of-text-xs);
+  color: var(--of-danger);
+}
+
 /* 世界书主从分栏 */
 .world-lore-workbench {
   flex: 1;
@@ -2251,16 +2292,14 @@ th { color: var(--of-text-secondary); font-weight: 500; }
 }
 .world-lore-item {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: var(--of-space-1);
   width: 100%;
-  padding: var(--of-space-2) var(--of-space-3);
+  padding: var(--of-space-1) var(--of-space-2);
   border: 1px solid transparent;
   border-radius: var(--of-radius-md);
   background: transparent;
   color: inherit;
-  text-align: left;
-  cursor: pointer;
   transition: background var(--of-duration-fast) var(--of-ease), border-color var(--of-duration-fast) var(--of-ease);
 }
 .world-lore-item:hover { background: var(--of-bg-hover-row); }
@@ -2268,11 +2307,57 @@ th { color: var(--of-text-secondary); font-weight: 500; }
   border-color: var(--of-accent-border);
   background: var(--of-bg-accent-subtle);
 }
+.world-lore-item.is-dragging { opacity: 0.45; }
+.world-lore-item.is-drop-target {
+  border-top-color: var(--of-accent-border);
+  background: var(--of-bg-hover-row);
+}
+.world-lore-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--of-space-1);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.world-lore-item-ops {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.world-lore-item-ops .of-btn {
+  padding: 0 5px;
+  min-height: 20px;
+  line-height: 1;
+  font-size: var(--of-text-2xs);
+}
 .world-lore-item-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--of-space-2);
+}
+.world-lore-item-id-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--of-space-1);
+  min-width: 0;
+}
+.world-lore-order-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: var(--of-radius-sm);
+  background: var(--of-bg-surface);
+  border: 1px solid var(--of-border-subtle);
+  color: var(--of-text-muted);
+  font-family: var(--of-font-mono);
+  font-size: var(--of-text-2xs);
 }
 .world-lore-item-id {
   font-weight: 600;
@@ -2291,6 +2376,15 @@ th { color: var(--of-text-secondary); font-weight: 500; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.world-lore-identity-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--of-space-3);
+  align-items: flex-end;
+}
+.world-lore-field--id { flex: 1 1 240px; }
+.world-lore-field--order { flex: 0 0 180px; }
+.world-lore-order-input { max-width: 180px; font-family: var(--of-font-mono); }
 .world-lore-badge {
   flex: none;
   padding: 0 6px;

@@ -62,7 +62,7 @@ function makeTruth(options?: { visibleEvent?: string; tagRegistry?: Record<strin
   if (options?.visibleEvent !== undefined) {
     events.append(buildEvent({ id: "evt_0001", t: start, seq: 1, content: options.visibleEvent, tags: [{ name: "C1001", level: 1 }] }));
   }
-  const loreStore = LoreStore.initFrom([buildLoreEntry("lore_a", "灯塔旧事A", [{ name: "旧闻", level: 1 }])]);
+  const loreStore = LoreStore.initFrom({ default: [buildLoreEntry("lore_a", "灯塔旧事A", [{ name: "旧闻", level: 1 }])] });
   const archive = new ArchiveStore();
   const promptsStore = buildPromptsStore();
   return { world, sys, characters, events, archive, loreStore, promptsStore };
@@ -169,18 +169,21 @@ describe("activationContexts（内容源投影层）", () => {
     const truth = makeTruth();
     const builder = new ProjectionBuilder();
     const gmLores = () =>
-      builder
-        .for(
-          { kind: "gm" },
-          { truth, proseWindowTurns: 5, roundScenes: {}, fortune: "良恶判定：良性；程度 30（1–100）" },
-        )
-        .vars()
-        .lores.map((entry) => (entry as { content: { value: string } }).content.value);
+      (
+        builder
+          .for(
+            { kind: "gm" },
+            { truth, proseWindowTurns: 5, roundScenes: {}, fortune: "良恶判定：良性；程度 30（1–100）" },
+          )
+          .vars()
+          .lores["default"] ?? []
+      ).map((entry) => (entry as { content: { value: string } }).content.value);
 
     assert.deepEqual(gmLores(), ["灯塔旧事A"], "GM lores 全量供给档内副本");
 
     truth.loreStore.applyChange({
       seq: 1,
+      bookId: "default",
       op: "update",
       before: buildLoreEntry("lore_a", "灯塔旧事A", [{ name: "旧闻", level: 1 }]),
       after: buildLoreEntry("lore_a", "灯塔旧事B", [{ name: "旧闻", level: 1 }]),

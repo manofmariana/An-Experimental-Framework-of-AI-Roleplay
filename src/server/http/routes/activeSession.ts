@@ -91,6 +91,21 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
     },
     {
       method: "GET",
+      pattern: "/api/session/state/lore",
+      handler: () => {
+        const lore = deps.coordinator.activeLore();
+        if (lore === null) {
+          throw new ApiError(404, "NO_ACTIVE_SESSION", "当前无活跃会话");
+        }
+        return {
+          books: Object.keys(lore.books).sort((a, b) => a.localeCompare(b)),
+          lorebooks: lore.books,
+          baseRevision: deps.coordinator.currentRevision,
+        };
+      },
+    },
+    {
+      method: "GET",
       pattern: "/api/progression",
       handler: () => {
         const sys = deps.coordinator.activeSys();

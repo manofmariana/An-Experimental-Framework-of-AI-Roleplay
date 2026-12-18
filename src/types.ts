@@ -498,14 +498,43 @@ export type CacheStat = z.infer<typeof CacheStatSchema>;
 // Lorebook（静态 JSON 条目库）
 // ---------------------------------------------------------------------------
 
+/** 世界书书本 ID 合法性正则（非空字母/数字/下划线/连字符）。 */
+export const LOREBOOK_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+export function isValidLorebookId(bookId: string): boolean {
+  return LOREBOOK_ID_PATTERN.test(bookId);
+}
+
+export function assertLorebookId(bookId: string): string {
+  if (!isValidLorebookId(bookId)) {
+    throw new Error(`非法世界书 ID: ${JSON.stringify(bookId)}（只允许非空字母、数字、下划线或连字符）`);
+  }
+  return bookId;
+}
+
 export const LoreEntrySchema = z.object({
   id: FieldShellSchema(z.string()),
   /** 条目正文（TAG 挂载全部落在本末端：激活与可见性按读者有效 TAG 集逐末端求值） */
   content: FieldShellSchema(z.string()),
+  /** 同书本内确定性排序权重（升序；缺省视作 0；同权重按 id 字典序升序） */
+  order: FieldShellSchema(z.number()).optional(),
   /** 管理界面用开关（元数据，不参与过滤/激活逻辑——投影全量供给，引擎只按 content.tags 过滤） */
   enabled: FieldShellSchema(z.boolean()).optional(),
 });
 export type LoreEntry = z.infer<typeof LoreEntrySchema>;
+
+/** 世界书条目比较器：按 (order ?? 0) 升序，同 order 按 id 字典序升序。 */
+export function compareLoreEntries(a: LoreEntry, b: LoreEntry): number {
+  const orderA = a.order?.value ?? 0;
+  const orderB = b.order?.value ?? 0;
+  if (orderA !== orderB) return orderA - orderB;
+  return a.id.value.localeCompare(b.id.value);
+}
+
+/** 返回按确定性序（order 升序 + 同 order 按 id 字典序升序）排列的条目新数组。 */
+export function sortLoreEntries(entries: readonly LoreEntry[]): LoreEntry[] {
+  return [...entries].sort(compareLoreEntries);
+}
 
 // ---------------------------------------------------------------------------
 // 临时导演 / 文本指令模式（随会话存档 world.directives 持久化）

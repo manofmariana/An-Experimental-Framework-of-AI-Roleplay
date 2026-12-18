@@ -89,6 +89,12 @@ export function createResourceContext({ username = DEFAULT_USERNAME, worldSetId 
     worldUrl: () => `/api/world${setQuery}`,
     /** 世界单文件写（name ∈ setting / tone-card / lorebook）。 */
     worldFileUrl: (name) => `/api/world/${encodeURIComponent(name)}${setQuery}`,
+    /** 多世界书列表读（{ books, lorebooks }）。 */
+    worldLorebooksUrl: () => `/api/world/lorebooks${setQuery}`,
+    /** 单本世界书读/写/删。 */
+    worldLorebookUrl: (bookId) => `/api/world/lorebooks/${encodeURIComponent(bookId)}${setQuery}`,
+    /** 单本世界书重命名。 */
+    worldLorebookRenameUrl: (bookId) => `/api/world/lorebooks/${encodeURIComponent(bookId)}/rename${setQuery}`,
     /** 角色 manifest 列表。 */
     charactersUrl: () => `/api/characters${setQuery}`,
     /** 单角色 manifest 读/写。 */

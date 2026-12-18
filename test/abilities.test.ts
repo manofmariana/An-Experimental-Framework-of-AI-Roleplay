@@ -135,7 +135,7 @@ function abilityTruth(options: AbilityTruthOptions): { truth: TruthStores; parse
     characters,
     events: new EventsStore(),
     archive: new ArchiveStore(),
-    loreStore: LoreStore.initFrom([]),
+    loreStore: LoreStore.initFrom({}),
     promptsStore: buildPromptsStore(),
   };
   const deps = varWriteDepsOf(parsed, new Set(Object.keys(characters.all())));

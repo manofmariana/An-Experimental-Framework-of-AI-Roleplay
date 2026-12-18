@@ -173,6 +173,11 @@ export class SessionCoordinator {
     return this.session?.snapshot().sys ?? null;
   }
 
+  /** 活跃会话 lores 冻结视图（HTTP 档内多世界书只读用）。无会话 = null。 */
+  activeLore(): ReturnType<GameSession["snapshot"]>["lores"] | null {
+    return this.session?.snapshot().lores ?? null;
+  }
+
   /** 活跃会话档内提示词模板冻结视图（HTTP 提示词编辑档内模式取数用）。无会话 = null。 */
   activePrompts(): ReturnType<GameSession["snapshot"]>["prompts"] | null {
     return this.session?.snapshot().prompts ?? null;

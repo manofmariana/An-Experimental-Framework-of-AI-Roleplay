@@ -196,7 +196,7 @@ function makeTruth(options: TruthOptions): { truth: TruthStores; deps: VarWriteD
     characters,
     events: new EventsStore(),
     archive: new ArchiveStore(),
-    loreStore: LoreStore.initFrom([]),
+    loreStore: LoreStore.initFrom({}),
     promptsStore: buildPromptsStore(),
   };
   const deps = varWriteDepsOf(parseSys(sys.saveData()), new Set(Object.keys(characters.all())));

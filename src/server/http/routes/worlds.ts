@@ -17,18 +17,24 @@
 import { z } from "zod";
 import { DEFAULT_WORLD_SET } from "../../../config.js";
 import {
+  DEFAULT_LOREBOOK_ID,
+  deleteLorebook,
   isWorldFileName,
   isWorldVarsFileName,
+  listLorebookIds,
   listWorldSets,
   readAbilitiesFile,
   readEffectsFile,
-  readWorldFile,
+  readLorebook,
+  readLorebooks,
   readWorldInstanceFile,
   readWorldVarsFile,
   readTriggersFile,
+  renameLorebook,
   resolveWorldDir,
   validateLorebookPayload,
   writeAbilitiesFile,
+  writeLorebook,
   writeTriggersFile,
   writeWorldFile,
   writeWorldInstanceFile,
@@ -243,9 +249,75 @@ export function worldRoutes(deps: ApiDeps): Route[] {
       pattern: "/api/world",
       handler: ({ url }) => {
         const worldDir = worldDirOf(url);
+        const lorebooks = readLorebooks(worldDir);
         return {
-          lorebook: JSON.parse(readWorldFile(worldDir, "lorebook")) as unknown,
+          books: Object.keys(lorebooks),
+          lorebooks,
+          lorebook: lorebooks[DEFAULT_LOREBOOK_ID] ?? [],
         };
+      },
+    },
+    {
+      method: "GET",
+      pattern: "/api/world/lorebooks",
+      handler: ({ url }) => {
+        const worldDir = worldDirOf(url);
+        return {
+          books: listLorebookIds(worldDir),
+          lorebooks: readLorebooks(worldDir),
+        };
+      },
+    },
+    {
+      method: "GET",
+      pattern: "/api/world/lorebooks/:bookId",
+      handler: ({ url, params }) => {
+        const worldDir = worldDirOf(url);
+        const bookId = params.bookId!;
+        const entries = readLorebook(worldDir, bookId);
+        if (entries === null) {
+          throw new ApiError(404, "LOREBOOK_NOT_FOUND", `世界书不存在: ${bookId}`);
+        }
+        return { bookId, entries };
+      },
+    },
+    {
+      method: "PUT",
+      pattern: "/api/world/lorebooks/:bookId",
+      handler: async ({ req, url, params }) => {
+        const worldDir = worldDirOf(url);
+        const bookId = params.bookId!;
+        const body = parseJsonBody(await readBody(req));
+        const entries = validate(() => validateLorebookPayload(body));
+        const sorted = writeLorebook(worldDir, bookId, entries);
+        deps.coordinator.markStale();
+        return { ok: true, bookId, entries: sorted, note: "已保存，修改在新会话生效" };
+      },
+    },
+    {
+      method: "DELETE",
+      pattern: "/api/world/lorebooks/:bookId",
+      handler: ({ url, params }) => {
+        const worldDir = worldDirOf(url);
+        const bookId = params.bookId!;
+        if (!deleteLorebook(worldDir, bookId)) {
+          throw new ApiError(404, "LOREBOOK_NOT_FOUND", `世界书不存在: ${bookId}`);
+        }
+        deps.coordinator.markStale();
+        return { ok: true, bookId, note: "已删除，修改在新会话生效" };
+      },
+    },
+    {
+      method: "POST",
+      pattern: "/api/world/lorebooks/:bookId/rename",
+      handler: async ({ req, url, params }) => {
+        const worldDir = worldDirOf(url);
+        const fromId = params.bookId!;
+        const body = parseJsonBody(await readBody(req));
+        const toId = requireStringField(body, "toId");
+        renameLorebook(worldDir, fromId, toId);
+        deps.coordinator.markStale();
+        return { ok: true, fromId, toId, note: "已重命名，修改在新会话生效" };
       },
     },
     {
@@ -295,7 +367,7 @@ export function worldRoutes(deps: ApiDeps): Route[] {
         const body = parseJsonBody(await readBody(req));
         if (name === "lorebook") {
           const entries = validate(() => validateLorebookPayload(body));
-          writeWorldFile(worldDir, name, JSON.stringify(entries, null, 2) + "\n");
+          writeLorebook(worldDir, DEFAULT_LOREBOOK_ID, entries);
         } else if (name === "vars-template") {
           // 同包数值规则注册表 = scan 绑定的编译上下文（缺文件 = 空注册表；损坏 = 包损坏 500）
           const effects = parseEffectsRegistryOrEmpty(readEffectsFile(worldDir));

@@ -170,7 +170,7 @@ function makeTruth(characters: Parameters<typeof buildManifest>[0][]): TruthStor
     characters: CharactersStore.fromManifests(characters.map(buildManifest), 0, template.characterVars),
     events: new EventsStore(),
     archive: new ArchiveStore(),
-    loreStore: LoreStore.initFrom([]),
+    loreStore: LoreStore.initFrom({}),
     promptsStore: buildPromptsStore(),
   };
 }

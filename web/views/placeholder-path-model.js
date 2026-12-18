@@ -64,6 +64,7 @@ export const EVENTS_ELEMENT_RAW = {
 export const LORES_ELEMENT_RAW = {
   id: "string",
   content: "string",
+  order: "number",
   enabled: "boolean",
 };
 
@@ -163,8 +164,47 @@ function containerChildrenOf(raw) {
   return cls !== null && cls.kind === "container" ? cls.children : {};
 }
 
+/** 构造 lores 多世界书映射节点（书本 ID → LoreEntry[] 数组）。 */
+function buildLoreRootNode(types, includeTags, loreBooks) {
+  const tagFlag = includeTags ? {} : { excludeTags: true };
+  const normalizedBooks = Array.isArray(loreBooks)
+    ? [...new Set(loreBooks.filter((b) => typeof b === "string" && b.trim() !== ""))].sort((a, b) =>
+        a.localeCompare(b),
+      )
+    : [];
+  const node = {
+    kind: "map",
+    label: "lores 世界书",
+    prefix: "lores",
+    keys: null,
+    elementKind: "array",
+    elementChildren: LORES_ELEMENT_RAW,
+    types,
+    typeStack: [],
+    ...tagFlag,
+  };
+  const children = normalizedBooks.map((bookId) => ({
+    kind: "array",
+    label: bookId,
+    join: "bracket",
+    axis: "index",
+    prefix: `lores.${bookId}`,
+    elementChildren: LORES_ELEMENT_RAW,
+    types,
+    typeStack: [],
+    ...tagFlag,
+  }));
+  children.push({
+    kind: "branch",
+    label: "[*]",
+    children: expandMap(node, "*"),
+  });
+  node.children = children;
+  return node;
+}
+
 /** 落盘四根逐级树（includeTags=false 时过滤 `.tags` 外壳末端，供 sortBy 选路使用）。 */
-function buildDiskRoots(varsTemplate, framework, includeTags = true) {
+function buildDiskRoots(varsTemplate, framework, includeTags = true, loreBooks = null) {
   const template = isPlainObject(varsTemplate) ? varsTemplate : {};
   const fw = isPlainObject(framework) ? framework : {};
   const types = isPlainObject(template.types) ? template.types : {};
@@ -179,11 +219,7 @@ function buildDiskRoots(varsTemplate, framework, includeTags = true) {
       prefix: "events", elementChildren: EVENTS_ELEMENT_RAW, types, typeStack: [],
       ...tagFlag,
     },
-    {
-      kind: "array", label: "lores 世界书", join: "bracket", axis: "index",
-      prefix: "lores", elementChildren: LORES_ELEMENT_RAW, types, typeStack: [],
-      ...tagFlag,
-    },
+    buildLoreRootNode(types, includeTags, loreBooks),
     {
       kind: "array", label: "characters 角色", join: "dot", axis: "cid",
       prefix: "characters", elementChildren: charChildren, types, typeStack: [],
@@ -200,10 +236,11 @@ function buildDiskRoots(varsTemplate, framework, includeTags = true) {
  * @param {object|null|undefined} varsTemplate 当前模式 vars-template 原始声明树
  * @param {readonly string[]} sources 程序组装类 source 封闭枚举（服务端供给）
  * @param {object|null|undefined} framework GET /api/framework 载荷（{character, world, policies}）
+ * @param {readonly string[]|null|undefined} [loreBooks] 可用世界书 ID 列表（供 lores 快捷分支）
  * @returns {Array<object>} 菜单节点（四态见文件头注释）
  */
-export function buildRefMenu(varsTemplate, sources, framework) {
-  const diskItems = buildDiskRoots(varsTemplate, framework, true);
+export function buildRefMenu(varsTemplate, sources, framework, loreBooks = null) {
+  const diskItems = buildDiskRoots(varsTemplate, framework, true, loreBooks);
   const programItems = (Array.isArray(sources) ? sources : []).map((s) => ({
     kind: "branch",
     label: s,
@@ -223,10 +260,11 @@ export function buildRefMenu(varsTemplate, sources, framework) {
  * `.tags` 末端，保留 `.key` 与常规末端。
  * @param {object|null|undefined} varsTemplate 当前模式 vars-template 原始声明树
  * @param {object|null|undefined} framework GET /api/framework 载荷（{character, world, policies}）
+ * @param {readonly string[]|null|undefined} [loreBooks] 可用世界书 ID 列表
  * @returns {Array<object>} 落盘四根菜单节点列表
  */
-export function buildSortPathMenu(varsTemplate, framework) {
-  return buildDiskRoots(varsTemplate, framework, false);
+export function buildSortPathMenu(varsTemplate, framework, loreBooks = null) {
+  return buildDiskRoots(varsTemplate, framework, false, loreBooks);
 }
 
 /**
@@ -242,10 +280,31 @@ export function expandArray(node, seg) {
 /**
  * 展开键值映射层节点：seg = "*"（只读遍历，路径 `前缀[*]`）或动态键名（路径
  * `前缀.键名`）；封闭 keys 的预设键在 node.children 里已直接列出，手输轴走本函数。
- * `[*]` 遍历时若元素结构没有名为 `key` 的字段，列首给 `.key` 末端（取当前动态键名）。
+ * 若元素类型为数组（如 lores 多世界书映射），展开出条目数组节点与 `.key` 末端；
+ * 否则展开元素容器子级并在无 `key` 字段时列首给 `.key` 末端。
  */
 export function expandMap(node, seg) {
   const prefix = seg === "*" ? `${node.prefix}[*]` : `${node.prefix}.${seg}`;
+  if (node.elementKind === "array") {
+    const tagFlag = node.excludeTags ? { excludeTags: true } : {};
+    const items = [
+      {
+        kind: "array",
+        label: "条目[…]",
+        join: "bracket",
+        axis: "index",
+        prefix,
+        elementChildren: node.elementChildren,
+        types: node.types,
+        typeStack: node.typeStack ?? [],
+        ...tagFlag,
+      },
+    ];
+    if (seg === "*") {
+      items.unshift({ kind: "endpoint", label: ".key（键名）", path: `${prefix}.key` });
+    }
+    return items;
+  }
   const items = childrenItems(node.elementChildren, prefix, node.types, node.typeStack ?? [], !node.excludeTags);
   if (seg === "*" && !Object.hasOwn(node.elementChildren ?? {}, "key")) {
     items.unshift({ kind: "endpoint", label: ".key（键名）", path: `${prefix}.key` });

@@ -198,7 +198,8 @@ export class SessionHarness {
   ): void {
     const dir = path.join(this.assetsDir, worldId);
     fs.mkdirSync(path.join(dir, "characters"), { recursive: true });
-    fs.writeFileSync(path.join(dir, "lores.json"), "[]\n");
+    fs.mkdirSync(path.join(dir, "lores"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "lores", "default.json"), "[]\n");
     // 包内提示词矩阵全量副本 + 占位符目录：从真实默认包拷贝
     // （新档装配读取校验后拷入档内 prompts.json）
     const from = packPromptsDir(resolveWorldDir());

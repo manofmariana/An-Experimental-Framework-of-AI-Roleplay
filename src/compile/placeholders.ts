@@ -37,7 +37,9 @@
  */
 import { z } from "zod";
 import type { TagRegistry } from "../tags/registry.js";
+import { isValidLorebookId } from "../types.js";
 import {
+  isIndexSegment,
   parseAbsPath,
   resolveAbsPath,
   resolveDeclPath,
@@ -101,14 +103,24 @@ export const EVENTS_ROOT_DECL: DeclNode = {
   }),
 };
 
-/** lores 根声明：lore 条目 = {id, content, enabled?} 全末端外壳（系统固定结构）。 */
-export const LORES_ROOT_DECL: DeclNode = {
-  kind: "array",
-  element: elementDecl({
-    id: terminal("string"),
-    content: terminal("string"),
-    enabled: terminal("boolean"),
-  }),
+/** lores 单条目声明：世界书条目 = {id, content, order?, enabled?} 全末端外壳（系统固定结构）。 */
+export const LORE_ENTRY_DECL: ContainerDecl = elementDecl({
+  id: terminal("string"),
+  content: terminal("string"),
+  order: terminal("number"),
+  enabled: terminal("boolean"),
+});
+
+/** lores 根声明：多世界书映射（bookId → LoreEntry[]；按书本 ID 或 [*] 遍历）。 */
+export const LORES_ROOT_DECL: {
+  readonly kind: "map";
+  readonly element: { readonly kind: "array"; readonly element: ContainerDecl };
+} = {
+  kind: "map",
+  element: {
+    kind: "array",
+    element: LORE_ENTRY_DECL,
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -327,27 +339,82 @@ export function firstAxisId(chains: readonly RoutingChain[]): string {
 }
 
 /**
- * `.key` 选择子形态：characters/world 根的路径以 `[*].key` 结尾（取 map 遍历轴的动态键名）。
+ * `.key` 选择子形态：characters/world/lores 根的路径以 `[*].key` 结尾（取 map 遍历轴的动态键名）。
  * `.tags` 选择子不参与该形态（`.key` 不是末端外壳，不能附加 `.tags`）。
  */
 function isMapKeySelector(chain: RoutingChain): boolean {
   return (
     !chain.tagsSelector &&
-    (chain.root === "characters" || chain.root === "world") &&
+    (chain.root === "characters" || chain.root === "world" || chain.root === "lores") &&
     chain.raw.endsWith("[*].key")
   );
 }
 
+/** 解析 lores 多书本路由链的末端类型（支持 lores.<bookId>[*].*、lores[*][*].*、lores[*].key）。 */
+function resolveLoreChainValueType(chain: RoutingChain): ValueType | "map_key" {
+  const pathText = chain.tagsSelector ? chain.raw.slice(0, -".tags".length) : chain.raw;
+  const segs = chain.segs;
+  if (segs.length <= 1) {
+    throw new Error(`路径 "${chain.raw}" 必须解析到末端（当前为根容器）`);
+  }
+  if (/^lores\[\d+\]/.test(pathText)) {
+    throw new Error(
+      `路径 "${chain.raw}" 的世界书根为书本映射，不支持数字下标（请使用 lores.<bookId>[*] 或 lores[*][*]）`,
+    );
+  }
+  const bookSeg = segs[1]!;
+  if (bookSeg !== "*" && !isValidLorebookId(bookSeg)) {
+    throw new Error(`路径 "${chain.raw}" 的世界书 ID "${bookSeg}" 非法（只允许字母/数字/下划线/连字符或 *）`);
+  }
+  if (segs.length === 2) {
+    throw new Error(
+      `路径 "${chain.raw}" 必须解析到末端（当前停在世界书容器层，请追加 [*].字段${bookSeg === "*" ? " 或 .key" : ""}）`,
+    );
+  }
+  if (segs.length === 3 && segs[2] === "key") {
+    if (bookSeg !== "*") {
+      throw new Error(`路径 "${chain.raw}" 的 .key 选择子只能用于 [*] 遍历轴（lores[*].key）`);
+    }
+    if (chain.tagsSelector) {
+      throw new Error(`路径 "${chain.raw}" 的 .key 选择子不是末端外壳，不能附加 .tags`);
+    }
+    return "map_key";
+  }
+  const entrySeg = segs[2]!;
+  if (!isIndexSegment(entrySeg)) {
+    throw new Error(
+      `路径 "${chain.raw}" 缺少世界书书本层或条目下标：请使用 lores.<bookId>[*].<字段> 或 lores[*][*].<字段>`,
+    );
+  }
+  if (segs.length === 3) {
+    throw new Error(`路径 "${chain.raw}" 必须解析到末端（当前为世界书条目容器）`);
+  }
+  if (segs.length > 4) {
+    throw new Error(`路径 "${chain.raw}" 穿越末端（段 "${segs[4]}"）`);
+  }
+  const fieldSeg = segs[3]!;
+  const fieldDecl = LORE_ENTRY_DECL.children[fieldSeg];
+  if (fieldDecl === undefined || fieldDecl.kind !== "terminal") {
+    throw new Error(
+      `路径 "${chain.raw}" 不可解析：世界书条目不存在字段 "${fieldSeg}"（可用：${Object.keys(LORE_ENTRY_DECL.children).join(" / ")}）`,
+    );
+  }
+  return fieldDecl.valueType;
+}
+
 /** 解析路由链的声明末端类型（events/lores = 系统固定结构；world/characters = 档内变量模板；[*].key = "map_key"）。 */
 export function resolveChainValueType(chain: RoutingChain, template: VarsTemplate): ValueType | "map_key" {
+  if (chain.root === "lores") {
+    return resolveLoreChainValueType(chain);
+  }
   const pathText = chain.tagsSelector ? chain.raw.slice(0, -".tags".length) : chain.raw;
   let decl: DeclNode;
-  if (chain.root === "events" || chain.root === "lores") {
+  if (chain.root === "events") {
     const rest = chain.segs.slice(1);
     if (rest.length === 0) {
       throw new Error(`路径 "${chain.raw}" 必须解析到末端（当前为根容器）`);
     }
-    decl = resolveDeclPath(chain.root === "events" ? EVENTS_ROOT_DECL : LORES_ROOT_DECL, rest.join("."));
+    decl = resolveDeclPath(EVENTS_ROOT_DECL, rest.join("."));
   } else {
     // characters/world 根走与写路径同一套绝对路径解析：目录（键 = CID）/ 数组 / [*] 遍历同源
     try {

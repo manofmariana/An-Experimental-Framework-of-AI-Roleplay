@@ -56,6 +56,7 @@ import {
   packPromptsDir,
   readAbilitiesFile,
   readEffectsFile,
+  readLorebooks,
   readTriggersFile,
   readWorldInstanceFile,
 } from "../resources/worldRepository.js";
@@ -66,7 +67,6 @@ import { ArchiveStore } from "../truth/archive.js";
 import { CharactersStore, type CharacterTree } from "../truth/charactersStore.js";
 import { EventsStore } from "../truth/events.js";
 import { GenerationRepository } from "../truth/generationRepository.js";
-import { Lorebook } from "../truth/lorebook.js";
 import { LoreStore } from "../truth/loreStore.js";
 import { PROMPT_TEMPLATE_IDS, PromptsStore } from "../truth/promptsStore.js";
 import { compileAllCharacterSkills } from "../truth/skillsStore.js";
@@ -326,7 +326,7 @@ export function createGameSession(
   const dir = options?.baseDir ?? runDir(runId);
   writeWorldSet(runId, worldSet, dir);
 
-  const worldLoreEntries = Lorebook.load(path.join(worldDir, "lores.json")).all();
+  const worldLoreBooks = readLorebooks(worldDir);
   const incidentConfig = loadIncidentConfig(worldDir);
   const playerInitial = loadPlayerInitial(worldDir);
   const charDir = path.join(worldDir, "characters");
@@ -418,7 +418,7 @@ export function createGameSession(
       parsedSys.template.characterVars,
       parsedSys.template.character,
     );
-    loreStore = LoreStore.initFrom(worldLoreEntries);
+    loreStore = LoreStore.initFrom(worldLoreBooks);
     archive = new ArchiveStore();
     // 新档：世界包矩阵全量模板 + 占位符目录（缺文件/校验失败即拒装）拷入档内副本，随 init 提交落 Generation 1
     validatePlaceholders(packPlaceholders, { template: parsedSys.template, registry: parsedSys.tagRegistry });

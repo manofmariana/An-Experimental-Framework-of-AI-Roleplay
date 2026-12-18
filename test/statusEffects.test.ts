@@ -142,7 +142,7 @@ function makeStatusTruth(clock = 0): TruthStores {
     sys,
     world,
     characters,
-    loreStore: LoreStore.initFrom([]),
+    loreStore: LoreStore.initFrom({}),
     events: new EventsStore([]),
     promptsStore: buildPromptsStore(),
     archive: new ArchiveStore([]),
