@@ -16,8 +16,15 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { CANVAS_VIEWS, NODE_TONES, NODE_TONE_LABELS, createVarCanvasModel } from "../web/views/var-canvas-model.js";
-import { createVarCanvasEditor } from "../web/views/var-canvas-editor.js";
+import {
+  CANVAS_VIEWS,
+  NODE_TONES,
+  NODE_TONE_LABELS,
+  copyablePathsOfCanvasNode,
+  createVarCanvasModel,
+  fullPathOfCanvasNode,
+} from "../web/views/var-canvas-model.js";
+import { copyTextToClipboard, createVarCanvasEditor } from "../web/views/var-canvas-editor.js";
 import type { CanvasGraph, CanvasNode, VarCanvasModel } from "../web/views/var-canvas-model.js";
 import type { VarCanvasEditor } from "../web/views/var-canvas-editor.js";
 
@@ -1329,6 +1336,7 @@ function mountEditor(options: {
   tagNames?: string[];
   onSave?: () => any;
   onReload?: () => void;
+  onCopyText?: (text: string) => void | Promise<void>;
 } = {}): { model: VarCanvasModel; editor: VarCanvasEditor } {
   const model = options.model ?? createModel();
   const deps: Parameters<typeof createVarCanvasEditor>[0] = {
@@ -1339,6 +1347,7 @@ function mountEditor(options: {
   };
   if (options.onSave !== undefined) deps.onSave = options.onSave;
   if (options.onReload !== undefined) deps.onReload = options.onReload;
+  if (options.onCopyText !== undefined) deps.onCopyText = options.onCopyText;
   return { model, editor: createVarCanvasEditor(deps) };
 }
 
@@ -3055,5 +3064,297 @@ describe("变量结构画布：分区多列矩阵布局与切换", () => {
     model.setView("world");
     model.toggleCollapse("world:time_of_day");
     assert.ok(idsOf(model.buildGraph()).includes("world:time_of_day.hour"));
+  });
+});
+
+describe("变量结构画布：节点完整路径格式化与一键复制", () => {
+  it("world / character / types 三视图节点完整路径与封闭字典键路径格式化", () => {
+    const model = createModel();
+    model.setView("world");
+    const worldGraph = model.buildGraph();
+    assert.equal(fullPathOfCanvasNode("world", nodeOf(worldGraph, "world:")), "world");
+    assert.equal(fullPathOfCanvasNode("world", nodeOf(worldGraph, "world:time.clock")), "world.time.clock");
+    assert.equal(fullPathOfCanvasNode("world", nodeOf(worldGraph, "world:weather")), "world.weather");
+
+    // world 下的内联数组子字段含 [*]
+    const itemsId = model.addChild("world:", { name: "items", kind: "array", elementKind: "inline" });
+    const itemNameId = model.addChild(itemsId, { name: "name", kind: "terminal", valueType: "string" });
+    const worldWithItems = model.buildGraph();
+    assert.equal(fullPathOfCanvasNode("world", nodeOf(worldWithItems, itemsId)), "world.items");
+    assert.equal(fullPathOfCanvasNode("world", nodeOf(worldWithItems, itemNameId)), "world.items[*].name");
+
+    // character 视图：根 = characters[*]，嵌套、数组与封闭字典键路径
+    model.setView("character");
+    const charGraph = model.buildGraph();
+    assert.equal(fullPathOfCanvasNode("character", nodeOf(charGraph, "character:")), "characters[*]");
+    assert.equal(fullPathOfCanvasNode("character", nodeOf(charGraph, "character:stats.hp")), "characters[*].stats.hp");
+    assert.equal(
+      fullPathOfCanvasNode("character", nodeOf(charGraph, "character:relations[*].cid")),
+      "characters[*].relations[*].cid",
+    );
+    const registryInfo = copyablePathsOfCanvasNode("character", nodeOf(charGraph, "character:registry"));
+    assert.equal(registryInfo.path, "characters[*].registry");
+    assert.equal(registryInfo.isTypeRelative, false);
+    assert.deepEqual(registryInfo.keyPaths, [
+      { key: "HP", path: "characters[*].registry.HP" },
+      { key: "MP", path: "characters[*].registry.MP" },
+    ]);
+    // 开放动态键字典不产生具体键路径
+    assert.deepEqual(copyablePathsOfCanvasNode("character", nodeOf(charGraph, "character:dynamic")).keyPaths, []);
+
+    // types 视图：虚拟根不可复制，类型定义返回类型名，字段返回类型内相对路径
+    model.setView("types");
+    const typesGraph = model.buildGraph();
+    assert.equal(fullPathOfCanvasNode("types", nodeOf(typesGraph, "types:")), "");
+    assert.deepEqual(copyablePathsOfCanvasNode("types", nodeOf(typesGraph, "types:")), {
+      path: "",
+      isTypeRelative: false,
+      keyPaths: [],
+    });
+    const typeRootInfo = copyablePathsOfCanvasNode("types", nodeOf(typesGraph, "types:Ally"));
+    assert.equal(typeRootInfo.path, "Ally");
+    assert.equal(typeRootInfo.isTypeRelative, false);
+    const typeFieldInfo = copyablePathsOfCanvasNode("types", nodeOf(typesGraph, "types:Ally:power"));
+    assert.equal(typeFieldInfo.path, "power");
+    assert.equal(typeFieldInfo.isTypeRelative, true);
+  });
+
+  it("copyTextToClipboard：优先 navigator.clipboard.writeText，失败或不可用时降级 execCommand", async () => {
+    const calls: string[] = [];
+    const okPrimary = await copyTextToClipboard("world.weather", {
+      navigator: {
+        clipboard: {
+          writeText: async (text) => {
+            calls.push(`nav:${text}`);
+          },
+        },
+      },
+    });
+    assert.equal(okPrimary, true);
+    assert.deepEqual(calls, ["nav:world.weather"]);
+
+    const removed: FakeEl[] = [];
+    const appended: FakeEl[] = [];
+    const fakeDoc = {
+      activeElement: null,
+      body: {
+        appendChild(node: FakeEl) {
+          appended.push(node);
+        },
+        removeChild(node: FakeEl) {
+          removed.push(node);
+        },
+      },
+      createElement(tag: string) {
+        const node = new FakeEl(tag);
+        (node as any).select = () => {};
+        (node as any).setSelectionRange = () => {};
+        (node as any).remove = () => {
+          removed.push(node);
+        };
+        return node;
+      },
+      execCommand(cmd: string) {
+        calls.push(`exec:${cmd}:${appended[appended.length - 1]?.value ?? ""}`);
+        return cmd === "copy";
+      },
+    };
+    const okFallback = await copyTextToClipboard("characters[*].stats.hp", {
+      navigator: {
+        clipboard: {
+          writeText: async () => {
+            throw new Error("clipboard denied");
+          },
+        },
+      },
+      document: fakeDoc,
+    });
+    assert.equal(okFallback, true);
+    assert.deepEqual(calls, ["nav:world.weather", "exec:copy:characters[*].stats.hp"]);
+    assert.equal(removed.length, 1);
+  });
+
+  it("浮层内点击路径复制按钮与字典键胶囊复制路径并更新「已复制」反馈", () => {
+    const copied: string[] = [];
+    const { model, editor } = mountEditor({
+      onCopyText: (text) => {
+        copied.push(text);
+      },
+    });
+
+    // 世界视图节点
+    openNode(editor, "world:weather");
+    const popover = oneByClass(editor.root, "vc-popover");
+    assert.equal(oneByClass(popover, "vc-popover-path-text").textContent, "world.weather");
+    const copyBtn = oneByClass(popover, "vc-popover-path-copy");
+    assert.equal(copyBtn.textContent, "复制路径");
+    copyBtn.onclick?.();
+    assert.deepEqual(copied, ["world.weather"]);
+    assert.equal(copyBtn.textContent, "已复制");
+    assert.equal(copyBtn.classList.contains("is-copied"), true);
+
+    // 角色视图封闭键字典节点：支持复制主路径与各具体键路径
+    model.setView("character");
+    openNode(editor, "character:registry");
+    assert.equal(oneByClass(popover, "vc-popover-path-text").textContent, "characters[*].registry");
+    const keyBtns = allByClass(popover, "vc-popover-key-copy");
+    assert.deepEqual(
+      keyBtns.map((btn) => btn.textContent),
+      ["HP", "MP"],
+    );
+    keyBtns[0]!.onclick?.();
+    assert.deepEqual(copied, ["world.weather", "characters[*].registry.HP"]);
+    assert.equal(keyBtns[0]!.textContent, "已复制");
+    assert.equal(keyBtns[1]!.textContent, "MP");
+    // 原有编辑/删除键胶囊交互未受影响
+    assert.equal(allByClass(popover, "vc-map-key-remove").length, 2);
+
+    // types 视图：类型字段附带「类型内路径」标注；虚拟根不出路径复制条
+    model.setView("types");
+    openNode(editor, "types:Ally:power");
+    assert.equal(oneByClass(popover, "vc-popover-path-scope").textContent, "类型内路径");
+    assert.equal(oneByClass(popover, "vc-popover-path-text").textContent, "power");
+    openNode(editor, "types:");
+    assert.equal(allByClass(popover, "vc-popover-path-bar").length, 0);
+
+    editor.dispose();
+  });
+
+  it("快捷键 Ctrl+C / Cmd+C 复制选中节点路径并在状态区提示；可编辑控件内不拦截", () => {
+    const copied: string[] = [];
+    const { model, editor } = mountEditor({
+      onCopyText: (text) => {
+        copied.push(text);
+      },
+    });
+    const stage = oneByClass(editor.root, "vc-stage");
+
+    model.setSelection("world:time.clock");
+    let prevented = false;
+    fire(stage, "keydown", {
+      key: "c",
+      ctrlKey: true,
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    assert.equal(prevented, true);
+    assert.deepEqual(copied, ["world.time.clock"]);
+    assert.equal(oneByClass(editor.root, "vc-feedback-text").textContent, "已复制：world.time.clock");
+
+    // Cmd+C（macOS）同样生效
+    model.setView("character");
+    model.setSelection("character:stats.hp");
+    fire(stage, "keydown", { key: "c", metaKey: true, preventDefault: () => {} });
+    assert.deepEqual(copied, ["world.time.clock", "characters[*].stats.hp"]);
+    assert.equal(oneByClass(editor.root, "vc-feedback-text").textContent, "已复制：characters[*].stats.hp");
+
+    // 焦点在 INPUT / TEXTAREA / SELECT / isContentEditable 时不拦截
+    for (const target of [
+      { tagName: "INPUT" },
+      { tagName: "TEXTAREA" },
+      { tagName: "SELECT" },
+      { tagName: "DIV", isContentEditable: true },
+    ]) {
+      let blockedPrevented = false;
+      fire(stage, "keydown", {
+        key: "c",
+        ctrlKey: true,
+        target,
+        preventDefault: () => {
+          blockedPrevented = true;
+        },
+      });
+      assert.equal(blockedPrevented, false);
+    }
+    assert.equal(copied.length, 2);
+
+    // 存在文本选区时不拦截（保留浏览器原生文本复制）
+    const prevWindow = (globalThis as any).window;
+    (globalThis as any).window = {
+      getSelection: () => ({ toString: () => "selected text" }),
+    };
+    try {
+      let selectionPrevented = false;
+      fire(stage, "keydown", {
+        key: "c",
+        ctrlKey: true,
+        preventDefault: () => {
+          selectionPrevented = true;
+        },
+      });
+      assert.equal(selectionPrevented, false);
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as any).window;
+      else (globalThis as any).window = prevWindow;
+    }
+    assert.equal(copied.length, 2);
+
+    // types 虚拟根不可复制：Ctrl+C 不拦截
+    model.setView("types");
+    model.setSelection("types:");
+    let rootPrevented = false;
+    fire(stage, "keydown", {
+      key: "c",
+      ctrlKey: true,
+      preventDefault: () => {
+        rootPrevented = true;
+      },
+    });
+    assert.equal(rootPrevented, false);
+    assert.equal(copied.length, 2);
+
+    editor.dispose();
+  });
+});
+
+describe("变量结构画布：浮层内滚轮回归修复", () => {
+  it("浮层内触发 wheel 事件不调用 preventDefault 且 viewport.zoom 不变；画布空白区仍正常缩放", () => {
+    const { model, editor } = mountEditor();
+    const stage = oneByClass(editor.root, "vc-stage");
+    openNode(editor, "world:weather");
+
+    const zoomBefore = model.getViewport().zoom;
+    const renameInput = oneByClass(editor.root, "vc-rename-input");
+    let popoverWheelPrevented = false;
+    fire(stage, "wheel", {
+      deltaY: 120,
+      target: renameInput,
+      preventDefault: () => {
+        popoverWheelPrevented = true;
+      },
+    });
+    assert.equal(popoverWheelPrevented, false);
+    assert.equal(model.getViewport().zoom, zoomBefore);
+
+    // 无 closest 方法的极简测试桩沿 parentElement / className 回溯同样被识别为浮层内事件
+    const popover = oneByClass(editor.root, "vc-popover");
+    const stubTarget = { parentElement: { parentElement: { className: popover.className } } };
+    let stubPrevented = false;
+    fire(stage, "wheel", {
+      deltaY: -120,
+      target: stubTarget,
+      preventDefault: () => {
+        stubPrevented = true;
+      },
+    });
+    assert.equal(stubPrevented, false);
+    assert.equal(model.getViewport().zoom, zoomBefore);
+
+    // 画布空白区触发 wheel 正常拦截默认行为并缩放
+    let stageWheelPrevented = false;
+    fire(stage, "wheel", {
+      deltaY: -120,
+      target: stage,
+      clientX: 200,
+      clientY: 150,
+      preventDefault: () => {
+        stageWheelPrevented = true;
+      },
+    });
+    assert.equal(stageWheelPrevented, true);
+    assert.ok(model.getViewport().zoom > zoomBefore);
+
+    editor.dispose();
   });
 });

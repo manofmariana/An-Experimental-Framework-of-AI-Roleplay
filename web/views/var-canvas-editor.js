@@ -27,7 +27,13 @@
 
 import { createButton, createInput, createSegmented, createSelect } from "../ui/index.js";
 import { ARRAY_OVERFLOW_POLICIES, VALUE_ROUTE_DIRECTIONS, VALUE_ROUTE_MODES } from "./var-decl-model.js";
-import { CANVAS_LAYOUTS, CANVAS_VIEWS, NODE_TONES, NODE_TONE_LABELS } from "./var-canvas-model.js";
+import {
+  CANVAS_LAYOUTS,
+  CANVAS_VIEWS,
+  NODE_TONES,
+  NODE_TONE_LABELS,
+  copyablePathsOfCanvasNode,
+} from "./var-canvas-model.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -154,6 +160,74 @@ function docScope() {
   }
 }
 
+/** 隐藏 textarea + execCommand("copy") 降级写入剪贴板。 */
+function execCommandCopy(value, doc) {
+  if (doc === null || doc === undefined || typeof doc.createElement !== "function" || typeof doc.execCommand !== "function") {
+    return false;
+  }
+  const body = doc.body ?? doc.documentElement ?? null;
+  if (body === null || typeof body.appendChild !== "function") return false;
+  const ta = doc.createElement("textarea");
+  ta.value = value;
+  ta.setAttribute?.("readonly", "");
+  if (ta.style) {
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.top = "0";
+    ta.style.opacity = "0";
+  }
+  const active = doc.activeElement ?? null;
+  body.appendChild(ta);
+  try {
+    ta.focus?.();
+    ta.select?.();
+    ta.setSelectionRange?.(0, value.length);
+    return doc.execCommand("copy") === true;
+  } catch {
+    return false;
+  } finally {
+    if (typeof ta.remove === "function") ta.remove();
+    else body.removeChild?.(ta);
+    if (active !== null && typeof active.focus === "function" && active !== ta) {
+      try {
+        active.focus();
+      } catch {
+        /* 忽略焦点恢复异常 */
+      }
+    }
+  }
+}
+
+/**
+ * 剪贴板写入封装：优先调用注入的 options.onCopyText，其次 navigator.clipboard.writeText，
+ * 失败或不可用时降级 textarea + document.execCommand("copy")。
+ */
+export async function copyTextToClipboard(text, options = {}) {
+  const value = String(text ?? "");
+  if (typeof options?.onCopyText === "function") {
+    await options.onCopyText(value);
+    return true;
+  }
+  let nav = options?.navigator;
+  if (nav === undefined) {
+    try {
+      nav = globalThis.navigator ?? null;
+    } catch {
+      nav = null;
+    }
+  }
+  if (nav !== null && nav !== undefined && typeof nav.clipboard?.writeText === "function") {
+    try {
+      await nav.clipboard.writeText(value);
+      return true;
+    } catch {
+      /* Clipboard API 不可用或拒绝时降级 execCommand */
+    }
+  }
+  const doc = options?.document ?? docScope();
+  return execCommandCopy(value, doc);
+}
+
 /** 逗号 / 顿号 / 空白分隔的键名列表（去空去重保序）。 */
 function parseKeyList(text) {
   const out = [];
@@ -173,10 +247,11 @@ function parseKeyList(text) {
  * @param {string} [deps.modeHint] 顶栏模式简短提示
  * @param {() => any} [deps.onSave] 主保存入口（可返回结果对象：{ok, note, error, conflict, onReload}）
  * @param {() => void} [deps.onReload] 冲突/过期时重新加载入口
+ * @param {(text: string) => void | Promise<void>} [deps.onCopyText] 剪贴板写入回调（可选，测试可注入）
  * @returns {{root: any, render: () => void, fitView: () => void, focusNode: (id: string) => void,
  *            setFeedback: (spec: object|null) => void, dispose: () => void}}
  */
-export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "", onSave, onReload, onAddTrigger }) {
+export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "", onSave, onReload, onAddTrigger, onCopyText }) {
   const root = el("div", "vc-workbench");
   root.setAttribute("role", "group");
   root.setAttribute("aria-label", "变量结构思维导图画布");
@@ -209,6 +284,11 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
   let suppressClick = false;
   /** 保存请求在途（期间保存按钮保持禁用，重复点击直接返回）。 */
   let saving = false;
+  /** 路径复制按钮短暂状态定时器表与画布状态栏复制提示定时器。 */
+  const copyButtonTimers = new Map();
+  let copyStatusTimer = null;
+  let activeCopyFeedbackText = null;
+  let copyGen = 0;
 
   // ---- 顶栏 -----------------------------------------------------------------
 
@@ -542,8 +622,93 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     popoverSig = "";
     popoverBox = null;
     addNameInput = null;
+    clearCopyButtonTimers();
     popoverEl.hidden = true;
     popoverEl.textContent = "";
+  }
+
+  function clearCopyButtonTimers() {
+    for (const timer of copyButtonTimers.values()) clearTimeout(timer);
+    copyButtonTimers.clear();
+  }
+
+  function clearCopyStatusTimer() {
+    if (copyStatusTimer !== null) {
+      clearTimeout(copyStatusTimer);
+      copyStatusTimer = null;
+    }
+  }
+
+  function runCopy(text, onDone) {
+    const value = String(text ?? "");
+    if (typeof onCopyText === "function") {
+      try {
+        const res = onCopyText(value);
+        if (res !== null && res !== undefined && typeof res.then === "function") {
+          res.then(
+            () => onDone(true),
+            () => onDone(false),
+          );
+          return;
+        }
+        onDone(true);
+      } catch {
+        onDone(false);
+      }
+      return;
+    }
+    let nav = null;
+    try {
+      nav = globalThis.navigator ?? null;
+    } catch {
+      nav = null;
+    }
+    if (nav !== null && typeof nav.clipboard?.writeText === "function") {
+      copyTextToClipboard(value).then(
+        (ok) => onDone(ok),
+        () => onDone(false),
+      );
+      return;
+    }
+    onDone(execCommandCopy(value, docScope()));
+  }
+
+  function copyWithButtonFeedback(text, button, defaultLabel) {
+    const gen = copyGen;
+    runCopy(text, (ok) => {
+      if (!ok || !popoverOpen || gen !== copyGen) return;
+      const prev = copyButtonTimers.get(button);
+      if (prev !== undefined) clearTimeout(prev);
+      button.textContent = "已复制";
+      button.classList?.add("is-copied");
+      const timer = setTimeout(() => {
+        copyButtonTimers.delete(button);
+        if (!popoverOpen || gen !== copyGen) return;
+        button.textContent = defaultLabel;
+        button.classList?.remove("is-copied");
+      }, 1500);
+      timer?.unref?.();
+      copyButtonTimers.set(button, timer);
+    });
+  }
+
+  function copyWithStatusFeedback(text) {
+    const gen = copyGen;
+    runCopy(text, (ok) => {
+      if (!ok || gen !== copyGen) return;
+      const msg = `已复制：${text}`;
+      activeCopyFeedbackText = msg;
+      setFeedback({ tone: "success", text: msg });
+      clearCopyStatusTimer();
+      copyStatusTimer = setTimeout(() => {
+        copyStatusTimer = null;
+        if (gen === copyGen && !feedbackEl.hidden && feedbackText.textContent === activeCopyFeedbackText) {
+          setFeedback(null);
+        }
+        activeCopyFeedbackText = null;
+      }, 1500);
+      copyStatusTimer?.unref?.();
+    });
   }
 
   /**
@@ -880,10 +1045,26 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     return false;
   }
 
+  function hasClass(node, className) {
+    if (node === null || node === undefined || typeof node !== "object") return false;
+    if (typeof node.classList?.contains === "function" && node.classList.contains(className)) return true;
+    if (typeof node.className === "string") {
+      return node.className.split(/\s+/).includes(className);
+    }
+    return false;
+  }
+
   function isPopoverTarget(event) {
     const target = event?.target;
     if (target === undefined || target === null) return false;
-    if (typeof target.closest === "function") return target.closest(".vc-popover") !== null;
+    if (target === popoverEl) return true;
+    if (typeof popoverEl.contains === "function" && popoverEl.contains(target)) return true;
+    if (typeof target.closest === "function" && target.closest(".vc-popover") !== null) return true;
+    let cur = target;
+    while (cur !== null && cur !== undefined) {
+      if (cur === popoverEl || hasClass(cur, "vc-popover")) return true;
+      cur = cur.parentElement ?? cur.parent ?? cur.parentNode ?? null;
+    }
     return false;
   }
 
@@ -922,6 +1103,7 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
   }
 
   function onWheel(event) {
+    if (isPopoverTarget(event)) return;
     event?.preventDefault?.();
     const factor = event?.deltaY < 0 ? 1.1 : 1 / 1.1;
     const rect = typeof stage.getBoundingClientRect === "function" ? stage.getBoundingClientRect() : null;
@@ -964,7 +1146,35 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     return false;
   }
 
-  /** Esc 收起浮层；可见态下 Ctrl/Meta+Z 撤销、Ctrl/Meta+Y（或 Ctrl+Shift+Z）重做。 */
+  /** Ctrl/Cmd+C 复制时需避开的可编辑控件（INPUT / TEXTAREA / SELECT / isContentEditable）。 */
+  function isCopyBlockedTarget(target) {
+    if (target === null || target === undefined || typeof target !== "object") return false;
+    if (target.isContentEditable === true) return true;
+    const tag =
+      typeof target.tagName === "string"
+        ? target.tagName.toUpperCase()
+        : typeof target.tag === "string"
+          ? target.tag.toUpperCase()
+          : "";
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  }
+
+  function hasSelectedText() {
+    try {
+      const win = globalThis.window ?? null;
+      const sel =
+        typeof win?.getSelection === "function"
+          ? win.getSelection()
+          : typeof globalThis.getSelection === "function"
+            ? globalThis.getSelection()
+            : null;
+      return String(sel?.toString?.() ?? "") !== "";
+    } catch {
+      return false;
+    }
+  }
+
+  /** Esc 收起浮层；可见态下 Ctrl/Meta+C 复制选中节点路径，Ctrl/Meta+Z 撤销、Ctrl/Meta+Y（或 Ctrl+Shift+Z）重做。 */
   function onKeyDown(event) {
     if (event?.key === "Escape") {
       if (popoverOpen) closePopover();
@@ -975,6 +1185,19 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     if (event?.ctrlKey !== true && event?.metaKey !== true) return;
     const key = typeof event?.key === "string" ? event.key.toLowerCase() : "";
     const shift = event?.shiftKey === true;
+    if (key === "c" && !shift) {
+      if (isCopyBlockedTarget(event?.target) || isCopyBlockedTarget(docScope()?.activeElement)) return;
+      if (hasSelectedText()) return;
+      const graph = model.buildGraph();
+      const selectedId = graph.selectedId;
+      if (typeof selectedId !== "string" || selectedId === "") return;
+      const node = graph.nodeMap.get(selectedId) ?? null;
+      const copyInfo = copyablePathsOfCanvasNode(node?.view ?? graph.view, node);
+      if (copyInfo.path === "") return;
+      event.preventDefault?.();
+      copyWithStatusFeedback(copyInfo.path);
+      return;
+    }
     const wantsUndo = key === "z" && !shift;
     const wantsRedo = (key === "y" && !shift) || (key === "z" && shift);
     if (!wantsUndo && !wantsRedo) return;
@@ -2065,6 +2288,49 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     return selected;
   }
 
+  function renderPopoverPathBar(copyInfo) {
+    const bar = el("div", "vc-popover-path-bar");
+    const main = el("div", "vc-popover-path-main");
+    if (copyInfo.isTypeRelative) {
+      const scope = el("span", "vc-popover-path-scope", "类型内路径");
+      scope.title = "类型内部相对路径，可用于类型内公式或数值路由";
+      main.appendChild(scope);
+    }
+    const textEl = el("code", "vc-popover-path-text", copyInfo.path);
+    textEl.title = copyInfo.path;
+    const copyBtn = el("button", "vc-popover-path-copy", "复制路径");
+    copyBtn.type = "button";
+    copyBtn.title = copyInfo.isTypeRelative
+      ? `复制类型内相对路径：${copyInfo.path}`
+      : `复制完整路径：${copyInfo.path}`;
+    copyBtn.setAttribute("aria-label", `复制路径 ${copyInfo.path}`);
+    copyBtn.onclick = (event) => {
+      event?.stopPropagation?.();
+      copyWithButtonFeedback(copyInfo.path, copyBtn, "复制路径");
+    };
+    main.append(textEl, copyBtn);
+    bar.appendChild(main);
+
+    if (copyInfo.keyPaths.length > 0) {
+      const keysRow = el("div", "vc-popover-path-keys");
+      keysRow.appendChild(el("span", "vc-popover-path-keys-label", "键路径"));
+      for (const item of copyInfo.keyPaths) {
+        const keyBtn = el("button", "vc-popover-key-copy", item.key);
+        keyBtn.type = "button";
+        keyBtn.title = `复制 ${item.path}`;
+        keyBtn.setAttribute("aria-label", `复制键路径 ${item.path}`);
+        keyBtn.setAttribute("data-copy-path", item.path);
+        keyBtn.onclick = (event) => {
+          event?.stopPropagation?.();
+          copyWithButtonFeedback(item.path, keyBtn, item.key);
+        };
+        keysRow.appendChild(keyBtn);
+      }
+      bar.appendChild(keysRow);
+    }
+    return bar;
+  }
+
   function renderPopover(graph) {
     if (!popoverOpen) return;
     const node = popoverTarget(graph);
@@ -2082,6 +2348,7 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     popoverSig = sig;
     popoverBox = { x: node.x, y: node.y, width: node.width, height: node.height };
     addNameInput = null;
+    clearCopyButtonTimers();
     popoverEl.textContent = "";
 
     const isAddMode = popoverMode === "add" && (node.canAddChild || node.canAddType);
@@ -2127,6 +2394,10 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     closeBtn.onclick = () => closePopover();
     headActions.appendChild(closeBtn);
     head.append(headMain, headActions);
+    const copyInfo = copyablePathsOfCanvasNode(node.view, node);
+    if (copyInfo.path !== "") {
+      head.appendChild(renderPopoverPathBar(copyInfo));
+    }
     popoverEl.appendChild(head);
 
     if (isAddMode) {
@@ -2260,6 +2531,9 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
 
   function dispose() {
     unsubscribe();
+    copyGen += 1;
+    clearCopyButtonTimers();
+    clearCopyStatusTimer();
     if (dragHandlers !== null) {
       unlistenDrag(dragHandlers);
       dragHandlers = null;

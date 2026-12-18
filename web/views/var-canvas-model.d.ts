@@ -292,6 +292,26 @@ export interface VarCanvasModel {
   centerNode(nodeId: string, stageW?: number, stageH?: number): CanvasViewport;
 }
 
+export interface CanvasNodeKeyPath {
+  key: string;
+  path: string;
+}
+
+export interface CanvasCopyablePaths {
+  path: string;
+  isTypeRelative: boolean;
+  keyPaths: CanvasNodeKeyPath[];
+}
+
+export type CanvasPathNodeInput = Partial<CanvasNode> & { keys?: string[] | null };
+
+export function fullPathOfCanvasNode(view: string, node: CanvasPathNodeInput | null | undefined): string;
+
+export function copyablePathsOfCanvasNode(
+  view: string,
+  node: CanvasPathNodeInput | null | undefined,
+): CanvasCopyablePaths;
+
 export function createVarCanvasModel(deps: {
   template: any;
   varsTags?: any;
