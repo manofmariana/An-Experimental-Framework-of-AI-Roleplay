@@ -3,7 +3,7 @@
  * var-canvas-editor.js）。
  *
  * 顶栏含撤销 / 重做按钮；画布可见且焦点不在文本输入时，Ctrl+Z / Ctrl+Y 快捷键同样驱动
- * 模型历史（编辑器对外接口不变，历史栈由 VarCanvasModel 承载）。
+ * 模型历史，Ctrl+C / Cmd+C 复制当前选中节点完整路径。
  */
 
 import type { VarCanvasModel } from "./var-canvas-model.js";
@@ -24,6 +24,14 @@ export interface SaveResult {
   onReload?: () => void;
 }
 
+export interface CopyTextOptions {
+  onCopyText?: (text: string) => void | Promise<void>;
+  navigator?: { clipboard?: { writeText?: (text: string) => Promise<void> } } | null;
+  document?: any;
+}
+
+export function copyTextToClipboard(text: string, options?: CopyTextOptions): Promise<boolean>;
+
 export interface VarCanvasEditorDeps {
   el: (tag: string, className?: string | null, text?: string) => any;
   model: VarCanvasModel;
@@ -33,6 +41,8 @@ export interface VarCanvasEditorDeps {
   onReload?: () => void;
   /** 变量卡片「+ Trigger」快捷入口：传入根名、完整变量路径与值类型。 */
   onAddTrigger?: (info: { root: string; path: string; type: string }) => void;
+  /** 剪贴板写入回调（可选，测试可注入）。 */
+  onCopyText?: (text: string) => void | Promise<void>;
 }
 
 export interface VarCanvasEditor {

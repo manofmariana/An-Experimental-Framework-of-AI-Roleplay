@@ -251,6 +251,66 @@ function matchesQuery(node, query) {
   return false;
 }
 
+/**
+ * 返回画布节点在运行时路径体系中的完整路径（供一键复制与提示展示）：
+ * - world：根返回 "world"，其余返回 "world.<node.path>"；
+ * - character：根返回 "characters[*]"，其余返回 "characters[*].<node.path>"；
+ * - types：类型库虚拟根返回 ""（不可复制），类型定义节点返回类型名，
+ *   类型内部字段返回类型内相对路径（buildTypesView 下 node.path 本身已不含首段类型名，
+ *   可直接用于类型内公式或数值路由）。
+ */
+export function fullPathOfCanvasNode(view, node) {
+  if (node === null || node === undefined || typeof node !== "object") return "";
+  const activeView = typeof view === "string" && view !== "" ? view : typeof node.view === "string" ? node.view : "";
+  const rawPath = typeof node.path === "string" ? node.path.trim() : "";
+
+  if (activeView === "world") {
+    if (node.kind === "root" || rawPath === "") return "world";
+    return `world.${rawPath}`;
+  }
+  if (activeView === "character") {
+    if (node.kind === "root" || rawPath === "") return "characters[*]";
+    return `characters[*].${rawPath}`;
+  }
+  if (activeView === "types") {
+    if (node.kind === "root" || rawPath === "") return "";
+    if (node.kind === "typeRoot") {
+      if (rawPath !== "") return rawPath;
+      if (typeof node.typeName === "string" && node.typeName !== "") return node.typeName;
+      return typeof node.key === "string" ? node.key : "";
+    }
+    return rawPath;
+  }
+  return rawPath;
+}
+
+/**
+ * 返回画布节点的可复制路径集合：
+ * - path：主路径（types 视图内部字段为类型内相对路径，isTypeRelative = true）；
+ * - keyPaths：字典节点带非空预设键表时，附加各具体键的完整路径列表。
+ */
+export function copyablePathsOfCanvasNode(view, node) {
+  if (node === null || node === undefined || typeof node !== "object") {
+    return { path: "", isTypeRelative: false, keyPaths: [] };
+  }
+  const activeView = typeof view === "string" && view !== "" ? view : typeof node.view === "string" ? node.view : "";
+  const path = fullPathOfCanvasNode(activeView, node);
+  if (path === "") return { path: "", isTypeRelative: false, keyPaths: [] };
+
+  const isTypeRelative = activeView === "types" && node.kind !== "typeRoot";
+  const isMapNode =
+    node.kind === "declMap" ||
+    node.kind === "typeDeclMap" ||
+    node.kind === "map" ||
+    node.nodeTone === "map" ||
+    (node.mapElementKind !== null && node.mapElementKind !== undefined);
+  const rawKeys = Array.isArray(node.mapKeys) ? node.mapKeys : Array.isArray(node.keys) ? node.keys : [];
+  const keys = rawKeys.filter((k) => typeof k === "string" && k !== "");
+  const keyPaths = isMapNode && keys.length > 0 ? keys.map((key) => ({ key, path: `${path}.${key}` })) : [];
+
+  return { path, isTypeRelative, keyPaths };
+}
+
 // ---------------------------------------------------------------------------
 // 模型工厂
 // ---------------------------------------------------------------------------
