@@ -17,10 +17,12 @@ function sampleFile(): PromptsFile {
     templates: {
       "character.decision": t("character.decision"),
       "character.upgrade": t("character.upgrade"),
+      "secondary.decision": t("secondary.decision"),
       "skill.generate": t("skill.generate"),
       "gm.adjudication": t("gm.adjudication"),
       "prose.render": t("prose.render"),
       "gm.incident": t("gm.incident"),
+      "gm.create_character": t("gm.create_character"),
     },
     placeholders: {},
   };
@@ -98,7 +100,8 @@ describe("PromptsStore（档内副本；纯内存容器）", () => {
     }
     // 档内变更不影响传入对象
     store.replaceTemplate(t("gm.adjudication", "gm改后"));
-    assert.equal(source[3]!.modules[0]!.content, "gm.adjudication内容");
+    const originalGm = source.find((item) => item.id === "gm.adjudication")!;
+    assert.equal(originalGm.modules[0]!.content, "gm.adjudication内容");
   });
 
   it("initFrom 缺份即拒（矩阵键齐备口径与 codec 一致）", () => {

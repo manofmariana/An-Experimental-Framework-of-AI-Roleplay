@@ -67,14 +67,14 @@ import { EventsStore, scanEventWatermark } from "../truth/events.js";
 import type { GenerationRepository, SaveSet } from "../truth/generationRepository.js";
 import { normalizeCid } from "../truth/identity.js";
 import { LoreStore } from "../truth/loreStore.js";
-import { PromptsStore } from "../truth/promptsStore.js";
+import { PROMPT_MATRIX, PromptsStore } from "../truth/promptsStore.js";
 import { deepFreeze, type DeepReadonly } from "../truth/snapshot.js";
 import { adoptTruth, cloneTruth, collectSave, type TruthStores } from "../truth/stores.js";
 import { parseSys, SysStore, type ParsedSys, type Pipeline, type PipelineCurrent } from "../truth/sysStore.js";
 import { getByPath, type VarChange } from "../truth/varChanges.js";
 import { diffStateTrees } from "../truth/varDiff.js";
 import { applyVarDeltas, bindCascade, cascadeAllRoots, varWriteDepsOf } from "../truth/varWrite.js";
-import { CHARACTER_FIELD_POLICY, validateFrameworkTree } from "../vars/systemChar.js";
+import { CHARACTER_FIELD_POLICY, unitTierOfTree, validateFrameworkTree } from "../vars/systemChar.js";
 import { WORLD_FIELD_POLICY } from "../vars/systemWorld.js";
 import { normalizeInstance, validateRequiredNodes } from "../vars/tree.js";
 import { validateDecisionAbilities, type ActorAbilitiesView } from "../vars/abilities.js";
@@ -92,6 +92,7 @@ import {
   type ActionMarker,
   type AdjudicationPackage,
   type CacheStat,
+  type CharOpRequest,
   type DecisionPackage,
   type DirectiveMode,
   type Event,
@@ -100,6 +101,7 @@ import {
 } from "../types.js";
 import { planActorDecision, type ActorInvitationContext } from "./actorEffects.js";
 import { assertActionUsable, type ActionRuntime } from "./actionEffects.js";
+import { applyCharCreateOp, validateCharCreateOp } from "./charCreateEffects.js";
 import {
   appendSkillVars,
   applySkillDialogue,
@@ -187,6 +189,8 @@ export interface GameSessionDeps {
   runId: string;
   /** 无状态角色 activation（单一实例服务全部 NPC，角色差异全在逐调用 Context）。 */
   character: CharacterActivation;
+  /** 次级单位 activation（可选；缺省复用 character）。 */
+  secondary?: CharacterActivation;
   gm: GmActivation;
   prose: ProseActivation;
   /** 无状态技能生成 activation（升级技能线的第四通道）。 */
@@ -212,6 +216,7 @@ export interface GameSessionDeps {
 export class GameSession {
   readonly runId: string;
   private readonly character: CharacterActivation;
+  private readonly secondary: CharacterActivation;
   private readonly gm: GmActivation;
   private readonly prose: ProseActivation;
   private readonly skill: SkillActivation;
@@ -246,6 +251,7 @@ export class GameSession {
   constructor(deps: GameSessionDeps) {
     this.runId = deps.runId;
     this.character = deps.character;
+    this.secondary = deps.secondary ?? deps.character;
     this.gm = deps.gm;
     this.prose = deps.prose;
     this.skill = deps.skill;
@@ -314,8 +320,16 @@ export class GameSession {
    * 自读配置文件）：各 agent adapter 原地换配置（在途调用不受影响；注入 fake 的 kind
    * 无 adapter，跳过），滑窗/GM 间隔立即生效（settings 缺省字段回落默认值）。
    */
-  applyResolvedConfig(configs: Record<AgentKind, LLMConfig>, settings: UserSettings): void {
-    for (const kind of AGENT_KINDS) this.adapters[kind]?.updateConfig(configs[kind]);
+  applyResolvedConfig(
+    configs:
+      | Record<AgentKind, LLMConfig>
+      | (Omit<Record<AgentKind, LLMConfig>, "secondary"> & { secondary?: LLMConfig }),
+    settings: UserSettings,
+  ): void {
+    for (const kind of AGENT_KINDS) {
+      const cfg = configs[kind] ?? (kind === "secondary" ? configs.character : undefined);
+      if (cfg !== undefined) this.adapters[kind]?.updateConfig(cfg);
+    }
     this.proseWindowTurns = settings.proseWindowTurns ?? DEFAULT_PROSE_WINDOW_TURNS;
     this.gmIntervalCycles = settings.gmIntervalCycles ?? DEFAULT_GM_INTERVAL_CYCLES;
   }
@@ -1136,10 +1150,12 @@ export class GameSession {
           : {}),
       },
     );
-    const name = truth.characters.get(cid).name;
+    const actorState = truth.characters.get(cid);
+    const isSecondary = actorState.unit_tier === "secondary";
+    const name = actorState.name;
     const activationId = `${this.runId}:act:${++this.activationSeq}`;
     this.activeActivationId = activationId;
-    this.display?.agentStart(kind, `── 角色·${name} 决策 ──`, seq, activationId);
+    this.display?.agentStart(kind, `── ${isSecondary ? "次级单位" : "角色"}·${name} 决策 ──`, seq, activationId);
     const controller = new AbortController();
     this.activationController = controller;
     try {
@@ -1148,6 +1164,21 @@ export class GameSession {
       const gateParsed = parseSys(truth.sys.saveData());
       const gateView = actorAbilitiesViewOf(truth, cid, gateParsed);
       const validateDecision = (pkg: DecisionPackage): void => {
+        if (isSecondary) {
+          if (pkg.relations?.length) {
+            throw new Error(`次级单位 @${cid} 不支持关系更新（relations）`);
+          }
+          for (const item of pkg.markers ?? []) {
+            if (
+              item.type === "contact" ||
+              item.type === "upgrade" ||
+              item.type === "leave" ||
+              item.type === "wake"
+            ) {
+              throw new Error(`次级单位 @${cid} 不支持 ${item.type} 标记`);
+            }
+          }
+        }
         validateDecisionAbilities(pkg, gateView);
         const marker = (pkg.markers ?? []).find(
           (item): item is ActionMarker => item.type === "action",
@@ -1155,22 +1186,27 @@ export class GameSession {
         if (marker === undefined) return;
         assertActionUsable(truth, cid, this.actionRuntime(truth, cid, gateParsed), marker);
       };
-      const { raw, pkg } = await this.character.decide(
+      const actorActivation = isSecondary ? this.secondary : this.character;
+      const templateId = isSecondary ? PROMPT_MATRIX.secondary.decision : PROMPT_MATRIX.character.decision;
+      const { raw, pkg } = await actorActivation.decide(
         host,
         seq,
         controller.signal,
         this.display,
         validateDecision,
+        templateId,
       );
-      // 升级标记 → 技能线（加点 → 生成候选 → 二次选择 → 选中项随该步一次提交）
-      const skillFlow = await this.runUpgradeSkillFlow(
-        truth,
-        cid,
-        pkg,
-        seq,
-        controller.signal,
-        activationId,
-      );
+      // 升级标记 → 技能线（次级单位无升级流程）
+      const skillFlow = isSecondary
+        ? undefined
+        : await this.runUpgradeSkillFlow(
+            truth,
+            cid,
+            pkg,
+            seq,
+            controller.signal,
+            activationId,
+          );
       // 统一效果规划器（与玩家步/编辑重放同一入口）：relations + 工作集 + acted/邀请应答 + action + 标记
       const effects = this.planDecision(truth, cid, pkg, seq, invitation, skillFlow);
       this.recordUiEvents(effects.uiEvents);
@@ -1280,14 +1316,35 @@ export class GameSession {
       );
       // 真相段：统一规划器（含事件 ID 闭包分配）→ finishStep 提交 → 成功后才推进水位
       const allocator = this.eventIdAllocator(this.eventSeq);
-      const effects = planGmAdjudication(truth, {
+      const hasCharOps = pkg.char_ops !== undefined && pkg.char_ops.length > 0;
+      const targetTruth = hasCharOps ? cloneTruth(truth) : truth;
+      const effects = planGmAdjudication(targetTruth, {
         seq,
         pkg,
         roundCids,
         allocateEventId: allocator.allocate,
         rollDice: this.rollDice,
       });
-      this.recordUiEvents(effects.uiEvents);
+      if (hasCharOps) {
+        for (const op of pkg.char_ops!) {
+          const opResult = await this.runCharOp(targetTruth, op, seq, controller.signal, parsedSys);
+          effects.changes.push(...opResult.changes);
+        }
+        bindCascade(
+          { world: targetTruth.world, characters: targetTruth.characters },
+          varWriteDepsOf(parsedSys, new Set(Object.keys(targetTruth.characters.all()))),
+        );
+        effects.changes.push(...reconcileDeadCharacters(targetTruth));
+        effects.changes.push(...rederiveGroups(targetTruth, this.rollDice));
+        const postTriggers = evaluateTriggers(targetTruth, { rollDice: this.rollDice });
+        effects.changes.push(...postTriggers.changes);
+        adoptTruth(truth, targetTruth);
+        this.rebindCascade();
+        this.recordUiEvents(effects.uiEvents);
+        this.recordUiEvents(postTriggers.uiEvents);
+      } else {
+        this.recordUiEvents(effects.uiEvents);
+      }
       this.finishStep(
         seq,
         "gm",
@@ -1733,11 +1790,84 @@ export class GameSession {
     this.prepareNextCommand();
   }
 
-  /** 倒序反向执行一组变量变更（world.* → world；characters.C*.* → characters；sys.* → sys）。 */
+  /** 执行单条建角/晋升请求（调用 gm.create_character 并确定性落盘）。 */
+  private async runCharOp(
+    truth: TruthStores,
+    op: CharOpRequest,
+    seq: number,
+    signal: AbortSignal,
+    parsedSys: ParsedSys,
+  ): Promise<{ cid: string; changes: VarChange[] }> {
+    const host = this.contexts.for(
+      { kind: "gm" },
+      { truth, proseWindowTurns: this.proseWindowTurns },
+    );
+    let existingSummary: string | undefined;
+    if (op.op === "promote") {
+      const targetCid = normalizeCid(op.cid);
+      const state = truth.characters.get(targetCid);
+      existingSummary = JSON.stringify(
+        {
+          cid: targetCid,
+          name: state.name,
+          unit_tier: state.unit_tier,
+          unit_count: state.unit_count,
+          location: state.location,
+          reaction: state.reaction,
+          vars: state.vars,
+        },
+        null,
+        2,
+      );
+    }
+    const { pkg } = await this.gm.createCharacter(
+      host,
+      op,
+      seq,
+      signal,
+      this.display,
+      existingSummary,
+      (candidate) => validateCharCreateOp(truth, op, candidate, parsedSys),
+    );
+    return applyCharCreateOp(truth, op, pkg, parsedSys);
+  }
+
+  /** 独立建角/晋升入口（在 draft 上执行 gm.create_character + 落盘 + 重派生，整步提交）。 */
+  async executeCharOp(op: CharOpRequest): Promise<{ cid: string; changes: VarChange[] }> {
+    this.assertAlive();
+    const draft = cloneTruth(this.liveTruth());
+    const parsedSys = parseSys(draft.sys.saveData());
+    const seq = this.sys.pipeline.seq;
+    const controller = new AbortController();
+    const prevController = this.activationController;
+    this.activationController = controller;
+    try {
+      const created = await this.runCharOp(draft, op, seq, controller.signal, parsedSys);
+      const allChanges: VarChange[] = [...created.changes];
+      bindCascade(
+        { world: draft.world, characters: draft.characters },
+        varWriteDepsOf(parsedSys, new Set(Object.keys(draft.characters.all()))),
+      );
+      allChanges.push(...reconcileDeadCharacters(draft));
+      allChanges.push(...rederiveGroups(draft, this.rollDice));
+      const postTriggers = evaluateTriggers(draft, { rollDice: this.rollDice });
+      allChanges.push(...postTriggers.changes);
+      this.recordUiEvents(postTriggers.uiEvents);
+      this.mergeDirectEditChanges(draft, allChanges);
+      this.commitTruth(draft, "admin_edit", allChanges);
+      this.armPendingIncidentEval();
+      this.prepareNextCommand();
+      return { cid: created.cid, changes: allChanges };
+    } finally {
+      this.activationController = prevController;
+    }
+  }
+
+  /** 倒序反向执行一组变量变更（world.* → world；characters.C*(.*) → characters；sys.* → sys）。 */
   private revertVarChanges(truth: TruthStores, changes: readonly VarChange[]): void {
     for (const c of [...changes].reverse()) {
       if (c.path.startsWith("world.")) truth.world.revertChange(c);
-      else if (/^characters\.C(?:0|[1-9]\d*)\./.test(c.path)) truth.characters.revertChange(c);
+      else if (/^characters\.C(?:0|[1-9]\d*)(?:\.|$)/.test(c.path)) truth.characters.revertChange(c);
       else if (c.path.startsWith("sys.")) truth.sys.revertChange(c);
       else throw new Error(`无法分发反向变量路径: ${c.path}`);
     }
@@ -2251,8 +2381,9 @@ export class GameSession {
           parsedSys.template.character,
         ) as CharacterTree;
         // 必须有节点（框架字段 + 作者声明）存在性：直编可补齐、不得删除
-        validateRequiredNodes(at, parsedSys.template.character, tree);
-        validateFrameworkTree(tree as Record<string, unknown>);
+        const tier = unitTierOfTree(tree as Record<string, unknown>);
+        validateRequiredNodes(at, parsedSys.template.character, tree, { tier });
+        validateFrameworkTree(tree as Record<string, unknown>, { tier });
         // 身份字段直编拒绝（按树末端值）：cid 与角色表键不一致会断事件/引用；isPlayer 是角色身份
         //（建档期确定，C0 唯一为 true），改了会破坏玩家/邀请投影
         if (terminalValueOf(tree, "cid") !== cid) {

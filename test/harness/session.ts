@@ -160,6 +160,7 @@ export class SessionHarness {
   readonly llm = new FakeChatScript();
   readonly configs: Record<AgentKind, LLMConfig> = {
     character: DUMMY_CFG,
+    secondary: DUMMY_CFG,
     gm: DUMMY_CFG,
     prose: DUMMY_CFG,
     skill: DUMMY_CFG,

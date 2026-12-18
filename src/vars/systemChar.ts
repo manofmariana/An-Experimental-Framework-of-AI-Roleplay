@@ -57,6 +57,10 @@ export type ToolMethod = (typeof TOOL_METHODS)[number];
 export const CHANNEL_ROLES = ["principal", "guest"] as const;
 export type ChannelRole = (typeof CHANNEL_ROLES)[number];
 
+/** 角色单位层级（primary = 主角色，secondary = 次级/集群单位）。 */
+export const UNIT_TIERS = ["primary", "secondary"] as const;
+export type UnitTier = (typeof UNIT_TIERS)[number];
+
 /** 系统类型声明（数组元素结构，同时并入模板 types）。 */
 export const SYSTEM_CHAR_TYPES: Readonly<Record<string, ContainerDecl>> = {
   relation: container({ cid: terminal("string"), name: terminal("string"), impression: terminal("string") }),
@@ -205,6 +209,9 @@ export const SYSTEM_CHAR_CHILDREN: Readonly<Record<string, DeclNode>> = {
   timer: terminal("number", { system: true, nullable: true }),
   isPlayer: terminal("boolean", { system: true }),
   alive: terminal("boolean", { system: true }),
+  unit_tier: terminal("string", { system: true }),
+  unit_count: terminal("number", { system: true }),
+  swarm_multiplier: terminal("number", { system: true }),
   appearance: terminal("boolean", { system: true }),
   workingset: {
     kind: "array",
@@ -338,7 +345,34 @@ export const CHARACTER_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
   "pending_invitation.armed": { presence: "required", write: "program" },
   statuses: { presence: "required", write: "free" },
   routes: { presence: "required", write: "free" },
+  unit_tier: { presence: "optional", write: "program" },
+  unit_count: { presence: "optional", write: "free" },
+  swarm_multiplier: { presence: "optional", write: "program" },
 };
+
+/** 次级单位必需的核心系统字段（缺失 = 拒绝；重型主角色字段在次级单位中降级为可选）。 */
+export const SECONDARY_SYSTEM_CHAR_KEYS: ReadonlySet<string> = new Set([
+  "cid",
+  "isPlayer",
+  "alive",
+  "name",
+  "reaction",
+  "omniscience",
+  "location",
+  "location.name",
+  "initiative",
+  "initiative.value",
+  "initiative.group",
+  "acted",
+  "action_used",
+  "group",
+  "timer",
+  "appearance",
+  "workingset",
+  "workingset.seq",
+  "statuses",
+  "routes",
+]);
 
 /**
  * 角色根内相对路径 → 策略查表键：去掉数组下标段（`relations.0.name` / `relations[0].name`
@@ -446,6 +480,21 @@ export function validateFrameworkValue(rel: string, value: unknown): void {
     case "alive":
       if (typeof value !== "boolean") fail(key, "必须是布尔值");
       return;
+    case "unit_tier":
+      if (typeof value !== "string" || !(UNIT_TIERS as readonly string[]).includes(value)) {
+        fail(key, `必须是 ${UNIT_TIERS.join("/")}`);
+      }
+      return;
+    case "unit_count":
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+        fail(key, "必须是非负整数");
+      }
+      return;
+    case "swarm_multiplier":
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+        fail(key, "必须是非负有限数值");
+      }
+      return;
     case "omniscience":
       if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 19) {
         fail(key, "必须是 0-19 整数");
@@ -521,11 +570,22 @@ function semanticValueOf(node: unknown): unknown {
   return out;
 }
 
+/** 读取角色实例树的单位层级（缺省或非 "secondary" 均视为 "primary"）。 */
+export function unitTierOfTree(tree: Readonly<Record<string, unknown>>): UnitTier {
+  const raw = semanticValueOf(tree["unit_tier"]);
+  return raw === "secondary" ? "secondary" : "primary";
+}
+
 /**
- * 整树框架字段语义校验（装配 / 续档 / 直编末尾各跑一次）：缺失路径跳过（存在性由
- * validateRequiredNodes 负责），只校验存在的框架字段。
+ * 整树框架字段语义校验（装配 / 续档 / 直编末尾各跑一次）：
+ * - primary：缺失路径跳过（存在性由 validateRequiredNodes 负责），只校验存在的框架字段；
+ * - secondary：校验次级核心系统字段必存在（workingset.seq 由元素级校验），重型主角色字段可选、存在时仍校验其值。
  */
-export function validateFrameworkTree(tree: Readonly<Record<string, unknown>>): void {
+export function validateFrameworkTree(
+  tree: Readonly<Record<string, unknown>>,
+  options?: { tier?: UnitTier },
+): void {
+  const tier = options?.tier ?? unitTierOfTree(tree);
   for (const rel of Object.keys(CHARACTER_FIELD_POLICY)) {
     let node: unknown = tree;
     for (const segment of rel.split(".")) {
@@ -535,7 +595,12 @@ export function validateFrameworkTree(tree: Readonly<Record<string, unknown>>): 
       }
       node = node[segment];
     }
-    if (node === undefined) continue;
+    if (node === undefined) {
+      if (tier === "secondary" && SECONDARY_SYSTEM_CHAR_KEYS.has(rel) && rel !== "workingset.seq") {
+        fail(rel, "次级单位缺少核心框架字段");
+      }
+      continue;
+    }
     validateFrameworkValue(rel, semanticValueOf(node));
   }
 }

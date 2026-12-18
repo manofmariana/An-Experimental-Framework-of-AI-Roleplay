@@ -70,7 +70,8 @@
     "test/webOverflowPanel.test.ts",
     "test/webSessionsHome.test.ts",
     "test/webRoutesEditor.test.ts",
-    "test/statusEffectsUnit.test.ts"
+    "test/statusEffectsUnit.test.ts",
+    "test/secondaryUnits.test.ts"
   ],
   "contract": [
     "test/template.test.ts",
@@ -134,7 +135,8 @@
     "test/statusBarFlow.test.ts",
     "test/deathLifecycle.test.ts",
     "test/statusEffects.test.ts",
-    "test/triggerEffects.test.ts"
+    "test/triggerEffects.test.ts",
+    "test/charCreateFlow.test.ts"
   ],
   "integration": [
     "test/serverApi.test.ts",

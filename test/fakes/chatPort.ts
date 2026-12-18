@@ -65,7 +65,13 @@ export class FakeChatScript {
 
   constructor() {
     this.port = new ScriptedChatPort((request) => this.respond(request));
-    this.ports = { character: this.port, gm: this.port, prose: this.port, skill: this.port };
+    this.ports = {
+      character: this.port,
+      secondary: this.port,
+      gm: this.port,
+      prose: this.port,
+      skill: this.port,
+    };
   }
 
   /** 全部已记录调用（含被 abort 的调用，与旧 patch 口径一致：先记录后判定）。 */

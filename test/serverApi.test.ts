@@ -225,9 +225,11 @@ describe("prompts API（提示词模板端点的纯逻辑）", () => {
       [
         "character.decision",
         "character.upgrade",
+        "secondary.decision",
         "skill.generate",
         "gm.adjudication",
         "gm.incident",
+        "gm.create_character",
         "prose.render",
       ],
     );
@@ -433,8 +435,9 @@ describe("GET /api/framework（框架声明下发）", () => {
     assert.deepEqual(Object.keys(data["character"]), [
       "cid", "name", "reaction", "level", "bonus", "omniscience",
       "location", "initiative", "relations", "long_term_memory", "tools",
-      "acted", "action_used", "group", "channel", "channel_role", "channel_methods", "timer", "isPlayer", "alive", "appearance",
-      "workingset", "pending_invitation", "statuses",
+      "acted", "action_used", "group", "channel", "channel_role", "channel_methods", "timer", "isPlayer", "alive",
+      "unit_tier", "unit_count", "swarm_multiplier",
+      "appearance", "workingset", "pending_invitation", "statuses",
     ]);
     assert.equal(Object.hasOwn(data["character"], "time"), false, "只读 time 投影不随框架声明的实例树下发");
     assert.deepEqual(data["character"]["cid"], { valueType: "string", required: true });

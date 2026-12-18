@@ -27,18 +27,23 @@ import {
   EMPTY_PENDING_INVITATION,
   isSystemTerminalPath,
   SYSTEM_CHAR_CHILDREN,
+  unitTierOfTree,
+  validateFrameworkTree,
   type ChannelRole,
   type CharacterPendingInvitation,
   type PendingInvitationKind,
   type PendingInvitationMode,
+  type UnitTier,
 } from "../vars/systemChar.js";
 import {
+  computeSwarmMultiplier,
   dotPathOf,
   parseAbsPath,
   splitVarPath,
   type AbsPath,
   type ContainerDecl,
   type DeclNode,
+  type SwarmScaleConfig,
 } from "../vars/template.js";
 import {
   INSTANCE_META_KEYS,
@@ -220,6 +225,9 @@ export interface CharacterState {
   omniscience: number;
   isPlayer: boolean;
   alive: boolean;
+  unit_tier: UnitTier;
+  unit_count: number;
+  swarm_multiplier: number;
   relations: RelationEntry[];
   appearance: boolean;
   workingset: readonly CharacterWorkingSetItem[];
@@ -246,6 +254,9 @@ const CHARACTER_VAR_KEYS = [
   "bonus",
   "location",
   "alive",
+  "unit_tier",
+  "unit_count",
+  "swarm_multiplier",
   "appearance",
   "pending_invitation",
 ] as const;
@@ -262,6 +273,9 @@ export type CharacterVarPatch = {
   bonus?: number;
   location?: { name: string; level?: number };
   alive?: boolean;
+  unit_tier?: UnitTier;
+  unit_count?: number;
+  swarm_multiplier?: number;
   appearance?: boolean;
   pending_invitation?: CharacterPendingInvitation | null;
 };
@@ -498,6 +512,8 @@ export function toCharacterTree(
   at = "",
 ): CharacterTree {
   const source = state as Record<string, unknown>;
+  const tier: UnitTier = source["unit_tier"] === "secondary" ? "secondary" : "primary";
+  const isSecondary = tier === "secondary";
   const relationEntries = listOf(source["relations"]).map((entry): Record<string, InstanceNode> => {
     const rel = recordOf(entry);
     const out: Record<string, InstanceNode> = { cid: shell(rel["cid"]) };
@@ -593,26 +609,43 @@ export function toCharacterTree(
     cid: shell(source["cid"]),
     name: shell(source["name"]),
     reaction: shell(source["reaction"]),
-    level: levelTree,
-    bonus: shell(source["bonus"] ?? 0),
+    ...(!isSecondary || source["level"] !== undefined ? { level: levelTree } : {}),
+    ...(!isSecondary || source["bonus"] !== undefined ? { bonus: shell(source["bonus"] ?? 0) } : {}),
     omniscience: shell(source["omniscience"] ?? 0),
     location: locationTree,
     initiative,
-    relations: relationEntries,
-    long_term_memory: shell([...listOf(source["long_term_memory"])]),
-    tools: toolEntries,
-    acted: shell(source["acted"]),
+    ...(!isSecondary || source["relations"] !== undefined ? { relations: relationEntries } : {}),
+    ...(!isSecondary || source["long_term_memory"] !== undefined
+      ? { long_term_memory: shell([...listOf(source["long_term_memory"])]) }
+      : {}),
+    ...(!isSecondary || source["tools"] !== undefined ? { tools: toolEntries } : {}),
+    acted: shell(source["acted"] ?? false),
     action_used: shell(source["action_used"] ?? false),
-    group: shell(source["group"]),
-    channel: shell(source["channel"] ?? null),
-    channel_role: shell(source["channel_role"] ?? null),
-    channel_methods: shell([...listOf(source["channel_methods"])]),
+    group: shell(source["group"] ?? 0),
+    ...(!isSecondary || source["channel"] !== undefined ? { channel: shell(source["channel"] ?? null) } : {}),
+    ...(!isSecondary || source["channel_role"] !== undefined
+      ? { channel_role: shell(source["channel_role"] ?? null) }
+      : {}),
+    ...(!isSecondary || source["channel_methods"] !== undefined
+      ? { channel_methods: shell([...listOf(source["channel_methods"])]) }
+      : {}),
     timer: shell(source["timer"] === undefined ? null : source["timer"]),
-    isPlayer: shell(source["isPlayer"]),
+    isPlayer: shell(source["isPlayer"] ?? false),
     alive: shell(source["alive"] ?? true),
+    ...(isSecondary
+      ? {
+          unit_tier: shell("secondary"),
+          unit_count: shell(source["unit_count"] ?? 1),
+          swarm_multiplier: shell(source["swarm_multiplier"] ?? 1),
+        }
+      : {
+          ...(source["unit_tier"] !== undefined ? { unit_tier: shell(source["unit_tier"]) } : {}),
+          ...(source["unit_count"] !== undefined ? { unit_count: shell(source["unit_count"]) } : {}),
+          ...(source["swarm_multiplier"] !== undefined ? { swarm_multiplier: shell(source["swarm_multiplier"]) } : {}),
+        }),
     appearance: shell(source["appearance"] ?? false),
     workingset: workingsetEntries,
-    pending_invitation,
+    ...(!isSecondary || pendingRaw !== undefined ? { pending_invitation } : {}),
     statuses: listOf(source["statuses"]).map((entry) => toStatusEntryNode(entry)),
     routes: toRouteMapNode(source["routes"]),
   };
@@ -881,6 +914,12 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
           armed: Boolean(shellValue(pendingNode["armed"])),
         })
       : null;
+  const levelVal = source["level"];
+  const rawBonus = shellValue(source["bonus"]);
+  const rawOmniscience = shellValue(source["omniscience"]);
+  const rawLtm = shellValue(source["long_term_memory"]);
+  const rawUnitCount = shellValue(source["unit_count"]);
+  const rawSwarmMult = shellValue(source["swarm_multiplier"]);
   const view: CharacterState = {
     cid,
     name: stringOf(source, "name"),
@@ -902,20 +941,23 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
     acted: boolOf(source, "acted"),
     action_used: boolOf(source, "action_used"),
     level: Object.freeze({
-      current: shellValue(level["current"]) as number,
-      upgraded: shellValue(level["upgraded"]) as number,
+      current: levelVal === undefined ? 1 : ((shellValue(level["current"]) as number | undefined) ?? 1),
+      upgraded: levelVal === undefined ? 0 : ((shellValue(level["upgraded"]) as number | undefined) ?? 0),
     }),
-    bonus: numberOf(source, "bonus"),
-    omniscience: numberOf(source, "omniscience"),
+    bonus: typeof rawBonus === "number" ? rawBonus : 0,
+    omniscience: typeof rawOmniscience === "number" ? rawOmniscience : 0,
     isPlayer: boolOf(source, "isPlayer"),
     alive: source["alive"] === undefined ? true : boolOf(source, "alive"),
+    unit_tier: unitTierOfTree(source),
+    unit_count: typeof rawUnitCount === "number" ? rawUnitCount : 1,
+    swarm_multiplier: typeof rawSwarmMult === "number" ? rawSwarmMult : 1,
     relations: Object.freeze(relations) as RelationEntry[],
     appearance: boolOf(source, "appearance"),
     workingset: Object.freeze(workingset) as readonly CharacterWorkingSetItem[],
     pending_invitation,
     statuses: Object.freeze(listOf(source["statuses"]).map(materializeStatusEntry)) as readonly Record<string, unknown>[],
     routes: materializeRouteMap(source["routes"]),
-    long_term_memory: Object.freeze([...(shellValue(source["long_term_memory"]) as string[])]) as string[],
+    long_term_memory: Object.freeze(Array.isArray(rawLtm) ? [...(rawLtm as string[])] : []) as string[],
     tools: Object.freeze(tools) as CharacterTool[],
     systemTags: systemTagsOf(source),
     vars: Object.freeze(vars) as Record<string, unknown>,
@@ -972,6 +1014,7 @@ export class CharactersStore {
       () => characterEvalScope(this.tree(cid), this.cascade?.world.world),
       (path, terminal) => this.writeRaw(cid, path, terminal),
       this.cascade?.world.world,
+      this.cascade?.deps.template.swarmScale,
     );
   }
 
@@ -981,13 +1024,14 @@ export class CharactersStore {
     startMinutes: number,
     characterDecl: ContainerDecl,
     formulaRoot?: ContainerDecl,
+    swarmScale?: SwarmScaleConfig,
   ): CharactersStore {
     const characters: Record<string, CharacterTree> = {};
     for (const manifest of manifests) {
       if (characters[manifest.id] !== undefined) throw new Error(`重复角色 CID: ${manifest.id}`);
       if (manifest.id === PLAYER_CID && !manifest.isPlayer) throw new Error(`${PLAYER_CID} 必须标记为玩家`);
       if (manifest.id !== PLAYER_CID && manifest.isPlayer) throw new Error(`只有 ${PLAYER_CID} 可以标记为玩家: ${manifest.id}`);
-      characters[manifest.id] = buildManifestTree(manifest, startMinutes, characterDecl, formulaRoot);
+      characters[manifest.id] = buildManifestTree(manifest, startMinutes, characterDecl, formulaRoot, swarmScale);
     }
     return new CharactersStore(characters, formulaRoot ?? characterDecl);
   }
@@ -1033,6 +1077,63 @@ export class CharactersStore {
   /** 角色表键集（目录遍历入口）。 */
   cids(): string[] {
     return Object.keys(this.data);
+  }
+
+  /** 分配下一个可用角色 CID（最小从 C1001 起步，跳过已占用的数字后缀）。 */
+  nextAvailableCid(): string {
+    let maxNum = 1000;
+    for (const cid of Object.keys(this.data)) {
+      const m = /^C(\d+)$/.exec(cid);
+      if (m !== null) {
+        const n = Number(m[1]);
+        if (Number.isSafeInteger(n) && n > maxNum) maxNum = n;
+      }
+    }
+    return `C${maxNum + 1}`;
+  }
+
+  /** 新建整棵角色树（建角通道；产出可回溯实体级 VarChange）。 */
+  createCharacter(cid: string, tree: CharacterTree): VarChange {
+    if (!/^C(?:0|[1-9]\d*)$/.test(cid)) {
+      throw new Error(`非法角色 CID: ${cid}`);
+    }
+    if (this.data[cid] !== undefined) {
+      throw new Error(`角色 CID 已存在: ${cid}`);
+    }
+    const copy = JSON.parse(JSON.stringify(tree)) as CharacterTree;
+    if (this.characterDecl !== undefined) {
+      validateRequiredNodes(`characters.${cid}`, this.characterDecl, copy);
+    }
+    validateFrameworkTree(copy as Record<string, unknown>);
+    this.data = { ...this.data, [cid]: copy };
+    this.viewCache.delete(cid);
+    this.allCache = null;
+    return makeVarChange(`characters.${cid}`, undefined, copy);
+  }
+
+  /** 整树替换已有角色（晋升通道；产出可回溯实体级 VarChange）。 */
+  replaceCharacter(cid: string, nextTree: CharacterTree): VarChange {
+    const before = this.tree(cid);
+    const copy = JSON.parse(JSON.stringify(nextTree)) as CharacterTree;
+    if (this.characterDecl !== undefined) {
+      validateRequiredNodes(`characters.${cid}`, this.characterDecl, copy);
+    }
+    validateFrameworkTree(copy as Record<string, unknown>);
+    this.data = { ...this.data, [cid]: copy };
+    this.viewCache.delete(cid);
+    this.allCache = null;
+    return makeVarChange(`characters.${cid}`, before, copy);
+  }
+
+  /** 删除整棵角色树（产出可回溯实体级 VarChange）。 */
+  deleteCharacter(cid: string): VarChange {
+    const before = this.tree(cid);
+    const nextData = { ...this.data };
+    delete nextData[cid];
+    this.data = nextData;
+    this.viewCache.delete(cid);
+    this.allCache = null;
+    return { ...makeVarChange(`characters.${cid}`, before, undefined), after_exists: false };
   }
 
   /** 必须有节点存在性（声明根；树级 normalize 在装配/续档/直编各入口完成）。 */
@@ -1184,8 +1285,9 @@ export class CharactersStore {
   }
 
   /**
-   * 回溯一条角色域变更（规范路径 `characters.<cid>.<rest>`，树内相对路径）。
-   * before_exists=false = 删除该路径（prune 空父层，根级键保留）。
+   * 回溯一条角色域变更：
+   * - 实体级路径（`characters.<cid>`）：before_exists=false 删除该角色，否则整树恢复；
+   * - 树内路径（`characters.<cid>.<rest>`）：before_exists=false 删除该路径（prune 空父层，根级键保留）。
    */
   revertChange(change: VarChange): void {
     let abs: AbsPath;
@@ -1196,10 +1298,29 @@ export class CharactersStore {
     }
     if (abs.root !== "characters") throw new Error(`charactersStore 无法反向的路径: ${change.path}`);
     const [cidSeg, ...rest] = abs.segments;
-    if (cidSeg === undefined || cidSeg.kind !== "key" || rest.length === 0) {
+    if (cidSeg === undefined || cidSeg.kind !== "key") {
       throw new Error(`charactersStore 无法反向的路径: ${change.path}`);
     }
     const cid = cidSeg.key;
+    if (rest.length === 0) {
+      if (change.before_exists === false) {
+        if (this.data[cid] === undefined) {
+          throw new Error(`charactersStore 反向删除时找不到角色: ${cid}`);
+        }
+        const nextData = { ...this.data };
+        delete nextData[cid];
+        this.data = nextData;
+      } else {
+        if (change.before === null || typeof change.before !== "object") {
+          throw new Error(`charactersStore 反向恢复实体失败（before 非法）: ${cid}`);
+        }
+        const restored = JSON.parse(JSON.stringify(change.before)) as CharacterTree;
+        this.data = { ...this.data, [cid]: restored };
+      }
+      this.viewCache.delete(cid);
+      this.allCache = null;
+      return;
+    }
     const tree = this.data[cid];
     if (!tree) throw new Error(`charactersStore 反向时找不到角色: ${cid}`);
     const rel = dotPathOf(rest);
@@ -1207,6 +1328,8 @@ export class CharactersStore {
     if (change.before_exists === false) deleteByPath(copy, rel, 1);
     else setByPath(copy, rel, this.replayBefore(cid, rel, change.before));
     this.data = { ...this.data, [cid]: copy as CharacterTree };
+    this.viewCache.delete(cid);
+    this.allCache = null;
   }
 
   /**
@@ -1295,14 +1418,18 @@ function manifestAuthorExtras(
     locationExtras[key] = value;
   }
   if (Object.keys(locationExtras).length > 0) extras["location"] = locationExtras;
-  const levelExtras = authorExtrasOf(manifest.level as Record<string, unknown>, LEVEL_SYSTEM_KEYS);
-  if (Object.keys(levelExtras).length > 0) extras["level"] = levelExtras;
+  if (manifest.level !== undefined) {
+    const levelExtras = authorExtrasOf(manifest.level as Record<string, unknown>, LEVEL_SYSTEM_KEYS);
+    if (Object.keys(levelExtras).length > 0) extras["level"] = levelExtras;
+  }
   if (manifest.initiative !== null) {
     const initiativeExtras = authorExtrasOf(manifest.initiative, INITIATIVE_SYSTEM_KEYS);
     if (Object.keys(initiativeExtras).length > 0) extras["initiative"] = initiativeExtras;
   }
-  const relationExtras = manifest.relations.map((entry) => authorExtrasOf(entry, RELATION_SYSTEM_KEYS));
-  if (relationExtras.some((entry) => Object.keys(entry).length > 0)) extras["relations"] = relationExtras;
+  if (manifest.relations !== undefined) {
+    const relationExtras = manifest.relations.map((entry) => authorExtrasOf(entry, RELATION_SYSTEM_KEYS));
+    if (relationExtras.some((entry) => Object.keys(entry).length > 0)) extras["relations"] = relationExtras;
+  }
   const toolExtras = manifest.tools.map((entry) => authorExtrasOf(entry, TOOL_SYSTEM_KEYS));
   if (toolExtras.some((entry) => Object.keys(entry).length > 0)) extras["tools"] = toolExtras;
   return extras;
@@ -1314,6 +1441,7 @@ function buildManifestTree(
   startMinutes: number,
   characterDecl: ContainerDecl,
   formulaRoot?: ContainerDecl,
+  swarmScale?: SwarmScaleConfig,
 ): CharacterTree {
   const at = `characters.${manifest.id}`;
   const declRoot = formulaRoot ?? characterDecl;
@@ -1326,6 +1454,10 @@ function buildManifestTree(
     true,
     formulaRoot,
   ) as Record<string, unknown>;
+  const tier: UnitTier = manifest.unit_tier ?? "primary";
+  const isSecondary = tier === "secondary";
+  const unitCount = manifest.unit_count ?? 1;
+  const swarmMultiplier = computeSwarmMultiplier(unitCount, swarmScale);
   const tree = toCharacterTree(
     {
       cid: manifest.id,
@@ -1335,22 +1467,42 @@ function buildManifestTree(
       timer: manifest.timer === null ? null : startMinutes + manifest.timer,
       group: manifest.group,
       initiative: manifest.initiative,
-      channel: manifest.channel,
+      ...(manifest.channel !== null || !isSecondary ? { channel: manifest.channel } : {}),
       acted: manifest.acted,
       action_used: false,
-      level: manifest.level,
-      bonus: 0,
+      ...(manifest.level !== undefined
+        ? { level: manifest.level }
+        : !isSecondary
+          ? { level: { current: 1, upgraded: 1 } }
+          : {}),
+      ...(!isSecondary ? { bonus: 0 } : {}),
       omniscience: manifest.omniscience,
       isPlayer: manifest.isPlayer,
       alive: manifest.alive ?? true,
-      relations: manifest.relations,
+      ...(isSecondary
+        ? { unit_tier: "secondary", unit_count: unitCount, swarm_multiplier: swarmMultiplier }
+        : manifest.unit_tier !== undefined || manifest.unit_count !== undefined
+          ? {
+              unit_tier: tier,
+              unit_count: unitCount,
+              swarm_multiplier: swarmMultiplier,
+            }
+          : {}),
+      ...(manifest.relations !== undefined
+        ? { relations: manifest.relations }
+        : !isSecondary
+          ? { relations: [] }
+          : {}),
       appearance: false,
-      long_term_memory: [...manifest.initial_memories],
-      tools: manifest.tools,
+      ...(manifest.initial_memories !== undefined
+        ? { long_term_memory: [...manifest.initial_memories] }
+        : !isSecondary
+          ? { long_term_memory: [] }
+          : {}),
+      ...(manifest.tools.length > 0 || !isSecondary ? { tools: manifest.tools } : {}),
       statuses: manifest.statuses ?? [],
       routes: manifest.routes ?? {},
-      channel_role: null,
-      channel_methods: [],
+      ...(!isSecondary ? { channel_role: null, channel_methods: [] } : {}),
       vars,
     },
     at,

@@ -22,7 +22,7 @@ import type { SaveSet } from "../generationRepository.js";
 import { parseAbilitiesRegistryOrEmpty, type AbilitiesRegistry } from "../../vars/abilities.js";
 import { evalTagsPool } from "../../vars/derived.js";
 import { parseEffectsRegistry } from "../../vars/effects.js";
-import { characterEvalScope, validateFrameworkTree } from "../../vars/systemChar.js";
+import { characterEvalScope, unitTierOfTree, validateFrameworkTree } from "../../vars/systemChar.js";
 import { parseVarsTemplate, type VarsTemplate } from "../../vars/template.js";
 import { isTerminalInstance, validateRequiredNodes } from "../../vars/tree.js";
 import { isValidLorebookId } from "../../types.js";
@@ -199,14 +199,26 @@ function checkTriggers(save: SaveSet): void {
  */
 function checkFrameworkFields(save: SaveSet, template: VarsTemplate): void {
   for (const [cid, tree] of Object.entries(save.characters)) {
+    const tier = unitTierOfTree(tree as Record<string, unknown>);
     try {
       validateRequiredNodes(`characters.${cid}`, template.character, tree, {
         ownerRoot: tree,
         worldRoot: save.world,
+        tier,
       });
-      validateFrameworkTree(tree as Record<string, unknown>);
+      validateFrameworkTree(tree as Record<string, unknown>, { tier });
     } catch (error) {
       invariant(`角色 ${cid} 框架字段非法：${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (tier === "secondary") {
+      const isPlayerNode = (tree as Record<string, unknown>)["isPlayer"];
+      if (isTerminalInstance(isPlayerNode) && isPlayerNode.value === true) {
+        invariant(`次级单位 ${cid} 不得标记为玩家 (isPlayer=true)`);
+      }
+      const channelNode = (tree as Record<string, unknown>)["channel"];
+      if (isTerminalInstance(channelNode) && channelNode.value !== null) {
+        invariant(`次级单位 ${cid} 不得持有频道 (channel=${String(channelNode.value)})`);
+      }
     }
   }
 }

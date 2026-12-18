@@ -55,6 +55,7 @@ import {
   type ValueRouteRule,
 } from "../vars/routing.js";
 import {
+  computeSwarmMultiplier,
   dotPathOf,
   parseAbsPath,
   resolveAbsPath,
@@ -65,6 +66,7 @@ import {
   type ArrayDecl,
   type ContainerDecl,
   type DeclNode,
+  type SwarmScaleConfig,
   type VarsTagsNode,
   type VarsTemplate,
 } from "../vars/template.js";
@@ -165,8 +167,31 @@ export function cascadeRoot(
   scopeRoot: () => InstanceNode,
   writeBack: (path: string, shell: TerminalInstance) => VarChange,
   worldRoot?: unknown,
+  swarmScale?: SwarmScaleConfig,
 ): VarChange[] {
   const changes: VarChange[] = [];
+  if (declRoot.kind === "container" && Object.hasOwn(declRoot.children, "unit_tier")) {
+    const initial = scopeRoot() as Record<string, unknown>;
+    const tierNode = initial["unit_tier"];
+    const tier = isTerminalInstance(tierNode) ? tierNode.value : undefined;
+    const countNode = initial["unit_count"];
+    const rawCount = isTerminalInstance(countNode) ? countNode.value : undefined;
+    if (tier === "secondary" || (tier !== "primary" && typeof rawCount === "number")) {
+      const count = typeof rawCount === "number" ? rawCount : 1;
+      const mult = computeSwarmMultiplier(count, swarmScale);
+      const existingMult = initial["swarm_multiplier"];
+      const multShell = isTerminalInstance(existingMult) ? existingMult : undefined;
+      if (multShell === undefined || multShell.value !== mult) {
+        const nextShell: TerminalInstance = {
+          value: mult,
+          tags: multShell?.tags ?? [],
+          ...(multShell?.detags !== undefined && multShell.detags.length > 0 ? { detags: multShell.detags } : {}),
+          ...(multShell?.formula !== undefined ? { formula: multShell.formula } : {}),
+        };
+        changes.push(writeBack("swarm_multiplier", nextShell));
+      }
+    }
+  }
   for (const target of buildRootDerivedPlan(declRoot, scopeRoot(), undefined, worldRoot)) {
     const instanceRoot = scopeRoot();
     const value = evalDerivedTarget(target, declRoot, instanceRoot, worldRoot);
@@ -213,6 +238,7 @@ export function cascadeDerived(
     () => characterEvalScope(characters.tree(root.cid), stores.world?.world),
     (path, shell) => characters.writeRaw(root.cid, path, shell),
     stores.world?.world,
+    deps.template.swarmScale,
   );
 }
 

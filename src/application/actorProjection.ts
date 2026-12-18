@@ -471,6 +471,7 @@ export function buildActorInjectionProjection(
   const state = truth.characters.get(cid);
   const alive = state.alive !== false;
   const actionBlocked = isActorActionBlockedByStatus(truth.characters.tree(cid), truth.world.world);
+  const isSecondary = state.unit_tier === "secondary";
   const pending = pendingOf(invitation, cid);
   const abilities = actorAbilitiesViewOf(truth, cid, parsed);
   return {
@@ -478,17 +479,30 @@ export function buildActorInjectionProjection(
     alive,
     actionBlocked,
     abilities,
-    channel: channelViewOf(state, abilities, actionBlocked),
-    contact: contactViewOf(truth, cid, state, pending, abilities, actionBlocked),
+    channel: isSecondary
+      ? { active: false, channel: null, role: null, methods: [], canLeave: false }
+      : channelViewOf(state, abilities, actionBlocked),
+    contact: isSecondary
+      ? { available: false, tools: [], reachableCids: [], publicCandidates: [] }
+      : contactViewOf(truth, cid, state, pending, abilities, actionBlocked),
     confirm: confirmViewOf(truth, cid, state, pending),
     wake: {
       candidates:
-        alive && !actionBlocked && abilities.channels.wake.allowed
+        !isSecondary && alive && !actionBlocked && abilities.channels.wake.allowed
           ? wakeCandidatesOf(truth, cid, state)
           : [],
     },
     actions: actionsViewOf(truth, parsed, cid, state, actionBlocked),
-    upgrade: upgradeViewOf(truth, parsed, cid, state, abilities, actionBlocked),
+    upgrade: isSecondary
+      ? {
+          enabled: false,
+          canUpgrade: false,
+          pendingLevels: 0,
+          bonus: 0,
+          level: state.level,
+          attributes: [],
+        }
+      : upgradeViewOf(truth, parsed, cid, state, abilities, actionBlocked),
   };
 }
 

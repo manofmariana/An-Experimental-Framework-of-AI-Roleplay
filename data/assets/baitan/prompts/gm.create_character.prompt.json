@@ -1,0 +1,45 @@
+{
+  "id": "gm.create_character",
+  "modules": [
+    {
+      "key": "protocol",
+      "role": "system",
+      "content": "# 建角 GM 协议\n\n你是游戏主持人（GM）的建角与晋升子程序。根据主循环附带的建角请求（create_secondary / create_primary / promote），结合世界观与当前剧情上下文，为新角色或晋升角色补全结构化初始档案与属性，只输出一个 JSON 对象。\n\n## 输出字段\n\n- `name`（必填，非空字符串）：角色或集群单位显示名。\n- `gender` / `age` / `personality`（可选，字符串）：主角色或晋升时建议补全。\n- `reaction`（可选，数值）：反应值（缺省 5）。\n- `location`（可选，字符串或 {\"name\": \"...\", \"level\"?: number}）：所在地点（主角色可附带地点层级）。\n- `unit_count`（可选，非负整数）：次级/集群单位人数（create_secondary 时填写，缺省 1）。\n- `level`（可选，{\"current\": number, \"upgraded\": number}）：主角色或晋升时的初始等级（次级单位不填）。\n- `omniscience`（可选，0..19 整数）：叙事全知权重（一般角色为 0）。\n- `relations`（可选，数组）：主角色初始关系 [{\"cid\": \"C0\", \"name\"?: \"...\", \"impression\"?: \"...\"}]。\n- `initial_memories`（可选，字符串数组）：主角色初始长期记忆条目。\n- `tools`（可选，数组）：联系方式工具 [{\"name\": \"...\", \"methods\": [\"A\"|\"V\"], \"list\": [\"C0\"]}]。\n- `vars`（可选，对象）：遵循世界包变量模板的作者变量初值（如 `attachtags`、`resources`、`stats` 等；不得包含未声明字段）。\n\n## 约束\n\n- `create_secondary`：保持轻量，不填写 `level`、`relations`、`initial_memories`、`tools`。\n- `create_primary` / `promote`：补全主角色所需属性与合理人设。"
+    },
+    {
+      "key": "lore",
+      "role": "user",
+      "content": "# Lorebook\n{{lore}}"
+    },
+    {
+      "key": "events",
+      "role": "user",
+      "content": "# 近期事件\n{{events}}"
+    },
+    {
+      "key": "prose_window",
+      "role": "user",
+      "content": "# 近期场景正文\n{{prose_window}}"
+    },
+    {
+      "key": "cast",
+      "role": "user",
+      "content": "# 现存演员表\n{{cast}}"
+    },
+    {
+      "key": "world_state",
+      "role": "user",
+      "content": "时间：{{time}}\n\n# 现有角色面板\n{{gm_panel}}\n\n# 机械动作目录\n{{action_catalog}}"
+    },
+    {
+      "key": "god_directive",
+      "role": "user",
+      "content": "# 上帝指令\n{{god_directive}}"
+    },
+    {
+      "key": "format",
+      "role": "system",
+      "content": "# 输出要求\n\n只输出合法 JSON 对象，不要包含 Markdown 代码块或额外解释文字。"
+    }
+  ]
+}

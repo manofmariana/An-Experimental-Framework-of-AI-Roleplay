@@ -45,6 +45,11 @@ import { assertValidActiveWhen, isNodeActive } from "./activeWhen.js";
 import { assertValidRefPath, resolveNodeOverlay } from "./refs.js";
 import { collectStatusHostDetags } from "./statusEffects.js";
 import {
+  CHARACTER_FIELD_POLICY,
+  SECONDARY_SYSTEM_CHAR_KEYS,
+  type UnitTier,
+} from "./systemChar.js";
+import {
   assertDynamicKeyName,
   RawFormulaSchema,
   resolveDeclPath,
@@ -449,17 +454,50 @@ export function validateRequiredNodes(
   root: string,
   template: DeclNode,
   instance: unknown,
-  options?: { ownerRoot?: unknown; worldRoot?: unknown },
+  options?: { ownerRoot?: unknown; worldRoot?: unknown; tier?: UnitTier },
 ): void {
-  const walk = (decl: DeclNode, node: unknown, path: string, skipMissing = false): void => {
+  const rawTier = isPlainObject(instance)
+    ? isShellInstance(instance["unit_tier"])
+      ? instance["unit_tier"].value
+      : instance["unit_tier"]
+    : undefined;
+  const resolvedTier: UnitTier =
+    options?.tier ?? (root.startsWith("characters.") && rawTier === "secondary" ? "secondary" : "primary");
+
+  const walk = (
+    decl: DeclNode,
+    node: unknown,
+    path: string,
+    skipMissing = false,
+    relPath = "",
+    inActiveAuthorSubtree = false,
+  ): void => {
     if (node === undefined) {
-      if (!skipMissing && decl.required === true) throw new Error(`必须有字段缺失（路径 "${path}"）`);
+      if (skipMissing) return;
+      if (resolvedTier === "secondary") {
+        if (relPath !== "" && Object.hasOwn(CHARACTER_FIELD_POLICY, relPath)) {
+          if (SECONDARY_SYSTEM_CHAR_KEYS.has(relPath) && decl.required === true) {
+            throw new Error(`必须有字段缺失（路径 "${path}"）`);
+          }
+          return;
+        }
+        const mustExist = inActiveAuthorSubtree
+          ? decl.required === true && decl.secondary !== false
+          : decl.required === true && decl.secondary === true;
+        if (mustExist) throw new Error(`必须有字段缺失（路径 "${path}"）`);
+        return;
+      }
+      if (decl.required === true) throw new Error(`必须有字段缺失（路径 "${path}"）`);
       return;
     }
     if (decl.kind === "terminal") return;
     if (decl.kind === "array") {
       if (!Array.isArray(node)) return;
-      node.forEach((element, index) => walk(decl.element, element, `${path}[${index}]`, skipMissing));
+      const childInAuthor =
+        inActiveAuthorSubtree || (relPath !== "" && !Object.hasOwn(CHARACTER_FIELD_POLICY, relPath));
+      node.forEach((element, index) =>
+        walk(decl.element, element, `${path}[${index}]`, skipMissing, relPath, childInAuthor),
+      );
       return;
     }
     let effectiveNode: unknown = node;
@@ -477,17 +515,34 @@ export function validateRequiredNodes(
         nextSkipMissing = true;
       }
     }
+    const childInAuthor =
+      inActiveAuthorSubtree || (relPath !== "" && !Object.hasOwn(CHARACTER_FIELD_POLICY, relPath));
     if (decl.kind === "map") {
       if (!isPlainObject(effectiveNode)) return;
       for (const [key, child] of Object.entries(effectiveNode)) {
         if (INSTANCE_META_KEYS.has(key)) continue;
-        walk(decl.element, child, path === "" ? key : `${path}.${key}`, nextSkipMissing);
+        walk(
+          decl.element,
+          child,
+          path === "" ? key : `${path}.${key}`,
+          nextSkipMissing,
+          relPath,
+          childInAuthor,
+        );
       }
       return;
     }
     if (!isPlainObject(effectiveNode)) return;
     for (const [key, child] of Object.entries(decl.children)) {
-      walk(child, effectiveNode[key], path === "" ? key : `${path}.${key}`, nextSkipMissing);
+      const nextRelPath = relPath === "" ? key : `${relPath}.${key}`;
+      walk(
+        child,
+        effectiveNode[key],
+        path === "" ? key : `${path}.${key}`,
+        nextSkipMissing,
+        nextRelPath,
+        childInAuthor,
+      );
     }
   };
   walk(template, instance, root);
