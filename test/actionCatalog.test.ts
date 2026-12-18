@@ -73,7 +73,7 @@ function makeTruth(entries: EntrySpec[], chars: Parameters<typeof buildManifest>
     characters,
     events: new EventsStore(),
     archive: new ArchiveStore(),
-    loreStore: LoreStore.initFrom([]),
+    loreStore: LoreStore.initFrom({}),
     promptsStore: buildPromptsStore(),
   };
 }

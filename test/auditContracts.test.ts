@@ -78,27 +78,27 @@ describe("WorldStore 原子性与回滚路径契约", () => {
 describe("Lore 顺序保持与 changelog 兼容", () => {
   it("update 应用和回滚都保持条目原顺序", () => {
     const file: LoresFile = {
-      entries: [entry("a"), entry("b", "new"), entry("c")],
-      changelog: [{ seq: 2, op: "update", before: entry("b", "old"), after: entry("b", "new"), before_index: 1 }],
+      books: { default: [entry("a"), entry("b", "new"), entry("c")] },
+      changelog: [{ seq: 2, bookId: "default", op: "update", before: entry("b", "old"), after: entry("b", "new"), before_index: 1 }],
     };
-    assert.deepEqual(rollbackLore(file, 1).entries, [entry("a"), entry("b", "old"), entry("c")]);
+    assert.deepEqual(rollbackLore(file, 1).books["default"], [entry("a"), entry("b", "old"), entry("c")]);
   });
 
   it("delete 回滚按 before_index 恢复条目原位置", () => {
     const file: LoresFile = {
-      entries: [entry("a"), entry("c")],
-      changelog: [{ seq: 2, op: "delete", before: entry("b"), after: null, before_index: 1 }],
+      books: { default: [entry("a"), entry("c")] },
+      changelog: [{ seq: 2, bookId: "default", op: "delete", before: entry("b"), after: null, before_index: 1 }],
     };
-    assert.deepEqual(rollbackLore(file, 1).entries.map((item) => item.id.value), ["a", "b", "c"]);
+    assert.deepEqual(rollbackLore(file, 1).books["default"]!.map((item) => item.id.value), ["a", "b", "c"]);
   });
 
   it("缺 before_index 的 changelog 仍可加载并回滚", () => {
     const store = new LoreStore(LoresFileSchema.parse({
-      entries: [entry("b", "new")],
-      changelog: [{ seq: 2, op: "update", before: entry("b", "old"), after: entry("b", "new") }],
+      books: { default: [entry("b", "new")] },
+      changelog: [{ seq: 2, bookId: "default", op: "update", before: entry("b", "old"), after: entry("b", "new") }],
     }));
     store.rollbackToSeq(1);
-    assert.equal(store.book().all()[0]!.content.value, "old");
+    assert.equal(store.book("default")!.all()[0]!.content.value, "old");
   });
 });
 
@@ -133,7 +133,7 @@ describe("Recent upsert 与投影层按需取数", () => {
       participantCids: ["C1001"],
     });
     assert.deepEqual(host.vars().events, []);
-    assert.deepEqual(host.vars().lores, []);
+    assert.deepEqual(host.vars().lores, {});
   });
 
   it("renderPrompt 懒求值：未引用的占位符不取数", () => {

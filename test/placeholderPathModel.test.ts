@@ -125,8 +125,8 @@ test("buildRefMenu：顶层 = 路径/程序两大类；程序 = 组装源列表 
   assert.deepEqual(endpointsOf(pw.children), ["prose_window.content", "prose_window.owner"]);
 });
 
-test("buildRefMenu：路径类 = 落盘四根，events/lores 镜像结构逐级到末端", () => {
-  const roots = diskItems(buildRefMenu(TEMPLATE, SOURCES, FRAMEWORK));
+test("buildRefMenu：路径类 = 落盘四根，events/lores 镜像结构逐级到末端（lores 为多世界书映射）", () => {
+  const roots = diskItems(buildRefMenu(TEMPLATE, SOURCES, FRAMEWORK, ["default", "geo"]));
   assert.equal(roots.length, 4);
   const events = roots[0] as RefMenuArray;
   assert.equal(events.kind, "array");
@@ -140,12 +140,29 @@ test("buildRefMenu：路径类 = 落盘四根，events/lores 镜像结构逐级�
     "events[*].location",
     "events[*].content",
   ]);
-  const lores = roots[1] as RefMenuArray;
-  assert.deepEqual(endpointsOf(expandArray(lores, "*")), [
-    "lores[*].id",
-    "lores[*].content",
-    "lores[*].enabled",
+  const lores = roots[1] as RefMenuMap;
+  assert.equal(lores.kind, "map");
+  const starChildren = expandMap(lores, "*");
+  assert.equal((starChildren[0] as RefMenuEndpoint).path, "lores[*].key");
+  const starArray = starChildren[1] as RefMenuArray;
+  assert.deepEqual(endpointsOf(expandArray(starArray, "*")), [
+    "lores[*][*].id",
+    "lores[*][*].content",
+    "lores[*][*].order",
+    "lores[*][*].enabled",
   ]);
+  const geoChildren = expandMap(lores, "geo");
+  assert.deepEqual(endpointsOf(expandArray(geoChildren[0] as RefMenuArray, "*")), [
+    "lores.geo[*].id",
+    "lores.geo[*].content",
+    "lores.geo[*].order",
+    "lores.geo[*].enabled",
+  ]);
+  // 已知书本快捷分支也出现在 children 中
+  assert.deepEqual(
+    lores.children.map((c) => c.label),
+    ["default", "geo", "[*]"],
+  );
 });
 
 test("expandArray：数字下标与 characters 根 cid 轴", () => {

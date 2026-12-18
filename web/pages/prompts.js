@@ -101,6 +101,7 @@ export async function renderPrompts(root) {
   const dirty = new Set();
   let tagNames = [];
   let varsTemplate = null;
+  let loreBooks = [];
   let phEntries = [];
   let phSources = [];
 
@@ -130,25 +131,35 @@ export async function renderPrompts(root) {
     ]);
     let nextTagNames = [];
     let nextVarsTemplate = null;
+    let nextLoreBooks = [];
     if (nextCtx === null) {
-      // 档内：当前活跃会话 sys 根（注册表 + 变量模板）
+      // 档内：当前活跃会话 sys 根（注册表 + 变量模板）+ lores 书本列表
       nextTagNames = Object.keys(sysData?.tagRegistry ?? {});
       nextVarsTemplate = sysData?.varsTemplate ?? null;
+      try {
+        const loreData = await api("/api/session/state/lore");
+        nextLoreBooks = Array.isArray(loreData?.books) ? loreData.books : [];
+      } catch {
+        nextLoreBooks = [];
+      }
     } else {
       try {
-        const [tagsData, templateData] = await Promise.all([
+        const [tagsData, templateData, loreData] = await Promise.all([
           api(nextCtx.worldFileUrl("tags")),
           api(nextCtx.worldFileUrl("vars-template")),
+          api(nextCtx.worldLorebooksUrl()).catch(() => null),
         ]);
         nextTagNames = Object.keys(tagsData ?? {});
         nextVarsTemplate = templateData ?? null;
+        nextLoreBooks = Array.isArray(loreData?.books) ? loreData.books : [];
       } catch {
         // 包损坏或缺文件：无候选 / 仅系统声明分支，不阻塞编辑
         nextTagNames = [];
         nextVarsTemplate = null;
+        nextLoreBooks = [];
       }
     }
-    return { promptsData, phData, tagNames: nextTagNames, varsTemplate: nextVarsTemplate };
+    return { promptsData, phData, tagNames: nextTagNames, varsTemplate: nextVarsTemplate, loreBooks: nextLoreBooks };
   };
 
   const applyData = (data) => {
@@ -158,6 +169,7 @@ export async function renderPrompts(root) {
     phSources = Array.isArray(data?.phData?.sources) ? data.phData.sources : [];
     tagNames = Array.isArray(data?.tagNames) ? data.tagNames : [];
     varsTemplate = data?.varsTemplate ?? null;
+    loreBooks = Array.isArray(data?.loreBooks) ? data.loreBooks : [];
     drafts.clear();
     dirty.clear();
     current = { kind: "none", id: null };
@@ -632,6 +644,7 @@ export async function renderPrompts(root) {
       tagNames,
       varsTemplate,
       framework,
+      loreBooks,
       save: async (catalog) => {
         const resp = await api(placeholdersUrl(), "PUT", catalog);
         // 刷新共享目录（导航计数 / 右栏参考 / 后续插入都用规范化后的值）；回读失败不否定已成功的保存

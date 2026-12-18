@@ -82,7 +82,7 @@ function truth() {
     ),
     events: new EventsStore(),
     archive: new ArchiveStore(),
-    loreStore: LoreStore.initFrom([]),
+    loreStore: LoreStore.initFrom({}),
     promptsStore: buildPromptsStore(),
   };
 }
@@ -222,7 +222,7 @@ describe("全类型实例隐藏槽（投影层全链）", () => {
       characters: new CharactersStore(trees),
       events: new EventsStore(),
       archive: new ArchiveStore(),
-      loreStore: LoreStore.initFrom([]),
+      loreStore: LoreStore.initFrom({}),
       promptsStore: buildPromptsStore(),
     };
     return truth;

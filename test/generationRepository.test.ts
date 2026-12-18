@@ -35,7 +35,7 @@ function sampleSave(marker: string): SaveSet {
     characters: {},
     events: [],
     archive: [],
-    lores: { entries: [], changelog: [] },
+    lores: { books: {}, changelog: [] },
     prompts: buildPromptsFile(),
   };
 }

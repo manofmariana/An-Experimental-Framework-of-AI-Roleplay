@@ -1,6 +1,6 @@
 # GAP-001｜不支持多世界书与世界书内部条目排序
 
-- **状态**：`open`
+- **状态**：`fixed`
 - **类型**：GAP（① 数据契约缺失 / ③ 作者工具 / ④ 提示词与占位符表达力）
 - **严重度**：P1
 - **发现阶段**：阶段 1（模拟）
@@ -34,5 +34,9 @@
 
 ## 改动方案与迁移记录（状态变为 fixed 时填写）
 - **改动摘要**：
-- **已迁移至 DESIGN.md**：
-- **关联提交**：
+  - 数据契约与档内副本：`src/types.ts` 新增 `LOREBOOK_ID_PATTERN`、`isValidLorebookId`/`assertLorebookId`、`LoreEntrySchema.order`（`number` 末端外壳）及 `compareLoreEntries`/`sortLoreEntries`（`order` 升序 + `id` 字典序）；`src/truth/loreStore.ts` 将档内 `lores.json` 重构为 `{ books: Record<bookId, LoreEntry[]>, changelog }`（支持条目级 `add`/`delete`/`update` 与书本级 `create_book`/`delete_book` 可逆回滚）；`src/truth/saveSchema.ts` 递增 `SAVE_SCHEMA_VERSION` 至 `43`；`src/truth/validation/saveSet.ts` 校验书本 ID、书内条目 ID 唯一与 changelog `bookId`。
+  - 世界包仓储与兼容迁移：`src/resources/worldRepository.ts` 落地 `lores/{bookId}.json` 统一文件夹存储（向后兼容旧单文件 `lores.json` 按 `default` 读取并在写入/重命名时自动迁移清理），提供 `listLorebookIds`/`readLorebook`/`readLorebooks`/`writeLorebook`/`deleteLorebook`/`renameLorebook`；`data/assets/baitan/lores.json` 迁移至 `data/assets/baitan/lores/default.json`。
+  - 占位符路由与渲染：`src/vars/template.ts` 支持多下标路径拆段（`lores[*][*].content`）；`src/compile/placeholders.ts` 将 `LORES_ROOT_DECL` 重构为书本映射（`map` → `array` → `LORE_ENTRY_DECL`），支持 `lores.<bookId>[*].<field>`、`lores[*][*].<field>`、`lores[*].key` 与 `order` 排序键；`src/compile/render.ts` 与 `src/application/activationContexts.ts` 按书本映射投影并维持 `prose` 逐书本参与者 TAG 过滤。
+  - HTTP API 与 Web 工作台：`src/server/http/routes/worlds.ts` 与 `activeSession.ts` / `sessions.ts` 提供多世界书 CRUD/重命名端点、`GET /api/session/state/lore` 与多书本包状态比对；`web/views/placeholder-path-model.js`、`web/views/placeholder-editor.js` 与 `web/pages/prompts.js` 支持多世界书寻路菜单；`web/pages/world.js` 新增多世界书新建/切换/重命名/删除与条目 `order` 数值、上下移及拖拽重排。
+- **已迁移至 DESIGN.md**：`docs/DESIGN.md` §3.1、§8（`GLOSSARY.md`、`CODEINDEX.md`、`VARIABLES.md` 同步）
+- **关联提交**：当前工作树变更

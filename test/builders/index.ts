@@ -567,16 +567,25 @@ export function buildEvent(overrides: { id: string; t?: number; seq?: number; co
   };
 }
 
-/** lore 条目（lores.json 元素：全末端外壳；TAG 挂载全部落在 content 末端）。 */
-export function buildLoreEntry(id: string, content: string, tags: { name: string; level: number }[] = []): LoreEntry {
-  return { id: { value: id, tags: [] }, content: { value: content, tags } };
+/** lore 条目（lores/{bookId}.json 元素：全末端外壳；TAG 挂载全部落在 content 末端）。 */
+export function buildLoreEntry(
+  id: string,
+  content: string,
+  tags: { name: string; level: number }[] = [],
+  order?: number,
+): LoreEntry {
+  return {
+    id: { value: id, tags: [] },
+    content: { value: content, tags },
+    ...(order !== undefined ? { order: { value: order, tags: [] } } : {}),
+  };
 }
 
 /** 全内存七真相 Store（投影层/activation 直构造测试用；characters 缺省 = 仅玩家 C0）。 */
 export function buildTruthStores(overrides?: {
   characters?: Record<string, CharacterState>;
   events?: Event[];
-  lores?: LoreEntry[];
+  lores?: LoreEntry[] | Record<string, LoreEntry[]>;
   world?: Record<string, unknown>;
   sysStructs?: Record<string, unknown>;
 }): TruthStores {
@@ -592,7 +601,16 @@ export function buildTruthStores(overrides?: {
   const events = new EventsStore();
   for (const event of overrides?.events ?? []) events.append(event);
   const archive = new ArchiveStore();
-  const loreStore = LoreStore.initFrom(overrides?.lores ?? []);
+  const rawLores = overrides?.lores;
+  const loreBooks =
+    rawLores === undefined
+      ? {}
+      : Array.isArray(rawLores)
+        ? rawLores.length === 0
+          ? {}
+          : { default: rawLores }
+        : rawLores;
+  const loreStore = LoreStore.initFrom(loreBooks);
   const promptsStore = buildPromptsStore();
   const truth: TruthStores = { world, sys, characters, events, archive, loreStore, promptsStore };
   // 与生产装配同口径：程序写入口（setVars / setClock）写后自动整根级联
@@ -664,7 +682,7 @@ export function buildSaveSet(
     characters: asCharacterTrees(characters ?? { C0: buildCharacterState({ isPlayer: true }) }),
     events: [],
     archive: [],
-    lores: { entries: [], changelog: [] },
+    lores: { books: {}, changelog: [] },
     prompts: buildPromptsFile(),
     ...rest,
   };

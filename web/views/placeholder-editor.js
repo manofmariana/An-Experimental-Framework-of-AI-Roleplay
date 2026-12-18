@@ -50,7 +50,7 @@ const LIST_MIN_WIDTH = 200;
 const LIST_MAX_WIDTH = 460;
 const LIST_DEFAULT_WIDTH = 260;
 
-export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTemplate, framework, save }) {
+export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTemplate, framework, loreBooks, save }) {
   /** 工作副本（列表与编辑区共用；保存成功后被规范化目录整份替换）。 */
   let workEntries = Array.isArray(entries) ? entries : [];
   /** 当前编辑下标（-1 = 未选中 / 目录为空）。 */
@@ -368,12 +368,16 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
       const input = document.createElement("input");
       input.type = "text";
       input.value = seg;
-      input.placeholder = "* 或键名（如 HP）";
+      input.placeholder = node.elementKind === "array" ? "* 或书本 ID（如 default）" : "* 或键名（如 HP）";
       const ok = el("button", "act", "确定");
       ok.type = "button";
       const apply = () => {
         const v = input.value.trim();
-        const valid = v === "*" || (v !== "" && !v.includes(".") && !v.includes("[") && !v.includes("]") && !/\s/.test(v));
+        const valid =
+          v === "*" ||
+          (node.elementKind === "array"
+            ? /^[A-Za-z0-9_-]+$/.test(v)
+            : v !== "" && !v.includes(".") && !v.includes("[") && !v.includes("]") && !/\s/.test(v));
         if (!valid) {
           input.classList.add("ph-axis-bad");
           return;
@@ -393,12 +397,15 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
       const children = expandMap(node, seg);
       if (children.length === 0) col.appendChild(el("div", "ph-menu-hint", "（无子级）"));
       for (const child of children) col.appendChild(itemButton(child, depth));
-      // 开放字典的 `[*]` 遍历项照常可点（`*` 轴已展开同一组子级时不重复列）
-      if (seg !== "*") for (const child of node.children ?? []) col.appendChild(itemButton(child, depth));
+      // 开放字典的 `[*]` / 已知键分支照常可点（`*` 轴已展开时跳过重复的 `[*]` 分支）
+      for (const child of node.children ?? []) {
+        if (seg === "*" && child.kind === "branch" && child.label === "[*]") continue;
+        col.appendChild(itemButton(child, depth));
+      }
       menu.appendChild(col);
     };
 
-    renderColumn(rootItems ?? buildRefMenu(varsTemplate, sources, framework), 0);
+    renderColumn(rootItems ?? buildRefMenu(varsTemplate, sources, framework, loreBooks), 0);
 
     const onDocDown = (e) => {
       if (!menu.contains(e.target)) closeRefMenu();
@@ -496,7 +503,7 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
       const pathIn = document.createElement("input");
       pathIn.className = "ph-sort-path";
       pathIn.type = "text";
-      pathIn.placeholder = "如 characters[*].items[*].count";
+      pathIn.placeholder = "如 characters[*].items[*].count 或 lores[*][*].order";
       pathIn.value = rowSpec?.path ?? "";
 
       const pickBtn = el("button", "act ph-sort-pick", "选路");
@@ -507,7 +514,7 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
           (path) => {
             pathIn.value = path;
           },
-          buildSortPathMenu(varsTemplate, framework),
+          buildSortPathMenu(varsTemplate, framework, loreBooks),
         );
       };
 

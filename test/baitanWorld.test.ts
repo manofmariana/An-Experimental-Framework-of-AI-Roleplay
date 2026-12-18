@@ -94,8 +94,8 @@ describe("白滩镇统一角色数据", () => {
     assert.equal(value("calendars.0.format"), "0年1月1日·白天");
     assert.equal(value("calendars.0.T.3.text"), "8");
   });
-  it("lores.json 已删除 npc_laozhou（条目 = 全末端外壳，tags 落在 content 末端）", () => {
-    const entries = JSON.parse(fs.readFileSync(path.join(resolveWorldDir("baitan"), "lores.json"), "utf8")) as { id: { value: string } }[];
+  it("lores/default.json 已删除 npc_laozhou（条目 = 全末端外壳，tags 落在 content 末端）", () => {
+    const entries = JSON.parse(fs.readFileSync(path.join(resolveWorldDir("baitan"), "lores", "default.json"), "utf8")) as { id: { value: string } }[];
     assert.equal(entries.some((entry) => entry.id.value === "npc_laozhou"), false);
   });
   it("TAG 注册表 system 条目与代码常量双向一致：upgrade/bonus 在册、旧名「升级」不再出现", () => {
@@ -487,7 +487,7 @@ describe("世界包端到端（历法与占位符）", () => {
       characters,
       events: new EventsStore(),
       archive: new ArchiveStore(),
-      loreStore: LoreStore.initFrom([]),
+      loreStore: LoreStore.initFrom({}),
       promptsStore: buildPromptsStore(),
     };
     const text = renderPrompt(template, catalog, new ProjectionBuilder().for({ kind: "gm" }, { truth, proseWindowTurns: 5 }))

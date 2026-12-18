@@ -44,7 +44,7 @@ function makeTruth(): TruthStores {
     ),
     events: new EventsStore(),
     archive: new ArchiveStore(),
-    loreStore: LoreStore.initFrom([]),
+    loreStore: LoreStore.initFrom({}),
     promptsStore: buildPromptsStore(),
   };
   for (const [idx, cid] of (["C0", "C1001"] as const).entries()) {
@@ -579,7 +579,7 @@ describe("角色绝对路径（无 vars 层）与存储适配", () => {
       ),
       events: new EventsStore(),
       archive: new ArchiveStore(),
-      loreStore: LoreStore.initFrom([]),
+      loreStore: LoreStore.initFrom({}),
       promptsStore: buildPromptsStore(),
     };
   }
@@ -666,7 +666,7 @@ describe("GM delta 写作者分叉", () => {
       characters,
       events: new EventsStore(),
       archive: new ArchiveStore(),
-      loreStore: LoreStore.initFrom([]),
+      loreStore: LoreStore.initFrom({}),
       promptsStore: buildPromptsStore(),
     };
     const deps = varWriteDepsOf(parseSys(truth.sys.saveData()), new Set(Object.keys(truth.characters.all())));
@@ -720,7 +720,7 @@ describe("自定义时间单位（timeUnits）", () => {
       characters,
       events: new EventsStore(),
       archive: new ArchiveStore(),
-      loreStore: LoreStore.initFrom([]),
+      loreStore: LoreStore.initFrom({}),
       promptsStore: buildPromptsStore(),
     };
     planGmAdjudication(truth, {

@@ -27,8 +27,8 @@ import {
   packPromptsDir,
   readAbilitiesFile,
   readEffectsFile,
+  readLorebooks,
   readPlaceholdersFile,
-  readWorldFile,
   readWorldVarsFile,
   resolveWorldDir,
 } from "../../../resources/worldRepository.js";
@@ -91,13 +91,20 @@ function readStatusBarTemplate(dir: string): unknown {
   return parseStatusBarTemplate(raw === null ? { zones: {} } : JSON.parse(raw));
 }
 
-/** lore 条目按 id 排序（装配时档内副本按 id 序落盘，包文件顺序任意，比较前统一）。 */
+/** lore 条目按确定性序（order 升序 + id 字典序）重排，供存档与世界包比对。 */
 function sortLoreEntries(entries: unknown[]): unknown[] {
+  const orderOf = (entry: unknown): number => {
+    const order = (entry as { order?: { value?: unknown } } | null)?.order;
+    return typeof order?.value === "number" && Number.isFinite(order.value) ? order.value : 0;
+  };
   const idOf = (entry: unknown): string => {
     const id = (entry as { id?: { value?: unknown } } | null)?.id;
     return typeof id?.value === "string" ? id.value : "";
   };
-  return [...entries].sort((a, b) => idOf(a).localeCompare(idOf(b)));
+  return [...entries].sort((a, b) => {
+    const diff = orderOf(a) - orderOf(b);
+    return diff !== 0 ? diff : idOf(a).localeCompare(idOf(b));
+  });
 }
 
 /** sys 域：档内结构件 vs 世界包变量体系文件（含可选数值规则/能力注册表/进度配置）。 */
@@ -132,13 +139,22 @@ function promptsMatchesPack(worldDir: string, prompts: Record<string, unknown>):
   }
 }
 
-/** lores 域：档内条目集 vs 世界包世界书（按 id 排序后比较，条目顺序不构成修改）。 */
+/** lores 域：档内多世界书字典 vs 世界包世界书字典（每本书按确定性序重排后比较）。 */
 function loresMatchesPack(worldDir: string, lore: Record<string, unknown>): boolean {
   try {
-    const archiveEntries = lore["entries"];
-    const packEntries = JSON.parse(readWorldFile(worldDir, "lorebook")) as unknown;
-    if (!Array.isArray(archiveEntries) || !Array.isArray(packEntries)) return false;
-    return sameJson(sortLoreEntries(archiveEntries), sortLoreEntries(packEntries));
+    const archiveBooks = lore["books"];
+    if (typeof archiveBooks !== "object" || archiveBooks === null || Array.isArray(archiveBooks)) return false;
+    const packBooks = readLorebooks(worldDir);
+    const archiveObj = archiveBooks as Record<string, unknown>;
+    const archiveIds = Object.keys(archiveObj).sort((a, b) => a.localeCompare(b));
+    const packIds = Object.keys(packBooks).sort((a, b) => a.localeCompare(b));
+    if (!sameJson(archiveIds, packIds)) return false;
+    return packIds.every((bookId) => {
+      const aEntries = archiveObj[bookId];
+      const pEntries = packBooks[bookId];
+      if (!Array.isArray(aEntries) || !Array.isArray(pEntries)) return false;
+      return sameJson(sortLoreEntries(aEntries), sortLoreEntries(pEntries));
+    });
   } catch {
     return false;
   }

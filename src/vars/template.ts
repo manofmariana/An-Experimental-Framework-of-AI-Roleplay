@@ -357,11 +357,13 @@ export interface VarsTemplate {
 // 路径标记化（`键[数字]` / `键[*]` → 段序列；数字/`*` 段 = 数组层下标）
 // ---------------------------------------------------------------------------
 
-const SEG_RE = /^([^[\]]+?)(?:\[(\d+|\*)\])?$/;
+const SEG_RE = /^([^[\]]+?)((?:\[(?:\d+|\*)\])*)$/;
+const BRACKET_RE = /\[(\d+|\*)\]/g;
 
 /**
  * 路径拆段：`characters.C1001.items[0].name` → ["characters","C1001","items","0","name"]；
- * `items[*].name` → ["items","*","name"]。裸 `[…]` 段（无键）与非法括号 = 抛错。
+ * `items[*].name` → ["items","*","name"]；`lores[*][*].content` → ["lores","*","*","content"]。
+ * 裸 `[…]` 段（无键）与非法括号 = 抛错。
  */
 export function splitVarPath(path: string): string[] {
   const out: string[] = [];
@@ -371,7 +373,12 @@ export function splitVarPath(path: string): string[] {
       throw new Error(`路径 "${path}" 含非法段 "${raw}"（下标语法：键[数字] / 键[*]）`);
     }
     out.push(m[1]!);
-    if (m[2] !== undefined) out.push(m[2]);
+    const brackets = m[2];
+    if (brackets !== undefined && brackets.length > 0) {
+      for (const bm of brackets.matchAll(BRACKET_RE)) {
+        out.push(bm[1]!);
+      }
+    }
   }
   return out;
 }

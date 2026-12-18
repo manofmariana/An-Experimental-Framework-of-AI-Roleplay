@@ -102,8 +102,8 @@ export interface VarsView {
   characters: Readonly<Record<string, unknown>>;
   /** 事件根实例（元素 = {id, t, seq, kind, location?, content} 全末端外壳） */
   events: readonly unknown[];
-  /** lore 根实例（元素 = {id, content, enabled?} 全末端外壳） */
-  lores: readonly unknown[];
+  /** lore 根实例（多世界书映射：bookId → {id, content, order?, enabled?}[] 全末端外壳） */
+  lores: Readonly<Record<string, readonly unknown[]>>;
   filter: VarsFilter;
 }
 

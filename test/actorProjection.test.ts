@@ -373,7 +373,7 @@ function actionTruth(): TruthStores {
     characters: CharactersStore.fromManifests(manifests, 0, template.characterVars),
     events: new EventsStore(),
     archive: new ArchiveStore(),
-    loreStore: LoreStore.initFrom([]),
+    loreStore: LoreStore.initFrom({}),
     promptsStore: buildPromptsStore(),
   };
 }
@@ -485,7 +485,7 @@ function progressTruth(overrides?: {
     characters: new CharactersStore(characterTreesOf({ C0: player })),
     events: new EventsStore(),
     archive: new ArchiveStore(),
-    loreStore: LoreStore.initFrom([]),
+    loreStore: LoreStore.initFrom({}),
     promptsStore: buildPromptsStore(),
   };
 }

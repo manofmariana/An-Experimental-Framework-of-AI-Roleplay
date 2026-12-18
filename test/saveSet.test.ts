@@ -175,14 +175,20 @@ describe("validateSaveSet（引用闭包与角色表）", () => {
 describe("validateSaveSet（lore）", () => {
   it("lore 条目 id 重复 → invariant", () => {
     const save = buildSaveSet();
-    save.lores.entries = [buildLoreEntry("lore_a", "甲"), buildLoreEntry("lore_a", "乙")];
-    expectInvariant(save, /lore 条目 id 重复: lore_a/);
+    save.lores.books["default"] = [buildLoreEntry("lore_a", "甲"), buildLoreEntry("lore_a", "乙")];
+    expectInvariant(save, /lore 条目 id 重复（default）: lore_a/);
+  });
+
+  it("lore 非法书本 id → invariant", () => {
+    const save = buildSaveSet();
+    save.lores.books["bad book!"] = [];
+    expectInvariant(save, /非法世界书 id: bad book!/);
   });
 
   it("lore changelog seq 非整数 → invariant", () => {
     const save = buildSaveSet();
     save.lores.changelog = [
-      { seq: 1.5, op: "add", before: null, after: buildLoreEntry("lore_a", "甲") },
+      { seq: 1.5, bookId: "default", op: "add", before: null, after: buildLoreEntry("lore_a", "甲") },
     ];
     expectInvariant(save, /lore changelog seq 必须为整数/);
   });

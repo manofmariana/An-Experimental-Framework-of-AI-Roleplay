@@ -67,7 +67,7 @@ function makeHost(options?: {
   force?: boolean;
   entries?: SourceEntry[];
   events?: unknown[];
-  lores?: unknown[];
+  lores?: Readonly<Record<string, readonly unknown[]>>;
   onIdentity?: (text: string) => string;
 }): RenderHost {
   const scope: VarsView["filter"]["scope"] = {
@@ -84,7 +84,7 @@ function makeHost(options?: {
       world: WORLD,
       characters: CHARS,
       events: options?.events ?? [],
-      lores: options?.lores ?? [],
+      lores: options?.lores ?? {},
       filter: { scope, registry: REGISTRY },
     }),
     renderIdentity: (text) => options?.onIdentity?.(text) ?? text,
@@ -257,7 +257,7 @@ describe("落盘根：TAG 过滤、pass/fail 侧与分支精确匹配", () => {
         world: WORLD,
         characters: charsWithCidTag,
         events: [],
-        lores: [],
+        lores: {},
         filter: {
           scope: { tags: new Set(["C1"]), omniscienceWeight: 0, categoryInstances: { cid: new Set(["C1"]) } },
           registry: REGISTRY,
@@ -504,18 +504,49 @@ describe("落盘四根同构：events/lores 路由与逐末端过滤", () => {
     assert.deepEqual(replaced, []);
   });
 
-  it("{lores[*].id} + {lores[*].content} 同构遍历；content 过滤失败整条落不放行侧", () => {
-    const LORES = [
-      { id: sh("lore_a"), content: { value: "灯塔旧事", tags: [{ name: "旧闻", level: 1 }] } },
-      { id: sh("lore_b"), content: { value: "公开常识", tags: [] } },
-    ];
-    const catalog = catalogOf([entry("[{lores[*].id}] {lores[*].content}")]);
+  it("{lores[*][*].id} + {lores[*][*].content} 同构遍历；content 过滤失败整条落不放行侧", () => {
+    const LORES = {
+      default: [
+        { id: sh("lore_a"), content: { value: "灯塔旧事", tags: [{ name: "旧闻", level: 1 }] } },
+        { id: sh("lore_b"), content: { value: "公开常识", tags: [] } },
+      ],
+    };
+    const catalog = catalogOf([entry("[{lores[*][*].id}] {lores[*][*].content}")]);
     check(catalog);
     assert.equal(render(catalog, makeHost({ lores: LORES })), "[lore_b] 公开常识");
     assert.equal(
       render(catalog, makeHost({ readerTags: ["旧闻"], lores: LORES })),
       ["[lore_a] 灯塔旧事", "[lore_b] 公开常识"].join(NL),
     );
+  });
+
+  it("多世界书按书本 ID 定向遍历、lores[*].key 动态键与空书本过滤", () => {
+    const LORES = {
+      geo: [{ id: sh("g1"), content: { value: "海崖", tags: [] }, order: { value: 20, tags: [] } },
+            { id: sh("g2"), content: { value: "灯塔", tags: [] }, order: { value: 10, tags: [] } }],
+      empty: [],
+      magic: [{ id: sh("m1"), content: { value: "星象", tags: [] }, order: { value: 5, tags: [] } }],
+    };
+    const byBook = catalogOf([entry("[{lores.geo[*].id}] {lores.geo[*].content}")]);
+    check(byBook);
+    assert.equal(render(byBook, makeHost({ lores: LORES })), ["[g1] 海崖", "[g2] 灯塔"].join(NL));
+
+    const missingBook = catalogOf([entry("{lores.nope[*].content}")]);
+    check(missingBook);
+    assert.equal(render(missingBook, makeHost({ lores: LORES })), "");
+
+    const withKey = catalogOf([entry("{lores[*].key}:{lores[*][*].id}={lores[*][*].content}")]);
+    check(withKey);
+    assert.equal(
+      render(withKey, makeHost({ lores: LORES })),
+      ["geo:g1=海崖", "geo:g2=灯塔", "magic:m1=星象"].join(NL),
+    );
+
+    const sortedByOrder = catalogOf([
+      entry("{lores.geo[*].id}", { sortBy: { path: "lores.geo[*].order", dir: "asc" } }),
+    ]);
+    check(sortedByOrder);
+    assert.equal(render(sortedByOrder, makeHost({ lores: LORES })), ["g2", "g1"].join(NL));
   });
 
   it("events 根分支精确匹配：matched 并集命中分支模板", () => {
@@ -535,7 +566,10 @@ describe("落盘四根同构：events/lores 路由与逐末端过滤", () => {
   it("机检四根路径：非法首段 / 不到末端 / 穿越末端一律拒", () => {
     assert.throws(() => check(catalogOf([entry("{events[*]}")])), /末端/); // 元素 = 容器
     assert.throws(() => check(catalogOf([entry("{events[*].content.x}")])), /穿越|不可解析/);
-    assert.throws(() => check(catalogOf([entry("{lores[*].tags}")])), /末端/); // .tags 选择子剥落后停在数组元素（容器）
+    assert.throws(() => check(catalogOf([entry("{lores[*][*].tags}")])), /末端/); // .tags 选择子剥落后停在数组元素（容器）
+    assert.throws(() => check(catalogOf([entry("{lores[0].content}")])), /书本映射/); // lores 根不支持数字下标
+    assert.throws(() => check(catalogOf([entry("{lores.default.content}")])), /下标/); // 缺条目下标 [*]
+    assert.throws(() => check(catalogOf([entry("{lores.default.key}")])), /遍历轴/); // .key 只能用于 [*]
     assert.throws(() => check(catalogOf([entry("{sys.pipeline}")])), /根必须是|路由链/);
     // {events[*].content.tags} 选择子与 location/t 末端合法
     check(catalogOf([entry("{events[*].content.tags}")]));
@@ -587,7 +621,7 @@ const MAP_HOST: RenderHost = {
     world: MAP_WORLD,
     characters: MAP_CHARS,
     events: [],
-    lores: [],
+    lores: {},
     filter: { scope: { tags: new Set<string>(), omniscienceWeight: 0 }, registry: REGISTRY },
   }),
   renderIdentity: (text) => text,
@@ -669,7 +703,7 @@ function keyHost(readerTags: string[] = []): RenderHost {
       world: KEY_WORLD,
       characters: KEY_CHARS,
       events: [],
-      lores: [],
+      lores: {},
       filter: { scope: { tags: new Set(readerTags), omniscienceWeight: 0 }, registry: REGISTRY },
     }),
     renderIdentity: (text) => text,
@@ -861,7 +895,7 @@ function sortHost(readerTags: string[] = []): RenderHost {
       world: { omen: { value: 7, tags: [] } },
       characters: SORT_CHARS,
       events: [],
-      lores: [],
+      lores: {},
       filter: { scope: { tags: new Set(readerTags), omniscienceWeight: 0 }, registry: REGISTRY },
     }),
     renderIdentity: (text) => text,
@@ -1389,7 +1423,7 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
         world: options?.world ?? REF_WORLD,
         characters: chars,
         events: [],
-        lores: [],
+        lores: {},
         filter: { scope, registry: REGISTRY },
       }),
       renderIdentity: (text) => text,

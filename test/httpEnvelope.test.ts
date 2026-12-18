@@ -311,10 +311,12 @@ describe("world / characters 域", () => {
     const h = await serverHarness(t);
     const worlds = okData<{ sets: string[] }>(await callApi(h.port, "GET", "/api/worlds"));
     assert.deepEqual(worlds.sets, ["w"]);
-    const world = okData<{ lorebook: unknown }>(
+    const world = okData<{ lorebook: unknown; books: string[]; lorebooks: Record<string, unknown> }>(
       await callApi(h.port, "GET", "/api/world?set=w"),
     );
     assert.ok(Array.isArray(world.lorebook));
+    assert.deepEqual(world.books, ["default"]);
+    assert.ok(Array.isArray(world.lorebooks["default"]));
     failCode(await callApi(h.port, "GET", "/api/world?set=nope"), 404, "WORLD_SET_NOT_FOUND");
     // setting/tone-card 已删除（静态文本内嵌进提示词模板）：文件名不再合法
     failCode(await callApi(h.port, "PUT", "/api/world/setting?set=w", { content: "改写后的设定\n" }), 404, "UNKNOWN_ENDPOINT");
@@ -323,6 +325,71 @@ describe("world / characters 域", () => {
     );
     assert.equal(saved.note, "已保存，修改在新会话生效");
     failCode(await callApi(h.port, "PUT", "/api/world/bogus?set=w", { content: "x" }), 404, "UNKNOWN_ENDPOINT");
+  });
+
+  it("多世界书 CRUD 端点与活跃会话 GET /api/session/state/lore", async (t) => {
+    const h = await serverHarness(t);
+    // 无活跃会话：GET /api/session/state/lore → 404 NO_ACTIVE_SESSION
+    failCode(await callApi(h.port, "GET", "/api/session/state/lore"), 404, "NO_ACTIVE_SESSION");
+
+    // 初始列表含 default
+    const initial = okData<{ books: string[]; lorebooks: Record<string, unknown[]> }>(
+      await callApi(h.port, "GET", "/api/world/lorebooks?set=w"),
+    );
+    assert.deepEqual(initial.books, ["default"]);
+
+    // PUT 创建并按 order + id 确定性排序
+    const created = okData<{ bookId: string; entries: { id: { value: string } }[] }>(
+      await callApi(h.port, "PUT", "/api/world/lorebooks/geo?set=w", [
+        { id: { value: "g2", tags: [] }, content: { value: "二", tags: [] }, order: { value: 20, tags: [] } },
+        { id: { value: "g1", tags: [] }, content: { value: "一", tags: [] }, order: { value: 10, tags: [] } },
+      ]),
+    );
+    assert.equal(created.bookId, "geo");
+    assert.deepEqual(created.entries.map((e) => e.id.value), ["g1", "g2"]);
+
+    const single = okData<{ bookId: string; entries: { id: { value: string } }[] }>(
+      await callApi(h.port, "GET", "/api/world/lorebooks/geo?set=w"),
+    );
+    assert.deepEqual(single.entries.map((e) => e.id.value), ["g1", "g2"]);
+
+    // 非法书本 ID → 400；重复条目 ID → 400；不存在 → 404
+    failCode(await callApi(h.port, "GET", "/api/world/lorebooks/bad%20id?set=w"), 400, "VALIDATION_ERROR");
+    failCode(
+      await callApi(h.port, "PUT", "/api/world/lorebooks/geo?set=w", [
+        { id: { value: "dup", tags: [] }, content: { value: "1", tags: [] } },
+        { id: { value: "dup", tags: [] }, content: { value: "2", tags: [] } },
+      ]),
+      400,
+      "VALIDATION_ERROR",
+    );
+    failCode(await callApi(h.port, "GET", "/api/world/lorebooks/nope?set=w"), 404, "LOREBOOK_NOT_FOUND");
+
+    // 重命名：冲突 → 409 LOREBOOK_CONFLICT，成功 → 200
+    failCode(
+      await callApi(h.port, "POST", "/api/world/lorebooks/geo/rename?set=w", { toId: "default" }),
+      409,
+      "LOREBOOK_CONFLICT",
+    );
+    const renamed = okData<{ fromId: string; toId: string }>(
+      await callApi(h.port, "POST", "/api/world/lorebooks/geo/rename?set=w", { toId: "geography" }),
+    );
+    assert.equal(renamed.toId, "geography");
+
+    // 启动会话后 GET /api/session/state/lore 返回档内多世界书
+    await h.coordinator.execute({ type: "new_session", worldSetId: "w" });
+    const sessionLore = okData<{ books: string[]; lorebooks: Record<string, { id: { value: string } }[]>; baseRevision: number }>(
+      await callApi(h.port, "GET", "/api/session/state/lore"),
+    );
+    assert.deepEqual(sessionLore.books, ["default", "geography"]);
+    assert.deepEqual(sessionLore.lorebooks["geography"]!.map((e) => e.id.value), ["g1", "g2"]);
+
+    // 删除世界书
+    const deleted = okData<{ bookId: string }>(
+      await callApi(h.port, "DELETE", "/api/world/lorebooks/geography?set=w"),
+    );
+    assert.equal(deleted.bookId, "geography");
+    failCode(await callApi(h.port, "DELETE", "/api/world/lorebooks/geography?set=w"), 404, "LOREBOOK_NOT_FOUND");
   });
 
   it("变量体系端点：GET 缺省空结构 / PUT 校验失败 400 零落盘 / 成功写盘 note / tags 只读", async (t) => {
@@ -837,6 +904,18 @@ describe("GET /api/sessions 世界包分组契约", () => {
     assert.ok(
       promptsRow.modifiedDomains.includes("prompts"),
       `应含 prompts：${JSON.stringify(promptsRow.modifiedDomains)}`,
+    );
+
+    // 新增世界包世界书 → lores 域命中
+    await callApi(h.port, "PUT", "/api/world/lorebooks/extra?set=w", [
+      { id: { value: "e1", tags: [] }, content: { value: "追加", tags: [] } },
+    ]);
+    const afterLores = okData<{ runs: RunRow[] }>(await callApi(h.port, "GET", "/api/sessions"));
+    const loresRow = afterLores.runs.find((r) => r.id === runId)!;
+    assert.equal(loresRow.packStatus, "modified");
+    assert.ok(
+      loresRow.modifiedDomains.includes("lores"),
+      `应含 lores：${JSON.stringify(loresRow.modifiedDomains)}`,
     );
     ws.close();
   });

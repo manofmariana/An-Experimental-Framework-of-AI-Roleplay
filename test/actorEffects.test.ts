@@ -33,7 +33,7 @@ function makeTruth(specs: (Parameters<typeof buildManifest>[0])[]): TruthStores 
     characters: CharactersStore.fromManifests(specs.map(buildManifest), 0, DECL),
     events: new EventsStore(),
     archive: new ArchiveStore(),
-    loreStore: LoreStore.initFrom([]),
+    loreStore: LoreStore.initFrom({}),
     promptsStore: buildPromptsStore(),
   };
 }

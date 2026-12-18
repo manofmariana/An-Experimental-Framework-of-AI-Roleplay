@@ -76,6 +76,7 @@ export interface RefMenuMap {
   label: string;
   prefix: string;
   keys: string[] | null;
+  elementKind?: "array";
   elementChildren: Record<string, unknown>;
   types: Record<string, unknown>;
   typeStack: string[];
@@ -94,6 +95,7 @@ export function buildRefMenu(
   varsTemplate: unknown,
   sources: readonly string[],
   framework?: unknown,
+  loreBooks?: readonly string[] | null,
 ): RefMenuNode[];
 
 /**
@@ -103,6 +105,7 @@ export function buildRefMenu(
 export function buildSortPathMenu(
   varsTemplate: unknown,
   framework?: unknown,
+  loreBooks?: readonly string[] | null,
 ): RefMenuNode[];
 
 /** 展开数组层节点：seg = "*" / 数字下标 / cid 字面量。 */

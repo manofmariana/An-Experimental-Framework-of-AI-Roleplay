@@ -34,6 +34,9 @@ export interface ResourceContext {
   worldSetsUrl(): string;
   worldUrl(): string;
   worldFileUrl(name: string): string;
+  worldLorebooksUrl(): string;
+  worldLorebookUrl(bookId: string): string;
+  worldLorebookRenameUrl(bookId: string): string;
   charactersUrl(): string;
   characterUrl(id: string): string;
   statusbarUrl(): string;

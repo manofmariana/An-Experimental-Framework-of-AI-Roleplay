@@ -572,7 +572,8 @@ class Projection implements RenderHost {
       this.reader.kind === "character" ? this.characterScope(this.reader.cid) : this.omniscientScope();
     const events =
       this.reader.kind === "prose" ? truth.events.readWindow(input.proseWindowTurns) : truth.events.readAll();
-    let lores = truth.loreStore.book().all();
+    const allBooks = truth.loreStore.books();
+    let lores: Record<string, readonly unknown[]>;
     if (this.reader.kind === "prose") {
       const participantScope: ReaderScope = {
         tags: new Set(
@@ -580,11 +581,17 @@ class Projection implements RenderHost {
         ),
         omniscienceWeight: 0,
       };
-      lores = lores.filter(
-        (entry) =>
-          evaluateTagFilter({ content: null, tags: entry.content.tags }, participantScope, sys.tagRegistry).status ===
-          "pass",
-      );
+      const filtered: Record<string, readonly unknown[]> = {};
+      for (const [bookId, entries] of Object.entries(allBooks)) {
+        filtered[bookId] = entries.filter(
+          (entry) =>
+            evaluateTagFilter({ content: null, tags: entry.content.tags }, participantScope, sys.tagRegistry).status ===
+            "pass",
+        );
+      }
+      lores = filtered;
+    } else {
+      lores = allBooks;
     }
     return {
       template: sys.template,
