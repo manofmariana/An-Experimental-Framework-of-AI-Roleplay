@@ -24,9 +24,9 @@
  *
  * 零 innerHTML（一律 textContent）；web/ui 工厂全部显式 import。
  */
-import { api, el, setTopbarSlot } from "../app.js";
+import { api, el, navigate, setTopbarSlot } from "../app.js";
 import { createResourceContext, loadSelectedWorldSet, saveSelectedWorldSet } from "../resource-context.js";
-import { createBadge, createButton, createSelect, createSplitter } from "../ui/index.js";
+import { createBadge, createButton, createEmptyState, createSelect, createSplitter } from "../ui/index.js";
 import { createPlaceholderEditor } from "../views/placeholder-editor.js";
 import { collectTagNameCandidates } from "../views/vars-tags-model.js";
 
@@ -78,7 +78,20 @@ export async function renderPrompts(root) {
     }
     worldSetId = loadSelectedWorldSet(sets, sets[0]);
     if (worldSetId === null) {
-      root.appendChild(el("div", "prompts-empty muted", "（没有可用的世界设定集，无法编辑包基线提示词）"));
+      setTopbarSlot({});
+      root.appendChild(
+        createEmptyState({
+          el,
+          title: "暂无世界包",
+          description: "当前没有任何世界包，无法编辑包基线提示词。请前往世界页新建世界包。",
+          action: createButton({
+            el,
+            label: "前往世界页新建",
+            variant: "primary",
+            onClick: () => void navigate("world"),
+          }),
+        }),
+      );
       return;
     }
   }

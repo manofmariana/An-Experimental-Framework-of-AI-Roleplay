@@ -351,14 +351,17 @@ function openNewSessionModal() {
     for (const [id, card] of cards) card.classList.toggle("is-selected", id === setId);
   }
 
-  /** 渲染世界包卡片网格；无可用包时给一条静默提示。 */
+  /** 渲染世界包卡片网格；无可用包时禁用确认钮并引导前往世界页。 */
   function fillGrid(sets) {
     grid.textContent = "";
     cards.clear();
     if (sets.length === 0) {
-      grid.appendChild(el("div", "ns-world-empty", "（暂无可用世界包）"));
+      selectedSet = "";
+      confirmBtn.disabled = true;
+      grid.appendChild(el("div", "ns-world-empty", "暂无可用世界包，请先前往「世界」页新建世界包。"));
       return;
     }
+    confirmBtn.disabled = false;
     for (const setId of sets) {
       const card = el("button", "ns-world-card");
       card.type = "button";
@@ -402,6 +405,11 @@ function openNewSessionModal() {
   /** 确认开局：校验 → new_session → 品牌位与 CID 同步 → 可选重命名 → 关闭。 */
   async function confirmSession() {
     if (closed || pending) return;
+    if (!selectedSet) {
+      fieldError.hidden = false;
+      fieldError.textContent = "暂无可用世界包，请先前往「世界」页新建。";
+      return;
+    }
     const alias = nameInput.value.trim();
     const message = validateSessionAlias(alias);
     if (message !== "") {

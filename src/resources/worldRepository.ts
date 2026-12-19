@@ -32,8 +32,11 @@ export { assertLorebookId, isValidLorebookId };
 /** 仓储错误码（HTTP 映射：NOT_FOUND→404，INVALID_*→400，CONFLICT→409）。 */
 export type WorldErrorCode =
   | "WORLD_SET_NOT_FOUND"
+  | "WORLD_SET_CONFLICT"
   | "INVALID_WORLD_SET"
   | "CHARACTER_NOT_FOUND"
+  | "CHARACTER_CONFLICT"
+  | "INVALID_CHARACTER_ID"
   | "INVALID_LOREBOOK_ID"
   | "LOREBOOK_NOT_FOUND"
   | "LOREBOOK_CONFLICT";
@@ -52,6 +55,16 @@ export class WorldRepositoryError extends Error {
 // 世界设定集目录
 // ---------------------------------------------------------------------------
 
+/** 校验世界设定集 ID 合法性（只允许字母、数字、下划线或连字符，且通过 safeSegment）。 */
+export function isValidWorldSetId(id: string): boolean {
+  if (typeof id !== "string" || !/^[\w-]+$/.test(id)) return false;
+  try {
+    return safeSegment(id) === id;
+  } catch {
+    return false;
+  }
+}
+
 /** 列出可选世界设定集（worldsDir 下的目录名，按字典序，确定性）。 */
 export function listWorldSets(worldsDir: string): string[] {
   if (!fs.existsSync(worldsDir)) return [];
@@ -68,7 +81,7 @@ export function listWorldSets(worldsDir: string): string[] {
  */
 export function resolveWorldDir(worldsDir: string, setId: string | undefined, defaultSetId: string): string {
   const id = setId === undefined || setId === "" ? defaultSetId : setId;
-  if (!/^[\w-]+$/.test(id)) {
+  if (!isValidWorldSetId(id)) {
     throw new WorldRepositoryError("INVALID_WORLD_SET", `非法世界设定集名: ${JSON.stringify(id)}`);
   }
   const dir = path.join(worldsDir, id);
@@ -79,6 +92,68 @@ export function resolveWorldDir(worldsDir: string, setId: string | undefined, de
     );
   }
   return dir;
+}
+
+/**
+ * 新建世界设定集目录（空白骨架或从现有世界包递归克隆）。
+ * - setId 非法 → INVALID_WORLD_SET
+ * - 目标已存在 → WORLD_SET_CONFLICT
+ * - cloneFrom 非法/不存在 → INVALID_WORLD_SET / WORLD_SET_NOT_FOUND
+ * 克隆时排除 .DS_Store；空白包创建 lores/、characters/、prompts/ 并写入 files。
+ */
+export function createWorldSet(
+  worldsDir: string,
+  setId: string,
+  options?: { cloneFrom?: string; files?: Record<string, string> },
+): string {
+  if (!isValidWorldSetId(setId)) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `非法世界设定集名: ${JSON.stringify(setId)}`);
+  }
+  fs.mkdirSync(worldsDir, { recursive: true });
+  const targetDir = path.join(worldsDir, setId);
+  if (fs.existsSync(targetDir)) {
+    throw new WorldRepositoryError("WORLD_SET_CONFLICT", `世界设定集已存在: ${setId}`);
+  }
+  if (options?.cloneFrom !== undefined) {
+    if (!isValidWorldSetId(options.cloneFrom)) {
+      throw new WorldRepositoryError("INVALID_WORLD_SET", `非法源世界设定集名: ${JSON.stringify(options.cloneFrom)}`);
+    }
+    const sourceDir = resolveWorldDir(worldsDir, options.cloneFrom, options.cloneFrom);
+    fs.cpSync(sourceDir, targetDir, {
+      recursive: true,
+      filter: (src) => path.basename(src) !== ".DS_Store",
+    });
+    return targetDir;
+  }
+  fs.mkdirSync(path.join(targetDir, "lores"), { recursive: true });
+  fs.mkdirSync(path.join(targetDir, "characters"), { recursive: true });
+  fs.mkdirSync(path.join(targetDir, "prompts"), { recursive: true });
+  const resolvedTarget = path.resolve(targetDir);
+  for (const [relPath, content] of Object.entries(options?.files ?? {})) {
+    const dest = path.resolve(resolvedTarget, relPath);
+    if (!dest.startsWith(resolvedTarget + path.sep)) {
+      throw new WorldRepositoryError("INVALID_WORLD_SET", `非法骨架文件路径: ${JSON.stringify(relPath)}`);
+    }
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, content.replace(/\r\n/g, "\n"), "utf8");
+  }
+  return targetDir;
+}
+
+/**
+ * 删除世界设定集目录（不做包名或剩余数量保护，允许删至空列表）。
+ * - setId 非法 → INVALID_WORLD_SET
+ * - 不存在/非目录 → WORLD_SET_NOT_FOUND
+ */
+export function deleteWorldSet(worldsDir: string, setId: string): void {
+  if (!isValidWorldSetId(setId)) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `非法世界设定集名: ${JSON.stringify(setId)}`);
+  }
+  const targetDir = path.join(worldsDir, setId);
+  if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+    throw new WorldRepositoryError("WORLD_SET_NOT_FOUND", `世界设定集不存在: ${setId}`);
+  }
+  fs.rmSync(targetDir, { recursive: true, force: false });
 }
 
 // ---------------------------------------------------------------------------
@@ -360,12 +435,32 @@ export function characterManifestFile(worldDir: string, id: string): string {
 /** 列出全部角色 manifest（C0/player.json 在前；JSON 损坏 → 原生解析错误，HTTP 层 500）。 */
 export function listCharacterManifests(worldDir: string): { id: string; manifest: unknown }[] {
   const dir = path.join(worldDir, "characters");
-  const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((file) => file.endsWith(".json")) : [];
+  const files = fs.existsSync(dir)
+    ? fs.readdirSync(dir).filter((file) => file.endsWith(".json")).sort((a, b) => a.localeCompare(b))
+    : [];
   const all = ["C0", ...files.map((file) => file.slice(0, -".json".length))];
   return all.map((id) => ({
     id,
     manifest: JSON.parse(fs.readFileSync(characterManifestFile(worldDir, id), "utf8")) as unknown,
   }));
+}
+
+const NON_PLAYER_CHARACTER_ID_RE = /^C[1-9]\d*$/;
+
+/** 分配下一个可用的非主控角色 ID（至少 C1001）。 */
+export function nextCharacterManifestId(worldDir: string): string {
+  const dir = path.join(worldDir, "characters");
+  let maxNum = 1000;
+  if (fs.existsSync(dir)) {
+    for (const file of fs.readdirSync(dir)) {
+      const m = /^C([1-9]\d*)\.json$/.exec(file);
+      if (m) {
+        const num = Number.parseInt(m[1]!, 10);
+        if (Number.isSafeInteger(num) && num > maxNum) maxNum = num;
+      }
+    }
+  }
+  return `C${maxNum + 1}`;
 }
 
 /** 读单个角色 manifest（文件缺失 → CHARACTER_NOT_FOUND）。 */
@@ -380,6 +475,41 @@ export function readCharacterManifest(worldDir: string, id: string): unknown {
 /** 写单个角色 manifest（调用方已完成结构校验）。 */
 export function writeCharacterManifest(worldDir: string, id: string, manifest: unknown): void {
   fs.writeFileSync(characterManifestFile(worldDir, id), JSON.stringify(manifest, null, 2) + "\n", "utf8");
+}
+
+/** 新建非主控角色 manifest（拒绝 C0/非法 ID；已存在抛 CHARACTER_CONFLICT）。 */
+export function createCharacterManifest(worldDir: string, id: string, manifest: unknown): void {
+  if (typeof id !== "string" || !NON_PLAYER_CHARACTER_ID_RE.test(id)) {
+    throw new WorldRepositoryError(
+      "INVALID_CHARACTER_ID",
+      `非法角色 ID: ${JSON.stringify(id)}（非主控角色必须匹配 C[1-9][0-9]*）`,
+    );
+  }
+  const dir = path.join(worldDir, "characters");
+  const file = path.join(dir, `${id}.json`);
+  if (fs.existsSync(file)) {
+    throw new WorldRepositoryError("CHARACTER_CONFLICT", `角色已存在: ${id}`);
+  }
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+}
+
+/** 删除非主控角色 manifest（禁删 C0；非法 ID 400；不存在 404）。 */
+export function deleteCharacterManifest(worldDir: string, id: string): void {
+  if (id === "C0") {
+    throw new WorldRepositoryError("INVALID_CHARACTER_ID", "主控角色 C0 不可删除");
+  }
+  if (typeof id !== "string" || !NON_PLAYER_CHARACTER_ID_RE.test(id)) {
+    throw new WorldRepositoryError(
+      "INVALID_CHARACTER_ID",
+      `非法角色 ID: ${JSON.stringify(id)}（非主控角色必须匹配 C[1-9][0-9]*）`,
+    );
+  }
+  const file = path.join(worldDir, "characters", `${id}.json`);
+  if (!fs.existsSync(file)) {
+    throw new WorldRepositoryError("CHARACTER_NOT_FOUND", `角色不存在: ${id}`);
+  }
+  fs.rmSync(file);
 }
 
 // ---------------------------------------------------------------------------
