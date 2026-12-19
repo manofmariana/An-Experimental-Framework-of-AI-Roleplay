@@ -76,7 +76,8 @@
     "test/charAuthorModel.test.ts",
     "test/worldCoreModel.test.ts",
     "test/openingsModel.test.ts",
-    "test/maps.test.ts"
+    "test/maps.test.ts",
+    "test/mapsModel.test.ts"
   ],
   "contract": [
     "test/template.test.ts",
