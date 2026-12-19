@@ -715,46 +715,38 @@ describe("validateTagListWrite", () => {
     assert.throws(() => validateTagListWrite("x"), /形状非法/);
   });
 
-  it("提供注册名集合时逐条命中校验", () => {
-    const value: TagMount[] = [{ name: "a", level: 1 }];
-    assert.deepEqual(validateTagListWrite(value, { registeredNames: new Set(["a"]) }), value);
-    assert.throws(() => validateTagListWrite(value, { registeredNames: new Set(["b"]) }), /未注册 TAG 名 "a"/);
+  it("自由 TAG 名无需预登记；空串拒绝", () => {
+    const value: TagMount[] = [{ name: "任意自定义TAG", level: 1 }];
+    assert.deepEqual(validateTagListWrite(value), value);
+    assert.deepEqual(validateTagListWrite(value, { cidInstances: new Set(["C1001"]) }), value);
+    assert.throws(() => validateTagListWrite([{ name: "", level: 1 }]), /形状非法/);
   });
 });
 
 // ---------------------------------------------------------------------------
-// TAG 写值名称校验类别化（三函数同口径：注册名 ∪ 开放类别）
+// TAG 写值名称校验（自由名恒合法；提供 cidInstances 时仅对未知 CID 形态防手误）
 // ---------------------------------------------------------------------------
 
-describe("TAG 写值校验类别化", () => {
-  /** 三类别全声明（cid 实例集 = {C1001}）+ 注册名 a。 */
-  const scope = {
-    registeredNames: new Set(["a"]),
-    categories: { cid: new Set(["C1001"]), channel: new Set<string>(), location: new Set<string>() },
-  };
-  /** 只声明 cid 类别（channel/location 未声明 → 任意名不放行，未知 CID 可拒）。 */
-  const cidOnly = { registeredNames: new Set(["a"]), categories: { cid: new Set(["C1001"]) } };
+describe("TAG 写值校验（自由名与未知 CID 防手误）", () => {
+  const scope = { cidInstances: new Set(["C1001"]) };
 
-  it("cid 类别已声明：现存角色 CID 实例名放行；未知 CID（CID 形态名）拒绝", () => {
+  it("现存角色 CID 放行；未知 CID 形态名拒绝", () => {
     const mounts: TagMount[] = [{ name: "C1001", level: 2 }];
     assert.deepEqual(validateTagListWrite(mounts, scope), mounts);
     assert.deepEqual(validateTagNamesWrite(["C1001"], scope), ["C1001"]);
-    // CID 形态名按 cid 类别判定：未知 CID = 手误，channel/location 放行不兜底
-    assert.throws(() => validateTagListWrite([{ name: "C9999", level: 1 }], scope), /未注册 TAG 名 "C9999"/);
-    assert.throws(() => validateTagNamesWrite(["C9999"], scope), /未注册 TAG 名 "C9999"/);
+    assert.throws(() => validateTagListWrite([{ name: "C9999", level: 1 }], scope), /未知角色 CID TAG "C9999"/);
+    assert.throws(() => validateTagNamesWrite(["C9999"], scope), /未知角色 CID TAG "C9999"/);
   });
 
-  it("channel/location 类别已声明即放行（实例集运行期派生，不做写时校验）", () => {
-    assert.deepEqual(validateTagNamesWrite(["任意频道", "任意地点"], scope), ["任意频道", "任意地点"]);
+  it("非 CID 形态的自由 TAG 名恒放行", () => {
+    assert.deepEqual(validateTagNamesWrite(["任意频道", "任意地点", "自定义"], scope), ["任意频道", "任意地点", "自定义"]);
     assert.deepEqual(validateTagListWrite([{ name: "任意频道", level: 1 }], scope), [{ name: "任意频道", level: 1 }]);
   });
 
-  it("类别未声明 = 实例名不放行（仅注册名合法）", () => {
-    const noCats = { registeredNames: new Set(["a"]), categories: {} };
-    assert.throws(() => validateTagNamesWrite(["C1001"], noCats), /未注册 TAG 名/);
-    assert.throws(() => validateTagNamesWrite(["任意频道"], cidOnly), /未注册 TAG 名/);
+  it("省略 cidInstances 时跳过 CID 存在性校验，只验形状", () => {
+    assert.deepEqual(validateTagNamesWrite(["C9999"]), ["C9999"]);
+    assert.deepEqual(validateTagListWrite([{ name: "C9999", level: 1 }]), [{ name: "C9999", level: 1 }]);
   });
-
 });
 
 // ---------------------------------------------------------------------------
@@ -1307,7 +1299,7 @@ describe("world.time 递归深合并：作者分叉保留、系统锚仍仅程�
       has_tag: { value: [], tags: [] },
     } as unknown as CharacterTree;
     const characters = new CharactersStore({ C0: tree }, tpl.characterVars);
-    const deps: VarWriteDeps = { template: tpl, registeredNames: new Set(), categories: {}, progression: null };
+    const deps: VarWriteDeps = { template: tpl, progression: null };
     writeWorldClock(world, 90, { characters, deps });
     const after = world.world["time"] as Record<string, Record<string, unknown>>;
     assert.equal(after["clock"]!["value"], 90);
@@ -1450,7 +1442,7 @@ describe("number_list 末端", () => {
       character: VALID_CHARACTER,
     });
     const world = new WorldStore({});
-    const deps: VarWriteDeps = { template: tpl, registeredNames: new Set(), categories: {}, progression: null };
+    const deps: VarWriteDeps = { template: tpl, progression: null };
     const stores: VarWriteStores = { world };
     writeVars(stores, [{ path: "world.nums", op: "=", value: [4, 5] }], "generic", deps);
     assert.deepEqual(normalizeInstance(world.world, tpl.world, "w"), {
@@ -1514,7 +1506,7 @@ function mapStores(template: VarsTemplate = MAP_TPL): { stores: VarWriteStores; 
     has_tag: { value: [], tags: [] },
   } as unknown as CharacterTree;
   const characters = new CharactersStore({ C0: tree }, template.characterVars);
-  const deps: VarWriteDeps = { template, registeredNames: new Set(), categories: {}, progression: null };
+  const deps: VarWriteDeps = { template, progression: null };
   return { stores: { world, characters }, characters, deps };
 }
 
@@ -2018,7 +2010,6 @@ const LAYER_TPL_RAW = {
 };
 const LAYER_TPL: VarsTemplate = parseVarsTemplate(LAYER_TPL_RAW);
 const LAYER_CATEGORIES = new Set(["cid", "channel", "location"]);
-const EMPTY_REGISTRY = {} as Parameters<typeof evaluateTagFilter>[2];
 
 /** 附加层 + 实例树合并 → 投影树（读取期视图，不写回）。 */
 function mergedOf(attachRaw: unknown, instance: Record<string, unknown>, ownerCid = "C1001"): Record<string, unknown> {
@@ -2115,13 +2106,12 @@ describe("vars-tags：tags / detags 分层与 element.children 细粒度附加",
     // 他人（持辨识、不持该角色 cid）：普通物品不可见；魔晶经辨识/感光可见
     const other = { tags: new Set(["辨识"]) };
     assert.equal(
-      evaluateTagFilter({ content: null, tags: mountsAt(tree, "inventory.0.name") }, other, EMPTY_REGISTRY).status,
+      evaluateTagFilter({ content: null, tags: mountsAt(tree, "inventory.0.name") }, other).status,
       "fail",
     );
     const crystal = evaluateTagFilter(
       { content: null, tags: mountsAt(tree, "inventory.1.name") },
       other,
-      EMPTY_REGISTRY,
     );
     assert.equal(crystal.status, "pass");
     // matched 只记录读者实际命中/持有的记号（读者只持辨识，感光不出现）
@@ -2140,17 +2130,17 @@ describe("vars-tags：tags / detags 分层与 element.children 细粒度附加",
     assert.deepEqual(mountsAt(tree, "background.1.text"), [{ name: "C1001", level: 1 }], "未公开条目仍只见自身");
     const insider = { tags: new Set(["公开常识"]) };
     assert.equal(
-      evaluateTagFilter({ content: null, tags: mountsAt(tree, "background.0.text") }, insider, EMPTY_REGISTRY).status,
+      evaluateTagFilter({ content: null, tags: mountsAt(tree, "background.0.text") }, insider).status,
       "pass",
     );
     assert.equal(
-      evaluateTagFilter({ content: null, tags: mountsAt(tree, "background.1.text") }, insider, EMPTY_REGISTRY).status,
+      evaluateTagFilter({ content: null, tags: mountsAt(tree, "background.1.text") }, insider).status,
       "fail",
     );
     // 自身（持 cid）读未公开条目
     const self = { tags: new Set(["C1001"]) };
     assert.equal(
-      evaluateTagFilter({ content: null, tags: mountsAt(tree, "background.1.text") }, self, EMPTY_REGISTRY).status,
+      evaluateTagFilter({ content: null, tags: mountsAt(tree, "background.1.text") }, self).status,
       "pass",
     );
   });
@@ -2168,12 +2158,12 @@ describe("vars-tags：tags / detags 分层与 element.children 细粒度附加",
     assert.deepEqual(mountsAt(hidden, "inventory.0.name"), [{ name: "C1001", level: 1 }], "整棵树都被剥离");
     const observer = { tags: new Set(["vis"]) };
     assert.equal(
-      evaluateTagFilter({ content: null, tags: mountsAt(hidden, "name") }, observer, EMPTY_REGISTRY).status,
+      evaluateTagFilter({ content: null, tags: mountsAt(hidden, "name") }, observer).status,
       "fail",
     );
     const self = { tags: new Set(["C1001"]) };
     assert.equal(
-      evaluateTagFilter({ content: null, tags: mountsAt(hidden, "name") }, self, EMPTY_REGISTRY).status,
+      evaluateTagFilter({ content: null, tags: mountsAt(hidden, "name") }, self).status,
       "pass",
     );
   });
@@ -2318,8 +2308,7 @@ function metaStores(): { stores: VarWriteStores; characters: CharactersStore; wo
 function metaDeps(overrides?: Partial<VarWriteDeps>): VarWriteDeps {
   return {
     template: META_TPL,
-    registeredNames: new Set(["vis", "辨识", "感光", "系统全知"]),
-    categories: { cid: new Set(["C1001"]), channel: new Set(), location: new Set() },
+    cidInstances: new Set(["C1001"]),
     progression: null,
     varsTags: {
       world: {},
@@ -2371,10 +2360,9 @@ describe("内容侧隐藏槽写通道（.tags / .detags）", () => {
     assert.deepEqual(getByPath(characters.tree("C1001"), "hp"), { value: 5, tags: [] }, "末端外壳恢复原表");
   });
 
-  it("20 级 / 越界等级一律硬拒（所有通道）；admin 拼错野 TAG 报错，generic 静默清洗", () => {
+  it("20 级 / 越界等级一律硬拒（所有通道）；admin 未知 CID 报错，generic 静默清洗，自由 TAG 放行", () => {
     const { stores, characters } = metaStores();
-    // 只声明 cid 类别：channel/location 未声明时未注册名 = 野 TAG（声明即放行的开放类别见求值层）
-    const deps = metaDeps({ categories: { cid: new Set(["C1001"]) } });
+    const deps = metaDeps({ cidInstances: new Set(["C1001"]) });
     for (const channel of ["generic", "admin", "program"] as const) {
       assert.throws(
         () => writeVars(stores, [{ path: "characters.C1001.tags", op: "=", value: [{ name: "系统全知", level: 20 }] }], channel, deps),
@@ -2385,24 +2373,24 @@ describe("内容侧隐藏槽写通道（.tags / .detags）", () => {
         /形状非法/,
       );
     }
-    // admin：未注册名严格报错
+    // admin：未知 CID 严格报错
     assert.throws(
       () =>
         writeVars(
           stores,
-          [{ path: "characters.C1001.tags", op: "=", value: [{ name: "野TAG", level: 1 }] }],
+          [{ path: "characters.C1001.tags", op: "=", value: [{ name: "C9999", level: 1 }] }],
           "admin",
           deps,
         ),
-      /未注册 TAG 名 "野TAG"/,
+      /未知角色 CID TAG "C9999"/,
     );
-    // generic：静默吞掉野 TAG（只写入合法项）
+    // generic：静默吞掉未知 CID，保留自由 TAG 与合法项
     writeVars(
       stores,
-      [{ path: "characters.C1001.bag.tags", op: "=", value: [{ name: "野TAG", level: 1 }, { name: "感光", level: 1 }] }],
+      [{ path: "characters.C1001.bag.tags", op: "=", value: [{ name: "C9999", level: 1 }, { name: "自由TAG", level: 1 }, { name: "感光", level: 1 }] }],
       "generic",
       deps,
     );
-    assert.deepEqual(getByPath(characters.tree("C1001"), "bag.tags"), [{ name: "感光", level: 1 }]);
+    assert.deepEqual(getByPath(characters.tree("C1001"), "bag.tags"), [{ name: "自由TAG", level: 1 }, { name: "感光", level: 1 }]);
   });
 });

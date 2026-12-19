@@ -117,12 +117,12 @@ describe("abort 不触发重试（停止 ≠ 可重试的失败）", () => {
     assert.doesNotThrow(() => validateAdjudicationRound(pkg, ["C1001"]));
   });
 
-  it("事件 tags 名称对注册表类别化口径校验：未注册名走同一重试通道", async () => {
+  it("事件 tags 名称校验：未知角色 CID 形态名走同一重试通道，自由 TAG 与现存 CID 放行", async () => {
     const state = { calls: 0 };
     const llm = {
       chat: async () => {
         state.calls += 1;
-        const tags = state.calls === 1 ? [{ name: "未注册TAG", level: 1 }] : [{ name: "C1001", level: 1 }];
+        const tags = state.calls === 1 ? [{ name: "C999", level: 1 }] : [{ name: "C1001", level: 1 }, { name: "自由TAG", level: 2 }];
         const pkg = {
           events: [{ text: "@C1001 行动", tags }],
           narrativity: "skip", deltas: [],
@@ -132,10 +132,10 @@ describe("abort 不触发重试（停止 ≠ 可重试的失败）", () => {
       },
     };
     const gm = new GmActivation(llm as never, FACTORY_PROMPTS);
-    const scope = { registeredNames: new Set(["aud"]), categories: { cid: new Set(["C1001"]) } };
+    const scope = { cidInstances: new Set(["C1001"]) };
     const { pkg } = await gm.adjudicate(gmHost(), 1, ["C1001"], scope, new AbortController().signal);
-    assert.equal(state.calls, 2, "未注册 TAG 名首次拒绝并重试一次");
-    assert.deepEqual(pkg.events[0]!.tags, [{ name: "C1001", level: 1 }]);
+    assert.equal(state.calls, 2, "未知 CID 形态 TAG 名首次拒绝并重试一次");
+    assert.deepEqual(pkg.events[0]!.tags, [{ name: "C1001", level: 1 }, { name: "自由TAG", level: 2 }]);
     // 等级越界由 schema 机检（不走名称校验）：level 0/21 均拒（1-20 为硬范围）
     const badLevel = {
       chat: async () => ({

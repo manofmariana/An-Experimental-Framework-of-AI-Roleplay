@@ -62,8 +62,7 @@ function makeStores(
   const characters = new CharactersStore(normalizedChars, template.characterVars);
   const deps: VarWriteDeps = {
     template,
-    registeredNames: new Set(["护盾", "受伤"]),
-    categories: {},
+    cidInstances: new Set(),
     progression: null,
   };
   return { stores: { world, characters }, world, characters, deps };

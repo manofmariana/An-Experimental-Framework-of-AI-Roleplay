@@ -38,6 +38,7 @@ import {
   createSwitch,
   createTabs,
 } from "../ui/index.js";
+import { collectTagNameCandidates } from "../views/vars-tags-model.js";
 import { createVarCanvasEditor } from "../views/var-canvas-editor.js";
 import { createVarCanvasModel } from "../views/var-canvas-model.js";
 import { createRoutesEditor } from "../views/routes-editor.js";
@@ -241,22 +242,21 @@ async function probeStructSource(ctx) {
       framework,
       varsTemplate: sysData?.varsTemplate ?? null,
       varsTags: sysData?.varsTags ?? null,
-      tagNames: Object.keys(sysData?.tagRegistry ?? {}),
+      tagNames: collectTagNameCandidates(framework, sysData?.varsTags),
       baseRevision: Number.isInteger(sysData?.baseRevision) ? sysData.baseRevision : 0,
     };
   } catch (err) {
     if (!isNoActiveSession(err)) throw err;
-    const [varsTemplate, varsTags, tagRegistry] = await Promise.all([
+    const [varsTemplate, varsTags] = await Promise.all([
       api(ctx.worldFileUrl("vars-template")),
       api(ctx.worldFileUrl("vars-tags")),
-      api(ctx.worldFileUrl("tags")),
     ]);
     return {
       mode: "pack",
       framework,
       varsTemplate,
       varsTags,
-      tagNames: Object.keys(tagRegistry ?? {}),
+      tagNames: collectTagNameCandidates(framework, varsTags),
       baseRevision: 0,
     };
   }

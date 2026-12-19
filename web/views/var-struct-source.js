@@ -2,9 +2,9 @@
  * 世界页「变量结构」双模式数据源纯逻辑（零 DOM 零网络，node:test 可直接 import）。
  *
  * 模式判定：打开时页面探 GET /api/session/state/sys——成功 = 档内模式（数据源 = 应答的
- * varsTemplate/varsTags/tagRegistry/progression + baseRevision；保存 = PUT
+ * varsTemplate/varsTags/progression + baseRevision；保存 = PUT
  * /api/session/state 带 sys 载荷，立即生效）；404 NO_ACTIVE_SESSION = 包基线模式（数据源 =
- * 包三文件；保存 = 现状 PUT 包文件，新会话生效）。其余错误不属于模式判定，原样上抛。
+ * 包变量结构文件；保存 = 现状 PUT 包文件，新会话生效）。其余错误不属于模式判定，原样上抛。
  */
 
 /** 模式提示行文案（常显）。 */

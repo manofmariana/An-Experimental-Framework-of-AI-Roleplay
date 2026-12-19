@@ -243,29 +243,9 @@ export function buildSkillElement(skill: {
   };
 }
 
-/** system 类别条目（cid/channel/location）的中文描述（世界包 tags.json 同文）。 */
-const CATEGORY_ENTRY_DESCRIPTIONS: Record<string, string> = {
-  cid: "角色 CID 开放类别（实例 = 现存角色 CID，实例合法性程序判定、不登记实例值）",
-  channel: "频道开放类别（实例集运行期派生，写值时类别已声明即放行）",
-  location: "地点开放类别（实例集运行期派生，写值时类别已声明即放行）",
-};
-
-/** system 条目的 TAG 注册表原始形状（与 SYSTEM_TAG_NAMES 双向一致；类别条目带同名 category）。 */
-export function buildTagRegistryRaw(): Record<string, unknown> {
-  return Object.fromEntries(
-    SYSTEM_TAG_NAMES.map((name) => [
-      name,
-      (TAG_CATEGORIES as readonly string[]).includes(name)
-        ? { name, system: true, category: name, description: CATEGORY_ENTRY_DESCRIPTIONS[name] }
-        : { name, system: true },
-    ]),
-  );
-}
-
 /** sys 根结构件原始形状（SysStore.initial 入参；effectsRegistry/abilitiesRegistry = 空注册表，测试可覆盖）。 */
 export function buildSysStructsRaw(overrides?: Record<string, unknown>): Record<string, unknown> {
   return {
-    tagRegistry: buildTagRegistryRaw(),
     varsTemplate: TEST_VARS_TEMPLATE_RAW,
     varsTags: { world: {}, character: {} },
     effectsRegistry: { patterns: {} },

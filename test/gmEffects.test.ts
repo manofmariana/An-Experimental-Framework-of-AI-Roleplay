@@ -280,7 +280,7 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
           "admin",
           varWriteDepsOf(parseSys(unknownCid.truth.sys.saveData()), new Set(unknownCid.truth.characters.cids())),
         ),
-      /未注册 TAG 名 "C9999"/,
+      /未知角色 CID TAG "C9999"/,
     );
     assert.throws(planWith([{ path: "characters.C9999.attachtags", op: "=", value: [] }]).plan, /未知角色/);
   });
@@ -313,35 +313,34 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
     );
   });
 
-  it("cid 类别写值判定：attachtags 写现存角色 CID 放行（类别已声明 ∧ 实例存在）", () => {
+  it("cid 类别写值判定：attachtags 写现存角色 CID 与自由 TAG 放行；未知 CID generic 清洗 / admin 报错", () => {
     const { truth, plan } = planWith([
-      { path: "characters.C1001.attachtags", op: "=", value: ["C1001", "C0"] },
+      { path: "characters.C1001.attachtags", op: "=", value: ["C1001", "C0", "自由TAG"] },
     ]);
     plan();
-    assert.deepEqual(truth.characters.tagNames("C1001"), ["C1001", "C0", "loc_A"]);
-    // 未声明类别（空 categories）= 实例名不放行：generic 通道静默清洗（不报错、不污染实例），
-    // admin 直编仍严格报清晰错
+    assert.deepEqual(truth.characters.tagNames("C1001"), ["C1001", "C0", "自由TAG", "loc_A"]);
+    // 未知 CID 形态名：generic 通道静默清洗（不报错、不污染实例），admin 直编仍严格报错
     const truth2 = makeTruth();
     const dropped = applyVarDeltas(
       truth2,
-      [{ path: "characters.C1001.attachtags", op: "=", value: ["C1001"] }],
-      { template: buildVarsTemplate(), registeredNames: new Set(["aud"]), categories: {}, progression: null },
+      [{ path: "characters.C1001.attachtags", op: "=", value: ["C9999", "自由标签"] }],
+      { template: buildVarsTemplate(), cidInstances: new Set(["C1001", "C0"]), progression: null },
     );
     assert.ok(dropped.length > 0);
-    assert.deepEqual(getByPath(truth2.characters.tree("C1001"), "attachtags.value"), []);
+    assert.deepEqual(getByPath(truth2.characters.tree("C1001"), "attachtags.value"), ["自由标签"]);
     assert.throws(
       () =>
         writeVars(
           truth2,
-          [{ path: "characters.C1001.attachtags", op: "=", value: ["C1001"] }],
+          [{ path: "characters.C1001.attachtags", op: "=", value: ["C9999"] }],
           "admin",
-          { template: buildVarsTemplate(), registeredNames: new Set(["aud"]), categories: {}, progression: null },
+          { template: buildVarsTemplate(), cidInstances: new Set(["C1001", "C0"]), progression: null },
         ),
-      /未注册 TAG 名 "C1001"/,
+      /未知角色 CID TAG "C9999"/,
     );
   });
 
-  it("tag_list 末端写值同口径：内容侧挂载表写现存角色 CID 放行、未知 CID 拒绝", () => {
+  it("tag_list 末端写值同口径：内容侧挂载表写现存角色 CID 与自由 TAG 放行、未知 CID 拒绝", () => {
     const tpl = parseVarsTemplate({
       world: { children: { pool: "tag_list" } },
       character: {
@@ -353,16 +352,15 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
     });
     const deps = {
       template: tpl,
-      registeredNames: new Set(["aud"]),
-      categories: { cid: new Set(["C1001"]), channel: new Set<string>(), location: new Set<string>() },
+      cidInstances: new Set(["C1001"]),
       progression: null,
     };
     const truth = makeTruth();
-    applyVarDeltas(truth, [{ path: "world.pool", op: "=", value: [{ name: "C1001", level: 2 }] }], deps);
-    assert.deepEqual(truth.world.world["pool"], { value: [{ name: "C1001", level: 2 }], tags: [] });
+    applyVarDeltas(truth, [{ path: "world.pool", op: "=", value: [{ name: "C1001", level: 2 }, { name: "自由TAG", level: 1 }] }], deps);
+    assert.deepEqual(truth.world.world["pool"], { value: [{ name: "C1001", level: 2 }, { name: "自由TAG", level: 1 }], tags: [] });
     assert.throws(
       () => applyVarDeltas(truth, [{ path: "world.pool", op: "=", value: [{ name: "C9999", level: 1 }] }], deps),
-      /未注册 TAG 名 "C9999"/,
+      /未知角色 CID TAG "C9999"/,
     );
   });
 
@@ -404,8 +402,6 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
   it("program 通道：仅程序字段与自由字段都可写（含 null 值与 world.time 末端）；admin 仍拒绝仅程序字段", () => {
     const deps = {
       template: buildVarsTemplate(),
-      registeredNames: new Set<string>(),
-      categories: {},
       progression: null,
     };
     const truth = makeTruth();
@@ -452,8 +448,6 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
   it("角色根的只读 time 投影不可写（generic/program/admin 三通道一律拒绝）", () => {
     const deps = {
       template: buildVarsTemplate(),
-      registeredNames: new Set<string>(),
-      categories: {},
       progression: null,
     };
     for (const channel of ["generic", "program", "admin"] as const) {
@@ -491,7 +485,7 @@ describe("GM deltas 结构化数组写入（`键[数字]` 下标语法）", () =
         },
       },
     });
-    return { template: tpl, registeredNames: new Set<string>(), categories: {}, progression: null };
+    return { template: tpl, progression: null };
   }
 
   it("[数字] 精确下标写元素末端；元素结构错型 = 拒写", () => {
@@ -555,8 +549,6 @@ describe("角色绝对路径（无 vars 层）与存储适配", () => {
   });
   const DEPS = {
     template: TEMPLATE,
-    registeredNames: new Set<string>(),
-    categories: {},
     progression: null,
   };
 

@@ -8,7 +8,7 @@ import type { SessionCoordinator } from "../src/application/sessionCoordinator.j
 import { resolveUserDirectories } from "../src/resources/userDirectories.js";
 import { createApiHandler, type ApiDeps } from "../src/server/http/router.js";
 import type { ActionDefinition } from "../src/truth/actionsStore.js";
-import { ACTION_VARS_TEMPLATE_RAW, buildActionElement, buildTagRegistryRaw } from "./builders/index.js";
+import { ACTION_VARS_TEMPLATE_RAW, buildActionElement } from "./builders/index.js";
 import { tempDir } from "./harness/tempDir.js";
 
 // ---------------------------------------------------------------------------
@@ -58,7 +58,6 @@ const VARS_TEMPLATE = {
 
 /** 档内 sys 根（parseSys 合法：character 根必须有 attachtags + union tags）。 */
 const SESSION_SYS = {
-  tagRegistry: buildTagRegistryRaw(),
   varsTemplate: VARS_TEMPLATE,
   varsTags: { world: {}, character: {} },
   effectsRegistry: { patterns: {} },

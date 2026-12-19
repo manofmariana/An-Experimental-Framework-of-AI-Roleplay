@@ -55,7 +55,7 @@ export class GmActivation {
   }
 
   /** expectedDurationCids = durations 必须精确覆盖的 cid 集（同步组全体成员 ∪ 刚离组者，由 loop.expectedGmDurationCids 派生）；
-   *  eventTagScope = 事件 tags 名称校验上下文（档内注册表类别化口径：注册名 ∪ cid 现存实例 ∪ channel/location 声明；
+   *  eventTagScope = 事件 tags 名称校验上下文（现存角色 CID 集防手误校验，自由 TAG 名恒合法；
    *  等级范围由 schema 机检；不合法走解析失败重试通道）；
    *  units = 档内时间单位表（durations 零时长判定口径） */
   async adjudicate(host: RenderHost, turn: number, expectedDurationCids: readonly string[], eventTagScope: TagWriteScope, signal: AbortSignal, display?: Display, units?: Partial<TimeUnitsConfig>): Promise<{ raw: string; pkg: AdjudicationPackage }> {

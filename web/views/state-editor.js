@@ -55,13 +55,13 @@ export async function openStateEditor({ el, api, getState, trackModal, mountModa
     notifyError("[错误] 当前无活跃会话，无法直接编辑");
     return;
   }
-  // sys 根三件套（作者声明/TAG 附加对拍基准）+ 服务端框架声明（GET /api/framework：
+  // sys 根结构件（作者声明/TAG 附加对拍基准）+ 服务端框架声明（GET /api/framework：
   // 框架字段原始声明与存在性/修改权策略表，Web 不再持有手写镜像）；失败按错误行提示不建编辑器
   let sys = null;
   let framework = null;
   try {
     const [sysData, frameworkData] = await Promise.all([api("/api/session/state/sys"), api("/api/framework")]);
-    sys = { varsTemplate: sysData.varsTemplate, varsTags: sysData.varsTags, tagRegistry: sysData.tagRegistry };
+    sys = { varsTemplate: sysData.varsTemplate, varsTags: sysData.varsTags };
     framework = frameworkData;
   } catch (err) {
     notifyError(`[错误] 读取会话结构信息失败：${err.message}`);
@@ -85,7 +85,7 @@ export async function openStateEditor({ el, api, getState, trackModal, mountModa
   const varsSection = el("div", "state-editor-section");
   varsSection.appendChild(el("div", "muted", "变量（状态编辑：世界 / 各角色分页；结构编辑在世界页；保存时整体提交 { world, characters }）"));
   // 工作副本：打开时深拷贝 store 数据（world = 纯变量树），全部编辑作用于副本，保存才上送；
-  // sys 根三件套只做只读对拍基准（结构编辑在世界页）
+  // sys 根结构件只做只读对拍基准（结构编辑在世界页）
   const model = createVarTreeModel({
     world: JSON.parse(JSON.stringify(state.world ?? {})),
     characters: JSON.parse(JSON.stringify(state.characters ?? {})),

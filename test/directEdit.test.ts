@@ -240,7 +240,7 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
     // 校验：未知 CID（CID 形态名按 cid 类别判定）拒绝；未声明键整体拒绝（树对拍）
     const badName = stateClone(session);
     writeTags(badName.characters["C1001"]!, "name", [{ name: "C9999", level: 1 }]);
-    assert.throws(() => session.applyDirectEdit({ characters: badName.characters }), /未注册 TAG 名 "C9999"/);
+    assert.throws(() => session.applyDirectEdit({ characters: badName.characters }), /未知角色 CID TAG "C9999"/);
     const badPath = stateClone(session);
     (badPath.characters["C1001"] as Tree)["not_declared"] = { value: 1, tags: [] };
     assert.throws(() => session.applyDirectEdit({ characters: badPath.characters }), /未声明的键/);
@@ -266,10 +266,10 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
     // 未知 CID：框架末端与作者末端外壳 tags 同口径拒绝（防手误，不落盘）
     const badFramework = stateClone(session);
     writeTags(badFramework.characters["C1001"]!, "name", [{ name: "C9999", level: 1 }]);
-    assert.throws(() => session.applyDirectEdit({ characters: badFramework.characters }), /未注册 TAG 名 "C9999"/);
+    assert.throws(() => session.applyDirectEdit({ characters: badFramework.characters }), /未知角色 CID TAG "C9999"/);
     const badShell = stateClone(session);
     writeTags(badShell.characters["C1001"]!, "attachtags", [{ name: "C9999", level: 1 }]);
-    assert.throws(() => session.applyDirectEdit({ characters: badShell.characters }), /未注册 TAG 名 "C9999"/);
+    assert.throws(() => session.applyDirectEdit({ characters: badShell.characters }), /未知角色 CID TAG "C9999"/);
   });
 
   it("直编仅程序调度字段（acted/timer/group/channel/appearance）拒绝且零副作用：live、phase 均不变", async () => {

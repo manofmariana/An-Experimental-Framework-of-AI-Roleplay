@@ -13,7 +13,7 @@
  *   结构化数组行尾「+」追加空白元素（只动实例不动模板；relations 开行内 CID
  *   表单追加条目）；
  * - 内容侧 TAG 槽 = 节点自身 tags / detags 两组 chip 胶囊（名称 + 等级小字 + ×），
- *   行尾小型添加（名称 datalist 来自 _sys.tagRegistry 允许自由输入 + level 1-19）；
+ *   行尾小型添加（名称 datalist 来自框架内置系统 TAG 建议，允许自由输入 + level 1-19）；
  *   角色根 / 世界根、容器、数组元素、字典条目与末端全部可编（数组本体不挂载）；
  *   附加来源 tags（模型 attachTags）以「附加」徽记只读 chip 并入正向 chips 区
  *   （无 ×、不出添加控件），tags 钮计数 `n−m`；

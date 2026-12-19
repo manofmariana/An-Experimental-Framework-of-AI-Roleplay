@@ -5,7 +5,7 @@
  *
  * playerCid 由 isPlayer 末端显式定位（多个取 CID 字典序最小），一个都没有 = null
  * （拟真不可用，不回落 C0）。读者上下文与注入侧同口径（has_tag 池 + 工具 AV + 叙事
- * 全知权重 + cid/channel/location 实例 + condition varReader），两棵树读之前先做
+ * 全知权重 + cid/channel/location 实例），两棵树读之前先做
  * vars-tags 附加层的读取期合并（cid 类按属主分发，自顶向下合并 tags 并剥离 detags）；
  * appearance=false 且非玩家自身的角色子树逐末端虚拟挂载 {fappear, 19 级}（与注入侧
  * 同规则，玩家自己的变量自豁免）。
@@ -15,7 +15,7 @@
  * denied，不需要第二套计算。
  */
 import { evaluateTagFilter } from "../tags/evaluate.js";
-import { FAPPEAR_LEVEL, FAPPEAR_TAG } from "../tags/registry.js";
+import { FAPPEAR_LEVEL, FAPPEAR_TAG, TAG_CATEGORIES } from "../tags/registry.js";
 import { actionReaderScope } from "../truth/actionCatalog.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { ParsedSys } from "../truth/sysStore.js";
@@ -55,12 +55,9 @@ export function buildStatusProjection(truth: TruthStores, parsed: ParsedSys): St
   const playerCid = cids.find((cid) => states[cid]?.isPlayer === true) ?? null;
   if (playerCid === null) return { playerCid: null, denied: [] };
 
-  const scope = actionReaderScope(truth, playerCid, parsed);
-  const registry = parsed.tagRegistry;
-  // 开放类别集合 = 注册表声明（与投影层 vars() 同口径）
-  const categories = new Set(
-    Object.values(registry).flatMap((entry) => (entry.category === undefined ? [] : [entry.category])),
-  );
+  const scope = actionReaderScope(truth, playerCid);
+  // 开放类别集合 = 固定常量（与投影层 vars() 同口径）
+  const categories = new Set<string>(TAG_CATEGORIES);
   const denied: string[] = [];
 
   /** 逐末端求值；background = 该子树整体处于后台（appearance=false 且非玩家自身）。 */
@@ -69,7 +66,7 @@ export function buildStatusProjection(truth: TruthStores, parsed: ParsedSys): St
       const tags: readonly TagMount[] = background
         ? [...node.tags, { name: FAPPEAR_TAG, level: FAPPEAR_LEVEL }]
         : node.tags;
-      if (evaluateTagFilter({ content: node.value, tags }, scope, registry).status === "fail") {
+      if (evaluateTagFilter({ content: node.value, tags }, scope).status === "fail") {
         denied.push(path);
       }
       return;

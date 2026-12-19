@@ -23,7 +23,7 @@ import type { CharacterState, CharacterTree } from "../../src/truth/charactersSt
 import { characterStateOf } from "../builders/index.js";
 import type { ActionDefinition } from "../../src/truth/actionsStore.js";
 import { PROMPT_TEMPLATE_IDS, PromptsStore } from "../../src/truth/promptsStore.js";
-import { buildActionElement, buildManifest, buildTagRegistryRaw, TEST_PLACEHOLDER_OVERRIDES, TEST_VARS_TEMPLATE_RAW } from "../builders/index.js";
+import { buildActionElement, buildManifest, TEST_PLACEHOLDER_OVERRIDES, TEST_VARS_TEMPLATE_RAW } from "../builders/index.js";
 import { FakeChatScript, type RecordedCall } from "../fakes/chatPort.js";
 import { tempDir } from "./tempDir.js";
 
@@ -218,14 +218,9 @@ export class SessionHarness {
     );
     // 突发公式配置（装配启动校验必需）
     fs.writeFileSync(path.join(dir, "incident.json"), JSON.stringify(DEFAULT_INCIDENT_CONFIG, null, 2) + "\n");
-    // 变量体系三文件（装配启动校验必需）：tags.json = system 条目（含 cid/channel/location
-    // 三类别条目，builders 唯一出处）+ 角色感知（拷贝的占位符目录分支记号引用）；vars-template
-    // = 测试变量模板（builders 唯一出处，可经 opts.varsTemplate 覆盖）；vars-tags = 空结构；
-    // effects.json = 数值规则注册表（可选文件，缺省空 patterns，可经 opts.effects 覆盖）
-    fs.writeFileSync(path.join(dir, "tags.json"), JSON.stringify({
-      ...buildTagRegistryRaw(),
-      角色感知: { name: "角色感知", description: "感知在场角色的存在（占位符分支记号引用）" },
-    }, null, 2) + "\n");
+    // 变量体系文件（装配启动校验必需）：vars-template = 测试变量模板（builders 唯一出处，
+    // 可经 opts.varsTemplate 覆盖）；vars-tags = 空结构；effects.json = 数值规则注册表
+    // （可选文件，缺省空 patterns，可经 opts.effects 覆盖）
     fs.writeFileSync(path.join(dir, "vars-template.json"), JSON.stringify(opts?.varsTemplate ?? TEST_VARS_TEMPLATE_RAW, null, 2) + "\n");
     fs.writeFileSync(path.join(dir, "vars-tags.json"), JSON.stringify(opts?.varsTags ?? { world: {}, character: {} }, null, 2) + "\n");
     fs.writeFileSync(path.join(dir, "effects.json"), JSON.stringify(opts?.effects ?? { patterns: {} }, null, 2) + "\n");

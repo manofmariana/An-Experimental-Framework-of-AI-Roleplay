@@ -13,11 +13,10 @@
  * （vars → gate → ops，或 on_fail 分支；scope=per_target 时逐目标独立路径）→ action_used
  * 置位（consumes_action_slot）→ 死亡清理与组重派生 → 渲染动作通知与阶段通知。
  *
- * 可见性 = 公共定义 id 末端 tags 按演员 TAG/condition 求值；私有定义对属主恒可见；
+ * 可见性 = 公共定义 id 末端 tags 按演员 TAG 求值；私有定义对属主恒可见；
  * 不可见 = 决策解析失败（该步拒绝/重试）。
  */
 import type { DicePort } from "../ports.js";
-import type { TagRegistry } from "../tags/registry.js";
 import type { ActionCatalog, ActionSelectorCandidate } from "../truth/actionCatalog.js";
 import {
   isActionActiveFor,
@@ -64,7 +63,6 @@ export interface ActionRuntime {
   catalog: ActionCatalog;
   /** 私有定义名集（恒可见，跳过 TAG 求值）。 */
   privateNames: ReadonlySet<string>;
-  registry: TagRegistry;
   deps: VarWriteDeps;
   /** 角色持有能力（动作 requiredAbilities 的执行期硬校验；缺省 = 由 truth + sys 现解析）。 */
   abilities?: { enabled: boolean; held: ReadonlySet<string> };
@@ -352,11 +350,11 @@ function prepareActionExecution(
   ) {
     throw new Error(`动作当前未激活: ${action.name}`);
   }
-  // 私有定义对属主恒可见；公共定义执行期二次求值 id 末端 TAG/condition
+  // 私有定义对属主恒可见；公共定义执行期二次求值 id 末端 TAG
   if (options.skipVisibility !== true && !runtime.privateNames.has(action.name)) {
     const entry = runtime.catalog.entries.get(action.id);
     if (entry === undefined) throw new Error(`动作目录缺少条目: ${action.id}`);
-    if (!isActionVisibleTo(truth, actor, entry, runtime.registry)) {
+    if (!isActionVisibleTo(truth, actor, entry)) {
       throw new Error(`动作 "${action.name}" 对当前角色不可见`);
     }
   }
@@ -372,7 +370,6 @@ function prepareActionExecution(
   const sysParsed = parseSys(truth.sys.saveData());
   const selectorParsed: ParsedSys = {
     ...sysParsed,
-    tagRegistry: runtime.registry,
     template: runtime.deps.template,
     ...(runtime.deps.varsTags !== undefined ? { varsTags: runtime.deps.varsTags } : {}),
   };
@@ -909,7 +906,6 @@ export function executeGmActionCall(
     definitions: scope.definitions,
     catalog: scope.publicCatalog,
     privateNames: scope.privateNames,
-    registry: parsed.tagRegistry,
     deps,
     abilities: { enabled: abilities.enabled, held: abilities.held },
   };

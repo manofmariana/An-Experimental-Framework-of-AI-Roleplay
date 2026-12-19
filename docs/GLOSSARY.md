@@ -158,7 +158,7 @@ _Avoid_: 突发事件记录、突发 Event
 _Avoid_: 扁平文本标签各自解释（已废止）；对象侧占用 `tags` 键名；把 1–7 级旧上限或按知识品类拆频段当现行规则
 
 **角色感知（TAG 挂载范式）**:
-让世界角色互见「谁在场」的声明式范式（baitan 为首个用例），代码侧零焊死挂载：TAG 注册表登记普通条目（非 system）；角色持有 = 各角色 manifest `attachtags` 纯名（人类挂载，程序不分发）；内容侧 = vars-tags 附加文件瞄准 characters 根 `cid` 系统末端（如 `{角色感知@1, cid 类@2}`——cid 类按属主分发；根级 `{cid 类@1}` 兜底条目级联在先，同名去重后 cid 末端实际挂载 = {自身 cid@1, 角色感知@1}，同级取或）。效果：持「角色感知」的读者全量遍历 `{characters.*.cid}` 时在场者皆放行，matched 区分自己（[cid, 角色感知]，开放类别命中归一化）/他人（[角色感知]），占位符分支据此给自我标注；name/location 末端附加 `{cid 类@1}` 保持只见自身（cast 保护）；后台角色由 `fappear@19` 虚拟挂载自然剔除。
+让世界角色互见「谁在场」的声明式范式（baitan 为首个用例），代码侧零焊死挂载：任意自由 TAG 名免登记使用（例如「角色感知」）；角色持有 = 各角色 manifest `attachtags` 纯名（人类挂载，程序不分发）；内容侧 = vars-tags 附加文件瞄准 characters 根 `cid` 系统末端（如 `{角色感知@1, cid 类@2}`——cid 类按属主分发；根级 `{cid 类@1}` 兜底条目级联在先，同名去重后 cid 末端实际挂载 = {自身 cid@1, 角色感知@1}，同级取或）。效果：持「角色感知」的读者全量遍历 `{characters.*.cid}` 时在场者皆放行，matched 区分自己（[cid, 角色感知]，开放类别命中归一化）/他人（[角色感知]），占位符分支据此给自我标注；name/location 末端附加 `{cid 类@1}` 保持只见自身（cast 保护）；后台角色由 `fappear@19` 虚拟挂载自然剔除。
 
 **全知权重（Omniscience Weight / 叙事全知与系统全知）**:
 角色恒定系统字段 `omniscience`（**叙事全知权重**，值域 `0–19`，默认 `0`；不进白名单写通道，改动走 WebUI 直编），`0` = 常规角色；权重 `N` 虚拟覆盖每一级 `≤ N` 的非空 TAG 组（`matched` 记号 `全知`），永不触及 `20` 级。**系统全知（`系统全知`，兼容别名 `强制全知`）**强制独占 `20` 级、仅 GM / 正文渲染 / 状态栏全知视图持有（权重 `19` + 持 `系统全知` = 全 `1–20` 级可见，且 20 级不可被 `detags` 剥离）。**全知打破** = 对权重 `N`（`0..18`）的角色隐瞒只需内容挂 `N+1` 级 TAG；系统全知永不可被打破（不存在 21 级）。世界包角色定义给初值，GM 创建热角色时可设，之后恒定（改动走 WebUI 直编）。
@@ -172,8 +172,8 @@ _Avoid_: 把在场性当抓取层归属判断（已翻案）；fappear 落盘挂
 可注入内容的统一模型：四大内容根（events/lores/characters/world）同构——事件元素（{id, t, seq, kind, location?, content}）与 lore 条目（{id, content, order?, enabled?}）的**每个字段都是末端外壳**，变量树末端 = **末端类型的实例**——末端类型 = 复合结构类型（对象/记录）且所有直接属性均为原始类型（number/string/boolean/number_list/string_list/tag_list，不再拥有子属性）的类型；判定静态（只看模板声明，与实例形态无关——"叶子对象"是派生事实，不是定义）。`{value, tags, formula?}` 外壳是唯一末端类型（**逻辑末端，不是数据结构的叶子**：外壳自身是对象，`value` 与 `tags` 并列，运行时附加 TAG 就是写这个外壳的 `tags`；框架语义以整个外壳为一个末端）：模板不存在裸原始属性（`name: string` 是 `name: 外壳(string)` 的简写），故 types 结构别名与内联元素结构的直接属性必为复合（外壳或结构化数组）、其实例 = 容器对象或数组元素对象。tags = tag_list 原子值，其 {name, level} 值元素不是树节点（递归在定义上不存在）。结构化数组（`{array: 元素声明}`）不是末端：实例 = 元素对象数组，元素身份 = 数字下标（实例键不存在），tags 只落在元素内末端上——数组节点与元素对象自身没有挂载位，指向它们的附加条目扇出到其下全部末端。键值映射（`{map: {type|children, keys?}}`）同样不是末端：实例 = 动态键 → 元素对象的普通对象，键名是实例侧事实（`keys` 给出时封闭），路径按键名 `.键名` 访问、只读遍历层 `[*]` 与数组下标严格对偶；动态键下的元素共享同一元素结构，元素内从动公式按每个动态键各自求值。**只有末端携带 TAG、只有末端可被路径调用**：路径必须解析到末端实例（裸路径默认取 value，`.tags` 字段选择子原子返回 TAG 列表，路径不得穿越末端）；过滤逐末端求值，求值对象 = 末端实例的 tags 属性。
 _Avoid_: 按实际数据形态判定可否挂 TAG（含"叶子对象"式实例判定）；把 tag_list 值元素当树节点
 
-**TAG 注册表**:
-世界包 `tags.json`（装配时读取，缺文件拒装），档内副本 = 第五根 `sys.json` 的 tagRegistry。名称即键；条目 = {name, description?, condition?, category?, system?}，各字段均为外壳末端（name 冗余为末端使名称可被路径调用；condition = 容器，含 path/op/value 三原始值型末端）、tags 恒空（注册表分支恒不挂 TAG，可读性由抓取层控制）——GM 经占位符路由一处读全。category = 封闭枚举 {cid, channel, location}：有类别按类别声明登记（实例合法性程序判定；实例值 GM 经变量注入可见，不重复登记）——三个开放类别各有一条同名 system 类别条目（system + category 同现，加载时缺一条即拒装）；写值校验类别化（名称合法 = 条目名 ∪ cid 现存角色 CID 实例 ∪ channel/location 声明即放行；CID 形态名按 cid 判定，未知 CID 拒绝），无类别按名称登记。system 条目 = 程序化只读参考（真实挂载与求值逻辑由代码持有，加载校验与代码常量一致，任何层不得占用同名）；非程序化条目 = 求值真实数据源，GM 运行期增改走裁决包结构化字段、随 changes 落账。
+**TAG 协议常量与开放类别**:
+TAG 为自由开放词表（任何非空字符串天然可用，无需预登记）。代码常量唯一出处 `src/tags/registry.ts`：封闭开放类别 `TAG_CATEGORIES = ["cid", "channel", "location"]`（命中归一化为类别名记号；写值校验仅在提供 `cidInstances` 时校验 CID 形态名 `/^C\d+$/` 是否命中现存角色集合，`generic` 静默清洗、`admin`/`program` 严格报错）与内置程序化 TAG 常量 `SYSTEM_TAG_NAMES`（经 `GET /api/framework` 下发供前端 datalist 建议，不限制自由输入）。
 
 **Variable Tree（变量树）**:
 全部变量的统一模型（存储已落地为单树）：容器 / 目录 / 数组 / 末端四类节点，末端 = `{value, tags, formula?}` 外壳。四个内容根：`characters` = **目录**（键 = CID → 角色树）、`world` = 单实例树、`events` = 内容数组、`lores` = 多世界书映射（键 = bookId → 条目数组；与变量共用节点模型与路径，不做写入口与公式）；`sys` 是独立的存档元数据根，不进变量树。末端身份由 **Variable Template** 静态声明；只有末端携带 TAG、可被路径调用。末端三属性（正交）：**存在性**（可缺 / 必须有）、**修改权**（自由 / 仅程序）、**从动**（有 formula）。目录段用键、数组段用 `[n]`、遍历用 `[*]`（目录 = 每个键、数组 = 每个下标）；写路径拒 `[*]`。框架字段声明由代码持有（`SYSTEM_CHAR_CHILDREN`/`SYSTEM_WORLD_CHILDREN`）并并入声明树，作者模板同名 = 拒装；完整字段表见生成式 `docs/VARIABLES.md`。所有变量写入经单一入口（见 Write Access）；从动由整根级联维护（见 Derived Variable）。
@@ -216,7 +216,7 @@ _Avoid_: 绕过单一写入口直接改数组；为普通数组另开通用插�
 当前无迁移：`schema_version` 只认 34，更老/更新版本与旧平铺档一律 `version` 类拒载（提示新建会话/重启服务），不部分加载、无旧格式回退；新档首次提交即写 34。
 
 **Content Roots（内容根 / 五根）**:
-存档数据的根分类：**四大内容根** events / lores / characters / world 全部同构——末端一律 {value, tags, formula?} 外壳、容器级联、路径路由（首段即根）、逐末端 TAG 过滤共用引擎同一套实现，四大根视为广义变量；**sys = 独立第五根**（sys.json：档内结构三件套 tagRegistry/varsTemplate/varsTags + 程序计数键 + pipeline + 全档唯一的 schema_version 盖章），不开放 GM deltas、不做内容过滤。archive.json 与 prompts.json 是独立文件，不在五根分类内。事件元素与 lore 条目的结构 = 系统固定结构（代码内登记供机检）；world/characters 的结构 = 变量模板声明。
+存档数据的根分类：**四大内容根** events / lores / characters / world 全部同构——末端一律 {value, tags, formula?} 外壳、容器级联、路径路由（首段即根）、逐末端 TAG 过滤共用引擎同一套实现，四大根视为广义变量；**sys = 独立第五根**（sys.json：档内结构两件套 varsTemplate/varsTags + 各注册表/配置 + 程序计数键 + pipeline + 全档唯一的 schema_version 盖章），不开放 GM deltas、不做内容过滤。archive.json 与 prompts.json 是独立文件，不在五根分类内。事件元素与 lore 条目的结构 = 系统固定结构（代码内登记供机检）；world/characters 的结构 = 变量模板声明。
 _Avoid_: 把 sys 当内容根参与 TAG 过滤；把 archive/prompts 算作内容根
 
 **Placeholder（占位符）**:
@@ -236,7 +236,7 @@ _Avoid_: 模型自选模板；按对象分占位符注册表
 _Avoid_: 把动作当独立命令/独立步；动作与 leave/contact 等标记同现；把动作定义当独立真相文件；用 id 作标记定位键
 
 **Action Catalog（动作目录）**:
-变量树的约定子树 `world.actions`（公共）与 `characters.{cid}.actions`（私有），两处都是结构化数组：每个元素就是一份完整定义（id/name/description/group/inputs/formulas/effects/notice），目录条目与机械定义同源，不做 id 集合对拍；`group` 布尔 = 唯一目标形态声明（false 单体 / true 群体），`id`/`name` 在各自来源内唯一，私有名不得与公共名重名。执行者可见作用域 = 公共条目（元素 `id` 末端的 tags（含 condition）按角色读者有效 TAG 集求值——不可见 = 看不到也不能选/不能用）∪ 自己的私有条目（恒可见、不做 TAG 求值）；不同角色的私有集合互不可见（认知隔离）。角色 activation 的公共动作目录经占位符路径 `{world.actions[*]…}` 按读者 TAG 过滤（不可见条目整条丢弃），私有目录经 `{characters[*].actions[*]…}`（cid 类 TAG 作用域 = 只见自己的）；执行期按动作名在同一作用域解析，玩家动作面板的 `GET /api/actions` 同用玩家作用域。消耗/门槛（如 MP>50）用 TAG condition 表达，不设专门机制。
+变量树的约定子树 `world.actions`（公共）与 `characters.{cid}.actions`（私有），两处都是结构化数组：每个元素就是一份完整定义（id/name/description/group/inputs/formulas/effects/notice），目录条目与机械定义同源，不做 id 集合对拍；`group` 布尔 = 唯一目标形态声明（false 单体 / true 群体），`id`/`name` 在各自来源内唯一，私有名不得与公共名重名。执行者可见作用域 = 公共条目（元素 `id` 末端的 tags 按角色读者有效 TAG 集求值——不可见 = 看不到也不能选/不能用）∪ 自己的私有条目（恒可见、不做 TAG 求值）；不同角色的私有集合互不可见（认知隔离）。角色 activation 的公共动作目录经占位符路径 `{world.actions[*]…}` 按读者 TAG 过滤（不可见条目整条丢弃），私有目录经 `{characters[*].actions[*]…}`（cid 类 TAG 作用域 = 只见自己的）；执行期按动作名在同一作用域解析，玩家动作面板的 `GET /api/actions` 同用玩家作用域。
 _Avoid_: 把目录当机械定义（公式/效果就在元素内）；在提示词里原样 dump 未过滤目录；让私有条目跨角色可见
 
 **Skill（技能）**:

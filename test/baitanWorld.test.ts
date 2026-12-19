@@ -17,7 +17,7 @@ import type { TruthStores } from "../src/truth/stores.js";
 import { bindCascade, cascadeAllRoots, varWriteDepsOf } from "../src/truth/varWrite.js";
 import { WorldStore } from "../src/truth/worldStore.js";
 import { compileWorldActions } from "../src/truth/actionsStore.js";
-import { parseTagRegistry, SYSTEM_TAG_NAMES } from "../src/tags/registry.js";
+import { SYSTEM_TAG_NAMES } from "../src/tags/registry.js";
 import { parseEffectsRegistry, type EffectsRegistry } from "../src/vars/effects.js";
 import { parseVarsTemplate, type TerminalDecl, type VarsTemplate } from "../src/vars/template.js";
 import { compileProgression } from "../src/vars/progression.js";
@@ -98,19 +98,11 @@ describe("白滩镇统一角色数据", () => {
     const entries = JSON.parse(fs.readFileSync(path.join(resolveWorldDir("baitan"), "lores", "default.json"), "utf8")) as { id: { value: string } }[];
     assert.equal(entries.some((entry) => entry.id.value === "npc_laozhou"), false);
   });
-  it("TAG 注册表 system 条目与代码常量双向一致：upgrade/bonus 在册、旧名「升级」不再出现", () => {
-    const raw = JSON.parse(fs.readFileSync(path.join(resolveWorldDir("baitan"), "tags.json"), "utf8")) as Record<
-      string,
-      { name: string; system?: boolean }
-    >;
-    const registry = parseTagRegistry(raw);
-    for (const name of SYSTEM_TAG_NAMES) {
-      assert.equal(registry[name]?.system, true, `注册表缺 system 条目 ${name}`);
-      assert.equal(registry[name]?.name, name);
-    }
-    assert.equal(registry["upgrade"]?.system, true);
-    assert.equal(registry["bonus"]?.system, true);
-    assert.equal("升级" in raw, false, "旧系统 TAG 名不得残留");
+  it("baitan 世界包不含 tags.json；内置系统 TAG 常量含 upgrade/bonus 且无旧名「升级」", () => {
+    assert.equal(fs.existsSync(path.join(resolveWorldDir("baitan"), "tags.json")), false, "baitan 不应再携带 tags.json");
+    assert.ok(SYSTEM_TAG_NAMES.includes("upgrade"));
+    assert.ok(SYSTEM_TAG_NAMES.includes("bonus"));
+    assert.equal((SYSTEM_TAG_NAMES as readonly string[]).includes("升级"), false, "旧系统 TAG 名不得残留");
 
     const template = JSON.parse(
       fs.readFileSync(path.join(resolveWorldDir("baitan"), "vars-template.json"), "utf8"),
@@ -341,13 +333,12 @@ describe("白滩镇统一角色数据", () => {
     );
   });
 
-  it("placeholders.json 通过真实白滩镇模板与 TAG 注册表机检", () => {
+  it("placeholders.json 通过真实白滩镇模板机检", () => {
     const { dir, template } = loadBaitan();
-    const registry = parseTagRegistry(JSON.parse(fs.readFileSync(path.join(dir, "tags.json"), "utf8")));
     const catalog = parsePlaceholders(
       JSON.parse(fs.readFileSync(path.join(dir, "prompts", "placeholders.json"), "utf8")),
     );
-    assert.doesNotThrow(() => validatePlaceholders(catalog, { template, registry }));
+    assert.doesNotThrow(() => validatePlaceholders(catalog, { template }));
 
     const items = catalog["character_items"];
     assert.ok(items !== undefined, "缺少 character_items 占位符");
@@ -435,7 +426,6 @@ function assembleBaitanWorld(): {
   const dir = resolveWorldDir("baitan");
   const read = (file: string): unknown => JSON.parse(fs.readFileSync(path.join(dir, file), "utf8")) as unknown;
   const parsed = parseSys({
-    tagRegistry: read("tags.json"),
     varsTemplate: read("vars-template.json"),
     varsTags: read("vars-tags.json"),
     effectsRegistry: read("effects.json"),
@@ -476,7 +466,6 @@ describe("世界包端到端（历法与占位符）", () => {
     const truth: TruthStores = {
       world,
       sys: SysStore.initial({
-        tagRegistry: read("tags.json"),
         varsTemplate: read("vars-template.json"),
         varsTags: read("vars-tags.json") as { world?: unknown; character?: unknown },
         effectsRegistry: read("effects.json"),

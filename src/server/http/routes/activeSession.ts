@@ -15,7 +15,7 @@
  * 同携（两个独立域）；无活跃会话 → 404 NO_ACTIVE_SESSION（无会话时 sys 无落点）。
  *
  * GET /api/session/state/sys：活跃会话的结构编辑源——sys 根的
- * varsTemplate/varsTags/tagRegistry/progression + baseRevision；无活跃会话 → 404 NO_ACTIVE_SESSION
+ * varsTemplate/varsTags/progression + baseRevision；无活跃会话 → 404 NO_ACTIVE_SESSION
  * （前端据此判双模式：有 = 档内模式，无 = 世界包基线模式）。
  */
 import { z } from "zod";
@@ -144,7 +144,6 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
         return {
           varsTemplate: sys.varsTemplate,
           varsTags: sys.varsTags,
-          tagRegistry: sys.tagRegistry,
           progression: sys.progression,
           baseRevision: deps.coordinator.currentRevision,
         };

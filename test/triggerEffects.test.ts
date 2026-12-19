@@ -7,7 +7,6 @@ import type { TriggerEffectSpec } from "../src/vars/triggers.js";
 import type { TruthStores } from "../src/truth/stores.js";
 import {
   buildCharacterState,
-  buildTagRegistryRaw,
   buildTruthStores,
   buildWorldTree,
   TEST_VARS_TEMPLATE_RAW,
@@ -36,13 +35,6 @@ const TEMPLATE_RAW = {
     },
   },
   types: TEST_VARS_TEMPLATE_RAW.types,
-};
-
-const TAG_REGISTRY_RAW = {
-  ...buildTagRegistryRaw(),
-  常识: { name: "常识", description: "测试用对象侧 TAG" },
-  诅咒: { name: "诅咒", description: "测试用内容侧 TAG" },
-  "林雾：常识": { name: "林雾：常识", description: "模板展开后的 TAG" },
 };
 
 interface TruthOptions {
@@ -99,7 +91,6 @@ function makeTruth(triggers: unknown[], options?: TruthOptions): TruthStores {
     characters,
     sysStructs: {
       varsTemplate: TEMPLATE_RAW,
-      tagRegistry: TAG_REGISTRY_RAW,
       triggers,
     },
   });

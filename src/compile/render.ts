@@ -34,7 +34,6 @@
  */
 import type { ChatMessage } from "../llm/chatPort.js";
 import { evaluateTagFilter, type FilterResult, type FilterStatus, type ReaderScope } from "../tags/evaluate.js";
-import type { TagRegistry } from "../tags/registry.js";
 import { isNodeActive } from "../vars/activeWhen.js";
 import { interpolateDisplayText, resolveNodeOverlay, type RefResolveContext } from "../vars/refs.js";
 import type { DeclNode, VarsTemplate } from "../vars/template.js";
@@ -89,7 +88,6 @@ export interface SourceEntry {
 /** TAG 过滤上下文（读者唯一，全源共用）。 */
 export interface VarsFilter {
   scope: ReaderScope;
-  registry: TagRegistry;
 }
 
 /** 落盘四根视图（读者范围内的四根实例 + 声明 + 过滤上下文；四大内容根同构供给）。 */
@@ -921,7 +919,7 @@ function resolveDisplayExprPath(
 
   if (isTerminalInstance(cur)) {
     const tags = Array.isArray(cur.tags) ? cur.tags : [];
-    const filtered = evaluateTagFilter({ content: cur.value, tags }, view.filter.scope, view.filter.registry);
+    const filtered = evaluateTagFilter({ content: cur.value, tags }, view.filter.scope);
     if (filtered.status === "pass") {
       return { visible: true, value: filtered.content };
     }
@@ -963,7 +961,6 @@ function resolvePathResult(
     const result = evaluateTagFilter(
       { content: chain.tagsSelector ? tags : inst.value, tags },
       view.filter.scope,
-      view.filter.registry,
     );
     let content = result.content;
     if (

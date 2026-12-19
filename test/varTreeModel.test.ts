@@ -48,6 +48,8 @@ const shell = (value: unknown, tags: Tags = []) => ({ value, tags });
 
 /** 框架声明载荷（原始 spec + 内联数组元素 + 策略表；character 无 projectionOnly time）。 */
 const FRAMEWORK = {
+  systemTags: ["aud", "vis", "cid", "channel", "location"],
+  tagCategories: ["cid", "channel", "location"],
   character: {
     cid: "string",
     name: "string",
@@ -173,7 +175,6 @@ function makeWorking() {
   return {
     framework: FRAMEWORK,
     sys: {
-      tagRegistry: { 暴怒: { name: "暴怒" }, 冷静: { name: "冷静" } },
       varsTemplate: template,
       varsTags: { world: {}, character: {} },
     },
@@ -410,14 +411,14 @@ describe("var-tree-model：视图模型", () => {
     assert.equal(custom.kind, "unknown");
   });
 
-  it("listScopes = 世界 + 各 CID；getTagNames 来自 sys.tagRegistry", () => {
+  it("listScopes = 世界 + 各 CID；getTagNames 来自 framework.systemTags", () => {
     const m = modelOf(makeWorking());
     assert.deepEqual(
       m.listScopes().map((s) => s.id),
       ["world", "C1001", "C1002"],
     );
     assert.equal(m.listScopes()[0]!.label, "世界");
-    assert.deepEqual(m.getTagNames(), ["暴怒", "冷静"]);
+    assert.deepEqual(m.getTagNames(), ["aud", "vis", "cid", "channel", "location"]);
   });
 });
 
@@ -802,12 +803,6 @@ describe("var-tree-model：保存载荷", () => {
 /** 含 TAG 附加条目的工作副本：根级级联 / 末端级单挂 / 整型挂载 / cid 类别分发齐备。 */
 function makeWorkingWithAttach() {
   const w = makeWorking();
-  (w.sys as any).tagRegistry = {
-    暴怒: { name: "暴怒" },
-    冷静: { name: "冷静" },
-    cid: { name: "cid", system: true, category: "cid" },
-    channel: { name: "channel", system: true, category: "channel" },
-  };
   (w.sys as any).varsTags = {
     world: {
       tags: [{ name: "全域", level: 2 }], // 根节点级：级联到 world 全部末端

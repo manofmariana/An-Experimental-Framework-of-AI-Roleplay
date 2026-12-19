@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { assertActionUsable, type ActionRuntime } from "../src/application/actionEffects.js";
-import { parseTagRegistry } from "../src/tags/registry.js";
 import { isActionVisibleTo, readActionScope } from "../src/truth/actionCatalog.js";
 import { ArchiveStore } from "../src/truth/archive.js";
 import { CharactersStore, type CharacterTree } from "../src/truth/charactersStore.js";
@@ -51,7 +50,6 @@ import {
   buildManifest,
   buildPromptsStore,
   buildSysFile,
-  buildTagRegistryRaw,
 } from "./builders/index.js";
 
 // ---------------------------------------------------------------------------
@@ -780,8 +778,6 @@ describe("全系统联动（derived / routing / varWrite / actionCatalog）", ()
     const characters = new CharactersStore({ C0: charTree }, tpl.characterVars);
     const deps: VarWriteDeps = {
       template: tpl,
-      registeredNames: new Set(),
-      categories: {},
       progression: null,
     };
     const stores: VarWriteStores = { world, characters };
@@ -878,7 +874,6 @@ describe("全系统联动（derived / routing / varWrite / actionCatalog）", ()
       },
     };
     const template = parseVarsTemplate(rawTemplate);
-    const registry = parseTagRegistry(buildTagRegistryRaw());
 
     const baseAction = buildActionElement({
       id: "heavy_strike",
@@ -914,7 +909,7 @@ describe("全系统联动（derived / routing / varWrite / actionCatalog）", ()
         },
       ],
     });
-    const sys = new SysStore(buildSysFile({ varsTemplate: rawTemplate, tagRegistry: registry }));
+    const sys = new SysStore(buildSysFile({ varsTemplate: rawTemplate }));
     const privateAction = buildActionElement({
       id: "secret_art",
       name: "秘技",
@@ -969,17 +964,14 @@ describe("全系统联动（derived / routing / varWrite / actionCatalog）", ()
     // C0 等级为 2：公共 ref 动作与私有动作均未激活（目录不可见）
     const scopeC0 = readActionScope(truth, "C0");
     assert.deepEqual(scopeC0.list.map((e) => e.id), []);
-    assert.equal(isActionVisibleTo(truth, "C0", scopeC0.publicCatalog.entries.get("heavy_strike")!, registry), true);
+    assert.equal(isActionVisibleTo(truth, "C0", scopeC0.publicCatalog.entries.get("heavy_strike")!), true);
 
     const runtimeC0: ActionRuntime = {
       definitions: scopeC0.definitions,
       catalog: scopeC0.publicCatalog,
       privateNames: scopeC0.privateNames,
-      registry,
       deps: {
         template,
-        registeredNames: new Set(Object.keys(registry)),
-        categories: {},
         progression: null,
       },
     };
@@ -1100,8 +1092,6 @@ describe("全系统联动（derived / routing / varWrite / actionCatalog）", ()
     const stores: VarWriteStores = { world, characters };
     const deps: VarWriteDeps = {
       template: tpl,
-      registeredNames: new Set(),
-      categories: {},
       progression: null,
     };
 

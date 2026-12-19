@@ -183,7 +183,7 @@ function harness(options: {
     api: async (path: string, method = "GET", body?: unknown): Promise<unknown> => {
       if (path === "/api/session/state/sys" && method === "GET") {
         // 结构信息取数（树编辑器只读对拍基准）
-        return { varsTemplate: options.varsTemplate ?? { world: { children: {} }, character: { children: {} } }, varsTags: { world: {}, character: {} }, tagRegistry: {}, baseRevision: 7 };
+        return { varsTemplate: options.varsTemplate ?? { world: { children: {} }, character: { children: {} } }, varsTags: { world: {}, character: {} }, baseRevision: 7 };
       }
       if (path === "/api/framework" && method === "GET") {
         // 框架声明取数（框架字段声明 + 写权策略；Web 不持有本地镜像）

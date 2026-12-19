@@ -47,7 +47,6 @@ import {
   buildPromptsStore,
   buildProjectionHost,
   buildSysFile,
-  buildTagRegistryRaw,
 } from "./builders/index.js";
 import { ScriptedChatPort } from "./fakes/chatPort.js";
 
@@ -178,7 +177,6 @@ function actionRuntimeOf(
     definitions: scope.definitions,
     catalog: scope.publicCatalog,
     privateNames: scope.privateNames,
-    registry: parsed.tagRegistry,
     deps: varWriteDepsOf(parsed, new Set(Object.keys(truth.characters.all()))),
     abilities: { enabled: abilities.enabled, held: abilities.held },
   };
@@ -568,7 +566,6 @@ describe("has_abilities 级联：正向池 − 负向池 − 显式 ban", () => 
 describe("sys.json 的 abilitiesRegistry", () => {
   it("SysStore.initial / parseSys 往返：注册表进档内结构件，缺省为空表", () => {
     const store = SysStore.initial({
-      tagRegistry: buildTagRegistryRaw(),
       varsTemplate: ABILITY_TEMPLATE_RAW,
       varsTags: { world: {}, character: {} },
       effectsRegistry: { patterns: {} },
