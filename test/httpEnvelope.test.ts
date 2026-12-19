@@ -12,6 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { SAVE_SCHEMA_VERSION } from "../src/truth/saveSchema.js";
+import { ACTION_TYPE_CHILDREN, SKILL_TYPE_CHILDREN, TEST_VARS_TEMPLATE_RAW } from "./builders/index.js";
 import { textResult } from "./fakes/deferredChatPort.js";
 import { serverHarness, type ServerHarness } from "./harness/server.js";
 
@@ -1047,6 +1048,161 @@ describe("POST /api/session/char-ops 与目标候选次级元数据", () => {
     assert.equal(promotedCandidate?.name, "银狼伙伴");
     assert.equal(promotedCandidate?.unitTier, undefined);
 
+    ws.close();
+  });
+
+  it("POST /api/session/generate-ops：无会话 404 / 非法入参 400 / 200 落盘与动作注入 / 409 冲突与忙碌", async (t) => {
+    const h = await serverHarness(t, { dice: [20, 1] });
+
+    // 1. 无活跃会话 → 404 NO_ACTIVE_SESSION
+    failCode(
+      await callApi(h.port, "POST", "/api/session/generate-ops", {
+        baseRevision: 0,
+        op: { type_name: "skill", target_path: "characters.C0.skills", spec: "火球术" },
+      }),
+      404,
+      "NO_ACTIVE_SESSION",
+    );
+
+    // 准备带 items 与 actions 的世界包 w-gen
+    h.sessions.setupWorld(
+      "w-gen",
+      [
+        { id: "C0", name: "玩家", isPlayer: true, timer: 0, location: "loc_A" },
+        { id: "C1", name: "同伴", timer: 0, location: "loc_A" },
+      ],
+      {
+        varsTemplate: {
+          ...TEST_VARS_TEMPLATE_RAW,
+          world: {
+            children: {
+              ...TEST_VARS_TEMPLATE_RAW.world.children,
+              actions: { array: { type: "action" } },
+            },
+          },
+          character: {
+            ...TEST_VARS_TEMPLATE_RAW.character,
+            children: {
+              ...TEST_VARS_TEMPLATE_RAW.character.children,
+              items: { array: { type: "item" } },
+            },
+          },
+          types: {
+            action: { children: ACTION_TYPE_CHILDREN },
+            skill: { children: SKILL_TYPE_CHILDREN },
+            item: {
+              children: {
+                name: { valueType: "string", required: true },
+                count: { valueType: "number", required: true },
+                describe: "string",
+              },
+            },
+          },
+        },
+      },
+    );
+
+    // 2. 启动会话
+    const ws = await h.connect();
+    ws.send({ type: "new_session", worldSetId: "w-gen", requestId: "r-gen-op" });
+    const snapshot = await ws.waitFor((m) => m.type === "snapshot");
+    const initRevision = snapshot.revision as number;
+
+    // 3. 非法入参 → 400 VALIDATION_ERROR（零落盘）
+    failCode(
+      await callApi(h.port, "POST", "/api/session/generate-ops", {
+        baseRevision: -1,
+        op: { type_name: "item", target_path: "characters.C0.items", spec: "铁剑" },
+      }),
+      400,
+      "VALIDATION_ERROR",
+    );
+    failCode(
+      await callApi(h.port, "POST", "/api/session/generate-ops", {
+        baseRevision: initRevision,
+        op: { type_name: "unknown_type", target_path: "characters.C0.items", spec: "铁剑" },
+      }),
+      400,
+      "VALIDATION_ERROR",
+    );
+    assert.equal(h.coordinator.currentRevision, initRevision);
+
+    // 4. 成功生成物品并附带私有动作 → 200，revision 前进且 actorView.actions.available 包含新动作
+    h.deferred.auto = () =>
+      textResult(
+        JSON.stringify({
+          items: [
+            {
+              instance: { name: "信号枪", count: 1, describe: "发射照明弹" },
+              action: {
+                id: "flare_shot",
+                name: "发射信号弹",
+                description: "朝目标区域发射信号弹",
+                group: false,
+                inputs: [],
+                stages: [{ id: "fire", scope: "once", vars: [], ops: [], notice: "{actor} 发射信号弹" }],
+                notice: "{actor} 对 {target} 发射信号弹",
+              },
+            },
+          ],
+        }),
+      );
+
+    const created = okData<{
+      targetPath: string;
+      items: Array<{ path: string; actionId?: string }>;
+      revision: number;
+      snapshot: {
+        actorView: {
+          actions: { available: Array<{ id: string; name: string }> };
+        };
+      };
+    }>(
+      await callApi(h.port, "POST", "/api/session/generate-ops", {
+        baseRevision: initRevision,
+        op: {
+          type_name: "item",
+          target_path: "characters.C0.items",
+          spec: "生成信号枪及发射动作",
+          with_action: true,
+        },
+      }),
+    );
+    assert.equal(created.targetPath, "characters.C0.items");
+    assert.equal(created.items.length, 1);
+    assert.equal(created.items[0]?.path, "characters.C0.items[0]");
+    assert.equal(created.items[0]?.actionId, "flare_shot");
+    assert.ok(created.revision > initRevision);
+    assert.ok(
+      created.snapshot.actorView.actions.available.some((a) => a.id === "flare_shot"),
+      "新生成的私有动作应立即进入 snapshot.actorView.actions.available",
+    );
+
+    // 5. baseRevision 过期 → 409 REVISION_CONFLICT
+    failCode(
+      await callApi(h.port, "POST", "/api/session/generate-ops", {
+        baseRevision: initRevision,
+        op: { type_name: "item", target_path: "characters.C0.items", spec: "短刀" },
+      }),
+      409,
+      "REVISION_CONFLICT",
+    );
+
+    // 6. LLM 在途忙碌 → 409 SESSION_BUSY
+    h.deferred.auto = null;
+    const pendingInput = h.coordinator.execute({ type: "player_input", text: "观察四周。" });
+    pendingInput.catch(() => undefined);
+    await ws.waitFor((m) => m.type === "agent_start");
+    failCode(
+      await callApi(h.port, "POST", "/api/session/generate-ops", {
+        baseRevision: created.revision,
+        op: { type_name: "item", target_path: "characters.C0.items", spec: "短刀" },
+      }),
+      409,
+      "SESSION_BUSY",
+    );
+    h.coordinator.stop();
+    await pendingInput.catch(() => undefined);
     ws.close();
   });
 });

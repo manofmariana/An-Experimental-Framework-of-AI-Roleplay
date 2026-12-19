@@ -1,6 +1,6 @@
 # GAP-014｜模板类型驱动的通用结构化实例生成 Activation（技能 / 物品 / 任务等）与基准参考范式
 
-- **状态**：`open`
+- **状态**：`fixed`
 - **类型**：GAP（⑥ 机制语义 / ④ 提示词与占位符表达力 / ⑤ 文档与示例）
 - **严重度**：P1
 - **发现阶段**：阶段 1（模拟 — 动作复杂度、任务奖励物化与资产生成分工讨论）
@@ -38,5 +38,11 @@
 
 ## 改动方案与迁移记录（状态变为 fixed 时填写）
 - **改动摘要**：
-- **已迁移至 DESIGN.md**：
-- **关联提交**：
+  - 契约层（`src/types.ts`）：新增 `.strict()` 的 `GenerateOpRequestSchema` 并在 `AdjudicationPackageSchema` 挂接可选 `generate_ops`，主 GM 裁决包可在建角 `char_ops` 之后顺序声明批量实例生成请求。
+  - Activation 层（`src/agents/skill.ts`）：完整保留 `SkillActivation.generate` 既有升级技能候选接口，并新增 `GeneratedInstanceEntrySchema` / `InstanceGenerationPackageSchema` / `InstanceGenerationRequest` 与 `SkillActivation.generateInstances`（支持 `character` 与 `gm` 双读者投影、三源结构化注入及框架校验重试环）。
+  - 规划/校验/落盘纯逻辑层（`src/application/instanceGenerateEffects.ts`）：实现 `summarizeTypeSchema`（递归摘要含嵌套类型、标注 `required`/`derived`/`active_when` 与防环）、`resolveGenerateTarget`（双根路径校验、`array`/`map`/`container` 兼容检验与防重名收集）、`validateGeneratedInstances`（零副作用预检：数量、嵌套自定义类型全量 `normalizeInstance` + `validateRequiredNodes`、`allowed_nested_types` 非空嵌套白名单拦截、`with_action` 门控及 `compileActions`/作用域重名校验）与 `applyGeneratedInstances`（走 `writeVars` `"program"` 通道产出标准可逆 `VarChange[]` 并同步落盘私有/公共动作）。
+  - 会话、协调器与 HTTP 入口（`src/application/gameSession.ts` / `src/application/sessionCoordinator.ts` / `src/server/http/routes/activeSession.ts`）：`stepGm` 在同一草稿 `char_ops` 之后原子执行 `generate_ops` 并统一跑级联/触发器/提交，中止零泄漏；新增受控单次入口 `executeGenerateOp` 与 `POST /api/session/generate-ops`（200 / 400 / 404 / 409）。
+  - 示例包提示词与前端展示（`data/assets/baitan/prompts/skill.generate.prompt.json`、`web/pages/{config,prompts,home}.js`）：保持内部 ID `skill` / `skill.generate` 不变，扩展双模式协议并升级前端标签为「通用生成」。
+  - 测试覆盖（`test/instanceGenerator.test.ts`、`test/instanceGenerateFlow.test.ts`、`test/httpEnvelope.test.ts`、`test/webSessionsHome.test.ts`）：单元、应用流（含 `char_ops` 联动、校验重试、中止零泄漏、精确回滚、升级流兼容）与 HTTP 集成全通过。
+- **已迁移至 DESIGN.md**：`§3.2`（GM `generate_ops` 职责）、`§3.3a`（通用生成 activation `skill` / `skill.generate` 三源注入与校验落盘契约）、`§7.2`（缓存画像表）与 `§10.5`（主页模型概览标签）；同步增补 `docs/GLOSSARY.md`（`Schema-Driven Instance Generator` 词条）与 `docs/CODEINDEX.md`。
+- **关联提交**：`feat/generic-instance-generator`（工作区待审核提交）

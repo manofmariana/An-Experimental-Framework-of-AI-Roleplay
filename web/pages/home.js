@@ -30,7 +30,7 @@ export const HOME_AGENTS = Object.freeze([
   Object.freeze({ kind: "character", label: "角色" }),
   Object.freeze({ kind: "gm", label: "GM" }),
   Object.freeze({ kind: "prose", label: "正文" }),
-  Object.freeze({ kind: "skill", label: "技能" }),
+  Object.freeze({ kind: "skill", label: "通用生成" }),
 ]);
 
 /** 存档相对世界包的三态展示口径：文案 + 徽章色调。 */
@@ -390,7 +390,7 @@ export async function renderHome(root, deps = {}) {
         page: "prompts",
         icon: "prompts",
         title: "提示词模板",
-        desc: "编排叙事、GM 与技能提示词",
+        desc: "编排叙事、GM 与通用生成提示词",
       },
       {
         page: "config",

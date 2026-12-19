@@ -3,7 +3,7 @@
 - **验证世界包**：`data/assets/Starfall/`（不动 `baitan` 示例基线）
 - **基线提交**：`b2ab66b`（P2-7B 收口基线）
 - **启动日期**：2026-12-06
-- **当前阶段**：**阶段 2 — 修复与补齐缺失工具**（排期总览见 [PHASE2-PLAN.md](PHASE2-PLAN.md)，Wave 0 `GAP-020`、Wave 1 全量 5 子包、Wave 2 全量 3 子包、Wave 3A 全量 3 子包与 Wave 3B 全量 2 子包 `GAP-008`/`GAP-005`、Wave 4A `GAP-001`/`GAP-010` 均已落地，下一步 **Wave 4A：`GAP-014`**）
+- **当前阶段**：**阶段 2 — 修复与补齐缺失工具**（排期总览见 [PHASE2-PLAN.md](PHASE2-PLAN.md)，Wave 0 `GAP-020`、Wave 1 全量 5 子包、Wave 2 全量 3 子包、Wave 3A 全量 3 子包、Wave 3B 全量 2 子包 `GAP-008`/`GAP-005` 与 **Wave 4A 全量 3 子包 `GAP-001`/`GAP-010`/`GAP-014` 均已落地**，下一步 **Wave 5A：`GAP-006` + `GAP-004` + `GAP-012`**）
 
 本目录集中存放 P2-7C 阶段的全部工作文件（协议、流程模拟记录、单个缺口/Bug 文件、设计稿与观察项记录）。
 
@@ -107,7 +107,7 @@
 | GAP-011 | `fixed` | ⑥/①/③ | P0 | 统一绝对分钟时间真相（`world.time.clock`）与声明式多历法体系（`world.calendars[]`） | [GAP-011-custom-calendar-display.md](GAP-011-custom-calendar-display.md) | 已迁入 `DESIGN.md` §4.1/§5.2 与 `VARIABLES.md`：仅留 `world.time.clock`、`timeUnits`（360 天年 518400）、实例级 formula 持久化修复、废除后端 `clock` 组装源、前端直读 `world.calendars[]` + 多历法切换 |
 | GAP-012 | `open` | ①/③/⑥ | P1 | 基于坐标的地图系统、背景图层与分级区域/地点 level | [GAP-012-coordinate-map-and-hierarchical-regions.md](GAP-012-coordinate-map-and-hierarchical-regions.md) | 坐标地图编辑 + 背景底图 + 大小区域分级 + 区域/地点 `level` 供 GM 参考 |
 | GAP-013 | `fixed` | ⑥/①/③/⑤ | P0 | 全类型实例级独特 TAG（含角色/容器/数组/字典）与双侧无效 TAG 防护 | [GAP-013-instance-element-tags-and-hygiene.md](GAP-013-instance-element-tags-and-hygiene.md) | 已迁入 `DESIGN.md` §3.5 与 `VARIABLES.md`：全层级隐藏 `tags`/`detags` 槽 + 自顶向下合并剥离 + `.tags`/`.detags` 写通道与清洗 + `vars-tags` `element.children` |
-| GAP-014 | `open` | ⑥/④/⑤ | P1 | 模板类型驱动的通用结构化实例生成 Activation（技能/物品/任务等）与基准参考范式 | [GAP-014-generalized-asset-generation-activations.md](GAP-014-generalized-asset-generation-activations.md) | 按变量模板自定义类型 Schema 生成 + 三源注入 + 基准/强度/型表参考书 + 推荐本地小模型 |
+| GAP-014 | `fixed` | ⑥/④/⑤ | P1 | 模板类型驱动的通用结构化实例生成 Activation（技能/物品/任务等）与基准参考范式 | [GAP-014-generalized-asset-generation-activations.md](GAP-014-generalized-asset-generation-activations.md) | 已迁入 `DESIGN.md` §3.2/§3.3a/§7.2/§10.5、`GLOSSARY.md` 与 `CODEINDEX.md`：泛化 `skill` / `skill.generate`（双读者投影 + 三源注入 + 递归 Schema 摘要与嵌套校验 + `with_action` 编译/`program` 落盘）+ GM `generate_ops` + `POST /api/session/generate-ops` |
 | GAP-015 | `fixed` | ⑥/①/③/⑤ | P0 | TAG 体系正本清源：内容侧 `tags` / 对象侧 `has_tag` 解耦、1–20 级全知硬范围与双全知重构 | [GAP-015-tag-dual-side-bands-and-omniscience.md](GAP-015-tag-dual-side-bands-and-omniscience.md) | 已迁入 `DESIGN.md` §3.5 与 `GLOSSARY.md`：`tags`/`detags` vs `attachtags`/`removetags`/`has_tag`、`tag_object_list`/`tag_content_list`、1–20 级、可配感知层 `1..P`、叙事全知 0–19 与系统全知 20 独占 |
 | GAP-016 | `open` | ⑥/①/③ | P1 | 纯程序驱动的机制化战斗舞台（零 LLM 遭遇战与战报回流） | [GAP-016-mechanical-combat-stage.md](GAP-016-mechanical-combat-stage.md) | 复用次级单位/多阶段动作/效果/路由 + 声明式纯程序策略 + `.play-stage` 舞台切换 + 战报回流叙事 |
 | GAP-017 | `fixed` | ⑥/①/④ | P0 | 移除独立工作集旁路：言行心/通知归角色根 `workingset[]`、指令/突发归世界根 | [GAP-017-dissolve-working-set-into-var-roots.md](GAP-017-dissolve-working-set-into-var-roots.md) | 已迁入 `DESIGN.md` §4/§5/§6.1/§7.1、`GLOSSARY.md`、`VARIABLES.md` 与 `CODEINDEX.md`：删 `workingSet`/`workingSetProjection`/`invitations`，收口至 `characters.{cid}.workingset[]`/`pending_invitation` 与 `world.directives`/`world.incident`（v38） |

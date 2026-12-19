@@ -96,12 +96,20 @@ import {
   type DecisionPackage,
   type DirectiveMode,
   type Event,
+  type GenerateOpRequest,
   type PreviousSkillRound,
   type SkillOptionSummary,
 } from "../types.js";
 import { planActorDecision, type ActorInvitationContext } from "./actorEffects.js";
 import { assertActionUsable, type ActionRuntime } from "./actionEffects.js";
 import { applyCharCreateOp, validateCharCreateOp } from "./charCreateEffects.js";
+import {
+  applyGeneratedInstances,
+  resolveGenerateTarget,
+  summarizeTypeSchema,
+  validateGeneratedInstances,
+  type AppliedGeneratedItemMeta,
+} from "./instanceGenerateEffects.js";
 import {
   appendSkillVars,
   applySkillDialogue,
@@ -1317,7 +1325,8 @@ export class GameSession {
       // 真相段：统一规划器（含事件 ID 闭包分配）→ finishStep 提交 → 成功后才推进水位
       const allocator = this.eventIdAllocator(this.eventSeq);
       const hasCharOps = pkg.char_ops !== undefined && pkg.char_ops.length > 0;
-      const targetTruth = hasCharOps ? cloneTruth(truth) : truth;
+      const hasGenerateOps = pkg.generate_ops !== undefined && pkg.generate_ops.length > 0;
+      const targetTruth = hasCharOps || hasGenerateOps ? cloneTruth(truth) : truth;
       const effects = planGmAdjudication(targetTruth, {
         seq,
         pkg,
@@ -1330,6 +1339,14 @@ export class GameSession {
           const opResult = await this.runCharOp(targetTruth, op, seq, controller.signal, parsedSys);
           effects.changes.push(...opResult.changes);
         }
+      }
+      if (hasGenerateOps) {
+        for (const op of pkg.generate_ops!) {
+          const genResult = await this.runGenerateOp(targetTruth, op, seq, controller.signal, parsedSys);
+          effects.changes.push(...genResult.changes);
+        }
+      }
+      if (hasCharOps || hasGenerateOps) {
         bindCascade(
           { world: targetTruth.world, characters: targetTruth.characters },
           varWriteDepsOf(parsedSys, new Set(Object.keys(targetTruth.characters.all()))),
@@ -1858,6 +1875,79 @@ export class GameSession {
       this.armPendingIncidentEval();
       this.prepareNextCommand();
       return { cid: created.cid, changes: allChanges };
+    } finally {
+      this.activationController = prevController;
+    }
+  }
+
+  /** 执行单条通用结构化实例生成请求（调用 skill.generateInstances 并确定性落盘）。 */
+  private async runGenerateOp(
+    truth: TruthStores,
+    op: GenerateOpRequest,
+    seq: number,
+    signal: AbortSignal,
+    parsedSys: ParsedSys,
+  ): Promise<{ targetPath: string; items: AppliedGeneratedItemMeta[]; changes: VarChange[] }> {
+    const resolved = resolveGenerateTarget(truth, op, parsedSys);
+    const schemaSummary = summarizeTypeSchema(op.type_name, parsedSys.template, op.allowed_nested_types);
+    const host =
+      resolved.ownerCid !== undefined
+        ? this.contexts.for(
+            { kind: "character", cid: resolved.ownerCid },
+            { truth, proseWindowTurns: this.proseWindowTurns },
+          )
+        : this.contexts.for({ kind: "gm" }, { truth, proseWindowTurns: this.proseWindowTurns });
+    const { pkg: validated } = await this.skill.generateInstances(
+      host,
+      {
+        typeName: op.type_name,
+        targetPath: resolved.targetPath,
+        mode: resolved.mode,
+        count: resolved.expectedCount,
+        spec: op.spec,
+        schemaSummary,
+        ...(op.allowed_nested_types !== undefined ? { allowedNestedTypes: op.allowed_nested_types } : {}),
+        withAction: op.with_action === true,
+        ...(op.needs_gm_on_complete !== undefined ? { needsGmOnComplete: op.needs_gm_on_complete } : {}),
+        existingNames: resolved.existingNames,
+        validate: (candidate) => validateGeneratedInstances(truth, op, candidate, parsedSys),
+      },
+      seq,
+      signal,
+      this.display,
+    );
+    const applied = applyGeneratedInstances(truth, op, validated, parsedSys);
+    return { targetPath: resolved.targetPath, items: applied.items, changes: applied.changes };
+  }
+
+  /** 独立通用结构化实例生成入口（在 draft 上执行 skill.generate + 落盘 + 重派生，整步提交）。 */
+  async executeGenerateOp(
+    op: GenerateOpRequest,
+  ): Promise<{ targetPath: string; items: AppliedGeneratedItemMeta[]; changes: VarChange[] }> {
+    this.assertAlive();
+    const draft = cloneTruth(this.liveTruth());
+    const parsedSys = parseSys(draft.sys.saveData());
+    const seq = this.sys.pipeline.seq;
+    const controller = new AbortController();
+    const prevController = this.activationController;
+    this.activationController = controller;
+    try {
+      const generated = await this.runGenerateOp(draft, op, seq, controller.signal, parsedSys);
+      const allChanges: VarChange[] = [...generated.changes];
+      bindCascade(
+        { world: draft.world, characters: draft.characters },
+        varWriteDepsOf(parsedSys, new Set(Object.keys(draft.characters.all()))),
+      );
+      allChanges.push(...reconcileDeadCharacters(draft));
+      allChanges.push(...rederiveGroups(draft, this.rollDice));
+      const postTriggers = evaluateTriggers(draft, { rollDice: this.rollDice });
+      allChanges.push(...postTriggers.changes);
+      this.recordUiEvents(postTriggers.uiEvents);
+      this.mergeDirectEditChanges(draft, allChanges);
+      this.commitTruth(draft, "admin_edit", allChanges);
+      this.armPendingIncidentEval();
+      this.prepareNextCommand();
+      return { targetPath: generated.targetPath, items: generated.items, changes: allChanges };
     } finally {
       this.activationController = prevController;
     }
