@@ -684,7 +684,6 @@ export class GameSession {
       definitions: scope.definitions,
       catalog: scope.publicCatalog,
       privateNames: scope.privateNames,
-      registry: parsed.tagRegistry,
       deps: varWriteDepsOf(parsed, new Set(Object.keys(truth.characters.all()))),
       abilities: { enabled: abilities.enabled, held: new Set(abilities.held) },
     };
@@ -2428,12 +2427,12 @@ export class GameSession {
         throw new Error("sys 必须是对象（{varsTemplate?, varsTags?, progression?}）");
       }
       draft.sys.replaceStructs(
-        payload.sys as { varsTemplate?: unknown; varsTags?: unknown; progression?: unknown; tagRegistry?: unknown },
+        payload.sys as { varsTemplate?: unknown; varsTags?: unknown; progression?: unknown },
       );
     }
     const parsedSys = parseSys(draft.sys.saveData());
-    // TAG 名称校验上下文（与 GM deltas 同口径：注册名集合 + 开放类别声明；
-    // cid 类别实例集 = 当前角色表键集——角色集合一致性预检保证载荷不增删角色）
+    // TAG 名称校验上下文（与 GM deltas 同口径：现存角色 CID 集防手误；
+    // 角色集合一致性预检保证载荷不增删角色）
     const editDeps = varWriteDepsOf(parsedSys, new Set(this.characters.cids()));
     if (payload.world !== undefined) {
       const parsedWorld = z.record(z.string(), z.unknown()).parse(payload.world);

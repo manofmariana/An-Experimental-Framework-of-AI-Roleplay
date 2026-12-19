@@ -178,8 +178,7 @@ describe("unit_count 写后级联重算 swarm_multiplier 与派生数值", () =>
     const characters = new CharactersStore({ C2: tree as CharacterTree }, TPL.character);
     const deps: VarWriteDeps = {
       template: TPL,
-      registeredNames: new Set(["C2", "广场"]),
-      categories: { cid: new Set(["C2"]), location: new Set(), channel: new Set() },
+      cidInstances: new Set(["C2"]),
       progression: null,
     };
 

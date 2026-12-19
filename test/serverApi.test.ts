@@ -145,7 +145,7 @@ describe("listRuns / readRunArtifact（存档 v7 Generation 布局）", () => {
       fs.writeFileSync(path.join(gen, "archive.json"), `{"entries":[{"seq":1,"kind":"player","result":{"input":"你好"},"changes":{"setup":[],"effects":[]}}]}`);
       fs.writeFileSync(path.join(gen, "lores.json"), `{"entries":[],"changelog":[]}`);
       fs.writeFileSync(path.join(gen, "prompts.json"), `{"templates":{},"placeholders":{}}`);
-      fs.writeFileSync(path.join(gen, "sys.json"), `{"schema_version":${v},"tagRegistry":{},"varsTemplate":{},"varsTags":{"world":{},"character":{}},"cycles_since_gm":0,"gm_trigger":false,"gm_trigger_batch":null,"pipeline":{"seq":3,"current":null}}`);
+      fs.writeFileSync(path.join(gen, "sys.json"), `{"schema_version":${v},"varsTemplate":{},"varsTags":{"world":{},"character":{}},"cycles_since_gm":0,"gm_trigger":false,"gm_trigger_batch":null,"pipeline":{"seq":3,"current":null}}`);
       fs.utimesSync(d, mtime, mtime);
     };
     mk("run-old", new Date(2020, 0, 1));
@@ -440,6 +440,8 @@ describe("GET /api/framework（框架声明下发）", () => {
       "appearance", "workingset", "pending_invitation", "statuses",
     ]);
     assert.equal(Object.hasOwn(data["character"], "time"), false, "只读 time 投影不随框架声明的实例树下发");
+    assert.ok(Array.isArray(data["systemTags"]) && data["systemTags"].includes("aud") && data["systemTags"].includes("系统全知"));
+    assert.deepEqual(data["tagCategories"], ["cid", "channel", "location"]);
     assert.deepEqual(data["character"]["cid"], { valueType: "string", required: true });
     assert.deepEqual(data["character"]["timer"], { valueType: "number", nullable: true, required: true });
     // 存在性 = 必须有 → raw spec 带 required（与 policies 同源）
@@ -542,7 +544,6 @@ describe("PUT /api/session/state（直接编辑端点，envelope）", () => {
 // ---------------------------------------------------------------------------
 
 const STUB_SYS = {
-  tagRegistry: { sys_tag: { name: "sys_tag", system: true } },
   varsTemplate: { world: { children: { hp: "number" } }, character: { children: {} } },
   varsTags: { world: {}, character: {} },
   progression: null,
@@ -553,7 +554,7 @@ const STUB_SYS = {
 };
 
 describe("GET /api/session/state/sys（结构编辑档内模式取数）", () => {
-  it("有活跃会话：返回 sys 根的 varsTemplate/varsTags/tagRegistry/progression + baseRevision", async () => {
+  it("有活跃会话：返回 sys 根的 varsTemplate/varsTags/progression + baseRevision（不含 tagRegistry）", async () => {
     const handleApi = createApiHandler(stubDeps(() => {}, { activeSys: STUB_SYS, revision: 12 }));
     const { res, out } = mockRes();
     assert.equal(await handleApi(mockReq("GET", "/api/session/state/sys"), res), true);
@@ -563,7 +564,6 @@ describe("GET /api/session/state/sys（结构编辑档内模式取数）", () =>
       data: {
         varsTemplate: unknown;
         varsTags: unknown;
-        tagRegistry: unknown;
         progression: unknown;
         baseRevision: number;
       };
@@ -571,7 +571,7 @@ describe("GET /api/session/state/sys（结构编辑档内模式取数）", () =>
     assert.equal(body.ok, true);
     assert.deepEqual(body.data.varsTemplate, STUB_SYS.varsTemplate);
     assert.deepEqual(body.data.varsTags, STUB_SYS.varsTags);
-    assert.deepEqual(body.data.tagRegistry, STUB_SYS.tagRegistry);
+    assert.equal("tagRegistry" in body.data, false);
     assert.equal(body.data.progression, null);
     assert.equal(body.data.baseRevision, 12);
   });

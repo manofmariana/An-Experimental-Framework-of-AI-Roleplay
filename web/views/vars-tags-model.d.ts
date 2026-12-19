@@ -95,3 +95,5 @@ export interface VarsTagsModel {
 }
 
 export function createVarsTagsModel(deps: { template: any; varsTags: any; framework?: any }): VarsTagsModel;
+
+export function collectTagNameCandidates(framework: any, varsTags: any): string[];

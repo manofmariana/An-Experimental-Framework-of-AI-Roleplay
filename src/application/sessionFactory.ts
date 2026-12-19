@@ -110,7 +110,7 @@ function loadIncidentConfig(worldDir: string): IncidentConfig {
 }
 
 /**
- * 世界包变量体系文件原始内容（tags.json / vars-template.json / vars-tags.json 缺文件即拒装，
+ * 世界包变量体系文件原始内容（vars-template.json / vars-tags.json 缺文件即拒装，
  * incident.json 先例；effects.json 与 abilities.json 可选，缺文件 = 空注册表）——原始形状
  * 进 sys 文件，严格解析统一在 parseSys。
  */
@@ -121,7 +121,6 @@ function loadVarsPackFiles(worldDir: string): SysStructs {
     return JSON.parse(readText(file));
   };
   return {
-    tagRegistry: read("tags.json"),
     varsTemplate: read("vars-template.json"),
     varsTags: read("vars-tags.json") as { world: unknown; character: unknown },
     effectsRegistry: readEffectsFile(worldDir) ?? { patterns: {} },
@@ -206,7 +205,7 @@ function withDefaultWorldSystem(raw: Record<string, unknown>): Record<string, un
 /**
  * 世界包占位符目录（prompts/placeholders.json）：缺文件/校验失败即拒装
  * （loadVarsPackFiles 先例）；zod 形状 + 分支记号集规范化在 parsePlaceholders，
- * 语义机检（vars 路径/置后同轴/分支记号）在装配点经 validatePlaceholders 对档内模板与注册表。
+ * 语义机检（vars 路径/置后同轴/分支记号）在装配点经 validatePlaceholders 对档内模板。
  */
 export function loadPackPlaceholders(worldDir: string): PlaceholderCatalog {
   const file = path.join(packPromptsDir(worldDir), "placeholders.json");
@@ -397,7 +396,7 @@ export function createGameSession(
     archive = new ArchiveStore(save.archive);
     // 续档：提示词模板与占位符目录从档内副本恢复（不再读世界包）+ 语义机检（同新档口径）
     promptsStore = new PromptsStore(save.prompts);
-    validatePlaceholders(promptsStore.placeholders(), { template: parsedSys.template, registry: parsedSys.tagRegistry });
+    validatePlaceholders(promptsStore.placeholders(), { template: parsedSys.template });
   } else {
     // 新档：内存组装初始状态（首次写盘 = GameSession 构造尾的 init 提交 → Generation 1）
     repo.assertNoLegacyFlat();
@@ -430,7 +429,7 @@ export function createGameSession(
     loreStore = LoreStore.initFrom(worldLoreBooks);
     archive = new ArchiveStore();
     // 新档：世界包矩阵全量模板 + 占位符目录（缺文件/校验失败即拒装）拷入档内副本，随 init 提交落 Generation 1
-    validatePlaceholders(packPlaceholders, { template: parsedSys.template, registry: parsedSys.tagRegistry });
+    validatePlaceholders(packPlaceholders, { template: parsedSys.template });
     promptsStore = PromptsStore.initFrom(packTemplates, packPlaceholders);
   }
   // 从动级联接线（新档/续档同一出口）：setVars / setClock 两条程序写入口写后自动

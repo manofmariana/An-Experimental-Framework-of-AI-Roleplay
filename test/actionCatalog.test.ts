@@ -9,7 +9,6 @@ import { LoreStore } from "../src/truth/loreStore.js";
 import type { TruthStores } from "../src/truth/stores.js";
 import { SysStore } from "../src/truth/sysStore.js";
 import { WorldStore } from "../src/truth/worldStore.js";
-import { parseTagRegistry } from "../src/tags/registry.js";
 import { defaultWorldTimeInstance } from "../src/vars/systemWorld.js";
 import {
   ACTION_VARS_TEMPLATE_RAW,
@@ -18,21 +17,16 @@ import {
   buildManifest,
   buildPromptsStore,
   buildSysFile,
-  buildTagRegistryRaw,
   buildVarsTemplate,
   buildWorldActionsTree,
 } from "./builders/index.js";
 
 // ---------------------------------------------------------------------------
 // world.actions 动作定义目录（unit 零 IO）：结构化数组读取 / 严格八键 /
-// id 与 name 唯一 / group ↔ target 同元素一致 / 按角色 TAG 与 condition 的可见性求值。
+// id 与 name 唯一 / group ↔ target 同元素一致 / 按角色 TAG 的可见性求值。
 // ---------------------------------------------------------------------------
 
 const TEMPLATE = buildActionVarsTemplate();
-const REGISTRY = parseTagRegistry({
-  ...buildTagRegistryRaw(),
-  老练: { name: "老练", condition: { path: "attachtags", op: "contains", value: "vip" } },
-});
 
 interface EntrySpec {
   id: string;
@@ -65,7 +59,7 @@ function worldOf(entries: EntrySpec[], extras: Record<string, unknown> = {}): Re
 function makeTruth(entries: EntrySpec[], chars: Parameters<typeof buildManifest>[0][]): TruthStores {
   const template = ACTION_VARS_TEMPLATE_RAW;
   const world = new WorldStore({ ...worldOf(entries), time: defaultWorldTimeInstance() });
-  const sys = new SysStore(buildSysFile({ varsTemplate: template, tagRegistry: REGISTRY }));
+  const sys = new SysStore(buildSysFile({ varsTemplate: template }));
   const characters = CharactersStore.fromManifests(chars.map(buildManifest), 0, buildActionVarsTemplate().characterVars);
   return {
     world,
@@ -189,63 +183,15 @@ describe("isActionVisibleTo（id 末端 TAG × 角色读者）", () => {
   it("无 TAG 恒可见", () => {
     const truth = makeTruth([{ id: "attack" }], chars);
     const entry = readActionCatalog(truth.world.world, TEMPLATE).entries.get("attack")!;
-    assert.equal(isActionVisibleTo(truth, "C0", entry, REGISTRY), true);
-    assert.equal(isActionVisibleTo(truth, "C1001", entry, REGISTRY), true);
+    assert.equal(isActionVisibleTo(truth, "C0", entry), true);
+    assert.equal(isActionVisibleTo(truth, "C1001", entry), true);
   });
 
-  it("id 末端挂普通 TAG：读者 tags 池持有才可见", () => {
+  it("id 末端挂自由 TAG：读者 tags 池持有才可见（无需预登记）", () => {
     const truth = makeTruth([{ id: "vipAction", tags: [{ name: "vip", level: 1 }] }], chars);
     const entry = readActionCatalog(truth.world.world, TEMPLATE).entries.get("vipAction")!;
-    assert.equal(isActionVisibleTo(truth, "C0", entry, REGISTRY), true);
-    assert.equal(isActionVisibleTo(truth, "C1001", entry, REGISTRY), false);
-  });
-
-  it("id 末端挂 condition TAG：按该角色变量树求真（true 可见 / false 不可见）", () => {
-    const truth = makeTruth([{ id: "special", tags: [{ name: "老练", level: 1 }] }], chars);
-    const entry = readActionCatalog(truth.world.world, TEMPLATE).entries.get("special")!;
-    assert.equal(isActionVisibleTo(truth, "C0", entry, REGISTRY), true, "attachtags 含 vip → condition 成立");
-    assert.equal(isActionVisibleTo(truth, "C1001", entry, REGISTRY), false, "condition 不成立 → 不可见");
-  });
-
-  it("condition 可绑系统字段与只读 time（与从动公式同一投影作用域）", () => {
-    const registry = parseTagRegistry({
-      ...buildTagRegistryRaw(),
-      此地: { name: "此地", condition: { path: "location.name", op: "eq", value: "loc_A" } },
-      高阶: { name: "高阶", condition: { path: "level.current", op: "ge", value: 3 } },
-      昼: { name: "昼", condition: { path: "time.clock", op: "ge", value: 360 } },
-    });
-    const truth = makeTruth(
-      [
-        { id: "here", tags: [{ name: "此地", level: 1 }] },
-        { id: "elite", tags: [{ name: "高阶", level: 1 }] },
-        { id: "day", tags: [{ name: "昼", level: 1 }] },
-      ],
-      [
-        {
-          id: "C0",
-          name: "玩家",
-          isPlayer: true,
-          location: { name: "loc_A", level: 1 },
-          level: { current: 1, upgraded: 1 },
-        },
-        {
-          id: "C1001",
-          name: "甲",
-          location: { name: "loc_B", level: 1 },
-          level: { current: 3, upgraded: 3 },
-        },
-      ],
-    );
-    const catalog = readActionCatalog(truth.world.world, TEMPLATE);
-    const visible = (cid: string, id: string): boolean =>
-      isActionVisibleTo(truth, cid, catalog.entries.get(id)!, registry);
-    assert.equal(visible("C0", "here"), true, "location.name 命中 → condition 成立");
-    assert.equal(visible("C1001", "here"), false, "location.name 不命中 → 不可见（旧实现恒 undefined = fail-closed 误判）");
-    assert.equal(visible("C1001", "elite"), true, "level.current 3 ≥ 3");
-    assert.equal(visible("C0", "elite"), false, "level.current 1 < 3");
-    assert.equal(visible("C0", "day"), false, "只读 time.clock = 0 < 360");
-    truth.world.setClock(600); // 10:00
-    assert.equal(visible("C0", "day"), true, "time.clock = 600 ≥ 360（只读 time 求值作用域）");
+    assert.equal(isActionVisibleTo(truth, "C0", entry), true);
+    assert.equal(isActionVisibleTo(truth, "C1001", entry), false);
   });
 
   it("叙事全知权重覆盖对应等级组（权重 6 读者可见六级挂载）", () => {
@@ -257,7 +203,7 @@ describe("isActionVisibleTo（id 末端 TAG × 角色读者）", () => {
       ],
     );
     const entry = readActionCatalog(truth.world.world, TEMPLATE).entries.get("hidden")!;
-    assert.equal(isActionVisibleTo(truth, "C0", entry, REGISTRY), true);
-    assert.equal(isActionVisibleTo(truth, "C1001", entry, REGISTRY), false);
+    assert.equal(isActionVisibleTo(truth, "C0", entry), true);
+    assert.equal(isActionVisibleTo(truth, "C1001", entry), false);
   });
 });

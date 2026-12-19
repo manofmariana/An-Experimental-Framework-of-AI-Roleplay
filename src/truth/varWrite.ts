@@ -22,7 +22,7 @@ import { applyTagDelta } from "../tags/evaluate.js";
 import {
   FORCE_OMNISCIENT_TAG,
   SYSTEM_OMNISCIENT_TAG,
-  type TagCategory,
+  TAG_CATEGORIES,
 } from "../tags/registry.js";
 import { DEFAULT_TIME_UNITS, type StateDelta } from "../types.js";
 import { assertValidActiveWhen } from "../vars/activeWhen.js";
@@ -98,13 +98,11 @@ export interface VarWriteRequest {
   value: unknown;
 }
 
-/** deltas 应用所需依赖：档内模板 + TAG 写值名称校验上下文（注册名集合 + 开放类别声明）+ 能力注册表 + 进度配置。 */
+/** deltas 应用所需依赖：档内模板 + 可选现存角色 CID 集（未知 CID 防手误校验）+ 能力注册表 + 进度配置。 */
 export interface VarWriteDeps {
   template: VarsTemplate;
-  /** 档内注册表条目名集合。 */
-  registeredNames: ReadonlySet<string>;
-  /** 开放类别声明：键 = 注册表已声明该类别；cid 的值 = 现存角色 CID 集合（channel/location 已声明即放行）。 */
-  categories: Partial<Record<TagCategory, ReadonlySet<string>>>;
+  /** 现存角色 CID 集合（省略则跳过 CID 存在性防手误校验；自由 TAG 名恒合法）。 */
+  cidInstances?: ReadonlySet<string> | undefined;
   /** 能力注册表（ability_list 写值校验/清洗；缺省 = 不做能力名校验）。 */
   abilitiesRegistry?: AbilitiesRegistry | undefined;
   /** 档内进度配置（level.current 写入的事件式发点；无配置 = null）。 */
@@ -123,20 +121,13 @@ export interface VarWriteDeps {
 }
 
 /**
- * 从 sys 根解析产物构建写值依赖：registeredNames = 注册表条目名；categories = 注册表
- * 声明的开放类别（cid 类别的实例集 = cidInstances，调用方注入当前角色表键集；缺省 =
- * 空集，即 cid 实例名一律不放行）；progression = 档内进度配置。
+ * 从 sys 根解析产物构建写值依赖：透传现存角色 CID 集供未知 CID 防手误校验；
+ * 开放类别固定为 TAG_CATEGORIES；progression = 档内进度配置。
  */
 export function varWriteDepsOf(sys: ParsedSys, cidInstances?: ReadonlySet<string>): VarWriteDeps {
-  const categories: Partial<Record<TagCategory, ReadonlySet<string>>> = {};
-  for (const entry of Object.values(sys.tagRegistry)) {
-    if (entry.category === undefined) continue;
-    categories[entry.category] = entry.category === "cid" ? (cidInstances ?? new Set<string>()) : new Set<string>();
-  }
   return {
     template: sys.template,
-    registeredNames: new Set(Object.keys(sys.tagRegistry)),
-    categories,
+    ...(cidInstances !== undefined ? { cidInstances } : {}),
     abilitiesRegistry: sys.abilitiesRegistry,
     progression: sys.progression,
     varsTags: sys.varsTags,
@@ -348,7 +339,7 @@ function isObjectTagPoolWrite(decl: DeclNode, atPath: string): boolean {
 
 /**
  * 对象侧 TAG 纯名集合清洗：任何通道拒绝系统全知（含兼容别名）；generic 通道静默吞掉
- * 未注册野 TAG（不报错、不污染实例），其余通道严格报错。
+ * 非法 TAG 名（空串或未知角色 CID 形态），其余通道严格报错。
  */
 function sanitizeObjectTagNames(
   value: unknown,
@@ -368,7 +359,13 @@ function sanitizeObjectTagNames(
   if (deps === undefined) return names;
   if (channel !== "generic") {
     for (const name of names) {
-      if (!isTagNameLegal(name, deps)) throw new Error(`TAG 名集合写值含未注册 TAG 名 "${name}"（${atPath}）`);
+      if (!isTagNameLegal(name, deps)) {
+        throw new Error(
+          name.length === 0
+            ? `TAG 名集合写值含空 TAG 名（${atPath}）`
+            : `TAG 名集合写值含未知角色 CID TAG "${name}"（${atPath}）`,
+        );
+      }
     }
     return names;
   }
@@ -666,10 +663,8 @@ function mountKeyOf(mount: TagMount): string {
   return `${mount.name}\u0000${mount.level}`;
 }
 
-/** 开放类别名集合（vars-tags 的 category 条目合法性基准）。 */
-function categorySetOf(deps: VarWriteDeps | undefined): Set<string> {
-  return new Set(deps === undefined ? [] : Object.keys(deps.categories));
-}
+/** 开放类别名集合（vars-tags 的 category 条目合法性基准，固定为 TAG_CATEGORIES）。 */
+const FIXED_TAG_CATEGORIES: ReadonlySet<string> = new Set<string>(TAG_CATEGORIES);
 
 /** 正向/负向操作数解析：单条挂载或挂载数组（等级 1-19 严格，任何通道拒 20 级）。 */
 function parseMetaOperand(value: unknown, what: string): TagMount[] {
@@ -680,7 +675,7 @@ function parseMetaOperand(value: unknown, what: string): TagMount[] {
 
 /**
  * 挂载表清洗：
- * - 名称合法性——generic 通道静默吞掉未注册野 TAG（不报错、不污染实例），
+ * - 名称合法性——generic 通道静默吞掉非法 TAG（空串或未知角色 CID 形态，不报错、不污染实例），
  *   admin/program 通道严格报错；
  * - 冗余——generic 通道写正向附加时，凡已被模板附加或上级容器等价覆盖（同 name + level）
  *   的条目静默吞掉（负向移除不参与该判定）。
@@ -701,7 +696,11 @@ function sanitizeMounts(
     } else {
       for (const mount of out) {
         if (!isTagNameLegal(mount.name, deps)) {
-          throw new Error(`内容侧挂载写值含未注册 TAG 名 "${mount.name}"（${atPath}）`);
+          throw new Error(
+            mount.name.length === 0
+              ? `内容侧挂载写值含空 TAG 名（${atPath}）`
+              : `内容侧挂载写值含未知角色 CID TAG "${mount.name}"（${atPath}）`,
+          );
         }
       }
     }
@@ -806,7 +805,7 @@ function writeWorldMeta(
   const layers =
     deps?.varsTags === undefined
       ? undefined
-      : resolveAttachLayers(deps.varsTags.world, deps.template.world, { categories: categorySetOf(deps) });
+      : resolveAttachLayers(deps.varsTags.world, deps.template.world, { categories: FIXED_TAG_CATEGORIES });
   const inherited =
     layers === undefined || deps === undefined
       ? []
@@ -853,7 +852,7 @@ function writeCharacterMeta(
     deps?.varsTags === undefined
       ? undefined
       : resolveAttachLayers(deps.varsTags.character, deps.template.character, {
-          categories: categorySetOf(deps),
+          categories: FIXED_TAG_CATEGORIES,
           ownerCid: cid,
         });
   const inherited =

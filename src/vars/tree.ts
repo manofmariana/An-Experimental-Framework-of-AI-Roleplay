@@ -40,7 +40,7 @@
  */
 import { z } from "zod";
 import { applyTagDelta, MAX_AUTHOR_TAG_LEVEL, MAX_TAG_LEVEL } from "../tags/evaluate.js";
-import { SYSTEM_OMNISCIENT_TAG, type TagCategory } from "../tags/registry.js";
+import { SYSTEM_OMNISCIENT_TAG } from "../tags/registry.js";
 import { assertValidActiveWhen, isNodeActive } from "./activeWhen.js";
 import { assertValidRefPath, resolveNodeOverlay } from "./refs.js";
 import { collectStatusHostDetags } from "./statusEffects.js";
@@ -160,40 +160,35 @@ function validateValue(value: unknown, valueType: ValueType, path: string): Term
 }
 
 /**
- * TAG 写值名称校验上下文（调用方注入，本模块不感知注册表）：
- * - registeredNames = 注册表条目名集合（省略 = 不做名称校验，只验形状）；
- * - categories = 开放类别声明：键存在 = 该类别已声明；cid 的值 = 现存角色 CID 集合
- *   （实例合法性程序判定）。
- * 名称合法 = ∈ registeredNames ∪（cid 已声明 ∧ ∈ 其 CID 集合）∪（channel/location
- * 已声明——实例集运行期派生（活跃频道号/当前地点名），不做写时校验，声明即放行）。
- * 例外：CID 形态名（C 开头 + 数字）是 cid 类别候选，未知 CID = 手误，始终拒绝
- * （防手误优先于 channel/location 放行）。
+ * TAG 写值名称校验上下文（调用方注入）：
+ * - 任何非空自由 TAG 名天然合法；
+ * - cidInstances = 现存角色 CID 集合（省略则跳过 CID 存在性校验，只验形状）。
+ * 唯一例外：CID 形态名（C 开头 + 数字）在提供 cidInstances 时必须命中该集合，
+ * 防止把不存在的 C999 手误写成 TAG。
  */
 export interface TagWriteScope {
-  registeredNames?: ReadonlySet<string>;
-  categories?: Partial<Record<TagCategory, ReadonlySet<string>>>;
+  cidInstances?: ReadonlySet<string> | undefined;
 }
 
 /** CID 形态名（与 truth/identity 的 @CID 占位同形；vars 层禁依赖 truth，本地持有）。 */
 const CID_SHAPE = /^C\d+$/;
 
-/** 名称合法性判定（scope 缺省/无注册名集合 = 恒合法，只验形状）。 */
+/** 名称合法性判定：自由 TAG 名恒合法；CID 形态名在提供 cidInstances 时必须命中现存角色集。 */
 export function isTagNameLegal(name: string, scope: TagWriteScope | undefined): boolean {
-  if (scope?.registeredNames === undefined) return true;
-  if (scope.registeredNames.has(name)) return true;
-  const cats = scope.categories;
-  if (cats === undefined) return false;
-  if (cats.cid !== undefined && cats.cid.has(name)) return true;
-  // channel/location 类别实例集运行期派生，不做写时校验：类别已声明即放行
-  // （CID 形态名除外——它是 cid 类别候选，未知 CID = 手误，拒绝）
-  if (!CID_SHAPE.test(name) && ("channel" in cats || "location" in cats)) return true;
-  return false;
+  if (name.length === 0) return false;
+  if (CID_SHAPE.test(name) && scope?.cidInstances !== undefined) {
+    return scope.cidInstances.has(name);
+  }
+  return true;
 }
 
 /** 名称校验：不合法即抛错（消息带调用点语义）。 */
 export function assertTagNameLegal(name: string, scope: TagWriteScope | undefined, what: string): void {
   if (isTagNameLegal(name, scope)) return;
-  throw new Error(`${what}含未注册 TAG 名 "${name}"`);
+  if (name.length === 0) {
+    throw new Error(`${what}含空 TAG 名`);
+  }
+  throw new Error(`${what}含未知角色 CID TAG "${name}"`);
 }
 
 /** tag_list / tag_content_list 写值校验：形状合法 + 提供名称上下文时每条 name 必须命中。 */

@@ -8,7 +8,7 @@
  * - 无活跃会话（错误码 NO_ACTIVE_SESSION）→ 包基线模式：GET /api/worlds 取包列表，
  *   顶栏左侧世界包选择器 + 徽章「包基线 · 新会话生效」；每次选包重新捕获不可变
  *   createResourceContext({ worldSetId }) 并全链路经 ctx.promptsUrl() / ctx.promptUrl(id) /
- *   ctx.placeholdersUrl() / ctx.worldFileUrl("tags"|"vars-template") 读写，带 epoch 守卫
+ *   ctx.placeholdersUrl() / ctx.worldFileUrl("vars-template"|"vars-tags") 读写，带 epoch 守卫
  *   丢弃晚到结果。
  *
  * 左栏 = 服务端 matrix（对象 → 功能名列表，只读）驱动的对象×功能导航树（每组附带模块数
@@ -28,6 +28,7 @@ import { api, el, setTopbarSlot } from "../app.js";
 import { createResourceContext, loadSelectedWorldSet, saveSelectedWorldSet } from "../resource-context.js";
 import { createBadge, createButton, createSelect, createSplitter } from "../ui/index.js";
 import { createPlaceholderEditor } from "../views/placeholder-editor.js";
+import { collectTagNameCandidates } from "../views/vars-tags-model.js";
 
 const OBJECT_LABELS = { character: "角色", secondary: "次级单位", skill: "通用生成", gm: "GM", prose: "正文" };
 const FUNCTION_LABELS = {
@@ -134,8 +135,8 @@ export async function renderPrompts(root) {
     let nextVarsTemplate = null;
     let nextLoreBooks = [];
     if (nextCtx === null) {
-      // 档内：当前活跃会话 sys 根（注册表 + 变量模板）+ lores 书本列表
-      nextTagNames = Object.keys(sysData?.tagRegistry ?? {});
+      // 档内：当前活跃会话 sys 根（变量模板 + TAG 附加）+ 框架内置系统 TAG + lores 书本列表
+      nextTagNames = collectTagNameCandidates(framework, sysData?.varsTags);
       nextVarsTemplate = sysData?.varsTemplate ?? null;
       try {
         const loreData = await api("/api/session/state/lore");
@@ -145,17 +146,17 @@ export async function renderPrompts(root) {
       }
     } else {
       try {
-        const [tagsData, templateData, loreData] = await Promise.all([
-          api(nextCtx.worldFileUrl("tags")),
+        const [templateData, varsTagsData, loreData] = await Promise.all([
           api(nextCtx.worldFileUrl("vars-template")),
+          api(nextCtx.worldFileUrl("vars-tags")).catch(() => null),
           api(nextCtx.worldLorebooksUrl()).catch(() => null),
         ]);
-        nextTagNames = Object.keys(tagsData ?? {});
+        nextTagNames = collectTagNameCandidates(framework, varsTagsData);
         nextVarsTemplate = templateData ?? null;
         nextLoreBooks = Array.isArray(loreData?.books) ? loreData.books : [];
       } catch {
-        // 包损坏或缺文件：无候选 / 仅系统声明分支，不阻塞编辑
-        nextTagNames = [];
+        // 包损坏或缺文件：仅给框架内置系统 TAG 建议 / 仅系统声明分支，不阻塞编辑
+        nextTagNames = collectTagNameCandidates(framework, null);
         nextVarsTemplate = null;
         nextLoreBooks = [];
       }

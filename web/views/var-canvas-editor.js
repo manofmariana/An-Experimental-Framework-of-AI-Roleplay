@@ -249,7 +249,7 @@ function parseKeyList(text) {
  * @param {object} deps
  * @param {(tag: string, className?: string|null, text?: string) => any} deps.el DOM 构造器
  * @param {object} deps.model createVarCanvasModel 产物
- * @param {string[]} [deps.tagNames] 同包 tags.json 注册表条目名（TAG 名称 datalist，自由输入不受限）
+ * @param {string[]} [deps.tagNames] TAG 名称 datalist 建议（内置系统 TAG 与已有名称，自由输入不受限）
  * @param {string} [deps.modeHint] 顶栏模式简短提示
  * @param {() => any} [deps.onSave] 主保存入口（可返回结果对象：{ok, note, error, conflict, onReload}）
  * @param {() => void} [deps.onReload] 冲突/过期时重新加载入口

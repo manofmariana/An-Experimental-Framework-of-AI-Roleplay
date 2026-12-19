@@ -40,7 +40,6 @@ import {
   buildPromptsStore,
   buildSysFile,
   buildSysStructsRaw,
-  buildTagRegistryRaw,
   buildWorldTree,
 } from "./builders/index.js";
 import { SessionHarness } from "./harness/session.js";
@@ -92,11 +91,6 @@ function makeStatusTruth(clock = 0): TruthStores {
   const sysFile = buildSysFile(
     buildSysStructsRaw({
       varsTemplate: STATUS_TEMPLATE_RAW,
-      tagRegistry: {
-        ...buildTagRegistryRaw(),
-        角色感知: { name: "角色感知", description: "感知在场角色" },
-        fire_immune: { name: "fire_immune", description: "火焰免疫" },
-      },
     }),
   );
   const sys = new SysStore(sysFile);

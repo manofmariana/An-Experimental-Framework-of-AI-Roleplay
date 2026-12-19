@@ -111,7 +111,6 @@ function sortLoreEntries(entries: unknown[]): unknown[] {
 function sysMatchesPack(worldDir: string, sys: Record<string, unknown>): boolean {
   try {
     return (
-      sameJson(sys["tagRegistry"], readWorldVarsFile(worldDir, "tags")) &&
       sameJson(sys["varsTemplate"], readWorldVarsFile(worldDir, "vars-template")) &&
       sameJson(sys["varsTags"], readWorldVarsFile(worldDir, "vars-tags")) &&
       sameJson(sys["effectsRegistry"], readEffectsFile(worldDir) ?? { patterns: {} }) &&

@@ -36,7 +36,6 @@
  * 归一化类别记号即类别名本身）。加载时机检（装配/续档）与包基线校验同一函数双口径。
  */
 import { z } from "zod";
-import type { TagRegistry } from "../tags/registry.js";
 import { isValidLorebookId } from "../types.js";
 import {
   isIndexSegment,
@@ -491,8 +490,6 @@ function checkChainCompat(chains: readonly RoutingChain[], at: string): void {
 export interface ValidatePlaceholdersDeps {
   /** 档内变量模板（world/characters 根路径解析基准） */
   template: VarsTemplate;
-  /** 档内 TAG 注册表（分支记号合法性基准；全知/强制全知/开放类别 = 同名 system 条目） */
-  registry: TagRegistry;
 }
 
 /** 校验 sortBy 规格：路径到末端、非 .tags、至少含一个 [*] 轴、多键共享轴序列、与目标路由链兼容。 */
@@ -542,7 +539,7 @@ function validateSortSpec(
  * ③ 条目内多路径路由链兼容性（最前差异点规则）；
  * ④ traversal × sortBy 归属与组装源限制；
  * ⑤ sortBy 排序键路由链校验与兼容性（per-placeholder 无 sortBy 时要求全部条目段首位轴一致）；
- * ⑥ branches 记号合法性（注册表条目名——全知/强制全知/开放类别为同名 system 条目）。
+ * ⑥ branches 记号合法性（非空字符串，自由 TAG 名无需预登记）。
  */
 export function validatePlaceholders(catalog: PlaceholderCatalog, deps: ValidatePlaceholdersDeps): void {
   for (const [name, entry] of Object.entries(catalog)) {
@@ -619,12 +616,12 @@ export function validatePlaceholders(catalog: PlaceholderCatalog, deps: Validate
         firstAxes.push(firstAxisId(parsed));
       }
 
-      // branches 记号合法性（两側；加载期已规范化排序）
+      // branches 记号合法性（两侧；加载期已规范化排序，只要求非空字符串）
       for (const side of [segment.pass, segment.fail] as const) {
         for (const branch of side?.branches ?? []) {
           for (const token of branch.tokens) {
-            if (deps.registry[token] === undefined) {
-              throw new Error(`${at}分支键含未登记记号 "${token}"（须为 TAG 注册表条目名）`);
+            if (token.length === 0) {
+              throw new Error(`${at}分支键含空记号`);
             }
           }
         }

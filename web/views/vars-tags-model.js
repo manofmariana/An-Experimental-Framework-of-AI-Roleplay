@@ -6,7 +6,7 @@
  * 末端（[*] 占位）；另可在数组/映射节点下以 element.children 对元素子字段细粒度挂载，
  * 路径形如 items[*].name / equipments.head[*].lore_note），每个节点成对携带正向附加
  * tags 与负向移除 detags（{name, level} | {category, level}，level 1-19 整数；名称下拉
- * 自同包 tags.json 注册表，自由输入不受限——与实例 tags 编辑同一口径）。根声明 = 服务端
+ * 给出内置系统 TAG 与已有名称建议，自由输入不受限——与实例 tags 编辑同一口径）。根声明 = 服务端
  * 框架声明（GET /api/framework：代码持有的框架字段，含数组内联元素结构）与作者模板
  * （vars-template）深合并；框架节点同样可挂附加条目——与服务端 parseVarsTags 按并入后
  * 根校验的口径一致。系统沿途容器/数组下的作者分叉（如 location.region、
@@ -456,4 +456,44 @@ export function createVarsTagsModel({ template, varsTags, framework }) {
     }
     node[prop] = list;
   }
+}
+
+/**
+ * 收集编辑器 TAG 名称 datalist 建议候选（纯 UI 提示，自由输入不受限）：
+ * framework.systemTags 内置系统 TAG + varsTags 中已出现过的条目名（去重保序）。
+ */
+export function collectTagNameCandidates(framework, varsTags) {
+  const out = [];
+  const seen = new Set();
+  const add = (name) => {
+    if (typeof name !== "string" || name.length === 0 || seen.has(name)) return;
+    seen.add(name);
+    out.push(name);
+  };
+  if (framework !== null && typeof framework === "object" && Array.isArray(framework.systemTags)) {
+    for (const name of framework.systemTags) add(name);
+  }
+  const walk = (node) => {
+    if (node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    for (const listKey of ["tags", "detags"]) {
+      const list = node[listKey];
+      if (!Array.isArray(list)) continue;
+      for (const entry of list) {
+        if (entry !== null && typeof entry === "object" && typeof entry.name === "string") {
+          add(entry.name);
+        }
+      }
+    }
+    if (node.children !== null && typeof node.children === "object") walk(node.children);
+    if (node.element !== null && typeof node.element === "object") walk(node.element);
+  };
+  if (varsTags !== null && typeof varsTags === "object") {
+    walk(varsTags.world);
+    walk(varsTags.character);
+  }
+  return out;
 }

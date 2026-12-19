@@ -19,7 +19,7 @@
  * 本模块只读真相（纯内存），不做 IO；执行期二次校验由动作结算层调用。
  */
 import { applyTagDelta, evaluateTagFilter, type ReaderScope } from "../tags/evaluate.js";
-import type { TagRegistry } from "../tags/registry.js";
+import { TAG_CATEGORIES } from "../tags/registry.js";
 import {
   evaluateChannelGates,
   hasAllAbilities,
@@ -106,17 +106,15 @@ export function readActionCatalog(world: Record<string, unknown>, template: Vars
 /**
  * 角色读者 TAG 求值上下文（与投影层同口径）：
  * 有效 TAG 集 = 对象侧 has_tag 池 ∪ 持频道者的 channel_methods 临时挂载（A/V 纯名；
- * 无频道 = 无）；叙事全知权重 = omniscience 系统字段；开放类别实例集 = cid/channel/location；
- * condition 按投影实例求真（与从动公式同源：系统字段 + 只读 time；fail-closed）。
+ * 无频道 = 无）；叙事全知权重 = omniscience 系统字段；开放类别实例集 = cid/channel/location。
  */
-export function actionReaderScope(truth: TruthStores, cid: string, parsed = parseSys(truth.sys.saveData())): ReaderScope {
+export function actionReaderScope(truth: TruthStores, cid: string): ReaderScope {
   const state = truth.characters.get(cid);
   const all = Object.values(truth.characters.all());
   const tags = new Set(truth.characters.tagNames(cid));
   if (state.channel !== null) {
     for (const method of state.channel_methods) tags.add(method);
   }
-  const evalScope = characterEvalScope(truth.characters.tree(cid), truth.world.world);
   return {
     tags,
     omniscienceWeight: state.omniscience,
@@ -124,13 +122,6 @@ export function actionReaderScope(truth: TruthStores, cid: string, parsed = pars
       cid: new Set(Object.keys(truth.characters.all())),
       channel: new Set(all.flatMap((item) => (item.channel === null ? [] : [String(item.channel)]))),
       location: new Set(all.map((item) => item.location.name)),
-    },
-    varReader: (path: string): unknown => {
-      try {
-        return readTerminal(evalScope, parsed.template.character, path);
-      } catch {
-        return undefined;
-      }
     },
   };
 }
@@ -211,13 +202,12 @@ export function readActionScope(
   const abilityAllows = (entry: ActionCatalogEntry): boolean =>
     !(enabled || entry.requiredAbilities.length > 0) || hasAllAbilities(held, entry.requiredAbilities);
 
-  const readerScope = actionReaderScope(truth, cid, parsed);
-  const registry = parsed.tagRegistry;
+  const readerScope = actionReaderScope(truth, cid);
   const visiblePublic = publicSet.entries.filter(
     (entry) =>
       isActionActiveFor(truth, cid, entry.activeWhen, publicSet.raw[entry.id]) &&
       abilityAllows(entry) &&
-      evaluateTagFilter({ content: null, tags: entry.tags }, readerScope, registry).status === "pass",
+      evaluateTagFilter({ content: null, tags: entry.tags }, readerScope).status === "pass",
   );
   const visiblePrivate = privateSet.entries.filter(
     (entry) =>
@@ -254,10 +244,9 @@ export function isActionVisibleTo(
   truth: TruthStores,
   cid: string,
   entry: ActionCatalogEntry,
-  registry: TagRegistry,
 ): boolean {
   const scope = actionReaderScope(truth, cid);
-  return evaluateTagFilter({ content: null, tags: entry.tags }, scope, registry).status === "pass";
+  return evaluateTagFilter({ content: null, tags: entry.tags }, scope).status === "pass";
 }
 
 // ---------------------------------------------------------------------------
@@ -341,12 +330,8 @@ export function resolveActionSelectorCandidates(
   if (action.selectors.length === 0) return result;
   const actorRoot = characterEvalScope(truth.characters.tree(cid), truth.world.world);
   const worldRoot = truth.world.world;
-  const readerScope = actionReaderScope(truth, cid, parsed);
-  const categories = new Set(
-    Object.values(parsed.tagRegistry).flatMap((entry) =>
-      entry.category !== undefined ? [entry.category] : [],
-    ),
-  );
+  const readerScope = actionReaderScope(truth, cid);
+  const categories = new Set<string>(TAG_CATEGORIES);
   const worldLayers =
     action.selectors.some((selector) => selector.sourceRoot === "world")
       ? resolveAttachLayers(parsed.varsTags.world, parsed.template.world, { categories })
@@ -407,7 +392,7 @@ export function resolveActionSelectorCandidates(
             collectMountList((idNode as Record<string, unknown>)["detags"]),
           );
         }
-        if (evaluateTagFilter({ content: null, tags: mounts }, readerScope, parsed.tagRegistry).status !== "pass") {
+        if (evaluateTagFilter({ content: null, tags: mounts }, readerScope).status !== "pass") {
           return;
         }
       }

@@ -21,7 +21,7 @@
  *
  * createVarsTagsEditor：渲染 vars-tags-model 视图模型——声明树每个节点（含根节点
  * 自身）挂附加条目 chip（名称/类别 + 等级小字 + ×），行尾小型添加（下拉选「名称」
- * （datalist 来自同包 tags.json 注册表，允许自由输入）或「cid 类别」（按属主分发）
+ * （datalist 给出内置系统 TAG 与已有名称建议，允许自由输入）或「cid 类别」（按属主分发）
  * + level 1-19）；结构化数组节点整型挂载（{tags, array} 形式，扇出到元素结构全部
  * 末端），存在 children 旧形态时只读提示（不在本编辑器管理面）。
  *
@@ -1107,7 +1107,7 @@ export function createVarDeclEditor({ el, model }) {
  * @param {object} deps
  * @param {(tag: string, className?: string|null, text?: string) => any} deps.el DOM 构造器
  * @param {object} deps.model createVarsTagsModel 产物
- * @param {string[]} deps.tagNames 同包 tags.json 注册表条目名（datalist 下拉；自由输入不受限）
+ * @param {string[]} deps.tagNames TAG 名称 datalist 建议（内置系统 TAG 与已有名称；自由输入不受限）
  * @returns {{root: any}} 挂载 root；保存载荷经 model.getPayload() 取
  */
 export function createVarsTagsEditor({ el, model, tagNames }) {

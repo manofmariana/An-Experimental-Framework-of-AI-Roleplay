@@ -87,7 +87,7 @@ function standardTemplate(): VarsTemplate {
 }
 
 function depsOf(template: VarsTemplate): VarWriteDeps {
-  return { template, registeredNames: new Set<string>(), categories: {}, progression: null };
+  return { template, progression: null };
 }
 
 interface TestStores {

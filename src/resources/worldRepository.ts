@@ -2,7 +2,7 @@
  * 世界设定集仓储。
  *
  * data/assets/{setId}/ 世界包：lores/{bookId}.json 多世界书（向后兼容旧单文件 lores.json）、
- * 突发公式配置（incident.json）、变量体系文件（tags.json 注册表只读 + vars-template.json / vars-tags.json 可写，
+ * 突发公式配置（incident.json）、变量体系文件（vars-template.json / vars-tags.json 可写，
  * 缺文件读 → null 由路由层给缺省空结构）、数值规则注册表（effects.json，可选，缺文件 =
  * 空注册表）、能力注册表（abilities.json，可选，缺文件 = 空注册表）、触发器定义
  * （triggers.json，可选，缺文件 = 仅内置只读核心触发器）、角色 manifest
@@ -262,13 +262,12 @@ export function renameLorebook(worldDir: string, fromId: string, toId: string): 
 }
 
 // ---------------------------------------------------------------------------
-// 变量体系文件（tags.json 注册表只读；vars-template.json / vars-tags.json 可写）
+// 变量体系文件（vars-template.json / vars-tags.json 可写）
 // ---------------------------------------------------------------------------
 
 export const WORLD_VARS_FILES = {
   "vars-template": "vars-template.json",
   "vars-tags": "vars-tags.json",
-  tags: "tags.json",
 } as const;
 export type WorldVarsFileName = keyof typeof WORLD_VARS_FILES;
 

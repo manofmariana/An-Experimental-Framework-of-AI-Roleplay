@@ -35,7 +35,6 @@ import {
   writePromptFile,
   writePlaceholdersFile,
 } from "../../../resources/worldRepository.js";
-import { parseTagRegistry } from "../../../tags/registry.js";
 import {
   isPromptTemplateId,
   PROMPT_MATRIX_VIEW,
@@ -94,16 +93,14 @@ function readPackPlaceholders(promptsDir: string): PlaceholderCatalog {
   return parsePlaceholders(JSON.parse(readPlaceholdersFile(promptsDir)));
 }
 
-/** 包基线机检上下文：该包 tags.json 注册表 + vars-template.json 模板（缺文件 = 包损坏，同装配拒装口径）。 */
+/** 包基线机检上下文：该包 vars-template.json 模板（缺文件 = 包损坏，同装配拒装口径）。 */
 function packValidationDeps(worldDir: string): ValidatePlaceholdersDeps {
-  const tagsRaw = readWorldVarsFile(worldDir, "tags");
   const templateRaw = readWorldVarsFile(worldDir, "vars-template");
-  if (tagsRaw === null || templateRaw === null) {
-    throw new Error(`世界设定集缺少变量体系文件（tags.json / vars-template.json）: ${worldDir}`);
+  if (templateRaw === null) {
+    throw new Error(`世界设定集缺少变量体系文件（vars-template.json）: ${worldDir}`);
   }
   return {
     template: parseVarsTemplate(templateRaw, parseEffectsRegistryOrEmpty(readEffectsFile(worldDir))),
-    registry: parseTagRegistry(tagsRaw),
   };
 }
 
@@ -152,11 +149,11 @@ export function promptRoutes(deps: ApiDeps): Route[] {
         const body = parseJsonBody(await readBody(req));
         const catalog = validate(() => parsePlaceholders(body));
         if (deps.coordinator.activePrompts() !== null) {
-          // 档内模式：机检上下文 = 档内 sys 根（模板 + 注册表）
+          // 档内模式：机检上下文 = 档内 sys 根模板
           const sysData = deps.coordinator.activeSys();
           if (sysData === null) throw new ApiError(500, "INTERNAL_ERROR", "会话状态不可用");
           const sys = parseSys(sysData);
-          validate(() => validatePlaceholders(catalog, { template: sys.template, registry: sys.tagRegistry }));
+          validate(() => validatePlaceholders(catalog, { template: sys.template }));
           // 走直编命令（串行队列 + CommitExecutor；域校验失败 → 400）
           try {
             await deps.coordinator.applyDirectEdit({ placeholders: catalog });

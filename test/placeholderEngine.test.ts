@@ -8,9 +8,7 @@ import {
   type PlaceholderSegment,
 } from "../src/compile/placeholders.js";
 import { renderPrompt, type RenderHost, type SourceEntry, type VarsView } from "../src/compile/render.js";
-import { parseTagRegistry, type TagRegistry } from "../src/tags/registry.js";
 import { parseVarsTemplate, type VarsTemplate } from "../src/vars/template.js";
-import { buildTagRegistryRaw } from "./builders/index.js";
 
 // ---------------------------------------------------------------------------
 // 声明式占位符引擎契约测试（unit：零 IO，模板/实例/注册表全内存构造）：
@@ -30,11 +28,6 @@ const TEMPLATE: VarsTemplate = parseVarsTemplate({
       items: { array: { children: { name: "string", secret: "string" } } },
     },
   },
-});
-
-const REGISTRY: TagRegistry = parseTagRegistry({
-  ...buildTagRegistryRaw(),
-  秘密: { name: "秘密", description: "测试秘密 TAG" },
 });
 
 /** 测试实例：C1 两件装备（其一 secret 挂「秘密」），C2 一件装备且无 note 实例。 */
@@ -85,7 +78,7 @@ function makeHost(options?: {
       characters: CHARS,
       events: options?.events ?? [],
       lores: options?.lores ?? {},
-      filter: { scope, registry: REGISTRY },
+      filter: { scope },
     }),
     renderIdentity: (text) => options?.onIdentity?.(text) ?? text,
   };
@@ -107,7 +100,7 @@ function render(catalog: PlaceholderCatalog, host: RenderHost): string {
 }
 
 function check(catalog: PlaceholderCatalog): void {
-  validatePlaceholders(catalog, { template: TEMPLATE, registry: REGISTRY });
+  validatePlaceholders(catalog, { template: TEMPLATE });
 }
 
 // ---------------------------------------------------------------------------
@@ -260,7 +253,6 @@ describe("落盘根：TAG 过滤、pass/fail 侧与分支精确匹配", () => {
         lores: {},
         filter: {
           scope: { tags: new Set(["C1"]), omniscienceWeight: 0, categoryInstances: { cid: new Set(["C1"]) } },
-          registry: REGISTRY,
         },
       }),
       renderIdentity: (text) => text,
@@ -388,15 +380,32 @@ describe("编辑期机检（validatePlaceholders）", () => {
     assert.throws(() => check(catalogOf([entry("{vars.hp}")])), /根必须是|路由链/);
   });
 
-  it("branches 记号必须命中注册表条目名（含全知/强制全知/开放类别同名条目）", () => {
+  it("分支记号允许任意非空自由 TAG 名；空记号拒绝", () => {
+    check(
+      catalogOf([
+        { kind: "entry", pass: { template: "{characters[*].hp}", branches: [{ tokens: ["自由自定义"], template: "b" }] } } as PlaceholderSegment,
+      ]),
+    );
     assert.throws(
       () =>
         check(
           catalogOf([
-            { kind: "entry", pass: { template: "{characters[*].hp}", branches: [{ tokens: ["不存在"], template: "b" }] } } as PlaceholderSegment,
+            { kind: "entry", pass: { template: "{characters[*].hp}", branches: [{ tokens: [""], template: "b" }] } } as PlaceholderSegment,
           ]),
         ),
-      /未登记记号/,
+      /at least 1 character/,
+    );
+    assert.throws(
+      () =>
+        check({
+          p: {
+            description: "d",
+            segments: [
+              { kind: "entry", pass: { template: "{characters[*].hp}", branches: [{ tokens: [""], template: "b" }] } } as PlaceholderSegment,
+            ],
+          },
+        } as PlaceholderCatalog),
+      /空记号/,
     );
     check(
       catalogOf([
@@ -622,7 +631,7 @@ const MAP_HOST: RenderHost = {
     characters: MAP_CHARS,
     events: [],
     lores: {},
-    filter: { scope: { tags: new Set<string>(), omniscienceWeight: 0 }, registry: REGISTRY },
+    filter: { scope: { tags: new Set<string>(), omniscienceWeight: 0 } },
   }),
   renderIdentity: (text) => text,
 };
@@ -632,7 +641,7 @@ function mapCatalog(pass: string, extra?: Record<string, unknown>): PlaceholderC
 }
 
 function checkMap(catalog: PlaceholderCatalog): void {
-  validatePlaceholders(catalog, { template: MAP_TEMPLATE, registry: REGISTRY });
+  validatePlaceholders(catalog, { template: MAP_TEMPLATE });
 }
 
 // ---------------------------------------------------------------------------
@@ -704,14 +713,14 @@ function keyHost(readerTags: string[] = []): RenderHost {
       characters: KEY_CHARS,
       events: [],
       lores: {},
-      filter: { scope: { tags: new Set(readerTags), omniscienceWeight: 0 }, registry: REGISTRY },
+      filter: { scope: { tags: new Set(readerTags), omniscienceWeight: 0 } },
     }),
     renderIdentity: (text) => text,
   };
 }
 
 function checkKey(catalog: PlaceholderCatalog): void {
-  validatePlaceholders(catalog, { template: KEY_TEMPLATE, registry: REGISTRY });
+  validatePlaceholders(catalog, { template: KEY_TEMPLATE });
 }
 
 describe("键值映射 .key 选择子：取 [*] 遍历轴的动态键名", () => {
@@ -896,14 +905,14 @@ function sortHost(readerTags: string[] = []): RenderHost {
       characters: SORT_CHARS,
       events: [],
       lores: {},
-      filter: { scope: { tags: new Set(readerTags), omniscienceWeight: 0 }, registry: REGISTRY },
+      filter: { scope: { tags: new Set(readerTags), omniscienceWeight: 0 } },
     }),
     renderIdentity: (text) => text,
   };
 }
 
 function checkSort(catalog: PlaceholderCatalog): void {
-  validatePlaceholders(catalog, { template: SORT_TEMPLATE, registry: REGISTRY });
+  validatePlaceholders(catalog, { template: SORT_TEMPLATE });
 }
 
 describe("自下而上排序（sortBy）与 traversal 契约", () => {
@@ -1424,14 +1433,14 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
         characters: chars,
         events: [],
         lores: {},
-        filter: { scope, registry: REGISTRY },
+        filter: { scope },
       }),
       renderIdentity: (text) => text,
     };
   }
 
   function checkRef(catalog: PlaceholderCatalog): void {
-    validatePlaceholders(catalog, { template: REF_TEMPLATE, registry: REGISTRY });
+    validatePlaceholders(catalog, { template: REF_TEMPLATE });
   }
 
   it("ref 超链接渲染展开：支持 map 与 array[id=...] 寻址，expandRef: false 时不展开基底", () => {

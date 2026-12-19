@@ -2,9 +2,9 @@
  * world/worlds 域路由（世界设定集列表 + 世界三文件读写 + 变量体系文件读写）。
  * 文件 IO 在 resources/worldRepository；本层只做请求解析与校验收口。
  * PUT 生效规则：markStale 后下次 new_session 生效。
- * 变量体系端点：GET/PUT /api/world/vars-template、GET/PUT /api/world/vars-tags、
- * GET /api/world/tags（注册表只读）；缺文件 GET 回缺省空结构（EMPTY_VARS_TEMPLATE /
- * EMPTY_VARS_TAGS / 空注册表），PUT 创建。能力注册表端点：GET/PUT /api/world/abilities，
+ * 变量体系端点：GET/PUT /api/world/vars-template、GET/PUT /api/world/vars-tags；
+ * 缺文件 GET 回缺省空结构（EMPTY_VARS_TEMPLATE / EMPTY_VARS_TAGS），PUT 创建。
+ * 能力注册表端点：GET/PUT /api/world/abilities，
  * 缺文件 GET 回空注册表，PUT 过 parseAbilitiesRegistry（失败 400 零落盘）。PUT 校验失败 400 零落盘：
  * vars-template 过 parseVarsTemplate（编译上下文 = 同包 effects.json 的数值规则注册表，
  * 缺文件按空注册表）；vars-tags 过 parseVarsTags 对拍同包模板。
@@ -16,6 +16,7 @@
  */
 import { z } from "zod";
 import { DEFAULT_WORLD_SET } from "../../../config.js";
+import { SYSTEM_TAG_NAMES, TAG_CATEGORIES } from "../../../tags/registry.js";
 import {
   DEFAULT_LOREBOOK_ID,
   deleteLorebook,
@@ -242,6 +243,8 @@ export function worldRoutes(deps: ApiDeps): Route[] {
           character: policyOf(CHARACTER_FIELD_POLICY),
           world: policyOf(WORLD_FIELD_POLICY),
         },
+        systemTags: [...SYSTEM_TAG_NAMES],
+        tagCategories: [...TAG_CATEGORIES],
       }),
     },
     {
@@ -347,9 +350,7 @@ export function worldRoutes(deps: ApiDeps): Route[] {
           throw new ApiError(404, "UNKNOWN_ENDPOINT", `未知端点: GET /api/world/${name}`);
         }
         const raw = readWorldVarsFile(worldDirOf(url), name);
-        if (name === "vars-template") return raw ?? EMPTY_VARS_TEMPLATE;
-        if (name === "vars-tags") return raw ?? EMPTY_VARS_TAGS;
-        return raw ?? {}; // tags.json 注册表（只读；缺文件 = 空注册表）
+        return name === "vars-template" ? (raw ?? EMPTY_VARS_TEMPLATE) : (raw ?? EMPTY_VARS_TAGS);
       },
     },
     {
@@ -358,9 +359,6 @@ export function worldRoutes(deps: ApiDeps): Route[] {
       handler: async ({ req, url, params }) => {
         const name = params.name!;
         if (!isWorldFileName(name) && !isWorldVarsFileName(name)) {
-          throw new ApiError(404, "UNKNOWN_ENDPOINT", `未知端点: PUT /api/world/${name}`);
-        }
-        if (name === "tags") {
           throw new ApiError(404, "UNKNOWN_ENDPOINT", `未知端点: PUT /api/world/${name}`);
         }
         const worldDir = worldDirOf(url);

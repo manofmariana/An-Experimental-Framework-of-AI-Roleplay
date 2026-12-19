@@ -403,17 +403,15 @@ describe("world / characters 域", () => {
       await callApi(h.port, "GET", "/api/world/vars-template?set=w"),
     );
     assert.ok("attachtags" in tpl.character.children);
-    const registry = okData<Record<string, unknown>>(await callApi(h.port, "GET", "/api/world/tags?set=w"));
-    assert.ok("aud" in registry); // harness 注册表 = 六 system 条目
+    failCode(await callApi(h.port, "GET", "/api/world/tags?set=w"), 404, "UNKNOWN_ENDPOINT");
     assert.deepEqual(await callApi(h.port, "GET", "/api/world/vars-tags?set=w").then(okData), {
       world: {},
       character: {},
     });
 
-    // 缺文件：GET 回缺省空结构（模板 = 最小保留名 / 附加 = 空双根 / 注册表 = 空对象）
+    // 缺文件：GET 回缺省空结构（模板 = 最小保留名 / 附加 = 空双根）
     fs.rmSync(path.join(packDir, "vars-template.json"));
     fs.rmSync(path.join(packDir, "vars-tags.json"));
-    fs.rmSync(path.join(packDir, "tags.json"));
     const emptyTpl = okData<{ world: unknown; character: { children: Record<string, unknown> }; types: unknown }>(
       await callApi(h.port, "GET", "/api/world/vars-template?set=w"),
     );
@@ -424,7 +422,7 @@ describe("world / characters 域", () => {
       world: {},
       character: {},
     });
-    assert.deepEqual(await callApi(h.port, "GET", "/api/world/tags?set=w").then(okData), {});
+    failCode(await callApi(h.port, "GET", "/api/world/tags?set=w"), 404, "UNKNOWN_ENDPOINT");
 
     // PUT vars-template：character 根缺保留名 → 400 VALIDATION_ERROR 零落盘
     failCode(
@@ -465,7 +463,7 @@ describe("world / characters 域", () => {
     );
     assert.deepEqual(roundTrip.character.children.attachtags, { tags: [{ name: "aud", level: 2 }] });
 
-    // tags.json 只读：PUT → 404；旧三文件名不走新 GET
+    // /api/world/tags 已不存在（GET/PUT 均 404）；旧三文件名不走新 GET
     failCode(await callApi(h.port, "PUT", "/api/world/tags?set=w", {}), 404, "UNKNOWN_ENDPOINT");
     failCode(await callApi(h.port, "GET", "/api/world/setting?set=w"), 404, "UNKNOWN_ENDPOINT");
   });
@@ -670,16 +668,16 @@ describe("prompts 域", () => {
         ]),
       );
 
-    // 档内模式机检 400（档内注册表口径：未知分支记号）→ 零落盘（revision 不前移）
-    const badToken = baseCatalog();
-    badToken["bad_token"] = {
+    // 档内模式机检 400（空分支记号）→ 零落盘（revision 不前移）
+    const emptyToken = baseCatalog();
+    emptyToken["empty_token"] = {
       description: "d",
       segments: [
-        { kind: "entry", pass: { template: "{events[*].content}", branches: [{ tokens: ["不存在记号"], template: "x" }] } },
+        { kind: "entry", pass: { template: "{events[*].content}", branches: [{ tokens: [""], template: "x" }] } },
       ],
     };
     const revisionBefore = h.coordinator.currentRevision;
-    failCode(await callApi(h.port, "PUT", "/api/prompts/placeholders", badToken), 400, "VALIDATION_ERROR");
+    failCode(await callApi(h.port, "PUT", "/api/prompts/placeholders", emptyToken), 400, "VALIDATION_ERROR");
     assert.equal(h.coordinator.currentRevision, revisionBefore, "机检失败不得推进 revision");
 
     // 合法整份提交（新增静态段条目 + 带 traversal/sortBy 条目）→ 200 附 revision，下一轮可见 = Store 已更新
@@ -760,15 +758,15 @@ describe("prompts 域", () => {
     };
     failCode(await callApi(h.port, "PUT", "/api/prompts/placeholders?set=w", badPath), 400, "VALIDATION_ERROR");
 
-    // 机检 400 ③ 未知分支记号（包 tags.json 注册表口径）
-    const badToken = baseCatalog();
-    badToken["bad_token"] = {
+    // 自由分支记号无需预登记 → 200 放行；先验证机检仍然拒绝空记号
+    const emptyToken = baseCatalog();
+    emptyToken["empty_token"] = {
       description: "d",
       segments: [
-        { kind: "entry", pass: { template: "{events[*].content}", branches: [{ tokens: ["不存在记号"], template: "x" }] } },
+        { kind: "entry", pass: { template: "{events[*].content}", branches: [{ tokens: [""], template: "x" }] } },
       ],
     };
-    failCode(await callApi(h.port, "PUT", "/api/prompts/placeholders?set=w", badToken), 400, "VALIDATION_ERROR");
+    failCode(await callApi(h.port, "PUT", "/api/prompts/placeholders?set=w", emptyToken), 400, "VALIDATION_ERROR");
 
     // 未知 source（封闭枚举，zod 拦截）
     const badSource = baseCatalog();
@@ -867,6 +865,8 @@ describe("GET /api/sessions 世界包分组契约", () => {
   it("新会话原生（worldSetId + native）；直改档内 sys/prompts 后 modified 且域名命中", async (t) => {
     const h = await serverHarness(t);
     const ws = await h.connect();
+    // 在世界包目录放置损坏的 tags.json：系统完全无视它（正常建档且判定为 native）
+    fs.writeFileSync(path.join(h.dirs.assetsDir, "w", "tags.json"), "{not-valid-json!!!");
     ws.send({ type: "new_session", worldSetId: "w", requestId: "r-new" });
     const snapshot = await ws.waitFor((m) => m.type === "snapshot");
     const runId = snapshot.runId as string;
@@ -890,8 +890,8 @@ describe("GET /api/sessions 世界包分组契约", () => {
     const runDir = path.join(h.dirs.saveDir, runId);
     const genDir = path.join(runDir, "generations", fs.readFileSync(path.join(runDir, "CURRENT"), "utf8").trim());
     const sysFile = path.join(genDir, "sys.json");
-    const sys = JSON.parse(fs.readFileSync(sysFile, "utf8")) as { tagRegistry: Record<string, unknown> };
-    sys.tagRegistry["额外记号"] = { name: "额外记号", description: "测试直改" };
+    const sys = JSON.parse(fs.readFileSync(sysFile, "utf8")) as { varsTags: { world: Record<string, unknown> } };
+    sys.varsTags.world = { tags: [{ name: "额外记号", level: 1 }] };
     fs.writeFileSync(sysFile, JSON.stringify(sys));
     const afterSys = okData<{ runs: RunRow[] }>(await callApi(h.port, "GET", "/api/sessions"));
     const sysRow = afterSys.runs.find((r) => r.id === runId)!;

@@ -19,8 +19,6 @@ import {
   OMNISCIENT_TAG,
   SYSTEM_OMNISCIENT_TAG,
   type TagCategory,
-  type TagCondition,
-  type TagRegistry,
 } from "./registry.js";
 
 export const MIN_TAG_LEVEL = 1;
@@ -46,8 +44,6 @@ export interface ReaderScope {
   omniscienceWeight?: number;
   /** 开放类别实例集（cid = 演员表 / channel = 活跃频道 / location = 当前地点名） */
   categoryInstances?: Partial<Record<TagCategory, ReadonlySet<string>>>;
-  /** 读者变量树读取（condition 求真用；缺失时 condition 判不成立） */
-  varReader?: (path: string) => unknown;
 }
 
 export interface FilterInput {
@@ -65,39 +61,6 @@ export interface FilterResult {
   content: unknown;
   /** 双侧共同持有记号集（含虚拟挂载；开放类别命中归一化为类别名），去重排序 */
   matched: string[];
-}
-
-/**
- * condition 求真（fail-closed）：无 varReader、路径取不到值（undefined）、
- * 类型错配一律不成立。between = 闭区间；contains 服务列表包含与字符串子串。
- */
-export function evalCondition(cond: TagCondition, varReader?: (path: string) => unknown): boolean {
-  if (!varReader) return false;
-  const v = varReader(cond.path);
-  if (v === undefined) return false;
-  const { op, value } = cond;
-  switch (op) {
-    case "eq":
-      return v === value;
-    case "ne":
-      return v !== value;
-    case "lt":
-      return typeof v === "number" && typeof value === "number" && v < value;
-    case "le":
-      return typeof v === "number" && typeof value === "number" && v <= value;
-    case "gt":
-      return typeof v === "number" && typeof value === "number" && v > value;
-    case "ge":
-      return typeof v === "number" && typeof value === "number" && v >= value;
-    case "between": {
-      if (typeof v !== "number" || !Array.isArray(value)) return false;
-      const [lo, hi] = value;
-      return lo <= v && v <= hi;
-    }
-    case "contains":
-      if (Array.isArray(v)) return v.includes(value as string | number | boolean);
-      return typeof v === "string" && typeof value === "string" && v.includes(value);
-  }
 }
 
 /** 记号归一化：开放类别实例命中报类别名，其余报 TAG 名本身。 */
@@ -145,15 +108,12 @@ export function applyTagDelta(
 }
 
 /**
- * 逐末端过滤求值。matched 必须完整（分支键 = 记号集精确匹配），因此：
- * 直接持有与虚拟挂载恒记录；condition 逐条求真并计入 matched——唯一例外是
- * 该组被虚拟挂载覆盖（叙事全知权重 / 系统全知）时跳过整组 condition 求值
- * （全知读者不触发变量读取）。
+ * 逐末端过滤求值。matched 必须完整（分支键 = 记号集精确匹配），直接持有与虚拟挂载
+ * 恒记录（开放类别命中归一化为类别名），去重排序。
  */
 export function evaluateTagFilter(
   input: FilterInput,
   reader: ReaderScope,
-  registry: TagRegistry,
 ): FilterResult {
   const weight = reader.omniscienceWeight ?? 0;
   if (!Number.isInteger(weight) || weight < 0 || weight > MAX_OMNISCIENCE_WEIGHT) {
@@ -190,15 +150,8 @@ export function evaluateTagFilter(
       matched.add(sysTagToken);
       satisfied = true;
     }
-    const covered = byWeight || bySystem;
     for (const name of members) {
       if (reader.tags.has(name)) {
-        matched.add(tokenOf(name, instances));
-        satisfied = true;
-        continue;
-      }
-      const cond = registry[name]?.condition;
-      if (cond && !covered && evalCondition(cond, reader.varReader)) {
         matched.add(tokenOf(name, instances));
         satisfied = true;
       }

@@ -158,6 +158,6 @@ export function createVarTreeModel(working: {
   world: any;
   characters: any;
   sys: any;
-  /** GET /api/framework 载荷（{character, world, policies}：框架字段声明与写权策略；缺省 = 只按作者模板）。 */
+  /** GET /api/framework 载荷（{character, world, policies, systemTags?, tagCategories?}：框架字段声明与写权策略；缺省 = 只按作者模板）。 */
   framework?: any;
 }): VarTreeModel;

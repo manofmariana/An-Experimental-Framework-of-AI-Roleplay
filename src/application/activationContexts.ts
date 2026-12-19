@@ -39,6 +39,7 @@ import {
   FAPPEAR_LEVEL,
   FAPPEAR_TAG,
   SYSTEM_OMNISCIENT_TAG,
+  TAG_CATEGORIES,
   UPGRADE_TAG,
   progressGateLevel,
   type TagCategory,
@@ -307,8 +308,7 @@ class Projection implements RenderHost {
    * 有效 TAG 集 = 对象侧有效池（has_tag；自身 cid、当前地点名、当前频道号经 union sys
    * 项常驻池内）∪ 程序派生（持频道者的 channel_methods 临时挂载 A/V 纯名；无频道 = 无）；
    * 叙事全知权重 = omniscience 系统字段（0–19）；开放类别实例集 = cid/channel/location 三类
-   * （命中归一化为类别记号）；condition 按投影实例求真（与从动公式同源：系统字段 +
-   * 只读 time；fail-closed）。
+   * （命中归一化为类别记号）。
    */
   private characterScope(cid: string): ReaderScope {
     const state = this.truth.characters.get(cid);
@@ -316,19 +316,10 @@ class Projection implements RenderHost {
     if (state.channel !== null) {
       for (const method of state.channel_methods) tags.add(method);
     }
-    // condition 与从动公式同源：整棵角色树 + 只读 time 分支（系统字段/时间可绑）
-    const evalScope = characterEvalScope(this.truth.characters.tree(cid), this.truth.world.world);
     return {
       tags,
       omniscienceWeight: state.omniscience,
       categoryInstances: this.categoryInstances(),
-      varReader: (path: string): unknown => {
-        try {
-          return readTerminal(evalScope, this.sys().template.character, path);
-        } catch {
-          return undefined;
-        }
-      },
     };
   }
 
@@ -539,10 +530,8 @@ class Projection implements RenderHost {
     const sys = this.sys();
     const selfState = this.reader.kind === "character" ? this.self() : null;
     const selfCid = selfState?.cid ?? null;
-    // vars-tags {category} 条目合法性基准 = 注册表声明的开放类别集合
-    const categories = new Set(
-      Object.values(sys.tagRegistry).flatMap((entry) => (entry.category !== undefined ? [entry.category] : [])),
-    );
+    // vars-tags {category} 条目合法性基准 = 固定开放类别集合
+    const categories = new Set<string>(TAG_CATEGORIES);
     const gateLevel = progressGateLevel(sys.template.perceptionLevels);
     const worldAttach = resolveAttachLayers(sys.varsTags.world, sys.template.world, { categories });
     const worldTree = truth.world.world;
@@ -585,7 +574,7 @@ class Projection implements RenderHost {
       for (const [bookId, entries] of Object.entries(allBooks)) {
         filtered[bookId] = entries.filter(
           (entry) =>
-            evaluateTagFilter({ content: null, tags: entry.content.tags }, participantScope, sys.tagRegistry).status ===
+            evaluateTagFilter({ content: null, tags: entry.content.tags }, participantScope).status ===
             "pass",
         );
       }
@@ -602,7 +591,7 @@ class Projection implements RenderHost {
       characters,
       events,
       lores,
-      filter: { scope, registry: sys.tagRegistry },
+      filter: { scope },
     };
   }
 

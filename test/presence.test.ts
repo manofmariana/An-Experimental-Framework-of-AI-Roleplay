@@ -172,7 +172,7 @@ describe("vars 源：全量遍历 + 后台角色末端虚拟挂载 fappear 19 �
     const view = host.vars();
     const bg = terminalOf(view, "C1001");
     const filter = (scope: ReaderScope) =>
-      evaluateTagFilter({ content: bg.value, tags: bg.tags }, scope, view.filter.registry).status;
+      evaluateTagFilter({ content: bg.value, tags: bg.tags }, scope).status;
     // 权重 0 常规读者：不见后台角色末端
     assert.equal(filter(view.filter.scope), "fail");
     // 对象侧持 fappear 纯名 = 感知后台 escape hatch
@@ -183,13 +183,13 @@ describe("vars 源：全量遍历 + 后台角色末端虚拟挂载 fappear 19 �
     const gmView = buildProjectionHost({ kind: "gm" }, truth).vars();
     const gmBg = terminalOf(gmView, "C1001");
     assert.equal(
-      evaluateTagFilter({ content: gmBg.value, tags: gmBg.tags }, gmView.filter.scope, gmView.filter.registry).status,
+      evaluateTagFilter({ content: gmBg.value, tags: gmBg.tags }, gmView.filter.scope).status,
       "pass",
     );
     // 权重 0 读者看前台角色末端：不受影响
     const fg = terminalOf(view, "C1002");
     assert.equal(
-      evaluateTagFilter({ content: fg.value, tags: fg.tags }, view.filter.scope, view.filter.registry).status,
+      evaluateTagFilter({ content: fg.value, tags: fg.tags }, view.filter.scope).status,
       "pass",
     );
   });
@@ -201,7 +201,7 @@ describe("vars 源：全量遍历 + 后台角色末端虚拟挂载 fappear 19 �
     const self = terminalOf(view, "C1001");
     assert.deepEqual(self.tags, [], "属主 = 读者：不做 fappear 虚拟挂载");
     assert.equal(
-      evaluateTagFilter({ content: self.value, tags: self.tags }, view.filter.scope, view.filter.registry).status,
+      evaluateTagFilter({ content: self.value, tags: self.tags }, view.filter.scope).status,
       "pass",
       "后台读者读自身末端恒过",
     );

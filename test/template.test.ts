@@ -87,15 +87,14 @@ describe("出厂模板 × 占位符目录（data/assets/{包}/prompts/）", () =
     const templates = loadPackPrompts(FACTORY_WORLD_DIR, catalog);
     assert.deepEqual(templates.map((tpl) => tpl.id), [...PROMPT_TEMPLATE_IDS]);
     // 与装配同一口径的语义机检（四根路径到末端/置后同轴/分支记号）——机检上下文 =
-    // 该包变量体系三文件（tags/vars-template/vars-tags，与包基线编辑校验同基准）
+    // 该包变量体系文件（vars-template/vars-tags/effects，与包基线编辑校验同基准）
     const read = (name: string): unknown => JSON.parse(fs.readFileSync(path.join(FACTORY_WORLD_DIR, name), "utf8"));
     const sys = parseSys({
-      tagRegistry: read("tags.json"),
       varsTemplate: read("vars-template.json"),
       varsTags: read("vars-tags.json"),
       effectsRegistry: read("effects.json"),
     });
-    validatePlaceholders(catalog, { template: sys.template, registry: sys.tagRegistry });
+    validatePlaceholders(catalog, { template: sys.template });
   });
 
   it("character.decision 的 contact/confirm 示例带扩员 mode 与 publicCids 说明", () => {

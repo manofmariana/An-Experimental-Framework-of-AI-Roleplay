@@ -36,7 +36,6 @@ import {
   buildManifest,
   buildPromptsStore,
   buildSysFile,
-  buildTagRegistryRaw,
   buildWorldTree,
 } from "./builders/index.js";
 
@@ -132,14 +131,6 @@ const TEMPLATE_RAW = {
   },
 };
 
-const TAG_REGISTRY = {
-  ...buildTagRegistryRaw(),
-  可见: { name: "可见", description: "选择器 TAG" },
-  秘密: { name: "秘密", description: "选择器 TAG" },
-  标记: { name: "标记", description: "状态 TAG" },
-  火: { name: "火", description: "状态免疫 TAG" },
-};
-
 function action(id: string, overrides: Record<string, unknown> = {}): ActionDefinition {
   return {
     id,
@@ -178,7 +169,7 @@ function makeTruth(options: TruthOptions): { truth: TruthStores; deps: VarWriteD
   if (options.pool !== undefined) worldTree["pool"] = options.pool;
   const world = new WorldStore(worldTree);
   const sys = new SysStore(
-    buildSysFile({ varsTemplate: templateRaw, tagRegistry: TAG_REGISTRY }),
+    buildSysFile({ varsTemplate: templateRaw }),
   );
   const manifests = options.characters.map((spec) =>
     buildManifest({
@@ -211,7 +202,6 @@ function runtimeOf(truth: TruthStores, actor: string, deps: VarWriteDeps): Actio
     definitions: scope.definitions,
     catalog: scope.publicCatalog,
     privateNames: scope.privateNames,
-    registry: parsed.tagRegistry,
     deps,
   };
 }

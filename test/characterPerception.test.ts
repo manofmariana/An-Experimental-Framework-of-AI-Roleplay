@@ -24,20 +24,14 @@ import {
   buildPromptsStore,
   buildProjectionHost,
   buildSysFile,
-  buildTagRegistryRaw,
   buildTagsPool,
   buildVarsTemplate,
   buildWorldTree,
 } from "./builders/index.js";
 
 // ---------------------------------------------------------------------------
-// 夹具：包形注册表（system 条目 + 角色感知）+ vars-tags 附加（baitan 同构）
+// 夹具：vars-tags 附加（baitan 同构）
 // ---------------------------------------------------------------------------
-
-const REGISTRY_RAW = {
-  ...buildTagRegistryRaw(),
-  角色感知: { name: "角色感知", description: "感知在场角色的存在" },
-};
 
 /**
  * baitan 同构附加：根级 {cid 类@1}（只见自身兜底）+ cid 末端 {角色感知@1, cid 类@1}
@@ -72,7 +66,7 @@ function perceivedChar(cid: string, name: string, appearance: boolean) {
 function truth() {
   return {
     world: new WorldStore(buildWorldTree()),
-    sys: new SysStore(buildSysFile({ tagRegistry: REGISTRY_RAW, varsTags: VARS_TAGS_RAW })),
+    sys: new SysStore(buildSysFile({ varsTags: VARS_TAGS_RAW })),
     characters: new CharactersStore(
       characterTreesOf({
         C1001: perceivedChar("C1001", "林雾", true),
@@ -211,7 +205,6 @@ describe("全类型实例隐藏槽（投影层全链）", () => {
       world: new WorldStore(buildWorldTree()),
       sys: new SysStore(
         buildSysFile({
-          tagRegistry: buildTagRegistryRaw(),
           varsTemplate: MIN_TPL_RAW,
           varsTags: {
             world: {},

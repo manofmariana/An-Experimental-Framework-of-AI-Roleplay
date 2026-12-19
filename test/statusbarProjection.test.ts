@@ -15,41 +15,29 @@ import type { StateTree } from "../src/truth/worldStore.js";
 import {
   buildCharacterState,
   buildSysFile,
-  buildTagRegistryRaw,
   buildTagsPool,
   buildTruthStores,
   buildWorldTree,
 } from "./builders/index.js";
 
 // ---------------------------------------------------------------------------
-// 夹具：注册表（system 条目 + 测试用 secret，可带 condition）+ 内存真相当场构造
+// 夹具：内存真相当场构造
 // ---------------------------------------------------------------------------
 
 interface FixtureOptions {
   characters: Record<string, CharacterState>;
   world?: StateTree;
   varsTags?: { world: unknown; character: unknown };
-  /** secret 条目的 condition（缺省无 condition：仅等级组参与判定） */
-  secretCondition?: Record<string, unknown>;
-}
-
-/** 包形注册表：system 条目齐备 + secret（condition 可选）。 */
-function registryRaw(secretCondition?: Record<string, unknown>): Record<string, unknown> {
-  return {
-    ...buildTagRegistryRaw(),
-    secret: { name: "secret", ...(secretCondition !== undefined ? { condition: secretCondition } : {}) },
-  };
 }
 
 /** 内存七真相（零 IO）：builders 建基线后按需替换 world 树与 sys 结构件（模板不变，级联接线仍有效）。 */
 function truthOf(opts: FixtureOptions): TruthStores {
   const truth = buildTruthStores({ characters: opts.characters });
   if (opts.world !== undefined) truth.world.restoreData(opts.world);
-  if (opts.varsTags !== undefined || opts.secretCondition !== undefined) {
+  if (opts.varsTags !== undefined) {
     truth.sys.restoreData(
       buildSysFile({
-        tagRegistry: registryRaw(opts.secretCondition),
-        ...(opts.varsTags !== undefined ? { varsTags: opts.varsTags } : {}),
+        varsTags: opts.varsTags,
       }),
     );
   }
@@ -211,23 +199,5 @@ describe("buildStatusProjection 拟真模式（逐末端 denied）", () => {
     assert.equal(new Set(denied).size, denied.length, "无重复路径");
     assert.equal(denied[0], "characters.C0.location.name");
     assert.equal(denied[denied.length - 1], "world.hp");
-  });
-
-  it("condition 按玩家变量求真（fail-closed）：持有记号即可见，未持有不可见", () => {
-    const condition = { path: "attachtags", op: "contains", value: "条件" };
-    const player = (attached: string[]): CharacterState =>
-      character({
-        cid: "C0",
-        isPlayer: true,
-        vars: {
-          attachtags: { value: attached, tags: [] },
-          has_tag: buildTagsPool(attached, { cid: "C0", locationName: "灯塔", channel: null }),
-        },
-        systemTags: { name: [{ name: "secret", level: 3 }] },
-      });
-    const deniedOf = (attached: string[]): readonly string[] =>
-      project(truthOf({ characters: { C0: player(attached) }, secretCondition: condition })).denied;
-    assert.deepEqual(deniedOf([]), ["characters.C0.name", "world.directives.god", "world.directives.writing"], "condition 不成立（权重 0 + 无记号）");
-    assert.deepEqual(deniedOf(["条件"]), ["world.directives.god", "world.directives.writing"], "condition 成立即放行（与等级组无关）");
   });
 });

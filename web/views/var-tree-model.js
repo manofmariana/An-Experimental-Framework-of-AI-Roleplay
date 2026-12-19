@@ -2,8 +2,8 @@
  * 树状变量编辑器数据核心（纯逻辑，零 DOM 零网络，node:test 可直接 import）。
  *
  * 持有直编工作副本 {world, characters}（两域都是单树，角色树 = 该角色全部字段，
- * 末端 = {value, tags, formula?} 外壳）+ sys 根三件套（{varsTemplate, varsTags,
- * tagRegistry}）+ 服务端框架声明（GET /api/framework：{character, world, policies}，
+ * 末端 = {value, tags, formula?} 外壳）+ sys 根结构件（{varsTemplate, varsTags}）
+ * + 服务端框架声明（GET /api/framework：{character, world, policies, systemTags, tagCategories}，
  * 原始声明 spec 与存在性/修改权策略表）。声明根 = 框架声明（框架字段，服务端唯一出处）
  * 与作者模板（sys.varsTemplate）合并；本模块不再持有任何手写声明镜像。
  *
@@ -322,18 +322,17 @@ function resolveAttachTagsMirror(node, rootChildren, typeChildrenOf, opts) {
 // ---------------------------------------------------------------------------
 
 /**
- * @param {object} working 工作副本（调用方深拷贝）+ sys 根三件套 + 服务端框架声明
+ * @param {object} working 工作副本（调用方深拷贝）+ sys 根结构件 + 服务端框架声明
  * @param {object} working.world 世界变量树（单树；编辑直接改它）
  * @param {object} working.characters CID → 角色实例树（单树：框架字段与作者变量同树，
  *   末端 = {value, tags} 外壳）
- * @param {object} working.sys sys 根结构三件套（{varsTemplate, varsTags, tagRegistry}，只读对拍基准）
- * @param {object} [working.framework] GET /api/framework 载荷（{character, world, policies}：
+ * @param {object} working.sys sys 根结构件（{varsTemplate, varsTags}，只读对拍基准）
+ * @param {object} [working.framework] GET /api/framework 载荷（{character, world, policies, systemTags?, tagCategories?}：
  *   框架字段原始声明与逐路径存在性/修改权；缺省 = 只按作者模板声明呈现）
  */
 export function createVarTreeModel({ world, characters, sys, framework }) {
   sys = isPlainObject(sys) ? sys : null;
   const template = sys !== null && isPlainObject(sys.varsTemplate) ? sys.varsTemplate : null;
-  const tagRegistry = sys !== null && isPlainObject(sys.tagRegistry) ? sys.tagRegistry : {};
   const varsTags = sys !== null && isPlainObject(sys.varsTags) ? sys.varsTags : null;
   const fwRoot = isPlainObject(framework) ? framework : {};
   const fwDecl = {
@@ -341,11 +340,15 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
     character: isPlainObject(fwRoot.character) ? fwRoot.character : {},
   };
   const fwPolicies = isPlainObject(fwRoot.policies) ? fwRoot.policies : {};
-  // 注册表声明的开放类别集合（附加 {category} 条目的合法性判据）
-  const declaredCategories = new Set();
-  for (const entry of Object.values(tagRegistry)) {
-    if (isPlainObject(entry) && typeof entry.category === "string") declaredCategories.add(entry.category);
-  }
+  // 开放类别集合固定为 ["cid", "channel", "location"]（附加 {category} 条目的合法性判据）
+  const declaredCategories = new Set(
+    Array.isArray(fwRoot.tagCategories) && fwRoot.tagCategories.length > 0
+      ? fwRoot.tagCategories.filter((c) => typeof c === "string")
+      : ["cid", "channel", "location"],
+  );
+  const systemTags = Array.isArray(fwRoot.systemTags)
+    ? fwRoot.systemTags.filter((name) => typeof name === "string" && name.length > 0)
+    : [];
 
   // ---- 模板侧导航（只读对拍；根 = 框架声明 + 作者声明） ----------------------
 
@@ -898,9 +901,9 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
       return [{ id: WORLD_SCOPE, label: "世界" }, ...cids.map((cid) => ({ id: cid, label: cid }))];
     },
 
-    /** 已注册 TAG 名列表（tags 编辑器下拉选项；自由输入不受此限）。 */
+    /** 内置系统 TAG 名候选（tags 编辑器 datalist 建议；自由输入不受此限）。 */
     getTagNames() {
-      return Object.keys(tagRegistry);
+      return [...systemTags];
     },
 
     /**
