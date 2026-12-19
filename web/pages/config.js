@@ -50,13 +50,13 @@ import {
 
 /** 五类功能模块（与 contracts/config.ts 的 AGENT_KINDS 对齐）。 */
 const MODULE_KINDS = ["character", "secondary", "gm", "prose", "skill"];
-const MODULE_LABELS = { character: "角色", secondary: "次级单位", gm: "GM", prose: "正文", skill: "技能" };
+const MODULE_LABELS = { character: "角色", secondary: "次级单位", gm: "GM", prose: "正文", skill: "通用生成" };
 const MODULE_HINTS = {
   character: "角色决策与台词使用的模型预设。",
   secondary: "次级单位与集群单位决策使用的模型预设；未指定 = 跟随角色。",
-  gm: "GM 裁决 / 突发 / 升级使用的模型预设。",
+  gm: "GM 裁决 / 突发 / 建角使用的模型预设。",
   prose: "正文渲染使用的模型预设。",
-  skill: "技能对话使用的模型预设；未指定 = 跟随 GM。",
+  skill: "升级技能候选及按模板类型生成物品/任务/动作等结构化实例；推荐分配本地量化小模型；未指定 = 跟随 GM。",
 };
 
 /** 密钥分类候选（开放字符串，可手输任意安全分类名；含反代密码分类 proxy）。 */
@@ -1635,7 +1635,7 @@ export async function renderConfig(root) {
     const card = createCard({
       el,
       title: "模型分配",
-      subtitle: "为角色、次级单位、GM、正文、技能五个功能模块分别指定模型预设；保存即热生效。",
+      subtitle: "为角色、次级单位、GM、正文、通用生成五个功能模块分别指定模型预设；保存即热生效。",
     });
     card.root.classList.add("cfg-card");
     const grid = el("div", "cfg-grid");

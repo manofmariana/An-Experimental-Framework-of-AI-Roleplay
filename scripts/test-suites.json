@@ -71,7 +71,8 @@
     "test/webSessionsHome.test.ts",
     "test/webRoutesEditor.test.ts",
     "test/statusEffectsUnit.test.ts",
-    "test/secondaryUnits.test.ts"
+    "test/secondaryUnits.test.ts",
+    "test/instanceGenerator.test.ts"
   ],
   "contract": [
     "test/template.test.ts",
@@ -136,7 +137,8 @@
     "test/deathLifecycle.test.ts",
     "test/statusEffects.test.ts",
     "test/triggerEffects.test.ts",
-    "test/charCreateFlow.test.ts"
+    "test/charCreateFlow.test.ts",
+    "test/instanceGenerateFlow.test.ts"
   ],
   "integration": [
     "test/serverApi.test.ts",

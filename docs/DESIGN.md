@@ -77,7 +77,7 @@ ST 式结构 = **单上下文、单人格、全知视角的文本拼接**：
 ### 3.2 GM activation
 
 - 唯一全知者，但**克制**：不替主要角色行动/感受/思考（红线）。引导剧情靠环境旁白吸引注意力，靠 NPC 和世界反应推进。
-- 职责：重裁决、次要 NPC 代演、世界反应、为每个行动者给出**时长**（`durations` 的 span，相对量；程序锚定当前世界时钟折算为到期时刻）、设置 location、逐事件挂可见性 TAG（内容侧 `{name, level}` 挂载，常规 = cid 类一级，adr/0002）、**narrativity**（包级，进入正文的权重）。
+- **职责**：重裁决、次要 NPC 代演、世界反应、通过 `char_ops` 创角/晋升、通过 `generate_ops` 触发模板类型驱动的结构化实例生成、为每个行动者给出**时长**（`durations` 的 span，相对量；程序锚定当前世界时钟折算为到期时刻）、设置 location、逐事件挂可见性 TAG（内容侧 `{name, level}` 挂载，常规 = cid 类一级，adr/0002）、**narrativity**（包级，进入正文的权重）。
 - **裁决包契约**（唯一输出形式，先写事件、后定 durations 与地点 deltas）：
 
 ```json
@@ -107,6 +107,15 @@ ST 式结构 = **单上下文、单人格、全知视角的文本拼接**：
 - **指称占位符**：正文存带 `[[称呼|@CID]]` 的原文（直接引语豁免），渲染看读者——玩家显示渲称呼、角色注入按 relations 渲染、GM 注入渲"称呼（@CID）"、正文 activation 自身的上一轮正文保持原文（格式学习通道）。与事件的 @CID 存储 + 身份替换同一"存储用 CID、渲染看读者"体系（adr/0003）。
 - **防出戏**：① 世界基调卡（元设定，静态进前缀，挡 gross 级出戏）；② 触发 lore 条目（挡场景级出戏；秘密条目访问控制 = 标签，不持有对应标签即结构上不进正文）。
 - **防添油加醋**：① 硬约束块（必须且只能覆盖本轮 GM 事件）；② 标签隔离；③ 信道分离——台词与关键动作所有权在角色 activation，正文只写结缔组织（最强的一道，结构性保证）。
+
+### 3.3a 通用生成 activation（`skill` / `skill.generate`）
+
+- **单槽泛化定位**：保持既有配置键 `agentPresets.skill`（未指定跟随 `gm`）与模板键 `PROMPT_MATRIX.skill.generate` 不变，前端展示为「通用生成」，同时承担两类任务：① 升级技能候选生成（`SkillActivation.generate`，输出 `{"options":[...]}`，完全兼容既有升级子对话流）；② 模板类型驱动的通用结构化实例生成（`SkillActivation.generateInstances`，输出 `{"items":[{"instance":{...},"action"?:{...},"key"?:string}]}`），供主 GM 裁决包 `generate_ops` 逐条编排或受控端点 `POST /api/session/generate-ops` 独立调用。
+- **三源注入协议**：兼容 `character`（`agentName = "skill:<cid>"`）与 `gm`（`agentName = "skill:world"`）双读者投影，向模板附带结构化定向请求消息实现三源汇聚——① **模板类型 Schema 摘要**（`summarizeTypeSchema` 从 `vars-template.json` 递归展开目标自定义类型 `typeName` 及嵌套自定义类型，标注 `required`、`derived` 只读派生字段、`active_when` 与防环护栏）；② **当前情境与基准参考**（`skill.generate` 占位符按读者 TAG 注入角色面板、动作目录，以及经多世界书按书本/条目 TAG 筛选注入的基准参考书与强度/型表参考）；③ **主 GM / 调用方定向规格**（`GenerateOpRequest`：`type_name`、`target_path`、`mode`（`append`|`set`）、`owner_cid`、`count`（1–10）、`spec`、`allowed_nested_types` 白名单、`with_action`、`needs_gm_on_complete` 与已有条目防重列表 `existingNames`）。推荐在模型分配中为 `skill` 槽位配置本地量化小模型（或高性价比小模型），以模板 Schema 约束与参考书为抓手批量稳定产出结构化资产。
+- **零副作用预检与原子落盘（`src/application/instanceGenerateEffects.ts`）**：
+  - `resolveGenerateTarget`：解析双根路径（`world.<rel>` 或 `characters.<cid>.<rel>`），校验目标容器/数组/映射声明与 `type_name`、`mode` 兼容（`set` 单槽强制 `count=1`），收集既有条目防重列表。
+  - `validateGeneratedInstances`：执行于 `structuredActivation` 校验重试环内（失败自动将结构化错误喂回 LLM 重试一次），覆盖数量校验、嵌套自定义类型（如 `quest` 内嵌 `reward_items: item[]` / `reward_skills: skill[]`）递归 `normalizeInstance` + `validateRequiredNodes`、显式 `allowed_nested_types` 非空嵌套白名单拦截、`with_action` 门控与可选 `ActionDefinition` 编译校验及作用域重名检查（公共动作 ∪ 属主私有动作 ∪ 本批已生成动作），以及无具体键的 `map` 目标键合法性与防重检查。
+  - `applyGeneratedInstances`：全部写入走 `writeVars` `"program"` 通道（先写实例再按归属写入 `characters.<cid>.actions` 或 `world.actions`），自动触发同根 `cascadeDerived` 并产出标准可逆 `VarChange[]`；`stepGm` 中置于 `char_ops` 之后（可先建角再向新角色发物/发技能/发动作）并随同一个 `draft`、触发器求值与 `adoptTruth` 原子提交，中止不泄漏半状态，精确支持 `rollbackToSeq`。
 
 ### 3.4 变量体系
 
@@ -372,6 +381,7 @@ ST 式结构 = **单上下文、单人格、全知视角的文本拼接**：
 | Activation | 稳定部分 | 每轮变动 | 主要开销 | 缓存要点 |
 |---|---|---|---|---|
 | 角色 ×N | 人设 + 标签 lore + 长期记忆种子 | 近期事件（身份替换）+ 正文滑窗 + #当前场景（@CID） | 小 | 占位符现取、动态置尾（编辑约定） |
+| 通用生成（`skill.generate`） | 协议 + 类型系统指南 + 基准参考书 lore | 角色面板 + 动作目录 + Schema 摘要 + 定向规格 `spec` | 小 | 推荐本地小模型；前置模板静态复用、后置请求规格 |
 | GM | 世界设定 + lore 全文 + 演员表 | 事件流 + 工作集 + 状态快照 + 正文滑窗 | **主输入** | 同上 |
 | 正文 | 基调卡 + 世界 lore + 演员表 | 触发 lore + 近期事件 + 上一轮正文 + 本轮 GM 事件包 | **主输出** | 占位符现取、动态置尾（编辑约定） |
 | 变量 | —（确定性代码） | deltas | ~零 | 不适用 |
@@ -441,7 +451,7 @@ ST 式结构 = **单上下文、单人格、全知视角的文本拼接**：
 
 ### 10.5 主页、会话页与多协议配置工作台
 
-- **全新主页（`web/pages/home.js`）**：工作区之上的父级主菜单兼默认首屏（`web/shell.js` + `web/app.js`，游玩页保持常驻不销毁）；主页直连 `/api/worlds`、`/api/sessions`、`/api/config` 呈现五块：① 活跃会话续玩 Hero 卡（无会话时引导选包新建）；② 主菜单 5 格入口卡（`.home-menu-grid`：会话 / 世界 / 角色 / 提示词 / 配置，配置未就绪或配置出错时高亮警告态）；③ 世界包陈列架（带存档计数与直达新建/世界/角色/提示词入口，点击作者页自动同步选包记忆）；④ 最近 5 条存档快捷续玩；⑤ 角色/GM/正文/技能四个功能模块的模型分配就绪概览。
+- **全新主页（`web/pages/home.js`）**：工作区之上的父级主菜单兼默认首屏（`web/shell.js` + `web/app.js`，游玩页保持常驻不销毁）；主页直连 `/api/worlds`、`/api/sessions`、`/api/config` 呈现五块：① 活跃会话续玩 Hero 卡（无会话时引导选包新建）；② 主菜单 5 格入口卡（`.home-menu-grid`：会话 / 世界 / 角色 / 提示词 / 配置，配置未就绪或配置出错时高亮警告态）；③ 世界包陈列架（带存档计数与直达新建/世界/角色/提示词入口，点击作者页自动同步选包记忆）；④ 最近 5 条存档快捷续玩；⑤ 角色/GM/正文/通用生成（`skill`）四个功能模块的模型分配就绪概览。
 - **会话页（`web/pages/sessions.js` + `src/server/http/routes/sessions.ts`）**：满高主从分栏工作台 + `createSplitter`，左栏支持实时搜索并按 `worldSetId` 折叠分组陈列存档；`GET /api/sessions` 将每条存档的档内契约副本（`sys`/`prompts`/`lores`/`statusbar`）与当前同名世界包做规范化对比，标注「原生 / 已修改（含改动域）/ 原包缺失」徽记；允许删除正在进行的会话存档（LLM 忙碌时 409 `SESSION_BUSY` 拒删，空闲时先经 `SessionCoordinator.unloadActiveSession` 卸载活跃会话并向 WS 广播 `session_unloaded` 清空前端状态，再删除目录；前端经 `createModal` 醒目二次确认）；右栏四分段详情（概览与时间线 / 归档步骤 / 缓存统计纯 DOM 表 / 状态快照），全页零 `innerHTML`/`alert`/`confirm`。
 - **多原生协议 LLM 适配与 ST 风格配置工作台（`src/llm/` + `web/pages/config.js` + `web/views/config-form.js`）**：后端 `DynamicChatAdapter`（`src/llm/adapterFactory.ts`）按预设 `protocol` 动态分派并支持热切换免重开会话——原生支持 **OpenAI 兼容**（`openaiChatAdapter.ts`）、**Anthropic Claude 原生 Messages API**（`anthropicChatAdapter.ts`）与 **Google Gemini / Vertex AI 原生**（`googleChatAdapter.ts`），支持独立可保存反向代理预设（`settings.proxyPresets`，代理密码经 `secrets["proxy"]` 存管不落明文）、四态认证模式（默认 / Bearer / 自定义头 / 免密钥本地反代）、`customHeaders`、完整采样与推理参数（`temperature`/`maxTokens`/`topP`/`frequencyPenalty`/`presencePenalty`/`jsonMode`/`reasoningEffort`/`thinkingBudget`/`extraBody`；前端 `reasoningEffort` 采用自由输入配 `<datalist>` 常见值建议 `none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`，不维护手工模型白名单）；`POST /api/presets/models` 经 `isLlmModelId` 过滤只返回纯 LLM 对话模型，`POST /api/presets/test` 提供连通性探针（绝不回显密钥）。前端配置页收口为四分段工作台（**API 连接与预设** / **模型分配** / **密钥库** / **运行设置**）：模型分配覆盖 `character` / `secondary` / `gm` / `prose` / `skill` 五个模块（`secondary` 未指定跟随 `character`，`skill` 未指定跟随 `gm`）；内置 12 个主流 AI 来源（OpenAI 兼容、Google AI Studio、Google Vertex AI、Claude、OpenAI、xAI Grok、Z.AI GLM、MiniMax、DeepSeek、豆包火山方舟、OpenRouter、硅基流动），除 OpenAI 兼容外均按官方来源自适应展示所需项（无需手填官方 URL；Vertex AI 提供快速/完整验证模式、项目 ID 与地区；GLM/MiniMax/硅基流动提供国内/国际站点切换），并设独立可折叠「反向代理」区与 `baseConfigRevision` 乐观并发闸。
 

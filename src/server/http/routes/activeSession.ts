@@ -21,7 +21,7 @@
 import { z } from "zod";
 import type { DirectEditPayload } from "../../../application/sessionCoordinator.js";
 import { parseSys } from "../../../truth/sysStore.js";
-import { CharOpRequestSchema } from "../../../types.js";
+import { CharOpRequestSchema, GenerateOpRequestSchema } from "../../../types.js";
 import { ApiError, toApiError } from "../errors.js";
 import { parseJsonBody, readBody } from "../response.js";
 import type { ApiDeps, Route } from "../router.js";
@@ -32,6 +32,13 @@ const CharOpBodySchema = z
   .object({
     baseRevision: z.number().int().min(0),
     op: CharOpRequestSchema,
+  })
+  .strict();
+
+const GenerateOpBodySchema = z
+  .object({
+    baseRevision: z.number().int().min(0),
+    op: GenerateOpRequestSchema,
   })
   .strict();
 
@@ -95,6 +102,31 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
         try {
           const result = await deps.coordinator.executeCharOp(parsed.baseRevision, parsed.op);
           return { cid: result.cid, revision: result.revision, snapshot: result.snapshot };
+        } catch (err) {
+          const apiErr = toApiError(err);
+          throw apiErr.status === 500 ? new ApiError(400, "VALIDATION_ERROR", apiErr.message) : apiErr;
+        }
+      },
+    },
+    {
+      method: "POST",
+      pattern: "/api/session/generate-ops",
+      handler: async ({ req }) => {
+        const parsed = GenerateOpBodySchema.parse(parseJsonBody(await readBody(req)));
+        if (deps.coordinator.currentRunId === null) {
+          throw new ApiError(404, "NO_ACTIVE_SESSION", "当前无活跃会话");
+        }
+        if (deps.coordinator.isBusy) {
+          throw new ApiError(409, "SESSION_BUSY", "LLM 运行中：请等待当前操作结束再执行实例生成");
+        }
+        try {
+          const result = await deps.coordinator.executeGenerateOp(parsed.baseRevision, parsed.op);
+          return {
+            targetPath: result.targetPath,
+            items: result.items,
+            revision: result.revision,
+            snapshot: result.snapshot,
+          };
         } catch (err) {
           const apiErr = toApiError(err);
           throw apiErr.status === 500 ? new ApiError(400, "VALIDATION_ERROR", apiErr.message) : apiErr;

@@ -23,8 +23,9 @@ import type { Display } from "../display.js";
 import type { OverflowResolution } from "../truth/varCategory.js";
 import { systemIds, type IdPorts } from "../ports.js";
 import { RevisionConflictError, SessionSwitchedError } from "../truth/validation/errors.js";
-import type { CacheStat, CharOpRequest, DirectiveMode } from "../types.js";
+import type { CacheStat, CharOpRequest, DirectiveMode, GenerateOpRequest } from "../types.js";
 import type { GameSession, PauseOptions } from "./gameSession.js";
+import type { AppliedGeneratedItemMeta } from "./instanceGenerateEffects.js";
 import { buildHistory, type HistoryPayload } from "./historyProjection.js";
 import { productionSessionFactory, type SessionFactory } from "./sessionFactory.js";
 import type { StatusProjection } from "./statusbarProjection.js";
@@ -349,6 +350,48 @@ export class SessionCoordinator {
       }
       const snapshot = this.query("snapshot");
       return { cid, revision: snapshot.revision, snapshot };
+    });
+  }
+
+  /**
+   * 通用结构化实例生成受控入口（POST /api/session/generate-ops）：
+   * 拒绝无活跃会话与忙碌状态；入串行队列校验 baseRevision 并持 busy 位执行
+   * session.executeGenerateOp(op)，提交广播由 onCommit → Transition 自动完成，
+   * 完成后返回 { targetPath, items, revision, snapshot }（单 revision 一致快照）。
+   */
+  async executeGenerateOp(
+    baseRevision: number,
+    op: GenerateOpRequest,
+  ): Promise<{
+    targetPath: string;
+    items: AppliedGeneratedItemMeta[];
+    revision: number;
+    snapshot: SessionSnapshotData;
+  }> {
+    if (this.session === null) {
+      throw new Error("当前无活跃会话：无法执行实例生成");
+    }
+    if (this.isBusy) {
+      throw new Error("LLM 运行中：请等待当前操作结束再执行实例生成");
+    }
+    return this.enqueue(async () => {
+      const session = this.session;
+      if (session === null) {
+        throw new Error("当前无活跃会话：无法执行实例生成");
+      }
+      this.checkRevision(session, baseRevision);
+      session.setBusy(true);
+      let targetPath: string;
+      let items: AppliedGeneratedItemMeta[];
+      try {
+        const result = await session.executeGenerateOp(op);
+        targetPath = result.targetPath;
+        items = result.items;
+      } finally {
+        session.setBusy(false);
+      }
+      const snapshot = this.query("snapshot");
+      return { targetPath, items, revision: snapshot.revision, snapshot };
     });
   }
 

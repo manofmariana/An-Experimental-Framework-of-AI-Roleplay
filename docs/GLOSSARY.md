@@ -250,6 +250,10 @@ _Avoid_: 把子对话当独立步（会占 seq、暴露半升级）；把技能�
 **Skill Choice（技能选择请求/应答）**:
 玩家升级时的一次界面交互：服务端在升级步内发 `skill_choice_request`（第 k/n 轮 + 候选摘要 + 前几轮摘要），前端以 `skill_choice` 命令回 `{round, choice}`（`null` = 放弃）；玩家角色的选择**不再调用 `character.upgrade`**（NPC 仍调用并输出 `{choice}` 契约）。无交互端口（CLI/headless）时回落 AI 选择。
 
+**Schema-Driven Instance Generator（通用实例生成器 / `skill.generate`）**:
+保持既有内部对象键 `skill`（`agentPresets.skill`，前端展示「通用生成」）与提示词功能键 `skill.generate` 不变、向外泛化的模板类型驱动结构化实例生成 Activation。除服务升级技能候选生成（`{"options":[...]}`）外，还可按 `GenerateOpRequest` 接收**三源注入**（目标类型及嵌套类型 Schema 摘要 `summarizeTypeSchema` + 按读者 TAG 与多世界书定向注入的当前情境/基准参考书 + 主 GM 或受控接口 `POST /api/session/generate-ops` 传入的 `spec`/`allowed_nested_types`/`with_action`/`needs_gm_on_complete`）产出结构化实例 `{"items":[{"instance","action"?,"key"?}]}`；框架在重试环内执行零副作用全量校验（嵌套类型递归 `normalizeInstance` + `validateRequiredNodes`、白名单与动作编译/重名校验）后经 `writeVars` `"program"` 通道原子落盘，与同根级联及 `rollbackToSeq` 天然对齐。
+_Avoid_: 为每种自定义资产类型（物品/任务/功法等）硬编码独立 Activation 对象与专用落盘通道；跳过 `normalizeInstance` 或动作作用域校验直接写变量树
+
 **Status Bar（状态栏）**:
 人类用户视角的变量渲染层（不是提示词注入，不是真相）。服务端随 snapshot/transition 下发 `status = {playerCid, denied[]}`：**拟真模式**以 isPlayer 角色的有效 TAG 集（tags 池 ∪ 持频道者按 `channel_methods` 临时挂载的 A/V ∪ `omniscience` 权重 + 开放类别实例，与注入侧同口径）逐末端求值，失败末端的绝对路径进 `denied`；**全知模式**恒空（权重 6 + 强制全知已覆盖全部非空组）。`appearance=false` 且非玩家自身的子树挂 `{fappear,6}` 虚拟挂载；vars-tags 读取期合并；不套用 upgrade/bonus 进度门控。denied 数据照发——前端遍历实时变量树（容器 = 多级菜单、末端 = 卡片），denied 渲染为模糊条 + 点击揭示；**模糊是体验机制，不是安全边界**，服务端不做硬遮蔽。变量增删自动反映。
 _Avoid_: 把模糊条当安全边界；把状态栏当提示词注入通道

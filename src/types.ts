@@ -532,6 +532,33 @@ export const CharCreatePackageSchema = z
 export type CharCreatePackage = z.infer<typeof CharCreatePackageSchema>;
 
 /**
+ * 通用结构化实例生成请求（由主 GM 裁决包或独立受控端点发起，经 skill.generate 与模板类型校验后落盘）。
+ */
+export const GenerateOpRequestSchema = z
+  .object({
+    /** 目标自定义类型名（必须存在于当前 vars-template.json 的 types 定义中） */
+    type_name: z.string().min(1),
+    /** 目标写入路径（如 "characters.C1001.inventory"、"world.quest_board"、"characters.C1001.skills" 或映射键路径） */
+    target_path: z.string().min(1),
+    /** 写入模式："append"（追加到数组，默认）| "set"（写入指定容器/映射键/数组元素槽位） */
+    mode: z.enum(["append", "set"]).optional(),
+    /** 关联情境角色 CID（可选，供注入上下文与角色私有动作作用域；缺省从 target_path 的 characters.<cid> 推断） */
+    owner_cid: z.string().min(1).optional(),
+    /** 生成实例数量（默认 1，范围 1..10） */
+    count: z.number().int().min(1).max(10).optional(),
+    /** 第 3 源：主 GM 或调用方定向规格（主题、强度、风格、奖励或功能约束） */
+    spec: z.string().min(1),
+    /** 允许嵌套的自定义类型名白名单（如生成 quest 时允许 ["item", "skill"]；可选，供 Schema 摘要与约束指引） */
+    allowed_nested_types: z.array(z.string().min(1)).optional(),
+    /** 是否允许附带主动机械动作定义 ActionDefinition（默认 false；为 true 时产出 action 经编译校验并同步落盘） */
+    with_action: z.boolean().optional(),
+    /** 是否标注含叙事性内容（如任务完成时需唤 GM；供提示词定向注入） */
+    needs_gm_on_complete: z.boolean().optional(),
+  })
+  .strict();
+export type GenerateOpRequest = z.infer<typeof GenerateOpRequestSchema>;
+
+/**
  * 裁决包：先写事件、后定 durations（地点经普通 deltas 写，不再有专用字段）。
  */
 export const AdjudicationPackageSchema = z.object({
@@ -545,6 +572,8 @@ export const AdjudicationPackageSchema = z.object({
   actions: z.array(GmActionCallSchema).optional(),
   /** 建角 / 晋升请求列表（在动作结算后经 gm.create_character 与确定性落盘执行） */
   char_ops: z.array(CharOpRequestSchema).optional(),
+  /** 通用结构化实例生成请求列表（在 char_ops 之后经 skill.generate 与确定性落盘执行） */
+  generate_ops: z.array(GenerateOpRequestSchema).optional(),
   /** 各角色时长（相对偏移；程序 到期时刻 = 世界时钟 + spanToMinutes(span)；须覆盖本轮全部行动者） */
   durations: z.array(z.object({ cid: z.string(), span: SpanSchema })),
 });
