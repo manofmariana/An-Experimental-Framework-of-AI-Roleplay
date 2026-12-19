@@ -27,6 +27,7 @@ import {
   AGENT_KINDS,
   DEFAULT_GM_INTERVAL_CYCLES,
   DEFAULT_PROSE_WINDOW_TURNS,
+  DEFAULT_WORLD_SET,
   type AgentKind,
   type LLMConfig,
 } from "../config.js";
@@ -59,7 +60,9 @@ import {
 } from "../scheduler/incident.js";
 import { groupLocation, type SimChar } from "../scheduler/simulator.js";
 import type { ActionDefinition } from "../truth/actionsStore.js";
-import { actorAbilitiesViewOf, readActionScope } from "../truth/actionCatalog.js";
+import { actionReaderScope, actorAbilitiesViewOf, readActionScope } from "../truth/actionCatalog.js";
+import { MAX_OMNISCIENCE_WEIGHT } from "../tags/evaluate.js";
+import { SYSTEM_OMNISCIENT_TAG } from "../tags/registry.js";
 import { ArchiveStore, buildArchiveEntry, type ArchiveEntry } from "../truth/archive.js";
 import { CharactersStore, type CharacterState, type CharacterTree } from "../truth/charactersStore.js";
 import { CommitExecutor, type CommitReason } from "../truth/commitExecutor.js";
@@ -132,6 +135,7 @@ import { planGmAdjudication } from "./gmEffects.js";
 import { type ArchivedProseResult } from "./historyProjection.js";
 import type { CommitNotice, TruthRoots } from "./transitionProjection.js";
 import { buildStatusProjection, type StatusProjection } from "./statusbarProjection.js";
+import { projectMapView, type MapViewProjection } from "./mapProjection.js";
 import {
   buildPlayerActorProjection,
   pendingInvitationViewOf,
@@ -195,6 +199,8 @@ const AUTO_CONTINUE: PauseOptions = { everyStep: false, beforeGm: false, afterGm
 /** GameSession 注入式构造的全部依赖（装配 = sessionFactory.createGameSession）。 */
 export interface GameSessionDeps {
   runId: string;
+  /** 世界包 ID（供底图资产访问 URL 组装；省略 = DEFAULT_WORLD_SET）。 */
+  worldSetId?: string;
   /** 无状态角色 activation（单一实例服务全部 NPC，角色差异全在逐调用 Context）。 */
   character: CharacterActivation;
   /** 次级单位 activation（可选；缺省复用 character）。 */
@@ -223,6 +229,7 @@ export interface GameSessionDeps {
 }
 export class GameSession {
   readonly runId: string;
+  private readonly worldSetId: string;
   private readonly character: CharacterActivation;
   private readonly secondary: CharacterActivation;
   private readonly gm: GmActivation;
@@ -258,6 +265,7 @@ export class GameSession {
    */
   constructor(deps: GameSessionDeps) {
     this.runId = deps.runId;
+    this.worldSetId = deps.worldSetId ?? DEFAULT_WORLD_SET;
     this.character = deps.character;
     this.secondary = deps.secondary ?? deps.character;
     this.gm = deps.gm;
@@ -2261,6 +2269,37 @@ export class GameSession {
    */
   humanStatus(): StatusProjection {
     return buildStatusProjection(this.liveTruth(), parseSys(this.sys.saveData()));
+  }
+
+  /**
+   * 游玩侧坐标地图投影（默认拟真模式：按主控角色 scope 过滤区域、地点与角色位置；
+   * 全知模式：系统全知 scope 全量可见）。每次调用现算、不缓存。
+   */
+  mapView(mode: "realistic" | "omniscient" = "realistic"): MapViewProjection {
+    const truth = this.liveTruth();
+    const parsedSys = parseSys(truth.sys.saveData());
+    if (mode === "omniscient") {
+      return projectMapView(
+        truth,
+        parsedSys,
+        { tags: new Set([SYSTEM_OMNISCIENT_TAG]), omniscienceWeight: MAX_OMNISCIENCE_WEIGHT },
+        this.worldSetId,
+        { omniscient: true },
+      );
+    }
+    const states = truth.characters.all();
+    const cids = Object.keys(states).sort((a, b) => a.localeCompare(b));
+    const playerCid =
+      cids.find((cid) => states[cid]?.isPlayer === true) ??
+      (states["C0"] !== undefined ? "C0" : null);
+    const scope =
+      playerCid !== null
+        ? actionReaderScope(truth, playerCid)
+        : { tags: new Set<string>(), omniscienceWeight: 0 };
+    return projectMapView(truth, parsedSys, scope, this.worldSetId, {
+      selfCid: playerCid,
+      omniscient: false,
+    });
   }
 
   /**

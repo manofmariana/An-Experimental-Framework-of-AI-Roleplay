@@ -19,18 +19,23 @@ import { DEFAULT_WORLD_SET } from "../../../config.js";
 import { SYSTEM_TAG_NAMES, TAG_CATEGORIES } from "../../../tags/registry.js";
 import {
   DEFAULT_LOREBOOK_ID,
+  MAX_MAP_ASSET_BYTES,
   createWorldSet,
   deleteLorebook,
+  deleteMapAsset,
   deleteWorldSet,
   isWorldFileName,
   isWorldVarsFileName,
   listLorebookIds,
+  listMapAssets,
   listWorldSets,
   readAbilitiesFile,
   readEffectsFile,
   readIncidentFile,
   readLorebook,
   readLorebooks,
+  readMapAsset,
+  readMapsFile,
   readOpeningsFile,
   readProgressionFile,
   readWorldInstanceFile,
@@ -38,12 +43,14 @@ import {
   readTriggersFile,
   renameLorebook,
   resolveWorldDir,
+  saveMapAsset,
   validateLorebookPayload,
   validateOpeningsPayload,
   writeAbilitiesFile,
   writeEffectsFile,
   writeIncidentFile,
   writeLorebook,
+  writeMapsFile,
   writeOpeningsFile,
   writeProgressionFile,
   writeTriggersFile,
@@ -56,6 +63,12 @@ import { ActionDefinitionSchema, compileWorldActions } from "../../../truth/acti
 import { PROMPT_TEMPLATE_IDS, type PromptTemplateId } from "../../../truth/promptsStore.js";
 import { EMPTY_ABILITIES_REGISTRY, parseAbilitiesRegistry, type AbilitiesRegistry } from "../../../vars/abilities.js";
 import { parseEffectsRegistry, parseEffectsRegistryOrEmpty } from "../../../vars/effects.js";
+import {
+  EMPTY_MAPS_REGISTRY,
+  MapBindingsSchema,
+  parseMapsRegistry,
+  scaffoldMapBindingsIntoTemplate,
+} from "../../../vars/maps.js";
 import { compileProgression } from "../../../vars/progression.js";
 import {
   materializeRoutesDictionary,
@@ -81,7 +94,7 @@ import {
 } from "../../../vars/template.js";
 import { normalizeInstance } from "../../../vars/tree.js";
 import { ApiError, validate } from "../errors.js";
-import { parseJsonBody, readBody, requireStringField } from "../response.js";
+import { parseJsonBody, readBinaryBody, readBody, requireStringField } from "../response.js";
 import type { ApiDeps, Route } from "../router.js";
 
 /** vars-tags 文件顶层形状（world/character 两附加根；各根校验走 parseVarsTags 对拍模板）。 */
@@ -610,6 +623,143 @@ export function worldRoutes(deps: ApiDeps): Route[] {
         writeIncidentFile(worldDir, incidentRaw);
         deps.coordinator.markStale();
         return { ok: true, incident: incidentRaw, note: "已保存，修改在新会话生效" };
+      },
+    },
+    {
+      method: "GET",
+      pattern: "/api/worlds/:setId/maps",
+      handler: ({ params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const raw = readMapsFile(worldDir);
+        const maps = raw !== null ? parseMapsRegistry(raw) : EMPTY_MAPS_REGISTRY;
+        return { exists: raw !== null, maps, assets: listMapAssets(worldDir) };
+      },
+    },
+    {
+      method: "PUT",
+      pattern: "/api/worlds/:setId/maps",
+      handler: async ({ req, params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const body = parseJsonBody(await readBody(req));
+        // 注意：{ maps: [...] } 本身就是顶层 MapsRegistry 载荷；仅当 { maps: { ... } } 为对象包裹时解包
+        const mapsRaw =
+          isPlainRecord(body) &&
+          Object.keys(body).length === 1 &&
+          Object.hasOwn(body, "maps") &&
+          isPlainRecord(body["maps"])
+            ? body["maps"]
+            : body;
+        const parsed = validate(() => parseMapsRegistry(mapsRaw));
+        writeMapsFile(worldDir, parsed);
+        deps.coordinator.markStale();
+        return { ok: true, maps: parsed, note: "已保存，修改在新会话生效" };
+      },
+    },
+    {
+      method: "POST",
+      pattern: "/api/worlds/:setId/maps/scaffold-template",
+      handler: async ({ req, params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const rawBody = await readBody(req);
+        const body = rawBody.trim().length === 0 ? {} : parseJsonBody(rawBody);
+        const bindings = validate(() => {
+          if (isPlainRecord(body) && Object.hasOwn(body, "bindings") && body["bindings"] !== undefined) {
+            return MapBindingsSchema.parse(body["bindings"]);
+          }
+          const rawMaps = readMapsFile(worldDir);
+          return (rawMaps !== null ? parseMapsRegistry(rawMaps) : EMPTY_MAPS_REGISTRY).bindings;
+        });
+        const rawTemplate = readWorldVarsFile(worldDir, "vars-template") ?? EMPTY_VARS_TEMPLATE;
+        const nextTemplate = validate(() => {
+          const scaffolded = scaffoldMapBindingsIntoTemplate(rawTemplate, bindings);
+          const effects = parseEffectsRegistryOrEmpty(readEffectsFile(worldDir));
+          parseVarsTemplate(scaffolded, effects);
+          return scaffolded;
+        });
+        writeWorldVarsFile(worldDir, "vars-template", nextTemplate);
+        deps.coordinator.markStale();
+        return {
+          ok: true,
+          template: nextTemplate,
+          bindings,
+          note: "已补齐地图绑定字段，修改在新会话生效",
+        };
+      },
+    },
+    {
+      method: "POST",
+      pattern: "/api/worlds/:setId/map-assets",
+      handler: async ({ req, url, params }) => {
+        const setId = params.setId!;
+        const worldDir = worldDirOfSet(setId);
+        const rawCt = String(req.headers["content-type"] ?? "").toLowerCase();
+        const isBinary =
+          rawCt.startsWith("image/png") ||
+          rawCt.startsWith("image/jpeg") ||
+          rawCt.startsWith("image/webp") ||
+          rawCt.startsWith("application/octet-stream");
+
+        let filename: string;
+        let buffer: Buffer;
+        if (isBinary) {
+          const qName = url.searchParams.get("filename");
+          if (qName === null || qName.length === 0) {
+            throw new ApiError(400, "VALIDATION_ERROR", "二进制上传缺少查询参数 filename");
+          }
+          filename = qName;
+          buffer = await readBinaryBody(req, MAX_MAP_ASSET_BYTES);
+        } else {
+          const maxJsonBytes = Math.ceil((MAX_MAP_ASSET_BYTES * 4) / 3) + 64 * 1024;
+          const jsonBuf = await readBinaryBody(req, maxJsonBytes);
+          const body = parseJsonBody(jsonBuf.toString("utf8"));
+          filename = requireStringField(body, "filename");
+          const rawBase64 = requireStringField(body, "dataBase64");
+          const stripped = rawBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/i, "").replace(/\s+/g, "");
+          if (stripped.length === 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(stripped) || stripped.length % 4 !== 0) {
+            throw new ApiError(400, "VALIDATION_ERROR", "dataBase64 不是有效的 Base64 数据");
+          }
+          buffer = Buffer.from(stripped, "base64");
+        }
+
+        const saved = saveMapAsset(worldDir, filename, buffer);
+        deps.coordinator.markStale();
+        return {
+          asset: {
+            ...saved,
+            url: `/api/worlds/${encodeURIComponent(setId)}/map-assets/${encodeURIComponent(saved.filename)}`,
+          },
+        };
+      },
+    },
+    {
+      method: "GET",
+      pattern: "/api/worlds/:setId/map-assets/:filename",
+      handler: ({ res, params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const filename = params.filename!;
+        const asset = readMapAsset(worldDir, filename);
+        if (asset === null) {
+          throw new ApiError(404, "MAP_ASSET_NOT_FOUND", `底图资产不存在: ${filename}`);
+        }
+        res.writeHead(200, {
+          "Content-Type": asset.mimeType,
+          "Content-Length": String(asset.buffer.length),
+          "Cache-Control": "no-cache",
+        });
+        res.end(asset.buffer);
+      },
+    },
+    {
+      method: "DELETE",
+      pattern: "/api/worlds/:setId/map-assets/:filename",
+      handler: ({ params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const filename = params.filename!;
+        if (!deleteMapAsset(worldDir, filename)) {
+          throw new ApiError(404, "MAP_ASSET_NOT_FOUND", `底图资产不存在: ${filename}`);
+        }
+        deps.coordinator.markStale();
+        return { ok: true, deleted: filename, note: "已删除底图资产" };
       },
     },
     {

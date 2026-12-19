@@ -71,6 +71,7 @@ import {
   proseWindowForRound,
 } from "./historyProjection.js";
 import { buildActorInjectionProjection, type ActorInjectionProjection } from "./actorProjection.js";
+import { renderMapContextEntries } from "./mapProjection.js";
 
 /** 投影输入（truth 之外的全部逐次渲染变量；四 Context 接口重叠字段归并为单一接口）。 */
 export interface ProjectionInput {
@@ -504,6 +505,11 @@ class Projection implements RenderHost {
           }
         }
         return [e(lines.join("\n"), { owner: reader.cid })];
+      }
+      case "map_context": {
+        const scope =
+          reader.kind === "character" ? this.characterScope(reader.cid) : this.omniscientScope();
+        return renderMapContextEntries(truth, this.sys(), reader, scope);
       }
     }
   }

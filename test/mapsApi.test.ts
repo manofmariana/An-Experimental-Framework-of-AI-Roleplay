@@ -1,0 +1,336 @@
+/**
+ * 坐标地图全链路集成测试（integration 层：真实 HTTP + SessionHarness + 磁盘落盘校验）。
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { ProjectionBuilder } from "../src/application/activationContexts.js";
+import { parsePlaceholders } from "../src/compile/placeholders.js";
+import { renderPrompt } from "../src/compile/render.js";
+import { MAX_MAP_ASSET_BYTES } from "../src/resources/worldRepository.js";
+import { SAVE_SCHEMA_VERSION } from "../src/truth/saveSchema.js";
+import { serverHarness } from "./harness/server.js";
+
+// 合法最小魔数载荷（PNG / JPEG / WebP）
+const PNG_BYTES = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+]);
+const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+const WEBP_BYTES = Buffer.from("RIFF\x18\x00\x00\x00WEBPVP8 ", "binary");
+
+const SAMPLE_MAPS = {
+  maps: [
+    {
+      id: "harbor",
+      name: "白滩港",
+      width: 1000,
+      height: 600,
+      background: "harbor.png",
+      regions: [
+        {
+          id: "outer",
+          name: "港区",
+          polygon: [
+            { x: 0, y: 0 },
+            { x: 800, y: 0 },
+            { x: 800, y: 600 },
+            { x: 0, y: 600 },
+          ],
+          level: 2,
+          description: "喧闹的贸易港湾",
+        },
+        {
+          id: "secret-cellar",
+          name: "暗潮地窖",
+          parentId: "outer",
+          polygon: [
+            { x: 200, y: 200 },
+            { x: 300, y: 200 },
+            { x: 300, y: 300 },
+            { x: 200, y: 300 },
+          ],
+          level: 9,
+          description: "走私犯的秘密据点",
+          tags: [{ name: "密道情报", level: 10 }],
+        },
+      ],
+      locations: [
+        {
+          id: "pier",
+          name: "栈桥",
+          x: 100,
+          y: 100,
+        },
+        {
+          id: "vault",
+          name: "走私密室",
+          x: 250,
+          y: 250,
+          tags: [{ name: "密道情报", level: 10 }],
+        },
+      ],
+    },
+  ],
+};
+
+interface ApiReply {
+  status: number;
+  json: { ok: boolean; data?: unknown; error?: { code: string; message: string } };
+}
+
+async function callJson(port: number, method: string, urlPath: string, body?: unknown): Promise<ApiReply> {
+  const resp = await fetch(`http://127.0.0.1:${port}${urlPath}`, {
+    method,
+    ...(body !== undefined ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+  });
+  const json = (await resp.json()) as ApiReply["json"];
+  return { status: resp.status, json };
+}
+
+describe("世界包地图配置与底图资产 HTTP API", () => {
+  it("GET/PUT /api/worlds/:setId/maps（200 读写 / 400 非法载荷零落盘）", async (t) => {
+    const h = await serverHarness(t);
+
+    // 初始缺文件 → exists: false
+    const initial = await callJson(h.port, "GET", "/api/worlds/w/maps");
+    assert.equal(initial.status, 200);
+    assert.equal((initial.json.data as { exists: boolean }).exists, false);
+
+    // 合法写入
+    const saved = await callJson(h.port, "PUT", "/api/worlds/w/maps", SAMPLE_MAPS);
+    assert.equal(saved.status, 200);
+
+    const fetched = await callJson(h.port, "GET", "/api/worlds/w/maps");
+    assert.equal(fetched.status, 200);
+    const data = fetched.json.data as { exists: boolean; maps: { maps: { id: string }[] }; assets: string[] };
+    assert.equal(data.exists, true);
+    assert.equal(data.maps.maps[0]!.id, "harbor");
+    assert.deepEqual(data.assets, []);
+
+    // 非法载荷（成环）→ 400 零落盘
+    const bad = await callJson(h.port, "PUT", "/api/worlds/w/maps", {
+      maps: [
+        {
+          id: "bad",
+          name: "Bad",
+          width: 10,
+          height: 10,
+          regions: [
+            {
+              id: "r1",
+              name: "R1",
+              parentId: "r1",
+              polygon: [
+                { x: 0, y: 0 },
+                { x: 1, y: 0 },
+                { x: 0, y: 1 },
+              ],
+              level: 1,
+            },
+          ],
+        },
+      ],
+    });
+    assert.equal(bad.status, 400);
+    const afterBad = await callJson(h.port, "GET", "/api/worlds/w/maps");
+    assert.equal((afterBad.json.data as { maps: { maps: { id: string }[] } }).maps.maps[0]!.id, "harbor");
+  });
+
+  it("底图上传（JSON Base64 + 原始二进制、魔数校验、超 10MB 拒绝、GET 原始流、DELETE 清理）", async (t) => {
+    const h = await serverHarness(t);
+
+    // 1. JSON Base64 上传 PNG（含 data URI 前缀）
+    const pngUp = await callJson(h.port, "POST", "/api/worlds/w/map-assets", {
+      filename: "harbor.png",
+      dataBase64: `data:image/png;base64,${PNG_BYTES.toString("base64")}`,
+    });
+    assert.equal(pngUp.status, 200);
+    const pngAsset = (pngUp.json.data as { asset: { filename: string; mimeType: string; size: number; url: string } }).asset;
+    assert.equal(pngAsset.filename, "harbor.png");
+    assert.equal(pngAsset.mimeType, "image/png");
+    assert.equal(pngAsset.size, PNG_BYTES.length);
+    assert.equal(pngAsset.url, "/api/worlds/w/map-assets/harbor.png");
+
+    // 2. 原始二进制上传 JPEG + WebP
+    const jpgResp = await fetch(`http://127.0.0.1:${h.port}/api/worlds/w/map-assets?filename=photo.jpg`, {
+      method: "POST",
+      headers: { "Content-Type": "image/jpeg" },
+      body: JPEG_BYTES,
+    });
+    assert.equal(jpgResp.status, 200);
+
+    const webpResp = await fetch(`http://127.0.0.1:${h.port}/api/worlds/w/map-assets?filename=tile.webp`, {
+      method: "POST",
+      headers: { "Content-Type": "image/webp" },
+      body: WEBP_BYTES,
+    });
+    assert.equal(webpResp.status, 200);
+
+    // 3. 伪装 PNG（扩展名 .png 但魔数是文本）→ 400
+    const fake = await callJson(h.port, "POST", "/api/worlds/w/map-assets", {
+      filename: "fake.png",
+      dataBase64: Buffer.from("not a png file at all").toString("base64"),
+    });
+    assert.equal(fake.status, 400);
+
+    // 4. 超 10MB 拒绝
+    const oversized = Buffer.alloc(MAX_MAP_ASSET_BYTES + 16);
+    PNG_BYTES.copy(oversized);
+    const bigResp = await fetch(`http://127.0.0.1:${h.port}/api/worlds/w/map-assets?filename=huge.png`, {
+      method: "POST",
+      headers: { "Content-Type": "image/png" },
+      body: oversized,
+    });
+    assert.ok(bigResp.status === 413 || bigResp.status === 400, `预期 413/400，收到 ${bigResp.status}`);
+
+    // 5. GET 返回原始二进制流（绕开 JSON envelope）
+    const getPng = await fetch(`http://127.0.0.1:${h.port}/api/worlds/w/map-assets/harbor.png`);
+    assert.equal(getPng.status, 200);
+    assert.equal(getPng.headers.get("content-type"), "image/png");
+    assert.equal(getPng.headers.get("cache-control"), "no-cache");
+    const gotBytes = Buffer.from(await getPng.arrayBuffer());
+    assert.deepEqual(gotBytes, PNG_BYTES);
+
+    // 6. DELETE 清理，再次 GET 404
+    const del = await callJson(h.port, "DELETE", "/api/worlds/w/map-assets/harbor.png");
+    assert.equal(del.status, 200);
+    const afterDel = await fetch(`http://127.0.0.1:${h.port}/api/worlds/w/map-assets/harbor.png`);
+    assert.equal(afterDel.status, 404);
+    const delMissing = await callJson(h.port, "DELETE", "/api/worlds/w/map-assets/harbor.png");
+    assert.equal(delMissing.status, 404);
+  });
+
+  it("POST /api/worlds/:setId/maps/scaffold-template 安全补齐绑定字段", async (t) => {
+    const h = await serverHarness(t);
+    await callJson(h.port, "PUT", "/api/worlds/w/maps", SAMPLE_MAPS);
+    const resp = await callJson(h.port, "POST", "/api/worlds/w/maps/scaffold-template", {});
+    assert.equal(resp.status, 200);
+    const data = resp.json.data as {
+      ok: boolean;
+      template: { character: { children: { location: { children: Record<string, unknown> } } } };
+    };
+    assert.equal(data.ok, true);
+    const locChildren = data.template.character.children.location.children;
+    assert.equal(locChildren["x"], "number");
+    assert.equal(locChildren["y"], "number");
+    assert.equal(locChildren["level"], "number");
+    assert.equal(locChildren["region"], "string");
+    assert.equal(locChildren["map_id"], "string");
+  });
+});
+
+describe("存档 v46、map_context 注入迷雾隔离与 GET /api/session/map", () => {
+  it("新会话入档 v46，map_context 向 GM 注入完整层级链与 level，角色读者受 TAG 迷雾隔离，GET /api/session/map 区分 realistic 与 omniscient", async (t) => {
+    const h = await serverHarness(t, {
+      worldId: "maptest",
+      chars: [
+        {
+          id: "C0",
+          name: "林澈",
+          isPlayer: true,
+          location: "栈桥",
+          timer: 0,
+          vars: { attachtags: ["aud", "vis"], location: { map_id: "harbor", x: 100, y: 100 } },
+        },
+        {
+          id: "C1001",
+          name: "暗影",
+          location: "走私密室",
+          timer: 500,
+          vars: { attachtags: ["aud", "vis", "密道情报"], location: { map_id: "harbor", x: 250, y: 250 } },
+        },
+      ],
+    });
+
+    // 无活跃会话 → 404 NO_ACTIVE_SESSION
+    const noSession = await callJson(h.port, "GET", "/api/session/map");
+    assert.equal(noSession.status, 404);
+    assert.equal(noSession.json.error?.code, "NO_ACTIVE_SESSION");
+
+    // 写入 maps.json 并执行 scaffold-template
+    const putMaps = await callJson(h.port, "PUT", "/api/worlds/maptest/maps", SAMPLE_MAPS);
+    assert.equal(putMaps.status, 200);
+    const scaffolded = await callJson(h.port, "POST", "/api/worlds/maptest/maps/scaffold-template", {});
+    assert.equal(scaffolded.status, 200);
+
+    // 启动新会话
+    const runId = await h.coordinator.execute({ type: "new_session", worldSetId: "maptest" });
+    const runRoot = path.join(h.dirs.saveDir, runId);
+    const currentGen = fs.readFileSync(path.join(runRoot, "CURRENT"), "utf8").trim();
+    const sysPath = path.join(runRoot, "generations", currentGen, "sys.json");
+    const sysRaw = JSON.parse(fs.readFileSync(sysPath, "utf8")) as {
+      schema_version: number;
+      mapsRegistry: { maps: { id: string }[] };
+    };
+    assert.equal(sysRaw.schema_version, SAVE_SCHEMA_VERSION);
+    assert.equal(sysRaw.schema_version, 46);
+    assert.equal(sysRaw.mapsRegistry.maps[0]!.id, "harbor");
+
+    // 渲染 map_context：GM 应见暗潮地窖/走私密室/level 9 与 C1001；C0 角色读者应只见港区/栈桥，不可见秘密区域/地点
+    const session = (h.coordinator as unknown as { session: { liveTruth: () => Parameters<ProjectionBuilder["for"]>[1]["truth"] } }).session;
+    const truth = session.liveTruth();
+    const builder = new ProjectionBuilder();
+    const catalog = parsePlaceholders({
+      map_info: {
+        description: "空间地图上下文",
+        source: "map_context",
+        segments: [{ kind: "entry", pass: { template: "{map_context.content}" } }],
+      },
+    });
+    const tmpl = { id: "gm.decide" as const, modules: [{ key: "m", role: "system" as const, content: "{{map_info}}" }] };
+
+    const gmMsgs = renderPrompt(tmpl, catalog, builder.for({ kind: "gm" }, { truth, proseWindowTurns: 5 }));
+    const gmText = gmMsgs.map((m) => m.content).join("\n");
+    assert.match(gmText, /白滩港/);
+    assert.match(gmText, /港区\(level 2\) > 暗潮地窖\(level 9\)/);
+    assert.match(gmText, /走私密室/);
+    assert.match(gmText, /@C1001/);
+
+    const c0Msgs = renderPrompt(
+      tmpl,
+      catalog,
+      builder.for({ kind: "character", cid: "C0" }, { truth, proseWindowTurns: 5 }),
+    );
+    const c0Text = c0Msgs.map((m) => m.content).join("\n");
+    assert.match(c0Text, /港区\(level 2\)/);
+    assert.match(c0Text, /栈桥/);
+    assert.doesNotMatch(c0Text, /暗潮地窖/);
+    assert.doesNotMatch(c0Text, /走私密室/);
+
+    // 测试 GET /api/session/map（realistic vs omniscient）
+    const realistic = await callJson(h.port, "GET", "/api/session/map?mode=realistic");
+    assert.equal(realistic.status, 200);
+    const realMap = (
+      realistic.json.data as {
+        enabled: boolean;
+        maps: {
+          backgroundUrl: string | null;
+          regions: { id: string }[];
+          locations: { id: string }[];
+          characters: { cid: string }[];
+        }[];
+      }
+    ).maps[0]!;
+    assert.equal(realMap.backgroundUrl, "/api/worlds/maptest/map-assets/harbor.png");
+    assert.deepEqual(realMap.regions.map((r) => r.id), ["outer"]);
+    assert.deepEqual(realMap.locations.map((l) => l.id), ["pier"]);
+    assert.deepEqual(realMap.characters.map((c) => c.cid), ["C0"], "拟真模式下后台角色 C1001 不可见");
+
+    const omniscient = await callJson(h.port, "GET", "/api/session/map?mode=omniscient");
+    assert.equal(omniscient.status, 200);
+    const omniMap = (
+      omniscient.json.data as {
+        maps: {
+          regions: { id: string }[];
+          locations: { id: string }[];
+          characters: { cid: string }[];
+        }[];
+      }
+    ).maps[0]!;
+    assert.deepEqual(omniMap.regions.map((r) => r.id), ["outer", "secret-cellar"]);
+    assert.deepEqual(omniMap.locations.map((l) => l.id), ["pier", "vault"]);
+    assert.deepEqual(omniMap.characters.map((c) => c.cid), ["C0", "C1001"]);
+  });
+});

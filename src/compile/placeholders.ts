@@ -71,6 +71,7 @@ export const ASSEMBLED_SOURCES = [
   "character_tools",
   "available_outputs",
   "action_options",
+  "map_context",
 ] as const;
 export type AssembledSource = (typeof ASSEMBLED_SOURCES)[number];
 

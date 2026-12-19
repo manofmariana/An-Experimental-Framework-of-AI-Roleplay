@@ -20,6 +20,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { safeSegment } from "../shared/safeSegment.js";
+import { isSafeMapAssetFilename, mimeTypeForMapAsset } from "../vars/maps.js";
 import {
   assertLorebookId,
   isValidLorebookId,
@@ -42,7 +43,9 @@ export type WorldErrorCode =
   | "INVALID_CHARACTER_ID"
   | "INVALID_LOREBOOK_ID"
   | "LOREBOOK_NOT_FOUND"
-  | "LOREBOOK_CONFLICT";
+  | "LOREBOOK_CONFLICT"
+  | "INVALID_MAP_ASSET"
+  | "MAP_ASSET_TOO_LARGE";
 
 export class WorldRepositoryError extends Error {
   constructor(
@@ -463,6 +466,129 @@ export function readWorldInstanceFile(worldDir: string): unknown | null {
  */
 export function writeWorldInstanceFile(worldDir: string, content: unknown): void {
   fs.writeFileSync(path.join(worldDir, WORLD_INSTANCE_FILE), JSON.stringify(content, null, 2) + "\n", "utf8");
+}
+
+// ---------------------------------------------------------------------------
+// 坐标地图配置与底图资产（maps.json + maps/<filename>）
+// ---------------------------------------------------------------------------
+
+export const MAPS_FILE = "maps.json";
+export const MAPS_ASSETS_DIR = "maps";
+export const MAX_MAP_ASSET_BYTES = 10 * 1024 * 1024;
+
+/** 读世界包 maps.json 原始形状（缺文件 → null）。 */
+export function readMapsFile(worldDir: string): unknown | null {
+  const file = path.join(worldDir, MAPS_FILE);
+  if (!fs.existsSync(file)) return null;
+  return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+}
+
+/** 写世界包 maps.json（格式化 JSON + LF）。 */
+export function writeMapsFile(worldDir: string, raw: unknown): void {
+  fs.writeFileSync(path.join(worldDir, MAPS_FILE), JSON.stringify(raw, null, 2) + "\n", "utf8");
+}
+
+function detectImageMime(buffer: Buffer): "image/png" | "image/jpeg" | "image/webp" | null {
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
+
+function resolveSafeMapAssetPath(
+  worldDir: string,
+  filename: string,
+): { file: string; mimeType: "image/png" | "image/jpeg" | "image/webp" } {
+  if (!isSafeMapAssetFilename(filename)) {
+    throw new WorldRepositoryError(
+      "INVALID_MAP_ASSET",
+      `非法底图文件名: ${JSON.stringify(filename)}（禁止 / \\ ..，仅支持 .png/.jpg/.jpeg/.webp）`,
+    );
+  }
+  const mimeType = mimeTypeForMapAsset(filename)!;
+  const baseDir = path.resolve(worldDir, MAPS_ASSETS_DIR);
+  const resolved = path.resolve(baseDir, filename);
+  if (path.dirname(resolved) !== baseDir) {
+    throw new WorldRepositoryError("INVALID_MAP_ASSET", `底图路径越界: ${JSON.stringify(filename)}`);
+  }
+  return { file: resolved, mimeType };
+}
+
+/** 列出世界包 maps/ 目录下全部合法底图文件名（字典序）。 */
+export function listMapAssets(worldDir: string): string[] {
+  const dir = path.join(worldDir, MAPS_ASSETS_DIR);
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return [];
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((d) => d.isFile() && isSafeMapAssetFilename(d.name))
+    .map((d) => d.name)
+    .sort((a, b) => a.localeCompare(b));
+}
+
+/** 保存底图资产（校验大小 <= 10MB、安全文件名/扩展名、魔数匹配）。 */
+export function saveMapAsset(
+  worldDir: string,
+  filename: string,
+  buffer: Buffer,
+): { filename: string; size: number; mimeType: string } {
+  const { file, mimeType } = resolveSafeMapAssetPath(worldDir, filename);
+  if (buffer.length === 0) {
+    throw new WorldRepositoryError("INVALID_MAP_ASSET", "底图文件不能为空");
+  }
+  if (buffer.length > MAX_MAP_ASSET_BYTES) {
+    throw new WorldRepositoryError(
+      "MAP_ASSET_TOO_LARGE",
+      `底图文件超过上限（最大 ${MAX_MAP_ASSET_BYTES} 字节，收到 ${buffer.length} 字节）`,
+    );
+  }
+  const detected = detectImageMime(buffer);
+  if (detected !== mimeType) {
+    throw new WorldRepositoryError(
+      "INVALID_MAP_ASSET",
+      `底图文件内容与扩展名不匹配（期望 ${mimeType}，检测为 ${detected ?? "未知格式"}）`,
+    );
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, buffer);
+  return { filename, size: buffer.length, mimeType };
+}
+
+/** 读取底图资产二进制与 MIME 类型（不存在返回 null）。 */
+export function readMapAsset(
+  worldDir: string,
+  filename: string,
+): { buffer: Buffer; mimeType: string } | null {
+  const { file, mimeType } = resolveSafeMapAssetPath(worldDir, filename);
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return null;
+  return { buffer: fs.readFileSync(file), mimeType };
+}
+
+/** 删除底图资产（不存在返回 false）。 */
+export function deleteMapAsset(worldDir: string, filename: string): boolean {
+  const { file } = resolveSafeMapAssetPath(worldDir, filename);
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return false;
+  fs.rmSync(file);
+  return true;
 }
 
 // ---------------------------------------------------------------------------
