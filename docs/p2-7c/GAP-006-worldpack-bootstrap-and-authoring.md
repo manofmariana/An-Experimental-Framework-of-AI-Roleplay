@@ -1,6 +1,6 @@
 # GAP-006｜新建世界包与包内核心设定编辑闭环缺失
 
-- **状态**：`open`
+- **状态**：`fixed`
 - **类型**：GAP（③ 作者工具）
 - **严重度**：P1
 - **发现阶段**：阶段 1（模拟）
@@ -31,6 +31,6 @@
 手工在磁盘 `data/assets/{setId}/` 拷贝 `baitan` 文件后逐个手改 JSON，再重启或刷新 WebUI 检验。
 
 ## 改动方案与迁移记录（状态变为 fixed 时填写）
-- **改动摘要**：
-- **已迁移至 DESIGN.md**：
-- **关联提交**：
+- **改动摘要**：分两批落地世界包新建与作者编辑全闭环：Batch 1（PR #16）落地世界包新建空包（不含 `tags.json`）/克隆/无保护删包（允许删空剩 `[]`）、角色 CRUD 与 `tools`/`vars`/`vars.actions` 完整编辑；Batch 2 补齐 `worldRepository.ts` 与 `routes/worlds.ts` 的 4 套包基线读写接口（`GET/PUT /api/worlds/:setId/{world-instance,effects,progression,incident}`，校验失败 400 零落盘、成功 `markStale()`、`progression: null` 删除文件禁用升级、`world-instance` 与 `routes` 互通不覆盖、同包存在合法 `vars-template.json` 时与 `sessionFactory` 同口径校验）、新增纯逻辑模型 `web/views/world-core-model.js`（+ `.d.ts`）与 `web/views/world-core-editor.js`，在世界页挂载第 5 个子页签「核心设定」及 `--of-*` 令牌样式，并补齐 `test/worldCoreModel.test.ts`（unit）与 `test/worldCoreApi.test.ts`（integration）。（注：`progression.downgrade` 沿用后端既有权威枚举 `"keep" | "regrant"`。）
+- **已迁移至 DESIGN.md**：`docs/DESIGN.md` §10.4（并同步 `docs/CODEINDEX.md`、`docs/p2-7c/README.md`、`docs/p2-7c/PHASE2-PLAN.md`）
+- **关联提交**：Batch 1 = `71330ef`（PR #16）；Batch 2 = `feat/worldpack-core-files-authoring`（PR #17）

@@ -3,7 +3,7 @@
 - **验证世界包**：`data/assets/Starfall/`（不动 `baitan` 示例基线）
 - **基线提交**：`b2ab66b`（P2-7B 收口基线）
 - **启动日期**：2026-12-06
-- **当前阶段**：**阶段 2 — 修复与补齐缺失工具**（排期总览见 [PHASE2-PLAN.md](PHASE2-PLAN.md)，Wave 0 `GAP-020`、Wave 1 全量 5 子包、Wave 2 全量 3 子包、Wave 3A 全量 3 子包、Wave 3B 全量 2 子包 `GAP-008`/`GAP-005` 与 **Wave 4A 全量 3 子包 `GAP-001`/`GAP-010`/`GAP-014` 均已落地**，下一步 **Wave 5A：`GAP-006` + `GAP-004` + `GAP-012`**）
+- **当前阶段**：**阶段 2 — 修复与补齐缺失工具**（排期总览见 [PHASE2-PLAN.md](PHASE2-PLAN.md)，Wave 0 `GAP-020`、Wave 1 全量 5 子包、Wave 2 全量 3 子包、Wave 3A 全量 3 子包、Wave 3B 全量 2 子包 `GAP-008`/`GAP-005`、Wave 4A 全量 3 子包 `GAP-001`/`GAP-010`/`GAP-014` 均已落地；**Wave 5A `in_progress`：`GAP-006` 已落地**，下一步 `GAP-004` 开场白 → `GAP-012` 坐标地图）
 
 本目录集中存放 P2-7C 阶段的全部工作文件（协议、流程模拟记录、单个缺口/Bug 文件、设计稿与观察项记录）。
 
@@ -99,7 +99,7 @@
 | GAP-003 | `open` | ①/③ | P2 | 不支持角色图片头像的导入、剪裁与展示 | [GAP-003-avatar-import-and-crop.md](GAP-003-avatar-import-and-crop.md) | 世界包资产目录 + 原生 Canvas 剪裁 + 全视图展示 |
 | GAP-004 | `open` | ①/③/⑥ | P1 | 缺乏开场白（开局叙事与多开场）机制 | [GAP-004-opening-greeting.md](GAP-004-opening-greeting.md) | 开局正文呈现 + 正文滑窗定调 + 初始事件/多开场选择 |
 | GAP-005 | `fixed` | ⑥/①/③ | P0 | 通用 Trigger（事件与条件触发机制） | [GAP-005-generic-trigger.md](GAP-005-generic-trigger.md) | 已迁入 `DESIGN.md` §3.4/§5.2/§10.2/§10.4、`GLOSSARY.md` 与 `CODEINDEX.md`：`triggerExpr`/`triggers`/`triggerEffects` + 4 条只读 `R` 核心触发器 + `sys.json` v41 & `triggers.json` API + WS `uiEvents`/`ofair:ui-event` Toast + 世界页 DNF 编辑器与画布快捷入口 |
-| GAP-006 | `open` | ③ | P1 | 新建世界包与包内核心设定编辑闭环缺失 | [GAP-006-worldpack-bootstrap-and-authoring.md](GAP-006-worldpack-bootstrap-and-authoring.md) | 建包脚手架、建/删角色、角色 vars/tools/actions 及核心包文件编辑 |
+| GAP-006 | `fixed` | ③ | P1 | 新建世界包与包内核心设定编辑闭环缺失 | [GAP-006-worldpack-bootstrap-and-authoring.md](GAP-006-worldpack-bootstrap-and-authoring.md) | 已迁入 `DESIGN.md` §10.4 与 `CODEINDEX.md`：世界包新建空包/克隆/无保护删包、角色 CRUD 与 `tools`/`vars`/`vars.actions` 编辑、4 类包基线文件 `world-instance`/`effects`/`progression`/`incident` API 与世界页「核心设定」工作台 |
 | GAP-007 | `fixed` | ⑥/① | P0 | 抽象持续效果原语（参数化模板、计时器、TAG 压制/可见性、调度影响与豁免/免疫） | [GAP-007-abstract-status-effects.md](GAP-007-abstract-status-effects.md) | 已迁入 `DESIGN.md` §3.4、`VARIABLES.md` 与 `CODEINDEX.md`：角色根 `statuses[]`（v40）+ `src/vars/statusEffects.ts` & `src/application/statusEffects.ts` + 正负对称池/`host_detags`/动态路由/`status_tick` 调度与豁免免疫 + 前端状态徽章条 |
 | GAP-008 | `fixed` | ⑥/① | P0 | `action`/`skill`/`effect` 概念统一与动作多阶段独立检定管线 | [GAP-008-action-effects-branch-and-gm.md](GAP-008-action-effects-branch-and-gm.md) | 已迁入 `DESIGN.md` §5.3/§10.2、`GLOSSARY.md`、`VARIABLES.md` 与 `CODEINDEX.md`：`stages` 多阶段管线 + `varOps.ts` + TAG 过滤 `selectors` + `consumes_action_slot`/`requires_target` + 幂等通知 + GM `pkg.actions` + 动作面板升级 |
 | GAP-009 | `fixed` | ⑥/① | P1 | 变量数值流重定向与阈值溢出原语（拦截 / 溢出转发） | [GAP-009-variable-value-routing.md](GAP-009-variable-value-routing.md) | 已迁入 `DESIGN.md` §3.4 与 `CODEINDEX.md`：`src/vars/routing.ts`（`intercept`/`overflow` + 静态/运行期防环）+ `varWrite` `generic` 通道统一拆解标准 `VarChange` + 动态路由扩展口 + 前端声明树/画布编辑器 UI |

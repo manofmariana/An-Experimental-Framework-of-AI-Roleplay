@@ -28,8 +28,10 @@ import {
   listWorldSets,
   readAbilitiesFile,
   readEffectsFile,
+  readIncidentFile,
   readLorebook,
   readLorebooks,
+  readProgressionFile,
   readWorldInstanceFile,
   readWorldVarsFile,
   readTriggersFile,
@@ -37,19 +39,34 @@ import {
   resolveWorldDir,
   validateLorebookPayload,
   writeAbilitiesFile,
+  writeEffectsFile,
+  writeIncidentFile,
   writeLorebook,
+  writeProgressionFile,
   writeTriggersFile,
   writeWorldFile,
   writeWorldInstanceFile,
   writeWorldVarsFile,
 } from "../../../resources/worldRepository.js";
+import { compileIncidentConfig } from "../../../scheduler/incident.js";
+import { ActionDefinitionSchema, compileWorldActions } from "../../../truth/actionsStore.js";
 import { PROMPT_TEMPLATE_IDS, type PromptTemplateId } from "../../../truth/promptsStore.js";
-import { EMPTY_ABILITIES_REGISTRY, parseAbilitiesRegistry } from "../../../vars/abilities.js";
-import { parseEffectsRegistryOrEmpty } from "../../../vars/effects.js";
-import { materializeRoutesDictionary, parseRoutesPutPayload } from "../../../vars/routing.js";
+import { EMPTY_ABILITIES_REGISTRY, parseAbilitiesRegistry, type AbilitiesRegistry } from "../../../vars/abilities.js";
+import { parseEffectsRegistry, parseEffectsRegistryOrEmpty } from "../../../vars/effects.js";
+import { compileProgression } from "../../../vars/progression.js";
+import {
+  materializeRoutesDictionary,
+  parseRoutesPutPayload,
+  validateRoutesDictionary,
+} from "../../../vars/routing.js";
 import { parseTriggersRegistry } from "../../../vars/triggers.js";
 import { CHARACTER_FIELD_POLICY, SYSTEM_CHAR_CHILDREN, type FieldPolicy } from "../../../vars/systemChar.js";
-import { SYSTEM_WORLD_CHILDREN, WORLD_FIELD_POLICY } from "../../../vars/systemWorld.js";
+import {
+  SYSTEM_WORLD_CHILDREN,
+  WORLD_FIELD_POLICY,
+  defaultWorldSystemInstance,
+  readWorldClock,
+} from "../../../vars/systemWorld.js";
 import {
   EMPTY_VARS_TAGS,
   EMPTY_VARS_TEMPLATE,
@@ -57,7 +74,9 @@ import {
   parseVarsTemplate,
   type DeclNode,
   type FormulaDecl,
+  type VarsTemplate,
 } from "../../../vars/template.js";
+import { normalizeInstance } from "../../../vars/tree.js";
 import { ApiError, validate } from "../errors.js";
 import { parseJsonBody, readBody, requireStringField } from "../response.js";
 import type { ApiDeps, Route } from "../router.js";
@@ -73,7 +92,7 @@ const CreateWorldBodySchema = z
   })
   .strict();
 
-const BLANK_INCIDENT_CONFIG = {
+export const BLANK_INCIDENT_CONFIG = {
   d: {
     method: "log_ratio",
     log_ratio: {
@@ -252,6 +271,163 @@ function policyOf(policies: Readonly<Record<string, FieldPolicy>>): Record<strin
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// 包基线核心文件校验助手（world.json / effects.json / progression.json / incident.json）
+// ---------------------------------------------------------------------------
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** 兼容 { <key>: payload } 包裹与直接顶层载荷。 */
+function unwrapEnvelope(body: unknown, key: string): unknown {
+  if (isPlainRecord(body) && Object.keys(body).length === 1 && Object.hasOwn(body, key)) {
+    return body[key];
+  }
+  return body;
+}
+
+/** 递归解包末端外壳 { value, tags? }（仅用于动作定义 schema 校验，不改写落盘原对象）。 */
+function unwrapTerminalShells(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map((item) => unwrapTerminalShells(item));
+  if (!isPlainRecord(node)) return node;
+  if (Object.hasOwn(node, "value")) {
+    const keys = Object.keys(node);
+    if (keys.every((k) => k === "value" || k === "tags" || k === "detags" || k === "formula")) {
+      return unwrapTerminalShells(node["value"]);
+    }
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(node)) {
+    out[k] = unwrapTerminalShells(v);
+  }
+  return out;
+}
+
+/** world.json 补齐系统分支（与 sessionFactory 同口径，仅用于校验，不改写落盘原对象）。 */
+function withDefaultWorldSystem(raw: Record<string, unknown>): Record<string, unknown> {
+  const defaults = defaultWorldSystemInstance();
+  const out: Record<string, unknown> = { ...raw };
+  for (const key of ["time", "directives", "incident"] as const) {
+    const existing = raw[key];
+    const defBranch = defaults[key] as Record<string, unknown>;
+    if (existing === undefined) {
+      out[key] = defBranch;
+      continue;
+    }
+    if (isPlainRecord(existing)) {
+      out[key] = { ...defBranch, ...existing };
+    }
+  }
+  if (raw["routes"] === undefined) {
+    out["routes"] = {};
+  }
+  return out;
+}
+
+/** 读取并编译同包 VarsTemplate（缺文件返回 EMPTY_VARS_TEMPLATE 编译产物）。 */
+function loadPackTemplateOrEmpty(worldDir: string): VarsTemplate {
+  const effects = parseEffectsRegistryOrEmpty(readEffectsFile(worldDir));
+  const rawTemplate = readWorldVarsFile(worldDir, "vars-template") ?? EMPTY_VARS_TEMPLATE;
+  return parseVarsTemplate(rawTemplate, effects);
+}
+
+/** 校验 world.actions（支持标量或末端外壳；校验 ActionDefinitionSchema 与数组内 id/name 唯一）。 */
+function validateWorldActions(rawActions: unknown): void {
+  if (!Array.isArray(rawActions)) {
+    throw new Error("world.actions 必须是数组");
+  }
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  for (let i = 0; i < rawActions.length; i += 1) {
+    const item = rawActions[i];
+    if (!isPlainRecord(item)) {
+      throw new Error(`world.actions[${i}] 必须是对象`);
+    }
+    if (Object.hasOwn(item, "ref") && item["ref"] !== undefined) {
+      if (typeof item["ref"] !== "string") {
+        throw new Error(`world.actions[${i}].ref 必须是字符串`);
+      }
+      continue;
+    }
+    if (Object.hasOwn(item, "active_when") && item["active_when"] !== undefined && typeof item["active_when"] !== "string") {
+      throw new Error(`world.actions[${i}].active_when 必须是字符串`);
+    }
+    const stripped: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(item)) {
+      if (key === "ref" || key === "active_when") continue;
+      stripped[key] = unwrapTerminalShells(value);
+    }
+    const parsed = ActionDefinitionSchema.parse(stripped);
+    if (parsed.id.trim() === "") {
+      throw new Error(`world.actions[${i}].id 必须是非空字符串`);
+    }
+    if (parsed.name.trim() === "") {
+      throw new Error(`world.actions[${i}].name 必须是非空字符串`);
+    }
+    if (seenIds.has(parsed.id)) {
+      throw new Error(`world.actions[${i}].id 重复: ${parsed.id}`);
+    }
+    if (seenNames.has(parsed.name)) {
+      throw new Error(`world.actions[${i}].name 重复: ${parsed.name}`);
+    }
+    seenIds.add(parsed.id);
+    seenNames.add(parsed.name);
+  }
+}
+
+/** 校验 world.json 顶层载荷（同包存在合法 vars-template 时进一步与 sessionFactory 同口径校验）。 */
+function validateWorldInstance(raw: unknown, worldDir: string): Record<string, unknown> {
+  if (!isPlainRecord(raw)) {
+    throw new Error("world.json 顶层必须是普通对象");
+  }
+  if (Object.hasOwn(raw, "time") && raw["time"] !== undefined) {
+    if (!isPlainRecord(raw["time"])) {
+      throw new Error("world.time 必须是对象");
+    }
+    if (Object.hasOwn(raw["time"], "clock") && raw["time"]["clock"] !== undefined) {
+      const clock = raw["time"]["clock"];
+      const value = isPlainRecord(clock) && Object.hasOwn(clock, "value") ? clock["value"] : clock;
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+        throw new Error(
+          `world.time.clock 必须是非负安全整数（收到 ${JSON.stringify(value ?? null)}）`,
+        );
+      }
+    }
+  }
+  if (Object.hasOwn(raw, "actions") && raw["actions"] !== undefined) {
+    validateWorldActions(raw["actions"]);
+  }
+  if (Object.hasOwn(raw, "routes") && raw["routes"] !== undefined) {
+    validateRoutesDictionary(raw["routes"], "world.routes");
+  }
+
+  // 若同包存在合法 vars-template.json，按 sessionFactory 同口径执行归一化/时钟回读/公共动作编译
+  let template: VarsTemplate | null = null;
+  let abilities: AbilitiesRegistry | undefined;
+  try {
+    const rawTemplate = readWorldVarsFile(worldDir, "vars-template");
+    if (rawTemplate !== null) {
+      const effects = parseEffectsRegistryOrEmpty(readEffectsFile(worldDir));
+      template = parseVarsTemplate(rawTemplate, effects);
+      const rawAbilities = readAbilitiesFile(worldDir);
+      abilities = rawAbilities !== null ? parseAbilitiesRegistry(rawAbilities) : undefined;
+    }
+  } catch {
+    template = null;
+  }
+
+  if (template !== null) {
+    const seeded = withDefaultWorldSystem(raw);
+    const normalized = normalizeInstance(seeded, template.world, "world") as Record<string, unknown>;
+    readWorldClock(normalized);
+    if (Array.isArray(raw["actions"]) && raw["actions"].length > 0) {
+      compileWorldActions(normalized, template, abilities);
+    }
+  }
+  return raw;
+}
+
 export function worldRoutes(deps: ApiDeps): Route[] {
   const worldDirOf = (url: URL): string =>
     resolveWorldDir(deps.dirs.assetsDir, url.searchParams.get("set") ?? undefined, DEFAULT_WORLD_SET);
@@ -312,6 +488,100 @@ export function worldRoutes(deps: ApiDeps): Route[] {
         writeWorldInstanceFile(worldDir, nextWorld);
         deps.coordinator.markStale();
         return { ok: true, routes, note: "已保存，修改在新会话生效" };
+      },
+    },
+    {
+      method: "GET",
+      pattern: "/api/worlds/:setId/world-instance",
+      handler: ({ params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const raw = readWorldInstanceFile(worldDir);
+        return { exists: raw !== null, world: raw ?? { time: { clock: 0 } } };
+      },
+    },
+    {
+      method: "PUT",
+      pattern: "/api/worlds/:setId/world-instance",
+      handler: async ({ req, params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const body = parseJsonBody(await readBody(req));
+        const worldObj = validate(() => validateWorldInstance(unwrapEnvelope(body, "world"), worldDir));
+        writeWorldInstanceFile(worldDir, worldObj);
+        deps.coordinator.markStale();
+        return { ok: true, world: worldObj, note: "已保存，修改在新会话生效" };
+      },
+    },
+    {
+      method: "GET",
+      pattern: "/api/worlds/:setId/effects",
+      handler: ({ params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const raw = readEffectsFile(worldDir);
+        return { exists: raw !== null, effects: raw ?? { patterns: {} } };
+      },
+    },
+    {
+      method: "PUT",
+      pattern: "/api/worlds/:setId/effects",
+      handler: async ({ req, params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const body = parseJsonBody(await readBody(req));
+        const effectsRaw = unwrapEnvelope(body, "effects");
+        validate(() => parseEffectsRegistry(effectsRaw));
+        writeEffectsFile(worldDir, effectsRaw);
+        deps.coordinator.markStale();
+        return { ok: true, effects: effectsRaw, note: "已保存，修改在新会话生效" };
+      },
+    },
+    {
+      method: "GET",
+      pattern: "/api/worlds/:setId/progression",
+      handler: ({ params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const raw = readProgressionFile(worldDir);
+        return { exists: raw !== null, progression: raw };
+      },
+    },
+    {
+      method: "PUT",
+      pattern: "/api/worlds/:setId/progression",
+      handler: async ({ req, params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const rawBody = await readBody(req);
+        const body = parseJsonBody(rawBody);
+        const progressionRaw = unwrapEnvelope(body, "progression");
+        if (progressionRaw === null) {
+          writeProgressionFile(worldDir, null);
+          deps.coordinator.markStale();
+          return { ok: true, progression: null, note: "已保存，已移除 progression.json（修改在新会话生效）" };
+        }
+        const template = loadPackTemplateOrEmpty(worldDir);
+        validate(() => compileProgression(progressionRaw, template));
+        writeProgressionFile(worldDir, progressionRaw);
+        deps.coordinator.markStale();
+        return { ok: true, progression: progressionRaw, note: "已保存，修改在新会话生效" };
+      },
+    },
+    {
+      method: "GET",
+      pattern: "/api/worlds/:setId/incident",
+      handler: ({ params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const raw = readIncidentFile(worldDir);
+        return { exists: raw !== null, incident: raw ?? BLANK_INCIDENT_CONFIG };
+      },
+    },
+    {
+      method: "PUT",
+      pattern: "/api/worlds/:setId/incident",
+      handler: async ({ req, params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const body = parseJsonBody(await readBody(req));
+        const incidentRaw = unwrapEnvelope(body, "incident");
+        validate(() => compileIncidentConfig(incidentRaw));
+        writeIncidentFile(worldDir, incidentRaw);
+        deps.coordinator.markStale();
+        return { ok: true, incident: incidentRaw, note: "已保存，修改在新会话生效" };
       },
     },
     {

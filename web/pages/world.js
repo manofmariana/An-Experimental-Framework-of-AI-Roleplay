@@ -1,24 +1,26 @@
 /**
- * 世界页：世界包作者工作台（主从分栏 + 三个子工作区）。
+ * 世界页：世界包作者工作台（主从分栏 + 五个子工作区）。
  *
- * 结构：全局顶栏注入世界包选择器 + 双模式作用域徽章；页内 .world-subnav 在三个子
- * 工作区之间切换（世界书 / 变量结构 / 触发器）。子工作区 DOM 一次构建，切换只改 hidden——未保存
- * 编辑、滚动位与焦点都留在原节点上；只有切换世界包才整页重载（重新捕获不可变
- * ResourceContext + epoch 守卫，旧包晚到响应不落新包）。
+ * 结构：全局顶栏注入世界包选择器 + 双模式作用域徽章；页内 .world-subnav 在五个子
+ * 工作区之间切换（世界书 / 变量结构 / 数值路由 / 触发器 / 核心设定）。子工作区 DOM 一次构建，
+ * 切换只改 hidden——未保存编辑、滚动位与焦点都留在原节点上；只有切换世界包才整页重载
+ * （重新捕获不可变 ResourceContext + epoch 守卫，旧包晚到响应不落新包）。
  *
  * 变量结构子工作区是一块思维导图画布：声明树与 TAG 附加由同一编辑模型承载，一次保存
  * 把两份载荷一起提交。数据源仍是双模式：GET /api/session/state/sys 成功 = 档内副本（保存
  * PUT /api/session/state，带 baseRevision 乐观闸；409 原位提示并可一键重拉最新 sys，不做
  * 整页刷新）；404 NO_ACTIVE_SESSION = 包基线（读写世界包文件，新会话生效）。世界书始终
- * 写包文件（运行中会话的副本不随之改变，编辑器里明示）。状态栏模板与进度配置改由文件直编
- * 维护，不在此页提供表单。
+ * 写包文件（运行中会话的副本不随之改变，编辑器里明示）。
  *
  * 触发器子工作区挂 views/triggers-editor：GET/PUT /api/worlds/:setId/triggers；保存失败
  * （含 400 校验错误）原位展示后端错误且不落盘；变量结构画布的「+ Trigger」快捷钮会切到
  * 触发器页签并预填该变量的触发草稿。
  *
- * 生命周期：会话状态订阅在页面被卸载（root.isConnected === false）后自动退订，画布与触发器
- * 编辑器一并 dispose；变量结构或触发器有未保存修改时，页内跳转经离开守卫确认、关闭/刷新浏览器经
+ * 核心设定子工作区挂 views/world-core-editor：并行读写 world-instance / effects /
+ * progression / incident 四套包基线端点；与数值路由页签互通同步 routes，互不覆盖。
+ *
+ * 生命周期：会话状态订阅在页面被卸载（root.isConnected === false）后自动退订，画布与各
+ * 编辑器一并 dispose；任一子工作区有未保存修改时，页内跳转经离开守卫确认、关闭/刷新浏览器经
  * beforeunload 兜底。反复进出世界页不会累积回调与全局事件监听。所有文本只经 textContent 写入。
  */
 import { api, el, setBeforeLeave, setTopbarSlot } from "../app.js";
@@ -43,6 +45,7 @@ import { createVarCanvasEditor } from "../views/var-canvas-editor.js";
 import { createVarCanvasModel } from "../views/var-canvas-model.js";
 import { createRoutesEditor } from "../views/routes-editor.js";
 import { createTriggersEditor } from "../views/triggers-editor.js";
+import { createWorldCoreEditor } from "../views/world-core-editor.js";
 import {
   STRUCT_MODE_HINT,
   buildSysSaveBody,
@@ -56,6 +59,7 @@ const PANE_DEFS = [
   { id: "vars", label: "变量结构" },
   { id: "routes", label: "数值路由" },
   { id: "triggers", label: "触发器" },
+  { id: "core", label: "核心设定" },
 ];
 
 /** 世界书左栏宽度偏好（拖动分隔线持久化）。 */
@@ -113,6 +117,11 @@ function triggersUrlOf(ctx) {
 /** 世界包通用数值路由 URL（读写 world.json 的 routes 字典）。 */
 function routesUrlOf(ctx) {
   return `/api/worlds/${encodeURIComponent(ctx.worldSetId)}/routes`;
+}
+
+/** 世界包 4 类核心基线文件 URL。 */
+function coreFileUrlOf(ctx, name) {
+  return `/api/worlds/${encodeURIComponent(ctx.worldSetId)}/${name}`;
 }
 
 /**
@@ -306,7 +315,7 @@ export async function renderWorld(root) {
     el(
       "div",
       "world-workbench-subtitle",
-      "世界书 · 变量结构（声明画布 + TAG 附加）· 数值路由（通用/跨角色路由）· 触发器（DNF 规则）—— 同一世界包的作者工作台；切换子工作区不丢未保存编辑、滚动位与焦点。",
+      "世界书 · 变量结构（声明画布 + TAG 附加）· 数值路由（通用/跨角色路由）· 触发器（DNF 规则）· 核心设定（world/effects/progression/incident）—— 同一世界包的作者工作台；切换子工作区不丢未保存编辑、滚动位与焦点。",
     ),
   );
   const subnav = createTabs({
@@ -346,6 +355,7 @@ export async function renderWorld(root) {
     canvasEditor: null,
     routesEditor: null,
     triggersEditor: null,
+    coreEditor: null,
     isLoreDirty: () => false,
     loadFailed: false,
   };
@@ -383,17 +393,26 @@ export async function renderWorld(root) {
     editor.dispose?.();
   }
 
-  /** 检查四个子工作区是否存在未保存修改。 */
+  /** 销毁核心设定编辑器（切包/重载/页面卸载都必须走这里）。 */
+  function disposeCoreEditor() {
+    const editor = state.coreEditor;
+    state.coreEditor = null;
+    if (editor === null || editor === undefined) return;
+    editor.dispose?.();
+  }
+
+  /** 检查五个子工作区是否存在未保存修改。 */
   function hasUnsavedChanges() {
     return (
       state.isLoreDirty?.() === true ||
       state.canvasModel?.isDirty() === true ||
       state.routesEditor?.isDirty?.() === true ||
-      state.triggersEditor?.isDirty?.() === true
+      state.triggersEditor?.isDirty?.() === true ||
+      state.coreEditor?.isDirty?.() === true
     );
   }
 
-  /** 关闭浏览器 / 刷新页面：世界书、变量结构、数值路由或触发器有未保存修改时弹原生确认。 */
+  /** 关闭浏览器 / 刷新页面：任一子工作区有未保存修改时弹原生确认。 */
   function onBeforeUnload(event) {
     if (hasUnsavedChanges()) {
       event.preventDefault();
@@ -412,6 +431,7 @@ export async function renderWorld(root) {
     disposeCanvasEditor();
     disposeRoutesEditor();
     disposeTriggersEditor();
+    disposeCoreEditor();
     setBeforeLeave(null);
   }
 
@@ -1514,6 +1534,7 @@ export async function renderWorld(root) {
         if (state.ctx === null) return { ok: false, error: "数值路由尚未就绪，请重新进入本页。" };
         try {
           const resp = await api(routesUrlOf(state.ctx), "PUT", nextRoutes);
+          state.coreEditor?.syncRoutesFromWorld?.(resp?.routes ?? nextRoutes);
           return { ok: true, note: resp?.note ?? "已保存，修改在新会话生效" };
         } catch (err) {
           return { ok: false, error: `保存失败：${err?.message ?? String(err)}` };
@@ -1551,6 +1572,39 @@ export async function renderWorld(root) {
   }
 
   // -------------------------------------------------------------------------
+  // 子工作区 5：核心设定（world.json / effects.json / progression.json / incident.json）
+  // -------------------------------------------------------------------------
+
+  function mountCorePane(pane, payloads) {
+    disposeCoreEditor();
+    if (pane === undefined) return;
+    pane.textContent = "";
+    const saveCore = async (endpoint, body, key) => {
+      if (state.ctx === null) return { ok: false, error: "核心设定尚未就绪，请重新进入本页。" };
+      try {
+        const resp = await api(coreFileUrlOf(state.ctx, endpoint), "PUT", body);
+        return {
+          ok: true,
+          [key]: resp?.[key],
+          note: resp?.note ?? "已保存，修改在新会话生效",
+        };
+      } catch (err) {
+        return { ok: false, error: `保存失败：${err?.message ?? String(err)}` };
+      }
+    };
+    const editor = createWorldCoreEditor({
+      el,
+      onSaveWorld: (world) => saveCore("world-instance", { world }, "world"),
+      onSaveEffects: (effects) => saveCore("effects", { effects }, "effects"),
+      onSaveProgression: (progression) => saveCore("progression", { progression }, "progression"),
+      onSaveIncident: (incident) => saveCore("incident", { incident }, "incident"),
+    });
+    state.coreEditor = editor;
+    pane.appendChild(editor.root);
+    editor.load(payloads);
+  }
+
+  // -------------------------------------------------------------------------
   // 加载：切包重载全部子工作区（重新捕获不可变 ctx + epoch 守卫）
   // -------------------------------------------------------------------------
 
@@ -1560,6 +1614,7 @@ export async function renderWorld(root) {
     disposeCanvasEditor();
     disposeRoutesEditor();
     disposeTriggersEditor();
+    disposeCoreEditor();
     state.ctx = ctx;
     state.mode = "pack";
     state.baseRevision = 0;
@@ -1576,12 +1631,17 @@ export async function renderWorld(root) {
     noticeSlot.appendChild(createLoadingState({ el, text: `正在加载世界包「${ctx.worldSetId}」…` }));
 
     try {
-      const [worldData, source, routesPayload, triggersPayload] = await Promise.all([
-        api(ctx.worldUrl()),
-        probeStructSource(ctx),
-        api(routesUrlOf(ctx)),
-        api(triggersUrlOf(ctx)),
-      ]);
+      const [worldData, source, routesPayload, triggersPayload, worldInstance, effects, progression, incident] =
+        await Promise.all([
+          api(ctx.worldUrl()),
+          probeStructSource(ctx),
+          api(routesUrlOf(ctx)),
+          api(triggersUrlOf(ctx)),
+          api(coreFileUrlOf(ctx, "world-instance")),
+          api(coreFileUrlOf(ctx, "effects")),
+          api(coreFileUrlOf(ctx, "progression")),
+          api(coreFileUrlOf(ctx, "incident")),
+        ]);
       if (epoch !== loadEpoch) return;
 
       applyStructSource(source);
@@ -1590,6 +1650,7 @@ export async function renderWorld(root) {
       mountVarsPane(panes.get("vars"));
       mountRoutesPane(panes.get("routes"), routesPayload);
       mountTriggersPane(panes.get("triggers"), triggersPayload);
+      mountCorePane(panes.get("core"), { worldInstance, effects, progression, incident });
 
       refreshScopeBadge(snapshot);
       noticeSlot.textContent = "";
@@ -1635,6 +1696,7 @@ export async function renderWorld(root) {
     disposeCanvasEditor();
     disposeRoutesEditor();
     disposeTriggersEditor();
+    disposeCoreEditor();
     state.ctx = null;
     state.loadFailed = false;
     state.isLoreDirty = () => false;
@@ -1820,7 +1882,7 @@ export async function renderWorld(root) {
   picker.onchange = () => {
     if (
       hasUnsavedChanges() &&
-      !confirmAction("世界书、变量结构、数值路由或触发器有未保存的修改，切换世界包将丢失这些改动。确定切换？")
+      !confirmAction("世界书、变量结构、数值路由、触发器或核心设定有未保存的修改，切换世界包将丢失这些改动。确定切换？")
     ) {
       picker.value = state.ctx?.worldSetId ?? picker.value;
       return;
@@ -1845,7 +1907,7 @@ export async function renderWorld(root) {
       cleanupPage();
       return true;
     }
-    if (confirmAction("世界书、变量结构或触发器有未保存的修改，离开页面将丢失这些改动。确定离开？")) {
+    if (confirmAction("世界书、变量结构、数值路由、触发器或核心设定有未保存的修改，离开页面将丢失这些改动。确定离开？")) {
       cleanupPage();
       return true;
     }

@@ -83,5 +83,5 @@ flowchart TD
 | **Wave 3A** | `GAP-009`（`done`） → `GAP-022b`（`done`） → `GAP-007`（`done`） | P0/P1 | L | `done` | 数值流 `intercept`/`overflow` + `ref` 超链接与 `active_when` + 抽象持续状态（v40） |
 | **Wave 3B** | `GAP-008`（`done`） → `GAP-005`（`done`） | P0 | XL（2 子包） | `done` | 多阶段动作管线与 TAG 过滤 `selectors` + 纯变量 DNF Trigger（只读 `R` 分支 + 多轴嵌套量词 + `sys.json` v41 + WebUI 全链路，PR #2/#3/#4） |
 | **Wave 4A** | `GAP-001`（`done`） → `GAP-010`（`done`） → `GAP-014`（`done`） | P0/P1 | XL | `done` | 多世界书与排序（已落地 v43）+ 次级单位真子集/群体衰减/创角 GM（已落地 v44）+ 模板类型驱动通用生成器（已落地；下一步进入 **Wave 5A：`GAP-006` + `GAP-004` + `GAP-012`**） |
-| **Wave 5A** | `GAP-006` + `GAP-004` + `GAP-012` | P1 | XL | `pending` | 建包与编辑闭环 + 开场白 + 坐标地图与路径绑定；**达标即可切入阶段 3 真实搭建 `Starfall`** |
+| **Wave 5A** | `GAP-006`（`done`） → `GAP-004` → `GAP-012` | P1 | XL | `in_progress` | 建包与编辑闭环（已落地）+ 开场白（下一步）+ 坐标地图与路径绑定；**达标即可切入阶段 3 真实搭建 `Starfall`** |
 | **Wave 4B / 5B** | `GAP-019`、`GAP-016`（开工前定标 4 项粒度）、`GAP-003`、`GAP-024` | P1/P2 | L+M | `pending` | 可选语义路由小 GM、纯程序机制化战斗舞台、头像剪裁、主舞台骰子角标与 TAG 安全实体悬浮卡/内联图标（可与阶段 3 并行或后置） |
