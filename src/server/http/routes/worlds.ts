@@ -19,7 +19,9 @@ import { DEFAULT_WORLD_SET } from "../../../config.js";
 import { SYSTEM_TAG_NAMES, TAG_CATEGORIES } from "../../../tags/registry.js";
 import {
   DEFAULT_LOREBOOK_ID,
+  createWorldSet,
   deleteLorebook,
+  deleteWorldSet,
   isWorldFileName,
   isWorldVarsFileName,
   listLorebookIds,
@@ -41,6 +43,7 @@ import {
   writeWorldInstanceFile,
   writeWorldVarsFile,
 } from "../../../resources/worldRepository.js";
+import { PROMPT_TEMPLATE_IDS, type PromptTemplateId } from "../../../truth/promptsStore.js";
 import { EMPTY_ABILITIES_REGISTRY, parseAbilitiesRegistry } from "../../../vars/abilities.js";
 import { parseEffectsRegistryOrEmpty } from "../../../vars/effects.js";
 import { materializeRoutesDictionary, parseRoutesPutPayload } from "../../../vars/routing.js";
@@ -61,6 +64,89 @@ import type { ApiDeps, Route } from "../router.js";
 
 /** vars-tags 文件顶层形状（world/character 两附加根；各根校验走 parseVarsTags 对拍模板）。 */
 const VarsTagsFileSchema = z.object({ world: z.unknown(), character: z.unknown() }).strict();
+
+/** 新建世界包请求体（cloneFrom 缺省 = 新建最小合法空包骨架）。 */
+const CreateWorldBodySchema = z
+  .object({
+    id: z.string().min(1),
+    cloneFrom: z.string().min(1).optional(),
+  })
+  .strict();
+
+const BLANK_INCIDENT_CONFIG = {
+  d: {
+    method: "log_ratio",
+    log_ratio: {
+      expr: "kappa * ln((L_loc + c) / (L_geo + c))",
+      consts: { kappa: 33, c: 10 },
+    },
+    absolute_diff: {
+      expr: "L_loc - L_avg",
+    },
+  },
+  f: {
+    expr: "(base + amp * tanh((D - shift) / densityScale) ^ 2) * (floor + (1 - floor) * sigmoid((D - shift) / compressScale))",
+    consts: { base: 0.3, amp: 0.7, shift: 3, densityScale: 24, floor: 0.4, compressScale: 8 },
+  },
+  g: {
+    expr: "sigmoid(a * ln(T) - b)",
+    consts: { a: 0.4205, b: 4.1531 },
+  },
+  p_hit: { expr: "f * g" },
+  p_malign: { expr: "clamp(D + offset, 0, 100)", consts: { offset: 50 } },
+  severity: {
+    expr: "f * scale + offset + (2d20 - 2) - (d20 - 1)",
+    consts: { scale: 50, offset: 10 },
+  },
+};
+
+const BLANK_PLAYER_MANIFEST = {
+  id: "C0",
+  name: "主角",
+  isPlayer: true,
+  location: { name: "初始地点" },
+  timer: 0,
+  reaction: 0,
+  level: { current: 1, upgraded: 1 },
+  initial_memories: [],
+  relations: [],
+  vars: { attachtags: [] },
+};
+
+const BLANK_PROMPT_LABELS: Record<PromptTemplateId, string> = {
+  "character.decision": "你是角色扮演世界中的正式角色，请根据当前情境做出合理决策并返回 JSON。",
+  "character.upgrade": "你是角色扮演世界中的正式角色，请在给定候选中选择升级技能并返回 JSON。",
+  "secondary.decision": "你是角色扮演世界中的次级单位，请根据当前情境做出简明决策并返回 JSON。",
+  "skill.generate": "你是角色扮演世界中的技能生成器，请生成符合世界设定的候选技能并返回 JSON。",
+  "gm.adjudication": "你是角色扮演世界的裁判（GM），请裁决当前行动的结果并返回 JSON。",
+  "gm.incident": "你是角色扮演世界的裁判（GM），请生成一次符合当前处境的突发事件并返回 JSON。",
+  "gm.create_character": "你是角色扮演世界的裁判（GM），请生成符合世界设定的新角色并返回 JSON。",
+  "prose.render": "你是角色扮演世界的叙事者，请将本轮事件渲染为自然流畅的正文。",
+};
+
+/** 构造新建空包的最小合法文件集合（不含 tags.json；所有提示词模板不引用未声明占位符）。 */
+export function buildBlankWorldFiles(): Record<string, string> {
+  const files: Record<string, string> = {
+    "vars-template.json": JSON.stringify(EMPTY_VARS_TEMPLATE, null, 2) + "\n",
+    "vars-tags.json": JSON.stringify(EMPTY_VARS_TAGS, null, 2) + "\n",
+    "lores/default.json": "[]\n",
+    "incident.json": JSON.stringify(BLANK_INCIDENT_CONFIG, null, 2) + "\n",
+    "player.json": JSON.stringify(BLANK_PLAYER_MANIFEST, null, 2) + "\n",
+    "prompts/placeholders.json": "{}\n",
+  };
+  for (const id of PROMPT_TEMPLATE_IDS) {
+    files[`prompts/${id}.prompt.json`] =
+      JSON.stringify(
+        {
+          id,
+          modules: [{ key: "system", role: "system", content: BLANK_PROMPT_LABELS[id] }],
+        },
+        null,
+        2,
+      ) + "\n";
+  }
+  return files;
+}
 
 // ---------------------------------------------------------------------------
 // 框架声明原始形态（GET /api/framework 的下发序列化）
@@ -232,6 +318,38 @@ export function worldRoutes(deps: ApiDeps): Route[] {
       method: "GET",
       pattern: "/api/worlds",
       handler: () => ({ sets: listWorldSets(deps.dirs.assetsDir) }),
+    },
+    {
+      method: "POST",
+      pattern: "/api/worlds",
+      handler: async ({ req }) => {
+        const parsed = CreateWorldBodySchema.parse(parseJsonBody(await readBody(req)));
+        if (parsed.cloneFrom !== undefined) {
+          createWorldSet(deps.dirs.assetsDir, parsed.id, { cloneFrom: parsed.cloneFrom });
+        } else {
+          createWorldSet(deps.dirs.assetsDir, parsed.id, { files: buildBlankWorldFiles() });
+        }
+        deps.coordinator.markStale();
+        return {
+          id: parsed.id,
+          sets: listWorldSets(deps.dirs.assetsDir),
+          note: "已创建世界包",
+        };
+      },
+    },
+    {
+      method: "DELETE",
+      pattern: "/api/worlds/:setId",
+      handler: ({ params }) => {
+        const setId = params.setId!;
+        deleteWorldSet(deps.dirs.assetsDir, setId);
+        deps.coordinator.markStale();
+        return {
+          deleted: setId,
+          sets: listWorldSets(deps.dirs.assetsDir),
+          note: "已删除世界包",
+        };
+      },
     },
     {
       method: "GET",

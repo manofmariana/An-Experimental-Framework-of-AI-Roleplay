@@ -33,7 +33,10 @@ export type ApiErrorCode =
   | "RUN_NOT_FOUND"
   | "LEGACY_RUN_UNSUPPORTED"
   | "CHARACTER_NOT_FOUND"
+  | "CHARACTER_CONFLICT"
+  | "INVALID_CHARACTER_ID"
   | "WORLD_SET_NOT_FOUND"
+  | "WORLD_SET_CONFLICT"
   | "LOREBOOK_NOT_FOUND"
   | "LOREBOOK_CONFLICT"
   | "REVISION_CONFLICT"
@@ -79,7 +82,10 @@ const RUN_ERROR_STATUS: Record<string, { status: number; code: ApiErrorCode }> =
 
 const WORLD_ERROR_STATUS: Record<string, { status: number; code: ApiErrorCode }> = {
   WORLD_SET_NOT_FOUND: { status: 404, code: "WORLD_SET_NOT_FOUND" },
+  WORLD_SET_CONFLICT: { status: 409, code: "WORLD_SET_CONFLICT" },
   CHARACTER_NOT_FOUND: { status: 404, code: "CHARACTER_NOT_FOUND" },
+  CHARACTER_CONFLICT: { status: 409, code: "CHARACTER_CONFLICT" },
+  INVALID_CHARACTER_ID: { status: 400, code: "INVALID_CHARACTER_ID" },
   INVALID_WORLD_SET: { status: 400, code: "VALIDATION_ERROR" },
   INVALID_LOREBOOK_ID: { status: 400, code: "VALIDATION_ERROR" },
   LOREBOOK_NOT_FOUND: { status: 404, code: "LOREBOOK_NOT_FOUND" },

@@ -72,7 +72,8 @@
     "test/webRoutesEditor.test.ts",
     "test/statusEffectsUnit.test.ts",
     "test/secondaryUnits.test.ts",
-    "test/instanceGenerator.test.ts"
+    "test/instanceGenerator.test.ts",
+    "test/charAuthorModel.test.ts"
   ],
   "contract": [
     "test/template.test.ts",
@@ -99,7 +100,8 @@
     "test/configMigration.test.ts",
     "test/serverConfig.test.ts",
     "test/statusBarFile.test.ts",
-    "test/webCssTokensContract.test.ts"
+    "test/webCssTokensContract.test.ts",
+    "test/worldRepositoryCrud.test.ts"
   ],
   "application": [
     "test/loopSchedule.test.ts",
@@ -148,6 +150,7 @@
     "test/wsProtocol.test.ts",
     "test/accessControlApi.test.ts",
     "test/statusbarApi.test.ts",
-    "test/triggerEffectsApi.test.ts"
+    "test/triggerEffectsApi.test.ts",
+    "test/worldpackCrud.test.ts"
   ]
 }

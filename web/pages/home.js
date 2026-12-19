@@ -552,8 +552,15 @@ export async function renderHome(root, deps = {}) {
       card.body.appendChild(
         createEmptyState({
           el,
-          title: "还没有世界包",
-          description: "在 data/assets 下准备一个世界包后刷新即可开始。",
+          title: "暂无世界包",
+          description: "前往世界页新建空白世界包后即可开始编辑与游玩。",
+          action: createButton({
+            el,
+            label: "前往世界页新建",
+            variant: "primary",
+            size: "sm",
+            onClick: () => void navigate("world"),
+          }),
         }),
       );
       return card.root;

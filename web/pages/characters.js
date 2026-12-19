@@ -8,7 +8,7 @@
  * 右栏三张卡片组织表单，保存沿用既有 payload 契约，成功后原地更新列表摘要与
  * 表单基线，不整页重渲、不丢滚动位置与焦点。
  */
-import { api, el, setTopbarSlot } from "../app.js";
+import { api, el, navigate, setTopbarSlot } from "../app.js";
 import { createResourceContext, loadSelectedWorldSet, saveSelectedWorldSet } from "../resource-context.js";
 import {
   createBadge,
@@ -17,10 +17,25 @@ import {
   createErrorState,
   createInput,
   createLoadingState,
+  createModal,
   createSegmented,
   createSelect,
   createSplitter,
 } from "../ui/index.js";
+import {
+  createEmptyActionDraft,
+  describeTemplateVarFields,
+  fillMissingVarsFromTemplate,
+  formatContactListText,
+  mergeCharacterVars,
+  normalizeActionsDraftList,
+  normalizeToolsList,
+  parseContactListText,
+  parseCustomVarsJson,
+  splitCustomVars,
+  validateAndSerializeActions,
+  validateAndSerializeTools,
+} from "../views/char-author-model.js";
 import { createRoutesEditor, normalizeRoutesMap } from "../views/routes-editor.js";
 
 /** 固定标签校验失败的统一文案：attachtags 是无等级纯名集合，不接受「名称,等级」。 */
@@ -44,8 +59,7 @@ const OPTIONAL_PROFILE_FIELDS = ["gender", "age", "personality"];
 /** manifest → 表单值快照；表单与基线共用同一形状，脏态即两者 JSON 不同。 */
 function formStateOf(manifest) {
   const source = manifest ?? {};
-  const vars = source.vars ?? {};
-  const attached = Array.isArray(vars.attachtags) ? vars.attachtags : [];
+  const varsParts = splitCustomVars(source.vars);
   const memories = Array.isArray(source.initial_memories) ? source.initial_memories : [];
   const unitTier = source.unit_tier === "secondary" ? "secondary" : "primary";
   const hasLevel = source.level?.current !== undefined && source.level?.current !== null;
@@ -62,18 +76,26 @@ function formStateOf(manifest) {
     locationLevel: source.location?.level === undefined || source.location?.level === null ? "" : asText(source.location.level),
     timer: source.timer === undefined || source.timer === null ? "" : asText(source.timer),
     reaction: asText(source.reaction ?? 0),
-    attachtags: attached.map((name) => asText(name)),
+    attachtags: varsParts.attachtags.map((name) => asText(name)),
     memories: memories.map((text) => asText(text)),
+    tools: normalizeToolsList(source.tools),
+    customVarsText: JSON.stringify(varsParts.custom, null, 2),
+    actions: normalizeActionsDraftList(varsParts.actions),
+    hadActionsKey: varsParts.hasActionsKey,
     routes: normalizeRoutesMap(source.routes),
   };
 }
 
-/** 快照浅拷贝（数组与路由字典独立），避免草稿与基线共用可变引用。 */
+/** 快照浅拷贝（数组与字典独立），避免草稿与基线共用可变引用。 */
 function copyForm(form) {
   return {
     ...form,
     attachtags: [...form.attachtags],
     memories: [...form.memories],
+    tools: JSON.parse(JSON.stringify(form.tools ?? [])),
+    customVarsText: typeof form.customVarsText === "string" ? form.customVarsText : "{}",
+    actions: JSON.parse(JSON.stringify(form.actions ?? [])),
+    hadActionsKey: form.hadActionsKey === true,
     routes: JSON.parse(JSON.stringify(form.routes ?? {})),
   };
 }
@@ -95,6 +117,16 @@ export async function renderCharacters(root) {
   master.setAttribute("aria-label", "角色列表");
 
   const masterHead = el("div", "author-master-head char-master-head");
+  const createCharBtn = createButton({
+    el,
+    label: "+ 新建角色",
+    variant: "primary",
+    size: "sm",
+    disabled: true,
+    title: "在当前世界包中新建非主控角色",
+    onClick: () => openCreateCharacterModal(),
+  });
+  createCharBtn.classList.add("char-create-btn");
   const searchInput = createInput({
     el,
     type: "search",
@@ -104,7 +136,7 @@ export async function renderCharacters(root) {
     onInput: () => applyFilter(),
   });
   searchInput.classList.add("char-search");
-  masterHead.appendChild(searchInput);
+  masterHead.append(createCharBtn, searchInput);
 
   const listHost = el("div", "author-list char-list");
   const listEmpty = el("div", "char-list-empty", "没有匹配的角色");
@@ -170,6 +202,14 @@ export async function renderCharacters(root) {
   let tags = [];
   /** 当前角色的初始记忆行（可变文本对象数组）。 */
   let memoryRows = [];
+  /** 当前角色的联络工具草稿列表。 */
+  let toolRows = [];
+  /** 当前角色的私有动作草稿列表。 */
+  let actionRows = [];
+  /** 当前角色原本是否含 vars.actions 键。 */
+  let currentHadActionsKey = false;
+  /** 同包变量模板（用于字段参考与缺省初值补全）。 */
+  let currentVarsTemplate = null;
   /** 当前角色的表单基线：与表单形状一致，用于判脏。 */
   let currentBaseline = null;
   /** 当前角色内嵌私有数值路由编辑器实例。 */
@@ -284,8 +324,14 @@ export async function renderCharacters(root) {
       stateHost.appendChild(
         createEmptyState({
           el,
-          title: "没有可用的世界包",
-          description: "在 data/assets/ 下创建世界包后刷新本页。",
+          title: "暂无世界包",
+          description: "请先前往世界页新建世界包，再回到本页创建和编辑角色。",
+          action: createButton({
+            el,
+            label: "前往世界页新建",
+            variant: "primary",
+            onClick: () => void navigate("world"),
+          }),
         }),
       );
       setPageMode("state");
@@ -336,6 +382,10 @@ export async function renderCharacters(root) {
     fieldRefs = null;
     tags = [];
     memoryRows = [];
+    toolRows = [];
+    actionRows = [];
+    currentHadActionsKey = false;
+    currentVarsTemplate = null;
     currentBaseline = null;
     routesEditor?.dispose?.();
     routesEditor = null;
@@ -350,8 +400,12 @@ export async function renderCharacters(root) {
     refreshActions();
 
     try {
-      const data = await api(ctx.charactersUrl());
+      const [data, varsTemplate] = await Promise.all([
+        api(ctx.charactersUrl()),
+        api(ctx.worldFileUrl("vars-template")).catch(() => null),
+      ]);
       if (epoch !== loadEpoch) return; // 旧包晚到：丢弃
+      currentVarsTemplate = varsTemplate;
       applyCharacters(Array.isArray(data) ? data : []);
     } catch (error) {
       if (epoch !== loadEpoch) return;
@@ -386,7 +440,13 @@ export async function renderCharacters(root) {
         createEmptyState({
           el,
           title: "该世界包还没有角色",
-          description: `在 ${currentCtx?.worldSetId ?? "当前包"} 的 characters/ 下新增角色文件后刷新。`,
+          description: `点击左侧「+ 新建角色」在 ${currentCtx?.worldSetId ?? "当前包"} 中创建角色。`,
+          action: createButton({
+            el,
+            label: "+ 新建角色",
+            variant: "primary",
+            onClick: () => openCreateCharacterModal(),
+          }),
         }),
       );
       refreshActions();
@@ -555,6 +615,10 @@ export async function renderCharacters(root) {
       reaction: fieldRefs.reaction.value,
       attachtags: [...tags],
       memories: memoryRows.map((row) => row.text),
+      tools: JSON.parse(JSON.stringify(toolRows)),
+      customVarsText: fieldRefs.customVarsJson ? fieldRefs.customVarsJson.value : "{}",
+      actions: JSON.parse(JSON.stringify(actionRows)),
+      hadActionsKey: currentHadActionsKey,
       routes: routesEditor ? routesEditor.getRoutes() : {},
     };
   }
@@ -577,10 +641,11 @@ export async function renderCharacters(root) {
     }
   }
 
-  /** 顶栏动作态：脏态徽章 + 保存可用性。 */
+  /** 顶栏动作态：脏态徽章 + 新建/保存可用性。 */
   function refreshActions() {
     setBadgeVisible(dirtyBadge, isDirty());
     saveButton.disabled = saving || selectedId === null || fieldRefs === null || currentCtx === null;
+    createCharBtn.disabled = saving || currentCtx === null;
   }
 
   /** 输入 → 脏态与动作同步。 */
@@ -589,13 +654,18 @@ export async function renderCharacters(root) {
     refreshActions();
   }
 
-  /** 三张分区卡片（根节点按调用顺序挂进右栏内容区）。 */
-  function buildSection(title, hint) {
+  /** 分区卡片（根节点按调用顺序挂进右栏内容区；支持可选右侧动作节点）。 */
+  function buildSection(title, hint, actionNode = null) {
     const section = el("section", "author-section-card");
     const head = el("header", "author-section-card__head");
     head.appendChild(el("h3", "author-section-card__title", title));
     if (typeof hint === "string" && hint !== "") {
       head.appendChild(el("span", "author-section-card__hint", hint));
+    }
+    if (actionNode) {
+      const actions = el("div", "author-section-card__actions");
+      actions.appendChild(actionNode);
+      head.appendChild(actions);
     }
     const body = el("div", "author-section-card__body");
     section.append(head, body);
@@ -637,16 +707,30 @@ export async function renderCharacters(root) {
     fieldRefs = {};
     tags = [...seed.attachtags];
     memoryRows = seed.memories.map((text) => ({ text }));
+    toolRows = JSON.parse(JSON.stringify(seed.tools ?? []));
+    actionRows = JSON.parse(JSON.stringify(seed.actions ?? []));
+    currentHadActionsKey = seed.hadActionsKey === true;
 
-    // 卡片 1：基础档案
-    const basics = buildSection("基础档案", "ID 固定，不可修改");
+    const isPlayerEntry = entry.id === "C0" || entry.manifest?.isPlayer === true;
+
+    // 卡片 1：基础档案（非主控角色右侧提供删除入口）
+    const deleteBtn = !isPlayerEntry
+      ? createButton({
+          el,
+          label: "删除角色",
+          variant: "danger",
+          size: "sm",
+          title: `删除角色 ${entry.id}`,
+          onClick: () => openDeleteCharacterModal(entry),
+        })
+      : null;
+    const basics = buildSection("基础档案", "ID 固定，不可修改", deleteBtn);
     const basicsGrid = el("div", "char-field-grid");
     const idInput = createInput({ el, value: entry.id, disabled: true, ariaLabel: "角色 ID（不可修改）" });
     idInput.classList.add("char-readonly");
     basicsGrid.appendChild(buildField("ID", idInput));
     basicsGrid.appendChild(textField("name", "名字", seed.name, { placeholder: "角色名字" }));
 
-    const isPlayerEntry = entry.id === "C0" || entry.manifest?.isPlayer === true;
     fieldRefs.unitTier = isPlayerEntry ? "primary" : seed.unitTier;
     const unitCountWrap = textField("unitCount", "初始数量（unit_count）", seed.unitCount, {
       number: true,
@@ -734,7 +818,16 @@ export async function renderCharacters(root) {
     const extras = buildSection("固有标签与初始记忆", "固定标签是无等级纯名");
     extras.body.append(buildTagBlock(), buildMemoryBlock());
 
-    // 卡片 4：私有数值路由
+    // 卡片 4：联络工具（tools）
+    buildToolsSection(entry, fieldRefs.unitTier === "secondary");
+
+    // 卡片 5：自定义变量初值（vars，隔离 attachtags 与 actions）
+    buildCustomVarsSection(seed.customVarsText ?? "{}");
+
+    // 卡片 6：私有动作（vars.actions）
+    buildActionsSection();
+
+    // 卡片 7：私有数值路由
     const routesSection = buildSection("私有数值路由", "存在即生效，删除即失效");
     routesEditor = createRoutesEditor({
       el,
@@ -743,6 +836,694 @@ export async function renderCharacters(root) {
     });
     routesEditor.load(seed.routes ?? {});
     routesSection.body.appendChild(routesEditor.root);
+  }
+
+  /** 卡片：联络工具（tools）。次级单位无工具时收折为精简提示，按需展开添加。 */
+  function buildToolsSection(entry, isSecondaryInitially) {
+    const addBtn = createButton({
+      el,
+      label: "+ 添加工具",
+      variant: "secondary",
+      size: "sm",
+      title: "新增一项联络工具",
+      onClick: () => {
+        toolRows.push({ name: "", methods: ["A"], list: [] });
+        paintTools();
+        refreshDirtyUi();
+      },
+    });
+    const section = buildSection("联络工具", "tools · 媒介与可达联系人", addBtn);
+    const otherChars = list.filter((item) => item.id !== entry.id);
+    const toolsHost = el("div", "char-tools-list");
+    const emptyHint = el(
+      "div",
+      "char-tools__empty muted",
+      isSecondaryInitially
+        ? "次级单位通常无需联络工具（可点击右上角「+ 添加工具」按需配置）。"
+        : "（暂无联络工具）",
+    );
+    section.body.append(toolsHost, emptyHint);
+
+    function paintTools() {
+      toolsHost.textContent = "";
+      emptyHint.hidden = toolRows.length > 0;
+      emptyHint.style.display = toolRows.length > 0 ? "none" : "";
+
+      toolRows.forEach((tool, idx) => {
+        const card = el("div", "char-tool-card");
+        const head = el("div", "char-tool-card__head");
+        const nameInput = createInput({
+          el,
+          value: tool.name,
+          placeholder: "工具名（例如：电话 / 对讲机）",
+          ariaLabel: `工具 #${idx + 1} 名称`,
+          onInput: (val) => {
+            tool.name = val;
+            refreshDirtyUi();
+          },
+        });
+        nameInput.classList.add("char-tool-name");
+
+        const methodsWrap = el("div", "char-tool-methods");
+        for (const [code, label] of [["A", "音频 A"], ["V", "视频 V"]]) {
+          const checkLabel = el("label", "char-inline-check");
+          const checkbox = el("input");
+          checkbox.type = "checkbox";
+          checkbox.checked = Array.isArray(tool.methods) && tool.methods.includes(code);
+          checkbox.onchange = () => {
+            const set = new Set(Array.isArray(tool.methods) ? tool.methods : []);
+            if (checkbox.checked) set.add(code);
+            else set.delete(code);
+            tool.methods = ["A", "V"].filter((m) => set.has(m));
+            refreshDirtyUi();
+          };
+          checkLabel.append(checkbox, el("span", null, label));
+          methodsWrap.appendChild(checkLabel);
+        }
+
+        const removeBtn = createButton({
+          el,
+          label: "删除",
+          variant: "danger",
+          size: "sm",
+          onClick: () => {
+            toolRows.splice(idx, 1);
+            paintTools();
+            refreshDirtyUi();
+          },
+        });
+        head.append(nameInput, methodsWrap, removeBtn);
+
+        const listWrap = el("div", "char-tool-contacts");
+        const listInput = createInput({
+          el,
+          value: formatContactListText(tool.list),
+          placeholder: "联系人 CID，逗号分隔（例如：@C0, @C1002）",
+          ariaLabel: `工具 #${idx + 1} 联系人`,
+          onInput: (val) => {
+            tool.list = parseContactListText(val);
+            syncQuickChecks();
+            refreshDirtyUi();
+          },
+        });
+        const quickRow = el("div", "char-tool-quick");
+        const quickBoxes = [];
+        if (otherChars.length > 0) {
+          quickRow.appendChild(el("span", "char-tool-quick__label muted", "快速勾选："));
+          for (const other of otherChars) {
+            const cidToken = `@${other.id}`;
+            const cbLabel = el("label", "char-inline-check");
+            const cb = el("input");
+            cb.type = "checkbox";
+            cb.checked = tool.list.includes(cidToken) || tool.list.includes(other.id);
+            cb.onchange = () => {
+              const next = tool.list.filter((item) => item !== other.id && item !== cidToken);
+              if (cb.checked) next.push(cidToken);
+              tool.list = next;
+              listInput.value = formatContactListText(tool.list);
+              refreshDirtyUi();
+            };
+            cbLabel.append(cb, el("span", null, `${other.manifest?.name ?? other.id} (${other.id})`));
+            quickRow.appendChild(cbLabel);
+            quickBoxes.push({ cb, rawId: other.id, cidToken });
+          }
+        }
+        function syncQuickChecks() {
+          for (const qb of quickBoxes) {
+            qb.cb.checked = tool.list.includes(qb.cidToken) || tool.list.includes(qb.rawId);
+          }
+        }
+        listWrap.append(listInput);
+        if (otherChars.length > 0) listWrap.append(quickRow);
+
+        card.append(head, listWrap);
+        toolsHost.appendChild(card);
+      });
+    }
+
+    paintTools();
+  }
+
+  /** 卡片：自定义变量初值（vars，隔离 attachtags 与 actions）。 */
+  function buildCustomVarsSection(seedJsonText) {
+    const fillBtn = createButton({
+      el,
+      label: "按模板补全缺省字段",
+      variant: "secondary",
+      size: "sm",
+      title: "依据同包 vars-template.json 补全尚未填写的作者字段",
+      onClick: () => fillMissingFromTemplate(),
+    });
+    const section = buildSection("自定义变量初值", "vars · 已隔离 attachtags 与 actions", fillBtn);
+
+    const statusLine = el("div", "char-vars-status");
+    statusLine.setAttribute("aria-live", "polite");
+    const textarea = createInput({
+      el,
+      type: "textarea",
+      rows: 8,
+      value: seedJsonText,
+      placeholder: "{}",
+      ariaLabel: "自定义变量初值 JSON",
+      onInput: () => {
+        updateStatus();
+        refreshDirtyUi();
+      },
+    });
+    textarea.classList.add("char-json-editor");
+    fieldRefs.customVarsJson = textarea;
+
+    function updateStatus(customNote = "") {
+      const check = parseCustomVarsJson(textarea.value);
+      statusLine.classList.remove("is-error", "is-ok");
+      if (!check.ok) {
+        statusLine.classList.add("is-error");
+        statusLine.textContent = check.error;
+      } else {
+        statusLine.classList.add("is-ok");
+        statusLine.textContent = customNote || "JSON 合法";
+      }
+    }
+
+    function fillMissingFromTemplate() {
+      const parsed = parseCustomVarsJson(textarea.value);
+      if (!parsed.ok) {
+        updateStatus();
+        return;
+      }
+      const { next, addedPaths } = fillMissingVarsFromTemplate(parsed.value, currentVarsTemplate);
+      if (addedPaths.length === 0) {
+        updateStatus("没有缺失的模板作者字段");
+        return;
+      }
+      textarea.value = JSON.stringify(next, null, 2);
+      updateStatus(`已补全 ${addedPaths.length} 个缺省字段：${addedPaths.join("、")}`);
+      refreshDirtyUi();
+    }
+
+    const templateRefs = describeTemplateVarFields(currentVarsTemplate);
+    if (templateRefs.length > 0) {
+      const details = el("details", "char-vars-ref");
+      details.appendChild(el("summary", "char-vars-ref__summary", `模板字段参考（${templateRefs.length} 项）`));
+      const refList = el("div", "char-vars-ref__list");
+      for (const ref of templateRefs) {
+        const chip = el("span", "char-vars-ref__item", `${ref.path}: ${ref.kind}`);
+        refList.appendChild(chip);
+      }
+      details.appendChild(refList);
+      section.body.appendChild(details);
+    } else {
+      section.body.appendChild(
+        el("div", "char-field__hint muted", "当前世界包变量模板暂无自定义角色作者字段，可按需直接填写 JSON。"),
+      );
+    }
+
+    section.body.append(textarea, statusLine);
+    updateStatus();
+  }
+
+  /** 卡片：私有动作（vars.actions）。 */
+  function buildActionsSection() {
+    const expanded = new Set();
+    const addBtn = createButton({
+      el,
+      label: "+ 添加动作",
+      variant: "secondary",
+      size: "sm",
+      title: "为该角色新增一条私有动作骨架",
+      onClick: () => {
+        const draft = createEmptyActionDraft(actionRows);
+        actionRows.push(draft);
+        expanded.add(draft);
+        paintActions();
+        refreshDirtyUi();
+      },
+    });
+    const section = buildSection("私有动作", "vars.actions · 仅对该角色可见", addBtn);
+    const actionsHost = el("div", "char-actions-list");
+    const emptyHint = el("div", "char-actions__empty muted", "（暂无私有动作）");
+    section.body.append(actionsHost, emptyHint);
+
+    function paintActions() {
+      actionsHost.textContent = "";
+      emptyHint.hidden = actionRows.length > 0;
+      emptyHint.style.display = actionRows.length > 0 ? "none" : "";
+
+      actionRows.forEach((action, idx) => {
+        const card = el("div", "char-action-card");
+        const isOpen = expanded.has(action);
+        const head = el("div", "char-action-card__head");
+        const titleWrap = el("div", "char-action-card__summary");
+        const titleText = el("strong", "char-action-card__name", action.name || "（未命名动作）");
+        const idBadge = createBadge({ el, text: action.id || "无ID", tone: "neutral" });
+        const groupBadge = createBadge({ el, text: action.group ? "群体" : "单体", tone: "accent" });
+        titleWrap.append(titleText, idBadge.root, groupBadge.root);
+
+        const body = el("div", "char-action-card__body");
+        body.hidden = !isOpen;
+        body.style.display = isOpen ? "" : "none";
+
+        const toggleBtn = createButton({
+          el,
+          label: isOpen ? "收起" : "展开编辑",
+          variant: "ghost",
+          size: "sm",
+          onClick: () => {
+            if (expanded.has(action)) expanded.delete(action);
+            else expanded.add(action);
+            const openNow = expanded.has(action);
+            body.hidden = !openNow;
+            body.style.display = openNow ? "" : "none";
+            toggleBtn.textContent = openNow ? "收起" : "展开编辑";
+          },
+        });
+        const deleteBtn = createButton({
+          el,
+          label: "删除动作",
+          variant: "danger",
+          size: "sm",
+          onClick: () => {
+            expanded.delete(action);
+            actionRows.splice(idx, 1);
+            paintActions();
+            refreshDirtyUi();
+          },
+        });
+        const headActions = el("div", "char-action-card__controls");
+        headActions.append(toggleBtn, deleteBtn);
+        head.append(titleWrap, headActions);
+
+        const grid = el("div", "char-field-grid");
+        const idInput = createInput({
+          el,
+          value: action.id,
+          placeholder: "例如：strike",
+          ariaLabel: `动作 #${idx + 1} id`,
+          onInput: (val) => {
+            action.id = val;
+            idBadge.set({ text: val || "无ID", tone: "neutral" });
+            refreshActionHint();
+            refreshDirtyUi();
+          },
+        });
+        const nameInput = createInput({
+          el,
+          value: action.name,
+          placeholder: "动作名称",
+          ariaLabel: `动作 #${idx + 1} name`,
+          onInput: (val) => {
+            action.name = val;
+            titleText.textContent = val || "（未命名动作）";
+            refreshActionHint();
+            refreshDirtyUi();
+          },
+        });
+        const descInput = createInput({
+          el,
+          value: action.description,
+          placeholder: "描述动作效果与适用场景",
+          ariaLabel: `动作 #${idx + 1} description`,
+          onInput: (val) => {
+            action.description = val;
+            refreshActionHint();
+            refreshDirtyUi();
+          },
+        });
+        const noticeInput = createInput({
+          el,
+          value: action.notice,
+          placeholder: "执行通知模板",
+          ariaLabel: `动作 #${idx + 1} notice`,
+          onInput: (val) => {
+            action.notice = val;
+            refreshActionHint();
+            refreshDirtyUi();
+          },
+        });
+        const groupSeg = createSegmented({
+          el,
+          items: [
+            { value: "single", label: "单体" },
+            { value: "group", label: "群体" },
+          ],
+          value: action.group ? "group" : "single",
+          ariaLabel: `动作 #${idx + 1} 目标形态`,
+          onChange: (val) => {
+            action.group = val === "group";
+            groupBadge.set({ text: action.group ? "群体" : "单体", tone: "accent" });
+            refreshDirtyUi();
+          },
+        });
+        const flagsWrap = el("div", "char-action-flags");
+        const reqTargetLabel = el("label", "char-inline-check");
+        const reqTargetCb = el("input");
+        reqTargetCb.type = "checkbox";
+        reqTargetCb.checked = action.requires_target !== false;
+        reqTargetCb.onchange = () => {
+          action.requires_target = reqTargetCb.checked;
+          refreshDirtyUi();
+        };
+        reqTargetLabel.append(reqTargetCb, el("span", null, "需要目标（requires_target）"));
+
+        const slotLabel = el("label", "char-inline-check");
+        const slotCb = el("input");
+        slotCb.type = "checkbox";
+        slotCb.checked = action.consumes_action_slot !== false;
+        slotCb.onchange = () => {
+          action.consumes_action_slot = slotCb.checked;
+          refreshDirtyUi();
+        };
+        slotLabel.append(slotCb, el("span", null, "消耗行动槽（consumes_action_slot）"));
+        flagsWrap.append(reqTargetLabel, slotLabel);
+
+        const targetAliveSelect = createSelect({
+          el,
+          options: [
+            { value: "", label: "默认（仅存活）" },
+            { value: "alive", label: "alive（仅存活）" },
+            { value: "dead", label: "dead（仅死亡）" },
+            { value: "any", label: "any（不限生死）" },
+          ],
+          value: action.targetAlive ?? "",
+          ariaLabel: `动作 #${idx + 1} 目标生命态`,
+          onChange: (val) => {
+            action.targetAlive = val;
+            refreshDirtyUi();
+          },
+        });
+        const abilitiesInput = createInput({
+          el,
+          value: action.requiredAbilitiesText ?? "",
+          placeholder: "可选，逗号分隔能力名",
+          ariaLabel: `动作 #${idx + 1} 所需能力`,
+          onInput: (val) => {
+            action.requiredAbilitiesText = val;
+            refreshDirtyUi();
+          },
+        });
+
+        grid.append(
+          buildField("动作 ID（id）", idInput),
+          buildField("名称（name）", nameInput),
+          buildField("描述（description）", descInput, true),
+          buildField("通知文本（notice）", noticeInput, true),
+          buildField("目标形态（group）", groupSeg.root),
+          buildField("目标生命态（target_alive）", targetAliveSelect),
+          buildField("选项开关", flagsWrap, true),
+          buildField("所需能力（required_abilities）", abilitiesInput, true),
+        );
+
+        const inputsTa = createInput({
+          el,
+          type: "textarea",
+          rows: 3,
+          value: action.inputsText ?? "[]",
+          ariaLabel: `动作 #${idx + 1} inputs JSON`,
+          onInput: (val) => {
+            action.inputsText = val;
+            refreshActionHint();
+            refreshDirtyUi();
+          },
+        });
+        inputsTa.classList.add("char-json-editor");
+        const stagesTa = createInput({
+          el,
+          type: "textarea",
+          rows: 6,
+          value: action.stagesText ?? "[]",
+          ariaLabel: `动作 #${idx + 1} stages JSON`,
+          onInput: (val) => {
+            action.stagesText = val;
+            refreshActionHint();
+            refreshDirtyUi();
+          },
+        });
+        stagesTa.classList.add("char-json-editor");
+        const selectorsTa = createInput({
+          el,
+          type: "textarea",
+          rows: 3,
+          value: action.selectorsText ?? "",
+          placeholder: "可选，留空表示不声明 selectors",
+          ariaLabel: `动作 #${idx + 1} selectors JSON`,
+          onInput: (val) => {
+            action.selectorsText = val;
+            refreshActionHint();
+            refreshDirtyUi();
+          },
+        });
+        selectorsTa.classList.add("char-json-editor");
+
+        const hintLine = el("div", "char-vars-status");
+        const refreshActionHint = () => {
+          const check = validateAndSerializeActions([action]);
+          hintLine.classList.remove("is-error", "is-ok");
+          if (check.ok) {
+            hintLine.classList.add("is-ok");
+            hintLine.textContent = "动作结构校验通过";
+          } else {
+            hintLine.classList.add("is-error");
+            hintLine.textContent = check.error;
+          }
+        };
+        refreshActionHint();
+
+        body.append(
+          grid,
+          buildField("输入绑定（inputs JSON）", inputsTa, true),
+          buildField("执行阶段（stages JSON）", stagesTa, true),
+          buildField("数据选择器（selectors JSON，可选）", selectorsTa, true),
+          hintLine,
+        );
+        card.append(head, body);
+        actionsHost.appendChild(card);
+      });
+    }
+
+    paintActions();
+  }
+
+  // -------------------------------------------------------------------------
+  // 新建 / 删除角色弹窗
+  // -------------------------------------------------------------------------
+
+  function openCreateCharacterModal() {
+    if (!currentCtx) return;
+    const ctx = currentCtx;
+    const epoch = loadEpoch;
+    let tier = "primary";
+
+    const nameInput = createInput({
+      el,
+      value: "",
+      placeholder: "例如：守灯人",
+      ariaLabel: "新角色名字",
+    });
+    const cidInput = createInput({
+      el,
+      value: "",
+      placeholder: "留空自动分配（如 C1005）",
+      ariaLabel: "自定义 CID（可选）",
+    });
+    const locationInput = createInput({
+      el,
+      value: "初始地点",
+      placeholder: "初始地点名",
+      ariaLabel: "初始地点",
+    });
+    const countInput = createInput({
+      el,
+      type: "number",
+      min: 0,
+      step: 1,
+      value: "1",
+      ariaLabel: "初始数量",
+    });
+    const countWrap = buildField("初始数量（unit_count）", countInput);
+    countWrap.hidden = true;
+    countWrap.style.display = "none";
+
+    const tierSeg = createSegmented({
+      el,
+      items: [
+        { value: "primary", label: "正式角色" },
+        { value: "secondary", label: "次级单位" },
+      ],
+      value: tier,
+      ariaLabel: "单位层级",
+      onChange: (next) => {
+        tier = next === "secondary" ? "secondary" : "primary";
+        countWrap.hidden = tier !== "secondary";
+        countWrap.style.display = tier === "secondary" ? "" : "none";
+      },
+    });
+
+    const errText = el("div", "line-error");
+    errText.hidden = true;
+    const bodyWrap = el("div", "char-modal-body");
+    bodyWrap.append(
+      buildField("名字", nameInput),
+      buildField("单位层级", tierSeg.root),
+      countWrap,
+      buildField("自定义 CID（可选）", cidInput),
+      buildField("初始地点", locationInput),
+      errText,
+    );
+
+    const cancel = createButton({ el, label: "取消", variant: "ghost" });
+    const confirm = createButton({ el, label: "创建角色", variant: "primary" });
+    const modal = createModal({
+      el,
+      title: "新建角色",
+      body: bodyWrap,
+      footer: [cancel, confirm],
+      size: "md",
+      triggerEl: globalThis.document?.activeElement,
+    });
+
+    const showErr = (msg) => {
+      errText.textContent = msg;
+      errText.hidden = !msg;
+    };
+
+    const submit = async () => {
+      const name = nameInput.value.trim();
+      if (name === "") {
+        showErr("请输入角色名字。");
+        return;
+      }
+      const customId = cidInput.value.trim();
+      if (customId !== "" && !/^C[1-9]\d*$/.test(customId)) {
+        showErr("自定义 CID 非法：必须匹配 C[1-9][0-9]*（例如 C1005），不能为 C0。");
+        return;
+      }
+      const locationName = locationInput.value.trim() || "初始地点";
+      const payload = {
+        ...(customId !== "" ? { id: customId } : {}),
+        name,
+        isPlayer: false,
+        location: { name: locationName },
+        timer: 0,
+        reaction: 0,
+        vars: { attachtags: [] },
+      };
+      if (tier === "secondary") {
+        const parsedCount = Number(countInput.value.trim() === "" ? "1" : countInput.value);
+        if (!Number.isInteger(parsedCount) || parsedCount < 0) {
+          showErr("初始数量必须是非负整数。");
+          return;
+        }
+        payload.unit_tier = "secondary";
+        payload.unit_count = parsedCount;
+      } else {
+        payload.level = { current: 1, upgraded: 1 };
+        payload.relations = [];
+        payload.initial_memories = [];
+      }
+
+      confirm.disabled = true;
+      cancel.disabled = true;
+      showErr("");
+      try {
+        const resp = await api(ctx.charactersUrl(), "POST", payload);
+        if (epoch !== loadEpoch) {
+          modal.close();
+          return;
+        }
+        const createdEntry = {
+          id: resp.id,
+          manifest: resp.manifest ?? { ...payload, id: resp.id },
+        };
+        list.push(createdEntry);
+        modal.close();
+        buildList();
+        openCharacter(createdEntry.id);
+        showFeedback("success", resp?.note ?? `已创建角色 ${createdEntry.id}`);
+      } catch (err) {
+        showErr(err?.message ?? String(err));
+      } finally {
+        confirm.disabled = false;
+        cancel.disabled = false;
+      }
+    };
+
+    cancel.onclick = () => modal.close();
+    confirm.onclick = () => void submit();
+    nameInput.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void submit();
+      }
+    };
+    globalThis.document?.body?.appendChild(modal.overlay);
+    nameInput.focus?.();
+  }
+
+  function openDeleteCharacterModal(entry) {
+    if (!currentCtx || !entry || entry.id === "C0") return;
+    const ctx = currentCtx;
+    const epoch = loadEpoch;
+    const msg = el(
+      "p",
+      "char-delete-warn",
+      `即将从世界包「${ctx.worldSetId}」中永久删除角色「${entry.manifest?.name ?? entry.id}」（${entry.id}）。此操作不可撤销。`,
+    );
+    const errText = el("div", "line-error");
+    errText.hidden = true;
+    const bodyWrap = el("div", "char-modal-body");
+    bodyWrap.append(msg, errText);
+
+    const cancel = createButton({ el, label: "取消", variant: "ghost" });
+    const confirm = createButton({ el, label: "删除角色", variant: "danger" });
+    const modal = createModal({
+      el,
+      title: `删除角色 ${entry.id}`,
+      body: bodyWrap,
+      footer: [cancel, confirm],
+      size: "sm",
+      triggerEl: globalThis.document?.activeElement,
+    });
+    const submit = async () => {
+      confirm.disabled = true;
+      cancel.disabled = true;
+      errText.hidden = true;
+      try {
+        const resp = await api(ctx.characterUrl(entry.id), "DELETE");
+        if (epoch !== loadEpoch) {
+          modal.close();
+          return;
+        }
+        drafts.delete(entry.id);
+        list = list.filter((item) => item.id !== entry.id);
+        selectedId = null;
+        fieldRefs = null;
+        currentBaseline = null;
+        modal.close();
+        buildList();
+        if (list.length > 0) {
+          openCharacter(list[0].id);
+        } else {
+          showDetailState(
+            createEmptyState({
+              el,
+              title: "该世界包还没有角色",
+              description: "点击左侧「+ 新建角色」创建角色。",
+            }),
+          );
+          refreshActions();
+        }
+        showFeedback("success", resp?.note ?? `已删除角色 ${entry.id}`);
+      } catch (err) {
+        errText.textContent = err?.message ?? String(err);
+        errText.hidden = false;
+      } finally {
+        confirm.disabled = false;
+        cancel.disabled = false;
+      }
+    };
+    cancel.onclick = () => modal.close();
+    confirm.onclick = () => void submit();
+    globalThis.document?.body?.appendChild(modal.overlay);
   }
 
   /** 固定标签块：chips + 行内输入（回车 / 粘贴多行添加）。 */
@@ -987,6 +1768,21 @@ export async function renderCharacters(root) {
       showFeedback("error", TAG_PURE_NAME_HINT);
       return;
     }
+    const toolsCheck = validateAndSerializeTools(form.tools ?? []);
+    if (!toolsCheck.ok) {
+      showFeedback("error", toolsCheck.error);
+      return;
+    }
+    const customVarsCheck = parseCustomVarsJson(form.customVarsText ?? "{}");
+    if (!customVarsCheck.ok) {
+      showFeedback("error", customVarsCheck.error);
+      return;
+    }
+    const actionsCheck = validateAndSerializeActions(form.actions ?? []);
+    if (!actionsCheck.ok) {
+      showFeedback("error", actionsCheck.error);
+      return;
+    }
     const routesValidation = routesEditor?.validate?.();
     if (routesValidation && !routesValidation.ok) {
       showFeedback("error", routesValidation.error ?? "私有数值路由校验失败");
@@ -1003,6 +1799,12 @@ export async function renderCharacters(root) {
     if (form.locationLevel.trim() === "" || !Number.isFinite(locationLevel)) delete location.level;
     else location.level = locationLevel;
     const memories = form.memories.map((text) => text.trim()).filter(Boolean);
+    const mergedVars = mergeCharacterVars({
+      customVars: customVarsCheck.value,
+      attachtags: form.attachtags.map((name) => name.trim()).filter(Boolean),
+      actions: actionsCheck.actions,
+      hadActionsKey: form.hadActionsKey === true,
+    });
     const manifest = {
       ...base,
       id,
@@ -1010,11 +1812,13 @@ export async function renderCharacters(root) {
       location,
       timer: form.timer.trim() === "" ? null : Number(form.timer),
       reaction: Number(form.reaction) || 0,
-      vars: {
-        ...(source.vars ?? {}),
-        attachtags: form.attachtags.map((name) => name.trim()).filter(Boolean),
-      },
+      vars: mergedVars,
     };
+    if (isSecondary && toolsCheck.tools.length === 0 && !Array.isArray(source.tools)) {
+      delete manifest.tools;
+    } else {
+      manifest.tools = toolsCheck.tools;
+    }
     if (isSecondary) {
       manifest.unit_tier = "secondary";
       const rawCount = form.unitCount.trim();
@@ -1065,7 +1869,8 @@ export async function renderCharacters(root) {
       // 保存期间可能已切到别的角色：基线只属于当前打开的角色
       if (selectedId === id) {
         routesEditor?.markSaved?.();
-        currentBaseline = copyForm(form);
+        currentHadActionsKey = Object.prototype.hasOwnProperty.call(mergedVars, "actions");
+        currentBaseline = copyForm({ ...form, hadActionsKey: currentHadActionsKey });
         showFeedback("success", response?.note ?? "已保存");
       }
       paintDirtyDots();

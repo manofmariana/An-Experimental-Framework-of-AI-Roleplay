@@ -336,12 +336,13 @@ export function createGameSession(
   const incidentConfig = loadIncidentConfig(worldDir);
   const playerInitial = loadPlayerInitial(worldDir);
   const charDir = path.join(worldDir, "characters");
-  const manifests = fs
-    .readdirSync(charDir)
-    .filter((f) => f.endsWith(".json"))
-    .sort((a, b) => a.localeCompare(b))
-    .map((f) => CharacterManifestSchema.parse(JSON.parse(readText(path.join(charDir, f)))));
-  if (manifests.length === 0) throw new Error(`世界设定集 ${worldSet} 没有角色 manifest`);
+  const manifests = fs.existsSync(charDir)
+    ? fs
+        .readdirSync(charDir)
+        .filter((f) => f.endsWith(".json"))
+        .sort((a, b) => a.localeCompare(b))
+        .map((f) => CharacterManifestSchema.parse(JSON.parse(readText(path.join(charDir, f)))))
+    : [];
 
   const repo = new GenerationRepository(dir);
   // 开局时钟 = world 变量树 world.time.clock（世界先于角色构造；新档支持非 0 开局分钟数）

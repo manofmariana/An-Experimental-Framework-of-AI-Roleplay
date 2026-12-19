@@ -266,13 +266,36 @@ export async function renderWorld(root) {
   root.id = "world";
   root.classList.add("world-page");
 
-  // ---- 顶栏：世界包选择器 + 双模式作用域徽章（先同步挂节点，异步只改节点内容）----
+  // ---- 顶栏：世界包选择器 + 新建/删除世界包 + 双模式作用域徽章（先同步挂节点，异步只改节点内容）----
   const picker = createSelect({ el, options: [], ariaLabel: "选择要编辑的世界包" });
   picker.classList.add("world-set-select");
+  const createWorldBtn = createButton({
+    el,
+    label: "新建世界包",
+    variant: "secondary",
+    size: "sm",
+    title: "新建空白世界包或从现有世界包克隆",
+    onClick: () => openCreateWorldModal(),
+  });
+  const deleteWorldBtn = createButton({
+    el,
+    label: "删除世界包",
+    variant: "danger",
+    size: "sm",
+    disabled: true,
+    title: "永久删除当前选中的世界包目录",
+    onClick: () => openDeleteWorldModal(),
+  });
   const scopeBadge = createBadge({ el, text: "读取作用域…", tone: "neutral" });
   scopeBadge.root.classList.add("world-scope-badge");
   const topbarLeft = el("div", "world-topbar-context");
-  topbarLeft.append(el("span", "world-topbar-label", "世界包"), picker, scopeBadge.root);
+  topbarLeft.append(
+    el("span", "world-topbar-label", "世界包"),
+    picker,
+    createWorldBtn,
+    deleteWorldBtn,
+    scopeBadge.root,
+  );
   setTopbarSlot({ left: [topbarLeft] });
 
   // ---- 工作台骨架：标题 + 子工作区导航 + 加载/错误槽 + 三个面板 ----
@@ -1592,6 +1615,208 @@ export async function renderWorld(root) {
     }
   }
 
+  let sets = [];
+
+  function syncPickerOptions(selectedId) {
+    picker.textContent = "";
+    for (const setId of sets) {
+      const option = el("option", null, setId);
+      option.value = setId;
+      option.selected = setId === selectedId;
+      picker.appendChild(option);
+    }
+    const hasSet = sets.length > 0 && selectedId !== null && selectedId !== "";
+    picker.disabled = !hasSet;
+    deleteWorldBtn.disabled = !hasSet;
+    if (hasSet) picker.value = selectedId;
+  }
+
+  function showNoWorldsState() {
+    disposeCanvasEditor();
+    disposeRoutesEditor();
+    disposeTriggersEditor();
+    state.ctx = null;
+    state.loadFailed = false;
+    state.isLoreDirty = () => false;
+    for (const node of panes.values()) node.textContent = "";
+    pageFeedback.clear();
+    subnav.root.hidden = true;
+    body.hidden = true;
+    syncPickerOptions(null);
+    scopeBadge.set({ text: "无世界包", tone: "warning" });
+    noticeSlot.hidden = false;
+    noticeSlot.textContent = "";
+    noticeSlot.appendChild(
+      createEmptyState({
+        el,
+        title: "暂无世界包",
+        description: "创建一个空白世界包即可直接开始编辑或开启新会话。",
+        action: createButton({
+          el,
+          label: "新建世界包",
+          variant: "primary",
+          onClick: () => openCreateWorldModal(),
+        }),
+      }),
+    );
+  }
+
+  function openCreateWorldModal() {
+    const idInput = createInput({
+      el,
+      value: "",
+      placeholder: "例如：my_world（字母、数字、下划线或连字符）",
+      ariaLabel: "新世界包 ID",
+    });
+    let mode = "blank";
+    const modeSeg = createSegmented({
+      el,
+      items: [
+        { value: "blank", label: "空白世界包" },
+        { value: "clone", label: "从现有世界包克隆" },
+      ],
+      value: mode,
+      ariaLabel: "创建方式",
+      onChange: (next) => {
+        mode = next === "clone" ? "clone" : "blank";
+        sourceWrap.hidden = mode !== "clone";
+        sourceWrap.style.display = mode === "clone" ? "" : "none";
+      },
+    });
+    const sourceSelect = createSelect({
+      el,
+      options:
+        sets.length === 0
+          ? [{ value: "", label: "（当前无可供克隆的世界包）", disabled: true }]
+          : sets.map((id) => ({ value: id, label: id })),
+      value: state.ctx?.worldSetId ?? sets[0] ?? "",
+      disabled: sets.length === 0,
+      ariaLabel: "源世界包",
+    });
+    const sourceWrap = el("label", "char-field");
+    sourceWrap.append(el("span", "char-field__label", "源世界包"), sourceSelect);
+    sourceWrap.hidden = true;
+    sourceWrap.style.display = "none";
+
+    const idWrap = el("label", "char-field");
+    idWrap.append(el("span", "char-field__label", "世界包 ID"), idInput);
+    const modeWrap = el("div", "char-field");
+    modeWrap.append(el("span", "char-field__label", "创建方式"), modeSeg.root);
+    const errText = el("div", "line-error");
+    errText.hidden = true;
+    const bodyWrap = el("div", "world-pack-modal-body");
+    bodyWrap.append(idWrap, modeWrap, sourceWrap, errText);
+
+    const cancel = createButton({ el, label: "取消", variant: "ghost" });
+    const confirm = createButton({ el, label: "创建", variant: "primary" });
+    const modal = createModal({
+      el,
+      title: "新建世界包",
+      body: bodyWrap,
+      footer: [cancel, confirm],
+      size: "md",
+      triggerEl: globalThis.document?.activeElement,
+    });
+    const showErr = (msg) => {
+      errText.textContent = msg;
+      errText.hidden = !msg;
+    };
+    const submit = async () => {
+      const id = idInput.value.trim();
+      if (!LOREBOOK_ID_RE.test(id)) {
+        showErr("世界包 ID 非法：只允许字母、数字、下划线或连字符。");
+        return;
+      }
+      if (mode === "clone" && (sets.length === 0 || !sourceSelect.value)) {
+        showErr("当前没有可供克隆的世界包，请选择「空白世界包」。");
+        return;
+      }
+      const payload = mode === "clone" ? { id, cloneFrom: sourceSelect.value } : { id };
+      confirm.disabled = true;
+      cancel.disabled = true;
+      showErr("");
+      try {
+        const resp = await api("/api/worlds", "POST", payload);
+        sets = Array.isArray(resp?.sets) ? resp.sets : [...sets, id].sort((a, b) => a.localeCompare(b));
+        saveSelectedWorldSet(id);
+        syncPickerOptions(id);
+        subnav.root.hidden = false;
+        modal.close();
+        await load(id);
+        pageFeedback.note(resp?.note ?? `已创建世界包「${id}」`);
+      } catch (err) {
+        showErr(err?.message ?? String(err));
+      } finally {
+        confirm.disabled = false;
+        cancel.disabled = false;
+      }
+    };
+    cancel.onclick = () => modal.close();
+    confirm.onclick = () => void submit();
+    idInput.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void submit();
+      }
+    };
+    globalThis.document?.body?.appendChild(modal.overlay);
+    idInput.focus?.();
+  }
+
+  function openDeleteWorldModal() {
+    const targetId = state.ctx?.worldSetId ?? picker.value;
+    if (!targetId) return;
+    const msg = el(
+      "p",
+      "world-pack-delete-warn",
+      `即将永久删除世界包「${targetId}」及其目录内全部文件（角色、世界书、变量结构、提示词等）。此操作不可撤销。`,
+    );
+    const errText = el("div", "line-error");
+    errText.hidden = true;
+    const bodyWrap = el("div", "world-pack-modal-body");
+    bodyWrap.append(msg, errText);
+
+    const cancel = createButton({ el, label: "取消", variant: "ghost" });
+    const confirm = createButton({ el, label: "永久删除", variant: "danger" });
+    const modal = createModal({
+      el,
+      title: `删除世界包「${targetId}」`,
+      body: bodyWrap,
+      footer: [cancel, confirm],
+      size: "sm",
+      triggerEl: globalThis.document?.activeElement,
+    });
+    const submit = async () => {
+      confirm.disabled = true;
+      cancel.disabled = true;
+      errText.hidden = true;
+      try {
+        const resp = await api(`/api/worlds/${encodeURIComponent(targetId)}`, "DELETE");
+        sets = Array.isArray(resp?.sets) ? resp.sets : sets.filter((id) => id !== targetId);
+        modal.close();
+        if (sets.length === 0) {
+          showNoWorldsState();
+          return;
+        }
+        const nextSet = sets[0];
+        saveSelectedWorldSet(nextSet);
+        syncPickerOptions(nextSet);
+        subnav.root.hidden = false;
+        await load(nextSet);
+        pageFeedback.note(resp?.note ?? `已删除世界包「${targetId}」`);
+      } catch (err) {
+        errText.textContent = err?.message ?? String(err);
+        errText.hidden = false;
+      } finally {
+        confirm.disabled = false;
+        cancel.disabled = false;
+      }
+    };
+    cancel.onclick = () => modal.close();
+    confirm.onclick = () => void submit();
+    globalThis.document?.body?.appendChild(modal.overlay);
+  }
+
   picker.onchange = () => {
     if (
       hasUnsavedChanges() &&
@@ -1605,7 +1830,6 @@ export async function renderWorld(root) {
   };
 
   // ---- 世界包列表 → 选择器 ----
-  let sets = [];
   try {
     const data = await api("/api/worlds");
     sets = Array.isArray(data?.sets) ? data.sets : [];
@@ -1613,26 +1837,6 @@ export async function renderWorld(root) {
     setTopbarSlot({});
     throw err;
   }
-  if (sets.length === 0) {
-    picker.disabled = true;
-    scopeBadge.set({ text: "无世界包", tone: "warning" });
-    root.appendChild(
-      createEmptyState({
-        el,
-        title: "没有可用的世界包",
-        description: "在 data/assets/ 下创建世界设定集后重新进入本页。",
-      }),
-    );
-    return;
-  }
-  const initialSet = loadSelectedWorldSet(sets, sets[0]) ?? sets[0];
-  for (const setId of sets) {
-    const option = el("option", null, setId);
-    option.value = setId;
-    option.selected = setId === initialSet;
-    picker.appendChild(option);
-  }
-  picker.value = initialSet;
 
   // ---- 离开提醒：页内切换由守卫拦截，关闭 / 刷新浏览器由 beforeunload 兜底 ----
   globalThis.addEventListener?.("beforeunload", onBeforeUnload);
@@ -1657,8 +1861,15 @@ export async function renderWorld(root) {
       cleanupPage();
       return;
     }
-    refreshScopeBadge(sessionState);
+    if (sets.length > 0) refreshScopeBadge(sessionState);
   });
 
+  if (sets.length === 0) {
+    showNoWorldsState();
+    return;
+  }
+  const initialSet = loadSelectedWorldSet(sets, sets[0]) ?? sets[0];
+  syncPickerOptions(initialSet);
+  subnav.root.hidden = false;
   await load(initialSet);
 }
