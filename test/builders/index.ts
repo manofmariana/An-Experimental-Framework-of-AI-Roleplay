@@ -14,6 +14,7 @@ import type { SaveSet } from "../../src/truth/generationRepository.js";
 import { LoreStore } from "../../src/truth/loreStore.js";
 import { PromptsStore, type PromptsFile } from "../../src/truth/promptsStore.js";
 import { SAVE_SCHEMA_VERSION } from "../../src/truth/saveSchema.js";
+import { EMPTY_MAPS_REGISTRY } from "../../src/vars/maps.js";
 import type { TruthStores } from "../../src/truth/stores.js";
 import { SysStore, parseSys, type SysFile } from "../../src/truth/sysStore.js";
 import { WorldStore } from "../../src/truth/worldStore.js";
@@ -252,6 +253,7 @@ export function buildSysStructsRaw(overrides?: Record<string, unknown>): Record<
     abilitiesRegistry: { abilities: {}, channels: {} },
     progression: null,
     triggers: [],
+    mapsRegistry: structuredClone(EMPTY_MAPS_REGISTRY),
     ...overrides,
   };
 }

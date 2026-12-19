@@ -75,7 +75,8 @@
     "test/instanceGenerator.test.ts",
     "test/charAuthorModel.test.ts",
     "test/worldCoreModel.test.ts",
-    "test/openingsModel.test.ts"
+    "test/openingsModel.test.ts",
+    "test/maps.test.ts"
   ],
   "contract": [
     "test/template.test.ts",
@@ -155,6 +156,7 @@
     "test/triggerEffectsApi.test.ts",
     "test/worldpackCrud.test.ts",
     "test/worldCoreApi.test.ts",
-    "test/openingsFlow.test.ts"
+    "test/openingsFlow.test.ts",
+    "test/mapsApi.test.ts"
   ]
 }

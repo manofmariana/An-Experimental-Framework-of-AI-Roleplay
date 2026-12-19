@@ -151,6 +151,25 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
     },
     {
       method: "GET",
+      pattern: "/api/session/map",
+      handler: ({ url }) => {
+        const rawMode = url.searchParams.get("mode") ?? "realistic";
+        if (rawMode !== "realistic" && rawMode !== "omniscient") {
+          throw new ApiError(400, "VALIDATION_ERROR", `无效的地图视图模式: ${rawMode}（仅支持 realistic / omniscient）`);
+        }
+        const view = deps.coordinator.mapView(rawMode);
+        if (view === null) {
+          throw new ApiError(404, "NO_ACTIVE_SESSION", "当前无活跃会话");
+        }
+        return {
+          ...view,
+          mode: rawMode,
+          baseRevision: deps.coordinator.currentRevision,
+        };
+      },
+    },
+    {
+      method: "GET",
       pattern: "/api/session/state/lore",
       handler: () => {
         const lore = deps.coordinator.activeLore();

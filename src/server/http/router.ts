@@ -36,6 +36,7 @@ export interface ApiDeps {
 
 export interface RouteContext {
   req: IncomingMessage;
+  res: ServerResponse;
   url: URL;
   params: Record<string, string>;
   deps: ApiDeps;
@@ -121,10 +122,11 @@ export function createApiHandler(
     }
 
     try {
-      const data = await found.route.handler({ req, url, params: found.params, deps });
+      const data = await found.route.handler({ req, res, url, params: found.params, deps });
+      if (res.writableEnded) return true;
       sendOk(res, data ?? {});
     } catch (err) {
-      sendFailure(res, toApiError(err));
+      if (!res.writableEnded) sendFailure(res, toApiError(err));
     }
     return true;
   };

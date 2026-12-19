@@ -189,6 +189,11 @@ export class SessionCoordinator {
     return this.session?.actionsView() ?? null;
   }
 
+  /** 活跃会话坐标地图投影（GET /api/session/map）。无会话 = null。 */
+  mapView(mode: "realistic" | "omniscient" = "realistic"): ReturnType<GameSession["mapView"]> | null {
+    return this.session?.mapView(mode) ?? null;
+  }
+
   /** 是否有待生效的资源修改（前端提示用）。 */
   get needsReset(): boolean {
     return this.stale && this.session !== null;

@@ -57,6 +57,7 @@ import {
   readAbilitiesFile,
   readEffectsFile,
   readLorebooks,
+  readMapsFile,
   readOpeningsFile,
   readTriggersFile,
   readWorldInstanceFile,
@@ -81,6 +82,7 @@ import {
 } from "../vars/systemWorld.js";
 import { normalizeInstance, isTerminalInstance, readTerminal, validateRequiredNodes } from "../vars/tree.js";
 import { unitTierOfTree, validateFrameworkTree } from "../vars/systemChar.js";
+import { EMPTY_MAPS_REGISTRY } from "../vars/maps.js";
 import { consumeExp, settleLevelChange } from "../vars/progression.js";
 import { getByPath } from "../truth/varChanges.js";
 import { GameSession } from "./gameSession.js";
@@ -129,6 +131,7 @@ function loadVarsPackFiles(worldDir: string): SysStructs {
     abilitiesRegistry: readAbilitiesFile(worldDir) ?? { abilities: {}, channels: {} },
     progression: readProgressionFile(worldDir),
     triggers: readTriggersFile(worldDir) ?? [],
+    mapsRegistry: readMapsFile(worldDir) ?? EMPTY_MAPS_REGISTRY,
   };
 }
 
@@ -522,6 +525,7 @@ export function createGameSession(
 
   return new GameSession({
     runId,
+    worldSetId: worldSet,
     character,
     secondary,
     gm,

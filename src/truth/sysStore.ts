@@ -2,16 +2,17 @@
  * sys 第五根：sys.json 档内容器（纯内存，无 IO）+ 严格解析唯一出口。
  *
  * sys.json = {schema_version, varsTemplate, varsTags, effectsRegistry,
- * abilitiesRegistry, progression, triggers, trigger_active, cycles_since_gm, gm_trigger,
+ * abilitiesRegistry, progression, triggers, mapsRegistry, trigger_active, cycles_since_gm, gm_trigger,
  * gm_trigger_batch, pipeline}——schema_version 是全档唯一
  * 盖章点（其余真相文件不再逐文件盖章）；变量体系两件套 + 数值规则注册表（世界包
  * effects.json 的原始形状）+ 能力注册表（世界包 abilities.json 的原始形状，缺省空表）+
  * 进度配置（世界包 progression.json 的原始形状，null = 无升级机制）+ 触发器定义
  * （世界包 triggers.json 的原始形状，缺省空数组并在解析期补齐内置只读触发器）+
+ * 坐标地图注册表（世界包 maps.json 的原始形状，缺省空注册表）+
  * 触发器激活表（trigger_active，记录当前激活绑定与 while_true 撤回快照）
  * 与程序计数键（原 world._sys 程序分支）与 pipeline（步边界状态）同归本根。codec 层只验形状
  * （schema_version literal + 键存在），varsTemplate/varsTags/effectsRegistry/
- * abilitiesRegistry/progression/triggers 的严格解析唯一出口 = 本模块 parseSys（装配/续档/直编/
+ * abilitiesRegistry/progression/triggers/mapsRegistry 的严格解析唯一出口 = 本模块 parseSys（装配/续档/直编/
  * 占位符机检上下文共用）——
  * 先解析数值规则与能力注册表，再以数值规则为上下文解析模板（含 scan 绑定的模板需要它），并在此做一次从动
  * 依赖成环闸（模板双根各建一次计划）。能力注册表配置了通道所需能力而模板未声明
@@ -29,6 +30,7 @@ import {
 } from "../vars/abilities.js";
 import { buildDerivedPlan } from "../vars/derived.js";
 import { parseEffectsRegistry, type EffectsRegistry } from "../vars/effects.js";
+import { EMPTY_MAPS_REGISTRY, parseMapsRegistry, type MapsRegistry } from "../vars/maps.js";
 import { compileProgression, type CompiledProgression } from "../vars/progression.js";
 import { parseTriggersRegistry, type TriggersRegistry } from "../vars/triggers.js";
 import {
@@ -75,6 +77,8 @@ export const SysFileSchema = z.object({
   progression: z.unknown(),
   /** 触发器定义原始形状（缺省 = 空数组，经 parseSys 自动补齐内置只读触发器）。 */
   triggers: z.unknown().default([]),
+  /** 坐标地图注册表原始形状（缺省 = 空注册表）。 */
+  mapsRegistry: z.unknown().default(EMPTY_MAPS_REGISTRY),
   /** 当前激活的触发器绑定快照（triggerId::bindingKey → 激活记录与 while_true 撤回快照）。 */
   trigger_active: z.record(z.string(), z.unknown()).default({}),
   cycles_since_gm: z.number(),
@@ -95,6 +99,8 @@ export interface ParsedSys {
   progression: CompiledProgression | null;
   /** 触发器注册表（档内 triggers 合并内置只读核心触发器后的规范视图）。 */
   triggers: TriggersRegistry;
+  /** 坐标地图注册表（世界包 maps.json 档内副本；空表 = 未启用坐标地图）。 */
+  mapsRegistry: MapsRegistry;
   /** 当前激活的触发器绑定快照（triggerId::bindingKey → 激活记录）。 */
   triggerActive: Record<string, unknown>;
   cycles_since_gm: number;
@@ -111,6 +117,7 @@ const SysParseSchema = z.object({
   abilitiesRegistry: z.unknown().default({ abilities: {}, channels: {} }),
   progression: z.unknown().default(null),
   triggers: z.unknown().default([]),
+  mapsRegistry: z.unknown().default(EMPTY_MAPS_REGISTRY),
   trigger_active: z.record(z.string(), z.unknown()).default({}),
   cycles_since_gm: z.number().default(0),
   gm_trigger: z.boolean().default(false),
@@ -137,6 +144,8 @@ export function parseSys(raw: unknown): ParsedSys {
   const progression = parsed.progression === null ? null : compileProgression(parsed.progression, template);
   // 触发器在模板之后解析：合并内置只读核心触发器 + 条件/模板编译校验 + 防篡改
   const triggers = parseTriggersRegistry(parsed.triggers);
+  // 坐标地图注册表严格解析
+  const mapsRegistry = parseMapsRegistry(parsed.mapsRegistry);
   // 成环闸：双根各建一次从动计划，成环即拒（装配/续档/直编共用本出口）
   buildDerivedPlan(template.world);
   buildDerivedPlan(template.character);
@@ -150,6 +159,7 @@ export function parseSys(raw: unknown): ParsedSys {
     abilitiesRegistry,
     progression,
     triggers,
+    mapsRegistry,
     triggerActive: parsed.trigger_active,
     cycles_since_gm: parsed.cycles_since_gm,
     gm_trigger: parsed.gm_trigger,
@@ -169,6 +179,8 @@ export interface SysStructs {
   progression: unknown;
   /** 触发器定义原始形状（parseSys 严格解析并补齐内置只读触发器）。 */
   triggers: unknown;
+  /** 坐标地图注册表原始形状（可选，缺省按 EMPTY_MAPS_REGISTRY 处理；parseSys 严格解析）。 */
+  mapsRegistry?: unknown;
 }
 
 // ---------------------------------------------------------------------------
@@ -182,6 +194,7 @@ export class SysStore {
   constructor(data: SysFile) {
     const cloned = JSON.parse(JSON.stringify(data)) as SysFile;
     if (cloned.triggers === undefined) cloned.triggers = [];
+    if (cloned.mapsRegistry === undefined) cloned.mapsRegistry = structuredClone(EMPTY_MAPS_REGISTRY);
     if (cloned.trigger_active === undefined) cloned.trigger_active = {};
     this.data = cloned;
   }
@@ -192,6 +205,7 @@ export class SysStore {
       schema_version: SAVE_SCHEMA_VERSION,
       ...structs,
       triggers: structs.triggers ?? [],
+      mapsRegistry: structs.mapsRegistry ?? structuredClone(EMPTY_MAPS_REGISTRY),
       trigger_active: {},
       cycles_since_gm: 0,
       gm_trigger: false,
@@ -236,6 +250,7 @@ export class SysStore {
       abilitiesRegistry: this.data.abilitiesRegistry,
       progression: this.data.progression,
       triggers: this.data.triggers,
+      mapsRegistry: this.data.mapsRegistry,
     };
   }
 
@@ -247,6 +262,7 @@ export class SysStore {
     abilitiesRegistry?: unknown;
     progression?: unknown;
     triggers?: unknown;
+    mapsRegistry?: unknown;
   }): void {
     const next: Record<string, unknown> = { ...this.data };
     if (patch.varsTemplate !== undefined) next["varsTemplate"] = patch.varsTemplate;
@@ -255,6 +271,7 @@ export class SysStore {
     if (patch.abilitiesRegistry !== undefined) next["abilitiesRegistry"] = patch.abilitiesRegistry;
     if (patch.progression !== undefined) next["progression"] = patch.progression;
     if (patch.triggers !== undefined) next["triggers"] = patch.triggers;
+    if (patch.mapsRegistry !== undefined) next["mapsRegistry"] = patch.mapsRegistry;
     this.data = next as unknown as SysFile;
   }
 
