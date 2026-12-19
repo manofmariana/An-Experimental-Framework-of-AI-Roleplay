@@ -2876,6 +2876,90 @@ th { color: var(--of-text-secondary); font-weight: 500; }
   color: var(--of-accent-soft);
   font-weight: 600;
 }
+.vc-node-badge--secondary {
+  border: 1px solid var(--of-success-border);
+  background: var(--of-success-bg);
+  color: var(--of-success);
+  font-weight: 600;
+}
+.vc-swarm-scale-btn.is-configured {
+  border-color: var(--of-accent-border);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-accent-soft);
+}
+.vc-secondary-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--of-space-2);
+  margin-top: var(--of-space-2);
+  font-size: var(--of-text-xs);
+  color: var(--of-text-primary);
+  cursor: pointer;
+}
+.vc-swarm-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-3);
+}
+.vc-swarm-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-3);
+}
+.vc-swarm-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-1);
+}
+.vc-swarm-label {
+  font-size: var(--of-text-xs);
+  color: var(--of-text-secondary);
+}
+.vc-swarm-note {
+  margin-top: 0;
+}
+.vc-swarm-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-2);
+  padding: var(--of-space-2) var(--of-space-3);
+  border: 1px solid var(--of-border-default);
+  border-radius: var(--of-radius-sm);
+  background: var(--of-bg-panel-subtle);
+}
+.vc-swarm-preview-title {
+  font-size: var(--of-text-xs);
+  color: var(--of-text-muted);
+}
+.vc-swarm-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--of-space-2);
+}
+.vc-swarm-preview-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: var(--of-space-1);
+  border: 1px solid var(--of-border-muted);
+  border-radius: var(--of-radius-xs);
+  background: var(--of-bg-surface);
+}
+.vc-swarm-preview-count {
+  font-size: var(--of-text-2xs);
+  color: var(--of-text-muted);
+}
+.vc-swarm-preview-mult {
+  font-family: var(--of-font-mono);
+  font-size: var(--of-text-xs);
+  font-weight: 600;
+  color: var(--of-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.vc-swarm-error {
+  margin-top: 0;
+}
 .vc-node-formula {
   font-family: var(--of-font-mono);
   font-size: var(--of-text-2xs);
@@ -4360,6 +4444,30 @@ button.act.danger:disabled { opacity: 0.4; }
 }
 
 /* 角色死亡微标与卡片弱化态 */
+.sb-secondary-badge {
+  flex: none;
+  padding: 0 var(--of-space-1);
+  border: 1px solid var(--of-success-border);
+  border-radius: var(--of-radius-pill);
+  background: var(--of-success-bg);
+  color: var(--of-success);
+  font-size: var(--of-text-2xs);
+  line-height: var(--of-leading-base);
+  white-space: nowrap;
+}
+.sb-unit-count-badge {
+  flex: none;
+  padding: 0 var(--of-space-1);
+  border: 1px solid var(--of-warning-border);
+  border-radius: var(--of-radius-pill);
+  background: var(--of-warning-bg);
+  color: var(--of-warning);
+  font-family: var(--of-font-mono);
+  font-size: var(--of-text-2xs);
+  line-height: var(--of-leading-base);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .sb-dead-badge {
   flex: none;
   padding: 0 var(--of-space-1);

@@ -612,6 +612,10 @@ export function createVarCanvasModel({
       mapKeys: null,
       /** 必须有（required 声明；仅底层声明信息，画布不提供切换入口）。 */
       required: false,
+      /** 次级单位子集标记（仅 character 根作者节点可切换）。 */
+      secondary: false,
+      /** 可切换 secondary 标记（character 视图非系统节点）。 */
+      canToggleSecondary: false,
       /** 结构化数组注册为分类（category）。 */
       arrayCategory: false,
       /** 结构化数组容量上限（null = 不限）。 */
@@ -737,6 +741,8 @@ export function createVarCanvasModel({
       detags,
       hasLegacyChildren,
       required: declNode.required === true,
+      secondary: declNode.secondary === true,
+      canToggleSecondary: viewId === "character" && !locked,
       canAttachTags: true,
       canRename: editable,
       canChangeType: editable,
@@ -1795,6 +1801,30 @@ export function createVarCanvasModel({
         } else {
           throw new Error(`节点 "${node.label || node.key}" 不是可配置数值路由的末端`);
         }
+      });
+    },
+
+    /** 切换 character 根非系统节点的 secondary（次级单位子集）标记。 */
+    setNodeSecondary(nodeId, secondary) {
+      return transact(() => {
+        const graph = currentGraph();
+        const node = requireNode(graph, nodeId);
+        if (!node.canToggleSecondary) {
+          throw new Error(`节点 "${node.label || node.key}" 不支持设置次级单位子集`);
+        }
+        declModel.setDeclSecondary(node.root ?? node.view, node.path, secondary === true);
+      });
+    },
+
+    /** 读取顶层群体衰减配置（swarm_scale；缺省返回 null）。 */
+    getSwarmScale() {
+      return declModel.getSwarmScale();
+    },
+
+    /** 设置或清除顶层群体衰减配置（swarm_scale；null = 删除键，走事务支持撤销/脏态）。 */
+    setSwarmScale(scale) {
+      return transact(() => {
+        declModel.setSwarmScale(scale);
       });
     },
 

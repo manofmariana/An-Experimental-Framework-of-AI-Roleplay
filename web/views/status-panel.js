@@ -543,6 +543,16 @@ export function createStatusPanel({
       }
     }
     if (character.isPlayer) nameRow.appendChild(el("span", "sb-player-badge", "主控"));
+    if (character.unitTier === "secondary") {
+      nameRow.appendChild(el("span", "sb-secondary-badge", "次级"));
+    }
+    if (typeof character.unitCount === "number" && character.unitCount > 1) {
+      const countBadge = el("span", "sb-unit-count-badge", `×${character.unitCount}`);
+      if (typeof character.swarmMultiplier === "number") {
+        countBadge.title = `集群倍率 ×${character.swarmMultiplier}`;
+      }
+      nameRow.appendChild(countBadge);
+    }
     if (character.alive === false) nameRow.appendChild(el("span", "sb-dead-badge", "已死亡"));
     const presence = el("span", "sb-presence");
     const presenceDot = el("span", "sb-presence-dot");
@@ -645,6 +655,16 @@ export function createStatusPanel({
     nameRow.appendChild(el("span", "sb-char-name", character.title));
     nameRow.appendChild(el("span", "sb-cid", character.cid));
     if (character.isPlayer) nameRow.appendChild(el("span", "sb-player-badge", "主控"));
+    if (character.unitTier === "secondary") {
+      nameRow.appendChild(el("span", "sb-secondary-badge", "次级"));
+    }
+    if (typeof character.unitCount === "number" && character.unitCount > 1) {
+      const countBadge = el("span", "sb-unit-count-badge", `×${character.unitCount}`);
+      if (typeof character.swarmMultiplier === "number") {
+        countBadge.title = `集群倍率 ×${character.swarmMultiplier}`;
+      }
+      nameRow.appendChild(countBadge);
+    }
     if (character.alive === false) nameRow.appendChild(el("span", "sb-dead-badge", "已死亡"));
     const presence = el("span", "sb-presence");
     const presenceDot = el("span", "sb-presence-dot");
@@ -918,7 +938,23 @@ export function createStatusPanel({
     info.appendChild(el("div", "sb-sheet-name", character.title));
 
     const meta = el("div", "sb-sheet-meta");
+    if (character.unitTier === "secondary") {
+      meta.appendChild(el("span", "sb-secondary-badge", "次级"));
+    }
+    if (typeof character.unitCount === "number" && character.unitCount > 1) {
+      const countBadge = el("span", "sb-unit-count-badge", `×${character.unitCount}`);
+      if (typeof character.swarmMultiplier === "number") {
+        countBadge.title = `集群倍率 ×${character.swarmMultiplier}`;
+      }
+      meta.appendChild(countBadge);
+    }
     if (character.alive === false) meta.appendChild(el("span", "sb-dead-badge", "已死亡"));
+    if (
+      typeof character.swarmMultiplier === "number" &&
+      (character.unitTier === "secondary" || (typeof character.unitCount === "number" && character.unitCount > 1))
+    ) {
+      meta.appendChild(el("span", "sb-sheet-meta-item", `集群倍率 ×${character.swarmMultiplier}`));
+    }
     const pushMeta = (text, field) => {
       const item = el("span", "sb-sheet-meta-item", text);
       attachDenied(item, field);

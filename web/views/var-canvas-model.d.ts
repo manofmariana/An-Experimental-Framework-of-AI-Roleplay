@@ -68,6 +68,8 @@ export interface CanvasNode {
   mapKeys: string[] | null;
   /** 必须有（required 声明；仅底层声明信息，画布不提供切换入口）。 */
   required: boolean;
+  secondary: boolean;
+  canToggleSecondary: boolean;
   /** 结构化数组注册为分类（category）。 */
   arrayCategory: boolean;
   /** 结构化数组容量上限（null = 不限）。 */
@@ -264,6 +266,15 @@ export interface VarCanvasModel {
   setFormula(nodeId: string, formula: FormulaSpec | null): void;
   /** 可写 number 末端数值路由编辑/清空（rules = [] 清空）。 */
   setRouting(nodeId: string, rules: ValueRouteRule[]): void;
+  setNodeSecondary(nodeId: string, secondary: boolean): void;
+  getSwarmScale(): { kind: "table"; values: number[]; overflow?: "clamp" | "linear" } | { kind: "formula"; expr: string } | null;
+  setSwarmScale(
+    scale:
+      | { kind: "table"; values: number[]; overflow?: "clamp" | "linear" }
+      | { kind: "formula"; expr: string }
+      | null
+      | undefined,
+  ): void;
   setNodeTags(nodeId: string, entries: AttachEntry[]): void;
   /** TAG 负向移除条目整条目表替换（与 setNodeTags 同构）。 */
   setNodeDetags(nodeId: string, entries: AttachEntry[]): void;

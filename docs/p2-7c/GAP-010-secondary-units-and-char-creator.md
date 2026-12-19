@@ -1,6 +1,6 @@
 # GAP-010｜次级单位（真子集、群体衰减、升格正式角色、新提示词对象）与创角 GM
 
-- **状态**：`open`
+- **状态**：`fixed`
 - **类型**：GAP（⑥ 机制语义 / ① 数据契约缺失 / ④ 提示词与占位符表达力）
 - **严重度**：P0
 - **发现阶段**：阶段 1（模拟 — StarFall 生态与遭遇讨论）
@@ -40,6 +40,6 @@
 目前只能把遭遇野怪全部退化为 GM 文本口述（完全脱离动作/效果/状态栏系统），或硬建极少量完整 NPC 充数。
 
 ## 改动方案与迁移记录（状态变为 fixed 时填写）
-- **改动摘要**：
-- **已迁移至 DESIGN.md**：
-- **关联提交**：
+- **改动摘要**：完成次级单位真子集契约（`unit_tier` / `unit_count` / `swarm_multiplier`、`secondary: true` 标记与顶层 `swarm_scale` 离散查表/公式衰减）、`CharactersStore` 实体级可逆 `VarChange`、提示词矩阵 `secondary.decision` & `gm.create_character`、`agentPresets.secondary` 槽位（未指定跟随 `character`）、`charCreateEffects` 与 `GameSession.executeCharOp`（Batch 1，v44）；完成 `actorProjection` 目标候选元数据透传、`SessionCoordinator.executeCharOp` 与 `POST /api/session/char-ops` HTTP 端点、配置页五模块预设分配、提示词页次级/建角标签、变量画布 `secondary` 开关与 `swarm_scale` 弹窗、角色页 `unit_tier`/`unit_count` 表单、游玩页状态栏次级/数量微标与动作面板尾注，以及单元/集成测试（Batch 2）。
+- **已迁移至 DESIGN.md**：`docs/DESIGN.md`（§3.4 次级单位与创角 GM / `schema_version = 44`、§5.2/§5.3 提示词矩阵、§10.4 WebUI 工作台支持、§10.5 五模块模型分配）与 `docs/GLOSSARY.md`（Secondary Unit / Swarm Scale / Char Creator GM）。
+- **关联提交**：Batch 1 见 `62241eb`；Batch 2 待 Leader 审核提交。

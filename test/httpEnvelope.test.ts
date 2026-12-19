@@ -12,6 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { SAVE_SCHEMA_VERSION } from "../src/truth/saveSchema.js";
+import { textResult } from "./fakes/deferredChatPort.js";
 import { serverHarness, type ServerHarness } from "./harness/server.js";
 
 interface ApiReply {
@@ -922,6 +923,130 @@ describe("GET /api/sessions 世界包分组契约", () => {
       loresRow.modifiedDomains.includes("lores"),
       `应含 lores：${JSON.stringify(loresRow.modifiedDomains)}`,
     );
+    ws.close();
+  });
+});
+
+describe("POST /api/session/char-ops 与目标候选次级元数据", () => {
+  it("无会话 404 / 非法入参 400 / create_secondary 200 并透传目标候选 / revision 冲突 409 / promote 200", async (t) => {
+    const h = await serverHarness(t);
+
+    // 1. 无活跃会话 → 404 NO_ACTIVE_SESSION
+    failCode(
+      await callApi(h.port, "POST", "/api/session/char-ops", {
+        baseRevision: 0,
+        op: { op: "create_secondary", name: "野狼群", location: "loc_A", unit_count: 3 },
+      }),
+      404,
+      "NO_ACTIVE_SESSION",
+    );
+
+    // 2. 启动会话
+    const ws = await h.connect();
+    ws.send({ type: "new_session", worldSetId: "w", requestId: "r-char-op" });
+    const snapshot = await ws.waitFor((m) => m.type === "snapshot");
+    const initRevision = snapshot.revision as number;
+
+    // 3. 非法入参 → 400 VALIDATION_ERROR（零落盘）
+    failCode(
+      await callApi(h.port, "POST", "/api/session/char-ops", {
+        baseRevision: -1,
+        op: { op: "create_secondary", name: "野狼群", location: "loc_A" },
+      }),
+      400,
+      "VALIDATION_ERROR",
+    );
+    failCode(
+      await callApi(h.port, "POST", "/api/session/char-ops", {
+        baseRevision: initRevision,
+        op: { op: "unknown_op" },
+      }),
+      400,
+      "VALIDATION_ERROR",
+    );
+    assert.equal(h.coordinator.currentRevision, initRevision);
+
+    // 4. create_secondary → 200，落盘并更新 targetCandidates
+    h.deferred.auto = () =>
+      textResult(JSON.stringify({ name: "野狼群", unit_count: 3, reaction: 4 }));
+    const created = okData<{
+      cid: string;
+      revision: number;
+      snapshot: {
+        actorView: {
+          actions: {
+            targetCandidates: Array<{
+              cid: string;
+              name: string;
+              unitTier?: string;
+              unitCount?: number;
+              swarmMultiplier?: number;
+            }>;
+          };
+        };
+      };
+    }>(
+      await callApi(h.port, "POST", "/api/session/char-ops", {
+        baseRevision: initRevision,
+        op: { op: "create_secondary", name: "野狼群", location: "loc_A", unit_count: 3, timer: 0 },
+      }),
+    );
+    assert.match(created.cid, /^C\d+$/);
+    assert.ok(created.revision > initRevision);
+    const swarmCandidate = created.snapshot.actorView.actions.targetCandidates.find(
+      (c) => c.cid === created.cid,
+    );
+    assert.ok(swarmCandidate);
+    assert.equal(swarmCandidate!.unitTier, "secondary");
+    assert.equal(swarmCandidate!.unitCount, 3);
+    assert.equal(typeof swarmCandidate!.swarmMultiplier, "number");
+
+    // 5. baseRevision 过期 → 409 REVISION_CONFLICT
+    failCode(
+      await callApi(h.port, "POST", "/api/session/char-ops", {
+        baseRevision: initRevision,
+        op: { op: "promote", cid: created.cid },
+      }),
+      409,
+      "REVISION_CONFLICT",
+    );
+
+    // 6. promote → 200，升级为正式角色后不再带 secondary 标记
+    h.deferred.auto = () =>
+      textResult(
+        JSON.stringify({
+          name: "银狼伙伴",
+          reaction: 5,
+          level: { current: 2, upgraded: 2 },
+          relations: [],
+          initial_memories: ["被主角驯服"],
+          tools: [],
+        }),
+      );
+    const promoted = okData<{
+      cid: string;
+      revision: number;
+      snapshot: {
+        actorView: {
+          actions: {
+            targetCandidates: Array<{ cid: string; name: string; unitTier?: string }>;
+          };
+        };
+      };
+    }>(
+      await callApi(h.port, "POST", "/api/session/char-ops", {
+        baseRevision: created.revision,
+        op: { op: "promote", cid: created.cid, name: "银狼伙伴" },
+      }),
+    );
+    assert.equal(promoted.cid, created.cid);
+    assert.ok(promoted.revision > created.revision);
+    const promotedCandidate = promoted.snapshot.actorView.actions.targetCandidates.find(
+      (c) => c.cid === created.cid,
+    );
+    assert.equal(promotedCandidate?.name, "银狼伙伴");
+    assert.equal(promotedCandidate?.unitTier, undefined);
+
     ws.close();
   });
 });

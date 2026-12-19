@@ -25,8 +25,14 @@
  * 无 SVG 命名空间的环境（极简 DOM 桩）自动退化为普通 el 节点构造，单测零报错。
  */
 
-import { createButton, createInput, createSegmented, createSelect } from "../ui/index.js";
-import { ARRAY_OVERFLOW_POLICIES, VALUE_ROUTE_DIRECTIONS, VALUE_ROUTE_MODES } from "./var-decl-model.js";
+import { createButton, createInput, createModal, createSegmented, createSelect } from "../ui/index.js";
+import {
+  ARRAY_OVERFLOW_POLICIES,
+  SWARM_OVERFLOW_POLICIES,
+  VALUE_ROUTE_DIRECTIONS,
+  VALUE_ROUTE_MODES,
+  previewSwarmMultiplier,
+} from "./var-decl-model.js";
 import {
   CANVAS_LAYOUTS,
   CANVAS_VIEWS,
@@ -412,6 +418,16 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     onClick: () => model.collapseSecondLevel(),
   });
   collapseBtn.classList.add("vc-collapse-second");
+  const swarmScaleBtn = createButton({
+    el,
+    label: "群体衰减",
+    variant: "ghost",
+    size: "sm",
+    title: "配置顶层群体衰减（swarm_scale）：关闭 / 离散查表 / 公式表达式",
+    onClick: () => openSwarmScaleModal(),
+  });
+  swarmScaleBtn.classList.add("vc-swarm-scale-btn");
+  swarmScaleBtn.hidden = true;
   const undoBtn = createButton({
     el,
     label: "撤销",
@@ -447,6 +463,7 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     autoBtn,
     expandBtn,
     collapseBtn,
+    swarmScaleBtn,
     undoBtn,
     redoBtn,
     dirtyBadge,
@@ -914,6 +931,7 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     head.appendChild(el("span", "vc-node-key", node.label === "" ? node.key : node.label));
     head.appendChild(el("span", "vc-node-type", node.typeLabel));
     if (node.systemTerminal) head.appendChild(el("span", "vc-node-badge vc-node-badge--system", "系统核心"));
+    if (node.secondary === true) head.appendChild(el("span", "vc-node-badge vc-node-badge--secondary", "次级"));
     if (node.derived) head.appendChild(el("span", "vc-node-badge vc-node-badge--derived", "ƒ"));
     if (
       !node.systemTerminal &&
@@ -1535,6 +1553,23 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
 
     // 系统沿途映射的封闭键表由代码持有，不开放编辑
     if (node.mapElementKind !== null && node.canChangeType) sec.appendChild(renderMapKeys(node, err));
+
+    if (node.canToggleSecondary) {
+      const toggleRow = el("label", "vc-pop-check vc-secondary-toggle");
+      const checkbox = el("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = node.secondary === true;
+      checkbox.onchange = () => {
+        guard(err, () => {
+          model.setNodeSecondary(node.id, checkbox.checked === true);
+        });
+      };
+      toggleRow.append(checkbox, el("span", null, "次级单位子集（secondary）"));
+      sec.appendChild(toggleRow);
+      sec.appendChild(
+        el("div", "vc-pop-note", "勾选后次级单位会继承此变量；取消则移除 secondary 键。"),
+      );
+    }
 
     if (node.jumpType !== null) {
       const jump = createButton({
@@ -2331,6 +2366,8 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       node.canRename ? 1 : 0,
       node.canChangeType ? 1 : 0,
       node.canDelete ? 1 : 0,
+      node.secondary ? 1 : 0,
+      node.canToggleSecondary ? 1 : 0,
       node.canToggleArrayCategory ? 1 : 0,
       node.arrayCategory ? 1 : 0,
       node.arrayMaxItems === null ? "" : String(node.arrayMaxItems),
@@ -2434,6 +2471,9 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       } else if (node.required && !node.systemPath) {
         meta.appendChild(el("span", "vc-node-badge", "必须启用"));
       }
+      if (node.secondary === true) {
+        meta.appendChild(el("span", "vc-node-badge vc-node-badge--secondary", "次级子集"));
+      }
       if (node.derived) meta.appendChild(el("span", "vc-node-badge", "从动"));
       if (Array.isArray(node.routing) && node.routing.length > 0) {
         meta.appendChild(el("span", "vc-node-badge vc-node-badge--routing", `路由 ${node.routing.length}`));
@@ -2507,11 +2547,200 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
   // 整体渲染
   // -------------------------------------------------------------------------
 
+  function parseSwarmTableValues(rawText) {
+    const tokens = String(rawText ?? "")
+      .split(/[\s,，]+/)
+      .map((item) => item.trim())
+      .filter((item) => item !== "");
+    if (tokens.length === 0) throw new Error("请至少输入一个非负倍率数值（逗号分隔）");
+    const values = [];
+    for (const token of tokens) {
+      const n = Number(token);
+      if (!Number.isFinite(n) || n < 0) {
+        throw new Error(`倍率 "${token}" 无效：须为有限非负数`);
+      }
+      values.push(n);
+    }
+    return values;
+  }
+
+  function formatMultiplier(value) {
+    if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+    return String(Math.round(value * 1000) / 1000);
+  }
+
+  function openSwarmScaleModal() {
+    const current = model.getSwarmScale?.() ?? null;
+    let mode = current === null ? "off" : current.kind === "formula" ? "formula" : "table";
+
+    const body = el("div", "vc-swarm-modal-body");
+    const modeField = el("div", "vc-swarm-field");
+    modeField.appendChild(el("span", "vc-swarm-label", "衰减模式"));
+    const modeSeg = createSegmented({
+      el,
+      items: [
+        { value: "off", label: "关闭（恒 1×）" },
+        { value: "table", label: "离散查表" },
+        { value: "formula", label: "公式表达式" },
+      ],
+      value: mode,
+      ariaLabel: "群体衰减模式",
+      onChange: (next) => {
+        mode = next;
+        syncMode();
+      },
+    });
+    modeField.appendChild(modeSeg.root);
+    body.appendChild(modeField);
+
+    const offNote = el(
+      "div",
+      "vc-pop-note vc-swarm-note",
+      "关闭时省略顶层 swarm_scale 字段，所有次级单位集群倍率恒为 1。",
+    );
+    body.appendChild(offNote);
+
+    const tablePane = el("div", "vc-swarm-pane");
+    const valuesLabel = el("label", "vc-swarm-field");
+    valuesLabel.appendChild(el("span", "vc-swarm-label", "倍率表（逗号分隔，依次对应 1, 2, 3... 只）"));
+    const valuesInput = createInput({
+      el,
+      value: current?.kind === "table" && Array.isArray(current.values) ? current.values.join(", ") : "1, 1.8, 2.4, 2.9",
+      placeholder: "例如：1, 1.8, 2.4, 2.9",
+      ariaLabel: "群体衰减离散倍率表",
+      onInput: () => refreshPreview(),
+    });
+    valuesLabel.appendChild(valuesInput);
+
+    const overflowLabel = el("label", "vc-swarm-field");
+    overflowLabel.appendChild(el("span", "vc-swarm-label", "超出表长策略"));
+    const overflowSelect = createSelect({
+      el,
+      value: current?.kind === "table" && current.overflow === "linear" ? "linear" : "clamp",
+      ariaLabel: "群体衰减溢出策略",
+      options: SWARM_OVERFLOW_POLICIES.map((policy) => ({
+        value: policy,
+        label: policy === "clamp" ? "clamp（末项封顶）" : "linear（末两项线性外推）",
+      })),
+      onChange: () => refreshPreview(),
+    });
+    overflowLabel.appendChild(overflowSelect);
+
+    const previewWrap = el("div", "vc-swarm-preview");
+    previewWrap.appendChild(el("div", "vc-swarm-preview-title", "倍率预览（1–6 只）"));
+    const previewGrid = el("div", "vc-swarm-preview-grid");
+    previewWrap.appendChild(previewGrid);
+
+    tablePane.append(valuesLabel, overflowLabel, previewWrap);
+    body.appendChild(tablePane);
+
+    const formulaPane = el("div", "vc-swarm-pane");
+    const exprLabel = el("label", "vc-swarm-field");
+    exprLabel.appendChild(el("span", "vc-swarm-label", "衰减公式（仅允许变量 count，禁止骰子表达式）"));
+    const exprInput = createInput({
+      el,
+      value: current?.kind === "formula" && typeof current.expr === "string" ? current.expr : "1 + (count - 1) * 0.6",
+      placeholder: "例如：1 + (count - 1) * 0.6",
+      ariaLabel: "群体衰减公式表达式",
+    });
+    exprLabel.appendChild(exprInput);
+    formulaPane.append(
+      exprLabel,
+      el("div", "vc-pop-note vc-swarm-note", "可用变量：count（当前存活单位数量）。服务端装配时会校验公式合法性与禁用骰子。"),
+    );
+    body.appendChild(formulaPane);
+
+    const errEl = el("div", "vc-pop-error vc-swarm-error");
+    errEl.setAttribute("role", "alert");
+    errEl.hidden = true;
+    body.appendChild(errEl);
+
+    const showErr = (msg) => {
+      errEl.textContent = msg;
+      errEl.hidden = !msg;
+    };
+
+    const refreshPreview = () => {
+      previewGrid.textContent = "";
+      if (mode !== "table") return;
+      try {
+        const values = parseSwarmTableValues(valuesInput.value);
+        const overflow = overflowSelect.value === "linear" ? "linear" : "clamp";
+        const scale = { kind: "table", values, overflow };
+        for (let count = 1; count <= 6; count += 1) {
+          const cell = el("div", "vc-swarm-preview-cell");
+          cell.append(
+            el("span", "vc-swarm-preview-count", `${count} 只`),
+            el("span", "vc-swarm-preview-mult", `×${formatMultiplier(previewSwarmMultiplier(count, scale))}`),
+          );
+          previewGrid.appendChild(cell);
+        }
+        showErr("");
+      } catch (err) {
+        showErr(err instanceof Error ? err.message : String(err));
+      }
+    };
+
+    const syncMode = () => {
+      offNote.hidden = mode !== "off";
+      tablePane.hidden = mode !== "table";
+      formulaPane.hidden = mode !== "formula";
+      showErr("");
+      if (mode === "table") refreshPreview();
+    };
+
+    const cancelBtn = createButton({ el, label: "取消", variant: "ghost" });
+    const applyBtn = createButton({ el, label: "应用", variant: "primary" });
+    const modal = createModal({
+      el,
+      title: "群体衰减配置（swarm_scale）",
+      body,
+      footer: [cancelBtn, applyBtn],
+      size: "md",
+      triggerEl: swarmScaleBtn,
+    });
+
+    cancelBtn.onclick = () => modal.close();
+    applyBtn.onclick = () => {
+      try {
+        if (mode === "off") {
+          model.setSwarmScale(null);
+        } else if (mode === "table") {
+          const values = parseSwarmTableValues(valuesInput.value);
+          const overflow = overflowSelect.value === "linear" ? "linear" : "clamp";
+          model.setSwarmScale({ kind: "table", values, overflow });
+        } else {
+          const expr = String(exprInput.value ?? "").trim();
+          if (expr === "") throw new Error("公式表达式不能为空");
+          model.setSwarmScale({ kind: "formula", expr });
+        }
+        modal.close();
+      } catch (err) {
+        showErr(err instanceof Error ? err.message : String(err));
+      }
+    };
+
+    syncMode();
+    globalThis.document?.body?.appendChild(modal.overlay);
+    if (mode === "table") valuesInput.focus?.();
+    else if (mode === "formula") exprInput.focus?.();
+  }
+
   function syncToolbar(graph) {
     segmented.setValue(graph.view, { silent: true });
     layoutSegmented.setValue(graph.layoutMode ?? "grid", { silent: true });
     zoomLabel.textContent = `${Math.round(graph.viewport.zoom * 100)}%`;
     dirtyBadge.hidden = graph.dirty !== true;
+    const isCharView = graph.view === "character";
+    swarmScaleBtn.hidden = !isCharView;
+    const currentScale = model.getSwarmScale?.() ?? null;
+    swarmScaleBtn.classList.toggle("is-configured", currentScale !== null);
+    swarmScaleBtn.title =
+      currentScale === null
+        ? "配置顶层群体衰减（swarm_scale）：当前关闭（倍率恒 1）"
+        : currentScale.kind === "table"
+          ? `配置顶层群体衰减（swarm_scale）：当前离散查表（${(currentScale.values ?? []).join(", ")}）`
+          : `配置顶层群体衰减（swarm_scale）：当前公式（${currentScale.expr ?? ""}）`;
     if (saveBtn !== null) saveBtn.disabled = saving || graph.dirty !== true;
     undoBtn.disabled = graph.canUndo !== true;
     redoBtn.disabled = graph.canRedo !== true;

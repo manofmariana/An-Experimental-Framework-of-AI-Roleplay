@@ -48,11 +48,12 @@ import {
   createSplitter,
 } from "../ui/index.js";
 
-/** 四类功能模块（与 contracts/config.ts 的 AGENT_KINDS 对齐）。 */
-const MODULE_KINDS = ["character", "gm", "prose", "skill"];
-const MODULE_LABELS = { character: "角色", gm: "GM", prose: "正文", skill: "技能" };
+/** 五类功能模块（与 contracts/config.ts 的 AGENT_KINDS 对齐）。 */
+const MODULE_KINDS = ["character", "secondary", "gm", "prose", "skill"];
+const MODULE_LABELS = { character: "角色", secondary: "次级单位", gm: "GM", prose: "正文", skill: "技能" };
 const MODULE_HINTS = {
   character: "角色决策与台词使用的模型预设。",
+  secondary: "次级单位与集群单位决策使用的模型预设；未指定 = 跟随角色。",
   gm: "GM 裁决 / 突发 / 升级使用的模型预设。",
   prose: "正文渲染使用的模型预设。",
   skill: "技能对话使用的模型预设；未指定 = 跟随 GM。",
@@ -1634,7 +1635,7 @@ export async function renderConfig(root) {
     const card = createCard({
       el,
       title: "模型分配",
-      subtitle: "为角色、GM、正文、技能四个功能模块分别指定模型预设；保存即热生效。",
+      subtitle: "为角色、次级单位、GM、正文、技能五个功能模块分别指定模型预设；保存即热生效。",
     });
     card.root.classList.add("cfg-card");
     const grid = el("div", "cfg-grid");
@@ -1686,7 +1687,11 @@ export async function renderConfig(root) {
           el(
             "span",
             "muted",
-            kind === "skill" ? "未指定 → 跟随 GM 的预设" : "未指定：该功能模块没有可用预设",
+            kind === "skill"
+              ? "未指定 → 跟随 GM 的预设"
+              : kind === "secondary"
+                ? "未指定 → 跟随角色的预设"
+                : "未指定：该功能模块没有可用预设",
           ),
         );
         return;
@@ -1724,6 +1729,7 @@ export async function renderConfig(root) {
     async function saveAssignments() {
       const patch = buildModelAssignmentPatch({
         character: selects.character.value,
+        secondary: selects.secondary.value,
         gm: selects.gm.value,
         prose: selects.prose.value,
         skill: selects.skill.value,

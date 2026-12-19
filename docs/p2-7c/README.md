@@ -3,7 +3,7 @@
 - **验证世界包**：`data/assets/Starfall/`（不动 `baitan` 示例基线）
 - **基线提交**：`b2ab66b`（P2-7B 收口基线）
 - **启动日期**：2026-12-06
-- **当前阶段**：**阶段 2 — 修复与补齐缺失工具**（排期总览见 [PHASE2-PLAN.md](PHASE2-PLAN.md)，Wave 0 `GAP-020`、Wave 1 全量 5 子包、Wave 2 全量 3 子包、Wave 3A 全量 3 子包与 Wave 3B 全量 2 子包 `GAP-008`/`GAP-005` 均已落地，下一步 **Wave 4A：`GAP-001` → `GAP-010` → `GAP-014`**）
+- **当前阶段**：**阶段 2 — 修复与补齐缺失工具**（排期总览见 [PHASE2-PLAN.md](PHASE2-PLAN.md)，Wave 0 `GAP-020`、Wave 1 全量 5 子包、Wave 2 全量 3 子包、Wave 3A 全量 3 子包与 Wave 3B 全量 2 子包 `GAP-008`/`GAP-005`、Wave 4A `GAP-001`/`GAP-010` 均已落地，下一步 **Wave 4A：`GAP-014`**）
 
 本目录集中存放 P2-7C 阶段的全部工作文件（协议、流程模拟记录、单个缺口/Bug 文件、设计稿与观察项记录）。
 
@@ -103,7 +103,7 @@
 | GAP-007 | `fixed` | ⑥/① | P0 | 抽象持续效果原语（参数化模板、计时器、TAG 压制/可见性、调度影响与豁免/免疫） | [GAP-007-abstract-status-effects.md](GAP-007-abstract-status-effects.md) | 已迁入 `DESIGN.md` §3.4、`VARIABLES.md` 与 `CODEINDEX.md`：角色根 `statuses[]`（v40）+ `src/vars/statusEffects.ts` & `src/application/statusEffects.ts` + 正负对称池/`host_detags`/动态路由/`status_tick` 调度与豁免免疫 + 前端状态徽章条 |
 | GAP-008 | `fixed` | ⑥/① | P0 | `action`/`skill`/`effect` 概念统一与动作多阶段独立检定管线 | [GAP-008-action-effects-branch-and-gm.md](GAP-008-action-effects-branch-and-gm.md) | 已迁入 `DESIGN.md` §5.3/§10.2、`GLOSSARY.md`、`VARIABLES.md` 与 `CODEINDEX.md`：`stages` 多阶段管线 + `varOps.ts` + TAG 过滤 `selectors` + `consumes_action_slot`/`requires_target` + 幂等通知 + GM `pkg.actions` + 动作面板升级 |
 | GAP-009 | `fixed` | ⑥/① | P1 | 变量数值流重定向与阈值溢出原语（拦截 / 溢出转发） | [GAP-009-variable-value-routing.md](GAP-009-variable-value-routing.md) | 已迁入 `DESIGN.md` §3.4 与 `CODEINDEX.md`：`src/vars/routing.ts`（`intercept`/`overflow` + 静态/运行期防环）+ `varWrite` `generic` 通道统一拆解标准 `VarChange` + 动态路由扩展口 + 前端声明树/画布编辑器 UI |
-| GAP-010 | `open` | ⑥/①/④ | P0 | 次级单位（真子集、群体衰减、升格正式角色、新提示词对象）与创角 GM | [GAP-010-secondary-units-and-char-creator.md](GAP-010-secondary-units-and-char-creator.md) | 正式角色真子集 + 复数单体调用与衰减公式 + 平滑升格 + 新对象提示词 + 创角 GM |
+| GAP-010 | `fixed` | ⑥/①/④ | P0 | 次级单位（真子集、群体衰减、升格正式角色、新提示词对象）与创角 GM | [GAP-010-secondary-units-and-char-creator.md](GAP-010-secondary-units-and-char-creator.md) | 已迁入 `DESIGN.md` 与 `GLOSSARY.md`：正式角色真子集 + 复数单体调用与衰减公式 + 平滑升格 + `secondary.decision`/`gm.create_character` + `POST /api/session/char-ops` + WebUI 全链路（v44） |
 | GAP-011 | `fixed` | ⑥/①/③ | P0 | 统一绝对分钟时间真相（`world.time.clock`）与声明式多历法体系（`world.calendars[]`） | [GAP-011-custom-calendar-display.md](GAP-011-custom-calendar-display.md) | 已迁入 `DESIGN.md` §4.1/§5.2 与 `VARIABLES.md`：仅留 `world.time.clock`、`timeUnits`（360 天年 518400）、实例级 formula 持久化修复、废除后端 `clock` 组装源、前端直读 `world.calendars[]` + 多历法切换 |
 | GAP-012 | `open` | ①/③/⑥ | P1 | 基于坐标的地图系统、背景图层与分级区域/地点 level | [GAP-012-coordinate-map-and-hierarchical-regions.md](GAP-012-coordinate-map-and-hierarchical-regions.md) | 坐标地图编辑 + 背景底图 + 大小区域分级 + 区域/地点 `level` 供 GM 参考 |
 | GAP-013 | `fixed` | ⑥/①/③/⑤ | P0 | 全类型实例级独特 TAG（含角色/容器/数组/字典）与双侧无效 TAG 防护 | [GAP-013-instance-element-tags-and-hygiene.md](GAP-013-instance-element-tags-and-hygiene.md) | 已迁入 `DESIGN.md` §3.5 与 `VARIABLES.md`：全层级隐藏 `tags`/`detags` 槽 + 自顶向下合并剥离 + `.tags`/`.detags` 写通道与清洗 + `vars-tags` `element.children` |

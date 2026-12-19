@@ -555,10 +555,10 @@ describe("buildAgentPresetsPatch 模型分配 patch", () => {
     });
   });
 
-  it("技能（skill）分配随 patch 带出", () => {
+  it("技能（skill）与次级单位（secondary）分配随 patch 带出", () => {
     assert.deepEqual(
-      buildAgentPresetsPatch({ character: "p1", gm: "p2", prose: "p3", skill: "p4" }),
-      { agentPresets: { character: "p1", gm: "p2", prose: "p3", skill: "p4" } },
+      buildAgentPresetsPatch({ character: "p1", secondary: "p5", gm: "p2", prose: "p3", skill: "p4" }),
+      { agentPresets: { character: "p1", secondary: "p5", gm: "p2", prose: "p3", skill: "p4" } },
     );
   });
 

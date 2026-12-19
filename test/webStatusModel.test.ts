@@ -2470,3 +2470,72 @@ describe("status-model：角色 statuses[] 持续状态提取与拟真遮蔽", (
     assert.equal(c2View.statuses[0]?.durationText, "");
   });
 });
+
+describe("status-model：次级单位与集群元数据（SYSTEM_CHAR_KEYS 与 denied 守卫）", () => {
+  it("unit_tier / unit_count / swarm_multiplier 归入系统区且不泄漏进作者变量区", () => {
+    for (const key of ["unit_tier", "unit_count", "swarm_multiplier"]) {
+      assert.equal(SYSTEM_CHAR_KEYS.has(key), true, key);
+    }
+    const world = { time: { clock: shell(480) } };
+    const swarm = baitanCharacter({
+      cid: shell("C2"),
+      name: shell("哥布林小队"),
+      isPlayer: shell(false),
+      unit_tier: shell("secondary"),
+      unit_count: shell(3),
+      swarm_multiplier: shell(2.4),
+    });
+    const omni = buildBaselineStatusView(
+      {
+        runId: "r-swarm-omni",
+        world,
+        characters: { C0: baitanCharacter({ cid: shell("C0"), isPlayer: shell(true) }), C2: swarm },
+        status: { playerCid: "C0", denied: [] },
+      },
+      STATUS_MODE.OMNISCIENT,
+    );
+    const c2Omni = omni.characters.find((c) => c.cid === "C2")!;
+    assert.equal(c2Omni.unitTier, "secondary");
+    assert.equal(c2Omni.unitCount, 3);
+    assert.equal(c2Omni.swarmMultiplier, 2.4);
+    assert.equal(
+      c2Omni.customBlocks.some(
+        (b) =>
+          ["unit_tier", "unit_count", "swarm_multiplier"].includes(b.title) ||
+          (b.kind === "kpi" &&
+            b.items.some((i) => ["unit_tier", "unit_count", "swarm_multiplier"].includes(i.key))),
+      ),
+      false,
+    );
+    const details = new Map(c2Omni.systemDetails.map((d) => [d.key, d]));
+    assert.equal(details.get("unit_tier")?.display, "次级单位");
+    assert.equal(details.get("unit_count")?.display, "3");
+    assert.equal(details.get("swarm_multiplier")?.display, "2.4");
+
+    // 拟真模式下三个字段被 denied 时，卡片视图字段不泄密
+    const realistic = buildBaselineStatusView(
+      {
+        runId: "r-swarm-real",
+        world,
+        characters: { C0: baitanCharacter({ cid: shell("C0"), isPlayer: shell(true) }), C2: swarm },
+        status: {
+          playerCid: "C0",
+          denied: [
+            "characters.C2.unit_tier",
+            "characters.C2.unit_count",
+            "characters.C2.swarm_multiplier",
+          ],
+        },
+      },
+      STATUS_MODE.REALISTIC,
+    );
+    const c2Real = realistic.characters.find((c) => c.cid === "C2")!;
+    assert.equal(c2Real.unitTier, "primary");
+    assert.equal(c2Real.unitCount, null);
+    assert.equal(c2Real.swarmMultiplier, null);
+    const realDetails = new Map(c2Real.systemDetails.map((d) => [d.key, d]));
+    assert.equal(realDetails.get("unit_tier")?.denied, true);
+    assert.equal(realDetails.get("unit_count")?.denied, true);
+    assert.equal(realDetails.get("swarm_multiplier")?.denied, true);
+  });
+});

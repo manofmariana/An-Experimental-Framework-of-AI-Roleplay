@@ -594,6 +594,7 @@ describe("var-decl-model：ability_list 与 union ban", () => {
       valueType: "ability_list",
       formula: undefined,
       required: false,
+      secondary: false,
       routing: [],
     });
 
@@ -1409,6 +1410,7 @@ describe("var-decl-model：map 与 number_list 声明", () => {
       valueType: "number_list",
       formula: undefined,
       required: false,
+      secondary: false,
       routing: [],
     });
     assert.deepEqual(defaultValueFor("number_list"), []);
@@ -1427,6 +1429,7 @@ describe("var-decl-model：map 与 number_list 声明", () => {
       elementChildren,
       keys: null,
       required: false,
+      secondary: false,
       activeWhen: null,
     });
     assert.deepEqual(classifyRawDecl({ map: { type: "resource", keys: ["A", "B"] } }), {
@@ -1435,6 +1438,7 @@ describe("var-decl-model：map 与 number_list 声明", () => {
       elementChildren: undefined,
       keys: ["A", "B"],
       required: false,
+      secondary: false,
       activeWhen: null,
     });
     assert.equal(classifyRawDecl({ map: {} }), null);
@@ -1803,6 +1807,7 @@ describe("var-decl-model：required / 分类容量读投影", () => {
       valueType: "number",
       formula: undefined,
       required: false,
+      secondary: false,
       routing: [],
     });
     assert.equal(classifyRawDecl({ valueType: "string", required: true }).required, true);

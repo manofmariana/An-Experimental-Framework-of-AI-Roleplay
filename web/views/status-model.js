@@ -590,6 +590,9 @@ export const SYSTEM_CHAR_KEYS = new Set([
   "workingset",
   "pending_invitation",
   "statuses",
+  "unit_tier",
+  "unit_count",
+  "swarm_multiplier",
 ]);
 
 /** 标签 / 能力类底层衍生键：收进详卡默认折叠的「系统与标签」区，不占主属性区。 */
@@ -634,6 +637,9 @@ const CARD_DESCRIPTION_KEYS = ["describe", "description", "effects"];
 const SYSTEM_DETAIL_KEYS = [
   { key: "cid", label: "CID", segments: ["cid"] },
   { key: "alive", label: "状态", segments: ["alive"], format: "alive" },
+  { key: "unit_tier", label: "单位层级", segments: ["unit_tier"], format: "unitTier" },
+  { key: "unit_count", label: "单位数量", segments: ["unit_count"] },
+  { key: "swarm_multiplier", label: "集群倍率", segments: ["swarm_multiplier"] },
   { key: "has_tag", label: "持有标签", segments: ["has_tag"], meta: true },
   { key: "attachtags", label: "附加标签", segments: ["attachtags"], meta: true },
   { key: "removetags", label: "移除标签", segments: ["removetags"], meta: true },
@@ -652,6 +658,7 @@ const SYSTEM_DETAIL_KEYS = [
 /** 底层系统区条目专用显示格式（timer 可随模板 timeUnits 覆盖年/月长度）。 */
 const SYSTEM_DETAIL_FORMATTERS = {
   alive: (value) => (value === false ? "已死亡" : value === true ? "存活" : "—"),
+  unitTier: (value) => (value === "secondary" ? "次级单位" : value === "primary" ? "正式角色" : "—"),
   timer: (value, group, timeUnits) => formatTimer(value, group, timeUnits),
   acted: (value) => (value === true ? "已行动" : value === false ? "未行动" : "—"),
   actionUsed: (value) => (value === true ? "已用" : value === false ? "可用" : "—"),
@@ -1927,6 +1934,28 @@ function buildCharacterView(cid, tree, access, builder, templateContext, worldCo
   const aliveField = fieldView(safeTree, ["alive"], base, denied, SYSTEM_DETAIL_FORMATTERS.alive);
   // 拟真模式下 alive 被 denied 时按存活对待，不通过卡片徽标或弱化样式泄露死亡真相；详卡系统区仍按常规 denied 模糊展示
   const alive = aliveField.present && !aliveField.denied ? aliveField.value !== false : true;
+  const unitTierField = fieldView(safeTree, ["unit_tier"], base, denied, SYSTEM_DETAIL_FORMATTERS.unitTier);
+  const unitCountField = fieldView(safeTree, ["unit_count"], base, denied);
+  const swarmMultField = fieldView(safeTree, ["swarm_multiplier"], base, denied);
+  // 拟真模式下严格遵守 denied 守卫：被遮蔽时不通过徽标泄露次级层级、数量或集群倍率
+  const unitTier =
+    unitTierField.present && !unitTierField.denied && unitTierField.value === "secondary"
+      ? "secondary"
+      : "primary";
+  const unitCount =
+    unitCountField.present &&
+    !unitCountField.denied &&
+    typeof unitCountField.value === "number" &&
+    Number.isFinite(unitCountField.value)
+      ? unitCountField.value
+      : null;
+  const swarmMultiplier =
+    swarmMultField.present &&
+    !swarmMultField.denied &&
+    typeof swarmMultField.value === "number" &&
+    Number.isFinite(swarmMultField.value)
+      ? swarmMultField.value
+      : null;
   const title =
     name.present && !name.denied && name.display !== "—" && name.display !== "" ? name.display : cid;
   const avatarChar = [...title][0] ?? "?";
@@ -2007,6 +2036,9 @@ function buildCharacterView(cid, tree, access, builder, templateContext, worldCo
     cid,
     isPlayer: isPlayer.present ? isPlayer.value === true : false,
     alive,
+    unitTier,
+    unitCount,
+    swarmMultiplier,
     title,
     avatarChar,
     gender,

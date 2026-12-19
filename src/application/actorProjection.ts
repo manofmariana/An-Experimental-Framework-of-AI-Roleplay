@@ -118,11 +118,20 @@ export interface ActorWakeView {
   candidates: ActorCandidate[];
 }
 
+/** 动作目标候选（CID + 展示名 + 玩家/存活标志 + 可选次级/群体元数据）。 */
+export interface ActorActionTargetCandidate extends ActorCandidate {
+  isPlayer: boolean;
+  alive: boolean;
+  unitTier?: "primary" | "secondary";
+  unitCount?: number;
+  swarmMultiplier?: number;
+}
+
 /** 动作视图：本步是否已用动作 + 可见动作定义 + 目标候选（全部角色）。 */
 export interface ActorActionsView {
   used: boolean;
   available: ActionDefinition[];
-  targetCandidates: Array<ActorCandidate & { isPlayer: boolean; alive: boolean }>;
+  targetCandidates: ActorActionTargetCandidate[];
   /** 数据条目选择器候选：动作名 → 选择器名 → [{ key, label }]（玩家与 NPC 同源）。 */
   selectorCandidates: Record<string, Record<string, Array<{ key: string; label: string }>>>;
 }
@@ -409,12 +418,25 @@ function actionsViewOf(
       visible !== null ? [...visible.raw] : [],
     targetCandidates: Object.keys(all)
       .sort()
-      .map((other) => ({
-        cid: other,
-        name: all[other]!.name,
-        isPlayer: all[other]!.isPlayer === true,
-        alive: all[other]!.alive !== false,
-      })),
+      .map((other): ActorActionTargetCandidate => {
+        const target = all[other]!;
+        const isSecondary = target.unit_tier === "secondary";
+        return {
+          cid: other,
+          name: target.name,
+          isPlayer: target.isPlayer === true,
+          alive: target.alive !== false,
+          ...(isSecondary ? { unitTier: "secondary" as const } : {}),
+          ...(isSecondary && typeof target.unit_count === "number" && Number.isFinite(target.unit_count)
+            ? { unitCount: target.unit_count }
+            : {}),
+          ...(isSecondary &&
+          typeof target.swarm_multiplier === "number" &&
+          Number.isFinite(target.swarm_multiplier)
+            ? { swarmMultiplier: target.swarm_multiplier }
+            : {}),
+        };
+      }),
     selectorCandidates,
   };
 }

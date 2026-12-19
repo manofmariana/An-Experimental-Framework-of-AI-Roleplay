@@ -1184,3 +1184,24 @@ describe("状态面板：持续状态徽章条渲染", () => {
     assert.equal(npcCard.textContent.includes("隐秘诅咒"), false);
   });
 });
+
+describe("状态面板：次级单位与集群数量微标", () => {
+  it("侧栏角色卡展示次级微标与 ×N 数量微标，悬浮 title 携带集群倍率", () => {
+    const state = makeState({ status: { playerCid: "C1001", denied: [] } });
+    (state.characters as any).C1002.unit_tier = shell("secondary");
+    (state.characters as any).C1002.unit_count = shell(3);
+    (state.characters as any).C1002.swarm_multiplier = shell(2.4);
+
+    const { panel, mounted } = makePanel(state);
+    const cards = findAll(panel.root, "sb-roster-card");
+    assert.equal(findAll(cards[0]!, "sb-secondary-badge").length, 0);
+    assert.equal(findOne(cards[1]!, "sb-secondary-badge").textContent, "次级");
+    const countBadge = findOne(cards[1]!, "sb-unit-count-badge");
+    assert.equal(countBadge.textContent, "×3");
+    assert.equal(countBadge.title, "集群倍率 ×2.4");
+
+    const sheet = openPlayerSheet(panel, mounted, 1);
+    assert.equal(findOne(sheet, "sb-secondary-badge").textContent, "次级");
+    assert.equal(findOne(sheet, "sb-unit-count-badge").textContent, "×3");
+  });
+});

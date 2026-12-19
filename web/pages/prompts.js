@@ -29,13 +29,14 @@ import { createResourceContext, loadSelectedWorldSet, saveSelectedWorldSet } fro
 import { createBadge, createButton, createSelect, createSplitter } from "../ui/index.js";
 import { createPlaceholderEditor } from "../views/placeholder-editor.js";
 
-const OBJECT_LABELS = { character: "角色", skill: "技能", gm: "GM", prose: "正文" };
+const OBJECT_LABELS = { character: "角色", secondary: "次级单位", skill: "技能", gm: "GM", prose: "正文" };
 const FUNCTION_LABELS = {
   decision: "决策",
   upgrade: "升级",
   generate: "生成",
   adjudication: "裁决",
   incident: "突发",
+  create_character: "建角",
   render: "渲染",
 };
 const ROLES = ["system", "user", "assistant"];

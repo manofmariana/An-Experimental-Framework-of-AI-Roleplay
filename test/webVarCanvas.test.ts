@@ -25,6 +25,7 @@ import {
   fullPathOfCanvasNode,
 } from "../web/views/var-canvas-model.js";
 import { copyTextToClipboard, createVarCanvasEditor } from "../web/views/var-canvas-editor.js";
+import { previewSwarmMultiplier } from "../web/views/var-decl-model.js";
 import type { CanvasGraph, CanvasNode, VarCanvasModel } from "../web/views/var-canvas-model.js";
 import type { VarCanvasEditor } from "../web/views/var-canvas-editor.js";
 
@@ -3451,6 +3452,118 @@ describe("变量结构画布：浮层内滚轮回归修复", () => {
     assert.equal(stageWheelPrevented, true);
     assert.ok(model.getViewport().zoom > zoomBefore);
 
+    editor.dispose();
+  });
+});
+
+describe("var-canvas：次级单位子集（secondary）与群体衰减（swarm_scale）", () => {
+  it("保留顶层 swarm_scale、支持查表/公式/关闭编辑及撤销重做，并同步 dirty", () => {
+    const template = {
+      world: { children: { weather: "string" } },
+      character: { children: { attachtags: "tag_object_list", has_tag: "tag_object_list", hp: "number" } },
+      swarm_scale: { kind: "table", values: [1, 1.8, 2.4], overflow: "clamp" },
+    };
+    const model = createVarCanvasModel({ template, varsTags: {}, framework: {} });
+    assert.deepEqual(model.getSwarmScale(), { kind: "table", values: [1, 1.8, 2.4], overflow: "clamp" });
+    assert.equal(model.isDirty(), false);
+
+    // 任意无关编辑不得丢弃 swarm_scale
+    model.addChild("world:", { name: "mood", valueType: "string" });
+    assert.deepEqual((model.getTemplate() as any).swarm_scale, {
+      kind: "table",
+      values: [1, 1.8, 2.4],
+      overflow: "clamp",
+    });
+
+    // 公式模式
+    model.setSwarmScale({ kind: "formula", expr: "1 + (count - 1) * 0.5" });
+    assert.deepEqual(model.getSwarmScale(), { kind: "formula", expr: "1 + (count - 1) * 0.5" });
+
+    // 关闭（删除顶层键）
+    model.setSwarmScale(null);
+    assert.equal(model.getSwarmScale(), null);
+    assert.equal("swarm_scale" in model.getTemplate(), false);
+
+    // 撤销恢复公式模式，再撤销恢复查表模式
+    model.undo();
+    assert.deepEqual(model.getSwarmScale(), { kind: "formula", expr: "1 + (count - 1) * 0.5" });
+    model.undo();
+    assert.deepEqual(model.getSwarmScale(), { kind: "table", values: [1, 1.8, 2.4], overflow: "clamp" });
+
+    // 离散查表预览：clamp 与 linear
+    assert.equal(previewSwarmMultiplier(2, { kind: "table", values: [1, 1.8, 2.4], overflow: "clamp" }), 1.8);
+    assert.equal(previewSwarmMultiplier(5, { kind: "table", values: [1, 1.8, 2.4], overflow: "clamp" }), 2.4);
+    assert.equal(
+      Number(previewSwarmMultiplier(5, { kind: "table", values: [1, 1.8, 2.4], overflow: "linear" }).toFixed(2)),
+      3.6,
+    );
+  });
+
+  it("character 非系统节点可切换 secondary，改型时保留，取消时回落简写", () => {
+    const template = {
+      world: { children: {} },
+      character: {
+        children: {
+          attachtags: "tag_object_list",
+          has_tag: "tag_object_list",
+          hp: "number",
+          bag: { children: { note: "string" } },
+        },
+      },
+    };
+    const model = createVarCanvasModel({ template, varsTags: {}, framework: {} });
+    model.setView("character");
+    const hpNode = model.getGraph().nodeMap.get("character:hp")!;
+    assert.equal(hpNode.canToggleSecondary, true);
+    assert.equal(hpNode.secondary, false);
+
+    model.setNodeSecondary("character:hp", true);
+    assert.equal(model.getGraph().nodeMap.get("character:hp")!.secondary, true);
+    assert.deepEqual((model.getTemplate() as any).character.children.hp, {
+      valueType: "number",
+      secondary: true,
+    });
+
+    // 改型保留 secondary
+    model.changeNodeType("character:hp", { kind: "terminal", valueType: "string" });
+    assert.deepEqual((model.getTemplate() as any).character.children.hp, {
+      valueType: "string",
+      secondary: true,
+    });
+
+    // 取消 secondary 回落简写
+    model.setNodeSecondary("character:hp", false);
+    assert.equal((model.getTemplate() as any).character.children.hp, "string");
+    assert.equal(model.getGraph().nodeMap.get("character:hp")!.secondary, false);
+
+    // world 视图节点不可切换 secondary
+    model.setView("world");
+    model.addChild("world:", { name: "flag", valueType: "boolean" });
+    assert.throws(() => model.setNodeSecondary("world:flag", true), /不支持/);
+  });
+
+  it("编辑器渲染次级徽标与 character 视图专属群体衰减按钮", () => {
+    const template = {
+      world: { children: { weather: "string" } },
+      character: {
+        children: {
+          attachtags: "tag_object_list",
+          has_tag: "tag_object_list",
+          hp: { valueType: "number", secondary: true },
+        },
+      },
+      swarm_scale: { kind: "table", values: [1, 1.8], overflow: "clamp" },
+    };
+    const model = createVarCanvasModel({ template, varsTags: {}, framework: {} });
+    const editor = createVarCanvasEditor({ el: fakeEl, model, tagNames: [] });
+    const swarmBtn = oneByClass(editor.root, "vc-swarm-scale-btn");
+    assert.equal(swarmBtn.hidden, true, "world 视图隐藏群体衰减按钮");
+
+    model.setView("character");
+    assert.equal(swarmBtn.hidden, false, "character 视图显示群体衰减按钮");
+    assert.equal(swarmBtn.classList.contains("is-configured"), true);
+    const badges = allByClass(editor.root, "vc-node-badge--secondary");
+    assert.ok(badges.some((b) => b.textContent === "次级"));
     editor.dispose();
   });
 });

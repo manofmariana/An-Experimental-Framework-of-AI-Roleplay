@@ -37,7 +37,7 @@ export function actionConsumesSlot(actionDef) {
   return actionDef?.consumes_action_slot !== false;
 }
 
-/** 动作目标候选（角色注入投影单一出处；缺省 = 空数组，条目归一化为 {cid, name, isPlayer, alive}）。 */
+/** 动作目标候选（角色注入投影单一出处；缺省 = 空数组，条目归一化并透传次级/群体元数据）。 */
 export function actionTargetChoices(state, actionDef) {
   const list = state?.actorView?.actions?.targetCandidates;
   if (!Array.isArray(list)) return [];
@@ -45,12 +45,22 @@ export function actionTargetChoices(state, actionDef) {
   for (const choice of list) {
     if (choice === null || typeof choice !== "object") continue;
     if (typeof choice.cid !== "string" || choice.cid === "") continue;
-    result.push({
+    const item = {
       cid: choice.cid,
       name: typeof choice.name === "string" && choice.name !== "" ? choice.name : choice.cid,
       isPlayer: choice.isPlayer === true,
       alive: choice.alive !== false,
-    });
+    };
+    if (choice.unitTier === "secondary" || choice.unitTier === "primary") {
+      item.unitTier = choice.unitTier;
+    }
+    if (typeof choice.unitCount === "number" && Number.isFinite(choice.unitCount)) {
+      item.unitCount = choice.unitCount;
+    }
+    if (typeof choice.swarmMultiplier === "number" && Number.isFinite(choice.swarmMultiplier)) {
+      item.swarmMultiplier = choice.swarmMultiplier;
+    }
+    result.push(item);
   }
   if (actionDef === undefined || actionDef === null) return result;
   const mode = actionDef?.target_alive ?? "alive";
