@@ -54,7 +54,13 @@ export const ClientCommandSchema = z.discriminatedUnion("type", [
   /** 编辑当前步原始返回（决策包/裁决包须合法 JSON；正文纯文本） */
   z.object({ type: z.literal("edit_result"), text: z.string(), ...requestIdField, ...runIdField, ...baseRevisionField }).strict(),
   /** 重建会话（资源修改在新会话生效；worldSetId 可选，省略 = 缺省世界设定集）；无 runId（尚无会话） */
-  z.object({ type: z.literal("new_session"), worldSetId: z.string().optional(), ...requestIdField }).strict(),
+  z.object({
+    type: z.literal("new_session"),
+    worldSetId: z.string().optional(),
+    /** 开场白 ID：省略 = 自动选首条（无开场白则空开局）；null = 显式不使用开场白；string = 指定某套开场白 ID */
+    openingId: z.string().nullable().optional(),
+    ...requestIdField,
+  }).strict(),
   /** 读取历史存档继续游玩（runId = 目标存档，是命令参数而非身份字段） */
   z.object({ type: z.literal("load_session"), runId: z.string().min(1), ...requestIdField }).strict(),
   /** 暂停选项（内存态；自动继续 = 全 false；互斥由前端保证，服务端按位生效） */

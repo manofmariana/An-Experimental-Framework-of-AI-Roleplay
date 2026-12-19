@@ -26,7 +26,7 @@ const COMMAND_FIELDS = {
   rollback: ["targetSeq"],
   rollback_and_continue: ["targetSeq"],
   edit_result: ["text"],
-  new_session: ["worldSetId"],
+  new_session: ["worldSetId", "openingId"],
   load_session: ["runId"],
   pause_options: ["options"],
   stop: ["activationId"],

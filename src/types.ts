@@ -10,6 +10,7 @@ export const EventKindSchema = z.enum([
   "speech", // 台词/对话
   "world", // 世界反应/环境变化
   "random", // 预留：突发事件（引信制）
+  "opening", // 开场白预设事件
 ]);
 export type EventKind = z.infer<typeof EventKindSchema>;
 
@@ -658,3 +659,69 @@ export function sortLoreEntries(entries: readonly LoreEntry[]): LoreEntry[] {
 
 export const DIRECTIVE_MODES = ["god", "writing"] as const;
 export type DirectiveMode = (typeof DIRECTIVE_MODES)[number];
+
+// ---------------------------------------------------------------------------
+// 开场白（世界包可选 openings.json：多套开局叙事与配套初始事件）
+// ---------------------------------------------------------------------------
+
+export const OpeningEventSchema = z
+  .object({
+    content: z.string().min(1),
+    /** 内容侧 TAG 挂载（等级 1..19，省略默认空数组即广播全员可见） */
+    tags: z.array(z.object({ name: z.string().min(1), level: z.number().int().min(1).max(19) }).strict()).optional(),
+  })
+  .strict();
+
+export const OpeningGreetingSchema = z
+  .object({
+    id: z.string().min(1),
+    title: z.string().min(1),
+    summary: z.string().optional(),
+    prose: z.string().min(1),
+    events: z.array(OpeningEventSchema).optional(),
+  })
+  .strict();
+
+export const OpeningsFileSchema = z.array(OpeningGreetingSchema);
+export type OpeningEvent = z.infer<typeof OpeningEventSchema>;
+export type OpeningGreeting = z.infer<typeof OpeningGreetingSchema>;
+
+/**
+ * 校验开场白数组（写盘与读盘共用）：
+ * - 严格符合 OpeningsFileSchema（未知字段/越界 TAG 等级直接拒绝）；
+ * - 每条 id trim 后非空且互不重复；
+ * - title、prose 与事件 content trim 后非空。
+ */
+export function validateOpeningsPayload(raw: unknown): OpeningGreeting[] {
+  const items = OpeningsFileSchema.parse(raw);
+  const seen = new Set<string>();
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    const id = item.id.trim();
+    if (id === "") {
+      throw new Error(`开场白 #${i + 1} 的 id 不能为空白`);
+    }
+    if (seen.has(id)) {
+      throw new Error(`开场白 id 重复: ${id}`);
+    }
+    seen.add(id);
+    if (item.title.trim() === "") {
+      throw new Error(`开场白 ${id} 的标题不能为空白`);
+    }
+    if (item.prose.trim() === "") {
+      throw new Error(`开场白 ${id} 的正文不能为空白`);
+    }
+    for (let j = 0; j < (item.events?.length ?? 0); j += 1) {
+      const ev = item.events![j]!;
+      if (ev.content.trim() === "") {
+        throw new Error(`开场白 ${id} 的初始事件 #${j + 1} 内容不能为空白`);
+      }
+      for (const tag of ev.tags ?? []) {
+        if (tag.name.trim() === "") {
+          throw new Error(`开场白 ${id} 的初始事件 #${j + 1} 存在空白 TAG 名称`);
+        }
+      }
+    }
+  }
+  return items;
+}

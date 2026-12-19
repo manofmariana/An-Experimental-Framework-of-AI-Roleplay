@@ -57,6 +57,7 @@ import {
   readAbilitiesFile,
   readEffectsFile,
   readLorebooks,
+  readOpeningsFile,
   readTriggersFile,
   readWorldInstanceFile,
 } from "../resources/worldRepository.js";
@@ -84,6 +85,7 @@ import { consumeExp, settleLevelChange } from "../vars/progression.js";
 import { getByPath } from "../truth/varChanges.js";
 import { GameSession } from "./gameSession.js";
 import { loadConfigState, type ConfigServiceDeps } from "./configService.js";
+import type { OpeningGreeting } from "../types.js";
 
 function readText(file: string): string {
   return fs.readFileSync(file, "utf8").trim();
@@ -290,6 +292,8 @@ export interface SessionOptions {  /** 单骰端口（默认 defaultDice；先�
   proseWindowTurns?: number;
   /** GM 硬保险间隔（行动周期数）；缺省 = DEFAULT_GM_INTERVAL_CYCLES（生产路径由 settings 传入）。 */
   gmIntervalCycles?: number;
+  /** 开场白 ID：省略 = 自动选首条；null = 显式跳过；string = 必须命中世界包 openings.json，找不到拒装。 */
+  openingId?: string | null | undefined;
 }
 
 /**
@@ -345,6 +349,23 @@ export function createGameSession(
     : [];
 
   const repo = new GenerationRepository(dir);
+  // 新档先解析开场白（指定不存在的 openingId 在写盘前直接拒装）
+  let selectedOpening: OpeningGreeting | null = null;
+  if (!repo.exists()) {
+    const openingId = options?.openingId;
+    const openings = readOpeningsFile(worldDir);
+    if (openingId === null) {
+      selectedOpening = null;
+    } else if (openingId === undefined) {
+      selectedOpening = openings[0] ?? null;
+    } else {
+      const found = openings.find((item) => item.id === openingId);
+      if (!found) {
+        throw new Error(`开场白不存在: ${openingId}`);
+      }
+      selectedOpening = found;
+    }
+  }
   // 开局时钟 = world 变量树 world.time.clock（世界先于角色构造；新档支持非 0 开局分钟数）
   let startMinutes = DEFAULT_WORLD_CLOCK;
   // 变量体系三文件（tags/vars-template/vars-tags）：装配时读取（缺文件即拒装）；
@@ -429,6 +450,31 @@ export function createGameSession(
     );
     loreStore = LoreStore.initFrom(worldLoreBooks);
     archive = new ArchiveStore();
+    if (selectedOpening !== null) {
+      archive.append({
+        seq: 0,
+        kind: "opening",
+        result: {
+          id: selectedOpening.id,
+          title: selectedOpening.title,
+          ...(selectedOpening.summary !== undefined ? { summary: selectedOpening.summary } : {}),
+          prose: selectedOpening.prose,
+        },
+      });
+      for (let idx = 0; idx < (selectedOpening.events?.length ?? 0); idx += 1) {
+        const ev = selectedOpening.events![idx]!;
+        events.append({
+          id: { value: `evt_${idx + 1}`, tags: [] },
+          t: { value: startMinutes, tags: [] },
+          seq: { value: 0, tags: [] },
+          kind: { value: "opening", tags: [] },
+          content: {
+            value: ev.content,
+            tags: ev.tags ? ev.tags.map((tag) => ({ name: tag.name, level: tag.level })) : [],
+          },
+        });
+      }
+    }
     // 新档：世界包矩阵全量模板 + 占位符目录（缺文件/校验失败即拒装）拷入档内副本，随 init 提交落 Generation 1
     validatePlaceholders(packPlaceholders, { template: parsedSys.template });
     promptsStore = PromptsStore.initFrom(packTemplates, packPlaceholders);
@@ -519,8 +565,8 @@ export function resumeGameSession(
 
 /** Coordinator 的会话装配端口：configs 读取与存档存在性校验由实现负责。 */
 export interface SessionFactory {
-  /** 新会话（worldSetId 省略 = 缺省世界设定集）。 */
-  create(runId: string, worldSetId: string | undefined, display?: Display): GameSession;
+  /** 新会话（worldSetId 省略 = 缺省世界设定集；openingId 省略 = 首条开场白，null = 无开场白）。 */
+  create(runId: string, worldSetId: string | undefined, display?: Display, openingId?: string | null): GameSession;
   /** 续档（存档不存在/缺 API key 抛错；runId 先过 safeSegment 防目录穿越）。 */
   resume(runId: string, display?: Display): GameSession;
 }
@@ -552,9 +598,11 @@ function sessionOptionsFromSettings(settings: UserSettings): SessionOptions {
 
 /** 生产装配：configService 配置状态读取 + save/ 存档存在性校验 + createGameSession/resumeGameSession。 */
 export const productionSessionFactory: SessionFactory = {
-  create(runId, worldSetId, display) {
+  create(runId, worldSetId, display, openingId) {
     const { configs, settings } = requireConfigState();
-    return createGameSession(configs, runId, display, worldSetId, sessionOptionsFromSettings(settings));
+    const opts = sessionOptionsFromSettings(settings);
+    if (openingId !== undefined) opts.openingId = openingId;
+    return createGameSession(configs, runId, display, worldSetId, opts);
   },
   resume(runId, display) {
     const id = safeSegment(runId); // 路径安全：防目录穿越

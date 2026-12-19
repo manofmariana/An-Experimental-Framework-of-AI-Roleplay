@@ -31,6 +31,7 @@ import {
   readIncidentFile,
   readLorebook,
   readLorebooks,
+  readOpeningsFile,
   readProgressionFile,
   readWorldInstanceFile,
   readWorldVarsFile,
@@ -38,10 +39,12 @@ import {
   renameLorebook,
   resolveWorldDir,
   validateLorebookPayload,
+  validateOpeningsPayload,
   writeAbilitiesFile,
   writeEffectsFile,
   writeIncidentFile,
   writeLorebook,
+  writeOpeningsFile,
   writeProgressionFile,
   writeTriggersFile,
   writeWorldFile,
@@ -434,6 +437,31 @@ export function worldRoutes(deps: ApiDeps): Route[] {
   const worldDirOfSet = (setId: string): string =>
     resolveWorldDir(deps.dirs.assetsDir, setId, DEFAULT_WORLD_SET);
   return [
+    {
+      method: "GET",
+      pattern: "/api/worlds/:setId/openings",
+      handler: ({ params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        return { openings: readOpeningsFile(worldDir) };
+      },
+    },
+    {
+      method: "PUT",
+      pattern: "/api/worlds/:setId/openings",
+      handler: async ({ req, params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const body = parseJsonBody(await readBody(req));
+        const rawOpenings = Array.isArray(body)
+          ? body
+          : typeof body === "object" && body !== null && "openings" in body
+            ? (body as { openings: unknown }).openings
+            : body;
+        const validated = validate(() => validateOpeningsPayload(rawOpenings));
+        const openings = writeOpeningsFile(worldDir, validated);
+        deps.coordinator.markStale();
+        return { ok: true, openings, note: "已保存，修改在新会话生效" };
+      },
+    },
     {
       method: "GET",
       pattern: "/api/worlds/:setId/triggers",

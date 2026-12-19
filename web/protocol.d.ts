@@ -15,7 +15,7 @@ export type ClientCommandPayload =
   | { type: "rollback"; targetSeq: number }
   | { type: "rollback_and_continue"; targetSeq: number }
   | { type: "edit_result"; text: string }
-  | { type: "new_session"; worldSetId?: string }
+  | { type: "new_session"; worldSetId?: string; openingId?: string | null }
   | { type: "load_session"; runId: string }
   | { type: "pause_options"; options: PauseOptionsPayload }
   | { type: "stop" }

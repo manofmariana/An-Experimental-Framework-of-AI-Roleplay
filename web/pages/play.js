@@ -60,6 +60,10 @@ import { createOverflowPanel } from "../views/overflow-panel.js";
 import { openStateEditor } from "../views/state-editor.js";
 import { openUpgradePanel } from "../views/upgrade-panel.js";
 import { createUiToastStack, dispatchUiEvents } from "../views/play-ui-events.js";
+import { openingPreviewText } from "../views/openings-model.js";
+
+/** 下拉框里「显式不使用开场白」的哨兵值（映射为 openingId: null）。 */
+const NONE_OPENING_VALUE = "__none__";
 
 // ---------------------------------------------------------------------------
 // 装配：store ← transport → protocol；transport 独占 socket，protocol 路由下行。
@@ -339,6 +343,60 @@ function openNewSessionModal() {
   const extSlot = el("div", "ns-ext-slot");
   extSlot.appendChild(el("div", "ns-ext-hint", "开局配置扩展位（后续将支持开局加点与初始设定）"));
 
+  const openingSection = el("div", "ns-section ns-opening-section");
+  openingSection.hidden = true;
+  const openingSelect = el("select", "of-input ns-opening-select");
+  openingSelect.setAttribute("aria-label", "选择开场白");
+  const openingPreview = el("div", "ns-opening-preview");
+  openingPreview.hidden = true;
+  openingSection.append(el("div", "ns-section-head", "选择开场白"), openingSelect, openingPreview);
+
+  let loadedOpenings = [];
+  let openingLoadSeq = 0;
+
+  function syncOpeningPreview() {
+    const chosen = openingSelect.value;
+    if (!chosen || chosen === NONE_OPENING_VALUE) {
+      openingPreview.textContent = "将以空白开局创建新会话，不写入开场白正文与初始事件。";
+      openingPreview.hidden = chosen !== NONE_OPENING_VALUE;
+      return;
+    }
+    const match = loadedOpenings.find((item) => item?.id === chosen);
+    const text = openingPreviewText(match);
+    openingPreview.textContent = text;
+    openingPreview.hidden = text === "";
+  }
+
+  async function loadOpeningsFor(setId) {
+    const seq = ++openingLoadSeq;
+    loadedOpenings = [];
+    openingSection.hidden = true;
+    openingPreview.hidden = true;
+    openingSelect.textContent = "";
+    if (!setId) return;
+    try {
+      const resp = await api(`/api/worlds/${encodeURIComponent(setId)}/openings`);
+      if (closed || seq !== openingLoadSeq) return;
+      const list = Array.isArray(resp?.openings) ? resp.openings : [];
+      if (list.length === 0) return;
+      loadedOpenings = list;
+      for (const item of list) {
+        const opt = el("option", null, item.title || item.id);
+        opt.value = item.id;
+        openingSelect.appendChild(opt);
+      }
+      const noneOpt = el("option", null, "不使用开场白");
+      noneOpt.value = NONE_OPENING_VALUE;
+      openingSelect.appendChild(noneOpt);
+      openingSelect.value = list[0].id;
+      openingSection.hidden = false;
+      syncOpeningPreview();
+    } catch {
+      // 拉取失败不阻断建会（按无开场白静默收起选择区）
+    }
+  }
+  openingSelect.onchange = () => syncOpeningPreview();
+
   const worldSection = el("div", "ns-section");
   worldSection.appendChild(el("div", "ns-section-head", "选择世界包"));
   worldSection.appendChild(grid);
@@ -349,6 +407,7 @@ function openNewSessionModal() {
   function selectWorld(setId) {
     selectedSet = setId;
     for (const [id, card] of cards) card.classList.toggle("is-selected", id === setId);
+    void loadOpeningsFor(setId);
   }
 
   /** 渲染世界包卡片网格；无可用包时禁用确认钮并引导前往世界页。 */
@@ -385,7 +444,7 @@ function openNewSessionModal() {
     el,
     title: "开启新故事",
     size: "md",
-    body: [worldSection, field, extSlot],
+    body: [worldSection, openingSection, field, extSlot],
     footer: [cancelBtn, confirmBtn],
     onClose: () => {
       if (typeof tracked === "function") tracked();
@@ -423,7 +482,11 @@ function openNewSessionModal() {
     confirmBtn.disabled = true; // 防连点
     let result = null;
     try {
-      result = await sendCmd("new_session", { worldSetId: selectedSet || undefined });
+      const payload = { worldSetId: selectedSet || undefined };
+      if (loadedOpenings.length > 0) {
+        payload.openingId = openingSelect.value === NONE_OPENING_VALUE ? null : openingSelect.value;
+      }
+      result = await sendCmd("new_session", payload);
     } catch {
       // sendCmd 已写错误行：保持弹窗可重试
       pending = false;

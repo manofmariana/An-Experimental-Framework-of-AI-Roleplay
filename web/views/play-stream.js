@@ -1018,8 +1018,29 @@ export function createPlayStream({
       scrollToBottom();
       return;
     }
-    appendLine("line-info", `── 历史（${turns.length} 轮）──`);
+    const roundCount = turns.filter((t) => !t.opening).length;
+    if (roundCount > 0) {
+      appendLine("line-info", `── 历史（${roundCount} 轮）──`);
+    } else {
+      appendLine("line-info", "── 开场白 ──");
+    }
     for (const t of turns) {
+      // 开场白：专属不可变叙事卡片（无回滚/重 roll/删除菜单，不并入正式轮次）
+      if (t.opening) {
+        const card = el("div", "opening-card");
+        const head = el("div", "opening-card-head");
+        head.appendChild(el("span", "opening-card-badge", "开场白"));
+        head.appendChild(el("span", "opening-card-title", t.opening.title || "开场白"));
+        card.appendChild(head);
+        if (typeof t.opening.summary === "string" && t.opening.summary.trim() !== "") {
+          card.appendChild(el("div", "opening-card-summary", t.opening.summary));
+        }
+        const proseEl = el("div", "opening-card-prose");
+        proseEl.textContent = renderRefs(t.opening.prose ?? "");
+        card.appendChild(proseEl);
+        streamEl.appendChild(card);
+        continue;
+      }
       // 卡片按 seq 归位（玩家卡可能处于一轮中间：无判定轮跨周期时角色先行、玩家后动）
       const items = [];
       if (t.playerInput) {

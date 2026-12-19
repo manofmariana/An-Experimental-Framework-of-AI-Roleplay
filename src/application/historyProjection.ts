@@ -40,9 +40,18 @@ export interface HistoryIncident {
   raw?: string;
 }
 
+export interface HistoryOpening {
+  id: string;
+  title: string;
+  summary?: string;
+  prose: string;
+}
+
 export interface HistoryTurn {
   /** 本轮首步 seq */
   turn: number;
+  /** 开场白（独立 seq=0 turn，不与第 1 轮玩家/NPC 步合并） */
+  opening?: HistoryOpening;
   /** 本轮玩家输入（NPC 独立轮无此字段） */
   playerInput?: string;
   /** 玩家步结算的动作摘要（决策包 action 标记；玩家卡显示，无动作省略） */
@@ -107,7 +116,18 @@ export function buildHistory(
   };
   let cur: HistoryTurn | null = null;
   for (const step of steps) {
-    if (step.kind === "player") {
+    if (step.kind === "opening") {
+      const opening = step.result as HistoryOpening;
+      const t = openTurn(step.seq);
+      t.opening = {
+        id: opening.id,
+        title: opening.title,
+        ...(opening.summary !== undefined ? { summary: opening.summary } : {}),
+        prose: opening.prose,
+      };
+      t.prose = opening.prose;
+      cur = null; // 后续正式业务步必须开启第 1 轮，不得并入 opening turn
+    } else if (step.kind === "player") {
       // gm 步闭合一轮：其后的 actor 步开启新一轮；
       // 一轮内多个玩家步（无判定轮跨周期）各自成组——玩家输入不被覆盖吞并
       if (cur === null || cur.seqs.gm !== undefined || cur.playerInput !== undefined) cur = openTurn(step.seq);
@@ -186,18 +206,24 @@ export interface ArchivedProseResult {
   scenes: Record<string, number>;
 }
 
+function proseTextOfEntry(entry: ArchiveEntry): string {
+  if (entry.kind === "opening") return (entry.result as HistoryOpening).prose;
+  return (entry.result as ArchivedProseResult).prose;
+}
+
 /** 最近 n 轮已发布正文（原文块，无包装；仅供正文 agent 的全量连续文风输入）。 */
 export function proseWindow(archive: ArchiveEntry[], n: number): string[] {
   if (n <= 0) return [];
   return archive
-    .filter((e) => e.kind === "prose")
+    .filter((e) => e.kind === "prose" || e.kind === "opening")
     .slice(-n)
-    .map((e) => (e.result as ArchivedProseResult).prose);
+    .map(proseTextOfEntry);
 }
 
 /**
  * 角色正文滑窗：只取该 cid 亲身参与、且其当时所在组（连续场景 = 同一组编号存续期间）
  * 与当前值一致的最近 n 块。存档不做旧格式兼容；participants/scenes 是连续场景过滤的必要归档契约。
+ * opening 开场白对全员可见，作为开局场景与文风锚点纳入滑窗。
  */
 export function proseWindowFor(
   archive: ArchiveEntry[],
@@ -208,12 +234,13 @@ export function proseWindowFor(
   if (n <= 0) return [];
   return archive
     .filter((e) => {
+      if (e.kind === "opening") return true;
       if (e.kind !== "prose") return false;
       const result = e.result as ArchivedProseResult;
       return result.participants.includes(cid) && result.scenes[cid] === currentGroup;
     })
     .slice(-n)
-    .map((e) => (e.result as ArchivedProseResult).prose);
+    .map(proseTextOfEntry);
 }
 
 /** GM 正文滑窗：仅取本轮行动者仍处于同一连续场景的正文，禁止跨组注入。 */
@@ -226,6 +253,7 @@ export function proseWindowForRound(
   const cids = Object.keys(scenes);
   return archive
     .filter((e) => {
+      if (e.kind === "opening") return true;
       if (e.kind !== "prose") return false;
       const result = e.result as ArchivedProseResult;
       return cids.some(
@@ -233,7 +261,7 @@ export function proseWindowForRound(
       );
     })
     .slice(-n)
-    .map((e) => (e.result as ArchivedProseResult).prose);
+    .map(proseTextOfEntry);
 }
 
 /** 上一轮已发布正文（无则空串 → prose 模板模块丢弃）。 */

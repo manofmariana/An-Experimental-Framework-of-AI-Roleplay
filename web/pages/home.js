@@ -24,6 +24,10 @@ import {
   createModal,
   createSelect,
 } from "../ui/index.js";
+import { openingPreviewText } from "../views/openings-model.js";
+
+/** 下拉框里「显式不使用开场白」的哨兵值（映射为 openingId: null）。 */
+const NONE_OPENING_VALUE = "__none__";
 
 /** 四个功能模块的展示口径（顺序即模型分配概览卡顺序）。 */
 export const HOME_AGENTS = Object.freeze([
@@ -149,6 +153,7 @@ function defaultMountModal(node) {
  */
 export function openNewSessionModal({
   el,
+  api,
   sendCommand,
   navigate,
   mountModal,
@@ -185,6 +190,70 @@ export function openNewSessionModal({
   });
   body.append(el("label", "home-field-label", "世界包"), select);
 
+  const openingSection = el("div", "ns-opening-section");
+  openingSection.hidden = true;
+  const openingSelect = createSelect({
+    el,
+    options: [],
+    value: "",
+    ariaLabel: "选择开场白",
+  });
+  const openingPreview = el("div", "ns-opening-preview");
+  openingPreview.hidden = true;
+  openingSection.append(el("label", "home-field-label", "开场白"), openingSelect, openingPreview);
+  body.appendChild(openingSection);
+
+  let loadedOpenings = [];
+  let openingLoadSeq = 0;
+  let modalClosed = false;
+
+  function syncOpeningPreview() {
+    const chosen = openingSelect.value;
+    if (!chosen || chosen === NONE_OPENING_VALUE) {
+      openingPreview.textContent = "将以空白开局创建新会话，不写入开场白正文与初始事件。";
+      openingPreview.hidden = chosen !== NONE_OPENING_VALUE;
+      return;
+    }
+    const match = loadedOpenings.find((item) => item?.id === chosen);
+    const text = openingPreviewText(match);
+    openingPreview.textContent = text;
+    openingPreview.hidden = text === "";
+  }
+
+  async function loadOpeningsFor(setId) {
+    const seq = ++openingLoadSeq;
+    loadedOpenings = [];
+    openingSection.hidden = true;
+    openingPreview.hidden = true;
+    openingSelect.textContent = "";
+    if (typeof api !== "function" || !setId) return;
+    try {
+      const resp = await api(`/api/worlds/${encodeURIComponent(setId)}/openings`);
+      if (modalClosed || seq !== openingLoadSeq) return;
+      const list = Array.isArray(resp?.openings) ? resp.openings : [];
+      if (list.length === 0) return;
+      loadedOpenings = list;
+      for (const item of list) {
+        const opt = el("option", null, item.title || item.id);
+        opt.value = item.id;
+        openingSelect.appendChild(opt);
+      }
+      const noneOpt = el("option", null, "不使用开场白");
+      noneOpt.value = NONE_OPENING_VALUE;
+      openingSelect.appendChild(noneOpt);
+      openingSelect.value = list[0].id;
+      openingSection.hidden = false;
+      syncOpeningPreview();
+    } catch {
+      // 拉取失败不阻断建会（按无开场白静默收起选择区）
+    }
+  }
+
+  openingSelect.onchange = () => syncOpeningPreview();
+  select.onchange = () => {
+    void loadOpeningsFor(select.value);
+  };
+
   const errorLine = el("div", "line-error home-new-session-error");
   errorLine.hidden = true;
   body.appendChild(errorLine);
@@ -214,6 +283,9 @@ export function openNewSessionModal({
     size: "sm",
     doc,
     triggerEl,
+    onClose: () => {
+      modalClosed = true;
+    },
   });
   (typeof mountModal === "function" ? mountModal : defaultMountModal)(modal.overlay);
 
@@ -223,7 +295,11 @@ export function openNewSessionModal({
     errorLine.hidden = true;
     createButtonEl.disabled = true;
     try {
-      await sendCommand?.("new_session", { worldSetId: select.value });
+      const payload = { worldSetId: select.value };
+      if (loadedOpenings.length > 0) {
+        payload.openingId = openingSelect.value === NONE_OPENING_VALUE ? null : openingSelect.value;
+      }
+      await sendCommand?.("new_session", payload);
       modal.close();
       if (typeof onCreated === "function") onCreated();
       await navigate?.("play");
@@ -236,7 +312,10 @@ export function openNewSessionModal({
     }
   }
 
-  if (sets.length > 0) select.focus?.();
+  if (sets.length > 0) {
+    select.focus?.();
+    void loadOpeningsFor(select.value);
+  }
   return modal;
 }
 
@@ -289,6 +368,7 @@ export async function renderHome(root, deps = {}) {
   function openNew(options = {}) {
     openNewSessionModal({
       el,
+      api,
       sendCommand: sendSessionCommand,
       navigate,
       mountModal,

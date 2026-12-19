@@ -284,3 +284,68 @@ describe("participantTags（lore 触发制输入）", () => {
     );
   });
 });
+
+describe("opening（开场白独立 turn 与正文滑窗衔接）", () => {
+  const openingEntry = step(0, "opening", {
+    id: "harbor-rain",
+    title: "雨夜入港",
+    summary: "海雾漫过石砌码头。",
+    prose: "暴雨砸在白滩镇的栈桥上，油灯在雾里摇晃。",
+  });
+
+  it("buildHistory：seq=0 opening 独立成 turn=0，不吞并后续玩家/NPC 步", () => {
+    const archive = [openingEntry, ...round(1, "第一轮正文")];
+    const h = buildHistory([], archive, null);
+    assert.equal(h.mode, "full");
+    if (h.mode !== "full") return;
+    assert.equal(h.turns.length, 2);
+    assert.equal(h.turns[0]!.turn, 0);
+    assert.deepEqual(h.turns[0]!.opening, {
+      id: "harbor-rain",
+      title: "雨夜入港",
+      summary: "海雾漫过石砌码头。",
+      prose: "暴雨砸在白滩镇的栈桥上，油灯在雾里摇晃。",
+    });
+    assert.equal(h.turns[0]!.prose, "暴雨砸在白滩镇的栈桥上，油灯在雾里摇晃。");
+    assert.deepEqual(h.turns[0]!.characters, []);
+    assert.deepEqual(h.turns[0]!.seqs, {});
+
+    assert.equal(h.turns[1]!.turn, 1);
+    assert.equal(h.turns[1]!.opening, undefined);
+    assert.equal(h.turns[1]!.playerInput, "输入1");
+    assert.equal(h.turns[1]!.prose, "第一轮正文");
+  });
+
+  it("buildHistory：仅含开场白（尚未行动）也输出 full 模式单条 opening turn", () => {
+    const h = buildHistory([], [openingEntry], null);
+    assert.equal(h.mode, "full");
+    if (h.mode !== "full") return;
+    assert.equal(h.turns.length, 1);
+    assert.equal(h.turns[0]!.turn, 0);
+    assert.equal(h.turns[0]!.opening?.title, "雨夜入港");
+  });
+
+  it("buildHistory：opening 后紧跟 NPC 步仍独立开启 turn=1", () => {
+    const archive = [openingEntry, step(1, "character:C1001", { raw: "…", decision })];
+    const h = buildHistory([], archive, null);
+    assert.equal(h.mode, "full");
+    if (h.mode !== "full") return;
+    assert.equal(h.turns.length, 2);
+    assert.equal(h.turns[0]!.turn, 0);
+    assert.equal(h.turns[1]!.turn, 1);
+    assert.equal(h.turns[1]!.characters[0]!.cid, "C1001");
+  });
+
+  it("proseWindow / proseWindowFor / proseWindowForRound / lastProse 均纳入开场正文", () => {
+    const onlyOpening = [openingEntry];
+    assert.deepEqual(proseWindow(onlyOpening, 5), ["暴雨砸在白滩镇的栈桥上，油灯在雾里摇晃。"]);
+    assert.deepEqual(proseWindowFor(onlyOpening, "C1001", 3, 5), ["暴雨砸在白滩镇的栈桥上，油灯在雾里摇晃。"]);
+    assert.deepEqual(proseWindowForRound(onlyOpening, { C0: 1 }, 5), ["暴雨砸在白滩镇的栈桥上，油灯在雾里摇晃。"]);
+    assert.equal(lastProse(onlyOpening), "暴雨砸在白滩镇的栈桥上，油灯在雾里摇晃。");
+
+    const withProse = [openingEntry, ...round(1, "正文一")];
+    assert.deepEqual(proseWindow(withProse, 5), ["暴雨砸在白滩镇的栈桥上，油灯在雾里摇晃。", "正文一"]);
+    assert.deepEqual(proseWindow(withProse, 1), ["正文一"]);
+    assert.equal(lastProse(withProse), "正文一");
+  });
+});
