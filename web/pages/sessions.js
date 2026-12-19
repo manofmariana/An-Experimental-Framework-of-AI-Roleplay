@@ -762,6 +762,7 @@ export async function renderSessions(root, deps = {}) {
   function openNew(setId) {
     openNewSessionModal({
       el,
+      api,
       sendCommand: sendSessionCommand,
       navigate,
       mountModal,

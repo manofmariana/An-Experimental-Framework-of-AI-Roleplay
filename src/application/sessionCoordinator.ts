@@ -73,7 +73,7 @@ export type SessionCommand =
   | { type: "upgrade_choose"; seq: number; round: number; rounds: unknown; baseRevision?: number }
   | { type: "upgrade_apply"; seq: number; dialogue: unknown; baseRevision?: number }
   | { type: "direct_edit"; payload: DirectEditPayload; baseRevision?: number }
-  | { type: "new_session"; worldSetId?: string | undefined }
+  | { type: "new_session"; worldSetId?: string | undefined; openingId?: string | null | undefined }
   | { type: "load_session"; runId: string }
   | { type: "pause_options"; options: PauseOptions };
 
@@ -447,7 +447,7 @@ export class SessionCoordinator {
       case "new_session":
         this.disposeCurrentIfBusy();
         return this.enqueue(() => {
-          const runId = this.reset(cmd.worldSetId);
+          const runId = this.reset(cmd.worldSetId, cmd.openingId);
           return runId as R;
         });
       case "load_session":
@@ -519,9 +519,12 @@ export class SessionCoordinator {
   }
 
   /** 显式重建会话（new_session 命令；worldSetId 省略 = 缺省设定集）。返回新 runId。 */
-  private reset(worldSetId: string | undefined): string {
+  private reset(worldSetId: string | undefined, openingId?: string | null): string {
     const runId = this.ids.newRunId();
-    const session = this.factory.create(runId, worldSetId, this.displayFactory(runId));
+    const session =
+      openingId !== undefined
+        ? this.factory.create(runId, worldSetId, this.displayFactory(runId), openingId)
+        : this.factory.create(runId, worldSetId, this.displayFactory(runId));
     this.session = session;
     this.wireSession(session);
     this.epoch += 1; // 原子替换 active session 后递增代际

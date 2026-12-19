@@ -1,6 +1,6 @@
 # GAP-004｜缺乏开场白（开局叙事与多开场）机制
 
-- **状态**：`open`
+- **状态**：`fixed`
 - **类型**：GAP（① 数据契约缺失 / ③ 作者工具 / ⑥ 机制语义）
 - **严重度**：P1
 - **发现阶段**：阶段 1（模拟）
@@ -33,5 +33,9 @@
 
 ## 改动方案与迁移记录（状态变为 fixed 时填写）
 - **改动摘要**：
-- **已迁移至 DESIGN.md**：
-- **关联提交**：
+  1. 数据契约与仓储：`src/types.ts` 扩展 `EventKindSchema` 支持 `"opening"`，新增 `OpeningEventSchema`/`OpeningGreetingSchema`/`OpeningsFileSchema` 与 `validateOpeningsPayload`（唯一非空白 `id`、非空标题/正文/事件内容、TAG 等级 1–19）；`src/resources/worldRepository.ts` 新增 `OPENINGS_FILE = "openings.json"`、`readOpeningsFile`、`writeOpeningsFile`。
+  2. 会话落账与滑窗衔接：`src/truth/validation/saveSet.ts` 放行合法 `seq: 0, kind: "opening"` 归档与事件；`src/application/sessionFactory.ts` 支持 `openingId?: string | null`（省略选首套、`null` 跳过、指定 ID 不存在则拒装），Generation 1 提交前确定性写入 `ArchiveStore`（`seq: 0, kind: "opening"`）与 `EventsStore`（`evt_1..evt_n`、`seq: 0, kind: "opening"`）；`src/application/historyProjection.ts` 将开场白投射为独立 `turn: 0` 并纳入 `proseWindow`/`proseWindowFor`/`proseWindowForRound`/`lastProse`；`src/contracts/protocol.ts`、`src/application/sessionCoordinator.ts`、`src/server/ws-controller.ts` 与 `web/protocol.js`/`.d.ts` 全链路透传 `openingId`；`src/server/http/routes/worlds.ts` 新增 `GET/PUT /api/worlds/:setId/openings`（400 零落盘，成功 `markStale()`）。
+  3. WebUI 全链路：新增 `web/views/openings-model.js`（+`.d.ts`）与 `web/views/openings-editor.js`（零 `innerHTML`），在 `web/pages/world.js` 新增「开场白」子工作区并纳入统一脏态守卫；在 `web/pages/home.js`、`web/pages/sessions.js`、`web/pages/play.js` 新建会话弹窗接入异步拉取开场白下拉（默认首套 + 「不使用开场白」）与预览；在 `web/views/play-stream.js` 对 `turn.opening` 渲染专属不可变 `.opening-card`（无回滚/重 roll/删除菜单）；`web/style.css` 新增全部 `--of-*` 令牌样式。
+  4. 测试：扩充 `test/history.test.ts`，新增 `test/openingsModel.test.ts`（unit）与 `test/openingsFlow.test.ts`（integration），并登记 `scripts/test-suites.json`。
+- **已迁移至 DESIGN.md**：§5.3（`openings.json`、Generation 1 确定性落账、滑窗衔接、回滚保留与 HTTP 端点）与 §10.4（世界页「开场白」子工作区、新建会话弹窗选开场与游玩页 `.opening-card` 渲染）。
+- **关联提交**：特性分支 `feat/opening-greetings`（PR #18）。

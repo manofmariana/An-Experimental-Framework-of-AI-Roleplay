@@ -182,7 +182,11 @@ export class WsController {
         this.sendResult(ws, cmd);
         return;
       case "new_session":
-        await coordinator.execute({ type: "new_session", worldSetId: cmd.worldSetId });
+        await coordinator.execute({
+          type: "new_session",
+          worldSetId: cmd.worldSetId,
+          ...(cmd.openingId !== undefined ? { openingId: cmd.openingId } : {}),
+        });
         this.broadcastSnapshot();
         this.sendResult(ws, cmd);
         return;

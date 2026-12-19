@@ -25,10 +25,12 @@ import {
   isValidLorebookId,
   LoreEntrySchema,
   sortLoreEntries,
+  validateOpeningsPayload,
   type LoreEntry,
+  type OpeningGreeting,
 } from "../types.js";
 
-export { assertLorebookId, isValidLorebookId };
+export { assertLorebookId, isValidLorebookId, validateOpeningsPayload };
 
 /** 仓储错误码（HTTP 映射：NOT_FOUND→404，INVALID_*→400，CONFLICT→409）。 */
 export type WorldErrorCode =
@@ -461,6 +463,27 @@ export function readWorldInstanceFile(worldDir: string): unknown | null {
  */
 export function writeWorldInstanceFile(worldDir: string, content: unknown): void {
   fs.writeFileSync(path.join(worldDir, WORLD_INSTANCE_FILE), JSON.stringify(content, null, 2) + "\n", "utf8");
+}
+
+// ---------------------------------------------------------------------------
+// 开场白（可选 openings.json：多套开局叙事与配套初始事件）
+// ---------------------------------------------------------------------------
+
+export const OPENINGS_FILE = "openings.json";
+
+/** 读世界包开场白数组（缺文件 → []；存在则解析并严格校验）。 */
+export function readOpeningsFile(worldDir: string): OpeningGreeting[] {
+  const file = path.join(worldDir, OPENINGS_FILE);
+  if (!fs.existsSync(file)) return [];
+  const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+  return validateOpeningsPayload(parsed);
+}
+
+/** 写世界包开场白数组（严格校验后以格式化 JSON + LF 覆盖落盘）。 */
+export function writeOpeningsFile(worldDir: string, openings: unknown): OpeningGreeting[] {
+  const validated = validateOpeningsPayload(openings);
+  fs.writeFileSync(path.join(worldDir, OPENINGS_FILE), JSON.stringify(validated, null, 2) + "\n", "utf8");
+  return validated;
 }
 
 // ---------------------------------------------------------------------------

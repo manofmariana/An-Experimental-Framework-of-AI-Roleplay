@@ -74,7 +74,8 @@
     "test/secondaryUnits.test.ts",
     "test/instanceGenerator.test.ts",
     "test/charAuthorModel.test.ts",
-    "test/worldCoreModel.test.ts"
+    "test/worldCoreModel.test.ts",
+    "test/openingsModel.test.ts"
   ],
   "contract": [
     "test/template.test.ts",
@@ -153,6 +154,7 @@
     "test/statusbarApi.test.ts",
     "test/triggerEffectsApi.test.ts",
     "test/worldpackCrud.test.ts",
-    "test/worldCoreApi.test.ts"
+    "test/worldCoreApi.test.ts",
+    "test/openingsFlow.test.ts"
   ]
 }

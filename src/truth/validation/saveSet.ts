@@ -51,21 +51,23 @@ function checkPipeline(save: SaveSet): void {
     if (pipeline.seq !== 0) {
       invariant(`无进行中步骤（current=null）时 pipeline.seq 必须为 0，实为 ${pipeline.seq}`);
     }
-    if (archive.length > 0) {
-      invariant(`无进行中步骤（current=null）时 archive 必须为空，实有 ${archive.length} 条`);
+    const nonOpening = archive.filter((entry) => !(entry.seq === 0 && entry.kind === "opening"));
+    if (nonOpening.length > 0) {
+      invariant(`无进行中步骤（current=null）时 archive 必须为空，实有 ${nonOpening.length} 条`);
     }
   } else if (pipeline.current.seq !== pipeline.seq) {
     invariant(`进行中步骤 seq（${pipeline.current.seq}）≠ pipeline.seq（${pipeline.seq}）`);
   }
 }
 
-/** ② archive：seq ≥1 整数、严格递增；current 非空时不得触及进行中步骤 seq。 */
+/** ② archive：允许开局唯一一条 seq=0 opening；其余条目 seq ≥1 整数、严格递增；current 非空时不得触及进行中步骤 seq。 */
 function checkArchive(save: SaveSet): void {
   const archive = save.archive;
   const pipeline = save.sys.pipeline;
-  let previous = 0;
+  let previous = -1;
   for (const entry of archive) {
-    if (!Number.isInteger(entry.seq) || entry.seq < 1) {
+    const isOpening = entry.seq === 0 && entry.kind === "opening";
+    if (!isOpening && (!Number.isInteger(entry.seq) || entry.seq < 1)) {
       invariant(`archive 条目 seq 必须为 ≥1 整数，实为 ${String(entry.seq)}`);
     }
     if (entry.seq <= previous) {
@@ -78,7 +80,7 @@ function checkArchive(save: SaveSet): void {
   }
 }
 
-/** ③ events：id 非空且全局唯一；seq ≥1 整数（回溯截断锚）。
+/** ③ events：id 非空且全局唯一；opening 事件允许 seq=0，其余 seq ≥1 整数（回溯截断锚）。
  *  不设 ≤ pipeline.seq 上界：状态直编允许用户整体替换事件表（loop.ts applyDirectEdit），
  *  注入事件的 seq 由用户给定，可超过当前 pipeline.seq——这是合法可提交态，
  *  回溯按"seq ≤ target 保留"口径截断，不依赖该上界。 */
@@ -88,7 +90,8 @@ function checkEvents(save: SaveSet): void {
     if (event.id.value === "") invariant("事件 id 不能为空");
     if (seen.has(event.id.value)) invariant(`事件 id 重复: ${event.id.value}`);
     seen.add(event.id.value);
-    if (!Number.isInteger(event.seq.value) || event.seq.value < 1) {
+    const isOpening = event.seq.value === 0 && event.kind.value === "opening";
+    if (!isOpening && (!Number.isInteger(event.seq.value) || event.seq.value < 1)) {
       invariant(`事件 ${event.id.value} 的 seq 必须为 ≥1 整数，实为 ${String(event.seq.value)}`);
     }
   }

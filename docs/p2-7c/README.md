@@ -3,7 +3,7 @@
 - **验证世界包**：`data/assets/Starfall/`（不动 `baitan` 示例基线）
 - **基线提交**：`b2ab66b`（P2-7B 收口基线）
 - **启动日期**：2026-12-06
-- **当前阶段**：**阶段 2 — 修复与补齐缺失工具**（排期总览见 [PHASE2-PLAN.md](PHASE2-PLAN.md)，Wave 0 `GAP-020`、Wave 1 全量 5 子包、Wave 2 全量 3 子包、Wave 3A 全量 3 子包、Wave 3B 全量 2 子包 `GAP-008`/`GAP-005`、Wave 4A 全量 3 子包 `GAP-001`/`GAP-010`/`GAP-014` 均已落地；**Wave 5A `in_progress`：`GAP-006` 已落地**，下一步 `GAP-004` 开场白 → `GAP-012` 坐标地图）
+- **当前阶段**：**阶段 2 — 修复与补齐缺失工具**（排期总览见 [PHASE2-PLAN.md](PHASE2-PLAN.md)，Wave 0 `GAP-020`、Wave 1 全量 5 子包、Wave 2 全量 3 子包、Wave 3A 全量 3 子包、Wave 3B 全量 2 子包 `GAP-008`/`GAP-005`、Wave 4A 全量 3 子包 `GAP-001`/`GAP-010`/`GAP-014` 均已落地；**Wave 5A `in_progress`：`GAP-006`、`GAP-004` 已落地**，下一步 `GAP-012` 坐标地图）
 
 本目录集中存放 P2-7C 阶段的全部工作文件（协议、流程模拟记录、单个缺口/Bug 文件、设计稿与观察项记录）。
 
@@ -97,7 +97,7 @@
 | GAP-001 | `fixed` | ①/③/④ | P1 | 不支持多世界书与世界书内部条目排序 | [GAP-001-multi-lorebook-and-ordering.md](GAP-001-multi-lorebook-and-ordering.md) | 已迁入 `DESIGN.md` §3.1/§8、`GLOSSARY.md`、`VARIABLES.md` 与 `CODEINDEX.md`：`lores/{bookId}.json` 多世界书（v43）+ `LoreEntry.order` 排序 + `lores.<bookId>[*]`/`lores[*][*]` 占位符路由 + 世界页多书本管理与拖拽排序 |
 | GAP-002 | `fixed` | ⑥/① | P0 | 缺乏角色与主控死亡机制 | [GAP-002-character-death-lifecycle.md](GAP-002-character-death-lifecycle.md) | 已迁入 `DESIGN.md` §4.9 与 `VARIABLES.md`：角色根 `alive`（v39）+ `reconcileDeadCharacters` 确定性清理 + `player_dead`/旁观推进 + 禁 `wake`/`contact` + 动作 `target_alive` + 前端死亡出口与徽记 |
 | GAP-003 | `open` | ①/③ | P2 | 不支持角色图片头像的导入、剪裁与展示 | [GAP-003-avatar-import-and-crop.md](GAP-003-avatar-import-and-crop.md) | 世界包资产目录 + 原生 Canvas 剪裁 + 全视图展示 |
-| GAP-004 | `open` | ①/③/⑥ | P1 | 缺乏开场白（开局叙事与多开场）机制 | [GAP-004-opening-greeting.md](GAP-004-opening-greeting.md) | 开局正文呈现 + 正文滑窗定调 + 初始事件/多开场选择 |
+| GAP-004 | `fixed` | ①/③/⑥ | P1 | 缺乏开场白（开局叙事与多开场）机制 | [GAP-004-opening-greeting.md](GAP-004-opening-greeting.md) | 已迁入 `DESIGN.md` §5.3/§10.4：`openings.json` + `GET/PUT /api/worlds/:setId/openings` + `openingId` 落账（`seq: 0` 开场归档/初始事件/滑窗/回滚保留）+ 世界页/开局弹窗/游玩页 `.opening-card` |
 | GAP-005 | `fixed` | ⑥/①/③ | P0 | 通用 Trigger（事件与条件触发机制） | [GAP-005-generic-trigger.md](GAP-005-generic-trigger.md) | 已迁入 `DESIGN.md` §3.4/§5.2/§10.2/§10.4、`GLOSSARY.md` 与 `CODEINDEX.md`：`triggerExpr`/`triggers`/`triggerEffects` + 4 条只读 `R` 核心触发器 + `sys.json` v41 & `triggers.json` API + WS `uiEvents`/`ofair:ui-event` Toast + 世界页 DNF 编辑器与画布快捷入口 |
 | GAP-006 | `fixed` | ③ | P1 | 新建世界包与包内核心设定编辑闭环缺失 | [GAP-006-worldpack-bootstrap-and-authoring.md](GAP-006-worldpack-bootstrap-and-authoring.md) | 已迁入 `DESIGN.md` §10.4 与 `CODEINDEX.md`：世界包新建空包/克隆/无保护删包、角色 CRUD 与 `tools`/`vars`/`vars.actions` 编辑、4 类包基线文件 `world-instance`/`effects`/`progression`/`incident` API 与世界页「核心设定」工作台 |
 | GAP-007 | `fixed` | ⑥/① | P0 | 抽象持续效果原语（参数化模板、计时器、TAG 压制/可见性、调度影响与豁免/免疫） | [GAP-007-abstract-status-effects.md](GAP-007-abstract-status-effects.md) | 已迁入 `DESIGN.md` §3.4、`VARIABLES.md` 与 `CODEINDEX.md`：角色根 `statuses[]`（v40）+ `src/vars/statusEffects.ts` & `src/application/statusEffects.ts` + 正负对称池/`host_detags`/动态路由/`status_tick` 调度与豁免免疫 + 前端状态徽章条 |
