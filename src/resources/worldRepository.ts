@@ -4,7 +4,8 @@
  * data/assets/{setId}/ 世界包：lores/{bookId}.json 多世界书（向后兼容旧单文件 lores.json）、
  * 突发公式配置（incident.json）、变量体系文件（vars-template.json / vars-tags.json 可写，
  * 缺文件读 → null 由路由层给缺省空结构）、数值规则注册表（effects.json，可选，缺文件 =
- * 空注册表）、能力注册表（abilities.json，可选，缺文件 = 空注册表）、触发器定义
+ * 空注册表）、进度与升级配置（progression.json，可选，缺文件 = 无升级机制）、能力注册表
+ * （abilities.json，可选，缺文件 = 空注册表）、触发器定义
  * （triggers.json，可选，缺文件 = 仅内置只读核心触发器）、角色 manifest
  * （player.json + characters/*.json）、包内提示词模板（prompts/{object}.{function}.prompt.json，每包
  * 矩阵全量副本，无全局默认；键集 = truth/promptsStore 的 PROMPT_MATRIX）与占位符目录
@@ -370,6 +371,46 @@ export function readEffectsFile(worldDir: string): unknown | null {
   const file = path.join(worldDir, EFFECTS_FILE);
   if (!fs.existsSync(file)) return null;
   return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+}
+
+/** 写数值规则注册表（缺文件即创建；调用方已完成严格解析）。 */
+export function writeEffectsFile(worldDir: string, raw: unknown): void {
+  fs.writeFileSync(path.join(worldDir, EFFECTS_FILE), JSON.stringify(raw, null, 2) + "\n", "utf8");
+}
+
+/** 进度与升级配置文件名（世界包可选文件；缺文件 = 无升级机制）。 */
+export const PROGRESSION_FILE = "progression.json";
+
+/** 读进度与升级配置原始形状（缺文件 → null；JSON 损坏 → 原生解析错误，HTTP 层 500）。 */
+export function readProgressionFile(worldDir: string): unknown | null {
+  const file = path.join(worldDir, PROGRESSION_FILE);
+  if (!fs.existsSync(file)) return null;
+  return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+}
+
+/** 写或删除进度与升级配置（raw === null 时删除已存在文件以禁用升级机制）。 */
+export function writeProgressionFile(worldDir: string, raw: unknown | null): void {
+  const file = path.join(worldDir, PROGRESSION_FILE);
+  if (raw === null) {
+    if (fs.existsSync(file)) fs.rmSync(file);
+    return;
+  }
+  fs.writeFileSync(file, JSON.stringify(raw, null, 2) + "\n", "utf8");
+}
+
+/** 突发公式配置文件名（世界包核心配置）。 */
+export const INCIDENT_FILE = "incident.json";
+
+/** 读突发公式配置原始形状（缺文件 → null；JSON 损坏 → 原生解析错误，HTTP 层 500）。 */
+export function readIncidentFile(worldDir: string): unknown | null {
+  const file = path.join(worldDir, INCIDENT_FILE);
+  if (!fs.existsSync(file)) return null;
+  return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+}
+
+/** 写突发公式配置（缺文件即创建；调用方已完成严格公式编译校验）。 */
+export function writeIncidentFile(worldDir: string, raw: unknown): void {
+  fs.writeFileSync(path.join(worldDir, INCIDENT_FILE), JSON.stringify(raw, null, 2) + "\n", "utf8");
 }
 
 /** 能力注册表文件名（世界包可选文件；缺文件 = 空注册表 = 未启用能力体系）。 */
