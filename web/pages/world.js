@@ -47,6 +47,7 @@ import { createRoutesEditor } from "../views/routes-editor.js";
 import { createTriggersEditor } from "../views/triggers-editor.js";
 import { createWorldCoreEditor } from "../views/world-core-editor.js";
 import { createOpeningsEditor } from "../views/openings-editor.js";
+import { createMapsEditor } from "../views/maps-editor.js";
 import {
   STRUCT_MODE_HINT,
   buildSysSaveBody,
@@ -61,6 +62,7 @@ const PANE_DEFS = [
   { id: "vars", label: "变量结构" },
   { id: "routes", label: "数值路由" },
   { id: "triggers", label: "触发器" },
+  { id: "maps", label: "地图" },
   { id: "core", label: "核心设定" },
 ];
 
@@ -129,6 +131,11 @@ function coreFileUrlOf(ctx, name) {
 /** 世界包开场白文件 URL。 */
 function openingsUrlOf(ctx) {
   return `/api/worlds/${encodeURIComponent(ctx.worldSetId)}/openings`;
+}
+
+/** 世界包坐标地图 URL。 */
+function mapsUrlOf(ctx) {
+  return `/api/worlds/${encodeURIComponent(ctx.worldSetId)}/maps`;
 }
 
 /**
@@ -364,6 +371,7 @@ export async function renderWorld(root) {
     triggersEditor: null,
     coreEditor: null,
     openingsEditor: null,
+    mapsEditor: null,
     isLoreDirty: () => false,
     loadFailed: false,
   };
@@ -417,6 +425,14 @@ export async function renderWorld(root) {
     editor.dispose?.();
   }
 
+  /** 销毁坐标地图编辑器（切包/重载/页面卸载都必须走这里）。 */
+  function disposeMapsEditor() {
+    const editor = state.mapsEditor;
+    state.mapsEditor = null;
+    if (editor === null || editor === undefined) return;
+    editor.dispose?.();
+  }
+
   /** 检查全部子工作区是否存在未保存修改。 */
   function hasUnsavedChanges() {
     return (
@@ -425,7 +441,8 @@ export async function renderWorld(root) {
       state.routesEditor?.isDirty?.() === true ||
       state.triggersEditor?.isDirty?.() === true ||
       state.coreEditor?.isDirty?.() === true ||
-      state.openingsEditor?.isDirty?.() === true
+      state.openingsEditor?.isDirty?.() === true ||
+      state.mapsEditor?.isDirty?.() === true
     );
   }
 
@@ -450,6 +467,7 @@ export async function renderWorld(root) {
     disposeTriggersEditor();
     disposeCoreEditor();
     disposeOpeningsEditor();
+    disposeMapsEditor();
     setBeforeLeave(null);
   }
 
@@ -1649,6 +1667,29 @@ export async function renderWorld(root) {
     editor.load(list, { tagNames: state.tagNames });
   }
 
+  function mountMapsPane(pane, payload) {
+    disposeMapsEditor();
+    if (pane === undefined) return;
+    pane.textContent = "";
+    const editor = createMapsEditor({
+      el,
+      api,
+      tagNames: state.tagNames,
+      confirm: confirmAction,
+      onScaffolded: async () => {
+        await reloadStruct();
+      },
+    });
+    state.mapsEditor = editor;
+    pane.appendChild(editor.root);
+    editor.load({
+      setId: state.ctx?.worldSetId ?? "",
+      maps: payload?.maps ?? null,
+      assets: Array.isArray(payload?.assets) ? payload.assets : [],
+      tagNames: state.tagNames,
+    });
+  }
+
   // -------------------------------------------------------------------------
   // 加载：切包重载全部子工作区（重新捕获不可变 ctx + epoch 守卫）
   // -------------------------------------------------------------------------
@@ -1661,6 +1702,7 @@ export async function renderWorld(root) {
     disposeTriggersEditor();
     disposeCoreEditor();
     disposeOpeningsEditor();
+    disposeMapsEditor();
     state.ctx = ctx;
     state.mode = "pack";
     state.baseRevision = 0;
@@ -1677,7 +1719,7 @@ export async function renderWorld(root) {
     noticeSlot.appendChild(createLoadingState({ el, text: `正在加载世界包「${ctx.worldSetId}」…` }));
 
     try {
-      const [worldData, source, routesPayload, triggersPayload, worldInstance, effects, progression, incident, openingsPayload] =
+      const [worldData, source, routesPayload, triggersPayload, worldInstance, effects, progression, incident, openingsPayload, mapsPayload] =
         await Promise.all([
           api(ctx.worldUrl()),
           probeStructSource(ctx),
@@ -1688,6 +1730,7 @@ export async function renderWorld(root) {
           api(coreFileUrlOf(ctx, "progression")),
           api(coreFileUrlOf(ctx, "incident")),
           api(openingsUrlOf(ctx)),
+          api(mapsUrlOf(ctx)),
         ]);
       if (epoch !== loadEpoch) return;
 
@@ -1698,6 +1741,7 @@ export async function renderWorld(root) {
       mountVarsPane(panes.get("vars"));
       mountRoutesPane(panes.get("routes"), routesPayload);
       mountTriggersPane(panes.get("triggers"), triggersPayload);
+      mountMapsPane(panes.get("maps"), mapsPayload);
       mountCorePane(panes.get("core"), { worldInstance, effects, progression, incident });
 
       refreshScopeBadge(snapshot);
@@ -1746,6 +1790,7 @@ export async function renderWorld(root) {
     disposeTriggersEditor();
     disposeCoreEditor();
     disposeOpeningsEditor();
+    disposeMapsEditor();
     state.ctx = null;
     state.loadFailed = false;
     state.isLoreDirty = () => false;
@@ -1931,7 +1976,7 @@ export async function renderWorld(root) {
   picker.onchange = () => {
     if (
       hasUnsavedChanges() &&
-      !confirmAction("世界书、变量结构、数值路由、触发器或核心设定有未保存的修改，切换世界包将丢失这些改动。确定切换？")
+      !confirmAction("世界书、变量结构、数值路由、触发器、地图或核心设定有未保存的修改，切换世界包将丢失这些改动。确定切换？")
     ) {
       picker.value = state.ctx?.worldSetId ?? picker.value;
       return;
@@ -1956,7 +2001,7 @@ export async function renderWorld(root) {
       cleanupPage();
       return true;
     }
-    if (confirmAction("世界书、变量结构、数值路由、触发器或核心设定有未保存的修改，离开页面将丢失这些改动。确定离开？")) {
+    if (confirmAction("世界书、变量结构、数值路由、触发器、地图或核心设定有未保存的修改，离开页面将丢失这些改动。确定离开？")) {
       cleanupPage();
       return true;
     }

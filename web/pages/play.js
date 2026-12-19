@@ -53,6 +53,7 @@ import { createActionsPanel } from "../views/actions-panel.js";
 import { createPlayInput } from "../views/play-input.js";
 import { createPlayStream } from "../views/play-stream.js";
 import { createSidePanel } from "../views/side-panel.js";
+import { openMapViewer } from "../views/map-viewer.js";
 import { derivePlayBanner, derivePlayerDeathState, isPlayEmpty } from "../views/play-status-model.js";
 import { createStatusMode, createStatusPanel } from "../views/status-panel.js";
 import { createSkillDialogue } from "../views/skill-dialogue.js";
@@ -644,6 +645,7 @@ let dockObserver = null;
 /** 窗口 resize 监听是否已注册（游玩页常驻，只注册一次）。 */
 let dockResizeBound = false;
 let compactSeg = null;
+let mapViewerBtn = null;
 let sideToggleBtn = null;
 /** 游玩页根元素（窄屏侧栏抽屉与桌面收起态的类挂点）。 */
 let playRoot = null;
@@ -1049,6 +1051,9 @@ function updatePermission() {
     // 直接编辑空闲闸：LLM 在途（流式槽）或无会话禁用；暂停点可用
     editStateBtn.disabled = streaming || state.runId === null;
   }
+  if (mapViewerBtn) {
+    mapViewerBtn.disabled = state.runId === null;
+  }
   if (stopBtn) stopBtn.style.display = streaming || skillDialogueView?.isOpen() === true ? "" : "none";
 }
 
@@ -1303,6 +1308,22 @@ export function renderPlay() {
   });
   compactSeg.root.classList.add("play-compact-toggle");
 
+  mapViewerBtn = el("button", "of-btn of-btn--ghost of-btn--sm play-map-btn", "地图");
+  mapViewerBtn.type = "button";
+  mapViewerBtn.disabled = S().runId === null;
+  mapViewerBtn.title = "打开世界坐标地图（跟随当前拟真 / 全知视角）";
+  mapViewerBtn.setAttribute("aria-label", "打开世界地图");
+  mapViewerBtn.onclick = () => {
+    if (S().runId === null) return;
+    openMapViewer({
+      el,
+      api,
+      mode: statusMode.get(),
+      trackModal,
+      triggerEl: mapViewerBtn,
+    });
+  };
+
   sideToggleBtn = el("button", "of-btn of-btn--ghost of-btn--sm play-side-toggle");
   sideToggleBtn.type = "button";
   sideToggleBtn.setAttribute("aria-label", "切换右侧检视栏");
@@ -1314,7 +1335,7 @@ export function renderPlay() {
     else setSideCollapsed(!sideCollapsed);
   };
 
-  setPlayTopbarSlot({ left: [worldBrandEl, compactSeg.root], right: sideToggleBtn });
+  setPlayTopbarSlot({ left: [worldBrandEl, compactSeg.root], right: [mapViewerBtn, sideToggleBtn] });
 
   // ---- 中区：主舞台（横幅 + 流 + 回底按钮）+ 侧栏抽屉遮罩 + 只读侧栏 ----
   const main = el("div", "play-main");

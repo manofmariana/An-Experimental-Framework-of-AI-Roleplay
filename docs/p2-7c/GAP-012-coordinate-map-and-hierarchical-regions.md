@@ -1,6 +1,6 @@
 # GAP-012｜基于坐标的地图系统、背景图层与分级区域/地点 level
 
-- **状态**：`open`
+- **状态**：`fixed`
 - **类型**：GAP（① 数据契约缺失 / ③ 作者工具 / ⑥ 机制语义）
 - **严重度**：P1
 - **发现阶段**：阶段 1（模拟 — StarFall 地理与探索讨论）
@@ -38,6 +38,8 @@
 目前只能把地理格局全写在世界书文本里，靠扁平的 `location.name` 字符串手动对齐，GM 与玩家都无法直观感知空间位置与大区域层级。
 
 ## 改动方案与迁移记录（状态变为 fixed 时填写）
-- **改动摘要**：
-- **已迁移至 DESIGN.md**：
-- **关联提交**：
+- **改动摘要**：分两批落地完整的坐标地图系统、底图资产管理、分级区域与 `level` 继承以及 WebUI 编辑/查看闭环：
+  - Batch 1（后端契约、空间引擎与 API，`sys.json` v46）：新增 `src/vars/maps.ts`（`MapsRegistrySchema`、安全底图校验、多边形包含/面积/层级链/有效 `level` 继承、距离计算、角色位置解析与模板脚手架）与 `src/application/mapProjection.ts`（`projectMapView` 拟真迷雾/全知视图与 `map_context` 占位符注入）；`worldRepository.ts` 支持 `maps.json` 与 `maps/` 10MB 魔数校验底图 CRUD；`routes/worlds.ts` 新增 `GET/PUT /api/worlds/:setId/maps`、`POST .../scaffold-template`、`POST/GET/DELETE .../map-assets`；`routes/activeSession.ts` 新增 `GET /api/session/map?mode=realistic|omniscient`；附 `test/maps.test.ts` 与 `test/mapsApi.test.ts`。
+  - Batch 2（WebUI 作者侧编辑器、游玩侧查看器与单测文档收口）：新增纯逻辑模型 `web/views/maps-model.js`（+ `.d.ts`）、世界页画布编辑器 `web/views/maps-editor.js`（接入 `web/pages/world.js` 第 7 个子工作区「地图」，含矩形/多边形绘制、地点拖拽、底图上传/管理、防成环父区域下拉、顶点表、继承 `level` 预览、路径绑定与一键模板脚手架刷新变量结构面板、纳入脏态守卫）、游玩侧只读地图查看器 `web/views/map-viewer.js`（接入 `web/pages/play.js` 顶栏「地图」入口，跟随状态栏拟真/全知模式并支持切换与空态）、`web/style.css` 全 `--of-*` 令牌样式及移动端响应式规则，附零 IO 单测 `test/mapsModel.test.ts`。
+- **已迁移至 DESIGN.md**：`docs/DESIGN.md` §5.3（坐标地图数据契约、底图资产校验、v46、`map_context` 与 API）、§10.4（世界页「地图」子工作区与游玩页只读地图查看器）；同步更新 `docs/GLOSSARY.md`（`Coordinate Map` / `Hierarchical Regions`）与 `docs/CODEINDEX.md`。
+- **关联提交**：Batch 1 PR #19 `068e8da`；Batch 2 PR #20（分支 `feat/coordinate-map-ui`）。

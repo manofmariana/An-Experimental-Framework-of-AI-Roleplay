@@ -302,6 +302,14 @@ _Avoid_: 独立的“禁用 Trigger”（能力剥夺统一走行动能力池与
 声明式数值写入分流原语（`value_route` 系统类型），提供 `intercept`（前置拦截）与 `overflow`（阈值溢出）两种模式，在 `generic` 写通道经 `planRoutedNumericWrites` 拆解为标准 `VarChange[]`（支持链式、防环路与 `active_when` 条件存续；遵循「存在即生效，移除即失效」，无 `enabled` 开关）。按作用域与来源分为三类：① **通用路由**（`world.routes` 字典，世界包 `world.json` 维护：不含根前缀的相对路径按当前被写角色根解析，对所有启用对应键的角色生效）；② **私有路由**（`characters.<cid>.routes` 或角色根内 `value_route` 槽位及 `statuses[].routes`，随角色或状态持有并按宿主解析相对路径）；③ **跨角色路由**（规则中显式写明 `characters.<cid>.*`、`world.*` 或持续状态 `source.*` 绝对路径，实现跨角色/跨根数值分流如伤害转移、共担或溢出充能）。
 _Avoid_: 为数值路由添加 `enabled` 布尔开关或独立的全局启停表；把数值流路由当作 `admin` 直编路径的拦截器
 
+**Coordinate Map（坐标地图）**:
+世界包可选空间资产（`maps.json` + `maps/` 底图目录，新会话入档 `sys.json` v46）：以二维坐标系表达一张或多张地图（含可选 PNG/JPEG/WebP 背景底图、分级区域多边形与具体地点节点），角色侧坐标与区域字段不写死为全局系统字段，而是经 `bindings` 路径绑定（默认 `location.{map_id,x,y,region,level}`）挂载于 `location` 沿途分叉，并提供一键模板脚手架。渲染与提示词注入（`map_context`）均复用 TAG 可见性体系实现拟真迷雾与全知视图分离。
+_Avoid_: 把坐标强制塞进所有轻度角色卡的系统核心字段；绕过 TAG 过滤在拟真模式泄露隐藏地点/区域/角色坐标
+
+**Hierarchical Regions（分级区域与 `level` 继承）**:
+坐标地图中以多边形（矩形统一存 4 顶点）与 `parentId` 构成的树状嵌套空间层级（禁悬空与成环），支持大区域包含子区域与具体地点。每个区域携带有限数 `level` 作为探索/裁决参考基准；坐标点命中多个区域时按 `(depth 降序, 面积升序, id 升序)` 取最内层权威区域。具体地点若未显式声明独立 `level`，则自动继承所属最内层区域的 `level`；作者侧画布与 GM `map_context` 注入均消费同一继承语义。
+_Avoid_: 仅靠扁平字符串 `location.name` 手动对齐大区域层级；把父区域 `parentId` 成环或为未配置独立 `level` 的地点伪造硬编码默认等级
+
 ## Relationships
 
 - **Sync Group** 是派生状态：程序按 **Character** 变量机械划分（timer+location 一致自动成组；**Invitation** 可跨地点并入）并指派保稳 id；**Group = {组编号， 组位置}**，组位置绑定先攻最高者 CID，组不持有任何变量

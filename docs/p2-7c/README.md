@@ -3,7 +3,7 @@
 - **验证世界包**：`data/assets/Starfall/`（不动 `baitan` 示例基线）
 - **基线提交**：`b2ab66b`（P2-7B 收口基线）
 - **启动日期**：2026-12-06
-- **当前阶段**：**阶段 2 — 修复与补齐缺失工具**（排期总览见 [PHASE2-PLAN.md](PHASE2-PLAN.md)，Wave 0 `GAP-020`、Wave 1 全量 5 子包、Wave 2 全量 3 子包、Wave 3A 全量 3 子包、Wave 3B 全量 2 子包 `GAP-008`/`GAP-005`、Wave 4A 全量 3 子包 `GAP-001`/`GAP-010`/`GAP-014` 均已落地；**Wave 5A `in_progress`：`GAP-006`、`GAP-004` 已落地**，下一步 `GAP-012` 坐标地图）
+- **当前阶段**：**阶段 2 核心波次已收口，具备切入阶段 3 搭建 `Starfall` 的全部前置工具**（排期总览见 [PHASE2-PLAN.md](PHASE2-PLAN.md)：Wave 0 `GAP-020`、Wave 1–3B、Wave 4A 与 **Wave 5A 全量 3 子包（`GAP-006`/`GAP-004`/`GAP-012`）均已 `done`**；可选增强 Wave 4B/5B：`GAP-019`/`GAP-016`/`GAP-003`/`GAP-024` 可与阶段 3 并行或后置）
 
 本目录集中存放 P2-7C 阶段的全部工作文件（协议、流程模拟记录、单个缺口/Bug 文件、设计稿与观察项记录）。
 
@@ -105,7 +105,7 @@
 | GAP-009 | `fixed` | ⑥/① | P1 | 变量数值流重定向与阈值溢出原语（拦截 / 溢出转发） | [GAP-009-variable-value-routing.md](GAP-009-variable-value-routing.md) | 已迁入 `DESIGN.md` §3.4 与 `CODEINDEX.md`：`src/vars/routing.ts`（`intercept`/`overflow` + 静态/运行期防环）+ `varWrite` `generic` 通道统一拆解标准 `VarChange` + 动态路由扩展口 + 前端声明树/画布编辑器 UI |
 | GAP-010 | `fixed` | ⑥/①/④ | P0 | 次级单位（真子集、群体衰减、升格正式角色、新提示词对象）与创角 GM | [GAP-010-secondary-units-and-char-creator.md](GAP-010-secondary-units-and-char-creator.md) | 已迁入 `DESIGN.md` 与 `GLOSSARY.md`：正式角色真子集 + 复数单体调用与衰减公式 + 平滑升格 + `secondary.decision`/`gm.create_character` + `POST /api/session/char-ops` + WebUI 全链路（v44） |
 | GAP-011 | `fixed` | ⑥/①/③ | P0 | 统一绝对分钟时间真相（`world.time.clock`）与声明式多历法体系（`world.calendars[]`） | [GAP-011-custom-calendar-display.md](GAP-011-custom-calendar-display.md) | 已迁入 `DESIGN.md` §4.1/§5.2 与 `VARIABLES.md`：仅留 `world.time.clock`、`timeUnits`（360 天年 518400）、实例级 formula 持久化修复、废除后端 `clock` 组装源、前端直读 `world.calendars[]` + 多历法切换 |
-| GAP-012 | `open` | ①/③/⑥ | P1 | 基于坐标的地图系统、背景图层与分级区域/地点 level | [GAP-012-coordinate-map-and-hierarchical-regions.md](GAP-012-coordinate-map-and-hierarchical-regions.md) | 坐标地图编辑 + 背景底图 + 大小区域分级 + 区域/地点 `level` 供 GM 参考 |
+| GAP-012 | `fixed` | ①/③/⑥ | P1 | 基于坐标的地图系统、背景图层与分级区域/地点 level | [GAP-012-coordinate-map-and-hierarchical-regions.md](GAP-012-coordinate-map-and-hierarchical-regions.md) | 已迁入 `DESIGN.md` §5.3/§10.4、`GLOSSARY.md` 与 `CODEINDEX.md`：`maps.json` + `maps/` 10MB 魔数校验底图 + 多级区域/`level` 继承 + `sys.json` v46 + `map_context` 迷雾注入 + 全套 API + 世界页画布编辑器与游玩页只读查看器 |
 | GAP-013 | `fixed` | ⑥/①/③/⑤ | P0 | 全类型实例级独特 TAG（含角色/容器/数组/字典）与双侧无效 TAG 防护 | [GAP-013-instance-element-tags-and-hygiene.md](GAP-013-instance-element-tags-and-hygiene.md) | 已迁入 `DESIGN.md` §3.5 与 `VARIABLES.md`：全层级隐藏 `tags`/`detags` 槽 + 自顶向下合并剥离 + `.tags`/`.detags` 写通道与清洗 + `vars-tags` `element.children` |
 | GAP-014 | `fixed` | ⑥/④/⑤ | P1 | 模板类型驱动的通用结构化实例生成 Activation（技能/物品/任务等）与基准参考范式 | [GAP-014-generalized-asset-generation-activations.md](GAP-014-generalized-asset-generation-activations.md) | 已迁入 `DESIGN.md` §3.2/§3.3a/§7.2/§10.5、`GLOSSARY.md` 与 `CODEINDEX.md`：泛化 `skill` / `skill.generate`（双读者投影 + 三源注入 + 递归 Schema 摘要与嵌套校验 + `with_action` 编译/`program` 落盘）+ GM `generate_ops` + `POST /api/session/generate-ops` |
 | GAP-015 | `fixed` | ⑥/①/③/⑤ | P0 | TAG 体系正本清源：内容侧 `tags` / 对象侧 `has_tag` 解耦、1–20 级全知硬范围与双全知重构 | [GAP-015-tag-dual-side-bands-and-omniscience.md](GAP-015-tag-dual-side-bands-and-omniscience.md) | 已迁入 `DESIGN.md` §3.5 与 `GLOSSARY.md`：`tags`/`detags` vs `attachtags`/`removetags`/`has_tag`、`tag_object_list`/`tag_content_list`、1–20 级、可配感知层 `1..P`、叙事全知 0–19 与系统全知 20 独占 |
