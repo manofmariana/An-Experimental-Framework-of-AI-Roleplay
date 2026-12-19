@@ -17,6 +17,7 @@ import {
   createErrorState,
   createInput,
   createLoadingState,
+  createSegmented,
   createSelect,
   createSplitter,
 } from "../ui/index.js";
@@ -46,12 +47,16 @@ function formStateOf(manifest) {
   const vars = source.vars ?? {};
   const attached = Array.isArray(vars.attachtags) ? vars.attachtags : [];
   const memories = Array.isArray(source.initial_memories) ? source.initial_memories : [];
+  const unitTier = source.unit_tier === "secondary" ? "secondary" : "primary";
+  const hasLevel = source.level?.current !== undefined && source.level?.current !== null;
   return {
     name: asText(source.name),
+    unitTier,
+    unitCount: source.unit_count === undefined || source.unit_count === null ? "1" : asText(source.unit_count),
     gender: asText(source.gender),
     age: asText(source.age),
     personality: asText(source.personality),
-    level: asText(source.level?.current ?? 1),
+    level: hasLevel ? asText(source.level.current) : unitTier === "secondary" ? "" : "1",
     locationName: asText(source.location?.name),
     // 地点等级已移出系统末端：缺失时留空，不再默认显示 1
     locationLevel: source.location?.level === undefined || source.location?.level === null ? "" : asText(source.location.level),
@@ -432,12 +437,17 @@ export async function renderCharacters(root) {
     return item;
   }
 
-  /** 列表摘要：姓名、首字头像、Lv、初始地点名。 */
+  /** 列表摘要：姓名、首字头像、Lv 或次级/数量标记、初始地点名。 */
   function applyItemSummary(item, manifest) {
     const name = asText(manifest.name).trim();
     item.avatar.textContent = Array.from(name)[0] ?? "#";
     item.name.textContent = name === "" ? "（未命名）" : name;
-    item.level.textContent = `Lv.${asText(manifest.level?.current ?? 1)}`;
+    if (manifest.unit_tier === "secondary") {
+      const count = typeof manifest.unit_count === "number" && manifest.unit_count > 1 ? ` ×${manifest.unit_count}` : "";
+      item.level.textContent = `次级${count}`;
+    } else {
+      item.level.textContent = `Lv.${asText(manifest.level?.current ?? 1)}`;
+    }
     const place = asText(manifest.location?.name).trim();
     item.location.textContent = place === "" ? "（未设地点）" : place;
   }
@@ -533,6 +543,8 @@ export async function renderCharacters(root) {
     if (!fieldRefs) return null;
     return {
       name: fieldRefs.name.value,
+      unitTier: fieldRefs.unitTier,
+      unitCount: fieldRefs.unitCount.value,
       gender: fieldRefs.gender.value,
       age: fieldRefs.age.value,
       personality: fieldRefs.personality.value,
@@ -633,9 +645,57 @@ export async function renderCharacters(root) {
     idInput.classList.add("char-readonly");
     basicsGrid.appendChild(buildField("ID", idInput));
     basicsGrid.appendChild(textField("name", "名字", seed.name, { placeholder: "角色名字" }));
+
+    const isPlayerEntry = entry.id === "C0" || entry.manifest?.isPlayer === true;
+    fieldRefs.unitTier = isPlayerEntry ? "primary" : seed.unitTier;
+    const unitCountWrap = textField("unitCount", "初始数量（unit_count）", seed.unitCount, {
+      number: true,
+      min: 0,
+      step: 1,
+      placeholder: "默认 1",
+    });
+    const secondaryHint = el(
+      "div",
+      "char-field__hint char-field--wide muted",
+      "次级单位允许省略等级、关系、初始记忆与联络工具等重型字段，留空将不写入 manifest。",
+    );
+    const syncUnitTierUi = () => {
+      const isSecondary = fieldRefs.unitTier === "secondary";
+      unitCountWrap.hidden = !isSecondary;
+      unitCountWrap.style.display = isSecondary ? "" : "none";
+      secondaryHint.hidden = !isSecondary;
+      secondaryHint.style.display = isSecondary ? "" : "none";
+    };
+    if (!isPlayerEntry) {
+      const tierSeg = createSegmented({
+        el,
+        items: [
+          { value: "primary", label: "正式角色" },
+          { value: "secondary", label: "次级单位" },
+        ],
+        value: fieldRefs.unitTier,
+        ariaLabel: "单位层级",
+        onChange: (next) => {
+          fieldRefs.unitTier = next === "secondary" ? "secondary" : "primary";
+          syncUnitTierUi();
+          refreshDirtyUi();
+        },
+      });
+      basicsGrid.appendChild(buildField("单位层级（unit_tier）", tierSeg.root));
+      basicsGrid.appendChild(unitCountWrap);
+      basicsGrid.appendChild(secondaryHint);
+    }
+
     basicsGrid.appendChild(textField("gender", "性别（可选）", seed.gender, { placeholder: "性别" }));
     basicsGrid.appendChild(textField("age", "年龄（可选）", seed.age, { placeholder: "年龄（字符串）" }));
-    basicsGrid.appendChild(textField("level", "角色等级", seed.level, { number: true, min: 1, step: 1 }));
+    basicsGrid.appendChild(
+      textField("level", isPlayerEntry ? "角色等级" : "角色等级（次级可留空）", seed.level, {
+        number: true,
+        min: 1,
+        step: 1,
+        placeholder: fieldRefs.unitTier === "secondary" ? "可留空" : "1",
+      }),
+    );
     basicsGrid.appendChild(
       textField("personality", "性格（可选）", seed.personality, {
         multiline: true,
@@ -645,6 +705,7 @@ export async function renderCharacters(root) {
       }),
     );
     basics.body.appendChild(basicsGrid);
+    syncUnitTierUi();
 
     // 卡片 2：初始位置与调度
     const schedule = buildSection("初始位置与调度", "初始快照，新会话生效");
@@ -935,12 +996,13 @@ export async function renderCharacters(root) {
 
     const source = entry.manifest ?? {};
     const { tags: _legacyTags, ...base } = source; // 顶层 tags 已废除，不进 payload
-    const levelValue = Number(form.level) || 1;
+    const isSecondary = id !== "C0" && source.isPlayer !== true && form.unitTier === "secondary";
     const locationSource = source.location !== null && typeof source.location === "object" ? source.location : {};
     const location = { ...locationSource, name: form.locationName.trim() };
     const locationLevel = Number(form.locationLevel);
     if (form.locationLevel.trim() === "" || !Number.isFinite(locationLevel)) delete location.level;
     else location.level = locationLevel;
+    const memories = form.memories.map((text) => text.trim()).filter(Boolean);
     const manifest = {
       ...base,
       id,
@@ -948,14 +1010,39 @@ export async function renderCharacters(root) {
       location,
       timer: form.timer.trim() === "" ? null : Number(form.timer),
       reaction: Number(form.reaction) || 0,
-      level: { current: levelValue, upgraded: source.level?.upgraded ?? levelValue },
-      initial_memories: form.memories.map((text) => text.trim()).filter(Boolean),
-      relations: source.relations ?? [],
       vars: {
         ...(source.vars ?? {}),
         attachtags: form.attachtags.map((name) => name.trim()).filter(Boolean),
       },
     };
+    if (isSecondary) {
+      manifest.unit_tier = "secondary";
+      const rawCount = form.unitCount.trim();
+      const parsedCount = rawCount === "" ? 1 : Number(rawCount);
+      if (!Number.isInteger(parsedCount) || parsedCount < 0) {
+        showFeedback("error", "初始数量（unit_count）必须是非负整数");
+        return;
+      }
+      manifest.unit_count = parsedCount;
+      const rawLevel = form.level.trim();
+      if (rawLevel === "") {
+        delete manifest.level;
+      } else {
+        const levelValue = Number(rawLevel) || 1;
+        manifest.level = { current: levelValue, upgraded: source.level?.upgraded ?? levelValue };
+      }
+      if (memories.length > 0) manifest.initial_memories = memories;
+      else delete manifest.initial_memories;
+      if (Array.isArray(source.relations) && source.relations.length > 0) manifest.relations = source.relations;
+      else delete manifest.relations;
+    } else {
+      delete manifest.unit_tier;
+      delete manifest.unit_count;
+      const levelValue = Number(form.level) || 1;
+      manifest.level = { current: levelValue, upgraded: source.level?.upgraded ?? levelValue };
+      manifest.initial_memories = memories;
+      manifest.relations = source.relations ?? [];
+    }
     for (const key of OPTIONAL_PROFILE_FIELDS) {
       const text = form[key].trim();
       if (text === "") delete manifest[key];

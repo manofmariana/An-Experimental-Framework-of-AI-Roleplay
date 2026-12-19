@@ -7,6 +7,9 @@ export interface ActionTargetChoice {
   name: string;
   isPlayer: boolean;
   alive: boolean;
+  unitTier?: "primary" | "secondary";
+  unitCount?: number;
+  swarmMultiplier?: number;
 }
 
 export interface ActionDefinitionLike {

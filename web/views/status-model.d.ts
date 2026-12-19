@@ -361,6 +361,9 @@ export interface BaselineCharacterView {
   cid: string;
   isPlayer: boolean;
   alive: boolean;
+  unitTier: "primary" | "secondary";
+  unitCount: number | null;
+  swarmMultiplier: number | null;
   title: string;
   avatarChar: string;
   gender: BaselineFieldView;

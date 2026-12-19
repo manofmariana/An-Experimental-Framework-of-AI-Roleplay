@@ -94,7 +94,14 @@ export function createActionsPanel({ el, getState, getMarkers, onSelectionChange
   }
 
   function targetChoiceLabel(choice) {
-    const base = choice.isPlayer ? `${choice.name}（你）` : choice.name;
+    let base = choice.isPlayer ? `${choice.name}（你）` : choice.name;
+    if (choice.unitTier === "secondary") {
+      if (typeof choice.unitCount === "number" && choice.unitCount > 1) {
+        base = `${base} ×${choice.unitCount}`;
+      } else {
+        base = `${base}（次级）`;
+      }
+    }
     return choice.alive === false ? `${base}（已死亡）` : base;
   }
 

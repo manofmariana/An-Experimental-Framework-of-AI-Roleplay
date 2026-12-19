@@ -27,6 +27,18 @@ export type ValueRouteDirection = "increase" | "decrease" | "both";
 
 export const VALUE_ROUTE_DIRECTIONS: readonly ValueRouteDirection[];
 
+/** 群体衰减查表溢出策略封闭集。 */
+export type SwarmOverflowPolicy = "clamp" | "linear";
+export const SWARM_OVERFLOW_POLICIES: readonly SwarmOverflowPolicy[];
+
+/** 顶层群体衰减配置。 */
+export type SwarmScaleSpec =
+  | { kind: "table"; values: number[]; overflow?: SwarmOverflowPolicy }
+  | { kind: "formula"; expr: string };
+
+/** 预览离散查表模式的群体倍率。 */
+export function previewSwarmMultiplier(count: number, scale: SwarmScaleSpec | null | undefined): number;
+
 /** 单条数值末端路由规则（与后端契约一致）。 */
 export interface ValueRouteRule {
   mode: ValueRouteMode;
@@ -301,6 +313,12 @@ export interface VarDeclModel {
   /** 存在性（required）开关：系统节点 / 根节点 / 引用类型元素内拒写；字符串简写自动升完整形。 */
   setDeclRequired(root: string, path: string, required: boolean): void;
   setTypeFieldRequired(typeName: string, path: string, required: boolean): void;
+  /** 次级单位子集（secondary）开关：仅 character 根非系统节点开放。 */
+  setDeclSecondary(root: string, path: string, secondary: boolean): void;
+  /** 读取顶层群体衰减配置（缺省 null）。 */
+  getSwarmScale(): SwarmScaleSpec | null;
+  /** 设置或清除顶层群体衰减配置（null 删除 swarm_scale 键）。 */
+  setSwarmScale(scale: SwarmScaleSpec | null | undefined): void;
   /** 条件激活表达式（active_when）编辑/清空：仅容器/数组/映射可设，空串/null 删除 active_when 键。 */
   setDeclActiveWhen(root: string, path: string, expr: string | null): void;
   setTypeFieldActiveWhen(typeName: string, path: string, expr: string | null): void;

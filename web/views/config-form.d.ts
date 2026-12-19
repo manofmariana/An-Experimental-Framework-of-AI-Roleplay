@@ -245,10 +245,11 @@ export interface ConnectionTestBody extends ModelsFetchBody {
 export function buildConnectionTestBody(form: ConnectionTestFormInput): ConnectionTestBody;
 
 export interface AgentPresetsPatch {
-  agentPresets: { character?: string; gm?: string; prose?: string; skill?: string };
+  agentPresets: { character?: string; secondary?: string; gm?: string; prose?: string; skill?: string };
 }
 export function buildAgentPresetsPatch(selected: {
   character?: string;
+  secondary?: string;
   gm?: string;
   prose?: string;
   skill?: string;

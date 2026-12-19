@@ -92,6 +92,24 @@ export const VALUE_ROUTE_MODES = ["intercept", "overflow"];
 /** 数值末端路由方向封闭集（increase = 增量；decrease = 减量；both = 双向）。 */
 export const VALUE_ROUTE_DIRECTIONS = ["increase", "decrease", "both"];
 
+/** 群体衰减查表溢出策略封闭集。 */
+export const SWARM_OVERFLOW_POLICIES = ["clamp", "linear"];
+
+/** 预览离散查表模式的群体倍率（clamp 封顶 / linear 线性外推，与后端 computeSwarmMultiplier 对齐）。 */
+export function previewSwarmMultiplier(count, scale) {
+  if (!isPlainObject(scale) || scale.kind !== "table") return 1;
+  if (!Array.isArray(scale.values) || scale.values.length === 0) return 1;
+  if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) return 0;
+  const idx = Math.floor(count);
+  if (idx <= 0) return 0;
+  if (idx <= scale.values.length) return scale.values[idx - 1];
+  const overflow = scale.overflow === "linear" ? "linear" : "clamp";
+  const last = scale.values[scale.values.length - 1];
+  if (overflow === "clamp") return last;
+  const step = scale.values.length >= 2 ? last - scale.values[scale.values.length - 2] : 0;
+  return Math.max(0, last + (idx - scale.values.length) * step);
+}
+
 /** 模板容器子键保留名（与服务端模板契约一致；隐藏元槽不占业务键名）。 */
 const RESERVED_NAMES = new Set(["value", "tags", "detags", "formula", "ref", "active_when"]);
 
@@ -185,16 +203,18 @@ function cloneRoutingRules(raw) {
  * 数组/映射元素 = {type} 引用类型（elementType）或 {children} 内联结构（elementChildren）；
  * 映射另带封闭键表 keys（声明序；开放动态 = null）；结构化数组另带分类与容量
  * （category / maxItems / overflow，未声明为 false / null）。
- * 所有对象声明同步读出存在性 required（字符串简写恒为 false）；末端同步读出 routing（无则 []）。
+ * 所有对象声明同步读出存在性 required 与次级单位子集 secondary（字符串简写恒为 false）；
+ * 末端同步读出 routing（无则 []）。
  */
 export function classifyRawDecl(raw) {
   if (typeof raw === "string") {
     return VALUE_TYPES.includes(raw)
-      ? { kind: "terminal", valueType: raw, formula: undefined, required: false, routing: [] }
+      ? { kind: "terminal", valueType: raw, formula: undefined, required: false, secondary: false, routing: [] }
       : null;
   }
   if (!isPlainObject(raw)) return null;
   const required = raw.required === true;
+  const secondary = raw.secondary === true;
   const activeWhen = typeof raw.active_when === "string" && raw.active_when.trim() !== "" ? raw.active_when : null;
   if (isPlainObject(raw.array)) {
     const options = {
@@ -208,6 +228,7 @@ export function classifyRawDecl(raw) {
         elementType: raw.array.type,
         elementChildren: undefined,
         required,
+        secondary,
         activeWhen,
         ...options,
       };
@@ -218,6 +239,7 @@ export function classifyRawDecl(raw) {
         elementType: undefined,
         elementChildren: raw.array.children,
         required,
+        secondary,
         activeWhen,
         ...options,
       };
@@ -227,20 +249,39 @@ export function classifyRawDecl(raw) {
   if (isPlainObject(raw.map)) {
     const keys = Array.isArray(raw.map.keys) ? [...raw.map.keys] : null;
     if (typeof raw.map.type === "string") {
-      return { kind: "map", elementType: raw.map.type, elementChildren: undefined, keys, required, activeWhen };
+      return {
+        kind: "map",
+        elementType: raw.map.type,
+        elementChildren: undefined,
+        keys,
+        required,
+        secondary,
+        activeWhen,
+      };
     }
     if (isPlainObject(raw.map.children)) {
-      return { kind: "map", elementType: undefined, elementChildren: raw.map.children, keys, required, activeWhen };
+      return {
+        kind: "map",
+        elementType: undefined,
+        elementChildren: raw.map.children,
+        keys,
+        required,
+        secondary,
+        activeWhen,
+      };
     }
     return null;
   }
-  if (isPlainObject(raw.children)) return { kind: "container", children: raw.children, required, activeWhen };
+  if (isPlainObject(raw.children)) {
+    return { kind: "container", children: raw.children, required, secondary, activeWhen };
+  }
   if (typeof raw.valueType === "string" && VALUE_TYPES.includes(raw.valueType)) {
     return {
       kind: "terminal",
       valueType: raw.valueType,
       formula: raw.formula,
       required,
+      secondary,
       routing: cloneRoutingRules(raw.routing),
     };
   }
@@ -1159,6 +1200,7 @@ export function createVarDeclModel({ template, framework }) {
         formula: derived ? formulaViewOf(info.formula) : null,
         routing: cloneRoutingRules(info.routing),
         required: info.required === true,
+        secondary: info.secondary === true,
         canAddChild: false,
       };
     }
@@ -1169,6 +1211,7 @@ export function createVarDeclModel({ template, framework }) {
         key, path, kind: "declArray",
         elementType: info.elementType ?? null,
         required: info.required === true,
+        secondary: info.secondary === true,
         activeWhen: info.activeWhen,
         category: info.category === true,
         maxItems: info.maxItems ?? null,
@@ -1190,6 +1233,7 @@ export function createVarDeclModel({ template, framework }) {
         elementType: info.elementType ?? null,
         keys: mapKeysOf(info),
         required: info.required === true,
+        secondary: info.secondary === true,
         activeWhen: info.activeWhen,
         canAddChild: inline && !systemTerminal,
       };
@@ -1207,6 +1251,7 @@ export function createVarDeclModel({ template, framework }) {
         buildNode(root, childKey, path === "" ? childKey : `${path}.${childKey}`, childRaw, true),
       ),
       required: info.required === true,
+      secondary: info.secondary === true,
       activeWhen: info.activeWhen,
       canAddChild: !systemTerminal,
     };
@@ -1263,6 +1308,13 @@ export function createVarDeclModel({ template, framework }) {
     if (!isPlainObject(original) || original.required !== true) return rawDecl;
     if (typeof rawDecl === "string") return { valueType: rawDecl, required: true };
     return { ...rawDecl, required: true };
+  }
+
+  /** 改型保留原声明的 secondary 标记（简写末端升级为完整形；未标记 = 原样）。 */
+  function withSecondaryFlag(rawDecl, original) {
+    if (!isPlainObject(original) || original.secondary !== true) return rawDecl;
+    if (typeof rawDecl === "string") return { valueType: rawDecl, secondary: true };
+    return { ...rawDecl, secondary: true };
   }
 
   /** 改型保留可写 number 末端的存量 routing（切到非 number 类型或含 formula 时清除）。 */
@@ -1400,6 +1452,28 @@ export function createVarDeclModel({ template, framework }) {
     }
     if (!isPlainObject(rawDecl)) return rawDecl;
     delete rawDecl.required;
+    const keys = Object.keys(rawDecl);
+    if (keys.length === 1 && keys[0] === "valueType" && VALUE_TYPES.includes(rawDecl.valueType)) {
+      return rawDecl.valueType;
+    }
+    return rawDecl;
+  }
+
+  /**
+   * 次级单位子集标记写回：true 落 secondary: true（字符串简写升为 {valueType, secondary}）；
+   * false 摘键——完整形仅剩 valueType 时回字符串简写，保持模板清晰。
+   */
+  function writeSecondaryFlag(rawDecl, secondary) {
+    if (secondary === true) {
+      if (typeof rawDecl === "string") return { valueType: rawDecl, secondary: true };
+      if (isPlainObject(rawDecl)) {
+        rawDecl.secondary = true;
+        return rawDecl;
+      }
+      throw new Error("声明节点形态不可判别");
+    }
+    if (!isPlainObject(rawDecl)) return rawDecl;
+    delete rawDecl.secondary;
     const keys = Object.keys(rawDecl);
     if (keys.length === 1 && keys[0] === "valueType" && VALUE_TYPES.includes(rawDecl.valueType)) {
       return rawDecl.valueType;
@@ -2005,7 +2079,7 @@ export function createVarDeclModel({ template, framework }) {
         throw new Error(`character 根必需声明 "${r.parent.key}" 不可修改类型`);
       }
       const next = withPreservedNumberRouting(
-        withRequiredFlag(buildDeclForSpec(spec, `路径 "${path}"`), r.raw),
+        withSecondaryFlag(withRequiredFlag(buildDeclForSpec(spec, `路径 "${path}"`), r.raw), r.raw),
         r.raw,
       );
       r.parent.children[r.parent.key] = next;
@@ -2154,6 +2228,72 @@ export function createVarDeclModel({ template, framework }) {
     setTypeFieldRequired(typeName, path, required) {
       const r = typeDeclNodeAt(typeName, path);
       r.children[r.key] = writeRequiredFlag(r.children[r.key], required === true);
+    },
+
+    /**
+     * 次级单位子集（secondary）开关：仅 character 根非系统节点开放；
+     * true 落 secondary: true（简写升完整形），false 摘键（仅剩 valueType 时回简写）。
+     */
+    setDeclSecondary(root, path, secondary) {
+      if (root !== "character") throw new Error("仅 character 模板节点支持 secondary 标记");
+      assertNotSystemPath(root, path, "设置次级单位子集");
+      const r = resolveDeclPath(root, path);
+      if (r === null) throw new Error(`路径 "${path}" 不可解析`);
+      if (r.crossedElement) throw new Error("引用类型数组/映射元素内的声明不支持单独设置 secondary");
+      if (r.parent === null) throw new Error("根节点不携带 secondary 标记");
+      r.parent.children[r.parent.key] = writeSecondaryFlag(r.parent.children[r.parent.key], secondary === true);
+    },
+
+    /** 读取顶层群体衰减配置（swarm_scale；缺省返回 null，返回深拷贝）。 */
+    getSwarmScale() {
+      const raw = template.swarm_scale;
+      if (!isPlainObject(raw)) return null;
+      return JSON.parse(JSON.stringify(raw));
+    },
+
+    /**
+     * 设置或清除顶层群体衰减配置（swarm_scale）：
+     * - null / undefined：删除 swarm_scale 键（倍率恒 1）；
+     * - { kind: "table", values: number[], overflow?: "clamp"|"linear" }；
+     * - { kind: "formula", expr: string }。
+     */
+    setSwarmScale(scale) {
+      if (scale === null || scale === undefined) {
+        delete template.swarm_scale;
+        return;
+      }
+      if (!isPlainObject(scale)) {
+        throw new Error("swarm_scale 须为配置对象或 null");
+      }
+      if (scale.kind === "table") {
+        if (!Array.isArray(scale.values) || scale.values.length === 0) {
+          throw new Error("查表模式的 values 须为非空非负数字数组");
+        }
+        const values = [];
+        for (const item of scale.values) {
+          if (typeof item !== "number" || !Number.isFinite(item) || item < 0) {
+            throw new Error("查表模式的倍率必须为有限非负数");
+          }
+          values.push(item);
+        }
+        const next = { kind: "table", values };
+        if (scale.overflow !== undefined && scale.overflow !== null) {
+          if (scale.overflow !== "clamp" && scale.overflow !== "linear") {
+            throw new Error('溢出策略 overflow 须为 "clamp" 或 "linear"');
+          }
+          next.overflow = scale.overflow;
+        }
+        template.swarm_scale = next;
+        return;
+      }
+      if (scale.kind === "formula") {
+        if (typeof scale.expr !== "string" || scale.expr.trim() === "") {
+          throw new Error("公式模式的表达式不能为空");
+        }
+        template.swarm_scale = { kind: "formula", expr: scale.expr.trim() };
+        return;
+      }
+      throw new Error('swarm_scale.kind 须为 "table" 或 "formula"');
     },
 
     /**

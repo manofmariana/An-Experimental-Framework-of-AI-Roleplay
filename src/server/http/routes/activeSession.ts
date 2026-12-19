@@ -18,13 +18,22 @@
  * varsTemplate/varsTags/tagRegistry/progression + baseRevision；无活跃会话 → 404 NO_ACTIVE_SESSION
  * （前端据此判双模式：有 = 档内模式，无 = 世界包基线模式）。
  */
+import { z } from "zod";
 import type { DirectEditPayload } from "../../../application/sessionCoordinator.js";
 import { parseSys } from "../../../truth/sysStore.js";
+import { CharOpRequestSchema } from "../../../types.js";
 import { ApiError, toApiError } from "../errors.js";
 import { parseJsonBody, readBody } from "../response.js";
 import type { ApiDeps, Route } from "../router.js";
 
 export type { AttributeView } from "../../../application/actorProjection.js";
+
+const CharOpBodySchema = z
+  .object({
+    baseRevision: z.number().int().min(0),
+    op: CharOpRequestSchema,
+  })
+  .strict();
 
 /** sys 载荷键白名单闸（形状校验与解析在直编通道内）。 */
 function checkSysKeys(sys: unknown): void {
@@ -70,6 +79,26 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
           throw apiErr.status === 500 ? new ApiError(400, "VALIDATION_ERROR", apiErr.message) : apiErr;
         }
         return { note: "已保存，立即生效", revision: deps.coordinator.currentRevision };
+      },
+    },
+    {
+      method: "POST",
+      pattern: "/api/session/char-ops",
+      handler: async ({ req }) => {
+        const parsed = CharOpBodySchema.parse(parseJsonBody(await readBody(req)));
+        if (deps.coordinator.currentRunId === null) {
+          throw new ApiError(404, "NO_ACTIVE_SESSION", "当前无活跃会话");
+        }
+        if (deps.coordinator.isBusy) {
+          throw new ApiError(409, "SESSION_BUSY", "LLM 运行中：请等待当前操作结束再执行建角或晋升");
+        }
+        try {
+          const result = await deps.coordinator.executeCharOp(parsed.baseRevision, parsed.op);
+          return { cid: result.cid, revision: result.revision, snapshot: result.snapshot };
+        } catch (err) {
+          const apiErr = toApiError(err);
+          throw apiErr.status === 500 ? new ApiError(400, "VALIDATION_ERROR", apiErr.message) : apiErr;
+        }
       },
     },
     {

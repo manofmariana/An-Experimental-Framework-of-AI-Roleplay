@@ -503,3 +503,82 @@ describe("静态契约：动作面板不再本地重算业务判定", () => {
     assert.match(source, /actorView\?\.actions\?\.targetCandidates/);
   });
 });
+
+describe("actionTargetChoices：次级单位与群体元数据透传", () => {
+  it("保留合法 unitTier / unitCount / swarmMultiplier，主角色不强填冗余字段", () => {
+    const state = {
+      actorView: {
+        actions: {
+          targetCandidates: [
+            { cid: "C0", name: "主角", isPlayer: true, alive: true },
+            {
+              cid: "C2",
+              name: "哥布林小队",
+              isPlayer: false,
+              alive: true,
+              unitTier: "secondary",
+              unitCount: 3,
+              swarmMultiplier: 2.4,
+            },
+            {
+              cid: "C3",
+              name: "史莱姆",
+              isPlayer: false,
+              alive: true,
+              unitTier: "secondary",
+              unitCount: 1,
+              swarmMultiplier: 1,
+            },
+            {
+              cid: "C4",
+              name: "残骸",
+              isPlayer: false,
+              alive: false,
+              unitTier: "secondary",
+              unitCount: 0,
+              swarmMultiplier: 0,
+            },
+          ],
+        },
+      },
+    };
+    const choices = actionTargetChoices(state, { name: "攻击", target_alive: "any" });
+    assert.deepEqual(choices, [
+      { cid: "C0", name: "主角", isPlayer: true, alive: true },
+      {
+        cid: "C2",
+        name: "哥布林小队",
+        isPlayer: false,
+        alive: true,
+        unitTier: "secondary",
+        unitCount: 3,
+        swarmMultiplier: 2.4,
+      },
+      {
+        cid: "C3",
+        name: "史莱姆",
+        isPlayer: false,
+        alive: true,
+        unitTier: "secondary",
+        unitCount: 1,
+        swarmMultiplier: 1,
+      },
+      {
+        cid: "C4",
+        name: "残骸",
+        isPlayer: false,
+        alive: false,
+        unitTier: "secondary",
+        unitCount: 0,
+        swarmMultiplier: 0,
+      },
+    ]);
+  });
+
+  it("actions-panel 源码格式化群体与次级尾注", () => {
+    const panelSource = fs.readFileSync(path.join(WEB_DIR, "views/actions-panel.js"), "utf8");
+    assert.match(panelSource, /choice\.unitTier === "secondary"/);
+    assert.match(panelSource, /×\$\{choice\.unitCount\}/);
+    assert.match(panelSource, /（次级）/);
+  });
+});

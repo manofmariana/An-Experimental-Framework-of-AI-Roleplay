@@ -879,12 +879,13 @@ export function buildConnectionTestBody(form) {
 
 /**
  * 模型分配 patch（PUT /api/config）：agentPresets 整体替换——
- * 未选（""）的功能模块 key 不出现 = 不再指定（skill 未指定 = 服务端回落到 gm 的分配）。
- * @param {{character?: string, gm?: string, prose?: string, skill?: string}} selected 四个下拉的当前值
+ * 未选（""）的功能模块 key 不出现 = 不再指定（secondary 未指定 = 服务端回落到 character 的分配；
+ * skill 未指定 = 服务端回落到 gm 的分配）。
+ * @param {{character?: string, secondary?: string, gm?: string, prose?: string, skill?: string}} selected 五个下拉的当前值
  */
 export function buildAgentPresetsPatch(selected) {
   const agentPresets = {};
-  for (const kind of ["character", "gm", "prose", "skill"]) {
+  for (const kind of ["character", "secondary", "gm", "prose", "skill"]) {
     const v = trimmed(selected[kind]);
     if (v) agentPresets[kind] = v;
   }

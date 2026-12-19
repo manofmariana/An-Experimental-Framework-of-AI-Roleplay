@@ -808,7 +808,7 @@ describe("前端冻结契约（会话页 / 主页）", () => {
     for (const label of ["API 连接与预设", "模型分配", "密钥库", "运行设置"]) {
       assert.match(source, new RegExp(label), `配置页缺少分区「${label}」`);
     }
-    assert.match(source, /为角色、GM、正文、技能四个功能模块分别指定模型预设；保存即热生效。/);
+    assert.match(source, /为角色、次级单位、GM、正文、技能五个功能模块分别指定模型预设；保存即热生效。/);
   });
 });
 

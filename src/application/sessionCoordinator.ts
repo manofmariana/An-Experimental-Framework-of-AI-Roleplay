@@ -23,7 +23,7 @@ import type { Display } from "../display.js";
 import type { OverflowResolution } from "../truth/varCategory.js";
 import { systemIds, type IdPorts } from "../ports.js";
 import { RevisionConflictError, SessionSwitchedError } from "../truth/validation/errors.js";
-import type { CacheStat, DirectiveMode } from "../types.js";
+import type { CacheStat, CharOpRequest, DirectiveMode } from "../types.js";
 import type { GameSession, PauseOptions } from "./gameSession.js";
 import { buildHistory, type HistoryPayload } from "./historyProjection.js";
 import { productionSessionFactory, type SessionFactory } from "./sessionFactory.js";
@@ -314,6 +314,41 @@ export class SessionCoordinator {
       type: "direct_edit",
       payload,
       ...(baseRevision !== undefined ? { baseRevision } : {}),
+    });
+  }
+
+  /**
+   * 建角 / 晋升受控入口（POST /api/session/char-ops）：
+   * 拒绝无活跃会话与忙碌状态；入串行队列校验 baseRevision 并持 busy 位执行
+   * session.executeCharOp(op)，提交广播由 onCommit → Transition 自动完成，
+   * 完成后返回 { cid, revision, snapshot }（单 revision 一致快照）。
+   */
+  async executeCharOp(
+    baseRevision: number,
+    op: CharOpRequest,
+  ): Promise<{ cid: string; revision: number; snapshot: SessionSnapshotData }> {
+    if (this.session === null) {
+      throw new Error("当前无活跃会话：无法执行建角或晋升");
+    }
+    if (this.isBusy) {
+      throw new Error("LLM 运行中：请等待当前操作结束再执行建角或晋升");
+    }
+    return this.enqueue(async () => {
+      const session = this.session;
+      if (session === null) {
+        throw new Error("当前无活跃会话：无法执行建角或晋升");
+      }
+      this.checkRevision(session, baseRevision);
+      session.setBusy(true);
+      let cid: string;
+      try {
+        const result = await session.executeCharOp(op);
+        cid = result.cid;
+      } finally {
+        session.setBusy(false);
+      }
+      const snapshot = this.query("snapshot");
+      return { cid, revision: snapshot.revision, snapshot };
     });
   }
 
