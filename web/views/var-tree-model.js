@@ -14,8 +14,8 @@
  * - 结构化数组渲染为可折叠分支：元素可增删（增 = 按元素结构物化空元素追加；删 =
  *   按下标摘除），元素内字段按元素结构递归渲染；元素对象可携带隐藏 tags / detags 槽；
  * - 键值映射渲染为按键分支（封闭 keys 声明序优先，实例动态键随后；键名即分支键），
- *   条目内字段按元素结构递归渲染；条目对象可携带隐藏 tags / detags 槽（最小兼容呈现，
- *   映射键增删不在本编辑器开放）；
+ *   条目内字段按元素结构递归渲染；条目对象可携带隐藏 tags / detags 槽；开放式映射
+ *   （无封闭 keys 且非程序只读）开放动态键增删；
  * - 数组元素路径用 `键[下标]` 语法（如 items[0].name；通配 [*] 只出现在附加来源
  *   合并的查询变体中），映射条目路径用 `键.键名` 语法（如 stats.HP.current）；
  * - 修改权按服务端策略表（policies）判定：末端的 write = program 即「仅程序」——
@@ -49,6 +49,7 @@
  * - addRelationEntry / removeArrayElement：relations 条目增（按 cid 追加外壳元素）删
  *   （按下标摘除）；条目字段写值走 writeTerminalValue（`relations[i].字段`）；
  * - addArrayElement / removeArrayElement：结构化数组元素增删，只动实例不动模板。
+ * - addMapEntry / removeMapEntry：开放式键值映射动态键增删，只动实例不动模板。
  */
 
 import {
@@ -716,6 +717,8 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
       // 映射：动态键 = 元素结构子树（按声明键序优先，实例多出的键随后；隐藏 TAG 槽跳过）
       const instObj = isPlainObject(instValue) && !isShell(instValue) ? instValue : {};
       const elemChildren = elementChildrenOf(info);
+      const isClosedMap = Array.isArray(info.keys) && info.keys.length > 0;
+      const writableMap = !isProgramField(scope, path) && !isClosedMap;
       const keys = [];
       const seen = new Set();
       for (const declared of Array.isArray(info.keys) ? info.keys : []) {
@@ -728,11 +731,20 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
       }
       return {
         key, path, kind: "container",
+        isMap: true,
+        canAddMapEntry: writableMap,
         tags: hiddenEntriesOf(instObj, "tags"),
         detags: hiddenEntriesOf(instObj, "detags"),
         tagsMountable: true,
         children: keys.map((entryKey) =>
-          buildMapEntryNode(scope, entryKey, `${path}.${entryKey}`, elemChildren, instObj[entryKey]),
+          buildMapEntryNode(
+            scope,
+            entryKey,
+            `${path}.${entryKey}`,
+            elemChildren,
+            instObj[entryKey],
+            { canRemoveMapEntry: writableMap },
+          ),
         ),
       };
     }
@@ -783,7 +795,7 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
   }
 
   /** 映射条目节点：按元素结构构建子树（动态键 = 键名，条目对象可携带隐藏 tags / detags）。 */
-  function buildMapEntryNode(scope, key, path, elemChildren, instValue) {
+  function buildMapEntryNode(scope, key, path, elemChildren, instValue, opts = {}) {
     const instObj = isPlainObject(instValue) && !isShell(instValue) ? instValue : {};
     const children =
       elemChildren == null
@@ -801,6 +813,7 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
       tags: hiddenEntriesOf(instObj, "tags"),
       detags: hiddenEntriesOf(instObj, "detags"),
       tagsMountable: true,
+      ...(opts.canRemoveMapEntry === true ? { canRemoveMapEntry: true } : {}),
     };
   }
 
@@ -1047,11 +1060,74 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
       arr.splice(index, 1);
     },
 
+    /**
+     * 开放式键值映射新增条目：校验目标为已声明开放式 map（无封闭 keys）且非程序只读，
+     * 动态键名合法且不重复，按元素结构物化初始外壳条目落入实例字典。
+     */
+    addMapEntry(scope, mapPath, entryKey) {
+      assertWritable(scope, mapPath);
+      const r = resolveTemplatePath(scope, mapPath);
+      if (r === null || r.info.kind !== "map") throw new Error(`路径 "${mapPath}" 不是键值映射`);
+      if (Array.isArray(r.info.keys) && r.info.keys.length > 0) {
+        throw new Error(`键值映射 "${mapPath}" 使用封闭键表，不支持新增动态键`);
+      }
+      if (typeof entryKey !== "string" || entryKey.trim() === "" || entryKey !== entryKey.trim()) {
+        throw new Error("映射键名不能为空且不可含首尾空白");
+      }
+      if (!isDynamicKeyName(entryKey)) {
+        throw new Error(`映射键名 "${entryKey}" 非法（不可含 . / [ / ]、非纯数字、非 * 且不可用保留名）`);
+      }
+      const elemChildren = elementChildrenOf(r.info);
+      if (elemChildren == null) throw new Error(`键值映射 "${mapPath}" 的元素结构不可解析`);
+      const { parent, key } = ensureInstanceParent(scope, mapPath);
+      if (!isPlainObject(parent[key]) || isShell(parent[key])) parent[key] = {};
+      const dict = parent[key];
+      if (Object.hasOwn(dict, entryKey)) throw new Error(`映射条目 "${entryKey}" 已存在`);
+      dict[entryKey] = materializeMapEntry(elemChildren);
+    },
+
+    /**
+     * 开放式键值映射删除条目：校验目标为已声明开放式 map（无封闭 keys）且非程序只读，
+     * 从实例字典删除指定动态键。
+     */
+    removeMapEntry(scope, mapPath, entryKey) {
+      assertWritable(scope, mapPath);
+      const r = resolveTemplatePath(scope, mapPath);
+      if (r === null || r.info.kind !== "map") throw new Error(`路径 "${mapPath}" 不是键值映射`);
+      if (Array.isArray(r.info.keys) && r.info.keys.length > 0) {
+        throw new Error(`键值映射 "${mapPath}" 使用封闭键表，不支持删除键`);
+      }
+      const dict = instanceAt(scope, mapPath);
+      if (!isPlainObject(dict) || isShell(dict) || !Object.hasOwn(dict, entryKey) || HIDDEN_TAG_KEYS.has(entryKey)) {
+        throw new Error(`映射条目 "${entryKey}" 不存在`);
+      }
+      delete dict[entryKey];
+    },
+
     /** 保存载荷：编辑后的工作副本（两域都是单树；结构编辑在世界页，不在此）。 */
     getPayload() {
       return { world, characters };
     },
   };
+}
+
+const ROUTE_ENTRY_REQUIRED_KEYS = ["source", "mode", "direction", "target", "threshold"];
+
+/** 开放式映射条目物化：数值路由条目赋予合法默认外壳（nullable 数值字段置 null），其余按空白物化。 */
+function materializeMapEntry(elemChildren) {
+  const entry = materializeBlank(elemChildren);
+  const isRouteShape = ROUTE_ENTRY_REQUIRED_KEYS.every((k) => {
+    const info = Object.hasOwn(elemChildren, k) ? classifyRawDecl(elemChildren[k]) : null;
+    return info !== null && info.kind === "terminal" && info.valueType === "string";
+  });
+  if (isRouteShape) {
+    entry["mode"] = { value: "intercept", tags: [] };
+    entry["direction"] = { value: "decrease", tags: [] };
+    entry["threshold"] = { value: "0", tags: [] };
+    if (Object.hasOwn(entry, "ratio")) entry["ratio"] = { value: null, tags: [] };
+    if (Object.hasOwn(entry, "priority")) entry["priority"] = { value: null, tags: [] };
+  }
+  return entry;
 }
 
 /** 按元素结构物化空白元素：末端取默认值、容器递归、嵌套数组/映射留空容器。 */

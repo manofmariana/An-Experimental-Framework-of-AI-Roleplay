@@ -50,6 +50,7 @@ export function createVarTreeEditor({ el, model, onEdit }) {
   const secFolded = new Set(); // 折叠的区块 `${scope}|${section}`
   const tagsOpen = new Set(); // 展开外壳 tags 编辑器的末端 `${scope}|${path}`
   let cidForm = null; // {path, cid}（relations 新增条目行内 CID 表单）
+  let mapKeyForm = null; // {path, key}（开放式映射新增动态键行内表单）
   const structPending = new Map(); // `${scope}|${path}` → {texts}（null 结构体两值暂存）
 
   const root = el("div", "vte");
@@ -290,6 +291,32 @@ export function createVarTreeEditor({ el, model, onEdit }) {
     return form;
   }
 
+  /** 开放式键值映射新增条目行内表单（动态键名必填）。 */
+  function renderMapKeyForm() {
+    const form = el("div", "vte-form");
+    const name = el("input");
+    name.type = "text";
+    name.placeholder = "新条目键名（如 route_1）";
+    name.value = mapKeyForm.key;
+    name.onchange = () => {
+      mapKeyForm.key = name.value;
+    };
+    form.appendChild(name);
+    const ok = el("button", "vte-btn", "确定");
+    ok.onclick = () =>
+      runOp(() => {
+        model.addMapEntry(scope, mapKeyForm.path, String(name.value ?? "").trim());
+        mapKeyForm = null;
+      });
+    const cancel = el("button", "vte-btn", "取消");
+    cancel.onclick = () => {
+      mapKeyForm = null;
+      render();
+    };
+    form.append(ok, cancel);
+    return form;
+  }
+
   // ---- 树渲染 ---------------------------------------------------------------
 
   /** 折叠箭头（foldable = false 时出占位保持对齐）。 */
@@ -459,6 +486,22 @@ export function createVarTreeEditor({ el, model, onEdit }) {
         iconBtn("×", "删除元素（不动模板）", () => runOp(() => model.removeArrayElement(scope, parentPath, Number(node.key)))),
       );
     }
+    if (node.canAddMapEntry === true) {
+      btns.push(
+        iconBtn("+", "新增映射条目（动态键名必填）", () => {
+          mapKeyForm = { path: node.path, key: "" };
+          folded.delete(fk);
+          render();
+        }),
+      );
+    }
+    if (node.canRemoveMapEntry === true) {
+      const lastDot = node.path.lastIndexOf(".");
+      const parentPath = lastDot >= 0 ? node.path.slice(0, lastDot) : "";
+      btns.push(
+        iconBtn("×", "删除映射条目", () => runOp(() => model.removeMapEntry(scope, parentPath, node.key))),
+      );
+    }
     if (btns.length > 0) row.appendChild(actionsOf(...btns));
     out.appendChild(row);
 
@@ -466,6 +509,7 @@ export function createVarTreeEditor({ el, model, onEdit }) {
     renderTagsEditor(node, out);
     const kids = el("div", "vte-kids");
     if (cidForm !== null && cidForm.path === node.path) kids.appendChild(renderCidForm());
+    if (mapKeyForm !== null && mapKeyForm.path === node.path) kids.appendChild(renderMapKeyForm());
     if (isNullInitiative) {
       renderInitiativeNullForm(node, kids);
     } else {
@@ -546,6 +590,7 @@ export function createVarTreeEditor({ el, model, onEdit }) {
     select.onchange = () => {
       scope = select.value;
       cidForm = null;
+      mapKeyForm = null;
       tree.scrollTop = 0; // 换作用域 = 换一棵树，回顶
       render();
     };

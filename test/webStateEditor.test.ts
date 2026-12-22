@@ -784,3 +784,93 @@ describe("状态编辑器：全类型隐藏 TAG 槽", () => {
     ]);
   });
 });
+
+describe("web/views/state-editor.js：routes 映射直编与动态键增删", () => {
+  it("框架下发 routes map 声明后展开为可编辑字段（非未声明），支持 +/- 动态键且保留 active_when", async () => {
+    const routesDecl = {
+      map: {
+        children: {
+          source: { valueType: "string", required: true },
+          mode: { valueType: "string", required: true },
+          direction: { valueType: "string", required: true },
+          target: { valueType: "string", required: true },
+          threshold: { valueType: "string", required: true },
+          ratio: { valueType: "number", nullable: true },
+          priority: { valueType: "number", nullable: true },
+          describe: "string",
+        },
+      },
+      required: true,
+    };
+    const framework = {
+      ...FRAMEWORK,
+      world: { ...FRAMEWORK.world, routes: routesDecl },
+      character: { ...FRAMEWORK.character, routes: routesDecl },
+      policies: {
+        character: { ...FRAMEWORK.policies.character, routes: { presence: "required", write: "free" } },
+        world: { ...FRAMEWORK.policies.world, routes: { presence: "required", write: "free" } },
+      },
+    };
+    const shell = (value: unknown) => ({ value, tags: [] });
+    const h = harness({
+      runId: "r1",
+      framework,
+      world: {
+        hp: shell(10),
+        routes: {
+          route_1: {
+            source: shell("resources.HP.current"),
+            mode: shell("intercept"),
+            direction: shell("decrease"),
+            target: shell("resources.SHIELD.current"),
+            threshold: shell("0"),
+            describe: shell("旧说明"),
+            active_when: "resources.SHIELD.current > 0",
+          },
+        },
+      },
+    });
+
+    await openStateEditor(h.deps);
+    const overlay = h.mounted[0]!;
+
+    // 不出现「未声明」徽记
+    const routesRow = rowByKey(overlay, "routes");
+    assert.equal(walk(routesRow).some((n) => n.textContent === "未声明"), false);
+    const r1Row = rowByKey(overlay, "route_1");
+    assert.equal(walk(r1Row).some((n) => n.textContent === "未声明"), false);
+
+    // 直接编辑 source 与 describe
+    const sourceInput = inputInRow(rowByKey(overlay, "source"))!;
+    sourceInput.value = "resources.MP.current";
+    sourceInput.onchange!();
+    const descInput = inputInRow(rowByKey(overlay, "describe"))!;
+    descInput.value = "新说明";
+    descInput.onchange!();
+
+    // 点击 routes 的 + 按钮新增动态路由 route_2
+    const addBtn = walk(rowByKey(overlay, "routes")).find((n) => n.tag === "button" && n.textContent === "+")!;
+    addBtn.onclick!();
+    const formInput = walk(overlay).find((n) => n.tag === "input" && n.placeholder.includes("route_1"))!;
+    formInput.value = "route_2";
+    findByText(overlay, "button", "确定").onclick!();
+    assert.ok(rowByKey(overlay, "route_2"), "应渲染新增的 route_2");
+
+    // 保存校验
+    await findByText(overlay, "button", "保存").onclick!();
+    const savedWorld = h.puts.at(-1)!.body.world as Record<string, any>;
+    assert.equal(savedWorld.routes.route_1.source.value, "resources.MP.current");
+    assert.equal(savedWorld.routes.route_1.describe.value, "新说明");
+    assert.equal(savedWorld.routes.route_1.active_when, "resources.SHIELD.current > 0");
+    assert.equal(savedWorld.routes.route_2.mode.value, "intercept");
+    assert.equal(savedWorld.routes.route_2.ratio.value, null);
+
+    // 删除 route_1
+    const delBtn = walk(rowByKey(overlay, "route_1")).find((n) => n.tag === "button" && n.textContent === "×")!;
+    delBtn.onclick!();
+    await findByText(overlay, "button", "保存").onclick!();
+    const afterDelete = h.puts.at(-1)!.body.world as Record<string, any>;
+    assert.equal(Object.hasOwn(afterDelete.routes, "route_1"), false);
+    assert.equal(Object.hasOwn(afterDelete.routes, "route_2"), true);
+  });
+});

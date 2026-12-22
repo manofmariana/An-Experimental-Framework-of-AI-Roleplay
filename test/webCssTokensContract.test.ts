@@ -509,4 +509,24 @@ describe("作者工作台布局防错位契约", () => {
     assert.match(css, /\.world-loadstate:empty\s*\{\s*display:\s*none;/);
     assert.match(css, /\.world-lore-detail\s*>\s*\*\s*\{\s*flex:\s*none;/);
   });
+
+  it("纵向滚动卡片防压扁（flex-shrink: 0）且工作区铺展无窄 max-width 截断", () => {
+    const css = readWebFile("style.css");
+    const comp = readWebFile("components.css");
+    assert.match(css, /\.author-section-card\s*\{[^}]*flex-shrink:\s*0\s*;/);
+    assert.match(css, /\.world-core-card\s*\{[^}]*flex-shrink:\s*0\s*;/);
+    assert.match(css, /\.routes-card\s*\{[^}]*flex-shrink:\s*0\s*;/);
+    assert.match(comp, /\.of-card\s*\{[^}]*flex-shrink:\s*0\s*;/);
+
+    const ruleOf = (src: string, selector: string): string => {
+      const m = src.match(new RegExp(`${escapeRegExp(selector)}\\s*\\{([^}]*)\\}`));
+      assert.ok(m, `应存在规则 ${selector}`);
+      return m[1]!;
+    };
+    assert.doesNotMatch(ruleOf(css, ".world-core-editor"), /max-width\s*:/);
+    assert.doesNotMatch(ruleOf(css, ".openings-editor"), /max-width\s*:/);
+    assert.doesNotMatch(ruleOf(css, ".openings-head-text"), /max-width\s*:/);
+    assert.doesNotMatch(ruleOf(css, ".char-detail-body"), /max-width\s*:/);
+    assert.match(css, /\.routes-field-hint\s*\{[^}]*word-break:\s*break-word\s*;/);
+  });
 });

@@ -437,7 +437,7 @@ describe("GET /api/framework（框架声明下发）", () => {
       "location", "initiative", "relations", "long_term_memory", "tools",
       "acted", "action_used", "group", "channel", "channel_role", "channel_methods", "timer", "isPlayer", "alive",
       "unit_tier", "unit_count", "swarm_multiplier",
-      "appearance", "workingset", "pending_invitation", "statuses",
+      "appearance", "workingset", "pending_invitation", "statuses", "routes",
     ]);
     assert.equal(Object.hasOwn(data["character"], "time"), false, "只读 time 投影不随框架声明的实例树下发");
     assert.ok(Array.isArray(data["systemTags"]) && data["systemTags"].includes("aud") && data["systemTags"].includes("系统全知"));
@@ -469,11 +469,30 @@ describe("GET /api/framework（框架声明下发）", () => {
       required: true,
     });
 
-    // world = time / directives / incident
+    // world = time / directives / incident / routes
     const time = data["world"]["time"];
     assert.deepEqual(Object.keys(time.children), ["clock"]);
     assert.deepEqual(time.children["clock"], { valueType: "number", required: true });
-    assert.deepEqual(Object.keys(data["world"]), ["time", "directives", "incident"]);
+    assert.deepEqual(Object.keys(data["world"]), ["time", "directives", "incident", "routes"]);
+
+    // routes = 框架开放式键值映射（world 与 character 同构下发）
+    const expectedRoutesDecl = {
+      map: {
+        children: {
+          source: { valueType: "string", required: true },
+          mode: { valueType: "string", required: true },
+          direction: { valueType: "string", required: true },
+          target: { valueType: "string", required: true },
+          threshold: { valueType: "string", required: true },
+          ratio: { valueType: "number", nullable: true },
+          priority: { valueType: "number", nullable: true },
+          describe: "string",
+        },
+      },
+      required: true,
+    };
+    assert.deepEqual(data["world"]["routes"], expectedRoutesDecl);
+    assert.deepEqual(data["character"]["routes"], expectedRoutesDecl);
 
     // raw 形态：无编译闭包/编译产物键（kind="terminal"|.../compiled/matcher/projectionOnly）
     const flat = JSON.stringify(data);
@@ -491,6 +510,8 @@ describe("GET /api/framework（框架声明下发）", () => {
     assert.deepEqual(data["policies"]["character"]["channel_methods"], { presence: "required", write: "program" });
     assert.deepEqual(data["policies"]["world"]["time"], { presence: "required", write: "program" });
     assert.deepEqual(data["policies"]["world"]["time.clock"], { presence: "required", write: "program" });
+    assert.deepEqual(data["policies"]["world"]["routes"], { presence: "required", write: "free" });
+    assert.deepEqual(data["policies"]["character"]["routes"], { presence: "required", write: "free" });
   });
 });
 
