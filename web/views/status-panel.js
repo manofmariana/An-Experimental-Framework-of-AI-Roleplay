@@ -27,6 +27,7 @@
  */
 
 import { createModal, createSegmented } from "../ui/index.js";
+import { applyAvatarContent, sessionAvatarUrl } from "./avatar-cropper.js";
 import { buildBaselineStatusView, buildTemplateZones, STATUS_MODE } from "./status-model.js";
 import { renderPart } from "./status-parts.js";
 
@@ -528,7 +529,7 @@ export function createStatusPanel({
     if (character.alive === false) card.classList.add("is-dead");
 
     const head = el("div", "sb-roster-head");
-    head.appendChild(el("span", "sb-avatar", character.avatarChar));
+    head.appendChild(renderAvatarNode("sb-avatar", character));
 
     const main = el("div", "sb-roster-main");
     const nameRow = el("div", "sb-roster-name-row");
@@ -609,6 +610,18 @@ export function createStatusPanel({
     return roster;
   }
 
+  function renderAvatarNode(className, character) {
+    const node = el("span", className);
+    const runId = getState()?.runId ?? null;
+    applyAvatarContent(node, {
+      el,
+      avatarUrl: sessionAvatarUrl(character.avatarFilename, runId),
+      fallbackChar: character.avatarChar,
+      alt: character.title || character.cid || "",
+    });
+    return node;
+  }
+
   // ---- 底部区沿用的展开式基线卡（无模板时整区隐藏） ----
 
   function renderWorldCard(view) {
@@ -649,7 +662,7 @@ export function createStatusPanel({
   function renderCharacterHead(character) {
     const head = el("summary", "sb-char-head");
     const identity = el("span", "sb-char-identity");
-    identity.appendChild(el("span", "sb-avatar", character.avatarChar));
+    identity.appendChild(renderAvatarNode("sb-avatar", character));
     const wrap = el("span", "sb-char-name-wrap");
     const nameRow = el("span", "sb-char-name-row");
     nameRow.appendChild(el("span", "sb-char-name", character.title));
@@ -932,7 +945,7 @@ export function createStatusPanel({
   function renderSheetProfile(character) {
     const head = el("div", "sb-sheet-profile");
     if (character.alive === false) head.classList.add("is-dead");
-    head.appendChild(el("span", "sb-avatar sb-sheet-avatar", character.avatarChar));
+    head.appendChild(renderAvatarNode("sb-avatar sb-sheet-avatar", character));
 
     const info = el("div", "sb-sheet-id");
     info.appendChild(el("div", "sb-sheet-name", character.title));

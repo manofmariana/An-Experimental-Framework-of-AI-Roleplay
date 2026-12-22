@@ -366,6 +366,7 @@ export interface BaselineCharacterView {
   swarmMultiplier: number | null;
   title: string;
   avatarChar: string;
+  avatarFilename: string | null;
   gender: BaselineFieldView;
   age: BaselineFieldView;
   personality: BaselineFieldView;

@@ -593,6 +593,7 @@ export const SYSTEM_CHAR_KEYS = new Set([
   "unit_tier",
   "unit_count",
   "swarm_multiplier",
+  "avatar",
 ]);
 
 /** 标签 / 能力类底层衍生键：收进详卡默认折叠的「系统与标签」区，不占主属性区。 */
@@ -1959,6 +1960,15 @@ function buildCharacterView(cid, tree, access, builder, templateContext, worldCo
   const title =
     name.present && !name.denied && name.display !== "—" && name.display !== "" ? name.display : cid;
   const avatarChar = [...title][0] ?? "?";
+  const avatarField = fieldView(safeTree, ["avatar"], base, denied);
+  // 拟真模式下 avatar 被 denied 时返回 null，避免泄露隐藏角色头像
+  const avatarFilename =
+    avatarField.present &&
+    !avatarField.denied &&
+    typeof avatarField.value === "string" &&
+    avatarField.value.trim() !== ""
+      ? avatarField.value.trim()
+      : null;
 
   const gender = fieldView(safeTree, ["gender"], base, denied);
   const age = fieldView(safeTree, ["age"], base, denied);
@@ -2041,6 +2051,7 @@ function buildCharacterView(cid, tree, access, builder, templateContext, worldCo
     swarmMultiplier,
     title,
     avatarChar,
+    avatarFilename,
     gender,
     age,
     personality,

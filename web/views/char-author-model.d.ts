@@ -71,3 +71,5 @@ export function normalizeActionsDraftList(rawActions: unknown): ActionDraft[];
 export function validateAndSerializeActions(
   drafts: readonly Partial<ActionDraft>[],
 ): { ok: true; actions: Record<string, unknown>[] } | { ok: false; error: string; index?: number };
+
+export function normalizeAvatarField(raw: unknown): string;
