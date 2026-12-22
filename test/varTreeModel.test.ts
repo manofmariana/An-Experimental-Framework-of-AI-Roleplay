@@ -1154,3 +1154,126 @@ describe("var-tree-model：角色与世界系统容器仅程序策略判定", ()
     assert.deepEqual((w.world as any).pair.tags, [{ name: "t", level: 1 }]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 框架 routes 映射与开放式字典条目增删（addMapEntry / removeMapEntry）
+// ---------------------------------------------------------------------------
+
+describe("var-tree-model：routes 映射与开放式 map 条目增删", () => {
+  const ROUTES_DECL = {
+    map: {
+      children: {
+        source: { valueType: "string", required: true },
+        mode: { valueType: "string", required: true },
+        direction: { valueType: "string", required: true },
+        target: { valueType: "string", required: true },
+        threshold: { valueType: "string", required: true },
+        ratio: { valueType: "number", nullable: true },
+        priority: { valueType: "number", nullable: true },
+        describe: "string",
+      },
+    },
+    required: true,
+  };
+
+  function withRoutesFramework(w: Working) {
+    (w.framework.world as Record<string, unknown>).routes = ROUTES_DECL;
+    (w.framework.character as Record<string, unknown>).routes = ROUTES_DECL;
+    (w.framework.policies.world as Record<string, unknown>).routes = { presence: "required", write: "free" };
+    (w.framework.policies.character as Record<string, unknown>).routes = { presence: "required", write: "free" };
+    return w;
+  }
+
+  it("world/character routes 展开为可编辑字段（非 unknown），保留 active_when 隐藏元槽", () => {
+    const w = withRoutesFramework(makeWorking());
+    (w.world as any).routes = {
+      route_1: {
+        source: shell("resources.HP.current"),
+        mode: shell("intercept"),
+        direction: shell("decrease"),
+        target: shell("resources.SHIELD.current"),
+        threshold: shell("0"),
+        describe: shell("护盾抵伤"),
+        active_when: "resources.SHIELD.current > 0",
+      },
+    };
+    (charTree(w) as any).routes = {
+      r_char: {
+        source: shell("hp"),
+        mode: shell("overflow"),
+        direction: shell("decrease"),
+        target: shell("rage"),
+        threshold: shell("0"),
+      },
+    };
+
+    const m = modelOf(w);
+    const worldRoutes = childAt(m.buildTree("world"), "routes") as ContainerNode;
+    assert.equal(worldRoutes.kind, "container");
+    assert.equal(worldRoutes.isMap, true);
+    assert.equal(worldRoutes.canAddMapEntry, true);
+    const r1 = childAt(worldRoutes, "route_1") as ContainerNode;
+    assert.equal(r1.kind, "container");
+    assert.equal(r1.canRemoveMapEntry, true);
+    assert.equal(r1.children.some((n) => n.kind === "unknown"), false);
+    assert.equal(r1.children.some((n) => n.key === "active_when"), false);
+    assert.equal(terminalOf(r1, "source").system, false);
+    assert.equal(terminalOf(r1, "describe").value, "护盾抵伤");
+
+    m.writeTerminalValue("world", "routes.route_1.source", "resources.MP.current");
+    m.writeTerminalValue("world", "routes.route_1.describe", "蓝量抵伤");
+    assert.equal((w.world as any).routes.route_1.source.value, "resources.MP.current");
+    assert.equal((w.world as any).routes.route_1.describe.value, "蓝量抵伤");
+    assert.equal((w.world as any).routes.route_1.active_when, "resources.SHIELD.current > 0");
+
+    const charRoutes = childAt(m.buildTree("C1001"), "routes") as ContainerNode;
+    assert.equal(charRoutes.isMap, true);
+    assert.equal(charRoutes.canAddMapEntry, true);
+    assert.equal(childAt(charRoutes, "r_char").kind, "container");
+  });
+
+  it("addMapEntry / removeMapEntry：开放式 map 支持增删动态键，routes 物化合法默认外壳", () => {
+    const w = withRoutesFramework(makeWorking());
+    (w.world as any).routes = {};
+    const m = modelOf(w);
+
+    m.addMapEntry("world", "routes", "shield_absorb");
+    assert.deepEqual((w.world as any).routes.shield_absorb, {
+      source: { value: "", tags: [] },
+      mode: { value: "intercept", tags: [] },
+      direction: { value: "decrease", tags: [] },
+      target: { value: "", tags: [] },
+      threshold: { value: "0", tags: [] },
+      ratio: { value: null, tags: [] },
+      priority: { value: null, tags: [] },
+      describe: { value: "", tags: [] },
+    });
+
+    assert.throws(() => m.addMapEntry("world", "routes", "shield_absorb"), /已存在/);
+    assert.throws(() => m.addMapEntry("world", "routes", "a.b"), /非法/);
+    assert.throws(() => m.addMapEntry("world", "routes", "123"), /非法/);
+    assert.throws(() => m.addMapEntry("world", "routes", "tags"), /非法/);
+    assert.throws(() => m.addMapEntry("world", "routes", "  "), /不能为空/);
+
+    m.removeMapEntry("world", "routes", "shield_absorb");
+    assert.equal(Object.hasOwn((w.world as any).routes, "shield_absorb"), false);
+    assert.throws(() => m.removeMapEntry("world", "routes", "shield_absorb"), /不存在/);
+  });
+
+  it("封闭 keys 字典禁止增删动态键，且视图不标 canAddMapEntry / canRemoveMapEntry", () => {
+    const w = makeWorking();
+    (w.sys.varsTemplate.world.children as any).fixed = {
+      map: { keys: ["A", "B"], children: { value: "number" } },
+    };
+    (w.world as any).fixed = { A: { value: shell(1) }, B: { value: shell(2) } };
+    const m = modelOf(w);
+
+    const fixed = childAt(m.buildTree("world"), "fixed") as ContainerNode;
+    assert.equal(fixed.isMap, true);
+    assert.equal(fixed.canAddMapEntry, false);
+    assert.equal((childAt(fixed, "A") as ContainerNode).canRemoveMapEntry, undefined);
+
+    assert.throws(() => m.addMapEntry("world", "fixed", "C"), /封闭键表/);
+    assert.throws(() => m.removeMapEntry("world", "fixed", "A"), /封闭键表/);
+  });
+});

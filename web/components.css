@@ -553,6 +553,7 @@
 .of-card {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   min-width: 0;
   border: 1px solid var(--of-border-default);
   border-radius: var(--of-radius-xl);

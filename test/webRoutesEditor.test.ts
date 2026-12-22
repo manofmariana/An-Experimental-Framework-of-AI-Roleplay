@@ -307,4 +307,32 @@ describe("web/views/routes-editor.js（通用与私有数值路由编辑器）",
       },
     );
   });
+
+  it("字段下方渲染完整 .routes-field-hint 说明并保留简洁 placeholder", () => {
+    const editor = createRoutesEditor({ el: fakeEl, scope: "world" });
+    const root = editor.root as FakeEl;
+    editor.load({
+      shield_absorb: {
+        source: "resources.HP.current",
+        mode: "intercept",
+        direction: "decrease",
+        target: "resources.SHIELD.current",
+        threshold: "0",
+      },
+    });
+
+    assert.equal(findOne(root, "routes-id-input").placeholder, "shield_absorb");
+    assert.equal(findOne(root, "routes-source-input").placeholder, "resources.HP.current");
+    assert.equal(findOne(root, "routes-target-input").placeholder, "resources.SHIELD.current");
+    assert.equal(findOne(root, "routes-threshold-input").placeholder, "0");
+    assert.equal(findOne(root, "routes-active-when-input").placeholder, "resources.SHIELD.current > 0");
+    assert.equal(findOne(root, "routes-describe-input").placeholder, "说明该路由用途");
+
+    const hints = findAll(root, "routes-field-hint").map((node) => node.textContent);
+    assert.ok(hints.some((t) => t.includes("唯一标识") && t.includes("shield_absorb")));
+    assert.ok(hints.some((t) => t.includes("characters.C1.resources.HP.current")));
+    assert.ok(hints.some((t) => t.includes("characters.C2.resources.HP.current")));
+    assert.ok(hints.some((t) => t.includes("resources.HP.max")));
+    assert.ok(hints.some((t) => t.includes("无骰子布尔表达式")));
+  });
 });

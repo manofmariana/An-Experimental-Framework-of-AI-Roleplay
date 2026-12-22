@@ -84,6 +84,12 @@ export interface ContainerNode extends NodeBase {
   /** 本节点隐藏槽负向 detags。 */
   detags: TagMount[];
   tagsMountable: boolean;
+  /** 是否为键值映射容器节点。 */
+  isMap?: boolean;
+  /** 开放式映射（无封闭 keys 且非程序只读）可新增动态键条目。 */
+  canAddMapEntry?: boolean;
+  /** 开放式映射条目节点可从父字典删除。 */
+  canRemoveMapEntry?: boolean;
 }
 
 /** 结构化数组节点：children = 各元素（elementType = 引用类型名；null = 内联元素结构；框架数组 relations 同为数组）。 */
@@ -149,6 +155,8 @@ export interface VarTreeModel {
   addRelationEntry(scope: string, cid: string): void;
   addArrayElement(scope: string, arrayPath: string): void;
   removeArrayElement(scope: string, arrayPath: string, index: number): void;
+  addMapEntry(scope: string, mapPath: string, key: string): void;
+  removeMapEntry(scope: string, mapPath: string, key: string): void;
   getPayload(): { world: any; characters: any };
 }
 

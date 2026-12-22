@@ -195,12 +195,13 @@ export function buildBlankWorldFiles(): Record<string, string> {
 // 框架声明原始形态（GET /api/framework 的下发序列化）
 // ---------------------------------------------------------------------------
 
-/** 原始声明节点（Web 声明树语法：末端字符串简写 / {valueType, nullable, required, formula} / {children} / {array:{children}}）。 */
+/** 原始声明节点（Web 声明树语法：末端字符串简写 / {valueType, nullable, required, formula} / {children} / {array:{children}} / {map:{children, keys?}}）。 */
 type RawFrameworkDecl =
   | string
   | { valueType: string; nullable?: true; required?: true; formula?: unknown }
   | { children: Record<string, RawFrameworkDecl>; required?: true }
-  | { array: { children: Record<string, RawFrameworkDecl> }; required?: true };
+  | { array: { children: Record<string, RawFrameworkDecl> }; required?: true }
+  | { map: { children: Record<string, RawFrameworkDecl>; keys?: readonly string[] }; required?: true };
 
 /** 编译后的公式声明 → 原始 spec（binds/terms 回到声明语法；编译产物 matcher/compiled 不外泄）。 */
 function rawFormulaOf(formula: FormulaDecl): unknown {
@@ -280,8 +281,15 @@ function rawDeclOf(
       ...(required ? { required: true as const } : {}),
     };
   }
-  // 框架声明树（系统分支常量）不含键值映射节点：映射只出现在作者模板，经模板文件下发
-  if (decl.kind === "map") return null;
+  if (decl.kind === "map") {
+    return {
+      map: {
+        children: rawDeclChildrenOf(decl.element.children, relPath, policies),
+        ...(decl.keys !== undefined ? { keys: [...decl.keys] } : {}),
+      },
+      ...(required ? { required: true as const } : {}),
+    };
+  }
   return {
     children: rawDeclChildrenOf(decl.children, relPath, policies),
     ...(required ? { required: true as const } : {}),

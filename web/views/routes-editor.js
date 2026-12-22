@@ -375,10 +375,14 @@ export function createRoutesEditor({ el, scope = "world", onSave, onChange } = {
     return { ok: true, routes: out };
   }
 
-  function fieldWrap(labelText, control, wide = false) {
-    const wrap = el("label", wide ? "routes-field routes-field--wide" : "routes-field");
+  function fieldWrap(labelText, control, options = {}) {
+    const opts = typeof options === "boolean" ? { wide: options } : (options ?? {});
+    const wrap = el("label", opts.wide ? "routes-field routes-field--wide" : "routes-field");
     wrap.appendChild(el("span", "routes-field-label", labelText));
     wrap.appendChild(control);
+    if (typeof opts.hint === "string" && opts.hint.trim() !== "") {
+      wrap.appendChild(el("span", "routes-field-hint", opts.hint));
+    }
     return wrap;
   }
 
@@ -405,7 +409,7 @@ export function createRoutesEditor({ el, scope = "world", onSave, onChange } = {
       const idInput = createInput({
         el,
         value: draft.id,
-        placeholder: "如 shield_absorb、rage_absorb、damage_transfer",
+        placeholder: "shield_absorb",
         ariaLabel: "路由 ID",
         onInput: (value) => {
           draft.id = String(value ?? "");
@@ -424,14 +428,19 @@ export function createRoutesEditor({ el, scope = "world", onSave, onChange } = {
         onClick: () => removeDraftAt(index),
       });
       removeBtn.classList.add("routes-remove");
-      cardHead.append(fieldWrap("路由 ID", idInput, false), removeBtn);
+      cardHead.append(
+        fieldWrap("路由 ID", idInput, {
+          hint: "唯一标识，如 shield_absorb、rage_absorb、damage_transfer",
+        }),
+        removeBtn,
+      );
 
       const grid = el("div", "routes-card-grid");
 
       const sourceInput = createInput({
         el,
         value: draft.source,
-        placeholder: "resources.HP.current 或 characters.C1.resources.HP.current",
+        placeholder: "resources.HP.current",
         ariaLabel: "源路径",
         onInput: (value) => {
           draft.source = String(value ?? "");
@@ -470,7 +479,7 @@ export function createRoutesEditor({ el, scope = "world", onSave, onChange } = {
       const targetInput = createInput({
         el,
         value: draft.target,
-        placeholder: "resources.SHIELD.current 或 characters.C2.resources.HP.current",
+        placeholder: "resources.SHIELD.current",
         ariaLabel: "目标路径",
         onInput: (value) => {
           draft.target = String(value ?? "");
@@ -483,7 +492,7 @@ export function createRoutesEditor({ el, scope = "world", onSave, onChange } = {
       const thresholdInput = createInput({
         el,
         value: draft.threshold,
-        placeholder: "0 或 resources.HP.max",
+        placeholder: "0",
         ariaLabel: "阈值",
         onInput: (value) => {
           draft.threshold = String(value ?? "");
@@ -526,7 +535,7 @@ export function createRoutesEditor({ el, scope = "world", onSave, onChange } = {
       const activeWhenInput = createInput({
         el,
         value: draft.active_when,
-        placeholder: "可选，无骰子布尔表达式，如 resources.SHIELD.current > 0",
+        placeholder: "resources.SHIELD.current > 0",
         ariaLabel: "条件存续",
         onInput: (value) => {
           draft.active_when = String(value ?? "");
@@ -539,7 +548,7 @@ export function createRoutesEditor({ el, scope = "world", onSave, onChange } = {
       const describeInput = createInput({
         el,
         value: draft.describe,
-        placeholder: "可选，说明该路由用途",
+        placeholder: "说明该路由用途",
         ariaLabel: "路由说明",
         onInput: (value) => {
           draft.describe = String(value ?? "");
@@ -550,14 +559,23 @@ export function createRoutesEditor({ el, scope = "world", onSave, onChange } = {
       describeInput.classList.add("routes-describe-input");
 
       grid.append(
-        fieldWrap("源路径 source", sourceInput),
-        fieldWrap("目标路径 target", targetInput),
+        fieldWrap("源路径 source", sourceInput, {
+          hint: "支持相对路径（resources.HP.current）或跨角色绝对路径（characters.C1.resources.HP.current）",
+        }),
+        fieldWrap("目标路径 target", targetInput, {
+          hint: "支持相对路径（resources.SHIELD.current）或跨角色绝对路径（characters.C2.resources.HP.current）",
+        }),
         fieldWrap("模式 mode", modeSelect),
         fieldWrap("方向 direction", dirSelect),
-        fieldWrap("阈值 threshold", thresholdInput),
+        fieldWrap("阈值 threshold", thresholdInput, {
+          hint: "支持数值（如 0）或路径（如 resources.HP.max）",
+        }),
         fieldWrap("倍率 ratio（可选，默认 1）", ratioInput),
         fieldWrap("优先级 priority（可选，默认 0）", priorityInput),
-        fieldWrap("条件存续 active_when（可选）", activeWhenInput, true),
+        fieldWrap("条件存续 active_when（可选）", activeWhenInput, {
+          wide: true,
+          hint: "无骰子布尔表达式，满足时该路由生效，留空则常驻生效",
+        }),
         fieldWrap("说明 describe（可选）", describeInput, true),
       );
 
