@@ -16,7 +16,12 @@
  * 可见性 = 公共定义 id 末端 tags 按演员 TAG 求值；私有定义对属主恒可见；
  * 不可见 = 决策解析失败（该步拒绝/重试）。
  */
-import type { DicePort } from "../ports.js";
+import {
+  annotateRollsSince,
+  markRollCollectorIndex,
+  withRollContext,
+  type DicePort,
+} from "../ports.js";
 import type { ActionCatalog, ActionSelectorCandidate } from "../truth/actionCatalog.js";
 import {
   isActionActiveFor,
@@ -586,7 +591,21 @@ function executeOps(
   for (const op of ops) {
     switch (op.kind) {
       case "set": {
-        const value = evaluateFormulaValue(op.expr, env, rollDice, "set.expr");
+        const mark = markRollCollectorIndex(rollDice);
+        const value = withRollContext(
+          rollDice,
+          {
+            source: "action",
+            label: `${action.name} · ${op.path.path}`,
+            formula: op.expr.expr,
+            actorCid: actor,
+            ...(env.targetCid !== null ? { targetCid: env.targetCid } : {}),
+          },
+          () => evaluateFormulaValue(op.expr, env, rollDice, "set.expr"),
+        );
+        if (typeof value === "number" && Number.isFinite(value)) {
+          annotateRollsSince(rollDice, mark, { total: value });
+        }
         const path = actionPathAt(op.path, actor, env.targetCid);
         let deltaValue: unknown = value;
         if (op.op === "+=" || op.op === "-=") {
@@ -676,18 +695,43 @@ function runStage(
 ): { passed: boolean; stop: boolean } {
   // stage.vars 顺序求值并写入当前路径作用域
   for (const [index, variable] of stage.vars.entries()) {
-    const value = evaluateFormulaValue(
-      variable.expr,
-      env,
+    const mark = markRollCollectorIndex(rollDice);
+    const value = withRollContext(
       rollDice,
-      `${stageAt}.vars[${index}]`,
+      {
+        source: "action",
+        label: `${env.action.name} · ${variable.name}`,
+        formula: variable.expr.expr,
+        actorCid: env.actor,
+        ...(env.targetCid !== null ? { targetCid: env.targetCid } : {}),
+      },
+      () => evaluateFormulaValue(variable.expr, env, rollDice, `${stageAt}.vars[${index}]`),
     );
+    if (typeof value === "number" && Number.isFinite(value)) {
+      annotateRollsSince(rollDice, mark, { total: value });
+    }
     varsMap[variable.name] = value;
   }
   let passed = true;
   if (stage.gate !== undefined) {
-    const value = evaluateFormulaValue(stage.gate, env, rollDice, `${stageAt}.gate`);
+    const gateExpr = stage.gate;
+    const mark = markRollCollectorIndex(rollDice);
+    const value = withRollContext(
+      rollDice,
+      {
+        source: "action",
+        label: `${env.action.name}${stage.id !== undefined ? ` · ${stage.id}` : ""} 检定`,
+        formula: gateExpr.expr,
+        actorCid: env.actor,
+        ...(env.targetCid !== null ? { targetCid: env.targetCid } : {}),
+      },
+      () => evaluateFormulaValue(gateExpr, env, rollDice, `${stageAt}.gate`),
+    );
     passed = formulaTruthy(value);
+    annotateRollsSince(rollDice, mark, {
+      ...(typeof value === "number" && Number.isFinite(value) ? { total: value } : {}),
+      gate: { passed, expr: gateExpr.expr },
+    });
   }
   if (passed) {
     executeOps(stage.ops, env, rollDice, state, selected);

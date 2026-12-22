@@ -16,7 +16,13 @@
  * 各公式可另声明 consts（键名即表达式内引用的标识符；不得与可用变量同名）。
  */
 import { z } from "zod";
-import { rollDice, type DicePort } from "../ports.js";
+import {
+  annotateRollsSince,
+  markRollCollectorIndex,
+  rollDice,
+  withRollContext,
+  type DicePort,
+} from "../ports.js";
 import { compileFormula, type CompiledFormula } from "../shared/formula.js";
 
 // ---------------------------------------------------------------------------
@@ -173,8 +179,25 @@ export interface FortuneRoll {
 
 /** 投良恶/程度（每次 GM 激活前一次：先 1×d100 良恶，再 severity 表达式内骰子从左到右消费）。 */
 export function rollFortune(config: IncidentConfig, D: number, roll: DicePort): FortuneRoll {
-  const malignant = rollDice(roll, 100) <= malignPercent(config, D);
-  const severity = config.severity.evaluate({ f: hitF(config, D), D }, roll);
+  const threshold = malignPercent(config, D);
+  const malignMark = markRollCollectorIndex(roll);
+  const malignRolled = withRollContext(
+    roll,
+    { source: "incident", label: "突发恶性判定", formula: "1d100" },
+    () => rollDice(roll, 100),
+  );
+  const malignant = malignRolled <= threshold;
+  annotateRollsSince(roll, malignMark, {
+    total: malignRolled,
+    gate: { passed: malignant, dc: Math.round(threshold) },
+  });
+  const severityMark = markRollCollectorIndex(roll);
+  const severity = withRollContext(
+    roll,
+    { source: "incident", label: "突发严重度", formula: config.severity.expr },
+    () => config.severity.evaluate({ f: hitF(config, D), D }, roll),
+  );
+  annotateRollsSince(roll, severityMark, { total: severity });
   return { D, malignant, severity };
 }
 
@@ -223,7 +246,19 @@ export function evaluateIncident(
   for (const group of [...groups].sort((a, b) => a.key.localeCompare(b.key))) {
     const D = mismatchD(config, group.locationLevel, group.memberLevels);
     const p = hitProbability(config, D, group.remainingMinutes);
-    if (rollDice(roll, 100) > p * 100) continue;
+    const threshold = p * 100;
+    const mark = markRollCollectorIndex(roll);
+    const rolled = withRollContext(
+      roll,
+      { source: "incident", label: `突发命中 · ${group.locationName}`, formula: "1d100" },
+      () => rollDice(roll, 100),
+    );
+    const missed = rolled > threshold;
+    annotateRollsSince(roll, mark, {
+      total: rolled,
+      gate: { passed: !missed, dc: Math.round(threshold) },
+    });
+    if (missed) continue;
     if (best === null || p > best.p || (p === best.p && group.key < best.group.key)) {
       best = { group, D, p };
     }

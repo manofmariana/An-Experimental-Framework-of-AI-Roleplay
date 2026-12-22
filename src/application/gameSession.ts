@@ -36,7 +36,7 @@ import type { Display, OverflowChoiceRequest, SkillChoiceRequest } from "../disp
 import type { OverflowResolution } from "../truth/varCategory.js";
 import { readCacheStats } from "../llm/cacheStats.js";
 import { LLMAbortedError, type ConfigurableChatPort } from "../llm/chatPort.js";
-import type { DicePort } from "../ports.js";
+import { wrapDicePort, type DicePort, type RollRecord } from "../ports.js";
 import {
   deriveNext,
   expectedGmDurationCids,
@@ -710,6 +710,7 @@ export class GameSession {
     invitation: ActorInvitationContext | undefined,
     skillFlow?: UpgradeSkillFlowResult,
     upgradeResolved?: UpgradeAllocationResult[],
+    dicePort: DicePort = this.rollDice,
   ): ReturnType<typeof planActorDecision> {
     const markers = pkg.markers ?? [];
     const hasAction = markers.some((marker) => marker.type === "action");
@@ -723,10 +724,10 @@ export class GameSession {
       abilitiesView,
       ...(invitation !== undefined ? { invitation } : {}),
       ...(hasAction ? { actionRuntime: this.actionRuntime(truth, cid, parsed) } : {}),
-      ...(hasUpgrade ? { upgradeRuntime: this.upgradeRuntime(truth) } : {}),
+      ...(hasUpgrade ? { upgradeRuntime: this.upgradeRuntime(truth, dicePort) } : {}),
       ...(hasUpgrade && skillFlow !== undefined ? { skillFlow } : {}),
       ...(upgradeResolved !== undefined ? { upgradeResolved } : {}),
-      rollDice: this.rollDice,
+      rollDice: dicePort,
     });
   }
 
@@ -765,6 +766,7 @@ export class GameSession {
     seq: number,
     signal: AbortSignal,
     activationId: string,
+    dicePort: DicePort = this.rollDice,
   ): Promise<UpgradeSkillFlowResult | undefined> {
     const marker = (pkg.markers ?? []).find((item) => item.type === "upgrade");
     if (marker === undefined) return undefined;
@@ -782,18 +784,18 @@ export class GameSession {
         this.contexts.for({ kind: "character", cid }, { truth: hostTruth, proseWindowTurns: this.proseWindowTurns }),
       display: this.display,
       activationId,
-      rollDice: this.rollDice,
+      rollDice: dicePort,
     });
   }
 
   /** 升级结算依赖（含进度配置的严格解析；无配置 = 拒绝该步）。 */
-  private upgradeRuntime(truth: TruthStores): UpgradeRuntime {
+  private upgradeRuntime(truth: TruthStores, dicePort: DicePort = this.rollDice): UpgradeRuntime {
     const parsed = parseSys(truth.sys.saveData());
     if (parsed.progression === null) throw new Error("本档没有进度配置（progression.json）：拒绝升级");
     return {
       progression: parsed.progression,
       writeDeps: varWriteDepsOf(parsed, new Set(Object.keys(truth.characters.all()))),
-      rollDice: this.rollDice,
+      rollDice: dicePort,
     };
   }
 
@@ -1052,14 +1054,16 @@ export class GameSession {
     const cid = this.playerCid(truth);
     const seq = this.startStep();
     const invitation = this.invitationCtx(truth, cid, cmd.invitation);
+    const stepRolls: RollRecord[] = [];
+    const tracedDice = wrapDicePort(this.rollDice, stepRolls);
     try {
-      const setup = applyScheduleSetup(truth, cmd.setup, this.rollDice);
+      const setup = applyScheduleSetup(truth, cmd.setup, tracedDice);
       // 邀请应答激活：timer 置当前时钟弹出（立即到期；setup 段 before = 邀请前值，拒绝时据此还原）
       if (invitation !== undefined) setup.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
       const pkg = this.parsePlayerInput(input) ?? { inner: input, dialogue: input };
       // 升级标记 → 技能线（加点 → 生成候选 → 二次选择）；普通玩家步不占用 activation 身份
-      const skillFlow = await this.playerSkillFlow(truth, cid, pkg, seq);
-      const effects = this.planDecision(truth, cid, pkg, seq, invitation, skillFlow);
+      const skillFlow = await this.playerSkillFlow(truth, cid, pkg, seq, tracedDice);
+      const effects = this.planDecision(truth, cid, pkg, seq, invitation, skillFlow, undefined, tracedDice);
       this.recordUiEvents(effects.uiEvents);
       // 邀请应答步记邀请上下文（与角色步同形）：邀请投影增量/重建的应答判据（显式 contactSeq + accepted）
       this.finishStep(
@@ -1072,6 +1076,7 @@ export class GameSession {
           ...(effects.action !== undefined ? { action: effects.action } : {}),
           ...(effects.upgrade !== undefined ? { upgrade: effects.upgrade } : {}),
           ...(effects.wake !== undefined ? { wake: effects.wake } : {}),
+          ...(stepRolls.length > 0 ? { rolls: stepRolls } : {}),
         },
         { setup, effects: effects.changes },
       );
@@ -1090,6 +1095,7 @@ export class GameSession {
     cid: string,
     pkg: DecisionPackage,
     seq: number,
+    dicePort: DicePort = this.rollDice,
   ): Promise<UpgradeSkillFlowResult | undefined> {
     if (!(pkg.markers ?? []).some((marker) => marker.type === "upgrade")) return undefined;
     const activationId = `${this.runId}:act:${++this.activationSeq}`;
@@ -1097,7 +1103,7 @@ export class GameSession {
     this.activationController = controller;
     this.activeActivationId = activationId;
     try {
-      return await this.runUpgradeSkillFlow(truth, cid, pkg, seq, controller.signal, activationId);
+      return await this.runUpgradeSkillFlow(truth, cid, pkg, seq, controller.signal, activationId, dicePort);
     } finally {
       this.activationController = null;
       this.activeActivationId = null;
@@ -1143,7 +1149,9 @@ export class GameSession {
     const truth = this.liveTruth();
     const seq = this.startStep();
     const invitation = this.invitationCtx(truth, cid, cmd.invitation);
-    const setup = applyScheduleSetup(truth, cmd.setup, this.rollDice);
+    const stepRolls: RollRecord[] = [];
+    const tracedDice = wrapDicePort(this.rollDice, stepRolls);
+    const setup = applyScheduleSetup(truth, cmd.setup, tracedDice);
     // 邀请应答激活：timer 置当前时钟弹出（立即到期；setup 段 before = 邀请前值，拒绝时据此还原）
     if (invitation !== undefined) setup.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
     const kind = `character:${cid}`;
@@ -1221,9 +1229,10 @@ export class GameSession {
             seq,
             controller.signal,
             activationId,
+            tracedDice,
           );
       // 统一效果规划器（与玩家步/编辑重放同一入口）：relations + 工作集 + acted/邀请应答 + action + 标记
-      const effects = this.planDecision(truth, cid, pkg, seq, invitation, skillFlow);
+      const effects = this.planDecision(truth, cid, pkg, seq, invitation, skillFlow, undefined, tracedDice);
       this.recordUiEvents(effects.uiEvents);
       // 邀请应答步另记邀请上下文（contactSeq/inviter/tool/preInviteTimer）——编辑重放的应答输入
       this.finishStep(
@@ -1236,6 +1245,7 @@ export class GameSession {
           ...(effects.action !== undefined ? { action: effects.action } : {}),
           ...(effects.upgrade !== undefined ? { upgrade: effects.upgrade } : {}),
           ...(effects.wake !== undefined ? { wake: effects.wake } : {}),
+          ...(stepRolls.length > 0 ? { rolls: stepRolls } : {}),
         },
         { setup, effects: effects.changes },
       );
@@ -1295,12 +1305,14 @@ export class GameSession {
     // roundCids（工作集行动者）语义不变；durations 契约基准另算（中途 GM 含同步组全体未行动成员）
     const durationCids = this.expectedGmDurationCids(truth, roundCids);
     const seq = this.startStep();
-    const setup = applyScheduleSetup(truth, cmd.setup, this.rollDice);
+    const stepRolls: RollRecord[] = [];
+    const tracedDice = wrapDicePort(this.rollDice, stepRolls);
+    const setup = applyScheduleSetup(truth, cmd.setup, tracedDice);
     const roundScenes = Object.fromEntries(
       roundCids.map((cid) => [cid, truth.characters.get(cid).group]),
     );
     // 良恶/程度：所有 GM 激活前的固定判定（常规 GM 用前台组的 D；现投现注入，重跑自然重投）
-    const fortune = rollFortune(this.incidentConfig, this.adjudicatedD(truth, roundCids), this.rollDice);
+    const fortune = rollFortune(this.incidentConfig, this.adjudicatedD(truth, roundCids), tracedDice);
     // 无状态 activation：GM 注入内容逐调用现算（lore 档内副本逐调用渲染）
     const host = this.contexts.for(
       { kind: "gm" },
@@ -1339,7 +1351,7 @@ export class GameSession {
         pkg,
         roundCids,
         allocateEventId: allocator.allocate,
-        rollDice: this.rollDice,
+        rollDice: tracedDice,
       });
       if (hasCharOps) {
         for (const op of pkg.char_ops!) {
@@ -1359,8 +1371,8 @@ export class GameSession {
           varWriteDepsOf(parsedSys, new Set(Object.keys(targetTruth.characters.all()))),
         );
         effects.changes.push(...reconcileDeadCharacters(targetTruth));
-        effects.changes.push(...rederiveGroups(targetTruth, this.rollDice));
-        const postTriggers = evaluateTriggers(targetTruth, { rollDice: this.rollDice });
+        effects.changes.push(...rederiveGroups(targetTruth, tracedDice));
+        const postTriggers = evaluateTriggers(targetTruth, { rollDice: tracedDice });
         effects.changes.push(...postTriggers.changes);
         adoptTruth(truth, targetTruth);
         this.rebindCascade();
@@ -1372,7 +1384,12 @@ export class GameSession {
       this.finishStep(
         seq,
         "gm",
-        { raw, adjudication: pkg, round_scenes: roundScenes },
+        {
+          raw,
+          adjudication: pkg,
+          round_scenes: roundScenes,
+          ...(stepRolls.length > 0 ? { rolls: stepRolls } : {}),
+        },
         { setup, effects: effects.changes },
       );
       this.eventSeq = allocator.watermark();
@@ -1528,9 +1545,11 @@ export class GameSession {
    */
   private async maybeTriggerIncident(settledCids: readonly string[]): Promise<void> {
     const truth = this.liveTruth();
-    const hit = evaluateIncident(this.sleepingGroups(truth, settledCids), this.incidentConfig, this.rollDice);
+    const hitRolls: RollRecord[] = [];
+    const tracedDice = wrapDicePort(this.rollDice, hitRolls);
+    const hit = evaluateIncident(this.sleepingGroups(truth, settledCids), this.incidentConfig, tracedDice);
     if (hit === null) return;
-    await this.stepIncident(hit);
+    await this.stepIncident(hit, hitRolls);
   }
 
   /** 结算编辑 GM 步挂起的突发评估（一次性；公共入口在任何派生检查前调用）。 */
@@ -1570,11 +1589,13 @@ export class GameSession {
    * 突发内容不落 Event——作为未裁决素材存于本步 result，经派生注入目标组角色与
    * 后续常规 GM 的当前场景开头；GM 结算覆盖该组时转写为真正 Event，注入自动消解。
    */
-  private async stepIncident(hit: IncidentHit): Promise<void> {
+  private async stepIncident(hit: IncidentHit, hitRolls: readonly RollRecord[] = []): Promise<void> {
     const truth = this.liveTruth();
     const seq = this.startStep();
+    const stepRolls: RollRecord[] = [...hitRolls];
+    const tracedDice = wrapDicePort(this.rollDice, stepRolls);
     // 良恶/程度：所有 GM 激活前的固定判定（突发 GM 用命中组的 D，现投现注入）
-    const fortune = rollFortune(this.incidentConfig, hit.D, this.rollDice);
+    const fortune = rollFortune(this.incidentConfig, hit.D, tracedDice);
     const host = this.contexts.for(
       { kind: "gm" },
       { truth, proseWindowTurns: this.proseWindowTurns, hit, fortune: renderFortune(fortune) },
@@ -1598,7 +1619,7 @@ export class GameSession {
         effects.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
       }
       if (deathChanges.length > 0) {
-        effects.push(...rederiveGroups(truth, this.rollDice));
+        effects.push(...rederiveGroups(truth, tracedDice));
       }
       effects.push(...truth.world.setIncident(`【突发事件】${pkg.text}`, hit.group.cids));
       this.finishStep(
@@ -1615,6 +1636,7 @@ export class GameSession {
             malignant: fortune.malignant,
             severity: fortune.severity,
           },
+          ...(stepRolls.length > 0 ? { rolls: stepRolls } : {}),
         },
         { setup: [], effects },
       );
@@ -2010,7 +2032,9 @@ export class GameSession {
       const keepsUpgrade = (pkg.markers ?? []).some((marker) => marker.type === "upgrade");
       // 加点请求未变时复用原投掷（改变点数/目标 = 新请求，重新掷骰）
       const upgradeResolved = keepsUpgrade ? this.upgradeResolvedForEdit(pkg, prior?.upgrade) : undefined;
-      const effects = this.planDecision(draft, cid, pkg, current.seq, prior?.invitation, undefined, upgradeResolved);
+      const stepRolls: RollRecord[] = [];
+      const tracedDice = wrapDicePort(this.rollDice, stepRolls);
+      const effects = this.planDecision(draft, cid, pkg, current.seq, prior?.invitation, undefined, upgradeResolved, tracedDice);
       this.recordUiEvents(effects.uiEvents);
       const priorDialogue = prior?.upgrade?.dialogue;
       if (keepsUpgrade && effects.upgrade !== undefined && priorDialogue !== undefined) {
@@ -2040,6 +2064,7 @@ export class GameSession {
         ...(keptUpgrade !== undefined ? { upgrade: keptUpgrade } : {}),
         // 唤醒标记（若有）随重投重新结算；preWakeTimer 随新 effects 一并留存
         ...(effects.wake !== undefined ? { wake: effects.wake } : {}),
+        ...(stepRolls.length > 0 ? { rolls: stepRolls } : {}),
       };
       edited.changes = { setup, effects: effects.changes };
       draft.sys.setPipeline({ current: edited });
@@ -2050,6 +2075,8 @@ export class GameSession {
       const draft = cloneTruth(this.liveTruth());
       const previous = current.result as { round_scenes?: Record<string, number> } | null;
       const setup = [...(current.changes?.setup ?? [])];
+      const stepRolls: RollRecord[] = [];
+      const tracedDice = wrapDicePort(this.rollDice, stepRolls);
       if (current.interrupted === true) {
         // 暂停态：效应从未应用（effects 空段）——直接按编辑包补做（工作集仍是 GM 前的完整轮）
         const roundCids = this.roundCidsOf(draft);
@@ -2065,10 +2092,15 @@ export class GameSession {
           pkg,
           roundCids,
           allocateEventId: allocator.allocate,
-          rollDice: this.rollDice,
+          rollDice: tracedDice,
         });
         this.recordUiEvents(effects.uiEvents);
-        edited.result = { raw: text, adjudication: pkg, round_scenes: roundScenes };
+        edited.result = {
+          raw: text,
+          adjudication: pkg,
+          round_scenes: roundScenes,
+          ...(stepRolls.length > 0 ? { rolls: stepRolls } : {}),
+        };
         edited.changes = { setup, effects: effects.changes };
       } else {
         // 已完成 GM 步（含回滚到 GM 步）：旧 effects 已应用——
@@ -2089,10 +2121,15 @@ export class GameSession {
           pkg,
           roundCids,
           allocateEventId: allocator.allocate,
-          rollDice: this.rollDice,
+          rollDice: tracedDice,
         });
         this.recordUiEvents(effects.uiEvents);
-        edited.result = { raw: text, adjudication: pkg, round_scenes: roundScenes };
+        edited.result = {
+          raw: text,
+          adjudication: pkg,
+          round_scenes: roundScenes,
+          ...(stepRolls.length > 0 ? { rolls: stepRolls } : {}),
+        };
         edited.changes = { setup, effects: effects.changes };
       }
       draft.sys.setPipeline({ current: edited });
@@ -2108,12 +2145,15 @@ export class GameSession {
       const previous = current.result as {
         target?: { cids: string[]; location: string };
         roll?: { D: number; T: number; p: number; malignant: boolean; severity: number };
+        rolls?: RollRecord[];
       } | null;
       if (previous?.target === undefined || previous.roll === undefined) {
         throw new Error("突发步缺少 target/roll 快照（该步可能已被停止）：请回溯到该步之前重跑");
       }
       const target = previous.target;
       const roll = previous.roll;
+      const stepRolls: RollRecord[] = Array.isArray(previous.rolls) ? [...previous.rolls] : [];
+      const tracedDice = wrapDicePort(this.rollDice, stepRolls);
       const draft = cloneTruth(this.liveTruth());
       this.revertVarChanges(draft, current.changes?.effects ?? []);
       const effects = applyVarDeltas(
@@ -2128,10 +2168,16 @@ export class GameSession {
         effects.push(...draft.characters.setVars(cid, { timer: draft.world.clock }));
       }
       if (deathChanges.length > 0) {
-        effects.push(...rederiveGroups(draft, this.rollDice));
+        effects.push(...rederiveGroups(draft, tracedDice));
       }
       effects.push(...draft.world.setIncident(`【突发事件】${pkg.text}`, target.cids));
-      edited.result = { raw: text, incident: pkg, target, roll };
+      edited.result = {
+        raw: text,
+        incident: pkg,
+        target,
+        roll,
+        ...(stepRolls.length > 0 ? { rolls: stepRolls } : {}),
+      };
       edited.changes = { setup: [], effects };
       draft.sys.setPipeline({ current: edited });
       this.commitTruth(draft, "admin_edit", flatChanges(edited.changes));

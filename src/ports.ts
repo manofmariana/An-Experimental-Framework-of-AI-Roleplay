@@ -23,4 +23,17 @@ export function createRunIdGenerator(clock: Clock = systemClock): IdPorts {
 export const systemIds: IdPorts = createRunIdGenerator();
 
 /** 骰子端口与统一投掷出口由 shared/dice.ts 提供，此处原样 re-export（调用方零改动）。 */
-export { defaultDice, rollDice, type DiceKeep, type DicePort } from "./shared/dice.js";
+export {
+  annotateRollsSince,
+  defaultDice,
+  markRollCollectorIndex,
+  rollDice,
+  withRollContext,
+  wrapDicePort,
+  type DiceKeep,
+  type DicePort,
+  type RollContextPatch,
+  type RollGateOutcome,
+  type RollRecord,
+  type RollSource,
+} from "./shared/dice.js";

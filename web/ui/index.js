@@ -15,7 +15,7 @@ export {
   createSegmented,
 } from "./primitives.js";
 export { createTabs, createTree } from "./navigation.js";
-export { createModal, createBanner, createPopover, createPopoverGroup } from "./overlays.js";
+export { createModal, createBanner, createPopover, createPopoverGroup, createHoverCard } from "./overlays.js";
 export {
   createCard,
   createTable,

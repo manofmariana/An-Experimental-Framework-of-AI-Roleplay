@@ -406,6 +406,17 @@ th { color: var(--of-text-secondary); font-weight: 500; }
   white-space: nowrap;
 }
 .play-compact-toggle { flex: none; }
+.play-enrich-toggle {
+  flex: none;
+  border: 1px solid transparent;
+  color: var(--of-text-secondary);
+}
+.play-enrich-toggle.is-active {
+  border-color: var(--of-accent-border);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-accent);
+  font-weight: 600;
+}
 .play-side-toggle {
   flex: none;
   width: 30px;
@@ -4837,6 +4848,9 @@ button.act.danger:disabled { opacity: 0.4; }
   .shell-run-text { overflow: hidden; text-overflow: ellipsis; }
   .shell-topbar-slot { gap: var(--of-space-1); }
   .play-compact-toggle { display: none; }
+  .play-enrich-toggle { padding: 2px var(--of-space-2); }
+  .stage-roll-badge { font-size: var(--of-text-2xs); }
+  .of-hovercard { max-width: calc(100vw - var(--of-space-4)); }
 
   /* 窄屏走抽屉，不显示分区拖动柄 */
   .shell-nav-splitter,
@@ -7768,4 +7782,283 @@ button.act.danger:disabled { opacity: 0.4; }
 }
 .map-viewer__info-empty {
   color: var(--of-text-muted);
+}
+
+/* ---- 主舞台掷骰溯源角标、实体高亮、内联图标与介绍卡 ---- */
+.stage-roll-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px var(--of-space-2);
+  border: 1px solid var(--of-border-default);
+  border-radius: var(--of-radius-pill);
+  background: var(--of-bg-interactive);
+  color: var(--of-text-secondary);
+  font-family: var(--of-font-mono);
+  font-size: var(--of-text-2xs);
+  font-weight: 600;
+  line-height: var(--of-leading-tight);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--of-duration-fast) var(--of-ease),
+    border-color var(--of-duration-fast) var(--of-ease),
+    color var(--of-duration-fast) var(--of-ease);
+}
+.stage-roll-badge:hover,
+.stage-roll-badge:focus-visible {
+  outline: none;
+  border-color: var(--of-border-strong);
+  background: var(--of-bg-interactive-hover);
+  color: var(--of-text-strong);
+}
+.stage-roll-badge--success {
+  border-color: var(--of-success-border);
+  background: var(--of-success-bg);
+  color: var(--of-success);
+}
+.stage-roll-badge--danger {
+  border-color: var(--of-danger-border);
+  background: var(--of-danger-bg);
+  color: var(--of-danger);
+}
+.stage-roll-badge--neutral {
+  border-color: var(--of-border-default);
+  background: var(--of-bg-interactive);
+  color: var(--of-text-secondary);
+}
+
+.stage-roll-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-2);
+}
+.stage-roll-card__title {
+  color: var(--of-text-muted);
+  font-size: var(--of-text-xs);
+  font-weight: 600;
+  border-bottom: 1px solid var(--of-border-subtle);
+  padding-bottom: var(--of-space-1);
+}
+.stage-roll-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--of-space-1) 0;
+  border-bottom: 1px solid var(--of-border-subtle);
+}
+.stage-roll-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.stage-roll-row__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--of-space-1);
+}
+.stage-roll-row__source {
+  padding: 0 var(--of-space-1);
+  border-radius: var(--of-radius-xs);
+  background: var(--of-bg-interactive);
+  color: var(--of-text-secondary);
+  font-size: var(--of-text-2xs);
+  font-weight: 600;
+}
+.stage-roll-row__label {
+  color: var(--of-text-strong);
+  font-size: var(--of-text-xs);
+  font-weight: 600;
+}
+.stage-roll-row__gate {
+  margin-left: auto;
+  padding: 0 var(--of-space-1);
+  border-radius: var(--of-radius-xs);
+  font-size: var(--of-text-2xs);
+  font-weight: 600;
+}
+.stage-roll-row__gate--success {
+  background: var(--of-success-bg);
+  color: var(--of-success);
+}
+.stage-roll-row__gate--danger {
+  background: var(--of-danger-bg);
+  color: var(--of-danger);
+}
+.stage-roll-row__meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--of-space-2);
+  color: var(--of-text-secondary);
+  font-family: var(--of-font-mono);
+  font-size: var(--of-text-2xs);
+}
+.stage-roll-row__formula {
+  color: var(--of-text-code);
+}
+.stage-roll-row__total {
+  color: var(--of-text-strong);
+  font-weight: 600;
+}
+
+.stage-inline-code {
+  padding: 0 var(--of-space-1);
+  border-radius: var(--of-radius-xs);
+  background: var(--of-bg-code);
+  color: var(--of-text-code);
+  font-family: var(--of-font-mono);
+  font-size: 0.92em;
+}
+
+.stage-entity-ref {
+  display: inline;
+  border-bottom: 1px dashed color-mix(in srgb, var(--of-accent) 48%, transparent);
+  border-radius: var(--of-radius-xs);
+  cursor: help;
+  transition:
+    background-color var(--of-duration-fast) var(--of-ease),
+    border-color var(--of-duration-fast) var(--of-ease);
+}
+.stage-entity-ref:hover,
+.stage-entity-ref:focus-visible {
+  outline: none;
+  background: color-mix(in srgb, var(--of-accent) 10%, transparent);
+  border-bottom-color: var(--of-accent);
+}
+.stage-entity-ref--character {
+  border-bottom-color: color-mix(in srgb, var(--of-role-character) 52%, transparent);
+}
+.stage-entity-ref--character:hover,
+.stage-entity-ref--character:focus-visible {
+  background: color-mix(in srgb, var(--of-role-character) 10%, transparent);
+  border-bottom-color: var(--of-role-character);
+}
+.stage-entity-ref--status {
+  border-bottom-color: color-mix(in srgb, var(--of-warning) 52%, transparent);
+}
+.stage-entity-ref--status:hover,
+.stage-entity-ref--status:focus-visible {
+  background: color-mix(in srgb, var(--of-warning) 10%, transparent);
+  border-bottom-color: var(--of-warning);
+}
+.stage-entity-ref--skill {
+  border-bottom-color: color-mix(in srgb, var(--of-role-skill) 52%, transparent);
+}
+.stage-entity-ref--skill:hover,
+.stage-entity-ref--skill:focus-visible {
+  background: color-mix(in srgb, var(--of-role-skill) 10%, transparent);
+  border-bottom-color: var(--of-role-skill);
+}
+.stage-entity-ref--item {
+  border-bottom-color: color-mix(in srgb, var(--of-text-warm) 52%, transparent);
+}
+.stage-entity-ref--item:hover,
+.stage-entity-ref--item:focus-visible {
+  background: color-mix(in srgb, var(--of-text-warm) 10%, transparent);
+  border-bottom-color: var(--of-text-warm);
+}
+.stage-entity-ref--world {
+  border-bottom-color: color-mix(in srgb, var(--of-text-muted) 52%, transparent);
+}
+.stage-entity-ref--world:hover,
+.stage-entity-ref--world:focus-visible {
+  background: color-mix(in srgb, var(--of-text-muted) 12%, transparent);
+  border-bottom-color: var(--of-text-secondary);
+}
+
+.stage-inline-icon {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-right: 0.2em;
+  border-radius: var(--of-radius-xs);
+  object-fit: cover;
+  vertical-align: -0.15em;
+}
+
+.stage-entity-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-2);
+}
+.stage-entity-card__head {
+  display: flex;
+  align-items: center;
+  gap: var(--of-space-2);
+}
+.stage-entity-card__avatar,
+.stage-entity-card__icon {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--of-border-default);
+  background: var(--of-bg-panel-subtle);
+  object-fit: cover;
+}
+.stage-entity-card__avatar {
+  border-radius: 50%;
+}
+.stage-entity-card__icon {
+  border-radius: var(--of-radius-md);
+}
+.stage-entity-card__title-wrap {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.stage-entity-card__name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--of-space-1);
+}
+.stage-entity-card__name {
+  color: var(--of-text-strong);
+  font-size: var(--of-text-sm);
+  font-weight: 600;
+}
+.stage-entity-card__kind {
+  padding: 0 var(--of-space-1);
+  border: 1px solid var(--of-border-default);
+  border-radius: var(--of-radius-xs);
+  background: var(--of-bg-interactive);
+  color: var(--of-text-muted);
+  font-size: var(--of-text-2xs);
+}
+.stage-entity-card__subtitle {
+  color: var(--of-text-muted);
+  font-size: var(--of-text-xs);
+}
+.stage-entity-card__summary {
+  color: var(--of-text-body);
+  font-size: var(--of-text-xs);
+  line-height: var(--of-leading-base);
+}
+.stage-entity-card__fields {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: var(--of-space-1);
+  border-top: 1px solid var(--of-border-subtle);
+}
+.stage-entity-card__field {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--of-space-2);
+  font-size: var(--of-text-xs);
+}
+.stage-entity-card__field-key {
+  flex: none;
+  color: var(--of-text-muted);
+}
+.stage-entity-card__field-val {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--of-text-primary);
+  font-family: var(--of-font-mono);
+  text-align: right;
 }

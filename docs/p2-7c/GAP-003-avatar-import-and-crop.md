@@ -1,6 +1,6 @@
 # GAP-003｜不支持角色图片头像的导入、剪裁与展示
 
-- **状态**：`open`
+- **状态**：`fixed`
 - **类型**：GAP（① 数据契约缺失 / ③ 作者工具）
 - **严重度**：P2
 - **发现阶段**：阶段 1（模拟）
@@ -32,5 +32,9 @@
 
 ## 改动方案与迁移记录（状态变为 fixed 时填写）
 - **改动摘要**：
-- **已迁移至 DESIGN.md**：
-- **关联提交**：
+  - 抽取零依赖安全图片资产校验模块 `src/shared/imageAsset.ts`（安全文件名校验、扩展名 MIME 映射与 PNG/JPEG/WebP 魔数校验），泛化 `worldRepository.ts` 统一管理世界包 `maps/`（10 MB）、`avatars/`（2 MB）与 `icons/`（512 KB）；新增世界包 CRUD 路由 `/api/worlds/:setId/{avatars,icons}` 及会话侧隔离伺服路由 `GET /api/session/assets/:bucket/:filename`（新会话旁路拷入 `save/{runId}/{avatars,icons}/`，缺失时按 `meta.json.world_set` 回退世界包）。
+  - 扩展 `CharacterManifestSchema`、`SYSTEM_CHAR_CHILDREN`、`CHARACTER_FIELD_POLICY` 与 `CharactersStore` 支持可选 `avatar`（可空自由字段，仅安全文件名，不注入 LLM 提示词），存档版本升至 `SAVE_SCHEMA_VERSION = 47`，同步重新生成 `docs/VARIABLES.md`。
+  - 新建零依赖原生 `<canvas>` 1:1 交互头像剪裁弹窗与全视图统一渲染器 `web/views/avatar-cropper.js`（拖拽平移、滚轮/滑块缩放、圆/方实时预览、导出 256×256 WebP/PNG Base64，缺失或加载失败平滑回退首字），全面集成至角色页 `characters.js`、状态栏名片与完整详卡 `status-model.js`/`status-panel.js`（拟真模式遵守 `status.denied`）及主舞台玩家/角色/次级单位卡 `play-stream.js`。
+  - 补齐单测与集成测试 `test/imageAsset.test.ts`、`test/avatarAssetsApi.test.ts`、`test/avatarCropper.test.ts`。
+- **已迁移至 DESIGN.md**：`docs/DESIGN.md` §5.2 / §10.2 / §10.4、`docs/GLOSSARY.md`、`docs/VARIABLES.md`、`docs/CODEINDEX.md`
+- **关联提交**：PR #21 (`c880528`) + PR #22 (`0dad0db`) + Wave 5B 文档收口 PR

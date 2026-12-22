@@ -79,7 +79,9 @@
     "test/maps.test.ts",
     "test/mapsModel.test.ts",
     "test/imageAsset.test.ts",
-    "test/avatarCropper.test.ts"
+    "test/avatarCropper.test.ts",
+    "test/rollTrace.test.ts",
+    "test/stageEnrich.test.ts"
   ],
   "contract": [
     "test/template.test.ts",

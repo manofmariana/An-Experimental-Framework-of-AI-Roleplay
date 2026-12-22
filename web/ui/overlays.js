@@ -366,3 +366,277 @@ export function createPopoverGroup() {
 
   return { add, closeAll, dispose };
 }
+
+/** 轻量定位计算：按首选方向放置，视口溢出时自动翻转并钳制。 */
+function positionHoverCard(trigger, panel, placement, scope) {
+  if (typeof trigger?.getBoundingClientRect !== "function") return;
+  if (typeof panel?.getBoundingClientRect !== "function") return;
+  const triggerRect = trigger.getBoundingClientRect();
+  const panelRect = panel.getBoundingClientRect();
+  if (!triggerRect || !panelRect) return;
+
+  const vw =
+    Number(globalThis.window?.innerWidth) ||
+    Number(scope?.documentElement?.clientWidth) ||
+    1024;
+  const vh =
+    Number(globalThis.window?.innerHeight) ||
+    Number(scope?.documentElement?.clientHeight) ||
+    768;
+  const gap = 8;
+  const pad = 8;
+  const pw = Number(panelRect.width) || 0;
+  const ph = Number(panelRect.height) || 0;
+
+  let resolved = placement;
+  let top = 0;
+  let left = 0;
+
+  if (placement === "bottom") {
+    top = triggerRect.bottom + gap;
+    if (top + ph > vh - pad && triggerRect.top - gap - ph >= pad) {
+      resolved = "top";
+      top = triggerRect.top - ph - gap;
+    }
+    left = triggerRect.left + (triggerRect.width - pw) / 2;
+  } else if (placement === "left") {
+    left = triggerRect.left - pw - gap;
+    if (left < pad && triggerRect.right + gap + pw <= vw - pad) {
+      resolved = "right";
+      left = triggerRect.right + gap;
+    }
+    top = triggerRect.top + (triggerRect.height - ph) / 2;
+  } else if (placement === "right") {
+    left = triggerRect.right + gap;
+    if (left + pw > vw - pad && triggerRect.left - gap - pw >= pad) {
+      resolved = "left";
+      left = triggerRect.left - pw - gap;
+    }
+    top = triggerRect.top + (triggerRect.height - ph) / 2;
+  } else {
+    resolved = "top";
+    top = triggerRect.top - ph - gap;
+    if (top < pad && triggerRect.bottom + gap + ph <= vh - pad) {
+      resolved = "bottom";
+      top = triggerRect.bottom + gap;
+    }
+    left = triggerRect.left + (triggerRect.width - pw) / 2;
+  }
+
+  const maxLeft = Math.max(pad, vw - pw - pad);
+  const maxTop = Math.max(pad, vh - ph - pad);
+  left = Math.min(Math.max(left, pad), maxLeft);
+  top = Math.min(Math.max(top, pad), maxTop);
+
+  if (panel.style) {
+    panel.style.position = "fixed";
+    panel.style.left = `${Math.round(left)}px`;
+    panel.style.top = `${Math.round(top)}px`;
+  }
+  if (panel.dataset) panel.dataset.placement = resolved;
+}
+
+/**
+ * 轻量悬浮卡：懒渲染内容，支持鼠标防抖（移入面板不关闭）、键盘聚焦/失焦、
+ * 点击切换与 Escape 关闭。有几何 API 时自动翻转钳制，无几何 API 时安全降级。
+ *
+ * @param {{el: Function, trigger: any, renderContent: Function, placement?: string,
+ *          openDelay?: number, closeDelay?: number, doc?: any}} options
+ * @returns {{open: Function, close: Function, isOpen: Function, dispose: Function, panel: any}}
+ */
+export function createHoverCard({
+  el,
+  trigger,
+  renderContent,
+  placement = "top",
+  openDelay = 120,
+  closeDelay = 140,
+  doc,
+}) {
+  const scope = doc ?? (typeof globalThis === "object" ? globalThis.document : undefined);
+  const panel = el("div", `of-hovercard of-hovercard--${placement}`);
+  panel.hidden = true;
+  panel.setAttribute?.("role", "tooltip");
+
+  let opened = false;
+  let disposed = false;
+  let rendered = false;
+  let openTimer = null;
+  let closeTimer = null;
+
+  function clearOpenTimer() {
+    if (openTimer !== null) {
+      globalThis.clearTimeout(openTimer);
+      openTimer = null;
+    }
+  }
+
+  function clearCloseTimer() {
+    if (closeTimer !== null) {
+      globalThis.clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+  }
+
+  function clearTimers() {
+    clearOpenTimer();
+    clearCloseTimer();
+  }
+
+  function ensureContent() {
+    if (rendered) return;
+    rendered = true;
+    const content = typeof renderContent === "function" ? renderContent() : renderContent;
+    appendContent(panel, el, content);
+  }
+
+  function mountPanel() {
+    if (panel.parent || panel.parentNode) return;
+    if (typeof scope?.body?.appendChild === "function") {
+      scope.body.appendChild(panel);
+      return;
+    }
+    const fallbackParent = trigger?.parent ?? trigger?.parentNode ?? null;
+    if (typeof fallbackParent?.appendChild === "function") {
+      fallbackParent.appendChild(panel);
+    }
+  }
+
+  function onDocKeydown(event) {
+    if (event?.key !== "Escape") return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    close();
+    trigger?.focus?.();
+  }
+
+  function onDocPointerDown(event) {
+    const target = event?.target;
+    if (isInside(target, trigger) || isInside(target, panel)) return;
+    close();
+  }
+
+  function attachDoc() {
+    scope?.addEventListener?.("keydown", onDocKeydown);
+    scope?.addEventListener?.("pointerdown", onDocPointerDown);
+  }
+
+  function detachDoc() {
+    scope?.removeEventListener?.("keydown", onDocKeydown);
+    scope?.removeEventListener?.("pointerdown", onDocPointerDown);
+  }
+
+  function open() {
+    if (disposed) return;
+    clearTimers();
+    if (opened) {
+      positionHoverCard(trigger, panel, placement, scope);
+      return;
+    }
+    opened = true;
+    ensureContent();
+    mountPanel();
+    panel.hidden = false;
+    panel.classList?.add?.("is-open");
+    trigger?.setAttribute?.("aria-expanded", "true");
+    positionHoverCard(trigger, panel, placement, scope);
+    attachDoc();
+  }
+
+  function close() {
+    clearTimers();
+    if (!opened) return;
+    opened = false;
+    panel.hidden = true;
+    panel.classList?.remove?.("is-open");
+    trigger?.setAttribute?.("aria-expanded", "false");
+    detachDoc();
+    panel.remove?.();
+  }
+
+  function scheduleOpen() {
+    if (disposed) return;
+    clearCloseTimer();
+    if (opened) return;
+    clearOpenTimer();
+    if (openDelay <= 0) {
+      open();
+      return;
+    }
+    openTimer = globalThis.setTimeout(() => {
+      openTimer = null;
+      open();
+    }, openDelay);
+  }
+
+  function scheduleClose() {
+    clearOpenTimer();
+    if (!opened) return;
+    clearCloseTimer();
+    if (closeDelay <= 0) {
+      close();
+      return;
+    }
+    closeTimer = globalThis.setTimeout(() => {
+      closeTimer = null;
+      close();
+    }, closeDelay);
+  }
+
+  function onTriggerEnter() {
+    scheduleOpen();
+  }
+
+  function onTriggerLeave() {
+    scheduleClose();
+  }
+
+  function onTriggerFocus() {
+    scheduleOpen();
+  }
+
+  function onTriggerBlur() {
+    scheduleClose();
+  }
+
+  function onTriggerClick(event) {
+    event?.stopPropagation?.();
+    if (disposed) return;
+    if (opened) close();
+    else open();
+  }
+
+  function onPanelEnter() {
+    clearCloseTimer();
+  }
+
+  function onPanelLeave() {
+    scheduleClose();
+  }
+
+  trigger?.addEventListener?.("mouseenter", onTriggerEnter);
+  trigger?.addEventListener?.("mouseleave", onTriggerLeave);
+  trigger?.addEventListener?.("focus", onTriggerFocus);
+  trigger?.addEventListener?.("blur", onTriggerBlur);
+  trigger?.addEventListener?.("click", onTriggerClick);
+  panel.addEventListener?.("mouseenter", onPanelEnter);
+  panel.addEventListener?.("mouseleave", onPanelLeave);
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    clearTimers();
+    close();
+    detachDoc();
+    panel.remove?.();
+    trigger?.removeEventListener?.("mouseenter", onTriggerEnter);
+    trigger?.removeEventListener?.("mouseleave", onTriggerLeave);
+    trigger?.removeEventListener?.("focus", onTriggerFocus);
+    trigger?.removeEventListener?.("blur", onTriggerBlur);
+    trigger?.removeEventListener?.("click", onTriggerClick);
+    panel.removeEventListener?.("mouseenter", onPanelEnter);
+    panel.removeEventListener?.("mouseleave", onPanelLeave);
+  }
+
+  return { open, close, isOpen: () => opened, dispose, panel };
+}
