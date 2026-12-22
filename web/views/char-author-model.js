@@ -456,3 +456,12 @@ export function validateAndSerializeActions(drafts) {
 
   return { ok: true, actions };
 }
+
+// ---------------------------------------------------------------------------
+// 4. 头像字段（avatar）归一化
+// ---------------------------------------------------------------------------
+
+/** manifest.avatar → 表单草稿字符串（非字符串或空白归为空串）。 */
+export function normalizeAvatarField(raw) {
+  return typeof raw === "string" ? raw.trim() : "";
+}

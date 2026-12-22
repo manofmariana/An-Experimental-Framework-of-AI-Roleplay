@@ -23,12 +23,18 @@ import {
   createSplitter,
 } from "../ui/index.js";
 import {
+  applyAvatarContent,
+  openAvatarCropperModal,
+  worldAvatarUrl,
+} from "../views/avatar-cropper.js";
+import {
   createEmptyActionDraft,
   describeTemplateVarFields,
   fillMissingVarsFromTemplate,
   formatContactListText,
   mergeCharacterVars,
   normalizeActionsDraftList,
+  normalizeAvatarField,
   normalizeToolsList,
   parseContactListText,
   parseCustomVarsJson,
@@ -65,6 +71,7 @@ function formStateOf(manifest) {
   const hasLevel = source.level?.current !== undefined && source.level?.current !== null;
   return {
     name: asText(source.name),
+    avatar: normalizeAvatarField(source.avatar),
     unitTier,
     unitCount: source.unit_count === undefined || source.unit_count === null ? "1" : asText(source.unit_count),
     gender: asText(source.gender),
@@ -90,6 +97,7 @@ function formStateOf(manifest) {
 function copyForm(form) {
   return {
     ...form,
+    avatar: normalizeAvatarField(form.avatar),
     attachtags: [...form.attachtags],
     memories: [...form.memories],
     tools: JSON.parse(JSON.stringify(form.tools ?? [])),
@@ -212,6 +220,14 @@ export async function renderCharacters(root) {
   let currentVarsTemplate = null;
   /** 当前角色的表单基线：与表单形状一致，用于判脏。 */
   let currentBaseline = null;
+  /** 当前角色的头像草稿文件名（空串表示未设置/移除）。 */
+  let currentAvatar = "";
+  /** 头像缓存破坏版本号：上传新头像后递增，防浏览器缓存同名文件。 */
+  let avatarVersion = 0;
+  /** 当前右栏头像编辑器控件引用。 */
+  let avatarPreviewEl = null;
+  let avatarRemoveBtn = null;
+  let avatarFileLabel = null;
   /** 当前角色内嵌私有数值路由编辑器实例。 */
   let routesEditor = null;
   /** 未保存草稿：id → { form, baseline }，切包清空。 */
@@ -387,6 +403,10 @@ export async function renderCharacters(root) {
     currentHadActionsKey = false;
     currentVarsTemplate = null;
     currentBaseline = null;
+    currentAvatar = "";
+    avatarPreviewEl = null;
+    avatarRemoveBtn = null;
+    avatarFileLabel = null;
     routesEditor?.dispose?.();
     routesEditor = null;
     setSelect.value = setId;
@@ -500,7 +520,18 @@ export async function renderCharacters(root) {
   /** 列表摘要：姓名、首字头像、Lv 或次级/数量标记、初始地点名。 */
   function applyItemSummary(item, manifest) {
     const name = asText(manifest.name).trim();
-    item.avatar.textContent = Array.from(name)[0] ?? "#";
+    const fallbackChar = Array.from(name)[0] ?? "#";
+    const avatarFile = normalizeAvatarField(manifest.avatar);
+    const avatarUrl =
+      currentCtx && avatarFile !== ""
+        ? worldAvatarUrl(currentCtx.worldSetId, avatarFile, avatarVersion)
+        : null;
+    applyAvatarContent(item.avatar, {
+      el,
+      avatarUrl,
+      fallbackChar,
+      alt: name || item.id,
+    });
     item.name.textContent = name === "" ? "（未命名）" : name;
     if (manifest.unit_tier === "secondary") {
       const count = typeof manifest.unit_count === "number" && manifest.unit_count > 1 ? ` ×${manifest.unit_count}` : "";
@@ -560,6 +591,9 @@ export async function renderCharacters(root) {
   function showDetailState(node) {
     routesEditor?.dispose?.();
     routesEditor = null;
+    avatarPreviewEl = null;
+    avatarRemoveBtn = null;
+    avatarFileLabel = null;
     detailBody.textContent = "";
     detailBody.appendChild(node);
   }
@@ -603,6 +637,7 @@ export async function renderCharacters(root) {
     if (!fieldRefs) return null;
     return {
       name: fieldRefs.name.value,
+      avatar: currentAvatar,
       unitTier: fieldRefs.unitTier,
       unitCount: fieldRefs.unitCount.value,
       gender: fieldRefs.gender.value,
@@ -710,6 +745,7 @@ export async function renderCharacters(root) {
     toolRows = JSON.parse(JSON.stringify(seed.tools ?? []));
     actionRows = JSON.parse(JSON.stringify(seed.actions ?? []));
     currentHadActionsKey = seed.hadActionsKey === true;
+    currentAvatar = normalizeAvatarField(seed.avatar);
 
     const isPlayerEntry = entry.id === "C0" || entry.manifest?.isPlayer === true;
 
@@ -725,11 +761,87 @@ export async function renderCharacters(root) {
         })
       : null;
     const basics = buildSection("基础档案", "ID 固定，不可修改", deleteBtn);
+
+    // 角色头像紧凑控件块
+    const avatarEditor = el("div", "char-avatar-editor");
+    avatarPreviewEl = el("div", "char-avatar-preview");
+    avatarPreviewEl.setAttribute("aria-hidden", "true");
+    const avatarInfo = el("div", "char-avatar-editor__info");
+    const avatarHeadRow = el("div", "char-avatar-editor__title-row");
+    avatarHeadRow.appendChild(el("span", "char-avatar-editor__title", "角色头像"));
+    avatarFileLabel = el("span", "char-avatar-editor__meta");
+    avatarHeadRow.appendChild(avatarFileLabel);
+    const avatarActions = el("div", "char-avatar-editor__actions");
+    const uploadAvatarBtn = createButton({
+      el,
+      label: "上传并剪裁头像",
+      variant: "secondary",
+      size: "sm",
+      onClick: () => {
+        if (!currentCtx) return;
+        const ctx = currentCtx;
+        const epoch = loadEpoch;
+        const charId = entry.id;
+        const charName = fieldRefs?.name?.value?.trim() || asText(entry.manifest?.name).trim() || charId;
+        openAvatarCropperModal({
+          el,
+          characterId: charId,
+          characterName: charName,
+          triggerEl: uploadAvatarBtn,
+          onConfirm: async ({ filename, dataBase64 }) => {
+            const resp = await api(
+              `/api/worlds/${encodeURIComponent(ctx.worldSetId)}/avatars`,
+              "POST",
+              { filename, dataBase64 },
+            );
+            if (epoch !== loadEpoch) return;
+            const savedFilename = normalizeAvatarField(resp?.asset?.filename ?? filename);
+            avatarVersion += 1;
+            if (selectedId === charId) {
+              currentAvatar = savedFilename;
+              refreshAvatarEditorUi(entry);
+              refreshDirtyUi();
+              showFeedback("success", "头像已上传，点击右上角「保存」写入角色档案");
+            }
+            const listItem = items.get(charId);
+            if (listItem) applyItemSummary(listItem, { ...entry.manifest, avatar: savedFilename });
+          },
+        });
+      },
+    });
+    avatarRemoveBtn = createButton({
+      el,
+      label: "移除头像",
+      variant: "ghost",
+      size: "sm",
+      onClick: () => {
+        if (currentAvatar === "") return;
+        currentAvatar = "";
+        refreshAvatarEditorUi(entry);
+        const listItem = items.get(entry.id);
+        if (listItem) {
+          const nextManifest = { ...entry.manifest };
+          delete nextManifest.avatar;
+          applyItemSummary(listItem, nextManifest);
+        }
+        refreshDirtyUi();
+        showFeedback("info", "已移除头像引用，点击右上角「保存」生效（未保存前切走再还原可恢复）");
+      },
+    });
+    avatarActions.append(uploadAvatarBtn, avatarRemoveBtn);
+    avatarInfo.append(avatarHeadRow, avatarActions);
+    avatarEditor.append(avatarPreviewEl, avatarInfo);
+    basics.body.appendChild(avatarEditor);
+    refreshAvatarEditorUi(entry);
+
     const basicsGrid = el("div", "char-field-grid");
     const idInput = createInput({ el, value: entry.id, disabled: true, ariaLabel: "角色 ID（不可修改）" });
     idInput.classList.add("char-readonly");
     basicsGrid.appendChild(buildField("ID", idInput));
     basicsGrid.appendChild(textField("name", "名字", seed.name, { placeholder: "角色名字" }));
+    fieldRefs.name.addEventListener?.("input", () => {
+      if (currentAvatar === "") refreshAvatarEditorUi(entry);
+    });
 
     fieldRefs.unitTier = isPlayerEntry ? "primary" : seed.unitTier;
     const unitCountWrap = textField("unitCount", "初始数量（unit_count）", seed.unitCount, {
@@ -1854,6 +1966,9 @@ export async function renderCharacters(root) {
     }
     if (Object.keys(nextRoutes).length > 0) manifest.routes = nextRoutes;
     else delete manifest.routes;
+    const nextAvatar = normalizeAvatarField(form.avatar);
+    if (nextAvatar !== "") manifest.avatar = nextAvatar;
+    else delete manifest.avatar;
 
     saving = true;
     saveButton.disabled = true;
@@ -1880,6 +1995,29 @@ export async function renderCharacters(root) {
     } finally {
       saving = false;
       refreshActions();
+    }
+  }
+
+  /** 刷新右栏角色头像预览、文件名文案与移除按钮可用态。 */
+  function refreshAvatarEditorUi(entry) {
+    if (!avatarPreviewEl) return;
+    const nameText = fieldRefs?.name?.value?.trim() || asText(entry?.manifest?.name).trim();
+    const fallbackChar = Array.from(nameText)[0] ?? "#";
+    const avatarUrl =
+      currentCtx && currentAvatar !== ""
+        ? worldAvatarUrl(currentCtx.worldSetId, currentAvatar, avatarVersion)
+        : null;
+    applyAvatarContent(avatarPreviewEl, {
+      el,
+      avatarUrl,
+      fallbackChar,
+      alt: nameText || entry?.id || "",
+    });
+    if (avatarFileLabel) {
+      avatarFileLabel.textContent = currentAvatar !== "" ? currentAvatar : "未设置（显示首字）";
+    }
+    if (avatarRemoveBtn) {
+      avatarRemoveBtn.disabled = currentAvatar === "";
     }
   }
 }

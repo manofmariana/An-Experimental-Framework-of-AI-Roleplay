@@ -20,6 +20,7 @@
  * （import 期零副作用；浏览器 view，内部函数使用 document 全局）。
  */
 import { isModalLive } from "../async-guards.js";
+import { applyAvatarContent, sessionAvatarUrl } from "./avatar-cropper.js";
 import { renderSkillDialoguePanel } from "./skill-dialogue.js";
 
 const BADGE = { character: "【角色】", gm: "【GM】", prose: "【正文】", skill: "【技能】" };
@@ -100,6 +101,58 @@ export function createPlayStream({
   function characterTitle(agent, fallback = "决策") {
     const rest = agent.startsWith("character:") ? agent.slice("character:".length) : agent;
     return `${fallback} · ${rest.split(":")[0]}`;
+  }
+
+  function unwrapLeaf(node) {
+    if (
+      node &&
+      typeof node === "object" &&
+      !Array.isArray(node) &&
+      Object.hasOwn(node, "value") &&
+      Array.isArray(node.tags)
+    ) {
+      return node.value;
+    }
+    return node;
+  }
+
+  function resolvePlayerCid() {
+    const state = getState?.() ?? {};
+    if (typeof state.status?.playerCid === "string" && state.status.playerCid !== "") {
+      return state.status.playerCid;
+    }
+    const chars = state.characters && typeof state.characters === "object" ? state.characters : {};
+    for (const [cid, node] of Object.entries(chars)) {
+      if (node && unwrapLeaf(node.isPlayer) === true) return cid;
+    }
+    return null;
+  }
+
+  function characterAvatarInfo(cid) {
+    const state = getState?.() ?? {};
+    const chars = state.characters && typeof state.characters === "object" ? state.characters : {};
+    const charNode = cid ? chars[cid] : null;
+    const deniedList = Array.isArray(state.status?.denied) ? state.status.denied : [];
+    const nameDenied = Boolean(cid && deniedList.includes(`characters.${cid}.name`));
+    const avatarDenied = Boolean(cid && deniedList.includes(`characters.${cid}.avatar`));
+    const rawName = charNode ? unwrapLeaf(charNode.name) : null;
+    const nameStr = !nameDenied && typeof rawName === "string" && rawName.trim() !== "" ? rawName.trim() : "";
+    const fallbackChar = nameStr !== "" ? [...nameStr][0] : cid ? [...String(cid)][0] : "?";
+    const rawAvatar = charNode ? unwrapLeaf(charNode.avatar) : null;
+    const avatarFilename =
+      !avatarDenied && typeof rawAvatar === "string" && rawAvatar.trim() !== "" ? rawAvatar.trim() : null;
+    return {
+      avatarUrl: sessionAvatarUrl(avatarFilename, state.runId ?? null),
+      fallbackChar: fallbackChar || "?",
+      alt: nameStr !== "" ? nameStr : cid ? String(cid) : "",
+    };
+  }
+
+  function renderPanelAvatar(info) {
+    const node = el("span", "panel-avatar");
+    node.setAttribute("aria-hidden", "true");
+    applyAvatarContent(node, { el, ...info });
+    return node;
   }
 
   // -------------------------------------------------------------------------
@@ -328,7 +381,14 @@ export function createPlayStream({
     const state = { kind: "player", text, action, upgrade, contentEl: null };
     card._cardState = state;
     const head = el("div", "player-card-head");
-    head.appendChild(el("span", "player-card-label", "你"));
+    const identity = el("span", "player-card-identity");
+    const playerCid = resolvePlayerCid();
+    const avatarInfo = playerCid
+      ? characterAvatarInfo(playerCid)
+      : { avatarUrl: null, fallbackChar: "你", alt: "你" };
+    identity.appendChild(renderPanelAvatar(avatarInfo));
+    identity.appendChild(el("span", "player-card-label", "你"));
+    head.appendChild(identity);
     if (seq > 0) {
       // seq+kind → 卡片寻址（transition.editedResult 原地重渲用）
       card.dataset.kind = "player";
@@ -768,6 +828,15 @@ export function createPlayStream({
       };
       state.foldBtn = foldBtn;
       head.appendChild(foldBtn);
+    }
+    if (
+      kind === "character" &&
+      typeof agentName === "string" &&
+      (agentName.startsWith("character:") || agentName.startsWith("secondary:"))
+    ) {
+      const prefix = agentName.startsWith("secondary:") ? "secondary:" : "character:";
+      const cid = agentName.slice(prefix.length).split(":")[0];
+      if (cid) head.appendChild(renderPanelAvatar(characterAvatarInfo(cid)));
     }
     head.appendChild(el("span", "panel-title", `${BADGE[kind]} ${title}`));
     if (foldable) {

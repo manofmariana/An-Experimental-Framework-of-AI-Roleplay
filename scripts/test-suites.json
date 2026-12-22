@@ -78,7 +78,8 @@
     "test/openingsModel.test.ts",
     "test/maps.test.ts",
     "test/mapsModel.test.ts",
-    "test/imageAsset.test.ts"
+    "test/imageAsset.test.ts",
+    "test/avatarCropper.test.ts"
   ],
   "contract": [
     "test/template.test.ts",
