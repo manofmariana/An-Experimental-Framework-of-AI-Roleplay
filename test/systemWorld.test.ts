@@ -73,7 +73,7 @@ describe("世界时钟（world.time.clock 绝对分钟）", () => {
   });
 
   it("存档版本字面量锚定（结构/口径变更须随版本闸递增）", () => {
-    assert.equal(SAVE_SCHEMA_VERSION, 46);
+    assert.equal(SAVE_SCHEMA_VERSION, 47);
   });
 });
 

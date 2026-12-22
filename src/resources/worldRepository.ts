@@ -19,8 +19,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import {
+  detectImageMime,
+  isSafeImageAssetFilename,
+  mimeTypeForImageAsset,
+  type ImageAssetMime,
+} from "../shared/imageAsset.js";
 import { safeSegment } from "../shared/safeSegment.js";
-import { isSafeMapAssetFilename, mimeTypeForMapAsset } from "../vars/maps.js";
 import {
   assertLorebookId,
   isValidLorebookId,
@@ -45,7 +50,9 @@ export type WorldErrorCode =
   | "LOREBOOK_NOT_FOUND"
   | "LOREBOOK_CONFLICT"
   | "INVALID_MAP_ASSET"
-  | "MAP_ASSET_TOO_LARGE";
+  | "MAP_ASSET_TOO_LARGE"
+  | "INVALID_IMAGE_ASSET"
+  | "IMAGE_ASSET_TOO_LARGE";
 
 export class WorldRepositoryError extends Error {
   constructor(
@@ -475,6 +482,46 @@ export function writeWorldInstanceFile(worldDir: string, content: unknown): void
 export const MAPS_FILE = "maps.json";
 export const MAPS_ASSETS_DIR = "maps";
 export const MAX_MAP_ASSET_BYTES = 10 * 1024 * 1024;
+export const AVATARS_ASSETS_DIR = "avatars";
+export const MAX_AVATAR_ASSET_BYTES = 2 * 1024 * 1024;
+export const ICONS_ASSETS_DIR = "icons";
+export const MAX_ICON_ASSET_BYTES = 512 * 1024;
+
+export type ImageAssetBucket = "avatars" | "icons";
+export const IMAGE_ASSET_BUCKETS: readonly ImageAssetBucket[] = ["avatars", "icons"];
+
+interface ImageAssetSpec {
+  readonly dir: string;
+  readonly maxBytes: number;
+  readonly invalidCode: "INVALID_MAP_ASSET" | "INVALID_IMAGE_ASSET";
+  readonly tooLargeCode: "MAP_ASSET_TOO_LARGE" | "IMAGE_ASSET_TOO_LARGE";
+  readonly label: string;
+}
+
+const MAP_ASSET_SPEC: ImageAssetSpec = {
+  dir: MAPS_ASSETS_DIR,
+  maxBytes: MAX_MAP_ASSET_BYTES,
+  invalidCode: "INVALID_MAP_ASSET",
+  tooLargeCode: "MAP_ASSET_TOO_LARGE",
+  label: "底图",
+};
+
+const IMAGE_ASSET_SPECS: Readonly<Record<ImageAssetBucket, ImageAssetSpec>> = {
+  avatars: {
+    dir: AVATARS_ASSETS_DIR,
+    maxBytes: MAX_AVATAR_ASSET_BYTES,
+    invalidCode: "INVALID_IMAGE_ASSET",
+    tooLargeCode: "IMAGE_ASSET_TOO_LARGE",
+    label: "头像",
+  },
+  icons: {
+    dir: ICONS_ASSETS_DIR,
+    maxBytes: MAX_ICON_ASSET_BYTES,
+    invalidCode: "INVALID_IMAGE_ASSET",
+    tooLargeCode: "IMAGE_ASSET_TOO_LARGE",
+    label: "图标",
+  },
+};
 
 /** 读世界包 maps.json 原始形状（缺文件 → null）。 */
 export function readMapsFile(worldDir: string): unknown | null {
@@ -488,84 +535,57 @@ export function writeMapsFile(worldDir: string, raw: unknown): void {
   fs.writeFileSync(path.join(worldDir, MAPS_FILE), JSON.stringify(raw, null, 2) + "\n", "utf8");
 }
 
-function detectImageMime(buffer: Buffer): "image/png" | "image/jpeg" | "image/webp" | null {
-  if (
-    buffer.length >= 8 &&
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x50 &&
-    buffer[2] === 0x4e &&
-    buffer[3] === 0x47 &&
-    buffer[4] === 0x0d &&
-    buffer[5] === 0x0a &&
-    buffer[6] === 0x1a &&
-    buffer[7] === 0x0a
-  ) {
-    return "image/png";
-  }
-  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
-    return "image/jpeg";
-  }
-  if (
-    buffer.length >= 12 &&
-    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
-    buffer.subarray(8, 12).toString("ascii") === "WEBP"
-  ) {
-    return "image/webp";
-  }
-  return null;
-}
-
-function resolveSafeMapAssetPath(
+function resolveSafeAssetPath(
   worldDir: string,
+  spec: ImageAssetSpec,
   filename: string,
-): { file: string; mimeType: "image/png" | "image/jpeg" | "image/webp" } {
-  if (!isSafeMapAssetFilename(filename)) {
+): { file: string; mimeType: ImageAssetMime } {
+  if (!isSafeImageAssetFilename(filename)) {
     throw new WorldRepositoryError(
-      "INVALID_MAP_ASSET",
-      `非法底图文件名: ${JSON.stringify(filename)}（禁止 / \\ ..，仅支持 .png/.jpg/.jpeg/.webp）`,
+      spec.invalidCode,
+      `非法${spec.label}文件名: ${JSON.stringify(filename)}（禁止 / \\ ..，仅支持 .png/.jpg/.jpeg/.webp）`,
     );
   }
-  const mimeType = mimeTypeForMapAsset(filename)!;
-  const baseDir = path.resolve(worldDir, MAPS_ASSETS_DIR);
+  const mimeType = mimeTypeForImageAsset(filename)!;
+  const baseDir = path.resolve(worldDir, spec.dir);
   const resolved = path.resolve(baseDir, filename);
   if (path.dirname(resolved) !== baseDir) {
-    throw new WorldRepositoryError("INVALID_MAP_ASSET", `底图路径越界: ${JSON.stringify(filename)}`);
+    throw new WorldRepositoryError(spec.invalidCode, `${spec.label}路径越界: ${JSON.stringify(filename)}`);
   }
   return { file: resolved, mimeType };
 }
 
-/** 列出世界包 maps/ 目录下全部合法底图文件名（字典序）。 */
-export function listMapAssets(worldDir: string): string[] {
-  const dir = path.join(worldDir, MAPS_ASSETS_DIR);
+function listAssetsBySpec(baseRoot: string, spec: ImageAssetSpec): string[] {
+  const dir = path.join(baseRoot, spec.dir);
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return [];
   return fs
     .readdirSync(dir, { withFileTypes: true })
-    .filter((d) => d.isFile() && isSafeMapAssetFilename(d.name))
+    .filter((d) => d.isFile() && isSafeImageAssetFilename(d.name))
     .map((d) => d.name)
     .sort((a, b) => a.localeCompare(b));
 }
 
-/** 保存底图资产（校验大小 <= 10MB、安全文件名/扩展名、魔数匹配）。 */
-export function saveMapAsset(
+function saveAssetBySpec(
   worldDir: string,
+  spec: ImageAssetSpec,
   filename: string,
   buffer: Buffer,
-): { filename: string; size: number; mimeType: string } {
-  const { file, mimeType } = resolveSafeMapAssetPath(worldDir, filename);
+): { filename: string; size: number; mimeType: ImageAssetMime } {
+  const { file, mimeType } = resolveSafeAssetPath(worldDir, spec, filename);
   if (buffer.length === 0) {
-    throw new WorldRepositoryError("INVALID_MAP_ASSET", "底图文件不能为空");
+    throw new WorldRepositoryError(spec.invalidCode, `${spec.label}文件不能为空`);
   }
-  if (buffer.length > MAX_MAP_ASSET_BYTES) {
+  if (buffer.length > spec.maxBytes) {
     throw new WorldRepositoryError(
-      "MAP_ASSET_TOO_LARGE",
-      `底图文件超过上限（最大 ${MAX_MAP_ASSET_BYTES} 字节，收到 ${buffer.length} 字节）`,
+      spec.tooLargeCode,
+      `${spec.label}文件超过上限（最大 ${spec.maxBytes} 字节，收到 ${buffer.length} 字节）`,
     );
   }
   const detected = detectImageMime(buffer);
   if (detected !== mimeType) {
     throw new WorldRepositoryError(
-      "INVALID_MAP_ASSET",
-      `底图文件内容与扩展名不匹配（期望 ${mimeType}，检测为 ${detected ?? "未知格式"}）`,
+      spec.invalidCode,
+      `${spec.label}文件内容与扩展名不匹配（期望 ${mimeType}，检测为 ${detected ?? "未知格式"}）`,
     );
   }
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -573,22 +593,107 @@ export function saveMapAsset(
   return { filename, size: buffer.length, mimeType };
 }
 
-/** 读取底图资产二进制与 MIME 类型（不存在返回 null）。 */
-export function readMapAsset(
-  worldDir: string,
+function readAssetBySpec(
+  baseRoot: string,
+  spec: ImageAssetSpec,
   filename: string,
-): { buffer: Buffer; mimeType: string } | null {
-  const { file, mimeType } = resolveSafeMapAssetPath(worldDir, filename);
+): { buffer: Buffer; mimeType: ImageAssetMime } | null {
+  const { file, mimeType } = resolveSafeAssetPath(baseRoot, spec, filename);
   if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return null;
   return { buffer: fs.readFileSync(file), mimeType };
 }
 
-/** 删除底图资产（不存在返回 false）。 */
-export function deleteMapAsset(worldDir: string, filename: string): boolean {
-  const { file } = resolveSafeMapAssetPath(worldDir, filename);
+function deleteAssetBySpec(worldDir: string, spec: ImageAssetSpec, filename: string): boolean {
+  const { file } = resolveSafeAssetPath(worldDir, spec, filename);
   if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return false;
   fs.rmSync(file);
   return true;
+}
+
+/** 列出世界包 maps/ 目录下全部合法底图文件名（字典序）。 */
+export function listMapAssets(worldDir: string): string[] {
+  return listAssetsBySpec(worldDir, MAP_ASSET_SPEC);
+}
+
+/** 保存底图资产（校验大小 <= 10MB、安全文件名/扩展名、魔数匹配）。 */
+export function saveMapAsset(
+  worldDir: string,
+  filename: string,
+  buffer: Buffer,
+): { filename: string; size: number; mimeType: ImageAssetMime } {
+  return saveAssetBySpec(worldDir, MAP_ASSET_SPEC, filename, buffer);
+}
+
+/** 读取底图资产二进制与 MIME 类型（不存在返回 null）。 */
+export function readMapAsset(
+  worldDir: string,
+  filename: string,
+): { buffer: Buffer; mimeType: ImageAssetMime } | null {
+  return readAssetBySpec(worldDir, MAP_ASSET_SPEC, filename);
+}
+
+/** 删除底图资产（不存在返回 false）。 */
+export function deleteMapAsset(worldDir: string, filename: string): boolean {
+  return deleteAssetBySpec(worldDir, MAP_ASSET_SPEC, filename);
+}
+
+/** 列出世界包受控图片资产（avatars/ 或 icons/）下的全部合法文件名（字典序）。 */
+export function listWorldImageAssets(worldDir: string, bucket: ImageAssetBucket): string[] {
+  return listAssetsBySpec(worldDir, IMAGE_ASSET_SPECS[bucket]);
+}
+
+/** 保存世界包受控图片资产（avatars <= 2MB，icons <= 512KB；校验安全文件名/扩展名/魔数）。 */
+export function saveWorldImageAsset(
+  worldDir: string,
+  bucket: ImageAssetBucket,
+  filename: string,
+  buffer: Buffer,
+): { filename: string; size: number; mimeType: ImageAssetMime } {
+  return saveAssetBySpec(worldDir, IMAGE_ASSET_SPECS[bucket], filename, buffer);
+}
+
+/** 读取指定根目录（世界包或存档 run 根）下受控图片资产二进制与 MIME 类型（不存在返回 null）。 */
+export function readImageAssetInDir(
+  baseDir: string,
+  bucket: ImageAssetBucket,
+  filename: string,
+): { buffer: Buffer; mimeType: ImageAssetMime } | null {
+  return readAssetBySpec(baseDir, IMAGE_ASSET_SPECS[bucket], filename);
+}
+
+/** 读取世界包受控图片资产二进制与 MIME 类型（不存在返回 null）。 */
+export function readWorldImageAsset(
+  worldDir: string,
+  bucket: ImageAssetBucket,
+  filename: string,
+): { buffer: Buffer; mimeType: ImageAssetMime } | null {
+  return readImageAssetInDir(worldDir, bucket, filename);
+}
+
+/** 删除世界包受控图片资产（不存在返回 false）。 */
+export function deleteWorldImageAsset(
+  worldDir: string,
+  bucket: ImageAssetBucket,
+  filename: string,
+): boolean {
+  return deleteAssetBySpec(worldDir, IMAGE_ASSET_SPECS[bucket], filename);
+}
+
+/** 将世界包内的合法 avatars/ 与 icons/ 资产拷贝到目标存档 run 根（缺失目录静默跳过）。 */
+export function copyWorldImageAssetsToDir(worldDir: string, targetRunDir: string): void {
+  for (const bucket of IMAGE_ASSET_BUCKETS) {
+    const names = listWorldImageAssets(worldDir, bucket);
+    if (names.length === 0) continue;
+    const spec = IMAGE_ASSET_SPECS[bucket];
+    const srcDir = path.join(worldDir, spec.dir);
+    const dstDir = path.join(targetRunDir, spec.dir);
+    fs.mkdirSync(dstDir, { recursive: true });
+    for (const filename of names) {
+      const srcFile = path.join(srcDir, filename);
+      const dstFile = path.join(dstDir, filename);
+      fs.copyFileSync(srcFile, dstFile);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -15,19 +15,24 @@
  * 取代本地手写声明镜像，保存载荷仍只含作者模板。
  */
 import { z } from "zod";
+import type { IncomingMessage } from "node:http";
 import { DEFAULT_WORLD_SET } from "../../../config.js";
 import { SYSTEM_TAG_NAMES, TAG_CATEGORIES } from "../../../tags/registry.js";
 import {
   DEFAULT_LOREBOOK_ID,
+  MAX_AVATAR_ASSET_BYTES,
+  MAX_ICON_ASSET_BYTES,
   MAX_MAP_ASSET_BYTES,
   createWorldSet,
   deleteLorebook,
   deleteMapAsset,
+  deleteWorldImageAsset,
   deleteWorldSet,
   isWorldFileName,
   isWorldVarsFileName,
   listLorebookIds,
   listMapAssets,
+  listWorldImageAssets,
   listWorldSets,
   readAbilitiesFile,
   readEffectsFile,
@@ -38,12 +43,14 @@ import {
   readMapsFile,
   readOpeningsFile,
   readProgressionFile,
+  readWorldImageAsset,
   readWorldInstanceFile,
   readWorldVarsFile,
   readTriggersFile,
   renameLorebook,
   resolveWorldDir,
   saveMapAsset,
+  saveWorldImageAsset,
   validateLorebookPayload,
   validateOpeningsPayload,
   writeAbilitiesFile,
@@ -57,6 +64,7 @@ import {
   writeWorldFile,
   writeWorldInstanceFile,
   writeWorldVarsFile,
+  type ImageAssetBucket,
 } from "../../../resources/worldRepository.js";
 import { compileIncidentConfig } from "../../../scheduler/incident.js";
 import { ActionDefinitionSchema, compileWorldActions } from "../../../truth/actionsStore.js";
@@ -293,6 +301,114 @@ function policyOf(policies: Readonly<Record<string, FieldPolicy>>): Record<strin
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** 解析图片上传请求（支持原始二进制 + ?filename=... 与 JSON { filename, dataBase64 } 双模式）。 */
+async function parseImageUploadRequest(
+  req: IncomingMessage,
+  url: URL,
+  maxBytes: number,
+): Promise<{ filename: string; buffer: Buffer }> {
+  const rawCt = String(req.headers["content-type"] ?? "").toLowerCase();
+  const isBinary =
+    rawCt.startsWith("image/png") ||
+    rawCt.startsWith("image/jpeg") ||
+    rawCt.startsWith("image/webp") ||
+    rawCt.startsWith("application/octet-stream");
+
+  if (isBinary) {
+    const qName = url.searchParams.get("filename");
+    if (qName === null || qName.length === 0) {
+      throw new ApiError(400, "VALIDATION_ERROR", "二进制上传缺少查询参数 filename");
+    }
+    return { filename: qName, buffer: await readBinaryBody(req, maxBytes) };
+  }
+
+  const maxJsonBytes = Math.ceil((maxBytes * 4) / 3) + 64 * 1024;
+  const jsonBuf = await readBinaryBody(req, maxJsonBytes);
+  const body = parseJsonBody(jsonBuf.toString("utf8"));
+  const filename = requireStringField(body, "filename");
+  const rawBase64 = requireStringField(body, "dataBase64");
+  const stripped = rawBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/i, "").replace(/\s+/g, "");
+  if (stripped.length === 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(stripped) || stripped.length % 4 !== 0) {
+    throw new ApiError(400, "VALIDATION_ERROR", "dataBase64 不是有效的 Base64 数据");
+  }
+  return { filename, buffer: Buffer.from(stripped, "base64") };
+}
+
+function imageAssetRoutesForBucket(
+  deps: ApiDeps,
+  worldDirOfSet: (setId: string) => string,
+  bucket: ImageAssetBucket,
+  maxBytes: number,
+  label: string,
+): Route[] {
+  const urlOf = (setId: string, filename: string): string =>
+    `/api/worlds/${encodeURIComponent(setId)}/${bucket}/${encodeURIComponent(filename)}`;
+  return [
+    {
+      method: "GET",
+      pattern: `/api/worlds/:setId/${bucket}`,
+      handler: ({ params }) => {
+        const setId = params.setId!;
+        const worldDir = worldDirOfSet(setId);
+        return {
+          assets: listWorldImageAssets(worldDir, bucket).map((filename) => ({
+            filename,
+            url: urlOf(setId, filename),
+          })),
+        };
+      },
+    },
+    {
+      method: "POST",
+      pattern: `/api/worlds/:setId/${bucket}`,
+      handler: async ({ req, url, params }) => {
+        const setId = params.setId!;
+        const worldDir = worldDirOfSet(setId);
+        const { filename, buffer } = await parseImageUploadRequest(req, url, maxBytes);
+        const saved = saveWorldImageAsset(worldDir, bucket, filename, buffer);
+        deps.coordinator.markStale();
+        return {
+          asset: {
+            ...saved,
+            url: urlOf(setId, saved.filename),
+          },
+        };
+      },
+    },
+    {
+      method: "GET",
+      pattern: `/api/worlds/:setId/${bucket}/:filename`,
+      handler: ({ res, params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const filename = params.filename!;
+        const asset = readWorldImageAsset(worldDir, bucket, filename);
+        if (asset === null) {
+          throw new ApiError(404, "ASSET_NOT_FOUND", `${label}资产不存在: ${filename}`);
+        }
+        res.writeHead(200, {
+          "Content-Type": asset.mimeType,
+          "Content-Length": String(asset.buffer.length),
+          "Cache-Control": "no-cache",
+        });
+        res.end(asset.buffer);
+      },
+    },
+    {
+      method: "DELETE",
+      pattern: `/api/worlds/:setId/${bucket}/:filename`,
+      handler: ({ params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const filename = params.filename!;
+        if (!deleteWorldImageAsset(worldDir, bucket, filename)) {
+          throw new ApiError(404, "ASSET_NOT_FOUND", `${label}资产不存在: ${filename}`);
+        }
+        deps.coordinator.markStale();
+        return { ok: true, deleted: filename, note: `已删除${label}资产` };
+      },
+    },
+  ];
 }
 
 /** 兼容 { <key>: payload } 包裹与直接顶层载荷。 */
@@ -692,35 +808,7 @@ export function worldRoutes(deps: ApiDeps): Route[] {
       handler: async ({ req, url, params }) => {
         const setId = params.setId!;
         const worldDir = worldDirOfSet(setId);
-        const rawCt = String(req.headers["content-type"] ?? "").toLowerCase();
-        const isBinary =
-          rawCt.startsWith("image/png") ||
-          rawCt.startsWith("image/jpeg") ||
-          rawCt.startsWith("image/webp") ||
-          rawCt.startsWith("application/octet-stream");
-
-        let filename: string;
-        let buffer: Buffer;
-        if (isBinary) {
-          const qName = url.searchParams.get("filename");
-          if (qName === null || qName.length === 0) {
-            throw new ApiError(400, "VALIDATION_ERROR", "二进制上传缺少查询参数 filename");
-          }
-          filename = qName;
-          buffer = await readBinaryBody(req, MAX_MAP_ASSET_BYTES);
-        } else {
-          const maxJsonBytes = Math.ceil((MAX_MAP_ASSET_BYTES * 4) / 3) + 64 * 1024;
-          const jsonBuf = await readBinaryBody(req, maxJsonBytes);
-          const body = parseJsonBody(jsonBuf.toString("utf8"));
-          filename = requireStringField(body, "filename");
-          const rawBase64 = requireStringField(body, "dataBase64");
-          const stripped = rawBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/i, "").replace(/\s+/g, "");
-          if (stripped.length === 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(stripped) || stripped.length % 4 !== 0) {
-            throw new ApiError(400, "VALIDATION_ERROR", "dataBase64 不是有效的 Base64 数据");
-          }
-          buffer = Buffer.from(stripped, "base64");
-        }
-
+        const { filename, buffer } = await parseImageUploadRequest(req, url, MAX_MAP_ASSET_BYTES);
         const saved = saveMapAsset(worldDir, filename, buffer);
         deps.coordinator.markStale();
         return {
@@ -762,6 +850,8 @@ export function worldRoutes(deps: ApiDeps): Route[] {
         return { ok: true, deleted: filename, note: "已删除底图资产" };
       },
     },
+    ...imageAssetRoutesForBucket(deps, worldDirOfSet, "avatars", MAX_AVATAR_ASSET_BYTES, "头像"),
+    ...imageAssetRoutesForBucket(deps, worldDirOfSet, "icons", MAX_ICON_ASSET_BYTES, "图标"),
     {
       method: "GET",
       pattern: "/api/worlds",

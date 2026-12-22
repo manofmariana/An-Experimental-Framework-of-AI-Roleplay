@@ -53,6 +53,7 @@ import {
 } from "../resources/statusBarRepository.js";
 import { resolveUserDirectories } from "../resources/userDirectories.js";
 import {
+  copyWorldImageAssetsToDir,
   packPromptsDir,
   readAbilitiesFile,
   readEffectsFile,
@@ -440,6 +441,8 @@ export function createGameSession(
       }
       writeStatusBarFile(dir, JSON.stringify(statusBar, null, 2) + "\n");
     }
+    // 受控图片资产（avatars/、icons/）：新会话旁路拷贝到存档 run 根，运行期独立于世界包
+    copyWorldImageAssetsToDir(worldDir, dir);
     world = new WorldStore(loadInitialWorldTree(worldDir, parsedSys.template));
     startMinutes = world.clock;
     sysStore = SysStore.initial(packVars);

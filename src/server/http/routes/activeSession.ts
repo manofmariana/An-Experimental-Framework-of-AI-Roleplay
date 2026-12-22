@@ -18,8 +18,19 @@
  * varsTemplate/varsTags/progression + baseRevision；无活跃会话 → 404 NO_ACTIVE_SESSION
  * （前端据此判双模式：有 = 档内模式，无 = 世界包基线模式）。
  */
+import path from "node:path";
 import { z } from "zod";
 import type { DirectEditPayload } from "../../../application/sessionCoordinator.js";
+import { DEFAULT_WORLD_SET } from "../../../config.js";
+import {
+  IMAGE_ASSET_BUCKETS,
+  readImageAssetInDir,
+  readWorldImageAsset,
+  resolveWorldDir,
+  WorldRepositoryError,
+  type ImageAssetBucket,
+} from "../../../resources/worldRepository.js";
+import { safeSegment } from "../../../shared/safeSegment.js";
 import { parseSys } from "../../../truth/sysStore.js";
 import { CharOpRequestSchema, GenerateOpRequestSchema } from "../../../types.js";
 import { ApiError, toApiError } from "../errors.js";
@@ -166,6 +177,56 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
           mode: rawMode,
           baseRevision: deps.coordinator.currentRevision,
         };
+      },
+    },
+    {
+      method: "GET",
+      pattern: "/api/session/assets/:bucket/:filename",
+      handler: ({ res, params }) => {
+        const rawBucket = params.bucket!;
+        if (!(IMAGE_ASSET_BUCKETS as readonly string[]).includes(rawBucket)) {
+          throw new ApiError(
+            400,
+            "VALIDATION_ERROR",
+            `无效的会话资产类别: ${rawBucket}（仅支持 ${IMAGE_ASSET_BUCKETS.join(" / ")}）`,
+          );
+        }
+        const bucket = rawBucket as ImageAssetBucket;
+        const runId = deps.coordinator.currentRunId;
+        if (runId === null) {
+          throw new ApiError(404, "NO_ACTIVE_SESSION", "当前无活跃会话");
+        }
+        const filename = params.filename!;
+        const runRoot = path.join(deps.dirs.saveDir, safeSegment(runId));
+        let asset = readImageAssetInDir(runRoot, bucket, filename);
+        if (asset === null) {
+          try {
+            const worldDir = resolveWorldDir(
+              deps.dirs.assetsDir,
+              deps.coordinator.currentWorldSetId ?? undefined,
+              DEFAULT_WORLD_SET,
+            );
+            asset = readWorldImageAsset(worldDir, bucket, filename);
+          } catch (err) {
+            if (
+              err instanceof WorldRepositoryError &&
+              (err.code === "WORLD_SET_NOT_FOUND" || err.code === "INVALID_WORLD_SET")
+            ) {
+              asset = null;
+            } else {
+              throw err;
+            }
+          }
+        }
+        if (asset === null) {
+          throw new ApiError(404, "ASSET_NOT_FOUND", `会话资产不存在: ${bucket}/${filename}`);
+        }
+        res.writeHead(200, {
+          "Content-Type": asset.mimeType,
+          "Content-Length": String(asset.buffer.length),
+          "Cache-Control": "no-cache",
+        });
+        res.end(asset.buffer);
       },
     },
     {

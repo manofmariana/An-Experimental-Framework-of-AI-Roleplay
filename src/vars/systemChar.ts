@@ -26,6 +26,7 @@
  * 非负数、先攻可空数）；容器路径只校验系统末端，作者扩展键原样放行。writeVars 对框架
  * 路径逐次调用，装配/续档/直编末尾用 validateFrameworkTree 对整树跑一次。
  */
+import { isSafeImageAssetFilename } from "../shared/imageAsset.js";
 import { projectReadonlyTime, VALUE_ROUTE_TYPE_DECL } from "./systemWorld.js";
 import type { ArrayDecl, ContainerDecl, DeclNode, MapDecl, TerminalDecl, ValueType } from "./template.js";
 import type { InstanceNode } from "./tree.js";
@@ -176,6 +177,7 @@ export const EMPTY_PENDING_INVITATION: EmptyPendingInvitation = {
 export const SYSTEM_CHAR_CHILDREN: Readonly<Record<string, DeclNode>> = {
   cid: terminal("string", { system: true }),
   name: terminal("string"),
+  avatar: terminal("string", { system: true, nullable: true }),
   reaction: terminal("number"),
   level: container({ current: terminal("number"), upgraded: terminal("number") }),
   bonus: terminal("number"),
@@ -302,6 +304,7 @@ export const CHARACTER_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
   isPlayer: { presence: "required", write: "program" },
   alive: { presence: "required", write: "free" },
   name: { presence: "required", write: "free" },
+  avatar: { presence: "optional", write: "free" },
   reaction: { presence: "required", write: "free" },
   level: { presence: "required", write: "free" },
   "level.current": { presence: "required", write: "free" },
@@ -476,6 +479,11 @@ export function validateFrameworkValue(rel: string, value: unknown): void {
     case "cid":
     case "name":
       if (typeof value !== "string" || value.length === 0) fail(key, "必须是非空字符串");
+      return;
+    case "avatar":
+      if (value !== null && (typeof value !== "string" || !isSafeImageAssetFilename(value))) {
+        fail(key, "必须是合法图片文件名或 null（禁止路径分隔符与 ..，仅支持 .png/.jpg/.jpeg/.webp）");
+      }
       return;
     case "alive":
       if (typeof value !== "boolean") fail(key, "必须是布尔值");

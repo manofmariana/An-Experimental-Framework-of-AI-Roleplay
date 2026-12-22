@@ -2210,6 +2210,11 @@ export class GameSession {
     return this.activeActivationId;
   }
 
+  /** 当前会话所属世界包 ID。 */
+  get currentWorldSetId(): string {
+    return this.worldSetId;
+  }
+
   /** 重连重发：把在途玩家技能选择请求再广播一次（无在途 = no-op）。 */
   resendSkillChoice(): void {
     if (this.display === undefined || !("resendSkillChoice" in this.display)) return;

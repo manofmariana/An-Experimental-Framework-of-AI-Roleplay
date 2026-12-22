@@ -77,7 +77,8 @@
     "test/worldCoreModel.test.ts",
     "test/openingsModel.test.ts",
     "test/maps.test.ts",
-    "test/mapsModel.test.ts"
+    "test/mapsModel.test.ts",
+    "test/imageAsset.test.ts"
   ],
   "contract": [
     "test/template.test.ts",
@@ -158,6 +159,7 @@
     "test/worldpackCrud.test.ts",
     "test/worldCoreApi.test.ts",
     "test/openingsFlow.test.ts",
-    "test/mapsApi.test.ts"
+    "test/mapsApi.test.ts",
+    "test/avatarAssetsApi.test.ts"
   ]
 }
