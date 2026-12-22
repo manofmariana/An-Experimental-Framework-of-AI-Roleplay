@@ -20,10 +20,18 @@
  * （import 期零副作用；浏览器 view，内部函数使用 document 全局）。
  */
 import { isModalLive } from "../async-guards.js";
+import { createHoverCard } from "../ui/index.js";
 import { applyAvatarContent, sessionAvatarUrl } from "./avatar-cropper.js";
 import { renderSkillDialoguePanel } from "./skill-dialogue.js";
+import {
+  buildVisibleEntityIndex,
+  formatRollDetail,
+  summarizeRollBadge,
+  tokenizeEnrichedText,
+} from "./stage-enrich-model.js";
 
 const BADGE = { character: "【角色】", gm: "【GM】", prose: "【正文】", skill: "【技能】" };
+const ENTITY_KIND_LABELS = { character: "角色", status: "状态", skill: "技能", item: "物品", world: "世界" };
 
 /** 可折叠过程卡的类型（正文/玩家/突发卡不在其中：阅读焦点永不折叠）。 */
 const FOLD_KINDS = new Set(["character", "gm", "skill"]);
@@ -57,6 +65,8 @@ function removeClass(node, className) {
  * @param {(msg: string) => boolean} deps.confirm
  * @param {(pinned: boolean) => void} [deps.onScrollPinChange] 钉底状态变化回调（编排层联动滚动提示）
  * @param {boolean} [deps.initialCompact] 初始是否精简阅读（true = 过程卡默认折叠；缺省展开）
+ * @param {() => string} [deps.getStatusMode] 视角读取口（realistic / omniscient；缺省 realistic）
+ * @param {boolean} [deps.initialEnrich] 初始是否启用实体悬浮卡与内联图标（缺省 true）
  * @param {() => void} [deps.onNewSession] 欢迎舞台「开始新会话」快捷入口
  * @param {() => void} [deps.onOpenSessions] 欢迎舞台「查看历史会话」快捷入口
  */
@@ -70,6 +80,8 @@ export function createPlayStream({
   confirm,
   onScrollPinChange,
   initialCompact = false,
+  getStatusMode,
+  initialEnrich = true,
   onNewSession,
   onOpenSessions,
 }) {
@@ -83,8 +95,152 @@ export function createPlayStream({
   let emptyEl = null;
   /** 精简阅读偏好：false = 默认展开过程卡（角色决策 / GM 裁决 / 技能）。 */
   let compactMode = initialCompact === true;
+  /** 主舞台实体词条高亮与内联图标总开关。 */
+  let enrichEnabled = initialEnrich !== false;
   /** 全部可折叠过程卡的卡态登记（切模式统一同步；清流区一并清空）。 */
   const foldables = new Set();
+  /** 当前挂载的悬浮卡实例集（清流/重渲时统一 dispose 防泄漏）。 */
+  const activeHoverCards = new Set();
+
+  function disposeHoverCards() {
+    for (const hc of activeHoverCards) hc.dispose?.();
+    activeHoverCards.clear();
+  }
+
+  function registerHoverCard(trigger, renderContent, placement = "top") {
+    const hc = createHoverCard({ el, trigger, renderContent, placement });
+    activeHoverCards.add(hc);
+    return hc;
+  }
+
+  function getEntityIndex() {
+    const state = getState?.() ?? {};
+    const mode = typeof getStatusMode === "function" ? getStatusMode() : "realistic";
+    return buildVisibleEntityIndex({ state, mode, runId: state.runId ?? null });
+  }
+
+  function buildRollPopoverContent(rolls) {
+    const box = el("div", "stage-roll-card");
+    box.appendChild(el("div", "stage-roll-card__title", `掷骰记录 · ${rolls.length} 条`));
+    for (const record of rolls) {
+      const detail = formatRollDetail(record);
+      const row = el("div", "stage-roll-row");
+      const head = el("div", "stage-roll-row__head");
+      head.appendChild(el("span", "stage-roll-row__source", detail.sourceLabel));
+      head.appendChild(el("span", "stage-roll-row__label", detail.label));
+      if (detail.gateBadge) {
+        head.appendChild(
+          el("span", `stage-roll-row__gate stage-roll-row__gate--${detail.gateBadge.tone}`, detail.gateBadge.text),
+        );
+      }
+      row.appendChild(head);
+      const meta = el("div", "stage-roll-row__meta");
+      if (detail.formulaText) meta.appendChild(el("span", "stage-roll-row__formula", detail.formulaText));
+      if (detail.diceGroupsText) meta.appendChild(el("span", "stage-roll-row__dice", detail.diceGroupsText));
+      if (detail.totalText) meta.appendChild(el("span", "stage-roll-row__total", `总计 ${detail.totalText}`));
+      row.appendChild(meta);
+      box.appendChild(row);
+    }
+    return box;
+  }
+
+  function renderRollBadge(rolls) {
+    if (!Array.isArray(rolls) || rolls.length === 0) return null;
+    const summary = summarizeRollBadge(rolls);
+    if (summary.count === 0) return null;
+    const btn = el("button", `stage-roll-badge stage-roll-badge--${summary.tone}`, summary.badgeText);
+    btn.type = "button";
+    btn.setAttribute?.("aria-label", `掷骰记录（${summary.count} 条）`);
+    registerHoverCard(btn, () => buildRollPopoverContent(rolls), "bottom");
+    return btn;
+  }
+
+  function buildEntityPopoverContent(entity) {
+    const card = el("div", `stage-entity-card stage-entity-card--${entity.kind}`);
+    const head = el("div", "stage-entity-card__head");
+    const mediaSrc = entity.avatarUrl || entity.iconUrl;
+    if (mediaSrc) {
+      const img = el("img", entity.avatarUrl ? "stage-entity-card__avatar" : "stage-entity-card__icon");
+      img.src = mediaSrc;
+      img.alt = "";
+      img.loading = "lazy";
+      img.onerror = () => {
+        img.remove?.();
+      };
+      head.appendChild(img);
+    }
+    const titleWrap = el("div", "stage-entity-card__title-wrap");
+    const nameRow = el("div", "stage-entity-card__name-row");
+    nameRow.appendChild(el("span", "stage-entity-card__name", entity.name));
+    nameRow.appendChild(el("span", "stage-entity-card__kind", ENTITY_KIND_LABELS[entity.kind] ?? entity.kind));
+    titleWrap.appendChild(nameRow);
+    if (entity.subtitle) {
+      titleWrap.appendChild(el("div", "stage-entity-card__subtitle", entity.subtitle));
+    }
+    head.appendChild(titleWrap);
+    card.appendChild(head);
+    if (entity.summary) {
+      card.appendChild(el("div", "stage-entity-card__summary", entity.summary));
+    }
+    if (Array.isArray(entity.fields) && entity.fields.length > 0) {
+      const fieldsEl = el("div", "stage-entity-card__fields");
+      for (const field of entity.fields) {
+        const row = el("div", "stage-entity-card__field");
+        row.appendChild(el("span", "stage-entity-card__field-key", field.key));
+        row.appendChild(el("span", "stage-entity-card__field-val", field.value));
+        fieldsEl.appendChild(row);
+      }
+      card.appendChild(fieldsEl);
+    }
+    return card;
+  }
+
+  function renderEnrichedText(container, rawText, providedIndex) {
+    const text = renderRefs(String(rawText ?? ""));
+    if (!enrichEnabled) {
+      container.textContent = text;
+      return;
+    }
+    const index = providedIndex !== undefined ? providedIndex : getEntityIndex();
+    if (!index || !Array.isArray(index.sortedNames) || index.sortedNames.length === 0) {
+      container.textContent = text;
+      return;
+    }
+    const tokens = tokenizeEnrichedText(text, index);
+    if (tokens.length === 1 && tokens[0].type !== "entity") {
+      container.textContent = text;
+      return;
+    }
+    container.textContent = "";
+    const makeTextNode = (value) =>
+      typeof globalThis.document?.createTextNode === "function"
+        ? globalThis.document.createTextNode(value)
+        : el("span", null, value);
+    for (const tok of tokens) {
+      if (tok.type === "code") {
+        container.appendChild(el("code", "stage-inline-code", tok.text));
+      } else if (tok.type === "entity" && tok.entity) {
+        const ref = el("span", `stage-entity-ref stage-entity-ref--${tok.entity.kind}`);
+        ref.setAttribute?.("tabindex", "0");
+        const iconSrc = tok.entity.iconUrl || tok.entity.avatarUrl;
+        if (iconSrc) {
+          const img = el("img", "stage-inline-icon");
+          img.src = iconSrc;
+          img.alt = "";
+          img.loading = "lazy";
+          img.onerror = () => {
+            img.remove?.();
+          };
+          ref.appendChild(img);
+        }
+        ref.appendChild(makeTextNode(tok.text));
+        registerHoverCard(ref, () => buildEntityPopoverContent(tok.entity), "top");
+        container.appendChild(ref);
+      } else {
+        container.appendChild(makeTextNode(tok.text));
+      }
+    }
+  }
 
   function agentKind(agent) {
     if (agent === "gm") return "gm";
@@ -344,9 +500,9 @@ export function createPlayStream({
   }
 
   /** 决策包 → 玩家卡内容（分节 + 标记 chips）——即时渲染与 editedResult 原地重渲共用。 */
-  function playerPkgContent(pkg, action, upgrade, seq = 0) {
+  function playerPkgContent(pkg, action, upgrade, seq = 0, entityIndex) {
     const body = el("div", "player-card-blocks");
-    for (const sec of decisionSections(pkg)) body.appendChild(sec);
+    for (const sec of decisionSections(pkg, entityIndex)) body.appendChild(sec);
     const actionSection = actionSummarySection(action);
     if (actionSection !== null) body.appendChild(actionSection);
     const upgradeSection = upgradeSummarySection(upgrade);
@@ -363,9 +519,12 @@ export function createPlayStream({
   }
 
   /** 玩家卡内容：结构化输入（DecisionPackage JSON）分节渲染，纯文本原样显示。 */
-  function playerCardContent(text, action, upgrade, seq = 0) {
+  function playerCardContent(text, action, upgrade, seq = 0, entityIndex) {
     const pkg = tryParsePlayerPkg(text);
-    return pkg ? playerPkgContent(pkg, action, upgrade, seq) : el("span", "player-card-text", text);
+    if (pkg) return playerPkgContent(pkg, action, upgrade, seq, entityIndex);
+    const span = el("span", "player-card-text");
+    renderEnrichedText(span, text, entityIndex);
+    return span;
   }
 
   /** 玩家步编辑种子 = 组装的决策包 JSON（与 NPC 卡编辑同一形态）：
@@ -376,7 +535,7 @@ export function createPlayStream({
 
   /** 玩家输入卡（标签"你"区分身份；seq > 0 时带 data-kind/seq 寻址与 "..." 菜单——
    *  原始返回/编辑与 NPC 卡同一入口（edit_result），另有回滚；历史卡显示 #N 徽标）。 */
-  function playerCard(text, seq, action, upgrade) {
+  function playerCard(text, seq, action, upgrade, rolls, entityIndex) {
     const card = el("div", "player-card");
     const state = { kind: "player", text, action, upgrade, contentEl: null };
     card._cardState = state;
@@ -389,6 +548,8 @@ export function createPlayStream({
     identity.appendChild(renderPanelAvatar(avatarInfo));
     identity.appendChild(el("span", "player-card-label", "你"));
     head.appendChild(identity);
+    const rollBadge = renderRollBadge(rolls);
+    if (rollBadge !== null) head.appendChild(rollBadge);
     if (seq > 0) {
       // seq+kind → 卡片寻址（transition.editedResult 原地重渲用）
       card.dataset.kind = "player";
@@ -407,7 +568,7 @@ export function createPlayStream({
       head.appendChild(wrap);
     }
     card.appendChild(head);
-    state.contentEl = playerCardContent(text, action, upgrade, seq);
+    state.contentEl = playerCardContent(text, action, upgrade, seq, entityIndex);
     card.appendChild(state.contentEl);
     if (seq > 0) card.appendChild(el("span", "seq-badge", `#${seq}`));
     return card;
@@ -467,10 +628,18 @@ export function createPlayStream({
   }
 
   /** 决策包分节（行动/台词/内心想法/人际关系更新；缺省节不显示）——NPC 决策卡与玩家卡共用。 */
-  function decisionSections(pkg) {
+  function decisionSections(pkg, entityIndex) {
     const sections = [];
-    if (pkg.action) sections.push(cardSection("行动", el("div", "card-action", pkg.action)));
-    if (pkg.dialogue) sections.push(cardSection("台词", el("div", "card-action", pkg.dialogue)));
+    if (pkg.action) {
+      const node = el("div", "card-action");
+      renderEnrichedText(node, pkg.action, entityIndex);
+      sections.push(cardSection("行动", node));
+    }
+    if (pkg.dialogue) {
+      const node = el("div", "card-action");
+      renderEnrichedText(node, pkg.dialogue, entityIndex);
+      sections.push(cardSection("台词", node));
+    }
     if (pkg.inner) {
       sections.push(cardSection("内心想法", el("div", "card-mono", pkg.inner)));
     }
@@ -487,9 +656,9 @@ export function createPlayStream({
     return sections;
   }
 
-  function renderDecisionCard(pkg, action, upgrade, seq = 0, npc = true) {
+  function renderDecisionCard(pkg, action, upgrade, seq = 0, npc = true, entityIndex) {
     const card = el("div", "agent-card");
-    for (const sec of decisionSections(pkg)) card.appendChild(sec);
+    for (const sec of decisionSections(pkg, entityIndex)) card.appendChild(sec);
     const actionSection = actionSummarySection(action);
     if (actionSection !== null) card.appendChild(actionSection);
     const upgradeSection = upgradeSummarySection(upgrade);
@@ -504,12 +673,14 @@ export function createPlayStream({
     return card;
   }
 
-  function renderAdjudicationCard(pkg) {
+  function renderAdjudicationCard(pkg, entityIndex) {
     const card = el("div", "agent-card");
     // 裁决包 v2（M2）：事件数组（事件数 = GM 计划的新组划分）
     for (const ev of pkg.events ?? []) {
       const text = ev.location ? `${ev.text}（@${ev.location}）` : ev.text;
-      card.appendChild(cardSection("事件", el("div", "card-action", text)));
+      const node = el("div", "card-action");
+      renderEnrichedText(node, text, entityIndex);
+      card.appendChild(cardSection("事件", node));
     }
     if (pkg.deltas?.length) {
       const ul = el("ul", "card-list mono");
@@ -540,7 +711,7 @@ export function createPlayStream({
    * 编辑仅最新步可点（openRawModal 统一判定）；重 roll/回滚走通用命令（命中评估随之重投）。
    * 正文含 @CID 指称，过 renderRefs 身份渲染；副信息 = 目标地点 + 良恶 + 程度（取整）。
    */
-  function incidentCard(inc) {
+  function incidentCard(inc, entityIndex) {
     const card = el("div", "agent-panel panel-incident");
     // seq+kind → 卡片寻址（transition.editedResult 原地重渲用）
     card.dataset.kind = "incident";
@@ -549,6 +720,8 @@ export function createPlayStream({
     card._cardState = state;
     const head = el("div", "panel-head");
     head.appendChild(el("span", "panel-title", "突发事件"));
+    const rollBadge = renderRollBadge(inc.rolls);
+    if (rollBadge !== null) head.appendChild(rollBadge);
     const menuItems = [
       { label: "原始返回", onclick: () => openRawModal("incident", inc.seq, "突发 GM", () => state.raw) },
       {
@@ -578,7 +751,8 @@ export function createPlayStream({
     head.appendChild(wrap);
     card.appendChild(head);
     const body = el("div", "panel-body");
-    state.textEl = el("div", "card-action", renderRefs(inc.text));
+    state.textEl = el("div", "card-action");
+    renderEnrichedText(state.textEl, inc.text, entityIndex);
     body.appendChild(state.textEl);
     body.appendChild(
       el("div", "card-meta", `${inc.location} · ${inc.malignant ? "恶性" : "良性"} · 程度 ${Math.round(inc.severity)}`),
@@ -844,6 +1018,8 @@ export function createPlayStream({
       state.summaryEl = el("span", "panel-summary", "");
       head.appendChild(state.summaryEl);
     }
+    const rollBadge = renderRollBadge(opts.rolls);
+    if (rollBadge !== null) head.appendChild(rollBadge);
 
     // 流式内容累积进游离节点（不进 DOM；"..." 菜单的模态视图读取）
     state.rawBox = el("div", "json-stream");
@@ -967,6 +1143,9 @@ export function createPlayStream({
         if (!ended) break;
         ended.streaming = false;
         removeClass(ended.root, "is-streaming");
+        if (ended.kind === "prose" && ended.proseBlock && ended.rawBox) {
+          renderEnrichedText(ended.proseBlock, ended.rawBox.textContent);
+        }
         // 无结构化内容兜底摘要；随后按精简模式自动折叠为单行过程胶囊
         // （用户在该卡手动展开过则保持展开）
         if (ended.summaryEl && ended.summaryEl.textContent === STREAMING_SUMMARY) {
@@ -1037,7 +1216,7 @@ export function createPlayStream({
       const state = rootEl?._cardState;
       if (!state) return;
       const r = edited.result ?? {};
-      if (r.incident && state.textEl) state.textEl.textContent = renderRefs(r.incident.text);
+      if (r.incident && state.textEl) renderEnrichedText(state.textEl, r.incident.text);
       if (r.raw !== undefined) state.raw = r.raw;
       scrollToBottom();
       return;
@@ -1056,7 +1235,7 @@ export function createPlayStream({
       state.body.appendChild(renderAdjudicationCard(r.adjudication));
       setCardSummary(state, summarizeAdjudication(r.adjudication));
     } else if (kind === "prose" && r.prose !== undefined && state.proseBlock) {
-      state.proseBlock.textContent = renderRefs(r.prose);
+      renderEnrichedText(state.proseBlock, r.prose);
     }
     if (state.rawBox && r.raw !== undefined) state.rawBox.textContent = r.raw;
     scrollToBottom();
@@ -1093,6 +1272,7 @@ export function createPlayStream({
     } else {
       appendLine("line-info", "── 开场白 ──");
     }
+    const entityIndex = enrichEnabled ? getEntityIndex() : null;
     for (const t of turns) {
       // 开场白：专属不可变叙事卡片（无回滚/重 roll/删除菜单，不并入正式轮次）
       if (t.opening) {
@@ -1105,7 +1285,7 @@ export function createPlayStream({
           card.appendChild(el("div", "opening-card-summary", t.opening.summary));
         }
         const proseEl = el("div", "opening-card-prose");
-        proseEl.textContent = renderRefs(t.opening.prose ?? "");
+        renderEnrichedText(proseEl, t.opening.prose ?? "", entityIndex);
         card.appendChild(proseEl);
         streamEl.appendChild(card);
         continue;
@@ -1115,7 +1295,7 @@ export function createPlayStream({
       if (t.playerInput) {
         items.push({
           seq: t.seqs.player ?? t.turn,
-          node: playerCard(t.playerInput, t.seqs.player, t.playerAction, t.playerUpgrade),
+          node: playerCard(t.playerInput, t.seqs.player, t.playerAction, t.playerUpgrade, t.playerRolls, entityIndex),
         });
       } else {
         items.push({ seq: t.turn, node: el("div", "line-info npc-round", `── NPC 世界推进 · 轮首 #${t.turn} ──`) });
@@ -1129,11 +1309,11 @@ export function createPlayStream({
           agent,
           character.seq,
           "prompt",
-          { seq: character.seq, raw: character.raw },
+          { seq: character.seq, raw: character.raw, rolls: character.rolls },
         );
         if (character.decision) {
           charState.body.appendChild(
-            renderDecisionCard(character.decision, character.action, character.upgrade, character.seq),
+            renderDecisionCard(character.decision, character.action, character.upgrade, character.seq, true, entityIndex),
           );
           setCardSummary(charState, summarizeDecision(character.decision));
         } else {
@@ -1144,20 +1324,24 @@ export function createPlayStream({
       }
       // GM 卡
       if (t.adjudication) {
-        const gmState = makeAgentCard("gm", "裁决", "gm", t.seqs.gm ?? t.turn, "prompt", { seq: t.seqs.gm ?? 0, raw: t.raws?.gm });
-        gmState.body.appendChild(renderAdjudicationCard(t.adjudication));
+        const gmState = makeAgentCard("gm", "裁决", "gm", t.seqs.gm ?? t.turn, "prompt", {
+          seq: t.seqs.gm ?? 0,
+          raw: t.raws?.gm,
+          rolls: t.gmRolls,
+        });
+        gmState.body.appendChild(renderAdjudicationCard(t.adjudication, entityIndex));
         setCardSummary(gmState, summarizeAdjudication(t.adjudication));
         items.push({ seq: t.seqs.gm ?? t.turn, node: gmState.root });
       }
       // 正文卡
       if (t.prose) {
         const proseState = makeAgentCard("prose", "正文", "prose", t.seqs.prose ?? t.turn, "prompt", { seq: t.seqs.prose ?? 0, raw: t.raws?.prose });
-        proseState.proseBlock.textContent = renderRefs(t.prose);
+        renderEnrichedText(proseState.proseBlock, t.prose, entityIndex);
         items.push({ seq: t.seqs.prose ?? t.turn, node: proseState.root });
       }
       // 突发卡（一轮可多条，按 seq 参与排序）
       for (const inc of t.incidents ?? []) {
-        items.push({ seq: inc.seq, node: incidentCard(inc) });
+        items.push({ seq: inc.seq, node: incidentCard(inc, entityIndex) });
       }
       items.sort((a, b) => a.seq - b.seq);
       for (const item of items) streamEl.appendChild(item.node);
@@ -1186,6 +1370,7 @@ export function createPlayStream({
   /** snapshot/整段重渲前置：清流区 + 清卡片索引 + 钉底。 */
   function clearStream() {
     if (!streamEl) return;
+    disposeHoverCards();
     streamEl.textContent = "";
     emptyEl = null; // 清空已摘除空态节点，避免后续 remove 作用在游离节点上
     setScrollPinned(true);
@@ -1236,6 +1421,26 @@ export function createPlayStream({
     return compactMode;
   }
 
+  /** 开关主舞台实体悬浮卡与内联图标。 */
+  function setEnrichEnabled(next) {
+    enrichEnabled = next === true;
+  }
+
+  /** 当前是否启用主舞台实体悬浮卡与内联图标。 */
+  function getEnrichEnabled() {
+    return enrichEnabled;
+  }
+
+  /** 视角或词条开关变化时安全重渲历史（流式在途时不打断实时输出）。 */
+  function refreshEnrichment() {
+    if (!streamEl) return;
+    const state = getState?.() ?? {};
+    if (state.streaming !== null && state.streaming !== undefined) return;
+    if (!state.history) return;
+    clearStream();
+    renderHistory(state.history);
+  }
+
   return {
     mount,
     isMounted: () => streamEl !== null,
@@ -1252,5 +1457,8 @@ export function createPlayStream({
     onEditedResult,
     setCompactMode,
     getCompactMode,
+    setEnrichEnabled,
+    getEnrichEnabled,
+    refreshEnrichment,
   };
 }

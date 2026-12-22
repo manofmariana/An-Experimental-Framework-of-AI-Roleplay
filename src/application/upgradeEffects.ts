@@ -19,7 +19,12 @@
  */
 import { z } from "zod";
 import { SkillCandidateOptionSchema, type SkillCandidateOption } from "../agents/skill.js";
-import type { DicePort } from "../ports.js";
+import {
+  annotateRollsSince,
+  markRollCollectorIndex,
+  withRollContext,
+  type DicePort,
+} from "../ports.js";
 import type { SkillDefinition } from "../truth/skillsStore.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { VarChange } from "../truth/varChanges.js";
@@ -169,7 +174,19 @@ export function executeUpgradeMarker(
   } else {
     results = merged.map((item, index) => {
       const target = targets[index]!;
-      const { delta, rolls } = allocDeltaOf(target, item.points, runtime.rollDice);
+      const formula = target.mode.kind === "dice" ? target.mode.expr : undefined;
+      const mark = markRollCollectorIndex(runtime.rollDice);
+      const { delta, rolls } = withRollContext(
+        runtime.rollDice,
+        {
+          source: "upgrade",
+          label: `升级加点 · ${target.label}`,
+          actorCid: cid,
+          ...(formula !== undefined ? { formula } : {}),
+        },
+        () => allocDeltaOf(target, item.points, runtime.rollDice),
+      );
+      annotateRollsSince(runtime.rollDice, mark, { total: delta });
       return {
         target: item.target,
         points: item.points,

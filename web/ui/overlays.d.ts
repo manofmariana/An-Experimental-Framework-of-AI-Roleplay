@@ -80,3 +80,25 @@ export interface PopoverGroupHandle {
 }
 
 export function createPopoverGroup(): PopoverGroupHandle;
+
+export type HoverCardPlacement = "top" | "bottom" | "left" | "right";
+
+export interface HoverCardOptions {
+  el: ElementFactory;
+  trigger: any;
+  renderContent: () => any;
+  placement?: HoverCardPlacement;
+  openDelay?: number;
+  closeDelay?: number;
+  doc?: any;
+}
+
+export interface HoverCardHandle {
+  open(): void;
+  close(): void;
+  isOpen(): boolean;
+  dispose(): void;
+  panel: any;
+}
+
+export function createHoverCard(options: HoverCardOptions): HoverCardHandle;

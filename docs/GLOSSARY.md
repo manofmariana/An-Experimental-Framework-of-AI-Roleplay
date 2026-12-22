@@ -310,6 +310,18 @@ _Avoid_: 把坐标强制塞进所有轻度角色卡的系统核心字段；绕�
 坐标地图中以多边形（矩形统一存 4 顶点）与 `parentId` 构成的树状嵌套空间层级（禁悬空与成环），支持大区域包含子区域与具体地点。每个区域携带有限数 `level` 作为探索/裁决参考基准；坐标点命中多个区域时按 `(depth 降序, 面积升序, id 升序)` 取最内层权威区域。具体地点若未显式声明独立 `level`，则自动继承所属最内层区域的 `level`；作者侧画布与 GM `map_context` 注入均消费同一继承语义。
 _Avoid_: 仅靠扁平字符串 `location.name` 手动对齐大区域层级；把父区域 `parentId` 成环或为未配置独立 `level` 的地点伪造硬编码默认等级
 
+**Managed Image Assets（受控图片资产通道）**:
+世界包与存档统一受控的图片资产体系（`src/shared/imageAsset.ts` + `worldRepository.ts`），覆盖三类受控目录：`maps/`（地图底图，上限 10 MB）、`avatars/`（角色头像，上限 2 MB）与 `icons/`（通用实体内联图标，上限 512 KB）。所有写入均执行安全文件名校验（禁止路径分隔符、`..` 与控制字符，仅限 `.png`/`.jpg`/`.jpeg`/`.webp`）及文件头魔数与扩展名双一致校验；新会话将世界包的 `avatars/` 与 `icons/` 旁路拷入存档 run 根，游玩期经 `GET /api/session/assets/:bucket/:filename` 优先读取存档副本、缺失时回退世界包。
+_Avoid_: 在角色 manifest 或实体对象中存放任意文件系统路径或未校验外部 URL；将二进制图片混入 `generations/` 真相 JSON
+
+**Roll Trace（掷骰溯源）**:
+附着于统一骰子入口 `rollDice`（`src/shared/dice.ts`）的零侵入只读追踪旁路（`wrapDicePort` / `withRollContext` / `annotateRollsSince`）。在步骤执行期间采集轻量 `RollRecord[]`（来源、标签、原始公式、逐颗骰点 `rolls[][]`、取优值 `kept`、含加值总值 `total` 与可选 `gate` 通过/失败结果），不改变底层 `DicePort` 随机序列与确定性，不进入 LLM 提示词、`EventsStore` 或 `workingset`，仅随步骤归档在 `result.rolls` 经 `historyProjection` 透传至主舞台渲染骰子角标与悬浮明细。
+_Avoid_: 让 LLM 复述或手写骰点过程；修改 `rollDice` 消费次数或将追踪元数据混入真相事件流
+
+**Stage Entity Enrichment（主舞台实体悬浮与内联图标）**:
+对主舞台定稿叙事文本的纯前端无侵入展示增强（`web/views/stage-enrich-model.js` + `web/views/play-stream.js`）：真相文本保持 100% 纯自然语言，前端严格消费与侧边状态栏同口径的 `status.denied` 与拟真/全知视角构建 TAG 安全可见实体词典（覆盖可见角色、技能、持续状态、装备/物品与世界具名条目），跳过代码块执行最长匹配高亮与悬浮介绍卡展示；命中携带可选 `icon`（或角色 `avatar`）的可见实体时自动在文本前插入 `1em` 内联图标（`alt=""` 不污染纯文本）。拟真模式下被 `denied` 遮蔽的实体不入词典、可见实体的 `denied` 子字段一律剥离，绝不剧透。
+_Avoid_: 要求 LLM 在正文中输出 `[图标]` 占位标记；在拟真模式对前端未过 TAG 过滤的隐藏实体或隐藏属性做高亮与卡片剧透
+
 ## Relationships
 
 - **Sync Group** 是派生状态：程序按 **Character** 变量机械划分（timer+location 一致自动成组；**Invitation** 可跨地点并入）并指派保稳 id；**Group = {组编号， 组位置}**，组位置绑定先攻最高者 CID，组不持有任何变量

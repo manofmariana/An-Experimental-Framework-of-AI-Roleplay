@@ -1,6 +1,6 @@
 # GAP-024｜主舞台掷骰溯源角标、文本实体悬浮介绍卡与内联图标渲染
 
-- **状态**：`open`
+- **状态**：`fixed`
 - **类型**：GAP（③ 作者工具 / ① 数据契约缺失）
 - **严重度**：P2
 - **发现阶段**：阶段 1（模拟 — 主舞台阅读体验、检定可视性与生图拓展讨论）
@@ -41,5 +41,9 @@
 
 ## 改动方案与迁移记录（状态变为 fixed 时填写）
 - **改动摘要**：
-- **已迁移至 DESIGN.md**：
-- **关联提交**：
+  - 在 `src/shared/dice.ts`（并经 `src/ports.ts` re-export）实现基于不可枚举 `Symbol` 的零侵入只读掷骰追踪器（`RollRecord`/`RollSource`/`RollGateOutcome`/`wrapDicePort`/`withRollContext`/`markRollCollectorIndex`/`annotateRollsSince`），在不改变底层随机序列与确定性的前提下接入动作阶段（`vars`/`gate`/`ops`）、先攻（`actorEffects`/`simulator`）、突发（`incident`）、状态豁免与周期效果（`statusEffects`）及升级随机加点（`upgradeEffects`）；`GameSession` 按步将非空 `rolls` 挂入纯展示旁路字段 `result.rolls`（不进入 LLM 提示词、`EventsStore` 或 `workingset`，且天然随回滚同步），由 `historyProjection.ts` 透传至 `HistoryTurn`。
+  - 在 `web/ui/overlays.js`（并经 `web/ui/index.js` re-export）新增通用轻量悬浮卡原语 `createHoverCard`；新建零 DOM 纯逻辑模型 `web/views/stage-enrich-model.js` 实现严格消费 `status.denied` 与拟真/全知视角的 TAG 安全可见实体词典（覆盖角色、技能、持续状态、装备/物品与世界具名条目，剥离 `denied` 隐藏实体与隐藏字段）、跳过围栏/行内代码块的不重叠最长匹配分词、`icons/` 内联图标 URL 解析（联动 Batch 1 受控图标通道）与掷骰明细格式化。
+  - 在 `web/views/play-stream.js` 与 `web/pages/play.js` 集成四类步骤卡片的骰子角标（`.stage-roll-badge`）与悬浮明细、定稿叙事文本实体高亮/悬浮介绍卡/`1em` 内联图标（真相文本保持 100% 纯自然语言、零 `innerHTML`、`alt=""` 不污染纯文本、加载失败自动移除），并新增顶栏「词条」开关（持久化 `ofair.stageEnrich`）与 `statusMode` 实时联动。
+  - 补齐单测 `test/rollTrace.test.ts`、`test/stageEnrich.test.ts`。
+- **已迁移至 DESIGN.md**：`docs/DESIGN.md` §3.4 / §5.2 / §10.1 / §10.2、`docs/GLOSSARY.md`、`docs/CODEINDEX.md`
+- **关联提交**：Wave 5B Batch 1 PR #21 (`c880528`) + Batch 3 (`feat/wave5b-roll-badges-tooltips`)

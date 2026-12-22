@@ -8,7 +8,12 @@
  * - `settleTurnStatuses`：GM 回合结算时对参与存活角色执行 `fixed_turns` 周期效果、turn 期豁免与到期清算；
  * - 末尾按需调用 `reconcileDeadCharacters` 与 `rederiveGroups`，全变更经标准 `VarChange[]` 保证回溯可逆。
  */
-import type { DicePort } from "../ports.js";
+import {
+  annotateRollsSince,
+  markRollCollectorIndex,
+  withRollContext,
+  type DicePort,
+} from "../ports.js";
 import { buildWorkingSetItemNode } from "../truth/charactersStore.js";
 import type { TruthStores } from "../truth/stores.js";
 import { parseSys } from "../truth/sysStore.js";
@@ -251,7 +256,15 @@ function runPeriodicEffects(
   const changes: VarChange[] = [];
   for (const eff of status.periodic_effects) {
     const scope = buildScope(truth, cid, status.rawNode, status.source_cid);
-    const rawVal = evalStatusFormula(eff.expr, scope, rollDice);
+    const mark = markRollCollectorIndex(rollDice);
+    const rawVal = withRollContext(
+      rollDice,
+      { source: "status_periodic", label: `持续效果 · ${status.name}`, formula: eff.expr, actorCid: cid },
+      () => evalStatusFormula(eff.expr, scope, rollDice),
+    );
+    if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
+      annotateRollsSince(rollDice, mark, { total: rawVal });
+    }
     const op = eff.op === "+=" || eff.op === "-=" ? eff.op : "=";
     const val = op === "=" ? coerceFormulaResultForPath(eff.path, rawVal, deps) : rawVal;
     changes.push(
@@ -475,8 +488,19 @@ export function applyStatusEffect(
   let stacks = spec.stacks ?? resolved.stacks;
 
   if (resolved.apply_save !== null) {
+    const saveConfig = resolved.apply_save;
+    const statusLabel = resolved.name || resolved.id || "未命名状态";
     const scope = buildScope(truth, targetCid, overlayed, sourceCid);
-    const saveResult = evalStatusSaveCheck(resolved.apply_save, scope, ctx.rollDice);
+    const mark = markRollCollectorIndex(ctx.rollDice);
+    const saveResult = withRollContext(
+      ctx.rollDice,
+      { source: "status_save", label: `状态豁免 · ${statusLabel}`, formula: saveConfig.formula, actorCid: targetCid },
+      () => evalStatusSaveCheck(saveConfig, scope, ctx.rollDice),
+    );
+    annotateRollsSince(ctx.rollDice, mark, {
+      total: saveResult.total,
+      gate: { passed: saveResult.passed, dc: saveConfig.dc },
+    });
     if (saveResult.passed) {
       if (resolved.apply_save.on_pass === "negate") {
         return { applied: false, reason: "saved", changes: [] };
@@ -646,8 +670,19 @@ export function settleTimeStatuses(
         if (truth.characters.get(cid).alive === false) break;
 
         if (st.periodic_save !== null && st.periodic_save.interval_mode === "tick") {
+          const saveConfig = st.periodic_save;
+          const statusLabel = st.name || st.id || "未命名状态";
           const scope = buildScope(truth, cid, st.rawNode, st.source_cid);
-          const save = evalStatusSaveCheck(st.periodic_save, scope, rollDice);
+          const mark = markRollCollectorIndex(rollDice);
+          const save = withRollContext(
+            rollDice,
+            { source: "status_save", label: `状态豁免 · ${statusLabel}`, formula: saveConfig.formula, actorCid: cid },
+            () => evalStatusSaveCheck(saveConfig, scope, rollDice),
+          );
+          annotateRollsSince(rollDice, mark, {
+            total: save.total,
+            gate: { passed: save.passed, dc: saveConfig.dc },
+          });
           if (save.passed) {
             changes.push(...removeStatusAt(truth, cid, curIdx, deps));
             removedCount += 1;

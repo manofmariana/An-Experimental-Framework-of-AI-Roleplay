@@ -2,6 +2,7 @@
  * 历史回显与正文素材投影（纯展示函数群，零 IO，可单测）。
  * 数据源 = archive.json + world.json 流水线 current（进行中的最后一步），由调用方传入。
  */
+import type { RollRecord } from "../shared/dice.js";
 import type { ArchiveEntry } from "../truth/archive.js";
 import type { DeepReadonly } from "../truth/snapshot.js";
 import type { PipelineCurrent } from "../truth/sysStore.js";
@@ -27,6 +28,8 @@ export interface HistoryCharacterCard {
   interrupted?: boolean;
   /** 原始返回（历史卡"原始返回"视图数据源） */
   raw?: string;
+  /** 本步只读掷骰记录（无投掷时省略） */
+  rolls?: RollRecord[];
 }
 
 /** 一轮内命中的突发事件（incident 步产出；raw 供历史卡原始返回/编辑入口）。 */
@@ -38,6 +41,8 @@ export interface HistoryIncident {
   severity: number;
   /** 原始返回（历史卡"原始返回"视图与编辑种子数据源） */
   raw?: string;
+  /** 本步只读掷骰记录（无投掷时省略） */
+  rolls?: RollRecord[];
 }
 
 export interface HistoryOpening {
@@ -68,6 +73,10 @@ export interface HistoryTurn {
   prose?: string;
   /** 本轮突发事件（incident 步，一轮可多条） */
   incidents?: HistoryIncident[];
+  /** 玩家步只读掷骰记录（无投掷时省略） */
+  playerRolls?: RollRecord[];
+  /** GM 步只读掷骰记录（无投掷时省略） */
+  gmRolls?: RollRecord[];
 }
 
 export interface HistorySimpleEvent {
@@ -96,6 +105,10 @@ export interface StepLike {
  * 动作不是独立步骤：玩家/角色步 result.action 的摘要挂到对应卡片（playerAction / card.action），
  * 不另立动作卡。
  */
+function nonEmptyRolls(raw: unknown): RollRecord[] | undefined {
+  return Array.isArray(raw) && raw.length > 0 ? (raw as RollRecord[]) : undefined;
+}
+
 export function buildHistory(
   events: readonly DeepReadonly<Event>[],
   archive: readonly DeepReadonly<ArchiveEntry>[],
@@ -133,14 +146,16 @@ export function buildHistory(
       if (cur === null || cur.seqs.gm !== undefined || cur.playerInput !== undefined) cur = openTurn(step.seq);
       const t: HistoryTurn = cur;
       t.seqs.player = step.seq;
-      const playerResult = step.result as { input: string; action?: ActionSummary; upgrade?: UpgradeSummary };
+      const playerResult = step.result as { input: string; action?: ActionSummary; upgrade?: UpgradeSummary; rolls?: unknown };
       t.playerInput = playerResult.input;
       if (playerResult.action !== undefined) t.playerAction = playerResult.action;
       if (playerResult.upgrade !== undefined) t.playerUpgrade = playerResult.upgrade;
+      const playerRolls = nonEmptyRolls(playerResult.rolls);
+      if (playerRolls !== undefined) t.playerRolls = playerRolls;
     } else if (step.kind.startsWith("character:")) {
       if (cur === null || cur.seqs.gm !== undefined) cur = openTurn(step.seq);
       const t: HistoryTurn = cur;
-      const result = step.result as { raw?: string; decision?: DecisionPackage; action?: ActionSummary; upgrade?: UpgradeSummary };
+      const result = step.result as { raw?: string; decision?: DecisionPackage; action?: ActionSummary; upgrade?: UpgradeSummary; rolls?: unknown };
       const card: HistoryCharacterCard = {
         cid: step.kind.slice("character:".length),
         seq: step.seq,
@@ -150,14 +165,18 @@ export function buildHistory(
       if (result.upgrade !== undefined) card.upgrade = result.upgrade;
       if ((step as PipelineCurrent).interrupted === true) card.interrupted = true;
       if (result.raw !== undefined) card.raw = result.raw;
+      const cardRolls = nonEmptyRolls(result.rolls);
+      if (cardRolls !== undefined) card.rolls = cardRolls;
       t.characters.push(card);
     } else if (step.kind === "gm") {
       if (cur === null || cur.seqs.gm !== undefined) cur = openTurn(step.seq);
       const t: HistoryTurn = cur;
       t.seqs.gm = step.seq;
-      const result = step.result as { raw?: string; adjudication: AdjudicationPackage };
+      const result = step.result as { raw?: string; adjudication: AdjudicationPackage; rolls?: unknown };
       t.adjudication = result.adjudication;
       if (result.raw !== undefined) (t.raws ??= {}).gm = result.raw;
+      const gmRolls = nonEmptyRolls(result.rolls);
+      if (gmRolls !== undefined) t.gmRolls = gmRolls;
     } else if (step.kind === "prose") {
       // prose 归属前一个 gm 闭合的那一轮（skip 无 prose；防御：无 gm 的 prose 自成一轮）
       if (cur === null || cur.seqs.gm === undefined || cur.seqs.prose !== undefined) {
@@ -175,6 +194,7 @@ export function buildHistory(
         incident?: { text: string; deltas: unknown[] };
         target: { cids: string[]; location: string };
         roll: { D: number; T: number; p: number; malignant: boolean; severity: number };
+        rolls?: unknown;
       };
       if (result.incident !== undefined) {
         if (cur === null || cur.seqs.gm !== undefined) cur = openTurn(step.seq);
@@ -187,6 +207,8 @@ export function buildHistory(
           severity: result.roll.severity,
         };
         if (result.raw !== undefined) inc.raw = result.raw;
+        const incRolls = nonEmptyRolls(result.rolls);
+        if (incRolls !== undefined) inc.rolls = incRolls;
         (t.incidents ??= []).push(inc);
       }
     }

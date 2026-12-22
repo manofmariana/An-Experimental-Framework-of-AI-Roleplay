@@ -8,7 +8,14 @@
  * 铁律不变：纯逻辑，无 IO、无 LLM、无网络——不 import 任何 fs/net 模块；
  * test/simulator.test.ts 的元测试守护保留。
  */
-import { defaultDice, rollDice, type DicePort } from "../ports.js";
+import {
+  annotateRollsSince,
+  defaultDice,
+  markRollCollectorIndex,
+  rollDice,
+  withRollContext,
+  type DicePort,
+} from "../ports.js";
 
 /** 调度视图中的角色（单 group 分组变量；initiative 结构化 {value, group}）。 */
 export interface SimChar {
@@ -305,6 +312,18 @@ export interface InitiativeMember {
   reaction: number;
 }
 
+function rollInitiativeFor(roll: DicePort, cid: string, reaction: number): number {
+  const mark = markRollCollectorIndex(roll);
+  const rolled = withRollContext(
+    roll,
+    { source: "initiative", label: `先攻 · ${cid}`, formula: `1d20 + ${reaction}`, actorCid: cid },
+    () => rollDice(roll, 20),
+  );
+  const total = rolled + reaction;
+  annotateRollsSince(roll, mark, { total });
+  return total;
+}
+
 /**
  * 先攻投掷（确定性排序，代码侧执行不经 LLM）：d20（1-20）+ reaction，降序分批；
  * 同值 = 同时行动批次（批内互不见对方言行，注入隔离由主循环做）。
@@ -315,7 +334,7 @@ export function rollInitiative(
   members: InitiativeMember[],
   roll: DicePort = defaultDice,
 ): { batches: { initiative: number; cids: string[] }[] } {
-  const rolled = members.map((m) => ({ cid: m.cid, initiative: rollDice(roll, 20) + m.reaction }));
+  const rolled = members.map((m) => ({ cid: m.cid, initiative: rollInitiativeFor(roll, m.cid, m.reaction) }));
   rolled.sort((a, b) => b.initiative - a.initiative || a.cid.localeCompare(b.cid));
   const batches: { initiative: number; cids: string[] }[] = [];
   for (const r of rolled) {
@@ -343,7 +362,7 @@ export function rerollInitiative(
 ): { cid: string; initiative: { value: number; group: number } }[] {
   return members
     .filter((m) => m.initiative === null || m.initiative.value === null || m.initiative.group !== group)
-    .map((m) => ({ cid: m.cid, initiative: { value: rollDice(roll, 20) + m.reaction, group } }));
+    .map((m) => ({ cid: m.cid, initiative: { value: rollInitiativeFor(roll, m.cid, m.reaction), group } }));
 }
 
 export interface OrderedMember {

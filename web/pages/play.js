@@ -72,6 +72,7 @@ const NONE_OPENING_VALUE = "__none__";
 
 /** 过程卡阅读密度（"1" = 精简）与桌面右栏收起态（"1" = 收起）的持久化键。 */
 const STREAM_COMPACT_KEY = "ofair.streamCompact";
+const STREAM_ENRICH_KEY = "ofair.stageEnrich";
 const SIDE_COLLAPSED_KEY = "ofair.sideCollapsed";
 const NARROW_VIEWPORT_QUERY = "(max-width: 899px)";
 /** 悬浮工作台偏移的持久化键：x 为相对水平居中的像素，y 为相对主舞台底部的上移像素。 */
@@ -84,12 +85,14 @@ const DOCK_LIFT_RATIO = 0.25;
 /** 存档名格式：不得出现路径分隔符、Windows 保留字符或连续两个点。 */
 const SESSION_ALIAS_ILLEGAL = /[\\/:*?"<>|]|\.\./;
 
-/** 读取布尔偏好（存储不可用 = false）。 */
-function readFlag(key) {
+/** 读取布尔偏好（未设置或存储不可用 = defaultValue）。 */
+function readFlag(key, defaultValue = false) {
   try {
-    return localStorage.getItem(key) === "1";
+    const raw = localStorage.getItem(key);
+    if (raw === null) return defaultValue;
+    return raw === "1";
   } catch {
-    return false;
+    return defaultValue;
   }
 }
 
@@ -113,6 +116,8 @@ function isNarrowViewport() {
 
 /** 过程卡初始密度（首屏一次性读取，之后由顶栏分段控件维护）。 */
 const initialCompact = readFlag(STREAM_COMPACT_KEY);
+/** 主舞台实体悬浮卡与内联图标初始开关（缺省开启）。 */
+const initialEnrich = readFlag(STREAM_ENRICH_KEY, true);
 /** 桌面右栏收起态（模块内 UI 态，不随会话 reset）。 */
 let sideCollapsed = readFlag(SIDE_COLLAPSED_KEY);
 /** 右侧检视栏宽度（拖动柄维护；缺省 340）。 */
@@ -569,6 +574,8 @@ const streamView = createPlayStream({
   confirm: (msg) => window.confirm(msg),
   // 顶栏密度分段控件的初始值；欢迎舞台快捷入口（开局新建会话 / 历史会话）
   initialCompact,
+  getStatusMode: () => statusMode.get(),
+  initialEnrich,
   onNewSession: () => openNewSessionModal(),
   onOpenSessions: () => {
     void navigate("sessions");
@@ -577,6 +584,11 @@ const streamView = createPlayStream({
   onScrollPinChange: (pinned) => {
     if (scrollBottomBtn) scrollBottomBtn.hidden = pinned;
   },
+});
+
+// 拟真/全知视角切换：空闲且有历史时同步重渲主舞台实体词典（零剧透）
+statusMode.subscribe(() => {
+  streamView.refreshEnrichment();
 });
 
 const inputView = createPlayInput({
@@ -645,6 +657,7 @@ let dockObserver = null;
 /** 窗口 resize 监听是否已注册（游玩页常驻，只注册一次）。 */
 let dockResizeBound = false;
 let compactSeg = null;
+let enrichToggleBtn = null;
 let mapViewerBtn = null;
 let sideToggleBtn = null;
 /** 游玩页根元素（窄屏侧栏抽屉与桌面收起态的类挂点）。 */
@@ -1308,6 +1321,24 @@ export function renderPlay() {
   });
   compactSeg.root.classList.add("play-compact-toggle");
 
+  enrichToggleBtn = el("button", "of-btn of-btn--ghost of-btn--sm play-enrich-toggle", "词条");
+  enrichToggleBtn.type = "button";
+  enrichToggleBtn.title = "主舞台实体悬浮卡与内联图标";
+  enrichToggleBtn.setAttribute("aria-label", "切换主舞台实体悬浮卡与内联图标");
+  const syncEnrichToggle = () => {
+    const enabled = streamView.getEnrichEnabled();
+    enrichToggleBtn?.setAttribute("aria-pressed", enabled ? "true" : "false");
+    enrichToggleBtn?.classList?.toggle?.("is-active", enabled);
+  };
+  syncEnrichToggle();
+  enrichToggleBtn.onclick = () => {
+    const next = !streamView.getEnrichEnabled();
+    streamView.setEnrichEnabled(next);
+    writeFlag(STREAM_ENRICH_KEY, next);
+    syncEnrichToggle();
+    streamView.refreshEnrichment();
+  };
+
   mapViewerBtn = el("button", "of-btn of-btn--ghost of-btn--sm play-map-btn", "地图");
   mapViewerBtn.type = "button";
   mapViewerBtn.disabled = S().runId === null;
@@ -1335,7 +1366,7 @@ export function renderPlay() {
     else setSideCollapsed(!sideCollapsed);
   };
 
-  setPlayTopbarSlot({ left: [worldBrandEl, compactSeg.root], right: [mapViewerBtn, sideToggleBtn] });
+  setPlayTopbarSlot({ left: [worldBrandEl, compactSeg.root, enrichToggleBtn], right: [mapViewerBtn, sideToggleBtn] });
 
   // ---- 中区：主舞台（横幅 + 流 + 回底按钮）+ 侧栏抽屉遮罩 + 只读侧栏 ----
   const main = el("div", "play-main");

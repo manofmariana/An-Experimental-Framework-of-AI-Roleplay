@@ -3,7 +3,7 @@
 - **验证世界包**：`data/assets/Starfall/`（不动 `baitan` 示例基线）
 - **基线提交**：`b2ab66b`（P2-7B 收口基线）
 - **启动日期**：2026-12-06
-- **当前阶段**：**阶段 2 核心波次已收口，具备切入阶段 3 搭建 `Starfall` 的全部前置工具**（排期总览见 [PHASE2-PLAN.md](PHASE2-PLAN.md)：Wave 0 `GAP-020`、Wave 1–3B、Wave 4A 与 **Wave 5A 全量 3 子包（`GAP-006`/`GAP-004`/`GAP-012`）均已 `done`**；可选增强 Wave 4B/5B：`GAP-019`/`GAP-016`/`GAP-003`/`GAP-024` 可与阶段 3 并行或后置）
+- **当前阶段**：**阶段 2 核心波次与 Wave 5B 体验增强已全部收口，具备切入阶段 3 搭建 `Starfall` 的完整工具链**（排期总览见 [PHASE2-PLAN.md](PHASE2-PLAN.md)：Wave 0 `GAP-020`、Wave 1–3B、Wave 4A、Wave 5A 与 **Wave 5B（`GAP-003` + `GAP-024`）**均已 `done`；仅剩余可选增强 Wave 4B：`GAP-019`、`GAP-016` 可与阶段 3 并行或后置）
 
 本目录集中存放 P2-7C 阶段的全部工作文件（协议、流程模拟记录、单个缺口/Bug 文件、设计稿与观察项记录）。
 
@@ -96,7 +96,7 @@
 | **GAP-020** | `fixed` | ⑥/① | **P0（最高）** | 统一角色注入参考面（Player / NPC 同源过滤投影接口） | [GAP-020-unified-actor-injection-interface.md](GAP-020-unified-actor-injection-interface.md) | 已迁入 `DESIGN.md` §9：`actorProjection.ts` 单源参考面 + `actorView` 下行 + 前端纯消费，彻底删除 `play-input`/`actions-panel` 重复判定 |
 | GAP-001 | `fixed` | ①/③/④ | P1 | 不支持多世界书与世界书内部条目排序 | [GAP-001-multi-lorebook-and-ordering.md](GAP-001-multi-lorebook-and-ordering.md) | 已迁入 `DESIGN.md` §3.1/§8、`GLOSSARY.md`、`VARIABLES.md` 与 `CODEINDEX.md`：`lores/{bookId}.json` 多世界书（v43）+ `LoreEntry.order` 排序 + `lores.<bookId>[*]`/`lores[*][*]` 占位符路由 + 世界页多书本管理与拖拽排序 |
 | GAP-002 | `fixed` | ⑥/① | P0 | 缺乏角色与主控死亡机制 | [GAP-002-character-death-lifecycle.md](GAP-002-character-death-lifecycle.md) | 已迁入 `DESIGN.md` §4.9 与 `VARIABLES.md`：角色根 `alive`（v39）+ `reconcileDeadCharacters` 确定性清理 + `player_dead`/旁观推进 + 禁 `wake`/`contact` + 动作 `target_alive` + 前端死亡出口与徽记 |
-| GAP-003 | `open` | ①/③ | P2 | 不支持角色图片头像的导入、剪裁与展示 | [GAP-003-avatar-import-and-crop.md](GAP-003-avatar-import-and-crop.md) | 世界包资产目录 + 原生 Canvas 剪裁 + 全视图展示 |
+| GAP-003 | `fixed` | ①/③ | P2 | 不支持角色图片头像的导入、剪裁与展示 | [GAP-003-avatar-import-and-crop.md](GAP-003-avatar-import-and-crop.md) | 已迁入 `DESIGN.md` §5.2/§10.2/§10.4、`GLOSSARY.md`、`VARIABLES.md` 与 `CODEINDEX.md`：受控图片资产通道（`avatars/`+`icons/`+会话隔离，v47）+ 原生 `<canvas>` 1:1 剪裁器 `avatar-cropper.js` + 角色页/状态栏/主舞台全视图展示与首字回退 |
 | GAP-004 | `fixed` | ①/③/⑥ | P1 | 缺乏开场白（开局叙事与多开场）机制 | [GAP-004-opening-greeting.md](GAP-004-opening-greeting.md) | 已迁入 `DESIGN.md` §5.3/§10.4：`openings.json` + `GET/PUT /api/worlds/:setId/openings` + `openingId` 落账（`seq: 0` 开场归档/初始事件/滑窗/回滚保留）+ 世界页/开局弹窗/游玩页 `.opening-card` |
 | GAP-005 | `fixed` | ⑥/①/③ | P0 | 通用 Trigger（事件与条件触发机制） | [GAP-005-generic-trigger.md](GAP-005-generic-trigger.md) | 已迁入 `DESIGN.md` §3.4/§5.2/§10.2/§10.4、`GLOSSARY.md` 与 `CODEINDEX.md`：`triggerExpr`/`triggers`/`triggerEffects` + 4 条只读 `R` 核心触发器 + `sys.json` v41 & `triggers.json` API + WS `uiEvents`/`ofair:ui-event` Toast + 世界页 DNF 编辑器与画布快捷入口 |
 | GAP-006 | `fixed` | ③ | P1 | 新建世界包与包内核心设定编辑闭环缺失 | [GAP-006-worldpack-bootstrap-and-authoring.md](GAP-006-worldpack-bootstrap-and-authoring.md) | 已迁入 `DESIGN.md` §10.4 与 `CODEINDEX.md`：世界包新建空包/克隆/无保护删包、角色 CRUD 与 `tools`/`vars`/`vars.actions` 编辑、4 类包基线文件 `world-instance`/`effects`/`progression`/`incident` API 与世界页「核心设定」工作台 |
@@ -116,7 +116,7 @@
 | GAP-021 | `fixed` | ⑥/①/③ | P0 | 行动能力池（`has_abilities`）、输出能力二次纯与过滤与返回侧硬校验 | [GAP-021-outbound-ability-pool-and-validation.md](GAP-021-outbound-ability-pool-and-validation.md) | 已迁入 `DESIGN.md` §3.5/§5.2/§9 与 `GLOSSARY.md`：`abilities.json` 注册表 + `ability_list`/`has_abilities`/`ban` + 动作 `required_abilities` TAG 后纯与过滤 + 返回侧硬校验/NPC 重试 + `play-input` 纯消费 |
 | GAP-022 | `fixed` | ⑥/①/④ | P1 | 统一骰子入口收口、结构化超链接（`ref`）与条目条件激活（`active_when` / 非数值分段从动） | [GAP-022-unified-dice-refs-and-conditional-activation.md](GAP-022-unified-dice-refs-and-conditional-activation.md) | 已迁入 `DESIGN.md` §3.4 与 `CODEINDEX.md`：`022a`（统一 `rollDice` / 公式扩展 / `string`·`boolean` 从动）+ `022b`（`src/vars/{refs,activeWhen}.ts`、`ref` 稳定路径/Overlay/TAG 隔离展开/`dedupeRef`/只读插值、`active_when` 全系统联动与前端适配）全部落地 |
 | GAP-023 | `fixed` | ⑥/①/⑤/③ | P0 | 系统变量末端级路径契约（取消系统容器封锁）与「系统必备 / 作者必须启用」双层口径正本清源 | [GAP-023-system-terminal-path-contract-and-presence-clarity.md](GAP-023-system-terminal-path-contract-and-presence-clarity.md) | 已迁入 `DESIGN.md` §3.4/§4.2/§10.4 与 `VARIABLES.md`：递归深合并锁死系统末端、开放沿途分叉、移出 `gender`/`age`/`personality`/`location.level`、画布系统末端常显只读、拆清双层存在性口径 |
-| GAP-024 | `open` | ③/① | P2 | 主舞台掷骰溯源角标、文本实体悬浮介绍卡与内联图标渲染 | [GAP-024-stage-roll-badges-entity-tooltips-and-inline-icons.md](GAP-024-stage-roll-badges-entity-tooltips-and-inline-icons.md) | 统一 `rollDice` 追踪旁路 + 主舞台骰子悬浮明细 + 基于玩家 TAG 可见视图的纯前端实体高亮/悬浮卡/内联图标（零 LLM 标记） |
+| GAP-024 | `fixed` | ③/① | P2 | 主舞台掷骰溯源角标、文本实体悬浮介绍卡与内联图标渲染 | [GAP-024-stage-roll-badges-entity-tooltips-and-inline-icons.md](GAP-024-stage-roll-badges-entity-tooltips-and-inline-icons.md) | 已迁入 `DESIGN.md` §3.4/§10.1/§10.2、`GLOSSARY.md` 与 `CODEINDEX.md`：`rollDice` 零侵入只读追踪旁路（`result.rolls`）+ `createHoverCard` + `stage-enrich-model.js` TAG 安全实体高亮/悬浮卡/内联图标（零 LLM 标记）+ 顶栏「词条」开关 |
 
 > 附：作者手册典范案例储备见 [NOTE-author-handbook-cases.md](NOTE-author-handbook-cases.md)。
 

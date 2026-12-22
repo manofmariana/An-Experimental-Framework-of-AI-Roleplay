@@ -17,7 +17,13 @@
  * 规划器只变异传入的 draft（或 live）视图并返回常规 VarChange[]（StepChanges.effects
  * 段）+ 可选动作/升级/唤醒摘要；永不持久化；提交由调用方负责。
  */
-import { rollDice, type DicePort } from "../ports.js";
+import {
+  annotateRollsSince,
+  markRollCollectorIndex,
+  rollDice,
+  withRollContext,
+  type DicePort,
+} from "../ports.js";
 import { NO_INITIATIVE_BATCH } from "../scheduler/derive.js";
 import { groupLocation } from "../scheduler/simulator.js";
 import { actorAbilitiesViewOf } from "../truth/actionCatalog.js";
@@ -370,6 +376,18 @@ function selectGuestCids(
  *   并入邀请者组（group/timer/appearance/acted/initiative 按入组规则）。
  * 频道 id/methods 取邀请者当前频道，缺失即拒绝该步；wake 不接受扩员，保持原入组行为。
  */
+function rollInitiativeFor(dicePort: DicePort, cid: string, reaction: number): number {
+  const mark = markRollCollectorIndex(dicePort);
+  const rolled = withRollContext(
+    dicePort,
+    { source: "initiative", label: `先攻 · ${cid}`, formula: `1d20 + ${reaction}`, actorCid: cid },
+    () => rollDice(dicePort, 20),
+  );
+  const total = rolled + reaction;
+  annotateRollsSince(dicePort, mark, { total });
+  return total;
+}
+
 function applyConfirm(
   truth: TruthStores,
   cid: string,
@@ -434,7 +452,7 @@ function applyConfirm(
     if (inviterInit === null || inviterInit.group !== g) {
       changes.push(
         ...truth.characters.setVars(inviter, {
-          initiative: { value: rollDice(dicePort, 20) + truth.characters.get(inviter).reaction, group: g },
+          initiative: { value: rollInitiativeFor(dicePort, inviter, truth.characters.get(inviter).reaction), group: g },
         }),
       );
     }
@@ -444,7 +462,7 @@ function applyConfirm(
   let value =
     existing !== null && existing.group === g && existing.value !== null
       ? existing.value
-      : rollDice(dicePort, 20) + truth.characters.get(cid).reaction;
+      : rollInitiativeFor(dicePort, cid, truth.characters.get(cid).reaction);
   // 入组位置 ≠ 组位置 → 先攻 -1（远程参与的劣后）
   const gl = groupLocation(simCharsOf(truth), g);
   if (gl !== null && truth.characters.get(cid).location.name !== gl) value -= 1;
@@ -477,7 +495,7 @@ function applyConfirm(
       const guestValue =
         guestInit !== null && guestInit.group === g && guestInit.value !== null
           ? guestInit.value
-          : rollDice(dicePort, 20) + truth.characters.get(guest).reaction;
+          : rollInitiativeFor(dicePort, guest, truth.characters.get(guest).reaction);
       const remotePenalty = gl !== null && truth.characters.get(guest).location.name !== gl ? 1 : 0;
       changes.push(
         ...truth.characters.setVars(guest, {
