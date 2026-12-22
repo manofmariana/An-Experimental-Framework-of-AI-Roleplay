@@ -8,38 +8,23 @@
  * - bindings 路径绑定默认依托角色 location 容器扩展（location.{map_id,x,y,region,level}）
  */
 import { z } from "zod";
+import {
+  IMAGE_ASSET_MIME_BY_EXT,
+  isSafeImageAssetFilename,
+  mimeTypeForImageAsset,
+} from "../shared/imageAsset.js";
 
 // ---------------------------------------------------------------------------
-// 底图资产文件名安全校验与 MIME 映射
+// 底图资产文件名安全校验与 MIME 映射（复用 shared/imageAsset，保留原名别名）
 // ---------------------------------------------------------------------------
 
-export const MAP_ASSET_MIME_BY_EXT: Readonly<Record<string, "image/png" | "image/jpeg" | "image/webp">> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-};
+export const MAP_ASSET_MIME_BY_EXT = IMAGE_ASSET_MIME_BY_EXT;
 
 /** 校验底图文件名是否安全（无路径分隔符/.. /控制字符，且扩展名为 png/jpg/jpeg/webp）。 */
-export function isSafeMapAssetFilename(filename: string): boolean {
-  if (typeof filename !== "string" || filename.length === 0) return false;
-  if (filename === "." || filename === ".." || filename.includes("..")) return false;
-  if (filename.includes("/") || filename.includes("\\")) return false;
-  if (/[\u0000-\u001f\u007f]/.test(filename)) return false;
-  if (filename.trim() !== filename) return false;
-  const dot = filename.lastIndexOf(".");
-  if (dot <= 0) return false;
-  const ext = filename.slice(dot).toLowerCase();
-  return Object.hasOwn(MAP_ASSET_MIME_BY_EXT, ext);
-}
+export const isSafeMapAssetFilename = isSafeImageAssetFilename;
 
 /** 按扩展名返回底图 MIME 类型（非法扩展名返回 null）。 */
-export function mimeTypeForMapAsset(filename: string): "image/png" | "image/jpeg" | "image/webp" | null {
-  if (!isSafeMapAssetFilename(filename)) return null;
-  const dot = filename.lastIndexOf(".");
-  const ext = filename.slice(dot).toLowerCase();
-  return MAP_ASSET_MIME_BY_EXT[ext] ?? null;
-}
+export const mimeTypeForMapAsset = mimeTypeForImageAsset;
 
 // ---------------------------------------------------------------------------
 // Zod 数据契约

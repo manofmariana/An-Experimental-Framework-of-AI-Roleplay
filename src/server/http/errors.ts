@@ -40,6 +40,7 @@ export type ApiErrorCode =
   | "LOREBOOK_NOT_FOUND"
   | "LOREBOOK_CONFLICT"
   | "MAP_ASSET_NOT_FOUND"
+  | "ASSET_NOT_FOUND"
   | "REVISION_CONFLICT"
   | "SESSION_BUSY"
   | "NO_ACTIVE_SESSION"
@@ -93,6 +94,8 @@ const WORLD_ERROR_STATUS: Record<string, { status: number; code: ApiErrorCode }>
   LOREBOOK_CONFLICT: { status: 409, code: "LOREBOOK_CONFLICT" },
   INVALID_MAP_ASSET: { status: 400, code: "VALIDATION_ERROR" },
   MAP_ASSET_TOO_LARGE: { status: 413, code: "VALIDATION_ERROR" },
+  INVALID_IMAGE_ASSET: { status: 400, code: "VALIDATION_ERROR" },
+  IMAGE_ASSET_TOO_LARGE: { status: 413, code: "VALIDATION_ERROR" },
 };
 
 const SECRETS_ERROR_STATUS: Record<string, { status: number; code: ApiErrorCode }> = {

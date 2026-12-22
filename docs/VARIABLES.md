@@ -75,7 +75,7 @@
 
 ## 3. 系统末端路径契约（框架变量表）
 
-下表由代码常量生成（声明树与存在性/修改权策略表），共 59 行：`characters` 50 行、`world` 9 行。
+下表由代码常量生成（声明树与存在性/修改权策略表），共 60 行：`characters` 51 行、`world` 9 行。
 
 说明：
 
@@ -88,7 +88,7 @@
 - `vars-template.json` 另支持可选顶层 `timeUnits: { y?, m?, d?, h?, min? }`（正整数分钟，默认地球参考 `y=518400（360 天）/ m=43200 / d=1440 / h=60 / min=1`），统一驱动 GM `span` 折算与剩余时长文案。
 - `world` 根、`characters` 目录、`events` 数组与 `lores` 映射本身为系统必备（空容器/空数组/空映射合法），不占上表行。
 
-### 3.1 characters（50 行）
+### 3.1 characters（51 行）
 
 | 路径 | 存在性 | 修改权 | 可空 | 是否从动 |
 |---|---|---|---|---|
@@ -96,6 +96,7 @@
 | `characters.<cid>.isPlayer` | 系统必备 | 仅程序 | 否 | 否 |
 | `characters.<cid>.alive` | 系统必备 | 自由 | 否 | 否 |
 | `characters.<cid>.name` | 系统必备 | 自由 | 否 | 否 |
+| `characters.<cid>.avatar` | 可选启用 | 自由 | 是 | 否 |
 | `characters.<cid>.reaction` | 系统必备 | 自由 | 否 | 否 |
 | `characters.<cid>.level` | 系统必备 | 自由 | — | 否 |
 | `characters.<cid>.level.current` | 系统必备 | 自由 | 否 | 否 |

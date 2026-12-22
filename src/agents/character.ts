@@ -3,6 +3,7 @@ import { renderPrompt, type RenderHost } from "../compile/render.js";
 import { validateTemplate } from "../compile/template.js";
 import type { Display } from "../display.js";
 import type { ChatMessage, ChatPort } from "../llm/chatPort.js";
+import { isSafeImageAssetFilename } from "../shared/imageAsset.js";
 import { PROMPT_MATRIX, type PromptTemplateId, type PromptsStore } from "../truth/promptsStore.js";
 import { DecisionPackageSchema, InitiativeSchema, LevelSchema, LocationSchema, type DecisionPackage, type PreviousSkillRound, type SkillOptionSummary } from "../types.js";
 import { TOOL_METHODS, UNIT_TIERS } from "../vars/systemChar.js";
@@ -25,6 +26,12 @@ export type CharacterToolManifest = z.infer<typeof CharacterToolSchema>;
 /** 角色 manifest：资料字段 gender/age/personality 是作者可选扩展（模板声明才落树）。 */
 export const CharacterManifestSchema = z.object({
   id: z.string(), name: z.string().min(1),
+  avatar: z
+    .string()
+    .refine((v) => isSafeImageAssetFilename(v), {
+      message: "avatar 必须是合法图片文件名（禁止路径分隔符与 ..，仅支持 .png/.jpg/.jpeg/.webp）",
+    })
+    .optional(),
   gender: z.string().optional(), age: z.string().optional(), personality: z.string().optional(),
   reaction: z.number(), location: LocationSchema,
   timer: z.number().int().finite().nonnegative().nullable(),

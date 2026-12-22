@@ -204,6 +204,8 @@ export function buildWorkingSetItemNode(input: WorkingSetItemInput): Record<stri
 export interface CharacterState {
   cid: string;
   name: string;
+  /** 角色头像文件名（位于受控 avatars/ 目录；缺失或 null 表示未设置）。 */
+  avatar?: string | null;
   /** 作者可选扩展：模板声明且树里有值时才出现。 */
   gender?: string;
   /** 作者可选扩展：模板声明且树里有值时才出现。 */
@@ -608,6 +610,7 @@ export function toCharacterTree(
   const tree: CharacterTree = {
     cid: shell(source["cid"]),
     name: shell(source["name"]),
+    ...(source["avatar"] !== undefined ? { avatar: shell(source["avatar"]) } : {}),
     reaction: shell(source["reaction"]),
     ...(!isSecondary || source["level"] !== undefined ? { level: levelTree } : {}),
     ...(!isSecondary || source["bonus"] !== undefined ? { bonus: shell(source["bonus"] ?? 0) } : {}),
@@ -920,9 +923,11 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
   const rawLtm = shellValue(source["long_term_memory"]);
   const rawUnitCount = shellValue(source["unit_count"]);
   const rawSwarmMult = shellValue(source["swarm_multiplier"]);
+  const rawAvatar = shellValue(source["avatar"]);
   const view: CharacterState = {
     cid,
     name: stringOf(source, "name"),
+    avatar: typeof rawAvatar === "string" ? rawAvatar : null,
     ...(gender !== undefined ? { gender } : {}),
     ...(age !== undefined ? { age } : {}),
     ...(personality !== undefined ? { personality } : {}),
@@ -1462,6 +1467,7 @@ function buildManifestTree(
     {
       cid: manifest.id,
       name: manifest.name,
+      ...(manifest.avatar !== undefined ? { avatar: manifest.avatar } : {}),
       reaction: manifest.reaction,
       location: { name: manifest.location.name },
       timer: manifest.timer === null ? null : startMinutes + manifest.timer,

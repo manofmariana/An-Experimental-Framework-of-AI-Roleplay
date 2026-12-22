@@ -265,7 +265,7 @@ describe("存档 v46、map_context 注入迷雾隔离与 GET /api/session/map", 
       mapsRegistry: { maps: { id: string }[] };
     };
     assert.equal(sysRaw.schema_version, SAVE_SCHEMA_VERSION);
-    assert.equal(sysRaw.schema_version, 46);
+    assert.equal(sysRaw.schema_version, 47);
     assert.equal(sysRaw.mapsRegistry.maps[0]!.id, "harbor");
 
     // 渲染 map_context：GM 应见暗潮地窖/走私密室/level 9 与 C1001；C0 角色读者应只见港区/栈桥，不可见秘密区域/地点

@@ -165,6 +165,7 @@
 | 路径 | 职责 | IO | 依赖方向 |
 |---|---|---|---|
 | `safeSegment.ts` | 路径段安全校验（防目录穿越） | 无 | 纯函数 |
+| `imageAsset.ts` | 通用受控图片资产安全工具（零外部依赖）：`IMAGE_ASSET_MIME_BY_EXT`、`ImageAssetMime`、`isSafeImageAssetFilename`（拒路径分隔符/`..`/控制字符，仅限 `.png`/`.jpg`/`.jpeg`/`.webp`）、`mimeTypeForImageAsset`、`detectImageMime`（PNG/JPEG/WebP 魔数校验） | 无 | 纯函数 |
 | `dice.ts` | 统一骰子投掷唯一出口（零外部依赖）：`DicePort`、`DiceKeep`（`"high" \| "low"`）、`defaultDice`、`rollDice(port, face, dice=1, times=1, keep="high")`；`ports.ts` 原样 re-export，公式求值与调度/动作/突发/升级全链路共享 | 无 | 纯函数 |
 | `formula.ts` | 世界包公式求值器：多态表达式语言（number/string/boolean 字面量、标识符、`+ − * / % ^`、`mod(a,b)` 欧几里得余数、括号、一元负号与逻辑非、函数 `ln·exp·sqrt·abs·tanh·sigmoid·clamp·min·max·floor·ceil·round`、一等动态骰子函数 `roll(face, dice?, times?, keep?)` 与 `NdM` 语法糖、比较/逻辑、惰性短路 `if(cond,a,b)` / `match(c1,v1,...,def)` / `switch(x,k1,v1,...,def)`）编译为可复用闭包（`CompiledFormula = {expr, variables, hasDice, evaluate, evaluateValue}`）；骰子全部走 `shared/dice.ts` 的 `rollDice` | 无 | → shared/dice（同层纯函数） |
 

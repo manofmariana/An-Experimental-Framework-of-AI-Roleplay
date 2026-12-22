@@ -149,6 +149,11 @@ export class SessionCoordinator {
     return this.session?.runId ?? null;
   }
 
+  /** 当前活跃会话所属世界包 ID（无会话为 null）。 */
+  get currentWorldSetId(): string | null {
+    return this.session?.currentWorldSetId ?? null;
+  }
+
   /** 是否有命令在途（LLM 运行中含步间循环、排队中的命令亦算；删除进行中会话前的忙碌闸）。 */
   get isBusy(): boolean {
     return this.session?.isBusy === true || this.pendingCommands > 0;
