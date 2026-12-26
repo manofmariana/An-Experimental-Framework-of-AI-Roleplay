@@ -9,8 +9,8 @@
 ## 一、执行纪律与文档规则
 
 1. **文档同步且保留探针溯源（硬纪律）**：
-   - 每完成一个 GAP，必须将落地的机制与契约同步更新到 `docs/DESIGN.md`（按需同步 `docs/CODEINDEX.md`、`docs/GLOSSARY.md`、`docs/VARIABLES.md`）；
-   - **绝不删除或移除 `docs/p2-7c/` 中原有的任何问题文件与内容**，仅在对应 `GAP-NNN` 文件顶部将状态更新为 `fixed`、补填底部「改动方案与迁移记录」，并在 `docs/p2-7c/README.md` 同步状态。
+   - 每完成一个 GAP，必须将落地的机制与契约同步更新到 `docs/DESIGN.md` 与 `docs/design/`（6 份专题子文档；按需同步 `docs/CODEINDEX.md`、`docs/codeindex/`、`docs/GLOSSARY.md`、`docs/VARIABLES.md`）；
+   - **绝不删除或移除 `docs/p2-7c/` 中原有的任何问题文件与内容**，仅在对应 `GAP-NNN` 文件顶部将状态更新为 `fixed`、补填底部「改动方案与迁移记录」，并在 `docs/p2-7c/README.md` 同步状态。全部 22 份 `fixed` GAP 文件已无损归档至 `docs/p2-7c/archive/`（零删除），`docs/p2-7c/` 顶层仅保留活跃 `open` 项（`GAP-016`、`GAP-019`）与索引/规划文档。
 2. **先汇报后动手 & 新文件先登记**：
    - 每个波次/子任务编码前先完成接口设计与改动范围汇报，确认后再动手；
    - 新增源码文件须先登记 `docs/CODEINDEX.md` 再写码。
@@ -82,7 +82,7 @@ flowchart TD
 | **Wave 2** | `GAP-018`（`done`） → `GAP-017`（`done`） → `GAP-002`（`done`） | P0 | L | `done` | 工作集与邀请全归变量根 + 占位符按条目/按占位符遍历与 `sortBy` + 角色与主控死亡生命周期 |
 | **Wave 3A** | `GAP-009`（`done`） → `GAP-022b`（`done`） → `GAP-007`（`done`） | P0/P1 | L | `done` | 数值流 `intercept`/`overflow` + `ref` 超链接与 `active_when` + 抽象持续状态（v40） |
 | **Wave 3B** | `GAP-008`（`done`） → `GAP-005`（`done`） | P0 | XL（2 子包） | `done` | 多阶段动作管线与 TAG 过滤 `selectors` + 纯变量 DNF Trigger（只读 `R` 分支 + 多轴嵌套量词 + `sys.json` v41 + WebUI 全链路，PR #2/#3/#4） |
-| **Wave 4A** | `GAP-001`（`done`） → `GAP-010`（`done`） → `GAP-014`（`done`） | P0/P1 | XL | `done` | 多世界书与排序（已落地 v43）+ 次级单位真子集/群体衰减/创角 GM（已落地 v44）+ 模板类型驱动通用生成器（已落地；下一步进入 **Wave 5A：`GAP-006` + `GAP-004` + `GAP-012`**） |
+| **Wave 4A** | `GAP-001`（`done`） → `GAP-010`（`done`） → `GAP-014`（`done`） | P0/P1 | XL | `done` | 多世界书与排序（已落地 v43）+ 次级单位真子集/群体衰减/创角 GM（已落地 v44）+ 模板类型驱动通用生成器（已落地） |
 | **Wave 5A** | `GAP-006`（`done`） → `GAP-004`（`done`） → `GAP-012`（`done`） | P1 | XL | `done` | 建包与编辑闭环 + 开场白 + 坐标地图与路径绑定（PR #19 `068e8da` + Batch 2 UI 收口）全部落地；**已达标，具备切入阶段 3 真实搭建 `Starfall` 的全部前置工具**（可选增强 Wave 4B/5B 可并行或后置） |
 | **Wave 5B** | `GAP-003`（`done`） + `GAP-024`（`done`） | P2 | M+M | `done` | 受控图片资产通道（`avatars/`+`icons/`+存档隔离，v47）+ 原生 Canvas 头像剪裁与全视图展示（PR #21/#22）+ 统一 `rollDice` 只读追踪旁路 + 主舞台骰子角标与 TAG 安全实体悬浮卡/内联图标 |
 | **Wave 4B** | `GAP-019`、`GAP-016`（开工前定标 4 项粒度） | P1 | L | `pending` | 可选语义路由小 GM、纯程序机制化战斗舞台（可与阶段 3 并行或后置） |
