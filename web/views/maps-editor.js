@@ -335,6 +335,9 @@ export function createMapsEditor({
   let locDragGroup = null;
 
   root.addEventListener?.("keydown", (ev) => {
+    if (ev?.isComposing || ev?.keyCode === 229) return;
+    const tag = String(ev?.target?.tagName ?? "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (tool === "road" && roadDraft.length > 0) {
       if (ev.key === "Enter" && roadDraft.length >= 2) {
         ev.preventDefault?.();
@@ -2672,7 +2675,7 @@ export function createMapsEditor({
     load({ setId, maps, assets: nextAssets, tagNames: nextTags, abilityNames: nextAbilities } = {}) {
       cancelDrawing();
       currentSetId = typeof setId === "string" ? setId : "";
-      assets = Array.isArray(nextAssets) ? [...nextAssets].sort((a, b) => a.localeCompare(b)) : [];
+      assets = Array.isArray(nextAssets) ? nextAssets.toSorted((a, b) => a.localeCompare(b)) : [];
       if (Array.isArray(nextTags)) {
         tagCandidates = [...nextTags];
         syncDatalist();

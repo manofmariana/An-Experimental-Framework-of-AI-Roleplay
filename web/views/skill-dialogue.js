@@ -76,7 +76,7 @@ export function renderSkillDialoguePanel(el, upgrade, opts = {}) {
   box.appendChild(body);
 
   const state = {
-    rounds: JSON.parse(JSON.stringify(dialogue.rounds)),
+    rounds: structuredClone(dialogue.rounds),
     cid: dialogue.cid,
     busy: false,
     status: "",

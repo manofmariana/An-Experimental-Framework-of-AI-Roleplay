@@ -471,7 +471,7 @@ export function buildPlaceholderCatalog(entries, sources) {
     try {
       source = deriveEntrySource(entry.segments, sources);
     } catch (err) {
-      throw new Error(`占位符 "${key}"：${err.message}`);
+      throw new Error(`占位符 "${key}"：${err.message}`, { cause: err });
     }
     const isPerPlaceholder = entry.traversal === "per-placeholder";
     const allowDiskOpts = source === undefined;

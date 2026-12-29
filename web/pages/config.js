@@ -892,7 +892,7 @@ export async function renderConfig(root) {
       if (!ok) return;
       quickSecretInput.value = "";
       const records = state.view?.secrets?.[source.secretKind];
-      const saved = Array.isArray(records) ? [...records].reverse().find((rec) => rec.label === label) : null;
+      const saved = Array.isArray(records) ? records.findLast((rec) => rec.label === label) : null;
       if (saved !== undefined && saved !== null) renderSecretOptions(saved.id);
     }
 
@@ -956,7 +956,7 @@ export async function renderConfig(root) {
           state.revision = Number(data?.configRevision ?? state.revision);
           const records = state.view?.secrets?.proxy;
           const saved = Array.isArray(records)
-            ? [...records].reverse().find((rec) => rec.label === body.label)
+            ? records.findLast((rec) => rec.label === body.label)
             : null;
           secretId = saved?.id;
         } catch (err) {

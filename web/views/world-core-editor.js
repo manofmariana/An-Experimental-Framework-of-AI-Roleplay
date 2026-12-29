@@ -60,7 +60,7 @@ const INCIDENT_METHOD_OPTIONS = [
 
 function cloneJson(value) {
   if (value === undefined) return undefined;
-  return JSON.parse(JSON.stringify(value));
+  return structuredClone(value);
 }
 
 function makeCardFeedback(el) {

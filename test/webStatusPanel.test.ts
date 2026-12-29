@@ -1013,6 +1013,62 @@ describe("状态栏模板编辑器", () => {
     assert.deepEqual(saved, { side: [{ part: "text", text: "新" }], bottom: [] });
     assert.equal(closed, 1);
   });
+
+  it("使用原生 <dialog closedby=\"any\"> 与无障碍标签，close 事件触发跟踪关闭", () => {
+    const listeners = new Map<string, Set<() => void>>();
+    let closed = 0;
+    let showModalCalls = 0;
+    const overlay = openStatusTemplateEditor({
+      el: (tag, className, text) => {
+        const node = fakeEl(tag, className, text) as FakeEl & {
+          isConnected?: boolean;
+          showModal?: () => void;
+          close?: () => void;
+          addEventListener?: (type: string, cb: () => void) => void;
+          removeEventListener?: (type: string, cb: () => void) => void;
+        };
+        if (tag === "dialog") {
+          node.isConnected = false;
+          node.showModal = () => {
+            showModalCalls += 1;
+            node.open = true;
+          };
+          node.close = () => {
+            node.open = false;
+            for (const cb of [...(listeners.get("close") ?? [])]) cb();
+          };
+          node.addEventListener = (type, cb) => {
+            let set = listeners.get(type);
+            if (!set) {
+              set = new Set();
+              listeners.set(type, set);
+            }
+            set.add(cb);
+          };
+          node.removeEventListener = (type, cb) => {
+            listeners.get(type)?.delete(cb);
+          };
+        }
+        return node;
+      },
+      api: async () => ({ zones: { side: [], bottom: [] } }),
+      getTemplate: () => null,
+      mountModal: (node: any) => {
+        node.isConnected = true;
+      },
+      trackModal: () => () => {
+        closed += 1;
+      },
+    });
+    assert.equal(overlay.tag, "dialog");
+    assert.equal(overlay.getAttribute("closedby"), "any");
+    assert.equal(overlay.getAttribute("aria-label"), "编辑状态栏布局");
+    assert.equal(showModalCalls, 1);
+    assert.equal(overlay.open, true);
+
+    overlay.close();
+    assert.equal(closed, 1);
+  });
 });
 
 describe("状态面板：角色死亡态渲染与拟真遮蔽", () => {

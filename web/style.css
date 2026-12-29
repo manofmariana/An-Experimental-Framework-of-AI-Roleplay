@@ -1561,14 +1561,28 @@ th { color: var(--of-text-secondary); font-weight: 500; }
 .card-meta { color: var(--of-text-secondary); font-size: var(--of-text-sm); }
 
 /* ---- 弹层（历史模态） ---- */
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: var(--of-z-modal);
+dialog.modal-overlay {
+  margin: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  max-width: 96vw;
+  max-height: 92vh;
+  overflow: visible;
+  color: inherit;
+}
+dialog.modal-overlay[open] {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+dialog.modal-overlay:modal {
+  overscroll-behavior: contain;
+}
+dialog.modal-overlay::backdrop {
   background: var(--of-bg-scrim);
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 .modal-box {
   display: flex;

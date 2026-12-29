@@ -1073,4 +1073,35 @@ describe("createAppShell 主题", () => {
     assert.doesNotThrow(() => shell.setTheme("dark"));
     assert.equal(shell.getState().theme, "dark");
   });
+
+  it("meta[name=color-scheme] 未存储时保持 light dark，显式主题与 setTheme 同步更新", () => {
+    class MetaFakeDoc extends FakeDoc {
+      readonly meta = {
+        content: "light dark",
+        setAttribute(name: string, value: string): void {
+          if (name === "content") this.content = value;
+        },
+      };
+      querySelector(selector: string): typeof this.meta | null {
+        return selector === 'meta[name="color-scheme"]' ? this.meta : null;
+      }
+    }
+
+    const doc = new MetaFakeDoc();
+    const storage = new FakeStorage();
+    const { shell } = createShell({ storage, doc, matchMedia: mediaDark });
+    assert.equal(doc.documentElement.getAttribute("data-theme"), "dark");
+    assert.equal(doc.meta.content, "light dark", "未存储显式主题时应保留 light dark");
+
+    shell.setTheme("dark");
+    assert.equal(doc.meta.content, "dark");
+    shell.setTheme("light");
+    assert.equal(doc.meta.content, "light");
+
+    const storedDoc = new MetaFakeDoc();
+    const stored = new FakeStorage({ [THEME_STORAGE_KEY]: "dark" });
+    createShell({ storage: stored, doc: storedDoc, matchMedia: mediaLight });
+    assert.equal(storedDoc.documentElement.getAttribute("data-theme"), "dark");
+    assert.equal(storedDoc.meta.content, "dark", "已存储显式主题时初始化即同步 meta");
+  });
 });

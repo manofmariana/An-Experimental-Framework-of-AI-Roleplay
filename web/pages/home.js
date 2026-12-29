@@ -131,8 +131,8 @@ export function deriveAgentModels(configView) {
 /** 最近存档：按修改时间倒序取前 limit 条（不改动入参）。 */
 export function sortRunsByRecent(runs, limit = 5) {
   const list = Array.isArray(runs) ? runs : [];
-  return [...list]
-    .sort((left, right) => (Number(right?.mtimeMs) || 0) - (Number(left?.mtimeMs) || 0))
+  return list
+    .toSorted((left, right) => (Number(right?.mtimeMs) || 0) - (Number(left?.mtimeMs) || 0))
     .slice(0, Math.max(0, limit));
 }
 

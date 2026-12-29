@@ -20,7 +20,7 @@ function isPlainObject(value) {
 /** JSON 深拷贝（保证草稿与基线引用隔离）。 */
 function cloneJson(value) {
   if (value === undefined) return undefined;
-  return JSON.parse(JSON.stringify(value));
+  return structuredClone(value);
 }
 
 // ---------------------------------------------------------------------------

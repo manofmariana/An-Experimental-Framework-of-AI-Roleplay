@@ -85,7 +85,7 @@ let datalistSeq = 0;
 function cloneJson(value) {
   if (value === undefined || value === null) return value ?? null;
   try {
-    return JSON.parse(JSON.stringify(value));
+    return structuredClone(value);
   } catch {
     return value;
   }
@@ -823,8 +823,9 @@ export async function renderWorld(root) {
       cancel.onclick = () => modal.close();
       confirm.onclick = () => void submit();
       input.onkeydown = (e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
+        if (e?.isComposing || e?.keyCode === 229) return;
+        if (e?.key === "Enter") {
+          e.preventDefault?.();
           void submit();
         }
       };
@@ -1910,8 +1911,9 @@ export async function renderWorld(root) {
     cancel.onclick = () => modal.close();
     confirm.onclick = () => void submit();
     idInput.onkeydown = (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
+      if (e?.isComposing || e?.keyCode === 229) return;
+      if (e?.key === "Enter") {
+        e.preventDefault?.();
         void submit();
       }
     };
