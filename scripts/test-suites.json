@@ -84,7 +84,9 @@
     "test/rollTrace.test.ts",
     "test/stageEnrich.test.ts",
     "test/diceBonus.test.ts",
-    "test/actionDiceBonus.test.ts"
+    "test/actionDiceBonus.test.ts",
+    "test/playerOverrides.test.ts",
+    "test/creationHost.test.ts"
   ],
   "contract": [
     "test/template.test.ts",
@@ -167,6 +169,7 @@
     "test/worldCoreApi.test.ts",
     "test/openingsFlow.test.ts",
     "test/mapsApi.test.ts",
-    "test/avatarAssetsApi.test.ts"
+    "test/avatarAssetsApi.test.ts",
+    "test/playerCreation.integration.test.ts"
   ]
 }

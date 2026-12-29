@@ -186,6 +186,7 @@ export class WsController {
           type: "new_session",
           worldSetId: cmd.worldSetId,
           ...(cmd.openingId !== undefined ? { openingId: cmd.openingId } : {}),
+          ...(cmd.playerOverrides !== undefined ? { playerOverrides: cmd.playerOverrides } : {}),
         });
         this.broadcastSnapshot();
         this.sendResult(ws, cmd);

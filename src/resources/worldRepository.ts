@@ -652,6 +652,16 @@ export function saveWorldImageAsset(
   return saveAssetBySpec(worldDir, IMAGE_ASSET_SPECS[bucket], filename, buffer);
 }
 
+/** 保存受控图片资产到指定根目录（世界包或存档 run 根；同世界包口径校验安全文件名/扩展名/魔数/体积）。 */
+export function saveImageAssetInDir(
+  baseDir: string,
+  bucket: ImageAssetBucket,
+  filename: string,
+  buffer: Buffer,
+): { filename: string; size: number; mimeType: ImageAssetMime } {
+  return saveAssetBySpec(baseDir, IMAGE_ASSET_SPECS[bucket], filename, buffer);
+}
+
 /** 读取指定根目录（世界包或存档 run 根）下受控图片资产二进制与 MIME 类型（不存在返回 null）。 */
 export function readImageAssetInDir(
   baseDir: string,
@@ -694,6 +704,94 @@ export function copyWorldImageAssetsToDir(worldDir: string, targetRunDir: string
       fs.copyFileSync(srcFile, dstFile);
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// 世界包纯前端创角目录（creation/index.html 及同目录任意静态资源）
+// ---------------------------------------------------------------------------
+
+export const CREATION_DIR = "creation";
+export const CREATION_ENTRY_FILE = "index.html";
+
+const CREATION_ASSET_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+/** 世界包是否存在纯前端创角入口（creation/index.html 存在且为普通文件）。 */
+export function hasWorldCreationEntry(worldDir: string): boolean {
+  try {
+    const entry = path.join(worldDir, CREATION_DIR, CREATION_ENTRY_FILE);
+    return fs.existsSync(entry) && fs.statSync(entry).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 读取世界包创角目录内的静态资源（相对 creation/ 的路径，支持多级子目录）。
+ * 路径必须严格位于 creation/ 内：拒绝空路径、控制字符、反斜杠、绝对路径、`.`/`..`/空段与
+ * 符号链接逃逸（越界抛 INVALID_WORLD_SET）；不存在或非普通文件返回 null。
+ * MIME 按扩展名映射，未知扩展名回落 application/octet-stream。
+ */
+export function readWorldCreationAsset(
+  worldDir: string,
+  relPath: string,
+): { buffer: Buffer; mimeType: string } | null {
+  if (typeof relPath !== "string" || relPath.length === 0) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", "创角资源路径不能为空");
+  }
+  if (/[\u0000-\u001f\u007f]/.test(relPath)) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `创角资源路径含控制字符: ${JSON.stringify(relPath)}`);
+  }
+  if (relPath.includes("\\")) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `创角资源路径不得含反斜杠: ${JSON.stringify(relPath)}`);
+  }
+  if (relPath.startsWith("/") || /^[A-Za-z]:/.test(relPath)) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `创角资源路径不得为绝对路径: ${JSON.stringify(relPath)}`);
+  }
+  const segments = relPath.split("/");
+  if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `创角资源路径越界或含非法段: ${JSON.stringify(relPath)}`);
+  }
+  if (segments.some((seg) => seg.includes(":"))) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `创角资源路径段含非法字符: ${JSON.stringify(relPath)}`);
+  }
+
+  const creationRoot = path.resolve(worldDir, CREATION_DIR);
+  const candidate = path.resolve(creationRoot, ...segments);
+  if (candidate !== creationRoot && !candidate.startsWith(creationRoot + path.sep)) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `创角资源路径越界: ${JSON.stringify(relPath)}`);
+  }
+  if (!fs.existsSync(candidate)) return null;
+  let realRoot: string;
+  let realCandidate: string;
+  try {
+    realRoot = fs.realpathSync(creationRoot);
+    realCandidate = fs.realpathSync(candidate);
+  } catch {
+    return null;
+  }
+  if (realCandidate !== realRoot && !realCandidate.startsWith(realRoot + path.sep)) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `创角资源路径越界（符号链接逃逸）: ${JSON.stringify(relPath)}`);
+  }
+  if (!fs.statSync(realCandidate).isFile()) return null;
+  const ext = path.extname(candidate).toLowerCase();
+  const mimeType = CREATION_ASSET_MIME_BY_EXT[ext] ?? "application/octet-stream";
+  return { buffer: fs.readFileSync(realCandidate), mimeType };
 }
 
 // ---------------------------------------------------------------------------

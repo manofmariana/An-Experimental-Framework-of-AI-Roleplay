@@ -19,6 +19,9 @@
  * contracts/ 不依赖 truth / agents / server / llm / application（依赖审计守护）。
  */
 import { z } from "zod";
+import { PlayerOverridesSchema, type PlayerOverrides } from "../vars/playerOverrides.js";
+
+export type { PlayerOverrides };
 
 /** 暂停选项（与 GameSession.PauseOptions 同形；自动继续 = 全 false）。 */
 export const PauseOptionsSchema = z.object({
@@ -59,6 +62,8 @@ export const ClientCommandSchema = z.discriminatedUnion("type", [
     worldSetId: z.string().optional(),
     /** 开场白 ID：省略 = 自动选首条（无开场白则空开局）；null = 显式不使用开场白；string = 指定某套开场白 ID */
     openingId: z.string().nullable().optional(),
+    /** 开局主角覆写（变量覆写与头像/自定义上传头像） */
+    playerOverrides: PlayerOverridesSchema.optional(),
     ...requestIdField,
   }).strict(),
   /** 读取历史存档继续游玩（runId = 目标存档，是命令参数而非身份字段） */

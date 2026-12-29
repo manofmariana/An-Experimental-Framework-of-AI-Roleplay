@@ -25,6 +25,7 @@ import {
   createSelect,
 } from "../ui/index.js";
 import { openingPreviewText } from "../views/openings-model.js";
+import { createCreationHost } from "../views/creation-host.js";
 
 /** 下拉框里「显式不使用开场白」的哨兵值（映射为 openingId: null）。 */
 const NONE_OPENING_VALUE = "__none__";
@@ -203,6 +204,31 @@ export function openNewSessionModal({
   openingSection.append(el("label", "home-field-label", "开场白"), openingSelect, openingPreview);
   body.appendChild(openingSection);
 
+  let modal = null;
+  let pending = false;
+  let createButtonEl = null;
+
+  function syncCreationState() {
+    const wide = creationHost.hasCustomCreator();
+    if (modal?.overlay?.classList) {
+      modal.overlay.classList.toggle("is-wide-creation", wide);
+    }
+    if (modal?.box?.classList) {
+      modal.box.classList.toggle("is-wide-creation", wide);
+    }
+    if (createButtonEl) {
+      createButtonEl.disabled = pending || sets.length === 0 || !creationHost.isValid();
+    }
+  }
+
+  const creationHost = createCreationHost({
+    el,
+    api,
+    doc,
+    onChange: syncCreationState,
+  });
+  body.appendChild(creationHost.root);
+
   let loadedOpenings = [];
   let openingLoadSeq = 0;
   let modalClosed = false;
@@ -252,13 +278,13 @@ export function openNewSessionModal({
   openingSelect.onchange = () => syncOpeningPreview();
   select.onchange = () => {
     void loadOpeningsFor(select.value);
+    void creationHost.loadForWorld(select.value);
   };
 
   const errorLine = el("div", "line-error home-new-session-error");
   errorLine.hidden = true;
   body.appendChild(errorLine);
 
-  let pending = false;
   const cancelButton = createButton({
     el,
     label: "取消",
@@ -266,7 +292,7 @@ export function openNewSessionModal({
     size: "sm",
     onClick: () => modal.close(),
   });
-  const createButtonEl = createButton({
+  createButtonEl = createButton({
     el,
     label: "开始冒险",
     variant: "primary",
@@ -275,7 +301,7 @@ export function openNewSessionModal({
     onClick: () => void submit(),
   });
 
-  const modal = createModal({
+  modal = createModal({
     el,
     title: "新建会话",
     body,
@@ -285,12 +311,18 @@ export function openNewSessionModal({
     triggerEl,
     onClose: () => {
       modalClosed = true;
+      creationHost.destroy();
     },
   });
   (typeof mountModal === "function" ? mountModal : defaultMountModal)(modal.overlay);
 
   async function submit() {
     if (pending || sets.length === 0) return;
+    if (!creationHost.isValid()) {
+      errorLine.textContent = creationHost.getError() || "请先完成开局角色定制。";
+      errorLine.hidden = false;
+      return;
+    }
     pending = true;
     errorLine.hidden = true;
     createButtonEl.disabled = true;
@@ -298,6 +330,10 @@ export function openNewSessionModal({
       const payload = { worldSetId: select.value };
       if (loadedOpenings.length > 0) {
         payload.openingId = openingSelect.value === NONE_OPENING_VALUE ? null : openingSelect.value;
+      }
+      const playerOverrides = creationHost.getPlayerOverrides();
+      if (playerOverrides !== undefined) {
+        payload.playerOverrides = playerOverrides;
       }
       await sendCommand?.("new_session", payload);
       modal.close();
@@ -308,13 +344,14 @@ export function openNewSessionModal({
       errorLine.hidden = false;
     } finally {
       pending = false;
-      createButtonEl.disabled = sets.length === 0;
+      syncCreationState();
     }
   }
 
   if (sets.length > 0) {
     select.focus?.();
     void loadOpeningsFor(select.value);
+    void creationHost.loadForWorld(select.value);
   }
   return modal;
 }

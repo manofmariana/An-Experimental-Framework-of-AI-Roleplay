@@ -78,13 +78,17 @@ export async function serverHarness(
     skill: deferred,
   };
   const factory: SessionFactory = {
-    create: (runId, worldSetId, display) =>
+    create: (runId, worldSetId, display, openingId, playerOverrides) =>
       createGameSession(
         sessions.configs,
         runId,
         display,
         worldSetId ?? worldId,
-        sessions.sessionOptions(runId, { chatPorts: ports }),
+        sessions.sessionOptions(runId, {
+          chatPorts: ports,
+          ...(openingId !== undefined ? { openingId } : {}),
+          ...(playerOverrides !== undefined ? { playerOverrides } : {}),
+        }),
       ),
     resume: (runId, display) =>
       resumeGameSession(sessions.configs, runId, display, sessions.sessionOptions(runId, { chatPorts: ports })),

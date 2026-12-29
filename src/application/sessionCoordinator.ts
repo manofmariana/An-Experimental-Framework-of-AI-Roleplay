@@ -38,6 +38,7 @@ import {
   type SessionTransition,
 } from "./transitionProjection.js";
 import type { UiEventItem } from "./triggerEffects.js";
+import type { PlayerOverrides } from "../vars/playerOverrides.js";
 
 /** 状态栏直接编辑载荷（world/characters/events 三域整体替换 + prompts 单份模板/占位符目录替换）。 */
 export interface DirectEditPayload {
@@ -73,7 +74,12 @@ export type SessionCommand =
   | { type: "upgrade_choose"; seq: number; round: number; rounds: unknown; baseRevision?: number }
   | { type: "upgrade_apply"; seq: number; dialogue: unknown; baseRevision?: number }
   | { type: "direct_edit"; payload: DirectEditPayload; baseRevision?: number }
-  | { type: "new_session"; worldSetId?: string | undefined; openingId?: string | null | undefined }
+  | {
+      type: "new_session";
+      worldSetId?: string | undefined;
+      openingId?: string | null | undefined;
+      playerOverrides?: PlayerOverrides | undefined;
+    }
   | { type: "load_session"; runId: string }
   | { type: "pause_options"; options: PauseOptions };
 
@@ -464,7 +470,7 @@ export class SessionCoordinator {
       case "new_session":
         this.disposeCurrentIfBusy();
         return this.enqueue(() => {
-          const runId = this.reset(cmd.worldSetId, cmd.openingId);
+          const runId = this.reset(cmd.worldSetId, cmd.openingId, cmd.playerOverrides);
           return runId as R;
         });
       case "load_session":
@@ -536,12 +542,16 @@ export class SessionCoordinator {
   }
 
   /** 显式重建会话（new_session 命令；worldSetId 省略 = 缺省设定集）。返回新 runId。 */
-  private reset(worldSetId: string | undefined, openingId?: string | null): string {
+  private reset(
+    worldSetId: string | undefined,
+    openingId?: string | null,
+    playerOverrides?: PlayerOverrides | undefined,
+  ): string {
     const runId = this.ids.newRunId();
     const session =
       openingId !== undefined
-        ? this.factory.create(runId, worldSetId, this.displayFactory(runId), openingId)
-        : this.factory.create(runId, worldSetId, this.displayFactory(runId));
+        ? this.factory.create(runId, worldSetId, this.displayFactory(runId), openingId, playerOverrides)
+        : this.factory.create(runId, worldSetId, this.displayFactory(runId), undefined, playerOverrides);
     this.session = session;
     this.wireSession(session);
     this.epoch += 1; // 原子替换 active session 后递增代际
