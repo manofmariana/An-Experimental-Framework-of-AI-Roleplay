@@ -4,10 +4,18 @@
   <meta charset="utf-8">
   <title>Ofair</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <script>
     try {
       const saved = localStorage.getItem("ofair.theme");
-      document.documentElement.dataset.theme = saved === "light" || saved === "dark" ? saved : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      const meta = document.querySelector('meta[name="color-scheme"]');
+      if (saved === "light" || saved === "dark") {
+        if (meta) meta.content = saved;
+        document.documentElement.dataset.theme = saved;
+      } else {
+        if (meta) meta.content = "light dark";
+        document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      }
     } catch (e) { /* 存储或媒体查询不可用 → 走样式表的亮色默认 */ }
   </script>
   <link rel="stylesheet" href="tokens.css">

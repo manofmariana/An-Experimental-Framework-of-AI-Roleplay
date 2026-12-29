@@ -874,3 +874,77 @@ describe("web/views/state-editor.js：routes 映射直编与动态键增删", ()
     assert.equal(Object.hasOwn(afterDelete.routes, "route_2"), true);
   });
 });
+
+describe("状态编辑器原生 dialog 与深拷贝语义", () => {
+  it("使用 <dialog closedby=\"none\"> 并经 cancel 事件触发脏检查确认；工作副本与原状态隔离", async () => {
+    const attrs = new Map<string, string>();
+    const listeners = new Map<string, Set<(event?: any) => void>>();
+    let open = false;
+    let showModalCalls = 0;
+    const h = harness({ runId: "000001", confirmResult: false });
+    const originalEl = h.deps.el;
+    h.deps.el = (tag: string, className?: string | null, text?: string) => {
+      const node = originalEl(tag, className, text) as FakeEl & {
+        open?: boolean;
+        showModal?: () => void;
+        close?: () => void;
+        getAttribute?: (name: string) => string | null;
+        addEventListener?: (type: string, cb: (event?: any) => void) => void;
+        removeEventListener?: (type: string, cb: (event?: any) => void) => void;
+      };
+      if (tag === "dialog") {
+        node.setAttribute = (name: string, value: string) => void attrs.set(name, value);
+        node.getAttribute = (name: string) => attrs.get(name) ?? null;
+        node.showModal = () => {
+          showModalCalls += 1;
+          open = true;
+          node.open = true;
+        };
+        node.close = () => {
+          open = false;
+          node.open = false;
+          for (const cb of [...(listeners.get("close") ?? [])]) cb();
+        };
+        node.addEventListener = (type, cb) => {
+          let set = listeners.get(type);
+          if (!set) {
+            set = new Set();
+            listeners.set(type, set);
+          }
+          set.add(cb);
+        };
+        node.removeEventListener = (type, cb) => {
+          listeners.get(type)?.delete(cb);
+        };
+      }
+      return node;
+    };
+
+    await openStateEditor(h.deps);
+    const overlay = h.mounted[0]!;
+    assert.equal(overlay.tag, "dialog");
+    assert.equal(attrs.get("closedby"), "none");
+    assert.equal(attrs.get("aria-label"), "直接编辑真相层");
+    assert.equal(showModalCalls, 1);
+    assert.equal(open, true);
+
+    // 编辑工作副本不污染原 store 对象
+    selectCharScope(overlay, "C1001");
+    const nameInput = inputInRow(rowByKey(overlay, "name"))!;
+    nameInput.value = "新名字";
+    nameInput.onchange!();
+    assert.equal((h.state.characters as Record<string, any>).C1001.name.value, "甲");
+
+    // cancel（Esc）被阻止并触发未保存确认
+    const cancelEvent = {
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+    };
+    for (const cb of [...(listeners.get("cancel") ?? [])]) cb(cancelEvent);
+    assert.equal(cancelEvent.defaultPrevented, true);
+    assert.equal(h.confirms.length, 1);
+    assert.equal(overlay.isConnected, true);
+  });
+});

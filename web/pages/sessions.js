@@ -323,6 +323,7 @@ export async function renderSessions(root, deps = {}) {
         ariaLabel: "存档别名",
       });
       input.onkeydown = (event) => {
+        if (event?.isComposing || event?.keyCode === 229) return;
         if (event?.key === "Enter") {
           event.preventDefault?.();
           void submitRename(runId, input.value);

@@ -1144,7 +1144,60 @@ describe("createTree", () => {
 // ---------------------------------------------------------------------------
 
 describe("createModal", () => {
-  it("结构、遮罩关闭、幂等与触发焦点恢复", () => {
+  class NativeFakeDialog extends FakeEl {
+    open = false;
+    isConnected = false;
+    showModalCalls = 0;
+    closeCalls = 0;
+    private readonly listeners = new Map<string, Set<Listener>>();
+    rect = { left: 100, right: 500, top: 80, bottom: 400 };
+    constructor(doc: FakeDoc) {
+      super(doc, "dialog");
+    }
+    showModal(): void {
+      this.showModalCalls += 1;
+      this.open = true;
+    }
+    close(): void {
+      if (!this.open) return;
+      this.open = false;
+      this.closeCalls += 1;
+      this.dispatchEvent(makeEvent({ type: "close" }));
+    }
+    getBoundingClientRect() {
+      return this.rect;
+    }
+    addEventListener(type: string, listener: Listener): void {
+      let set = this.listeners.get(type);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(type, set);
+      }
+      set.add(listener);
+    }
+    removeEventListener(type: string, listener: Listener): void {
+      this.listeners.get(type)?.delete(listener);
+    }
+    dispatchEvent(event: any): void {
+      const set = this.listeners.get(event.type);
+      if (!set) return;
+      for (const listener of [...set]) listener(event);
+    }
+    listenerCount(type: string): number {
+      return this.listeners.get(type)?.size ?? 0;
+    }
+  }
+
+  function makeNativeEl(doc: FakeDoc = new FakeDoc()) {
+    return (tag: string, className?: string | null, text?: string): FakeEl => {
+      const node = tag === "dialog" ? new NativeFakeDialog(doc) : new FakeEl(doc, tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+  }
+
+  it("结构、原生 dialog 标签、closedby、aria-labelledby、兜底关闭与触发焦点恢复", () => {
     const doc = new FakeDoc();
     const el = makeEl(doc);
     let closed = 0;
@@ -1163,13 +1216,21 @@ describe("createModal", () => {
       },
     });
 
+    assert.equal(modal.overlay.tag, "dialog");
     assert.equal(modal.overlay.classList.contains("of-modal-overlay"), true);
+    assert.equal(modal.overlay.classList.contains("of-modal-overlay--lg"), true);
+    assert.equal(modal.overlay.getAttribute("closedby"), "any");
+    assert.equal(modal.overlay.getAttribute("role"), null);
+    assert.equal(modal.overlay.getAttribute("aria-modal"), null);
+    const titleEl = byClass(modal.header, "of-modal-title");
+    assert.equal(titleEl.textContent, "标题");
+    assert.ok(titleEl.getAttribute("id"), "标题应带唯一 id");
+    assert.equal(modal.overlay.getAttribute("aria-labelledby"), titleEl.getAttribute("id"));
     assert.equal(modal.box.classList.contains("of-modal-box"), true);
     assert.equal(modal.box.classList.contains("of-modal-box--lg"), true);
     assert.equal(modal.box.getAttribute("role"), "dialog");
     assert.equal(modal.box.getAttribute("aria-modal"), "true");
     assert.equal(modal.box.getAttribute("aria-label"), "标题");
-    assert.equal(byClass(modal.header, "of-modal-title").textContent, "标题");
     assert.equal(byClass(modal.header, "of-modal-close").getAttribute("aria-label"), "关闭");
     assert.equal(modal.content.textContent, "正文");
     assert.equal(modal.footer, null);
@@ -1183,6 +1244,140 @@ describe("createModal", () => {
 
     modal.close();
     assert.equal(closed, 1);
+  });
+
+  it("closedby 按 closeOnBackdrop / closeOnEsc 组合映射，无标题时支持 ariaLabel", () => {
+    const doc = new FakeDoc();
+    const el = makeEl(doc);
+
+    const anyModal = createModal({ el, title: "全开", doc });
+    assert.equal(anyModal.overlay.getAttribute("closedby"), "any");
+
+    const escOnly = createModal({ el, title: "仅 Esc", closeOnBackdrop: false, doc });
+    assert.equal(escOnly.overlay.getAttribute("closedby"), "closerequest");
+
+    const locked = createModal({ el, title: "", ariaLabel: "确认操作", closeOnEsc: false, doc });
+    assert.equal(locked.overlay.getAttribute("closedby"), "none");
+    assert.equal(locked.overlay.getAttribute("aria-labelledby"), null);
+    assert.equal(locked.overlay.getAttribute("aria-label"), "确认操作");
+
+    anyModal.close();
+    escOnly.close();
+    locked.close();
+  });
+
+  it("原生 dialog 模式：自动 showModal、无 role/aria-modal 与无文档 keydown 监听、close 事件幂等清理", async () => {
+    const doc = new FakeDoc();
+    const el = makeNativeEl(doc);
+    let closed = 0;
+    const modal = createModal({
+      el,
+      title: "原生弹窗",
+      body: "内容",
+      doc,
+      onClose: () => {
+        closed += 1;
+      },
+    });
+    const dialog = modal.overlay as NativeFakeDialog;
+    dialog.isConnected = true;
+
+    assert.equal(dialog.getAttribute("role"), null);
+    assert.equal(dialog.getAttribute("aria-modal"), null);
+    assert.equal(modal.box.getAttribute("role"), null);
+    assert.equal(modal.box.getAttribute("aria-modal"), null);
+    assert.equal(doc.listenerCount("keydown"), 0);
+
+    await Promise.resolve();
+    assert.equal(dialog.showModalCalls, 1);
+    assert.equal(dialog.open, true);
+
+    dialog.close();
+    assert.equal(closed, 1);
+    assert.equal(dialog.removed, true);
+    assert.equal(dialog.listenerCount("close"), 0);
+
+    modal.close();
+    assert.equal(closed, 1);
+  });
+
+  it("原生 dialog 模式：closeOnEsc=false 阻止 cancel 事件", () => {
+    const doc = new FakeDoc();
+    const el = makeNativeEl(doc);
+    let closed = 0;
+    const modal = createModal({
+      el,
+      title: "禁止 Esc",
+      closeOnEsc: false,
+      doc,
+      onClose: () => {
+        closed += 1;
+      },
+    });
+    const dialog = modal.overlay as NativeFakeDialog;
+    dialog.isConnected = true;
+    modal.open();
+
+    const cancelEvent = makeEvent({ type: "cancel" });
+    dialog.dispatchEvent(cancelEvent);
+    assert.equal(cancelEvent.defaultPrevented, true);
+    assert.equal(dialog.open, true);
+    assert.equal(closed, 0);
+
+    modal.close();
+    assert.equal(closed, 1);
+    assert.equal(dialog.listenerCount("cancel"), 0);
+  });
+
+  it("原生 dialog 模式：不支持 closedBy 时仅在框外按下且框外抬起才关闭", () => {
+    const prev = (globalThis as any).HTMLDialogElement;
+    delete (globalThis as any).HTMLDialogElement;
+    try {
+      const doc = new FakeDoc();
+      const el = makeNativeEl(doc);
+      const modal = createModal({ el, title: "轻点兜底", doc });
+      const dialog = modal.overlay as NativeFakeDialog;
+      dialog.isConnected = true;
+      modal.open();
+      assert.equal(dialog.listenerCount("pointerdown"), 1);
+      assert.equal(dialog.listenerCount("pointerup"), 1);
+
+      // 框内按下拖到框外抬起：不关闭
+      dialog.dispatchEvent(makeEvent({ type: "pointerdown", clientX: 200, clientY: 200 }));
+      dialog.dispatchEvent(makeEvent({ type: "pointerup", clientX: 20, clientY: 20 }));
+      assert.equal(dialog.open, true);
+
+      // 框外按下且框外抬起：关闭
+      dialog.dispatchEvent(makeEvent({ type: "pointerdown", clientX: 20, clientY: 20 }));
+      dialog.dispatchEvent(makeEvent({ type: "pointerup", clientX: 25, clientY: 25 }));
+      assert.equal(dialog.open, false);
+      assert.equal(dialog.closeCalls, 1);
+      assert.equal(dialog.removed, true);
+    } finally {
+      if (prev !== undefined) (globalThis as any).HTMLDialogElement = prev;
+    }
+  });
+
+  it("原生 dialog 模式：原生支持 closedBy 时不注册 pointerdown/pointerup 兜底监听", () => {
+    const prev = (globalThis as any).HTMLDialogElement;
+    (globalThis as any).HTMLDialogElement = class {
+      get closedBy() {
+        return "auto";
+      }
+    };
+    try {
+      const doc = new FakeDoc();
+      const el = makeNativeEl(doc);
+      const modal = createModal({ el, title: "原生 closedBy", doc });
+      const dialog = modal.overlay as NativeFakeDialog;
+      assert.equal(dialog.listenerCount("pointerdown"), 0);
+      assert.equal(dialog.listenerCount("pointerup"), 0);
+      assert.equal(dialog.onclick, null);
+      modal.close();
+    } finally {
+      if (prev === undefined) delete (globalThis as any).HTMLDialogElement;
+      else (globalThis as any).HTMLDialogElement = prev;
+    }
   });
 
   it("点击遮罩内部不关闭；关闭按钮可关闭", () => {

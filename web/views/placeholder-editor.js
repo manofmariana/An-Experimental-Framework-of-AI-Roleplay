@@ -239,7 +239,8 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     tpl.addEventListener("keyup", capture);
     tpl.addEventListener("mouseup", capture);
     tpl.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
+      if (e?.isComposing || e?.keyCode === 229) return;
+      if (e?.key === "Enter") {
         e.preventDefault();
         insertTokens(tpl, "\n");
       }
@@ -348,7 +349,8 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
       ok.onclick = apply;
       input.onkeydown = (e) => {
         e.stopPropagation();
-        if (e.key === "Enter") {
+        if (e?.isComposing || e?.keyCode === 229) return;
+        if (e?.key === "Enter") {
           e.preventDefault();
           apply();
         }
@@ -387,7 +389,8 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
       ok.onclick = apply;
       input.onkeydown = (e) => {
         e.stopPropagation();
-        if (e.key === "Enter") {
+        if (e?.isComposing || e?.keyCode === 229) return;
+        if (e?.key === "Enter") {
           e.preventDefault();
           apply();
         }

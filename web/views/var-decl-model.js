@@ -2437,7 +2437,7 @@ export function createVarDeclModel({ template, framework }) {
     getSwarmScale() {
       const raw = template.swarm_scale;
       if (!isPlainObject(raw)) return null;
-      return JSON.parse(JSON.stringify(raw));
+      return structuredClone(raw);
     },
 
     /**

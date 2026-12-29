@@ -157,7 +157,7 @@ function clampZoom(zoom) {
 function cloneJson(value) {
   if (value === undefined || value === null) return value ?? null;
   try {
-    return JSON.parse(JSON.stringify(value));
+    return structuredClone(value);
   } catch {
     return value;
   }

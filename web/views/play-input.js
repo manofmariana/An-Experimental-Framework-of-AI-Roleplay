@@ -947,7 +947,11 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       input.type = "text";
       input.placeholder = "对正文文风/写法的直接指令…";
       input.onkeydown = (e) => {
-        if (e.key === "Enter") onPrimary();
+        if (e?.isComposing || e?.keyCode === 229) return;
+        if (e?.key === "Enter") {
+          e.preventDefault?.();
+          onPrimary();
+        }
       };
       input.oninput = () => {
         if (input.value.trim() !== "") wrap.hidden = false;
@@ -994,7 +998,11 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
         onInputChange();
       };
       input.onkeydown = (e) => {
-        if (e.key === "Enter") onEnter();
+        if (e?.isComposing || e?.keyCode === 229) return;
+        if (e?.key === "Enter") {
+          e.preventDefault?.();
+          onEnter();
+        }
       };
       wrap.append(head, input);
       blocks.appendChild(wrap);
@@ -1040,7 +1048,11 @@ export function createPlayInput({ el, api, getCharsIdentity, getState, onInputCh
       btn.textContent = "发送上帝指令";
       btn.onclick = fireGod;
       input.onkeydown = (e) => {
-        if (e.key === "Enter") fireGod();
+        if (e?.isComposing || e?.keyCode === 229) return;
+        if (e?.key === "Enter") {
+          e.preventDefault?.();
+          fireGod();
+        }
       };
       row.append(input, btn);
       wrap.append(head, row);

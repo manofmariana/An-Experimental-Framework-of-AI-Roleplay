@@ -33,7 +33,7 @@ const VALID_GROUP_SPEED_MODES = new Set(["min", "avg", "max"]);
 const GEOM_EPS = 1e-9;
 
 function cloneJson(value) {
-  return JSON.parse(JSON.stringify(value));
+  return structuredClone(value);
 }
 
 function isPlainObject(value) {

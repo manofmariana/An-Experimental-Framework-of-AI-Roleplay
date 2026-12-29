@@ -521,7 +521,11 @@ function openNewSessionModal() {
   cancelBtn.onclick = () => close();
   confirmBtn.onclick = () => void confirmSession();
   nameInput.onkeydown = (event) => {
-    if (event?.key === "Enter") void confirmSession();
+    if (event?.isComposing || event?.keyCode === 229) return;
+    if (event?.key === "Enter") {
+      event.preventDefault?.();
+      void confirmSession();
+    }
   };
   nameInput.oninput = () => {
     if (fieldError.hidden) return;

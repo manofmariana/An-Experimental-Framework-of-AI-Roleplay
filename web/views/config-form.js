@@ -466,7 +466,7 @@ export function parseCustomHeadersText(text) {
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
-      throw new Error(`自定义请求头不是合法 JSON：${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`自定义请求头不是合法 JSON：${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       throw new Error("自定义请求头必须是 JSON 对象（{ \"X-Foo\": \"Bar\" }）");
@@ -523,7 +523,7 @@ export function parseExtraBodyText(text) {
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
-    throw new Error(`额外请求体必须是合法 JSON：${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`额外请求体必须是合法 JSON：${err instanceof Error ? err.message : String(err)}`, { cause: err });
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error("额外请求体必须是 JSON 对象（不能是数组或原始值）");

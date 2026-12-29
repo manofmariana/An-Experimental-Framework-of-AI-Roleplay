@@ -356,6 +356,7 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
   });
   searchInput.classList.add("vc-search");
   searchInput.onkeydown = (event) => {
+    if (event?.isComposing || event?.keyCode === 229) return;
     if (event?.key !== "Enter") return;
     event.preventDefault?.();
     jumpToNextMatch();
@@ -1475,6 +1476,7 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
         });
       };
       input.onkeydown = (event) => {
+        if (event?.isComposing || event?.keyCode === 229) return;
         if (event?.key !== "Enter") return;
         event.preventDefault?.();
         submit();
@@ -1661,6 +1663,7 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       });
     };
     input.onkeydown = (event) => {
+      if (event?.isComposing || event?.keyCode === 229) return;
       if (event?.key !== "Enter") return;
       event.preventDefault?.();
       submit();

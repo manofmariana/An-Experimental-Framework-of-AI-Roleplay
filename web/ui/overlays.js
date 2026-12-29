@@ -9,6 +9,95 @@
 /** 焦点陷阱候选：常规可聚焦元素与显式 tabindex。 */
 const FOCUSABLE_SELECTOR = "button, [href], input, select, textarea, [tabindex]";
 
+/** 模态标题自增序号，确保 aria-labelledby 的 id 在文档内唯一。 */
+let modalSeq = 0;
+
+/** 判定当前环境是否原生支持 dialog[closedby]（用于渐进增强守卫）。 */
+function supportsDialogClosedBy() {
+  return typeof globalThis.HTMLDialogElement === "function" && "closedBy" in globalThis.HTMLDialogElement.prototype;
+}
+
+/** 判定指针事件坐标是否落在矩形外部。 */
+function isPointerOutsideRect(event, rect) {
+  return (
+    event.clientX < rect.left ||
+    event.clientX > rect.right ||
+    event.clientY < rect.top ||
+    event.clientY > rect.bottom
+  );
+}
+
+/**
+ * 原生 <dialog> 接线：声明 closedby，绑定 close / cancel 监听，
+ * 在不支持 closedBy 的环境中补 pointerdown + pointerup 框外轻点关闭兜底。
+ *
+ * @param {any} dialog
+ * @param {{closeOnBackdrop?: boolean, closeOnEsc?: boolean, onCancel?: Function, onClose?: Function}} [options]
+ * @returns {{hasNativeDialog: boolean, open: Function, dispose: Function}}
+ */
+export function wireNativeDialog(
+  dialog,
+  { closeOnBackdrop = true, closeOnEsc = true, onCancel, onClose } = {},
+) {
+  const closedby = !closeOnEsc ? "none" : closeOnBackdrop ? "any" : "closerequest";
+  dialog.setAttribute?.("closedby", closedby);
+
+  const hasNativeDialog = typeof dialog.showModal === "function";
+  const supportsClosedBy = supportsDialogClosedBy();
+  const cleanups = [];
+
+  const listen = (type, handler) => {
+    if (typeof dialog.addEventListener !== "function") return;
+    dialog.addEventListener(type, handler);
+    cleanups.push(() => dialog.removeEventListener?.(type, handler));
+  };
+
+  if (hasNativeDialog) {
+    if (typeof onClose === "function") {
+      listen("close", () => onClose());
+    }
+
+    if (!closeOnEsc || typeof onCancel === "function") {
+      listen("cancel", (event) => {
+        event?.preventDefault?.();
+        if (typeof onCancel === "function") onCancel(event);
+      });
+    }
+
+    if (closeOnBackdrop && closeOnEsc && !supportsClosedBy) {
+      let downOutside = false;
+      listen("pointerdown", (event) => {
+        if (typeof dialog.getBoundingClientRect !== "function") {
+          downOutside = false;
+          return;
+        }
+        downOutside = isPointerOutsideRect(event, dialog.getBoundingClientRect());
+      });
+      listen("pointerup", (event) => {
+        if (!downOutside) return;
+        downOutside = false;
+        if (typeof dialog.getBoundingClientRect !== "function") return;
+        if (isPointerOutsideRect(event, dialog.getBoundingClientRect())) {
+          if (dialog.open && typeof dialog.close === "function") dialog.close();
+          else if (typeof onClose === "function") onClose();
+        }
+      });
+    }
+  }
+
+  return {
+    hasNativeDialog,
+    open() {
+      if (!hasNativeDialog) return;
+      if (!dialog.isConnected || dialog.open) return;
+      dialog.showModal();
+    },
+    dispose() {
+      while (cleanups.length > 0) cleanups.pop()();
+    },
+  };
+}
+
 /** 把字符串 / 节点 / 节点数组追加到容器；字符串包装为普通块。 */
 function appendContent(parent, el, content, textTag = "div") {
   if (content === undefined || content === null) return;
@@ -24,13 +113,14 @@ function appendContent(parent, el, content, textTag = "div") {
 }
 
 /**
- * 弹窗：role=dialog + aria-modal，支持遮罩点击、Esc 关闭与 Tab 焦点陷阱。
- * close 幂等：移除监听、移除浮层、恢复触发元素焦点并回调 onClose。
+ * 弹窗：基于原生 <dialog> 与声明式 closedby，由顶层模态原生承担焦点陷阱、惰性背景、
+ * Esc 关闭与关闭后焦点返回；在无 showModal 的轻量测试 DOM 中提供等价兜底。
+ * close 幂等：清理监听、关闭并移除弹窗、回调 onClose。
  *
  * @param {{el: Function, title?: string, body?: any, footer?: any, size?: string,
  *          closeOnBackdrop?: boolean, closeOnEsc?: boolean, onClose?: Function,
- *          doc?: any, triggerEl?: any}} options
- * @returns {{overlay: any, box: any, header: any, content: any, footer: any, close: Function}}
+ *          doc?: any, triggerEl?: any, ariaLabel?: string}} options
+ * @returns {{overlay: any, box: any, header: any, content: any, footer: any, open: Function, close: Function}}
  */
 export function createModal({
   el,
@@ -43,17 +133,23 @@ export function createModal({
   onClose,
   doc,
   triggerEl,
+  ariaLabel,
 }) {
   const scope = doc ?? (typeof globalThis === "object" ? globalThis.document : undefined);
 
-  const overlay = el("div", "of-modal-overlay");
+  const overlay = el("dialog", `of-modal-overlay of-modal-overlay--${size}`);
   const box = el("div", `of-modal-box of-modal-box--${size}`);
-  box.setAttribute("role", "dialog");
-  box.setAttribute("aria-modal", "true");
-  if (title) box.setAttribute("aria-label", title);
 
   const header = el("div", "of-modal-header");
-  header.appendChild(el("h2", "of-modal-title", title));
+  const titleEl = el("h2", "of-modal-title", title);
+  if (title) {
+    const titleId = `of-modal-title-${++modalSeq}`;
+    titleEl.setAttribute?.("id", titleId);
+    overlay.setAttribute("aria-labelledby", titleId);
+  } else if (ariaLabel) {
+    overlay.setAttribute("aria-label", ariaLabel);
+  }
+  header.appendChild(titleEl);
   const closeButton = el("button", "of-modal-close", "×");
   closeButton.type = "button";
   closeButton.setAttribute("aria-label", "关闭");
@@ -76,6 +172,7 @@ export function createModal({
   overlay.appendChild(box);
 
   let closed = false;
+  let wiring = null;
 
   function collectFocusables() {
     if (typeof box.querySelectorAll !== "function") return [];
@@ -126,19 +223,47 @@ export function createModal({
   function close() {
     if (closed) return;
     closed = true;
-    scope?.removeEventListener?.("keydown", onKeydown);
+    wiring?.dispose();
+    if (!wiring?.hasNativeDialog) {
+      scope?.removeEventListener?.("keydown", onKeydown);
+    }
+    if (overlay.open && typeof overlay.close === "function") {
+      overlay.close();
+    }
     overlay.remove?.();
-    triggerEl?.focus?.();
+    if (!wiring?.hasNativeDialog) {
+      triggerEl?.focus?.();
+    }
     if (typeof onClose === "function") onClose();
   }
 
-  overlay.onclick = (event) => {
-    if (closeOnBackdrop === true && event?.target === overlay) close();
-  };
+  wiring = wireNativeDialog(overlay, {
+    closeOnBackdrop,
+    closeOnEsc,
+    onClose: close,
+  });
 
-  scope?.addEventListener?.("keydown", onKeydown);
+  function open() {
+    if (!closed && wiring.hasNativeDialog && overlay.isConnected && !overlay.open) {
+      overlay.showModal();
+    }
+  }
 
-  return { overlay, box, header, content, footer: footerEl, close };
+  if (wiring.hasNativeDialog) {
+    queueMicrotask(() => open());
+  } else {
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "true");
+    if (title) box.setAttribute("aria-label", title);
+    if (!supportsDialogClosedBy()) {
+      overlay.onclick = (event) => {
+        if (closeOnBackdrop === true && event?.target === overlay) close();
+      };
+    }
+    scope?.addEventListener?.("keydown", onKeydown);
+  }
+
+  return { overlay, box, header, content, footer: footerEl, open, close };
 }
 
 /**

@@ -6,6 +6,21 @@ import type { ElementFactory } from "./primitives.js";
 
 export type ModalSize = "md" | "lg" | "xl";
 
+export interface NativeDialogOptions {
+  closeOnBackdrop?: boolean;
+  closeOnEsc?: boolean;
+  onCancel?: (event?: any) => void;
+  onClose?: () => void;
+}
+
+export interface NativeDialogHandle {
+  hasNativeDialog: boolean;
+  open(): void;
+  dispose(): void;
+}
+
+export function wireNativeDialog(dialog: any, options?: NativeDialogOptions): NativeDialogHandle;
+
 export interface ModalOptions {
   el: ElementFactory;
   title?: string;
@@ -17,6 +32,7 @@ export interface ModalOptions {
   onClose?: () => void;
   doc?: any;
   triggerEl?: any;
+  ariaLabel?: string;
 }
 
 export interface ModalHandle {
@@ -25,6 +41,7 @@ export interface ModalHandle {
   header: any;
   content: any;
   footer: any;
+  open(): void;
   close(): void;
 }
 

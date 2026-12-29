@@ -195,6 +195,14 @@ export function createAppShell({
   }
 
   // ---- 主题持久化（只有用户显式切换才写） ----
+  function readStoredTheme() {
+    try {
+      const stored = store?.getItem(THEME_STORAGE_KEY);
+      return stored === "light" || stored === "dark" ? stored : null;
+    } catch {
+      return null;
+    }
+  }
   function writeTheme(value) {
     try {
       store?.setItem(THEME_STORAGE_KEY, value);
@@ -418,14 +426,23 @@ export function createAppShell({
     topbarThemeIcon.appendChild(createIcon({ el, name: iconName, doc: ownerDoc }));
   }
 
+  /** 同步 <meta name="color-scheme">（兼容真实 DOM 与最小替身 doc）。 */
+  function syncColorSchemeMeta(value) {
+    const meta = ownerDoc?.querySelector?.('meta[name="color-scheme"]');
+    if (!meta) return;
+    if (typeof meta.setAttribute === "function") meta.setAttribute("content", value);
+    if (typeof meta.content === "string") meta.content = value;
+  }
+
   /** 主题落到文档根与切换钮语义（不写 storage）。 */
-  function applyTheme(next) {
+  function applyTheme(next, metaValue = next) {
     ui.theme = next;
     const theme = next === "dark" ? "dark" : "light";
     const rootEl = ownerDoc?.documentElement;
     if (rootEl && typeof rootEl.setAttribute === "function") {
       rootEl.setAttribute("data-theme", theme);
     }
+    syncColorSchemeMeta(metaValue);
     const dark = theme === "dark";
     paintThemeIcon(dark);
     themeLabel.textContent = dark ? "浅色模式" : "深色模式";
@@ -439,7 +456,7 @@ export function createAppShell({
   /** 切换明暗主题并持久化；非 "light" / "dark" 的值忽略。 */
   function setTheme(next) {
     if (next !== "light" && next !== "dark") return;
-    applyTheme(next);
+    applyTheme(next, next);
     writeTheme(next);
   }
 
@@ -520,7 +537,7 @@ export function createAppShell({
   // ---- 初始态 ----
   setActivePage(initialPage);
   applyCollapsed(readCollapsed());
-  applyTheme(ui.theme);
+  applyTheme(ui.theme, readStoredTheme() ?? "light dark");
 
   return {
     root,

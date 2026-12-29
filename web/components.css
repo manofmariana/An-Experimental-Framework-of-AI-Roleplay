@@ -387,15 +387,42 @@
 }
 
 .of-modal-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: var(--of-z-modal);
+  margin: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  max-width: calc(100vw - var(--of-space-8));
+  max-height: calc(100vh - var(--of-space-8));
+  overflow: visible;
+  color: inherit;
+}
+
+.of-modal-overlay--md {
+  width: min(560px, calc(100vw - var(--of-space-8)));
+}
+
+.of-modal-overlay--lg {
+  width: min(820px, calc(100vw - var(--of-space-8)));
+}
+
+.of-modal-overlay--xl {
+  width: min(1120px, calc(100vw - var(--of-space-8)));
+}
+
+dialog.of-modal-overlay[open] {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--of-space-6);
+  flex-direction: column;
+}
+
+dialog.of-modal-overlay:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.of-modal-overlay::backdrop {
   background: var(--of-bg-scrim);
   backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
   animation: of-modal-fade 160ms var(--of-ease);
 }
 
@@ -799,6 +826,7 @@
 @media (prefers-reduced-motion: reduce) {
   .of-loading__spinner,
   .of-modal-overlay,
+  dialog.of-modal-overlay::backdrop,
   .of-modal-box,
   .of-popover__panel:not([hidden]),
   .sb-section[open] > *:not(summary) {

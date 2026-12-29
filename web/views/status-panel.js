@@ -27,6 +27,7 @@
  */
 
 import { createModal, createSegmented } from "../ui/index.js";
+import { wireNativeDialog } from "../ui/overlays.js";
 import { applyAvatarContent, sessionAvatarUrl } from "./avatar-cropper.js";
 import { buildBaselineStatusView, buildTemplateZones, STATUS_MODE } from "./status-model.js";
 import { renderPart } from "./status-parts.js";
@@ -1253,7 +1254,8 @@ export function createStatusPanel({
  * @returns {any} overlay（便于测试/调用方持有）
  */
 export function openStatusTemplateEditor({ el, api, getTemplate, mountModal, trackModal, onSaved }) {
-  const overlay = el("div", "modal-overlay");
+  const overlay = el("dialog", "modal-overlay");
+  overlay.setAttribute("aria-label", "编辑状态栏布局");
   const box = el("div", "modal-box status-template-editor");
   box.appendChild(el("h3", null, "状态栏模板（statusbar.json）"));
   box.appendChild(
@@ -1280,17 +1282,30 @@ export function openStatusTemplateEditor({ el, api, getTemplate, mountModal, tra
   // 注册到会话 modal 生命周期（runId 变化统一关闭）；无 trackModal 时自己摘除
   const tracked = typeof trackModal === "function" ? trackModal(overlay) : null;
   let closed = false;
+  let wiring = null;
   function close() {
     if (closed) return;
     closed = true;
+    wiring?.dispose();
+    if (overlay.open && typeof overlay.close === "function") overlay.close();
     if (typeof tracked === "function") tracked();
     else overlay.remove();
   }
 
+  wiring = wireNativeDialog(overlay, {
+    closeOnBackdrop: true,
+    closeOnEsc: true,
+    onClose: close,
+  });
   cancelBtn.onclick = close;
-  overlay.onclick = (event) => {
-    if (event?.target === overlay) close();
-  };
+  const supportsClosedBy =
+    typeof globalThis.HTMLDialogElement === "function" &&
+    "closedBy" in globalThis.HTMLDialogElement.prototype;
+  if (!wiring.hasNativeDialog && !supportsClosedBy) {
+    overlay.onclick = (event) => {
+      if (event?.target === overlay) close();
+    };
+  }
 
   let saving = false;
   saveBtn.onclick = async () => {
@@ -1322,5 +1337,11 @@ export function openStatusTemplateEditor({ el, api, getTemplate, mountModal, tra
 
   if (typeof mountModal === "function") mountModal(overlay);
   else globalThis.document?.body?.appendChild(overlay);
+  wiring.open();
+  if (wiring.hasNativeDialog && !overlay.open) {
+    queueMicrotask(() => {
+      if (!closed) wiring.open();
+    });
+  }
   return overlay;
 }

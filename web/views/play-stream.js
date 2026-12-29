@@ -21,6 +21,7 @@
  */
 import { isModalLive } from "../async-guards.js";
 import { createHoverCard } from "../ui/index.js";
+import { wireNativeDialog } from "../ui/overlays.js";
 import { applyAvatarContent, sessionAvatarUrl } from "./avatar-cropper.js";
 import { renderSkillDialoguePanel } from "./skill-dialogue.js";
 import {
@@ -798,23 +799,45 @@ export function createPlayStream({
   // -------------------------------------------------------------------------
   // 模态窗（全部经 trackModal 进统一生命周期；异步填充前 isModalLive 核验）
   // -------------------------------------------------------------------------
-  /** 注册 + 挂载 + 关闭接线（关闭按钮与点击遮罩）；返回 close。 */
+  /** 注册 + 挂载 + 原生 dialog 关闭接线；返回幂等 close。 */
   function wireOverlay(overlay, closeBtn) {
-    const close = trackModal(overlay);
-    if (closeBtn) closeBtn.onclick = close;
-    overlay.onclick = (e) => {
-      if (e.target === overlay) close();
+    const trackedClose = trackModal(overlay);
+    let closed = false;
+    let wiring = null;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      wiring?.dispose();
+      if (overlay.open && typeof overlay.close === "function") overlay.close();
+      trackedClose();
     };
+    wiring = wireNativeDialog(overlay, {
+      closeOnBackdrop: true,
+      closeOnEsc: true,
+      onClose: close,
+    });
+    if (closeBtn) closeBtn.onclick = close;
+    const supportsClosedBy =
+      typeof globalThis.HTMLDialogElement === "function" &&
+      "closedBy" in globalThis.HTMLDialogElement.prototype;
+    if (!wiring.hasNativeDialog && !supportsClosedBy) {
+      overlay.onclick = (e) => {
+        if (e.target === overlay) close();
+      };
+    }
     document.body.appendChild(overlay);
+    wiring.open();
     return close;
   }
 
   /** 提示词弹层：llm-recent 滚动窗取该轮 messages（超窗显示"已轮换出窗"）。 */
   async function showPrompts(agent, turn) {
-    const overlay = el("div", "modal-overlay");
+    const overlay = el("dialog", "modal-overlay");
     const box = el("div", "modal-box");
     const closeBtn = el("button", "act", "关闭");
-    box.appendChild(el("h3", null, `提示词 · 第 ${turn} 轮 · ${agent}`));
+    const title = `提示词 · 第 ${turn} 轮 · ${agent}`;
+    overlay.setAttribute?.("aria-label", title);
+    box.appendChild(el("h3", null, title));
     const content = el("div", "modal-content", "（加载中…）");
     box.append(content, closeBtn);
     overlay.appendChild(box);
@@ -855,7 +878,8 @@ export function createPlayStream({
   }
 
   function openViewModal(title, text, cls) {
-    const overlay = el("div", "modal-overlay");
+    const overlay = el("dialog", "modal-overlay");
+    overlay.setAttribute?.("aria-label", title);
     const box = el("div", "modal-box");
     const closeBtn = el("button", "act", "关闭");
     box.appendChild(el("h3", null, title));
@@ -927,10 +951,12 @@ export function createPlayStream({
    * 失败在模态内报错且不退出编辑态；成功退出编辑态。
    */
   function openRawModal(kind, seq, agentName, getRaw) {
-    const overlay = el("div", "modal-overlay");
+    const overlay = el("dialog", "modal-overlay");
     const box = el("div", "modal-box");
     const closeBtn = el("button", "act", "关闭");
-    box.appendChild(el("h3", null, `原始返回 · #${seq} · ${agentName ?? BADGE[kind]}`));
+    const rawTitle = `原始返回 · #${seq} · ${agentName ?? BADGE[kind]}`;
+    overlay.setAttribute?.("aria-label", rawTitle);
+    box.appendChild(el("h3", null, rawTitle));
 
     const content = el("div", "modal-content");
     const ta = el("textarea", "raw-editor");

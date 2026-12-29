@@ -16,7 +16,7 @@
  * - 保存成功不关窗：行内提示「已保存」（短暂自动消隐），baseRevision 用保存后的新
  *   revision 刷新（应答 revision 与同 runId 的 store revision 取大——transition 广播
  *   可能先于 HTTP 应答到达）；保存失败（400/409）行为不变；
- * - 取消/点遮罩关闭前脏检查：有未保存修改先 confirm 确认（confirm 注入，与 play-stream
+ * - 取消 / Esc 关闭前脏检查：有未保存修改先 confirm 确认（confirm 注入，与 play-stream
  *   同一浏览器 confirm 口径），无修改直接关闭。
  *
  * 竞态 4 收口（modal 身份）：
@@ -30,6 +30,7 @@
  * fake element 桩驱动，见 test/webStateEditor.test.ts）。
  */
 
+import { wireNativeDialog } from "../ui/overlays.js";
 import { createVarTreeModel } from "./var-tree-model.js";
 import { createVarTreeEditor } from "./var-tree-editor.js";
 
@@ -71,7 +72,8 @@ export async function openStateEditor({ el, api, getState, trackModal, mountModa
   const captured = { runId: state.runId, baseRevision: state.revision };
   let dirty = false; // 未保存修改标记（取消确认用；保存成功清零）
 
-  const overlay = el("div", "modal-overlay");
+  const overlay = el("dialog", "modal-overlay");
+  overlay.setAttribute("aria-label", "直接编辑真相层");
   const box = el("div", "modal-box state-editor");
   box.appendChild(el("h3", null, "直接编辑真相层"));
   box.appendChild(el("div", "state-editor-warning", DIRECT_EDIT_WARNING));
@@ -87,10 +89,10 @@ export async function openStateEditor({ el, api, getState, trackModal, mountModa
   // 工作副本：打开时深拷贝 store 数据（world = 纯变量树），全部编辑作用于副本，保存才上送；
   // sys 根结构件只做只读对拍基准（结构编辑在世界页）
   const model = createVarTreeModel({
-    world: JSON.parse(JSON.stringify(state.world ?? {})),
-    characters: JSON.parse(JSON.stringify(state.characters ?? {})),
-    sys: JSON.parse(JSON.stringify(sys)),
-    framework: JSON.parse(JSON.stringify(framework ?? {})),
+    world: structuredClone(state.world ?? {}),
+    characters: structuredClone(state.characters ?? {}),
+    sys: structuredClone(sys),
+    framework: structuredClone(framework ?? {}),
   });
   // 树区滚动容器由 var-tree-editor 自持（重渲复用节点、还原 scrollTop）；
   // onEdit = 脏标记（取消确认用）
@@ -125,16 +127,28 @@ export async function openStateEditor({ el, api, getState, trackModal, mountModa
   const save = el("button", "act", "保存");
   const closeBtn = el("button", "act", "取消");
 
-  const close = trackModal(overlay);
+  const trackedClose = trackModal(overlay);
+  let closed = false;
+  let wiring = null;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    wiring?.dispose();
+    if (overlay.open && typeof overlay.close === "function") overlay.close();
+    trackedClose();
+  };
   /** 关闭前脏检查：有未保存修改先确认，无修改直接关。 */
   const requestClose = () => {
     if (dirty && !confirm("有未保存的修改，确定放弃并关闭？")) return;
     close();
   };
+  wiring = wireNativeDialog(overlay, {
+    closeOnBackdrop: false,
+    closeOnEsc: false,
+    onCancel: () => requestClose(),
+    onClose: close,
+  });
   closeBtn.onclick = requestClose;
-  overlay.onclick = (e) => {
-    if (e.target === overlay) requestClose();
-  };
 
   save.onclick = async () => {
     errEl.textContent = "";
@@ -190,4 +204,5 @@ export async function openStateEditor({ el, api, getState, trackModal, mountModa
   box.append(content, footer);
   overlay.appendChild(box);
   mountModal(overlay);
+  wiring.open();
 }

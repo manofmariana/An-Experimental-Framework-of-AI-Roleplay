@@ -100,11 +100,11 @@ function copyForm(form) {
     avatar: normalizeAvatarField(form.avatar),
     attachtags: [...form.attachtags],
     memories: [...form.memories],
-    tools: JSON.parse(JSON.stringify(form.tools ?? [])),
+    tools: structuredClone(form.tools ?? []),
     customVarsText: typeof form.customVarsText === "string" ? form.customVarsText : "{}",
-    actions: JSON.parse(JSON.stringify(form.actions ?? [])),
+    actions: structuredClone(form.actions ?? []),
     hadActionsKey: form.hadActionsKey === true,
-    routes: JSON.parse(JSON.stringify(form.routes ?? {})),
+    routes: structuredClone(form.routes ?? {}),
   };
 }
 
@@ -650,9 +650,9 @@ export async function renderCharacters(root) {
       reaction: fieldRefs.reaction.value,
       attachtags: [...tags],
       memories: memoryRows.map((row) => row.text),
-      tools: JSON.parse(JSON.stringify(toolRows)),
+      tools: structuredClone(toolRows),
       customVarsText: fieldRefs.customVarsJson ? fieldRefs.customVarsJson.value : "{}",
-      actions: JSON.parse(JSON.stringify(actionRows)),
+      actions: structuredClone(actionRows),
       hadActionsKey: currentHadActionsKey,
       routes: routesEditor ? routesEditor.getRoutes() : {},
     };
@@ -742,8 +742,8 @@ export async function renderCharacters(root) {
     fieldRefs = {};
     tags = [...seed.attachtags];
     memoryRows = seed.memories.map((text) => ({ text }));
-    toolRows = JSON.parse(JSON.stringify(seed.tools ?? []));
-    actionRows = JSON.parse(JSON.stringify(seed.actions ?? []));
+    toolRows = structuredClone(seed.tools ?? []);
+    actionRows = structuredClone(seed.actions ?? []);
     currentHadActionsKey = seed.hadActionsKey === true;
     currentAvatar = normalizeAvatarField(seed.avatar);
 
@@ -1562,8 +1562,9 @@ export async function renderCharacters(root) {
     cancel.onclick = () => modal.close();
     confirm.onclick = () => void submit();
     nameInput.onkeydown = (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
+      if (e?.isComposing || e?.keyCode === 229) return;
+      if (e?.key === "Enter") {
+        e.preventDefault?.();
         void submit();
       }
     };
@@ -1658,6 +1659,7 @@ export async function renderCharacters(root) {
     });
     tagInput.classList.add("char-tag-input");
     tagInput.onkeydown = (event) => {
+      if (event?.isComposing || event?.keyCode === 229) return;
       if (event?.key !== "Enter" || event.shiftKey) return;
       event.preventDefault?.();
       addTagsFromInput();

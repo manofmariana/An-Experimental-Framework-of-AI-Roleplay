@@ -20,6 +20,7 @@ import { createStatusMode, createStatusPanel } from "../web/views/status-panel.j
 import { createActionsPanel } from "../web/views/actions-panel.js";
 // @ts-expect-error 视图模块无类型声明文件（浏览器 JS 模块）
 import { openUpgradePanel } from "../web/views/upgrade-panel.js";
+import { createPlayInput } from "../web/views/play-input.js";
 
 // ---------------------------------------------------------------------------
 // 极简 fake DOM：只实现被这些 view 触碰到的面
@@ -82,6 +83,7 @@ class FakeEl {
   onclick: ((event?: any) => unknown) | null = null;
   oninput: ((event?: any) => unknown) | null = null;
   onchange: ((event?: any) => unknown) | null = null;
+  onkeydown: ((event?: any) => unknown) | null = null;
   private text = "";
   private readonly attrs = new Map<string, string>();
   private readonly listeners = new Map<string, Listener[]>();
@@ -1298,5 +1300,92 @@ describe("openUpgradePanel：弹窗骨架与幂等关闭", () => {
     assert.equal(body.children.includes(handle.overlay), false);
     assert.equal(state.tracked, 1);
     assert.equal(doc.listenerCount("keydown"), 0);
+  });
+});
+
+describe("createPlayInput：IME 组合态 Enter 防护", () => {
+  function mountPlayInput() {
+    const enters: number[] = [];
+    const directives: Array<{ kind: string; text: string; slot: string }> = [];
+    const view = createPlayInput({
+      el: fakeEl,
+      api: async () => ({}),
+      getCharsIdentity: () => ({ runId: null, worldSetId: "" }),
+      getState: () => makeState(),
+      onInputChange: () => {},
+      onEnter: () => enters.push(1),
+      onDirective: (kind: string, text: string, slot: string) => directives.push({ kind, text, slot }),
+      onPauseChanged: () => {},
+      onMarkersChange: () => {},
+    });
+    const root = view.mount() as FakeEl;
+    const inputs = walk(root).filter((node) => node.tag === "input" && node.classList.contains("input-block-input"));
+    return { root, inputs, enters, directives };
+  }
+
+  function makeKeyEvent(extra: Record<string, unknown> = {}) {
+    let prevented = false;
+    return {
+      event: {
+        key: "Enter",
+        ...extra,
+        preventDefault() {
+          prevented = true;
+        },
+      },
+      wasPrevented: () => prevented,
+    };
+  }
+
+  it("dialogue/action/inner/writing/god 输入框在 isComposing 或 keyCode=229 时忽略 Enter，正常 Enter 触发提交", () => {
+    const { inputs, enters, directives } = mountPlayInput();
+    // 顺序：dialogue, action, inner, writing, god, god_writing
+    assert.equal(inputs.length, 6, "应挂出全部 6 个输入块（含两处写作指令槽）");
+    const [dialogue, action, inner, writing, god, godWriting] = inputs as [
+      FakeEl,
+      FakeEl,
+      FakeEl,
+      FakeEl,
+      FakeEl,
+      FakeEl,
+    ];
+
+    for (const input of [dialogue, action, inner, writing]) {
+      const before = enters.length;
+      const composing = makeKeyEvent({ isComposing: true });
+      input.onkeydown?.(composing.event);
+      assert.equal(enters.length, before, "isComposing=true 不得触发 onEnter");
+      assert.equal(composing.wasPrevented(), false);
+
+      const keyCode229 = makeKeyEvent({ keyCode: 229 });
+      input.onkeydown?.(keyCode229.event);
+      assert.equal(enters.length, before, "keyCode=229 不得触发 onEnter");
+      assert.equal(keyCode229.wasPrevented(), false);
+
+      const normal = makeKeyEvent();
+      input.onkeydown?.(normal.event);
+      assert.equal(enters.length, before + 1, "正常 Enter 应触发 onEnter");
+      assert.equal(normal.wasPrevented(), true);
+    }
+
+    god.value = "让天空转晴";
+    godWriting.value = "短句描写";
+    for (const input of [god, godWriting]) {
+      const before = directives.length;
+      const composing = makeKeyEvent({ isComposing: true });
+      input.onkeydown?.(composing.event);
+      assert.equal(directives.length, before, "isComposing=true 不得触发上帝提交");
+      assert.equal(composing.wasPrevented(), false);
+
+      const keyCode229 = makeKeyEvent({ keyCode: 229 });
+      input.onkeydown?.(keyCode229.event);
+      assert.equal(directives.length, before, "keyCode=229 不得触发上帝提交");
+      assert.equal(keyCode229.wasPrevented(), false);
+
+      const normal = makeKeyEvent();
+      input.onkeydown?.(normal.event);
+      assert.equal(directives.length, before + 2, "正常 Enter 应提交上帝指令与写作指令");
+      assert.equal(normal.wasPrevented(), true);
+    }
   });
 });

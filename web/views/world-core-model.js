@@ -73,7 +73,7 @@ function isPlainObject(value) {
 
 function cloneJson(value) {
   if (value === undefined) return undefined;
-  return JSON.parse(JSON.stringify(value));
+  return structuredClone(value);
 }
 
 function isTerminalShell(value) {

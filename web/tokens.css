@@ -6,7 +6,7 @@
  */
 
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
 
   /* ---- 间距（4px 步进） ---- */
   --of-space-1: 4px;
@@ -173,6 +173,12 @@
   --of-scrollbar-thumb-hover: rgba(15, 23, 42, 0.28);
   --of-focus-ring: rgba(26, 115, 232, 0.18);
   --of-highlight-top: rgba(255, 255, 255, 0.8);
+}
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
 }
 /* 系统偏好暗色、且用户未显式选择亮色时的兜底色板。 */
 @media (prefers-color-scheme: dark) {
