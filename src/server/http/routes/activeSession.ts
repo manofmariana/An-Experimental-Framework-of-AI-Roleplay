@@ -53,6 +53,17 @@ const GenerateOpBodySchema = z
   })
   .strict();
 
+const MapPreviewRouteBodySchema = z
+  .object({
+    mapId: z.string().min(1).optional(),
+    fromCid: z.string().min(1).optional(),
+    targetLocationId: z.string().min(1).optional(),
+    targetX: z.number().finite().optional(),
+    targetY: z.number().finite().optional(),
+    mode: z.enum(["realistic", "omniscient"]).optional(),
+  })
+  .strict();
+
 /** sys 载荷键白名单闸（形状校验与解析在直编通道内）。 */
 function checkSysKeys(sys: unknown): void {
   if (typeof sys !== "object" || sys === null || Array.isArray(sys)) {
@@ -177,6 +188,22 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
           mode: rawMode,
           baseRevision: deps.coordinator.currentRevision,
         };
+      },
+    },
+    {
+      method: "POST",
+      pattern: "/api/session/map/preview-route",
+      handler: async ({ req }) => {
+        const raw = parseJsonBody(await readBody(req));
+        const parsed = MapPreviewRouteBodySchema.safeParse(raw);
+        if (!parsed.success) {
+          throw new ApiError(400, "VALIDATION_ERROR", `路线预览参数非法: ${parsed.error.message}`);
+        }
+        const result = deps.coordinator.previewMapRoute(parsed.data);
+        if (result === null) {
+          throw new ApiError(404, "NO_ACTIVE_SESSION", "当前无活跃会话");
+        }
+        return result;
       },
     },
     {

@@ -878,3 +878,94 @@ describe("play-stream 空会话白板欢迎舞台", () => {
     assert.ok(walk(stream).some((n) => n.textContent === "开始一段新故事"));
   });
 });
+
+describe("play-stream 旅途裁决与平和唤醒卡片", () => {
+  it("GM 裁决卡渲染 travels 与 effectiveDurations（实际耗时）", () => {
+    (globalThis as any).document = fakeDocument();
+    try {
+      const { view } = makeStream();
+      const stream = view.mount() as FakeEl;
+      view.renderHistory({
+        mode: "structured",
+        turns: [
+          {
+            turn: 1,
+            playerInput: "出发前往北门。",
+            characters: [],
+            seqs: { player: 1, gm: 2 },
+            adjudication: {
+              events: [{ text: "众人启程", location: "南门" }],
+              narrativity: "low",
+              deltas: [],
+              travels: [
+                { cids: ["C0", "C1"], target_location_name: "北门" },
+                { cids: ["C2"], target_location_id: "loc_camp" },
+                { cids: ["C3"], target_x: 120, target_y: 80 },
+              ],
+              durations: [{ cid: "C0", span: { minutes: 10 } }],
+            },
+            effectiveDurations: [
+              { cid: "C0", minutes: 45 },
+              { cid: "C1", minutes: 45 },
+            ],
+            raws: {},
+            incidents: [],
+          },
+        ],
+      });
+
+      const gmCard = walk(stream).find((n) => n.dataset.kind === "gm" && n.dataset.seq === "2");
+      assert.ok(gmCard, "应渲染 GM 裁决卡");
+      const travelTexts = sectionTexts(gmCard!, "旅途");
+      assert.equal(travelTexts.length, 1);
+      assert.match(travelTexts[0]!, /C0, C1 → 北门/);
+      assert.match(travelTexts[0]!, /C2 → loc_camp/);
+      assert.match(travelTexts[0]!, /C3 → \(120, 80\)/);
+
+      const effTexts = sectionTexts(gmCard!, "实际耗时（地图测算）");
+      assert.equal(effTexts.length, 1);
+      assert.match(effTexts[0]!, /C0 → \+45 分钟/);
+      assert.match(effTexts[0]!, /C1 → \+45 分钟/);
+    } finally {
+      delete (globalThis as any).document;
+    }
+  });
+
+  it("peaceful: true 的突发卡渲染为旅途见闻与旅途平和唤醒", () => {
+    (globalThis as any).document = fakeDocument();
+    try {
+      const { view } = makeStream();
+      const stream = view.mount() as FakeEl;
+      view.renderHistory({
+        mode: "structured",
+        turns: [
+          {
+            turn: 2,
+            playerInput: null,
+            characters: [],
+            seqs: {},
+            raws: {},
+            incidents: [
+              {
+                seq: 5,
+                text: "沿途遇见一片盛开的野花。",
+                location: "林间小路",
+                malignant: false,
+                severity: 0,
+                peaceful: true,
+              },
+            ],
+          },
+        ],
+      });
+
+      const incCard = walk(stream).find((n) => n.dataset.kind === "incident" && n.dataset.seq === "5");
+      assert.ok(incCard, "应渲染平和唤醒卡片");
+      assert.equal(incCard!.classList.contains("panel-incident--peaceful"), true);
+      assert.ok(walk(incCard!).some((n) => n.className === "panel-title" && n.textContent === "旅途见闻"));
+      assert.ok(walk(incCard!).some((n) => n.className === "card-meta" && n.textContent === "林间小路 · 旅途平和唤醒"));
+    } finally {
+      delete (globalThis as any).document;
+    }
+  });
+});

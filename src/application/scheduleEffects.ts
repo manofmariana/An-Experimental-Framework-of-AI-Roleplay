@@ -29,6 +29,19 @@ export function registerTimeStatusSettler(settler: TimeStatusSettler): void {
   registeredTimeStatusSettler = settler;
 }
 
+export type TravelAdvancer = (
+  truth: TruthStores,
+  clock: number,
+  rollDice: DicePort,
+) => { changes: VarChange[]; arrivedCids: string[] };
+
+let registeredTravelAdvancer: TravelAdvancer | null = null;
+
+/** 注册时钟推进后的旅途插值与抵达结算回调（由 mapTravelEffects 模块加载时注册，避免循环依赖）。 */
+export function registerTravelAdvancer(advancer: TravelAdvancer): void {
+  registeredTravelAdvancer = advancer;
+}
+
 /** 全部角色同构条目（characters.json 不再存 GM 伪角色）。 */
 export function playableCharacters(truth: TruthStores): Record<string, CharacterState> {
   return { ...truth.characters.all() };
@@ -117,6 +130,9 @@ export function applyScheduleSetup(
   }
   if (truth.world.clock > beforeClock && registeredTimeStatusSettler !== null) {
     changes.push(...registeredTimeStatusSettler(truth, truth.world.clock, rollDice).changes);
+  }
+  if (truth.world.clock > beforeClock && registeredTravelAdvancer !== null) {
+    changes.push(...registeredTravelAdvancer(truth, truth.world.clock, rollDice).changes);
   }
   if (setup.cycleIncrement) {
     changes.push(truth.sys.writeRaw("cycles_since_gm", cycleCountOf(truth) + 1));

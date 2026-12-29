@@ -78,6 +78,7 @@ TAG 是内容可见性的判定通货。内容侧挂载 `{name, level}`：同级
 - 覆盖核心输出通道与系统标记：`dialogue` / `action` / `inner` / `contact` / `wake` / `leave` / `confirm` / `gm_request` / `upgrade`。
 - 缺文件 = 空注册表（对不含能力配置的世界包零影响）。
 - 配置了非空 `channels.*.required_abilities` 时，装配期 `parseSys` 要求模板声明 `character.has_abilities`。
+- `abilities.json` 同时作为附加骰聚合算子 `dice_sum`（`abilities` / `ability_field`）与动作期 `matched.<relPath>` 按能力动态分流的标准能力词表（`parseVarsTemplate` 接收非空能力注册表时校验 `dice_sum.abilities` 已注册）。
 - 同步提供 `GET/PUT /api/world/abilities` 与 `packDiff` 比对。
 
 ### 2.2 一等值类型 `ability_list` 与 `union` 对称差集

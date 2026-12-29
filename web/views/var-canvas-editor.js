@@ -117,12 +117,17 @@ const TAG_LEVEL_OPTIONS = Array.from({ length: 19 }, (_, index) => {
   return { value: String(level), label: `Lv${level}` };
 });
 
-/** 公式种类候选（number = 无 / 表达式 / buff 汇总；string/boolean = 无 / 表达式；
+/** 公式种类候选（number = 无 / 表达式 / buff 汇总；string = 无 / 表达式 / 骰子汇总；boolean = 无 / 表达式；
  *  string_list / tag_object_list / ability_list = 无 / union；其余列表类型只能无公式）。 */
 const FORMULA_MODE_OPTIONS_NONE = [{ value: "none", label: "无（普通末端）" }];
-const FORMULA_MODE_OPTIONS_SCALAR = [
+const FORMULA_MODE_OPTIONS_BOOLEAN = [
   { value: "none", label: "无（普通末端）" },
   { value: "expr", label: "expr 表达式" },
+];
+const FORMULA_MODE_OPTIONS_STRING = [
+  { value: "none", label: "无（普通末端）" },
+  { value: "expr", label: "expr 表达式" },
+  { value: "dice_sum", label: "骰子汇总 (dice_sum)" },
 ];
 const FORMULA_MODE_OPTIONS_NUMBER = [
   { value: "none", label: "无（普通末端）" },
@@ -1799,7 +1804,7 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     return sec;
   }
 
-  /** 区块 2b：从动公式（无 / expr / get_buffs / union + scan 只读保护）。 */
+  /** 区块 2b：从动公式（无 / expr / get_buffs / dice_sum / union + scan 只读保护）。 */
   function renderFormulaSection(node) {
     const sec = section("从动公式");
     const err = errorRow();
@@ -1814,9 +1819,11 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
             node.valueType === "tag_object_list" ||
             node.valueType === "ability_list"
           ? FORMULA_MODE_OPTIONS_STRING_LIST
-          : node.valueType === "string" || node.valueType === "boolean"
-            ? FORMULA_MODE_OPTIONS_SCALAR
-            : FORMULA_MODE_OPTIONS_NONE;
+          : node.valueType === "string"
+            ? FORMULA_MODE_OPTIONS_STRING
+            : node.valueType === "boolean"
+              ? FORMULA_MODE_OPTIONS_BOOLEAN
+              : FORMULA_MODE_OPTIONS_NONE;
     const modeSelect = createSelect({
       el,
       options: modeOptions,
@@ -1921,6 +1928,94 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       buffsTargetRow,
     );
 
+    const diceSumPanel = el("div", "vc-pop-formula-dice-sum");
+    const dicePathsRow = el("div", "vc-pop-row");
+    const dicePaths = createInput({
+      el,
+      type: "textarea",
+      rows: 3,
+      placeholder: "扫描路径（每行一条属主根路径，如 equipment[*]）",
+      ariaLabel: "dice_sum 扫描路径（每行一条）",
+    });
+    dicePaths.classList.add("vc-formula-dice-paths");
+    if (formula !== null && formula.kind === "dice_sum") {
+      dicePaths.value = formula.paths.join("\n");
+    }
+    dicePathsRow.appendChild(dicePaths);
+
+    const diceFieldRow = el("div", "vc-pop-row");
+    const diceField = createInput({
+      el,
+      placeholder: "留空 = 直接收集字符串末端，如 bonus_dice",
+      ariaLabel: "dice_sum 骰子字段路径",
+    });
+    diceField.classList.add("vc-formula-dice-field");
+    diceField.value = formula !== null && formula.kind === "dice_sum" ? (formula.diceField ?? "") : "";
+    diceFieldRow.appendChild(diceField);
+
+    const diceAbilityFieldRow = el("div", "vc-pop-row");
+    const diceAbilityField = createInput({
+      el,
+      placeholder: "能力字段（可选，如 applies_to）",
+      ariaLabel: "dice_sum 能力字段路径",
+    });
+    diceAbilityField.classList.add("vc-formula-dice-ability-field");
+    diceAbilityField.value = formula !== null && formula.kind === "dice_sum" ? (formula.abilityField ?? "") : "";
+    diceAbilityFieldRow.appendChild(diceAbilityField);
+
+    const diceAbilitiesRow = el("div", "vc-pop-row");
+    const diceAbilities = createInput({
+      el,
+      placeholder: "固定能力过滤（可选，逗号分隔）",
+      ariaLabel: "dice_sum 固定能力列表",
+    });
+    diceAbilities.classList.add("vc-formula-dice-abilities");
+    diceAbilities.value = formula !== null && formula.kind === "dice_sum" ? (formula.abilities ?? []).join(", ") : "";
+    diceAbilitiesRow.appendChild(diceAbilities);
+
+    const diceFilterFieldRow = el("div", "vc-pop-row");
+    const diceFilterField = createInput({
+      el,
+      placeholder: "过滤字段（可选，如 element）",
+      ariaLabel: "dice_sum 过滤字段路径",
+    });
+    diceFilterField.classList.add("vc-formula-dice-filter-field");
+    diceFilterField.value = formula !== null && formula.kind === "dice_sum" ? (formula.filterField ?? "") : "";
+    diceFilterFieldRow.appendChild(diceFilterField);
+
+    const diceFilterValueRow = el("div", "vc-pop-row");
+    const diceFilterValue = createInput({
+      el,
+      placeholder: "过滤值（留空 = 自动取字典键名）",
+      ariaLabel: "dice_sum 过滤值",
+    });
+    diceFilterValue.classList.add("vc-formula-dice-filter-value");
+    diceFilterValue.value =
+      formula !== null && formula.kind === "dice_sum" && formula.filterValue !== null && formula.filterValue !== undefined
+        ? String(formula.filterValue)
+        : "";
+    diceFilterValueRow.appendChild(diceFilterValue);
+
+    const diceIncludeRow = el("div", "vc-pop-row");
+    const diceIncludeUnscoped = checkRow(
+      "包含无能力限定的通用词条 (include_unscoped)",
+      formula !== null && formula.kind === "dice_sum" ? formula.includeUnscoped : true,
+      "dice_sum 包含无能力限定的通用词条",
+    );
+    diceIncludeUnscoped.box.classList.add("vc-formula-dice-include-unscoped");
+    diceIncludeRow.appendChild(diceIncludeUnscoped.label);
+
+    diceSumPanel.append(
+      el("div", "vc-pop-note", "paths 每行一条属主根路径；省略 dice_field 时直接收集 string / string_list 末端；指定 filter_field 且留空 filter_value 时自动取字典键名。"),
+      dicePathsRow,
+      diceFieldRow,
+      diceAbilityFieldRow,
+      diceAbilitiesRow,
+      diceFilterFieldRow,
+      diceFilterValueRow,
+      diceIncludeRow,
+    );
+
     const applyBtn = createButton({
       el,
       label: "应用公式",
@@ -1984,6 +2079,29 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
               ...(pattern ? { pattern } : {}),
               ...(target ? { target } : {}),
             };
+          } else if (modeSelect.value === "dice_sum") {
+            const paths = String(dicePaths.value ?? "")
+              .split("\n")
+              .map((item) => item.trim())
+              .filter((item) => item !== "");
+            const dice_field = String(diceField.value ?? "").trim();
+            const ability_field = String(diceAbilityField.value ?? "").trim();
+            const abilities = String(diceAbilities.value ?? "")
+              .split(/[,，]/)
+              .map((item) => item.trim())
+              .filter((item) => item !== "");
+            const filter_field = String(diceFilterField.value ?? "").trim();
+            const filter_value = String(diceFilterValue.value ?? "").trim();
+            spec = {
+              op: "dice_sum",
+              paths,
+              ...(dice_field ? { dice_field } : {}),
+              ...(ability_field ? { ability_field } : {}),
+              ...(abilities.length > 0 ? { abilities } : {}),
+              ...(filter_field ? { filter_field } : {}),
+              ...(filter_value !== "" ? { filter_value } : {}),
+              ...(diceIncludeUnscoped.box.checked ? {} : { include_unscoped: false }),
+            };
           }
           model.setFormula(node.id, spec);
         });
@@ -1999,10 +2117,11 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       banRow.hidden = mode !== "union";
       sysRow.hidden = mode !== "union" || node.valueType === "ability_list";
       buffsPanel.hidden = mode !== "get_buffs";
+      diceSumPanel.hidden = mode !== "dice_sum";
     }
     paint();
 
-    sec.append(exprRow, bindsRow, unionRow, banRow, sysRow, buffsPanel, applyBtn, err);
+    sec.append(exprRow, bindsRow, unionRow, banRow, sysRow, buffsPanel, diceSumPanel, applyBtn, err);
     return sec;
   }
 

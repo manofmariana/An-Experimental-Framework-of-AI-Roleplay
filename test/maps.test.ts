@@ -45,6 +45,7 @@ function sampleMap(): MapDefinition {
     width: 1000,
     height: 800,
     background: "mainland.png",
+    roads: [],
     regions: [
       {
         id: "r-outer",

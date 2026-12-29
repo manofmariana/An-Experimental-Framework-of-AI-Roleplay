@@ -64,6 +64,11 @@ function formulaLabel(f) {  if (f === null) return "";
   if (f.kind === "get_buffs") {
     return `ƒ get_buffs(${f.base}${f.target ? `, ${f.target}` : ""})`;
   }
+  if (f.kind === "dice_sum") {
+    const paths = Array.isArray(f.paths) ? f.paths.join(", ") : "";
+    const filter = f.filterField ? `, ${f.filterField}=${f.filterValue ?? "*"}` : "";
+    return `ƒ dice_sum(${paths}${filter})`;
+  }
   const parts = [];
   if (f.hasAttach) parts.push(`union_attach(${f.paths.join(", ")})`);
   if (f.sys.cid) parts.push("get_cid()");
@@ -114,7 +119,7 @@ function parseOptionalNumberInput(text, label) {
   return n;
 }
 
-/** formula 模式候选：按末端类型限定（number 全三态、string/boolean 可 expr、string_list / tag_object_list / ability_list 可 union、其余仅无）。 */
+/** formula 模式候选：按末端类型限定（number 可 expr/get_buffs、string 可 expr/dice_sum、boolean 可 expr、string_list / tag_object_list / ability_list 可 union、其余仅无）。 */
 function formulaModeOptions(valueType) {
   if (valueType === "number") {
     return [
@@ -123,7 +128,14 @@ function formulaModeOptions(valueType) {
       ["get_buffs", "buff 汇总 (get_buffs)"],
     ];
   }
-  if (valueType === "string" || valueType === "boolean") {
+  if (valueType === "string") {
+    return [
+      ["none", "无（普通末端）"],
+      ["expr", "expr 公式"],
+      ["dice_sum", "骰子汇总 (dice_sum)"],
+    ];
+  }
+  if (valueType === "boolean") {
     return [
       ["none", "无（普通末端）"],
       ["expr", "expr 公式"],
@@ -311,7 +323,7 @@ export function createVarDeclEditor({ el, model }) {
     return form;
   }
 
-  /** formula 行内表单：模式按末端类型限定（number = 无 / expr / get_buffs；string·boolean = 无 / expr；string_list = 无 / union）；expr 表单 = 表达式 + binds 每行 标识符=路径；get_buffs 只读提示（到画布编辑）。 */
+  /** formula 行内表单：模式按末端类型限定（number = 无 / expr / get_buffs；string = 无 / expr / dice_sum；boolean = 无 / expr；string_list = 无 / union）；expr 表单 = 表达式 + binds 每行 标识符=路径；get_buffs / dice_sum 只读提示（到画布编辑）。 */
   function renderFormulaForm() {
     const form = el("div", "vte-form-col");
     const head = el("div", "vte-form");
@@ -338,6 +350,11 @@ export function createVarDeclEditor({ el, model }) {
     if (formulaForm.mode === "get_buffs") {
       const hint = el("div", "vte-form");
       hint.appendChild(el("span", "muted", "buff 汇总公式（base / sources / pattern / target）在变量结构画布的从动公式面板中编辑，此处只读展示。"));
+      form.appendChild(hint);
+    }
+    if (formulaForm.mode === "dice_sum") {
+      const hint = el("div", "vte-form");
+      hint.appendChild(el("span", "muted", "骰子汇总公式（paths / dice_field / ability_field / filter_field）在变量结构画布的从动公式面板中编辑，此处只读展示。"));
       form.appendChild(hint);
     }
 
@@ -396,9 +413,10 @@ export function createVarDeclEditor({ el, model }) {
 
     const foot = el("div", "vte-form");
     const ok = el("button", "vte-btn", "确定");
-    ok.disabled = formulaForm.mode === "get_buffs";
+    const readonlyMode = formulaForm.mode === "get_buffs" || formulaForm.mode === "dice_sum";
+    ok.disabled = readonlyMode;
     ok.onclick = () => {
-      if (formulaForm.mode === "get_buffs") return;
+      if (readonlyMode) return;
       runOp(() => {
         let formula = null;
         if (formulaForm.mode === "expr") {

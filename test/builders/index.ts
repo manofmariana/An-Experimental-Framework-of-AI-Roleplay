@@ -359,6 +359,7 @@ export function buildCharacterState(overrides?: Partial<CharacterState>): Charac
     omniscience: 0,
     isPlayer: false,
     alive: true,
+    travel: null,
     unit_tier: "primary",
     unit_count: 1,
     swarm_multiplier: 1,
@@ -483,6 +484,16 @@ export function characterStateOf(tree: CharacterTree): CharacterState {
     omniscience: shellValueOf(source, "omniscience") as number,
     isPlayer: shellValueOf(source, "isPlayer") as boolean,
     alive: (shellValueOf(source, "alive") ?? true) as boolean,
+    travel: (() => {
+      const raw = shellValueOf(source, "travel");
+      if (typeof raw !== "string" || raw.length === 0) return null;
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        return typeof parsed === "object" && parsed !== null ? (parsed as CharacterState["travel"]) : null;
+      } catch {
+        return null;
+      }
+    })(),
     unit_tier: (shellValueOf(source, "unit_tier") === "secondary" ? "secondary" : "primary"),
     unit_count: typeof shellValueOf(source, "unit_count") === "number" ? (shellValueOf(source, "unit_count") as number) : 1,
     swarm_multiplier: typeof shellValueOf(source, "swarm_multiplier") === "number" ? (shellValueOf(source, "swarm_multiplier") as number) : 1,

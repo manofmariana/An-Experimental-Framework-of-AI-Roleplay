@@ -48,7 +48,8 @@ import { copyVarElement, removeVarElement } from "../truth/varOps.js";
 import { missingAbilitiesOf } from "../vars/abilities.js";
 import { compileScopedFormula, readScopedVariable } from "../vars/activeWhen.js";
 import type { FormulaValue } from "../shared/formula.js";
-import { parseAbsPath, type VarsTemplate } from "../vars/template.js";
+import { enclosingMapKeyOf, evalDiceSum } from "../vars/derived.js";
+import { parseAbsPath, resolveDeclPath, type VarsTemplate } from "../vars/template.js";
 import { readTerminal, type TagMount } from "../vars/tree.js";
 import { characterEvalScope } from "../vars/systemChar.js";
 import { resolveNodeOverlay } from "../vars/refs.js";
@@ -398,6 +399,7 @@ export function assertActionUsable(
 
 interface StageEvalEnv {
   truth: TruthStores;
+  template: VarsTemplate;
   actor: string;
   action: CompiledAction;
   targetCid: string | null;
@@ -420,12 +422,40 @@ function readVariableFromNode(node: unknown, rest: string, env: StageEvalEnv): F
   });
 }
 
+/** 动态计算 `matched.<relPath>`（按当前动作 requiredAbilities 实时过滤 dice_sum）。 */
+function resolveMatchedDiceSum(relPath: string, env: StageEvalEnv): string | undefined {
+  if (relPath === "") return undefined;
+  let decl;
+  try {
+    decl = resolveDeclPath(env.template.character, relPath);
+  } catch {
+    return undefined;
+  }
+  if (decl.kind !== "terminal" || decl.valueType !== "string" || decl.formula?.kind !== "dice_sum") {
+    return undefined;
+  }
+  const needsMapKey =
+    decl.formula.diceSum.filterField !== undefined &&
+    decl.formula.diceSum.filterValue === undefined;
+  const mapKey = needsMapKey ? enclosingMapKeyOf(env.template.character, relPath) : undefined;
+  return evalDiceSum(
+    decl.formula.diceSum,
+    env.actorRoot,
+    env.template.character,
+    { ownerRoot: env.actorRoot, worldRoot: env.worldRoot },
+    { mapKey, actionAbilities: env.action.requiredAbilities },
+  );
+}
+
 /** 解析表达式/插值中的单个变量路径为标量值。 */
 function resolveTokenValue(token: string, env: StageEvalEnv): FormulaValue | undefined {
   if (env.targetVars !== null && Object.hasOwn(env.targetVars, token)) return env.targetVars[token];
   if (Object.hasOwn(env.onceVars, token)) return env.onceVars[token];
   if (env.targetInputs !== null && Object.hasOwn(env.targetInputs, token)) return env.targetInputs[token];
   if (Object.hasOwn(env.onceInputs, token)) return env.onceInputs[token];
+  if (token.startsWith("matched.")) {
+    return resolveMatchedDiceSum(token.slice("matched.".length), env);
+  }
   if (token.startsWith("selected.")) {
     const rest = token.slice("selected.".length);
     const dot = rest.indexOf(".");
@@ -487,7 +517,7 @@ function formatInterpolated(value: FormulaValue | undefined): string {
   return typeof value === "string" ? value : String(value);
 }
 
-/** 通知文案插值：${...} 表达式求值 → {actor}/{target} 名称替换。 */
+/** 通知文案插值：${...} 表达式与 {matched.<relPath>} 实时求值 → {actor}/{target} 名称替换。 */
 function renderNotice(
   template: string,
   env: StageEvalEnv,
@@ -509,7 +539,10 @@ function renderNotice(
       return formatInterpolated(resolveTokenValue(expr, env));
     }
   });
-  return renderActionNotice(withExpressions, actorName, env.renderTargetNames);
+  const withMatched = withExpressions.replace(/\{matched\.([^}\s]+)\}/g, (_match, relPath: string) =>
+    formatInterpolated(resolveMatchedDiceSum(relPath, env)),
+  );
+  return renderActionNotice(withMatched, actorName, env.renderTargetNames);
 }
 
 interface OpExecutionState {
@@ -753,6 +786,7 @@ function runStage(
 
 function makeBaseEnv(
   truth: TruthStores,
+  template: VarsTemplate,
   actor: string,
   action: CompiledAction,
   targetCid: string | null,
@@ -773,6 +807,7 @@ function makeBaseEnv(
   for (const [name, value] of selected) selectedElements.set(name, value.element);
   return {
     truth,
+    template,
     actor,
     action,
     targetCid,
@@ -844,6 +879,7 @@ function executePrepared(
       const firstTarget = targets[0] ?? null;
       const env = makeBaseEnv(
         truth,
+        template,
         actor,
         action,
         firstTarget,
@@ -871,6 +907,7 @@ function executePrepared(
       if (targetState.stopped) continue;
       const env = makeBaseEnv(
         truth,
+        template,
         actor,
         action,
         cid,
@@ -903,7 +940,26 @@ function executePrepared(
   changes.push(...reconcileDeadCharacters(truth));
   changes.push(...rederiveGroups(truth, rollDice));
 
-  const noticeText = renderActionNotice(action.notice, actorName, targetNames);
+  const noticeText =
+    action.notice.includes("{matched.") || action.notice.includes("${matched.")
+      ? renderNotice(
+          action.notice,
+          makeBaseEnv(
+            truth,
+            template,
+            actor,
+            action,
+            targets[0] ?? null,
+            selected,
+            onceVars,
+            null,
+            onceInputs,
+            null,
+            targetNames,
+          ),
+          actorName,
+        )
+      : renderActionNotice(action.notice, actorName, targetNames);
   const result: ActionExecutionResult = {
     changes,
     action: { actionId: action.id, actionName: action.name, targets, noticeText },

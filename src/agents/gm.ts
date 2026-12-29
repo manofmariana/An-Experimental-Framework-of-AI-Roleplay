@@ -58,7 +58,16 @@ export class GmActivation {
    *  eventTagScope = 事件 tags 名称校验上下文（现存角色 CID 集防手误校验，自由 TAG 名恒合法；
    *  等级范围由 schema 机检；不合法走解析失败重试通道）；
    *  units = 档内时间单位表（durations 零时长判定口径） */
-  async adjudicate(host: RenderHost, turn: number, expectedDurationCids: readonly string[], eventTagScope: TagWriteScope, signal: AbortSignal, display?: Display, units?: Partial<TimeUnitsConfig>): Promise<{ raw: string; pkg: AdjudicationPackage }> {
+  async adjudicate(
+    host: RenderHost,
+    turn: number,
+    expectedDurationCids: readonly string[],
+    eventTagScope: TagWriteScope,
+    signal: AbortSignal,
+    display?: Display,
+    units?: Partial<TimeUnitsConfig>,
+    validateTravels?: (pkg: AdjudicationPackage) => void,
+  ): Promise<{ raw: string; pkg: AdjudicationPackage }> {
     const messages = this.messagesFor(PROMPT_MATRIX.gm.adjudication, host);
     return runStructuredActivation<AdjudicationPackage>({
       port: this.llm, agentName: this.agentName, seq: turn, messages, signal,
@@ -67,6 +76,7 @@ export class GmActivation {
         const pkg = AdjudicationPackageSchema.parse(extractJson(text));
         validateAdjudicationRound(pkg, expectedDurationCids, units);
         for (const ev of pkg.events) validateTagListWrite(ev.tags, eventTagScope);
+        validateTravels?.(pkg);
         return pkg;
       },
       failureLabel: "GM 裁决包解析失败",

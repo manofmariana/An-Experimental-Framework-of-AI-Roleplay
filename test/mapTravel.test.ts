@@ -1,0 +1,1064 @@
+/**
+ * 地图扩展契约、移动寻路、动态规则、时钟插值与精确相遇检测单元测试（unit 层，严格零 IO）。
+ */
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { AbilitiesRegistry } from "../src/vars/abilities.js";
+import {
+  childMapOfLocation,
+  mapHierarchyChain,
+  parseMapsRegistry,
+  type MapDefinition,
+  type MapPoint,
+} from "../src/vars/maps.js";
+import {
+  checkGroupLocationPassable,
+  checkGroupRegionPassable,
+  checkGroupRoadPassable,
+  computeActorSpeed,
+  computeGroupSpeed,
+  evaluateEntityLevel,
+  evaluateEntityPassable,
+  evaluateEntitySpeedFactor,
+  findEarliestEncounter,
+  planMapTravel,
+  resolveEffectivePointAttributes,
+  sampleTravelAtClock,
+  type CharacterTravelState,
+  type EncounterEntityInput,
+  type MapEvalRoots,
+  type TravelerEvalContext,
+} from "../src/vars/mapTravel.js";
+
+function rect(x1: number, y1: number, x2: number, y2: number): MapPoint[] {
+  return [
+    { x: x1, y: y1 },
+    { x: x2, y: y1 },
+    { x: x2, y: y2 },
+    { x: x1, y: y2 },
+  ];
+}
+
+function makeTraveler(
+  cid: string,
+  opts?: {
+    actorTree?: Record<string, unknown>;
+    abilities?: readonly string[];
+    tags?: readonly string[];
+    omniscienceWeight?: number;
+  },
+): TravelerEvalContext {
+  return {
+    cid,
+    actorTree: opts?.actorTree ?? { cid },
+    abilities: opts?.abilities ?? [],
+    readerScope: {
+      tags: new Set(opts?.tags ?? []),
+      ...(opts?.omniscienceWeight !== undefined
+        ? { omniscienceWeight: opts.omniscienceWeight }
+        : {}),
+    },
+  };
+}
+
+function emptyRoots(world: Record<string, unknown> = {}, characters: Record<string, unknown> = {}): MapEvalRoots {
+  return { world, characters };
+}
+
+function makeMap(overrides: Partial<MapDefinition> & Pick<MapDefinition, "id" | "name">): MapDefinition {
+  return {
+    width: 1000,
+    height: 1000,
+    roads: [],
+    regions: [],
+    locations: [],
+    ...overrides,
+  };
+}
+
+function makeTravelState(
+  mapId: string,
+  startedAt: number,
+  plan: ReturnType<typeof planMapTravel>,
+  destination: CharacterTravelState["destination"],
+  companionCids: string[] = [],
+): CharacterTravelState {
+  if (!plan.ok) throw new Error(plan.reason);
+  assert.equal(plan.ok, true);
+  return {
+    mapId,
+    startedAt,
+    arriveAt: startedAt + plan.travelMinutes,
+    speed: plan.speed,
+    segments: plan.segments,
+    destination,
+    companionCids,
+    peacefulWakeCount: 0,
+  };
+}
+
+describe("maps.ts 扩展契约与跨字段校验", () => {
+  it("向后兼容旧 maps.json（缺省 roads/travel/kind/routingMode 等字段）", () => {
+    const parsed = parseMapsRegistry({
+      maps: [
+        {
+          id: "old",
+          name: "旧地图",
+          width: 200,
+          height: 200,
+          regions: [{ id: "r1", name: "平原", polygon: rect(0, 0, 100, 100), level: 1 }],
+          locations: [{ id: "l1", name: "村庄", x: 50, y: 50 }],
+        },
+      ],
+    });
+    assert.equal(parsed.maps.length, 1);
+    assert.deepEqual(parsed.maps[0]!.roads, []);
+    assert.equal(parsed.travel, undefined);
+  });
+
+  it("支持区域/道路/地点动态规则与 travel 配置解析", () => {
+    const abilities: AbilitiesRegistry = {
+      abilities: {
+        飞行: { id: "飞行" },
+        攀岩: { id: "攀岩" },
+      },
+      channels: {},
+    };
+    const parsed = parseMapsRegistry(
+      {
+        travel: {
+          speedExpr: "actor.stats.SPD.current",
+          baseSpeed: 2,
+          groupSpeedMode: "avg",
+          roadSnapMaxDistance: 30,
+          peacefulWake: { enabled: true, probability: 0.25, maxWakesPerTrip: 3 },
+        },
+        maps: [
+          {
+            id: "world",
+            name: "世界",
+            width: 1000,
+            height: 1000,
+            kind: "world",
+            routingMode: "road",
+            encounterDistance: 15,
+            regions: [
+              {
+                id: "r1",
+                name: "峡谷",
+                polygon: rect(0, 0, 500, 500),
+                level: 3,
+                levelRules: [{ when: "world.night == true", level: 7 }],
+                speedFactor: 0.5,
+                speedFactorRules: [{ when: "world.clear == true", speedFactor: 1.2 }],
+                passable: true,
+                passableWhen: "world.flooded != true",
+                requiredAbilities: ["攀岩"],
+              },
+            ],
+            roads: [
+              {
+                id: "rd1",
+                name: "栈道",
+                points: [
+                  { x: 0, y: 0 },
+                  { x: 100, y: 0 },
+                  { x: 200, y: 0 },
+                ],
+                bidirectional: false,
+                level: 2,
+                levelRules: [{ when: "world.war == true", level: 9 }],
+                speedFactor: 1.5,
+                segmentFactors: [1.5, 0.8],
+                speedFactorRules: [{ when: "world.snow == true", speedFactor: 0.4 }],
+                passableWhen: "world.bridgeOpen == true",
+                requiredAbilities: ["飞行"],
+                tags: [{ name: "密道情报", level: 5 }],
+              },
+            ],
+            locations: [
+              {
+                id: "city",
+                name: "主城",
+                x: 100,
+                y: 100,
+                level: 1,
+                levelRules: [{ when: "world.siege == true", level: 10 }],
+                speedFactor: 2,
+                speedFactorRules: [{ when: "world.curfew == true", speedFactor: 0.5 }],
+                passableWhen: "world.gateOpen == true",
+                requiredAbilities: ["飞行"],
+              },
+            ],
+          },
+        ],
+      },
+      abilities,
+    );
+    assert.equal(parsed.travel?.baseSpeed, 2);
+    assert.equal(parsed.travel?.groupSpeedMode, "avg");
+    assert.equal(parsed.travel?.peacefulWake?.maxWakesPerTrip, 3);
+    assert.equal(parsed.maps[0]!.roads[0]!.segmentFactors?.length, 2);
+  });
+
+  it("拒绝 segmentFactors 长度不匹配、重复道路 ID、非法/骰子表达式与未登记能力", () => {
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [
+            {
+              id: "m",
+              name: "M",
+              width: 100,
+              height: 100,
+              roads: [
+                {
+                  id: "r",
+                  name: "R",
+                  points: [
+                    { x: 0, y: 0 },
+                    { x: 10, y: 0 },
+                    { x: 20, y: 0 },
+                  ],
+                  segmentFactors: [1.2],
+                },
+              ],
+            },
+          ],
+        }),
+      /segmentFactors 长度/,
+    );
+
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [
+            {
+              id: "m",
+              name: "M",
+              width: 100,
+              height: 100,
+              roads: [
+                { id: "dup", name: "A", points: [{ x: 0, y: 0 }, { x: 1, y: 0 }] },
+                { id: "dup", name: "B", points: [{ x: 1, y: 0 }, { x: 2, y: 0 }] },
+              ],
+            },
+          ],
+        }),
+      /道路 ID 重复/,
+    );
+
+    // 语法错误表达式
+    assert.throws(() =>
+      parseMapsRegistry({
+        maps: [
+          {
+            id: "m",
+            name: "M",
+            width: 100,
+            height: 100,
+            regions: [
+              { id: "r", name: "R", polygon: rect(0, 0, 10, 10), level: 1, passableWhen: "world.x ==" },
+            ],
+          },
+        ],
+      }),
+    );
+
+    // 骰子表达式拒绝
+    assert.throws(() =>
+      parseMapsRegistry({
+        maps: [
+          {
+            id: "m",
+            name: "M",
+            width: 100,
+            height: 100,
+            regions: [
+              { id: "r", name: "R", polygon: rect(0, 0, 10, 10), level: 1, passableWhen: "1d20 > 10" },
+            ],
+          },
+        ],
+      }),
+    );
+
+    // travel.speedExpr 拒绝骰子
+    assert.throws(() =>
+      parseMapsRegistry({
+        travel: { speedExpr: "roll(1, 6)" },
+        maps: [],
+      }),
+    );
+
+    // 未登记能力校验（仅在能力注册表非空时触发）
+    const registry: AbilitiesRegistry = { abilities: { 步行: { id: "步行" } }, channels: {} };
+    assert.throws(
+      () =>
+        parseMapsRegistry(
+          {
+            maps: [
+              {
+                id: "m",
+                name: "M",
+                width: 100,
+                height: 100,
+                regions: [
+                  {
+                    id: "r",
+                    name: "R",
+                    polygon: rect(0, 0, 10, 10),
+                    level: 1,
+                    requiredAbilities: ["瞬移"],
+                  },
+                ],
+              },
+            ],
+          },
+          registry,
+        ),
+      /未登记的能力: 瞬移/,
+    );
+
+    // 空能力注册表跳过检查
+    assert.doesNotThrow(() =>
+      parseMapsRegistry(
+        {
+          maps: [
+            {
+              id: "m",
+              name: "M",
+              width: 100,
+              height: 100,
+              regions: [
+                {
+                  id: "r",
+                  name: "R",
+                  polygon: rect(0, 0, 10, 10),
+                  level: 1,
+                  requiredAbilities: ["任意能力"],
+                },
+              ],
+            },
+          ],
+        },
+        { abilities: {}, channels: {} },
+      ),
+    );
+  });
+
+  it("地图层级校验：成对出现、目标存在、防重复认领、防成环及层级查询 helper", () => {
+    const valid = parseMapsRegistry({
+      maps: [
+        {
+          id: "world",
+          name: "大陆",
+          width: 1000,
+          height: 1000,
+          kind: "world",
+          locations: [{ id: "port", name: "海港", x: 100, y: 100 }],
+        },
+        {
+          id: "sub-port",
+          name: "海港城区",
+          width: 500,
+          height: 500,
+          kind: "submap",
+          parentMapId: "world",
+          parentLocationId: "port",
+          locations: [{ id: "tavern", name: "酒馆", x: 20, y: 20 }],
+        },
+        {
+          id: "scene-tavern",
+          name: "酒馆一层",
+          width: 100,
+          height: 100,
+          kind: "scene",
+          parentMapId: "sub-port",
+          parentLocationId: "tavern",
+        },
+      ],
+    });
+    assert.deepEqual(
+      mapHierarchyChain(valid, "scene-tavern").map((m) => m.id),
+      ["world", "sub-port", "scene-tavern"],
+    );
+    assert.equal(childMapOfLocation(valid, "world", "port")?.id, "sub-port");
+    assert.equal(childMapOfLocation(valid, "world", "missing"), null);
+
+    // 缺少配对
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [{ id: "a", name: "A", width: 10, height: 10, parentMapId: "b" }],
+        }),
+      /同时设置或同时为空/,
+    );
+
+    // 重复认领同一 (parentMapId, parentLocationId)
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [
+            {
+              id: "p",
+              name: "P",
+              width: 100,
+              height: 100,
+              locations: [{ id: "l", name: "L", x: 1, y: 1 }],
+            },
+            { id: "c1", name: "C1", width: 50, height: 50, parentMapId: "p", parentLocationId: "l" },
+            { id: "c2", name: "C2", width: 50, height: 50, parentMapId: "p", parentLocationId: "l" },
+          ],
+        }),
+      /重复绑定/,
+    );
+
+    // 地图层级成环
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [
+            {
+              id: "a",
+              name: "A",
+              width: 10,
+              height: 10,
+              parentMapId: "b",
+              parentLocationId: "lb",
+              locations: [{ id: "la", name: "LA", x: 1, y: 1 }],
+            },
+            {
+              id: "b",
+              name: "B",
+              width: 10,
+              height: 10,
+              parentMapId: "a",
+              parentLocationId: "la",
+              locations: [{ id: "lb", name: "LB", x: 1, y: 1 }],
+            },
+          ],
+        }),
+      /循环引用/,
+    );
+  });
+});
+
+describe("动态规则与属性优先级解析", () => {
+  it("按规则顺序取首条命中并正确处理 truthiness（0 / \"\" / false / null 为假）", () => {
+    const roots = emptyRoots({ count: 0, text: "", flag: false, empty: null, active: true });
+    assert.equal(evaluateEntityLevel(1, [{ when: "world.count", level: 9 }, { when: "world.active", level: 5 }], roots), 5);
+    assert.equal(evaluateEntitySpeedFactor(1, [{ when: "world.text", speedFactor: 3 }, { when: "world.flag", speedFactor: 2 }], roots), 1);
+    assert.equal(evaluateEntityPassable(true, "world.empty", roots, []), false);
+    assert.equal(evaluateEntityPassable(false, undefined, roots, []), false);
+    assert.equal(evaluateEntityPassable(undefined, undefined, roots, []), true);
+  });
+
+  it("属性优先级：location / road > 小区域 > 大区域，并随 world.* 与 actor.* 动态切换", () => {
+    const map = makeMap({
+      id: "m",
+      name: "M",
+      regions: [
+        {
+          id: "outer",
+          name: "外域",
+          polygon: rect(0, 0, 100, 100),
+          level: 2,
+          speedFactor: 0.5,
+          levelRules: [{ when: "world.storm == true", level: 6 }],
+        },
+        {
+          id: "inner",
+          name: "内城",
+          parentId: "outer",
+          polygon: rect(20, 20, 80, 80),
+          level: 4,
+          speedFactor: 1.0,
+          speedFactorRules: [{ when: "actor.mounted == true", speedFactor: 2.0 }],
+        },
+      ],
+      roads: [
+        {
+          id: "rd",
+          name: "官道",
+          points: [
+            { x: 0, y: 50 },
+            { x: 50, y: 50 },
+            { x: 100, y: 50 },
+          ],
+          level: 1,
+          speedFactor: 1.5,
+          segmentFactors: [1.5, 2.5],
+          levelRules: [{ when: "world.ambush == true", level: 8 }],
+          speedFactorRules: [{ when: "world.mud == true", speedFactor: 0.4 }],
+        },
+      ],
+      locations: [
+        {
+          id: "loc",
+          name: "关隘",
+          x: 50,
+          y: 50,
+          level: 7,
+          speedFactor: 0.8,
+        },
+      ],
+    });
+
+    const normal = resolveEffectivePointAttributes(map, { x: 10, y: 10 }, emptyRoots({ storm: false }));
+    assert.equal(normal.level, 2);
+    assert.equal(normal.speedFactor, 0.5);
+    assert.deepEqual(normal.regionChain.map((r) => r.id), ["outer"]);
+
+    const innerNormal = resolveEffectivePointAttributes(map, { x: 50, y: 50 }, emptyRoots(), {
+      actorTree: { mounted: false },
+    });
+    assert.equal(innerNormal.level, 4);
+    assert.equal(innerNormal.speedFactor, 1.0); // 显式 1.0 覆盖外域 0.5
+    assert.deepEqual(innerNormal.regionChain.map((r) => r.id), ["inner", "outer"]);
+
+    const innerMounted = resolveEffectivePointAttributes(map, { x: 50, y: 50 }, emptyRoots(), {
+      actorTree: { mounted: true },
+    });
+    assert.equal(innerMounted.speedFactor, 2.0);
+
+    const onRoadSeg1 = resolveEffectivePointAttributes(map, { x: 50, y: 50 }, emptyRoots({ ambush: false, mud: false }), {
+      road: map.roads[0]!,
+      roadSegmentIndex: 1,
+    });
+    assert.equal(onRoadSeg1.level, 1);
+    assert.equal(onRoadSeg1.speedFactor, 2.5);
+
+    const onRoadDynamic = resolveEffectivePointAttributes(map, { x: 50, y: 50 }, emptyRoots({ ambush: true, mud: true }), {
+      road: map.roads[0]!,
+      roadSegmentIndex: 1,
+    });
+    assert.equal(onRoadDynamic.level, 8);
+    assert.equal(onRoadDynamic.speedFactor, 0.4);
+
+    const atLocation = resolveEffectivePointAttributes(map, { x: 50, y: 50 }, emptyRoots({ ambush: true }), {
+      road: map.roads[0]!,
+      location: map.locations[0]!,
+    });
+    assert.equal(atLocation.level, 7);
+    assert.equal(atLocation.speedFactor, 0.8);
+  });
+});
+
+describe("群体通行判定", () => {
+  it("区域要求全员拥有全部 requiredAbilities，且不做 TAG 通行校验", () => {
+    const region = {
+      id: "lava",
+      name: "熔岩带",
+      polygon: rect(0, 0, 100, 100),
+      level: 8,
+      requiredAbilities: ["飞行", "耐火"],
+      tags: [{ name: "隐秘", level: 15 }],
+    };
+    const a = makeTraveler("a", { abilities: ["飞行", "耐火"] });
+    const bMissing = makeTraveler("b", { abilities: ["飞行"] });
+    const bFull = makeTraveler("b", { abilities: ["飞行", "耐火"] });
+
+    assert.equal(checkGroupRegionPassable(region, [a, bMissing], emptyRoots()).ok, false);
+    assert.equal(checkGroupRegionPassable(region, [a, bFull], emptyRoots()).ok, true);
+  });
+
+  it("道路（密道）要求全员能力 AND 至少一人通过 TAG 过滤", () => {
+    const secretRoad = {
+      id: "secret",
+      name: "暗道",
+      points: [{ x: 0, y: 0 }, { x: 100, y: 0 }],
+      requiredAbilities: ["潜行"],
+      tags: [{ name: "密道图", level: 5 }],
+    };
+    const guide = makeTraveler("guide", { abilities: ["潜行"], tags: ["密道图"] });
+    const follower = makeTraveler("follower", { abilities: ["潜行"], tags: [] });
+    const clumsyGuide = makeTraveler("clumsy", { abilities: [], tags: ["密道图"] });
+
+    // 向导带队：全员有能力 + 至少一人有 TAG => 通过
+    assert.equal(checkGroupRoadPassable(secretRoad, [guide, follower], emptyRoots()).ok, true);
+    // 无人有 TAG => 拒绝
+    assert.equal(checkGroupRoadPassable(secretRoad, [follower], emptyRoots()).ok, false);
+    // 向导缺能力 => 拒绝
+    assert.equal(checkGroupRoadPassable(secretRoad, [clumsyGuide, follower], emptyRoots()).ok, false);
+
+    // 地点采用相同规则
+    const secretLoc = {
+      id: "vault",
+      name: "密室",
+      x: 50,
+      y: 50,
+      requiredAbilities: ["潜行"],
+      tags: [{ name: "密道图", level: 5 }],
+    };
+    assert.equal(checkGroupLocationPassable(secretLoc, [guide, follower], emptyRoots()).ok, true);
+    assert.equal(checkGroupLocationPassable(secretLoc, [follower], emptyRoots()).ok, false);
+  });
+});
+
+describe("移速计算", () => {
+  it("支持个体 speedExpr（含 actor.* 与裸属性路径）、baseSpeed 回退及群体 min/avg/max", () => {
+    const a = { stats: { SPD: { current: { value: 4 } } } };
+    const b = { stats: { SPD: { current: { value: 10 } } } };
+    const bad = { stats: { SPD: { current: { value: 0 } } } };
+
+    assert.equal(computeActorSpeed({ speedExpr: "actor.stats.SPD.current", baseSpeed: 2, groupSpeedMode: "min" }, emptyRoots(), a), 4);
+    assert.equal(computeActorSpeed({ speedExpr: "stats.SPD.current", baseSpeed: 2, groupSpeedMode: "min" }, emptyRoots(), b), 10);
+    assert.equal(computeActorSpeed({ speedExpr: "actor.stats.SPD.current", baseSpeed: 2, groupSpeedMode: "min" }, emptyRoots(), bad), 2);
+    assert.equal(computeActorSpeed(undefined, emptyRoots(), a), 1);
+
+    assert.equal(computeGroupSpeed({ speedExpr: "actor.stats.SPD.current", baseSpeed: 2, groupSpeedMode: "min" }, emptyRoots(), [a, b]), 4);
+    assert.equal(computeGroupSpeed({ speedExpr: "actor.stats.SPD.current", baseSpeed: 2, groupSpeedMode: "avg" }, emptyRoots(), [a, b]), 7);
+    assert.equal(computeGroupSpeed({ speedExpr: "actor.stats.SPD.current", baseSpeed: 2, groupSpeedMode: "max" }, emptyRoots(), [a, b]), 10);
+  });
+});
+
+describe("straight 模式寻路", () => {
+  it("跨多区域精确切分多边形边界并按不同 speedFactor 计费", () => {
+    const map = makeMap({
+      id: "m",
+      name: "M",
+      routingMode: "straight",
+      regions: [
+        { id: "grass", name: "草原", polygon: rect(0, 0, 50, 50), level: 1, speedFactor: 1 },
+        { id: "swamp", name: "沼泽", polygon: rect(50, 0, 100, 50), level: 4, speedFactor: 0.5 },
+      ],
+    });
+    const res = planMapTravel({
+      map,
+      from: { x: 0, y: 25 },
+      to: { x: 100, y: 25 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(res.ok, true);
+    if (!res.ok) return;
+    assert.equal(res.segments.length, 2);
+    assert.equal(res.segments[0]!.regionId, "grass");
+    assert.equal(res.segments[0]!.length, 50);
+    assert.equal(res.segments[0]!.speedFactor, 1);
+    assert.equal(res.segments[1]!.regionId, "swamp");
+    assert.equal(res.segments[1]!.length, 50);
+    assert.equal(res.segments[1]!.speedFactor, 0.5);
+    // 50/(10*1) + 50/(10*0.5) = 5 + 10 = 15
+    assert.equal(res.travelMinutes, 15);
+    assert.deepEqual(res.passedRegionIds, ["grass", "swamp"]);
+  });
+
+  it("被不可通行内湖阻挡；当 world 变量翻转 passableWhen 后放行", () => {
+    const map = makeMap({
+      id: "m",
+      name: "M",
+      regions: [
+        { id: "land", name: "大陆", polygon: rect(0, 0, 100, 100), level: 1 },
+        {
+          id: "lake",
+          name: "冰湖",
+          parentId: "land",
+          polygon: rect(40, 20, 60, 80),
+          level: 2,
+          passableWhen: "world.frozen == true",
+        },
+      ],
+    });
+    const blocked = planMapTravel({
+      map,
+      from: { x: 10, y: 50 },
+      to: { x: 90, y: 50 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots({ frozen: false }),
+    });
+    assert.equal(blocked.ok, false);
+    if (!blocked.ok) {
+      assert.equal(blocked.blockedBy?.kind, "region");
+      assert.equal(blocked.blockedBy?.id, "lake");
+    }
+
+    const open = planMapTravel({
+      map,
+      from: { x: 10, y: 50 },
+      to: { x: 90, y: 50 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots({ frozen: true }),
+    });
+    assert.equal(open.ok, true);
+  });
+
+  it("零距离移动检查目的地通行且返回 0 分钟", () => {
+    const map = makeMap({
+      id: "m",
+      name: "M",
+      regions: [{ id: "r", name: "城内", polygon: rect(0, 0, 100, 100), level: 1 }],
+    });
+    const ok = planMapTravel({
+      map,
+      from: { x: 10, y: 10 },
+      to: { x: 10, y: 10 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(ok.ok, true);
+    if (ok.ok) {
+      assert.equal(ok.travelMinutes, 0);
+      assert.equal(ok.segments.length, 0);
+    }
+  });
+});
+
+describe("road 模式寻路（Dijkstra）", () => {
+  it("优先选择更快的官道而非更短的泥路", () => {
+    const map = makeMap({
+      id: "m",
+      name: "M",
+      routingMode: "road",
+      roads: [
+        {
+          id: "mud",
+          name: "泥路",
+          points: [{ x: 0, y: 0 }, { x: 100, y: 0 }],
+          speedFactor: 0.5, // cost = 200
+        },
+        {
+          id: "highway",
+          name: "官道",
+          points: [
+            { x: 0, y: 0 },
+            { x: 0, y: 40 },
+            { x: 100, y: 40 },
+            { x: 100, y: 0 },
+          ],
+          speedFactor: 2.0, // len = 180, cost = 90
+        },
+      ],
+    });
+    const res = planMapTravel({
+      map,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(res.ok, true);
+    if (!res.ok) return;
+    assert.deepEqual(res.usedRoadIds, ["highway"]);
+    assert.equal(res.totalDistance, 180);
+    assert.equal(res.travelMinutes, 9);
+  });
+
+  it("遵守 bidirectional: false 单行道方向限制", () => {
+    const map = makeMap({
+      id: "m",
+      name: "M",
+      routingMode: "road",
+      roads: [
+        {
+          id: "oneway",
+          name: "单行索道",
+          points: [{ x: 0, y: 0 }, { x: 100, y: 0 }],
+          bidirectional: false,
+        },
+      ],
+    });
+    const forward = planMapTravel({
+      map,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(forward.ok, true);
+
+    const reverse = planMapTravel({
+      map,
+      from: { x: 100, y: 0 },
+      to: { x: 0, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(reverse.ok, false);
+  });
+
+  it("自动切分交叉路口（X 路口 / T 路口）并允许换路", () => {
+    const map = makeMap({
+      id: "m",
+      name: "M",
+      routingMode: "road",
+      roads: [
+        // 水平主路 y=50
+        { id: "ew", name: "东西路", points: [{ x: 0, y: 50 }, { x: 100, y: 50 }] },
+        // 垂直支路 x=50 与水平主路形成 X 交叉
+        { id: "ns", name: "南北路", points: [{ x: 50, y: 0 }, { x: 50, y: 100 }] },
+        // T 路口支路从 (50, 100) 连向 (100, 100)
+        { id: "spur", name: "南支路", points: [{ x: 50, y: 100 }, { x: 100, y: 100 }] },
+      ],
+    });
+    const res = planMapTravel({
+      map,
+      from: { x: 0, y: 50 },
+      to: { x: 100, y: 100 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(res.ok, true);
+    if (!res.ok) return;
+    assert.deepEqual(res.usedRoadIds, ["ew", "ns", "spur"]);
+    assert.equal(res.totalDistance, 150);
+  });
+
+  it("道路可横穿不可通行沼泽区域，密道在有向导 TAG 时启用、无向导时绕行", () => {
+    const map = makeMap({
+      id: "m",
+      name: "M",
+      routingMode: "road",
+      regions: [
+        {
+          id: "swamp",
+          name: "毒沼",
+          polygon: rect(20, -20, 80, 20),
+          level: 6,
+          passable: false,
+        },
+      ],
+      roads: [
+        // 长绕路（普通路，穿过不可通行沼泽但道路本身可通行）
+        {
+          id: "bridge",
+          name: "栈桥绕路",
+          points: [
+            { x: 0, y: 0 },
+            { x: 50, y: 0 },
+            { x: 100, y: 0 },
+          ],
+          speedFactor: 1,
+        },
+        // 秘密捷径（更高移速系数，需要 TAG）
+        {
+          id: "secret",
+          name: "密道",
+          points: [{ x: 0, y: 0 }, { x: 100, y: 0 }],
+          speedFactor: 2.5,
+          tags: [{ name: "密道知识", level: 5 }],
+        },
+      ],
+    });
+
+    const withGuide = planMapTravel({
+      map,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [
+        makeTraveler("guide", { tags: ["密道知识"] }),
+        makeTraveler("rookie", { tags: [] }),
+      ],
+      roots: emptyRoots(),
+    });
+    assert.equal(withGuide.ok, true);
+    if (withGuide.ok) assert.deepEqual(withGuide.usedRoadIds, ["secret"]);
+
+    const withoutGuide = planMapTravel({
+      map,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("rookie", { tags: [] })],
+      roots: emptyRoots(),
+    });
+    assert.equal(withoutGuide.ok, true);
+    if (withoutGuide.ok) assert.deepEqual(withoutGuide.usedRoadIds, ["bridge"]);
+  });
+
+  it("吸附距离超出 roadSnapMaxDistance 返回 snap 阻塞，连接段穿过禁行区亦被拦截", () => {
+    const map = makeMap({
+      id: "m",
+      name: "M",
+      routingMode: "road",
+      regions: [
+        { id: "cliff", name: "绝壁", polygon: rect(0, 10, 100, 30), level: 5, passable: false },
+      ],
+      roads: [{ id: "main", name: "主路", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }] }],
+    });
+
+    const tooFar = planMapTravel({
+      map,
+      from: { x: 50, y: 50 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 1, groupSpeedMode: "min", roadSnapMaxDistance: 20 },
+    });
+    assert.equal(tooFar.ok, false);
+    if (!tooFar.ok) assert.equal(tooFar.blockedBy?.kind, "snap");
+
+    const blockedConnector = planMapTravel({
+      map,
+      from: { x: 50, y: 50 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 1, groupSpeedMode: "min", roadSnapMaxDistance: 100 },
+    });
+    assert.equal(blockedConnector.ok, false);
+    if (!blockedConnector.ok) {
+      assert.equal(blockedConnector.blockedBy?.kind, "region");
+      assert.equal(blockedConnector.blockedBy?.id, "cliff");
+    }
+  });
+});
+
+describe("时钟插值 sampleTravelAtClock", () => {
+  it("多路段旅途中平滑插值并实时更新 regionId / level，到达时返回 arrived: true", () => {
+    const map = makeMap({
+      id: "m",
+      name: "M",
+      regions: [
+        { id: "safe", name: "安全区", polygon: rect(0, 0, 50, 50), level: 1, speedFactor: 1 },
+        { id: "danger", name: "危险区", polygon: rect(50, 0, 100, 50), level: 5, speedFactor: 1 },
+      ],
+    });
+    const plan = planMapTravel({
+      map,
+      from: { x: 0, y: 25 },
+      to: { x: 100, y: 25 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    const travel = makeTravelState("m", 100, plan, {
+      x: 100,
+      y: 25,
+      locationId: null,
+      locationName: "终点",
+    });
+
+    const p1 = sampleTravelAtClock(travel, 102.5, map, emptyRoots());
+    assert.equal(p1.arrived, false);
+    assert.ok(Math.abs(p1.x - 25) < 1e-6);
+    assert.equal(p1.regionId, "safe");
+    assert.equal(p1.level, 1);
+
+    const p2 = sampleTravelAtClock(travel, 107.5, map, emptyRoots());
+    assert.equal(p2.arrived, false);
+    assert.ok(Math.abs(p2.x - 75) < 1e-6);
+    assert.equal(p2.regionId, "danger");
+    assert.equal(p2.level, 5);
+
+    const done = sampleTravelAtClock(travel, 110, map, emptyRoots());
+    assert.equal(done.arrived, true);
+    assert.equal(done.x, 100);
+    assert.equal(done.y, 25);
+    assert.equal(done.progress, 1);
+  });
+});
+
+describe("精确接近相遇检测 findEarliestEncounter", () => {
+  it("两支相向行进的队伍在中途精确相遇（即使起终点相距很远）", () => {
+    const map = makeMap({ id: "world", name: "世界" });
+    const planA = planMapTravel({
+      map,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("a")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    const planB = planMapTravel({
+      map,
+      from: { x: 100, y: 0 },
+      to: { x: 0, y: 0 },
+      travelers: [makeTraveler("b")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    const entities: EncounterEntityInput[] = [
+      {
+        key: "teamA",
+        mapId: "world",
+        locationName: "出发点A",
+        staticPos: { x: 0, y: 0 },
+        travel: makeTravelState("world", 0, planA, { x: 100, y: 0, locationId: null, locationName: "B" }),
+      },
+      {
+        key: "teamB",
+        mapId: "world",
+        locationName: "出发点B",
+        staticPos: { x: 100, y: 0 },
+        travel: makeTravelState("world", 0, planB, { x: 0, y: 0, locationId: null, locationName: "A" }),
+      },
+    ];
+    const hit = findEarliestEncounter(entities, 0, 10, new Map([["world", 10]]));
+    assert.ok(hit !== null);
+    assert.equal(hit.mapId, "world");
+    assert.equal(hit.keyA, "teamA");
+    assert.equal(hit.keyB, "teamB");
+    // |20t - 100| = 10 => t = 4.5
+    assert.ok(Math.abs(hit.exactTime - 4.5) < 1e-6);
+    assert.equal(hit.time, 5);
+    assert.ok(Math.abs(hit.distance - 10) < 1e-6);
+  });
+
+  it("行进队伍接近静止队伍在精确时刻触发相遇", () => {
+    const map = makeMap({ id: "world", name: "世界" });
+    const plan = planMapTravel({
+      map,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("a")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    const hit = findEarliestEncounter(
+      [
+        {
+          key: "mover",
+          mapId: "world",
+          locationName: "荒野",
+          staticPos: { x: 0, y: 0 },
+          travel: makeTravelState("world", 10, plan, { x: 100, y: 0, locationId: null, locationName: "营地" }),
+        },
+        {
+          key: "camper",
+          mapId: "world",
+          locationName: "路边",
+          staticPos: { x: 50, y: 0 },
+          travel: null,
+        },
+      ],
+      10,
+      20,
+      new Map([["world", 10]]),
+    );
+    assert.ok(hit !== null);
+    // 10 分钟起点，速度 10，距离 40 时到达 x=40 => t = 14
+    assert.ok(Math.abs(hit.exactTime - 14) < 1e-6);
+    assert.equal(hit.time, 14);
+  });
+
+  it("不同地图（submap vs world）永不相遇；同坐标异室内名静止实体不误合并", () => {
+    const entities: EncounterEntityInput[] = [
+      { key: "worldOne", mapId: "world", locationName: "酒馆", staticPos: { x: 10, y: 10 }, travel: null },
+      { key: "subOne", mapId: "submap", locationName: "酒馆", staticPos: { x: 10, y: 10 }, travel: null },
+      { key: "roomA", mapId: "world", locationName: "酒馆一楼", staticPos: { x: 50, y: 50 }, travel: null },
+      { key: "roomB", mapId: "world", locationName: "酒馆二楼", staticPos: { x: 50, y: 50 }, travel: null },
+    ];
+    const dists = new Map([
+      ["world", 20],
+      ["submap", 20],
+    ]);
+    assert.equal(findEarliestEncounter(entities, 0, 10, dists), null);
+
+    // 若同坐标且同 locationName，则会判定相遇
+    const sameRoom = findEarliestEncounter(
+      [
+        { key: "r1", mapId: "world", locationName: "酒馆一楼", staticPos: { x: 50, y: 50 }, travel: null },
+        { key: "r2", mapId: "world", locationName: "酒馆一楼", staticPos: { x: 50, y: 50 }, travel: null },
+      ],
+      5,
+      10,
+      dists,
+    );
+    assert.ok(sameRoom !== null);
+    assert.equal(sameRoom.exactTime, 5);
+    assert.equal(sameRoom.time, 5);
+  });
+});

@@ -22,6 +22,7 @@ import { parseSys } from "../truth/sysStore.js";
 import { applyVarDeltas, varWriteDepsOf } from "../truth/varWrite.js";
 import { spanToMinutes, type AdjudicationPackage, type Event } from "../types.js";
 import { executeGmActionCall } from "./actionEffects.js";
+import { applyGmTravels } from "./mapTravelEffects.js";
 import { cleanupChannels, playableCharacters, reconcileDeadCharacters, rederiveGroups, setAppearance } from "./scheduleEffects.js";
 import { settleTurnStatuses } from "./statusEffects.js";
 import { evaluateTriggers, type UiEventItem } from "./triggerEffects.js";
@@ -44,6 +45,8 @@ export interface GmStepEffects {
   committed: Event[];
   /** 本轮提交产生的触发器前端事件（随提交挂到 Transition.changed.uiEvents）。 */
   uiEvents?: UiEventItem[];
+  /** 经 travels 覆盖 timer 后的实际分钟偏移（仅在 travels 覆盖了任意成员时存在）。 */
+  effectiveDurations?: { cid: string; minutes: number }[];
 }
 
 export function planGmAdjudication(draft: TruthStores, ctx: GmAdjudicationContext): GmStepEffects {
@@ -76,6 +79,34 @@ export function planGmAdjudication(draft: TruthStores, ctx: GmAdjudicationContex
         timer: draft.world.clock + spanToMinutes(t.span, parsedSys.template.timeUnits),
       }),
     );
+  }
+  // 旅途状态清算与执行：未在本次 travels 中继续移动的本轮角色清空残留 travel；
+  // 再应用 pkg.travels（覆盖到达 timer 与移动途中位置），随后由 rederiveGroups 重派生分组。
+  const travelCidSet = new Set<string>();
+  for (const item of pkg.travels ?? []) {
+    for (const cid of item.cids) travelCidSet.add(cid);
+  }
+  const clearedCandidates = new Set([...roundCids, ...pkg.durations.map((d) => d.cid)]);
+  for (const cid of clearedCandidates) {
+    if (!(cid in known) || travelCidSet.has(cid)) continue;
+    if (draft.characters.get(cid).travel !== null) {
+      changes.push(...draft.characters.setVars(cid, { travel: null }));
+    }
+  }
+  let effectiveDurations: { cid: string; minutes: number }[] | undefined;
+  if (pkg.travels !== undefined && pkg.travels.length > 0) {
+    const travelRes = applyGmTravels(draft, parsedSys, pkg.travels, ctx.rollDice);
+    changes.push(...travelRes.changes);
+    if (travelRes.overriddenTimers.size > 0) {
+      effectiveDurations = pkg.durations.map((d) => {
+        const overridden = travelRes.overriddenTimers.get(d.cid);
+        const minutes =
+          overridden !== undefined
+            ? Math.max(0, overridden - draft.world.clock)
+            : spanToMinutes(d.span, parsedSys.template.timeUnits);
+        return { cid: d.cid, minutes };
+      });
+    }
   }
   // 地点经普通 deltas 写入（characters.{cid}.location 整体替换），分组由程序派生
   // 任何 GM 激活后：周期计数 X 清零 + 立即触发标记复位
@@ -164,5 +195,10 @@ export function planGmAdjudication(draft: TruthStores, ctx: GmAdjudicationContex
   // 通用触发器：在 GM 裁决全部效应落定后求值（边沿检测 + while_true 生命周期 + 级联收敛）
   const triggered = evaluateTriggers(draft, { rollDice: ctx.rollDice });
   changes.push(...triggered.changes);
-  return { changes, committed, ...(triggered.uiEvents.length === 0 ? {} : { uiEvents: triggered.uiEvents }) };
+  return {
+    changes,
+    committed,
+    ...(triggered.uiEvents.length === 0 ? {} : { uiEvents: triggered.uiEvents }),
+    ...(effectiveDurations !== undefined ? { effectiveDurations } : {}),
+  };
 }

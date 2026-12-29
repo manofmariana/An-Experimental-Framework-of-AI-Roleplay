@@ -8,6 +8,38 @@ export interface MapTagMount {
   level: number;
 }
 
+export interface MapLevelRule {
+  when: string;
+  level: number;
+}
+
+export interface MapSpeedFactorRule {
+  when: string;
+  speedFactor: number;
+}
+
+export interface MapPeacefulWakeConfig {
+  enabled: boolean;
+  probability: number;
+  maxWakesPerTrip: number;
+}
+
+export interface MapTravelConfigDraft {
+  speedExpr: string;
+  baseSpeed: number;
+  groupSpeedMode: "min" | "avg" | "max";
+  roadSnapMaxDistance: number | null;
+  peacefulWake: MapPeacefulWakeConfig;
+}
+
+export interface MapTravelConfigPayload {
+  speedExpr?: string;
+  baseSpeed: number;
+  groupSpeedMode: "min" | "avg" | "max";
+  roadSnapMaxDistance?: number | null;
+  peacefulWake?: MapPeacefulWakeConfig;
+}
+
 export interface MapBindings {
   mapIdPath: string;
   xPath: string;
@@ -22,6 +54,29 @@ export interface MapRegionDraft {
   parentId: string | null;
   polygon: MapPoint[];
   level: number;
+  levelRules: MapLevelRule[];
+  passable?: boolean | undefined;
+  passableWhen: string;
+  requiredAbilities: string[];
+  speedFactor?: number | undefined;
+  speedFactorRules: MapSpeedFactorRule[];
+  description: string;
+  tags: MapTagMount[];
+}
+
+export interface MapRoadDraft {
+  id: string;
+  name: string;
+  points: MapPoint[];
+  bidirectional: boolean;
+  level?: number | undefined;
+  levelRules: MapLevelRule[];
+  speedFactor?: number | undefined;
+  segmentFactors?: number[] | undefined;
+  speedFactorRules: MapSpeedFactorRule[];
+  passable?: boolean | undefined;
+  passableWhen: string;
+  requiredAbilities: string[];
   description: string;
   tags: MapTagMount[];
 }
@@ -33,6 +88,12 @@ export interface MapLocationDraft {
   y: number;
   regionId: string | null;
   level?: number | undefined;
+  levelRules: MapLevelRule[];
+  passable?: boolean | undefined;
+  passableWhen: string;
+  requiredAbilities: string[];
+  speedFactor?: number | undefined;
+  speedFactorRules: MapSpeedFactorRule[];
   description: string;
   tags: MapTagMount[];
 }
@@ -43,24 +104,58 @@ export interface MapDefinitionDraft {
   width: number;
   height: number;
   background: string | null;
+  kind?: "world" | "submap" | "scene" | undefined;
+  parentMapId: string | null;
+  parentLocationId: string | null;
+  routingMode: "straight" | "road";
+  encounterDistance: number | null;
+  roads: MapRoadDraft[];
   regions: MapRegionDraft[];
   locations: MapLocationDraft[];
 }
 
 export interface MapsRegistryPayload {
   bindings: MapBindings;
+  travel?: MapTravelConfigPayload;
   maps: Array<{
     id: string;
     name: string;
     width: number;
     height: number;
     background?: string;
+    kind?: "world" | "submap" | "scene";
+    parentMapId?: string | null;
+    parentLocationId?: string | null;
+    routingMode?: "straight" | "road";
+    encounterDistance?: number | null;
+    roads?: Array<{
+      id: string;
+      name: string;
+      points: MapPoint[];
+      bidirectional?: boolean;
+      level?: number;
+      levelRules?: MapLevelRule[];
+      speedFactor?: number;
+      segmentFactors?: number[];
+      speedFactorRules?: MapSpeedFactorRule[];
+      passable?: boolean;
+      passableWhen?: string;
+      requiredAbilities?: string[];
+      description?: string;
+      tags?: MapTagMount[];
+    }>;
     regions: Array<{
       id: string;
       name: string;
       parentId?: string;
       polygon: MapPoint[];
       level: number;
+      levelRules?: MapLevelRule[];
+      passable?: boolean;
+      passableWhen?: string;
+      requiredAbilities?: string[];
+      speedFactor?: number;
+      speedFactorRules?: MapSpeedFactorRule[];
       description?: string;
       tags?: MapTagMount[];
     }>;
@@ -71,6 +166,12 @@ export interface MapsRegistryPayload {
       y: number;
       regionId?: string;
       level?: number;
+      levelRules?: MapLevelRule[];
+      passable?: boolean;
+      passableWhen?: string;
+      requiredAbilities?: string[];
+      speedFactor?: number;
+      speedFactorRules?: MapSpeedFactorRule[];
       description?: string;
       tags?: MapTagMount[];
     }>;
@@ -78,7 +179,7 @@ export interface MapsRegistryPayload {
 }
 
 export interface SelectedEntity {
-  kind: "region" | "location";
+  kind: "region" | "location" | "road";
   id: string;
 }
 
@@ -91,22 +192,28 @@ export interface RegionLevelPreview {
 }
 
 export const DEFAULT_MAP_BINDINGS: Readonly<MapBindings>;
+export const DEFAULT_TRAVEL_CONFIG: Readonly<MapTravelConfigDraft>;
 
 export function isSafeMapAssetFilename(filename: string): boolean;
 export function makeRectPolygon(x: number, y: number, w: number, h: number): MapPoint[];
 export function polygonToSvgPoints(polygon: readonly MapPoint[]): string;
+export function polylineToSvgPoints(points: readonly MapPoint[]): string;
+export function polylineMidpoint(points: readonly MapPoint[]): MapPoint;
 export function polygonArea(polygon: readonly MapPoint[]): number;
 export function polygonCentroid(polygon: readonly MapPoint[]): MapPoint;
 export function isPointInPolygon(point: MapPoint, polygon: readonly MapPoint[]): boolean;
 export function regionChain(map: { regions: MapRegionDraft[] } | null | undefined, regionId: string | null | undefined): MapRegionDraft[];
 export function regionDepth(map: { regions: MapRegionDraft[] } | null | undefined, regionId: string | null | undefined): number;
 export function getDescendantRegionIds(map: { regions: MapRegionDraft[] } | null | undefined, regionId: string | null | undefined): Set<string>;
+export function getDescendantMapIds(maps: readonly Pick<MapDefinitionDraft, "id" | "parentMapId">[] | null | undefined, mapId: string | null | undefined): Set<string>;
 export function findContainingRegions(map: { regions: MapRegionDraft[] } | null | undefined, point: MapPoint): MapRegionDraft[];
 export function computeClientRegionLevelPreview(map: { regions: MapRegionDraft[] } | null | undefined, loc: Partial<MapLocationDraft> | null | undefined): RegionLevelPreview;
 
 export interface MapsModel {
   getBindings(): MapBindings;
   setBindings(patch: Partial<MapBindings>): void;
+  getTravelConfig(): MapTravelConfigDraft;
+  updateTravelConfig(patch: Partial<Omit<MapTravelConfigDraft, "peacefulWake">> & { peacefulWake?: Partial<MapPeacefulWakeConfig> }): void;
   getMaps(): MapDefinitionDraft[];
   getMap(mapId: string): MapDefinitionDraft | null;
   getSelectedMapId(): string | null;
@@ -114,21 +221,53 @@ export interface MapsModel {
   selectMap(mapId: string | null): void;
   getSelectedEntity(): SelectedEntity | null;
   selectEntity(entity: SelectedEntity | null): void;
+  selectRoad(roadId: string | null): void;
+  getSelectedRoad(): MapRoadDraft | null;
   isDirty(): boolean;
   markSaved(): void;
   load(registry: Partial<MapsRegistryPayload> | null | undefined): void;
   reset(): void;
-  addMap(input?: { id?: string; name?: string; width?: number; height?: number; background?: string | null }): MapDefinitionDraft;
-  updateMap(mapId: string, patch: Partial<{ id: string; name: string; width: number; height: number; background: string | null }>): boolean;
+  addMap(input?: Partial<{
+    id: string;
+    name: string;
+    width: number;
+    height: number;
+    background: string | null;
+    kind: "world" | "submap" | "scene";
+    parentMapId: string | null;
+    parentLocationId: string | null;
+    routingMode: "straight" | "road";
+    encounterDistance: number | null;
+  }>): MapDefinitionDraft;
+  updateMap(mapId: string, patch: Partial<{
+    id: string;
+    name: string;
+    width: number;
+    height: number;
+    background: string | null;
+    kind: "world" | "submap" | "scene" | "" | undefined;
+    parentMapId: string | null;
+    parentLocationId: string | null;
+    routingMode: "straight" | "road";
+    encounterDistance: number | null;
+  }>): boolean;
   deleteMap(mapId: string): boolean;
   addRegion(mapId: string, input?: Partial<MapRegionDraft>): MapRegionDraft | null;
   updateRegion(mapId: string, regionId: string, patch: Partial<MapRegionDraft>): boolean;
   deleteRegion(mapId: string, regionId: string): boolean;
+  addRoad(init?: Partial<MapRoadDraft>): MapRoadDraft | null;
+  addRoad(mapId: string, init?: Partial<MapRoadDraft>): MapRoadDraft | null;
+  updateRoad(roadId: string, patch: Partial<MapRoadDraft>): boolean;
+  updateRoad(mapId: string, roadId: string, patch: Partial<MapRoadDraft>): boolean;
+  moveRoadVertex(mapId: string, roadId: string, index: number, x: number, y: number): boolean;
+  deleteRoad(roadId: string): boolean;
+  deleteRoad(mapId: string, roadId: string): boolean;
   addLocation(mapId: string, input?: Partial<MapLocationDraft>): MapLocationDraft | null;
   updateLocation(mapId: string, locId: string, patch: Partial<MapLocationDraft>): boolean;
   moveLocation(mapId: string, locId: string, x: number, y: number): boolean;
   deleteLocation(mapId: string, locId: string): boolean;
   validate(): { ok: boolean; errors: string[] };
+  serialize(): MapsRegistryPayload;
   toPayload(): MapsRegistryPayload;
 }
 

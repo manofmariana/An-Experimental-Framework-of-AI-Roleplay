@@ -180,6 +180,11 @@ function formulaLabel(formula) {
   if (formula.kind === "get_buffs") {
     return `ƒ get_buffs(${formula.base}${formula.target === null || formula.target === undefined ? "" : `, ${formula.target}`})`;
   }
+  if (formula.kind === "dice_sum") {
+    const paths = Array.isArray(formula.paths) ? formula.paths.join(", ") : "";
+    const filter = formula.filterField ? `, ${formula.filterField}=${formula.filterValue ?? "*"}` : "";
+    return `ƒ dice_sum(${paths}${filter})`;
+  }
   const parts = [];
   if (formula.hasAttach === true) parts.push(`union_attach(${formula.paths.join(", ")})`);
   if (formula.sys?.cid === true) parts.push("get_cid()");

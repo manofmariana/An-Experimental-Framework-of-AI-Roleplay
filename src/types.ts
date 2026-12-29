@@ -560,6 +560,22 @@ export const GenerateOpRequestSchema = z
 export type GenerateOpRequest = z.infer<typeof GenerateOpRequestSchema>;
 
 /**
+ * 裁决包内的地图移动指令：按坐标地图寻路并设置角色 travel 状态与到达 timer。
+ */
+export const AdjudicationTravelSchema = z
+  .object({
+    cids: z.array(z.string().min(1)).min(1),
+    target_map_id: z.string().min(1).optional(),
+    target_location_id: z.string().min(1).optional(),
+    target_location_name: z.string().min(1).optional(),
+    target_x: z.number().finite().optional(),
+    target_y: z.number().finite().optional(),
+    extra_minutes: z.number().nonnegative().finite().optional(),
+  })
+  .strict();
+export type AdjudicationTravel = z.infer<typeof AdjudicationTravelSchema>;
+
+/**
  * 裁决包：先写事件、后定 durations（地点经普通 deltas 写，不再有专用字段）。
  */
 export const AdjudicationPackageSchema = z.object({
@@ -575,6 +591,8 @@ export const AdjudicationPackageSchema = z.object({
   char_ops: z.array(CharOpRequestSchema).optional(),
   /** 通用结构化实例生成请求列表（在 char_ops 之后经 skill.generate 与确定性落盘执行） */
   generate_ops: z.array(GenerateOpRequestSchema).optional(),
+  /** 坐标地图移动指令列表（覆盖目标成员到达 timer 与移动途中位置） */
+  travels: z.array(AdjudicationTravelSchema).optional(),
   /** 各角色时长（相对偏移；程序 到期时刻 = 世界时钟 + spanToMinutes(span)；须覆盖本轮全部行动者） */
   durations: z.array(z.object({ cid: z.string(), span: SpanSchema })),
 });

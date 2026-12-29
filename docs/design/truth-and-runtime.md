@@ -40,7 +40,7 @@
     - `initiative{value, group}`（自由，两末端可 `null`）；
     - `relations{cid, name?, impression?}[]`（自由）、`long_term_memory`（自由）；
     - `tools`（自由；结构化数组，元素 = `{name, methods, list}`——`name` 工具名全数组唯一、`methods` = A/V 子集且非空无重复、`list` = 可达 CID 集合）；
-    - `acted` / `action_used` / `group` / `channel` / `channel_role` / `channel_methods` / `timer` / `appearance` / `unit_tier` / `unit_count` / `swarm_multiplier`（仅程序；`channel`/`timer` 可 `null`，`channel_role` = `principal`/`guest`/`null`，`channel_methods` = A/V 子集）；
+    - `acted` / `action_used` / `group` / `channel` / `channel_role` / `channel_methods` / `timer` / `appearance` / `travel` / `unit_tier` / `unit_count` / `swarm_multiplier`（仅程序；`channel`/`timer`/`travel` 可 `null`，`travel` 为在途旅途 JSON 字符串，`channel_role` = `principal`/`guest`/`null`，`channel_methods` = A/V 子集）；
     - `attachtags` / `tags`（作者模板保留名；`tags` = `union` 从动池）。
   - **受控图片资产**：世界包 `maps/`（10 MB）、`avatars/`（2 MB）、`icons/`（512 KB），统一经 `src/shared/imageAsset.ts` 文件名与 PNG/JPEG/WebP 魔数双校验；其中 `avatars/` 与 `icons/` 在新会话启动时旁路拷入存档 run 根 `save/{runId}/{avatars,icons}/`，由 `GET /api/session/assets/:bucket/:filename` 优先读存档副本、缺失时按 `meta.json.world_set` 回退世界包。
   - **作者变量子树与可见性**：作者变量子树（`stats`/`exp`/`skills`/`actions`/`items`/…）与框架字段同根；私有动作 `actions` 与技能 `skills`（元素 = `{name, describe, effects, attachtags, category?}`，`category` 为世界包预置分类、可选，需在变量模板的 skill 元素类型中声明为 `string` 末端；角色内 `name` 唯一）随角色树落账与回溯。角色只注入自己的面板（含基础/上限/当前），GM 注入全体面板（只含上限/当前，不写基础值）。
@@ -73,7 +73,7 @@
 - **可见性与候选筛选**：
   - 公共元素 `id` 末端 TAG 与 `active_when` 是可见性闸（按角色读者求值）；私有元素对属主恒可见。
   - `selectors` 按 `isNodeActive`、`ref` 展开、行动者 `readerScope` TAG 过滤与 `filter` 表达式同源筛选数据条目候选（`ActorActionsView.selectorCandidates` 与 `action_options` 组装源共享 `resolveActionSelectorCandidates`，执行期同源硬复核）。
-- **阶段执行语义**：每个阶段支持独立 `vars`、可选通过检定 `gate`、通过操作 `ops`（`set` / `copy` / `remove` / `apply_status` / `remove_status` / `trigger_gm` / `notice`，结构化搬运/移除复用 `src/truth/varOps.ts`，`copy` 默认 `preserve_tags: false` 剥离源实例 TAG，`notice` 经 `workingset_item.action_notice_keys` 实现跨执行幂等）与失败分支 `on_fail`（`ops`/`notice`/`stop`，默认中止后续阶段）。
+- **阶段执行语义**：每个阶段支持独立 `vars`、可选通过检定 `gate`、通过操作 `ops`（`set` / `copy` / `remove` / `apply_status` / `remove_status` / `trigger_gm` / `notice`，结构化搬运/移除复用 `src/truth/varOps.ts`，`copy` 默认 `preserve_tags: false` 剥离源实例 TAG，`notice` 经 `workingset_item.action_notice_keys` 实现跨执行幂等）与失败分支 `on_fail`（`ops`/`notice`/`stop`，默认中止后续阶段）。表达式作用域除 `actor.*`/`target.*`/`world.*`/`selected.<name>.*` 外，另支持 **`matched.<relPath>`**（编译期校验指向角色模板上的 `dice_sum` `string` 末端，不计作 `{target}` 引用；运行期按当前动作 `required_abilities` 实时求值 `evalDiceSum`，同时支持 `roll_expr(matched.<relPath>, mult)` 动态掷骰与 `{matched.<relPath>}`/`${matched.<relPath>}` 通知插值）。
 - **调用入口与回溯**：角色经 `DecisionPackage.markers` 的 `action` 标记（`{action, targetIds?, selections?}`）执行，GM 亦可在裁决包 `AdjudicationPackage.actions` 中直接调用确定性动作（归一化 `@CID`、跳过 `action_used` 并抑制递归 `trigger_gm`）。全部变更经标准 `VarChange` 与该步一次提交并支持倒序回溯；编辑含动作的步 = 重投。`/api/actions` 只读返回 `{actions, mode}`；游玩页面板按动作名附加 marker 到本次发送，不发送独立命令。
 
 #### 开场白（可选世界包文件 `openings.json`）
@@ -89,22 +89,35 @@
 
 #### 坐标地图系统（可选世界包文件 `maps.json` + 底图资产目录 `maps/`）
 
-- **契约与几何引擎**（`src/vars/maps.ts`）：
-  - `MapsRegistrySchema`：`bindings` 默认 `{ mapIdPath: "location.map_id", xPath: "location.x", yPath: "location.y", regionPath: "location.region", levelPath: "location.level" }`，依托角色 `location` 容器沿途分叉扩展，不启用地图的卡零字段负担。
-  - `maps[]` 支持多图，每张含唯一 `id`/`name`/`width`/`height`/可选 `background`/分级 `regions[]`/具体 `locations[]`。
-  - 区域含多边形顶点 `polygon`（至少 3 点，矩形统一以 4 顶点表达）、可选 `parentId`（禁止悬空与成环）、有限数 `level`、可选 `description` 与内容侧 `tags`（`level` 1–19）。
-  - 地点含 `(x, y)`、可选显式 `regionId`、可选独立 `level`、可选 `description` 与内容侧 `tags`。
-  - 射线法 + 边界段判定点包含（`isPointInPolygon`），命中多个区域按 `(depth 降序, 面积升序, id 升序)` 取最内层权威区域；地点有效 `level` 优先使用显式 `loc.level`，缺省继承最内层区域 `level`。
+- **契约与模型**（`src/vars/maps.ts`）：
+  - `MapsRegistrySchema`：`bindings` 默认 `{ mapIdPath: "location.map_id", xPath: "location.x", yPath: "location.y", regionPath: "location.region", levelPath: "location.level" }`，依托角色 `location` 容器沿途分叉扩展，不启用地图的卡零字段负担；顶层可选 `travel` 全局旅途配置（`speedExpr` / `baseSpeed` / `groupSpeedMode: "min"|"avg"|"max"` / `roadSnapMaxDistance` / `peacefulWake: { enabled, probability, maxWakesPerTrip }`）。
+  - `maps[]` 支持多图与父子层级：每张含唯一 `id`/`name`/`width`/`height`/可选 `background`/可选 `kind: "world"|"submap"|"scene"`/成对可选 `parentMapId` 与 `parentLocationId`（禁止悬空、成环与同一父地点被多张子图认领）/ `routingMode: "straight"|"road"`（缺省 `"straight"`）/ 可选 `encounterDistance`/分级 `regions[]`/折线 `roads[]`/具体 `locations[]`。
+  - **区域（`regions[]`）**：多边形顶点 `polygon`（≥ 3 点，矩形以 4 顶点表达）、可选 `parentId`（同图存在且防成环）、`level`、动态 `levelRules`、`passable`、`passableWhen`、`requiredAbilities`、`speedFactor`、`speedFactorRules`、`description` 与内容侧 `tags`（`level` 1–19）。
+  - **道路（`roads[]`）**：折线顶点 `points`（≥ 2 点）、`bidirectional`（缺省 `true`）、可选 `level`、`levelRules`、`speedFactor`、分段移速系数 `segmentFactors`（长度须等于 `points.length - 1`）、`speedFactorRules`、`passable`、`passableWhen`、`requiredAbilities`、`description` 与内容侧 `tags`（用于密道隔离）。
+  - **地点（`locations[]`）**：坐标 `(x, y)`、可选显式 `regionId`、可选 `level`、`levelRules`、`speedFactor`、`speedFactorRules`、`passable`、`passableWhen`、`requiredAbilities`、`description` 与内容侧 `tags`。
+  - 全部 `passableWhen`/`levelRules[].when`/`speedFactorRules[].when`/`travel.speedExpr` 均做无骰子表达式语法校验；传入非空能力注册表时校验所有 `requiredAbilities` 已登记。
+- **几何、通行、属性优先级与寻路**（`src/vars/maps.ts` + `src/vars/mapTravel.ts`）：
+  - 射线法 + 边界段判定点包含（`isPointInPolygon`），命中多个区域按 `(depth 降序, 面积升序, id 升序)` 取最内层权威区域。
+  - **群体通行判定**：区域检查 `passable`/`passableWhen`（全员须满足）与 `requiredAbilities`（群体全员须持有全部能力）；道路与地点在此基础上额外执行 `tags` 双重检查（密道/隐藏地点：群体至少一人通过 TAG 过滤即可通行）。
+  - **属性优先级**：`level` 与 `speedFactor` 均遵循 `location / road > small region > large region`；动态 `levelRules` / `speedFactorRules` 按序取首条命中（作用域含 `world.*` 与 `actor.*`）。
+  - **双模式寻路（`planMapTravel`）**：`straight` 按多边形边界精确切分路段；`road` 对道路交叉与 T 路口建图后跑 Dijkstra 最短路并校验起终点连接段吸附距离（`roadSnapMaxDistance`）。移速由 `speedExpr`（回退 `baseSpeed`）按 `groupSpeedMode` 汇总。
+- **在途旅途、相遇与平和唤醒**（`src/application/mapTravelEffects.ts` + `src/application/gameSession.ts`）：
+  - 角色根系统字段 `travel`（`src/vars/systemChar.ts`，可空 JSON 字符串末端，仅程序写）记录 `mapId`/`startedAt`/`arriveAt`/`speed`/`segments`/`destination`/`companionCids`/`peacefulWakeCount`，全部变更走 `VarChange` 支持原子回溯。
+  - **GM 裁决 `AdjudicationPackage.travels`**：激活期经 `validateGmTravels` 校验（失败触发结构化纠错重试），落账时按确定性寻路结果覆盖对应角色的 `durations` 到达 `timer` 并产出 `effectiveDurations`（分钟）。
+  - **连续时钟插值**：时钟推进时经 `advanceTravelsToClock`（注册至 `scheduleEffects`）调用 `sampleTravelAtClock` 实时更新途中坐标/区域/`level`，抵达后恢复地点名并重派生分组。
+  - **精确接近相遇（`encounter_tick`）**：`detectNextTravelEncounter` 与 `findEarliestEncounter` 在时间窗内解析求根探测同图移动/静止实体的最早接近相遇点（跳过同坐标异室内名静止实体），触发 `encounter_tick` 中断双方旅途并合组唤醒（见 [scheduler-and-lifecycle.md](./scheduler-and-lifecycle.md#8-突发事件incident原-48)）。
+  - **平和唤醒（`peacefulWake`）**：常规突发未命中且满足 `travel.peacefulWake` 配置与 `maxWakesPerTrip` 上限时，触发非恶性途中唤醒（`peaceful: true`）。
 - **存档与投影**：
   - 新会话将 `maps.json` 拷入存档 `sys.json` 副本（`schema_version = 47`）。
-  - `src/application/mapProjection.ts` 提供 `projectMapView`（按拟真/全知 scope 过 TAG 迷雾过滤可见区域、地点与角色位置，隐藏父区域与不可见角色绝不泄露）与占位符组装源 `entries("map_context")`（未启用地图返回 `[]`；向 GM 注入全图概览、角色坐标/区域层级链/`level` 参考基准与邻近地点距离；向角色仅注入经 TAG 过滤后的可见周边与自身位置）。
+  - `src/application/mapProjection.ts` 提供 `projectMapView`（按拟真/全知 scope 过 TAG 迷雾过滤可见区域、秘密道路、地点与角色位置，隐藏父区域与不可见角色绝不泄露，输出实时插值后的在途位置与折线轨迹 `travel.segments`、地点 `childMapId` 与 `travelConfig`）与占位符组装源 `entries("map_context")`（未启用地图返回 `[]`；向 GM 注入全图概览、层级/寻路模式/道路、角色坐标/区域层级链/`level` 参考基准、在途进度与 `travels` 指令提示；向角色仅注入经 TAG 过滤后的自身在途信息与可见区域/道路/地点）。
 - **底图资产**：存于 `data/assets/{setId}/maps/`，文件名禁止路径分隔符/`..`/控制字符，仅限 `.png`/`.jpg`/`.jpeg`/`.webp`、大小上限 10MB 且经文件头魔数校验与扩展名一致。
 - **HTTP 端点**：
-  - `GET/PUT /api/worlds/:setId/maps`（返回 `{ exists, maps, assets }` / 校验落盘）；
+  - `GET/PUT /api/worlds/:setId/maps`（返回 `{ exists, maps, assets }` / 校验落盘，存在 `abilities.json` 时同步校验 `requiredAbilities`）；
   - `POST /api/worlds/:setId/maps/scaffold-template`（一键将路径绑定字段补入 `vars-template.json`，不覆盖已有声明）；
   - `POST /api/worlds/:setId/map-assets`（兼容 JSON Base64 与二进制上传）；
   - `GET/DELETE /api/worlds/:setId/map-assets/:filename`；
-  - 游玩投影：`GET /api/session/map?mode=realistic|omniscient`（返回 `{ enabled, bindings, maps, mode, baseRevision }`，含 `backgroundUrl`）。
+  - 游玩投影：`GET /api/session/map?mode=realistic|omniscient`（返回 `{ enabled, bindings, maps, mode, clock, travelConfig, baseRevision }`，含 `backgroundUrl`）；
+  - 路线预览：`POST /api/session/map/preview-route`（只读；拟真模式严格遵守出发组能力与 TAG 迷雾，全知模式使用系统全知作用域，返回总距离/速度/预计分钟/分段或阻断原因）。
 
 ### 1.4 回溯、编辑与直编（原 §5.4）
 

@@ -21,6 +21,7 @@
 import { z } from "zod";
 import type { CharacterManifest } from "../agents/character.js";
 import { PLAYER_CID, type RelationUpdate } from "../types.js";
+import type { CharacterTravelState } from "../vars/mapTravel.js";
 import { evalTagsPool } from "../vars/derived.js";
 import {
   characterEvalScope,
@@ -227,6 +228,7 @@ export interface CharacterState {
   omniscience: number;
   isPlayer: boolean;
   alive: boolean;
+  travel: CharacterTravelState | null;
   unit_tier: UnitTier;
   unit_count: number;
   swarm_multiplier: number;
@@ -256,6 +258,7 @@ const CHARACTER_VAR_KEYS = [
   "bonus",
   "location",
   "alive",
+  "travel",
   "unit_tier",
   "unit_count",
   "swarm_multiplier",
@@ -275,6 +278,7 @@ export type CharacterVarPatch = {
   bonus?: number;
   location?: { name: string; level?: number };
   alive?: boolean;
+  travel?: CharacterTravelState | null;
   unit_tier?: UnitTier;
   unit_count?: number;
   swarm_multiplier?: number;
@@ -635,6 +639,17 @@ export function toCharacterTree(
     timer: shell(source["timer"] === undefined ? null : source["timer"]),
     isPlayer: shell(source["isPlayer"] ?? false),
     alive: shell(source["alive"] ?? true),
+    ...(source["travel"] !== undefined
+      ? {
+          travel: shell(
+            source["travel"] === null
+              ? null
+              : typeof source["travel"] === "string"
+                ? source["travel"]
+                : JSON.stringify(source["travel"]),
+          ),
+        }
+      : {}),
     ...(isSecondary
       ? {
           unit_tier: shell("secondary"),
@@ -924,6 +939,16 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
   const rawUnitCount = shellValue(source["unit_count"]);
   const rawSwarmMult = shellValue(source["swarm_multiplier"]);
   const rawAvatar = shellValue(source["avatar"]);
+  const rawTravel = shellValue(source["travel"]);
+  let travel: CharacterTravelState | null = null;
+  if (typeof rawTravel === "string" && rawTravel.length > 0) {
+    try {
+      const parsed = JSON.parse(rawTravel) as unknown;
+      if (isPlainObject(parsed)) travel = parsed as unknown as CharacterTravelState;
+    } catch {
+      travel = null;
+    }
+  }
   const view: CharacterState = {
     cid,
     name: stringOf(source, "name"),
@@ -953,6 +978,7 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
     omniscience: typeof rawOmniscience === "number" ? rawOmniscience : 0,
     isPlayer: boolOf(source, "isPlayer"),
     alive: source["alive"] === undefined ? true : boolOf(source, "alive"),
+    travel,
     unit_tier: unitTierOfTree(source),
     unit_count: typeof rawUnitCount === "number" ? rawUnitCount : 1,
     swarm_multiplier: typeof rawSwarmMult === "number" ? rawSwarmMult : 1,
@@ -1233,7 +1259,9 @@ export class CharactersStore {
     for (const key of CHARACTER_VAR_KEYS) {
       const value = patch[key];
       if (value === undefined) continue;
-      requests.push({ path: `characters.${cid}.${key}`, op: "=", value });
+      const serialized =
+        key === "travel" ? (value === null ? null : JSON.stringify(value)) : value;
+      requests.push({ path: `characters.${cid}.${key}`, op: "=", value: serialized });
     }
     if (requests.length === 0) return [];
     return this.programWrite(requests);

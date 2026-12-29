@@ -332,5 +332,32 @@ describe("存档 v46、map_context 注入迷雾隔离与 GET /api/session/map", 
     assert.deepEqual(omniMap.regions.map((r) => r.id), ["outer", "secret-cellar"]);
     assert.deepEqual(omniMap.locations.map((l) => l.id), ["pier", "vault"]);
     assert.deepEqual(omniMap.characters.map((c) => c.cid), ["C0", "C1001"]);
+
+    // 测试 POST /api/session/map/preview-route（realistic vs omniscient）
+    const previewBad = await callJson(h.port, "POST", "/api/session/map/preview-route", {
+      targetLocationId: "pier",
+      mode: "invalid",
+    });
+    assert.equal(previewBad.status, 400);
+
+    const previewOk = await callJson(h.port, "POST", "/api/session/map/preview-route", {
+      mapId: "harbor",
+      targetX: 200,
+      targetY: 100,
+      mode: "realistic",
+    });
+    assert.equal(previewOk.status, 200);
+    const previewData = previewOk.json.data as {
+      ok: boolean;
+      mapId: string;
+      totalDistance: number;
+      travelMinutes: number;
+      segments: unknown[];
+    };
+    assert.equal(previewData.ok, true);
+    assert.equal(previewData.mapId, "harbor");
+    assert.equal(previewData.totalDistance, 100);
+    assert.ok(previewData.travelMinutes > 0);
+    assert.ok(previewData.segments.length >= 1);
   });
 });

@@ -1051,6 +1051,316 @@ describe("var-decl-model：get_buffs 公式", () => {
 });
 
 // ---------------------------------------------------------------------------
+// dice_sum 公式算子（string 末端 / 规范化 / 作用域校验 / scan 只读锁豁免）
+// ---------------------------------------------------------------------------
+
+function makeDiceSumTemplate(): any {
+  return {
+    world: {
+      children: {
+        summary: "string",
+        count: "number",
+        direct_dice: "string",
+        direct_list: "string_list",
+        bad_list: "number_list",
+        equipment: {
+          array: {
+            children: {
+              bonus_dice: "string",
+              bonus_list: "string_list",
+              applies_to: "ability_list",
+              tags: "tag_list",
+              element: "string",
+              power: "number",
+              non_scalar: "string_list",
+            },
+          },
+        },
+        statuses: {
+          map: {
+            children: {
+              dice: "string",
+              summary: "string",
+              note: "string",
+            },
+          },
+        },
+      },
+    },
+    character: {
+      children: {
+        attachtags: "string_list",
+        has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } },
+      },
+    },
+    types: {
+      DamageBonus: {
+        children: {
+          total: "string",
+          amount: "number",
+          inline: {
+            array: {
+              children: {
+                dice: "string",
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+describe("dice_sum 公式算子", () => {
+  it("formulaViewOf 解析默认/显式字段与异常兜底", () => {
+    assert.deepEqual(
+      formulaViewOf({
+        op: "dice_sum",
+        paths: ["equipment[*]"],
+        dice_field: "bonus_dice",
+        ability_field: "applies_to",
+        abilities: ["melee_attack"],
+        filter_field: "element",
+        filter_value: "fire",
+        include_unscoped: false,
+      }),
+      {
+        kind: "dice_sum",
+        paths: ["equipment[*]"],
+        diceField: "bonus_dice",
+        abilityField: "applies_to",
+        abilities: ["melee_attack"],
+        filterField: "element",
+        filterValue: "fire",
+        includeUnscoped: false,
+      },
+    );
+    assert.deepEqual(
+      formulaViewOf({
+        op: "dice_sum",
+        paths: ["direct_dice"],
+      }),
+      {
+        kind: "dice_sum",
+        paths: ["direct_dice"],
+        diceField: null,
+        abilityField: null,
+        abilities: [],
+        filterField: null,
+        filterValue: null,
+        includeUnscoped: true,
+      },
+    );
+    assert.deepEqual(
+      formulaViewOf({
+        op: "dice_sum",
+        paths: ["equipment[*]"],
+        filter_field: "enabled",
+        filter_value: false,
+      }),
+      {
+        kind: "dice_sum",
+        paths: ["equipment[*]"],
+        diceField: null,
+        abilityField: null,
+        abilities: [],
+        filterField: "enabled",
+        filterValue: false,
+        includeUnscoped: true,
+      },
+    );
+    assert.deepEqual(formulaViewOf({ op: "dice_sum" }), {
+      kind: "dice_sum",
+      paths: [],
+      diceField: null,
+      abilityField: null,
+      abilities: [],
+      filterField: null,
+      filterValue: null,
+      includeUnscoped: true,
+    });
+  });
+
+  it("根级 setDeclFormula：合法配置落盘、视图回显与清空", () => {
+    const t = makeDiceSumTemplate();
+    const m = modelOf(t);
+
+    m.setDeclFormula("world", "summary", {
+      op: "dice_sum",
+      paths: [" equipment[*] "],
+      dice_field: " bonus_dice ",
+      ability_field: " applies_to ",
+      abilities: [" melee_attack ", "melee_attack", "ranged_attack"],
+      filter_field: " element ",
+      filter_value: "fire",
+      include_unscoped: true,
+      extra: 1,
+    } as FormulaSpec & { extra?: number });
+    assert.deepEqual((t.world.children as any).summary, {
+      valueType: "string",
+      formula: {
+        op: "dice_sum",
+        paths: ["equipment[*]"],
+        dice_field: "bonus_dice",
+        ability_field: "applies_to",
+        abilities: ["melee_attack", "ranged_attack"],
+        filter_field: "element",
+        filter_value: "fire",
+      },
+    });
+
+    const view = childAt(m.buildRootView("world"), "summary") as DeclTerminalNode;
+    assert.equal(view.derived, true);
+    assert.deepEqual(view.formula, {
+      kind: "dice_sum",
+      paths: ["equipment[*]"],
+      diceField: "bonus_dice",
+      abilityField: "applies_to",
+      abilities: ["melee_attack", "ranged_attack"],
+      filterField: "element",
+      filterValue: "fire",
+      includeUnscoped: true,
+    });
+
+    // 省略 dice_field 直接收集 string / string_list 末端，include_unscoped: false 显式输出
+    m.setDeclFormula("world", "summary", {
+      op: "dice_sum",
+      paths: ["direct_dice", "direct_list"],
+      include_unscoped: false,
+    });
+    assert.deepEqual((t.world.children as any).summary.formula, {
+      op: "dice_sum",
+      paths: ["direct_dice", "direct_list"],
+      include_unscoped: false,
+    });
+
+    m.setDeclFormula("world", "summary", null);
+    assert.deepEqual((t.world.children as any).summary, { valueType: "string" });
+  });
+
+  it("根级 dice_sum 校验：非 string / 空路径 / 跨根前缀 / 通配字段 / 孤立 filter_value / 路径与字段类型", () => {
+    const t = makeDiceSumTemplate();
+    const m = modelOf(t);
+    const before = JSON.stringify(t);
+
+    assert.throws(
+      () => m.setDeclFormula("world", "count", { op: "dice_sum", paths: ["direct_dice"] }),
+      /dice_sum 公式只能挂在 string 末端/,
+    );
+    assert.throws(() => m.setDeclFormula("world", "summary", { op: "dice_sum", paths: [] }), /paths 须为非空数组/);
+    assert.throws(() => m.setDeclFormula("world", "summary", { op: "dice_sum", paths: ["  "] }), /含空路径/);
+    assert.throws(
+      () => m.setDeclFormula("world", "summary", { op: "dice_sum", paths: ["world.direct_dice"] }),
+      /相对属主根/,
+    );
+    assert.throws(
+      () => m.setDeclFormula("world", "summary", { op: "dice_sum", paths: ["characters.foo"] }),
+      /相对属主根/,
+    );
+    assert.throws(
+      () => m.setDeclFormula("world", "summary", { op: "dice_sum", paths: ["equipment[*]"], dice_field: "a[*].b" }),
+      /通配段 "\*"/,
+    );
+    assert.throws(
+      () => m.setDeclFormula("world", "summary", { op: "dice_sum", paths: ["equipment[*]"], dice_field: "world.x" }),
+      /相对属主根/,
+    );
+    assert.throws(
+      () => m.setDeclFormula("world", "summary", { op: "dice_sum", paths: ["equipment[*]"], filter_value: "fire" }),
+      /filter_value 必须与 filter_field 同时使用/,
+    );
+    assert.throws(
+      () => m.setDeclFormula("world", "summary", { op: "dice_sum", paths: ["bad_list"] }),
+      /string 或 string_list 末端/,
+    );
+    assert.throws(
+      () => m.setDeclFormula("world", "summary", { op: "dice_sum", paths: ["equipment"], dice_field: "bonus_dice" }),
+      /容器声明/,
+    );
+    assert.throws(
+      () => m.setDeclFormula("world", "summary", { op: "dice_sum", paths: ["equipment[*]"], dice_field: "power" }),
+      /string 或 string_list 末端/,
+    );
+    assert.throws(
+      () =>
+        m.setDeclFormula("world", "summary", {
+          op: "dice_sum",
+          paths: ["equipment[*]"],
+          dice_field: "bonus_dice",
+          ability_field: "tags",
+        }),
+      /ability_list 或 string_list 末端/,
+    );
+    assert.throws(
+      () =>
+        m.setDeclFormula("world", "summary", {
+          op: "dice_sum",
+          paths: ["equipment[*]"],
+          dice_field: "bonus_dice",
+          filter_field: "non_scalar",
+        }),
+      /标量末端/,
+    );
+    assert.throws(
+      () => m.setDeclFormula("world", "summary", { op: "dice_sum", paths: ["direct_dice"], abilities: ["  "] }),
+      /空白能力名/,
+    );
+    assert.equal(JSON.stringify(t), before);
+  });
+
+  it("元素作用域与类型内 dice_sum：跳过属主根路径解析；formulaHasScan = false", () => {
+    assert.equal(formulaHasScan({ op: "dice_sum", paths: ["equipment[*]"], dice_field: "bonus_dice" }), false);
+    const t = makeDiceSumTemplate();
+    const m = modelOf(t);
+
+    m.setDeclFormula("world", "statuses[*].summary", {
+      op: "dice_sum",
+      paths: ["unmounted.path[*]"],
+      dice_field: "bonus_dice",
+      filter_field: "element",
+    });
+    assert.deepEqual((t.world.children as any).statuses.map.children.summary, {
+      valueType: "string",
+      formula: {
+        op: "dice_sum",
+        paths: ["unmounted.path[*]"],
+        dice_field: "bonus_dice",
+        filter_field: "element",
+      },
+    });
+
+    m.setTypeDeclFormula("DamageBonus", "total", {
+      op: "dice_sum",
+      paths: ["equipment[*]"],
+      dice_field: "bonus_dice",
+      filter_field: "element",
+      filter_value: "fire",
+      include_unscoped: false,
+    });
+    assert.deepEqual((t.types as any).DamageBonus.children.total, {
+      valueType: "string",
+      formula: {
+        op: "dice_sum",
+        paths: ["equipment[*]"],
+        dice_field: "bonus_dice",
+        filter_field: "element",
+        filter_value: "fire",
+        include_unscoped: false,
+      },
+    });
+
+    assert.throws(
+      () => m.setTypeDeclFormula("DamageBonus", "amount", { op: "dice_sum", paths: ["equipment[*]"] }),
+      /dice_sum 公式只能挂在 string 末端/,
+    );
+    assert.throws(
+      () => m.setTypeDeclFormula("DamageBonus", "total", { op: "dice_sum", paths: ["world.x"] }),
+      /相对属主根/,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 保存载荷
 // ---------------------------------------------------------------------------
 

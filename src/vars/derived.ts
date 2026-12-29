@@ -43,6 +43,7 @@
  * evalDerivedTarget = 求值一个实例侧目标：expr 依赖末端无实例（取不到值）时返回
  * undefined（跳过重算，保持现值），不报错；scan 的 base 同此口径，source 缺实例 = 空文本。
  */
+import { normalizeDiceExpr } from "../shared/dice.js";
 import { compileFormula, type CompiledFormula, type FormulaValue } from "../shared/formula.js";
 import { BONUS_TAG, UPGRADE_TAG } from "../tags/registry.js";
 import { isNodeActive } from "./activeWhen.js";
@@ -55,6 +56,7 @@ import {
   type BindDecl,
   type ContainerDecl,
   type DeclNode,
+  type DiceSumDecl,
   type FormulaDecl,
   type GetBuffsDecl,
   type ScanBinding,
@@ -427,9 +429,21 @@ function bindDeps(bind: BindDecl): readonly string[] {
   return bind.kind === "path" ? [bind.path] : [...bind.scan.sources.flatMap(scanSourceDeps), bind.scan.base];
 }
 
+/** dice_sum 算子的直接依赖路径：各源路径及可选子字段路径（供依赖图排序）。 */
+function diceSumDeps(decl: DiceSumDecl): readonly string[] {
+  const out: string[] = [];
+  for (const p of decl.paths) {
+    out.push(p);
+    if (decl.diceField !== undefined) out.push(`${p}.${decl.diceField}`);
+    if (decl.abilityField !== undefined) out.push(`${p}.${decl.abilityField}`);
+    if (decl.filterField !== undefined) out.push(`${p}.${decl.filterField}`);
+  }
+  return out;
+}
+
 /**
  * 提取 formula 的直接依赖路径（expr = binds 逐项；union = 各 attach/ban 项 paths，sys 项
- * 无边；get_buffs = 全部 source（含 groupBy）∪ base）并做同根限定。
+ * 无边；get_buffs = 全部 source（含 groupBy）∪ base；dice_sum = 各源路径及子字段）并做同根限定。
  */
 function formulaDeps(path: string, f: FormulaDecl): readonly string[] {
   const list =
@@ -437,7 +451,9 @@ function formulaDeps(path: string, f: FormulaDecl): readonly string[] {
       ? Object.values(f.binds).flatMap(bindDeps)
       : f.kind === "union"
         ? f.terms.flatMap((t) => (t.kind === "attach" || t.kind === "ban" ? [...t.paths] : []))
-        : [...f.buffs.sources.flatMap(scanSourceDeps), f.buffs.base];
+        : f.kind === "dice_sum"
+          ? diceSumDeps(f.diceSum)
+          : [...f.buffs.sources.flatMap(scanSourceDeps), f.buffs.base];
   // 依赖路径按段归一化（`键[数字]` / `键[*]` → 点分下标/通配段），否则数组路径的依赖匹配失效
   const normalized = list.map((p) => splitVarPath(p).join("."));
   for (const p of normalized) checkRelativePath(p, path);
@@ -747,7 +763,7 @@ function getBuffsScan(decl: GetBuffsDecl, target: string, base: string): ScanBin
  * 实例侧具体路径上最近外层 map 的键名：沿声明树下行，每次进入 map 节点时记录当前段，
  * 无外层 map = undefined。
  */
-function enclosingMapKeyOf(declRoot: DeclNode, concretePath: string): string | undefined {
+export function enclosingMapKeyOf(declRoot: DeclNode, concretePath: string): string | undefined {
   let node: DeclNode = declRoot;
   let mapKey: string | undefined;
   for (const seg of splitVarPath(concretePath)) {
@@ -766,6 +782,191 @@ function enclosingMapKeyOf(declRoot: DeclNode, concretePath: string): string | u
     node = child;
   }
   return mapKey;
+}
+
+// ---------------------------------------------------------------------------
+// dice_sum 算子
+// ---------------------------------------------------------------------------
+
+/** 激活判定并展开 ref overlay；停用或未激活返回 undefined。 */
+function resolveActiveNode(
+  node: unknown,
+  decl: DeclNode | undefined,
+  ctx: RefResolveContext,
+): unknown {
+  if (isPlainObject(node) && !isTerminalInstance(node)) {
+    let resolved: unknown = node;
+    if (typeof node["ref"] === "string") {
+      resolved = resolveNodeOverlay(node, ctx).resolved;
+    }
+    if (!isNodeEnabled(resolved)) return undefined;
+    const declActiveWhen = decl !== undefined && decl.kind !== "terminal" ? decl.activeWhen : undefined;
+    if (!isNodeActive(resolved, ctx, declActiveWhen)) return undefined;
+    return resolved;
+  }
+  if (Array.isArray(node) && decl?.kind === "array") {
+    if (!isNodeActive(node, ctx, decl.activeWhen)) return undefined;
+  }
+  return node;
+}
+
+/** 沿路径枚举所有激活的实例节点（支持数组与映射的 `[*]` 通配，逐段展开 ref 与校验 active_when/enabled）。 */
+function collectActiveNodesAtPath(
+  instanceRoot: unknown,
+  declRoot: DeclNode,
+  dottedPath: string,
+  ctx: RefResolveContext,
+): Array<{ node: unknown; decl: DeclNode | undefined }> {
+  let fronts: Array<{ node: unknown; decl: DeclNode | undefined }> = [
+    { node: instanceRoot, decl: declRoot },
+  ];
+  for (const seg of splitVarPath(dottedPath)) {
+    const next: Array<{ node: unknown; decl: DeclNode | undefined }> = [];
+    for (const front of fronts) {
+      const cur = resolveActiveNode(front.node, front.decl, ctx);
+      if (cur === undefined) continue;
+      if ((!isPlainObject(cur) && !Array.isArray(cur)) || isTerminalInstance(cur)) continue;
+      const curDecl = front.decl;
+      if (seg === "*") {
+        if (Array.isArray(cur)) {
+          const childDecl = curDecl?.kind === "array" ? curDecl.element : undefined;
+          for (const el of cur) {
+            if (el !== undefined) next.push({ node: el, decl: childDecl });
+          }
+        } else {
+          for (const [key, val] of Object.entries(cur)) {
+            if (INSTANCE_META_KEYS.has(key) || val === undefined) continue;
+            const childDecl =
+              curDecl?.kind === "map"
+                ? curDecl.element
+                : curDecl?.kind === "container"
+                  ? curDecl.children[key]
+                  : undefined;
+            next.push({ node: val, decl: childDecl });
+          }
+        }
+        continue;
+      }
+      if (Array.isArray(cur)) {
+        if (!/^\d+$/.test(seg)) continue;
+        const val = cur[Number(seg)];
+        if (val === undefined) continue;
+        const childDecl = curDecl?.kind === "array" ? curDecl.element : undefined;
+        next.push({ node: val, decl: childDecl });
+        continue;
+      }
+      const val = cur[seg];
+      if (val === undefined) continue;
+      const childDecl =
+        curDecl?.kind === "map"
+          ? curDecl.element
+          : curDecl?.kind === "container"
+            ? curDecl.children[seg]
+            : undefined;
+      next.push({ node: val, decl: childDecl });
+    }
+    fronts = next;
+    if (fronts.length === 0) break;
+  }
+  const active: Array<{ node: unknown; decl: DeclNode | undefined }> = [];
+  for (const front of fronts) {
+    const cur = resolveActiveNode(front.node, front.decl, ctx);
+    if (cur !== undefined) active.push({ node: cur, decl: front.decl });
+  }
+  return active;
+}
+
+/** 读取节点或末端外壳的裸值。 */
+function unwrapTerminalValue(node: unknown): unknown {
+  return isTerminalInstance(node) ? node.value : node;
+}
+
+/** 从已激活的容器条目读取子字段裸值（支持沿途 ref/enabled/active_when 拦截）。 */
+function readEntryField(
+  entry: { node: unknown; decl: DeclNode | undefined },
+  fieldPath: string,
+  ctx: RefResolveContext,
+): unknown {
+  return unwrapTerminalValue(instanceAtPath(entry.node, fieldPath, ctx, entry.decl));
+}
+
+/** 收集字符串或字符串数组中的非空骰子文本。 */
+function pushDiceStrings(raw: unknown, out: string[]): void {
+  if (typeof raw === "string") {
+    if (raw.trim() !== "") out.push(raw);
+    return;
+  }
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === "string" && item.trim() !== "") out.push(item);
+    }
+  }
+}
+
+/**
+ * 求值 `dice_sum` 算子：沿 `decl.paths` 收集全部激活条目/末端的受限骰子表达式，
+ * 按 `filterField`/`filterValue` 与能力集合（`decl.abilities` 与 `options.actionAbilities`）
+ * 过滤后，返回经 `normalizeDiceExpr` 归一化的字符串。
+ */
+export function evalDiceSum(
+  decl: DiceSumDecl,
+  instanceRoot: unknown,
+  declRoot: DeclNode,
+  refCtx: RefResolveContext,
+  options?: {
+    mapKey?: string | undefined;
+    actionAbilities?: readonly string[] | undefined;
+  },
+): string {
+  const collected: string[] = [];
+
+  // 计算生效的能力过滤集：静态预览不传 actionAbilities；若 decl.abilities 亦省略则不过滤。
+  let allowedAbilities: Set<string> | undefined;
+  if (options?.actionAbilities !== undefined) {
+    if (decl.abilities !== undefined) {
+      const actionSet = new Set(options.actionAbilities);
+      allowedAbilities = new Set(decl.abilities.filter((a) => actionSet.has(a)));
+    } else {
+      allowedAbilities = new Set(options.actionAbilities);
+    }
+  } else if (decl.abilities !== undefined) {
+    allowedAbilities = new Set(decl.abilities);
+  }
+
+  for (const p of decl.paths) {
+    const entries = collectActiveNodesAtPath(instanceRoot, declRoot, p, refCtx);
+    for (const entry of entries) {
+      if (decl.diceField === undefined) {
+        pushDiceStrings(unwrapTerminalValue(entry.node), collected);
+        continue;
+      }
+      if (!isPlainObject(entry.node) || isTerminalInstance(entry.node)) continue;
+      if (decl.filterField !== undefined) {
+        const targetValue = decl.filterValue !== undefined ? decl.filterValue : options?.mapKey;
+        if (targetValue === undefined) continue;
+        const actual = readEntryField(entry, decl.filterField, refCtx);
+        if (actual !== targetValue) continue;
+      }
+      if (allowedAbilities !== undefined && decl.abilityField !== undefined) {
+        const rawAbilities = readEntryField(entry, decl.abilityField, refCtx);
+        const entryAbilities = Array.isArray(rawAbilities)
+          ? rawAbilities
+              .filter((a): a is string => typeof a === "string")
+              .map((a) => a.trim())
+              .filter((a) => a !== "")
+          : [];
+        if (entryAbilities.length === 0) {
+          if (!decl.includeUnscoped) continue;
+        } else if (!entryAbilities.some((a) => allowedAbilities.has(a))) {
+          continue;
+        }
+      }
+      const rawDice = readEntryField(entry, decl.diceField, refCtx);
+      pushDiceStrings(rawDice, collected);
+    }
+  }
+
+  return normalizeDiceExpr(collected);
 }
 
 /**
@@ -861,6 +1062,18 @@ export function evalDerived(
       {},
       effectiveWorld,
     );
+  }
+  if (f.kind === "dice_sum") {
+    if (scope.declRoot === undefined) {
+      throw new Error("dice_sum 求值需要 scope.declRoot");
+    }
+    if (f.diceSum.filterField !== undefined && f.diceSum.filterValue === undefined) {
+      throw new Error("dice_sum 省略 filter_value 时需要实例侧路径（经 evalDerivedTarget 求值）");
+    }
+    return evalDiceSum(f.diceSum, instanceRoot, scope.declRoot, {
+      ownerRoot: instanceRoot,
+      worldRoot: effectiveWorld,
+    });
   }
   if (scope.declRoot === undefined) {
     throw new Error("union 求值需要 scope.declRoot");
@@ -1076,6 +1289,7 @@ function rebaseFormula(f: FormulaDecl, mount: string): FormulaDecl {
       }),
     };
   }
+  if (f.kind === "dice_sum") return f;
   return { kind: "get_buffs", buffs: { ...f.buffs, base: `${mount}.${f.buffs.base}` } };
 }
 
@@ -1215,6 +1429,16 @@ export function evalDerivedTarget(
     // sources 固定按属主根解析，不做实例路径替换
     return evalScanBinding(getBuffsScan(f.buffs, resolvedTarget, base), instanceRoot, declRoot, {}, worldRoot);
   }
+  if (f.kind === "dice_sum") {
+    const needsMapKey = f.diceSum.filterField !== undefined && f.diceSum.filterValue === undefined;
+    const mapKey = needsMapKey ? enclosingMapKeyOf(declRoot, target.path) : undefined;
+    if (needsMapKey && mapKey === undefined) {
+      throw new Error(
+        `dice_sum 指定 filter_field 且省略 filter_value 时只能声明在 map 元素结构内（${target.path}）`,
+      );
+    }
+    return evalDiceSum(f.diceSum, instanceRoot, declRoot, ctx, { mapKey });
+  }
   const decl: TerminalDecl = {
     kind: "terminal",
     valueType: derivedValueTypeOf(declRoot, target.path),
@@ -1250,6 +1474,9 @@ export function targetsUseTimeDependencies(targets: readonly DerivedTarget[]): b
     }
     if (f.kind === "get_buffs") {
       return f.buffs.sources.some(sourceUsesTime) || pathUsesTime(f.buffs.base);
+    }
+    if (f.kind === "dice_sum") {
+      return f.diceSum.paths.some(pathUsesTime);
     }
     return Object.values(f.binds).some((bind) =>
       bind.kind === "path"

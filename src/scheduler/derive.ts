@@ -63,6 +63,14 @@ export interface PendingInvitationView {
   publicCids?: string[];
 }
 
+/** 旅途接近相遇事件快照（纯数据接口，由 application 层探测后填入）。 */
+export interface PendingEncounter {
+  readonly time: number;
+  readonly mapId: string;
+  readonly cids: string[];
+  readonly locationName: string;
+}
+
 /**
  * 最小调度快照（deriveNext 的输入面，不多不少）：
  * 角色调度变量 + 时钟 + 周期计数/GM 触发变量 + 末步 kind/narrativity + 邀请 pending 视图。
@@ -78,6 +86,8 @@ export interface SchedulerSnapshot {
   lastStepKind: string | null;
   lastGmNarrativity: string | null;
   pendingInvitation: PendingInvitationView | null;
+  /** 当前时间窗内最早的同图旅途接近相遇事件（null/undefined = 无） */
+  nextEncounter?: PendingEncounter | null;
 }
 
 /**
@@ -101,7 +111,15 @@ export type NextCommand =
   | { type: "character"; cid: string; setup: ScheduleSetup; invitation?: PendingInvitationView }
   | { type: "gm"; setup: ScheduleSetup }
   | { type: "prose"; setup: ScheduleSetup }
-  | { type: "status_tick"; due: number; setup: ScheduleSetup };
+  | { type: "status_tick"; due: number; setup: ScheduleSetup }
+  | {
+      type: "encounter_tick";
+      due: number;
+      mapId: string;
+      cids: string[];
+      locationName: string;
+      setup: ScheduleSetup;
+    };
 
 export type DerivedPhase =
   | "await_player"
@@ -125,6 +143,8 @@ export function phaseOf(cmd: NextCommand): DerivedPhase {
     case "prose":
       return "await_prose";
     case "status_tick":
+      return "await_status";
+    case "encounter_tick":
       return "await_status";
   }
 }
@@ -250,6 +270,26 @@ export function deriveNext(snapshot: SchedulerSnapshot): NextCommand {
   //    否则由 selectFront 弹出最近到期者；全员无计时器且无待触发状态事件 → 全部玩家死亡停机 / 死锁防御
   const statusDue = nextStatusDue(chars);
   const sel = selectFront(chars, snapshot.clock);
+  const enc = snapshot.nextEncounter ?? null;
+  if (
+    enc !== null &&
+    (statusDue === null || enc.time <= statusDue) &&
+    (sel === null || enc.time <= sel.due)
+  ) {
+    return {
+      type: "encounter_tick",
+      due: Math.max(snapshot.clock, enc.time),
+      mapId: enc.mapId,
+      cids: enc.cids,
+      locationName: enc.locationName,
+      setup: {
+        ...(enc.time > snapshot.clock ? { due: enc.time } : {}),
+        actedClears: [],
+        cycleIncrement: false,
+        foreground: [],
+      },
+    };
+  }
   if (
     statusDue !== null &&
     (sel === null || statusDue < sel.due || statusDue <= snapshot.clock)
