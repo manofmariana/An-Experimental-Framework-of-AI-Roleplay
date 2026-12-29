@@ -54,6 +54,7 @@ import {
 import { resolveUserDirectories } from "../resources/userDirectories.js";
 import {
   copyWorldImageAssetsToDir,
+  MAX_AVATAR_ASSET_BYTES,
   packPromptsDir,
   readAbilitiesFile,
   readEffectsFile,
@@ -62,7 +63,14 @@ import {
   readOpeningsFile,
   readTriggersFile,
   readWorldInstanceFile,
+  readWorldImageAsset,
+  saveImageAssetInDir,
 } from "../resources/worldRepository.js";
+import {
+  detectImageMime,
+  isSafeImageAssetFilename,
+  mimeTypeForImageAsset,
+} from "../shared/imageAsset.js";
 import { compileIncidentConfig, type IncidentConfig } from "../scheduler/incident.js";
 import { safeSegment } from "../shared/safeSegment.js";
 import { compileActionScopes } from "../truth/actionsStore.js";
@@ -88,7 +96,8 @@ import { consumeExp, settleLevelChange } from "../vars/progression.js";
 import { getByPath } from "../truth/varChanges.js";
 import { GameSession } from "./gameSession.js";
 import { loadConfigState, type ConfigServiceDeps } from "./configService.js";
-import type { OpeningGreeting } from "../types.js";
+import { PLAYER_CID, type OpeningGreeting } from "../types.js";
+import { applyPlayerOverridesToManifest, type PlayerOverrides } from "../vars/playerOverrides.js";
 
 function readText(file: string): string {
   return fs.readFileSync(file, "utf8").trim();
@@ -105,6 +114,70 @@ function loadPlayerInitial(worldDir: string): CharacterManifest {
   const file = path.join(worldDir, "player.json");
   if (!fs.existsSync(file)) throw new Error(`世界设定集缺少玩家开局配置: ${file}`);
   return CharacterManifestSchema.parse(JSON.parse(readText(file)));
+}
+
+/** 解码并校验自定义头像上传载荷（可选 data URI 前缀；体积上限、PNG/JPEG/WebP 魔数与扩展名对拍）。 */
+function decodeAvatarUpload(overrides: PlayerOverrides): Buffer {
+  const upload = overrides.avatarUpload!;
+  if (!isSafeImageAssetFilename(upload.filename)) {
+    throw new Error(`非法头像文件名: ${JSON.stringify(upload.filename)}`);
+  }
+  const stripped = upload.dataBase64
+    .replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/i, "")
+    .replace(/\s+/g, "");
+  if (stripped.length === 0) throw new Error("头像上传 dataBase64 不能为空");
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(stripped) || stripped.length % 4 !== 0) {
+    throw new Error("头像上传 dataBase64 不是有效的 Base64 数据");
+  }
+  const maxChars = Math.ceil((MAX_AVATAR_ASSET_BYTES * 4) / 3) + 4;
+  if (stripped.length > maxChars) {
+    throw new Error(`头像文件超过上限（最大 ${MAX_AVATAR_ASSET_BYTES} 字节）`);
+  }
+  const buffer = Buffer.from(stripped, "base64");
+  if (buffer.length === 0) throw new Error("头像文件不能为空");
+  if (buffer.length > MAX_AVATAR_ASSET_BYTES) {
+    throw new Error(`头像文件超过上限（最大 ${MAX_AVATAR_ASSET_BYTES} 字节，收到 ${buffer.length} 字节）`);
+  }
+  const detected = detectImageMime(buffer);
+  if (detected === null) {
+    throw new Error("头像文件内容不是受支持的图片格式（仅支持 PNG/JPEG/WebP）");
+  }
+  const expected = mimeTypeForImageAsset(upload.filename);
+  if (expected === null || detected !== expected) {
+    throw new Error(`头像文件内容与扩展名不匹配（期望 ${expected ?? "未知"}，检测为 ${detected}）`);
+  }
+  return buffer;
+}
+
+/**
+ * 开局覆写预处理：
+ * - 自定义上传头像写入当前存档 run 根 avatars/（不触碰世界包），最终生效头像 = 落盘文件名；
+ * - 预设头像校验世界包 avatars/ 中存在该文件，不存在即拒装。
+ */
+function preparePlayerOverrides(
+  worldDir: string,
+  saveDir: string,
+  overrides: PlayerOverrides,
+): PlayerOverrides {
+  if (overrides.avatarUpload !== undefined) {
+    const buffer = decodeAvatarUpload(overrides);
+    const saved = saveImageAssetInDir(saveDir, "avatars", overrides.avatarUpload.filename, buffer);
+    return { ...overrides, avatar: saved.filename };
+  }
+  if (typeof overrides.avatar === "string") {
+    let preset: unknown;
+    try {
+      preset = readWorldImageAsset(worldDir, "avatars", overrides.avatar);
+    } catch (err) {
+      throw new Error(
+        `预设头像文件名非法: ${overrides.avatar}（${err instanceof Error ? err.message : String(err)}）`,
+      );
+    }
+    if (preset === null) {
+      throw new Error(`预设头像不存在: ${overrides.avatar}（世界包 avatars/ 目录中未找到该文件）`);
+    }
+  }
+  return overrides;
 }
 
 /** 突发公式配置（世界包 incident.json；缺文件/损坏即拒装——公式结构与参数唯一出处，无代码内缺省）。 */
@@ -298,6 +371,8 @@ export interface SessionOptions {  /** 单骰端口（默认 defaultDice；先�
   gmIntervalCycles?: number;
   /** 开场白 ID：省略 = 自动选首条；null = 显式跳过；string = 必须命中世界包 openings.json，找不到拒装。 */
   openingId?: string | null | undefined;
+  /** 开局主角覆写：变量覆写与头像/自定义上传头像（仅新档生效；续档忽略）。 */
+  playerOverrides?: PlayerOverrides | undefined;
 }
 
 /**
@@ -353,6 +428,9 @@ export function createGameSession(
     : [];
 
   const repo = new GenerationRepository(dir);
+  // 新档主角 manifest 与延迟写字段（续档沿用世界包 manifest，ensurePlayer 对已存在 C0 为幂等）
+  let playerManifest = playerInitial;
+  let postEnsureVars: Record<string, unknown> = {};
   // 新档先解析开场白（指定不存在的 openingId 在写盘前直接拒装）
   let selectedOpening: OpeningGreeting | null = null;
   if (!repo.exists()) {
@@ -443,6 +521,16 @@ export function createGameSession(
     }
     // 受控图片资产（avatars/、icons/）：新会话旁路拷贝到存档 run 根，运行期独立于世界包
     copyWorldImageAssetsToDir(worldDir, dir);
+    if (options?.playerOverrides !== undefined) {
+      const effectiveOverrides = preparePlayerOverrides(worldDir, dir, options.playerOverrides);
+      const applied = applyPlayerOverridesToManifest(
+        playerInitial,
+        effectiveOverrides,
+        parsedSys.template.character,
+      );
+      playerManifest = applied.manifest;
+      postEnsureVars = applied.postEnsureVars;
+    }
     world = new WorldStore(loadInitialWorldTree(worldDir, parsedSys.template));
     startMinutes = world.clock;
     sysStore = SysStore.initial(packVars);
@@ -490,11 +578,20 @@ export function createGameSession(
   const startupDeps = varWriteDepsOf(parsedSys, new Set(Object.keys(characters.all())));
   bindCascade({ world, characters }, startupDeps);
   characters.ensurePlayer(
-    playerInitial,
+    playerManifest,
     startMinutes,
     parsedSys.template.characterVars,
     parsedSys.template.character,
   );
+  // 延迟写字段（bonus 由 buildManifestTree 默认置 0）：在初始经验结算与全量级联之前经程序写通道落值，
+  // 使依赖 bonus 的从动变量与 TAG 池按覆写后的值重算
+  if (postEnsureVars["bonus"] !== undefined) {
+    const bonus = postEnsureVars["bonus"];
+    if (typeof bonus !== "number" || !Number.isFinite(bonus)) {
+      throw new Error("主角覆写 bonus 必须是有限数值");
+    }
+    characters.setVars(PLAYER_CID, { bonus });
+  }
   // 新档初始经验结算（世界包种子 exp 可能已够升级）：按等级内相对经验溢出一次，
   // 余数与升级/发点写入初始状态；续档的中途状态由同一提交保证已结算，不重跑。
   if (!repo.exists()) settleInitialProgress(characters, parsedSys);
@@ -572,8 +669,14 @@ export function resumeGameSession(
 
 /** Coordinator 的会话装配端口：configs 读取与存档存在性校验由实现负责。 */
 export interface SessionFactory {
-  /** 新会话（worldSetId 省略 = 缺省世界设定集；openingId 省略 = 首条开场白，null = 无开场白）。 */
-  create(runId: string, worldSetId: string | undefined, display?: Display, openingId?: string | null): GameSession;
+  /** 新会话（worldSetId 省略 = 缺省世界设定集；openingId 省略 = 首条开场白，null = 无开场白；playerOverrides 仅新档生效）。 */
+  create(
+    runId: string,
+    worldSetId: string | undefined,
+    display?: Display,
+    openingId?: string | null,
+    playerOverrides?: PlayerOverrides | undefined,
+  ): GameSession;
   /** 续档（存档不存在/缺 API key 抛错；runId 先过 safeSegment 防目录穿越）。 */
   resume(runId: string, display?: Display): GameSession;
 }
@@ -605,10 +708,11 @@ function sessionOptionsFromSettings(settings: UserSettings): SessionOptions {
 
 /** 生产装配：configService 配置状态读取 + save/ 存档存在性校验 + createGameSession/resumeGameSession。 */
 export const productionSessionFactory: SessionFactory = {
-  create(runId, worldSetId, display, openingId) {
+  create(runId, worldSetId, display, openingId, playerOverrides) {
     const { configs, settings } = requireConfigState();
     const opts = sessionOptionsFromSettings(settings);
     if (openingId !== undefined) opts.openingId = openingId;
+    if (playerOverrides !== undefined) opts.playerOverrides = playerOverrides;
     return createGameSession(configs, runId, display, worldSetId, opts);
   },
   resume(runId, display) {

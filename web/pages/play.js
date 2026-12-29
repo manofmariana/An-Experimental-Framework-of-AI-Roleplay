@@ -62,6 +62,7 @@ import { openStateEditor } from "../views/state-editor.js";
 import { openUpgradePanel } from "../views/upgrade-panel.js";
 import { createUiToastStack, dispatchUiEvents } from "../views/play-ui-events.js";
 import { openingPreviewText } from "../views/openings-model.js";
+import { createCreationHost } from "../views/creation-host.js";
 
 /** 下拉框里「显式不使用开场白」的哨兵值（映射为 openingId: null）。 */
 const NONE_OPENING_VALUE = "__none__";
@@ -345,9 +346,29 @@ function openNewSessionModal() {
   const field = el("div", "ns-field");
   field.append(nameLabel, fieldError);
 
-  // 开局扩展预留槽：未来在此挂入「开局加点 / 角色定制」等开局步骤，当前只留一条极淡提示。
-  const extSlot = el("div", "ns-ext-slot");
-  extSlot.appendChild(el("div", "ns-ext-hint", "开局配置扩展位（后续将支持开局加点与初始设定）"));
+  let modal = null;
+  const cancelBtn = el("button", "of-btn of-btn--ghost", "取消");
+  cancelBtn.type = "button";
+  const confirmBtn = el("button", "of-btn of-btn--primary", "开始冒险");
+  confirmBtn.type = "button";
+
+  function syncCreationState() {
+    const wide = creationHost.hasCustomCreator();
+    if (modal?.overlay?.classList) {
+      modal.overlay.classList.toggle("is-wide-creation", wide);
+    }
+    if (modal?.box?.classList) {
+      modal.box.classList.toggle("is-wide-creation", wide);
+    }
+    confirmBtn.disabled = pending || !selectedSet || !creationHost.isValid();
+  }
+
+  const creationHost = createCreationHost({
+    el,
+    api,
+    trackModal,
+    onChange: syncCreationState,
+  });
 
   const openingSection = el("div", "ns-section ns-opening-section");
   openingSection.hidden = true;
@@ -413,7 +434,9 @@ function openNewSessionModal() {
   function selectWorld(setId) {
     selectedSet = setId;
     for (const [id, card] of cards) card.classList.toggle("is-selected", id === setId);
+    syncCreationState();
     void loadOpeningsFor(setId);
+    void creationHost.loadForWorld(setId);
   }
 
   /** 渲染世界包卡片网格；无可用包时禁用确认钮并引导前往世界页。 */
@@ -426,7 +449,6 @@ function openNewSessionModal() {
       grid.appendChild(el("div", "ns-world-empty", "暂无可用世界包，请先前往「世界」页新建世界包。"));
       return;
     }
-    confirmBtn.disabled = false;
     for (const setId of sets) {
       const card = el("button", "ns-world-card");
       card.type = "button";
@@ -441,22 +463,19 @@ function openNewSessionModal() {
     selectWorld(typeof preferred === "string" ? preferred : "");
   }
 
-  const cancelBtn = el("button", "of-btn of-btn--ghost", "取消");
-  cancelBtn.type = "button";
-  const confirmBtn = el("button", "of-btn of-btn--primary", "开始冒险");
-  confirmBtn.type = "button";
-
-  const modal = createModal({
+  modal = createModal({
     el,
     title: "开启新故事",
     size: "md",
-    body: [worldSection, openingSection, field, extSlot],
+    body: [worldSection, openingSection, creationHost.root, field],
     footer: [cancelBtn, confirmBtn],
     onClose: () => {
+      creationHost.destroy();
       if (typeof tracked === "function") tracked();
     },
   });
   modal.box.classList.add("new-session-modal");
+  syncCreationState();
 
   let tracked = null;
 
@@ -483,6 +502,11 @@ function openNewSessionModal() {
       nameInput.focus?.();
       return;
     }
+    if (!creationHost.isValid()) {
+      fieldError.hidden = false;
+      fieldError.textContent = creationHost.getError() || "请先完成开局角色定制。";
+      return;
+    }
     fieldError.hidden = true;
     pending = true;
     confirmBtn.disabled = true; // 防连点
@@ -492,11 +516,19 @@ function openNewSessionModal() {
       if (loadedOpenings.length > 0) {
         payload.openingId = openingSelect.value === NONE_OPENING_VALUE ? null : openingSelect.value;
       }
+      const playerOverrides = creationHost.getPlayerOverrides();
+      if (playerOverrides !== undefined) {
+        payload.playerOverrides = playerOverrides;
+      }
       result = await sendCmd("new_session", payload);
-    } catch {
-      // sendCmd 已写错误行：保持弹窗可重试
+    } catch (err) {
+      // sendCmd 已写错误行：同时在弹窗内提示并保持可重试
+      if (err?.message) {
+        fieldError.hidden = false;
+        fieldError.textContent = `新建失败：${err.message}`;
+      }
       pending = false;
-      confirmBtn.disabled = false;
+      syncCreationState();
       return;
     }
     activeWorldSetId = selectedSet;

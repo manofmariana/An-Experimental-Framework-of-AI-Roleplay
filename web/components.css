@@ -2522,21 +2522,62 @@ body.of-resizing .of-splitter--vertical {
   font-size: var(--of-text-xs);
 }
 
-/* 开局扩展预留位：虚线浅框，静默不抢注意力 */
-.ns-ext-slot {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--of-space-3);
-  border: 1px dashed var(--of-border-muted);
-  border-radius: var(--of-radius-lg);
-  background: var(--of-bg-panel-subtle);
+/* 开局自定义创角宿主区（世界包 creation/index.html 隔离 iframe） */
+.of-modal-overlay.is-wide-creation {
+  width: min(860px, calc(100vw - var(--of-space-8)));
 }
 
-.ns-ext-hint {
-  color: var(--of-text-faint);
+.of-modal-box.is-wide-creation {
+  width: 100%;
+  max-width: min(860px, calc(100vw - var(--of-space-8)));
+}
+
+.ns-creation-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-2);
+  min-width: 0;
+}
+
+.ns-creation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--of-space-2);
+}
+
+.ns-creation-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--of-radius-pill, 999px);
+  background: var(--of-bg-panel-subtle);
+  border: 1px solid var(--of-border-subtle);
+  color: var(--of-text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.ns-creation-frame-wrap {
+  width: 100%;
+  border: 1px solid var(--of-border-subtle);
+  border-radius: var(--of-radius-lg);
+  background: var(--of-bg-panel-subtle);
+  overflow: hidden;
+}
+
+.ns-creation-frame {
+  display: block;
+  width: 100%;
+  min-height: 180px;
+  border: 0;
+  background: transparent;
+}
+
+.ns-creation-error {
+  color: var(--of-danger);
   font-size: var(--of-text-xs);
-  text-align: center;
+  line-height: 1.5;
 }
 
 /* -------------------------------------------------------------------------

@@ -55,19 +55,48 @@ function splitSegments(pathname: string): string[] {
   return pathname.split("/").filter(Boolean);
 }
 
-/** 段级匹配：字面段相等，`:param` 段捕获。段数不等即不匹配。 */
+/**
+ * 段级匹配：字面段相等，`:param` 段捕获；末段以 `*name` 声明末尾通配参数，
+ * 要求路径至少覆盖固定前缀，剩余 1+ 段逐段解码后以 `/` 拼装写入 `params[name]`。
+ */
 function matchPattern(pattern: string, pathSegs: string[]): Record<string, string> | null {
   const patternSegs = splitSegments(pattern);
-  if (patternSegs.length !== pathSegs.length) return null;
+  const lastPattern = patternSegs[patternSegs.length - 1];
+  const wildcardName = lastPattern !== undefined && lastPattern.startsWith("*") ? lastPattern.slice(1) : null;
+  if (wildcardName !== null) {
+    if (pathSegs.length < patternSegs.length) return null;
+  } else if (patternSegs.length !== pathSegs.length) {
+    return null;
+  }
+  const fixedCount = wildcardName !== null ? patternSegs.length - 1 : patternSegs.length;
   const params: Record<string, string> = {};
-  for (let i = 0; i < patternSegs.length; i++) {
+  for (let i = 0; i < fixedCount; i++) {
     const p = patternSegs[i]!;
-    const seg = decodeURIComponent(pathSegs[i]!);
+    let seg: string;
+    try {
+      seg = decodeURIComponent(pathSegs[i]!);
+    } catch {
+      return null;
+    }
     if (p.startsWith(":")) {
       params[p.slice(1)] = seg;
     } else if (p !== seg) {
       return null;
     }
+  }
+  if (wildcardName !== null) {
+    const parts: string[] = [];
+    for (let i = fixedCount; i < pathSegs.length; i++) {
+      let seg: string;
+      try {
+        seg = decodeURIComponent(pathSegs[i]!);
+      } catch {
+        return null;
+      }
+      parts.push(seg);
+    }
+    if (parts.length === 0) return null;
+    params[wildcardName] = parts.join("/");
   }
   return params;
 }

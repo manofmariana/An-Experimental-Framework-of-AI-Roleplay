@@ -223,6 +223,8 @@ function setupHiDpiCanvas(canvas, logicalSize) {
  * @param {string} options.characterId 角色 ID
  * @param {string} [options.characterName] 角色名（标题展示）
  * @param {(payload: { filename: string, mimeType: string, dataBase64: string }) => Promise<any>} options.onConfirm
+ * @param {string} [options.confirmLabel] 确认按钮文案（默认「确认剪裁并上传」）
+ * @param {() => void} [options.onClose] 弹窗关闭回调（含取消与确认后关闭）
  * @param {any} [options.doc] 文档对象（测试可注入）
  * @param {any} [options.triggerEl] 触发按钮（关闭后恢复焦点）
  */
@@ -232,11 +234,15 @@ export function openAvatarCropperModal({
   characterId,
   characterName,
   onConfirm,
+  confirmLabel,
+  onClose,
   doc,
   triggerEl,
 }) {
   const scope = doc ?? (typeof globalThis === "object" ? globalThis.document : undefined);
   const titleLabel = characterName && String(characterName).trim() !== "" ? String(characterName).trim() : characterId;
+  const confirmText =
+    typeof confirmLabel === "string" && confirmLabel.trim() !== "" ? confirmLabel.trim() : "确认剪裁并上传";
 
   let loadedImage = null;
   let imgW = 0;
@@ -339,7 +345,7 @@ export function openAvatarCropperModal({
   // ---- 底部按钮 ----
   const cancelBtn = el("button", "of-btn of-btn--secondary", "取消");
   cancelBtn.type = "button";
-  const confirmBtn = el("button", "of-btn of-btn--primary", "确认剪裁并上传");
+  const confirmBtn = el("button", "of-btn of-btn--primary", confirmText);
   confirmBtn.type = "button";
   confirmBtn.disabled = true;
 
@@ -353,6 +359,7 @@ export function openAvatarCropperModal({
     triggerEl,
     onClose: () => {
       activePointerId = null;
+      if (typeof onClose === "function") onClose();
     },
   });
   modal.box.classList?.add?.("avatar-cropper-modal");
@@ -556,7 +563,7 @@ export function openAvatarCropperModal({
     confirmBtn.disabled = busy || !loadedImage;
     zoomSlider.disabled = busy || !loadedImage;
     resetBtn.disabled = busy || !loadedImage;
-    confirmBtn.textContent = busy ? "上传中…" : "确认剪裁并上传";
+    confirmBtn.textContent = busy ? "处理中…" : confirmText;
   }
 
   cancelBtn.onclick = () => {

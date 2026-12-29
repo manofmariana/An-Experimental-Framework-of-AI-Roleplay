@@ -68,7 +68,14 @@
 
 - **排印与欢迎舞台**：
   - `#stream` 内容居中限宽 `820px`（滚动条贴主舞台右缘）。
-  - 空会话/空历史（含零事件旧存档）经 `isPlayEmpty` 呈现放大居中的 Hero 欢迎舞台（大号标题与主次按钮占据视觉重心），点击「开始新会话」弹出开局弹窗（`.new-session-modal`：世界包卡片选择 + 可选开场白选择 + 可选存档命名并经 `/api/sessions/:id/rename` 落盘）。
+  - 空会话/空历史（含零事件旧存档）经 `isPlayEmpty` 呈现放大居中的 Hero 欢迎舞台（大号标题与主次按钮占据视觉重心），点击「开始新会话」弹出开局弹窗（`.new-session-modal`：世界包卡片选择 + 可选开场白选择 + 可选世界包自定义创角区 + 可选存档命名并经 `/api/sessions/:id/rename` 落盘）。
+- **开局自定义创角宿主（`views/creation-host.js` + `views/creation-host-model.js`）**：
+  - 游玩页与主页/会话页的「新建会话」弹窗共用 `createCreationHost`：切换世界包时拉取 `GET /api/worlds/:setId/creation-info`，若世界包无 `creation/index.html` 则宿主区保持隐藏；若存在则自动扩宽弹窗（`.is-wide-creation`）并挂载隔离 `<iframe>`（`sandbox="allow-scripts allow-forms allow-same-origin"`，严格核验 `event.source === iframe.contentWindow`）。
+  - 双向 `postMessage` 协议（`ofair:creation:*`，`protocolVersion: 1`）：
+    - **宿主 → 创角页 `ofair:creation:init`**（iframe `onload` 及收到 `ofair:creation:ready` 时下发）：含 `worldSetId`、`theme`（`"light" | "dark"`）、`playerDefaults`、`characterTemplate`、`avatars`、`maps`（含 `bindings` 与 `backgroundUrl`，作者可自行读取地图并写入坐标变量）、`apiBase`。
+    - **创角页 → 宿主 `ofair:creation:state`**：`{ valid?, error?, vars?, avatar?, avatarUpload? }`；`valid: false` 时宿主禁用「开始冒险」并展示内联 `error`，提交时由 `buildPlayerOverrides` 合成 `new_session.playerOverrides`（`avatarUpload` 优先于 `avatar`，空覆写自动省略）。
+    - **创角页 → 宿主 `ofair:creation:resize`**：`{ height }` 经 `[180, 1200]` px 钳制后动态调整 iframe 高度。
+    - **创角页 ↔ 宿主头像剪裁桥接**：创角页发送 `ofair:creation:pick-avatar`（`{ requestId?, characterName? }`）即可呼起框架内置 `openAvatarCropperModal` 1:1 剪裁弹窗，用户确认或取消后宿主回发 `ofair:creation:avatar-picked`（`{ requestId, cancelled, filename?, mimeType?, dataBase64? }`）。
 - **卡片与头像渲染**：
   - 正文卡无重外框精装排印、操作头常态弱化悬停清晰。
   - 玩家卡与角色/次级单位卡头均通过统一渲染器展示角色头像（`GET /api/session/assets/avatars/:filename`，拟真模式下尊重 `status.denied`，未设置或加载失败平滑回退首字圆标）。
