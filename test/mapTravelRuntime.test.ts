@@ -1,0 +1,721 @@
+/**
+ * 坐标地图旅途运行期集成测试（application 套件）：
+ * 1. 角色 travel 状态持久化与原子回溯（setVars + VarChange undo/redo）；
+ * 2. GM travels 校验与执行（straight/road 双模式、timer 覆盖、effectiveDurations、能力阻断、密道 TAG 群体通过/拒绝、父子地图切换）；
+ * 3. 时钟推进与途中插值（中间坐标/区域/level 实时更新，到达时刻恢复地点名、清 travel 并合组）；
+ * 4. 精确接近相遇（encounter_tick：双向相向移动组精确中断合组；跨图或同坐标异室静止实体不误报）；
+ * 5. 旅途平和唤醒（peacefulWake: enabled=true, probability=1 → 途中平和唤醒且无恶性判定）；
+ * 6. projectMapView / renderMapContextEntries / previewMapRoute（拟真隐藏无 TAG 密道、全知可见、旅途折线与 ETA 实时投影）。
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { buildHistory } from "../src/application/historyProjection.js";
+import {
+  advanceTravelsToClock,
+  applyGmTravels,
+  detectNextTravelEncounter,
+  interruptCharacterTravel,
+  validateGmTravels,
+} from "../src/application/mapTravelEffects.js";
+import { projectMapView, renderMapContextEntries } from "../src/application/mapProjection.js";
+import { applyScheduleSetup } from "../src/application/scheduleEffects.js";
+import type { DicePort } from "../src/ports.js";
+import { MAX_OMNISCIENCE_WEIGHT } from "../src/tags/evaluate.js";
+import { SYSTEM_OMNISCIENT_TAG } from "../src/tags/registry.js";
+import { ArchiveStore } from "../src/truth/archive.js";
+import { CharactersStore } from "../src/truth/charactersStore.js";
+import { EventsStore } from "../src/truth/events.js";
+import { LoreStore } from "../src/truth/loreStore.js";
+import type { TruthStores } from "../src/truth/stores.js";
+import { parseSys, SysStore } from "../src/truth/sysStore.js";
+import { bindCascade, cascadeAllRoots, varWriteDepsOf } from "../src/truth/varWrite.js";
+import { WorldStore } from "../src/truth/worldStore.js";
+import type { CharacterTravelState } from "../src/vars/mapTravel.js";
+import {
+  TEST_VARS_TEMPLATE_RAW,
+  buildAdjudication,
+  buildDecision,
+  buildManifest,
+  buildPromptsStore,
+  buildSysFile,
+  buildSysStructsRaw,
+  buildWorldTree,
+} from "./builders/index.js";
+import { SessionHarness } from "./harness/session.js";
+
+const h = new SessionHarness("airp-map-travel-rt-");
+const PAUSE_EVERY_STEP = { everyStep: true, beforeGm: false, afterGm: false, afterProse: false };
+
+const MAP_TEMPLATE_RAW = {
+  ...TEST_VARS_TEMPLATE_RAW,
+  character: {
+    children: {
+      ...TEST_VARS_TEMPLATE_RAW.character.children,
+      location: {
+        children: {
+          map_id: "string",
+          x: "number",
+          y: "number",
+          region: "string",
+          level: "number",
+        },
+      },
+      attachtags: "tag_object_list",
+      removetags: "tag_object_list",
+      has_tag: {
+        valueType: "tag_object_list",
+        formula: {
+          op: "union",
+          terms: [
+            { attach: [] as string[] },
+            { sys: "cid" },
+            { sys: "location" },
+            { sys: "channel" },
+          ],
+        },
+      },
+      attachabilities: "ability_list",
+      removeabilities: "ability_list",
+      has_abilities: {
+        valueType: "ability_list",
+        formula: {
+          op: "union",
+          terms: [{ attach: [] as string[] }],
+        },
+      },
+    },
+  },
+};
+
+const ABILITIES_RAW = {
+  abilities: {
+    climb: { description: "可翻越峭壁区域" },
+  },
+  channels: {},
+};
+
+const STRAIGHT_MAPS_RAW = {
+  travel: {
+    baseSpeed: 10,
+    groupSpeedMode: "min" as const,
+  },
+  maps: [
+    {
+      id: "world",
+      name: "边境荒原",
+      width: 1000,
+      height: 1000,
+      kind: "world" as const,
+      routingMode: "straight" as const,
+      encounterDistance: 20,
+      regions: [
+        {
+          id: "plains",
+          name: "平原",
+          polygon: [
+            { x: 0, y: 0 },
+            { x: 1000, y: 0 },
+            { x: 1000, y: 1000 },
+            { x: 0, y: 1000 },
+          ],
+          level: 1,
+        },
+        {
+          id: "cliff",
+          name: "峭壁",
+          parentId: "plains",
+          polygon: [
+            { x: 100, y: 0 },
+            { x: 200, y: 0 },
+            { x: 200, y: 400 },
+            { x: 100, y: 400 },
+          ],
+          level: 5,
+          requiredAbilities: ["climb"],
+        },
+      ],
+      locations: [
+        { id: "west", name: "西镇", x: 0, y: 100 },
+        { id: "east", name: "东营", x: 300, y: 100 },
+        { id: "south", name: "南岗", x: 0, y: 500 },
+        { id: "se", name: "东南驿", x: 300, y: 500 },
+      ],
+    },
+    {
+      id: "inn_submap",
+      name: "西镇旅店",
+      width: 200,
+      height: 200,
+      kind: "submap" as const,
+      parentMapId: "world",
+      parentLocationId: "west",
+      encounterDistance: 20,
+      regions: [],
+      locations: [
+        { id: "lobby", name: "大堂", x: 50, y: 50 },
+        { id: "room1", name: "一楼客房", x: 120, y: 50 },
+      ],
+    },
+  ],
+};
+
+const ROAD_MAPS_RAW = {
+  travel: {
+    baseSpeed: 10,
+    groupSpeedMode: "min" as const,
+  },
+  maps: [
+    {
+      id: "valley",
+      name: "双路峡谷",
+      width: 500,
+      height: 500,
+      routingMode: "road" as const,
+      roads: [
+        {
+          id: "main_road",
+          name: "大道",
+          points: [
+            { x: 0, y: 0 },
+            { x: 0, y: 200 },
+            { x: 200, y: 200 },
+            { x: 200, y: 0 },
+          ],
+          bidirectional: true,
+          level: 2,
+          speedFactor: 1,
+        },
+        {
+          id: "secret_path",
+          name: "密道",
+          points: [
+            { x: 0, y: 0 },
+            { x: 200, y: 0 },
+          ],
+          bidirectional: true,
+          level: 4,
+          speedFactor: 1,
+          tags: [{ name: "密道情报", level: 10 }],
+          description: "仅知情人晓得的捷径",
+        },
+      ],
+      regions: [
+        {
+          id: "mid_zone",
+          name: "峡谷中段",
+          polygon: [
+            { x: 50, y: 150 },
+            { x: 150, y: 150 },
+            { x: 150, y: 250 },
+            { x: 50, y: 250 },
+          ],
+          level: 3,
+        },
+      ],
+      locations: [
+        { id: "start", name: "谷口", x: 0, y: 0 },
+        { id: "end", name: "谷尾", x: 200, y: 0 },
+      ],
+    },
+  ],
+};
+
+function fixedDice(value: number): DicePort {
+  return () => value;
+}
+
+function makeTruth(
+  mapsRegistry: unknown,
+  chars: {
+    cid: string;
+    name: string;
+    locationName: string;
+    mapId?: string;
+    x?: number;
+    y?: number;
+    timer?: number | null;
+    group?: number;
+    isPlayer?: boolean;
+    abilities?: string[];
+    tags?: string[];
+    level?: number;
+  }[],
+  clock = 0,
+): TruthStores {
+  const sysData = buildSysFile(
+    buildSysStructsRaw({
+      varsTemplate: MAP_TEMPLATE_RAW,
+      abilitiesRegistry: ABILITIES_RAW,
+      mapsRegistry,
+    }),
+  );
+  const sys = new SysStore(sysData);
+  const parsed = parseSys(sys.saveData());
+  const world = new WorldStore(buildWorldTree(clock));
+  const manifests = chars.map((spec) =>
+    buildManifest({
+      id: spec.cid,
+      name: spec.name,
+      isPlayer: spec.isPlayer ?? false,
+      timer: spec.timer === undefined ? 0 : spec.timer,
+      level: { current: spec.level ?? 1, upgraded: spec.level ?? 1 },
+      location: { name: spec.locationName, level: 1 },
+      vars: {
+        attachtags: ["aud", "vis", ...(spec.tags ?? [])],
+        attachabilities: [...(spec.abilities ?? [])],
+      },
+    }),
+  );
+  const characters = CharactersStore.fromManifests(
+    manifests,
+    clock,
+    parsed.template.characterVars,
+    parsed.template.character,
+  );
+  for (const spec of chars) {
+    if (spec.group !== undefined && spec.group !== 0) {
+      characters.setVars(spec.cid, { group: spec.group });
+    }
+    if (spec.mapId !== undefined || spec.x !== undefined || spec.y !== undefined) {
+      characters.writeRaw(spec.cid, "location.map_id", { value: spec.mapId ?? "", tags: [] });
+      characters.writeRaw(spec.cid, "location.x", { value: spec.x ?? 0, tags: [] });
+      characters.writeRaw(spec.cid, "location.y", { value: spec.y ?? 0, tags: [] });
+    }
+  }
+  const deps = varWriteDepsOf(parsed, new Set(Object.keys(characters.all())));
+  bindCascade({ world, characters }, deps);
+  cascadeAllRoots({ world, characters }, deps);
+  return {
+    world,
+    characters,
+    events: new EventsStore(),
+    loreStore: LoreStore.initFrom({}),
+    prompts: buildPromptsStore(),
+    archive: new ArchiveStore(),
+    sys,
+  } as unknown as TruthStores;
+}
+
+describe("mapTravelRuntime：持久状态、寻路执行、插值、相遇、平和唤醒与投影", () => {
+  it("1. Character.travel 状态持久化、序列化与原子 VarChange 回溯", () => {
+    const truth = makeTruth(STRAIGHT_MAPS_RAW, [
+      { cid: "C0", name: "主角", locationName: "西镇", mapId: "world", x: 0, y: 100, isPlayer: true },
+    ]);
+    assert.equal(truth.characters.get("C0").travel, null);
+
+    const travelState: CharacterTravelState = {
+      mapId: "world",
+      startedAt: 0,
+      arriveAt: 30,
+      speed: 10,
+      segments: [
+        {
+          from: { x: 0, y: 100 },
+          to: { x: 300, y: 100 },
+          length: 300,
+          startMinute: 0,
+          endMinute: 30,
+          speedFactor: 1,
+          roadId: null,
+          regionId: "plains",
+          level: 1,
+        },
+      ],
+      destination: { x: 300, y: 100, locationId: "east", locationName: "东营" },
+      companionCids: ["C0"],
+      peacefulWakeCount: 0,
+    };
+
+    const setChanges = truth.characters.setVars("C0", { travel: travelState });
+    assert.ok(setChanges.length >= 1);
+    const travelChange = setChanges.find((c) => c.path === "characters.C0.travel");
+    assert.ok(travelChange !== undefined);
+    assert.equal(
+      typeof (travelChange.after as { value?: unknown })?.value,
+      "string",
+      "VarChange 外壳 value 应存储原子序列化字符串",
+    );
+    assert.deepEqual(truth.characters.get("C0").travel, travelState);
+
+    // 模拟 save/reload 往返
+    const reloaded = new CharactersStore(
+      JSON.parse(JSON.stringify(truth.characters.saveData().characters)),
+    );
+    assert.deepEqual(reloaded.get("C0").travel, travelState);
+
+    // 逆序回溯 travel 写入
+    for (const ch of [...setChanges].reverse()) {
+      truth.characters.revertChange(ch);
+    }
+    assert.equal(truth.characters.get("C0").travel, null);
+
+    // 再次写入后清零，再回溯应恢复
+    truth.characters.setVars("C0", { travel: travelState });
+    const clearChanges = truth.characters.setVars("C0", { travel: null });
+    assert.equal(truth.characters.get("C0").travel, null);
+    for (const ch of [...clearChanges].reverse()) {
+      truth.characters.revertChange(ch);
+    }
+    assert.deepEqual(truth.characters.get("C0").travel, travelState);
+  });
+
+  it("2. GM travels 校验与执行：能力阻断、密道 TAG 群体放行/绕路、timer 覆盖与父子地图切换", () => {
+    // 2a. straight 模式：穿越峭壁需要全员持有 climb
+    const blockedTruth = makeTruth(STRAIGHT_MAPS_RAW, [
+      { cid: "C0", name: "主角", locationName: "西镇", mapId: "world", x: 0, y: 100, isPlayer: true, abilities: ["climb"] },
+      { cid: "C1001", name: "随从", locationName: "西镇", mapId: "world", x: 0, y: 100, abilities: [] },
+    ]);
+    const blockedSys = parseSys(blockedTruth.sys.saveData());
+    assert.throws(
+      () =>
+        validateGmTravels(blockedTruth, blockedSys, [
+          { cids: ["C0", "C1001"], target_location_id: "east" },
+        ]),
+      /攀岩|climb/,
+      "任一成员缺少所需能力应阻断通行并给出清晰报错",
+    );
+
+    // 补齐南路（无峭壁）可正常出发，且覆盖 timer 与 location.name
+    const okRes = applyGmTravels(
+      blockedTruth,
+      blockedSys,
+      [{ cids: ["C0", "C1001"], target_location_id: "south" }],
+      fixedDice(10),
+    );
+    assert.equal(okRes.overriddenTimers.get("C0"), 40);
+    assert.equal(okRes.overriddenTimers.get("C1001"), 40);
+    assert.equal(blockedTruth.characters.get("C0").timer, 40);
+    assert.equal(blockedTruth.characters.get("C0").location.name, "前往南岗");
+    assert.equal(blockedTruth.characters.get("C1001").location.name, "前往南岗");
+    assert.equal(blockedTruth.characters.get("C0").travel?.destination.locationName, "南岗");
+
+    // 2b. road 模式：密道 TAG（群体至少一人持有即可走捷径，无人持有绕走大道）
+    const withTagTruth = makeTruth(ROAD_MAPS_RAW, [
+      { cid: "C0", name: "向导", locationName: "谷口", mapId: "valley", x: 0, y: 0, isPlayer: true, tags: ["密道情报"] },
+      { cid: "C1001", name: "同伴", locationName: "谷口", mapId: "valley", x: 0, y: 0 },
+    ]);
+    const withTagSys = parseSys(withTagTruth.sys.saveData());
+    const fastRes = applyGmTravels(
+      withTagTruth,
+      withTagSys,
+      [{ cids: ["C0", "C1001"], target_location_id: "end" }],
+      fixedDice(10),
+    );
+    assert.equal(fastRes.overriddenTimers.get("C0"), 20, "持有密道情报时走 200 距离捷径 = 20 分钟");
+    assert.ok(withTagTruth.characters.get("C0").travel!.segments.some((s) => s.roadId === "secret_path"));
+
+    const noTagTruth = makeTruth(ROAD_MAPS_RAW, [
+      { cid: "C0", name: "旅人", locationName: "谷口", mapId: "valley", x: 0, y: 0, isPlayer: true },
+      { cid: "C1001", name: "同伴", locationName: "谷口", mapId: "valley", x: 0, y: 0 },
+    ]);
+    const noTagSys = parseSys(noTagTruth.sys.saveData());
+    const slowRes = applyGmTravels(
+      noTagTruth,
+      noTagSys,
+      [{ cids: ["C0", "C1001"], target_location_id: "end" }],
+      fixedDice(10),
+    );
+    assert.equal(slowRes.overriddenTimers.get("C0"), 60, "无密道情报时绕走 600 距离大道 = 60 分钟");
+    assert.ok(noTagTruth.characters.get("C0").travel!.segments.every((s) => s.roadId !== "secret_path"));
+
+    // 2c. 父子地图进入与退出（world <-> inn_submap）
+    const subTruth = makeTruth(STRAIGHT_MAPS_RAW, [
+      { cid: "C0", name: "主角", locationName: "西镇", mapId: "world", x: 0, y: 100, isPlayer: true },
+    ]);
+    const subSys = parseSys(subTruth.sys.saveData());
+    applyGmTravels(
+      subTruth,
+      subSys,
+      [{ cids: ["C0"], target_map_id: "inn_submap", target_location_id: "lobby" }],
+      fixedDice(10),
+    );
+    assert.equal(subTruth.characters.get("C0").location.name, "大堂");
+    assert.equal(subTruth.characters.get("C0").travel, null);
+    assert.equal(
+      (subTruth.characters.tree("C0")["location"] as Record<string, { value: unknown }>)["map_id"]?.value,
+      "inn_submap",
+    );
+
+    // 从子地图返回父地图并前往南岗（从父地点西镇 (0,100) 出发 → (0,500) = 40 分钟）
+    const exitRes = applyGmTravels(
+      subTruth,
+      subSys,
+      [{ cids: ["C0"], target_map_id: "world", target_location_id: "south" }],
+      fixedDice(10),
+    );
+    assert.equal(exitRes.overriddenTimers.get("C0"), 40);
+    assert.equal(subTruth.characters.get("C0").travel?.mapId, "world");
+    assert.equal(subTruth.characters.get("C0").travel?.destination.locationName, "南岗");
+  });
+
+  it("3. 时钟推进与途中插值：中程更新坐标/区域/level，抵达后恢复地点名并合组", () => {
+    const truth = makeTruth(ROAD_MAPS_RAW, [
+      { cid: "C0", name: "行者", locationName: "谷口", mapId: "valley", x: 0, y: 0, isPlayer: true, timer: 0 },
+      { cid: "C1001", name: "守卫", locationName: "谷尾", mapId: "valley", x: 200, y: 0, timer: 60 },
+    ]);
+    const parsedSys = parseSys(truth.sys.saveData());
+    applyGmTravels(truth, parsedSys, [{ cids: ["C0"], target_location_id: "end" }], fixedDice(10));
+    assert.equal(truth.characters.get("C0").timer, 60);
+
+    // 推进到 30 分钟（大道中段 x=100, y=200，位于峡谷中段）
+    applyScheduleSetup(truth, { due: 30, actedClears: [], cycleIncrement: false, foreground: [] }, fixedDice(10));
+    const midLoc = truth.characters.tree("C0")["location"] as Record<string, { value: unknown }>;
+    assert.equal(midLoc["x"]?.value, 100);
+    assert.equal(midLoc["y"]?.value, 200);
+    assert.equal(midLoc["region"]?.value, "峡谷中段");
+    assert.equal(truth.characters.get("C0").location.name, "前往谷尾", "途中不得篡改 location.name");
+    assert.ok(truth.characters.get("C0").travel !== null);
+
+    // 推进到 60 分钟抵达目的地，应清理 travel 并与 C1001 合组
+    const arriveRes = advanceTravelsToClock(truth, parsedSys, 60, fixedDice(10));
+    assert.deepEqual(arriveRes.arrivedCids, ["C0"]);
+    assert.equal(truth.characters.get("C0").travel, null);
+    assert.equal(truth.characters.get("C0").location.name, "谷尾");
+    assert.ok(
+      truth.characters.get("C0").group !== 0 &&
+        truth.characters.get("C0").group === truth.characters.get("C1001").group,
+      "抵达后应通过 rederiveGroups 与同地同刻角色合组",
+    );
+  });
+
+  it("4. 精确接近相遇（encounter_tick）与静态跨图/异室防误报", async () => {
+    // 4a. 防误报：不同地图与同坐标不同室内房间均不触发相遇
+    const staticTruth = makeTruth(STRAIGHT_MAPS_RAW, [
+      { cid: "C0", name: "甲", locationName: "房间A", mapId: "world", x: 0, y: 100, isPlayer: true },
+      { cid: "C1001", name: "乙", locationName: "房间B", mapId: "world", x: 0, y: 100 },
+      { cid: "C1002", name: "丙", locationName: "大堂", mapId: "inn_submap", x: 0, y: 100 },
+    ]);
+    const staticSys = parseSys(staticTruth.sys.saveData());
+    assert.equal(detectNextTravelEncounter(staticTruth, staticSys, 0, 100), null);
+
+    // 4b. GameSession 端到端相遇：C0 从南岗(0,500)→东南驿(300,500)，C1001 从东南驿→南岗
+    //     距离 300，各速度 10，相向接近速度 20，encounterDistance = 20 → 距 20 发生在 t = (300 - 20)/20 = 14
+    const worldId = "encounter_world";
+    h.setupWorld(
+      worldId,
+      [
+        {
+          id: "C0",
+          name: "主角",
+          location: "南岗",
+          timer: 0,
+          isPlayer: true,
+          vars: { attachtags: ["aud", "vis"], location: { map_id: "world", x: 0, y: 500 } },
+        },
+        {
+          id: "C1001",
+          name: "商队",
+          location: "东南驿",
+          timer: 30,
+          vars: { attachtags: ["aud", "vis"], location: { map_id: "world", x: 300, y: 500 } },
+        },
+      ],
+      { varsTemplate: MAP_TEMPLATE_RAW, abilities: ABILITIES_RAW },
+    );
+    fs.writeFileSync(path.join(h.assetsDir, worldId, "maps.json"), JSON.stringify(STRAIGHT_MAPS_RAW, null, 2) + "\n");
+
+    const s = h.makeSession(`run-enc-${process.pid}`, worldId, {
+      gm: [
+        buildAdjudication({
+          narrativity: "skip",
+          durations: [{ cid: "C0", span: { min: 1 } }],
+          travels: [{ cids: ["C0"], target_location_id: "se" }],
+        }),
+      ],
+      options: { rollDice: fixedDice(99) },
+    });
+    s.setPauseOptions(PAUSE_EVERY_STEP);
+    // 给 C1001 设置反向旅途（从东南驿前往南岗，t=0..30）
+    const sTruth = (s as unknown as { liveTruth: () => TruthStores }).liveTruth();
+    const parsedSys = parseSys(sTruth.sys.saveData());
+    applyGmTravels(sTruth, parsedSys, [{ cids: ["C1001"], target_location_id: "south" }], fixedDice(10));
+
+    // 玩家回合 → GM 裁决启动 C0 旅途
+    await s.handlePlayerInput(JSON.stringify(buildDecision({ action: "出发前往东南驿" })));
+    await s.continuePipeline();
+    assert.equal(h.charState(s, "C0").travel?.arriveAt, 30);
+    assert.equal(h.charState(s, "C1001").travel?.arriveAt, 30);
+
+    // 下一步应派发 encounter_tick 并于 t=14 精确中断双方旅途、合组
+    await s.continuePipeline();
+    assert.equal(s.getPipelineCurrent()?.kind, "encounter_tick");
+    assert.equal(sTruth.world.clock, 14);
+    assert.equal(h.charState(s, "C0").travel, null);
+    assert.equal(h.charState(s, "C1001").travel, null);
+    assert.equal(h.charState(s, "C0").location.name, h.charState(s, "C1001").location.name);
+    assert.equal(h.charState(s, "C0").location.name, "平原");
+    assert.ok(
+      h.charState(s, "C0").group !== 0 &&
+        h.charState(s, "C0").group === h.charState(s, "C1001").group,
+      "相遇中断后双方应合并到同一个分组",
+    );
+    assert.equal(h.charState(s, "C0").timer, 14);
+    assert.equal(h.charState(s, "C1001").timer, 14);
+  });
+
+  it("5. 旅途平和唤醒：enabled=true, probability=1 → 途中平和唤醒且无恶性判定", async () => {
+    const peacefulMaps = {
+      ...STRAIGHT_MAPS_RAW,
+      travel: {
+        baseSpeed: 10,
+        groupSpeedMode: "min" as const,
+        peacefulWake: {
+          enabled: true,
+          probability: 1,
+          maxWakesPerTrip: 2,
+        },
+      },
+    };
+    const worldId = "peaceful_world";
+    h.setupWorld(
+      worldId,
+      [
+        {
+          id: "C0",
+          name: "主角",
+          location: "南岗",
+          timer: 0,
+          isPlayer: true,
+          vars: { attachtags: ["aud", "vis"], location: { map_id: "world", x: 0, y: 500 } },
+        },
+        {
+          id: "C1001",
+          name: "旅人",
+          location: "西镇",
+          timer: 10,
+          vars: { attachtags: ["aud", "vis"], location: { map_id: "world", x: 0, y: 100 } },
+        },
+      ],
+      { varsTemplate: MAP_TEMPLATE_RAW, abilities: ABILITIES_RAW },
+    );
+    fs.writeFileSync(path.join(h.assetsDir, worldId, "maps.json"), JSON.stringify(peacefulMaps, null, 2) + "\n");
+
+    // 骰子队列：常规 GM 判定等取高值（100）使普通突发不命中，平和唤醒 roll 1 <= 10000 命中
+    const incidentMissDice: DicePort = (sides) => (sides === 10000 ? 1 : sides);
+    const s2 = h.makeSession(`run-peace-${process.pid}`, worldId, {
+      gm: [
+        buildAdjudication({
+          narrativity: "skip",
+          durations: [{ cid: "C0", span: { min: 1 } }],
+        }),
+        { text: "路边歇脚时遇到一位友好的行商。", deltas: [] },
+      ],
+      options: { rollDice: incidentMissDice },
+    });
+    s2.setPauseOptions(PAUSE_EVERY_STEP);
+    const s2Truth = (s2 as unknown as { liveTruth: () => TruthStores }).liveTruth();
+    const sys2 = parseSys(s2Truth.sys.saveData());
+    applyGmTravels(s2Truth, sys2, [{ cids: ["C1001"], target_location_id: "south" }], incidentMissDice);
+    // 让 C0 行动并经 GM skip 结算，触发 maybeTriggerIncident → 命中平和唤醒 C1001
+    await s2.handlePlayerInput(JSON.stringify(buildDecision({ action: "整理行装" })));
+    await s2.continuePipeline();
+
+    const incStep = s2.getPipelineCurrent();
+    assert.equal(incStep?.kind, "incident");
+    const incResult = incStep?.result as {
+      peaceful?: boolean;
+      roll: { malignant: boolean; severity: number };
+      target: { cids: string[] };
+    };
+    assert.equal(incResult.peaceful, true);
+    assert.equal(incResult.roll.malignant, false);
+    assert.equal(incResult.roll.severity, 0);
+    assert.deepEqual(incResult.target.cids, ["C1001"]);
+    assert.equal(h.charState(s2, "C1001").travel, null, "平和唤醒后旅途应中断落地");
+    assert.equal(h.charState(s2, "C1001").timer, s2Truth.world.clock);
+
+    // historyProjection 透传 peaceful
+    const hist = buildHistory(s2.getEvents(), s2.getArchive(), s2.getPipelineCurrent());
+    assert.equal(hist.mode, "full");
+    if (hist.mode === "full") {
+      const inc = hist.turns.flatMap((t) => t.incidents ?? [])[0];
+      assert.equal(inc?.peaceful, true);
+      assert.equal(inc?.malignant, false);
+    }
+  });
+
+  it("6. projectMapView / renderMapContextEntries / previewMapRoute：密道 TAG 迷雾与实时插值", () => {
+    const truth = makeTruth(ROAD_MAPS_RAW, [
+      { cid: "C0", name: "旅人", locationName: "谷口", mapId: "valley", x: 0, y: 0, isPlayer: true, timer: 0 },
+      { cid: "C1001", name: "向导", locationName: "谷口", mapId: "valley", x: 0, y: 0, timer: 0, tags: ["密道情报"] },
+    ]);
+    const parsedSys = parseSys(truth.sys.saveData());
+    const playerScope = { tags: new Set(["aud", "vis", "C0", "谷口"]), omniscienceWeight: 0 };
+    const omniScope = { tags: new Set([SYSTEM_OMNISCIENT_TAG]), omniscienceWeight: MAX_OMNISCIENCE_WEIGHT };
+
+    // 拟真视图隐藏密道，全知视图展示密道
+    const realView = projectMapView(truth, parsedSys, playerScope, "test", { selfCid: "C0", omniscient: false });
+    assert.equal(realView.clock, 0);
+    assert.equal(realView.maps[0]!.routingMode, "road");
+    assert.deepEqual(realView.maps[0]!.roads.map((r) => r.id), ["main_road"]);
+
+    const omniView = projectMapView(truth, parsedSys, omniScope, "test", { omniscient: true });
+    assert.deepEqual(omniView.maps[0]!.roads.map((r) => r.id), ["main_road", "secret_path"]);
+
+    // 启动 C0 沿大道移动并在 t=30 投影：应呈现实时坐标 (100, 200) 与 travel 折线
+    applyGmTravels(truth, parsedSys, [{ cids: ["C0"], target_location_id: "end" }], fixedDice(10));
+    truth.world.setClock(30);
+    const midView = projectMapView(truth, parsedSys, playerScope, "test", { selfCid: "C0", omniscient: false });
+    const c0Proj = midView.maps[0]!.characters.find((c) => c.cid === "C0")!;
+    assert.equal(c0Proj.x, 100);
+    assert.equal(c0Proj.y, 200);
+    assert.ok(c0Proj.travel !== null);
+    assert.equal(c0Proj.travel.destinationName, "谷尾");
+    assert.equal(c0Proj.travel.progress, 0.5);
+    assert.ok(c0Proj.travel.segments.length >= 1);
+
+    // 提示词上下文注入：角色不可见密道但可见自身旅途 ETA；GM 可见密道与 travels 提醒
+    const charCtx = renderMapContextEntries(truth, parsedSys, { kind: "character", cid: "C0" }, playerScope)
+      .map((e) => e.content)
+      .join("\n");
+    assert.doesNotMatch(charCtx, /密道/);
+    assert.match(charCtx, /大道/);
+    assert.match(charCtx, /预计到达时刻 60/);
+
+    const gmCtx = renderMapContextEntries(truth, parsedSys, { kind: "gm" }, omniScope)
+      .map((e) => e.content)
+      .join("\n");
+    assert.match(gmCtx, /密道/);
+    assert.match(gmCtx, /AdjudicationPackage\.travels/);
+
+    // interruptCharacterTravel 直接落在大道名称上
+    interruptCharacterTravel(truth, parsedSys, "C0", 30);
+    assert.equal(truth.characters.get("C0").travel, null);
+    assert.equal(truth.characters.get("C0").location.name, "大道");
+
+    // GameSession.previewMapRoute：拟真模式不泄露密道，全知模式可走密道；同组能力门控生效
+    const previewWorldId = "preview_world";
+    h.setupWorld(
+      previewWorldId,
+      [
+        {
+          id: "C0",
+          name: "旅人",
+          location: "谷口",
+          timer: 0,
+          isPlayer: true,
+          vars: { attachtags: ["aud", "vis"], location: { map_id: "valley", x: 0, y: 0 } },
+        },
+      ],
+      { varsTemplate: MAP_TEMPLATE_RAW, abilities: ABILITIES_RAW },
+    );
+    fs.writeFileSync(path.join(h.assetsDir, previewWorldId, "maps.json"), JSON.stringify(ROAD_MAPS_RAW, null, 2) + "\n");
+    const ps = h.makeSession(`run-preview-${process.pid}`, previewWorldId);
+    ps.setPauseOptions(PAUSE_EVERY_STEP);
+
+    const realPreview = ps.previewMapRoute({ mapId: "valley", targetLocationId: "end", mode: "realistic" });
+    assert.equal(realPreview.ok, true);
+    if (realPreview.ok) {
+      assert.equal(realPreview.travelMinutes, 60);
+      assert.ok(!realPreview.usedRoadIds.includes("secret_path"));
+    }
+    const omniPreview = ps.previewMapRoute({ mapId: "valley", targetLocationId: "end", mode: "omniscient" });
+    assert.equal(omniPreview.ok, true);
+    if (omniPreview.ok) {
+      assert.equal(omniPreview.travelMinutes, 20);
+      assert.ok(omniPreview.usedRoadIds.includes("secret_path"));
+    }
+  });
+});

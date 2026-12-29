@@ -13,6 +13,8 @@ import {
   isSafeImageAssetFilename,
   mimeTypeForImageAsset,
 } from "../shared/imageAsset.js";
+import type { AbilitiesRegistry } from "./abilities.js";
+import { assertValidTriggerExpr } from "./triggerExpr.js";
 
 // ---------------------------------------------------------------------------
 // 底图资产文件名安全校验与 MIME 映射（复用 shared/imageAsset，保留原名别名）
@@ -46,6 +48,22 @@ export const MapTagMountSchema = z
   .strict();
 export type MapTagMount = z.infer<typeof MapTagMountSchema>;
 
+export const MapLevelRuleSchema = z
+  .object({
+    when: z.string().min(1),
+    level: z.number().finite(),
+  })
+  .strict();
+export type MapLevelRule = z.infer<typeof MapLevelRuleSchema>;
+
+export const MapSpeedFactorRuleSchema = z
+  .object({
+    when: z.string().min(1),
+    speedFactor: z.number().positive().finite(),
+  })
+  .strict();
+export type MapSpeedFactorRule = z.infer<typeof MapSpeedFactorRuleSchema>;
+
 export const MapRegionSchema = z
   .object({
     id: z.string().min(1),
@@ -56,12 +74,55 @@ export const MapRegionSchema = z
     polygon: z.array(MapPointSchema).min(3),
     /** 区域层级 / 探索与突发参考基准 level（有限数，可由子地点继承） */
     level: z.number().finite(),
+    /** 动态 level 覆写规则（按序取首条命中） */
+    levelRules: z.array(MapLevelRuleSchema).optional(),
+    /** 静态可通行标记（运行期缺省 true） */
+    passable: z.boolean().optional(),
+    /** 动态可通行条件表达式（设定时优先判定；群体全员须为真） */
+    passableWhen: z.string().min(1).optional(),
+    /** 通行所需能力列表（群体全员须持有全部能力） */
+    requiredAbilities: z.array(z.string().min(1)).optional(),
+    /** 静态移速系数（运行期缺省 1） */
+    speedFactor: z.number().positive().finite().optional(),
+    /** 动态移速系数覆写规则（按序取首条命中） */
+    speedFactorRules: z.array(MapSpeedFactorRuleSchema).optional(),
     description: z.string().optional(),
     /** 内容侧 TAG 挂载（缺省空数组 = 全员可见；用于探索迷雾/秘密区域隔离） */
     tags: z.array(MapTagMountSchema).optional(),
   })
   .strict();
 export type MapRegion = z.infer<typeof MapRegionSchema>;
+
+export const MapRoadSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    /** 道路折线顶点序列（至少 2 个点） */
+    points: z.array(MapPointSchema).min(2),
+    /** 是否双向通行（运行期缺省 true） */
+    bidirectional: z.boolean().optional(),
+    /** 道路独立 level（可选；缺省继承所在区域） */
+    level: z.number().finite().optional(),
+    /** 动态 level 覆写规则（按序取首条命中） */
+    levelRules: z.array(MapLevelRuleSchema).optional(),
+    /** 静态移速系数（运行期缺省 1） */
+    speedFactor: z.number().positive().finite().optional(),
+    /** 分段移速系数（若设置，长度须等于 points.length - 1） */
+    segmentFactors: z.array(z.number().positive().finite()).optional(),
+    /** 动态移速系数覆写规则（按序取首条命中） */
+    speedFactorRules: z.array(MapSpeedFactorRuleSchema).optional(),
+    /** 静态可通行标记（运行期缺省 true） */
+    passable: z.boolean().optional(),
+    /** 动态可通行条件表达式（设定时优先判定；群体全员须为真） */
+    passableWhen: z.string().min(1).optional(),
+    /** 通行所需能力列表（群体全员须持有全部能力） */
+    requiredAbilities: z.array(z.string().min(1)).optional(),
+    /** 内容侧 TAG 挂载（用于密道等：群体至少一人满足即可通行） */
+    tags: z.array(MapTagMountSchema).optional(),
+    description: z.string().optional(),
+  })
+  .strict();
+export type MapRoad = z.infer<typeof MapRoadSchema>;
 
 export const MapLocationSchema = z
   .object({
@@ -73,6 +134,18 @@ export const MapLocationSchema = z
     regionId: z.string().min(1).nullable().optional(),
     /** 地点独立 level（可选；未填时自动继承所属最内层区域的 level） */
     level: z.number().finite().optional(),
+    /** 动态 level 覆写规则（按序取首条命中） */
+    levelRules: z.array(MapLevelRuleSchema).optional(),
+    /** 静态移速系数（可选） */
+    speedFactor: z.number().positive().finite().optional(),
+    /** 动态移速系数覆写规则（按序取首条命中） */
+    speedFactorRules: z.array(MapSpeedFactorRuleSchema).optional(),
+    /** 静态可通行标记（运行期缺省 true） */
+    passable: z.boolean().optional(),
+    /** 动态可通行条件表达式（设定时优先判定；群体全员须为真） */
+    passableWhen: z.string().min(1).optional(),
+    /** 通行所需能力列表（群体全员须持有全部能力） */
+    requiredAbilities: z.array(z.string().min(1)).optional(),
     description: z.string().optional(),
     /** 内容侧 TAG 挂载（缺省空数组 = 全员可见；用于未知地点迷雾隔离） */
     tags: z.array(MapTagMountSchema).optional(),
@@ -88,11 +161,43 @@ export const MapDefinitionSchema = z
     height: z.number().positive().finite(),
     /** 可选背景底图文件名（位于世界包 maps/<filename>，禁止路径分隔符） */
     background: z.string().min(1).optional(),
+    /** 地图层级类型（可选） */
+    kind: z.enum(["world", "submap", "scene"]).optional(),
+    /** 父地图 ID（与 parentLocationId 成对出现或同时为空） */
+    parentMapId: z.string().min(1).nullable().optional(),
+    /** 父地图上对应的地点 ID（与 parentMapId 成对出现或同时为空） */
+    parentLocationId: z.string().min(1).nullable().optional(),
+    /** 寻路模式（运行期缺省 straight） */
+    routingMode: z.enum(["straight", "road"]).optional(),
+    /** 道路折线集合（缺省空数组） */
+    roads: z.array(MapRoadSchema).default([]),
+    /** 同图相遇判定距离（可选，正有限数） */
+    encounterDistance: z.number().positive().finite().nullable().optional(),
     regions: z.array(MapRegionSchema).default([]),
     locations: z.array(MapLocationSchema).default([]),
   })
   .strict();
 export type MapDefinition = z.infer<typeof MapDefinitionSchema>;
+
+export const MapPeacefulWakeConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    probability: z.number().min(0).max(1).default(0),
+    maxWakesPerTrip: z.number().int().min(0).default(2),
+  })
+  .strict();
+export type MapPeacefulWakeConfig = z.infer<typeof MapPeacefulWakeConfigSchema>;
+
+export const MapTravelConfigSchema = z
+  .object({
+    speedExpr: z.string().min(1).optional(),
+    baseSpeed: z.number().positive().finite().default(1),
+    groupSpeedMode: z.enum(["min", "avg", "max"]).default("min"),
+    roadSnapMaxDistance: z.number().nonnegative().finite().nullable().optional(),
+    peacefulWake: MapPeacefulWakeConfigSchema.optional(),
+  })
+  .strict();
+export type MapTravelConfig = z.infer<typeof MapTravelConfigSchema>;
 
 export const DEFAULT_MAP_BINDINGS = {
   mapIdPath: "location.map_id",
@@ -116,12 +221,14 @@ export type MapBindings = z.infer<typeof MapBindingsSchema>;
 export const MapsRegistrySchema = z
   .object({
     bindings: MapBindingsSchema.optional(),
+    travel: MapTravelConfigSchema.optional(),
     maps: z.array(MapDefinitionSchema).default([]),
   })
   .strict();
 
 export interface MapsRegistry {
   bindings: MapBindings;
+  travel?: MapTravelConfig;
   maps: MapDefinition[];
 }
 
@@ -134,17 +241,59 @@ export const EMPTY_MAPS_REGISTRY: MapsRegistry = {
 // 严格解析与跨字段语义校验
 // ---------------------------------------------------------------------------
 
+function validateDynamicRules(
+  entity: {
+    passableWhen?: string | undefined;
+    levelRules?: readonly MapLevelRule[] | undefined;
+    speedFactorRules?: readonly MapSpeedFactorRule[] | undefined;
+  },
+  ctxLabel: string,
+): void {
+  if (entity.passableWhen !== undefined) {
+    assertValidTriggerExpr(entity.passableWhen, `${ctxLabel}.passableWhen`);
+  }
+  if (entity.levelRules !== undefined) {
+    for (let i = 0; i < entity.levelRules.length; i += 1) {
+      assertValidTriggerExpr(entity.levelRules[i]!.when, `${ctxLabel}.levelRules[${i}].when`);
+    }
+  }
+  if (entity.speedFactorRules !== undefined) {
+    for (let i = 0; i < entity.speedFactorRules.length; i += 1) {
+      assertValidTriggerExpr(entity.speedFactorRules[i]!.when, `${ctxLabel}.speedFactorRules[${i}].when`);
+    }
+  }
+}
+
+function validateRequiredAbilities(
+  required: readonly string[] | undefined,
+  abilities: AbilitiesRegistry | undefined,
+  ctxLabel: string,
+): void {
+  if (abilities === undefined || required === undefined || Object.keys(abilities.abilities).length === 0) {
+    return;
+  }
+  for (const name of required) {
+    if (!Object.hasOwn(abilities.abilities, name)) {
+      throw new Error(`${ctxLabel} 引用了未登记的能力: ${name}`);
+    }
+  }
+}
+
 /**
  * 严格解析地图注册表：
  * - 校验 Zod 形状（strict，无多余键）
  * - 校验 maps[].id 唯一
- * - 校验每张图内 regions[].id、locations[].id 唯一
+ * - 校验每张图内 regions[].id、roads[].id、locations[].id 唯一
  * - 校验 region.parentId 在同图存在且无父子循环引用
+ * - 校验 road.segmentFactors 长度等于 points.length - 1
  * - 校验 location.regionId（若非空）在同图存在
+ * - 校验 parentMapId / parentLocationId 成对存在、目标合法、无层级循环且同一地点不被多张子图认领
+ * - 校验所有 passableWhen / levelRules[].when / speedFactorRules[].when / travel.speedExpr 语法合法且无骰子
+ * - 传入非空能力注册表时校验所有 requiredAbilities 已登记
  * - 校验 background（若存在）不含路径分隔符或 .. 且扩展名为 .png/.jpg/.jpeg/.webp
  * - 缺省 bindings 自动补齐 DEFAULT_MAP_BINDINGS
  */
-export function parseMapsRegistry(raw: unknown): MapsRegistry {
+export function parseMapsRegistry(raw: unknown, abilities?: AbilitiesRegistry): MapsRegistry {
   const parsed = MapsRegistrySchema.parse(raw);
   const bindings: MapBindings = {
     mapIdPath: parsed.bindings?.mapIdPath ?? DEFAULT_MAP_BINDINGS.mapIdPath,
@@ -154,12 +303,17 @@ export function parseMapsRegistry(raw: unknown): MapsRegistry {
     levelPath: parsed.bindings?.levelPath ?? DEFAULT_MAP_BINDINGS.levelPath,
   };
 
-  const mapIds = new Set<string>();
+  if (parsed.travel?.speedExpr !== undefined) {
+    assertValidTriggerExpr(parsed.travel.speedExpr, "travel.speedExpr");
+  }
+
+  const mapById = new Map<string, MapDefinition>();
+  const locationIdsByMap = new Map<string, Set<string>>();
   for (const map of parsed.maps) {
-    if (mapIds.has(map.id)) {
+    if (mapById.has(map.id)) {
       throw new Error(`地图 ID 重复: ${map.id}`);
     }
-    mapIds.add(map.id);
+    mapById.set(map.id, map);
 
     if (map.background !== undefined && !isSafeMapAssetFilename(map.background)) {
       throw new Error(
@@ -173,6 +327,9 @@ export function parseMapsRegistry(raw: unknown): MapsRegistry {
         throw new Error(`地图 "${map.id}" 的区域 ID 重复: ${region.id}`);
       }
       regionById.set(region.id, region);
+      const ctx = `地图 "${map.id}" 区域 "${region.id}"`;
+      validateDynamicRules(region, ctx);
+      validateRequiredAbilities(region.requiredAbilities, abilities, ctx);
     }
 
     for (const region of map.regions) {
@@ -201,6 +358,22 @@ export function parseMapsRegistry(raw: unknown): MapsRegistry {
       for (const id of visiting) visited.add(id);
     }
 
+    const roadIds = new Set<string>();
+    for (const road of map.roads) {
+      if (roadIds.has(road.id)) {
+        throw new Error(`地图 "${map.id}" 的道路 ID 重复: ${road.id}`);
+      }
+      roadIds.add(road.id);
+      if (road.segmentFactors !== undefined && road.segmentFactors.length !== road.points.length - 1) {
+        throw new Error(
+          `地图 "${map.id}" 的道路 "${road.id}" segmentFactors 长度（${road.segmentFactors.length}）必须等于 points.length - 1（${road.points.length - 1}）`,
+        );
+      }
+      const ctx = `地图 "${map.id}" 道路 "${road.id}"`;
+      validateDynamicRules(road, ctx);
+      validateRequiredAbilities(road.requiredAbilities, abilities, ctx);
+    }
+
     const locationIds = new Set<string>();
     for (const loc of map.locations) {
       if (locationIds.has(loc.id)) {
@@ -210,13 +383,94 @@ export function parseMapsRegistry(raw: unknown): MapsRegistry {
       if (loc.regionId !== undefined && loc.regionId !== null && !regionById.has(loc.regionId)) {
         throw new Error(`地图 "${map.id}" 的地点 "${loc.id}" 引用了不存在的区域: ${loc.regionId}`);
       }
+      const ctx = `地图 "${map.id}" 地点 "${loc.id}"`;
+      validateDynamicRules(loc, ctx);
+      validateRequiredAbilities(loc.requiredAbilities, abilities, ctx);
     }
+    locationIdsByMap.set(map.id, locationIds);
+  }
+
+  // 跨地图层级关系校验：成对出现、目标存在、唯一认领、无环
+  const claimedSlots = new Map<string, string>();
+  for (const map of parsed.maps) {
+    const hasParentMap = map.parentMapId !== undefined && map.parentMapId !== null;
+    const hasParentLoc = map.parentLocationId !== undefined && map.parentLocationId !== null;
+    if (hasParentMap !== hasParentLoc) {
+      throw new Error(`地图 "${map.id}" 的 parentMapId 与 parentLocationId 必须同时设置或同时为空`);
+    }
+    if (!hasParentMap || !hasParentLoc) continue;
+    const parentMapId = map.parentMapId!;
+    const parentLocationId = map.parentLocationId!;
+    if (!mapById.has(parentMapId)) {
+      throw new Error(`地图 "${map.id}" 引用了不存在的父地图: ${parentMapId}`);
+    }
+    const parentLocIds = locationIdsByMap.get(parentMapId);
+    if (parentLocIds === undefined || !parentLocIds.has(parentLocationId)) {
+      throw new Error(`地图 "${map.id}" 的父地点 "${parentLocationId}" 在父地图 "${parentMapId}" 中不存在`);
+    }
+    const slotKey = `${parentMapId}\u0000${parentLocationId}`;
+    const existingChild = claimedSlots.get(slotKey);
+    if (existingChild !== undefined) {
+      throw new Error(
+        `父地图 "${parentMapId}" 的地点 "${parentLocationId}" 已被子地图 "${existingChild}" 绑定，不能重复绑定到 "${map.id}"`,
+      );
+    }
+    claimedSlots.set(slotKey, map.id);
+  }
+
+  const visitedMaps = new Set<string>();
+  for (const map of parsed.maps) {
+    if (visitedMaps.has(map.id)) continue;
+    const visitingMaps = new Set<string>();
+    let curr: MapDefinition | undefined = map;
+    while (curr !== undefined) {
+      if (visitingMaps.has(curr.id)) {
+        throw new Error(`地图层级存在父子循环引用: ${curr.id}`);
+      }
+      if (visitedMaps.has(curr.id)) break;
+      visitingMaps.add(curr.id);
+      const parentId: string | null | undefined = curr.parentMapId;
+      curr = parentId !== undefined && parentId !== null ? mapById.get(parentId) : undefined;
+    }
+    for (const id of visitingMaps) visitedMaps.add(id);
   }
 
   return {
     bindings,
+    ...(parsed.travel !== undefined ? { travel: parsed.travel } : {}),
     maps: parsed.maps,
   };
+}
+
+/** 返回从顶层地图到目标地图的有序链 [rootMap, ..., map]；找不到返回 []。 */
+export function mapHierarchyChain(registry: MapsRegistry, mapId: string): MapDefinition[] {
+  const byId = new Map<string, MapDefinition>();
+  for (const m of registry.maps) byId.set(m.id, m);
+  const chain: MapDefinition[] = [];
+  const seen = new Set<string>();
+  let curr = byId.get(mapId);
+  while (curr !== undefined) {
+    if (seen.has(curr.id)) break;
+    seen.add(curr.id);
+    chain.push(curr);
+    const parentId: string | null | undefined = curr.parentMapId;
+    curr = parentId !== undefined && parentId !== null ? byId.get(parentId) : undefined;
+  }
+  chain.reverse();
+  return chain;
+}
+
+/** 返回挂载在指定父地图地点上的子地图；不存在返回 null。 */
+export function childMapOfLocation(
+  registry: MapsRegistry,
+  parentMapId: string,
+  locationId: string,
+): MapDefinition | null {
+  return (
+    registry.maps.find(
+      (m) => m.parentMapId === parentMapId && m.parentLocationId === locationId,
+    ) ?? null
+  );
 }
 
 // ---------------------------------------------------------------------------

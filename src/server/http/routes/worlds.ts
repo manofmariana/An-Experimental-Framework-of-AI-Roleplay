@@ -224,6 +224,19 @@ function rawFormulaOf(formula: FormulaDecl): unknown {
       ...(formula.buffs.target !== undefined ? { target: formula.buffs.target } : {}),
     };
   }
+  if (formula.kind === "dice_sum") {
+    const d = formula.diceSum;
+    return {
+      op: "dice_sum",
+      paths: [...d.paths],
+      ...(d.diceField !== undefined ? { dice_field: d.diceField } : {}),
+      ...(d.abilityField !== undefined ? { ability_field: d.abilityField } : {}),
+      ...(d.abilities !== undefined ? { abilities: [...d.abilities] } : {}),
+      ...(d.filterField !== undefined ? { filter_field: d.filterField } : {}),
+      ...(d.filterValue !== undefined ? { filter_value: d.filterValue } : {}),
+      ...(d.includeUnscoped === false ? { include_unscoped: false } : {}),
+    };
+  }
   const binds: Record<string, unknown> = {};
   for (const [name, bind] of Object.entries(formula.binds)) {
     binds[name] =
@@ -465,11 +478,18 @@ function withDefaultWorldSystem(raw: Record<string, unknown>): Record<string, un
   return out;
 }
 
+/** 读取并编译同包 AbilitiesRegistry（缺文件返回 undefined）。 */
+function loadPackAbilitiesOrUndefined(worldDir: string): AbilitiesRegistry | undefined {
+  const rawAbilities = readAbilitiesFile(worldDir);
+  return rawAbilities !== null ? parseAbilitiesRegistry(rawAbilities) : undefined;
+}
+
 /** 读取并编译同包 VarsTemplate（缺文件返回 EMPTY_VARS_TEMPLATE 编译产物）。 */
 function loadPackTemplateOrEmpty(worldDir: string): VarsTemplate {
   const effects = parseEffectsRegistryOrEmpty(readEffectsFile(worldDir));
+  const abilities = loadPackAbilitiesOrUndefined(worldDir);
   const rawTemplate = readWorldVarsFile(worldDir, "vars-template") ?? EMPTY_VARS_TEMPLATE;
-  return parseVarsTemplate(rawTemplate, effects);
+  return parseVarsTemplate(rawTemplate, effects, abilities);
 }
 
 /** 校验 world.actions（支持标量或末端外壳；校验 ActionDefinitionSchema 与数组内 id/name 唯一）。 */
@@ -549,9 +569,9 @@ function validateWorldInstance(raw: unknown, worldDir: string): Record<string, u
     const rawTemplate = readWorldVarsFile(worldDir, "vars-template");
     if (rawTemplate !== null) {
       const effects = parseEffectsRegistryOrEmpty(readEffectsFile(worldDir));
-      template = parseVarsTemplate(rawTemplate, effects);
       const rawAbilities = readAbilitiesFile(worldDir);
       abilities = rawAbilities !== null ? parseAbilitiesRegistry(rawAbilities) : undefined;
+      template = parseVarsTemplate(rawTemplate, effects, abilities);
     }
   } catch {
     template = null;
@@ -773,7 +793,8 @@ export function worldRoutes(deps: ApiDeps): Route[] {
           isPlainRecord(body["maps"])
             ? body["maps"]
             : body;
-        const parsed = validate(() => parseMapsRegistry(mapsRaw));
+        const abilities = loadPackAbilitiesOrUndefined(worldDir);
+        const parsed = validate(() => parseMapsRegistry(mapsRaw, abilities));
         writeMapsFile(worldDir, parsed);
         deps.coordinator.markStale();
         return { ok: true, maps: parsed, note: "已保存，修改在新会话生效" };
@@ -797,7 +818,8 @@ export function worldRoutes(deps: ApiDeps): Route[] {
         const nextTemplate = validate(() => {
           const scaffolded = scaffoldMapBindingsIntoTemplate(rawTemplate, bindings);
           const effects = parseEffectsRegistryOrEmpty(readEffectsFile(worldDir));
-          parseVarsTemplate(scaffolded, effects);
+          const abilities = loadPackAbilitiesOrUndefined(worldDir);
+          parseVarsTemplate(scaffolded, effects, abilities);
           return scaffolded;
         });
         writeWorldVarsFile(worldDir, "vars-template", nextTemplate);
@@ -1031,15 +1053,17 @@ export function worldRoutes(deps: ApiDeps): Route[] {
           const entries = validate(() => validateLorebookPayload(body));
           writeLorebook(worldDir, DEFAULT_LOREBOOK_ID, entries);
         } else if (name === "vars-template") {
-          // 同包数值规则注册表 = scan 绑定的编译上下文（缺文件 = 空注册表；损坏 = 包损坏 500）
+          // 同包数值规则/能力注册表 = scan 与 dice_sum 的编译上下文（缺文件 = 空；损坏 = 包损坏 500）
           const effects = parseEffectsRegistryOrEmpty(readEffectsFile(worldDir));
-          validate(() => parseVarsTemplate(body, effects));
+          const abilities = loadPackAbilitiesOrUndefined(worldDir);
+          validate(() => parseVarsTemplate(body, effects, abilities));
           writeWorldVarsFile(worldDir, name, body);
         } else if (name === "vars-tags") {
           // 对拍同包 vars-template（缺文件按缺省空模板）；包内模板损坏 = 包损坏（500）
           const template = parseVarsTemplate(
             readWorldVarsFile(worldDir, "vars-template") ?? EMPTY_VARS_TEMPLATE,
             parseEffectsRegistryOrEmpty(readEffectsFile(worldDir)),
+            loadPackAbilitiesOrUndefined(worldDir),
           );
           validate(() => {
             const file = VarsTagsFileSchema.parse(body);

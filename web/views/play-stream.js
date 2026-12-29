@@ -673,7 +673,20 @@ export function createPlayStream({
     return card;
   }
 
-  function renderAdjudicationCard(pkg, entityIndex) {
+  function formatTravelTarget(tr) {
+    if (typeof tr?.target_location_name === "string" && tr.target_location_name !== "") {
+      return tr.target_location_name;
+    }
+    if (typeof tr?.target_location_id === "string" && tr.target_location_id !== "") {
+      return tr.target_location_id;
+    }
+    if (typeof tr?.target_x === "number" && typeof tr?.target_y === "number") {
+      return `(${tr.target_x}, ${tr.target_y})`;
+    }
+    return "目的地";
+  }
+
+  function renderAdjudicationCard(pkg, entityIndex, effectiveDurations) {
     const card = el("div", "agent-card");
     // 裁决包 v2（M2）：事件数组（事件数 = GM 计划的新组划分）
     for (const ev of pkg.events ?? []) {
@@ -687,10 +700,23 @@ export function createPlayStream({
       for (const d of pkg.deltas) ul.appendChild(el("li", null, `${d.path} ${d.op} ${JSON.stringify(d.value)}`));
       card.appendChild(cardSection("变量变更", ul));
     }
+    if (pkg.travels?.length) {
+      const ul = el("ul", "card-list");
+      for (const tr of pkg.travels) {
+        const who = Array.isArray(tr?.cids) ? tr.cids.join(", ") : "";
+        ul.appendChild(el("li", null, `${who} → ${formatTravelTarget(tr)}`));
+      }
+      card.appendChild(cardSection("旅途", ul));
+    }
     if (pkg.durations?.length) {
       const ul = el("ul", "card-list mono");
       for (const t of pkg.durations) ul.appendChild(el("li", null, `${t.cid} → +${JSON.stringify(t.span)}`));
       card.appendChild(cardSection("时长", ul));
+    }
+    if (Array.isArray(effectiveDurations) && effectiveDurations.length > 0) {
+      const ul = el("ul", "card-list mono");
+      for (const d of effectiveDurations) ul.appendChild(el("li", null, `${d.cid} → +${d.minutes} 分钟`));
+      card.appendChild(cardSection("实际耗时（地图测算）", ul));
     }
     if (pkg.location?.length) {
       const ul = el("ul", "card-list");
@@ -712,14 +738,15 @@ export function createPlayStream({
    * 正文含 @CID 指称，过 renderRefs 身份渲染；副信息 = 目标地点 + 良恶 + 程度（取整）。
    */
   function incidentCard(inc, entityIndex) {
-    const card = el("div", "agent-panel panel-incident");
+    const isPeaceful = inc.peaceful === true;
+    const card = el("div", isPeaceful ? "agent-panel panel-incident panel-incident--peaceful" : "agent-panel panel-incident");
     // seq+kind → 卡片寻址（transition.editedResult 原地重渲用）
     card.dataset.kind = "incident";
     card.dataset.seq = String(inc.seq);
     const state = { raw: inc.raw ?? "", textEl: null };
     card._cardState = state;
     const head = el("div", "panel-head");
-    head.appendChild(el("span", "panel-title", "突发事件"));
+    head.appendChild(el("span", "panel-title", isPeaceful ? "旅途见闻" : "突发事件"));
     const rollBadge = renderRollBadge(inc.rolls);
     if (rollBadge !== null) head.appendChild(rollBadge);
     const menuItems = [
@@ -755,7 +782,13 @@ export function createPlayStream({
     renderEnrichedText(state.textEl, inc.text, entityIndex);
     body.appendChild(state.textEl);
     body.appendChild(
-      el("div", "card-meta", `${inc.location} · ${inc.malignant ? "恶性" : "良性"} · 程度 ${Math.round(inc.severity)}`),
+      el(
+        "div",
+        "card-meta",
+        isPeaceful
+          ? `${inc.location} · 旅途平和唤醒`
+          : `${inc.location} · ${inc.malignant ? "恶性" : "良性"} · 程度 ${Math.round(inc.severity)}`,
+      ),
     );
     card.appendChild(body);
     card.appendChild(el("span", "seq-badge", `#${inc.seq}`));
@@ -1166,7 +1199,7 @@ export function createPlayStream({
       case "adjudication": {
         const state = panels.get("gm");
         if (state) {
-          state.body.appendChild(renderAdjudicationCard(msg.pkg));
+          state.body.appendChild(renderAdjudicationCard(msg.pkg, undefined, msg.effectiveDurations));
           setCardSummary(state, summarizeAdjudication(msg.pkg));
         }
         scrollToBottom();
@@ -1232,7 +1265,7 @@ export function createPlayStream({
       setCardSummary(state, summarizeDecision(r.decision));
     } else if (kind === "gm" && r.adjudication) {
       resetCardBody(state);
-      state.body.appendChild(renderAdjudicationCard(r.adjudication));
+      state.body.appendChild(renderAdjudicationCard(r.adjudication, undefined, r.effectiveDurations));
       setCardSummary(state, summarizeAdjudication(r.adjudication));
     } else if (kind === "prose" && r.prose !== undefined && state.proseBlock) {
       renderEnrichedText(state.proseBlock, r.prose);
@@ -1329,7 +1362,7 @@ export function createPlayStream({
           raw: t.raws?.gm,
           rolls: t.gmRolls,
         });
-        gmState.body.appendChild(renderAdjudicationCard(t.adjudication, entityIndex));
+        gmState.body.appendChild(renderAdjudicationCard(t.adjudication, entityIndex, t.effectiveDurations));
         setCardSummary(gmState, summarizeAdjudication(t.adjudication));
         items.push({ seq: t.seqs.gm ?? t.turn, node: gmState.root });
       }

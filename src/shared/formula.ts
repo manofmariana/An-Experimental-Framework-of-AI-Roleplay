@@ -2,7 +2,7 @@
  * 世界包公式求值器：小型多态表达式语言（数字/字符串/布尔字面量、标识符、
  * `+ − * / % ^`、括号、一元负号与逻辑非、函数
  * ln·exp·sqrt·abs·tanh·sigmoid·clamp·min·max·floor·ceil·round·mod、
- * 一等动态骰子函数 roll(face, dice?, times?, keep?) 与骰子语法糖 NdM/dM、
+ * 一等动态骰子函数 roll(face, dice?, times?, keep?)、roll_expr(expr, diceMult?) 与骰子语法糖 NdM/dM、
  * 比较 == != < <= > >=、逻辑 && ||、惰性短路 if/match/switch）编译为可复用闭包。
  * 解析期报语法/未知函数/参数个数错（消息带表达式原文），未知变量求值期报错；
  * 骰子经 `DiceLike` 端口注入并全部转交 shared/dice.ts 的 rollDice。纯函数零 IO。
@@ -21,7 +21,7 @@
  * 骰子项与 roll 从左到右消费注入端口；短路（&& 与 ||、if/match/switch 未命中分支）
  * 时不求值也不消费骰子。hasDice 为静态判定：任何分支里出现骰子即为 true。
  */
-import { rollDice, type DiceKeep, type DicePort } from "./dice.js";
+import { rollDice, rollDiceExpr, type DiceKeep, type DicePort } from "./dice.js";
 
 /** 骰子端口别名（与 ports 的 DicePort 同形，供调用方复用既有类型名）。 */
 export type DiceLike = DicePort;
@@ -161,7 +161,7 @@ type CmpOp = "==" | "!=" | "<" | "<=" | ">" | ">=";
 type LogicOp = "&&" | "||";
 type BinaryOp = "+" | "-" | "*" | "/" | "%" | "^";
 /** 惰性/特参内置函数（解析期校验参数个数，求值期不走全参急切求值）。 */
-type SpecialFn = "roll" | "if" | "match" | "switch";
+type SpecialFn = "roll" | "roll_expr" | "if" | "match" | "switch";
 
 type Node =
   | { kind: "num"; value: number }
@@ -248,6 +248,11 @@ function parse(expr: string, tokens: Token[]): Node {
           fail(`函数 roll 需要 1 到 4 个参数，收到 ${args.length}`);
         }
         return { kind: "special", fn: "roll", args };
+      case "roll_expr":
+        if (args.length < 1 || args.length > 2) {
+          fail(`函数 roll_expr 需要 1 到 2 个参数，收到 ${args.length}`);
+        }
+        return { kind: "special", fn: "roll_expr", args };
       case "if":
         if (args.length !== 3) fail(`函数 if 需要 3 个参数，收到 ${args.length}`);
         return { kind: "special", fn: "if", args };
@@ -423,7 +428,7 @@ export function compileFormula(expr: string): CompiledFormula {
         for (const arg of node.args) collect(arg);
         break;
       case "special":
-        if (node.fn === "roll") hasDice = true;
+        if (node.fn === "roll" || node.fn === "roll_expr") hasDice = true;
         for (const arg of node.args) collect(arg);
         break;
       default:
@@ -552,6 +557,22 @@ export function compileFormula(expr: string): CompiledFormula {
               keep = rawKeep;
             }
             return rollDice(activeRoll, face, dice, times, keep);
+          }
+          case "roll_expr": {
+            if (activeRoll === undefined) {
+              throw new Error(`公式求值失败：函数 roll_expr 需要骰子端口（表达式：${expr}）`);
+            }
+            const rawExpr = evalNode(node.args[0]!, scope, activeRoll);
+            if (typeof rawExpr !== "string") {
+              throw new Error(
+                `公式求值失败：函数 roll_expr 的 expr 参数需要 string，实为 ${describe(rawExpr)}（表达式：${expr}）`,
+              );
+            }
+            const mult =
+              node.args.length >= 2
+                ? requireNumber(evalNode(node.args[1]!, scope, activeRoll), "函数 roll_expr 的 diceMult 参数")
+                : 1;
+            return rollDiceExpr(activeRoll, rawExpr, mult);
           }
           case "if": {
             const cond = evalNode(node.args[0]!, scope, activeRoll);

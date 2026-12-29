@@ -39,6 +39,8 @@ export interface HistoryIncident {
   location: string;
   malignant: boolean;
   severity: number;
+  /** 是否为旅途平和唤醒事件 */
+  peaceful?: boolean;
   /** 原始返回（历史卡"原始返回"视图与编辑种子数据源） */
   raw?: string;
   /** 本步只读掷骰记录（无投掷时省略） */
@@ -70,6 +72,8 @@ export interface HistoryTurn {
   /** gm/prose 步原始返回 */
   raws?: { gm?: string; prose?: string };
   adjudication?: AdjudicationPackage;
+  /** 经 travels 覆盖 timer 后的实际分钟偏移 */
+  effectiveDurations?: { cid: string; minutes: number }[];
   prose?: string;
   /** 本轮突发事件（incident 步，一轮可多条） */
   incidents?: HistoryIncident[];
@@ -172,8 +176,16 @@ export function buildHistory(
       if (cur === null || cur.seqs.gm !== undefined) cur = openTurn(step.seq);
       const t: HistoryTurn = cur;
       t.seqs.gm = step.seq;
-      const result = step.result as { raw?: string; adjudication: AdjudicationPackage; rolls?: unknown };
+      const result = step.result as {
+        raw?: string;
+        adjudication: AdjudicationPackage;
+        effectiveDurations?: { cid: string; minutes: number }[];
+        rolls?: unknown;
+      };
       t.adjudication = result.adjudication;
+      if (Array.isArray(result.effectiveDurations) && result.effectiveDurations.length > 0) {
+        t.effectiveDurations = result.effectiveDurations;
+      }
       if (result.raw !== undefined) (t.raws ??= {}).gm = result.raw;
       const gmRolls = nonEmptyRolls(result.rolls);
       if (gmRolls !== undefined) t.gmRolls = gmRolls;
@@ -194,6 +206,7 @@ export function buildHistory(
         incident?: { text: string; deltas: unknown[] };
         target: { cids: string[]; location: string };
         roll: { D: number; T: number; p: number; malignant: boolean; severity: number };
+        peaceful?: boolean;
         rolls?: unknown;
       };
       if (result.incident !== undefined) {
@@ -205,6 +218,7 @@ export function buildHistory(
           location: result.target.location,
           malignant: result.roll.malignant,
           severity: result.roll.severity,
+          ...(result.peaceful === true ? { peaceful: true } : {}),
         };
         if (result.raw !== undefined) inc.raw = result.raw;
         const incRolls = nonEmptyRolls(result.rolls);

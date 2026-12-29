@@ -25,7 +25,7 @@
  *
  * 多阶段管线（stages）：每个阶段顺序声明 vars / gate / ops / on_fail / notice。vars 与
  * gate 表达式可引用 inputs、前序阶段 vars、作用域路径（actor.* / target.* / world.* /
- * selected.<name>.*），gate 允许骰子；stage.scope 缺省按是否引用目标推断为 per_target，
+ * selected.<name>.* / matched.<relPath>），gate 允许骰子；stage.scope 缺省按是否引用目标推断为 per_target，
  * 否则 once。selectors 声明可从行动者数组/字典中选取的数据条目来源，执行期用 TAG 过滤、
  * active_when 与 filter 表达式求出合法候选；marker.selections 给出每个选择器的 key。
  * requires_target = false 的动作不接受目标（marker.targetIds 必须为空），且拒绝任何
@@ -650,8 +650,30 @@ function assertTemplateRelativePath(
   }
 }
 
-/** 校验并分类一个表达式引用标识符（inputs/阶段变量/作用域路径/选择器）。 */
+/** 校验 matched.<relPath> 是否指向 character 下带 dice_sum 公式的 string 末端。 */
+function assertMatchedDiceSumPath(relPath: string, template: VarsTemplate, at: string): void {
+  if (relPath === "") {
+    throw new Error(`${at} 的 matched. 路径不能为空`);
+  }
+  let decl: DeclNode;
+  try {
+    decl = resolveDeclPath(template.character, relPath);
+  } catch (error) {
+    throw new Error(`${at} 的 matched.${relPath} 不可解析：${errorText(error)}`);
+  }
+  if (decl.kind !== "terminal" || decl.valueType !== "string" || decl.formula?.kind !== "dice_sum") {
+    throw new Error(
+      `${at} 的 "matched.${relPath}" 必须指向 character 下带 dice_sum 公式的 string 末端`,
+    );
+  }
+}
+
+/** 校验并分类一个表达式引用标识符（inputs/阶段变量/作用域路径/选择器/matched）。 */
 function classifyExpressionToken(token: string, ctx: StageCompileContext, at: string): TokenClassification {
+  if (token.startsWith("matched.")) {
+    assertMatchedDiceSumPath(token.slice("matched.".length), ctx.template, at);
+    return { referencesTarget: false };
+  }
   if (token.startsWith("selected.")) {
     const rest = token.slice("selected.".length);
     const dot = rest.indexOf(".");
@@ -687,7 +709,7 @@ function classifyExpressionToken(token: string, ctx: StageCompileContext, at: st
   }
   if (token.includes(".")) {
     throw new Error(
-      `${at} 的表达式路径 "${token}" 不支持：可用作用域为 actor.* / target.* / world.* / selected.<name>.*`,
+      `${at} 的表达式路径 "${token}" 不支持：可用作用域为 actor.* / target.* / world.* / selected.<name>.* / matched.<relPath>`,
     );
   }
   if (testBareToken(token, ctx)) {
@@ -796,6 +818,31 @@ function validateCopyTargetRoot(
   );
 }
 
+/** 校验通知文案中的 `{matched.<relPath>}` 与 `${...matched...}` 引用。 */
+function validateMatchedInNotice(text: string, template: VarsTemplate, at: string): void {
+  for (const match of text.matchAll(/(?<!\$)\{matched\.([^}\s]+)\}/g)) {
+    assertMatchedDiceSumPath(match[1] ?? "", template, at);
+  }
+  for (const match of text.matchAll(/\$\{([^}]+)\}/g)) {
+    const expr = (match[1] ?? "").trim();
+    if (!expr.includes("matched.")) continue;
+    try {
+      const formula = compileScopedFormula(expr, { allowDice: false, atPath: at, label: "notice" });
+      for (const token of formula.variables) {
+        if (token.startsWith("matched.")) {
+          assertMatchedDiceSumPath(token.slice("matched.".length), template, at);
+        }
+      }
+    } catch (error) {
+      if (expr.startsWith("matched.")) {
+        assertMatchedDiceSumPath(expr.slice("matched.".length), template, at);
+      } else {
+        throw error;
+      }
+    }
+  }
+}
+
 /** 通知文案是否引用目标占位/目标作用域。 */
 function noticeReferencesTarget(text: string): boolean {
   if (text.includes("{target}")) return true;
@@ -895,6 +942,7 @@ function compileOp(
     case "notice": {
       const compiled: CompiledActionOp = { kind: "notice", text: op.text };
       if (op.idempotent_key !== undefined) compiled.idempotentKey = op.idempotent_key;
+      validateMatchedInNotice(op.text, ctx.template, `${at} 的通知`);
       const refs = noticeReferencesTarget(op.text);
       if (refs && !ctx.requiresTarget) {
         throw new Error(`${at} 的动作未启用目标（requires_target = false），通知不得引用 {target}`);
@@ -973,6 +1021,7 @@ function compileStage(
     const failOps = compileOps(stage.on_fail.ops ?? [], ctx, failAt);
     if (failOps.referencesTarget) referencesTarget = true;
     if (stage.on_fail.notice !== undefined) {
+      validateMatchedInNotice(stage.on_fail.notice, ctx.template, `${failAt} 的通知`);
       const refs = noticeReferencesTarget(stage.on_fail.notice);
       if (refs && !ctx.requiresTarget) {
         throw new Error(`${failAt} 的通知不得引用 {target}（requires_target = false）`);
@@ -984,6 +1033,7 @@ function compileStage(
   }
 
   if (stage.notice !== undefined) {
+    validateMatchedInNotice(stage.notice, ctx.template, `${stageAt} 的通知`);
     const refs = noticeReferencesTarget(stage.notice);
     if (refs && !ctx.requiresTarget) {
       throw new Error(`${stageAt} 的通知不得引用 {target}（requires_target = false）`);
@@ -1122,6 +1172,7 @@ function compileDefinition(
   for (const [index, stage] of definition.stages.entries()) {
     stages.push(compileStage(stage, index, ctx, at).stage);
   }
+  validateMatchedInNotice(definition.notice, template, `${at} 的 notice`);
 
   const compiled: CompiledAction = {
     id: definition.id,

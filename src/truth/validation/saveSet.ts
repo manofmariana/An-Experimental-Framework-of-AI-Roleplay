@@ -226,10 +226,14 @@ function checkFrameworkFields(save: SaveSet, template: VarsTemplate): void {
   }
 }
 
-/** 档内模板（vars-template + 数值规则注册表）解析；失败即 invariant。 */
-function parseSaveTemplate(save: SaveSet): VarsTemplate {
+/** 档内模板（vars-template + 数值规则注册表 + 能力注册表）解析；失败即 invariant。 */
+function parseSaveTemplate(save: SaveSet, abilitiesRegistry?: AbilitiesRegistry): VarsTemplate {
   try {
-    return parseVarsTemplate(save.sys.varsTemplate, parseEffectsRegistry(save.sys.effectsRegistry));
+    return parseVarsTemplate(
+      save.sys.varsTemplate,
+      parseEffectsRegistry(save.sys.effectsRegistry),
+      abilitiesRegistry,
+    );
   } catch (error) {
     invariant(`varsTemplate 解析失败：${error instanceof Error ? error.message : String(error)}`);
   }
@@ -247,13 +251,13 @@ export function validateSaveSet(save: SaveSet): void {
   checkReferences(save);
   checkCharacters(save);
   checkLore(save);
-  const template = parseSaveTemplate(save);
   let abilitiesRegistry: AbilitiesRegistry;
   try {
     abilitiesRegistry = parseAbilitiesRegistryOrEmpty(save.sys.abilitiesRegistry);
   } catch (error) {
     invariant(`abilitiesRegistry 解析失败：${error instanceof Error ? error.message : String(error)}`);
   }
+  const template = parseSaveTemplate(save, abilitiesRegistry);
   checkTagsPools(save, template);
   checkActions(save, template, abilitiesRegistry);
   checkSkills(save, template);

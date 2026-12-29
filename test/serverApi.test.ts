@@ -435,7 +435,7 @@ describe("GET /api/framework（框架声明下发）", () => {
     assert.deepEqual(Object.keys(data["character"]), [
       "cid", "name", "avatar", "reaction", "level", "bonus", "omniscience",
       "location", "initiative", "relations", "long_term_memory", "tools",
-      "acted", "action_used", "group", "channel", "channel_role", "channel_methods", "timer", "isPlayer", "alive",
+      "acted", "action_used", "group", "channel", "channel_role", "channel_methods", "timer", "isPlayer", "alive", "travel",
       "unit_tier", "unit_count", "swarm_multiplier",
       "appearance", "workingset", "pending_invitation", "statuses", "routes",
     ]);

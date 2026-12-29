@@ -36,7 +36,7 @@ import type { Display, OverflowChoiceRequest, SkillChoiceRequest } from "../disp
 import type { OverflowResolution } from "../truth/varCategory.js";
 import { readCacheStats } from "../llm/cacheStats.js";
 import { LLMAbortedError, type ConfigurableChatPort } from "../llm/chatPort.js";
-import { wrapDicePort, type DicePort, type RollRecord } from "../ports.js";
+import { rollDice as rollDie, withRollContext, wrapDicePort, type DicePort, type RollRecord } from "../ports.js";
 import {
   deriveNext,
   expectedGmDurationCids,
@@ -58,7 +58,7 @@ import {
   type IncidentHit,
   type SleepingGroup,
 } from "../scheduler/incident.js";
-import { groupLocation, type SimChar } from "../scheduler/simulator.js";
+import { groupLocation, nextStatusDue, type SimChar } from "../scheduler/simulator.js";
 import type { ActionDefinition } from "../truth/actionsStore.js";
 import { actionReaderScope, actorAbilitiesViewOf, readActionScope } from "../truth/actionCatalog.js";
 import { MAX_OMNISCIENCE_WEIGHT } from "../tags/evaluate.js";
@@ -76,7 +76,7 @@ import { adoptTruth, cloneTruth, collectSave, type TruthStores } from "../truth/
 import { parseSys, SysStore, type ParsedSys, type Pipeline, type PipelineCurrent } from "../truth/sysStore.js";
 import { getByPath, type VarChange } from "../truth/varChanges.js";
 import { diffStateTrees } from "../truth/varDiff.js";
-import { applyVarDeltas, bindCascade, cascadeAllRoots, varWriteDepsOf } from "../truth/varWrite.js";
+import { applyVarDeltas, bindCascade, cascadeAllRoots, varWriteDepsOf, writeVars } from "../truth/varWrite.js";
 import { CHARACTER_FIELD_POLICY, unitTierOfTree, validateFrameworkTree } from "../vars/systemChar.js";
 import { WORLD_FIELD_POLICY } from "../vars/systemWorld.js";
 import { normalizeInstance, validateRequiredNodes } from "../vars/tree.js";
@@ -137,6 +137,20 @@ import type { CommitNotice, TruthRoots } from "./transitionProjection.js";
 import { buildStatusProjection, type StatusProjection } from "./statusbarProjection.js";
 import { projectMapView, type MapViewProjection } from "./mapProjection.js";
 import {
+  advanceTravelsToClock,
+  buildMapEvalRoots,
+  buildTravelerContext,
+  detectNextTravelEncounter,
+  interruptCharacterTravel,
+  validateGmTravels,
+} from "./mapTravelEffects.js";
+import { resolveCharacterMapPosition } from "../vars/maps.js";
+import {
+  planMapTravel,
+  resolveEffectivePointAttributes,
+  sampleTravelAtClock,
+} from "../vars/mapTravel.js";
+import {
   buildPlayerActorProjection,
   pendingInvitationViewOf,
   type ActorInjectionProjection,
@@ -172,6 +186,41 @@ type CharacterCommand = Extract<NextCommand, { type: "character" }>;
 type GmCommand = Extract<NextCommand, { type: "gm" }>;
 /** 定长状态事件命令分支（stepStatusTick 的调度上下文）。 */
 type StatusTickCommand = Extract<NextCommand, { type: "status_tick" }>;
+/** 旅途接近相遇命令分支（stepEncounterTick 的调度上下文）。 */
+type EncounterTickCommand = Extract<NextCommand, { type: "encounter_tick" }>;
+
+export interface MapRoutePreviewRequest {
+  mapId?: string | undefined;
+  fromCid?: string | undefined;
+  targetLocationId?: string | undefined;
+  targetX?: number | undefined;
+  targetY?: number | undefined;
+  mode?: "realistic" | "omniscient" | undefined;
+}
+
+export type MapRoutePreviewResult =
+  | {
+      ok: true;
+      mapId: string;
+      totalDistance: number;
+      speed: number;
+      travelMinutes: number;
+      segments: ReturnType<typeof planMapTravel> extends infer R
+        ? R extends { ok: true; segments: infer S }
+          ? S
+          : never
+        : never;
+      usedRoadIds: string[];
+    }
+  | {
+      ok: false;
+      reason: string;
+      blockedBy?: {
+        kind: "region" | "road" | "location" | "snap";
+        id?: string;
+        name?: string;
+      };
+    };
 
 /**
  * 暂停选项：自动继续 = 全部 false。
@@ -595,6 +644,23 @@ export class GameSession {
       last?.kind === "gm"
         ? (last.result as { adjudication?: AdjudicationPackage } | undefined)?.adjudication
         : undefined;
+    const parsedSys = parseSys(truth.sys.saveData());
+    let nextEncounter = null;
+    if (parsedSys.mapsRegistry.maps.length > 0) {
+      const anyMoving = Object.values(truth.characters.all()).some(
+        (c) => c.alive !== false && c.travel !== null,
+      );
+      if (anyMoving) {
+        const statusDue = nextStatusDue(chars);
+        const candidates: number[] = [];
+        if (statusDue !== null) candidates.push(statusDue);
+        if (sel !== null) candidates.push(sel.due);
+        const windowEnd = candidates.length > 0 ? Math.min(...candidates) : clock;
+        if (windowEnd > clock) {
+          nextEncounter = detectNextTravelEncounter(truth, parsedSys, clock, windowEnd);
+        }
+      }
+    }
     return {
       chars,
       clock,
@@ -605,6 +671,7 @@ export class GameSession {
       lastStepKind: last?.kind ?? null,
       lastGmNarrativity: lastGmPkg?.narrativity ?? null,
       pendingInvitation: sel === null ? null : selectPendingInvitation(sel.front, chars, clock),
+      nextEncounter,
     };
   }
 
@@ -1340,6 +1407,11 @@ export class GameSession {
         controller.signal,
         this.display,
         parsedSys.template.timeUnits,
+        (adjudicated) => {
+          if (adjudicated.travels !== undefined && adjudicated.travels.length > 0) {
+            validateGmTravels(truth, parsedSys, adjudicated.travels);
+          }
+        },
       );
       // 真相段：统一规划器（含事件 ID 闭包分配）→ finishStep 提交 → 成功后才推进水位
       const allocator = this.eventIdAllocator(this.eventSeq);
@@ -1388,6 +1460,9 @@ export class GameSession {
           raw,
           adjudication: pkg,
           round_scenes: roundScenes,
+          ...(effects.effectiveDurations !== undefined
+            ? { effectiveDurations: effects.effectiveDurations }
+            : {}),
           ...(stepRolls.length > 0 ? { rolls: stepRolls } : {}),
         },
         { setup, effects: effects.changes },
@@ -1519,6 +1594,9 @@ export class GameSession {
       else bucket.push(cid);
     }
     const sim = this.simChars(truth);
+    const parsedSys = parseSys(truth.sys.saveData());
+    const mapsRegistry = parsedSys.mapsRegistry;
+    const evalRoots = mapsRegistry.maps.length > 0 ? buildMapEvalRoots(truth) : null;
     const groups: SleepingGroup[] = [];
     for (const [key, cids] of buckets) {
       const members = [...cids].sort();
@@ -1526,11 +1604,34 @@ export class GameSession {
       const first = chars[members[0]!]!;
       const locationName = first.group !== 0 ? (groupLocation(sim, first.group) ?? first.location.name) : first.location.name;
       const located = members.find((cid) => chars[cid]!.location.name === locationName) ?? members[0]!;
+      let locationLevel = chars[located]!.location.level;
+      const travelingMember = members.map((cid) => chars[cid]!).find((c) => c.travel !== null);
+      if (travelingMember?.travel !== null && travelingMember !== undefined && evalRoots !== null) {
+        const map = mapsRegistry.maps.find((m) => m.id === travelingMember.travel!.mapId);
+        if (map !== undefined) {
+          const actorTree = truth.characters.tree(travelingMember.cid) as Record<string, unknown>;
+          const sampled = sampleTravelAtClock(travelingMember.travel!, clock, map, evalRoots, actorTree);
+          const road =
+            sampled.roadId !== null
+              ? map.roads.find((r) => r.id === sampled.roadId)
+              : undefined;
+          const attrs = resolveEffectivePointAttributes(
+            map,
+            { x: sampled.x, y: sampled.y },
+            evalRoots,
+            {
+              actorTree,
+              ...(road !== undefined ? { road } : {}),
+            },
+          );
+          if (attrs.level !== null) locationLevel = attrs.level;
+        }
+      }
       groups.push({
         key,
         cids: members,
         locationName,
-        locationLevel: chars[located]!.location.level,
+        locationLevel,
         memberLevels: members.map((cid) => chars[cid]!.level.current),
         remainingMinutes: Math.min(...members.map((cid) => chars[cid]!.timer!)) - clock,
       });
@@ -1547,9 +1648,44 @@ export class GameSession {
     const truth = this.liveTruth();
     const hitRolls: RollRecord[] = [];
     const tracedDice = wrapDicePort(this.rollDice, hitRolls);
-    const hit = evaluateIncident(this.sleepingGroups(truth, settledCids), this.incidentConfig, tracedDice);
-    if (hit === null) return;
-    await this.stepIncident(hit, hitRolls);
+    const sleeping = this.sleepingGroups(truth, settledCids);
+    const hit = evaluateIncident(sleeping, this.incidentConfig, tracedDice);
+    if (hit !== null) {
+      await this.stepIncident(hit, hitRolls);
+      return;
+    }
+    const parsedSys = parseSys(truth.sys.saveData());
+    const peacefulWake = parsedSys.mapsRegistry.travel?.peacefulWake;
+    if (!peacefulWake?.enabled || peacefulWake.probability <= 0 || peacefulWake.maxWakesPerTrip <= 0) {
+      return;
+    }
+    const eligible = sleeping
+      .filter(
+        (group) =>
+          group.remainingMinutes > 0 &&
+          group.cids.every((cid) => truth.characters.get(cid).alive !== false) &&
+          group.cids.some((cid) => {
+            const tr = truth.characters.get(cid).travel;
+            return tr !== null && tr.peacefulWakeCount < peacefulWake.maxWakesPerTrip;
+          }),
+      )
+      .sort((a, b) => a.key.localeCompare(b.key));
+    const threshold = Math.round(peacefulWake.probability * 10000);
+    for (const group of eligible) {
+      const roll = withRollContext(
+        tracedDice,
+        { source: "incident", label: "旅途平和唤醒", formula: "1d10000" },
+        () => rollDie(tracedDice, 10000),
+      );
+      if (roll <= threshold) {
+        await this.stepIncident(
+          { group, D: 0, p: peacefulWake.probability },
+          hitRolls,
+          { peaceful: true },
+        );
+        break;
+      }
+    }
   }
 
   /** 结算编辑 GM 步挂起的突发评估（一次性；公共入口在任何派生检查前调用）。 */
@@ -1589,16 +1725,26 @@ export class GameSession {
    * 突发内容不落 Event——作为未裁决素材存于本步 result，经派生注入目标组角色与
    * 后续常规 GM 的当前场景开头；GM 结算覆盖该组时转写为真正 Event，注入自动消解。
    */
-  private async stepIncident(hit: IncidentHit, hitRolls: readonly RollRecord[] = []): Promise<void> {
+  private async stepIncident(
+    hit: IncidentHit,
+    hitRolls: readonly RollRecord[] = [],
+    options?: { peaceful?: boolean },
+  ): Promise<void> {
     const truth = this.liveTruth();
     const seq = this.startStep();
     const stepRolls: RollRecord[] = [...hitRolls];
     const tracedDice = wrapDicePort(this.rollDice, stepRolls);
-    // 良恶/程度：所有 GM 激活前的固定判定（突发 GM 用命中组的 D，现投现注入）
-    const fortune = rollFortune(this.incidentConfig, hit.D, tracedDice);
+    const isPeaceful = options?.peaceful === true;
+    // 良恶/程度：平和旅途唤醒跳过恶性判定，其余走标准 rollFortune
+    const fortune = isPeaceful
+      ? { D: 0, malignant: false, severity: 0 }
+      : rollFortune(this.incidentConfig, hit.D, tracedDice);
+    const fortuneText = isPeaceful
+      ? "【旅途平和唤醒】无恶性威胁；请结合当前沿途环境、路途见闻或同行互动，生成一段平和的旅途情景事件，交由角色决定应对或继续赶路。"
+      : renderFortune(fortune);
     const host = this.contexts.for(
       { kind: "gm" },
-      { truth, proseWindowTurns: this.proseWindowTurns, hit, fortune: renderFortune(fortune) },
+      { truth, proseWindowTurns: this.proseWindowTurns, hit, fortune: fortuneText },
     );
     const activationId = `${this.runId}:act:${++this.activationSeq}`;
     this.activeActivationId = activationId;
@@ -1607,18 +1753,32 @@ export class GameSession {
     this.activationController = controller;
     try {
       const { raw, pkg } = await this.gm.adjudicateIncident(host, seq, controller.signal, this.display);
+      const parsedSys = parseSys(truth.sys.saveData());
       const effects = applyVarDeltas(
         truth,
         pkg.deltas,
-        varWriteDepsOf(parseSys(truth.sys.saveData()), new Set(Object.keys(truth.characters.all()))),
+        varWriteDepsOf(parsedSys, new Set(Object.keys(truth.characters.all()))),
       );
       const deathChanges = reconcileDeadCharacters(truth);
       effects.push(...deathChanges);
+      let interruptedAny = false;
       for (const cid of hit.group.cids) {
         if (truth.characters.get(cid).alive === false) continue;
+        const state = truth.characters.get(cid);
+        if (state.travel !== null) {
+          if (isPeaceful) {
+            effects.push(
+              ...truth.characters.setVars(cid, {
+                travel: { ...state.travel, peacefulWakeCount: state.travel.peacefulWakeCount + 1 },
+              }),
+            );
+          }
+          effects.push(...interruptCharacterTravel(truth, parsedSys, cid, truth.world.clock));
+          interruptedAny = true;
+        }
         effects.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
       }
-      if (deathChanges.length > 0) {
+      if (deathChanges.length > 0 || interruptedAny) {
         effects.push(...rederiveGroups(truth, tracedDice));
       }
       effects.push(...truth.world.setIncident(`【突发事件】${pkg.text}`, hit.group.cids));
@@ -1636,6 +1796,7 @@ export class GameSession {
             malignant: fortune.malignant,
             severity: fortune.severity,
           },
+          ...(isPeaceful ? { peaceful: true } : {}),
           ...(stepRolls.length > 0 ? { rolls: stepRolls } : {}),
         },
         { setup: [], effects },
@@ -1662,6 +1823,8 @@ export class GameSession {
     if (cmd.setup.due !== undefined && cmd.setup.due > draft.world.clock) {
       setup.push(...draft.world.setClock(cmd.setup.due));
     }
+    const parsedSys = parseSys(draft.sys.saveData());
+    const travelRes = advanceTravelsToClock(draft, parsedSys, draft.world.clock, this.rollDice);
     const settled = settleTimeStatuses(draft, draft.world.clock, this.rollDice);
     // 状态事件步是独立提交路径：定长状态结算后求值通用触发器（边沿副作用并入本步 effects）
     const triggered = evaluateTriggers(draft, { rollDice: this.rollDice });
@@ -1670,7 +1833,62 @@ export class GameSession {
       seq,
       kind: "status_tick",
       result: { clock: draft.world.clock, triggeredGm: settled.triggeredGm || triggered.triggerGm },
-      changes: { setup, effects: [...settled.changes, ...triggered.changes] },
+      changes: { setup, effects: [...travelRes.changes, ...settled.changes, ...triggered.changes] },
+    };
+    draft.sys.setPipeline({ seq, current });
+    this.commitTruth(draft, "step", flatChanges(current.changes));
+  }
+
+  /** 旅途接近相遇步：推进时钟并插值、结算到期状态、中断相遇双方旅途并合组唤醒。 */
+  private stepEncounterTick(cmd: EncounterTickCommand): void {
+    const draft = cloneTruth(this.liveTruth());
+    const seq = draft.sys.pipeline.seq + 1;
+    const entry = buildArchiveEntry(draft.sys.pipeline.current);
+    if (entry !== null) draft.archive.append(entry);
+    draft.sys.setPipeline({ seq, current: null });
+
+    const setup: VarChange[] = [];
+    if (cmd.setup.due !== undefined && cmd.setup.due > draft.world.clock) {
+      setup.push(...draft.world.setClock(cmd.setup.due));
+    }
+    const parsedSys = parseSys(draft.sys.saveData());
+    const effects: VarChange[] = [];
+    effects.push(...advanceTravelsToClock(draft, parsedSys, draft.world.clock, this.rollDice).changes);
+    effects.push(...settleTimeStatuses(draft, draft.world.clock, this.rollDice).changes);
+    for (const cid of cmd.cids) {
+      const state = draft.characters.all()[cid];
+      if (state === undefined || state.alive === false) continue;
+      if (state.travel !== null) {
+        effects.push(
+          ...interruptCharacterTravel(draft, parsedSys, cid, draft.world.clock, cmd.locationName),
+        );
+      } else {
+        const deps = varWriteDepsOf(parsedSys, new Set(Object.keys(draft.characters.all())));
+        effects.push(
+          ...writeVars(
+            { world: draft.world, characters: draft.characters },
+            [{ path: `characters.${cid}.location.name`, op: "=", value: cmd.locationName }],
+            "program",
+            deps,
+          ),
+        );
+      }
+      effects.push(...draft.characters.setVars(cid, { timer: draft.world.clock }));
+    }
+    effects.push(...rederiveGroups(draft, this.rollDice));
+    const triggered = evaluateTriggers(draft, { rollDice: this.rollDice });
+    effects.push(...triggered.changes);
+    this.recordUiEvents(triggered.uiEvents);
+    const current: PipelineCurrent = {
+      seq,
+      kind: "encounter_tick",
+      result: {
+        clock: draft.world.clock,
+        mapId: cmd.mapId,
+        cids: [...cmd.cids],
+        locationName: cmd.locationName,
+      },
+      changes: { setup, effects },
     };
     draft.sys.setPipeline({ seq, current });
     this.commitTruth(draft, "step", flatChanges(current.changes));
@@ -1705,6 +1923,7 @@ export class GameSession {
       if (cmd.type === "character") await this.stepCharacter(cmd.cid, cmd);
       else if (cmd.type === "gm") await this.stepGm(cmd);
       else if (cmd.type === "status_tick") this.stepStatusTick(cmd);
+      else if (cmd.type === "encounter_tick") this.stepEncounterTick(cmd);
       else prose = await this.stepProse();
       lastKind = this.sys.pipeline.current?.kind ?? null;
     }
@@ -1741,7 +1960,9 @@ export class GameSession {
             ? "GM 裁决"
             : cmd.type === "status_tick"
               ? "状态计时结算"
-              : "正文渲染";
+              : cmd.type === "encounter_tick"
+                ? "旅途相遇结算"
+                : "正文渲染";
       throw new Error(`现在不是玩家回合：正在等待${waiting}。请先继续、回溯或编辑`);
     }
     await this.stepPlayer(input, cmd);
@@ -2099,6 +2320,9 @@ export class GameSession {
           raw: text,
           adjudication: pkg,
           round_scenes: roundScenes,
+          ...(effects.effectiveDurations !== undefined
+            ? { effectiveDurations: effects.effectiveDurations }
+            : {}),
           ...(stepRolls.length > 0 ? { rolls: stepRolls } : {}),
         };
         edited.changes = { setup, effects: effects.changes };
@@ -2351,6 +2575,123 @@ export class GameSession {
       selfCid: playerCid,
       omniscient: false,
     });
+  }
+
+  /**
+   * 路线预览（只读，不改动真相）：拟真模式严格使用出发组真实能力与 TAG 作用域，
+   * 不泄露无 TAG 秘密道路；全知模式使用系统全知作用域。
+   */
+  previewMapRoute(req: MapRoutePreviewRequest): MapRoutePreviewResult {
+    const mode = req.mode ?? "realistic";
+    const truth = this.liveTruth();
+    const parsedSys = parseSys(truth.sys.saveData());
+    const registry = parsedSys.mapsRegistry;
+    if (registry.maps.length === 0) {
+      return { ok: false, reason: "当前世界未配置坐标地图" };
+    }
+    const allChars = truth.characters.all();
+    const fromCid = req.fromCid ?? playerCidOf(truth);
+    const leadState = allChars[fromCid];
+    if (leadState === undefined) {
+      return { ok: false, reason: `未找到出发角色: ${fromCid}` };
+    }
+
+    const roots = buildMapEvalRoots(truth);
+    const clock = truth.world.clock;
+    let fromMap = null;
+    let fromPt = null;
+    if (leadState.travel !== null) {
+      const travelMap = registry.maps.find((m) => m.id === leadState.travel!.mapId) ?? null;
+      if (travelMap !== null) {
+        const sampled = sampleTravelAtClock(
+          leadState.travel,
+          clock,
+          travelMap,
+          roots,
+          truth.characters.tree(fromCid) as Record<string, unknown>,
+        );
+        fromMap = travelMap;
+        fromPt = { x: sampled.x, y: sampled.y };
+      }
+    }
+    if (fromMap === null || fromPt === null) {
+      const pos = resolveCharacterMapPosition(truth.characters.tree(fromCid), registry);
+      fromMap = pos.map;
+      if (pos.x !== null && pos.y !== null) {
+        fromPt = { x: pos.x, y: pos.y };
+      } else if (pos.map !== null) {
+        fromPt = { x: pos.map.width * 0.5, y: pos.map.height * 0.5 };
+      }
+    }
+
+    const map =
+      req.mapId !== undefined
+        ? (registry.maps.find((m) => m.id === req.mapId) ?? null)
+        : (fromMap ?? registry.maps[0] ?? null);
+    if (map === null) {
+      return { ok: false, reason: `不存在目标地图 ID: ${req.mapId}` };
+    }
+    const from = fromPt ?? { x: map.width * 0.5, y: map.height * 0.5 };
+
+    let targetLocation = undefined;
+    let to = null;
+    if (req.targetLocationId !== undefined) {
+      targetLocation = map.locations.find((loc) => loc.id === req.targetLocationId);
+      if (targetLocation === undefined) {
+        return { ok: false, reason: `地图 "${map.name}" 中不存在目标地点 ID: ${req.targetLocationId}` };
+      }
+      to = { x: targetLocation.x, y: targetLocation.y };
+    } else if (
+      typeof req.targetX === "number" &&
+      Number.isFinite(req.targetX) &&
+      typeof req.targetY === "number" &&
+      Number.isFinite(req.targetY)
+    ) {
+      to = { x: req.targetX, y: req.targetY };
+    } else {
+      return { ok: false, reason: "缺少目标地点 ID 或有效坐标 (targetX, targetY)" };
+    }
+
+    const groupCids =
+      leadState.group !== 0
+        ? Object.keys(allChars)
+            .filter((cid) => allChars[cid]!.alive !== false && allChars[cid]!.group === leadState.group)
+            .sort((a, b) => a.localeCompare(b))
+        : [fromCid];
+    const omniscientScope = {
+      tags: new Set([SYSTEM_OMNISCIENT_TAG]),
+      omniscienceWeight: MAX_OMNISCIENCE_WEIGHT,
+    };
+    const travelers = groupCids.map((cid) => {
+      const ctx = buildTravelerContext(truth, parsedSys, cid);
+      return mode === "omniscient" ? { ...ctx, readerScope: omniscientScope } : ctx;
+    });
+
+    const plan = planMapTravel({
+      map,
+      from,
+      to,
+      travelers,
+      roots,
+      ...(registry.travel !== undefined ? { config: registry.travel } : {}),
+      ...(targetLocation !== undefined ? { destinationLocation: targetLocation } : {}),
+    });
+    if (!plan.ok) {
+      return {
+        ok: false,
+        reason: plan.reason,
+        ...(plan.blockedBy !== undefined ? { blockedBy: plan.blockedBy } : {}),
+      };
+    }
+    return {
+      ok: true,
+      mapId: map.id,
+      totalDistance: plan.totalDistance,
+      speed: plan.speed,
+      travelMinutes: plan.travelMinutes,
+      segments: plan.segments,
+      usedRoadIds: plan.usedRoadIds,
+    };
   }
 
   /**

@@ -1369,6 +1369,13 @@ th { color: var(--of-text-secondary); font-weight: 500; }
   background: var(--of-role-incident-bg);
 }
 .agent-panel.panel-incident .panel-head { color: var(--of-role-incident-text); }
+.agent-panel.panel-incident.panel-incident--peaceful {
+  border-left-color: var(--of-success);
+  background: var(--of-success-bg);
+}
+.agent-panel.panel-incident.panel-incident--peaceful .panel-head {
+  color: var(--of-success);
+}
 /* 技能 = 紫 */
 .agent-panel.panel-skill {
   border-left-color: var(--of-role-skill);
@@ -7433,6 +7440,7 @@ button.act.danger:disabled { opacity: 0.4; }
 }
 .map-canvas__svg[data-tool="rect"],
 .map-canvas__svg[data-tool="polygon"],
+.map-canvas__svg[data-tool="road"],
 .map-canvas__svg[data-tool="location"] {
   cursor: crosshair;
 }
@@ -7495,6 +7503,63 @@ button.act.danger:disabled { opacity: 0.4; }
 .map-canvas__draft-point.is-first {
   fill: var(--of-accent);
   stroke: var(--of-bg-surface);
+}
+.map-canvas__draft-road {
+  fill: none;
+  stroke: var(--of-warning);
+  stroke-dasharray: 8 5;
+}
+.map-canvas__draft-road-point {
+  fill: var(--of-bg-surface);
+  stroke: var(--of-warning);
+}
+.map-canvas__road-hit {
+  stroke: transparent;
+  cursor: pointer;
+}
+.map-canvas__road-line {
+  stroke: var(--of-text-secondary);
+  stroke-opacity: 0.9;
+  cursor: pointer;
+  transition: stroke var(--of-duration-fast) var(--of-ease), stroke-opacity var(--of-duration-fast) var(--of-ease);
+}
+.map-canvas__road.is-impassable .map-canvas__road-line {
+  stroke: var(--of-danger);
+  stroke-dasharray: 7 5;
+}
+.map-canvas__road.is-secret .map-canvas__road-line {
+  stroke-dasharray: 5 5;
+}
+.map-canvas__road.is-selected .map-canvas__road-line {
+  stroke: var(--of-border-focus);
+  stroke-opacity: 1;
+}
+.map-canvas__road-arrow {
+  fill: var(--of-text-strong);
+  stroke: var(--of-bg-surface);
+  stroke-width: 1px;
+}
+.map-canvas__road.is-selected .map-canvas__road-arrow {
+  fill: var(--of-border-focus);
+}
+.map-canvas__road.is-impassable .map-canvas__road-arrow {
+  fill: var(--of-danger);
+}
+.map-canvas__road-label {
+  fill: var(--of-text-secondary);
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--of-bg-surface);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.map-canvas__road.is-selected .map-canvas__road-label {
+  fill: var(--of-accent-soft);
+}
+.map-canvas__road-vertex {
+  fill: var(--of-bg-surface);
+  stroke: var(--of-border-focus);
+  cursor: grab;
 }
 .map-canvas__loc-dot {
   fill: var(--of-role-gm);
@@ -7616,6 +7681,56 @@ button.act.danger:disabled { opacity: 0.4; }
   grid-template-columns: 32px minmax(0, 1fr) minmax(0, 1fr) auto;
   gap: var(--of-space-1);
   align-items: center;
+}
+.maps-segfactor-list,
+.maps-rule-list,
+.maps-passability-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-2);
+}
+.maps-segfactor-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: var(--of-space-1);
+  align-items: center;
+}
+.maps-rules-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-1);
+  padding-top: var(--of-space-2);
+  border-top: 1px solid var(--of-border-subtle);
+}
+.maps-rule-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px auto;
+  gap: var(--of-space-1);
+  align-items: center;
+}
+.maps-subdetails {
+  padding-top: var(--of-space-2);
+  border-top: 1px solid var(--of-border-subtle);
+}
+.maps-subdetails__summary {
+  font-size: var(--of-text-xs);
+  font-weight: 600;
+  color: var(--of-text-secondary);
+  cursor: pointer;
+  user-select: none;
+  padding-bottom: var(--of-space-2);
+}
+.maps-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: var(--of-space-2);
+  font-size: var(--of-text-xs);
+  color: var(--of-text-primary);
+  cursor: pointer;
+}
+.maps-checkbox-row input[type="checkbox"] {
+  width: auto;
+  margin: 0;
 }
 .maps-vertex-idx {
   font-family: var(--of-font-mono);
@@ -7741,6 +7856,114 @@ button.act.danger:disabled { opacity: 0.4; }
 }
 .map-viewer__svg {
   cursor: default;
+}
+.map-viewer__svg.is-preview-mode {
+  cursor: crosshair;
+}
+.map-viewer__preview-toggle.is-active {
+  border-color: var(--of-accent-border);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-accent-soft);
+}
+.map-viewer__road-hit {
+  stroke: transparent;
+  cursor: pointer;
+}
+.map-viewer__road-line {
+  stroke: var(--of-text-secondary);
+  stroke-opacity: 0.85;
+  cursor: pointer;
+}
+.map-viewer__road.is-impassable .map-viewer__road-line {
+  stroke: var(--of-danger);
+  stroke-dasharray: 7 5;
+}
+.map-viewer__road.is-selected .map-viewer__road-line {
+  stroke: var(--of-border-focus);
+  stroke-opacity: 1;
+}
+.map-viewer__road-arrow {
+  fill: var(--of-text-strong);
+  stroke: var(--of-bg-surface);
+  stroke-width: 1px;
+}
+.map-viewer__road.is-impassable .map-viewer__road-arrow {
+  fill: var(--of-danger);
+}
+.map-viewer__road.is-selected .map-viewer__road-arrow {
+  fill: var(--of-border-focus);
+}
+.map-viewer__travel-line {
+  stroke: var(--of-accent);
+  stroke-dasharray: 6 4;
+  opacity: 0.9;
+}
+.map-viewer__travel-dest {
+  fill: var(--of-bg-surface);
+  stroke: var(--of-accent);
+}
+.map-viewer__preview-line {
+  stroke: var(--of-warning);
+  stroke-dasharray: 9 5;
+}
+.map-viewer__preview-dest {
+  fill: var(--of-warning);
+  stroke: var(--of-bg-surface);
+}
+.map-canvas__location.has-child-map .map-canvas__loc-dot {
+  stroke: var(--of-accent);
+}
+.map-viewer__preview-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--of-space-2);
+  padding: var(--of-space-2) var(--of-space-3);
+  border: 1px solid var(--of-border-default);
+  border-radius: var(--of-radius-md);
+  background: var(--of-bg-panel-subtle);
+  font-size: var(--of-text-xs);
+  color: var(--of-text-secondary);
+}
+.map-viewer__preview-banner.is-ok {
+  border-color: var(--of-success-border);
+  background: var(--of-success-bg);
+  color: var(--of-success);
+}
+.map-viewer__preview-banner.is-error {
+  border-color: var(--of-danger-border);
+  background: var(--of-danger-bg);
+  color: var(--of-danger);
+}
+.map-viewer__info-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--of-space-2);
+  margin-top: var(--of-space-1);
+}
+.map-viewer__info-travel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-1);
+  margin-top: var(--of-space-1);
+}
+.map-viewer__travel-text {
+  font-size: var(--of-text-xs);
+  color: var(--of-accent-soft);
+  font-weight: 600;
+}
+.map-viewer__travel-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--of-radius-pill);
+  background: var(--of-bg-interactive);
+  overflow: hidden;
+}
+.map-viewer__travel-bar-fill {
+  height: 100%;
+  border-radius: var(--of-radius-pill);
+  background: var(--of-accent);
 }
 .map-viewer__char-dot {
   fill: var(--of-role-character);

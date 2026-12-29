@@ -168,6 +168,9 @@
   - `incident` 步同 GM 步语义可编辑（编辑 = 该步的一次新输出：反转旧 `effects` 后按编辑包重放——`deltas` 重落库 + 目标组 `timer` 重新对齐时钟；`target`/`roll` 命中快照是投骰凭据不随编辑改变；被停止的突发步无快照不可编辑，回溯即重评重投）。
   - **变量消费重算纪律**：凡消费变量的运算，变量被步外修改后必须支持按新变量重算——命中评估的自变量是地点 `level`/角色 `level`/`timer`，执行钩子又只随步运行触发，因此**编辑常规 GM 步或正文步、回溯落点为结算轮终点（`skip` GM 步/正文步）、直编变量，三者一律重挂命中评估**，下次续跑/玩家输入前重投（召唤正文的 GM 步不挂——正文步会重跑或已成为 `current`，由正文钩子负责）。
   - **挂起期间派生相位是盲的**（投骰不进派生层，`await_player` 可能是假相位）：`pipelineInfo` 出 `pending_incident` 标志，前端据此屏蔽输入、显示「继续」引导结算。
+- **旅途接近相遇（`encounter_tick`）与平和唤醒（`peacefulWake`）**：
+  - **`encounter_tick`**：`deriveNext` 在比较 `statusDue` 与 `selectFront` 时一并纳入 `snapshot.nextEncounter`；当 `nextEncounter.time` 最早时优先派发 `encounter_tick`（`phaseOf` 归入 `await_status`）。`stepEncounterTick` 推进时钟、执行旅途插值与到期 `fixed_time` 状态结算，将相遇双方中断于相遇坐标、共享 `locationName` 并对齐 `timer = clock`，随后经 `rederiveGroups` 合并编组与求值触发器。
+  - **`peacefulWake`**：当常规突发未命中且 `mapsRegistry.travel.peacefulWake` 开启时，对存在在途成员且 `travel.peacefulWakeCount < maxWakesPerTrip` 的沉睡组按配置概率投骰，命中则执行非恶性旅途唤醒步（归档 `kind="incident"`、`peaceful: true`、无恶性/程度判定，递增 `peacefulWakeCount`）。
 
 ---
 

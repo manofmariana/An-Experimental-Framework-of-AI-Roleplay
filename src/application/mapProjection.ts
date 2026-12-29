@@ -21,7 +21,15 @@ import {
   type MapBindings,
   type MapPoint,
   type MapRegion,
+  type MapTravelConfig,
 } from "../vars/maps.js";
+import {
+  evaluateEntityLevel,
+  evaluateEntityPassable,
+  evaluateEntitySpeedFactor,
+  sampleTravelAtClock,
+  type MapEvalRoots,
+} from "../vars/mapTravel.js";
 import { resolveAttachLayers } from "../vars/template.js";
 import { isShellInstance, mergeAttachMounts, type TagMount } from "../vars/tree.js";
 
@@ -42,7 +50,24 @@ export interface ProjectedMapRegion {
   parentId: string | null;
   polygon: MapPoint[];
   level: number;
+  effectiveLevel: number;
   depth: number;
+  passable: boolean;
+  requiredAbilities: string[];
+  speedFactor: number;
+  description?: string;
+}
+
+export interface ProjectedMapRoad {
+  id: string;
+  name: string;
+  points: MapPoint[];
+  bidirectional: boolean;
+  level?: number;
+  effectiveLevel: number | null;
+  speedFactor: number;
+  passable: boolean;
+  requiredAbilities: string[];
   description?: string;
 }
 
@@ -55,7 +80,21 @@ export interface ProjectedMapLocation {
   level?: number;
   effectiveLevel: number | null;
   regionChain: MapRegionChainItem[];
+  passable: boolean;
+  requiredAbilities: string[];
+  speedFactor: number;
+  childMapId: string | null;
   description?: string;
+}
+
+export interface ProjectedCharacterTravel {
+  startedAt: number;
+  arriveAt: number;
+  progress: number;
+  destinationName: string;
+  destinationX: number;
+  destinationY: number;
+  segments: Array<{ from: MapPoint; to: MapPoint; roadId: string | null }>;
 }
 
 export interface ProjectedMapCharacter {
@@ -70,6 +109,7 @@ export interface ProjectedMapCharacter {
   effectiveLevel: number | null;
   regionChain: MapRegionChainItem[];
   locationName: string | null;
+  travel: ProjectedCharacterTravel | null;
 }
 
 export interface ProjectedMap {
@@ -79,7 +119,13 @@ export interface ProjectedMap {
   height: number;
   background: string | null;
   backgroundUrl: string | null;
+  kind?: "world" | "submap" | "scene";
+  parentMapId?: string | null;
+  parentLocationId?: string | null;
+  routingMode: "straight" | "road";
+  encounterDistance: number | null;
   regions: ProjectedMapRegion[];
+  roads: ProjectedMapRoad[];
   locations: ProjectedMapLocation[];
   characters: ProjectedMapCharacter[];
 }
@@ -87,6 +133,8 @@ export interface ProjectedMap {
 export interface MapViewProjection {
   enabled: boolean;
   bindings: MapBindings;
+  clock: number;
+  travelConfig: MapTravelConfig | null;
   maps: ProjectedMap[];
 }
 
@@ -206,12 +254,33 @@ export function projectMapView(
   options?: ProjectMapViewOptions,
 ): MapViewProjection {
   const registry = parsedSys.mapsRegistry;
+  const clock = truth.world.clock;
   if (registry.maps.length === 0) {
     return {
       enabled: false,
       bindings: registry.bindings,
+      clock,
+      travelConfig: registry.travel ?? null,
       maps: [],
     };
+  }
+
+  const evalRoots: MapEvalRoots = {
+    world: truth.world.world as Record<string, unknown>,
+    characters: truth.characters.trees() as Record<string, unknown>,
+  };
+  const selfTree =
+    options?.selfCid !== undefined &&
+    options.selfCid !== null &&
+    truth.characters.all()[options.selfCid] !== undefined
+      ? (truth.characters.tree(options.selfCid) as Record<string, unknown>)
+      : undefined;
+  const evalActorTrees = selfTree !== undefined ? [selfTree] : [];
+  const childMapByParentSlot = new Map<string, string>();
+  for (const m of registry.maps) {
+    if (m.parentMapId && m.parentLocationId) {
+      childMapByParentSlot.set(`${m.parentMapId}\u0000${m.parentLocationId}`, m.id);
+    }
   }
 
   // 预计算可见角色的地图位置
@@ -235,14 +304,69 @@ export function projectMapView(
         region.parentId !== undefined && region.parentId !== null && visibleRegionIds.has(region.parentId)
           ? region.parentId
           : null;
+      const effectiveLevel =
+        evaluateEntityLevel(region.level, region.levelRules, evalRoots, selfTree) ?? region.level;
+      const speedFactor = evaluateEntitySpeedFactor(
+        region.speedFactor ?? 1,
+        region.speedFactorRules,
+        evalRoots,
+        selfTree,
+      );
+      const passable = evaluateEntityPassable(
+        region.passable,
+        region.passableWhen,
+        evalRoots,
+        evalActorTrees,
+      );
       return {
         id: region.id,
         name: region.name,
         parentId: parentVisible,
         polygon: region.polygon,
         level: region.level,
+        effectiveLevel,
         depth: regionDepth(map, region.id),
+        passable,
+        requiredAbilities: region.requiredAbilities ? [...region.requiredAbilities] : [],
+        speedFactor,
         ...(region.description !== undefined ? { description: region.description } : {}),
+      };
+    });
+
+    const visibleRoads =
+      options?.omniscient === true
+        ? map.roads
+        : map.roads.filter((road) => passTags(road.tags ?? [], scope, road));
+    const roads: ProjectedMapRoad[] = visibleRoads.map((road) => {
+      const effectiveLevel = evaluateEntityLevel(
+        road.level ?? null,
+        road.levelRules,
+        evalRoots,
+        selfTree,
+      );
+      const speedFactor = evaluateEntitySpeedFactor(
+        road.speedFactor ?? 1,
+        road.speedFactorRules,
+        evalRoots,
+        selfTree,
+      );
+      const passable = evaluateEntityPassable(
+        road.passable,
+        road.passableWhen,
+        evalRoots,
+        evalActorTrees,
+      );
+      return {
+        id: road.id,
+        name: road.name,
+        points: road.points,
+        bidirectional: road.bidirectional ?? true,
+        ...(road.level !== undefined ? { level: road.level } : {}),
+        effectiveLevel,
+        speedFactor,
+        passable,
+        requiredAbilities: road.requiredAbilities ? [...road.requiredAbilities] : [],
+        ...(road.description !== undefined ? { description: road.description } : {}),
       };
     });
 
@@ -254,6 +378,19 @@ export function projectMapView(
           loc.regionId !== undefined && loc.regionId !== null && visibleRegionIds.has(loc.regionId)
             ? loc.regionId
             : null;
+        const speedFactor = evaluateEntitySpeedFactor(
+          loc.speedFactor ?? 1,
+          loc.speedFactorRules,
+          evalRoots,
+          selfTree,
+        );
+        const passable = evaluateEntityPassable(
+          loc.passable,
+          loc.passableWhen,
+          evalRoots,
+          evalActorTrees,
+        );
+        const childMapId = childMapByParentSlot.get(`${map.id}\u0000${loc.id}`) ?? null;
         return {
           id: loc.id,
           name: loc.name,
@@ -263,6 +400,10 @@ export function projectMapView(
           ...(loc.level !== undefined ? { level: loc.level } : {}),
           effectiveLevel: resolved.level,
           regionChain: toChainItems(map, resolved.regionChain, options?.omniscient ? undefined : visibleRegionIds),
+          passable,
+          requiredAbilities: loc.requiredAbilities ? [...loc.requiredAbilities] : [],
+          speedFactor,
+          childMapId,
           ...(loc.description !== undefined ? { description: loc.description } : {}),
         };
       });
@@ -280,7 +421,13 @@ export function projectMapView(
       height: map.height,
       background,
       backgroundUrl,
+      ...(map.kind !== undefined ? { kind: map.kind } : {}),
+      ...(map.parentMapId !== undefined ? { parentMapId: map.parentMapId } : {}),
+      ...(map.parentLocationId !== undefined ? { parentLocationId: map.parentLocationId } : {}),
+      routingMode: map.routingMode ?? "straight",
+      encounterDistance: map.encounterDistance ?? null,
       regions,
+      roads,
       locations,
       characters: resolvedCharsByMap.get(map.id)!,
     };
@@ -290,6 +437,49 @@ export function projectMapView(
     if (!isCharacterLocationVisible(truth, parsedSys, cid, scope, options)) continue;
     const state = states[cid]!;
     const tree = truth.characters.tree(cid);
+    if (state.travel !== null) {
+      const travelMap = registry.maps.find((m) => m.id === state.travel!.mapId);
+      const bucket = resolvedCharsByMap.get(state.travel.mapId);
+      if (travelMap !== undefined && bucket !== undefined) {
+        const sampled = sampleTravelAtClock(
+          state.travel,
+          clock,
+          travelMap,
+          evalRoots,
+          tree as Record<string, unknown>,
+        );
+        const chain =
+          sampled.regionId !== null ? computeRegionChain(travelMap, sampled.regionId) : [];
+        const visibleIds = visibleRegionIdsByMap.get(travelMap.id);
+        bucket.push({
+          cid,
+          name: state.name,
+          isPlayer: state.isPlayer,
+          x: sampled.x,
+          y: sampled.y,
+          source: "coordinates",
+          region: sampled.regionName,
+          level: sampled.level,
+          effectiveLevel: sampled.level,
+          regionChain: toChainItems(travelMap, chain, options?.omniscient ? undefined : visibleIds),
+          locationName: state.location.name,
+          travel: {
+            startedAt: state.travel.startedAt,
+            arriveAt: state.travel.arriveAt,
+            progress: sampled.progress,
+            destinationName: state.travel.destination.locationName,
+            destinationX: state.travel.destination.x,
+            destinationY: state.travel.destination.y,
+            segments: state.travel.segments.map((seg) => ({
+              from: seg.from,
+              to: seg.to,
+              roadId: seg.roadId,
+            })),
+          },
+        });
+        continue;
+      }
+    }
     const pos = resolveCharacterMapPosition(tree, registry);
     if (pos.map === null || pos.x === null || pos.y === null || pos.source === "none") continue;
     const bucket = resolvedCharsByMap.get(pos.map.id);
@@ -307,12 +497,15 @@ export function projectMapView(
       effectiveLevel: pos.effectiveLevel,
       regionChain: toChainItems(pos.map, pos.regionChain, options?.omniscient ? undefined : visibleIds),
       locationName: pos.locationName,
+      travel: null,
     });
   }
 
   return {
     enabled: true,
     bindings: registry.bindings,
+    clock,
+    travelConfig: registry.travel ?? null,
     maps: projectedMaps,
   };
 }
@@ -335,15 +528,35 @@ export function renderMapContextEntries(
   const entries: SourceEntry[] = [];
 
   if (reader.kind === "gm") {
+    const clock = truth.world.clock;
     // 1. 全图概览（区域层级链、level 与描述、全部地点）
     for (const map of registry.maps) {
-      const lines: string[] = [`地图「${map.name}」（id=${map.id}，尺寸 ${map.width}×${map.height}）`];
+      const hierarchyNote =
+        map.parentMapId && map.parentLocationId
+          ? `，父地图=${map.parentMapId}（地点 ${map.parentLocationId}）`
+          : "";
+      const childMaps = registry.maps.filter((m) => m.parentMapId === map.id);
+      const childNote =
+        childMaps.length > 0 ? `，子地图=${childMaps.map((m) => `${m.id}(@${m.parentLocationId})`).join("/")}` : "";
+      const routingMode = map.routingMode ?? "straight";
+      const lines: string[] = [
+        `地图「${map.name}」（id=${map.id}，尺寸 ${map.width}×${map.height}，寻路模式=${routingMode}${hierarchyNote}${childNote}）`,
+      ];
       if (map.regions.length > 0) {
         lines.push("区域层级：");
         for (const region of map.regions) {
           const chain = computeRegionChain(map, region.id);
           const desc = region.description ? `：${region.description}` : "";
           lines.push(`- ${formatChainText(chain)}${desc}`);
+        }
+      }
+      if (map.roads.length > 0) {
+        lines.push("道路网络：");
+        for (const road of map.roads) {
+          const dir = road.bidirectional === false ? "单向" : "双向";
+          const levelText = road.level !== undefined ? `，level ${road.level}` : "";
+          const desc = road.description ? `：${road.description}` : "";
+          lines.push(`- ${road.name}（id=${road.id}，${dir}，${road.points.length}点${levelText}）${desc}`);
         }
       }
       if (map.locations.length > 0) {
@@ -378,18 +591,28 @@ export function renderMapContextEntries(
         .map((n) => `${n.location.name}（距离 ${formatDistance(n.distance)}${n.effectiveLevel !== null ? `，level ${n.effectiveLevel}` : ""}）`)
         .join("、");
       const nearbyText = nearby ? `；邻近地点：${nearby}` : "";
+      const travelText =
+        state.travel !== null
+          ? `；移动中→${state.travel.destination.locationName}（ETA ${state.travel.arriveAt}，剩余 ${Math.max(0, state.travel.arriveAt - clock)} 分钟）`
+          : "";
       charLines.push(
-        `- @${cid}（${state.name}）：地图「${pos.map.name}」，坐标 (${pos.x}, ${pos.y})${sourceNote}${chainText}${levelText}${nearbyText}`,
+        `- @${cid}（${state.name}）：地图「${pos.map.name}」，坐标 (${pos.x}, ${pos.y})${sourceNote}${chainText}${levelText}${nearbyText}${travelText}`,
       );
     }
     if (charLines.length > 0) {
       entries.push({ content: ["角色当前空间位置：", ...charLines].join("\n") });
     }
+    entries.push({
+      content:
+        "地图移动指令提醒：需要角色跨位置/跨图移动时，请在 AdjudicationPackage.travels 中填写 [{ cids, target_map_id?, target_location_id?, target_location_name?, target_x?, target_y?, extra_minutes? }]，程序会自动寻路并覆盖到达 timer 与途中插值。",
+    });
     return entries;
   }
 
   // reader.kind === "character"：受 TAG 迷雾严格过滤
   const selfCid = reader.cid;
+  const selfState = truth.characters.get(selfCid);
+  const clock = truth.world.clock;
   const selfTree = truth.characters.tree(selfCid);
   const pos = resolveCharacterMapPosition(selfTree, registry);
 
@@ -399,6 +622,12 @@ export function renderMapContextEntries(
     );
     const visibleChain = pos.regionChain.filter((r) => visibleRegionIds.has(r.id));
     const lines: string[] = [`你当前位于地图「${pos.map.name}」，坐标 (${pos.x}, ${pos.y})`];
+    if (selfState.travel !== null) {
+      const remaining = Math.max(0, selfState.travel.arriveAt - clock);
+      lines.push(
+        `你正在前往「${selfState.travel.destination.locationName}」（预计到达时刻 ${selfState.travel.arriveAt}，剩余 ${remaining} 分钟）`,
+      );
+    }
     if (visibleChain.length > 0) {
       lines.push(`所属区域层级：${formatChainText(visibleChain)}`);
     }
@@ -422,16 +651,32 @@ export function renderMapContextEntries(
   for (const map of registry.maps) {
     const visibleRegions = map.regions.filter((r) => passTags(r.tags ?? [], scope, r));
     const visibleRegionIds = new Set(visibleRegions.map((r) => r.id));
+    const visibleRoads = map.roads.filter((road) => passTags(road.tags ?? [], scope, road));
     const visibleLocations = map.locations.filter((loc) => passTags(loc.tags ?? [], scope, loc));
-    if (visibleRegions.length === 0 && visibleLocations.length === 0) continue;
+    if (visibleRegions.length === 0 && visibleRoads.length === 0 && visibleLocations.length === 0) continue;
 
-    const lines: string[] = [`可见地图信息「${map.name}」：`];
+    const hierarchyNote =
+      map.parentMapId && map.parentLocationId
+        ? `（从属地图 ${map.parentMapId}）`
+        : "";
+    const lines: string[] = [
+      `可见地图信息「${map.name}」${hierarchyNote}（寻路模式=${map.routingMode ?? "straight"}）：`,
+    ];
     if (visibleRegions.length > 0) {
       lines.push("可见区域：");
       for (const r of visibleRegions) {
         const chain = computeRegionChain(map, r.id).filter((item) => visibleRegionIds.has(item.id));
         const desc = r.description ? `：${r.description}` : "";
         lines.push(`- ${formatChainText(chain)}${desc}`);
+      }
+    }
+    if (visibleRoads.length > 0) {
+      lines.push("可见道路：");
+      for (const road of visibleRoads) {
+        const dir = road.bidirectional === false ? "单向" : "双向";
+        const levelText = road.level !== undefined ? `，level ${road.level}` : "";
+        const desc = road.description ? `：${road.description}` : "";
+        lines.push(`- ${road.name}（${dir}${levelText}）${desc}`);
       }
     }
     if (visibleLocations.length > 0) {

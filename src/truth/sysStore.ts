@@ -130,7 +130,7 @@ export function parseSys(raw: unknown): ParsedSys {
   // 先解析数值规则注册表与能力注册表：含 scan 绑定的模板需要前者作为编译上下文
   const effectsRegistry = parseEffectsRegistry(parsed.effectsRegistry);
   const abilitiesRegistry = parseAbilitiesRegistryOrEmpty(parsed.abilitiesRegistry);
-  const template = parseVarsTemplate(parsed.varsTemplate, effectsRegistry);
+  const template = parseVarsTemplate(parsed.varsTemplate, effectsRegistry, abilitiesRegistry);
   // 能力门控防呆：注册表要求的能力通道必须由模板声明有效持有池，否则门控会静默失效
   if (template.character.children["has_abilities"] === undefined) {
     for (const [id, spec] of Object.entries(abilitiesRegistry.channels)) {
@@ -145,7 +145,7 @@ export function parseSys(raw: unknown): ParsedSys {
   // 触发器在模板之后解析：合并内置只读核心触发器 + 条件/模板编译校验 + 防篡改
   const triggers = parseTriggersRegistry(parsed.triggers);
   // 坐标地图注册表严格解析
-  const mapsRegistry = parseMapsRegistry(parsed.mapsRegistry);
+  const mapsRegistry = parseMapsRegistry(parsed.mapsRegistry, abilitiesRegistry);
   // 成环闸：双根各建一次从动计划，成环即拒（装配/续档/直编共用本出口）
   buildDerivedPlan(template.world);
   buildDerivedPlan(template.character);

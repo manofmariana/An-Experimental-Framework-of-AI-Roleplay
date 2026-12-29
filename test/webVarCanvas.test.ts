@@ -952,6 +952,39 @@ describe("变量结构画布模型：公式 / 类型库 / 视口 / 搜索", () =
     assert.deepEqual(model.getTemplate().character.children.stats.children.hp, { valueType: "number" });
   });
 
+  it("dice_sum 公式：卡片摘要（含/不含 filter_field 与 filter_value）与模板回写", () => {
+    const model = createModel();
+    model.setView("character");
+
+    model.setFormula("character:stats.title", {
+      op: "dice_sum",
+      paths: ["stats.title"],
+    });
+    const basic = model.getNode("character:stats.title");
+    assert.ok(basic);
+    assert.equal(basic.formula?.kind, "dice_sum");
+    assert.equal(basic.formulaText, "ƒ dice_sum(stats.title)");
+
+    model.setView("types");
+    model.setFormula("types:Ally:name", {
+      op: "dice_sum",
+      paths: ["equipment[*]", "statuses[*]"],
+      dice_field: "bonus_dice",
+      filter_field: "element",
+      include_unscoped: false,
+    });
+    assert.equal(model.getNode("types:Ally:name")?.formulaText, "ƒ dice_sum(equipment[*], statuses[*], element=*)");
+
+    model.setFormula("types:Ally:name", {
+      op: "dice_sum",
+      paths: ["equipment[*]"],
+      dice_field: "bonus_dice",
+      filter_field: "element",
+      filter_value: "fire",
+    });
+    assert.equal(model.getNode("types:Ally:name")?.formulaText, "ƒ dice_sum(equipment[*], element=fire)");
+  });
+
   it("类型库增删类型与字段，被引用类型拒删", () => {
     const model = createModel();
     model.setView("types");
@@ -2018,7 +2051,7 @@ describe("变量结构画布编辑器：浮层编辑", () => {
     );
   });
 
-  it("string / boolean 末端公式模式候选只有「无 / expr」，可配置表达式与 binds 保存", () => {
+  it("string 末端候选「无 / expr / dice_sum」、boolean 候选「无 / expr」，可配置表达式与 binds 保存", () => {
     const { model, editor } = mountEditor();
     model.setView("character");
     openNode(editor, "character:alive");
@@ -2042,7 +2075,7 @@ describe("变量结构画布编辑器：浮层编辑", () => {
     modeSelect = oneByClass(editor.root, "vc-formula-mode");
     assert.deepEqual(
       modeSelect.children.map((option) => option.value),
-      ["none", "expr"],
+      ["none", "expr", "dice_sum"],
     );
     modeSelect.value = "expr";
     modeSelect.onchange?.({});
@@ -2052,6 +2085,80 @@ describe("变量结构画布编辑器：浮层编辑", () => {
       valueType: "string",
       formula: { expr: "'晴天'", binds: {} },
     });
+  });
+
+  it("dice_sum 公式面板：string 末端填写全部字段保存、重开回填、清空 filter_value 与取消 include_unscoped", () => {
+    const { model, editor } = mountEditor();
+    model.setView("types");
+    openNode(editor, "types:Ally:name");
+
+    const modeSelect = oneByClass(editor.root, "vc-formula-mode");
+    assert.deepEqual(
+      modeSelect.children.map((option) => option.value),
+      ["none", "expr", "dice_sum"],
+    );
+    const dicePanel = oneByClass(editor.root, "vc-pop-formula-dice-sum");
+    assert.equal(dicePanel.hidden, true);
+
+    modeSelect.value = "dice_sum";
+    modeSelect.onchange?.({});
+    assert.equal(dicePanel.hidden, false);
+    assert.equal(oneByClass(editor.root, "vc-formula-dice-include-unscoped").checked, true);
+
+    oneByClass(editor.root, "vc-formula-dice-paths").value = "equipment[*]\nstatuses[*]";
+    oneByClass(editor.root, "vc-formula-dice-field").value = "bonus_dice";
+    oneByClass(editor.root, "vc-formula-dice-ability-field").value = "applies_to";
+    oneByClass(editor.root, "vc-formula-dice-abilities").value = "melee_attack, melee_attack, ranged_attack";
+    oneByClass(editor.root, "vc-formula-dice-filter-field").value = "element";
+    oneByClass(editor.root, "vc-formula-dice-filter-value").value = "fire";
+    oneByClass(editor.root, "vc-formula-dice-include-unscoped").checked = false;
+    oneByClass(editor.root, "vc-formula-submit").onclick?.();
+
+    assert.deepEqual(model.getTemplate().types.Ally.children.name, {
+      valueType: "string",
+      formula: {
+        op: "dice_sum",
+        paths: ["equipment[*]", "statuses[*]"],
+        dice_field: "bonus_dice",
+        ability_field: "applies_to",
+        abilities: ["melee_attack", "ranged_attack"],
+        filter_field: "element",
+        filter_value: "fire",
+        include_unscoped: false,
+      },
+    });
+
+    // 再次打开已有 dice_sum：字段完整回填，清空 filter_value = 省略 filter_value（自动取字典键名）
+    openNode(editor, "types:Ally:name");
+    assert.equal(oneByClass(editor.root, "vc-formula-dice-paths").value, "equipment[*]\nstatuses[*]");
+    assert.equal(oneByClass(editor.root, "vc-formula-dice-field").value, "bonus_dice");
+    assert.equal(oneByClass(editor.root, "vc-formula-dice-ability-field").value, "applies_to");
+    assert.equal(oneByClass(editor.root, "vc-formula-dice-abilities").value, "melee_attack, ranged_attack");
+    assert.equal(oneByClass(editor.root, "vc-formula-dice-filter-field").value, "element");
+    assert.equal(oneByClass(editor.root, "vc-formula-dice-filter-value").value, "fire");
+    assert.equal(oneByClass(editor.root, "vc-formula-dice-include-unscoped").checked, false);
+
+    oneByClass(editor.root, "vc-formula-dice-filter-value").value = "";
+    oneByClass(editor.root, "vc-formula-dice-include-unscoped").checked = true;
+    oneByClass(editor.root, "vc-formula-submit").onclick?.();
+    assert.deepEqual(model.getTemplate().types.Ally.children.name.formula, {
+      op: "dice_sum",
+      paths: ["equipment[*]", "statuses[*]"],
+      dice_field: "bonus_dice",
+      ability_field: "applies_to",
+      abilities: ["melee_attack", "ranged_attack"],
+      filter_field: "element",
+    });
+
+    // 空 paths 原位报错，模板不变
+    const before = JSON.stringify(model.getTemplate());
+    openNode(editor, "types:Ally:name");
+    oneByClass(editor.root, "vc-formula-dice-paths").value = "   ";
+    oneByClass(editor.root, "vc-formula-submit").onclick?.();
+    const errorRow = allByClass(editor.root, "vc-pop-error").find((row) => row.hidden === false);
+    assert.ok(errorRow, "缺原位错误行");
+    assert.ok(errorRow.textContent.includes("paths 须为非空数组"));
+    assert.equal(JSON.stringify(model.getTemplate()), before);
   });
 
   it("其他列表末端（number_list / tag_list）公式模式候选只有「无」", () => {

@@ -83,6 +83,7 @@
  */
 import { z } from "zod";
 import { compileFormula, type CompiledFormula } from "../shared/formula.js";
+import type { AbilitiesRegistry } from "./abilities.js";
 import { assertValidActiveWhen } from "./activeWhen.js";
 import { SCAN_OPS, type EffectGroupPolicy, type EffectsRegistry, type ScanOp } from "./effects.js";
 import {
@@ -204,11 +205,30 @@ export interface GetBuffsDecl {
   groupPolicies: Readonly<Record<string, EffectGroupPolicy>>;
 }
 
+/** dice_sum 内置算子的编译产物：收集并归一化受限骰子表达式。 */
+export interface DiceSumDecl {
+  /** 始终相对属主根（world/character），不加元素挂载前缀。 */
+  paths: readonly string[];
+  /** 元素内指向 string 或 string_list 末端的相对路径；省略时 paths 直接指向 string / string_list 末端。 */
+  diceField?: string | undefined;
+  /** 元素内指向 ability_list 或 string_list 末端的相对路径。 */
+  abilityField?: string | undefined;
+  /** 固定能力过滤列表（已去空白、去重保序）。 */
+  abilities?: readonly string[] | undefined;
+  /** 元素内指向标量（string/number/boolean）末端的相对路径。 */
+  filterField?: string | undefined;
+  /** 过滤字面量；filterField 存在而 filterValue 省略时，动态取最近外层 map 的键名。 */
+  filterValue?: string | number | boolean | undefined;
+  /** 按能力过滤时，空/缺失 abilityField 的条目是否匹配（默认 true）。 */
+  includeUnscoped: boolean;
+}
+
 /** 编译后的公式声明（判别联合）。 */
 export type FormulaDecl =
   | { kind: "expr"; expr: string; binds: Record<string, BindDecl>; compiled: CompiledFormula }
   | { kind: "union"; terms: readonly UnionTermDecl[] }
-  | { kind: "get_buffs"; buffs: GetBuffsDecl };
+  | { kind: "get_buffs"; buffs: GetBuffsDecl }
+  | { kind: "dice_sum"; diceSum: DiceSumDecl };
 
 export interface TerminalDecl {
   kind: "terminal";
@@ -474,6 +494,16 @@ export type RawFormula =
       sources: RawScanSourceSpec[];
       pattern?: string | undefined;
       target?: string | undefined;
+    }
+  | {
+      op: "dice_sum";
+      paths: string[];
+      dice_field?: string | undefined;
+      ability_field?: string | undefined;
+      abilities?: string[] | undefined;
+      filter_field?: string | undefined;
+      filter_value?: string | number | boolean | undefined;
+      include_unscoped?: boolean | undefined;
     };
 
 /** 数组/映射元素声明：{type} 引用 types 结构别名 / {children} 内联对象结构（元素根不得又是数组/映射——schema 无对应键保证）。 */
@@ -578,6 +608,18 @@ export const RawFormulaSchema: z.ZodType<RawFormula> = z.union([
       sources: z.array(RawScanSourceSpecSchema).min(1),
       pattern: z.string().min(1).optional(),
       target: z.string().min(1).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("dice_sum"),
+      paths: z.array(z.string().min(1)).min(1),
+      dice_field: z.string().min(1).optional(),
+      ability_field: z.string().min(1).optional(),
+      abilities: z.array(z.string().min(1)).optional(),
+      filter_field: z.string().min(1).optional(),
+      filter_value: z.union([z.string(), z.number().finite(), z.boolean()]).optional(),
+      include_unscoped: z.boolean().optional(),
     })
     .strict(),
 ]);
@@ -976,10 +1018,14 @@ export function validateFormulaSpec(
   allowSys: boolean,
   effects?: EffectsRegistry,
   deferSourceCheck = false,
+  abilities?: AbilitiesRegistry,
 ): FormulaDecl {
   if ("op" in raw) {
     if (raw.op === "get_buffs") {
       return validateGetBuffsSpec(raw, valueType, rootDecl, atPath, effects, deferSourceCheck);
+    }
+    if (raw.op === "dice_sum") {
+      return validateDiceSumSpec(raw, valueType, rootDecl, atPath, deferSourceCheck, abilities);
     }
     if (!isUnionValueType(valueType)) {
       throw new Error(
@@ -1097,6 +1143,133 @@ function validateGetBuffsSpec(
       groupPolicies: effects.groups,
     },
   };
+}
+
+/**
+ * dice_sum 内置算子：按路径收集并归一化受限骰子表达式。
+ * paths 始终相对属主根（world/character），元素作用域内只做语法预检；
+ * filter_field 存在而 filter_value 省略时，动态取最近外层 map 的键名，挂载阶段校验。
+ */
+function validateDiceSumSpec(
+  raw: Extract<RawFormula, { op: "dice_sum" }>,
+  valueType: ValueType,
+  rootDecl: DeclNode,
+  atPath: string,
+  deferSourceCheck: boolean,
+  abilities: AbilitiesRegistry | undefined,
+): FormulaDecl {
+  if (valueType !== "string") {
+    throw new Error(`公式 dice_sum 只能挂在 string 末端（${atPath} 为 ${valueType}）`);
+  }
+  if (raw.filter_value !== undefined && raw.filter_field === undefined) {
+    throw new Error(`公式 dice_sum 的 filter_value 必须与 filter_field 同时使用（${atPath}）`);
+  }
+  const paths = raw.paths.map((p) => {
+    const segs = splitVarPath(p);
+    if (segs.length === 0) {
+      throw new Error(`公式 dice_sum 的 paths 含空路径（${atPath}）`);
+    }
+    if (segs[0] === "world" || segs[0] === "characters") {
+      throw new Error(`公式 dice_sum 的路径 "${p}" 必须是同根相对路径（${atPath}）`);
+    }
+    return p;
+  });
+  const checkFieldPath = (field: string | undefined, label: string): string | undefined => {
+    if (field === undefined) return undefined;
+    const segs = splitVarPath(field);
+    if (segs.length === 0) {
+      throw new Error(`公式 dice_sum 的 ${label} 不得为空（${atPath}）`);
+    }
+    if (segs[0] === "world" || segs[0] === "characters") {
+      throw new Error(`公式 dice_sum 的 ${label} "${field}" 必须是相对路径（${atPath}）`);
+    }
+    if (segs.includes("*")) {
+      throw new Error(`公式 dice_sum 的 ${label} "${field}" 不得包含通配段 "*"（${atPath}）`);
+    }
+    return field;
+  };
+  const diceField = checkFieldPath(raw.dice_field, "dice_field");
+  const abilityField = checkFieldPath(raw.ability_field, "ability_field");
+  const filterField = checkFieldPath(raw.filter_field, "filter_field");
+
+  let normalizedAbilities: string[] | undefined;
+  if (raw.abilities !== undefined) {
+    const seen = new Set<string>();
+    normalizedAbilities = [];
+    const hasRegistry = abilities !== undefined && Object.keys(abilities.abilities).length > 0;
+    for (const item of raw.abilities) {
+      const trimmed = item.trim();
+      if (trimmed === "") {
+        throw new Error(`公式 dice_sum 的 abilities 含空白能力名（${atPath}）`);
+      }
+      if (hasRegistry && !Object.hasOwn(abilities.abilities, trimmed)) {
+        throw new Error(`公式 dice_sum 引用了未注册的能力 "${trimmed}"（${atPath}）`);
+      }
+      if (!seen.has(trimmed)) {
+        seen.add(trimmed);
+        normalizedAbilities.push(trimmed);
+      }
+    }
+  }
+
+  const diceSum: DiceSumDecl = {
+    paths,
+    ...(diceField !== undefined ? { diceField } : {}),
+    ...(abilityField !== undefined ? { abilityField } : {}),
+    ...(normalizedAbilities !== undefined ? { abilities: normalizedAbilities } : {}),
+    ...(filterField !== undefined ? { filterField } : {}),
+    ...(raw.filter_value !== undefined ? { filterValue: raw.filter_value } : {}),
+    includeUnscoped: raw.include_unscoped ?? true,
+  };
+  if (!deferSourceCheck) {
+    assertMountedDiceSum(diceSum, rootDecl, atPath);
+  }
+  return { kind: "dice_sum", diceSum };
+}
+
+/** 已规范化 dice_sum 在属主根下的路径存在性与末端类型校验。 */
+function assertMountedDiceSum(decl: DiceSumDecl, ownerRoot: DeclNode, atPath: string): void {
+  for (const p of decl.paths) {
+    const target = resolveDeclPath(ownerRoot, p);
+    if (decl.diceField === undefined) {
+      if (target.kind !== "terminal" || (target.valueType !== "string" && target.valueType !== "string_list")) {
+        throw new Error(
+          `公式 dice_sum 省略 dice_field 时，路径 "${p}" 必须解析到 string 或 string_list 末端（${atPath}）`,
+        );
+      }
+      continue;
+    }
+    if (target.kind !== "container") {
+      throw new Error(
+        `公式 dice_sum 指定 dice_field 时，路径 "${p}" 必须解析到容器声明（数组/映射请使用 [*]）（${atPath}）`,
+      );
+    }
+    const diceDecl = resolveDeclPath(target, decl.diceField);
+    if (diceDecl.kind !== "terminal" || (diceDecl.valueType !== "string" && diceDecl.valueType !== "string_list")) {
+      throw new Error(
+        `公式 dice_sum 的 dice_field "${decl.diceField}" 在 "${p}" 下必须解析到 string 或 string_list 末端（${atPath}）`,
+      );
+    }
+    if (decl.abilityField !== undefined) {
+      const abilityDecl = resolveDeclPath(target, decl.abilityField);
+      if (
+        abilityDecl.kind !== "terminal" ||
+        (abilityDecl.valueType !== "ability_list" && abilityDecl.valueType !== "string_list")
+      ) {
+        throw new Error(
+          `公式 dice_sum 的 ability_field "${decl.abilityField}" 在 "${p}" 下必须解析到 ability_list 或 string_list 末端（${atPath}）`,
+        );
+      }
+    }
+    if (decl.filterField !== undefined) {
+      const filterDecl = resolveDeclPath(target, decl.filterField);
+      if (filterDecl.kind !== "terminal" || !isScalarFormulaValueType(filterDecl.valueType)) {
+        throw new Error(
+          `公式 dice_sum 的 filter_field "${decl.filterField}" 在 "${p}" 下必须解析到标量末端（${atPath}）`,
+        );
+      }
+    }
+  }
 }
 
 /** 同根限定：扫描绑定的 source/base 不得含 world./characters. 前缀。 */
@@ -1341,6 +1514,8 @@ interface ConvertCtx {
   allowSys: boolean;
   /** 数值规则注册表（scan 绑定编译用；无 scan 的模板可缺省）。 */
   effects?: EffectsRegistry | undefined;
+  /** 能力注册表（dice_sum.abilities 校验用；可缺省）。 */
+  abilities?: AbilitiesRegistry | undefined;
 }
 
 function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, scopePath = ""): DeclNode {
@@ -1366,8 +1541,8 @@ function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, scopePath = ""
         throw new Error(`map 元素必须是对象结构（${path}）`);
       }
       element = converted;
-      // 元素作用域：get_buffs 的 sources 固定按属主根解析，路径存在性留到挂载后校验
-      compilePendingFormulas(element, pending, ctx.allowSys, ctx.effects, true);
+      // 元素作用域：get_buffs/dice_sum 的源路径固定按属主根解析，路径存在性留到挂载后校验
+      compilePendingFormulas(element, pending, ctx.allowSys, ctx.effects, true, ctx.abilities);
       compilePendingRoutings(element, pendingRoutings, `${path}[*]`);
     }
     const node: MapDecl = {
@@ -1403,7 +1578,7 @@ function convertNode(raw: RawNode, ctx: ConvertCtx, path: string, scopePath = ""
       if (element.kind !== "container") {
         throw new Error(`数组元素必须是对象结构（${path}）`);
       }
-      compilePendingFormulas(element, pending, ctx.allowSys, ctx.effects, true);
+      compilePendingFormulas(element, pending, ctx.allowSys, ctx.effects, true, ctx.abilities);
       compilePendingRoutings(element, pendingRoutings, `${path}[*]`);
       node = { kind: "array", element };
     }
@@ -1479,6 +1654,7 @@ function compilePendingFormulas(
   allowSys: boolean,
   effects: EffectsRegistry | undefined,
   deferSourceCheck = false,
+  abilities?: AbilitiesRegistry,
 ): void {
   for (const { decl, spec, path } of pending) {
     decl.formula = validateFormulaSpec(
@@ -1489,6 +1665,7 @@ function compilePendingFormulas(
       allowSys,
       effects,
       deferSourceCheck,
+      abilities,
     );
   }
 }
@@ -1937,12 +2114,59 @@ function validateMountedGetBuffs(
 }
 
 /**
+ * 挂载后校验 dice_sum：遍历整棵属主根，filter_field 存在而 filter_value 省略只允许出现在
+ * map 元素结构内（当前键名在求值时动态解析）；paths 一律按属主根解析并校验字段类型。
+ */
+function validateMountedDiceSums(
+  ownerRoot: DeclNode,
+  node: DeclNode,
+  path: string,
+  hasEnclosingMap: boolean,
+  rootLabel: string,
+): void {
+  if (node.kind === "terminal") {
+    const formula = node.formula;
+    if (formula?.kind !== "dice_sum") return;
+    const at = path === "" ? rootLabel : `${rootLabel}.${path}`;
+    if (
+      formula.diceSum.filterField !== undefined &&
+      formula.diceSum.filterValue === undefined &&
+      !hasEnclosingMap
+    ) {
+      throw new Error(
+        `公式 dice_sum 指定 filter_field 且省略 filter_value 时只能声明在 map 元素结构内（${at}）`,
+      );
+    }
+    assertMountedDiceSum(formula.diceSum, ownerRoot, at);
+    return;
+  }
+  if (node.kind === "array" || node.kind === "map") {
+    validateMountedDiceSums(
+      ownerRoot,
+      node.element,
+      `${path}[*]`,
+      node.kind === "map" ? true : hasEnclosingMap,
+      rootLabel,
+    );
+    return;
+  }
+  for (const [key, child] of Object.entries(node.children)) {
+    validateMountedDiceSums(ownerRoot, child, path === "" ? key : `${path}.${key}`, hasEnclosingMap, rootLabel);
+  }
+}
+
+/**
  * 解析并校验变量模板：zod 形状校验 + 语义校验（类型引用可解析且无环、类型只能是
  * {children} 结构别名、容器子键保留名、公式闭包/路径校验、character 根保留名规则）。
- * effects = 数值规则注册表（含 scan 绑定的模板必需；不含 scan 时缺省即可）。任何违规 =
+ * effects = 数值规则注册表（含 scan 绑定的模板必需；不含 scan 时缺省即可）；
+ * abilities = 能力注册表（含 dice_sum.abilities 且注册表非空时校验能力已登记）。任何违规 =
  * 抛错拒装。
  */
-export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): VarsTemplate {
+export function parseVarsTemplate(
+  raw: unknown,
+  effects?: EffectsRegistry,
+  abilities?: AbilitiesRegistry,
+): VarsTemplate {
   const parsed = TemplateRootSchema.parse(raw);
   const rawTypes = parsed.types ?? {};
   checkTypeRefs(rawTypes);
@@ -1966,7 +2190,7 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
     const pendingRoutings: ConvertCtx["pendingRoutings"] = [];
     const decl = convertNode(
       rawType,
-      { resolveType, pendingFormulas: pending, pendingRoutings, allowSys: false, effects },
+      { resolveType, pendingFormulas: pending, pendingRoutings, allowSys: false, effects, abilities },
       name,
       "",
     );
@@ -1974,8 +2198,8 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
       throw new Error(`类型 "${name}" 必须是 {children} 结构别名`);
     }
     typeDecls.set(name, decl);
-    // 类型 = 元素结构根作用域：get_buffs 的 sources 在挂载后按属主根校验
-    compilePendingFormulas(decl, pending, false, effects, true);
+    // 类型 = 元素结构根作用域：get_buffs/dice_sum 的源路径在挂载后按属主根校验
+    compilePendingFormulas(decl, pending, false, effects, true, abilities);
     compilePendingRoutings(decl, pendingRoutings, `types.${name}`);
     return decl;
   };
@@ -1984,7 +2208,7 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
   const worldPendingRoutings: ConvertCtx["pendingRoutings"] = [];
   const worldAuthor = convertNode(
     parsed.world,
-    { resolveType, pendingFormulas: worldPending, pendingRoutings: worldPendingRoutings, allowSys: false, effects },
+    { resolveType, pendingFormulas: worldPending, pendingRoutings: worldPendingRoutings, allowSys: false, effects, abilities },
     "world",
     "",
   );
@@ -1998,18 +2222,19 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
     children: mergeSystemChildren(SYSTEM_WORLD_CHILDREN, worldAuthor.children, "world", ""),
   };
   // 作者公式在深合并之后按合并根编译（可绑系统时钟末端与作者分叉）
-  compilePendingFormulas(world, worldPending, false, effects);
+  compilePendingFormulas(world, worldPending, false, effects, false, abilities);
   compilePendingRoutings(world, worldPendingRoutings, "world");
   const worldRouteSlots = collectRouteSlots(world, false);
   augmentActionPipelineDeclarations(world);
   markRequiredPaths(world, WORLD_FIELD_POLICY);
   validateMountedGetBuffs(world, world, "", false, "world");
+  validateMountedDiceSums(world, world, "", false, "world");
 
   const charPending: ConvertCtx["pendingFormulas"] = [];
   const charPendingRoutings: ConvertCtx["pendingRoutings"] = [];
   const characterAuthor = convertNode(
     parsed.character,
-    { resolveType, pendingFormulas: charPending, pendingRoutings: charPendingRoutings, allowSys: true, effects },
+    { resolveType, pendingFormulas: charPending, pendingRoutings: charPendingRoutings, allowSys: true, effects, abilities },
     "character",
     "",
   );
@@ -2043,7 +2268,7 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
   const characterRouteSlots = collectRouteSlots(character, true);
   augmentActionPipelineDeclarations(character);
   // 作者公式按合并后的声明根编译（可绑系统字段与只读 time.*；同根相对、不跨根）
-  compilePendingFormulas(character, charPending, true, effects);
+  compilePendingFormulas(character, charPending, true, effects, false, abilities);
   compilePendingRoutings(character, charPendingRoutings, "character");
 
   // character 根保留名：attachtags/has_tag 必备（对象侧纯名池：正向附加 / 从动有效池），
@@ -2110,6 +2335,7 @@ export function parseVarsTemplate(raw: unknown, effects?: EffectsRegistry): Vars
 
   markRequiredPaths(character, CHARACTER_FIELD_POLICY);
   validateMountedGetBuffs(character, character, "", false, "character");
+  validateMountedDiceSums(character, character, "", false, "character");
 
   const types: Record<string, ContainerDecl> = {};
   for (const sysType of Object.keys(SYSTEM_CHAR_TYPES)) {

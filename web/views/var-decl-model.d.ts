@@ -90,7 +90,7 @@ export interface BuffSource {
   groupPrefix?: string;
 }
 
-/** formula 结构化视图（expr 公式 / get_buffs buff 汇总 / union 内置算子：attach 项路径序接 + ban 扣除项路径序接 + sys 项勾选态）。 */
+/** formula 结构化视图（expr 公式 / get_buffs buff 汇总 / dice_sum 骰子汇总 / union 内置算子：attach 项路径序接 + ban 扣除项路径序接 + sys 项勾选态）。 */
 export type FormulaView =
   | { kind: "expr"; expr: string; binds: Record<string, BindValue>; hasScan: boolean }
   | {
@@ -100,6 +100,16 @@ export type FormulaView =
       pattern: string;
       target: string | null;
       hasStructuredSources: boolean;
+    }
+  | {
+      kind: "dice_sum";
+      paths: string[];
+      diceField: string | null;
+      abilityField: string | null;
+      abilities: string[];
+      filterField: string | null;
+      filterValue: string | number | boolean | null;
+      includeUnscoped: boolean;
     }
   | { kind: "union"; paths: string[]; bans: string[]; sys: UnionSysFlags; hasAttach: boolean };
 
@@ -112,6 +122,16 @@ export type FormulaSpec =
       sources: Array<string | BuffSource>;
       pattern?: string;
       target?: string;
+    }
+  | {
+      op: "dice_sum";
+      paths: string[];
+      dice_field?: string;
+      ability_field?: string;
+      abilities?: string[];
+      filter_field?: string;
+      filter_value?: string | number | boolean;
+      include_unscoped?: boolean;
     }
   | {
       op: "union";
@@ -302,7 +322,7 @@ export interface VarDeclModel {
   /** 改型前破坏性预检（将清空的子节点数与从动公式）。 */
   inspectDestructiveChange(root: string, path: string): DestructiveChangeReport;
   inspectTypeFieldDestructiveChange(typeName: string, path: string): DestructiveChangeReport;
-  /** 末端 formula 编辑/清空：expr 可挂 number/string/boolean，get_buffs 仅 number，union 可挂 string_list / tag_object_list / ability_list。 */
+  /** 末端 formula 编辑/清空：expr 可挂 number/string/boolean，get_buffs 仅 number，dice_sum 仅 string，union 可挂 string_list / tag_object_list / ability_list。 */
   setDeclFormula(root: string, path: string, formula: FormulaSpec | null): void;
   /** 类型内末端 formula 编辑/清空（binds/base 以类型根为基准；类型同享同一套末端类型口径）。 */
   setTypeDeclFormula(typeName: string, path: string, formula: FormulaSpec | null): void;

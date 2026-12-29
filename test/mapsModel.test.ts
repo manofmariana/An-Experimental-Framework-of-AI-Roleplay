@@ -5,13 +5,17 @@ import { parseMapsRegistry } from "../src/vars/maps.js";
 import { createMapViewerView, sortRegionsByDepth } from "../web/views/map-viewer.js";
 import {
   DEFAULT_MAP_BINDINGS,
+  DEFAULT_TRAVEL_CONFIG,
   computeClientRegionLevelPreview,
   createMapsModel,
+  getDescendantMapIds,
   getDescendantRegionIds,
   isSafeMapAssetFilename,
   makeRectPolygon,
   polygonCentroid,
   polygonToSvgPoints,
+  polylineMidpoint,
+  polylineToSvgPoints,
 } from "../web/views/maps-model.js";
 
 /** 极简 DOM 桩（零浏览器依赖，覆盖 createMapViewerView 用到的接口）。 */
@@ -175,6 +179,26 @@ describe("maps-model 纯几何辅助", () => {
     assert.equal(isSafeMapAssetFilename("dir/world.png"), false);
     assert.equal(isSafeMapAssetFilename("world.gif"), false);
     assert.equal(isSafeMapAssetFilename(".png"), false);
+  });
+
+  it("polylineToSvgPoints 与 polylineMidpoint 计算准确", () => {
+    const pts = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+    ];
+    assert.equal(polylineToSvgPoints(pts), "0,0 100,0 100,100");
+    assert.deepEqual(polylineMidpoint(pts), { x: 100, y: 0 });
+
+    assert.deepEqual(polylineMidpoint([]), { x: 0, y: 0 });
+    assert.deepEqual(polylineMidpoint([{ x: 12, y: 34 }]), { x: 12, y: 34 });
+    assert.deepEqual(
+      polylineMidpoint([
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+      ]),
+      { x: 50, y: 0 },
+    );
   });
 });
 
@@ -390,6 +414,253 @@ describe("createMapsModel 状态、CRUD 与联动", () => {
     assert.equal(p4.level, null);
     assert.equal(p4.source, "none");
   });
+
+  it("道路 CRUD、选择与顶点移动工作正常", () => {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "m1", name: "大陆", routingMode: "road" });
+    const r1 = model.addRoad({
+      name: "官道",
+      points: [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 100 },
+      ],
+      bidirectional: false,
+      level: 2,
+      speedFactor: 1.5,
+      segmentFactors: [1.2, 0.8],
+      passable: true,
+      passableWhen: "world.gate_open == true",
+      requiredAbilities: ["ride"],
+      levelRules: [{ when: "world.night == true", level: 5 }],
+      speedFactorRules: [{ when: "world.rain == true", speedFactor: 0.7 }],
+      tags: [{ name: "地理", level: 1 }],
+      description: "主干道",
+    })!;
+    assert.equal(r1.id, "road_1");
+    assert.equal(r1.bidirectional, false);
+    model.selectRoad(r1.id);
+    assert.deepEqual(model.getSelectedEntity(), { kind: "road", id: r1.id });
+    assert.equal(model.getSelectedRoad()?.name, "官道");
+
+    assert.equal(model.moveRoadVertex(map.id, r1.id, 1, 120.345, 50.678), true);
+    assert.deepEqual(r1.points[1], { x: 120.35, y: 50.68 });
+
+    assert.equal(model.updateRoad(r1.id, { id: "king_road", name: "王者大道" }), true);
+    assert.equal(model.getSelectedEntity()?.id, "king_road");
+    assert.equal(model.getSelectedRoad()?.name, "王者大道");
+
+    assert.equal(model.deleteRoad("king_road"), true);
+    assert.equal(model.getSelectedRoad(), null);
+    assert.equal(map.roads.length, 0);
+  });
+
+  it("validate 校验道路 ID 唯一、顶点数、segmentFactors、动态规则与所需能力", () => {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "m1", name: "测试图", encounterDistance: -5 });
+    model.addRoad(map.id, {
+      id: "dup_road",
+      name: "坏路1",
+      points: [{ x: 0, y: 0 }],
+      speedFactor: 0,
+      levelRules: [{ when: "", level: Number.NaN }],
+      speedFactorRules: [{ when: "ok == true", speedFactor: -1 }],
+      requiredAbilities: [""],
+    });
+    const badRoad2 = model.addRoad(map.id, {
+      id: "road_2",
+      name: "坏路2",
+      points: [
+        { x: 0, y: 0 },
+        { x: 10, y: 0 },
+        { x: 20, y: 0 },
+      ],
+      segmentFactors: [1.5],
+    })!;
+    model.updateRoad(map.id, badRoad2.id, { id: "dup_road" });
+
+    const res = model.validate();
+    assert.equal(res.ok, false);
+    assert.ok(res.errors.some((e) => e.includes("encounterDistance")), `missing encounterDistance: ${res.errors}`);
+    assert.ok(res.errors.some((e) => e.includes("道路 ID 重复")), `missing dup road: ${res.errors}`);
+    assert.ok(res.errors.some((e) => e.includes("至少需要 2 个顶点")), `missing road points: ${res.errors}`);
+    assert.ok(res.errors.some((e) => e.includes("segmentFactors 长度")), `missing segmentFactors len: ${res.errors}`);
+    assert.ok(res.errors.some((e) => e.includes("speedFactor 必须为正有限数")), `missing speedFactor: ${res.errors}`);
+    assert.ok(res.errors.some((e) => e.includes("levelRules 条件不能为空")), `missing levelRules when: ${res.errors}`);
+    assert.ok(res.errors.some((e) => e.includes("levelRules 的 level 必须为有限数")), `missing levelRules val: ${res.errors}`);
+    assert.ok(res.errors.some((e) => e.includes("speedFactorRules 的 speedFactor")), `missing speedFactorRules: ${res.errors}`);
+    assert.ok(res.errors.some((e) => e.includes("requiredAbilities 不能为空")), `missing requiredAbilities: ${res.errors}`);
+  });
+
+  it("地图层级 getDescendantMapIds 防成环与父子关系/重复认领校验及联动清理", () => {
+    const model = createMapsModel();
+    const world = model.addMap({ id: "world", name: "世界图", kind: "world" });
+    model.addLocation(world.id, { id: "city_gate", name: "王城", x: 100, y: 100 });
+    const city = model.addMap({
+      id: "city",
+      name: "王城图",
+      kind: "submap",
+      parentMapId: "world",
+      parentLocationId: "city_gate",
+    });
+    model.addLocation(city.id, { id: "tavern", name: "酒馆", x: 50, y: 50 });
+    const scene = model.addMap({
+      id: "scene",
+      name: "酒馆室内",
+      kind: "scene",
+      parentMapId: "city",
+      parentLocationId: "tavern",
+    });
+
+    assert.deepEqual([...getDescendantMapIds(model.getMaps(), "world")].sort(), ["city", "scene", "world"]);
+    assert.deepEqual([...getDescendantMapIds(model.getMaps(), "city")].sort(), ["city", "scene"]);
+    assert.equal(model.validate().ok, true);
+
+    // 重命名父地图/父地点联动更新子引用
+    model.updateMap("world", { id: "world_v2" });
+    assert.equal(city.parentMapId, "world_v2");
+    model.updateLocation("world_v2", "city_gate", { id: "capital_gate" });
+    assert.equal(city.parentLocationId, "capital_gate");
+    assert.equal(model.validate().ok, true);
+
+    // 重复认领同一父地点 + 未成对 + 循环引用校验
+    const dupChild = model.addMap({
+      id: "dup_child",
+      name: "重复子图",
+      parentMapId: "world_v2",
+      parentLocationId: "capital_gate",
+    });
+    const unpaired = model.addMap({ id: "unpaired", name: "单边", parentMapId: "world_v2" });
+    const res1 = model.validate();
+    assert.equal(res1.ok, false);
+    assert.ok(res1.errors.some((e) => e.includes("重复绑定")), `missing dup slot: ${res1.errors}`);
+    assert.ok(res1.errors.some((e) => e.includes("必须同时设置")), `missing unpaired: ${res1.errors}`);
+
+    model.deleteMap(dupChild.id);
+    model.deleteMap(unpaired.id);
+
+    // 强制成环
+    model.updateMap("world_v2", { parentMapId: scene.id, parentLocationId: "missing_loc" });
+    const res2 = model.validate();
+    assert.equal(res2.ok, false);
+    assert.ok(res2.errors.some((e) => e.includes("不存在")), `missing parent loc error: ${res2.errors}`);
+
+    model.addLocation(scene.id, { id: "portal", name: "传送门", x: 10, y: 10 });
+    model.updateMap("world_v2", { parentMapId: scene.id, parentLocationId: "portal" });
+    const res3 = model.validate();
+    assert.equal(res3.ok, false);
+    assert.ok(res3.errors.some((e) => e.includes("循环引用")), `missing map cycle: ${res3.errors}`);
+
+    // 删除父地点自动解除子图挂载
+    model.deleteLocation(city.id, "tavern");
+    assert.equal(scene.parentMapId, null);
+    assert.equal(scene.parentLocationId, null);
+  });
+
+  it("旅途全局配置 travel 更新、校验、脏态跟踪与严格 serialize() 往返通过 parseMapsRegistry", () => {
+    const model = createMapsModel();
+    assert.deepEqual(model.getTravelConfig(), DEFAULT_TRAVEL_CONFIG);
+    assert.equal(model.serialize().travel, undefined);
+
+    model.updateTravelConfig({
+      speedExpr: "1 + 0.5",
+      baseSpeed: 2,
+      groupSpeedMode: "avg",
+      roadSnapMaxDistance: 30,
+      peacefulWake: { enabled: true, probability: 0.25, maxWakesPerTrip: 3 },
+    });
+    assert.equal(model.isDirty(), true);
+
+    const world = model.addMap({
+      id: "world",
+      name: "主世界",
+      kind: "world",
+      routingMode: "road",
+      encounterDistance: 40,
+    });
+    model.addRegion(world.id, {
+      id: "forest",
+      name: "密林",
+      polygon: makeRectPolygon(0, 0, 500, 500),
+      level: 3,
+      passable: true,
+      passableWhen: "world.safe == true",
+      requiredAbilities: ["climb"],
+      speedFactor: 0.6,
+      levelRules: [{ when: "world.night == true", level: 6 }],
+      speedFactorRules: [{ when: "world.rain == true", speedFactor: 0.4 }],
+    });
+    model.addLocation(world.id, {
+      id: "camp",
+      name: "营地",
+      x: 100,
+      y: 100,
+      passable: false,
+      requiredAbilities: ["fly"],
+      speedFactor: 1.1,
+      levelRules: [{ when: "world.boss_dead == true", level: 1 }],
+      speedFactorRules: [{ when: "world.wind == true", speedFactor: 0.9 }],
+    });
+    model.addRoad(world.id, {
+      id: "trail",
+      name: "山道",
+      points: [
+        { x: 10, y: 10 },
+        { x: 100, y: 100 },
+        { x: 200, y: 80 },
+      ],
+      bidirectional: false,
+      level: 2,
+      speedFactor: 1.3,
+      segmentFactors: [1.0, 0.8],
+      passableWhen: "world.snow == false",
+      requiredAbilities: ["hike"],
+      levelRules: [{ when: "world.war == true", level: 8 }],
+      speedFactorRules: [{ when: "world.mud == true", speedFactor: 0.5 }],
+      tags: [{ name: "隐秘", level: 5 }],
+      description: "狭窄山道",
+    });
+    model.addMap({
+      id: "camp_sub",
+      name: "营地内部",
+      kind: "submap",
+      parentMapId: "world",
+      parentLocationId: "camp",
+    });
+
+    const check = model.validate();
+    assert.equal(check.ok, true, check.errors.join("; "));
+
+    const payload = model.serialize();
+    const parsed = parseMapsRegistry(payload);
+    assert.equal(parsed.travel?.baseSpeed, 2);
+    assert.equal(parsed.travel?.groupSpeedMode, "avg");
+    assert.equal(parsed.travel?.roadSnapMaxDistance, 30);
+    assert.equal(parsed.travel?.peacefulWake?.enabled, true);
+    assert.equal(parsed.maps[0]!.routingMode, "road");
+    assert.equal(parsed.maps[0]!.roads.length, 1);
+    assert.equal(parsed.maps[0]!.roads[0]!.bidirectional, false);
+    assert.deepEqual(parsed.maps[0]!.roads[0]!.segmentFactors, [1.0, 0.8]);
+    assert.equal(parsed.maps[1]!.parentMapId, "world");
+    assert.equal(parsed.maps[1]!.parentLocationId, "camp");
+
+    model.markSaved();
+    assert.equal(model.isDirty(), false);
+    model.updateTravelConfig({
+      baseSpeed: 0,
+      roadSnapMaxDistance: -1,
+      peacefulWake: { probability: 1.5, maxWakesPerTrip: 1.2 },
+    });
+    const bad = model.validate();
+    assert.equal(bad.ok, false);
+    assert.ok(bad.errors.some((e) => e.includes("baseSpeed")));
+    assert.ok(bad.errors.some((e) => e.includes("roadSnapMaxDistance")));
+    assert.ok(bad.errors.some((e) => e.includes("probability")));
+    assert.ok(bad.errors.some((e) => e.includes("maxWakesPerTrip")));
+    model.reset();
+    assert.equal(model.getTravelConfig().baseSpeed, 2);
+    assert.equal(model.isDirty(), false);
+  });
 });
 
 describe("map-viewer 极简 DOM 桩测试", () => {
@@ -474,6 +745,208 @@ describe("map-viewer 极简 DOM 桩测试", () => {
     charNodes = collectNodes(view.root, (n) => n.classList.contains("map-viewer__char"));
     assert.equal(charNodes.length, 2);
     assert.deepEqual(seenModes, ["realistic", "omniscient"]);
+    view.dispose();
+  });
+
+  it("渲染道路（含单向箭头与禁行虚线）、在途轨迹、父子图跳转与路线预览成功/失败", async () => {
+    const previewCalls: unknown[] = [];
+    let nextPreviewResult: unknown = {
+      ok: true,
+      mapId: "world",
+      totalDistance: 250,
+      speed: 5,
+      travelMinutes: 50,
+      segments: [
+        { from: { x: 100, y: 100 }, to: { x: 200, y: 100 }, roadId: "r_oneway" },
+        { from: { x: 200, y: 100 }, to: { x: 300, y: 200 }, roadId: null },
+      ],
+      usedRoadIds: ["r_oneway"],
+    };
+
+    const view = createMapViewerView({
+      el: makeStubNode,
+      initialMode: "realistic",
+      fetchMap: async (mode: string) => ({
+        enabled: true,
+        mode,
+        clock: 120,
+        travelConfig: null,
+        bindings: DEFAULT_MAP_BINDINGS,
+        maps: [
+          {
+            id: "world",
+            name: "世界图",
+            width: 1000,
+            height: 800,
+            background: null,
+            backgroundUrl: null,
+            kind: "world",
+            routingMode: "road",
+            encounterDistance: 30,
+            regions: [
+              {
+                id: "reg_1",
+                name: "平原",
+                parentId: null,
+                polygon: makeRectPolygon(0, 0, 800, 600),
+                level: 1,
+                effectiveLevel: 2,
+                depth: 0,
+                passable: true,
+                requiredAbilities: [],
+                speedFactor: 1,
+              },
+            ],
+            roads: [
+              {
+                id: "r_oneway",
+                name: "单行道",
+                points: [
+                  { x: 100, y: 100 },
+                  { x: 300, y: 100 },
+                ],
+                bidirectional: false,
+                effectiveLevel: 2,
+                speedFactor: 1.5,
+                passable: true,
+                requiredAbilities: [],
+                description: "只能向东行",
+              },
+              {
+                id: "r_blocked",
+                name: "断桥",
+                points: [
+                  { x: 100, y: 300 },
+                  { x: 300, y: 300 },
+                ],
+                bidirectional: true,
+                effectiveLevel: null,
+                speedFactor: 1,
+                passable: false,
+                requiredAbilities: ["fly"],
+              },
+            ],
+            locations: [
+              {
+                id: "loc_city",
+                name: "主城",
+                x: 300,
+                y: 200,
+                regionId: "reg_1",
+                effectiveLevel: 2,
+                regionChain: [],
+                passable: true,
+                requiredAbilities: [],
+                speedFactor: 1,
+                childMapId: "sub_city",
+              },
+            ],
+            characters: [
+              {
+                cid: "C0",
+                name: "主角",
+                isPlayer: true,
+                x: 150,
+                y: 100,
+                source: "coordinates",
+                region: "平原",
+                level: 2,
+                effectiveLevel: 2,
+                regionChain: [],
+                locationName: "途中",
+                travel: {
+                  startedAt: 100,
+                  arriveAt: 150,
+                  progress: 0.4,
+                  destinationName: "主城",
+                  destinationX: 300,
+                  destinationY: 200,
+                  segments: [
+                    { from: { x: 100, y: 100 }, to: { x: 300, y: 100 }, roadId: "r_oneway" },
+                    { from: { x: 300, y: 100 }, to: { x: 300, y: 200 }, roadId: null },
+                  ],
+                },
+              },
+            ],
+          },
+          {
+            id: "sub_city",
+            name: "主城内部",
+            width: 600,
+            height: 600,
+            background: null,
+            backgroundUrl: null,
+            kind: "submap",
+            parentMapId: "world",
+            parentLocationId: "loc_city",
+            routingMode: "straight",
+            encounterDistance: null,
+            regions: [],
+            roads: [],
+            locations: [],
+            characters: [],
+          },
+        ],
+      }),
+      previewRoute: async (body: unknown) => {
+        previewCalls.push(body);
+        return nextPreviewResult;
+      },
+    });
+
+    await view.load("realistic");
+
+    // 道路寻路徽章、单向箭头与禁行道路样式
+    assert.match(collectText(view.root), /道路寻路/);
+    const roadNodes = collectNodes(view.root, (n) => n.classList.contains("map-viewer__road"));
+    assert.equal(roadNodes.length, 2);
+    const oneWay = roadNodes.find((n) => n.getAttribute("data-road-id") === "r_oneway")!;
+    assert.equal(oneWay.classList.contains("is-oneway"), true);
+    assert.equal(collectNodes(oneWay, (n) => n.classList.contains("map-viewer__road-arrow")).length, 1);
+    const blocked = roadNodes.find((n) => n.getAttribute("data-road-id") === "r_blocked")!;
+    assert.equal(blocked.classList.contains("is-impassable"), true);
+
+    // 活跃旅途轨迹与目的地标记
+    const travelLines = collectNodes(view.root, (n) => n.classList.contains("map-viewer__travel-line"));
+    assert.equal(travelLines.length, 1);
+    assert.equal(travelLines[0]!.getAttribute("data-travel-cid"), "C0");
+    const travelDests = collectNodes(view.root, (n) => n.classList.contains("map-viewer__travel-dest"));
+    assert.equal(travelDests.length, 1);
+
+    // 选中角色显示旅途进度与剩余时间
+    view.selectItem({ kind: "character", id: "C0" });
+    const charInfoText = collectText(view.root);
+    assert.match(charInfoText, /旅途中：前往 主城/);
+    assert.match(charInfoText, /进度 40%/);
+    assert.match(charInfoText, /预计 T=150/);
+    assert.match(charInfoText, /剩余 30 分钟/);
+
+    // 选中地点显示预览路线与进入子地图按钮
+    view.selectItem({ kind: "location", id: "loc_city" });
+    const previewBtn = collectNodes(view.root, (n) => n.tagName === "button" && collectText(n).includes("预览路线"))[0]!;
+    assert.ok(previewBtn);
+    previewBtn.onclick?.();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(previewCalls.length, 1);
+    assert.match(collectText(view.root), /路线预览：距离 250 · 速度 5 · 预计耗时 50 分钟/);
+    assert.equal(collectNodes(view.root, (n) => n.classList.contains("map-viewer__preview-line")).length, 1);
+
+    // 路线预览失败显示不可通行原因
+    nextPreviewResult = { ok: false, reason: "缺少能力 fly" };
+    await view.previewTo({ targetLocationId: "loc_city" });
+    assert.match(collectText(view.root), /无法通行：缺少能力 fly/);
+
+    // 进入子地图 & 返回上级
+    view.selectItem({ kind: "location", id: "loc_city" });
+    const enterBtn = collectNodes(view.root, (n) => n.tagName === "button" && collectText(n).includes("进入子地图 →"))[0]!;
+    assert.ok(enterBtn);
+    enterBtn.onclick?.();
+    assert.equal(view.getState().selectedMapId, "sub_city");
+    const backBtn = collectNodes(view.root, (n) => n.classList.contains("map-viewer__parent-btn"))[0]!;
+    assert.equal(backBtn.hidden, false);
+    backBtn.onclick?.();
+    assert.equal(view.getState().selectedMapId, "world");
+
     view.dispose();
   });
 });

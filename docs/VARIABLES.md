@@ -75,7 +75,7 @@
 
 ## 3. 系统末端路径契约（框架变量表）
 
-下表由代码常量生成（声明树与存在性/修改权策略表），共 60 行：`characters` 51 行、`world` 9 行。
+下表由代码常量生成（声明树与存在性/修改权策略表），共 61 行：`characters` 52 行、`world` 9 行。
 
 说明：
 
@@ -88,7 +88,7 @@
 - `vars-template.json` 另支持可选顶层 `timeUnits: { y?, m?, d?, h?, min? }`（正整数分钟，默认地球参考 `y=518400（360 天）/ m=43200 / d=1440 / h=60 / min=1`），统一驱动 GM `span` 折算与剩余时长文案。
 - `world` 根、`characters` 目录、`events` 数组与 `lores` 映射本身为系统必备（空容器/空数组/空映射合法），不占上表行。
 
-### 3.1 characters（51 行）
+### 3.1 characters（52 行）
 
 | 路径 | 存在性 | 修改权 | 可空 | 是否从动 |
 |---|---|---|---|---|
@@ -140,6 +140,7 @@
 | `characters.<cid>.pending_invitation.armed` | 系统必备 | 仅程序 | 否 | 否 |
 | `characters.<cid>.statuses` | 系统必备 | 自由 | — | 否 |
 | `characters.<cid>.routes` | 系统必备 | 自由 | — | 否 |
+| `characters.<cid>.travel` | 可选启用 | 仅程序 | 是 | 否 |
 | `characters.<cid>.unit_tier` | 可选启用 | 仅程序 | 否 | 否 |
 | `characters.<cid>.unit_count` | 可选启用 | 自由 | 否 | 否 |
 | `characters.<cid>.swarm_multiplier` | 可选启用 | 仅程序 | 否 | 否 |
@@ -184,7 +185,7 @@
 
 `hp` 必须启用（实例缺失 = 装配/续档/直编拒绝并报路径）；`stamina` 可选启用。`required` 只约束实例存在性，字段仍可自由写。
 
-声明 formula 后改为「从动 + 仅程序」：`expr` 支持 `number`、`string`、`boolean` 三类标量末端（`binds` 可绑同根 `number`/`string`/`boolean` 末端或 `scan`；`expr` 从动不得含骰子表达式，骰子仅用于动作/突发/加点等执行期公式）；`get_buffs` 仅用于 `number` 末端；`union` 用于 `tag_object_list` / `string_list`（`has_tag` 池）与 `ability_list`（`has_abilities` 池，支持 `{attach}` 与 `{ban}` 负向差集，不支持 `sys` 项）：
+声明 formula 后改为「从动 + 仅程序」：`expr` 支持 `number`、`string`、`boolean` 三类标量末端（`binds` 可绑同根 `number`/`string`/`boolean` 末端或 `scan`；`expr` 从动不得含骰子表达式，骰子仅用于动作/突发/加点等执行期公式）；`get_buffs` 仅用于 `number` 末端；`dice_sum` 仅用于 `string` 末端（汇总装备/状态等来源的受限骰子加值表达式）；`union` 用于 `tag_object_list` / `string_list`（`has_tag` 池）与 `ability_list`（`has_abilities` 池，支持 `{attach}` 与 `{ban}` 负向差集，不支持 `sys` 项）：
 
 ```json
 {
@@ -196,7 +197,7 @@
 }
 ```
 
-`expr` 表达式支持数值/字符串/布尔字面量、四则与幂（`+ - * / ^`）、欧几里得取模（`%` / `mod(a, b)`，负数恒落 `[0, b)`）、字符串 `+` 拼接、比较与短路逻辑（`== != < <= > >= && || !`）、常用数学函数（`ln/exp/sqrt/abs/tanh/sigmoid/clamp/min/max/floor/ceil/round`），以及惰性短路条件分支 `if(cond, a, b)`、`match(c1, v1, ..., default)`（顺序条件表）与 `switch(x, k1, v1, ..., default)`（等值查表）；带骰子端口的执行期公式（动作/突发/加点）另支持动态掷骰函数 `roll(face, dice?, times?, keep?)` 与 `NdM` 语法糖。
+`expr` 表达式支持数值/字符串/布尔字面量、四则与幂（`+ - * / ^`）、欧几里得取模（`%` / `mod(a, b)`，负数恒落 `[0, b)`）、字符串 `+` 拼接、比较与短路逻辑（`== != < <= > >= && || !`）、常用数学函数（`ln/exp/sqrt/abs/tanh/sigmoid/clamp/min/max/floor/ceil/round`），以及惰性短路条件分支 `if(cond, a, b)`、`match(c1, v1, ..., default)`（顺序条件表）与 `switch(x, k1, v1, ..., default)`（等值查表）；带骰子端口的执行期公式（动作/突发/加点）另支持动态掷骰函数 `roll(face, dice?, times?, keep?)`、`NdM` 语法糖与受限骰子串投掷函数 `roll_expr(expr, diceMult?)`（`diceMult` 缺省 `1`，仅倍增骰数不倍增常数项；空串或 `0` 倍率零掷骰）。
 
 binds 的值是根内相对路径（角色根从该角色树顶起算，世界根从 `world` 起算），也可以写 scan 绑定；`union` 支持 `tag_object_list` / `string_list` / `ability_list` 末端。
 
@@ -238,6 +239,25 @@ binds 的值是根内相对路径（角色根从该角色树顶起算，世界�
 - `sources` 始终按属主根（`world` / 单个 `character`）解析，不随声明位置加元素前缀；`group` / `groupBy` / `groupPrefix` 与 scan 同口径。
 - 声明在 `map` 元素结构内且省略 `target` 时，每个动态键各自成为目标（`stats.ATKP.max` 取 `target = "ATKP"`），互不串扰；省略 `target` 的非 `map` 位置拒装。
 - 聚合公式与 scan 一致：`(base + Σflat) * max(0, 1 + Σ普通百分比/100) * Π独立乘区`；`base` 有声明无实例时跳过重算。
+
+内置附加骰聚合算子 `dice_sum`（与 `expr` / `get_buffs` / `union` 并列）只挂在 `string` 末端，独立于属性数值 `get_buffs` 体系，用于将装备/状态等来源的受限骰子加值表达式归一化汇总为标准骰子串（如 `2d4+1d6` 或空串 `""`）：
+
+```json
+{
+  "valueType": "string",
+  "formula": {
+    "op": "dice_sum",
+    "paths": ["equipment[*]", "statuses[*]"],
+    "dice_field": "bonus_dice",
+    "ability_field": "applies_to",
+    "filter_field": "element"
+  }
+}
+```
+
+- 字段：`paths`（非空同根相对路径数组，支持 `[*]` 展开数组与映射，始终按属主根解析）、`dice_field?`（省略时直接从 `string`/`string_list` 末端收集；声明时按结构化条目读取其 `string`/`string_list` 骰子字段）、`ability_field?`（条目上可选 `ability_list`/`string_list` 适用能力字段）、`abilities?`（可选固定能力白名单；存在非空 `abilities.json` 时校验已注册）、`filter_field?`（可选标量过滤字段）、`filter_value?`（须配 `filter_field`；在 `map` 元素内省略时自动取最近外层 `map` 键名，非 `map` 位置省略拒装）、`include_unscoped?`（缺省 `true`，决定无能力限定的通用条目是否命中能力过滤）。
+- 求值沿途展开 `ref` 叠加并跳过 `enabled === false` 与休眠 `active_when` 节点；命中条目按交集判定、每条至多计一次，输出按面数升序合并后的受限骰子串（仅允许 `NdM`/`dM`/整数常数及 `+`/`-`）。
+- 动作阶段表达式与通知支持 `matched.<relPath>`（静态校验指向角色模板上的 `dice_sum` 末端），执行期自动按当前动作 `required_abilities` 动态过滤，配合 `roll_expr(matched.<relPath>, crit_mult)` 实现按动作能力分流与暴击翻倍（仅倍增骰数、不倍增常数项）。
 
 ### 分类数组与容量
 

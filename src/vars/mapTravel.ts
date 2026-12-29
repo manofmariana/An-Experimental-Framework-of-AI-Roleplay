@@ -1,0 +1,1319 @@
+/**
+ * 地图移动、寻路、时钟插值与精确相遇检测引擎（纯逻辑，零 IO，禁依赖 truth/agents/server/application/scheduler）。
+ *
+ * 职责：
+ * - 动态规则求值（levelRules / speedFactorRules / passableWhen）
+ * - 群体通行判定（区域全员能力、道路/地点全员能力 + 至少一人满足 TAG）
+ * - 属性优先级解析（地点 / 道路 > 小区域 > 大区域）
+ * - 移速计算（个体 speedExpr 回退 baseSpeed，群体 min/avg/max）
+ * - 双模式寻路（straight 多边形边精确切分；road 交叉/T 路口建图 + Dijkstra + 连接段吸附校验）
+ * - 时钟插值（按已规划路段实时计算当前坐标、所属区域与有效 level）
+ * - 精确相遇检测（同图线性轨迹解析求根，跳过同坐标异室内名静止实体）
+ */
+import { evaluateTagFilter, type ReaderScope } from "../tags/evaluate.js";
+import { hasAllAbilities } from "./abilities.js";
+import {
+  distanceBetween,
+  findContainingRegions,
+  regionChain,
+  type MapDefinition,
+  type MapLevelRule,
+  type MapLocation,
+  type MapPoint,
+  type MapRegion,
+  type MapRoad,
+  type MapSpeedFactorRule,
+  type MapTravelConfig,
+} from "./maps.js";
+import { compileTriggerExpr } from "./triggerExpr.js";
+
+// ---------------------------------------------------------------------------
+// 公共类型
+// ---------------------------------------------------------------------------
+
+export interface TravelerEvalContext {
+  cid: string;
+  actorTree: Record<string, unknown>;
+  abilities: readonly string[];
+  readerScope: ReaderScope;
+}
+
+export interface MapEvalRoots {
+  world: Record<string, unknown>;
+  characters: Record<string, unknown>;
+}
+
+export interface TravelSegment {
+  from: MapPoint;
+  to: MapPoint;
+  length: number;
+  startMinute: number;
+  endMinute: number;
+  speedFactor: number;
+  roadId: string | null;
+  regionId: string | null;
+  level: number | null;
+}
+
+export interface CharacterTravelState {
+  mapId: string;
+  startedAt: number;
+  arriveAt: number;
+  speed: number;
+  segments: TravelSegment[];
+  destination: {
+    x: number;
+    y: number;
+    locationId: string | null;
+    locationName: string;
+  };
+  companionCids: string[];
+  peacefulWakeCount: number;
+}
+
+export type TravelPlanResult =
+  | {
+      ok: true;
+      totalDistance: number;
+      speed: number;
+      travelMinutes: number;
+      segments: TravelSegment[];
+      usedRoadIds: string[];
+      passedRegionIds: string[];
+    }
+  | {
+      ok: false;
+      reason: string;
+      blockedBy?: {
+        kind: "region" | "road" | "location" | "snap";
+        id?: string;
+        name?: string;
+      };
+    };
+
+export interface PassabilityResult {
+  ok: boolean;
+  reason?: string;
+}
+
+export interface EffectivePointAttributes {
+  level: number | null;
+  speedFactor: number;
+  regionId: string | null;
+  regionName: string | null;
+  regionChain: MapRegion[];
+}
+
+export interface PlanMapTravelOptions {
+  map: MapDefinition;
+  from: MapPoint;
+  to: MapPoint;
+  travelers: readonly TravelerEvalContext[];
+  roots: MapEvalRoots;
+  config?: MapTravelConfig;
+  destinationLocation?: MapLocation;
+}
+
+export interface SampledTravelPosition {
+  arrived: boolean;
+  x: number;
+  y: number;
+  regionId: string | null;
+  regionName: string | null;
+  level: number | null;
+  roadId: string | null;
+  progress: number;
+}
+
+export interface EncounterEntityInput {
+  key: string;
+  mapId: string;
+  locationName: string;
+  staticPos: MapPoint;
+  travel: CharacterTravelState | null;
+}
+
+export interface EncounterHit {
+  time: number;
+  exactTime: number;
+  mapId: string;
+  keyA: string;
+  keyB: string;
+  posA: MapPoint;
+  posB: MapPoint;
+  distance: number;
+}
+
+// ---------------------------------------------------------------------------
+// 常量与基础几何工具
+// ---------------------------------------------------------------------------
+
+const EPS = 1e-9;
+const VERTEX_EPS = 1e-4;
+const STATIC_POS_EPS = 1e-6;
+const EMPTY_ROOTS: MapEvalRoots = { world: {}, characters: {} };
+
+function midpoint(a: MapPoint, b: MapPoint): MapPoint {
+  return { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+}
+
+function lerpPoint(a: MapPoint, b: MapPoint, t: number): MapPoint {
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+}
+
+function cross2(ax: number, ay: number, bx: number, by: number): number {
+  return ax * by - ay * bx;
+}
+
+function sortAndDedupeParams(params: number[], tol = EPS): number[] {
+  const sorted = params
+    .filter((t) => Number.isFinite(t) && t >= -tol && t <= 1 + tol)
+    .map((t) => (t < 0 ? 0 : t > 1 ? 1 : t))
+    .sort((a, b) => a - b);
+  const out: number[] = [];
+  for (const t of sorted) {
+    if (out.length === 0 || t - out[out.length - 1]! > tol) {
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+interface SegmentIntersectionResult {
+  t: number;
+  u: number;
+  point: MapPoint;
+}
+
+function segmentIntersection(
+  a: MapPoint,
+  b: MapPoint,
+  c: MapPoint,
+  d: MapPoint,
+): SegmentIntersectionResult | null {
+  const rx = b.x - a.x;
+  const ry = b.y - a.y;
+  const sx = d.x - c.x;
+  const sy = d.y - c.y;
+  const denom = cross2(rx, ry, sx, sy);
+  if (Math.abs(denom) <= 1e-12) return null;
+  const cax = c.x - a.x;
+  const cay = c.y - a.y;
+  const t = cross2(cax, cay, sx, sy) / denom;
+  const u = cross2(cax, cay, rx, ry) / denom;
+  if (t < -EPS || t > 1 + EPS || u < -EPS || u > 1 + EPS) return null;
+  const tc = Math.max(0, Math.min(1, t));
+  const uc = Math.max(0, Math.min(1, u));
+  return { t: tc, u: uc, point: lerpPoint(a, b, tc) };
+}
+
+interface ProjectionResult {
+  point: MapPoint;
+  t: number;
+  distance: number;
+}
+
+function projectPointOntoSegment(p: MapPoint, a: MapPoint, b: MapPoint): ProjectionResult {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= EPS * EPS) {
+    return { point: { x: a.x, y: a.y }, t: 0, distance: distanceBetween(p, a) };
+  }
+  const rawT = ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq;
+  const t = Math.max(0, Math.min(1, rawT));
+  const point = { x: a.x + t * dx, y: a.y + t * dy };
+  return { point, t, distance: distanceBetween(p, point) };
+}
+
+/** 收集线段 a -> b 与地图全部区域多边形边的交点参数 t ∈ [0, 1]（已排序去重，含 0 和 1）。 */
+function splitParamsAgainstRegions(a: MapPoint, b: MapPoint, map: MapDefinition): number[] {
+  const params: number[] = [0, 1];
+  for (const region of map.regions) {
+    const poly = region.polygon;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const c = poly[j]!;
+      const d = poly[i]!;
+      const hit = segmentIntersection(a, b, c, d);
+      if (hit !== null) {
+        params.push(hit.t);
+        continue;
+      }
+      // 共线重叠时纳入落在线段上的多边形顶点参数
+      const pc = projectPointOntoSegment(c, a, b);
+      if (pc.distance <= EPS) params.push(pc.t);
+      const pd = projectPointOntoSegment(d, a, b);
+      if (pd.distance <= EPS) params.push(pd.t);
+    }
+  }
+  return sortAndDedupeParams(params, EPS);
+}
+
+// ---------------------------------------------------------------------------
+// 动态规则求值
+// ---------------------------------------------------------------------------
+
+function evalExpr(
+  expr: string,
+  roots: MapEvalRoots,
+  actorTree?: Record<string, unknown>,
+  exposeActorFields = false,
+): unknown {
+  const compiled = compileTriggerExpr(expr);
+  if (actorTree === undefined) {
+    return compiled.evaluate({
+      world: roots.world,
+      characters: roots.characters,
+    });
+  }
+  const bindings: Record<string, unknown> = { actor: actorTree };
+  const bindingOwners: Record<string, unknown> = { actor: actorTree };
+  if (exposeActorFields) {
+    for (const [key, value] of Object.entries(actorTree)) {
+      if (key === "world" || key === "characters" || key === "sys" || key === "actor") continue;
+      bindings[key] = value;
+      bindingOwners[key] = actorTree;
+    }
+  }
+  return compiled.evaluate({
+    world: roots.world,
+    characters: roots.characters,
+    bindings,
+    bindingOwners,
+  });
+}
+
+function matchLevelRule(
+  rules: readonly MapLevelRule[] | undefined,
+  roots: MapEvalRoots,
+  actorTree?: Record<string, unknown>,
+): number | undefined {
+  if (rules === undefined || rules.length === 0) return undefined;
+  for (const rule of rules) {
+    if (Boolean(evalExpr(rule.when, roots, actorTree))) {
+      return rule.level;
+    }
+  }
+  return undefined;
+}
+
+function matchSpeedFactorRule(
+  rules: readonly MapSpeedFactorRule[] | undefined,
+  roots: MapEvalRoots,
+  actorTree?: Record<string, unknown>,
+): number | undefined {
+  if (rules === undefined || rules.length === 0) return undefined;
+  for (const rule of rules) {
+    if (Boolean(evalExpr(rule.when, roots, actorTree))) {
+      return rule.speedFactor;
+    }
+  }
+  return undefined;
+}
+
+/** 按规则顺序求值动态 level；无命中返回 baseLevel。 */
+export function evaluateEntityLevel(
+  baseLevel: number | null,
+  rules: readonly MapLevelRule[] | undefined,
+  roots: MapEvalRoots,
+  actorTree?: Record<string, unknown>,
+): number | null {
+  const matched = matchLevelRule(rules, roots, actorTree);
+  return matched !== undefined ? matched : baseLevel;
+}
+
+/** 按规则顺序求值动态移速系数；无命中返回 baseFactor。 */
+export function evaluateEntitySpeedFactor(
+  baseFactor: number,
+  rules: readonly MapSpeedFactorRule[] | undefined,
+  roots: MapEvalRoots,
+  actorTree?: Record<string, unknown>,
+): number {
+  const matched = matchSpeedFactorRule(rules, roots, actorTree);
+  return matched !== undefined ? matched : baseFactor;
+}
+
+/** 求值可通行性：若设 passableWhen，则所有旅行者均须求值为真；否则返回 basePassable ?? true。 */
+export function evaluateEntityPassable(
+  basePassable: boolean | undefined,
+  passableWhen: string | undefined,
+  roots: MapEvalRoots,
+  actorTrees: readonly Record<string, unknown>[],
+): boolean {
+  if (passableWhen !== undefined && passableWhen.trim() !== "") {
+    if (actorTrees.length === 0) {
+      return Boolean(evalExpr(passableWhen, roots));
+    }
+    return actorTrees.every((tree) => Boolean(evalExpr(passableWhen, roots, tree)));
+  }
+  return basePassable ?? true;
+}
+
+// ---------------------------------------------------------------------------
+// 群体通行判定
+// ---------------------------------------------------------------------------
+
+function checkAbilitiesForAll(
+  label: string,
+  requiredAbilities: readonly string[] | undefined,
+  travelers: readonly TravelerEvalContext[],
+): PassabilityResult {
+  if (requiredAbilities === undefined || requiredAbilities.length === 0) {
+    return { ok: true };
+  }
+  for (const traveler of travelers) {
+    if (!hasAllAbilities(new Set(traveler.abilities), requiredAbilities)) {
+      return {
+        ok: false,
+        reason: `${label} 需要能力 [${requiredAbilities.join("、")}]，成员 "${traveler.cid}" 不满足`,
+      };
+    }
+  }
+  return { ok: true };
+}
+
+function checkTagsForAny(
+  label: string,
+  tags: readonly { name: string; level: number }[] | undefined,
+  travelers: readonly TravelerEvalContext[],
+): PassabilityResult {
+  if (tags === undefined || tags.length === 0) {
+    return { ok: true };
+  }
+  for (const traveler of travelers) {
+    if (evaluateTagFilter({ content: null, tags }, traveler.readerScope).status === "pass") {
+      return { ok: true };
+    }
+  }
+  return {
+    ok: false,
+    reason: `${label} 需要至少一名成员掌握对应情报/TAG 才可通行`,
+  };
+}
+
+/** 区域群体通行判定：静态/动态 passable 全员为真 + requiredAbilities 全员持有（区域不做 TAG 通行校验）。 */
+export function checkGroupRegionPassable(
+  region: MapRegion,
+  travelers: readonly TravelerEvalContext[],
+  roots: MapEvalRoots,
+): PassabilityResult {
+  const actorTrees = travelers.map((t) => t.actorTree);
+  if (!evaluateEntityPassable(region.passable, region.passableWhen, roots, actorTrees)) {
+    return { ok: false, reason: `区域 "${region.name}" 当前不可通行` };
+  }
+  return checkAbilitiesForAll(`区域 "${region.name}"`, region.requiredAbilities, travelers);
+}
+
+/** 道路群体通行判定：静态/动态 passable 全员为真 + requiredAbilities 全员持有 + tags 至少一人通过。 */
+export function checkGroupRoadPassable(
+  road: MapRoad,
+  travelers: readonly TravelerEvalContext[],
+  roots: MapEvalRoots,
+): PassabilityResult {
+  const actorTrees = travelers.map((t) => t.actorTree);
+  if (!evaluateEntityPassable(road.passable, road.passableWhen, roots, actorTrees)) {
+    return { ok: false, reason: `道路 "${road.name}" 当前不可通行` };
+  }
+  const abRes = checkAbilitiesForAll(`道路 "${road.name}"`, road.requiredAbilities, travelers);
+  if (!abRes.ok) return abRes;
+  return checkTagsForAny(`道路 "${road.name}"`, road.tags, travelers);
+}
+
+/** 地点群体通行判定：静态/动态 passable 全员为真 + requiredAbilities 全员持有 + tags 至少一人通过。 */
+export function checkGroupLocationPassable(
+  loc: MapLocation,
+  travelers: readonly TravelerEvalContext[],
+  roots: MapEvalRoots,
+): PassabilityResult {
+  const actorTrees = travelers.map((t) => t.actorTree);
+  if (!evaluateEntityPassable(loc.passable, loc.passableWhen, roots, actorTrees)) {
+    return { ok: false, reason: `地点 "${loc.name}" 当前不可通行` };
+  }
+  const abRes = checkAbilitiesForAll(`地点 "${loc.name}"`, loc.requiredAbilities, travelers);
+  if (!abRes.ok) return abRes;
+  return checkTagsForAny(`地点 "${loc.name}"`, loc.tags, travelers);
+}
+
+// ---------------------------------------------------------------------------
+// 属性优先级解析（地点 / 道路 > 小区域 > 大区域）
+// ---------------------------------------------------------------------------
+
+/** 解析坐标点有效属性（regionChain 按最内层到最外层排列）。 */
+export function resolveEffectivePointAttributes(
+  map: MapDefinition,
+  point: MapPoint,
+  roots: MapEvalRoots,
+  options?: {
+    actorTree?: Record<string, unknown>;
+    road?: MapRoad;
+    roadSegmentIndex?: number;
+    location?: MapLocation;
+  },
+): EffectivePointAttributes {
+  const actorTree = options?.actorTree;
+  const loc = options?.location;
+  const road = options?.road;
+  const roadSegIdx = options?.roadSegmentIndex;
+
+  let chain: MapRegion[];
+  if (loc?.regionId !== undefined && loc.regionId !== null) {
+    chain = regionChain(map, loc.regionId).reverse();
+  } else {
+    chain = findContainingRegions(map, point);
+  }
+
+  let level: number | null = null;
+  if (loc !== undefined) {
+    const locLevel = evaluateEntityLevel(loc.level ?? null, loc.levelRules, roots, actorTree);
+    if (locLevel !== null) level = locLevel;
+  }
+  if (level === null && road !== undefined) {
+    const roadLevel = evaluateEntityLevel(road.level ?? null, road.levelRules, roots, actorTree);
+    if (roadLevel !== null) level = roadLevel;
+  }
+  if (level === null) {
+    for (const region of chain) {
+      const rLevel = evaluateEntityLevel(region.level, region.levelRules, roots, actorTree);
+      if (rLevel !== null) {
+        level = rLevel;
+        break;
+      }
+    }
+  }
+
+  let speedFactor: number | undefined;
+  if (loc !== undefined) {
+    const locRule = matchSpeedFactorRule(loc.speedFactorRules, roots, actorTree);
+    if (locRule !== undefined) speedFactor = locRule;
+    else if (loc.speedFactor !== undefined) speedFactor = loc.speedFactor;
+  }
+  if (speedFactor === undefined && road !== undefined) {
+    const roadRule = matchSpeedFactorRule(road.speedFactorRules, roots, actorTree);
+    if (roadRule !== undefined) {
+      speedFactor = roadRule;
+    } else if (roadSegIdx !== undefined && road.segmentFactors?.[roadSegIdx] !== undefined) {
+      speedFactor = road.segmentFactors[roadSegIdx]!;
+    } else if (road.speedFactor !== undefined) {
+      speedFactor = road.speedFactor;
+    }
+  }
+  if (speedFactor === undefined) {
+    for (const region of chain) {
+      const rRule = matchSpeedFactorRule(region.speedFactorRules, roots, actorTree);
+      if (rRule !== undefined) {
+        speedFactor = rRule;
+        break;
+      }
+      if (region.speedFactor !== undefined) {
+        speedFactor = region.speedFactor;
+        break;
+      }
+    }
+  }
+
+  const innermost = chain[0];
+  return {
+    level,
+    speedFactor: speedFactor ?? 1,
+    regionId: innermost?.id ?? null,
+    regionName: innermost?.name ?? null,
+    regionChain: chain,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 移速计算
+// ---------------------------------------------------------------------------
+
+/** 计算单个旅行者移速：优先执行 speedExpr（支持 actor.* 与直接根键），非法或非正有限数时回退 baseSpeed。 */
+export function computeActorSpeed(
+  config: MapTravelConfig | undefined,
+  roots: MapEvalRoots,
+  actorTree: Record<string, unknown>,
+): number {
+  const fallback = config?.baseSpeed ?? 1;
+  const expr = config?.speedExpr;
+  if (expr === undefined || expr.trim() === "") return fallback;
+  const raw = evalExpr(expr, roots, actorTree, true);
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return raw;
+  }
+  return fallback;
+}
+
+/** 计算群体移速：按 groupSpeedMode（min / avg / max）聚合各成员移速。 */
+export function computeGroupSpeed(
+  config: MapTravelConfig | undefined,
+  roots: MapEvalRoots,
+  actorTrees: readonly Record<string, unknown>[],
+): number {
+  const fallback = config?.baseSpeed ?? 1;
+  if (actorTrees.length === 0) return fallback;
+  const speeds = actorTrees.map((tree) => computeActorSpeed(config, roots, tree));
+  const mode = config?.groupSpeedMode ?? "min";
+  if (mode === "max") {
+    return Math.max(...speeds);
+  }
+  if (mode === "avg") {
+    let sum = 0;
+    for (const s of speeds) sum += s;
+    return sum / speeds.length;
+  }
+  return Math.min(...speeds);
+}
+
+// ---------------------------------------------------------------------------
+// 寻路辅助：直线切分与道路图 Dijkstra
+// ---------------------------------------------------------------------------
+
+type StraightLegResult =
+  | { ok: true; segments: TravelSegment[] }
+  | {
+      ok: false;
+      reason: string;
+      blockedBy: { kind: "region"; id: string; name: string };
+    };
+
+function buildStraightLeg(
+  from: MapPoint,
+  to: MapPoint,
+  map: MapDefinition,
+  travelers: readonly TravelerEvalContext[],
+  roots: MapEvalRoots,
+): StraightLegResult {
+  const leadActorTree = travelers[0]?.actorTree;
+  const params = splitParamsAgainstRegions(from, to, map);
+  const segments: TravelSegment[] = [];
+
+  for (let i = 0; i < params.length - 1; i += 1) {
+    const p0 = lerpPoint(from, to, params[i]!);
+    const p1 = lerpPoint(from, to, params[i + 1]!);
+    const len = distanceBetween(p0, p1);
+    if (len <= EPS) continue;
+    const mid = midpoint(p0, p1);
+    const containing = findContainingRegions(map, mid);
+    const innermost = containing[0];
+    if (innermost !== undefined) {
+      const check = checkGroupRegionPassable(innermost, travelers, roots);
+      if (!check.ok) {
+        return {
+          ok: false,
+          reason: check.reason ?? `区域 "${innermost.name}" 当前不可通行`,
+          blockedBy: { kind: "region", id: innermost.id, name: innermost.name },
+        };
+      }
+    }
+    const attrs = resolveEffectivePointAttributes(
+      map,
+      mid,
+      roots,
+      leadActorTree !== undefined ? { actorTree: leadActorTree } : undefined,
+    );
+    segments.push({
+      from: p0,
+      to: p1,
+      length: len,
+      startMinute: 0,
+      endMinute: 0,
+      speedFactor: attrs.speedFactor,
+      roadId: null,
+      regionId: attrs.regionId,
+      level: attrs.level,
+    });
+  }
+
+  return { ok: true, segments };
+}
+
+class VertexTable {
+  private readonly eps: number;
+  private readonly points: MapPoint[] = [];
+  private readonly buckets = new Map<string, number[]>();
+
+  constructor(eps = VERTEX_EPS) {
+    this.eps = eps;
+  }
+
+  private cellKey(cx: number, cy: number): string {
+    return `${cx},${cy}`;
+  }
+
+  intern(point: MapPoint): number {
+    const cx = Math.floor(point.x / this.eps);
+    const cy = Math.floor(point.y / this.eps);
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const list = this.buckets.get(this.cellKey(cx + dx, cy + dy));
+        if (list === undefined) continue;
+        for (const id of list) {
+          if (distanceBetween(point, this.points[id]!) <= this.eps) {
+            return id;
+          }
+        }
+      }
+    }
+    const id = this.points.length;
+    this.points.push({ x: point.x, y: point.y });
+    const key = this.cellKey(cx, cy);
+    const bucket = this.buckets.get(key);
+    if (bucket !== undefined) bucket.push(id);
+    else this.buckets.set(key, [id]);
+    return id;
+  }
+}
+
+interface RawRoadSeg {
+  road: MapRoad;
+  segIndex: number;
+  a: MapPoint;
+  b: MapPoint;
+  bidirectional: boolean;
+  splits: number[];
+}
+
+interface GraphEdge {
+  to: number;
+  cost: number;
+  segments: TravelSegment[];
+}
+
+function splitRoadPieceByRegions(
+  from: MapPoint,
+  to: MapPoint,
+  road: MapRoad,
+  segIndex: number,
+  map: MapDefinition,
+  roots: MapEvalRoots,
+  leadActorTree?: Record<string, unknown>,
+): TravelSegment[] {
+  const params = splitParamsAgainstRegions(from, to, map);
+  const out: TravelSegment[] = [];
+  for (let i = 0; i < params.length - 1; i += 1) {
+    const p0 = lerpPoint(from, to, params[i]!);
+    const p1 = lerpPoint(from, to, params[i + 1]!);
+    const len = distanceBetween(p0, p1);
+    if (len <= EPS) continue;
+    const mid = midpoint(p0, p1);
+    const attrs = resolveEffectivePointAttributes(map, mid, roots, {
+      ...(leadActorTree !== undefined ? { actorTree: leadActorTree } : {}),
+      road,
+      roadSegmentIndex: segIndex,
+    });
+    out.push({
+      from: p0,
+      to: p1,
+      length: len,
+      startMinute: 0,
+      endMinute: 0,
+      speedFactor: attrs.speedFactor,
+      roadId: road.id,
+      regionId: attrs.regionId,
+      level: attrs.level,
+    });
+  }
+  return out;
+}
+
+function reverseSegments(segments: readonly TravelSegment[]): TravelSegment[] {
+  const out: TravelSegment[] = [];
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const s = segments[i]!;
+    out.push({
+      from: { x: s.to.x, y: s.to.y },
+      to: { x: s.from.x, y: s.from.y },
+      length: s.length,
+      startMinute: 0,
+      endMinute: 0,
+      speedFactor: s.speedFactor,
+      roadId: s.roadId,
+      regionId: s.regionId,
+      level: s.level,
+    });
+  }
+  return out;
+}
+
+function runDijkstra(
+  adj: readonly GraphEdge[][],
+  start: number,
+  end: number,
+): TravelSegment[] | null {
+  if (start === end) return [];
+  const n = adj.length;
+  const dist = new Float64Array(n);
+  dist.fill(Number.POSITIVE_INFINITY);
+  const visited = new Uint8Array(n);
+  const prevNode = new Int32Array(n);
+  prevNode.fill(-1);
+  const prevEdge = new Array<GraphEdge | null>(n).fill(null);
+
+  dist[start] = 0;
+
+  while (true) {
+    let u = -1;
+    let best = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < n; i += 1) {
+      if (!visited[i] && dist[i]! < best) {
+        best = dist[i]!;
+        u = i;
+      }
+    }
+    if (u === -1 || u === end) break;
+    visited[u] = 1;
+    const edges = adj[u];
+    if (edges === undefined) continue;
+    for (const edge of edges) {
+      if (visited[edge.to]) continue;
+      const alt = best + edge.cost;
+      if (alt < dist[edge.to]!) {
+        dist[edge.to] = alt;
+        prevNode[edge.to] = u;
+        prevEdge[edge.to] = edge;
+      }
+    }
+  }
+
+  if (!Number.isFinite(dist[end]!)) return null;
+
+  const chosenEdges: GraphEdge[] = [];
+  let curr = end;
+  while (curr !== start) {
+    const edge = prevEdge[curr];
+    const p = prevNode[curr]!;
+    if (edge === null || edge === undefined || p < 0) return null;
+    chosenEdges.push(edge);
+    curr = p;
+  }
+  chosenEdges.reverse();
+
+  const segments: TravelSegment[] = [];
+  for (const edge of chosenEdges) {
+    segments.push(...edge.segments);
+  }
+  return segments;
+}
+
+function finalizeTravelPlan(
+  segments: TravelSegment[],
+  config: MapTravelConfig | undefined,
+  roots: MapEvalRoots,
+  travelers: readonly TravelerEvalContext[],
+): TravelPlanResult {
+  const speed = computeGroupSpeed(
+    config,
+    roots,
+    travelers.map((t) => t.actorTree),
+  );
+  let totalDistance = 0;
+  let rawMinutes = 0;
+  for (const seg of segments) {
+    totalDistance += seg.length;
+    rawMinutes += seg.length / (speed * seg.speedFactor);
+  }
+  const travelMinutes = totalDistance <= EPS ? 0 : Math.max(1, Math.ceil(rawMinutes));
+
+  const scale = rawMinutes > EPS ? travelMinutes / rawMinutes : 0;
+  let acc = 0;
+  const timedSegments: TravelSegment[] = segments.map((seg, idx) => {
+    const startMinute = acc;
+    const dur = (seg.length / (speed * seg.speedFactor)) * scale;
+    const endMinute = idx === segments.length - 1 ? travelMinutes : startMinute + dur;
+    acc = endMinute;
+    return { ...seg, startMinute, endMinute };
+  });
+
+  const usedRoadIds: string[] = [];
+  const usedRoadSet = new Set<string>();
+  const passedRegionIds: string[] = [];
+  const passedRegionSet = new Set<string>();
+  for (const seg of timedSegments) {
+    if (seg.roadId !== null && !usedRoadSet.has(seg.roadId)) {
+      usedRoadSet.add(seg.roadId);
+      usedRoadIds.push(seg.roadId);
+    }
+    if (seg.regionId !== null && !passedRegionSet.has(seg.regionId)) {
+      passedRegionSet.add(seg.regionId);
+      passedRegionIds.push(seg.regionId);
+    }
+  }
+
+  return {
+    ok: true,
+    totalDistance,
+    speed,
+    travelMinutes,
+    segments: timedSegments,
+    usedRoadIds,
+    passedRegionIds,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 寻路主入口
+// ---------------------------------------------------------------------------
+
+/** 规划群体从 from 到 to 的移动路径（支持 straight / road 双模式）。 */
+export function planMapTravel(options: PlanMapTravelOptions): TravelPlanResult {
+  const { map, from, to, travelers, roots, config, destinationLocation } = options;
+
+  if (destinationLocation !== undefined) {
+    const locCheck = checkGroupLocationPassable(destinationLocation, travelers, roots);
+    if (!locCheck.ok) {
+      return {
+        ok: false,
+        reason: locCheck.reason ?? `地点 "${destinationLocation.name}" 当前不可通行`,
+        blockedBy: {
+          kind: "location",
+          id: destinationLocation.id,
+          name: destinationLocation.name,
+        },
+      };
+    }
+  }
+
+  if (distanceBetween(from, to) <= EPS) {
+    const containing = findContainingRegions(map, from);
+    const innermost = containing[0];
+    if (innermost !== undefined) {
+      const regCheck = checkGroupRegionPassable(innermost, travelers, roots);
+      if (!regCheck.ok) {
+        return {
+          ok: false,
+          reason: regCheck.reason ?? `区域 "${innermost.name}" 当前不可通行`,
+          blockedBy: { kind: "region", id: innermost.id, name: innermost.name },
+        };
+      }
+    }
+    const speed = computeGroupSpeed(
+      config,
+      roots,
+      travelers.map((t) => t.actorTree),
+    );
+    return {
+      ok: true,
+      totalDistance: 0,
+      speed,
+      travelMinutes: 0,
+      segments: [],
+      usedRoadIds: [],
+      passedRegionIds: innermost !== undefined ? [innermost.id] : [],
+    };
+  }
+
+  const mode = map.routingMode ?? "straight";
+  if (mode === "straight") {
+    const leg = buildStraightLeg(from, to, map, travelers, roots);
+    if (!leg.ok) return leg;
+    return finalizeTravelPlan(leg.segments, config, roots, travelers);
+  }
+
+  // road 模式
+  const passableRoads = map.roads.filter((r) => checkGroupRoadPassable(r, travelers, roots).ok);
+  if (passableRoads.length === 0) {
+    return { ok: false, reason: "地图上没有可通行的道路" };
+  }
+
+  const rawSegs: RawRoadSeg[] = [];
+  for (const road of passableRoads) {
+    const bidirectional = road.bidirectional !== false;
+    for (let i = 0; i < road.points.length - 1; i += 1) {
+      const a = road.points[i]!;
+      const b = road.points[i + 1]!;
+      if (distanceBetween(a, b) <= EPS) continue;
+      rawSegs.push({ road, segIndex: i, a, b, bidirectional, splits: [0, 1] });
+    }
+  }
+  if (rawSegs.length === 0) {
+    return { ok: false, reason: "地图上没有可通行的道路" };
+  }
+
+  const findNearestSnap = (pt: MapPoint): { segIdx: number } & ProjectionResult => {
+    let bestIdx = 0;
+    let best = projectPointOntoSegment(pt, rawSegs[0]!.a, rawSegs[0]!.b);
+    for (let i = 1; i < rawSegs.length; i += 1) {
+      const proj = projectPointOntoSegment(pt, rawSegs[i]!.a, rawSegs[i]!.b);
+      if (proj.distance < best.distance) {
+        best = proj;
+        bestIdx = i;
+      }
+    }
+    return { segIdx: bestIdx, ...best };
+  };
+
+  const snapStart = findNearestSnap(from);
+  const snapEnd = findNearestSnap(to);
+  const maxSnap = config?.roadSnapMaxDistance;
+  if (maxSnap !== undefined && maxSnap !== null) {
+    if (snapStart.distance > maxSnap + EPS) {
+      return {
+        ok: false,
+        reason: `起点距离最近可通行道路过远（${snapStart.distance.toFixed(1)} > ${maxSnap}）`,
+        blockedBy: { kind: "snap" },
+      };
+    }
+    if (snapEnd.distance > maxSnap + EPS) {
+      return {
+        ok: false,
+        reason: `终点距离最近可通行道路过远（${snapEnd.distance.toFixed(1)} > ${maxSnap}）`,
+        blockedBy: { kind: "snap" },
+      };
+    }
+  }
+
+  // 校验证明起终点到道路吸附点的直线连接段可通行
+  let startConnector: TravelSegment[] = [];
+  if (distanceBetween(from, snapStart.point) > EPS) {
+    const leg = buildStraightLeg(from, snapStart.point, map, travelers, roots);
+    if (!leg.ok) return leg;
+    startConnector = leg.segments;
+  }
+  let endConnector: TravelSegment[] = [];
+  if (distanceBetween(snapEnd.point, to) > EPS) {
+    const leg = buildStraightLeg(snapEnd.point, to, map, travelers, roots);
+    if (!leg.ok) return leg;
+    endConnector = leg.segments;
+  }
+
+  rawSegs[snapStart.segIdx]!.splits.push(snapStart.t);
+  rawSegs[snapEnd.segIdx]!.splits.push(snapEnd.t);
+
+  // 道路间交点与 T 路口（含共线重叠端点）切分
+  for (let i = 0; i < rawSegs.length; i += 1) {
+    const si = rawSegs[i]!;
+    for (let j = i + 1; j < rawSegs.length; j += 1) {
+      const sj = rawSegs[j]!;
+      const hit = segmentIntersection(si.a, si.b, sj.a, sj.b);
+      if (hit !== null) {
+        si.splits.push(hit.t);
+        sj.splits.push(hit.u);
+      }
+      const pja = projectPointOntoSegment(sj.a, si.a, si.b);
+      if (pja.distance <= VERTEX_EPS) si.splits.push(pja.t);
+      const pjb = projectPointOntoSegment(sj.b, si.a, si.b);
+      if (pjb.distance <= VERTEX_EPS) si.splits.push(pjb.t);
+      const pia = projectPointOntoSegment(si.a, sj.a, sj.b);
+      if (pia.distance <= VERTEX_EPS) sj.splits.push(pia.t);
+      const pib = projectPointOntoSegment(si.b, sj.a, sj.b);
+      if (pib.distance <= VERTEX_EPS) sj.splits.push(pib.t);
+    }
+  }
+
+  const nodeTable = new VertexTable(VERTEX_EPS);
+  const adj: GraphEdge[][] = [];
+  const ensureNode = (id: number): void => {
+    while (adj.length <= id) adj.push([]);
+  };
+
+  const leadActorTree = travelers[0]?.actorTree;
+  for (const seg of rawSegs) {
+    const params = sortAndDedupeParams(seg.splits, EPS);
+    for (let i = 0; i < params.length - 1; i += 1) {
+      const p0 = lerpPoint(seg.a, seg.b, params[i]!);
+      const p1 = lerpPoint(seg.a, seg.b, params[i + 1]!);
+      if (distanceBetween(p0, p1) <= EPS) continue;
+      const u = nodeTable.intern(p0);
+      const v = nodeTable.intern(p1);
+      if (u === v) continue;
+      ensureNode(Math.max(u, v));
+
+      const pieces = splitRoadPieceByRegions(
+        p0,
+        p1,
+        seg.road,
+        seg.segIndex,
+        map,
+        roots,
+        leadActorTree,
+      );
+      if (pieces.length === 0) continue;
+      let cost = 0;
+      for (const piece of pieces) {
+        cost += piece.length / piece.speedFactor;
+      }
+      adj[u]!.push({ to: v, cost, segments: pieces });
+      if (seg.bidirectional) {
+        adj[v]!.push({ to: u, cost, segments: reverseSegments(pieces) });
+      }
+    }
+  }
+
+  const startNode = nodeTable.intern(snapStart.point);
+  const endNode = nodeTable.intern(snapEnd.point);
+  ensureNode(Math.max(startNode, endNode));
+
+  const roadPath = runDijkstra(adj, startNode, endNode);
+  if (roadPath === null) {
+    return { ok: false, reason: "沿可通行道路无法到达目的地" };
+  }
+
+  return finalizeTravelPlan([...startConnector, ...roadPath, ...endConnector], config, roots, travelers);
+}
+
+// ---------------------------------------------------------------------------
+// 时钟插值
+// ---------------------------------------------------------------------------
+
+/** 按游戏时钟插值计算旅途中实体的坐标、所属区域与有效 level。 */
+export function sampleTravelAtClock(
+  travel: CharacterTravelState,
+  clock: number,
+  map?: MapDefinition,
+  roots?: MapEvalRoots,
+  actorTree?: Record<string, unknown>,
+): SampledTravelPosition {
+  const effectiveRoots = roots ?? EMPTY_ROOTS;
+
+  if (clock >= travel.arriveAt || travel.segments.length === 0) {
+    const destPt: MapPoint = { x: travel.destination.x, y: travel.destination.y };
+    if (map !== undefined) {
+      const loc =
+        travel.destination.locationId !== null
+          ? map.locations.find((l) => l.id === travel.destination.locationId)
+          : undefined;
+      const attrs = resolveEffectivePointAttributes(map, destPt, effectiveRoots, {
+        ...(actorTree !== undefined ? { actorTree } : {}),
+        ...(loc !== undefined ? { location: loc } : {}),
+      });
+      return {
+        arrived: true,
+        x: destPt.x,
+        y: destPt.y,
+        regionId: attrs.regionId,
+        regionName: attrs.regionName,
+        level: attrs.level,
+        roadId: null,
+        progress: 1,
+      };
+    }
+    const last = travel.segments[travel.segments.length - 1];
+    return {
+      arrived: true,
+      x: destPt.x,
+      y: destPt.y,
+      regionId: last?.regionId ?? null,
+      regionName: null,
+      level: last?.level ?? null,
+      roadId: null,
+      progress: 1,
+    };
+  }
+
+  const totalDuration = travel.arriveAt - travel.startedAt;
+  const elapsed = Math.max(0, clock - travel.startedAt);
+  const progress = totalDuration > 0 ? Math.min(1, elapsed / totalDuration) : 1;
+
+  let active = travel.segments[travel.segments.length - 1]!;
+  for (const seg of travel.segments) {
+    if (elapsed <= seg.endMinute + EPS) {
+      active = seg;
+      break;
+    }
+  }
+  const segDur = active.endMinute - active.startMinute;
+  const frac = segDur > EPS ? Math.max(0, Math.min(1, (elapsed - active.startMinute) / segDur)) : 1;
+  const pos = lerpPoint(active.from, active.to, frac);
+
+  if (map !== undefined) {
+    const road =
+      active.roadId !== null ? map.roads.find((r) => r.id === active.roadId) : undefined;
+    const attrs = resolveEffectivePointAttributes(map, pos, effectiveRoots, {
+      ...(actorTree !== undefined ? { actorTree } : {}),
+      ...(road !== undefined ? { road } : {}),
+    });
+    return {
+      arrived: false,
+      x: pos.x,
+      y: pos.y,
+      regionId: attrs.regionId,
+      regionName: attrs.regionName,
+      level: attrs.level,
+      roadId: active.roadId,
+      progress,
+    };
+  }
+
+  return {
+    arrived: false,
+    x: pos.x,
+    y: pos.y,
+    regionId: active.regionId,
+    regionName: null,
+    level: active.level,
+    roadId: active.roadId,
+    progress,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 精确接近相遇检测
+// ---------------------------------------------------------------------------
+
+function positionAtTime(entity: EncounterEntityInput, t: number): MapPoint {
+  const travel = entity.travel;
+  if (travel === null) return entity.staticPos;
+  if (travel.segments.length === 0 || t >= travel.arriveAt) {
+    return { x: travel.destination.x, y: travel.destination.y };
+  }
+  if (t <= travel.startedAt) {
+    return { x: travel.segments[0]!.from.x, y: travel.segments[0]!.from.y };
+  }
+  const elapsed = t - travel.startedAt;
+  let active = travel.segments[travel.segments.length - 1]!;
+  for (const seg of travel.segments) {
+    if (elapsed <= seg.endMinute + EPS) {
+      active = seg;
+      break;
+    }
+  }
+  const segDur = active.endMinute - active.startMinute;
+  const frac = segDur > EPS ? Math.max(0, Math.min(1, (elapsed - active.startMinute) / segDur)) : 1;
+  return lerpPoint(active.from, active.to, frac);
+}
+
+function collectBreakpoints(
+  a: EncounterEntityInput,
+  b: EncounterEntityInput,
+  windowStart: number,
+  windowEnd: number,
+): number[] {
+  const raw: number[] = [windowStart, windowEnd];
+  const push = (t: number): void => {
+    if (Number.isFinite(t) && t >= windowStart - EPS && t <= windowEnd + EPS) {
+      raw.push(Math.max(windowStart, Math.min(windowEnd, t)));
+    }
+  };
+  for (const e of [a, b]) {
+    if (e.travel === null) continue;
+    push(e.travel.startedAt);
+    push(e.travel.arriveAt);
+    for (const seg of e.travel.segments) {
+      push(e.travel.startedAt + seg.startMinute);
+      push(e.travel.startedAt + seg.endMinute);
+    }
+  }
+  raw.sort((x, y) => x - y);
+  const out: number[] = [];
+  for (const t of raw) {
+    if (out.length === 0 || t - out[out.length - 1]! > EPS) {
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+function earliestSubIntervalHit(
+  a: EncounterEntityInput,
+  b: EncounterEntityInput,
+  ta: number,
+  tb: number,
+  radius: number,
+): number | null {
+  const pa0 = positionAtTime(a, ta);
+  const pb0 = positionAtTime(b, ta);
+  const d0x = pa0.x - pb0.x;
+  const d0y = pa0.y - pb0.y;
+  const rSq = radius * radius;
+  const c = d0x * d0x + d0y * d0y - rSq;
+  if (c < 0) return ta;
+
+  const dt = tb - ta;
+  if (dt <= EPS) return null;
+
+  const pa1 = positionAtTime(a, tb);
+  const pb1 = positionAtTime(b, tb);
+  const dvx = (pa1.x - pb1.x - d0x) / dt;
+  const dvy = (pa1.y - pb1.y - d0y) / dt;
+  const aCoef = dvx * dvx + dvy * dvy;
+  if (aCoef <= 1e-18) return null;
+
+  const bCoef = 2 * (d0x * dvx + d0y * dvy);
+  const disc = bCoef * bCoef - 4 * aCoef * c;
+  if (disc <= 0) return null;
+
+  const sqrtDisc = Math.sqrt(disc);
+  const u1 = (-bCoef - sqrtDisc) / (2 * aCoef);
+  const u2 = (-bCoef + sqrtDisc) / (2 * aCoef);
+  if (u1 >= dt || u2 <= 0) return null;
+  const u = Math.max(0, u1);
+  return Math.max(ta, Math.min(tb, ta + u));
+}
+
+/**
+ * 在时间窗 [windowStart, windowEnd] 内检测同图实体间的最早接近相遇事件。
+ *
+ * 规则：
+ * - 仅比较 mapId 完全相同且 encounterDistance > 0 的实体对
+ * - 两个静止实体若位于同一坐标（<= 1e-6）但 locationName 不同（同 POI 不同室内房间），跳过不判相遇
+ * - 线性子区间内解析求解 ||D0 + dV * u||^2 < R^2 的最小 u ∈ [0, b - a]
+ */
+export function findEarliestEncounter(
+  entities: readonly EncounterEntityInput[],
+  windowStart: number,
+  windowEnd: number,
+  encounterDistanceByMap: ReadonlyMap<string, number>,
+  _mapsById?: ReadonlyMap<string, MapDefinition>,
+): EncounterHit | null {
+  if (windowEnd < windowStart || entities.length < 2) return null;
+
+  let best: EncounterHit | null = null;
+
+  for (let i = 0; i < entities.length; i += 1) {
+    for (let j = i + 1; j < entities.length; j += 1) {
+      const e1 = entities[i]!;
+      const e2 = entities[j]!;
+      if (e1.mapId !== e2.mapId) continue;
+      const radius = encounterDistanceByMap.get(e1.mapId);
+      if (radius === undefined || !(radius > 0)) continue;
+
+      if (
+        e1.travel === null &&
+        e2.travel === null &&
+        distanceBetween(e1.staticPos, e2.staticPos) <= STATIC_POS_EPS &&
+        e1.locationName !== e2.locationName
+      ) {
+        continue;
+      }
+
+      const [a, b] = e1.key.localeCompare(e2.key) <= 0 ? [e1, e2] : [e2, e1];
+      const breakpoints = collectBreakpoints(a, b, windowStart, windowEnd);
+
+      let pairExact: number | null = null;
+      if (breakpoints.length === 1) {
+        pairExact = earliestSubIntervalHit(a, b, breakpoints[0]!, breakpoints[0]!, radius);
+      } else {
+        for (let k = 0; k < breakpoints.length - 1; k += 1) {
+          const hitTime = earliestSubIntervalHit(a, b, breakpoints[k]!, breakpoints[k + 1]!, radius);
+          if (hitTime !== null) {
+            pairExact = hitTime;
+            break;
+          }
+        }
+      }
+      if (pairExact === null) continue;
+
+      const isBetter =
+        best === null ||
+        pairExact < best.exactTime - EPS ||
+        (Math.abs(pairExact - best.exactTime) <= EPS &&
+          (a.key.localeCompare(best.keyA) < 0 ||
+            (a.key === best.keyA && b.key.localeCompare(best.keyB) < 0)));
+
+      if (isBetter) {
+        const posA = positionAtTime(a, pairExact);
+        const posB = positionAtTime(b, pairExact);
+        best = {
+          time: Math.min(windowEnd, Math.max(windowStart, Math.ceil(pairExact))),
+          exactTime: pairExact,
+          mapId: a.mapId,
+          keyA: a.key,
+          keyB: b.key,
+          posA,
+          posB,
+          distance: distanceBetween(posA, posB),
+        };
+      }
+    }
+  }
+
+  return best;
+}

@@ -29,7 +29,7 @@ export interface ScanBindDecl {
 /** formula bind 值：同根 number 末端路径，或 scan 绑定（只读展示，不在此编辑器编辑）。 */
 export type BindValue = string | ScanBindDecl;
 
-/** formula 结构化只读标注（expr 公式 / get_buffs buff 汇总 / union 内置算子：attach 项路径序接 + sys 项勾选态）。 */
+/** formula 结构化只读标注（expr 公式 / get_buffs buff 汇总 / dice_sum 骰子汇总 / union 内置算子：attach 项路径序接 + sys 项勾选态）。 */
 export type FormulaView =
   | { kind: "expr"; expr: string; binds: Record<string, BindValue>; hasScan: boolean }
   | {
@@ -41,6 +41,16 @@ export type FormulaView =
       pattern: string;
       target: string | null;
       hasStructuredSources: boolean;
+    }
+  | {
+      kind: "dice_sum";
+      paths: string[];
+      diceField: string | null;
+      abilityField: string | null;
+      abilities: string[];
+      filterField: string | null;
+      filterValue: string | number | boolean | null;
+      includeUnscoped: boolean;
     }
   | { kind: "union"; paths: string[]; sys: { cid: boolean; location: boolean; channel: boolean }; hasAttach: boolean };
 

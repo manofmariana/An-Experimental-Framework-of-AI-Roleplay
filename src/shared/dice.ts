@@ -176,3 +176,167 @@ export function rollDice(port: DicePort, face: number, dice = 1, times = 1, keep
   }
   return best!;
 }
+
+// ---------------------------------------------------------------------------
+// 受限骰子表达式（纯函数，零依赖）
+// ---------------------------------------------------------------------------
+
+/** 归一化后的受限骰子表达式：dice 按面数升序合并（负 count 表示扣除），不含 0 项。 */
+export interface ParsedDiceExpr {
+  readonly dice: readonly { face: number; count: number }[];
+  readonly constant: number;
+}
+
+const MAX_DICE_TERM_COUNT = 1000;
+const MAX_DICE_FACE = 10000;
+const MAX_DICE_CONSTANT = 1_000_000;
+const MAX_ROLLED_DICE = 10000;
+
+function mergeDiceParts(
+  faces: Map<number, number>,
+  dice: readonly { face: number; count: number }[],
+): void {
+  for (const term of dice) {
+    if (term.count === 0) continue;
+    const next = (faces.get(term.face) ?? 0) + term.count;
+    if (next === 0) faces.delete(term.face);
+    else faces.set(term.face, next);
+  }
+}
+
+function finalizeParsedDice(faces: Map<number, number>, constant: number): ParsedDiceExpr {
+  const dice = [...faces.entries()]
+    .filter(([, count]) => count !== 0)
+    .sort(([a], [b]) => a - b)
+    .map(([face, count]) => ({ face, count }));
+  return { dice, constant: constant === 0 ? 0 : constant };
+}
+
+/**
+ * 解析受限骰子表达式（仅支持 `NdM` / `dM` / 非负整数常数以 `+` / `-` 连接）。
+ * 空串或纯空白返回空表达式 `{ dice: [], constant: 0 }`；非法语法或越界数值抛错并携带原文。
+ */
+export function parseDiceExpr(expr: string): ParsedDiceExpr {
+  if (typeof expr !== "string") {
+    throw new Error(`非法骰子表达式：期望字符串，收到 ${typeof expr}`);
+  }
+  const fail: (reason: string) => never = (reason) => {
+    throw new Error(`非法骰子表达式 "${expr}"：${reason}`);
+  };
+  const trimmed = expr.trim();
+  if (trimmed === "") {
+    return { dice: [], constant: 0 };
+  }
+  const faces = new Map<number, number>();
+  let constant = 0;
+  let pos = 0;
+  let isFirst = true;
+
+  while (pos < trimmed.length) {
+    while (pos < trimmed.length && /\s/.test(trimmed[pos]!)) pos++;
+    let sign = 1;
+    const ch = trimmed[pos];
+    if (ch === "+" || ch === "-") {
+      sign = ch === "-" ? -1 : 1;
+      pos++;
+      while (pos < trimmed.length && /\s/.test(trimmed[pos]!)) pos++;
+      if (pos >= trimmed.length) fail("运算符后缺少项");
+    } else if (!isFirst) {
+      fail("项之间缺少 '+' 或 '-' 运算符");
+    }
+
+    const rest = trimmed.slice(pos);
+    const diceMatch = /^(\d*)[dD](\d+)(?=$|[\s+-])/.exec(rest);
+    if (diceMatch !== null) {
+      const rawCount = diceMatch[1]!;
+      const rawFace = diceMatch[2]!;
+      const count = rawCount === "" ? 1 : Number(rawCount);
+      const face = Number(rawFace);
+      if (!Number.isInteger(count) || count < 1 || count > MAX_DICE_TERM_COUNT) {
+        fail(`骰子数量 "${diceMatch[0]}" 必须是 1..${MAX_DICE_TERM_COUNT} 的整数`);
+      }
+      if (!Number.isInteger(face) || face < 1 || face > MAX_DICE_FACE) {
+        fail(`骰子面数 "${diceMatch[0]}" 必须是 1..${MAX_DICE_FACE} 的整数`);
+      }
+      const nextCount = (faces.get(face) ?? 0) + sign * count;
+      if (nextCount === 0) faces.delete(face);
+      else faces.set(face, nextCount);
+      pos += diceMatch[0].length;
+    } else {
+      const constMatch = /^(\d+)(?=$|[\s+-])/.exec(rest);
+      if (constMatch === null) {
+        fail(`无法解析的项 "${rest}"`);
+      }
+      const value = Number(constMatch[1]!);
+      if (!Number.isInteger(value) || value < 0 || value > MAX_DICE_CONSTANT) {
+        fail(`常数 "${constMatch[1]!}" 必须是 0..${MAX_DICE_CONSTANT} 的整数`);
+      }
+      constant += sign * value;
+      pos += constMatch[0].length;
+    }
+
+    while (pos < trimmed.length && /\s/.test(trimmed[pos]!)) pos++;
+    isFirst = false;
+  }
+
+  return finalizeParsedDice(faces, constant);
+}
+
+/**
+ * 将已解析骰子表达式确定性格式化：骰子项按面数升序排列（`${count}d${face}`），非零常数置尾。
+ * 空表达式返回 `""`。
+ */
+export function formatDiceExpr(parsed: ParsedDiceExpr): string {
+  const faces = new Map<number, number>();
+  mergeDiceParts(faces, parsed.dice);
+  const normalized = finalizeParsedDice(faces, parsed.constant);
+  const parts: string[] = [];
+  for (const { face, count } of normalized.dice) {
+    const absText = `${Math.abs(count)}d${face}`;
+    if (parts.length === 0) parts.push(count < 0 ? `-${absText}` : absText);
+    else parts.push(count < 0 ? `-${absText}` : `+${absText}`);
+  }
+  if (normalized.constant !== 0) {
+    const c = normalized.constant;
+    if (parts.length === 0) parts.push(String(c));
+    else parts.push(c < 0 ? String(c) : `+${c}`);
+  }
+  return parts.join("");
+}
+
+/** 解析单个或多个受限骰子表达式，合并同类面数与常数并返回归一化字符串。 */
+export function normalizeDiceExpr(exprs: string | readonly string[]): string {
+  const list = typeof exprs === "string" ? [exprs] : exprs;
+  const faces = new Map<number, number>();
+  let constant = 0;
+  for (const expr of list) {
+    const parsed = parseDiceExpr(expr);
+    mergeDiceParts(faces, parsed.dice);
+    constant += parsed.constant;
+  }
+  return formatDiceExpr(finalizeParsedDice(faces, constant));
+}
+
+/**
+ * 投掷受限骰子表达式：`diceMultiplier` 仅放大骰子数量，不影响常数项。
+ * 空表达式或 `diceMultiplier === 0` 时不调用 `rollDice`，不产生任何掷骰记录。
+ */
+export function rollDiceExpr(port: DicePort, expr: string, diceMultiplier = 1): number {
+  if (!Number.isInteger(diceMultiplier) || diceMultiplier < 0) {
+    throw new Error(`rollDiceExpr: diceMultiplier 须为有限非负整数，收到 ${String(diceMultiplier)}`);
+  }
+  const parsed = parseDiceExpr(expr);
+  let total = parsed.constant;
+  if (diceMultiplier === 0) return total;
+  for (const { face, count } of parsed.dice) {
+    const scaled = Math.abs(count) * diceMultiplier;
+    if (scaled > MAX_ROLLED_DICE) {
+      throw new Error(
+        `rollDiceExpr: 骰子总数 ${scaled} 超过上限 ${MAX_ROLLED_DICE}（表达式：${expr}，倍率：${diceMultiplier}）`,
+      );
+    }
+    const rolled = rollDice(port, face, scaled, 1, "high");
+    total += count > 0 ? rolled : -rolled;
+  }
+  return total;
+}

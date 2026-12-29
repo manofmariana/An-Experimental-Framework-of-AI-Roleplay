@@ -255,6 +255,11 @@ export function createVarTreeEditor({ el, model, onEdit }) {
     if (f.kind === "get_buffs") {
       return `ƒ get_buffs(${f.base}${f.target ? `, ${f.target}` : ""})`;
     }
+    if (f.kind === "dice_sum") {
+      const paths = Array.isArray(f.paths) ? f.paths.join(", ") : "";
+      const filter = f.filterField ? `, ${f.filterField}=${f.filterValue ?? "*"}` : "";
+      return `ƒ dice_sum(${paths}${filter})`;
+    }
     const parts = [];
     if (f.hasAttach) parts.push(`union_attach(${f.paths.join(", ")})`);
     if (f.sys.cid) parts.push("get_cid()");

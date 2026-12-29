@@ -412,12 +412,13 @@ export function formulaHasScan(raw) {
 }
 
 /**
- * formula 原始声明 → 结构化视图（expr / get_buffs / union；不可判别 = null）。
+ * formula 原始声明 → 结构化视图（expr / get_buffs / dice_sum / union；不可判别 = null）。
  * union 视图扁平化：paths = 全部 attach 项路径序接，bans = 全部 ban 项路径序接，
  * sys = 三个系统字段项勾选态，hasAttach = 含至少一个 attach 项（编辑器按「一个 attach
  * 块 + 一个可选 ban 块 + 三个 sys 勾选」重写 terms）。
  * get_buffs 视图固定四个参数默认：pattern 缺省 = "buff"、target 缺省 = null（map 元素内
  * 动态取当前字典键），sources 逐项拷贝（结构化来源对象保留 group/groupBy/groupPrefix）。
+ * dice_sum 视图：includeUnscoped 默认 true，缺失可选字段归一为 null / []。
  * expr 视图的 binds 保持原始浅拷贝（scan 绑定不转换，仅以 hasScan 标记只读）。
  */
 export function formulaViewOf(raw) {
@@ -433,6 +434,25 @@ export function formulaViewOf(raw) {
       pattern: typeof raw.pattern === "string" && raw.pattern.trim() !== "" ? raw.pattern : "buff",
       target: typeof raw.target === "string" && raw.target.trim() !== "" ? raw.target : null,
       hasStructuredSources: sources.some((source) => typeof source !== "string"),
+    };
+  }
+  if (raw.op === "dice_sum") {
+    return {
+      kind: "dice_sum",
+      paths: Array.isArray(raw.paths) ? raw.paths.filter((p) => typeof p === "string") : [],
+      diceField: typeof raw.dice_field === "string" && raw.dice_field.trim() !== "" ? raw.dice_field : null,
+      abilityField: typeof raw.ability_field === "string" && raw.ability_field.trim() !== "" ? raw.ability_field : null,
+      abilities: Array.isArray(raw.abilities)
+        ? raw.abilities.filter((item) => typeof item === "string" && item.trim() !== "")
+        : [],
+      filterField: typeof raw.filter_field === "string" && raw.filter_field.trim() !== "" ? raw.filter_field : null,
+      filterValue:
+        typeof raw.filter_value === "string" ||
+        (typeof raw.filter_value === "number" && Number.isFinite(raw.filter_value)) ||
+        typeof raw.filter_value === "boolean"
+          ? raw.filter_value
+          : null,
+      includeUnscoped: raw.include_unscoped !== false,
     };
   }
   if (raw.op === "union") {
@@ -1129,6 +1149,11 @@ export function createVarDeclModel({ template, framework }) {
       // sources 指向属主根：类型内不做路径解析否决（结构校验已由 normalizeGetBuffsSpec 完成）
       return;
     }
+    if (isPlainObject(formula) && formula.op === "dice_sum") {
+      if (valueType !== "string") throw new Error("dice_sum 公式只能挂在 string 末端");
+      // paths 指向属主根：类型内不做路径解析否决（结构校验已由 normalizeDiceSumSpec 完成）
+      return;
+    }
     if (isPlainObject(formula) && formula.op === "union") {
       if (!UNION_VALUE_TYPES.has(valueType)) {
         throw new Error("union 只能挂在 string_list / tag_object_list / ability_list 末端");
@@ -1153,7 +1178,7 @@ export function createVarDeclModel({ template, framework }) {
       }
       return;
     }
-    throw new Error('formula 须为 {expr, binds?}、{op: "get_buffs", base, sources, ...}、{op: "union", terms} 或 null');
+    throw new Error('formula 须为 {expr, binds?}、{op: "get_buffs", base, sources, ...}、{op: "dice_sum", paths, ...}、{op: "union", terms} 或 null');
   }
 
   // ---- 视图模型构建 ---------------------------------------------------------
@@ -1696,13 +1721,115 @@ export function createVarDeclModel({ template, framework }) {
     return spec;
   }
 
+  /** dice_sum 路径的同根相对限定（可选禁用 `*` 通配段）。 */
+  function assertDiceSumRelativePath(path, label, forbidWildcard) {
+    let segs;
+    try {
+      segs = splitVarPath(path);
+    } catch {
+      throw new Error(`dice_sum ${label} "${path}" 非法`);
+    }
+    if (segs.length === 0) {
+      throw new Error(`dice_sum ${label} 不得为空`);
+    }
+    const head = segs[0] ?? "";
+    if (head === "world" || head === "characters") {
+      throw new Error(`dice_sum ${label} "${path}" 须相对属主根（不得以 world / characters 开头）`);
+    }
+    if (forbidWildcard && segs.includes("*")) {
+      throw new Error(`dice_sum ${label} "${path}" 不得包含通配段 "*"`);
+    }
+  }
+
+  /**
+   * dice_sum 规格校验 + 规范化：只保留契约字段（op/paths 与可选字段），
+   * include_unscoped 默认 true，仅在显式 false 时输出。
+   */
+  function normalizeDiceSumSpec(formula) {
+    if (!Array.isArray(formula.paths) || formula.paths.length === 0) {
+      throw new Error("dice_sum paths 须为非空数组");
+    }
+    const paths = formula.paths.map((item) => {
+      if (typeof item !== "string" || item.trim() === "") {
+        throw new Error("dice_sum paths 含空路径");
+      }
+      const trimmed = item.trim();
+      assertDiceSumRelativePath(trimmed, "paths", false);
+      return trimmed;
+    });
+    const normalizeField = (rawField, label) => {
+      if (rawField === undefined) return undefined;
+      if (typeof rawField !== "string" || rawField.trim() === "") {
+        throw new Error(`dice_sum ${label} 须为非空路径字符串`);
+      }
+      const trimmed = rawField.trim();
+      assertDiceSumRelativePath(trimmed, label, true);
+      return trimmed;
+    };
+    const diceField = normalizeField(formula.dice_field, "dice_field");
+    const abilityField = normalizeField(formula.ability_field, "ability_field");
+    const filterField = normalizeField(formula.filter_field, "filter_field");
+
+    if (formula.filter_value !== undefined && filterField === undefined) {
+      throw new Error("dice_sum filter_value 必须与 filter_field 同时使用");
+    }
+    let filterValue;
+    if (formula.filter_value !== undefined) {
+      if (
+        typeof formula.filter_value === "string" ||
+        (typeof formula.filter_value === "number" && Number.isFinite(formula.filter_value)) ||
+        typeof formula.filter_value === "boolean"
+      ) {
+        filterValue = formula.filter_value;
+      } else {
+        throw new Error("dice_sum filter_value 须为 string / 有限 number / boolean");
+      }
+    }
+
+    let abilities;
+    if (formula.abilities !== undefined) {
+      if (!Array.isArray(formula.abilities)) {
+        throw new Error("dice_sum abilities 须为字符串数组");
+      }
+      const seen = new Set();
+      abilities = [];
+      for (const item of formula.abilities) {
+        if (typeof item !== "string" || item.trim() === "") {
+          throw new Error("dice_sum abilities 含空白能力名");
+        }
+        const trimmed = item.trim();
+        if (!seen.has(trimmed)) {
+          seen.add(trimmed);
+          abilities.push(trimmed);
+        }
+      }
+    }
+
+    let includeUnscoped = true;
+    if (formula.include_unscoped !== undefined) {
+      if (typeof formula.include_unscoped !== "boolean") {
+        throw new Error("dice_sum include_unscoped 须为 boolean");
+      }
+      includeUnscoped = formula.include_unscoped;
+    }
+
+    const spec = { op: "dice_sum", paths };
+    if (diceField !== undefined) spec.dice_field = diceField;
+    if (abilityField !== undefined) spec.ability_field = abilityField;
+    if (abilities !== undefined) spec.abilities = abilities;
+    if (filterField !== undefined) spec.filter_field = filterField;
+    if (filterValue !== undefined) spec.filter_value = filterValue;
+    if (includeUnscoped === false) spec.include_unscoped = false;
+    return spec;
+  }
+
   /** 声明路径所在的内联元素结构根路径（最近的 `[*]` 段；不在内联元素内 = null）。 */
   function inlineElementPathOf(path) {
     const idx = path.lastIndexOf("[*]");
     return idx < 0 ? null : path.slice(0, idx + 3);
   }
 
-  /** formula 声明校验（expr / get_buffs / union，对拍同根模板；sys 项仅 character 根放行；formula = null 直接放行）。 */
+  /** formula 声明校验（expr / get_buffs / dice_sum / union，对拍同根模板；sys 项仅 character 根放行；formula = null 直接放行）。 */
   function validateFormula(root, valueType, formula, elementPath = null) {
     if (formula === null) return;
     if (isPlainObject(formula) && formula.op === "get_buffs") {
@@ -1719,6 +1846,56 @@ export function createVarDeclModel({ template, framework }) {
         const hit = resolveDeclPath(root, path);
         if (hit === null || hit.info.kind !== "terminal" || hit.info.valueType !== "string") {
           throw new Error(`get_buffs sources 路径 "${path}" 必须解析到同根 string 末端`);
+        }
+      }
+      return;
+    }
+    if (isPlainObject(formula) && formula.op === "dice_sum") {
+      if (valueType !== "string") throw new Error("dice_sum 公式只能挂在 string 末端");
+      // paths 始终相对属主根：内联元素作用域内不做路径存在性否决（交由服务端挂载校验）
+      if (elementPath !== null) return;
+      for (const path of formula.paths) {
+        const target = resolveDeclPath(root, path);
+        if (formula.dice_field === undefined) {
+          if (
+            target === null ||
+            target.info.kind !== "terminal" ||
+            (target.info.valueType !== "string" && target.info.valueType !== "string_list")
+          ) {
+            throw new Error(`dice_sum 省略 dice_field 时，路径 "${path}" 必须解析到同根 string 或 string_list 末端`);
+          }
+          continue;
+        }
+        if (target === null || target.info.kind !== "container") {
+          throw new Error(`dice_sum 指定 dice_field 时，路径 "${path}" 必须解析到容器声明（数组/映射请使用 [*]）`);
+        }
+        const diceHit = resolveDeclPath(root, `${path}.${formula.dice_field}`);
+        if (
+          diceHit === null ||
+          diceHit.info.kind !== "terminal" ||
+          (diceHit.info.valueType !== "string" && diceHit.info.valueType !== "string_list")
+        ) {
+          throw new Error(`dice_sum dice_field "${formula.dice_field}" 在 "${path}" 下必须解析到 string 或 string_list 末端`);
+        }
+        if (formula.ability_field !== undefined) {
+          const abilityHit = resolveDeclPath(root, `${path}.${formula.ability_field}`);
+          if (
+            abilityHit === null ||
+            abilityHit.info.kind !== "terminal" ||
+            (abilityHit.info.valueType !== "ability_list" && abilityHit.info.valueType !== "string_list")
+          ) {
+            throw new Error(`dice_sum ability_field "${formula.ability_field}" 在 "${path}" 下必须解析到 ability_list 或 string_list 末端`);
+          }
+        }
+        if (formula.filter_field !== undefined) {
+          const filterHit = resolveDeclPath(root, `${path}.${formula.filter_field}`);
+          if (
+            filterHit === null ||
+            filterHit.info.kind !== "terminal" ||
+            !SCALAR_FORMULA_VALUE_TYPES.has(filterHit.info.valueType)
+          ) {
+            throw new Error(`dice_sum filter_field "${formula.filter_field}" 在 "${path}" 下必须解析到标量末端`);
+          }
         }
       }
       return;
@@ -1756,7 +1933,7 @@ export function createVarDeclModel({ template, framework }) {
       }
       return;
     }
-    throw new Error('formula 须为 {expr, binds?}、{op: "get_buffs", base, sources, ...}、{op: "union", terms} 或 null');
+    throw new Error('formula 须为 {expr, binds?}、{op: "get_buffs", base, sources, ...}、{op: "dice_sum", paths, ...}、{op: "union", terms} 或 null');
   }
 
   /**
@@ -2138,7 +2315,13 @@ export function createVarDeclModel({ template, framework }) {
           throw new Error("character 根 has_tag 必须保持 union formula（模板契约）");
         }
       }
-      const spec = isPlainObject(formula) && formula.op === "get_buffs" ? normalizeGetBuffsSpec(formula) : formula;
+      const spec = !isPlainObject(formula)
+        ? formula
+        : formula.op === "get_buffs"
+          ? normalizeGetBuffsSpec(formula)
+          : formula.op === "dice_sum"
+            ? normalizeDiceSumSpec(formula)
+            : formula;
       validateFormula(root, r.info.valueType, spec, inlineElementPathOf(path));
       if (r.parent === null) throw new Error(`路径 "${path}" 不可解析`);
       const raw = r.parent.children[r.parent.key];
@@ -2162,7 +2345,13 @@ export function createVarDeclModel({ template, framework }) {
     setTypeDeclFormula(typeName, path, formula) {
       const r = typeDeclTerminalAt(typeName, path);
       assertFormulaWritable(r.raw);
-      const spec = isPlainObject(formula) && formula.op === "get_buffs" ? normalizeGetBuffsSpec(formula) : formula;
+      const spec = !isPlainObject(formula)
+        ? formula
+        : formula.op === "get_buffs"
+          ? normalizeGetBuffsSpec(formula)
+          : formula.op === "dice_sum"
+            ? normalizeDiceSumSpec(formula)
+            : formula;
       validateTypeFormula(typeName, r.info.valueType, spec, inlineElementPathOf(path));
       if (spec === null) {
         if (isPlainObject(r.raw)) delete r.raw.formula;

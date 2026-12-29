@@ -1,8 +1,9 @@
 /**
  * 坐标地图编辑器纯逻辑数据模型与几何辅助（零 DOM、零网络）。
  *
- * 管理多地图、分级区域（polygon + parentId + level + tags）、地点（x/y + regionId + level + tags）
- * 以及路径绑定（bindings）的编辑草稿、脏态快照、防成环查询、客户端校验与严格序列化。
+ * 管理多地图（含父子层级、寻路模式、相遇距离）、分级区域、道路折线、地点
+ * （含通行规则、动态 level/移速规则与所需能力）、路径绑定与旅途全局配置的编辑草稿、
+ * 脏态快照、防成环查询、客户端校验与严格序列化。
  */
 
 export const DEFAULT_MAP_BINDINGS = Object.freeze({
@@ -13,7 +14,22 @@ export const DEFAULT_MAP_BINDINGS = Object.freeze({
   levelPath: "location.level",
 });
 
+export const DEFAULT_TRAVEL_CONFIG = Object.freeze({
+  speedExpr: "",
+  baseSpeed: 1,
+  groupSpeedMode: "min",
+  roadSnapMaxDistance: null,
+  peacefulWake: Object.freeze({
+    enabled: false,
+    probability: 0,
+    maxWakesPerTrip: 2,
+  }),
+});
+
 const MAP_ASSET_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+const VALID_MAP_KINDS = new Set(["world", "submap", "scene"]);
+const VALID_ROUTING_MODES = new Set(["straight", "road"]);
+const VALID_GROUP_SPEED_MODES = new Set(["min", "avg", "max"]);
 const GEOM_EPS = 1e-9;
 
 function cloneJson(value) {
@@ -30,6 +46,29 @@ function isFiniteNumber(value) {
 
 function roundCoord(value) {
   return Math.round(value * 100) / 100;
+}
+
+function cloneTravelConfig(cfg) {
+  return {
+    speedExpr: typeof cfg?.speedExpr === "string" ? cfg.speedExpr : "",
+    baseSpeed: typeof cfg?.baseSpeed === "number" ? cfg.baseSpeed : Number(cfg?.baseSpeed ?? 1),
+    groupSpeedMode: VALID_GROUP_SPEED_MODES.has(cfg?.groupSpeedMode) ? cfg.groupSpeedMode : "min",
+    roadSnapMaxDistance:
+      cfg?.roadSnapMaxDistance !== undefined && cfg?.roadSnapMaxDistance !== null
+        ? Number(cfg.roadSnapMaxDistance)
+        : null,
+    peacefulWake: {
+      enabled: cfg?.peacefulWake?.enabled === true,
+      probability:
+        cfg?.peacefulWake?.probability !== undefined && cfg?.peacefulWake?.probability !== null
+          ? Number(cfg.peacefulWake.probability)
+          : 0,
+      maxWakesPerTrip:
+        cfg?.peacefulWake?.maxWakesPerTrip !== undefined && cfg?.peacefulWake?.maxWakesPerTrip !== null
+          ? Number(cfg.peacefulWake.maxWakesPerTrip)
+          : 2,
+    },
+  };
 }
 
 /** 校验底图文件名安全性（禁止路径分隔符、..、控制字符及非白名单扩展名）。 */
@@ -66,6 +105,42 @@ export function polygonToSvgPoints(polygon) {
     .filter((pt) => isPlainObject(pt) && isFiniteNumber(pt.x) && isFiniteNumber(pt.y))
     .map((pt) => `${pt.x},${pt.y}`)
     .join(" ");
+}
+
+/** 折线顶点数组 → SVG points 属性字符串。 */
+export function polylineToSvgPoints(points) {
+  return polygonToSvgPoints(points);
+}
+
+/** 计算折线沿弧长的几何中点（用于道路标签定位）。 */
+export function polylineMidpoint(points) {
+  if (!Array.isArray(points) || points.length === 0) return { x: 0, y: 0 };
+  const valid = points.filter((pt) => isPlainObject(pt) && isFiniteNumber(pt.x) && isFiniteNumber(pt.y));
+  if (valid.length === 0) return { x: 0, y: 0 };
+  if (valid.length === 1) return { x: valid[0].x, y: valid[0].y };
+  let total = 0;
+  const segLens = [];
+  for (let i = 0; i < valid.length - 1; i += 1) {
+    const len = Math.hypot(valid[i + 1].x - valid[i].x, valid[i + 1].y - valid[i].y);
+    segLens.push(len);
+    total += len;
+  }
+  if (total <= GEOM_EPS) return { x: valid[0].x, y: valid[0].y };
+  const half = total * 0.5;
+  let acc = 0;
+  for (let i = 0; i < segLens.length; i += 1) {
+    const len = segLens[i];
+    if (acc + len >= half) {
+      const t = len <= GEOM_EPS ? 0 : (half - acc) / len;
+      return {
+        x: valid[i].x + (valid[i + 1].x - valid[i].x) * t,
+        y: valid[i].y + (valid[i + 1].y - valid[i].y) * t,
+      };
+    }
+    acc += len;
+  }
+  const last = valid[valid.length - 1];
+  return { x: last.x, y: last.y };
 }
 
 /** 鞋带公式计算多边形绝对面积。 */
@@ -201,6 +276,35 @@ export function getDescendantRegionIds(map, regionId) {
   return result;
 }
 
+/** 返回自身及全部后代地图 ID 集合（用于父地图下拉防成环排除）。 */
+export function getDescendantMapIds(maps, mapId) {
+  const result = new Set();
+  if (!Array.isArray(maps) || !mapId) return result;
+  result.add(mapId);
+  const childrenByParent = new Map();
+  for (const m of maps) {
+    if (!m?.parentMapId) continue;
+    let bucket = childrenByParent.get(m.parentMapId);
+    if (!bucket) {
+      bucket = [];
+      childrenByParent.set(m.parentMapId, bucket);
+    }
+    bucket.push(m.id);
+  }
+  const queue = [mapId];
+  while (queue.length > 0) {
+    const curr = queue.shift();
+    const kids = childrenByParent.get(curr);
+    if (!kids) continue;
+    for (const kid of kids) {
+      if (result.has(kid)) continue;
+      result.add(kid);
+      queue.push(kid);
+    }
+  }
+  return result;
+}
+
 /** 返回包含该点的全部区域（深度降序 → 面积升序 → ID 升序）。 */
 export function findContainingRegions(map, point) {
   if (!map || !Array.isArray(map.regions)) return [];
@@ -259,6 +363,36 @@ function normalizeTagList(raw) {
     }));
 }
 
+function normalizeLevelRules(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((r) => isPlainObject(r))
+    .map((r) => ({
+      when: typeof r.when === "string" ? r.when : "",
+      level: typeof r.level === "number" ? r.level : Number(r.level),
+    }));
+}
+
+function normalizeSpeedFactorRules(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((r) => isPlainObject(r))
+    .map((r) => ({
+      when: typeof r.when === "string" ? r.when : "",
+      speedFactor: typeof r.speedFactor === "number" ? r.speedFactor : Number(r.speedFactor),
+    }));
+}
+
+function normalizeRequiredAbilities(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((name) => (typeof name === "string" ? name : String(name ?? "")));
+}
+
+function normalizeOptionalNumber(raw) {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  return typeof raw === "number" ? raw : Number(raw);
+}
+
 function normalizeBindings(raw) {
   const src = isPlainObject(raw) ? raw : {};
   return {
@@ -267,6 +401,33 @@ function normalizeBindings(raw) {
     yPath: typeof src.yPath === "string" && src.yPath.trim() !== "" ? src.yPath : DEFAULT_MAP_BINDINGS.yPath,
     regionPath: typeof src.regionPath === "string" && src.regionPath.trim() !== "" ? src.regionPath : DEFAULT_MAP_BINDINGS.regionPath,
     levelPath: typeof src.levelPath === "string" && src.levelPath.trim() !== "" ? src.levelPath : DEFAULT_MAP_BINDINGS.levelPath,
+  };
+}
+
+function normalizeTravelConfig(raw) {
+  if (!isPlainObject(raw)) {
+    return cloneTravelConfig(DEFAULT_TRAVEL_CONFIG);
+  }
+  const hasSnap = raw.roadSnapMaxDistance !== undefined && raw.roadSnapMaxDistance !== null && raw.roadSnapMaxDistance !== "";
+  const pw = isPlainObject(raw.peacefulWake) ? raw.peacefulWake : {};
+  return {
+    speedExpr: typeof raw.speedExpr === "string" ? raw.speedExpr : "",
+    baseSpeed: raw.baseSpeed !== undefined && raw.baseSpeed !== null && raw.baseSpeed !== ""
+      ? (typeof raw.baseSpeed === "number" ? raw.baseSpeed : Number(raw.baseSpeed))
+      : 1,
+    groupSpeedMode: VALID_GROUP_SPEED_MODES.has(raw.groupSpeedMode) ? raw.groupSpeedMode : "min",
+    roadSnapMaxDistance: hasSnap
+      ? (typeof raw.roadSnapMaxDistance === "number" ? raw.roadSnapMaxDistance : Number(raw.roadSnapMaxDistance))
+      : null,
+    peacefulWake: {
+      enabled: pw.enabled === true,
+      probability: pw.probability !== undefined && pw.probability !== null && pw.probability !== ""
+        ? (typeof pw.probability === "number" ? pw.probability : Number(pw.probability))
+        : 0,
+      maxWakesPerTrip: pw.maxWakesPerTrip !== undefined && pw.maxWakesPerTrip !== null && pw.maxWakesPerTrip !== ""
+        ? (typeof pw.maxWakesPerTrip === "number" ? pw.maxWakesPerTrip : Number(pw.maxWakesPerTrip))
+        : 2,
+    },
   };
 }
 
@@ -280,6 +441,11 @@ function normalizePolygon(raw) {
     }));
 }
 
+function normalizeSegmentFactors(raw) {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.map((v) => (typeof v === "number" ? v : Number(v)));
+}
+
 function normalizeRegion(raw) {
   return {
     id: typeof raw?.id === "string" ? raw.id : "",
@@ -287,32 +453,75 @@ function normalizeRegion(raw) {
     parentId: typeof raw?.parentId === "string" && raw.parentId !== "" ? raw.parentId : null,
     polygon: normalizePolygon(raw?.polygon),
     level: typeof raw?.level === "number" ? raw.level : Number(raw?.level ?? 1),
+    levelRules: normalizeLevelRules(raw?.levelRules),
+    passable: typeof raw?.passable === "boolean" ? raw.passable : undefined,
+    passableWhen: typeof raw?.passableWhen === "string" ? raw.passableWhen : "",
+    requiredAbilities: normalizeRequiredAbilities(raw?.requiredAbilities),
+    speedFactor: normalizeOptionalNumber(raw?.speedFactor),
+    speedFactorRules: normalizeSpeedFactorRules(raw?.speedFactorRules),
     description: typeof raw?.description === "string" ? raw.description : "",
     tags: normalizeTagList(raw?.tags),
   };
 }
 
 function normalizeLocation(raw) {
-  const hasLevel = raw?.level !== undefined && raw?.level !== null && raw?.level !== "";
   return {
     id: typeof raw?.id === "string" ? raw.id : "",
     name: typeof raw?.name === "string" ? raw.name : "",
     x: typeof raw?.x === "number" ? raw.x : Number(raw?.x ?? 0),
     y: typeof raw?.y === "number" ? raw.y : Number(raw?.y ?? 0),
     regionId: typeof raw?.regionId === "string" && raw.regionId !== "" ? raw.regionId : null,
-    level: hasLevel ? (typeof raw.level === "number" ? raw.level : Number(raw.level)) : undefined,
+    level: normalizeOptionalNumber(raw?.level),
+    levelRules: normalizeLevelRules(raw?.levelRules),
+    passable: typeof raw?.passable === "boolean" ? raw.passable : undefined,
+    passableWhen: typeof raw?.passableWhen === "string" ? raw.passableWhen : "",
+    requiredAbilities: normalizeRequiredAbilities(raw?.requiredAbilities),
+    speedFactor: normalizeOptionalNumber(raw?.speedFactor),
+    speedFactorRules: normalizeSpeedFactorRules(raw?.speedFactorRules),
+    description: typeof raw?.description === "string" ? raw.description : "",
+    tags: normalizeTagList(raw?.tags),
+  };
+}
+
+function normalizeRoad(raw) {
+  return {
+    id: typeof raw?.id === "string" ? raw.id : "",
+    name: typeof raw?.name === "string" ? raw.name : "",
+    points: normalizePolygon(raw?.points),
+    bidirectional: raw?.bidirectional === false ? false : true,
+    level: normalizeOptionalNumber(raw?.level),
+    levelRules: normalizeLevelRules(raw?.levelRules),
+    speedFactor: normalizeOptionalNumber(raw?.speedFactor),
+    segmentFactors: normalizeSegmentFactors(raw?.segmentFactors),
+    speedFactorRules: normalizeSpeedFactorRules(raw?.speedFactorRules),
+    passable: typeof raw?.passable === "boolean" ? raw.passable : undefined,
+    passableWhen: typeof raw?.passableWhen === "string" ? raw.passableWhen : "",
+    requiredAbilities: normalizeRequiredAbilities(raw?.requiredAbilities),
     description: typeof raw?.description === "string" ? raw.description : "",
     tags: normalizeTagList(raw?.tags),
   };
 }
 
 function normalizeMap(raw) {
+  const kind = VALID_MAP_KINDS.has(raw?.kind) ? raw.kind : undefined;
+  const routingMode = VALID_ROUTING_MODES.has(raw?.routingMode) ? raw.routingMode : "straight";
+  const hasEncounter =
+    raw?.encounterDistance !== undefined && raw?.encounterDistance !== null && raw?.encounterDistance !== "";
   return {
     id: typeof raw?.id === "string" ? raw.id : "",
     name: typeof raw?.name === "string" ? raw.name : "",
     width: typeof raw?.width === "number" ? raw.width : Number(raw?.width ?? 1000),
     height: typeof raw?.height === "number" ? raw.height : Number(raw?.height ?? 800),
     background: typeof raw?.background === "string" && raw.background !== "" ? raw.background : null,
+    kind,
+    parentMapId: typeof raw?.parentMapId === "string" && raw.parentMapId !== "" ? raw.parentMapId : null,
+    parentLocationId:
+      typeof raw?.parentLocationId === "string" && raw.parentLocationId !== "" ? raw.parentLocationId : null,
+    routingMode,
+    encounterDistance: hasEncounter
+      ? (typeof raw.encounterDistance === "number" ? raw.encounterDistance : Number(raw.encounterDistance))
+      : null,
+    roads: Array.isArray(raw?.roads) ? raw.roads.map(normalizeRoad) : [],
     regions: Array.isArray(raw?.regions) ? raw.regions.map(normalizeRegion) : [],
     locations: Array.isArray(raw?.locations) ? raw.locations.map(normalizeLocation) : [],
   };
@@ -324,8 +533,80 @@ function nextUniqueId(existingSet, prefix) {
   return `${prefix}_${index}`;
 }
 
-function serializeRegistry(bindings, maps) {
-  return {
+function applyDynamicEntityPatch(entity, patch) {
+  if (Object.hasOwn(patch, "passable")) {
+    entity.passable = typeof patch.passable === "boolean" ? patch.passable : undefined;
+  }
+  if (Object.hasOwn(patch, "passableWhen")) {
+    entity.passableWhen = typeof patch.passableWhen === "string" ? patch.passableWhen : "";
+  }
+  if (Object.hasOwn(patch, "requiredAbilities")) {
+    entity.requiredAbilities = normalizeRequiredAbilities(patch.requiredAbilities);
+  }
+  if (Object.hasOwn(patch, "speedFactor")) {
+    entity.speedFactor = normalizeOptionalNumber(patch.speedFactor);
+  }
+  if (Object.hasOwn(patch, "levelRules")) {
+    entity.levelRules = normalizeLevelRules(patch.levelRules);
+  }
+  if (Object.hasOwn(patch, "speedFactorRules")) {
+    entity.speedFactorRules = normalizeSpeedFactorRules(patch.speedFactorRules);
+  }
+}
+
+function serializeDynamicEntityFields(out, entity) {
+  if (Array.isArray(entity.levelRules) && entity.levelRules.length > 0) {
+    out.levelRules = entity.levelRules.map((r) => ({
+      when: String(r.when ?? "").trim(),
+      level: r.level,
+    }));
+  }
+  if (typeof entity.passable === "boolean") {
+    out.passable = entity.passable;
+  }
+  if (typeof entity.passableWhen === "string" && entity.passableWhen.trim() !== "") {
+    out.passableWhen = entity.passableWhen.trim();
+  }
+  if (Array.isArray(entity.requiredAbilities) && entity.requiredAbilities.length > 0) {
+    out.requiredAbilities = entity.requiredAbilities
+      .map((s) => String(s ?? "").trim())
+      .filter((s) => s !== "");
+    if (out.requiredAbilities.length === 0) delete out.requiredAbilities;
+  }
+  if (entity.speedFactor !== undefined && entity.speedFactor !== null) {
+    out.speedFactor = entity.speedFactor;
+  }
+  if (Array.isArray(entity.speedFactorRules) && entity.speedFactorRules.length > 0) {
+    out.speedFactorRules = entity.speedFactorRules.map((r) => ({
+      when: String(r.when ?? "").trim(),
+      speedFactor: r.speedFactor,
+    }));
+  }
+}
+
+function serializeTravelConfig(travel) {
+  const out = {
+    baseSpeed: travel.baseSpeed,
+    groupSpeedMode: VALID_GROUP_SPEED_MODES.has(travel.groupSpeedMode) ? travel.groupSpeedMode : "min",
+  };
+  if (typeof travel.speedExpr === "string" && travel.speedExpr.trim() !== "") {
+    out.speedExpr = travel.speedExpr.trim();
+  }
+  if (travel.roadSnapMaxDistance !== null && travel.roadSnapMaxDistance !== undefined) {
+    out.roadSnapMaxDistance = travel.roadSnapMaxDistance;
+  }
+  if (isPlainObject(travel.peacefulWake)) {
+    out.peacefulWake = {
+      enabled: travel.peacefulWake.enabled === true,
+      probability: travel.peacefulWake.probability,
+      maxWakesPerTrip: travel.peacefulWake.maxWakesPerTrip,
+    };
+  }
+  return out;
+}
+
+function serializeRegistry(bindings, maps, travel, travelConfigured) {
+  const out = {
     bindings: {
       mapIdPath: String(bindings.mapIdPath ?? "").trim(),
       xPath: String(bindings.xPath ?? "").trim(),
@@ -333,74 +614,133 @@ function serializeRegistry(bindings, maps) {
       regionPath: String(bindings.regionPath ?? "").trim(),
       levelPath: String(bindings.levelPath ?? "").trim(),
     },
-    maps: maps.map((map) => {
-      const outMap = {
-        id: String(map.id ?? "").trim(),
-        name: String(map.name ?? "").trim(),
-        width: map.width,
-        height: map.height,
-        regions: map.regions.map((region) => {
-          const outRegion = {
-            id: String(region.id ?? "").trim(),
-            name: String(region.name ?? "").trim(),
-            polygon: region.polygon.map((pt) => ({ x: pt.x, y: pt.y })),
-            level: region.level,
-          };
-          if (region.parentId !== null && region.parentId !== undefined && region.parentId !== "") {
-            outRegion.parentId = region.parentId;
-          }
-          if (typeof region.description === "string" && region.description !== "") {
-            outRegion.description = region.description;
-          }
-          if (Array.isArray(region.tags) && region.tags.length > 0) {
-            outRegion.tags = region.tags.map((t) => ({ name: String(t.name ?? "").trim(), level: t.level }));
-          }
-          return outRegion;
-        }),
-        locations: map.locations.map((loc) => {
-          const outLoc = {
-            id: String(loc.id ?? "").trim(),
-            name: String(loc.name ?? "").trim(),
-            x: loc.x,
-            y: loc.y,
-          };
-          if (loc.regionId !== null && loc.regionId !== undefined && loc.regionId !== "") {
-            outLoc.regionId = loc.regionId;
-          }
-          if (loc.level !== undefined && loc.level !== null) {
-            outLoc.level = loc.level;
-          }
-          if (typeof loc.description === "string" && loc.description !== "") {
-            outLoc.description = loc.description;
-          }
-          if (Array.isArray(loc.tags) && loc.tags.length > 0) {
-            outLoc.tags = loc.tags.map((t) => ({ name: String(t.name ?? "").trim(), level: t.level }));
-          }
-          return outLoc;
-        }),
-      };
-      if (typeof map.background === "string" && map.background !== "") {
-        outMap.background = map.background;
-      }
-      return outMap;
-    }),
   };
+  if (travelConfigured) {
+    out.travel = serializeTravelConfig(travel);
+  }
+  out.maps = maps.map((map) => {
+    const outMap = {
+      id: String(map.id ?? "").trim(),
+      name: String(map.name ?? "").trim(),
+      width: map.width,
+      height: map.height,
+      regions: map.regions.map((region) => {
+        const outRegion = {
+          id: String(region.id ?? "").trim(),
+          name: String(region.name ?? "").trim(),
+          polygon: region.polygon.map((pt) => ({ x: pt.x, y: pt.y })),
+          level: region.level,
+        };
+        if (region.parentId !== null && region.parentId !== undefined && region.parentId !== "") {
+          outRegion.parentId = region.parentId;
+        }
+        serializeDynamicEntityFields(outRegion, region);
+        if (typeof region.description === "string" && region.description !== "") {
+          outRegion.description = region.description;
+        }
+        if (Array.isArray(region.tags) && region.tags.length > 0) {
+          outRegion.tags = region.tags.map((t) => ({ name: String(t.name ?? "").trim(), level: t.level }));
+        }
+        return outRegion;
+      }),
+      locations: map.locations.map((loc) => {
+        const outLoc = {
+          id: String(loc.id ?? "").trim(),
+          name: String(loc.name ?? "").trim(),
+          x: loc.x,
+          y: loc.y,
+        };
+        if (loc.regionId !== null && loc.regionId !== undefined && loc.regionId !== "") {
+          outLoc.regionId = loc.regionId;
+        }
+        if (loc.level !== undefined && loc.level !== null) {
+          outLoc.level = loc.level;
+        }
+        serializeDynamicEntityFields(outLoc, loc);
+        if (typeof loc.description === "string" && loc.description !== "") {
+          outLoc.description = loc.description;
+        }
+        if (Array.isArray(loc.tags) && loc.tags.length > 0) {
+          outLoc.tags = loc.tags.map((t) => ({ name: String(t.name ?? "").trim(), level: t.level }));
+        }
+        return outLoc;
+      }),
+    };
+    if (typeof map.background === "string" && map.background !== "") {
+      outMap.background = map.background;
+    }
+    if (VALID_MAP_KINDS.has(map.kind)) {
+      outMap.kind = map.kind;
+    }
+    if (typeof map.parentMapId === "string" && map.parentMapId !== "") {
+      outMap.parentMapId = map.parentMapId;
+    }
+    if (typeof map.parentLocationId === "string" && map.parentLocationId !== "") {
+      outMap.parentLocationId = map.parentLocationId;
+    }
+    if (map.routingMode === "road") {
+      outMap.routingMode = "road";
+    }
+    if (map.encounterDistance !== null && map.encounterDistance !== undefined) {
+      outMap.encounterDistance = map.encounterDistance;
+    }
+    if (Array.isArray(map.roads) && map.roads.length > 0) {
+      outMap.roads = map.roads.map((road) => {
+        const outRoad = {
+          id: String(road.id ?? "").trim(),
+          name: String(road.name ?? "").trim(),
+          points: road.points.map((pt) => ({ x: pt.x, y: pt.y })),
+        };
+        if (road.bidirectional === false) {
+          outRoad.bidirectional = false;
+        }
+        if (road.level !== undefined && road.level !== null) {
+          outRoad.level = road.level;
+        }
+        if (Array.isArray(road.segmentFactors) && road.segmentFactors.length > 0) {
+          outRoad.segmentFactors = road.segmentFactors.map((v) => v);
+        }
+        serializeDynamicEntityFields(outRoad, road);
+        if (typeof road.description === "string" && road.description !== "") {
+          outRoad.description = road.description;
+        }
+        if (Array.isArray(road.tags) && road.tags.length > 0) {
+          outRoad.tags = road.tags.map((t) => ({ name: String(t.name ?? "").trim(), level: t.level }));
+        }
+        return outRoad;
+      });
+    }
+    return outMap;
+  });
+  return out;
 }
 
 /** 创建坐标地图编辑器状态模型。 */
 export function createMapsModel(initialRegistry = null) {
   let bindings = normalizeBindings(initialRegistry?.bindings);
+  let travelConfigured = isPlainObject(initialRegistry?.travel);
+  let travel = normalizeTravelConfig(initialRegistry?.travel);
   let maps = Array.isArray(initialRegistry?.maps) ? initialRegistry.maps.map(normalizeMap) : [];
   let selectedMapId = maps[0]?.id ?? null;
   let selectedEntity = null;
-  let baselineSnapshot = JSON.stringify(serializeRegistry(bindings, maps));
+  let baselineSnapshot = JSON.stringify(serializeRegistry(bindings, maps, travel, travelConfigured));
 
   function findMap(mapId) {
     return maps.find((m) => m.id === mapId) ?? null;
   }
 
   function snapshotNow() {
-    return JSON.stringify(serializeRegistry(bindings, maps));
+    return JSON.stringify(serializeRegistry(bindings, maps, travel, travelConfigured));
+  }
+
+  function resolveRoadCallArgs(first, second) {
+    if (typeof first === "string") {
+      return { map: findMap(first), init: isPlainObject(second) ? second : {} };
+    }
+    return {
+      map: selectedMapId !== null ? findMap(selectedMapId) : null,
+      init: isPlainObject(first) ? first : {},
+    };
   }
 
   function validateTags(tags, label, errors) {
@@ -415,6 +755,43 @@ export function createMapsModel(initialRegistry = null) {
     }
   }
 
+  function validateEntityDynamicFields(entity, label, errors) {
+    if (entity.speedFactor !== undefined && entity.speedFactor !== null) {
+      if (!isFiniteNumber(entity.speedFactor) || entity.speedFactor <= 0) {
+        errors.push(`${label} 的移速系数 speedFactor 必须为正有限数`);
+      }
+    }
+    if (Array.isArray(entity.levelRules)) {
+      for (let i = 0; i < entity.levelRules.length; i += 1) {
+        const rule = entity.levelRules[i];
+        if (typeof rule?.when !== "string" || rule.when.trim() === "") {
+          errors.push(`${label} 的第 ${i + 1} 条 levelRules 条件不能为空`);
+        }
+        if (!isFiniteNumber(rule?.level)) {
+          errors.push(`${label} 的第 ${i + 1} 条 levelRules 的 level 必须为有限数`);
+        }
+      }
+    }
+    if (Array.isArray(entity.speedFactorRules)) {
+      for (let i = 0; i < entity.speedFactorRules.length; i += 1) {
+        const rule = entity.speedFactorRules[i];
+        if (typeof rule?.when !== "string" || rule.when.trim() === "") {
+          errors.push(`${label} 的第 ${i + 1} 条 speedFactorRules 条件不能为空`);
+        }
+        if (!isFiniteNumber(rule?.speedFactor) || rule.speedFactor <= 0) {
+          errors.push(`${label} 的第 ${i + 1} 条 speedFactorRules 的 speedFactor 必须为正有限数`);
+        }
+      }
+    }
+    if (Array.isArray(entity.requiredAbilities)) {
+      for (let i = 0; i < entity.requiredAbilities.length; i += 1) {
+        if (typeof entity.requiredAbilities[i] !== "string" || entity.requiredAbilities[i].trim() === "") {
+          errors.push(`${label} 的第 ${i + 1} 条 requiredAbilities 不能为空`);
+        }
+      }
+    }
+  }
+
   const model = {
     getBindings() {
       return { ...bindings };
@@ -424,6 +801,46 @@ export function createMapsModel(initialRegistry = null) {
       for (const key of ["mapIdPath", "xPath", "yPath", "regionPath", "levelPath"]) {
         if (Object.hasOwn(patch, key) && typeof patch[key] === "string") {
           bindings[key] = patch[key];
+        }
+      }
+    },
+    getTravelConfig() {
+      return cloneTravelConfig(travel);
+    },
+    updateTravelConfig(patch) {
+      if (!isPlainObject(patch)) return;
+      travelConfigured = true;
+      if (Object.hasOwn(patch, "speedExpr")) {
+        travel.speedExpr = typeof patch.speedExpr === "string" ? patch.speedExpr : "";
+      }
+      if (Object.hasOwn(patch, "baseSpeed")) {
+        travel.baseSpeed = typeof patch.baseSpeed === "number" ? patch.baseSpeed : Number(patch.baseSpeed);
+      }
+      if (Object.hasOwn(patch, "groupSpeedMode")) {
+        travel.groupSpeedMode = VALID_GROUP_SPEED_MODES.has(patch.groupSpeedMode)
+          ? patch.groupSpeedMode
+          : patch.groupSpeedMode;
+      }
+      if (Object.hasOwn(patch, "roadSnapMaxDistance")) {
+        if (patch.roadSnapMaxDistance === null || patch.roadSnapMaxDistance === undefined || patch.roadSnapMaxDistance === "") {
+          travel.roadSnapMaxDistance = null;
+        } else {
+          travel.roadSnapMaxDistance =
+            typeof patch.roadSnapMaxDistance === "number"
+              ? patch.roadSnapMaxDistance
+              : Number(patch.roadSnapMaxDistance);
+        }
+      }
+      if (Object.hasOwn(patch, "peacefulWake") && isPlainObject(patch.peacefulWake)) {
+        const pw = patch.peacefulWake;
+        if (Object.hasOwn(pw, "enabled")) travel.peacefulWake.enabled = pw.enabled === true;
+        if (Object.hasOwn(pw, "probability")) {
+          travel.peacefulWake.probability =
+            typeof pw.probability === "number" ? pw.probability : Number(pw.probability);
+        }
+        if (Object.hasOwn(pw, "maxWakesPerTrip")) {
+          travel.peacefulWake.maxWakesPerTrip =
+            typeof pw.maxWakesPerTrip === "number" ? pw.maxWakesPerTrip : Number(pw.maxWakesPerTrip);
         }
       }
     },
@@ -468,9 +885,23 @@ export function createMapsModel(initialRegistry = null) {
         selectedEntity = { kind: "region", id: entity.id };
       } else if (entity.kind === "location" && map.locations.some((l) => l.id === entity.id)) {
         selectedEntity = { kind: "location", id: entity.id };
+      } else if (entity.kind === "road" && map.roads.some((rd) => rd.id === entity.id)) {
+        selectedEntity = { kind: "road", id: entity.id };
       } else {
         selectedEntity = null;
       }
+    },
+    selectRoad(roadId) {
+      if (roadId === null || roadId === undefined || roadId === "") {
+        selectedEntity = null;
+        return;
+      }
+      model.selectEntity({ kind: "road", id: roadId });
+    },
+    getSelectedRoad() {
+      const map = model.getSelectedMap();
+      if (!map || selectedEntity?.kind !== "road") return null;
+      return map.roads.find((r) => r.id === selectedEntity.id) ?? null;
     },
     isDirty() {
       return snapshotNow() !== baselineSnapshot;
@@ -480,6 +911,8 @@ export function createMapsModel(initialRegistry = null) {
     },
     load(registry) {
       bindings = normalizeBindings(registry?.bindings);
+      travelConfigured = isPlainObject(registry?.travel);
+      travel = normalizeTravelConfig(registry?.travel);
       maps = Array.isArray(registry?.maps) ? registry.maps.map(normalizeMap) : [];
       selectedMapId = maps[0]?.id ?? null;
       selectedEntity = null;
@@ -488,6 +921,8 @@ export function createMapsModel(initialRegistry = null) {
     reset() {
       const saved = cloneJson(JSON.parse(baselineSnapshot));
       bindings = normalizeBindings(saved.bindings);
+      travelConfigured = isPlainObject(saved.travel);
+      travel = normalizeTravelConfig(saved.travel);
       maps = Array.isArray(saved.maps) ? saved.maps.map(normalizeMap) : [];
       if (selectedMapId === null || findMap(selectedMapId) === null) {
         selectedMapId = maps[0]?.id ?? null;
@@ -498,7 +933,18 @@ export function createMapsModel(initialRegistry = null) {
     },
 
     // ---- 地图 CRUD ----
-    addMap({ id, name, width = 1000, height = 800, background = null } = {}) {
+    addMap({
+      id,
+      name,
+      width = 1000,
+      height = 800,
+      background = null,
+      kind,
+      parentMapId = null,
+      parentLocationId = null,
+      routingMode = "straight",
+      encounterDistance = null,
+    } = {}) {
       const existingIds = new Set(maps.map((m) => m.id));
       const nextId =
         typeof id === "string" && id.trim() !== "" && !existingIds.has(id.trim())
@@ -510,6 +956,16 @@ export function createMapsModel(initialRegistry = null) {
         width: isFiniteNumber(width) && width > 0 ? width : 1000,
         height: isFiniteNumber(height) && height > 0 ? height : 800,
         background: typeof background === "string" && background !== "" ? background : null,
+        kind: VALID_MAP_KINDS.has(kind) ? kind : undefined,
+        parentMapId: typeof parentMapId === "string" && parentMapId !== "" ? parentMapId : null,
+        parentLocationId:
+          typeof parentLocationId === "string" && parentLocationId !== "" ? parentLocationId : null,
+        routingMode: VALID_ROUTING_MODES.has(routingMode) ? routingMode : "straight",
+        encounterDistance:
+          encounterDistance !== null && encounterDistance !== undefined && encounterDistance !== ""
+            ? Number(encounterDistance)
+            : null,
+        roads: [],
         regions: [],
         locations: [],
       };
@@ -524,6 +980,11 @@ export function createMapsModel(initialRegistry = null) {
       if (Object.hasOwn(patch, "id") && typeof patch.id === "string") {
         const nextId = patch.id;
         map.id = nextId;
+        if (nextId !== mapId) {
+          for (const other of maps) {
+            if (other.parentMapId === mapId) other.parentMapId = nextId;
+          }
+        }
         if (selectedMapId === mapId) selectedMapId = nextId;
       }
       if (Object.hasOwn(patch, "name") && typeof patch.name === "string") {
@@ -538,12 +999,44 @@ export function createMapsModel(initialRegistry = null) {
       if (Object.hasOwn(patch, "background")) {
         map.background = typeof patch.background === "string" && patch.background !== "" ? patch.background : null;
       }
+      if (Object.hasOwn(patch, "kind")) {
+        map.kind = VALID_MAP_KINDS.has(patch.kind) ? patch.kind : undefined;
+      }
+      if (Object.hasOwn(patch, "parentMapId")) {
+        map.parentMapId =
+          typeof patch.parentMapId === "string" && patch.parentMapId !== "" ? patch.parentMapId : null;
+      }
+      if (Object.hasOwn(patch, "parentLocationId")) {
+        map.parentLocationId =
+          typeof patch.parentLocationId === "string" && patch.parentLocationId !== ""
+            ? patch.parentLocationId
+            : null;
+      }
+      if (Object.hasOwn(patch, "routingMode")) {
+        map.routingMode = VALID_ROUTING_MODES.has(patch.routingMode) ? patch.routingMode : "straight";
+      }
+      if (Object.hasOwn(patch, "encounterDistance")) {
+        if (patch.encounterDistance === null || patch.encounterDistance === undefined || patch.encounterDistance === "") {
+          map.encounterDistance = null;
+        } else {
+          map.encounterDistance =
+            typeof patch.encounterDistance === "number"
+              ? patch.encounterDistance
+              : Number(patch.encounterDistance);
+        }
+      }
       return true;
     },
     deleteMap(mapId) {
       const index = maps.findIndex((m) => m.id === mapId);
       if (index === -1) return false;
       maps.splice(index, 1);
+      for (const other of maps) {
+        if (other.parentMapId === mapId) {
+          other.parentMapId = null;
+          other.parentLocationId = null;
+        }
+      }
       if (selectedMapId === mapId) {
         selectedMapId = maps[Math.min(index, maps.length - 1)]?.id ?? null;
         selectedEntity = null;
@@ -552,7 +1045,24 @@ export function createMapsModel(initialRegistry = null) {
     },
 
     // ---- 区域 CRUD ----
-    addRegion(mapId, { id, name, parentId = null, polygon, level = 1, description = "", tags = [] } = {}) {
+    addRegion(
+      mapId,
+      {
+        id,
+        name,
+        parentId = null,
+        polygon,
+        level = 1,
+        levelRules = [],
+        passable,
+        passableWhen = "",
+        requiredAbilities = [],
+        speedFactor,
+        speedFactorRules = [],
+        description = "",
+        tags = [],
+      } = {},
+    ) {
       const map = findMap(mapId);
       if (!map) return null;
       const existingIds = new Set(map.regions.map((r) => r.id));
@@ -566,6 +1076,12 @@ export function createMapsModel(initialRegistry = null) {
         parentId: typeof parentId === "string" && parentId !== "" ? parentId : null,
         polygon: normalizePolygon(polygon),
         level: typeof level === "number" ? level : Number(level),
+        levelRules: normalizeLevelRules(levelRules),
+        passable: typeof passable === "boolean" ? passable : undefined,
+        passableWhen: typeof passableWhen === "string" ? passableWhen : "",
+        requiredAbilities: normalizeRequiredAbilities(requiredAbilities),
+        speedFactor: normalizeOptionalNumber(speedFactor),
+        speedFactorRules: normalizeSpeedFactorRules(speedFactorRules),
         description: typeof description === "string" ? description : "",
         tags: normalizeTagList(tags),
       };
@@ -604,6 +1120,7 @@ export function createMapsModel(initialRegistry = null) {
       if (Object.hasOwn(patch, "level")) {
         region.level = typeof patch.level === "number" ? patch.level : Number(patch.level);
       }
+      applyDynamicEntityPatch(region, patch);
       if (Object.hasOwn(patch, "description") && typeof patch.description === "string") {
         region.description = patch.description;
       }
@@ -618,7 +1135,6 @@ export function createMapsModel(initialRegistry = null) {
       const index = map.regions.findIndex((r) => r.id === regionId);
       if (index === -1) return false;
       map.regions.splice(index, 1);
-      // 联动清理：子区域提升为顶层（parentId = null），归属该区域的地点清空 regionId
       for (const other of map.regions) {
         if (other.parentId === regionId) other.parentId = null;
       }
@@ -631,8 +1147,130 @@ export function createMapsModel(initialRegistry = null) {
       return true;
     },
 
+    // ---- 道路 CRUD ----
+    addRoad(mapIdOrInit, maybeInit) {
+      const { map, init } = resolveRoadCallArgs(mapIdOrInit, maybeInit);
+      if (!map) return null;
+      const existingIds = new Set(map.roads.map((r) => r.id));
+      const nextId =
+        typeof init.id === "string" && init.id.trim() !== "" && !existingIds.has(init.id.trim())
+          ? init.id.trim()
+          : nextUniqueId(existingIds, "road");
+      const road = {
+        id: nextId,
+        name: typeof init.name === "string" && init.name.trim() !== "" ? init.name.trim() : `道路 ${map.roads.length + 1}`,
+        points: normalizePolygon(init.points),
+        bidirectional: init.bidirectional === false ? false : true,
+        level: normalizeOptionalNumber(init.level),
+        levelRules: normalizeLevelRules(init.levelRules),
+        speedFactor: normalizeOptionalNumber(init.speedFactor),
+        segmentFactors: normalizeSegmentFactors(init.segmentFactors),
+        speedFactorRules: normalizeSpeedFactorRules(init.speedFactorRules),
+        passable: typeof init.passable === "boolean" ? init.passable : undefined,
+        passableWhen: typeof init.passableWhen === "string" ? init.passableWhen : "",
+        requiredAbilities: normalizeRequiredAbilities(init.requiredAbilities),
+        description: typeof init.description === "string" ? init.description : "",
+        tags: normalizeTagList(init.tags),
+      };
+      map.roads.push(road);
+      return road;
+    },
+    updateRoad(a, b, c) {
+      let map;
+      let roadId;
+      let patch;
+      if (c === undefined && isPlainObject(b)) {
+        map = selectedMapId !== null ? findMap(selectedMapId) : null;
+        roadId = a;
+        patch = b;
+      } else {
+        map = findMap(a);
+        roadId = b;
+        patch = c;
+      }
+      if (!map || !isPlainObject(patch)) return false;
+      const road = map.roads.find((r) => r.id === roadId);
+      if (!road) return false;
+      if (Object.hasOwn(patch, "id") && typeof patch.id === "string") {
+        const nextId = patch.id;
+        road.id = nextId;
+        if (selectedMapId === map.id && selectedEntity?.kind === "road" && selectedEntity.id === roadId) {
+          selectedEntity = { kind: "road", id: nextId };
+        }
+      }
+      if (Object.hasOwn(patch, "name") && typeof patch.name === "string") {
+        road.name = patch.name;
+      }
+      if (Object.hasOwn(patch, "points")) {
+        road.points = normalizePolygon(patch.points);
+      }
+      if (Object.hasOwn(patch, "bidirectional")) {
+        road.bidirectional = patch.bidirectional === false ? false : true;
+      }
+      if (Object.hasOwn(patch, "level")) {
+        road.level = normalizeOptionalNumber(patch.level);
+      }
+      if (Object.hasOwn(patch, "segmentFactors")) {
+        road.segmentFactors = normalizeSegmentFactors(patch.segmentFactors);
+      }
+      applyDynamicEntityPatch(road, patch);
+      if (Object.hasOwn(patch, "description") && typeof patch.description === "string") {
+        road.description = patch.description;
+      }
+      if (Object.hasOwn(patch, "tags")) {
+        road.tags = normalizeTagList(patch.tags);
+      }
+      return true;
+    },
+    moveRoadVertex(mapId, roadId, index, x, y) {
+      const map = findMap(mapId);
+      if (!map) return false;
+      const road = map.roads.find((r) => r.id === roadId);
+      if (!road || !Number.isInteger(index) || index < 0 || index >= road.points.length) return false;
+      if (!isFiniteNumber(x) || !isFiniteNumber(y)) return false;
+      road.points[index] = { x: roundCoord(x), y: roundCoord(y) };
+      return true;
+    },
+    deleteRoad(a, b) {
+      let map;
+      let roadId;
+      if (b === undefined) {
+        map = selectedMapId !== null ? findMap(selectedMapId) : null;
+        roadId = a;
+      } else {
+        map = findMap(a);
+        roadId = b;
+      }
+      if (!map) return false;
+      const index = map.roads.findIndex((r) => r.id === roadId);
+      if (index === -1) return false;
+      map.roads.splice(index, 1);
+      if (selectedMapId === map.id && selectedEntity?.kind === "road" && selectedEntity.id === roadId) {
+        selectedEntity = null;
+      }
+      return true;
+    },
+
     // ---- 地点 CRUD ----
-    addLocation(mapId, { id, name, x = 0, y = 0, regionId = null, level, description = "", tags = [] } = {}) {
+    addLocation(
+      mapId,
+      {
+        id,
+        name,
+        x = 0,
+        y = 0,
+        regionId = null,
+        level,
+        levelRules = [],
+        passable,
+        passableWhen = "",
+        requiredAbilities = [],
+        speedFactor,
+        speedFactorRules = [],
+        description = "",
+        tags = [],
+      } = {},
+    ) {
       const map = findMap(mapId);
       if (!map) return null;
       const existingIds = new Set(map.locations.map((l) => l.id));
@@ -640,14 +1278,19 @@ export function createMapsModel(initialRegistry = null) {
         typeof id === "string" && id.trim() !== "" && !existingIds.has(id.trim())
           ? id.trim()
           : nextUniqueId(existingIds, "loc");
-      const hasLevel = level !== undefined && level !== null && level !== "";
       const loc = {
         id: nextId,
         name: typeof name === "string" && name.trim() !== "" ? name.trim() : `地点 ${map.locations.length + 1}`,
         x: roundCoord(typeof x === "number" ? x : Number(x)),
         y: roundCoord(typeof y === "number" ? y : Number(y)),
         regionId: typeof regionId === "string" && regionId !== "" ? regionId : null,
-        level: hasLevel ? (typeof level === "number" ? level : Number(level)) : undefined,
+        level: normalizeOptionalNumber(level),
+        levelRules: normalizeLevelRules(levelRules),
+        passable: typeof passable === "boolean" ? passable : undefined,
+        passableWhen: typeof passableWhen === "string" ? passableWhen : "",
+        requiredAbilities: normalizeRequiredAbilities(requiredAbilities),
+        speedFactor: normalizeOptionalNumber(speedFactor),
+        speedFactorRules: normalizeSpeedFactorRules(speedFactorRules),
         description: typeof description === "string" ? description : "",
         tags: normalizeTagList(tags),
       };
@@ -662,6 +1305,13 @@ export function createMapsModel(initialRegistry = null) {
       if (Object.hasOwn(patch, "id") && typeof patch.id === "string") {
         const nextId = patch.id;
         loc.id = nextId;
+        if (nextId !== locId) {
+          for (const other of maps) {
+            if (other.parentMapId === map.id && other.parentLocationId === locId) {
+              other.parentLocationId = nextId;
+            }
+          }
+        }
         if (selectedMapId === map.id && selectedEntity?.kind === "location" && selectedEntity.id === locId) {
           selectedEntity = { kind: "location", id: nextId };
         }
@@ -679,12 +1329,9 @@ export function createMapsModel(initialRegistry = null) {
         loc.regionId = typeof patch.regionId === "string" && patch.regionId !== "" ? patch.regionId : null;
       }
       if (Object.hasOwn(patch, "level")) {
-        if (patch.level === undefined || patch.level === null || patch.level === "") {
-          loc.level = undefined;
-        } else {
-          loc.level = typeof patch.level === "number" ? patch.level : Number(patch.level);
-        }
+        loc.level = normalizeOptionalNumber(patch.level);
       }
+      applyDynamicEntityPatch(loc, patch);
       if (Object.hasOwn(patch, "description") && typeof patch.description === "string") {
         loc.description = patch.description;
       }
@@ -709,6 +1356,12 @@ export function createMapsModel(initialRegistry = null) {
       const index = map.locations.findIndex((l) => l.id === locId);
       if (index === -1) return false;
       map.locations.splice(index, 1);
+      for (const other of maps) {
+        if (other.parentMapId === map.id && other.parentLocationId === locId) {
+          other.parentMapId = null;
+          other.parentLocationId = null;
+        }
+      }
       if (selectedMapId === map.id && selectedEntity?.kind === "location" && selectedEntity.id === locId) {
         selectedEntity = null;
       }
@@ -730,16 +1383,41 @@ export function createMapsModel(initialRegistry = null) {
         }
       }
 
-      const mapIds = new Set();
+      if (travelConfigured) {
+        if (!isFiniteNumber(travel.baseSpeed) || travel.baseSpeed <= 0) {
+          errors.push("旅途基础速度 baseSpeed 必须为正有限数");
+        }
+        if (!VALID_GROUP_SPEED_MODES.has(travel.groupSpeedMode)) {
+          errors.push("旅途组速度模式 groupSpeedMode 必须为 min / avg / max");
+        }
+        if (travel.roadSnapMaxDistance !== null && travel.roadSnapMaxDistance !== undefined) {
+          if (!isFiniteNumber(travel.roadSnapMaxDistance) || travel.roadSnapMaxDistance < 0) {
+            errors.push("道路吸附距离 roadSnapMaxDistance 必须为非负有限数");
+          }
+        }
+        if (isPlainObject(travel.peacefulWake)) {
+          const p = travel.peacefulWake.probability;
+          if (!isFiniteNumber(p) || p < 0 || p > 1) {
+            errors.push("平和唤醒概率 peacefulWake.probability 必须在 [0, 1] 范围内");
+          }
+          const m = travel.peacefulWake.maxWakesPerTrip;
+          if (!Number.isInteger(m) || m < 0) {
+            errors.push("单次旅途最大平和唤醒次数 peacefulWake.maxWakesPerTrip 必须为非负整数");
+          }
+        }
+      }
+
+      const mapById = new Map();
+      const locIdsByMap = new Map();
       for (const map of maps) {
         const mapId = String(map.id ?? "").trim();
         const mapLabel = `地图「${map.name || mapId || "未命名"}」`;
         if (mapId === "") {
           errors.push(`${mapLabel} 的 ID 不能为空`);
-        } else if (mapIds.has(mapId)) {
+        } else if (mapById.has(mapId)) {
           errors.push(`地图 ID 重复：${mapId}`);
         } else {
-          mapIds.add(mapId);
+          mapById.set(mapId, map);
         }
         if (String(map.name ?? "").trim() === "") {
           errors.push(`${mapLabel} 的名称不能为空`);
@@ -753,6 +1431,17 @@ export function createMapsModel(initialRegistry = null) {
         if (map.background !== null && map.background !== undefined && map.background !== "") {
           if (!isSafeMapAssetFilename(map.background)) {
             errors.push(`${mapLabel} 的底图文件名非法：${map.background}`);
+          }
+        }
+        if (map.kind !== undefined && !VALID_MAP_KINDS.has(map.kind)) {
+          errors.push(`${mapLabel} 的类型 kind 非法：${map.kind}`);
+        }
+        if (map.routingMode !== undefined && !VALID_ROUTING_MODES.has(map.routingMode)) {
+          errors.push(`${mapLabel} 的寻路模式 routingMode 非法：${map.routingMode}`);
+        }
+        if (map.encounterDistance !== null && map.encounterDistance !== undefined) {
+          if (!isFiniteNumber(map.encounterDistance) || map.encounterDistance <= 0) {
+            errors.push(`${mapLabel} 的遭遇距离 encounterDistance 必须为正有限数`);
           }
         }
 
@@ -783,10 +1472,10 @@ export function createMapsModel(initialRegistry = null) {
           if (!isFiniteNumber(region.level)) {
             errors.push(`${rLabel} 的 level 必须为有限数`);
           }
+          validateEntityDynamicFields(region, rLabel, errors);
           validateTags(region.tags, rLabel, errors);
         }
 
-        // 检查父区域存在性及循环引用
         for (const region of map.regions) {
           if (region.parentId !== null && region.parentId !== undefined && region.parentId !== "") {
             if (!regionById.has(region.parentId)) {
@@ -809,6 +1498,49 @@ export function createMapsModel(initialRegistry = null) {
             curr = curr.parentId ? regionById.get(curr.parentId) : undefined;
           }
           for (const id of visiting) visited.add(id);
+        }
+
+        const roadIds = new Set();
+        for (const road of map.roads) {
+          const rdId = String(road.id ?? "").trim();
+          const rdLabel = `${mapLabel} 道路「${road.name || rdId || "未命名"}」`;
+          if (rdId === "") {
+            errors.push(`${rdLabel} 的 ID 不能为空`);
+          } else if (roadIds.has(rdId)) {
+            errors.push(`${mapLabel} 的道路 ID 重复：${rdId}`);
+          } else {
+            roadIds.add(rdId);
+          }
+          if (String(road.name ?? "").trim() === "") {
+            errors.push(`${rdLabel} 的名称不能为空`);
+          }
+          if (!Array.isArray(road.points) || road.points.length < 2) {
+            errors.push(`${rdLabel} 至少需要 2 个顶点`);
+          } else {
+            for (let i = 0; i < road.points.length; i += 1) {
+              const pt = road.points[i];
+              if (!isFiniteNumber(pt?.x) || !isFiniteNumber(pt?.y)) {
+                errors.push(`${rdLabel} 的第 ${i + 1} 个顶点坐标必须为有限数`);
+              }
+            }
+            if (Array.isArray(road.segmentFactors) && road.segmentFactors.length > 0) {
+              if (road.segmentFactors.length !== road.points.length - 1) {
+                errors.push(
+                  `${rdLabel} 的 segmentFactors 长度（${road.segmentFactors.length}）必须等于顶点数 - 1（${road.points.length - 1}）`,
+                );
+              }
+              for (let i = 0; i < road.segmentFactors.length; i += 1) {
+                if (!isFiniteNumber(road.segmentFactors[i]) || road.segmentFactors[i] <= 0) {
+                  errors.push(`${rdLabel} 的第 ${i + 1} 段系数 segmentFactors 必须为正有限数`);
+                }
+              }
+            }
+          }
+          if (road.level !== undefined && road.level !== null && !isFiniteNumber(road.level)) {
+            errors.push(`${rdLabel} 的 level 必须为有限数`);
+          }
+          validateEntityDynamicFields(road, rdLabel, errors);
+          validateTags(road.tags, rdLabel, errors);
         }
 
         const locIds = new Set();
@@ -836,14 +1568,71 @@ export function createMapsModel(initialRegistry = null) {
           if (loc.level !== undefined && loc.level !== null && !isFiniteNumber(loc.level)) {
             errors.push(`${lLabel} 的 level 必须为有限数`);
           }
+          validateEntityDynamicFields(loc, lLabel, errors);
           validateTags(loc.tags, lLabel, errors);
         }
+        locIdsByMap.set(mapId, locIds);
+      }
+
+      // 跨地图层级关系校验：成对出现、目标存在、唯一认领、无循环引用
+      const claimedSlots = new Map();
+      for (const map of maps) {
+        const mapId = String(map.id ?? "").trim();
+        const mapLabel = `地图「${map.name || mapId || "未命名"}」`;
+        const hasParentMap = map.parentMapId !== null && map.parentMapId !== undefined && map.parentMapId !== "";
+        const hasParentLoc =
+          map.parentLocationId !== null && map.parentLocationId !== undefined && map.parentLocationId !== "";
+        if (hasParentMap !== hasParentLoc) {
+          errors.push(`${mapLabel} 的 parentMapId 与 parentLocationId 必须同时设置或同时为空`);
+          continue;
+        }
+        if (!hasParentMap || !hasParentLoc) continue;
+        if (!mapById.has(map.parentMapId)) {
+          errors.push(`${mapLabel} 引用了不存在的父地图：${map.parentMapId}`);
+          continue;
+        }
+        const parentLocIds = locIdsByMap.get(map.parentMapId);
+        if (!parentLocIds || !parentLocIds.has(map.parentLocationId)) {
+          errors.push(`${mapLabel} 的父地点「${map.parentLocationId}」在父地图「${map.parentMapId}」中不存在`);
+          continue;
+        }
+        const slotKey = `${map.parentMapId}\u0000${map.parentLocationId}`;
+        const existingChild = claimedSlots.get(slotKey);
+        if (existingChild !== undefined) {
+          errors.push(
+            `父地图「${map.parentMapId}」的地点「${map.parentLocationId}」已被子地图「${existingChild}」绑定，不能重复绑定到「${mapId}」`,
+          );
+        } else {
+          claimedSlots.set(slotKey, mapId);
+        }
+      }
+
+      const visitedMaps = new Set();
+      for (const map of maps) {
+        const id0 = String(map.id ?? "").trim();
+        if (!id0 || visitedMaps.has(id0)) continue;
+        const visitingMaps = new Set();
+        let curr = map;
+        while (curr !== undefined) {
+          const cid = String(curr.id ?? "").trim();
+          if (visitingMaps.has(cid)) {
+            errors.push(`地图层级存在父子循环引用：${cid}`);
+            break;
+          }
+          if (visitedMaps.has(cid)) break;
+          visitingMaps.add(cid);
+          curr = curr.parentMapId ? mapById.get(curr.parentMapId) : undefined;
+        }
+        for (const id of visitingMaps) visitedMaps.add(id);
       }
 
       return { ok: errors.length === 0, errors };
     },
+    serialize() {
+      return serializeRegistry(bindings, maps, travel, travelConfigured);
+    },
     toPayload() {
-      return serializeRegistry(bindings, maps);
+      return serializeRegistry(bindings, maps, travel, travelConfigured);
     },
   };
 

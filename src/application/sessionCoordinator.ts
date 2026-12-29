@@ -199,6 +199,13 @@ export class SessionCoordinator {
     return this.session?.mapView(mode) ?? null;
   }
 
+  /** 活跃会话坐标地图路线预览（POST /api/session/map/preview-route）。无会话 = null。 */
+  previewMapRoute(
+    req: Parameters<GameSession["previewMapRoute"]>[0],
+  ): ReturnType<GameSession["previewMapRoute"]> | null {
+    return this.session?.previewMapRoute(req) ?? null;
+  }
+
   /** 是否有待生效的资源修改（前端提示用）。 */
   get needsReset(): boolean {
     return this.stale && this.session !== null;

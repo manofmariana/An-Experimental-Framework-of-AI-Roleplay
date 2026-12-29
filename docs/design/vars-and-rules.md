@@ -89,17 +89,19 @@
 - **求值作用域**：该根投影后的整棵树：
   - 角色根 = 角色树 + 只读 `time` 注入（`{y, m, d, h, min}`，来自 `world.time`，不落盘、不可写、不在占位符路径空间）；
   - 世界根 = `world` 树自身。
-- **三类从动公式**：
+- **四类从动公式**：
   - `expr`：支持 `number` / `string` / `boolean` 三类标量末端（`binds` 可绑同根三类标量末端或 `scan`；装配期拒绝对从动公式使用含骰子表达式；`boolean` 末端自动将数值比较/逻辑结果归真，`string` 末端严格要求字符串结果）；
   - `get_buffs`：限 `number` 末端（见 §1.6）；
+  - `dice_sum`：限 `string` 末端，汇总装备/状态等来源的受限骰子加值表达式为归一化字符串（见 §1.6）；
   - `union`：限 `string_list` / 对象侧集合末端（`cid` / `location` / `channel` / `upgradable` / `has_bonus` 项从投影实例直读）。
 - **公式求值器（`src/shared/formula.ts`）**：
   - 多态求值：`evaluateValue`（`number | string | boolean`）与向后兼容数值入口 `evaluate`；
   - 支持字符串字面量与 `+` 拼接、布尔字面量、欧几里得非负余数 `%` / `mod(a, b)`；
   - 惰性短路分支：`if(cond, then, else)` / `match(c1, v1, ..., default)` / `switch(target, k1, v1, ..., default)`（未命中分支不求值、不消费骰子）；
-  - 一等动态掷骰函数：`roll(face, dice?, times?, keep?)`（`NdM` 为语法糖）。
+  - 一等动态掷骰函数：`roll(face, dice?, times?, keep?)`（`NdM` 为语法糖）与受限骰子串动态投掷函数 `roll_expr(expr, diceMult?)`（1–2 参数，`diceMult` 缺省 `1` 且仅倍增骰数不倍增常数项；静态置 `hasDice = true`，从动/`active_when`/触发器均拒绝，短路分支未命中时不掷骰）。
 - **统一骰子底座（`src/shared/dice.ts`）**：
   - 全仓全部随机投掷（调度先攻、动作公式、突发结算、状态豁免与周期效果、升级加点）100% 收口至 `rollDice(port, face, dice=1, times=1, keep="high")`（`src/ports.ts` 原样 re-export，全仓零裸调 `DicePort`）。
+  - 受限骰子表达式纯原语：`ParsedDiceExpr`、`parseDiceExpr`、`formatDiceExpr`、`normalizeDiceExpr`、`rollDiceExpr(port, expr, diceMultiplier=1)`（经 `src/ports.ts` re-export）。语法仅允许空串或由 `+`/`-` 连接的 `NdM`/`dM` 骰子项（大小写不敏感，`1 <= N <= 1000`、`1 <= M <= 10000`）与整数常数项（`0 <= C <= 1_000_000`），合并同面并按面数升序归一，单面乘后骰数上限 `10000`；`rollDiceExpr` 仅倍增骰数、不倍增常数项，空串或 `diceMultiplier = 0` 不触发 `rollDice` 且零 `RollRecord`；非零骰项全部经 `rollDice` 落入 `RollRecord` 追踪。
   - 零侵入只读追踪器：`wrapDicePort` / `withRollContext` / `annotateRollsSince`——仅在追踪包裹态下采集轻量 `RollRecord[]`（`source` / `label` / `formula` / `face` / `dice` / `times` / `keep` / `rolls: number[][]` / `kept` / `total` / `gate` / `actorCid` / `targetCid`），不改变底层 `DicePort` 调用序列与确定性。
   - 步骤归档：`GameSession` 将非空 `rolls` 作为纯展示旁路元数据随步骤归档于 `result.rolls`（绝不进入 LLM 提示词、`EventsStore` 或 `workingset`），经 `historyProjection.ts` 透传至前端供主舞台骰子角标展示，并天然随回滚同步。
 - **拓扑级联规则**：
@@ -134,6 +136,17 @@
   5. 最终结果 = `(base + flat 总) * 普通乘区 * 独立乘区1 * …`（`flat` 不参与钳制，`count` = 合并后的有效词条数）。
 - **容错与报错**：认不出的文本、`stat` 不匹配、运算符/数值非法 = 自然语言忽略；条件求值失败、除零/非正系数 = 抛错拒写。
 - **内容侧约定**：`describe` 供注入与人读（省 token）、`effects` 供扫描；扫描只依赖模板声明的路径。
+
+#### 附加骰聚合算子（`dice_sum`）与动作期能力分流（`matched.<relPath>`）
+
+- **职责分离**：常规属性修正走 `scan`/`get_buffs`（加在属性上、伤害公式再读属性），而装备/附魔/状态附带的出伤附加骰（如 `1d4` 火焰、`1d6` 酸液）属于独立的出伤动作层体系，通过 `dice_sum` + `matched.<relPath>` + `roll_expr` 闭环，二者互不覆盖、互不影响。
+- **内置算子形态**：`{op: "dice_sum", paths[], dice_field?, ability_field?, abilities?, filter_field?, filter_value?, include_unscoped?}`，**仅允许挂在 `string` 末端**：
+  - `paths`：非空同根相对路径数组（允许 `[*]` 展开数组与映射，不得带 `world.`/`characters.` 前缀）；与 `get_buffs` 一致，始终按属主根解析，声明在 `types` 或内联元素内时延后至挂载后校验。
+  - **直接末端模式**（省略 `dice_field`）：每条 `path` 须解析到 `string` 或 `string_list` 末端，收集非空受限骰子串并归一化。
+  - **结构化条目模式**（声明 `dice_field`）：每条 `path` 解析到容器/元素，其 `dice_field` 须解析到 `string`/`string_list`；可选 `filter_field` 解析到标量末端（省略 `filter_value` 时自动取最近外层 `map` 键名，非 `map` 位置拒装；声明 `filter_value` 时必须配 `filter_field`）；可选 `ability_field` 解析到 `ability_list`/`string_list`；可选固定 `abilities[]`（`parseVarsTemplate` 收到非空 `abilitiesRegistry` 时校验注册表）；`include_unscoped` 缺省 `true`（决定 `ability_field` 为空/缺失的通用词条是否命中能力过滤）。
+- **级联与动作动态分流（`evalDiceSum` / `enclosingMapKeyOf`）**：
+  - 沿途逐段展开 `ref` 叠加，跳过 `enabled === false` 与 `!isNodeActive` 休眠节点；命中条目按交集判定，每条至多计入一次（不重复叠加），最终由 `normalizeDiceExpr` 归一输出。
+  - 普通从动级联写入静态全量/固定能力汇总供面板展示；动作阶段表达式与通知中的 `matched.<relPath>`（静态校验 `<relPath>` 须指向角色模板上的 `dice_sum` `string` 末端，且不触发 `{target}` 依赖）在执行期传入当前动作的 `required_abilities` 动态求值 `evalDiceSum`，配合 `roll_expr(matched.bonus_dice.fire, crit_mult)` 实现按动作能力精准分流与暴击翻倍（仅倍增骰数、不倍增常数项）。
 
 ### 1.7 数值流路由原语（`src/vars/routing.ts`）
 
