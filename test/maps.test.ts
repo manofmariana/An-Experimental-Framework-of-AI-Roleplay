@@ -280,6 +280,112 @@ describe("parseMapsRegistry 契约与语义校验", () => {
   });
 });
 
+describe("parseMapsRegistry 标签微调契约", () => {
+  it("区域、道路、地点支持可选 labelOffset（允许负数）与 labelHidden，并向后兼容缺省", () => {
+    const map = sampleMap();
+    map.regions[0]!.labelOffset = { x: -12.5, y: 8 };
+    map.regions[0]!.labelHidden = true;
+    map.regions[1]!.labelOffset = { x: 0, y: -4 };
+    map.roads = [
+      {
+        id: "road-1",
+        name: "北境大道",
+        points: [
+          { x: 0, y: 0 },
+          { x: 100, y: 0 },
+        ],
+        labelOffset: { x: -3, y: 2.5 },
+        labelHidden: true,
+      },
+    ];
+    map.locations[0]!.labelOffset = { x: 6, y: -7 };
+    map.locations[0]!.labelHidden = true;
+
+    const parsed = parseMapsRegistry({ maps: [map] });
+    const region = parsed.maps[0]!.regions[0]!;
+    const road = parsed.maps[0]!.roads[0]!;
+    const location = parsed.maps[0]!.locations[0]!;
+    assert.deepEqual(region.labelOffset, { x: -12.5, y: 8 });
+    assert.equal(region.labelHidden, true);
+    assert.deepEqual(parsed.maps[0]!.regions[1]!.labelOffset, { x: 0, y: -4 });
+    assert.equal(parsed.maps[0]!.regions[1]!.labelHidden, undefined);
+    assert.deepEqual(road.labelOffset, { x: -3, y: 2.5 });
+    assert.equal(road.labelHidden, true);
+    assert.deepEqual(location.labelOffset, { x: 6, y: -7 });
+    assert.equal(location.labelHidden, true);
+
+    // 旧数据不含标签字段仍照常解析
+    const legacy = parseMapsRegistry({ maps: [sampleMap()] });
+    assert.equal(legacy.maps[0]!.regions[0]!.labelOffset, undefined);
+    assert.equal(legacy.maps[0]!.regions[0]!.labelHidden, undefined);
+    assert.equal(legacy.maps[0]!.locations[0]!.labelOffset, undefined);
+    assert.equal(legacy.maps[0]!.locations[0]!.labelHidden, undefined);
+  });
+
+  it("拒绝非法 labelOffset（非有限数/多余字段/字符串）与非法 labelHidden", () => {
+    const base = sampleMap();
+    const withRegion = (extra: Record<string, unknown>) => ({
+      ...base,
+      regions: [{ ...base.regions[0]!, ...extra }],
+    });
+    assert.throws(() =>
+      parseMapsRegistry({
+        maps: [withRegion({ labelOffset: { x: Number.POSITIVE_INFINITY, y: 0 } })],
+      }),
+    );
+    assert.throws(() =>
+      parseMapsRegistry({
+        maps: [withRegion({ labelOffset: { x: Number.NaN, y: 1 } })],
+      }),
+    );
+    assert.throws(() =>
+      parseMapsRegistry({
+        maps: [withRegion({ labelOffset: { x: 1, y: 2, z: 3 } })],
+      }),
+    );
+    assert.throws(() =>
+      parseMapsRegistry({
+        maps: [withRegion({ labelOffset: { x: "1", y: 2 } })],
+      }),
+    );
+    assert.throws(() =>
+      parseMapsRegistry({
+        maps: [withRegion({ labelHidden: "yes" })],
+      }),
+    );
+    assert.throws(() =>
+      parseMapsRegistry({
+        maps: [
+          {
+            ...base,
+            locations: [{ ...base.locations[0]!, labelOffset: { x: Number.NaN, y: 0 } }],
+          },
+        ],
+      }),
+    );
+    assert.throws(() =>
+      parseMapsRegistry({
+        maps: [
+          {
+            ...base,
+            roads: [
+              {
+                id: "r",
+                name: "R",
+                points: [
+                  { x: 0, y: 0 },
+                  { x: 1, y: 1 },
+                ],
+                labelOffset: { x: 0, y: Number.POSITIVE_INFINITY },
+              },
+            ],
+          },
+        ],
+      }),
+    );
+  });
+});
+
 describe("空间几何与区域层级查询", () => {
   it("isPointInPolygon 覆盖内部 / 外部 / 边上 / 顶点 / 凹多边形", () => {
     assert.equal(isPointInPolygon({ x: 50, y: 50 }, RECT_0_100), true);

@@ -29,6 +29,7 @@ interface StubNode {
   textContent: string;
   value: string;
   type: string;
+  checked: boolean;
   hidden: boolean;
   disabled: boolean;
   selected: boolean;
@@ -65,6 +66,7 @@ function makeStubNode(tagName: string, className?: string | null, text?: string)
     textContent: text ?? "",
     value: "",
     type: "",
+    checked: false,
     hidden: false,
     disabled: false,
     selected: false,
@@ -667,6 +669,138 @@ describe("createMapsModel 状态、CRUD 与联动", () => {
   });
 });
 
+describe("maps-model 标签微调字段归一化、更新与序列化", () => {
+  it("load 归一化 labelOffset/labelHidden，toPayload 仅保留显式偏移与 true，且通过后端契约", () => {
+    const model = createMapsModel({
+      maps: [
+        {
+          id: "m",
+          name: "标签地图",
+          width: 1000,
+          height: 800,
+          regions: [
+            {
+              id: "r1",
+              name: "区域一",
+              polygon: makeRectPolygon(0, 0, 400, 300),
+              level: 2,
+              labelOffset: { x: -12, y: 6 },
+              labelHidden: true,
+            },
+            {
+              id: "r2",
+              name: "区域二",
+              polygon: makeRectPolygon(400, 0, 400, 300),
+              level: 2,
+              labelHidden: false,
+            },
+          ],
+          roads: [
+            {
+              id: "rd1",
+              name: "道路一",
+              points: [
+                { x: 10, y: 400 },
+                { x: 500, y: 400 },
+              ],
+              labelOffset: { x: 3, y: -4 },
+              labelHidden: true,
+            },
+          ],
+          locations: [
+            { id: "l1", name: "地点一", x: 100, y: 100, labelOffset: { x: 8, y: 9 }, labelHidden: true },
+            { id: "l2", name: "地点二", x: 200, y: 100, labelHidden: false },
+          ],
+        },
+      ],
+    });
+    assert.equal(model.isDirty(), false);
+    const map = model.getMap("m")!;
+    assert.deepEqual(map.regions[0]!.labelOffset, { x: -12, y: 6 });
+    assert.equal(map.regions[0]!.labelHidden, true);
+    assert.equal(map.regions[1]!.labelOffset, undefined);
+    assert.equal(map.regions[1]!.labelHidden, false);
+    assert.deepEqual(map.roads[0]!.labelOffset, { x: 3, y: -4 });
+    assert.equal(map.roads[0]!.labelHidden, true);
+    assert.deepEqual(map.locations[0]!.labelOffset, { x: 8, y: 9 });
+    assert.equal(map.locations[0]!.labelHidden, true);
+    assert.equal(map.locations[1]!.labelHidden, false);
+
+    const payload = model.toPayload();
+    const outMap = payload.maps[0]!;
+    assert.deepEqual(outMap.regions[0]!.labelOffset, { x: -12, y: 6 });
+    assert.equal(outMap.regions[0]!.labelHidden, true);
+    assert.equal("labelOffset" in outMap.regions[1]!, false);
+    assert.equal("labelHidden" in outMap.regions[1]!, false);
+    assert.deepEqual(outMap.roads![0]!.labelOffset, { x: 3, y: -4 });
+    assert.equal(outMap.roads![0]!.labelHidden, true);
+    assert.deepEqual(outMap.locations[0]!.labelOffset, { x: 8, y: 9 });
+    assert.equal(outMap.locations[0]!.labelHidden, true);
+    assert.equal("labelOffset" in outMap.locations[1]!, false);
+    assert.equal("labelHidden" in outMap.locations[1]!, false);
+    assert.doesNotThrow(() => parseMapsRegistry(payload));
+    assert.equal(model.isDirty(), false);
+  });
+
+  it("add/update 支持标签字段，传入 null 清除偏移，validate 拦截非法偏移", () => {
+    const model = createMapsModel(null);
+    const map = model.addMap({ id: "m", name: "M", width: 1000, height: 800 });
+    const region = model.addRegion(map.id, {
+      id: "r",
+      polygon: makeRectPolygon(0, 0, 100, 100),
+      level: 1,
+      labelOffset: { x: -5, y: 7 },
+      labelHidden: true,
+    })!;
+    assert.deepEqual(region.labelOffset, { x: -5, y: 7 });
+    assert.equal(region.labelHidden, true);
+    const road = model.addRoad(map.id, {
+      id: "rd",
+      points: [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+      ],
+      labelOffset: { x: 1, y: 2 },
+    })!;
+    assert.deepEqual(road.labelOffset, { x: 1, y: 2 });
+    const loc = model.addLocation(map.id, { id: "l", x: 10, y: 10, labelHidden: true })!;
+    assert.equal(loc.labelHidden, true);
+    assert.equal(loc.labelOffset, undefined);
+
+    assert.equal(model.updateRegion(map.id, region.id, { labelOffset: { x: -20, y: 30 } }), true);
+    assert.equal(model.updateRegion(map.id, region.id, { labelHidden: false }), true);
+    assert.deepEqual(model.getMap(map.id)!.regions[0]!.labelOffset, { x: -20, y: 30 });
+    assert.equal(model.getMap(map.id)!.regions[0]!.labelHidden, false);
+    model.updateRegion(map.id, region.id, { labelOffset: null });
+    assert.equal(model.getMap(map.id)!.regions[0]!.labelOffset, undefined);
+    assert.equal("labelOffset" in model.toPayload().maps[0]!.regions[0]!, false);
+
+    model.updateRoad(map.id, road.id, { labelOffset: { x: 9, y: -8 }, labelHidden: true });
+    assert.deepEqual(model.getMap(map.id)!.roads[0]!.labelOffset, { x: 9, y: -8 });
+    assert.equal(model.getMap(map.id)!.roads[0]!.labelHidden, true);
+    model.updateRoad(map.id, road.id, { labelOffset: null, labelHidden: false });
+    assert.equal(model.getMap(map.id)!.roads[0]!.labelOffset, undefined);
+    assert.equal("labelOffset" in model.toPayload().maps[0]!.roads![0]!, false);
+    assert.equal("labelHidden" in model.toPayload().maps[0]!.roads![0]!, false);
+
+    model.updateLocation(map.id, loc.id, { labelOffset: { x: 4, y: -6 }, labelHidden: false });
+    assert.deepEqual(model.getMap(map.id)!.locations[0]!.labelOffset, { x: 4, y: -6 });
+    assert.equal(model.getMap(map.id)!.locations[0]!.labelHidden, false);
+    model.updateLocation(map.id, loc.id, { labelOffset: null, labelHidden: true });
+    assert.equal(model.getMap(map.id)!.locations[0]!.labelOffset, undefined);
+    assert.equal(model.getMap(map.id)!.locations[0]!.labelHidden, true);
+
+    // 非法偏移不会进入草稿；若草稿被直接改写为非法值，validate 必须报错
+    model.updateRegion(map.id, region.id, { labelOffset: { x: Number.POSITIVE_INFINITY, y: 0 } });
+    assert.equal(model.getMap(map.id)!.regions[0]!.labelOffset, undefined);
+    assert.equal(model.validate().ok, true);
+    model.getMap(map.id)!.regions[0]!.labelOffset = { x: Number.NaN, y: 1 };
+    const check = model.validate();
+    assert.equal(check.ok, false);
+    assert.ok(check.errors.some((e) => e.includes("labelOffset")));
+  });
+});
+
 describe("比例尺与距离单位纯逻辑辅助", () => {
   it("formatMapDistanceValue 与 formatMapSpeedValue 按单位人性化格式化且无单位保持纯数字", () => {
     assert.equal(formatMapDistanceValue(1420, "m"), "1.42 km");
@@ -1184,5 +1318,227 @@ describe("map-viewer 极简 DOM 桩测试", () => {
     assert.equal(barNodes.length, 1);
     assert.equal(barNodes[0]!.hidden, true);
     scaledView.dispose();
+  });
+
+  it("图层开关、标签按层级渲染与悬停浮现道路名、缩放控制及拖拽阈值", async () => {
+    const view = createMapViewerView({
+      el: makeStubNode,
+      initialMode: "realistic",
+      fetchMap: async (mode: string) => ({
+        enabled: true,
+        mode,
+        clock: 0,
+        bindings: DEFAULT_MAP_BINDINGS,
+        maps: [
+          {
+            id: "labels",
+            name: "标签测试图",
+            width: 1000,
+            height: 800,
+            background: null,
+            backgroundUrl: null,
+            routingMode: "road",
+            scale: { unitsPerPixel: 2.5, unit: "m" },
+            regions: [
+              {
+                id: "outer",
+                name: "大区域",
+                parentId: null,
+                polygon: makeRectPolygon(0, 0, 800, 600),
+                level: 1,
+                depth: 0,
+                labelOffset: { x: 0, y: 0 },
+              },
+              {
+                id: "inner",
+                name: "内城",
+                parentId: "outer",
+                polygon: makeRectPolygon(100, 100, 200, 200),
+                level: 4,
+                depth: 1,
+                labelHidden: true,
+              },
+            ],
+            roads: [
+              {
+                id: "r1",
+                name: "主干道",
+                points: [
+                  { x: 100, y: 500 },
+                  { x: 600, y: 500 },
+                ],
+                bidirectional: true,
+                effectiveLevel: null,
+                speedFactor: 1,
+                passable: true,
+                requiredAbilities: [],
+                labelHidden: false,
+              },
+            ],
+            locations: [
+              {
+                id: "loc1",
+                name: "酒馆",
+                x: 150,
+                y: 150,
+                regionId: "inner",
+                effectiveLevel: 4,
+                regionChain: [],
+                passable: true,
+                requiredAbilities: [],
+                speedFactor: 1,
+                childMapId: null,
+              },
+            ],
+            characters: [
+              {
+                cid: "C0",
+                name: "主角",
+                isPlayer: true,
+                x: 150,
+                y: 150,
+                source: "coordinates",
+                region: "内城",
+                level: 4,
+                effectiveLevel: 4,
+                regionChain: [],
+                locationName: "酒馆",
+              },
+            ],
+          },
+          {
+            id: "other",
+            name: "另一张图",
+            width: 600,
+            height: 600,
+            background: null,
+            backgroundUrl: null,
+            routingMode: "straight",
+            regions: [],
+            roads: [],
+            locations: [],
+            characters: [],
+          },
+        ],
+      }),
+    });
+
+    await view.load("realistic");
+
+    // 父区域水印、地点、角色与隐藏的叶区域
+    const labelNode = (cls: string) => collectNodes(view.root, (n) => n.classList.contains(cls));
+    assert.equal(labelNode("map-label-parent-region").length, 1);
+    assert.equal(labelNode("map-label-leaf-region").length, 0, "labelHidden 叶区域默认隐藏");
+    assert.equal(labelNode("map-label-location").length, 1);
+    assert.equal(labelNode("map-label-character").length, 1);
+    assert.equal(labelNode("map-canvas__loc-label").length, 0, "旧静态标签不再单独渲染");
+    assert.equal(labelNode("map-canvas__region-label").length, 0);
+    // 标签带 <title> 完整名称与胶囊标记
+    const locLabel = labelNode("map-label-location")[0]!;
+    assert.equal(collectNodes(locLabel, (n) => n.tagName === "title").length, 1);
+    assert.match(collectText(locLabel), /酒馆/);
+    assert.equal(collectNodes(locLabel, (n) => n.classList.contains("map-label__pill")).length, 1);
+    assert.equal(collectNodes(labelNode("map-label-character")[0]!, (n) => n.classList.contains("map-label__pill")).length, 1);
+
+    // 道路名默认关闭，悬停道路时完整浮现，离开后隐藏
+    assert.equal(labelNode("map-label-road").length, 0);
+    const roadNode = labelNode("map-viewer__road")[0]!;
+    roadNode.dispatch("pointerenter");
+    let roadLabels = labelNode("map-label-road");
+    assert.equal(roadLabels.length, 1);
+    assert.match(collectText(roadLabels[0]!), /主干道/);
+    assert.equal(roadLabels[0]!.classList.contains("map-label-highlighted"), true);
+    roadNode.dispatch("pointerleave");
+    assert.equal(labelNode("map-label-road").length, 0);
+
+    // 打开图层面板并切换道路名称 / 区域边界
+    let layerBtn = labelNode("map-layer-toggle")[0]!;
+    layerBtn.onclick?.();
+    let popover = labelNode("map-layer-popover")[0]!;
+    assert.equal(popover.hidden, false);
+    assert.equal(
+      collectNodes(popover, (n) => n.getAttribute("data-layer") !== undefined).length,
+      7,
+    );
+    let roadNameChk = collectNodes(popover, (n) => n.getAttribute("data-layer") === "roadLabels")[0]!;
+    roadNameChk.checked = true;
+    roadNameChk.onchange?.();
+    roadLabels = labelNode("map-label-road");
+    assert.equal(roadLabels.length, 1);
+    assert.equal(collectNodes(view.root, (n) => n.classList.contains("map-layer-popover"))[0]!.hidden, false);
+
+    popover = labelNode("map-layer-popover")[0]!;
+    const boundsChk = collectNodes(popover, (n) => n.getAttribute("data-layer") === "regionBounds")[0]!;
+    boundsChk.checked = false;
+    boundsChk.onchange?.();
+    assert.equal(labelNode("map-canvas__region").length, 0);
+    // 区域标签不受边界隐藏影响
+    assert.equal(labelNode("map-label-parent-region").length, 1);
+    popover = labelNode("map-layer-popover")[0]!;
+    const boundsChk2 = collectNodes(popover, (n) => n.getAttribute("data-layer") === "regionBounds")[0]!;
+    boundsChk2.checked = true;
+    boundsChk2.onchange?.();
+    assert.equal(labelNode("map-canvas__region").length, 2);
+
+    // 选中/悬停被 labelHidden 隐藏的叶区域时强制显示完整标签
+    view.selectItem({ kind: "region", id: "inner" });
+    assert.equal(labelNode("map-label-leaf-region").length, 1);
+    assert.match(collectText(labelNode("map-label-leaf-region")[0]!), /内城/);
+    assert.equal(view.getState().layerVisibility.roadLabels, true);
+
+    // 缩放条：+ 放大到 125%，比例尺随视口缩放动态刷新，重置回 100%
+    let plusBtn = labelNode("map-zoom-bar__plus")[0]!;
+    plusBtn.onclick?.();
+    assert.equal(view.getViewport()!.zoom, 1.25);
+    assert.ok(Math.abs(view.getState().viewport!.zoom - 1.25) < 1e-9);
+    let svg = labelNode("map-viewer__svg")[0]!;
+    assert.notEqual(svg.getAttribute("viewBox"), "0 0 1000 800");
+    let bar = labelNode("map-scale-bar")[0]!;
+    let barLine = collectNodes(bar, (n) => n.classList.contains("map-scale-bar__line"))[0]!;
+    assert.equal(barLine.getAttribute("style"), "width:100px");
+    const resetBtn = labelNode("map-zoom-bar__reset")[0]!;
+    assert.match(collectText(resetBtn), /125%/);
+    resetBtn.onclick?.();
+    assert.equal(view.getViewport()!.zoom, 1);
+    assert.equal(view.getViewport()!.panX, 0);
+    svg = labelNode("map-viewer__svg")[0]!;
+    assert.equal(svg.getAttribute("viewBox"), "0 0 1000 800");
+    bar = labelNode("map-scale-bar")[0]!;
+    barLine = collectNodes(bar, (n) => n.classList.contains("map-scale-bar__line"))[0]!;
+    assert.equal(barLine.getAttribute("style"), "width:80px");
+
+    // 滚轮以鼠标位置为锚点缩放
+    svg = labelNode("map-viewer__svg")[0]!;
+    svg.dispatch("wheel", { deltaY: -200, clientX: 500, clientY: 400, preventDefault() {} });
+    const afterWheel = view.getViewport()!;
+    assert.ok(afterWheel.zoom > 1.3);
+    assert.ok(afterWheel.panX > 0 && afterWheel.panY > 0);
+    assert.equal(labelNode("map-viewer__svg")[0]!.getAttribute("viewBox") ? true : false, true);
+
+    // 拖拽阈值：<4px 视为点击不移动视口；>=4px 平移并更新 viewBox
+    const svgForPan = labelNode("map-viewer__svg")[0]!;
+    const beforePan = view.getViewport()!;
+    svgForPan.dispatch("pointerdown", { button: 0, clientX: 100, clientY: 100 });
+    svgForPan.dispatch("pointermove", { clientX: 102, clientY: 101 });
+    svgForPan.dispatch("pointerup", { clientX: 102, clientY: 101 });
+    assert.equal(view.getViewport()!.panX, beforePan.panX);
+    assert.equal(view.getViewport()!.panY, beforePan.panY);
+
+    svgForPan.dispatch("pointerdown", { button: 0, clientX: 100, clientY: 100 });
+    svgForPan.dispatch("pointermove", { clientX: 160, clientY: 100 });
+    svgForPan.dispatch("pointerup", { clientX: 160, clientY: 100 });
+    const afterPan = view.getViewport()!;
+    assert.ok(afterPan.panX < beforePan.panX);
+    assert.notEqual(labelNode("map-viewer__svg")[0]!.getAttribute("viewBox"), "0 0 1000 800");
+
+    // 程序化切图重置视口
+    view.setLayerVisibility({ roadLabels: false });
+    assert.deepEqual(view.getLayerVisibility().roadLabels, false);
+    view.selectMap("other");
+    assert.equal(view.getState().selectedMapId, "other");
+    assert.equal(view.getViewport()!.zoom, 1);
+    assert.equal(view.getViewport()!.panX, 0);
+
+    view.dispose();
   });
 });

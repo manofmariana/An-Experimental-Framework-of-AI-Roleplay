@@ -3,6 +3,11 @@ export interface MapPoint {
   y: number;
 }
 
+export interface MapLabelOffset {
+  x: number;
+  y: number;
+}
+
 export type MapDistanceUnit = "m" | "km";
 
 export interface MapScale {
@@ -69,6 +74,8 @@ export interface MapRegionDraft {
   requiredAbilities: string[];
   speedFactor?: number | undefined;
   speedFactorRules: MapSpeedFactorRule[];
+  labelOffset?: MapLabelOffset | null | undefined;
+  labelHidden: boolean;
   description: string;
   tags: MapTagMount[];
 }
@@ -86,6 +93,8 @@ export interface MapRoadDraft {
   passable?: boolean | undefined;
   passableWhen: string;
   requiredAbilities: string[];
+  labelOffset?: MapLabelOffset | null | undefined;
+  labelHidden: boolean;
   description: string;
   tags: MapTagMount[];
 }
@@ -103,6 +112,8 @@ export interface MapLocationDraft {
   requiredAbilities: string[];
   speedFactor?: number | undefined;
   speedFactorRules: MapSpeedFactorRule[];
+  labelOffset?: MapLabelOffset | null | undefined;
+  labelHidden: boolean;
   description: string;
   tags: MapTagMount[];
 }
@@ -152,6 +163,8 @@ export interface MapsRegistryPayload {
       passable?: boolean;
       passableWhen?: string;
       requiredAbilities?: string[];
+      labelOffset?: MapLabelOffset;
+      labelHidden?: boolean;
       description?: string;
       tags?: MapTagMount[];
     }>;
@@ -167,6 +180,8 @@ export interface MapsRegistryPayload {
       requiredAbilities?: string[];
       speedFactor?: number;
       speedFactorRules?: MapSpeedFactorRule[];
+      labelOffset?: MapLabelOffset;
+      labelHidden?: boolean;
       description?: string;
       tags?: MapTagMount[];
     }>;
@@ -183,6 +198,8 @@ export interface MapsRegistryPayload {
       requiredAbilities?: string[];
       speedFactor?: number;
       speedFactorRules?: MapSpeedFactorRule[];
+      labelOffset?: MapLabelOffset;
+      labelHidden?: boolean;
       description?: string;
       tags?: MapTagMount[];
     }>;

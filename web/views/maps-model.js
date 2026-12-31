@@ -397,6 +397,41 @@ function normalizeOptionalNumber(raw) {
   return typeof raw === "number" ? raw : Number(raw);
 }
 
+function normalizeLabelOffset(raw) {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  if (!isPlainObject(raw)) return undefined;
+  if (!isFiniteNumber(raw.x) || !isFiniteNumber(raw.y)) return undefined;
+  return { x: raw.x, y: raw.y };
+}
+
+function normalizeLabelHidden(raw) {
+  return raw === true;
+}
+
+function applyLabelPatch(entity, patch) {
+  if (Object.hasOwn(patch, "labelOffset")) {
+    entity.labelOffset = patch.labelOffset === null ? undefined : normalizeLabelOffset(patch.labelOffset);
+  }
+  if (Object.hasOwn(patch, "labelHidden")) {
+    entity.labelHidden = normalizeLabelHidden(patch.labelHidden);
+  }
+}
+
+function validateLabelFields(entity, label, errors) {
+  if (entity.labelOffset !== undefined) {
+    if (
+      !isPlainObject(entity.labelOffset) ||
+      !isFiniteNumber(entity.labelOffset.x) ||
+      !isFiniteNumber(entity.labelOffset.y)
+    ) {
+      errors.push(`${label} 的标签偏移 labelOffset 坐标必须为有限数`);
+    }
+  }
+  if (entity.labelHidden !== undefined && typeof entity.labelHidden !== "boolean") {
+    errors.push(`${label} 的 labelHidden 必须为布尔值`);
+  }
+}
+
 function normalizeBindings(raw) {
   const src = isPlainObject(raw) ? raw : {};
   return {
@@ -476,6 +511,8 @@ function normalizeRegion(raw) {
     requiredAbilities: normalizeRequiredAbilities(raw?.requiredAbilities),
     speedFactor: normalizeOptionalNumber(raw?.speedFactor),
     speedFactorRules: normalizeSpeedFactorRules(raw?.speedFactorRules),
+    labelOffset: normalizeLabelOffset(raw?.labelOffset),
+    labelHidden: normalizeLabelHidden(raw?.labelHidden),
     description: typeof raw?.description === "string" ? raw.description : "",
     tags: normalizeTagList(raw?.tags),
   };
@@ -495,6 +532,8 @@ function normalizeLocation(raw) {
     requiredAbilities: normalizeRequiredAbilities(raw?.requiredAbilities),
     speedFactor: normalizeOptionalNumber(raw?.speedFactor),
     speedFactorRules: normalizeSpeedFactorRules(raw?.speedFactorRules),
+    labelOffset: normalizeLabelOffset(raw?.labelOffset),
+    labelHidden: normalizeLabelHidden(raw?.labelHidden),
     description: typeof raw?.description === "string" ? raw.description : "",
     tags: normalizeTagList(raw?.tags),
   };
@@ -511,6 +550,8 @@ function normalizeRoad(raw) {
     speedFactor: normalizeOptionalNumber(raw?.speedFactor),
     segmentFactors: normalizeSegmentFactors(raw?.segmentFactors),
     speedFactorRules: normalizeSpeedFactorRules(raw?.speedFactorRules),
+    labelOffset: normalizeLabelOffset(raw?.labelOffset),
+    labelHidden: normalizeLabelHidden(raw?.labelHidden),
     passable: typeof raw?.passable === "boolean" ? raw.passable : undefined,
     passableWhen: typeof raw?.passableWhen === "string" ? raw.passableWhen : "",
     requiredAbilities: normalizeRequiredAbilities(raw?.requiredAbilities),
@@ -602,6 +643,12 @@ function serializeDynamicEntityFields(out, entity) {
   }
 }
 
+function serializeLabelFields(out, entity) {
+  const offset = normalizeLabelOffset(entity?.labelOffset);
+  if (offset !== undefined) out.labelOffset = { x: offset.x, y: offset.y };
+  if (entity?.labelHidden === true) out.labelHidden = true;
+}
+
 function serializeTravelConfig(travel) {
   const out = {
     baseSpeed: travel.baseSpeed,
@@ -655,6 +702,7 @@ function serializeRegistry(bindings, maps, travel, travelConfigured) {
         if (region.parentId !== null && region.parentId !== undefined && region.parentId !== "") {
           outRegion.parentId = region.parentId;
         }
+        serializeLabelFields(outRegion, region);
         serializeDynamicEntityFields(outRegion, region);
         if (typeof region.description === "string" && region.description !== "") {
           outRegion.description = region.description;
@@ -677,6 +725,7 @@ function serializeRegistry(bindings, maps, travel, travelConfigured) {
         if (loc.level !== undefined && loc.level !== null) {
           outLoc.level = loc.level;
         }
+        serializeLabelFields(outLoc, loc);
         serializeDynamicEntityFields(outLoc, loc);
         if (typeof loc.description === "string" && loc.description !== "") {
           outLoc.description = loc.description;
@@ -727,6 +776,7 @@ function serializeRegistry(bindings, maps, travel, travelConfigured) {
         if (Array.isArray(road.segmentFactors) && road.segmentFactors.length > 0) {
           outRoad.segmentFactors = road.segmentFactors.map((v) => v);
         }
+        serializeLabelFields(outRoad, road);
         serializeDynamicEntityFields(outRoad, road);
         if (typeof road.description === "string" && road.description !== "") {
           outRoad.description = road.description;
@@ -1213,6 +1263,8 @@ export function createMapsModel(initialRegistry = null) {
         requiredAbilities = [],
         speedFactor,
         speedFactorRules = [],
+        labelOffset,
+        labelHidden,
         description = "",
         tags = [],
       } = {},
@@ -1236,6 +1288,8 @@ export function createMapsModel(initialRegistry = null) {
         requiredAbilities: normalizeRequiredAbilities(requiredAbilities),
         speedFactor: normalizeOptionalNumber(speedFactor),
         speedFactorRules: normalizeSpeedFactorRules(speedFactorRules),
+        labelOffset: normalizeLabelOffset(labelOffset),
+        labelHidden: normalizeLabelHidden(labelHidden),
         description: typeof description === "string" ? description : "",
         tags: normalizeTagList(tags),
       };
@@ -1274,6 +1328,7 @@ export function createMapsModel(initialRegistry = null) {
       if (Object.hasOwn(patch, "level")) {
         region.level = typeof patch.level === "number" ? patch.level : Number(patch.level);
       }
+      applyLabelPatch(region, patch);
       applyDynamicEntityPatch(region, patch);
       if (Object.hasOwn(patch, "description") && typeof patch.description === "string") {
         region.description = patch.description;
@@ -1323,6 +1378,8 @@ export function createMapsModel(initialRegistry = null) {
         passable: typeof init.passable === "boolean" ? init.passable : undefined,
         passableWhen: typeof init.passableWhen === "string" ? init.passableWhen : "",
         requiredAbilities: normalizeRequiredAbilities(init.requiredAbilities),
+        labelOffset: normalizeLabelOffset(init.labelOffset),
+        labelHidden: normalizeLabelHidden(init.labelHidden),
         description: typeof init.description === "string" ? init.description : "",
         tags: normalizeTagList(init.tags),
       };
@@ -1367,6 +1424,7 @@ export function createMapsModel(initialRegistry = null) {
       if (Object.hasOwn(patch, "segmentFactors")) {
         road.segmentFactors = normalizeSegmentFactors(patch.segmentFactors);
       }
+      applyLabelPatch(road, patch);
       applyDynamicEntityPatch(road, patch);
       if (Object.hasOwn(patch, "description") && typeof patch.description === "string") {
         road.description = patch.description;
@@ -1421,6 +1479,8 @@ export function createMapsModel(initialRegistry = null) {
         requiredAbilities = [],
         speedFactor,
         speedFactorRules = [],
+        labelOffset,
+        labelHidden,
         description = "",
         tags = [],
       } = {},
@@ -1445,6 +1505,8 @@ export function createMapsModel(initialRegistry = null) {
         requiredAbilities: normalizeRequiredAbilities(requiredAbilities),
         speedFactor: normalizeOptionalNumber(speedFactor),
         speedFactorRules: normalizeSpeedFactorRules(speedFactorRules),
+        labelOffset: normalizeLabelOffset(labelOffset),
+        labelHidden: normalizeLabelHidden(labelHidden),
         description: typeof description === "string" ? description : "",
         tags: normalizeTagList(tags),
       };
@@ -1485,6 +1547,7 @@ export function createMapsModel(initialRegistry = null) {
       if (Object.hasOwn(patch, "level")) {
         loc.level = normalizeOptionalNumber(patch.level);
       }
+      applyLabelPatch(loc, patch);
       applyDynamicEntityPatch(loc, patch);
       if (Object.hasOwn(patch, "description") && typeof patch.description === "string") {
         loc.description = patch.description;
@@ -1642,6 +1705,7 @@ export function createMapsModel(initialRegistry = null) {
             errors.push(`${rLabel} 的 level 必须为有限数`);
           }
           validateEntityDynamicFields(region, rLabel, errors);
+          validateLabelFields(region, rLabel, errors);
           validateTags(region.tags, rLabel, errors);
         }
 
@@ -1709,6 +1773,7 @@ export function createMapsModel(initialRegistry = null) {
             errors.push(`${rdLabel} 的 level 必须为有限数`);
           }
           validateEntityDynamicFields(road, rdLabel, errors);
+          validateLabelFields(road, rdLabel, errors);
           validateTags(road.tags, rdLabel, errors);
         }
 
@@ -1738,6 +1803,7 @@ export function createMapsModel(initialRegistry = null) {
             errors.push(`${lLabel} 的 level 必须为有限数`);
           }
           validateEntityDynamicFields(loc, lLabel, errors);
+          validateLabelFields(loc, lLabel, errors);
           validateTags(loc.tags, lLabel, errors);
         }
         locIdsByMap.set(mapId, locIds);
