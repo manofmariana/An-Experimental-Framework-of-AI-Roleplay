@@ -3,6 +3,13 @@ export interface MapPoint {
   y: number;
 }
 
+export type MapDistanceUnit = "m" | "km";
+
+export interface MapScale {
+  unitsPerPixel: number;
+  unit: MapDistanceUnit;
+}
+
 export interface MapTagMount {
   name: string;
   level: number;
@@ -26,6 +33,7 @@ export interface MapPeacefulWakeConfig {
 
 export interface MapTravelConfigDraft {
   speedExpr: string;
+  distanceUnit: MapDistanceUnit | null;
   baseSpeed: number;
   groupSpeedMode: "min" | "avg" | "max";
   roadSnapMaxDistance: number | null;
@@ -34,6 +42,7 @@ export interface MapTravelConfigDraft {
 
 export interface MapTravelConfigPayload {
   speedExpr?: string;
+  distanceUnit?: MapDistanceUnit;
   baseSpeed: number;
   groupSpeedMode: "min" | "avg" | "max";
   roadSnapMaxDistance?: number | null;
@@ -109,6 +118,7 @@ export interface MapDefinitionDraft {
   parentLocationId: string | null;
   routingMode: "straight" | "road";
   encounterDistance: number | null;
+  scale: MapScale | null;
   roads: MapRoadDraft[];
   regions: MapRegionDraft[];
   locations: MapLocationDraft[];
@@ -128,6 +138,7 @@ export interface MapsRegistryPayload {
     parentLocationId?: string | null;
     routingMode?: "straight" | "road";
     encounterDistance?: number | null;
+    scale?: MapScale;
     roads?: Array<{
       id: string;
       name: string;
@@ -209,6 +220,31 @@ export function getDescendantMapIds(maps: readonly Pick<MapDefinitionDraft, "id"
 export function findContainingRegions(map: { regions: MapRegionDraft[] } | null | undefined, point: MapPoint): MapRegionDraft[];
 export function computeClientRegionLevelPreview(map: { regions: MapRegionDraft[] } | null | undefined, loc: Partial<MapLocationDraft> | null | undefined): RegionLevelPreview;
 
+export interface ScaleBarOptions {
+  minPx?: number;
+  maxPx?: number;
+  viewZoom?: number;
+}
+
+export interface ScaleBarSpec {
+  barPx: number;
+  label: string;
+  meters: number;
+}
+
+export function formatMapDistanceValue(distance: number, unit: MapDistanceUnit | null | undefined): string;
+export function formatMapSpeedValue(speed: number, unit: MapDistanceUnit | null | undefined): string;
+export function calibrateScaleFromTwoPoints(
+  p1: MapPoint,
+  p2: MapPoint,
+  realDistance: number,
+  unit: MapDistanceUnit,
+): MapScale | null;
+export function computeScaleBarSpec(
+  scale: Partial<MapScale> | null | undefined,
+  options?: ScaleBarOptions,
+): ScaleBarSpec | null;
+
 export interface MapsModel {
   getBindings(): MapBindings;
   setBindings(patch: Partial<MapBindings>): void;
@@ -238,6 +274,7 @@ export interface MapsModel {
     parentLocationId: string | null;
     routingMode: "straight" | "road";
     encounterDistance: number | null;
+    scale: MapScale | null;
   }>): MapDefinitionDraft;
   updateMap(mapId: string, patch: Partial<{
     id: string;
@@ -250,6 +287,7 @@ export interface MapsModel {
     parentLocationId: string | null;
     routingMode: "straight" | "road";
     encounterDistance: number | null;
+    scale: MapScale | null;
   }>): boolean;
   deleteMap(mapId: string): boolean;
   addRegion(mapId: string, input?: Partial<MapRegionDraft>): MapRegionDraft | null;

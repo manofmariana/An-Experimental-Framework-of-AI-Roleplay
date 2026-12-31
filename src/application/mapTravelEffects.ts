@@ -14,6 +14,7 @@ import type { VarChange } from "../truth/varChanges.js";
 import { varWriteDepsOf, writeVars, type VarWriteRequest } from "../truth/varWrite.js";
 import type { AdjudicationTravel } from "../types.js";
 import {
+  encounterDistanceToPixels,
   findContainingRegions,
   resolveCharacterMapPosition,
   type MapDefinition,
@@ -645,9 +646,8 @@ export function detectNextTravelEncounter(
   const mapById = new Map<string, MapDefinition>();
   for (const map of registry.maps) {
     mapById.set(map.id, map);
-    if (map.encounterDistance !== undefined && map.encounterDistance !== null && map.encounterDistance > 0) {
-      encounterDistanceByMap.set(map.id, map.encounterDistance);
-    }
+    const encounterPixels = encounterDistanceToPixels(map);
+    if (encounterPixels !== null) encounterDistanceByMap.set(map.id, encounterPixels);
   }
   if (encounterDistanceByMap.size === 0) return null;
 

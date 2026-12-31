@@ -20,6 +20,8 @@ import {
   createSelect,
 } from "../ui/index.js";
 import {
+  calibrateScaleFromTwoPoints,
+  computeScaleBarSpec,
   computeClientRegionLevelPreview,
   createMapsModel,
   getDescendantMapIds,
@@ -175,6 +177,15 @@ export function createMapsEditor({
   let roadVertexDrag = null; // { roadId, index, moved }
   let hoverCoord = null; // { x, y } | null
 
+  // 两点标定与比例尺标尺瞬态
+  let calibration = null; // { mapId, first: {x,y}|null, second: {x,y}|null, hover: {x,y}|null } | null
+  let calibrationGroup = null;
+  let calibrationModal = null;
+  let calibrationKeyCleanup = null;
+  let scaleBarState = null; // { bar, line, label, map, svg, width, height }
+  let scaleBarRaf = null;
+  let scaleBarResizeCleanup = null;
+
   // 外部监听清理句柄（dispose 时移除）
   let activeCleanup = null;
 
@@ -264,9 +275,11 @@ export function createMapsEditor({
     size: "sm",
     ariaLabel: "地图编辑工具",
     onChange: (next) => {
+      const wasCalibrating = calibration !== null || calibrationModal !== null;
       cancelDrawing();
       tool = next || "select";
       updateToolCursor();
+      if (wasCalibrating) renderCanvas();
       renderFeedback();
     },
   });
@@ -383,6 +396,7 @@ export function createMapsEditor({
 
   function cancelDrawing() {
     clearActiveListeners();
+    cancelCalibration();
     polyDraft = [];
     roadDraft = [];
     rectDrag = null;
@@ -394,9 +408,44 @@ export function createMapsEditor({
     locDragGroup = null;
   }
 
+  function detachCalibrationKeydown() {
+    if (typeof calibrationKeyCleanup === "function") {
+      calibrationKeyCleanup();
+      calibrationKeyCleanup = null;
+    }
+  }
+
+  function resetCalibrationState() {
+    detachCalibrationKeydown();
+    calibration = null;
+    calibrationGroup = null;
+  }
+
+  function cancelCalibration() {
+    const modal = calibrationModal;
+    calibrationModal = null;
+    resetCalibrationState();
+    if (modal && typeof modal.close === "function") modal.close();
+  }
+
+  function exitCalibration({ feedback = null, rerender = true } = {}) {
+    const modal = calibrationModal;
+    calibrationModal = null;
+    resetCalibrationState();
+    if (modal && typeof modal.close === "function") modal.close();
+    if (feedback !== null && feedback !== undefined) {
+      feedbackState = { tone: feedback.tone || "", text: feedback.text || "" };
+    }
+    if (rerender) {
+      renderCanvas();
+      renderFeedback();
+    }
+  }
+
   function renderFeedback() {
     feedbackBar.textContent = "";
     const hasMsg = Boolean(feedbackState.text);
+    const isCalibrating = calibration !== null;
     const isDrawingPoly = tool === "polygon" && polyDraft.length > 0;
     const isPolyMode = tool === "polygon" && !isDrawingPoly && model.getSelectedMap() !== null;
     const isDrawingRoad = tool === "road" && roadDraft.length > 0;
@@ -404,7 +453,7 @@ export function createMapsEditor({
     const isRectMode = tool === "rect" && model.getSelectedMap() !== null;
     const isLocMode = tool === "location" && model.getSelectedMap() !== null;
 
-    if (!hasMsg && !isDrawingPoly && !isPolyMode && !isDrawingRoad && !isRoadMode && !isRectMode && !isLocMode) {
+    if (!hasMsg && !isCalibrating && !isDrawingPoly && !isPolyMode && !isDrawingRoad && !isRoadMode && !isRectMode && !isLocMode) {
       feedbackBar.hidden = true;
       return;
     }
@@ -416,7 +465,13 @@ export function createMapsEditor({
     else if (feedbackState.tone === "warning") feedbackBar.classList.add("is-warning");
 
     const textNode = el("span", "maps-editor__feedback-text");
-    if (isDrawingPoly) {
+    if (isCalibrating) {
+      if (calibration.first !== null) {
+        textNode.textContent = `两点标定：已选择第 1 个参考点 (${formatCoord(calibration.first.x)}, ${formatCoord(calibration.first.y)})，请点击画布上第 2 个参考点（按 Esc 或点击取消退出）。`;
+      } else {
+        textNode.textContent = "两点标定：请依次点击画布上两个已知距离的参考点（按 Esc 或点击取消退出）。";
+      }
+    } else if (isDrawingPoly) {
       textNode.textContent = `正在绘制多边形：已添加 ${polyDraft.length} 个顶点（点击首点、双击画布或点击「完成多边形」闭合）。`;
     } else if (isDrawingRoad) {
       textNode.textContent = `正在绘制道路：已添加 ${roadDraft.length} 个顶点（双击画布、按 Enter 或点击「完成道路」提交，Esc 取消）。`;
@@ -432,6 +487,21 @@ export function createMapsEditor({
       textNode.textContent = "放置地点模式：点击画布任意位置即可新建地点节点。";
     }
     feedbackBar.appendChild(textNode);
+
+    if (isCalibrating) {
+      const actions = el("div", "maps-editor__feedback-actions");
+      const cancelBtn = createButton({
+        el,
+        label: "取消标定",
+        variant: "ghost",
+        size: "sm",
+        onClick: () => {
+          exitCalibration({ feedback: { tone: "info", text: "已取消两点标定。" } });
+        },
+      });
+      actions.append(cancelBtn);
+      feedbackBar.appendChild(actions);
+    }
 
     if (isDrawingPoly) {
       const actions = el("div", "maps-editor__feedback-actions");
@@ -749,7 +819,7 @@ export function createMapsEditor({
       el(
         "p",
         "maps-bindings-hint",
-        "配置跨地图共用的旅途速度表达式、群体取速方式、道路吸附阈值与旅途平和唤醒参数。",
+        "配置跨地图共用的距离与速度单位、旅途速度表达式、群体取速方式、道路吸附阈值与旅途平和唤醒参数。speedExpr 与 baseSpeed 的单位为「距离单位/分钟」；未指定距离单位时沿用各地图比例尺单位。",
       ),
     );
 
@@ -758,6 +828,16 @@ export function createMapsEditor({
       value: draft.speedExpr ?? "",
       placeholder: "可选，如 1 + stats.agility * 0.1",
       ariaLabel: "速度表达式",
+    });
+    const distanceUnitSelect = createSelect({
+      el,
+      options: [
+        { value: "", label: "自动（留空，沿用各地图比例尺单位）" },
+        { value: "m", label: "米（m）" },
+        { value: "km", label: "千米（km）" },
+      ],
+      value: draft.distanceUnit ?? "",
+      ariaLabel: "距离与速度单位",
     });
     const baseSpeedInput = createInput({
       el,
@@ -829,10 +909,11 @@ export function createMapsEditor({
     };
 
     form.append(
-      makeField("速度表达式（speedExpr，可选）", speedExprInput),
-      makeField("基础速度（baseSpeed）", baseSpeedInput),
+      makeField("距离与速度单位（distanceUnit，留空自动沿用地图比例尺单位）", distanceUnitSelect),
+      makeField("速度表达式（speedExpr，可选；结果单位为距离单位/分钟）", speedExprInput),
+      makeField("基础速度（baseSpeed，距离单位/分钟）", baseSpeedInput),
       makeField("群体速度模式（groupSpeedMode）", groupModeSelect),
-      makeField("道路吸附最大距离（roadSnapMaxDistance，可选）", snapInput),
+      makeField("道路吸附最大距离（roadSnapMaxDistance，按距离单位；留空不限制）", snapInput),
       pwEnableRow,
       pwGrid,
       statusLine,
@@ -875,6 +956,7 @@ export function createMapsEditor({
       }
       model.updateTravelConfig({
         speedExpr: speedExprInput.value.trim(),
+        distanceUnit: distanceUnitSelect.value ? distanceUnitSelect.value : null,
         baseSpeed,
         groupSpeedMode: groupModeSelect.value || "min",
         roadSnapMaxDistance,
@@ -891,6 +973,253 @@ export function createMapsEditor({
 
     globalThis.document?.body?.appendChild(modal.overlay);
     baseSpeedInput.focus?.();
+  }
+
+  // ---- 比例尺两点标定 ----
+  function renderCalibrationOverlay() {
+    if (!calibrationGroup) return;
+    calibrationGroup.textContent = "";
+    if (calibration === null) return;
+    const first = calibration.first;
+    const second = calibration.second;
+    const hover = calibration.hover;
+    const preview = second !== null ? second : hover;
+    if (first !== null && preview !== null) {
+      calibrationGroup.appendChild(
+        createSvgEl(el, "line", {
+          x1: first.x,
+          y1: first.y,
+          x2: preview.x,
+          y2: preview.y,
+          class: "map-canvas__calibration-line",
+        }),
+      );
+    }
+    if (first !== null) {
+      calibrationGroup.appendChild(
+        createSvgEl(el, "circle", {
+          cx: first.x,
+          cy: first.y,
+          r: 6,
+          class: "map-canvas__calibration-point is-first",
+        }),
+      );
+      calibrationGroup.appendChild(
+        createSvgEl(
+          el,
+          "text",
+          { x: first.x + 9, y: first.y - 9, class: "map-canvas__calibration-label" },
+          "参考点 1",
+        ),
+      );
+    }
+    if (second !== null) {
+      calibrationGroup.appendChild(
+        createSvgEl(el, "circle", {
+          cx: second.x,
+          cy: second.y,
+          r: 6,
+          class: "map-canvas__calibration-point is-second",
+        }),
+      );
+      calibrationGroup.appendChild(
+        createSvgEl(
+          el,
+          "text",
+          { x: second.x + 9, y: second.y - 9, class: "map-canvas__calibration-label" },
+          "参考点 2",
+        ),
+      );
+    } else if (hover !== null && first !== null) {
+      calibrationGroup.appendChild(
+        createSvgEl(el, "circle", {
+          cx: hover.x,
+          cy: hover.y,
+          r: 4,
+          class: "map-canvas__calibration-point is-hover",
+        }),
+      );
+    }
+  }
+
+  function openCalibrationModal(mapId, p1, p2) {
+    const map = model.getMap(mapId);
+    const pixelDistance = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const form = el("div", "maps-bindings-form maps-calibration-form");
+    form.appendChild(
+      el(
+        "p",
+        "maps-bindings-hint",
+        `已选取两个参考点，画布像素距离 ${formatCoord(pixelDistance)} px。请输入两点间的实际距离与单位，将自动反算每像素现实距离。`,
+      ),
+    );
+    const distanceInput = createInput({
+      el,
+      type: "number",
+      value: "",
+      placeholder: "例如 500",
+      ariaLabel: "两点间实际距离",
+    });
+    distanceInput.step = "any";
+    distanceInput.min = "0.000001";
+    const unitSelect = createSelect({
+      el,
+      options: [
+        { value: "m", label: "米（m）" },
+        { value: "km", label: "千米（km）" },
+      ],
+      value: map?.scale?.unit ?? "m",
+      ariaLabel: "实际距离单位",
+    });
+    const statusLine = el("div", "maps-bindings-status");
+    statusLine.hidden = true;
+    const setStatus = (tone, msg) => {
+      statusLine.textContent = msg;
+      statusLine.className = "maps-bindings-status";
+      if (tone === "error") statusLine.classList.add("is-error");
+      else if (tone === "ok") statusLine.classList.add("is-ok");
+      statusLine.hidden = !msg;
+    };
+    form.append(
+      makeField("两点间实际距离", distanceInput),
+      makeField("实际距离单位", unitSelect),
+      statusLine,
+    );
+
+    const cancelBtn = createButton({ el, label: "取消", variant: "ghost" });
+    const applyBtn = createButton({ el, label: "应用标定", variant: "primary" });
+    const modal = createModal({
+      el,
+      title: "两点标定比例尺",
+      body: form,
+      footer: [cancelBtn, applyBtn],
+      size: "md",
+      triggerEl: globalThis.document?.activeElement,
+      onClose: () => {
+        if (calibrationModal !== modal) return;
+        calibrationModal = null;
+        resetCalibrationState();
+        setFeedback("info", "已取消两点标定。");
+        renderCanvas();
+        renderFeedback();
+      },
+    });
+    calibrationModal = modal;
+    cancelBtn.onclick = () => modal.close();
+    applyBtn.onclick = () => {
+      const raw = distanceInput.value.trim();
+      const realDistance = Number(raw);
+      if (raw === "" || !Number.isFinite(realDistance) || realDistance <= 0) {
+        setStatus("error", "两点间实际距离必须为正有限数。");
+        return;
+      }
+      const unit = unitSelect.value === "km" ? "km" : "m";
+      const scale = calibrateScaleFromTwoPoints(p1, p2, realDistance, unit);
+      if (scale === null) {
+        setStatus("error", "无法根据当前两点反算比例尺，请检查两点位置或距离是否有效。");
+        return;
+      }
+      model.updateMap(mapId, { scale });
+      const uppText = Number(scale.unitsPerPixel.toFixed(6));
+      exitCalibration({
+        feedback: {
+          tone: "ok",
+          text: `已根据两点标定比例尺：1 px = ${uppText} ${scale.unit}（请记得保存地图）。`,
+        },
+        rerender: false,
+      });
+      syncDirtyUi();
+      renderAll();
+    };
+    globalThis.document?.body?.appendChild(modal.overlay);
+    distanceInput.focus?.();
+  }
+
+  function handleCalibrationClick(ev, svg, map) {
+    ev?.stopPropagation?.();
+    ev?.preventDefault?.();
+    if (calibration === null) return;
+    const raw = clientToSvgPoint(ev, svg);
+    if (!raw) return;
+    const pt = clampPointToMap(raw, map);
+    if (calibration.first === null) {
+      calibration.first = pt;
+      calibration.hover = null;
+      renderCalibrationOverlay();
+      renderFeedback();
+      return;
+    }
+    if (calibration.second !== null) return;
+    calibration.second = pt;
+    calibration.hover = null;
+    renderCalibrationOverlay();
+    renderFeedback();
+    openCalibrationModal(calibration.mapId, calibration.first, calibration.second);
+  }
+
+  function startScaleCalibration() {
+    const map = model.getSelectedMap();
+    if (!map) return;
+    cancelDrawing();
+    tool = "select";
+    toolSeg.setValue?.("select", { silent: true });
+    feedbackState = { tone: "", text: "" };
+    calibration = { mapId: map.id, first: null, second: null, hover: null };
+    const win = typeof globalThis === "object" ? globalThis.window : undefined;
+    const onKeyDown = (ev) => {
+      if (ev?.key !== "Escape") return;
+      ev.preventDefault?.();
+      exitCalibration({ feedback: { tone: "info", text: "已退出两点标定。" } });
+    };
+    win?.addEventListener?.("keydown", onKeyDown);
+    calibrationKeyCleanup = () => win?.removeEventListener?.("keydown", onKeyDown);
+    renderCanvas();
+    renderFeedback();
+  }
+
+  function updateEditorScaleBar() {
+    const state = scaleBarState;
+    if (!state) return;
+    if (!state.map?.scale) {
+      state.bar.hidden = true;
+      return;
+    }
+    let zoom = 1;
+    try {
+      const rect = typeof state.svg?.getBoundingClientRect === "function" ? state.svg.getBoundingClientRect() : null;
+      if (rect && state.width > 0 && state.height > 0) {
+        const scales = [];
+        if (rect.width > 0) scales.push(rect.width / state.width);
+        if (rect.height > 0) scales.push(rect.height / state.height);
+        if (scales.length > 0) zoom = Math.min(...scales);
+      }
+    } catch {
+      zoom = 1;
+    }
+    const spec = computeScaleBarSpec(state.map.scale, { viewZoom: zoom });
+    if (!spec) {
+      state.bar.hidden = true;
+      return;
+    }
+    state.bar.hidden = false;
+    state.label.textContent = spec.label;
+    state.line.setAttribute("style", `width:${Math.round(spec.barPx * 100) / 100}px`);
+  }
+
+  function scheduleEditorScaleBarUpdate() {
+    if (typeof globalThis.requestAnimationFrame !== "function") return;
+    if (scaleBarRaf !== null) globalThis.cancelAnimationFrame?.(scaleBarRaf);
+    scaleBarRaf = globalThis.requestAnimationFrame(() => {
+      scaleBarRaf = null;
+      if (!disposed) updateEditorScaleBar();
+    });
+  }
+
+  {
+    const win = typeof globalThis === "object" ? globalThis.window : undefined;
+    const onResize = () => updateEditorScaleBar();
+    win?.addEventListener?.("resize", onResize);
+    scaleBarResizeCleanup = () => win?.removeEventListener?.("resize", onResize);
   }
 
   // ---- 中间 SVG 画布 ----
@@ -957,6 +1286,8 @@ export function createMapsEditor({
     rectPreviewEl = null;
     polyPreviewGroup = null;
     roadPreviewGroup = null;
+    calibrationGroup = null;
+    scaleBarState = null;
 
     const map = model.getSelectedMap();
     if (!map) {
@@ -992,7 +1323,7 @@ export function createMapsEditor({
       viewBox: `0 0 ${width} ${height}`,
       preserveAspectRatio: "xMidYMid meet",
       class: "map-canvas__svg",
-      "data-tool": tool,
+      "data-tool": calibration !== null ? "calibrate" : tool,
       role: "img",
       "aria-label": `坐标地图画布：${map.name || map.id}`,
     });
@@ -1338,6 +1669,10 @@ export function createMapsEditor({
       if (!pt) return;
       hoverCoord = clampPointToMap(pt, map);
       coordsReadout.textContent = `坐标：(${formatCoord(hoverCoord.x)}, ${formatCoord(hoverCoord.y)})`;
+      if (calibration !== null && calibration.first !== null && calibration.second === null) {
+        calibration.hover = hoverCoord;
+        renderCalibrationOverlay();
+      }
     });
     svg.addEventListener?.("pointerleave", () => {
       if (!locDrag && !rectDrag && !roadVertexDrag) {
@@ -1406,6 +1741,10 @@ export function createMapsEditor({
 
     // 画布点击：选择清空 / 多边形加点与闭合 / 放置地点
     svg.addEventListener?.("click", (ev) => {
+      if (calibration !== null) {
+        handleCalibrationClick(ev, svg, map);
+        return;
+      }
       const ptRaw = clientToSvgPoint(ev, svg);
       if (tool === "select") {
         model.selectEntity(null);
@@ -1463,8 +1802,34 @@ export function createMapsEditor({
       }
     });
 
+    if (calibration !== null) {
+      calibrationGroup = createSvgEl(el, "g", {
+        class: "map-canvas__calibration",
+        "pointer-events": "none",
+      });
+      svg.appendChild(calibrationGroup);
+      renderCalibrationOverlay();
+      const capture = createSvgEl(el, "rect", {
+        x: 0,
+        y: 0,
+        width,
+        height,
+        class: "map-canvas__calibration-capture",
+      });
+      capture.addEventListener?.("click", (ev) => handleCalibrationClick(ev, svg, map));
+      svg.appendChild(capture);
+    }
+
     svgWrap.appendChild(svg);
-    canvasPane.append(svgWrap, coordsReadout);
+    const scaleBarEl = el("div", "map-scale-bar");
+    const scaleBarLine = el("div", "map-scale-bar__line");
+    const scaleBarLabel = el("span", "map-scale-bar__label");
+    scaleBarEl.append(scaleBarLine, scaleBarLabel);
+    scaleBarEl.hidden = true;
+    scaleBarState = { bar: scaleBarEl, line: scaleBarLine, label: scaleBarLabel, map, svg, width, height };
+    canvasPane.append(svgWrap, coordsReadout, scaleBarEl);
+    updateEditorScaleBar();
+    scheduleEditorScaleBarUpdate();
     if (hoverCoord) {
       coordsReadout.textContent = `坐标：(${formatCoord(hoverCoord.x)}, ${formatCoord(hoverCoord.y)})`;
     } else {
@@ -2366,6 +2731,29 @@ export function createMapsEditor({
         syncDirtyUi();
       };
 
+      const scaleValue =
+        map.scale !== null && map.scale !== undefined && Number.isFinite(map.scale.unitsPerPixel)
+          ? map.scale.unitsPerPixel
+          : null;
+      const scaleInput = createInput({
+        el,
+        type: "number",
+        value: scaleValue !== null ? String(scaleValue) : "",
+        placeholder: "留空表示不启用比例尺",
+        ariaLabel: "每像素现实距离",
+      });
+      scaleInput.step = "any";
+      scaleInput.min = "0";
+      const scaleUnitSelect = createSelect({
+        el,
+        options: [
+          { value: "m", label: "米（m）" },
+          { value: "km", label: "千米（km）" },
+        ],
+        value: map.scale?.unit === "km" ? "km" : "m",
+        ariaLabel: "比例尺单位",
+      });
+
       const encounterInput = createInput({
         el,
         type: "number",
@@ -2377,6 +2765,74 @@ export function createMapsEditor({
       });
       encounterInput.step = "any";
       encounterInput.min = "0.01";
+
+      const encounterLabelEl = el(
+        "span",
+        "char-field__label",
+        map.scale?.unit === "m" || map.scale?.unit === "km"
+          ? `遭遇判定距离（${map.scale.unit}）`
+          : "遭遇判定距离（encounterDistance）",
+      );
+      const encounterField = el("label", "char-field");
+      encounterField.append(encounterLabelEl, encounterInput);
+
+      const syncScaleDependents = () => {
+        const current = model.getMap(map.id);
+        const unit =
+          current?.scale && (current.scale.unit === "m" || current.scale.unit === "km")
+            ? current.scale.unit
+            : null;
+        encounterLabelEl.textContent = unit
+          ? `遭遇判定距离（${unit}）`
+          : "遭遇判定距离（encounterDistance）";
+        syncDirtyUi();
+        renderCanvas();
+      };
+
+      scaleInput.oninput = () => {
+        const raw = scaleInput.value.trim();
+        if (raw === "") {
+          model.updateMap(map.id, { scale: null });
+        } else {
+          model.updateMap(map.id, {
+            scale: {
+              unitsPerPixel: Number(raw),
+              unit: scaleUnitSelect.value === "km" ? "km" : "m",
+            },
+          });
+        }
+        syncScaleDependents();
+      };
+      scaleUnitSelect.onchange = () => {
+        const unit = scaleUnitSelect.value === "km" ? "km" : "m";
+        const raw = scaleInput.value.trim();
+        const current = model.getMap(map.id);
+        if (raw !== "") {
+          model.updateMap(map.id, { scale: { unitsPerPixel: Number(raw), unit } });
+          syncScaleDependents();
+        } else if (current?.scale) {
+          model.updateMap(map.id, {
+            scale: { unitsPerPixel: current.scale.unitsPerPixel, unit },
+          });
+          syncScaleDependents();
+        }
+      };
+
+      const calibrateBtn = createButton({
+        el,
+        label: "两点标定",
+        variant: "secondary",
+        size: "sm",
+        onClick: () => startScaleCalibration(),
+      });
+      const scaleActions = el("div", "maps-scale-actions");
+      scaleActions.append(calibrateBtn);
+      const scaleRow = el("div", "maps-inline-grid");
+      scaleRow.append(
+        makeField("每像素现实距离（unitsPerPixel）", scaleInput),
+        makeField("比例尺单位", scaleUnitSelect),
+      );
+
       encounterInput.oninput = () => {
         const raw = encounterInput.value.trim();
         model.updateMap(map.id, { encounterDistance: raw === "" ? null : Number(raw) });
@@ -2437,7 +2893,14 @@ export function createMapsEditor({
         makeField("地图名称", nameInput),
         whRow,
         modeRow,
-        makeField("遭遇判定距离（encounterDistance）", encounterInput),
+        scaleRow,
+        el(
+          "div",
+          "maps-muted-hint",
+          "比例尺留空表示不启用（沿用无量纲像素）；启用后按每像素现实距离换算移速与耗时，遭遇判定距离按所选单位解释。",
+        ),
+        scaleActions,
+        encounterField,
         parentRow,
       );
 
@@ -2701,6 +3164,10 @@ export function createMapsEditor({
     },
     dispose() {
       disposed = true;
+      if (scaleBarRaf !== null) globalThis.cancelAnimationFrame?.(scaleBarRaf);
+      scaleBarRaf = null;
+      scaleBarResizeCleanup?.();
+      scaleBarResizeCleanup = null;
       cancelDrawing();
     },
   };

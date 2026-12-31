@@ -64,6 +64,17 @@ export const MapSpeedFactorRuleSchema = z
   .strict();
 export type MapSpeedFactorRule = z.infer<typeof MapSpeedFactorRuleSchema>;
 
+export const MapDistanceUnitSchema = z.enum(["m", "km"]);
+export type MapDistanceUnit = z.infer<typeof MapDistanceUnitSchema>;
+
+export const MapScaleSchema = z
+  .object({
+    unitsPerPixel: z.number().positive().finite(),
+    unit: MapDistanceUnitSchema,
+  })
+  .strict();
+export type MapScale = z.infer<typeof MapScaleSchema>;
+
 export const MapRegionSchema = z
   .object({
     id: z.string().min(1),
@@ -173,6 +184,8 @@ export const MapDefinitionSchema = z
     roads: z.array(MapRoadSchema).default([]),
     /** 同图相遇判定距离（可选，正有限数） */
     encounterDistance: z.number().positive().finite().nullable().optional(),
+    /** 可选现实比例尺（每画布像素对应的现实距离与单位） */
+    scale: MapScaleSchema.optional(),
     regions: z.array(MapRegionSchema).default([]),
     locations: z.array(MapLocationSchema).default([]),
   })
@@ -191,6 +204,8 @@ export type MapPeacefulWakeConfig = z.infer<typeof MapPeacefulWakeConfigSchema>;
 export const MapTravelConfigSchema = z
   .object({
     speedExpr: z.string().min(1).optional(),
+    /** baseSpeed / speedExpr（每分钟）与 roadSnapMaxDistance 使用的距离单位；缺省沿用各地图比例尺单位 */
+    distanceUnit: MapDistanceUnitSchema.optional(),
     baseSpeed: z.number().positive().finite().default(1),
     groupSpeedMode: z.enum(["min", "avg", "max"]).default("min"),
     roadSnapMaxDistance: z.number().nonnegative().finite().nullable().optional(),
@@ -592,6 +607,106 @@ export function resolveLocationEffectiveLevel(
 /** 欧氏距离。 */
 export function distanceBetween(a: MapPoint, b: MapPoint): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+// ---------------------------------------------------------------------------
+// 地图比例尺与距离换算（纯逻辑，零 IO）
+// ---------------------------------------------------------------------------
+
+/** 将距离单位换算为米。 */
+export function distanceUnitToMeters(unit: MapDistanceUnit): number {
+  return unit === "km" ? 1000 : 1;
+}
+
+export interface ResolvedMapTravelScale {
+  hasScale: boolean;
+  travelUnit: MapDistanceUnit | null;
+  mapUnit: MapDistanceUnit | null;
+  unitsPerPixelInTravelUnit: number;
+  metersPerPixel: number | null;
+}
+
+/**
+ * 解析地图比例尺与旅途速度单位的换算关系。
+ * 无比例尺时保持无量纲像素语义：换算系数为 1、单位为 null。
+ */
+export function resolveMapTravelScale(
+  map: Pick<MapDefinition, "scale">,
+  config?: Pick<MapTravelConfig, "distanceUnit">,
+): ResolvedMapTravelScale {
+  const scale = map.scale ?? null;
+  if (scale === null) {
+    return {
+      hasScale: false,
+      travelUnit: null,
+      mapUnit: null,
+      unitsPerPixelInTravelUnit: 1,
+      metersPerPixel: null,
+    };
+  }
+  const travelUnit = config?.distanceUnit ?? scale.unit;
+  const mapUnit = scale.unit;
+  const metersPerPixel = scale.unitsPerPixel * distanceUnitToMeters(mapUnit);
+  const unitsPerPixelInTravelUnit = metersPerPixel / distanceUnitToMeters(travelUnit);
+  return {
+    hasScale: true,
+    travelUnit,
+    mapUnit,
+    unitsPerPixelInTravelUnit,
+    metersPerPixel,
+  };
+}
+
+/**
+ * 将地图的相遇判定距离换算为画布像素半径。
+ * 无比例尺时保持旧的无量纲像素值；无有效距离配置返回 null。
+ */
+export function encounterDistanceToPixels(
+  map: Pick<MapDefinition, "scale" | "encounterDistance">,
+): number | null {
+  const distance = map.encounterDistance;
+  if (typeof distance !== "number" || !Number.isFinite(distance) || distance <= 0) {
+    return null;
+  }
+  const scale = map.scale ?? null;
+  if (scale === null) return distance;
+  return distance / scale.unitsPerPixel;
+}
+
+function formatPlainDistance(distance: number): string {
+  if (!Number.isFinite(distance)) return "—";
+  return Number.isInteger(distance) ? String(distance) : distance.toFixed(1);
+}
+
+function formatMetersDistance(meters: number): string {
+  if (!Number.isFinite(meters)) return "—";
+  if (meters >= 1000) {
+    const km = Math.round((meters / 1000) * 100) / 100;
+    return `${km} km`;
+  }
+  const rounded = Math.round(meters * 10) / 10;
+  return `${rounded} m`;
+}
+
+/**
+ * 格式化画布像素距离：有比例尺时按现实米数输出人性化单位，无比例尺时保持旧的无量纲数字。
+ */
+export function formatScaledDistance(
+  pixelDistance: number,
+  map?: Pick<MapDefinition, "scale"> | null,
+): string {
+  const scale = map?.scale ?? null;
+  if (scale === null) return formatPlainDistance(pixelDistance);
+  const metersPerPixel = scale.unitsPerPixel * distanceUnitToMeters(scale.unit);
+  return formatMetersDistance(pixelDistance * metersPerPixel);
+}
+
+/**
+ * 将给定单位下的距离格式化为人性化字符串（≥1000 m 显示为 km）；unit 为 null 时输出纯数字。
+ */
+export function formatDistanceInUnit(distance: number, unit: MapDistanceUnit | null): string {
+  if (unit === null) return formatPlainDistance(distance);
+  return formatMetersDistance(distance * distanceUnitToMeters(unit));
 }
 
 // ---------------------------------------------------------------------------

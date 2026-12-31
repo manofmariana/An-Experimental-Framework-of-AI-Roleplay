@@ -6,8 +6,12 @@ import { createMapViewerView, sortRegionsByDepth } from "../web/views/map-viewer
 import {
   DEFAULT_MAP_BINDINGS,
   DEFAULT_TRAVEL_CONFIG,
+  calibrateScaleFromTwoPoints,
+  computeScaleBarSpec,
   computeClientRegionLevelPreview,
   createMapsModel,
+  formatMapDistanceValue,
+  formatMapSpeedValue,
   getDescendantMapIds,
   getDescendantRegionIds,
   isSafeMapAssetFilename,
@@ -663,6 +667,158 @@ describe("createMapsModel 状态、CRUD 与联动", () => {
   });
 });
 
+describe("比例尺与距离单位纯逻辑辅助", () => {
+  it("formatMapDistanceValue 与 formatMapSpeedValue 按单位人性化格式化且无单位保持纯数字", () => {
+    assert.equal(formatMapDistanceValue(1420, "m"), "1.42 km");
+    assert.equal(formatMapDistanceValue(320, "m"), "320 m");
+    assert.equal(formatMapDistanceValue(25.5, "m"), "25.5 m");
+    assert.equal(formatMapDistanceValue(0.32, "km"), "320 m");
+    assert.equal(formatMapDistanceValue(1.42, "km"), "1.42 km");
+    assert.equal(formatMapDistanceValue(75, null), "75");
+    assert.equal(formatMapDistanceValue(123.4, undefined), "123.4");
+
+    assert.equal(formatMapSpeedValue(75, "m"), "75 m/min");
+    assert.equal(formatMapSpeedValue(1500, "m"), "1.5 km/min");
+    assert.equal(formatMapSpeedValue(1.5, "km"), "1.5 km/min");
+    assert.equal(formatMapSpeedValue(5, null), "5");
+    assert.equal(formatMapSpeedValue(12.5, undefined), "12.5");
+  });
+
+  it("calibrateScaleFromTwoPoints 由两点像素距离与现实距离反算比例尺，非法输入返回 null", () => {
+    assert.deepEqual(calibrateScaleFromTwoPoints({ x: 0, y: 0 }, { x: 3, y: 4 }, 1000, "m"), {
+      unitsPerPixel: 200,
+      unit: "m",
+    });
+    const kmScale = calibrateScaleFromTwoPoints({ x: 10, y: 10 }, { x: 10, y: 110 }, 2, "km");
+    assert.ok(kmScale !== null);
+    assert.equal(kmScale!.unit, "km");
+    assert.ok(Math.abs(kmScale!.unitsPerPixel - 0.02) < 1e-12);
+
+    assert.equal(calibrateScaleFromTwoPoints({ x: 5, y: 5 }, { x: 5, y: 5 }, 100, "m"), null);
+    assert.equal(calibrateScaleFromTwoPoints({ x: 0, y: 0 }, { x: 10, y: 0 }, 0, "m"), null);
+    assert.equal(calibrateScaleFromTwoPoints({ x: 0, y: 0 }, { x: 10, y: 0 }, -5, "m"), null);
+    assert.equal(calibrateScaleFromTwoPoints({ x: 0, y: 0 }, { x: 10, y: 0 }, Number.NaN, "m"), null);
+    assert.equal(calibrateScaleFromTwoPoints({ x: 0, y: 0 }, { x: 10, y: 0 }, Number.POSITIVE_INFINITY, "m"), null);
+    assert.equal(calibrateScaleFromTwoPoints({ x: 0, y: 0 }, { x: 10, y: 0 }, 100, "cm" as "m"), null);
+    assert.equal(calibrateScaleFromTwoPoints({ x: Number.NaN, y: 0 }, { x: 10, y: 0 }, 100, "m"), null);
+  });
+
+  it("computeScaleBarSpec 在目标屏幕像素范围内挑选 1/2/5 × 10^n 整刻度", () => {
+    assert.equal(computeScaleBarSpec(null), null);
+    assert.equal(computeScaleBarSpec({ unitsPerPixel: 0, unit: "m" }), null);
+    assert.equal(computeScaleBarSpec({ unitsPerPixel: -1, unit: "m" }), null);
+    assert.equal(computeScaleBarSpec({ unitsPerPixel: 1, unit: "cm" as "m" }), null);
+
+    const city = computeScaleBarSpec({ unitsPerPixel: 2.5, unit: "m" });
+    assert.ok(city !== null);
+    assert.equal(city!.meters, 200);
+    assert.equal(city!.label, "200 m");
+    assert.equal(city!.barPx, 80);
+    assert.ok(city!.barPx >= 70 && city!.barPx <= 150);
+
+    const academy = computeScaleBarSpec({ unitsPerPixel: 0.6, unit: "m" });
+    assert.ok(academy !== null);
+    assert.equal(academy!.meters, 50);
+    assert.equal(academy!.label, "50 m");
+    assert.ok(Math.abs(academy!.barPx - 50 / 0.6) < 1e-9);
+    assert.ok(academy!.barPx >= 70 && academy!.barPx <= 150);
+
+    const kmSmall = computeScaleBarSpec({ unitsPerPixel: 0.001, unit: "km" });
+    assert.ok(kmSmall !== null);
+    assert.equal(kmSmall!.meters, 100);
+    assert.equal(kmSmall!.label, "100 m");
+    assert.equal(kmSmall!.barPx, 100);
+
+    const kmLarge = computeScaleBarSpec({ unitsPerPixel: 0.01, unit: "km" });
+    assert.ok(kmLarge !== null);
+    assert.equal(kmLarge!.meters, 1000);
+    assert.equal(kmLarge!.label, "1 km");
+    assert.equal(kmLarge!.barPx, 100);
+
+    const huge = computeScaleBarSpec({ unitsPerPixel: 1000, unit: "m" });
+    assert.ok(huge !== null);
+    assert.equal(huge!.meters, 100000);
+    assert.equal(huge!.label, "100 km");
+    assert.equal(huge!.barPx, 100);
+
+    // 视图缩放：屏幕像素/地图像素 = 2 时，对应现实刻度减半、屏幕宽度仍落于目标范围
+    const zoomed = computeScaleBarSpec({ unitsPerPixel: 2.5, unit: "m" }, { viewZoom: 2 });
+    assert.ok(zoomed !== null);
+    assert.equal(zoomed!.meters, 100);
+    assert.equal(zoomed!.label, "100 m");
+    assert.equal(zoomed!.barPx, 80);
+
+    // 自定义像素范围
+    const custom = computeScaleBarSpec({ unitsPerPixel: 1, unit: "m" }, { minPx: 40, maxPx: 80 });
+    assert.ok(custom !== null);
+    assert.equal(custom!.meters, 50);
+    assert.equal(custom!.label, "50 m");
+    assert.equal(custom!.barPx, 50);
+  });
+});
+
+describe("maps-model 比例尺与 distanceUnit 往返序列化", () => {
+  it("保留并归一化 map.scale 与 travel.distanceUnit，updateMap(null) 清除比例尺，并拦截非法配置", () => {
+    const model = createMapsModel();
+    model.updateTravelConfig({ distanceUnit: "m", baseSpeed: 75 });
+    const city = model.addMap({
+      id: "anduria_city",
+      name: "安都瑞尔王都",
+      encounterDistance: 80,
+    });
+    model.updateMap(city.id, { scale: { unitsPerPixel: 2.5, unit: "m" } });
+    const academy = model.addMap({
+      id: "royal_academy",
+      name: "皇家学府",
+      scale: { unitsPerPixel: 0.6, unit: "km" },
+    });
+    assert.deepEqual(model.getMap(city.id)!.scale, { unitsPerPixel: 2.5, unit: "m" });
+    assert.deepEqual(model.getMap(academy.id)!.scale, { unitsPerPixel: 0.6, unit: "km" });
+    assert.equal(model.getTravelConfig().distanceUnit, "m");
+    assert.equal(model.validate().ok, true, model.validate().errors.join("; "));
+
+    const payload = model.serialize();
+    assert.equal(payload.travel?.distanceUnit, "m");
+    assert.deepEqual(payload.maps[0]!.scale, { unitsPerPixel: 2.5, unit: "m" });
+    assert.deepEqual(payload.maps[1]!.scale, { unitsPerPixel: 0.6, unit: "km" });
+    const parsed = parseMapsRegistry(payload);
+    assert.equal(parsed.travel?.distanceUnit, "m");
+    assert.deepEqual(parsed.maps[0]!.scale, { unitsPerPixel: 2.5, unit: "m" });
+    assert.deepEqual(parsed.maps[1]!.scale, { unitsPerPixel: 0.6, unit: "km" });
+
+    // load 往返保持
+    const restored = createMapsModel(payload);
+    assert.equal(restored.getTravelConfig().distanceUnit, "m");
+    assert.deepEqual(restored.getMap("royal_academy")!.scale, { unitsPerPixel: 0.6, unit: "km" });
+    assert.equal(restored.isDirty(), false);
+
+    // 清除比例尺与单位后序列化不再输出可选字段
+    model.updateMap(city.id, { scale: null });
+    assert.equal(model.getMap(city.id)!.scale, null);
+    model.updateTravelConfig({ distanceUnit: null });
+    assert.equal(model.getTravelConfig().distanceUnit, null);
+    const cleared = model.serialize();
+    assert.equal(cleared.travel?.distanceUnit, undefined);
+    assert.equal(cleared.maps[0]!.scale, undefined);
+    assert.doesNotThrow(() => parseMapsRegistry(cleared));
+
+    // 非法比例尺与单位由 validate 拦截
+    model.updateMap(city.id, { scale: { unitsPerPixel: 0, unit: "m" } });
+    const badZero = model.validate();
+    assert.equal(badZero.ok, false);
+    assert.ok(badZero.errors.some((e) => e.includes("unitsPerPixel")), badZero.errors.join("; "));
+    model.updateMap(city.id, { scale: { unitsPerPixel: 1, unit: "cm" as "m" } });
+    const badUnit = model.validate();
+    assert.equal(badUnit.ok, false);
+    assert.ok(badUnit.errors.some((e) => e.includes("unit")), badUnit.errors.join("; "));
+    model.updateMap(city.id, { scale: { unitsPerPixel: 1, unit: "m" } });
+    model.updateTravelConfig({ distanceUnit: "yards" as "m" });
+    const badTravelUnit = model.validate();
+    assert.equal(badTravelUnit.ok, false);
+    assert.ok(badTravelUnit.errors.some((e) => e.includes("distanceUnit")), badTravelUnit.errors.join("; "));
+  });
+});
+
 describe("map-viewer 极简 DOM 桩测试", () => {
   it("sortRegionsByDepth 按 depth 升序排列", () => {
     const sorted = sortRegionsByDepth([
@@ -948,5 +1104,85 @@ describe("map-viewer 极简 DOM 桩测试", () => {
     assert.equal(view.getState().selectedMapId, "world");
 
     view.dispose();
+  });
+
+  it("渲染动态比例尺标尺（随地图 scale 显示/隐藏）并按 distanceUnit 格式化路线预览", async () => {
+    const scaledView = createMapViewerView({
+      el: makeStubNode,
+      initialMode: "realistic",
+      fetchMap: async (mode: string) => ({
+        enabled: true,
+        mode,
+        clock: 0,
+        travelConfig: { distanceUnit: "m", baseSpeed: 75, groupSpeedMode: "min" },
+        bindings: DEFAULT_MAP_BINDINGS,
+        maps: [
+          {
+            id: "city",
+            name: "王都",
+            width: 1000,
+            height: 800,
+            background: null,
+            backgroundUrl: null,
+            routingMode: "straight",
+            encounterDistance: 80,
+            scale: { unitsPerPixel: 2.5, unit: "m" },
+            travelDistanceUnit: "m",
+            regions: [],
+            roads: [],
+            locations: [{ id: "loc_gate", name: "城门", x: 500, y: 400, regionId: null, effectiveLevel: null, regionChain: [], passable: true, requiredAbilities: [], speedFactor: 1, childMapId: null }],
+            characters: [],
+          },
+          {
+            id: "plain",
+            name: "无比例尺图",
+            width: 1000,
+            height: 800,
+            background: null,
+            backgroundUrl: null,
+            routingMode: "straight",
+            encounterDistance: null,
+            scale: null,
+            travelDistanceUnit: null,
+            regions: [],
+            roads: [],
+            locations: [],
+            characters: [],
+          },
+        ],
+      }),
+      previewRoute: async () => ({
+        ok: true,
+        mapId: "city",
+        totalDistance: 1420,
+        distanceUnit: "m",
+        rawPixelDistance: 568,
+        speed: 75,
+        travelMinutes: 19,
+        segments: [{ from: { x: 100, y: 100 }, to: { x: 668, y: 100 }, roadId: null }],
+        usedRoadIds: [],
+      }),
+    });
+
+    await scaledView.load("realistic");
+    let barNodes = collectNodes(scaledView.root, (n) => n.classList.contains("map-scale-bar"));
+    assert.equal(barNodes.length, 1);
+    assert.equal(barNodes[0]!.hidden, false);
+    assert.match(collectText(barNodes[0]!), /200 m/);
+    const barLine = collectNodes(barNodes[0]!, (n) => n.classList.contains("map-scale-bar__line"))[0]!;
+    assert.equal(barLine.getAttribute("style"), "width:80px");
+
+    await scaledView.previewTo({ targetLocationId: "loc_gate" });
+    assert.match(
+      collectText(scaledView.root),
+      /路线预览：距离 1\.42 km · 速度 75 m\/min · 预计耗时 19 分钟/,
+    );
+
+    // 切到无比例尺地图后标尺隐藏
+    scaledView.selectMap("plain");
+    barNodes = collectNodes(scaledView.root, (n) => n.classList.contains("map-scale-bar"));
+    assert.equal(barNodes.length, 1);
+    assert.equal(barNodes[0]!.hidden, true);
+    scaledView.dispose();
   });
 });

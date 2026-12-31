@@ -351,12 +351,16 @@ describe("存档 v46、map_context 注入迷雾隔离与 GET /api/session/map", 
       ok: boolean;
       mapId: string;
       totalDistance: number;
+      distanceUnit: string | null;
+      rawPixelDistance: number;
       travelMinutes: number;
       segments: unknown[];
     };
     assert.equal(previewData.ok, true);
     assert.equal(previewData.mapId, "harbor");
     assert.equal(previewData.totalDistance, 100);
+    assert.equal(previewData.distanceUnit, null);
+    assert.equal(previewData.rawPixelDistance, 100);
     assert.ok(previewData.travelMinutes > 0);
     assert.ok(previewData.segments.length >= 1);
   });

@@ -6,8 +6,13 @@ import { describe, it } from "node:test";
 import type { AbilitiesRegistry } from "../src/vars/abilities.js";
 import {
   childMapOfLocation,
+  distanceUnitToMeters,
+  encounterDistanceToPixels,
+  formatDistanceInUnit,
+  formatScaledDistance,
   mapHierarchyChain,
   parseMapsRegistry,
+  resolveMapTravelScale,
   type MapDefinition,
   type MapPoint,
 } from "../src/vars/maps.js";
@@ -1060,5 +1065,315 @@ describe("精确接近相遇检测 findEarliestEncounter", () => {
     assert.ok(sameRoom !== null);
     assert.equal(sameRoom.exactTime, 5);
     assert.equal(sameRoom.time, 5);
+  });
+});
+
+describe("地图比例尺与现实距离单位换算", () => {
+  it("纯换算辅助：单位换算、比例解析、相遇半径与格式化", () => {
+    assert.equal(distanceUnitToMeters("m"), 1);
+    assert.equal(distanceUnitToMeters("km"), 1000);
+
+    assert.deepEqual(resolveMapTravelScale({}), {
+      hasScale: false,
+      travelUnit: null,
+      mapUnit: null,
+      unitsPerPixelInTravelUnit: 1,
+      metersPerPixel: null,
+    });
+    assert.deepEqual(resolveMapTravelScale({ scale: { unitsPerPixel: 0.5, unit: "km" } }), {
+      hasScale: true,
+      travelUnit: "km",
+      mapUnit: "km",
+      unitsPerPixelInTravelUnit: 0.5,
+      metersPerPixel: 500,
+    });
+    assert.deepEqual(resolveMapTravelScale({ scale: { unitsPerPixel: 2.5, unit: "m" } }, { distanceUnit: "km" }), {
+      hasScale: true,
+      travelUnit: "km",
+      mapUnit: "m",
+      unitsPerPixelInTravelUnit: 0.0025,
+      metersPerPixel: 2.5,
+    });
+
+    assert.equal(encounterDistanceToPixels({ encounterDistance: 20 }), 20);
+    assert.equal(encounterDistanceToPixels({ encounterDistance: 20, scale: { unitsPerPixel: 2.5, unit: "m" } }), 8);
+    assert.equal(encounterDistanceToPixels({ encounterDistance: 50, scale: { unitsPerPixel: 2.5, unit: "m" } }), 20);
+    assert.equal(encounterDistanceToPixels({ encounterDistance: null }), null);
+    assert.equal(encounterDistanceToPixels({ encounterDistance: 0, scale: { unitsPerPixel: 2.5, unit: "m" } }), null);
+    assert.equal(encounterDistanceToPixels({ encounterDistance: -3 }), null);
+
+    assert.equal(formatScaledDistance(123.4), "123.4");
+    assert.equal(formatScaledDistance(120), "120");
+    assert.equal(formatScaledDistance(128, { scale: { unitsPerPixel: 2.5, unit: "m" } }), "320 m");
+    assert.equal(formatScaledDistance(10.2, { scale: { unitsPerPixel: 2.5, unit: "m" } }), "25.5 m");
+    assert.equal(formatScaledDistance(568, { scale: { unitsPerPixel: 2.5, unit: "m" } }), "1.42 km");
+    assert.equal(formatScaledDistance(2, { scale: { unitsPerPixel: 0.6, unit: "km" } }), "1.2 km");
+    assert.equal(formatScaledDistance(0.5, { scale: { unitsPerPixel: 0.6, unit: "km" } }), "300 m");
+
+    assert.equal(formatDistanceInUnit(1420, "m"), "1.42 km");
+    assert.equal(formatDistanceInUnit(320, "m"), "320 m");
+    assert.equal(formatDistanceInUnit(123.4, null), "123.4");
+    assert.equal(formatDistanceInUnit(0.32, "km"), "320 m");
+    assert.equal(formatDistanceInUnit(1.42, "km"), "1.42 km");
+  });
+
+  it("跨图共享速度一致换算：anduria_city 2.5 m/px 与 royal_academy 0.6 m/px 同为 100px 分别 250m/4分钟 与 60m/1分钟", () => {
+    const city = makeMap({
+      id: "anduria_city",
+      name: "安都瑞尔王都",
+      scale: { unitsPerPixel: 2.5, unit: "m" },
+    });
+    const academy = makeMap({
+      id: "royal_academy",
+      name: "皇家学府",
+      scale: { unitsPerPixel: 0.6, unit: "m" },
+    });
+    const config = { baseSpeed: 75, groupSpeedMode: "min" as const, distanceUnit: "m" as const };
+
+    const cityPlan = planMapTravel({
+      map: city,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config,
+    });
+    assert.equal(cityPlan.ok, true);
+    if (!cityPlan.ok) return;
+    assert.equal(cityPlan.distanceUnit, "m");
+    assert.equal(cityPlan.rawPixelDistance, 100);
+    assert.equal(cityPlan.totalDistance, 250);
+    assert.equal(cityPlan.speed, 75);
+    // 250 / 75 = 3.33 → 4 分钟
+    assert.equal(cityPlan.travelMinutes, 4);
+    assert.equal(cityPlan.segments[0]!.length, 250);
+    assert.equal(cityPlan.segments[0]!.startMinute, 0);
+    assert.equal(cityPlan.segments[0]!.endMinute, 4);
+
+    const academyPlan = planMapTravel({
+      map: academy,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config,
+    });
+    assert.equal(academyPlan.ok, true);
+    if (!academyPlan.ok) return;
+    assert.equal(academyPlan.distanceUnit, "m");
+    assert.equal(academyPlan.rawPixelDistance, 100);
+    assert.equal(academyPlan.totalDistance, 60);
+    assert.equal(academyPlan.speed, 75);
+    // 60 / 75 = 0.8 → 1 分钟
+    assert.equal(academyPlan.travelMinutes, 1);
+    assert.equal(academyPlan.segments[0]!.length, 60);
+    assert.equal(academyPlan.segments[0]!.endMinute, 1);
+  });
+
+  it("km 地图与 m 速度混用、m 地图与 km 速度混用均自动换算", () => {
+    const kmMap = makeMap({
+      id: "km_map",
+      name: "公里图",
+      scale: { unitsPerPixel: 0.5, unit: "km" },
+    });
+    const kmPlan = planMapTravel({
+      map: kmMap,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 75, groupSpeedMode: "min", distanceUnit: "m" },
+    });
+    assert.equal(kmPlan.ok, true);
+    if (!kmPlan.ok) return;
+    assert.equal(kmPlan.distanceUnit, "m");
+    assert.equal(kmPlan.rawPixelDistance, 100);
+    // 100 px × 0.5 km/px = 50 km = 50000 m
+    assert.equal(kmPlan.totalDistance, 50000);
+    assert.equal(kmPlan.segments[0]!.length, 50000);
+    assert.equal(kmPlan.speed, 75);
+    assert.equal(kmPlan.travelMinutes, 667);
+
+    const mMap = makeMap({
+      id: "m_map",
+      name: "米图",
+      scale: { unitsPerPixel: 2.5, unit: "m" },
+    });
+    const mPlan = planMapTravel({
+      map: mMap,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 0.075, groupSpeedMode: "min", distanceUnit: "km" },
+    });
+    assert.equal(mPlan.ok, true);
+    if (!mPlan.ok) return;
+    assert.equal(mPlan.distanceUnit, "km");
+    assert.equal(mPlan.rawPixelDistance, 100);
+    // 100 px × 2.5 m/px = 250 m = 0.25 km
+    assert.equal(mPlan.totalDistance, 0.25);
+    assert.equal(mPlan.segments[0]!.length, 0.25);
+    assert.equal(mPlan.speed, 0.075);
+    assert.equal(mPlan.travelMinutes, 4);
+
+    // 缺省 travel.distanceUnit 时沿用地图比例尺单位
+    const autoPlan = planMapTravel({
+      map: mMap,
+      from: { x: 0, y: 0 },
+      to: { x: 40, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(autoPlan.ok, true);
+    if (!autoPlan.ok) return;
+    assert.equal(autoPlan.distanceUnit, "m");
+    assert.equal(autoPlan.totalDistance, 100);
+    assert.equal(autoPlan.travelMinutes, 10);
+  });
+
+  it("roadSnapMaxDistance 按比例尺换算为旅途单位并在越界时报可读单位", () => {
+    const roadMap = makeMap({
+      id: "road_map",
+      name: "道路图",
+      routingMode: "road",
+      scale: { unitsPerPixel: 2.5, unit: "m" },
+      roads: [{ id: "main", name: "主路", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }] }],
+    });
+
+    const tooFar = planMapTravel({
+      map: roadMap,
+      from: { x: 50, y: 10 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 75, groupSpeedMode: "min", distanceUnit: "m", roadSnapMaxDistance: 20 },
+    });
+    assert.equal(tooFar.ok, false);
+    if (!tooFar.ok) {
+      assert.equal(tooFar.blockedBy?.kind, "snap");
+      // 吸附 10 px × 2.5 m/px = 25 m > 20 m
+      assert.match(tooFar.reason, /25 m/);
+      assert.match(tooFar.reason, /20 m/);
+    }
+
+    const allowed = planMapTravel({
+      map: roadMap,
+      from: { x: 50, y: 10 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 75, groupSpeedMode: "min", distanceUnit: "m", roadSnapMaxDistance: 25 },
+    });
+    assert.equal(allowed.ok, true);
+    if (!allowed.ok) return;
+    assert.equal(allowed.rawPixelDistance, 60);
+    assert.equal(allowed.totalDistance, 150);
+    assert.equal(allowed.travelMinutes, 2);
+    assert.deepEqual(
+      allowed.segments.map((seg) => seg.length),
+      [25, 125],
+    );
+  });
+
+  it("encounterDistanceToPixels 供画布像素半径相遇检测使用", () => {
+    const map = makeMap({
+      id: "world",
+      name: "世界",
+      scale: { unitsPerPixel: 2.5, unit: "m" },
+      encounterDistance: 20,
+    });
+    const radiusPx = encounterDistanceToPixels(map);
+    assert.equal(radiusPx, 8);
+
+    const travel: CharacterTravelState = {
+      mapId: "world",
+      startedAt: 0,
+      arriveAt: 10,
+      speed: 10,
+      segments: [
+        {
+          from: { x: 0, y: 0 },
+          to: { x: 100, y: 0 },
+          length: 100,
+          startMinute: 0,
+          endMinute: 10,
+          speedFactor: 1,
+          roadId: null,
+          regionId: null,
+          level: null,
+        },
+      ],
+      destination: { x: 100, y: 0, locationId: null, locationName: "终点" },
+      companionCids: [],
+      peacefulWakeCount: 0,
+    };
+    const entities: EncounterEntityInput[] = [
+      { key: "mover", mapId: "world", locationName: "路上", staticPos: { x: 0, y: 0 }, travel },
+      { key: "walker", mapId: "world", locationName: "路边", staticPos: { x: 45, y: 0 }, travel: null },
+    ];
+    const hit = findEarliestEncounter(entities, 0, 10, new Map([["world", radiusPx!]]));
+    assert.ok(hit !== null);
+    // 行进者位置 x = 10t，与 x=45 的静止者相距 8 px 时：45 - 10t = 8 → t = 3.7
+    assert.ok(Math.abs(hit.exactTime - 3.7) < 1e-6);
+
+    // 无比例尺旧地图保持原像素距离与旧报错文案
+    const legacyMap = makeMap({
+      id: "legacy",
+      name: "旧图",
+      routingMode: "road",
+      encounterDistance: 20,
+      roads: [{ id: "main", name: "主路", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }] }],
+    });
+    assert.equal(encounterDistanceToPixels(legacyMap), 20);
+    const legacyTooFar = planMapTravel({
+      map: legacyMap,
+      from: { x: 50, y: 10 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 1, groupSpeedMode: "min", roadSnapMaxDistance: 5 },
+    });
+    assert.equal(legacyTooFar.ok, false);
+    if (!legacyTooFar.ok) {
+      assert.equal(legacyTooFar.blockedBy?.kind, "snap");
+      assert.match(legacyTooFar.reason, /10\.0 > 5/);
+    }
+  });
+
+  it("无 scale 旧图 100% 向后兼容：距离/时长/分段与旧值一致且距离单位为 null", () => {
+    const legacy = makeMap({ id: "legacy", name: "旧图" });
+    const plan = planMapTravel({
+      map: legacy,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 75, groupSpeedMode: "min" },
+    });
+    assert.equal(plan.ok, true);
+    if (!plan.ok) return;
+    assert.equal(plan.distanceUnit, null);
+    assert.equal(plan.rawPixelDistance, 100);
+    assert.equal(plan.totalDistance, 100);
+    assert.equal(plan.travelMinutes, 2);
+    assert.equal(plan.segments[0]!.length, 100);
+    assert.equal(plan.segments[0]!.startMinute, 0);
+    assert.equal(plan.segments[0]!.endMinute, 2);
+
+    const zero = planMapTravel({
+      map: legacy,
+      from: { x: 10, y: 10 },
+      to: { x: 10, y: 10 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(zero.ok, true);
+    if (zero.ok) {
+      assert.equal(zero.distanceUnit, null);
+      assert.equal(zero.rawPixelDistance, 0);
+      assert.equal(zero.totalDistance, 0);
+    }
   });
 });
