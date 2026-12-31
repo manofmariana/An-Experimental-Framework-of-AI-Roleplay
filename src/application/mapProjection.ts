@@ -14,13 +14,16 @@ import { FAPPEAR_LEVEL, FAPPEAR_TAG, TAG_CATEGORIES } from "../tags/registry.js"
 import type { TruthStores } from "../truth/stores.js";
 import type { ParsedSys } from "../truth/sysStore.js";
 import {
+  formatScaledDistance,
   regionChain as computeRegionChain,
   regionDepth,
   resolveCharacterMapPosition,
   resolveLocationEffectiveLevel,
   type MapBindings,
+  type MapDistanceUnit,
   type MapPoint,
   type MapRegion,
+  type MapScale,
   type MapTravelConfig,
 } from "../vars/maps.js";
 import {
@@ -124,6 +127,8 @@ export interface ProjectedMap {
   parentLocationId?: string | null;
   routingMode: "straight" | "road";
   encounterDistance: number | null;
+  scale: MapScale | null;
+  travelDistanceUnit: MapDistanceUnit | null;
   regions: ProjectedMapRegion[];
   roads: ProjectedMapRoad[];
   locations: ProjectedMapLocation[];
@@ -237,8 +242,11 @@ function formatChainText(chain: readonly MapRegion[]): string {
   return chain.map((r) => `${r.name}(level ${r.level})`).join(" > ");
 }
 
-function formatDistance(distance: number): string {
-  return Number.isInteger(distance) ? String(distance) : distance.toFixed(1);
+function formatScaleRatio(scale: MapScale): string {
+  const ratio = Number.isInteger(scale.unitsPerPixel)
+    ? String(scale.unitsPerPixel)
+    : String(parseFloat(scale.unitsPerPixel.toPrecision(6)));
+  return `${ratio} ${scale.unit}/px`;
 }
 
 // ---------------------------------------------------------------------------
@@ -426,6 +434,8 @@ export function projectMapView(
       ...(map.parentLocationId !== undefined ? { parentLocationId: map.parentLocationId } : {}),
       routingMode: map.routingMode ?? "straight",
       encounterDistance: map.encounterDistance ?? null,
+      scale: map.scale !== undefined ? { ...map.scale } : null,
+      travelDistanceUnit: registry.travel?.distanceUnit ?? map.scale?.unit ?? null,
       regions,
       roads,
       locations,
@@ -539,8 +549,9 @@ export function renderMapContextEntries(
       const childNote =
         childMaps.length > 0 ? `，子地图=${childMaps.map((m) => `${m.id}(@${m.parentLocationId})`).join("/")}` : "";
       const routingMode = map.routingMode ?? "straight";
+      const scaleNote = map.scale !== undefined ? `，比例尺 ${formatScaleRatio(map.scale)}` : "";
       const lines: string[] = [
-        `地图「${map.name}」（id=${map.id}，尺寸 ${map.width}×${map.height}，寻路模式=${routingMode}${hierarchyNote}${childNote}）`,
+        `地图「${map.name}」（id=${map.id}，尺寸 ${map.width}×${map.height}，寻路模式=${routingMode}${scaleNote}${hierarchyNote}${childNote}）`,
       ];
       if (map.regions.length > 0) {
         lines.push("区域层级：");
@@ -588,7 +599,7 @@ export function renderMapContextEntries(
       const levelText = pos.effectiveLevel !== null ? `，有效 level ${pos.effectiveLevel}` : "";
       const nearby = pos.nearbyLocations
         .slice(0, 5)
-        .map((n) => `${n.location.name}（距离 ${formatDistance(n.distance)}${n.effectiveLevel !== null ? `，level ${n.effectiveLevel}` : ""}）`)
+        .map((n) => `${n.location.name}（距离 ${formatScaledDistance(n.distance, pos.map)}${n.effectiveLevel !== null ? `，level ${n.effectiveLevel}` : ""}）`)
         .join("、");
       const nearbyText = nearby ? `；邻近地点：${nearby}` : "";
       const travelText =
@@ -621,7 +632,8 @@ export function renderMapContextEntries(
       pos.map.regions.filter((r) => passTags(r.tags ?? [], scope, r)).map((r) => r.id),
     );
     const visibleChain = pos.regionChain.filter((r) => visibleRegionIds.has(r.id));
-    const lines: string[] = [`你当前位于地图「${pos.map.name}」，坐标 (${pos.x}, ${pos.y})`];
+    const selfScaleNote = pos.map.scale !== undefined ? `，比例尺 ${formatScaleRatio(pos.map.scale)}` : "";
+    const lines: string[] = [`你当前位于地图「${pos.map.name}」${selfScaleNote}，坐标 (${pos.x}, ${pos.y})`];
     if (selfState.travel !== null) {
       const remaining = Math.max(0, selfState.travel.arriveAt - clock);
       lines.push(
@@ -640,7 +652,7 @@ export function renderMapContextEntries(
     if (visibleNearby.length > 0) {
       const nearbyText = visibleNearby
         .slice(0, 5)
-        .map((n) => `${n.location.name}（距离 ${formatDistance(n.distance)}${n.effectiveLevel !== null ? `，level ${n.effectiveLevel}` : ""}）`)
+        .map((n) => `${n.location.name}（距离 ${formatScaledDistance(n.distance, pos.map)}${n.effectiveLevel !== null ? `，level ${n.effectiveLevel}` : ""}）`)
         .join("、");
       lines.push(`周边可见地点：${nearbyText}`);
     }
@@ -659,8 +671,9 @@ export function renderMapContextEntries(
       map.parentMapId && map.parentLocationId
         ? `（从属地图 ${map.parentMapId}）`
         : "";
+    const mapScaleNote = map.scale !== undefined ? `，比例尺 ${formatScaleRatio(map.scale)}` : "";
     const lines: string[] = [
-      `可见地图信息「${map.name}」${hierarchyNote}（寻路模式=${map.routingMode ?? "straight"}）：`,
+      `可见地图信息「${map.name}」${mapScaleNote}${hierarchyNote}（寻路模式=${map.routingMode ?? "straight"}）：`,
     ];
     if (visibleRegions.length > 0) {
       lines.push("可见区域：");

@@ -203,6 +203,8 @@ export type MapRoutePreviewResult =
       ok: true;
       mapId: string;
       totalDistance: number;
+      distanceUnit: "m" | "km" | null;
+      rawPixelDistance: number;
       speed: number;
       travelMinutes: number;
       segments: ReturnType<typeof planMapTravel> extends infer R
@@ -2687,6 +2689,8 @@ export class GameSession {
       ok: true,
       mapId: map.id,
       totalDistance: plan.totalDistance,
+      distanceUnit: plan.distanceUnit,
+      rawPixelDistance: plan.rawPixelDistance,
       speed: plan.speed,
       travelMinutes: plan.travelMinutes,
       segments: plan.segments,

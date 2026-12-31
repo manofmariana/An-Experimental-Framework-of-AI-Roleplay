@@ -718,4 +718,86 @@ describe("mapTravelRuntime：持久状态、寻路执行、插值、相遇、平
       assert.ok(omniPreview.usedRoadIds.includes("secret_path"));
     }
   });
+
+  it("7. 比例尺地图：投影与 map_context 携带比例尺/带单位距离，相遇按比例尺换算，previewMapRoute 透传单位与像素距离", () => {
+    const scaledMapsRaw = {
+      travel: { baseSpeed: 75, groupSpeedMode: "min" as const, distanceUnit: "m" as const },
+      maps: [
+        {
+          id: "city",
+          name: "王都",
+          width: 1000,
+          height: 800,
+          scale: { unitsPerPixel: 2.5, unit: "m" as const },
+          encounterDistance: 50,
+          locations: [
+            { id: "gate", name: "城门", x: 0, y: 0 },
+            { id: "plaza", name: "广场", x: 128, y: 0 },
+            { id: "east", name: "东门", x: 100, y: 0 },
+            { id: "far", name: "远驿", x: 568, y: 0 },
+          ],
+        },
+      ],
+    };
+    const truth = makeTruth(scaledMapsRaw, [
+      { cid: "C0", name: "旅人", locationName: "城门", mapId: "city", x: 0, y: 0, isPlayer: true },
+      { cid: "C1", name: "哨兵", locationName: "哨站", mapId: "city", x: 70, y: 0 },
+    ]);
+    const parsedSys = parseSys(truth.sys.saveData());
+    const playerScope = { tags: new Set(["aud", "vis", "C0", "城门"]), omniscienceWeight: 0 };
+    const omniScope = { tags: new Set([SYSTEM_OMNISCIENT_TAG]), omniscienceWeight: MAX_OMNISCIENCE_WEIGHT };
+
+    const view = projectMapView(truth, parsedSys, omniScope, "test", { omniscient: true });
+    assert.deepEqual(view.maps[0]!.scale, { unitsPerPixel: 2.5, unit: "m" });
+    assert.equal(view.maps[0]!.travelDistanceUnit, "m");
+
+    const charCtx = renderMapContextEntries(truth, parsedSys, { kind: "character", cid: "C0" }, playerScope)
+      .map((e) => e.content)
+      .join("\n");
+    assert.match(charCtx, /比例尺 2\.5 m\/px/);
+    assert.match(charCtx, /距离 320 m/);
+    assert.match(charCtx, /距离 1\.42 km/);
+
+    const gmCtx = renderMapContextEntries(truth, parsedSys, { kind: "gm" }, omniScope)
+      .map((e) => e.content)
+      .join("\n");
+    assert.match(gmCtx, /比例尺 2\.5 m\/px/);
+    assert.match(gmCtx, /距离 320 m/);
+    assert.match(gmCtx, /距离 1\.42 km/);
+
+    // 相遇半径：50 m ÷ 2.5 m/px = 20 px；C0 4 分钟走 100 px（25 px/min），与 x=70 的静止者相距 20 px 时 t=2
+    applyGmTravels(truth, parsedSys, [{ cids: ["C0"], target_location_id: "east" }], fixedDice(10));
+    const encounter = detectNextTravelEncounter(truth, parsedSys, 0, 10);
+    assert.ok(encounter !== null);
+    assert.equal(encounter!.mapId, "city");
+    assert.equal(encounter!.time, 2);
+
+    // previewMapRoute 透传 distanceUnit 与 rawPixelDistance
+    const previewWorldId = "scale-preview-world";
+    h.setupWorld(
+      previewWorldId,
+      [
+        {
+          id: "C0",
+          name: "旅人",
+          location: "城门",
+          timer: 0,
+          isPlayer: true,
+          vars: { attachtags: ["aud", "vis"], location: { map_id: "city", x: 0, y: 0 } },
+        },
+      ],
+      { varsTemplate: MAP_TEMPLATE_RAW, abilities: ABILITIES_RAW },
+    );
+    fs.writeFileSync(path.join(h.assetsDir, previewWorldId, "maps.json"), JSON.stringify(scaledMapsRaw, null, 2) + "\n");
+    const ps = h.makeSession(`run-scale-preview-${process.pid}`, previewWorldId);
+    ps.setPauseOptions(PAUSE_EVERY_STEP);
+    const preview = ps.previewMapRoute({ mapId: "city", targetLocationId: "far", mode: "realistic" });
+    assert.equal(preview.ok, true);
+    if (preview.ok) {
+      assert.equal(preview.totalDistance, 1420);
+      assert.equal(preview.distanceUnit, "m");
+      assert.equal(preview.rawPixelDistance, 568);
+      assert.equal(preview.travelMinutes, 19);
+    }
+  });
 });

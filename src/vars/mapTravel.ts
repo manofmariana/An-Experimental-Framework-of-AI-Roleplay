@@ -14,8 +14,11 @@ import { evaluateTagFilter, type ReaderScope } from "../tags/evaluate.js";
 import { hasAllAbilities } from "./abilities.js";
 import {
   distanceBetween,
+  formatDistanceInUnit,
   findContainingRegions,
   regionChain,
+  resolveMapTravelScale,
+  type MapDistanceUnit,
   type MapDefinition,
   type MapLevelRule,
   type MapLocation,
@@ -75,6 +78,8 @@ export type TravelPlanResult =
   | {
       ok: true;
       totalDistance: number;
+      distanceUnit: MapDistanceUnit | null;
+      rawPixelDistance: number;
       speed: number;
       travelMinutes: number;
       segments: TravelSegment[];
@@ -795,6 +800,7 @@ function runDijkstra(
 
 function finalizeTravelPlan(
   segments: TravelSegment[],
+  map: MapDefinition,
   config: MapTravelConfig | undefined,
   roots: MapEvalRoots,
   travelers: readonly TravelerEvalContext[],
@@ -804,11 +810,16 @@ function finalizeTravelPlan(
     roots,
     travelers.map((t) => t.actorTree),
   );
+  const scaleInfo = resolveMapTravelScale(map, config);
+  const unitsPerPixel = scaleInfo.unitsPerPixelInTravelUnit;
+  let rawPixelDistance = 0;
   let totalDistance = 0;
   let rawMinutes = 0;
   for (const seg of segments) {
-    totalDistance += seg.length;
-    rawMinutes += seg.length / (speed * seg.speedFactor);
+    rawPixelDistance += seg.length;
+    const scaledLen = seg.length * unitsPerPixel;
+    totalDistance += scaledLen;
+    rawMinutes += scaledLen / (speed * seg.speedFactor);
   }
   const travelMinutes = totalDistance <= EPS ? 0 : Math.max(1, Math.ceil(rawMinutes));
 
@@ -816,10 +827,11 @@ function finalizeTravelPlan(
   let acc = 0;
   const timedSegments: TravelSegment[] = segments.map((seg, idx) => {
     const startMinute = acc;
-    const dur = (seg.length / (speed * seg.speedFactor)) * scale;
+    const scaledLen = seg.length * unitsPerPixel;
+    const dur = (scaledLen / (speed * seg.speedFactor)) * scale;
     const endMinute = idx === segments.length - 1 ? travelMinutes : startMinute + dur;
     acc = endMinute;
-    return { ...seg, startMinute, endMinute };
+    return { ...seg, length: scaledLen, startMinute, endMinute };
   });
 
   const usedRoadIds: string[] = [];
@@ -840,6 +852,8 @@ function finalizeTravelPlan(
   return {
     ok: true,
     totalDistance,
+    distanceUnit: scaleInfo.travelUnit,
+    rawPixelDistance,
     speed,
     travelMinutes,
     segments: timedSegments,
@@ -889,9 +903,12 @@ export function planMapTravel(options: PlanMapTravelOptions): TravelPlanResult {
       roots,
       travelers.map((t) => t.actorTree),
     );
+    const scaleInfo = resolveMapTravelScale(map, config);
     return {
       ok: true,
       totalDistance: 0,
+      distanceUnit: scaleInfo.travelUnit,
+      rawPixelDistance: 0,
       speed,
       travelMinutes: 0,
       segments: [],
@@ -904,7 +921,7 @@ export function planMapTravel(options: PlanMapTravelOptions): TravelPlanResult {
   if (mode === "straight") {
     const leg = buildStraightLeg(from, to, map, travelers, roots);
     if (!leg.ok) return leg;
-    return finalizeTravelPlan(leg.segments, config, roots, travelers);
+    return finalizeTravelPlan(leg.segments, map, config, roots, travelers);
   }
 
   // road 模式
@@ -943,18 +960,27 @@ export function planMapTravel(options: PlanMapTravelOptions): TravelPlanResult {
   const snapStart = findNearestSnap(from);
   const snapEnd = findNearestSnap(to);
   const maxSnap = config?.roadSnapMaxDistance;
+  const scaleInfo = resolveMapTravelScale(map, config);
   if (maxSnap !== undefined && maxSnap !== null) {
-    if (snapStart.distance > maxSnap + EPS) {
+    const snapStartDist = snapStart.distance * scaleInfo.unitsPerPixelInTravelUnit;
+    const snapEndDist = snapEnd.distance * scaleInfo.unitsPerPixelInTravelUnit;
+    if (snapStartDist > maxSnap + EPS) {
+      const reason = scaleInfo.hasScale
+        ? `起点距离最近可通行道路过远（${formatDistanceInUnit(snapStartDist, scaleInfo.travelUnit)} > ${formatDistanceInUnit(maxSnap, scaleInfo.travelUnit)}）`
+        : `起点距离最近可通行道路过远（${snapStart.distance.toFixed(1)} > ${maxSnap}）`;
       return {
         ok: false,
-        reason: `起点距离最近可通行道路过远（${snapStart.distance.toFixed(1)} > ${maxSnap}）`,
+        reason,
         blockedBy: { kind: "snap" },
       };
     }
-    if (snapEnd.distance > maxSnap + EPS) {
+    if (snapEndDist > maxSnap + EPS) {
+      const reason = scaleInfo.hasScale
+        ? `终点距离最近可通行道路过远（${formatDistanceInUnit(snapEndDist, scaleInfo.travelUnit)} > ${formatDistanceInUnit(maxSnap, scaleInfo.travelUnit)}）`
+        : `终点距离最近可通行道路过远（${snapEnd.distance.toFixed(1)} > ${maxSnap}）`;
       return {
         ok: false,
-        reason: `终点距离最近可通行道路过远（${snapEnd.distance.toFixed(1)} > ${maxSnap}）`,
+        reason,
         blockedBy: { kind: "snap" },
       };
     }
@@ -1046,7 +1072,7 @@ export function planMapTravel(options: PlanMapTravelOptions): TravelPlanResult {
     return { ok: false, reason: "沿可通行道路无法到达目的地" };
   }
 
-  return finalizeTravelPlan([...startConnector, ...roadPath, ...endConnector], config, roots, travelers);
+  return finalizeTravelPlan([...startConnector, ...roadPath, ...endConnector], map, config, roots, travelers);
 }
 
 // ---------------------------------------------------------------------------

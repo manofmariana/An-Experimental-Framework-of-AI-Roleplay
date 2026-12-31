@@ -237,9 +237,9 @@
 
 #### ⑥ 地图（坐标画布编辑器）
 - 挂载 `views/maps-editor` + `views/maps-model`，经 `GET/PUT /api/worlds/:setId/maps` 读写 `maps.json`。
-- 提供多图切换/新建/删除、五模式绘图分段开关（「选择/拖拽」「绘制矩形区域」「绘制多边形区域」「绘制道路」「放置地点」）、路径绑定弹窗与「一键补入变量模板」脚手架（调 `POST .../scaffold-template` 成功后刷新变量结构面板），以及「旅途设置」弹窗（配置全局 `speedExpr`/`baseSpeed`/`groupSpeedMode`/`roadSnapMaxDistance` 与 `peacefulWake` 参数）。
-- SVG 坐标画布：背景底图或网格、按 `depth` 升序渲染区域多边形与 `Lv.{level}` 标签、道路折线与顶点拖拽、拖拽绘制矩形/逐点闭合多边形/逐点绘制道路（双击、`Enter` 或「完成道路」提交）、拖拽更新地点坐标、悬浮坐标读数。
-- 右侧属性面板：底图上传/选择/删除、地图层级与寻路设置（`kind`/`parentMapId`/`parentLocationId`/`routingMode`/`encounterDistance`）、防成环父区域下拉、区域/道路/地点属性（含 `passable`/`passableWhen`/`requiredAbilities`/`speedFactor`/`segmentFactors`/`levelRules`/`speedFactorRules` 与内容侧 TAG 挂载）、顶点坐标表、地点自动推导与继承 `level` 预览，以及层级缩进区域/道路/地点快捷列表。
+- 提供多图切换/新建/删除、五模式绘图分段开关（「选择/拖拽」「绘制矩形区域」「绘制多边形区域」「绘制道路」「放置地点」）、路径绑定弹窗与「一键补入变量模板」脚手架（调 `POST .../scaffold-template` 成功后刷新变量结构面板），以及「旅途设置」弹窗（配置全局 `distanceUnit`/`speedExpr`/`baseSpeed`/`groupSpeedMode`/`roadSnapMaxDistance` 与 `peacefulWake` 参数；标签注明 `speedExpr`/`baseSpeed` 为「距离单位/分钟」、`roadSnapMaxDistance` 按距离单位解释，距离单位留空时沿用各地图比例尺单位）。
+- SVG 坐标画布：背景底图或网格、按 `depth` 升序渲染区域多边形与 `Lv.{level}` 标签、道路折线与顶点拖拽、拖拽绘制矩形/逐点闭合多边形/逐点绘制道路（双击、`Enter` 或「完成道路」提交）、拖拽更新地点坐标、悬浮坐标读数；左下角渲染动态比例尺标尺 `.map-scale-bar`（随当前地图 `scale` 自动挑选 1/2/5×10^n 整刻度并随实际显示缩放更新，无 `scale` 时隐藏，与右下角坐标浮窗分居两侧）。
+- 右侧属性面板：底图上传/选择/删除、地图层级与寻路设置（`kind`/`parentMapId`/`parentLocationId`/`routingMode`/`scale`/`encounterDistance`）、比例尺配置（每像素现实距离 `unitsPerPixel` + 单位 `m`/`km`，留空表示不启用比例尺）、「两点标定」工具（进入标定模式后依次点击画布两个已知距离参考点，展示参考点/参考线与提示，弹窗输入两点间实际距离与单位后经 `calibrateScaleFromTwoPoints` 反算写入 `map.scale`，支持 `Esc` 或取消按钮退出）、有比例尺时 `encounterDistance` 标签显示当前地图单位（如「遭遇判定距离（m）」）、防成环父区域下拉、区域/道路/地点属性（含 `passable`/`passableWhen`/`requiredAbilities`/`speedFactor`/`segmentFactors`/`levelRules`/`speedFactorRules` 与内容侧 TAG 挂载）、顶点坐标表、地点自动推导与继承 `level` 预览，以及层级缩进区域/道路/地点快捷列表。`views/maps-model` 同时导出零 DOM 的 `computeScaleBarSpec`、`calibrateScaleFromTwoPoints`、`formatMapDistanceValue` 与 `formatMapSpeedValue` 供编辑端、游玩端与单测复用。
 
 #### ⑦ 核心设定（4 类包基线核心文件编辑卡片）
 挂载 `views/world-core-editor`，并行读写以下 4 套端点（校验失败均 400 零落盘且成功调用 `markStale()`，新会话生效）：
@@ -251,7 +251,7 @@
 #### 跨页联动与状态栏模板约定
 - **新建会话弹窗**（游玩页 / 主页 / 会话页共用）：选中世界包时异步拉取开场白——有 `1..N` 套时展示下拉（默认首套，附「不使用开场白」映射 `openingId: null`）与摘要/首段预览，无开场白则隐藏。
 - **开场白卡片**：游玩页 `renderHistory` 对 `turn.opening` 渲染专属不可变 `.opening-card`（无回滚/重 roll/删除菜单）。
-- **只读地图查看器**：游玩页顶栏提供「地图」按钮（有活跃会话时可用），经 `web/views/map-viewer.js` 弹出只读地图查看器，跟随状态栏拟真/全知模式调用 `GET /api/session/map?mode=...` 展示底图、可见区域、可见道路（含单向箭头与禁行虚线）、地点、角色实时坐标（主控高亮）与在途旅途折线/进度条；支持多图与视角模式切换、父子地图跳转（返回父图 / 点击含 `childMapId` 的地点进入子图），以及调用 `POST /api/session/map/preview-route` 预览路线距离/速度/耗时或阻断原因。
+- **只读地图查看器**：游玩页顶栏提供「地图」按钮（有活跃会话时可用），经 `web/views/map-viewer.js` 弹出只读地图查看器，跟随状态栏拟真/全知模式调用 `GET /api/session/map?mode=...` 展示底图、可见区域、可见道路（含单向箭头与禁行虚线）、地点、角色实时坐标（主控高亮）与在途旅途折线/进度条；左下角渲染与当前地图 `scale` 同步的动态比例尺标尺 `.map-scale-bar`（无 `scale` 时隐藏）；支持多图与视角模式切换、父子地图跳转（返回父图 / 点击含 `childMapId` 的地点进入子图），以及调用 `POST /api/session/map/preview-route` 预览路线距离/速度/耗时或阻断原因——响应带 `distanceUnit` 时以 `formatMapDistanceValue`/`formatMapSpeedValue` 显示带单位距离与速度（如「距离 1.42 km · 速度 75 m/min」），无单位时保持原有纯数字格式。
 - **状态栏模板**：`statusbar.json` 不在世界页提供表单，统一经文件直编调整。
 
 ### 4.4 提示词页

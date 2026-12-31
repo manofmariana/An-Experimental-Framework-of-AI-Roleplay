@@ -17,7 +17,14 @@ import {
   createSegmented,
   createSelect,
 } from "../ui/index.js";
-import { polygonCentroid, polygonToSvgPoints, polylineToSvgPoints } from "./maps-model.js";
+import {
+  computeScaleBarSpec,
+  formatMapDistanceValue,
+  formatMapSpeedValue,
+  polygonCentroid,
+  polygonToSvgPoints,
+  polylineToSvgPoints,
+} from "./maps-model.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 let viewerSeq = 0;
@@ -151,6 +158,11 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
   let previewLoading = false;
   let previewResult = null;
   let disposed = false;
+  let scaleBarState = null;
+  let scaleBarRaf = null;
+  const viewerWindow = typeof globalThis === "object" ? globalThis.window : undefined;
+  const onViewerResize = () => updateViewerScaleBar();
+  viewerWindow?.addEventListener?.("resize", onViewerResize);
 
   // ---- 顶栏：返回上级 / 多图切换 / 寻路模式 / 路线预览 / 拟真 vs 全知 / 刷新 ----
   const toolbar = el("div", "map-viewer__toolbar");
@@ -330,7 +342,17 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
     }
     if (previewResult.ok === true) {
       previewBanner.className = "map-viewer__preview-banner is-ok";
-      const text = `路线预览：距离 ${formatCoord(previewResult.totalDistance)} · 速度 ${formatCoord(previewResult.speed)} · 预计耗时 ${formatCoord(previewResult.travelMinutes)} 分钟`;
+      const unit =
+        previewResult.distanceUnit === "m" || previewResult.distanceUnit === "km"
+          ? previewResult.distanceUnit
+          : null;
+      const distanceText = unit
+        ? formatMapDistanceValue(previewResult.totalDistance, unit)
+        : formatCoord(previewResult.totalDistance);
+      const speedText = unit
+        ? formatMapSpeedValue(previewResult.speed, unit)
+        : formatCoord(previewResult.speed);
+      const text = `路线预览：距离 ${distanceText} · 速度 ${speedText} · 预计耗时 ${formatCoord(previewResult.travelMinutes)} 分钟`;
       previewBanner.appendChild(el("span", "map-viewer__preview-text", text));
     } else {
       previewBanner.className = "map-viewer__preview-banner is-error";
@@ -573,8 +595,47 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
     }
   }
 
+  function updateViewerScaleBar() {
+    const state = scaleBarState;
+    if (!state) return;
+    if (!state.map?.scale) {
+      state.bar.hidden = true;
+      return;
+    }
+    let zoom = 1;
+    try {
+      const rect = typeof state.svg?.getBoundingClientRect === "function" ? state.svg.getBoundingClientRect() : null;
+      if (rect && state.width > 0 && state.height > 0) {
+        const scales = [];
+        if (rect.width > 0) scales.push(rect.width / state.width);
+        if (rect.height > 0) scales.push(rect.height / state.height);
+        if (scales.length > 0) zoom = Math.min(...scales);
+      }
+    } catch {
+      zoom = 1;
+    }
+    const spec = computeScaleBarSpec(state.map.scale, { viewZoom: zoom });
+    if (!spec) {
+      state.bar.hidden = true;
+      return;
+    }
+    state.bar.hidden = false;
+    state.label.textContent = spec.label;
+    state.line.setAttribute("style", `width:${Math.round(spec.barPx * 100) / 100}px`);
+  }
+
+  function scheduleViewerScaleBarUpdate() {
+    if (typeof globalThis.requestAnimationFrame !== "function") return;
+    if (scaleBarRaf !== null) globalThis.cancelAnimationFrame?.(scaleBarRaf);
+    scaleBarRaf = globalThis.requestAnimationFrame(() => {
+      scaleBarRaf = null;
+      if (!disposed) updateViewerScaleBar();
+    });
+  }
+
   function renderBody() {
     body.textContent = "";
+    scaleBarState = null;
     syncToolbar();
     renderPreviewBanner();
 
@@ -994,6 +1055,15 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
 
     const canvasWrap = el("div", "map-viewer__canvas");
     canvasWrap.appendChild(svg);
+    const scaleBarEl = el("div", "map-scale-bar");
+    const scaleBarLine = el("div", "map-scale-bar__line");
+    const scaleBarLabel = el("span", "map-scale-bar__label");
+    scaleBarEl.append(scaleBarLine, scaleBarLabel);
+    scaleBarEl.hidden = true;
+    scaleBarState = { bar: scaleBarEl, line: scaleBarLine, label: scaleBarLabel, map, svg, width, height };
+    canvasWrap.appendChild(scaleBarEl);
+    updateViewerScaleBar();
+    scheduleViewerScaleBarUpdate();
     body.appendChild(canvasWrap);
     renderInfoBar(map);
   }
@@ -1067,6 +1137,9 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
       disposed = true;
       requestEpoch += 1;
       previewEpoch += 1;
+      if (scaleBarRaf !== null) globalThis.cancelAnimationFrame?.(scaleBarRaf);
+      scaleBarRaf = null;
+      viewerWindow?.removeEventListener?.("resize", onViewerResize);
     },
   };
 }

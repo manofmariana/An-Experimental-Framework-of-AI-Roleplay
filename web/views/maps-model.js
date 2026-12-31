@@ -16,6 +16,7 @@ export const DEFAULT_MAP_BINDINGS = Object.freeze({
 
 export const DEFAULT_TRAVEL_CONFIG = Object.freeze({
   speedExpr: "",
+  distanceUnit: null,
   baseSpeed: 1,
   groupSpeedMode: "min",
   roadSnapMaxDistance: null,
@@ -30,6 +31,8 @@ const MAP_ASSET_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const VALID_MAP_KINDS = new Set(["world", "submap", "scene"]);
 const VALID_ROUTING_MODES = new Set(["straight", "road"]);
 const VALID_GROUP_SPEED_MODES = new Set(["min", "avg", "max"]);
+const VALID_DISTANCE_UNITS = new Set(["m", "km"]);
+const DISTANCE_UNIT_METERS = Object.freeze({ m: 1, km: 1000 });
 const GEOM_EPS = 1e-9;
 
 function cloneJson(value) {
@@ -51,6 +54,7 @@ function roundCoord(value) {
 function cloneTravelConfig(cfg) {
   return {
     speedExpr: typeof cfg?.speedExpr === "string" ? cfg.speedExpr : "",
+    distanceUnit: VALID_DISTANCE_UNITS.has(cfg?.distanceUnit) ? cfg.distanceUnit : null,
     baseSpeed: typeof cfg?.baseSpeed === "number" ? cfg.baseSpeed : Number(cfg?.baseSpeed ?? 1),
     groupSpeedMode: VALID_GROUP_SPEED_MODES.has(cfg?.groupSpeedMode) ? cfg.groupSpeedMode : "min",
     roadSnapMaxDistance:
@@ -412,6 +416,7 @@ function normalizeTravelConfig(raw) {
   const pw = isPlainObject(raw.peacefulWake) ? raw.peacefulWake : {};
   return {
     speedExpr: typeof raw.speedExpr === "string" ? raw.speedExpr : "",
+    distanceUnit: VALID_DISTANCE_UNITS.has(raw.distanceUnit) ? raw.distanceUnit : null,
     baseSpeed: raw.baseSpeed !== undefined && raw.baseSpeed !== null && raw.baseSpeed !== ""
       ? (typeof raw.baseSpeed === "number" ? raw.baseSpeed : Number(raw.baseSpeed))
       : 1,
@@ -444,6 +449,18 @@ function normalizePolygon(raw) {
 function normalizeSegmentFactors(raw) {
   if (!Array.isArray(raw)) return undefined;
   return raw.map((v) => (typeof v === "number" ? v : Number(v)));
+}
+
+function normalizeScale(raw) {
+  if (raw === undefined || raw === null || raw === "") return null;
+  if (!isPlainObject(raw)) {
+    return { unitsPerPixel: Number.NaN, unit: undefined };
+  }
+  return {
+    unitsPerPixel:
+      typeof raw.unitsPerPixel === "number" ? raw.unitsPerPixel : Number(raw.unitsPerPixel),
+    unit: raw.unit,
+  };
 }
 
 function normalizeRegion(raw) {
@@ -521,6 +538,7 @@ function normalizeMap(raw) {
     encounterDistance: hasEncounter
       ? (typeof raw.encounterDistance === "number" ? raw.encounterDistance : Number(raw.encounterDistance))
       : null,
+    scale: normalizeScale(raw?.scale),
     roads: Array.isArray(raw?.roads) ? raw.roads.map(normalizeRoad) : [],
     regions: Array.isArray(raw?.regions) ? raw.regions.map(normalizeRegion) : [],
     locations: Array.isArray(raw?.locations) ? raw.locations.map(normalizeLocation) : [],
@@ -591,6 +609,9 @@ function serializeTravelConfig(travel) {
   };
   if (typeof travel.speedExpr === "string" && travel.speedExpr.trim() !== "") {
     out.speedExpr = travel.speedExpr.trim();
+  }
+  if (VALID_DISTANCE_UNITS.has(travel.distanceUnit)) {
+    out.distanceUnit = travel.distanceUnit;
   }
   if (travel.roadSnapMaxDistance !== null && travel.roadSnapMaxDistance !== undefined) {
     out.roadSnapMaxDistance = travel.roadSnapMaxDistance;
@@ -684,6 +705,12 @@ function serializeRegistry(bindings, maps, travel, travelConfigured) {
     if (map.encounterDistance !== null && map.encounterDistance !== undefined) {
       outMap.encounterDistance = map.encounterDistance;
     }
+    if (map.scale !== null && map.scale !== undefined) {
+      outMap.scale = {
+        unitsPerPixel: map.scale.unitsPerPixel,
+        unit: map.scale.unit,
+      };
+    }
     if (Array.isArray(map.roads) && map.roads.length > 0) {
       outMap.roads = map.roads.map((road) => {
         const outRoad = {
@@ -713,6 +740,116 @@ function serializeRegistry(bindings, maps, travel, travelConfigured) {
     return outMap;
   });
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// 比例尺标尺、两点标定与带单位格式化（纯逻辑，零 DOM）
+// ---------------------------------------------------------------------------
+
+function formatPlainDistanceValue(value) {
+  if (!isFiniteNumber(value)) return "—";
+  return Number.isInteger(value) ? String(value) : String(Math.round(value * 10) / 10);
+}
+
+function formatMetersDistanceValue(meters) {
+  if (!isFiniteNumber(meters)) return "—";
+  if (meters >= 1000) {
+    const km = Math.round((meters / 1000) * 100) / 100;
+    return `${km} km`;
+  }
+  const rounded = Math.round(meters * 10) / 10;
+  return `${rounded} m`;
+}
+
+/** 格式化距离：给定单位时按现实距离人性化输出（≥1000 m 自动换算 km），无单位时返回纯数字。 */
+export function formatMapDistanceValue(distance, unit) {
+  if (!isFiniteNumber(distance)) return "—";
+  if (unit !== "m" && unit !== "km") return formatPlainDistanceValue(distance);
+  return formatMetersDistanceValue(distance * DISTANCE_UNIT_METERS[unit]);
+}
+
+/** 格式化速度：给定单位时输出「距离/分钟」，无单位时返回纯数字。 */
+export function formatMapSpeedValue(speed, unit) {
+  if (!isFiniteNumber(speed)) return "—";
+  if (unit !== "m" && unit !== "km") return formatPlainDistanceValue(speed);
+  return `${formatMetersDistanceValue(speed * DISTANCE_UNIT_METERS[unit])}/min`;
+}
+
+/**
+ * 由画布上两点的像素距离与现实距离反算比例尺。
+ * 两点重合、坐标非法、距离非正或单位非法时返回 null。
+ */
+export function calibrateScaleFromTwoPoints(p1, p2, realDistance, unit) {
+  if (!isPlainObject(p1) || !isPlainObject(p2)) return null;
+  if (!isFiniteNumber(p1.x) || !isFiniteNumber(p1.y) || !isFiniteNumber(p2.x) || !isFiniteNumber(p2.y)) {
+    return null;
+  }
+  if (!isFiniteNumber(realDistance) || realDistance <= 0) return null;
+  if (!VALID_DISTANCE_UNITS.has(unit)) return null;
+  const pixelDistance = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+  if (!isFiniteNumber(pixelDistance) || pixelDistance <= 0) return null;
+  const unitsPerPixel = realDistance / pixelDistance;
+  if (!isFiniteNumber(unitsPerPixel) || unitsPerPixel <= 0) return null;
+  return { unitsPerPixel, unit };
+}
+
+/**
+ * 计算动态比例尺标尺规格：在目标屏幕像素范围内选取 1 / 2 / 5 × 10^n 的整刻度现实距离。
+ * viewZoom 为地图坐标到屏幕像素的缩放比（默认 1）。
+ */
+export function computeScaleBarSpec(scale, options = {}) {
+  if (!isPlainObject(scale)) return null;
+  const unitsPerPixel =
+    typeof scale.unitsPerPixel === "number" ? scale.unitsPerPixel : Number(scale.unitsPerPixel);
+  const unit = scale.unit;
+  if (!isFiniteNumber(unitsPerPixel) || unitsPerPixel <= 0) return null;
+  if (!VALID_DISTANCE_UNITS.has(unit)) return null;
+
+  let minPx = isFiniteNumber(options?.minPx) && options.minPx > 0 ? options.minPx : 70;
+  let maxPx = isFiniteNumber(options?.maxPx) && options.maxPx > 0 ? options.maxPx : 150;
+  if (maxPx < minPx) {
+    const swapped = minPx;
+    minPx = maxPx;
+    maxPx = swapped;
+  }
+  const viewZoom = isFiniteNumber(options?.viewZoom) && options.viewZoom > 0 ? options.viewZoom : 1;
+  const metersPerPixel = unitsPerPixel * DISTANCE_UNIT_METERS[unit];
+  const minMeters = (minPx * metersPerPixel) / viewZoom;
+  const maxMeters = (maxPx * metersPerPixel) / viewZoom;
+
+  const candidates = [];
+  const startExp = Math.floor(Math.log10(minMeters)) - 1;
+  const endExp = Math.ceil(Math.log10(maxMeters)) + 1;
+  for (let exp = startExp; exp <= endExp; exp += 1) {
+    for (const base of [1, 2, 5]) {
+      const meters = base * 10 ** exp;
+      const barPx = (meters / metersPerPixel) * viewZoom;
+      if (isFiniteNumber(meters) && meters > 0 && isFiniteNumber(barPx) && barPx > 0) {
+        candidates.push({ meters, barPx });
+      }
+    }
+  }
+  if (candidates.length === 0) return null;
+
+  const inRange = candidates.filter(
+    (candidate) => candidate.barPx >= minPx - 1e-9 && candidate.barPx <= maxPx + 1e-9,
+  );
+  let chosen;
+  if (inRange.length > 0) {
+    chosen = inRange.reduce((best, candidate) =>
+      candidate.barPx > best.barPx + 1e-9 ? candidate : best,
+    );
+  } else {
+    const targetPx = (minPx + maxPx) * 0.5;
+    chosen = candidates.reduce((best, candidate) =>
+      Math.abs(candidate.barPx - targetPx) < Math.abs(best.barPx - targetPx) ? candidate : best,
+    );
+  }
+  return {
+    barPx: chosen.barPx,
+    label: formatMetersDistanceValue(chosen.meters),
+    meters: chosen.meters,
+  };
 }
 
 /** 创建坐标地图编辑器状态模型。 */
@@ -812,6 +949,14 @@ export function createMapsModel(initialRegistry = null) {
       travelConfigured = true;
       if (Object.hasOwn(patch, "speedExpr")) {
         travel.speedExpr = typeof patch.speedExpr === "string" ? patch.speedExpr : "";
+      }
+      if (Object.hasOwn(patch, "distanceUnit")) {
+        const nextUnit = patch.distanceUnit;
+        if (nextUnit === null || nextUnit === undefined || nextUnit === "") {
+          travel.distanceUnit = null;
+        } else {
+          travel.distanceUnit = nextUnit;
+        }
       }
       if (Object.hasOwn(patch, "baseSpeed")) {
         travel.baseSpeed = typeof patch.baseSpeed === "number" ? patch.baseSpeed : Number(patch.baseSpeed);
@@ -944,6 +1089,7 @@ export function createMapsModel(initialRegistry = null) {
       parentLocationId = null,
       routingMode = "straight",
       encounterDistance = null,
+      scale = null,
     } = {}) {
       const existingIds = new Set(maps.map((m) => m.id));
       const nextId =
@@ -965,6 +1111,7 @@ export function createMapsModel(initialRegistry = null) {
           encounterDistance !== null && encounterDistance !== undefined && encounterDistance !== ""
             ? Number(encounterDistance)
             : null,
+        scale: normalizeScale(scale),
         roads: [],
         regions: [],
         locations: [],
@@ -1023,6 +1170,13 @@ export function createMapsModel(initialRegistry = null) {
             typeof patch.encounterDistance === "number"
               ? patch.encounterDistance
               : Number(patch.encounterDistance);
+        }
+      }
+      if (Object.hasOwn(patch, "scale")) {
+        if (patch.scale === null || patch.scale === undefined || patch.scale === "") {
+          map.scale = null;
+        } else {
+          map.scale = normalizeScale(patch.scale);
         }
       }
       return true;
@@ -1395,6 +1549,13 @@ export function createMapsModel(initialRegistry = null) {
             errors.push("道路吸附距离 roadSnapMaxDistance 必须为非负有限数");
           }
         }
+        if (
+          travel.distanceUnit !== null &&
+          travel.distanceUnit !== undefined &&
+          !VALID_DISTANCE_UNITS.has(travel.distanceUnit)
+        ) {
+          errors.push("旅途距离单位 distanceUnit 必须为 m 或 km");
+        }
         if (isPlainObject(travel.peacefulWake)) {
           const p = travel.peacefulWake.probability;
           if (!isFiniteNumber(p) || p < 0 || p > 1) {
@@ -1442,6 +1603,14 @@ export function createMapsModel(initialRegistry = null) {
         if (map.encounterDistance !== null && map.encounterDistance !== undefined) {
           if (!isFiniteNumber(map.encounterDistance) || map.encounterDistance <= 0) {
             errors.push(`${mapLabel} 的遭遇距离 encounterDistance 必须为正有限数`);
+          }
+        }
+        if (map.scale !== null && map.scale !== undefined) {
+          if (!isPlainObject(map.scale) || !isFiniteNumber(map.scale.unitsPerPixel) || map.scale.unitsPerPixel <= 0) {
+            errors.push(`${mapLabel} 的比例尺每像素距离 unitsPerPixel 必须为正有限数`);
+          }
+          if (!isPlainObject(map.scale) || !VALID_DISTANCE_UNITS.has(map.scale.unit)) {
+            errors.push(`${mapLabel} 的比例尺单位 unit 必须为 m 或 km`);
           }
         }
 
