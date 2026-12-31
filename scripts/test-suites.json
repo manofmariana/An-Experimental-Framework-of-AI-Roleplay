@@ -80,6 +80,7 @@
     "test/mapTravel.test.ts",
     "test/mapsModel.test.ts",
     "test/mapLabelLayout.test.ts",
+    "test/mapGeometry.test.ts",
     "test/imageAsset.test.ts",
     "test/avatarCropper.test.ts",
     "test/rollTrace.test.ts",

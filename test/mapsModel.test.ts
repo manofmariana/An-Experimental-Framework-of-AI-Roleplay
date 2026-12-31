@@ -669,6 +669,281 @@ describe("createMapsModel 状态、CRUD 与联动", () => {
   });
 });
 
+describe("maps-model 区域多边形顶点编辑", () => {
+  function setupRegionModel() {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "m1", name: "编辑图", width: 200, height: 100 });
+    const region = model.addRegion(map.id, {
+      id: "r1",
+      name: "中心区",
+      polygon: [
+        { x: 10, y: 10 },
+        { x: 110, y: 10 },
+        { x: 110, y: 60 },
+        { x: 10, y: 60 },
+      ],
+      level: 1,
+    })!;
+    return { model, map, region };
+  }
+
+  it("moveRegionVertex 钳制到画布范围、roundCoord、标记脏态并通知监听器", () => {
+    const { model, map, region } = setupRegionModel();
+    let notifications = 0;
+    const unsubscribe = model.subscribe(() => {
+      notifications += 1;
+    });
+
+    assert.equal(model.moveRegionVertex(map.id, region.id, 1, 150.678, 80.123), true);
+    assert.deepEqual(region.polygon[1], { x: 150.68, y: 80.12 });
+    assert.equal(notifications, 1);
+    assert.equal(model.isDirty(), true);
+
+    assert.equal(model.moveRegionVertex(map.id, region.id, 2, -20, 500), true);
+    assert.deepEqual(region.polygon[2], { x: 0, y: 100 });
+    assert.equal(notifications, 2);
+
+    assert.equal(model.moveRegionVertex(map.id, region.id, 9, 10, 10), false);
+    assert.equal(model.moveRegionVertex(map.id, region.id, -1, 10, 10), false);
+    assert.equal(model.moveRegionVertex(map.id, region.id, 0, Number.NaN, 10), false);
+    assert.equal(model.moveRegionVertex(map.id, "missing", 0, 10, 10), false);
+    assert.equal(notifications, 2);
+
+    unsubscribe();
+    assert.equal(model.moveRegionVertex(map.id, region.id, 0, 30, 30), true);
+    assert.equal(notifications, 2);
+  });
+
+  it("insertRegionVertex 钳制插入下标与坐标并返回新顶点索引", () => {
+    const { model, map, region } = setupRegionModel();
+    let notifications = 0;
+    model.subscribe(() => {
+      notifications += 1;
+    });
+
+    const inserted = model.insertRegionVertex(map.id, region.id, 1, 60.555, 10);
+    assert.equal(inserted, 1);
+    assert.equal(region.polygon.length, 5);
+    assert.deepEqual(region.polygon[1], { x: 60.56, y: 10 });
+    assert.deepEqual(region.polygon[2], { x: 110, y: 10 });
+
+    // 下标越界时钳制到 0 或末尾
+    assert.equal(model.insertRegionVertex(map.id, region.id, -5, 5, 70.126), 0);
+    assert.deepEqual(region.polygon[0], { x: 5, y: 70.13 });
+    assert.equal(model.insertRegionVertex(map.id, region.id, 999, 500, -30), region.polygon.length - 1);
+    assert.deepEqual(region.polygon[region.polygon.length - 1], { x: 200, y: 0 });
+
+    assert.equal(model.insertRegionVertex(map.id, region.id, 0, Number.NaN, 1), -1);
+    assert.equal(model.insertRegionVertex(map.id, "missing", 0, 1, 1), -1);
+    assert.equal(model.insertRegionVertex(map.id, region.id, 0, 1, 1) !== -1, true);
+    assert.ok(notifications >= 4);
+  });
+
+  it("deleteRegionVertex 正常删点并在仅剩 3 顶点时拒绝", () => {
+    const { model, map, region } = setupRegionModel();
+    assert.equal(model.deleteRegionVertex(map.id, region.id, 4), false);
+    assert.equal(model.deleteRegionVertex(map.id, region.id, -1), false);
+    assert.equal(model.deleteRegionVertex(map.id, region.id, 2), true);
+    assert.equal(region.polygon.length, 3);
+    assert.deepEqual(region.polygon, [
+      { x: 10, y: 10 },
+      { x: 110, y: 10 },
+      { x: 10, y: 60 },
+    ]);
+    assert.equal(model.deleteRegionVertex(map.id, region.id, 0), false);
+    assert.equal(region.polygon.length, 3);
+    assert.equal(model.deleteRegionVertex(map.id, "missing", 0), false);
+  });
+
+  it("translateRegionPolygon 整体平移并保持形状，贴边时按包围盒整体钳制不变形", () => {
+    const { model, map, region } = setupRegionModel();
+    assert.equal(model.translateRegionPolygon(map.id, region.id, 20.123, -5), true);
+    assert.deepEqual(region.polygon, [
+      { x: 30.12, y: 5 },
+      { x: 130.12, y: 5 },
+      { x: 130.12, y: 55 },
+      { x: 30.12, y: 55 },
+    ]);
+    const widthBefore = region.polygon[1]!.x - region.polygon[0]!.x;
+    const heightBefore = region.polygon[3]!.y - region.polygon[0]!.y;
+
+    // 向右下大幅平移：按包围盒整体钳制（x 最多 +69.88，y 最多 +45），全部顶点均匀移动且不出界
+    assert.equal(model.translateRegionPolygon(map.id, region.id, 500, 500), true);
+    assert.deepEqual(region.polygon, [
+      { x: 100, y: 50 },
+      { x: 200, y: 50 },
+      { x: 200, y: 100 },
+      { x: 100, y: 100 },
+    ]);
+    assert.equal(region.polygon[1]!.x - region.polygon[0]!.x, widthBefore);
+    assert.equal(region.polygon[3]!.y - region.polygon[0]!.y, heightBefore);
+    for (const pt of region.polygon) {
+      assert.ok(pt.x >= 0 && pt.x <= map.width);
+      assert.ok(pt.y >= 0 && pt.y <= map.height);
+    }
+
+    // 向左上大幅平移：整体钳制到左上角，形状仍保持一致
+    assert.equal(model.translateRegionPolygon(map.id, region.id, -999, -999), true);
+    assert.deepEqual(region.polygon, [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 50 },
+      { x: 0, y: 50 },
+    ]);
+    assert.equal(region.polygon[1]!.x - region.polygon[0]!.x, widthBefore);
+    assert.equal(region.polygon[3]!.y - region.polygon[0]!.y, heightBefore);
+
+    assert.equal(model.translateRegionPolygon(map.id, region.id, Number.NaN, 1), false);
+    assert.equal(model.translateRegionPolygon(map.id, "missing", 1, 1), false);
+  });
+});
+
+describe("maps-model 撤销重做历史栈", () => {
+  it("pushHistorySnapshot / undo / redo / canUndo / canRedo 恢复地图数据与选中状态", () => {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "m1", name: "历史图", width: 200, height: 100 });
+    const region = model.addRegion(map.id, {
+      id: "r1",
+      name: "原区域",
+      polygon: makeRectPolygon(10, 10, 50, 40),
+      level: 1,
+    })!;
+    assert.equal(model.canUndo(), false);
+    assert.equal(model.canRedo(), false);
+    assert.equal(model.undo(), false);
+    assert.equal(model.redo(), false);
+
+    model.selectEntity({ kind: "region", id: region.id });
+    model.pushHistorySnapshot("移动顶点前");
+    assert.equal(model.canUndo(), true);
+    assert.equal(model.canRedo(), false);
+    model.moveRegionVertex(map.id, region.id, 0, 40, 30);
+    model.pushHistorySnapshot("重命名前");
+    model.updateRegion(map.id, region.id, { name: "改名区域" });
+    model.selectEntity(null);
+
+    assert.equal(model.undo(), true);
+    assert.equal(model.getMap("m1")?.regions[0]?.name, "原区域");
+    assert.deepEqual(model.getMap("m1")?.regions[0]?.polygon[0], { x: 40, y: 30 });
+    assert.equal(model.canRedo(), true);
+    // 第一次撤销恢复到重命名前快照，选中状态还原为区域
+    assert.deepEqual(model.getSelectedEntity(), { kind: "region", id: "r1" });
+
+    assert.equal(model.undo(), true);
+    assert.deepEqual(model.getMap("m1")?.regions[0]?.polygon[0], { x: 10, y: 10 });
+    assert.equal(model.getMap("m1")?.regions[0]?.name, "原区域");
+    assert.equal(model.canUndo(), false);
+    assert.equal(model.canRedo(), true);
+    assert.equal(model.undo(), false);
+
+    assert.equal(model.redo(), true);
+    assert.deepEqual(model.getMap("m1")?.regions[0]?.polygon[0], { x: 40, y: 30 });
+    assert.equal(model.redo(), true);
+    assert.equal(model.getMap("m1")?.regions[0]?.name, "改名区域");
+    assert.equal(model.getMap("m1")?.regions[0]?.tags?.length ?? 0, 0);
+    assert.equal(model.canRedo(), false);
+    assert.equal(model.redo(), false);
+  });
+
+  it("撤销与基线对比恢复脏态，分支操作清空重做栈", () => {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "m1", name: "脏态图", width: 200, height: 100 });
+    const region = model.addRegion(map.id, {
+      id: "r1",
+      name: "区域",
+      polygon: makeRectPolygon(0, 0, 100, 50),
+      level: 1,
+    })!;
+    model.markSaved();
+    assert.equal(model.isDirty(), false);
+
+    model.pushHistorySnapshot();
+    model.moveRegionVertex(map.id, region.id, 0, 20, 20);
+    assert.equal(model.isDirty(), true);
+    assert.equal(model.undo(), true);
+    assert.equal(model.isDirty(), false);
+    assert.equal(model.redo(), true);
+    assert.equal(model.isDirty(), true);
+
+    // 撤销后开始新的分支操作：重做栈被清空，新操作只回退到分支起点
+    assert.equal(model.undo(), true);
+    assert.equal(model.canRedo(), true);
+    model.pushHistorySnapshot();
+    model.moveRegionVertex(map.id, region.id, 1, 150, 50);
+    assert.equal(model.canRedo(), false);
+    assert.equal(model.redo(), false);
+    assert.equal(model.undo(), true);
+    assert.deepEqual(model.getMap("m1")?.regions[0]?.polygon[0], { x: 0, y: 0 });
+    assert.equal(model.undo(), false);
+  });
+
+  it("撤销重做快照包含路径绑定与旅途配置", () => {
+    const model = createMapsModel();
+    model.addMap({ id: "m1", name: "配置图", width: 200, height: 100 });
+    model.markSaved();
+    model.pushHistorySnapshot();
+    model.setBindings({ xPath: "location.new_x" });
+    model.updateTravelConfig({ baseSpeed: 3 });
+    assert.equal(model.getBindings().xPath, "location.new_x");
+    assert.equal(model.getTravelConfig().baseSpeed, 3);
+    assert.equal(model.undo(), true);
+    assert.equal(model.getBindings().xPath, DEFAULT_MAP_BINDINGS.xPath);
+    assert.equal(model.getTravelConfig().baseSpeed, 1);
+    assert.equal(model.isDirty(), false);
+    assert.equal(model.redo(), true);
+    assert.equal(model.getBindings().xPath, "location.new_x");
+    assert.equal(model.getTravelConfig().baseSpeed, 3);
+  });
+
+  it("历史栈容量上限为 50 步，clearHistory / load / reset 清空历史", () => {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "m1", name: "容量图", width: 500, height: 100 });
+    const region = model.addRegion(map.id, {
+      id: "r1",
+      name: "区域",
+      polygon: [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 50 },
+        { x: 0, y: 50 },
+      ],
+      level: 1,
+    })!;
+    for (let i = 0; i < 60; i += 1) {
+      model.pushHistorySnapshot(`第 ${i + 1} 步`);
+      model.moveRegionVertex(map.id, region.id, 0, i + 1, 0);
+    }
+    let undoCount = 0;
+    while (model.undo()) undoCount += 1;
+    assert.equal(undoCount, 50);
+    // 最早的 10 份快照已被淘汰：回到第 11 次操作前的顶点 x=10
+    assert.equal(model.getMap("m1")?.regions[0]?.polygon[0]?.x, 10);
+    assert.equal(model.canUndo(), false);
+    assert.equal(model.canRedo(), true);
+    assert.equal(model.redo(), true);
+    assert.equal(model.getMap("m1")?.regions[0]?.polygon[0]?.x, 11);
+
+    model.clearHistory();
+    assert.equal(model.canUndo(), false);
+    assert.equal(model.canRedo(), false);
+    assert.equal(model.undo(), false);
+
+    model.pushHistorySnapshot();
+    model.moveRegionVertex(map.id, region.id, 0, 30, 0);
+    assert.equal(model.canUndo(), true);
+    model.load(model.toPayload());
+    assert.equal(model.canUndo(), false);
+    assert.equal(model.canRedo(), false);
+
+    model.pushHistorySnapshot();
+    model.moveRegionVertex(map.id, region.id, 0, 40, 0);
+    assert.equal(model.canUndo(), true);
+    model.reset();
+    assert.equal(model.canUndo(), false);
+    assert.equal(model.canRedo(), false);
+  });
+});
+
 describe("maps-model 标签微调字段归一化、更新与序列化", () => {
   it("load 归一化 labelOffset/labelHidden，toPayload 仅保留显式偏移与 true，且通过后端契约", () => {
     const model = createMapsModel({

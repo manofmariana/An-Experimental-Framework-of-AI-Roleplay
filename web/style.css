@@ -8084,6 +8084,139 @@ button.act.danger:disabled { opacity: 0.4; }
   background: var(--of-danger-bg);
 }
 
+/* 区域多边形顶点编辑、吸附反馈、几何告警与撤销重做 */
+.map-canvas__region-vertex {
+  fill: var(--of-bg-surface);
+  stroke: var(--of-accent);
+  cursor: grab;
+  transition: fill var(--of-duration-fast) var(--of-ease), stroke var(--of-duration-fast) var(--of-ease);
+}
+.map-canvas__region-vertex:hover,
+.map-canvas__region-vertex.is-hovered {
+  fill: var(--of-accent);
+  stroke: var(--of-bg-surface);
+}
+.map-canvas__region-vertex:active {
+  cursor: grabbing;
+}
+.map-canvas__region-vertex-index {
+  fill: var(--of-text-strong);
+  font-family: var(--of-font-mono);
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: var(--of-bg-surface);
+  stroke-width: 0.24em;
+  stroke-linejoin: round;
+  pointer-events: none;
+  user-select: none;
+}
+.map-canvas__region-midpoint {
+  fill: var(--of-accent);
+  fill-opacity: 0.34;
+  stroke: var(--of-accent-border);
+  stroke-opacity: 0.85;
+  cursor: copy;
+  transition: fill-opacity var(--of-duration-fast) var(--of-ease), stroke var(--of-duration-fast) var(--of-ease);
+}
+.map-canvas__region-midpoint:hover {
+  fill-opacity: 0.72;
+  stroke: var(--of-accent);
+  stroke-opacity: 1;
+}
+.map-canvas__snap-indicator {
+  pointer-events: none;
+}
+.map-canvas__snap-indicator__ring {
+  fill: var(--of-warning);
+  fill-opacity: 0.12;
+  stroke: var(--of-warning);
+  stroke-dasharray: 4 2;
+}
+.map-canvas__snap-indicator__cross {
+  stroke: var(--of-warning);
+  stroke-linecap: round;
+}
+.map-canvas__snap-indicator__label {
+  fill: var(--of-warning);
+  font-family: var(--of-font-sans);
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: var(--of-bg-surface);
+  stroke-width: 0.24em;
+  stroke-linejoin: round;
+  user-select: none;
+}
+.map-canvas__snap-indicator.is-edge .map-canvas__snap-indicator__ring {
+  fill-opacity: 0.2;
+  stroke-dasharray: none;
+}
+.map-canvas__snap-indicator.is-vertex .map-canvas__snap-indicator__ring {
+  fill-opacity: 0.14;
+}
+.map-canvas__region-poly.is-invalid-geometry,
+.map-canvas__region.is-invalid-geometry .map-canvas__region-poly {
+  stroke: var(--of-warning);
+  stroke-dasharray: 8 5;
+  fill: var(--of-warning);
+  fill-opacity: 0.16;
+}
+.map-canvas__region.is-selected .map-canvas__region-poly.is-invalid-geometry,
+.map-canvas__region.is-selected.is-invalid-geometry .map-canvas__region-poly {
+  stroke: var(--of-warning);
+  fill-opacity: 0.24;
+}
+.maps-vertex-row.is-hovered {
+  background: var(--of-bg-accent-subtle);
+  box-shadow: inset 0 0 0 1px var(--of-accent-border);
+  border-radius: var(--of-radius-sm);
+}
+.maps-vertex-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.maps-geometry-warning {
+  padding: var(--of-space-1) var(--of-space-2);
+  border: 1px solid var(--of-warning-border);
+  border-radius: var(--of-radius-sm);
+  background: var(--of-warning-bg);
+  color: var(--of-warning);
+  font-size: var(--of-text-xs);
+  line-height: var(--of-leading-tight);
+}
+.maps-geometry-warning[hidden] {
+  display: none;
+}
+.maps-region-hint {
+  font-size: var(--of-text-2xs);
+  line-height: var(--of-leading-tight);
+  color: var(--of-text-muted);
+}
+.map-snap-toggle.is-active,
+.map-snap-toggle[aria-pressed="true"] {
+  border-color: var(--of-accent-border);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-accent-soft);
+}
+.maps-editor__history-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.maps-editor__history-btn:not(:disabled) {
+  border-color: var(--of-border-default);
+  color: var(--of-text-primary);
+}
+.maps-editor__history-btn:not(:disabled):hover {
+  border-color: var(--of-accent-border);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-accent-soft);
+}
+.maps-editor__history-btn:focus-visible,
+.map-snap-toggle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--of-focus-ring);
+}
+
 /* 游玩侧只读地图查看器 */
 .play-map-btn {
   white-space: nowrap;

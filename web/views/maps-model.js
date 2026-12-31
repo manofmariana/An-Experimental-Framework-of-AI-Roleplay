@@ -6,6 +6,10 @@
  * 脏态快照、防成环查询、客户端校验与严格序列化。
  */
 
+import { polygonArea } from "./map-geometry.js";
+
+export { polygonArea };
+
 export const DEFAULT_MAP_BINDINGS = Object.freeze({
   mapIdPath: "location.map_id",
   xPath: "location.x",
@@ -145,18 +149,6 @@ export function polylineMidpoint(points) {
   }
   const last = valid[valid.length - 1];
   return { x: last.x, y: last.y };
-}
-
-/** 鞋带公式计算多边形绝对面积。 */
-export function polygonArea(polygon) {
-  if (!Array.isArray(polygon) || polygon.length < 3) return 0;
-  let sum = 0;
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const pj = polygon[j];
-    const pi = polygon[i];
-    sum += pj.x * pi.y - pi.x * pj.y;
-  }
-  return Math.abs(sum) * 0.5;
 }
 
 /** 计算多边形质心（退化多边形回退顶点均值），用于区域标签居中定位。 */
@@ -911,6 +903,10 @@ export function createMapsModel(initialRegistry = null) {
   let selectedMapId = maps[0]?.id ?? null;
   let selectedEntity = null;
   let baselineSnapshot = JSON.stringify(serializeRegistry(bindings, maps, travel, travelConfigured));
+  const listeners = new Set();
+  const HISTORY_LIMIT = 50;
+  let undoStack = [];
+  let redoStack = [];
 
   function findMap(mapId) {
     return maps.find((m) => m.id === mapId) ?? null;
@@ -918,6 +914,66 @@ export function createMapsModel(initialRegistry = null) {
 
   function snapshotNow() {
     return JSON.stringify(serializeRegistry(bindings, maps, travel, travelConfigured));
+  }
+
+  function notify() {
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch {
+        // 监听器异常不影响模型状态
+      }
+    }
+  }
+
+  function captureState() {
+    return {
+      bindings: { ...bindings },
+      travelConfigured,
+      travel: cloneTravelConfig(travel),
+      maps: cloneJson(maps),
+      selectedMapId,
+      selectedEntity: selectedEntity ? { ...selectedEntity } : null,
+    };
+  }
+
+  function applyState(state) {
+    bindings = normalizeBindings(state?.bindings);
+    travelConfigured = state?.travelConfigured === true;
+    travel = normalizeTravelConfig(state?.travel);
+    maps = Array.isArray(state?.maps) ? state.maps.map(normalizeMap) : [];
+    const wantedMapId = state?.selectedMapId;
+    selectedMapId =
+      typeof wantedMapId === "string" && maps.some((m) => m.id === wantedMapId)
+        ? wantedMapId
+        : (maps[0]?.id ?? null);
+    selectedEntity = null;
+    const wantedEntity = state?.selectedEntity;
+    if (wantedEntity && typeof wantedEntity === "object" && typeof wantedEntity.id === "string") {
+      const map = selectedMapId !== null ? findMap(selectedMapId) : null;
+      if (map) {
+        if (wantedEntity.kind === "region" && map.regions.some((r) => r.id === wantedEntity.id)) {
+          selectedEntity = { kind: "region", id: wantedEntity.id };
+        } else if (wantedEntity.kind === "location" && map.locations.some((l) => l.id === wantedEntity.id)) {
+          selectedEntity = { kind: "location", id: wantedEntity.id };
+        } else if (wantedEntity.kind === "road" && map.roads.some((rd) => rd.id === wantedEntity.id)) {
+          selectedEntity = { kind: "road", id: wantedEntity.id };
+        }
+      }
+    }
+  }
+
+  function restoreHistory(targetStack, sourceStack) {
+    const entry = targetStack.pop();
+    if (!entry) return false;
+    const current = captureState();
+    sourceStack.push({ label: "", state: current, key: JSON.stringify(current) });
+    if (sourceStack.length > HISTORY_LIMIT) {
+      sourceStack.splice(0, sourceStack.length - HISTORY_LIMIT);
+    }
+    applyState(entry.state);
+    notify();
+    return true;
   }
 
   function resolveRoadCallArgs(first, second) {
@@ -1098,6 +1154,45 @@ export function createMapsModel(initialRegistry = null) {
       if (!map || selectedEntity?.kind !== "road") return null;
       return map.roads.find((r) => r.id === selectedEntity.id) ?? null;
     },
+    subscribe(listener) {
+      if (typeof listener !== "function") return () => {};
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    pushHistorySnapshot(label = "") {
+      const state = captureState();
+      const key = JSON.stringify(state);
+      if (undoStack.length > 0 && undoStack[undoStack.length - 1].key === key) {
+        redoStack = [];
+        notify();
+        return;
+      }
+      undoStack.push({ label: typeof label === "string" ? label : "", state, key });
+      if (undoStack.length > HISTORY_LIMIT) {
+        undoStack.splice(0, undoStack.length - HISTORY_LIMIT);
+      }
+      redoStack = [];
+      notify();
+    },
+    undo() {
+      return restoreHistory(undoStack, redoStack);
+    },
+    redo() {
+      return restoreHistory(redoStack, undoStack);
+    },
+    canUndo() {
+      return undoStack.length > 0;
+    },
+    canRedo() {
+      return redoStack.length > 0;
+    },
+    clearHistory() {
+      undoStack = [];
+      redoStack = [];
+      notify();
+    },
     isDirty() {
       return snapshotNow() !== baselineSnapshot;
     },
@@ -1112,6 +1207,9 @@ export function createMapsModel(initialRegistry = null) {
       selectedMapId = maps[0]?.id ?? null;
       selectedEntity = null;
       baselineSnapshot = snapshotNow();
+      undoStack = [];
+      redoStack = [];
+      notify();
     },
     reset() {
       const saved = cloneJson(JSON.parse(baselineSnapshot));
@@ -1125,6 +1223,9 @@ export function createMapsModel(initialRegistry = null) {
       if (selectedEntity !== null) {
         model.selectEntity(selectedEntity);
       }
+      undoStack = [];
+      redoStack = [];
+      notify();
     },
 
     // ---- 地图 CRUD ----
@@ -1353,6 +1454,84 @@ export function createMapsModel(initialRegistry = null) {
       if (selectedMapId === map.id && selectedEntity?.kind === "region" && selectedEntity.id === regionId) {
         selectedEntity = null;
       }
+      return true;
+    },
+    moveRegionVertex(mapId, regionId, index, x, y) {
+      const map = findMap(mapId);
+      if (!map) return false;
+      const region = map.regions.find((r) => r.id === regionId);
+      if (!region || !Number.isInteger(index) || index < 0 || index >= region.polygon.length) return false;
+      if (!isFiniteNumber(x) || !isFiniteNumber(y)) return false;
+      region.polygon[index] = {
+        x: roundCoord(Math.max(0, Math.min(map.width, x))),
+        y: roundCoord(Math.max(0, Math.min(map.height, y))),
+      };
+      notify();
+      return true;
+    },
+    insertRegionVertex(mapId, regionId, index, x, y) {
+      const map = findMap(mapId);
+      if (!map) return -1;
+      const region = map.regions.find((r) => r.id === regionId);
+      if (!region || !isFiniteNumber(x) || !isFiniteNumber(y)) return -1;
+      const rawIndex = isFiniteNumber(index) ? Math.trunc(index) : region.polygon.length;
+      const insertIndex = Math.max(0, Math.min(region.polygon.length, rawIndex));
+      const point = {
+        x: roundCoord(Math.max(0, Math.min(map.width, x))),
+        y: roundCoord(Math.max(0, Math.min(map.height, y))),
+      };
+      region.polygon.splice(insertIndex, 0, point);
+      notify();
+      return insertIndex;
+    },
+    deleteRegionVertex(mapId, regionId, index) {
+      const map = findMap(mapId);
+      if (!map) return false;
+      const region = map.regions.find((r) => r.id === regionId);
+      if (!region || !Number.isInteger(index) || index < 0 || index >= region.polygon.length) return false;
+      if (region.polygon.length - 1 < 3) return false;
+      region.polygon.splice(index, 1);
+      notify();
+      return true;
+    },
+    translateRegionPolygon(mapId, regionId, dx, dy) {
+      const map = findMap(mapId);
+      if (!map) return false;
+      const region = map.regions.find((r) => r.id === regionId);
+      if (!region || region.polygon.length === 0) return false;
+      if (!isFiniteNumber(dx) || !isFiniteNumber(dy)) return false;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const pt of region.polygon) {
+        if (!isFiniteNumber(pt?.x) || !isFiniteNumber(pt?.y)) return false;
+        if (pt.x < minX) minX = pt.x;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+      const minDx = -minX;
+      const maxDx = map.width - maxX;
+      let clampedDx;
+      if (minDx <= maxDx) {
+        clampedDx = Math.min(maxDx, Math.max(minDx, dx));
+      } else {
+        clampedDx = minX < 0 ? -minX : maxX > map.width ? map.width - maxX : 0;
+      }
+      const minDy = -minY;
+      const maxDy = map.height - maxY;
+      let clampedDy;
+      if (minDy <= maxDy) {
+        clampedDy = Math.min(maxDy, Math.max(minDy, dy));
+      } else {
+        clampedDy = minY < 0 ? -minY : maxY > map.height ? map.height - maxY : 0;
+      }
+      region.polygon = region.polygon.map((pt) => ({
+        x: Math.max(0, Math.min(map.width, roundCoord(pt.x + clampedDx))),
+        y: Math.max(0, Math.min(map.height, roundCoord(pt.y + clampedDy))),
+      }));
+      notify();
       return true;
     },
 
