@@ -7,6 +7,7 @@
  */
 
 import { polygonArea } from "./map-geometry.js";
+import { computeAutoBindCandidates, resolveRoadPoints } from "./map-topology.js";
 
 export { polygonArea };
 
@@ -531,11 +532,43 @@ function normalizeLocation(raw) {
   };
 }
 
+function normalizeJunction(raw) {
+  return {
+    id: typeof raw?.id === "string" ? raw.id : "",
+    name: typeof raw?.name === "string" ? raw.name : "",
+    x:
+      typeof raw?.x === "number"
+        ? raw.x
+        : raw?.x === undefined || raw?.x === null
+          ? 0
+          : Number(raw.x),
+    y:
+      typeof raw?.y === "number"
+        ? raw.y
+        : raw?.y === undefined || raw?.y === null
+          ? 0
+          : Number(raw.y),
+  };
+}
+
+function normalizePointRefs(raw) {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.map((ref) => {
+    if (ref === null || ref === undefined) return null;
+    if (!isPlainObject(ref)) return null;
+    return {
+      kind: typeof ref.kind === "string" ? ref.kind : "",
+      id: typeof ref.id === "string" ? ref.id : "",
+    };
+  });
+}
+
 function normalizeRoad(raw) {
   return {
     id: typeof raw?.id === "string" ? raw.id : "",
     name: typeof raw?.name === "string" ? raw.name : "",
     points: normalizePolygon(raw?.points),
+    pointRefs: normalizePointRefs(raw?.pointRefs),
     bidirectional: raw?.bidirectional === false ? false : true,
     level: normalizeOptionalNumber(raw?.level),
     levelRules: normalizeLevelRules(raw?.levelRules),
@@ -573,6 +606,7 @@ function normalizeMap(raw) {
       : null,
     scale: normalizeScale(raw?.scale),
     roads: Array.isArray(raw?.roads) ? raw.roads.map(normalizeRoad) : [],
+    junctions: Array.isArray(raw?.junctions) ? raw.junctions.map(normalizeJunction) : [],
     regions: Array.isArray(raw?.regions) ? raw.regions.map(normalizeRegion) : [],
     locations: Array.isArray(raw?.locations) ? raw.locations.map(normalizeLocation) : [],
   };
@@ -728,6 +762,19 @@ function serializeRegistry(bindings, maps, travel, travelConfigured) {
         return outLoc;
       }),
     };
+    if (Array.isArray(map.junctions) && map.junctions.length > 0) {
+      outMap.junctions = map.junctions.map((junction) => {
+        const outJunction = {
+          id: String(junction.id ?? "").trim(),
+          x: junction.x,
+          y: junction.y,
+        };
+        if (typeof junction.name === "string" && junction.name.trim() !== "") {
+          outJunction.name = junction.name;
+        }
+        return outJunction;
+      });
+    }
     if (typeof map.background === "string" && map.background !== "") {
       outMap.background = map.background;
     }
@@ -759,6 +806,13 @@ function serializeRegistry(bindings, maps, travel, travelConfigured) {
           name: String(road.name ?? "").trim(),
           points: road.points.map((pt) => ({ x: pt.x, y: pt.y })),
         };
+        if (Array.isArray(road.pointRefs) && road.pointRefs.some((ref) => ref !== null && ref !== undefined)) {
+          outRoad.pointRefs = road.points.map((_, index) => {
+            const ref = road.pointRefs[index];
+            if (ref === null || ref === undefined || typeof ref !== "object") return null;
+            return { kind: ref.kind, id: String(ref.id ?? "").trim() };
+          });
+        }
         if (road.bidirectional === false) {
           outRoad.bidirectional = false;
         }
@@ -958,6 +1012,8 @@ export function createMapsModel(initialRegistry = null) {
           selectedEntity = { kind: "location", id: wantedEntity.id };
         } else if (wantedEntity.kind === "road" && map.roads.some((rd) => rd.id === wantedEntity.id)) {
           selectedEntity = { kind: "road", id: wantedEntity.id };
+        } else if (wantedEntity.kind === "junction" && (map.junctions ?? []).some((j) => j.id === wantedEntity.id)) {
+          selectedEntity = { kind: "junction", id: wantedEntity.id };
         }
       }
     }
@@ -984,6 +1040,91 @@ export function createMapsModel(initialRegistry = null) {
       map: selectedMapId !== null ? findMap(selectedMapId) : null,
       init: isPlainObject(first) ? first : {},
     };
+  }
+
+  function clampMapCoord(map, value) {
+    if (!isFiniteNumber(value)) return 0;
+    return roundCoord(Math.max(0, Math.min(map.width, value)));
+  }
+
+  function ensureJunctions(map) {
+    if (!Array.isArray(map.junctions)) map.junctions = [];
+    return map.junctions;
+  }
+
+  function ensurePointRefsAligned(road) {
+    if (!Array.isArray(road.pointRefs)) return;
+    road.pointRefs = road.points.map((_, index) => road.pointRefs[index] ?? null);
+  }
+
+  function syncBoundRoadVerticesForRef(map, kind, refId, x, y) {
+    for (const road of map.roads ?? []) {
+      if (!Array.isArray(road.pointRefs)) continue;
+      for (let i = 0; i < road.pointRefs.length; i += 1) {
+        const ref = road.pointRefs[i];
+        if (ref && ref.kind === kind && ref.id === refId && road.points[i]) {
+          road.points[i] = { x, y };
+        }
+      }
+    }
+  }
+
+  function clearRoadPointRefsForTarget(map, kind, refId) {
+    for (const road of map.roads ?? []) {
+      if (!Array.isArray(road.pointRefs)) continue;
+      for (let i = 0; i < road.pointRefs.length; i += 1) {
+        const ref = road.pointRefs[i];
+        if (ref && ref.kind === kind && ref.id === refId) {
+          road.pointRefs[i] = null;
+        }
+      }
+    }
+  }
+
+  function renameRoadPointRefs(map, kind, oldId, newId) {
+    for (const road of map.roads ?? []) {
+      if (!Array.isArray(road.pointRefs)) continue;
+      for (let i = 0; i < road.pointRefs.length; i += 1) {
+        const ref = road.pointRefs[i];
+        if (ref && ref.kind === kind && ref.id === oldId) {
+          road.pointRefs[i] = { kind, id: newId };
+        }
+      }
+    }
+  }
+
+  function resolveBindingTarget(map, kind, id) {
+    if (kind === "location") {
+      const loc = map.locations.find((item) => item.id === id);
+      return loc ? { x: loc.x, y: loc.y } : null;
+    }
+    if (kind === "junction") {
+      const junction = ensureJunctions(map).find((item) => item.id === id);
+      return junction ? { x: junction.x, y: junction.y } : null;
+    }
+    return null;
+  }
+
+  function bindRoadVertexInternal(map, road, index, ref) {
+    if (!road || !Number.isInteger(index) || index < 0 || index >= road.points.length) return false;
+    if (ref === null || ref === undefined) {
+      if (Array.isArray(road.pointRefs)) road.pointRefs[index] = null;
+      return true;
+    }
+    if (!isPlainObject(ref) || (ref.kind !== "location" && ref.kind !== "junction")) return false;
+    const id = typeof ref.id === "string" ? ref.id.trim() : "";
+    if (id === "") return false;
+    const target = resolveBindingTarget(map, ref.kind, id);
+    if (target === null) return false;
+    if (!Array.isArray(road.pointRefs)) {
+      road.pointRefs = road.points.map(() => null);
+    }
+    if (road.pointRefs.length !== road.points.length) {
+      road.pointRefs = road.points.map((_, i) => road.pointRefs[i] ?? null);
+    }
+    road.pointRefs[index] = { kind: ref.kind, id };
+    road.points[index] = { x: target.x, y: target.y };
+    return true;
   }
 
   function validateTags(tags, label, errors) {
@@ -1138,6 +1279,8 @@ export function createMapsModel(initialRegistry = null) {
         selectedEntity = { kind: "location", id: entity.id };
       } else if (entity.kind === "road" && map.roads.some((rd) => rd.id === entity.id)) {
         selectedEntity = { kind: "road", id: entity.id };
+      } else if (entity.kind === "junction" && (map.junctions ?? []).some((j) => j.id === entity.id)) {
+        selectedEntity = { kind: "junction", id: entity.id };
       } else {
         selectedEntity = null;
       }
@@ -1264,6 +1407,7 @@ export function createMapsModel(initialRegistry = null) {
             : null,
         scale: normalizeScale(scale),
         roads: [],
+        junctions: [],
         regions: [],
         locations: [],
       };
@@ -1548,6 +1692,7 @@ export function createMapsModel(initialRegistry = null) {
         id: nextId,
         name: typeof init.name === "string" && init.name.trim() !== "" ? init.name.trim() : `道路 ${map.roads.length + 1}`,
         points: normalizePolygon(init.points),
+        pointRefs: normalizePointRefs(init.pointRefs),
         bidirectional: init.bidirectional === false ? false : true,
         level: normalizeOptionalNumber(init.level),
         levelRules: normalizeLevelRules(init.levelRules),
@@ -1591,8 +1736,18 @@ export function createMapsModel(initialRegistry = null) {
       if (Object.hasOwn(patch, "name") && typeof patch.name === "string") {
         road.name = patch.name;
       }
+      if (Object.hasOwn(patch, "pointRefs")) {
+        road.pointRefs = normalizePointRefs(patch.pointRefs);
+      }
       if (Object.hasOwn(patch, "points")) {
         road.points = normalizePolygon(patch.points);
+        if (Array.isArray(road.pointRefs)) {
+          if (Object.hasOwn(patch, "pointRefs")) {
+            ensurePointRefsAligned(road);
+          } else {
+            ensurePointRefsAligned(road);
+          }
+        }
       }
       if (Object.hasOwn(patch, "bidirectional")) {
         road.bidirectional = patch.bidirectional === false ? false : true;
@@ -1611,6 +1766,7 @@ export function createMapsModel(initialRegistry = null) {
       if (Object.hasOwn(patch, "tags")) {
         road.tags = normalizeTagList(patch.tags);
       }
+      notify();
       return true;
     },
     moveRoadVertex(mapId, roadId, index, x, y) {
@@ -1620,6 +1776,59 @@ export function createMapsModel(initialRegistry = null) {
       if (!road || !Number.isInteger(index) || index < 0 || index >= road.points.length) return false;
       if (!isFiniteNumber(x) || !isFiniteNumber(y)) return false;
       road.points[index] = { x: roundCoord(x), y: roundCoord(y) };
+      notify();
+      return true;
+    },
+    insertRoadVertex(mapId, roadId, index, x, y) {
+      const map = findMap(mapId);
+      if (!map) return -1;
+      const road = map.roads.find((r) => r.id === roadId);
+      if (!road || !isFiniteNumber(x) || !isFiniteNumber(y)) return -1;
+      const rawIndex = isFiniteNumber(index) ? Math.trunc(index) : road.points.length;
+      const insertIndex = Math.max(0, Math.min(road.points.length, rawIndex));
+      const point = { x: clampMapCoord(map, x), y: clampMapCoord(map, y) };
+      road.points.splice(insertIndex, 0, point);
+      if (Array.isArray(road.pointRefs)) {
+        ensurePointRefsAligned(road);
+        road.pointRefs.splice(insertIndex, 0, null);
+        ensurePointRefsAligned(road);
+      }
+      if (Array.isArray(road.segmentFactors) && road.segmentFactors.length > 0) {
+        let factor = 1;
+        if (insertIndex === 0) {
+          factor = road.segmentFactors[0] ?? 1;
+          road.segmentFactors.splice(0, 0, factor);
+        } else if (insertIndex >= road.segmentFactors.length + 1) {
+          factor = road.segmentFactors[road.segmentFactors.length - 1] ?? 1;
+          road.segmentFactors.push(factor);
+        } else {
+          factor = road.segmentFactors[insertIndex - 1] ?? 1;
+          road.segmentFactors.splice(insertIndex, 0, factor);
+        }
+      }
+      notify();
+      return insertIndex;
+    },
+    deleteRoadVertex(mapId, roadId, index) {
+      const map = findMap(mapId);
+      if (!map) return false;
+      const road = map.roads.find((r) => r.id === roadId);
+      if (!road || !Number.isInteger(index) || index < 0 || index >= road.points.length) return false;
+      if (road.points.length <= 2) return false;
+      road.points.splice(index, 1);
+      if (Array.isArray(road.pointRefs)) {
+        road.pointRefs.splice(index, 1);
+        ensurePointRefsAligned(road);
+      }
+      if (Array.isArray(road.segmentFactors) && road.segmentFactors.length > 0) {
+        const factorIndex = Math.max(
+          0,
+          Math.min(road.segmentFactors.length - 1, index === 0 ? 0 : index - 1),
+        );
+        road.segmentFactors.splice(factorIndex, 1);
+        if (road.segmentFactors.length === 0) road.segmentFactors = undefined;
+      }
+      notify();
       return true;
     },
     deleteRoad(a, b) {
@@ -1639,6 +1848,7 @@ export function createMapsModel(initialRegistry = null) {
       if (selectedMapId === map.id && selectedEntity?.kind === "road" && selectedEntity.id === roadId) {
         selectedEntity = null;
       }
+      notify();
       return true;
     },
 
@@ -1701,6 +1911,7 @@ export function createMapsModel(initialRegistry = null) {
         const nextId = patch.id;
         loc.id = nextId;
         if (nextId !== locId) {
+          renameRoadPointRefs(map, "location", locId, nextId);
           for (const other of maps) {
             if (other.parentMapId === map.id && other.parentLocationId === locId) {
               other.parentLocationId = nextId;
@@ -1720,6 +1931,9 @@ export function createMapsModel(initialRegistry = null) {
       if (Object.hasOwn(patch, "y")) {
         loc.y = typeof patch.y === "number" ? patch.y : Number(patch.y);
       }
+      if (Object.hasOwn(patch, "x") || Object.hasOwn(patch, "y")) {
+        syncBoundRoadVerticesForRef(map, "location", loc.id, loc.x, loc.y);
+      }
       if (Object.hasOwn(patch, "regionId")) {
         loc.regionId = typeof patch.regionId === "string" && patch.regionId !== "" ? patch.regionId : null;
       }
@@ -1734,6 +1948,7 @@ export function createMapsModel(initialRegistry = null) {
       if (Object.hasOwn(patch, "tags")) {
         loc.tags = normalizeTagList(patch.tags);
       }
+      notify();
       return true;
     },
     moveLocation(mapId, locId, x, y) {
@@ -1744,6 +1959,8 @@ export function createMapsModel(initialRegistry = null) {
       if (!isFiniteNumber(x) || !isFiniteNumber(y)) return false;
       loc.x = roundCoord(x);
       loc.y = roundCoord(y);
+      syncBoundRoadVerticesForRef(map, "location", loc.id, loc.x, loc.y);
+      notify();
       return true;
     },
     deleteLocation(mapId, locId) {
@@ -1752,6 +1969,7 @@ export function createMapsModel(initialRegistry = null) {
       const index = map.locations.findIndex((l) => l.id === locId);
       if (index === -1) return false;
       map.locations.splice(index, 1);
+      clearRoadPointRefsForTarget(map, "location", locId);
       for (const other of maps) {
         if (other.parentMapId === map.id && other.parentLocationId === locId) {
           other.parentMapId = null;
@@ -1761,7 +1979,322 @@ export function createMapsModel(initialRegistry = null) {
       if (selectedMapId === map.id && selectedEntity?.kind === "location" && selectedEntity.id === locId) {
         selectedEntity = null;
       }
+      notify();
       return true;
+    },
+
+    // ---- 连接点与道路拓扑绑定 ----
+    getSelectedJunction() {
+      const map = model.getSelectedMap();
+      if (!map || selectedEntity?.kind !== "junction") return null;
+      return ensureJunctions(map).find((junction) => junction.id === selectedEntity.id) ?? null;
+    },
+    addJunction(mapId, spec = {}) {
+      const map = findMap(mapId);
+      if (!map) return null;
+      const junctions = ensureJunctions(map);
+      const existingIds = new Set(junctions.map((junction) => junction.id));
+      const requestedId = typeof spec?.id === "string" ? spec.id.trim() : "";
+      const id =
+        requestedId !== "" && !existingIds.has(requestedId)
+          ? requestedId
+          : nextUniqueId(existingIds, "jnc");
+      const junction = {
+        id,
+        name: typeof spec?.name === "string" ? spec.name : "",
+        x: clampMapCoord(map, spec?.x),
+        y: clampMapCoord(map, spec?.y),
+      };
+      junctions.push(junction);
+      notify();
+      return junction;
+    },
+    updateJunction(mapId, junctionId, patch) {
+      const map = findMap(mapId);
+      if (!map || !isPlainObject(patch)) return false;
+      const junctions = ensureJunctions(map);
+      const junction = junctions.find((item) => item.id === junctionId);
+      if (!junction) return false;
+      if (Object.hasOwn(patch, "id") && typeof patch.id === "string" && patch.id.trim() !== "") {
+        const nextId = patch.id.trim();
+        if (nextId !== junctionId) {
+          const exists = junctions.some((item) => item.id === nextId && item !== junction);
+          if (!exists) {
+            junction.id = nextId;
+            renameRoadPointRefs(map, "junction", junctionId, nextId);
+            if (selectedMapId === map.id && selectedEntity?.kind === "junction" && selectedEntity.id === junctionId) {
+              selectedEntity = { kind: "junction", id: nextId };
+            }
+          }
+        }
+      }
+      if (Object.hasOwn(patch, "name") && typeof patch.name === "string") {
+        junction.name = patch.name;
+      }
+      let coordsChanged = false;
+      if (Object.hasOwn(patch, "x")) {
+        junction.x = typeof patch.x === "number" ? patch.x : Number(patch.x);
+        coordsChanged = true;
+      }
+      if (Object.hasOwn(patch, "y")) {
+        junction.y = typeof patch.y === "number" ? patch.y : Number(patch.y);
+        coordsChanged = true;
+      }
+      if (coordsChanged) {
+        syncBoundRoadVerticesForRef(map, "junction", junction.id, junction.x, junction.y);
+      }
+      notify();
+      return true;
+    },
+    moveJunction(mapId, junctionId, x, y) {
+      const map = findMap(mapId);
+      if (!map) return false;
+      const junctions = ensureJunctions(map);
+      const junction = junctions.find((item) => item.id === junctionId);
+      if (!junction || !isFiniteNumber(x) || !isFiniteNumber(y)) return false;
+      junction.x = clampMapCoord(map, x);
+      junction.y = clampMapCoord(map, y);
+      syncBoundRoadVerticesForRef(map, "junction", junction.id, junction.x, junction.y);
+      notify();
+      return true;
+    },
+    deleteJunction(mapId, junctionId) {
+      const map = findMap(mapId);
+      if (!map) return false;
+      const junctions = ensureJunctions(map);
+      const index = junctions.findIndex((item) => item.id === junctionId);
+      if (index === -1) return false;
+      junctions.splice(index, 1);
+      clearRoadPointRefsForTarget(map, "junction", junctionId);
+      if (selectedMapId === map.id && selectedEntity?.kind === "junction" && selectedEntity.id === junctionId) {
+        selectedEntity = null;
+      }
+      notify();
+      return true;
+    },
+    splitJunction(mapId, junctionId) {
+      const map = findMap(mapId);
+      if (!map) return false;
+      const junctions = ensureJunctions(map);
+      const index = junctions.findIndex((item) => item.id === junctionId);
+      if (index === -1) return false;
+      junctions.splice(index, 1);
+      clearRoadPointRefsForTarget(map, "junction", junctionId);
+      if (selectedMapId === map.id && selectedEntity?.kind === "junction" && selectedEntity.id === junctionId) {
+        selectedEntity = null;
+      }
+      notify();
+      return true;
+    },
+    bindRoadVertex(mapId, roadId, index, ref) {
+      const map = findMap(mapId);
+      if (!map) return false;
+      const road = (map.roads ?? []).find((item) => item.id === roadId);
+      if (!road) return false;
+      if (!bindRoadVertexInternal(map, road, index, ref)) return false;
+      notify();
+      return true;
+    },
+    unbindRoadVertex(mapId, roadId, index) {
+      return model.bindRoadVertex(mapId, roadId, index, null);
+    },
+    splitRoadSegmentAndBindJunction(
+      mapId,
+      targetRoadId,
+      edgeIndex,
+      x,
+      y,
+      sourceRoadId,
+      sourceVertexIndex,
+    ) {
+      const map = findMap(mapId);
+      if (!map) return null;
+      const targetRoad = (map.roads ?? []).find((item) => item.id === targetRoadId);
+      if (!targetRoad || !Number.isInteger(edgeIndex) || edgeIndex < 0 || edgeIndex >= targetRoad.points.length - 1) {
+        return null;
+      }
+      if (!isFiniteNumber(x) || !isFiniteNumber(y)) return null;
+      let sourceRoad = null;
+      let sourceIndex = null;
+      const hasSourceRoad = sourceRoadId !== undefined && sourceRoadId !== null;
+      const hasSourceIndex = sourceVertexIndex !== undefined && sourceVertexIndex !== null;
+      if (hasSourceRoad || hasSourceIndex) {
+        if (!hasSourceRoad || !hasSourceIndex) return null;
+        sourceRoad = (map.roads ?? []).find((item) => item.id === sourceRoadId) ?? null;
+        if (!sourceRoad || !Number.isInteger(sourceVertexIndex) || sourceVertexIndex < 0 || sourceVertexIndex >= sourceRoad.points.length) {
+          return null;
+        }
+        sourceIndex = sourceVertexIndex;
+      }
+      const junction = model.addJunction(map.id, { x, y });
+      if (!junction) return null;
+      const insertIndex = edgeIndex + 1;
+      const hadRefs = Array.isArray(targetRoad.pointRefs);
+      if (hadRefs) ensurePointRefsAligned(targetRoad);
+      targetRoad.points.splice(insertIndex, 0, { x: junction.x, y: junction.y });
+      if (hadRefs) {
+        targetRoad.pointRefs.splice(insertIndex, 0, null);
+        ensurePointRefsAligned(targetRoad);
+      }
+      if (Array.isArray(targetRoad.segmentFactors) && targetRoad.segmentFactors.length > 0) {
+        const factorIndex = Math.max(0, Math.min(targetRoad.segmentFactors.length - 1, edgeIndex));
+        const factor = targetRoad.segmentFactors[factorIndex] ?? 1;
+        targetRoad.segmentFactors.splice(factorIndex, 0, factor);
+      }
+      bindRoadVertexInternal(map, targetRoad, insertIndex, { kind: "junction", id: junction.id });
+      if (sourceRoad !== null && sourceIndex !== null) {
+        let adjustedSourceIndex = sourceIndex;
+        if (sourceRoad === targetRoad && insertIndex <= adjustedSourceIndex) {
+          adjustedSourceIndex += 1;
+        }
+        bindRoadVertexInternal(map, sourceRoad, adjustedSourceIndex, { kind: "junction", id: junction.id });
+      }
+      notify();
+      return junction;
+    },
+    autoBindMapTopology(mapId, options = {}) {
+      const map = findMap(mapId);
+      const stats = {
+        boundToLocations: 0,
+        boundToJunctions: 0,
+        createdJunctions: 0,
+        tJunctions: 0,
+        totalBound: 0,
+      };
+      if (!map) return stats;
+      const candidates = computeAutoBindCandidates(map, options ?? {});
+      const processed = new Set();
+      const locateTargetVertexIndex = (targetRoad, candidate) => {
+        const liveTargetRoad =
+          (map.roads ?? []).find((item) => item.id === targetRoad.id) ?? targetRoad;
+        const points = resolveRoadPoints(map, liveTargetRoad);
+        let bestIndex = -1;
+        let bestDistance = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < points.length; i += 1) {
+          const distance = Math.hypot(points[i].x - candidate.snapX, points[i].y - candidate.snapY);
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            bestIndex = i;
+          }
+        }
+        if (bestIndex !== -1 && bestDistance <= 1e-3) return bestIndex;
+        if (
+          Number.isInteger(candidate.targetPointIndex) &&
+          candidate.targetPointIndex >= 0 &&
+          candidate.targetPointIndex < points.length
+        ) {
+          return candidate.targetPointIndex;
+        }
+        return -1;
+      };
+      const locateTargetEdgeIndex = (targetRoad, candidate) => {
+        const points = resolveRoadPoints(map, targetRoad);
+        let bestIndex = -1;
+        let bestDistance = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < points.length - 1; i += 1) {
+          const ax = points[i].x;
+          const ay = points[i].y;
+          const bx = points[i + 1].x;
+          const by = points[i + 1].y;
+          const dx = bx - ax;
+          const dy = by - ay;
+          const lenSq = dx * dx + dy * dy;
+          let t = 0;
+          if (lenSq > GEOM_EPS * GEOM_EPS) {
+            t = ((candidate.snapX - ax) * dx + (candidate.snapY - ay) * dy) / lenSq;
+          }
+          t = Math.max(0, Math.min(1, t));
+          const distance = Math.hypot(candidate.snapX - (ax + t * dx), candidate.snapY - (ay + t * dy));
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            bestIndex = i;
+          }
+        }
+        return bestIndex;
+      };
+      for (const candidate of candidates) {
+        const endpointKey = `${candidate.roadId}:${candidate.pointIndex}`;
+        if (processed.has(endpointKey)) continue;
+        processed.add(endpointKey);
+        const sourceRoad = (map.roads ?? []).find((item) => item.id === candidate.roadId);
+        if (!sourceRoad || !sourceRoad.points[candidate.pointIndex]) continue;
+        if (sourceRoad.pointRefs?.[candidate.pointIndex] !== null && sourceRoad.pointRefs?.[candidate.pointIndex] !== undefined) {
+          continue;
+        }
+        if (candidate.kind === "location") {
+          if (bindRoadVertexInternal(map, sourceRoad, candidate.pointIndex, { kind: "location", id: candidate.targetId })) {
+            stats.boundToLocations += 1;
+            stats.totalBound += 1;
+          }
+          continue;
+        }
+        if (candidate.kind === "junction") {
+          if (bindRoadVertexInternal(map, sourceRoad, candidate.pointIndex, { kind: "junction", id: candidate.targetId })) {
+            stats.boundToJunctions += 1;
+            stats.totalBound += 1;
+          }
+          continue;
+        }
+        if (candidate.kind === "road-vertex") {
+          const targetRoad = (map.roads ?? []).find((item) => item.id === candidate.targetRoadId);
+          if (!targetRoad || targetRoad.id === sourceRoad.id) continue;
+          const targetIndex = locateTargetVertexIndex(targetRoad, candidate);
+          if (targetIndex === -1) continue;
+          const targetRef = targetRoad.pointRefs?.[targetIndex];
+          const validTargetRef =
+            targetRef && (targetRef.kind === "location" || targetRef.kind === "junction")
+              ? resolveBindingTarget(map, targetRef.kind, targetRef.id)
+              : null;
+          if (targetRef && validTargetRef !== null && (targetRef.kind === "location" || targetRef.kind === "junction")) {
+            if (bindRoadVertexInternal(map, sourceRoad, candidate.pointIndex, targetRef)) {
+              if (targetRef.kind === "location") stats.boundToLocations += 1;
+              else stats.boundToJunctions += 1;
+              stats.totalBound += 1;
+            }
+            continue;
+          }
+          const targetWasUnbound = targetRef === null || targetRef === undefined || validTargetRef === null;
+          const targetPoint = targetRoad.points[targetIndex];
+          const junction = model.addJunction(map.id, { x: targetPoint.x, y: targetPoint.y });
+          if (!junction) continue;
+          stats.createdJunctions += 1;
+          bindRoadVertexInternal(map, sourceRoad, candidate.pointIndex, { kind: "junction", id: junction.id });
+          bindRoadVertexInternal(map, targetRoad, targetIndex, { kind: "junction", id: junction.id });
+          const targetEndpoint =
+            targetWasUnbound && (targetIndex === 0 || targetIndex === targetRoad.points.length - 1);
+          if (targetEndpoint) {
+            processed.add(`${targetRoad.id}:${targetIndex}`);
+            stats.boundToJunctions += 2;
+            stats.totalBound += 2;
+          } else {
+            stats.boundToJunctions += 1;
+            stats.totalBound += 1;
+          }
+          continue;
+        }
+        if (candidate.kind === "road-segment") {
+          const targetRoad = (map.roads ?? []).find((item) => item.id === candidate.targetRoadId);
+          if (!targetRoad || targetRoad.id === sourceRoad.id) continue;
+          const targetEdgeIndex = locateTargetEdgeIndex(targetRoad, candidate);
+          if (targetEdgeIndex === -1) continue;
+          const junction = model.splitRoadSegmentAndBindJunction(
+            map.id,
+            targetRoad.id,
+            targetEdgeIndex,
+            candidate.snapX,
+            candidate.snapY,
+            sourceRoad.id,
+            candidate.pointIndex,
+          );
+          if (junction !== null) {
+            stats.createdJunctions += 1;
+            stats.tJunctions += 1;
+            stats.boundToJunctions += 1;
+            stats.totalBound += 1;
+          }
+        }
+      }
+      return stats;
     },
 
     // ---- 校验与序列化 ----
@@ -1912,6 +2445,31 @@ export function createMapsModel(initialRegistry = null) {
           for (const id of visiting) visited.add(id);
         }
 
+        const junctionIds = new Set();
+        for (const junction of map.junctions ?? []) {
+          const jId = String(junction.id ?? "").trim();
+          const jLabel = `${mapLabel} 连接点「${junction.name || jId || "未命名"}」`;
+          if (jId === "") {
+            errors.push(`${jLabel} 的 ID 不能为空`);
+          } else if (junctionIds.has(jId)) {
+            errors.push(`${mapLabel} 的连接点 ID 重复：${jId}`);
+          } else {
+            junctionIds.add(jId);
+          }
+          if (junction.name !== undefined && typeof junction.name !== "string") {
+            errors.push(`${jLabel} 的名称必须为字符串`);
+          }
+          if (!isFiniteNumber(junction.x) || !isFiniteNumber(junction.y)) {
+            errors.push(`${jLabel} 的坐标 (x, y) 必须为有限数`);
+          } else if (
+            isFiniteNumber(map.width) &&
+            isFiniteNumber(map.height) &&
+            (junction.x < 0 || junction.x > map.width || junction.y < 0 || junction.y > map.height)
+          ) {
+            errors.push(`${jLabel} 的坐标超出地图范围 [0, ${map.width}] × [0, ${map.height}]`);
+          }
+        }
+
         const roadIds = new Set();
         for (const road of map.roads) {
           const rdId = String(road.id ?? "").trim();
@@ -1972,6 +2530,12 @@ export function createMapsModel(initialRegistry = null) {
           }
           if (!isFiniteNumber(loc.x) || !isFiniteNumber(loc.y)) {
             errors.push(`${lLabel} 的坐标 (x, y) 必须为有限数`);
+          } else if (
+            isFiniteNumber(map.width) &&
+            isFiniteNumber(map.height) &&
+            (loc.x < 0 || loc.x > map.width || loc.y < 0 || loc.y > map.height)
+          ) {
+            errors.push(`${lLabel} 的坐标超出地图范围 [0, ${map.width}] × [0, ${map.height}]`);
           }
           if (loc.regionId !== null && loc.regionId !== undefined && loc.regionId !== "") {
             if (!regionById.has(loc.regionId)) {
@@ -1984,6 +2548,29 @@ export function createMapsModel(initialRegistry = null) {
           validateEntityDynamicFields(loc, lLabel, errors);
           validateLabelFields(loc, lLabel, errors);
           validateTags(loc.tags, lLabel, errors);
+        }
+        for (const road of map.roads) {
+          if (!Array.isArray(road.pointRefs)) continue;
+          const rdLabel = `${mapLabel} 道路「${road.name || road.id || "未命名"}」`;
+          if (road.pointRefs.length !== (road.points?.length ?? 0)) {
+            errors.push(
+              `${rdLabel} 的 pointRefs 长度（${road.pointRefs.length}）必须等于顶点数（${road.points?.length ?? 0}）`,
+            );
+          }
+          for (let i = 0; i < road.pointRefs.length; i += 1) {
+            const ref = road.pointRefs[i];
+            if (ref === null || ref === undefined) continue;
+            if (!isPlainObject(ref) || (ref.kind !== "location" && ref.kind !== "junction")) {
+              errors.push(`${rdLabel} 的第 ${i + 1} 个顶点绑定了非法引用`);
+              continue;
+            }
+            if (ref.kind === "location" && !locIds.has(ref.id)) {
+              errors.push(`${rdLabel} 的第 ${i + 1} 个顶点引用了不存在的地点：${ref.id}`);
+            }
+            if (ref.kind === "junction" && !junctionIds.has(ref.id)) {
+              errors.push(`${rdLabel} 的第 ${i + 1} 个顶点引用了不存在的连接点：${ref.id}`);
+            }
+          }
         }
         locIdsByMap.set(mapId, locIds);
       }

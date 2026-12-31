@@ -17,6 +17,7 @@ import {
   type MapPoint,
 } from "../src/vars/maps.js";
 import {
+  analyzeMapRoadTopology,
   checkGroupLocationPassable,
   checkGroupRegionPassable,
   checkGroupRoadPassable,
@@ -75,6 +76,7 @@ function makeMap(overrides: Partial<MapDefinition> & Pick<MapDefinition, "id" | 
     width: 1000,
     height: 1000,
     roads: [],
+    junctions: [],
     regions: [],
     locations: [],
     ...overrides,
@@ -445,6 +447,273 @@ describe("maps.ts 扩展契约与跨字段校验", () => {
         }),
       /循环引用/,
     );
+  });
+});
+
+describe("显式道路绑定与拓扑诊断", () => {
+  it("显式 location / junction 绑定强制合并节点并忽略微小坐标差异", () => {
+    const map = makeMap({
+      id: "bound",
+      name: "绑定图",
+      width: 500,
+      height: 400,
+      routingMode: "road",
+      locations: [{ id: "hub", name: "学府南桥", x: 100, y: 100 }],
+      junctions: [{ id: "j1", name: "冷山北口", x: 250, y: 100 }],
+      roads: [
+        {
+          id: "r1",
+          name: "西段",
+          points: [{ x: 0, y: 100 }, { x: 100.6, y: 100.4 }],
+          pointRefs: [null, { kind: "location", id: "hub" }],
+        },
+        {
+          id: "r2",
+          name: "中段",
+          points: [{ x: 99.2, y: 99.4 }, { x: 200, y: 100 }],
+          pointRefs: [{ kind: "location", id: "hub" }, null],
+        },
+        {
+          id: "r3",
+          name: "东段",
+          points: [{ x: 200, y: 100 }, { x: 250.4, y: 100.3 }],
+          pointRefs: [null, { kind: "junction", id: "j1" }],
+        },
+        {
+          id: "r4",
+          name: "北支",
+          points: [{ x: 249.5, y: 99.6 }, { x: 300, y: 100 }],
+          pointRefs: [{ kind: "junction", id: "j1" }, null],
+        },
+      ],
+    });
+    const full = planMapTravel({
+      map,
+      from: { x: 0, y: 100 },
+      to: { x: 300, y: 100 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(full.ok, true);
+    if (full.ok) {
+      assert.deepEqual(full.usedRoadIds, ["r1", "r2", "r3", "r4"]);
+      assert.ok(Math.abs(full.rawPixelDistance - 300) < 1e-6);
+    }
+
+    // 从绑定地点出发：起终点到该地点的吸附距离为 0，不产生额外连接段
+    const fromHub = planMapTravel({
+      map,
+      from: { x: 100, y: 100 },
+      to: { x: 200, y: 100 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(fromHub.ok, true);
+    if (fromHub.ok) {
+      assert.equal(fromHub.segments.some((segment) => segment.roadId === null), false);
+      assert.deepEqual(fromHub.usedRoadIds, ["r2"]);
+      assert.ok(Math.abs(fromHub.rawPixelDistance - 100) < 1e-6);
+    }
+
+    // 同样两条道路保留裸坐标时无法在 1px 级缝隙处连通（证明显式绑定确实生效）
+    const unbound = {
+      ...map,
+      roads: map.roads.map((road) => {
+        const { pointRefs: _pointRefs, ...rest } = road;
+        return rest;
+      }),
+    };
+    const broken = planMapTravel({
+      map: unbound,
+      from: { x: 0, y: 100 },
+      to: { x: 200, y: 100 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(broken.ok, false);
+  });
+
+  it("analyzeMapRoadTopology 识别 T 路口、显式度≥3 路口与多连通分量", () => {
+    const tMap = makeMap({
+      id: "t",
+      name: "T 图",
+      width: 500,
+      height: 300,
+      routingMode: "road",
+      roads: [
+        { id: "r1", name: "横路", points: [{ x: 0, y: 0 }, { x: 200, y: 0 }] },
+        { id: "r2", name: "竖路", points: [{ x: 100, y: 100 }, { x: 100, y: 0 }] },
+      ],
+    });
+    const tAnalysis = analyzeMapRoadTopology(tMap);
+    assert.equal(tAnalysis.componentCount, 1);
+    assert.deepEqual(tAnalysis.components[0]!.roadIds, ["r1", "r2"]);
+    const tNode = tAnalysis.nodes.find((node) => node.kind === "intersection");
+    assert.ok(tNode);
+    assert.equal(tNode!.degree, 3);
+    assert.deepEqual(tNode!.roadIds, ["r1", "r2"]);
+    assert.ok(Math.abs(tNode!.x - 100) < 1e-6 && Math.abs(tNode!.y) < 1e-6);
+    assert.equal(tAnalysis.danglingEndpoints.length, 0);
+
+    const junctionMap = makeMap({
+      id: "j",
+      name: "连接点图",
+      width: 400,
+      height: 300,
+      routingMode: "road",
+      junctions: [{ id: "j1", name: "冷山北口", x: 100, y: 100 }],
+      roads: [
+        {
+          id: "a",
+          name: "A",
+          points: [{ x: 0, y: 100 }, { x: 100.5, y: 100.4 }],
+          pointRefs: [null, { kind: "junction", id: "j1" }],
+        },
+        {
+          id: "b",
+          name: "B",
+          points: [{ x: 99.2, y: 99.6 }, { x: 100, y: 0 }],
+          pointRefs: [{ kind: "junction", id: "j1" }, null],
+        },
+        {
+          id: "c",
+          name: "C",
+          points: [{ x: 100.4, y: 100.2 }, { x: 200, y: 100 }],
+          pointRefs: [{ kind: "junction", id: "j1" }, null],
+        },
+        { id: "d", name: "D", points: [{ x: 300, y: 200 }, { x: 350, y: 250 }] },
+      ],
+    });
+    const analysis = analyzeMapRoadTopology(junctionMap);
+    assert.equal(analysis.componentCount, 2);
+    const junctionNode = analysis.nodes.find((node) => node.id === "junction:j1");
+    assert.ok(junctionNode);
+    assert.equal(junctionNode!.kind, "junction");
+    assert.equal(junctionNode!.refId, "j1");
+    assert.equal(junctionNode!.degree, 3);
+    assert.deepEqual(junctionNode!.roadIds, ["a", "b", "c"]);
+    const comps = analysis.components.map((component) => component.roadIds);
+    assert.deepEqual(comps, [["a", "b", "c"], ["d"]]);
+  });
+
+  it("analyzeMapRoadTopology 识别 1.68px 脱节悬空端点与最近目标类型", () => {
+    const vertexNear = makeMap({
+      id: "near-v",
+      name: "近顶点",
+      width: 400,
+      height: 300,
+      roads: [
+        {
+          id: "main",
+          name: "主路",
+          points: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 200, y: 0 }],
+        },
+        { id: "spur", name: "支路", points: [{ x: 100, y: 1.68 }, { x: 100, y: 25 }] },
+      ],
+    });
+    const nearVertex = analyzeMapRoadTopology(vertexNear);
+    assert.equal(nearVertex.componentCount, 2);
+    assert.equal(nearVertex.danglingEndpoints.length, 1);
+    const dangling = nearVertex.danglingEndpoints[0]!;
+    assert.equal(dangling.roadId, "spur");
+    assert.equal(dangling.pointIndex, 0);
+    assert.equal(dangling.nearestKind, "road-vertex");
+    assert.equal(dangling.nearestId, "main#1");
+    assert.ok(Math.abs(dangling.distancePx - 1.68) < 1e-6);
+    assert.doesNotMatch(dangling.nearestLabel, /^$/);
+
+    const segmentNear = makeMap({
+      id: "near-s",
+      name: "近线段",
+      width: 400,
+      height: 300,
+      roads: [
+        { id: "main", name: "主路", points: [{ x: 0, y: 0 }, { x: 200, y: 0 }] },
+        { id: "spur", name: "支路", points: [{ x: 100, y: 1.68 }, { x: 100, y: 25 }] },
+      ],
+    });
+    const nearSegment = analyzeMapRoadTopology(segmentNear);
+    assert.equal(nearSegment.danglingEndpoints.length, 1);
+    assert.equal(nearSegment.danglingEndpoints[0]!.nearestKind, "road-segment");
+    assert.equal(nearSegment.danglingEndpoints[0]!.nearestId, "main@0");
+    assert.ok(Math.abs(nearSegment.danglingEndpoints[0]!.distancePx - 1.68) < 1e-6);
+
+    // 阈值可配置：默认 20px 收 1.68px，极低阈值则不纳入
+    assert.equal(analyzeMapRoadTopology(vertexNear, undefined, { danglingThresholdPx: 1 }).danglingEndpoints.length, 0);
+    assert.equal(analyzeMapRoadTopology(vertexNear, undefined, { danglingThresholdPx: 2 }).danglingEndpoints.length, 1);
+
+    // 精确重合的 T 路口被合并，不算悬空
+    const merged = makeMap({
+      id: "merged",
+      name: "已合并",
+      width: 400,
+      height: 300,
+      roads: [
+        { id: "main", name: "主路", points: [{ x: 0, y: 0 }, { x: 200, y: 0 }] },
+        { id: "spur", name: "支路", points: [{ x: 100, y: 0 }, { x: 100, y: 25 }] },
+      ],
+    });
+    assert.equal(analyzeMapRoadTopology(merged).danglingEndpoints.length, 0);
+  });
+
+  it("analyzeMapRoadTopology 识别带比例尺阈值的孤立地点并遵循未配置阈值语义", () => {
+    const map = makeMap({
+      id: "iso",
+      name: "孤立图",
+      width: 700,
+      height: 500,
+      routingMode: "road",
+      scale: { unitsPerPixel: 2, unit: "m" },
+      locations: [
+        { id: "bound", name: "桥头", x: 0, y: 0 },
+        { id: "far", name: "远村", x: 100, y: 130 },
+        { id: "near", name: "近村", x: 100, y: 30 },
+      ],
+      roads: [
+        {
+          id: "a",
+          name: "A",
+          points: [{ x: 0, y: 0 }, { x: 300, y: 0 }],
+          pointRefs: [{ kind: "location", id: "bound" }, null],
+        },
+        { id: "b", name: "B", points: [{ x: 500, y: 100 }, { x: 600, y: 100 }] },
+      ],
+    });
+    const config = {
+      baseSpeed: 1,
+      groupSpeedMode: "min" as const,
+      distanceUnit: "m" as const,
+      roadSnapMaxDistance: 100,
+    };
+    const analysis = analyzeMapRoadTopology(map, config);
+    assert.equal(analysis.componentCount, 2);
+    assert.deepEqual(analysis.isolatedLocations.map((item) => item.locationId), ["far"]);
+    const far = analysis.isolatedLocations[0]!;
+    assert.equal(far.name, "远村");
+    assert.equal(far.bound, false);
+    assert.ok(Math.abs(far.nearestDistancePx! - 130) < 1e-6);
+    assert.ok(Math.abs(far.nearestDistanceScaled! - 260) < 1e-6);
+    assert.equal(far.distanceUnit, "m");
+    assert.equal(far.maxSnapDistance, 100);
+
+    // 未配置 roadSnapMaxDistance 时，有道路且距离有限的地点不标孤立
+    const noMax = analyzeMapRoadTopology(map, { baseSpeed: 1, groupSpeedMode: "min" });
+    assert.equal(noMax.isolatedLocations.length, 0);
+
+    // 无道路时所有未绑定地点均孤立，距离字段为 null
+    const noRoads = makeMap({
+      id: "none",
+      name: "无路",
+      width: 700,
+      height: 500,
+      locations: [{ id: "lonely", name: "孤点", x: 10, y: 20 }],
+    });
+    const noRoadsAnalysis = analyzeMapRoadTopology(noRoads);
+    assert.equal(noRoadsAnalysis.componentCount, 0);
+    assert.equal(noRoadsAnalysis.isolatedLocations.length, 1);
+    assert.equal(noRoadsAnalysis.isolatedLocations[0]!.nearestDistancePx, null);
+    assert.equal(noRoadsAnalysis.isolatedLocations[0]!.nearestDistanceScaled, null);
+    assert.equal(noRoadsAnalysis.isolatedLocations[0]!.bound, false);
   });
 });
 

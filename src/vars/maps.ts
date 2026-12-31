@@ -40,6 +40,26 @@ export const MapPointSchema = z
   .strict();
 export type MapPoint = z.infer<typeof MapPointSchema>;
 
+/** 显式道路连接点（路口 / 共享顶点）：可被道路顶点通过 pointRefs 绑定。 */
+export const MapJunctionSchema = z
+  .object({
+    id: z.string().min(1),
+    x: z.number().finite(),
+    y: z.number().finite(),
+    name: z.string().optional(),
+  })
+  .strict();
+export type MapJunction = z.infer<typeof MapJunctionSchema>;
+
+/** 道路顶点对同图地点或连接点的显式引用。 */
+export const MapRoadPointRefSchema = z
+  .object({
+    kind: z.enum(["location", "junction"]),
+    id: z.string().min(1),
+  })
+  .strict();
+export type MapRoadPointRef = z.infer<typeof MapRoadPointRefSchema>;
+
 /** 可选标签偏移（地图坐标单位；允许负值，将标签锚点从默认位置平移）。 */
 export const MapLabelOffsetSchema = z
   .object({
@@ -123,6 +143,8 @@ export const MapRoadSchema = z
     name: z.string().min(1),
     /** 道路折线顶点序列（至少 2 个点） */
     points: z.array(MapPointSchema).min(2),
+    /** 与 points 等长的可选绑定引用；null 表示使用裸坐标 */
+    pointRefs: z.array(MapRoadPointRefSchema.nullable()).optional(),
     /** 是否双向通行（运行期缺省 true） */
     bidirectional: z.boolean().optional(),
     /** 道路独立 level（可选；缺省继承所在区域） */
@@ -203,6 +225,8 @@ export const MapDefinitionSchema = z
     routingMode: z.enum(["straight", "road"]).optional(),
     /** 道路折线集合（缺省空数组） */
     roads: z.array(MapRoadSchema).default([]),
+    /** 显式连接点集合（缺省空数组） */
+    junctions: z.array(MapJunctionSchema).default([]),
     /** 同图相遇判定距离（可选，正有限数） */
     encounterDistance: z.number().positive().finite().nullable().optional(),
     /** 可选现实比例尺（每画布像素对应的现实距离与单位） */
@@ -212,6 +236,30 @@ export const MapDefinitionSchema = z
   })
   .strict();
 export type MapDefinition = z.infer<typeof MapDefinitionSchema>;
+
+/** 解析道路顶点的当前坐标：有效绑定取目标当前坐标，否则保留裸坐标。 */
+export function resolveMapRoadPoints(
+  map: Pick<MapDefinition, "locations" | "junctions">,
+  road: Pick<MapRoad, "points" | "pointRefs">,
+): MapPoint[] {
+  const locationById = new Map<string, MapLocation>();
+  for (const location of map.locations ?? []) locationById.set(location.id, location);
+  const junctionById = new Map<string, MapJunction>();
+  for (const junction of map.junctions ?? []) junctionById.set(junction.id, junction);
+  return road.points.map((point, index) => {
+    const ref = road.pointRefs?.[index];
+    if (ref !== undefined && ref !== null) {
+      if (ref.kind === "location") {
+        const target = locationById.get(ref.id);
+        if (target !== undefined) return { x: target.x, y: target.y };
+      } else if (ref.kind === "junction") {
+        const target = junctionById.get(ref.id);
+        if (target !== undefined) return { x: target.x, y: target.y };
+      }
+    }
+    return { x: point.x, y: point.y };
+  });
+}
 
 export const MapPeacefulWakeConfigSchema = z
   .object({
@@ -319,9 +367,11 @@ function validateRequiredAbilities(
  * 严格解析地图注册表：
  * - 校验 Zod 形状（strict，无多余键）
  * - 校验 maps[].id 唯一
- * - 校验每张图内 regions[].id、roads[].id、locations[].id 唯一
+ * - 校验每张图内 regions[].id、roads[].id、junctions[].id、locations[].id 唯一
+ * - 校验地点与连接点坐标位于地图边界内
  * - 校验 region.parentId 在同图存在且无父子循环引用
  * - 校验 road.segmentFactors 长度等于 points.length - 1
+ * - 校验 road.pointRefs 长度等于 points.length，且非空引用指向同图存在的地点或连接点
  * - 校验 location.regionId（若非空）在同图存在
  * - 校验 parentMapId / parentLocationId 成对存在、目标合法、无层级循环且同一地点不被多张子图认领
  * - 校验所有 passableWhen / levelRules[].when / speedFactorRules[].when / travel.speedExpr 语法合法且无骰子
@@ -394,6 +444,19 @@ export function parseMapsRegistry(raw: unknown, abilities?: AbilitiesRegistry): 
       for (const id of visiting) visited.add(id);
     }
 
+    const junctionIds = new Set<string>();
+    for (const junction of map.junctions) {
+      if (junctionIds.has(junction.id)) {
+        throw new Error(`地图 "${map.id}" 的连接点 ID 重复: ${junction.id}`);
+      }
+      junctionIds.add(junction.id);
+      if (junction.x < 0 || junction.x > map.width || junction.y < 0 || junction.y > map.height) {
+        throw new Error(
+          `地图 "${map.id}" 的连接点 "${junction.id}" 坐标超出地图范围: (${junction.x}, ${junction.y})，允许范围 [0, ${map.width}] × [0, ${map.height}]`,
+        );
+      }
+    }
+
     const roadIds = new Set<string>();
     for (const road of map.roads) {
       if (roadIds.has(road.id)) {
@@ -419,9 +482,40 @@ export function parseMapsRegistry(raw: unknown, abilities?: AbilitiesRegistry): 
       if (loc.regionId !== undefined && loc.regionId !== null && !regionById.has(loc.regionId)) {
         throw new Error(`地图 "${map.id}" 的地点 "${loc.id}" 引用了不存在的区域: ${loc.regionId}`);
       }
+      if (loc.x < 0 || loc.x > map.width || loc.y < 0 || loc.y > map.height) {
+        throw new Error(
+          `地图 "${map.id}" 的地点 "${loc.id}" 坐标超出地图范围: (${loc.x}, ${loc.y})，允许范围 [0, ${map.width}] × [0, ${map.height}]`,
+        );
+      }
       const ctx = `地图 "${map.id}" 地点 "${loc.id}"`;
       validateDynamicRules(loc, ctx);
       validateRequiredAbilities(loc.requiredAbilities, abilities, ctx);
+    }
+
+    for (const road of map.roads) {
+      if (road.pointRefs === undefined) continue;
+      if (road.pointRefs.length !== road.points.length) {
+        throw new Error(
+          `地图 "${map.id}" 的道路 "${road.id}" pointRefs 长度（${road.pointRefs.length}）必须等于 points.length（${road.points.length}）`,
+        );
+      }
+      for (let i = 0; i < road.pointRefs.length; i += 1) {
+        const ref = road.pointRefs[i];
+        if (ref === undefined || ref === null) continue;
+        if (ref.kind === "location") {
+          if (!locationIds.has(ref.id)) {
+            throw new Error(
+              `地图 "${map.id}" 的道路 "${road.id}" 第 ${i + 1} 个顶点引用了不存在的地点: ${ref.id}`,
+            );
+          }
+        } else if (ref.kind === "junction") {
+          if (!junctionIds.has(ref.id)) {
+            throw new Error(
+              `地图 "${map.id}" 的道路 "${road.id}" 第 ${i + 1} 个顶点引用了不存在的连接点: ${ref.id}`,
+            );
+          }
+        }
+      }
     }
     locationIdsByMap.set(map.id, locationIds);
   }

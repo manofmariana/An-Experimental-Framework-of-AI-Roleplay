@@ -17,6 +17,7 @@ import {
   regionDepth,
   resolveCharacterMapPosition,
   resolveLocationEffectiveLevel,
+  resolveMapRoadPoints,
   scaffoldMapBindingsIntoTemplate,
   type MapDefinition,
   type MapPoint,
@@ -46,6 +47,7 @@ function sampleMap(): MapDefinition {
     height: 800,
     background: "mainland.png",
     roads: [],
+    junctions: [],
     regions: [
       {
         id: "r-outer",
@@ -450,6 +452,224 @@ describe("空间几何与区域层级查询", () => {
 
   it("distanceBetween 欧氏距离", () => {
     assert.equal(distanceBetween({ x: 0, y: 0 }, { x: 3, y: 4 }), 5);
+  });
+});
+
+describe("道路连接点与显式顶点绑定契约", () => {
+  function topologyMap(overrides: Partial<MapDefinition> = {}): MapDefinition {
+    return {
+      id: "topo",
+      name: "拓扑图",
+      width: 400,
+      height: 300,
+      roads: [],
+      junctions: [],
+      regions: [],
+      locations: [],
+      ...overrides,
+    };
+  }
+
+  it("解析合法 junctions 与 pointRefs，并保留旧格式缺省", () => {
+    const raw = {
+      maps: [
+        {
+          id: "m",
+          name: "M",
+          width: 400,
+          height: 300,
+          junctions: [
+            { id: "j1", x: 100, y: 100, name: "冷山北口" },
+            { id: "j2", x: 400, y: 300 },
+          ],
+          locations: [{ id: "l1", name: "学府南桥", x: 0, y: 0 }],
+          roads: [
+            {
+              id: "r1",
+              name: "主路",
+              points: [
+                { x: 0, y: 0 },
+                { x: 100, y: 100 },
+                { x: 200, y: 100 },
+              ],
+              pointRefs: [{ kind: "location", id: "l1" }, { kind: "junction", id: "j1" }, null],
+            },
+          ],
+        },
+      ],
+    };
+    const parsed = parseMapsRegistry(raw);
+    const map = parsed.maps[0]!;
+    assert.deepEqual(map.junctions, [
+      { id: "j1", x: 100, y: 100, name: "冷山北口" },
+      { id: "j2", x: 400, y: 300 },
+    ]);
+    assert.deepEqual(map.roads[0]!.pointRefs, [
+      { kind: "location", id: "l1" },
+      { kind: "junction", id: "j1" },
+      null,
+    ]);
+
+    const legacy = parseMapsRegistry({
+      maps: [
+        {
+          id: "old",
+          name: "旧图",
+          width: 100,
+          height: 100,
+          roads: [{ id: "r", name: "R", points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] }],
+        },
+      ],
+    });
+    assert.deepEqual(legacy.maps[0]!.junctions, []);
+    assert.equal(legacy.maps[0]!.roads[0]!.pointRefs, undefined);
+  });
+
+  it("拒绝重复/越界 junction、长度不匹配 pointRefs 与悬空引用", () => {
+    const base = {
+      id: "m",
+      name: "M",
+      width: 400,
+      height: 300,
+      locations: [{ id: "l1", name: "L1", x: 10, y: 10 }],
+      junctions: [{ id: "j1", x: 100, y: 100, name: "J1" }],
+    };
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [{ ...base, junctions: [{ id: "j1", x: 1, y: 1 }, { id: "j1", x: 2, y: 2 }] }],
+        }),
+      /连接点 ID 重复/,
+    );
+    for (const bad of [
+      { id: "j1", x: -1, y: 0 },
+      { id: "j1", x: 401, y: 0 },
+      { id: "j1", x: 0, y: -1 },
+      { id: "j1", x: 0, y: 301 },
+    ]) {
+      assert.throws(
+        () => parseMapsRegistry({ maps: [{ ...base, junctions: [bad] }] }),
+        /连接点.*超出地图范围/,
+      );
+    }
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [{ ...base, roads: [{ id: "r", name: "R", points: [{ x: 0, y: 0 }, { x: 10, y: 0 }], pointRefs: [null] }] }],
+        }),
+      /pointRefs 长度/,
+    );
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [
+            {
+              ...base,
+              roads: [
+                {
+                  id: "r",
+                  name: "R",
+                  points: [{ x: 0, y: 0 }, { x: 10, y: 0 }],
+                  pointRefs: [{ kind: "location", id: "ghost" }, null],
+                },
+              ],
+            },
+          ],
+        }),
+      /不存在的地点/,
+    );
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [
+            {
+              ...base,
+              roads: [
+                {
+                  id: "r",
+                  name: "R",
+                  points: [{ x: 0, y: 0 }, { x: 10, y: 0 }],
+                  pointRefs: [null, { kind: "junction", id: "ghost" }],
+                },
+              ],
+            },
+          ],
+        }),
+      /不存在的连接点/,
+    );
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [
+            {
+              ...base,
+              roads: [
+                {
+                  id: "r",
+                  name: "R",
+                  points: [{ x: 0, y: 0 }, { x: 10, y: 0 }],
+                  pointRefs: [{ kind: "other", id: "l1" }, null],
+                },
+              ],
+            },
+          ],
+        }),
+    );
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [{ ...base, locations: [{ id: "l1", name: "L1", x: 500, y: 10 }] }],
+        }),
+      /地点.*超出地图范围/,
+    );
+  });
+
+  it("resolveMapRoadPoints 取目标当前坐标，null 与失效引用回退裸坐标", () => {
+    const map = topologyMap({
+      junctions: [{ id: "j1", x: 100, y: 100 }],
+      locations: [{ id: "l1", name: "L1", x: 50, y: 60 }],
+      roads: [
+        {
+          id: "r",
+          name: "R",
+          points: [
+            { x: 999, y: 999 },
+            { x: 888, y: 888 },
+            { x: 77, y: 88 },
+          ],
+          pointRefs: [{ kind: "location", id: "l1" }, { kind: "junction", id: "j1" }, null],
+        },
+      ],
+    });
+    assert.deepEqual(resolveMapRoadPoints(map, map.roads[0]!), [
+      { x: 50, y: 60 },
+      { x: 100, y: 100 },
+      { x: 77, y: 88 },
+    ]);
+    const staleRefs = {
+      points: [
+        { x: 1, y: 2 },
+        { x: 3, y: 4 },
+        { x: 5, y: 6 },
+      ],
+      pointRefs: [
+        { kind: "location" as const, id: "missing" },
+        undefined as never,
+        { kind: "junction" as const, id: "missing-j" },
+      ],
+    };
+    assert.deepEqual(resolveMapRoadPoints(map, staleRefs), [
+      { x: 1, y: 2 },
+      { x: 3, y: 4 },
+      { x: 5, y: 6 },
+    ]);
+    const plain = topologyMap({
+      roads: [{ id: "plain", name: "Plain", points: [{ x: 1, y: 2 }, { x: 3, y: 4 }] }],
+    });
+    assert.deepEqual(resolveMapRoadPoints(plain, plain.roads[0]!), [
+      { x: 1, y: 2 },
+      { x: 3, y: 4 },
+    ]);
   });
 });
 

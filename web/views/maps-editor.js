@@ -24,6 +24,8 @@ import {
   computeScaleBarSpec,
   computeClientRegionLevelPreview,
   createMapsModel,
+  formatMapDistanceValue,
+  formatMapSpeedValue,
   getDescendantMapIds,
   getDescendantRegionIds,
   makeRectPolygon,
@@ -47,6 +49,10 @@ import {
   viewportToViewBox,
   zoomMapViewportAt,
 } from "./map-label-layout.js";
+import {
+  analyzeMapTopology,
+  resolveRoadPoints,
+} from "./map-topology.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -199,6 +205,7 @@ export function createMapsEditor({
   let rectDrag = null; // { startX, startY, currX, currY }
   let locDrag = null; // { locId, offsetX, offsetY }
   let roadVertexDrag = null; // { roadId, index, moved }
+  let junctionDrag = null; // { mapId, junctionId, offsetX, offsetY, moved }
   let regionVertexDrag = null; // { mapId, regionId, index, moved, offsetX, offsetY, fromInsert }
   let regionTranslateDrag = null; // { mapId, regionId, startX, startY, startPolygon, moved }
   let regionSnap = null; // 当前顶点拖拽命中的吸附结果
@@ -222,6 +229,12 @@ export function createMapsEditor({
   let panGesture = null;
   let suppressNextClick = false;
   let spaceHeld = false;
+  let topologyPanelOpen = true;
+  let testRoute = null; // { mapId, from, to, loading, result }
+  let testRouteEpoch = 0;
+  let roadRenderRefs = new Map();
+  let topoBoundLocEls = new Map();
+  let topoIsolatedEls = new Map();
 
   // 两点标定与比例尺标尺瞬态
   let calibration = null; // { mapId, first: {x,y}|null, second: {x,y}|null, hover: {x,y}|null } | null
@@ -245,6 +258,13 @@ export function createMapsEditor({
     if (ev?.isComposing) return;
     if (isEditableTarget(ev?.target)) return;
     if (root?.isConnected === false) return;
+    if (ev?.key === "Escape" && tool === "testRoute" && testRoute !== null) {
+      clearTestRouteState();
+      setFeedback("info", "已清除试算路径。");
+      renderCanvas();
+      renderFeedback();
+      return;
+    }
     if (ev?.key === " ") {
       if (calibration !== null) return;
       spaceHeld = true;
@@ -379,6 +399,7 @@ export function createMapsEditor({
       { value: "polygon", label: "绘制多边形区域" },
       { value: "road", label: "绘制道路" },
       { value: "location", label: "放置地点" },
+      { value: "testRoute", label: "试算寻路" },
     ],
     value: tool,
     size: "sm",
@@ -408,7 +429,24 @@ export function createMapsEditor({
     onClick: () => openTravelModal(),
   });
 
-  toolbarCenter.append(toolSeg.root, bindingsBtn, travelBtn);
+  const topologyBtn = createButton({
+    el,
+    label: "拓扑诊断",
+    variant: "secondary",
+    size: "sm",
+    title: "展开或收起道路拓扑诊断面板",
+    onClick: () => {
+      topologyPanelOpen = !topologyPanelOpen;
+      syncTopologyToggle();
+      renderTopologyDiagnostics();
+      renderCanvas();
+    },
+  });
+  topologyBtn.classList.add("maps-editor__topology-btn");
+  topologyBtn.setAttribute?.("aria-pressed", topologyPanelOpen ? "true" : "false");
+  if (topologyPanelOpen) topologyBtn.classList.add("is-active");
+
+  toolbarCenter.append(toolSeg.root, bindingsBtn, travelBtn, topologyBtn);
 
   const dirtyBadge = createBadge({ el, text: "已同步", tone: "neutral" });
   const resetBtn = createButton({
@@ -467,6 +505,8 @@ export function createMapsEditor({
   const feedbackBar = el("div", "maps-editor__feedback");
   feedbackBar.hidden = true;
 
+  const topologyPanel = el("div", "maps-topology-panel");
+
   const body = el("div", "maps-editor__body");
   const canvasPane = el("div", "maps-editor__canvas-pane");
   const inspectorPane = el("div", "maps-editor__inspector");
@@ -479,7 +519,7 @@ export function createMapsEditor({
 
   const coordsReadout = el("div", "map-canvas__coords", "坐标：—");
 
-  root.append(datalist, abilityDatalist, toolbar, feedbackBar, body);
+  root.append(datalist, abilityDatalist, toolbar, feedbackBar, topologyPanel, body);
 
   // 当前 SVG 引用（拖拽与悬浮坐标计算使用）
   let currentSvg = null;
@@ -496,6 +536,15 @@ export function createMapsEditor({
       spaceHeld = true;
       currentSvg?.classList?.add?.("is-pan-ready");
       ev.preventDefault?.();
+      return;
+    }
+    if (ev.key === "Escape" && tool === "testRoute") {
+      if (testRoute !== null) {
+        clearTestRouteState();
+        setFeedback("info", "已清除试算路径。");
+        renderCanvas();
+        renderFeedback();
+      }
       return;
     }
     if (ev.key === "Escape" && layerMenuOpen) {
@@ -556,11 +605,13 @@ export function createMapsEditor({
     clearActiveListeners();
     cancelCalibration();
     panGesture = null;
+    clearTestRouteState();
     polyDraft = [];
     roadDraft = [];
     rectDrag = null;
     locDrag = null;
     roadVertexDrag = null;
+    junctionDrag = null;
     regionVertexDrag = null;
     regionTranslateDrag = null;
     regionSnap = null;
@@ -614,13 +665,124 @@ export function createMapsEditor({
     }
   }
 
+  function clearTestRouteState() {
+    testRouteEpoch += 1;
+    testRoute = null;
+  }
+
+  function formatTestRouteSummary(result) {
+    const unit =
+      result?.distanceUnit === "m" || result?.distanceUnit === "km" ? result.distanceUnit : null;
+    const distanceText = unit
+      ? formatMapDistanceValue(result.totalDistance, unit)
+      : formatCoord(result?.totalDistance);
+    const speedText = unit
+      ? formatMapSpeedValue(result.speed, unit)
+      : formatCoord(result?.speed);
+    return `试算寻路：距离 ${distanceText} · 速度 ${speedText} · 预计 ${formatCoord(result?.travelMinutes)} 分钟`;
+  }
+
+  function testRouteFeedback() {
+    if (tool !== "testRoute" || testRoute === null) return null;
+    if (testRoute.loading) return { tone: "", text: "试算寻路：正在计算路线…" };
+    if (testRoute.result) {
+      if (testRoute.result.ok === true) {
+        return { tone: "ok", text: formatTestRouteSummary(testRoute.result) };
+      }
+      return {
+        tone: "error",
+        text: `试算寻路失败：${testRoute.result.reason ?? "未知原因"}`,
+      };
+    }
+    if (testRoute.from) {
+      return {
+        tone: "",
+        text: `试算寻路：已选择起点 (${formatCoord(testRoute.from.x)}, ${formatCoord(testRoute.from.y)})，请点击终点（点击地点可直接取地点坐标，Esc 清除）。`,
+      };
+    }
+    return null;
+  }
+
+  async function runTestRoute(map, from, to) {
+    const epoch = ++testRouteEpoch;
+    testRoute = { mapId: map.id, from: { ...from }, to: { ...to }, loading: true, result: null };
+    renderCanvas();
+    renderFeedback();
+    if (!currentSetId) {
+      if (disposed || epoch !== testRouteEpoch) return;
+      testRoute = {
+        ...testRoute,
+        loading: false,
+        result: { ok: false, reason: "当前未绑定世界包，无法试算寻路" },
+      };
+      renderCanvas();
+      renderFeedback();
+      return;
+    }
+    try {
+      const resp = await api(
+        `/api/worlds/${encodeURIComponent(currentSetId)}/maps/preview-route`,
+        "POST",
+        {
+          mapId: map.id,
+          from: { x: from.x, y: from.y },
+          to: { x: to.x, y: to.y },
+          registry: model.toPayload(),
+        },
+      );
+      if (disposed || epoch !== testRouteEpoch) return;
+      if (!testRoute || testRoute.mapId !== map.id) return;
+      testRoute = {
+        ...testRoute,
+        loading: false,
+        result: resp ?? { ok: false, reason: "未返回路线测算结果" },
+      };
+    } catch (err) {
+      if (disposed || epoch !== testRouteEpoch) return;
+      if (!testRoute || testRoute.mapId !== map.id) return;
+      testRoute = {
+        ...testRoute,
+        loading: false,
+        result: { ok: false, reason: err?.message ?? String(err) },
+      };
+    }
+    renderCanvas();
+    renderFeedback();
+  }
+
+  function handleTestRouteClick(map, point) {
+    if (
+      testRoute === null ||
+      testRoute.mapId !== map.id ||
+      testRoute.to !== null ||
+      testRoute.result !== null ||
+      testRoute.loading
+    ) {
+      clearTestRouteState();
+      testRoute = {
+        mapId: map.id,
+        from: { x: point.x, y: point.y },
+        to: null,
+        loading: false,
+        result: null,
+      };
+      renderCanvas();
+      renderFeedback();
+      return;
+    }
+    const from = testRoute.from;
+    if (!from) return;
+    void runTestRoute(map, from, point);
+  }
+
   function renderFeedback() {
     feedbackBar.textContent = "";
     const activeRegion = getSelectedRegion();
     const activeGeometry = activeRegion ? validateRegionPolygonGeometry(activeRegion.polygon) : null;
     const regionWarning = activeGeometry && activeGeometry.ok === false ? activeGeometry.warnings.join("；") : "";
     lastFeedbackGeometryWarning = regionWarning;
-    const hasMsg = Boolean(feedbackState.text) || Boolean(regionWarning);
+    const routeMessage = testRouteFeedback();
+    const hasMsg = Boolean(routeMessage?.text) || Boolean(feedbackState.text) || Boolean(regionWarning);
     const isCalibrating = calibration !== null;
     const isDrawingPoly = tool === "polygon" && polyDraft.length > 0;
     const isPolyMode = tool === "polygon" && !isDrawingPoly && model.getSelectedMap() !== null;
@@ -628,15 +790,17 @@ export function createMapsEditor({
     const isRoadMode = tool === "road" && !isDrawingRoad && model.getSelectedMap() !== null;
     const isRectMode = tool === "rect" && model.getSelectedMap() !== null;
     const isLocMode = tool === "location" && model.getSelectedMap() !== null;
+    const isTestRouteMode = tool === "testRoute" && model.getSelectedMap() !== null;
 
-    if (!hasMsg && !isCalibrating && !isDrawingPoly && !isPolyMode && !isDrawingRoad && !isRoadMode && !isRectMode && !isLocMode) {
+    if (!hasMsg && !isCalibrating && !isDrawingPoly && !isPolyMode && !isDrawingRoad && !isRoadMode && !isRectMode && !isLocMode && !isTestRouteMode) {
       feedbackBar.hidden = true;
       return;
     }
 
     feedbackBar.hidden = false;
     feedbackBar.className = "maps-editor__feedback";
-    const feedbackTone = feedbackState.tone === "error" ? "error" : regionWarning ? "warning" : feedbackState.tone;
+    const rawTone = routeMessage ? routeMessage.tone : feedbackState.tone;
+    const feedbackTone = rawTone === "error" ? "error" : regionWarning ? "warning" : rawTone;
     if (feedbackTone === "error") feedbackBar.classList.add("is-error");
     else if (feedbackTone === "ok") feedbackBar.classList.add("is-ok");
     else if (feedbackTone === "warning") feedbackBar.classList.add("is-warning");
@@ -652,6 +816,8 @@ export function createMapsEditor({
       textNode.textContent = `正在绘制多边形：已添加 ${polyDraft.length} 个顶点（点击首点、双击画布或点击「完成多边形」闭合）。${regionWarning ? ` ｜ 几何提示：${regionWarning}` : ""}`;
     } else if (isDrawingRoad) {
       textNode.textContent = `正在绘制道路：已添加 ${roadDraft.length} 个顶点（双击画布、按 Enter 或点击「完成道路」提交，Esc 取消）。${regionWarning ? ` ｜ 几何提示：${regionWarning}` : ""}`;
+    } else if (routeMessage) {
+      textNode.textContent = routeMessage.text;
     } else if (feedbackState.text && regionWarning) {
       textNode.textContent = `${feedbackState.text} ｜ 几何提示：${regionWarning}`;
     } else if (feedbackState.text) {
@@ -666,6 +832,8 @@ export function createMapsEditor({
       textNode.textContent = "矩形模式：在画布上按住鼠标并拖拽起止点生成 4 顶点矩形区域。";
     } else if (isLocMode) {
       textNode.textContent = "放置地点模式：点击画布任意位置即可新建地点节点。";
+    } else if (isTestRouteMode) {
+      textNode.textContent = "试算寻路：依次点击画布起点与终点，将用当前未保存草稿向服务端试算路线（Esc 清除）。";
     }
     feedbackBar.appendChild(textNode);
 
@@ -755,6 +923,24 @@ export function createMapsEditor({
       actions.append(finishBtn, undoBtn, cancelBtn);
       feedbackBar.appendChild(actions);
     }
+
+    if (isTestRouteMode && testRoute !== null) {
+      const actions = el("div", "maps-editor__feedback-actions");
+      const clearBtn = createButton({
+        el,
+        label: "清除试算",
+        variant: "ghost",
+        size: "sm",
+        onClick: () => {
+          clearTestRouteState();
+          setFeedback("info", "已清除试算路径。");
+          renderCanvas();
+          renderFeedback();
+        },
+      });
+      actions.append(clearBtn);
+      feedbackBar.appendChild(actions);
+    }
   }
 
   function finishPolygonDraft() {
@@ -776,15 +962,28 @@ export function createMapsEditor({
   function finishRoadDraft() {
     const map = model.getSelectedMap();
     if (!map || roadDraft.length < 2) return;
+    const draftPoints = roadDraft.map((pt) => ({ x: roundCoord(pt.x), y: roundCoord(pt.y) }));
+    const draftSnaps = roadDraft.map((pt) => pt.snapTarget ?? null);
     model.pushHistorySnapshot("绘制道路");
     const road = model.addRoad(map.id, {
-      points: roadDraft.map((pt) => ({ x: roundCoord(pt.x), y: roundCoord(pt.y) })),
+      points: draftPoints,
       bidirectional: true,
     });
     roadDraft = [];
     if (road) {
+      let boundCount = 0;
+      for (let i = 0; i < draftSnaps.length; i += 1) {
+        const target = draftSnaps[i];
+        if (!target) continue;
+        if (applyRoadVertexSnapBinding(map.id, road.id, i, target)) boundCount += 1;
+      }
       model.selectEntity({ kind: "road", id: road.id });
-      setFeedback("ok", `已创建道路「${road.name}」（可在右侧修改名称、通行与移速规则）。`);
+      setFeedback(
+        "ok",
+        boundCount > 0
+          ? `已创建道路「${road.name}」并落定 ${boundCount} 个拓扑绑定（可在右侧修改名称、通行与移速规则）。`
+          : `已创建道路「${road.name}」（可在右侧修改名称、通行与移速规则）。`,
+      );
     }
     renderAll();
   }
@@ -1766,6 +1965,77 @@ export function createMapsEditor({
     return result.snapped ? result : null;
   }
 
+  function collectRoadSnapTargets(map, excludeRoadId = null) {
+    const locations = [];
+    const junctions = [];
+    const vertices = [];
+    const segments = [];
+    for (const loc of map?.locations ?? []) {
+      if (!loc || !Number.isFinite(loc.x) || !Number.isFinite(loc.y)) continue;
+      locations.push({
+        x: loc.x,
+        y: loc.y,
+        kind: "location",
+        entityId: loc.id,
+        label: loc.name || loc.id,
+      });
+    }
+    for (const junction of map?.junctions ?? []) {
+      if (!junction || !Number.isFinite(junction.x) || !Number.isFinite(junction.y)) continue;
+      junctions.push({
+        x: junction.x,
+        y: junction.y,
+        kind: "junction",
+        entityId: junction.id,
+        label: junction.name || junction.id,
+      });
+    }
+    for (const road of map?.roads ?? []) {
+      if (excludeRoadId !== null && road.id === excludeRoadId) continue;
+      const points = resolveRoadPoints(map, road);
+      const roadName = road.name || road.id;
+      for (let i = 0; i < points.length; i += 1) {
+        vertices.push({
+          x: points[i].x,
+          y: points[i].y,
+          kind: "road-vertex",
+          entityId: road.id,
+          index: i,
+          label: `${roadName} · 顶点 #${i + 1}`,
+        });
+      }
+      for (let i = 0; i < points.length - 1; i += 1) {
+        segments.push({
+          a: points[i],
+          b: points[i + 1],
+          kind: "road-segment",
+          entityId: road.id,
+          edgeIndex: i,
+          label: `${roadName} · 线段 #${i + 1}`,
+        });
+      }
+    }
+    return { locations, junctions, vertices, segments };
+  }
+
+  function resolveRoadSnapForPoint(rawPoint, map, { excludeRoadId = null, bypass = false } = {}) {
+    if (!snapEnabled || bypass || !map) return null;
+    const groups = collectRoadSnapTargets(map, excludeRoadId);
+    const threshold = snapThresholdFor(currentSvg);
+    const passes = [
+      { points: groups.locations, segments: [] },
+      { points: groups.junctions, segments: [] },
+      { points: groups.vertices, segments: [] },
+      { points: [], segments: groups.segments },
+    ];
+    for (const targets of passes) {
+      if (targets.points.length === 0 && targets.segments.length === 0) continue;
+      const result = snapPointToMapTargets(rawPoint, targets, { threshold });
+      if (result.snapped) return result;
+    }
+    return null;
+  }
+
   function snapIndicatorText(snap) {
     const target = snap?.target ?? null;
     if (!target) return "吸附";
@@ -1776,6 +2046,10 @@ export function createMapsEditor({
         : `吸附：${label} · 顶点`;
     }
     if (target.kind === "region-edge") return `吸附：${label} · 边线`;
+    if (target.kind === "location") return `吸附：地点 ${label}`;
+    if (target.kind === "junction") return `吸附：连接点 ${label}`;
+    if (target.kind === "road-vertex") return `吸附：${label}`;
+    if (target.kind === "road-segment") return `吸附：${label} · T 路口`;
     return `吸附：${label}`;
   }
 
@@ -1816,6 +2090,288 @@ export function createMapsEditor({
     setClass(ref.group, "is-vertex", !isEdge);
     ref.group.setAttribute?.("visibility", "visible");
     setClass(ref.group, "is-visible", true);
+  }
+
+  function refreshTopologyLiveVisuals(map) {
+    if (!map) return;
+    for (const loc of map.locations ?? []) {
+      const boundEl = topoBoundLocEls.get(loc.id);
+      if (boundEl) {
+        boundEl.setAttribute?.("cx", String(loc.x));
+        boundEl.setAttribute?.("cy", String(loc.y));
+      }
+      const isolatedEl = topoIsolatedEls.get(loc.id);
+      if (isolatedEl) {
+        isolatedEl.setAttribute?.("cx", String(loc.x));
+        isolatedEl.setAttribute?.("cy", String(loc.y));
+      }
+    }
+  }
+
+  function refreshRoadLinesLive(mapId) {
+    const map = model.getMap(mapId);
+    if (!map) return;
+    for (const [roadId, refs] of roadRenderRefs) {
+      const road = (map.roads ?? []).find((item) => item.id === roadId);
+      if (!road) continue;
+      const points = resolveRoadPoints(map, road);
+      const attr = polylineToSvgPoints(points);
+      refs.hitLine?.setAttribute?.("points", attr);
+      refs.visLine?.setAttribute?.("points", attr);
+      for (const [index, handle] of refs.handles ?? []) {
+        const pt = points[index];
+        if (!pt) continue;
+        handle.setAttribute?.("cx", String(pt.x));
+        handle.setAttribute?.("cy", String(pt.y));
+      }
+    }
+    refreshTopologyLiveVisuals(map);
+    refreshEditorLabels();
+  }
+
+  function applyRoadVertexSnapBinding(mapId, roadId, index, target) {
+    const map = model.getMap(mapId);
+    if (!map || !target) return false;
+    const road = (map.roads ?? []).find((item) => item.id === roadId);
+    if (!road || !road.points[index]) return false;
+    if (target.kind === "location") {
+      return model.bindRoadVertex(map.id, roadId, index, { kind: "location", id: target.entityId });
+    }
+    if (target.kind === "junction") {
+      return model.bindRoadVertex(map.id, roadId, index, { kind: "junction", id: target.entityId });
+    }
+    if (target.kind === "road-vertex") {
+      const targetRoad = (map.roads ?? []).find((item) => item.id === target.entityId);
+      if (!targetRoad || targetRoad.id === roadId) return false;
+      let targetIndex = target.index;
+      const targetPointsNow = resolveRoadPoints(map, targetRoad);
+      const sourcePoint = road.points[index];
+      if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= targetRoad.points.length) {
+        return false;
+      }
+      if (
+        sourcePoint &&
+        targetPointsNow[targetIndex] &&
+        Math.hypot(
+          targetPointsNow[targetIndex].x - sourcePoint.x,
+          targetPointsNow[targetIndex].y - sourcePoint.y,
+        ) > 1e-3
+      ) {
+        let bestIndex = -1;
+        let bestDistance = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < targetPointsNow.length; i += 1) {
+          const distance = Math.hypot(
+            targetPointsNow[i].x - sourcePoint.x,
+            targetPointsNow[i].y - sourcePoint.y,
+          );
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            bestIndex = i;
+          }
+        }
+        if (bestIndex !== -1 && bestDistance <= 1e-3) targetIndex = bestIndex;
+      }
+      const targetRef = targetRoad.pointRefs?.[targetIndex];
+      if (
+        targetRef &&
+        (targetRef.kind === "location" || targetRef.kind === "junction") &&
+        model.bindRoadVertex(map.id, roadId, index, targetRef)
+      ) {
+        return true;
+      }
+      const targetPoints = targetPointsNow;
+      const targetPoint = targetPoints[targetIndex];
+      if (!targetPoint) return false;
+      const junction = model.addJunction(map.id, { x: targetPoint.x, y: targetPoint.y });
+      if (!junction) return false;
+      model.bindRoadVertex(map.id, roadId, index, { kind: "junction", id: junction.id });
+      model.bindRoadVertex(map.id, targetRoad.id, targetIndex, { kind: "junction", id: junction.id });
+      return true;
+    }
+    if (target.kind === "road-segment") {
+      const targetRoad = (map.roads ?? []).find((item) => item.id === target.entityId);
+      if (!targetRoad || targetRoad.id === roadId) return false;
+      const sourcePoint = road.points[index];
+      if (!sourcePoint) return false;
+      let edgeIndex = target.edgeIndex;
+      if (!Number.isInteger(edgeIndex) || edgeIndex < 0 || edgeIndex >= targetRoad.points.length - 1) {
+        return false;
+      }
+      let bestIndex = -1;
+      let bestDistance = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < targetRoad.points.length - 1; i += 1) {
+        const a = targetRoad.points[i];
+        const b = targetRoad.points[i + 1];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const lenSq = dx * dx + dy * dy;
+        let t = 0;
+        if (lenSq > 1e-12) {
+          t = ((sourcePoint.x - a.x) * dx + (sourcePoint.y - a.y) * dy) / lenSq;
+        }
+        t = Math.max(0, Math.min(1, t));
+        const distance = Math.hypot(sourcePoint.x - (a.x + t * dx), sourcePoint.y - (a.y + t * dy));
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          bestIndex = i;
+        }
+      }
+      if (bestIndex !== -1) edgeIndex = bestIndex;
+      const junction = model.splitRoadSegmentAndBindJunction(
+        map.id,
+        targetRoad.id,
+        edgeIndex,
+        sourcePoint.x,
+        sourcePoint.y,
+        roadId,
+        index,
+      );
+      return junction !== null;
+    }
+    return false;
+  }
+
+  function startRoadVertexDrag(ev, map, road, index, { svg }) {
+    if (tool !== "select" || spaceHeld) return;
+    if (ev.button !== undefined && ev.button !== 0) return;
+    ev.stopPropagation?.();
+    model.pushHistorySnapshot("移动道路顶点");
+    const drag = {
+      roadId: road.id,
+      index,
+      moved: false,
+      wasBound: false,
+      currentSnap: null,
+    };
+    roadVertexDrag = drag;
+    const win = typeof globalThis === "object" ? globalThis.window : undefined;
+    const onMove = (moveEv) => {
+      if (!roadVertexDrag || !svg) return;
+      const liveMap = model.getMap(map.id) ?? map;
+      const liveRoad = (liveMap.roads ?? []).find((item) => item.id === drag.roadId);
+      if (!liveRoad || !liveRoad.points[drag.index]) return;
+      const mpt = clientToSvgPoint(moveEv, svg);
+      if (!mpt) return;
+      const raw = clampPointToMap(mpt, liveMap);
+      const bypass = moveEv?.ctrlKey === true || moveEv?.metaKey === true;
+      const snap = resolveRoadSnapForPoint(raw, liveMap, { excludeRoadId: drag.roadId, bypass });
+      drag.currentSnap = snap;
+      showSnapIndicator(snap);
+      const next = snap ? clampPointToMap({ x: snap.x, y: snap.y }, liveMap) : raw;
+      if (!drag.moved) {
+        drag.moved = true;
+        drag.wasBound = Boolean(liveRoad.pointRefs?.[drag.index]);
+        if (drag.wasBound) {
+          model.unbindRoadVertex(liveMap.id, liveRoad.id, drag.index);
+        }
+      }
+      if (!model.moveRoadVertex(liveMap.id, drag.roadId, drag.index, next.x, next.y)) return;
+      const actual = liveRoad.points[drag.index] ?? next;
+      hoverCoord = { x: actual.x, y: actual.y };
+      coordsReadout.textContent = `坐标：(${formatCoord(actual.x)}, ${formatCoord(actual.y)})`;
+      refreshRoadLinesLive(liveMap.id);
+      renderTopologyDiagnostics();
+    };
+    const onUp = () => {
+      clearActiveListeners();
+      const finished = roadVertexDrag;
+      roadVertexDrag = null;
+      hideSnapIndicator();
+      suppressNextClick = true;
+      if (finished?.moved === true) {
+        const liveMap = model.getMap(map.id) ?? map;
+        const liveRoad = (liveMap.roads ?? []).find((item) => item.id === finished.roadId);
+        if (liveRoad) {
+          if (finished.currentSnap?.snapped === true && finished.currentSnap.target) {
+            const bound = applyRoadVertexSnapBinding(
+              liveMap.id,
+              liveRoad.id,
+              finished.index,
+              finished.currentSnap.target,
+            );
+            if (bound) {
+              setFeedback("ok", "已更新道路顶点并落定拓扑绑定（请记得保存地图）。");
+            } else {
+              setFeedback("info", "已更新道路顶点坐标（请记得保存地图）。");
+            }
+          } else if (finished.wasBound) {
+            setFeedback("info", "已更新道路顶点并解除原绑定（Ctrl+Z 可撤销，请记得保存地图）。");
+          } else {
+            setFeedback("info", "已更新道路顶点坐标（请记得保存地图）。");
+          }
+        }
+      }
+      renderAll();
+    };
+    clearActiveListeners();
+    win?.addEventListener?.("pointermove", onMove);
+    win?.addEventListener?.("pointerup", onUp);
+    win?.addEventListener?.("pointercancel", onUp);
+    activeCleanup = () => {
+      win?.removeEventListener?.("pointermove", onMove);
+      win?.removeEventListener?.("pointerup", onUp);
+      win?.removeEventListener?.("pointercancel", onUp);
+    };
+  }
+
+  function startJunctionDrag(ev, map, junction, { svg, circle, hitCircle }) {
+    if (tool !== "select" || spaceHeld) return;
+    if (ev.button !== undefined && ev.button !== 0) return;
+    ev.stopPropagation?.();
+    model.selectEntity({ kind: "junction", id: junction.id });
+    model.pushHistorySnapshot("移动连接点");
+    const start = clientToSvgPoint(ev, svg);
+    const offsetX = start ? junction.x - start.x : 0;
+    const offsetY = start ? junction.y - start.y : 0;
+    junctionDrag = {
+      mapId: map.id,
+      junctionId: junction.id,
+      offsetX,
+      offsetY,
+      moved: false,
+    };
+    const win = typeof globalThis === "object" ? globalThis.window : undefined;
+    const onMove = (moveEv) => {
+      const drag = junctionDrag;
+      if (!drag || !svg) return;
+      const liveMap = model.getMap(drag.mapId) ?? map;
+      const liveJunction = (liveMap.junctions ?? []).find((item) => item.id === drag.junctionId);
+      if (!liveJunction) return;
+      const mpt = clientToSvgPoint(moveEv, svg);
+      if (!mpt) return;
+      const raw = { x: mpt.x + drag.offsetX, y: mpt.y + drag.offsetY };
+      const next = clampPointToMap(raw, liveMap);
+      if (!model.moveJunction(liveMap.id, drag.junctionId, next.x, next.y)) return;
+      drag.moved = true;
+      const actual = (liveMap.junctions ?? []).find((item) => item.id === drag.junctionId) ?? liveJunction;
+      circle?.setAttribute?.("cx", String(actual.x));
+      circle?.setAttribute?.("cy", String(actual.y));
+      hitCircle?.setAttribute?.("cx", String(actual.x));
+      hitCircle?.setAttribute?.("cy", String(actual.y));
+      hoverCoord = { x: actual.x, y: actual.y };
+      coordsReadout.textContent = `坐标：(${formatCoord(actual.x)}, ${formatCoord(actual.y)})`;
+      refreshRoadLinesLive(liveMap.id);
+      renderTopologyDiagnostics();
+    };
+    const onUp = () => {
+      clearActiveListeners();
+      const moved = junctionDrag?.moved === true;
+      junctionDrag = null;
+      if (moved) suppressNextClick = true;
+      if (moved) {
+        setFeedback("info", "已更新连接点坐标并联动接入道路（请记得保存地图）。");
+      }
+      renderAll();
+    };
+    clearActiveListeners();
+    win?.addEventListener?.("pointermove", onMove);
+    win?.addEventListener?.("pointerup", onUp);
+    win?.addEventListener?.("pointercancel", onUp);
+    activeCleanup = () => {
+      win?.removeEventListener?.("pointermove", onMove);
+      win?.removeEventListener?.("pointerup", onUp);
+      win?.removeEventListener?.("pointercancel", onUp);
+    };
   }
 
   function setHoveredRegionVertex(index) {
@@ -2300,6 +2856,9 @@ export function createMapsEditor({
     scaleBarState = null;
     labelContext = null;
     hoveredEntity = null;
+    roadRenderRefs = new Map();
+    topoBoundLocEls = new Map();
+    topoIsolatedEls = new Map();
 
     const map = model.getSelectedMap();
     if (!map) {
@@ -2333,6 +2892,9 @@ export function createMapsEditor({
     const strokeW = Math.max(1.2, 1.8 * scale);
     const locRadius = Math.max(6, 8 * scale);
     const selected = model.getSelectedEntity();
+    const topologyAnalysis = analyzeMapTopology(map, model.getTravelConfig(), { danglingThresholdPx: 20 });
+    const topologyNodeById = new Map(topologyAnalysis.nodes.map((node) => [node.id, node]));
+    const showTopologyOverlay = map.routingMode === "road" || topologyPanelOpen;
 
     const svgWrap = el("div", "map-canvas__stage");
     const svg = createSvgEl(el, "svg", {
@@ -2522,7 +3084,8 @@ export function createMapsEditor({
           class: classes.join(" "),
           "data-road-id": road.id,
         });
-        const ptsAttr = polylineToSvgPoints(road.points);
+        const resolvedPoints = resolveRoadPoints(map, road);
+        const ptsAttr = polylineToSvgPoints(resolvedPoints);
         const hitLine = createSvgEl(el, "polyline", {
           points: ptsAttr,
           class: "map-canvas__road-hit",
@@ -2550,10 +3113,12 @@ export function createMapsEditor({
         g.addEventListener?.("pointerenter", () => setEditorHover({ kind: "road", id: road.id }));
         g.addEventListener?.("pointerleave", () => setEditorHover(null));
         g.append(hitLine, visLine);
+        const renderRefs = { visLine, hitLine, handles: new Map() };
+        roadRenderRefs.set(road.id, renderRefs);
 
-        if (road.bidirectional === false && Array.isArray(road.points)) {
-          for (let i = 0; i < road.points.length - 1; i += 1) {
-            const arrowPts = buildSegmentArrowPoints(road.points[i], road.points[i + 1], arrowSize);
+        if (road.bidirectional === false && resolvedPoints.length >= 2) {
+          for (let i = 0; i < resolvedPoints.length - 1; i += 1) {
+            const arrowPts = buildSegmentArrowPoints(resolvedPoints[i], resolvedPoints[i + 1], arrowSize);
             if (!arrowPts) continue;
             g.appendChild(
               createSvgEl(el, "polygon", {
@@ -2565,9 +3130,9 @@ export function createMapsEditor({
           }
         }
 
-        if (isSelected && tool === "select" && Array.isArray(road.points)) {
+        if (isSelected && tool === "select" && resolvedPoints.length >= 2) {
           const handleR = Math.max(5, 6.5 * scale);
-          road.points.forEach((pt, idx) => {
+          resolvedPoints.forEach((pt, idx) => {
             const handle = createSvgEl(el, "circle", {
               cx: pt.x,
               cy: pt.y,
@@ -2577,49 +3142,12 @@ export function createMapsEditor({
               "data-vertex-index": String(idx),
             });
             handle.addEventListener?.("pointerdown", (ev) => {
-              if (tool !== "select") return;
-              if (spaceHeld) return;
-              if (ev.button !== undefined && ev.button !== 0) return;
-              ev.stopPropagation?.();
-              model.pushHistorySnapshot("移动道路顶点");
-              roadVertexDrag = { roadId: road.id, index: idx, moved: false };
-              const win = typeof globalThis === "object" ? globalThis.window : undefined;
-              const onMove = (moveEv) => {
-                if (!roadVertexDrag) return;
-                const mpt = clientToSvgPoint(moveEv, svg);
-                if (!mpt) return;
-                const next = clampPointToMap(mpt, map);
-                roadVertexDrag.moved = true;
-                model.moveRoadVertex(map.id, roadVertexDrag.roadId, roadVertexDrag.index, next.x, next.y);
-                handle.setAttribute("cx", String(next.x));
-                handle.setAttribute("cy", String(next.y));
-                const updatedAttr = polylineToSvgPoints(road.points);
-                visLine.setAttribute("points", updatedAttr);
-                hitLine.setAttribute("points", updatedAttr);
-                hoverCoord = next;
-                coordsReadout.textContent = `坐标：(${formatCoord(next.x)}, ${formatCoord(next.y)})`;
-                refreshEditorLabels();
-              };
-              const onUp = () => {
-                clearActiveListeners();
-                const moved = roadVertexDrag?.moved === true;
-                roadVertexDrag = null;
-                if (moved) {
-                  setFeedback("info", "已更新道路顶点坐标（请记得保存地图）。");
-                }
-                renderAll();
-              };
-              clearActiveListeners();
-              win?.addEventListener?.("pointermove", onMove);
-              win?.addEventListener?.("pointerup", onUp);
-              activeCleanup = () => {
-                win?.removeEventListener?.("pointermove", onMove);
-                win?.removeEventListener?.("pointerup", onUp);
-              };
+              startRoadVertexDrag(ev, map, road, idx, { svg });
             });
             handle.addEventListener?.("click", (ev) => {
               ev.stopPropagation?.();
             });
+            renderRefs.handles.set(idx, handle);
             g.appendChild(handle);
           });
         }
@@ -2628,6 +3156,75 @@ export function createMapsEditor({
       }
     }
     svg.appendChild(roadsGroup);
+
+    // 拓扑可视化层（位于道路之上）
+    const topologyGroup = createSvgEl(el, "g", {
+      class: "map-canvas__topology",
+      "pointer-events": "none",
+    });
+    if (showTopologyOverlay) {
+      for (const node of topologyAnalysis.nodes) {
+        if (node.kind === "location") {
+          const ring = createSvgEl(el, "circle", {
+            cx: node.x,
+            cy: node.y,
+            r: locRadius * 1.75,
+            class: "map-canvas__topo-bound-loc",
+            "stroke-width": Math.max(1.4, 2 * scale),
+          });
+          if (node.refId) topoBoundLocEls.set(node.refId, ring);
+          topologyGroup.appendChild(ring);
+        } else if (node.kind === "intersection") {
+          topologyGroup.appendChild(
+            createSvgEl(el, "circle", {
+              cx: node.x,
+              cy: node.y,
+              r: Math.max(3.5, 5 * scale),
+              class: "map-canvas__topo-intersection",
+              "stroke-width": Math.max(1.2, 1.6 * scale),
+            }),
+          );
+        }
+      }
+      for (const isolated of topologyAnalysis.isolatedLocations) {
+        const marker = createSvgEl(el, "circle", {
+          cx: isolated.x,
+          cy: isolated.y,
+          r: locRadius * 2.05,
+          class: "map-canvas__topo-isolated",
+          "stroke-width": Math.max(1.5, 2 * scale),
+        });
+        topoIsolatedEls.set(isolated.locationId, marker);
+        topologyGroup.appendChild(marker);
+        topologyGroup.appendChild(
+          createSvgEl(
+            el,
+            "text",
+            {
+              x: isolated.x + locRadius * 1.55,
+              y: isolated.y - locRadius * 1.55,
+              class: "map-canvas__topo-isolated__mark",
+              "font-size": Math.max(9, 12 * scale),
+              "text-anchor": "middle",
+              "dominant-baseline": "central",
+            },
+            "!",
+          ),
+        );
+      }
+      for (const dangling of topologyAnalysis.danglingEndpoints) {
+        topologyGroup.appendChild(
+          createSvgEl(el, "circle", {
+            cx: dangling.x,
+            cy: dangling.y,
+            r: Math.max(8, 12 * scale),
+            class: "map-canvas__topo-dangling",
+            "stroke-width": Math.max(1.4, 1.8 * scale),
+          }),
+        );
+      }
+    }
+    svg.appendChild(topologyGroup);
 
     // 绘图预览层
     const draftGroup = createSvgEl(el, "g", {
@@ -2693,7 +3290,8 @@ export function createMapsEditor({
           locDragGroup.circle.setAttribute("cy", String(next.y));
           hoverCoord = next;
           coordsReadout.textContent = `坐标：(${formatCoord(next.x)}, ${formatCoord(next.y)})`;
-          refreshEditorLabels();
+          refreshRoadLinesLive(map.id);
+          renderTopologyDiagnostics();
         };
         const onUp = () => {
           clearActiveListeners();
@@ -2716,6 +3314,11 @@ export function createMapsEditor({
 
       circle.addEventListener?.("click", (ev) => {
         if (consumeEditorSuppressedClick()) { ev.stopPropagation?.(); return; }
+        if (tool === "testRoute") {
+          ev.stopPropagation?.();
+          handleTestRouteClick(map, { x: loc.x, y: loc.y });
+          return;
+        }
         if (tool !== "select") return;
         layerMenuOpen = false;
         ev.stopPropagation?.();
@@ -2727,6 +3330,116 @@ export function createMapsEditor({
       locsGroup.appendChild(g);
     }
     svg.appendChild(locsGroup);
+
+    // 显式连接点手柄（点选、拖拽、悬停提示）
+    if (layerVisibility.roads === true && (map.junctions ?? []).length > 0) {
+      const junctionGroup = createSvgEl(el, "g", { class: "map-canvas__junctions" });
+      for (const junction of map.junctions ?? []) {
+        if (!Number.isFinite(junction.x) || !Number.isFinite(junction.y)) continue;
+        const node = topologyNodeById.get(`junction:${junction.id}`);
+        const degree = node?.degree ?? 0;
+        const isMajor = degree >= 3;
+        const isSelected = selected?.kind === "junction" && selected.id === junction.id;
+        const g = createSvgEl(el, "g", {
+          class: `map-canvas__junction-handle${isMajor ? " is-major" : ""}${isSelected ? " is-selected" : ""}`,
+          "data-junction-id": junction.id,
+          "data-degree": String(degree),
+        });
+        const hitCircle = createSvgEl(el, "circle", {
+          cx: junction.x,
+          cy: junction.y,
+          r: Math.max(14, 18 * scale),
+          class: "map-canvas__junction-hit",
+        });
+        const circle = createSvgEl(el, "circle", {
+          cx: junction.x,
+          cy: junction.y,
+          r: isMajor ? Math.max(8, 10 * scale) : Math.max(6, 7.5 * scale),
+          class: `map-canvas__junction${isMajor ? " is-major" : ""}${isSelected ? " is-selected" : ""}`,
+          "stroke-width": Math.max(1.6, (isMajor ? 3.2 : 2.2) * scale),
+          "data-junction-id": junction.id,
+          "data-degree": String(degree),
+        });
+        const title = createSvgEl(
+          el,
+          "title",
+          null,
+          `${junction.name || junction.id}${isMajor ? " · 路口" : " · 连接点"}${degree > 0 ? `（${degree} 接入）` : ""}`,
+        );
+        const onPointerDown = (ev) => {
+          if (tool !== "select" || spaceHeld) return;
+          if (ev.button !== undefined && ev.button !== 0) return;
+          startJunctionDrag(ev, map, junction, { svg, circle, hitCircle });
+        };
+        hitCircle.addEventListener?.("pointerdown", onPointerDown);
+        circle.addEventListener?.("pointerdown", onPointerDown);
+        const stopClick = (ev) => {
+          consumeEditorSuppressedClick();
+          ev.stopPropagation?.();
+        };
+        hitCircle.addEventListener?.("click", stopClick);
+        circle.addEventListener?.("click", stopClick);
+        g.append(hitCircle, circle, title);
+        junctionGroup.appendChild(g);
+      }
+      svg.appendChild(junctionGroup);
+    }
+
+    // 试算寻路路径预览
+    if (tool === "testRoute" && testRoute !== null && testRoute.mapId === map.id) {
+      const routeGroup = createSvgEl(el, "g", {
+        class: "map-canvas__test-route-group",
+        "pointer-events": "none",
+      });
+      let routePoints = [];
+      if (testRoute.result?.ok === true) {
+        if (Array.isArray(testRoute.result.points) && testRoute.result.points.length > 0) {
+          routePoints = testRoute.result.points;
+        } else if (Array.isArray(testRoute.result.segments) && testRoute.result.segments.length > 0) {
+          for (let i = 0; i < testRoute.result.segments.length; i += 1) {
+            const seg = testRoute.result.segments[i];
+            if (!seg?.from || !seg?.to) continue;
+            if (i === 0) routePoints.push({ x: seg.from.x, y: seg.from.y });
+            routePoints.push({ x: seg.to.x, y: seg.to.y });
+          }
+        }
+      }
+      if (routePoints.length >= 2) {
+        routeGroup.appendChild(
+          createSvgEl(el, "polyline", {
+            points: polylineToSvgPoints(routePoints),
+            class: "map-canvas__test-route",
+            fill: "none",
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+            "stroke-width": Math.max(4, 6 * scale),
+          }),
+        );
+      }
+      if (testRoute.from) {
+        routeGroup.appendChild(
+          createSvgEl(el, "circle", {
+            cx: testRoute.from.x,
+            cy: testRoute.from.y,
+            r: Math.max(5, 7 * scale),
+            class: "map-canvas__test-route-start",
+            "stroke-width": Math.max(1.4, 2 * scale),
+          }),
+        );
+      }
+      if (testRoute.to) {
+        routeGroup.appendChild(
+          createSvgEl(el, "circle", {
+            cx: testRoute.to.x,
+            cy: testRoute.to.y,
+            r: Math.max(5, 7 * scale),
+            class: "map-canvas__test-route-end",
+            "stroke-width": Math.max(1.4, 2 * scale),
+          }),
+        );
+      }
+      svg.appendChild(routeGroup);
+    }
 
     // 选中区域的顶点/边中点手柄与序号（仅选择模式）
     if (layerVisibility.regionBounds === true && tool === "select" && calibration === null) {
@@ -2754,6 +3467,15 @@ export function createMapsEditor({
           polySnap = null;
           hideSnapIndicator();
         }
+      } else if (tool === "road" && calibration === null) {
+        const bypass = ev.ctrlKey === true || ev.metaKey === true;
+        const snap = resolveRoadSnapForPoint(nextPoint, map, { excludeRoadId: null, bypass });
+        if (snap) {
+          showSnapIndicator(snap);
+          nextPoint = clampPointToMap({ x: snap.x, y: snap.y }, map);
+        } else {
+          hideSnapIndicator();
+        }
       }
       hoverCoord = nextPoint;
       coordsReadout.textContent = `坐标：(${formatCoord(hoverCoord.x)}, ${formatCoord(hoverCoord.y)})`;
@@ -2768,7 +3490,7 @@ export function createMapsEditor({
         regionSnap = null;
         hideSnapIndicator();
       }
-      if (!locDrag && !rectDrag && !roadVertexDrag && !panGesture && !regionVertexDrag && !regionTranslateDrag) {
+      if (!locDrag && !rectDrag && !roadVertexDrag && !junctionDrag && !panGesture && !regionVertexDrag && !regionTranslateDrag) {
         hoverCoord = null;
         coordsReadout.textContent = "坐标：—";
       }
@@ -2806,6 +3528,8 @@ export function createMapsEditor({
       if (target?.classList?.contains?.("map-canvas__calibration-capture")) return;
       const isHandle =
         target?.classList?.contains?.("map-canvas__loc-dot") === true ||
+        target?.classList?.contains?.("map-canvas__junction") === true ||
+        target?.classList?.contains?.("map-canvas__junction-hit") === true ||
         target?.classList?.contains?.("map-canvas__road-vertex") === true ||
         target?.classList?.contains?.("map-canvas__region-vertex") === true ||
         target?.classList?.contains?.("map-canvas__region-midpoint") === true;
@@ -2936,6 +3660,11 @@ export function createMapsEditor({
       }
       if (layerMenuOpen) layerMenuOpen = false;
       const ptRaw = clientToSvgPoint(ev, svg);
+      if (tool === "testRoute") {
+        if (!ptRaw) return;
+        handleTestRouteClick(map, clampPointToMap(ptRaw, map));
+        return;
+      }
       if (tool === "select") {
         model.selectEntity(null);
         renderAll();
@@ -2978,11 +3707,18 @@ export function createMapsEditor({
         return;
       }
       if (tool === "road") {
+        const bypass = ev.ctrlKey === true || ev.metaKey === true;
+        const snap = resolveRoadSnapForPoint(pt, map, { excludeRoadId: null, bypass });
+        const finalPoint = snap ? clampPointToMap({ x: snap.x, y: snap.y }, map) : pt;
+        hideSnapIndicator();
         const prev = roadDraft[roadDraft.length - 1];
-        if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) <= Math.max(1, 1.5 * scale)) {
+        if (prev && Math.hypot(finalPoint.x - prev.x, finalPoint.y - prev.y) <= Math.max(1, 1.5 * scale)) {
           return;
         }
-        roadDraft.push(pt);
+        roadDraft.push({
+          ...finalPoint,
+          snapTarget: snap ? { ...snap.target } : null,
+        });
         renderRoadPreview();
         renderFeedback();
       }
@@ -3425,6 +4161,150 @@ export function createMapsEditor({
     return details;
   }
 
+  function syncTopologyToggle() {
+    topologyBtn.setAttribute?.("aria-pressed", topologyPanelOpen ? "true" : "false");
+    if (topologyPanelOpen) topologyBtn.classList?.add?.("is-active");
+    else topologyBtn.classList?.remove?.("is-active");
+  }
+
+  function renderTopologyDiagnostics() {
+    topologyPanel.textContent = "";
+    const map = model.getSelectedMap();
+    if (!map) {
+      topologyPanel.hidden = true;
+      return;
+    }
+    topologyPanel.hidden = false;
+    topologyPanel.className = `maps-topology-panel${topologyPanelOpen ? "" : " is-collapsed"}`;
+    const analysis = analyzeMapTopology(map, model.getTravelConfig(), { danglingThresholdPx: 20 });
+    const head = el("div", "maps-topology-panel__head");
+    const heading = el("div", "maps-topology-panel__heading");
+    heading.appendChild(el("span", "maps-topology-panel__title", "拓扑诊断"));
+    const componentBadge = el(
+      "span",
+      `maps-topology-panel__badge${analysis.componentCount > 1 ? " is-warning" : ""}`,
+      `连通分量 ${analysis.componentCount}`,
+    );
+    const isolatedStat = el(
+      "span",
+      `maps-topology-panel__stat${analysis.isolatedLocations.length > 0 ? " is-warning" : ""}`,
+      `孤立地点 ${analysis.isolatedLocations.length}`,
+    );
+    const danglingStat = el(
+      "span",
+      `maps-topology-panel__stat${analysis.danglingEndpoints.length > 0 ? " is-warning" : ""}`,
+      `悬空端点 ${analysis.danglingEndpoints.length}`,
+    );
+    heading.append(componentBadge, isolatedStat, danglingStat);
+
+    const actions = el("div", "maps-topology-panel__actions");
+    const autoBindBtn = createButton({
+      el,
+      label: "一键吸附绑定",
+      variant: "secondary",
+      size: "sm",
+      title: "把阈值内未绑定的道路端点自动吸附到地点、已有连接点、其他道路顶点或线段（可撤销）",
+      onClick: () => {
+        const liveMap = model.getSelectedMap();
+        if (!liveMap) return;
+        model.pushHistorySnapshot("一键吸附绑定");
+        const stats = model.autoBindMapTopology(liveMap.id);
+        const summary = `已一键吸附绑定 ${stats.totalBound} 个端点（地点 ${stats.boundToLocations}、连接点 ${stats.boundToJunctions}），新建连接点 ${stats.createdJunctions}（其中 T 路口 ${stats.tJunctions}）。`;
+        if (stats.totalBound > 0) setFeedback("ok", summary);
+        else setFeedback("info", "未发现阈值内可自动吸附的悬空端点。");
+        renderAll();
+      },
+    });
+    autoBindBtn.classList.add("maps-topology-panel__auto-bind");
+    const collapseBtn = createButton({
+      el,
+      label: topologyPanelOpen ? "收起" : "展开",
+      variant: "ghost",
+      size: "sm",
+      onClick: () => {
+        topologyPanelOpen = !topologyPanelOpen;
+        syncTopologyToggle();
+        renderTopologyDiagnostics();
+        renderCanvas();
+      },
+    });
+    collapseBtn.classList.add("maps-topology-panel__collapse");
+    actions.append(autoBindBtn, collapseBtn);
+    head.append(heading, actions);
+    topologyPanel.appendChild(head);
+    if (!topologyPanelOpen) return;
+
+    const body = el("div", "maps-topology-panel__body");
+    if (analysis.componentCount > 1) {
+      body.appendChild(
+        el(
+          "div",
+          "maps-topology-panel__warning",
+          "路网存在多个互不连通的分量：请检查悬空端点，或为最近目标执行一键吸附绑定。",
+        ),
+      );
+    }
+    const buildSection = (title, count, items, emptyText) => {
+      const section = el("div", "maps-topology-panel__section");
+      section.appendChild(el("span", "maps-topology-panel__section-title", `${title}（${count}）`));
+      if (items.length === 0) {
+        section.appendChild(el("div", "maps-topology-panel__hint", emptyText));
+        return section;
+      }
+      const list = el("div", "maps-topology-panel__list");
+      for (const item of items) list.appendChild(item);
+      section.appendChild(list);
+      return section;
+    };
+
+    const isolatedItems = analysis.isolatedLocations.map((item) => {
+      const button = el("button", "maps-topology-panel__item");
+      button.type = "button";
+      const meta =
+        item.nearestDistancePx === null
+          ? "无道路"
+          : `${formatCoord(item.nearestDistancePx)} px${item.maxSnapDistance !== null ? ` · 上限 ${formatCoord(item.maxSnapDistance)}` : ""}`;
+      button.append(
+        el("span", "maps-topology-panel__item-main", item.name || item.locationId),
+        el("span", "maps-topology-panel__item-meta", meta),
+      );
+      button.onclick = () => {
+        model.selectEntity({ kind: "location", id: item.locationId });
+        renderAll();
+      };
+      return button;
+    });
+    body.appendChild(
+      buildSection("孤立地点", analysis.isolatedLocations.length, isolatedItems, "所有地点均在可吸附范围内。"),
+    );
+
+    const danglingItems = analysis.danglingEndpoints.map((item) => {
+      const button = el("button", "maps-topology-panel__item");
+      button.type = "button";
+      button.append(
+        el(
+          "span",
+          "maps-topology-panel__item-main",
+          `${item.roadName || item.roadId} · 顶点 #${item.pointIndex + 1}`,
+        ),
+        el(
+          "span",
+          "maps-topology-panel__item-meta",
+          `距 ${item.nearestLabel} ${formatCoord(item.distancePx)} px`,
+        ),
+      );
+      button.onclick = () => {
+        model.selectEntity({ kind: "road", id: item.roadId });
+        renderAll();
+      };
+      return button;
+    });
+    body.appendChild(
+      buildSection("悬空端点", analysis.danglingEndpoints.length, danglingItems, "没有接近却未连通的悬空端点。"),
+    );
+    topologyPanel.appendChild(body);
+  }
+
   // ---- 右侧属性面板 ----
   function renderInspector() {
     inspectorPane.textContent = "";
@@ -3788,15 +4668,17 @@ export function createMapsEditor({
             onClick: () => {
               model.pushHistorySnapshot("添加道路顶点");
               const last = road.points[road.points.length - 1] ?? { x: map.width / 2, y: map.height / 2 };
-              const nextPts = [
-                ...road.points,
-                { x: roundCoord(Math.min(map.width, last.x + 25)), y: roundCoord(last.y) },
-              ];
-              const patch = { points: nextPts };
-              if (Array.isArray(road.segmentFactors) && road.segmentFactors.length > 0) {
-                patch.segmentFactors = [...road.segmentFactors, 1];
+              const nextX = roundCoord(Math.min(map.width, last.x + 25));
+              const newIndex = model.insertRoadVertex(
+                map.id,
+                road.id,
+                road.points.length,
+                nextX,
+                last.y,
+              );
+              if (newIndex !== -1) {
+                setFeedback("ok", `已添加道路顶点 #${newIndex + 1}（请记得保存地图）。`);
               }
-              model.updateRoad(map.id, road.id, patch);
               renderAll();
             },
           }),
@@ -3804,22 +4686,30 @@ export function createMapsEditor({
         vertexSection.appendChild(vHead);
         const vList = el("div", "maps-vertex-list");
         road.points.forEach((pt, idx) => {
-          const row = el("div", "maps-vertex-row");
+          const row = el("div", "maps-vertex-row maps-road-vertex-row");
           const xInp = createInput({ el, type: "number", value: String(pt.x), ariaLabel: `道路顶点 ${idx + 1} X` });
           xInp.step = "any";
           xInp.oninput = () => {
+            if (road.pointRefs?.[idx]) {
+              model.unbindRoadVertex(map.id, road.id, idx);
+            }
             const next = road.points.map((p, i) => (i === idx ? { ...p, x: Number(xInp.value) } : p));
             model.updateRoad(map.id, road.id, { points: next });
             syncDirtyUi();
             renderCanvas();
+            renderTopologyDiagnostics();
           };
           const yInp = createInput({ el, type: "number", value: String(pt.y), ariaLabel: `道路顶点 ${idx + 1} Y` });
           yInp.step = "any";
           yInp.oninput = () => {
+            if (road.pointRefs?.[idx]) {
+              model.unbindRoadVertex(map.id, road.id, idx);
+            }
             const next = road.points.map((p, i) => (i === idx ? { ...p, y: Number(yInp.value) } : p));
             model.updateRoad(map.id, road.id, { points: next });
             syncDirtyUi();
             renderCanvas();
+            renderTopologyDiagnostics();
           };
           const rmBtn = createButton({
             el,
@@ -3831,16 +4721,46 @@ export function createMapsEditor({
             onClick: () => {
               if (road.points.length <= 2) return;
               model.pushHistorySnapshot("删除道路顶点");
-              const nextPts = road.points.filter((_, i) => i !== idx);
-              const patch = { points: nextPts };
-              if (Array.isArray(road.segmentFactors) && road.segmentFactors.length > 0) {
-                patch.segmentFactors = road.segmentFactors.slice(0, nextPts.length - 1);
-              }
-              model.updateRoad(map.id, road.id, patch);
+              const removed = model.deleteRoadVertex(map.id, road.id, idx);
+              if (removed) setFeedback("ok", `已删除道路顶点 #${idx + 1}（请记得保存地图）。`);
               renderAll();
             },
           });
-          row.append(el("span", "maps-vertex-idx", `#${idx + 1}`), xInp, yInp, rmBtn);
+          const rowActions = el("div", "maps-vertex-actions");
+          rowActions.appendChild(rmBtn);
+          row.append(el("span", "maps-vertex-idx", `#${idx + 1}`), xInp, yInp, rowActions);
+          const ref = road.pointRefs?.[idx] ?? null;
+          if (ref !== null && ref !== undefined) {
+            let badgeText = "";
+            if (ref.kind === "location") {
+              const target = map.locations.find((loc) => loc.id === ref.id);
+              badgeText = `地点: ${target ? target.name || target.id : `${ref.id}（缺失）`}`;
+            } else if (ref.kind === "junction") {
+              const target = (map.junctions ?? []).find((junction) => junction.id === ref.id);
+              badgeText = `路口: ${target ? target.name || target.id : `${ref.id}（缺失）`}`;
+            } else {
+              badgeText = `绑定: ${String(ref.kind ?? "")}:${String(ref.id ?? "")}`;
+            }
+            const bindingRow = el("div", "maps-vertex-binding");
+            bindingRow.appendChild(el("span", "maps-vertex-binding__badge", badgeText));
+            const unbindBtn = createButton({
+              el,
+              label: "解绑",
+              variant: "ghost",
+              size: "sm",
+              title: "解除该顶点的拓扑绑定（保留当前坐标）",
+              onClick: () => {
+                model.pushHistorySnapshot("解绑道路顶点");
+                if (model.unbindRoadVertex(map.id, road.id, idx)) {
+                  setFeedback("ok", `已解绑道路顶点 #${idx + 1}（保留当前坐标，请记得保存地图）。`);
+                }
+                renderAll();
+              },
+            });
+            unbindBtn.classList.add("maps-vertex-binding__unbind");
+            bindingRow.appendChild(unbindBtn);
+            row.appendChild(bindingRow);
+          }
           vList.appendChild(row);
         });
         vertexSection.appendChild(vList);
@@ -3933,6 +4853,137 @@ export function createMapsEditor({
         });
         formCard.appendChild(delRoadBtn);
       }
+    } else if (selected?.kind === "junction") {
+      const junction = (map.junctions ?? []).find((item) => item.id === selected.id);
+      if (junction) {
+        const cardHead = el("div", "maps-inspector__head");
+        cardHead.append(
+          el("span", "maps-inspector__title", "连接点属性"),
+          createButton({
+            el,
+            label: "返回地图属性",
+            variant: "ghost",
+            size: "sm",
+            onClick: () => {
+              model.selectEntity(null);
+              renderAll();
+            },
+          }),
+        );
+        formCard.appendChild(cardHead);
+        formCard.appendChild(el("div", "maps-muted-hint", `连接点 ID：${junction.id}`));
+
+        const nameInput = createInput({
+          el,
+          value: junction.name ?? "",
+          placeholder: "如：冷山北口",
+          ariaLabel: "连接点名称",
+        });
+        nameInput.oninput = () => {
+          model.updateJunction(map.id, junction.id, { name: nameInput.value });
+          syncDirtyUi();
+          renderCanvas();
+        };
+        nameInput.onchange = () => renderAll();
+
+        const xInput = createInput({
+          el,
+          type: "number",
+          value: String(junction.x),
+          ariaLabel: "连接点 X 坐标",
+        });
+        xInput.step = "any";
+        xInput.oninput = () => {
+          model.updateJunction(map.id, junction.id, { x: Number(xInput.value) });
+          syncDirtyUi();
+          renderCanvas();
+          renderTopologyDiagnostics();
+        };
+        const yInput = createInput({
+          el,
+          type: "number",
+          value: String(junction.y),
+          ariaLabel: "连接点 Y 坐标",
+        });
+        yInput.step = "any";
+        yInput.oninput = () => {
+          model.updateJunction(map.id, junction.id, { y: Number(yInput.value) });
+          syncDirtyUi();
+          renderCanvas();
+          renderTopologyDiagnostics();
+        };
+        const xyRow = el("div", "maps-inline-grid");
+        xyRow.append(makeField("X 坐标", xInput), makeField("Y 坐标", yInput));
+        formCard.append(makeField("连接点名称", nameInput), xyRow);
+
+        const connectedRoads = [];
+        for (const road of map.roads ?? []) {
+          const vertexIndexes = [];
+          (road.pointRefs ?? []).forEach((ref, index) => {
+            if (ref && ref.kind === "junction" && ref.id === junction.id) {
+              vertexIndexes.push(index + 1);
+            }
+          });
+          if (vertexIndexes.length > 0) connectedRoads.push({ road, vertexIndexes });
+        }
+        const roadsSection = el("div", "maps-topology-links");
+        roadsSection.appendChild(
+          el("span", "maps-section-title", `已接入道路（${connectedRoads.length}）`),
+        );
+        if (connectedRoads.length === 0) {
+          roadsSection.appendChild(el("div", "maps-muted-hint", "当前没有道路顶点绑定到此连接点。"));
+        } else {
+          const list = el("div", "maps-quicklist");
+          for (const { road, vertexIndexes } of connectedRoads) {
+            const item = el("button", "maps-quicklist__item");
+            item.type = "button";
+            item.append(
+              el("span", "maps-quicklist__name", road.name || road.id),
+              el("span", "maps-quicklist__meta", `顶点 ${vertexIndexes.map((n) => `#${n}`).join("、")}`),
+            );
+            item.onclick = () => {
+              model.selectEntity({ kind: "road", id: road.id });
+              renderAll();
+            };
+            list.appendChild(item);
+          }
+          roadsSection.appendChild(list);
+        }
+        formCard.appendChild(roadsSection);
+
+        const splitBtn = createButton({
+          el,
+          label: "拆分/解绑连接点",
+          variant: "secondary",
+          size: "sm",
+          title: "解除全部道路对该连接点的引用并删除连接点，保留各道路当前顶点坐标",
+          onClick: () => {
+            model.pushHistorySnapshot("拆分连接点");
+            if (model.splitJunction(map.id, junction.id)) {
+              setFeedback("ok", `已拆分连接点「${junction.name || junction.id}」，道路保留当前顶点坐标（请记得保存地图）。`);
+            }
+            renderAll();
+          },
+        });
+        splitBtn.classList.add("maps-junction-split-btn");
+        const deleteBtn = createButton({
+          el,
+          label: "删除连接点",
+          variant: "danger",
+          size: "sm",
+          onClick: () => {
+            if (!confirm(`确定删除连接点「${junction.name || junction.id}」？（接入道路将解除绑定并保留当前坐标）`)) return;
+            model.pushHistorySnapshot("删除连接点");
+            model.deleteJunction(map.id, junction.id);
+            setFeedback("ok", `已删除连接点「${junction.name || junction.id}」（请记得保存地图）。`);
+            renderAll();
+          },
+        });
+        deleteBtn.classList.add("maps-junction-delete-btn");
+        const actions = el("div", "maps-topology-links__actions");
+        actions.append(splitBtn, deleteBtn);
+        formCard.appendChild(actions);
+      }
     } else if (selected?.kind === "location") {
       const loc = map.locations.find((l) => l.id === selected.id);
       if (loc) {
@@ -3972,6 +5023,7 @@ export function createMapsEditor({
           model.updateLocation(map.id, loc.id, { x: Number(xInput.value) });
           syncDirtyUi();
           renderCanvas();
+          renderTopologyDiagnostics();
           updateLevelHint();
         };
         const yInput = createInput({ el, type: "number", value: String(loc.y), ariaLabel: "地点 Y 坐标" });
@@ -3980,6 +5032,7 @@ export function createMapsEditor({
           model.updateLocation(map.id, loc.id, { y: Number(yInput.value) });
           syncDirtyUi();
           renderCanvas();
+          renderTopologyDiagnostics();
           updateLevelHint();
         };
         const xyRow = el("div", "maps-inline-grid");
@@ -4506,6 +5559,34 @@ export function createMapsEditor({
       listsCard.appendChild(rdList);
     }
 
+    const junctionTitleRow = el("div", "maps-section-head maps-section-head--spaced");
+    junctionTitleRow.appendChild(
+      el("span", "maps-section-title", `连接点列表（${(map.junctions ?? []).length}）`),
+    );
+    listsCard.appendChild(junctionTitleRow);
+    if ((map.junctions ?? []).length === 0) {
+      listsCard.appendChild(
+        el("div", "maps-muted-hint", "暂无连接点。可在道路顶点吸附到其他道路或线段时自动创建。"),
+      );
+    } else {
+      const jList = el("div", "maps-quicklist");
+      for (const junction of map.junctions ?? []) {
+        const active = selected?.kind === "junction" && selected.id === junction.id;
+        const item = el("button", `maps-quicklist__item${active ? " is-active" : ""}`);
+        item.type = "button";
+        item.append(
+          el("span", "maps-quicklist__name", junction.name || junction.id),
+          el("span", "maps-quicklist__meta", `(${formatCoord(junction.x)}, ${formatCoord(junction.y)})`),
+        );
+        item.onclick = () => {
+          model.selectEntity({ kind: "junction", id: junction.id });
+          renderAll();
+        };
+        jList.appendChild(item);
+      }
+      listsCard.appendChild(jList);
+    }
+
     inspectorPane.appendChild(listsCard);
   }
 
@@ -4550,6 +5631,7 @@ export function createMapsEditor({
     syncMapSelector();
     syncDirtyUi();
     renderFeedback();
+    renderTopologyDiagnostics();
     renderCanvas();
     renderInspector();
   }
