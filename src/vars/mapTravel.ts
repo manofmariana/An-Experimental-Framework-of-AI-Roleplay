@@ -17,12 +17,14 @@ import {
   formatDistanceInUnit,
   findContainingRegions,
   regionChain,
+  resolveMapRoadPoints,
   resolveMapTravelScale,
   type MapDistanceUnit,
   type MapDefinition,
   type MapLevelRule,
   type MapLocation,
   type MapPoint,
+  type MapRoadPointRef,
   type MapRegion,
   type MapRoad,
   type MapSpeedFactorRule,
@@ -630,10 +632,35 @@ function buildStraightLeg(
   return { ok: true, segments };
 }
 
+interface ExplicitRoadVertexRef {
+  key: string;
+  kind: "location" | "junction";
+  id: string;
+}
+
+function resolveRoadVertexRef(
+  map: MapDefinition,
+  ref: MapRoadPointRef | null | undefined,
+): ExplicitRoadVertexRef | null {
+  if (ref === undefined || ref === null) return null;
+  if (ref.kind === "location") {
+    if (!(map.locations ?? []).some((location) => location.id === ref.id)) return null;
+    return { key: `location:${ref.id}`, kind: "location", id: ref.id };
+  }
+  if (ref.kind === "junction") {
+    if (!(map.junctions ?? []).some((junction) => junction.id === ref.id)) return null;
+    return { key: `junction:${ref.id}`, kind: "junction", id: ref.id };
+  }
+  return null;
+}
+
 class VertexTable {
   private readonly eps: number;
-  private readonly points: MapPoint[] = [];
+  readonly points: MapPoint[] = [];
   private readonly buckets = new Map<string, number[]>();
+  private readonly keyed = new Map<string, number>();
+  readonly keyInfo = new Map<number, ExplicitRoadVertexRef>();
+  readonly keyRoadIds = new Map<number, Set<string>>();
 
   constructor(eps = VERTEX_EPS) {
     this.eps = eps;
@@ -641,6 +668,18 @@ class VertexTable {
 
   private cellKey(cx: number, cy: number): string {
     return `${cx},${cy}`;
+  }
+
+  private insert(point: MapPoint): number {
+    const id = this.points.length;
+    const cx = Math.floor(point.x / this.eps);
+    const cy = Math.floor(point.y / this.eps);
+    this.points.push({ x: point.x, y: point.y });
+    const key = this.cellKey(cx, cy);
+    const bucket = this.buckets.get(key);
+    if (bucket !== undefined) bucket.push(id);
+    else this.buckets.set(key, [id]);
+    return id;
   }
 
   intern(point: MapPoint): number {
@@ -657,13 +696,22 @@ class VertexTable {
         }
       }
     }
-    const id = this.points.length;
-    this.points.push({ x: point.x, y: point.y });
-    const key = this.cellKey(cx, cy);
-    const bucket = this.buckets.get(key);
-    if (bucket !== undefined) bucket.push(id);
-    else this.buckets.set(key, [id]);
+    return this.insert(point);
+  }
+
+  /** 显式绑定顶点按拓扑键合并，不参与几何近邻合并。 */
+  internExplicit(ref: ExplicitRoadVertexRef, point: MapPoint): number {
+    const existing = this.keyed.get(ref.key);
+    if (existing !== undefined) return existing;
+    const id = this.insert(point);
+    this.keyed.set(ref.key, id);
+    this.keyInfo.set(id, { ...ref });
+    this.keyRoadIds.set(id, new Set());
     return id;
+  }
+
+  getKeyed(key: string): number | undefined {
+    return this.keyed.get(key);
   }
 }
 
@@ -672,8 +720,33 @@ interface RawRoadSeg {
   segIndex: number;
   a: MapPoint;
   b: MapPoint;
+  aRef: ExplicitRoadVertexRef | null;
+  bRef: ExplicitRoadVertexRef | null;
   bidirectional: boolean;
   splits: number[];
+}
+
+interface RoadGraphVertex {
+  uid: number;
+  key: string | null;
+  kind: "location" | "junction" | null;
+  refId: string | null;
+  point: MapPoint;
+  roadIds: Set<string>;
+}
+
+interface RoadGraphEdge {
+  u: number;
+  v: number;
+  seg: RawRoadSeg;
+  fromT: number;
+  toT: number;
+}
+
+interface BuiltRoadGraph {
+  table: VertexTable;
+  vertices: RoadGraphVertex[];
+  edges: RoadGraphEdge[];
 }
 
 interface GraphEdge {
@@ -736,6 +809,134 @@ function reverseSegments(segments: readonly TravelSegment[]): TravelSegment[] {
     });
   }
   return out;
+}
+
+function collectRawRoadSegs(
+  map: MapDefinition,
+  roads: readonly MapRoad[],
+): { table: VertexTable; rawSegs: RawRoadSeg[] } {
+  const table = new VertexTable(VERTEX_EPS);
+  const rawSegs: RawRoadSeg[] = [];
+  for (const road of roads) {
+    const resolvedPoints = resolveMapRoadPoints(map, road);
+    const refs = resolvedPoints.map((_, index) => resolveRoadVertexRef(map, road.pointRefs?.[index]));
+    for (let i = 0; i < resolvedPoints.length; i += 1) {
+      const ref = refs[i] ?? null;
+      if (ref === null) continue;
+      const uid = table.internExplicit(ref, resolvedPoints[i]!);
+      table.keyRoadIds.get(uid)?.add(road.id);
+    }
+    const bidirectional = road.bidirectional !== false;
+    for (let i = 0; i < resolvedPoints.length - 1; i += 1) {
+      const a = resolvedPoints[i]!;
+      const b = resolvedPoints[i + 1]!;
+      if (distanceBetween(a, b) <= EPS) continue;
+      rawSegs.push({
+        road,
+        segIndex: i,
+        a,
+        b,
+        aRef: refs[i] ?? null,
+        bRef: refs[i + 1] ?? null,
+        bidirectional,
+        splits: [0, 1],
+      });
+    }
+  }
+  return { table, rawSegs };
+}
+
+function splitRawRoadSegsAtIntersections(rawSegs: readonly RawRoadSeg[]): void {
+  for (let i = 0; i < rawSegs.length; i += 1) {
+    const si = rawSegs[i]!;
+    for (let j = i + 1; j < rawSegs.length; j += 1) {
+      const sj = rawSegs[j]!;
+      const hit = segmentIntersection(si.a, si.b, sj.a, sj.b);
+      if (hit !== null) {
+        si.splits.push(hit.t);
+        sj.splits.push(hit.u);
+      }
+      const pja = projectPointOntoSegment(sj.a, si.a, si.b);
+      if (pja.distance <= VERTEX_EPS) si.splits.push(pja.t);
+      const pjb = projectPointOntoSegment(sj.b, si.a, si.b);
+      if (pjb.distance <= VERTEX_EPS) si.splits.push(pjb.t);
+      const pia = projectPointOntoSegment(si.a, sj.a, sj.b);
+      if (pia.distance <= VERTEX_EPS) sj.splits.push(pia.t);
+      const pib = projectPointOntoSegment(si.b, sj.a, sj.b);
+      if (pib.distance <= VERTEX_EPS) sj.splits.push(pib.t);
+    }
+  }
+}
+
+function resolveGraphVertexUid(
+  table: VertexTable,
+  seg: RawRoadSeg,
+  point: MapPoint,
+): number {
+  if (seg.aRef !== null && distanceBetween(point, seg.a) <= VERTEX_EPS) {
+    return table.internExplicit(seg.aRef, seg.a);
+  }
+  if (seg.bRef !== null && distanceBetween(point, seg.b) <= VERTEX_EPS) {
+    return table.internExplicit(seg.bRef, seg.b);
+  }
+  return table.intern(point);
+}
+
+function buildRoadGraph(table: VertexTable, rawSegs: RawRoadSeg[]): BuiltRoadGraph {
+  splitRawRoadSegsAtIntersections(rawSegs);
+  const vertices: RoadGraphVertex[] = table.points.map((point, uid) => {
+    const info = table.keyInfo.get(uid) ?? null;
+    return {
+      uid,
+      key: info?.key ?? null,
+      kind: info?.kind ?? null,
+      refId: info?.id ?? null,
+      point: { x: point.x, y: point.y },
+      roadIds: new Set(table.keyRoadIds.get(uid) ?? []),
+    };
+  });
+  const ensureRoad = (uid: number, roadId: string): void => {
+    vertices[uid]?.roadIds.add(roadId);
+  };
+  for (const seg of rawSegs) {
+    if (seg.aRef !== null) {
+      const uid = table.getKeyed(seg.aRef.key);
+      if (uid !== undefined) ensureRoad(uid, seg.road.id);
+    }
+    if (seg.bRef !== null) {
+      const uid = table.getKeyed(seg.bRef.key);
+      if (uid !== undefined) ensureRoad(uid, seg.road.id);
+    }
+  }
+  const edges: RoadGraphEdge[] = [];
+  for (const seg of rawSegs) {
+    const params = sortAndDedupeParams(seg.splits, EPS);
+    for (let i = 0; i < params.length - 1; i += 1) {
+      const fromT = params[i]!;
+      const toT = params[i + 1]!;
+      const p0 = lerpPoint(seg.a, seg.b, fromT);
+      const p1 = lerpPoint(seg.a, seg.b, toT);
+      if (distanceBetween(p0, p1) <= EPS) continue;
+      const u = resolveGraphVertexUid(table, seg, p0);
+      const v = resolveGraphVertexUid(table, seg, p1);
+      if (u === v) continue;
+      while (vertices.length <= Math.max(u, v)) {
+        const uid = vertices.length;
+        vertices.push({
+          uid,
+          key: null,
+          kind: null,
+          refId: null,
+          point: { x: table.points[uid]!.x, y: table.points[uid]!.y },
+          roadIds: new Set(),
+        });
+      }
+      ensureRoad(u, seg.road.id);
+      ensureRoad(v, seg.road.id);
+      edges.push({ u, v, seg, fromT, toT });
+    }
+  }
+  return { table, vertices, edges };
 }
 
 function runDijkstra(
@@ -930,16 +1131,7 @@ export function planMapTravel(options: PlanMapTravelOptions): TravelPlanResult {
     return { ok: false, reason: "地图上没有可通行的道路" };
   }
 
-  const rawSegs: RawRoadSeg[] = [];
-  for (const road of passableRoads) {
-    const bidirectional = road.bidirectional !== false;
-    for (let i = 0; i < road.points.length - 1; i += 1) {
-      const a = road.points[i]!;
-      const b = road.points[i + 1]!;
-      if (distanceBetween(a, b) <= EPS) continue;
-      rawSegs.push({ road, segIndex: i, a, b, bidirectional, splits: [0, 1] });
-    }
-  }
+  const { table: nodeTable, rawSegs } = collectRawRoadSegs(map, passableRoads);
   if (rawSegs.length === 0) {
     return { ok: false, reason: "地图上没有可通行的道路" };
   }
@@ -1003,63 +1195,35 @@ export function planMapTravel(options: PlanMapTravelOptions): TravelPlanResult {
   rawSegs[snapStart.segIdx]!.splits.push(snapStart.t);
   rawSegs[snapEnd.segIdx]!.splits.push(snapEnd.t);
 
-  // 道路间交点与 T 路口（含共线重叠端点）切分
-  for (let i = 0; i < rawSegs.length; i += 1) {
-    const si = rawSegs[i]!;
-    for (let j = i + 1; j < rawSegs.length; j += 1) {
-      const sj = rawSegs[j]!;
-      const hit = segmentIntersection(si.a, si.b, sj.a, sj.b);
-      if (hit !== null) {
-        si.splits.push(hit.t);
-        sj.splits.push(hit.u);
-      }
-      const pja = projectPointOntoSegment(sj.a, si.a, si.b);
-      if (pja.distance <= VERTEX_EPS) si.splits.push(pja.t);
-      const pjb = projectPointOntoSegment(sj.b, si.a, si.b);
-      if (pjb.distance <= VERTEX_EPS) si.splits.push(pjb.t);
-      const pia = projectPointOntoSegment(si.a, sj.a, sj.b);
-      if (pia.distance <= VERTEX_EPS) sj.splits.push(pia.t);
-      const pib = projectPointOntoSegment(si.b, sj.a, sj.b);
-      if (pib.distance <= VERTEX_EPS) sj.splits.push(pib.t);
-    }
-  }
-
-  const nodeTable = new VertexTable(VERTEX_EPS);
+  const graph = buildRoadGraph(nodeTable, rawSegs);
   const adj: GraphEdge[][] = [];
   const ensureNode = (id: number): void => {
     while (adj.length <= id) adj.push([]);
   };
+  ensureNode(Math.max(0, graph.vertices.length - 1));
 
   const leadActorTree = travelers[0]?.actorTree;
-  for (const seg of rawSegs) {
-    const params = sortAndDedupeParams(seg.splits, EPS);
-    for (let i = 0; i < params.length - 1; i += 1) {
-      const p0 = lerpPoint(seg.a, seg.b, params[i]!);
-      const p1 = lerpPoint(seg.a, seg.b, params[i + 1]!);
-      if (distanceBetween(p0, p1) <= EPS) continue;
-      const u = nodeTable.intern(p0);
-      const v = nodeTable.intern(p1);
-      if (u === v) continue;
-      ensureNode(Math.max(u, v));
-
-      const pieces = splitRoadPieceByRegions(
-        p0,
-        p1,
-        seg.road,
-        seg.segIndex,
-        map,
-        roots,
-        leadActorTree,
-      );
-      if (pieces.length === 0) continue;
-      let cost = 0;
-      for (const piece of pieces) {
-        cost += piece.length / piece.speedFactor;
-      }
-      adj[u]!.push({ to: v, cost, segments: pieces });
-      if (seg.bidirectional) {
-        adj[v]!.push({ to: u, cost, segments: reverseSegments(pieces) });
-      }
+  for (const edge of graph.edges) {
+    const { seg, fromT, toT, u, v } = edge;
+    const p0 = lerpPoint(seg.a, seg.b, fromT);
+    const p1 = lerpPoint(seg.a, seg.b, toT);
+    const pieces = splitRoadPieceByRegions(
+      p0,
+      p1,
+      seg.road,
+      seg.segIndex,
+      map,
+      roots,
+      leadActorTree,
+    );
+    if (pieces.length === 0) continue;
+    let cost = 0;
+    for (const piece of pieces) {
+      cost += piece.length / piece.speedFactor;
+    }
+    adj[u]!.push({ to: v, cost, segments: pieces });
+    if (seg.bidirectional) {
+      adj[v]!.push({ to: u, cost, segments: reverseSegments(pieces) });
     }
   }
 
@@ -1073,6 +1237,364 @@ export function planMapTravel(options: PlanMapTravelOptions): TravelPlanResult {
   }
 
   return finalizeTravelPlan([...startConnector, ...roadPath, ...endConnector], map, config, roots, travelers);
+}
+
+// ---------------------------------------------------------------------------
+// 道路拓扑诊断
+// ---------------------------------------------------------------------------
+
+export interface MapTopologyNode {
+  id: string;
+  x: number;
+  y: number;
+  degree: number;
+  kind: "location" | "junction" | "intersection" | "endpoint" | "vertex";
+  refId?: string;
+  roadIds: string[];
+}
+
+export interface MapTopologyComponent {
+  index: number;
+  nodeCount: number;
+  roadIds: string[];
+}
+
+export interface MapTopologyIsolatedLocation {
+  locationId: string;
+  name: string;
+  x: number;
+  y: number;
+  nearestDistancePx: number | null;
+  nearestDistanceScaled: number | null;
+  distanceUnit: MapDistanceUnit | null;
+  maxSnapDistance: number | null;
+  bound: boolean;
+}
+
+export interface MapTopologyDanglingEndpoint {
+  roadId: string;
+  roadName: string;
+  pointIndex: number;
+  x: number;
+  y: number;
+  nearestKind: "location" | "junction" | "road-vertex" | "road-segment";
+  nearestId: string;
+  nearestLabel: string;
+  distancePx: number;
+}
+
+export interface MapRoadTopologyAnalysis {
+  nodes: MapTopologyNode[];
+  components: MapTopologyComponent[];
+  componentCount: number;
+  isolatedLocations: MapTopologyIsolatedLocation[];
+  danglingEndpoints: MapTopologyDanglingEndpoint[];
+}
+
+export interface AnalyzeMapRoadTopologyOptions {
+  danglingThresholdPx?: number;
+}
+
+const DEFAULT_DANGLING_THRESHOLD_PX = 20;
+
+function orderedRoadIds(roadIds: ReadonlySet<string>, roadOrder: ReadonlyMap<string, number>): string[] {
+  return [...roadIds].sort((a, b) => {
+    const ia = roadOrder.get(a) ?? Number.MAX_SAFE_INTEGER;
+    const ib = roadOrder.get(b) ?? Number.MAX_SAFE_INTEGER;
+    if (ia !== ib) return ia - ib;
+    return a.localeCompare(b);
+  });
+}
+
+function pointToRoadSegmentsDistance(
+  point: MapPoint,
+  segments: readonly { a: MapPoint; b: MapPoint }[],
+): number | null {
+  if (segments.length === 0) return null;
+  let best = Number.POSITIVE_INFINITY;
+  for (const segment of segments) {
+    const distance = projectPointOntoSegment(point, segment.a, segment.b).distance;
+    if (distance < best) best = distance;
+  }
+  return Number.isFinite(best) ? best : null;
+}
+
+/**
+ * 分析地图道路拓扑：显式绑定节点、交叉/T 路口、连通分量、孤立地点与悬空接近端点。
+ * 纯只读诊断，不改变地图定义。
+ */
+export function analyzeMapRoadTopology(
+  map: MapDefinition,
+  config?: MapTravelConfig,
+  options?: AnalyzeMapRoadTopologyOptions,
+): MapRoadTopologyAnalysis {
+  const roads = map.roads ?? [];
+  const roadOrder = new Map<string, number>();
+  for (let i = 0; i < roads.length; i += 1) roadOrder.set(roads[i]!.id, i);
+  const requestedThreshold = options?.danglingThresholdPx;
+  const danglingThresholdPx =
+    typeof requestedThreshold === "number" && Number.isFinite(requestedThreshold) && requestedThreshold >= 0
+      ? requestedThreshold
+      : DEFAULT_DANGLING_THRESHOLD_PX;
+
+  const { table, rawSegs } = collectRawRoadSegs(map, roads);
+  const graph = buildRoadGraph(table, rawSegs);
+  const nodeCount = graph.vertices.length;
+  const adjacency: number[][] = Array.from({ length: nodeCount }, () => []);
+  const degree = new Array<number>(nodeCount).fill(0);
+  for (const edge of graph.edges) {
+    adjacency[edge.u]!.push(edge.v);
+    adjacency[edge.v]!.push(edge.u);
+    degree[edge.u] = (degree[edge.u] ?? 0) + 1;
+    degree[edge.v] = (degree[edge.v] ?? 0) + 1;
+  }
+
+  let geometricIndex = 0;
+  const nodeIdByUid: string[] = [];
+  for (const vertex of graph.vertices) {
+    if (vertex.key !== null) {
+      nodeIdByUid[vertex.uid] = vertex.key;
+    } else {
+      geometricIndex += 1;
+      nodeIdByUid[vertex.uid] = `node:${geometricIndex}`;
+    }
+  }
+
+  const nodes: MapTopologyNode[] = graph.vertices.map((vertex) => {
+    const d = degree[vertex.uid] ?? 0;
+    const roadIds = orderedRoadIds(vertex.roadIds, roadOrder);
+    if (vertex.kind !== null) {
+      return {
+        id: nodeIdByUid[vertex.uid]!,
+        x: vertex.point.x,
+        y: vertex.point.y,
+        degree: d,
+        kind: vertex.kind,
+        ...(vertex.refId !== null ? { refId: vertex.refId } : {}),
+        roadIds,
+      };
+    }
+    let kind: "intersection" | "endpoint" | "vertex";
+    if (d <= 1) kind = "endpoint";
+    else if (d >= 3 || vertex.roadIds.size >= 2) kind = "intersection";
+    else kind = "vertex";
+    return {
+      id: nodeIdByUid[vertex.uid]!,
+      x: vertex.point.x,
+      y: vertex.point.y,
+      degree: d,
+      kind,
+      roadIds,
+    };
+  });
+
+  const visited = new Uint8Array(nodeCount);
+  const components: MapTopologyComponent[] = [];
+  for (let start = 0; start < nodeCount; start += 1) {
+    if (visited[start] === 1) continue;
+    visited[start] = 1;
+    const queue = [start];
+    const componentRoadIds = new Set<string>();
+    let count = 0;
+    while (queue.length > 0) {
+      const uid = queue.shift()!;
+      count += 1;
+      const vertex = graph.vertices[uid];
+      if (vertex !== undefined) {
+        for (const roadId of vertex.roadIds) componentRoadIds.add(roadId);
+      }
+      for (const next of adjacency[uid] ?? []) {
+        if (visited[next] === 1) continue;
+        visited[next] = 1;
+        queue.push(next);
+      }
+    }
+    components.push({
+      index: components.length,
+      nodeCount: count,
+      roadIds: orderedRoadIds(componentRoadIds, roadOrder),
+    });
+  }
+
+  const resolvedRoads = roads.map((road) => ({
+    road,
+    points: resolveMapRoadPoints(map, road),
+  }));
+  const roadSegments: Array<{ a: MapPoint; b: MapPoint }> = [];
+  for (const entry of resolvedRoads) {
+    for (let i = 0; i < entry.points.length - 1; i += 1) {
+      const a = entry.points[i]!;
+      const b = entry.points[i + 1]!;
+      if (distanceBetween(a, b) <= EPS) continue;
+      roadSegments.push({ a, b });
+    }
+  }
+
+  const boundLocationIds = new Set<string>();
+  for (const road of roads) {
+    for (let i = 0; i < road.points.length; i += 1) {
+      const ref = resolveRoadVertexRef(map, road.pointRefs?.[i]);
+      if (ref !== null && ref.kind === "location") boundLocationIds.add(ref.id);
+    }
+  }
+  const scaleInfo = resolveMapTravelScale(map, config);
+  const maxSnap = config?.roadSnapMaxDistance ?? null;
+  const isolatedLocations: MapTopologyIsolatedLocation[] = [];
+  for (const location of map.locations ?? []) {
+    if (boundLocationIds.has(location.id)) continue;
+    const point = { x: location.x, y: location.y };
+    const nearestDistancePx = pointToRoadSegmentsDistance(point, roadSegments);
+    let isolated = false;
+    if (nearestDistancePx === null) {
+      isolated = true;
+    } else if (maxSnap !== null) {
+      const scaled = nearestDistancePx * scaleInfo.unitsPerPixelInTravelUnit;
+      if (scaled > maxSnap + EPS) isolated = true;
+    }
+    if (!isolated) continue;
+    isolatedLocations.push({
+      locationId: location.id,
+      name: location.name,
+      x: location.x,
+      y: location.y,
+      nearestDistancePx,
+      nearestDistanceScaled:
+        nearestDistancePx === null ? null : nearestDistancePx * scaleInfo.unitsPerPixelInTravelUnit,
+      distanceUnit: scaleInfo.travelUnit,
+      maxSnapDistance: maxSnap,
+      bound: false,
+    });
+  }
+
+  const findGraphUidNear = (point: MapPoint): number => {
+    let bestUid = -1;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (const vertex of graph.vertices) {
+      const distance = distanceBetween(point, vertex.point);
+      if (
+        distance < bestDistance - 1e-12 ||
+        (Math.abs(distance - bestDistance) <= 1e-12 && (bestUid === -1 || vertex.uid < bestUid))
+      ) {
+        bestDistance = distance;
+        bestUid = vertex.uid;
+      }
+    }
+    return bestDistance <= VERTEX_EPS ? bestUid : -1;
+  };
+
+  const findNearestDanglingTarget = (
+    point: MapPoint,
+    ownRoadId: string,
+  ): { kind: MapTopologyDanglingEndpoint["nearestKind"]; id: string; label: string; distancePx: number } | null => {
+    const kindRank: Record<MapTopologyDanglingEndpoint["nearestKind"], number> = {
+      location: 0,
+      junction: 1,
+      "road-vertex": 2,
+      "road-segment": 3,
+    };
+    let best:
+      | { kind: MapTopologyDanglingEndpoint["nearestKind"]; id: string; label: string; distancePx: number }
+      | null = null;
+    const consider = (candidate: {
+      kind: MapTopologyDanglingEndpoint["nearestKind"];
+      id: string;
+      label: string;
+      distancePx: number;
+    }): void => {
+      if (best === null) {
+        best = candidate;
+        return;
+      }
+      const diff = candidate.distancePx - best.distancePx;
+      if (diff < -1e-9) {
+        best = candidate;
+        return;
+      }
+      if (Math.abs(diff) <= 1e-9) {
+        const rankDiff = kindRank[candidate.kind] - kindRank[best.kind];
+        if (rankDiff < 0 || (rankDiff === 0 && candidate.id.localeCompare(best.id) < 0)) {
+          best = candidate;
+        }
+      }
+    };
+    for (const location of map.locations ?? []) {
+      consider({
+        kind: "location",
+        id: location.id,
+        label: location.name || location.id,
+        distancePx: distanceBetween(point, { x: location.x, y: location.y }),
+      });
+    }
+    for (const junction of map.junctions ?? []) {
+      consider({
+        kind: "junction",
+        id: junction.id,
+        label: junction.name || junction.id,
+        distancePx: distanceBetween(point, { x: junction.x, y: junction.y }),
+      });
+    }
+    for (const entry of resolvedRoads) {
+      if (entry.road.id === ownRoadId) continue;
+      const roadName = entry.road.name || entry.road.id;
+      for (let i = 0; i < entry.points.length; i += 1) {
+        consider({
+          kind: "road-vertex",
+          id: `${entry.road.id}#${i}`,
+          label: `${roadName} · 顶点 #${i + 1}`,
+          distancePx: distanceBetween(point, entry.points[i]!),
+        });
+      }
+      for (let i = 0; i < entry.points.length - 1; i += 1) {
+        const a = entry.points[i]!;
+        const b = entry.points[i + 1]!;
+        if (distanceBetween(a, b) <= EPS) continue;
+        const projection = projectPointOntoSegment(point, a, b);
+        consider({
+          kind: "road-segment",
+          id: `${entry.road.id}@${i}`,
+          label: `${roadName} · 线段 #${i + 1}`,
+          distancePx: projection.distance,
+        });
+      }
+    }
+    return best;
+  };
+
+  const danglingEndpoints: MapTopologyDanglingEndpoint[] = [];
+  for (const entry of resolvedRoads) {
+    const pointCount = entry.points.length;
+    if (pointCount < 2) continue;
+    const endpointIndices = [0, pointCount - 1];
+    for (const pointIndex of endpointIndices) {
+      const ref = resolveRoadVertexRef(map, entry.road.pointRefs?.[pointIndex]);
+      if (ref !== null) continue;
+      const point = entry.points[pointIndex]!;
+      const uid = findGraphUidNear(point);
+      if (uid !== -1 && (degree[uid] ?? 0) > 1) continue;
+      const nearest = findNearestDanglingTarget(point, entry.road.id);
+      if (nearest === null) continue;
+      if (nearest.distancePx <= VERTEX_EPS || nearest.distancePx > danglingThresholdPx + 1e-9) continue;
+      danglingEndpoints.push({
+        roadId: entry.road.id,
+        roadName: entry.road.name,
+        pointIndex,
+        x: point.x,
+        y: point.y,
+        nearestKind: nearest.kind,
+        nearestId: nearest.id,
+        nearestLabel: nearest.label,
+        distancePx: nearest.distancePx,
+      });
+    }
+  }
+
+  return {
+    nodes,
+    components,
+    componentCount: components.length,
+    isolatedLocations,
+    danglingEndpoints,
+  };
 }
 
 // ---------------------------------------------------------------------------

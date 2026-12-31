@@ -8217,6 +8217,259 @@ button.act.danger:disabled { opacity: 0.4; }
   box-shadow: 0 0 0 2px var(--of-focus-ring);
 }
 
+/* 道路拓扑诊断、连接点手柄、吸附绑定与试算寻路 */
+.maps-editor__topology-btn.is-active {
+  border-color: var(--of-accent-border);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-accent-soft);
+}
+.maps-topology-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-1);
+  padding: var(--of-space-2) var(--of-space-3);
+  border-bottom: 1px solid var(--of-border-subtle);
+  background: var(--of-bg-panel-subtle);
+}
+.maps-topology-panel[hidden] {
+  display: none;
+}
+.maps-topology-panel.is-collapsed {
+  padding-bottom: var(--of-space-1);
+}
+.maps-topology-panel__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--of-space-2);
+}
+.maps-topology-panel__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--of-space-2);
+}
+.maps-topology-panel__title {
+  font-size: var(--of-text-xs);
+  font-weight: 700;
+  color: var(--of-text-heading);
+}
+.maps-topology-panel__badge,
+.maps-topology-panel__stat {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px var(--of-space-2);
+  border: 1px solid var(--of-border-default);
+  border-radius: var(--of-radius-pill);
+  background: var(--of-bg-surface);
+  font-size: var(--of-text-2xs);
+  color: var(--of-text-secondary);
+}
+.maps-topology-panel__badge.is-warning,
+.maps-topology-panel__stat.is-warning {
+  border-color: var(--of-warning-border);
+  background: var(--of-warning-bg);
+  color: var(--of-warning);
+  font-weight: 600;
+}
+.maps-topology-panel__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--of-space-1);
+}
+.maps-topology-panel__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-2);
+  padding-top: var(--of-space-1);
+}
+.maps-topology-panel__warning {
+  padding: var(--of-space-1) var(--of-space-2);
+  border: 1px solid var(--of-warning-border);
+  border-radius: var(--of-radius-sm);
+  background: var(--of-warning-bg);
+  color: var(--of-warning);
+  font-size: var(--of-text-xs);
+  line-height: var(--of-leading-tight);
+}
+.maps-topology-panel__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-1);
+}
+.maps-topology-panel__section-title {
+  font-size: var(--of-text-2xs);
+  font-weight: 600;
+  color: var(--of-text-secondary);
+}
+.maps-topology-panel__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--of-space-1);
+}
+.maps-topology-panel__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--of-space-2);
+  padding: var(--of-space-1) var(--of-space-2);
+  border: 1px solid var(--of-border-default);
+  border-radius: var(--of-radius-sm);
+  background: var(--of-bg-surface);
+  color: var(--of-text-primary);
+  font-size: var(--of-text-xs);
+  cursor: pointer;
+}
+.maps-topology-panel__item:hover {
+  border-color: var(--of-accent-border);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-accent-soft);
+}
+.maps-topology-panel__item-main {
+  font-weight: 600;
+}
+.maps-topology-panel__item-meta {
+  font-family: var(--of-font-mono);
+  font-size: var(--of-text-2xs);
+  color: var(--of-text-muted);
+}
+.maps-topology-panel__hint {
+  font-size: var(--of-text-2xs);
+  color: var(--of-text-muted);
+}
+.map-canvas__svg[data-tool="testRoute"] {
+  cursor: crosshair;
+}
+.map-canvas__topology {
+  pointer-events: none;
+}
+.map-canvas__topo-bound-loc {
+  fill: none;
+  stroke: var(--of-success);
+  stroke-opacity: 0.85;
+  stroke-dasharray: 4 3;
+  pointer-events: none;
+}
+.map-canvas__topo-intersection {
+  fill: var(--of-warning);
+  fill-opacity: 0.82;
+  stroke: var(--of-bg-surface);
+  pointer-events: none;
+}
+.map-canvas__topo-dangling {
+  fill: var(--of-warning);
+  fill-opacity: 0.12;
+  stroke: var(--of-warning);
+  stroke-dasharray: 5 3;
+  pointer-events: none;
+}
+.map-canvas__topo-isolated {
+  fill: var(--of-danger);
+  fill-opacity: 0.1;
+  stroke: var(--of-danger);
+  stroke-dasharray: 3 3;
+  pointer-events: none;
+}
+.map-canvas__topo-isolated__mark {
+  fill: var(--of-danger);
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: var(--of-bg-surface);
+  stroke-width: 0.22em;
+  stroke-linejoin: round;
+  pointer-events: none;
+  user-select: none;
+}
+.map-canvas__junction-handle {
+  cursor: grab;
+}
+.map-canvas__junction-handle:active {
+  cursor: grabbing;
+}
+.map-canvas__junction-hit {
+  fill: transparent;
+  stroke: transparent;
+  cursor: grab;
+}
+.map-canvas__junction {
+  fill: var(--of-bg-surface);
+  stroke: var(--of-accent);
+  cursor: grab;
+  transition: fill var(--of-duration-fast) var(--of-ease), stroke var(--of-duration-fast) var(--of-ease);
+}
+.map-canvas__junction.is-major {
+  fill: var(--of-accent);
+  fill-opacity: 0.22;
+  stroke: var(--of-warning);
+}
+.map-canvas__junction:hover,
+.map-canvas__junction-handle:hover .map-canvas__junction {
+  fill: var(--of-accent);
+  fill-opacity: 0.42;
+  stroke: var(--of-border-focus);
+}
+.map-canvas__junction.is-selected,
+.map-canvas__junction-handle.is-selected .map-canvas__junction {
+  fill: var(--of-warning);
+  fill-opacity: 0.38;
+  stroke: var(--of-border-focus);
+}
+.map-canvas__test-route-group {
+  pointer-events: none;
+}
+.map-canvas__test-route {
+  stroke: var(--of-accent);
+  stroke-dasharray: 10 5;
+  paint-order: stroke;
+  filter: drop-shadow(0 0 2px var(--of-bg-surface));
+}
+.map-canvas__test-route-start {
+  fill: var(--of-bg-surface);
+  stroke: var(--of-accent);
+  pointer-events: none;
+}
+.map-canvas__test-route-end {
+  fill: var(--of-accent);
+  stroke: var(--of-bg-surface);
+  pointer-events: none;
+}
+.maps-road-vertex-row {
+  row-gap: var(--of-space-1);
+}
+.maps-vertex-binding {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--of-space-2);
+  padding: var(--of-space-1) var(--of-space-2);
+  border: 1px solid var(--of-accent-border);
+  border-radius: var(--of-radius-sm);
+  background: var(--of-bg-accent-subtle);
+}
+.maps-vertex-binding__badge {
+  font-size: var(--of-text-2xs);
+  color: var(--of-accent-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.maps-topology-links {
+  display: flex;
+  flex-direction: column;
+  gap: var(--of-space-1);
+  padding-top: var(--of-space-2);
+  border-top: 1px solid var(--of-border-subtle);
+}
+.maps-topology-links__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--of-space-2);
+  padding-top: var(--of-space-2);
+  border-top: 1px solid var(--of-border-subtle);
+}
+
 /* 游玩侧只读地图查看器 */
 .play-map-btn {
   white-space: nowrap;

@@ -365,3 +365,223 @@ describe("存档 v46、map_context 注入迷雾隔离与 GET /api/session/map", 
     assert.ok(previewData.segments.length >= 1);
   });
 });
+
+describe("编辑端试算寻路 POST /api/worlds/:setId/maps/preview-route", () => {
+  it("使用请求体草稿 registry 试算（含比例尺、速度、点数与连通路线），且不落盘", async (t) => {
+    const h = await serverHarness(t);
+    const draftRegistry = {
+      travel: { baseSpeed: 10, groupSpeedMode: "min", roadSnapMaxDistance: 40 },
+      maps: [
+        {
+          id: "draft",
+          name: "草稿图",
+          width: 400,
+          height: 200,
+          routingMode: "road",
+          scale: { unitsPerPixel: 2, unit: "m" },
+          locations: [{ id: "gate", name: "学府南桥", x: 100, y: 0 }],
+          roads: [
+            {
+              id: "west",
+              name: "西段",
+              points: [
+                { x: 0, y: 0 },
+                { x: 100.4, y: 0.2 },
+              ],
+              pointRefs: [null, { kind: "location", id: "gate" }],
+            },
+            {
+              id: "east",
+              name: "东段",
+              points: [
+                { x: 99.2, y: 0.3 },
+                { x: 200, y: 0 },
+              ],
+              pointRefs: [{ kind: "location", id: "gate" }, null],
+            },
+          ],
+        },
+      ],
+    };
+    const resp = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
+      mapId: "draft",
+      from: { x: 0, y: 0 },
+      to: { x: 200, y: 0 },
+      registry: draftRegistry,
+    });
+    assert.equal(resp.status, 200);
+    const data = resp.json.data as {
+      ok: boolean;
+      mapId: string;
+      routingMode: string;
+      points: { x: number; y: number }[];
+      totalDistance: number;
+      rawPixelDistance: number;
+      distanceUnit: string | null;
+      speed: number;
+      travelMinutes: number;
+      usedRoadIds: string[];
+      segments: unknown[];
+    };
+    assert.equal(data.ok, true);
+    assert.equal(data.mapId, "draft");
+    assert.equal(data.routingMode, "road");
+    assert.equal(data.distanceUnit, "m");
+    assert.ok(Math.abs(data.rawPixelDistance - 200) < 1e-6);
+    assert.ok(Math.abs(data.totalDistance - 400) < 1e-6);
+    assert.equal(data.speed, 10);
+    assert.equal(data.travelMinutes, 40);
+    assert.deepEqual(data.usedRoadIds, ["west", "east"]);
+    assert.ok(data.points.length >= 2);
+    assert.ok(data.segments.length >= 2);
+    const persisted = await callJson(h.port, "GET", "/api/worlds/w/maps");
+    assert.equal((persisted.json.data as { exists: boolean }).exists, false);
+  });
+
+  it("未提供 registry 时读取已落盘 maps.json，并对角色变量 speedExpr 安全回退 baseSpeed", async (t) => {
+    const h = await serverHarness(t);
+    const maps = {
+      travel: {
+        speedExpr: "actor.stats.SPD.current",
+        baseSpeed: 12,
+        groupSpeedMode: "min",
+        distanceUnit: "m",
+        roadSnapMaxDistance: 50,
+      },
+      maps: [
+        {
+          id: "disk",
+          name: "落盘图",
+          width: 300,
+          height: 200,
+          routingMode: "road",
+          scale: { unitsPerPixel: 2, unit: "m" },
+          roads: [{ id: "main", name: "主路", points: [{ x: 0, y: 0 }, { x: 50, y: 0 }] }],
+          locations: [{ id: "end", name: "终点", x: 50, y: 0 }],
+        },
+      ],
+    };
+    const saved = await callJson(h.port, "PUT", "/api/worlds/w/maps", maps);
+    assert.equal(saved.status, 200);
+    const resp = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
+      mapId: "disk",
+      from: { x: 0, y: 0 },
+      to: { x: 50, y: 0 },
+    });
+    assert.equal(resp.status, 200);
+    const data = resp.json.data as {
+      ok: boolean;
+      routingMode: string;
+      totalDistance: number;
+      rawPixelDistance: number;
+      distanceUnit: string | null;
+      speed: number;
+      travelMinutes: number;
+      points: { x: number; y: number }[];
+    };
+    assert.equal(data.ok, true);
+    assert.equal(data.routingMode, "road");
+    assert.equal(data.distanceUnit, "m");
+    assert.ok(Math.abs(data.rawPixelDistance - 50) < 1e-6);
+    assert.ok(Math.abs(data.totalDistance - 100) < 1e-6);
+    assert.equal(data.speed, 12);
+    assert.equal(data.travelMinutes, 9);
+    assert.deepEqual(data.points[0], { x: 0, y: 0 });
+    assert.deepEqual(data.points[data.points.length - 1], { x: 50, y: 0 });
+  });
+
+  it("不可达、超出吸附距离与非法载荷给出明确反馈", async (t) => {
+    const h = await serverHarness(t);
+    const disconnected = {
+      travel: { baseSpeed: 5, groupSpeedMode: "min", roadSnapMaxDistance: 100 },
+      maps: [
+        {
+          id: "islands",
+          name: "断网图",
+          width: 500,
+          height: 300,
+          routingMode: "road",
+          roads: [
+            { id: "left", name: "左路", points: [{ x: 0, y: 0 }, { x: 50, y: 0 }] },
+            { id: "right", name: "右路", points: [{ x: 300, y: 0 }, { x: 350, y: 0 }] },
+          ],
+        },
+      ],
+    };
+    const unreachable = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
+      mapId: "islands",
+      from: { x: 10, y: 0 },
+      to: { x: 320, y: 0 },
+      registry: disconnected,
+    });
+    assert.equal(unreachable.status, 200);
+    const unreachableData = unreachable.json.data as { ok: boolean; reason: string; routingMode: string };
+    assert.equal(unreachableData.ok, false);
+    assert.equal(unreachableData.routingMode, "road");
+    assert.match(unreachableData.reason, /无法到达|不连通/);
+
+    const tooFarRegistry = {
+      travel: { baseSpeed: 5, groupSpeedMode: "min", roadSnapMaxDistance: 5 },
+      maps: [
+        {
+          id: "islands",
+          name: "断网图",
+          width: 500,
+          height: 300,
+          routingMode: "road",
+          roads: [{ id: "left", name: "左路", points: [{ x: 0, y: 0 }, { x: 50, y: 0 }] }],
+        },
+      ],
+    };
+    const tooFar = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
+      mapId: "islands",
+      from: { x: 10, y: 20 },
+      to: { x: 40, y: 0 },
+      registry: tooFarRegistry,
+    });
+    assert.equal(tooFar.status, 200);
+    const tooFarData = tooFar.json.data as { ok: boolean; reason: string; blockedBy?: { kind: string } };
+    assert.equal(tooFarData.ok, false);
+    assert.equal(tooFarData.blockedBy?.kind, "snap");
+    assert.match(tooFarData.reason, /过远/);
+
+    const badBody = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
+      mapId: "islands",
+      from: { x: 0, y: 0 },
+    });
+    assert.equal(badBody.status, 400);
+
+    const missingMap = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
+      mapId: "ghost",
+      from: { x: 0, y: 0 },
+      to: { x: 10, y: 0 },
+      registry: disconnected,
+    });
+    assert.equal(missingMap.status, 400);
+
+    const invalidDraft = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
+      mapId: "islands",
+      from: { x: 0, y: 0 },
+      to: { x: 10, y: 0 },
+      registry: {
+        maps: [
+          {
+            ...disconnected.maps[0]!,
+            roads: [
+              {
+                id: "left",
+                name: "左路",
+                points: [
+                  { x: 0, y: 0 },
+                  { x: 50, y: 0 },
+                ],
+                pointRefs: [{ kind: "location", id: "ghost" }, null],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    assert.equal(invalidDraft.status, 400);
+  });
+});

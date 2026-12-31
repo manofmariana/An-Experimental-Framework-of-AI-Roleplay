@@ -3,6 +3,18 @@ export interface MapPoint {
   y: number;
 }
 
+export interface MapJunctionDraft {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+}
+
+export interface MapRoadPointRef {
+  kind: "location" | "junction";
+  id: string;
+}
+
 export interface MapLabelOffset {
   x: number;
   y: number;
@@ -84,6 +96,7 @@ export interface MapRoadDraft {
   id: string;
   name: string;
   points: MapPoint[];
+  pointRefs?: Array<MapRoadPointRef | null> | undefined;
   bidirectional: boolean;
   level?: number | undefined;
   levelRules: MapLevelRule[];
@@ -131,6 +144,7 @@ export interface MapDefinitionDraft {
   encounterDistance: number | null;
   scale: MapScale | null;
   roads: MapRoadDraft[];
+  junctions: MapJunctionDraft[];
   regions: MapRegionDraft[];
   locations: MapLocationDraft[];
 }
@@ -150,10 +164,17 @@ export interface MapsRegistryPayload {
     routingMode?: "straight" | "road";
     encounterDistance?: number | null;
     scale?: MapScale;
+    junctions?: Array<{
+      id: string;
+      x: number;
+      y: number;
+      name?: string;
+    }>;
     roads?: Array<{
       id: string;
       name: string;
       points: MapPoint[];
+      pointRefs?: Array<MapRoadPointRef | null>;
       bidirectional?: boolean;
       level?: number;
       levelRules?: MapLevelRule[];
@@ -207,7 +228,7 @@ export interface MapsRegistryPayload {
 }
 
 export interface SelectedEntity {
-  kind: "region" | "location" | "road";
+  kind: "region" | "location" | "road" | "junction";
   id: string;
 }
 
@@ -276,6 +297,7 @@ export interface MapsModel {
   selectEntity(entity: SelectedEntity | null): void;
   selectRoad(roadId: string | null): void;
   getSelectedRoad(): MapRoadDraft | null;
+  getSelectedJunction(): MapJunctionDraft | null;
   subscribe(listener: () => void): () => void;
   pushHistorySnapshot(label?: string): void;
   undo(): boolean;
@@ -326,12 +348,40 @@ export interface MapsModel {
   updateRoad(roadId: string, patch: Partial<MapRoadDraft>): boolean;
   updateRoad(mapId: string, roadId: string, patch: Partial<MapRoadDraft>): boolean;
   moveRoadVertex(mapId: string, roadId: string, index: number, x: number, y: number): boolean;
+  insertRoadVertex(mapId: string, roadId: string, index: number, x: number, y: number): number;
+  deleteRoadVertex(mapId: string, roadId: string, index: number): boolean;
   deleteRoad(roadId: string): boolean;
   deleteRoad(mapId: string, roadId: string): boolean;
   addLocation(mapId: string, input?: Partial<MapLocationDraft>): MapLocationDraft | null;
   updateLocation(mapId: string, locId: string, patch: Partial<MapLocationDraft>): boolean;
   moveLocation(mapId: string, locId: string, x: number, y: number): boolean;
   deleteLocation(mapId: string, locId: string): boolean;
+  addJunction(mapId: string, spec?: Partial<MapJunctionDraft>): MapJunctionDraft | null;
+  updateJunction(mapId: string, junctionId: string, patch: Partial<MapJunctionDraft>): boolean;
+  moveJunction(mapId: string, junctionId: string, x: number, y: number): boolean;
+  deleteJunction(mapId: string, junctionId: string): boolean;
+  splitJunction(mapId: string, junctionId: string): boolean;
+  bindRoadVertex(mapId: string, roadId: string, index: number, ref: MapRoadPointRef | null): boolean;
+  unbindRoadVertex(mapId: string, roadId: string, index: number): boolean;
+  splitRoadSegmentAndBindJunction(
+    mapId: string,
+    targetRoadId: string,
+    edgeIndex: number,
+    x: number,
+    y: number,
+    sourceRoadId?: string,
+    sourceVertexIndex?: number,
+  ): MapJunctionDraft | null;
+  autoBindMapTopology(
+    mapId: string,
+    options?: { thresholdPx?: number },
+  ): {
+    boundToLocations: number;
+    boundToJunctions: number;
+    createdJunctions: number;
+    tJunctions: number;
+    totalBound: number;
+  };
   validate(): { ok: boolean; errors: string[] };
   serialize(): MapsRegistryPayload;
   toPayload(): MapsRegistryPayload;

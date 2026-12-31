@@ -19,9 +19,12 @@ import {
   regionDepth,
   resolveCharacterMapPosition,
   resolveLocationEffectiveLevel,
+  resolveMapRoadPoints,
   type MapBindings,
   type MapDistanceUnit,
+  type MapJunction,
   type MapPoint,
+  type MapRoadPointRef,
   type MapRegion,
   type MapScale,
   type MapTravelConfig,
@@ -67,6 +70,7 @@ export interface ProjectedMapRoad {
   id: string;
   name: string;
   points: MapPoint[];
+  pointRefs?: Array<MapRoadPointRef | null>;
   bidirectional: boolean;
   level?: number;
   effectiveLevel: number | null;
@@ -135,6 +139,7 @@ export interface ProjectedMap {
   encounterDistance: number | null;
   scale: MapScale | null;
   travelDistanceUnit: MapDistanceUnit | null;
+  junctions: MapJunction[];
   regions: ProjectedMapRegion[];
   roads: ProjectedMapRoad[];
   locations: ProjectedMapLocation[];
@@ -356,6 +361,7 @@ export function projectMapView(
         ? map.roads
         : map.roads.filter((road) => passTags(road.tags ?? [], scope, road));
     const roads: ProjectedMapRoad[] = visibleRoads.map((road) => {
+      const resolvedPoints = resolveMapRoadPoints(map, road);
       const effectiveLevel = evaluateEntityLevel(
         road.level ?? null,
         road.levelRules,
@@ -377,7 +383,10 @@ export function projectMapView(
       return {
         id: road.id,
         name: road.name,
-        points: road.points,
+        points: resolvedPoints,
+        ...(road.pointRefs !== undefined
+          ? { pointRefs: road.pointRefs.map((ref) => (ref === null ? null : { ...ref })) }
+          : {}),
         bidirectional: road.bidirectional ?? true,
         ...(road.level !== undefined ? { level: road.level } : {}),
         effectiveLevel,
@@ -454,6 +463,7 @@ export function projectMapView(
       encounterDistance: map.encounterDistance ?? null,
       scale: map.scale !== undefined ? { ...map.scale } : null,
       travelDistanceUnit: registry.travel?.distanceUnit ?? map.scale?.unit ?? null,
+      junctions: (map.junctions ?? []).map((junction) => ({ ...junction })),
       regions,
       roads,
       locations,

@@ -83,6 +83,12 @@ import {
   parseMapsRegistry,
   scaffoldMapBindingsIntoTemplate,
 } from "../../../vars/maps.js";
+import {
+  computeActorSpeed,
+  planMapTravel,
+  type MapEvalRoots,
+  type TravelerEvalContext,
+} from "../../../vars/mapTravel.js";
 import { compileProgression } from "../../../vars/progression.js";
 import {
   materializeRoutesDictionary,
@@ -113,6 +119,22 @@ import type { ApiDeps, Route } from "../router.js";
 
 /** vars-tags 文件顶层形状（world/character 两附加根；各根校验走 parseVarsTags 对拍模板）。 */
 const VarsTagsFileSchema = z.object({ world: z.unknown(), character: z.unknown() }).strict();
+
+const MapPreviewRoutePointSchema = z
+  .object({
+    x: z.number().finite(),
+    y: z.number().finite(),
+  })
+  .strict();
+
+const MapPreviewRouteBodySchema = z
+  .object({
+    mapId: z.string().min(1),
+    from: MapPreviewRoutePointSchema,
+    to: MapPreviewRoutePointSchema,
+    registry: z.unknown().optional(),
+  })
+  .strict();
 
 /** 新建世界包请求体（cloneFrom 缺省 = 新建最小合法空包骨架）。 */
 const CreateWorldBodySchema = z
@@ -894,6 +916,93 @@ export function worldRoutes(deps: ApiDeps): Route[] {
         writeMapsFile(worldDir, parsed);
         deps.coordinator.markStale();
         return { ok: true, maps: parsed, note: "已保存，修改在新会话生效" };
+      },
+    },
+    {
+      method: "POST",
+      pattern: "/api/worlds/:setId/maps/preview-route",
+      handler: async ({ req, params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const body = parseJsonBody(await readBody(req));
+        const parsedBody = validate(() => MapPreviewRouteBodySchema.parse(body));
+        const abilities = loadPackAbilitiesOrUndefined(worldDir);
+        const registry = validate(() => {
+          if (parsedBody.registry !== undefined) {
+            return parseMapsRegistry(parsedBody.registry, abilities);
+          }
+          const raw = readMapsFile(worldDir);
+          return raw !== null ? parseMapsRegistry(raw, abilities) : EMPTY_MAPS_REGISTRY;
+        });
+        const map = registry.maps.find((candidate) => candidate.id === parsedBody.mapId);
+        if (map === undefined) {
+          throw new ApiError(400, "VALIDATION_ERROR", `地图 "${parsedBody.mapId}" 不存在`);
+        }
+
+        const roots: MapEvalRoots = { world: {}, characters: {} };
+        const traveler: TravelerEvalContext = {
+          cid: "__editor_preview__",
+          actorTree: {},
+          abilities: [],
+          readerScope: { tags: new Set<string>(), omniscienceWeight: 0 },
+        };
+        let effectiveConfig = registry.travel;
+        if (effectiveConfig !== undefined && effectiveConfig.speedExpr !== undefined) {
+          let resolvedSpeed = effectiveConfig.baseSpeed;
+          try {
+            const evaluated = computeActorSpeed(effectiveConfig, roots, {});
+            if (Number.isFinite(evaluated) && evaluated > 0) resolvedSpeed = evaluated;
+          } catch {
+            resolvedSpeed = effectiveConfig.baseSpeed;
+          }
+          const { speedExpr: _speedExpr, ...rest } = effectiveConfig;
+          effectiveConfig = { ...rest, baseSpeed: resolvedSpeed };
+        }
+
+        const plan = planMapTravel({
+          map,
+          from: parsedBody.from,
+          to: parsedBody.to,
+          travelers: [traveler],
+          roots,
+          ...(effectiveConfig !== undefined ? { config: effectiveConfig } : {}),
+        });
+        const routingMode = map.routingMode ?? "straight";
+        if (!plan.ok) {
+          return {
+            ok: false,
+            mapId: map.id,
+            routingMode,
+            reason: plan.reason,
+            ...(plan.blockedBy !== undefined ? { blockedBy: plan.blockedBy } : {}),
+          };
+        }
+        const points: Array<{ x: number; y: number }> = [];
+        if (plan.segments.length > 0) {
+          for (let i = 0; i < plan.segments.length; i += 1) {
+            const segment = plan.segments[i]!;
+            if (i === 0) points.push({ x: segment.from.x, y: segment.from.y });
+            points.push({ x: segment.to.x, y: segment.to.y });
+          }
+        } else if (parsedBody.from.x === parsedBody.to.x && parsedBody.from.y === parsedBody.to.y) {
+          points.push({ x: parsedBody.from.x, y: parsedBody.from.y });
+        } else {
+          points.push({ x: parsedBody.from.x, y: parsedBody.from.y });
+          points.push({ x: parsedBody.to.x, y: parsedBody.to.y });
+        }
+        return {
+          ok: true,
+          mapId: map.id,
+          routingMode,
+          points,
+          totalDistance: plan.totalDistance,
+          distanceUnit: plan.distanceUnit,
+          rawPixelDistance: plan.rawPixelDistance,
+          speed: plan.speed,
+          travelMinutes: plan.travelMinutes,
+          segments: plan.segments,
+          usedRoadIds: plan.usedRoadIds,
+          passedRegionIds: plan.passedRegionIds,
+        };
       },
     },
     {

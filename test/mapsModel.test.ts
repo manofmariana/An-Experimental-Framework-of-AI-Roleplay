@@ -1817,3 +1817,389 @@ describe("map-viewer 极简 DOM 桩测试", () => {
     view.dispose();
   });
 });
+
+describe("maps-model 连接点、显式绑定与自动吸附", () => {
+  it("junctions 与 pointRefs 归一化、往返序列化、省略空值并通过后端契约", () => {
+    const model = createMapsModel({
+      maps: [
+        {
+          id: "topo",
+          name: "拓扑图",
+          width: 500,
+          height: 400,
+          regions: [],
+          junctions: [
+            { id: "j1", name: "冷山北口", x: 100, y: 100 },
+            { id: "j2", x: 200, y: 150 },
+          ],
+          locations: [{ id: "l1", name: "学府南桥", x: 20, y: 30 }],
+          roads: [
+            {
+              id: "r1",
+              name: "主路",
+              points: [
+                { x: 20, y: 30 },
+                { x: 100, y: 100 },
+                { x: 160, y: 100 },
+              ],
+              pointRefs: [
+                { kind: "location", id: "l1" },
+                { kind: "junction", id: "j1" },
+                null,
+              ],
+            },
+            {
+              id: "r2",
+              name: "全空绑定路",
+              points: [
+                { x: 0, y: 0 },
+                { x: 10, y: 10 },
+              ],
+              pointRefs: [null, null],
+            },
+            {
+              id: "r3",
+              name: "旧式道路",
+              points: [
+                { x: 0, y: 10 },
+                { x: 10, y: 0 },
+              ],
+            },
+          ],
+        },
+        {
+          id: "plain",
+          name: "无连接点地图",
+          width: 300,
+          height: 200,
+          regions: [],
+          locations: [],
+          roads: [
+            {
+              id: "old",
+              name: "旧路",
+              points: [
+                { x: 0, y: 0 },
+                { x: 50, y: 0 },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const map = model.getMap("topo")!;
+    assert.equal(map.junctions.length, 2);
+    assert.equal(map.junctions[0]!.name, "冷山北口");
+    assert.equal(map.roads[0]!.pointRefs?.length, 3);
+    assert.equal(map.roads[1]!.pointRefs?.length, 2);
+    assert.equal(map.roads[2]!.pointRefs, undefined);
+
+    model.selectEntity({ kind: "junction", id: "j1" });
+    assert.deepEqual(model.getSelectedEntity(), { kind: "junction", id: "j1" });
+    assert.equal(model.getSelectedJunction()?.name, "冷山北口");
+
+    const payload = model.toPayload();
+    const topo = payload.maps[0]!;
+    assert.deepEqual(topo.junctions, [
+      { id: "j1", x: 100, y: 100, name: "冷山北口" },
+      { id: "j2", x: 200, y: 150 },
+    ]);
+    assert.deepEqual(topo.roads![0]!.pointRefs, [
+      { kind: "location", id: "l1" },
+      { kind: "junction", id: "j1" },
+      null,
+    ]);
+    assert.equal("pointRefs" in topo.roads![1]!, false, "全 null 的 pointRefs 应省略");
+    assert.equal("pointRefs" in topo.roads![2]!, false);
+    assert.equal("junctions" in payload.maps[1]!, false, "空 junctions 应省略");
+    assert.doesNotThrow(() => parseMapsRegistry(payload));
+    assert.equal(model.isDirty(), false);
+  });
+
+  it("addJunction / moveJunction / updateJunction 维护唯一 ID、坐标约束与多道路同步", () => {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "m", name: "M", width: 400, height: 300 });
+    const j1 = model.addJunction(map.id, { x: 100, y: 100, name: "冷山北口" })!;
+    assert.match(j1.id, /^jnc_/);
+    const j2 = model.addJunction(map.id, { id: "custom", x: 200, y: 120 })!;
+    assert.equal(j2.id, "custom");
+    const j3 = model.addJunction(map.id, { id: "custom", x: 210, y: 130 })!;
+    assert.notEqual(j3.id, "custom");
+    assert.match(j3.id, /^jnc_/);
+
+    const r1 = model.addRoad(map.id, {
+      id: "r1",
+      name: "R1",
+      points: [
+        { x: 10, y: 100 },
+        { x: 100, y: 100 },
+      ],
+      pointRefs: [null, { kind: "junction", id: j1.id }],
+    })!;
+    const r2 = model.addRoad(map.id, {
+      id: "r2",
+      name: "R2",
+      points: [
+        { x: 100, y: 100 },
+        { x: 100, y: 200 },
+      ],
+      pointRefs: [{ kind: "junction", id: j1.id }, null],
+    })!;
+    let notifications = 0;
+    model.subscribe(() => {
+      notifications += 1;
+    });
+    assert.equal(model.moveJunction(map.id, j1.id, 120.345, 80.678), true);
+    assert.deepEqual({ x: j1.x, y: j1.y }, { x: 120.35, y: 80.68 });
+    assert.deepEqual(r1.points[1], { x: 120.35, y: 80.68 });
+    assert.deepEqual(r2.points[0], { x: 120.35, y: 80.68 });
+    assert.ok(notifications > 0);
+
+    assert.equal(model.updateJunction(map.id, j1.id, { x: 130, y: 70, name: "新北口" }), true);
+    assert.equal(j1.name, "新北口");
+    assert.deepEqual(r1.points[1], { x: 130, y: 70 });
+    assert.deepEqual(r2.points[0], { x: 130, y: 70 });
+    assert.equal(model.updateJunction("missing", j1.id, { x: 1 }), false);
+    assert.equal(model.moveJunction(map.id, "missing", 1, 2), false);
+
+    model.getMap(map.id)!.junctions[0]!.x = 500;
+    assert.ok(model.validate().errors.some((error) => error.includes("超出地图范围")));
+  });
+
+  it("moveLocation / updateLocation / deleteLocation 联动绑定道路顶点并清理失效引用", () => {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "m", name: "M", width: 500, height: 400 });
+    const loc = model.addLocation(map.id, { id: "l1", name: "学府南桥", x: 50, y: 50 })!;
+    const r1 = model.addRoad(map.id, {
+      id: "r1",
+      name: "R1",
+      points: [
+        { x: 50, y: 50 },
+        { x: 200, y: 50 },
+      ],
+      pointRefs: [{ kind: "location", id: loc.id }, null],
+    })!;
+    const r2 = model.addRoad(map.id, {
+      id: "r2",
+      name: "R2",
+      points: [
+        { x: 200, y: 100 },
+        { x: 50, y: 50 },
+      ],
+      pointRefs: [null, { kind: "location", id: loc.id }],
+    })!;
+
+    assert.equal(model.moveLocation(map.id, loc.id, 60.123, 70.456), true);
+    assert.equal(loc.x, 60.12);
+    assert.equal(loc.y, 70.46);
+    assert.deepEqual(r1.points[0], { x: 60.12, y: 70.46 });
+    assert.deepEqual(r2.points[1], { x: 60.12, y: 70.46 });
+
+    assert.equal(model.updateLocation(map.id, loc.id, { x: 80, y: 90 }), true);
+    assert.deepEqual(r1.points[0], { x: 80, y: 90 });
+    assert.deepEqual(r2.points[1], { x: 80, y: 90 });
+
+    const beforeR2 = { ...r2.points[1]! };
+    assert.equal(model.deleteLocation(map.id, loc.id), true);
+    assert.equal(map.locations.length, 0);
+    assert.equal(r1.pointRefs![0], null);
+    assert.equal(r2.pointRefs![1], null);
+    assert.deepEqual(r1.points[0], { x: 80, y: 90 });
+    assert.deepEqual(r2.points[1], beforeR2);
+    assert.equal(model.validate().ok, true);
+  });
+
+  it("bindRoadVertex / unbindRoadVertex / deleteJunction / splitJunction 保留坐标并解除引用", () => {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "m", name: "M", width: 500, height: 400 });
+    const loc = model.addLocation(map.id, { id: "l1", name: "地点", x: 40, y: 60 })!;
+    const junction = model.addJunction(map.id, { id: "j1", name: "北口", x: 100, y: 100 })!;
+    const road = model.addRoad(map.id, {
+      id: "r1",
+      name: "R1",
+      points: [
+        { x: 0, y: 0 },
+        { x: 10, y: 10 },
+      ],
+    })!;
+    assert.equal(model.bindRoadVertex(map.id, road.id, 0, { kind: "location", id: loc.id }), true);
+    assert.deepEqual(road.points[0], { x: 40, y: 60 });
+    assert.deepEqual(road.pointRefs![0], { kind: "location", id: loc.id });
+    assert.equal(model.bindRoadVertex(map.id, road.id, 1, { kind: "junction", id: junction.id }), true);
+    assert.deepEqual(road.points[1], { x: 100, y: 100 });
+    assert.equal(road.pointRefs!.length, 2);
+    assert.equal(model.bindRoadVertex(map.id, road.id, 0, { kind: "location", id: "ghost" }), false);
+    assert.equal(model.bindRoadVertex(map.id, road.id, 99, { kind: "location", id: loc.id }), false);
+    assert.equal(model.unbindRoadVertex(map.id, road.id, 0), true);
+    assert.equal(road.pointRefs![0], null);
+    assert.deepEqual(road.points[0], { x: 40, y: 60 });
+
+    // 移动连接点同步曾绑定的顶点
+    model.moveJunction(map.id, junction.id, 110, 120);
+    assert.deepEqual(road.points[1], { x: 110, y: 120 });
+
+    // splitJunction 不覆盖道路各自当前裸坐标
+    road.points[1] = { x: 115, y: 125 };
+    assert.equal(model.splitJunction(map.id, junction.id), true);
+    assert.equal(map.junctions!.some((item) => item.id === junction.id), false);
+    assert.equal(road.pointRefs![1], null);
+    assert.deepEqual(road.points[1], { x: 115, y: 125 });
+
+    // 重新绑定后 deleteJunction 同样解除引用并保留坐标
+    const j2 = model.addJunction(map.id, { id: "j2", x: 130, y: 140 })!;
+    assert.equal(model.bindRoadVertex(map.id, road.id, 1, { kind: "junction", id: j2.id }), true);
+    assert.deepEqual(road.points[1], { x: 130, y: 140 });
+    road.points[1] = { x: 131, y: 141 };
+    assert.equal(model.deleteJunction(map.id, j2.id), true);
+    assert.equal(road.pointRefs![1], null);
+    assert.deepEqual(road.points[1], { x: 131, y: 141 });
+    assert.equal(model.validate().ok, true);
+  });
+
+  it("splitRoadSegmentAndBindJunction 创建 T 路口并共享绑定，insert/deleteRoadVertex 同步 pointRefs", () => {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "m", name: "M", width: 500, height: 400 });
+    const horizontal = model.addRoad(map.id, {
+      id: "h",
+      name: "横路",
+      points: [
+        { x: 0, y: 0 },
+        { x: 200, y: 0 },
+      ],
+      segmentFactors: [2],
+    })!;
+    const branch = model.addRoad(map.id, {
+      id: "b",
+      name: "支路",
+      points: [
+        { x: 100, y: 100 },
+        { x: 100, y: 0.5 },
+      ],
+    })!;
+    const junction = model.splitRoadSegmentAndBindJunction(map.id, horizontal.id, 0, 100, 0, branch.id, 1);
+    assert.ok(junction);
+    assert.deepEqual({ x: junction!.x, y: junction!.y }, { x: 100, y: 0 });
+    assert.equal(horizontal.points.length, 3);
+    assert.deepEqual(horizontal.points[1], { x: 100, y: 0 });
+    assert.deepEqual(horizontal.pointRefs, [null, { kind: "junction", id: junction!.id }, null]);
+    assert.equal(horizontal.segmentFactors?.length, 2);
+    assert.deepEqual(branch.points[1], { x: 100, y: 0 });
+    assert.deepEqual(branch.pointRefs, [null, { kind: "junction", id: junction!.id }]);
+    assert.equal(model.validate().ok, true);
+
+    const inserted = model.insertRoadVertex(map.id, horizontal.id, 2, 150.126, 20.444);
+    assert.equal(inserted, 2);
+    assert.equal(horizontal.points.length, 4);
+    assert.deepEqual(horizontal.points[2], { x: 150.13, y: 20.44 });
+    assert.equal(horizontal.pointRefs?.length, 4);
+    assert.equal(horizontal.pointRefs?.[2], null);
+    assert.deepEqual(horizontal.pointRefs?.[1], { kind: "junction", id: junction!.id });
+    assert.equal(horizontal.segmentFactors?.length, 3);
+
+    assert.equal(model.deleteRoadVertex(map.id, horizontal.id, 2), true);
+    assert.equal(horizontal.points.length, 3);
+    assert.equal(horizontal.pointRefs?.length, 3);
+    assert.deepEqual(horizontal.pointRefs?.[1], { kind: "junction", id: junction!.id });
+    assert.equal(horizontal.segmentFactors?.length, 2);
+    assert.equal(model.deleteRoadVertex(map.id, horizontal.id, 0), true);
+    assert.equal(horizontal.points.length, 2);
+    assert.equal(model.deleteRoadVertex(map.id, horizontal.id, 0), false, "至少保留 2 个顶点");
+    assert.equal(horizontal.points.length, 2);
+    assert.equal(model.validate().ok, true);
+    const fresh = createMapsModel();
+    const m2 = fresh.addMap({ id: "m2", name: "M2", width: 300, height: 200 });
+    const r = fresh.addRoad(m2.id, {
+      id: "r",
+      name: "R",
+      points: [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+      ],
+      pointRefs: [null, { kind: "junction", id: "j" }],
+    })!;
+    fresh.getMap(m2.id)!.junctions = [{ id: "j", name: "", x: 100, y: 0 }];
+    assert.equal(fresh.insertRoadVertex(m2.id, r.id, 1, 50, 0), 1);
+    assert.deepEqual(r.pointRefs, [null, null, { kind: "junction", id: "j" }]);
+    assert.equal(fresh.insertRoadVertex(m2.id, r.id, 99, 120, 10), 3);
+    assert.equal(r.pointRefs?.length, 4);
+    assert.equal(fresh.validate().ok, true);
+  });
+
+  it("autoBindMapTopology 依次落定地点/连接点/共享顶点/T 路口，undo 完整还原", () => {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "auto", name: "自动吸附图", width: 600, height: 400, routingMode: "road" });
+    model.addLocation(map.id, { id: "loc1", name: "学府南桥", x: 20, y: 20 });
+    model.addJunction(map.id, { id: "j1", name: "冷山北口", x: 150, y: 20 });
+    const roadA = model.addRoad(map.id, {
+      id: "A",
+      name: "A",
+      points: [
+        { x: 20, y: 20 },
+        { x: 150, y: 20 },
+      ],
+    })!;
+    const roadB = model.addRoad(map.id, {
+      id: "B",
+      name: "B",
+      points: [
+        { x: 299, y: 21 },
+        { x: 350, y: 20.5 },
+      ],
+    })!;
+    const roadC = model.addRoad(map.id, {
+      id: "C",
+      name: "C",
+      points: [
+        { x: 300, y: 20 },
+        { x: 450, y: 20 },
+      ],
+    })!;
+    model.markSaved();
+    model.pushHistorySnapshot("一键吸附绑定");
+    const stats = model.autoBindMapTopology(map.id);
+    assert.deepEqual(stats, {
+      boundToLocations: 1,
+      boundToJunctions: 4,
+      createdJunctions: 2,
+      tJunctions: 1,
+      totalBound: 5,
+    });
+    assert.deepEqual(roadA.pointRefs, [
+      { kind: "location", id: "loc1" },
+      { kind: "junction", id: "j1" },
+    ]);
+    assert.ok(roadB.pointRefs?.every((ref) => ref?.kind === "junction"));
+    assert.equal(roadB.pointRefs?.length, 2);
+    const sharedJunctionId = roadB.pointRefs![0]!.id;
+    const tJunctionId = roadB.pointRefs![1]!.id;
+    assert.notEqual(sharedJunctionId, tJunctionId);
+    assert.equal(map.junctions?.length, 3);
+    assert.deepEqual(roadC.pointRefs, [
+      { kind: "junction", id: sharedJunctionId },
+      { kind: "junction", id: tJunctionId },
+      null,
+    ]);
+    assert.equal(roadC.points.length, 3);
+    assert.ok(Math.abs(roadC.points[1]!.x - 350) < 1e-6);
+    assert.deepEqual(roadB.points[0], { x: 300, y: 20 });
+    assert.equal(model.validate().ok, true, model.validate().errors.join("; "));
+    assert.doesNotThrow(() => parseMapsRegistry(model.toPayload()));
+    assert.equal(model.isDirty(), true);
+
+    assert.equal(model.undo(), true);
+    const restored = model.getMap(map.id)!;
+    assert.equal(restored.roads.find((road) => road.id === "A")?.pointRefs, undefined);
+    assert.equal(restored.roads.find((road) => road.id === "B")?.pointRefs, undefined);
+    assert.equal(restored.roads.find((road) => road.id === "C")?.pointRefs, undefined);
+    assert.equal(restored.roads.find((road) => road.id === "C")?.points.length, 2);
+    assert.equal(restored.junctions?.length, 1);
+    assert.equal(restored.junctions?.[0]?.id, "j1");
+    assert.equal(model.isDirty(), false);
+
+    assert.equal(model.redo(), true);
+    const redone = model.getMap(map.id)!;
+    assert.equal(redone.roads.find((road) => road.id === "C")?.points.length, 3);
+    assert.equal(redone.junctions?.length, 3);
+    assert.equal(model.isDirty(), true);
+  });
+});
