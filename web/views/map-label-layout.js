@@ -15,6 +15,8 @@ export const DEFAULT_MAP_LAYER_VISIBILITY = Object.freeze({
   parentRegionLabels: true,
   roads: true,
   roadLabels: false,
+  barriers: true,
+  barrierLabels: true,
   locationLabels: true,
   levelBadges: true,
 });
@@ -473,6 +475,16 @@ const TIER_STYLE = Object.freeze({
     highlightOpacity: 1,
     rotation: true,
   },
+  barrier: {
+    baseFont: 10.5,
+    maxUnits: 9,
+    padXK: 0.14,
+    padYK: 0.08,
+    pill: false,
+    opacity: 0.95,
+    highlightOpacity: 1,
+    rotation: true,
+  },
   character: {
     baseFont: 11.5,
     maxUnits: 10,
@@ -738,7 +750,7 @@ function buildSpiralPositions(cx, cy, startRadius, angles = 16, rings = 6) {
  * 计算完整地图标签布局。
  *
  * 输入：{ mapWidth, mapHeight, viewZoom, layers, selected, hovered, reservedBoxes,
- *        characters, locations, regions, roads }
+ *        characters, locations, regions, roads, barriers }
  * 输出：{ items, byKey, counts }；隐藏项也保留在 items/byKey 中并带 hidden: true。
  */
 export function computeMapLabelLayout(input = {}) {
@@ -773,6 +785,7 @@ export function computeMapLabelLayout(input = {}) {
   const locs = Array.isArray(input?.locations) ? input.locations.filter((l) => l && typeof l === "object") : [];
   const regs = Array.isArray(input?.regions) ? input.regions.filter((r) => r && typeof r === "object") : [];
   const roads = Array.isArray(input?.roads) ? input.roads.filter((r) => r && typeof r === "object") : [];
+  const barriers = Array.isArray(input?.barriers) ? input.barriers.filter((b) => b && typeof b === "object") : [];
 
   const parentIds = new Set();
   for (const region of regs) {
@@ -844,6 +857,21 @@ export function computeMapLabelLayout(input = {}) {
       seq: tasks.length,
     });
   }
+  for (const barrier of barriers) {
+    const id = String(barrier.id ?? "");
+    const key = `barrier:${id}`;
+    const highlighted = isHighlighted("barrier", id);
+    tasks.push({
+      key,
+      kind: "barrier",
+      id,
+      tierName: "barrier",
+      entity: barrier,
+      highlighted,
+      priority: highlighted ? 0 : 4,
+      seq: tasks.length,
+    });
+  }
   tasks.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
 
   const placed = [];
@@ -854,6 +882,7 @@ export function computeMapLabelLayout(input = {}) {
     if (task.entity.labelHidden === true) return true;
     if (task.kind === "location") return layers.locationLabels !== true;
     if (task.kind === "road") return layers.roadLabels !== true;
+    if (task.kind === "barrier") return !(layers.barriers && layers.barrierLabels);
     if (task.kind === "region") {
       if (task.isParent) return !(layers.regionLabels && layers.parentRegionLabels);
       return layers.regionLabels !== true;
@@ -1285,6 +1314,113 @@ export function computeMapLabelLayout(input = {}) {
     placed.push({ bbox: chosen.bbox, key: task.key });
   }
 
+  // 4.5) 不可通行线标签（沿折线中点摆放，优先级略低于地点与叶区域）
+  for (const task of tasks.filter((t) => t.kind === "barrier")) {
+    const barrier = task.entity;
+    const points = cleanPoints(barrier.points);
+    const mid = arcMidpoint(points);
+    const spec = buildTextSpec(barrier, "barrier", {
+      baseScale,
+      highlighted: task.highlighted,
+      layers,
+      margin,
+      mapWidth,
+    });
+    const hidden = hiddenForTask(task);
+    const angleDeg = mid.angleDeg;
+    const rad = (angleDeg * Math.PI) / 180;
+    const cosA = Math.cos(rad);
+    const sinA = Math.sin(rad);
+    const rotW = Math.abs(cosA) * spec.bboxW + Math.abs(sinA) * spec.bboxH;
+    const rotH = Math.abs(sinA) * spec.bboxW + Math.abs(cosA) * spec.bboxH;
+    let finalSpec = spec;
+    const availW = Math.max(24, mapWidth - margin * 2);
+    const availH = Math.max(24, mapHeight - margin * 2);
+    if (rotW > availW || rotH > availH) {
+      const factor = Math.min(availW / rotW, availH / rotH, 1) * 0.98;
+      finalSpec = {
+        ...spec,
+        fontSize: spec.fontSize * factor,
+        bboxW: spec.bboxW * factor,
+        bboxH: spec.bboxH * factor,
+        width: spec.width * factor,
+      };
+    }
+    const finalRotW = Math.abs(cosA) * finalSpec.bboxW + Math.abs(sinA) * finalSpec.bboxH;
+    const finalRotH = Math.abs(sinA) * finalSpec.bboxW + Math.abs(cosA) * finalSpec.bboxH;
+    let normalX = -sinA;
+    let normalY = cosA;
+    if (!Number.isFinite(normalX) || !Number.isFinite(normalY) || (normalX === 0 && normalY === 0)) {
+      normalX = 0;
+      normalY = 1;
+    }
+    const hasOffset =
+      barrier.labelOffset !== null &&
+      barrier.labelOffset !== undefined &&
+      Number.isFinite(barrier.labelOffset.x) &&
+      Number.isFinite(barrier.labelOffset.y);
+    const anchorCenter = {
+      x: mid.x + (hasOffset ? barrier.labelOffset.x : 0),
+      y: mid.y + (hasOffset ? barrier.labelOffset.y : 0),
+    };
+    const normalOffset = finalSpec.fontSize * 0.95;
+    const basePoint = { x: anchorCenter.x, y: anchorCenter.y };
+    const evaluator = makeEvaluator({
+      placed: hidden ? [] : placed,
+      reserved,
+      reservedPad,
+      regionBox: null,
+      basePoint,
+      ownMarker: null,
+      gap,
+    });
+    const makeRotated = (center) =>
+      positionRotatedCandidate(center, finalRotW, finalRotH, mapWidth, mapHeight, margin);
+    const candidates = [];
+    if (hasOffset) {
+      candidates.push(makeRotated(anchorCenter));
+    } else {
+      for (const side of [-1, 1]) {
+        for (const factor of [1, 1.9]) {
+          candidates.push(
+            makeRotated({
+              x: mid.x + normalX * side * normalOffset * factor,
+              y: mid.y + normalY * side * normalOffset * factor,
+            }),
+          );
+        }
+      }
+    }
+    let { best, bestCollisionFree } = pickBest(candidates, evaluator);
+    if (!hidden && !hasOffset && best && best.hardCollisions > 0) {
+      const step = Math.max(finalSpec.bboxW * 0.5, finalSpec.fontSize * 2.2, 18 * baseScale);
+      const spiral = buildSpiralPositions(mid.x, mid.y, step, 16, 5).map((p) => makeRotated(p));
+      const more = pickBest(spiral, evaluator);
+      if (more.bestCollisionFree) bestCollisionFree = more.bestCollisionFree;
+      if (more.best && (!best || more.best.score < best.score)) best = more.best;
+      if (bestCollisionFree && bestCollisionFree.score < best.score) best = bestCollisionFree;
+    }
+    const chosen = (bestCollisionFree ?? best).position;
+    const base = baseFields(task, finalSpec);
+    base.angleDeg = roundTo(angleDeg, 2);
+    if (hidden) {
+      record(task, {
+        ...hiddenPreview(task, finalSpec, chosen),
+        angleDeg: base.angleDeg,
+      });
+      continue;
+    }
+    const item = {
+      ...base,
+      x: roundTo(chosen.x, 2),
+      y: roundTo(chosen.y, 2),
+      textAnchor: chosen.textAnchor,
+      bbox: roundRect(chosen.bbox),
+    };
+    record(task, item);
+    placed.push({ bbox: chosen.bbox, key: task.key });
+  }
+
   // 5) 父级大区域水印
   for (const task of tasks.filter((t) => t.kind === "region" && t.isParent)) {
     const region = task.entity;
@@ -1441,6 +1577,7 @@ export function computeMapLabelLayout(input = {}) {
     leafRegion: visibleItems.filter((item) => item.tier === "leaf-region").length,
     location: visibleItems.filter((item) => item.kind === "location").length,
     road: visibleItems.filter((item) => item.kind === "road").length,
+    barrier: visibleItems.filter((item) => item.kind === "barrier").length,
     character: visibleItems.filter((item) => item.kind === "character").length,
   };
 

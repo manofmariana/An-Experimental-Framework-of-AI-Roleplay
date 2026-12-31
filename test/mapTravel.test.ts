@@ -18,6 +18,7 @@ import {
 } from "../src/vars/maps.js";
 import {
   analyzeMapRoadTopology,
+  checkGroupBarrierCrossable,
   checkGroupLocationPassable,
   checkGroupRegionPassable,
   checkGroupRoadPassable,
@@ -76,6 +77,7 @@ function makeMap(overrides: Partial<MapDefinition> & Pick<MapDefinition, "id" | 
     width: 1000,
     height: 1000,
     roads: [],
+    barriers: [],
     junctions: [],
     regions: [],
     locations: [],
@@ -450,6 +452,861 @@ describe("maps.ts 扩展契约与跨字段校验", () => {
   });
 });
 
+describe("速度单位与比例尺换算（cm/m/km × km/h/m/s/m/min/km/min）", () => {
+  it("2.5 m/px、baseSpeed 6 km/h 走 400px=1000m=1km 恰好 10 分钟", () => {
+    const map = makeMap({
+      id: "city",
+      name: "王都",
+      scale: { unitsPerPixel: 2.5, unit: "m" },
+    });
+    const plan = planMapTravel({
+      map,
+      from: { x: 0, y: 0 },
+      to: { x: 400, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 6, groupSpeedMode: "min", distanceUnit: "m", speedUnit: "km/h" },
+    });
+    assert.equal(plan.ok, true);
+    if (!plan.ok) return;
+    assert.equal(plan.speedUnit, "km/h");
+    assert.equal(plan.distanceUnit, "m");
+    assert.equal(plan.rawPixelDistance, 400);
+    assert.equal(plan.totalDistance, 1000);
+    assert.equal(plan.speed, 6);
+    assert.equal(plan.travelMinutes, 10);
+    assert.equal(plan.segments.length, 1);
+    assert.equal(plan.segments[0]!.length, 1000);
+    assert.equal(plan.segments[0]!.startMinute, 0);
+    assert.equal(plan.segments[0]!.endMinute, 10);
+  });
+
+  it("m/s、m/min、km/min 精确耗时与跨区域 speedFactor 的分段 endMinute 按真实耗时分配", () => {
+    const map = makeMap({
+      id: "city",
+      name: "王都",
+      scale: { unitsPerPixel: 2.5, unit: "m" },
+    });
+    const cases: Array<{ speedUnit: "m/s" | "m/min" | "km/min"; baseSpeed: number; expectedMinutes: number }> = [
+      { speedUnit: "m/s", baseSpeed: 2, expectedMinutes: 9 },
+      { speedUnit: "m/min", baseSpeed: 100, expectedMinutes: 10 },
+      { speedUnit: "km/min", baseSpeed: 0.1, expectedMinutes: 10 },
+    ];
+    for (const item of cases) {
+      const plan = planMapTravel({
+        map,
+        from: { x: 0, y: 0 },
+        to: { x: 400, y: 0 },
+        travelers: [makeTraveler("p1")],
+        roots: emptyRoots(),
+        config: {
+          baseSpeed: item.baseSpeed,
+          groupSpeedMode: "min",
+          distanceUnit: "m",
+          speedUnit: item.speedUnit,
+        },
+      });
+      assert.equal(plan.ok, true, `${item.speedUnit} 规划应成功`);
+      if (!plan.ok) return;
+      assert.equal(plan.speedUnit, item.speedUnit);
+      assert.equal(plan.totalDistance, 1000);
+      assert.equal(plan.travelMinutes, item.expectedMinutes);
+      assert.equal(plan.segments[0]!.length, 1000);
+      assert.equal(plan.segments[0]!.endMinute, item.expectedMinutes);
+    }
+
+    const mixed = makeMap({
+      id: "mixed",
+      name: "混速城",
+      scale: { unitsPerPixel: 2.5, unit: "m" },
+      regions: [
+        {
+          id: "a",
+          name: "东区",
+          polygon: rect(0, 0, 200, 100),
+          level: 1,
+          speedFactor: 1,
+        },
+        {
+          id: "b",
+          name: "西区",
+          polygon: rect(200, 0, 400, 100),
+          level: 2,
+          speedFactor: 0.5,
+        },
+      ],
+    });
+    const mixedPlan = planMapTravel({
+      map: mixed,
+      from: { x: 0, y: 50 },
+      to: { x: 400, y: 50 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 6, groupSpeedMode: "min", distanceUnit: "m", speedUnit: "km/h" },
+    });
+    assert.equal(mixedPlan.ok, true);
+    if (!mixedPlan.ok) return;
+    // 东区 500 m / 100 m/min = 5 分钟；西区 500 m / (100 × 0.5) = 10 分钟；合计 15 分钟
+    assert.equal(mixedPlan.speedUnit, "km/h");
+    assert.equal(mixedPlan.totalDistance, 1000);
+    assert.equal(mixedPlan.travelMinutes, 15);
+    assert.equal(mixedPlan.segments.length, 2);
+    assert.equal(mixedPlan.segments[0]!.length, 500);
+    assert.equal(mixedPlan.segments[0]!.speedFactor, 1);
+    assert.equal(mixedPlan.segments[0]!.startMinute, 0);
+    assert.equal(mixedPlan.segments[0]!.endMinute, 5);
+    assert.equal(mixedPlan.segments[1]!.length, 500);
+    assert.equal(mixedPlan.segments[1]!.speedFactor, 0.5);
+    assert.equal(mixedPlan.segments[1]!.startMinute, 5);
+    assert.equal(mixedPlan.segments[1]!.endMinute, 15);
+  });
+
+  it("cm 室内图：默认 m/min 速度口径与显式 m/min / m/s 速度单位", () => {
+    const indoor = makeMap({
+      id: "indoor",
+      name: "室内",
+      width: 200,
+      height: 200,
+      scale: { unitsPerPixel: 50, unit: "cm" },
+    });
+    // 100 px × 50 cm/px = 5000 cm = 50 m
+    const explicit = planMapTravel({
+      map: indoor,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 5, groupSpeedMode: "min", speedUnit: "m/min" },
+    });
+    assert.equal(explicit.ok, true);
+    if (!explicit.ok) return;
+    assert.equal(explicit.distanceUnit, "cm");
+    assert.equal(explicit.speedUnit, "m/min");
+    assert.equal(explicit.totalDistance, 5000);
+    assert.equal(explicit.travelMinutes, 10);
+    assert.equal(explicit.segments[0]!.length, 5000);
+    assert.equal(explicit.segments[0]!.endMinute, 10);
+
+    const defaultUnit = planMapTravel({
+      map: indoor,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 2, groupSpeedMode: "min" },
+    });
+    assert.equal(defaultUnit.ok, true);
+    if (!defaultUnit.ok) return;
+    assert.equal(defaultUnit.distanceUnit, "cm");
+    assert.equal(defaultUnit.speedUnit, "m/min");
+    assert.equal(defaultUnit.totalDistance, 5000);
+    // 缺省 speedUnit 统一按 m/min：50 m ÷ 2 m/min = 25 分钟
+    assert.equal(defaultUnit.travelMinutes, 25);
+
+    const mps = planMapTravel({
+      map: indoor,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 1, groupSpeedMode: "min", distanceUnit: "m", speedUnit: "m/s" },
+    });
+    assert.equal(mps.ok, true);
+    if (!mps.ok) return;
+    assert.equal(mps.distanceUnit, "m");
+    assert.equal(mps.totalDistance, 50);
+    assert.equal(mps.speedUnit, "m/s");
+    assert.equal(mps.travelMinutes, 1);
+  });
+
+  it("未配置 travel/speedUnit 时统一默认 60 m/min（无比例尺时 speedUnit 为 null）", () => {
+    const mMap = makeMap({
+      id: "m_map",
+      name: "米图",
+      scale: { unitsPerPixel: 2.5, unit: "m" },
+    });
+    const mDefault = planMapTravel({
+      map: mMap,
+      from: { x: 0, y: 0 },
+      to: { x: 240, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(mDefault.ok, true);
+    if (!mDefault.ok) return;
+    // 240 px × 2.5 m/px = 600 m；默认 60 m/min → 10 分钟
+    assert.equal(mDefault.speed, 60);
+    assert.equal(mDefault.speedUnit, "m/min");
+    assert.equal(mDefault.totalDistance, 600);
+    assert.equal(mDefault.travelMinutes, 10);
+
+    const mPlan = planMapTravel({
+      map: mMap,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 75, groupSpeedMode: "min" },
+    });
+    assert.equal(mPlan.ok, true);
+    if (!mPlan.ok) return;
+    assert.equal(mPlan.speedUnit, "m/min");
+    assert.equal(mPlan.totalDistance, 250);
+    assert.equal(mPlan.travelMinutes, 4);
+
+    const kmMap = makeMap({
+      id: "km_map",
+      name: "公里图",
+      scale: { unitsPerPixel: 0.06, unit: "km" },
+    });
+    const kmPlan = planMapTravel({
+      map: kmMap,
+      from: { x: 0, y: 0 },
+      to: { x: 10, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(kmPlan.ok, true);
+    if (!kmPlan.ok) return;
+    // 10 px × 0.06 km/px = 0.6 km = 600 m；默认 60 m/min → 10 分钟
+    assert.equal(kmPlan.speed, 60);
+    assert.equal(kmPlan.speedUnit, "m/min");
+    assert.equal(kmPlan.totalDistance, 0.6);
+    assert.equal(kmPlan.travelMinutes, 10);
+
+    const plain = makeMap({ id: "plain", name: "无比例尺" });
+    const plainPlan = planMapTravel({
+      map: plain,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 75, groupSpeedMode: "min", speedUnit: "km/h" },
+    });
+    assert.equal(plainPlan.ok, true);
+    if (!plainPlan.ok) return;
+    assert.equal(plainPlan.speedUnit, null);
+    assert.equal(plainPlan.travelMinutes, 2);
+  });
+});
+
+describe("不可通行线：契约、直线阻断与放行", () => {
+  it("checkGroupBarrierCrossable：静态阻断、动态放行与全员能力", () => {
+    const base = { id: "wall", name: "内城墙", points: [{ x: 50, y: 0 }, { x: 50, y: 100 }] };
+    const walker = makeTraveler("walker", { abilities: [] });
+    const flyer = makeTraveler("flyer", { abilities: ["飞行"] });
+    const flyer2 = makeTraveler("flyer2", { abilities: ["飞行"] });
+
+    const staticCheck = checkGroupBarrierCrossable(base, [walker], emptyRoots());
+    assert.equal(staticCheck.ok, false);
+    assert.match(staticCheck.reason ?? "", /不可通行线 "内城墙" 阻挡通行（仅可沿道路跨越）/);
+
+    assert.equal(checkGroupBarrierCrossable({ ...base, passable: true }, [], emptyRoots()).ok, true);
+
+    const gate = { ...base, passableWhen: "world.gateOpen == true" };
+    assert.equal(checkGroupBarrierCrossable(gate, [], emptyRoots({ gateOpen: false })).ok, false);
+    assert.equal(checkGroupBarrierCrossable(gate, [], emptyRoots({ gateOpen: true })).ok, true);
+    assert.equal(checkGroupBarrierCrossable(gate, [walker], emptyRoots({ gateOpen: true })).ok, true);
+
+    const actorGate = { ...base, passableWhen: "actor.rank >= 3" };
+    assert.equal(
+      checkGroupBarrierCrossable(actorGate, [makeTraveler("low", { actorTree: { rank: 1 } })], emptyRoots()).ok,
+      false,
+    );
+    assert.equal(
+      checkGroupBarrierCrossable(actorGate, [makeTraveler("high", { actorTree: { rank: 3 } })], emptyRoots()).ok,
+      true,
+    );
+
+    const flyBarrier = { ...base, requiredAbilities: ["飞行"] };
+    assert.equal(checkGroupBarrierCrossable(flyBarrier, [flyer, flyer2], emptyRoots()).ok, true);
+    const partial = checkGroupBarrierCrossable(flyBarrier, [flyer, walker], emptyRoots());
+    assert.equal(partial.ok, false);
+    assert.match(partial.reason ?? "", /仅可沿道路跨越，或全员具备 \[飞行\]/);
+  });
+
+  it("straight 模式被不可通行线阻断（相交、共线重叠、端点接触），放行后直穿", () => {
+    const blockedMap = makeMap({
+      id: "wall",
+      name: "城墙图",
+      width: 200,
+      height: 100,
+      routingMode: "straight",
+      barriers: [{ id: "inner_wall", name: "内城墙", points: [{ x: 100, y: 0 }, { x: 100, y: 100 }] }],
+    });
+    const cross = planMapTravel({
+      map: blockedMap,
+      from: { x: 10, y: 50 },
+      to: { x: 190, y: 50 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(cross.ok, false);
+    if (!cross.ok) {
+      assert.equal(cross.blockedBy?.kind, "barrier");
+      assert.equal(cross.blockedBy?.id, "inner_wall");
+      assert.equal(cross.blockedBy?.name, "内城墙");
+      assert.equal(cross.reason, '不可通行线 "内城墙" 阻挡通行（仅可沿道路跨越）');
+    }
+
+    // 经过屏障端点（端点接触）同样视为命中
+    const touchEndpoint = planMapTravel({
+      map: blockedMap,
+      from: { x: 10, y: 100 },
+      to: { x: 190, y: 100 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(touchEndpoint.ok, false);
+    if (!touchEndpoint.ok) assert.equal(touchEndpoint.blockedBy?.kind, "barrier");
+
+    // 平行且不重叠的线段不阻断
+    const parallelMap = makeMap({
+      id: "parallel",
+      name: "平行屏障",
+      width: 200,
+      height: 100,
+      barriers: [{ id: "rail", name: "栅栏", points: [{ x: 40, y: 50 }, { x: 160, y: 50 }] }],
+    });
+    const parallelOk = planMapTravel({
+      map: parallelMap,
+      from: { x: 0, y: 20 },
+      to: { x: 200, y: 20 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(parallelOk.ok, true);
+
+    // 共线重叠：沿屏障线移动也被阻断
+    const collinear = planMapTravel({
+      map: parallelMap,
+      from: { x: 0, y: 50 },
+      to: { x: 200, y: 50 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(collinear.ok, false);
+    if (!collinear.ok) {
+      assert.equal(collinear.blockedBy?.kind, "barrier");
+      assert.equal(collinear.blockedBy?.id, "rail");
+    }
+
+    // 多段折线屏障：任一线段命中均阻断
+    const polylineMap = makeMap({
+      id: "polyline",
+      name: "折线屏障",
+      width: 200,
+      height: 200,
+      barriers: [
+        {
+          id: "wall",
+          name: "折墙",
+          points: [{ x: 40, y: 0 }, { x: 40, y: 120 }, { x: 200, y: 120 }],
+        },
+      ],
+    });
+    const hitSecond = planMapTravel({
+      map: polylineMap,
+      from: { x: 100, y: 100 },
+      to: { x: 100, y: 180 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(hitSecond.ok, false);
+    if (!hitSecond.ok) assert.equal(hitSecond.blockedBy?.id, "wall");
+
+    // 静态放行
+    const openedMap = {
+      ...blockedMap,
+      barriers: [{ ...blockedMap.barriers[0]!, passable: true }],
+    };
+    const opened = planMapTravel({
+      map: openedMap,
+      from: { x: 10, y: 50 },
+      to: { x: 190, y: 50 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(opened.ok, true);
+    if (opened.ok) assert.ok(Math.abs(opened.rawPixelDistance - 180) < 1e-6);
+
+    // 动态放行
+    const gateMap = {
+      ...blockedMap,
+      barriers: [{ ...blockedMap.barriers[0]!, passableWhen: "world.gateOpen == true" }],
+    };
+    const closed = planMapTravel({
+      map: gateMap,
+      from: { x: 10, y: 50 },
+      to: { x: 190, y: 50 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots({ gateOpen: false }),
+    });
+    assert.equal(closed.ok, false);
+    const open = planMapTravel({
+      map: gateMap,
+      from: { x: 10, y: 50 },
+      to: { x: 190, y: 50 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots({ gateOpen: true }),
+    });
+    assert.equal(open.ok, true);
+
+    // 全员持有能力可直穿；有人缺失则按 barrier 阻断
+    const flyMap = {
+      ...blockedMap,
+      barriers: [{ ...blockedMap.barriers[0]!, requiredAbilities: ["飞行"] }],
+    };
+    const flyAll = planMapTravel({
+      map: flyMap,
+      from: { x: 10, y: 50 },
+      to: { x: 190, y: 50 },
+      travelers: [makeTraveler("a", { abilities: ["飞行"] }), makeTraveler("b", { abilities: ["飞行"] })],
+      roots: emptyRoots(),
+    });
+    assert.equal(flyAll.ok, true);
+    const flyMissing = planMapTravel({
+      map: flyMap,
+      from: { x: 10, y: 50 },
+      to: { x: 190, y: 50 },
+      travelers: [makeTraveler("a", { abilities: ["飞行"] }), makeTraveler("b", { abilities: [] })],
+      roots: emptyRoots(),
+    });
+    assert.equal(flyMissing.ok, false);
+    if (!flyMissing.ok) {
+      assert.equal(flyMissing.blockedBy?.kind, "barrier");
+      assert.equal(flyMissing.blockedBy?.id, "inner_wall");
+      assert.match(flyMissing.reason, /全员具备 \[飞行\]/);
+    }
+  });
+
+  it("road 模式无桥可跨城墙：直线与离线入路均被阻挡，返回 barrier 阻塞", () => {
+    const map = makeMap({
+      id: "no_bridge",
+      name: "无桥要塞",
+      width: 100,
+      height: 100,
+      routingMode: "road",
+      barriers: [{ id: "wall", name: "内城墙", points: [{ x: 50, y: 0 }, { x: 50, y: 100 }] }],
+      roads: [
+        { id: "left", name: "左路", points: [{ x: 0, y: 50 }, { x: 40, y: 50 }] },
+        { id: "right", name: "右路", points: [{ x: 60, y: 50 }, { x: 100, y: 50 }] },
+      ],
+    });
+    const res = planMapTravel({
+      map,
+      from: { x: 10, y: 50 },
+      to: { x: 90, y: 50 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.equal(res.blockedBy?.kind, "barrier");
+      assert.equal(res.blockedBy?.id, "wall");
+      assert.equal(res.blockedBy?.name, "内城墙");
+      assert.match(res.reason, /不可通行线 "内城墙" 阻挡通行/);
+    }
+
+    // 静态放行/能力满足时无需绕路，直接跨线
+    const openedMap = { ...map, barriers: [{ ...map.barriers[0]!, passable: true }] };
+    const opened = planMapTravel({
+      map: openedMap,
+      from: { x: 10, y: 50 },
+      to: { x: 90, y: 50 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(opened.ok, true);
+
+    const flyMap = { ...map, barriers: [{ ...map.barriers[0]!, requiredAbilities: ["飞行"] }] };
+    const fly = planMapTravel({
+      map: flyMap,
+      from: { x: 10, y: 50 },
+      to: { x: 90, y: 50 },
+      travelers: [makeTraveler("a", { abilities: ["飞行"] }), makeTraveler("b", { abilities: ["飞行"] })],
+      roots: emptyRoots(),
+    });
+    assert.equal(fly.ok, true);
+    if (fly.ok) assert.ok(Math.abs(fly.rawPixelDistance - 80) < 1e-6);
+  });
+
+  it("道路跨越不可通行线：离线至桥头沿桥跨线再离线到终点（含斜角河流）", () => {
+    const wallMap = makeMap({
+      id: "wall_bridge",
+      name: "城门桥",
+      width: 100,
+      height: 100,
+      routingMode: "road",
+      barriers: [{ id: "inner_wall", name: "内城墙", points: [{ x: 50, y: 0 }, { x: 50, y: 100 }] }],
+      roads: [{ id: "bridge", name: "城门大道", points: [{ x: 40, y: 50 }, { x: 60, y: 50 }] }],
+    });
+    const wallPlan = planMapTravel({
+      map: wallMap,
+      from: { x: 10, y: 50 },
+      to: { x: 90, y: 50 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(wallPlan.ok, true);
+    if (!wallPlan.ok) return;
+    assert.deepEqual(wallPlan.usedRoadIds, ["bridge"]);
+    assert.ok(Math.abs(wallPlan.rawPixelDistance - 80) < 1e-6);
+    assert.equal(wallPlan.travelMinutes, 8);
+    assert.deepEqual(wallPlan.segments.map((seg) => seg.roadId), [null, "bridge", null]);
+    assert.deepEqual(
+      wallPlan.segments.map((seg) => Math.round(seg.length * 1e6) / 1e6),
+      [30, 20, 30],
+    );
+    assert.deepEqual(wallPlan.segments[0]!.from, { x: 10, y: 50 });
+    assert.deepEqual(wallPlan.segments[0]!.to, { x: 40, y: 50 });
+    assert.deepEqual(wallPlan.segments[1]!.from, { x: 40, y: 50 });
+    assert.deepEqual(wallPlan.segments[1]!.to, { x: 60, y: 50 });
+    assert.deepEqual(wallPlan.segments[2]!.to, { x: 90, y: 50 });
+
+    const riverMap = makeMap({
+      id: "river_bridge",
+      name: "斜河桥",
+      width: 200,
+      height: 200,
+      routingMode: "road",
+      barriers: [{ id: "river", name: "安杜里亚河", points: [{ x: 0, y: 100 }, { x: 100, y: 0 }] }],
+      roads: [{ id: "bridge", name: "渡河桥", points: [{ x: 20, y: 60 }, { x: 70, y: 50 }] }],
+    });
+    const riverPlan = planMapTravel({
+      map: riverMap,
+      from: { x: 10, y: 50 },
+      to: { x: 80, y: 60 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(riverPlan.ok, true);
+    if (!riverPlan.ok) return;
+    assert.deepEqual(riverPlan.usedRoadIds, ["bridge"]);
+    assert.deepEqual(riverPlan.segments.map((seg) => seg.roadId), [null, "bridge", null]);
+    const expectedRaw = Math.hypot(10, 10) + Math.hypot(50, 10) + Math.hypot(10, 10);
+    assert.ok(Math.abs(riverPlan.rawPixelDistance - expectedRaw) < 1e-6);
+    assert.equal(riverPlan.travelMinutes, 8);
+    assert.deepEqual(riverPlan.segments[0]!.to, { x: 20, y: 60 });
+    assert.deepEqual(riverPlan.segments[1]!.from, { x: 20, y: 60 });
+    assert.deepEqual(riverPlan.segments[1]!.to, { x: 70, y: 50 });
+    assert.deepEqual(riverPlan.segments[2]!.from, { x: 70, y: 50 });
+    assert.deepEqual(riverPlan.segments[2]!.to, { x: 80, y: 60 });
+
+    // 直线穿越被河道阻挡，故必然经由桥梁跨线
+    const directOnly = planMapTravel({
+      map: { ...riverMap, roads: [] },
+      from: { x: 10, y: 50 },
+      to: { x: 80, y: 60 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(directOnly.ok, false);
+    if (!directOnly.ok) assert.equal(directOnly.blockedBy?.kind, "barrier");
+  });
+});
+
+describe("统一混合最快寻路（road 模式）", () => {
+  it("两点远离道路且超出 roadSnapMaxDistance 时自动走直线，不返回 snap 失败", () => {
+    const map = makeMap({
+      id: "far_offroad",
+      name: "远离道路",
+      width: 300,
+      height: 300,
+      routingMode: "road",
+      roads: [{ id: "main", name: "主路", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }] }],
+    });
+    const plan = planMapTravel({
+      map,
+      from: { x: 0, y: 173.6 },
+      to: { x: 100, y: 173.6 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min", roadSnapMaxDistance: 120 },
+    });
+    assert.equal(plan.ok, true);
+    if (!plan.ok) return;
+    assert.equal("blockedBy" in plan, false);
+    assert.equal(plan.usedRoadIds.length, 0);
+    assert.ok(Math.abs(plan.rawPixelDistance - 100) < 1e-6);
+    assert.equal(plan.segments.length, 1);
+    assert.equal(plan.segments[0]!.roadId, null);
+    assert.equal(plan.travelMinutes, 10);
+  });
+
+  it("高速官道自动组合离线接驳：比纯直线更快，路段时间与耗时按真实系数计费", () => {
+    const map = makeMap({
+      id: "highway",
+      name: "官道",
+      width: 300,
+      height: 100,
+      routingMode: "road",
+      roads: [{ id: "official", name: "官道", points: [{ x: 0, y: 0 }, { x: 200, y: 0 }], speedFactor: 2.5 }],
+    });
+    const plan = planMapTravel({
+      map,
+      from: { x: 0, y: 10 },
+      to: { x: 200, y: 10 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(plan.ok, true);
+    if (!plan.ok) return;
+    assert.deepEqual(plan.usedRoadIds, ["official"]);
+    assert.deepEqual(plan.segments.map((seg) => seg.roadId), [null, "official", null]);
+    assert.ok(Math.abs(plan.rawPixelDistance - 220) < 1e-6);
+    assert.deepEqual(plan.segments.map((seg) => seg.length), [10, 200, 10]);
+    assert.equal(plan.segments[1]!.speedFactor, 2.5);
+    // 离线 10+10 px：2 分钟；官道 200 px ÷ 2.5 = 8 分钟；合计 10 分钟，纯直线需 20 分钟
+    assert.equal(plan.travelMinutes, 10);
+
+    const directOnly = planMapTravel({
+      map: { ...map, roads: [] },
+      from: { x: 0, y: 10 },
+      to: { x: 200, y: 10 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(directOnly.ok, true);
+    if (directOnly.ok) assert.equal(directOnly.travelMinutes, 20);
+    assert.ok(plan.travelMinutes < 20);
+  });
+
+  it("离线直线更快时自动选直线；等耗时平局时优先沿道路", () => {
+    const detourMap = makeMap({
+      id: "detour",
+      name: "绕路",
+      width: 200,
+      height: 400,
+      routingMode: "road",
+      roads: [
+        {
+          id: "long_road",
+          name: "绕城路",
+          points: [
+            { x: 0, y: 0 },
+            { x: 0, y: 300 },
+            { x: 100, y: 300 },
+            { x: 100, y: 0 },
+          ],
+          speedFactor: 2.5,
+        },
+      ],
+    });
+    const direct = planMapTravel({
+      map: detourMap,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(direct.ok, true);
+    if (!direct.ok) return;
+    assert.deepEqual(direct.usedRoadIds, []);
+    assert.deepEqual(direct.segments.map((seg) => seg.roadId), [null]);
+    assert.ok(Math.abs(direct.rawPixelDistance - 100) < 1e-6);
+    assert.equal(direct.travelMinutes, 10);
+
+    const tieMap = makeMap({
+      id: "tie",
+      name: "平局图",
+      width: 200,
+      height: 100,
+      routingMode: "road",
+      roads: [{ id: "straight_road", name: "直路", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }] }],
+    });
+    const tie = planMapTravel({
+      map: tieMap,
+      from: { x: 0, y: 0 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(tie.ok, true);
+    if (!tie.ok) return;
+    assert.deepEqual(tie.usedRoadIds, ["straight_road"]);
+    assert.deepEqual(tie.segments.map((seg) => seg.roadId), ["straight_road"]);
+    assert.ok(Math.abs(tie.rawPixelDistance - 100) < 1e-6);
+    assert.equal(tie.travelMinutes, 10);
+  });
+
+  it("不连通道路网经可通行草地离线转乘连通，并自动选更快组合", () => {
+    const map = makeMap({
+      id: "two_networks",
+      name: "两段路网",
+      width: 500,
+      height: 100,
+      routingMode: "road",
+      roads: [
+        { id: "left", name: "左路", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }], speedFactor: 2 },
+        { id: "right", name: "右路", points: [{ x: 300, y: 0 }, { x: 400, y: 0 }], speedFactor: 2 },
+      ],
+    });
+    const plan = planMapTravel({
+      map,
+      from: { x: 0, y: 0 },
+      to: { x: 400, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(plan.ok, true);
+    if (!plan.ok) return;
+    assert.deepEqual(plan.usedRoadIds, ["left", "right"]);
+    assert.deepEqual(plan.segments.map((seg) => seg.roadId), ["left", null, "right"]);
+    assert.deepEqual(plan.segments.map((seg) => seg.length), [100, 200, 100]);
+    assert.deepEqual(plan.segments.map((seg) => seg.speedFactor), [2, 1, 2]);
+    assert.equal(plan.rawPixelDistance, 400);
+    // 左路 5 分钟 + 草地 20 分钟 + 右路 5 分钟 = 30 分钟，纯直线需 40 分钟
+    assert.equal(plan.travelMinutes, 30);
+
+    const directOnly = planMapTravel({
+      map: { ...map, roads: [] },
+      from: { x: 0, y: 0 },
+      to: { x: 400, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(directOnly.ok, true);
+    if (directOnly.ok) assert.equal(directOnly.travelMinutes, 40);
+  });
+
+  it("没有可通行道路时退回直线，不再报无道路错误", () => {
+    const map = makeMap({
+      id: "blocked_roads",
+      name: "封闭道路",
+      width: 200,
+      height: 100,
+      routingMode: "road",
+      roads: [{ id: "closed", name: "封闭路", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }], passable: false }],
+    });
+    const plan = planMapTravel({
+      map,
+      from: { x: 0, y: 20 },
+      to: { x: 100, y: 20 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(plan.ok, true);
+    if (!plan.ok) return;
+    assert.deepEqual(plan.usedRoadIds, []);
+    assert.deepEqual(plan.segments.map((seg) => seg.roadId), [null]);
+    assert.ok(Math.abs(plan.rawPixelDistance - 100) < 1e-6);
+    assert.equal(plan.travelMinutes, 10);
+  });
+});
+
+describe("未划定区域默认可通行", () => {
+  it("整图无区域时直线路径零报错，各段 regionId/level 为 null 且 speedFactor 为 1", () => {
+    const map = makeMap({ id: "blank", name: "空白图", width: 200, height: 200, routingMode: "straight" });
+    const plan = planMapTravel({
+      map,
+      from: { x: 10, y: 10 },
+      to: { x: 90, y: 90 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(plan.ok, true);
+    if (!plan.ok) return;
+    const expectedLen = Math.hypot(80, 80);
+    assert.ok(Math.abs(plan.rawPixelDistance - expectedLen) < 1e-6);
+    assert.equal(plan.segments.length, 1);
+    assert.equal(plan.segments[0]!.regionId, null);
+    assert.equal(plan.segments[0]!.level, null);
+    assert.equal(plan.segments[0]!.speedFactor, 1);
+    assert.deepEqual(plan.passedRegionIds, []);
+    assert.equal(plan.travelMinutes, Math.ceil(expectedLen / 10));
+  });
+
+  it("局部划定区域时，起点/终点在空白区、路径穿越空白区均正常通行并按区域系数计费", () => {
+    const map = makeMap({
+      id: "partial",
+      name: "局部区域图",
+      width: 200,
+      height: 200,
+      routingMode: "straight",
+      regions: [
+        {
+          id: "forest",
+          name: "密林",
+          polygon: rect(40, 0, 60, 100),
+          level: 3,
+          speedFactor: 2,
+        },
+      ],
+    });
+    const plan = planMapTravel({
+      map,
+      from: { x: 0, y: 50 },
+      to: { x: 100, y: 50 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(plan.ok, true);
+    if (!plan.ok) return;
+    assert.equal(plan.segments.length, 3);
+    assert.equal(plan.segments[0]!.regionId, null);
+    assert.equal(plan.segments[0]!.level, null);
+    assert.equal(plan.segments[0]!.speedFactor, 1);
+    assert.equal(plan.segments[1]!.regionId, "forest");
+    assert.equal(plan.segments[1]!.level, 3);
+    assert.equal(plan.segments[1]!.speedFactor, 2);
+    assert.equal(plan.segments[2]!.regionId, null);
+    assert.equal(plan.segments[2]!.level, null);
+    assert.equal(plan.segments[2]!.speedFactor, 1);
+    assert.deepEqual(plan.passedRegionIds, ["forest"]);
+    // 40/10 + 20/(10×2) + 40/10 = 9 分钟
+    assert.equal(plan.travelMinutes, 9);
+
+    // road 模式：空白区域中的直线候选与离线接驳同样视为可通行（speedFactor 1）
+    const roadMap = makeMap({
+      id: "partial_road",
+      name: "局部区域道路图",
+      width: 200,
+      height: 200,
+      routingMode: "road",
+      regions: [
+        {
+          id: "forest",
+          name: "密林",
+          polygon: rect(40, 0, 60, 100),
+          level: 3,
+          speedFactor: 2,
+        },
+      ],
+      roads: [{ id: "far_road", name: "远路", points: [{ x: 100, y: 0 }, { x: 200, y: 0 }] }],
+    });
+    const roadPlan = planMapTravel({
+      map: roadMap,
+      from: { x: 10, y: 10 },
+      to: { x: 90, y: 90 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(roadPlan.ok, true);
+    if (!roadPlan.ok) return;
+    assert.deepEqual(roadPlan.usedRoadIds, []);
+    const midSegment = roadPlan.segments.find((seg) => seg.regionId === "forest");
+    assert.ok(midSegment !== undefined);
+    assert.equal(midSegment!.speedFactor, 2);
+    const blankSegments = roadPlan.segments.filter((seg) => seg.regionId === null);
+    assert.equal(blankSegments.length, 2);
+    assert.equal(blankSegments.every((seg) => seg.speedFactor === 1 && seg.level === null), true);
+  });
+});
+
 describe("显式道路绑定与拓扑诊断", () => {
   it("显式 location / junction 绑定强制合并节点并忽略微小坐标差异", () => {
     const map = makeMap({
@@ -515,7 +1372,7 @@ describe("显式道路绑定与拓扑诊断", () => {
       assert.ok(Math.abs(fromHub.rawPixelDistance - 100) < 1e-6);
     }
 
-    // 同样两条道路保留裸坐标时无法在 1px 级缝隙处连通（证明显式绑定确实生效）
+    // 同样道路保留裸坐标时无法在 1px 级缝隙处连通（拓扑分裂，混合寻路退回直线）
     const unbound = {
       ...map,
       roads: map.roads.map((road) => {
@@ -530,7 +1387,13 @@ describe("显式道路绑定与拓扑诊断", () => {
       travelers: [makeTraveler("p1")],
       roots: emptyRoots(),
     });
-    assert.equal(broken.ok, false);
+    assert.equal(broken.ok, true);
+    if (broken.ok) {
+      assert.equal(broken.usedRoadIds.includes("r1"), false);
+      assert.ok(Math.abs(broken.rawPixelDistance - 200) < 1e-6);
+    }
+    assert.ok(analyzeMapRoadTopology(unbound).componentCount > 1);
+    assert.equal(analyzeMapRoadTopology(map).componentCount, 1);
   });
 
   it("analyzeMapRoadTopology 识别 T 路口、显式度≥3 路口与多连通分量", () => {
@@ -878,7 +1741,7 @@ describe("移速计算", () => {
     assert.equal(computeActorSpeed({ speedExpr: "actor.stats.SPD.current", baseSpeed: 2, groupSpeedMode: "min" }, emptyRoots(), a), 4);
     assert.equal(computeActorSpeed({ speedExpr: "stats.SPD.current", baseSpeed: 2, groupSpeedMode: "min" }, emptyRoots(), b), 10);
     assert.equal(computeActorSpeed({ speedExpr: "actor.stats.SPD.current", baseSpeed: 2, groupSpeedMode: "min" }, emptyRoots(), bad), 2);
-    assert.equal(computeActorSpeed(undefined, emptyRoots(), a), 1);
+    assert.equal(computeActorSpeed(undefined, emptyRoots(), a), 60);
 
     assert.equal(computeGroupSpeed({ speedExpr: "actor.stats.SPD.current", baseSpeed: 2, groupSpeedMode: "min" }, emptyRoots(), [a, b]), 4);
     assert.equal(computeGroupSpeed({ speedExpr: "actor.stats.SPD.current", baseSpeed: 2, groupSpeedMode: "avg" }, emptyRoots(), [a, b]), 7);
@@ -1020,11 +1883,14 @@ describe("road 模式寻路（Dijkstra）", () => {
     assert.equal(res.travelMinutes, 9);
   });
 
-  it("遵守 bidirectional: false 单行道方向限制", () => {
+  it("遵守 bidirectional: false 单行道方向限制：正向沿道路跨线，反向被阻挡；无线时可退回直线", () => {
     const map = makeMap({
       id: "m",
       name: "M",
+      width: 100,
+      height: 100,
       routingMode: "road",
+      barriers: [{ id: "rift", name: "裂谷", points: [{ x: 50, y: 0 }, { x: 50, y: 100 }] }],
       roads: [
         {
           id: "oneway",
@@ -1042,6 +1908,10 @@ describe("road 模式寻路（Dijkstra）", () => {
       roots: emptyRoots(),
     });
     assert.equal(forward.ok, true);
+    if (forward.ok) {
+      assert.deepEqual(forward.usedRoadIds, ["oneway"]);
+      assert.ok(Math.abs(forward.rawPixelDistance - 100) < 1e-6);
+    }
 
     const reverse = planMapTravel({
       map,
@@ -1051,6 +1921,24 @@ describe("road 模式寻路（Dijkstra）", () => {
       roots: emptyRoots(),
     });
     assert.equal(reverse.ok, false);
+    if (!reverse.ok) {
+      assert.equal(reverse.blockedBy?.kind, "barrier");
+      assert.equal(reverse.blockedBy?.id, "rift");
+    }
+
+    const openMap = { ...map, barriers: [] };
+    const reverseOpen = planMapTravel({
+      map: openMap,
+      from: { x: 100, y: 0 },
+      to: { x: 0, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+    });
+    assert.equal(reverseOpen.ok, true);
+    if (reverseOpen.ok) {
+      assert.deepEqual(reverseOpen.usedRoadIds, []);
+      assert.equal(reverseOpen.segments.every((segment) => segment.roadId === null), true);
+    }
   });
 
   it("自动切分交叉路口（X 路口 / T 路口）并允许换路", () => {
@@ -1060,11 +1948,11 @@ describe("road 模式寻路（Dijkstra）", () => {
       routingMode: "road",
       roads: [
         // 水平主路 y=50
-        { id: "ew", name: "东西路", points: [{ x: 0, y: 50 }, { x: 100, y: 50 }] },
+        { id: "ew", name: "东西路", points: [{ x: 0, y: 50 }, { x: 100, y: 50 }], speedFactor: 2 },
         // 垂直支路 x=50 与水平主路形成 X 交叉
-        { id: "ns", name: "南北路", points: [{ x: 50, y: 0 }, { x: 50, y: 100 }] },
+        { id: "ns", name: "南北路", points: [{ x: 50, y: 0 }, { x: 50, y: 100 }], speedFactor: 2 },
         // T 路口支路从 (50, 100) 连向 (100, 100)
-        { id: "spur", name: "南支路", points: [{ x: 50, y: 100 }, { x: 100, y: 100 }] },
+        { id: "spur", name: "南支路", points: [{ x: 50, y: 100 }, { x: 100, y: 100 }], speedFactor: 2 },
       ],
     });
     const res = planMapTravel({
@@ -1142,7 +2030,7 @@ describe("road 模式寻路（Dijkstra）", () => {
     if (withoutGuide.ok) assert.deepEqual(withoutGuide.usedRoadIds, ["bridge"]);
   });
 
-  it("吸附距离超出 roadSnapMaxDistance 返回 snap 阻塞，连接段穿过禁行区亦被拦截", () => {
+  it("roadSnapMaxDistance 不再硬拒混合寻路：越界仍可离线入路；离线连接段穿过禁行区被拦截", () => {
     const map = makeMap({
       id: "m",
       name: "M",
@@ -1150,19 +2038,8 @@ describe("road 模式寻路（Dijkstra）", () => {
       regions: [
         { id: "cliff", name: "绝壁", polygon: rect(0, 10, 100, 30), level: 5, passable: false },
       ],
-      roads: [{ id: "main", name: "主路", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }] }],
+      roads: [{ id: "main", name: "主路", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }], speedFactor: 3 }],
     });
-
-    const tooFar = planMapTravel({
-      map,
-      from: { x: 50, y: 50 },
-      to: { x: 100, y: 0 },
-      travelers: [makeTraveler("p1")],
-      roots: emptyRoots(),
-      config: { baseSpeed: 1, groupSpeedMode: "min", roadSnapMaxDistance: 20 },
-    });
-    assert.equal(tooFar.ok, false);
-    if (!tooFar.ok) assert.equal(tooFar.blockedBy?.kind, "snap");
 
     const blockedConnector = planMapTravel({
       map,
@@ -1170,12 +2047,27 @@ describe("road 模式寻路（Dijkstra）", () => {
       to: { x: 100, y: 0 },
       travelers: [makeTraveler("p1")],
       roots: emptyRoots(),
-      config: { baseSpeed: 1, groupSpeedMode: "min", roadSnapMaxDistance: 100 },
+      config: { baseSpeed: 1, groupSpeedMode: "min", roadSnapMaxDistance: 20 },
     });
     assert.equal(blockedConnector.ok, false);
     if (!blockedConnector.ok) {
       assert.equal(blockedConnector.blockedBy?.kind, "region");
       assert.equal(blockedConnector.blockedBy?.id, "cliff");
+    }
+
+    const openMap = { ...map, regions: [] };
+    const viaRoad = planMapTravel({
+      map: openMap,
+      from: { x: 50, y: 50 },
+      to: { x: 100, y: 0 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 1, groupSpeedMode: "min", roadSnapMaxDistance: 20 },
+    });
+    assert.equal(viaRoad.ok, true);
+    if (viaRoad.ok) {
+      assert.deepEqual(viaRoad.usedRoadIds, ["main"]);
+      assert.ok(Math.abs(viaRoad.rawPixelDistance - 100) < 1e-6);
     }
   });
 });
@@ -1348,6 +2240,8 @@ describe("地图比例尺与现实距离单位换算", () => {
       mapUnit: null,
       unitsPerPixelInTravelUnit: 1,
       metersPerPixel: null,
+      speedUnit: null,
+      speedUnitMetersPerMinute: 1,
     });
     assert.deepEqual(resolveMapTravelScale({ scale: { unitsPerPixel: 0.5, unit: "km" } }), {
       hasScale: true,
@@ -1355,6 +2249,8 @@ describe("地图比例尺与现实距离单位换算", () => {
       mapUnit: "km",
       unitsPerPixelInTravelUnit: 0.5,
       metersPerPixel: 500,
+      speedUnit: "m/min",
+      speedUnitMetersPerMinute: 1,
     });
     assert.deepEqual(resolveMapTravelScale({ scale: { unitsPerPixel: 2.5, unit: "m" } }, { distanceUnit: "km" }), {
       hasScale: true,
@@ -1362,6 +2258,8 @@ describe("地图比例尺与现实距离单位换算", () => {
       mapUnit: "m",
       unitsPerPixelInTravelUnit: 0.0025,
       metersPerPixel: 2.5,
+      speedUnit: "m/min",
+      speedUnitMetersPerMinute: 1,
     });
 
     assert.equal(encounterDistanceToPixels({ encounterDistance: 20 }), 20);
@@ -1474,7 +2372,7 @@ describe("地图比例尺与现实距离单位换算", () => {
       to: { x: 100, y: 0 },
       travelers: [makeTraveler("p1")],
       roots: emptyRoots(),
-      config: { baseSpeed: 0.075, groupSpeedMode: "min", distanceUnit: "km" },
+      config: { baseSpeed: 0.075, groupSpeedMode: "min", distanceUnit: "km", speedUnit: "km/min" },
     });
     assert.equal(mPlan.ok, true);
     if (!mPlan.ok) return;
@@ -1502,16 +2400,16 @@ describe("地图比例尺与现实距离单位换算", () => {
     assert.equal(autoPlan.travelMinutes, 10);
   });
 
-  it("roadSnapMaxDistance 按比例尺换算为旅途单位并在越界时报可读单位", () => {
+  it("roadSnapMaxDistance 仅用于拓扑诊断：越界仍沿更快的混合路线；直连更快时自动走直线", () => {
     const roadMap = makeMap({
       id: "road_map",
       name: "道路图",
       routingMode: "road",
       scale: { unitsPerPixel: 2.5, unit: "m" },
-      roads: [{ id: "main", name: "主路", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }] }],
+      roads: [{ id: "main", name: "主路", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }], speedFactor: 1.5 }],
     });
 
-    const tooFar = planMapTravel({
+    const viaRoad = planMapTravel({
       map: roadMap,
       from: { x: 50, y: 10 },
       to: { x: 100, y: 0 },
@@ -1519,31 +2417,37 @@ describe("地图比例尺与现实距离单位换算", () => {
       roots: emptyRoots(),
       config: { baseSpeed: 75, groupSpeedMode: "min", distanceUnit: "m", roadSnapMaxDistance: 20 },
     });
-    assert.equal(tooFar.ok, false);
-    if (!tooFar.ok) {
-      assert.equal(tooFar.blockedBy?.kind, "snap");
-      // 吸附 10 px × 2.5 m/px = 25 m > 20 m
-      assert.match(tooFar.reason, /25 m/);
-      assert.match(tooFar.reason, /20 m/);
-    }
+    assert.equal(viaRoad.ok, true);
+    if (!viaRoad.ok) return;
+    assert.equal(viaRoad.distanceUnit, "m");
+    assert.equal(viaRoad.speedUnit, "m/min");
+    assert.equal(viaRoad.rawPixelDistance, 60);
+    assert.equal(viaRoad.totalDistance, 150);
+    assert.equal(viaRoad.travelMinutes, 2);
+    assert.deepEqual(viaRoad.usedRoadIds, ["main"]);
+    assert.deepEqual(
+      viaRoad.segments.map((seg) => seg.length),
+      [25, 125],
+    );
 
-    const allowed = planMapTravel({
-      map: roadMap,
+    const slowRoadMap = {
+      ...roadMap,
+      roads: roadMap.roads.map((road) => ({ ...road, speedFactor: 1 })),
+    };
+    const direct = planMapTravel({
+      map: slowRoadMap,
       from: { x: 50, y: 10 },
       to: { x: 100, y: 0 },
       travelers: [makeTraveler("p1")],
       roots: emptyRoots(),
-      config: { baseSpeed: 75, groupSpeedMode: "min", distanceUnit: "m", roadSnapMaxDistance: 25 },
+      config: { baseSpeed: 75, groupSpeedMode: "min", distanceUnit: "m", roadSnapMaxDistance: 20 },
     });
-    assert.equal(allowed.ok, true);
-    if (!allowed.ok) return;
-    assert.equal(allowed.rawPixelDistance, 60);
-    assert.equal(allowed.totalDistance, 150);
-    assert.equal(allowed.travelMinutes, 2);
-    assert.deepEqual(
-      allowed.segments.map((seg) => seg.length),
-      [25, 125],
-    );
+    assert.equal(direct.ok, true);
+    if (!direct.ok) return;
+    assert.deepEqual(direct.usedRoadIds, []);
+    assert.deepEqual(direct.segments.map((seg) => seg.roadId), [null]);
+    assert.ok(Math.abs(direct.rawPixelDistance - Math.hypot(50, 10)) < 1e-6);
+    assert.ok(Math.abs(direct.segments[0]!.length - Math.hypot(50, 10) * 2.5) < 1e-6);
   });
 
   it("encounterDistanceToPixels 供画布像素半径相遇检测使用", () => {
@@ -1596,7 +2500,7 @@ describe("地图比例尺与现实距离单位换算", () => {
       roads: [{ id: "main", name: "主路", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }] }],
     });
     assert.equal(encounterDistanceToPixels(legacyMap), 20);
-    const legacyTooFar = planMapTravel({
+    const legacyHybrid = planMapTravel({
       map: legacyMap,
       from: { x: 50, y: 10 },
       to: { x: 100, y: 0 },
@@ -1604,10 +2508,13 @@ describe("地图比例尺与现实距离单位换算", () => {
       roots: emptyRoots(),
       config: { baseSpeed: 1, groupSpeedMode: "min", roadSnapMaxDistance: 5 },
     });
-    assert.equal(legacyTooFar.ok, false);
-    if (!legacyTooFar.ok) {
-      assert.equal(legacyTooFar.blockedBy?.kind, "snap");
-      assert.match(legacyTooFar.reason, /10\.0 > 5/);
+    assert.equal(legacyHybrid.ok, true);
+    if (legacyHybrid.ok) {
+      assert.equal(legacyHybrid.distanceUnit, null);
+      assert.equal(legacyHybrid.speedUnit, null);
+      assert.deepEqual(legacyHybrid.usedRoadIds, []);
+      assert.deepEqual(legacyHybrid.segments.map((seg) => seg.roadId), [null]);
+      assert.ok(Math.abs(legacyHybrid.rawPixelDistance - Math.hypot(50, 10)) < 1e-6);
     }
   });
 

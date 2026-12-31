@@ -93,8 +93,11 @@ export const MapSpeedFactorRuleSchema = z
   .strict();
 export type MapSpeedFactorRule = z.infer<typeof MapSpeedFactorRuleSchema>;
 
-export const MapDistanceUnitSchema = z.enum(["m", "km"]);
+export const MapDistanceUnitSchema = z.enum(["cm", "m", "km"]);
 export type MapDistanceUnit = z.infer<typeof MapDistanceUnitSchema>;
+
+export const MapSpeedUnitSchema = z.enum(["km/h", "m/min", "m/s", "km/min"]);
+export type MapSpeedUnit = z.infer<typeof MapSpeedUnitSchema>;
 
 export const MapScaleSchema = z
   .object({
@@ -174,6 +177,26 @@ export const MapRoadSchema = z
   .strict();
 export type MapRoad = z.infer<typeof MapRoadSchema>;
 
+/** 不可通行线：阻断离线直线跨越，仅可沿道路（桥梁/城门/关卡）跨越。 */
+export const MapBarrierSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    points: z.array(MapPointSchema).min(2),
+    /** 静态可通行标记（不可通行线缺省 false = 阻断；设为 true 表示临时放行/失效） */
+    passable: z.boolean().optional(),
+    /** 动态放行条件表达式（全员求值为真时允许离线直接跨越） */
+    passableWhen: z.string().min(1).optional(),
+    /** 离线直接跨越所需能力（如飞行/渡河；全员持有时可离线跨越） */
+    requiredAbilities: z.array(z.string().min(1)).optional(),
+    labelOffset: MapLabelOffsetSchema.optional(),
+    labelHidden: z.boolean().optional(),
+    description: z.string().optional(),
+    tags: z.array(MapTagMountSchema).optional(),
+  })
+  .strict();
+export type MapBarrier = z.infer<typeof MapBarrierSchema>;
+
 export const MapLocationSchema = z
   .object({
     id: z.string().min(1),
@@ -225,6 +248,8 @@ export const MapDefinitionSchema = z
     routingMode: z.enum(["straight", "road"]).optional(),
     /** 道路折线集合（缺省空数组） */
     roads: z.array(MapRoadSchema).default([]),
+    /** 不可通行线折线集合（缺省空数组；阻断离线直接跨越，仅道路可跨） */
+    barriers: z.array(MapBarrierSchema).default([]),
     /** 显式连接点集合（缺省空数组） */
     junctions: z.array(MapJunctionSchema).default([]),
     /** 同图相遇判定距离（可选，正有限数） */
@@ -273,15 +298,22 @@ export type MapPeacefulWakeConfig = z.infer<typeof MapPeacefulWakeConfigSchema>;
 export const MapTravelConfigSchema = z
   .object({
     speedExpr: z.string().min(1).optional(),
-    /** baseSpeed / speedExpr（每分钟）与 roadSnapMaxDistance 使用的距离单位；缺省沿用各地图比例尺单位 */
+    /** 旅途距离单位（同时决定缺省速度口径与 roadSnapMaxDistance 单位）；缺省沿用各地图比例尺单位 */
     distanceUnit: MapDistanceUnitSchema.optional(),
-    baseSpeed: z.number().positive().finite().default(1),
+    /** baseSpeed / speedExpr 的速度单位；有比例尺时缺省按 m/min（默认 60 m/min）换算 */
+    speedUnit: MapSpeedUnitSchema.optional(),
+    baseSpeed: z.number().positive().finite().default(60),
     groupSpeedMode: z.enum(["min", "avg", "max"]).default("min"),
     roadSnapMaxDistance: z.number().nonnegative().finite().nullable().optional(),
     peacefulWake: MapPeacefulWakeConfigSchema.optional(),
   })
   .strict();
 export type MapTravelConfig = z.infer<typeof MapTravelConfigSchema>;
+
+/** 寻路默认基础速度（与默认速度单位 m/min 配合，即 60 m/min）。 */
+export const DEFAULT_TRAVEL_BASE_SPEED = 60;
+/** 寻路默认速度单位（有比例尺且未显式指定 speedUnit 时使用）。 */
+export const DEFAULT_TRAVEL_SPEED_UNIT: MapSpeedUnit = "m/min";
 
 export const DEFAULT_MAP_BINDINGS = {
   mapIdPath: "location.map_id",
@@ -367,7 +399,7 @@ function validateRequiredAbilities(
  * 严格解析地图注册表：
  * - 校验 Zod 形状（strict，无多余键）
  * - 校验 maps[].id 唯一
- * - 校验每张图内 regions[].id、roads[].id、junctions[].id、locations[].id 唯一
+ * - 校验每张图内 regions[].id、roads[].id、barriers[].id、junctions[].id、locations[].id 唯一
  * - 校验地点与连接点坐标位于地图边界内
  * - 校验 region.parentId 在同图存在且无父子循环引用
  * - 校验 road.segmentFactors 长度等于 points.length - 1
@@ -471,6 +503,17 @@ export function parseMapsRegistry(raw: unknown, abilities?: AbilitiesRegistry): 
       const ctx = `地图 "${map.id}" 道路 "${road.id}"`;
       validateDynamicRules(road, ctx);
       validateRequiredAbilities(road.requiredAbilities, abilities, ctx);
+    }
+
+    const barrierIds = new Set<string>();
+    for (const barrier of map.barriers) {
+      if (barrierIds.has(barrier.id)) {
+        throw new Error(`地图 "${map.id}" 的不可通行线 ID 重复: ${barrier.id}`);
+      }
+      barrierIds.add(barrier.id);
+      const ctx = `地图 "${map.id}" 不可通行线 "${barrier.id}"`;
+      validateDynamicRules(barrier, ctx);
+      validateRequiredAbilities(barrier.requiredAbilities, abilities, ctx);
     }
 
     const locationIds = new Set<string>();
@@ -730,7 +773,23 @@ export function distanceBetween(a: MapPoint, b: MapPoint): number {
 
 /** 将距离单位换算为米。 */
 export function distanceUnitToMeters(unit: MapDistanceUnit): number {
-  return unit === "km" ? 1000 : 1;
+  if (unit === "cm") return 0.01;
+  if (unit === "km") return 1000;
+  return 1;
+}
+
+/** 将速度单位换算为米/分钟。 */
+export function speedUnitToMetersPerMinute(unit: MapSpeedUnit): number {
+  switch (unit) {
+    case "km/h":
+      return 1000 / 60;
+    case "m/min":
+      return 1;
+    case "m/s":
+      return 60;
+    case "km/min":
+      return 1000;
+  }
 }
 
 export interface ResolvedMapTravelScale {
@@ -739,6 +798,8 @@ export interface ResolvedMapTravelScale {
   mapUnit: MapDistanceUnit | null;
   unitsPerPixelInTravelUnit: number;
   metersPerPixel: number | null;
+  speedUnit: MapSpeedUnit | null;
+  speedUnitMetersPerMinute: number;
 }
 
 /**
@@ -747,7 +808,7 @@ export interface ResolvedMapTravelScale {
  */
 export function resolveMapTravelScale(
   map: Pick<MapDefinition, "scale">,
-  config?: Pick<MapTravelConfig, "distanceUnit">,
+  config?: Pick<MapTravelConfig, "distanceUnit" | "speedUnit">,
 ): ResolvedMapTravelScale {
   const scale = map.scale ?? null;
   if (scale === null) {
@@ -757,18 +818,24 @@ export function resolveMapTravelScale(
       mapUnit: null,
       unitsPerPixelInTravelUnit: 1,
       metersPerPixel: null,
+      speedUnit: null,
+      speedUnitMetersPerMinute: 1,
     };
   }
   const travelUnit = config?.distanceUnit ?? scale.unit;
   const mapUnit = scale.unit;
   const metersPerPixel = scale.unitsPerPixel * distanceUnitToMeters(mapUnit);
   const unitsPerPixelInTravelUnit = metersPerPixel / distanceUnitToMeters(travelUnit);
+  const speedUnit: MapSpeedUnit = config?.speedUnit ?? DEFAULT_TRAVEL_SPEED_UNIT;
+  const speedUnitMetersPerMinute = speedUnitToMetersPerMinute(speedUnit);
   return {
     hasScale: true,
     travelUnit,
     mapUnit,
     unitsPerPixelInTravelUnit,
     metersPerPixel,
+    speedUnit,
+    speedUnitMetersPerMinute,
   };
 }
 
@@ -803,6 +870,17 @@ function formatMetersDistance(meters: number): string {
   return `${rounded} m`;
 }
 
+function formatCentimetersDistance(meters: number): string {
+  if (!Number.isFinite(meters)) return "—";
+  const cm = Math.round(meters * 100 * 10) / 10;
+  return `${cm} cm`;
+}
+
+function formatDistanceForDisplay(meters: number, preferCentimeters: boolean): string {
+  if (preferCentimeters && meters < 1) return formatCentimetersDistance(meters);
+  return formatMetersDistance(meters);
+}
+
 /**
  * 格式化画布像素距离：有比例尺时按现实米数输出人性化单位，无比例尺时保持旧的无量纲数字。
  */
@@ -813,15 +891,16 @@ export function formatScaledDistance(
   const scale = map?.scale ?? null;
   if (scale === null) return formatPlainDistance(pixelDistance);
   const metersPerPixel = scale.unitsPerPixel * distanceUnitToMeters(scale.unit);
-  return formatMetersDistance(pixelDistance * metersPerPixel);
+  return formatDistanceForDisplay(pixelDistance * metersPerPixel, scale.unit === "cm");
 }
 
 /**
- * 将给定单位下的距离格式化为人性化字符串（≥1000 m 显示为 km）；unit 为 null 时输出纯数字。
+ * 将给定单位下的距离格式化为人性化字符串（cm 下不足 1 m 显示 cm，≥1000 m 显示为 km）；
+ * unit 为 null 时输出纯数字。
  */
 export function formatDistanceInUnit(distance: number, unit: MapDistanceUnit | null): string {
   if (unit === null) return formatPlainDistance(distance);
-  return formatMetersDistance(distance * distanceUnitToMeters(unit));
+  return formatDistanceForDisplay(distance * distanceUnitToMeters(unit), unit === "cm");
 }
 
 // ---------------------------------------------------------------------------

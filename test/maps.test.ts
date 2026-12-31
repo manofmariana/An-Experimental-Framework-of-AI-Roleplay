@@ -6,8 +6,13 @@ import { describe, it } from "node:test";
 import {
   DEFAULT_MAP_BINDINGS,
   EMPTY_MAPS_REGISTRY,
+  MapDistanceUnitSchema,
+  MapSpeedUnitSchema,
   distanceBetween,
+  distanceUnitToMeters,
   findContainingRegions,
+  formatDistanceInUnit,
+  formatScaledDistance,
   isPointInPolygon,
   isSafeMapAssetFilename,
   mimeTypeForMapAsset,
@@ -18,7 +23,9 @@ import {
   resolveCharacterMapPosition,
   resolveLocationEffectiveLevel,
   resolveMapRoadPoints,
+  resolveMapTravelScale,
   scaffoldMapBindingsIntoTemplate,
+  speedUnitToMetersPerMinute,
   type MapDefinition,
   type MapPoint,
 } from "../src/vars/maps.js";
@@ -47,6 +54,7 @@ function sampleMap(): MapDefinition {
     height: 800,
     background: "mainland.png",
     roads: [],
+    barriers: [],
     junctions: [],
     regions: [
       {
@@ -463,6 +471,7 @@ describe("道路连接点与显式顶点绑定契约", () => {
       width: 400,
       height: 300,
       roads: [],
+      barriers: [],
       junctions: [],
       regions: [],
       locations: [],
@@ -744,6 +753,291 @@ describe("resolveCharacterMapPosition 与 scaffoldMapBindingsIntoTemplate", () =
     assert.equal(
       "y" in (original.character.children.location.children as Record<string, unknown>),
       false,
+    );
+  });
+});
+
+describe("距离/速度单位扩展与不可通行线契约", () => {
+  it("MapDistanceUnitSchema 支持 cm/m/km，MapSpeedUnitSchema 支持四种速度单位并拒绝非法值", () => {
+    for (const unit of ["cm", "m", "km"] as const) {
+      assert.equal(MapDistanceUnitSchema.parse(unit), unit);
+    }
+    assert.throws(() => MapDistanceUnitSchema.parse("mm"));
+    for (const unit of ["km/h", "m/min", "m/s", "km/min"] as const) {
+      assert.equal(MapSpeedUnitSchema.parse(unit), unit);
+    }
+    assert.throws(() => MapSpeedUnitSchema.parse("mph"));
+    assert.throws(() => MapSpeedUnitSchema.parse("m/h"));
+
+    assert.equal(distanceUnitToMeters("cm"), 0.01);
+    assert.equal(distanceUnitToMeters("m"), 1);
+    assert.equal(distanceUnitToMeters("km"), 1000);
+
+    assert.equal(speedUnitToMetersPerMinute("km/h"), 1000 / 60);
+    assert.equal(speedUnitToMetersPerMinute("m/min"), 1);
+    assert.equal(speedUnitToMetersPerMinute("m/s"), 60);
+    assert.equal(speedUnitToMetersPerMinute("km/min"), 1000);
+  });
+
+  it("resolveMapTravelScale 返回速度单位与米/分钟换算，并覆盖 cm/m/km 及显式 speedUnit", () => {
+    assert.deepEqual(resolveMapTravelScale({}), {
+      hasScale: false,
+      travelUnit: null,
+      mapUnit: null,
+      unitsPerPixelInTravelUnit: 1,
+      metersPerPixel: null,
+      speedUnit: null,
+      speedUnitMetersPerMinute: 1,
+    });
+    assert.deepEqual(resolveMapTravelScale({}, { speedUnit: "km/h" }), {
+      hasScale: false,
+      travelUnit: null,
+      mapUnit: null,
+      unitsPerPixelInTravelUnit: 1,
+      metersPerPixel: null,
+      speedUnit: null,
+      speedUnitMetersPerMinute: 1,
+    });
+
+    assert.deepEqual(resolveMapTravelScale({ scale: { unitsPerPixel: 50, unit: "cm" } }), {
+      hasScale: true,
+      travelUnit: "cm",
+      mapUnit: "cm",
+      unitsPerPixelInTravelUnit: 50,
+      metersPerPixel: 0.5,
+      speedUnit: "m/min",
+      speedUnitMetersPerMinute: 1,
+    });
+    assert.deepEqual(
+      resolveMapTravelScale(
+        { scale: { unitsPerPixel: 50, unit: "cm" } },
+        { distanceUnit: "m", speedUnit: "km/h" },
+      ),
+      {
+        hasScale: true,
+        travelUnit: "m",
+        mapUnit: "cm",
+        unitsPerPixelInTravelUnit: 0.5,
+        metersPerPixel: 0.5,
+        speedUnit: "km/h",
+        speedUnitMetersPerMinute: 1000 / 60,
+      },
+    );
+    assert.deepEqual(resolveMapTravelScale({ scale: { unitsPerPixel: 2.5, unit: "m" } }), {
+      hasScale: true,
+      travelUnit: "m",
+      mapUnit: "m",
+      unitsPerPixelInTravelUnit: 2.5,
+      metersPerPixel: 2.5,
+      speedUnit: "m/min",
+      speedUnitMetersPerMinute: 1,
+    });
+    assert.deepEqual(resolveMapTravelScale({ scale: { unitsPerPixel: 2.5, unit: "m" } }, { speedUnit: "m/s" }), {
+      hasScale: true,
+      travelUnit: "m",
+      mapUnit: "m",
+      unitsPerPixelInTravelUnit: 2.5,
+      metersPerPixel: 2.5,
+      speedUnit: "m/s",
+      speedUnitMetersPerMinute: 60,
+    });
+    assert.deepEqual(resolveMapTravelScale({ scale: { unitsPerPixel: 2.5, unit: "m" } }, { distanceUnit: "km" }), {
+      hasScale: true,
+      travelUnit: "km",
+      mapUnit: "m",
+      unitsPerPixelInTravelUnit: 0.0025,
+      metersPerPixel: 2.5,
+      speedUnit: "m/min",
+      speedUnitMetersPerMinute: 1,
+    });
+    assert.deepEqual(resolveMapTravelScale({ scale: { unitsPerPixel: 0.5, unit: "km" } }), {
+      hasScale: true,
+      travelUnit: "km",
+      mapUnit: "km",
+      unitsPerPixelInTravelUnit: 0.5,
+      metersPerPixel: 500,
+      speedUnit: "m/min",
+      speedUnitMetersPerMinute: 1,
+    });
+  });
+
+  it("cm 地图格式化：不足 1 m 输出 cm（去除多余 .0），1..999 m 输出 m，≥1000 m 输出 km；m/km 规则不变", () => {
+    const cmMap = { scale: { unitsPerPixel: 50, unit: "cm" as const } };
+    assert.equal(formatScaledDistance(0.9, cmMap), "45 cm");
+    assert.equal(formatScaledDistance(1, cmMap), "50 cm");
+    assert.equal(formatScaledDistance(2, cmMap), "1 m");
+    assert.equal(formatScaledDistance(40, cmMap), "20 m");
+    assert.equal(formatScaledDistance(2000, cmMap), "1 km");
+
+    assert.equal(formatDistanceInUnit(45, "cm"), "45 cm");
+    assert.equal(formatDistanceInUnit(1, "cm"), "1 cm");
+    assert.equal(formatDistanceInUnit(100, "cm"), "1 m");
+    assert.equal(formatDistanceInUnit(150, "cm"), "1.5 m");
+    assert.equal(formatDistanceInUnit(100000, "cm"), "1 km");
+
+    // m / km 既有规则保持：不足 1000 m 以 m 输出，≥1000 m 以 km 输出
+    assert.equal(formatDistanceInUnit(0.45, "m"), "0.5 m");
+    assert.equal(formatDistanceInUnit(320, "m"), "320 m");
+    assert.equal(formatDistanceInUnit(1420, "m"), "1.42 km");
+    assert.equal(formatDistanceInUnit(0.32, "km"), "320 m");
+    assert.equal(formatDistanceInUnit(1.42, "km"), "1.42 km");
+    assert.equal(formatScaledDistance(128, { scale: { unitsPerPixel: 2.5, unit: "m" } }), "320 m");
+    assert.equal(formatScaledDistance(568, { scale: { unitsPerPixel: 2.5, unit: "m" } }), "1.42 km");
+  });
+
+  it("travel 配置接受 speedUnit 与 cm 比例尺，非法速度单位被拒绝", () => {
+    const parsed = parseMapsRegistry({
+      travel: {
+        baseSpeed: 6,
+        groupSpeedMode: "min",
+        distanceUnit: "m",
+        speedUnit: "km/h",
+        roadSnapMaxDistance: 40,
+      },
+      maps: [
+        {
+          id: "harbor",
+          name: "港区",
+          width: 100,
+          height: 100,
+          scale: { unitsPerPixel: 50, unit: "cm" },
+        },
+      ],
+    });
+    assert.equal(parsed.travel?.speedUnit, "km/h");
+    assert.equal(parsed.maps[0]!.scale?.unit, "cm");
+    assert.throws(
+      () => parseMapsRegistry({ travel: { speedUnit: "mph" }, maps: [] }),
+      /Invalid enum value|Invalid option/,
+    );
+  });
+
+  it("barriers 缺省空数组向后兼容；完整字段解析并保留顺序", () => {
+    const legacy = parseMapsRegistry({ maps: [sampleMap()] });
+    assert.deepEqual(legacy.maps[0]!.barriers, []);
+
+    const abilities = { abilities: { 飞行: { id: "飞行" } }, channels: {} };
+    const parsed = parseMapsRegistry(
+      {
+        maps: [
+          {
+            id: "fort",
+            name: "要塞",
+            width: 500,
+            height: 500,
+            barriers: [
+              {
+                id: "inner_wall",
+                name: "内城墙",
+                points: [
+                  { x: 200, y: 0 },
+                  { x: 200, y: 300 },
+                  { x: 400, y: 300 },
+                ],
+                passable: false,
+                passableWhen: "world.gateOpen == true",
+                requiredAbilities: ["飞行"],
+                labelOffset: { x: 4, y: -6 },
+                labelHidden: true,
+                description: "分隔内外城的高墙",
+                tags: [{ name: "城墙情报", level: 5 }],
+              },
+              {
+                id: "river",
+                name: "护城河",
+                points: [
+                  { x: 0, y: 450 },
+                  { x: 500, y: 450 },
+                ],
+                passable: true,
+              },
+            ],
+          },
+        ],
+      },
+      abilities,
+    );
+    const barriers = parsed.maps[0]!.barriers;
+    assert.equal(barriers.length, 2);
+    assert.equal(barriers[0]!.id, "inner_wall");
+    assert.equal(barriers[0]!.name, "内城墙");
+    assert.deepEqual(barriers[0]!.points, [
+      { x: 200, y: 0 },
+      { x: 200, y: 300 },
+      { x: 400, y: 300 },
+    ]);
+    assert.equal(barriers[0]!.passable, false);
+    assert.equal(barriers[0]!.passableWhen, "world.gateOpen == true");
+    assert.deepEqual(barriers[0]!.requiredAbilities, ["飞行"]);
+    assert.deepEqual(barriers[0]!.labelOffset, { x: 4, y: -6 });
+    assert.equal(barriers[0]!.labelHidden, true);
+    assert.equal(barriers[0]!.description, "分隔内外城的高墙");
+    assert.deepEqual(barriers[0]!.tags, [{ name: "城墙情报", level: 5 }]);
+    assert.equal(barriers[1]!.passable, true);
+    assert.equal(barriers[1]!.passableWhen, undefined);
+  });
+
+  it("严格校验 barriers：唯一 ID、points≥2、表达式语法、能力登记与多余字段", () => {
+    const base = { id: "m", name: "M", width: 100, height: 100 };
+    const barrier = { id: "wall", name: "墙", points: [{ x: 50, y: 0 }, { x: 50, y: 100 }] };
+
+    assert.throws(
+      () => parseMapsRegistry({ maps: [{ ...base, barriers: [barrier, barrier] }] }),
+      /不可通行线 ID 重复/,
+    );
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [{ ...base, barriers: [{ id: "wall", name: "墙", points: [{ x: 50, y: 0 }] }] }],
+        }),
+    );
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [{ ...base, barriers: [{ ...barrier, passableWhen: "world.gateOpen ==" }] }],
+        }),
+    );
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [{ ...base, barriers: [{ ...barrier, passableWhen: "1d20 > 10" }] }],
+        }),
+    );
+    assert.throws(
+      () =>
+        parseMapsRegistry(
+          {
+            maps: [{ ...base, barriers: [{ ...barrier, requiredAbilities: ["瞬移"] }] }],
+          },
+          { abilities: { 飞行: { id: "飞行" } }, channels: {} },
+        ),
+      /未登记的能力: 瞬移/,
+    );
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [{ ...base, barriers: [{ ...barrier, extra: true }] }],
+        }),
+    );
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [{ ...base, barriers: [{ id: "", name: "墙", points: barrier.points }] }],
+        }),
+    );
+    assert.throws(
+      () =>
+        parseMapsRegistry({
+          maps: [{ ...base, barriers: [{ id: "wall", name: "", points: barrier.points }] }],
+        }),
+    );
+
+    // 空能力注册表跳过登记校验
+    assert.doesNotThrow(() =>
+      parseMapsRegistry(
+        { maps: [{ ...base, barriers: [{ ...barrier, requiredAbilities: ["任意能力"] }] }] },
+        { abilities: {}, channels: {} },
+      ),
     );
   });
 });

@@ -321,17 +321,8 @@ export async function renderWorld(root) {
   );
   setTopbarSlot({ left: [topbarLeft] });
 
-  // ---- 工作台骨架：标题 + 子工作区导航 + 加载/错误槽 + 三个面板 ----
+  // ---- 工作台骨架：子工作区导航 + 加载/错误槽 + 面板 ----
   const workbench = el("div", "world-workbench");
-  const head = el("div", "world-workbench-head");
-  head.append(
-    el("h2", "world-workbench-title", "世界构建台"),
-    el(
-      "div",
-      "world-workbench-subtitle",
-      "世界书 · 开场白 · 变量结构（声明画布 + TAG 附加）· 数值路由（通用/跨角色路由）· 触发器（DNF 规则）· 核心设定（world/effects/progression/incident）—— 同一世界包的作者工作台；切换子工作区不丢未保存编辑、滚动位与焦点。",
-    ),
-  );
   const subnav = createTabs({
     el,
     items: PANE_DEFS.map((def) => ({ id: def.id, label: def.label })),
@@ -353,7 +344,7 @@ export async function renderWorld(root) {
     panes.set(def.id, pane);
     body.appendChild(pane);
   }
-  workbench.append(head, subnav.root, noticeSlot, pageFeedback.root, body);
+  workbench.append(subnav.root, noticeSlot, pageFeedback.root, body);
   root.appendChild(workbench);
 
   // ---- 页面状态：ctx 在每次切包时重新捕获且不可变；epoch 守卫丢弃旧包晚到结果 ----

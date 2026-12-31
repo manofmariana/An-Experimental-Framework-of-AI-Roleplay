@@ -22,7 +22,8 @@ export const DEFAULT_MAP_BINDINGS = Object.freeze({
 export const DEFAULT_TRAVEL_CONFIG = Object.freeze({
   speedExpr: "",
   distanceUnit: null,
-  baseSpeed: 1,
+  speedUnit: "m/min",
+  baseSpeed: 60,
   groupSpeedMode: "min",
   roadSnapMaxDistance: null,
   peacefulWake: Object.freeze({
@@ -36,8 +37,9 @@ const MAP_ASSET_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const VALID_MAP_KINDS = new Set(["world", "submap", "scene"]);
 const VALID_ROUTING_MODES = new Set(["straight", "road"]);
 const VALID_GROUP_SPEED_MODES = new Set(["min", "avg", "max"]);
-const VALID_DISTANCE_UNITS = new Set(["m", "km"]);
-const DISTANCE_UNIT_METERS = Object.freeze({ m: 1, km: 1000 });
+export const VALID_DISTANCE_UNITS = new Set(["cm", "m", "km"]);
+export const DISTANCE_UNIT_METERS = Object.freeze({ cm: 0.01, m: 1, km: 1000 });
+export const VALID_SPEED_UNITS = new Set(["km/h", "m/min", "m/s", "km/min"]);
 const GEOM_EPS = 1e-9;
 
 function cloneJson(value) {
@@ -60,7 +62,8 @@ function cloneTravelConfig(cfg) {
   return {
     speedExpr: typeof cfg?.speedExpr === "string" ? cfg.speedExpr : "",
     distanceUnit: VALID_DISTANCE_UNITS.has(cfg?.distanceUnit) ? cfg.distanceUnit : null,
-    baseSpeed: typeof cfg?.baseSpeed === "number" ? cfg.baseSpeed : Number(cfg?.baseSpeed ?? 1),
+    speedUnit: VALID_SPEED_UNITS.has(cfg?.speedUnit) ? cfg.speedUnit : null,
+    baseSpeed: typeof cfg?.baseSpeed === "number" ? cfg.baseSpeed : Number(cfg?.baseSpeed ?? DEFAULT_TRAVEL_CONFIG.baseSpeed),
     groupSpeedMode: VALID_GROUP_SPEED_MODES.has(cfg?.groupSpeedMode) ? cfg.groupSpeedMode : "min",
     roadSnapMaxDistance:
       cfg?.roadSnapMaxDistance !== undefined && cfg?.roadSnapMaxDistance !== null
@@ -445,9 +448,10 @@ function normalizeTravelConfig(raw) {
   return {
     speedExpr: typeof raw.speedExpr === "string" ? raw.speedExpr : "",
     distanceUnit: VALID_DISTANCE_UNITS.has(raw.distanceUnit) ? raw.distanceUnit : null,
+    speedUnit: VALID_SPEED_UNITS.has(raw.speedUnit) ? raw.speedUnit : null,
     baseSpeed: raw.baseSpeed !== undefined && raw.baseSpeed !== null && raw.baseSpeed !== ""
       ? (typeof raw.baseSpeed === "number" ? raw.baseSpeed : Number(raw.baseSpeed))
-      : 1,
+      : DEFAULT_TRAVEL_CONFIG.baseSpeed,
     groupSpeedMode: VALID_GROUP_SPEED_MODES.has(raw.groupSpeedMode) ? raw.groupSpeedMode : "min",
     roadSnapMaxDistance: hasSnap
       ? (typeof raw.roadSnapMaxDistance === "number" ? raw.roadSnapMaxDistance : Number(raw.roadSnapMaxDistance))
@@ -585,6 +589,21 @@ function normalizeRoad(raw) {
   };
 }
 
+function normalizeBarrier(raw) {
+  return {
+    id: typeof raw?.id === "string" ? raw.id : "",
+    name: typeof raw?.name === "string" ? raw.name : "",
+    points: normalizePolygon(raw?.points),
+    passable: raw?.passable === true,
+    passableWhen: typeof raw?.passableWhen === "string" ? raw.passableWhen : "",
+    requiredAbilities: normalizeRequiredAbilities(raw?.requiredAbilities),
+    labelOffset: normalizeLabelOffset(raw?.labelOffset),
+    labelHidden: normalizeLabelHidden(raw?.labelHidden),
+    description: typeof raw?.description === "string" ? raw.description : "",
+    tags: normalizeTagList(raw?.tags),
+  };
+}
+
 function normalizeMap(raw) {
   const kind = VALID_MAP_KINDS.has(raw?.kind) ? raw.kind : undefined;
   const routingMode = VALID_ROUTING_MODES.has(raw?.routingMode) ? raw.routingMode : "straight";
@@ -606,6 +625,7 @@ function normalizeMap(raw) {
       : null,
     scale: normalizeScale(raw?.scale),
     roads: Array.isArray(raw?.roads) ? raw.roads.map(normalizeRoad) : [],
+    barriers: Array.isArray(raw?.barriers) ? raw.barriers.map(normalizeBarrier) : [],
     junctions: Array.isArray(raw?.junctions) ? raw.junctions.map(normalizeJunction) : [],
     regions: Array.isArray(raw?.regions) ? raw.regions.map(normalizeRegion) : [],
     locations: Array.isArray(raw?.locations) ? raw.locations.map(normalizeLocation) : [],
@@ -685,6 +705,9 @@ function serializeTravelConfig(travel) {
   }
   if (VALID_DISTANCE_UNITS.has(travel.distanceUnit)) {
     out.distanceUnit = travel.distanceUnit;
+  }
+  if (VALID_SPEED_UNITS.has(travel.speedUnit)) {
+    out.speedUnit = travel.speedUnit;
   }
   if (travel.roadSnapMaxDistance !== null && travel.roadSnapMaxDistance !== undefined) {
     out.roadSnapMaxDistance = travel.roadSnapMaxDistance;
@@ -833,6 +856,35 @@ function serializeRegistry(bindings, maps, travel, travelConfigured) {
         return outRoad;
       });
     }
+    if (Array.isArray(map.barriers) && map.barriers.length > 0) {
+      outMap.barriers = map.barriers.map((barrier) => {
+        const outBarrier = {
+          id: String(barrier.id ?? "").trim(),
+          name: String(barrier.name ?? "").trim(),
+          points: barrier.points.map((pt) => ({ x: pt.x, y: pt.y })),
+        };
+        if (barrier.passable === true) {
+          outBarrier.passable = true;
+        }
+        if (typeof barrier.passableWhen === "string" && barrier.passableWhen.trim() !== "") {
+          outBarrier.passableWhen = barrier.passableWhen.trim();
+        }
+        if (Array.isArray(barrier.requiredAbilities) && barrier.requiredAbilities.length > 0) {
+          outBarrier.requiredAbilities = barrier.requiredAbilities
+            .map((s) => String(s ?? "").trim())
+            .filter((s) => s !== "");
+          if (outBarrier.requiredAbilities.length === 0) delete outBarrier.requiredAbilities;
+        }
+        serializeLabelFields(outBarrier, barrier);
+        if (typeof barrier.description === "string" && barrier.description !== "") {
+          outBarrier.description = barrier.description;
+        }
+        if (Array.isArray(barrier.tags) && barrier.tags.length > 0) {
+          outBarrier.tags = barrier.tags.map((t) => ({ name: String(t.name ?? "").trim(), level: t.level }));
+        }
+        return outBarrier;
+      });
+    }
     return outMap;
   });
   return out;
@@ -847,28 +899,59 @@ function formatPlainDistanceValue(value) {
   return Number.isInteger(value) ? String(value) : String(Math.round(value * 10) / 10);
 }
 
-function formatMetersDistanceValue(meters) {
+function formatSpeedPlainValue(value) {
+  if (!isFiniteNumber(value)) return "—";
+  return Number.isInteger(value) ? String(value) : String(Math.round(value * 100) / 100);
+}
+
+function formatMetersDistanceValue(meters, preferCm = false) {
   if (!isFiniteNumber(meters)) return "—";
   if (meters >= 1000) {
     const km = Math.round((meters / 1000) * 100) / 100;
     return `${km} km`;
   }
+  if (preferCm && meters < 1) {
+    const cm = meters * 100;
+    const rounded = Math.round(cm * 100) / 100;
+    return `${rounded === 0 ? Number(cm.toPrecision(2)) : rounded} cm`;
+  }
   const rounded = Math.round(meters * 10) / 10;
   return `${rounded} m`;
 }
 
-/** 格式化距离：给定单位时按现实距离人性化输出（≥1000 m 自动换算 km），无单位时返回纯数字。 */
+/** 格式化距离：给定单位时按现实距离人性化输出（cm 小于 1 m 用厘米、≥1000 m 自动换算 km），无单位时返回纯数字。 */
 export function formatMapDistanceValue(distance, unit) {
   if (!isFiniteNumber(distance)) return "—";
-  if (unit !== "m" && unit !== "km") return formatPlainDistanceValue(distance);
-  return formatMetersDistanceValue(distance * DISTANCE_UNIT_METERS[unit]);
+  if (!VALID_DISTANCE_UNITS.has(unit)) return formatPlainDistanceValue(distance);
+  return formatMetersDistanceValue(distance * DISTANCE_UNIT_METERS[unit], unit === "cm");
 }
 
-/** 格式化速度：给定单位时输出「距离/分钟」，无单位时返回纯数字。 */
+/**
+ * 格式化速度：
+ * - 速度单位（km/h、m/s、m/min、km/min）直接输出数值 + 单位；
+ * - 距离单位按「距离/分钟」输出（支持 cm、m、km）；
+ * - 无单位时返回纯数字。
+ */
 export function formatMapSpeedValue(speed, unit) {
   if (!isFiniteNumber(speed)) return "—";
-  if (unit !== "m" && unit !== "km") return formatPlainDistanceValue(speed);
-  return `${formatMetersDistanceValue(speed * DISTANCE_UNIT_METERS[unit])}/min`;
+  if (VALID_SPEED_UNITS.has(unit)) {
+    return `${formatSpeedPlainValue(speed)} ${unit}`;
+  }
+  if (!VALID_DISTANCE_UNITS.has(unit)) return formatPlainDistanceValue(speed);
+  return `${formatMetersDistanceValue(speed * DISTANCE_UNIT_METERS[unit], unit === "cm")}/min`;
+}
+
+/**
+ * 由全图宽度像素与对应的现实距离反算比例尺。
+ * 像素跨度、现实距离非正或单位非法时返回 null。
+ */
+export function computeScaleFromTotalSpan(spanPixels, realSpan, unit) {
+  if (!isFiniteNumber(spanPixels) || spanPixels <= 0) return null;
+  if (!isFiniteNumber(realSpan) || realSpan <= 0) return null;
+  if (!VALID_DISTANCE_UNITS.has(unit)) return null;
+  const unitsPerPixel = realSpan / spanPixels;
+  if (!isFiniteNumber(unitsPerPixel) || unitsPerPixel <= 0) return null;
+  return { unitsPerPixel, unit };
 }
 
 /**
@@ -943,7 +1026,7 @@ export function computeScaleBarSpec(scale, options = {}) {
   }
   return {
     barPx: chosen.barPx,
-    label: formatMetersDistanceValue(chosen.meters),
+    label: formatMetersDistanceValue(chosen.meters, true),
     meters: chosen.meters,
   };
 }
@@ -1012,6 +1095,8 @@ export function createMapsModel(initialRegistry = null) {
           selectedEntity = { kind: "location", id: wantedEntity.id };
         } else if (wantedEntity.kind === "road" && map.roads.some((rd) => rd.id === wantedEntity.id)) {
           selectedEntity = { kind: "road", id: wantedEntity.id };
+        } else if (wantedEntity.kind === "barrier" && (map.barriers ?? []).some((br) => br.id === wantedEntity.id)) {
+          selectedEntity = { kind: "barrier", id: wantedEntity.id };
         } else if (wantedEntity.kind === "junction" && (map.junctions ?? []).some((j) => j.id === wantedEntity.id)) {
           selectedEntity = { kind: "junction", id: wantedEntity.id };
         }
@@ -1205,6 +1290,14 @@ export function createMapsModel(initialRegistry = null) {
           travel.distanceUnit = nextUnit;
         }
       }
+      if (Object.hasOwn(patch, "speedUnit")) {
+        const nextUnit = patch.speedUnit;
+        if (nextUnit === null || nextUnit === undefined || nextUnit === "") {
+          travel.speedUnit = null;
+        } else {
+          travel.speedUnit = nextUnit;
+        }
+      }
       if (Object.hasOwn(patch, "baseSpeed")) {
         travel.baseSpeed = typeof patch.baseSpeed === "number" ? patch.baseSpeed : Number(patch.baseSpeed);
       }
@@ -1279,6 +1372,8 @@ export function createMapsModel(initialRegistry = null) {
         selectedEntity = { kind: "location", id: entity.id };
       } else if (entity.kind === "road" && map.roads.some((rd) => rd.id === entity.id)) {
         selectedEntity = { kind: "road", id: entity.id };
+      } else if (entity.kind === "barrier" && (map.barriers ?? []).some((br) => br.id === entity.id)) {
+        selectedEntity = { kind: "barrier", id: entity.id };
       } else if (entity.kind === "junction" && (map.junctions ?? []).some((j) => j.id === entity.id)) {
         selectedEntity = { kind: "junction", id: entity.id };
       } else {
@@ -1296,6 +1391,18 @@ export function createMapsModel(initialRegistry = null) {
       const map = model.getSelectedMap();
       if (!map || selectedEntity?.kind !== "road") return null;
       return map.roads.find((r) => r.id === selectedEntity.id) ?? null;
+    },
+    selectBarrier(barrierId) {
+      if (barrierId === null || barrierId === undefined || barrierId === "") {
+        selectedEntity = null;
+        return;
+      }
+      model.selectEntity({ kind: "barrier", id: barrierId });
+    },
+    getSelectedBarrier() {
+      const map = model.getSelectedMap();
+      if (!map || selectedEntity?.kind !== "barrier") return null;
+      return (map.barriers ?? []).find((b) => b.id === selectedEntity.id) ?? null;
     },
     subscribe(listener) {
       if (typeof listener !== "function") return () => {};
@@ -1407,6 +1514,7 @@ export function createMapsModel(initialRegistry = null) {
             : null,
         scale: normalizeScale(scale),
         roads: [],
+        barriers: [],
         junctions: [],
         regions: [],
         locations: [],
@@ -1846,6 +1954,147 @@ export function createMapsModel(initialRegistry = null) {
       if (index === -1) return false;
       map.roads.splice(index, 1);
       if (selectedMapId === map.id && selectedEntity?.kind === "road" && selectedEntity.id === roadId) {
+        selectedEntity = null;
+      }
+      notify();
+      return true;
+    },
+
+    // ---- 不可通行线 CRUD ----
+    getBarrier(a, b) {
+      let map;
+      let barrierId;
+      if (b === undefined) {
+        map = selectedMapId !== null ? findMap(selectedMapId) : null;
+        barrierId = a;
+      } else {
+        map = findMap(a);
+        barrierId = b;
+      }
+      if (!map) return null;
+      return (map.barriers ?? []).find((barrier) => barrier.id === barrierId) ?? null;
+    },
+    addBarrier(mapIdOrInit, maybeInit) {
+      const { map, init } = resolveRoadCallArgs(mapIdOrInit, maybeInit);
+      if (!map) return null;
+      if (!Array.isArray(map.barriers)) map.barriers = [];
+      const existingIds = new Set(map.barriers.map((r) => r.id));
+      const nextId =
+        typeof init.id === "string" && init.id.trim() !== "" && !existingIds.has(init.id.trim())
+          ? init.id.trim()
+          : nextUniqueId(existingIds, "barrier");
+      const barrier = {
+        id: nextId,
+        name:
+          typeof init.name === "string" && init.name.trim() !== ""
+            ? init.name.trim()
+            : `不可通行线 ${map.barriers.length + 1}`,
+        points: normalizePolygon(init.points),
+        passable: init.passable === true,
+        passableWhen: typeof init.passableWhen === "string" ? init.passableWhen : "",
+        requiredAbilities: normalizeRequiredAbilities(init.requiredAbilities),
+        labelOffset: normalizeLabelOffset(init.labelOffset),
+        labelHidden: normalizeLabelHidden(init.labelHidden),
+        description: typeof init.description === "string" ? init.description : "",
+        tags: normalizeTagList(init.tags),
+      };
+      map.barriers.push(barrier);
+      return barrier;
+    },
+    updateBarrier(a, b, c) {
+      let map;
+      let barrierId;
+      let patch;
+      if (c === undefined && isPlainObject(b)) {
+        map = selectedMapId !== null ? findMap(selectedMapId) : null;
+        barrierId = a;
+        patch = b;
+      } else {
+        map = findMap(a);
+        barrierId = b;
+        patch = c;
+      }
+      if (!map || !isPlainObject(patch)) return false;
+      const barrier = (map.barriers ?? []).find((item) => item.id === barrierId);
+      if (!barrier) return false;
+      if (Object.hasOwn(patch, "id") && typeof patch.id === "string") {
+        const nextId = patch.id;
+        barrier.id = nextId;
+        if (selectedMapId === map.id && selectedEntity?.kind === "barrier" && selectedEntity.id === barrierId) {
+          selectedEntity = { kind: "barrier", id: nextId };
+        }
+      }
+      if (Object.hasOwn(patch, "name") && typeof patch.name === "string") {
+        barrier.name = patch.name;
+      }
+      if (Object.hasOwn(patch, "points")) {
+        barrier.points = normalizePolygon(patch.points);
+      }
+      if (Object.hasOwn(patch, "passable")) {
+        barrier.passable = patch.passable === true;
+      }
+      if (Object.hasOwn(patch, "passableWhen")) {
+        barrier.passableWhen = typeof patch.passableWhen === "string" ? patch.passableWhen : "";
+      }
+      if (Object.hasOwn(patch, "requiredAbilities")) {
+        barrier.requiredAbilities = normalizeRequiredAbilities(patch.requiredAbilities);
+      }
+      applyLabelPatch(barrier, patch);
+      if (Object.hasOwn(patch, "description") && typeof patch.description === "string") {
+        barrier.description = patch.description;
+      }
+      if (Object.hasOwn(patch, "tags")) {
+        barrier.tags = normalizeTagList(patch.tags);
+      }
+      notify();
+      return true;
+    },
+    moveBarrierVertex(mapId, barrierId, index, x, y) {
+      const map = findMap(mapId);
+      if (!map) return false;
+      const barrier = (map.barriers ?? []).find((item) => item.id === barrierId);
+      if (!barrier || !Number.isInteger(index) || index < 0 || index >= barrier.points.length) return false;
+      if (!isFiniteNumber(x) || !isFiniteNumber(y)) return false;
+      barrier.points[index] = { x: clampMapCoord(map, x), y: clampMapCoord(map, y) };
+      notify();
+      return true;
+    },
+    insertBarrierVertex(mapId, barrierId, index, x, y) {
+      const map = findMap(mapId);
+      if (!map) return -1;
+      const barrier = (map.barriers ?? []).find((item) => item.id === barrierId);
+      if (!barrier || !isFiniteNumber(x) || !isFiniteNumber(y)) return -1;
+      const rawIndex = isFiniteNumber(index) ? Math.trunc(index) : barrier.points.length;
+      const insertIndex = Math.max(0, Math.min(barrier.points.length, rawIndex));
+      barrier.points.splice(insertIndex, 0, { x: clampMapCoord(map, x), y: clampMapCoord(map, y) });
+      notify();
+      return insertIndex;
+    },
+    deleteBarrierVertex(mapId, barrierId, index) {
+      const map = findMap(mapId);
+      if (!map) return false;
+      const barrier = (map.barriers ?? []).find((item) => item.id === barrierId);
+      if (!barrier || !Number.isInteger(index) || index < 0 || index >= barrier.points.length) return false;
+      if (barrier.points.length <= 2) return false;
+      barrier.points.splice(index, 1);
+      notify();
+      return true;
+    },
+    deleteBarrier(a, b) {
+      let map;
+      let barrierId;
+      if (b === undefined) {
+        map = selectedMapId !== null ? findMap(selectedMapId) : null;
+        barrierId = a;
+      } else {
+        map = findMap(a);
+        barrierId = b;
+      }
+      if (!map) return false;
+      const index = (map.barriers ?? []).findIndex((item) => item.id === barrierId);
+      if (index === -1) return false;
+      map.barriers.splice(index, 1);
+      if (selectedMapId === map.id && selectedEntity?.kind === "barrier" && selectedEntity.id === barrierId) {
         selectedEntity = null;
       }
       notify();
@@ -2329,7 +2578,14 @@ export function createMapsModel(initialRegistry = null) {
           travel.distanceUnit !== undefined &&
           !VALID_DISTANCE_UNITS.has(travel.distanceUnit)
         ) {
-          errors.push("旅途距离单位 distanceUnit 必须为 m 或 km");
+          errors.push("旅途距离单位 distanceUnit 必须为 cm、m 或 km");
+        }
+        if (
+          travel.speedUnit !== null &&
+          travel.speedUnit !== undefined &&
+          !VALID_SPEED_UNITS.has(travel.speedUnit)
+        ) {
+          errors.push("旅途速度单位 speedUnit 必须为 km/h、m/s、m/min 或 km/min");
         }
         if (isPlainObject(travel.peacefulWake)) {
           const p = travel.peacefulWake.probability;
@@ -2385,7 +2641,7 @@ export function createMapsModel(initialRegistry = null) {
             errors.push(`${mapLabel} 的比例尺每像素距离 unitsPerPixel 必须为正有限数`);
           }
           if (!isPlainObject(map.scale) || !VALID_DISTANCE_UNITS.has(map.scale.unit)) {
-            errors.push(`${mapLabel} 的比例尺单位 unit 必须为 m 或 km`);
+            errors.push(`${mapLabel} 的比例尺单位 unit 必须为 cm、m 或 km`);
           }
         }
 
@@ -2512,6 +2768,47 @@ export function createMapsModel(initialRegistry = null) {
           validateEntityDynamicFields(road, rdLabel, errors);
           validateLabelFields(road, rdLabel, errors);
           validateTags(road.tags, rdLabel, errors);
+        }
+
+        const barrierIds = new Set();
+        for (const barrier of map.barriers ?? []) {
+          const brId = String(barrier.id ?? "").trim();
+          const brLabel = `${mapLabel} 不可通行线「${barrier.name || brId || "未命名"}」`;
+          if (brId === "") {
+            errors.push(`${brLabel} 的 ID 不能为空`);
+          } else if (barrierIds.has(brId)) {
+            errors.push(`${mapLabel} 的不可通行线 ID 重复：${brId}`);
+          } else {
+            barrierIds.add(brId);
+          }
+          if (String(barrier.name ?? "").trim() === "") {
+            errors.push(`${brLabel} 的名称不能为空`);
+          }
+          if (!Array.isArray(barrier.points) || barrier.points.length < 2) {
+            errors.push(`${brLabel} 至少需要 2 个顶点`);
+          } else {
+            for (let i = 0; i < barrier.points.length; i += 1) {
+              const pt = barrier.points[i];
+              if (!isFiniteNumber(pt?.x) || !isFiniteNumber(pt?.y)) {
+                errors.push(`${brLabel} 的第 ${i + 1} 个顶点坐标必须为有限数`);
+              } else if (
+                isFiniteNumber(map.width) &&
+                isFiniteNumber(map.height) &&
+                (pt.x < 0 || pt.x > map.width || pt.y < 0 || pt.y > map.height)
+              ) {
+                errors.push(`${brLabel} 的第 ${i + 1} 个顶点坐标超出地图范围 [0, ${map.width}] × [0, ${map.height}]`);
+              }
+            }
+          }
+          if (barrier.passable !== undefined && typeof barrier.passable !== "boolean") {
+            errors.push(`${brLabel} 的 passable 必须为布尔值`);
+          }
+          if (barrier.passableWhen !== undefined && typeof barrier.passableWhen !== "string") {
+            errors.push(`${brLabel} 的 passableWhen 必须为字符串`);
+          }
+          validateEntityDynamicFields(barrier, brLabel, errors);
+          validateLabelFields(barrier, brLabel, errors);
+          validateTags(barrier.tags, brLabel, errors);
         }
 
         const locIds = new Set();

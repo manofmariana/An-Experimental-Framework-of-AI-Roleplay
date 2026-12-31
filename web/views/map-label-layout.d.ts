@@ -4,6 +4,8 @@ export interface MapLayerVisibility {
   parentRegionLabels: boolean;
   roads: boolean;
   roadLabels: boolean;
+  barriers: boolean;
+  barrierLabels: boolean;
   locationLabels: boolean;
   levelBadges: boolean;
 }
@@ -85,8 +87,8 @@ export function clampLabelBoxToBounds(
   margin?: number,
 ): LabelBoxResult;
 
-export type MapLabelKind = "location" | "region" | "road" | "character";
-export type MapLabelTier = "parent-region" | "leaf-region" | "location" | "road" | "character";
+export type MapLabelKind = "location" | "region" | "road" | "barrier" | "character";
+export type MapLabelTier = "parent-region" | "leaf-region" | "location" | "road" | "barrier" | "character";
 export type MapLabelTextAnchor = "start" | "middle" | "end";
 
 export interface MapLabelSelection {
@@ -134,6 +136,7 @@ export interface MapLabelLayoutInput {
   locations?: MapLabelEntity[] | null;
   regions?: MapLabelEntity[] | null;
   roads?: MapLabelEntity[] | null;
+  barriers?: MapLabelEntity[] | null;
 }
 
 export interface MapLabelLayoutItem {
@@ -166,6 +169,7 @@ export interface MapLabelLayoutCounts {
   leafRegion: number;
   location: number;
   road: number;
+  barrier: number;
   character: number;
 }
 
