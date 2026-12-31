@@ -58,6 +58,8 @@ export interface ProjectedMapRegion {
   passable: boolean;
   requiredAbilities: string[];
   speedFactor: number;
+  labelOffset?: { x: number; y: number };
+  labelHidden?: boolean;
   description?: string;
 }
 
@@ -71,6 +73,8 @@ export interface ProjectedMapRoad {
   speedFactor: number;
   passable: boolean;
   requiredAbilities: string[];
+  labelOffset?: { x: number; y: number };
+  labelHidden?: boolean;
   description?: string;
 }
 
@@ -87,6 +91,8 @@ export interface ProjectedMapLocation {
   requiredAbilities: string[];
   speedFactor: number;
   childMapId: string | null;
+  labelOffset?: { x: number; y: number };
+  labelHidden?: boolean;
   description?: string;
 }
 
@@ -337,6 +343,10 @@ export function projectMapView(
         passable,
         requiredAbilities: region.requiredAbilities ? [...region.requiredAbilities] : [],
         speedFactor,
+        ...(region.labelOffset !== undefined
+          ? { labelOffset: { x: region.labelOffset.x, y: region.labelOffset.y } }
+          : {}),
+        ...(region.labelHidden === true ? { labelHidden: true } : {}),
         ...(region.description !== undefined ? { description: region.description } : {}),
       };
     });
@@ -374,6 +384,10 @@ export function projectMapView(
         speedFactor,
         passable,
         requiredAbilities: road.requiredAbilities ? [...road.requiredAbilities] : [],
+        ...(road.labelOffset !== undefined
+          ? { labelOffset: { x: road.labelOffset.x, y: road.labelOffset.y } }
+          : {}),
+        ...(road.labelHidden === true ? { labelHidden: true } : {}),
         ...(road.description !== undefined ? { description: road.description } : {}),
       };
     });
@@ -412,6 +426,10 @@ export function projectMapView(
           requiredAbilities: loc.requiredAbilities ? [...loc.requiredAbilities] : [],
           speedFactor,
           childMapId,
+          ...(loc.labelOffset !== undefined
+            ? { labelOffset: { x: loc.labelOffset.x, y: loc.labelOffset.y } }
+            : {}),
+          ...(loc.labelHidden === true ? { labelHidden: true } : {}),
           ...(loc.description !== undefined ? { description: loc.description } : {}),
         };
       });

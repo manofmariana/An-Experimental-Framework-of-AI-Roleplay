@@ -40,6 +40,15 @@ export const MapPointSchema = z
   .strict();
 export type MapPoint = z.infer<typeof MapPointSchema>;
 
+/** 可选标签偏移（地图坐标单位；允许负值，将标签锚点从默认位置平移）。 */
+export const MapLabelOffsetSchema = z
+  .object({
+    x: z.number().finite(),
+    y: z.number().finite(),
+  })
+  .strict();
+export type MapLabelOffset = z.infer<typeof MapLabelOffsetSchema>;
+
 export const MapTagMountSchema = z
   .object({
     name: z.string().min(1),
@@ -97,6 +106,10 @@ export const MapRegionSchema = z
     speedFactor: z.number().positive().finite().optional(),
     /** 动态移速系数覆写规则（按序取首条命中） */
     speedFactorRules: z.array(MapSpeedFactorRuleSchema).optional(),
+    /** 标签显式偏移（可选；缺省由布局自动避让） */
+    labelOffset: MapLabelOffsetSchema.optional(),
+    /** 是否隐藏标签（可选；选中或悬停时仍会展示） */
+    labelHidden: z.boolean().optional(),
     description: z.string().optional(),
     /** 内容侧 TAG 挂载（缺省空数组 = 全员可见；用于探索迷雾/秘密区域隔离） */
     tags: z.array(MapTagMountSchema).optional(),
@@ -130,6 +143,10 @@ export const MapRoadSchema = z
     requiredAbilities: z.array(z.string().min(1)).optional(),
     /** 内容侧 TAG 挂载（用于密道等：群体至少一人满足即可通行） */
     tags: z.array(MapTagMountSchema).optional(),
+    /** 标签显式偏移（可选；缺省由布局自动避让） */
+    labelOffset: MapLabelOffsetSchema.optional(),
+    /** 是否隐藏标签（可选；选中或悬停时仍会展示） */
+    labelHidden: z.boolean().optional(),
     description: z.string().optional(),
   })
   .strict();
@@ -157,6 +174,10 @@ export const MapLocationSchema = z
     passableWhen: z.string().min(1).optional(),
     /** 通行所需能力列表（群体全员须持有全部能力） */
     requiredAbilities: z.array(z.string().min(1)).optional(),
+    /** 标签显式偏移（可选；缺省由布局自动避让） */
+    labelOffset: MapLabelOffsetSchema.optional(),
+    /** 是否隐藏标签（可选；选中或悬停时仍会展示） */
+    labelHidden: z.boolean().optional(),
     description: z.string().optional(),
     /** 内容侧 TAG 挂载（缺省空数组 = 全员可见；用于未知地点迷雾隔离） */
     tags: z.array(MapTagMountSchema).optional(),

@@ -800,4 +800,104 @@ describe("mapTravelRuntime：持久状态、寻路执行、插值、相遇、平
       assert.equal(preview.travelMinutes, 19);
     }
   });
+
+  it("8. 标签微调字段投影透传：区域/道路/地点 labelOffset 拷贝与 labelHidden 仅在 true 时保留", () => {
+    const labelMapsRaw = {
+      travel: { baseSpeed: 10, groupSpeedMode: "min" as const },
+      maps: [
+        {
+          id: "labels",
+          name: "标签投影图",
+          width: 800,
+          height: 600,
+          regions: [
+            {
+              id: "parent",
+              name: "大区",
+              polygon: [
+                { x: 0, y: 0 },
+                { x: 800, y: 0 },
+                { x: 800, y: 600 },
+                { x: 0, y: 600 },
+              ],
+              level: 1,
+              labelOffset: { x: -14, y: 8 },
+              labelHidden: true,
+            },
+            {
+              id: "child",
+              name: "小区",
+              parentId: "parent",
+              polygon: [
+                { x: 100, y: 100 },
+                { x: 300, y: 100 },
+                { x: 300, y: 300 },
+                { x: 100, y: 300 },
+              ],
+              level: 3,
+              labelOffset: { x: 4, y: -6 },
+              labelHidden: false,
+            },
+          ],
+          roads: [
+            {
+              id: "road1",
+              name: "主路",
+              points: [
+                { x: 0, y: 0 },
+                { x: 400, y: 0 },
+              ],
+              labelOffset: { x: 2.5, y: -3.5 },
+              labelHidden: true,
+            },
+            {
+              id: "road2",
+              name: "支路",
+              points: [
+                { x: 0, y: 50 },
+                { x: 300, y: 50 },
+              ],
+              labelHidden: false,
+            },
+          ],
+          locations: [
+            { id: "l1", name: "地点甲", x: 120, y: 120, labelOffset: { x: 10, y: 20 }, labelHidden: true },
+            { id: "l2", name: "地点乙", x: 200, y: 200, labelHidden: false },
+          ],
+        },
+      ],
+    };
+    const truth = makeTruth(labelMapsRaw, [
+      { cid: "C0", name: "旅人", locationName: "地点甲", mapId: "labels", x: 120, y: 120, isPlayer: true },
+    ]);
+    const parsedSys = parseSys(truth.sys.saveData());
+    const omniScope = { tags: new Set([SYSTEM_OMNISCIENT_TAG]), omniscienceWeight: MAX_OMNISCIENCE_WEIGHT };
+    const view = projectMapView(truth, parsedSys, omniScope, "test", { omniscient: true });
+    const map = view.maps[0]!;
+    const parent = map.regions.find((r) => r.id === "parent")!;
+    const child = map.regions.find((r) => r.id === "child")!;
+    const road1 = map.roads.find((r) => r.id === "road1")!;
+    const road2 = map.roads.find((r) => r.id === "road2")!;
+    const l1 = map.locations.find((l) => l.id === "l1")!;
+    const l2 = map.locations.find((l) => l.id === "l2")!;
+
+    assert.deepEqual(parent.labelOffset, { x: -14, y: 8 });
+    assert.equal(parent.labelHidden, true);
+    assert.deepEqual(child.labelOffset, { x: 4, y: -6 });
+    assert.equal(child.labelHidden, undefined, "false 不写入投影");
+    assert.deepEqual(road1.labelOffset, { x: 2.5, y: -3.5 });
+    assert.equal(road1.labelHidden, true);
+    assert.equal(road2.labelOffset, undefined);
+    assert.equal(road2.labelHidden, undefined);
+    assert.deepEqual(l1.labelOffset, { x: 10, y: 20 });
+    assert.equal(l1.labelHidden, true);
+    assert.equal(l2.labelOffset, undefined);
+    assert.equal(l2.labelHidden, undefined);
+
+    // 透传的是副本：修改投影不会污染原始注册表对象
+    const before = parent.labelOffset!.x;
+    parent.labelOffset!.x = 999;
+    const viewAgain = projectMapView(truth, parsedSys, omniScope, "test", { omniscient: true });
+    assert.equal(viewAgain.maps[0]!.regions.find((r) => r.id === "parent")!.labelOffset!.x, before);
+  });
 });
