@@ -276,6 +276,13 @@ export interface MapsModel {
   selectEntity(entity: SelectedEntity | null): void;
   selectRoad(roadId: string | null): void;
   getSelectedRoad(): MapRoadDraft | null;
+  subscribe(listener: () => void): () => void;
+  pushHistorySnapshot(label?: string): void;
+  undo(): boolean;
+  redo(): boolean;
+  canUndo(): boolean;
+  canRedo(): boolean;
+  clearHistory(): void;
   isDirty(): boolean;
   markSaved(): void;
   load(registry: Partial<MapsRegistryPayload> | null | undefined): void;
@@ -310,6 +317,10 @@ export interface MapsModel {
   addRegion(mapId: string, input?: Partial<MapRegionDraft>): MapRegionDraft | null;
   updateRegion(mapId: string, regionId: string, patch: Partial<MapRegionDraft>): boolean;
   deleteRegion(mapId: string, regionId: string): boolean;
+  moveRegionVertex(mapId: string, regionId: string, index: number, x: number, y: number): boolean;
+  insertRegionVertex(mapId: string, regionId: string, index: number, x: number, y: number): number;
+  deleteRegionVertex(mapId: string, regionId: string, index: number): boolean;
+  translateRegionPolygon(mapId: string, regionId: string, dx: number, dy: number): boolean;
   addRoad(init?: Partial<MapRoadDraft>): MapRoadDraft | null;
   addRoad(mapId: string, init?: Partial<MapRoadDraft>): MapRoadDraft | null;
   updateRoad(roadId: string, patch: Partial<MapRoadDraft>): boolean;
