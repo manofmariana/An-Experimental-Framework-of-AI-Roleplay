@@ -4697,6 +4697,11 @@ export function createMapsEditor({
   }
   // ---- 内容侧 TAG 编辑器 ----
   function buildTagEditor(tags, onChange) {
+    let currentTags = (Array.isArray(tags) ? tags : []).map((t) => ({
+      name: t?.name ?? "",
+      level: Number.isInteger(t?.level) && t.level >= 1 && t.level <= 19 ? t.level : 1,
+    }));
+    const cloneCurrentTags = () => currentTags.map((t) => ({ name: t.name, level: t.level }));
     const wrap = el("div", "maps-tag-editor");
     const head = el("div", "maps-section-head");
     head.appendChild(el("span", "maps-section-title", "可见性 TAG（留空 = 全员可见）"));
@@ -4706,20 +4711,20 @@ export function createMapsEditor({
       variant: "ghost",
       size: "sm",
       onClick: () => {
-        const next = [...tags, { name: "", level: 1 }];
-        onChange(next);
+        currentTags = [...cloneCurrentTags(), { name: "", level: 1 }];
+        onChange(cloneCurrentTags());
       },
     });
     head.appendChild(addBtn);
     wrap.appendChild(head);
 
-    if (tags.length === 0) {
+    if (currentTags.length === 0) {
       wrap.appendChild(el("div", "maps-muted-hint", "未挂载 TAG，默认对所有角色可见。"));
       return wrap;
     }
 
     const list = el("div", "maps-tag-list");
-    tags.forEach((tag, idx) => {
+    currentTags.forEach((tag, idx) => {
       const row = el("div", "maps-tag-row");
       const nameInput = createInput({
         el,
@@ -4729,8 +4734,8 @@ export function createMapsEditor({
       });
       nameInput.setAttribute("list", datalistId);
       nameInput.oninput = () => {
-        const next = tags.map((t, i) => (i === idx ? { ...t, name: nameInput.value } : t));
-        onChange(next, { silent: true });
+        currentTags = currentTags.map((t, i) => (i === idx ? { ...t, name: nameInput.value } : t));
+        onChange(cloneCurrentTags(), { silent: true });
       };
 
       const levelSelect = createSelect({
@@ -4741,8 +4746,8 @@ export function createMapsEditor({
       });
       levelSelect.classList.add("maps-tag-level");
       levelSelect.onchange = () => {
-        const next = tags.map((t, i) => (i === idx ? { ...t, level: Number(levelSelect.value) } : t));
-        onChange(next, { silent: true });
+        currentTags = currentTags.map((t, i) => (i === idx ? { ...t, level: Number(levelSelect.value) } : t));
+        onChange(cloneCurrentTags(), { silent: true });
       };
 
       const delBtn = createButton({
@@ -4751,8 +4756,8 @@ export function createMapsEditor({
         variant: "ghost",
         size: "sm",
         onClick: () => {
-          const next = tags.filter((_, i) => i !== idx);
-          onChange(next);
+          currentTags = currentTags.filter((_, i) => i !== idx);
+          onChange(cloneCurrentTags());
         },
       });
       row.append(nameInput, levelSelect, delBtn);
@@ -4776,28 +4781,33 @@ export function createMapsEditor({
   }
 
   function buildLevelRulesEditor(rules, onChange) {
-    const list = Array.isArray(rules) ? rules : [];
+    let currentList = (Array.isArray(rules) ? rules : []).map((r) => ({
+      when: r?.when ?? "",
+      level: Number.isFinite(r?.level) ? r.level : 1,
+    }));
+    const cloneCurrentList = () => currentList.map((r) => ({ when: r.when, level: r.level }));
     const wrap = el("div", "maps-rules-editor");
     const head = el("div", "maps-section-head");
     head.append(
-      el("span", "maps-section-title", `动态 level 规则（${list.length}）`),
+      el("span", "maps-section-title", `动态 level 规则（${currentList.length}）`),
       createButton({
         el,
         label: "+ 规则",
         variant: "ghost",
         size: "sm",
         onClick: () => {
-          onChange([...list, { when: "", level: 1 }]);
+          currentList = [...cloneCurrentList(), { when: "", level: 1 }];
+          onChange(cloneCurrentList());
         },
       }),
     );
     wrap.appendChild(head);
-    if (list.length === 0) {
+    if (currentList.length === 0) {
       wrap.appendChild(el("div", "maps-muted-hint", "无动态规则，始终使用基础 level。"));
       return wrap;
     }
     const rows = el("div", "maps-rule-list");
-    list.forEach((rule, idx) => {
+    currentList.forEach((rule, idx) => {
       const row = el("div", "maps-rule-row");
       const whenInp = createInput({
         el,
@@ -4806,8 +4816,8 @@ export function createMapsEditor({
         ariaLabel: `level 规则 ${idx + 1} 条件`,
       });
       whenInp.oninput = () => {
-        const next = list.map((r, i) => (i === idx ? { ...r, when: whenInp.value } : r));
-        onChange(next, { silent: true });
+        currentList = currentList.map((r, i) => (i === idx ? { ...r, when: whenInp.value } : r));
+        onChange(cloneCurrentList(), { silent: true });
       };
       const valInp = createInput({
         el,
@@ -4817,8 +4827,8 @@ export function createMapsEditor({
       });
       valInp.step = "any";
       valInp.oninput = () => {
-        const next = list.map((r, i) => (i === idx ? { ...r, level: Number(valInp.value) } : r));
-        onChange(next, { silent: true });
+        currentList = currentList.map((r, i) => (i === idx ? { ...r, level: Number(valInp.value) } : r));
+        onChange(cloneCurrentList(), { silent: true });
       };
       const rmBtn = createButton({
         el,
@@ -4826,7 +4836,8 @@ export function createMapsEditor({
         variant: "ghost",
         size: "sm",
         onClick: () => {
-          onChange(list.filter((_, i) => i !== idx));
+          currentList = currentList.filter((_, i) => i !== idx);
+          onChange(cloneCurrentList());
         },
       });
       row.append(whenInp, valInp, rmBtn);
@@ -4837,28 +4848,33 @@ export function createMapsEditor({
   }
 
   function buildSpeedFactorRulesEditor(rules, onChange) {
-    const list = Array.isArray(rules) ? rules : [];
+    let currentList = (Array.isArray(rules) ? rules : []).map((r) => ({
+      when: r?.when ?? "",
+      speedFactor: Number.isFinite(r?.speedFactor) ? r.speedFactor : 1,
+    }));
+    const cloneCurrentList = () => currentList.map((r) => ({ when: r.when, speedFactor: r.speedFactor }));
     const wrap = el("div", "maps-rules-editor");
     const head = el("div", "maps-section-head");
     head.append(
-      el("span", "maps-section-title", `动态移速规则（${list.length}）`),
+      el("span", "maps-section-title", `动态移速规则（${currentList.length}）`),
       createButton({
         el,
         label: "+ 规则",
         variant: "ghost",
         size: "sm",
         onClick: () => {
-          onChange([...list, { when: "", speedFactor: 1 }]);
+          currentList = [...cloneCurrentList(), { when: "", speedFactor: 1 }];
+          onChange(cloneCurrentList());
         },
       }),
     );
     wrap.appendChild(head);
-    if (list.length === 0) {
+    if (currentList.length === 0) {
       wrap.appendChild(el("div", "maps-muted-hint", "无动态规则，始终使用静态移速系数。"));
       return wrap;
     }
     const rows = el("div", "maps-rule-list");
-    list.forEach((rule, idx) => {
+    currentList.forEach((rule, idx) => {
       const row = el("div", "maps-rule-row");
       const whenInp = createInput({
         el,
@@ -4867,8 +4883,8 @@ export function createMapsEditor({
         ariaLabel: `移速规则 ${idx + 1} 条件`,
       });
       whenInp.oninput = () => {
-        const next = list.map((r, i) => (i === idx ? { ...r, when: whenInp.value } : r));
-        onChange(next, { silent: true });
+        currentList = currentList.map((r, i) => (i === idx ? { ...r, when: whenInp.value } : r));
+        onChange(cloneCurrentList(), { silent: true });
       };
       const valInp = createInput({
         el,
@@ -4879,8 +4895,8 @@ export function createMapsEditor({
       valInp.step = "any";
       valInp.min = "0.01";
       valInp.oninput = () => {
-        const next = list.map((r, i) => (i === idx ? { ...r, speedFactor: Number(valInp.value) } : r));
-        onChange(next, { silent: true });
+        currentList = currentList.map((r, i) => (i === idx ? { ...r, speedFactor: Number(valInp.value) } : r));
+        onChange(cloneCurrentList(), { silent: true });
       };
       const rmBtn = createButton({
         el,
@@ -4888,7 +4904,8 @@ export function createMapsEditor({
         variant: "ghost",
         size: "sm",
         onClick: () => {
-          onChange(list.filter((_, i) => i !== idx));
+          currentList = currentList.filter((_, i) => i !== idx);
+          onChange(cloneCurrentList());
         },
       });
       row.append(whenInp, valInp, rmBtn);
@@ -5689,7 +5706,8 @@ export function createMapsEditor({
           const xInp = createInput({ el, type: "number", value: String(pt.x), ariaLabel: `顶点 ${idx + 1} X` });
           xInp.step = "any";
           xInp.oninput = () => {
-            const next = region.polygon.map((p, i) => (i === idx ? { ...p, x: Number(xInp.value) } : p));
+            const liveRegion = model.getMap(map.id)?.regions?.find((r) => r.id === region.id) ?? region;
+            const next = liveRegion.polygon.map((p, i) => (i === idx ? { ...p, x: Number(xInp.value) } : p));
             model.updateRegion(map.id, region.id, { polygon: next });
             syncDirtyUi();
             renderCanvas();
@@ -5697,7 +5715,8 @@ export function createMapsEditor({
           const yInp = createInput({ el, type: "number", value: String(pt.y), ariaLabel: `顶点 ${idx + 1} Y` });
           yInp.step = "any";
           yInp.oninput = () => {
-            const next = region.polygon.map((p, i) => (i === idx ? { ...p, y: Number(yInp.value) } : p));
+            const liveRegion = model.getMap(map.id)?.regions?.find((r) => r.id === region.id) ?? region;
+            const next = liveRegion.polygon.map((p, i) => (i === idx ? { ...p, y: Number(yInp.value) } : p));
             model.updateRegion(map.id, region.id, { polygon: next });
             syncDirtyUi();
             renderCanvas();
@@ -5925,7 +5944,8 @@ export function createMapsEditor({
             if (road.pointRefs?.[idx]) {
               model.unbindRoadVertex(map.id, road.id, idx);
             }
-            const next = road.points.map((p, i) => (i === idx ? { ...p, x: Number(xInp.value) } : p));
+            const liveRoad = model.getMap(map.id)?.roads?.find((r) => r.id === road.id) ?? road;
+            const next = liveRoad.points.map((p, i) => (i === idx ? { ...p, x: Number(xInp.value) } : p));
             model.updateRoad(map.id, road.id, { points: next });
             syncDirtyUi();
             renderCanvas();
@@ -5937,7 +5957,8 @@ export function createMapsEditor({
             if (road.pointRefs?.[idx]) {
               model.unbindRoadVertex(map.id, road.id, idx);
             }
-            const next = road.points.map((p, i) => (i === idx ? { ...p, y: Number(yInp.value) } : p));
+            const liveRoad = model.getMap(map.id)?.roads?.find((r) => r.id === road.id) ?? road;
+            const next = liveRoad.points.map((p, i) => (i === idx ? { ...p, y: Number(yInp.value) } : p));
             model.updateRoad(map.id, road.id, { points: next });
             syncDirtyUi();
             renderCanvas();
@@ -6023,22 +6044,23 @@ export function createMapsEditor({
         );
         vertexSection.appendChild(segHead);
         if (hasSegFactors) {
+          const currentFactors = Array.from({ length: segCount }, (_, k) =>
+            Number.isFinite(road.segmentFactors[k]) ? road.segmentFactors[k] : 1,
+          );
           const segList = el("div", "maps-segfactor-list");
           for (let i = 0; i < segCount; i += 1) {
             const row = el("div", "maps-segfactor-row");
             const sfInp = createInput({
               el,
               type: "number",
-              value: String(Number.isFinite(road.segmentFactors[i]) ? road.segmentFactors[i] : 1),
+              value: String(currentFactors[i]),
               ariaLabel: `第 ${i + 1} 段移速系数`,
             });
             sfInp.step = "any";
             sfInp.min = "0.01";
             sfInp.oninput = () => {
-              const next = Array.from({ length: segCount }, (_, k) =>
-                k === i ? Number(sfInp.value) : (road.segmentFactors[k] ?? 1),
-              );
-              model.updateRoad(map.id, road.id, { segmentFactors: next });
+              currentFactors[i] = Number(sfInp.value);
+              model.updateRoad(map.id, road.id, { segmentFactors: [...currentFactors] });
               syncDirtyUi();
             };
             row.append(el("span", "maps-vertex-idx", `${i + 1}→${i + 2}`), sfInp);
@@ -6228,7 +6250,8 @@ export function createMapsEditor({
           const xInp = createInput({ el, type: "number", value: String(pt.x), ariaLabel: `不可通行线顶点 ${idx + 1} X` });
           xInp.step = "any";
           xInp.oninput = () => {
-            const next = barrier.points.map((p, i) => (i === idx ? { ...p, x: Number(xInp.value) } : p));
+            const liveBarrier = model.getMap(map.id)?.barriers?.find((b) => b.id === barrier.id) ?? barrier;
+            const next = liveBarrier.points.map((p, i) => (i === idx ? { ...p, x: Number(xInp.value) } : p));
             model.updateBarrier(map.id, barrier.id, { points: next });
             syncDirtyUi();
             renderCanvas();
@@ -6236,7 +6259,8 @@ export function createMapsEditor({
           const yInp = createInput({ el, type: "number", value: String(pt.y), ariaLabel: `不可通行线顶点 ${idx + 1} Y` });
           yInp.step = "any";
           yInp.oninput = () => {
-            const next = barrier.points.map((p, i) => (i === idx ? { ...p, y: Number(yInp.value) } : p));
+            const liveBarrier = model.getMap(map.id)?.barriers?.find((b) => b.id === barrier.id) ?? barrier;
+            const next = liveBarrier.points.map((p, i) => (i === idx ? { ...p, y: Number(yInp.value) } : p));
             model.updateBarrier(map.id, barrier.id, { points: next });
             syncDirtyUi();
             renderCanvas();

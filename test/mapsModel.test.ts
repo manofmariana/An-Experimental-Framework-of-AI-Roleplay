@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 import { parseMapsRegistry } from "../src/vars/maps.js";
 // @ts-expect-error 纯 ESM 前端模块（由 .d.ts 覆盖 maps-model，map-viewer 无单独 .d.ts）
 import { createMapViewerView, sortRegionsByDepth } from "../web/views/map-viewer.js";
+// @ts-expect-error 纯 ESM 前端模块（maps-editor 无单独 .d.ts）
+import { createMapsEditor } from "../web/views/maps-editor.js";
 import {
   DEFAULT_MAP_BINDINGS,
   DEFAULT_TRAVEL_CONFIG,
@@ -39,6 +41,7 @@ interface StubNode {
   selected: boolean;
   children: StubNode[];
   attrs: Record<string, string>;
+  style: Record<string, string>;
   listeners: Record<string, Array<(ev?: unknown) => void>>;
   classList: {
     add: (...names: string[]) => void;
@@ -55,6 +58,7 @@ interface StubNode {
   dispatch: (type: string, ev?: unknown) => void;
   onclick?: ((ev?: unknown) => void) | null;
   onchange?: ((ev?: unknown) => void) | null;
+  oninput?: ((ev?: unknown) => void) | null;
 }
 
 function makeStubNode(tagName: string, className?: string | null, text?: string): StubNode {
@@ -76,6 +80,7 @@ function makeStubNode(tagName: string, className?: string | null, text?: string)
     selected: false,
     children: [],
     attrs: {},
+    style: {},
     listeners: {},
     classList: {
       add: (...names) => {
@@ -2899,5 +2904,121 @@ describe("map-viewer 不可通行线渲染、cm 单位与 speedUnit 路线预览
     await view.previewTo({ targetLocationId: "gate" });
     assert.match(collectText(view.root), /路线预览：距离 250 · 速度 1\.5 m\/s · 预计耗时 3 分钟/);
     view.dispose();
+  });
+});
+
+describe("maps-editor 列表编辑器（TAG / 动态规则）防陈旧闭包覆盖", () => {
+  it("道路连续添加并编辑多个 TAG 时不会清空已有 TAG 的名称与等级", () => {
+    const editor = createMapsEditor({
+      el: makeStubNode,
+      api: async () => ({}),
+      confirm: () => true,
+    });
+    editor.load({
+      setId: "test",
+      maps: {
+        maps: [
+          {
+            id: "city",
+            name: "测试城",
+            width: 800,
+            height: 600,
+            routingMode: "road",
+            roads: [
+              {
+                id: "secret_road",
+                name: "密道",
+                points: [
+                  { x: 100, y: 100 },
+                  { x: 300, y: 100 },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    const findAll = (node: StubNode, pred: (n: StubNode) => boolean, out: StubNode[] = []): StubNode[] => {
+      if (pred(node)) out.push(node);
+      for (const child of node.children) findAll(child, pred, out);
+      return out;
+    };
+    const findButtonsByText = (node: StubNode, text: string): StubNode[] =>
+      findAll(node, (n) => n.tagName === "button" && collectText(n).trim() === text);
+
+    // 通过分类菜单选中道路并打开属性窗口
+    const dockTriggers = findAll(editor.root, (n) => n.className.split(/\s+/).includes("maps-dock__trigger"));
+    dockTriggers[1]!.onclick?.({});
+    const roadCatBtn = findAll(editor.root, (n) => n.className.split(/\s+/).includes("maps-dock__menu-item"))[2]!;
+    roadCatBtn.onclick?.({});
+    const roadItem = findAll(editor.root, (n) => n.className.split(/\s+/).includes("maps-quicklist__item"))[0]!;
+    roadItem.onclick?.({});
+
+    // 1. 添加第 1 个 TAG，输入名称并修改等级
+    findButtonsByText(editor.root, "+ TAG")[0]!.onclick?.({});
+    let tag1Name = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 名称")[0]!;
+    let tag1Level = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 等级")[0]!;
+    tag1Name.value = "暗巷情报";
+    tag1Name.oninput?.({});
+    tag1Level.value = "5";
+    tag1Level.onchange?.({});
+
+    // 2. 再点击 + TAG 添加第 2 个 TAG：第 1 个 TAG 必须保留原名与原等级
+    findButtonsByText(editor.root, "+ TAG")[0]!.onclick?.({});
+    tag1Name = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 名称")[0]!;
+    tag1Level = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 等级")[0]!;
+    const tag2Name = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 2 名称")[0]!;
+    const tag2Level = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 2 等级")[0]!;
+    assert.equal(tag1Name.value, "暗巷情报");
+    assert.equal(tag1Level.value, "5");
+    assert.equal(tag2Name.value, "");
+    assert.equal(tag2Level.value, "1");
+
+    // 3. 填写第 2 个 TAG 后再添加第 3 个 TAG，前两个均完整保留
+    tag2Name.value = "盗贼工会";
+    tag2Name.oninput?.({});
+    tag2Level.value = "3";
+    tag2Level.onchange?.({});
+    findButtonsByText(editor.root, "+ TAG")[0]!.onclick?.({});
+
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 名称")[0]!.value, "暗巷情报");
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 等级")[0]!.value, "5");
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 2 名称")[0]!.value, "盗贼工会");
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 2 等级")[0]!.value, "3");
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 3 名称")[0]!.value, "");
+
+    // 4. 动态 level 规则与动态移速规则连续添加时同样保留第一条的 when 与数值
+    findButtonsByText(editor.root, "+ 规则")[0]!.onclick?.({});
+    const lv1When = findAll(editor.root, (n) => n.attrs["aria-label"] === "level 规则 1 条件")[0]!;
+    const lv1Val = findAll(editor.root, (n) => n.attrs["aria-label"] === "level 规则 1 值")[0]!;
+    lv1When.value = "world.time.hour >= 22";
+    lv1When.oninput?.({});
+    lv1Val.value = "4";
+    lv1Val.oninput?.({});
+    findButtonsByText(editor.root, "+ 规则")[0]!.onclick?.({});
+    assert.equal(
+      findAll(editor.root, (n) => n.attrs["aria-label"] === "level 规则 1 条件")[0]!.value,
+      "world.time.hour >= 22",
+    );
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "level 规则 1 值")[0]!.value, "4");
+
+    findButtonsByText(editor.root, "+ 规则")[1]!.onclick?.({});
+    const r1When = findAll(editor.root, (n) => n.attrs["aria-label"] === "移速规则 1 条件")[0]!;
+    const r1Val = findAll(editor.root, (n) => n.attrs["aria-label"] === "移速规则 1 系数")[0]!;
+    r1When.value = "world.weather == 'rain'";
+    r1When.oninput?.({});
+    r1Val.value = "0.6";
+    r1Val.oninput?.({});
+
+    findButtonsByText(editor.root, "+ 规则")[1]!.onclick?.({});
+    assert.equal(
+      findAll(editor.root, (n) => n.attrs["aria-label"] === "移速规则 1 条件")[0]!.value,
+      "world.weather == 'rain'",
+    );
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "移速规则 1 系数")[0]!.value, "0.6");
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "移速规则 2 条件")[0]!.value, "");
+
+    editor.dispose();
   });
 });
