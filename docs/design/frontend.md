@@ -121,7 +121,7 @@
 
 - **状态栏 = 人类用户视角的变量渲染层**（不是提示词注入，不是真相）。
 - 服务端随 `snapshot`/`transition` 下发 `status = {playerCid, denied[]}`：
-  - **拟真模式**：以 `isPlayer` 角色的有效 TAG 集逐末端求值——`tags` 池（自身 `cid`/地点/频道经 `union sys` 项常驻）∪ 持频道者按 `channel_methods` 临时挂载的 A/V + `omniscience` 权重 + `cid`/`channel`/`location` 开放类别实例，与注入侧同一口径（复用 `actionReaderScope`）；失败末端的绝对路径（`world.time.h` / `characters.C0.skills[0].name`）进 `denied`。
+  - **拟真模式**：以 `isPlayer` 角色的有效 TAG 集逐末端求值——`tags` 池（自身 `cid`/地点/频道经 `union sys` 项常驻）∪ 启用地图时的读取期多级位置 TAG 展开 ∪ 持频道者按 `channel_methods` 临时挂载的 A/V + `omniscience` 权重 + `cid`/`channel`/`location` 开放类别实例（启用地图时 `location` 含全部角色展开后的多级位置名），与注入侧同一口径（复用 `actionReaderScope`）；失败末端的绝对路径（`world.time.h` / `characters.C0.skills[0].name`）进 `denied`。
   - **全知模式**：恒空（权重 6 + 强制全知已覆盖全部非空组，不需要第二套计算）。
   - `appearance=false` 且非玩家自身的角色子树逐末端加 `{fappear, 6}` 虚拟挂载；`world`/`characters` 两树求值前做 `vars-tags` 读取期合并（`cid` 类按属主分发）；**不套用升级/余额的进度门控**（那是 GM/正文可见性，玩家自己的点数必须可见）。
 - **`denied` 数据照发**：模糊是体验机制，不是安全边界；服务端现阶段不做硬遮蔽。`snapshot` 必带投影；`transition` 仅在投影变化时带 `changed.status`（未携带 = 沿用上次）。

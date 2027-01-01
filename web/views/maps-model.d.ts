@@ -20,7 +20,8 @@ export interface MapLabelOffset {
   y: number;
 }
 
-export type MapDistanceUnit = "m" | "km";
+export type MapDistanceUnit = "cm" | "m" | "km";
+export type MapSpeedUnit = "km/h" | "m/min" | "m/s" | "km/min";
 
 export interface MapScale {
   unitsPerPixel: number;
@@ -51,6 +52,7 @@ export interface MapPeacefulWakeConfig {
 export interface MapTravelConfigDraft {
   speedExpr: string;
   distanceUnit: MapDistanceUnit | null;
+  speedUnit: MapSpeedUnit | null;
   baseSpeed: number;
   groupSpeedMode: "min" | "avg" | "max";
   roadSnapMaxDistance: number | null;
@@ -60,6 +62,7 @@ export interface MapTravelConfigDraft {
 export interface MapTravelConfigPayload {
   speedExpr?: string;
   distanceUnit?: MapDistanceUnit;
+  speedUnit?: MapSpeedUnit;
   baseSpeed: number;
   groupSpeedMode: "min" | "avg" | "max";
   roadSnapMaxDistance?: number | null;
@@ -131,6 +134,19 @@ export interface MapLocationDraft {
   tags: MapTagMount[];
 }
 
+export interface MapBarrierDraft {
+  id: string;
+  name: string;
+  points: MapPoint[];
+  passable: boolean;
+  passableWhen: string;
+  requiredAbilities: string[];
+  labelOffset?: MapLabelOffset | null | undefined;
+  labelHidden: boolean;
+  description: string;
+  tags: MapTagMount[];
+}
+
 export interface MapDefinitionDraft {
   id: string;
   name: string;
@@ -144,6 +160,7 @@ export interface MapDefinitionDraft {
   encounterDistance: number | null;
   scale: MapScale | null;
   roads: MapRoadDraft[];
+  barriers: MapBarrierDraft[];
   junctions: MapJunctionDraft[];
   regions: MapRegionDraft[];
   locations: MapLocationDraft[];
@@ -181,6 +198,18 @@ export interface MapsRegistryPayload {
       speedFactor?: number;
       segmentFactors?: number[];
       speedFactorRules?: MapSpeedFactorRule[];
+      passable?: boolean;
+      passableWhen?: string;
+      requiredAbilities?: string[];
+      labelOffset?: MapLabelOffset;
+      labelHidden?: boolean;
+      description?: string;
+      tags?: MapTagMount[];
+    }>;
+    barriers?: Array<{
+      id: string;
+      name: string;
+      points: MapPoint[];
       passable?: boolean;
       passableWhen?: string;
       requiredAbilities?: string[];
@@ -228,7 +257,7 @@ export interface MapsRegistryPayload {
 }
 
 export interface SelectedEntity {
-  kind: "region" | "location" | "road" | "junction";
+  kind: "region" | "location" | "road" | "barrier" | "junction";
   id: string;
 }
 
@@ -271,7 +300,15 @@ export interface ScaleBarSpec {
 }
 
 export function formatMapDistanceValue(distance: number, unit: MapDistanceUnit | null | undefined): string;
-export function formatMapSpeedValue(speed: number, unit: MapDistanceUnit | null | undefined): string;
+export function formatMapSpeedValue(speed: number, unit: MapDistanceUnit | MapSpeedUnit | null | undefined): string;
+export const VALID_DISTANCE_UNITS: ReadonlySet<string>;
+export const DISTANCE_UNIT_METERS: Readonly<Record<MapDistanceUnit, number>>;
+export const VALID_SPEED_UNITS: ReadonlySet<string>;
+export function computeScaleFromTotalSpan(
+  spanPixels: number,
+  realSpan: number,
+  unit: MapDistanceUnit,
+): MapScale | null;
 export function calibrateScaleFromTwoPoints(
   p1: MapPoint,
   p2: MapPoint,
@@ -297,6 +334,8 @@ export interface MapsModel {
   selectEntity(entity: SelectedEntity | null): void;
   selectRoad(roadId: string | null): void;
   getSelectedRoad(): MapRoadDraft | null;
+  selectBarrier(barrierId: string | null): void;
+  getSelectedBarrier(): MapBarrierDraft | null;
   getSelectedJunction(): MapJunctionDraft | null;
   subscribe(listener: () => void): () => void;
   pushHistorySnapshot(label?: string): void;
@@ -352,6 +391,17 @@ export interface MapsModel {
   deleteRoadVertex(mapId: string, roadId: string, index: number): boolean;
   deleteRoad(roadId: string): boolean;
   deleteRoad(mapId: string, roadId: string): boolean;
+  getBarrier(mapId: string, barrierId: string): MapBarrierDraft | null;
+  getBarrier(barrierId: string): MapBarrierDraft | null;
+  addBarrier(init?: Partial<MapBarrierDraft>): MapBarrierDraft | null;
+  addBarrier(mapId: string, init?: Partial<MapBarrierDraft>): MapBarrierDraft | null;
+  updateBarrier(barrierId: string, patch: Partial<MapBarrierDraft>): boolean;
+  updateBarrier(mapId: string, barrierId: string, patch: Partial<MapBarrierDraft>): boolean;
+  moveBarrierVertex(mapId: string, barrierId: string, index: number, x: number, y: number): boolean;
+  insertBarrierVertex(mapId: string, barrierId: string, index: number, x: number, y: number): number;
+  deleteBarrierVertex(mapId: string, barrierId: string, index: number): boolean;
+  deleteBarrier(barrierId: string): boolean;
+  deleteBarrier(mapId: string, barrierId: string): boolean;
   addLocation(mapId: string, input?: Partial<MapLocationDraft>): MapLocationDraft | null;
   updateLocation(mapId: string, locId: string, patch: Partial<MapLocationDraft>): boolean;
   moveLocation(mapId: string, locId: string, x: number, y: number): boolean;

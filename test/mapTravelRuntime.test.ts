@@ -25,6 +25,7 @@ import type { DicePort } from "../src/ports.js";
 import { MAX_OMNISCIENCE_WEIGHT } from "../src/tags/evaluate.js";
 import { SYSTEM_OMNISCIENT_TAG } from "../src/tags/registry.js";
 import { ArchiveStore } from "../src/truth/archive.js";
+import { actionReaderScope } from "../src/truth/actionCatalog.js";
 import { CharactersStore } from "../src/truth/charactersStore.js";
 import { EventsStore } from "../src/truth/events.js";
 import { LoreStore } from "../src/truth/loreStore.js";
@@ -37,11 +38,14 @@ import {
   TEST_VARS_TEMPLATE_RAW,
   buildAdjudication,
   buildDecision,
+  buildLocationTagTruth,
   buildManifest,
   buildPromptsStore,
   buildSysFile,
   buildSysStructsRaw,
   buildWorldTree,
+  LOCATION_TAG_MAPS_RAW,
+  writeMapLocation,
 } from "./builders/index.js";
 import { SessionHarness } from "./harness/session.js";
 
@@ -173,6 +177,16 @@ const ROAD_MAPS_RAW = {
       width: 500,
       height: 500,
       routingMode: "road" as const,
+      barriers: [
+        {
+          id: "rift",
+          name: "断崖裂谷",
+          points: [
+            { x: 100, y: 0 },
+            { x: 100, y: 500 },
+          ],
+        },
+      ],
       roads: [
         {
           id: "main_road",
@@ -391,7 +405,7 @@ describe("mapTravelRuntime：持久状态、寻路执行、插值、相遇、平
     assert.equal(blockedTruth.characters.get("C1001").location.name, "前往南岗");
     assert.equal(blockedTruth.characters.get("C0").travel?.destination.locationName, "南岗");
 
-    // 2b. road 模式：密道 TAG（群体至少一人持有即可走捷径，无人持有绕走大道）
+    // 2b. road 模式：裂谷阻断离线直穿，密道 TAG（至少一人持有即可走捷径，无人持有绕走大道）
     const withTagTruth = makeTruth(ROAD_MAPS_RAW, [
       { cid: "C0", name: "向导", locationName: "谷口", mapId: "valley", x: 0, y: 0, isPlayer: true, tags: ["密道情报"] },
       { cid: "C1001", name: "同伴", locationName: "谷口", mapId: "valley", x: 0, y: 0 },
@@ -419,6 +433,7 @@ describe("mapTravelRuntime：持久状态、寻路执行、插值、相遇、平
     );
     assert.equal(slowRes.overriddenTimers.get("C0"), 60, "无密道情报时绕走 600 距离大道 = 60 分钟");
     assert.ok(noTagTruth.characters.get("C0").travel!.segments.every((s) => s.roadId !== "secret_path"));
+    assert.ok(noTagTruth.characters.get("C0").travel!.segments.some((s) => s.roadId === "main_road"));
 
     // 2c. 父子地图进入与退出（world <-> inn_submap）
     const subTruth = makeTruth(STRAIGHT_MAPS_RAW, [
@@ -899,5 +914,218 @@ describe("mapTravelRuntime：持久状态、寻路执行、插值、相遇、平
     parent.labelOffset!.x = 999;
     const viewAgain = projectMapView(truth, parsedSys, omniScope, "test", { omniscient: true });
     assert.equal(viewAgain.maps[0]!.regions.find((r) => r.id === "parent")!.labelOffset!.x, before);
+  });
+
+  it("9. 速度单位与不可通行线：投影 barriers/travelSpeedUnit、map_context 提示与 previewMapRoute 透传", () => {
+    const citadelMapsRaw = {
+      travel: {
+        baseSpeed: 6,
+        groupSpeedMode: "min" as const,
+        distanceUnit: "m" as const,
+        speedUnit: "km/h" as const,
+        roadSnapMaxDistance: 50,
+      },
+      maps: [
+        {
+          id: "citadel",
+          name: "王都",
+          width: 1000,
+          height: 600,
+          routingMode: "road" as const,
+          scale: { unitsPerPixel: 2.5, unit: "m" as const },
+          barriers: [
+            {
+              id: "inner_wall",
+              name: "内城墙",
+              points: [
+                { x: 400, y: 0 },
+                { x: 400, y: 600 },
+              ],
+            },
+            {
+              id: "river",
+              name: "安杜里亚河",
+              points: [
+                { x: 0, y: 500 },
+                { x: 1000, y: 500 },
+              ],
+              passable: true,
+            },
+            {
+              id: "secret_gate",
+              name: "密门",
+              points: [
+                { x: 700, y: 0 },
+                { x: 700, y: 100 },
+              ],
+              tags: [{ name: "密道情报", level: 5 }],
+            },
+            {
+              id: "climb_wall",
+              name: "峭壁",
+              points: [
+                { x: 800, y: 0 },
+                { x: 800, y: 100 },
+              ],
+              requiredAbilities: ["climb"],
+            },
+          ],
+          roads: [
+            {
+              id: "bridge",
+              name: "城门大道",
+              points: [
+                { x: 300, y: 300 },
+                { x: 500, y: 300 },
+              ],
+              speedFactor: 1,
+            },
+          ],
+          regions: [],
+          locations: [
+            { id: "west", name: "西市", x: 0, y: 300 },
+            { id: "east", name: "东市", x: 1000, y: 300 },
+          ],
+        },
+      ],
+    };
+    const truth = makeTruth(citadelMapsRaw, [
+      {
+        cid: "C0",
+        name: "旅人",
+        locationName: "西市",
+        mapId: "citadel",
+        x: 0,
+        y: 300,
+        isPlayer: true,
+        abilities: ["climb"],
+      },
+    ]);
+    const parsedSys = parseSys(truth.sys.saveData());
+    const playerScope = { tags: new Set(["aud", "vis", "C0", "西市"]), omniscienceWeight: 0 };
+    const omniScope = { tags: new Set([SYSTEM_OMNISCIENT_TAG]), omniscienceWeight: MAX_OMNISCIENCE_WEIGHT };
+
+    // 拟真投影：旅行者自身能力为 climb，可直穿峭壁；带 TAG 的密门对玩家不可见
+    const realView = projectMapView(truth, parsedSys, playerScope, "test", { selfCid: "C0", omniscient: false });
+    const realMap = realView.maps[0]!;
+    assert.equal(realMap.travelSpeedUnit, "km/h");
+    assert.equal(realMap.travelDistanceUnit, "m");
+    assert.deepEqual(realMap.barriers.map((b) => b.id), ["inner_wall", "river", "climb_wall"]);
+    const realById = new Map(realMap.barriers.map((b) => [b.id, b]));
+    assert.equal(realById.get("inner_wall")!.passable, false);
+    assert.deepEqual(realById.get("inner_wall")!.points, [
+      { x: 400, y: 0 },
+      { x: 400, y: 600 },
+    ]);
+    assert.deepEqual(realById.get("inner_wall")!.requiredAbilities, []);
+    assert.equal(realById.get("river")!.passable, true);
+    assert.equal(realById.get("climb_wall")!.passable, true);
+    assert.deepEqual(realById.get("climb_wall")!.requiredAbilities, ["climb"]);
+
+    // 全知投影：展示全部不可通行线；无具体旅行者上下文时能力门槛视为未满足
+    const omniView = projectMapView(truth, parsedSys, omniScope, "test", { omniscient: true });
+    const omniMap = omniView.maps[0]!;
+    assert.equal(omniMap.travelSpeedUnit, "km/h");
+    assert.deepEqual(omniMap.barriers.map((b) => b.id), ["inner_wall", "river", "secret_gate", "climb_wall"]);
+    const omniById = new Map(omniMap.barriers.map((b) => [b.id, b]));
+    assert.equal(omniById.get("inner_wall")!.passable, false);
+    assert.equal(omniById.get("river")!.passable, true);
+    assert.equal(omniById.get("secret_gate")!.passable, false);
+    assert.equal(omniById.get("climb_wall")!.passable, false);
+
+    // GM 提示词列出当前未放行的不可通行线：静态阻断、密门与能力门槛均在列，已放行的河不在列
+    const gmCtx = renderMapContextEntries(truth, parsedSys, { kind: "gm" }, omniScope)
+      .map((entry) => entry.content)
+      .join("\n");
+    assert.match(gmCtx, /不可通行线（仅沿道路可跨）：内城墙、密门、峭壁/);
+    assert.doesNotMatch(gmCtx, /不可通行线（仅沿道路可跨）：[^\n]*护城河|安杜里亚河/);
+
+    // 角色读者：只列自己不可跨越的可见线；持 climb 不列峭壁，且不泄露隐藏密门
+    const charCtx = renderMapContextEntries(truth, parsedSys, { kind: "character", cid: "C0" }, playerScope)
+      .map((entry) => entry.content)
+      .join("\n");
+    assert.match(charCtx, /不可通行线（仅沿道路可跨）：内城墙/);
+    assert.doesNotMatch(charCtx, /密门/);
+    assert.doesNotMatch(charCtx, /峭壁/);
+
+    // previewMapRoute：由西市到东市需经城门大道跨内城墙，按 km/h 速度单位计算
+    const previewWorldId = "citadel-preview-world";
+    h.setupWorld(
+      previewWorldId,
+      [
+        {
+          id: "C0",
+          name: "旅人",
+          location: "西市",
+          timer: 0,
+          isPlayer: true,
+          vars: { attachtags: ["aud", "vis"], location: { map_id: "citadel", x: 0, y: 300 } },
+        },
+      ],
+      { varsTemplate: MAP_TEMPLATE_RAW, abilities: ABILITIES_RAW },
+    );
+    fs.writeFileSync(path.join(h.assetsDir, previewWorldId, "maps.json"), JSON.stringify(citadelMapsRaw, null, 2) + "\n");
+    const ps = h.makeSession(`run-citadel-preview-${process.pid}`, previewWorldId);
+    ps.setPauseOptions(PAUSE_EVERY_STEP);
+
+    const preview = ps.previewMapRoute({ mapId: "citadel", targetLocationId: "east", mode: "realistic" });
+    assert.equal(preview.ok, true);
+    if (preview.ok) {
+      assert.equal(preview.speedUnit, "km/h");
+      assert.equal(preview.distanceUnit, "m");
+      assert.equal(preview.totalDistance, 2500);
+      assert.equal(preview.rawPixelDistance, 1000);
+      assert.equal(preview.speed, 6);
+      assert.equal(preview.travelMinutes, 25);
+      assert.deepEqual(preview.usedRoadIds, ["bridge"]);
+      assert.ok(preview.segments.some((seg) => seg.roadId === "bridge"));
+      assert.ok(preview.segments.some((seg) => seg.roadId === null));
+    }
+  });
+});
+
+describe("mapProjection：多级位置 TAG 经 actionReaderScope 参与区域可见性", () => {
+  it("角色持王立高等学校时校园区域可见；离开校园回市政区后校园区域被过滤、市政区区域可见", () => {
+    const taggedMaps = {
+      ...structuredClone(LOCATION_TAG_MAPS_RAW),
+      maps: LOCATION_TAG_MAPS_RAW.maps.map((map) => ({
+        ...map,
+        regions: map.regions.map((region) => ({
+          ...region,
+          ...(region.id === "reg_campus"
+            ? { tags: [{ name: "王立高等学校", level: 2 }] }
+            : region.id === "reg_municipal"
+              ? { tags: [{ name: "市政区", level: 2 }] }
+              : {}),
+        })),
+      })),
+    };
+    const truth = buildLocationTagTruth({ mapsRegistry: taggedMaps });
+    const viewAt = () => {
+      const parsed = parseSys(truth.sys.saveData());
+      const scope = actionReaderScope(truth, "C0", parsed.mapsRegistry);
+      return projectMapView(truth, parsed, scope, "location-tag-world");
+    };
+
+    // 大图书馆：处于王立高等学校内
+    let view = viewAt();
+    let academy = view.maps.find((map) => map.id === "royal_academy")!;
+    let parent = view.maps.find((map) => map.id === "anduria_city")!;
+    assert.ok(academy.regions.some((region) => region.id === "reg_campus"), "校园区域可见");
+    assert.equal(parent.regions.some((region) => region.id === "reg_municipal"), false, "市政区区域不可见");
+
+    // 奥术高地：仍持王立高等学校，校园区域保持可见
+    writeMapLocation(truth, "C0", { mapId: "royal_academy", x: 450, y: 150, name: "奥术学院楼" });
+    view = viewAt();
+    academy = view.maps.find((map) => map.id === "royal_academy")!;
+    assert.ok(academy.regions.some((region) => region.id === "reg_campus"));
+
+    // 回到父图市政区：离校后校园区域不可见；持市政区后市政区区域可见
+    writeMapLocation(truth, "C0", { mapId: "anduria_city", x: 600, y: 250, name: "市政厅" });
+    view = viewAt();
+    academy = view.maps.find((map) => map.id === "royal_academy")!;
+    parent = view.maps.find((map) => map.id === "anduria_city")!;
+    assert.equal(academy.regions.some((region) => region.id === "reg_campus"), false, "离校后校园区域被过滤");
+    assert.ok(parent.regions.some((region) => region.id === "reg_municipal"), "市政区区域可见");
   });
 });

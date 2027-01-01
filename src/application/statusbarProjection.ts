@@ -55,7 +55,7 @@ export function buildStatusProjection(truth: TruthStores, parsed: ParsedSys): St
   const playerCid = cids.find((cid) => states[cid]?.isPlayer === true) ?? null;
   if (playerCid === null) return { playerCid: null, denied: [] };
 
-  const scope = actionReaderScope(truth, playerCid);
+  const scope = actionReaderScope(truth, playerCid, parsed.mapsRegistry);
   // 开放类别集合 = 固定常量（与投影层 vars() 同口径）
   const categories = new Set<string>(TAG_CATEGORIES);
   const denied: string[] = [];

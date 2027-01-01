@@ -144,7 +144,7 @@ import {
   interruptCharacterTravel,
   validateGmTravels,
 } from "./mapTravelEffects.js";
-import { resolveCharacterMapPosition } from "../vars/maps.js";
+import { resolveCharacterMapPosition, type MapDistanceUnit, type MapSpeedUnit } from "../vars/maps.js";
 import {
   planMapTravel,
   resolveEffectivePointAttributes,
@@ -203,7 +203,8 @@ export type MapRoutePreviewResult =
       ok: true;
       mapId: string;
       totalDistance: number;
-      distanceUnit: "m" | "km" | null;
+      distanceUnit: MapDistanceUnit | null;
+      speedUnit: MapSpeedUnit | null;
       rawPixelDistance: number;
       speed: number;
       travelMinutes: number;
@@ -218,7 +219,7 @@ export type MapRoutePreviewResult =
       ok: false;
       reason: string;
       blockedBy?: {
-        kind: "region" | "road" | "location" | "snap";
+        kind: "region" | "road" | "location" | "barrier" | "snap";
         id?: string;
         name?: string;
       };
@@ -2571,7 +2572,7 @@ export class GameSession {
       (states["C0"] !== undefined ? "C0" : null);
     const scope =
       playerCid !== null
-        ? actionReaderScope(truth, playerCid)
+        ? actionReaderScope(truth, playerCid, parsedSys.mapsRegistry)
         : { tags: new Set<string>(), omniscienceWeight: 0 };
     return projectMapView(truth, parsedSys, scope, this.worldSetId, {
       selfCid: playerCid,
@@ -2690,6 +2691,7 @@ export class GameSession {
       mapId: map.id,
       totalDistance: plan.totalDistance,
       distanceUnit: plan.distanceUnit,
+      speedUnit: plan.speedUnit,
       rawPixelDistance: plan.rawPixelDistance,
       speed: plan.speed,
       travelMinutes: plan.travelMinutes,

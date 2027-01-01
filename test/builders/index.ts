@@ -18,7 +18,7 @@ import { EMPTY_MAPS_REGISTRY } from "../../src/vars/maps.js";
 import type { TruthStores } from "../../src/truth/stores.js";
 import { SysStore, parseSys, type SysFile } from "../../src/truth/sysStore.js";
 import { WorldStore } from "../../src/truth/worldStore.js";
-import { bindCascade, varWriteDepsOf } from "../../src/truth/varWrite.js";
+import { bindCascade, varWriteDepsOf, writeVars } from "../../src/truth/varWrite.js";
 import type { Event, LoreEntry } from "../../src/types.js";
 import { defaultWorldSystemInstance } from "../../src/vars/systemWorld.js";
 import { evalTagsPool } from "../../src/vars/derived.js";
@@ -687,4 +687,258 @@ export function buildSaveSet(
     prompts: buildPromptsFile(),
     ...rest,
   };
+}
+
+// ---------------------------------------------------------------------------
+// 多级位置 TAG 夹具：父图（安都瑞尔城）+ 子图（王立高等学校与学府镇）
+// ---------------------------------------------------------------------------
+
+/** 坐标地图夹具：安都瑞尔城（含市政区/王宫区/西北郊区）与子图王立高等学校与学府镇（含学府核心区/奥术高地）。 */
+export const LOCATION_TAG_MAPS_RAW = {
+  travel: { baseSpeed: 10, groupSpeedMode: "min" as const },
+  maps: [
+    {
+      id: "anduria_city",
+      name: "安都瑞尔城",
+      width: 1000,
+      height: 1000,
+      regions: [
+        {
+          id: "reg_anduria",
+          name: "安都瑞尔",
+          polygon: [
+            { x: 0, y: 0 },
+            { x: 1000, y: 0 },
+            { x: 1000, y: 1000 },
+            { x: 0, y: 1000 },
+          ],
+          level: 1,
+        },
+        {
+          id: "reg_inner_city",
+          name: "安都瑞尔内城",
+          parentId: "reg_anduria",
+          polygon: [
+            { x: 300, y: 0 },
+            { x: 1000, y: 0 },
+            { x: 1000, y: 1000 },
+            { x: 300, y: 1000 },
+          ],
+          level: 2,
+        },
+        {
+          id: "reg_municipal",
+          name: "市政区",
+          parentId: "reg_inner_city",
+          polygon: [
+            { x: 500, y: 0 },
+            { x: 700, y: 0 },
+            { x: 700, y: 500 },
+            { x: 500, y: 500 },
+          ],
+          level: 3,
+        },
+        {
+          id: "reg_palace",
+          name: "王宫区（晴翠宫）",
+          parentId: "reg_inner_city",
+          polygon: [
+            { x: 700, y: 0 },
+            { x: 900, y: 0 },
+            { x: 900, y: 500 },
+            { x: 700, y: 500 },
+          ],
+          level: 3,
+        },
+        {
+          id: "reg_nw_suburbs",
+          name: "西北郊区与学府大道",
+          polygon: [
+            { x: 0, y: 0 },
+            { x: 300, y: 0 },
+            { x: 300, y: 1000 },
+            { x: 0, y: 1000 },
+          ],
+          level: 2,
+        },
+      ],
+      locations: [
+        { id: "loc_royal_academy", name: "通往王立高等学校", x: 150, y: 500 },
+        { id: "loc_city_hall", name: "市政厅", x: 600, y: 250 },
+        { id: "loc_green_palace", name: "晴翠宫", x: 800, y: 250 },
+      ],
+    },
+    {
+      id: "royal_academy",
+      name: "王立高等学校与学府镇",
+      width: 1000,
+      height: 600,
+      parentMapId: "anduria_city",
+      parentLocationId: "loc_royal_academy",
+      regions: [
+        {
+          id: "reg_campus",
+          name: "王立高等学校",
+          polygon: [
+            { x: 0, y: 0 },
+            { x: 600, y: 0 },
+            { x: 600, y: 600 },
+            { x: 0, y: 600 },
+          ],
+          level: 2,
+        },
+        {
+          id: "reg_acad_core",
+          name: "学府核心区",
+          parentId: "reg_campus",
+          polygon: [
+            { x: 0, y: 0 },
+            { x: 300, y: 0 },
+            { x: 300, y: 300 },
+            { x: 0, y: 300 },
+          ],
+          level: 3,
+        },
+        {
+          id: "reg_arc_ridge",
+          name: "奥术高地",
+          parentId: "reg_campus",
+          polygon: [
+            { x: 300, y: 0 },
+            { x: 600, y: 0 },
+            { x: 600, y: 300 },
+            { x: 300, y: 300 },
+          ],
+          level: 3,
+        },
+        {
+          id: "reg_exit",
+          name: "东北外街与东桥通道",
+          polygon: [
+            { x: 600, y: 0 },
+            { x: 1000, y: 0 },
+            { x: 1000, y: 600 },
+            { x: 600, y: 600 },
+          ],
+          level: 2,
+        },
+      ],
+      locations: [
+        { id: "loc_library", name: "大图书馆", x: 100, y: 100 },
+        { id: "loc_arcane", name: "奥术学院楼", x: 450, y: 150 },
+        { id: "loc_exit", name: "通往安都瑞尔内城", x: 800, y: 300 },
+      ],
+    },
+  ],
+};
+
+/** 带地图坐标字段的测试变量模板（character.location.{map_id,x,y,region,level}；has_tag 同基线）。 */
+export const LOCATION_TAG_TEMPLATE_RAW = {
+  ...TEST_VARS_TEMPLATE_RAW,
+  world: {
+    children: {
+      ...TEST_VARS_TEMPLATE_RAW.world.children,
+      actions: { array: { type: "action" } },
+    },
+  },
+  character: {
+    children: {
+      ...TEST_VARS_TEMPLATE_RAW.character.children,
+      location: {
+        children: {
+          map_id: "string",
+          x: "number",
+          y: "number",
+          region: "string",
+          level: "number",
+        },
+      },
+    },
+  },
+};
+
+/** 地图位置角色夹具：location 带 map_id/x/y 作者扩展字段。 */
+export function buildLocationCharacterState(overrides: {
+  cid: string;
+  locationName: string;
+  mapId?: string;
+  x?: number;
+  y?: number;
+  name?: string;
+  isPlayer?: boolean;
+  appearance?: boolean;
+  omniscience?: number;
+  timer?: number | null;
+  group?: number;
+  vars?: Record<string, unknown>;
+}): CharacterState {
+  const location: Record<string, unknown> = { name: overrides.locationName, level: 1 };
+  if (overrides.mapId !== undefined) location["map_id"] = overrides.mapId;
+  if (overrides.x !== undefined) location["x"] = overrides.x;
+  if (overrides.y !== undefined) location["y"] = overrides.y;
+  return buildCharacterState({
+    cid: overrides.cid,
+    name: overrides.name ?? overrides.cid,
+    isPlayer: overrides.isPlayer ?? false,
+    appearance: overrides.appearance ?? true,
+    omniscience: overrides.omniscience ?? 0,
+    timer: overrides.timer === undefined ? 0 : overrides.timer,
+    group: overrides.group ?? 0,
+    location: location as unknown as CharacterState["location"],
+    ...(overrides.vars !== undefined ? { vars: overrides.vars } : {}),
+  });
+}
+
+/** 启用地图的整组内存真相（七 Store；缺省 C0 在子图王立高等学校大图书馆）。 */
+export function buildLocationTagTruth(options?: {
+  characters?: Record<string, CharacterState>;
+  world?: Record<string, unknown>;
+  lores?: LoreEntry[] | Record<string, LoreEntry[]>;
+  triggers?: unknown[];
+  mapsRegistry?: unknown;
+  clock?: number;
+}): TruthStores {
+  const clock = options?.clock ?? 0;
+  const characters = options?.characters ?? {
+    C0: buildLocationCharacterState({
+      cid: "C0",
+      name: "主角",
+      isPlayer: true,
+      locationName: "大图书馆",
+      mapId: "royal_academy",
+      x: 100,
+      y: 100,
+    }),
+  };
+  return buildTruthStores({
+    characters,
+    world: options?.world ?? buildWorldTree(clock),
+    ...(options?.lores !== undefined ? { lores: options.lores } : {}),
+    sysStructs: {
+      varsTemplate: LOCATION_TAG_TEMPLATE_RAW,
+      mapsRegistry: options?.mapsRegistry ?? LOCATION_TAG_MAPS_RAW,
+      triggers: options?.triggers ?? [],
+    },
+  });
+}
+
+/** 直接写角色地图位置（location.name / map_id / x / y），走标准写入口并触发级联。 */
+export function writeMapLocation(
+  truth: TruthStores,
+  cid: string,
+  location: { mapId: string; x: number; y: number; name: string },
+): void {
+  const parsed = parseSys(truth.sys.saveData());
+  const deps = varWriteDepsOf(parsed, new Set(truth.characters.cids()));
+  writeVars(
+    { world: truth.world, characters: truth.characters },
+    [
+      { path: `characters.${cid}.location.name`, op: "=", value: location.name },
+      { path: `characters.${cid}.location.map_id`, op: "=", value: location.mapId },
+      { path: `characters.${cid}.location.x`, op: "=", value: location.x },
+      { path: `characters.${cid}.location.y`, op: "=", value: location.y },
+    ],
+    "program",
+    deps,
+  );
 }

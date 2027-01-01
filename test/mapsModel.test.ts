@@ -3,12 +3,18 @@ import { describe, it } from "node:test";
 import { parseMapsRegistry } from "../src/vars/maps.js";
 // @ts-expect-error 纯 ESM 前端模块（由 .d.ts 覆盖 maps-model，map-viewer 无单独 .d.ts）
 import { createMapViewerView, sortRegionsByDepth } from "../web/views/map-viewer.js";
+// @ts-expect-error 纯 ESM 前端模块（maps-editor 无单独 .d.ts）
+import { createMapsEditor } from "../web/views/maps-editor.js";
 import {
   DEFAULT_MAP_BINDINGS,
   DEFAULT_TRAVEL_CONFIG,
+  DISTANCE_UNIT_METERS,
+  VALID_DISTANCE_UNITS,
+  VALID_SPEED_UNITS,
   calibrateScaleFromTwoPoints,
   computeScaleBarSpec,
   computeClientRegionLevelPreview,
+  computeScaleFromTotalSpan,
   createMapsModel,
   formatMapDistanceValue,
   formatMapSpeedValue,
@@ -35,6 +41,7 @@ interface StubNode {
   selected: boolean;
   children: StubNode[];
   attrs: Record<string, string>;
+  style: Record<string, string>;
   listeners: Record<string, Array<(ev?: unknown) => void>>;
   classList: {
     add: (...names: string[]) => void;
@@ -51,6 +58,7 @@ interface StubNode {
   dispatch: (type: string, ev?: unknown) => void;
   onclick?: ((ev?: unknown) => void) | null;
   onchange?: ((ev?: unknown) => void) | null;
+  oninput?: ((ev?: unknown) => void) | null;
 }
 
 function makeStubNode(tagName: string, className?: string | null, text?: string): StubNode {
@@ -72,6 +80,7 @@ function makeStubNode(tagName: string, className?: string | null, text?: string)
     selected: false,
     children: [],
     attrs: {},
+    style: {},
     listeners: {},
     classList: {
       add: (...names) => {
@@ -888,7 +897,7 @@ describe("maps-model 撤销重做历史栈", () => {
     assert.equal(model.getTravelConfig().baseSpeed, 3);
     assert.equal(model.undo(), true);
     assert.equal(model.getBindings().xPath, DEFAULT_MAP_BINDINGS.xPath);
-    assert.equal(model.getTravelConfig().baseSpeed, 1);
+    assert.equal(model.getTravelConfig().baseSpeed, 60);
     assert.equal(model.isDirty(), false);
     assert.equal(model.redo(), true);
     assert.equal(model.getBindings().xPath, "location.new_x");
@@ -1108,15 +1117,18 @@ describe("比例尺与距离单位纯逻辑辅助", () => {
     assert.equal(calibrateScaleFromTwoPoints({ x: 0, y: 0 }, { x: 10, y: 0 }, -5, "m"), null);
     assert.equal(calibrateScaleFromTwoPoints({ x: 0, y: 0 }, { x: 10, y: 0 }, Number.NaN, "m"), null);
     assert.equal(calibrateScaleFromTwoPoints({ x: 0, y: 0 }, { x: 10, y: 0 }, Number.POSITIVE_INFINITY, "m"), null);
-    assert.equal(calibrateScaleFromTwoPoints({ x: 0, y: 0 }, { x: 10, y: 0 }, 100, "cm" as "m"), null);
+    assert.equal(calibrateScaleFromTwoPoints({ x: 0, y: 0 }, { x: 10, y: 0 }, 100, "yards" as "m"), null);
     assert.equal(calibrateScaleFromTwoPoints({ x: Number.NaN, y: 0 }, { x: 10, y: 0 }, 100, "m"), null);
+
+    const cmScale = calibrateScaleFromTwoPoints({ x: 0, y: 0 }, { x: 0, y: 50 }, 100, "cm");
+    assert.deepEqual(cmScale, { unitsPerPixel: 2, unit: "cm" });
   });
 
   it("computeScaleBarSpec 在目标屏幕像素范围内挑选 1/2/5 × 10^n 整刻度", () => {
     assert.equal(computeScaleBarSpec(null), null);
     assert.equal(computeScaleBarSpec({ unitsPerPixel: 0, unit: "m" }), null);
     assert.equal(computeScaleBarSpec({ unitsPerPixel: -1, unit: "m" }), null);
-    assert.equal(computeScaleBarSpec({ unitsPerPixel: 1, unit: "cm" as "m" }), null);
+    assert.equal(computeScaleBarSpec({ unitsPerPixel: 1, unit: "yards" as "m" }), null);
 
     const city = computeScaleBarSpec({ unitsPerPixel: 2.5, unit: "m" });
     assert.ok(city !== null);
@@ -1216,10 +1228,13 @@ describe("maps-model 比例尺与 distanceUnit 往返序列化", () => {
     const badZero = model.validate();
     assert.equal(badZero.ok, false);
     assert.ok(badZero.errors.some((e) => e.includes("unitsPerPixel")), badZero.errors.join("; "));
-    model.updateMap(city.id, { scale: { unitsPerPixel: 1, unit: "cm" as "m" } });
+    model.updateMap(city.id, { scale: { unitsPerPixel: 1, unit: "yards" as "m" } });
     const badUnit = model.validate();
     assert.equal(badUnit.ok, false);
     assert.ok(badUnit.errors.some((e) => e.includes("unit")), badUnit.errors.join("; "));
+    // cm 现在是合法比例尺单位
+    model.updateMap(city.id, { scale: { unitsPerPixel: 0.5, unit: "cm" } });
+    assert.equal(model.validate().ok, true, model.validate().errors.join("; "));
     model.updateMap(city.id, { scale: { unitsPerPixel: 1, unit: "m" } });
     model.updateTravelConfig({ distanceUnit: "yards" as "m" });
     const badTravelUnit = model.validate();
@@ -1461,8 +1476,8 @@ describe("map-viewer 极简 DOM 桩测试", () => {
 
     await view.load("realistic");
 
-    // 道路寻路徽章、单向箭头与禁行道路样式
-    assert.match(collectText(view.root), /道路寻路/);
+    // 混合寻路徽章、单向箭头与禁行道路样式
+    assert.match(collectText(view.root), /混合寻路/);
     const roadNodes = collectNodes(view.root, (n) => n.classList.contains("map-viewer__road"));
     assert.equal(roadNodes.length, 2);
     const oneWay = roadNodes.find((n) => n.getAttribute("data-road-id") === "r_oneway")!;
@@ -1733,7 +1748,7 @@ describe("map-viewer 极简 DOM 桩测试", () => {
     assert.equal(popover.hidden, false);
     assert.equal(
       collectNodes(popover, (n) => n.getAttribute("data-layer") !== undefined).length,
-      7,
+      9,
     );
     let roadNameChk = collectNodes(popover, (n) => n.getAttribute("data-layer") === "roadLabels")[0]!;
     roadNameChk.checked = true;
@@ -2201,5 +2216,809 @@ describe("maps-model 连接点、显式绑定与自动吸附", () => {
     assert.equal(redone.roads.find((road) => road.id === "C")?.points.length, 3);
     assert.equal(redone.junctions?.length, 3);
     assert.equal(model.isDirty(), true);
+  });
+});
+
+describe("maps-model 现实比例尺扩展（cm / m / km）与全图宽度标定", () => {
+  it("单位常量、computeScaleFromTotalSpan 与 cm / m / km 距离格式化", () => {
+    assert.deepEqual([...VALID_DISTANCE_UNITS].sort(), ["cm", "km", "m"]);
+    assert.equal(DISTANCE_UNIT_METERS.cm, 0.01);
+    assert.equal(DISTANCE_UNIT_METERS.m, 1);
+    assert.equal(DISTANCE_UNIT_METERS.km, 1000);
+    for (const unit of ["km/h", "m/s", "m/min", "km/min"]) {
+      assert.equal(VALID_SPEED_UNITS.has(unit), true, unit);
+    }
+    assert.equal(VALID_SPEED_UNITS.has("mph"), false);
+
+    assert.deepEqual(computeScaleFromTotalSpan(1000, 3000, "m"), { unitsPerPixel: 3, unit: "m" });
+    assert.deepEqual(computeScaleFromTotalSpan(1000, 3, "km"), { unitsPerPixel: 0.003, unit: "km" });
+    const cmScale = computeScaleFromTotalSpan(500, 250, "cm");
+    assert.ok(cmScale !== null);
+    assert.equal(cmScale!.unit, "cm");
+    assert.ok(Math.abs(cmScale!.unitsPerPixel - 0.5) < 1e-12);
+    assert.equal(computeScaleFromTotalSpan(0, 100, "m"), null);
+    assert.equal(computeScaleFromTotalSpan(-10, 100, "m"), null);
+    assert.equal(computeScaleFromTotalSpan(100, 0, "m"), null);
+    assert.equal(computeScaleFromTotalSpan(100, -5, "m"), null);
+    assert.equal(computeScaleFromTotalSpan(Number.NaN, 100, "m"), null);
+    assert.equal(computeScaleFromTotalSpan(100, Number.POSITIVE_INFINITY, "m"), null);
+    assert.equal(computeScaleFromTotalSpan(100, 100, "yards" as "m"), null);
+
+    assert.equal(formatMapDistanceValue(45, "cm"), "45 cm");
+    assert.equal(formatMapDistanceValue(45.5, "cm"), "45.5 cm");
+    assert.equal(formatMapDistanceValue(45.678, "cm"), "45.68 cm");
+    assert.equal(formatMapDistanceValue(100, "cm"), "1 m");
+    assert.equal(formatMapDistanceValue(250, "cm"), "2.5 m");
+    assert.equal(formatMapDistanceValue(100000, "cm"), "1 km");
+    assert.equal(formatMapDistanceValue(1420, "m"), "1.42 km");
+    assert.equal(formatMapDistanceValue(320, "m"), "320 m");
+    assert.equal(formatMapDistanceValue(0.32, "km"), "320 m");
+    assert.equal(formatMapDistanceValue(45, null), "45");
+  });
+
+  it("formatMapSpeedValue 支持速度单位与 cm / m / km 距离单位并保持无单位纯数字", () => {
+    assert.equal(formatMapSpeedValue(5, "km/h"), "5 km/h");
+    assert.equal(formatMapSpeedValue(1.5, "m/s"), "1.5 m/s");
+    assert.equal(formatMapSpeedValue(80, "m/min"), "80 m/min");
+    assert.equal(formatMapSpeedValue(2.25, "km/min"), "2.25 km/min");
+    assert.equal(formatMapSpeedValue(7.126, "km/h"), "7.13 km/h");
+    assert.equal(formatMapSpeedValue(0.004, "m/s"), "0 m/s");
+    assert.equal(formatMapSpeedValue(75, "m"), "75 m/min");
+    assert.equal(formatMapSpeedValue(1500, "m"), "1.5 km/min");
+    assert.equal(formatMapSpeedValue(1.5, "km"), "1.5 km/min");
+    assert.equal(formatMapSpeedValue(50, "cm"), "50 cm/min");
+    assert.equal(formatMapSpeedValue(87, "cm"), "87 cm/min");
+    assert.equal(formatMapSpeedValue(15000, "cm"), "150 m/min");
+    assert.equal(formatMapSpeedValue(5, null), "5");
+    assert.equal(formatMapSpeedValue(12.5, undefined), "12.5");
+  });
+
+  it("computeScaleBarSpec 支持 cm 单位并在刻度 < 1 m 时自动显示 cm 标签", () => {
+    const cm = computeScaleBarSpec({ unitsPerPixel: 1, unit: "cm" });
+    assert.ok(cm !== null);
+    assert.equal(cm!.meters, 1);
+    assert.equal(cm!.label, "1 m");
+    assert.equal(cm!.barPx, 100);
+
+    const cmSmall = computeScaleBarSpec({ unitsPerPixel: 0.5, unit: "cm" });
+    assert.ok(cmSmall !== null);
+    assert.equal(cmSmall!.meters, 0.5);
+    assert.equal(cmSmall!.label, "50 cm");
+    assert.equal(cmSmall!.barPx, 100);
+
+    const tinyM = computeScaleBarSpec({ unitsPerPixel: 0.001, unit: "m" });
+    assert.ok(tinyM !== null);
+    assert.ok(tinyM!.meters < 1);
+    assert.equal(tinyM!.label, "10 cm");
+    assert.ok(tinyM!.barPx >= 70 && tinyM!.barPx <= 150);
+
+    // 非法单位仍返回 null
+    assert.equal(computeScaleBarSpec({ unitsPerPixel: 1, unit: "yards" as "m" }), null);
+  });
+});
+
+describe("maps-model 速度单位 speedUnit 与全图宽度比例尺往返", () => {
+  it("DEFAULT_TRAVEL_CONFIG 默认 60 m/min，克隆/校验/序列化并拦截非法值", () => {
+    assert.equal(DEFAULT_TRAVEL_CONFIG.baseSpeed, 60);
+    assert.equal(DEFAULT_TRAVEL_CONFIG.speedUnit, "m/min");
+    const model = createMapsModel();
+    assert.equal(model.getTravelConfig().baseSpeed, 60);
+    assert.equal(model.getTravelConfig().speedUnit, "m/min");
+    assert.equal(model.validate().ok, true);
+
+    for (const unit of ["km/h", "m/s", "m/min", "km/min"] as const) {
+      model.updateTravelConfig({ speedUnit: unit });
+      assert.equal(model.getTravelConfig().speedUnit, unit);
+      assert.equal(model.validate().ok, true, model.validate().errors.join("; "));
+    }
+
+    model.updateTravelConfig({ speedUnit: "km/h", distanceUnit: "cm", baseSpeed: 5 });
+    const payload = model.toPayload();
+    assert.equal(payload.travel?.speedUnit, "km/h");
+    assert.equal(payload.travel?.distanceUnit, "cm");
+    const parsed = parseMapsRegistry(payload);
+    assert.equal(parsed.travel?.speedUnit, "km/h");
+    assert.equal(parsed.travel?.distanceUnit, "cm");
+    const restored = createMapsModel(payload);
+    assert.equal(restored.getTravelConfig().speedUnit, "km/h");
+    assert.equal(restored.getTravelConfig().distanceUnit, "cm");
+    assert.equal(restored.isDirty(), false);
+
+    // 非法 speedUnit 不进入克隆/序列化，但 validate 拦截
+    model.updateTravelConfig({ speedUnit: "warp" as "km/h" });
+    const bad = model.validate();
+    assert.equal(bad.ok, false);
+    assert.ok(bad.errors.some((e) => e.includes("speedUnit")), bad.errors.join("; "));
+    const cleared = createMapsModel({ travel: { speedUnit: "furlong/s" as "km/h", baseSpeed: 5, groupSpeedMode: "min" } });
+    assert.equal(cleared.getTravelConfig().speedUnit, null);
+    assert.equal(cleared.validate().ok, true);
+
+    model.updateTravelConfig({ speedUnit: null });
+    assert.equal(model.getTravelConfig().speedUnit, null);
+    assert.equal(model.toPayload().travel?.speedUnit, undefined);
+    assert.equal(model.validate().ok, true);
+  });
+
+  it("map.scale 支持 cm，按全图宽度换算并结合距离格式化输出", () => {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "cm_map", name: "厘米图", width: 800, height: 600 });
+    const scale = computeScaleFromTotalSpan(map.width, 400, "cm");
+    assert.deepEqual(scale, { unitsPerPixel: 0.5, unit: "cm" });
+    model.updateMap(map.id, { scale });
+    assert.deepEqual(model.getMap(map.id)!.scale, { unitsPerPixel: 0.5, unit: "cm" });
+    assert.equal(model.validate().ok, true, model.validate().errors.join("; "));
+
+    const payload = model.toPayload();
+    assert.deepEqual(payload.maps[0]!.scale, { unitsPerPixel: 0.5, unit: "cm" });
+    const parsed = parseMapsRegistry(payload);
+    assert.deepEqual(parsed.maps[0]!.scale, { unitsPerPixel: 0.5, unit: "cm" });
+    const restored = createMapsModel(payload);
+    assert.deepEqual(restored.getMap("cm_map")!.scale, { unitsPerPixel: 0.5, unit: "cm" });
+
+    const current = model.getMap(map.id)!.scale!;
+    assert.equal(formatMapDistanceValue(current.unitsPerPixel * map.width, current.unit), "4 m");
+    assert.equal(formatMapDistanceValue(current.unitsPerPixel * map.height, current.unit), "3 m");
+
+    // 单位改为 km 后数值按现实长度换算
+    model.updateMap(map.id, { scale: { unitsPerPixel: 0.003, unit: "km" } });
+    assert.equal(formatMapDistanceValue(model.getMap(map.id)!.scale!.unitsPerPixel * map.width, "km"), "2.4 km");
+    assert.equal(model.validate().ok, true);
+  });
+});
+
+describe("maps-model 不可通行线 barriers：CRUD、校验、序列化与撤销重做", () => {
+  it("add/get/update/delete 自动唯一 ID、顶点辅助与选区联动", () => {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "m1", name: "王都", width: 1000, height: 800 });
+    assert.deepEqual(map.barriers, []);
+    model.markSaved();
+    assert.equal(model.isDirty(), false);
+
+    model.pushHistorySnapshot("绘制不可通行线");
+    const b1 = model.addBarrier(map.id, {
+      points: [
+        { x: 100, y: 100 },
+        { x: 900, y: 100 },
+      ],
+    })!;
+    assert.equal(b1.id, "barrier_1");
+    assert.equal(b1.name, "不可通行线 1");
+    assert.equal(b1.passable, false);
+    assert.equal(b1.passableWhen, "");
+    assert.deepEqual(b1.requiredAbilities, []);
+    assert.equal(b1.labelHidden, false);
+    assert.deepEqual(b1.tags, []);
+
+    const b2 = model.addBarrier(map.id, {
+      id: "wall",
+      name: "内城墙",
+      points: [
+        { x: 100, y: 300 },
+        { x: 900, y: 300 },
+      ],
+      passable: true,
+      passableWhen: "flag.wall_open",
+      requiredAbilities: ["fly"],
+      labelOffset: { x: 4, y: -3 },
+      labelHidden: true,
+      description: "城墙描述",
+      tags: [{ name: "gm", level: 2 }],
+    })!;
+    assert.equal(b2.id, "wall");
+    assert.equal(b2.passable, true);
+
+    // 显式重复 ID 自动回退为唯一 ID
+    const b3 = model.addBarrier(map.id, {
+      id: "wall",
+      points: [
+        { x: 0, y: 500 },
+        { x: 1000, y: 500 },
+      ],
+    })!;
+    assert.equal(b3.id, "barrier_2");
+    assert.equal(model.getBarrier(map.id, "wall"), b2);
+    assert.equal(model.getBarrier("wall"), b2);
+    assert.equal(model.getBarrier(map.id, "missing"), null);
+    assert.equal(model.getBarrier("missing_map", "wall"), null);
+
+    // 选区联动与 ID 重命名
+    model.selectEntity({ kind: "barrier", id: "wall" });
+    assert.deepEqual(model.getSelectedEntity(), { kind: "barrier", id: "wall" });
+    assert.equal(model.getSelectedBarrier(), b2);
+    assert.equal(model.updateBarrier(map.id, "wall", { id: "inner_wall" }), true);
+    assert.deepEqual(model.getSelectedEntity(), { kind: "barrier", id: "inner_wall" });
+    assert.equal(model.getBarrier(map.id, "inner_wall")?.name, "内城墙");
+    assert.equal(model.selectEntity({ kind: "barrier", id: "nope" }), undefined);
+    assert.equal(model.getSelectedEntity(), null);
+    assert.equal(model.updateBarrier(map.id, "inner_wall", { name: "外城墙", passable: false }), true);
+    assert.equal(model.getBarrier(map.id, "inner_wall")!.passable, false);
+    assert.equal(model.updateBarrier("inner_wall", { name: "外城墙·改" }), true);
+    assert.equal(model.getBarrier(map.id, "inner_wall")!.name, "外城墙·改");
+    assert.equal(model.updateBarrier(map.id, "missing", { name: "x" }), false);
+    assert.equal(model.updateBarrier("missing", { name: "x" }), false);
+
+    // 顶点移动 / 插入 / 删除（至少 2 点）
+    assert.equal(model.moveBarrierVertex(map.id, "inner_wall", 0, 150, 320), true);
+    assert.deepEqual(model.getBarrier(map.id, "inner_wall")!.points[0], { x: 150, y: 320 });
+    assert.equal(model.moveBarrierVertex(map.id, "inner_wall", 9, 1, 1), false);
+    assert.equal(model.insertBarrierVertex(map.id, "inner_wall", 1, 500, 350), 1);
+    assert.equal(model.getBarrier(map.id, "inner_wall")!.points.length, 3);
+    assert.deepEqual(model.getBarrier(map.id, "inner_wall")!.points[1], { x: 500, y: 350 });
+    assert.equal(model.deleteBarrierVertex(map.id, "inner_wall", 1), true);
+    assert.equal(model.getBarrier(map.id, "inner_wall")!.points.length, 2);
+    assert.equal(model.deleteBarrierVertex(map.id, "inner_wall", 0), false);
+
+    // 删除选中项清理选区
+    model.selectEntity({ kind: "barrier", id: "barrier_1" });
+    assert.equal(model.deleteBarrier(map.id, "barrier_1"), true);
+    assert.equal(model.getSelectedEntity(), null);
+    assert.equal(model.getBarrier(map.id, "barrier_1"), null);
+    assert.equal(model.deleteBarrier(map.id, "missing"), false);
+    assert.equal(model.deleteBarrier("missing_map", "x"), false);
+
+    // 便捷删除当前选中地图上的不可通行线
+    model.selectEntity({ kind: "barrier", id: "barrier_2" });
+    assert.equal(model.selectBarrier("barrier_2"), undefined);
+    assert.equal(model.selectBarrier("nope"), undefined);
+    assert.equal(model.getSelectedBarrier(), null);
+    assert.equal(model.selectBarrier("barrier_2"), undefined);
+    assert.equal(model.getSelectedBarrier()?.id, "barrier_2");
+    assert.equal(model.deleteBarrier("barrier_2"), true);
+    assert.equal(model.getBarrier(map.id, "barrier_2"), null);
+    assert.equal(model.getSelectedBarrier(), null);
+    assert.equal(model.isDirty(), true);
+    assert.equal(model.validate().ok, true, model.validate().errors.join("; "));
+  });
+
+  it("序列化：空数组省略；非空只输出非缺省可选字段并通过后端契约", () => {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "m", name: "M", width: 1000, height: 800 });
+    assert.equal("barriers" in model.toPayload().maps[0]!, false);
+
+    const defaultBarrier = model.addBarrier(map.id, {
+      id: "b_block",
+      name: "城墙",
+      points: [
+        { x: 10, y: 10 },
+        { x: 900, y: 10 },
+      ],
+    })!;
+    let out = model.toPayload().maps[0]!.barriers!;
+    assert.equal(out.length, 1);
+    assert.deepEqual(out[0], {
+      id: "b_block",
+      name: "城墙",
+      points: [
+        { x: 10, y: 10 },
+        { x: 900, y: 10 },
+      ],
+    });
+    for (const key of ["passable", "passableWhen", "requiredAbilities", "labelOffset", "labelHidden", "description", "tags"]) {
+      assert.equal(key in out[0]!, false, `缺省字段 ${key} 应省略`);
+    }
+    assert.equal(defaultBarrier.passable, false);
+
+    model.addBarrier(map.id, {
+      id: "b_open",
+      name: "护城河",
+      points: [
+        { x: 0, y: 400 },
+        { x: 1000, y: 400 },
+      ],
+      passable: true,
+      passableWhen: "  flag.open  ",
+      requiredAbilities: ["fly", " swim ", ""],
+      labelOffset: { x: 12, y: -8 },
+      labelHidden: true,
+      description: "可游过",
+      tags: [{ name: "gm", level: 3 }],
+    });
+    out = model.toPayload().maps[0]!.barriers!;
+    assert.equal(out.length, 2);
+    assert.deepEqual(out[1], {
+      id: "b_open",
+      name: "护城河",
+      points: [
+        { x: 0, y: 400 },
+        { x: 1000, y: 400 },
+      ],
+      passable: true,
+      passableWhen: "flag.open",
+      requiredAbilities: ["fly", "swim"],
+      labelOffset: { x: 12, y: -8 },
+      labelHidden: true,
+      description: "可游过",
+      tags: [{ name: "gm", level: 3 }],
+    });
+    assert.doesNotThrow(() => parseMapsRegistry(model.toPayload()));
+    const parsed = parseMapsRegistry(model.toPayload());
+    assert.equal(parsed.maps[0]!.barriers?.length, 2);
+    assert.equal(parsed.maps[0]!.barriers?.[1]?.passable, true);
+
+    // 清空可选字段后重新省略
+    model.updateBarrier(map.id, "b_open", {
+      passable: false,
+      passableWhen: "",
+      requiredAbilities: [],
+      labelOffset: null,
+      labelHidden: false,
+      description: "",
+      tags: [],
+    });
+    out = model.toPayload().maps[0]!.barriers!;
+    assert.deepEqual(out[1], {
+      id: "b_open",
+      name: "护城河",
+      points: [
+        { x: 0, y: 400 },
+        { x: 1000, y: 400 },
+      ],
+    });
+    // 删除全部后 barriers 字段整体省略
+    model.deleteBarrier(map.id, "b_block");
+    model.deleteBarrier(map.id, "b_open");
+    assert.equal("barriers" in model.toPayload().maps[0]!, false);
+    assert.doesNotThrow(() => parseMapsRegistry(model.toPayload()));
+  });
+
+  it("validate 校验 ID 非空且唯一、名称非空、顶点数至少 2 且坐标有限并在图内", () => {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "m", name: "M", width: 500, height: 400 });
+    assert.equal(model.validate().ok, true);
+
+    const b = model.addBarrier(map.id, {
+      id: "b1",
+      name: "线",
+      points: [{ x: 10, y: 10 }],
+    })!;
+    let check = model.validate();
+    assert.equal(check.ok, false);
+    assert.ok(check.errors.some((e) => e.includes("至少需要 2 个顶点")), check.errors.join("; "));
+
+    b.points = [
+      { x: 10, y: 10 },
+      { x: 20, y: 20 },
+    ];
+    b.name = "   ";
+    check = model.validate();
+    assert.equal(check.ok, false);
+    assert.ok(check.errors.some((e) => e.includes("名称不能为空")), check.errors.join("; "));
+    b.name = "线";
+    assert.equal(model.validate().ok, true, model.validate().errors.join("; "));
+
+    // 重复 ID
+    const dup = model.addBarrier(map.id, {
+      name: "重复线",
+      points: [
+        { x: 0, y: 0 },
+        { x: 10, y: 0 },
+      ],
+    })!;
+    dup.id = "b1";
+    check = model.validate();
+    assert.equal(check.ok, false);
+    assert.ok(check.errors.some((e) => e.includes("不可通行线 ID 重复")), check.errors.join("; "));
+    dup.id = "b2";
+    assert.equal(model.validate().ok, true, model.validate().errors.join("; "));
+
+    // 空 ID
+    dup.id = "   ";
+    check = model.validate();
+    assert.equal(check.ok, false);
+    assert.ok(check.errors.some((e) => e.includes("不可通行线") && e.includes("ID 不能为空")), check.errors.join("; "));
+    dup.id = "b2";
+
+    // 坐标越界与非法数
+    dup.points = [
+      { x: 600, y: 10 },
+      { x: 10, y: 10 },
+    ];
+    check = model.validate();
+    assert.equal(check.ok, false);
+    assert.ok(check.errors.some((e) => e.includes("超出地图范围")), check.errors.join("; "));
+    dup.points = [
+      { x: Number.NaN, y: 10 },
+      { x: 10, y: 10 },
+    ];
+    check = model.validate();
+    assert.equal(check.ok, false);
+    assert.ok(check.errors.some((e) => e.includes("必须为有限数")), check.errors.join("; "));
+    dup.points = [
+      { x: 0, y: 0 },
+      { x: 500, y: 400 },
+    ];
+    assert.equal(model.validate().ok, true, model.validate().errors.join("; "));
+
+    // 标签与 TAG 校验复用既有规则
+    dup.labelOffset = { x: Number.NaN, y: 0 };
+    check = model.validate();
+    assert.equal(check.ok, false);
+    assert.ok(check.errors.some((e) => e.includes("labelOffset")), check.errors.join("; "));
+    dup.labelOffset = undefined;
+    dup.tags = [{ name: "", level: 99 }];
+    check = model.validate();
+    assert.equal(check.ok, false);
+    assert.ok(check.errors.some((e) => e.includes("TAG")), check.errors.join("; "));
+  });
+
+  it("不可通行线增删改与顶点操作进入 undo/redo 历史快照并同步脏态与选区", () => {
+    const model = createMapsModel();
+    const map = model.addMap({ id: "m", name: "M", width: 500, height: 400 });
+    model.markSaved();
+    model.pushHistorySnapshot("绘制不可通行线");
+    const b = model.addBarrier(map.id, {
+      points: [
+        { x: 10, y: 10 },
+        { x: 200, y: 10 },
+      ],
+    })!;
+    model.pushHistorySnapshot("修改不可通行线");
+    model.updateBarrier(map.id, b.id, { passable: true, name: "放行线" });
+    model.pushHistorySnapshot("编辑不可通行线顶点");
+    model.updateBarrier(map.id, b.id, {
+      points: [
+        { x: 10, y: 10 },
+        { x: 200, y: 10 },
+        { x: 200, y: 120 },
+      ],
+    });
+    assert.equal(model.isDirty(), true);
+
+    // 撤销顶点改动 → 撤销 passable/name → 撤销创建
+    assert.equal(model.undo(), true);
+    assert.equal(model.getBarrier(map.id, b.id)!.points.length, 2);
+    assert.equal(model.getBarrier(map.id, b.id)!.passable, true);
+    assert.equal(model.undo(), true);
+    let restored = model.getBarrier(map.id, b.id)!;
+    assert.equal(restored.passable, false);
+    assert.equal(restored.name, "不可通行线 1");
+    assert.equal(model.undo(), true);
+    assert.equal(model.getMap(map.id)!.barriers.length, 0);
+    assert.equal(model.isDirty(), false);
+    assert.equal(model.canUndo(), false);
+
+    assert.equal(model.redo(), true);
+    assert.equal(model.getMap(map.id)!.barriers.length, 1);
+    assert.equal(model.getMap(map.id)!.barriers[0]!.name, "不可通行线 1");
+    assert.equal(model.redo(), true);
+    restored = model.getBarrier(map.id, "barrier_1")!;
+    assert.equal(restored.passable, true);
+    assert.equal(restored.name, "放行线");
+    assert.equal(model.redo(), true);
+    assert.equal(model.getBarrier(map.id, "barrier_1")!.points.length, 3);
+    assert.equal(model.isDirty(), true);
+
+    // 删除与撤销：选区随快照恢复
+    model.selectEntity({ kind: "barrier", id: "barrier_1" });
+    model.pushHistorySnapshot("删除不可通行线");
+    model.deleteBarrier(map.id, "barrier_1");
+    assert.equal(model.getMap(map.id)!.barriers.length, 0);
+    assert.equal(model.getSelectedEntity(), null);
+    assert.equal(model.undo(), true);
+    assert.equal(model.getMap(map.id)!.barriers.length, 1);
+    assert.deepEqual(model.getSelectedEntity(), { kind: "barrier", id: "barrier_1" });
+    assert.equal(model.redo(), true);
+    assert.equal(model.getMap(map.id)!.barriers.length, 0);
+    assert.equal(model.getSelectedEntity(), null);
+
+    // 切换地图清空选区
+    model.undo();
+    const other = model.addMap({ id: "m2", name: "副图", width: 300, height: 300 });
+    model.selectEntity({ kind: "barrier", id: "barrier_1" });
+    model.selectMap(other.id);
+    assert.equal(model.getSelectedEntity(), null);
+    model.selectMap("m");
+    assert.equal(model.getSelectedEntity(), null);
+    model.selectEntity({ kind: "barrier", id: "barrier_1" });
+    assert.deepEqual(model.getSelectedEntity(), { kind: "barrier", id: "barrier_1" });
+    model.updateMap(map.id, { id: "m_renamed" });
+    assert.equal(model.getSelectedMapId(), "m_renamed");
+    assert.deepEqual(model.getSelectedEntity(), { kind: "barrier", id: "barrier_1" });
+  });
+});
+
+describe("map-viewer 不可通行线渲染、cm 单位与 speedUnit 路线预览", () => {
+  it("渲染阻断/放行不可通行线与名称标签，点击选中并在信息面板展示详情", async () => {
+    const view = createMapViewerView({
+      el: makeStubNode,
+      initialMode: "realistic",
+      fetchMap: async (mode: string) => ({
+        enabled: true,
+        mode,
+        clock: 0,
+        bindings: DEFAULT_MAP_BINDINGS,
+        maps: [
+          {
+            id: "wall_map",
+            name: "城墙地图",
+            width: 1000,
+            height: 800,
+            background: null,
+            backgroundUrl: null,
+            routingMode: "road",
+            scale: null,
+            regions: [],
+            roads: [],
+            barriers: [
+              {
+                id: "wall",
+                name: "内城墙",
+                points: [
+                  { x: 100, y: 100 },
+                  { x: 900, y: 100 },
+                ],
+                passable: false,
+                requiredAbilities: ["fly"],
+                description: "厚重城墙，仅可沿道路城门跨越",
+              },
+              {
+                id: "moat",
+                name: "护城河",
+                points: [
+                  { x: 100, y: 300 },
+                  { x: 900, y: 300 },
+                ],
+                passable: true,
+                requiredAbilities: [],
+                description: "吊桥已放下",
+              },
+            ],
+            locations: [],
+            characters: [],
+          },
+        ],
+      }),
+    });
+    await view.load("realistic");
+    assert.match(collectText(view.root), /混合寻路/);
+
+    let barrierNodes = collectNodes(view.root, (n) => n.classList.contains("map-viewer__barrier"));
+    assert.equal(barrierNodes.length, 2);
+    const wallNode = barrierNodes.find((n) => n.getAttribute("data-barrier-id") === "wall")!;
+    const moatNode = barrierNodes.find((n) => n.getAttribute("data-barrier-id") === "moat")!;
+    assert.equal(wallNode.classList.contains("is-blocking"), true);
+    assert.equal(moatNode.classList.contains("is-passable"), true);
+    assert.equal(collectNodes(wallNode, (n) => n.classList.contains("map-viewer__barrier-line")).length, 1);
+    assert.equal(collectNodes(wallNode, (n) => n.classList.contains("map-viewer__barrier-casing")).length, 1);
+
+    // 默认图层下不可通行线名称参与标签布局
+    let labelNodes = collectNodes(view.root, (n) => n.classList.contains("map-label-barrier"));
+    assert.equal(labelNodes.length, 2);
+    assert.ok(labelNodes.some((n) => collectText(n).includes("内城墙")));
+    assert.ok(labelNodes.some((n) => collectText(n).includes("护城河")));
+
+    // 关闭不可通行线图层 → 线与名称同时隐藏
+    const layers = view.setLayerVisibility({ barriers: false });
+    assert.equal(layers.barriers, false);
+    assert.equal(collectNodes(view.root, (n) => n.classList.contains("map-viewer__barrier")).length, 0);
+    assert.equal(collectNodes(view.root, (n) => n.classList.contains("map-label-barrier")).length, 0);
+    // 仅关闭名称 → 线仍在、名称隐藏
+    view.setLayerVisibility({ barriers: true, barrierLabels: false });
+    assert.equal(collectNodes(view.root, (n) => n.classList.contains("map-viewer__barrier")).length, 2);
+    assert.equal(collectNodes(view.root, (n) => n.classList.contains("map-label-barrier")).length, 0);
+    view.setLayerVisibility({ barrierLabels: true });
+
+    // 点击阻断线选中并显示详情
+    barrierNodes = collectNodes(view.root, (n) => n.classList.contains("map-viewer__barrier"));
+    const wallLine = collectNodes(
+      barrierNodes.find((n) => n.getAttribute("data-barrier-id") === "wall")!,
+      (n) => n.classList.contains("map-viewer__barrier-line"),
+    )[0]!;
+    wallLine.dispatch("click", { stopPropagation() {} });
+    assert.deepEqual(view.getState().selectedItem, { kind: "barrier", id: "wall" });
+    let infoText = collectText(view.root);
+    assert.match(infoText, /内城墙/);
+    assert.match(infoText, /阻断（仅可沿道路跨越）/);
+    assert.match(infoText, /跨越所需能力：fly/);
+    assert.match(infoText, /厚重城墙/);
+
+    // 点击放行线
+    const moatLine = collectNodes(
+      collectNodes(view.root, (n) => n.classList.contains("map-viewer__barrier")).find(
+        (n) => n.getAttribute("data-barrier-id") === "moat",
+      )!,
+      (n) => n.classList.contains("map-viewer__barrier-line"),
+    )[0]!;
+    moatLine.dispatch("click", { stopPropagation() {} });
+    assert.deepEqual(view.getState().selectedItem, { kind: "barrier", id: "moat" });
+    infoText = collectText(view.root);
+    assert.match(infoText, /护城河/);
+    assert.match(infoText, /已放行/);
+    assert.match(infoText, /吊桥已放下/);
+
+    // 程序化选中同样生效
+    view.selectItem({ kind: "barrier", id: "wall" });
+    assert.match(collectText(view.root), /阻断（仅可沿道路跨越）/);
+    view.dispose();
+  });
+
+  it("路线预览支持 cm 单位并优先使用 speedUnit 格式化速度", async () => {
+    let nextPreview: any = {
+      ok: true,
+      mapId: "city",
+      totalDistance: 450,
+      distanceUnit: "cm",
+      speed: 5,
+      speedUnit: "km/h",
+      travelMinutes: 12,
+      segments: [{ from: { x: 100, y: 100 }, to: { x: 300, y: 100 }, roadId: null }],
+      usedRoadIds: [],
+    };
+    const view = createMapViewerView({
+      el: makeStubNode,
+      initialMode: "realistic",
+      fetchMap: async (mode: string) => ({
+        enabled: true,
+        mode,
+        clock: 0,
+        bindings: DEFAULT_MAP_BINDINGS,
+        maps: [
+          {
+            id: "city",
+            name: "王都",
+            width: 1000,
+            height: 800,
+            background: null,
+            backgroundUrl: null,
+            routingMode: "straight",
+            scale: { unitsPerPixel: 0.004, unit: "m" },
+            regions: [],
+            roads: [],
+            barriers: [],
+            locations: [{ id: "gate", name: "城门", x: 500, y: 400 }],
+            characters: [],
+          },
+        ],
+      }),
+      previewRoute: async () => nextPreview,
+    });
+    await view.load("realistic");
+    assert.match(collectText(view.root), /直线寻路/);
+    await view.previewTo({ targetLocationId: "gate" });
+    assert.match(collectText(view.root), /路线预览：距离 4\.5 m · 速度 5 km\/h · 预计耗时 12 分钟/);
+
+    // speedUnit 缺省回退 distanceUnit/分钟
+    nextPreview = {
+      ok: true,
+      mapId: "city",
+      totalDistance: 250,
+      distanceUnit: "m",
+      speed: 75,
+      travelMinutes: 4,
+      segments: [],
+    };
+    await view.previewTo({ targetLocationId: "gate" });
+    assert.match(collectText(view.root), /路线预览：距离 250 m · 速度 75 m\/min · 预计耗时 4 分钟/);
+
+    // 仅有 speedUnit 时也能正确格式化速度
+    nextPreview = {
+      ok: true,
+      mapId: "city",
+      totalDistance: 250,
+      distanceUnit: null,
+      speed: 1.5,
+      speedUnit: "m/s",
+      travelMinutes: 3,
+      segments: [],
+    };
+    await view.previewTo({ targetLocationId: "gate" });
+    assert.match(collectText(view.root), /路线预览：距离 250 · 速度 1\.5 m\/s · 预计耗时 3 分钟/);
+    view.dispose();
+  });
+});
+
+describe("maps-editor 列表编辑器（TAG / 动态规则）防陈旧闭包覆盖", () => {
+  it("道路连续添加并编辑多个 TAG 时不会清空已有 TAG 的名称与等级", () => {
+    const editor = createMapsEditor({
+      el: makeStubNode,
+      api: async () => ({}),
+      confirm: () => true,
+    });
+    editor.load({
+      setId: "test",
+      maps: {
+        maps: [
+          {
+            id: "city",
+            name: "测试城",
+            width: 800,
+            height: 600,
+            routingMode: "road",
+            roads: [
+              {
+                id: "secret_road",
+                name: "密道",
+                points: [
+                  { x: 100, y: 100 },
+                  { x: 300, y: 100 },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    const findAll = (node: StubNode, pred: (n: StubNode) => boolean, out: StubNode[] = []): StubNode[] => {
+      if (pred(node)) out.push(node);
+      for (const child of node.children) findAll(child, pred, out);
+      return out;
+    };
+    const findButtonsByText = (node: StubNode, text: string): StubNode[] =>
+      findAll(node, (n) => n.tagName === "button" && collectText(n).trim() === text);
+
+    // 通过分类菜单选中道路并打开属性窗口
+    const dockTriggers = findAll(editor.root, (n) => n.className.split(/\s+/).includes("maps-dock__trigger"));
+    dockTriggers[1]!.onclick?.({});
+    const roadCatBtn = findAll(editor.root, (n) => n.className.split(/\s+/).includes("maps-dock__menu-item"))[2]!;
+    roadCatBtn.onclick?.({});
+    const roadItem = findAll(editor.root, (n) => n.className.split(/\s+/).includes("maps-quicklist__item"))[0]!;
+    roadItem.onclick?.({});
+
+    // 1. 添加第 1 个 TAG，输入名称并修改等级
+    findButtonsByText(editor.root, "+ TAG")[0]!.onclick?.({});
+    let tag1Name = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 名称")[0]!;
+    let tag1Level = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 等级")[0]!;
+    tag1Name.value = "暗巷情报";
+    tag1Name.oninput?.({});
+    tag1Level.value = "5";
+    tag1Level.onchange?.({});
+
+    // 2. 再点击 + TAG 添加第 2 个 TAG：第 1 个 TAG 必须保留原名与原等级
+    findButtonsByText(editor.root, "+ TAG")[0]!.onclick?.({});
+    tag1Name = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 名称")[0]!;
+    tag1Level = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 等级")[0]!;
+    const tag2Name = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 2 名称")[0]!;
+    const tag2Level = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 2 等级")[0]!;
+    assert.equal(tag1Name.value, "暗巷情报");
+    assert.equal(tag1Level.value, "5");
+    assert.equal(tag2Name.value, "");
+    assert.equal(tag2Level.value, "1");
+
+    // 3. 填写第 2 个 TAG 后再添加第 3 个 TAG，前两个均完整保留
+    tag2Name.value = "盗贼工会";
+    tag2Name.oninput?.({});
+    tag2Level.value = "3";
+    tag2Level.onchange?.({});
+    findButtonsByText(editor.root, "+ TAG")[0]!.onclick?.({});
+
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 名称")[0]!.value, "暗巷情报");
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 等级")[0]!.value, "5");
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 2 名称")[0]!.value, "盗贼工会");
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 2 等级")[0]!.value, "3");
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 3 名称")[0]!.value, "");
+
+    // 4. 动态 level 规则与动态移速规则连续添加时同样保留第一条的 when 与数值
+    findButtonsByText(editor.root, "+ 规则")[0]!.onclick?.({});
+    const lv1When = findAll(editor.root, (n) => n.attrs["aria-label"] === "level 规则 1 条件")[0]!;
+    const lv1Val = findAll(editor.root, (n) => n.attrs["aria-label"] === "level 规则 1 值")[0]!;
+    lv1When.value = "world.time.hour >= 22";
+    lv1When.oninput?.({});
+    lv1Val.value = "4";
+    lv1Val.oninput?.({});
+    findButtonsByText(editor.root, "+ 规则")[0]!.onclick?.({});
+    assert.equal(
+      findAll(editor.root, (n) => n.attrs["aria-label"] === "level 规则 1 条件")[0]!.value,
+      "world.time.hour >= 22",
+    );
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "level 规则 1 值")[0]!.value, "4");
+
+    findButtonsByText(editor.root, "+ 规则")[1]!.onclick?.({});
+    const r1When = findAll(editor.root, (n) => n.attrs["aria-label"] === "移速规则 1 条件")[0]!;
+    const r1Val = findAll(editor.root, (n) => n.attrs["aria-label"] === "移速规则 1 系数")[0]!;
+    r1When.value = "world.weather == 'rain'";
+    r1When.oninput?.({});
+    r1Val.value = "0.6";
+    r1Val.oninput?.({});
+
+    findButtonsByText(editor.root, "+ 规则")[1]!.onclick?.({});
+    assert.equal(
+      findAll(editor.root, (n) => n.attrs["aria-label"] === "移速规则 1 条件")[0]!.value,
+      "world.weather == 'rain'",
+    );
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "移速规则 1 系数")[0]!.value, "0.6");
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "移速规则 2 条件")[0]!.value, "");
+
+    editor.dispose();
   });
 });

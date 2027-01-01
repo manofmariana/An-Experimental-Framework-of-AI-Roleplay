@@ -129,6 +129,8 @@ describe("map-label-layout 图层配置与文字工具", () => {
       parentRegionLabels: true,
       roads: true,
       roadLabels: false,
+      barriers: true,
+      barrierLabels: true,
       locationLabels: true,
       levelBadges: true,
     });
@@ -140,6 +142,12 @@ describe("map-label-layout 图层配置与文字工具", () => {
     assert.equal(merged.parentRegionLabels, true);
     // 不修改冻结默认值
     assert.equal(DEFAULT_MAP_LAYER_VISIBILITY.roadLabels, false);
+    assert.equal(DEFAULT_MAP_LAYER_VISIBILITY.barriers, true);
+    assert.equal(DEFAULT_MAP_LAYER_VISIBILITY.barrierLabels, true);
+    const mergedBarrier = normalizeMapLayerVisibility({ barriers: false, barrierLabels: false });
+    assert.equal(mergedBarrier.barriers, false);
+    assert.equal(mergedBarrier.barrierLabels, false);
+    assert.equal(normalizeMapLayerVisibility({ barriers: "no" as never }).barriers, true);
   });
 
   it("文字尺寸估算区分 CJK 与 ASCII，截断按视觉宽度追加省略号", () => {
@@ -180,6 +188,109 @@ describe("map-label-layout 图层配置与文字工具", () => {
       assert.ok(res.x + res.width <= 400 - 12 + 1e-9);
       assert.ok(res.y + res.height <= 300 - 12 + 1e-9);
     }
+  });
+});
+
+describe("computeMapLabelLayout 不可通行线标签", () => {
+  const barrier = {
+    id: "wall",
+    name: "北境长城防线",
+    points: [
+      { x: 200, y: 300 },
+      { x: 600, y: 300 },
+    ],
+  };
+
+  it("默认显示不可通行线标签：沿折线中点摆放并带归一化切线角", () => {
+    const layout = computeMapLabelLayout({
+      mapWidth: 1000,
+      mapHeight: 800,
+      barriers: [barrier],
+      locations: [],
+      regions: [],
+      roads: [],
+    });
+    const item = layout.byKey["barrier:wall"]!;
+    assert.equal(item.kind, "barrier");
+    assert.equal(item.tier, "barrier");
+    assert.equal(item.hidden, false);
+    assert.equal(item.highlighted, false);
+    assert.equal(item.text, "北境长城防线");
+    assert.equal(item.angleDeg, 0);
+    assert.equal(item.muted, false);
+    assert.ok(Math.abs(item.bbox.x + item.bbox.width / 2 - 400) < 30);
+    assert.ok(Math.abs(item.y - 300) < 30);
+    assert.ok(insideBounds(item, 8));
+    assert.equal(layout.counts.barrier, 1);
+
+    // 不传 barriers 时行为与原版一致：不产生 barrier 节点
+    const without = computeMapLabelLayout({ mapWidth: 1000, mapHeight: 800 });
+    assert.equal(without.items.some((entry) => entry.kind === "barrier"), false);
+    assert.equal(without.counts.barrier, 0);
+  });
+
+  it("受 layers.barriers 与 layers.barrierLabels 双重控制，labelHidden 隐藏但选中/悬停强制显示", () => {
+    const base = { mapWidth: 1000, mapHeight: 800, barriers: [barrier] };
+    assert.equal(computeMapLabelLayout({ ...base, layers: { barriers: false } }).byKey["barrier:wall"]!.hidden, true);
+    assert.equal(
+      computeMapLabelLayout({ ...base, layers: { barrierLabels: false } }).byKey["barrier:wall"]!.hidden,
+      true,
+    );
+    assert.equal(computeMapLabelLayout({ ...base, layers: { barriers: true, barrierLabels: true } }).byKey["barrier:wall"]!.hidden, false);
+    assert.equal(
+      computeMapLabelLayout({ ...base, barriers: [{ ...barrier, labelHidden: true }] }).byKey["barrier:wall"]!.hidden,
+      true,
+    );
+
+    const selectedHidden = computeMapLabelLayout({
+      ...base,
+      layers: { barrierLabels: false },
+      selected: { kind: "barrier", id: "wall" },
+      barriers: [{ ...barrier, labelHidden: true }],
+    });
+    assert.equal(selectedHidden.byKey["barrier:wall"]!.hidden, false);
+    assert.equal(selectedHidden.byKey["barrier:wall"]!.highlighted, true);
+    assert.equal(selectedHidden.byKey["barrier:wall"]!.text, barrier.name);
+
+    const hovered = computeMapLabelLayout({ ...base, hovered: { kind: "barrier", id: "wall" } });
+    assert.equal(hovered.byKey["barrier:wall"]!.hidden, false);
+    assert.equal(hovered.byKey["barrier:wall"]!.highlighted, true);
+  });
+
+  it("支持 labelOffset 显式偏移，且视觉层级低于地点与叶区域", () => {
+    const offset = computeMapLabelLayout({
+      mapWidth: 1000,
+      mapHeight: 800,
+      barriers: [{ ...barrier, labelOffset: { x: 60, y: -50 } }],
+      locations: [],
+      regions: [],
+      roads: [],
+    });
+    const shifted = offset.byKey["barrier:wall"]!;
+    assert.ok(Math.abs(shifted.x - 460) < 1, `x=${shifted.x}`);
+    assert.ok(Math.abs(shifted.y - 250) < 1, `y=${shifted.y}`);
+
+    const withLocation = computeMapLabelLayout({
+      mapWidth: 1000,
+      mapHeight: 800,
+      layers: { barrierLabels: true, roadLabels: true },
+      barriers: [barrier],
+      locations: [{ id: "gate", name: "城门", x: 400, y: 300 }],
+      roads: [{ id: "road1", name: "官道", points: [{ x: 400, y: 320 }, { x: 400, y: 600 }] }],
+      regions: [],
+    });
+    const keys = withLocation.items.map((entry) => entry.key);
+    const locIndex = keys.indexOf("location:gate");
+    const barrierIndex = keys.indexOf("barrier:wall");
+    const roadIndex = keys.indexOf("road:road1");
+    assert.ok(locIndex >= 0 && barrierIndex >= 0 && roadIndex >= 0);
+    assert.ok(barrierIndex > locIndex, "不可通行线标签应低于地点标签");
+    assert.ok(barrierIndex > roadIndex, "同优先级下不可通行线标签排在道路之后");
+    const locItem = withLocation.byKey["location:gate"]!;
+    const barrierItem = withLocation.byKey["barrier:wall"]!;
+    assert.equal(overlaps(locItem.bbox, barrierItem.bbox), false);
+    assert.equal(withLocation.counts.barrier, 1);
+    assert.equal(withLocation.counts.location, 1);
   });
 });
 

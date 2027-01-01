@@ -996,6 +996,7 @@ export function worldRoutes(deps: ApiDeps): Route[] {
           points,
           totalDistance: plan.totalDistance,
           distanceUnit: plan.distanceUnit,
+          speedUnit: plan.speedUnit,
           rawPixelDistance: plan.rawPixelDistance,
           speed: plan.speed,
           travelMinutes: plan.travelMinutes,

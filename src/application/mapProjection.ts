@@ -20,6 +20,7 @@ import {
   resolveCharacterMapPosition,
   resolveLocationEffectiveLevel,
   resolveMapRoadPoints,
+  resolveMapTravelScale,
   type MapBindings,
   type MapDistanceUnit,
   type MapJunction,
@@ -27,15 +28,19 @@ import {
   type MapRoadPointRef,
   type MapRegion,
   type MapScale,
+  type MapSpeedUnit,
   type MapTravelConfig,
 } from "../vars/maps.js";
 import {
+  checkGroupBarrierCrossable,
   evaluateEntityLevel,
   evaluateEntityPassable,
   evaluateEntitySpeedFactor,
   sampleTravelAtClock,
   type MapEvalRoots,
+  type TravelerEvalContext,
 } from "../vars/mapTravel.js";
+import { readActorAbilities } from "../truth/actionCatalog.js";
 import { resolveAttachLayers } from "../vars/template.js";
 import { isShellInstance, mergeAttachMounts, type TagMount } from "../vars/tree.js";
 
@@ -75,6 +80,17 @@ export interface ProjectedMapRoad {
   level?: number;
   effectiveLevel: number | null;
   speedFactor: number;
+  passable: boolean;
+  requiredAbilities: string[];
+  labelOffset?: { x: number; y: number };
+  labelHidden?: boolean;
+  description?: string;
+}
+
+export interface ProjectedBarrier {
+  id: string;
+  name: string;
+  points: MapPoint[];
   passable: boolean;
   requiredAbilities: string[];
   labelOffset?: { x: number; y: number };
@@ -139,9 +155,11 @@ export interface ProjectedMap {
   encounterDistance: number | null;
   scale: MapScale | null;
   travelDistanceUnit: MapDistanceUnit | null;
+  travelSpeedUnit: MapSpeedUnit | null;
   junctions: MapJunction[];
   regions: ProjectedMapRegion[];
   roads: ProjectedMapRoad[];
+  barriers: ProjectedBarrier[];
   locations: ProjectedMapLocation[];
   characters: ProjectedMapCharacter[];
 }
@@ -295,6 +313,24 @@ export function projectMapView(
       ? (truth.characters.tree(options.selfCid) as Record<string, unknown>)
       : undefined;
   const evalActorTrees = selfTree !== undefined ? [selfTree] : [];
+  const evalTravelers: TravelerEvalContext[] =
+    selfTree !== undefined && options?.selfCid !== undefined && options.selfCid !== null
+      ? [
+          {
+            cid: options.selfCid,
+            actorTree: selfTree,
+            abilities: [...readActorAbilities(truth, options.selfCid, parsedSys).held],
+            readerScope: scope,
+          },
+        ]
+      : [
+          {
+            cid: "__viewer__",
+            actorTree: {},
+            abilities: [],
+            readerScope: scope,
+          },
+        ];
   const childMapByParentSlot = new Map<string, string>();
   for (const m of registry.maps) {
     if (m.parentMapId && m.parentLocationId) {
@@ -401,6 +437,26 @@ export function projectMapView(
       };
     });
 
+    const visibleBarriers =
+      options?.omniscient === true
+        ? (map.barriers ?? [])
+        : (map.barriers ?? []).filter((barrier) => passTags(barrier.tags ?? [], scope, barrier));
+    const barriers: ProjectedBarrier[] = visibleBarriers.map((barrier) => {
+      const passable = checkGroupBarrierCrossable(barrier, evalTravelers, evalRoots).ok;
+      return {
+        id: barrier.id,
+        name: barrier.name,
+        points: barrier.points.map((point) => ({ x: point.x, y: point.y })),
+        passable,
+        requiredAbilities: barrier.requiredAbilities ? [...barrier.requiredAbilities] : [],
+        ...(barrier.labelOffset !== undefined
+          ? { labelOffset: { x: barrier.labelOffset.x, y: barrier.labelOffset.y } }
+          : {}),
+        ...(barrier.labelHidden === true ? { labelHidden: true } : {}),
+        ...(barrier.description !== undefined ? { description: barrier.description } : {}),
+      };
+    });
+
     const locations: ProjectedMapLocation[] = map.locations
       .filter((loc) => passTags(loc.tags ?? [], scope, loc))
       .map((loc) => {
@@ -463,9 +519,11 @@ export function projectMapView(
       encounterDistance: map.encounterDistance ?? null,
       scale: map.scale !== undefined ? { ...map.scale } : null,
       travelDistanceUnit: registry.travel?.distanceUnit ?? map.scale?.unit ?? null,
+      travelSpeedUnit: resolveMapTravelScale(map, registry.travel).speedUnit,
       junctions: (map.junctions ?? []).map((junction) => ({ ...junction })),
       regions,
       roads,
+      barriers,
       locations,
       characters: resolvedCharsByMap.get(map.id)!,
     };
@@ -564,9 +622,19 @@ export function renderMapContextEntries(
   if (reader.kind === "prose") return [];
 
   const entries: SourceEntry[] = [];
+  const evalRoots: MapEvalRoots = {
+    world: truth.world.world as Record<string, unknown>,
+    characters: truth.characters.trees() as Record<string, unknown>,
+  };
 
   if (reader.kind === "gm") {
     const clock = truth.world.clock;
+    const gmBarrierProbe: TravelerEvalContext = {
+      cid: "__gm_context__",
+      actorTree: {},
+      abilities: [],
+      readerScope: scope,
+    };
     // 1. 全图概览（区域层级链、level 与描述、全部地点）
     for (const map of registry.maps) {
       const hierarchyNote =
@@ -597,6 +665,12 @@ export function renderMapContextEntries(
           const desc = road.description ? `：${road.description}` : "";
           lines.push(`- ${road.name}（id=${road.id}，${dir}，${road.points.length}点${levelText}）${desc}`);
         }
+      }
+      const blockedBarrierNames = (map.barriers ?? [])
+        .filter((barrier) => !checkGroupBarrierCrossable(barrier, [gmBarrierProbe], evalRoots).ok)
+        .map((barrier) => barrier.name);
+      if (blockedBarrierNames.length > 0) {
+        lines.push(`不可通行线（仅沿道路可跨）：${blockedBarrierNames.join("、")}`);
       }
       if (map.locations.length > 0) {
         lines.push("已知地点：");
@@ -654,6 +728,12 @@ export function renderMapContextEntries(
   const clock = truth.world.clock;
   const selfTree = truth.characters.tree(selfCid);
   const pos = resolveCharacterMapPosition(selfTree, registry);
+  const selfTraveler: TravelerEvalContext = {
+    cid: selfCid,
+    actorTree: selfTree as Record<string, unknown>,
+    abilities: [...readActorAbilities(truth, selfCid, parsedSys).held],
+    readerScope: scope,
+  };
 
   if (pos.map !== null && pos.x !== null && pos.y !== null && pos.source !== "none") {
     const visibleRegionIds = new Set(
@@ -692,8 +772,18 @@ export function renderMapContextEntries(
     const visibleRegions = map.regions.filter((r) => passTags(r.tags ?? [], scope, r));
     const visibleRegionIds = new Set(visibleRegions.map((r) => r.id));
     const visibleRoads = map.roads.filter((road) => passTags(road.tags ?? [], scope, road));
+    const visibleBarriers = (map.barriers ?? []).filter((barrier) =>
+      passTags(barrier.tags ?? [], scope, barrier),
+    );
     const visibleLocations = map.locations.filter((loc) => passTags(loc.tags ?? [], scope, loc));
-    if (visibleRegions.length === 0 && visibleRoads.length === 0 && visibleLocations.length === 0) continue;
+    if (
+      visibleRegions.length === 0 &&
+      visibleRoads.length === 0 &&
+      visibleBarriers.length === 0 &&
+      visibleLocations.length === 0
+    ) {
+      continue;
+    }
 
     const hierarchyNote =
       map.parentMapId && map.parentLocationId
@@ -719,6 +809,12 @@ export function renderMapContextEntries(
         const desc = road.description ? `：${road.description}` : "";
         lines.push(`- ${road.name}（${dir}${levelText}）${desc}`);
       }
+    }
+    const blockedBarrierNames = visibleBarriers
+      .filter((barrier) => !checkGroupBarrierCrossable(barrier, [selfTraveler], evalRoots).ok)
+      .map((barrier) => barrier.name);
+    if (blockedBarrierNames.length > 0) {
+      lines.push(`不可通行线（仅沿道路可跨）：${blockedBarrierNames.join("、")}`);
     }
     if (visibleLocations.length > 0) {
       lines.push("可见地点：");

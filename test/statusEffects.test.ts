@@ -35,12 +35,14 @@ import {
   TEST_VARS_TEMPLATE_RAW,
   buildAdjudication,
   buildDecision,
+  buildLocationTagTruth,
   buildManifest,
   buildProjectionHost,
   buildPromptsStore,
   buildSysFile,
   buildSysStructsRaw,
   buildWorldTree,
+  writeMapLocation,
 } from "./builders/index.js";
 import { SessionHarness } from "./harness/session.js";
 
@@ -581,5 +583,42 @@ describe("statusEffects：应用层生命周期与会话内核集成", () => {
     assert.equal(h.charState(session, "C0").timer, 40);
     assert.equal(h.charState(session, "C0").statuses.length, 1);
     assert.equal(session.snapshot().sys.gm_trigger, false);
+  });
+});
+
+describe("statusEffects：多级位置 TAG 参与 immune_tags 免疫校验", () => {
+  it("immune_tags 命中当前多级位置名：校内免疫，离开对应层级后同一状态可正常施加", () => {
+    const dice: DicePort = () => 1;
+    const truth = buildLocationTagTruth();
+    const campusSpec = {
+      id: "campus_curse",
+      name: "校园诅咒",
+      duration_mode: "fixed_time" as const,
+      durationMinutes: 10,
+      immune_tags: ["王立高等学校"],
+    };
+    // 大图书馆：持王立高等学校 → 免疫
+    assert.deepEqual(applyStatusEffect(truth, "C0", campusSpec, { rollDice: dice }), {
+      applied: false,
+      reason: "immune",
+      changes: [],
+    });
+    assert.equal((truth.characters.tree("C0")["statuses"] as unknown[]).length, 0);
+    // 奥术高地：仍在校园内 → 仍免疫
+    writeMapLocation(truth, "C0", { mapId: "royal_academy", x: 450, y: 150, name: "奥术学院楼" });
+    assert.equal(applyStatusEffect(truth, "C0", campusSpec, { rollDice: dice }).reason, "immune");
+    // 回到市政区：不再持王立高等学校 → 施加成功
+    writeMapLocation(truth, "C0", { mapId: "anduria_city", x: 600, y: 250, name: "市政厅" });
+    const applied = applyStatusEffect(truth, "C0", campusSpec, { rollDice: dice });
+    assert.equal(applied.applied, true);
+    assert.equal(applied.reason, undefined);
+    assert.equal((truth.characters.tree("C0")["statuses"] as unknown[]).length, 1);
+
+    // 子区域免疫：离开学府核心区后失效（仍在校内也不再生效）
+    const coreTruth = buildLocationTagTruth();
+    const coreSpec = { ...campusSpec, id: "core_curse", immune_tags: ["学府核心区"] };
+    assert.equal(applyStatusEffect(coreTruth, "C0", coreSpec, { rollDice: dice }).reason, "immune");
+    writeMapLocation(coreTruth, "C0", { mapId: "royal_academy", x: 450, y: 150, name: "奥术学院楼" });
+    assert.equal(applyStatusEffect(coreTruth, "C0", coreSpec, { rollDice: dice }).applied, true);
   });
 });

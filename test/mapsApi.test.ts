@@ -418,6 +418,7 @@ describe("编辑端试算寻路 POST /api/worlds/:setId/maps/preview-route", () 
       totalDistance: number;
       rawPixelDistance: number;
       distanceUnit: string | null;
+      speedUnit: string | null;
       speed: number;
       travelMinutes: number;
       usedRoadIds: string[];
@@ -427,6 +428,7 @@ describe("编辑端试算寻路 POST /api/worlds/:setId/maps/preview-route", () 
     assert.equal(data.mapId, "draft");
     assert.equal(data.routingMode, "road");
     assert.equal(data.distanceUnit, "m");
+    assert.equal(data.speedUnit, "m/min");
     assert.ok(Math.abs(data.rawPixelDistance - 200) < 1e-6);
     assert.ok(Math.abs(data.totalDistance - 400) < 1e-6);
     assert.equal(data.speed, 10);
@@ -475,6 +477,7 @@ describe("编辑端试算寻路 POST /api/worlds/:setId/maps/preview-route", () 
       totalDistance: number;
       rawPixelDistance: number;
       distanceUnit: string | null;
+      speedUnit: string | null;
       speed: number;
       travelMinutes: number;
       points: { x: number; y: number }[];
@@ -482,6 +485,7 @@ describe("编辑端试算寻路 POST /api/worlds/:setId/maps/preview-route", () 
     assert.equal(data.ok, true);
     assert.equal(data.routingMode, "road");
     assert.equal(data.distanceUnit, "m");
+    assert.equal(data.speedUnit, "m/min");
     assert.ok(Math.abs(data.rawPixelDistance - 50) < 1e-6);
     assert.ok(Math.abs(data.totalDistance - 100) < 1e-6);
     assert.equal(data.speed, 12);
@@ -490,17 +494,18 @@ describe("编辑端试算寻路 POST /api/worlds/:setId/maps/preview-route", () 
     assert.deepEqual(data.points[data.points.length - 1], { x: 50, y: 0 });
   });
 
-  it("不可达、超出吸附距离与非法载荷给出明确反馈", async (t) => {
+  it("不可通行线阻断、超出吸附距离自动混合寻路与非法载荷给出明确反馈", async (t) => {
     const h = await serverHarness(t);
     const disconnected = {
       travel: { baseSpeed: 5, groupSpeedMode: "min", roadSnapMaxDistance: 100 },
       maps: [
         {
-          id: "islands",
-          name: "断网图",
+          id: "walled",
+          name: "隔墙图",
           width: 500,
           height: 300,
           routingMode: "road",
+          barriers: [{ id: "wall", name: "城墙", points: [{ x: 200, y: 0 }, { x: 200, y: 300 }] }],
           roads: [
             { id: "left", name: "左路", points: [{ x: 0, y: 0 }, { x: 50, y: 0 }] },
             { id: "right", name: "右路", points: [{ x: 300, y: 0 }, { x: 350, y: 0 }] },
@@ -509,23 +514,31 @@ describe("编辑端试算寻路 POST /api/worlds/:setId/maps/preview-route", () 
       ],
     };
     const unreachable = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
-      mapId: "islands",
+      mapId: "walled",
       from: { x: 10, y: 0 },
       to: { x: 320, y: 0 },
       registry: disconnected,
     });
     assert.equal(unreachable.status, 200);
-    const unreachableData = unreachable.json.data as { ok: boolean; reason: string; routingMode: string };
+    const unreachableData = unreachable.json.data as {
+      ok: boolean;
+      reason: string;
+      routingMode: string;
+      blockedBy?: { kind: string; id?: string; name?: string };
+    };
     assert.equal(unreachableData.ok, false);
     assert.equal(unreachableData.routingMode, "road");
-    assert.match(unreachableData.reason, /无法到达|不连通/);
+    assert.equal(unreachableData.blockedBy?.kind, "barrier");
+    assert.equal(unreachableData.blockedBy?.id, "wall");
+    assert.equal(unreachableData.blockedBy?.name, "城墙");
+    assert.match(unreachableData.reason, /不可通行线 "城墙" 阻挡通行（仅可沿道路跨越）/);
 
     const tooFarRegistry = {
       travel: { baseSpeed: 5, groupSpeedMode: "min", roadSnapMaxDistance: 5 },
       maps: [
         {
-          id: "islands",
-          name: "断网图",
+          id: "offroad",
+          name: "离路图",
           width: 500,
           height: 300,
           routingMode: "road",
@@ -533,20 +546,28 @@ describe("编辑端试算寻路 POST /api/worlds/:setId/maps/preview-route", () 
         },
       ],
     };
-    const tooFar = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
-      mapId: "islands",
+    const offRoad = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
+      mapId: "offroad",
       from: { x: 10, y: 20 },
       to: { x: 40, y: 0 },
       registry: tooFarRegistry,
     });
-    assert.equal(tooFar.status, 200);
-    const tooFarData = tooFar.json.data as { ok: boolean; reason: string; blockedBy?: { kind: string } };
-    assert.equal(tooFarData.ok, false);
-    assert.equal(tooFarData.blockedBy?.kind, "snap");
-    assert.match(tooFarData.reason, /过远/);
+    assert.equal(offRoad.status, 200);
+    const offRoadData = offRoad.json.data as {
+      ok: boolean;
+      rawPixelDistance: number;
+      usedRoadIds: string[];
+      speedUnit: string | null;
+      blockedBy?: { kind: string };
+    };
+    assert.equal(offRoadData.ok, true);
+    assert.equal(offRoadData.blockedBy, undefined);
+    assert.equal(offRoadData.speedUnit, null);
+    assert.deepEqual(offRoadData.usedRoadIds, []);
+    assert.ok(Math.abs(offRoadData.rawPixelDistance - Math.hypot(30, 20)) < 1e-6);
 
     const badBody = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
-      mapId: "islands",
+      mapId: "offroad",
       from: { x: 0, y: 0 },
     });
     assert.equal(badBody.status, 400);
@@ -560,7 +581,7 @@ describe("编辑端试算寻路 POST /api/worlds/:setId/maps/preview-route", () 
     assert.equal(missingMap.status, 400);
 
     const invalidDraft = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
-      mapId: "islands",
+      mapId: "walled",
       from: { x: 0, y: 0 },
       to: { x: 10, y: 0 },
       registry: {
@@ -583,5 +604,172 @@ describe("编辑端试算寻路 POST /api/worlds/:setId/maps/preview-route", () 
       },
     });
     assert.equal(invalidDraft.status, 400);
+  });
+});
+
+describe("编辑端试算寻路：草稿 barriers 与 km/h 速度单位", () => {
+  it("草稿注册表含不可通行线与 km/h：道路跨线成功并透传 speedUnit；无桥返回 barrier 阻塞；非法屏障 400", async (t) => {
+    const h = await serverHarness(t);
+    const baseRegistry = {
+      travel: {
+        baseSpeed: 6,
+        groupSpeedMode: "min",
+        distanceUnit: "m",
+        speedUnit: "km/h",
+        roadSnapMaxDistance: 20,
+      },
+      maps: [
+        {
+          id: "citadel",
+          name: "王都",
+          width: 1000,
+          height: 600,
+          routingMode: "road",
+          scale: { unitsPerPixel: 2.5, unit: "m" },
+          barriers: [
+            { id: "inner_wall", name: "内城墙", points: [{ x: 400, y: 0 }, { x: 400, y: 600 }] },
+            {
+              id: "river",
+              name: "安杜里亚河",
+              points: [{ x: 0, y: 500 }, { x: 1000, y: 500 }],
+              passable: true,
+            },
+          ],
+          roads: [
+            { id: "bridge", name: "城门大道", points: [{ x: 300, y: 300 }, { x: 500, y: 300 }], speedFactor: 1 },
+          ],
+          regions: [],
+          locations: [{ id: "east", name: "东市", x: 1000, y: 300 }],
+        },
+      ],
+    };
+    const crossed = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
+      mapId: "citadel",
+      from: { x: 0, y: 300 },
+      to: { x: 1000, y: 300 },
+      registry: baseRegistry,
+    });
+    assert.equal(crossed.status, 200);
+    const crossedData = crossed.json.data as {
+      ok: boolean;
+      routingMode: string;
+      speedUnit: string | null;
+      distanceUnit: string | null;
+      totalDistance: number;
+      rawPixelDistance: number;
+      speed: number;
+      travelMinutes: number;
+      usedRoadIds: string[];
+      segments: { roadId: string | null; length: number }[];
+      points: { x: number; y: number }[];
+    };
+    assert.equal(crossedData.ok, true);
+    assert.equal(crossedData.routingMode, "road");
+    assert.equal(crossedData.distanceUnit, "m");
+    assert.equal(crossedData.speedUnit, "km/h");
+    assert.equal(crossedData.speed, 6);
+    assert.equal(crossedData.rawPixelDistance, 1000);
+    assert.equal(crossedData.totalDistance, 2500);
+    assert.equal(crossedData.travelMinutes, 25);
+    assert.deepEqual(crossedData.usedRoadIds, ["bridge"]);
+    assert.ok(crossedData.segments.some((seg) => seg.roadId === "bridge"));
+    assert.ok(crossedData.segments.some((seg) => seg.roadId === null));
+    assert.deepEqual(crossedData.points[0], { x: 0, y: 300 });
+    assert.deepEqual(crossedData.points[crossedData.points.length - 1], { x: 1000, y: 300 });
+
+    // 无桥：不可通行线阻断，返回 barrier 阻塞及名称
+    const noBridgeRegistry = {
+      ...baseRegistry,
+      maps: [{ ...baseRegistry.maps[0]!, roads: [] }],
+    };
+    const blocked = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
+      mapId: "citadel",
+      from: { x: 0, y: 300 },
+      to: { x: 1000, y: 300 },
+      registry: noBridgeRegistry,
+    });
+    assert.equal(blocked.status, 200);
+    const blockedData = blocked.json.data as {
+      ok: boolean;
+      reason: string;
+      blockedBy?: { kind: string; id?: string; name?: string };
+    };
+    assert.equal(blockedData.ok, false);
+    assert.equal(blockedData.blockedBy?.kind, "barrier");
+    assert.equal(blockedData.blockedBy?.id, "inner_wall");
+    assert.equal(blockedData.blockedBy?.name, "内城墙");
+    assert.match(blockedData.reason, /不可通行线 "内城墙" 阻挡通行（仅可沿道路跨越）/);
+
+    // 非法屏障（重复 ID / 非法表达式）→ 400
+    const duplicateIds = {
+      ...baseRegistry,
+      maps: [
+        {
+          ...baseRegistry.maps[0]!,
+          barriers: [baseRegistry.maps[0]!.barriers[0]!, baseRegistry.maps[0]!.barriers[0]!],
+        },
+      ],
+    };
+    const dup = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
+      mapId: "citadel",
+      from: { x: 0, y: 300 },
+      to: { x: 10, y: 300 },
+      registry: duplicateIds,
+    });
+    assert.equal(dup.status, 400);
+    const badExprRegistry = {
+      ...baseRegistry,
+      maps: [
+        {
+          ...baseRegistry.maps[0]!,
+          barriers: [
+            {
+              ...baseRegistry.maps[0]!.barriers[0]!,
+              passableWhen: "world.gateOpen ==",
+            },
+          ],
+        },
+      ],
+    };
+    const badExpr = await callJson(h.port, "POST", "/api/worlds/w/maps/preview-route", {
+      mapId: "citadel",
+      from: { x: 0, y: 300 },
+      to: { x: 10, y: 300 },
+      registry: badExprRegistry,
+    });
+    assert.equal(badExpr.status, 400);
+  });
+
+  it("PUT /api/worlds/:setId/maps 持久化 barriers 与 speedUnit，GET 回读一致", async (t) => {
+    const h = await serverHarness(t);
+    const payload = {
+      travel: { baseSpeed: 6, groupSpeedMode: "min", distanceUnit: "m", speedUnit: "km/h" },
+      maps: [
+        {
+          id: "fort",
+          name: "要塞",
+          width: 200,
+          height: 200,
+          scale: { unitsPerPixel: 50, unit: "cm" },
+          barriers: [{ id: "wall", name: "内城墙", points: [{ x: 100, y: 0 }, { x: 100, y: 200 }] }],
+        },
+      ],
+    };
+    const saved = await callJson(h.port, "PUT", "/api/worlds/w/maps", payload);
+    assert.equal(saved.status, 200);
+    const fetched = await callJson(h.port, "GET", "/api/worlds/w/maps");
+    assert.equal(fetched.status, 200);
+    const data = fetched.json.data as {
+      exists: boolean;
+      maps: {
+        travel?: { speedUnit?: string };
+        maps: { id: string; scale?: { unit: string }; barriers: { id: string; name: string }[] }[];
+      };
+    };
+    assert.equal(data.exists, true);
+    assert.equal(data.maps.travel?.speedUnit, "km/h");
+    assert.equal(data.maps.maps[0]!.scale?.unit, "cm");
+    assert.deepEqual(data.maps.maps[0]!.barriers.map((b) => b.id), ["wall"]);
+    assert.equal(data.maps.maps[0]!.barriers[0]!.name, "内城墙");
   });
 });

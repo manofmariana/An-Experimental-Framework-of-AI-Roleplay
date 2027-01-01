@@ -45,6 +45,8 @@ const LAYER_OPTIONS = [
   { key: "parentRegionLabels", label: "父区域水印" },
   { key: "roads", label: "道路" },
   { key: "roadLabels", label: "道路名称" },
+  { key: "barriers", label: "不可通行线" },
+  { key: "barrierLabels", label: "不可通行线名称" },
   { key: "locationLabels", label: "地点名称" },
   { key: "levelBadges", label: "Lv. 徽标" },
 ];
@@ -402,6 +404,7 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
         badge: viewerLabelBadge("region", region),
       })),
       roads: (map.roads ?? []).map((road) => ({ ...road, badge: "" })),
+      barriers: (map.barriers ?? []).map((barrier) => ({ ...barrier, badge: "" })),
     };
   }
 
@@ -412,6 +415,7 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
     if (item.muted) classes.push("is-muted");
     if (item.kind === "location") classes.push("map-label-location");
     else if (item.kind === "road") classes.push("map-label-road");
+    else if (item.kind === "barrier") classes.push("map-label-barrier");
     else if (item.kind === "character") classes.push("map-label-character");
     else if (item.tier === "parent-region") classes.push("map-label-parent-region");
     else classes.push("map-label-leaf-region");
@@ -427,7 +431,7 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
       opacity: item.opacity,
       "pointer-events": "none",
     });
-    if (item.kind === "road" && item.angleDeg !== 0) {
+    if ((item.kind === "road" || item.kind === "barrier") && item.angleDeg !== 0) {
       g.setAttribute?.("transform", `rotate(${item.angleDeg} ${item.x} ${item.y})`);
     }
     if (item.hasPill) {
@@ -444,12 +448,15 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
         }),
       );
     }
-    if (item.angleDeg !== 0 && item.kind === "road") {
+    if (item.angleDeg !== 0 && (item.kind === "road" || item.kind === "barrier")) {
       g.appendChild(
         createSvgEl(el, "text", {
           x: item.x,
           y: item.y,
-          class: "map-label__text map-label-road__text",
+          class:
+            item.kind === "barrier"
+              ? "map-label__text map-label-barrier__text"
+              : "map-label__text map-label-road__text",
           "font-size": item.fontSize,
           "text-anchor": item.textAnchor,
           "dominant-baseline": "central",
@@ -563,15 +570,19 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
     if (previewResult.ok === true) {
       previewBanner.className = "map-viewer__preview-banner is-ok";
       const unit =
-        previewResult.distanceUnit === "m" || previewResult.distanceUnit === "km"
+        previewResult.distanceUnit === "cm" ||
+        previewResult.distanceUnit === "m" ||
+        previewResult.distanceUnit === "km"
           ? previewResult.distanceUnit
           : null;
       const distanceText = unit
         ? formatMapDistanceValue(previewResult.totalDistance, unit)
         : formatCoord(previewResult.totalDistance);
-      const speedText = unit
-        ? formatMapSpeedValue(previewResult.speed, unit)
-        : formatCoord(previewResult.speed);
+      const speedUnit = previewResult.speedUnit ?? unit;
+      const speedText =
+        speedUnit === null || speedUnit === undefined
+          ? formatCoord(previewResult.speed)
+          : formatMapSpeedValue(previewResult.speed, speedUnit);
       const text = `路线预览：距离 ${distanceText} · 速度 ${speedText} · 预计耗时 ${formatCoord(previewResult.travelMinutes)} 分钟`;
       previewBanner.appendChild(el("span", "map-viewer__preview-text", text));
     } else {
@@ -621,7 +632,7 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
       if (active) {
         const isRoad = active.routingMode === "road";
         routingBadge.set({
-          text: isRoad ? "道路寻路" : "直线寻路",
+          text: isRoad ? "混合寻路" : "直线寻路",
           tone: isRoad ? "accent" : "neutral",
         });
       }
@@ -648,16 +659,17 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
     if (!selectedItem) {
       const regions = Array.isArray(map.regions) ? map.regions : [];
       const roads = Array.isArray(map.roads) ? map.roads : [];
+      const barriers = Array.isArray(map.barriers) ? map.barriers : [];
       const locations = Array.isArray(map.locations) ? map.locations : [];
       const chars = Array.isArray(map.characters) ? map.characters : [];
       const tip = previewMode
         ? "路线预览模式已开启：点击地点或画布任意位置测算路线"
-        : "点击区域、道路、地点或角色标记查看详情";
+        : "点击区域、道路、不可通行线、地点或角色标记查看详情";
       infoBar.appendChild(
         el(
           "div",
           "map-viewer__info-empty",
-          `可见区域 ${regions.length} · 道路 ${roads.length} · 地点 ${locations.length} · 角色 ${chars.length}（${tip}）`,
+          `可见区域 ${regions.length} · 道路 ${roads.length} · 不可通行线 ${barriers.length} · 地点 ${locations.length} · 角色 ${chars.length}（${tip}）`,
         ),
       );
       return;
@@ -786,6 +798,30 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
       return;
     }
 
+    if (selectedItem.kind === "barrier") {
+      const barrier = (map.barriers ?? []).find((b) => b.id === selectedItem.id);
+      if (!barrier) {
+        selectedItem = null;
+        renderInfoBar(map);
+        return;
+      }
+      const isPassable = barrier.passable === true;
+      head.append(
+        createBadge({ el, text: isPassable ? "已放行" : "阻断", tone: isPassable ? "success" : "danger" }).root,
+        el("strong", "map-viewer__info-title", barrier.name || barrier.id),
+      );
+      const parts = [isPassable ? "已放行" : "阻断（仅可沿道路跨越）"];
+      if (Array.isArray(barrier.requiredAbilities) && barrier.requiredAbilities.length > 0) {
+        parts.push(`跨越所需能力：${barrier.requiredAbilities.join("、")}`);
+      }
+      meta.textContent = parts.join(" · ");
+      infoBar.append(head, meta);
+      if (barrier.description) {
+        infoBar.appendChild(el("div", "map-viewer__info-desc", barrier.description));
+      }
+      return;
+    }
+
     if (selectedItem.kind === "region") {
       const region = (map.regions ?? []).find((r) => r.id === selectedItem.id);
       if (!region) {
@@ -823,9 +859,10 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
       return;
     }
     let zoom = state.viewport?.zoom ?? 1;
+    let svgRect = null;
     try {
-      const rect = typeof state.svg?.getBoundingClientRect === "function" ? state.svg.getBoundingClientRect() : null;
-      if (rect) zoom = viewportDisplayScale(rect, state.viewport);
+      svgRect = typeof state.svg?.getBoundingClientRect === "function" ? state.svg.getBoundingClientRect() : null;
+      if (svgRect) zoom = viewportDisplayScale(svgRect, state.viewport);
     } catch {
       zoom = state.viewport?.zoom ?? 1;
     }
@@ -837,6 +874,22 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
     state.bar.hidden = false;
     state.label.textContent = spec.label;
     state.line.setAttribute("style", `width:${Math.round(spec.barPx * 100) / 100}px`);
+    try {
+      const hostRect =
+        typeof state.container?.getBoundingClientRect === "function" ? state.container.getBoundingClientRect() : null;
+      if (hostRect && svgRect && svgRect.width > 0 && svgRect.height > 0 && state.viewport) {
+        const vb = viewportToViewBox(state.viewport);
+        const fit = Math.min(svgRect.width / vb.width, svgRect.height / vb.height);
+        const renderedW = vb.width * fit;
+        const renderedH = vb.height * fit;
+        const mapLeft = Math.max(8, Math.round(svgRect.left - hostRect.left + (svgRect.width - renderedW) / 2));
+        const mapBottom = Math.max(8, Math.round(hostRect.bottom - svgRect.bottom + (svgRect.height - renderedH) / 2));
+        state.bar.style.left = `${mapLeft + 12}px`;
+        state.bar.style.bottom = `${mapBottom + 12}px`;
+      }
+    } catch {
+      // 桩环境无布局尺寸时保持默认 CSS 定位
+    }
   }
 
   function scheduleViewerScaleBarUpdate() {
@@ -844,7 +897,18 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
     if (scaleBarRaf !== null) globalThis.cancelAnimationFrame?.(scaleBarRaf);
     scaleBarRaf = globalThis.requestAnimationFrame(() => {
       scaleBarRaf = null;
-      if (!disposed) updateViewerScaleBar();
+      if (disposed) return;
+      updateViewerScaleBar();
+      const context = labelContext;
+      if (context && Array.isArray(context.reservedNodes)) {
+        const nextBoxes = measureReservedBoxes(context.svg, context.reservedNodes, context.viewport);
+        const nextSig = JSON.stringify(nextBoxes);
+        if (nextSig !== context.reservedSig) {
+          context.reservedBoxes = nextBoxes;
+          context.reservedSig = nextSig;
+          refreshViewerLabels();
+        }
+      }
     });
   }
 
@@ -1191,6 +1255,61 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
     }
     svg.appendChild(regionsGroup);
 
+    // 不可通行线层（区域之上、道路之下；阻断态醒目虚线，放行态柔和虚线）
+    const barriersGroup = createSvgEl(el, "g", { class: "map-viewer__barriers" });
+    if (layerVisibility.barriers === true) {
+      const barrierStrokeW = Math.max(3, 4.4 * scale);
+      for (const barrier of map.barriers ?? []) {
+        const active = selectedItem?.kind === "barrier" && selectedItem.id === barrier.id;
+        const isPassable = barrier.passable === true;
+        const classes = ["map-viewer__barrier", isPassable ? "is-passable" : "is-blocking"];
+        if (active) classes.push("is-selected");
+        const g = createSvgEl(el, "g", {
+          class: classes.join(" "),
+          "data-barrier-id": barrier.id,
+        });
+        const ptsAttr = polylineToSvgPoints(barrier.points);
+        const hitLine = createSvgEl(el, "polyline", {
+          points: ptsAttr,
+          class: "map-viewer__barrier-hit",
+          fill: "none",
+          "stroke-width": Math.max(14, barrierStrokeW * 4),
+        });
+        const casing = createSvgEl(el, "polyline", {
+          points: ptsAttr,
+          class: "map-viewer__barrier-casing",
+          fill: "none",
+          "stroke-width": active ? barrierStrokeW * 1.9 : barrierStrokeW * 1.5,
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        });
+        const visLine = createSvgEl(el, "polyline", {
+          points: ptsAttr,
+          class: "map-viewer__barrier-line",
+          fill: "none",
+          "stroke-width": active ? barrierStrokeW * 1.25 : barrierStrokeW,
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        });
+        const onBarrierClick = (ev) => {
+          if (consumeSuppressedClick()) { ev.stopPropagation?.(); return; }
+          layerMenuOpen = false;
+          if (previewMode) return;
+          ev.stopPropagation?.();
+          selectedItem = { kind: "barrier", id: barrier.id };
+          renderBody();
+        };
+        hitLine.addEventListener?.("click", onBarrierClick);
+        casing.addEventListener?.("click", onBarrierClick);
+        visLine.addEventListener?.("click", onBarrierClick);
+        g.addEventListener?.("pointerenter", () => setViewerHover({ kind: "barrier", id: barrier.id }));
+        g.addEventListener?.("pointerleave", () => setViewerHover(null));
+        g.append(hitLine, casing, visLine);
+        barriersGroup.appendChild(g);
+      }
+    }
+    svg.appendChild(barriersGroup);
+
     // 可见道路层（区域之上、地点与角色之下）
     const roadsGroup = createSvgEl(el, "g", { class: "map-viewer__roads" });
     if (layerVisibility.roads === true) {
@@ -1424,15 +1543,23 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
     const scaleBarLabel = el("span", "map-scale-bar__label");
     scaleBarEl.append(scaleBarLine, scaleBarLabel);
     scaleBarEl.hidden = !map.scale;
-    scaleBarState = { bar: scaleBarEl, line: scaleBarLine, label: scaleBarLabel, map, svg, width, height, viewport: vp };
+    scaleBarState = {
+      bar: scaleBarEl,
+      line: scaleBarLine,
+      label: scaleBarLabel,
+      container: canvasWrap,
+      map,
+      svg,
+      width,
+      height,
+      viewport: vp,
+    };
     canvasWrap.appendChild(scaleBarEl);
     body.appendChild(canvasWrap);
 
-    const reservedBoxes = measureReservedBoxes(
-      svg,
-      [controls.controls, controls.popover, scaleBarEl],
-      vp,
-    );
+    updateViewerScaleBar();
+    const reservedNodes = [controls.controls, controls.popover, scaleBarEl];
+    const reservedBoxes = measureReservedBoxes(svg, reservedNodes, vp);
     const parentGroup = createSvgEl(el, "g", {
       class: "map-label-layer map-label-layer--parent",
       "pointer-events": "none",
@@ -1448,12 +1575,14 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
       svg,
       width,
       height,
+      viewport: vp,
+      reservedNodes,
       reservedBoxes,
+      reservedSig: JSON.stringify(reservedBoxes),
       parentGroup,
       foregroundGroup,
     };
     refreshViewerLabels();
-    updateViewerScaleBar();
     scheduleViewerScaleBarUpdate();
     renderInfoBar(map);
   }

@@ -14,6 +14,7 @@ import type { VarChange } from "../truth/varChanges.js";
 import { varWriteDepsOf, writeVars, type VarWriteRequest } from "../truth/varWrite.js";
 import type { AdjudicationTravel } from "../types.js";
 import {
+  DEFAULT_TRAVEL_BASE_SPEED,
   encounterDistanceToPixels,
   findContainingRegions,
   resolveCharacterMapPosition,
@@ -78,7 +79,7 @@ export function buildTravelerContext(
 ): TravelerEvalContext {
   const actorTree = truth.characters.tree(cid) as Record<string, unknown>;
   const { held } = readActorAbilities(truth, cid, parsedSys);
-  const readerScope = actionReaderScope(truth, cid);
+  const readerScope = actionReaderScope(truth, cid, parsedSys.mapsRegistry);
   return {
     cid,
     actorTree,
@@ -359,7 +360,7 @@ function resolveSingleTravelPlan(
         to,
         targetLocation,
         resolvedDestName,
-        speed: registry.travel?.baseSpeed ?? 1,
+        speed: registry.travel?.baseSpeed ?? DEFAULT_TRAVEL_BASE_SPEED,
         travelMinutes: totalMinutes,
         segments,
         extraMinutes,
@@ -419,7 +420,7 @@ function resolveSingleTravelPlan(
       to,
       targetLocation,
       resolvedDestName,
-      speed: registry.travel?.baseSpeed ?? 1,
+      speed: registry.travel?.baseSpeed ?? DEFAULT_TRAVEL_BASE_SPEED,
       travelMinutes: totalMinutes,
       segments,
       extraMinutes,

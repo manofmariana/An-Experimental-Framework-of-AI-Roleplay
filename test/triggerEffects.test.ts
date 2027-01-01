@@ -3,10 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { evaluateTriggers, MAX_TRIGGER_PASSES } from "../src/application/triggerEffects.js";
+import {
+  advanceTravelsToClock,
+  applyGmTravels,
+  syncCharacterMapPosition,
+} from "../src/application/mapTravelEffects.js";
+import type { DicePort } from "../src/ports.js";
 import type { TriggerEffectSpec } from "../src/vars/triggers.js";
 import type { TruthStores } from "../src/truth/stores.js";
+import { parseSys } from "../src/truth/sysStore.js";
 import {
   buildCharacterState,
+  buildLocationTagTruth,
   buildTruthStores,
   buildWorldTree,
   TEST_VARS_TEMPLATE_RAW,
@@ -490,5 +498,177 @@ describe("GameSession 提交点接入与回溯", () => {
     };
     assert.equal(sysAfter.gm_trigger, false);
     assert.equal(Object.hasOwn(sysAfter.trigger_active, "t_gm_cycle::"), false);
+  });
+});
+
+describe("evaluateTriggers：多级位置 TAG 经 has_tag 参与求值（读取期注入、零落盘）", () => {
+  function locationWorld(): Record<string, unknown> {
+    const world = buildWorldTree(0);
+    world["A"] = { value: 0, tags: [] };
+    world["fresh"] = { value: 0, tags: [] };
+    world["omen"] = { value: 0, tags: [] };
+    world["hp"] = { value: 0, tags: [] };
+    return world;
+  }
+
+  function locationTriggers(): unknown[] {
+    return [
+      trigger(
+        "t_campus",
+        [{ id: "b1", conditions: ['has_tag(c, "王立高等学校")'] }],
+        [{ type: "set_var", path: "world.A", value: 1, lifecycle: "while_true" }],
+        [{ var: "c", source: "characters[*]" }],
+      ),
+      trigger(
+        "t_core",
+        [{ id: "b1", conditions: ['has_tag(c, "学府核心区")'] }],
+        [{ type: "set_var", path: "world.fresh", value: 1, lifecycle: "while_true" }],
+        [{ var: "c", source: "characters[*]" }],
+      ),
+      trigger(
+        "t_arcane",
+        [{ id: "b1", conditions: ['has_tag(c, "奥术高地")'] }],
+        [{ type: "set_var", path: "world.omen", value: 1, lifecycle: "while_true" }],
+        [{ var: "c", source: "characters[*]" }],
+      ),
+      trigger(
+        "t_exit",
+        [{ id: "b1", conditions: ['has_tag(c, "东北外街与东桥通道")'] }],
+        [{ type: "set_var", path: "world.hp", value: 1, lifecycle: "while_true" }],
+        [{ var: "c", source: "characters[*]" }],
+      ),
+    ];
+  }
+
+  it("has_tag(c, 高层区域名) 命中并按移动升降沿撤回；tree.has_tag 落盘池零脏副本", () => {
+    const truth = buildLocationTagTruth({ world: locationWorld(), triggers: locationTriggers() });
+    const poolSnapshot = structuredClone(truth.characters.tree("C0")["has_tag"]);
+    const initialPool = (poolSnapshot as { value: string[] }).value;
+    assert.ok(initialPool.includes("大图书馆"), "落盘池只含当前地点叶子名");
+    for (const expanded of [
+      "王立高等学校",
+      "学府核心区",
+      "安都瑞尔城",
+      "通往王立高等学校",
+      "王立高等学校与学府镇",
+    ]) {
+      assert.equal(initialPool.includes(expanded), false, `落盘池不应含展开层级名 ${expanded}`);
+    }
+
+    evaluateTriggers(truth);
+    assert.equal(worldValue(truth, "A"), 1, "has_tag(c, 王立高等学校) 命中");
+    assert.equal(worldValue(truth, "fresh"), 1, "has_tag(c, 学府核心区) 命中");
+    assert.equal(worldValue(truth, "omen"), 0);
+    assert.equal(worldValue(truth, "hp"), 0);
+    assert.deepEqual(activeKeys(truth, "t_campus::"), ["t_campus::c=C0"]);
+    assert.deepEqual(activeKeys(truth, "t_core::"), ["t_core::c=C0"]);
+    assert.deepEqual(
+      truth.characters.tree("C0")["has_tag"],
+      poolSnapshot,
+      "求值后落盘 has_tag 原样不变（多级位置名只存在于读取期）",
+    );
+
+    // 移到奥术高地：仍持王立高等学校；学府核心区下降沿撤回，奥术高地上升沿命中
+    syncCharacterMapPosition(truth, parseSys(truth.sys.saveData()), "C0", "royal_academy", 450, 150, {
+      locationName: "奥术学院楼",
+    });
+    evaluateTriggers(truth);
+    assert.equal(worldValue(truth, "A"), 1, "仍在王立高等学校层级内，不触发下降沿");
+    assert.equal(worldValue(truth, "fresh"), 0, "离开学府核心区后 while_true 撤回");
+    assert.equal(worldValue(truth, "omen"), 1, "奥术高地上升沿命中");
+    assert.deepEqual(activeKeys(truth, "t_campus::"), ["t_campus::c=C0"]);
+    assert.deepEqual(activeKeys(truth, "t_core::"), []);
+    assert.deepEqual(activeKeys(truth, "t_arcane::"), ["t_arcane::c=C0"]);
+
+    // 跨子图回到父图市政区：所有校内层级触发器下降沿撤回
+    syncCharacterMapPosition(
+      truth,
+      parseSys(truth.sys.saveData()),
+      "C0",
+      "anduria_city",
+      600,
+      250,
+      { locationName: "市政厅" },
+    );
+    evaluateTriggers(truth);
+    assert.equal(worldValue(truth, "A"), 0);
+    assert.equal(worldValue(truth, "omen"), 0);
+    assert.equal(worldValue(truth, "hp"), 0);
+    assert.deepEqual(activeKeys(truth, "t_campus::"), []);
+    assert.deepEqual(activeKeys(truth, "t_arcane::"), []);
+    // 落盘池仅随地点叶子名更新，仍不含任何多级展开名
+    const movedPool = (truth.characters.tree("C0")["has_tag"] as { value: string[] }).value;
+    assert.ok(movedPool.includes("市政厅"));
+    for (const expanded of [
+      "王立高等学校",
+      "学府核心区",
+      "奥术高地",
+      "东北外街与东桥通道",
+      "安都瑞尔城",
+      "安都瑞尔内城",
+      "市政区",
+    ]) {
+      assert.equal(movedPool.includes(expanded), false, `落盘池不应含展开层级名 ${expanded}`);
+    }
+  });
+
+  it("旅途按 world.time.clock 实时采样：出发在学府核心区，途中进入奥术高地/离开校园时旧区域下降沿，到达后停留目标区域", () => {
+    const truth = buildLocationTagTruth({ world: locationWorld(), triggers: locationTriggers() });
+    const parsed = parseSys(truth.sys.saveData());
+    const dice: DicePort = () => 10;
+    const applied = applyGmTravels(truth, parsed, [{ cids: ["C0"], target_location_id: "loc_exit" }], dice);
+    assert.ok(applied.changes.length > 0);
+    const travel = truth.characters.get("C0").travel;
+    assert.ok(travel !== null, "applyGmTravels 应写入 travel 状态");
+    assert.equal(travel?.mapId, "royal_academy");
+    assert.equal(travel?.destination.locationName, "通往安都瑞尔内城");
+
+    // t=0：出发坐标 (100,100) 在学府核心区
+    evaluateTriggers(truth);
+    assert.equal(worldValue(truth, "A"), 1);
+    assert.equal(worldValue(truth, "fresh"), 1);
+    assert.equal(worldValue(truth, "omen"), 0);
+    assert.equal(worldValue(truth, "hp"), 0);
+
+    // t=30：采样坐标 (≈388.5, 182.4) 位于奥术高地
+    truth.world.setClock(30);
+    evaluateTriggers(truth);
+    assert.equal(worldValue(truth, "A"), 1, "仍在王立高等学校层级内");
+    assert.equal(worldValue(truth, "fresh"), 0, "离开学府核心区后旧区域下降沿");
+    assert.equal(worldValue(truth, "omen"), 1, "进入奥术高地后上升沿");
+    assert.equal(worldValue(truth, "hp"), 0);
+
+    // t=60：采样坐标 (≈676.9, 264.8) 已离开校园进入东北外街与东桥通道
+    truth.world.setClock(60);
+    evaluateTriggers(truth);
+    assert.equal(worldValue(truth, "A"), 0, "离开王立高等学校后下降沿");
+    assert.equal(worldValue(truth, "omen"), 0);
+    assert.equal(worldValue(truth, "hp"), 1, "进入东北外街与东桥通道后上升沿");
+    assert.deepEqual(activeKeys(truth, "t_campus::"), []);
+    assert.deepEqual(activeKeys(truth, "t_arcane::"), []);
+    assert.deepEqual(activeKeys(truth, "t_exit::"), ["t_exit::c=C0"]);
+
+    // 旅途中落盘池仍不写多级位置名
+    const travelPool = (truth.characters.tree("C0")["has_tag"] as { value: string[] }).value;
+    for (const expanded of [
+      "王立高等学校",
+      "学府核心区",
+      "奥术高地",
+      "东北外街与东桥通道",
+      "安都瑞尔城",
+    ]) {
+      assert.equal(travelPool.includes(expanded), false, `旅途中落盘池不应含 ${expanded}`);
+    }
+
+    // t=73 到达：推进坐标与地点名、清空 travel，静态位置仍命中目标区域
+    const advanced = advanceTravelsToClock(truth, parsed, 73, dice);
+    assert.deepEqual(advanced.arrivedCids, ["C0"]);
+    assert.equal(truth.characters.get("C0").travel, null);
+    evaluateTriggers(truth);
+    assert.equal(worldValue(truth, "hp"), 1);
+    assert.equal(worldValue(truth, "A"), 0);
+    assert.equal(worldValue(truth, "fresh"), 0);
+    assert.equal(worldValue(truth, "omen"), 0);
+    assert.deepEqual(activeKeys(truth, "t_exit::"), ["t_exit::c=C0"]);
   });
 });

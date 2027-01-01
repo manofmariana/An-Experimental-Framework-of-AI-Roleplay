@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isActionVisibleTo, readActionCatalog } from "../src/truth/actionCatalog.js";
+import {
+  actionReaderScope,
+  isActionVisibleTo,
+  readActionCatalog,
+  readActionScope,
+} from "../src/truth/actionCatalog.js";
 import { compileWorldActions, type ActionDefinition } from "../src/truth/actionsStore.js";
 import { ArchiveStore } from "../src/truth/archive.js";
 import { CharactersStore } from "../src/truth/charactersStore.js";
@@ -14,11 +19,14 @@ import {
   ACTION_VARS_TEMPLATE_RAW,
   buildActionElement,
   buildActionVarsTemplate,
+  buildLocationTagTruth,
   buildManifest,
   buildPromptsStore,
   buildSysFile,
   buildVarsTemplate,
+  buildWorldTree,
   buildWorldActionsTree,
+  writeMapLocation,
 } from "./builders/index.js";
 
 // ---------------------------------------------------------------------------
@@ -205,5 +213,81 @@ describe("isActionVisibleTo（id 末端 TAG × 角色读者）", () => {
     const entry = readActionCatalog(truth.world.world, TEMPLATE).entries.get("hidden")!;
     assert.equal(isActionVisibleTo(truth, "C0", entry), true);
     assert.equal(isActionVisibleTo(truth, "C1001", entry), false);
+  });
+});
+
+describe("actionReaderScope / readActionScope：多级位置 TAG 读取期接入", () => {
+  const entries: EntrySpec[] = [
+    { id: "academy_notice", tags: [{ name: "王立高等学校", level: 1 }] },
+    { id: "core_secret", tags: [{ name: "学府核心区", level: 1 }] },
+    { id: "municipal_action", tags: [{ name: "市政区", level: 1 }] },
+  ];
+
+  it("动作挂高层区域名按当前位置对读者可见：校内移动保持、离开校园后隐藏；categoryInstances.location 同步展开", () => {
+    const world = { ...buildWorldTree(0), ...worldOf(entries) };
+    const truth = buildLocationTagTruth({ world });
+    const visibleIds = (): string[] => readActionScope(truth, "C0").list.map((entry) => entry.id);
+    const scope = actionReaderScope(truth, "C0");
+    for (const name of [
+      "安都瑞尔城",
+      "通往王立高等学校",
+      "王立高等学校与学府镇",
+      "王立高等学校",
+      "学府核心区",
+      "大图书馆",
+    ]) {
+      assert.ok(scope.tags.has(name), `角色有效 TAG 应含 ${name}`);
+      assert.ok(scope.categoryInstances?.location?.has(name), `location 类别实例集应含 ${name}`);
+    }
+    assert.deepEqual(visibleIds(), ["academy_notice", "core_secret"]);
+
+    // 同一子图内移到奥术高地：王立高等学校动作仍可见，学府核心区动作隐藏
+    writeMapLocation(truth, "C0", { mapId: "royal_academy", x: 450, y: 150, name: "奥术学院楼" });
+    assert.deepEqual(visibleIds(), ["academy_notice"]);
+
+    // 跨子图回到父图市政区：全部校内动作隐藏，市政区动作可见
+    writeMapLocation(truth, "C0", { mapId: "anduria_city", x: 600, y: 250, name: "市政厅" });
+    const scoped = readActionScope(truth, "C0");
+    assert.deepEqual(scoped.list.map((entry) => entry.id), ["municipal_action"]);
+    assert.ok(scoped.definitions.has("academy_notice"), "不可见公共定义仍在解析面（执行期可区分不可见）");
+    assert.equal(
+      isActionVisibleTo(truth, "C0", scoped.publicCatalog.entries.get("academy_notice")!),
+      false,
+    );
+    assert.equal(
+      isActionVisibleTo(truth, "C0", scoped.publicCatalog.entries.get("municipal_action")!),
+      true,
+    );
+    const municipalScope = actionReaderScope(truth, "C0");
+    assert.ok(municipalScope.tags.has("市政区"));
+    for (const stale of ["王立高等学校", "学府核心区", "大图书馆"]) {
+      assert.equal(municipalScope.tags.has(stale), false);
+      assert.equal(municipalScope.categoryInstances?.location?.has(stale), false);
+    }
+    assert.ok(municipalScope.categoryInstances?.location?.has("市政区"));
+  });
+
+  it("缺 maps 字段 / 非完整 sys 的假真值安全回退：不抛错，按未启用地图处理", () => {
+    const fake = {
+      characters: {
+        get: () => ({ channel: null, channel_methods: [], omniscience: 0, location: { name: "灯塔" } }),
+        all: () => ({
+          C0: {
+            cid: "C0",
+            channel: null,
+            channel_methods: [],
+            omniscience: 0,
+            location: { name: "灯塔" },
+          },
+        }),
+        tagNames: () => ["C0", "灯塔"],
+      },
+      sys: { saveData: () => ({}) },
+    } as unknown as TruthStores;
+    const scope = actionReaderScope(fake, "C0");
+    assert.deepEqual([...scope.tags].sort(), ["C0", "灯塔"]);
+    assert.deepEqual(scope.categoryInstances?.location, new Set(["灯塔"]));
+    const noSys = { ...fake, sys: undefined } as unknown as TruthStores;
+    assert.deepEqual([...actionReaderScope(noSys, "C0").tags].sort(), ["C0", "灯塔"]);
   });
 });
