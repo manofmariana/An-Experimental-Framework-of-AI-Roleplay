@@ -696,6 +696,7 @@ describe("statusEffects：应用层生命周期与会话内核集成", () => {
                 remaining_turns: 2,
                 on_expire: "clear",
                 periodic_effects: [{ path: "hp", op: "-=", expr: "7" }],
+                stackMode: "add_separate",
               }),
             ),
           ],
@@ -704,14 +705,7 @@ describe("statusEffects：应用层生命周期与会话内核集成", () => {
       "program",
       deps,
     );
-    // status_effect 结构化声明未含 stackMode，编译后再在内存态注入以验证 add_separate 同 id 配额边界
     const runtime = makeActionRuntime(truth, "C0");
-    const compiled = runtime.definitions.get("dup_stack")!;
-    const applyOp = compiled.stages[0]!.ops[0]! as {
-      kind: "apply_status";
-      status: Record<string, unknown>;
-    };
-    applyOp.status["stackMode"] = "add_separate";
 
     planActorDecision(truth, {
       cid: "C0",
