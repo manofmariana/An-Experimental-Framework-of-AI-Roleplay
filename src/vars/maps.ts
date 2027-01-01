@@ -116,6 +116,8 @@ export const MapRegionSchema = z
     parentId: z.string().min(1).nullable().optional(),
     /** 多边形顶点数组（至少 3 个点；矩形由 4 顶点表达，统一数据结构） */
     polygon: z.array(MapPointSchema).min(3),
+    /** 合并产生的附加地块（每个多边形至少 3 点；空时省略）。与 polygon 共同组成同一区域。 */
+    extraPolygons: z.array(z.array(MapPointSchema).min(3)).optional(),
     /** 区域层级 / 探索与突发参考基准 level（有限数，可由子地点继承） */
     level: z.number().finite(),
     /** 动态 level 覆写规则（按序取首条命中） */
@@ -736,14 +738,279 @@ export function regionDepth(map: MapDefinition, regionId: string): number {
   return chain.length === 0 ? -1 : chain.length - 1;
 }
 
+/** 返回区域全部地块（主地块在前，附加地块在后）。 */
+export function regionPolygonsOf(
+  region: Pick<MapRegion, "polygon" | "extraPolygons">,
+): readonly (readonly MapPoint[])[] {
+  if (region.extraPolygons === undefined || region.extraPolygons.length === 0) {
+    return [region.polygon];
+  }
+  return [region.polygon, ...region.extraPolygons];
+}
+
+/** 区域全部地块的绝对面积之和。 */
+export function regionArea(region: Pick<MapRegion, "polygon" | "extraPolygons">): number {
+  let total = 0;
+  for (const poly of regionPolygonsOf(region)) {
+    total += polygonArea(poly);
+  }
+  return total;
+}
+
+/** 点是否落在区域任一地块（内部、边上或顶点上）内。 */
+export function isPointInRegion(
+  point: MapPoint,
+  region: Pick<MapRegion, "polygon" | "extraPolygons">,
+): boolean {
+  for (const poly of regionPolygonsOf(region)) {
+    if (isPointInPolygon(point, poly)) return true;
+  }
+  return false;
+}
+
+function isPointStrictlyInPolygon(point: MapPoint, polygon: readonly MapPoint[], eps = GEOM_EPS): boolean {
+  if (polygon.length < 3) return false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const dx = polygon[i]!.x - polygon[j]!.x;
+    const dy = polygon[i]!.y - polygon[j]!.y;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq <= eps * eps) {
+      if (Math.hypot(point.x - polygon[j]!.x, point.y - polygon[j]!.y) <= eps) return false;
+    } else {
+      const t = ((point.x - polygon[j]!.x) * dx + (point.y - polygon[j]!.y) * dy) / lenSq;
+      if (t >= -eps && t <= 1 + eps) {
+        const clamped = Math.max(0, Math.min(1, t));
+        const projX = polygon[j]!.x + clamped * dx;
+        const projY = polygon[j]!.y + clamped * dy;
+        if (Math.hypot(point.x - projX, point.y - projY) <= eps) return false;
+      }
+    }
+  }
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const pi = polygon[i]!;
+    const pj = polygon[j]!;
+    const intersects =
+      pi.y > point.y !== pj.y > point.y &&
+      point.x < ((pj.x - pi.x) * (point.y - pi.y)) / (pj.y - pi.y) + pi.x;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+function isPointOnPolygonBoundary(point: MapPoint, polygon: readonly MapPoint[], eps = GEOM_EPS): boolean {
+  if (polygon.length < 3) return false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const a = polygon[j]!;
+    const b = polygon[i]!;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq <= eps * eps) {
+      if (Math.hypot(point.x - a.x, point.y - a.y) <= eps) return true;
+      continue;
+    }
+    const t = ((point.x - a.x) * dx + (point.y - a.y) * dy) / lenSq;
+    if (t < -eps || t > 1 + eps) continue;
+    const clamped = Math.max(0, Math.min(1, t));
+    const projX = a.x + clamped * dx;
+    const projY = a.y + clamped * dy;
+    if (Math.hypot(point.x - projX, point.y - projY) <= eps) return true;
+  }
+  return false;
+}
+
+function cross2(a: MapPoint, b: MapPoint, c: MapPoint): number {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+function segmentsStrictlyCross(
+  a1: MapPoint,
+  a2: MapPoint,
+  b1: MapPoint,
+  b2: MapPoint,
+  eps = GEOM_EPS,
+): boolean {
+  const o1 = cross2(a1, a2, b1);
+  const o2 = cross2(a1, a2, b2);
+  const o3 = cross2(b1, b2, a1);
+  const o4 = cross2(b1, b2, a2);
+  const opp12 = (o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps);
+  const opp34 = (o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps);
+  return opp12 && opp34;
+}
+
+interface PolyBbox {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+function polygonBbox(polygon: readonly MapPoint[]): PolyBbox | null {
+  if (polygon.length < 3) return null;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const pt of polygon) {
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return null;
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+function bboxesOverlap(a: PolyBbox, b: PolyBbox, eps = GEOM_EPS): boolean {
+  return !(
+    a.maxX < b.minX - eps ||
+    b.maxX < a.minX - eps ||
+    a.maxY < b.minY - eps ||
+    b.maxY < a.minY - eps
+  );
+}
+
+function checkPolygonPairOverlap(
+  pa: readonly MapPoint[],
+  pb: readonly MapPoint[],
+  eps = GEOM_EPS,
+): "edge_cross" | "interior_overlap" | null {
+  for (let i = 0; i < pa.length; i += 1) {
+    const a1 = pa[i]!;
+    const a2 = pa[(i + 1) % pa.length]!;
+    for (let j = 0; j < pb.length; j += 1) {
+      const b1 = pb[j]!;
+      const b2 = pb[(j + 1) % pb.length]!;
+      if (segmentsStrictlyCross(a1, a2, b1, b2, eps)) {
+        return "edge_cross";
+      }
+    }
+  }
+  for (const pt of pa) {
+    if (isPointStrictlyInPolygon(pt, pb, eps)) return "interior_overlap";
+  }
+  for (const pt of pb) {
+    if (isPointStrictlyInPolygon(pt, pa, eps)) return "interior_overlap";
+  }
+  for (let i = 0; i < pa.length; i += 1) {
+    const a1 = pa[i]!;
+    const a2 = pa[(i + 1) % pa.length]!;
+    const mid = { x: (a1.x + a2.x) * 0.5, y: (a1.y + a2.y) * 0.5 };
+    if (isPointStrictlyInPolygon(mid, pb, eps)) return "interior_overlap";
+  }
+  for (let j = 0; j < pb.length; j += 1) {
+    const b1 = pb[j]!;
+    const b2 = pb[(j + 1) % pb.length]!;
+    const mid = { x: (b1.x + b2.x) * 0.5, y: (b1.y + b2.y) * 0.5 };
+    if (isPointStrictlyInPolygon(mid, pa, eps)) return "interior_overlap";
+  }
+  // 两地块所有顶点与边中点互相落在对方边界上且面积均大于 eps → 判定重合重叠
+  if (polygonArea(pa) > eps && polygonArea(pb) > eps) {
+    let allOn = true;
+    for (let i = 0; i < pa.length && allOn; i += 1) {
+      const a1 = pa[i]!;
+      const a2 = pa[(i + 1) % pa.length]!;
+      const mid = { x: (a1.x + a2.x) * 0.5, y: (a1.y + a2.y) * 0.5 };
+      if (!isPointOnPolygonBoundary(a1, pb, eps) || !isPointOnPolygonBoundary(mid, pb, eps)) {
+        allOn = false;
+      }
+    }
+    for (let j = 0; j < pb.length && allOn; j += 1) {
+      const b1 = pb[j]!;
+      const b2 = pb[(j + 1) % pb.length]!;
+      const mid = { x: (b1.x + b2.x) * 0.5, y: (b1.y + b2.y) * 0.5 };
+      if (!isPointOnPolygonBoundary(b1, pa, eps) || !isPointOnPolygonBoundary(mid, pa, eps)) {
+        allOn = false;
+      }
+    }
+    if (allOn) return "interior_overlap";
+  }
+  return null;
+}
+
+export interface RegionOverlap {
+  regionAId: string;
+  regionAName: string;
+  regionBId: string;
+  regionBName: string;
+  polyIndexA: number;
+  polyIndexB: number;
+  reason: "edge_cross" | "interior_overlap";
+}
+
+/**
+ * 检测地图内所有非父子/非祖孙区域之间的交叉或内部重叠。
+ * 同一区域的多个地块之间不检查；仅共享顶点或共线贴边允许放行。
+ */
+export function findRegionOverlaps(map: Pick<MapDefinition, "regions">): RegionOverlap[] {
+  const regions = map.regions;
+  if (regions.length < 2) return [];
+  const byId = new Map<string, MapRegion>();
+  for (const r of regions) byId.set(r.id, r);
+
+  const isAncestor = (ancestorId: string, descId: string): boolean => {
+    const seen = new Set<string>();
+    let curr = byId.get(descId);
+    while (curr !== undefined) {
+      if (seen.has(curr.id)) break;
+      seen.add(curr.id);
+      const pid = curr.parentId;
+      if (pid === undefined || pid === null) return false;
+      if (pid === ancestorId) return true;
+      curr = byId.get(pid);
+    }
+    return false;
+  };
+
+  const polysByIdx = regions.map((r) => {
+    const polys = regionPolygonsOf(r);
+    return polys.map((poly) => ({ poly, bbox: polygonBbox(poly) }));
+  });
+
+  const overlaps: RegionOverlap[] = [];
+  for (let i = 0; i < regions.length; i += 1) {
+    const a = regions[i]!;
+    const polysA = polysByIdx[i]!;
+    for (let j = i + 1; j < regions.length; j += 1) {
+      const b = regions[j]!;
+      if (a.id === b.id || isAncestor(a.id, b.id) || isAncestor(b.id, a.id)) continue;
+      const polysB = polysByIdx[j]!;
+      for (let paIdx = 0; paIdx < polysA.length; paIdx += 1) {
+        const entryA = polysA[paIdx]!;
+        if (entryA.bbox === null) continue;
+        for (let pbIdx = 0; pbIdx < polysB.length; pbIdx += 1) {
+          const entryB = polysB[pbIdx]!;
+          if (entryB.bbox === null) continue;
+          if (!bboxesOverlap(entryA.bbox, entryB.bbox)) continue;
+          const reason = checkPolygonPairOverlap(entryA.poly, entryB.poly);
+          if (reason !== null) {
+            overlaps.push({
+              regionAId: a.id,
+              regionAName: a.name,
+              regionBId: b.id,
+              regionBName: b.name,
+              polyIndexA: paIdx,
+              polyIndexB: pbIdx,
+              reason,
+            });
+          }
+        }
+      }
+    }
+  }
+  return overlaps;
+}
+
 /** 返回包含该点的所有区域，按 (depth 降序, area 升序, id 升序) 排列；第 0 项为最内层权威区域。 */
 export function findContainingRegions(map: MapDefinition, point: MapPoint): MapRegion[] {
-  const matched = map.regions.filter((region) => isPointInPolygon(point, region.polygon));
+  const matched = map.regions.filter((region) => isPointInRegion(point, region));
   const depthCache = new Map<string, number>();
   const areaCache = new Map<string, number>();
   for (const region of matched) {
     depthCache.set(region.id, regionDepth(map, region.id));
-    areaCache.set(region.id, polygonArea(region.polygon));
+    areaCache.set(region.id, regionArea(region));
   }
   return matched.sort((a, b) => {
     const depthDiff = (depthCache.get(b.id) ?? 0) - (depthCache.get(a.id) ?? 0);

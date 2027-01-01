@@ -1442,4 +1442,84 @@ describe("location.coords + has_tag 从动公式：Starfall 跨图场景与位�
       "大图书馆",
     ]);
   });
+
+  it("syncCharacterMapPosition 仅按 (map_id, x, y) 几何派生 region（忽略 location.regionId 覆盖），projectMapView 透传 extraPolygons", () => {
+    const west = [
+      { x: 0, y: 0 },
+      { x: 80, y: 0 },
+      { x: 80, y: 100 },
+      { x: 0, y: 100 },
+    ];
+    const east = [
+      { x: 120, y: 0 },
+      { x: 200, y: 0 },
+      { x: 200, y: 100 },
+      { x: 120, y: 100 },
+    ];
+    const other = [
+      { x: 200, y: 0 },
+      { x: 280, y: 0 },
+      { x: 280, y: 100 },
+      { x: 200, y: 100 },
+    ];
+    const mapsRaw = {
+      maps: [
+        {
+          id: "m1",
+          name: "双岸城",
+          width: 300,
+          height: 200,
+          regions: [
+            { id: "bank", name: "两岸区", polygon: west, extraPolygons: [east], level: 2 },
+            { id: "other", name: "外城区", polygon: other, level: 3 },
+          ],
+          locations: [
+            // 显式 regionId 故意指向 other，而坐标 (160, 50) 落在 bank 的附加地块内
+            { id: "pier", name: "东岸码头", x: 160, y: 50, regionId: "other" },
+          ],
+        },
+      ],
+    };
+    const truth = buildLocationTagTruth({ mapsRegistry: mapsRaw });
+    const parsed = parseSys(truth.sys.saveData());
+    const map = parsed.mapsRegistry.maps[0]!;
+    const pier = map.locations[0]!;
+
+    syncCharacterMapPosition(truth, parsed, "C0", "m1", 160, 50, {
+      locationName: "东岸码头",
+      location: pier,
+    });
+    const tree = truth.characters.tree("C0") as {
+      location?: {
+        region?: { value?: string };
+      };
+    };
+    assert.equal(tree.location?.region?.value, "两岸区");
+    assert.deepEqual(truth.characters.get("C0").location.coords, [
+      { map_id: "m1", x: 160, y: 50, regions: ["两岸区"] },
+    ]);
+
+    // 落到河面 (100, 50)：即使传入 pier（含 regionId: "other"），region 仍派生为 null / []
+    syncCharacterMapPosition(truth, parsed, "C0", "m1", 100, 50, {
+      locationName: "河面",
+      location: pier,
+    });
+    const riverTree = truth.characters.tree("C0") as {
+      location?: {
+        region?: { value?: string | null };
+      };
+    };
+    assert.equal(riverTree.location?.region?.value === "" || riverTree.location?.region?.value === null, true);
+    assert.deepEqual(truth.characters.get("C0").location.coords, [
+      { map_id: "m1", x: 100, y: 50, regions: [] },
+    ]);
+
+    // projectMapView：有 extraPolygons 时透传，无时省略
+    const view = projectMapView(truth, parsed, actionReaderScope(truth, "C0"), "river-world", {
+      omniscient: true,
+    });
+    const projectedRegions = view.maps[0]!.regions;
+    assert.equal(projectedRegions[0]!.extraPolygons?.length, 1);
+    assert.equal(Object.hasOwn(projectedRegions[1]!, "extraPolygons"), false);
+  });
 });

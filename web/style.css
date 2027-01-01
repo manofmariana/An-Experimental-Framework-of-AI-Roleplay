@@ -2839,7 +2839,6 @@ dialog.modal-overlay::backdrop {
   color: var(--of-warning);
   font-size: var(--of-text-2xs);
 }
-.vc-layout-seg { flex: none; }
 
 .vc-feedback {
   flex: none;
@@ -2985,6 +2984,32 @@ dialog.modal-overlay::backdrop {
   border-color: var(--of-accent);
   background: var(--of-bg-accent-subtle);
   color: var(--of-accent);
+}
+.vc-group--nested {
+  border-style: solid;
+  border-color: var(--of-border-subtle);
+  background: var(--of-bg-panel-subtle);
+  box-shadow: none;
+}
+.vc-group--nested.vc-group--system {
+  border-style: dashed;
+  border-color: var(--of-border-default);
+}
+.vc-group--nested.vc-group--depth-2,
+.vc-group--nested.vc-group--depth-4 {
+  background: var(--of-bg-surface);
+}
+.vc-group--nested.vc-group--depth-3 {
+  background: var(--of-bg-panel-deep);
+}
+.vc-group-nested-meta {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--of-space-2);
+  pointer-events: auto;
 }
 
 /* 7 类节点类型边框色变量映射（根 / 结构体 / 数组 / 键值字典 / 数值 / 字符串 / 布尔） */
@@ -7508,6 +7533,17 @@ button.act.danger:disabled { opacity: 0.4; }
 .map-canvas__region.is-selected .map-canvas__region-poly {
   fill-opacity: 0.3;
   stroke: var(--of-border-focus);
+}
+.map-canvas__region.is-hovered .map-canvas__region-poly {
+  fill-opacity: 0.34;
+  stroke-width: 2.4;
+}
+.map-canvas__region.is-overlap-error .map-canvas__region-poly {
+  stroke: var(--of-danger);
+  stroke-dasharray: 6 4;
+}
+.maps-region-parcel-info {
+  margin-bottom: 6px;
 }
 .map-canvas__region-label {
   fill: var(--of-text-strong);

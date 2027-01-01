@@ -16,16 +16,20 @@ import {
   computeClientRegionLevelPreview,
   computeScaleFromTotalSpan,
   createMapsModel,
+  findRegionOverlaps,
   formatMapDistanceValue,
   formatMapSpeedValue,
   getDescendantMapIds,
   getDescendantRegionIds,
+  isPointInRegion,
   isSafeMapAssetFilename,
   makeRectPolygon,
   polygonCentroid,
   polygonToSvgPoints,
   polylineMidpoint,
   polylineToSvgPoints,
+  regionArea,
+  regionPolygonsOf,
 } from "../web/views/maps-model.js";
 
 /** 极简 DOM 桩（零浏览器依赖，覆盖 createMapViewerView 用到的接口）。 */
@@ -3020,5 +3024,176 @@ describe("maps-editor 列表编辑器（TAG / 动态规则）防陈旧闭包覆�
     assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "移速规则 2 条件")[0]!.value, "");
 
     editor.dispose();
+  });
+});
+
+describe("maps-model 多地块合并、拓扑校验与 map-viewer 多地块渲染", () => {
+  it("mergeRegions：合并两岸地块、保留主区域属性、重定向子区域与地点、防自环/跳级成环、Undo/Redo 与后端契约往返", () => {
+    const model = createMapsModel({
+      maps: [
+        {
+          id: "city",
+          name: "河城",
+          width: 400,
+          height: 300,
+          regions: [
+            { id: "grand", name: "总督府域", polygon: makeRectPolygon(0, 0, 300, 300), level: 1 },
+            { id: "mid", name: "中城", parentId: "grand", polygon: makeRectPolygon(20, 20, 200, 200), level: 2 },
+            {
+              id: "west",
+              name: "西岸区",
+              parentId: "mid",
+              polygon: makeRectPolygon(30, 30, 60, 80),
+              level: 3,
+              tags: [{ name: "商业", level: 5 }],
+              description: "西岸集市",
+            },
+            { id: "east", name: "东岸区", parentId: "mid", polygon: makeRectPolygon(110, 30, 60, 80), level: 4 },
+            { id: "east_sub", name: "东岸码头街", parentId: "east", polygon: makeRectPolygon(120, 40, 20, 20), level: 5 },
+          ],
+          locations: [{ id: "dock", name: "东岸码头", x: 130, y: 50, regionId: "east" }],
+        },
+      ],
+    });
+    assert.equal(model.isDirty(), false);
+    const res = model.mergeRegions("city", ["west", "east"], "west");
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.primaryRegionId, "west");
+      assert.equal(res.mergedCount, 1);
+      assert.equal(res.polygonCount, 2);
+    }
+    assert.equal(model.isDirty(), true);
+    const mapAfter = model.getMap("city")!;
+    const west = mapAfter.regions.find((r) => r.id === "west")!;
+    assert.equal(west.name, "西岸区");
+    assert.equal(west.level, 3);
+    assert.equal(west.description, "西岸集市");
+    assert.deepEqual(west.tags, [{ name: "商业", level: 5 }]);
+    assert.equal(regionPolygonsOf(west).length, 2);
+    assert.equal(regionArea(west), 9600);
+    assert.equal(isPointInRegion({ x: 140, y: 70 }, west), true);
+    assert.equal(isPointInRegion({ x: 100, y: 70 }, west), false);
+    assert.equal(mapAfter.regions.some((r) => r.id === "east"), false);
+    assert.equal(mapAfter.regions.find((r) => r.id === "east_sub")!.parentId, "west");
+    assert.equal(mapAfter.locations.find((l) => l.id === "dock")!.regionId, "west");
+    assert.deepEqual(model.getSelectedEntity(), { kind: "region", id: "west" });
+
+    // 序列化通过后端 parseMapsRegistry，且未合并区域省略 extraPolygons
+    const payload = model.toPayload();
+    const parsed = parseMapsRegistry(payload);
+    const parsedWest = parsed.maps[0]!.regions.find((r) => r.id === "west")!;
+    assert.equal(parsedWest.extraPolygons?.length, 1);
+    const parsedMid = payload.maps[0]!.regions.find((r) => r.id === "mid")!;
+    assert.equal(Object.hasOwn(parsedMid, "extraPolygons"), false);
+
+    // Undo / Redo 完整还原
+    assert.equal(model.undo(), true);
+    assert.equal(model.getMap("city")!.regions.length, 5);
+    assert.equal(model.getMap("city")!.locations[0]!.regionId, "east");
+    assert.equal(model.getMap("city")!.regions.find((r) => r.id === "west")!.extraPolygons?.length ?? 0, 0);
+    assert.equal(model.redo(), true);
+    assert.equal(model.getMap("city")!.regions.length, 4);
+
+    // 跳级合并（grand -> mid -> west，直接合并 [west, grand] 跳过 mid）不得形成环
+    const skipRes = model.mergeRegions("city", ["west", "grand"], "west");
+    assert.equal(skipRes.ok, true);
+    const skippedMap = model.getMap("city")!;
+    assert.equal(skippedMap.regions.find((r) => r.id === "mid")!.parentId, null);
+    assert.equal(skippedMap.regions.find((r) => r.id === "west")!.parentId, "mid");
+    assert.equal(model.validate().ok, true);
+
+    // 附加地块顶点编辑 + 整体平移所有地块
+    assert.equal(model.moveRegionVertex("city", "west", 0, 115, 35, 1), true);
+    assert.deepEqual(model.getMap("city")!.regions.find((r) => r.id === "west")!.extraPolygons![0]![0], {
+      x: 115,
+      y: 35,
+    });
+    const beforeShiftMain = model.getMap("city")!.regions.find((r) => r.id === "west")!.polygon[0]!.x;
+    const beforeShiftExtra = model.getMap("city")!.regions.find((r) => r.id === "west")!.extraPolygons![0]![0]!.x;
+    assert.equal(model.translateRegionPolygon("city", "west", 10, 0), true);
+    assert.equal(model.getMap("city")!.regions.find((r) => r.id === "west")!.polygon[0]!.x, beforeShiftMain + 10);
+    assert.equal(
+      model.getMap("city")!.regions.find((r) => r.id === "west")!.extraPolygons![0]![0]!.x,
+      beforeShiftExtra + 10,
+    );
+  });
+
+  it("validate() 与 findRegionOverlaps 拦截非父子区域交叉并列出区域名", () => {
+    const model = createMapsModel({
+      maps: [
+        {
+          id: "m",
+          name: "测试图",
+          width: 200,
+          height: 200,
+          regions: [
+            { id: "a", name: "甲区", polygon: makeRectPolygon(0, 0, 80, 80), level: 1 },
+            { id: "b", name: "乙区", polygon: makeRectPolygon(40, 40, 80, 80), level: 1 },
+          ],
+          locations: [],
+        },
+      ],
+    });
+    assert.equal(findRegionOverlaps(model.getMap("m")).length, 1);
+    const v = model.validate();
+    assert.equal(v.ok, false);
+    assert.ok(v.errors.some((e) => e.includes("甲区") && e.includes("乙区")));
+  });
+
+  it("map-viewer 渲染区域的全部地块（polygon + extraPolygons）到同一 <g> 分组", async () => {
+    const findAll = (node: StubNode, pred: (n: StubNode) => boolean, out: StubNode[] = []): StubNode[] => {
+      if (pred(node)) out.push(node);
+      for (const child of node.children) findAll(child, pred, out);
+      return out;
+    };
+    const viewer = createMapViewerView({
+      el: makeStubNode,
+      api: async () => ({
+        enabled: true,
+        clock: 0,
+        maps: [
+          {
+            id: "river",
+            name: "河畔城",
+            width: 300,
+            height: 200,
+            regions: [
+              {
+                id: "bank",
+                name: "双岸区",
+                parentId: null,
+                polygon: makeRectPolygon(10, 10, 60, 80),
+                extraPolygons: [makeRectPolygon(120, 10, 60, 80)],
+                level: 2,
+                effectiveLevel: 2,
+                depth: 0,
+                passable: true,
+                requiredAbilities: [],
+                speedFactor: 1,
+              },
+            ],
+            roads: [],
+            barriers: [],
+            junctions: [],
+            locations: [],
+            characters: [],
+          },
+        ],
+      }),
+    });
+    await viewer.load();
+    const regionGroups = findAll(
+      viewer.root,
+      (n) => n.tagName === "g" && n.attrs["data-region-id"] === "bank",
+    );
+    assert.equal(regionGroups.length, 1);
+    const polys = findAll(regionGroups[0]!, (n) => n.tagName === "polygon");
+    assert.equal(polys.length, 2);
+    assert.deepEqual(
+      polys.map((p) => p.attrs["data-poly-index"]),
+      ["0", "1"],
+    );
+    viewer.dispose();
   });
 });

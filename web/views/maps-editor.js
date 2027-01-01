@@ -36,8 +36,10 @@ import {
   polylineMidpoint,
   polylineToSvgPoints,
   regionDepth,
+  regionPolygonsOf,
 } from "./maps-model.js";
 import {
+  findRegionOverlaps,
   projectPointOntoSegment,
   snapPointToMapTargets,
   validateRegionPolygonGeometry,
@@ -222,6 +224,10 @@ export function createMapsEditor({
   let snapEnabled = true;
   let hoveredVertexIndex = null;
   let regionOverlayRefs = null;
+  let selectedRegionIds = new Set();
+  let mergePrimaryRegionId = null;
+  let activeRegionPolygonIndex = 0;
+  const regionGroupEls = new Map();
   let snapIndicatorRef = null;
   let regionGeometryWarningEl = null;
   let lastFeedbackGeometryWarning = "";
@@ -368,6 +374,7 @@ export function createMapsEditor({
   mapSelect.onchange = () => {
     cancelDrawing();
     resetViewportState();
+    clearRegionMultiSelection();
     model.selectMap(mapSelect.value || null);
     renderAll();
   };
@@ -382,6 +389,7 @@ export function createMapsEditor({
     onClick: () => {
       cancelDrawing();
       resetViewportState();
+      clearRegionMultiSelection();
       model.pushHistorySnapshot("新建地图");
       model.addMap({});
       setFeedback("ok", "已新建地图（请记得保存地图）。");
@@ -995,7 +1003,9 @@ export function createMapsEditor({
   function renderFeedback() {
     feedbackBar.textContent = "";
     const activeRegion = getSelectedRegion();
-    const activeGeometry = activeRegion ? validateRegionPolygonGeometry(activeRegion.polygon) : null;
+    const activeGeometry = activeRegion
+      ? validateRegionPolygonGeometry(getRegionPolygon(activeRegion, activeRegionPolygonIndex))
+      : null;
     const regionWarning = activeGeometry && activeGeometry.ok === false ? activeGeometry.warnings.join("；") : "";
     lastFeedbackGeometryWarning = regionWarning;
     const routeMessage = testRouteFeedback();
@@ -1430,6 +1440,10 @@ export function createMapsEditor({
       return;
     }
     hoveredEntity = item ? { kind: item.kind, id: item.id } : null;
+    const hoveredRegionId = hoveredEntity?.kind === "region" ? hoveredEntity.id : null;
+    for (const [rid, node] of regionGroupEls) {
+      setClass(node, "is-hovered", rid === hoveredRegionId);
+    }
     refreshEditorLabels();
   }
 
@@ -2444,6 +2458,93 @@ export function createMapsEditor({
     else node.classList.remove?.(name);
   }
 
+  function getRegionPolygon(region, polygonIndex = 0) {
+    const polys = regionPolygonsOf(region);
+    if (Number.isInteger(polygonIndex) && polygonIndex >= 0 && polygonIndex < polys.length) {
+      return polys[polygonIndex];
+    }
+    return polys[0] ?? [];
+  }
+
+  function uniqueOverlapPairs(map) {
+    const overlaps = findRegionOverlaps(map);
+    const pairs = [];
+    const seen = new Set();
+    for (const ov of overlaps) {
+      const key = `${ov.regionAId}\u0000${ov.regionBId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      pairs.push(ov);
+    }
+    return pairs;
+  }
+
+  function syncSelectedRegionIds(map) {
+    if (!map) {
+      selectedRegionIds.clear();
+      mergePrimaryRegionId = null;
+      activeRegionPolygonIndex = 0;
+      return;
+    }
+    const existingIds = new Set(map.regions.map((r) => r.id));
+    for (const id of [...selectedRegionIds]) {
+      if (!existingIds.has(id)) selectedRegionIds.delete(id);
+    }
+    const selected = model.getSelectedEntity();
+    if (selected?.kind === "region" && existingIds.has(selected.id)) {
+      if (selectedRegionIds.size === 0) selectedRegionIds.add(selected.id);
+      const region = map.regions.find((r) => r.id === selected.id);
+      const polyCount = region ? regionPolygonsOf(region).length : 1;
+      if (activeRegionPolygonIndex < 0 || activeRegionPolygonIndex >= polyCount) {
+        activeRegionPolygonIndex = 0;
+      }
+    } else if (selected !== null) {
+      selectedRegionIds.clear();
+      mergePrimaryRegionId = null;
+      activeRegionPolygonIndex = 0;
+    }
+    if (mergePrimaryRegionId !== null && !selectedRegionIds.has(mergePrimaryRegionId)) {
+      mergePrimaryRegionId = selectedRegionIds.values().next().value ?? null;
+    }
+  }
+
+  function clearRegionMultiSelection() {
+    selectedRegionIds.clear();
+    mergePrimaryRegionId = null;
+    activeRegionPolygonIndex = 0;
+  }
+
+  function setRegionSingleSelection(regionId, polygonIndex = 0) {
+    selectedRegionIds.clear();
+    selectedRegionIds.add(regionId);
+    mergePrimaryRegionId = regionId;
+    activeRegionPolygonIndex = polygonIndex;
+    model.selectEntity({ kind: "region", id: regionId });
+  }
+
+  function toggleRegionMultiSelection(regionId) {
+    const selected = model.getSelectedEntity();
+    if (selectedRegionIds.size === 0 && selected?.kind === "region") {
+      selectedRegionIds.add(selected.id);
+    }
+    if (selectedRegionIds.has(regionId)) {
+      selectedRegionIds.delete(regionId);
+    } else {
+      selectedRegionIds.add(regionId);
+    }
+    activeRegionPolygonIndex = 0;
+    const ids = [...selectedRegionIds];
+    if (ids.length === 0) {
+      mergePrimaryRegionId = null;
+      model.selectEntity(null);
+    } else {
+      if (mergePrimaryRegionId === null || !selectedRegionIds.has(mergePrimaryRegionId)) {
+        mergePrimaryRegionId = ids[0];
+      }
+      model.selectEntity({ kind: "region", id: mergePrimaryRegionId });
+    }
+  }
+
   function getSelectedRegion() {
     const map = model.getSelectedMap();
     const selected = model.getSelectedEntity();
@@ -2488,29 +2589,30 @@ export function createMapsEditor({
     const segments = [];
     for (const region of map?.regions ?? []) {
       if (excludeRegionId !== null && region.id === excludeRegionId) continue;
-      const polygon = Array.isArray(region.polygon) ? region.polygon : [];
-      if (polygon.length === 0) continue;
       const label = region.name || region.id;
-      for (let i = 0; i < polygon.length; i += 1) {
-        const pt = polygon[i];
-        if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
-        points.push({ x: pt.x, y: pt.y, kind: "region-vertex", entityId: region.id, index: i, label });
-      }
-      if (polygon.length >= 2) {
+      for (const polygon of regionPolygonsOf(region)) {
+        if (!Array.isArray(polygon) || polygon.length === 0) continue;
         for (let i = 0; i < polygon.length; i += 1) {
-          const a = polygon[i];
-          const b = polygon[(i + 1) % polygon.length];
-          if (!a || !b || !Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y)) {
-            continue;
+          const pt = polygon[i];
+          if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+          points.push({ x: pt.x, y: pt.y, kind: "region-vertex", entityId: region.id, index: i, label });
+        }
+        if (polygon.length >= 2) {
+          for (let i = 0; i < polygon.length; i += 1) {
+            const a = polygon[i];
+            const b = polygon[(i + 1) % polygon.length];
+            if (!a || !b || !Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y)) {
+              continue;
+            }
+            segments.push({
+              a: { x: a.x, y: a.y },
+              b: { x: b.x, y: b.y },
+              kind: "region-edge",
+              entityId: region.id,
+              edgeIndex: i,
+              label,
+            });
           }
-          segments.push({
-            a: { x: a.x, y: a.y },
-            b: { x: b.x, y: b.y },
-            kind: "region-edge",
-            entityId: region.id,
-            edgeIndex: i,
-            label,
-          });
         }
       }
     }
@@ -3087,8 +3189,8 @@ export function createMapsEditor({
     for (const [i, row] of regionVertexRowEls) setClass(row, "is-hovered", i === next);
   }
 
-  function regionMidpoint(region, edgeIndex) {
-    const polygon = region?.polygon ?? [];
+  function regionMidpoint(region, edgeIndex, polygonIndex = 0) {
+    const polygon = getRegionPolygon(region, polygonIndex);
     const n = polygon.length;
     if (n === 0) return { x: 0, y: 0 };
     const a = polygon[edgeIndex % n];
@@ -3099,9 +3201,16 @@ export function createMapsEditor({
   function updateRegionOverlayLive(region) {
     const refs = regionOverlayRefs;
     if (!refs || refs.regionId !== region?.id) return;
-    const polygon = region.polygon ?? [];
+    const polyIdx = refs.polygonIndex ?? 0;
+    const polygon = getRegionPolygon(region, polyIdx);
     const n = polygon.length;
     if (refs.polyEl) refs.polyEl.setAttribute?.("points", polygonToSvgPoints(polygon));
+    if (Array.isArray(refs.allPolyEls)) {
+      const polys = regionPolygonsOf(region);
+      for (let k = 0; k < refs.allPolyEls.length && k < polys.length; k += 1) {
+        refs.allPolyEls[k]?.setAttribute?.("points", polygonToSvgPoints(polys[k]));
+      }
+    }
     for (let i = 0; i < refs.handles.length && i < n; i += 1) {
       const handle = refs.handles[i];
       const pt = polygon[i];
@@ -3123,9 +3232,10 @@ export function createMapsEditor({
 
   function syncRegionGeometryLive(region) {
     if (!region) return;
-    const geometry = validateRegionPolygonGeometry(region.polygon);
-    const invalid = geometry.ok === false;
     const refs = regionOverlayRefs;
+    const polyIdx = refs && refs.regionId === region.id ? (refs.polygonIndex ?? 0) : activeRegionPolygonIndex;
+    const geometry = validateRegionPolygonGeometry(getRegionPolygon(region, polyIdx));
+    const invalid = geometry.ok === false;
     if (refs && refs.regionId === region.id && refs.polyEl) {
       setClass(refs.polyEl, "is-invalid-geometry", invalid);
     }
@@ -3145,23 +3255,24 @@ export function createMapsEditor({
     if (refs.yInput && refs.yInput.value !== String(y)) refs.yInput.value = String(y);
   }
 
-  function syncAllRegionVertexRowsLive(region) {
-    const polygon = region?.polygon ?? [];
+  function syncAllRegionVertexRowsLive(region, polygonIndex = activeRegionPolygonIndex) {
+    const polygon = getRegionPolygon(region, polygonIndex);
     for (let i = 0; i < polygon.length; i += 1) {
       syncRegionVertexRowLive(i, polygon[i].x, polygon[i].y);
     }
   }
 
-  function deleteRegionVertexFromCanvas(map, region, index) {
+  function deleteRegionVertexFromCanvas(map, region, index, polygonIndex = 0) {
     const liveMap = model.getMap(map.id) ?? map;
     const liveRegion = liveMap?.regions?.find((r) => r.id === region.id);
     if (!liveRegion) return;
-    if (liveRegion.polygon.length <= 3) {
+    const targetPoly = getRegionPolygon(liveRegion, polygonIndex);
+    if (targetPoly.length <= 3) {
       setFeedback("warning", "多边形至少保留 3 个顶点");
       return;
     }
     model.pushHistorySnapshot("删除顶点");
-    const removed = model.deleteRegionVertex(liveMap.id, liveRegion.id, index);
+    const removed = model.deleteRegionVertex(liveMap.id, liveRegion.id, index, polygonIndex);
     if (!removed) {
       setFeedback("warning", "多边形至少保留 3 个顶点");
       return;
@@ -3171,8 +3282,9 @@ export function createMapsEditor({
     renderAll();
   }
 
-  function tryInsertRegionVertexOnEdge(map, region, ptRaw) {
-    if (!region || !Array.isArray(region.polygon) || region.polygon.length < 2) return false;
+  function tryInsertRegionVertexOnEdge(map, region, ptRaw, polygonIndex = activeRegionPolygonIndex) {
+    const targetPoly = getRegionPolygon(region, polygonIndex);
+    if (!region || !Array.isArray(targetPoly) || targetPoly.length < 2) return false;
     const svgNow = currentSvg;
     const rect = typeof svgNow?.getBoundingClientRect === "function" ? svgNow.getBoundingClientRect() : null;
     const vp = viewport ?? createMapViewport(map.width, map.height);
@@ -3180,10 +3292,10 @@ export function createMapsEditor({
     const edgeThreshold = Math.max(4, 10 / Math.max(0.25, displayScale));
     const pt = clampPointToMap(ptRaw, map);
     let best = null;
-    const n = region.polygon.length;
+    const n = targetPoly.length;
     for (let i = 0; i < n; i += 1) {
-      const a = region.polygon[i];
-      const b = region.polygon[(i + 1) % n];
+      const a = targetPoly[i];
+      const b = targetPoly[(i + 1) % n];
       const proj = projectPointOntoSegment(pt, a, b);
       if (best === null || proj.distance < best.distance) {
         best = { edgeIndex: i, x: proj.x, y: proj.y, t: proj.t, distance: proj.distance };
@@ -3191,19 +3303,19 @@ export function createMapsEditor({
     }
     if (!best || best.distance > edgeThreshold) return false;
     model.pushHistorySnapshot("在边上插入顶点");
-    const newIndex = model.insertRegionVertex(map.id, region.id, best.edgeIndex + 1, best.x, best.y);
+    const newIndex = model.insertRegionVertex(map.id, region.id, best.edgeIndex + 1, best.x, best.y, polygonIndex);
     if (newIndex === -1) return false;
     setFeedback("ok", `已在边上插入顶点 #${newIndex + 1}（请记得保存地图）。`);
     renderAll();
     return true;
   }
 
-  function beginRegionVertexDrag(ev, map, region, index) {
+  function beginRegionVertexDrag(ev, map, region, index, polygonIndex = 0) {
     model.pushHistorySnapshot("移动区域顶点");
     let offsetX = 0;
     let offsetY = 0;
     const startPt = clientToSvgPoint(ev, currentSvg);
-    const vertex = region.polygon[index];
+    const vertex = getRegionPolygon(region, polygonIndex)[index];
     if (startPt && vertex) {
       offsetX = vertex.x - startPt.x;
       offsetY = vertex.y - startPt.y;
@@ -3211,6 +3323,7 @@ export function createMapsEditor({
     regionVertexDrag = {
       mapId: map.id,
       regionId: region.id,
+      polygonIndex,
       index,
       moved: false,
       offsetX,
@@ -3222,11 +3335,11 @@ export function createMapsEditor({
     bindRegionVertexDrag(win, map);
   }
 
-  function beginMidpointInsertDrag(ev, map, region, edgeIndex) {
+  function beginMidpointInsertDrag(ev, map, region, edgeIndex, polygonIndex = 0) {
     if (!region) return;
-    const mid = regionMidpoint(region, edgeIndex);
+    const mid = regionMidpoint(region, edgeIndex, polygonIndex);
     model.pushHistorySnapshot("插入顶点");
-    const newIndex = model.insertRegionVertex(map.id, region.id, edgeIndex + 1, mid.x, mid.y);
+    const newIndex = model.insertRegionVertex(map.id, region.id, edgeIndex + 1, mid.x, mid.y, polygonIndex);
     if (newIndex === -1) return;
     renderAll();
     const liveMap = model.getMap(map.id) ?? model.getSelectedMap();
@@ -3235,6 +3348,7 @@ export function createMapsEditor({
     regionVertexDrag = {
       mapId: liveMap.id,
       regionId: updatedRegion.id,
+      polygonIndex,
       index: newIndex,
       moved: false,
       offsetX: 0,
@@ -3245,7 +3359,7 @@ export function createMapsEditor({
     const win = editorWindow ?? (typeof globalThis?.addEventListener === "function" ? globalThis : undefined);
     bindRegionVertexDrag(win, liveMap);
     setFeedback("info", `已插入顶点 #${newIndex + 1}（可继续拖动调整位置）。`);
-    const inserted = updatedRegion.polygon[newIndex];
+    const inserted = getRegionPolygon(updatedRegion, polygonIndex)[newIndex];
     if (inserted) {
       hoverCoord = { x: inserted.x, y: inserted.y };
       coordsReadout.textContent = `坐标：(${formatCoord(inserted.x)}, ${formatCoord(inserted.y)})`;
@@ -3271,8 +3385,9 @@ export function createMapsEditor({
       regionSnap = snap;
       showSnapIndicator(snap);
       const next = snap ? { x: snap.x, y: snap.y } : target;
-      if (!model.moveRegionVertex(liveMap.id, drag.regionId, drag.index, next.x, next.y)) return;
-      const actual = liveRegion.polygon[drag.index];
+      const polyIdx = drag.polygonIndex ?? 0;
+      if (!model.moveRegionVertex(liveMap.id, drag.regionId, drag.index, next.x, next.y, polyIdx)) return;
+      const actual = getRegionPolygon(liveRegion, polyIdx)[drag.index];
       if (!actual) return;
       drag.moved = true;
       drag.fromInsert = false;
@@ -3315,6 +3430,9 @@ export function createMapsEditor({
       startX: start.x,
       startY: start.y,
       startPolygon: region.polygon.map((pt) => ({ x: pt.x, y: pt.y })),
+      startExtraPolygons: Array.isArray(region.extraPolygons)
+        ? region.extraPolygons.map((poly) => poly.map((pt) => ({ x: pt.x, y: pt.y })))
+        : [],
       moved: false,
     };
     const win = editorWindow ?? (typeof globalThis?.addEventListener === "function" ? globalThis : undefined);
@@ -3330,6 +3448,7 @@ export function createMapsEditor({
       const dx = mpt.x - drag.startX;
       const dy = mpt.y - drag.startY;
       liveRegion.polygon = drag.startPolygon.map((pt) => ({ x: pt.x, y: pt.y }));
+      liveRegion.extraPolygons = drag.startExtraPolygons.map((poly) => poly.map((pt) => ({ x: pt.x, y: pt.y })));
       if (!model.translateRegionPolygon(liveMap.id, drag.regionId, dx, dy)) return;
       const changed = liveRegion.polygon.some(
         (pt, i) => pt.x !== drag.startPolygon[i].x || pt.y !== drag.startPolygon[i].y,
@@ -3341,7 +3460,7 @@ export function createMapsEditor({
         coordsReadout.textContent = `坐标：(${formatCoord(first.x)}, ${formatCoord(first.y)})`;
       }
       updateRegionOverlayLive(liveRegion);
-      syncAllRegionVertexRowsLive(liveRegion);
+      syncAllRegionVertexRowsLive(liveRegion, activeRegionPolygonIndex);
       syncRegionGeometryLive(liveRegion);
     };
     const onUp = () => {
@@ -3365,12 +3484,13 @@ export function createMapsEditor({
     };
   }
 
-  function renderRegionOverlay(svg, map, region, polyEl, { screenToMap }) {
+  function renderRegionOverlay(svg, map, region, polyEl, { screenToMap, polygonIndex = 0, allPolyEls = [] }) {
     const group = createSvgEl(el, "g", {
       class: "map-canvas__region-overlay",
       "data-region-id": region.id,
+      "data-poly-index": String(polygonIndex),
     });
-    const polygon = Array.isArray(region.polygon) ? region.polygon : [];
+    const polygon = getRegionPolygon(region, polygonIndex);
     const n = polygon.length;
     const vertexRadius = Math.max(2, 6.5 * screenToMap);
     const midpointRadius = Math.max(1.6, 4 * screenToMap);
@@ -3381,7 +3501,7 @@ export function createMapsEditor({
 
     const midpoints = [];
     for (let i = 0; i < n; i += 1) {
-      const mid = regionMidpoint(region, i);
+      const mid = regionMidpoint(region, i, polygonIndex);
       const midCircle = createSvgEl(el, "circle", {
         cx: mid.x,
         cy: mid.y,
@@ -3389,6 +3509,7 @@ export function createMapsEditor({
         class: "map-canvas__region-midpoint",
         "data-edge-index": String(i),
         "data-region-id": region.id,
+        "data-poly-index": String(polygonIndex),
         "stroke-width": Math.max(0.8, 1.2 * screenToMap),
       });
       midCircle.addEventListener?.("pointerdown", (ev) => {
@@ -3397,7 +3518,7 @@ export function createMapsEditor({
         ev.stopPropagation?.();
         const liveMap = model.getMap(map.id) ?? map;
         const liveRegion = liveMap?.regions?.find((r) => r.id === region.id);
-        if (liveRegion) beginMidpointInsertDrag(ev, liveMap, liveRegion, i);
+        if (liveRegion) beginMidpointInsertDrag(ev, liveMap, liveRegion, i, polygonIndex);
       });
       midCircle.addEventListener?.("click", (ev) => {
         consumeEditorSuppressedClick();
@@ -3421,6 +3542,7 @@ export function createMapsEditor({
         class: "map-canvas__region-vertex",
         "data-vertex-index": String(i),
         "data-region-id": region.id,
+        "data-poly-index": String(polygonIndex),
         "stroke-width": Math.max(1.2, 1.6 * screenToMap),
       });
       const label = createSvgEl(
@@ -3451,10 +3573,10 @@ export function createMapsEditor({
         const liveRegion = liveMap?.regions?.find((r) => r.id === region.id);
         if (!liveRegion) return;
         if (ev.altKey === true || ev.shiftKey === true) {
-          deleteRegionVertexFromCanvas(liveMap, liveRegion, i);
+          deleteRegionVertexFromCanvas(liveMap, liveRegion, i, polygonIndex);
           return;
         }
-        beginRegionVertexDrag(ev, liveMap, liveRegion, i);
+        beginRegionVertexDrag(ev, liveMap, liveRegion, i, polygonIndex);
       });
       circle.addEventListener?.("click", (ev) => {
         consumeEditorSuppressedClick();
@@ -3466,7 +3588,7 @@ export function createMapsEditor({
         if (tool !== "select" || calibration !== null) return;
         const liveMap = model.getMap(map.id) ?? map;
         const liveRegion = liveMap?.regions?.find((r) => r.id === region.id);
-        if (liveRegion) deleteRegionVertexFromCanvas(liveMap, liveRegion, i);
+        if (liveRegion) deleteRegionVertexFromCanvas(liveMap, liveRegion, i, polygonIndex);
       });
       group.appendChild(circle);
       group.appendChild(label);
@@ -3475,7 +3597,9 @@ export function createMapsEditor({
 
     regionOverlayRefs = {
       regionId: region.id,
+      polygonIndex,
       polyEl,
+      allPolyEls,
       handles,
       midpoints,
       screenToMap,
@@ -3743,61 +3867,98 @@ export function createMapsEditor({
       );
     }
 
-    // 区域层（按 depth 升序，子区域覆盖父区域并优先接收点击）
+    // 区域层（按 depth 升序，子区域覆盖父区域并优先接收点击；多地块共享 <g> 同步高亮）
+    regionGroupEls.clear();
     const regionsGroup = createSvgEl(el, "g", { class: "map-canvas__regions" });
     let selectedRegionPolyEl = null;
+    let selectedRegionPolyEls = [];
+    const overlapPairs = uniqueOverlapPairs(map);
+    const overlappingRegionIds = new Set();
+    for (const ov of overlapPairs) {
+      overlappingRegionIds.add(ov.regionAId);
+      overlappingRegionIds.add(ov.regionBId);
+    }
     if (layerVisibility.regionBounds === true) {
       const sortedRegions = sortRegionsByDepth(map);
       for (const region of sortedRegions) {
-        const isSelected = selected?.kind === "region" && selected.id === region.id;
+        const isSingleSelected = selected?.kind === "region" && selected.id === region.id;
+        const isSelected = isSingleSelected || selectedRegionIds.has(region.id);
+        const isHovered = hoveredEntity?.kind === "region" && hoveredEntity.id === region.id;
+        const isOverlapping = overlappingRegionIds.has(region.id);
         const depth = Math.max(0, regionDepth(map, region.id));
-        const isInvalidGeometry = validateRegionPolygonGeometry(region.polygon).ok === false;
+        const polys = regionPolygonsOf(region);
+        const isInvalidGeometry = polys.some((p) => validateRegionPolygonGeometry(p).ok === false);
         const g = createSvgEl(el, "g", {
-          class: `map-canvas__region${isSelected ? " is-selected" : ""}${isInvalidGeometry ? " is-invalid-geometry" : ""}`,
+          class: `map-canvas__region${isSelected ? " is-selected" : ""}${isHovered ? " is-hovered" : ""}${isInvalidGeometry ? " is-invalid-geometry" : ""}${isOverlapping ? " is-overlap-error" : ""}`,
           "data-depth": Math.min(depth, 4),
           "data-region-id": region.id,
         });
-        const poly = createSvgEl(el, "polygon", {
-          points: polygonToSvgPoints(region.polygon),
-          class: `map-canvas__region-poly${isInvalidGeometry ? " is-invalid-geometry" : ""}`,
-          "stroke-width": isSelected ? strokeW * 1.8 : strokeW,
-        });
-        if (isSelected) selectedRegionPolyEl = poly;
-        poly.addEventListener?.("click", (ev) => {
-          if (consumeEditorSuppressedClick()) { ev.stopPropagation?.(); return; }
-          if (tool !== "select") return;
-          layerMenuOpen = false;
-          ev.stopPropagation?.();
-          const current = model.getSelectedEntity();
-          if (current?.kind === "region" && current.id === region.id) return;
-          model.selectEntity({ kind: "region", id: region.id });
-          renderAll();
-        });
-        poly.addEventListener?.("dblclick", (ev) => {
-          if (tool !== "select" || calibration !== null) return;
-          const current = model.getSelectedEntity();
-          if (!(current?.kind === "region" && current.id === region.id)) return;
-          ev.preventDefault?.();
-          ev.stopPropagation?.();
-          const pt = clientToSvgPoint(ev, svg);
-          const liveMap = model.getMap(map.id) ?? map;
-          const liveRegion = liveMap.regions.find((r) => r.id === region.id);
-          if (pt && liveRegion) tryInsertRegionVertexOnEdge(liveMap, liveRegion, pt);
-        });
-        poly.addEventListener?.("pointerdown", (ev) => {
-          if (tool !== "select" || spaceHeld || calibration !== null) return;
-          if (ev.button !== undefined && ev.button !== 0) return;
-          if (ev.shiftKey !== true) return;
-          const current = model.getSelectedEntity();
-          if (!(current?.kind === "region" && current.id === region.id)) return;
-          ev.stopPropagation?.();
-          const liveMap = model.getMap(map.id) ?? map;
-          const liveRegion = liveMap.regions.find((r) => r.id === region.id);
-          if (liveRegion) beginRegionTranslateDrag(ev, liveMap, liveRegion);
-        });
-        poly.addEventListener?.("pointerenter", () => setEditorHover({ kind: "region", id: region.id }));
-        poly.addEventListener?.("pointerleave", () => setEditorHover(null));
-        g.appendChild(poly);
+        regionGroupEls.set(region.id, g);
+        const polyNodes = [];
+        for (let pIdx = 0; pIdx < polys.length; pIdx += 1) {
+          const polyInvalid = validateRegionPolygonGeometry(polys[pIdx]).ok === false;
+          const poly = createSvgEl(el, "polygon", {
+            points: polygonToSvgPoints(polys[pIdx]),
+            class: `map-canvas__region-poly${polyInvalid ? " is-invalid-geometry" : ""}`,
+            "data-poly-index": String(pIdx),
+            "stroke-width": isSelected ? strokeW * 1.8 : strokeW,
+          });
+          polyNodes.push(poly);
+          if (isSingleSelected && pIdx === activeRegionPolygonIndex) selectedRegionPolyEl = poly;
+          poly.addEventListener?.("click", (ev) => {
+            if (consumeEditorSuppressedClick()) { ev.stopPropagation?.(); return; }
+            if (tool !== "select") return;
+            layerMenuOpen = false;
+            ev.stopPropagation?.();
+            if (ev.shiftKey === true || ev.ctrlKey === true || ev.metaKey === true) {
+              toggleRegionMultiSelection(region.id);
+              if (selectedRegionIds.size >= 2) inspectorWin.open();
+              renderAll();
+              return;
+            }
+            const current = model.getSelectedEntity();
+            if (
+              selectedRegionIds.size <= 1 &&
+              current?.kind === "region" &&
+              current.id === region.id &&
+              activeRegionPolygonIndex === pIdx
+            ) {
+              return;
+            }
+            setRegionSingleSelection(region.id, pIdx);
+            renderAll();
+          });
+          poly.addEventListener?.("dblclick", (ev) => {
+            if (tool !== "select" || calibration !== null) return;
+            if (selectedRegionIds.size > 1) return;
+            const current = model.getSelectedEntity();
+            if (!(current?.kind === "region" && current.id === region.id)) return;
+            ev.preventDefault?.();
+            ev.stopPropagation?.();
+            const pt = clientToSvgPoint(ev, svg);
+            const liveMap = model.getMap(map.id) ?? map;
+            const liveRegion = liveMap.regions.find((r) => r.id === region.id);
+            if (pt && liveRegion) tryInsertRegionVertexOnEdge(liveMap, liveRegion, pt, pIdx);
+          });
+          poly.addEventListener?.("pointerdown", (ev) => {
+            if (tool !== "select" || spaceHeld || calibration !== null) return;
+            if (ev.button !== undefined && ev.button !== 0) return;
+            if (ev.shiftKey !== true || selectedRegionIds.size > 1) return;
+            const current = model.getSelectedEntity();
+            if (!(current?.kind === "region" && current.id === region.id)) return;
+            ev.stopPropagation?.();
+            const liveMap = model.getMap(map.id) ?? map;
+            const liveRegion = liveMap.regions.find((r) => r.id === region.id);
+            if (liveRegion) beginRegionTranslateDrag(ev, liveMap, liveRegion);
+          });
+          poly.addEventListener?.("pointerenter", () => setEditorHover({ kind: "region", id: region.id }));
+          poly.addEventListener?.("pointerleave", () => setEditorHover(null));
+          g.appendChild(poly);
+        }
+        if (isSingleSelected) {
+          selectedRegionPolyEls = polyNodes;
+          if (!selectedRegionPolyEl) selectedRegionPolyEl = polyNodes[0] ?? null;
+        }
         regionsGroup.appendChild(g);
       }
     }
@@ -4303,12 +4464,21 @@ export function createMapsEditor({
       svg.appendChild(routeGroup);
     }
 
-    // 选中区域的顶点/边中点手柄与序号（仅选择模式）
-    if (layerVisibility.regionBounds === true && tool === "select" && calibration === null) {
+    // 选中区域的顶点/边中点手柄与序号（仅单选区域且选择模式）
+    if (
+      layerVisibility.regionBounds === true &&
+      tool === "select" &&
+      calibration === null &&
+      selectedRegionIds.size <= 1
+    ) {
       const selectedRegion = selected?.kind === "region" ? map.regions.find((r) => r.id === selected.id) : null;
       if (selectedRegion) {
         svg.appendChild(
-          renderRegionOverlay(svg, map, selectedRegion, selectedRegionPolyEl, { screenToMap }),
+          renderRegionOverlay(svg, map, selectedRegion, selectedRegionPolyEl, {
+            screenToMap,
+            polygonIndex: activeRegionPolygonIndex,
+            allPolyEls: selectedRegionPolyEls,
+          }),
         );
       }
     }
@@ -4532,6 +4702,7 @@ export function createMapsEditor({
         return;
       }
       if (tool === "select") {
+        clearRegionMultiSelection();
         model.selectEntity(null);
         renderAll();
         return;
@@ -5080,6 +5251,12 @@ export function createMapsEditor({
 
   function getSelectionSummary(map) {
     if (!map) return { short: "地图", full: "属性编辑" };
+    if (selectedRegionIds.size >= 2) {
+      return {
+        short: `已选 ${selectedRegionIds.size} 个区域`,
+        full: `已选 ${selectedRegionIds.size} 个区域 · 合并`,
+      };
+    }
     const selected = model.getSelectedEntity();
     if (!selected) return { short: "地图属性", full: `地图属性 · ${map.name || map.id}` };
     if (selected.kind === "region") {
@@ -5116,10 +5293,12 @@ export function createMapsEditor({
 
     const selSummary = getSelectionSummary(map);
     const analysis = analyzeMapTopology(map, model.getTravelConfig(), { danglingThresholdPx: 20 });
+    const overlapPairs = uniqueOverlapPairs(map);
     const topoIssueCount =
       (analysis.componentCount > 1 ? 1 : 0) +
       analysis.isolatedLocations.length +
-      analysis.danglingEndpoints.length;
+      analysis.danglingEndpoints.length +
+      overlapPairs.length;
 
     // 1. 属性编辑浮动窗口按钮
     const inspBtn = el(
@@ -5317,7 +5496,11 @@ export function createMapsEditor({
         return String(name ?? "").toLowerCase().includes(q) || String(id ?? "").toLowerCase().includes(q);
       };
       const selectAndInspect = (entity) => {
-        model.selectEntity(entity);
+        if (entity?.kind === "region") setRegionSingleSelection(entity.id, 0);
+        else {
+          clearRegionMultiSelection();
+          model.selectEntity(entity);
+        }
         inspectorWin.open();
         renderAll();
       };
@@ -5331,16 +5514,28 @@ export function createMapsEditor({
           return;
         }
         for (const { region, depth } of ordered) {
-          const active = selected?.kind === "region" && selected.id === region.id;
+          const active =
+            (selected?.kind === "region" && selected.id === region.id) ||
+            selectedRegionIds.has(region.id);
           const item = el("button", `maps-quicklist__item${active ? " is-active" : ""}`);
           item.type = "button";
           item.style.paddingLeft = `${10 + Math.min(depth, 5) * 14}px`;
           const prefix = depth > 0 ? "└ " : "";
+          const polyCount = regionPolygonsOf(region).length;
+          const polyTag = polyCount > 1 ? ` · ${polyCount}块` : "";
           item.append(
             el("span", "maps-quicklist__name", `${prefix}${region.name || region.id}`),
-            el("span", "maps-quicklist__meta", `Lv.${formatCoord(region.level)}`),
+            el("span", "maps-quicklist__meta", `Lv.${formatCoord(region.level)}${polyTag}`),
           );
-          item.onclick = () => selectAndInspect({ kind: "region", id: region.id });
+          item.onclick = (ev) => {
+            if (ev?.shiftKey === true || ev?.ctrlKey === true || ev?.metaKey === true) {
+              toggleRegionMultiSelection(region.id);
+              if (selectedRegionIds.size >= 2) inspectorWin.open();
+              renderAll();
+              return;
+            }
+            selectAndInspect({ kind: "region", id: region.id });
+          };
           listWrap.appendChild(item);
         }
         return;
@@ -5458,6 +5653,7 @@ export function createMapsEditor({
       return;
     }
     const analysis = analyzeMapTopology(map, model.getTravelConfig(), { danglingThresholdPx: 20 });
+    const overlapPairs = uniqueOverlapPairs(map);
     const summaryRow = el("div", "maps-topology-panel__head");
     const heading = el("div", "maps-topology-panel__heading");
     const componentBadge = el(
@@ -5475,7 +5671,12 @@ export function createMapsEditor({
       `maps-topology-panel__stat${analysis.danglingEndpoints.length > 0 ? " is-warning" : ""}`,
       `悬空端点 ${analysis.danglingEndpoints.length}`,
     );
-    heading.append(componentBadge, isolatedStat, danglingStat);
+    const overlapStat = el(
+      "span",
+      `maps-topology-panel__stat${overlapPairs.length > 0 ? " is-warning" : ""}`,
+      `区域交叉 ${overlapPairs.length}`,
+    );
+    heading.append(componentBadge, isolatedStat, danglingStat, overlapStat);
 
     const actions = el("div", "maps-topology-panel__actions");
     const autoBindBtn = createButton({
@@ -5570,6 +5771,38 @@ export function createMapsEditor({
     body.appendChild(
       buildSection("悬空端点", analysis.danglingEndpoints.length, danglingItems, "没有接近却未连通的悬空端点。"),
     );
+
+    const overlapItems = overlapPairs.map((ov) => {
+      const button = el("button", "maps-topology-panel__item");
+      button.type = "button";
+      button.title = "点击选中并高亮冲突区域（可在属性面板合并或返回单选调整顶点）";
+      button.append(
+        el(
+          "span",
+          "maps-topology-panel__item-main",
+          `${ov.regionAName || ov.regionAId} × ${ov.regionBName || ov.regionBId}`,
+        ),
+        el(
+          "span",
+          "maps-topology-panel__item-meta",
+          ov.reason === "edge_cross" ? "边线相交" : "内部重叠",
+        ),
+      );
+      button.onclick = () => {
+        selectedRegionIds.clear();
+        selectedRegionIds.add(ov.regionAId);
+        selectedRegionIds.add(ov.regionBId);
+        mergePrimaryRegionId = ov.regionAId;
+        activeRegionPolygonIndex = 0;
+        model.selectEntity({ kind: "region", id: ov.regionAId });
+        inspectorWin.open();
+        renderAll();
+      };
+      return button;
+    });
+    body.appendChild(
+      buildSection("非父子区域交叉", overlapPairs.length, overlapItems, "无非父子区域交叉或内部重叠。"),
+    );
     topologyPanel.appendChild(body);
   }
 
@@ -5589,6 +5822,95 @@ export function createMapsEditor({
     const selected = model.getSelectedEntity();
     const formCard = el("div", "maps-inspector__card");
 
+    if (selectedRegionIds.size >= 2) {
+      const ids = [...selectedRegionIds].filter((id) => map.regions.some((r) => r.id === id));
+      if (ids.length >= 2) {
+        if (mergePrimaryRegionId === null || !ids.includes(mergePrimaryRegionId)) {
+          mergePrimaryRegionId = ids[0];
+        }
+        const cardHead = el("div", "maps-inspector__head");
+        cardHead.append(
+          el("span", "maps-inspector__title", `已选 ${ids.length} 个区域`),
+          createButton({
+            el,
+            label: "取消多选",
+            variant: "ghost",
+            size: "sm",
+            onClick: () => {
+              const keepId = mergePrimaryRegionId ?? ids[0];
+              setRegionSingleSelection(keepId, 0);
+              renderAll();
+            },
+          }),
+        );
+        formCard.appendChild(cardHead);
+
+        const primaryOptions = ids.map((id) => {
+          const r = map.regions.find((item) => item.id === id);
+          const count = r ? regionPolygonsOf(r).length : 1;
+          return {
+            value: id,
+            label: `${r?.name || id} (${id}${count > 1 ? ` · ${count}块` : ""})`,
+          };
+        });
+        const primarySelect = createSelect({
+          el,
+          options: primaryOptions,
+          value: mergePrimaryRegionId,
+          ariaLabel: "目标主区域",
+        });
+        primarySelect.onchange = () => {
+          mergePrimaryRegionId = primarySelect.value;
+        };
+        formCard.appendChild(makeField("目标主区域（保留其属性与 ID）", primarySelect));
+
+        const hint = el(
+          "div",
+          "maps-muted-hint",
+          "合并后将把其余所选区域的全部地块追加进主区域（支持被河流切割的两岸同属一区域），子区域与地点引用自动重定向，Ctrl+Z 可完整撤销。",
+        );
+        formCard.appendChild(hint);
+
+        const mergeList = el("div", "maps-quicklist");
+        for (const id of ids) {
+          const r = map.regions.find((item) => item.id === id);
+          if (!r) continue;
+          const row = el("div", "maps-quicklist__item");
+          const count = regionPolygonsOf(r).length;
+          row.append(
+            el("span", "maps-quicklist__name", r.name || r.id),
+            el("span", "maps-quicklist__meta", `${count} 块地块`),
+          );
+          mergeList.appendChild(row);
+        }
+        formCard.appendChild(mergeList);
+
+        const mergeBtn = createButton({
+          el,
+          label: "合并所选区域",
+          variant: "primary",
+          size: "sm",
+          onClick: () => {
+            const targetPrimary = primarySelect.value || ids[0];
+            const res = model.mergeRegions(map.id, ids, targetPrimary);
+            if (!res.ok) {
+              setFeedback("error", res.error);
+              return;
+            }
+            setRegionSingleSelection(res.primaryRegionId, 0);
+            setFeedback(
+              "ok",
+              `已合并 ${res.mergedCount} 个区域，主区域现包含 ${res.polygonCount} 块地块（Ctrl+Z 可撤销）。`,
+            );
+            renderAll();
+          },
+        });
+        formCard.appendChild(mergeBtn);
+        inspectorPane.appendChild(formCard);
+        return;
+      }
+    }
+
     if (selected?.kind === "region") {
       const region = map.regions.find((r) => r.id === selected.id);
       if (region) {
@@ -5601,12 +5923,37 @@ export function createMapsEditor({
             variant: "ghost",
             size: "sm",
             onClick: () => {
+              clearRegionMultiSelection();
               model.selectEntity(null);
               renderAll();
             },
           }),
         );
         formCard.appendChild(cardHead);
+        const allPolys = regionPolygonsOf(region);
+        if (allPolys.length > 1) {
+          const parcelHint = el(
+            "div",
+            "maps-muted-hint maps-region-parcel-info",
+            `包含 ${allPolys.length} 块地块（主地块 + ${allPolys.length - 1} 块附加地块；Shift+拖拽可整体平移全部地块）。`,
+          );
+          formCard.appendChild(parcelHint);
+          const parcelOptions = allPolys.map((poly, idx) => ({
+            value: String(idx),
+            label: idx === 0 ? `主地块（${poly.length} 点）` : `附加地块 #${idx}（${poly.length} 点）`,
+          }));
+          const parcelSelect = createSelect({
+            el,
+            options: parcelOptions,
+            value: String(Math.min(activeRegionPolygonIndex, allPolys.length - 1)),
+            ariaLabel: "编辑地块",
+          });
+          parcelSelect.onchange = () => {
+            activeRegionPolygonIndex = Number(parcelSelect.value) || 0;
+            renderAll();
+          };
+          formCard.appendChild(makeField("当前编辑地块", parcelSelect));
+        }
 
         const idInput = createInput({ el, value: region.id, ariaLabel: "区域 ID" });
         idInput.onchange = () => {
@@ -5677,11 +6024,14 @@ export function createMapsEditor({
           }),
         );
 
-        // 顶点列表编辑
+        // 顶点列表编辑（支持当前选中的地块 index）
+        const editPolyIdx = Math.min(activeRegionPolygonIndex, regionPolygonsOf(region).length - 1);
+        const editPolygon = getRegionPolygon(region, editPolyIdx);
         const vertexSection = el("div", "maps-vertex-editor");
         const vHead = el("div", "maps-section-head");
+        const polyLabel = editPolyIdx === 0 ? "多边形顶点" : `附加地块 #${editPolyIdx} 顶点`;
         vHead.append(
-          el("span", "maps-section-title", `多边形顶点（${region.polygon.length}）`),
+          el("span", "maps-section-title", `${polyLabel}（${editPolygon.length}）`),
           createButton({
             el,
             label: "+ 顶点",
@@ -5692,13 +6042,21 @@ export function createMapsEditor({
               const liveMap = model.getMap(map.id) ?? map;
               const liveRegion = liveMap?.regions?.find((r) => r.id === region.id);
               if (!liveRegion) return;
-              const last = liveRegion.polygon[liveRegion.polygon.length - 1] ?? {
+              const livePoly = getRegionPolygon(liveRegion, editPolyIdx);
+              const last = livePoly[livePoly.length - 1] ?? {
                 x: liveMap.width / 2,
                 y: liveMap.height / 2,
               };
               const nextX = roundCoord(Math.min(liveMap.width, last.x + 20));
               model.pushHistorySnapshot("添加顶点");
-              const newIndex = model.insertRegionVertex(liveMap.id, liveRegion.id, liveRegion.polygon.length, nextX, last.y);
+              const newIndex = model.insertRegionVertex(
+                liveMap.id,
+                liveRegion.id,
+                livePoly.length,
+                nextX,
+                last.y,
+                editPolyIdx,
+              );
               if (newIndex !== -1) {
                 setFeedback("ok", `已添加顶点 #${newIndex + 1}（请记得保存地图）。`);
               }
@@ -5707,14 +6065,30 @@ export function createMapsEditor({
           }),
         );
         vertexSection.appendChild(vHead);
-        const geometryNow = validateRegionPolygonGeometry(region.polygon);
+        const geometryNow = validateRegionPolygonGeometry(editPolygon);
         const geometryBanner = el("div", "maps-geometry-warning");
         geometryBanner.hidden = geometryNow.ok;
         geometryBanner.textContent = geometryNow.ok ? "" : `几何提示：${geometryNow.warnings.join("；")}`;
         regionGeometryWarningEl = geometryBanner;
         vertexSection.appendChild(geometryBanner);
         const vList = el("div", "maps-vertex-list");
-        region.polygon.forEach((pt, idx) => {
+        const applyVertexCoord = (idx, key, val) => {
+          const liveRegion = model.getMap(map.id)?.regions?.find((r) => r.id === region.id) ?? region;
+          if (editPolyIdx === 0) {
+            const next = liveRegion.polygon.map((p, i) => (i === idx ? { ...p, [key]: val } : p));
+            model.updateRegion(map.id, region.id, { polygon: next });
+          } else {
+            const extras = (liveRegion.extraPolygons ?? []).map((poly, pIdx) =>
+              pIdx === editPolyIdx - 1
+                ? poly.map((p, i) => (i === idx ? { ...p, [key]: val } : p))
+                : poly,
+            );
+            model.updateRegion(map.id, region.id, { extraPolygons: extras });
+          }
+          syncDirtyUi();
+          renderCanvas();
+        };
+        editPolygon.forEach((pt, idx) => {
           const row = el("div", "maps-vertex-row maps-region-vertex-row");
           row.setAttribute?.("data-vertex-index", String(idx));
           if (hoveredVertexIndex === idx) row.classList?.add?.("is-hovered");
@@ -5725,22 +6099,10 @@ export function createMapsEditor({
           });
           const xInp = createInput({ el, type: "number", value: String(pt.x), ariaLabel: `顶点 ${idx + 1} X` });
           xInp.step = "any";
-          xInp.oninput = () => {
-            const liveRegion = model.getMap(map.id)?.regions?.find((r) => r.id === region.id) ?? region;
-            const next = liveRegion.polygon.map((p, i) => (i === idx ? { ...p, x: Number(xInp.value) } : p));
-            model.updateRegion(map.id, region.id, { polygon: next });
-            syncDirtyUi();
-            renderCanvas();
-          };
+          xInp.oninput = () => applyVertexCoord(idx, "x", Number(xInp.value));
           const yInp = createInput({ el, type: "number", value: String(pt.y), ariaLabel: `顶点 ${idx + 1} Y` });
           yInp.step = "any";
-          yInp.oninput = () => {
-            const liveRegion = model.getMap(map.id)?.regions?.find((r) => r.id === region.id) ?? region;
-            const next = liveRegion.polygon.map((p, i) => (i === idx ? { ...p, y: Number(yInp.value) } : p));
-            model.updateRegion(map.id, region.id, { polygon: next });
-            syncDirtyUi();
-            renderCanvas();
-          };
+          yInp.oninput = () => applyVertexCoord(idx, "y", Number(yInp.value));
           regionVertexInputRefs.set(idx, { xInput: xInp, yInput: yInp });
           const insBtn = createButton({
             el,
@@ -5753,9 +6115,10 @@ export function createMapsEditor({
               const liveMap = model.getMap(map.id) ?? map;
               const liveRegion = liveMap?.regions?.find((r) => r.id === region.id);
               if (!liveRegion) return;
-              const count = liveRegion.polygon.length;
-              const a = liveRegion.polygon[idx];
-              const b = liveRegion.polygon[(idx + 1) % count];
+              const livePoly = getRegionPolygon(liveRegion, editPolyIdx);
+              const count = livePoly.length;
+              const a = livePoly[idx];
+              const b = livePoly[(idx + 1) % count];
               if (!a || !b) return;
               model.pushHistorySnapshot("插入顶点");
               const newIndex = model.insertRegionVertex(
@@ -5764,6 +6127,7 @@ export function createMapsEditor({
                 idx + 1,
                 (a.x + b.x) / 2,
                 (a.y + b.y) / 2,
+                editPolyIdx,
               );
               if (newIndex !== -1) {
                 setFeedback("ok", `已在顶点 #${idx + 1} 后插入顶点 #${newIndex + 1}（请记得保存地图）。`);
@@ -5777,18 +6141,18 @@ export function createMapsEditor({
             label: "×",
             variant: "ghost",
             size: "sm",
-            disabled: region.polygon.length <= 3,
+            disabled: editPolygon.length <= 3,
             title: "删除顶点（至少保留 3 个）",
             onClick: () => {
               const liveMap = model.getMap(map.id) ?? map;
               const liveRegion = liveMap?.regions?.find((r) => r.id === region.id);
               if (!liveRegion) return;
-              if (liveRegion.polygon.length <= 3) {
+              if (getRegionPolygon(liveRegion, editPolyIdx).length <= 3) {
                 setFeedback("warning", "多边形至少保留 3 个顶点");
                 return;
               }
               model.pushHistorySnapshot("删除顶点");
-              const removed = model.deleteRegionVertex(liveMap.id, liveRegion.id, idx);
+              const removed = model.deleteRegionVertex(liveMap.id, liveRegion.id, idx, editPolyIdx);
               if (!removed) {
                 setFeedback("warning", "多边形至少保留 3 个顶点");
                 return;
@@ -7086,6 +7450,7 @@ export function createMapsEditor({
 
   function renderAll() {
     if (disposed) return;
+    syncSelectedRegionIds(model.getSelectedMap());
     syncMapSelector();
     syncDirtyUi();
     renderFeedback();
@@ -7101,6 +7466,7 @@ export function createMapsEditor({
     load({ setId, maps, assets: nextAssets, tagNames: nextTags, abilityNames: nextAbilities } = {}) {
       cancelDrawing();
       resetViewportState();
+      clearRegionMultiSelection();
       currentSetId = typeof setId === "string" ? setId : "";
       assets = Array.isArray(nextAssets) ? nextAssets.toSorted((a, b) => a.localeCompare(b)) : [];
       if (Array.isArray(nextTags)) {

@@ -80,6 +80,7 @@ import { parseEffectsRegistry, parseEffectsRegistryOrEmpty } from "../../../vars
 import {
   EMPTY_MAPS_REGISTRY,
   MapBindingsSchema,
+  findRegionOverlaps,
   parseMapsRegistry,
   scaffoldMapBindingsIntoTemplate,
 } from "../../../vars/maps.js";
@@ -913,6 +914,23 @@ export function worldRoutes(deps: ApiDeps): Route[] {
             : body;
         const abilities = loadPackAbilitiesOrUndefined(worldDir);
         const parsed = validate(() => parseMapsRegistry(mapsRaw, abilities));
+        const overlapMessages: string[] = [];
+        for (const map of parsed.maps) {
+          const overlaps = findRegionOverlaps(map);
+          if (overlaps.length === 0) continue;
+          const seenPairs = new Set<string>();
+          for (const ov of overlaps) {
+            const pairKey = `${ov.regionAId}\u0000${ov.regionBId}`;
+            if (seenPairs.has(pairKey)) continue;
+            seenPairs.add(pairKey);
+            overlapMessages.push(
+              `非父子区域不得交叉：地图「${map.name || map.id}」中「${ov.regionAName || ov.regionAId}」与「${ov.regionBName || ov.regionBId}」存在重叠/交叉`,
+            );
+          }
+        }
+        if (overlapMessages.length > 0) {
+          throw new ApiError(400, "VALIDATION_ERROR", overlapMessages.join("；"));
+        }
         writeMapsFile(worldDir, parsed);
         deps.coordinator.markStale();
         return { ok: true, maps: parsed, note: "已保存，修改在新会话生效" };

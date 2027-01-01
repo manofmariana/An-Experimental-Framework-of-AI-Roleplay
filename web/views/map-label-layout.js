@@ -8,6 +8,7 @@
  * - 按视觉层级（选中/悬停 > 角色 > 地点 > 叶区域 > 道路 > 父区域水印）进行
  *   2D 碰撞避让并输出统一的标签布局结果。
  */
+import { polygonArea, regionPolygonsOf } from "./map-geometry.js";
 
 export const DEFAULT_MAP_LAYER_VISIBILITY = Object.freeze({
   regionBounds: true,
@@ -354,6 +355,36 @@ function polygonCentroid(polygon) {
     };
   }
   return { x: cx / (3 * twiceArea), y: cy / (3 * twiceArea) };
+}
+
+function regionBoundsAndCentroid(region) {
+  const polys = regionPolygonsOf(region);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let hasAny = false;
+  let bestPoly = null;
+  let bestArea = -1;
+  for (const poly of polys) {
+    const b = polygonBounds(poly);
+    if (!b) continue;
+    hasAny = true;
+    if (b.minX < minX) minX = b.minX;
+    if (b.maxX > maxX) maxX = b.maxX;
+    if (b.minY < minY) minY = b.minY;
+    if (b.maxY > maxY) maxY = b.maxY;
+    const area = polygonArea(poly);
+    if (bestPoly === null || area > bestArea) {
+      bestPoly = poly;
+      bestArea = area;
+    }
+  }
+  const bounds = hasAny
+    ? { minX, maxX, minY, maxY, width: maxX - minX, height: maxY - minY }
+    : null;
+  const centroid = bestPoly ? polygonCentroid(bestPoly) : { x: 0, y: 0 };
+  return { bounds, centroid };
 }
 
 function normalizeAngleDeg(angle) {
@@ -1097,8 +1128,7 @@ export function computeMapLabelLayout(input = {}) {
   // 3) 叶级区域标签
   for (const task of tasks.filter((t) => t.kind === "region" && !t.isParent)) {
     const region = task.entity;
-    const bounds = polygonBounds(region.polygon);
-    const centroid = polygonCentroid(region.polygon);
+    const { bounds, centroid } = regionBoundsAndCentroid(region);
     const fallbackPoint = bounds ? centroid : { x: finiteOr(region.x, mapWidth / 2), y: finiteOr(region.y, mapHeight / 2) };
     const regionBox = bounds
       ? { x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height }
@@ -1424,8 +1454,7 @@ export function computeMapLabelLayout(input = {}) {
   // 5) 父级大区域水印
   for (const task of tasks.filter((t) => t.kind === "region" && t.isParent)) {
     const region = task.entity;
-    const bounds = polygonBounds(region.polygon);
-    const centroid = polygonCentroid(region.polygon);
+    const { bounds, centroid } = regionBoundsAndCentroid(region);
     const fallbackPoint = bounds ? centroid : { x: finiteOr(region.x, mapWidth / 2), y: finiteOr(region.y, mapHeight / 2) };
     const regionBox = bounds
       ? { x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height }

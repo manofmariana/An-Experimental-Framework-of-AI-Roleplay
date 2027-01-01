@@ -11,15 +11,19 @@ import {
   distanceBetween,
   distanceUnitToMeters,
   findContainingRegions,
+  findRegionOverlaps,
   formatDistanceInUnit,
   formatScaledDistance,
   isPointInPolygon,
+  isPointInRegion,
   isSafeMapAssetFilename,
   mimeTypeForMapAsset,
   parseMapsRegistry,
   polygonArea,
+  regionArea,
   regionChain,
   regionDepth,
+  regionPolygonsOf,
   resolveCharacterMapPosition,
   resolveLocationEffectiveLevel,
   resolveMapRoadPoints,
@@ -1104,6 +1108,167 @@ describe("距离/速度单位扩展与不可通行线契约", () => {
         { maps: [{ ...base, barriers: [{ ...barrier, requiredAbilities: ["任意能力"] }] }] },
         { abilities: {}, channels: {} },
       ),
+    );
+  });
+});
+
+describe("多地块区域与非父子区域拓扑校验", () => {
+  const sq = (x: number, y: number, w: number, h: number): MapPoint[] => [
+    { x, y },
+    { x: x + w, y },
+    { x: x + w, y: y + h },
+    { x, y: y + h },
+  ];
+
+  it("regionPolygonsOf / regionArea / isPointInRegion / findContainingRegions 支持河流切割多地块", () => {
+    const west = sq(0, 0, 40, 100);
+    const east = sq(60, 0, 40, 100); // 40..60 为河流缺口
+    const registry = parseMapsRegistry({
+      maps: [
+        {
+          id: "river_city",
+          name: "河城",
+          width: 200,
+          height: 200,
+          regions: [
+            { id: "city", name: "河畔区", polygon: west, extraPolygons: [east], level: 2 },
+            { id: "big", name: "大城区", polygon: sq(0, 0, 100, 100), level: 1 },
+          ],
+          locations: [],
+        },
+      ],
+    });
+    const map = registry.maps[0]!;
+    const city = map.regions[0]!;
+    assert.equal(regionPolygonsOf(city).length, 2);
+    assert.equal(regionArea(city), 8000);
+    assert.equal(isPointInRegion({ x: 20, y: 50 }, city), true);
+    assert.equal(isPointInRegion({ x: 80, y: 50 }, city), true);
+    assert.equal(isPointInRegion({ x: 50, y: 50 }, city), false);
+    assert.equal(findContainingRegions(map, { x: 80, y: 50 })[0]?.id, "city");
+    assert.equal(findContainingRegions(map, { x: 50, y: 50 })[0]?.id, "big");
+    // 面积之和作为同深度排序依据
+    const tieMap: MapDefinition = {
+      ...map,
+      regions: [
+        { id: "multi", name: "双块区", polygon: sq(0, 0, 10, 10), extraPolygons: [sq(20, 0, 50, 10)], level: 1 },
+        { id: "single", name: "单块区", polygon: sq(0, 0, 20, 10), level: 1 },
+      ],
+    };
+    assert.deepEqual(
+      findContainingRegions(tieMap, { x: 5, y: 5 }).map((r) => r.id),
+      ["single", "multi"],
+    );
+    // extraPolygons 少于 3 点拒装
+    assert.throws(() =>
+      parseMapsRegistry({
+        maps: [
+          {
+            id: "bad_extra",
+            name: "坏图",
+            width: 100,
+            height: 100,
+            regions: [
+              { id: "r", name: "R", polygon: west, extraPolygons: [[{ x: 0, y: 0 }, { x: 1, y: 1 }]], level: 1 },
+            ],
+            locations: [],
+          },
+        ],
+      }),
+    );
+  });
+
+  it("findRegionOverlaps：父子/祖孙、共享边/顶点、同区域多地块放行；交叉/包含/对角/重合拒绝", () => {
+    // 父子 + 三层祖孙嵌套放行
+    const nested: Pick<MapDefinition, "regions"> = {
+      regions: [
+        { id: "gp", name: "大陆", polygon: sq(0, 0, 200, 200), level: 1 },
+        { id: "p", name: "王国", parentId: "gp", polygon: sq(20, 20, 120, 120), level: 2 },
+        { id: "c", name: "王都", parentId: "p", polygon: sq(40, 40, 40, 40), level: 3 },
+      ],
+    };
+    assert.deepEqual(findRegionOverlaps(nested), []);
+
+    // 非父子共享边界与共享顶点放行
+    const adjacent: Pick<MapDefinition, "regions"> = {
+      regions: [
+        { id: "a", name: "西区", polygon: sq(0, 0, 50, 50), level: 1 },
+        { id: "b", name: "东区", polygon: sq(50, 0, 50, 50), level: 1 },
+        { id: "c", name: "东南角", polygon: sq(100, 50, 50, 50), level: 1 },
+      ],
+    };
+    assert.deepEqual(findRegionOverlaps(adjacent), []);
+
+    // 同区域 polygon 与 extraPolygons 不互相报错
+    const sameRegion: Pick<MapDefinition, "regions"> = {
+      regions: [
+        { id: "self", name: "自叠", polygon: sq(0, 0, 50, 50), extraPolygons: [sq(25, 25, 50, 50)], level: 1 },
+      ],
+    };
+    assert.deepEqual(findRegionOverlaps(sameRegion), []);
+
+    // 边严格相交
+    const cross = findRegionOverlaps({
+      regions: [
+        { id: "a", name: "A", polygon: sq(0, 0, 60, 60), level: 1 },
+        { id: "b", name: "B", polygon: sq(30, 30, 60, 60), level: 1 },
+      ],
+    });
+    assert.equal(cross.length, 1);
+    assert.equal(cross[0]!.reason, "edge_cross");
+
+    // 完全包含（非父子）
+    const contained = findRegionOverlaps({
+      regions: [
+        { id: "a", name: "A", polygon: sq(0, 0, 100, 100), level: 1 },
+        { id: "b", name: "B", polygon: sq(20, 20, 30, 30), level: 1 },
+      ],
+    });
+    assert.equal(contained.length, 1);
+    assert.equal(contained[0]!.reason, "interior_overlap");
+
+    // 对角穿入（无顶点严格在内，但边中点严格在内）
+    const diagonal = findRegionOverlaps({
+      regions: [
+        { id: "a", name: "正方形", polygon: sq(0, 0, 100, 100), level: 1 },
+        { id: "b", name: "三角", polygon: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 0, y: 100 }], level: 1 },
+      ],
+    });
+    assert.equal(diagonal.length, 1);
+    assert.equal(diagonal[0]!.reason, "interior_overlap");
+
+    // 完全重合（含反向绕序 + 额外共线顶点）
+    const coincident = findRegionOverlaps({
+      regions: [
+        { id: "a", name: "甲", polygon: sq(0, 0, 100, 100), level: 1 },
+        {
+          id: "b",
+          name: "乙",
+          polygon: [{ x: 0, y: 0 }, { x: 0, y: 100 }, { x: 50, y: 100 }, { x: 100, y: 100 }, { x: 100, y: 0 }],
+          level: 1,
+        },
+      ],
+    });
+    assert.equal(coincident.length, 1);
+    assert.equal(coincident[0]!.reason, "interior_overlap");
+
+    // parseMapsRegistry 兼容读取存量交叉地图（不抛错）
+    assert.doesNotThrow(() =>
+      parseMapsRegistry({
+        maps: [
+          {
+            id: "legacy",
+            name: "存量图",
+            width: 200,
+            height: 200,
+            regions: [
+              { id: "a", name: "A", polygon: sq(0, 0, 60, 60), level: 1 },
+              { id: "b", name: "B", polygon: sq(30, 30, 60, 60), level: 1 },
+            ],
+            locations: [],
+          },
+        ],
+      }),
     );
   });
 });

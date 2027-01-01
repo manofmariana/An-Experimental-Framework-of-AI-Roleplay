@@ -16,6 +16,7 @@ import {
   DEFAULT_TRAVEL_BASE_SPEED,
   distanceBetween,
   findContainingRegions,
+  regionPolygonsOf,
   mapHierarchyChain,
   regionChain,
   resolveLocationEffectiveLevel,
@@ -258,24 +259,25 @@ function projectPointOntoSegment(p: MapPoint, a: MapPoint, b: MapPoint): Project
   return { point, t, distance: distanceBetween(p, point) };
 }
 
-/** 收集线段 a -> b 与地图全部区域多边形边的交点参数 t ∈ [0, 1]（已排序去重，含 0 和 1）。 */
+/** 收集线段 a -> b 与地图全部区域多边形边（含附加地块）的交点参数 t ∈ [0, 1]（已排序去重，含 0 和 1）。 */
 function splitParamsAgainstRegions(a: MapPoint, b: MapPoint, map: MapDefinition): number[] {
   const params: number[] = [0, 1];
   for (const region of map.regions) {
-    const poly = region.polygon;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-      const c = poly[j]!;
-      const d = poly[i]!;
-      const hit = segmentIntersection(a, b, c, d);
-      if (hit !== null) {
-        params.push(hit.t);
-        continue;
+    for (const poly of regionPolygonsOf(region)) {
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const c = poly[j]!;
+        const d = poly[i]!;
+        const hit = segmentIntersection(a, b, c, d);
+        if (hit !== null) {
+          params.push(hit.t);
+          continue;
+        }
+        // 共线重叠时纳入落在线段上的多边形顶点参数
+        const pc = projectPointOntoSegment(c, a, b);
+        if (pc.distance <= EPS) params.push(pc.t);
+        const pd = projectPointOntoSegment(d, a, b);
+        if (pd.distance <= EPS) params.push(pd.t);
       }
-      // 共线重叠时纳入落在线段上的多边形顶点参数
-      const pc = projectPointOntoSegment(c, a, b);
-      if (pc.distance <= EPS) params.push(pc.t);
-      const pd = projectPointOntoSegment(d, a, b);
-      if (pd.distance <= EPS) params.push(pd.t);
     }
   }
   return sortAndDedupeParams(params, EPS);

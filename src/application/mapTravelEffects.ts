@@ -59,6 +59,11 @@ export interface AdvanceTravelsResult {
   arrivedCids: string[];
 }
 
+/**
+ * 位置同步辅助选项（不接受外部传入 region）。
+ * location.coords[*].regions 与 bindings.regionPath（location.region）为纯从动派生字段，
+ * 始终由 (mapId, x, y) 按地图区域几何计算得出。
+ */
 export interface SyncMapPositionOptions {
   locationName?: string;
   road?: MapRoad | null;
@@ -120,7 +125,11 @@ function pushDeclaredPathWrite(
   requests.push({ path: `characters.${cid}.${relPath}`, op: "=", value });
 }
 
-/** 将角色地图坐标及派生属性（region/level）同步写入已声明的模板路径。 */
+/**
+ * 将角色地图坐标 (mapId, x, y) 及可选位置名同步写入已声明的模板路径。
+ * 区域字段（location.coords[*].regions 与 bindings.regionPath）均为纯从动字段，
+ * 100% 由 (mapId, x, y) 根据地图区域几何计算派生，不接受调用方手传或覆盖。
+ */
 export function syncCharacterMapPosition(
   truth: TruthStores,
   parsedSys: ParsedSys,
@@ -138,13 +147,15 @@ export function syncCharacterMapPosition(
   let regionName: string | null = null;
   let level: number | null = null;
   if (map !== undefined) {
+    // 区域名严格按 (x, y) 几何包含计算（纯从动，不受地点显式 regionId 覆盖）
+    const containing = findContainingRegions(map, { x, y });
+    regionName = containing[0]?.name ?? null;
     const attrs = resolveEffectivePointAttributes(map, { x, y }, roots, {
       actorTree,
       ...(options?.road !== undefined && options.road !== null ? { road: options.road } : {}),
       ...(options?.roadSegmentIndex !== undefined ? { roadSegmentIndex: options.roadSegmentIndex } : {}),
       ...(options?.location !== undefined && options.location !== null ? { location: options.location } : {}),
     });
-    regionName = attrs.regionName;
     level = attrs.level;
   }
 
@@ -167,7 +178,14 @@ export function syncCharacterMapPosition(
   pushDeclaredPathWrite(requests, charDecl, charTree, cid, bindings.mapIdPath, mapId);
   pushDeclaredPathWrite(requests, charDecl, charTree, cid, bindings.xPath, x);
   pushDeclaredPathWrite(requests, charDecl, charTree, cid, bindings.yPath, y);
-  pushDeclaredPathWrite(requests, charDecl, charTree, cid, bindings.regionPath, regionName);
+  const regionDecl = resolveCharacterDeclNode(charDecl, bindings.regionPath);
+  const regionWriteValue =
+    regionName !== null
+      ? regionName
+      : regionDecl?.kind === "terminal" && regionDecl.nullable === true
+        ? null
+        : "";
+  pushDeclaredPathWrite(requests, charDecl, charTree, cid, bindings.regionPath, regionWriteValue);
   pushDeclaredPathWrite(requests, charDecl, charTree, cid, bindings.levelPath, level);
 
   if (requests.length === 0) return [];
