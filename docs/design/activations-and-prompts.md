@@ -51,7 +51,7 @@
   - 普通周期中 `durations` 的 CID 集合与本轮行动者精确一致且不重复；
   - 中途激活（标记触发）时 `durations` 必须精确覆盖**全体同步组成员 + 刚从同步组离开的成员**（程序强校验，缺少/越界/重复即拒绝重试——覆盖未行动者是周期补完的前提，见 [`../DESIGN.md`](../DESIGN.md) §4.3）；
   - GM 裁决后存在无到期时刻的角色 → 警告日志。
-- **事件 `tags` 校验**：等级范围由作者级硬上限机检（`1–19`，禁写 `20` 级）；名称为自由 TAG 名（现存角色 CID 集防手误校验，未知 CID 形态名拒绝），不合法走解析失败拒绝重试通道；**空数组 = 程序补全本轮全部行动者的 cid 类 TAG 一级**（唯一写入点 = GM 裁决规划器）。
+- **事件 `tags` 校验**：契约为 DNF 渠道链 `string[][]`（非空字符串元素；外层 `∨`、内层 `∧`）；名称为自由 TAG 名（现存角色 CID 集防手误校验，未知 CID 形态名拒绝），不合法走解析失败拒绝重试通道；**空数组 `[]` = 程序补全为本轮全部行动者各单开一条 `[cid]` 渠道链**（唯一写入点 = GM 裁决规划器）。
 - **事件写作纪律**（提示词协议层约束，不做程序强校验）：
   - **摘要制**：不完整转述台词，做摘要与意义总结；
   - 禁人称代词（演员表角色一律 `@CID`）；
@@ -107,16 +107,16 @@
 - **正文滑窗大小可配置**：`settings.json` 的 `proseWindowTurns`（默认 `5`）——最近 N 轮注入正文、更早只注入事件。
 - **当前轮未清算内容统一归入角色根与世界根**（全部走标准 `VarChange`，回溯与编辑自动逐字节逆转，无独立工作集旁路）：
   - **角色根 `workingset[]`**（系统结构化数组 `workingset_item`，`write: program`）：角色每步决策追加一条 `{ seq, dialogue?, action?, inner?, leave?, contact?, gm_request?, action_notice? }`，仅写入非空末端外壳：
-    - `seq`（步序号）附 `detags: [{ name: actorCid, level: 1 }]` 剥离角色根 `cid@1` 继承，供跨角色 `sortBy: characters[*].workingset[*].seq` 升序交错排列；
-    - `dialogue` 挂 `{aud@1, vis@1}` + 域标签（`visibility = A` 且持频道 → `频道@2` + `channel_methods@3`；否则 `地点@2`）；
-    - `action` 挂 `{vis@1}` + 同上域标签；
-    - `inner` 挂空 `tags`，天然继承角色根 `cid@1`（属主自己与系统全知可见，世界包可在 `vars-tags.json` 附加如 `ide@1` 实现读心）；
-    - 四类通知末端（`gm_request` / `leave` / `action_notice` 挂 `{vis@1}`；`contact` 挂 `{aud@1, vis@1}` + 目标 `cid@2` + `methods@3`）直接写入机械文案；
+    - `seq`（步序号）附 `detags: [actorCid]` 剥离角色根 `cid` 继承（若仅剩该门槛则保留空链 `[]` 广播放行），供跨角色 `sortBy: characters[*].workingset[*].seq` 升序交错排列；
+    - `dialogue` 挂 `aud` / `vis` 两条独立渠道链并分别并入域链（`visibility = A` 且持频道 → `[channel, method]`，无 `methods` 时为 `[channel]`；否则 `[locationName]`）；
+    - `action` 挂 `vis` 并入同上域链；
+    - `inner` 挂空 `tags`，天然继承角色根 `[cid]` 渠道链（属主自己与系统全知可见，世界包可在 `vars-tags.json` 附加如 `[["ide"]]` 实现读心）；
+    - 四类通知末端（`gm_request` / `leave` / `action_notice` 挂 `[["vis"]]`；`contact` 按目标与 `methods` 笛卡尔积挂 `["aud", target, method?]` 与 `["vis", target, method?]`）直接写入机械文案；
     - 清算时机：`narrativity = skip` 在 GM 步提交时全员清空；`narrativity ≠ skip` 保留至紧随其后的正文步消费 `current_speech` 后在正文步提交时清空（全走 `VarChange`）。
   - **世界根 `directives` 与 `incident`**（`write: program`）：
-    - `world.directives.{god, writing}`：WS `directive {mode, text}` 经 `VarChange` 写入，外壳常挂 `{系统全知, 20 级}` 形成绝对第四面墙（角色读者 0–19 权重不可见，GM 模板读 `{world.directives.god}`、正文模板读 `{world.directives.writing}`，`identity: false`）；生命周期当轮一次性——GM 步清 `god`（`narrativity = skip` 连清 `writing`），正文步提交清 `writing`。
-    - `world.incident.{text, target_cids}`：突发步写入目标组与文本（`text` 外壳挂目标全员 `cid@1`，仅目标组角色与系统全知可见，经 `{world.incident.text}` 注入）；GM 结算覆盖目标组时经 `VarChange` 清空。
-  - **角色读者读视图保护**：`activationContexts.ts` 对 `workingset` 键跳过后台虚拟挂载 `{fappear, 19}`（确保本轮离场角色的言行/通知仍按自身 TAG 放行），并对与当前读者同非零组且同先攻值的他人 `workingset[]` 做读视图同值批隔离（剥离言行末端，保留无先攻批次的通知末端，不污染落盘真相）。
+    - `world.directives.{god, writing}`：WS `directive {mode, text}` 经 `VarChange` 写入，外壳常挂 `[["系统全知"]]` 形成绝对第四面墙（角色读者不可见，GM 模板读 `{world.directives.god}`、正文模板读 `{world.directives.writing}`，`identity: false`）；生命周期当轮一次性——GM 步清 `god`（`narrativity = skip` 连清 `writing`），正文步提交清 `writing`。
+    - `world.incident.{text, target_cids}`：突发步写入目标组与文本（`text` 外壳为各目标角色单开 `[cid]` 渠道链，仅目标组角色与系统全知可见，经 `{world.incident.text}` 注入）；GM 结算覆盖目标组时经 `VarChange` 清空。
+  - **角色读者读视图保护**：`activationContexts.ts` 对 `workingset` 键跳过后台虚拟扩链 `extendAllChains(tags, "fappear")`（确保本轮离场角色的言行/通知仍按自身 TAG 放行），并对与当前读者同非零组且同先攻值的他人 `workingset[]` 做读视图同值批隔离（剥离言行末端，保留无先攻批次的通知末端，不污染落盘真相）。
 
 ### 2.2 连续场景判定（正文注入条件）（原 §6.2）
 
@@ -194,13 +194,13 @@
 
 1. **投影层**（`src/application/activationContexts.ts`，`RenderHost` 实现）：
    - 按读者限定取数范围：落盘四根全量供给——仅 `prose` 读者两处截取：事件滑窗（取数范围不是过滤）与 `lores` 参与者触发集（保正文 lore 触发制）；`workingset` 经同值批隔离 + 逐条目 TAG 过滤（见 §2.1）。
-   - 读者有效 TAG 集 = 落盘 `has_tag` 池纯名集（从动公式已统一并入自身 `cid`、`location.coords[*].regions ∪ location.name`、当前频道编号与 `channel_methods` A/V）+ 全知权重；`categoryInstances.location` 汇总各角色 `location.coords[*].regions ∪ location.name`；GM/正文 = 权重 `19` + `系统全知`（穿透全部 `1–20` 级）。
+   - 读者有效 TAG 集 = 落盘 `has_tag` 池纯名集（从动公式已统一并入自身 `cid`、`location.coords[*].regions ∪ location.name`、当前频道编号与 `channel_methods` A/V）；`categoryInstances.location` 汇总各角色 `location.coords[*].regions ∪ location.name`；GM/正文 = 持 `系统全知`（穿透全部渠道链，`unmatched = []`）。
    - `cast` 现建、`lore` 逐调用读档内副本，全部从最新真相逐调用现算。
 2. **TAG 过滤**：
    - 引擎逐末端过 TAG 求值器（四根同一路径）。
-   - **在场性 = `appearance` 系统布尔 + 虚拟挂载**：对 `appearance=false` 角色的全部末端虚拟挂载 `{fappear, 19 级}`（不落盘、等级代码固定；`omniscience = 19` 叙事全知与系统全知恒见，`0–18` 权重读者须持 `fappear` 纯名方可见后台；自豁免：属主 = 读者的子树不挂载——邀请应答时受邀者仍在后台，是后台读者的唯一场景）。
+   - **在场性 = `appearance` 系统布尔 + 虚拟扩链**：对 `appearance=false` 角色（非读者自身）的非 `workingset` 末端执行 `extendAllChains(tags, "fappear")`（不落盘，`[]` → `[["fappear"]]`；持 `fappear` 或 `系统全知` 方可见后台；自豁免：属主 = 读者的子树不扩链——邀请应答时受邀者仍在后台，是后台读者的唯一场景）。
    - `appearance` 程序维护时点：组弹出前台置 `true`（轮首 setup 段）、结算进后台置 `false`（GM 裁决）、入组置 `true`（远程 `confirm` / `wake` 接受按组籍）、离组置 `false`（`leave`/频道清理），全部走 `writeRaw` 随 `changes` 落账。
-   - `characters` 根每角色 = 系统分支投影（`cid`/`name`/`location` 等类型化字段呈标准末端外壳，无持久化侧车）+ `vars` 树；**`world`/`characters` 两根供给前做 `vars-tags.json` 附加的读取期合并**（`resolveAttachLayers` + `mergeAttachMounts` 按属主分发并入末端 `tags`/`detags`，不物化进实例值）。
+   - `characters` 根每角色 = 系统分支投影（`cid`/`name`/`location` 等类型化字段呈标准末端外壳，无持久化侧车）+ `vars` 树；**`world`/`characters` 两根供给前做 `vars-tags.json` 附加的读取期合并**（`resolveAttachLayers` + `mergeAttachMounts` 按属主分发并入末端 `tags`/`detags`/`extend_tags` 与宿主状态 `host_extend_tags`，启用子集吞并合并，不物化进实例值）。
    - 放行框规则：全部路径放行 → 放行侧；任一不放行 → 不放行侧（不放行侧路径照常解析、未放行的给空）。
 3. **声明式渲染**（`src/compile/render.ts`）：
    - 懒求值：未引用占位符不取数；
