@@ -1419,4 +1419,329 @@ describe("statusEffects：草稿时间轴、自动耦合判定与净 VarChange �
       bindingKey: "C0",
     });
   });
+
+  it("非周期触发器写被读变量不误判：默认 auto 仍走 O(1) batch（evaluator 零调用）", () => {
+    const templateRaw = {
+      ...TEST_VARS_TEMPLATE_RAW,
+      character: {
+        children: {
+          ...TEST_VARS_TEMPLATE_RAW.character.children,
+          regen_rate: "number",
+          life: { children: { current: "number", max: "number" } },
+        },
+      },
+    };
+    const sysFile = buildSysFile(
+      buildSysStructsRaw({
+        varsTemplate: templateRaw,
+        triggers: [
+          {
+            id: "non_periodic_regen_boost",
+            name: "非周期提升恢复率",
+            enabled: true,
+            bindings: [{ var: "c", source: "characters[*]" }],
+            branches: [{ conditions: ["c.level.current > 5"] }],
+            effects: [{ type: "set_var", path: "characters.C0.regen_rate", value: 2 }],
+          },
+        ],
+      }),
+    );
+    const sys = new SysStore(sysFile);
+    const parsed = parseSys(sys.saveData());
+    const world = new WorldStore(buildWorldTree(0));
+    const c0 = buildManifest({
+      id: "C0",
+      name: "主角",
+      isPlayer: true,
+      timer: 0,
+      location: { name: "loc_A", level: 1 },
+      vars: {
+        regen_rate: 1,
+        life: { current: 100, max: 1000 },
+      },
+    });
+    const characters = CharactersStore.fromManifests(
+      [c0],
+      world.clock,
+      parsed.template.characterVars,
+      parsed.template.character,
+    );
+    const truth: TruthStores = {
+      sys,
+      world,
+      characters,
+      loreStore: LoreStore.initFrom({}),
+      events: new EventsStore([]),
+      promptsStore: buildPromptsStore(),
+      archive: new ArchiveStore([]),
+    };
+    const deps = varWriteDepsOf(parsed, new Set(characters.cids()));
+    bindCascade({ world, characters }, deps);
+    cascadeAllRoots({ world, characters }, deps);
+
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "life_regen",
+        name: "生命恢复",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        next_tick_at: 1,
+        periodic_effects: [{ path: "life.current", op: "+=", expr: "owner.regen_rate" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+
+    let evalCalls = 0;
+    const res = settleTimeStatuses(truth, 480, fixedDice(1), {
+      evaluateTriggers: () => {
+        evalCalls += 1;
+        return { changes: [], uiEvents: [], triggerGm: false };
+      },
+    });
+    assert.equal(evalCalls, 0);
+    assert.equal(
+      (truth.characters.tree("C0")["life"] as unknown as { current: { value: number } }).current.value,
+      580,
+    );
+    assert.equal(res.changes.filter((c) => c.path === "characters.C0.life.current").length, 1);
+    assert.equal(
+      readCharacterStatuses(truth.characters.tree("C0"), truth.world.world)[0]!.next_tick_at,
+      481,
+    );
+  });
+
+  it("非周期触发器管理状态、通配 remove_status 与模板 set_var 不污染全局", () => {
+    const templateRaw = {
+      ...TEST_VARS_TEMPLATE_RAW,
+      world: {
+        children: {
+          ...TEST_VARS_TEMPLATE_RAW.world.children,
+          event: "string",
+          purify_id: "string",
+        },
+      },
+      character: {
+        children: {
+          ...TEST_VARS_TEMPLATE_RAW.character.children,
+          mana: "number",
+          flag: "number",
+        },
+      },
+    };
+    const sysFile = buildSysFile(
+      buildSysStructsRaw({
+        varsTemplate: templateRaw,
+        triggers: [
+          {
+            id: "non_periodic_purify",
+            name: "非周期净化通配移除",
+            enabled: true,
+            bindings: [],
+            branches: [{ conditions: ['world.event == "purify"'] }],
+            effects: [{ type: "remove_status", target: "characters.C0", status_id: "${world.purify_id}" }],
+          },
+          {
+            id: "non_periodic_remove_mana",
+            name: "非周期移除回蓝",
+            enabled: true,
+            bindings: [{ var: "c", source: "characters[*]" }],
+            branches: [{ conditions: ["c.level.current >= 10"] }],
+            effects: [{ type: "remove_status", target: "c", status_id: "passive_mana_regen" }],
+          },
+          {
+            id: "non_periodic_template_write",
+            name: "非周期模板写入",
+            enabled: true,
+            bindings: [{ var: "c", source: "characters[*]" }],
+            branches: [{ conditions: ["c.level.current >= 10"] }],
+            effects: [{ type: "set_var", path: "characters.${c.id}.flag", value: 1 }],
+          },
+        ],
+      }),
+    );
+    const sys = new SysStore(sysFile);
+    const parsed = parseSys(sys.saveData());
+    const world = new WorldStore({ ...buildWorldTree(0), event: "calm", purify_id: "" });
+    const c0 = buildManifest({
+      id: "C0",
+      name: "主角",
+      isPlayer: true,
+      timer: 0,
+      location: { name: "loc_A", level: 1 },
+      vars: {
+        mana: 50,
+        flag: 0,
+      },
+    });
+    const characters = CharactersStore.fromManifests(
+      [c0],
+      world.clock,
+      parsed.template.characterVars,
+      parsed.template.character,
+    );
+    const truth: TruthStores = {
+      sys,
+      world,
+      characters,
+      loreStore: LoreStore.initFrom({}),
+      events: new EventsStore([]),
+      promptsStore: buildPromptsStore(),
+      archive: new ArchiveStore([]),
+    };
+    const deps = varWriteDepsOf(parsed, new Set(characters.cids()));
+    bindCascade({ world, characters }, deps);
+    cascadeAllRoots({ world, characters }, deps);
+
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "passive_mana_regen",
+        name: "被动回蓝",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        next_tick_at: 1,
+        periodic_effects: [{ path: "mana", op: "+=", expr: "1" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+
+    let evalCalls = 0;
+    const res = settleTimeStatuses(truth, 480, fixedDice(1), {
+      evaluateTriggers: () => {
+        evalCalls += 1;
+        return { changes: [], uiEvents: [], triggerGm: false };
+      },
+    });
+    assert.equal(evalCalls, 0);
+    assert.equal((truth.characters.tree("C0")["mana"] as { value: number }).value, 530);
+    assert.equal(res.changes.filter((c) => c.path === "characters.C0.mana").length, 1);
+    assert.equal(
+      readCharacterStatuses(truth.characters.tree("C0"), truth.world.world)[0]!.next_tick_at,
+      481,
+    );
+  });
+
+  it("间接周期上游链（默认 auto）：exp(周期) → tier_level(从动) → regen_rate(从动) → life_regen(读 regen_rate)", () => {
+    const templateRaw = {
+      ...TEST_VARS_TEMPLATE_RAW,
+      character: {
+        children: {
+          ...TEST_VARS_TEMPLATE_RAW.character.children,
+          exp: "number",
+          tier_level: {
+            valueType: "number",
+            formula: {
+              binds: { exp: "exp" },
+              expr: "1 + floor(exp / 50)",
+            },
+          },
+          regen_rate: {
+            valueType: "number",
+            formula: {
+              binds: { lvl: "tier_level" },
+              expr: "lvl",
+            },
+          },
+          hp: "number",
+        },
+      },
+    };
+    const sysFile = buildSysFile(buildSysStructsRaw({ varsTemplate: templateRaw }));
+    const sys = new SysStore(sysFile);
+    const parsed = parseSys(sys.saveData());
+    const world = new WorldStore(buildWorldTree(0));
+    const c0 = buildManifest({
+      id: "C0",
+      name: "主角",
+      isPlayer: true,
+      timer: 0,
+      location: { name: "loc_A", level: 1 },
+      vars: {
+        exp: 0,
+        hp: 0,
+      },
+    });
+    const characters = CharactersStore.fromManifests(
+      [c0],
+      world.clock,
+      parsed.template.characterVars,
+      parsed.template.character,
+    );
+    const truth: TruthStores = {
+      sys,
+      world,
+      characters,
+      loreStore: LoreStore.initFrom({}),
+      events: new EventsStore([]),
+      promptsStore: buildPromptsStore(),
+      archive: new ArchiveStore([]),
+    };
+    const deps = varWriteDepsOf(parsed, new Set(characters.cids()));
+    bindCascade({ world, characters }, deps);
+    cascadeAllRoots({ world, characters }, deps);
+
+    // 先挂 exp_drip（index 0），再挂 life_regen（index 1），同分钟内先涨经验触发从动重算再按新 regen_rate 回血
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "exp_drip",
+        name: "经验滴灌",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        next_tick_at: 1,
+        periodic_effects: [{ path: "exp", op: "+=", expr: "1" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "life_regen",
+        name: "生命恢复",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        next_tick_at: 1,
+        periodic_effects: [{ path: "hp", op: "+=", expr: "owner.regen_rate" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+
+    const preWorld = structuredClone(truth.world.saveData());
+    const preSys = structuredClone(truth.sys.saveData());
+    const preChars = structuredClone(truth.characters.saveData().characters);
+
+    // 推进 T=0 -> T=100：
+    // T=1..49: exp 1..49 -> level=1 -> regen_rate=1 -> hp += 49
+    // T=50..99: exp 50..99 -> level=2 -> regen_rate=2 -> hp += 100
+    // T=100: exp=100 -> level=3 -> regen_rate=3 -> hp += 3
+    // 理论总计 hp = 152（远大于错误 batch 算出的 100）
+    let evalCalls = 0;
+    const res = settleTimeStatuses(truth, 100, fixedDice(1), {
+      evaluateTriggers: () => {
+        evalCalls += 1;
+        return { changes: [], uiEvents: [], triggerGm: false };
+      },
+    });
+    assert.equal(evalCalls, 100);
+    const c0Tree = truth.characters.tree("C0");
+    assert.equal((c0Tree["exp"] as { value: number }).value, 100);
+    assert.equal((c0Tree["tier_level"] as { value: number }).value, 3);
+    assert.equal((c0Tree["regen_rate"] as { value: number }).value, 3);
+    assert.equal((c0Tree["hp"] as { value: number }).value, 152);
+
+    assert.equal(res.changes.filter((c) => c.path === "characters.C0.hp").length, 1);
+    assert.equal(res.changes.filter((c) => c.path === "characters.C0.exp").length, 1);
+    assert.equal(res.changes.filter((c) => c.path === "characters.C0.tier_level").length, 1);
+    assert.equal(res.changes.filter((c) => c.path === "characters.C0.regen_rate").length, 1);
+
+    revertNetChanges(truth, res.changes);
+    assert.deepEqual(truth.world.saveData(), preWorld);
+    assert.deepEqual(truth.sys.saveData(), preSys);
+    assert.deepEqual(truth.characters.saveData().characters, preChars);
+  });
 });

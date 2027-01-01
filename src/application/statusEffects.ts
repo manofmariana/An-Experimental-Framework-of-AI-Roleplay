@@ -678,6 +678,7 @@ export function applyStatusEffect(
 
 interface CouplingContext {
   triggerReadPaths: Set<string>;
+  triggerWrittenPaths: Set<string>;
   triggerWrittenClosure: Set<string>;
   triggerManagedStatusIds: Set<string>;
   triggerManagedStatusNames: Set<string>;
@@ -686,11 +687,22 @@ interface CouplingContext {
   downstreamGraph: Map<string, Set<string>>;
 }
 
+interface CompiledTriggerCouplingInfo {
+  readPaths: Set<string>;
+  writtenPaths: Set<string>;
+  managedStatusIds: Set<string>;
+  managedStatusNames: Set<string>;
+  managedTags: Set<string>;
+  hasWildcardStatusMutation: boolean;
+  appliedPeriodicWritePaths: Set<string>;
+}
+
 interface ActiveStatusRef {
   key: string;
   cid: string;
   status: ResolvedStatusEffect;
   readPaths: Set<string>;
+  writePaths: Set<string>;
   activeWhenReads: Set<string>;
   hasDice: boolean;
   hasUnboundedAssign: boolean;
@@ -1064,111 +1076,15 @@ function collectDynamicRouteMapEdges(
   }
 }
 
-function buildCouplingContext(sim: TruthStores, deps: VarWriteDeps): CouplingContext {
-  const triggerReadPaths = new Set<string>();
-  const triggerWrittenPaths = new Set<string>();
-  const triggerManagedStatusIds = new Set<string>();
-  const triggerManagedStatusNames = new Set<string>();
-  const triggerManagedTags = new Set<string>();
-  let hasWildcardStatusMutation = false;
+function buildDownstreamGraph(sim: TruthStores, deps: VarWriteDeps): Map<string, Set<string>> {
   const downstreamGraph = new Map<string, Set<string>>();
-
-  // 1. 触发器读取路径与状态/变量写入副作用
-  const parsedSys = parseSys(sim.sys.saveData());
   const worldRoot = sim.world.world;
-  const hasTemplate = (s: string): boolean => s.includes("${") || s.includes("%");
 
-  for (const trigger of parsedSys.triggers.compiled) {
-    if (!trigger.enabled) continue;
-    const bindingPrefixes = new Map<string, string | null>();
-    for (const binding of trigger.bindings) {
-      const prefix = resolveBindingPrefix(binding.source, bindingPrefixes);
-      extractTriggerExprPaths(binding.compiled.expr, bindingPrefixes, triggerReadPaths);
-      bindingPrefixes.set(binding.var, prefix);
-    }
-    for (const branch of trigger.branches) {
-      for (const cond of branch.compiled) {
-        extractTriggerExprPaths(cond.expr, bindingPrefixes, triggerReadPaths);
-      }
-    }
-    for (const eff of trigger.effects) {
-      if (eff.type === "remove_status") {
-        const hasAny =
-          eff.status_id !== undefined || eff.status_name !== undefined || eff.tag !== undefined;
-        if (!hasAny) {
-          hasWildcardStatusMutation = true;
-          continue;
-        }
-        if (eff.status_id !== undefined) {
-          if (hasTemplate(eff.status_id)) hasWildcardStatusMutation = true;
-          else triggerManagedStatusIds.add(eff.status_id);
-        }
-        if (eff.status_name !== undefined) {
-          if (hasTemplate(eff.status_name)) hasWildcardStatusMutation = true;
-          else triggerManagedStatusNames.add(eff.status_name);
-        }
-        if (eff.tag !== undefined) {
-          if (hasTemplate(eff.tag)) hasWildcardStatusMutation = true;
-          else triggerManagedTags.add(eff.tag);
-        }
-      } else if (eff.type === "apply_status") {
-        const st = eff.status;
-        let matchedSpecific = false;
-        const rawId = statusFieldScalar(st, "id");
-        const rawName = statusFieldScalar(st, "name");
-        const rawRef = st["ref"];
-        if (typeof rawId === "string" && rawId !== "") {
-          if (hasTemplate(rawId)) hasWildcardStatusMutation = true;
-          else {
-            triggerManagedStatusIds.add(rawId);
-            matchedSpecific = true;
-          }
-        }
-        if (typeof rawName === "string" && rawName !== "") {
-          if (hasTemplate(rawName)) hasWildcardStatusMutation = true;
-          else {
-            triggerManagedStatusNames.add(rawName);
-            matchedSpecific = true;
-          }
-        }
-        if (!matchedSpecific && typeof rawRef === "string" && rawRef !== "") {
-          if (hasTemplate(rawRef)) {
-            hasWildcardStatusMutation = true;
-          } else if (rawRef.startsWith("world.")) {
-            const refNode = getByPath(worldRoot, rawRef.slice("world.".length));
-            const refId = statusFieldScalar(refNode, "id");
-            const refName = statusFieldScalar(refNode, "name");
-            if (typeof refId === "string" && refId !== "") {
-              triggerManagedStatusIds.add(refId);
-              matchedSpecific = true;
-            }
-            if (typeof refName === "string" && refName !== "") {
-              triggerManagedStatusNames.add(refName);
-              matchedSpecific = true;
-            }
-          }
-        }
-        if (!matchedSpecific) hasWildcardStatusMutation = true;
-      } else if (eff.type === "set_var") {
-        if (hasTemplate(eff.path)) {
-          hasWildcardStatusMutation = true;
-        } else {
-          const norm = normalizeCouplingPath(eff.path);
-          if (norm === "statuses" || norm.startsWith("statuses.")) {
-            hasWildcardStatusMutation = true;
-          } else if (norm !== "") {
-            triggerWrittenPaths.add(norm);
-          }
-        }
-      }
-    }
-  }
-
-  // 2. 从动公式下游边
+  // 1. 从动公式下游边
   collectDerivedEdges(deps.template.character, "", downstreamGraph);
   collectDerivedEdges(deps.template.world, "world.", downstreamGraph);
 
-  // 3. 数值路由下游边（模板静态 routing + world.routes + 角色 routes + 生效 statuses[].routes）
+  // 2. 数值路由下游边（模板静态 routing + world.routes + 角色 routes + 生效 statuses[].routes）
   collectStaticTemplateRouteEdges(deps.template.character, "", "", downstreamGraph);
   collectStaticTemplateRouteEdges(deps.template.world, "", "world.", downstreamGraph);
   collectDynamicRouteMapEdges(worldRoot["routes"], "", downstreamGraph);
@@ -1191,11 +1107,205 @@ function buildCouplingContext(sim: TruthStores, deps: VarWriteDeps): CouplingCon
       }
     }
   }
+  return downstreamGraph;
+}
+
+function extractAppliedPeriodicWritePaths(
+  st: Record<string, unknown>,
+  rawRef: unknown,
+  worldRoot: unknown,
+  out: Set<string>,
+): void {
+  if (typeof rawRef === "string" && rawRef !== "" && (rawRef.includes("${") || rawRef.includes("%"))) {
+    return;
+  }
+  let resolved: ResolvedStatusEffect | null = null;
+  try {
+    resolved = resolveStatusEffectNode(st, -1, undefined, worldRoot);
+  } catch {
+    return;
+  }
+  if (resolved === null || resolved.duration_mode !== "fixed_time") return;
+  for (const pe of resolved.periodic_effects) {
+    const norm = normalizeCouplingPath(pe.path);
+    if (norm !== "") out.add(norm);
+  }
+}
+
+function buildCouplingContext(
+  sim: TruthStores,
+  downstreamGraph: Map<string, Set<string>>,
+  allRefs: readonly ActiveStatusRef[],
+): CouplingContext {
+  const parsedSys = parseSys(sim.sys.saveData());
+  const worldRoot = sim.world.world;
+  const hasTemplate = (s: string): boolean => s.includes("${") || s.includes("%");
+
+  // 1. 预处理每条启用触发器的读写集与状态管理信息（不直接写入最终上下文）
+  const triggerInfos: CompiledTriggerCouplingInfo[] = [];
+  for (const trigger of parsedSys.triggers.compiled) {
+    if (!trigger.enabled) continue;
+    const readPaths = new Set<string>();
+    const writtenPaths = new Set<string>();
+    const managedStatusIds = new Set<string>();
+    const managedStatusNames = new Set<string>();
+    const managedTags = new Set<string>();
+    const appliedPeriodicWritePaths = new Set<string>();
+    let hasWildcardStatusMutation = false;
+
+    const bindingPrefixes = new Map<string, string | null>();
+    for (const binding of trigger.bindings) {
+      const prefix = resolveBindingPrefix(binding.source, bindingPrefixes);
+      extractTriggerExprPaths(binding.compiled.expr, bindingPrefixes, readPaths);
+      bindingPrefixes.set(binding.var, prefix);
+    }
+    for (const branch of trigger.branches) {
+      for (const cond of branch.compiled) {
+        extractTriggerExprPaths(cond.expr, bindingPrefixes, readPaths);
+      }
+    }
+    for (const eff of trigger.effects) {
+      if (eff.type === "remove_status") {
+        const hasAny =
+          eff.status_id !== undefined || eff.status_name !== undefined || eff.tag !== undefined;
+        if (!hasAny) {
+          hasWildcardStatusMutation = true;
+          continue;
+        }
+        if (eff.status_id !== undefined) {
+          if (hasTemplate(eff.status_id)) hasWildcardStatusMutation = true;
+          else managedStatusIds.add(eff.status_id);
+        }
+        if (eff.status_name !== undefined) {
+          if (hasTemplate(eff.status_name)) hasWildcardStatusMutation = true;
+          else managedStatusNames.add(eff.status_name);
+        }
+        if (eff.tag !== undefined) {
+          if (hasTemplate(eff.tag)) hasWildcardStatusMutation = true;
+          else managedTags.add(eff.tag);
+        }
+      } else if (eff.type === "apply_status") {
+        const st = eff.status;
+        let matchedSpecific = false;
+        const rawId = statusFieldScalar(st, "id");
+        const rawName = statusFieldScalar(st, "name");
+        const rawRef = st["ref"];
+        if (typeof rawId === "string" && rawId !== "") {
+          if (hasTemplate(rawId)) hasWildcardStatusMutation = true;
+          else {
+            managedStatusIds.add(rawId);
+            matchedSpecific = true;
+          }
+        }
+        if (typeof rawName === "string" && rawName !== "") {
+          if (hasTemplate(rawName)) hasWildcardStatusMutation = true;
+          else {
+            managedStatusNames.add(rawName);
+            matchedSpecific = true;
+          }
+        }
+        if (!matchedSpecific && typeof rawRef === "string" && rawRef !== "") {
+          if (hasTemplate(rawRef)) {
+            hasWildcardStatusMutation = true;
+          } else if (rawRef.startsWith("world.")) {
+            const refNode = getByPath(worldRoot, rawRef.slice("world.".length));
+            const refId = statusFieldScalar(refNode, "id");
+            const refName = statusFieldScalar(refNode, "name");
+            if (typeof refId === "string" && refId !== "") {
+              managedStatusIds.add(refId);
+              matchedSpecific = true;
+            }
+            if (typeof refName === "string" && refName !== "") {
+              managedStatusNames.add(refName);
+              matchedSpecific = true;
+            }
+          }
+        }
+        if (!matchedSpecific) hasWildcardStatusMutation = true;
+        extractAppliedPeriodicWritePaths(st, rawRef, worldRoot, appliedPeriodicWritePaths);
+      } else if (eff.type === "set_var") {
+        if (hasTemplate(eff.path)) {
+          hasWildcardStatusMutation = true;
+        } else {
+          const norm = normalizeCouplingPath(eff.path);
+          if (norm === "statuses" || norm.startsWith("statuses.")) {
+            hasWildcardStatusMutation = true;
+          } else if (norm !== "") {
+            writtenPaths.add(norm);
+          }
+        }
+      }
+    }
+
+    triggerInfos.push({
+      readPaths,
+      writtenPaths,
+      managedStatusIds,
+      managedStatusNames,
+      managedTags,
+      hasWildcardStatusMutation,
+      appliedPeriodicWritePaths,
+    });
+  }
+
+  // 2. 以所有生效 fixed_time 状态的周期写入为种子，不动点迭代筛选上游存在周期性的触发器
+  const periodicWritePaths = new Set<string>();
+  for (const ref of allRefs) {
+    for (const p of ref.writePaths) {
+      periodicWritePaths.add(p);
+    }
+  }
+
+  const periodicTriggers: CompiledTriggerCouplingInfo[] = [];
+  const included = new Set<number>();
+  const maxRounds = triggerInfos.length + 1;
+  for (let round = 0; round < maxRounds; round += 1) {
+    const periodicClosure = bfsDownstream(periodicWritePaths, downstreamGraph);
+    let grew = false;
+    for (let i = 0; i < triggerInfos.length; i += 1) {
+      if (included.has(i)) continue;
+      const info = triggerInfos[i]!;
+      if (!setsPotentiallyIntersect(info.readPaths, periodicClosure)) continue;
+      included.add(i);
+      periodicTriggers.push(info);
+      for (const p of info.writtenPaths) {
+        if (!periodicWritePaths.has(p)) {
+          periodicWritePaths.add(p);
+          grew = true;
+        }
+      }
+      for (const p of info.appliedPeriodicWritePaths) {
+        if (!periodicWritePaths.has(p)) {
+          periodicWritePaths.add(p);
+          grew = true;
+        }
+      }
+    }
+    if (!grew) break;
+  }
+
+  // 3. 最终 CouplingContext 仅从命中的周期触发器集合提取
+  const triggerReadPaths = new Set<string>();
+  const triggerWrittenPaths = new Set<string>();
+  const triggerManagedStatusIds = new Set<string>();
+  const triggerManagedStatusNames = new Set<string>();
+  const triggerManagedTags = new Set<string>();
+  let hasWildcardStatusMutation = false;
+
+  for (const info of periodicTriggers) {
+    for (const p of info.readPaths) triggerReadPaths.add(p);
+    for (const p of info.writtenPaths) triggerWrittenPaths.add(p);
+    for (const id of info.managedStatusIds) triggerManagedStatusIds.add(id);
+    for (const name of info.managedStatusNames) triggerManagedStatusNames.add(name);
+    for (const tag of info.managedTags) triggerManagedTags.add(tag);
+    if (info.hasWildcardStatusMutation) hasWildcardStatusMutation = true;
+  }
 
   const triggerWrittenClosure = bfsDownstream(triggerWrittenPaths, downstreamGraph);
 
   return {
     triggerReadPaths,
+    triggerWrittenPaths,
     triggerWrittenClosure,
     triggerManagedStatusIds,
     triggerManagedStatusNames,
@@ -1213,7 +1323,10 @@ function normalizeFormulaReadPath(rawVar: string, forSelfMatch: boolean): string
   return normalizeCouplingPath(rawVar);
 }
 
-function collectActiveTimeStatusRefs(sim: TruthStores, ctx: CouplingContext): ActiveStatusRef[] {
+function collectActiveTimeStatusRefs(
+  sim: TruthStores,
+  downstreamGraph: ReadonlyMap<string, ReadonlySet<string>>,
+): ActiveStatusRef[] {
   const refs: ActiveStatusRef[] = [];
   const worldRoot = sim.world.world;
   const cids = Object.keys(sim.characters.all()).sort();
@@ -1223,6 +1336,7 @@ function collectActiveTimeStatusRefs(sim: TruthStores, ctx: CouplingContext): Ac
     for (const st of statuses) {
       if (!st.active || st.duration_mode !== "fixed_time") continue;
       const readPaths = new Set<string>();
+      const writePaths = new Set<string>();
       const activeWhenReads = new Set<string>();
       let hasDice = false;
       let hasUnboundedAssign = false;
@@ -1246,6 +1360,8 @@ function collectActiveTimeStatusRefs(sim: TruthStores, ctx: CouplingContext): Ac
       }
 
       for (const eff of st.periodic_effects) {
+        const effTargets = normalizeStatusEffectTarget(cid, eff.path);
+        for (const p of effTargets) writePaths.add(p);
         try {
           const compiled = compileScopedFormula(eff.expr, { allowDice: true, label: "状态公式" });
           if (compiled.hasDice) hasDice = true;
@@ -1262,10 +1378,7 @@ function collectActiveTimeStatusRefs(sim: TruthStores, ctx: CouplingContext): Ac
           if (eff.op !== "+=" && eff.op !== "-=") {
             if (!usesBatchVars) hasUnboundedAssign = true;
           } else if (!usesBatchVars) {
-            const targetClosure = bfsDownstream(
-              normalizeStatusEffectTarget(cid, eff.path),
-              ctx.downstreamGraph,
-            );
+            const targetClosure = bfsDownstream(effTargets, downstreamGraph);
             if (setsPotentiallyIntersect(effReadPaths, targetClosure)) {
               hasSelfRecursiveDelta = true;
             }
@@ -1280,6 +1393,7 @@ function collectActiveTimeStatusRefs(sim: TruthStores, ctx: CouplingContext): Ac
         cid,
         status: st,
         readPaths,
+        writePaths,
         activeWhenReads,
         hasDice,
         hasUnboundedAssign,
@@ -1313,19 +1427,25 @@ function classifyStatusMode(
   if (declared === "step") return "step";
   if (declared === "batch") return "batch";
 
-  // auto 判定：任一不确定/耦合条件命中即切入 step 草稿时间轴
+  // auto 判定：仅当上游存在周期性（可追溯到生效 fixed_time 状态的 periodic_effects 写入）或自身非闭式时切入 step
   if (ref.status.periodic_effects.length === 0) return "step";
   if (ref.hasDice || ref.hasUnboundedAssign || ref.hasSelfRecursiveDelta) return "step";
   if (statusMatchesTriggerManaged(ref.status, ctx)) return "step";
   if (setsPotentiallyIntersect(ref.readPaths, ctx.triggerWrittenClosure)) return "step";
 
-  const startWrites = new Set<string>();
-  for (const eff of ref.status.periodic_effects) {
-    for (const p of normalizeStatusEffectTarget(ref.cid, eff.path)) {
-      startWrites.add(p);
+  // 上游周期性闭包检测：排除自身写入后，若读路径命中其他生效周期状态或周期触发器写入的下游闭包，则切入 step
+  if (ref.readPaths.size > 0) {
+    const otherPeriodicWrites = new Set<string>(ctx.triggerWrittenPaths);
+    for (const other of allRefs) {
+      if (other.key === ref.key) continue;
+      for (const p of other.writePaths) otherPeriodicWrites.add(p);
     }
+    const otherPeriodicClosure = bfsDownstream(otherPeriodicWrites, ctx.downstreamGraph);
+    if (setsPotentiallyIntersect(ref.readPaths, otherPeriodicClosure)) return "step";
   }
-  const affectedPaths = bfsDownstream(startWrites, ctx.downstreamGraph);
+
+  // 下游受影响检测
+  const affectedPaths = bfsDownstream(ref.writePaths, ctx.downstreamGraph);
   if (setsPotentiallyIntersect(affectedPaths, ctx.triggerReadPaths)) return "step";
   if (setsPotentiallyIntersect(affectedPaths, ref.activeWhenReads)) return "step";
   for (const other of allRefs) {
@@ -1585,8 +1705,9 @@ export function settleTimeStatuses(
   let mutated = false;
 
   // 1. 初始耦合判定：对所有判定为 batch 的状态先执行 O(1) tick 快进（到期清除留到共同时间轴）
-  const initialCtx = buildCouplingContext(sim, deps);
-  const initialRefs = collectActiveTimeStatusRefs(sim, initialCtx);
+  const downstreamGraph = buildDownstreamGraph(sim, deps);
+  const initialRefs = collectActiveTimeStatusRefs(sim, downstreamGraph);
+  const initialCtx = buildCouplingContext(sim, downstreamGraph, initialRefs);
   const batchCandidates: Array<{ cid: string; index: number }> = [];
   for (const ref of initialRefs) {
     if (classifyStatusMode(ref, initialRefs, initialCtx) === "batch") {
