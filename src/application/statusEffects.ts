@@ -63,7 +63,11 @@ export interface TimeTickUiEvent {
 
 export type TimeTickTriggerEvaluator = (
   truth: TruthStores,
-  options?: { rollDice?: DicePort },
+  options?: {
+    rollDice?: DicePort;
+    parsedSys?: ReturnType<typeof parseSys>;
+    deps?: VarWriteDeps;
+  },
 ) => { changes: VarChange[]; uiEvents: TimeTickUiEvent[]; triggerGm: boolean };
 
 export interface SettleTimeStatusesOptions {
@@ -1136,8 +1140,8 @@ function buildCouplingContext(
   sim: TruthStores,
   downstreamGraph: Map<string, Set<string>>,
   allRefs: readonly ActiveStatusRef[],
+  parsedSys: ReturnType<typeof parseSys>,
 ): CouplingContext {
-  const parsedSys = parseSys(sim.sys.saveData());
   const worldRoot = sim.world.world;
   const hasTemplate = (s: string): boolean => s.includes("${") || s.includes("%");
 
@@ -1659,6 +1663,106 @@ function fastForwardBatchStatus(
   return true;
 }
 
+/** 生成仅反映耦合拓扑的轻量指纹（排除 next_tick_at / expires_at / remaining_turns / turns_until_tick / stacks）。 */
+function statusTopologySignature(sim: TruthStores): string {
+  const worldRoot = sim.world.world;
+  const parts: unknown[] = [worldRoot["routes"] ?? null];
+  const cids = Object.keys(sim.characters.all()).sort();
+  for (const cid of cids) {
+    const alive = sim.characters.get(cid).alive !== false;
+    if (!alive) {
+      parts.push([cid, false]);
+      continue;
+    }
+    const tree = sim.characters.tree(cid);
+    const statuses = readCharacterStatuses(tree, worldRoot).map((st) => {
+      const rawAw = isPlainObject(st.rawNode) ? st.rawNode["active_when"] : undefined;
+      return [
+        st.id,
+        st.name,
+        st.active,
+        st.duration_mode,
+        st.tick_mode,
+        st.tick_interval,
+        st.periodic_effects,
+        typeof rawAw === "string" ? rawAw : null,
+        st.routes,
+        st.periodic_save,
+      ];
+    });
+    parts.push([cid, true, tree["routes"] ?? null, statuses]);
+  }
+  return JSON.stringify(parts);
+}
+
+/** 重新评估当前耦合分类，对所有判定为 batch 且仍有待结算 tick 的状态执行 O(1) 快进（到期清除留到共同时间轴）。 */
+function fastForwardEligibleBatchStatuses(
+  sim: TruthStores,
+  clock: number,
+  parsedSys: ReturnType<typeof parseSys>,
+  deps: VarWriteDeps,
+  rollDice: DicePort,
+): boolean {
+  const downstreamGraph = buildDownstreamGraph(sim, deps);
+  const refs = collectActiveTimeStatusRefs(sim, downstreamGraph);
+  const ctx = buildCouplingContext(sim, downstreamGraph, refs, parsedSys);
+  const batchCandidates: Array<{ cid: string; index: number }> = [];
+  for (const ref of refs) {
+    const st = ref.status;
+    if (
+      st.next_tick_at === null ||
+      st.next_tick_at > clock ||
+      (st.expires_at !== null && st.next_tick_at > st.expires_at)
+    ) {
+      continue;
+    }
+    if (classifyStatusMode(ref, refs, ctx) === "batch") {
+      batchCandidates.push({ cid: ref.cid, index: st.index });
+    }
+  }
+  let batchMutated = false;
+  for (const cand of batchCandidates) {
+    if (sim.characters.get(cand.cid).alive === false) continue;
+    const fresh = readCharacterStatuses(sim.characters.tree(cand.cid), sim.world.world).find(
+      (s) => s.index === cand.index && s.active && s.duration_mode === "fixed_time",
+    );
+    if (fresh === undefined) continue;
+    if (fastForwardBatchStatus(sim, cand.cid, fresh, clock, deps, rollDice)) {
+      batchMutated = true;
+    }
+  }
+  if (batchMutated) {
+    reconcileDeadCharacters(sim);
+  }
+  return batchMutated;
+}
+
+/** 当耦合拓扑发生变化（或首次初始化）时重复重评并快进新解耦的 batch 状态，直至拓扑稳定。 */
+function reconcileBatchTopology(
+  sim: TruthStores,
+  clock: number,
+  parsedSys: ReturnType<typeof parseSys>,
+  deps: VarWriteDeps,
+  rollDice: DicePort,
+  prevSig: string | null,
+): { mutated: boolean; signature: string } {
+  let currentSig = statusTopologySignature(sim);
+  if (prevSig !== null && currentSig === prevSig) {
+    return { mutated: false, signature: currentSig };
+  }
+  let mutated = false;
+  while (true) {
+    if (fastForwardEligibleBatchStatuses(sim, clock, parsedSys, deps, rollDice)) {
+      mutated = true;
+    }
+    const nextSig = statusTopologySignature(sim);
+    if (nextSig === currentSig) {
+      return { mutated, signature: nextSig };
+    }
+    currentSig = nextSig;
+  }
+}
+
 function uiEventKeyOf(ev: TimeTickUiEvent): string {
   return `${ev.event}\0${ev.triggerId}\0${ev.bindingKey ?? ""}`;
 }
@@ -1697,7 +1801,8 @@ export function settleTimeStatuses(
     loreStore: truth.loreStore,
     promptsStore: truth.promptsStore,
   };
-  const deps = writeDepsOf(sim);
+  const parsedSys = parseSys(sim.sys.saveData());
+  const deps = varWriteDepsOf(parsedSys, new Set(sim.characters.cids()));
   bindCascade({ world: simWorld, characters: simChars }, deps);
 
   const uiEventMap = new Map<string, TimeTickUiEvent>();
@@ -1705,44 +1810,14 @@ export function settleTimeStatuses(
   let mutated = false;
 
   // 1. 初始耦合判定：对所有判定为 batch 的状态先执行 O(1) tick 快进（到期清除留到共同时间轴）
-  const downstreamGraph = buildDownstreamGraph(sim, deps);
-  const initialRefs = collectActiveTimeStatusRefs(sim, downstreamGraph);
-  const initialCtx = buildCouplingContext(sim, downstreamGraph, initialRefs);
-  const batchCandidates: Array<{ cid: string; index: number }> = [];
-  for (const ref of initialRefs) {
-    if (classifyStatusMode(ref, initialRefs, initialCtx) === "batch") {
-      batchCandidates.push({ cid: ref.cid, index: ref.status.index });
-    }
-  }
-  for (const cand of batchCandidates) {
-    if (sim.characters.get(cand.cid).alive === false) continue;
-    const fresh = readCharacterStatuses(sim.characters.tree(cand.cid), sim.world.world).find(
-      (s) => s.index === cand.index && s.active && s.duration_mode === "fixed_time",
-    );
-    if (fresh === undefined) continue;
-    if (fastForwardBatchStatus(sim, cand.cid, fresh, clock, deps, rollDice)) {
-      mutated = true;
-    }
-  }
-  if (mutated) {
-    reconcileDeadCharacters(sim);
-  }
+  const initialBatch = reconcileBatchTopology(sim, clock, parsedSys, deps, rollDice, null);
+  if (initialBatch.mutated) mutated = true;
+  let topologySig = initialBatch.signature;
 
   // 2. 共同时间轴逐事件推演
   let steps = 0;
   while (steps < MAX_TIME_SIM_STEPS) {
     const cids = Object.keys(sim.characters.all()).sort();
-    // 扫描前若本轮循环中有触发器新挂入显式 batch 且未推进的到期状态，先做 O(1) 快进
-    for (const cid of cids) {
-      if (sim.characters.get(cid).alive === false) continue;
-      for (const st of readCharacterStatuses(sim.characters.tree(cid), sim.world.world)) {
-        if (!st.active || st.duration_mode !== "fixed_time") continue;
-        if (effectiveTickModeOf(st) !== "batch") continue;
-        if (fastForwardBatchStatus(sim, cid, st, clock, deps, rollDice)) {
-          mutated = true;
-        }
-      }
-    }
 
     let nextEventAt: number | null = null;
     for (const cid of cids) {
@@ -1886,7 +1961,7 @@ export function settleTimeStatuses(
       reconcileDeadCharacters(sim);
     }
     if (evaluator !== null && (momentMutated || mutated)) {
-      const trig = evaluator(sim, { rollDice });
+      const trig = evaluator(sim, { rollDice, parsedSys, deps });
       for (const ev of trig.uiEvents) {
         uiEventMap.set(uiEventKeyOf(ev), ev);
       }
@@ -1899,6 +1974,11 @@ export function settleTimeStatuses(
       }
     }
     if (triggeredGm) break;
+
+    // 拓扑发生变化时重评耦合分类，立即 O(1) 快进新解耦的 batch 状态（含动态新挂的显式 batch）
+    const reeval = reconcileBatchTopology(sim, clock, parsedSys, deps, rollDice, topologySig);
+    if (reeval.mutated) mutated = true;
+    topologySig = reeval.signature;
   }
 
   if (mutated) {

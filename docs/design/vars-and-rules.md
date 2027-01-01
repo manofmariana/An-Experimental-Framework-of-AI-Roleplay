@@ -201,7 +201,7 @@
   - 多状态叠加时须全部移除/到期才恢复，回溯零漂移。
 - **调度器与生命周期结算**：
   - `SimChar` / `SchedulerCharacter` 派生 `actionBlocked` 与 `nextStatusEventAt`——被封锁角色不作为主动行动者弹出且决策规划器硬拒绝其主动决策，而 `nextStatusDue` 驱动时间轴产出 `status_tick` 命令（`DerivedPhase = "await_status"`）。
-  - 经 `settleTimeStatuses`（轻量内存草稿层 + 共同时间轴推进 `fixed_time`，安全上限 `10000` 步且稳态早退；每个模拟时刻收尾执行死亡收口与通过 `registerTimeTickTriggerEvaluator` 注入的触发器求值，遇中途 `trigger_gm` 立即停顿保留后续 `next_tick_at`，`ui_event` 按 `(event, triggerId, bindingKey)` 去重保留末条；结束后按叶节点/原子外壳/原子数组 diff 出单次净 `VarChange[]` 写回，回溯 100% 可逆）与 `settleTurnStatuses`（在 `planActorDecision` 正常行动结束时结算 `fixed_turns`；仅 `ctx.invitation === undefined` 触发，应答邀请与 GM 裁决均不结算，且按 `snapshotActiveTurnStatusCounts` 跳过本步新挂状态）按确定性 `VarChange[]` 结算周期效果（走 `applyVarDeltas` 享受数值路由）与到期动作（`resume_actor` 恢复 `timer`、`trigger_gm` 置位 `gm_trigger` 与立即触发批），并在末尾执行 `reconcileDeadCharacters` 与 `rederiveGroups`。
+  - 经 `settleTimeStatuses`（轻量内存草稿层 + 共同时间轴推进 `fixed_time`，安全上限 `10000` 步且稳态早退；单次预解析 `parsedSys`/`deps` 复用于耦合重评与每时刻触发器求值，且每当耦合拓扑发生变化如状态增删/`active` 切换/角色死亡/路由变更时自动重评并让新解耦状态动态回归 O(1) `batch` 快进；每个模拟时刻收尾执行死亡收口与通过 `registerTimeTickTriggerEvaluator` 注入的触发器求值，遇中途 `trigger_gm` 立即停顿保留后续 `next_tick_at`，`ui_event` 按 `(event, triggerId, bindingKey)` 去重保留末条；结束后按叶节点/原子外壳/原子数组 diff 出单次净 `VarChange[]` 写回，回溯 100% 可逆）与 `settleTurnStatuses`（在 `planActorDecision` 正常行动结束时结算 `fixed_turns`；仅 `ctx.invitation === undefined` 触发，应答邀请与 GM 裁决均不结算，且按 `snapshotActiveTurnStatusCounts` 跳过本步新挂状态）按确定性 `VarChange[]` 结算周期效果（走 `applyVarDeltas` 享受数值路由）与到期动作（`resume_actor` 恢复 `timer`、`trigger_gm` 置位 `gm_trigger` 与立即触发批），并在末尾执行 `reconcileDeadCharacters` 与 `rederiveGroups`。
   - 死亡角色保留尸体上的 `statuses[]`，但不再触发 tick / 豁免 / 行动恢复。
   - 前端状态栏将 `statuses` 隔离出作者变量区，并以尊重拟真 `denied` 遮蔽的持续状态徽章条呈现。
 

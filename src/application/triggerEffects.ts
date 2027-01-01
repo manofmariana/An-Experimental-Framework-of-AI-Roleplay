@@ -66,6 +66,8 @@ export interface UiEventItem {
 
 export interface EvaluateTriggersOptions {
   rollDice?: DicePort;
+  parsedSys?: ReturnType<typeof parseSys>;
+  deps?: VarWriteDeps;
 }
 
 export interface EvaluateTriggersResult {
@@ -630,14 +632,15 @@ function withdrawActiveKey(
 /**
  * 求值全部启用的触发器并应用边沿副作用（在传入的 truth 视图上直接变异，产出 VarChange[]）。
  * `options.rollDice` 供触发器内 `apply_status` 的豁免检定使用（缺省系统骰）。
+ * `options.parsedSys` 与 `options.deps` 供高频推演场景复用预解析缓存，缺省时按当前 truth 现算。
  */
 export function evaluateTriggers(
   truth: TruthStores,
   options?: EvaluateTriggersOptions,
 ): EvaluateTriggersResult {
-  const parsed = parseSys(truth.sys.saveData());
+  const parsed = options?.parsedSys ?? parseSys(truth.sys.saveData());
   const registry = parsed.triggers;
-  const deps = varWriteDepsOf(parsed, new Set(truth.characters.cids()));
+  const deps = options?.deps ?? varWriteDepsOf(parsed, new Set(truth.characters.cids()));
   const rollDice = options?.rollDice ?? defaultDice;
   const changes: VarChange[] = [];
   const uiEvents: UiEventItem[] = [];

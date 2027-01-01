@@ -1744,4 +1744,204 @@ describe("statusEffects：草稿时间轴、自动耦合判定与净 VarChange �
     assert.deepEqual(truth.sys.saveData(), preSys);
     assert.deepEqual(truth.characters.saveData().characters, preChars);
   });
+
+  it("动态回归 batch（默认 auto）：耦合阻塞状态到期移除后，剩余状态在 [now, clock] 当场 O(1) 快进", () => {
+    const templateRaw = {
+      ...TEST_VARS_TEMPLATE_RAW,
+      character: {
+        children: {
+          ...TEST_VARS_TEMPLATE_RAW.character.children,
+          x: "number",
+          hp: "number",
+        },
+      },
+    };
+    const sysFile = buildSysFile(buildSysStructsRaw({ varsTemplate: templateRaw }));
+    const sys = new SysStore(sysFile);
+    const parsed = parseSys(sys.saveData());
+    const world = new WorldStore(buildWorldTree(0));
+    const c0 = buildManifest({
+      id: "C0",
+      name: "主角",
+      isPlayer: true,
+      timer: 0,
+      location: { name: "loc_A", level: 1 },
+      vars: {
+        x: 0,
+        hp: 100,
+      },
+    });
+    const characters = CharactersStore.fromManifests(
+      [c0],
+      world.clock,
+      parsed.template.characterVars,
+      parsed.template.character,
+    );
+    const truth: TruthStores = {
+      sys,
+      world,
+      characters,
+      loreStore: LoreStore.initFrom({}),
+      events: new EventsStore([]),
+      promptsStore: buildPromptsStore(),
+      archive: new ArchiveStore([]),
+    };
+    const deps = varWriteDepsOf(parsed, new Set(characters.cids()));
+    bindCascade({ world, characters }, deps);
+    cascadeAllRoots({ world, characters }, deps);
+
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "blocker",
+        name: "耦合阻塞",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        next_tick_at: 1,
+        expires_at: 2,
+        periodic_effects: [{ path: "x", op: "+=", expr: "1" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "regen",
+        name: "生命恢复",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        next_tick_at: 1,
+        periodic_effects: [{ path: "hp", op: "+=", expr: "1 + owner.x * 0" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+
+    const preWorld = structuredClone(truth.world.saveData());
+    const preSys = structuredClone(truth.sys.saveData());
+    const preChars = structuredClone(truth.characters.saveData().characters);
+
+    let evalCalls = 0;
+    const res = settleTimeStatuses(truth, 500, fixedDice(1), {
+      evaluateTriggers: (simTruth, opts) => {
+        evalCalls += 1;
+        return evaluateTriggers(simTruth, opts);
+      },
+    });
+
+    // 仅 T=1、T=2 走 step；T=2 移除 blocker 后拓扑重评，regen 当场 O(1) 快进 T=3..500
+    assert.equal(evalCalls, 2);
+    const c0Tree = truth.characters.tree("C0");
+    assert.equal((c0Tree["x"] as { value: number }).value, 2);
+    assert.equal((c0Tree["hp"] as { value: number }).value, 600);
+
+    const remainingStatuses = readCharacterStatuses(c0Tree, truth.world.world);
+    assert.equal(remainingStatuses.length, 1);
+    assert.equal(remainingStatuses[0]!.id, "regen");
+    assert.equal(remainingStatuses[0]!.next_tick_at, 501);
+
+    assert.equal(res.changes.filter((c) => c.path === "characters.C0.x").length, 1);
+    assert.equal(res.changes.filter((c) => c.path === "characters.C0.hp").length, 1);
+    assert.equal(res.changes.filter((c) => c.path === "characters.C0.statuses").length, 1);
+
+    revertNetChanges(truth, res.changes);
+    assert.deepEqual(truth.world.saveData(), preWorld);
+    assert.deepEqual(truth.sys.saveData(), preSys);
+    assert.deepEqual(truth.characters.saveData().characters, preChars);
+  });
+
+  it("热循环缓存复用：逐 tick 调用 evaluator 传入同一 parsedSys 与 deps 对象引用", () => {
+    const templateRaw = {
+      ...TEST_VARS_TEMPLATE_RAW,
+      character: {
+        children: {
+          ...TEST_VARS_TEMPLATE_RAW.character.children,
+          x: "number",
+          hp: "number",
+        },
+      },
+    };
+    const sysFile = buildSysFile(buildSysStructsRaw({ varsTemplate: templateRaw }));
+    const sys = new SysStore(sysFile);
+    const parsed = parseSys(sys.saveData());
+    const world = new WorldStore(buildWorldTree(0));
+    const c0 = buildManifest({
+      id: "C0",
+      name: "主角",
+      isPlayer: true,
+      timer: 0,
+      location: { name: "loc_A", level: 1 },
+      vars: {
+        x: 0,
+        hp: 0,
+      },
+    });
+    const characters = CharactersStore.fromManifests(
+      [c0],
+      world.clock,
+      parsed.template.characterVars,
+      parsed.template.character,
+    );
+    const truth: TruthStores = {
+      sys,
+      world,
+      characters,
+      loreStore: LoreStore.initFrom({}),
+      events: new EventsStore([]),
+      promptsStore: buildPromptsStore(),
+      archive: new ArchiveStore([]),
+    };
+    const deps = varWriteDepsOf(parsed, new Set(characters.cids()));
+    bindCascade({ world, characters }, deps);
+    cascadeAllRoots({ world, characters }, deps);
+
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "writer",
+        name: "持续写入",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        next_tick_at: 1,
+        periodic_effects: [{ path: "x", op: "+=", expr: "1" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "reader",
+        name: "持续读取",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        next_tick_at: 1,
+        periodic_effects: [{ path: "hp", op: "+=", expr: "1 + owner.x * 0" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+
+    let evalCalls = 0;
+    const parsedSysSet = new Set<unknown>();
+    const depsSet = new Set<unknown>();
+    settleTimeStatuses(truth, 100, fixedDice(1), {
+      evaluateTriggers: (simTruth, opts) => {
+        evalCalls += 1;
+        parsedSysSet.add(opts?.parsedSys);
+        depsSet.add(opts?.deps);
+        return evaluateTriggers(simTruth, opts);
+      },
+    });
+
+    assert.equal(evalCalls, 100);
+    assert.equal(parsedSysSet.size, 1);
+    assert.notEqual([...parsedSysSet][0], undefined);
+    assert.equal(depsSet.size, 1);
+    assert.notEqual([...depsSet][0], undefined);
+    const c0Tree = truth.characters.tree("C0");
+    assert.equal((c0Tree["x"] as { value: number }).value, 100);
+    assert.equal((c0Tree["hp"] as { value: number }).value, 100);
+  });
 });
