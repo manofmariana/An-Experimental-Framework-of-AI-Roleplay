@@ -47,6 +47,7 @@ import { isShellInstance, type TagMount } from "../vars/tree.js";
 import { reconcileDeadCharacters } from "./scheduleEffects.js";
 import {
   applyStatusEffect,
+  registerTimeTickTriggerEvaluator,
   removeStatusEffect,
   type ApplyStatusInput,
 } from "./statusEffects.js";
@@ -734,3 +735,5 @@ export function evaluateTriggers(
 
 /** 生命周期类型导出（供调用方描述/构造效果）。 */
 export type { TriggerLifecycle };
+
+registerTimeTickTriggerEvaluator(evaluateTriggers);

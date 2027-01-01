@@ -189,7 +189,7 @@
   - 元槽：`ref` 指向世界定义（如 `world.status_defs.burn`）、`active_when` 条件开关、隐藏内容侧可见性槽 `tags` / `detags`（机械生效与认知可见性解耦）；
   - 基础参数：`id` / `name` / `describe` / `source_cid` / `stacks` / `enabled`；
   - 计时形态 `duration_mode`：`fixed_time`（按绝对分钟 `expires_at`）/ `fixed_turns`（按角色**自己正常行动**次数 `remaining_turns` 倒数）/ `indefinite`（无限期）；
-  - 周期结算：`tick_interval` / `next_tick_at` / `turns_until_tick` / `periodic_effects`；`fixed_time` 状态另支持 `tick_mode`（`"step"` 缺省逐 tick 结算，上限 `64` / `"batch"` 按经过时间合并为单次结算，无上限截断与欠账追补；含 `periodic_save.interval_mode === "tick"` 时强制回退 `"step"`）与 `wake_scheduler`（布尔，控制是否将 `next_tick_at` 上报给调度器，缺省随有效 `tick_mode`：`step` 为 `true`、`batch` 为 `false`；`expires_at` 始终上报）；`periodic_effects` 公式支持只读局部变量 `ticks`（本批结算周期数）与 `elapsed`（本批经过分钟数，`step` 模式下分别为 `1` 与 `tick_interval` 或 `0`）；
+  - 周期结算：`tick_interval` / `next_tick_at` / `turns_until_tick` / `periodic_effects`；`fixed_time` 状态另支持 `tick_mode`（`"auto"` 缺省：自动检测周期效果目标及其从动/数值路由下游是否命中触发器读取/管理集或其他生效 `fixed_time` 状态依赖，以及是否含掷骰/`periodic_save(tick)`/非闭式赋值——耦合或非确定性自动切入内存草稿时间轴 `"step"`，否则自动 O(1) `"batch"` 快进；亦兼容显式 `"step"` / `"batch"`；作者与 GM 只需声明周期属性即可）与 `wake_scheduler`（布尔，控制是否将 `next_tick_at` 上报给调度器，未显式指定时仅显式 `"batch"` 默认 `false`，`"auto"` / `"step"` 默认 `true`；`expires_at` 始终上报）；`periodic_effects` 公式支持只读局部变量 `ticks`（本批结算周期数）与 `elapsed`（本批经过分钟数，`"step"` 模式下分别为 `1` 与 `tick_interval` 或 `0`）；
   - 免疫与豁免：`immune_tags` / `apply_save`（`negate` / `half`）/ `periodic_save`（`tick` / `turn`）；
   - 对称池通道：`attachtags` / `removetags` / `attachabilities` / `removeabilities` / `host_detags`；
   - 数值与路由：`modifiers`（`string_list`，`scan`/`get_buffs` 原生支持）、`routes`；
@@ -201,7 +201,7 @@
   - 多状态叠加时须全部移除/到期才恢复，回溯零漂移。
 - **调度器与生命周期结算**：
   - `SimChar` / `SchedulerCharacter` 派生 `actionBlocked` 与 `nextStatusEventAt`——被封锁角色不作为主动行动者弹出且决策规划器硬拒绝其主动决策，而 `nextStatusDue` 驱动时间轴产出 `status_tick` 命令（`DerivedPhase = "await_status"`）。
-  - 经 `settleTimeStatuses`（时钟推进结算 `fixed_time`）与 `settleTurnStatuses`（在 `planActorDecision` 正常行动结束时结算 `fixed_turns`；仅 `ctx.invitation === undefined` 触发，应答邀请与 GM 裁决均不结算，且按 `snapshotActiveTurnStatusCounts` 跳过本步新挂状态）按确定性 `VarChange[]` 结算周期效果（走 `applyVarDeltas` 享受数值路由）与到期动作（`resume_actor` 恢复 `timer`、`trigger_gm` 置位 `gm_trigger` 与立即触发批），并在末尾执行 `reconcileDeadCharacters` 与 `rederiveGroups`。
+  - 经 `settleTimeStatuses`（轻量内存草稿层 + 共同时间轴推进 `fixed_time`，安全上限 `10000` 步且稳态早退；每个模拟时刻收尾执行死亡收口与通过 `registerTimeTickTriggerEvaluator` 注入的触发器求值，遇中途 `trigger_gm` 立即停顿保留后续 `next_tick_at`，`ui_event` 按 `(event, triggerId, bindingKey)` 去重保留末条；结束后按叶节点/原子外壳/原子数组 diff 出单次净 `VarChange[]` 写回，回溯 100% 可逆）与 `settleTurnStatuses`（在 `planActorDecision` 正常行动结束时结算 `fixed_turns`；仅 `ctx.invitation === undefined` 触发，应答邀请与 GM 裁决均不结算，且按 `snapshotActiveTurnStatusCounts` 跳过本步新挂状态）按确定性 `VarChange[]` 结算周期效果（走 `applyVarDeltas` 享受数值路由）与到期动作（`resume_actor` 恢复 `timer`、`trigger_gm` 置位 `gm_trigger` 与立即触发批），并在末尾执行 `reconcileDeadCharacters` 与 `rederiveGroups`。
   - 死亡角色保留尸体上的 `statuses[]`，但不再触发 tick / 豁免 / 行动恢复。
   - 前端状态栏将 `statuses` 隔离出作者变量区，并以尊重拟真 `denied` 遮蔽的持续状态徽章条呈现。
 

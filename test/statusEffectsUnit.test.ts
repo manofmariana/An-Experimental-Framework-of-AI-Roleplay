@@ -529,8 +529,23 @@ describe("statusEffectsUnit：抽象持续效果纯逻辑（零 IO）", () => {
   });
 
   it("effectiveTickModeOf / effectiveWakeSchedulerOf / nextStatusEventTimeOf：batch 模式与唤醒策略", () => {
+    assert.equal(effectiveTickModeOf({ tick_mode: "auto", periodic_save: null }), "auto");
     assert.equal(effectiveTickModeOf({ tick_mode: "step", periodic_save: null }), "step");
     assert.equal(effectiveTickModeOf({ tick_mode: "batch", periodic_save: null }), "batch");
+    assert.equal(
+      effectiveTickModeOf({
+        tick_mode: "auto",
+        periodic_save: { formula: "roll(20)", dc: 10, interval_mode: "tick" },
+      }),
+      "step",
+    );
+    assert.equal(
+      effectiveTickModeOf({
+        tick_mode: "auto",
+        periodic_save: { formula: "roll(20)", dc: 10, interval_mode: "turn" },
+      }),
+      "auto",
+    );
     assert.equal(
       effectiveTickModeOf({
         tick_mode: "batch",
@@ -546,6 +561,14 @@ describe("statusEffectsUnit：抽象持续效果纯逻辑（零 IO）", () => {
       "batch",
     );
 
+    assert.equal(
+      effectiveWakeSchedulerOf({ tick_mode: "auto", periodic_save: null, wake_scheduler: null }),
+      true,
+    );
+    assert.equal(
+      effectiveWakeSchedulerOf({ tick_mode: "auto", periodic_save: null, wake_scheduler: false }),
+      false,
+    );
     assert.equal(
       effectiveWakeSchedulerOf({ tick_mode: "step", periodic_save: null, wake_scheduler: null }),
       true,
@@ -572,6 +595,22 @@ describe("statusEffectsUnit：抽象持续效果纯逻辑（零 IO）", () => {
     );
 
     const worldRoot = buildWorldTree(0);
+    // 缺省 tick_mode 为 auto，默认唤醒 next_tick_at
+    const autoDefaultChar: Record<string, unknown> = {
+      ...characterTreeOf(buildCharacterState()),
+      statuses: [
+        {
+          id: "auto_default",
+          name: "自动默认",
+          duration_mode: "fixed_time",
+          next_tick_at: 5,
+          expires_at: 120,
+        },
+      ],
+    };
+    assert.equal(readCharacterStatuses(autoDefaultChar, worldRoot)[0]!.tick_mode, "auto");
+    assert.equal(nextStatusEventTimeOf(autoDefaultChar, worldRoot), 5);
+
     // batch 默认忽略 next_tick_at，仅返回 expires_at
     const batchDefaultChar: Record<string, unknown> = {
       ...characterTreeOf(buildCharacterState()),

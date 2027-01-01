@@ -35,7 +35,7 @@ export type StatusSaveOnPass = (typeof STATUS_SAVE_ON_PASS)[number];
 export const STATUS_PERIODIC_SAVE_MODES = ["tick", "turn"] as const;
 export type StatusPeriodicSaveMode = (typeof STATUS_PERIODIC_SAVE_MODES)[number];
 
-export const STATUS_TICK_MODES = ["step", "batch"] as const;
+export const STATUS_TICK_MODES = ["auto", "step", "batch"] as const;
 export type StatusTickMode = (typeof STATUS_TICK_MODES)[number];
 
 export interface StatusPeriodicEffect {
@@ -297,7 +297,7 @@ export function resolveStatusEffectNode(
     remaining_turns: asNullableNumber(overlayed["remaining_turns"]),
     tick_interval: asNullableNumber(overlayed["tick_interval"]),
     next_tick_at: asNullableNumber(overlayed["next_tick_at"]),
-    tick_mode: asEnum(overlayed["tick_mode"], STATUS_TICK_MODES, "step"),
+    tick_mode: asEnum(overlayed["tick_mode"], STATUS_TICK_MODES, "auto"),
     wake_scheduler: asNullableBoolean(overlayed["wake_scheduler"]),
     turns_until_tick: asNullableNumber(overlayed["turns_until_tick"]),
     on_expire: asEnum(overlayed["on_expire"], STATUS_EXPIRE_ACTIONS, "clear"),
@@ -409,25 +409,24 @@ export function isActorActionBlockedByStatus(charTree: unknown, worldRoot?: unkn
   return readCharacterStatuses(charTree, worldRoot).some((status) => status.active && status.block_action);
 }
 
-/** 计算持续状态实际生效的 tick 结算模式；含逐 tick 豁免检定时强制回退为 `step`。 */
+/** 计算持续状态声明侧 tick 结算模式；含逐 tick 豁免检定时强制回退为 `step`，其余保留显式值或 `auto`。 */
 export function effectiveTickModeOf(
   status: Pick<ResolvedStatusEffect, "tick_mode" | "periodic_save">,
 ): StatusTickMode {
-  if (
-    status.tick_mode === "batch" &&
-    !(status.periodic_save !== null && status.periodic_save.interval_mode === "tick")
-  ) {
-    return "batch";
+  if (status.periodic_save !== null && status.periodic_save.interval_mode === "tick") {
+    return "step";
   }
-  return "step";
+  if (status.tick_mode === "step") return "step";
+  if (status.tick_mode === "batch") return "batch";
+  return "auto";
 }
 
-/** 计算持续状态的 `next_tick_at` 是否唤醒调度器；未显式指定时仅 `step` 模式唤醒。 */
+/** 计算持续状态的 `next_tick_at` 是否唤醒调度器；未显式指定时仅 `batch` 默认不唤醒。 */
 export function effectiveWakeSchedulerOf(
   status: Pick<ResolvedStatusEffect, "tick_mode" | "periodic_save" | "wake_scheduler">,
 ): boolean {
   if (status.wake_scheduler !== null) return status.wake_scheduler;
-  return effectiveTickModeOf(status) === "step";
+  return effectiveTickModeOf(status) !== "batch";
 }
 
 /** 计算角色全部生效 `fixed_time` 状态中下一次唤醒 tick 或到期的最小时刻；无则 `null`。 */
