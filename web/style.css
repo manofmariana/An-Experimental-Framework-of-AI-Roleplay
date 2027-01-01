@@ -7392,17 +7392,23 @@ button.act.danger:disabled { opacity: 0.4; }
 }
 .maps-editor__feedback.is-ok {
   color: var(--of-success);
-  background: var(--of-success-bg);
+  background:
+    linear-gradient(var(--of-success-bg), var(--of-success-bg)),
+    color-mix(in srgb, var(--of-bg-surface) 95%, transparent);
   border-color: var(--of-success-border);
 }
 .maps-editor__feedback.is-warning {
   color: var(--of-warning);
-  background: var(--of-warning-bg);
+  background:
+    linear-gradient(var(--of-warning-bg), var(--of-warning-bg)),
+    color-mix(in srgb, var(--of-bg-surface) 95%, transparent);
   border-color: var(--of-warning-border);
 }
 .maps-editor__feedback.is-error {
   color: var(--of-danger);
-  background: var(--of-danger-bg);
+  background:
+    linear-gradient(var(--of-danger-bg), var(--of-danger-bg)),
+    color-mix(in srgb, var(--of-bg-surface) 95%, transparent);
   border-color: var(--of-danger-border);
 }
 .maps-editor__feedback-actions {

@@ -897,7 +897,18 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
     if (scaleBarRaf !== null) globalThis.cancelAnimationFrame?.(scaleBarRaf);
     scaleBarRaf = globalThis.requestAnimationFrame(() => {
       scaleBarRaf = null;
-      if (!disposed) updateViewerScaleBar();
+      if (disposed) return;
+      updateViewerScaleBar();
+      const context = labelContext;
+      if (context && Array.isArray(context.reservedNodes)) {
+        const nextBoxes = measureReservedBoxes(context.svg, context.reservedNodes, context.viewport);
+        const nextSig = JSON.stringify(nextBoxes);
+        if (nextSig !== context.reservedSig) {
+          context.reservedBoxes = nextBoxes;
+          context.reservedSig = nextSig;
+          refreshViewerLabels();
+        }
+      }
     });
   }
 
@@ -1546,11 +1557,9 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
     canvasWrap.appendChild(scaleBarEl);
     body.appendChild(canvasWrap);
 
-    const reservedBoxes = measureReservedBoxes(
-      svg,
-      [controls.controls, controls.popover, scaleBarEl],
-      vp,
-    );
+    updateViewerScaleBar();
+    const reservedNodes = [controls.controls, controls.popover, scaleBarEl];
+    const reservedBoxes = measureReservedBoxes(svg, reservedNodes, vp);
     const parentGroup = createSvgEl(el, "g", {
       class: "map-label-layer map-label-layer--parent",
       "pointer-events": "none",
@@ -1566,12 +1575,14 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
       svg,
       width,
       height,
+      viewport: vp,
+      reservedNodes,
       reservedBoxes,
+      reservedSig: JSON.stringify(reservedBoxes),
       parentGroup,
       foregroundGroup,
     };
     refreshViewerLabels();
-    updateViewerScaleBar();
     scheduleViewerScaleBarUpdate();
     renderInfoBar(map);
   }

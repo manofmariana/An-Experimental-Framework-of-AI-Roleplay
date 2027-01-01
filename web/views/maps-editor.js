@@ -2409,7 +2409,18 @@ export function createMapsEditor({
     if (scaleBarRaf !== null) globalThis.cancelAnimationFrame?.(scaleBarRaf);
     scaleBarRaf = globalThis.requestAnimationFrame(() => {
       scaleBarRaf = null;
-      if (!disposed) updateEditorScaleBar();
+      if (disposed) return;
+      updateEditorScaleBar();
+      const context = labelContext;
+      if (context && Array.isArray(context.reservedNodes)) {
+        const nextBoxes = measureEditorReservedBoxes(context.svg, context.reservedNodes, context.viewport);
+        const nextSig = JSON.stringify(nextBoxes);
+        if (nextSig !== context.reservedSig) {
+          context.reservedBoxes = nextBoxes;
+          context.reservedSig = nextSig;
+          refreshEditorLabels();
+        }
+      }
     });
   }
 
@@ -4669,11 +4680,9 @@ export function createMapsEditor({
     const controls = buildEditorControls(map, width, height);
     canvasStageHost.append(svgWrap, coordsReadout, scaleBarEl, controls.controls);
 
-    const reservedBoxes = measureEditorReservedBoxes(
-      svg,
-      [coordsReadout, scaleBarEl, controls.controls, controls.popover, dockRoot],
-      vp,
-    );
+    updateEditorScaleBar();
+    const reservedNodes = [coordsReadout, scaleBarEl, controls.controls, controls.popover, dockRoot];
+    const reservedBoxes = measureEditorReservedBoxes(svg, reservedNodes, vp);
     const parentGroup = createSvgEl(el, "g", {
       class: "map-label-layer map-label-layer--parent",
       "pointer-events": "none",
@@ -4685,9 +4694,19 @@ export function createMapsEditor({
     svg.appendChild(parentGroup);
     svg.appendChild(foregroundGroup);
     if (snapIndicatorRef?.group) svg.appendChild(snapIndicatorRef.group);
-    labelContext = { map, svg, width, height, reservedBoxes, parentGroup, foregroundGroup };
+    labelContext = {
+      map,
+      svg,
+      width,
+      height,
+      viewport: vp,
+      reservedNodes,
+      reservedBoxes,
+      reservedSig: JSON.stringify(reservedBoxes),
+      parentGroup,
+      foregroundGroup,
+    };
     refreshEditorLabels();
-    updateEditorScaleBar();
     scheduleEditorScaleBarUpdate();
     if (hoverCoord) {
       coordsReadout.textContent = `坐标：(${formatCoord(hoverCoord.x)}, ${formatCoord(hoverCoord.y)})`;
