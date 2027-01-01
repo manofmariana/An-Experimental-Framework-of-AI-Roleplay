@@ -4,7 +4,7 @@
  * 无 jsdom——极简 fake element 桩（classList / style / 属性 / 事件监听 / closest 齐备，
  * 无 createElementNS 时编辑器自动退化为 el 构造）。覆盖：
  * - 模型：三视图节点投影与 ID 约定、七类 nodeTone 分类（数组统一一类：扁平列表三种 +
- *   结构化数组两种；字典键值一层）、字典预设键行高与自动树排版零重叠、系统字段开关、
+ *   结构化数组两种；字典键值一层）、字典预设键行高与全层级递归分区网格零重叠、系统字段开关、
  *   折叠隐藏计数、自由拖动与持久化还原、声明树与 TAG 附加实时融合（含 {tags, map} 整型
  *   挂载）、公式编辑（expr / get_buffs / union）、类型库增删、fitToView / zoomBy、搜索命中；
  * - 模型编辑能力：renameNode（变量改名联动 vars-tags 迁移 / 类型改名同步引用 / 系统与
@@ -282,7 +282,7 @@ const FRAMEWORK: any = {
   },
 };
 
-function createModel(options: { storage?: any; storageKey?: string; layoutMode?: "grid" | "tree" } = {}): VarCanvasModel {
+function createModel(options: { storage?: any; storageKey?: string } = {}): VarCanvasModel {
   return createVarCanvasModel({
     template: templateFixture(),
     varsTags: varsTagsFixture(),
@@ -460,7 +460,7 @@ describe("变量结构画布模型：七类节点边框色", () => {
 
 describe("变量结构画布模型：三视图节点投影", () => {
   it("world 视图：根 / 作者节点 / 框架系统节点 / TAG 直挂", () => {
-    const model = createModel({ layoutMode: "tree" });
+    const model = createModel();
     assert.deepEqual(
       model.listViews().map((view) => view.id),
       CANVAS_VIEWS.map((view) => view.id),
@@ -500,21 +500,26 @@ describe("变量结构画布模型：三视图节点投影", () => {
     assert.equal(systemLeaf.canDelete, false);
     assert.equal(systemLeaf.canRename, false);
 
-    // 连线：父右中点 → 子左中点，选中节点的祖先链路高亮
-    assert.equal(graph.edges.length, graph.nodes.length - 1);
-    const edge = graph.edges.find((item) => item.toId === "world:weather");
+    // 连线：仅保留根节点到顶层分区的简洁主干边，选中深层节点时所属顶层分区边高亮
+    assert.deepEqual(
+      graph.edges.map((item) => item.kind),
+      ["group", "group"],
+    );
+    const authorGroup = graph.groups.find((g) => g.id === "world:group:author");
+    assert.ok(authorGroup);
+    const edge = graph.edges.find((item) => item.toId === "world:group:author");
     assert.ok(edge);
     const parent = nodeOf(graph, "world:");
     assert.equal(edge.x1, parent.x + parent.width);
     assert.equal(edge.y1, parent.y + parent.height / 2);
-    assert.equal(edge.x2, weather.x);
-    assert.equal(edge.y2, weather.y + weather.height / 2);
-    assert.equal(edge.tone, "string");
-    assert.equal(edge.active, false); // 选中根 = 祖先链路只有根自身，一级连线不高亮
+    assert.equal(edge.x2, authorGroup.x);
+    assert.equal(edge.y2, authorGroup.y + authorGroup.height / 2);
+    assert.equal(edge.tone, "root");
+    assert.equal(edge.active, false); // 选中根 = 祖先链路只有根自身，顶层连线不高亮
 
     model.setSelection("world:time_of_day.hour");
     const active = model.buildGraph().edges.filter((item) => item.active).map((item) => item.toId);
-    assert.deepEqual(active, ["world:time_of_day", "world:time_of_day.hour"]);
+    assert.deepEqual(active, ["world:group:author"]);
   });
 
   it("character 视图：内联数组展开、引用数组不展开、字典元素结构单层展开", () => {
@@ -559,52 +564,28 @@ describe("变量结构画布模型：三视图节点投影", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 模型：自动树排版（含字典预设键行高）
+// 模型：递归分区网格行高与折叠（含字典预设键行高）
 // ---------------------------------------------------------------------------
 
-describe("变量结构画布模型：自动树排版", () => {
-  /** 同深度纵向零重叠 + 父节点居中 + 层级步进固定。 */
-  function assertTidyLayout(model: VarCanvasModel, label: string): void {
-    const graph = model.buildGraph();
-    const byDepth = new Map<number, CanvasNode[]>();
-    for (const node of graph.nodes) {
-      const bucket = byDepth.get(node.depth);
-      if (bucket === undefined) byDepth.set(node.depth, [node]);
-      else bucket.push(node);
-    }
-    for (const [depth, bucket] of byDepth) {
-      const sorted = [...bucket].sort((left, right) => left.y - right.y || left.x - right.x);
-      for (let index = 1; index < sorted.length; index++) {
-        const prev = sorted[index - 1] as CanvasNode;
-        const cur = sorted[index] as CanvasNode;
-        assert.ok(prev.y + prev.height <= cur.y, `${label} 深度 ${depth} 重叠：${prev.id} / ${cur.id}`);
+describe("变量结构画布模型：节点行高与折叠", () => {
+  /** 任意两张可见卡片二维零重叠。 */
+  function assertNoCardOverlap(graph: CanvasGraph, label: string): void {
+    for (let i = 0; i < graph.nodes.length; i++) {
+      const a = graph.nodes[i]!;
+      for (let j = i + 1; j < graph.nodes.length; j++) {
+        const b = graph.nodes[j]!;
+        const separated =
+          a.x + a.width <= b.x ||
+          b.x + b.width <= a.x ||
+          a.y + a.height <= b.y ||
+          b.y + b.height <= a.y;
+        assert.ok(separated, `${label} 卡片二维重叠：${a.id} / ${b.id}`);
       }
-    }
-    for (const node of graph.nodes) {
-      const kids = node.visibleChildren;
-      if (kids.length === 0) continue;
-      const first = kids[0] as CanvasNode;
-      const last = kids[kids.length - 1] as CanvasNode;
-      const kidsCenter = (first.y + first.height / 2 + last.y + last.height / 2) / 2;
-      assert.ok(Math.abs(node.y + node.height / 2 - kidsCenter) < 1e-9, `${node.id} 未居中对齐子节点`);
-    }
-    for (const node of graph.nodes) {
-      if (node.parentId === null) continue;
-      const parent = nodeOf(graph, node.parentId);
-      assert.equal(node.x - parent.x, node.width + 72);
     }
   }
 
-  it("兄弟子树纵向零重叠、父节点居中、层级步进固定（三视图）", () => {
-    for (const view of CANVAS_VIEWS) {
-      const model = createModel({ layoutMode: "tree" });
-      model.setView(view.id);
-      assertTidyLayout(model, view.id);
-    }
-  });
-
   it("字典预设键行高 +22px，且零重叠仍然成立", () => {
-    const model = createModel({ layoutMode: "tree" });
+    const model = createModel();
     model.setView("character");
     const graph = model.buildGraph();
 
@@ -618,9 +599,10 @@ describe("变量结构画布模型：自动树排版", () => {
 
     // 带 TAG 的字典：公式 / TAG / 键名三类行各占一行
     model.setNodeTags("character:registry", [{ name: "attr", level: 1 }]);
-    const tagged = nodeOf(model.buildGraph(), "character:registry");
+    const taggedGraph = model.buildGraph();
+    const tagged = nodeOf(taggedGraph, "character:registry");
     assert.equal(tagged.height, 68 + 26 + 22);
-    assertTidyLayout(model, "character");
+    assertNoCardOverlap(taggedGraph, "character");
   });
 
   it("折叠隐藏后代并统计计数", () => {
@@ -3144,10 +3126,10 @@ describe("变量结构画布：types 静态路由提示与 onAddRoute 快捷入�
 });
 
 // ---------------------------------------------------------------------------
-// 分区多列矩阵布局（默认 grid）与布局切换
+// 全层级递归分区多列矩阵布局
 // ---------------------------------------------------------------------------
 
-describe("变量结构画布：分区多列矩阵布局与切换", () => {
+describe("变量结构画布：全层级递归分区多列矩阵布局", () => {
   function assertNoRectOverlap(graph: CanvasGraph, label: string): void {
     for (let i = 0; i < graph.nodes.length; i++) {
       const a = graph.nodes[i]!;
@@ -3163,57 +3145,208 @@ describe("变量结构画布：分区多列矩阵布局与切换", () => {
     }
   }
 
-  it("默认启用分区矩阵布局，三视图任意卡片二维零重叠且按自定义/系统分组", () => {
+  function assertGroupInvariants(graph: CanvasGraph, label: string): void {
+    const groupById = new Map(graph.groups.map((g) => [g.id, g]));
+    // groups 按 depth 升序排列（外层底板在下、内层底板在上）
+    for (let i = 1; i < graph.groups.length; i++) {
+      assert.ok(
+        graph.groups[i - 1]!.depth <= graph.groups[i]!.depth,
+        `${label} groups 未按 depth 升序排列`,
+      );
+    }
+    // 所有嵌套分组必须完全被父分组包围
+    for (const group of graph.groups) {
+      assert.equal(typeof group.depth, "number");
+      assert.ok("parentId" in group);
+      assert.ok("nodeId" in group);
+      if (group.parentId !== null) {
+        const parent = groupById.get(group.parentId);
+        assert.ok(parent, `${label} 嵌套分组 ${group.id} 缺少父分组 ${group.parentId}`);
+        assert.equal(group.depth, parent.depth + 1);
+        assert.ok(group.x >= parent.x, `${label} ${group.id} 左越界`);
+        assert.ok(group.y >= parent.y, `${label} ${group.id} 上越界`);
+        assert.ok(group.x + group.width <= parent.x + parent.width, `${label} ${group.id} 右越界`);
+        assert.ok(group.y + group.height <= parent.y + parent.height, `${label} ${group.id} 下越界`);
+      }
+      // 分组内直接子节点与分支节点必须完全落在分组内
+      if (group.nodeId !== null) {
+        const owner = nodeOf(graph, group.nodeId);
+        assert.ok(owner.x >= group.x && owner.y >= group.y);
+        assert.ok(owner.x + owner.width <= group.x + group.width);
+        assert.ok(owner.y + owner.height <= group.y + group.height);
+      }
+      for (const itemId of group.itemIds) {
+        const item = graph.nodeMap.get(itemId);
+        if (!item || !item.visible) continue;
+        assert.ok(item.x >= group.x, `${label} ${item.id} 左越界 ${group.id}`);
+        assert.ok(item.y >= group.y, `${label} ${item.id} 上越界 ${group.id}`);
+        assert.ok(item.x + item.width <= group.x + group.width, `${label} ${item.id} 右越界 ${group.id}`);
+        assert.ok(item.y + item.height <= group.y + group.height, `${label} ${item.id} 下越界 ${group.id}`);
+      }
+    }
+    // 同一父分组下的兄弟嵌套分组零重叠
+    const byParent = new Map<string | null, typeof graph.groups>();
+    for (const g of graph.groups) {
+      const bucket = byParent.get(g.parentId) ?? [];
+      bucket.push(g);
+      byParent.set(g.parentId, bucket);
+    }
+    for (const siblings of byParent.values()) {
+      for (let i = 0; i < siblings.length; i++) {
+        const a = siblings[i]!;
+        for (let j = i + 1; j < siblings.length; j++) {
+          const b = siblings[j]!;
+          const separated =
+            a.x + a.width <= b.x ||
+            b.x + b.width <= a.x ||
+            a.y + a.height <= b.y ||
+            b.y + b.height <= a.y;
+          assert.ok(separated, `${label} 兄弟分组重叠：${a.id} 与 ${b.id}`);
+        }
+      }
+    }
+  }
+
+  it("三视图默认均为全层级递归分区布局，不含 layoutMode 字段，连线仅保留主干分组边", () => {
     for (const view of CANVAS_VIEWS) {
       const model = createModel();
       model.setView(view.id);
       const graph = model.buildGraph();
-      assert.equal(graph.layoutMode, "grid");
+      assert.equal("layoutMode" in graph, false);
       assert.ok(graph.groups.length >= 1);
       assertNoRectOverlap(graph, view.id);
+      assertGroupInvariants(graph, view.id);
+      const topGroups = graph.groups.filter((g) => g.depth === 0);
+      assert.equal(graph.edges.length, topGroups.length);
+      assert.ok(graph.edges.every((edge) => edge.kind === "group"));
     }
     const model = createModel();
     const worldGraph = model.buildGraph();
     assert.deepEqual(
-      worldGraph.groups.map((g) => g.kind),
+      worldGraph.groups.filter((g) => g.depth === 0).map((g) => g.kind),
       ["author", "system"],
     );
-    // 选中组内节点，对应主干分组边与子树边均高亮
+    // 选中深层组内节点，所属顶层主干分组边高亮
     model.setSelection("world:time_of_day.hour");
     const activeIds = model.buildGraph().edges.filter((edge) => edge.active).map((edge) => edge.toId);
-    assert.deepEqual(activeIds, ["world:group:author", "world:time_of_day.hour"]);
+    assert.deepEqual(activeIds, ["world:group:author"]);
   });
 
-  it("大量一级变量时分区矩阵显著压缩纵向高度（相比水平树低于一半）", () => {
-    const manyAuthor: Record<string, any> = {};
-    for (let i = 0; i < 10; i++) manyAuthor[`field_${i}`] = "string";
-    const manySystem: Record<string, any> = {};
-    for (let i = 0; i < 20; i++) manySystem[`sys_${i}`] = "number";
-    const template = { world: { children: {} }, character: { children: manyAuthor }, types: {} };
-    const framework = { world: {}, character: manySystem };
-    const gridModel = createVarCanvasModel({ template, varsTags: {}, framework, layoutMode: "grid" });
-    gridModel.setView("character");
-    const gridGraph = gridModel.buildGraph();
-    assertNoRectOverlap(gridGraph, "character-30-grid");
-    assert.equal(gridGraph.groups.length, 2);
-    assert.equal(gridGraph.groups[0]!.count, 10);
-    assert.equal(gridGraph.groups[1]!.count, 20);
+  it("展开含 12+ 子节点的分支时延续多列网格排布（4 列同行且高度远小于单列堆叠）", () => {
+    const statusFields: Record<string, string> = {};
+    for (let i = 0; i < 20; i++) statusFields[`s_${i}`] = "number";
+    const template = {
+      world: { children: { statuses: { children: statusFields } } },
+      character: { children: {} },
+      types: {},
+    };
+    const model = createVarCanvasModel({ template, varsTags: {}, framework: {} });
+    const graph = model.buildGraph();
+    assertNoRectOverlap(graph, "statuses-20");
+    assertGroupInvariants(graph, "statuses-20");
 
-    const treeModel = createVarCanvasModel({ template, varsTags: {}, framework, layoutMode: "tree" });
-    treeModel.setView("character");
-    const treeGraph = treeModel.buildGraph();
+    const nested = graph.groups.find((g) => g.nodeId === "world:statuses");
+    assert.ok(nested, "statuses 展开后应生成嵌套分区");
+    assert.equal(nested.depth, 1);
+    assert.equal(nested.parentId, "world:group:author");
+    assert.equal(nested.count, 20);
+
+    const leaves = nested.itemIds.map((id) => nodeOf(graph, id));
+    const byRow = new Map<number, number[]>();
+    for (const leaf of leaves) {
+      const cols = byRow.get(leaf.y) ?? [];
+      cols.push(leaf.x);
+      byRow.set(leaf.y, cols);
+    }
+    assert.equal(byRow.size, 5, "20 个叶子按 4 列应排成 5 行");
+    for (const cols of byRow.values()) {
+      assert.equal(new Set(cols).size, 4, "每行应有 4 个不同的 X 列");
+    }
+    const singleColumnHeight = 20 * 68 + 19 * 14;
     assert.ok(
-      gridGraph.bounds.height < treeGraph.bounds.height * 0.45,
-      `期望分区布局高度 (${gridGraph.bounds.height}) 显著小于树形高度 (${treeGraph.bounds.height})`,
+      nested.height < singleColumnHeight * 0.45,
+      `期望嵌套分区高度 (${nested.height}) 显著小于单列垂直堆叠高度 (${singleColumnHeight})`,
     );
+    // 仅保留 root → top-level group 主干连线，无 20 根扇形连线
+    assert.equal(graph.edges.length, 1);
+    assert.equal(graph.edges[0]!.toId, "world:group:author");
   });
 
-  it("支持分区折叠/展开、expandTo 自动展开已折叠分区，以及布局模式持久化与工具栏切换", () => {
+  it("深层嵌套展开（a → b → 多个叶子）递归生成多层嵌套分区且零越界零重叠", () => {
+    const deepLeaves: Record<string, string> = {};
+    for (let i = 0; i < 6; i++) deepLeaves[`k_${i}`] = "string";
+    const template = {
+      world: {
+        children: {
+          a: {
+            children: {
+              direct_1: "number",
+              direct_2: "boolean",
+              b: {
+                children: deepLeaves,
+              },
+            },
+          },
+        },
+      },
+      character: { children: {} },
+      types: {},
+    };
+    const model = createVarCanvasModel({ template, varsTags: {}, framework: {} });
+    const graph = model.buildGraph();
+    assertNoRectOverlap(graph, "deep-nested");
+    assertGroupInvariants(graph, "deep-nested");
+
+    const topGroup = graph.groups.find((g) => g.depth === 0);
+    const groupA = graph.groups.find((g) => g.nodeId === "world:a");
+    const groupB = graph.groups.find((g) => g.nodeId === "world:a.b");
+    assert.ok(topGroup && groupA && groupB);
+    assert.equal(groupA.depth, 1);
+    assert.equal(groupA.parentId, topGroup.id);
+    assert.equal(groupB.depth, 2);
+    assert.equal(groupB.parentId, groupA.id);
+
+    // b 内 6 个叶子按 3 列排成 2 行
+    const bLeaves = groupB.itemIds.map((id) => nodeOf(graph, id));
+    const bRows = new Set(bLeaves.map((n) => n.y));
+    const bCols = new Set(bLeaves.map((n) => n.x));
+    assert.equal(bRows.size, 2);
+    assert.equal(bCols.size, 3);
+
+    // 折叠 b 与 a 后 expandTo 可逐级展开直达深层叶子
+    model.toggleCollapse("world:a.b");
+    model.toggleCollapse("world:a");
+    model.toggleGroupCollapse(topGroup.id);
+    assert.equal(idsOf(model.buildGraph()).includes("world:a.b.k_3"), false);
+    model.expandTo("world:a.b.k_3");
+    assert.equal(idsOf(model.buildGraph()).includes("world:a.b.k_3"), true);
+
+    // 通过嵌套分区 ID 折叠同样生效
+    model.toggleGroupCollapse(groupB.id);
+    assert.equal(idsOf(model.buildGraph()).includes("world:a.b.k_0"), false);
+    assert.equal(model.buildGraph().groups.some((g) => g.nodeId === "world:a.b"), false);
+  });
+
+  it("支持分区折叠/展开、忽略旧 storage __layoutMode，且工具栏无布局切换控件", () => {
     const storage = memoryStorage();
+    storage.setItem("vc-layout-test", JSON.stringify({ __layoutMode: "tree", world: { "world:weather": { dx: 12, dy: 8 } } }));
     const model = createModel({ storage, storageKey: "vc-layout-test" });
-    assert.equal(model.getLayoutMode(), "grid");
+    assert.equal("getLayoutMode" in model, false);
+    assert.equal("setLayoutMode" in model, false);
+    const initialGraph = model.buildGraph();
+    assert.ok(initialGraph.groups.length >= 2);
+    assert.equal(nodeOf(initialGraph, "world:weather").dx, 12);
+    assert.equal(nodeOf(initialGraph, "world:weather").dy, 8);
+
     const editor = createVarCanvasEditor({ el: fakeEl, model, tagNames: [], modeHint: "" });
-    assert.equal(allByClass(editor.root, "vc-group").length, 2);
+    assert.equal(allByClass(editor.root, "vc-layout-seg").length, 0);
+    const renderedGroups = allByClass(editor.root, "vc-group");
+    assert.equal(renderedGroups.length, initialGraph.groups.length);
+    assert.ok(renderedGroups.some((el) => el.classList.contains("vc-group--nested")));
+    const renderedDepths = renderedGroups.map((el) => Number(el.getAttribute("data-group-depth")));
+    for (let i = 1; i < renderedDepths.length; i++) {
+      assert.ok(renderedDepths[i - 1]! <= renderedDepths[i]!);
+    }
 
     // 收起系统分区
     model.toggleGroupCollapse("world:group:system");
@@ -3224,13 +3357,19 @@ describe("变量结构画布：分区多列矩阵布局与切换", () => {
     model.expandTo("world:time.clock");
     assert.equal(idsOf(model.buildGraph()).includes("world:time.clock"), true);
 
-    // 切换到树形模式并持久化
-    model.setLayoutMode("tree");
-    assert.equal(model.buildGraph().groups.length, 0);
-    assert.equal(allByClass(editor.root, "vc-group").length, 0);
+    // 嵌套分区右上角仅显示项数，不重复渲染收起按钮（收起统一经分支卡片的减号触发）
+    const nestedBox = allByClass(editor.root, "vc-group--nested").find(
+      (el) => el.getAttribute("data-group-node-id") === "world:time_of_day",
+    );
+    assert.ok(nestedBox);
+    assert.equal(allByClass(nestedBox, "vc-group-toggle").length, 0);
+    model.toggleCollapse("world:time_of_day");
+    assert.equal(idsOf(model.buildGraph()).includes("world:time_of_day.hour"), false);
 
-    const restored = createModel({ storage, storageKey: "vc-layout-test" });
-    assert.equal(restored.getLayoutMode(), "tree");
+    // 重排写回存储后不再携带历史遗留的 __layoutMode 字段
+    model.resetLayout();
+    const saved = JSON.parse(storage.getItem("vc-layout-test") ?? "{}");
+    assert.equal("__layoutMode" in saved, false);
   });
 
   it("SVG 连线层位于分区底板之上、节点卡片之下，避免被分区背景遮挡", () => {
