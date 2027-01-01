@@ -2572,7 +2572,7 @@ export class GameSession {
       (states["C0"] !== undefined ? "C0" : null);
     const scope =
       playerCid !== null
-        ? actionReaderScope(truth, playerCid)
+        ? actionReaderScope(truth, playerCid, parsedSys.mapsRegistry)
         : { tags: new Set<string>(), omniscienceWeight: 0 };
     return projectMapView(truth, parsedSys, scope, this.worldSetId, {
       selfCid: playerCid,

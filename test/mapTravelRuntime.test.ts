@@ -25,6 +25,7 @@ import type { DicePort } from "../src/ports.js";
 import { MAX_OMNISCIENCE_WEIGHT } from "../src/tags/evaluate.js";
 import { SYSTEM_OMNISCIENT_TAG } from "../src/tags/registry.js";
 import { ArchiveStore } from "../src/truth/archive.js";
+import { actionReaderScope } from "../src/truth/actionCatalog.js";
 import { CharactersStore } from "../src/truth/charactersStore.js";
 import { EventsStore } from "../src/truth/events.js";
 import { LoreStore } from "../src/truth/loreStore.js";
@@ -37,11 +38,14 @@ import {
   TEST_VARS_TEMPLATE_RAW,
   buildAdjudication,
   buildDecision,
+  buildLocationTagTruth,
   buildManifest,
   buildPromptsStore,
   buildSysFile,
   buildSysStructsRaw,
   buildWorldTree,
+  LOCATION_TAG_MAPS_RAW,
+  writeMapLocation,
 } from "./builders/index.js";
 import { SessionHarness } from "./harness/session.js";
 
@@ -1077,5 +1081,51 @@ describe("mapTravelRuntime：持久状态、寻路执行、插值、相遇、平
       assert.ok(preview.segments.some((seg) => seg.roadId === "bridge"));
       assert.ok(preview.segments.some((seg) => seg.roadId === null));
     }
+  });
+});
+
+describe("mapProjection：多级位置 TAG 经 actionReaderScope 参与区域可见性", () => {
+  it("角色持王立高等学校时校园区域可见；离开校园回市政区后校园区域被过滤、市政区区域可见", () => {
+    const taggedMaps = {
+      ...structuredClone(LOCATION_TAG_MAPS_RAW),
+      maps: LOCATION_TAG_MAPS_RAW.maps.map((map) => ({
+        ...map,
+        regions: map.regions.map((region) => ({
+          ...region,
+          ...(region.id === "reg_campus"
+            ? { tags: [{ name: "王立高等学校", level: 2 }] }
+            : region.id === "reg_municipal"
+              ? { tags: [{ name: "市政区", level: 2 }] }
+              : {}),
+        })),
+      })),
+    };
+    const truth = buildLocationTagTruth({ mapsRegistry: taggedMaps });
+    const viewAt = () => {
+      const parsed = parseSys(truth.sys.saveData());
+      const scope = actionReaderScope(truth, "C0", parsed.mapsRegistry);
+      return projectMapView(truth, parsed, scope, "location-tag-world");
+    };
+
+    // 大图书馆：处于王立高等学校内
+    let view = viewAt();
+    let academy = view.maps.find((map) => map.id === "royal_academy")!;
+    let parent = view.maps.find((map) => map.id === "anduria_city")!;
+    assert.ok(academy.regions.some((region) => region.id === "reg_campus"), "校园区域可见");
+    assert.equal(parent.regions.some((region) => region.id === "reg_municipal"), false, "市政区区域不可见");
+
+    // 奥术高地：仍持王立高等学校，校园区域保持可见
+    writeMapLocation(truth, "C0", { mapId: "royal_academy", x: 450, y: 150, name: "奥术学院楼" });
+    view = viewAt();
+    academy = view.maps.find((map) => map.id === "royal_academy")!;
+    assert.ok(academy.regions.some((region) => region.id === "reg_campus"));
+
+    // 回到父图市政区：离校后校园区域不可见；持市政区后市政区区域可见
+    writeMapLocation(truth, "C0", { mapId: "anduria_city", x: 600, y: 250, name: "市政厅" });
+    view = viewAt();
+    academy = view.maps.find((map) => map.id === "royal_academy")!;
+    parent = view.maps.find((map) => map.id === "anduria_city")!;
+    assert.equal(academy.regions.some((region) => region.id === "reg_campus"), false, "离校后校园区域被过滤");
+    assert.ok(parent.regions.some((region) => region.id === "reg_municipal"), "市政区区域可见");
   });
 });

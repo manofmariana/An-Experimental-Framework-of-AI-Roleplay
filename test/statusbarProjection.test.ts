@@ -14,10 +14,12 @@ import { parseSys } from "../src/truth/sysStore.js";
 import type { StateTree } from "../src/truth/worldStore.js";
 import {
   buildCharacterState,
+  buildLocationTagTruth,
   buildSysFile,
   buildTagsPool,
   buildTruthStores,
   buildWorldTree,
+  writeMapLocation,
 } from "./builders/index.js";
 
 // ---------------------------------------------------------------------------
@@ -199,5 +201,35 @@ describe("buildStatusProjection 拟真模式（逐末端 denied）", () => {
     assert.equal(new Set(denied).size, denied.length, "无重复路径");
     assert.equal(denied[0], "characters.C0.location.name");
     assert.equal(denied[denied.length - 1], "world.hp");
+  });
+});
+
+describe("buildStatusProjection 拟真模式：多级位置 TAG 读取期接入", () => {
+  it("玩家所在多级位置参与 TAG 求值：世界末端挂高层区域名随移动实时放行/拒绝", () => {
+    const truth = buildLocationTagTruth();
+    truth.world.writeRaw("hp", { value: 5, tags: [{ name: "王立高等学校", level: 2 }] });
+    truth.world.writeRaw("fresh", { value: 6, tags: [{ name: "学府核心区", level: 2 }] });
+    truth.world.writeRaw("omen", { value: 7, tags: [{ name: "市政区", level: 2 }] });
+    const denied = (): string[] => project(truth).denied;
+
+    // 大图书馆：持有王立高等学校 / 学府核心区，不持市政区
+    let current = denied();
+    assert.equal(current.includes("world.hp"), false);
+    assert.equal(current.includes("world.fresh"), false);
+    assert.ok(current.includes("world.omen"));
+
+    // 奥术高地：仍持王立高等学校；离开学府核心区后旧区域 TAG 不再可用
+    writeMapLocation(truth, "C0", { mapId: "royal_academy", x: 450, y: 150, name: "奥术学院楼" });
+    current = denied();
+    assert.equal(current.includes("world.hp"), false, "校内移动仍可见王立高等学校");
+    assert.ok(current.includes("world.fresh"), "离开学府核心区后旧区域挂载被拒绝");
+    assert.ok(current.includes("world.omen"));
+
+    // 市政区：校内层级 TAG 全部失效，市政区挂载可见
+    writeMapLocation(truth, "C0", { mapId: "anduria_city", x: 600, y: 250, name: "市政厅" });
+    current = denied();
+    assert.ok(current.includes("world.hp"));
+    assert.ok(current.includes("world.fresh"));
+    assert.equal(current.includes("world.omen"), false, "市政区挂载可见");
   });
 });

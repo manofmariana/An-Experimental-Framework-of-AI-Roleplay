@@ -172,6 +172,28 @@ describe("Trigger 表达式：集合量词与内建函数", () => {
     assert.equal(ev('has_ability(c, "冰霜")'), false);
   });
 
+  it("has_tag 追加 extraTagNames（求值期派生的多级位置名）并与对象侧池取并集", () => {
+    const { scope, C0 } = buildRoots();
+    const seen: unknown[] = [];
+    const withExtra: TriggerEvalScope = {
+      ...scope,
+      extraTagNames: (value) => {
+        seen.push(value);
+        return value === C0 ? ["王立高等学校", "学府核心区"] : [];
+      },
+    };
+    assert.equal(ev('has_tag(c, "常识")'), true, "未提供回调时仅对象侧池");
+    assert.equal(ev('has_tag(c, "王立高等学校")'), false);
+    assert.equal(ev('has_tag(c, "王立高等学校")', withExtra), true);
+    assert.equal(ev('has_tag(c, "学府核心区")', withExtra), true);
+    assert.equal(ev('has_tag(c, "奥术高地")', withExtra), false);
+    assert.equal(ev('has_tag(c, "常识")', withExtra), true, "对象侧池仍生效");
+    assert.ok(seen.includes(C0), "回调收到被检测的目标值");
+    // 量词内同样生效
+    assert.equal(ev('any(characters[*], x => has_tag(x, "王立高等学校"))', withExtra), true);
+    assert.equal(ev('any(characters[*], x => has_tag(x, "王立高等学校"))'), false);
+  });
+
   it("量词嵌套深度上限 MAX_QUANTIFIER_DEPTH = 3（第 4 层编译期报错）", () => {
     assert.equal(MAX_QUANTIFIER_DEPTH, 3);
     const depth3 = "all(world.quests[*], a => all(c.inventory[*], b => all(world.list[*], x => true)))";

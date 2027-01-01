@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CharacterActivation } from "../src/agents/character.js";
 import { buildCast, ProjectionBuilder } from "../src/application/activationContexts.js";
+import {
+  advanceTravelsToClock,
+  applyGmTravels,
+  syncCharacterMapPosition,
+} from "../src/application/mapTravelEffects.js";
 import { ArchiveStore } from "../src/truth/archive.js";
 import { CharactersStore, type CharacterState } from "../src/truth/charactersStore.js";
 import { EventsStore } from "../src/truth/events.js";
 import { LoreStore } from "../src/truth/loreStore.js";
 import type { TruthStores } from "../src/truth/stores.js";
-import { SysStore } from "../src/truth/sysStore.js";
+import { parseSys, SysStore } from "../src/truth/sysStore.js";
 import { WorldStore } from "../src/truth/worldStore.js";
 import { parsePlaceholders } from "../src/compile/placeholders.js";
 import { renderPrompt } from "../src/compile/render.js";
@@ -16,6 +21,7 @@ import {
   buildEvent,
   characterTreeOf,
   characterTreesOf,
+  buildLocationTagTruth,
   buildLoreEntry,
   buildManifest,
   buildPromptsStore,
@@ -344,5 +350,210 @@ describe("character_tools 源（角色自身联系方式工具）", () => {
     const builder = new ProjectionBuilder();
     assert.deepEqual(builder.for({ kind: "gm" }, { truth, proseWindowTurns: 5 }).entries("character_tools"), []);
     assert.deepEqual(builder.for({ kind: "prose" }, { truth, proseWindowTurns: 5 }).entries("character_tools"), []);
+  });
+});
+
+describe("activationContexts：多级位置 TAG 读取期注入", () => {
+  const LOCATION_CATALOG = parsePlaceholders({
+    notice: {
+      description: "世界通知（王立高等学校）",
+      segments: [{ kind: "entry", pass: { template: "{world.hp}" } }],
+    },
+    core: {
+      description: "学府核心区通知",
+      segments: [{ kind: "entry", pass: { template: "{world.fresh}" } }],
+    },
+    arcane: {
+      description: "奥术高地通知",
+      segments: [{ kind: "entry", pass: { template: "{world.A}" } }],
+    },
+    municipal: {
+      description: "市政区通知",
+      segments: [{ kind: "entry", pass: { template: "{world.omen}" } }],
+    },
+    lore: {
+      description: "世界书",
+      segments: [{ kind: "entry", pass: { template: "{lores.default[*].content}" }, separator: "\n" }],
+    },
+  });
+  const LOCATION_PROMPT = {
+    id: "location-tags-probe",
+    modules: [
+      { key: "notice", role: "system" as const, content: "{{notice}}" },
+      { key: "core", role: "system" as const, content: "{{core}}" },
+      { key: "arcane", role: "system" as const, content: "{{arcane}}" },
+      { key: "municipal", role: "system" as const, content: "{{municipal}}" },
+      { key: "lore", role: "system" as const, content: "{{lore}}" },
+    ],
+  };
+
+  function renderMessages(
+    truth: TruthStores,
+    reader: { kind: "character"; cid: string } | { kind: "prose" },
+  ): string[] {
+    const input =
+      reader.kind === "prose"
+        ? { truth, proseWindowTurns: 5, participantCids: ["C0"] }
+        : { truth, proseWindowTurns: 5 };
+    const host = new ProjectionBuilder().for(reader, input);
+    return renderPrompt(LOCATION_PROMPT, LOCATION_CATALOG, host).map((message) => message.content);
+  }
+
+  it("characterScope 并入多级位置 TAG、categoryInstances.location 同步展开；world var 与 lore 按高层区域名随移动实时放行", () => {
+    const truth = buildLocationTagTruth({
+      lores: {
+        default: [buildLoreEntry("lore_academy", "校务厅公告正文", [{ name: "王立高等学校", level: 1 }])],
+      },
+    });
+    truth.world.writeRaw("hp", { value: 42, tags: [{ name: "王立高等学校", level: 1 }] });
+    truth.world.writeRaw("fresh", { value: 13, tags: [{ name: "学府核心区", level: 1 }] });
+    truth.world.writeRaw("A", { value: 7, tags: [{ name: "奥术高地", level: 1 }] });
+    truth.world.writeRaw("omen", { value: 5, tags: [{ name: "市政区", level: 1 }] });
+
+    const expectedLibraryTags = [
+      "安都瑞尔城",
+      "通往王立高等学校",
+      "王立高等学校与学府镇",
+      "王立高等学校",
+      "学府核心区",
+      "大图书馆",
+    ];
+    const libraryScope = new ProjectionBuilder()
+      .for({ kind: "character", cid: "C0" }, { truth, proseWindowTurns: 5 })
+      .vars().filter.scope;
+    for (const name of expectedLibraryTags) {
+      assert.ok(libraryScope.tags.has(name), `角色有效 TAG 应含 ${name}`);
+    }
+    const libraryInstances = libraryScope.categoryInstances?.location;
+    assert.ok(libraryInstances !== undefined);
+    for (const name of expectedLibraryTags) {
+      assert.ok(libraryInstances.has(name), `location 类别实例集应含 ${name}`);
+    }
+    const libraryMessages = renderMessages(truth, { kind: "character", cid: "C0" });
+    assert.ok(libraryMessages.includes("42"), "挂王立高等学校的世界变量在大图书馆可见");
+    assert.ok(libraryMessages.includes("13"), "挂学府核心区的世界变量在大图书馆可见");
+    assert.ok(libraryMessages.includes("校务厅公告正文"), "挂王立高等学校的世界书在大图书馆可见");
+    assert.equal(libraryMessages.includes("7"), false, "奥术高地通知在大图书馆不可见");
+    assert.equal(libraryMessages.includes("5"), false, "市政区通知在大图书馆不可见");
+
+    // 移动到奥术高地：仍持王立高等学校，但学府核心区与旧地点名消失
+    syncCharacterMapPosition(truth, parseSys(truth.sys.saveData()), "C0", "royal_academy", 450, 150, {
+      locationName: "奥术学院楼",
+    });
+    const arcaneScope = new ProjectionBuilder()
+      .for({ kind: "character", cid: "C0" }, { truth, proseWindowTurns: 5 })
+      .vars().filter.scope;
+    assert.ok(arcaneScope.tags.has("王立高等学校"));
+    assert.ok(arcaneScope.tags.has("奥术高地"));
+    assert.equal(arcaneScope.tags.has("学府核心区"), false);
+    assert.equal(arcaneScope.tags.has("大图书馆"), false);
+    assert.equal(arcaneScope.categoryInstances?.location?.has("学府核心区"), false);
+    assert.ok(arcaneScope.categoryInstances?.location?.has("奥术高地"));
+    const arcaneMessages = renderMessages(truth, { kind: "character", cid: "C0" });
+    assert.ok(arcaneMessages.includes("42"), "移动到奥术高地仍可见王立高等学校通知");
+    assert.ok(arcaneMessages.includes("7"), "奥术高地通知可见");
+    assert.ok(arcaneMessages.includes("校务厅公告正文"));
+    assert.equal(arcaneMessages.includes("13"), false, "离开学府核心区后旧区域通知不可见");
+
+    // 返回父图市政区：校内层级 TAG 全部消失
+    syncCharacterMapPosition(truth, parseSys(truth.sys.saveData()), "C0", "anduria_city", 600, 250, {
+      locationName: "市政厅",
+    });
+    const municipalScope = new ProjectionBuilder()
+      .for({ kind: "character", cid: "C0" }, { truth, proseWindowTurns: 5 })
+      .vars().filter.scope;
+    assert.ok(municipalScope.tags.has("市政区"));
+    assert.ok(municipalScope.tags.has("市政厅"));
+    for (const stale of ["王立高等学校", "学府核心区", "大图书馆", "王立高等学校与学府镇", "通往王立高等学校"]) {
+      assert.equal(municipalScope.tags.has(stale), false, `离开后不应残留 ${stale}`);
+      assert.equal(municipalScope.categoryInstances?.location?.has(stale), false);
+    }
+    const municipalMessages = renderMessages(truth, { kind: "character", cid: "C0" });
+    assert.equal(municipalMessages.includes("42"), false, "离开后王立高等学校通知不可见");
+    assert.equal(municipalMessages.includes("7"), false);
+    assert.equal(municipalMessages.includes("13"), false);
+    assert.equal(municipalMessages.includes("校务厅公告正文"), false, "离开后校内世界书不可见");
+    assert.ok(municipalMessages.includes("5"), "市政区通知可见");
+  });
+
+  it("prose 的 participantScope 并入参与者多级位置 TAG 并注入 categoryInstances：世界书按高层区域放行", () => {
+    const truth = buildLocationTagTruth({
+      lores: {
+        default: [
+          buildLoreEntry("lore_academy", "校务厅公告正文", [{ name: "王立高等学校", level: 1 }]),
+          buildLoreEntry("lore_municipal", "市政厅告示", [{ name: "市政区", level: 1 }]),
+        ],
+      },
+    });
+    const proseLoreIds = (): string[] => {
+      const entries = new ProjectionBuilder()
+        .for({ kind: "prose" }, { truth, proseWindowTurns: 5, participantCids: ["C0"] })
+        .vars().lores["default"] ?? [];
+      return entries.map((entry) => (entry as { content: { value: string } }).content.value).sort();
+    };
+    assert.deepEqual(proseLoreIds(), ["校务厅公告正文"]);
+    let messages = renderMessages(truth, { kind: "prose" });
+    assert.ok(messages.includes("校务厅公告正文"));
+    assert.equal(messages.includes("市政厅告示"), false);
+    // 无参与者时不注入位置 TAG，两本都不放行
+    const noParticipant = new ProjectionBuilder()
+      .for({ kind: "prose" }, { truth, proseWindowTurns: 5 })
+      .vars().lores["default"] ?? [];
+    assert.equal(noParticipant.length, 0);
+
+    syncCharacterMapPosition(truth, parseSys(truth.sys.saveData()), "C0", "anduria_city", 600, 250, {
+      locationName: "市政厅",
+    });
+    assert.deepEqual(proseLoreIds(), ["市政厅告示"]);
+    messages = renderMessages(truth, { kind: "prose" });
+    assert.ok(messages.includes("市政厅告示"));
+    assert.equal(messages.includes("校务厅公告正文"), false);
+  });
+
+  it("跨子图旅途：出发离校后旧校内 TAG 立即消失，途中按时钟进入市政区，到达后为目标区域与地点名", () => {
+    const truth = buildLocationTagTruth();
+    const parsed = parseSys(truth.sys.saveData());
+    const dice = (): number => 10;
+    const applied = applyGmTravels(
+      truth,
+      parsed,
+      [{ cids: ["C0"], target_map_id: "anduria_city", target_location_id: "loc_city_hall" }],
+      dice,
+    );
+    assert.ok(applied.changes.length > 0);
+    const travel = truth.characters.get("C0").travel;
+    assert.ok(travel !== null);
+    assert.equal(travel?.mapId, "anduria_city");
+    const scopeAt = () =>
+      new ProjectionBuilder()
+        .for({ kind: "character", cid: "C0" }, { truth, proseWindowTurns: 5 })
+        .vars().filter.scope;
+
+    // 出发：旅途落在父图入口地点（150,500），属西北郊区与学府大道；校内层级 TAG 立即消失
+    let scope = scopeAt();
+    assert.ok(scope.tags.has("安都瑞尔城"));
+    assert.ok(scope.tags.has("西北郊区与学府大道"));
+    assert.ok(scope.tags.has("前往市政厅"));
+    for (const stale of ["王立高等学校", "学府核心区", "王立高等学校与学府镇", "通往王立高等学校", "大图书馆"]) {
+      assert.equal(scope.tags.has(stale), false, `离校出发后不应残留 ${stale}`);
+    }
+
+    // 途中 t=42/52：采样坐标进入市政区，旧区域 TAG 消失
+    truth.world.setClock(42);
+    scope = scopeAt();
+    assert.ok(scope.tags.has("市政区"));
+    assert.ok(scope.tags.has("安都瑞尔内城"));
+    assert.equal(scope.tags.has("西北郊区与学府大道"), false, "进入市政区后旧区域 TAG 消失");
+    assert.equal(scope.tags.has("王立高等学校"), false);
+
+    // 到达：推进到目的地并清空 travel，静态位置为目标区域与目标地点名
+    const arrived = advanceTravelsToClock(truth, parsed, travel!.arriveAt, dice);
+    assert.deepEqual(arrived.arrivedCids, ["C0"]);
+    assert.equal(truth.characters.get("C0").travel, null);
+    scope = scopeAt();
+    assert.ok(scope.tags.has("市政厅"));
+    assert.ok(scope.tags.has("市政区"));
+    assert.ok(scope.categoryInstances?.location?.has("市政厅"));
+    assert.equal(scope.tags.has("王立高等学校"), false);
   });
 });

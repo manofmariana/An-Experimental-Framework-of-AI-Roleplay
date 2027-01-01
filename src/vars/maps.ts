@@ -911,7 +911,8 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function readUnwrappedPath(root: unknown, dottedPath: string): unknown {
+/** 按点分路径读取树值；命中单值外壳（value/tags/detags/formula）时解包为 value。 */
+export function readUnwrappedPath(root: unknown, dottedPath: string): unknown {
   if (!isPlainRecord(root) || dottedPath.trim() === "") return undefined;
   const segments = dottedPath.split(".");
   let curr: unknown = root;

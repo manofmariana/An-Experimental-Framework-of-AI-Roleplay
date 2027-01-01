@@ -79,7 +79,7 @@ export function buildTravelerContext(
 ): TravelerEvalContext {
   const actorTree = truth.characters.tree(cid) as Record<string, unknown>;
   const { held } = readActorAbilities(truth, cid, parsedSys);
-  const readerScope = actionReaderScope(truth, cid);
+  const readerScope = actionReaderScope(truth, cid, parsedSys.mapsRegistry);
   return {
     cid,
     actorTree,

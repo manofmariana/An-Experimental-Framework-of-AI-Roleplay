@@ -60,6 +60,7 @@ import type { TruthStores } from "../truth/stores.js";
 import { parseSys, type ParsedSys } from "../truth/sysStore.js";
 import { minutesToText, type AdjudicationPackage, type InvitationMode, type TimeUnitsConfig } from "../types.js";
 import { OUTPUT_CHANNEL_IDS, OUTPUT_CHANNEL_LABELS } from "../vars/abilities.js";
+import { resolveCharacterLocationTagNames, type MapEvalRoots } from "../vars/mapTravel.js";
 import { characterEvalScope } from "../vars/systemChar.js";
 import { resolveAttachLayers } from "../vars/template.js";
 import { isShellInstance, isTerminalInstance, mergeAttachMounts, readTerminal } from "../vars/tree.js";
@@ -245,6 +246,10 @@ class Projection implements RenderHost {
   private sysCache: ParsedSys | null = null;
   /** 角色读者的统一注入投影懒缓存（一次渲染内复用；与玩家下行/HTTP 视图同一份判定） */
   private actorCache: ActorInjectionProjection | null = null;
+  /** 多级位置 TAG 名懒缓存（cid → 位置层级 TAG 名；一次渲染内复用，不跨渲染持有） */
+  private locationTagCache: Map<string, readonly string[]> | null = null;
+  /** 地图动态规则求值根（一次渲染内复用；仅启用地图时构造） */
+  private mapEvalRootsCache: MapEvalRoots | null = null;
 
   constructor(
     readonly reader: ReaderRef,
@@ -290,15 +295,45 @@ class Projection implements RenderHost {
     return Object.entries(this.truth.characters.all()).sort(([a], [b]) => a.localeCompare(b));
   }
 
+  /** 角色当前位置的多级 TAG 名（读取期现算；未启用地图时退化为当前地点名，一次渲染内按 cid 缓存）。 */
+  private locationTagNames(cid: string): readonly string[] {
+    this.locationTagCache ??= new Map();
+    const cached = this.locationTagCache.get(cid);
+    if (cached !== undefined) return cached;
+    const registry = this.sys().mapsRegistry;
+    let names: readonly string[];
+    if (registry.maps.length === 0) {
+      names = [this.truth.characters.get(cid).location.name];
+    } else {
+      this.mapEvalRootsCache ??= {
+        world: this.truth.world.world as Record<string, unknown>,
+        characters: this.truth.characters.trees() as Record<string, unknown>,
+      };
+      names = resolveCharacterLocationTagNames(
+        this.truth.characters.tree(cid),
+        registry,
+        this.mapEvalRootsCache,
+        this.truth.world.clock,
+      );
+    }
+    this.locationTagCache.set(cid, names);
+    return names;
+  }
+
   /** 开放类别实例集（cid = 现存角色 / channel = 活跃频道编号 / location = 各角色当前地点名；懒缓存，一次渲染内复用）。 */
   private instancesCache: Partial<Record<TagCategory, ReadonlySet<string>>> | null = null;
   private categoryInstances(): Partial<Record<TagCategory, ReadonlySet<string>>> {
     if (this.instancesCache === null) {
       const all = Object.values(this.truth.characters.all());
+      const mapsEnabled = this.sys().mapsRegistry.maps.length > 0;
       this.instancesCache = {
         cid: new Set(Object.keys(this.truth.characters.all())),
         channel: new Set(all.flatMap((s) => (s.channel === null ? [] : [String(s.channel)]))),
-        location: new Set(all.map((s) => s.location.name)),
+        location: new Set(
+          mapsEnabled
+            ? all.flatMap((s) => [...this.locationTagNames(s.cid)])
+            : all.map((s) => s.location.name),
+        ),
       };
     }
     return this.instancesCache;
@@ -314,6 +349,7 @@ class Projection implements RenderHost {
   private characterScope(cid: string): ReaderScope {
     const state = this.truth.characters.get(cid);
     const tags = new Set(this.truth.characters.tagNames(cid));
+    for (const name of this.locationTagNames(cid)) tags.add(name);
     if (state.channel !== null) {
       for (const method of state.channel_methods) tags.add(method);
     }
@@ -572,9 +608,16 @@ class Projection implements RenderHost {
     if (this.reader.kind === "prose") {
       const participantScope: ReaderScope = {
         tags: new Set(
-          participantTags((input.participantCids ?? []).map((cid) => [...truth.characters.tagNames(cid), cid])),
+          participantTags(
+            (input.participantCids ?? []).map((cid) => [
+              ...truth.characters.tagNames(cid),
+              ...this.locationTagNames(cid),
+              cid,
+            ]),
+          ),
         ),
         omniscienceWeight: 0,
+        categoryInstances: this.categoryInstances(),
       };
       const filtered: Record<string, readonly unknown[]> = {};
       for (const [bookId, entries] of Object.entries(allBooks)) {
