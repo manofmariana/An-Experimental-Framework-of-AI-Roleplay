@@ -1531,8 +1531,9 @@ function writeCharacterRequest(
     written = computeWriteValue(decl, before, request, request.path, deps, true, channel);
   }
   // 程序写系统沿途容器 = 整体替换该容器：作者挂在其下的扩展字段（level.realm /
-  // location.region / initiative.note 等）原样保留，不因系统末端更新而丢失
-  if (channel === "program" && decl.kind === "container") {
+  // location.region / initiative.note 等）原样保留，不因系统末端更新而丢失；
+  // location 整体写（含 GM generic）未给出 coords 时保留既有坐标数组，避免地点名更新清掉坐标
+  if ((channel === "program" || rel === "location") && decl.kind === "container") {
     written = withAuthorSiblings(before, written);
   }
   if (explicit !== undefined) {

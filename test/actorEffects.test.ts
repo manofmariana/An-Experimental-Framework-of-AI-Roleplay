@@ -454,6 +454,31 @@ describe("planActorDecision（wake：同地后台目标 + 接受/拒绝复用邀
         }),
       /不在同一地点/,
     );
+    // 同名末级地点但末级坐标不同（两个区域的“酒馆”）→ 不视为同地，拒绝唤醒
+    const sameNameDifferentCoords = wakeTruth({
+      actor: { location: { name: "酒馆", coords: [{ map_id: "region_a", x: 10, y: 20, regions: [] }] } as never },
+      target: { location: { name: "酒馆", coords: [{ map_id: "region_b", x: 10, y: 20, regions: [] }] } as never },
+    });
+    assert.throws(
+      () =>
+        planActorDecision(sameNameDifferentCoords, {
+          cid: "C1001",
+          pkg: decision({ markers: [{ type: "wake", target: "C1002" }] }),
+          rollDice: diceQueue([]),
+        }),
+      /不在同一地点/,
+    );
+    // 同坐标同名（室内同室）→ 允许唤醒
+    const sameCoords = wakeTruth({
+      actor: { location: { name: "酒馆", coords: [{ map_id: "a", x: 10, y: 20, regions: [] }] } as never },
+      target: { location: { name: "酒馆", coords: [{ map_id: "a", x: 10, y: 20, regions: [] }] } as never },
+    });
+    const allowed = planActorDecision(sameCoords, {
+      cid: "C1001",
+      pkg: decision({ markers: [{ type: "wake", target: "C1002" }] }),
+      rollDice: diceQueue([]),
+    });
+    assert.deepEqual(allowed.wake, [{ target: "C1002", preWakeTimer: 60 }]);
     const foreground = wakeTruth({ target: { timer: 0 } });
     assert.throws(
       () =>
@@ -945,5 +970,26 @@ describe("cleanupChannels：频道生命周期清理", () => {
     assert.deepEqual(cleanupChannels(truth), []);
     assert.equal(truth.characters.get("C1001").channel_role, "principal");
     assert.deepEqual(truth.characters.get("C1002").channel_methods, ["A"]);
+  });
+
+  it("持有者同名但末级坐标不同 → 不清理；同坐标同名 → 清理", () => {
+    const separated = makeTruth([
+      { id: "C1001", location: { name: "酒馆", coords: [{ map_id: "a", x: 10, y: 20, regions: [] }] } as never },
+      { id: "C1002", location: { name: "酒馆", coords: [{ map_id: "b", x: 10, y: 20, regions: [] }] } as never },
+    ]);
+    separated.characters.setVars("C1001", { channel: 1, channel_role: "principal", channel_methods: ["A"] });
+    separated.characters.setVars("C1002", { channel: 1, channel_role: "guest", channel_methods: ["A"] });
+    assert.deepEqual(cleanupChannels(separated), []);
+    assert.equal(separated.characters.get("C1001").channel, 1);
+
+    const together = makeTruth([
+      { id: "C1001", location: { name: "酒馆", coords: [{ map_id: "a", x: 10, y: 20, regions: [] }] } as never },
+      { id: "C1002", location: { name: "酒馆", coords: [{ map_id: "a", x: 10, y: 20, regions: [] }] } as never },
+    ]);
+    together.characters.setVars("C1001", { channel: 1, channel_role: "principal", channel_methods: ["A"] });
+    together.characters.setVars("C1002", { channel: 1, channel_role: "guest", channel_methods: ["A"] });
+    assert.ok(cleanupChannels(together).length > 0);
+    assert.equal(together.characters.get("C1001").channel, null);
+    assert.equal(together.characters.get("C1002").channel, null);
   });
 });

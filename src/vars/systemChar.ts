@@ -12,6 +12,8 @@
  * （呈现层徽记；写权由 CHARACTER_FIELD_POLICY 判定）；relations/tools = 结构化数组
  * （元素 = 系统类型 relation {cid, name, impression} / tool {name, methods, list}，
  * 消费侧按元素的 cid 字段匹配、按 name 定位工具）。
+ * location.coords = 有序多级坐标数组（根地图 → 当前地图；每项含地图 ID、坐标与该图
+ * 区域名链），程序维护；location.name = 独立末端地点名（预设兴趣点名或叙事临时地点名）。
  * appearance = 在场位（组弹出前台/入组 = true、结算进后台/离组 = false），程序维护；
  * channel_role/channel_methods = 频道内的程序角色与可用方法（tools.methods 的 A/V 子集）。
  *
@@ -70,6 +72,13 @@ export const SYSTEM_CHAR_TYPES: Readonly<Record<string, ContainerDecl>> = {
     name: terminal("string", { required: true }),
     methods: terminal("string_list", { required: true }),
     list: terminal("string_list", { required: true }),
+  }),
+  /** 多级位置坐标项：当前地图 ID、坐标与该图所属区域名链（大 → 小）。 */
+  location_coord: container({
+    map_id: terminal("string"),
+    x: terminal("number"),
+    y: terminal("number"),
+    regions: terminal("string_list"),
   }),
   /** 当轮工作集条目：按步骤 seq 升序拼装角色言行与系统通知。 */
   workingset_item: container({
@@ -182,8 +191,15 @@ export const SYSTEM_CHAR_CHILDREN: Readonly<Record<string, DeclNode>> = {
   level: container({ current: terminal("number"), upgraded: terminal("number") }),
   bonus: terminal("number"),
   omniscience: terminal("number"),
-  /** 地点：系统只声明 name；level 等语义由作者在模板里作可选扩展声明。 */
-  location: container({ name: terminal("string") }),
+  /** 地点：系统声明 name 与可选坐标数组 coords；level 等语义由作者在模板里作可选扩展声明。 */
+  location: container({
+    name: terminal("string"),
+    coords: {
+      kind: "array",
+      element: SYSTEM_CHAR_TYPES["location_coord"]!,
+      typeName: "location_coord",
+    } satisfies ArrayDecl,
+  }),
   initiative: container({
     value: terminal("number", { nullable: true }),
     group: terminal("number", { nullable: true }),
@@ -314,6 +330,7 @@ export const CHARACTER_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
   omniscience: { presence: "required", write: "free" },
   location: { presence: "required", write: "free" },
   "location.name": { presence: "required", write: "free" },
+  "location.coords": { presence: "optional", write: "program" },
   initiative: { presence: "required", write: "free" },
   "initiative.value": { presence: "required", write: "free" },
   "initiative.group": { presence: "required", write: "free" },
@@ -538,6 +555,22 @@ export function validateFrameworkValue(rel: string, value: unknown): void {
     case "location.name":
       if (typeof value !== "string" || value.length === 0) fail(key, "必须是非空字符串");
       return;
+    case "location.coords": {
+      if (!Array.isArray(value)) fail(key, "必须是多级坐标数组");
+      value.forEach((entry, index) => {
+        const at = `${key}[${index}]`;
+        if (!isPlainObject(entry)) fail(at, "必须是含 map_id/x/y/regions 的对象");
+        const mapId = entry["map_id"];
+        if (typeof mapId !== "string" || mapId.trim() === "") fail(`${at}.map_id`, "必须是非空字符串");
+        assertFiniteNumber(`${at}.x`, entry["x"]);
+        assertFiniteNumber(`${at}.y`, entry["y"]);
+        const regions = entry["regions"];
+        if (!Array.isArray(regions) || regions.some((name) => typeof name !== "string")) {
+          fail(`${at}.regions`, "必须是字符串数组");
+        }
+      });
+      return;
+    }
     case "reaction":
     case "bonus":
     case "level.current":
@@ -552,6 +585,7 @@ export function validateFrameworkValue(rel: string, value: unknown): void {
     case "location":
       if (!isPlainObject(value)) fail(key, "必须是含 name 的对象");
       if (value["name"] !== undefined) validateFrameworkValue("location.name", value["name"]);
+      if (value["coords"] !== undefined) validateFrameworkValue("location.coords", value["coords"]);
       return;
     case "initiative":
       if (!isPlainObject(value)) fail(key, "必须是含 value/group 的对象");

@@ -12,6 +12,7 @@
  * 只读真相（Store 只读门面 + 档内 sys 解析结果），不写任何状态、不做 IO。
  */
 import type { PendingInvitationView } from "../scheduler/derive.js";
+import { sameLocation } from "../scheduler/simulator.js";
 import {
   actorAbilitiesViewOf,
   readActionScope,
@@ -324,7 +325,7 @@ function contactViewOf(
     publicCandidates: alive
       ? actorCandidates(
           truth,
-          eligibleGuestCids(truth, state.group, state.location.name, state.timer, [cid]),
+          eligibleGuestCids(truth, state.group, state.location, state.timer, [cid]),
         )
       : [],
   };
@@ -359,7 +360,7 @@ function confirmViewOf(
       state.alive !== false
         ? actorCandidates(
             truth,
-            eligibleGuestCids(truth, state.group, state.location.name, null, [cid], false),
+            eligibleGuestCids(truth, state.group, state.location, null, [cid], false),
           )
         : [],
   };
@@ -376,7 +377,7 @@ function wakeCandidatesOf(truth: TruthStores, cid: string, self: CharacterState)
       const state = all[other]!;
       return (
         state.alive !== false &&
-        state.location.name === self.location.name &&
+        sameLocation(state.location, self.location) &&
         state.channel === null &&
         (state.timer === null || state.timer > clock) &&
         (self.group === 0 || state.group !== self.group)

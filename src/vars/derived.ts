@@ -9,8 +9,9 @@
  * (⋃ 正向池 ∪ sys) \ (⋃ 负向池)；mode = tag 走 attachtags/removetags，mode = ability
  * 走 attachabilities/removeabilities）；ban 项 = 显式负向源（列表末端直接取其值、
  * 容器/数组/映射子树递归收集负向池末端值）；sys 项 = 属主角色
- * 系统字段，直接从求值作用域的投影实例取值：cid → [cid]、location → [当前地点名]、
- * channel → 无频道时 [] 否则 [频道号字符串]、upgradable → level.current >
+ * 系统字段，直接从求值作用域的投影实例取值：cid → [cid]、location → 多级坐标
+ * location.coords[*].regions 区域名链（按序去重）∪ [location.name]、channel → 无频道时 []
+ * 否则 [频道号字符串] ∪ channel_methods、upgradable → level.current >
  * level.upgraded 时并入升级入口 TAG、has_bonus → bonus > 0 时并入余额播报 TAG）；
  * get_buffs = 数值聚合算子（按效果规则
  * 扫描 sources 词条，复用 scan 求值：base + Σflat 后按普通/独立乘区聚合；target 省略
@@ -163,6 +164,37 @@ function requireInstanceValue(instanceRoot: InstanceNode, path: string, what: st
   return value;
 }
 
+/** 末端外壳解包（仅 value/tags/detags/formula 键）；裸标量/数组原样返回。 */
+function unwrapShellValue(value: unknown): unknown {
+  if (!isPlainObject(value) || !Object.hasOwn(value, "value")) return value;
+  return Object.keys(value).every(
+    (key) => key === "value" || key === "tags" || key === "detags" || key === "formula",
+  )
+    ? value["value"]
+    : value;
+}
+
+/** 追加非空名称并按原字符串去重保序。 */
+function pushUniqueName(out: string[], seen: Set<string>, raw: unknown): void {
+  if (typeof raw !== "string" || raw.trim() === "") return;
+  if (seen.has(raw)) return;
+  seen.add(raw);
+  out.push(raw);
+}
+
+/** 收集 location.coords 各项 regions 的区域名（兼容裸数组/外壳数组/元素外壳与裸标量）。 */
+function collectLocationCoordRegions(coordsNode: unknown, out: string[], seen: Set<string>): void {
+  const coords = unwrapShellValue(coordsNode);
+  if (!Array.isArray(coords)) return;
+  for (const rawItem of coords) {
+    const item = unwrapShellValue(rawItem);
+    if (!isPlainObject(item)) continue;
+    const regions = unwrapShellValue(item["regions"]);
+    if (!Array.isArray(regions)) continue;
+    for (const rawRegion of regions) pushUniqueName(out, seen, unwrapShellValue(rawRegion));
+  }
+}
+
 /** union sys 项 → 并入池的 TAG 名列表（channel null / 条件为假 = 空集；次级单位缺省重型字段视为空集）。 */
 function sysTermItems(instanceRoot: InstanceNode, sys: UnionTermDecl & { kind: "sys" }): string[] {
   const isSecondary = instanceTerminalValue(instanceRoot, "unit_tier") === "secondary";
@@ -173,9 +205,13 @@ function sysTermItems(instanceRoot: InstanceNode, sys: UnionTermDecl & { kind: "
       return [value];
     }
     case "location": {
-      const value = requireInstanceValue(instanceRoot, "location.name", sys.sys);
-      if (typeof value !== "string") throw new Error(`union sys 项 "location" 的投影实例值必须是 string`);
-      return [value];
+      const out: string[] = [];
+      const seen = new Set<string>();
+      collectLocationCoordRegions(instanceAtPath(instanceRoot, "location.coords"), out, seen);
+      const name = requireInstanceValue(instanceRoot, "location.name", sys.sys);
+      if (typeof name !== "string") throw new Error(`union sys 项 "location" 的投影实例值必须是 string`);
+      pushUniqueName(out, seen, name);
+      return out;
     }
     case "channel": {
       const value = isSecondary
@@ -183,7 +219,21 @@ function sysTermItems(instanceRoot: InstanceNode, sys: UnionTermDecl & { kind: "
         : requireInstanceValue(instanceRoot, "channel", sys.sys);
       if (value === undefined || value === null) return [];
       if (typeof value !== "number") throw new Error(`union sys 项 "channel" 的投影实例值必须是 number 或 null`);
-      return [String(value)];
+      const out = [String(value)];
+      const methods = unwrapShellValue(
+        instanceTerminalValue(instanceRoot, "channel_methods") ??
+          instanceAtPath(instanceRoot, "channel_methods"),
+      );
+      if (Array.isArray(methods)) {
+        const seen = new Set(out);
+        for (const method of methods) {
+          if (typeof method !== "string" || method.trim() === "") continue;
+          if (seen.has(method)) continue;
+          seen.add(method);
+          out.push(method);
+        }
+      }
+      return out;
     }
     case "upgradable": {
       const current = isSecondary

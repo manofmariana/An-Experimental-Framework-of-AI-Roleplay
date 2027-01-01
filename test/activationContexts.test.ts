@@ -399,7 +399,7 @@ describe("activationContexts：多级位置 TAG 读取期注入", () => {
     return renderPrompt(LOCATION_PROMPT, LOCATION_CATALOG, host).map((message) => message.content);
   }
 
-  it("characterScope 并入多级位置 TAG、categoryInstances.location 同步展开；world var 与 lore 按高层区域名随移动实时放行", () => {
+  it("characterScope 的 has_tag 已含多级坐标区域链、categoryInstances.location 同步展开；world var 与 lore 按高层区域名随移动实时放行", () => {
     const truth = buildLocationTagTruth({
       lores: {
         default: [buildLoreEntry("lore_academy", "校务厅公告正文", [{ name: "王立高等学校", level: 1 }])],
@@ -411,9 +411,7 @@ describe("activationContexts：多级位置 TAG 读取期注入", () => {
     truth.world.writeRaw("omen", { value: 5, tags: [{ name: "市政区", level: 1 }] });
 
     const expectedLibraryTags = [
-      "安都瑞尔城",
-      "通往王立高等学校",
-      "王立高等学校与学府镇",
+      "西北郊区与学府大道",
       "王立高等学校",
       "学府核心区",
       "大图书馆",
@@ -428,6 +426,10 @@ describe("activationContexts：多级位置 TAG 读取期注入", () => {
     assert.ok(libraryInstances !== undefined);
     for (const name of expectedLibraryTags) {
       assert.ok(libraryInstances.has(name), `location 类别实例集应含 ${name}`);
+    }
+    for (const forbidden of ["安都瑞尔城", "通往王立高等学校", "王立高等学校与学府镇"]) {
+      assert.equal(libraryScope.tags.has(forbidden), false, `有效 TAG 不应含地图名/兴趣点名 ${forbidden}`);
+      assert.equal(libraryInstances.has(forbidden), false, `location 类别实例集不应含 ${forbidden}`);
     }
     const libraryMessages = renderMessages(truth, { kind: "character", cid: "C0" });
     assert.ok(libraryMessages.includes("42"), "挂王立高等学校的世界变量在大图书馆可见");
@@ -445,6 +447,7 @@ describe("activationContexts：多级位置 TAG 读取期注入", () => {
       .vars().filter.scope;
     assert.ok(arcaneScope.tags.has("王立高等学校"));
     assert.ok(arcaneScope.tags.has("奥术高地"));
+    assert.ok(arcaneScope.tags.has("奥术学院楼"));
     assert.equal(arcaneScope.tags.has("学府核心区"), false);
     assert.equal(arcaneScope.tags.has("大图书馆"), false);
     assert.equal(arcaneScope.categoryInstances?.location?.has("学府核心区"), false);
@@ -464,7 +467,14 @@ describe("activationContexts：多级位置 TAG 读取期注入", () => {
       .vars().filter.scope;
     assert.ok(municipalScope.tags.has("市政区"));
     assert.ok(municipalScope.tags.has("市政厅"));
-    for (const stale of ["王立高等学校", "学府核心区", "大图书馆", "王立高等学校与学府镇", "通往王立高等学校"]) {
+    for (const stale of [
+      "王立高等学校",
+      "学府核心区",
+      "大图书馆",
+      "王立高等学校与学府镇",
+      "通往王立高等学校",
+      "安都瑞尔城",
+    ]) {
       assert.equal(municipalScope.tags.has(stale), false, `离开后不应残留 ${stale}`);
       assert.equal(municipalScope.categoryInstances?.location?.has(stale), false);
     }
@@ -531,15 +541,22 @@ describe("activationContexts：多级位置 TAG 读取期注入", () => {
 
     // 出发：旅途落在父图入口地点（150,500），属西北郊区与学府大道；校内层级 TAG 立即消失
     let scope = scopeAt();
-    assert.ok(scope.tags.has("安都瑞尔城"));
     assert.ok(scope.tags.has("西北郊区与学府大道"));
     assert.ok(scope.tags.has("前往市政厅"));
-    for (const stale of ["王立高等学校", "学府核心区", "王立高等学校与学府镇", "通往王立高等学校", "大图书馆"]) {
+    for (const stale of [
+      "王立高等学校",
+      "学府核心区",
+      "王立高等学校与学府镇",
+      "通往王立高等学校",
+      "大图书馆",
+      "安都瑞尔城",
+    ]) {
       assert.equal(scope.tags.has(stale), false, `离校出发后不应残留 ${stale}`);
     }
 
     // 途中 t=42/52：采样坐标进入市政区，旧区域 TAG 消失
     truth.world.setClock(42);
+    advanceTravelsToClock(truth, parsed, 42, dice);
     scope = scopeAt();
     assert.ok(scope.tags.has("市政区"));
     assert.ok(scope.tags.has("安都瑞尔内城"));

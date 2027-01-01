@@ -20,8 +20,6 @@ import { parseSys } from "../truth/sysStore.js";
 import type { VarChange } from "../truth/varChanges.js";
 import { applyVarDeltas, varWriteDepsOf, writeVars, type VarWriteDeps } from "../truth/varWrite.js";
 import { resolveNodeOverlay } from "../vars/refs.js";
-import type { MapsRegistry } from "../vars/maps.js";
-import { resolveCharacterLocationTagNames, type MapEvalRoots } from "../vars/mapTravel.js";
 import {
   evalStatusFormula,
   evalStatusSaveCheck,
@@ -112,27 +110,6 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 
 function writeDepsOf(truth: TruthStores): VarWriteDeps {
   return varWriteDepsOf(parseSys(truth.sys.saveData()), new Set(truth.characters.cids()));
-}
-
-/** 角色当前位置的多级 TAG 名（未启用地图或 sys 无法解析时返回空数组）。 */
-function locationTagNamesOf(truth: TruthStores, cid: string): readonly string[] {
-  let registry: MapsRegistry;
-  try {
-    registry = parseSys(truth.sys.saveData()).mapsRegistry;
-  } catch {
-    return [];
-  }
-  if (registry.maps.length === 0) return [];
-  const roots: MapEvalRoots = {
-    world: truth.world.world as Record<string, unknown>,
-    characters: truth.characters.trees() as Record<string, unknown>,
-  };
-  return resolveCharacterLocationTagNames(
-    truth.characters.tree(cid),
-    registry,
-    roots,
-    truth.world.clock,
-  );
 }
 
 function buildScope(
@@ -499,7 +476,6 @@ export function applyStatusEffect(
 
   // 1. 免疫 TAG 校验
   const targetTags = new Set(truth.characters.tagNames(targetCid));
-  for (const name of locationTagNamesOf(truth, targetCid)) targetTags.add(name);
   if (resolved.immune_tags.some((tag) => targetTags.has(tag))) {
     return { applied: false, reason: "immune", changes: [] };
   }

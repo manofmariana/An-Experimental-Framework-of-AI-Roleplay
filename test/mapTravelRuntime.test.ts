@@ -12,11 +12,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { buildHistory } from "../src/application/historyProjection.js";
+import { ProjectionBuilder } from "../src/application/activationContexts.js";
 import {
   advanceTravelsToClock,
   applyGmTravels,
   detectNextTravelEncounter,
   interruptCharacterTravel,
+  syncCharacterMapPosition,
   validateGmTravels,
 } from "../src/application/mapTravelEffects.js";
 import { projectMapView, renderMapContextEntries } from "../src/application/mapProjection.js";
@@ -25,15 +27,18 @@ import type { DicePort } from "../src/ports.js";
 import { MAX_OMNISCIENCE_WEIGHT } from "../src/tags/evaluate.js";
 import { SYSTEM_OMNISCIENT_TAG } from "../src/tags/registry.js";
 import { ArchiveStore } from "../src/truth/archive.js";
-import { actionReaderScope } from "../src/truth/actionCatalog.js";
+import { actionReaderScope, readActionScope } from "../src/truth/actionCatalog.js";
 import { CharactersStore } from "../src/truth/charactersStore.js";
 import { EventsStore } from "../src/truth/events.js";
 import { LoreStore } from "../src/truth/loreStore.js";
 import type { TruthStores } from "../src/truth/stores.js";
 import { parseSys, SysStore } from "../src/truth/sysStore.js";
-import { bindCascade, cascadeAllRoots, varWriteDepsOf } from "../src/truth/varWrite.js";
+import { bindCascade, cascadeAllRoots, varWriteDepsOf, writeVars } from "../src/truth/varWrite.js";
 import { WorldStore } from "../src/truth/worldStore.js";
-import type { CharacterTravelState } from "../src/vars/mapTravel.js";
+import { resolveCharacterMapPosition } from "../src/vars/maps.js";
+import { buildCharacterLocationCoords, type CharacterTravelState } from "../src/vars/mapTravel.js";
+import { gateState } from "../src/vars/progression.js";
+import { compileTriggerExpr } from "../src/vars/triggerExpr.js";
 import {
   TEST_VARS_TEMPLATE_RAW,
   buildAdjudication,
@@ -41,9 +46,12 @@ import {
   buildLocationTagTruth,
   buildManifest,
   buildPromptsStore,
+  buildCharacterState,
   buildSysFile,
   buildSysStructsRaw,
+  buildTruthStores,
   buildWorldTree,
+  buildWorldActionsTree,
   LOCATION_TAG_MAPS_RAW,
   writeMapLocation,
 } from "./builders/index.js";
@@ -288,6 +296,7 @@ function makeTruth(
     parsed.template.characterVars,
     parsed.template.character,
   );
+  const deps = varWriteDepsOf(parsed, new Set(Object.keys(characters.all())));
   for (const spec of chars) {
     if (spec.group !== undefined && spec.group !== 0) {
       characters.setVars(spec.cid, { group: spec.group });
@@ -296,9 +305,23 @@ function makeTruth(
       characters.writeRaw(spec.cid, "location.map_id", { value: spec.mapId ?? "", tags: [] });
       characters.writeRaw(spec.cid, "location.x", { value: spec.x ?? 0, tags: [] });
       characters.writeRaw(spec.cid, "location.y", { value: spec.y ?? 0, tags: [] });
+      const map = parsed.mapsRegistry.maps.find((candidate) => candidate.id === spec.mapId);
+      if (map !== undefined) {
+        writeVars(
+          { world, characters },
+          [
+            {
+              path: `characters.${spec.cid}.${parsed.mapsRegistry.bindings.coordsPath}`,
+              op: "=",
+              value: buildCharacterLocationCoords(parsed.mapsRegistry, map, spec.x ?? 0, spec.y ?? 0),
+            },
+          ],
+          "program",
+          deps,
+        );
+      }
     }
   }
-  const deps = varWriteDepsOf(parsed, new Set(Object.keys(characters.all())));
   bindCascade({ world, characters }, deps);
   cascadeAllRoots({ world, characters }, deps);
   return {
@@ -1103,7 +1126,7 @@ describe("mapProjection：多级位置 TAG 经 actionReaderScope 参与区域可
     const truth = buildLocationTagTruth({ mapsRegistry: taggedMaps });
     const viewAt = () => {
       const parsed = parseSys(truth.sys.saveData());
-      const scope = actionReaderScope(truth, "C0", parsed.mapsRegistry);
+      const scope = actionReaderScope(truth, "C0");
       return projectMapView(truth, parsed, scope, "location-tag-world");
     };
 
@@ -1127,5 +1150,296 @@ describe("mapProjection：多级位置 TAG 经 actionReaderScope 参与区域可
     parent = view.maps.find((map) => map.id === "anduria_city")!;
     assert.equal(academy.regions.some((region) => region.id === "reg_campus"), false, "离校后校园区域被过滤");
     assert.ok(parent.regions.some((region) => region.id === "reg_municipal"), "市政区区域可见");
+  });
+});
+
+describe("location.coords + has_tag 从动公式：Starfall 跨图场景与位置写入契约", () => {
+  it("大图书馆 / 校外酒馆 / 父图入口 / 临时地点：coords 区域链与 has_tag 对齐，绝不含地图名与父图兴趣点名", () => {
+    const truth = buildLocationTagTruth();
+    const parsed = parseSys(truth.sys.saveData());
+    assert.deepEqual(truth.characters.get("C0").location.coords, [
+      { map_id: "anduria_city", x: 150, y: 500, regions: ["西北郊区与学府大道"] },
+      { map_id: "royal_academy", x: 100, y: 100, regions: ["王立高等学校", "学府核心区"] },
+    ]);
+    assert.deepEqual(truth.characters.tagNames("C0"), [
+      "C0",
+      "西北郊区与学府大道",
+      "王立高等学校",
+      "学府核心区",
+      "大图书馆",
+    ]);
+    // 不泄露父图连接兴趣点名与地图名；无重复项
+    const libraryTags = truth.characters.tagNames("C0");
+    assert.equal(new Set(libraryTags).size, libraryTags.length, "池内不得有重复名");
+    for (const forbidden of ["安都瑞尔城", "通往王立高等学校", "王立高等学校与学府镇"]) {
+      assert.equal(libraryTags.includes(forbidden), false, `has_tag 不应含 ${forbidden}`);
+    }
+
+    // 校外街区酒馆：两层坐标；父层只剩父图区域链，末层为校外街区
+    syncCharacterMapPosition(truth, parsed, "C0", "royal_academy", 800, 300, { locationName: "某酒馆" });
+    assert.deepEqual(truth.characters.get("C0").location.coords, [
+      { map_id: "anduria_city", x: 150, y: 500, regions: ["西北郊区与学府大道"] },
+      { map_id: "royal_academy", x: 800, y: 300, regions: ["东北外街与东桥通道"] },
+    ]);
+    assert.deepEqual(truth.characters.tagNames("C0"), [
+      "C0",
+      "西北郊区与学府大道",
+      "东北外街与东桥通道",
+      "某酒馆",
+    ]);
+
+    // 站在父图连接兴趣点门口未进入子图：一层坐标 + 兴趣点作为末级地点名
+    syncCharacterMapPosition(truth, parsed, "C0", "anduria_city", 150, 500, { locationName: "通往王立高等学校" });
+    assert.deepEqual(truth.characters.get("C0").location.coords, [
+      { map_id: "anduria_city", x: 150, y: 500, regions: ["西北郊区与学府大道"] },
+    ]);
+    assert.deepEqual(truth.characters.tagNames("C0"), ["C0", "西北郊区与学府大道", "通往王立高等学校"]);
+
+    // 未预设兴趣点（临时地点）：坐标照常存区域链，location.name 独立由 GM 赋值
+    syncCharacterMapPosition(truth, parsed, "C0", "royal_academy", 700, 450, { locationName: "废弃水车旁" });
+    assert.deepEqual(truth.characters.get("C0").location.coords, [
+      { map_id: "anduria_city", x: 150, y: 500, regions: ["西北郊区与学府大道"] },
+      { map_id: "royal_academy", x: 700, y: 450, regions: ["东北外街与东桥通道"] },
+    ]);
+    assert.deepEqual(truth.characters.tagNames("C0"), [
+      "C0",
+      "西北郊区与学府大道",
+      "东北外街与东桥通道",
+      "废弃水车旁",
+    ]);
+    const pos = resolveCharacterMapPosition(truth.characters.tree("C0"), parsed.mapsRegistry);
+    assert.equal(pos.map?.id, "royal_academy");
+    assert.equal(pos.x, 700);
+    assert.equal(pos.y, 450);
+    assert.equal(pos.matchedLocation, null);
+    assert.equal(pos.locationName, "废弃水车旁");
+  });
+
+  it("GM 改 location.name / 整体写 location 保留 coords 并级联重算 has_tag；program 直写 coords 同样级联", () => {
+    const truth = buildLocationTagTruth();
+    const parsed = parseSys(truth.sys.saveData());
+    const deps = varWriteDepsOf(parsed, new Set(truth.characters.cids()));
+    const initialCoords = structuredClone(truth.characters.get("C0").location.coords);
+    assert.ok(initialCoords !== undefined);
+
+    // 单字段更新 location.name：coords 原样保留，has_tag 以新地点名替换旧名
+    const nameChanges = writeVars(
+      { world: truth.world, characters: truth.characters },
+      [{ path: "characters.C0.location.name", op: "=", value: "废弃水车旁" }],
+      "generic",
+      deps,
+    );
+    assert.ok(nameChanges.some((change) => change.path === "characters.C0.has_tag"));
+    assert.deepEqual(truth.characters.get("C0").location.coords, initialCoords);
+    assert.deepEqual(truth.characters.tagNames("C0"), [
+      "C0",
+      "西北郊区与学府大道",
+      "王立高等学校",
+      "学府核心区",
+      "废弃水车旁",
+    ]);
+
+    // GM 整体写 location（未给 coords）：坐标数组不被静默清空，池随新地点名重算
+    writeVars(
+      { world: truth.world, characters: truth.characters },
+      [{ path: "characters.C0.location", op: "=", value: { name: "临时营地" } }],
+      "generic",
+      deps,
+    );
+    assert.deepEqual(truth.characters.get("C0").location.coords, initialCoords);
+    assert.deepEqual(truth.characters.tagNames("C0"), [
+      "C0",
+      "西北郊区与学府大道",
+      "王立高等学校",
+      "学府核心区",
+      "临时营地",
+    ]);
+
+    // program 直写 coords：区域链随坐标变化，location.name 保持不变，has_tag 级联更新
+    const municipalCoords = [
+      { map_id: "anduria_city", x: 600, y: 250, regions: ["安都瑞尔", "安都瑞尔内城", "市政区"] },
+    ];
+    writeVars(
+      { world: truth.world, characters: truth.characters },
+      [{ path: "characters.C0.location.coords", op: "=", value: municipalCoords }],
+      "program",
+      deps,
+    );
+    assert.deepEqual(truth.characters.get("C0").location.coords, municipalCoords);
+    assert.equal(truth.characters.get("C0").location.name, "临时营地");
+    assert.deepEqual(truth.characters.tagNames("C0"), [
+      "C0",
+      "安都瑞尔",
+      "安都瑞尔内城",
+      "市政区",
+      "临时营地",
+    ]);
+
+    // GM 整体写 location 且显式提供 coords：替换坐标数组并级联重算
+    const tavernCoords = [
+      { map_id: "royal_academy", x: 800, y: 300, regions: ["东北外街与东桥通道"] },
+    ];
+    writeVars(
+      { world: truth.world, characters: truth.characters },
+      [{ path: "characters.C0.location", op: "=", value: { name: "某酒馆", coords: tavernCoords } }],
+      "generic",
+      deps,
+    );
+    assert.deepEqual(truth.characters.get("C0").location.coords, tavernCoords);
+    assert.equal(truth.characters.get("C0").location.name, "某酒馆");
+    assert.deepEqual(truth.characters.tagNames("C0"), ["C0", "东北外街与东桥通道", "某酒馆"]);
+  });
+
+  it("channel_methods 从动入 has_tag：triggerExpr / actionCatalog / activationContexts / progression.gate.tags 直接命中", () => {
+    const world = {
+      ...buildWorldTree(0),
+      ...buildWorldActionsTree(["a_channel"], { a_channel: [{ name: "A", level: 1 }] }),
+    };
+    const truth = buildLocationTagTruth({ world });
+    // 加点门槛直接命中坐标区域链中的高层区域名
+    assert.equal(
+      gateState({ tags: ["西北郊区与学府大道", "学府核心区"] }, truth.characters.tree("C0"), { current: 1 }).open,
+      true,
+    );
+    assert.equal(gateState({ tags: ["市政区"] }, truth.characters.tree("C0"), { current: 1 }).open, false);
+
+    truth.characters.setVars("C0", { channel: 1, channel_methods: ["A", "V"] });
+    const tags = truth.characters.tagNames("C0");
+    for (const name of ["1", "A", "V"]) assert.ok(tags.includes(name), `持频道后 has_tag 应含 ${name}`);
+    const scopeTags = actionReaderScope(truth, "C0").tags;
+    for (const name of ["1", "A", "V"]) assert.ok(scopeTags.has(name));
+    assert.deepEqual([...(actionReaderScope(truth, "C0").categoryInstances?.channel ?? [])], ["1"]);
+    assert.ok(actionReaderScope(truth, "C0").categoryInstances?.location?.has("学府核心区"));
+    assert.equal(actionReaderScope(truth, "C0").categoryInstances?.location?.has("A"), false);
+    assert.deepEqual(
+      readActionScope(truth, "C0").list.map((entry) => entry.id),
+      ["a_channel"],
+      "挂 A 的公共动作对持频道者可见",
+    );
+    const projectionScope = new ProjectionBuilder()
+      .for({ kind: "character", cid: "C0" }, { truth, proseWindowTurns: 5 })
+      .vars().filter.scope;
+    for (const name of ["1", "A", "V"]) assert.ok(projectionScope.tags.has(name));
+    assert.deepEqual([...(projectionScope.categoryInstances?.channel ?? [])], ["1"]);
+    assert.equal(projectionScope.categoryInstances?.location?.has("A"), false);
+    const roots = () => ({
+      world: truth.world.world,
+      characters: truth.characters.trees(),
+      sys: truth.sys.saveData(),
+      bindings: { c: truth.characters.tree("C0") },
+    });
+    assert.equal(compileTriggerExpr('has_tag(c, "A")').evaluateBoolean(roots()), true);
+    assert.equal(compileTriggerExpr('has_tag(c, "V")').evaluateBoolean(roots()), true);
+    assert.equal(gateState({ tags: ["A"] }, truth.characters.tree("C0"), { current: 1 }).open, true);
+
+    // 退频道 + 清空方法：has_tag 自动移出编号与 A/V，动作与门槛同步失效
+    truth.characters.setVars("C0", { channel: null, channel_methods: [] });
+    const after = truth.characters.tagNames("C0");
+    for (const name of ["1", "A", "V"]) {
+      assert.equal(after.includes(name), false, `退频道后 has_tag 不应残留 ${name}`);
+    }
+    assert.deepEqual(readActionScope(truth, "C0").list, []);
+    assert.equal(compileTriggerExpr('has_tag(c, "A")').evaluateBoolean(roots()), false);
+    assert.equal(gateState({ tags: ["A"] }, truth.characters.tree("C0"), { current: 1 }).open, false);
+    const afterScope = new ProjectionBuilder()
+      .for({ kind: "character", cid: "C0" }, { truth, proseWindowTurns: 5 })
+      .vars().filter.scope;
+    assert.equal(afterScope.tags.has("A"), false);
+    assert.ok(afterScope.tags.has("西北郊区与学府大道"), "退频道不影响位置区域 TAG");
+  });
+
+  it("旅途推进实时同步 location.coords 与 has_tag：同刻采样无变化不产生 VarChange，跨区域旧 TAG 消失，到达后落目标地点名", () => {
+    const truth = buildLocationTagTruth();
+    const parsed = parseSys(truth.sys.saveData());
+    const dice: DicePort = () => 10;
+    applyGmTravels(truth, parsed, [{ cids: ["C0"], target_location_id: "loc_exit" }], dice);
+    assert.deepEqual(truth.characters.get("C0").location.coords, [
+      { map_id: "anduria_city", x: 150, y: 500, regions: ["西北郊区与学府大道"] },
+      { map_id: "royal_academy", x: 100, y: 100, regions: ["王立高等学校", "学府核心区"] },
+    ]);
+    assert.ok(truth.characters.tagNames("C0").includes("前往通往安都瑞尔内城"));
+
+    // 同刻重复推进：采样坐标/区域与树内一致 → 不产生任何 VarChange
+    assert.deepEqual(advanceTravelsToClock(truth, parsed, 0, dice).changes, []);
+
+    // t=30：进入奥术高地，学府核心区旧 TAG 消失
+    advanceTravelsToClock(truth, parsed, 30, dice);
+    assert.deepEqual(truth.characters.get("C0").location.coords?.[1]?.regions, ["王立高等学校", "奥术高地"]);
+    let tags = truth.characters.tagNames("C0");
+    assert.ok(tags.includes("奥术高地"));
+    assert.ok(tags.includes("王立高等学校"));
+    assert.ok(tags.includes("西北郊区与学府大道"));
+    assert.equal(tags.includes("学府核心区"), false);
+
+    // t=60：离开校园进入东北外街与东桥通道，校园层级 TAG 全部消失
+    advanceTravelsToClock(truth, parsed, 60, dice);
+    assert.deepEqual(truth.characters.get("C0").location.coords?.[1]?.regions, ["东北外街与东桥通道"]);
+    tags = truth.characters.tagNames("C0");
+    assert.ok(tags.includes("东北外街与东桥通道"));
+    assert.ok(tags.includes("西北郊区与学府大道"));
+    assert.equal(tags.includes("王立高等学校"), false);
+    assert.equal(tags.includes("奥术高地"), false);
+
+    // 到达：清空 travel，coords 落目的地 (800,300)，地点名恢复为目标地点
+    const arriveAt = truth.characters.get("C0").travel!.arriveAt;
+    const arrived = advanceTravelsToClock(truth, parsed, arriveAt, dice);
+    assert.deepEqual(arrived.arrivedCids, ["C0"]);
+    assert.equal(truth.characters.get("C0").travel, null);
+    assert.deepEqual(truth.characters.get("C0").location.coords?.[1], {
+      map_id: "royal_academy",
+      x: 800,
+      y: 300,
+      regions: ["东北外街与东桥通道"],
+    });
+    tags = truth.characters.tagNames("C0");
+    assert.ok(tags.includes("东北外街与东桥通道"));
+    assert.ok(tags.includes("通往安都瑞尔内城"));
+    assert.equal(tags.includes("前往通往安都瑞尔内城"), false);
+    assert.equal(tags.includes("王立高等学校"), false);
+  });
+
+  it("projectMapView 静态位置优先读取 location.coords 末项（临时地点也落在正确地图与坐标）", () => {
+    const truth = buildLocationTagTruth();
+    const parsed = parseSys(truth.sys.saveData());
+    writeMapLocation(truth, "C0", { mapId: "royal_academy", x: 700, y: 450, name: "废弃水车旁" });
+    const scope = actionReaderScope(truth, "C0");
+    const view = projectMapView(truth, parsed, scope, "location-coords-world", { selfCid: "C0" });
+    const academy = view.maps.find((map) => map.id === "royal_academy")!;
+    const c0 = academy.characters.find((character) => character.cid === "C0");
+    assert.ok(c0 !== undefined);
+    assert.equal(c0.x, 700);
+    assert.equal(c0.y, 450);
+    assert.equal(c0.locationName, "废弃水车旁");
+    assert.equal(c0.source, "coordinates");
+    assert.deepEqual(c0.regionChain.map((region) => region.name), ["东北外街与东桥通道"]);
+  });
+
+  it("世界包未声明旧扁平字段/显式 coords：program 仍写入系统可选 location.coords，has_tag 同步区域链", () => {
+    const truth = buildTruthStores({
+      characters: {
+        C0: buildCharacterState({
+          cid: "C0",
+          isPlayer: true,
+          location: { name: "大图书馆", level: 1 },
+        }),
+      },
+      sysStructs: {
+        varsTemplate: TEST_VARS_TEMPLATE_RAW,
+        mapsRegistry: LOCATION_TAG_MAPS_RAW,
+      },
+    });
+    const parsed = parseSys(truth.sys.saveData());
+    syncCharacterMapPosition(truth, parsed, "C0", "royal_academy", 100, 100);
+    assert.deepEqual(truth.characters.get("C0").location.coords, [
+      { map_id: "anduria_city", x: 150, y: 500, regions: ["西北郊区与学府大道"] },
+      { map_id: "royal_academy", x: 100, y: 100, regions: ["王立高等学校", "学府核心区"] },
+    ]);
+    assert.deepEqual(truth.characters.tagNames("C0"), [
+      "C0",
+      "西北郊区与学府大道",
+      "王立高等学校",
+      "学府核心区",
+      "大图书馆",
+    ]);
   });
 });

@@ -14,7 +14,8 @@ import type { SaveSet } from "../../src/truth/generationRepository.js";
 import { LoreStore } from "../../src/truth/loreStore.js";
 import { PromptsStore, type PromptsFile } from "../../src/truth/promptsStore.js";
 import { SAVE_SCHEMA_VERSION } from "../../src/truth/saveSchema.js";
-import { EMPTY_MAPS_REGISTRY } from "../../src/vars/maps.js";
+import { EMPTY_MAPS_REGISTRY, parseMapsRegistry } from "../../src/vars/maps.js";
+import { buildCharacterLocationCoords } from "../../src/vars/mapTravel.js";
 import type { TruthStores } from "../../src/truth/stores.js";
 import { SysStore, parseSys, type SysFile } from "../../src/truth/sysStore.js";
 import { WorldStore } from "../../src/truth/worldStore.js";
@@ -288,6 +289,7 @@ export function buildTagsPool(
     cid: string;
     locationName: string;
     channel: number | null;
+    channelMethods?: string[];
     upgradable?: boolean;
     hasBonus?: boolean;
   },
@@ -299,6 +301,7 @@ export function buildTagsPool(
     cid: shell(sys.cid),
     location: { name: shell(sys.locationName) },
     channel: shell(sys.channel),
+    channel_methods: shell(sys.channelMethods ?? []),
     level: { current: shell(sys.upgradable === true ? 2 : 1), upgraded: shell(1) },
     bonus: shell(sys.hasBonus === true ? 1 : 0),
   } as unknown as InstanceNode;
@@ -876,6 +879,13 @@ export function buildLocationCharacterState(overrides: {
   if (overrides.mapId !== undefined) location["map_id"] = overrides.mapId;
   if (overrides.x !== undefined) location["x"] = overrides.x;
   if (overrides.y !== undefined) location["y"] = overrides.y;
+  if (overrides.mapId !== undefined && overrides.x !== undefined && overrides.y !== undefined) {
+    const registry = parseMapsRegistry(LOCATION_TAG_MAPS_RAW);
+    const map = registry.maps.find((candidate) => candidate.id === overrides.mapId);
+    if (map !== undefined) {
+      location["coords"] = buildCharacterLocationCoords(registry, map, overrides.x, overrides.y);
+    }
+  }
   return buildCharacterState({
     cid: overrides.cid,
     name: overrides.name ?? overrides.cid,
@@ -922,7 +932,7 @@ export function buildLocationTagTruth(options?: {
   });
 }
 
-/** 直接写角色地图位置（location.name / map_id / x / y），走标准写入口并触发级联。 */
+/** 直接写角色地图位置（location.name / coords / map_id / x / y），走标准写入口并触发级联。 */
 export function writeMapLocation(
   truth: TruthStores,
   cid: string,
@@ -930,10 +940,16 @@ export function writeMapLocation(
 ): void {
   const parsed = parseSys(truth.sys.saveData());
   const deps = varWriteDepsOf(parsed, new Set(truth.characters.cids()));
+  const registry = parsed.mapsRegistry;
+  const map = registry.maps.find((candidate) => candidate.id === location.mapId);
+  const coords = map !== undefined ? buildCharacterLocationCoords(registry, map, location.x, location.y) : null;
   writeVars(
     { world: truth.world, characters: truth.characters },
     [
       { path: `characters.${cid}.location.name`, op: "=", value: location.name },
+      ...(coords !== null
+        ? [{ path: `characters.${cid}.${registry.bindings.coordsPath}`, op: "=" as const, value: coords }]
+        : []),
       { path: `characters.${cid}.location.map_id`, op: "=", value: location.mapId },
       { path: `characters.${cid}.location.x`, op: "=", value: location.x },
       { path: `characters.${cid}.location.y`, op: "=", value: location.y },

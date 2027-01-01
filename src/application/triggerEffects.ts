@@ -34,8 +34,6 @@ import {
   type TriggerEvalScope,
   type TriggerRoots,
 } from "../vars/triggerExpr.js";
-import type { MapsRegistry } from "../vars/maps.js";
-import { resolveCharacterLocationTagNames, type MapEvalRoots } from "../vars/mapTravel.js";
 import {
   evaluateBindingTuples,
   triggerActiveKeyOf,
@@ -115,46 +113,13 @@ function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
-/**
- * 构造求值根。启用地图时附带 extraTagNames：以角色树对象引用定位 cid，
- * 命中时懒计算并缓存该角色的多级位置 TAG 名；未启用地图不挂回调（零开销）。
- */
-function currentRoots(truth: TruthStores, mapsRegistry: MapsRegistry): TriggerRoots {
-  const world = truth.world.world;
-  const characters = truth.characters.trees();
-  const sys = truth.sys.saveData();
-  if (mapsRegistry.maps.length === 0) {
-    return { world, characters, sys };
-  }
-  const evalRoots: MapEvalRoots = {
-    world: world as Record<string, unknown>,
-    characters: characters as unknown as Record<string, unknown>,
+/** 构造求值根（has_tag 池已由从动公式落盘，求值直接读角色树）。 */
+function currentRoots(truth: TruthStores): TriggerRoots {
+  return {
+    world: truth.world.world,
+    characters: truth.characters.trees(),
+    sys: truth.sys.saveData(),
   };
-  const cidByTree = new Map<object, string>();
-  for (const [cid, tree] of Object.entries(characters)) {
-    cidByTree.set(tree as object, cid);
-  }
-  const clock = truth.world.clock;
-  const tagCache = new Map<string, readonly string[]>();
-  const namesForCid = (cid: string): readonly string[] => {
-    const cached = tagCache.get(cid);
-    if (cached !== undefined) return cached;
-    const names = resolveCharacterLocationTagNames(characters[cid], mapsRegistry, evalRoots, clock);
-    tagCache.set(cid, names);
-    return names;
-  };
-  const extraTagNames = (value: unknown): readonly string[] => {
-    if (typeof value !== "object" || value === null) return [];
-    let cid = cidByTree.get(value);
-    if (cid === undefined && Object.hasOwn(value, "has_tag") && Object.hasOwn(value, "location")) {
-      // 前序效果可能已整体替换角色树对象：按角色树特征字段识别并回查当前树
-      const cidNode = (value as Record<string, unknown>)["cid"];
-      const rawCid = isPlainObject(cidNode) ? cidNode["value"] : cidNode;
-      if (typeof rawCid === "string" && Object.hasOwn(characters, rawCid)) cid = rawCid;
-    }
-    return cid === undefined ? [] : namesForCid(cid);
-  };
-  return { world, characters, sys, extraTagNames };
 }
 
 function scalarOfNode(node: unknown): unknown {
@@ -691,7 +656,7 @@ export function evaluateTriggers(
         }
         continue;
       }
-      const roots = currentRoots(truth, parsed.mapsRegistry);
+      const roots = currentRoots(truth);
       const tuples = evaluateBindingTuples(trigger, roots);
       const matched = new Map<string, { tuple: BindingTuple; branch: CompiledTriggerBranch }>();
       const basePrimaryByTuple = new Map<string, unknown>();
@@ -725,7 +690,7 @@ export function evaluateTriggers(
       // 上升沿：当前匹配但激活表没有 → 执行效果并记录激活项
       for (const [activeKey, { tuple, branch }] of matched) {
         if (Object.hasOwn(truth.sys.triggerActive, activeKey)) continue;
-        const freshRoots = currentRoots(truth, parsed.mapsRegistry);
+        const freshRoots = currentRoots(truth);
         const scope: TriggerEvalScope = {
           ...freshRoots,
           bindings: tuple.bindings,

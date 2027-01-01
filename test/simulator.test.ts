@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   groupLocation,
+  groupLocationOf,
   initiativeBatches,
+  leafCoordOf,
   nextDue,
   orderGroups,
   reconcileGroups,
   rerollInitiative,
   rollInitiative,
+  sameLocation,
   type SimChar,
 } from "../src/scheduler/simulator.js";
 
@@ -372,5 +375,111 @@ describe("initiativeBatches（行动顺序派生还原：initiative 变量现排
       { initiative: 5, cids: ["C0", "C1002"] },
       { initiative: null, cids: ["C1003"] },
     ]);
+  });
+});
+
+describe("sameLocation / leafCoordOf：有末级坐标先比坐标再比末级地点名，无坐标退化为 name", () => {
+  const loc = (name: string, coords?: { map_id: string; x: number; y: number }[]) =>
+    coords === undefined ? { name } : { name, coords };
+
+  it("leafCoordOf：无 coords/空数组/非法末项 → null；返回末项 map_id/x/y", () => {
+    assert.equal(leafCoordOf({ name: "酒馆" }), null);
+    assert.equal(leafCoordOf({ name: "酒馆", coords: [] }), null);
+    assert.equal(leafCoordOf({ name: "酒馆", coords: [{ map_id: "", x: 1, y: 2 }] }), null);
+    assert.equal(leafCoordOf({ name: "酒馆", coords: [{ map_id: "m", x: Number.NaN, y: 2 }] }), null);
+    assert.equal(leafCoordOf({ name: "酒馆", coords: [{ map_id: "m", x: 1, y: Number.POSITIVE_INFINITY }] }), null);
+    assert.deepEqual(
+      leafCoordOf({
+        name: "图书馆",
+        coords: [
+          { map_id: "city", x: 150, y: 500 },
+          { map_id: "academy", x: 100, y: 100 },
+        ],
+      }),
+      { map_id: "academy", x: 100, y: 100 },
+    );
+  });
+
+  it("双方有坐标：map_id 与量化 (x, y) 均相等才继续比 name；任一不等即 false", () => {
+    assert.equal(sameLocation(loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]), loc("酒馆", [{ map_id: "a", x: 10, y: 20 }])), true);
+    assert.equal(sameLocation(loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]), loc("酒馆", [{ map_id: "b", x: 10, y: 20 }])), false);
+    assert.equal(sameLocation(loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]), loc("酒馆", [{ map_id: "a", x: 10.01, y: 20 }])), false);
+    assert.equal(sameLocation(loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]), loc("酒馆", [{ map_id: "a", x: 10, y: 20.01 }])), false);
+    assert.equal(sameLocation(loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]), loc("酒馆二楼", [{ map_id: "a", x: 10, y: 20 }])), false);
+    // 1e-6 量化容差内视为同点
+    assert.equal(sameLocation(loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]), loc("酒馆", [{ map_id: "a", x: 10.0000001, y: 20 }])), true);
+  });
+
+  it("仅一方有坐标 → false；双方均无坐标 → 只比 name", () => {
+    assert.equal(sameLocation(loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]), loc("酒馆")), false);
+    assert.equal(sameLocation(loc("酒馆"), loc("酒馆", [{ map_id: "a", x: 10, y: 20 }])), false);
+    assert.equal(sameLocation(loc("酒馆"), loc("酒馆")), true);
+    assert.equal(sameLocation(loc("酒馆"), loc("酒馆二楼")), false);
+  });
+});
+
+describe("reconcileGroups：同地点键 = 末级坐标 + 末级地点名（无坐标仅地点名）", () => {
+  const loc = (name: string, coords?: { map_id: string; x: number; y: number }[]) =>
+    coords === undefined ? { name } : { name, coords };
+
+  it("同名不同坐标不并组；同坐标同名并组；同坐标不同名不并组；旧世界包无坐标按 name 并组", () => {
+    const separated = reconcileGroups(
+      {
+        C0: { location: loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]), timer: 30 },
+        C1: { location: loc("酒馆", [{ map_id: "b", x: 10, y: 20 }]), timer: 30 },
+      },
+      {},
+    );
+    assert.deepEqual(separated.group, { C0: 0, C1: 0 }, "不同地图的同名酒馆不并组");
+
+    const farApart = reconcileGroups(
+      {
+        C0: { location: loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]), timer: 30 },
+        C1: { location: loc("酒馆", [{ map_id: "a", x: 80, y: 20 }]), timer: 30 },
+      },
+      {},
+    );
+    assert.deepEqual(farApart.group, { C0: 0, C1: 0 }, "不同坐标的同名酒馆不并组");
+
+    const same = reconcileGroups(
+      {
+        C0: { location: loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]), timer: 30 },
+        C1: { location: loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]), timer: 30 },
+        C2: { location: loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]), timer: 30 },
+      },
+      {},
+    );
+    assert.equal(same.group["C0"], 1);
+    assert.equal(same.group["C1"], 1);
+    assert.equal(same.group["C2"], 1);
+
+    const roomMismatch = reconcileGroups(
+      {
+        C0: { location: loc("酒馆一楼", [{ map_id: "a", x: 10, y: 20 }]), timer: 30 },
+        C1: { location: loc("酒馆二楼", [{ map_id: "a", x: 10, y: 20 }]), timer: 30 },
+      },
+      {},
+    );
+    assert.deepEqual(roomMismatch.group, { C0: 0, C1: 0 }, "同坐标不同末级名（室内隔间）不并组");
+
+    const legacy = reconcileGroups(
+      {
+        C0: { location: { name: "旧灯塔" }, timer: 30 },
+        C1: { location: { name: "旧灯塔" }, timer: 30 },
+      },
+      {},
+    );
+    assert.equal(legacy.group["C0"], 1);
+    assert.equal(legacy.group["C1"], 1);
+  });
+
+  it("groupLocationOf 返回组代表完整地点（含 coords）；groupLocation 继续返回地点名", () => {
+    const chars: Record<string, SimChar> = {
+      C0: simChar({ group: 1, location: loc("旧灯塔") }),
+      C1: simChar({ group: 1, initiative: { value: 9, group: 1 }, location: loc("新灯塔", [{ map_id: "m", x: 1, y: 2 }]) }),
+    };
+    assert.deepEqual(groupLocationOf(chars, 1), loc("新灯塔", [{ map_id: "m", x: 1, y: 2 }]));
+    assert.equal(groupLocation(chars, 1), "新灯塔");
+    assert.equal(groupLocationOf(chars, 9), null);
   });
 });

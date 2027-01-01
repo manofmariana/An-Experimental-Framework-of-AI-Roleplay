@@ -5,7 +5,8 @@
  * - 多张地图（id 唯一，width/height 正有限数，可选背景底图文件名）
  * - 分级区域（polygon 多边形顶点数组，至少 3 点；parentId 表达嵌套父子关系，禁止成环；带有限数 level 与自由内容侧 TAG 挂载 1..19）
  * - 地点（坐标 (x, y)，可选显式 regionId 与独立 level，缺省时按最内层包含区域推导与继承）
- * - bindings 路径绑定默认依托角色 location 容器扩展（location.{map_id,x,y,region,level}）
+ * - bindings 路径绑定默认依托角色 location 容器：coordsPath 指向多级坐标数组
+ *   location.coords；mapIdPath/xPath/yPath/regionPath/levelPath 保留为旧扁平字段兼容读取
  */
 import { z } from "zod";
 import {
@@ -315,7 +316,16 @@ export const DEFAULT_TRAVEL_BASE_SPEED = 60;
 /** 寻路默认速度单位（有比例尺且未显式指定 speedUnit 时使用）。 */
 export const DEFAULT_TRAVEL_SPEED_UNIT: MapSpeedUnit = "m/min";
 
+/** 多级位置坐标项：地图 ID、坐标与该图所属区域名链（大 → 小）。 */
+export interface LocationCoordEntry {
+  map_id: string;
+  x: number;
+  y: number;
+  regions: string[];
+}
+
 export const DEFAULT_MAP_BINDINGS = {
+  coordsPath: "location.coords",
   mapIdPath: "location.map_id",
   xPath: "location.x",
   yPath: "location.y",
@@ -325,6 +335,7 @@ export const DEFAULT_MAP_BINDINGS = {
 
 export const MapBindingsSchema = z
   .object({
+    coordsPath: z.string().min(1).default(DEFAULT_MAP_BINDINGS.coordsPath),
     mapIdPath: z.string().min(1).default(DEFAULT_MAP_BINDINGS.mapIdPath),
     xPath: z.string().min(1).default(DEFAULT_MAP_BINDINGS.xPath),
     yPath: z.string().min(1).default(DEFAULT_MAP_BINDINGS.yPath),
@@ -414,6 +425,7 @@ function validateRequiredAbilities(
 export function parseMapsRegistry(raw: unknown, abilities?: AbilitiesRegistry): MapsRegistry {
   const parsed = MapsRegistrySchema.parse(raw);
   const bindings: MapBindings = {
+    coordsPath: parsed.bindings?.coordsPath ?? DEFAULT_MAP_BINDINGS.coordsPath,
     mapIdPath: parsed.bindings?.mapIdPath ?? DEFAULT_MAP_BINDINGS.mapIdPath,
     xPath: parsed.bindings?.xPath ?? DEFAULT_MAP_BINDINGS.xPath,
     yPath: parsed.bindings?.yPath ?? DEFAULT_MAP_BINDINGS.yPath,
@@ -937,6 +949,43 @@ function asNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim() !== "" ? value : null;
 }
 
+/** 末端外壳解包（仅 value/tags/detags/formula 键）；裸值原样返回。 */
+function unwrapShellScalar(value: unknown): unknown {
+  if (!isPlainRecord(value) || !Object.hasOwn(value, "value")) return value;
+  return Object.keys(value).every((key) => key === "value" || key === "tags" || key === "detags" || key === "formula")
+    ? value["value"]
+    : value;
+}
+
+/**
+ * 读取角色树中的多级位置坐标数组（兼容裸数组/外壳数组/元素外壳与裸标量两种形态）。
+ * 只保留有效项：map_id 非空字符串、x/y 有限数值；regions 仅收字符串（缺省空表）。
+ */
+export function readLocationCoordEntries(
+  root: unknown,
+  dottedPath: string = DEFAULT_MAP_BINDINGS.coordsPath,
+): LocationCoordEntry[] {
+  const raw = unwrapShellScalar(readUnwrappedPath(root, dottedPath));
+  if (!Array.isArray(raw)) return [];
+  const out: LocationCoordEntry[] = [];
+  for (const rawItem of raw) {
+    const item = unwrapShellScalar(rawItem);
+    if (!isPlainRecord(item)) continue;
+    const mapId = asNonEmptyString(unwrapShellScalar(item["map_id"]));
+    const x = asFiniteNumber(unwrapShellScalar(item["x"]));
+    const y = asFiniteNumber(unwrapShellScalar(item["y"]));
+    if (mapId === null || x === null || y === null) continue;
+    const rawRegions = unwrapShellScalar(item["regions"]);
+    const regions = Array.isArray(rawRegions)
+      ? rawRegions
+          .map((name) => unwrapShellScalar(name))
+          .filter((name): name is string => typeof name === "string" && name.trim() !== "")
+      : [];
+    out.push({ map_id: mapId, x, y, regions });
+  }
+  return out;
+}
+
 export interface NearbyMapLocation {
   location: MapLocation;
   distance: number;
@@ -968,9 +1017,11 @@ export function resolveCharacterMapPosition(
   registry: MapsRegistry,
 ): ResolvedCharacterMapPosition {
   const { bindings, maps } = registry;
-  const rawMapId = asNonEmptyString(readUnwrappedPath(charTree, bindings.mapIdPath));
-  const rawX = asFiniteNumber(readUnwrappedPath(charTree, bindings.xPath));
-  const rawY = asFiniteNumber(readUnwrappedPath(charTree, bindings.yPath));
+  const leafCoords = readLocationCoordEntries(charTree, bindings.coordsPath);
+  const leaf = leafCoords.length > 0 ? leafCoords[leafCoords.length - 1]! : null;
+  const rawMapId = leaf !== null ? leaf.map_id : asNonEmptyString(readUnwrappedPath(charTree, bindings.mapIdPath));
+  const rawX = leaf !== null ? leaf.x : asFiniteNumber(readUnwrappedPath(charTree, bindings.xPath));
+  const rawY = leaf !== null ? leaf.y : asFiniteNumber(readUnwrappedPath(charTree, bindings.yPath));
   const region = asNonEmptyString(readUnwrappedPath(charTree, bindings.regionPath));
   const rawLevel = asFiniteNumber(readUnwrappedPath(charTree, bindings.levelPath));
   const locationName = asNonEmptyString(readUnwrappedPath(charTree, "location.name"));
@@ -1070,6 +1121,7 @@ export function scaffoldMapBindingsIntoTemplate(
   }
   const cloned = structuredClone(rawTemplate);
   const effective: MapBindings = {
+    coordsPath: bindings?.coordsPath ?? DEFAULT_MAP_BINDINGS.coordsPath,
     mapIdPath: bindings?.mapIdPath ?? DEFAULT_MAP_BINDINGS.mapIdPath,
     xPath: bindings?.xPath ?? DEFAULT_MAP_BINDINGS.xPath,
     yPath: bindings?.yPath ?? DEFAULT_MAP_BINDINGS.yPath,
@@ -1094,6 +1146,7 @@ export function scaffoldMapBindingsIntoTemplate(
     rootChildren = rawRootChildren;
   }
 
+  // location.coords 是系统声明分支的可选末端，不写入作者模板；仅脚手架旧扁平兼容字段。
   const targets: readonly { path: string; valueType: "string" | "number" }[] = [
     { path: effective.mapIdPath, valueType: "string" },
     { path: effective.xPath, valueType: "number" },

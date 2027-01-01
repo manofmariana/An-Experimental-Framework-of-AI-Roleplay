@@ -29,7 +29,7 @@ import {
   evaluateEntitySpeedFactor,
   findEarliestEncounter,
   planMapTravel,
-  resolveCharacterLocationTagNames,
+  buildCharacterLocationCoords,
   resolveEffectivePointAttributes,
   sampleTravelAtClock,
   type CharacterTravelState,
@@ -2693,97 +2693,95 @@ function travelStateOf(
   };
 }
 
-describe("多级位置 TAG 名 resolveCharacterLocationTagNames", () => {
-  it("双层地图全链展开：父地图名 → 入口地点名 → 当前地图名 → 顶层区域 → 子区域 → 地点叶子名", () => {
-    const tree = locationCharTree({ name: "大图书馆", mapId: "royal_academy", x: 100, y: 100 });
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(tree, LOCATION_TAG_REGISTRY, emptyRoots(), 0),
-      ["安都瑞尔城", "通往王立高等学校", "王立高等学校与学府镇", "王立高等学校", "学府核心区", "大图书馆"],
-    );
+// ---------------------------------------------------------------------------
+// 多级位置坐标数组构建
+// ---------------------------------------------------------------------------
+
+function mapOf(registry: typeof LOCATION_TAG_REGISTRY, mapId: string) {
+  const map = registry.maps.find((candidate) => candidate.id === mapId);
+  assert.ok(map !== undefined, `地图 ${mapId} 应存在`);
+  return map;
+}
+
+describe("buildCharacterLocationCoords：根图 → 当前图的有序坐标与区域链", () => {
+  it("子图学府核心区：两层坐标，父层锚点坐标展开父图区域链，末层几何展开子图区域链", () => {
+    const map = mapOf(LOCATION_TAG_REGISTRY, "royal_academy");
+    assert.deepEqual(buildCharacterLocationCoords(LOCATION_TAG_REGISTRY, map, 100, 100), [
+      { map_id: "anduria_city", x: 150, y: 500, regions: ["西北郊区与学府大道"] },
+      { map_id: "royal_academy", x: 100, y: 100, regions: ["王立高等学校", "学府核心区"] },
+    ]);
   });
 
-  it("图内区域切换：奥术高地仍保留王立高等学校，但不含学府核心区", () => {
-    const tree = locationCharTree({ name: "奥术学院楼", mapId: "royal_academy", x: 450, y: 150 });
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(tree, LOCATION_TAG_REGISTRY, emptyRoots(), 0),
-      ["安都瑞尔城", "通往王立高等学校", "王立高等学校与学府镇", "王立高等学校", "奥术高地", "奥术学院楼"],
-    );
+  it("子图奥术高地/东北外街：只含该点所属区域链，不含兴趣点名与地图名", () => {
+    const map = mapOf(LOCATION_TAG_REGISTRY, "royal_academy");
+    const arcane = buildCharacterLocationCoords(LOCATION_TAG_REGISTRY, map, 450, 150);
+    assert.deepEqual(arcane[1], {
+      map_id: "royal_academy",
+      x: 450,
+      y: 150,
+      regions: ["王立高等学校", "奥术高地"],
+    });
+    const exit = buildCharacterLocationCoords(LOCATION_TAG_REGISTRY, map, 800, 300);
+    assert.deepEqual(exit[1], {
+      map_id: "royal_academy",
+      x: 800,
+      y: 300,
+      regions: ["东北外街与东桥通道"],
+    });
+    const flat = JSON.stringify([arcane, exit]);
+    for (const forbidden of ["通往王立高等学校", "王立高等学校与学府镇", "安都瑞尔城"]) {
+      assert.equal(flat.includes(forbidden), false, `区域链不应含 ${forbidden}`);
+    }
   });
 
-  it("未启用地图回退 [location.name]；空/空白地点名返回空数组", () => {
-    const legacy = parseMapsRegistry({ maps: [] });
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(
-        locationCharTree({ name: "灯塔", mapId: "royal_academy", x: 100, y: 100 }),
-        legacy,
-        emptyRoots(),
-        0,
-      ),
-      ["灯塔"],
-    );
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(locationCharTree({ name: "   " }), legacy, emptyRoots(), 0),
-      [],
-    );
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(locationCharTree({}), legacy, emptyRoots(), 0),
-      [],
-    );
+  it("父图内市政区：单层坐标，区域链为大区域 → 子区域", () => {
+    const map = mapOf(LOCATION_TAG_REGISTRY, "anduria_city");
+    assert.deepEqual(buildCharacterLocationCoords(LOCATION_TAG_REGISTRY, map, 600, 250), [
+      { map_id: "anduria_city", x: 600, y: 250, regions: ["安都瑞尔", "安都瑞尔内城", "市政区"] },
+    ]);
   });
 
-  it("启用地图但无坐标且地点名未命中任何地点（source none）：只回退 [location.name]，不泄露 maps[0].name", () => {
-    const tree = locationCharTree({ name: "无名之地" });
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(tree, LOCATION_TAG_REGISTRY, emptyRoots(), 0),
-      ["无名之地"],
-    );
-    // 有 rawMapId 但地点名不属于该图：同样不回退地图名
-    const withMapId = locationCharTree({ name: "无名之地", mapId: "royal_academy" });
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(withMapId, LOCATION_TAG_REGISTRY, emptyRoots(), 0),
-      ["无名之地"],
-    );
+  it("父图连接兴趣点锚点处：父层坐标取兴趣点坐标，区域链按几何包含展开", () => {
+    const map = mapOf(LOCATION_TAG_REGISTRY, "anduria_city");
+    assert.deepEqual(buildCharacterLocationCoords(LOCATION_TAG_REGISTRY, map, 150, 500), [
+      { map_id: "anduria_city", x: 150, y: 500, regions: ["西北郊区与学府大道"] },
+    ]);
   });
 
-  it("无坐标但 location.name 命中已知地点：按地点坐标展开区域链与地图层级", () => {
-    // 命中 maps[0]（anduria_city）的地点
-    const parentHit = locationCharTree({ name: "市政厅" });
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(parentHit, LOCATION_TAG_REGISTRY, emptyRoots(), 0),
-      ["安都瑞尔城", "安都瑞尔", "安都瑞尔内城", "市政区", "市政厅"],
-    );
-    // 显式 mapId 后命中子图地点
-    const subHit = locationCharTree({ name: "大图书馆", mapId: "royal_academy" });
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(subHit, LOCATION_TAG_REGISTRY, emptyRoots(), 0),
-      ["安都瑞尔城", "通往王立高等学校", "王立高等学校与学府镇", "王立高等学校", "学府核心区", "大图书馆"],
-    );
-    // 无 rawMapId 的子图地点：与 resolveCharacterMapPosition 一致（只在 maps[0] 查名，source none → 仅叶子名）
-    const subHitWithoutMapId = locationCharTree({ name: "大图书馆" });
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(subHitWithoutMapId, LOCATION_TAG_REGISTRY, emptyRoots(), 0),
-      ["大图书馆"],
-    );
+  it("父层优先按连接兴趣点 regionId 展开（与几何位置不一致时仍取显式区域链）", () => {
+    const registry = parseMapsRegistry({
+      maps: [
+        {
+          id: "root",
+          name: "根图",
+          width: 100,
+          height: 100,
+          regions: [
+            { id: "ra", name: "大区A", polygon: rect(0, 0, 100, 100), level: 1 },
+            { id: "rb", name: "大区B", polygon: rect(50, 0, 100, 100), level: 2 },
+          ],
+          locations: [{ id: "entry", name: "入口", x: 10, y: 10, regionId: "rb" }],
+        },
+        {
+          id: "child",
+          name: "子图",
+          width: 100,
+          height: 100,
+          parentMapId: "root",
+          parentLocationId: "entry",
+          regions: [{ id: "rc", name: "子区", polygon: rect(0, 0, 100, 100), level: 3 }],
+          locations: [],
+        },
+      ],
+    });
+    const child = registry.maps.find((map) => map.id === "child")!;
+    assert.deepEqual(buildCharacterLocationCoords(registry, child, 20, 20), [
+      { map_id: "root", x: 10, y: 10, regions: ["大区B"] },
+      { map_id: "child", x: 20, y: 20, regions: ["子区"] },
+    ]);
   });
 
-  it("未知地图 ID 即使带坐标也不泄露地图层级名；空白叶子被忽略、带空白字符串保留原值", () => {
-    const unknownMap = locationCharTree({ name: "大图书馆", mapId: "no_such_map", x: 100, y: 100 });
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(unknownMap, LOCATION_TAG_REGISTRY, emptyRoots(), 0),
-      ["大图书馆"],
-    );
-    const spaced = locationCharTree({ name: " 大图书馆 ", mapId: "royal_academy", x: 100, y: 100 });
-    const tags = resolveCharacterLocationTagNames(spaced, LOCATION_TAG_REGISTRY, emptyRoots(), 0);
-    assert.ok(tags.includes(" 大图书馆 "), "保留原字符串值本身");
-    assert.equal(tags.includes("大图书馆"), false);
-    const blankLeaf = locationCharTree({ name: "   ", mapId: "royal_academy", x: 100, y: 100 });
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(blankLeaf, LOCATION_TAG_REGISTRY, emptyRoots(), 0),
-      ["安都瑞尔城", "通往王立高等学校", "王立高等学校与学府镇", "王立高等学校", "学府核心区"],
-    );
-  });
-
-  it("父子/跨图重名：按纯名称独立挂载并去重保序", () => {
+  it("跨图/父层区域重名：每项独立去重保序；未命中任何区域的坐标得空 regions", () => {
     const dedupeRegistry = parseMapsRegistry({
       maps: [
         {
@@ -2802,140 +2800,35 @@ describe("多级位置 TAG 名 resolveCharacterLocationTagNames", () => {
           parentMapId: "m1",
           parentLocationId: "entry",
           regions: [{ id: "r2", name: "重名", polygon: rect(0, 0, 100, 100), level: 2 }],
-          locations: [{ id: "l2", name: "重名", x: 20, y: 20 }],
+          locations: [],
         },
       ],
     });
-    const tree = locationCharTree({ name: "重名", mapId: "m2", x: 20, y: 20 });
-    assert.deepEqual(resolveCharacterLocationTagNames(tree, dedupeRegistry, emptyRoots(), 0), ["重名"]);
-  });
-
-  it("离开区域/子图后旧层级 TAG 立即消失（静态坐标与跨图切换）", () => {
-    const atLibrary = locationCharTree({ name: "大图书馆", mapId: "royal_academy", x: 100, y: 100 });
-    const inside = resolveCharacterLocationTagNames(atLibrary, LOCATION_TAG_REGISTRY, emptyRoots(), 0);
-    assert.ok(inside.includes("王立高等学校") && inside.includes("学府核心区"));
-    // 同一子图内移到奥术高地：学府核心区消失，王立高等学校仍在
-    const atArcane = locationCharTree({ name: "奥术学院楼", mapId: "royal_academy", x: 450, y: 150 });
-    const moved = resolveCharacterLocationTagNames(atArcane, LOCATION_TAG_REGISTRY, emptyRoots(), 0);
-    assert.equal(moved.includes("学府核心区"), false);
-    assert.ok(moved.includes("王立高等学校"));
-    // 跨子图回到父图市政区：全部校内层级 TAG 消失
-    const atMunicipal = locationCharTree({ name: "市政厅", mapId: "anduria_city", x: 600, y: 250 });
-    const left = resolveCharacterLocationTagNames(atMunicipal, LOCATION_TAG_REGISTRY, emptyRoots(), 0);
-    assert.deepEqual(left, ["安都瑞尔城", "安都瑞尔", "安都瑞尔内城", "市政区", "市政厅"]);
-    for (const stale of ["王立高等学校", "学府核心区", "王立高等学校与学府镇", "通往王立高等学校"]) {
-      assert.equal(left.includes(stale), false, `离开后不应残留 ${stale}`);
-    }
-  });
-
-  it("旅途中按当前时钟采样：出发在学府核心区，进入奥术高地后旧区域消失，离开学府后校内层级全部消失", () => {
-    const travel = travelStateOf(
-      "royal_academy",
-      { x: 100, y: 100 },
-      { x: 800, y: 300 },
-      60,
-      { locationId: "loc_exit", locationName: "通往安都瑞尔内城" },
-    );
-    const tree = locationCharTree({
-      name: "前往通往安都瑞尔内城",
-      mapId: "royal_academy",
-      x: 100,
-      y: 100,
-      travel,
-    });
-    const atStart = resolveCharacterLocationTagNames(tree, LOCATION_TAG_REGISTRY, emptyRoots(), 0);
-    assert.deepEqual(atStart, [
-      "安都瑞尔城",
-      "通往王立高等学校",
-      "王立高等学校与学府镇",
-      "王立高等学校",
-      "学府核心区",
-      "前往通往安都瑞尔内城",
+    const m2 = dedupeRegistry.maps.find((map) => map.id === "m2")!;
+    assert.deepEqual(buildCharacterLocationCoords(dedupeRegistry, m2, 20, 20), [
+      { map_id: "m1", x: 10, y: 10, regions: ["重名"] },
+      { map_id: "m2", x: 20, y: 20, regions: ["重名"] },
     ]);
-    // t=30：坐标 (450, 200) 位于奥术高地
-    const midway = resolveCharacterLocationTagNames(tree, LOCATION_TAG_REGISTRY, emptyRoots(), 30);
-    assert.equal(midway.includes("学府核心区"), false, "离开学府核心区后旧区域 TAG 消失");
-    assert.ok(midway.includes("奥术高地"));
-    assert.ok(midway.includes("王立高等学校"), "仍在校园内保留顶层区域 TAG");
-    // t=54：坐标 (730, 280) 已到东北外街与东桥通道，离开校园
-    const outside = resolveCharacterLocationTagNames(tree, LOCATION_TAG_REGISTRY, emptyRoots(), 54);
-    assert.deepEqual(outside, [
-      "安都瑞尔城",
-      "通往王立高等学校",
-      "王立高等学校与学府镇",
-      "东北外街与东桥通道",
-      "前往通往安都瑞尔内城",
+    // 无区域的地图：末层 regions 为空（地点名独立保存在 location.name）
+    const blank = parseMapsRegistry({
+      maps: [{ id: "blank", name: "空白图", width: 100, height: 100, regions: [], locations: [] }],
+    });
+    assert.deepEqual(buildCharacterLocationCoords(blank, blank.maps[0]!, 20, 20), [
+      { map_id: "blank", x: 20, y: 20, regions: [] },
     ]);
-    for (const stale of ["王立高等学校", "学府核心区", "奥术高地"]) {
-      assert.equal(outside.includes(stale), false, `离开校园后不应残留 ${stale}`);
-    }
   });
 
-  it("旅途到达（clock ≥ arriveAt）回退静态位置：到达后为目标区域与目标地点名", () => {
-    const travel = travelStateOf(
-      "royal_academy",
-      { x: 100, y: 100 },
-      { x: 800, y: 300 },
-      60,
-      { locationId: "loc_exit", locationName: "通往安都瑞尔内城" },
-    );
-    // 时钟到达后静态坐标已被推进到目的地，travel 即使尚未清空也按静态解析
-    const arrivedTree = locationCharTree({
-      name: "通往安都瑞尔内城",
-      mapId: "royal_academy",
-      x: 800,
-      y: 300,
-      travel,
+  it("未知地图（不在注册表）仍以该地图单层构建几何区域链", () => {
+    const stray = parseMapsRegistry({
+      maps: [{ id: "stray", name: "孤立图", width: 100, height: 100, regions: [], locations: [] }],
     });
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(arrivedTree, LOCATION_TAG_REGISTRY, emptyRoots(), 60),
-      ["安都瑞尔城", "通往王立高等学校", "王立高等学校与学府镇", "东北外街与东桥通道", "通往安都瑞尔内城"],
-    );
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(arrivedTree, LOCATION_TAG_REGISTRY, emptyRoots(), 90),
-      ["安都瑞尔城", "通往王立高等学校", "王立高等学校与学府镇", "东北外街与东桥通道", "通往安都瑞尔内城"],
-    );
-  });
-
-  it("父图内旅途进入市政区：出发层级被当前采样区域替换", () => {
-    const travel = travelStateOf(
-      "anduria_city",
-      { x: 150, y: 500 },
-      { x: 600, y: 250 },
-      60,
-      { locationId: "loc_city_hall", locationName: "市政厅" },
-    );
-    const tree = locationCharTree({ name: "前往市政厅", mapId: "anduria_city", x: 150, y: 500, travel });
-    const atStart = resolveCharacterLocationTagNames(tree, LOCATION_TAG_REGISTRY, emptyRoots(), 0);
-    assert.deepEqual(atStart, ["安都瑞尔城", "西北郊区与学府大道", "前往市政厅"]);
-    // t=54：坐标 (555, 275) 位于市政区
-    const inMunicipal = resolveCharacterLocationTagNames(tree, LOCATION_TAG_REGISTRY, emptyRoots(), 54);
-    assert.deepEqual(inMunicipal, ["安都瑞尔城", "安都瑞尔", "安都瑞尔内城", "市政区", "前往市政厅"]);
-    assert.equal(inMunicipal.includes("西北郊区与学府大道"), false, "离开原区域后旧区域 TAG 消失");
-  });
-
-  it("travel 字段损坏/非字符串时回退静态解析，不抛错", () => {
-    const malformed = locationCharTree({
-      name: "大图书馆",
-      mapId: "royal_academy",
-      x: 100,
-      y: 100,
-      travel: "{not-json",
-    });
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(malformed, LOCATION_TAG_REGISTRY, emptyRoots(), 0),
-      ["安都瑞尔城", "通往王立高等学校", "王立高等学校与学府镇", "王立高等学校", "学府核心区", "大图书馆"],
-    );
-    const wrongShape = locationCharTree({
-      name: "大图书馆",
-      mapId: "royal_academy",
-      x: 100,
-      y: 100,
-      travel: { mapId: "royal_academy", segments: "oops" },
-    });
-    assert.deepEqual(
-      resolveCharacterLocationTagNames(wrongShape, LOCATION_TAG_REGISTRY, emptyRoots(), 0),
-      ["安都瑞尔城", "通往王立高等学校", "王立高等学校与学府镇", "王立高等学校", "学府核心区", "大图书馆"],
-    );
+    const map = {
+      ...stray.maps[0]!,
+      id: "ghost",
+      regions: [{ id: "g1", name: "幽灵区", polygon: rect(0, 0, 100, 100), level: 1 }],
+    };
+    assert.deepEqual(buildCharacterLocationCoords(stray, map, 5, 5), [
+      { map_id: "ghost", x: 5, y: 5, regions: ["幽灵区"] },
+    ]);
   });
 });

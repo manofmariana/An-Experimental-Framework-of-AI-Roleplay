@@ -1649,6 +1649,7 @@ export function createMapsEditor({
   function openBindingsModal() {
     const draft = model.getBindings();
     const fields = [
+      { key: "coordsPath", label: "多级坐标数组路径", placeholder: "location.coords" },
       { key: "mapIdPath", label: "地图 ID 路径", placeholder: "location.map_id" },
       { key: "xPath", label: "X 坐标路径", placeholder: "location.x" },
       { key: "yPath", label: "Y 坐标路径", placeholder: "location.y" },
@@ -1661,7 +1662,7 @@ export function createMapsEditor({
       el(
         "p",
         "maps-bindings-hint",
-        "定义角色变量树中用于读取空间位置的路径；默认依托角色 location 容器扩展。点击下方「一键补入变量模板」可将缺失字段写入当前世界包 vars-template.json（不覆盖已有声明）。",
+        "定义角色变量树中用于读取空间位置的路径；默认主源为系统可选数组 location.coords（每层含 map_id / x / y / regions 区域名链），其余扁平字段作兼容回退与脚手架补入。点击下方「一键补入变量模板」可将缺失扁平字段写入 vars-template.json（不覆盖已有声明）。",
       ),
     );
     for (const f of fields) {

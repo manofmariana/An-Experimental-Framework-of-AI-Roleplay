@@ -540,19 +540,15 @@ describe("evaluateTriggers：多级位置 TAG 经 has_tag 参与求值（读取�
     ];
   }
 
-  it("has_tag(c, 高层区域名) 命中并按移动升降沿撤回；tree.has_tag 落盘池零脏副本", () => {
+  it("has_tag(c, 高层区域名) 直接命中落盘池并按移动升降沿撤回；tree.has_tag 随坐标同步重算", () => {
     const truth = buildLocationTagTruth({ world: locationWorld(), triggers: locationTriggers() });
     const poolSnapshot = structuredClone(truth.characters.tree("C0")["has_tag"]);
     const initialPool = (poolSnapshot as { value: string[] }).value;
-    assert.ok(initialPool.includes("大图书馆"), "落盘池只含当前地点叶子名");
-    for (const expanded of [
-      "王立高等学校",
-      "学府核心区",
-      "安都瑞尔城",
-      "通往王立高等学校",
-      "王立高等学校与学府镇",
-    ]) {
-      assert.equal(initialPool.includes(expanded), false, `落盘池不应含展开层级名 ${expanded}`);
+    for (const expected of ["西北郊区与学府大道", "王立高等学校", "学府核心区", "大图书馆"]) {
+      assert.ok(initialPool.includes(expected), `落盘池应含 ${expected}`);
+    }
+    for (const forbidden of ["安都瑞尔城", "通往王立高等学校", "王立高等学校与学府镇"]) {
+      assert.equal(initialPool.includes(forbidden), false, `落盘池不应含地图名/兴趣点名 ${forbidden}`);
     }
 
     evaluateTriggers(truth);
@@ -562,11 +558,7 @@ describe("evaluateTriggers：多级位置 TAG 经 has_tag 参与求值（读取�
     assert.equal(worldValue(truth, "hp"), 0);
     assert.deepEqual(activeKeys(truth, "t_campus::"), ["t_campus::c=C0"]);
     assert.deepEqual(activeKeys(truth, "t_core::"), ["t_core::c=C0"]);
-    assert.deepEqual(
-      truth.characters.tree("C0")["has_tag"],
-      poolSnapshot,
-      "求值后落盘 has_tag 原样不变（多级位置名只存在于读取期）",
-    );
+    assert.deepEqual(truth.characters.tree("C0")["has_tag"], poolSnapshot, "触发器只读 has_tag，求值后原样不变");
 
     // 移到奥术高地：仍持王立高等学校；学府核心区下降沿撤回，奥术高地上升沿命中
     syncCharacterMapPosition(truth, parseSys(truth.sys.saveData()), "C0", "royal_academy", 450, 150, {
@@ -596,19 +588,21 @@ describe("evaluateTriggers：多级位置 TAG 经 has_tag 参与求值（读取�
     assert.equal(worldValue(truth, "hp"), 0);
     assert.deepEqual(activeKeys(truth, "t_campus::"), []);
     assert.deepEqual(activeKeys(truth, "t_arcane::"), []);
-    // 落盘池仅随地点叶子名更新，仍不含任何多级展开名
+    // 落盘池随坐标区域链与地点名同步更新，旧校园区域与地图名均不在池内
     const movedPool = (truth.characters.tree("C0")["has_tag"] as { value: string[] }).value;
-    assert.ok(movedPool.includes("市政厅"));
-    for (const expanded of [
+    for (const expected of ["安都瑞尔", "安都瑞尔内城", "市政区", "市政厅"]) {
+      assert.ok(movedPool.includes(expected), `落盘池应含 ${expected}`);
+    }
+    for (const forbidden of [
       "王立高等学校",
       "学府核心区",
       "奥术高地",
       "东北外街与东桥通道",
       "安都瑞尔城",
-      "安都瑞尔内城",
-      "市政区",
+      "通往王立高等学校",
+      "王立高等学校与学府镇",
     ]) {
-      assert.equal(movedPool.includes(expanded), false, `落盘池不应含展开层级名 ${expanded}`);
+      assert.equal(movedPool.includes(forbidden), false, `落盘池不应含旧区域/地图名 ${forbidden}`);
     }
   });
 
@@ -632,6 +626,7 @@ describe("evaluateTriggers：多级位置 TAG 经 has_tag 参与求值（读取�
 
     // t=30：采样坐标 (≈388.5, 182.4) 位于奥术高地
     truth.world.setClock(30);
+    advanceTravelsToClock(truth, parsed, 30, dice);
     evaluateTriggers(truth);
     assert.equal(worldValue(truth, "A"), 1, "仍在王立高等学校层级内");
     assert.equal(worldValue(truth, "fresh"), 0, "离开学府核心区后旧区域下降沿");
@@ -640,6 +635,7 @@ describe("evaluateTriggers：多级位置 TAG 经 has_tag 参与求值（读取�
 
     // t=60：采样坐标 (≈676.9, 264.8) 已离开校园进入东北外街与东桥通道
     truth.world.setClock(60);
+    advanceTravelsToClock(truth, parsed, 60, dice);
     evaluateTriggers(truth);
     assert.equal(worldValue(truth, "A"), 0, "离开王立高等学校后下降沿");
     assert.equal(worldValue(truth, "omen"), 0);
@@ -648,16 +644,20 @@ describe("evaluateTriggers：多级位置 TAG 经 has_tag 参与求值（读取�
     assert.deepEqual(activeKeys(truth, "t_arcane::"), []);
     assert.deepEqual(activeKeys(truth, "t_exit::"), ["t_exit::c=C0"]);
 
-    // 旅途中落盘池仍不写多级位置名
+    // 旅途中落盘池随采样坐标实时更新
     const travelPool = (truth.characters.tree("C0")["has_tag"] as { value: string[] }).value;
-    for (const expanded of [
+    for (const expected of ["西北郊区与学府大道", "东北外街与东桥通道", "前往通往安都瑞尔内城"]) {
+      assert.ok(travelPool.includes(expected), `旅途中落盘池应含 ${expected}`);
+    }
+    for (const forbidden of [
       "王立高等学校",
       "学府核心区",
       "奥术高地",
-      "东北外街与东桥通道",
       "安都瑞尔城",
+      "通往王立高等学校",
+      "王立高等学校与学府镇",
     ]) {
-      assert.equal(travelPool.includes(expanded), false, `旅途中落盘池不应含 ${expanded}`);
+      assert.equal(travelPool.includes(forbidden), false, `旅途中落盘池不应含旧区域/地图名 ${forbidden}`);
     }
 
     // t=73 到达：推进坐标与地点名、清空 travel，静态位置仍命中目标区域

@@ -21,6 +21,7 @@
 import { z } from "zod";
 import type { CharacterManifest } from "../agents/character.js";
 import { PLAYER_CID, type RelationUpdate } from "../types.js";
+import { readLocationCoordEntries, type LocationCoordEntry } from "../vars/maps.js";
 import type { CharacterTravelState } from "../vars/mapTravel.js";
 import { evalTagsPool } from "../vars/derived.js";
 import {
@@ -214,7 +215,7 @@ export interface CharacterState {
   /** 作者可选扩展：模板声明且树里有值时才出现。 */
   personality?: string;
   reaction: number;
-  location: { name: string; level?: number };
+  location: { name: string; level?: number; coords?: LocationCoordEntry[] };
   timer: number | null;
   group: number;
   initiative: CharacterInitiative | null;
@@ -276,7 +277,7 @@ export type CharacterVarPatch = {
   action_used?: boolean;
   level?: { current: number; upgraded: number };
   bonus?: number;
-  location?: { name: string; level?: number };
+  location?: { name: string; level?: number; coords?: LocationCoordEntry[] };
   alive?: boolean;
   travel?: CharacterTravelState | null;
   unit_tier?: UnitTier;
@@ -304,6 +305,34 @@ function listOf(v: unknown): unknown[] {
 
 function shell(value: unknown): TerminalInstance {
   return { value: value as TerminalInstance["value"], tags: [] };
+}
+
+/** 位置坐标项 → 结构化数组元素实例（兼容裸对象/外壳包裹与裸标量/外壳字段）。 */
+function coordsTreeOf(raw: unknown): InstanceNode[] | null {
+  const unwrapped = isTerminalInstance(raw) ? raw.value : raw;
+  if (!Array.isArray(unwrapped)) return null;
+  const scalar = (value: unknown): unknown => (isTerminalInstance(value) ? value.value : value);
+  const out: InstanceNode[] = [];
+  for (const rawEntry of unwrapped) {
+    const entry = scalar(rawEntry);
+    if (!isPlainObject(entry)) continue;
+    const mapId = scalar(entry["map_id"]);
+    const x = scalar(entry["x"]);
+    const y = scalar(entry["y"]);
+    if (typeof mapId !== "string" || mapId.trim() === "") continue;
+    if (typeof x !== "number" || !Number.isFinite(x) || typeof y !== "number" || !Number.isFinite(y)) continue;
+    const rawRegions = scalar(entry["regions"]);
+    const regions = Array.isArray(rawRegions)
+      ? rawRegions.map(scalar).filter((name): name is string => typeof name === "string")
+      : [];
+    out.push({
+      map_id: shell(mapId),
+      x: shell(x),
+      y: shell(y),
+      regions: shell([...regions]),
+    });
+  }
+  return out;
 }
 
 /**
@@ -355,7 +384,7 @@ function applySystemTags(tree: CharacterTree, raw: unknown, at: string): void {
 const RELATION_SYSTEM_KEYS: ReadonlySet<string> = new Set(["cid", "name", "impression"]);
 const TOOL_SYSTEM_KEYS: ReadonlySet<string> = new Set(["name", "methods", "list"]);
 const LEVEL_SYSTEM_KEYS: ReadonlySet<string> = new Set(["current", "upgraded"]);
-const LOCATION_SYSTEM_KEYS: ReadonlySet<string> = new Set(["name"]);
+const LOCATION_SYSTEM_KEYS: ReadonlySet<string> = new Set(["name", "coords"]);
 const INITIATIVE_SYSTEM_KEYS: ReadonlySet<string> = new Set(["value", "group"]);
 const PENDING_INVITATION_SYSTEM_KEYS: ReadonlySet<string> = new Set([
   "kind",
@@ -552,6 +581,10 @@ export function toCharacterTree(
   }
   const location = recordOf(source["location"]);
   const locationTree: Record<string, InstanceNode> = { name: shell(location["name"]) };
+  const coordsTree = coordsTreeOf(location["coords"]);
+  if (coordsTree !== null && coordsTree.length > 0) {
+    locationTree["coords"] = coordsTree as unknown as InstanceNode;
+  }
   for (const [key, value] of Object.entries(authorExtrasOf(location, LOCATION_SYSTEM_KEYS))) {
     locationTree[key] = asInstanceValue(value);
   }
@@ -957,11 +990,15 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
     ...(age !== undefined ? { age } : {}),
     ...(personality !== undefined ? { personality } : {}),
     reaction: numberOf(source, "reaction"),
-    location: Object.freeze(
-      typeof shellValue(location["level"]) === "number"
-        ? { name: shellValue(location["name"]) as string, level: shellValue(location["level"]) as number }
-        : { name: shellValue(location["name"]) as string },
-    ),
+    location: (() => {
+      const base: { name: string; level?: number; coords?: LocationCoordEntry[] } = {
+        name: shellValue(location["name"]) as string,
+      };
+      if (typeof shellValue(location["level"]) === "number") base.level = shellValue(location["level"]) as number;
+      const coords = readLocationCoordEntries(source, "location.coords");
+      if (coords.length > 0) base.coords = coords;
+      return Object.freeze(base);
+    })(),
     timer: (shellValue(source["timer"]) ?? null) as number | null,
     group: numberOf(source, "group"),
     initiative,
@@ -1491,13 +1528,17 @@ function buildManifestTree(
   const isSecondary = tier === "secondary";
   const unitCount = manifest.unit_count ?? 1;
   const swarmMultiplier = computeSwarmMultiplier(unitCount, swarmScale);
+  const manifestCoords = readLocationCoordEntries(
+    { coords: (manifest.location as Record<string, unknown>)["coords"] },
+    "coords",
+  );
   const tree = toCharacterTree(
     {
       cid: manifest.id,
       name: manifest.name,
       ...(manifest.avatar !== undefined ? { avatar: manifest.avatar } : {}),
       reaction: manifest.reaction,
-      location: { name: manifest.location.name },
+      location: { name: manifest.location.name, ...(manifestCoords.length > 0 ? { coords: manifestCoords } : {}) },
       timer: manifest.timer === null ? null : startMinutes + manifest.timer,
       group: manifest.group,
       initiative: manifest.initiative,

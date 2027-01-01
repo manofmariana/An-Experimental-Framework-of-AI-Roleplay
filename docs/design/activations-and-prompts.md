@@ -194,7 +194,7 @@
 
 1. **投影层**（`src/application/activationContexts.ts`，`RenderHost` 实现）：
    - 按读者限定取数范围：落盘四根全量供给——仅 `prose` 读者两处截取：事件滑窗（取数范围不是过滤）与 `lores` 参与者触发集（保正文 lore 触发制）；`workingset` 经同值批隔离 + 逐条目 TAG 过滤（见 §2.1）。
-   - 读者有效 TAG 集 = `has_tag` 池纯名集 ∪ 程序派生（自身 `cid` / 当前地点名 / 当前频道编号 / 启用地图时的读取期多级位置 TAG 展开 / 持频道者的 `channel_methods` A/V 临时挂载）+ 全知权重；`prose` 参与者作用域（`participantScope`）同并入参与者多级位置 TAG 并附带 `categoryInstances`；GM/正文 = 权重 `19` + `系统全知`（穿透全部 `1–20` 级）。
+   - 读者有效 TAG 集 = 落盘 `has_tag` 池纯名集（从动公式已统一并入自身 `cid`、`location.coords[*].regions ∪ location.name`、当前频道编号与 `channel_methods` A/V）+ 全知权重；`categoryInstances.location` 汇总各角色 `location.coords[*].regions ∪ location.name`；GM/正文 = 权重 `19` + `系统全知`（穿透全部 `1–20` 级）。
    - `cast` 现建、`lore` 逐调用读档内副本，全部从最新真相逐调用现算。
 2. **TAG 过滤**：
    - 引擎逐末端过 TAG 求值器（四根同一路径）。

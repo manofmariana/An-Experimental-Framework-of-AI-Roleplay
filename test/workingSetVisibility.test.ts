@@ -94,14 +94,28 @@ function makeTruth(
         appearance: true,
         location: { name: "loc_A", level: 1 },
         ...channeled,
-        vars: { has_tag: buildTagsPool(["aud", "vis"], { cid: "C1001", locationName: "loc_A", channel: 5 }) },
+        vars: {
+          has_tag: buildTagsPool(["aud", "vis"], {
+            cid: "C1001",
+            locationName: "loc_A",
+            channel: 5,
+            channelMethods: ["A", "V"],
+          }),
+        },
       }),
       C1002: buildCharacterState({
         cid: "C1002",
         appearance: true,
         location: { name: "loc_B", level: 1 },
         ...channeled,
-        vars: { has_tag: buildTagsPool(["aud", "vis"], { cid: "C1002", locationName: "loc_B", channel: 5 }) },
+        vars: {
+          has_tag: buildTagsPool(["aud", "vis"], {
+            cid: "C1002",
+            locationName: "loc_B",
+            channel: 5,
+            channelMethods: ["A", "V"],
+          }),
+        },
       }),
       C1003: buildCharacterState({
         cid: "C1003",

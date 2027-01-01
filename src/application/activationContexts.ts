@@ -9,10 +9,11 @@
  * 读者供给，同一 source 跨对象复用。落盘四根（events/lores/characters/world）全量供给
  * （仅两处取数范围截取：prose 读者的事件滑窗 = 供给窗口截取，不是过滤；prose 读者的
  * lores = 本轮参与者触发集，保正文 lore 触发制语义），TAG 过滤统一收进引擎逐末端求值。
- * TAG 过滤上下文（四根同一读者口径）：角色读者有效 TAG 集 =
- * 落盘池（对象侧 has_tag 池纯名集）∪ 程序派生（自身 cid 恒在、当前地点名、当前频道编号、
- * 工具 AV 临时挂载）+ 叙事全知权重（omniscience 系统字段，0–19），开放类别实例 =
- * cid/channel/location 三类（命中归一化为类别记号）；GM/正文 = 权重 19 + 持系统全知
+ * TAG 过滤上下文（四根同一读者口径）：角色读者有效 TAG 集 = 落盘 has_tag 池纯名集
+ * （从动公式已并入 cid、多级坐标区域链、地点名、频道编号与 channel_methods）+ 叙事
+ * 全知权重（omniscience 系统字段，0–19），开放类别实例 = cid/channel/location 三类
+ *（location = 各角色 location.coords[*].regions ∪ 地点名；命中归一化为类别记号）；
+ * GM/正文 = 权重 19 + 持系统全知
  *（穿透 1–20 级）。characters 根全量遍历（一切读者同一取数范围；每角色 = 单棵实例树），
  * world/characters 两根供给前做 vars-tags 附加层的读取期合并（cid 类按属主分发、
  * 不物化进实例值；自顶向下合并 tags 并剥离 detags），对 appearance=false 角色的非
@@ -60,7 +61,6 @@ import type { TruthStores } from "../truth/stores.js";
 import { parseSys, type ParsedSys } from "../truth/sysStore.js";
 import { minutesToText, type AdjudicationPackage, type InvitationMode, type TimeUnitsConfig } from "../types.js";
 import { OUTPUT_CHANNEL_IDS, OUTPUT_CHANNEL_LABELS } from "../vars/abilities.js";
-import { resolveCharacterLocationTagNames, type MapEvalRoots } from "../vars/mapTravel.js";
 import { characterEvalScope } from "../vars/systemChar.js";
 import { resolveAttachLayers } from "../vars/template.js";
 import { isShellInstance, isTerminalInstance, mergeAttachMounts, readTerminal } from "../vars/tree.js";
@@ -246,11 +246,6 @@ class Projection implements RenderHost {
   private sysCache: ParsedSys | null = null;
   /** 角色读者的统一注入投影懒缓存（一次渲染内复用；与玩家下行/HTTP 视图同一份判定） */
   private actorCache: ActorInjectionProjection | null = null;
-  /** 多级位置 TAG 名懒缓存（cid → 位置层级 TAG 名；一次渲染内复用，不跨渲染持有） */
-  private locationTagCache: Map<string, readonly string[]> | null = null;
-  /** 地图动态规则求值根（一次渲染内复用；仅启用地图时构造） */
-  private mapEvalRootsCache: MapEvalRoots | null = null;
-
   constructor(
     readonly reader: ReaderRef,
     private readonly input: ProjectionInput,
@@ -295,45 +290,24 @@ class Projection implements RenderHost {
     return Object.entries(this.truth.characters.all()).sort(([a], [b]) => a.localeCompare(b));
   }
 
-  /** 角色当前位置的多级 TAG 名（读取期现算；未启用地图时退化为当前地点名，一次渲染内按 cid 缓存）。 */
-  private locationTagNames(cid: string): readonly string[] {
-    this.locationTagCache ??= new Map();
-    const cached = this.locationTagCache.get(cid);
-    if (cached !== undefined) return cached;
-    const registry = this.sys().mapsRegistry;
-    let names: readonly string[];
-    if (registry.maps.length === 0) {
-      names = [this.truth.characters.get(cid).location.name];
-    } else {
-      this.mapEvalRootsCache ??= {
-        world: this.truth.world.world as Record<string, unknown>,
-        characters: this.truth.characters.trees() as Record<string, unknown>,
-      };
-      names = resolveCharacterLocationTagNames(
-        this.truth.characters.tree(cid),
-        registry,
-        this.mapEvalRootsCache,
-        this.truth.world.clock,
-      );
-    }
-    this.locationTagCache.set(cid, names);
-    return names;
-  }
-
-  /** 开放类别实例集（cid = 现存角色 / channel = 活跃频道编号 / location = 各角色当前地点名；懒缓存，一次渲染内复用）。 */
+  /** 开放类别实例集（cid = 现存角色 / channel = 活跃频道编号 / location = 各角色坐标区域链 ∪ 地点名；懒缓存）。 */
   private instancesCache: Partial<Record<TagCategory, ReadonlySet<string>>> | null = null;
   private categoryInstances(): Partial<Record<TagCategory, ReadonlySet<string>>> {
     if (this.instancesCache === null) {
       const all = Object.values(this.truth.characters.all());
-      const mapsEnabled = this.sys().mapsRegistry.maps.length > 0;
+      const locations = new Set<string>();
+      for (const state of all) {
+        for (const entry of state.location.coords ?? []) {
+          for (const region of entry.regions) {
+            if (region.trim() !== "") locations.add(region);
+          }
+        }
+        locations.add(state.location.name);
+      }
       this.instancesCache = {
         cid: new Set(Object.keys(this.truth.characters.all())),
         channel: new Set(all.flatMap((s) => (s.channel === null ? [] : [String(s.channel)]))),
-        location: new Set(
-          mapsEnabled
-            ? all.flatMap((s) => [...this.locationTagNames(s.cid)])
-            : all.map((s) => s.location.name),
-        ),
+        location: locations,
       };
     }
     return this.instancesCache;
@@ -341,18 +315,13 @@ class Projection implements RenderHost {
 
   /**
    * 角色读者的 TAG 过滤上下文（事件/lore/vars 同一口径）：
-   * 有效 TAG 集 = 对象侧有效池（has_tag；自身 cid、当前地点名、当前频道号经 union sys
-   * 项常驻池内）∪ 程序派生（持频道者的 channel_methods 临时挂载 A/V 纯名；无频道 = 无）；
-   * 叙事全知权重 = omniscience 系统字段（0–19）；开放类别实例集 = cid/channel/location 三类
-   * （命中归一化为类别记号）。
+   * 有效 TAG 集 = 对象侧有效池（has_tag；自身 cid、多级坐标区域链、地点名、频道号与
+   * channel_methods 均经 union sys 项从动入池）；叙事全知权重 = omniscience 系统字段
+   *（0–19）；开放类别实例集 = cid/channel/location 三类（命中归一化为类别记号）。
    */
   private characterScope(cid: string): ReaderScope {
     const state = this.truth.characters.get(cid);
     const tags = new Set(this.truth.characters.tagNames(cid));
-    for (const name of this.locationTagNames(cid)) tags.add(name);
-    if (state.channel !== null) {
-      for (const method of state.channel_methods) tags.add(method);
-    }
     return {
       tags,
       omniscienceWeight: state.omniscience,
@@ -611,7 +580,6 @@ class Projection implements RenderHost {
           participantTags(
             (input.participantCids ?? []).map((cid) => [
               ...truth.characters.tagNames(cid),
-              ...this.locationTagNames(cid),
               cid,
             ]),
           ),

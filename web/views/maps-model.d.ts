@@ -70,6 +70,7 @@ export interface MapTravelConfigPayload {
 }
 
 export interface MapBindings {
+  coordsPath: string;
   mapIdPath: string;
   xPath: string;
   yPath: string;

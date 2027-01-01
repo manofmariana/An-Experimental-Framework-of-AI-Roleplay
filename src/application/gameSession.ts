@@ -58,7 +58,7 @@ import {
   type IncidentHit,
   type SleepingGroup,
 } from "../scheduler/incident.js";
-import { groupLocation, nextStatusDue, type SimChar } from "../scheduler/simulator.js";
+import { groupLocationOf, leafCoordOf, nextStatusDue, sameLocation, type SimChar } from "../scheduler/simulator.js";
 import type { ActionDefinition } from "../truth/actionsStore.js";
 import { actionReaderScope, actorAbilitiesViewOf, readActionScope } from "../truth/actionCatalog.js";
 import { MAX_OMNISCIENCE_WEIGHT } from "../tags/evaluate.js";
@@ -142,6 +142,7 @@ import {
   buildTravelerContext,
   detectNextTravelEncounter,
   interruptCharacterTravel,
+  syncCharacterMapPosition,
   validateGmTravels,
 } from "./mapTravelEffects.js";
 import { resolveCharacterMapPosition, type MapDistanceUnit, type MapSpeedUnit } from "../vars/maps.js";
@@ -1575,8 +1576,8 @@ export class GameSession {
     }
     const gid = gids[0]!;
     const members = Object.keys(chars).filter((cid) => chars[cid]!.group === gid).sort();
-    const gl = groupLocation(this.simChars(truth), gid);
-    const located = members.find((cid) => chars[cid]!.location.name === gl) ?? members[0]!;
+    const gl = groupLocationOf(this.simChars(truth), gid);
+    const located = members.find((cid) => sameLocation(chars[cid]!.location, gl ?? chars[members[0]!]!.location)) ?? members[0]!;
     return mismatchD(this.incidentConfig, chars[located]!.location.level, members.map((cid) => chars[cid]!.level.current));
   }
 
@@ -1605,8 +1606,8 @@ export class GameSession {
       const members = [...cids].sort();
       if (members.some((cid) => settled.has(cid))) continue;
       const first = chars[members[0]!]!;
-      const locationName = first.group !== 0 ? (groupLocation(sim, first.group) ?? first.location.name) : first.location.name;
-      const located = members.find((cid) => chars[cid]!.location.name === locationName) ?? members[0]!;
+      const groupLocationValue = first.group !== 0 ? (groupLocationOf(sim, first.group) ?? first.location) : first.location;
+      const located = members.find((cid) => sameLocation(chars[cid]!.location, groupLocationValue)) ?? members[0]!;
       let locationLevel = chars[located]!.location.level;
       const travelingMember = members.map((cid) => chars[cid]!).find((c) => c.travel !== null);
       if (travelingMember?.travel !== null && travelingMember !== undefined && evalRoots !== null) {
@@ -1633,7 +1634,7 @@ export class GameSession {
       groups.push({
         key,
         cids: members,
-        locationName,
+        locationName: groupLocationValue.name,
         locationLevel,
         memberLevels: members.map((cid) => chars[cid]!.level.current),
         remainingMinutes: Math.min(...members.map((cid) => chars[cid]!.timer!)) - clock,
@@ -1877,6 +1878,40 @@ export class GameSession {
         );
       }
       effects.push(...draft.characters.setVars(cid, { timer: draft.world.clock }));
+    }
+    // 相遇即合组：把相遇双方/多方的末级坐标统一到同一相遇点（名字已统一为 cmd.locationName）
+    let meetingLeaf: { map_id: string; x: number; y: number } | null = null;
+    for (const cid of cmd.cids) {
+      const state = draft.characters.all()[cid];
+      if (state === undefined || state.alive === false) continue;
+      meetingLeaf = leafCoordOf(state.location);
+      if (meetingLeaf !== null) break;
+    }
+    if (meetingLeaf !== null) {
+      for (const cid of cmd.cids) {
+        const state = draft.characters.all()[cid];
+        if (state === undefined || state.alive === false) continue;
+        const leaf = leafCoordOf(state.location);
+        if (
+          leaf === null ||
+          leaf.map_id !== meetingLeaf.map_id ||
+          leaf.x !== meetingLeaf.x ||
+          leaf.y !== meetingLeaf.y ||
+          state.location.name !== cmd.locationName
+        ) {
+          effects.push(
+            ...syncCharacterMapPosition(
+              draft,
+              parsedSys,
+              cid,
+              meetingLeaf.map_id,
+              meetingLeaf.x,
+              meetingLeaf.y,
+              { locationName: cmd.locationName },
+            ),
+          );
+        }
+      }
     }
     effects.push(...rederiveGroups(draft, this.rollDice));
     const triggered = evaluateTriggers(draft, { rollDice: this.rollDice });
@@ -2572,7 +2607,7 @@ export class GameSession {
       (states["C0"] !== undefined ? "C0" : null);
     const scope =
       playerCid !== null
-        ? actionReaderScope(truth, playerCid, parsedSys.mapsRegistry)
+        ? actionReaderScope(truth, playerCid)
         : { tags: new Set<string>(), omniscienceWeight: 0 };
     return projectMapView(truth, parsedSys, scope, this.worldSetId, {
       selfCid: playerCid,

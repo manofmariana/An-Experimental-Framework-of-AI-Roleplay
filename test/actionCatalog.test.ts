@@ -216,28 +216,25 @@ describe("isActionVisibleTo（id 末端 TAG × 角色读者）", () => {
   });
 });
 
-describe("actionReaderScope / readActionScope：多级位置 TAG 读取期接入", () => {
+describe("actionReaderScope / readActionScope：has_tag 多级坐标区域链直接参与可见性", () => {
   const entries: EntrySpec[] = [
     { id: "academy_notice", tags: [{ name: "王立高等学校", level: 1 }] },
     { id: "core_secret", tags: [{ name: "学府核心区", level: 1 }] },
     { id: "municipal_action", tags: [{ name: "市政区", level: 1 }] },
   ];
 
-  it("动作挂高层区域名按当前位置对读者可见：校内移动保持、离开校园后隐藏；categoryInstances.location 同步展开", () => {
+  it("动作挂高层区域名按当前位置对读者可见：校内移动保持、离开校园后隐藏；categoryInstances.location 只收坐标区域链与地点名", () => {
     const world = { ...buildWorldTree(0), ...worldOf(entries) };
     const truth = buildLocationTagTruth({ world });
     const visibleIds = (): string[] => readActionScope(truth, "C0").list.map((entry) => entry.id);
     const scope = actionReaderScope(truth, "C0");
-    for (const name of [
-      "安都瑞尔城",
-      "通往王立高等学校",
-      "王立高等学校与学府镇",
-      "王立高等学校",
-      "学府核心区",
-      "大图书馆",
-    ]) {
+    for (const name of ["西北郊区与学府大道", "王立高等学校", "学府核心区", "大图书馆"]) {
       assert.ok(scope.tags.has(name), `角色有效 TAG 应含 ${name}`);
       assert.ok(scope.categoryInstances?.location?.has(name), `location 类别实例集应含 ${name}`);
+    }
+    for (const forbidden of ["安都瑞尔城", "通往王立高等学校", "王立高等学校与学府镇"]) {
+      assert.equal(scope.tags.has(forbidden), false, `有效 TAG 不应含地图名/兴趣点名 ${forbidden}`);
+      assert.equal(scope.categoryInstances?.location?.has(forbidden), false);
     }
     assert.deepEqual(visibleIds(), ["academy_notice", "core_secret"]);
 
@@ -260,11 +257,19 @@ describe("actionReaderScope / readActionScope：多级位置 TAG 读取期接入
     );
     const municipalScope = actionReaderScope(truth, "C0");
     assert.ok(municipalScope.tags.has("市政区"));
-    for (const stale of ["王立高等学校", "学府核心区", "大图书馆"]) {
+    for (const stale of [
+      "王立高等学校",
+      "学府核心区",
+      "大图书馆",
+      "王立高等学校与学府镇",
+      "通往王立高等学校",
+      "西北郊区与学府大道",
+    ]) {
       assert.equal(municipalScope.tags.has(stale), false);
       assert.equal(municipalScope.categoryInstances?.location?.has(stale), false);
     }
     assert.ok(municipalScope.categoryInstances?.location?.has("市政区"));
+    assert.ok(municipalScope.tags.has("安都瑞尔内城"));
   });
 
   it("缺 maps 字段 / 非完整 sys 的假真值安全回退：不抛错，按未启用地图处理", () => {
