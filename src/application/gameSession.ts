@@ -1832,7 +1832,11 @@ export class GameSession {
     const settled = settleTimeStatuses(draft, draft.world.clock, this.rollDice);
     // 状态事件步是独立提交路径：定长状态结算后求值通用触发器（边沿副作用并入本步 effects）
     const triggered = evaluateTriggers(draft, { rollDice: this.rollDice });
-    this.recordUiEvents(triggered.uiEvents);
+    const mergedUiEvents = new Map<string, UiEventItem>();
+    for (const ev of [...settled.uiEvents, ...triggered.uiEvents]) {
+      mergedUiEvents.set(`${ev.event}\0${ev.triggerId}\0${ev.bindingKey ?? ""}`, ev);
+    }
+    this.recordUiEvents([...mergedUiEvents.values()]);
     const current: PipelineCurrent = {
       seq,
       kind: "status_tick",
@@ -1858,7 +1862,8 @@ export class GameSession {
     const parsedSys = parseSys(draft.sys.saveData());
     const effects: VarChange[] = [];
     effects.push(...advanceTravelsToClock(draft, parsedSys, draft.world.clock, this.rollDice).changes);
-    effects.push(...settleTimeStatuses(draft, draft.world.clock, this.rollDice).changes);
+    const settled = settleTimeStatuses(draft, draft.world.clock, this.rollDice);
+    effects.push(...settled.changes);
     for (const cid of cmd.cids) {
       const state = draft.characters.all()[cid];
       if (state === undefined || state.alive === false) continue;
@@ -1916,7 +1921,11 @@ export class GameSession {
     effects.push(...rederiveGroups(draft, this.rollDice));
     const triggered = evaluateTriggers(draft, { rollDice: this.rollDice });
     effects.push(...triggered.changes);
-    this.recordUiEvents(triggered.uiEvents);
+    const mergedUiEvents = new Map<string, UiEventItem>();
+    for (const ev of [...settled.uiEvents, ...triggered.uiEvents]) {
+      mergedUiEvents.set(`${ev.event}\0${ev.triggerId}\0${ev.bindingKey ?? ""}`, ev);
+    }
+    this.recordUiEvents([...mergedUiEvents.values()]);
     const current: PipelineCurrent = {
       seq,
       kind: "encounter_tick",

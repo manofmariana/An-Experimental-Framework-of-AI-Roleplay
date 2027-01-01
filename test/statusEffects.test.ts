@@ -19,6 +19,7 @@ import {
   applyStatusEffect,
   settleTimeStatuses,
 } from "../src/application/statusEffects.js";
+import { evaluateTriggers } from "../src/application/triggerEffects.js";
 import { parsePlaceholders } from "../src/compile/placeholders.js";
 import { renderPrompt } from "../src/compile/render.js";
 import type { DicePort } from "../src/ports.js";
@@ -493,7 +494,8 @@ describe("statusEffects：应用层生命周期与会话内核集成", () => {
     tSave.world.setClock(25);
     const saveRes = settleTimeStatuses(tSave, 25, seqDice);
     assert.equal(rollIdx, 3);
-    assert.equal(saveRes.changes.filter((c) => c.path === "characters.C0.hp").length, 3);
+    // 草稿层合并净变更：逐 tick 执行 3 次豁免后，hp 仅产 1 条净 VarChange（100 -> 70）
+    assert.equal(saveRes.changes.filter((c) => c.path === "characters.C0.hp").length, 1);
     assert.equal((tSave.characters.tree("C0")["hp"] as { value: unknown }).value, 70);
     assert.equal((tSave.characters.tree("C0")["statuses"] as unknown[]).length, 0);
 
@@ -1003,5 +1005,418 @@ describe("statusEffects：多级位置 TAG 参与 immune_tags 免疫校验", () 
     assert.equal(applyStatusEffect(coreTruth, "C0", coreSpec, { rollDice: dice }).reason, "immune");
     writeMapLocation(coreTruth, "C0", { mapId: "royal_academy", x: 450, y: 150, name: "奥术学院楼" });
     assert.equal(applyStatusEffect(coreTruth, "C0", coreSpec, { rollDice: dice }).applied, true);
+  });
+});
+
+function makeStarfallTruth(clock = 0, extraTriggers: unknown[] = []): TruthStores {
+  const starfallTemplateRaw = {
+    ...TEST_VARS_TEMPLATE_RAW,
+    character: {
+      children: {
+        ...TEST_VARS_TEMPLATE_RAW.character.children,
+        life: {
+          children: {
+            current: "number",
+            max: "number",
+          },
+        },
+        shield: {
+          children: {
+            current: "number",
+          },
+        },
+        magic: {
+          children: {
+            load: "number",
+            max_load: "number",
+          },
+        },
+        load_ratio: {
+          valueType: "number",
+          formula: {
+            binds: {
+              load: "magic.load",
+              max_load: "magic.max_load",
+            },
+            expr: "load / max_load",
+          },
+        },
+        hp: "number",
+        alive_note: "string",
+        attachtags: "tag_object_list",
+        removetags: "tag_object_list",
+        has_tag: {
+          valueType: "tag_object_list",
+          formula: {
+            op: "union",
+            terms: [{ attach: [] as string[] }],
+          },
+        },
+      },
+    },
+  };
+
+  const sysFile = buildSysFile(
+    buildSysStructsRaw({
+      varsTemplate: starfallTemplateRaw,
+      triggers: [
+        {
+          id: "sf_overload_clear",
+          name: "超负荷解除",
+          enabled: true,
+          bindings: [{ var: "c", source: "characters[*]" }],
+          branches: [{ conditions: ["c.load_ratio <= 1.0"] }],
+          effects: [
+            { type: "remove_status", target: "c", status_id: "starfall_load_overload" },
+          ],
+        },
+        {
+          id: "sf_decay_clear",
+          name: "负荷归零解除衰减",
+          enabled: true,
+          bindings: [{ var: "c", source: "characters[*]" }],
+          branches: [{ conditions: ["c.magic.load <= 0"] }],
+          effects: [
+            { type: "remove_status", target: "c", status_id: "starfall_load_decay" },
+          ],
+        },
+        ...extraTriggers,
+      ],
+    }),
+  );
+  const sys = new SysStore(sysFile);
+  const parsed = parseSys(sys.saveData());
+  const world = new WorldStore(buildWorldTree(clock));
+  const c0 = buildManifest({
+    id: "C0",
+    name: "星坠术士",
+    isPlayer: true,
+    timer: 0,
+    location: { name: "loc_A", level: 1 },
+    vars: {
+      life: { current: 100, max: 100 },
+      shield: { current: 20 },
+      magic: { load: 106, max_load: 100 },
+      load_ratio: 1.06,
+      hp: 1000,
+      alive_note: "ok",
+      attachtags: [],
+    },
+  });
+  const characters = CharactersStore.fromManifests(
+    [c0],
+    world.clock,
+    parsed.template.characterVars,
+    parsed.template.character,
+  );
+  const truth: TruthStores = {
+    sys,
+    world,
+    characters,
+    loreStore: LoreStore.initFrom({}),
+    events: new EventsStore([]),
+    promptsStore: buildPromptsStore(),
+    archive: new ArchiveStore([]),
+  };
+  characters.setVars("C0", { appearance: true });
+  const deps = varWriteDepsOf(parsed, new Set(characters.cids()));
+  bindCascade({ world, characters }, deps);
+  cascadeAllRoots({ world, characters }, deps);
+  return truth;
+}
+
+function revertNetChanges(truth: TruthStores, changes: readonly import("../src/truth/varChanges.js").VarChange[]): void {
+  for (let i = changes.length - 1; i >= 0; i -= 1) {
+    const change = changes[i]!;
+    if (change.path.startsWith("world.")) truth.world.revertChange(change);
+    else if (change.path.startsWith("sys.")) truth.sys.revertChange(change);
+    else if (change.path.startsWith("characters.")) truth.characters.revertChange(change);
+    else throw new Error(`未知回溯路径: ${change.path}`);
+  }
+}
+
+describe("statusEffects：草稿时间轴、自动耦合判定与净 VarChange 合并", () => {
+  it("Starfall 强耦合场景（默认 auto）：负荷衰减 + 超负荷反噬 + 护盾拦截 + 触发器联动 + 净 diff 可逆", () => {
+    const truth = makeStarfallTruth(0);
+    const initialWorld = structuredClone(truth.world.saveData());
+    const initialSys = structuredClone(truth.sys.saveData());
+    const initialChars = structuredClone(truth.characters.saveData().characters);
+
+    // 先挂载负荷衰减（index 0），再挂载超负荷反噬（index 1），均省略 tick_mode（默认 auto）
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "starfall_load_decay",
+        name: "负荷衰减",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        next_tick_at: 1,
+        periodic_effects: [{ path: "magic.load", op: "-=", expr: "min(3.6, owner.magic.load)" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "starfall_load_overload",
+        name: "超负荷反噬",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        next_tick_at: 1,
+        active_when: "owner.load_ratio > 1",
+        periodic_effects: [{ path: "life.current", op: "-=", expr: "5" }],
+        routes: [
+          {
+            source: "life.current",
+            mode: "intercept",
+            direction: "decrease",
+            target: "shield.current",
+            threshold: "0",
+            ratio: 1,
+            priority: 1,
+          },
+        ],
+      },
+      { rollDice: fixedDice(1) },
+    );
+
+    // 触发器已注册，初始 T=0 时负荷 106（ratio=1.06）不触发解除
+    evaluateTriggers(truth, { rollDice: fixedDice(1) });
+    const preWorld = structuredClone(truth.world.saveData());
+    const preSys = structuredClone(truth.sys.saveData());
+    const preChars = structuredClone(truth.characters.saveData().characters);
+
+    // 一次推进 T=0 -> T=480：
+    // T=1: load 106->102.4 (ratio=1.024>1)，overload 扣 5 走护盾 20->15
+    // T=2: load 102.4->98.8 (ratio=0.988<=1)，overload 失效并在时刻末被触发器移除
+    // T=30: load 衰减归零，decay 被触发器移除并提前退出循环
+    const res = settleTimeStatuses(truth, 480, fixedDice(1));
+    assert.equal(res.triggeredGm, false);
+    const c0 = truth.characters.tree("C0");
+    const life = c0["life"] as unknown as { current: { value: number } };
+    const shield = c0["shield"] as unknown as { current: { value: number } };
+    const magic = c0["magic"] as unknown as { load: { value: number } };
+    const loadRatio = c0["load_ratio"] as unknown as { value: number };
+    assert.equal(truth.characters.get("C0").alive, true);
+    assert.equal(life.current.value, 100);
+    assert.equal(shield.current.value, 15);
+    assert.equal(magic.load.value, 0);
+    assert.equal(loadRatio.value, 0);
+    assert.equal((c0["statuses"] as unknown[]).length, 0);
+
+    // 每个变化路径仅 1 条净 VarChange
+    const counts = new Map<string, number>();
+    for (const ch of res.changes) {
+      counts.set(ch.path, (counts.get(ch.path) ?? 0) + 1);
+    }
+    assert.equal(counts.get("characters.C0.shield.current"), 1);
+    assert.equal(counts.get("characters.C0.magic.load"), 1);
+    assert.equal(counts.get("characters.C0.load_ratio"), 1);
+    assert.equal(counts.get("characters.C0.statuses"), 1);
+    assert.equal(counts.get("world.time.clock"), undefined);
+
+    // 逆序回溯可精确恢复到 settleTimeStatuses 之前的快照
+    revertNetChanges(truth, res.changes);
+    assert.deepEqual(truth.world.saveData(), preWorld);
+    assert.deepEqual(truth.sys.saveData(), preSys);
+    assert.deepEqual(truth.characters.saveData().characters, preChars);
+    // 确认初始基线对象未被篡改
+    assert.equal(
+      (initialChars["C0"]!["shield"] as unknown as { current: { value: number } }).current.value,
+      20,
+    );
+    assert.equal(initialWorld["time"] !== undefined, true);
+    assert.equal(initialSys.gm_trigger, false);
+  });
+
+  it("无耦合纯单调状态（默认 auto）自动走 O(1) batch 快进、单次净 VarChange 且零欠账", () => {
+    const truth = makeStatusTruth(0);
+    const deps = varWriteDepsOf(parseSys(truth.sys.saveData()), new Set(truth.characters.cids()));
+    writeVars(truth, [{ path: "characters.C0.hp", op: "=", value: 1000 }], "generic", deps);
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "auto_bleed",
+        name: "稳定流血",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        next_tick_at: 1,
+        // 省略 tick_mode（默认 auto），无耦合纯常数 -=
+        periodic_effects: [{ path: "hp", op: "-=", expr: "1.5" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+
+    const res480 = settleTimeStatuses(truth, 480, fixedDice(1), {
+      evaluateTriggers: () => ({ changes: [], uiEvents: [], triggerGm: false }),
+    });
+    assert.equal(res480.triggeredGm, false);
+    assert.equal(res480.changes.filter((c) => c.path === "characters.C0.hp").length, 1);
+    assert.equal((truth.characters.tree("C0")["hp"] as { value: number }).value, 280);
+    assert.equal(
+      readCharacterStatuses(truth.characters.tree("C0"), truth.world.world)[0]!.next_tick_at,
+      481,
+    );
+
+    // 零欠账：再推进 1 分钟仅扣 1 次
+    const res481 = settleTimeStatuses(truth, 481, fixedDice(1), {
+      evaluateTriggers: () => ({ changes: [], uiEvents: [], triggerGm: false }),
+    });
+    assert.equal(res481.changes.filter((c) => c.path === "characters.C0.hp").length, 1);
+    assert.equal((truth.characters.tree("C0")["hp"] as { value: number }).value, 278.5);
+  });
+
+  it("含骰子 / op='=' 无 ticks/elapsed / 复合递推的 auto 状态自动切入 step 草稿时间轴", () => {
+    // 1. 含骰子：每次掷骰依次为 2, 4, 6 -> 总扣 12（而不是单次骰子 * 3）
+    const tDice = makeStatusTruth(0);
+    const diceSeq = [2, 4, 6];
+    let dIdx = 0;
+    applyStatusEffect(
+      tDice,
+      "C0",
+      {
+        id: "auto_dice_dot",
+        name: "波动灼烧",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        next_tick_at: 1,
+        periodic_effects: [{ path: "hp", op: "-=", expr: "roll(6)" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+    const rDice = settleTimeStatuses(tDice, 3, () => diceSeq[dIdx++] ?? 1);
+    assert.equal(dIdx, 3);
+    assert.equal((tDice.characters.tree("C0")["hp"] as { value: number }).value, 88);
+    assert.equal(rDice.changes.filter((c) => c.path === "characters.C0.hp").length, 1);
+
+    // 2. 复合递推：hp += hp * 0.1（100 -> 110 -> 121）
+    const tRec = makeStatusTruth(0);
+    applyStatusEffect(
+      tRec,
+      "C0",
+      {
+        id: "auto_compound",
+        name: "复利再生",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        next_tick_at: 1,
+        periodic_effects: [{ path: "hp", op: "+=", expr: "owner.hp * 0.1" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+    const rRec = settleTimeStatuses(tRec, 2, fixedDice(1));
+    assert.equal((tRec.characters.tree("C0")["hp"] as { value: number }).value, 121);
+    assert.equal(rRec.changes.filter((c) => c.path === "characters.C0.hp").length, 1);
+
+    // 3. op='=' 无 ticks/elapsed：owner.hp - 10（3 次：100 -> 90 -> 80 -> 70）
+    const tAssign = makeStatusTruth(0);
+    applyStatusEffect(
+      tAssign,
+      "C0",
+      {
+        id: "auto_assign",
+        name: "定额赋值",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        next_tick_at: 1,
+        periodic_effects: [{ path: "hp", op: "=", expr: "owner.hp - 10" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+    const rAssign = settleTimeStatuses(tAssign, 3, fixedDice(1));
+    assert.equal((tAssign.characters.tree("C0")["hp"] as { value: number }).value, 70);
+    assert.equal(rAssign.changes.filter((c) => c.path === "characters.C0.hp").length, 1);
+  });
+
+  it("中途 trigger_gm 立即停顿且不吞掉后续 tick，并对同键 ui_event 去重保留最后一条", () => {
+    // A. on_expire: "trigger_gm" 在 T=5 停止，同角色另一 step 状态保留 next_tick_at = 6
+    const tExpireGm = makeStatusTruth(0);
+    applyStatusEffect(
+      tExpireGm,
+      "C0",
+      {
+        id: "gm_alarm",
+        name: "五分钟警报",
+        duration_mode: "fixed_time",
+        expires_at: 5,
+        on_expire: "trigger_gm",
+      },
+      { rollDice: fixedDice(1) },
+    );
+    applyStatusEffect(
+      tExpireGm,
+      "C0",
+      {
+        id: "step_bleed",
+        name: "逐跳失血",
+        duration_mode: "fixed_time",
+        tick_mode: "step",
+        tick_interval: 1,
+        next_tick_at: 1,
+        periodic_effects: [{ path: "hp", op: "-=", expr: "2" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+    const resGm = settleTimeStatuses(tExpireGm, 480, fixedDice(1));
+    assert.equal(resGm.triggeredGm, true);
+    assert.equal(tExpireGm.sys.saveData().gm_trigger, true);
+    // 只执行了 T=1..5 共 5 次（100 -> 90）
+    assert.equal((tExpireGm.characters.tree("C0")["hp"] as { value: number }).value, 90);
+    const remaining = readCharacterStatuses(tExpireGm.characters.tree("C0"), tExpireGm.world.world);
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0]!.id, "step_bleed");
+    assert.equal(remaining[0]!.next_tick_at, 6);
+
+    // B. 触发器回调在中途返回 triggerGm 与重复 ui_event（去重保留最后一条）
+    const tTrigGm = makeStatusTruth(0);
+    applyStatusEffect(
+      tTrigGm,
+      "C0",
+      {
+        id: "step_dot",
+        name: "持续扣血",
+        duration_mode: "fixed_time",
+        tick_mode: "step",
+        tick_interval: 1,
+        next_tick_at: 1,
+        periodic_effects: [{ path: "hp", op: "-=", expr: "1" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+    let callCount = 0;
+    const resTrig = settleTimeStatuses(tTrigGm, 480, fixedDice(1), {
+      evaluateTriggers: () => {
+        callCount += 1;
+        return {
+          changes: [],
+          triggerGm: callCount === 4,
+          uiEvents: [
+            {
+              event: "tick_pulse",
+              payload: { step: callCount },
+              triggerId: "custom_trig",
+              bindingKey: "C0",
+            },
+          ],
+        };
+      },
+    });
+    assert.equal(callCount, 4);
+    assert.equal(resTrig.triggeredGm, true);
+    assert.equal((tTrigGm.characters.tree("C0")["hp"] as { value: number }).value, 96);
+    assert.equal(
+      readCharacterStatuses(tTrigGm.characters.tree("C0"), tTrigGm.world.world)[0]!.next_tick_at,
+      5,
+    );
+    assert.equal(resTrig.uiEvents.length, 1);
+    assert.deepEqual(resTrig.uiEvents[0], {
+      event: "tick_pulse",
+      payload: { step: 4 },
+      triggerId: "custom_trig",
+      bindingKey: "C0",
+    });
   });
 });

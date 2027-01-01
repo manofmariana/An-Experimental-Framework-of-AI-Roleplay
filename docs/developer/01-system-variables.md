@@ -215,10 +215,10 @@
 - **`remaining_turns`**：可空数值，`fixed_turns` 模式下剩余的自身行动次数。
 - **`tick_interval`**：可空数值，`fixed_time` 模式下每隔多少分钟触发一次周期效果（tick）。
 - **`next_tick_at`**：可空数值，`fixed_time` 模式下一次 tick 的绝对分钟时钟。
-- **`tick_mode`**：`fixed_time` 状态的周期结算模式，封闭枚举（缺省 `"step"`）：
-  - `"step"`：现行逐次循环结算（受单次 `64` tick 上限约束，适合需要逐次判定或含 `periodic_save` 的状态）；
-  - `"batch"`：按经过时间合并为**单次**结算——一次性算出完整周期数 `ticks` 与经过时长 `elapsed = ticks * tick_interval`，仅调用 1 次 `periodic_effects` 并直接推进 `next_tick_at`（受 `expires_at` 截断，彻底消除长睡眠/长途赶路下的 64 次上限截断与欠账追补）。公式中可直接读取 `ticks` 与 `elapsed` 两个只读局部变量（`step` 模式下同样提供 `ticks = 1` 与单次 `elapsed`，保证同一公式兼容两种模式）。若状态同时配置了 `periodic_save.interval_mode === "tick"`，会强制回退为 `"step"` 模式逐次掷骰检定。
-- **`wake_scheduler`**：布尔值，控制是否把 `fixed_time` 状态的 `next_tick_at` 上报给调度器作为唤醒事件。未显式指定时跟随实际生效的 `tick_mode`（`step` 默认 `true`，`batch` 默认 `false`），这样 `"batch"` 状态的连续恢复/衰减默认不会每分钟打断调度器；但 **`expires_at` 始终上报**，确保到期清算仍准点执行。
+- **`tick_mode`**：`fixed_time` 状态的周期结算模式，封闭枚举（**缺省 `"auto"`**；通常作者与 GM 无需手工指定，只需声明它是周期性 `fixed_time` 状态）：
+  - `"auto"`（默认）：框架自动构建耦合图（把周期效果目标沿从动公式与数值路由展开到下游路径），只要命中任意启用触发器的条件读取/管理目标、或其他生效 `fixed_time` 状态的依赖路径，或含掷骰/`periodic_save(tick)`/非闭式赋值，就自动切入**内存草稿时间轴 `"step"`**逐 tick 推演并联动触发器、遇稳态早退、遇中途 `trigger_gm` 立即停顿，最后只提交**每个变化路径 1 条净 `VarChange`**（安全上限 `10000` 步，无 64 次欠账）；否则自动走 O(1) **`"batch"`** 快进。
+  - `"step"` / `"batch"`：向后兼容的显式覆盖值（`"step"` 强制走草稿时间轴，`"batch"` 在无 `periodic_save(tick)` 时强制 O(1) 快进）。公式中均可直接读取 `ticks` 与 `elapsed` 两个只读局部变量（`"step"` 模式下提供 `ticks = 1` 与单次 `elapsed`）。
+- **`wake_scheduler`**：布尔值，控制是否把 `fixed_time` 状态的 `next_tick_at` 上报给调度器作为唤醒事件。未显式指定时，仅显式 `"batch"` 默认 `false`，`"auto"` 与 `"step"` 默认 `true`；若不希望某状态每分钟打断调度器（例如长睡眠/长途赶路下的连续恢复或耦合状态），显式设为 `false` 即可——**`expires_at` 始终上报**，确保到期清算准点执行。
 - **`turns_until_tick`**：可空数值，`fixed_turns` 模式下距离下一次 tick 还剩多少次自身行动。
 - **`on_expire`**：到期时执行的收尾动作，封闭枚举（默认 `"clear"`）：
   - `"clear"`：仅移除状态本身；
@@ -236,7 +236,7 @@
 - **`removeabilities`**：`ability_list`，状态生效期间从宿主 `has_abilities` **临时压制/移除**的行动能力名。
 - **`host_detags`**：`tag_content_list`（`{ name, level }` 数组），状态生效期间向宿主角色根**注入的内容侧反制 TAG**（典型用途是隐身、幻术遮蔽等，让低感知读者看不见宿主）。
 - **`immune_tags`**：`tag_object_list`，免疫判定的 TAG 名单：在施加新状态时，如果目标角色当前已持有的 `has_tag` 集合命中了 `immune_tags` 中的任一 TAG，施加会被直接拦截（返回 `reason: "immune"`）。
-- **`modifiers`**：`string_list`（字符串数组）。用于记录该状态携带的修饰说明/标签供模板、提示词或扩展读取；**注意：当前核心结算引擎仅对它做保存、透传与解码，没有针对它执行内置数值计算。**
+- **`modifiers`**：`string_list`（字符串数组）。用于记录该状态携带的数值修正词条（如 `"ATK + 10"`、`"ATK - 100% [zero_mult]"`）。它**不会**在未配置配方时隐式自动套用，但可以通过声明式从动配方 `get_buffs`（`sources: ["statuses[*].modifiers"]`）原生扫描聚合，支持加减与 `-100%` 独立乘区归零，并自动跳过 `enabled: false` 的状态。
 
 #### （6）周期效果（`periodic_effects`）
 数组，每个元素定义一次 tick 触发时要对宿主执行的变量修改，含 3 个必填字符串字段：
