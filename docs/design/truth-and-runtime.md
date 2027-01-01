@@ -33,7 +33,7 @@
 - **`characters.json`**：`{characters:{cid: tree}}` 单文件，`C0` 与 NPC 同构——角色树 = 框架字段 + 作者变量，节点 = 容器/数组/末端，末端 = `{value, tags, formula?}` 外壳；无 `vars` 层、无 `systemTags` 键（TAG 只在末端外壳）。
   - **框架字段**：
     - `cid`（= `manifest.id`，建角时物化，仅程序写）；
-    - `name` / `reaction` / `omniscience`（自由）；
+    - `name` / `reaction`（自由）；
     - 可选 `avatar`（自由可空，仅接受安全图片文件名 `.png`/`.jpg`/`.jpeg`/`.webp`，不进入 LLM 提示词）；
     - `level{current, upgraded}`（自由）、`bonus`（自由账本，开局 `0`）；
     - `location{name}`（自由，沿途开放坐标等作者分叉）；
@@ -78,7 +78,7 @@
 
 #### 开场白（可选世界包文件 `openings.json`）
 
-- **结构与校验**：数组结构 `[{id, title, summary?, prose, events?: [{content, tags?: [{name, level 1..19}]}]}]`，严格校验（`id` trim 后非空且互不重复、标题/正文/事件内容非空、TAG 等级 1–19；缺文件返回 `[]`）。
+- **结构与校验**：数组结构 `[{id, title, summary?, prose, events?: [{content, tags?: string[][]}]}]`，严格校验（`id` trim 后非空且互不重复、标题/正文/事件内容非空、DNF 渠道链元素为非空字符串；缺文件返回 `[]`）。
 - **会话创建语义**：WS `new_session` 与 `SessionOptions` 接受 `openingId?: string | null`（省略 = 自动选首套，无开场白则空开局；`null` = 显式跳过；`string` = 按 `id` 精确匹配，找不到在落盘前抛错拒装）。
 - **初始化落账（`seq: 0`）**：
   - 选中后在 Generation 1 初始化提交前确定性写入：`ArchiveStore` 追加唯一 `seq: 0, kind: "opening"` 条目，`EventsStore` 逐条写入 `evt_1..evt_n`（`seq: 0, kind: "opening"`，`t = world.time.clock`，省略 `tags` 默认空数组广播全员可见）。
@@ -92,7 +92,7 @@
 - **设计定位**：框架只提供「开局主角写入口子」与「隔离前端宿主」，不替世界包固化加点/出身/选图规则；任意世界包可按需放置 `data/assets/{setId}/creation/index.html`（及同目录静态资源），由纯前端自定义界面自由计算属性、背景、预设/自定义头像乃至读取地图后写入坐标变量，最终统一汇入 `new_session.playerOverrides`。
 - **覆写契约与安全校验（`src/vars/playerOverrides.ts`）**：
   - `PlayerOverridesSchema`：`{ vars?: Record<string, unknown>, avatar?: string | null, avatarUpload?: { filename: string, dataBase64: string } }`（`.strict()`）。
-  - `validatePlayerOverridePath` 按合并后的 `character` 声明根解析路径并复用 `CHARACTER_FIELD_POLICY`：禁止程序维护字段（`program`，如 `cid`/`isPlayer`/`group`/`channel`/`timer`/`travel`/`workingset` 等）、`omniscience`、经 `vars` 写 `avatar`、从动公式末端（`formula !== undefined`）、未声明路径、绝对根前缀（`world.`/`characters.`/`sys.`）、通配段 `[*]` 与越界/封闭 `map` 键。数组与无受限子字段的容器/映射可整体覆写并由 `normalizeInstance` 校验元素结构与容量。
+  - `validatePlayerOverridePath` 按合并后的 `character` 声明根解析路径并复用 `CHARACTER_FIELD_POLICY`：禁止程序维护字段（`program`，如 `cid`/`isPlayer`/`group`/`channel`/`timer`/`travel`/`workingset` 等）、经 `vars` 写 `avatar`、从动公式末端（`formula !== undefined`）、未声明路径、绝对根前缀（`world.`/`characters.`/`sys.`）、通配段 `[*]` 与越界/封闭 `map` 键。数组与无受限子字段的容器/映射可整体覆写并由 `normalizeInstance` 校验元素结构与容量。
   - `applyPlayerOverridesToManifest` 在 `player.json` 深拷贝上合并覆写：框架顶层键（`name`/`reaction`/`alive`/`unit_count`/`location.name`/`level.*`/`initiative.*`/`long_term_memory`/`relations`/`tools`/`statuses`/`routes`）映射到 manifest 对应字段，作者路径（含 `location.map_id`/`location.x`/`location.y` 等地图绑定变量、嵌套属性与对象侧 `attachtags`/`attachabilities`）深度写入 `manifest.vars` 且保留同级未覆盖字段；`bonus` 记为延迟写字段。
 - **会话装配落盘（`src/application/sessionFactory.ts`）**：
   - WS `new_session`、控制器与 `SessionOptions` 透传可选 `playerOverrides`（无此字段时 100% 保持原行为，`SAVE_SCHEMA_VERSION` 保持 `47`）。
@@ -107,7 +107,7 @@
 - **契约与模型**（`src/vars/maps.ts`）：
   - `MapsRegistrySchema`：`bindings` 默认 `{ mapIdPath: "location.map_id", xPath: "location.x", yPath: "location.y", regionPath: "location.region", levelPath: "location.level" }`，依托角色 `location` 容器沿途分叉扩展，不启用地图的卡零字段负担；顶层可选 `travel` 全局旅途配置（`speedExpr` / `baseSpeed` / `groupSpeedMode: "min"|"avg"|"max"` / 可选 `distanceUnit: "m"|"km"` / `roadSnapMaxDistance` / `peacefulWake: { enabled, probability, maxWakesPerTrip }`）。`speedExpr` 与 `baseSpeed` 的单位为「距离单位/分钟」，`roadSnapMaxDistance` 按 `distanceUnit` 解释；未配置 `distanceUnit` 但地图有 `scale` 时沿用该地图的 `scale.unit`。
   - `maps[]` 支持多图与父子层级：每张含唯一 `id`/`name`/`width`/`height`/可选 `background`/可选 `kind: "world"|"submap"|"scene"`/成对可选 `parentMapId` 与 `parentLocationId`（禁止悬空、成环与同一父地点被多张子图认领）/ `routingMode: "straight"|"road"`（缺省 `"straight"`）/ 可选 `encounterDistance`/可选现实比例尺 `scale: { unitsPerPixel, unit: "m"|"km" }`/分级 `regions[]`/折线 `roads[]`/显式连接点 `junctions[]`（缺省空数组）/具体 `locations[]`。地点与连接点坐标须位于 `[0, width] × [0, height]`。
-  - **区域（`regions[]`）**：多边形顶点 `polygon`（≥ 3 点，矩形以 4 顶点表达）、可选 `parentId`（同图存在且防成环）、`level`、动态 `levelRules`、`passable`、`passableWhen`、`requiredAbilities`、`speedFactor`、`speedFactorRules`、可选标签微调 `labelOffset: { x, y }`（有限数、允许负值）与 `labelHidden: boolean`、`description` 与内容侧 `tags`（`level` 1–19）。
+  - **区域（`regions[]`）**：多边形顶点 `polygon`（≥ 3 点，矩形以 4 顶点表达）、可选 `parentId`（同图存在且防成环）、`level`、动态 `levelRules`、`passable`、`passableWhen`、`requiredAbilities`、`speedFactor`、`speedFactorRules`、可选标签微调 `labelOffset: { x, y }`（有限数、允许负值）与 `labelHidden: boolean`、`description` 与内容侧 DNF 渠道链 `tags: string[][]`。
   - **道路（`roads[]`）**：折线顶点 `points`（≥ 2 点）、可选显式绑定 `pointRefs`（与 `points` 等长的 `{ kind: "location"|"junction", id } | null` 数组；非空引用须指向同图存在的地点或连接点）、`bidirectional`（缺省 `true`）、可选 `level`、`levelRules`、`speedFactor`、分段移速系数 `segmentFactors`（长度须等于 `points.length - 1`）、`speedFactorRules`、`passable`、`passableWhen`、`requiredAbilities`、可选标签微调 `labelOffset` 与 `labelHidden`、`description` 与内容侧 `tags`（用于密道隔离）。`resolveMapRoadPoints(map, road)` 按 `pointRefs` 取地点/连接点当前坐标，有效绑定覆盖裸坐标，空或失效引用回退 `points[i]`；旧 `maps.json` 缺少 `junctions`/`pointRefs` 时按空数组/裸坐标完全兼容。
   - **地点（`locations[]`）**：坐标 `(x, y)`、可选显式 `regionId`、可选 `level`、`levelRules`、`speedFactor`、`speedFactorRules`、`passable`、`passableWhen`、`requiredAbilities`、可选标签微调 `labelOffset` 与 `labelHidden`、`description` 与内容侧 `tags`。
   - 全部 `passableWhen`/`levelRules[].when`/`speedFactorRules[].when`/`travel.speedExpr` 均做无骰子表达式语法校验；传入非空能力注册表时校验所有 `requiredAbilities` 已登记。
@@ -155,7 +155,7 @@
 - **直编 Modal**：`「变量 / 事件」` 两标签页（一次只显示一个）：
   - **变量页** = 树状**状态编辑器**（世界/角色切换；`world.time` 恒只读；无高级模式开关）：
     - **仅程序字段**恒只读并带「仅程序」徽记；
-    - 自由字段按声明可编：`level`/`bonus`/`omniscience`/`location`/`relations`/`long_term_memory`/`name`/`age`/`reaction`/`initiative` 等——`omniscience` 前端钳制 `0-6`、`level` 容器 `current`/`upgraded` 子字段行编辑、`initiative` 为 `null` 时两值齐全整体写回、`relations` 条目增删（按 `cid` 追加/按下标摘除）、`long_term_memory` 行编辑；
+    - 自由字段按声明可编：`level`/`bonus`/`location`/`relations`/`long_term_memory`/`name`/`age`/`reaction`/`initiative` 等——`level` 容器 `current`/`upgraded` 子字段行编辑、`initiative` 为 `null` 时两值齐全整体写回、`relations` 条目增删（按 `cid` 追加/按下标摘除）、`long_term_memory` 行编辑；
     - 状态操作 = 末端写值 / 外壳 `tags` 与 `tag_list` chip 编辑（条目名称下拉给框架内置系统 TAG 建议，自由输入不受限）/ 结构化数组元素增删（按元素结构物化空白、只动实例不动模板）；
     - 从动末端值只读、`formula` 只读标注（`tags` 池与带 `formula` 的变量恒只读）；
     - 保存载荷 = 纯变量树工作副本（`sys` 结构编辑不经本通道）；直编后两域全量级联，从动值回归计算值。

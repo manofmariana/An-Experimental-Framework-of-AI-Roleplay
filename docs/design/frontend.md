@@ -121,9 +121,9 @@
 
 - **状态栏 = 人类用户视角的变量渲染层**（不是提示词注入，不是真相）。
 - 服务端随 `snapshot`/`transition` 下发 `status = {playerCid, denied[]}`：
-  - **拟真模式**：以 `isPlayer` 角色的有效 TAG 集逐末端求值——落盘 `has_tag` 池（从动公式已统一并入自身 `cid`、`location.coords[*].regions ∪ location.name`、频道号与 `channel_methods`）+ `omniscience` 权重 + `cid`/`channel`/`location` 开放类别实例（`location` 汇总各角色 `coords[*].regions ∪ location.name`），与注入侧同一口径（复用 `actionReaderScope`）；失败末端的绝对路径（`world.time.h` / `characters.C0.skills[0].name`）进 `denied`。
-  - **全知模式**：恒空（权重 6 + 强制全知已覆盖全部非空组，不需要第二套计算）。
-  - `appearance=false` 且非玩家自身的角色子树逐末端加 `{fappear, 6}` 虚拟挂载；`world`/`characters` 两树求值前做 `vars-tags` 读取期合并（`cid` 类按属主分发）；**不套用升级/余额的进度门控**（那是 GM/正文可见性，玩家自己的点数必须可见）。
+  - **拟真模式**：以 `isPlayer` 角色的有效 TAG 集逐末端求值——落盘 `has_tag` 池（从动公式已统一并入自身 `cid`、`location.coords[*].regions ∪ location.name`、频道号与 `channel_methods`）+ `cid`/`channel`/`location` 开放类别实例（`location` 汇总各角色 `coords[*].regions ∪ location.name`），与注入侧同一口径（复用 `actionReaderScope`）；失败末端的绝对路径（`world.time.h` / `characters.C0.skills[0].name`）进 `denied`。
+  - **全知模式**：恒空（`系统全知` 穿透全部渠道链，不需要第二套计算）。
+  - `appearance=false` 且非玩家自身的角色子树逐末端经 `extendAllChains(tags, "fappear")` 虚拟扩链；`world`/`characters` 两树求值前做 `vars-tags` 读取期合并（`cid` 类按属主分发，含 `extend_tags` 与宿主 `host_extend_tags`）；**不套用升级/余额的进度门控**（那是 GM/正文可见性，玩家自己的点数必须可见）。
 - **`denied` 数据照发**：模糊是体验机制，不是安全边界；服务端现阶段不做硬遮蔽。`snapshot` 必带投影；`transition` 仅在投影变化时带 `changed.status`（未携带 = 沿用上次）。
 
 ### 3.2 次级单位跨页前端支持
@@ -140,7 +140,7 @@
 - 格式严格跟随档内变量模板 `varsTemplate`（经 `GET /api/session/state/sys` 拉取，实例仅填值，模板声明但未初始化的变量按序占位 `"—"`）。
 - 侧栏面向游玩保持克制：顶部单行世界时间条（`world.time` + `periods` 时段）+ 紧凑 CRPG 角色名片列表（主控置顶，仅显示头像、姓名、`Lv.X`、地点名、主控/在场/通话微标与基础资源条；无资源条时以核心数值兜底）。
 - 资源条（`.of-resource-bar`）自动识别可消耗 `{current, max}` 资源（`HP`/低血/`MP`/`SP`/通用资源，支持亮/暗双模式语义色与平滑宽度过渡）；其余 `{current, max, origin?}` 复合属性（如 `ATKP`/`ATKM`/`DEFP`/`DEFM`/`PENP`/`PENM`）自动归一为单条 KPI 属性格。
-- 点击任意角色名片或世界条经 `createModal` 打开完整角色/世界详情界面（`.sb-sheet-modal`），分展示角色档案与层级、加宽资源条、按模板增殖的全部 KPI 属性网格、装备/物品/技能对象卡片组、关系/记忆/工具，以及默认折叠的底层系统与标签区（`cid`/`tags`/`attachtags`/`timer`/`group`/`acted`/`reaction`/`omniscience`/`initiative`）。
+- 点击任意角色名片或世界条经 `createModal` 打开完整角色/世界详情界面（`.sb-sheet-modal`），分展示角色档案与层级、加宽资源条、按模板增殖的全部 KPI 属性网格、装备/物品/技能对象卡片组、关系/记忆/工具，以及默认折叠的底层系统与标签区（`cid`/`tags`/`attachtags`/`timer`/`group`/`acted`/`reaction`/`initiative`）。
 - 侧栏与详卡共享拟真/全知视角切换（`localStorage` 持久化）与 `denied` 模糊 + 点击揭示机制。
 
 ### 3.4 可定制区与契约
@@ -200,11 +200,11 @@
 - **7 个独立子工作区**（顶部分段页签切换，一次构建、显隐切换保留状态与滚动位；所有未保存改动共同纳入世界页离开/切包守卫）：
 
 #### ① 世界书
-- 主从分栏：左栏搜索 + 全部/启用/停用筛选 + 条目列表；右栏 ID/启用开关/TAG `名称:等级 1–19` 可视化 Chip 编辑器/大正文。
+- 主从分栏：左栏搜索 + 全部/启用/停用筛选 + 条目列表；右栏 ID/启用开关/TAG DNF 渠道链可视化 Chip 编辑器/大正文。
 
 #### ② 开场白
 - 挂载 `views/openings-editor` + `views/openings-model`，经 `GET/PUT /api/worlds/:setId/openings` 读写 `openings.json`。
-- 主从分栏增删改/上下调序、编辑 `id`/`title`/`summary`/`prose` 并实时预览 `.opening-card`、维护配套初始事件与内容侧 TAG `name` + `level 1–19` 补全、独立保存/还原与脏态离开守卫。
+- 主从分栏增删改/上下调序、编辑 `id`/`title`/`summary`/`prose` 并实时预览 `.opening-card`、维护配套初始事件与内容侧 TAG DNF 渠道链 `string[][]` 补全、独立保存/还原与脏态离开守卫。
 
 #### ③ 变量结构（全幅思维导图画布 + TAG 附加融合）
 - **双模型聚合**：聚合 `var-decl-model` 与 `vars-tags-model` 共享同一实时 `template` 工作副本（新增变量即刻可挂 TAG、重命名节点联动 `renameSubtree` 迁移 TAG、删除变量自动 `removeSubtree` 修剪残留附加）。
