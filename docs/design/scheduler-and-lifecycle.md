@@ -114,7 +114,7 @@
   - **职责三合一**：
     1. **防重入**：频道持有者不进任何联系人列表注入，持有者自身也看不到名单——占位符整体置空；
     2. **生命周期**：任意两个持有者 `location` 不同 → 跨场景存在；全同地 → 全清，仍非组位置的持有者离场等结算；
-    3. **频道 TAG**：编号 = `channel` 开放类别实例，字段 A 言行条目挂 `频道@2` 只对同频道可见；手段 TAG A/V 由程序按 `channel_methods` 临时挂载给**频道持有者**——同地非持有者不获得，组装时并入、不常驻变量。
+    3. **频道 TAG**：编号 = `channel` 开放类别实例，字段 A 言行条目挂 `频道@2` 只对同频道可见；手段 TAG A/V 由 `has_tag` 的 `union { sys: "channel" }` 从动公式随 `channel` 非空一并派生给**频道持有者**（退频道自动移出），同地非持有者不获得。
 - **`public`/`private` 扩员（`contact`/`confirm` 各自独立）**：
   - `contact` 的 `mode`/`publicCids` 只决定**邀请者一侧**，`confirm` 的 `mode`/`publicCids` 只决定**被邀请者一侧**；缺省 `private`，互不要求一致。
   - `private` 只保留 `principal`；`public` 在确认时扩员：

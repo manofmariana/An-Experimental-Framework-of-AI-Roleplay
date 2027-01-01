@@ -10,9 +10,9 @@
  * 通过 = 该动作对该读者可见（可被选中、可被执行），不通过 = 看不到也不能用。
  * 公共与私有条目都要再过所需能力（required_abilities）纯与过滤：能力体系启用或动作
  * 声明了非空所需能力时，缺能力 = 不可见（但定义仍留在解析面，执行期据此区分
- * "不可见"与"缺少能力"）。私有条目跳过 TAG 求值。读者上下文与投影层同口径：对象侧
- * 有效池
- *（has_tag）∪ 工具 AV 临时挂载 + 叙事全知权重 + 开放类别实例集；condition 按该角色
+ * "不可见"与"缺少能力"）。私有条目跳过 TAG 求值。读者上下文与投影层同口径：有效
+ * TAG 集 = 落盘 has_tag 池（从动公式已并入 cid、多级坐标区域链、地点名、频道号与
+ * channel_methods）+ 叙事全知权重 + 开放类别实例集；condition 按该角色
  * 变量树求真（fail-closed）。执行者可见作用域 = 公共可见条目 ∪ 自己的私有条目，按名称索引，
  * 私有优先（同名冲突在编译期一律拒绝）。
  *
@@ -31,8 +31,6 @@ import { assertValidRefPath, resolveNodeOverlay } from "../vars/refs.js";
 import { characterEvalScope } from "../vars/systemChar.js";
 import { resolveAttachLayers, splitVarPath, type VarsTemplate } from "../vars/template.js";
 import { inheritedMountsAt, isShellInstance, readTerminal, type TagMount } from "../vars/tree.js";
-import { EMPTY_MAPS_REGISTRY, type MapsRegistry } from "../vars/maps.js";
-import { resolveCharacterLocationTagNames, type MapEvalRoots } from "../vars/mapTravel.js";
 import {
   assertActionScopeNameUnique,
   compileCharacterActions,
@@ -105,73 +103,32 @@ export function readActionCatalog(world: Record<string, unknown>, template: Vars
   };
 }
 
-/** 安全读取地图注册表：sys 无法解析（缺结构件的假真值）按未启用地图处理。 */
-function readMapsRegistrySafe(truth: TruthStores): MapsRegistry {
-  try {
-    const sys = truth.sys as { saveData?: () => unknown } | undefined;
-    const raw = sys?.saveData?.();
-    if (raw === undefined) return EMPTY_MAPS_REGISTRY;
-    return parseSys(raw).mapsRegistry;
-  } catch {
-    return EMPTY_MAPS_REGISTRY;
-  }
-}
-
 /**
  * 角色读者 TAG 求值上下文（与投影层同口径）：
- * 有效 TAG 集 = 对象侧 has_tag 池 ∪ 当前多级位置 TAG 名 ∪ 持频道者的 channel_methods
- * 临时挂载（A/V 纯名；无频道 = 无）；叙事全知权重 = omniscience 系统字段；开放类别实例集 =
- * cid/channel/location（启用地图时 location 含所有角色展开后的多级位置名）。
+ * 有效 TAG 集 = 落盘 has_tag 池（从动公式已并入多级坐标区域链、地点名、频道号与
+ * channel_methods）；叙事全知权重 = omniscience 系统字段；开放类别实例集 =
+ * cid/channel/location（location = 各角色 location.coords[*].regions ∪ 地点名）。
  */
-export function actionReaderScope(
-  truth: TruthStores,
-  cid: string,
-  mapsRegistry?: MapsRegistry,
-): ReaderScope {
+export function actionReaderScope(truth: TruthStores, cid: string): ReaderScope {
   const state = truth.characters.get(cid);
   const all = Object.values(truth.characters.all());
-  const registry = mapsRegistry ?? readMapsRegistrySafe(truth);
-  const mapsEnabled = registry.maps.length > 0;
-  const roots: MapEvalRoots | null = mapsEnabled
-    ? {
-        world: truth.world.world as Record<string, unknown>,
-        characters: truth.characters.trees() as Record<string, unknown>,
-      }
-    : null;
-  const clock = mapsEnabled ? truth.world.clock : 0;
-  const locationTagCache = new Map<string, readonly string[]>();
-  const locationTagNamesOf = (targetCid: string): readonly string[] => {
-    const cached = locationTagCache.get(targetCid);
-    if (cached !== undefined) return cached;
-    let names: readonly string[];
-    if (roots === null) {
-      names = [truth.characters.get(targetCid).location.name];
-    } else {
-      names = resolveCharacterLocationTagNames(
-        truth.characters.tree(targetCid),
-        registry,
-        roots,
-        clock,
-      );
-    }
-    locationTagCache.set(targetCid, names);
-    return names;
-  };
   const tags = new Set(truth.characters.tagNames(cid));
-  for (const name of locationTagNamesOf(cid)) tags.add(name);
-  if (state.channel !== null) {
-    for (const method of state.channel_methods) tags.add(method);
+  const locations = new Set<string>();
+  for (const item of all) {
+    for (const entry of item.location.coords ?? []) {
+      for (const region of entry.regions) {
+        if (region.trim() !== "") locations.add(region);
+      }
+    }
+    locations.add(item.location.name);
   }
-  const locationInstances = mapsEnabled
-    ? new Set(all.flatMap((item) => [...locationTagNamesOf(item.cid)]))
-    : new Set(all.map((item) => item.location.name));
   return {
     tags,
     omniscienceWeight: state.omniscience,
     categoryInstances: {
       cid: new Set(Object.keys(truth.characters.all())),
       channel: new Set(all.flatMap((item) => (item.channel === null ? [] : [String(item.channel)]))),
-      location: locationInstances,
+      location: locations,
     },
   };
 }
@@ -252,7 +209,7 @@ export function readActionScope(
   const abilityAllows = (entry: ActionCatalogEntry): boolean =>
     !(enabled || entry.requiredAbilities.length > 0) || hasAllAbilities(held, entry.requiredAbilities);
 
-  const readerScope = actionReaderScope(truth, cid, parsed.mapsRegistry);
+  const readerScope = actionReaderScope(truth, cid);
   const visiblePublic = publicSet.entries.filter(
     (entry) =>
       isActionActiveFor(truth, cid, entry.activeWhen, publicSet.raw[entry.id]) &&
@@ -380,7 +337,7 @@ export function resolveActionSelectorCandidates(
   if (action.selectors.length === 0) return result;
   const actorRoot = characterEvalScope(truth.characters.tree(cid), truth.world.world);
   const worldRoot = truth.world.world;
-  const readerScope = actionReaderScope(truth, cid, parsed.mapsRegistry);
+  const readerScope = actionReaderScope(truth, cid);
   const categories = new Set<string>(TAG_CATEGORIES);
   const worldLayers =
     action.selectors.some((selector) => selector.sourceRoot === "world")

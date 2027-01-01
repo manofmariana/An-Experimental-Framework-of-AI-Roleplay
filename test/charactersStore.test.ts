@@ -114,6 +114,61 @@ describe("setVars 系统字段级联 tags 池", () => {
     assert.deepEqual(store.tagNames("C1001"), ["C1001", "灯塔"]);
   });
 
+  it("channel_methods 从动入池：持频道 + A/V → 池含编号与 A/V；退频道清空 → 全部移出", () => {
+    const store = CharactersStore.fromManifests([manifest()], 1000, DECL);
+    store.setVars("C1001", { channel: 3, channel_methods: ["A", "V"] });
+    assert.deepEqual(store.tagNames("C1001"), ["C1001", "灯塔", "3", "A", "V"]);
+    // 单独改 channel_methods 也触发池重算
+    const methodsChange = store.setVars("C1001", { channel_methods: ["A"] });
+    assert.ok(methodsChange.some((c) => c.path === "characters.C1001.has_tag"));
+    assert.deepEqual(store.tagNames("C1001"), ["C1001", "灯塔", "3", "A"]);
+    const down = store.setVars("C1001", { channel: null, channel_methods: [] });
+    assert.deepEqual(store.tagNames("C1001"), ["C1001", "灯塔"]);
+    assert.ok(down.some((c) => c.path === "characters.C1001.has_tag"));
+  });
+
+  it("location.coords 透传与级联：建角带坐标 → 池含区域链 + 地点名；改地点名/整体写 location 均保留 coords", () => {
+    const coords = [
+      { map_id: "anduria_city", x: 150, y: 500, regions: ["西北郊区与学府大道"] },
+      { map_id: "royal_academy", x: 100, y: 100, regions: ["王立高等学校", "学府核心区"] },
+    ];
+    const store = CharactersStore.fromManifests(
+      [buildManifest({ id: "C1001", name: "林雾", location: { name: "大图书馆", coords } as never })],
+      1000,
+      DECL,
+    );
+    assert.deepEqual(store.tagNames("C1001"), [
+      "C1001",
+      "西北郊区与学府大道",
+      "王立高等学校",
+      "学府核心区",
+      "大图书馆",
+    ]);
+    assert.deepEqual(store.get("C1001").location.coords, coords);
+    // 单字段更新 location.name：保留现有 coords，池以新地点名替换
+    const nameChanges = store.setVars("C1001", { location: { name: "酒馆" } });
+    assert.ok(nameChanges.some((c) => c.path === "characters.C1001.has_tag"));
+    assert.deepEqual(store.get("C1001").location, { name: "酒馆", coords });
+    assert.deepEqual(store.tagNames("C1001"), [
+      "C1001",
+      "西北郊区与学府大道",
+      "王立高等学校",
+      "学府核心区",
+      "酒馆",
+    ]);
+    // 整体写 location（显式给 coords）→ 替换坐标并重算池
+    const newCoords = [{ map_id: "anduria_city", x: 600, y: 250, regions: ["安都瑞尔", "安都瑞尔内城", "市政区"] }];
+    store.setVars("C1001", { location: { name: "市政厅", coords: newCoords } });
+    assert.deepEqual(store.tagNames("C1001"), ["C1001", "安都瑞尔", "安都瑞尔内城", "市政区", "市政厅"]);
+    // 存档回环保留 coords
+    const reloaded = new CharactersStore(store.saveData().characters);
+    assert.deepEqual(reloaded.get("C1001").location, { name: "市政厅", coords: newCoords });
+    // 旧世界包/无 coords：视图不带 coords 字段
+    const legacy = CharactersStore.fromManifests([manifest()], 1000, DECL);
+    assert.equal(Object.hasOwn(legacy.get("C1001").location, "coords"), false);
+    assert.deepEqual(legacy.get("C1001").location, { name: "灯塔", level: 1 });
+  });
+
   it("未持有模板（characterDecl 缺省）→ setVars 不重算池（提交边界由存档安全网兜底）", () => {
     const store = new CharactersStore({ C1001: CharactersStore.fromManifests([manifest()], 1000, DECL).tree("C1001") });
     const changes = store.setVars("C1001", { location: { name: "集市" } });

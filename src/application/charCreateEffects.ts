@@ -74,13 +74,20 @@ function pkgProfileExtras(pkg: CharCreatePackage | undefined, characterDecl: Con
   if (typeof pkg.location === "object" && pkg.location !== null) {
     const locExtras: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(pkg.location)) {
-      if (k === "name" || v === undefined) continue;
+      if (k === "name" || k === "coords" || v === undefined) continue;
       if (k === "level" && !declaresPath(characterDecl, "location.level")) continue;
       locExtras[k] = v;
     }
     if (Object.keys(locExtras).length > 0) extras["location"] = locExtras;
   }
   return extras;
+}
+
+/** 建角包 location.coords（系统可选数组字段；非数组或非对象元素由树构造过滤）。 */
+function locationCoordsFrom(pkgLocation: CharCreatePackage["location"]): unknown[] | null {
+  if (pkgLocation === undefined || typeof pkgLocation === "string") return null;
+  const raw = (pkgLocation as Record<string, unknown>)["coords"];
+  return Array.isArray(raw) ? raw : null;
 }
 
 function finalizeTree(
@@ -147,6 +154,7 @@ export function buildSecondaryTree(
   const at = `characters.${cid}`;
   const name = pkg?.name ?? request.name;
   const locationName = locationNameFrom(pkg?.location, request.location);
+  const locationCoords = locationCoordsFrom(pkg?.location);
   const unitCount = pkg?.unit_count ?? request.unit_count ?? 1;
   const swarmMultiplier = computeSwarmMultiplier(unitCount, template.swarmScale);
   const reaction = pkg?.reaction ?? request.reaction ?? 5;
@@ -170,7 +178,7 @@ export function buildSecondaryTree(
       cid,
       name,
       reaction,
-      location: { name: locationName },
+      location: { name: locationName, ...(locationCoords !== null ? { coords: locationCoords } : {}) },
       timer,
       group: request.group ?? 0,
       initiative: null,
@@ -205,6 +213,7 @@ export function buildPrimaryTree(
   const at = `characters.${cid}`;
   const name = pkg?.name ?? request.name;
   const locationName = locationNameFrom(pkg?.location, request.location);
+  const locationCoords = locationCoordsFrom(pkg?.location);
   const level = pkg?.level ?? request.level ?? { current: 1, upgraded: 1 };
   const reaction = pkg?.reaction ?? request.reaction ?? 5;
   const timer = request.timer === undefined ? clock : request.timer === null ? null : clock + request.timer;
@@ -227,7 +236,7 @@ export function buildPrimaryTree(
       cid,
       name,
       reaction,
-      location: { name: locationName },
+      location: { name: locationName, ...(locationCoords !== null ? { coords: locationCoords } : {}) },
       timer,
       group: request.group ?? 0,
       initiative: null,

@@ -89,6 +89,8 @@ function isDeclWritable(relPath: string, decl: DeclNode): boolean {
   if (decl.kind === "terminal") return decl.formula === undefined;
   if (decl.kind === "container") {
     for (const [key, child] of Object.entries(decl.children)) {
+      // location.coords 是程序维护的可选系统字段：不阻断 location 容器（name/作者扩展）整体覆写
+      if (relPath === "location" && key === "coords") continue;
       if (!isDeclWritable(`${relPath}.${key}`, child)) return false;
     }
   }
@@ -420,6 +422,7 @@ export function applyPlayerOverridesToManifest<T extends Record<string, unknown>
         }
         for (const [key, extra] of Object.entries(entries)) {
           if (key === "name") continue;
+          if (key === "coords") invalidValue("location.coords", "程序维护字段", "多级坐标由程序写入，禁止开局直写");
           setNestedValue(vars, `location.${key}`, extra);
         }
         break;

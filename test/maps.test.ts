@@ -722,6 +722,72 @@ describe("resolveCharacterMapPosition 与 scaffoldMapBindingsIntoTemplate", () =
     assert.equal(none.nearbyLocations.length, 0);
   });
 
+  it("location.coords 非空且末项有效时优先读取末项 map_id/x/y；空/非法 coords 回退旧扁平字段", () => {
+    const registry = parseMapsRegistry({ maps: [sampleMap()] });
+    // 旧扁平字段故意指向另一张图/另一坐标：优先采信 coords 末项（外壳数组形态）
+    const byCoords = resolveCharacterMapPosition(
+      {
+        location: {
+          name: { value: "老街市集", tags: [] },
+          map_id: { value: "ghost_map", tags: [] },
+          x: { value: 999, tags: [] },
+          y: { value: 999, tags: [] },
+          coords: {
+            value: [
+              { map_id: "mainland", x: 10, y: 10, regions: ["北境"] },
+              { map_id: "mainland", x: 130, y: 130, regions: ["北境", "老街市集"] },
+            ],
+            tags: [],
+          },
+        },
+      },
+      registry,
+    );
+    assert.equal(byCoords.source, "coordinates");
+    assert.equal(byCoords.mapId, "mainland");
+    assert.equal(byCoords.x, 130);
+    assert.equal(byCoords.y, 130);
+    assert.deepEqual(byCoords.regionChain.map((r) => r.id), ["r-outer", "r-market-small"]);
+
+    // 裸数组 + 外壳元素字段同样可读
+    const bare = resolveCharacterMapPosition(
+      {
+        location: {
+          name: "古井",
+          coords: [
+            {
+              map_id: { value: "mainland", tags: [] },
+              x: { value: 260, tags: [] },
+              y: { value: 260, tags: [] },
+              regions: { value: ["北境"], tags: [] },
+            },
+          ],
+        },
+      },
+      registry,
+    );
+    assert.equal(bare.mapId, "mainland");
+    assert.equal(bare.x, 260);
+    assert.equal(bare.y, 260);
+
+    // coords 为空或末项非法 → 回退旧扁平 map_id/x/y
+    const fallback = resolveCharacterMapPosition(
+      {
+        location: {
+          name: "街角",
+          map_id: "mainland",
+          x: 130,
+          y: 130,
+          coords: [{ map_id: "mainland", x: "bad", y: 130, regions: [] }],
+        },
+      },
+      registry,
+    );
+    assert.equal(fallback.mapId, "mainland");
+    assert.equal(fallback.x, 130);
+    assert.equal(fallback.y, 130);
+  });
+
   it("scaffoldMapBindingsIntoTemplate 补齐缺失字段且绝不覆盖已有声明", () => {
     const original = {
       world: { children: {} },

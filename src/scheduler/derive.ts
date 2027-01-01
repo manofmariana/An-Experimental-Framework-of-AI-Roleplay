@@ -5,7 +5,7 @@
  * 不读 Store / archive / LLM，无任何 IO——表驱动单测只喂内存快照字面量。
  * 待答邀请从各角色的 pendingInvitation 持久化状态直接选出，无内存投影缓存。
  */
-import { initiativeBatches, nextDue, nextStatusDue, orderGroups } from "./simulator.js";
+import { initiativeBatches, nextDue, nextStatusDue, orderGroups, sameLocation, type GroupableLocation } from "./simulator.js";
 import type { InvitationMode } from "../types.js";
 
 /** 无先攻值角色的触发批哨兵（任何真实投掷都取不到：批内无他人 → 批完成判定真空成立 → 立即 GM）。 */
@@ -30,7 +30,7 @@ export interface StoredPendingInvitation {
 export interface SchedulerCharacter {
   timer: number | null;
   group: number;
-  location: { name: string };
+  location: GroupableLocation;
   isPlayer: boolean;
   initiative: { value: number | null; group: number | null } | null;
   channel: number | null;
@@ -219,7 +219,7 @@ export function selectPendingInvitation(
       candidates.push({ cid, inv });
       continue;
     }
-    if (state.location.name !== inviter.location.name) continue;
+    if (!sameLocation(state.location, inviter.location)) continue;
     if (state.channel !== null) continue;
     if (!(inv.pre_wake_timer === null || inv.pre_wake_timer > clock)) continue;
     candidates.push({ cid, inv });

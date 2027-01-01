@@ -25,8 +25,6 @@ export interface TriggerRoots {
   world?: unknown;
   characters?: unknown;
   sys?: unknown;
-  /** 求值期追加 TAG 名（如角色所在位置的多级名称；按目标值现算，缺省无附加）。 */
-  extraTagNames?: (value: unknown) => readonly string[];
 }
 
 /** 求值作用域：根 + 外层绑定 + 可选绑定属主根（`ref` 相对路径解析基准）与主值。 */
@@ -521,7 +519,6 @@ interface InternalScope {
   sys: unknown;
   bindings: Map<string, EvalItem>;
   primary: unknown;
-  extraTagNames: ((value: unknown) => readonly string[]) | undefined;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -547,7 +544,6 @@ function toInternalScope(scope: TriggerEvalScope): InternalScope {
     sys: scope.sys,
     bindings,
     primary: scope.primary,
-    extraTagNames: scope.extraTagNames,
   };
 }
 
@@ -932,11 +928,7 @@ function evalCall(node: CallNode, scope: InternalScope): EvalResult {
       const values = targetItems(target, scope);
       let matched = false;
       if (node.name === "has_tag") {
-        matched = values.some(
-          (value) =>
-            tagNamesOf(value).includes(wanted) ||
-            (scope.extraTagNames?.(value).includes(wanted) ?? false),
-        );
+        matched = values.some((value) => tagNamesOf(value).includes(wanted));
       } else {
         matched = values.some((value) => {
           const held = abilityNamesOf(value);
@@ -1260,7 +1252,6 @@ export function evaluateKeyPath(
     sys: roots.sys,
     bindings: new Map(),
     primary: undefined,
-    extraTagNames: roots.extraTagNames,
   };
   const owner = ownerRoot !== undefined ? ownerRoot : looksLikeCharacterRoot(value) ? value : roots.world;
   let item: EvalItem = { value, ownerRoot: owner };

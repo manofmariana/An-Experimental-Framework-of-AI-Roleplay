@@ -290,11 +290,11 @@ describe("actorProjection：public 扩员候选", () => {
 
     assert.deepEqual(
       view.contact.publicCandidates.map((candidate) => candidate.cid),
-      eligibleGuestCids(truth, 3, "loc_A", CLOCK + 60, ["C0"]),
+      eligibleGuestCids(truth, 3, { name: "loc_A" }, CLOCK + 60, ["C0"]),
     );
     assert.deepEqual(
       view.confirm.publicCandidates.map((candidate) => candidate.cid),
-      eligibleGuestCids(truth, 3, "loc_A", null, ["C0"], false),
+      eligibleGuestCids(truth, 3, { name: "loc_A" }, null, ["C0"], false),
     );
   });
 
@@ -304,6 +304,48 @@ describe("actorProjection：public 扩员候选", () => {
     const view = buildActorInjectionProjection(truth, parsed, "C5");
     assert.deepEqual(view.contact.publicCandidates, []);
     assert.deepEqual(view.confirm.publicCandidates, []);
+  });
+});
+
+describe("actorProjection / eligibleGuestCids：同地点判定 = 末级坐标（map_id/xy）+ 末级地点名", () => {
+  const loc = (name: string, coords?: { map_id: string; x: number; y: number }[]) =>
+    coords === undefined
+      ? { name }
+      : { name, coords: coords.map((coord) => ({ ...coord, regions: [] as string[] })) };
+
+  it("同名不同坐标的“酒馆”不并组也不进扩员候选；同坐标同名才纳入；仅一方有坐标或异名均排除", () => {
+    const truth = buildTruthStores({
+      characters: {
+        C0: buildCharacterState({ cid: "C0", group: 3, timer: 60, location: loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]) }),
+        C1: buildCharacterState({ cid: "C1", group: 3, timer: 60, location: loc("酒馆", [{ map_id: "b", x: 10, y: 20 }]) }),
+        C2: buildCharacterState({ cid: "C2", group: 3, timer: 60, location: loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]) }),
+        C3: buildCharacterState({ cid: "C3", group: 3, timer: 60, location: loc("酒馆", [{ map_id: "a", x: 80, y: 20 }]) }),
+        C4: buildCharacterState({ cid: "C4", group: 3, timer: 60, location: loc("酒馆二楼", [{ map_id: "a", x: 10, y: 20 }]) }),
+        C5: buildCharacterState({ cid: "C5", group: 3, timer: 60, location: loc("酒馆") }),
+      },
+    });
+    assert.deepEqual(
+      eligibleGuestCids(truth, 3, loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]), 60, ["C0"]),
+      ["C2"],
+    );
+    // 调用方无坐标时：有坐标的 C1/C2/C3/C4 均排除（仅一方有坐标 = false），无坐标的 C5 按名称命中
+    assert.deepEqual(eligibleGuestCids(truth, 3, loc("酒馆"), 60, ["C0", "C2"]), ["C5"]);
+  });
+
+  it("唤醒候选按同地点过滤：只留同坐标同名；同名异坐标/同坐标异名/无坐标均排除", () => {
+    const truth = buildTruthStores({
+      characters: {
+        C0: buildCharacterState({ cid: "C0", group: 0, timer: null, location: loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]) }),
+        C1: buildCharacterState({ cid: "C1", timer: null, location: loc("酒馆", [{ map_id: "b", x: 10, y: 20 }]) }),
+        C2: buildCharacterState({ cid: "C2", timer: null, location: loc("酒馆", [{ map_id: "a", x: 10, y: 20 }]) }),
+        C3: buildCharacterState({ cid: "C3", timer: null, location: loc("酒馆", [{ map_id: "a", x: 80, y: 20 }]) }),
+        C4: buildCharacterState({ cid: "C4", timer: null, location: loc("酒馆二楼", [{ map_id: "a", x: 10, y: 20 }]) }),
+        C5: buildCharacterState({ cid: "C5", timer: null, location: loc("酒馆") }),
+      },
+    });
+    const parsed = parseSys(truth.sys.saveData());
+    const view = buildActorInjectionProjection(truth, parsed, "C0");
+    assert.deepEqual(view.wake.candidates.map((candidate) => candidate.cid), ["C2"]);
   });
 });
 

@@ -17,11 +17,11 @@ import {
   distanceBetween,
   findContainingRegions,
   mapHierarchyChain,
-  readUnwrappedPath,
   regionChain,
-  resolveCharacterMapPosition,
+  resolveLocationEffectiveLevel,
   resolveMapRoadPoints,
   resolveMapTravelScale,
+  type LocationCoordEntry,
   type MapBarrier,
   type MapDistanceUnit,
   type MapDefinition,
@@ -1889,56 +1889,10 @@ export function sampleTravelAtClock(
 }
 
 // ---------------------------------------------------------------------------
-// 多级位置 TAG 名（读取期现算）
+// 多级位置坐标数组构建
 // ---------------------------------------------------------------------------
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** 解析角色树中的 travel 状态（兼容 JSON 字符串与已解析对象；字段不合法 = null）。 */
-function parseTravelStateFromTree(charTree: unknown): CharacterTravelState | null {
-  const raw = readUnwrappedPath(charTree, "travel");
-  let candidate: unknown = raw;
-  if (typeof raw === "string") {
-    if (raw.trim() === "") return null;
-    try {
-      candidate = JSON.parse(raw) as unknown;
-    } catch {
-      return null;
-    }
-  }
-  if (!isPlainRecord(candidate)) return null;
-  const mapId = candidate["mapId"];
-  const startedAt = candidate["startedAt"];
-  const arriveAt = candidate["arriveAt"];
-  if (typeof mapId !== "string" || mapId.trim() === "") return null;
-  if (typeof startedAt !== "number" || !Number.isFinite(startedAt)) return null;
-  if (typeof arriveAt !== "number" || !Number.isFinite(arriveAt)) return null;
-  const segments = candidate["segments"];
-  if (!Array.isArray(segments)) return null;
-  const destination = candidate["destination"];
-  if (!isPlainRecord(destination)) return null;
-  const destX = destination["x"];
-  const destY = destination["y"];
-  if (typeof destX !== "number" || !Number.isFinite(destX)) return null;
-  if (typeof destY !== "number" || !Number.isFinite(destY)) return null;
-  for (const segment of segments) {
-    if (!isPlainRecord(segment)) return null;
-    const from = segment["from"];
-    const to = segment["to"];
-    if (!isPlainRecord(from) || !isPlainRecord(to)) return null;
-    const coords = [from["x"], from["y"], to["x"], to["y"]];
-    if (coords.some((value) => typeof value !== "number" || !Number.isFinite(value))) return null;
-    const startMinute = segment["startMinute"];
-    const endMinute = segment["endMinute"];
-    if (typeof startMinute !== "number" || !Number.isFinite(startMinute)) return null;
-    if (typeof endMinute !== "number" || !Number.isFinite(endMinute)) return null;
-  }
-  return candidate as unknown as CharacterTravelState;
-}
-
-/** 追加一个位置 TAG 名：忽略空/空白字符串，按原字符串去重保序。 */
+/** 追加一个区域/地点名：忽略空/空白字符串，按原字符串去重保序。 */
 function pushLocationTagName(out: string[], seen: Set<string>, raw: string | null | undefined): void {
   if (raw === null || raw === undefined) return;
   if (raw.trim() === "") return;
@@ -1947,74 +1901,58 @@ function pushLocationTagName(out: string[], seen: Set<string>, raw: string | nul
   out.push(raw);
 }
 
-/** 追加跨地图层级名：父地图名 → 父地图对应入口地点名 → … → 当前地图名。 */
-function appendMapHierarchyTagNames(
-  out: string[],
-  seen: Set<string>,
-  registry: MapsRegistry,
-  map: MapDefinition,
-): void {
-  const chain = mapHierarchyChain(registry, map.id);
-  for (let index = 0; index < chain.length; index += 1) {
-    const current = chain[index]!;
-    pushLocationTagName(out, seen, current.name);
-    const child = chain[index + 1];
-    if (child === undefined) continue;
-    const parentLocationId = child.parentLocationId;
-    if (parentLocationId === undefined || parentLocationId === null) continue;
-    const entryLocation = current.locations.find((location) => location.id === parentLocationId);
-    if (entryLocation !== undefined) pushLocationTagName(out, seen, entryLocation.name);
-  }
+function regionChainNames(chain: readonly MapRegion[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const region of chain) pushLocationTagName(out, seen, region.name);
+  return out;
+}
+
+/** 坐标几何所属区域链（大 → 小）：取包含该点的最内层区域再展开祖先链。 */
+function regionChainAtPoint(map: MapDefinition, point: MapPoint): MapRegion[] {
+  const innermost = findContainingRegions(map, point)[0];
+  return innermost === undefined ? [] : regionChain(map, innermost.id);
 }
 
 /**
- * 角色当前位置的多级 TAG 名（读取期现算，纯函数）：
- * - 旅途未到达且在途时按当前时钟采样坐标并取当前地图与区域链；
- * - 静态坐标/已知地点命中时解析地图层级链（父地图名 → 入口地点名 → 当前地图名）与图内区域链（顶层 → 最内层）；
- * - 末尾追加当前地点叶子名 location.name；
- * - 未启用地图、未知地图或位置未命中任何地图/地点时仅保留有效的 location.name；
- * - 结果按原字符串去重保序，忽略空/空白名称。
+ * 构建角色多级位置坐标数组（根地图 → … → 当前地图）：
+ * - 非最末级（父地图）：坐标 = 子图 parentLocationId 对应连接兴趣点的锚点坐标，
+ *   区域链优先按该兴趣点 regionId 展开，无则按锚点坐标几何包含查询展开；
+ * - 最末级（当前地图）：坐标 = 给定 (x, y)，区域链按该点几何包含查询展开；
+ * - 每项 regions 只含该地图上的区域名（大 → 小），不含兴趣点名、地图名或地点名。
  */
-export function resolveCharacterLocationTagNames(
-  charTree: unknown,
+export function buildCharacterLocationCoords(
   registry: MapsRegistry,
-  evalRoots: MapEvalRoots,
-  clock: number,
-): string[] {
-  const position = resolveCharacterMapPosition(charTree, registry);
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const leafName = position.locationName;
-
-  if (registry.maps.length === 0) {
-    pushLocationTagName(out, seen, leafName);
-    return out;
-  }
-
-  const travel = parseTravelStateFromTree(charTree);
-  if (travel !== null && travel.segments.length > 0 && clock < travel.arriveAt) {
-    const travelMap = registry.maps.find((map) => map.id === travel.mapId);
-    if (travelMap !== undefined) {
-      const sampled = sampleTravelAtClock(
-        travel,
-        clock,
-        travelMap,
-        evalRoots,
-        isPlainRecord(charTree) ? charTree : undefined,
-      );
-      appendMapHierarchyTagNames(out, seen, registry, travelMap);
-      const chain = sampled.regionId !== null ? regionChain(travelMap, sampled.regionId) : [];
-      for (const region of chain) pushLocationTagName(out, seen, region.name);
-      pushLocationTagName(out, seen, leafName);
-      return out;
+  map: MapDefinition,
+  x: number,
+  y: number,
+): LocationCoordEntry[] {
+  const chain = mapHierarchyChain(registry, map.id);
+  if (chain.length === 0 || chain[chain.length - 1]!.id !== map.id) chain.push(map);
+  const out: LocationCoordEntry[] = [];
+  for (let index = 0; index < chain.length; index += 1) {
+    const current = chain[index]!;
+    const child = chain[index + 1];
+    if (child === undefined) {
+      out.push({
+        map_id: current.id,
+        x,
+        y,
+        regions: regionChainNames(regionChainAtPoint(current, { x, y })),
+      });
+      continue;
     }
+    const parentLocationId = child.parentLocationId;
+    if (parentLocationId === undefined || parentLocationId === null) continue;
+    const entryLocation = current.locations.find((location) => location.id === parentLocationId);
+    if (entryLocation === undefined) continue;
+    out.push({
+      map_id: current.id,
+      x: entryLocation.x,
+      y: entryLocation.y,
+      regions: regionChainNames(resolveLocationEffectiveLevel(current, entryLocation).regionChain),
+    });
   }
-
-  if (position.source !== "none" && position.map !== null) {
-    appendMapHierarchyTagNames(out, seen, registry, position.map);
-    for (const region of position.regionChain) pushLocationTagName(out, seen, region.name);
-  }
-  pushLocationTagName(out, seen, leafName);
   return out;
 }
 

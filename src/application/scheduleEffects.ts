@@ -9,7 +9,14 @@
  */
 import { defaultDice, type DicePort } from "../ports.js";
 import type { ScheduleSetup } from "../scheduler/derive.js";
-import { groupLocation, reconcileGroups, rerollInitiative, type SimChar } from "../scheduler/simulator.js";
+import {
+  groupLocationOf,
+  reconcileGroups,
+  rerollInitiative,
+  sameLocation,
+  type GroupableLocation,
+  type SimChar,
+} from "../scheduler/simulator.js";
 import type { CharacterState, CharacterVarPatch } from "../truth/charactersStore.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { VarChange } from "../truth/varChanges.js";
@@ -92,7 +99,7 @@ export function cycleCountOf(truth: TruthStores): number {
 export function eligibleGuestCids(
   truth: TruthStores,
   group: number,
-  locationName: string,
+  location: GroupableLocation,
   timer: number | null | undefined,
   excluded: readonly string[],
   sameTimer = true,
@@ -105,7 +112,7 @@ export function eligibleGuestCids(
       return (
         state.alive !== false &&
         state.group === group &&
-        state.location.name === locationName &&
+        sameLocation(state.location, location) &&
         (!sameTimer || state.timer === timer) &&
         state.channel === null
       );
@@ -198,9 +205,9 @@ export function rederiveGroups(truth: TruthStores, rollDice: DicePort, record = 
     if (rolled.length === 0) continue;
     for (const r of rolled) changes.push(...truth.characters.setVars(r.cid, { initiative: r.initiative }));
     // 入组位置 ≠ 组位置 → 先攻 -1（按补投后的原始值先定组位置）
-    const gl = groupLocation(simCharsOf(truth), id);
+    const gl = groupLocationOf(simCharsOf(truth), id);
     for (const r of rolled) {
-      if (gl !== null && truth.characters.get(r.cid).location.name !== gl) {
+      if (gl !== null && !sameLocation(truth.characters.get(r.cid).location, gl)) {
         changes.push(
           ...truth.characters.setVars(r.cid, {
             initiative: { value: r.initiative.value - 1, group: id },
@@ -221,8 +228,8 @@ export function cleanupChannels(truth: TruthStores): VarChange[] {
   const all = truth.characters.all();
   const holders = Object.keys(all).filter((cid) => all[cid]!.channel !== null).sort();
   if (holders.length === 0) return [];
-  const locations = new Set(holders.map((cid) => all[cid]!.location.name));
-  if (locations.size > 1) return [];
+  const baseLocation = all[holders[0]!]!.location;
+  if (!holders.every((cid) => sameLocation(all[cid]!.location, baseLocation))) return [];
   const changes: VarChange[] = [];
   for (const cid of holders) {
     changes.push(...truth.characters.setVars(cid, { channel: null, channel_role: null, channel_methods: [] }));
@@ -231,8 +238,8 @@ export function cleanupChannels(truth: TruthStores): VarChange[] {
   for (const cid of holders) {
     const g = truth.characters.get(cid).group;
     if (g === 0) continue;
-    const gl = groupLocation(sim, g);
-    if (gl !== null && truth.characters.get(cid).location.name !== gl) {
+    const gl = groupLocationOf(sim, g);
+    if (gl !== null && !sameLocation(truth.characters.get(cid).location, gl)) {
       changes.push(...truth.characters.setVars(cid, { group: 0, timer: null }));
       changes.push(...setAppearance(truth, cid, false));
     }

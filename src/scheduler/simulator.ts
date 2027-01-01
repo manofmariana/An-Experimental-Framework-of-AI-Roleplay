@@ -17,13 +17,62 @@ import {
   type DicePort,
 } from "../ports.js";
 
+/** 末级地图坐标（同地点判定用）。 */
+export interface LocationCoord {
+  map_id: string;
+  x: number;
+  y: number;
+}
+
+/** 可参与同地点判定的角色地点视图（coords 有序数组，末项为当前地图坐标）。 */
+export interface GroupableLocation {
+  name: string;
+  coords?: readonly { map_id: string; x: number; y: number }[];
+}
+
+/** 坐标量化精度（1e-6）：sameLocation 与分组桶共用同一量化值，保证等价关系自反/对称/传递。 */
+const COORD_QUANT = 1_000_000;
+
+function quantizeCoord(value: number): number {
+  return Math.round(value * COORD_QUANT) / COORD_QUANT;
+}
+
+/** 取地点末级坐标：coords 末项须有非空 map_id 与有限 x/y，否则返回 null。 */
+export function leafCoordOf(location: GroupableLocation): LocationCoord | null {
+  const coords = location.coords;
+  if (!Array.isArray(coords) || coords.length === 0) return null;
+  const leaf = coords[coords.length - 1];
+  if (leaf === undefined) return null;
+  if (typeof leaf.map_id !== "string" || leaf.map_id.trim() === "") return null;
+  if (typeof leaf.x !== "number" || !Number.isFinite(leaf.x)) return null;
+  if (typeof leaf.y !== "number" || !Number.isFinite(leaf.y)) return null;
+  return { map_id: leaf.map_id, x: leaf.x, y: leaf.y };
+}
+
+/**
+ * 同地点判定：双方均有末级坐标时先比 map_id 与量化 (x, y)，坐标不等直接 false，
+ * 坐标相等再比末级地点名；仅一方有坐标 → false；双方均无坐标退化为 name 相等。
+ */
+export function sameLocation(a: GroupableLocation, b: GroupableLocation): boolean {
+  const ca = leafCoordOf(a);
+  const cb = leafCoordOf(b);
+  if (ca !== null && cb !== null) {
+    if (ca.map_id !== cb.map_id) return false;
+    if (quantizeCoord(ca.x) !== quantizeCoord(cb.x)) return false;
+    if (quantizeCoord(ca.y) !== quantizeCoord(cb.y)) return false;
+    return a.name === b.name;
+  }
+  if (ca !== null || cb !== null) return false;
+  return a.name === b.name;
+}
+
 /** 调度视图中的角色（单 group 分组变量；initiative 结构化 {value, group}）。 */
 export interface SimChar {
   /** 到期时刻（分钟标量，绝对时刻）；null = 无计时器 */
   timer: number | null;
   /** 组编号（0 = 单人组；组位置不落盘，由 groupLocation 派生） */
   group: number;
-  location: { name: string };
+  location: GroupableLocation;
   isPlayer: boolean;
   /** 最近先攻结果；组编号变化即重置（归 0 除外，留待重新入组复用）。两末端值独立可 null。 */
   initiative: { value: number | null; group: number | null } | null;
@@ -64,16 +113,22 @@ export function nextStatusDue(chars: Record<string, SimChar>): number | null {
   return due;
 }
 
-/** reconcileGroups 输入：分组判据 = (location.name, timer)（跳过 alive === false 的角色）。 */
+/** reconcileGroups 输入：分组判据 = (同地点判定, timer)（跳过 alive === false 的角色）。 */
 export interface GroupableChar {
-  location: { name: string };
+  location: GroupableLocation;
   timer: number | null;
   alive?: boolean;
   actionBlocked?: boolean;
 }
 
+function locationBucketKey(location: GroupableLocation): string {
+  const coord = leafCoordOf(location);
+  if (coord === null) return JSON.stringify([location.name]);
+  return JSON.stringify([coord.map_id, quantizeCoord(coord.x), quantizeCoord(coord.y), location.name]);
+}
+
 function bucketKey(c: GroupableChar): string {
-  return JSON.stringify([c.location.name, c.timer]);
+  return JSON.stringify([locationBucketKey(c.location), c.timer]);
 }
 
 /** 组锚定 timer：成员中出现次数最多的 timer；并列取较小值（null 视作 +∞ 排后）。 */
@@ -96,7 +151,7 @@ function anchorTimer(members: string[], chars: Record<string, GroupableChar>): n
 
 /**
  * 组调和（保稳指派）：
- * - **自动并组**：timer 一致 + location 一致 → 同组（≥2 人）；
+ * - **自动并组**：timer 一致 + 同地点（有末级坐标先比 map_id/xy 再比 name，无坐标只比 name）→ 同组（≥2 人）；
  * - **身份保留**：既有组成员 timer 仍匹配组锚定 timer → 保留成员身份
  *   （远程成员 location 不同不拆组）；timer 被独立修改即离组；
  * - **id 继承优先级**：精确匹配 > 增员（superset）> 减员（subset：最大子集，
@@ -122,7 +177,7 @@ export function reconcileGroups(
     else set.add(cid);
   }
 
-  // 分桶（(location.name, timer)；cid 排序保证确定性）
+  // 分桶（(同地点键, timer)；cid 排序保证确定性）
   const buckets = new Map<string, string[]>();
   for (const cid of cids) {
     const key = bucketKey(chars[cid]!);
@@ -249,12 +304,20 @@ export function reconcileGroups(
 }
 
 /**
- * 组位置派生：组内先攻最高者（同值取最小 CID）的
- * location.name；全员无先攻值时取最小 CID 成员。组不存在/无成员 → null。
+ * 组位置派生：组内先攻最高者（同值取最小 CID）的完整地点视图（含末级 coords）；
+ * 全员无先攻值时取最小 CID 成员。组不存在/无成员 → null。
+ */
+export function groupLocationOf(chars: Record<string, SimChar>, groupId: number): GroupableLocation | null {
+  const leader = groupLeader(chars, groupId);
+  return leader === null ? null : chars[leader]!.location;
+}
+
+/**
+ * 组位置名展示：组内先攻最高者（同值取最小 CID）的 location.name；
+ * 全员无先攻值时取最小 CID 成员。组不存在/无成员 → null。
  */
 export function groupLocation(chars: Record<string, SimChar>, groupId: number): string | null {
-  const leader = groupLeader(chars, groupId);
-  return leader === null ? null : chars[leader]!.location.name;
+  return groupLocationOf(chars, groupId)?.name ?? null;
 }
 
 /** 组内先攻最高者 cid（同值取最小 CID；initiative 为 null 视作 -∞）。组无成员 → null。 */

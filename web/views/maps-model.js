@@ -12,6 +12,7 @@ import { computeAutoBindCandidates, resolveRoadPoints } from "./map-topology.js"
 export { polygonArea };
 
 export const DEFAULT_MAP_BINDINGS = Object.freeze({
+  coordsPath: "location.coords",
   mapIdPath: "location.map_id",
   xPath: "location.x",
   yPath: "location.y",
@@ -431,6 +432,7 @@ function validateLabelFields(entity, label, errors) {
 function normalizeBindings(raw) {
   const src = isPlainObject(raw) ? raw : {};
   return {
+    coordsPath: typeof src.coordsPath === "string" && src.coordsPath.trim() !== "" ? src.coordsPath : DEFAULT_MAP_BINDINGS.coordsPath,
     mapIdPath: typeof src.mapIdPath === "string" && src.mapIdPath.trim() !== "" ? src.mapIdPath : DEFAULT_MAP_BINDINGS.mapIdPath,
     xPath: typeof src.xPath === "string" && src.xPath.trim() !== "" ? src.xPath : DEFAULT_MAP_BINDINGS.xPath,
     yPath: typeof src.yPath === "string" && src.yPath.trim() !== "" ? src.yPath : DEFAULT_MAP_BINDINGS.yPath,
@@ -725,6 +727,7 @@ function serializeTravelConfig(travel) {
 function serializeRegistry(bindings, maps, travel, travelConfigured) {
   const out = {
     bindings: {
+      coordsPath: String(bindings.coordsPath ?? "").trim(),
       mapIdPath: String(bindings.mapIdPath ?? "").trim(),
       xPath: String(bindings.xPath ?? "").trim(),
       yPath: String(bindings.yPath ?? "").trim(),
@@ -1267,7 +1270,7 @@ export function createMapsModel(initialRegistry = null) {
     },
     setBindings(patch) {
       if (!isPlainObject(patch)) return;
-      for (const key of ["mapIdPath", "xPath", "yPath", "regionPath", "levelPath"]) {
+      for (const key of ["coordsPath", "mapIdPath", "xPath", "yPath", "regionPath", "levelPath"]) {
         if (Object.hasOwn(patch, key) && typeof patch[key] === "string") {
           bindings[key] = patch[key];
         }
@@ -2550,6 +2553,7 @@ export function createMapsModel(initialRegistry = null) {
     validate() {
       const errors = [];
       for (const [key, label] of [
+        ["coordsPath", "多级坐标数组路径"],
         ["mapIdPath", "地图 ID 路径"],
         ["xPath", "X 坐标路径"],
         ["yPath", "Y 坐标路径"],

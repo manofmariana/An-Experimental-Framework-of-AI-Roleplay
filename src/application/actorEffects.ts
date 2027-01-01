@@ -25,7 +25,7 @@ import {
   type DicePort,
 } from "../ports.js";
 import { NO_INITIATIVE_BATCH } from "../scheduler/derive.js";
-import { groupLocation } from "../scheduler/simulator.js";
+import { groupLocationOf, sameLocation } from "../scheduler/simulator.js";
 import { actorAbilitiesViewOf } from "../truth/actionCatalog.js";
 import { buildWorkingSetItemNode, type WorkingSetContactNotice } from "../truth/charactersStore.js";
 import type { TruthStores } from "../truth/stores.js";
@@ -145,7 +145,7 @@ export function resolveWakeTarget(truth: TruthStores, actor: string, rawTarget: 
   if (targetState.alive === false) {
     throw new Error(`wake 目标 @${target} 已死亡，不能被唤醒`);
   }
-  if (targetState.location.name !== actorState.location.name) {
+  if (!sameLocation(targetState.location, actorState.location)) {
     throw new Error(
       `wake 目标 @${target} 不在同一地点（你在「${actorState.location.name}」，目标在「${targetState.location.name}」）：拒绝该步`,
     );
@@ -205,7 +205,7 @@ function applyMarkers(
         const channelId = state.channel;
         const isPrincipal = state.channel_role === "principal";
         const group = state.group;
-        const locationName = state.location.name;
+        const location = state.location;
         const holders = isPrincipal
           ? Object.keys(truth.characters.all())
               .filter((other) => truth.characters.all()[other]!.channel === channelId)
@@ -214,9 +214,9 @@ function applyMarkers(
         for (const holder of holders) {
           changes.push(...truth.characters.setVars(holder, { channel: null, channel_role: null, channel_methods: [] }));
         }
-        const groupLocationName = groupLocation(simCharsOf(truth), group);
+        const groupLocationValue = groupLocationOf(simCharsOf(truth), group);
         // group=0 是单人本地：不按异地冻结；timer/appearance 不动，group 仍 0，再跑一次重派生
-        const local = group === 0 || (groupLocationName !== null && locationName === groupLocationName);
+        const local = group === 0 || (groupLocationValue !== null && sameLocation(location, groupLocationValue));
         if (local) {
           // 本地：组归 0 后立即重派生（同地同 timer 回到原组；单人仍为 0），timer/appearance/acted 不变
           changes.push(...truth.characters.setVars(cid, { group: 0 }));
@@ -405,7 +405,7 @@ function applyConfirm(
   // 非法白名单/缺失频道在任何变异前抛错，整步拒绝。
   const before = truth.characters.get(cid);
   const originalGroup = before.group;
-  const originalLocation = before.location.name;
+  const originalLocation = before.location;
   const originalTimer = invitation.preInviteTimer;
   const changes: VarChange[] = [];
   let expansion: {
@@ -429,7 +429,7 @@ function applyConfirm(
       inviterSide: selectGuestCids(
         invitation.mode ?? "private",
         invitation.publicCids,
-        eligibleGuestCids(truth, inviterState.group, inviterState.location.name, inviterState.timer, [
+        eligibleGuestCids(truth, inviterState.group, inviterState.location, inviterState.timer, [
           inviter,
           cid,
         ]),
@@ -464,8 +464,8 @@ function applyConfirm(
       ? existing.value
       : rollInitiativeFor(dicePort, cid, truth.characters.get(cid).reaction);
   // 入组位置 ≠ 组位置 → 先攻 -1（远程参与的劣后）
-  const gl = groupLocation(simCharsOf(truth), g);
-  if (gl !== null && truth.characters.get(cid).location.name !== gl) value -= 1;
+  const gl = groupLocationOf(simCharsOf(truth), g);
+  if (gl !== null && !sameLocation(truth.characters.get(cid).location, gl)) value -= 1;
   changes.push(...truth.characters.setVars(cid, { initiative: { value, group: g }, timer: truth.world.clock, acted: true }));
   changes.push(...setAppearance(truth, cid, true));
   if (expansion !== null) {
@@ -496,7 +496,7 @@ function applyConfirm(
         guestInit !== null && guestInit.group === g && guestInit.value !== null
           ? guestInit.value
           : rollInitiativeFor(dicePort, guest, truth.characters.get(guest).reaction);
-      const remotePenalty = gl !== null && truth.characters.get(guest).location.name !== gl ? 1 : 0;
+      const remotePenalty = gl !== null && !sameLocation(truth.characters.get(guest).location, gl) ? 1 : 0;
       changes.push(
         ...truth.characters.setVars(guest, {
           initiative: { value: guestValue - remotePenalty, group: g },

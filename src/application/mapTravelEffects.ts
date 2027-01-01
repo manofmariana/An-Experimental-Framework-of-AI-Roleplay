@@ -17,6 +17,8 @@ import {
   DEFAULT_TRAVEL_BASE_SPEED,
   encounterDistanceToPixels,
   findContainingRegions,
+  readLocationCoordEntries,
+  readUnwrappedPath,
   resolveCharacterMapPosition,
   type MapDefinition,
   type MapLocation,
@@ -24,6 +26,7 @@ import {
   type MapRoad,
 } from "../vars/maps.js";
 import {
+  buildCharacterLocationCoords,
   checkGroupLocationPassable,
   checkGroupRegionPassable,
   findEarliestEncounter,
@@ -79,7 +82,7 @@ export function buildTravelerContext(
 ): TravelerEvalContext {
   const actorTree = truth.characters.tree(cid) as Record<string, unknown>;
   const { held } = readActorAbilities(truth, cid, parsedSys);
-  const readerScope = actionReaderScope(truth, cid, parsedSys.mapsRegistry);
+  const readerScope = actionReaderScope(truth, cid);
   return {
     cid,
     actorTree,
@@ -102,6 +105,7 @@ function resolveCharacterDeclNode(root: ContainerDecl, dottedPath: string): Decl
 function pushDeclaredPathWrite(
   requests: VarWriteRequest[],
   charDecl: ContainerDecl,
+  charTree: Record<string, unknown>,
   cid: string,
   relPath: string,
   value: string | number | null,
@@ -112,6 +116,7 @@ function pushDeclaredPathWrite(
   if (value === null && decl.nullable !== true) return;
   if (typeof value === "string" && decl.valueType !== "string") return;
   if (typeof value === "number" && (decl.valueType !== "number" || !Number.isFinite(value))) return;
+  if (readUnwrappedPath(charTree, relPath) === value) return;
   requests.push({ path: `characters.${cid}.${relPath}`, op: "=", value });
 }
 
@@ -145,15 +150,25 @@ export function syncCharacterMapPosition(
 
   const charDecl = parsedSys.template.character;
   const bindings = registry.bindings;
+  const charTree = truth.characters.tree(cid) as Record<string, unknown>;
   const requests: VarWriteRequest[] = [];
   if (options?.locationName !== undefined && options.locationName.length > 0) {
-    requests.push({ path: `characters.${cid}.location.name`, op: "=", value: options.locationName });
+    if (readUnwrappedPath(charTree, "location.name") !== options.locationName) {
+      requests.push({ path: `characters.${cid}.location.name`, op: "=", value: options.locationName });
+    }
   }
-  pushDeclaredPathWrite(requests, charDecl, cid, bindings.mapIdPath, mapId);
-  pushDeclaredPathWrite(requests, charDecl, cid, bindings.xPath, x);
-  pushDeclaredPathWrite(requests, charDecl, cid, bindings.yPath, y);
-  pushDeclaredPathWrite(requests, charDecl, cid, bindings.regionPath, regionName);
-  pushDeclaredPathWrite(requests, charDecl, cid, bindings.levelPath, level);
+  if (map !== undefined) {
+    const nextCoords = buildCharacterLocationCoords(registry, map, x, y);
+    const currentCoords = readLocationCoordEntries(charTree, bindings.coordsPath);
+    if (JSON.stringify(currentCoords) !== JSON.stringify(nextCoords)) {
+      requests.push({ path: `characters.${cid}.${bindings.coordsPath}`, op: "=", value: nextCoords });
+    }
+  }
+  pushDeclaredPathWrite(requests, charDecl, charTree, cid, bindings.mapIdPath, mapId);
+  pushDeclaredPathWrite(requests, charDecl, charTree, cid, bindings.xPath, x);
+  pushDeclaredPathWrite(requests, charDecl, charTree, cid, bindings.yPath, y);
+  pushDeclaredPathWrite(requests, charDecl, charTree, cid, bindings.regionPath, regionName);
+  pushDeclaredPathWrite(requests, charDecl, charTree, cid, bindings.levelPath, level);
 
   if (requests.length === 0) return [];
   const deps = varWriteDepsOf(parsedSys, new Set(Object.keys(truth.characters.all())));

@@ -93,7 +93,7 @@
   - `expr`：支持 `number` / `string` / `boolean` 三类标量末端（`binds` 可绑同根三类标量末端或 `scan`；装配期拒绝对从动公式使用含骰子表达式；`boolean` 末端自动将数值比较/逻辑结果归真，`string` 末端严格要求字符串结果）；
   - `get_buffs`：限 `number` 末端（见 §1.6）；
   - `dice_sum`：限 `string` 末端，汇总装备/状态等来源的受限骰子加值表达式为归一化字符串（见 §1.6）；
-  - `union`：限 `string_list` / 对象侧集合末端（`cid` / `location` / `channel` / `upgradable` / `has_bonus` 项从投影实例直读）。
+  - `union`：限 `string_list` / 对象侧集合末端（`cid` / `location` 读取 `location.coords[*].regions ∪ location.name` / `channel` 持频道时并入 `channel_methods` / `upgradable` / `has_bonus` 项从投影实例直读）。
 - **公式求值器（`src/shared/formula.ts`）**：
   - 多态求值：`evaluateValue`（`number | string | boolean`）与向后兼容数值入口 `evaluate`；
   - 支持字符串字面量与 `+` 拼接、布尔字面量、欧几里得非负余数 `%` / `mod(a, b)`；

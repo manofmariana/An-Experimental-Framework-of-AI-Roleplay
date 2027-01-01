@@ -70,6 +70,39 @@ describe("validateSaveSet（可提交态基线）", () => {
     });
     assert.doesNotThrow(() => validateSaveSet(save));
   });
+
+  it("含 location.coords 与 channel_methods 的存档 has_tag 对账通过；池被篡改即 invariant", () => {
+    const coords = [
+      { map_id: "anduria_city", x: 150, y: 500, regions: ["西北郊区与学府大道"] },
+      { map_id: "royal_academy", x: 100, y: 100, regions: ["王立高等学校", "学府核心区"] },
+    ];
+    const save = buildSaveSet({
+      characters: {
+        C0: buildCharacterState({
+          isPlayer: true,
+          channel: 1,
+          channel_role: "principal",
+          channel_methods: ["A", "V"],
+          location: { name: "大图书馆", level: 1, coords },
+        }),
+        C1001: buildCharacterState(),
+      },
+    });
+    assert.doesNotThrow(() => validateSaveSet(save));
+    const pool = save.characters["C0"]!["has_tag"] as { value: string[] };
+    assert.deepEqual(pool.value, [
+      "C0",
+      "西北郊区与学府大道",
+      "王立高等学校",
+      "学府核心区",
+      "大图书馆",
+      "1",
+      "A",
+      "V",
+    ]);
+    pool.value = ["C0", "大图书馆"];
+    expectInvariant(save, /has_tag 池与档内模板重算值不一致/);
+  });
 });
 
 describe("validateSaveSet（pipeline / archive 边界）", () => {
