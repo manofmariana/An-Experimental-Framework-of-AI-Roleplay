@@ -68,7 +68,6 @@ function minimalSecondaryTree(overrides: Record<string, unknown> = {}): Record<s
     alive: shell(true),
     name: shell("守卫小队"),
     reaction: shell(5),
-    omniscience: shell(0),
     location: { name: shell("广场") },
     initiative: { value: shell(null), group: shell(null) },
     acted: shell(false),

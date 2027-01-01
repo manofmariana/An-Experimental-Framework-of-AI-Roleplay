@@ -5,7 +5,9 @@
  * 数组/键值映射节点以 {tags, array} / {tags, map} 形式整型挂载，扇出到元素结构全部
  * 末端（[*] 占位）；另可在数组/映射节点下以 element.children 对元素子字段细粒度挂载，
  * 路径形如 items[*].name / equipments.head[*].lore_note），每个节点成对携带正向附加
- * tags 与负向移除 detags（{name, level} | {category, level}，level 1-19 整数；名称下拉
+ * tags（DNF 渠道链二维数组：元素为非空自由 TAG 名字符串或 {category} 开放类别引用）、
+ * 负向移除 detags（string[]，链内摘除门槛）与就地扩链规则 extend_tags（简写字典或
+ * 规则数组，规范化为 {when, add}[]；名称下拉
  * 给出内置系统 TAG 与已有名称建议，自由输入不受限——与实例 tags 编辑同一口径）。根声明 = 服务端
  * 框架声明（GET /api/framework：代码持有的框架字段，含数组内联元素结构）与作者模板
  * （vars-template）深合并；框架节点同样可挂附加条目——与服务端 parseVarsTags 按并入后
@@ -17,6 +19,8 @@
  *   （不存在即抛；数组/映射节点本身 = 整型挂载，`[*]` 段穿越到元素子字段），沿途物化
  *   稀疏节点，空条目 + 空子树回剪（保持文件稀疏）；path = "" = 根节点自身条目（根挂
  *   条目 = 级联到该根全部末端；character 根可挂 {category:"cid"} 按属主分发）；
+ * - setNodeExtendTags(root, path, rules)：整表替换扩链规则（接受简写字典或规则数组，
+ *   规范化为 {when, add}[]，空 = 摘除并回剪）；
  * - 数组/映射节点：array / map 值 = 元素类型名（内联元素结构为 "*"）；已存在 children
  *   旧形态时拒绝整型覆盖（不丢数据）；元素子字段挂载稀疏物化为
  *   {array|map: 类型名, element: {children: {子字段: 节点}}}；
@@ -28,8 +32,11 @@
 
 import { classifyRawDecl, isPlainObject, mergeRawDeclChildren } from "./var-decl-model.js";
 
-/** 内容侧 TAG 等级硬范围上界（20 级为系统全知强制独占层，禁止任何挂载）。 */
-const MAX_TAG_LEVEL = 19;
+const ALLOWED_CATEGORIES = new Set(["cid", "channel", "location"]);
+
+function isSystemOmniscientTag(name) {
+  return name === "系统全知" || name === "强制全知";
+}
 
 const SEG_RE = /^([^[\]]+?)(?:\[(\d+|\*)\])?$/;
 
@@ -48,19 +55,110 @@ function splitSegs(path) {
   return out;
 }
 
-/** 附加条目校验：{name 非空, level 1-19 整数} | {category 非空, level 1-19 整数}（恰居其一）。 */
-function validateEntries(entries, at) {
-  if (!Array.isArray(entries)) throw new Error(`附加条目须为数组（${at}）`);
-  for (const e of entries) {
-    if (!isPlainObject(e)) throw new Error(`附加条目形状非法（${at}）`);
-    const hasName = typeof e.name === "string" && e.name !== "";
-    const hasCategory = typeof e.category === "string" && e.category !== "";
-    if (hasName === hasCategory) throw new Error(`附加条目须恰居 name/category 其一（${at}）`);
-    if (!Number.isInteger(e.level) || e.level < 1 || e.level > MAX_TAG_LEVEL) {
-      throw new Error(`附加条目 level 须为 1-19 整数（${at}）`);
-    }
+/** 附加链元素校验：非空自由 TAG 名字符串，或 { category: "cid" | "channel" | "location" }。 */
+function cloneAttachEntry(e, at) {
+  if (typeof e === "string") {
+    if (e.length === 0) throw new Error(`附加 TAG 名不能为空字符串（${at}）`);
+    return e;
   }
-  return entries;
+  if (isPlainObject(e)) {
+    const keys = Object.keys(e);
+    if (keys.length !== 1 || keys[0] !== "category" || typeof e.category !== "string" || !ALLOWED_CATEGORIES.has(e.category)) {
+      throw new Error(`附加条目对象仅允许 {category: "cid"|"channel"|"location"}（${at}）`);
+    }
+    return { category: e.category };
+  }
+  throw new Error(`附加条目形状非法（${at}）：期望非空字符串或 {category}`);
+}
+
+/** 附加 DNF 渠道链校验：AttachTagEntry[][]。 */
+function validateTagChains(chains, at) {
+  if (!Array.isArray(chains)) throw new Error(`附加 tags 须为二维渠道链数组（${at}）`);
+  return chains.map((chain) => {
+    if (!Array.isArray(chain)) throw new Error(`附加 tags 内层链须为数组（${at}）`);
+    return chain.map((e) => cloneAttachEntry(e, at));
+  });
+}
+
+/** 附加负向移除校验：string[]。 */
+function validateDetags(names, at) {
+  if (!Array.isArray(names)) throw new Error(`附加 detags 须为字符串数组（${at}）`);
+  return names.map((name) => {
+    if (typeof name !== "string" || name.length === 0) {
+      throw new Error(`附加 detags 条目须为非空字符串（${at}）`);
+    }
+    return name;
+  });
+}
+
+function normalizeUniqueStrings(list, label, at) {
+  if (!Array.isArray(list) || list.length === 0) {
+    throw new Error(`${label} 须为非空字符串数组（${at}）`);
+  }
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (typeof item !== "string" || item.length === 0) {
+      throw new Error(`${label} 条目须为非空字符串（${at}）`);
+    }
+    if (seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out.sort();
+}
+
+/** 扩链规则校验与规范化：接受 Record<string, string[]> 或 Array<{when, add}>，输出 {when, add}[]。 */
+function normalizeExtendRules(input, at) {
+  let rawRules;
+  if (Array.isArray(input)) {
+    rawRules = input.map((item) => {
+      if (!isPlainObject(item)) throw new Error(`extend_tags 规则须为对象（${at}）`);
+      const whenRaw = typeof item.when === "string" ? [item.when] : item.when;
+      return { when: whenRaw, add: item.add };
+    });
+  } else if (isPlainObject(input)) {
+    rawRules = Object.entries(input).map(([k, v]) => ({ when: [k], add: v }));
+  } else {
+    throw new Error(`extend_tags 须为简写字典或规则数组（${at}）`);
+  }
+  return rawRules.map((rule) => {
+    const when = normalizeUniqueStrings(rule.when, "extend_tags.when", at);
+    for (const tag of when) {
+      if (isSystemOmniscientTag(tag)) {
+        throw new Error(`extend_tags.when 禁止引用系统全知 TAG："${tag}"（${at}）`);
+      }
+    }
+    const add = normalizeUniqueStrings(rule.add, "extend_tags.add", at);
+    return { when, add };
+  });
+}
+
+function cloneTagChainsLoose(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((chain) => Array.isArray(chain))
+    .map((chain) =>
+      chain.map((e) => (typeof e === "string" ? e : isPlainObject(e) ? { ...e } : e)),
+    );
+}
+
+function cloneExtendRulesLoose(raw) {
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((r) => isPlainObject(r))
+      .map((r) => ({
+        when: Array.isArray(r.when) ? [...r.when] : typeof r.when === "string" ? [r.when] : [],
+        add: Array.isArray(r.add) ? [...r.add] : [],
+      }));
+  }
+  if (isPlainObject(raw)) {
+    return Object.entries(raw).map(([k, v]) => ({
+      when: [k],
+      add: Array.isArray(v) ? [...v] : [],
+    }));
+  }
+  return [];
 }
 
 // ---------------------------------------------------------------------------
@@ -162,25 +260,34 @@ export function createVarsTagsModel({ template, varsTags, framework }) {
     return node;
   }
 
-  /** 节点已挂正向条目（无节点/无 tags = 空表；副本防外部 mutate 视图）。 */
+  /** 节点已挂正向渠道链（无节点/无 tags = 空表；深副本防外部 mutate 视图）。 */
   function entriesAt(root, path) {
     const node = tagsNodeAt(root, path);
-    return node !== null && Array.isArray(node.tags) ? node.tags.map((e) => ({ ...e })) : [];
+    return node !== null && Array.isArray(node.tags) ? cloneTagChainsLoose(node.tags) : [];
   }
 
-  /** 节点已挂负向条目（无节点/无 detags = 空表；副本防外部 mutate 视图）。 */
+  /** 节点已挂负向移除名列表（无节点/无 detags = 空表；副本防外部 mutate 视图）。 */
   function detagsAt(root, path) {
     const node = tagsNodeAt(root, path);
-    return node !== null && Array.isArray(node.detags) ? node.detags.map((e) => ({ ...e })) : [];
+    return node !== null && Array.isArray(node.detags) ? [...node.detags] : [];
   }
 
-  /** 节点是否仍有存活内容（条目 / 普通子树 / 元素子字段任一非空）。 */
+  /** 节点已挂扩链规则（归一化为 {when, add}[]；无 = 空表）。 */
+  function extendTagsAt(root, path) {
+    const node = tagsNodeAt(root, path);
+    return node !== null && node.extend_tags !== undefined ? cloneExtendRulesLoose(node.extend_tags) : [];
+  }
+
+  /** 节点是否仍有存活内容（条目 / 扩链 / 普通子树 / 元素子字段任一非空）。 */
   function nodeAlive(node) {
     const hasTags = Array.isArray(node.tags) && node.tags.length > 0;
     const hasDetags = Array.isArray(node.detags) && node.detags.length > 0;
+    const hasExtend =
+      (Array.isArray(node.extend_tags) && node.extend_tags.length > 0) ||
+      (isPlainObject(node.extend_tags) && Object.keys(node.extend_tags).length > 0);
     const hasChildren = isPlainObject(node.children) && Object.keys(node.children).length > 0;
     const hasElement = isPlainObject(node.element) && isPlainObject(node.element.children) && Object.keys(node.element.children).length > 0;
-    return hasTags || hasDetags || hasChildren || hasElement;
+    return hasTags || hasDetags || hasExtend || hasChildren || hasElement;
   }
 
   /** 递归回剪：自底向上摘掉空节点、空 children / element 壳（整型标记随空条目一起摘）。 */
@@ -282,6 +389,7 @@ export function createVarsTagsModel({ template, varsTags, framework }) {
         valueType: info.valueType,
         entries: entriesAt(root, path),
         detags: detagsAt(root, path),
+        extendTags: extendTagsAt(root, path),
       };
     }
     if (info.kind === "array" || info.kind === "map") {
@@ -293,6 +401,7 @@ export function createVarsTagsModel({ template, varsTags, framework }) {
         elementType: info.elementType ?? null,
         entries: hasLegacyChildren ? [] : entriesAt(root, path),
         detags: hasLegacyChildren ? [] : detagsAt(root, path),
+        extendTags: hasLegacyChildren ? [] : extendTagsAt(root, path),
         hasLegacyChildren,
         children: [],
       };
@@ -308,6 +417,7 @@ export function createVarsTagsModel({ template, varsTags, framework }) {
       key, path, kind: "tagsContainer",
       entries: entriesAt(root, path),
       detags: detagsAt(root, path),
+      extendTags: extendTagsAt(root, path),
       children: Object.entries(info.children).map(([childKey, childRaw]) =>
         buildNode(root, childKey, path === "" ? childKey : `${path}.${childKey}`, childRaw),
       ),
@@ -325,13 +435,14 @@ export function createVarsTagsModel({ template, varsTags, framework }) {
       ];
     },
 
-    /** 构建根附加编辑视图：{root, rootEntries, rootDetags, children}（根节点自身条目单列）。 */
+    /** 构建根附加编辑视图：{root, rootEntries, rootDetags, rootExtendTags, children}（根节点自身条目单列）。 */
     buildRootView(root) {
       const children = templateRootChildren(root);
       return {
         root,
         rootEntries: entriesAt(root, ""),
         rootDetags: detagsAt(root, ""),
+        rootExtendTags: extendTagsAt(root, ""),
         children:
           children === null
             ? []
@@ -339,28 +450,38 @@ export function createVarsTagsModel({ template, varsTags, framework }) {
       };
     },
 
-    /** 节点已挂正向条目（副本；无 = 空表）。 */
+    /** 节点已挂正向渠道链（副本；无 = 空表）。 */
     entriesAt(root, path) {
       return entriesAt(root, path);
     },
 
-    /** 节点已挂负向条目（副本；无 = 空表）。 */
+    /** 节点已挂负向移除名列表（副本；无 = 空表）。 */
     detagsAt(root, path) {
       return detagsAt(root, path);
     },
 
+    /** 节点已挂扩链规则（归一化副本；无 = 空表）。 */
+    extendTagsAt(root, path) {
+      return extendTagsAt(root, path);
+    },
+
     /**
-     * 节点正向条目整条目表替换（空表 = 摘条目并稀疏回剪）。
+     * 节点正向渠道链整表替换（空表 = 摘条目并稀疏回剪）。
      * 数组/映射节点 = 整型挂载（{tags, array} / {tags, map}，值为元素类型名/内联为 "*"）；
      * 已存在 children 旧形态即拒（不丢数据）。
      */
-    setNodeTags(root, path, entries) {
-      writeEntries(root, path, "tags", entries);
+    setNodeTags(root, path, chains) {
+      writeEntries(root, path, "tags", chains);
     },
 
-    /** 节点负向条目整条目表替换（与 setNodeTags 对称；空表 = 摘 detags 并稀疏回剪）。 */
-    setNodeDetags(root, path, entries) {
-      writeEntries(root, path, "detags", entries);
+    /** 节点负向移除名列表整表替换（与 setNodeTags 对称；空表 = 摘 detags 并稀疏回剪）。 */
+    setNodeDetags(root, path, names) {
+      writeEntries(root, path, "detags", names);
+    },
+
+    /** 节点扩链规则整表替换（接受简写字典或规则数组，规范化为规则数组；空 = 摘 extend_tags 并稀疏回剪）。 */
+    setNodeExtendTags(root, path, rules) {
+      writeEntries(root, path, "extend_tags", rules);
     },
 
     /**
@@ -373,6 +494,7 @@ export function createVarsTagsModel({ template, varsTags, framework }) {
       if (segs.length === 0) {
         delete varsTags[root].tags;
         delete varsTags[root].detags;
+        delete varsTags[root].extend_tags;
         return;
       }
       const parent = locateParent(root, segs);
@@ -414,7 +536,12 @@ export function createVarsTagsModel({ template, varsTags, framework }) {
    */
   function writeEntries(root, path, prop, entries) {
     const at = path === "" ? "<根>" : path;
-    const list = validateEntries(entries, at).map((e) => ({ ...e }));
+    const list =
+      prop === "tags"
+        ? validateTagChains(entries, at)
+        : prop === "detags"
+          ? validateDetags(entries, at)
+          : normalizeExtendRules(entries, at);
     const info = resolveDecl(root, path);
     if (info === null) throw new Error(`路径 "${path}" 在模板中不可解析`);
     // 数组/映射节点恒带整型标记（无论正向 / 负向 / 元素子字段挂载），与服务端同构校验一致
@@ -479,13 +606,28 @@ export function collectTagNameCandidates(framework, varsTags) {
       for (const item of node) walk(item);
       return;
     }
-    for (const listKey of ["tags", "detags"]) {
-      const list = node[listKey];
-      if (!Array.isArray(list)) continue;
-      for (const entry of list) {
-        if (entry !== null && typeof entry === "object" && typeof entry.name === "string") {
-          add(entry.name);
+    if (Array.isArray(node.tags)) {
+      for (const chain of node.tags) {
+        if (!Array.isArray(chain)) continue;
+        for (const entry of chain) {
+          if (typeof entry === "string") add(entry);
         }
+      }
+    }
+    if (Array.isArray(node.detags)) {
+      for (const name of node.detags) add(name);
+    }
+    if (Array.isArray(node.extend_tags)) {
+      for (const rule of node.extend_tags) {
+        if (!isPlainObject(rule)) continue;
+        if (typeof rule.when === "string") add(rule.when);
+        else if (Array.isArray(rule.when)) for (const t of rule.when) add(t);
+        if (Array.isArray(rule.add)) for (const t of rule.add) add(t);
+      }
+    } else if (isPlainObject(node.extend_tags)) {
+      for (const [k, v] of Object.entries(node.extend_tags)) {
+        add(k);
+        if (Array.isArray(v)) for (const t of v) add(t);
       }
     }
     if (node.children !== null && typeof node.children === "object") walk(node.children);

@@ -100,7 +100,7 @@ const fullPkg = () =>
     ],
     events: [
       { text: "事件一", tags: [] },
-      { text: "事件二", tags: [{ name: "C0", level: 1 }], location: "灯塔" },
+      { text: "事件二", tags: [["C0"]], location: "灯塔" },
     ],
   });
 
@@ -165,8 +165,8 @@ describe("planGmAdjudication（提交形状）", () => {
       content: {
         value: "事件一",
         tags: [
-          { name: "C0", level: 1 },
-          { name: "C1001", level: 1 },
+          ["C0"],
+          ["C1001"],
         ],
       },
     });
@@ -176,7 +176,7 @@ describe("planGmAdjudication（提交形状）", () => {
       seq: { value: 9, tags: [] },
       kind: { value: "world", tags: [] },
       location: { value: "灯塔", tags: [] },
-      content: { value: "事件二", tags: [{ name: "C0", level: 1 }] },
+      content: { value: "事件二", tags: [["C0"]] },
     });
     assert.deepEqual(truth.events.readAll(), committed, "事件已写入事件库");
   });
@@ -356,10 +356,10 @@ describe("GM deltas 写入通道（applyVarDeltas：双根路由 + 模板校验�
       progression: null,
     };
     const truth = makeTruth();
-    applyVarDeltas(truth, [{ path: "world.pool", op: "=", value: [{ name: "C1001", level: 2 }, { name: "自由TAG", level: 1 }] }], deps);
-    assert.deepEqual(truth.world.world["pool"], { value: [{ name: "C1001", level: 2 }, { name: "自由TAG", level: 1 }], tags: [] });
+    applyVarDeltas(truth, [{ path: "world.pool", op: "=", value: [["C1001"], ["自由TAG"]] }], deps);
+    assert.deepEqual(truth.world.world["pool"], { value: [["C1001"], ["自由TAG"]], tags: [] });
     assert.throws(
-      () => applyVarDeltas(truth, [{ path: "world.pool", op: "=", value: [{ name: "C9999", level: 1 }] }], deps),
+      () => applyVarDeltas(truth, [{ path: "world.pool", op: "=", value: [["C9999"]] }], deps),
       /未知角色 CID TAG "C9999"/,
     );
   });

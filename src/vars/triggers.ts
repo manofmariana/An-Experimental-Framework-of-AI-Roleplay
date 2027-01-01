@@ -11,6 +11,7 @@
  * - 全部条件与效果内表达式/模板在解析期编译校验（语法、禁骰子、量词嵌套深度）。
  */
 import { z } from "zod";
+import { TagChainsSchema, TagExtendInputSchema } from "../types.js";
 import {
   collectEqualityJoins,
   compileTriggerExpr,
@@ -43,17 +44,52 @@ export const ObjectTagEffectSchema = z
   })
   .strict();
 
-export const ContentTagEffectSchema = z
+const ContentTagEffectObjectSchema = z
   .object({
     type: z.literal("content_tag"),
     op: ContentTagOpSchema,
     path: z.string().min(1),
-    tag: z.string().min(1),
-    channel: z.enum(["tags", "detags"]).optional(),
-    level: z.number().int().min(1).max(19).optional(),
+    channel: z.enum(["tags", "detags", "extend_tags"]).optional(),
+    tag: z.string().min(1).optional(),
+    chain: z.array(z.string().min(1)).optional(),
+    chains: TagChainsSchema.optional(),
+    tags: z.array(z.string().min(1)).optional(),
+    extend_tags: TagExtendInputSchema.optional(),
     lifecycle: TriggerLifecycleSchema.optional(),
   })
   .strict();
+
+function refineContentTagEffect(
+  effect: z.infer<typeof ContentTagEffectObjectSchema>,
+  ctx: z.RefinementCtx,
+): void {
+  const channel = effect.channel ?? "tags";
+  if (channel === "tags") {
+    if (effect.tag === undefined && effect.chain === undefined && effect.chains === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "content_tag（channel=tags）需要提供 tag、chain 或 chains 之一",
+      });
+    }
+  } else if (channel === "detags") {
+    if (effect.tag === undefined && effect.tags === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "content_tag（channel=detags）需要提供 tag 或 tags 之一",
+      });
+    }
+  } else if (channel === "extend_tags") {
+    if (effect.extend_tags === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["extend_tags"],
+        message: "content_tag（channel=extend_tags）需要提供 extend_tags",
+      });
+    }
+  }
+}
+
+export const ContentTagEffectSchema = ContentTagEffectObjectSchema.superRefine(refineContentTagEffect);
 
 export const SetVarEffectSchema = z
   .object({
@@ -126,18 +162,24 @@ export const UiEventEffectSchema = z
   })
   .strict();
 
-export const TriggerEffectSchema = z.discriminatedUnion("type", [
-  ObjectTagEffectSchema,
-  ContentTagEffectSchema,
-  SetVarEffectSchema,
-  CopyItemEffectSchema,
-  RemoveItemEffectSchema,
-  ApplyStatusEffectSchema,
-  RemoveStatusEffectSchema,
-  SetDeadEffectSchema,
-  TriggerGmEffectSchema,
-  UiEventEffectSchema,
-]);
+export const TriggerEffectSchema = z
+  .discriminatedUnion("type", [
+    ObjectTagEffectSchema,
+    ContentTagEffectObjectSchema,
+    SetVarEffectSchema,
+    CopyItemEffectSchema,
+    RemoveItemEffectSchema,
+    ApplyStatusEffectSchema,
+    RemoveStatusEffectSchema,
+    SetDeadEffectSchema,
+    TriggerGmEffectSchema,
+    UiEventEffectSchema,
+  ])
+  .superRefine((effect, ctx) => {
+    if (effect.type === "content_tag") {
+      refineContentTagEffect(effect, ctx);
+    }
+  });
 export type TriggerEffectSpec = z.infer<typeof TriggerEffectSchema>;
 
 export const TriggerBindingSchema = z
@@ -415,7 +457,26 @@ function validateEffectExpressions(effect: TriggerEffectSpec, atPath: string): v
       return;
     case "content_tag":
       validateTemplateField(effect.path, "content_tag.path", atPath);
-      validateTemplateField(effect.tag, "content_tag.tag", atPath);
+      if (effect.tag !== undefined) {
+        validateTemplateField(effect.tag, "content_tag.tag", atPath);
+      }
+      if (effect.chain !== undefined) {
+        for (const item of effect.chain) {
+          validateTemplateField(item, "content_tag.chain[]", atPath);
+        }
+      }
+      if (effect.chains !== undefined) {
+        for (const chain of effect.chains) {
+          for (const item of chain) {
+            validateTemplateField(item, "content_tag.chains[][]", atPath);
+          }
+        }
+      }
+      if (effect.tags !== undefined) {
+        for (const item of effect.tags) {
+          validateTemplateField(item, "content_tag.tags[]", atPath);
+        }
+      }
       return;
     case "set_var":
       if (effect.value === undefined && effect.expr === undefined) {
@@ -730,7 +791,7 @@ function collectionOf(value: unknown): unknown[] {
   if (Array.isArray(value)) return value;
   if (isPlainObject(value)) {
     return Object.entries(value)
-      .filter(([key]) => !["tags", "detags", "ref", "active_when"].includes(key))
+      .filter(([key]) => !["tags", "detags", "extend_tags", "ref", "active_when"].includes(key))
       .map(([, item]) => item);
   }
   if (value === undefined || value === null) return [];

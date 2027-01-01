@@ -53,7 +53,7 @@ const SAMPLE_MAPS = {
           ],
           level: 9,
           description: "走私犯的秘密据点",
-          tags: [{ name: "密道情报", level: 10 }],
+          tags: [["密道情报"]],
         },
       ],
       locations: [
@@ -68,7 +68,7 @@ const SAMPLE_MAPS = {
           name: "走私密室",
           x: 250,
           y: 250,
-          tags: [{ name: "密道情报", level: 10 }],
+          tags: [["密道情报"]],
         },
       ],
     },

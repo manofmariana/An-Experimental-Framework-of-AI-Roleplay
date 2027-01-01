@@ -4,7 +4,7 @@
  * 主从分栏布局：
  * - 左栏：多套开场白列表（新增 / 上移 / 下移 / 删除 / 选中切换）；
  * - 右栏：编辑 id / title / summary / prose（附实时预览）、配套初始事件与内容侧 TAG
- *   （name + level 1–19，支持 tagNames datalist 提示）。
+ *   （DNF 渠道链 string[][]，支持 tagNames datalist 提示）。
  *
  * 顶栏提供独立「保存开场白」与「还原」按钮及即时校验反馈条。
  * 暴露：{ root, load, isDirty, setTagNames, dispose }。
@@ -28,10 +28,11 @@ import {
   validateOpeningsDraft,
 } from "./openings-model.js";
 
-const TAG_LEVEL_OPTIONS = Array.from({ length: 19 }, (_, index) => {
-  const level = index + 1;
-  return { value: String(level), label: `Lv${level}` };
-});
+const parseTagChainText = (raw) =>
+  String(raw ?? "")
+    .split(/[∧&,，、]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 
 let openingsDatalistSeq = 0;
 
@@ -82,7 +83,7 @@ export function createOpeningsEditor({ el, onSave, tagNames = [], confirm = conf
     el(
       "p",
       "openings-subtitle",
-      "支持为世界包配置多套开局叙事；新建会话默认选用第一套，并在游玩页与正文滑窗中作为开局定调。配套初始事件可挂载内容侧 TAG（1–19 级，空 = 全员可见）。",
+      "支持为世界包配置多套开局叙事；新建会话默认选用第一套，并在游玩页与正文滑窗中作为开局定调。配套初始事件可挂载内容侧 TAG 渠道链（空 = 全员可见）。",
     ),
   );
   const headActions = el("div", "openings-head-actions");
@@ -414,14 +415,14 @@ export function createOpeningsEditor({ el, onSave, tagNames = [], confirm = conf
         const tagsBox = el("div", "openings-event-tags");
         const tagsHead = el("div", "openings-event-tags-head");
         tagsHead.append(
-          el("span", "openings-tag-hint", ev.tags.length === 0 ? "可见 TAG（留空 = 广播全员可见）" : "可见 TAG（等级 1–19）"),
+          el("span", "openings-tag-hint", ev.tags.length === 0 ? "可见 TAG 渠道链（留空 = 广播全员可见）" : "可见 TAG 渠道链（链内用 ∧ / , 分隔）"),
           createButton({
             el,
-            label: "添加 TAG",
+            label: "添加渠道链",
             variant: "ghost",
             size: "sm",
             onClick: () => {
-              draft = addOpeningEventTag(draft, index, evIndex, { name: "", level: 1 });
+              draft = addOpeningEventTag(draft, index, evIndex, [""]);
               refreshStatusBar();
               renderAll();
             },
@@ -429,38 +430,26 @@ export function createOpeningsEditor({ el, onSave, tagNames = [], confirm = conf
         );
         tagsBox.appendChild(tagsHead);
 
-        ev.tags.forEach((tag, tagIndex) => {
+        ev.tags.forEach((chain, tagIndex) => {
           const tagRow = el("div", "openings-tag-row");
           const nameInput = createInput({
             el,
-            value: tag.name,
-            placeholder: "TAG 名（如 C0 / C1001 / 在场）",
-            ariaLabel: "TAG 名称",
+            value: Array.isArray(chain) ? chain.join(" ∧ ") : "",
+            placeholder: "渠道链（如 C0 ∧ 在场；留空 = 空链）",
+            ariaLabel: "TAG 渠道链",
           });
           nameInput.setAttribute("list", datalistId);
           nameInput.oninput = () => {
-            draft = updateOpeningEventTag(draft, index, evIndex, tagIndex, { name: nameInput.value });
+            draft = updateOpeningEventTag(draft, index, evIndex, tagIndex, parseTagChainText(nameInput.value));
             refreshStatusBar();
             refreshValidationHint();
           };
-          const levelSelect = createSelect({
-            el,
-            options: TAG_LEVEL_OPTIONS,
-            value: String(tag.level),
-            ariaLabel: "TAG 等级",
-            onChange: () => {
-              const lvl = Number.parseInt(levelSelect.value, 10);
-              draft = updateOpeningEventTag(draft, index, evIndex, tagIndex, { level: lvl });
-              refreshStatusBar();
-              refreshValidationHint();
-            },
-          });
           const removeTagBtn = createButton({
             el,
             label: "×",
             variant: "ghost",
             size: "sm",
-            title: "移除 TAG",
+            title: "移除渠道链",
             onClick: () => {
               draft = removeOpeningEventTag(draft, index, evIndex, tagIndex);
               refreshStatusBar();
@@ -468,7 +457,7 @@ export function createOpeningsEditor({ el, onSave, tagNames = [], confirm = conf
               renderAll();
             },
           });
-          tagRow.append(nameInput, levelSelect, removeTagBtn);
+          tagRow.append(nameInput, removeTagBtn);
           tagsBox.appendChild(tagRow);
         });
 

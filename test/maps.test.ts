@@ -96,7 +96,7 @@ function sampleMap(): MapDefinition {
           { x: 150, y: 200 },
         ],
         level: 10,
-        tags: [{ name: "秘密", level: 12 }],
+        tags: [["秘密"]],
       },
       {
         // 同深度 (depth=1) 重叠但面积更小的子区域
@@ -153,7 +153,7 @@ describe("parseMapsRegistry 契约与语义校验", () => {
     assert.deepEqual(EMPTY_MAPS_REGISTRY.maps, []);
   });
 
-  it("允许自由 TAG 名 1..19 级；拒绝越界等级（0 / 20）与多余字段", () => {
+  it("允许自由 DNF 渠道链；拒绝空 TAG 名、旧版对象条目与多余字段", () => {
     assert.throws(() =>
       parseMapsRegistry({
         maps: [
@@ -163,7 +163,7 @@ describe("parseMapsRegistry 契约与语义校验", () => {
             width: 100,
             height: 100,
             regions: [
-              { id: "r", name: "R", polygon: RECT_0_100, level: 1, tags: [{ name: "禁忌", level: 20 }] },
+              { id: "r", name: "R", polygon: RECT_0_100, level: 1, tags: [[""]] },
             ],
             locations: [],
           },
@@ -179,7 +179,7 @@ describe("parseMapsRegistry 契约与语义校验", () => {
             width: 100,
             height: 100,
             regions: [
-              { id: "r", name: "R", polygon: RECT_0_100, level: 1, tags: [{ name: "禁忌", level: 0 }] },
+              { id: "r", name: "R", polygon: RECT_0_100, level: 1, tags: [{ name: "禁忌", level: 1 }] },
             ],
             locations: [],
           },
@@ -1010,7 +1010,7 @@ describe("距离/速度单位扩展与不可通行线契约", () => {
                 labelOffset: { x: 4, y: -6 },
                 labelHidden: true,
                 description: "分隔内外城的高墙",
-                tags: [{ name: "城墙情报", level: 5 }],
+                tags: [["城墙情报"]],
               },
               {
                 id: "river",
@@ -1042,7 +1042,7 @@ describe("距离/速度单位扩展与不可通行线契约", () => {
     assert.deepEqual(barriers[0]!.labelOffset, { x: 4, y: -6 });
     assert.equal(barriers[0]!.labelHidden, true);
     assert.equal(barriers[0]!.description, "分隔内外城的高墙");
-    assert.deepEqual(barriers[0]!.tags, [{ name: "城墙情报", level: 5 }]);
+    assert.deepEqual(barriers[0]!.tags, [["城墙情报"]]);
     assert.equal(barriers[1]!.passable, true);
     assert.equal(barriers[1]!.passableWhen, undefined);
   });

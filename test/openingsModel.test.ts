@@ -1,7 +1,7 @@
 /**
  * openings-model.js 纯逻辑单测（unit 层：零 IO 零网络）。
  * 覆盖：增删改、上下调序、唯一 ID 生成、校验（ID 重复/空白、空标题/正文、
- * 空初始事件内容、越界 TAG 等级）、脏态比对、序列化与预览摘要。
+ * 空初始事件内容、非数组/空白 TAG 渠道链项）、脏态比对、序列化与预览摘要。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -65,10 +65,10 @@ describe("openings-model: 增删改与排序", () => {
     list = updateOpeningDraft(list, 0, { title: "开局", prose: "正文内容" });
     list = addOpeningEvent(list, 0);
     list = updateOpeningEventContent(list, 0, 0, "@C0 来到码头。");
-    list = addOpeningEventTag(list, 0, 0, { name: "C0", level: 3 });
-    list = addOpeningEventTag(list, 0, 0, { name: "C1001", level: 5 });
-    list = updateOpeningEventTag(list, 0, 0, 1, { level: 12 });
-    assert.equal(list[0]!.events[0]!.tags[1]!.level, 12);
+    list = addOpeningEventTag(list, 0, 0, ["C0"]);
+    list = addOpeningEventTag(list, 0, 0, ["C1001", "aud"]);
+    list = updateOpeningEventTag(list, 0, 0, 1, ["C1001", "vis"]);
+    assert.deepEqual(list[0]!.events[0]!.tags[1], ["C1001", "vis"]);
 
     const payload = serializeOpeningsDraft(list);
     assert.deepEqual(payload, [
@@ -80,8 +80,8 @@ describe("openings-model: 增删改与排序", () => {
           {
             content: "@C0 来到码头。",
             tags: [
-              { name: "C0", level: 3 },
-              { name: "C1001", level: 12 },
+              ["C0"],
+              ["C1001", "vis"],
             ],
           },
         ],
@@ -96,7 +96,7 @@ describe("openings-model: 增删改与排序", () => {
 });
 
 describe("openings-model: 校验、脏态与序列化", () => {
-  it("拒绝空白/重复 ID、空标题、空正文、空事件内容与越界 TAG 等级", () => {
+  it("拒绝空白/重复 ID、空标题、空正文、空事件内容与非法 TAG 渠道链", () => {
     const dup = [
       { id: "a", title: "一", summary: "", prose: "正文一", events: [] },
       { id: " a ", title: "二", summary: "", prose: "正文二", events: [] },
@@ -111,7 +111,7 @@ describe("openings-model: 校验、脏态与序列化", () => {
         title: "   ",
         summary: "",
         prose: "",
-        events: [{ content: "  ", tags: [{ name: "", level: 20 }] }],
+        events: [{ content: "  ", tags: [[""], "invalid" as unknown as string[]] }],
       },
     ];
     const badCheck = validateOpeningsDraft(bad);
@@ -121,7 +121,7 @@ describe("openings-model: 校验、脏态与序列化", () => {
     assert.ok(badCheck.errors.some((e) => e.includes("正文不能为空白")));
     assert.ok(badCheck.errors.some((e) => e.includes("事件内容不能为空白")));
     assert.ok(badCheck.errors.some((e) => e.includes("名称不能为空白")));
-    assert.ok(badCheck.errors.some((e) => e.includes("1–19")));
+    assert.ok(badCheck.errors.some((e) => e.includes("必须为数组")));
     assert.throws(() => serializeOpeningsDraft(bad));
   });
 

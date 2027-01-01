@@ -184,7 +184,6 @@ export function buildSecondaryTree(
       initiative: null,
       acted: false,
       action_used: false,
-      omniscience: pkg?.omniscience ?? 0,
       isPlayer: false,
       alive: unitCount > 0,
       unit_tier: "secondary",
@@ -247,7 +246,6 @@ export function buildPrimaryTree(
       action_used: false,
       level,
       bonus: 0,
-      omniscience: pkg?.omniscience ?? 0,
       isPlayer: false,
       alive: true,
       relations: pkg?.relations ?? [],
@@ -286,9 +284,6 @@ export function buildPromotedTree(
   }
   if (pkg?.reaction !== undefined) {
     cloned["reaction"] = shell(pkg.reaction);
-  }
-  if (pkg?.omniscience !== undefined) {
-    cloned["omniscience"] = shell(pkg.omniscience);
   }
   cloned["unit_tier"] = shell("primary");
   cloned["unit_count"] = shell(1);

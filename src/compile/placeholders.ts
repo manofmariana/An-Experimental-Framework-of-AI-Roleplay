@@ -16,7 +16,8 @@
  *
  * 段两类：静态段 {kind:"static", text} 原样输出；条目段 {kind:"entry", pass, fail?,
  * sortBy?, identity?, separator?, merge?}——pass/fail 各 = {template, branches?}（该侧缺省注入 +
- * "匹配记号集 → 模板"精确匹配分支，未命中走该侧缺省兜底；fail 缺省 = 空模板），
+ * "匹配/未匹配记号集约束 → 模板"分支，至少提供 tokens / unmatched 其一，双约束优先于单约束，
+ * 未命中走该侧缺省兜底；fail 缺省 = 空模板），
  * identity = false 关闭本段身份替换后处理（缺省 = 做；服务需要直接输出 @CID/cid 原文的条目）。
  *
  * 条目段模板的路径调用 = 单花括号 {路径}（字符集 = Unicode 字母/数字、下划线、点、
@@ -31,9 +32,10 @@
  * 合并为一棵遍历树，公共前缀共享、[*] 差异点产生子循环；多路径兼容性机检 = 最前差异点
  * 规则（任意两条链的首个不同段必须至少一侧是 [*] 轴，否则拒绝）。
  *
- * 分支键 = 条目匹配记号集（pass+fail 两缺省模板全部路径的 matched 并集，排序去重）
- * 精确匹配；记号合法性机检 = 注册表条目名（含全知/强制全知与开放类别同名 system 条目，
- * 归一化类别记号即类别名本身）。加载时机检（装配/续档）与包基线校验同一函数双口径。
+ * 分支匹配 = 条目匹配记号集 matched（pass+fail 两缺省模板全部路径的 matched 并集，排序去重）
+ * 与未匹配记号集 unmatched（并集剔除 matched 后排序去重）；双约束（tokens + unmatched）优先于
+ * 单约束（按声明序首条命中），未命中走该侧缺省 template；记号只要求非空字符串，自由 TAG 名
+ * 无需预登记。加载时机检（装配/续档）与包基线校验同一函数双口径。
  */
 import { z } from "zod";
 import { isValidLorebookId } from "../types.js";
@@ -127,16 +129,20 @@ export const LORES_ROOT_DECL: {
 // 目录 schema（placeholders.json = 占位符名 → 条目；单文件全对象共享）
 // ---------------------------------------------------------------------------
 
-/** 分支：匹配记号集（排序后的记号数组，空数组 = 空集）→ 模板。 */
+/** 分支：matched / unmatched 记号集约束（至少提供其一，排序去重，空数组 = 精确空集）→ 模板。 */
 const BranchSchema = z
   .object({
-    tokens: z.array(z.string().min(1)),
+    tokens: z.array(z.string().min(1)).optional(),
+    unmatched: z.array(z.string().min(1)).optional(),
     template: z.string(),
   })
-  .strict();
+  .strict()
+  .refine((branch) => branch.tokens !== undefined || branch.unmatched !== undefined, {
+    message: "分支至少需要提供 tokens 或 unmatched 之一",
+  });
 export type PlaceholderBranch = z.infer<typeof BranchSchema>;
 
-/** 条目段一侧（放行/不放行）：缺省注入模板 + 精确匹配分支。 */
+/** 条目段一侧（放行/不放行）：缺省注入模板 + 匹配/未匹配记号集分支。 */
 const SideSchema = z
   .object({
     template: z.string(),
@@ -222,7 +228,7 @@ const PlaceholderNameSchema = z.string().regex(/^\w+$/, "占位符名必须是 \
 export const PlaceholderCatalogSchema = z.record(PlaceholderNameSchema, PlaceholderEntrySchema);
 export type PlaceholderCatalog = z.infer<typeof PlaceholderCatalogSchema>;
 
-/** 分支记号集规范化（排序去重，原地；规范化后重复的分支键 = 抛错拒装）。 */
+/** 分支记号集规范化（tokens / unmatched 各自排序去重，原地；缺失双约束或重复分支键 = 抛错拒装）。 */
 export function normalizeBranches(catalog: PlaceholderCatalog): PlaceholderCatalog {
   for (const [name, entry] of Object.entries(catalog)) {
     for (const segment of entry.segments) {
@@ -234,11 +240,21 @@ export function normalizeBranches(catalog: PlaceholderCatalog): PlaceholderCatal
         if (side === undefined) continue;
         const seen = new Set<string>();
         for (const branch of side.branches ?? []) {
-          const normalized = [...new Set(branch.tokens)].sort();
-          branch.tokens = normalized;
-          const key = normalized.join("");
+          if (branch.tokens === undefined && branch.unmatched === undefined) {
+            throw new Error(`占位符 "${name}" ${sideLabel} 侧分支至少需要提供 tokens 或 unmatched 之一`);
+          }
+          if (branch.tokens !== undefined) {
+            branch.tokens = [...new Set(branch.tokens)].sort();
+          }
+          if (branch.unmatched !== undefined) {
+            branch.unmatched = [...new Set(branch.unmatched)].sort();
+          }
+          const key = JSON.stringify([branch.tokens ?? null, branch.unmatched ?? null]);
           if (seen.has(key)) {
-            throw new Error(`占位符 "${name}" ${sideLabel} 侧存在重复分支键：[${normalized.join(", ")}]`);
+            const parts: string[] = [];
+            if (branch.tokens !== undefined) parts.push(`tokens=[${branch.tokens.join(", ")}]`);
+            if (branch.unmatched !== undefined) parts.push(`unmatched=[${branch.unmatched.join(", ")}]`);
+            throw new Error(`占位符 "${name}" ${sideLabel} 侧存在重复分支键：${parts.join(", ")}`);
           }
           seen.add(key);
         }
@@ -540,7 +556,7 @@ function validateSortSpec(
  * ③ 条目内多路径路由链兼容性（最前差异点规则）；
  * ④ traversal × sortBy 归属与组装源限制；
  * ⑤ sortBy 排序键路由链校验与兼容性（per-placeholder 无 sortBy 时要求全部条目段首位轴一致）；
- * ⑥ branches 记号合法性（非空字符串，自由 TAG 名无需预登记）。
+ * ⑥ branches 约束合法性（至少提供 tokens 或 unmatched 其一，记号均为非空字符串，自由 TAG 名无需预登记）。
  */
 export function validatePlaceholders(catalog: PlaceholderCatalog, deps: ValidatePlaceholdersDeps): void {
   for (const [name, entry] of Object.entries(catalog)) {
@@ -617,12 +633,20 @@ export function validatePlaceholders(catalog: PlaceholderCatalog, deps: Validate
         firstAxes.push(firstAxisId(parsed));
       }
 
-      // branches 记号合法性（两侧；加载期已规范化排序，只要求非空字符串）
+      // branches 约束合法性（两侧；至少提供 tokens 或 unmatched 其一，加载期已规范化排序，记号须为非空字符串）
       for (const side of [segment.pass, segment.fail] as const) {
         for (const branch of side?.branches ?? []) {
-          for (const token of branch.tokens) {
+          if (branch.tokens === undefined && branch.unmatched === undefined) {
+            throw new Error(`${at}分支至少需要提供 tokens 或 unmatched 之一`);
+          }
+          for (const token of branch.tokens ?? []) {
             if (token.length === 0) {
-              throw new Error(`${at}分支键含空记号`);
+              throw new Error(`${at}分支 tokens 含空记号`);
+            }
+          }
+          for (const token of branch.unmatched ?? []) {
+            if (token.length === 0) {
+              throw new Error(`${at}分支 unmatched 含空记号`);
             }
           }
         }

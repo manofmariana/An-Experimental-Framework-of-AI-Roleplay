@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isSystemOmniscientTag } from "./tags/registry.js";
 
 // ---------------------------------------------------------------------------
 // 真相层：事件日志的唯一事实单元（append-only）
@@ -15,32 +16,76 @@ export const EventKindSchema = z.enum([
 export type EventKind = z.infer<typeof EventKindSchema>;
 
 /**
- * 内容侧单条 TAG 挂载：{TAG 名, 等级 1-20}；等级范围由 schema 机检，名称合法性由
- * 写入层对档内注册表校验。20 级 = 系统全知独占级（仅程序生成，如指令条目），
- * 作者与 GM 的写入通道一律用 AuthorTagMountSchema 拒收 20 级。
+ * DNF 单条合取链（链内 TAG 之间取 ∧）：任意非空自由 TAG 名数组。
  */
-export const TagMountSchema = z
-  .object({ name: z.string().min(1), level: z.number().int().min(1).max(20) })
-  .strict();
-export type TagMountRef = z.infer<typeof TagMountSchema>;
-/** 兼容旧名的同一 schema（事件/工作集/世界书外壳的挂载字段）。 */
-export const TagMountRefSchema = TagMountSchema;
-
-/** 作者/GM 可写的内容侧挂载：等级 1-19（20 级系统全知独占，作者侧一律拒绝）。 */
-export const AuthorTagMountSchema = z
-  .object({ name: z.string().min(1), level: z.number().int().min(1).max(19) })
-  .strict();
+export const TagChainSchema = z.array(z.string().min(1));
 
 /**
- * 末端外壳（四内容根同构的唯一叶子形态）：{value, tags, formula?}——
+ * DNF 渠道链集合（外层链之间取 ∨）：空数组 `[]` 与显式空链 `[[]]` 均表示无约束广播。
+ */
+export const TagChainsSchema = z.array(TagChainSchema);
+export type TagChainRef = z.infer<typeof TagChainSchema>;
+export type TagChainsRef = z.infer<typeof TagChainsSchema>;
+
+/**
+ * 链内摘除门槛列表（detags：纯 TAG 名数组，系统全知记号恒受保护不可剥离）。
+ */
+export const DetagsSchema = z.array(z.string().min(1));
+
+/**
+ * 单条就地扩链规则 schema：链同时包含 `when` 全部 TAG 时并入 `add`；`when` 禁引系统全知记号。
+ */
+export const TagExtendRuleSchema = z
+  .object({
+    when: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
+    add: z.array(z.string().min(1)).min(1),
+  })
+  .strict()
+  .superRefine((rule, ctx) => {
+    const whenList = typeof rule.when === "string" ? [rule.when] : rule.when;
+    for (const tag of whenList) {
+      if (isSystemOmniscientTag(tag)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["when"],
+          message: `extend_tags.when 禁止引用系统全知 TAG："${tag}"`,
+        });
+      }
+    }
+  });
+
+/**
+ * 扩链规则输入 schema：简写字典（单触发 TAG → 追加列表）或显式规则数组；`when` 禁引系统全知记号。
+ */
+export const TagExtendInputSchema = z.union([
+  z.record(z.string().min(1), z.array(z.string().min(1)).min(1)).superRefine((record, ctx) => {
+    for (const key of Object.keys(record)) {
+      if (isSystemOmniscientTag(key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [key],
+          message: `extend_tags 键禁止引用系统全知 TAG："${key}"`,
+        });
+      }
+    }
+  }),
+  z.array(TagExtendRuleSchema),
+]);
+
+/**
+ * 末端外壳（四内容根同构的唯一叶子形态）：{value, tags, detags?, extend_tags?, formula?}——
  * 与变量树末端同一形状；formula 为占位（写入侧一律不产，结构预留）。
  */
 export const FieldShellSchema = <T extends z.ZodTypeAny>(value: T) =>
   z
     .object({
       value,
-      /** 内容侧 TAG 挂载（{name, level}[]）：引擎逐末端过滤的输入 */
-      tags: z.array(TagMountRefSchema),
+      /** 内容侧 DNF 渠道链（string[][]）：引擎逐末端过滤的输入 */
+      tags: TagChainsSchema,
+      /** 可选：链内摘除门槛列表 */
+      detags: DetagsSchema.optional(),
+      /** 可选：就地扩链规则 */
+      extend_tags: TagExtendInputSchema.optional(),
       formula: z.unknown().optional(),
     })
     .strict();
@@ -437,11 +482,10 @@ export const AdjudicationEventSchema = z.object({
   /** 事件正文（@ID 占位，台词逐字引用原文） */
   text: z.string(),
   /**
-   * 内容侧 TAG 挂载（{name, level}[]；感知过滤按读者有效 TAG 集求值）；
-   * 空数组 = 程序补全本轮全部行动者的 cid 类 TAG（level 1）；等级上限 19
-   *（20 级系统全知独占，GM 写入一律拒收）。
+   * 内容侧 DNF 渠道链（string[][]；感知过滤按读者有效 TAG 集求值）；
+   * 空数组 = 程序补全本轮全部行动者的 cid 类 TAG 链。
    */
-  tags: z.array(AuthorTagMountSchema),
+  tags: TagChainsSchema,
   /** 叙事记录用地点名（跨场景对话事件置空；不参与感知过滤） */
   location: z.string().optional(),
 });
@@ -503,7 +547,6 @@ export const CharCreatePackageSchema = z
     location: z.union([z.string().min(1), LocationSchema]).optional(),
     unit_count: z.number().int().nonnegative().optional(),
     level: LevelSchema.optional(),
-    omniscience: z.number().int().min(0).max(19).optional(),
     relations: z
       .array(
         z
@@ -685,8 +728,8 @@ export type DirectiveMode = (typeof DIRECTIVE_MODES)[number];
 export const OpeningEventSchema = z
   .object({
     content: z.string().min(1),
-    /** 内容侧 TAG 挂载（等级 1..19，省略默认空数组即广播全员可见） */
-    tags: z.array(z.object({ name: z.string().min(1), level: z.number().int().min(1).max(19) }).strict()).optional(),
+    /** 内容侧 DNF 渠道链（省略默认空数组即广播全员可见） */
+    tags: TagChainsSchema.optional(),
   })
   .strict();
 
@@ -734,9 +777,11 @@ export function validateOpeningsPayload(raw: unknown): OpeningGreeting[] {
       if (ev.content.trim() === "") {
         throw new Error(`开场白 ${id} 的初始事件 #${j + 1} 内容不能为空白`);
       }
-      for (const tag of ev.tags ?? []) {
-        if (tag.name.trim() === "") {
-          throw new Error(`开场白 ${id} 的初始事件 #${j + 1} 存在空白 TAG 名称`);
+      for (const chain of ev.tags ?? []) {
+        for (const tag of chain) {
+          if (tag.trim() === "") {
+            throw new Error(`开场白 ${id} 的初始事件 #${j + 1} 存在空白 TAG 名称`);
+          }
         }
       }
     }

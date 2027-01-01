@@ -110,12 +110,6 @@ function parseRouteOptionalNumber(text, label) {
   return n;
 }
 
-/** TAG 等级候选（1-19；20 级为系统全知强制独占层，不可挂载）。 */
-const TAG_LEVEL_OPTIONS = Array.from({ length: 19 }, (_, index) => {
-  const level = index + 1;
-  return { value: String(level), label: `Lv${level}` };
-});
-
 /** 公式种类候选（number = 无 / 表达式 / buff 汇总；string = 无 / 表达式 / 骰子汇总；boolean = 无 / 表达式；
  *  string_list / tag_object_list / ability_list = 无 / union；其余列表类型只能无公式）。 */
 const FORMULA_MODE_OPTIONS_NONE = [{ value: "none", label: "无（普通末端）" }];
@@ -156,9 +150,14 @@ function round1(value) {
   return Math.round(value * 10) / 10;
 }
 
-/** 附加条目可读名。 */
+/** 附加条目 / 渠道链可读名。 */
 function entryLabel(entry) {
-  return "name" in entry ? entry.name : `类·${entry.category}`;
+  if (typeof entry === "string") return entry;
+  if (Array.isArray(entry)) {
+    if (entry.length === 0) return "[]";
+    return entry.map((e) => (typeof e === "string" ? e : `类·${e.category}`)).join(" ∧ ");
+  }
+  return `类·${entry.category}`;
 }
 
 /** 文档作用域（访问即抛时降级 null）。 */
@@ -958,7 +957,6 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       for (const entry of node.tags) {
         const chip = el("span", "vc-node-tag");
         chip.appendChild(el("span", "vc-node-tag-name", entryLabel(entry)));
-        chip.appendChild(el("span", "vc-node-tag-level", `Lv${entry.level}`));
         row.appendChild(chip);
       }
       card.appendChild(row);
@@ -969,7 +967,6 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       for (const entry of node.detags) {
         const chip = el("span", "vc-node-tag vc-node-tag--detag");
         chip.appendChild(el("span", "vc-node-tag-name", `−${entryLabel(entry)}`));
-        chip.appendChild(el("span", "vc-node-tag-level", `Lv${entry.level}`));
         row.appendChild(chip);
       }
       card.appendChild(row);
@@ -2351,7 +2348,7 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
       return sec;
     }
     sec.appendChild(err);
-    sec.appendChild(el("div", "vc-pop-note", "等级范围 1–19；20 级为系统全知强制独占层，不可挂载。"));
+    sec.appendChild(el("div", "vc-pop-note", "tags 为 DNF 渠道链（链内用 ∧ / , 分隔）；detags 为纯名剥离列表。"));
     return sec;
   }
 
@@ -2367,7 +2364,6 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     entries.forEach((entry, index) => {
       const chip = el("span", isDetag ? "vc-node-tag vc-node-tag--detag" : "vc-node-tag");
       chip.appendChild(el("span", "vc-node-tag-name", isDetag ? `−${entryLabel(entry)}` : entryLabel(entry)));
-      chip.appendChild(el("span", "vc-node-tag-level", `Lv${entry.level}`));
       const remove = el("button", "vc-tag-remove", "×");
       remove.type = "button";
       remove.title = isDetag ? "移除该负向条目" : "移除该 TAG";
@@ -2387,48 +2383,65 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     if (node.hasLegacyChildren) return group;
 
     const row = el("div", isDetag ? "vc-pop-row vc-detag-add" : "vc-pop-row vc-tag-add");
-    const nameInput = createInput({ el, placeholder: isDetag ? "要移除的 TAG 名" : "TAG 名", ariaLabel: "TAG 名" });
+    const nameInput = createInput({
+      el,
+      placeholder: isDetag ? "要移除的 TAG 名" : "渠道链 TAG（链内用 ∧ / , 分隔）",
+      ariaLabel: isDetag ? "TAG 名" : "渠道链 TAG",
+    });
     nameInput.classList.add(isDetag ? "vc-detag-name" : "vc-tag-name");
     nameInput.setAttribute("list", datalistId);
-    const kindSelect = createSelect({
-      el,
-      options: [
-        { value: "name", label: "标签名称" },
-        { value: "cid", label: "cid 类别（按属主分发）" },
-      ],
-      value: "name",
-      ariaLabel: "附加条目类别",
-      onChange: () => {
-        nameInput.disabled = kindSelect.value !== "name";
-      },
-    });
-    kindSelect.classList.add(isDetag ? "vc-detag-kind" : "vc-tag-kind");
-    const levelSelect = createSelect({ el, options: TAG_LEVEL_OPTIONS, value: "1", ariaLabel: "TAG 等级（1-19）" });
-    levelSelect.classList.add(isDetag ? "vc-detag-level" : "vc-tag-level");
+    let kindSelect = null;
+    if (!isDetag) {
+      kindSelect = createSelect({
+        el,
+        options: [
+          { value: "name", label: "渠道链" },
+          { value: "cid", label: "cid 类别（按属主分发）" },
+          { value: "channel", label: "channel 类别" },
+          { value: "location", label: "location 类别" },
+        ],
+        value: "name",
+        ariaLabel: "附加条目类别",
+        onChange: () => {
+          nameInput.disabled = kindSelect.value !== "name";
+        },
+      });
+      kindSelect.classList.add("vc-tag-kind");
+    }
     const addBtn = createButton({
       el,
-      label: isDetag ? "添加移除条目" : "添加 TAG",
+      label: isDetag ? "添加移除条目" : "添加渠道链",
       variant: "secondary",
       size: "sm",
       onClick: () => {
         guard(err, () => {
-          const level = Number(levelSelect.value);
-          if (!Number.isInteger(level) || level < 1 || level > 19) throw new Error("TAG 等级须为 1-19 的整数");
-          const entry =
-            kindSelect.value === "cid"
-              ? { category: "cid", level }
-              : (() => {
-                  const name = String(nameInput.value ?? "").trim();
-                  if (name === "") throw new Error("TAG 名不能为空");
-                  return { name, level };
-                })();
-          if (isDetag) model.setNodeDetags(node.id, [...entries, entry]);
-          else model.setNodeTags(node.id, [...entries, entry]);
+          if (isDetag) {
+            const name = String(nameInput.value ?? "").trim();
+            if (name === "") throw new Error("TAG 名不能为空");
+            model.setNodeDetags(node.id, [...entries, name]);
+            return;
+          }
+          if (kindSelect !== null && kindSelect.value !== "name") {
+            model.setNodeTags(node.id, [...entries, [{ category: kindSelect.value }]]);
+            return;
+          }
+          const raw = String(nameInput.value ?? "").trim();
+          if (raw === "[]") {
+            model.setNodeTags(node.id, [...entries, []]);
+            return;
+          }
+          const chain = raw
+            .split(/[∧&,，、]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (chain.length === 0) throw new Error("TAG 名不能为空");
+          model.setNodeTags(node.id, [...entries, chain]);
         });
       },
     });
     addBtn.classList.add(isDetag ? "vc-detag-submit" : "vc-tag-submit");
-    row.append(kindSelect, nameInput, levelSelect, addBtn);
+    if (kindSelect !== null) row.append(kindSelect, nameInput, addBtn);
+    else row.append(nameInput, addBtn);
     group.appendChild(row);
     return group;
   }

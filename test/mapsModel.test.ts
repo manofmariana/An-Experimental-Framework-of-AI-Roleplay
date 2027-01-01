@@ -316,10 +316,10 @@ describe("createMapsModel 状态、CRUD 与联动", () => {
     assert.equal(loc.y, 78.91);
   });
 
-  it("validate 拦截重复 ID、不足 3 顶点、parentId 成环与非法 TAG 等级", () => {
+  it("validate 拦截重复 ID、不足 3 顶点、parentId 成环与非法 TAG 渠道链", () => {
     const model = createMapsModel();
     const map = model.addMap({ id: "m1", name: "测试图", background: "bad/../bg.png" });
-    model.addRegion(map.id, {
+    const r1 = model.addRegion(map.id, {
       id: "r1",
       name: "环1",
       parentId: "r2",
@@ -328,8 +328,9 @@ describe("createMapsModel 状态、CRUD 与联动", () => {
         { x: 10, y: 10 },
       ],
       level: Number.NaN,
-      tags: [{ name: "秘密", level: 20 }],
-    });
+      tags: [["秘密"]],
+    })!;
+    (r1.tags as unknown[]).push("bad");
     model.addRegion(map.id, {
       id: "r2",
       name: "环2",
@@ -342,7 +343,7 @@ describe("createMapsModel 状态、CRUD 与联动", () => {
       name: "点1",
       x: 5,
       y: 5,
-      tags: [{ name: "", level: 0 }],
+      tags: [[""]],
     });
     const loc2 = model.addLocation(map.id, { id: "loc_2", name: "点2", x: 10, y: 10 })!;
     model.updateLocation(map.id, loc2.id, { id: "dup" });
@@ -353,8 +354,8 @@ describe("createMapsModel 状态、CRUD 与联动", () => {
     assert.ok(res.errors.some((e) => e.includes("至少需要 3 个顶点")), `missing poly error: ${res.errors}`);
     assert.ok(res.errors.some((e) => e.includes("level 必须为有限数")), `missing level error: ${res.errors}`);
     assert.ok(res.errors.some((e) => e.includes("循环引用")), `missing cycle error: ${res.errors}`);
-    assert.ok(res.errors.some((e) => e.includes("1–19")), `missing tag level error: ${res.errors}`);
-    assert.ok(res.errors.some((e) => e.includes("TAG 名称不能为空")), `missing tag name error: ${res.errors}`);
+    assert.ok(res.errors.some((e) => e.includes("TAG 渠道链必须为数组")), `missing tag chain error: ${res.errors}`);
+    assert.ok(res.errors.some((e) => e.includes("TAG 不能为空")), `missing tag name error: ${res.errors}`);
     assert.ok(res.errors.some((e) => e.includes("地点 ID 重复")), `missing dup loc error: ${res.errors}`);
   });
 
@@ -367,7 +368,7 @@ describe("createMapsModel 状态、CRUD 与联动", () => {
       polygon: makeRectPolygon(100, 100, 800, 600),
       level: 2,
       description: "开阔的草原",
-      tags: [{ name: "地理", level: 1 }],
+      tags: [["地理"]],
     });
     model.addLocation(map.id, {
       id: "watchtower",
@@ -453,7 +454,7 @@ describe("createMapsModel 状态、CRUD 与联动", () => {
       requiredAbilities: ["ride"],
       levelRules: [{ when: "world.night == true", level: 5 }],
       speedFactorRules: [{ when: "world.rain == true", speedFactor: 0.7 }],
-      tags: [{ name: "地理", level: 1 }],
+      tags: [["地理"]],
       description: "主干道",
     })!;
     assert.equal(r1.id, "road_1");
@@ -636,7 +637,7 @@ describe("createMapsModel 状态、CRUD 与联动", () => {
       requiredAbilities: ["hike"],
       levelRules: [{ when: "world.war == true", level: 8 }],
       speedFactorRules: [{ when: "world.mud == true", speedFactor: 0.5 }],
-      tags: [{ name: "隐秘", level: 5 }],
+      tags: [["隐秘"]],
       description: "狭窄山道",
     });
     model.addMap({
@@ -2406,7 +2407,7 @@ describe("maps-model 不可通行线 barriers：CRUD、校验、序列化与撤�
       labelOffset: { x: 4, y: -3 },
       labelHidden: true,
       description: "城墙描述",
-      tags: [{ name: "gm", level: 2 }],
+      tags: [["gm"]],
     })!;
     assert.equal(b2.id, "wall");
     assert.equal(b2.passable, true);
@@ -2515,7 +2516,7 @@ describe("maps-model 不可通行线 barriers：CRUD、校验、序列化与撤�
       labelOffset: { x: 12, y: -8 },
       labelHidden: true,
       description: "可游过",
-      tags: [{ name: "gm", level: 3 }],
+      tags: [["gm"]],
     });
     out = model.toPayload().maps[0]!.barriers!;
     assert.equal(out.length, 2);
@@ -2532,7 +2533,7 @@ describe("maps-model 不可通行线 barriers：CRUD、校验、序列化与撤�
       labelOffset: { x: 12, y: -8 },
       labelHidden: true,
       description: "可游过",
-      tags: [{ name: "gm", level: 3 }],
+      tags: [["gm"]],
     });
     assert.doesNotThrow(() => parseMapsRegistry(model.toPayload()));
     const parsed = parseMapsRegistry(model.toPayload());
@@ -2639,7 +2640,7 @@ describe("maps-model 不可通行线 barriers：CRUD、校验、序列化与撤�
     assert.equal(check.ok, false);
     assert.ok(check.errors.some((e) => e.includes("labelOffset")), check.errors.join("; "));
     dup.labelOffset = undefined;
-    dup.tags = [{ name: "", level: 99 }];
+    dup.tags = [[""]];
     check = model.validate();
     assert.equal(check.ok, false);
     assert.ok(check.errors.some((e) => e.includes("TAG")), check.errors.join("; "));
@@ -2912,7 +2913,7 @@ describe("map-viewer 不可通行线渲染、cm 单位与 speedUnit 路线预览
 });
 
 describe("maps-editor 列表编辑器（TAG / 动态规则）防陈旧闭包覆盖", () => {
-  it("道路连续添加并编辑多个 TAG 时不会清空已有 TAG 的名称与等级", () => {
+  it("道路连续添加并编辑多条 TAG 渠道链时不会清空已有渠道链", () => {
     const editor = createMapsEditor({
       el: makeStubNode,
       api: async () => ({}),
@@ -2959,38 +2960,27 @@ describe("maps-editor 列表编辑器（TAG / 动态规则）防陈旧闭包覆�
     const roadItem = findAll(editor.root, (n) => n.className.split(/\s+/).includes("maps-quicklist__item"))[0]!;
     roadItem.onclick?.({});
 
-    // 1. 添加第 1 个 TAG，输入名称并修改等级
-    findButtonsByText(editor.root, "+ TAG")[0]!.onclick?.({});
-    let tag1Name = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 名称")[0]!;
-    let tag1Level = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 等级")[0]!;
-    tag1Name.value = "暗巷情报";
-    tag1Name.oninput?.({});
-    tag1Level.value = "5";
-    tag1Level.onchange?.({});
+    // 1. 添加第 1 条 TAG 渠道链并输入多标签合取链
+    findButtonsByText(editor.root, "+ 渠道链")[0]!.onclick?.({});
+    let chain1 = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 渠道链 1")[0]!;
+    chain1.value = "暗巷情报 ∧ 潜行";
+    chain1.oninput?.({});
 
-    // 2. 再点击 + TAG 添加第 2 个 TAG：第 1 个 TAG 必须保留原名与原等级
-    findButtonsByText(editor.root, "+ TAG")[0]!.onclick?.({});
-    tag1Name = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 名称")[0]!;
-    tag1Level = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 等级")[0]!;
-    const tag2Name = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 2 名称")[0]!;
-    const tag2Level = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 2 等级")[0]!;
-    assert.equal(tag1Name.value, "暗巷情报");
-    assert.equal(tag1Level.value, "5");
-    assert.equal(tag2Name.value, "");
-    assert.equal(tag2Level.value, "1");
+    // 2. 再点击 + 渠道链 添加第 2 条渠道链：第 1 条必须完整保留
+    findButtonsByText(editor.root, "+ 渠道链")[0]!.onclick?.({});
+    chain1 = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 渠道链 1")[0]!;
+    const chain2 = findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 渠道链 2")[0]!;
+    assert.equal(chain1.value, "暗巷情报 ∧ 潜行");
+    assert.equal(chain2.value, "");
 
-    // 3. 填写第 2 个 TAG 后再添加第 3 个 TAG，前两个均完整保留
-    tag2Name.value = "盗贼工会";
-    tag2Name.oninput?.({});
-    tag2Level.value = "3";
-    tag2Level.onchange?.({});
-    findButtonsByText(editor.root, "+ TAG")[0]!.onclick?.({});
+    // 3. 填写第 2 条渠道链后再添加第 3 条渠道链，前两条均完整保留
+    chain2.value = "盗贼工会";
+    chain2.oninput?.({});
+    findButtonsByText(editor.root, "+ 渠道链")[0]!.onclick?.({});
 
-    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 名称")[0]!.value, "暗巷情报");
-    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 1 等级")[0]!.value, "5");
-    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 2 名称")[0]!.value, "盗贼工会");
-    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 2 等级")[0]!.value, "3");
-    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 3 名称")[0]!.value, "");
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 渠道链 1")[0]!.value, "暗巷情报 ∧ 潜行");
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 渠道链 2")[0]!.value, "盗贼工会");
+    assert.equal(findAll(editor.root, (n) => n.attrs["aria-label"] === "TAG 渠道链 3")[0]!.value, "");
 
     // 4. 动态 level 规则与动态移速规则连续添加时同样保留第一条的 when 与数值
     findButtonsByText(editor.root, "+ 规则")[0]!.onclick?.({});
@@ -3045,7 +3035,7 @@ describe("maps-model 多地块合并、拓扑校验与 map-viewer 多地块渲�
               parentId: "mid",
               polygon: makeRectPolygon(30, 30, 60, 80),
               level: 3,
-              tags: [{ name: "商业", level: 5 }],
+              tags: [["商业"]],
               description: "西岸集市",
             },
             { id: "east", name: "东岸区", parentId: "mid", polygon: makeRectPolygon(110, 30, 60, 80), level: 4 },
@@ -3069,7 +3059,7 @@ describe("maps-model 多地块合并、拓扑校验与 map-viewer 多地块渲�
     assert.equal(west.name, "西岸区");
     assert.equal(west.level, 3);
     assert.equal(west.description, "西岸集市");
-    assert.deepEqual(west.tags, [{ name: "商业", level: 5 }]);
+    assert.deepEqual(west.tags, [["商业"]]);
     assert.equal(regionPolygonsOf(west).length, 2);
     assert.equal(regionArea(west), 9600);
     assert.equal(isPointInRegion({ x: 140, y: 70 }, west), true);

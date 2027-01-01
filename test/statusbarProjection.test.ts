@@ -1,13 +1,14 @@
 /**
  * 人类用户状态投影（unit 套件，零 IO）：
  * isPlayer 显式定位（多者取 CID 字典序最小、无则 null 不回落 C0）→ 读者 scope 与注入侧
- * 同口径（全知权重 / condition 按玩家变量求真）→ world/characters 逐末端 TAG 求值 →
- * vars-tags 读取期合并（cid 类按属主分发）→ appearance=false 非玩家子树逐末端 fappear
- * 虚拟挂载（玩家自身自豁免）→ 输出绝对路径（数组下标 `[i]`）排序去重。
+ * 同口径（has_tag 池 / 系统全知穿透）→ world/characters 逐末端 TAG 求值 →
+ * vars-tags 读取期合并（cid 类按属主分发）→ appearance=false 非玩家子树逐末端对全部既有链
+ * 并入 fappear（玩家自身自豁免）→ 输出绝对路径（数组下标 `[i]`）排序去重。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildStatusProjection, type StatusProjection } from "../src/application/statusbarProjection.js";
+import { SYSTEM_OMNISCIENT_TAG } from "../src/tags/registry.js";
 import type { CharacterState } from "../src/truth/charactersStore.js";
 import type { TruthStores } from "../src/truth/stores.js";
 import { parseSys } from "../src/truth/sysStore.js";
@@ -55,9 +56,9 @@ function character(overrides: Partial<CharacterState> & { cid: string }): Charac
   return buildCharacterState({ appearance: true, location: { name: "灯塔", level: 1 }, ...overrides });
 }
 
-/** 世界树 + 挂 secret@3 的 hp 末端（world 根末端）。 */
+/** 世界树 + 挂 [["secret"]] 的 hp 末端（world 根末端）。 */
 function worldWithSecretHp(): StateTree {
-  return { ...buildWorldTree(), hp: { value: 5, tags: [{ name: "secret", level: 3 }] } };
+  return { ...buildWorldTree(), hp: { value: 5, tags: [["secret"]] } };
 }
 
 // ---------------------------------------------------------------------------
@@ -87,26 +88,28 @@ describe("buildStatusProjection 拟真模式（逐末端 denied）", () => {
     assert.equal(project(truth).playerCid, "C1");
   });
 
-  it("全知权重覆盖等级组：weight 0/2 看不到 secret@3，weight 3 起可见；weight 6 恒空", () => {
-    const deniedAt = (omniscience: number): readonly string[] => {
+  it("DNF 渠道链与系统全知穿透：缺 secret 看不到 secret 链，持 secret 放行，持系统全知恒空", () => {
+    const deniedWith = (attachtags: string[]): readonly string[] => {
       const truth = truthOf({
         characters: {
           C0: character({
             cid: "C0",
             isPlayer: true,
-            omniscience,
-            systemTags: { name: [{ name: "secret", level: 3 }] },
+            vars: {
+              attachtags: { value: attachtags, tags: [] },
+              has_tag: buildTagsPool(attachtags, { cid: "C0", locationName: "灯塔", channel: null }),
+            },
+            systemTags: { name: [["secret"]] },
           }),
         },
         world: worldWithSecretHp(),
       });
       return project(truth).denied;
     };
-    assert.deepEqual(deniedAt(0), ["characters.C0.name", "world.directives.god", "world.directives.writing", "world.hp"]);
-    assert.deepEqual(deniedAt(2), ["characters.C0.name", "world.directives.god", "world.directives.writing", "world.hp"]);
-    assert.deepEqual(deniedAt(3), ["world.directives.god", "world.directives.writing"]);
-    // 权重仅覆盖 1-19 级；world.directives.* 持 20 级系统全知对角色不可见
-    assert.deepEqual(deniedAt(6), ["world.directives.god", "world.directives.writing"]);
+    assert.deepEqual(deniedWith([]), ["characters.C0.name", "world.directives.god", "world.directives.writing", "world.hp"]);
+    assert.deepEqual(deniedWith(["secret"]), ["world.directives.god", "world.directives.writing"]);
+    // 系统全知恒穿透任意 DNF 链条（包括 world.directives.*）
+    assert.deepEqual(deniedWith([SYSTEM_OMNISCIENT_TAG]), []);
   });
 
   it("appearance=false 且非玩家：子树每个末端被 denied（fappear 虚拟挂载）；玩家自身子树自豁免", () => {
@@ -139,11 +142,11 @@ describe("buildStatusProjection 拟真模式（逐末端 denied）", () => {
       },
       world,
       varsTags: {
-        world: { children: { hp: { tags: [{ name: "secret", level: 3 }] } } },
+        world: { children: { hp: { tags: [["secret"]] } } },
         character: {
           children: {
-            name: { tags: [{ name: "secret", level: 3 }] },
-            location: { children: { level: { tags: [{ category: "cid", level: 3 }] } } },
+            name: { tags: [["secret"]] },
+            location: { children: { level: { tags: [[{ category: "cid" }]] } } },
           },
         },
       },
@@ -168,7 +171,7 @@ describe("buildStatusProjection 拟真模式（逐末端 denied）", () => {
           cid: "C0",
           isPlayer: true,
           relations: [{ cid: "C1", name: "周砚" }],
-          systemTags: { "relations[0].name": [{ name: "secret", level: 3 }] },
+          systemTags: { "relations[0].name": [["secret"]] },
         }),
         C1: character({ cid: "C1" }),
       },
@@ -187,8 +190,8 @@ describe("buildStatusProjection 拟真模式（逐末端 denied）", () => {
           cid: "C0",
           isPlayer: true,
           systemTags: {
-            name: [{ name: "secret", level: 3 }],
-            "location.name": [{ name: "secret", level: 3 }],
+            name: [["secret"]],
+            "location.name": [["secret"]],
           },
         }),
         C1: character({ cid: "C1", appearance: false }),
@@ -207,9 +210,9 @@ describe("buildStatusProjection 拟真模式（逐末端 denied）", () => {
 describe("buildStatusProjection 拟真模式：多级位置 TAG 读取期接入", () => {
   it("玩家所在多级位置参与 TAG 求值：世界末端挂高层区域名随移动实时放行/拒绝", () => {
     const truth = buildLocationTagTruth();
-    truth.world.writeRaw("hp", { value: 5, tags: [{ name: "王立高等学校", level: 2 }] });
-    truth.world.writeRaw("fresh", { value: 6, tags: [{ name: "学府核心区", level: 2 }] });
-    truth.world.writeRaw("omen", { value: 7, tags: [{ name: "市政区", level: 2 }] });
+    truth.world.writeRaw("hp", { value: 5, tags: [["王立高等学校"]] });
+    truth.world.writeRaw("fresh", { value: 6, tags: [["学府核心区"]] });
+    truth.world.writeRaw("omen", { value: 7, tags: [["市政区"]] });
     const denied = (): string[] => project(truth).denied;
 
     // 大图书馆：持有王立高等学校 / 学府核心区，不持市政区

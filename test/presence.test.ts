@@ -3,8 +3,8 @@ import { describe, it } from "node:test";
 import { planActorDecision } from "../src/application/actorEffects.js";
 import { planGmAdjudication } from "../src/application/gmEffects.js";
 import { applyScheduleSetup } from "../src/application/scheduleEffects.js";
-import { evaluateTagFilter, type ReaderScope } from "../src/tags/evaluate.js";
-import { FAPPEAR_LEVEL, FAPPEAR_TAG } from "../src/tags/registry.js";
+import { evaluateTagFilter, extendAllChains, type ReaderScope } from "../src/tags/evaluate.js";
+import { FAPPEAR_TAG } from "../src/tags/registry.js";
 import type { TruthStores } from "../src/truth/stores.js";
 import type { VarChange } from "../src/truth/varChanges.js";
 import type { DecisionPackage } from "../src/types.js";
@@ -14,7 +14,7 @@ import { buildCharacterState, buildDecision, buildProjectionHost, buildTruthStor
 // ---------------------------------------------------------------------------
 // 在场性 TAG 化契约：
 // ① appearance 程序维护（组弹出前台/结算进后台/入组含远程按组籍/离组，回溯可逆）；
-// ② vars 源全量遍历 + 后台角色末端虚拟挂载 {fappear, 19 级} 的可见性档位。
+// ② vars 源全量遍历 + 后台角色末端虚拟挂载 extendAllChains(tags, fappear) 的可见性档位。
 // 零 IO：全内存七 Store + 效果规划器直调。
 // ---------------------------------------------------------------------------
 
@@ -133,7 +133,7 @@ describe("appearance 程序维护（writeRaw 白名单通道，随 changes 落�
   });
 });
 
-describe("vars 源：全量遍历 + 后台角色末端虚拟挂载 fappear 19 级", () => {
+describe("vars 源：全量遍历 + 后台角色末端虚拟挂载 fappear 链", () => {
   const speakerVars = (): Record<string, unknown> => ({
     hp: { value: 10, tags: [] },
     has_tag: { value: [], tags: [] },
@@ -159,34 +159,38 @@ describe("vars 源：全量遍历 + 后台角色末端虚拟挂载 fappear 19 �
     const truth = makeTruth();
     const view = buildProjectionHost({ kind: "character", cid: "C0" }, truth).vars();
     assert.deepEqual(Object.keys(view.characters), ["C0", "C1001", "C1002"], "一切读者全量遍历");
-    assert.deepEqual(terminalOf(view, "C1001").tags, [{ name: FAPPEAR_TAG, level: FAPPEAR_LEVEL }]);
+    assert.deepEqual(terminalOf(view, "C1001").tags, extendAllChains([], FAPPEAR_TAG));
+    assert.deepEqual(terminalOf(view, "C1001").tags, [[FAPPEAR_TAG]]);
     assert.deepEqual(terminalOf(view, "C1002").tags, [], "前台角色末端不挂");
     assert.deepEqual(terminalOf(view, "C0").tags, [], "读者自身（前台）不挂");
     // 不落盘：真相层原树不受虚拟挂载污染
     assert.deepEqual((truth.characters.get("C1001").vars["hp"] as TerminalInstance).tags, []);
   });
 
-  it("四档可见性：权重 0 不见后台；系统全知恒见；对象侧持 fappear 纯名可见；权重 5 叙事全知不见", () => {
+  it("三档可见性：普通读者不见后台；对象侧持 fappear 纯名可见；系统全知恒见", () => {
     const truth = makeTruth();
     const host = buildProjectionHost({ kind: "character", cid: "C0" }, truth);
     const view = host.vars();
     const bg = terminalOf(view, "C1001");
     const filter = (scope: ReaderScope) =>
       evaluateTagFilter({ content: bg.value, tags: bg.tags }, scope).status;
-    // 权重 0 常规读者：不见后台角色末端
+    // 普通读者：不见后台角色末端
     assert.equal(filter(view.filter.scope), "fail");
     // 对象侧持 fappear 纯名 = 感知后台 escape hatch
     assert.equal(filter({ tags: new Set(["C0", FAPPEAR_TAG]) }), "pass");
-    // 权重 5 叙事全知 NPC：权重只覆盖 ≤5 级组，19 级 fappear 组不见
-    assert.equal(filter({ tags: new Set<string>(), omniscienceWeight: 5 }), "fail");
-    // 系统全知（GM/正文上下文：权重 19 + 20 级独占）：19 级 fappear 组恒见
+    // 若原末端已有渠道链，extendAllChains 在每条链上追加 fappear（合取门控）
+    const chained = extendAllChains([["vis"], ["aud"]], FAPPEAR_TAG);
+    assert.deepEqual(chained, [["vis", FAPPEAR_TAG], ["aud", FAPPEAR_TAG]]);
+    assert.equal(evaluateTagFilter({ content: "x", tags: chained }, { tags: new Set(["vis"]) }).status, "fail");
+    assert.equal(evaluateTagFilter({ content: "x", tags: chained }, { tags: new Set(["vis", FAPPEAR_TAG]) }).status, "pass");
+    // 系统全知（GM/正文上下文）：恒穿透 fappear
     const gmView = buildProjectionHost({ kind: "gm" }, truth).vars();
     const gmBg = terminalOf(gmView, "C1001");
     assert.equal(
       evaluateTagFilter({ content: gmBg.value, tags: gmBg.tags }, gmView.filter.scope).status,
       "pass",
     );
-    // 权重 0 读者看前台角色末端：不受影响
+    // 普通读者看前台角色末端：不受影响
     const fg = terminalOf(view, "C1002");
     assert.equal(
       evaluateTagFilter({ content: fg.value, tags: fg.tags }, view.filter.scope).status,

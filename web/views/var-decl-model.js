@@ -111,10 +111,10 @@ export function previewSwarmMultiplier(count, scale) {
 }
 
 /** 模板容器子键保留名（与服务端模板契约一致；隐藏元槽不占业务键名）。 */
-const RESERVED_NAMES = new Set(["value", "tags", "detags", "formula", "ref", "active_when"]);
+const RESERVED_NAMES = new Set(["value", "tags", "detags", "extend_tags", "formula", "ref", "active_when"]);
 
-/** 实例节点隐藏元槽键（内容侧 tags / detags 与实例行为 ref / active_when；不占业务键名）。 */
-export const HIDDEN_META_KEYS = new Set(["tags", "detags", "ref", "active_when"]);
+/** 实例节点隐藏元槽键（内容侧 tags / detags / extend_tags 与实例行为 ref / active_when；不占业务键名）。 */
+export const HIDDEN_META_KEYS = new Set(["tags", "detags", "extend_tags", "ref", "active_when"]);
 
 /** character 根模板必需声明（删了服务端必拒，前端直接保护）。 */
 const CHAR_ROOT_REQUIRED = new Set(["attachtags", "has_tag"]);
@@ -138,7 +138,7 @@ export function isPlainObject(v) {
 
 /**
  * 映射动态键名合法性（与服务端 isDynamicKeyName 同口径）：非空、非保留名
- * （value/tags/detags/formula/ref/active_when）、不含 `.` / `[` / `]`（与路径分段/下标语法冲突）、
+ * （value/tags/detags/extend_tags/formula/ref/active_when）、不含 `.` / `[` / `]`（与路径分段/下标语法冲突）、
  * 非纯数字（与数组下标寻址冲突）、非 `*`（与通配冲突）。
  */
 export function isDynamicKeyName(key) {
@@ -160,7 +160,7 @@ function validateMapKeys(keys, at) {
   for (const key of keys) {
     if (!isDynamicKeyName(key)) {
       throw new Error(
-        `字典动态键名 "${key}" 非法（${at}）：不得为空 / 保留名 value、tags、detags、formula、ref、active_when / "*" / 纯数字 / 含 "." "[" "]"`,
+        `字典动态键名 "${key}" 非法（${at}）：不得为空 / 保留名 value、tags、detags、extend_tags、formula、ref、active_when / "*" / 纯数字 / 含 "." "[" "]"`,
       );
     }
     if (seen.has(key)) throw new Error(`map 的 keys 含重复键 "${key}"（${at}）`);

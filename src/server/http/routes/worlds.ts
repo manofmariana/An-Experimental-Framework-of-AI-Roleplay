@@ -961,7 +961,7 @@ export function worldRoutes(deps: ApiDeps): Route[] {
           cid: "__editor_preview__",
           actorTree: {},
           abilities: [],
-          readerScope: { tags: new Set<string>(), omniscienceWeight: 0 },
+          readerScope: { tags: new Set<string>() },
         };
         let effectiveConfig = registry.travel;
         if (effectiveConfig !== undefined && effectiveConfig.speedExpr !== undefined) {

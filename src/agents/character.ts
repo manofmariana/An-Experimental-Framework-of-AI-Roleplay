@@ -40,8 +40,6 @@ export const CharacterManifestSchema = z.object({
   unit_tier: z.enum(UNIT_TIERS).optional(),
   unit_count: z.number().int().nonnegative().optional(),
   level: LevelSchema.optional(),
-  /** 叙事全知权重（0-19；恒定系统字段，不开放写通道） */
-  omniscience: z.number().int().min(0).max(19).default(0),
   isPlayer: z.boolean(),
   alive: z.boolean().optional(),
   relations: z.array(z.object({

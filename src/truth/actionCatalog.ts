@@ -12,13 +12,23 @@
  * 声明了非空所需能力时，缺能力 = 不可见（但定义仍留在解析面，执行期据此区分
  * "不可见"与"缺少能力"）。私有条目跳过 TAG 求值。读者上下文与投影层同口径：有效
  * TAG 集 = 落盘 has_tag 池（从动公式已并入 cid、多级坐标区域链、地点名、频道号与
- * channel_methods）+ 叙事全知权重 + 开放类别实例集；condition 按该角色
+ * channel_methods）+ 开放类别实例集；condition 按该角色
  * 变量树求真（fail-closed）。执行者可见作用域 = 公共可见条目 ∪ 自己的私有条目，按名称索引，
  * 私有优先（同名冲突在编译期一律拒绝）。
  *
  * 本模块只读真相（纯内存），不做 IO；执行期二次校验由动作结算层调用。
  */
-import { applyTagDelta, evaluateTagFilter, type ReaderScope } from "../tags/evaluate.js";
+import {
+  applyTagDelta,
+  applyTagExtend,
+  evaluateTagFilter,
+  normalizeTagChains,
+  normalizeTagExtend,
+  type ReaderScope,
+  type TagChains,
+  type TagExtendInput,
+  type TagExtendRule,
+} from "../tags/evaluate.js";
 import { TAG_CATEGORIES } from "../tags/registry.js";
 import {
   evaluateChannelGates,
@@ -30,7 +40,7 @@ import { evalActiveWhen, isNodeActive } from "../vars/activeWhen.js";
 import { assertValidRefPath, resolveNodeOverlay } from "../vars/refs.js";
 import { characterEvalScope } from "../vars/systemChar.js";
 import { resolveAttachLayers, splitVarPath, type VarsTemplate } from "../vars/template.js";
-import { inheritedMountsAt, isShellInstance, readTerminal, type TagMount } from "../vars/tree.js";
+import { inheritedTagStateAt, isShellInstance, readTerminal } from "../vars/tree.js";
 import {
   assertActionScopeNameUnique,
   compileCharacterActions,
@@ -48,7 +58,9 @@ export interface ActionCatalogEntry {
   description: string;
   /** false = 单体，true = 群体（定义内唯一目标形态声明，执行链据此校验目标数）。 */
   group: boolean;
-  tags: TagMount[];
+  tags: TagChains;
+  detags?: string[] | undefined;
+  extend_tags?: TagExtendRule[] | undefined;
   /** 使用该动作所需的角色能力名（缺省 = 无要求）。 */
   requiredAbilities: readonly string[];
   /** 条目级条件激活表达式（缺省 = 恒激活）。 */
@@ -106,11 +118,10 @@ export function readActionCatalog(world: Record<string, unknown>, template: Vars
 /**
  * 角色读者 TAG 求值上下文（与投影层同口径）：
  * 有效 TAG 集 = 落盘 has_tag 池（从动公式已并入多级坐标区域链、地点名、频道号与
- * channel_methods）；叙事全知权重 = omniscience 系统字段；开放类别实例集 =
+ * channel_methods）；开放类别实例集 =
  * cid/channel/location（location = 各角色 location.coords[*].regions ∪ 地点名）。
  */
 export function actionReaderScope(truth: TruthStores, cid: string): ReaderScope {
-  const state = truth.characters.get(cid);
   const all = Object.values(truth.characters.all());
   const tags = new Set(truth.characters.tagNames(cid));
   const locations = new Set<string>();
@@ -124,7 +135,6 @@ export function actionReaderScope(truth: TruthStores, cid: string): ReaderScope 
   }
   return {
     tags,
-    omniscienceWeight: state.omniscience,
     categoryInstances: {
       cid: new Set(Object.keys(truth.characters.all())),
       channel: new Set(all.flatMap((item) => (item.channel === null ? [] : [String(item.channel)]))),
@@ -165,6 +175,16 @@ export function actorAbilitiesViewOf(
 ): ActorAbilitiesView {
   const { enabled, held } = readActorAbilities(truth, cid, parsed);
   return evaluateChannelGates(parsed.abilitiesRegistry, held, enabled);
+}
+
+function effectiveActionTags(entry: ActionCatalogEntry): TagChains {
+  if (
+    (entry.detags === undefined || entry.detags.length === 0) &&
+    (entry.extend_tags === undefined || entry.extend_tags.length === 0)
+  ) {
+    return entry.tags;
+  }
+  return applyTagDelta(entry.tags, undefined, entry.detags, entry.extend_tags, { subsetMerge: true });
 }
 
 /** 动作对某执行者是否满足 active_when 条件（无条件 = true；fail-closed）。 */
@@ -214,7 +234,7 @@ export function readActionScope(
     (entry) =>
       isActionActiveFor(truth, cid, entry.activeWhen, publicSet.raw[entry.id]) &&
       abilityAllows(entry) &&
-      evaluateTagFilter({ content: null, tags: entry.tags }, readerScope).status === "pass",
+      evaluateTagFilter({ content: null, tags: effectiveActionTags(entry) }, readerScope).status === "pass",
   );
   const visiblePrivate = privateSet.entries.filter(
     (entry) =>
@@ -253,7 +273,7 @@ export function isActionVisibleTo(
   entry: ActionCatalogEntry,
 ): boolean {
   const scope = actionReaderScope(truth, cid);
-  return evaluateTagFilter({ content: null, tags: entry.tags }, scope).status === "pass";
+  return evaluateTagFilter({ content: null, tags: effectiveActionTags(entry) }, scope).status === "pass";
 }
 
 // ---------------------------------------------------------------------------
@@ -281,16 +301,30 @@ function readElementField(element: unknown, fieldPath: string): string | undefin
   return candidateScalarOf(node);
 }
 
-function collectMountList(value: unknown): TagMount[] {
+function collectTagChains(value: unknown): TagChains {
   if (!Array.isArray(value)) return [];
-  const out: TagMount[] = [];
+  const out: TagChains = [];
   for (const item of value) {
-    if (!isPlainRecord(item)) continue;
-    const name = item["name"];
-    const level = item["level"];
-    if (typeof name === "string" && typeof level === "number") out.push({ name, level });
+    if (!Array.isArray(item)) continue;
+    if (item.every((tag) => typeof tag === "string" && tag.length > 0)) {
+      out.push([...(item as string[])]);
+    }
   }
-  return out;
+  return normalizeTagChains(out);
+}
+
+function collectDetags(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string" && item.length > 0);
+}
+
+function collectExtendRules(value: unknown): TagExtendRule[] {
+  if (value === undefined || value === null) return [];
+  try {
+    return normalizeTagExtend(value as TagExtendInput);
+  } catch {
+    return [];
+  }
 }
 
 function readRelativeNode(root: unknown, relative: string): unknown {
@@ -302,27 +336,11 @@ function readRelativeNode(root: unknown, relative: string): unknown {
   return node;
 }
 
-function candidateElementTags(element: unknown): TagMount[] {
-  if (!isPlainRecord(element)) return [];
-  const own = collectMountList(element["tags"]);
-  const detags = collectMountList(element["detags"]);
-  let mounts = applyTagDelta([], own, detags);
-  const idNode = element["id"];
-  if (isPlainRecord(idNode)) {
-    mounts = applyTagDelta(
-      mounts,
-      collectMountList((idNode as Record<string, unknown>)["tags"]),
-      collectMountList((idNode as Record<string, unknown>)["detags"]),
-    );
-  }
-  return mounts;
-}
-
 /**
  * 解析一个动作的全部选择器候选（按声明序返回 选择器名 → 候选数组）：
  * - 按 source 读取行动者（或世界）的数组/字典条目；
  * - 先经 isNodeActive（ref 展开 + active_when）剔除休眠项；
- * - 默认按 TAG 过滤（模板附加层 + 元素自身及 id 末端的 tags/detags，按行动者读取上下文
+ * - 默认按 TAG 过滤（模板附加层 + 元素自身及 id 末端的 tags/detags/extend_tags，按行动者读取上下文
  *   过 evaluateTagFilter，仅放行 pass）；
  * - 声明 filter 时再经 evalActiveWhen 求真（selfNode = 展开后的候选元素）；
  * - 候选稳定 key / label / absPath / 可选 refPath，数组保持源顺序、字典按键字典序。
@@ -380,26 +398,40 @@ export function resolveActionSelectorCandidates(
       }
       if (selector.filterByTags) {
         const hasIdField = Object.hasOwn(selector.elementDecl.children, "id");
-        const inherited = inheritedMountsAt(
+        const inheritedState = inheritedTagStateAt(
           rootTree,
           rootDecl,
           layers,
           hasIdField ? `${elementRelPath}.id` : elementRelPath,
+          { ownerRoot: actorRoot, worldRoot },
         );
-        const own = candidateElementTags(effectiveElement);
         const effectiveElementRecord = isPlainRecord(effectiveElement) ? effectiveElement : {};
-        const ownDetags = collectMountList(effectiveElementRecord["detags"]);
-        let mounts = applyTagDelta(inherited, own, ownDetags);
+        let chains = inheritedState.chains;
+        const extendRules: TagExtendRule[] = [...inheritedState.extend_tags];
+        chains = applyTagDelta(
+          chains,
+          collectTagChains(effectiveElementRecord["tags"]),
+          collectDetags(effectiveElementRecord["detags"]),
+          undefined,
+          { subsetMerge: true },
+        );
+        const ownExtend = collectExtendRules(effectiveElementRecord["extend_tags"]);
+        if (ownExtend.length > 0) extendRules.push(...ownExtend);
         const idNode = effectiveElementRecord["id"];
         if (isPlainRecord(idNode)) {
-          mounts = applyTagDelta(mounts, [], collectMountList((idNode as Record<string, unknown>)["detags"]));
-          mounts = applyTagDelta(
-            mounts,
-            collectMountList((idNode as Record<string, unknown>)["tags"]),
-            collectMountList((idNode as Record<string, unknown>)["detags"]),
+          chains = applyTagDelta(
+            chains,
+            collectTagChains(idNode["tags"]),
+            collectDetags(idNode["detags"]),
+            undefined,
+            { subsetMerge: true },
           );
+          const idExtend = collectExtendRules(idNode["extend_tags"]);
+          if (idExtend.length > 0) extendRules.push(...idExtend);
         }
-        if (evaluateTagFilter({ content: null, tags: mounts }, readerScope).status !== "pass") {
+        const effectiveChains =
+          extendRules.length > 0 ? applyTagExtend(chains, extendRules) : chains;
+        if (evaluateTagFilter({ content: null, tags: effectiveChains }, readerScope).status !== "pass") {
           return;
         }
       }
@@ -477,7 +509,7 @@ export function resolveActionSelectorCandidates(
       }
     } else if (isPlainRecord(sourceNode)) {
       for (const key of Object.keys(sourceNode).sort()) {
-        if (key === "tags" || key === "detags") continue;
+        if (key === "tags" || key === "detags" || key === "extend_tags") continue;
         consider(sourceNode[key], key, undefined, `${selector.sourceRelative}.${key}`);
       }
     }

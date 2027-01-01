@@ -1,47 +1,41 @@
 /**
- * TAG 等级表达式求值器（纯逻辑，禁 IO/LLM/server/truth）。
+ * TAG DNF 渠道链求值器与纯代数变换（纯逻辑，禁 IO/LLM/server/truth）。
  *
- * 判定式纯内容侧：T =（一级组 ∨）∧（二级组 ∨）∧ … ∧（二十级组 ∨）；空等级组
- * 无约束；无 TAG = 恒通过。等级是内容侧挂载处的属性，与 TAG 身份解绑；对象侧 =
- * 纯名称集合。等级分四段：感知层 1..P（世界包可配，缺省 1）、普通认知层 P+1..15、
- * 叙事全知储备 16..19、系统全知独占 20。
+ * 判定式为析取范式（DNF）：`string[][]` 中外层链之间取 ∨、内层链内 TAG 之间取 ∧。
+ * 空外层数组 `[]` 与显式空链 `[[]]` 均表示无约束广播（恒通过）。
  *
- * 两类全知均为虚拟挂载（不落盘）：
- * - 叙事全知 = 全知权重（0..19，唯一语义来源）：权重 N 覆盖每一级 ≤ N 的非空组；
- *   永不触及 20 级。
- * - 系统全知 = 持系统全知 TAG（兼容别名强制全知）：独占 20 级；调用方以
- *   「系统全知 TAG + 权重 19」注入，因此同时覆盖 1..19 全部非空组。
- * 匹配扁平：等级只参与判定式，matched 从对象侧持有出发取交集。
- * 对象有效 TAG 集（落盘 ∪ 派生）与开放类别实例集由调用方注入，合并不在本层。
+ * 系统全知（`系统全知` / 兼容别名 `强制全知`）恒穿透所有链条，`unmatched` 恒为空；
+ * 不可被 `applyTagDetags` 剥离，也不可作为 `TagExtendRule.when` 的触发条件。
+ * 开放类别实例（`cid` / `channel` / `location`）在 `matched` 与 `unmatched` 中归一化为类别名记号。
  */
 import {
   FORCE_OMNISCIENT_TAG,
-  OMNISCIENT_TAG,
   SYSTEM_OMNISCIENT_TAG,
+  isSystemOmniscientTag,
   type TagCategory,
 } from "./registry.js";
 
-export const MIN_TAG_LEVEL = 1;
-/** 等级上界：20 级 = 系统全知独占（任何作者/模板/GM 挂载一律拒绝）。 */
-export const MAX_TAG_LEVEL = 20;
-/** 内容侧作者/GM 可写的最高等级（叙事全知储备段上界）。 */
-export const MAX_AUTHOR_TAG_LEVEL = 19;
-/** 叙事全知权重值域 0..19：覆盖 ≤权重 的等级组，永不触及 20 级。 */
-export const MAX_OMNISCIENCE_WEIGHT = 19;
+/** 单条合取链（链内 TAG 之间取 ∧）。 */
+export type TagChain = string[];
 
-/** 内容侧单条挂载：{TAG 名, 等级}。 */
-export interface MountedTag {
-  name: string;
-  /** 等级 1-20：同级取 ∨、跨级取 ∧ */
-  level: number;
+/** DNF 渠道链集合（外层链之间取 ∨）。 */
+export type TagChains = TagChain[];
+
+/** 单条就地扩链规则：链同时包含 `when` 中全部 TAG 时，将 `add` 并入该链。 */
+export interface TagExtendRule {
+  when: string[];
+  add: string[];
 }
+
+/** 扩链规则输入格式：简写字典（单触发 TAG → 追加列表）或显式规则数组。 */
+export type TagExtendInput =
+  | Readonly<Record<string, readonly string[]>>
+  | readonly { when: string | readonly string[]; add: readonly string[] }[];
 
 /** 读者侧求值 scope（全部由调用方注入）。 */
 export interface ReaderScope {
   /** 对象有效 TAG 集（落盘 ∪ 程序派生，调用方合并后的纯名称集合） */
   tags: ReadonlySet<string>;
-  /** 叙事全知权重 0..19（默认 0 = 常规角色）；覆盖面的唯一语义来源，tags 集无需挂字面"全知" */
-  omniscienceWeight?: number;
   /** 开放类别实例集（cid = 演员表 / channel = 活跃频道 / location = 当前地点名） */
   categoryInstances?: Partial<Record<TagCategory, ReadonlySet<string>>>;
 }
@@ -49,8 +43,8 @@ export interface ReaderScope {
 export interface FilterInput {
   /** 抓取层取到的末端值，放行时原样返回 */
   content: unknown;
-  /** 末端 tags 属性（内容侧挂载集合） */
-  tags: readonly MountedTag[];
+  /** DNF 渠道链集合（外层 ∨、内层 ∧） */
+  tags: readonly (readonly string[])[];
 }
 
 export type FilterStatus = "pass" | "fail";
@@ -59,109 +53,271 @@ export interface FilterResult {
   status: FilterStatus;
   /** pass → 原 content；fail → null */
   content: unknown;
-  /** 双侧共同持有记号集（含虚拟挂载；开放类别命中归一化为类别名），去重排序 */
+  /** 双侧共同持有记号集（含系统全知穿透记号；开放类别命中归一化为类别名），去重排序 */
   matched: string[];
+  /** 内容侧出现但未命中的归一化记号集（系统全知恒为空），去重排序 */
+  unmatched: string[];
+}
+
+/** 校验并归一化单条链：拒绝空字符串 TAG，去重保序。 */
+export function normalizeTagChain(chain: readonly string[]): TagChain {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const tag of chain) {
+    if (tag.length === 0) {
+      throw new RangeError("TAG 名称不能为空字符串");
+    }
+    if (seen.has(tag)) continue;
+    seen.add(tag);
+    out.push(tag);
+  }
+  return out;
+}
+
+/** 计算单条链的规范集合键（排序去重后以 `\0` 连接）。 */
+export function chainSignature(chain: readonly string[]): string {
+  return normalizeTagChain(chain).sort().join("\0");
+}
+
+/** 归一化 DNF 渠道链集合：逐链校验去重，并按集合签名对外层链去重保序。 */
+export function normalizeTagChains(chains: readonly (readonly string[])[]): TagChains {
+  const out: TagChains = [];
+  const seen = new Set<string>();
+  for (const chain of chains) {
+    const normalized = normalizeTagChain(chain);
+    const sig = [...normalized].sort().join("\0");
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    out.push(normalized);
+  }
+  return out;
+}
+
+/**
+ * 判断 `sub` 是否为 `sup` 的非空真子集链。
+ * 空链 `[]` 永不被视作真子集，以免广播语义被吞并。
+ */
+export function isProperSubsetChain(sub: readonly string[], sup: readonly string[]): boolean {
+  const subSet = new Set(sub);
+  const supSet = new Set(sup);
+  if (subSet.size === 0 || subSet.size >= supSet.size) return false;
+  for (const tag of subSet) {
+    if (!supSet.has(tag)) return false;
+  }
+  return true;
+}
+
+/**
+ * 子集吞并合并（父 → 子继承语义）：并集归一化后剔除任意作为其他链非空真子集的链。
+ * 显式空链 `[]` 不会被吞并；两侧均空时返回 `[]`。
+ */
+export function mergeTagChainsSubset(
+  parentChains: readonly (readonly string[])[],
+  childChains: readonly (readonly string[])[],
+): TagChains {
+  const union = normalizeTagChains([...parentChains, ...childChains]);
+  return union.filter(
+    (candidate, i) =>
+      candidate.length === 0 ||
+      !union.some((other, j) => i !== j && isProperSubsetChain(candidate, other)),
+  );
+}
+
+/** 精确并集追加：仅按完整集合签名去重，不做子集吞并。 */
+export function appendTagChainsExact(
+  base: readonly (readonly string[])[],
+  added: readonly (readonly string[])[],
+): TagChains {
+  return normalizeTagChains([...base, ...added]);
+}
+
+/**
+ * 归一化扩链规则表。拒绝空 `when`、空 `add`、空 TAG 名以及在 `when` 中引用系统全知。
+ * 每条规则内的 `when` 与 `add` 均去重并按字典序排序。
+ */
+export function normalizeTagExtend(input: TagExtendInput): TagExtendRule[] {
+  const rawRules: Array<{ when: readonly string[]; add: readonly string[] }> = Array.isArray(input)
+    ? input.map((item) => ({
+        when: typeof item.when === "string" ? [item.when] : item.when,
+        add: item.add,
+      }))
+    : Object.entries(input as Readonly<Record<string, readonly string[]>>).map(([key, value]) => ({
+        when: [key],
+        add: value,
+      }));
+
+  const out: TagExtendRule[] = [];
+  for (const rule of rawRules) {
+    if (rule.when.length === 0) {
+      throw new RangeError("TagExtendRule.when 不能为空数组");
+    }
+    if (rule.add.length === 0) {
+      throw new RangeError("TagExtendRule.add 不能为空数组");
+    }
+    const when = normalizeTagChain(rule.when).sort();
+    for (const tag of when) {
+      if (isSystemOmniscientTag(tag)) {
+        throw new Error(`TagExtendRule.when 禁止引用系统全知 TAG："${tag}"`);
+      }
+    }
+    const add = normalizeTagChain(rule.add).sort();
+    out.push({ when, add });
+  }
+  return out;
+}
+
+/**
+ * 对每条既有链就地应用扩链规则（单遍收集、绝不新建链条）。
+ * 跳过 `when` 含系统全知的规则；空链 `[]` 永不被扩展；结果对外层链去重保序。
+ */
+export function applyTagExtend(
+  chains: readonly (readonly string[])[],
+  rules: readonly TagExtendRule[],
+): TagChains {
+  const normalized = normalizeTagChains(chains);
+  if (rules.length === 0) return normalized;
+
+  const activeRules = rules.filter((rule) => !rule.when.some(isSystemOmniscientTag));
+  if (activeRules.length === 0) return normalized;
+
+  const extended = normalized.map((chain) => {
+    const chainSet = new Set(chain);
+    const additions: string[] = [];
+    for (const rule of activeRules) {
+      if (rule.when.length > 0 && rule.when.every((tag) => chainSet.has(tag))) {
+        additions.push(...rule.add);
+      }
+    }
+    return additions.length === 0 ? chain : normalizeTagChain([...chain, ...additions]);
+  });
+
+  return normalizeTagChains(extended);
+}
+
+/**
+ * 从每条链内部剥离 `detags` 中列出的 TAG（硬保护系统全知与其兼容别名）。
+ * 若单 TAG 链被剥离为空，保留空链 `[]`（保持广播语义）；结果对外层链去重保序。
+ */
+export function applyTagDetags(
+  chains: readonly (readonly string[])[],
+  detags: readonly string[],
+): TagChains {
+  const normalized = normalizeTagChains(chains);
+  if (detags.length === 0) return normalized;
+
+  const removed = new Set(detags);
+  const stripped = normalized.map((chain) =>
+    chain.filter((tag) => isSystemOmniscientTag(tag) || !removed.has(tag)),
+  );
+  return normalizeTagChains(stripped);
+}
+
+/**
+ * 为所有既有链追加同一个 TAG；若输入为空集合 `[]`，返回 `[[tag]]`。
+ */
+export function extendAllChains(
+  chains: readonly (readonly string[])[],
+  tag: string,
+): TagChains {
+  if (tag.length === 0) {
+    throw new RangeError("TAG 名称不能为空字符串");
+  }
+  const normalized = normalizeTagChains(chains);
+  if (normalized.length === 0) return [[tag]];
+  return normalizeTagChains(normalized.map((chain) => [...chain, tag]));
+}
+
+/**
+ * 渠道链增量变换（纯函数）：顺序固定为 add → detag → extend。
+ * `options.subsetMerge` 为 true 时使用子集吞并合并，否则使用精确并集追加。
+ */
+export function applyTagDelta(
+  base: readonly (readonly string[])[],
+  addTags?: readonly (readonly string[])[],
+  removeDetags?: readonly string[],
+  extendRules?: readonly TagExtendRule[],
+  options?: { subsetMerge?: boolean },
+): TagChains {
+  let cur = normalizeTagChains(base);
+  if (addTags && addTags.length > 0) {
+    cur = options?.subsetMerge
+      ? mergeTagChainsSubset(cur, addTags)
+      : appendTagChainsExact(cur, addTags);
+  }
+  if (removeDetags && removeDetags.length > 0) {
+    cur = applyTagDetags(cur, removeDetags);
+  }
+  if (extendRules && extendRules.length > 0) {
+    cur = applyTagExtend(cur, extendRules);
+  }
+  return cur;
 }
 
 /** 记号归一化：开放类别实例命中报类别名，其余报 TAG 名本身。 */
-function tokenOf(name: string, instances: Partial<Record<TagCategory, ReadonlySet<string>>>): string {
+function tokenOf(
+  name: string,
+  instances: Partial<Record<TagCategory, ReadonlySet<string>>>,
+): string {
   for (const [category, set] of Object.entries(instances)) {
     if (set?.has(name)) return category;
   }
   return name;
 }
 
-/** 挂载身份键：名称 + 等级（等级是挂载身份的一部分，同名异级是两条独立挂载）。 */
-function mountKey(mount: MountedTag): string {
-  return `${mount.name}\u0000${mount.level}`;
-}
-
 /**
- * 挂载表增量变换（纯函数）：先拷贝 base，再叠加 addTags（按「名称 + 等级」去重保序），
- * 最后扣除命中 removeDetags（精确匹配名称与等级）的项。
+ * 逐末端 DNF 渠道链求值。
  *
- * 硬保护：20 级（系统全知独占级）挂载绝不可被 removeDetags 剥离——系统全知只能由
- * 程序挂载与读取，任何内容侧 detags 都动不了它。
- */
-export function applyTagDelta(
-  base: readonly MountedTag[],
-  addTags?: readonly MountedTag[],
-  removeDetags?: readonly MountedTag[],
-): MountedTag[] {
-  const out: MountedTag[] = [];
-  const seen = new Set<string>();
-  for (const mount of base) {
-    const key = mountKey(mount);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ name: mount.name, level: mount.level });
-  }
-  for (const mount of addTags ?? []) {
-    const key = mountKey(mount);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ name: mount.name, level: mount.level });
-  }
-  if (removeDetags === undefined || removeDetags.length === 0) return out;
-  const removed = new Set(removeDetags.map(mountKey));
-  return out.filter((mount) => mount.level === MAX_TAG_LEVEL || !removed.has(mountKey(mount)));
-}
-
-/**
- * 逐末端过滤求值。matched 必须完整（分支键 = 记号集精确匹配），直接持有与虚拟挂载
- * 恒记录（开放类别命中归一化为类别名），去重排序。
+ * `matched` 与 `unmatched` 均经开放类别归一化并去重排序；普通读者满足
+ * `matched ∪ unmatched = universe` 且二者互斥。系统全知恒放行且 `unmatched` 恒为空。
  */
 export function evaluateTagFilter(
   input: FilterInput,
   reader: ReaderScope,
 ): FilterResult {
-  const weight = reader.omniscienceWeight ?? 0;
-  if (!Number.isInteger(weight) || weight < 0 || weight > MAX_OMNISCIENCE_WEIGHT) {
-    throw new RangeError(`全知权重必须是 0-${MAX_OMNISCIENCE_WEIGHT} 的整数，收到 ${weight}`);
-  }
-
-  // 按等级分组（同级取 ∨、跨级取 ∧）
-  const byLevel = new Map<number, string[]>();
-  for (const t of input.tags) {
-    if (!Number.isInteger(t.level) || t.level < MIN_TAG_LEVEL || t.level > MAX_TAG_LEVEL) {
-      throw new RangeError(`TAG 等级必须是 ${MIN_TAG_LEVEL}-${MAX_TAG_LEVEL} 的整数："${t.name}" 收到 ${t.level}`);
-    }
-    const list = byLevel.get(t.level);
-    if (list) list.push(t.name);
-    else byLevel.set(t.level, [t.name]);
-  }
-
+  const chains = normalizeTagChains(input.tags);
   const instances = reader.categoryInstances ?? {};
   const systemOmniscient =
     reader.tags.has(SYSTEM_OMNISCIENT_TAG) || reader.tags.has(FORCE_OMNISCIENT_TAG);
-  const sysTagToken = reader.tags.has(SYSTEM_OMNISCIENT_TAG) ? SYSTEM_OMNISCIENT_TAG : FORCE_OMNISCIENT_TAG;
-  const matched = new Set<string>();
-  let pass = true;
+  const sysTagToken = reader.tags.has(SYSTEM_OMNISCIENT_TAG)
+    ? SYSTEM_OMNISCIENT_TAG
+    : FORCE_OMNISCIENT_TAG;
 
-  for (const [level, members] of [...byLevel.entries()].sort((a, b) => a[0] - b[0])) {
-    let satisfied = false;
-    // 虚拟挂载：叙事全知权重覆盖 ≤N 级组（1..19）；系统全知独占 20 级
-    const byWeight = level <= weight;
-    const bySystem = level === MAX_TAG_LEVEL && systemOmniscient;
-    if (byWeight) {
-      matched.add(OMNISCIENT_TAG);
-      satisfied = true;
-    } else if (bySystem) {
-      matched.add(sysTagToken);
-      satisfied = true;
-    }
-    for (const name of members) {
-      if (reader.tags.has(name)) {
-        matched.add(tokenOf(name, instances));
-        satisfied = true;
+  const universe = new Set<string>();
+  const matched = new Set<string>();
+
+  for (const chain of chains) {
+    for (const tag of chain) {
+      const tok = tokenOf(tag, instances);
+      universe.add(tok);
+      if (reader.tags.has(tag) || (systemOmniscient && isSystemOmniscientTag(tag))) {
+        matched.add(tok);
       }
     }
-    if (!satisfied) pass = false;
   }
 
+  const satisfiedByTags =
+    chains.length === 0 ||
+    chains.some((chain) =>
+      chain.every((tag) => reader.tags.has(tag) || (systemOmniscient && isSystemOmniscientTag(tag))),
+    );
+
+  if (systemOmniscient) {
+    if (!satisfiedByTags) {
+      matched.add(sysTagToken);
+    }
+    return {
+      status: "pass",
+      content: input.content,
+      matched: [...matched].sort(),
+      unmatched: [],
+    };
+  }
+
+  const unmatched = [...universe].filter((tok) => !matched.has(tok)).sort();
   return {
-    status: pass ? "pass" : "fail",
-    content: pass ? input.content : null,
+    status: satisfiedByTags ? "pass" : "fail",
+    content: satisfiedByTags ? input.content : null,
     matched: [...matched].sort(),
+    unmatched,
   };
 }

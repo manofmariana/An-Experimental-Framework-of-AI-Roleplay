@@ -164,11 +164,16 @@ function requireInstanceValue(instanceRoot: InstanceNode, path: string, what: st
   return value;
 }
 
-/** 末端外壳解包（仅 value/tags/detags/formula 键）；裸标量/数组原样返回。 */
+/** 末端外壳解包（仅 value/tags/detags/extend_tags/formula 键）；裸标量/数组原样返回。 */
 function unwrapShellValue(value: unknown): unknown {
   if (!isPlainObject(value) || !Object.hasOwn(value, "value")) return value;
   return Object.keys(value).every(
-    (key) => key === "value" || key === "tags" || key === "detags" || key === "formula",
+    (key) =>
+      key === "value" ||
+      key === "tags" ||
+      key === "detags" ||
+      key === "extend_tags" ||
+      key === "formula",
   )
     ? value["value"]
     : value;

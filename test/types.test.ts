@@ -76,19 +76,23 @@ describe("SpanSchema 仅供 GM durations", () => {
 
 describe("AdjudicationPackageSchema", () => {
   it("durations span 与 world delta 合法", () => {
-    const pkg = AdjudicationPackageSchema.parse({ events: [{ text: "@C0 下山", tags: [{ name: "C0", level: 1 }] }], narrativity: "full", deltas: [{ path: "world.weather", op: "=", value: "fog" }], durations: [{ cid: "C0", span: { min: 5 } }] });
+    const pkg = AdjudicationPackageSchema.parse({ events: [{ text: "@C0 下山", tags: [["C0"]] }], narrativity: "full", deltas: [{ path: "world.weather", op: "=", value: "fog" }], durations: [{ cid: "C0", span: { min: 5 } }] });
     assert.equal(pkg.durations[0]!.span.min, 5);
   });
 
-  it("事件 tags 等级上限 19（20 级系统全知独占，GM 写入一律拒收）", () => {
-    const pkgWith = (level: number) => ({
-      events: [{ text: "x", tags: [{ name: "C0", level }] }],
+  it("事件 tags 为 DNF 渠道链 string[][]（接收合法链/广播空链，拒绝旧对象与空 TAG 名）", () => {
+    const pkgWith = (tags: unknown) => ({
+      events: [{ text: "x", tags }],
       narrativity: "skip",
       deltas: [],
       durations: [],
     });
-    assert.doesNotThrow(() => AdjudicationPackageSchema.parse(pkgWith(19)));
-    assert.throws(() => AdjudicationPackageSchema.parse(pkgWith(20)));
+    assert.doesNotThrow(() => AdjudicationPackageSchema.parse(pkgWith([])));
+    assert.doesNotThrow(() => AdjudicationPackageSchema.parse(pkgWith([[]])));
+    assert.doesNotThrow(() => AdjudicationPackageSchema.parse(pkgWith([["C0"]])));
+    assert.doesNotThrow(() => AdjudicationPackageSchema.parse(pkgWith([["aud", "C0"], ["vis", "C0"]])));
+    assert.throws(() => AdjudicationPackageSchema.parse(pkgWith([{ name: "C0", level: 19 }])));
+    assert.throws(() => AdjudicationPackageSchema.parse(pkgWith([[""]])));
   });
 
   it("StateDelta：path 必须双根（world. / characters.{cid}.），value 形状不限", () => {

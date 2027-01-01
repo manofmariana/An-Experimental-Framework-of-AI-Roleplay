@@ -564,7 +564,7 @@ export function createGameSession(
           kind: { value: "opening", tags: [] },
           content: {
             value: ev.content,
-            tags: ev.tags ? ev.tags.map((tag) => ({ name: tag.name, level: tag.level })) : [],
+            tags: ev.tags ? ev.tags.map((chain) => [...chain]) : [],
           },
         });
       }

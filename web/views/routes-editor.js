@@ -15,7 +15,7 @@ import { createButton, createInput, createSelect } from "../ui/index.js";
 
 const ROUTE_MODES = ["intercept", "overflow"];
 const ROUTE_DIRECTIONS = ["decrease", "increase", "both"];
-const RESERVED_ROUTE_KEYS = new Set(["value", "tags", "detags", "formula", "ref", "active_when"]);
+const RESERVED_ROUTE_KEYS = new Set(["value", "tags", "detags", "extend_tags", "formula", "ref", "active_when"]);
 
 const MODE_OPTIONS = [
   { value: "intercept", label: "intercept（拦截）" },

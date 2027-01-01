@@ -5,7 +5,6 @@ import { planGmAdjudication } from "../src/application/gmEffects.js";
 import type { PlaceholderCatalog } from "../src/compile/placeholders.js";
 import { renderPrompt } from "../src/compile/render.js";
 import type { PromptTemplate } from "../src/compile/template.js";
-import { MAX_TAG_LEVEL } from "../src/tags/evaluate.js";
 import { SYSTEM_OMNISCIENT_TAG } from "../src/tags/registry.js";
 import { buildWorkingSetItemNode } from "../src/truth/charactersStore.js";
 import type { TruthStores } from "../src/truth/stores.js";
@@ -14,7 +13,7 @@ import { SessionHarness } from "./harness/session.js";
 
 // ---------------------------------------------------------------------------
 // 临时指令（world.directives.{god,writing}）单测与全链验证：
-// - 外壳携带 系统全知@20 TAG；同 mode 覆盖写入，空值不产生多余 VarChange；
+// - 外壳携带 [[系统全知]] TAG；同 mode 覆盖写入，空值不产生多余 VarChange；
 // - 第四面墙按模板与 TAG 隔离：god_directive → {world.directives.god}（仅 GM），
 //   writing_directive → {world.directives.writing}（仅正文），角色不可见；
 // - 生命周期：GM 步清空 god，narrativity=skip 时同步清空 writing 与 workingset，
@@ -64,14 +63,14 @@ function planGm(truth: TruthStores, narrativity: "full" | "brief" | "skip"): voi
 }
 
 describe("world.directives 外壳、读写与清空语义", () => {
-  it("setDirective 写入 系统全知@20 外壳；同 mode 覆盖、clearDirectives 幂等", () => {
+  it("setDirective 写入 [[系统全知]] 外壳；同 mode 覆盖、clearDirectives 幂等", () => {
     const truth = makeTruth();
     const c1 = truth.world.setDirective("god", "起雾");
     assert.equal(c1.path, "world.directives.god");
     const rawGod = (truth.world.world["directives"] as Record<string, unknown>)["god"];
     assert.deepEqual(rawGod, {
       value: "起雾",
-      tags: [{ name: SYSTEM_OMNISCIENT_TAG, level: MAX_TAG_LEVEL }],
+      tags: [[SYSTEM_OMNISCIENT_TAG]],
     });
     truth.world.setDirective("writing", "慢节奏");
     truth.world.setDirective("god", "暴雨");
@@ -111,7 +110,7 @@ describe("落盘变量根与 TAG 隔离（第四面墙 + 读者视角）", () =>
       .join("\n");
   }
 
-  it("GM 见上帝指令、正文见写作指令；普通角色受 系统全知@20 隔离两者皆不见", () => {
+  it("GM 见上帝指令、正文见写作指令；普通角色受 [[系统全知]] 隔离两者皆不见", () => {
     const truth = makeTruth();
     seedDirectivesAndWorkingset(truth);
     const gm = renderWith(GM_TPL, { kind: "gm" }, truth);

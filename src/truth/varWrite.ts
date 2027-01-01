@@ -18,10 +18,17 @@
  * 发点/降级结算；`location` 保留整体 `=` 与非空/非负校验；作者经验末端的 generic 写
  * 保留逐级溢出结算（系统不变量不走本入口）。
  */
-import { applyTagDelta } from "../tags/evaluate.js";
 import {
-  FORCE_OMNISCIENT_TAG,
-  SYSTEM_OMNISCIENT_TAG,
+  appendTagChainsExact,
+  chainSignature,
+  normalizeTagChains,
+  normalizeTagExtend,
+  type TagChains,
+  type TagExtendInput,
+  type TagExtendRule,
+} from "../tags/evaluate.js";
+import {
+  isSystemOmniscientTag,
   TAG_CATEGORIES,
 } from "../tags/registry.js";
 import { DEFAULT_TIME_UNITS, type StateDelta } from "../types.js";
@@ -76,11 +83,13 @@ import {
   isTagNameLegal,
   isTerminalInstance,
   normalizeInstance,
-  parseTagMountList,
+  parseDetags,
+  parseExtendTags,
+  parseTagChains,
+  validateDetagsWrite,
+  validateExtendTagsWrite,
   validateTagListWrite,
-  validateTagNamesWrite,
   type InstanceNode,
-  type TagMount,
   type TerminalInstance,
 } from "../vars/tree.js";
 import { getByPath, setByPath, type VarChange } from "./varChanges.js";
@@ -177,6 +186,9 @@ export function cascadeRoot(
           value: mult,
           tags: multShell?.tags ?? [],
           ...(multShell?.detags !== undefined && multShell.detags.length > 0 ? { detags: multShell.detags } : {}),
+          ...(multShell?.extend_tags !== undefined && multShell.extend_tags.length > 0
+            ? { extend_tags: multShell.extend_tags }
+            : {}),
           ...(multShell?.formula !== undefined ? { formula: multShell.formula } : {}),
         };
         changes.push(writeBack("swarm_multiplier", nextShell));
@@ -194,6 +206,9 @@ export function cascadeRoot(
       value: value as TerminalInstance["value"],
       tags: shell?.tags ?? [],
       ...(shell?.detags !== undefined && shell.detags.length > 0 ? { detags: shell.detags } : {}),
+      ...(shell?.extend_tags !== undefined && shell.extend_tags.length > 0
+        ? { extend_tags: shell.extend_tags }
+        : {}),
       ...(shell?.formula !== undefined ? { formula: shell.formula } : {}),
     };
     changes.push(writeBack(target.path, next));
@@ -288,7 +303,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /** 末端的既有外壳 tags（写值只改 value，tags 原地保留）。 */
-function existingTags(before: unknown): TagMount[] {
+function existingTags(before: unknown): TagChains {
   return isTerminalInstance(before) ? before.tags : [];
 }
 
@@ -298,9 +313,15 @@ function existingFormula(before: unknown): TerminalInstance["formula"] {
 }
 
 /** 末端的既有内容侧负向挂载（写值只改 value/tags，detags 原地保留）。 */
-function existingDetags(before: unknown): TagMount[] | undefined {
+function existingDetags(before: unknown): string[] | undefined {
   const detags = isTerminalInstance(before) ? before.detags : undefined;
   return detags === undefined || detags.length === 0 ? undefined : detags;
+}
+
+/** 末端的既有内容侧扩链规则（写值只改 value/tags，extend_tags 原地保留）。 */
+function existingExtendTags(before: unknown): TagExtendRule[] | undefined {
+  const extendTags = isTerminalInstance(before) ? before.extend_tags : undefined;
+  return extendTags === undefined || extendTags.length === 0 ? undefined : extendTags;
 }
 
 /** 容器写入值的语义形态（末端外壳取 value，其余原样），供框架值校验使用。 */
@@ -352,7 +373,7 @@ function sanitizeObjectTagNames(
   }
   const names = value as string[];
   for (const name of names) {
-    if (name === SYSTEM_OMNISCIENT_TAG || name === FORCE_OMNISCIENT_TAG) {
+    if (isSystemOmniscientTag(name)) {
       throw new Error(`对象侧 TAG 池拒绝写入系统全知 TAG "${name}"（${atPath}；系统全知是程序独占级）`);
     }
   }
@@ -419,30 +440,50 @@ function computeWriteValue(
   const tags = existingTags(before);
   const detags = existingDetags(before);
   const detagsField = detags === undefined ? {} : { detags };
+  const extendTags = existingExtendTags(before);
+  const extendTagsField = extendTags === undefined ? {} : { extend_tags: extendTags };
   // 实例级 formula 不因值写入丢失（写值只改 value/tags；级联随后按公式重算）
   const beforeFormula = existingFormula(before);
   const formulaField = beforeFormula === undefined ? {} : { formula: beforeFormula };
   if (request.op === "=") {
     // nullable 末端：null = 无值（不走 valueType 校验）
     if (request.value === null && decl.nullable === true) {
-      return { value: null, tags, ...detagsField, ...formulaField };
+      return { value: null, tags, ...detagsField, ...extendTagsField, ...formulaField };
     }
     if (decl.valueType === "tag_list" || decl.valueType === "tag_content_list") {
-      return { value: validateTagListWrite(request.value, deps), tags, ...detagsField, ...formulaField };
+      return {
+        value: validateTagListWrite(request.value, deps),
+        tags,
+        ...detagsField,
+        ...extendTagsField,
+        ...formulaField,
+      };
     }
     // attachtags / removetags = 对象侧纯名集合（名称校验 + 系统全知拒收；generic 清洗野 TAG）
     if (isObjectTagPoolWrite(decl, atPath)) {
-      return { value: sanitizeObjectTagNames(request.value, deps, channel, atPath), tags, ...detagsField, ...formulaField };
+      return {
+        value: sanitizeObjectTagNames(request.value, deps, channel, atPath),
+        tags,
+        ...detagsField,
+        ...extendTagsField,
+        ...formulaField,
+      };
     }
     // ability_list = 能力名集合（注册名校验；generic 清洗未注册野能力）
     if (decl.valueType === "ability_list") {
-      return { value: sanitizeAbilityNames(request.value, deps, channel, atPath), tags, ...detagsField, ...formulaField };
+      return {
+        value: sanitizeAbilityNames(request.value, deps, channel, atPath),
+        tags,
+        ...detagsField,
+        ...extendTagsField,
+        ...formulaField,
+      };
     }
     if (isPlainObject(request.value)) {
       throw new Error(`末端写值必须是原始值而非外壳对象（${atPath}，声明类型 ${decl.valueType}）`);
     }
     const shell = normalizeInstance(request.value, decl, atPath, deps, allowSys) as TerminalInstance;
-    return { value: shell.value, tags, ...detagsField, ...formulaField };
+    return { value: shell.value, tags, ...detagsField, ...extendTagsField, ...formulaField };
   }
   if (decl.valueType === "ability_list") {
     const current = isTerminalInstance(before) && Array.isArray(before.value) ? (before.value as string[]) : [];
@@ -452,10 +493,16 @@ function computeWriteValue(
       for (const name of requested) {
         if (!value.includes(name)) value.push(name);
       }
-      return { value, tags, ...detagsField, ...formulaField };
+      return { value, tags, ...detagsField, ...extendTagsField, ...formulaField };
     }
     const drop = new Set(requested);
-    return { value: current.filter((name) => !drop.has(name)), tags, ...detagsField, ...formulaField };
+    return {
+      value: current.filter((name) => !drop.has(name)),
+      tags,
+      ...detagsField,
+      ...extendTagsField,
+      ...formulaField,
+    };
   }
   if (decl.valueType !== "number") {
     throw new Error(`${request.op} 仅支持 number 末端（${atPath} 为 ${decl.valueType}）`);
@@ -470,6 +517,7 @@ function computeWriteValue(
     value: request.op === "+=" ? current + request.value : current - request.value,
     tags,
     ...detagsField,
+    ...extendTagsField,
     ...formulaField,
   };
 }
@@ -609,7 +657,6 @@ const FRAMEWORK_ONLY_TEMPLATE: VarsTemplate = {
   categories: { world: new Map(), character: new Map() },
   routeSlots: { world: [], character: [] },
   timeUnits: DEFAULT_TIME_UNITS,
-  perceptionLevels: 1,
   resolve: () => {
     throw new Error("框架声明模板不提供点分路径解析");
   },
@@ -637,11 +684,11 @@ function resolveRequestDecl(abs: AbsPath, deps: VarWriteDeps | undefined, path: 
 }
 
 // ---------------------------------------------------------------------------
-// 内容侧隐藏挂载槽写通道（<任意合法路径>.tags / .detags）
+// 内容侧隐藏挂载槽写通道（<任意合法路径>.tags / .detags / .extend_tags）
 // ---------------------------------------------------------------------------
 
-/** 内容侧挂载与节点行为元键选择子：tags / detags / ref / active_when。 */
-type MetaSelector = "tags" | "detags" | "ref" | "active_when";
+/** 内容侧挂载与节点行为元键选择子：tags / detags / extend_tags / ref / active_when。 */
+type MetaSelector = "tags" | "detags" | "extend_tags" | "ref" | "active_when";
 
 interface MetaWriteTarget {
   selector: MetaSelector;
@@ -649,107 +696,163 @@ interface MetaWriteTarget {
   prefix: string;
 }
 
-/** 路径尾部选择子识别：`.tags` / `.detags` / `.ref` / `.active_when`（前缀缺失 = 交给路径解析报错）。 */
+/** 路径尾部选择子识别：`.tags` / `.detags` / `.extend_tags` / `.ref` / `.active_when`（前缀缺失 = 交给路径解析报错）。 */
 function metaSelectorOf(path: string): MetaWriteTarget | undefined {
-  for (const selector of ["tags", "detags", "ref", "active_when"] as const) {
+  for (const selector of ["tags", "detags", "extend_tags", "ref", "active_when"] as const) {
     const suffix = `.${selector}`;
     if (path.endsWith(suffix)) return { selector, prefix: path.slice(0, -suffix.length) };
   }
   return undefined;
 }
 
-/** 挂载身份键（名称 + 等级）。 */
-function mountKeyOf(mount: TagMount): string {
-  return `${mount.name}\u0000${mount.level}`;
-}
-
 /** 开放类别名集合（vars-tags 的 category 条目合法性基准，固定为 TAG_CATEGORIES）。 */
 const FIXED_TAG_CATEGORIES: ReadonlySet<string> = new Set<string>(TAG_CATEGORIES);
 
-/** 正向/负向操作数解析：单条挂载或挂载数组（等级 1-19 严格，任何通道拒 20 级）。 */
-function parseMetaOperand(value: unknown, what: string): TagMount[] {
-  if (Array.isArray(value)) return parseTagMountList(value, what);
-  if (isPlainObject(value)) return parseTagMountList([value], what);
-  throw new Error(`${what}形状非法：期望 {name, level} 或 {name, level}[]`);
+function extendRuleKey(rule: TagExtendRule): string {
+  return JSON.stringify([rule.when, rule.add]);
 }
 
-/**
- * 挂载表清洗：
- * - 名称合法性——generic 通道静默吞掉非法 TAG（空串或未知角色 CID 形态，不报错、不污染实例），
- *   admin/program 通道严格报错；
- * - 冗余——generic 通道写正向附加时，凡已被模板附加或上级容器等价覆盖（同 name + level）
- *   的条目静默吞掉（负向移除不参与该判定）。
- */
-function sanitizeMounts(
-  entries: readonly TagMount[],
-  deps: VarWriteDeps | undefined,
-  channel: WriteChannel,
-  selector: MetaSelector,
-  op: VarWriteRequest["op"],
-  inherited: readonly TagMount[],
-  atPath: string,
-): TagMount[] {
-  let out = entries.map((mount) => ({ name: mount.name, level: mount.level }));
-  if (deps !== undefined) {
-    if (channel === "generic") {
-      out = out.filter((mount) => isTagNameLegal(mount.name, deps));
-    } else {
-      for (const mount of out) {
-        if (!isTagNameLegal(mount.name, deps)) {
-          throw new Error(
-            mount.name.length === 0
-              ? `内容侧挂载写值含空 TAG 名（${atPath}）`
-              : `内容侧挂载写值含未知角色 CID TAG "${mount.name}"（${atPath}）`,
-          );
-        }
-      }
-    }
-  }
-  if (channel === "generic" && selector === "tags" && op !== "-=") {
-    const covered = new Set(inherited.map(mountKeyOf));
-    out = out.filter((mount) => !covered.has(mountKeyOf(mount)));
+function dedupeStrings(items: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
   }
   return out;
 }
 
-/** 目标节点上的现有挂载表（末端外壳取选择子字段，非末端取隐藏槽）。 */
-function currentMetaTable(target: unknown, selector: MetaSelector): TagMount[] {
-  if (isShellInstance(target)) {
-    const list = selector === "tags" ? target.tags : (target.detags ?? []);
-    return Array.isArray(list) ? list.map((mount) => ({ name: mount.name, level: mount.level })) : [];
-  }
-  if (!isPlainObject(target)) return [];
-  const list = target[selector];
-  return Array.isArray(list) ? (list as TagMount[]).map((mount) => ({ name: mount.name, level: mount.level })) : [];
+/** 目标节点上的现有渠道链集合。 */
+function currentMetaTagChains(target: unknown): TagChains {
+  const raw = isShellInstance(target) ? target.tags : isPlainObject(target) ? target["tags"] : undefined;
+  return Array.isArray(raw) ? normalizeTagChains(raw as TagChains) : [];
 }
 
-/**
- * 计算挂载槽新表：
- * `=` 整表替换（值须为挂载数组）、`+=` 追加（单条或数组，按 name + level 去重保序）、
- * `-=` 按 name + level 移除（20 级系统全知恒不可剥离）。所有等级严格 1-19。
- */
-function computeMetaTable(
-  selector: MetaSelector,
+/** 目标节点上的现有摘除门槛列表。 */
+function currentMetaDetags(target: unknown): string[] {
+  const raw = isShellInstance(target) ? target.detags : isPlainObject(target) ? target["detags"] : undefined;
+  return Array.isArray(raw) ? dedupeStrings(raw as string[]) : [];
+}
+
+/** 目标节点上的现有扩链规则列表。 */
+function currentMetaExtendTags(target: unknown): TagExtendRule[] {
+  const raw = isShellInstance(target)
+    ? target.extend_tags
+    : isPlainObject(target)
+      ? target["extend_tags"]
+      : undefined;
+  if (raw === undefined || raw === null) return [];
+  try {
+    return normalizeTagExtend(raw as TagExtendInput);
+  } catch {
+    return [];
+  }
+}
+
+/** 计算 `.tags` 新值：`=` 替换、`+=` 精确并集追加（不做子集吞并）、`-=` 按链签名移除。 */
+function computeMetaTags(
   target: unknown,
   request: VarWriteRequest,
   channel: WriteChannel,
   deps: VarWriteDeps | undefined,
-  inherited: readonly TagMount[],
-): TagMount[] {
+  inherited: TagChains,
+): TagChains {
   const atPath = request.path;
-  const current = currentMetaTable(target, selector);
-  if (request.op === "=") {
-    if (!Array.isArray(request.value)) {
-      throw new Error(`内容侧挂载整表替换要求 {name, level}[]（${atPath}）`);
+  const current = currentMetaTagChains(target);
+  let operand: TagChains;
+  if (channel === "generic") {
+    operand = parseTagChains(request.value, `${atPath} 写值`);
+    if (deps !== undefined) {
+      operand = operand.filter((chain) => chain.every((tag) => isTagNameLegal(tag, deps)));
     }
-    const parsed = parseTagMountList(request.value, `${atPath} 写值`);
-    const filtered = sanitizeMounts(parsed, deps, channel, selector, request.op, inherited, atPath);
-    return applyTagDelta([], filtered);
+    if (request.op !== "-=") {
+      const covered = new Set(inherited.map(chainSignature));
+      operand = operand.filter((chain) => !covered.has(chainSignature(chain)));
+    }
+  } else {
+    operand = normalizeTagChains(validateTagListWrite(request.value, deps));
   }
-  const operand = parseMetaOperand(request.value, `${atPath} 写值`);
-  const filtered = sanitizeMounts(operand, deps, channel, selector, request.op, inherited, atPath);
-  if (request.op === "+=") return applyTagDelta(current, filtered);
-  return applyTagDelta(current, [], filtered);
+  if (request.op === "=") return normalizeTagChains(operand);
+  if (request.op === "+=") return appendTagChainsExact(current, operand);
+  const drop = new Set(operand.map(chainSignature));
+  return current.filter((chain) => !drop.has(chainSignature(chain)));
+}
+
+/** 计算 `.detags` 新值：`=` 替换、`+=` 去重并集保序、`-=` 移除匹配项。 */
+function computeMetaDetags(
+  target: unknown,
+  request: VarWriteRequest,
+  channel: WriteChannel,
+  deps: VarWriteDeps | undefined,
+): string[] {
+  const atPath = request.path;
+  const current = currentMetaDetags(target);
+  let operand: string[];
+  if (channel === "generic") {
+    operand = parseDetags(request.value, `${atPath} 写值`);
+    if (deps !== undefined) {
+      operand = operand.filter((tag) => isTagNameLegal(tag, deps));
+    }
+  } else {
+    operand = validateDetagsWrite(request.value, deps);
+  }
+  if (request.op === "=") return operand;
+  if (request.op === "+=") return dedupeStrings([...current, ...operand]);
+  const drop = new Set(operand);
+  return current.filter((tag) => !drop.has(tag));
+}
+
+/** 计算 `.extend_tags` 新值：`=` 替换、`+=` 按规则签名去重追加、`-=` 按规则签名移除。 */
+function computeMetaExtendTags(
+  target: unknown,
+  request: VarWriteRequest,
+  channel: WriteChannel,
+  deps: VarWriteDeps | undefined,
+): TagExtendRule[] {
+  const atPath = request.path;
+  const current = currentMetaExtendTags(target);
+  let operand: TagExtendRule[];
+  if (channel === "generic") {
+    operand = parseExtendTags(request.value, `${atPath} 写值`);
+    if (deps !== undefined) {
+      operand = operand.filter(
+        (rule) =>
+          rule.when.every((tag) => isTagNameLegal(tag, deps)) &&
+          rule.add.every((tag) => isTagNameLegal(tag, deps)),
+      );
+    }
+  } else {
+    operand = validateExtendTagsWrite(request.value, deps);
+  }
+  if (request.op === "=") return operand;
+  if (request.op === "+=") {
+    const out: TagExtendRule[] = [];
+    const seen = new Set<string>();
+    for (const rule of [...current, ...operand]) {
+      const key = extendRuleKey(rule);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(rule);
+    }
+    return out;
+  }
+  const drop = new Set(operand.map(extendRuleKey));
+  return current.filter((rule) => !drop.has(extendRuleKey(rule)));
+}
+
+/** 计算内容侧挂载槽新值（按 tags / detags / extend_tags 分派）。 */
+function computeMetaValue(
+  selector: "tags" | "detags" | "extend_tags",
+  target: unknown,
+  request: VarWriteRequest,
+  channel: WriteChannel,
+  deps: VarWriteDeps | undefined,
+  inherited: TagChains,
+): TagChains | string[] | TagExtendRule[] {
+  if (selector === "tags") return computeMetaTags(target, request, channel, deps, inherited);
+  if (selector === "detags") return computeMetaDetags(target, request, channel, deps);
+  return computeMetaExtendTags(target, request, channel, deps);
 }
 
 /** 计算节点行为元键写入值（ref / active_when 仅允许对非末端对象节点用 = 写入）。 */
@@ -803,14 +906,14 @@ function writeWorldMeta(
     throw new Error(`末端实例不存在，不能写入其内容侧挂载（${request.path}）`);
   }
   const layers =
-    deps?.varsTags === undefined
+    selector !== "tags" || deps?.varsTags === undefined
       ? undefined
       : resolveAttachLayers(deps.varsTags.world, deps.template.world, { categories: FIXED_TAG_CATEGORIES });
   const inherited =
     layers === undefined || deps === undefined
       ? []
       : inheritedMountsAt(world.world, deps.template.world, layers, rel);
-  const next = computeMetaTable(selector, target, request, channel, deps, inherited);
+  const next = computeMetaValue(selector, target, request, channel, deps, inherited);
   return [world.writeRaw(writePath, next)];
 }
 
@@ -849,7 +952,7 @@ function writeCharacterMeta(
     throw new Error(`末端实例不存在，不能写入其内容侧挂载（${request.path}）`);
   }
   const layers =
-    deps?.varsTags === undefined
+    selector !== "tags" || deps?.varsTags === undefined
       ? undefined
       : resolveAttachLayers(deps.varsTags.character, deps.template.character, {
           categories: FIXED_TAG_CATEGORIES,
@@ -859,7 +962,7 @@ function writeCharacterMeta(
     layers === undefined || deps === undefined
       ? []
       : inheritedMountsAt(tree, deps.template.character, layers, rel);
-  const next = computeMetaTable(selector, target, request, channel, deps, inherited);
+  const next = computeMetaValue(selector, target, request, channel, deps, inherited);
   return [characters.writeRaw(cid, writePath, next)];
 }
 

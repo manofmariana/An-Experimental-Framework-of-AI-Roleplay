@@ -408,7 +408,7 @@ function actionTruth(): TruthStores {
   ];
   return {
     world: new WorldStore({
-      actions: [buildActionElement(ATTACK), buildActionElement(SECRET, [{ name: "秘密", level: 1 }])],
+      actions: [buildActionElement(ATTACK), buildActionElement(SECRET, [["秘密"]])],
       time: defaultWorldTimeInstance(),
     }),
     sys: new SysStore(buildSysFile({ varsTemplate: ACTION_TEMPLATE_RAW })),

@@ -429,31 +429,57 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
   // 编辑区（段/分支/条目读出器闭包登记；删块即摘读出器）
   // -------------------------------------------------------------------------
 
-  /** 分支行动态行：记号集输入（datalist 候选）+ 模板字段 + 删除钮。 */
+  /** 分支行动态行：tokens / unmatched 记号集输入（各自带空集勾选，datalist 候选）+ 模板字段 + 删除钮。 */
   const branchRow = (branch, register) => {
     const row = el("div", "ph-branch");
     const tokens = document.createElement("input");
     tokens.className = "br-tokens";
     tokens.type = "text";
-    tokens.placeholder = "匹配记号集（空格/逗号分隔；留空 = 空集）";
+    tokens.placeholder = "匹配 tokens（空格/逗号分隔）";
     tokens.value = (branch?.tokens ?? []).join(" ");
     if (tagNames.length > 0) tokens.setAttribute("list", "ph-tag-candidates");
+    const tokensEmptyWrap = el("label", "ph-branch-empty");
+    const tokensEmpty = document.createElement("input");
+    tokensEmpty.className = "br-tokens-empty";
+    tokensEmpty.type = "checkbox";
+    tokensEmpty.checked = Array.isArray(branch?.tokens) && branch.tokens.length === 0;
+    tokensEmptyWrap.title = "启用 tokens 精确空集 [] 约束";
+    tokensEmptyWrap.append(tokensEmpty, el("span", null, "空集"));
+    const unmatched = document.createElement("input");
+    unmatched.className = "br-unmatched";
+    unmatched.type = "text";
+    unmatched.placeholder = "未匹配 unmatched（空格/逗号分隔）";
+    unmatched.value = (branch?.unmatched ?? []).join(" ");
+    if (tagNames.length > 0) unmatched.setAttribute("list", "ph-tag-candidates");
+    const unmatchedEmptyWrap = el("label", "ph-branch-empty");
+    const unmatchedEmpty = document.createElement("input");
+    unmatchedEmpty.className = "br-unmatched-empty";
+    unmatchedEmpty.type = "checkbox";
+    unmatchedEmpty.checked = Array.isArray(branch?.unmatched) && branch.unmatched.length === 0;
+    unmatchedEmptyWrap.title = "启用 unmatched 精确空集 [] 约束";
+    unmatchedEmptyWrap.append(unmatchedEmpty, el("span", null, "空集"));
     const btpl = tplField(branch?.template ?? "");
     const del = el("button", "act danger", "×");
     del.title = "删除分支";
     del.type = "button";
     const reader = {
-      read: () => ({
-        tokens: tokens.value.split(/[\s,，、]+/).filter(Boolean),
-        template: btpl.get(),
-      }),
+      read: () => {
+        const tokenList = tokens.value.split(/[\s,，、]+/).filter(Boolean);
+        const unmatchedList = unmatched.value.split(/[\s,，、]+/).filter(Boolean);
+        const out = { template: btpl.get() };
+        if (tokenList.length > 0) out.tokens = tokenList;
+        else if (tokensEmpty.checked) out.tokens = [];
+        if (unmatchedList.length > 0) out.unmatched = unmatchedList;
+        else if (unmatchedEmpty.checked) out.unmatched = [];
+        return out;
+      },
     };
     del.onclick = () => {
       register(null, reader);
       row.remove();
     };
     register(reader, null);
-    row.append(tokens, btpl.element, del);
+    row.append(tokens, tokensEmptyWrap, unmatched, unmatchedEmptyWrap, btpl.element, del);
     return row;
   };
 
@@ -478,10 +504,10 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
       element: wrap,
       read: () => ({
         template: tpl.get(),
-        // 全空行（无记号且无模板）= 未使用
+        // 全空行（无 tokens/unmatched 约束且无模板）= 未使用
         branches: branchReaders
           .map((r) => r.read())
-          .filter((b) => b.tokens.length > 0 || b.template !== ""),
+          .filter((b) => b.tokens !== undefined || b.unmatched !== undefined || b.template !== ""),
       }),
     };
   };

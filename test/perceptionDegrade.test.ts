@@ -48,7 +48,7 @@ function makeTruth() {
       // 内容侧：同一末端挂 aud 1 级 + vis 2 级（前台在场，无 fappear 虚拟挂载）
       C1001: buildCharacterState({
         appearance: true,
-        vars: { speech: { text: { value: SPEECH, tags: [{ name: "aud", level: 1 }, { name: "vis", level: 2 }] } } },
+        vars: { speech: { text: { value: SPEECH, tags: [["aud", "vis"]] } } },
       }),
     },
   });

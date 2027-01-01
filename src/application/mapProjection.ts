@@ -9,8 +9,8 @@
  *   - 角色读者仅见受 TAG 迷雾过滤的可见区域/地点以及自身位置与可见周边地点距离。
  */
 import type { ReaderRef, SourceEntry } from "../compile/render.js";
-import { evaluateTagFilter, type ReaderScope } from "../tags/evaluate.js";
-import { FAPPEAR_LEVEL, FAPPEAR_TAG, TAG_CATEGORIES } from "../tags/registry.js";
+import { evaluateTagFilter, extendAllChains, type ReaderScope } from "../tags/evaluate.js";
+import { FAPPEAR_TAG, TAG_CATEGORIES } from "../tags/registry.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { ParsedSys } from "../truth/sysStore.js";
 import {
@@ -42,7 +42,7 @@ import {
 } from "../vars/mapTravel.js";
 import { readActorAbilities } from "../truth/actionCatalog.js";
 import { resolveAttachLayers } from "../vars/template.js";
-import { isShellInstance, mergeAttachMounts, type TagMount } from "../vars/tree.js";
+import { isShellInstance, mergeAttachMounts } from "../vars/tree.js";
 
 // ---------------------------------------------------------------------------
 // 视图载荷类型
@@ -198,7 +198,7 @@ function readNodeAtDottedPath(root: unknown, dottedPath: string): unknown {
   return curr;
 }
 
-function passTags(tags: readonly TagMount[], scope: ReaderScope, content: unknown = null): boolean {
+function passTags(tags: readonly (readonly string[])[], scope: ReaderScope, content: unknown = null): boolean {
   return evaluateTagFilter({ content, tags }, scope).status === "pass";
 }
 
@@ -239,16 +239,14 @@ function isCharacterLocationVisible(
   for (const p of uniquePaths) {
     const node = readNodeAtDottedPath(merged, p);
     if (isShellInstance(node)) {
-      const tags: readonly TagMount[] = background
-        ? [...node.tags, { name: FAPPEAR_TAG, level: FAPPEAR_LEVEL }]
-        : node.tags;
+      const tags = background ? extendAllChains(node.tags, FAPPEAR_TAG) : node.tags;
       if (!passTags(tags, scope, node.value)) {
         return false;
       }
     }
   }
-  // 后台角色即使所有位置末端未显式设标签，仍受 fappear 19 级隔离保护
-  if (background && !passTags([{ name: FAPPEAR_TAG, level: FAPPEAR_LEVEL }], scope, null)) {
+  // 后台角色即使所有位置末端未显式设标签，仍受 fappear 隔离保护
+  if (background && !passTags([[FAPPEAR_TAG]], scope, null)) {
     return false;
   }
   return true;

@@ -15,7 +15,7 @@
  *
  * 时间口径：clock = 自原点起的绝对分钟数（非负安全整数）。
  */
-import { MAX_TAG_LEVEL } from "../tags/evaluate.js";
+import type { TagChains } from "../tags/evaluate.js";
 import { SYSTEM_OMNISCIENT_TAG } from "../tags/registry.js";
 import type { FieldPolicy } from "./systemChar.js";
 import type { ContainerDecl, DeclNode, MapDecl, TerminalDecl, ValueType } from "./template.js";
@@ -125,9 +125,9 @@ export function defaultWorldTimeInstance(): Record<string, unknown> {
   return { clock: { value: DEFAULT_WORLD_CLOCK, tags: [] } };
 }
 
-/** world.directives 末端外壳默认 TAG（系统全知@最高级，仅系统与全知读者可见）。 */
-export function worldDirectiveTags(): readonly { readonly name: string; readonly level: number }[] {
-  return [{ name: SYSTEM_OMNISCIENT_TAG, level: MAX_TAG_LEVEL }];
+/** world.directives 末端外壳默认 TAG（系统全知单链，仅系统与全知读者可见）。 */
+export function worldDirectiveTags(): TagChains {
+  return [[SYSTEM_OMNISCIENT_TAG]];
 }
 
 /** 新档 world 根系统分支完整初始实例（time / directives / incident / routes）。 */
@@ -135,8 +135,8 @@ export function defaultWorldSystemInstance(): Record<string, unknown> {
   return {
     time: defaultWorldTimeInstance(),
     directives: {
-      god: { value: "", tags: [{ name: SYSTEM_OMNISCIENT_TAG, level: MAX_TAG_LEVEL }] },
-      writing: { value: "", tags: [{ name: SYSTEM_OMNISCIENT_TAG, level: MAX_TAG_LEVEL }] },
+      god: { value: "", tags: [[SYSTEM_OMNISCIENT_TAG]] },
+      writing: { value: "", tags: [[SYSTEM_OMNISCIENT_TAG]] },
     },
     incident: {
       text: { value: "", tags: [] },
@@ -185,7 +185,7 @@ function projectReadonlyNode(node: unknown): InstanceNode {
   const out: Record<string, InstanceNode> = {};
   for (const [key, child] of Object.entries(node)) {
     // 非末端节点的隐藏内容侧挂载槽不是业务变量（只读投影不复制）
-    if (key === "tags" || key === "detags") continue;
+    if (key === "tags" || key === "detags" || key === "extend_tags") continue;
     out[key] = projectReadonlyNode(child);
   }
   return out;

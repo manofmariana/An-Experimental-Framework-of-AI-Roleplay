@@ -144,7 +144,7 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
   it("整体替换 events：事件表生效，下一次激活注入即读新事件集（无状态 activation，无缓存可重建）", async () => {
     const { session, dir } = makeSession("events");
     const events = [
-      buildEvent({ id: "evt_e1", seq: 1, content: "替换后的事件", tags: [{ name: "C1001", level: 1 }] }),
+      buildEvent({ id: "evt_e1", seq: 1, content: "替换后的事件", tags: [["C1001"]] }),
     ];
 
     session.applyDirectEdit({ events });
@@ -173,7 +173,7 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
     // 直编：删中段语义——事件表变为 evt_0001 + evt_0003（evt_0002 缺口）。
     // 长度推导会分配 evt_0003（与现存冲突）；水位推导应分配 evt_0004。
     session.applyDirectEdit({
-      events: [e1, buildEvent({ id: "evt_0003", t: e1.t.value, seq: e1.seq.value, content: "手工事件", tags: [...e1.content.tags] })],
+      events: [e1, buildEvent({ id: "evt_0003", t: e1.t.value, seq: e1.seq.value, content: "手工事件", tags: e1.content.tags.map((c) => [...c]) })],
     });
 
     await session.continuePipeline(); // seq8 正文 → seq9 C1001 → 停等玩家
@@ -232,14 +232,14 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
 
     // 写外壳 tags：name 挂 aud（harness 注册表 system 条目之一）
     const edit = stateClone(session);
-    writeTags(edit.characters["C1001"]!, "name", [{ name: "aud", level: 2 }]);
+    writeTags(edit.characters["C1001"]!, "name", [["aud"]]);
     session.applyDirectEdit({ characters: edit.characters });
     const written = (session.getState() as unknown as { characters: Record<string, Tree> }).characters["C1001"]!;
-    assert.deepEqual(written["name"], { value: "甲", tags: [{ name: "aud", level: 2 }] }, "tags 落在外壳上");
+    assert.deepEqual(written["name"], { value: "甲", tags: [["aud"]] }, "tags 落在外壳上");
 
     // 校验：未知 CID（CID 形态名按 cid 类别判定）拒绝；未声明键整体拒绝（树对拍）
     const badName = stateClone(session);
-    writeTags(badName.characters["C1001"]!, "name", [{ name: "C9999", level: 1 }]);
+    writeTags(badName.characters["C1001"]!, "name", [["C9999"]]);
     assert.throws(() => session.applyDirectEdit({ characters: badName.characters }), /未知角色 CID TAG "C9999"/);
     const badPath = stateClone(session);
     (badPath.characters["C1001"] as Tree)["not_declared"] = { value: 1, tags: [] };
@@ -256,19 +256,19 @@ describe("applyDirectEdit（状态栏直接编辑）", () => {
     // 框架末端（name）+ 作者末端（attachtags）外壳同挂现存角色 CID（cid 类别已声明 ∧ 实例存在）
     const edit = stateClone(session);
     const c1001 = edit.characters["C1001"]!;
-    writeTags(c1001, "name", [{ name: "C1001", level: 1 }]);
-    writeTags(c1001, "attachtags", [{ name: "C0", level: 3 }]);
+    writeTags(c1001, "name", [["C1001"]]);
+    writeTags(c1001, "attachtags", [["C0"]]);
     session.applyDirectEdit({ characters: edit.characters });
     const after = (session.getState() as unknown as { characters: Record<string, Tree> }).characters["C1001"]!;
-    assert.deepEqual(leafAt(after, "name").tags, [{ name: "C1001", level: 1 }]);
-    assert.deepEqual(leafAt(after, "attachtags").tags, [{ name: "C0", level: 3 }]);
+    assert.deepEqual(leafAt(after, "name").tags, [["C1001"]]);
+    assert.deepEqual(leafAt(after, "attachtags").tags, [["C0"]]);
 
     // 未知 CID：框架末端与作者末端外壳 tags 同口径拒绝（防手误，不落盘）
     const badFramework = stateClone(session);
-    writeTags(badFramework.characters["C1001"]!, "name", [{ name: "C9999", level: 1 }]);
+    writeTags(badFramework.characters["C1001"]!, "name", [["C9999"]]);
     assert.throws(() => session.applyDirectEdit({ characters: badFramework.characters }), /未知角色 CID TAG "C9999"/);
     const badShell = stateClone(session);
-    writeTags(badShell.characters["C1001"]!, "attachtags", [{ name: "C9999", level: 1 }]);
+    writeTags(badShell.characters["C1001"]!, "attachtags", [["C9999"]]);
     assert.throws(() => session.applyDirectEdit({ characters: badShell.characters }), /未知角色 CID TAG "C9999"/);
   });
 
@@ -642,14 +642,13 @@ function assertPoolsMatchTemplate(save: {
 }
 
 describe("直编系统变量值：池重算与身份字段闸", () => {
-  it("直编自由字段 bonus/level/omniscience/location 提交成功，tags 池随模板重算并落盘；timer/channel 拒绝", () => {
+  it("直编自由字段 bonus/level/location 提交成功，tags 池随模板重算并落盘；timer/channel 拒绝", () => {
     const { session, dir } = makeSession("field-policy-pool");
     const { characters } = stateClone(session);
     const c1001 = characters["C1001"]!;
     writeLeaf(c1001, "bonus", 3);
     writeLeaf(c1001, "level.current", 3);
     writeLeaf(c1001, "level.upgraded", 1);
-    writeLeaf(c1001, "omniscience", 4);
     writeLeaf(c1001, "location.name", "loc_B");
     writeLeaf(c1001, "location.level", 2);
 
@@ -659,7 +658,6 @@ describe("直编系统变量值：池重算与身份字段闸", () => {
     const got = after.characters["C1001"]!;
     assert.equal(readLeaf(got, "bonus"), 3);
     assert.deepEqual(got["level"], { current: { value: 3, tags: [] }, upgraded: { value: 1, tags: [] } });
-    assert.equal(readLeaf(got, "omniscience"), 4);
     assert.deepEqual(got["location"], { name: { value: "loc_B", tags: [] }, level: { value: 2, tags: [] } });
     // 池 = attachtags ∪ cid ∪ 新地点 ∪ upgrade（等级差）∪ bonus（余额）
     const pool = readLeaf(got, "has_tag") as string[];

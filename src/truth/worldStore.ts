@@ -149,12 +149,12 @@ export class WorldStore {
     return { text, target_cids };
   }
 
-  /** 写入未裁决突发：incident.text 挂载各目标 cid@1，incident.target_cids 记录目标列表。 */
+  /** 写入未裁决突发：incident.text 为各目标 cid 单开渠道链，incident.target_cids 记录目标列表。 */
   setIncident(text: string, targetCids: readonly string[]): VarChange[] {
     return [
       this.writeRaw("incident.text", {
         value: text,
-        tags: targetCids.map((cid) => ({ name: cid, level: 1 })),
+        tags: targetCids.map((cid) => [cid]),
       }),
       this.writeRaw("incident.target_cids", {
         value: [...targetCids],

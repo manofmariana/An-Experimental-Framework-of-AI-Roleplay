@@ -5,17 +5,16 @@
  *
  * playerCid 由 isPlayer 末端显式定位（多个取 CID 字典序最小），一个都没有 = null
  * （拟真不可用，不回落 C0）。读者上下文与注入侧同口径（has_tag 池 + 工具 AV + 叙事
- * 全知权重 + cid/channel/location 实例），两棵树读之前先做
- * vars-tags 附加层的读取期合并（cid 类按属主分发，自顶向下合并 tags 并剥离 detags）；
- * appearance=false 且非玩家自身的角色子树逐末端虚拟挂载 {fappear, 19 级}（与注入侧
+ * cid/channel/location 实例），两棵树读之前先做 vars-tags 附加层的读取期合并
+ * （cid 类按属主分发，自顶向下合并 tags、剥离 detags 并应用 extend_tags）；
+ * appearance=false 且非玩家自身的角色子树逐末端对全部既有链并入 fappear（与注入侧
  * 同规则，玩家自己的变量自豁免）。
  *
  * 不套用升级/余额的进度门控——那是 GM/正文的可见性，玩家自己的点数必须可见。
- * 全知恒空 = 权重 19 + 系统全知已覆盖全部非空组（含 20 级独占）：同一套求值自然零
- * denied，不需要第二套计算。
+ * 全知恒空 = 系统全知恒穿透任意 DNF 链条：同一套求值自然零 denied，不需要第二套计算。
  */
-import { evaluateTagFilter } from "../tags/evaluate.js";
-import { FAPPEAR_LEVEL, FAPPEAR_TAG, TAG_CATEGORIES } from "../tags/registry.js";
+import { evaluateTagFilter, extendAllChains } from "../tags/evaluate.js";
+import { FAPPEAR_TAG, TAG_CATEGORIES } from "../tags/registry.js";
 import { actionReaderScope } from "../truth/actionCatalog.js";
 import type { TruthStores } from "../truth/stores.js";
 import type { ParsedSys } from "../truth/sysStore.js";
@@ -23,7 +22,6 @@ import { resolveAttachLayers } from "../vars/template.js";
 import {
   isShellInstance,
   mergeAttachMounts,
-  type TagMount,
   type TerminalInstance,
 } from "../vars/tree.js";
 
@@ -41,8 +39,8 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * 末端外壳判定：键集 ⊆ {value, tags, detags, formula} 且含 value——initiative 等容器的
- * 子键名就是 value，只凭 value 键会把容器误判为末端（与注入侧挂载变换同判据）。
+ * 末端外壳判定：键集 ⊆ {value, tags, detags, extend_tags, formula} 且含 value——
+ * initiative 等容器的子键名就是 value，只凭 value 键会把容器误判为末端。
  */
 function isShell(node: unknown): node is TerminalInstance {
   return isShellInstance(node);
@@ -63,9 +61,7 @@ export function buildStatusProjection(truth: TruthStores, parsed: ParsedSys): St
   /** 逐末端求值；background = 该子树整体处于后台（appearance=false 且非玩家自身）。 */
   const walk = (node: unknown, path: string, background: boolean): void => {
     if (isShell(node)) {
-      const tags: readonly TagMount[] = background
-        ? [...node.tags, { name: FAPPEAR_TAG, level: FAPPEAR_LEVEL }]
-        : node.tags;
+      const tags = background ? extendAllChains(node.tags, FAPPEAR_TAG) : node.tags;
       if (evaluateTagFilter({ content: node.value, tags }, scope).status === "fail") {
         denied.push(path);
       }

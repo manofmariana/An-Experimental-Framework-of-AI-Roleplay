@@ -53,7 +53,6 @@ function makeTraveler(
     actorTree?: Record<string, unknown>;
     abilities?: readonly string[];
     tags?: readonly string[];
-    omniscienceWeight?: number;
   },
 ): TravelerEvalContext {
   return {
@@ -62,9 +61,6 @@ function makeTraveler(
     abilities: opts?.abilities ?? [],
     readerScope: {
       tags: new Set(opts?.tags ?? []),
-      ...(opts?.omniscienceWeight !== undefined
-        ? { omniscienceWeight: opts.omniscienceWeight }
-        : {}),
     },
   };
 }
@@ -183,7 +179,7 @@ describe("maps.ts 扩展契约与跨字段校验", () => {
                 speedFactorRules: [{ when: "world.snow == true", speedFactor: 0.4 }],
                 passableWhen: "world.bridgeOpen == true",
                 requiredAbilities: ["飞行"],
-                tags: [{ name: "密道情报", level: 5 }],
+                tags: [["密道情报"]],
               },
             ],
             locations: [
@@ -1690,7 +1686,7 @@ describe("群体通行判定", () => {
       polygon: rect(0, 0, 100, 100),
       level: 8,
       requiredAbilities: ["飞行", "耐火"],
-      tags: [{ name: "隐秘", level: 15 }],
+      tags: [["隐秘"]],
     };
     const a = makeTraveler("a", { abilities: ["飞行", "耐火"] });
     const bMissing = makeTraveler("b", { abilities: ["飞行"] });
@@ -1706,7 +1702,7 @@ describe("群体通行判定", () => {
       name: "暗道",
       points: [{ x: 0, y: 0 }, { x: 100, y: 0 }],
       requiredAbilities: ["潜行"],
-      tags: [{ name: "密道图", level: 5 }],
+      tags: [["密道图"]],
     };
     const guide = makeTraveler("guide", { abilities: ["潜行"], tags: ["密道图"] });
     const follower = makeTraveler("follower", { abilities: ["潜行"], tags: [] });
@@ -1726,7 +1722,7 @@ describe("群体通行判定", () => {
       x: 50,
       y: 50,
       requiredAbilities: ["潜行"],
-      tags: [{ name: "密道图", level: 5 }],
+      tags: [["密道图"]],
     };
     assert.equal(checkGroupLocationPassable(secretLoc, [guide, follower], emptyRoots()).ok, true);
     assert.equal(checkGroupLocationPassable(secretLoc, [follower], emptyRoots()).ok, false);
@@ -2002,7 +1998,7 @@ describe("road 模式寻路（Dijkstra）", () => {
           name: "密道",
           points: [{ x: 0, y: 0 }, { x: 100, y: 0 }],
           speedFactor: 2.5,
-          tags: [{ name: "密道知识", level: 5 }],
+          tags: [["密道知识"]],
         },
       ],
     });

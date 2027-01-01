@@ -605,7 +605,7 @@ describe("SkillActivation.generateInstances", () => {
           characters: truth.characters.trees(),
           events: [],
           lores: {},
-          filter: { scope: { tags: new Set(), omniscienceWeight: 19 }, registry: {} },
+          filter: { scope: { tags: new Set() }, registry: {} },
         }),
         renderIdentity: (t) => t,
       },

@@ -262,8 +262,8 @@ function templateFixture(): any {
 /** TAG 附加：world.weather 挂名称条目，character.stats.hp 挂 cid 类别条目。 */
 function varsTagsFixture(): any {
   return {
-    world: { children: { weather: { tags: [{ name: "sunny", level: 1 }] } } },
-    character: { children: { stats: { children: { hp: { tags: [{ category: "cid", level: 2 }] } } } } },
+    world: { children: { weather: { tags: [["sunny"]] } } },
+    character: { children: { stats: { children: { hp: { tags: [[{ category: "cid" }]] } } } } },
   };
 }
 
@@ -479,7 +479,7 @@ describe("变量结构画布模型：三视图节点投影", () => {
     const weather = nodeOf(graph, "world:weather");
     assert.equal(weather.nodeTone, "string");
     assert.equal(weather.path, "weather");
-    assert.deepEqual(weather.tags, [{ name: "sunny", level: 1 }]);
+    assert.deepEqual(weather.tags, [["sunny"]]);
     assert.equal(weather.canAttachTags, true);
 
     assert.equal(nodeOf(graph, "world:time_of_day").nodeTone, "container");
@@ -598,7 +598,7 @@ describe("变量结构画布模型：节点行高与折叠", () => {
     assert.equal(dynamic.height, 68); // 开放动态键不出预览行
 
     // 带 TAG 的字典：公式 / TAG / 键名三类行各占一行
-    model.setNodeTags("character:registry", [{ name: "attr", level: 1 }]);
+    model.setNodeTags("character:registry", [["attr"]]);
     const taggedGraph = model.buildGraph();
     const tagged = nodeOf(taggedGraph, "character:registry");
     assert.equal(tagged.height, 68 + 26 + 22);
@@ -735,20 +735,20 @@ describe("变量结构画布模型：声明树与 TAG 附加融合", () => {
     assert.equal(model.getSelection(), newId);
     assert.equal(model.isDirty(), true);
 
-    model.setNodeTags(newId, [{ name: "happy", level: 3 }]);
+    model.setNodeTags(newId, [["happy"]]);
     const graph = model.buildGraph();
-    assert.deepEqual(nodeOf(graph, "world:mood").tags, [{ name: "happy", level: 3 }]);
-    assert.deepEqual(model.getVarsTagsPayload().world.children.mood.tags, [{ name: "happy", level: 3 }]);
+    assert.deepEqual(nodeOf(graph, "world:mood").tags, [["happy"]]);
+    assert.deepEqual(model.getVarsTagsPayload().world.children.mood.tags, [["happy"]]);
     assert.equal(model.getTemplate().world.children.mood, "string");
 
     // 结构体 + 内联数组元素结构同样可以立刻挂 TAG
     const structId = model.addChild("world:", { name: "bag", kind: "struct" });
-    model.setNodeTags(structId, [{ category: "cid", level: 7 }]);
-    assert.deepEqual(model.getVarsTagsPayload().world.children.bag.tags, [{ category: "cid", level: 7 }]);
+    model.setNodeTags(structId, [[{ category: "cid" }]]);
+    assert.deepEqual(model.getVarsTagsPayload().world.children.bag.tags, [[{ category: "cid" }]]);
 
     // 根节点自身条目（级联到该根全部末端）
-    model.setNodeTags("world:", [{ category: "cid", level: 1 }]);
-    assert.deepEqual(nodeOf(model.buildGraph(), "world:").tags, [{ category: "cid", level: 1 }]);
+    model.setNodeTags("world:", [[{ category: "cid" }]]);
+    assert.deepEqual(nodeOf(model.buildGraph(), "world:").tags, [[{ category: "cid" }]]);
     model.setNodeTags("world:", []);
     assert.deepEqual(nodeOf(model.buildGraph(), "world:").tags, []);
   });
@@ -757,8 +757,8 @@ describe("变量结构画布模型：声明树与 TAG 附加融合", () => {
     const model = createModel();
     model.addChild("world:", { name: "bag", kind: "struct" });
     model.addChild("world:bag", { name: "item", kind: "terminal", valueType: "number" });
-    model.setNodeTags("world:bag", [{ name: "carry", level: 1 }]);
-    model.setNodeTags("world:bag.item", [{ name: "light", level: 2 }]);
+    model.setNodeTags("world:bag", [["carry"]]);
+    model.setNodeTags("world:bag.item", [["light"]]);
     assert.equal(model.getVarsTagsPayload().world.children.bag.tags.length, 1);
 
     model.deleteNode("world:bag");
@@ -780,20 +780,20 @@ describe("变量结构画布模型：声明树与 TAG 附加融合", () => {
     const inner = nodeOf(graph, "character:relations[*].cid");
     assert.equal(inner.canAttachTags, true);
     assert.equal(inner.path, "relations[*].cid");
-    model.setNodeTags("character:relations[*].cid", [{ name: "x", level: 1 }]);
+    model.setNodeTags("character:relations[*].cid", [["x"]]);
     assert.deepEqual(model.getVarsTagsPayload().character.children.relations, {
       array: "*",
-      element: { children: { cid: { tags: [{ name: "x", level: 1 }] } } },
+      element: { children: { cid: { tags: [["x"]] } } },
     });
 
     // 数组本身整型挂载（与 element 细粒度挂载并存）
     const arrayNode = nodeOf(graph, "character:relations");
     assert.equal(arrayNode.canAttachTags, true);
-    model.setNodeTags("character:relations", [{ name: "relation", level: 2 }]);
+    model.setNodeTags("character:relations", [["relation"]]);
     assert.deepEqual(model.getVarsTagsPayload().character.children.relations, {
-      tags: [{ name: "relation", level: 2 }],
+      tags: [["relation"]],
       array: "*",
-      element: { children: { cid: { tags: [{ name: "x", level: 1 }] } } },
+      element: { children: { cid: { tags: [["x"]] } } },
     });
 
     // 内联数组元素结构下可继续加字段，新节点同样可细粒度挂 TAG
@@ -808,33 +808,33 @@ describe("变量结构画布模型：声明树与 TAG 附加融合", () => {
   it("字典 {tags, map} 整型挂载与 legacy children 只读提示", () => {
     const model = createModel();
     model.setView("character");
-    model.setNodeTags("character:registry", [{ name: "attr", level: 3 }]);
+    model.setNodeTags("character:registry", [["attr"]]);
     assert.deepEqual(model.getVarsTagsPayload().character.children.registry, {
       map: "Ally",
-      tags: [{ name: "attr", level: 3 }],
+      tags: [["attr"]],
     });
     const node = nodeOf(model.buildGraph(), "character:registry");
-    assert.deepEqual(node.tags, [{ name: "attr", level: 3 }]);
+    assert.deepEqual(node.tags, [["attr"]]);
     assert.equal(node.hasLegacyChildren, false);
 
     // 内联元素字典整型标记 = "*"
-    model.setNodeTags("character:dynamic", [{ category: "cid", level: 1 }]);
+    model.setNodeTags("character:dynamic", [[{ category: "cid" }]]);
     assert.deepEqual(model.getVarsTagsPayload().character.children.dynamic, {
       map: "*",
-      tags: [{ category: "cid", level: 1 }],
+      tags: [[{ category: "cid" }]],
     });
 
     // legacy children 旧形态：拒绝整型覆盖、标记只读
     const legacy = createVarCanvasModel({
       template: templateFixture(),
-      varsTags: { world: {}, character: { children: { registry: { children: { HP: { tags: [{ name: "old", level: 1 }] } } } } } },
+      varsTags: { world: {}, character: { children: { registry: { children: { HP: { tags: [["old"]] } } } } } },
       framework: FRAMEWORK,
     });
     legacy.setView("character");
     const legacyNode = nodeOf(legacy.buildGraph(), "character:registry");
     assert.equal(legacyNode.hasLegacyChildren, true);
     assert.deepEqual(legacyNode.tags, []);
-    assert.throws(() => legacy.setNodeTags("character:registry", [{ name: "x", level: 1 }]), /旧形态/);
+    assert.throws(() => legacy.setNodeTags("character:registry", [["x"]]), /旧形态/);
   });
 });
 
@@ -1073,14 +1073,14 @@ describe("变量结构画布模型：重命名节点", () => {
     // TAG 附加同父子树迁移（条目原样保留）
     model.setView("world");
     model.renameNode("world:weather", "forecast");
-    assert.deepEqual(model.getVarsTagsPayload().world.children.forecast, { tags: [{ name: "sunny", level: 1 }] });
+    assert.deepEqual(model.getVarsTagsPayload().world.children.forecast, { tags: [["sunny"]] });
     assert.equal(model.getVarsTagsPayload().world.children.weather, undefined);
-    assert.deepEqual(nodeOf(model.buildGraph(), "world:forecast").tags, [{ name: "sunny", level: 1 }]);
+    assert.deepEqual(nodeOf(model.buildGraph(), "world:forecast").tags, [["sunny"]]);
 
     // 带子级 TAG 的子树整体迁移
     const nested = model.renameNode("world:forecast", "report");
     assert.equal(nested, "world:report");
-    assert.deepEqual(model.getVarsTagsPayload().world.children.report, { tags: [{ name: "sunny", level: 1 }] });
+    assert.deepEqual(model.getVarsTagsPayload().world.children.report, { tags: [["sunny"]] });
   });
 
   it("系统字段 / character 保留名 / 根节点拒绝改名", () => {
@@ -1152,7 +1152,7 @@ describe("变量结构画布模型：修改节点类型", () => {
     assert.ok(withFormula.summary.includes("从动公式"));
 
     // 字典自身整型 TAG = 本节点 TAG 附加（同样算破坏性）
-    model.setNodeTags("character:registry", [{ name: "attr", level: 1 }]);
+    model.setNodeTags("character:registry", [["attr"]]);
     const registry = model.inspectTypeChange("character:registry");
     assert.equal(registry.childCount, 0);
     assert.equal(registry.hasSubtreeTags, true);
@@ -1181,13 +1181,13 @@ describe("变量结构画布模型：修改节点类型", () => {
     // 容器 → 内联数组：保留自身条目
     model.addChild("character:", { name: "bag", kind: "struct" });
     model.addChild("character:bag", { name: "item", kind: "terminal", valueType: "number" });
-    model.setNodeTags("character:bag", [{ name: "carry", level: 2 }]);
-    model.setNodeTags("character:bag.item", [{ name: "light", level: 1 }]);
+    model.setNodeTags("character:bag", [["carry"]]);
+    model.setNodeTags("character:bag.item", [["light"]]);
     model.changeNodeType("character:bag", { kind: "array", elementKind: "inline" });
     assert.deepEqual(model.getTemplate().character.children.bag, { array: { children: {} } });
     assert.deepEqual(model.getVarsTagsPayload().character.children.bag, {
       array: "*",
-      tags: [{ name: "carry", level: 2 }],
+      tags: [["carry"]],
     });
     assert.equal(nodeOf(model.buildGraph(), "character:bag").nodeTone, "array");
   });
@@ -1195,19 +1195,19 @@ describe("变量结构画布模型：修改节点类型", () => {
   it("字典 ↔ 数组 / 末端 改型同步重置整型 TAG 形态", () => {
     const model = createModel();
     model.setView("character");
-    model.setNodeTags("character:registry", [{ name: "attr", level: 1 }]);
+    model.setNodeTags("character:registry", [["attr"]]);
     // 字典 → 内联数组：{map, tags} 变 {array, tags}
     model.changeNodeType("character:registry", { kind: "array", elementKind: "inline" });
     assert.deepEqual(model.getTemplate().character.children.registry, { array: { children: {} } });
     assert.deepEqual(model.getVarsTagsPayload().character.children.registry, {
       array: "*",
-      tags: [{ name: "attr", level: 1 }],
+      tags: [["attr"]],
     });
 
     // 数组 → 数值：整型标记摘掉，普通 tags 保留
     model.changeNodeType("character:registry", { kind: "terminal", valueType: "number" });
     assert.equal(model.getTemplate().character.children.registry, "number");
-    assert.deepEqual(model.getVarsTagsPayload().character.children.registry, { tags: [{ name: "attr", level: 1 }] });
+    assert.deepEqual(model.getVarsTagsPayload().character.children.registry, { tags: [["attr"]] });
 
     // 无任何附加时改型不留残留
     model.changeNodeType("character:alive", { kind: "struct" });
@@ -1413,7 +1413,6 @@ describe("变量结构画布编辑器：全幅画布与浮层骨架", () => {
     const chips = allByClass(weatherCard, "vc-node-tag");
     assert.equal(chips.length, 1);
     assert.ok(walk(weatherCard).some((node) => node.textContent === "sunny"));
-    assert.ok(walk(weatherCard).some((node) => node.textContent === "Lv1"));
     // 类型徽章用可读标签
     assert.ok(walk(weatherCard).some((node) => node.classList.contains("vc-node-type") && node.textContent === "字符串"));
     // 扁平列表统一数组色
@@ -1520,15 +1519,15 @@ describe("变量结构画布编辑器：全幅画布与浮层骨架", () => {
     assert.equal(nodeOf(graph, "character:location.region").canRename, true);
 
     // 作者分叉可改型 / 改名 / 删除，TAG 附加随节点迁移；删空后系统壳回剪，系统末端不受影响
-    model.setNodeTags("character:location.region", [{ name: "sunny", level: 1 }]);
+    model.setNodeTags("character:location.region", [["sunny"]]);
     assert.deepEqual(model.getVarsTagsPayload().character.children.location.children.region, {
-      tags: [{ name: "sunny", level: 1 }],
+      tags: [["sunny"]],
     });
     model.changeNodeType("character:location.region", { kind: "terminal", valueType: "number" });
     assert.equal(model.getTemplate().character.children.location.children.region, "number");
     model.renameNode("character:location.region", "area");
     assert.deepEqual(model.getVarsTagsPayload().character.children.location.children.area, {
-      tags: [{ name: "sunny", level: 1 }],
+      tags: [["sunny"]],
     });
     assert.ok(nodeOf(model.buildGraph(), "character:location.area"));
     openNode(editor, "character:location.area");
@@ -1718,7 +1717,7 @@ describe("变量结构画布编辑器：浮层编辑", () => {
 
     assert.equal(model.getTemplate().world.children.forecast, "string");
     assert.equal(model.getTemplate().world.children.weather, undefined);
-    assert.deepEqual(model.getVarsTagsPayload().world.children.forecast, { tags: [{ name: "sunny", level: 1 }] });
+    assert.deepEqual(model.getVarsTagsPayload().world.children.forecast, { tags: [["sunny"]] });
     assert.equal(model.getSelection(), "world:forecast");
     // 浮层已跟随到新节点
     assert.equal(oneByClass(editor.root, "vc-popover").hidden, false);
@@ -1869,24 +1868,22 @@ describe("变量结构画布编辑器：浮层编辑", () => {
     assert.equal(allByClass(cardBefore, "vc-node-tag").length, 1);
 
     const tagName = oneByClass(editor.root, "vc-tag-name");
-    const tagLevel = oneByClass(editor.root, "vc-tag-level");
-    tagName.value = "rainy";
-    tagLevel.value = "2";
+    tagName.value = "rainy ∧ aud";
     oneByClass(editor.root, "vc-tag-submit").onclick?.();
 
     assert.deepEqual(model.getVarsTagsPayload().world.children.weather.tags, [
-      { name: "sunny", level: 1 },
-      { name: "rainy", level: 2 },
+      ["sunny"],
+      ["rainy", "aud"],
     ]);
     const cardAfter = byAttr(editor.root, "data-node-id", "world:weather");
     assert.equal(allByClass(cardAfter, "vc-node-tag").length, 2);
-    assert.ok(walk(cardAfter).some((node) => node.textContent === "rainy"));
+    assert.ok(walk(cardAfter).some((node) => node.textContent === "rainy ∧ aud"));
 
     // 删除第一个条目（浮层内 × 钮）
     const removeButtons = allByClass(editor.root, "vc-tag-remove");
     assert.equal(removeButtons.length, 2);
     removeButtons[0]?.onclick?.();
-    assert.deepEqual(model.getVarsTagsPayload().world.children.weather.tags, [{ name: "rainy", level: 2 }]);
+    assert.deepEqual(model.getVarsTagsPayload().world.children.weather.tags, [["rainy", "aud"]]);
     assert.equal(allByClass(byAttr(editor.root, "data-node-id", "world:weather"), "vc-node-tag").length, 1);
   });
 
@@ -1899,13 +1896,13 @@ describe("变量结构画布编辑器：浮层编辑", () => {
     oneByClass(editor.root, "vc-tag-submit").onclick?.();
     assert.deepEqual(model.getVarsTagsPayload().character.children.registry, {
       map: "Ally",
-      tags: [{ name: "attr", level: 1 }],
+      tags: [["attr"]],
     });
 
     // legacy children 旧形态：只读提示，不出现添加行
     const legacy = createVarCanvasModel({
       template: templateFixture(),
-      varsTags: { world: {}, character: { children: { registry: { children: { HP: { tags: [{ name: "old", level: 1 }] } } } } } },
+      varsTags: { world: {}, character: { children: { registry: { children: { HP: { tags: [["old"]] } } } } } },
       framework: FRAMEWORK,
     });
     legacy.setView("character");
@@ -2308,7 +2305,7 @@ describe("变量结构画布模型：撤销 / 重做", () => {
     const initialTags = JSON.stringify(model.getVarsTagsPayload());
     model.addChild("world:", { name: "mood", kind: "terminal", valueType: "string" });
     model.renameNode("world:weather", "forecast");
-    model.setNodeTags("world:forecast", [{ name: "rainy", level: 2 }]);
+    model.setNodeTags("world:forecast", [["rainy"]]);
     const inbox = model.addChild("world:", { name: "inbox", kind: "array", elementKind: "inline" });
     model.setArrayOptions(inbox, { maxItems: 3, overflow: "reject" });
     return { model, initialTemplate, initialTags };
@@ -2330,7 +2327,7 @@ describe("变量结构画布模型：撤销 / 重做", () => {
     assert.equal(model.getNode("world:inbox"), null);
     // 撤销 TAG
     assert.equal(model.undo(), true);
-    assert.deepEqual(model.getVarsTagsPayload().world?.children?.forecast, { tags: [{ name: "sunny", level: 1 }] });
+    assert.deepEqual(model.getVarsTagsPayload().world?.children?.forecast, { tags: [["sunny"]] });
     // 撤销改名
     assert.equal(model.undo(), true);
     assert.equal(model.getTemplate().world.children.weather, "string");
@@ -2350,7 +2347,7 @@ describe("变量结构画布模型：撤销 / 重做", () => {
     assert.equal(model.redo(), false);
     assert.equal(model.isDirty(), true);
     assert.equal(model.getNode("world:inbox")?.arrayMaxItems, 3);
-    assert.deepEqual(model.getNode("world:forecast")?.tags, [{ name: "rainy", level: 2 }]);
+    assert.deepEqual(model.getNode("world:forecast")?.tags, [["rainy"]]);
   });
 
   it("失败操作原子回滚、不入历史栈", () => {
@@ -2362,7 +2359,7 @@ describe("变量结构画布模型：撤销 / 重做", () => {
     assert.equal(model.canRedo(), false);
     assert.equal(model.getTemplate().world.children.weather, "string");
     assert.equal(model.getTemplate().world.children.flags, "tag_list");
-    assert.deepEqual(model.getVarsTagsPayload().world.children.weather, { tags: [{ name: "sunny", level: 1 }] });
+    assert.deepEqual(model.getVarsTagsPayload().world.children.weather, { tags: [["sunny"]] });
 
     // 失败后仍可正常编辑并入栈
     model.addChild("world:", { name: "mood", kind: "terminal", valueType: "string" });
@@ -2789,27 +2786,27 @@ describe("变量结构画布编辑器：数组分类容量浮层", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 1-19 级 / detags / 双侧 TAG 列表（含浮层 DOM）
+// DNF 渠道链 / detags / 双侧 TAG 列表（含浮层 DOM）
 // ---------------------------------------------------------------------------
 
-describe("变量结构画布：负向 TAG 与等级范围", () => {
+describe("变量结构画布：负向 TAG 与渠道链浮层", () => {
   it("setNodeDetags 与 setNodeTags 对称：模型读写、稀疏回剪、元素子字段路径", () => {
     const model = createModel();
-    model.setNodeDetags("world:weather", [{ name: "vis", level: 1 }]);
+    model.setNodeDetags("world:weather", ["vis"]);
     assert.deepEqual(model.getVarsTagsPayload().world.children.weather, {
-      tags: [{ name: "sunny", level: 1 }],
-      detags: [{ name: "vis", level: 1 }],
+      tags: [["sunny"]],
+      detags: ["vis"],
     });
     const weather = nodeOf(model.buildGraph(), "world:weather");
-    assert.deepEqual(weather.tags, [{ name: "sunny", level: 1 }]);
-    assert.deepEqual(weather.detags, [{ name: "vis", level: 1 }]);
+    assert.deepEqual(weather.tags, [["sunny"]]);
+    assert.deepEqual(weather.detags, ["vis"]);
 
     // 元素子字段细粒度 detags
     model.setView("character");
-    model.setNodeDetags("character:relations[*].cid", [{ name: "辨识", level: 19 }]);
+    model.setNodeDetags("character:relations[*].cid", ["辨识"]);
     assert.deepEqual(model.getVarsTagsPayload().character.children.relations, {
       array: "*",
-      element: { children: { cid: { detags: [{ name: "辨识", level: 19 }] } } },
+      element: { children: { cid: { detags: ["辨识"] } } },
     });
     assert.equal(model.getNode("character:relations[*].cid")?.canAttachTags, true);
 
@@ -2817,29 +2814,27 @@ describe("变量结构画布：负向 TAG 与等级范围", () => {
     model.setView("world");
     model.setNodeDetags("world:weather", []);
     assert.equal(Object.hasOwn(model.getVarsTagsPayload().world.children.weather, "detags"), false);
-    assert.deepEqual(model.getVarsTagsPayload().world.children.weather.tags, [{ name: "sunny", level: 1 }]);
+    assert.deepEqual(model.getVarsTagsPayload().world.children.weather.tags, [["sunny"]]);
 
-    // 20 级拒收
-    assert.throws(() => model.setNodeDetags("world:weather", [{ name: "x", level: 20 }]), /1-19/);
+    // 非法 detags 拒收
+    assert.throws(() => model.setNodeDetags("world:weather", [""]), /非空字符串/);
+    assert.throws(() => model.setNodeDetags("world:weather", [{ name: "x" } as never]), /非空字符串/);
   });
 
-  it("浮层：等级候选 1-19、正负两组编辑区与负向卡片标记", () => {
+  it("浮层：类别选择、无等级下拉、正负两组编辑区与负向卡片标记", () => {
     const { model, editor } = mountEditor();
     openNode(editor, "world:weather");
 
-    const levelSelect = oneByClass(editor.root, "vc-tag-level");
-    assert.equal(levelSelect.children.length, 19);
-    assert.equal(levelSelect.children[0]?.value, "1");
-    assert.equal(levelSelect.children[18]?.value, "19");
+    const kindSelect = oneByClass(editor.root, "vc-tag-kind");
+    assert.deepEqual(kindSelect.children.map((opt) => opt.value), ["name", "cid", "channel", "location"]);
+    assert.equal(allByClass(editor.root, "vc-tag-level").length, 0);
+    assert.equal(allByClass(editor.root, "vc-detag-level").length, 0);
 
     const detagName = oneByClass(editor.root, "vc-detag-name");
-    const detagLevel = oneByClass(editor.root, "vc-detag-level");
-    assert.equal(detagLevel.children.length, 19);
     detagName.value = "vis";
-    detagLevel.value = "19";
     oneByClass(editor.root, "vc-detag-submit").onclick?.();
 
-    assert.deepEqual(model.getVarsTagsPayload().world.children.weather.detags, [{ name: "vis", level: 19 }]);
+    assert.deepEqual(model.getVarsTagsPayload().world.children.weather.detags, ["vis"]);
     const card = byAttr(editor.root, "data-node-id", "world:weather");
     const detagChips = allByClass(card, "vc-node-tag--detag");
     assert.equal(detagChips.length, 1);

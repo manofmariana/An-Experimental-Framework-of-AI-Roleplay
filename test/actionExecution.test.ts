@@ -209,7 +209,7 @@ const ACTIONS = {
   },
 };
 
-const WORLD_TAGS = { secret: [{ name: "秘密", level: 1 }] };
+const WORLD_TAGS = { secret: [["秘密"]] };
 
 function setupWorld(worldId: string, specs: Parameters<typeof h.setupWorld>[1]): void {
   h.setupWorld(worldId, specs, {
@@ -230,15 +230,15 @@ function statOf(session: GameSession, cid: string, key: string): number {
   return terminal.current.value;
 }
 
-function actionNotices(session: GameSession): { cid: string; text: string; tags: { name: string; level: number }[] }[] {
-  const out: { cid: string; text: string; tags: { name: string; level: number }[] }[] = [];
+function actionNotices(session: GameSession): { cid: string; text: string; tags: string[][] }[] {
+  const out: { cid: string; text: string; tags: string[][] }[] = [];
   for (const [cid, tree] of Object.entries(session.snapshot().characters)) {
     const ws = (tree as Record<string, unknown>)["workingset"];
     if (!Array.isArray(ws)) continue;
     for (const item of ws) {
       if (typeof item !== "object" || item === null) continue;
       const notice = (item as Record<string, unknown>)["action_notice"] as
-        | { value?: string; tags?: { name: string; level: number }[] }
+        | { value?: string; tags?: string[][] }
         | undefined;
       if (notice !== undefined && typeof notice.value === "string") {
         out.push({ cid, text: notice.value, tags: notice.tags ?? [] });
@@ -315,7 +315,7 @@ describe("玩家一步内结算 action 标记（与台词同 commit）", () => {
     const notices = actionNotices(session);
     assert.equal(notices.length, 1);
     assert.equal(notices[0]!.cid, "C0");
-    assert.deepEqual(notices[0]!.tags, [{ name: "vis", level: 1 }]);
+    assert.deepEqual(notices[0]!.tags, [["vis"]]);
     assert.equal(notices[0]!.text, "【行动】玩家 攻击了 甲");
 
     // GM 步 setup 复位 acted 与 action_used（同一落账点）

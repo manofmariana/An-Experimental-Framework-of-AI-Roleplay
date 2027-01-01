@@ -1,20 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { EventsStore, truncateEvents } from "../src/truth/events.js";
+import type { TagChains } from "../src/tags/evaluate.js";
 import type { Event } from "../src/types.js";
 
-function evt(partial: { id: string; seq: number; t?: number; location?: string; tags?: { name: string; level: number }[] }): Event {
-  const shell = <T extends string | number>(value: T, tags: { name: string; level: number }[] = []): { value: T; tags: { name: string; level: number }[] } => ({ value, tags });
+function evt(partial: { id: string; seq: number; t?: number; location?: string; tags?: TagChains }): Event {
+  const shell = <T extends string | number>(value: T, tags: TagChains = []): { value: T; tags: TagChains } => ({ value, tags });
   return {
     id: shell(partial.id),
     t: shell(partial.t ?? 0),
     seq: shell(partial.seq),
     kind: shell("world" as const),
     ...(partial.location !== undefined ? { location: shell(partial.location) } : {}),
-    content: shell(`payload-${partial.id}`, partial.tags ?? [
-      { name: "C0", level: 1 },
-      { name: "C1001", level: 1 },
-    ]),
+    content: shell(`payload-${partial.id}`, partial.tags ?? [["C0"], ["C1001"]]),
   };
 }
 
@@ -35,7 +33,7 @@ describe("EventsStore（纯内存容器；落盘归 GenerationRepository）", ()
   it("readWindow = 正文滑窗取数范围截取（供给窗口，不是过滤）", () => {
     const store = new EventsStore();
     store.append(evt({ id: "evt_0001", seq: 1, t: 1, location: "loc_lighthouse" }));
-    store.append(evt({ id: "evt_0002", seq: 2, t: 2, tags: [{ name: "C0", level: 1 }] }));
+    store.append(evt({ id: "evt_0002", seq: 2, t: 2, tags: [["C0"]] }));
     store.append(evt({ id: "evt_0003", seq: 3, t: 9, location: "loc_baitan" }));
     store.append(evt({ id: "evt_0004", seq: 4, t: 4, location: "loc_baitan" }));
 

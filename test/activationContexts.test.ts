@@ -62,9 +62,9 @@ function makeTruth(options?: { visibleEvent?: string }): TruthStores {
   characters.ensurePlayer(buildManifest({ id: "C0", name: "玩家", isPlayer: true }), start, DECL);
   const events = new EventsStore();
   if (options?.visibleEvent !== undefined) {
-    events.append(buildEvent({ id: "evt_0001", t: start, seq: 1, content: options.visibleEvent, tags: [{ name: "C1001", level: 1 }] }));
+    events.append(buildEvent({ id: "evt_0001", t: start, seq: 1, content: options.visibleEvent, tags: [["C1001"]] }));
   }
-  const loreStore = LoreStore.initFrom({ default: [buildLoreEntry("lore_a", "灯塔旧事A", [{ name: "旧闻", level: 1 }])] });
+  const loreStore = LoreStore.initFrom({ default: [buildLoreEntry("lore_a", "灯塔旧事A", [["旧闻"]])] });
   const archive = new ArchiveStore();
   const promptsStore = buildPromptsStore();
   return { world, sys, characters, events, archive, loreStore, promptsStore };
@@ -151,8 +151,8 @@ describe("activationContexts（内容源投影层）", () => {
       seq: 1,
       bookId: "default",
       op: "update",
-      before: buildLoreEntry("lore_a", "灯塔旧事A", [{ name: "旧闻", level: 1 }]),
-      after: buildLoreEntry("lore_a", "灯塔旧事B", [{ name: "旧闻", level: 1 }]),
+      before: buildLoreEntry("lore_a", "灯塔旧事A", [["旧闻"]]),
+      after: buildLoreEntry("lore_a", "灯塔旧事B", [["旧闻"]]),
     });
 
     assert.deepEqual(gmLores(), ["灯塔旧事B"], "lore 编辑后下一次 GM 投影即读新内容");
@@ -164,13 +164,13 @@ describe("activationContexts（内容源投影层）", () => {
     truth.world.writeRaw("calendars", [
       {
         name: { value: "标准历", tags: [] },
-        format: { value: "0年1月1日·白天", tags: [{ name: "标准历", level: 1 }] },
+        format: { value: "0年1月1日·白天", tags: [["标准历"]] },
         period: { value: "白天", tags: [] },
         T: [],
       },
       {
         name: { value: "星落历", tags: [] },
-        format: { value: "星落前100年·夜", tags: [{ name: "星落历", level: 1 }] },
+        format: { value: "星落前100年·夜", tags: [["星落历"]] },
         period: { value: "夜", tags: [] },
         T: [],
       },
@@ -402,13 +402,13 @@ describe("activationContexts：多级位置 TAG 读取期注入", () => {
   it("characterScope 的 has_tag 已含多级坐标区域链、categoryInstances.location 同步展开；world var 与 lore 按高层区域名随移动实时放行", () => {
     const truth = buildLocationTagTruth({
       lores: {
-        default: [buildLoreEntry("lore_academy", "校务厅公告正文", [{ name: "王立高等学校", level: 1 }])],
+        default: [buildLoreEntry("lore_academy", "校务厅公告正文", [["王立高等学校"]])],
       },
     });
-    truth.world.writeRaw("hp", { value: 42, tags: [{ name: "王立高等学校", level: 1 }] });
-    truth.world.writeRaw("fresh", { value: 13, tags: [{ name: "学府核心区", level: 1 }] });
-    truth.world.writeRaw("A", { value: 7, tags: [{ name: "奥术高地", level: 1 }] });
-    truth.world.writeRaw("omen", { value: 5, tags: [{ name: "市政区", level: 1 }] });
+    truth.world.writeRaw("hp", { value: 42, tags: [["王立高等学校"]] });
+    truth.world.writeRaw("fresh", { value: 13, tags: [["学府核心区"]] });
+    truth.world.writeRaw("A", { value: 7, tags: [["奥术高地"]] });
+    truth.world.writeRaw("omen", { value: 5, tags: [["市政区"]] });
 
     const expectedLibraryTags = [
       "西北郊区与学府大道",
@@ -490,8 +490,8 @@ describe("activationContexts：多级位置 TAG 读取期注入", () => {
     const truth = buildLocationTagTruth({
       lores: {
         default: [
-          buildLoreEntry("lore_academy", "校务厅公告正文", [{ name: "王立高等学校", level: 1 }]),
-          buildLoreEntry("lore_municipal", "市政厅告示", [{ name: "市政区", level: 1 }]),
+          buildLoreEntry("lore_academy", "校务厅公告正文", [["王立高等学校"]]),
+          buildLoreEntry("lore_municipal", "市政厅告示", [["市政区"]]),
         ],
       },
     });

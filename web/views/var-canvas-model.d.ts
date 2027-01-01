@@ -4,9 +4,9 @@
  */
 
 import type { FormulaSpec, FormulaView, ValueRouteRule } from "./var-decl-model.js";
-import type { AttachEntry } from "./vars-tags-model.js";
+import type { AttachChain, AttachChains, AttachEntry } from "./vars-tags-model.js";
 
-export type { AttachEntry, FormulaSpec, FormulaView, ValueRouteRule };
+export type { AttachChain, AttachChains, AttachEntry, FormulaSpec, FormulaView, ValueRouteRule };
 
 export const CANVAS_VIEWS: readonly { id: string; label: string }[];
 
@@ -85,10 +85,10 @@ export interface CanvasNode {
   routing: ValueRouteRule[];
   /** 卡片数值路由简览文本（无则 ""）。 */
   routingText: string;
-  /** 本节点正向 TAG 附加（模板 tags）。 */
-  tags: AttachEntry[];
-  /** 本节点负向 TAG 移除（模板 detags）。 */
-  detags: AttachEntry[];
+  /** 本节点正向 TAG 渠道链（模板 tags，DNF 二维数组）。 */
+  tags: AttachChains;
+  /** 本节点负向 TAG 移除名列表（模板 detags）。 */
+  detags: string[];
   hasLegacyChildren: boolean;
   canDelete: boolean;
   canAddChild: boolean;
@@ -273,9 +273,9 @@ export interface VarCanvasModel {
       | null
       | undefined,
   ): void;
-  setNodeTags(nodeId: string, entries: AttachEntry[]): void;
-  /** TAG 负向移除条目整条目表替换（与 setNodeTags 同构）。 */
-  setNodeDetags(nodeId: string, entries: AttachEntry[]): void;
+  setNodeTags(nodeId: string, chains: AttachChains): void;
+  /** TAG 负向移除名列表整表替换。 */
+  setNodeDetags(nodeId: string, names: string[]): void;
 
   toggleCollapse(nodeId: string): void;
   toggleGroupCollapse(groupId: string): void;

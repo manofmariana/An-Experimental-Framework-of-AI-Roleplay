@@ -1,7 +1,7 @@
 /**
  * 开局主角覆写纯逻辑单测（unit 层，零 IO）：
  * - PlayerOverridesSchema / PlayerAvatarUploadSchema 形状与严格性；
- * - validatePlayerOverridePath 合法路径解析与安全拦截（program 字段、omniscience、avatar、
+ * - validatePlayerOverridePath 合法路径解析与安全拦截（program 字段、avatar、
  *   从动公式末端、未声明路径、通配/穿越/绝对根、数组/映射/容器规则）；
  * - applyPlayerOverridesToManifest 的 manifest 映射、vars 深度写入（保留同级）、延迟 bonus、
  *   avatar 设值/清除与错误 valueType 拦截。
@@ -73,7 +73,6 @@ const BASE_MANIFEST: Record<string, unknown> = {
   group: 0,
   initiative: null,
   level: { current: 1, upgraded: 1 },
-  omniscience: 0,
   alive: true,
   relations: [{ cid: "C1001", name: "同伴", impression: "友好" }],
   initial_memories: ["初始记忆"],
@@ -234,8 +233,7 @@ describe("validatePlayerOverridePath 安全拦截", () => {
     }
   });
 
-  it("拒绝恒定系统字段 omniscience 与头像 vars 路径", () => {
-    assert.throws(() => validatePlayerOverridePath(DECL, "omniscience"), /omniscience/);
+  it("拒绝头像 vars 路径", () => {
     assert.throws(() => validatePlayerOverridePath(DECL, "avatar"), /avatar/);
   });
 
@@ -324,8 +322,8 @@ describe("applyPlayerOverridesToManifest 合法写入", () => {
         flag: true,
         nums: [1, 2.5],
         notes: ["a", "b"],
-        tags_list: [{ name: "aud", level: 3 }],
-        tags_content: [{ name: "secret", level: 5 }],
+        tags_list: [["aud"]],
+        tags_content: [["secret"]],
         "skills[0].name": "潜行",
         "inventory.0.count": 5,
         "meta.a.tag": "ok",
@@ -367,8 +365,8 @@ describe("applyPlayerOverridesToManifest 合法写入", () => {
     assert.equal(vars["flag"], true);
     assert.deepEqual(vars["nums"], [1, 2.5]);
     assert.deepEqual(vars["notes"], ["a", "b"]);
-    assert.deepEqual(vars["tags_list"], [{ name: "aud", level: 3 }]);
-    assert.deepEqual(vars["tags_content"], [{ name: "secret", level: 5 }]);
+    assert.deepEqual(vars["tags_list"], [["aud"]]);
+    assert.deepEqual(vars["tags_content"], [["secret"]]);
     assert.deepEqual(vars["attachtags"], ["aud"]);
     assert.deepEqual(vars["attachabilities"], ["witness"]);
     assert.equal(vars["bonus"], undefined, "bonus 延迟写，不进 manifest.vars");
@@ -455,13 +453,12 @@ describe("applyPlayerOverridesToManifest 合法写入", () => {
 });
 
 describe("applyPlayerOverridesToManifest 安全拦截与类型校验", () => {
-  it("拦截 program / omniscience / avatar 走 vars / 从动 / 未声明 / 非法路径", () => {
+  it("拦截 program / avatar 走 vars / 从动 / 未声明 / 非法路径", () => {
     assert.throws(() => apply({ vars: { cid: "C1" } }), /program|程序维护/);
     assert.throws(() => apply({ vars: { isPlayer: true } }), /program|程序维护/);
     assert.throws(() => apply({ vars: { group: 1 } }), /program|程序维护/);
     assert.throws(() => apply({ vars: { timer: 3 } }), /program|程序维护/);
     assert.throws(() => apply({ vars: { travel: null } }), /program|程序维护/);
-    assert.throws(() => apply({ vars: { omniscience: 5 } }), /omniscience/);
     assert.throws(() => apply({ vars: { avatar: "hero.png" } }), /avatar|头像/);
     assert.throws(() => apply({ vars: { has_tag: ["aud"] } }), /从动|级联/);
     assert.throws(() => apply({ vars: { power: 10 } }), /从动|级联/);
@@ -488,9 +485,9 @@ describe("applyPlayerOverridesToManifest 安全拦截与类型校验", () => {
       ["attachtags", "aud"],
       ["attachtags", [1]],
       ["attachabilities", [null]],
-      ["tags_list", [{ name: "aud", level: 20 }]],
-      ["tags_list", [{ name: "aud", level: 1.5 }]],
-      ["tags_content", [{ name: "", level: 1 }]],
+      ["tags_list", [[""]]],
+      ["tags_list", [{ name: "aud", level: 1 }]],
+      ["tags_content", [[""]]],
       ["tags_content", "aud"],
       ["initiative.value", "5"],
       ["initiative.group", Number.NaN],

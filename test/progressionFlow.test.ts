@@ -71,7 +71,7 @@ const h = new SessionHarness("airp-progression-flow-");
 /** 角色读者的 cid 类属主挂载（与 baitan 基线同口径）：门控 TAG 必须与 cid 跨级取与，不能同级取或。 */
 const CID_SCOPE_VARS_TAGS = {
   world: {},
-  character: { tags: [{ category: "cid", level: 1 }] },
+  character: { tags: [[{ category: "cid" }]] },
 };
 
 function setupWorld(tag: string, progression?: unknown, opts?: { cidScope?: boolean }): string {

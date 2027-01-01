@@ -443,7 +443,7 @@ describe("私有动作目录的提示词注入（cid 类 TAG 作用域）", () =
       {
         varsTemplate: SKILL_TEMPLATE_RAW,
         // cid 类附加：角色子树只对属主可见（私有动作按角色隔离的 TAG 基础）
-        varsTags: { world: {}, character: { tags: [{ category: "cid", level: 1 }] } },
+        varsTags: { world: {}, character: { tags: [[{ category: "cid" }]] } },
       },
     );
     // 先攻：C1001 最高 → 第一步即 C1001 决策；每步暂停只跑这一步

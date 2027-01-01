@@ -37,6 +37,7 @@
 import { z } from "zod";
 import { compileScopedFormula, assertValidActiveWhen } from "../vars/activeWhen.js";
 import type { CompiledFormula } from "../shared/formula.js";
+import type { TagChains, TagExtendRule } from "../tags/evaluate.js";
 import type { AbilitiesRegistry } from "../vars/abilities.js";
 import { assertValidRefPath, resolveNodeOverlay, type RefResolveContext } from "../vars/refs.js";
 import {
@@ -52,7 +53,6 @@ import {
   isShellInstance,
   normalizeInstance,
   readTerminal,
-  type TagMount,
 } from "../vars/tree.js";
 import type { ActionCatalogEntry } from "./actionCatalog.js";
 
@@ -387,7 +387,7 @@ function clonePlain<T>(value: T): T {
 
 /**
  * 归一化实例树 → 纯语义值（末端外壳取 value）。preserveMeta = 保留嵌套对象上的
- * 隐藏挂载槽与行为元键（供内联状态定义携带 ref/active_when/tags/detags）。
+ * 隐藏挂载槽与行为元键（供内联状态定义携带 ref/active_when/tags/detags/extend_tags）。
  */
 function plainInstanceValue(node: unknown, preserveMeta = false): unknown {
   if (Array.isArray(node)) return node.map((item) => plainInstanceValue(item, true));
@@ -395,7 +395,10 @@ function plainInstanceValue(node: unknown, preserveMeta = false): unknown {
   if (isShellInstance(node)) return clonePlain(node.value);
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(node)) {
-    if (!preserveMeta && (key === "tags" || key === "detags" || key === "ref" || key === "active_when")) {
+    if (
+      !preserveMeta &&
+      (key === "tags" || key === "detags" || key === "extend_tags" || key === "ref" || key === "active_when")
+    ) {
       continue;
     }
     out[key] = plainInstanceValue(value, true);
@@ -522,7 +525,9 @@ function assertDefinitionKeys(element: Record<string, unknown>, at: string): voi
 /** 元素解码产物：原始定义 + id 末端 TAG 挂载 + 可选激活条件。 */
 interface DecodedActionElement {
   definition: ActionDefinition;
-  tags: TagMount[];
+  tags: TagChains;
+  detags?: string[] | undefined;
+  extend_tags?: TagExtendRule[] | undefined;
   activeWhen?: string | undefined;
 }
 
@@ -602,10 +607,19 @@ function decodeActionElement(
       throw new Error(`${at} 的 ${key} 必须是非空字符串`);
     }
   }
-  const tags = readTerminal(normalized, elementDecl, "id.tags");
+  const rawTags = readTerminal(normalized, elementDecl, "id.tags");
+  const rawDetags = readTerminal(normalized, elementDecl, "id.detags");
+  const rawExtendTags = readTerminal(normalized, elementDecl, "id.extend_tags");
+  const tags: TagChains = Array.isArray(rawTags) ? (rawTags as TagChains).map((chain) => [...chain]) : [];
+  const detags: string[] = Array.isArray(rawDetags) ? [...(rawDetags as string[])] : [];
+  const extendTags: TagExtendRule[] = Array.isArray(rawExtendTags)
+    ? (rawExtendTags as TagExtendRule[]).map((rule) => ({ when: [...rule.when], add: [...rule.add] }))
+    : [];
   return {
     definition,
-    tags: Array.isArray(tags) ? [...(tags as TagMount[])] : [],
+    tags,
+    ...(detags.length > 0 ? { detags } : {}),
+    ...(extendTags.length > 0 ? { extend_tags: extendTags } : {}),
     ...(activeWhen !== undefined ? { activeWhen } : {}),
   };
 }
@@ -1241,7 +1255,7 @@ function compileElements(
   for (const [index, element] of elements.entries()) {
     const elementAt = `${at}[${index}]`;
     const decoded = decodeActionElement(element, elementDecl, template, elementAt, refCtx);
-    const { definition, tags, activeWhen } = decoded;
+    const { definition, tags, detags, extend_tags, activeWhen } = decoded;
     if (byId.has(definition.id)) {
       throw new Error(`${at} 目录 id 重复: ${definition.id}`);
     }
@@ -1259,6 +1273,8 @@ function compileElements(
       description: definition.description,
       group: definition.group,
       tags,
+      ...(detags !== undefined && detags.length > 0 ? { detags } : {}),
+      ...(extend_tags !== undefined && extend_tags.length > 0 ? { extend_tags } : {}),
       requiredAbilities: compiled.requiredAbilities,
       ...(activeWhen !== undefined ? { activeWhen } : {}),
     });

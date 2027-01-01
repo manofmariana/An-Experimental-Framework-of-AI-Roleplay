@@ -8,6 +8,7 @@ import {
   proseWindowFor,
   proseWindowForRound,
 } from "../src/application/historyProjection.js";
+import type { TagChains } from "../src/tags/evaluate.js";
 import type { ArchiveEntry } from "../src/truth/archive.js";
 import type { Event } from "../src/types.js";
 
@@ -20,10 +21,7 @@ const adjudication = {
   events: [
     {
       text: "@C1001 打量 @C0，神色戒备",
-      tags: [
-        { name: "C0", level: 1 },
-        { name: "C1001", level: 1 },
-      ],
+      tags: [["C0"], ["C1001"]],
       location: "灯塔",
     },
   ],
@@ -56,8 +54,8 @@ function round(seq0: number, prose: string): ArchiveEntry[] {
 }
 
 function evt(id: string, payload: string): Event {
-  const shell = <T extends string | number>(value: T, tags: { name: string; level: number }[] = []): { value: T; tags: { name: string; level: number }[] } => ({ value, tags });
-  return { id: shell(id), t: shell(0), seq: shell(1), kind: shell("world" as const), content: shell(payload, [{ name: "C0", level: 1 }]) };
+  const shell = <T extends string | number>(value: T, tags: TagChains = []): { value: T; tags: TagChains } => ({ value, tags });
+  return { id: shell(id), t: shell(0), seq: shell(1), kind: shell("world" as const), content: shell(payload, [["C0"]]) };
 }
 
 describe("buildHistory（按轮分组——一轮 = 若干 actor 步 + gm 步（+prose 步））", () => {

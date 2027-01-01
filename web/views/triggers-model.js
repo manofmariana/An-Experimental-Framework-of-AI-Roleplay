@@ -73,7 +73,7 @@ export const BUILTIN_EFFECT_PREFIX_COUNTS = {
 const RESERVED_TRIGGER_PREFIX = "sys_";
 const TAG_OPS = ["add", "remove", "replace"];
 const OVERFLOW_MODES = ["force-oldest", "reject"];
-const CONTENT_TAG_CHANNELS = ["tags", "detags"];
+const CONTENT_TAG_CHANNELS = ["tags", "detags", "extend_tags"];
 const BINDING_VAR_PATTERN = /^[A-Za-z_$\u4e00-\u9fff][A-Za-z0-9_$\u4e00-\u9fff]*$/;
 const RESERVED_BINDING_NAMES = new Set([
   "world",
@@ -137,7 +137,7 @@ export function effectDefaults(type) {
     case "object_tag":
       return { type: "object_tag", op: "add", target: "", tag: "" };
     case "content_tag":
-      return { type: "content_tag", op: "add", path: "", tag: "", channel: "tags", level: 1 };
+      return { type: "content_tag", op: "add", path: "", channel: "tags", tag: "" };
     case "set_var":
       return { type: "set_var", path: "", value: 0 };
     case "copy_item":
@@ -303,17 +303,70 @@ function cleanEffect(effect, triggerId, index) {
         type: "content_tag",
         op: validateEnum(effect.op, TAG_OPS, at, "op"),
         path: requireText("path"),
-        tag: requireText("tag"),
       };
+      let channel = "tags";
       if (effect.channel !== undefined && effect.channel !== null && effect.channel !== "") {
-        out.channel = validateEnum(effect.channel, CONTENT_TAG_CHANNELS, at, "channel");
+        channel = validateEnum(effect.channel, CONTENT_TAG_CHANNELS, at, "channel");
+        out.channel = channel;
       }
-      if (effect.level !== undefined && effect.level !== null && effect.level !== "") {
-        const level = typeof effect.level === "number" ? effect.level : Number(effect.level);
-        if (!Number.isInteger(level) || level < 1 || level > 19) {
-          throw new Error(`${at}：content_tag.level 须为 1-19 的整数`);
+      const optTag = textOf(effect.tag);
+      if (optTag !== "") out.tag = optTag;
+      if (effect.chain !== undefined) {
+        if (!Array.isArray(effect.chain) || !effect.chain.every((t) => typeof t === "string" && t !== "")) {
+          throw new Error(`${at}：content_tag.chain 须为非空字符串数组`);
         }
-        out.level = level;
+        out.chain = [...effect.chain];
+      }
+      if (effect.chains !== undefined) {
+        if (
+          !Array.isArray(effect.chains) ||
+          !effect.chains.every(
+            (c) => Array.isArray(c) && c.every((t) => typeof t === "string" && t !== ""),
+          )
+        ) {
+          throw new Error(`${at}：content_tag.chains 须为二维非空字符串数组`);
+        }
+        out.chains = effect.chains.map((c) => [...c]);
+      }
+      if (effect.tags !== undefined) {
+        if (!Array.isArray(effect.tags) || !effect.tags.every((t) => typeof t === "string" && t !== "")) {
+          throw new Error(`${at}：content_tag.tags 须为非空字符串数组`);
+        }
+        out.tags = [...effect.tags];
+      }
+      if (effect.extend_tags !== undefined) {
+        if (Array.isArray(effect.extend_tags)) {
+          const ok = effect.extend_tags.every((rule) => {
+            if (!isPlainObject(rule)) return false;
+            const whenOk =
+              (typeof rule.when === "string" && rule.when !== "") ||
+              (Array.isArray(rule.when) && rule.when.length > 0 && rule.when.every((t) => typeof t === "string" && t !== ""));
+            const addOk = Array.isArray(rule.add) && rule.add.length > 0 && rule.add.every((t) => typeof t === "string" && t !== "");
+            return whenOk && addOk;
+          });
+          if (!ok) throw new Error(`${at}：content_tag.extend_tags 规则数组格式非法`);
+          out.extend_tags = effect.extend_tags.map((r) => ({
+            when: typeof r.when === "string" ? [r.when] : [...r.when],
+            add: [...r.add],
+          }));
+        } else if (isPlainObject(effect.extend_tags)) {
+          const ok = Object.entries(effect.extend_tags).every(
+            ([k, v]) => k !== "" && Array.isArray(v) && v.length > 0 && v.every((t) => typeof t === "string" && t !== ""),
+          );
+          if (!ok) throw new Error(`${at}：content_tag.extend_tags 简写字典格式非法`);
+          out.extend_tags = Object.entries(effect.extend_tags).map(([k, v]) => ({ when: [k], add: [...v] }));
+        } else {
+          throw new Error(`${at}：content_tag.extend_tags 须为简写字典或规则数组`);
+        }
+      }
+      if (channel === "tags" && out.tag === undefined && out.chain === undefined && out.chains === undefined) {
+        throw new Error(`${at}：content_tag（channel=tags）需要提供 tag、chain 或 chains 之一`);
+      }
+      if (channel === "detags" && out.tag === undefined && out.tags === undefined) {
+        throw new Error(`${at}：content_tag（channel=detags）需要提供 tag 或 tags 之一`);
+      }
+      if (channel === "extend_tags" && out.extend_tags === undefined) {
+        throw new Error(`${at}：content_tag（channel=extend_tags）需要提供 extend_tags`);
       }
       const lifecycle = validateOptionalLifecycle(effect, at);
       if (lifecycle !== undefined) out.lifecycle = lifecycle;

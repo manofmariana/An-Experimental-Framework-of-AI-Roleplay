@@ -7,15 +7,15 @@
  * - 程序组装类条目段（source 在场）：遍历投影层供给的条目集，逐条目渲染
  *   （{<source>.content} = 条目扁平文本、{<source>.owner} = 属主 CID），条目间按
  *   separator（缺省 "\n"）拼接，空渲染条目整条丢弃。条目携带过滤结果
- *   （SourceEntry.filter）时按 status 走放行/不放行侧、按 matched
- *   精确匹配分支（不放行侧 content 给空）；未携带 = 恒放行侧、matched 空集。
+ *   （SourceEntry.filter）时按 status 走放行/不放行侧、按 matched/unmatched
+ *   匹配分支（双约束优先于单约束，不放行侧 content 给空）；未携带 = 恒放行侧、matched/unmatched 均空集。
  *   identity 条目的注入值过 host.renderIdentity 身份替换后处理（统一后处理出口；
  *   模板静态文本不过；条目段 identity:false = 关闭本段身份过滤）。
  * - 落盘四根条目段（source 缺省）：条目内全部路径的路由链归并为一棵遍历树（公共前缀
  *   共享、[*] 差异点产生子循环，轴序 = 首次出现序）。逐实例：pass 模板全部路径调用逐
- *   末端过 evaluateTagFilter → 全部放行 = 放行侧、任一不放行 = 不放行侧；分支键 =
- *   pass+fail 两缺省模板全部路径的 matched 并集（排序去重）精确匹配，未命中走该侧
- *   缺省模板；渲染选中模板时不放行路径给空串。map 遍历轴上的 `[*].key` 输出当前动态
+ *   末端过 evaluateTagFilter → 全部放行 = 放行侧、任一不放行 = 不放行侧；分支匹配 =
+ *   pass+fail 两缺省模板全部路径的 matched 并集（排序去重）与 unmatched 并集（剔除 matched 后排序去重），
+ *   双约束优先于单约束（声明序首条命中），未命中走该侧缺省模板；渲染选中模板时不放行路径给空串。map 遍历轴上的 `[*].key` 输出当前动态
  *   键名（与同段其余路径共用实例，不参与 TAG 过滤）。无外层预绑定时首位轴实例间按
  *   separator、更深轴按 merge（缺省 = separator）拼接；存在外层预绑定（sortBy 切片或
  *   per-placeholder 融合）时切片间按 separator、切片内部剩余未绑定轴间按 merge 拼接。
@@ -29,15 +29,21 @@
  *     丢弃，切片间按首个条目段的 separator 拼接；首尾静态段作为整体前缀/后缀只输出一次。
  * - 自下而上切片排序（sortBy）：沿排序轴枚举实例元组，各排序键经 evaluateTagFilter
  *   过滤后按 number/string（缺省自动推断）稳定排序，缺失或未放行键在 asc/desc 下均排末尾。
- * - 有声明无实例的路径 = 放行侧空内容（无 TAG 恒通过），不产生 matched；空渲染实例
+ * - 有声明无实例的路径 = 放行侧空内容（无 TAG 恒通过），不产生 matched / unmatched；空渲染实例
  *   （无实例/不放行侧缺省空模板）在轴拼接处整条丢弃——与组装源空条目丢弃同口径。
  */
 import type { ChatMessage } from "../llm/chatPort.js";
-import { evaluateTagFilter, type FilterResult, type FilterStatus, type ReaderScope } from "../tags/evaluate.js";
+import {
+  evaluateTagFilter,
+  type FilterResult,
+  type FilterStatus,
+  type ReaderScope,
+  type TagChains,
+} from "../tags/evaluate.js";
 import { isNodeActive } from "../vars/activeWhen.js";
 import { interpolateDisplayText, resolveNodeOverlay, type RefResolveContext } from "../vars/refs.js";
 import type { DeclNode, VarsTemplate } from "../vars/template.js";
-import { INSTANCE_META_KEYS, isTerminalInstance, type TagMount } from "../vars/tree.js";
+import { INSTANCE_META_KEYS, isTerminalInstance } from "../vars/tree.js";
 import {
   axesOfChain,
   extractPathCalls,
@@ -51,6 +57,7 @@ import {
   type PlaceholderEntry,
   type PlaceholderEntrySegment,
   type PlaceholderSegment,
+  type PlaceholderSide,
   type PlaceholderSortDir,
   type PlaceholderSortKey,
   type PlaceholderSortSpec,
@@ -78,11 +85,11 @@ export interface SourceEntry {
   /** 身份替换标记：注入值过 renderIdentity 后处理（缺省 = 不过） */
   identity?: IdentityMode | undefined;
   /**
-   * 逐条目 TAG 过滤结果（投影层在抓取后求值并随条目供给；缺省 = 恒放行、matched 空集）。
-   * 携带时引擎按 status 走放行/不放行侧、按 matched 精确匹配分支（与落盘根同口径：
+   * 逐条目 TAG 过滤结果（投影层在抓取后求值并随条目供给；缺省 = 恒放行、matched/unmatched 均空集）。
+   * 携带时引擎按 status 走放行/不放行侧、按 matched/unmatched 匹配分支（与落盘根同口径：
    * 不放行侧 content 给空）。
    */
-  filter?: { status: FilterStatus; matched: string[] } | undefined;
+  filter?: { status: FilterStatus; matched: string[]; unmatched: string[] } | undefined;
 }
 
 /** TAG 过滤上下文（读者唯一，全源共用）。 */
@@ -200,21 +207,65 @@ function renderFlatSegment(
     .join(segment.separator ?? "\n");
 }
 
+function sameSet(expected: readonly string[], actual: readonly string[]): boolean {
+  return expected.length === actual.length && expected.every((t, i) => t === actual[i]);
+}
+
+/** 汇总 matched（排序去重）与 unmatched（去重、剔除 matched 后排序）。 */
+function normalizeBranchSets(
+  rawMatched: readonly string[],
+  rawUnmatched: readonly string[],
+): { matched: string[]; unmatched: string[] } {
+  const matched = [...new Set(rawMatched)].sort();
+  const matchedSet = new Set(matched);
+  const unmatched = [...new Set(rawUnmatched)].filter((t) => !matchedSet.has(t)).sort();
+  return { matched, unmatched };
+}
+
+/**
+ * 从一侧分支中按优先级挑选模板（传入 matched/unmatched 须已排序去重）：
+ * 1. 双约束（tokens 与 unmatched 同时定义）且均精确相等的首条分支；
+ * 2. 单约束（仅定义其一）且对应集合精确相等的声明序首条分支；
+ * 3. 该侧缺省 template（缺省侧返回空串）。
+ */
+function pickBranch(
+  sideSpec: PlaceholderSide | undefined,
+  matched: readonly string[],
+  unmatched: readonly string[],
+): string {
+  const branches = sideSpec?.branches ?? [];
+  const dualHit = branches.find(
+    (b) =>
+      b.tokens !== undefined &&
+      b.unmatched !== undefined &&
+      sameSet(b.tokens, matched) &&
+      sameSet(b.unmatched, unmatched),
+  );
+  if (dualHit !== undefined) return dualHit.template;
+  const singleHit = branches.find(
+    (b) =>
+      (b.tokens !== undefined && b.unmatched === undefined && sameSet(b.tokens, matched)) ||
+      (b.unmatched !== undefined && b.tokens === undefined && sameSet(b.unmatched, unmatched)),
+  );
+  if (singleHit !== undefined) return singleHit.template;
+  return sideSpec?.template ?? "";
+}
+
 function renderFlatEntry(
   source: AssembledSource,
   segment: PlaceholderEntrySegment,
   entry: SourceEntry,
   host: RenderHost,
 ): string {
-  // 条目携带过滤结果时按 status 选侧、按 matched 精确匹配分支（与落盘根同一判定形）；
-  // 未携带 = 恒放行侧、matched 空集 → 仅空记号集分支可命中
+  // 条目携带过滤结果时按 status 选侧、按 matched/unmatched 匹配分支（与落盘根同一判定形）；
+  // 未携带 = 恒放行侧、matched/unmatched 均空集
   const side = entry.filter?.status === "fail" ? "fail" : "pass";
-  const matched = entry.filter?.matched ?? [];
+  const { matched, unmatched } =
+    entry.filter !== undefined
+      ? normalizeBranchSets(entry.filter.matched, entry.filter.unmatched)
+      : { matched: [], unmatched: [] };
   const sideSpec = side === "pass" ? segment.pass : segment.fail;
-  const branch = (sideSpec?.branches ?? []).find(
-    (b) => b.tokens.length === matched.length && b.tokens.every((t, i) => t === matched[i]),
-  );
-  const text = branch?.template ?? sideSpec?.template ?? "";
+  const text = pickBranch(sideSpec, matched, unmatched);
   const identityOff = segment.identity === false; // 条目段级「关闭身份过滤」
   return text.replace(new RegExp(`\\{${source}\\.(content|owner)\\}`, "g"), (_m, path: string) => {
     if (path === "owner") return entry.owner ?? "";
@@ -588,6 +639,9 @@ function foldOverlayForDedupe(fullResolved: unknown, instObj: Record<string, unk
   if (Array.isArray(baseObj["detags"])) {
     out["detags"] = baseObj["detags"];
   }
+  if (Array.isArray(baseObj["extend_tags"]) || isPlainObject(baseObj["extend_tags"])) {
+    out["extend_tags"] = baseObj["extend_tags"];
+  }
   return out;
 }
 
@@ -918,7 +972,7 @@ function resolveDisplayExprPath(
   }
 
   if (isTerminalInstance(cur)) {
-    const tags = Array.isArray(cur.tags) ? cur.tags : [];
+    const tags = (Array.isArray(cur.tags) ? cur.tags : []) as unknown as TagChains;
     const filtered = evaluateTagFilter({ content: cur.value, tags }, view.filter.scope);
     if (filtered.status === "pass") {
       return { visible: true, value: filtered.content };
@@ -929,6 +983,8 @@ function resolveDisplayExprPath(
 
 /** 单条路径的逐末端过滤结果（有声明无实例 = 放行侧空内容）。 */
 interface PathResult extends FilterResult {
+  /** 未匹配归一化记号集 */
+  unmatched: string[];
   /** 放行侧的末端值（stringify 前；无实例 = undefined） */
   terminal: unknown;
   /** 本次路径解析中实际完整展开过的 ref 去重键 */
@@ -950,6 +1006,7 @@ function resolvePathResult(
       status: "pass",
       content: null,
       matched: [],
+      unmatched: [],
       terminal: undefined,
       expandedRefKeys: [],
       inactive: true,
@@ -957,7 +1014,7 @@ function resolvePathResult(
   }
   const inst = outcome.inst;
   if (isTerminalInstance(inst)) {
-    const tags = Array.isArray(inst.tags) ? inst.tags : [];
+    const tags = (Array.isArray(inst.tags) ? inst.tags : []) as unknown as TagChains;
     const result = evaluateTagFilter(
       { content: chain.tagsSelector ? tags : inst.value, tags },
       view.filter.scope,
@@ -978,6 +1035,7 @@ function resolvePathResult(
     return {
       ...result,
       content,
+      unmatched: result.unmatched,
       terminal: result.status === "pass" ? content : undefined,
       expandedRefKeys: outcome.expandedRefKeys,
       inactive: false,
@@ -991,6 +1049,7 @@ function resolvePathResult(
         status: "pass",
         content: null,
         matched: [],
+        unmatched: [],
         terminal: undefined,
         expandedRefKeys: [],
         inactive: true,
@@ -1002,6 +1061,7 @@ function resolvePathResult(
         status: "pass",
         content: mapKey,
         matched: [],
+        unmatched: [],
         terminal: mapKey,
         expandedRefKeys: parentOutcome.expandedRefKeys,
         inactive: false,
@@ -1012,26 +1072,27 @@ function resolvePathResult(
     status: "pass",
     content: null,
     matched: [],
+    unmatched: [],
     terminal: undefined,
     expandedRefKeys: outcome.expandedRefKeys,
     inactive: false,
   };
 }
 
-/** 末端值 → 注入文本（string 原样；number/boolean String()；string_list/tag_list 顿号连接取 name）。 */
+/** 末端值 → 注入文本（string 原样；number/boolean String()；列表以顿号连接，渠道链内以 ∧ 连接）。 */
 function stringifyTerminal(value: unknown): string {
   if (value === undefined || value === null) return "";
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (Array.isArray(value)) {
     return value
-      .map((item) => (typeof item === "object" && item !== null ? (item as TagMount).name : String(item)))
+      .map((item) => (Array.isArray(item) ? item.map(String).join("∧") : String(item)))
       .join("、");
   }
   return "";
 }
 
-/** 逐实例渲染：pass 判定 → 侧选择 → matched 并集分支精确匹配 → 缺省兜底 → 路径值替换。 */
+/** 逐实例渲染：pass 判定 → 侧选择 → matched/unmatched 并集分支匹配 → 缺省兜底 → 路径值替换。 */
 function renderInstance(binding: Record<string, string>, ctx: VarsRenderCtx): string {
   const { segment, view } = ctx;
   const cache = new Map<string, PathResult>();
@@ -1057,14 +1118,15 @@ function renderInstance(binding: Record<string, string>, ctx: VarsRenderCtx): st
   ) {
     return "";
   }
-  // 分支键 = pass+fail 两缺省模板全部路径的 matched 并集（排序去重）
-  const matched = [...new Set([...passResults, ...failPaths.map(resolve)].flatMap((r) => r.matched))].sort();
+  // 分支匹配 = pass+fail 两缺省模板全部路径的 matched 并集与 unmatched 并集（剔除 matched）
+  const allResults = [...passResults, ...failPaths.map(resolve)];
+  const { matched, unmatched } = normalizeBranchSets(
+    allResults.flatMap((r) => r.matched),
+    allResults.flatMap((r) => r.unmatched),
+  );
 
   const sideSpec = side === "pass" ? segment.pass : segment.fail;
-  const branch = (sideSpec?.branches ?? []).find(
-    (b) => b.tokens.length === matched.length && b.tokens.every((t, i) => t === matched[i]),
-  );
-  const text = branch?.template ?? sideSpec?.template ?? "";
+  const text = pickBranch(sideSpec, matched, unmatched);
   const usedPaths = extractPathCalls(text);
 
   let out = text;

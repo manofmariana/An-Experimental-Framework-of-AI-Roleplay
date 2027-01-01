@@ -115,8 +115,8 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
         {
           payload: "GM事件",
           tags: [
-            { name: "C0", level: 1 },
-            { name: "C1001", level: 1 },
+            ["C0"],
+            ["C1001"],
           ],
           t: 0,
           seq: 5,
@@ -198,7 +198,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     // C0 未丢轮：前台停等玩家
     assert.equal(session.pipelineInfo.phase, "await_player");
     // 事件 tags 空数组程序补全 = 本轮行动者（仅 C1001）的 cid 类 TAG 一级
-    assert.deepEqual(session.getEvents()[0]!.content.tags, [{ name: "C1001", level: 1 }]);
+    assert.deepEqual(session.getEvents()[0]!.content.tags, [["C1001"]]);
   });
 
   it("同值批次：批内互不见言行（GM 见全部）；玩家结构化输入的 gm_request 等批完再激活", async () => {
@@ -552,7 +552,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     session.rollbackTo(3);
 
     const edited = gmPkg({
-      events: [{ text: "@C0 对 @C1001 说：\"玩家行动\"", tags: [{ name: "C0", level: 1 }], location: "loc_A" }],
+      events: [{ text: "@C0 对 @C1001 说：\"玩家行动\"", tags: [["C0"]], location: "loc_A" }],
       narrativity: "full",
       durations: [{ cid: "C0", span: { min: 10 } }, { cid: "C1001", span: { min: 10 } }],
     });
@@ -562,7 +562,7 @@ describe("主循环集成（无判定轮 + 行动顺序表 + 标记体系）", (
     assert.equal(events.length, 1);
     assert.equal(events[0]!.content.value, "@C0 对 @C1001 说：\"玩家行动\"");
     assert.equal(events[0]!.seq.value, 3);
-    assert.deepEqual(events[0]!.content.tags, [{ name: "C0", level: 1 }]);
+    assert.deepEqual(events[0]!.content.tags, [["C0"]]);
     assert.equal(charState(session, "C0").timer, 10);
     assert.equal(charState(session, "C1001").timer, 10);
     const current = session.getPipelineCurrent()!;

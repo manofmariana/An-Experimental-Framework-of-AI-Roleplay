@@ -122,13 +122,14 @@ describe("status-model：formatStatusValue", () => {
     assert.equal(formatStatusValue([]), "—");
     assert.equal(
       formatStatusValue([
-        { name: "剑术", level: 2 },
-        { name: "格挡", level: 1 },
+        ["aud", "vis"],
+        ["gm"],
       ]),
-      "剑术 Lv2、格挡 Lv1",
+      "aud ∧ vis / gm",
     );
+    assert.equal(formatStatusValue([[]]), "[]");
     assert.equal(formatStatusValue({ a: 1 }), '{"a":1}');
-    assert.equal(formatStatusValue([1, 2]), "[1,2]", "非 string[]/{name,level}[] 数组按 JSON");
+    assert.equal(formatStatusValue([1, 2]), "[1,2]", "非 string[]/string[][] 数组按 JSON");
   });
 });
 
@@ -552,7 +553,6 @@ function baselineCharacters() {
       level: { current: shell(2), upgraded: shell(2) },
       bonus: shell(0),
       reaction: shell(3),
-      omniscience: shell(0),
       initiative: { value: shell(8), group: shell(1) },
       location: { name: shell("书库"), level: shell(2) },
       group: shell(1),
@@ -582,7 +582,6 @@ function baselineCharacters() {
       level: { current: shell(5), upgraded: shell(3) },
       bonus: shell(4),
       reaction: shell(2),
-      omniscience: shell(1),
       initiative: { value: shell(6), group: shell(1) },
       location: { name: shell("大厅"), level: shell(1) },
       group: shell(1),
@@ -1006,10 +1005,6 @@ describe("status-model：buildBaselineStatusView 角色卡", () => {
       ["3", "characters.C2.reaction"],
     );
     assert.deepEqual(
-      [details.get("omniscience")!.display, details.get("omniscience")!.path],
-      ["0", "characters.C2.omniscience"],
-    );
-    assert.deepEqual(
       [details.get("initiative")!.display, details.get("initiative")!.path],
       ["8", "characters.C2.initiative.value"],
     );
@@ -1251,7 +1246,6 @@ describe("status-model：buildBaselineStatusView 空态与系统键集", () => {
       "reaction",
       "level",
       "bonus",
-      "omniscience",
       "location",
       "initiative",
       "relations",
@@ -1366,7 +1360,6 @@ function baitanCharacter(overrides: Record<string, unknown> = {}): Record<string
     acted: shell(false),
     action_used: shell(false),
     reaction: shell(5),
-    omniscience: shell(0),
     has_tag: shell(["aud", "白滩镇：访客"]),
     attachtags: shell(["aud", "vis"]),
     removetags: shell([]),
@@ -1512,7 +1505,6 @@ describe("status-model：模板驱动的资源条与属性归一", () => {
       "acted",
       "action_used",
       "reaction",
-      "omniscience",
     ]);
     for (const title of ["has_tag", "attachtags", "removetags", "tags"]) {
       assert.equal(character.customBlocks.some((block) => block.title === title), false, title);
@@ -1652,7 +1644,6 @@ function mapCharacter(overrides: Record<string, unknown> = {}): Record<string, u
     acted: shell(false),
     action_used: shell(false),
     reaction: shell(5),
-    omniscience: shell(0),
     has_tag: shell([]),
     attachtags: shell([]),
     removetags: shell([]),
@@ -1902,15 +1893,15 @@ describe("status-model：隐藏 TAG 槽不泄漏", () => {
     const character = baitanCharacter({
       profile: {
         nickname: shell("小王"),
-        tags: [{ name: "隐藏", level: 1 }],
-        detags: [{ name: "vis", level: 1 }],
+        tags: [["隐藏"]],
+        detags: [["vis"]],
       },
       items: [
         {
           name: shell("铁剑"),
           note: shell("旧"),
-          tags: [{ name: "隐藏", level: 2 }],
-          detags: [{ name: "辨识", level: 1 }],
+          tags: [["隐藏"]],
+          detags: [["辨识"]],
         },
       ],
     });
@@ -1941,8 +1932,8 @@ describe("status-model：嵌套分组树的隐藏槽", () => {
         meta: {
           nickname: shell("小王"),
           bio: shell("简介"),
-          tags: [{ name: "隐藏", level: 1 }],
-          detags: [{ name: "vis", level: 1 }],
+          tags: [["隐藏"]],
+          detags: [["vis"]],
         },
       },
     });

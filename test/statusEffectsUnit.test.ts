@@ -2,7 +2,7 @@
  * 抽象持续效果原语纯逻辑单测（unit 套件，严格零 IO）：
  * - 参数化模板 ref 展开、active_when 休眠与 enabled: false 失效；
  * - 对称负向压制：致盲（removetags）剥离 has_tag、沉默（removeabilities）剥离 has_abilities、多状态叠加；
- * - 内容侧隐身（host_detags）经 mergeAttachMounts 剥离宿主可见性且不碰 20 级系统全知、撤除复原；
+ * - 内容侧隐身（host_extend_tags）经 mergeAttachMounts 对宿主可见链扩链且不碰系统全知、撤除复原；
  * - 动态数值路由（routes intercept）：伤害先扣护盾再扣 HP，移除状态后伤害直扣 HP；
  * - modifiers 经 get_buffs 聚合（含减益与 -100% 独立乘区归零、enabled: false 跳过）；
  * - 含骰子公式求值与豁免检定、调度器 actionBlocked 跳过与 nextStatusDue 驱动 status_tick。
@@ -24,7 +24,7 @@ import {
 } from "../src/vars/derived.js";
 import { parseEffectsRegistry } from "../src/vars/effects.js";
 import {
-  collectStatusHostDetags,
+  collectStatusHostExtendTags,
   collectStatusRoutes,
   effectiveTickModeOf,
   effectiveWakeSchedulerOf,
@@ -132,7 +132,7 @@ describe("statusEffectsUnit：抽象持续效果纯逻辑（零 IO）", () => {
       statuses: [
         {
           ref: "world.status_defs.burn",
-          stacks: { value: 2, tags: [{ name: "vis", level: 1 }] },
+          stacks: { value: 2, tags: [["vis"]] },
           expires_at: 30,
           next_tick_at: 15,
           active_when: "owner.hp <= 50",
@@ -267,26 +267,23 @@ describe("statusEffectsUnit：抽象持续效果纯逻辑（零 IO）", () => {
     assert.ok(evalAbilitiesPool(allCleared as unknown as InstanceNode, charDecl)!.includes("voice"));
   });
 
-  it("内容侧隐身：host_detags 经 mergeAttachMounts 剥离宿主可见性且不碰 20 级系统全知，撤除即复原", () => {
+  it("内容侧隐身：host_extend_tags 经 mergeAttachMounts 对宿主可见链扩链且不碰系统全知，撤除即复原", () => {
     const emptyAttach = new Map<string, AttachMountLayer>();
     const charTree: Record<string, unknown> = {
       ...characterTreeOf(buildCharacterState()),
-      tags: [
-        { name: "vis", level: 1 },
-        { name: SYSTEM_OMNISCIENT_TAG, level: 20 },
-      ],
+      tags: [["vis"], [SYSTEM_OMNISCIENT_TAG]],
       hp: { value: 100, tags: [] },
       statuses: [
         {
           id: "stealth",
           name: "潜行隐身",
           enabled: true,
-          host_detags: [{ name: "vis", level: 1 }],
+          host_extend_tags: [{ when: ["vis"], add: ["真视"] }],
         },
       ],
     };
 
-    assert.deepEqual(collectStatusHostDetags(charTree), [{ name: "vis", level: 1 }]);
+    assert.deepEqual(collectStatusHostExtendTags(charTree), [{ when: ["vis"], add: ["真视"] }]);
     const projectedInvisible = mergeAttachMounts(
       charTree,
       emptyAttach,
@@ -295,14 +292,21 @@ describe("statusEffectsUnit：抽象持续效果纯逻辑（零 IO）", () => {
       [],
       { ownerRoot: charTree },
     ) as Record<string, unknown>;
-    const hpInvisibleTags = (projectedInvisible["hp"] as { tags: Array<{ name: string; level: number }> }).tags;
-    assert.ok(!hpInvisibleTags.some((t) => t.name === "vis"), "隐身应剥离宿主 vis@1");
+    const hpInvisibleTags = (projectedInvisible["hp"] as { tags: string[][] }).tags;
     assert.ok(
-      hpInvisibleTags.some((t) => t.name === SYSTEM_OMNISCIENT_TAG && t.level === 20),
-      "不可剥离 20 级系统全知",
+      hpInvisibleTags.some((chain) => chain.length === 2 && chain.includes("vis") && chain.includes("真视")),
+      "隐身应对宿主 vis 链扩并真视门控",
+    );
+    assert.ok(
+      !hpInvisibleTags.some((chain) => chain.length === 1 && chain[0] === "vis"),
+      "原裸 vis 链应已被扩链收紧",
+    );
+    assert.ok(
+      hpInvisibleTags.some((chain) => chain.length === 1 && chain[0] === SYSTEM_OMNISCIENT_TAG),
+      "不可改写系统全知链",
     );
 
-    // 撤除隐身状态 → 自动恢复 vis@1
+    // 撤除隐身状态 → 自动恢复裸 ["vis"]
     const unstealthed = { ...charTree, statuses: [] };
     const projectedVisible = mergeAttachMounts(
       unstealthed,
@@ -312,8 +316,8 @@ describe("statusEffectsUnit：抽象持续效果纯逻辑（零 IO）", () => {
       [],
       { ownerRoot: unstealthed },
     ) as Record<string, unknown>;
-    const hpVisibleTags = (projectedVisible["hp"] as { tags: Array<{ name: string; level: number }> }).tags;
-    assert.ok(hpVisibleTags.some((t) => t.name === "vis" && t.level === 1));
+    const hpVisibleTags = (projectedVisible["hp"] as { tags: string[][] }).tags;
+    assert.ok(hpVisibleTags.some((chain) => chain.length === 1 && chain[0] === "vis"));
   });
 
   it("动态数值路由：护盾状态拦截 HP 扣减并支持溢出穿透，撤除状态后直接扣 HP", () => {

@@ -442,7 +442,7 @@ describe("world / characters 域", () => {
     // PUT vars-tags：路径不在模板中 → 400 零落盘
     failCode(
       await callApi(h.port, "PUT", "/api/world/vars-tags?set=w", {
-        world: { children: { nosuch: { tags: [{ name: "x", level: 1 }] } } },
+        world: { children: { nosuch: { tags: [["x"]] } } },
         character: {},
       }),
       400,
@@ -450,18 +450,18 @@ describe("world / characters 域", () => {
     );
     assert.ok(!fs.existsSync(path.join(packDir, "vars-tags.json")), "校验失败不得落盘");
 
-    // PUT vars-tags：合法（character 根 attachtags 整型条目）→ note + 写盘
+    // PUT vars-tags：合法（character 根 attachtags DNF 渠道链）→ note + 写盘
     const savedTags = okData<{ note: string }>(
       await callApi(h.port, "PUT", "/api/world/vars-tags?set=w", {
         world: {},
-        character: { children: { attachtags: { tags: [{ name: "aud", level: 2 }] } } },
+        character: { children: { attachtags: { tags: [["aud"]] } } },
       }),
     );
     assert.equal(savedTags.note, "已保存，修改在新会话生效");
     const roundTrip = okData<{ character: { children: Record<string, unknown> } }>(
       await callApi(h.port, "GET", "/api/world/vars-tags?set=w"),
     );
-    assert.deepEqual(roundTrip.character.children.attachtags, { tags: [{ name: "aud", level: 2 }] });
+    assert.deepEqual(roundTrip.character.children.attachtags, { tags: [["aud"]] });
 
     // /api/world/tags 已不存在（GET/PUT 均 404）；旧三文件名不走新 GET
     failCode(await callApi(h.port, "PUT", "/api/world/tags?set=w", {}), 404, "UNKNOWN_ENDPOINT");
@@ -891,7 +891,7 @@ describe("GET /api/sessions 世界包分组契约", () => {
     const genDir = path.join(runDir, "generations", fs.readFileSync(path.join(runDir, "CURRENT"), "utf8").trim());
     const sysFile = path.join(genDir, "sys.json");
     const sys = JSON.parse(fs.readFileSync(sysFile, "utf8")) as { varsTags: { world: Record<string, unknown> } };
-    sys.varsTags.world = { tags: [{ name: "额外记号", level: 1 }] };
+    sys.varsTags.world = { tags: [["额外记号"]] };
     fs.writeFileSync(sysFile, JSON.stringify(sys));
     const afterSys = okData<{ runs: RunRow[] }>(await callApi(h.port, "GET", "/api/sessions"));
     const sysRow = afterSys.runs.find((r) => r.id === runId)!;

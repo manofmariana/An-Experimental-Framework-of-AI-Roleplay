@@ -5,7 +5,7 @@
 ## Language
 
 **Event（事件）**:
-真相层唯一记录单元，由 GM 裁决写入；`@CID` 占位，渲染时身份替换。**元素 = {id, t, seq, kind, location?, content} 全字段末端外壳**（{value, tags, formula?}，四大内容根同构——时间和地点同样是可挂 tags 的调取对象；实际挂哪些字段归 GM 输出契约）。可见性挂载落在 content 末端——GM 为实际感知者挂 cid 类 TAG（level 1，谁实际感知挂谁），空数组 = 程序补全本轮全部行动者的 cid 类 TAG 一级；感知过滤 = 引擎按读者有效 TAG 集逐末端求值（adr/0002），无地点成分、无其他通道。t 存结构化 clock 值，自然语言时间头在注入/显示时按 world.time 的 periods 时段表机械渲染。**GM 每轮产出的事件数 = 其计划划分的新组数**：普通周期 = 1 个；组分裂/重组时各新组各一个事件。裁决包字段：`events[{text,tags,location?}]` / `narrativity` / `deltas` / `durations`，且**先写事件、后定 durations 与地点 deltas**——叙事推理自然约束变量分配。写作纪律（提示词协议层，不做程序强校验）：**摘要制**——不完整转述台词、对内容与情节做意义性总结；禁人称代词；保言行顺序、只记已发生；条目记录事实而非视角、禁止重合。
+真相层唯一记录单元，由 GM 裁决写入；`@CID` 占位，渲染时身份替换。**元素 = {id, t, seq, kind, location?, content} 全字段末端外壳**（{value, tags, formula?}，四大内容根同构——时间和地点同样是可挂 tags 的调取对象；实际挂哪些字段归 GM 输出契约）。可见性挂载落在 content 末端——GM 为实际感知者挂 `cid` 类 DNF 渠道链（谁实际感知挂谁，如 `[["C0"], ["C1"]]`），空数组 = 程序补全本轮全部行动者的 `[cid]` 渠道链；感知过滤 = 引擎按读者有效 TAG 集逐末端求值（adr/0002、adr/0029），无地点成分、无其他通道。t 存结构化 clock 值，自然语言时间头在注入/显示时按 world.time 的 periods 时段表机械渲染。**GM 每轮产出的事件数 = 其计划划分的新组数**：普通周期 = 1 个；组分裂/重组时各新组各一个事件。裁决包字段：`events[{text,tags,location?}]` / `narrativity` / `deltas` / `durations`，且**先写事件、后定 durations 与地点 deltas**——叙事推理自然约束变量分配。写作纪律（提示词协议层，不做程序强校验）：**摘要制**——不完整转述台词、对内容与情节做意义性总结；禁人称代词；保言行顺序、只记已发生；条目记录事实而非视角、禁止重合。
 _Avoid_: 记忆条目、聊天记录；"摘要"（提示词层框架叫法，非领域术语）
 
 **World Clock（世界时钟）**:
@@ -21,7 +21,7 @@ _Avoid_: 倒计时、剩余时间（注入层派生渲染，非变量）；"GM �
 _Avoid_: duration、偏移量、倒计时
 
 **Character（角色）**:
-主控角色（isPlayer=true，缺省 C0）与 NPC 的统称；所有角色状态完全同构 = 一棵角色树（`characters.{cid}`），系统末端路径与作者变量同根，末端 = `{value, tags, formula?}` 外壳；无 `vars` 层、无 `systemTags` 键（TAG 只在末端外壳）。系统末端路径契约：`cid`（= manifest.id，仅程序写）、`name/reaction/omniscience`（自由）、`level{current,upgraded}`（自由；upgraded 是机制水位）、`bonus`（自由账本，开局 0）、`location{name}`（自由；沿途容器可由作者自由扩展 `level`/`region`/坐标等）、`initiative{value,group}`（自由，两末端可 null）、`relations{cid,name?,impression?}[]`（自由，元素按 cid 匹配，元素内可自由扩展如 `favor`）、`long_term_memory`（自由）、`tools`（自由；结构化数组，元素 = `{name, methods, list}`——name 工具名全数组唯一、methods = A/V 子集且非空无重复、list = 可达 CID 集合，元素内可自由扩展）、`acted/action_used/group/channel/channel_role/channel_methods/timer/appearance`（仅程序；channel/timer 可 null，channel_role = principal/guest/null，channel_methods = A/V 子集）、`attachtags`/`tags`（作者模板保留名；attachtags = 固有 TAG 纯名集合、tags = union 从动池）；`gender`/`age`/`personality`/`location.level` 均为作者可选扩展字段（由世界包按需在 `vars-template.json` 中声明）。存在性分两层：**系统必备（必须存在，框架静态契约层）** vs **必须启用 / 可选启用（作者实例约束层，`required: true` 仅约束实例是否启用）**。角色决策包：`inner` 必填（内心活动与意图），`action` 与 `dialogue` 至少其一，关系实际变化时追加 `relations`，调度指令追加 `markers`（`contact` = `{tool, targets, mode?, publicCids?}`，tool = 角色树 tools 中的工具名、目标须在该工具 list 内，mode/publicCids 只控制邀请者一侧；`confirm` = `{mode?, publicCids?}`，只控制被邀请者一侧，缺省 private），`visibility` 声明可见域（A = 只对同频道 / B = 只对同地；缺省 = B，A 无频道时按 B；条目级 TAG 挂载由程序按焊死映射派生，见 Working Set 词条）；角色决策不含时长，Span 仅供 GM 裁决包 `durations` 字段。
+主控角色（isPlayer=true，缺省 C0）与 NPC 的统称；所有角色状态完全同构 = 一棵角色树（`characters.{cid}`），系统末端路径与作者变量同根，末端 = `{value, tags, formula?}` 外壳；无 `vars` 层、无 `systemTags` 键（TAG 只在末端外壳）。系统末端路径契约：`cid`（= manifest.id，仅程序写）、`name/reaction`（自由）、`level{current,upgraded}`（自由；upgraded 是机制水位）、`bonus`（自由账本，开局 0）、`location{name}`（自由；沿途容器可由作者自由扩展 `level`/`region`/坐标等）、`initiative{value,group}`（自由，两末端可 null）、`relations{cid,name?,impression?}[]`（自由，元素按 cid 匹配，元素内可自由扩展如 `favor`）、`long_term_memory`（自由）、`tools`（自由；结构化数组，元素 = `{name, methods, list}`——name 工具名全数组唯一、methods = A/V 子集且非空无重复、list = 可达 CID 集合，元素内可自由扩展）、`acted/action_used/group/channel/channel_role/channel_methods/timer/appearance`（仅程序；channel/timer 可 null，channel_role = principal/guest/null，channel_methods = A/V 子集）、`attachtags`/`removetags`/`has_tag`（作者模板对象侧保留名；`attachtags` = 正向纯名集合、`removetags` = 负向移除集合、`has_tag` = union 从动池）；`gender`/`age`/`personality`/`location.level` 均为作者可选扩展字段（由世界包按需在 `vars-template.json` 中声明）。存在性分两层：**系统必备（必须存在，框架静态契约层）** vs **必须启用 / 可选启用（作者实例约束层，`required: true` 仅约束实例是否启用）**。角色决策包：`inner` 必填（内心活动与意图），`action` 与 `dialogue` 至少其一，关系实际变化时追加 `relations`，调度指令追加 `markers`（`contact` = `{tool, targets, mode?, publicCids?}`，tool = 角色树 tools 中的工具名、目标须在该工具 list 内，mode/publicCids 只控制邀请者一侧；`confirm` = `{mode?, publicCids?}`，只控制被邀请者一侧，缺省 private），`visibility` 声明可见域（A = 只对同频道 / B = 只对同地；缺省 = B，A 无频道时按 B；条目级 TAG 挂载由程序按焊死映射派生，见 Working Set 词条）；角色决策不含时长，Span 仅供 GM 裁决包 `durations` 字段。
 
 **isPlayer**:
 角色变量，标记该角色当前由玩家操控；`await_player` 一律按 isPlayer 判定，不硬编码 CID——为切换扮演对象、多人操控角色预留。
@@ -92,7 +92,7 @@ contact/confirm 各自的可选字段：private（缺省）只保留 principal�
 `channel_role = guest` 的频道持有者——由 public 扩员产生，与 principal 共用同一 channel/methods；不生成额外交互通知，接受/拒绝/leave 与 principal 共用频道规则（guest 挂断只清自己；principal 离开清同频道全体）。
 
 **Channel（频道）**:
-角色变量（number|null），跨地点联系的"通话中"标识；配套程序字段 `channel_role`（principal/guest/null）与 `channel_methods`（本次频道可用的 A/V 子集）。principal = 联系发起者/被邀请者，guest = public 扩员加入的同组本地成员。**联系标记生效即分配**给邀请者与全部对象（同一频道 id；role = principal、methods = 全局交集）；**拒绝者失去**（role/methods 一并清空）；**退组自动清除**。承担三个职责：①**防重入**——频道持有者不出现在任何联系人列表注入中（通话中/邀请建立中不可再被邀请，pending 与已建立统一处理），且**频道持有者/待答邀请者本身也看不到联系人列表**（占位符整体置空——角色必须从剧情与 relations 中对号 CID）；②**生命周期**——只要有任意两个持有者 location 不同，跨场景视为存在；**全部持有者 location 相同 → 频道变量全部清除**，仍非组位置的持有者直接离场（组归 0）等待下一次 GM 结算；③**频道 TAG**——频道编号同时是 channel 开放类别的 TAG 实例（持有者有效 TAG 集含其编号；字段 A 言行条目挂 `频道@2` = 只对同频道可见），通讯手段 TAG（A/V 纯名）由程序按 `channel_methods` 临时挂载给**频道持有者**（同地非持有者不获得；组装时并入读者有效 TAG 集、不常驻变量，防 TAG 池膨胀）。
+角色变量（number|null），跨地点联系的"通话中"标识；配套程序字段 `channel_role`（principal/guest/null）与 `channel_methods`（本次频道可用的 A/V 子集）。principal = 联系发起者/被邀请者，guest = public 扩员加入的同组本地成员。**联系标记生效即分配**给邀请者与全部对象（同一频道 id；role = principal、methods = 全局交集）；**拒绝者失去**（role/methods 一并清空）；**退组自动清除**。承担三个职责：①**防重入**——频道持有者不出现在任何联系人列表注入中（通话中/邀请建立中不可再被邀请，pending 与已建立统一处理），且**频道持有者/待答邀请者本身也看不到联系人列表**（占位符整体置空——角色必须从剧情与 relations 中对号 CID）；②**生命周期**——只要有任意两个持有者 location 不同，跨场景视为存在；**全部持有者 location 相同 → 频道变量全部清除**，仍非组位置的持有者直接离场（组归 0）等待下一次 GM 结算；③**频道 TAG**——频道编号同时是 channel 开放类别的 TAG 实例（持有者有效 TAG 集含其编号；字段 A 言行条目在渠道链中携带频道号 = 只对同频道可见），通讯手段 TAG（A/V 纯名）由程序按 `channel_methods` 临时挂载给**频道持有者**（同地非持有者不获得；组装时并入读者有效 TAG 集、不常驻变量，防 TAG 池膨胀）。
 _Avoid_: 通话状态、房间号
 
 **No-Adjudication Round（无判定轮）**:
@@ -126,11 +126,11 @@ _Avoid_: 轮游标、pipeline 快照、组级先攻排序存储、archive 回扫
 _Avoid_: 按全局最近正文注入
 
 **Working Set（工作集）**:
-当前轮未裁决的角色言行与通知暂存区，直接落盘于各角色根的系统结构化数组 `characters.{cid}.workingset[]`（`write: program`，全走 `VarChange`，回溯自动可逆）；GM 裁决转写为 Event 后清空（`narrativity = skip` 在 GM 步清空，`narrativity ≠ skip` 留至正文步渲染 `current_speech` 后在正文步清空）。元素结构 `workingset_item = { seq, dialogue?, action?, inner?, leave?, contact?, gm_request?, action_notice? }`，仅写入非空末端外壳：`seq` 剥离角色根 `cid@1` 供跨角色 `sortBy: characters[*].workingset[*].seq` 升序融合；`dialogue` / `action` 直接在末端外壳写入感知与域级 TAG（字段 A 挂频道@2 + `channel_methods@3`，字段 B/缺省挂地点@2）；`inner` 无额外基础 TAG 天然继承角色根 `cid@1`（属主与系统全知可见，世界包可按需附加读心 TAG）；四类通知末端写入机械文案与对应 TAG。角色读视图由 `activationContexts.ts` 对 `workingset` 跳过后台 `fappear@19` 并对同非零组同先攻他人执行言行批隔离（保留通知）。
+当前轮未裁决的角色言行与通知暂存区，直接落盘于各角色根的系统结构化数组 `characters.{cid}.workingset[]`（`write: program`，全走 `VarChange`，回溯自动可逆）；GM 裁决转写为 Event 后清空（`narrativity = skip` 在 GM 步清空，`narrativity ≠ skip` 留至正文步渲染 `current_speech` 后在正文步清空）。元素结构 `workingset_item = { seq, dialogue?, action?, inner?, leave?, contact?, gm_request?, action_notice? }`，仅写入非空末端外壳：`seq` 剥离角色根 `[cid]` 供跨角色 `sortBy: characters[*].workingset[*].seq` 升序融合；`dialogue` / `action` 直接在末端外壳写入感知与域级 DNF 渠道链（字段 A 含频道号与 `channel_methods`，字段 B/缺省含地点与对应感官）；`inner` 无额外基础渠道链、天然继承角色根 `[cid]`（属主与系统全知可见，世界包可按需新增读心渠道链）；四类通知末端写入机械文案与对应 TAG。角色读视图由 `activationContexts.ts` 对 `workingset` 跳过后台 `fappear` 追加并对同非零组同先攻他人执行言行批隔离（保留通知）。
 _Avoid_: 暂存消息、上下文、独立 `pipeline.working_set` 旁路
 
 **Directive（指令 / 上帝指令 / 写作指令）**:
-玩家的元层直接指令（输入模式的上帝/写作两通道），落盘于世界根系统容器 `world.directives.{god, writing}`（`write: program`，外壳常挂 `{系统全知, 20 级}` 形成绝对第四面墙，全走 `VarChange`）；WS `directive` 命令写入（受理窗口 = 有活跃会话且 LLM 不在途）。模板经落盘路径 `{world.directives.god}`（仅 GM 模板）与 `{world.directives.writing}`（仅正文模板，`identity: false`、`skipIfEmpty: true`）声明式读取。生命周期 = **当轮一次性**：GM 步清空 `god`（`narrativity = skip` 连清 `writing`），正文步提交清空 `writing`。取舍见 adr/0015。
+玩家的元层直接指令（输入模式的上帝/写作两通道），落盘于世界根系统容器 `world.directives.{god, writing}`（`write: program`，外壳常挂 `[["系统全知"]]` 形成绝对第四面墙，全走 `VarChange`）；WS `directive` 命令写入（受理窗口 = 有活跃会话且 LLM 不在途）。模板经落盘路径 `{world.directives.god}`（仅 GM 模板）与 `{world.directives.writing}`（仅正文模板，`identity: false`、`skipIfEmpty: true`）声明式读取。生命周期 = **当轮一次性**：GM 步清空 `god`（`narrativity = skip` 连清 `writing`），正文步提交清空 `writing`。取舍见 adr/0015。
 _Avoid_: 命令、工具调用、系统提示
 
 **Prose（正文）**:
@@ -154,22 +154,22 @@ Incident GM 的产出：**非 Event 的描述文本 + 可选变量变更（delta
 _Avoid_: 突发事件记录、突发 Event
 
 **TAG（逻辑标签）**:
-一切可注入内容可见性的唯一判定通货，采用双侧解耦与四象限正负对称模型。**内容侧**（`tag_content_list` / `tag_list`）挂载 `{name, level}`（等级范围 `1–20`：同级 = `∨`、跨级 = `∧`，空组无约束、无 TAG = 恒通过；`1..P` 为可配置感知层，默认 `P=1`；`P+1..15` 为普通认知层；`16–19` 为叙事全知与世界级秘密储备；`20` 为系统全知强制独占层，严禁任何双侧 TAG 写入且恒不可被 `detags` 剥离）：正向为 `tags`，负向移除为 `detags`；角色根、世界根、容器、数组元素、字典条目、末端及 `vars-tags.json`（含 `array`/`map` 的 `element.children`）均支持隐藏内容侧 `tags`/`detags`，读取期自顶向下合并并剥离。**对象侧**（`tag_object_list`，兼容 `string_list`，纯名称集合，无等级）：正向为 `attachtags`，负向为 `removetags`，角色有效持有池统一正名为 **`has_tag`**（`= (⋃ attachtags ∪ sys) \ (⋃ removetags)`，不再占用 `tags`）；GM 经 `<任意路径>.tags` / `.detags` 与 `attachtags` / `removetags` 写入，程序侧拒绝 20 级写入并在 `generic` 通道静默清洗无效/冗余条目。双全知分层 = **叙事全知**（`omniscience` 权重 `0..19`）+ **系统全知**（`系统全知` 独占 20 级，兼容别名 `强制全知`）。过滤返回 `{status, content, matched}`；进度双门控系统 TAG `upgrade` / `bonus` 挂于 `P+1` 级。判定代数见 adr/0007。
-_Avoid_: 扁平文本标签各自解释（已废止）；对象侧占用 `tags` 键名；把 1–7 级旧上限或按知识品类拆频段当现行规则
+一切可注入内容可见性的唯一判定通货，采用双侧解耦模型与 DNF 渠道链代数（见 adr/0029）。**内容侧**（`tag_content_list` / `tag_list`）统一为两层数组渠道链 `string[][]`（外层 `∨` 表独立获取/知情渠道、内层 `∧` 表单链前提；`[]` 与 `[[]]` 均为无约束广播）：正向为 `tags`，负向链内摘除门槛为 `detags: string[]`（单元素链摘空保留 `[]`），条件收紧原语为 `extend_tags`（仅向命中 `when` 的既有链单调追加 `add`，绝不新开渠道；状态/装备/技能另支持作用宿主角色树的 `host_extend_tags`）。角色根、世界根、容器、数组元素、字典条目、末端及 `vars-tags.json` 均支持隐藏内容侧 `tags`/`detags`/`extend_tags`；父 → 子自动分发启用子集合并，运行期 `.tags +=` 精确并集追加不做子集吞并。**对象侧**（`tag_object_list`，兼容 `string_list`，纯名称集合）：正向为 `attachtags`，负向为 `removetags`，角色有效持有池为 **`has_tag`**（`= (⋃ attachtags ∪ sys) \ (⋃ removetags)`）。唯一特权记号 **`系统全知`**（兼容别名 `强制全知`）穿透全部渠道链、禁对象侧写入、不可被 `detags` 剥离且禁配为 `extend_tags.when`；进度双门控 `upgrade`/`bonus` 与后台 `fappear` 统一通过 `extendAllChains` 追加到既有全部链。过滤返回 `{status, content, matched, unmatched}`。
+_Avoid_: 扁平文本标签各自解释（已废止）；对象侧占用 `tags` 键名；用数值等级或全知权重描述可见性
 
 **角色感知（TAG 挂载范式）**:
-让世界角色互见「谁在场」的声明式范式（baitan 为首个用例），代码侧零焊死挂载：任意自由 TAG 名免登记使用（例如「角色感知」）；角色持有 = 各角色 manifest `attachtags` 纯名（人类挂载，程序不分发）；内容侧 = vars-tags 附加文件瞄准 characters 根 `cid` 系统末端（如 `{角色感知@1, cid 类@2}`——cid 类按属主分发；根级 `{cid 类@1}` 兜底条目级联在先，同名去重后 cid 末端实际挂载 = {自身 cid@1, 角色感知@1}，同级取或）。效果：持「角色感知」的读者全量遍历 `{characters.*.cid}` 时在场者皆放行，matched 区分自己（[cid, 角色感知]，开放类别命中归一化）/他人（[角色感知]），占位符分支据此给自我标注；name/location 末端附加 `{cid 类@1}` 保持只见自身（cast 保护）；后台角色由 `fappear@19` 虚拟挂载自然剔除。
+让世界角色互见「谁在场」的声明式范式（baitan 为首个用例），代码侧零焊死挂载：任意自由 TAG 名免登记使用（例如「角色感知」）；角色持有 = 各角色 manifest `attachtags` 纯名（人类挂载，程序不分发）；内容侧 = `vars-tags.json` 瞄准 `characters` 根 `cid` 系统末端追加 `[["角色感知"]]`（与根级 `[[{category: "cid"}]]` 并集为 `[[自身 cid], ["角色感知"]]`）。效果：持「角色感知」的读者全量遍历 `{characters.*.cid}` 时在场者皆放行，`matched` 区分自己（`[cid, 角色感知]`，开放类别命中归一化）/ 他人（`[角色感知]`），占位符分支据此给自我标注；`name`/`location` 末端保持仅 `[[自身 cid]]`（cast 保护）；后台角色经 `extendAllChains` 追加 `fappear` 自然剔除。
 
-**全知权重（Omniscience Weight / 叙事全知与系统全知）**:
-角色恒定系统字段 `omniscience`（**叙事全知权重**，值域 `0–19`，默认 `0`；不进白名单写通道，改动走 WebUI 直编），`0` = 常规角色；权重 `N` 虚拟覆盖每一级 `≤ N` 的非空 TAG 组（`matched` 记号 `全知`），永不触及 `20` 级。**系统全知（`系统全知`，兼容别名 `强制全知`）**强制独占 `20` 级、仅 GM / 正文渲染 / 状态栏全知视图持有（权重 `19` + 持 `系统全知` = 全 `1–20` 级可见，且 20 级不可被 `detags` 剥离）。**全知打破** = 对权重 `N`（`0..18`）的角色隐瞒只需内容挂 `N+1` 级 TAG；系统全知永不可被打破（不存在 21 级）。世界包角色定义给初值，GM 创建热角色时可设，之后恒定（改动走 WebUI 直编）。
-_Avoid_: 权重 20（不存在，20 级由系统全知独占）；把"全知"当普通 TAG 挂给角色
+**系统全知（System Omniscience）**:
+TAG 体系保留的唯一特权记号 `系统全知`（历史兼容别名 `强制全知`），仅面向 GM 裁决、正文渲染与状态栏全知视图。求值恒为 `status = "pass"`、`unmatched = []`（若普通渠道链未命中，`matched` 补入对应全知记号）；对象侧写通道硬禁写；内容侧 `detags` 恒不可剥离；`extend_tags` / `host_extend_tags` 的 `when` 禁配。叙事层面的“全知”角色不再设特殊权重字段，而是直接作为普通 `∨` 渠道链单开分支（需打破时对应条目不带或剥离该链）。
+_Avoid_: 把叙事全知做成系统数值权重或专用角色字段；在对象侧或 `extend_tags.when` 中写入 `系统全知`
 
 **Appearance（在场位）**:
-角色系统布尔变量 `appearance`（默认 false；结构编辑只展示不可改），程序维护、全部走 writeRaw 白名单通道随 changes 落账（回溯可逆）：**组弹出前台 → 成员置 true**（轮首 setup 段）；**结算进后台 → 置 false**（GM 裁决 durations 覆盖者）；**入组置 true**（远程 confirm / wake 接受按组籍）；**离组置 false**（leave 标记、频道清理 pass 的离场处理）；新会话初始前台组在 init 提交时置位。消费 = characters 根在场性过滤：对 `appearance=false` 角色的全部末端虚拟挂载 `{fappear, 6 级}`（不落盘、不污染 TAG 池、等级代码焊死；fappear = system 注册条目）——权重 6 全知（GM/正文）虚拟全知覆盖六级组恒见，权重 1-5 全知 NPC 不见后台，权重 0 常规角色不见后台，**对象侧持 fappear 纯名 = 感知后台 escape hatch**；**自豁免**：属主 = 读者的子树不挂载（自己的变量自己恒见——邀请应答时受邀者仍在后台，是后台读者的唯一场景）。characters 根不做任何专门抓取（一切读者全量遍历），cast/group_members/contacts 等组装源有自己的归属判断、不受影响。
+角色系统布尔变量 `appearance`（默认 false；结构编辑只展示不可改），程序维护、全部走 writeRaw 白名单通道随 changes 落账（回溯可逆）：**组弹出前台 → 成员置 true**（轮首 setup 段）；**结算进后台 → 置 false**（GM 裁决 durations 覆盖者）；**入组置 true**（远程 confirm / wake 接受按组籍）；**离组置 false**（leave 标记、频道清理 pass 的离场处理）；新会话初始前台组在 init 提交时置位。消费 = characters 根在场性过滤：对 `appearance=false` 角色非 `workingset` 末端的全部渠道链在投影期经 `extendAllChains` 追加 `fappear`（不落盘、不污染 TAG 池）——持 `系统全知` 的读者恒见，**对象侧持 `fappear` 纯名 = 感知后台**，其余读者不可见；**自豁免**：属主 = 读者的子树不追加（自己的变量自己恒见——邀请应答时受邀者仍在后台，是后台读者的唯一场景）。characters 根不做任何专门抓取（一切读者全量遍历），cast/group_members/contacts 等组装源有自己的归属判断、不受影响。
 _Avoid_: 把在场性当抓取层归属判断（已翻案）；fappear 落盘挂载
 
 **末端（Terminal）**:
-可注入内容的统一模型：四大内容根（events/lores/characters/world）同构——事件元素（{id, t, seq, kind, location?, content}）与 lore 条目（{id, content, order?, enabled?}）的**每个字段都是末端外壳**，变量树末端 = **末端类型的实例**——末端类型 = 复合结构类型（对象/记录）且所有直接属性均为原始类型（number/string/boolean/number_list/string_list/tag_list，不再拥有子属性）的类型；判定静态（只看模板声明，与实例形态无关——"叶子对象"是派生事实，不是定义）。`{value, tags, formula?}` 外壳是唯一末端类型（**逻辑末端，不是数据结构的叶子**：外壳自身是对象，`value` 与 `tags` 并列，运行时附加 TAG 就是写这个外壳的 `tags`；框架语义以整个外壳为一个末端）：模板不存在裸原始属性（`name: string` 是 `name: 外壳(string)` 的简写），故 types 结构别名与内联元素结构的直接属性必为复合（外壳或结构化数组）、其实例 = 容器对象或数组元素对象。tags = tag_list 原子值，其 {name, level} 值元素不是树节点（递归在定义上不存在）。结构化数组（`{array: 元素声明}`）不是末端：实例 = 元素对象数组，元素身份 = 数字下标（实例键不存在），tags 只落在元素内末端上——数组节点与元素对象自身没有挂载位，指向它们的附加条目扇出到其下全部末端。键值映射（`{map: {type|children, keys?}}`）同样不是末端：实例 = 动态键 → 元素对象的普通对象，键名是实例侧事实（`keys` 给出时封闭），路径按键名 `.键名` 访问、只读遍历层 `[*]` 与数组下标严格对偶；动态键下的元素共享同一元素结构，元素内从动公式按每个动态键各自求值。**只有末端携带 TAG、只有末端可被路径调用**：路径必须解析到末端实例（裸路径默认取 value，`.tags` 字段选择子原子返回 TAG 列表，路径不得穿越末端）；过滤逐末端求值，求值对象 = 末端实例的 tags 属性。
+可注入内容的统一模型：四大内容根（events/lores/characters/world）同构——事件元素（{id, t, seq, kind, location?, content}）与 lore 条目（{id, content, order?, enabled?}）的**每个字段都是末端外壳**，变量树末端 = **末端类型的实例**——末端类型 = 复合结构类型（对象/记录）且所有直接属性均为原始类型（number/string/boolean/number_list/string_list/tag_list，不再拥有子属性）的类型；判定静态（只看模板声明，与实例形态无关——"叶子对象"是派生事实，不是定义）。`{value, tags, detags?, extend_tags?, formula?}` 外壳是唯一末端类型（**逻辑末端，不是数据结构的叶子**：外壳自身是对象，`value` 与 `tags` 并列，运行时附加 TAG 就是写这个外壳的 `tags`/`detags`/`extend_tags`；框架语义以整个外壳为一个末端）：模板不存在裸原始属性（`name: string` 是 `name: 外壳(string)` 的简写），故 types 结构别名与内联元素结构的直接属性必为复合（外壳或结构化数组）、其实例 = 容器对象或数组元素对象。`tags` = `tag_list` 原子值（`string[][]` DNF 渠道链），其内部元素不是树节点（递归在定义上不存在）。结构化数组（`{array: 元素声明}`）不是末端：实例 = 元素对象数组，元素身份 = 数字下标（实例键不存在），tags 只落在元素内末端上——数组节点与元素对象自身可带隐藏元槽，指向它们的附加条目扇出到其下全部末端。键值映射（`{map: {type|children, keys?}}`）同样不是末端：实例 = 动态键 → 元素对象的普通对象，键名是实例侧事实（`keys` 给出时封闭），路径按键名 `.键名` 访问、只读遍历层 `[*]` 与数组下标严格对偶；动态键下的元素共享同一元素结构，元素内从动公式按每个动态键各自求值。**只有末端携带 TAG、只有末端可被路径调用**：路径必须解析到末端实例（裸路径默认取 value，`.tags`/`.detags`/`.extend_tags` 选择子操作对应内容侧元槽，路径不得穿越末端）；过滤逐末端求值，求值对象 = 合并后的有效渠道链。
 _Avoid_: 按实际数据形态判定可否挂 TAG（含"叶子对象"式实例判定）；把 tag_list 值元素当树节点
 
 **TAG 协议常量与开放类别**:
@@ -220,11 +220,11 @@ _Avoid_: 绕过单一写入口直接改数组；为普通数组另开通用插�
 _Avoid_: 把 sys 当内容根参与 TAG 过滤；把 archive/prompts 算作内容根
 
 **Placeholder（占位符）**:
-提示词动态注入的唯一通道，全声明式、**定义读者无关**：定义 = {内容源二分类, 段列}（静态文本/条目）——**程序组装类**（source 在场，封闭枚举；每个组装源暴露 content/owner 两个固定可调用末端，命名路径 `{<source>.content}` / `{<source>.owner}`）｜ **本地落盘四根**（source 缺省，路径首段即根 events/lores/characters/world，模板直接写全路由链路径如 `{events[*].content}`）。取数范围由投影层按读者供给（四根全量供给、引擎逐末端过滤；仅 prose 读者两处取数截取 = 事件滑窗与 lores 参与者触发集），同一占位符跨对象复用；存于档内副本 `prompts.json` 的 `placeholders` 键（出厂基线 = 世界包 `prompts/placeholders.json`，缺文件/校验失败拒装；Web「提示词」页编辑 = nameplate 陈列 ↔ 编辑子页面 + 模板字段「引用」级联寻路插入原子 chip（菜单顶层两大类 = 路径 / 程序；存储仍为 `{路径}` 纯文本；**source 无手选控件——保存时由全部路径调用推导**，组装类全同一 source 且不混落盘根，本地预检 + 服务端机检同口径），双模式——档内副本保存后下一轮激活生效、包基线新会话生效，整份提交过编辑期机检，失败零落盘）。落盘根遍历 = 引擎沿路由链找差异点自动归并；条目 = 放行/不放行两侧缺省注入（放行框的路径调用 = 该条目允许的调用集）+ 各侧"匹配记号集 → 模板"精确匹配分支与缺省兜底；遍历序前置/置后两选项（置后条目首位轴须一致，编辑期机检）；**条目段可携 identity:false = 关闭本段身份替换后处理**（缺省 = 做；需要直接输出 @CID/cid 原文的条目使用）。代码只保留两层非占位符逻辑：内容源投影（取数语义与派生逻辑）与身份替换后处理（events 根 string 末端经引擎过 cid 模式）；输出保留 @CID。
+提示词动态注入的唯一通道，全声明式、**定义读者无关**：定义 = {内容源二分类, 段列}（静态文本/条目）——**程序组装类**（source 在场，封闭枚举；每个组装源暴露 content/owner 两个固定可调用末端，命名路径 `{<source>.content}` / `{<source>.owner}`）｜ **本地落盘四根**（source 缺省，路径首段即根 events/lores/characters/world，模板直接写全路由链路径如 `{events[*].content}`）。取数范围由投影层按读者供给（四根全量供给、引擎逐末端过滤；仅 prose 读者两处取数截取 = 事件滑窗与 lores 参与者触发集），同一占位符跨对象复用；存于档内副本 `prompts.json` 的 `placeholders` 键（出厂基线 = 世界包 `prompts/placeholders.json`，缺文件/校验失败拒装；Web「提示词」页编辑 = nameplate 陈列 ↔ 编辑子页面 + 模板字段「引用」级联寻路插入原子 chip（菜单顶层两大类 = 路径 / 程序；存储仍为 `{路径}` 纯文本；**source 无手选控件——保存时由全部路径调用推导**，组装类全同一 source 且不混落盘根，本地预检 + 服务端机检同口径），双模式——档内副本保存后下一轮激活生效、包基线新会话生效，整份提交过编辑期机检，失败零落盘）。落盘根遍历 = 引擎沿路由链找差异点自动归并；条目 = 放行/不放行两侧缺省注入（放行框的路径调用 = 该条目允许的调用集）+ 各侧 `{ tokens?, unmatched?, template }` 精确匹配分支（双约束优先于单约束）与缺省兜底；遍历序前置/置后两选项（置后条目首位轴须一致，编辑期机检）；**条目段可携 identity:false = 关闭本段身份替换后处理**（缺省 = 做；需要直接输出 @CID/cid 原文的条目使用）。代码只保留两层非占位符逻辑：内容源投影（取数语义与派生逻辑）与身份替换后处理（events 根 string 末端经引擎过 cid 模式）；输出保留 @CID。
 _Avoid_: 代码式 provider 注册表（已废除）；占位符内做身份替换；通配/有序子集分支匹配（归一化记号 + 精确匹配取代）；{_content}/{_owner} 伪路径（已弃用，命名路径取代）
 
 **Content Source Projection（内容源投影）**:
-占位符管线的第一道闸（抓取先于过滤）：RenderHost 实现，按读者限定同一内容源的取数范围（落盘四根全量供给——仅 prose 读者的事件滑窗与 lores 参与者触发集两处截取；同值批隔离后逐条目过滤的工作集；过滤统一走引擎第二道闸），附 TAG 过滤上下文（读者有效 TAG 集 = 落盘池 ∪ 程序派生（自身 cid/当前地点名/当前频道编号/持频道者的 `channel_methods` A/V 临时挂载）+ 全知权重）与身份替换后处理统一出口。characters 根每角色 = 系统分支投影（cid/name/location 等类型化字段呈标准末端）+ vars 树；world/characters 两根供给前做 vars-tags 附加的读取期合并（cid 类按属主分发、不物化进实例值）。全部取数逐调用从最新真相现算（cast 现建、lore 逐调用读档内副本），无跨调用缓存。占位符定义读者无关——读者差异全部收敛在本层。其中 `character_tools` 源仅角色读者：读该读者自身的角色树 `tools`，逐工具输出 name/methods/list（list 空 = 无可联系对象）。
+占位符管线的第一道闸（抓取先于过滤）：RenderHost 实现，按读者限定同一内容源的取数范围（落盘四根全量供给——仅 prose 读者的事件滑窗与 lores 参与者触发集两处截取；同值批隔离后逐条目过滤的工作集；过滤统一走引擎第二道闸），附 TAG 过滤上下文（读者有效 TAG 集 = 落盘池 ∪ 程序派生（自身 cid/当前地点名/当前频道编号/持频道者的 `channel_methods` A/V 临时挂载））与身份替换后处理统一出口。characters 根每角色 = 系统分支投影（cid/name/location 等类型化字段呈标准末端）+ vars 树；world/characters 两根供给前做 vars-tags 附加的读取期合并（cid 类按属主分发、不物化进实例值）。全部取数逐调用从最新真相现算（cast 现建、lore 逐调用读档内副本），无跨调用缓存。占位符定义读者无关——读者差异全部收敛在本层。其中 `character_tools` 源仅角色读者：读该读者自身的角色树 `tools`，逐工具输出 name/methods/list（list 空 = 无可联系对象）。
 _Avoid_: 按对象分注册表/取数逻辑散落在 activation
 
 **Function Matrix（对象×功能矩阵）**:
@@ -255,7 +255,7 @@ _Avoid_: 把子对话当独立步（会占 seq、暴露半升级）；把技能�
 _Avoid_: 为每种自定义资产类型（物品/任务/功法等）硬编码独立 Activation 对象与专用落盘通道；跳过 `normalizeInstance` 或动作作用域校验直接写变量树
 
 **Status Bar（状态栏）**:
-人类用户视角的变量渲染层（不是提示词注入，不是真相）。服务端随 snapshot/transition 下发 `status = {playerCid, denied[]}`：**拟真模式**以 isPlayer 角色的有效 TAG 集（tags 池 ∪ 持频道者按 `channel_methods` 临时挂载的 A/V ∪ `omniscience` 权重 + 开放类别实例，与注入侧同口径）逐末端求值，失败末端的绝对路径进 `denied`；**全知模式**恒空（权重 6 + 强制全知已覆盖全部非空组）。`appearance=false` 且非玩家自身的子树挂 `{fappear,6}` 虚拟挂载；vars-tags 读取期合并；不套用 upgrade/bonus 进度门控。denied 数据照发——前端遍历实时变量树（容器 = 多级菜单、末端 = 卡片），denied 渲染为模糊条 + 点击揭示；**模糊是体验机制，不是安全边界**，服务端不做硬遮蔽。变量增删自动反映。
+人类用户视角的变量渲染层（不是提示词注入，不是真相）。服务端随 snapshot/transition 下发 `status = {playerCid, denied[]}`：**拟真模式**以 isPlayer 角色的有效 TAG 集（`has_tag` 池 ∪ 持频道者按 `channel_methods` 临时挂载的 A/V + 开放类别实例，与注入侧同口径）逐末端求值，失败末端的绝对路径进 `denied`；**全知模式**恒空（持 `系统全知`）。`appearance=false` 且非玩家自身的子树经 `extendAllChains` 追加 `fappear`；vars-tags 读取期合并；不套用 upgrade/bonus 进度门控。denied 数据照发——前端遍历实时变量树（容器 = 多级菜单、末端 = 卡片），denied 渲染为模糊条 + 点击揭示；**模糊是体验机制，不是安全边界**，服务端不做硬遮蔽。变量增删自动反映。
 _Avoid_: 把模糊条当安全边界；把状态栏当提示词注入通道
 
 **Customizable Zone（可定制区）**:
@@ -334,7 +334,7 @@ _Avoid_: 要求 LLM 在正文中输出 `[图标]` 占位标记；在拟真模式
 - **Incident** 以剩余休眠时长（**Timer** − **World Clock**）与错位度 **D**（location level 与组内 level 几何平均的对数比）按组评估命中，命中组全员 **Timer** 对齐时钟立即到期；评估只在常规 GM 步（及正文步）结束后发生，incident 步后不评估
 - **Incident GM** 是 **GM** 身份的功能变体：同 preset 同视野、不同提示词组、slim 契约，产出 **Incident Content** 归档为 incident 步
 - **Incident Content** 是未裁决素材（同 **Working Set** 地位），派生注入目标组与常规 GM，常规 GM 结算覆盖该组时转写为 **Event** 并消解
-- **TAG** 可见性 = 对象有效 TAG 集（落盘 ∪ 程序派生，纯名称集合）× 内容侧末端挂载（{name, level}）按等级表达式求值（adr/0007）；过滤返回 matched 记号集供 **Placeholder** 分支渲染；归属问题先于过滤由抓取层解决（adr/0011）
+- **TAG** 可见性 = 对象有效 TAG 集（落盘 ∪ 程序派生，纯名称集合）× 内容侧 DNF 渠道链（`string[][]`）求值（adr/0029）；过滤返回 `{status, content, matched, unmatched}` 供 **Placeholder** 双侧分支渲染；归属问题先于过滤由抓取层解决（adr/0011）
 - **Variable Tree** 末端身份 ← **Variable Template** 静态声明（存储与装配已落地）；**Derived Variable** 同步级联随 changes 落账；attachtags 末端与 cid/location/channel 系统字段经 union terms 汇入角色 `tags` 池（**TAG** 求值的对象侧输入）
 - **Scan Bind** 在从动级联内求值：source 文本 → **Effect Fragment**（flat/percent）→ 按 **Effect Category** 归组 → 按 **Stacking Policy** 合并 → 普通/独立乘区逐区钳 0；条件只读同公式 path 绑定；规则来自档内 **Effects Registry**（世界包 effects.json 的副本），认不出 = 自然语言忽略，求值失败 = 拒写
 - **Action Pipeline** 承接角色与 GM 主动发起的确定性多阶段操作；**Trigger** 承接伴随变量变化自动发生的边沿联动与 `while_true` 门控，两者共享 `varOps` 结构化操作与 `statusEffects` 持续状态入口，全部持久化变更统一走 `VarChange` 支持回溯
@@ -344,4 +344,4 @@ _Avoid_: 要求 LLM 在正文中输出 `[图标]` 占位标记；在拟真模式
 - "轮"易混用：总轮次 seq（一次激活）与行动周期（连续场景内全员各行动一次）——后者一律用 **Action Cycle** 指称。
 - "摘要"是 gm.prompt.json 对事件的提示词层叫法，目的是约束 GM 输出（摘要制写作）；领域术语与讨论基础仍是"事件"。
 - "突发事件" 不是 **Event**：Event 专指真相层已裁决记录单元；**Incident Content** 在 GM 转写前只是注入素材，名字相近但层级不同（adr/0006）。
-- "tag" 的旧义（扁平字符串标签：lore 激活触发、事件 `known_by`、角色 manifest 固定标签）已随 P2-3 迁移废止——**TAG**（逻辑标签）是唯一口径：lore/事件 = 内容侧 {name, level} 挂载，角色 manifest 固定标签 = attachtags 纯名集合。
+- "tag" 的旧义（扁平字符串标签：lore 激活触发、事件 `known_by`、角色 manifest 固定标签）已随 P2-3 迁移废止——**TAG**（逻辑标签）是唯一口径：lore/事件 = 内容侧 `string[][]` DNF 渠道链，角色 manifest 固定标签 = `attachtags` 纯名集合。
