@@ -79,7 +79,8 @@
 
 说明：
 
-- **系统末端路径契约与沿途自由分叉**：框架不再封锁系统容器或系统数组，只锁定通往各**系统末端**的最小运行路径契约——沿途容器/数组（`location` / `level` / `initiative` / `relations` / `tools` / `world.time`）须保持同形态且不可删除，作者可在其中自由挂载任意自定义子字段、子容器或从动公式（例如 `location.level` / `location.region` / `relations[*].favor` / `world.time.season`）；系统末端本身不可重复声明、不可向下分叉、不可改型或改写权。
+- **系统末端路径契约与沿途自由分叉**：框架不再封锁系统容器或系统数组，只锁定通往各**系统末端**的最小运行路径契约——沿途容器/数组（`location` / `level` / `initiative` / `relations` / `tools` / `world.time`）须保持同形态且不可删除，作者可在其中自由挂载任意自定义子字段、子容器或从动公式（例如 `location.level` / `relations[*].favor` / `world.time.season`）；系统末端本身不可重复声明、不可向下分叉、不可改型或改写权。
+- **多级位置模型（`location.coords` + `location.name`）**：`location.coords` 为系统可选、仅程序维护的有序数组（根地图 → … → 当前地图），每项为 `{ map_id, x, y, regions }`——其中 `regions` **仅存该层 `(x, y)` 所属的区域名称链（大 → 小）**，不含父地图连接兴趣点名、地图名或末级地点名；`location.name` 独立存末级地点名（可为预设兴趣点或 GM 赋予的未预设「临时地点」）。角色移动仅写 `(map_id, x, y, name)`，`location.coords[*].regions` 与旧扁平兼容字段 `location.region`（若模板启用）均按 `(map_id, x, y)` 几何包含纯从动派生。同地点/在场组匹配遵循「双方有末级 `(map_id, x, y)` 时先比量化坐标再比 `name`；仅一方有坐标判异地；双无坐标退化比 `name`」。
 - 「可空」列只对末端有意义：`—` = 沿途容器/数组（节点整体不接收 null，容器内末端各自判定）。
 - 「是否从动」列只对末端有意义：框架字段当前全部是普通末端；作者变量声明 formula 后为从动。
 - 修改权按行给出：容器/数组行只约束系统末端与整容器写；`world.time` 仅其唯一系统末端 `world.time.clock`（非负安全整数分钟）与整容器写为仅程序，作者挂载在 `world.time` 下的自定义分叉与 `world.calendars[]` 声明式多历法均走普通作者写权（自由或从动）。
@@ -202,7 +203,7 @@
 
 binds 的值是根内相对路径（角色根从该角色树顶起算，世界根从 `world` 起算），也可以写 scan 绑定；`union` 支持 `tag_object_list` / `string_list` / `ability_list` 末端。
 
-角色根由作者模板声明对象侧保留字段（不占框架表行）：`attachtags`（必需，无 formula 的 `tag_object_list`/`string_list`，自由写正向持有）；`removetags`（可选，无 formula 的 `tag_object_list`/`string_list`，负向移除）；`has_tag`（必需，`union` 从动池，仅程序，`= (⋃ attachtags ∪ sys) \ (⋃ removetags)`，升级门控与 TAG 过滤统一读它）。对称地，需要行动能力门控的世界包可声明出向能力池：`attachabilities`（可选，`ability_list` 正向赋予）、`removeabilities`（可选，`ability_list` 负向剥夺）与 `has_abilities`（可选，`ability_list` `union` 从动池，`= (⋃ attachabilities) \ (⋃ removeabilities \ ⋃ ban)`），配合世界包可选 `abilities.json`（定义能力注册表与 `dialogue`/`action`/`inner`/`contact`/`wake`/`leave`/`confirm`/`gm_request`/`upgrade` 通道所需能力）及动作可选 `required_abilities` 实现双端一致的能力过滤与返回侧硬校验。`tags` 与 `detags` 为全层级内容侧隐藏保留键（角色根、世界根、容器、数组元素、字典条目与末端外壳均可携带，不占业务键名，经 `<路径>.tags` / `<路径>.detags` 写入，等级 1–19，20 级系统全知不可写且不可被 `detags` 剥离）。`vars-template.json` 另支持可选顶层 `perceptionLevels`（1–5 整数，默认 1）划定感知层 `1..P`。
+角色根由作者模板声明对象侧保留字段（不占框架表行）：`attachtags`（必需，无 formula 的 `tag_object_list`/`string_list`，自由写正向持有）；`removetags`（可选，无 formula 的 `tag_object_list`/`string_list`，负向移除）；`has_tag`（必需，`union` 从动池，仅程序，`= (⋃ attachtags ∪ sys) \ (⋃ removetags)`，升级门控与 TAG 过滤统一读它；其中 `{ sys: "location" }` 汇总 `location.coords[*].regions`（大 → 小去重保序）∪ `location.name`，无 `coords` 时退化为 `[location.name]`；`{ sys: "channel" }` 在 `channel !== null` 时一并派生频道编号与 `channel_methods`（`A`/`V`），退频道自动清空）。对称地，需要行动能力门控的世界包可声明出向能力池：`attachabilities`（可选，`ability_list` 正向赋予）、`removeabilities`（可选，`ability_list` 负向剥夺）与 `has_abilities`（可选，`ability_list` `union` 从动池，`= (⋃ attachabilities) \ (⋃ removeabilities \ ⋃ ban)`），配合世界包可选 `abilities.json`（定义能力注册表与 `dialogue`/`action`/`inner`/`contact`/`wake`/`leave`/`confirm`/`gm_request`/`upgrade` 通道所需能力）及动作可选 `required_abilities` 实现双端一致的能力过滤与返回侧硬校验。`tags` 与 `detags` 为全层级内容侧隐藏保留键（角色根、世界根、容器、数组元素、字典条目与末端外壳均可携带，不占业务键名，经 `<路径>.tags` / `<路径>.detags` 写入，等级 1–19，20 级系统全知不可写且不可被 `detags` 剥离）。`vars-template.json` 另支持可选顶层 `perceptionLevels`（1–5 整数，默认 1）划定感知层 `1..P`。
 
 ### 数值规则 scan 与效果分类
 
@@ -448,7 +449,7 @@ stats.STR
 }
 ```
 
-- `gate.tags` 的每个名字都必须出现在角色的 `tags` 池（`tags` 池本身是 union 从动，见 §4）。
+- `gate.tags` 的每个名字都必须出现在角色的 `has_tag` 池（`has_tag` 池本身是 union 从动，已含 `location.coords[*].regions ∪ location.name` 与 `channel_methods`，见 §4）。
 - `gate.minLevel` 要求 `level.current` 达到门槛；任一目标锁定 = 整个升级步拒绝。
 - 目标字段必须是普通 number 末端；从动末端不能作为加点目标。
 
@@ -482,7 +483,7 @@ stats.STR
 
 - **系统必备 / 必须启用字段缺失**：直编删除 `characters.C1001.name`、`world.time.clock` 或作者标注 `required: true` 的节点（或装配/续档时缺失）→ `必须有字段缺失（路径 "..."）`。
 - 类型不符还包括容器/数组形状：容器必须是对象、结构化数组必须是数组、数组元素缺必需字段等。
-- 容器路径只支持整体 `=` 写入（`location` / `initiative` 等容器都如此），其末端与作者扩展子键仍可逐字段写；`location` 整体写入校验 `location.name` 非空，其余作者扩展字段（如 `location.level`）按模板声明校验。
+- 容器路径只支持整体 `=` 写入（`location` / `initiative` 等容器都如此），其末端与作者扩展子键仍可逐字段写；`location` 整体写入校验 `location.name` 非空，未提供 `coords` 时保留既有 `location.coords`（避免改地点名清掉坐标），其余作者扩展字段（如 `location.level`）按模板声明校验。
 - 元素级/末端级写入会先按祖先数组定向校验（容量、成员 `category`、索引连续），失败消息前缀为 `数组写入违反声明约束（写入路径）：...`；整数组 `=` 写入直接按数组声明 normalize。
 
 ## 8. 给 GM 的注入口径
@@ -498,11 +499,11 @@ stats.STR
 - 角色经验：characters.C1001.exp（number，+=）
 - 角色对象标签：characters.C1001.attachtags / removetags（tag_object_list，全量替换）
 - 实例内容侧 TAG：characters.C1001.tags / characters.C1001.detags / characters.C1001.items[0].tags（{name, level}[]，level 1–19，支持 = / += / -=）
-- 地点：characters.C1001.location（容器，整体 =；name 非空，其余子字段按世界包模板）
+- 地点：characters.C1001.location（容器，整体 =；name 非空，未传 coords 时保留既有坐标，区域名纯从动，其余子字段按世界包模板）
 - 世界天气：world.weather（string，=）
 
-不要写：characters.<cid>.cid / isPlayer（身份）、timer / group / channel /
-acted / action_used / appearance（调度/在场）、world.time.clock（系统时钟）。
+不要写：characters.<cid>.cid / isPlayer（身份）、location.coords（程序维护坐标与区域链）、
+timer / group / channel / channel_methods / acted / action_used / appearance（调度/在场）、world.time.clock（系统时钟）。
 
 输出格式：{"deltas":[{"path":"characters.C1001.stats.HP.current","op":"-=","value":12}]}
 ```
