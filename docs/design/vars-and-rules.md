@@ -189,7 +189,7 @@
   - 元槽：`ref` 指向世界定义（如 `world.status_defs.burn`）、`active_when` 条件开关、隐藏内容侧可见性槽 `tags` / `detags`（机械生效与认知可见性解耦）；
   - 基础参数：`id` / `name` / `describe` / `source_cid` / `stacks` / `enabled`；
   - 计时形态 `duration_mode`：`fixed_time`（按绝对分钟 `expires_at`）/ `fixed_turns`（按剩余轮次 `remaining_turns`）/ `indefinite`（无限期）；
-  - 周期结算：`tick_interval` / `next_tick_at` / `turns_until_tick` / `periodic_effects`；
+  - 周期结算：`tick_interval` / `next_tick_at` / `turns_until_tick` / `periodic_effects`；`fixed_time` 状态另支持 `tick_mode`（`"step"` 缺省逐 tick 结算，上限 `64` / `"batch"` 按经过时间合并为单次结算，无上限截断与欠账追补；含 `periodic_save.interval_mode === "tick"` 时强制回退 `"step"`）与 `wake_scheduler`（布尔，控制是否将 `next_tick_at` 上报给调度器，缺省随有效 `tick_mode`：`step` 为 `true`、`batch` 为 `false`；`expires_at` 始终上报）；`periodic_effects` 公式支持只读局部变量 `ticks`（本批结算周期数）与 `elapsed`（本批经过分钟数，`step` 模式下分别为 `1` 与 `tick_interval` 或 `0`）；
   - 免疫与豁免：`immune_tags` / `apply_save`（`negate` / `half`）/ `periodic_save`（`tick` / `turn`）；
   - 对称池通道：`attachtags` / `removetags` / `attachabilities` / `removeabilities` / `host_detags`；
   - 数值与路由：`modifiers`（`string_list`，`scan`/`get_buffs` 原生支持）、`routes`；

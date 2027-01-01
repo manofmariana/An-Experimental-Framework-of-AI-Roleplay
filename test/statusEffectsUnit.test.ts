@@ -26,6 +26,8 @@ import { parseEffectsRegistry } from "../src/vars/effects.js";
 import {
   collectStatusHostDetags,
   collectStatusRoutes,
+  effectiveTickModeOf,
+  effectiveWakeSchedulerOf,
   evalStatusFormula,
   evalStatusSaveCheck,
   isActorActionBlockedByStatus,
@@ -524,5 +526,116 @@ describe("statusEffectsUnit：抽象持续效果纯逻辑（零 IO）", () => {
       },
     };
     assert.equal(deriveNext(allBlockedSnap).type, "status_tick");
+  });
+
+  it("effectiveTickModeOf / effectiveWakeSchedulerOf / nextStatusEventTimeOf：batch 模式与唤醒策略", () => {
+    assert.equal(effectiveTickModeOf({ tick_mode: "step", periodic_save: null }), "step");
+    assert.equal(effectiveTickModeOf({ tick_mode: "batch", periodic_save: null }), "batch");
+    assert.equal(
+      effectiveTickModeOf({
+        tick_mode: "batch",
+        periodic_save: { formula: "roll(20)", dc: 10, interval_mode: "tick" },
+      }),
+      "step",
+    );
+    assert.equal(
+      effectiveTickModeOf({
+        tick_mode: "batch",
+        periodic_save: { formula: "roll(20)", dc: 10, interval_mode: "turn" },
+      }),
+      "batch",
+    );
+
+    assert.equal(
+      effectiveWakeSchedulerOf({ tick_mode: "step", periodic_save: null, wake_scheduler: null }),
+      true,
+    );
+    assert.equal(
+      effectiveWakeSchedulerOf({ tick_mode: "step", periodic_save: null, wake_scheduler: false }),
+      false,
+    );
+    assert.equal(
+      effectiveWakeSchedulerOf({ tick_mode: "batch", periodic_save: null, wake_scheduler: null }),
+      false,
+    );
+    assert.equal(
+      effectiveWakeSchedulerOf({ tick_mode: "batch", periodic_save: null, wake_scheduler: true }),
+      true,
+    );
+    assert.equal(
+      effectiveWakeSchedulerOf({
+        tick_mode: "batch",
+        periodic_save: { formula: "roll(20)", dc: 10, interval_mode: "tick" },
+        wake_scheduler: null,
+      }),
+      true,
+    );
+
+    const worldRoot = buildWorldTree(0);
+    // batch 默认忽略 next_tick_at，仅返回 expires_at
+    const batchDefaultChar: Record<string, unknown> = {
+      ...characterTreeOf(buildCharacterState()),
+      statuses: [
+        {
+          id: "batch_default",
+          name: "批量默认",
+          duration_mode: "fixed_time",
+          tick_mode: "batch",
+          next_tick_at: 5,
+          expires_at: 120,
+        },
+      ],
+    };
+    assert.equal(nextStatusEventTimeOf(batchDefaultChar, worldRoot), 120);
+
+    // batch 显式 wake_scheduler: true 返回较早的 next_tick_at
+    const batchWakeChar: Record<string, unknown> = {
+      ...characterTreeOf(buildCharacterState()),
+      statuses: [
+        {
+          id: "batch_wake",
+          name: "批量唤醒",
+          duration_mode: "fixed_time",
+          tick_mode: "batch",
+          wake_scheduler: true,
+          next_tick_at: 5,
+          expires_at: 120,
+        },
+      ],
+    };
+    assert.equal(nextStatusEventTimeOf(batchWakeChar, worldRoot), 5);
+
+    // step 显式 wake_scheduler: false 忽略 next_tick_at，但仍返回 expires_at
+    const stepSilentChar: Record<string, unknown> = {
+      ...characterTreeOf(buildCharacterState()),
+      statuses: [
+        {
+          id: "step_silent",
+          name: "静默逐跳",
+          duration_mode: "fixed_time",
+          tick_mode: "step",
+          wake_scheduler: false,
+          next_tick_at: 5,
+          expires_at: 90,
+        },
+      ],
+    };
+    assert.equal(nextStatusEventTimeOf(stepSilentChar, worldRoot), 90);
+  });
+
+  it("evalStatusFormula 支持 locals 局部绑定且不干扰常规作用域路径", () => {
+    const scope = {
+      selfNode: { stacks: 2 },
+      ownerRoot: { con_mod: 3 },
+      worldRoot: { time: { y: 1, m: 1, d: 1, h: 0, min: 0 } },
+    };
+    const total = evalStatusFormula(
+      "ticks * self.stacks + elapsed + owner.con_mod",
+      scope,
+      fixedDice(1),
+      { ticks: 480, elapsed: 480 },
+    );
+    // 480 * 2 + 480 + 3 = 1443
+    assert.equal(total, 1443);
   });
 });

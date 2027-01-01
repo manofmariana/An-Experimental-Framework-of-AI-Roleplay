@@ -35,6 +35,9 @@ export type StatusSaveOnPass = (typeof STATUS_SAVE_ON_PASS)[number];
 export const STATUS_PERIODIC_SAVE_MODES = ["tick", "turn"] as const;
 export type StatusPeriodicSaveMode = (typeof STATUS_PERIODIC_SAVE_MODES)[number];
 
+export const STATUS_TICK_MODES = ["step", "batch"] as const;
+export type StatusTickMode = (typeof STATUS_TICK_MODES)[number];
+
 export interface StatusPeriodicEffect {
   path: string;
   op: string;
@@ -80,6 +83,8 @@ export interface ResolvedStatusEffect {
   remaining_turns: number | null;
   tick_interval: number | null;
   next_tick_at: number | null;
+  tick_mode: StatusTickMode;
+  wake_scheduler: boolean | null;
   turns_until_tick: number | null;
   on_expire: StatusExpireAction;
   block_action: boolean;
@@ -141,6 +146,11 @@ function asNullableNumber(v: unknown): number | null {
 function asBoolean(v: unknown, fallback: boolean): boolean {
   const raw = unwrapTerminal(v);
   return typeof raw === "boolean" ? raw : fallback;
+}
+
+function asNullableBoolean(v: unknown): boolean | null {
+  const raw = unwrapTerminal(v);
+  return typeof raw === "boolean" ? raw : null;
 }
 
 function asStringList(v: unknown): string[] {
@@ -287,6 +297,8 @@ export function resolveStatusEffectNode(
     remaining_turns: asNullableNumber(overlayed["remaining_turns"]),
     tick_interval: asNullableNumber(overlayed["tick_interval"]),
     next_tick_at: asNullableNumber(overlayed["next_tick_at"]),
+    tick_mode: asEnum(overlayed["tick_mode"], STATUS_TICK_MODES, "step"),
+    wake_scheduler: asNullableBoolean(overlayed["wake_scheduler"]),
     turns_until_tick: asNullableNumber(overlayed["turns_until_tick"]),
     on_expire: asEnum(overlayed["on_expire"], STATUS_EXPIRE_ACTIONS, "clear"),
     block_action: asBoolean(overlayed["block_action"], false),
@@ -397,12 +409,36 @@ export function isActorActionBlockedByStatus(charTree: unknown, worldRoot?: unkn
   return readCharacterStatuses(charTree, worldRoot).some((status) => status.active && status.block_action);
 }
 
-/** 计算角色全部生效 `fixed_time` 状态中下一次 tick 或到期的最小时刻；无则 `null`。 */
+/** 计算持续状态实际生效的 tick 结算模式；含逐 tick 豁免检定时强制回退为 `step`。 */
+export function effectiveTickModeOf(
+  status: Pick<ResolvedStatusEffect, "tick_mode" | "periodic_save">,
+): StatusTickMode {
+  if (
+    status.tick_mode === "batch" &&
+    !(status.periodic_save !== null && status.periodic_save.interval_mode === "tick")
+  ) {
+    return "batch";
+  }
+  return "step";
+}
+
+/** 计算持续状态的 `next_tick_at` 是否唤醒调度器；未显式指定时仅 `step` 模式唤醒。 */
+export function effectiveWakeSchedulerOf(
+  status: Pick<ResolvedStatusEffect, "tick_mode" | "periodic_save" | "wake_scheduler">,
+): boolean {
+  if (status.wake_scheduler !== null) return status.wake_scheduler;
+  return effectiveTickModeOf(status) === "step";
+}
+
+/** 计算角色全部生效 `fixed_time` 状态中下一次唤醒 tick 或到期的最小时刻；无则 `null`。 */
 export function nextStatusEventTimeOf(charTree: unknown, worldRoot?: unknown): number | null {
   let next: number | null = null;
   for (const status of readCharacterStatuses(charTree, worldRoot)) {
     if (!status.active || status.duration_mode !== "fixed_time") continue;
-    for (const candidate of [status.next_tick_at, status.expires_at]) {
+    const candidates = effectiveWakeSchedulerOf(status)
+      ? [status.next_tick_at, status.expires_at]
+      : [status.expires_at];
+    for (const candidate of candidates) {
       if (candidate === null || !Number.isFinite(candidate)) continue;
       if (next === null || candidate < next) next = candidate;
     }
@@ -411,17 +447,21 @@ export function nextStatusEventTimeOf(charTree: unknown, worldRoot?: unknown): n
 }
 
 /**
- * 求值持续状态公式（支持 `self.*` / `owner.*` / `source.*` / `world.*` 点分路径别名与 `roll`/`NdM` 掷骰）。
+ * 求值持续状态公式（支持 `locals` 局部绑定、`self.*` / `owner.*` / `source.*` / `world.*` 点分路径别名与 `roll`/`NdM` 掷骰）。
  */
 export function evalStatusFormula(
   expr: string,
   scope: StatusFormulaScope,
   dice: DicePort = defaultDice,
+  locals?: Record<string, FormulaValue>,
 ): FormulaValue {
   const compiled = compileScopedFormula(expr, { allowDice: true, label: "状态公式" });
   const evalScope: Record<string, FormulaValue> = {};
   for (const varPath of compiled.variables) {
-    const val = readScopedVariable(varPath, scope);
+    const val =
+      locals !== undefined && Object.hasOwn(locals, varPath)
+        ? locals[varPath]
+        : readScopedVariable(varPath, scope);
     if (val === undefined) {
       throw new Error(`状态公式变量 "${varPath}" 取不到标量值（表达式：${expr}）`);
     }

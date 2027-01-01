@@ -108,6 +108,8 @@ export const SYSTEM_CHAR_TYPES: Readonly<Record<string, ContainerDecl>> = {
     remaining_turns: terminal("number", { nullable: true }),
     tick_interval: terminal("number", { nullable: true }),
     next_tick_at: terminal("number", { nullable: true }),
+    tick_mode: terminal("string"),
+    wake_scheduler: terminal("boolean"),
     turns_until_tick: terminal("number", { nullable: true }),
     on_expire: terminal("string"),
     block_action: terminal("boolean"),

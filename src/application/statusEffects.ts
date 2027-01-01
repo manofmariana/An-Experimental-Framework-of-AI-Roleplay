@@ -14,6 +14,7 @@ import {
   withRollContext,
   type DicePort,
 } from "../ports.js";
+import type { FormulaValue } from "../shared/formula.js";
 import { buildWorkingSetItemNode } from "../truth/charactersStore.js";
 import type { TruthStores } from "../truth/stores.js";
 import { parseSys } from "../truth/sysStore.js";
@@ -21,6 +22,7 @@ import type { VarChange } from "../truth/varChanges.js";
 import { applyVarDeltas, varWriteDepsOf, writeVars, type VarWriteDeps } from "../truth/varWrite.js";
 import { resolveNodeOverlay } from "../vars/refs.js";
 import {
+  effectiveTickModeOf,
   evalStatusFormula,
   evalStatusSaveCheck,
   isActorActionBlockedByStatus,
@@ -33,6 +35,7 @@ import {
   type StatusPeriodicEffect,
   type StatusPeriodicSaveMode,
   type StatusSaveOnPass,
+  type StatusTickMode,
 } from "../vars/statusEffects.js";
 import { characterEvalScope } from "../vars/systemChar.js";
 import { resolvePath, type TagMount } from "../vars/tree.js";
@@ -57,6 +60,8 @@ export interface ApplyStatusInput {
   remaining_turns?: number | null;
   tick_interval?: number | null;
   next_tick_at?: number | null;
+  tick_mode?: StatusTickMode;
+  wake_scheduler?: boolean;
   turns_until_tick?: number | null;
   on_expire?: StatusExpireAction;
   block_action?: boolean;
@@ -168,6 +173,8 @@ function buildStatusRawEntry(
   if (spec.tick_interval !== undefined) entry["tick_interval"] = spec.tick_interval;
   if (overrides.next_tick_at !== undefined) entry["next_tick_at"] = overrides.next_tick_at;
   else if (spec.next_tick_at !== undefined) entry["next_tick_at"] = spec.next_tick_at;
+  if (spec.tick_mode !== undefined) entry["tick_mode"] = spec.tick_mode;
+  if (spec.wake_scheduler !== undefined) entry["wake_scheduler"] = spec.wake_scheduler;
   if (overrides.turns_until_tick !== undefined) entry["turns_until_tick"] = overrides.turns_until_tick;
   else if (spec.turns_until_tick !== undefined) entry["turns_until_tick"] = spec.turns_until_tick;
   if (spec.on_expire !== undefined) entry["on_expire"] = spec.on_expire;
@@ -251,6 +258,7 @@ function runPeriodicEffects(
   status: ResolvedStatusEffect,
   deps: VarWriteDeps,
   rollDice: DicePort,
+  locals?: Record<string, FormulaValue>,
 ): VarChange[] {
   if (status.periodic_effects.length === 0) return [];
   const changes: VarChange[] = [];
@@ -260,7 +268,7 @@ function runPeriodicEffects(
     const rawVal = withRollContext(
       rollDice,
       { source: "status_periodic", label: `持续效果 · ${status.name}`, formula: eff.expr, actorCid: cid },
-      () => evalStatusFormula(eff.expr, scope, rollDice),
+      () => evalStatusFormula(eff.expr, scope, rollDice, locals),
     );
     if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
       annotateRollsSince(rollDice, mark, { total: rawVal });
@@ -655,50 +663,80 @@ export function settleTimeStatuses(
       let ticks = 0;
       let nextTick = st.next_tick_at;
       let savedOut = false;
+      const mode = effectiveTickModeOf(st);
 
-      while (
-        ticks < MAX_TICKS_PER_STATUS &&
-        nextTick !== null &&
-        nextTick <= clock &&
-        (st.expires_at === null || nextTick <= st.expires_at)
-      ) {
-        ticks += 1;
-        if (st.periodic_effects.length > 0) {
-          changes.push(...runPeriodicEffects(truth, cid, st, deps, rollDice));
-          mutated = true;
-        }
-        if (truth.characters.get(cid).alive === false) break;
-
-        if (st.periodic_save !== null && st.periodic_save.interval_mode === "tick") {
-          const saveConfig = st.periodic_save;
-          const statusLabel = st.name || st.id || "未命名状态";
-          const scope = buildScope(truth, cid, st.rawNode, st.source_cid);
-          const mark = markRollCollectorIndex(rollDice);
-          const save = withRollContext(
-            rollDice,
-            { source: "status_save", label: `状态豁免 · ${statusLabel}`, formula: saveConfig.formula, actorCid: cid },
-            () => evalStatusSaveCheck(saveConfig, scope, rollDice),
-          );
-          annotateRollsSince(rollDice, mark, {
-            total: save.total,
-            gate: { passed: save.passed, dc: saveConfig.dc },
-          });
-          if (save.passed) {
-            changes.push(...removeStatusAt(truth, cid, curIdx, deps));
-            removedCount += 1;
-            mutated = true;
-            savedOut = true;
-            break;
-          }
-        }
-
-        if (st.tick_interval !== null && st.tick_interval > 0) {
-          nextTick += st.tick_interval;
-          if (st.expires_at !== null && nextTick > st.expires_at) {
+      if (mode === "batch") {
+        if (nextTick !== null && nextTick <= clock && (st.expires_at === null || nextTick <= st.expires_at)) {
+          if (st.tick_interval !== null && st.tick_interval > 0) {
+            const effectiveEnd = st.expires_at !== null ? Math.min(clock, st.expires_at) : clock;
+            const batchTicks = Math.floor((effectiveEnd - nextTick) / st.tick_interval) + 1;
+            const elapsed = batchTicks * st.tick_interval;
+            if (st.periodic_effects.length > 0) {
+              changes.push(
+                ...runPeriodicEffects(truth, cid, st, deps, rollDice, { ticks: batchTicks, elapsed }),
+              );
+              mutated = true;
+            }
+            nextTick = nextTick + elapsed;
+            if (st.expires_at !== null && nextTick > st.expires_at) {
+              nextTick = null;
+            }
+          } else {
+            if (st.periodic_effects.length > 0) {
+              changes.push(...runPeriodicEffects(truth, cid, st, deps, rollDice, { ticks: 1, elapsed: 0 }));
+              mutated = true;
+            }
             nextTick = null;
           }
-        } else {
-          nextTick = null;
+        }
+      } else {
+        const stepElapsed = st.tick_interval !== null && st.tick_interval > 0 ? st.tick_interval : 0;
+        while (
+          ticks < MAX_TICKS_PER_STATUS &&
+          nextTick !== null &&
+          nextTick <= clock &&
+          (st.expires_at === null || nextTick <= st.expires_at)
+        ) {
+          ticks += 1;
+          if (st.periodic_effects.length > 0) {
+            changes.push(
+              ...runPeriodicEffects(truth, cid, st, deps, rollDice, { ticks: 1, elapsed: stepElapsed }),
+            );
+            mutated = true;
+          }
+          if (truth.characters.get(cid).alive === false) break;
+
+          if (st.periodic_save !== null && st.periodic_save.interval_mode === "tick") {
+            const saveConfig = st.periodic_save;
+            const statusLabel = st.name || st.id || "未命名状态";
+            const scope = buildScope(truth, cid, st.rawNode, st.source_cid);
+            const mark = markRollCollectorIndex(rollDice);
+            const save = withRollContext(
+              rollDice,
+              { source: "status_save", label: `状态豁免 · ${statusLabel}`, formula: saveConfig.formula, actorCid: cid },
+              () => evalStatusSaveCheck(saveConfig, scope, rollDice),
+            );
+            annotateRollsSince(rollDice, mark, {
+              total: save.total,
+              gate: { passed: save.passed, dc: saveConfig.dc },
+            });
+            if (save.passed) {
+              changes.push(...removeStatusAt(truth, cid, curIdx, deps));
+              removedCount += 1;
+              mutated = true;
+              savedOut = true;
+              break;
+            }
+          }
+
+          if (st.tick_interval !== null && st.tick_interval > 0) {
+            nextTick += st.tick_interval;
+            if (st.expires_at !== null && nextTick > st.expires_at) {
+              nextTick = null;
+            }
+          } else {
+            nextTick = null;
+          }
         }
       }
 
