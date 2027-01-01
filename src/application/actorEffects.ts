@@ -67,6 +67,7 @@ import {
   setAppearance,
   simCharsOf,
 } from "./scheduleEffects.js";
+import { settleTurnStatuses, snapshotActiveTurnStatusCounts } from "./statusEffects.js";
 import { evaluateTriggers, type UiEventItem } from "./triggerEffects.js";
 
 /** 邀请应答上下文（重放输入：正常步来自调度派生，编辑重放来自 result 里保留的 invitation 记录）。 */
@@ -551,6 +552,10 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
     assertActionUsable(draft, ctx.cid, ctx.actionRuntime, actionMarker);
   }
   const stepSeq = ctx.stepSeq ?? draft.sys.pipeline.seq + 1;
+  const preTurnStatusCounts =
+    ctx.invitation === undefined
+      ? snapshotActiveTurnStatusCounts(draft.characters.tree(ctx.cid), draft.world.world)
+      : undefined;
   const changes: VarChange[] = [];
   if (ctx.pkg.relations?.length) changes.push(...draft.characters.updateRelations(ctx.cid, ctx.pkg.relations));
   const upgradeMarker = markers.find((marker) => marker.type === "upgrade");
@@ -650,6 +655,18 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
     ...(actionNoticeKeys !== undefined ? { actionNoticeKeys } : {}),
   });
   changes.push(draft.characters.appendWorkingSetItem(ctx.cid, itemNode));
+  // 正常行动结束时结算本步开始前已存在的定长回合状态（新挂状态从下一次行动起计；on_expire=trigger_gm 已由 handleExpireAction 写入 gm_trigger 与 gm_trigger_batch）
+  if (
+    ctx.invitation === undefined &&
+    draft.characters.get(ctx.cid).alive !== false &&
+    preTurnStatusCounts !== undefined &&
+    preTurnStatusCounts.size > 0
+  ) {
+    const turnSettled = settleTurnStatuses(draft, [ctx.cid], ctx.rollDice, {
+      allowedCountsByCid: new Map([[ctx.cid, preTurnStatusCounts]]),
+    });
+    changes.push(...turnSettled.changes);
+  }
   // 通用触发器：在决策步全部效应落定后求值（边沿检测 + while_true 生命周期 + 级联收敛）
   const triggered = evaluateTriggers(draft, { rollDice: ctx.rollDice });
   changes.push(...triggered.changes);

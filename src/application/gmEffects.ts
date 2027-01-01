@@ -24,7 +24,6 @@ import { spanToMinutes, type AdjudicationPackage, type Event } from "../types.js
 import { executeGmActionCall } from "./actionEffects.js";
 import { applyGmTravels } from "./mapTravelEffects.js";
 import { cleanupChannels, playableCharacters, reconcileDeadCharacters, rederiveGroups, setAppearance } from "./scheduleEffects.js";
-import { settleTurnStatuses } from "./statusEffects.js";
 import { evaluateTriggers, type UiEventItem } from "./triggerEffects.js";
 
 export interface GmAdjudicationContext {
@@ -128,13 +127,6 @@ export function planGmAdjudication(draft: TruthStores, ctx: GmAdjudicationContex
       );
     }
     changes.push(...setAppearance(draft, t.cid, false));
-  }
-  // 回合制持续状态结算（对本轮参与结算的存活角色，在死亡初清之后、组重派生之前）
-  const turnActorCids = [...new Set([...roundCids, ...pkg.durations.map((d) => d.cid)])]
-    .filter((cid) => cid in known && draft.characters.get(cid).alive !== false)
-    .sort();
-  if (turnActorCids.length > 0) {
-    changes.push(...settleTurnStatuses(draft, turnActorCids, ctx.rollDice).changes);
   }
   // 组派生 + 先攻补投（location/timer 是分组判据；组 id 保稳，缺投者单独补投）
   changes.push(...rederiveGroups(draft, ctx.rollDice));
