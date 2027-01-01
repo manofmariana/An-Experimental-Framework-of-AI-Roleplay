@@ -1753,8 +1753,10 @@ function actionArray(element: ContainerDecl): ArrayDecl {
   return { kind: "array", element };
 }
 
-/** 单个动作操作声明（覆盖全部操作变体；status = 系统持续效果条目结构）。 */
+/** 单个动作操作声明（覆盖全部操作变体；status = 系统持续效果条目结构 + 施加期 stackMode 参数）。 */
 function actionOpDeclNode(): ContainerDecl {
+  const applyStatusDecl = cloneDeclNode(SYSTEM_CHAR_TYPES["status_effect"]!) as ContainerDecl;
+  applyStatusDecl.children["stackMode"] = actionTerminal("string");
   return actionContainer({
     kind: actionTerminal("string"),
     path: actionTerminal("string"),
@@ -1766,7 +1768,7 @@ function actionOpDeclNode(): ContainerDecl {
     as_ref: actionTerminal("boolean"),
     overflow: actionTerminal("string"),
     target: actionTerminal("string"),
-    status: cloneDeclNode(SYSTEM_CHAR_TYPES["status_effect"]!) as ContainerDecl,
+    status: applyStatusDecl,
     status_id: actionTerminal("string"),
     status_name: actionTerminal("string"),
     tag: actionTerminal("string"),
