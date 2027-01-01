@@ -74,11 +74,6 @@ const EDITOR_LAYER_OPTIONS = [
   { key: "levelBadges", label: "Lv. 徽标" },
 ];
 
-const TAG_LEVEL_OPTIONS = Array.from({ length: 19 }, (_, index) => {
-  const level = index + 1;
-  return { value: String(level), label: `Lv${level}` };
-});
-
 let mapsDatalistSeq = 0;
 
 function confirmFallback(message) {
@@ -4887,22 +4882,26 @@ export function createMapsEditor({
     }
   }
   // ---- 内容侧 TAG 编辑器 ----
+  const parseTagChainText = (raw) =>
+    String(raw ?? "")
+      .split(/[∧&,，、]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
   function buildTagEditor(tags, onChange) {
-    let currentTags = (Array.isArray(tags) ? tags : []).map((t) => ({
-      name: t?.name ?? "",
-      level: Number.isInteger(t?.level) && t.level >= 1 && t.level <= 19 ? t.level : 1,
-    }));
-    const cloneCurrentTags = () => currentTags.map((t) => ({ name: t.name, level: t.level }));
+    let currentTags = (Array.isArray(tags) ? tags : []).map((chain) =>
+      Array.isArray(chain) ? chain.map((item) => (typeof item === "string" ? item : "")) : [],
+    );
+    const cloneCurrentTags = () => currentTags.map((chain) => [...chain]);
     const wrap = el("div", "maps-tag-editor");
     const head = el("div", "maps-section-head");
-    head.appendChild(el("span", "maps-section-title", "可见性 TAG（留空 = 全员可见）"));
+    head.appendChild(el("span", "maps-section-title", "可见性 TAG 渠道链（留空 = 全员可见）"));
     const addBtn = createButton({
       el,
-      label: "+ TAG",
+      label: "+ 渠道链",
       variant: "ghost",
       size: "sm",
       onClick: () => {
-        currentTags = [...cloneCurrentTags(), { name: "", level: 1 }];
+        currentTags = [...cloneCurrentTags(), [""]];
         onChange(cloneCurrentTags());
       },
     });
@@ -4915,29 +4914,18 @@ export function createMapsEditor({
     }
 
     const list = el("div", "maps-tag-list");
-    currentTags.forEach((tag, idx) => {
+    currentTags.forEach((chain, idx) => {
       const row = el("div", "maps-tag-row");
       const nameInput = createInput({
         el,
-        value: tag.name ?? "",
-        placeholder: "TAG 名称",
-        ariaLabel: `TAG ${idx + 1} 名称`,
+        value: chain.join(" ∧ "),
+        placeholder: "渠道链（链内用 ∧ / , 分隔；留空 = 空链）",
+        ariaLabel: `TAG 渠道链 ${idx + 1}`,
       });
       nameInput.setAttribute("list", datalistId);
       nameInput.oninput = () => {
-        currentTags = currentTags.map((t, i) => (i === idx ? { ...t, name: nameInput.value } : t));
-        onChange(cloneCurrentTags(), { silent: true });
-      };
-
-      const levelSelect = createSelect({
-        el,
-        options: TAG_LEVEL_OPTIONS,
-        value: String(Number.isInteger(tag.level) && tag.level >= 1 && tag.level <= 19 ? tag.level : 1),
-        ariaLabel: `TAG ${idx + 1} 等级`,
-      });
-      levelSelect.classList.add("maps-tag-level");
-      levelSelect.onchange = () => {
-        currentTags = currentTags.map((t, i) => (i === idx ? { ...t, level: Number(levelSelect.value) } : t));
+        const parsed = parseTagChainText(nameInput.value);
+        currentTags = currentTags.map((c, i) => (i === idx ? parsed : c));
         onChange(cloneCurrentTags(), { silent: true });
       };
 
@@ -4951,7 +4939,7 @@ export function createMapsEditor({
           onChange(cloneCurrentTags());
         },
       });
-      row.append(nameInput, levelSelect, delBtn);
+      row.append(nameInput, delBtn);
       list.appendChild(row);
     });
     wrap.appendChild(list);

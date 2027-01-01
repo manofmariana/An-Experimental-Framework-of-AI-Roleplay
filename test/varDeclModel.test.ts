@@ -58,7 +58,7 @@ import {
 
 /** 框架声明键序（= character 根视图呈现序前缀；与服务端 GET /api/framework 同形）。 */
 const SYSTEM_KEYS = [
-  "cid", "name", "reaction", "level", "bonus", "omniscience",
+  "cid", "name", "reaction", "level", "bonus",
   "location", "initiative", "relations", "long_term_memory", "tools",
   "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance",
 ];
@@ -71,7 +71,6 @@ const FRAMEWORK = {
     reaction: "number",
     level: { children: { current: "number", upgraded: "number" } },
     bonus: "number",
-    omniscience: "number",
     location: { children: { name: "string" } },
     initiative: { children: { value: { valueType: "number", nullable: true }, group: { valueType: "number", nullable: true } } },
     relations: { array: { children: { cid: "string", name: "string", impression: "string" } } },
@@ -353,6 +352,7 @@ describe("var-decl-model：结构新增", () => {
     assert.throws(() => m.addDecl("world", "", { name: "value", valueType: "number" }), /保留名/);
     assert.throws(() => m.addDecl("world", "", { name: "tags", valueType: "number" }), /保留名/);
     assert.throws(() => m.addDecl("world", "", { name: "detags", valueType: "number" }), /保留名/);
+    assert.throws(() => m.addDecl("world", "", { name: "extend_tags", valueType: "number" }), /保留名/);
     assert.throws(() => m.addDecl("world", "", { name: "a.b", valueType: "number" }), /不得包含/);
     assert.throws(() => m.addDecl("world", "", { name: "a[0]", valueType: "number" }), /不得包含/);
     assert.throws(() => m.addDecl("world", "", { name: "hp", valueType: "number" }), /已存在/);
@@ -2413,11 +2413,11 @@ describe("var-decl-model：双侧 TAG 列表类型", () => {
     assert.throws(() => m.setDeclFormula("world", "content_pool", { expr: "1", binds: {} }), /number \/ string \/ boolean 末端/);
   });
 
-  it("detags 与 tags 同为容器子键保留名（映射键 / 变量名一律拒绝）", () => {
+  it("detags、extend_tags 与 tags 同为容器子键保留名（映射键 / 变量名一律拒绝）", () => {
     const t = makeTemplate();
     const m = modelOf(t);
     (t.world.children as any).table = { map: { children: { on: "boolean" } } };
-    for (const key of ["value", "tags", "detags", "formula"]) {
+    for (const key of ["value", "tags", "detags", "extend_tags", "formula"]) {
       assert.throws(() => m.addDecl("world", "", { name: key, valueType: "number" }), /保留名/);
       assert.throws(() => m.updateMapKeys("world", "table", [key]), /保留名/);
     }
@@ -2665,14 +2665,14 @@ describe("var-decl-model：数值末端路由规则（routing）", () => {
 
 describe("var-decl-model：ref / active_when 保留名与声明级 active_when", () => {
   it("保留名集合包含 ref 与 active_when（变量名、类型名、类型字段与 map 键一律拒绝）", () => {
-    assert.deepEqual([...HIDDEN_META_KEYS], ["tags", "detags", "ref", "active_when"]);
+    assert.deepEqual([...HIDDEN_META_KEYS], ["tags", "detags", "extend_tags", "ref", "active_when"]);
     const t: any = {
       world: { children: { hp: "number", table: { map: { children: { on: "boolean" } } } } },
       character: { children: { attachtags: "string_list", has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] }] } } } },
       types: { item: { children: { label: "string" } } },
     };
     const m = modelOf(t);
-    for (const key of ["value", "tags", "detags", "formula", "ref", "active_when"]) {
+    for (const key of ["value", "tags", "detags", "extend_tags", "formula", "ref", "active_when"]) {
       assert.equal(isDynamicKeyName(key), false);
       assert.throws(() => m.addDecl("world", "", { name: key, valueType: "number" }), /保留名/);
       assert.throws(() => m.renameDecl("world", "hp", key), /保留名/);

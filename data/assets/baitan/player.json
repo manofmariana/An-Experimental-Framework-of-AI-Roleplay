@@ -15,7 +15,6 @@
   "channel": null,
   "acted": false,
   "level": { "current": 1, "upgraded": 1 },
-  "omniscience": 0,
   "isPlayer": true,
   "relations": [],
   "tools": [

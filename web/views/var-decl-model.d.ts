@@ -4,7 +4,7 @@
 
 export const VALUE_TYPES: readonly string[];
 
-/** 实例节点隐藏元槽键（tags / detags / ref / active_when；不占业务键名）。 */
+/** 实例节点隐藏元槽键（tags / detags / extend_tags / ref / active_when；不占业务键名）。 */
 export const HIDDEN_META_KEYS: ReadonlySet<string>;
 
 /** 结构化数组容量溢出策略封闭集（与服务端模板契约一致）。 */
@@ -356,7 +356,7 @@ export function classifyRawDecl(raw: unknown): any;
  * 末端覆盖作者声明，两侧同为容器 / 内联数组 / 内联映射时递归合并子键。返回新对象。
  */
 export function mergeRawDeclChildren(fwChildren: unknown, authorChildren: unknown): Record<string, unknown>;
-/** 映射动态键名合法性（非空、非 value/tags/detags/formula/ref/active_when、不含 . [ ]、非纯数字、非 "*"）。 */
+/** 映射动态键名合法性（非空、非 value/tags/detags/extend_tags/formula/ref/active_when、不含 . [ ]、非纯数字、非 "*"）。 */
 export function isDynamicKeyName(key: string): boolean;
 export function defaultValueFor(valueType: ValueType): unknown;
 export function validateBaseName(name: string): void;

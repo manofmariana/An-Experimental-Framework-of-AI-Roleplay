@@ -64,7 +64,7 @@ const SAMPLE_OPENINGS = [
       },
       {
         content: "@C1001 提着油灯在栈桥尽头暗中打量新来的旅人。",
-        tags: [{ name: "C1001", level: 4 }],
+        tags: [["C1001"]],
       },
     ],
   },
@@ -76,7 +76,7 @@ const SAMPLE_OPENINGS = [
     events: [
       {
         content: "@C0 在晨钟声中醒来。",
-        tags: [{ name: "C0", level: 2 }],
+        tags: [["C0"]],
       },
     ],
   },
@@ -121,7 +121,7 @@ describe("开场白 HTTP API（GET/PUT /api/worlds/:setId/openings）", () => {
           id: "bad_tag",
           title: "越界",
           prose: "正文",
-          events: [{ content: "事件", tags: [{ name: "C0", level: 20 }] }],
+          events: [{ content: "事件", tags: [[""]] }],
         },
       ],
     });
@@ -188,7 +188,7 @@ describe("开场白会话落账、选择语义、滑窗衔接与回滚保留", (
     assert.equal(events1[0]!.kind.value, "opening");
     assert.deepEqual(events1[0]!.content.tags, []);
     assert.equal(events1[1]!.id.value, "evt_2");
-    assert.deepEqual(events1[1]!.content.tags, [{ name: "C1001", level: 4 }]);
+    assert.deepEqual(events1[1]!.content.tags, [["C1001"]]);
 
     const hist1 = buildHistory(events1, archive1, s1.getPipelineCurrent());
     assert.equal(hist1.mode, "full");
@@ -232,7 +232,7 @@ describe("开场白会话落账、选择语义、滑窗衔接与回滚保留", (
       dice: [12, 10, 10, 10, 10, 10],
       gm: [
         {
-          events: [{ text: "@C0 在码头环顾四周", tags: [{ name: "C0", level: 1 }], location: "码头" }],
+          events: [{ text: "@C0 在码头环顾四周", tags: [["C0"]], location: "码头" }],
           narrativity: "skip",
           deltas: [],
           durations: [{ cid: "C0", span: { min: 5 } }],

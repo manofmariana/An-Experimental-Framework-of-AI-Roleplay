@@ -243,13 +243,17 @@ function matchesQuery(node, query) {
       if (typeof rule?.threshold === "string") fields.push(rule.threshold);
     }
   }
-  for (const entry of node.tags) {
-    if (typeof entry.name === "string") fields.push(entry.name);
-    if (typeof entry.category === "string") fields.push(entry.category);
+  for (const chain of node.tags) {
+    if (!Array.isArray(chain)) continue;
+    for (const entry of chain) {
+      if (typeof entry === "string") fields.push(entry);
+      else if (entry !== null && typeof entry === "object" && typeof entry.category === "string") {
+        fields.push(entry.category);
+      }
+    }
   }
   for (const entry of node.detags) {
-    if (typeof entry.name === "string") fields.push(entry.name);
-    if (typeof entry.category === "string") fields.push(entry.category);
+    if (typeof entry === "string") fields.push(entry);
   }
   for (const field of fields) {
     if (typeof field === "string" && field.toLowerCase().includes(query)) return true;
@@ -707,11 +711,17 @@ export function createVarCanvasModel({
   }
 
   /** 声明树视图节点 → 画布节点（world / character；TAG 附加直挂同名节点）。 */
+  function cloneAttachChains(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((chain) => Array.isArray(chain))
+      .map((chain) => chain.map((entry) => (typeof entry === "string" ? entry : { ...entry })));
+  }
   function declCanvasNode(viewId, declNode, parentId, depth, tagsIndex) {
     const path = typeof declNode.path === "string" ? declNode.path : "";
     const tagNode = tagsIndex.get(path) ?? null;
-    const tags = tagNode !== null && Array.isArray(tagNode.entries) ? tagNode.entries.map((entry) => ({ ...entry })) : [];
-    const detags = tagNode !== null && Array.isArray(tagNode.detags) ? tagNode.detags.map((entry) => ({ ...entry })) : [];
+    const tags = tagNode !== null ? cloneAttachChains(tagNode.entries) : [];
+    const detags = tagNode !== null && Array.isArray(tagNode.detags) ? [...tagNode.detags] : [];
     const hasLegacyChildren = tagNode !== null && tagNode.hasLegacyChildren === true;
     // systemTerminal = 系统核心末端（只读锁）；systemPath = 系统沿途容器/数组（可扩展）
     const systemTerminal = declNode.systemTerminal === true;
@@ -840,8 +850,8 @@ export function createVarCanvasModel({
         kind: "root",
         nodeTone: "root",
         root: viewId,
-        tags: rootEntries.map((entry) => ({ ...entry })),
-        detags: rootDetags.map((entry) => ({ ...entry })),
+        tags: cloneAttachChains(rootEntries),
+        detags: [...rootDetags],
         canAddChild: true,
         canAttachTags: true,
         addPath: "",
@@ -1705,8 +1715,8 @@ export function createVarCanvasModel({
         if (node.view === "types") {
           declModel.changeTypeFieldType(node.typeName, node.path, addSpec);
         } else {
-          const selfEntries = node.tags.map((entry) => ({ ...entry }));
-          const selfDetags = node.detags.map((entry) => ({ ...entry }));
+          const selfEntries = cloneAttachChains(node.tags);
+          const selfDetags = [...node.detags];
           const counts = tagEntryCountUnder(node.view, node.path);
           const mustReset =
             selfEntries.length + selfDetags.length + counts.subtree > 0 ||

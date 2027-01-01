@@ -7,11 +7,12 @@
  *   追加整数组落账，目标为字典条目路径时直接 = 写入该键；
  * - 元素移除：数组元素（按末段 `[index]` / `[id=...]`）过滤删除后整数组 = 落账，或
  *   字典键删除后整字典 = 落账；
- * - 内容侧挂载 tags/detags 的增/删/替换（等级严格 1-19，20 级系统全知独占拒收）；
+ * - 内容侧挂载 tags/detags/extend_tags 的增/删/替换；
  * - 同值幂等标量写辅助（= 且当前值相等时零落账）。
  *
  * 所有写路径最终经 writeVars / insertByCategory 落账，从动级联与回溯可逆性沿用同一通道。
  */
+import type { TagChains, TagExtendInput } from "../tags/evaluate.js";
 import { assertValidRefPath } from "../vars/refs.js";
 import {
   parseAbsPath,
@@ -23,8 +24,9 @@ import {
 import {
   isShellInstance,
   isTerminalInstance,
-  parseTagMountList,
-  type TagMount,
+  parseDetags,
+  parseExtendTags,
+  parseTagChains,
 } from "../vars/tree.js";
 import { insertByCategory, type CategoryInsertTarget } from "./varCategory.js";
 import type { VarChange } from "./varChanges.js";
@@ -54,8 +56,9 @@ export interface CopyVarElementSpec {
 export interface MutateContentTagsSpec {
   path: string;
   op: "add" | "remove" | "replace";
-  channel: "tags" | "detags";
-  mounts: TagMount[];
+  channel: "tags" | "detags" | "extend_tags";
+  /** tags: TagChains; detags: string[]; extend_tags: TagExtendInput */
+  value: TagChains | string[] | TagExtendInput;
   writeChannel?: WriteChannel;
 }
 
@@ -358,8 +361,8 @@ function stableRefPathOf(info: ResolvedPathInfo, fromPath: string): string {
 // ---------------------------------------------------------------------------
 
 /**
- * 递归深拷贝并剥离实例级 tags/detags：末端外壳保留 tags: []、删除 detags；容器对象删除
- * tags/detags 键；保留 value/formula/ref/active_when 及全部业务子字段。
+ * 递归深拷贝并剥离实例级 tags/detags/extend_tags：末端外壳保留 tags: []、删除 detags/extend_tags；
+ * 容器对象删除 tags/detags/extend_tags 键；保留 value/formula/ref/active_when 及全部业务子字段。
  */
 export function stripInstanceTags(node: unknown): unknown {
   if (Array.isArray(node)) return node.map((item) => stripInstanceTags(item));
@@ -367,7 +370,7 @@ export function stripInstanceTags(node: unknown): unknown {
   if (isShellInstance(node)) {
     const out: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(node)) {
-      if (key === "tags" || key === "detags") continue;
+      if (key === "tags" || key === "detags" || key === "extend_tags") continue;
       out[key] = key === "value" ? JSON.parse(JSON.stringify(value ?? null)) : stripInstanceTags(value);
     }
     out["tags"] = [];
@@ -375,7 +378,7 @@ export function stripInstanceTags(node: unknown): unknown {
   }
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(node)) {
-    if (key === "tags" || key === "detags") continue;
+    if (key === "tags" || key === "detags" || key === "extend_tags") continue;
     out[key] = stripInstanceTags(value);
   }
   return out;
@@ -531,22 +534,23 @@ export function removeVarElement(
 // 内容侧挂载变更
 // ---------------------------------------------------------------------------
 
-/** 内容侧 tags / detags 的增/删/替换（严格 1-19 级，20 级系统全知独占拒收）。 */
+/** 内容侧 tags / detags / extend_tags 的增/删/替换。 */
 export function mutateContentTags(
   stores: VarWriteStores,
   spec: MutateContentTagsSpec,
   deps: VarWriteDeps,
 ): VarChange[] {
-  for (const mount of spec.mounts) {
-    if (isPlainObject(mount) && mount.level === 20) {
-      throw new Error("内容侧 TAG 挂载等级 20 为系统全知独占，拒绝写入");
-    }
-  }
-  const mounts = parseTagMountList(spec.mounts, `${spec.path}.${spec.channel} 写值`);
+  const label = `${spec.path}.${spec.channel} 写值`;
+  const value =
+    spec.channel === "tags"
+      ? parseTagChains(spec.value, label)
+      : spec.channel === "detags"
+        ? parseDetags(spec.value, label)
+        : parseExtendTags(spec.value, label);
   const op = spec.op === "add" ? "+=" : spec.op === "remove" ? "-=" : "=";
   return writeVars(
     stores,
-    [{ path: `${spec.path}.${spec.channel}`, op, value: mounts }],
+    [{ path: `${spec.path}.${spec.channel}`, op, value }],
     spec.writeChannel ?? "generic",
     deps,
   );

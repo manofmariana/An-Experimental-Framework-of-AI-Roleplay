@@ -363,7 +363,7 @@ describe("triggers-model：自定义触发器", () => {
       { type: "object_tag", fields: { target: "c.cid", tag: "湿透", lifecycle: "while_true" } },
       {
         type: "content_tag",
-        fields: { path: "world.weather", tag: "雨", channel: "detags", level: 5, lifecycle: "permanent" },
+        fields: { path: "world.weather", tag: "雨", channel: "detags", lifecycle: "permanent" },
       },
       { type: "set_var", fields: { path: "world.rainy", expr: "true", lifecycle: "while_true" } },
       {
@@ -404,7 +404,9 @@ describe("triggers-model：自定义触发器", () => {
     assert.deepEqual(saved.effects.map((effect: any) => effect.type), TRIGGER_EFFECT_TYPES);
     assert.equal(saved.effects[0].lifecycle, "while_true");
     assert.equal(saved.effects[1].lifecycle, "permanent");
-    assert.equal(saved.effects[1].level, 5);
+    assert.equal(saved.effects[1].channel, "detags");
+    assert.equal(saved.effects[1].tag, "雨");
+    assert.equal(saved.effects[1].level, undefined);
     assert.equal(saved.effects[2].expr, "true");
     assert.equal(saved.effects[2].value, undefined, "expr 优先时清理 value");
     assert.deepEqual(saved.effects[3].category_target, { kind: "character", cid: "C0" });

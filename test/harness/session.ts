@@ -81,11 +81,11 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** 目录元素 id（外壳 {value,tags} 或简写字符串）+ id 末端 TAG 挂载。 */
-function directoryEntryOf(raw: unknown): { id: string; tags: { name: string; level: number }[] } | null {
+function directoryEntryOf(raw: unknown): { id: string; tags: string[][] } | null {
   if (!isPlainObject(raw)) return null;
   const field = raw["id"];
   if (isPlainObject(field) && typeof field["value"] === "string") {
-    const tags = Array.isArray(field["tags"]) ? (field["tags"] as { name: string; level: number }[]) : [];
+    const tags = Array.isArray(field["tags"]) ? (field["tags"] as string[][]) : [];
     return { id: field["value"], tags };
   }
   if (typeof field === "string") return { id: field, tags: [] };

@@ -133,11 +133,11 @@ export function planGmAdjudication(draft: TruthStores, ctx: GmAdjudicationContex
   // 频道清理 pass：全部持有者同地 → 全清 + 非组位置持有者按 leave 处理
   changes.push(...cleanupChannels(draft));
   // 事件逐条 commit（事件数 = GM 计划的新组划分；元素 = 全字段末端外壳——
-  // GM text → content.value、tags → content.tags（空数组程序补全本轮行动者 cid 类 TAG 一级），
+  // GM text → content.value、tags → content.tags（空数组程序补全本轮行动者 cid 单 TAG 链），
   // t/kind/location 等字段的 tags 留空（挂哪些字段是 GM 输出契约的事，结构先立）
   const committed: Event[] = [];
   for (const ev of pkg.events) {
-    const shell = <T extends string | number>(value: T): { value: T; tags: { name: string; level: number }[] } => ({
+    const shell = <T extends string | number>(value: T): { value: T; tags: string[][] } => ({
       value,
       tags: [],
     });
@@ -149,7 +149,7 @@ export function planGmAdjudication(draft: TruthStores, ctx: GmAdjudicationContex
       ...(ev.location !== undefined ? { location: shell(ev.location) } : {}),
       content: {
         value: ev.text,
-        tags: ev.tags.length > 0 ? ev.tags : roundCids.map((cid) => ({ name: cid, level: 1 })),
+        tags: ev.tags.length > 0 ? ev.tags : roundCids.map((cid) => [cid]),
       },
     };
     draft.events.append(event);

@@ -802,7 +802,7 @@ describe("statusEffects：应用层生命周期与会话内核集成", () => {
         name: "永久冰封",
         duration_mode: "indefinite",
         block_action: true,
-        tags: [{ name: "vis", level: 1 }],
+        tags: [["vis"]],
       },
       { rollDice: fixedDice(1) },
     );

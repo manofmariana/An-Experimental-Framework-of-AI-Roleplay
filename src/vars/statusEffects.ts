@@ -3,13 +3,14 @@
  *
  * - 支持参数化模板（经 `ref` 展开并合并实例覆写）、条件激活（`active_when`）与显式开关（`enabled`）；
  * - 统一解码外壳 `{ value, tags }` 与原始简写；
- * - 提取生效状态的动态数值路由（`collectStatusRoutes`）、向宿主根注入的内容侧 `detags`
- *   （`collectStatusHostDetags`）、主动行动封锁判定（`isActorActionBlockedByStatus`）与
+ * - 提取生效状态的动态数值路由（`collectStatusRoutes`）、向宿主根注入的内容侧 `host_extend_tags`
+ *   （`collectStatusHostExtendTags`）、主动行动封锁判定（`isActorActionBlockedByStatus`）与
  *   定长分钟事件最近时刻（`nextStatusEventTimeOf`）；
  * - 支持含骰子公式求值（`evalStatusFormula`）与豁免检定求值（`evalStatusSaveCheck`）。
  */
 import { defaultDice, type DicePort } from "../shared/dice.js";
 import type { FormulaValue } from "../shared/formula.js";
+import { normalizeTagExtend, type TagExtendInput, type TagExtendRule } from "../tags/evaluate.js";
 import { compileScopedFormula, isNodeActive, readScopedVariable } from "./activeWhen.js";
 import { resolveNodeOverlay } from "./refs.js";
 import {
@@ -21,7 +22,6 @@ import {
   type ValueRouteMode,
   type ValueRouteRule,
 } from "./routing.js";
-import type { TagMount } from "./template.js";
 
 export const STATUS_DURATION_MODES = ["fixed_time", "fixed_turns", "indefinite"] as const;
 export type StatusDurationMode = (typeof STATUS_DURATION_MODES)[number];
@@ -93,7 +93,7 @@ export interface ResolvedStatusEffect {
   removetags: string[];
   attachabilities: string[];
   removeabilities: string[];
-  host_detags: TagMount[];
+  host_extend_tags: TagExtendRule[];
   immune_tags: string[];
   modifiers: string[];
   periodic_effects: StatusPeriodicEffect[];
@@ -109,7 +109,7 @@ export interface StatusFormulaScope {
   worldRoot?: unknown;
 }
 
-const SHELL_KEYS = new Set(["value", "tags", "detags", "formula"]);
+const SHELL_KEYS = new Set(["value", "tags", "detags", "extend_tags", "formula"]);
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -159,19 +159,38 @@ function asStringList(v: unknown): string[] {
   return raw.filter((item): item is string => typeof item === "string");
 }
 
-function asTagMountList(v: unknown): TagMount[] {
+function asTagExtendRules(v: unknown): TagExtendRule[] {
   const raw = unwrapTerminal(v);
-  if (!Array.isArray(raw)) return [];
-  const out: TagMount[] = [];
-  for (const item of raw) {
-    if (!isPlainObject(item)) continue;
-    const name = item["name"];
-    const level = item["level"];
-    if (typeof name === "string" && name.length > 0 && typeof level === "number" && Number.isFinite(level)) {
-      out.push({ name, level });
-    }
+  if (raw === undefined || raw === null) return [];
+  if (Array.isArray(raw)) {
+    const valid = raw.every((item) => {
+      if (!isPlainObject(item)) return false;
+      const when = item["when"];
+      const add = item["add"];
+      const whenOk =
+        (typeof when === "string" && when.length > 0) ||
+        (Array.isArray(when) && when.length > 0 && when.every((t) => typeof t === "string" && t.length > 0));
+      const addOk = Array.isArray(add) && add.length > 0 && add.every((t) => typeof t === "string" && t.length > 0);
+      return whenOk && addOk;
+    });
+    if (!valid) return [];
+  } else if (isPlainObject(raw)) {
+    const valid = Object.entries(raw).every(
+      ([k, val]) =>
+        k.length > 0 &&
+        Array.isArray(val) &&
+        val.length > 0 &&
+        val.every((t) => typeof t === "string" && t.length > 0),
+    );
+    if (!valid) return [];
+  } else {
+    return [];
   }
-  return out;
+  try {
+    return normalizeTagExtend(raw as TagExtendInput);
+  } catch {
+    return [];
+  }
 }
 
 function asEnum<T extends string>(v: unknown, allowed: readonly T[], fallback: T): T {
@@ -307,7 +326,7 @@ export function resolveStatusEffectNode(
     removetags: asStringList(overlayed["removetags"]),
     attachabilities: asStringList(overlayed["attachabilities"]),
     removeabilities: asStringList(overlayed["removeabilities"]),
-    host_detags: asTagMountList(overlayed["host_detags"]),
+    host_extend_tags: asTagExtendRules(overlayed["host_extend_tags"]),
     immune_tags: asStringList(overlayed["immune_tags"]),
     modifiers: asStringList(overlayed["modifiers"]),
     periodic_effects: decodePeriodicEffects(overlayed["periodic_effects"]),
@@ -388,17 +407,17 @@ export function collectStatusAbsRoutes(
   return out;
 }
 
-/** 汇总所有生效状态向宿主角色根注入的内容侧 `host_detags`（按 name+level 去重保序）。 */
-export function collectStatusHostDetags(charTree: unknown, worldRoot?: unknown): TagMount[] {
-  const out: TagMount[] = [];
+/** 汇总所有生效状态向宿主角色根注入的内容侧 `host_extend_tags`（按归一化规则签名去重保序）。 */
+export function collectStatusHostExtendTags(charTree: unknown, worldRoot?: unknown): TagExtendRule[] {
+  const out: TagExtendRule[] = [];
   const seen = new Set<string>();
   for (const status of readCharacterStatuses(charTree, worldRoot)) {
     if (!status.active) continue;
-    for (const mount of status.host_detags) {
-      const key = `${mount.name}\u0000${mount.level}`;
+    for (const rule of status.host_extend_tags) {
+      const key = JSON.stringify([rule.when, rule.add]);
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ name: mount.name, level: mount.level });
+      out.push({ when: [...rule.when], add: [...rule.add] });
     }
   }
   return out;

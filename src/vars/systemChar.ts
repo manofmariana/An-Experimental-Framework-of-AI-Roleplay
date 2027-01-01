@@ -2,7 +2,7 @@
  * 角色系统声明分支与框架字段语义（纯逻辑；对 template/tree 仅 type-import，保持零运行时
  * 出边——template.ts 解析期并入本模块常量，反向运行时会成环）。
  *
- * 角色顶层字段（cid/name/reaction/level/omniscience/location/initiative/relations/
+ * 角色顶层字段（cid/name/reaction/level/location/initiative/relations/
  * long_term_memory/tools + 调度字段 acted/action_used/group/channel/channel_role/
  * channel_methods/timer/isPlayer/appearance）与世界作者变量同住一棵实例树：
  * 本模块持有系统声明子树（代码常量，不进世界包模板文件），parseVarsTemplate 解析时并入
@@ -118,7 +118,13 @@ export const SYSTEM_CHAR_TYPES: Readonly<Record<string, ContainerDecl>> = {
     removetags: terminal("tag_object_list"),
     attachabilities: terminal("ability_list"),
     removeabilities: terminal("ability_list"),
-    host_detags: terminal("tag_content_list"),
+    host_extend_tags: {
+      kind: "array",
+      element: container({
+        when: terminal("string_list", { required: true }),
+        add: terminal("string_list", { required: true }),
+      }),
+    } satisfies ArrayDecl,
     immune_tags: terminal("tag_object_list"),
     modifiers: terminal("string_list"),
     periodic_effects: {
@@ -192,7 +198,6 @@ export const SYSTEM_CHAR_CHILDREN: Readonly<Record<string, DeclNode>> = {
   reaction: terminal("number"),
   level: container({ current: terminal("number"), upgraded: terminal("number") }),
   bonus: terminal("number"),
-  omniscience: terminal("number"),
   /** 地点：系统声明 name 与可选坐标数组 coords；level 等语义由作者在模板里作可选扩展声明。 */
   location: container({
     name: terminal("string"),
@@ -329,7 +334,6 @@ export const CHARACTER_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
   "level.current": { presence: "required", write: "free" },
   "level.upgraded": { presence: "required", write: "free" },
   bonus: { presence: "required", write: "free" },
-  omniscience: { presence: "required", write: "free" },
   location: { presence: "required", write: "free" },
   "location.name": { presence: "required", write: "free" },
   "location.coords": { presence: "optional", write: "program" },
@@ -381,7 +385,6 @@ export const SECONDARY_SYSTEM_CHAR_KEYS: ReadonlySet<string> = new Set([
   "alive",
   "name",
   "reaction",
-  "omniscience",
   "location",
   "location.name",
   "initiative",
@@ -524,11 +527,6 @@ export function validateFrameworkValue(rel: string, value: unknown): void {
         fail(key, "必须是非负有限数值");
       }
       return;
-    case "omniscience":
-      if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 19) {
-        fail(key, "必须是 0-19 整数");
-      }
-      return;
     case "timer":
       if (value !== null && (typeof value !== "number" || !Number.isInteger(value) || value < 0)) {
         fail(key, "必须是非负整数或 null");
@@ -599,9 +597,9 @@ export function validateFrameworkValue(rel: string, value: unknown): void {
   }
 }
 
-const SHELL_KEYS = new Set(["value", "tags", "detags", "formula"]);
+const SHELL_KEYS = new Set(["value", "tags", "detags", "extend_tags", "formula"]);
 
-/** 末端外壳判定：键集 ⊆ {value, tags, detags, formula} 且含 value（容器子键名可为 value，不能只凭该键判定）。 */
+/** 末端外壳判定：键集 ⊆ {value, tags, detags, extend_tags, formula} 且含 value（容器子键名可为 value，不能只凭该键判定）。 */
 function isShellNode(node: Record<string, unknown>): boolean {
   return Object.hasOwn(node, "value") && Object.keys(node).every((key) => SHELL_KEYS.has(key));
 }

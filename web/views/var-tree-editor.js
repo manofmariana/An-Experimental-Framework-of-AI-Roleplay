@@ -12,8 +12,8 @@
  * - 状态操作按钮（数组元素 +/×、tags）收在行尾 .vte-actions，行 hover 才浮现；
  *   结构化数组行尾「+」追加空白元素（只动实例不动模板；relations 开行内 CID
  *   表单追加条目）；
- * - 内容侧 TAG 槽 = 节点自身 tags / detags 两组 chip 胶囊（名称 + 等级小字 + ×），
- *   行尾小型添加（名称 datalist 来自框架内置系统 TAG 建议，允许自由输入 + level 1-19）；
+ * - 内容侧 TAG 槽 = 节点自身 tags（DNF 渠道链，链内 ∧ 连接）/ detags（纯名剥离）两组 chip 胶囊，
+ *   行尾小型添加（名称 datalist 来自框架内置系统 TAG 建议，允许自由输入）；
  *   角色根 / 世界根、容器、数组元素、字典条目与末端全部可编（数组本体不挂载）；
  *   附加来源 tags（模型 attachTags）以「附加」徽记只读 chip 并入正向 chips 区
  *   （无 ×、不出添加控件），tags 钮计数 `n−m`；
@@ -93,16 +93,19 @@ export function createVarTreeEditor({ el, model, onEdit }) {
   /** string_list 文本域 ↔ 数组：每行一个，尾部空行丢弃。 */
   const linesToList = (text) => (text.trim() === "" ? [] : text.replace(/\n+$/, "").split("\n"));
 
-  /** 内容侧挂载 chips（外壳 / 节点隐藏 tags 与 detags）：chip = 名称 + 等级小字 + ×；行尾小型添加。
+  function formatChain(chain) {
+    if (!Array.isArray(chain) || chain.length === 0) return "[]";
+    return chain.join(" ∧ ");
+  }
+  /** 内容侧挂载 chips（外壳 / 节点隐藏 tags 渠道链与 detags 剥离名）；
    *  attachItems = 附加来源只读 chips（「附加」徽记、无 × 不参与编辑），只作显示；
-   *  opts.detag = 负向移除条目（chip 带 − 前缀与负向样式）。 */
+   *  opts.detag = 负向移除名列表（string[]，chip 带 − 前缀与负向样式）。 */
   function renderChips(items, apply, readonly, attachItems, opts = {}) {
     const detag = opts.detag === true;
     const box = el("span", "vte-chips");
     items.forEach((item, i) => {
       const chip = el("span", detag ? "vte-chip vte-chip-detag" : "vte-chip");
-      chip.appendChild(el("span", null, detag ? `−${item.name}` : item.name));
-      chip.appendChild(el("span", "vte-chip-level", `Lv${item.level}`));
+      chip.appendChild(el("span", null, detag ? `−${item}` : formatChain(item)));
       if (!readonly) {
         const x = el("button", "vte-chip-x", "×");
         x.title = detag ? "移除该负向条目" : "移除";
@@ -114,8 +117,7 @@ export function createVarTreeEditor({ el, model, onEdit }) {
     for (const item of attachItems ?? []) {
       const chip = el("span", "vte-chip vte-chip-attach");
       chip.title = "附加来源（vars-tags 读取期合并），只读不落实例值";
-      chip.appendChild(el("span", null, item.name));
-      chip.appendChild(el("span", "vte-chip-level", `Lv${item.level}`));
+      chip.appendChild(el("span", null, formatChain(item)));
       chip.appendChild(el("span", "vte-badge", "附加"));
       box.appendChild(chip);
     }
@@ -123,21 +125,28 @@ export function createVarTreeEditor({ el, model, onEdit }) {
       const name = el("input");
       name.type = "text";
       name.setAttribute("list", datalistId);
-      name.placeholder = detag ? "要移除的 TAG 名" : "TAG 名";
-      const level = el("input");
-      level.type = "number";
-      level.min = "1";
-      level.max = "19";
-      level.value = "1";
-      level.title = "等级 1-19（20 级为系统全知独占层）";
-      const add = iconBtn("+", detag ? "添加负向移除条目" : "添加 TAG", () =>
+      name.placeholder = detag ? "要移除的 TAG 名" : "渠道链 TAG（链内用 ∧ / , 分隔）";
+      const add = iconBtn("+", detag ? "添加负向移除条目" : "添加渠道链", () =>
         runOp(() => {
-          const nm = name.value.trim();
-          if (nm === "") throw new Error("TAG 名不能为空");
-          apply([...items, { name: nm, level: Number(level.value) }]);
+          const raw = name.value.trim();
+          if (detag) {
+            if (raw === "") throw new Error("TAG 名不能为空");
+            apply([...items, raw]);
+            return;
+          }
+          if (raw === "[]") {
+            apply([...items, []]);
+            return;
+          }
+          const chain = raw
+            .split(/[∧&,，、]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (chain.length === 0) throw new Error("TAG 名不能为空");
+          apply([...items, chain]);
         }),
       );
-      box.append(name, level, add);
+      box.append(name, add);
     }
     return box;
   }

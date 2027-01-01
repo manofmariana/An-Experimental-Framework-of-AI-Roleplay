@@ -28,10 +28,8 @@ export interface MapScale {
   unit: MapDistanceUnit;
 }
 
-export interface MapTagMount {
-  name: string;
-  level: number;
-}
+export type MapTagChain = string[];
+export type MapTagChains = MapTagChain[];
 
 export interface MapLevelRule {
   when: string;
@@ -94,7 +92,7 @@ export interface MapRegionDraft {
   labelOffset?: MapLabelOffset | null | undefined;
   labelHidden: boolean;
   description: string;
-  tags: MapTagMount[];
+  tags: MapTagChains;
 }
 
 export interface MapRoadDraft {
@@ -114,7 +112,7 @@ export interface MapRoadDraft {
   labelOffset?: MapLabelOffset | null | undefined;
   labelHidden: boolean;
   description: string;
-  tags: MapTagMount[];
+  tags: MapTagChains;
 }
 
 export interface MapLocationDraft {
@@ -133,7 +131,7 @@ export interface MapLocationDraft {
   labelOffset?: MapLabelOffset | null | undefined;
   labelHidden: boolean;
   description: string;
-  tags: MapTagMount[];
+  tags: MapTagChains;
 }
 
 export interface MapBarrierDraft {
@@ -146,7 +144,7 @@ export interface MapBarrierDraft {
   labelOffset?: MapLabelOffset | null | undefined;
   labelHidden: boolean;
   description: string;
-  tags: MapTagMount[];
+  tags: MapTagChains;
 }
 
 export interface MapDefinitionDraft {
@@ -206,7 +204,7 @@ export interface MapsRegistryPayload {
       labelOffset?: MapLabelOffset;
       labelHidden?: boolean;
       description?: string;
-      tags?: MapTagMount[];
+      tags?: MapTagChains;
     }>;
     barriers?: Array<{
       id: string;
@@ -218,7 +216,7 @@ export interface MapsRegistryPayload {
       labelOffset?: MapLabelOffset;
       labelHidden?: boolean;
       description?: string;
-      tags?: MapTagMount[];
+      tags?: MapTagChains;
     }>;
     regions: Array<{
       id: string;
@@ -236,7 +234,7 @@ export interface MapsRegistryPayload {
       labelOffset?: MapLabelOffset;
       labelHidden?: boolean;
       description?: string;
-      tags?: MapTagMount[];
+      tags?: MapTagChains;
     }>;
     locations: Array<{
       id: string;
@@ -254,7 +252,7 @@ export interface MapsRegistryPayload {
       labelOffset?: MapLabelOffset;
       labelHidden?: boolean;
       description?: string;
-      tags?: MapTagMount[];
+      tags?: MapTagChains;
     }>;
   }>;
 }

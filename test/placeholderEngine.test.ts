@@ -8,6 +8,7 @@ import {
   type PlaceholderSegment,
 } from "../src/compile/placeholders.js";
 import { renderPrompt, type RenderHost, type SourceEntry, type VarsView } from "../src/compile/render.js";
+import type { TagChains } from "../src/tags/evaluate.js";
 import { parseVarsTemplate, type VarsTemplate } from "../src/vars/template.js";
 
 // ---------------------------------------------------------------------------
@@ -37,7 +38,7 @@ const CHARS: Record<string, unknown> = {
     hp: { value: 10, tags: [] },
     note: { value: "甲的笔记", tags: [] },
     items: [
-      { name: { value: "剑", tags: [] }, secret: { value: "毒刃", tags: [{ name: "秘密", level: 1 }] } },
+      { name: { value: "剑", tags: [] }, secret: { value: "毒刃", tags: [["秘密"]] } },
       { name: { value: "盾", tags: [] }, secret: { value: "无", tags: [] } },
     ],
   },
@@ -53,10 +54,9 @@ const WORLD: unknown = {
   region: { name: { value: "白潭", tags: [] } },
 };
 
-/** vars 测试 host：读者 TAG 集/全知权重可配；扁平 entries 可配。 */
+/** vars 测试 host：读者 TAG 集/系统全知开关可配；扁平 entries 可配。 */
 function makeHost(options?: {
   readerTags?: string[];
-  weight?: number;
   force?: boolean;
   entries?: SourceEntry[];
   events?: unknown[];
@@ -65,7 +65,6 @@ function makeHost(options?: {
 }): RenderHost {
   const scope: VarsView["filter"]["scope"] = {
     tags: new Set([...(options?.readerTags ?? []), ...(options?.force === true ? ["强制全知"] : [])]),
-    omniscienceWeight: options?.weight ?? 0,
     categoryInstances: { cid: new Set(Object.keys(CHARS)) },
   };
   return {
@@ -202,8 +201,8 @@ describe("落盘根：TAG 过滤、pass/fail 侧与分支精确匹配", () => {
     assert.equal(render(catalog, makeHost()), "（未知装备）,无,无".replace(/,/g, "\n"));
     // 读者持「秘密」：全部放行
     assert.equal(render(catalog, makeHost({ readerTags: ["秘密"] })), "毒刃\n无\n无");
-    // GM 口径（权重 19 + 系统全知）：虚拟挂载全集可见
-    assert.equal(render(catalog, makeHost({ weight: 6, force: true })), "毒刃\n无\n无");
+    // GM 口径（系统全知）：全集可见
+    assert.equal(render(catalog, makeHost({ force: true })), "毒刃\n无\n无");
   });
 
   it("不放行侧路径照常解析：放行的给值、未放行的给空", () => {
@@ -223,7 +222,7 @@ describe("落盘根：TAG 过滤、pass/fail 侧与分支精确匹配", () => {
           template: "{characters[*].items[*].secret}",
           branches: [
             { tokens: ["秘密"], template: "【识破】{characters[*].items[*].secret}" },
-            { tokens: ["全知"], template: "【全知】{characters[*].items[*].secret}" },
+            { tokens: ["强制全知"], template: "【全知】{characters[*].items[*].secret}" },
           ],
         },
         fail: { template: "（未知装备）" },
@@ -231,15 +230,15 @@ describe("落盘根：TAG 过滤、pass/fail 侧与分支精确匹配", () => {
     ]);
     // 持「秘密」：matched = [秘密] → 命中分支
     assert.equal(render(catalog, makeHost({ readerTags: ["秘密"] })), "【识破】毒刃\n无\n无");
-    // 权重 19：matched = [全知]（虚拟挂载）→ 命中全知分支
-    assert.equal(render(catalog, makeHost({ weight: 6, force: true })), "【全知】毒刃\n无\n无");
+    // 系统全知穿透：matched = [强制全知] → 命中全知分支
+    assert.equal(render(catalog, makeHost({ force: true })), "【全知】毒刃\n无\n无");
     // 不持有：该实例落不放行侧缺省
     assert.equal(render(catalog, makeHost()), "（未知装备）\n无\n无");
   });
 
   it("开放类别命中归一化为类别记号（cid）参与分支键", () => {
     const charsWithCidTag: Record<string, unknown> = {
-      C1: { hp: { value: 10, tags: [{ name: "C1", level: 1 }] } },
+      C1: { hp: { value: 10, tags: [["C1"]] } },
     };
     const host: RenderHost = {
       reader: { kind: "character", cid: "C1" },
@@ -252,7 +251,7 @@ describe("落盘根：TAG 过滤、pass/fail 侧与分支精确匹配", () => {
         events: [],
         lores: {},
         filter: {
-          scope: { tags: new Set(["C1"]), omniscienceWeight: 0, categoryInstances: { cid: new Set(["C1"]) } },
+          scope: { tags: new Set(["C1"]), categoryInstances: { cid: new Set(["C1"]) } },
         },
       }),
       renderIdentity: (text) => text,
@@ -449,9 +448,9 @@ describe("编辑期机检（validatePlaceholders）", () => {
 // ---------------------------------------------------------------------------
 
 /** 外壳简写。 */
-const sh = <T extends string | number>(value: T, tags: { name: string; level: number }[] = []): { value: T; tags: { name: string; level: number }[] } => ({ value, tags });
+const sh = <T extends string | number>(value: T, tags: TagChains = []): { value: T; tags: TagChains } => ({ value, tags });
 
-function eventOf(id: string, content: string, tags: { name: string; level: number }[] = []): unknown {
+function eventOf(id: string, content: string, tags: TagChains = []): unknown {
   return { id: sh(id), t: sh(0), seq: sh(1), kind: sh("world"), content: { value: content, tags } };
 }
 
@@ -459,16 +458,13 @@ const NL = "\n";
 
 describe("落盘四根同构：events/lores 路由与逐末端过滤", () => {
   const EVENTS = [
-    eventOf("evt_1", "@C1 进了灯塔", [{ name: "C1", level: 1 }]),
-    eventOf("evt_2", "@C2 的低语", [{ name: "C2", level: 1 }]),
+    eventOf("evt_1", "@C1 进了灯塔", [["C1"]]),
+    eventOf("evt_2", "@C2 的低语", [["C2"]]),
     eventOf("evt_3", "钟声响起"), // 空 tags = 广播恒通过
-    eventOf("evt_4", "密谋", [
-      { name: "C1", level: 1 },
-      { name: "秘密", level: 2 },
-    ]), // 跨级 = 与
+    eventOf("evt_4", "密谋", [["C1", "秘密"]]), // 链内 = 与
   ];
 
-  it("{events[*].content} 逐末端 TAG 过滤：命中读者有效 TAG 集即可见；跨级 = 与；广播恒过", () => {
+  it("{events[*].content} 逐末端 TAG 过滤：命中读者有效 TAG 集即可见；链内 = 与；广播恒过", () => {
     const catalog = catalogOf([entry("{events[*].content}")]);
     check(catalog);
     assert.equal(render(catalog, makeHost({ readerTags: ["C1"], events: EVENTS })), ["@C1 进了灯塔", "钟声响起"].join(NL));
@@ -477,9 +473,9 @@ describe("落盘四根同构：events/lores 路由与逐末端过滤", () => {
       ["@C1 进了灯塔", "钟声响起", "密谋"].join(NL),
     );
     assert.equal(render(catalog, makeHost({ events: EVENTS })), "钟声响起");
-    // 权重 19 = 全量（GM/正文口径）
+    // 系统全知 = 全量（GM/正文口径）
     assert.equal(
-      render(catalog, makeHost({ weight: 6, force: true, events: EVENTS })),
+      render(catalog, makeHost({ force: true, events: EVENTS })),
       ["@C1 进了灯塔", "@C2 的低语", "钟声响起", "密谋"].join(NL),
     );
   });
@@ -516,7 +512,7 @@ describe("落盘四根同构：events/lores 路由与逐末端过滤", () => {
   it("{lores[*][*].id} + {lores[*][*].content} 同构遍历；content 过滤失败整条落不放行侧", () => {
     const LORES = {
       default: [
-        { id: sh("lore_a"), content: { value: "灯塔旧事", tags: [{ name: "旧闻", level: 1 }] } },
+        { id: sh("lore_a"), content: { value: "灯塔旧事", tags: [["旧闻"]] } },
         { id: sh("lore_b"), content: { value: "公开常识", tags: [] } },
       ],
     };
@@ -568,7 +564,7 @@ describe("落盘四根同构：events/lores 路由与逐末端过滤", () => {
       }),
     ]);
     check(catalog);
-    const host = makeHost({ readerTags: ["C1"], events: [eventOf("evt_1", "事", [{ name: "C1", level: 1 }])] });
+    const host = makeHost({ readerTags: ["C1"], events: [eventOf("evt_1", "事", [["C1"]])] });
     assert.equal(render(catalog, host), "【亲历】事");
   });
 
@@ -631,7 +627,7 @@ const MAP_HOST: RenderHost = {
     characters: MAP_CHARS,
     events: [],
     lores: {},
-    filter: { scope: { tags: new Set<string>(), omniscienceWeight: 0 } },
+    filter: { scope: { tags: new Set<string>() } },
   }),
   renderIdentity: (text) => text,
 };
@@ -692,7 +688,7 @@ const KEY_CHARS: Record<string, unknown> = {
       {
         name: { value: "剑", tags: [] },
         effects: {
-          "毒-弱": { effect: { value: "中毒", tags: [{ name: "秘密", level: 1 }] }, stacks: { value: 2, tags: [] } },
+          "毒-弱": { effect: { value: "中毒", tags: [["秘密"]] }, stacks: { value: 2, tags: [] } },
           灼烧: { effect: { value: "灼烧", tags: [] }, stacks: { value: 1, tags: [] } },
         },
       },
@@ -713,7 +709,7 @@ function keyHost(readerTags: string[] = []): RenderHost {
       characters: KEY_CHARS,
       events: [],
       lores: {},
-      filter: { scope: { tags: new Set(readerTags), omniscienceWeight: 0 } },
+      filter: { scope: { tags: new Set(readerTags) } },
     }),
     renderIdentity: (text) => text,
   };
@@ -859,7 +855,7 @@ const SORT_CHARS: Record<string, unknown> = {
         name: { value: "铁剑", tags: [] },
         count: { value: 2, tags: [] },
         priority: { value: 5, tags: [] },
-        secretScore: { value: 99, tags: [{ name: "秘密", level: 1 }] },
+        secretScore: { value: 99, tags: [["秘密"]] },
         effects: [{ label: { value: "锋利", tags: [] } }, { label: { value: "流血", tags: [] } }],
       },
       {
@@ -905,7 +901,7 @@ function sortHost(readerTags: string[] = []): RenderHost {
       characters: SORT_CHARS,
       events: [],
       lores: {},
-      filter: { scope: { tags: new Set(readerTags), omniscienceWeight: 0 } },
+      filter: { scope: { tags: new Set(readerTags) } },
     }),
     renderIdentity: (text) => text,
   };
@@ -1339,7 +1335,7 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
       secret_art: {
         id: sh("secret_art"),
         name: sh("禁术·星陨"),
-        describe: { value: "引动天火焚城", tags: [{ name: "秘密", level: 5 }] },
+        describe: { value: "引动天火焚城", tags: [["秘密"]] },
         priority: sh(30),
       },
       icebolt: {
@@ -1369,7 +1365,7 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
       secret_art: {
         id: sh("secret_art"),
         name: sh("禁术·星陨"),
-        describe: { value: "引动天火焚城", tags: [{ name: "秘密", level: 5 }] },
+        describe: { value: "引动天火焚城", tags: [["秘密"]] },
       },
     },
   };
@@ -1379,7 +1375,7 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
       attachtags: { value: [], tags: [] },
       name: sh("艾琳"),
       rank: sh(2),
-      secret: { value: "暗夜刺客", tags: [{ name: "秘密", level: 5 }] },
+      secret: { value: "暗夜刺客", tags: [["秘密"]] },
       skills: {
         s_fire: { ref: "world.skills.fireball", stacks: sh(3) },
         s_ice: { ref: "world.skills.icebolt", stacks: sh(1) },
@@ -1394,7 +1390,7 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
       attachtags: { value: [], tags: [] },
       name: sh("巴德"),
       rank: sh(5),
-      secret: { value: "王室密探", tags: [{ name: "秘密", level: 5 }] },
+      secret: { value: "王室密探", tags: [["秘密"]] },
       skills: {
         s_secret: { ref: "world.skills.secret_art", stacks: sh(1) },
         s_ice: { ref: "world.skills.icebolt", stacks: sh(4) },
@@ -1412,7 +1408,6 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
 
   function refHost(options?: {
     readerTags?: string[];
-    weight?: number;
     force?: boolean;
     characters?: Record<string, unknown>;
     world?: unknown;
@@ -1420,7 +1415,6 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
     const chars = options?.characters ?? REF_CHARS;
     const scope: VarsView["filter"]["scope"] = {
       tags: new Set([...(options?.readerTags ?? []), ...(options?.force === true ? ["强制全知"] : [])]),
-      omniscienceWeight: options?.weight ?? 0,
       categoryInstances: { cid: new Set(Object.keys(chars)) },
     };
     return {
@@ -1480,12 +1474,12 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
     ]);
     checkRef(catalog);
 
-    // 普通读者：ref 展开来源 describe 携带「秘密」(level 5)，严格进 fail 侧
+    // 普通读者：ref 展开来源 describe 携带「秘密」，严格进 fail 侧
     assert.equal(render(catalog, refHost()), "禁术·星陨: [不可见]");
 
-    // 持「秘密」且权重达标的读者 / 全知读者：放行渲染完整 describe
-    assert.equal(render(catalog, refHost({ readerTags: ["秘密"], weight: 5 })), "禁术·星陨: 引动天火焚城");
-    assert.equal(render(catalog, refHost({ force: true, weight: 19 })), "禁术·星陨: 引动天火焚城");
+    // 持「秘密」的读者 / 系统全知读者：放行渲染完整 describe
+    assert.equal(render(catalog, refHost({ readerTags: ["秘密"] })), "禁术·星陨: 引动天火焚城");
+    assert.equal(render(catalog, refHost({ force: true })), "禁术·星陨: 引动天火焚城");
   });
 
   it("dedupeRef: true 同源去重：首次完整展开 describe，后续折叠仅留实例字段与 name/id", () => {
@@ -1560,7 +1554,7 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
 
     // 持「秘密」读者可见 ${owner.secret}
     assert.equal(
-      render(catalog, refHost({ readerTags: ["秘密"], weight: 5 })),
+      render(catalog, refHost({ readerTags: ["秘密"] })),
       ["燃烧(3层，施法者:艾琳，秘:暗夜刺客)", "燃烧(1层，施法者:巴德，秘:王室密探)"].join(NL),
     );
 
@@ -1637,5 +1631,185 @@ describe("ref 超链接展开、TAG 隔离、dedupeRef 去重、active_when 与�
     ]) {
       assert.throws(() => checkRef(catalogOf([entry(badPath)])), /不存在|非法|不可解析/);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// DNF 渠道链双约束分支（ADR 0029 #7）：tokens × unmatched 优先级与多路径聚合
+// ---------------------------------------------------------------------------
+
+describe("双约束分支（tokens / unmatched）与多路径聚合", () => {
+  const DUAL_TEMPLATE = parseVarsTemplate({
+    world: { children: { a: "string", b: "string" } },
+    character: { children: { attachtags: "tag_object_list", has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } } } },
+  });
+
+  function dualHost(world: unknown, readerTags: string[], entries: SourceEntry[] = []): RenderHost {
+    return {
+      reader: { kind: "character", cid: "C1" },
+      readerLabel: "测试者",
+      entries: () => entries,
+      vars: () => ({
+        template: DUAL_TEMPLATE,
+        world,
+        characters: { C1: { attachtags: { value: [], tags: [] }, has_tag: { value: [], tags: [] } } },
+        events: [],
+        lores: {},
+        filter: { scope: { tags: new Set(readerTags) } },
+      }),
+      renderIdentity: (text) => text,
+    };
+  }
+
+  it("双约束分支优先于单约束分支（即使单约束声明在前）", () => {
+    const world = { a: { value: "秘闻", tags: [["vis"], ["xvis"]] }, b: { value: "", tags: [] } };
+    const catalog = catalogOf([
+      entry("{world.a}", {
+        pass: {
+          template: "缺省:{world.a}",
+          branches: [
+            { tokens: ["vis"], template: "单tokens:{world.a}" },
+            { unmatched: ["xvis"], template: "单unmatched:{world.a}" },
+            { tokens: ["vis"], unmatched: ["xvis"], template: "双约束:{world.a}" },
+          ],
+        },
+      }),
+    ]);
+    assert.equal(render(catalog, dualHost(world, ["vis"])), "双约束:秘闻");
+  });
+
+  it("单约束分支按声明序首条命中", () => {
+    const world = { a: { value: "秘闻", tags: [["vis"], ["xvis"]] }, b: { value: "", tags: [] } };
+    const tokensFirst = catalogOf([
+      entry("{world.a}", {
+        pass: {
+          template: "缺省:{world.a}",
+          branches: [
+            { tokens: ["vis"], template: "tokens先:{world.a}" },
+            { unmatched: ["xvis"], template: "unmatched后:{world.a}" },
+          ],
+        },
+      }),
+    ]);
+    assert.equal(render(tokensFirst, dualHost(world, ["vis"])), "tokens先:秘闻");
+
+    const unmatchedFirst = catalogOf([
+      entry("{world.a}", {
+        pass: {
+          template: "缺省:{world.a}",
+          branches: [
+            { unmatched: ["xvis"], template: "unmatched先:{world.a}" },
+            { tokens: ["vis"], template: "tokens后:{world.a}" },
+          ],
+        },
+      }),
+    ]);
+    assert.equal(render(unmatchedFirst, dualHost(world, ["vis"])), "unmatched先:秘闻");
+  });
+
+  it("显式空集合 unmatched: [] 仅在无未命中记号时触发", () => {
+    const catalog = catalogOf([
+      entry("{world.a}", {
+        pass: {
+          template: "缺省:{world.a}",
+          branches: [
+            { unmatched: [], template: "完整命中:{world.a}" },
+          ],
+        },
+      }),
+    ]);
+    const world = { a: { value: "秘闻", tags: [["vis"], ["xvis"]] }, b: { value: "", tags: [] } };
+    // 持 vis + xvis → unmatched = [] → 命中
+    assert.equal(render(catalog, dualHost(world, ["vis", "xvis"])), "完整命中:秘闻");
+    // 仅持 vis → unmatched = ["xvis"] → 不命中，落缺省
+    assert.equal(render(catalog, dualHost(world, ["vis"])), "缺省:秘闻");
+  });
+
+  it("多路径聚合满足 entryUnmatched = union(unmatched) \\ entryMatched", () => {
+    const world = {
+      a: { value: "甲", tags: [["vis"], ["aud"]] },
+      b: { value: "乙", tags: [["vis"], ["xvis"]] },
+    };
+    const catalog = catalogOf([
+      entry("{world.a}+{world.b}", {
+        pass: {
+          template: "缺省:{world.a}+{world.b}",
+          branches: [
+            { tokens: ["vis"], unmatched: ["aud", "xvis"], template: "聚合:{world.a}+{world.b}" },
+          ],
+        },
+      }),
+    ]);
+    assert.equal(render(catalog, dualHost(world, ["vis"])), "聚合:甲+乙");
+
+    // 跨路径差集：pass 路径 a=[["C1"]] 命中 cid，fail 模板路径 b=[["C2"]] 未命中 cid；
+    // entryUnmatched = union(["cid"]) \ ["cid"] = []
+    const cidWorld = {
+      a: { value: "甲", tags: [["C1"]] },
+      b: { value: "乙", tags: [["C2"]] },
+    };
+    const cidHost: RenderHost = {
+      reader: { kind: "character", cid: "C1" },
+      readerLabel: "测试者",
+      entries: () => [],
+      vars: () => ({
+        template: DUAL_TEMPLATE,
+        world: cidWorld,
+        characters: { C1: { attachtags: { value: [], tags: [] }, has_tag: { value: [], tags: [] } } },
+        events: [],
+        lores: {},
+        filter: {
+          scope: {
+            tags: new Set(["C1"]),
+            categoryInstances: { cid: new Set(["C1", "C2"]) },
+          },
+        },
+      }),
+      renderIdentity: (text) => text,
+    };
+    const cidCatalog = catalogOf([
+      entry("{world.a}", {
+        pass: {
+          template: "缺省:{world.a}",
+          branches: [
+            { tokens: ["cid"], unmatched: [], template: "去差:{world.a}" },
+            { tokens: ["cid"], unmatched: ["cid"], template: "错误未去差" },
+          ],
+        },
+        fail: { template: "{world.b}" },
+      }),
+    ]);
+    assert.equal(render(cidCatalog, cidHost), "去差:甲");
+  });
+
+  it("SourceEntry.filter 透传 unmatched 到扁平源分支匹配（含去差与双约束）", () => {
+    const catalog = catalogOf([
+      entry("{cast.content}", {
+        pass: {
+          template: "缺省:{cast.content}",
+          branches: [
+            { tokens: ["vis"], template: "单tokens:{cast.content}" },
+            { tokens: ["vis"], unmatched: ["xvis"], template: "双约束透传:{cast.content}" },
+          ],
+        },
+        fail: {
+          template: "失败缺省",
+          branches: [
+            { unmatched: ["secret"], template: "未命中secret" },
+          ],
+        },
+      }),
+    ], "cast");
+    const entries: SourceEntry[] = [
+      {
+        content: "甲",
+        filter: { status: "pass", matched: ["vis"], unmatched: ["vis", "xvis"] },
+      },
+      {
+        content: "乙",
+        filter: { status: "fail", matched: [], unmatched: ["secret"] },
+      },
+    ];
+    assert.equal(render(catalog, dualHost({ a: { value: "", tags: [] }, b: { value: "", tags: [] } }, [], entries)), "双约束透传:甲\n未命中secret");
   });
 });

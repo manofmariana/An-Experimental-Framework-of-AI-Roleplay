@@ -293,7 +293,7 @@ describe("evaluateTriggers：各类效果", () => {
     assert.deepEqual(charField(replaced, "C0", "attachtags"), ["常识"]);
   });
 
-  it("content_tag：tags/detags 增删替换与 while_true 撤回（复用 varOps.mutateContentTags）", () => {
+  it("content_tag：tags/detags/extend_tags 增删替换与 while_true 撤回（复用 varOps.mutateContentTags）", () => {
     const truth = makeTruth([
       trigger(
         "t_content",
@@ -305,7 +305,22 @@ describe("evaluateTriggers：各类效果", () => {
             path: "world.region",
             channel: "tags",
             tag: "诅咒",
-            level: 2,
+            lifecycle: "while_true",
+          },
+          {
+            type: "content_tag",
+            op: "add",
+            path: "world.region",
+            channel: "detags",
+            tag: "旧封锁",
+            lifecycle: "while_true",
+          },
+          {
+            type: "content_tag",
+            op: "add",
+            path: "world.region",
+            channel: "extend_tags",
+            extend_tags: [{ when: ["诅咒"], add: ["真视"] }],
             lifecycle: "while_true",
           },
         ],
@@ -313,16 +328,24 @@ describe("evaluateTriggers：各类效果", () => {
     ]);
     evaluateTriggers(truth);
     const region = (truth.world.world as Record<string, unknown>)["region"] as {
-      tags?: Array<{ name: string; level: number }>;
+      tags?: string[][];
+      detags?: string[];
+      extend_tags?: Array<{ when: string[]; add: string[] }>;
     };
-    assert.deepEqual(region.tags, [{ name: "诅咒", level: 2 }]);
+    assert.deepEqual(region.tags, [["诅咒"]]);
+    assert.deepEqual(region.detags, ["旧封锁"]);
+    assert.deepEqual(region.extend_tags, [{ when: ["诅咒"], add: ["真视"] }]);
 
     truth.world.writeRaw("hp", sh(11));
     evaluateTriggers(truth);
-    assert.deepEqual(
-      ((truth.world.world as Record<string, unknown>)["region"] as { tags?: unknown }).tags ?? [],
-      [],
-    );
+    const reverted = (truth.world.world as Record<string, unknown>)["region"] as {
+      tags?: unknown;
+      detags?: unknown;
+      extend_tags?: unknown;
+    };
+    assert.deepEqual(reverted.tags ?? [], []);
+    assert.deepEqual(reverted.detags ?? [], []);
+    assert.deepEqual(reverted.extend_tags ?? [], []);
   });
 
   it("copy_item / remove_item：结构化元素复制与移除（复用 varOps）", () => {

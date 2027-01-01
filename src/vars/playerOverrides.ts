@@ -5,7 +5,7 @@
  * - PlayerOverridesSchema：vars（相对主角根的点分路径 → 原始值）、avatar（预设头像文件名或 null 清除）、
  *   avatarUpload（自定义上传头像的 Base64 载荷）；
  * - validatePlayerOverridePath：按合并后的 character 声明根解析路径，并复用 CHARACTER_FIELD_POLICY
- *   拦截程序维护字段（program）、恒定系统字段 omniscience、头像路径（走专用字段）与从动公式末端；
+ *   拦截程序维护字段（program）、头像路径（走专用字段）与从动公式末端；
  *   可整体覆盖的容器不得含程序维护/从动子字段，数组/映射允许整体覆盖（元素结构由 normalizeInstance 校验）；
  * - applyPlayerOverridesToManifest：在 manifest 深拷贝上合并覆写值（框架字段写入 manifest 对应顶层键，
  *   作者变量按路径深度写入 vars 且保留同级未覆盖字段），返回延迟写字段（bonus 需由 ensurePlayer 之后的
@@ -83,7 +83,7 @@ function invalidValue(relPath: string, expected: string, detail?: string): never
 
 function isDeclWritable(relPath: string, decl: DeclNode): boolean {
   const policyPath = characterPolicyPath(relPath);
-  if (policyPath === "omniscience" || policyPath === "avatar") return false;
+  if (policyPath === "avatar") return false;
   if (CHARACTER_FIELD_POLICY[policyPath]?.write === "program") return false;
   if (decl.projectionOnly === true) return false;
   if (decl.kind === "terminal") return decl.formula === undefined;
@@ -208,7 +208,7 @@ function setNestedValue(target: Record<string, unknown>, relPath: string, value:
  * 校验一条主角变量覆写路径并返回解析到的声明节点。
  *
  * 拒绝：空串、首尾空白、`..`、空段、通配段（`[*]` / `*`）、`world.` / `characters.` / `sys.` 前缀、
- * 未声明路径、程序维护字段（program）、恒定系统字段 omniscience、头像路径 avatar、从动公式末端。
+ * 未声明路径、程序维护字段（program）、头像路径 avatar、从动公式末端。
  * 解析到容器时仅允许整体覆盖不含程序维护/从动子字段的可写容器；数组/映射允许整体覆盖。
  */
 export function validatePlayerOverridePath(characterDecl: ContainerDecl, relPath: string): DeclNode {
@@ -240,9 +240,6 @@ export function validatePlayerOverridePath(characterDecl: ContainerDecl, relPath
   }
 
   const policyPath = characterPolicyPath(relPath);
-  if (policyPath === "omniscience") {
-    pathError(relPath, '"omniscience" 是恒定系统字段，不可覆写');
-  }
   if (policyPath === "avatar") {
     pathError(relPath, "头像必须通过 avatar / avatarUpload 字段覆写，不得经 vars 路径写入");
   }

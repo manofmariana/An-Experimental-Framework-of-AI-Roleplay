@@ -78,7 +78,9 @@ function cloneJson(value) {
 
 function isTerminalShell(value) {
   if (!isPlainObject(value) || !Object.prototype.hasOwnProperty.call(value, "value")) return false;
-  return Object.keys(value).every((k) => k === "value" || k === "tags" || k === "detags" || k === "formula");
+  return Object.keys(value).every(
+    (k) => k === "value" || k === "tags" || k === "detags" || k === "extend_tags" || k === "formula",
+  );
 }
 
 function unwrapShell(value) {

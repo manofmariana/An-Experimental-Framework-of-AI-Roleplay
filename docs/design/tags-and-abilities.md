@@ -1,70 +1,92 @@
 # TAG 系统与行动能力池
 
-> 返回总纲：[DESIGN.md](../DESIGN.md)（对应原 `§3.5`）｜参考：[GLOSSARY.md](../GLOSSARY.md) · [VARIABLES.md](../VARIABLES.md) · [ADR 0007](../adr/0007-tag-level-algebra.md) · [ADR 0028](../adr/0028-remove-tag-registry.md)
+> 返回总纲：[DESIGN.md](../DESIGN.md)（对应原 `§3.5`）｜参考：[GLOSSARY.md](../GLOSSARY.md) · [VARIABLES.md](../VARIABLES.md) · [ADR 0029](../adr/0029-tag-dnf-channel-chains.md) · [ADR 0028](../adr/0028-remove-tag-registry.md)
 > 专题导航：[Activation 与提示词](./activations-and-prompts.md) · [变量与数值规则](./vars-and-rules.md) · **TAG 与行动能力** · [时间与调度](./scheduler-and-lifecycle.md) · [真相与运行时](./truth-and-runtime.md) · [前端架构](./frontend.md)
 
 ---
 
 ## 1. TAG 系统（选择层）（原 §3.5）
 
-### 1.1 等级代数与 1–20 级硬范围
+### 1.1 DNF 渠道链（`TagChains = string[][]`）
 
-TAG 是内容可见性的判定通货。内容侧挂载 `{name, level}`：同级 = `∨`（或）、跨级 = `∧`（与），空组无约束，无 TAG = 恒通过（见 [`../adr/0007-tag-level-algebra.md`](../adr/0007-tag-level-algebra.md)）。
+TAG 是内容可见性的判定通货。内容侧统一采用两层数组构成的析取范式（DNF）渠道链 `TagChains = string[][]`（见 [`../adr/0029-tag-dnf-channel-chains.md`](../adr/0029-tag-dnf-channel-chains.md)）：
 
-等级硬范围为 `1–20`，按功能划定四段：
+- **外层取或（`∨`）**：每条子数组是一条相互独立的获取/知情渠道，任一条满足即放行。
+- **内层取与（`∧`）**：单条渠道链内所有 TAG 须同时被读者持有。
+- **规范化**：拒绝空字符串 TAG；链内去重保序，外层按排序集合签名（`chainSignature`）去重保序。
+- **空值口径**：外层为空 `[]` 或含空链 `[[]]` 均表示无约束广播（恒通过）；某条渠道链不含感知类 TAG 时，代表该渠道不绑定特定感官载体（如常识、传闻、抽象记忆），只校验链内其余条件。
+- **叙事全知**：直接作为普通 `∨` 渠道链单开分支（配合 `vars-tags.json` 根节点一键分发；少数需打破的条目不带或剥离该链即可），无数值等级。
 
-| 等级段 | 名称 | 规则与约束 |
-|---|---|---|
-| `1 .. P` | 感知层 | `vars-template.json` 可选 `perceptionLevels = P ∈ 1..5`（默认 `1`）；`LV1` 为本能感知通道（`vis` / `aud` / `cid` 等），`LV2..P` 可选全局必备进阶感知，允许留空 |
-| `(P+1) .. 15` | 普通认知层 | 从 `P+1` 起步连续向上垒筑，不同认知途径同级取 `∨`，严禁按知识品类拆频段 |
-| `16–19` | 叙事全知与世界级秘密储备 | 承载世界观内多档叙事全知穿透阶梯（后台角色虚拟挂载 `fappear@19`） |
-| `20` | 系统全知强制独占 | 仅面向 GM、正文渲染与状态栏全知视图；**严禁任何双侧/作者/GM TAG 写入 `20` 级**（作者与写通道合法等级为 `1..19`），且 **`20` 级恒不可被 `detags` 剥离** |
-
-### 1.2 双侧解耦与四象限正负对称
+### 1.2 双侧解耦与正负/扩链原语
 
 - **对象侧**（值类型 `tag_object_list`，纯名集合，兼容 `string_list`）：
   - 正向 `attachtags`（角色根 / 装备 / 技能 / 状态）；
   - 负向 `removetags`（可选，根与任意 `attach` 子树递归收集）；
-  - 最终有效持有池统一正名为 **`has_tag`**（`union` 从动公式 `= (⋃ attachtags ∪ sys) \ (⋃ removetags)`，不占用 `tags`）。
-- **内容侧**（值类型 `tag_content_list` / `tag_list`，元素 `{name, level}`）：
-  - 正向 `tags`；
-  - 负向移除 `detags`；
-  - **全类型实例节点**（角色根、世界根、容器、数组元素、字典条目、末端）均支持不占业务键名的隐藏内容侧 `tags` 与 `detags` 槽。
+  - 最终有效持有池 **`has_tag`**（`union` 从动公式 `= (⋃ attachtags ∪ sys) \ (⋃ removetags)`，不占用 `tags`）。
+- **内容侧**：
+  - 正向 `tags: TagChains`（值类型 `tag_content_list` / `tag_list`，`string[][]`）；
+  - 负向摘除门槛 `detags: string[]`：统一唯一语义 = 从每条既有渠道链内部剔除指定 TAG（如 `[[A, B, C], [E, B, C]]` 摘除 `B` → `[[A, C], [E, C]]`）；若单元素链 `[B]` 被摘空，**保留空链 `[]`（广播放行）**；`系统全知` / `强制全知` 恒不可剥离。需将渠道替换为全新集合时走直接覆写 `tags`。
+  - 条件收紧原语 `extend_tags`：支持极简映射 `Record<string, string[]>`（如 `{ "vis": ["真视"] }`、`{ "辨识": ["xvis"] }`）与显式规则数组 `Array<{ when: string | string[]; add: string[] }>`。仅向**已存在**且包含 `when` 全部 TAG 的渠道链单调追加 `add`（链内去重，满足交换律与结合律，顺序无关），绝不凭空新开渠道；`when` 禁配 `系统全知` / `强制全知`。
+  - 宿主扩链 `host_extend_tags`：持续状态 / 装备 / 技能等载体声明后作用于宿主角色树（如 `collectStatusHostExtendTags` 汇总生效状态的 `host_extend_tags`）。
+  - **全类型实例节点**（角色根、世界根、容器、数组元素、字典条目、末端外壳）均支持不占业务键名的隐藏内容侧 `tags` / `detags` / `extend_tags` 槽。
 - **保留键与实例元槽**：
-  - `RESERVED_CHILD_KEYS` = `{"value", "tags", "detags", "formula", "ref", "active_when"}`（全容器统一生效）；
-  - `INSTANCE_META_KEYS` = `{"tags", "detags", "ref", "active_when"}`（状态栏、直编树与占位符路径选择器自动跳过，不作业务键呈现）。
+  - `RESERVED_CHILD_KEYS` = `{"value", "tags", "detags", "extend_tags", "formula", "ref", "active_when"}`（全容器统一生效）；
+  - `TAG_META_KEYS` = `{"tags", "detags", "extend_tags"}`；
+  - `INSTANCE_META_KEYS` = `{"tags", "detags", "extend_tags", "ref", "active_when"}`（状态栏、直编树与占位符路径选择器自动跳过，不作业务键呈现）。
 
-### 1.3 `vars-tags.json` 分层附加与自顶向下合并/剥离
+### 1.3 `vars-tags.json` 分层附加、子集合并与精确追加
 
-- `vars-tags.json` 每节点成对支持 `tags` 与 `detags`（等级 `1–19`）。
-- `array` / `map` 节点除整型挂载 `{tags?, detags?, array|map}` 外，支持 `element.children` 细粒度按子字段挂载/移除。
-- `resolveAttachLayers` 保留逐层 `{tags, detags}`，`mergeAttachMounts` 经 `applyTagDelta` 自顶向下依次叠加模板与实例的 `tags`、扣除 `detags`（`20` 级硬保护）。
-- 该分层剥离语义自然支持不透明容器 + 发光体、角色公开经历与隐身角色等范式。
+- `vars-tags.json` 每节点支持 `tags`、`detags` 与 `extend_tags`；其中 `tags` 链元素允许 `string | { category: "cid" | "channel" | "location" }`，解析到角色/世界实例后展开为纯 `string[][]`。
+- `array` / `map` 节点除整型挂载 `{tags?, detags?, extend_tags?, array|map}` 外，支持 `element.children` 细粒度按子字段配置。
+- `resolveAttachLayers` 保留逐层 `{tags, detags, extend_tags}`；投影期 `mergeAttachMounts`（经 `inheritedTagStateAt` + `applyTagDelta`）自顶向下按固定顺序 `add → detag → extend` 处理：
+  - **子集合并 `mergeTagChainsSubset`**：仅在父 → 子自动分发与模板附加合并（`subsetMerge: true`）时启用。合并结果中若非空链 `X` 是另一条链 `Y` 的真子集（`X ⊂ Y`），仅保留更严格的超集 `Y`（如容器 `[A, B]` + 子物品 `[A, B, C]` → `[A, B, C]`）；显式空链 `[]` 永不被非空链吞并。
+  - **精确追加 `appendTagChainsExact`**：运行期显式追加（`.tags +=`）**不做**子集合并，确保后加的更宽松渠道（如在 `[A, B, C]` 上显式新增 `[A, B]`）不会被吃掉。
+- `extend_tags`（含根部生效状态的 `host_extend_tags`）随载体保存并在投影期向下收集统一应用，卸下状态或移出容器立即复原，无需批量改写子树。
+- 典型分工：遮蔽/隐身/透视/反读心走 `extend_tags` / `host_extend_tags`；解密/翻译/放松限制走 `detags`；跨渠道替换复用 Trigger `content_tag`。
 
-### 1.4 自由开放词表、内置协议常量与双全知求值契约
+### 1.4 自由开放词表、内置协议常量、`系统全知` 与 `extendAllChains`
 
-- **自由开放词表**：TAG 无需预登记，任何非空字符串天然可用（变量挂载、对象侧池、占位符 `branches.tokens` 与过滤求值均直接按名匹配）。
+- **自由开放词表**：TAG 无需预登记，任何非空字符串天然可用（变量挂载、对象侧池、占位符分支与过滤求值均直接按名匹配）。
 - **内置协议常量**（`src/tags/registry.ts`）：
   - `TAG_CATEGORIES`：固定 `["cid", "channel", "location"]`；
-  - `SYSTEM_TAG_NAMES`：含 `aud` / `vis` / `A` / `V` / `fappear` / `全知` / `系统全知` / `强制全知`（`系统全知` 的兼容别名）/ `upgrade` / `bonus` 与三个开放类别同名记号；
+  - `SYSTEM_TAG_NAMES`：`["aud", "vis", "A", "V", "fappear", "系统全知", "强制全知", "upgrade", "bonus", "cid", "channel", "location"]`；
+  - 独立常量：`UPGRADE_TAG = "upgrade"`、`BONUS_TAG = "bonus"`、`FAPPEAR_TAG = "fappear"`、`SYSTEM_OMNISCIENT_TAG = "系统全知"`、`FORCE_OMNISCIENT_TAG = "强制全知"` 与判定函数 `isSystemOmniscientTag`；
   - 经 `GET /api/framework` 下发 `systemTags` 与 `tagCategories` 供前端补全建议（纯 UI 提示，不限制自由输入）。
-- **双全知求值契约**（`evaluateTagFilter`，纯逻辑零 IO）：
-  - **叙事全知**：`omniscience` 权重 `0..19`，覆盖 `<= N` 级非空组，永不触及 `20` 级；
-  - **系统全知**：`系统全知` 独占 `20` 级；GM / 正文 / 状态栏全知视图持权重 `19` + `系统全知`，穿透全部 `1–20` 级；
-  - **进度门控挂载等级**：`P + 1`（默认 `2` 级，见 [`./vars-and-rules.md`](./vars-and-rules.md) §2.6）。
+- **唯一特权记号 `系统全知`**（`强制全知` 保留兼容别名）：
+  - 对象侧写通道硬禁写；
+  - 内容侧 `detags` 硬保护恒不可剥离；
+  - `extend_tags` / `host_extend_tags` 的 `when` 禁配；
+  - GM 裁决、正文渲染与状态栏全知视图自动享有全可见（`status = "pass"`、`unmatched = []`）。
+- **引擎内置门控统一复用 `extendAllChains`**（对所有既有链追加同一个 TAG；输入为空集合 `[]` 时返回 `[[tag]]`）：
+  - 后台角色 `appearance === false`（非自身读者）：非 `workingset` 末端全部渠道链追加 `fappear`；
+  - 进度门控：`level.upgraded` 与 `bonus` 末端分别追加 `upgrade` / `bonus`（见 [`./vars-and-rules.md`](./vars-and-rules.md) §2.6）。
 
-### 1.5 `.tags` / `.detags` 写通道与非法 TAG 清洗
+### 1.5 求值结果 `FilterResult` 与占位符双侧 `unmatched` 精确分支
 
-- **写通道**：`writeVars` 开放 `<任意合法路径>.tags` 与 `<任意合法路径>.detags`（含根自身），支持 `=` / `+=` / `-=`，经 `VarChange` 完整可回溯；`仅程序` 末端拒写。
-- **等级与系统全知禁区**：全通道硬拒 `20` 级及越界等级；对象侧禁写 `系统全知`。
+- **纯函数求值**（`evaluateTagFilter(input, reader)`，`src/tags/evaluate.ts`，零 IO）：
+  - 返回 `FilterResult = { status, content, matched, unmatched }`（`status`: `"pass" | "fail"`；`pass` 返回原 `content`，`fail` 返回 `null`）。
+  - 设 `U` 为内容侧全部渠道链经开放类别（`cid` / `channel` / `location`）归一化后的记号并集：`matched` = 读者在 `U` 中实际持有的归一化记号并集（`fail` 侧同样计算），去重排序；`unmatched = U \ matched`（普通读者满足 `matched ∪ unmatched = U` 且互斥）。
+  - `系统全知` / `强制全知` 读者恒 `status = "pass"`、`unmatched = []`；若未由普通链命中，`matched` 补入对应的全知记号。
+- **占位符双侧精确分支**（`src/compile/placeholders.ts` / `src/compile/render.ts`）：
+  - 条目段的 `pass` 与 `fail` 两侧分支均支持 `{ tokens?, unmatched?, template }`（至少提供 `tokens` / `unmatched` 其一，加载期各自排序去重并拒重复键；空数组表示精确空集）。
+  - 分支优先级：双约束（`tokens` 与 `unmatched` 同时精确相等） > 单约束（按声明序首条命中） > 该侧缺省 `template`。
+  - 多路径条目段聚合：`entryMatched = union(matched)`，`entryUnmatched = union(unmatched) \ entryMatched`。
+
+### 1.6 `.tags` / `.detags` / `.extend_tags` 写通道与非法 TAG 清洗
+
+- **写通道**：`writeVars` 开放 `<任意合法路径>.tags`、`.detags` 与 `.extend_tags`（含根自身），支持 `=` / `+=` / `-=`，经 `VarChange` 完整可回溯；`仅程序` 末端拒写。
+  - `.tags`：`=` 替换、`+=` 走 `appendTagChainsExact`（精确并集追加，不做子集吞并）、`-=` 按链签名移除；
+  - `.detags`：`=` 替换、`+=` 去重并集保序、`-=` 移除匹配项；
+  - `.extend_tags`：`=` 替换、`+=` 按规则签名去重追加、`-=` 按规则签名移除。
+- **特权记号禁区**：对象侧禁写 `系统全知` / `强制全知`；`extend_tags` 的 `when` 禁配 `系统全知` / `强制全知`。
 - **CID 形态防手误校验**：`cidInstances` 存在时对 CID 形态名（`/^C\d+$/`）执行现存角色集校验：
-  - `generic`（GM）通道：自动静默清洗未知 CID 与已被模板/上级等价覆盖的冗余条目，不污染实例；
+  - `generic`（GM）通道：自动静默清洗未知 CID（以及 `.tags` 非 `-=` 时已被继承集合覆盖的冗余链），不污染实例；
   - `admin` / `program` 通道：保持严格报错校验。
 
-### 1.6 四根过滤统一收进引擎
+### 1.7 四根过滤统一收进引擎
 
-- `events` / `lores` / `characters` / `world` 四大内容根同构——末端一律 `{value, tags, detags?, formula?}` 外壳。
-- 投影层按 `resolveAttachLayers` + `mergeAttachMounts` 逐层合成有效 TAG 后过 `evaluateTagFilter`（后台角色虚拟挂载 `fappear@19`，自豁免）。
+- `events` / `lores` / `characters` / `world` 四大内容根同构——末端一律 `{value, tags, detags?, extend_tags?, formula?}` 外壳。
+- 投影层按 `resolveAttachLayers` + `mergeAttachMounts` 逐层合成有效 DNF 渠道链后过 `evaluateTagFilter`（后台角色非 `workingset` 末端经 `extendAllChains` 追加 `fappear`，自豁免）。
 - 管线接线详见 [`./activations-and-prompts.md`](./activations-and-prompts.md) §3.1。
 
 ---

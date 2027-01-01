@@ -143,12 +143,12 @@ describe("ref 实体解析与 Overlay 深合并", () => {
       skills: {
         fireball: {
           name: { value: "火球术", tags: [] },
-          secret: { value: "禁咒残篇", tags: [{ name: "秘密", level: 6 }] },
+          secret: { value: "禁咒残篇", tags: [["秘密"]] },
           stats: {
             cost: { value: 10, tags: [] },
-            power: { value: 50, tags: [{ name: "核心", level: 3 }] },
+            power: { value: 50, tags: [["核心"]] },
           },
-          tags: [{ name: "火系", level: 2 }],
+          tags: [["火系"]],
           active_when: "owner.level >= 3",
         },
       },
@@ -167,14 +167,14 @@ describe("ref 实体解析与 Overlay 深合并", () => {
     // 末端覆盖使用实例自身
     assert.deepEqual(obj["name"], { value: "改·火球术", tags: [] });
     // 来自基底的末端保留受保护 tags
-    assert.deepEqual(obj["secret"], { value: "禁咒残篇", tags: [{ name: "秘密", level: 6 }] });
+    assert.deepEqual(obj["secret"], { value: "禁咒残篇", tags: [["秘密"]] });
     // 非末端普通容器递归合并，保留基底末端 tags
     assert.deepEqual(obj["stats"], {
       cost: { value: 5, tags: [] },
-      power: { value: 50, tags: [{ name: "核心", level: 3 }] },
+      power: { value: 50, tags: [["核心"]] },
     });
     // 实例空 tags 不覆盖基底保护挂载
-    assert.deepEqual(obj["tags"], [{ name: "火系", level: 2 }]);
+    assert.deepEqual(obj["tags"], [["火系"]]);
     // 未覆写 active_when 时继承基底
     assert.equal(obj["active_when"], "owner.level >= 3");
     assert.equal(Object.hasOwn(obj, "ref"), false);
@@ -497,7 +497,7 @@ describe("template / tree 对 ref 与 active_when 的支持", () => {
       {
         children: {
           aura: {
-            tags: [{ name: "默认可见", level: 1 }],
+            tags: [["默认可见"]],
           },
         },
       },
@@ -509,7 +509,7 @@ describe("template / tree 对 ref 与 active_when 的支持", () => {
       level: { current: { value: 1, tags: [] } },
       aura: {
         active_when: "owner.level.current >= 5",
-        detags: [{ name: "默认可见", level: 1 }],
+        detags: ["默认可见"],
         label: { value: "高阶光环", tags: [] },
       },
     };
@@ -524,7 +524,7 @@ describe("template / tree 对 ref 与 active_when 的支持", () => {
     const auraDormant = projectedDormant["aura"] as Record<string, unknown>;
     assert.equal(auraDormant["active_when"], "owner.level.current >= 5");
     assert.deepEqual((auraDormant["label"] as Record<string, unknown>)["tags"], [
-      { name: "默认可见", level: 1 },
+      ["默认可见"],
     ]);
 
     const activeOwner = {
@@ -540,7 +540,7 @@ describe("template / tree 对 ref 与 active_when 的支持", () => {
       { ownerRoot: activeOwner },
     ) as Record<string, unknown>;
     const auraActive = projectedActive["aura"] as Record<string, unknown>;
-    assert.deepEqual((auraActive["label"] as Record<string, unknown>)["tags"], []);
+    assert.deepEqual((auraActive["label"] as Record<string, unknown>)["tags"], [[]]);
   });
 });
 
@@ -735,7 +735,6 @@ describe("全系统联动（derived / routing / varWrite / actionCatalog）", ()
       reaction: { value: 0, tags: [] },
       level: { current: { value: 1, tags: [] }, upgraded: { value: 1, tags: [] } },
       bonus: { value: 0, tags: [] },
-      omniscience: { value: 0, tags: [] },
       location: { name: { value: "营地", tags: [] } },
       initiative: { value: { value: null, tags: [] }, group: { value: null, tags: [] } },
       relations: [],
@@ -1050,7 +1049,6 @@ describe("全系统联动（derived / routing / varWrite / actionCatalog）", ()
       reaction: { value: 0, tags: [] },
       level: { current: { value: 1, tags: [] }, upgraded: { value: 1, tags: [] } },
       bonus: { value: 0, tags: [] },
-      omniscience: { value: 0, tags: [] },
       location: { name: { value: "营地", tags: [] } },
       initiative: { value: { value: null, tags: [] }, group: { value: null, tags: [] } },
       relations: [],

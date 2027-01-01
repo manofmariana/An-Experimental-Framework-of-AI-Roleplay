@@ -76,8 +76,8 @@
 
 #### TAG 附加文件（`vars-tags.json`，档内副本 = `sys.json` 的 `varsTags`）
 
-- 与模板同构：节点级条目扇出到其下全部末端（数组/映射层 `[*]` 占位；数组与映射另有整型挂载 `{tags?, detags?, array|map}`，扇出到元素结构全部末端）、末端级只挂本末端、`cid` 类按属主分发。
-- 附加 TAG 读取期与实例 `tags`/`detags` 合并、不物化进实例值；状态编辑器把合并结果以只读「附加」chips 并入各末端 chips 区显示。
+- 与模板同构：节点级条目扇出到其下全部末端（数组/映射层 `[*]` 占位；数组与映射另有整型挂载 `{tags?, detags?, extend_tags?, array|map}`，扇出到元素结构全部末端）、末端级只挂本末端、`cid` 类按属主分发。
+- 附加 TAG 读取期与实例 `tags`/`detags`/`extend_tags` 合并（父 → 子启用子集吞并合并）、不物化进实例值；状态编辑器把合并结果以只读「附加」chips 并入各末端 chips 区显示。
 - 详见 [`./tags-and-abilities.md`](./tags-and-abilities.md) §1.3。
 
 #### 概念区分
@@ -170,14 +170,14 @@
 
 ### 1.8 结构化实体超链接（`ref`）与条目级条件激活（`active_when`）
 
-- **实例行为元槽**：`RESERVED_CHILD_KEYS`（`value` / `tags` / `detags` / `formula` / `ref` / `active_when`）与 `INSTANCE_META_KEYS`（`tags` / `detags` / `ref` / `active_when`）将 `ref`、`active_when` 与 `tags`/`detags` 同列为不占业务键名的保留元槽（状态栏、直编树与占位符路径选择器均自动跳过，不作普通业务子变量呈现）；`writeVars` 支持 `<path>.ref` / `<path>.active_when` 写入与回溯。
+- **实例行为元槽**：`RESERVED_CHILD_KEYS`（`value` / `tags` / `detags` / `extend_tags` / `formula` / `ref` / `active_when`）与 `INSTANCE_META_KEYS`（`tags` / `detags` / `extend_tags` / `ref` / `active_when`）将 `ref`、`active_when` 与 `tags`/`detags`/`extend_tags` 同列为不占业务键名的保留元槽（状态栏、直编树与占位符路径选择器均自动跳过，不作普通业务子变量呈现）；`writeVars` 支持 `<path>.tags` / `<path>.detags` / `<path>.extend_tags` / `<path>.ref` / `<path>.active_when` 写入与回溯。
 - **`ref` 单一真相与 Overlay（`src/vars/refs.ts`）**：
   - 容器、数组元素与字典条目可声明 `ref: "<稳定路径>"` 指向 `world.*` 或同根的 `map` 键路径 / `arrayKey[id=xxx]` 寻址（严格拒绝裸数字下标、通配与跨角色引用）。
   - 读取期以来源对象为基底与实例差异字段递归深合并（最大深度 `4` + 环路检测）。
   - 被引用对象内的公式与条件按调用者动态上下文（`self.*` / `owner.*` / `world.*`）求值，实现多角色共享单一技能/状态定义却各自按自身状态独立计算。
 - **`active_when` 条件存续门控（`src/vars/activeWhen.ts`）**：
   - 容器、数组与字典声明/实例均可声明无骰子布尔表达式 `active_when`（支持 `self.*`、`owner.*`、`world.*` 及同根相对路径，求值 fail-closed）。
-  - 休眠（`false`）条目自动退出 `union`（`has_tag` / `has_abilities` 正负池）、`scan` / `get_buffs`、数值流路由、动作可见性/执行校验及隐藏 `detags` 传播；条件恢复时自动重新激活，零脏状态、回溯零漂移。
+  - 休眠（`false`）条目自动退出 `union`（`has_tag` / `has_abilities` 正负池）、`scan` / `get_buffs`、数值流路由、动作可见性/执行校验及隐藏 `detags`/`extend_tags` 传播；条件恢复时自动重新激活，零脏状态、回溯零漂移。
 - **渲染期 TAG 隔离、同源去重与只读文案插值**：
   - 落盘占位符条目段支持可选 `activeOnly`（缺省 `true`，隐藏休眠条目；`false` 可预览未解锁条目）、`expandRef`（缺省 `true`）与 `dedupeRef`（缺省 `false`，同占位符多实例引用同源时首次完整展开、后续仅保留实例差异与 `id`/`name` 折叠长文案）。
   - 展开基底末端时保留来源侧有效 `tags` 并强制经同一读者 `evaluateTagFilter` 过滤，绝不绕过认知隔离。
@@ -186,17 +186,17 @@
 ### 1.9 抽象持续效果原语（`src/vars/statusEffects.ts`、`src/application/statusEffects.ts`）
 
 - **角色系统分支 `statuses[]`**：角色根必填自由可写系统数组 `statuses`（元素类型为系统类型 `status_effect`，默认 `[]`），每条实例支持：
-  - 元槽：`ref` 指向世界定义（如 `world.status_defs.burn`）、`active_when` 条件开关、隐藏内容侧可见性槽 `tags` / `detags`（机械生效与认知可见性解耦）；
+  - 元槽：`ref` 指向世界定义（如 `world.status_defs.burn`）、`active_when` 条件开关、隐藏内容侧可见性槽 `tags` / `detags` / `extend_tags`（机械生效与认知可见性解耦）；
   - 基础参数：`id` / `name` / `describe` / `source_cid` / `stacks` / `enabled`；
   - 计时形态 `duration_mode`：`fixed_time`（按绝对分钟 `expires_at`）/ `fixed_turns`（按角色**自己正常行动**次数 `remaining_turns` 倒数）/ `indefinite`（无限期）；
   - 周期结算：`tick_interval` / `next_tick_at` / `turns_until_tick` / `periodic_effects`；`fixed_time` 状态另支持 `tick_mode`（`"auto"` 缺省：基于不动点周期性过滤判定——以全部生效 `fixed_time` 状态的 `periodic_effects` 写入为种子，沿从动公式与数值路由展开 `periodicClosure`，仅将条件读取命中该闭包的触发器归入 `periodicTriggers` 并收敛其副作用；当周期效果目标或其下游命中 `periodicTriggers` 读取集/其他周期状态读取集、状态受 `periodicTriggers` 管理、读路径命中其他周期源头闭包（含如 `经验→等级→恢复率→生命恢复` 的间接上游链）、或含掷骰/`periodic_save(tick)`/非闭式赋值时自动切入内存草稿时间轴 `"step"`，否则自动 O(1) `"batch"` 快进，非周期触发器与无关通配符不污染判定；亦兼容显式 `"step"` / `"batch"`；作者与 GM 只需声明周期属性即可）与 `wake_scheduler`（布尔，控制是否将 `next_tick_at` 上报给调度器，未显式指定时仅显式 `"batch"` 默认 `false`，`"auto"` / `"step"` 默认 `true`；`expires_at` 始终上报）；`periodic_effects` 公式支持只读局部变量 `ticks`（本批结算周期数）与 `elapsed`（本批经过分钟数，`"step"` 模式下分别为 `1` 与 `tick_interval` 或 `0`）；
   - 免疫与豁免：`immune_tags` / `apply_save`（`negate` / `half`）/ `periodic_save`（`tick` / `turn`）；
-  - 对称池通道：`attachtags` / `removetags` / `attachabilities` / `removeabilities` / `host_detags`；
+  - 对称池通道：`attachtags` / `removetags` / `attachabilities` / `removeabilities` / `host_extend_tags`；
   - 数值与路由：`modifiers`（`string_list`，`scan`/`get_buffs` 原生支持）、`routes`；
   - 调度与到期：`block_action` / `delay_timer`、`on_expire`（`clear` / `resume_actor` / `trigger_gm`）。
 - **正负对称与自动联动**（绝不直写从动变量）：
   - `unionTerms`（`attach` 通道）自动汇总生效 `statuses[]` 的 `attachtags`/`removetags`（致盲/失聪）与 `attachabilities`/`removeabilities`（沉默/禁魔）；
-  - `mergeAttachMounts` 自动汇总生效状态的 `host_detags` 注入宿主角色根（实现可逆隐身，20 级系统全知不可剥离）；
+  - `mergeAttachMounts` 自动汇总生效状态的 `host_extend_tags` 注入宿主角色根（对既有渠道链就地条件扩链、不新开渠道，实现可逆隐身/反读心等；`系统全知` 不可被 `detags` 剥离且禁配为 `when`）；
   - `varWrite` 自动并入生效状态的 `routes`（实现可逆护盾/过载拦截）。
   - 多状态叠加时须全部移除/到期才恢复，回溯零漂移。
 - **调度器与生命周期结算**：
@@ -318,7 +318,7 @@
 - 升级入口与余额播报各由一个独立系统 TAG 门控：
   - **`upgrade`**：标签池 `union` 的 `upgradable` 系统项在 `level.current > level.upgraded` 时并入池，投影层在 `level.upgraded` 末端**常挂**该 TAG（不随条件增删，条件只决定池内是否持有），只门控**升级入口/升级语法段**。
   - **`bonus`**：`has_bonus` 系统项在 `bonus > 0` 时并入池，投影层在 `bonus` 末端**常挂**该 TAG，只门控**余额播报**。
-- 两个门控挂载都用独立等级组（`P + 1`，默认 `2` 级；`1` 级与 `vars-tags` 的 `cid` 类属主挂载同级取或，无法单独门控）——池内持有该 TAG = 放行，不持有 = fail。
+- 两个门控统一复用 `extendAllChains`（向对应末端全部既有渠道链追加 `upgrade` / `bonus`，空集合 `[]` → `[[tag]]`，见 [`./tags-and-abilities.md`](./tags-and-abilities.md) §1.4）——池内持有该 TAG = 放行，不持有 = fail。
 - **提示词模块**：
   - `upgrade_notice`：以 `{characters[*].level.upgraded}` 为门控路径，文案只讲升级（`target` 取加点目标 `id`、每点按目标模式的换算生效、可追加 `{"type":"upgrade","allocations":[...]}`、一次处理全部待处理等级、先加点后动作、未启用属性不可加点），**不引用 `bonus` 路径**；
   - `bonus_notice`：以 `{characters[*].bonus}` 为门控路径，有余额 = 「你有未使用的 N 点属性点数，可以在下次升级时使用」、无余额 = 「你没有多余的属性点」，**每回合都注入**；
@@ -353,6 +353,6 @@
 
 ### 2.9 进度相关写权汇总
 
-- **`自由` 字段**：作者变量、`name` / `reaction` / `omniscience`、`level.current` / `upgraded`、`bonus`、`location`、`initiative`、`relations`、`long_term_memory`、`tools`、`skills` / `actions`、`world.actions` 及挂载在系统沿途节点下的作者分叉——可经 `generic`（GM deltas / 动作 / 加点）与 `admin`（直编）写。
+- **`自由` 字段**：作者变量、`name` / `reaction`、`level.current` / `upgraded`、`bonus`、`location`、`initiative`、`relations`、`long_term_memory`、`tools`、`skills` / `actions`、`world.actions` 及挂载在系统沿途节点下的作者分叉——可经 `generic`（GM deltas / 动作 / 加点）与 `admin`（直编）写。
 - **`仅程序` 字段**：`cid`、`isPlayer`、`acted`、`action_used`、`group`、`channel`、`channel_role`、`channel_methods`、`timer`、`appearance`、`world.time` 系统末端及整容器写——只有 `program` 通道可写。
 - **特殊写语义**：`level.current` 写入同批结算事件式发点与降级语义；`location` 整体 `=` 校验 `location.name` 非空，其余扩展子字段按模板声明校验。

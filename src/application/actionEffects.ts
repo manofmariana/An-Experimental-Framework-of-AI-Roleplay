@@ -50,7 +50,7 @@ import { compileScopedFormula, readScopedVariable } from "../vars/activeWhen.js"
 import type { FormulaValue } from "../shared/formula.js";
 import { enclosingMapKeyOf, evalDiceSum } from "../vars/derived.js";
 import { parseAbsPath, resolveDeclPath, type VarsTemplate } from "../vars/template.js";
-import { readTerminal, type TagMount } from "../vars/tree.js";
+import { readTerminal } from "../vars/tree.js";
 import { characterEvalScope } from "../vars/systemChar.js";
 import { resolveNodeOverlay } from "../vars/refs.js";
 import type { ActionMarker, GmActionCall } from "../types.js";

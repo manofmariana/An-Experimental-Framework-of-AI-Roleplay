@@ -1,20 +1,10 @@
 {
   "world": {},
   "character": {
-    "tags": [
-      {
-        "category": "cid",
-        "level": 1
-      }
-    ],
+    "tags": [[{ "category": "cid" }]],
     "children": {
       "cid": {
-        "tags": [
-          {
-            "name": "角色感知",
-            "level": 1
-          }
-        ]
+        "tags": [["角色感知"]]
       }
     }
   }

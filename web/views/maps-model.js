@@ -363,11 +363,12 @@ export function computeClientRegionLevelPreview(map, loc) {
 function normalizeTagList(raw) {
   if (!Array.isArray(raw)) return [];
   return raw
-    .filter((t) => isPlainObject(t))
-    .map((t) => ({
-      name: typeof t.name === "string" ? t.name : "",
-      level: typeof t.level === "number" ? t.level : Number(t.level),
-    }));
+    .filter((chain) => Array.isArray(chain))
+    .map((chain) => chain.map((item) => (typeof item === "string" ? item : "")));
+}
+
+function serializeTagChains(tags) {
+  return tags.map((chain) => chain.map((item) => String(item ?? "").trim()));
 }
 
 function normalizeLevelRules(raw) {
@@ -779,7 +780,7 @@ function serializeRegistry(bindings, maps, travel, travelConfigured) {
           outRegion.description = region.description;
         }
         if (Array.isArray(region.tags) && region.tags.length > 0) {
-          outRegion.tags = region.tags.map((t) => ({ name: String(t.name ?? "").trim(), level: t.level }));
+          outRegion.tags = serializeTagChains(region.tags);
         }
         return outRegion;
       }),
@@ -802,7 +803,7 @@ function serializeRegistry(bindings, maps, travel, travelConfigured) {
           outLoc.description = loc.description;
         }
         if (Array.isArray(loc.tags) && loc.tags.length > 0) {
-          outLoc.tags = loc.tags.map((t) => ({ name: String(t.name ?? "").trim(), level: t.level }));
+          outLoc.tags = serializeTagChains(loc.tags);
         }
         return outLoc;
       }),
@@ -873,7 +874,7 @@ function serializeRegistry(bindings, maps, travel, travelConfigured) {
           outRoad.description = road.description;
         }
         if (Array.isArray(road.tags) && road.tags.length > 0) {
-          outRoad.tags = road.tags.map((t) => ({ name: String(t.name ?? "").trim(), level: t.level }));
+          outRoad.tags = serializeTagChains(road.tags);
         }
         return outRoad;
       });
@@ -902,7 +903,7 @@ function serializeRegistry(bindings, maps, travel, travelConfigured) {
           outBarrier.description = barrier.description;
         }
         if (Array.isArray(barrier.tags) && barrier.tags.length > 0) {
-          outBarrier.tags = barrier.tags.map((t) => ({ name: String(t.name ?? "").trim(), level: t.level }));
+          outBarrier.tags = serializeTagChains(barrier.tags);
         }
         return outBarrier;
       });
@@ -1237,11 +1238,14 @@ export function createMapsModel(initialRegistry = null) {
   function validateTags(tags, label, errors) {
     if (!Array.isArray(tags)) return;
     for (let i = 0; i < tags.length; i += 1) {
-      const tag = tags[i];
-      const name = typeof tag?.name === "string" ? tag.name.trim() : "";
-      if (name === "") errors.push(`${label} 的第 ${i + 1} 条 TAG 名称不能为空`);
-      if (!Number.isInteger(tag?.level) || tag.level < 1 || tag.level > 19) {
-        errors.push(`${label} 的 TAG「${name || `#${i + 1}`}」等级必须为 1–19 的整数`);
+      const chain = tags[i];
+      if (!Array.isArray(chain)) {
+        errors.push(`${label} 的第 ${i + 1} 条 TAG 渠道链必须为数组`);
+        continue;
+      }
+      for (let j = 0; j < chain.length; j += 1) {
+        const name = typeof chain[j] === "string" ? chain[j].trim() : "";
+        if (name === "") errors.push(`${label} 的第 ${i + 1} 条渠道链第 ${j + 1} 个 TAG 不能为空`);
       }
     }
   }

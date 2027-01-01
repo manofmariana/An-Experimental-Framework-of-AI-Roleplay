@@ -28,6 +28,11 @@ import { WorldStore, type StateTree } from "../truth/worldStore.js";
 import { compileScopedFormula } from "../vars/activeWhen.js";
 import { buildDerivedPlan } from "../vars/derived.js";
 import { resolveNodeOverlay } from "../vars/refs.js";
+import {
+  normalizeTagExtend,
+  type TagChains,
+  type TagExtendInput,
+} from "../tags/evaluate.js";
 import { decodeRawValueRouteFields, splitRoutePath } from "../vars/routing.js";
 import {
   effectiveTickModeOf,
@@ -47,7 +52,7 @@ import {
 } from "../vars/statusEffects.js";
 import { characterEvalScope } from "../vars/systemChar.js";
 import type { DeclNode } from "../vars/template.js";
-import { isShellInstance, resolvePath, type TagMount } from "../vars/tree.js";
+import { isShellInstance, resolvePath } from "../vars/tree.js";
 import {
   reconcileDeadCharacters,
   rederiveGroups,
@@ -112,7 +117,7 @@ export interface ApplyStatusInput {
   removetags?: string[];
   attachabilities?: string[];
   removeabilities?: string[];
-  host_detags?: TagMount[];
+  host_extend_tags?: TagExtendInput;
   immune_tags?: string[];
   modifiers?: string[];
   periodic_effects?: StatusPeriodicEffect[];
@@ -137,8 +142,9 @@ export interface ApplyStatusInput {
   };
   ref?: string;
   active_when?: string;
-  tags?: TagMount[];
-  detags?: TagMount[];
+  tags?: TagChains;
+  detags?: string[];
+  extend_tags?: TagExtendInput;
   stackMode?: StatusStackMode;
 }
 
@@ -201,6 +207,7 @@ function buildStatusRawEntry(
   if (spec.active_when !== undefined) entry["active_when"] = spec.active_when;
   if (spec.tags !== undefined && spec.tags.length > 0) entry["tags"] = spec.tags;
   if (spec.detags !== undefined && spec.detags.length > 0) entry["detags"] = spec.detags;
+  if (spec.extend_tags !== undefined) entry["extend_tags"] = normalizeTagExtend(spec.extend_tags);
 
   if (spec.id !== undefined) entry["id"] = spec.id;
   if (spec.name !== undefined) entry["name"] = spec.name;
@@ -228,7 +235,9 @@ function buildStatusRawEntry(
   if (spec.removetags !== undefined) entry["removetags"] = spec.removetags;
   if (spec.attachabilities !== undefined) entry["attachabilities"] = spec.attachabilities;
   if (spec.removeabilities !== undefined) entry["removeabilities"] = spec.removeabilities;
-  if (spec.host_detags !== undefined) entry["host_detags"] = spec.host_detags;
+  if (spec.host_extend_tags !== undefined) {
+    entry["host_extend_tags"] = normalizeTagExtend(spec.host_extend_tags);
+  }
   if (spec.immune_tags !== undefined) entry["immune_tags"] = spec.immune_tags;
   if (spec.modifiers !== undefined) entry["modifiers"] = spec.modifiers;
   if (spec.periodic_effects !== undefined) entry["periodic_effects"] = spec.periodic_effects;
@@ -356,18 +365,23 @@ function statusFieldScalar(node: unknown, key: string): unknown {
 function collectStatusTagNames(node: unknown): Set<string> {
   const names = new Set<string>();
   if (!isPlainObject(node)) return names;
-  const collectMountList = (value: unknown): void => {
+  const collectTagList = (value: unknown): void => {
     const raw = isPlainObject(value) && Object.hasOwn(value, "value") ? value["value"] : value;
     if (!Array.isArray(raw)) return;
     for (const item of raw) {
-      if (isPlainObject(item) && typeof item["name"] === "string") names.add(item["name"]);
-      else if (typeof item === "string") names.add(item);
+      if (typeof item === "string") {
+        names.add(item);
+      } else if (Array.isArray(item)) {
+        for (const tag of item) {
+          if (typeof tag === "string") names.add(tag);
+        }
+      }
     }
   };
-  collectMountList(node["tags"]);
-  collectMountList(node["detags"]);
-  collectMountList(node["attachtags"]);
-  collectMountList(node["removetags"]);
+  collectTagList(node["tags"]);
+  collectTagList(node["detags"]);
+  collectTagList(node["attachtags"]);
+  collectTagList(node["removetags"]);
   return names;
 }
 
@@ -1415,7 +1429,10 @@ function statusMatchesTriggerManaged(status: ResolvedStatusEffect, ctx: Coupling
   const tags = collectStatusTagNames(status.rawNode);
   for (const t of status.attachtags) tags.add(t);
   for (const t of status.removetags) tags.add(t);
-  for (const m of status.host_detags) tags.add(m.name);
+  for (const rule of status.host_extend_tags) {
+    for (const t of rule.when) tags.add(t);
+    for (const t of rule.add) tags.add(t);
+  }
   for (const t of tags) {
     if (ctx.triggerManagedTags.has(t)) return true;
   }

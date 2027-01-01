@@ -72,8 +72,8 @@ const TEMPLATE: PromptTemplate = {
 
 function makeTruth(
   varsTagsChar: Record<string, unknown> = {
-    tags: [{ category: "cid", level: 1 }],
-    children: { cid: { detags: [{ category: "cid", level: 1 }] } },
+    tags: [[{ category: "cid" }]],
+    children: { cid: { tags: [["vis"]] } },
   },
 ): TruthStores {
   const channeled = { channel: 5, channel_role: "principal" as const, channel_methods: ["A", "V"] };
@@ -218,14 +218,14 @@ describe("频道/地点可见域 + inner 读心扩展：characters[*].workingset
     assert.ok(ownScene.includes(SECRET_INNER), "属主自己恒见 inner");
 
     const telepathTruth = makeTruth({
-      tags: [{ category: "cid", level: 1 }],
+      tags: [[{ category: "cid" }]],
       children: {
-        cid: { detags: [{ category: "cid", level: 1 }] },
+        cid: { tags: [["vis"]] },
         workingset: {
           array: "workingset_item",
           element: {
             children: {
-              inner: { tags: [{ name: "ide", level: 1 }] },
+              inner: { tags: [["ide"]] },
             },
           },
         },

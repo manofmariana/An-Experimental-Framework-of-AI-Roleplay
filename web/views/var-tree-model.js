@@ -81,10 +81,7 @@ function systemHintOf(path) {
   return HINT_READONLY_FIELD[path] ?? `系统字段 "${path}"：仅程序通道可写，编辑界面只读`;
 }
 
-/** omniscience 前端钳制范围（0-19 整数；20 级为系统全知强制独占层）。 */
-const OMNISCIENCE_CLAMP = { min: 0, max: 19 };
-
-/** 实例节点隐藏元槽键（内容侧 tags / detags 与实例行为 ref / active_when，不占业务键名）。 */
+/** 实例节点隐藏元槽键（内容侧 tags / detags / extend_tags 与实例行为 ref / active_when，不占业务键名）。 */
 const HIDDEN_TAG_KEYS = HIDDEN_META_KEYS;
 
 // ---------------------------------------------------------------------------
@@ -99,21 +96,121 @@ function isShell(v) {
   return isPlainObject(v) && Object.hasOwn(v, "value") && Array.isArray(v.tags);
 }
 
-/** 内容侧挂载表形状校验：{name 非空, level 1-19 整数}[]（名称自由输入，不查注册表）。 */
+/** 内容侧 DNF 渠道链校验：string[][]（每条内层链元素为非空字符串）。 */
 function validateTagList(value, at, label = "tags") {
   const ok =
     Array.isArray(value) &&
     value.every(
-      (item) =>
-        isPlainObject(item) &&
-        typeof item.name === "string" &&
-        item.name !== "" &&
-        Number.isInteger(item.level) &&
-        item.level >= 1 &&
-        item.level <= 19,
+      (chain) =>
+        Array.isArray(chain) &&
+        chain.every((item) => typeof item === "string" && item.length > 0),
     );
-  if (!ok) throw new Error(`${label} 形状非法（${at}）：期望 {name, level 1-19 整数}[]`);
+  if (!ok) throw new Error(`${label} 形状非法（${at}）：期望 string[][] DNF 渠道链`);
   return value;
+}
+
+/** 负向移除表形状校验：string[]（每项为非空字符串）。 */
+function validateDetagList(value, at, label = "detags") {
+  const ok = Array.isArray(value) && value.every((item) => typeof item === "string" && item.length > 0);
+  if (!ok) throw new Error(`${label} 形状非法（${at}）：期望 string[]`);
+  return value;
+}
+
+function isSystemOmniscientTag(name) {
+  return name === "系统全知" || name === "强制全知";
+}
+
+function normalizeChainMirror(chain) {
+  const out = [];
+  const seen = new Set();
+  for (const tag of chain) {
+    if (typeof tag !== "string" || tag.length === 0 || seen.has(tag)) continue;
+    seen.add(tag);
+    out.push(tag);
+  }
+  return out;
+}
+
+function chainSignatureMirror(chain) {
+  return [...normalizeChainMirror(chain)].sort().join("\0");
+}
+
+function normalizeChainsMirror(chains) {
+  const out = [];
+  const seen = new Set();
+  for (const chain of chains) {
+    if (!Array.isArray(chain)) continue;
+    const norm = normalizeChainMirror(chain);
+    const sig = [...norm].sort().join("\0");
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    out.push(norm);
+  }
+  return out;
+}
+
+function isProperSubsetChainMirror(sub, sup) {
+  const subSet = new Set(sub);
+  const supSet = new Set(sup);
+  if (subSet.size === 0 || subSet.size >= supSet.size) return false;
+  for (const tag of subSet) {
+    if (!supSet.has(tag)) return false;
+  }
+  return true;
+}
+
+function mergeTagChainsSubsetMirror(parentChains, childChains) {
+  const union = normalizeChainsMirror([...parentChains, ...childChains]);
+  return union.filter(
+    (candidate, i) =>
+      candidate.length === 0 ||
+      !union.some((other, j) => i !== j && isProperSubsetChainMirror(candidate, other)),
+  );
+}
+
+function applyTagDetagsMirror(chains, detags) {
+  const normalized = normalizeChainsMirror(chains);
+  const blocked = new Set((Array.isArray(detags) ? detags : []).filter((t) => typeof t === "string" && t.length > 0 && !isSystemOmniscientTag(t)));
+  if (blocked.size === 0) return normalized;
+  return normalizeChainsMirror(normalized.map((chain) => chain.filter((t) => !blocked.has(t))));
+}
+
+function normalizeExtendRulesMirror(raw) {
+  if (raw === undefined || raw === null) return [];
+  const rawRules = Array.isArray(raw)
+    ? raw.map((item) => ({
+        when: typeof item?.when === "string" ? [item.when] : Array.isArray(item?.when) ? item.when : [],
+        add: Array.isArray(item?.add) ? item.add : [],
+      }))
+    : isPlainObject(raw)
+      ? Object.entries(raw).map(([k, v]) => ({
+          when: [k],
+          add: Array.isArray(v) ? v : [],
+        }))
+      : [];
+  return rawRules
+    .map((r) => ({
+      when: normalizeChainMirror(r.when).sort(),
+      add: normalizeChainMirror(r.add).sort(),
+    }))
+    .filter((r) => r.when.length > 0 && r.add.length > 0 && !r.when.some(isSystemOmniscientTag));
+}
+
+function applyTagExtendMirror(chains, rules) {
+  const normalized = normalizeChainsMirror(chains);
+  if (rules.length === 0) return normalized;
+  return normalizeChainsMirror(
+    normalized.map((chain) => {
+      const set = new Set(chain);
+      const add = [];
+      for (const rule of rules) {
+        if (rule.when.length > 0 && rule.when.every((t) => set.has(t))) {
+          add.push(...rule.add);
+        }
+      }
+      return add.length === 0 ? chain : normalizeChainMirror([...chain, ...add]);
+    }),
+  );
 }
 
 /** 按 valueType 校验末端值，通过即返回原值。 */
@@ -174,110 +271,92 @@ function isMapKeySegment(seg, info) {
 // ---------------------------------------------------------------------------
 
 /**
- * src/vars/template.ts resolveAttachTags 的镜像（变更需同步）：把 TAG 附加条目解析为
- * 末端路径 → {name, level}[]（Map）——节点级条目扇出到全部后代末端、末端级条目
- * 只挂本末端、同名去重（先取者胜）；数组层无实例可枚举，以 `[*]` 占位（显示时按
- * 下标通配匹配）。每个节点自顶向下生效：继承挂载 + 本节点 tags，再扣除本节点
- * detags（负向移除只剥离继承来的同名挂载，同级新增条目保留）；数组/映射节点的
- * element.children 对元素子字段细粒度叠加，未显式子节点的字段按整型挂载扇出。
- * 显示特化差异：{category} 条目的 category 须在注册表声明的开放类别集合内（服务端
- * parse 已拒装未知类别，镜像防御性跳过）；cid 类按属主分发（ownerCid →
- * {name: ownerCid}），world 域无属主——遇 cid 条目跳过；其余类别归一化为类别名记号。
+ * src/vars/template.ts resolveAttachTags 的镜像（变更需同步）：把 TAG 附加节点解析为
+ * 末端路径 → DNF 渠道链 string[][]（Map）——自顶向下按层启用子集吞并合并 tags 并剥离
+ * detags（硬保护系统全知记号），沿路径收集 extend_tags 并在末端统一应用；数组/映射层
+ * 以 `[*]` 占位（显示时按下标通配匹配）。{category} 按开放类别集合解析，cid 按属主分发。
  *
- * @param {object} node 附加文件节点（{tags?, detags?, children?, element?} | {tags?, detags?, array}）
+ * @param {object} node 附加文件节点（{tags?, detags?, extend_tags?, children?, element?} | {tags?, detags?, extend_tags?, array|map}）
  * @param {object} rootChildren 根声明子键表（character 域 = 框架声明 + 作者模板合并后）
  * @param {(typeName: string) => (object|null)} typeChildrenOf 类型名 → 类型声明子键表
  * @param {{categories: Set<string>, ownerCid?: string}} opts
- * @returns {Map<string, Array<{name: string, level: number}>>}
+ * @returns {Map<string, string[][]>}
  */
 function resolveAttachTagsMirror(node, rootChildren, typeChildrenOf, opts) {
   const result = new Map();
-  const seen = new Map();
 
-  const entryToMounts = (entry) => {
-    if (!isPlainObject(entry)) return [];
-    if (typeof entry.name === "string") return [{ name: entry.name, level: entry.level }];
-    if (typeof entry.category !== "string") return [];
-    if (!opts.categories.has(entry.category)) return [];
+  const entryToToken = (entry) => {
+    if (typeof entry === "string") return entry.length > 0 ? entry : null;
+    if (!isPlainObject(entry) || typeof entry.category !== "string") return null;
+    if (!opts.categories.has(entry.category)) return null;
     if (entry.category === "cid") {
-      return opts.ownerCid === undefined ? [] : [{ name: opts.ownerCid, level: entry.level }];
+      return opts.ownerCid === undefined ? null : opts.ownerCid;
     }
-    return [{ name: entry.category, level: entry.level }];
+    return entry.category;
   };
 
-  /** 挂载键：名称 + 等级（同名异级是两条独立挂载，与服务端合并口径一致）。 */
-  const mountKey = (m) => `${m.name}\u0000${m.level}`;
-
-  const attach = (path, mounts) => {
-    if (mounts.length === 0) return;
-    let keys = seen.get(path);
-    if (keys === undefined) {
-      keys = new Set();
-      seen.set(path, keys);
+  const resolveChains = (rawChains) => {
+    if (!Array.isArray(rawChains)) return [];
+    const out = [];
+    for (const rawChain of rawChains) {
+      if (!Array.isArray(rawChain)) continue;
+      if (rawChain.length === 0) {
+        out.push([]);
+        continue;
+      }
+      const chain = [];
+      let keep = true;
+      for (const entry of rawChain) {
+        const tok = entryToToken(entry);
+        if (tok === null) {
+          keep = false;
+          break;
+        }
+        chain.push(tok);
+      }
+      if (keep) out.push(chain);
     }
-    const list = result.get(path) ?? [];
-    for (const m of mounts) {
-      const key = mountKey(m);
-      if (keys.has(key)) continue;
-      keys.add(key);
-      list.push(m);
-    }
-    result.set(path, list);
+    return normalizeChainsMirror(out);
   };
 
   /** 数组/映射元素结构子键表（引用类型经 typeChildrenOf，内联直接取）。 */
   const elementChildrenOf = (info) =>
     info.elementType !== undefined ? typeChildrenOf(info.elementType) : info.elementChildren;
 
-  /** 条目表 → 挂载表（{category} 按注册表类别/属主分发）。 */
-  const mountsOf = (entries) => (Array.isArray(entries) ? entries : []).flatMap(entryToMounts);
-
-  /** 作用域挂载表叠加本节点正向条目（同名同率先取者胜；同名异级并存）。 */
-  const applyTags = (map, entries) => {
-    for (const m of mountsOf(entries)) {
-      const key = mountKey(m);
-      if (!map.has(key)) map.set(key, m);
-    }
-  };
-
-  /** 作用域挂载表扣除本节点负向条目（按名称 + 等级精确剥离继承挂载）。 */
-  const applyDetags = (map, entries) => {
-    for (const m of mountsOf(entries)) map.delete(mountKey(m));
-  };
-
-  /** 作用域挂载表整体落到末端路径（结果按首次出现顺序去重）。 */
-  const attachMap = (path, map) => {
-    if (map.size === 0) return;
-    attach(path, [...map.values()]);
+  const setEffective = (path, chains, extendRules) => {
+    const effective = extendRules.length > 0 ? applyTagExtendMirror(chains, extendRules) : chains;
+    if (effective.length > 0) result.set(path, effective);
   };
 
   /** 把级联条目挂到原始声明子树的全部后代末端（path = 子树根路径；数组/映射层以 `[*]` 占位）。 */
-  const cascadeDecl = (raw, path, inherited) => {
+  const cascadeDecl = (raw, path, inheritedChains, inheritedExtend) => {
     const info = classifyRawDecl(raw);
     if (info === null) return;
     if (info.kind === "terminal") {
-      attachMap(path, inherited);
+      setEffective(path, inheritedChains, inheritedExtend);
       return;
     }
     if (info.kind === "array" || info.kind === "map") {
       const children = elementChildrenOf(info);
       if (children == null) return;
       for (const [key, child] of Object.entries(children)) {
-        cascadeDecl(child, `${path}[*].${key}`, inherited);
+        cascadeDecl(child, `${path}[*].${key}`, inheritedChains, inheritedExtend);
       }
       return;
     }
     for (const [key, child] of Object.entries(info.children)) {
-      cascadeDecl(child, path === "" ? key : `${path}.${key}`, inherited);
+      cascadeDecl(child, path === "" ? key : `${path}.${key}`, inheritedChains, inheritedExtend);
     }
   };
 
-  const walk = (tagNode, info, path, inherited) => {
-    const map = new Map(inherited);
-    applyTags(map, tagNode.tags);
-    applyDetags(map, tagNode.detags);
+  const walk = (tagNode, info, path, inheritedChains, inheritedExtend) => {
+    const added = resolveChains(tagNode.tags);
+    const merged = added.length > 0 ? mergeTagChainsSubsetMirror(inheritedChains, added) : inheritedChains;
+    const nextChains = applyTagDetagsMirror(merged, tagNode.detags);
+    const ownExtend = normalizeExtendRulesMirror(tagNode.extend_tags);
+    const nextExtend = ownExtend.length > 0 ? [...inheritedExtend, ...ownExtend] : inheritedExtend;
     if (info.kind === "terminal") {
-      attachMap(path, map);
+      setEffective(path, nextChains, nextExtend);
       return;
     }
     if (info.kind === "array" || info.kind === "map") {
@@ -291,10 +370,10 @@ function resolveAttachTagsMirror(node, rootChildren, typeChildrenOf, opts) {
         if (childInfo === null) continue;
         const childNode = elementChildren !== null ? elementChildren[key] : undefined;
         if (childNode !== undefined) {
-          walk(childNode, childInfo, childPath, map);
+          walk(childNode, childInfo, childPath, nextChains, nextExtend);
         } else {
           // 本节点与继承挂载扇出到未显式挂载的元素子字段（[*] 占位）
-          cascadeDecl(childRaw, childPath, map);
+          cascadeDecl(childRaw, childPath, nextChains, nextExtend);
         }
       }
       return;
@@ -307,14 +386,14 @@ function resolveAttachTagsMirror(node, rootChildren, typeChildrenOf, opts) {
       const childInfo = classifyRawDecl(childRaw);
       if (childInfo === null) continue;
       if (childNode !== undefined) {
-        walk(childNode, childInfo, childPath, map);
+        walk(childNode, childInfo, childPath, nextChains, nextExtend);
       } else {
-        cascadeDecl(childRaw, childPath, map);
+        cascadeDecl(childRaw, childPath, nextChains, nextExtend);
       }
     }
   };
 
-  walk(node, { kind: "container", children: rootChildren }, "", new Map());
+  walk(node, { kind: "container", children: rootChildren }, "", [], []);
   return result;
 }
 
@@ -449,16 +528,21 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
   function attachedTagsFor(scope, path, instanceTags) {
     const map = attachMapFor(scope);
     if (map.size === 0) return [];
-    const held = new Set(instanceTags.map((t) => t.name));
+    const held = new Set(
+      (Array.isArray(instanceTags) ? instanceTags : [])
+        .filter((c) => Array.isArray(c))
+        .map((c) => chainSignatureMirror(c)),
+    );
     const out = [];
     const seen = new Set();
     const collect = (key) => {
       const list = map.get(key);
       if (list === undefined) return;
-      for (const m of list) {
-        if (seen.has(m.name) || held.has(m.name)) continue;
-        seen.add(m.name);
-        out.push(m);
+      for (const chain of list) {
+        const sig = chainSignatureMirror(chain);
+        if (seen.has(sig) || held.has(sig)) continue;
+        seen.add(sig);
+        out.push([...chain]);
       }
     };
     collect(path);
@@ -871,7 +955,11 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
    */
   function writeNodeTags(scope, path, prop, entries) {
     const label = prop === "detags" ? "detags" : "tags";
-    const list = validateTagList(entries, path === "" ? "<根>" : path, label).map((e) => ({ ...e }));
+    const at = path === "" ? "<根>" : path;
+    const list =
+      prop === "detags"
+        ? [...validateDetagList(entries, at, label)]
+        : validateTagList(entries, at, label).map((chain) => [...chain]);
     if (path === "") {
       const rootInst = instanceRoot(scope);
       if (list.length === 0) delete rootInst[prop];
@@ -971,9 +1059,6 @@ export function createVarTreeModel({ world, characters, sys, framework }) {
         v = null;
       } else {
         v = validateValueFor(r.info.valueType, value, path);
-        if (headKey(path) === "omniscience" && typeof v === "number") {
-          v = Math.min(OMNISCIENCE_CLAMP.max, Math.max(OMNISCIENCE_CLAMP.min, Math.trunc(v)));
-        }
       }
       writeShellValue(scope, path, v);
     },

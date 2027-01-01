@@ -14,6 +14,8 @@ import { LoreStore } from "../src/truth/loreStore.js";
 import type { TruthStores } from "../src/truth/stores.js";
 import { SysStore } from "../src/truth/sysStore.js";
 import { WorldStore } from "../src/truth/worldStore.js";
+import type { TagChains } from "../src/tags/evaluate.js";
+import { SYSTEM_OMNISCIENT_TAG } from "../src/tags/registry.js";
 import { defaultWorldTimeInstance } from "../src/vars/systemWorld.js";
 import {
   ACTION_VARS_TEMPLATE_RAW,
@@ -40,7 +42,7 @@ interface EntrySpec {
   id: string;
   name?: string;
   description?: string;
-  tags?: { name: string; level: number }[];
+  tags?: TagChains;
   group?: boolean;
 }
 
@@ -84,7 +86,7 @@ describe("readActionCatalog（元素读取与形状）", () => {
   it("读取 id/name/description/group 值 + id 末端 TAG 挂载（世界树顺序）", () => {
     const catalog = readActionCatalog(
       worldOf([
-        { id: "attack", tags: [{ name: "vis", level: 1 }] },
+        { id: "attack", tags: [["vis"]] },
         { id: "guard", name: "防御", description: "减伤", group: true },
       ]),
       TEMPLATE,
@@ -93,7 +95,7 @@ describe("readActionCatalog（元素读取与形状）", () => {
     assert.deepEqual(
       catalog.list.map((entry) => [entry.id, entry.name, entry.description, entry.group, entry.tags]),
       [
-        ["attack", "attack", "attack 动作", false, [{ name: "vis", level: 1 }]],
+        ["attack", "attack", "attack 动作", false, [["vis"]]],
         ["guard", "防御", "减伤", true, []],
       ],
     );
@@ -196,17 +198,17 @@ describe("isActionVisibleTo（id 末端 TAG × 角色读者）", () => {
   });
 
   it("id 末端挂自由 TAG：读者 tags 池持有才可见（无需预登记）", () => {
-    const truth = makeTruth([{ id: "vipAction", tags: [{ name: "vip", level: 1 }] }], chars);
+    const truth = makeTruth([{ id: "vipAction", tags: [["vip"]] }], chars);
     const entry = readActionCatalog(truth.world.world, TEMPLATE).entries.get("vipAction")!;
     assert.equal(isActionVisibleTo(truth, "C0", entry), true);
     assert.equal(isActionVisibleTo(truth, "C1001", entry), false);
   });
 
-  it("叙事全知权重覆盖对应等级组（权重 6 读者可见六级挂载）", () => {
+  it("系统全知读者穿透任意渠道链挂载", () => {
     const truth = makeTruth(
-      [{ id: "hidden", tags: [{ name: "秘密", level: 6 }] }],
+      [{ id: "hidden", tags: [["秘密"]] }],
       [
-        { id: "C0", name: "玩家", isPlayer: true, omniscience: 6 },
+        { id: "C0", name: "玩家", isPlayer: true, vars: { attachtags: [SYSTEM_OMNISCIENT_TAG] } },
         { id: "C1001", name: "甲" },
       ],
     );
@@ -218,9 +220,9 @@ describe("isActionVisibleTo（id 末端 TAG × 角色读者）", () => {
 
 describe("actionReaderScope / readActionScope：has_tag 多级坐标区域链直接参与可见性", () => {
   const entries: EntrySpec[] = [
-    { id: "academy_notice", tags: [{ name: "王立高等学校", level: 1 }] },
-    { id: "core_secret", tags: [{ name: "学府核心区", level: 1 }] },
-    { id: "municipal_action", tags: [{ name: "市政区", level: 1 }] },
+    { id: "academy_notice", tags: [["王立高等学校"]] },
+    { id: "core_secret", tags: [["学府核心区"]] },
+    { id: "municipal_action", tags: [["市政区"]] },
   ];
 
   it("动作挂高层区域名按当前位置对读者可见：校内移动保持、离开校园后隐藏；categoryInstances.location 只收坐标区域链与地点名", () => {
@@ -275,13 +277,12 @@ describe("actionReaderScope / readActionScope：has_tag 多级坐标区域链直
   it("缺 maps 字段 / 非完整 sys 的假真值安全回退：不抛错，按未启用地图处理", () => {
     const fake = {
       characters: {
-        get: () => ({ channel: null, channel_methods: [], omniscience: 0, location: { name: "灯塔" } }),
+        get: () => ({ channel: null, channel_methods: [], location: { name: "灯塔" } }),
         all: () => ({
           C0: {
             cid: "C0",
             channel: null,
             channel_methods: [],
-            omniscience: 0,
             location: { name: "灯塔" },
           },
         }),

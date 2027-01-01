@@ -18,13 +18,12 @@ describe("workingset_item 构造、TAG 规则与占位符渲染", () => {
       inner: "警觉",
       dialogue: "谁？",
     });
-    assert.deepEqual(localItem["seq"], { value: 3, tags: [], detags: [{ name: "C1001", level: 1 }] });
+    assert.deepEqual(localItem["seq"], { value: 3, tags: [], detags: ["C1001"] });
     assert.deepEqual(localItem["dialogue"], {
       value: "谁？",
       tags: [
-        { name: "aud", level: 1 },
-        { name: "vis", level: 1 },
-        { name: "旧灯塔", level: 2 },
+        ["aud", "旧灯塔"],
+        ["vis", "旧灯塔"],
       ],
     });
     assert.deepEqual(localItem["inner"], { value: "警觉", tags: [] });
@@ -43,18 +42,14 @@ describe("workingset_item 构造、TAG 规则与占位符渲染", () => {
     assert.deepEqual(channelItem["action"], {
       value: "比划",
       tags: [
-        { name: "vis", level: 1 },
-        { name: "5", level: 2 },
-        { name: "A", level: 3 },
+        ["vis", "5", "A"],
       ],
     });
     assert.deepEqual(channelItem["dialogue"], {
       value: "通话中",
       tags: [
-        { name: "aud", level: 1 },
-        { name: "vis", level: 1 },
-        { name: "5", level: 2 },
-        { name: "A", level: 3 },
+        ["aud", "5", "A"],
+        ["vis", "5", "A"],
       ],
     });
   });
@@ -72,17 +67,16 @@ describe("workingset_item 构造、TAG 规则与占位符渲染", () => {
       contact: { tool: "视频", targets: ["C1002"], methods: ["A", "V"] },
       actionNotice: "甲 对 乙 使用了攻击",
     });
-    assert.deepEqual(item["gm_request"], { value: "【系统通知】@C1001 请求 GM 裁决", tags: [{ name: "vis", level: 1 }] });
-    assert.deepEqual(item["leave"], { value: "【系统通知】@C1001 结束了远程通话", tags: [{ name: "vis", level: 1 }] });
-    assert.deepEqual(item["action_notice"], { value: "【行动】甲 对 乙 使用了攻击", tags: [{ name: "vis", level: 1 }] });
+    assert.deepEqual(item["gm_request"], { value: "【系统通知】@C1001 请求 GM 裁决", tags: [["vis"]] });
+    assert.deepEqual(item["leave"], { value: "【系统通知】@C1001 结束了远程通话", tags: [["vis"]] });
+    assert.deepEqual(item["action_notice"], { value: "【行动】甲 对 乙 使用了攻击", tags: [["vis"]] });
     assert.deepEqual(item["contact"], {
       value: "【系统通知】@C1001 通过「视频」联系 @C1002",
       tags: [
-        { name: "aud", level: 1 },
-        { name: "vis", level: 1 },
-        { name: "C1002", level: 2 },
-        { name: "A", level: 3 },
-        { name: "V", level: 3 },
+        ["aud", "C1002", "A"],
+        ["vis", "C1002", "A"],
+        ["aud", "C1002", "V"],
+        ["vis", "C1002", "V"],
       ],
     });
   });
@@ -93,8 +87,8 @@ describe("workingset_item 构造、TAG 规则与占位符渲染", () => {
         varsTags: {
           world: {},
           character: {
-            tags: [{ category: "cid", level: 1 }],
-            children: { cid: { detags: [{ category: "cid", level: 1 }] } },
+            tags: [[{ category: "cid" }]],
+            children: { cid: { tags: [["vis"]] } },
           },
         },
       },

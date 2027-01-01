@@ -2,28 +2,23 @@
  * 世界包开场白编辑纯逻辑模型（零 DOM 零网络）。
  *
  * 管理多套开场白草稿的增删改、上下调序、唯一 ID 生成与校验、配套初始事件
- * （content + 内容侧 TAG {name, level 1..19}）编辑、脏态比对、序列化与开局预览摘要。
+ * （content + 内容侧 TAG DNF 渠道链 string[][]）编辑、脏态比对、序列化与开局预览摘要。
  */
-
-const MIN_TAG_LEVEL = 1;
-const MAX_TAG_LEVEL = 19;
 
 /**
- * 归一化单条 TAG 挂载（缺省/非法等级回落到 1，不越界 1..19）。
+ * 归一化单条 TAG 渠道链（string[]）。
  * @param {any} raw
- * @returns {{ name: string, level: number }}
+ * @returns {string[]}
  */
 export function normalizeOpeningTag(raw) {
-  const name = typeof raw?.name === "string" ? raw.name : "";
-  const num = typeof raw?.level === "number" ? Math.trunc(raw.level) : Number.parseInt(String(raw?.level ?? "1"), 10);
-  const level = Number.isInteger(num) && num >= MIN_TAG_LEVEL && num <= MAX_TAG_LEVEL ? num : MIN_TAG_LEVEL;
-  return { name, level };
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => (typeof item === "string" ? item : ""));
 }
 
 /**
  * 归一化单条开场白初始事件草稿。
  * @param {any} raw
- * @returns {{ content: string, tags: { name: string, level: number }[] }}
+ * @returns {{ content: string, tags: string[][] }}
  */
 export function normalizeOpeningEvent(raw) {
   const content = typeof raw?.content === "string" ? raw.content : "";
@@ -35,7 +30,7 @@ export function normalizeOpeningEvent(raw) {
  * 归一化单套开场白草稿。
  * @param {any} raw
  * @param {number} [index]
- * @returns {{ id: string, title: string, summary: string, prose: string, events: { content: string, tags: { name: string, level: number }[] }[] }}
+ * @returns {{ id: string, title: string, summary: string, prose: string, events: { content: string, tags: string[][] }[] }}
  */
 export function normalizeOpeningDraft(raw, index = 0) {
   const fallbackId = `opening-${index + 1}`;
@@ -214,22 +209,18 @@ export function removeOpeningEventTag(list, openingIndex, eventIndex, tagIndex) 
 }
 
 /**
- * 更新指定初始事件的某条 TAG。
+ * 更新指定初始事件的某条 TAG 渠道链。
  * @param {readonly any[]} list
  * @param {number} openingIndex
  * @param {number} eventIndex
  * @param {number} tagIndex
- * @param {Partial<{ name: string, level: number }>} patch
+ * @param {readonly string[]} chain
  */
-export function updateOpeningEventTag(list, openingIndex, eventIndex, tagIndex, patch) {
+export function updateOpeningEventTag(list, openingIndex, eventIndex, tagIndex, chain) {
   const next = normalizeOpeningsList(list);
-  const tag = next[openingIndex]?.events?.[eventIndex]?.tags?.[tagIndex];
-  if (!tag || !patch || typeof patch !== "object") return next;
-  if (typeof patch.name === "string") tag.name = patch.name;
-  if (patch.level !== undefined) {
-    const rawLevel = typeof patch.level === "number" ? patch.level : Number(patch.level);
-    tag.level = rawLevel;
-  }
+  const ev = next[openingIndex]?.events?.[eventIndex];
+  if (!ev || tagIndex < 0 || tagIndex >= ev.tags.length) return next;
+  ev.tags[tagIndex] = normalizeOpeningTag(chain);
   return next;
 }
 
@@ -273,14 +264,16 @@ export function validateOpeningsDraft(list) {
       }
       const tags = Array.isArray(ev?.tags) ? ev.tags : [];
       for (let k = 0; k < tags.length; k += 1) {
-        const tag = tags[k];
-        const name = typeof tag?.name === "string" ? tag.name.trim() : "";
-        if (name === "") {
-          errors.push(`${evLabel} · TAG #${k + 1}：名称不能为空白`);
+        const chain = tags[k];
+        if (!Array.isArray(chain)) {
+          errors.push(`${evLabel} · TAG 渠道链 #${k + 1}：必须为数组`);
+          continue;
         }
-        const level = tag?.level;
-        if (typeof level !== "number" || !Number.isInteger(level) || level < MIN_TAG_LEVEL || level > MAX_TAG_LEVEL) {
-          errors.push(`${evLabel} · TAG #${k + 1}：等级必须为 ${MIN_TAG_LEVEL}–${MAX_TAG_LEVEL} 的整数`);
+        for (let m = 0; m < chain.length; m += 1) {
+          const name = typeof chain[m] === "string" ? chain[m].trim() : "";
+          if (name === "") {
+            errors.push(`${evLabel} · TAG 渠道链 #${k + 1} 第 ${m + 1} 项：名称不能为空白`);
+          }
         }
       }
     }
@@ -313,7 +306,7 @@ export function serializeOpeningsDraft(list) {
         const evOut = { content: ev.content };
         const tags = Array.isArray(ev.tags) ? ev.tags : [];
         if (tags.length > 0) {
-          evOut.tags = tags.map((tag) => ({ name: tag.name.trim(), level: tag.level }));
+          evOut.tags = tags.map((chain) => chain.map((name) => name.trim()));
         }
         return evOut;
       });

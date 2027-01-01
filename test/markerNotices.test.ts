@@ -12,7 +12,7 @@ import { buildCharacterState, buildDecision, buildProjectionHost, buildTagsPool,
 // ---------------------------------------------------------------------------
 // 标记通知末端（characters[*].workingset[*].{leave,contact,gm_request}）：
 // 消费点写入角色根 workingset[] 的通知末端；confirm 不生成通知；
-// 按内容侧 tags 过滤注入（leave/gm_request = {vis@1}；contact = {aud@1, vis@1, target@2, methods@3}）；
+// 按内容侧 tags 过滤注入（leave/gm_request = [["vis"]]；contact = [["aud", target, method], ["vis", target, method]]）；
 // GM 裁决（skip）或正文步清空；支持 VarChange 倒序回溯。
 // ---------------------------------------------------------------------------
 
@@ -56,7 +56,7 @@ function makeTruth(c0Attach: string[] = ["aud", "vis"]): TruthStores {
 }
 
 describe("标记 → workingset 通知末端与内容侧 TAG", () => {
-  it("leave：频道持有者生成 workingset_item.leave（{vis@1}）；confirm 不生成通知", () => {
+  it("leave：频道持有者生成 workingset_item.leave（[[\"vis\"]]）；confirm 不生成通知", () => {
     const truth = makeTruth();
     truth.characters.setVars("C1001", { channel: 1, channel_role: "guest", channel_methods: ["A"] });
     planActorDecision(truth, { cid: "C1001", stepSeq: 1, pkg: decision({ markers: [{ type: "leave" }] }), rollDice: () => 1 });
@@ -64,7 +64,7 @@ describe("标记 → workingset 通知末端与内容侧 TAG", () => {
     assert.equal(item.leave, "【系统通知】@C1001 结束了远程通话");
     assert.equal(item.contact, undefined);
     const treeWs = (truth.characters.tree("C1001")["workingset"] as Record<string, unknown>[])[0]!;
-    assert.deepEqual((treeWs["leave"] as { tags: unknown[] }).tags, [{ name: "vis", level: 1 }]);
+    assert.deepEqual((treeWs["leave"] as { tags: unknown[] }).tags, [["vis"]]);
 
     planActorDecision(truth, { cid: "C1002", stepSeq: 2, pkg: decision({ markers: [{ type: "confirm" }] }), rollDice: () => 1 });
     const c2Item = truth.characters.get("C1002").workingset[0]!;
@@ -73,7 +73,7 @@ describe("标记 → workingset 通知末端与内容侧 TAG", () => {
     assert.equal(c2Item.gm_request, undefined);
   });
 
-  it("contact：写入 workingset_item.contact 并挂 感知@1 + 目标 cid@2 + methods@3", () => {
+  it("contact：写入 workingset_item.contact 并挂 (aud/vis ∧ 目标 cid ∧ method) 渠道链", () => {
     const truth = makeTruth();
     planActorDecision(truth, {
       cid: "C1001",
@@ -85,11 +85,10 @@ describe("标记 → workingset 通知末端与内容侧 TAG", () => {
     assert.equal(item.contact, "【系统通知】@C1001 通过「电话」联系 @C1002");
     const treeWs = (truth.characters.tree("C1001")["workingset"] as Record<string, unknown>[])[0]!;
     assert.deepEqual((treeWs["contact"] as { tags: unknown[] }).tags, [
-      { name: "aud", level: 1 },
-      { name: "vis", level: 1 },
-      { name: "C1002", level: 2 },
-      { name: "A", level: 3 },
-      { name: "V", level: 3 },
+      ["aud", "C1002", "A"],
+      ["vis", "C1002", "A"],
+      ["aud", "C1002", "V"],
+      ["vis", "C1002", "V"],
     ]);
   });
 });

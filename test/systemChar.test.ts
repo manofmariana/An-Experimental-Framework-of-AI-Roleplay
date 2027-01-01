@@ -37,7 +37,6 @@ function charTree(): Record<string, unknown> {
     name: shell("林雾"),
     level: { current: shell(1), upgraded: shell(1) },
     bonus: shell(0),
-    omniscience: shell(0),
     location: { name: shell("灯塔"), level: shell(2) },
     initiative: { value: shell(null), group: shell(null) },
     hp: shell(10),
@@ -54,7 +53,7 @@ describe("系统声明分支并入", () => {
       assert.ok(Object.hasOwn(TPL.character.children, key), `character 根缺系统键 ${key}`);
     }
     // 系统末端不接受实例（走 typed 顶层）；沿途容器/数组保留给作者扩展
-    for (const key of ["cid", "name", "reaction", "bonus", "omniscience", "long_term_memory", "acted", "timer"]) {
+    for (const key of ["cid", "name", "reaction", "bonus", "long_term_memory", "acted", "timer"]) {
       assert.equal(Object.hasOwn(TPL.characterVars.children, key), false, `characterVars 不应含系统末端 ${key}`);
     }
     for (const key of ["level", "location", "initiative", "relations", "tools"]) {
@@ -82,7 +81,7 @@ describe("系统声明分支并入", () => {
     for (const key of ["cid", "acted", "action_used", "group", "channel", "channel_role", "channel_methods", "timer", "isPlayer", "alive"]) {
       assert.equal((TPL.character.children[key] as TerminalDecl).system, true, key);
     }
-    for (const key of ["name", "reaction", "level", "omniscience", "long_term_memory", "tools"]) {
+    for (const key of ["name", "reaction", "level", "long_term_memory", "tools"]) {
       assert.equal((TPL.character.children[key] as TerminalDecl).system, undefined, key);
     }
   });
@@ -127,17 +126,17 @@ describe("系统声明分支并入", () => {
   });
 
   it("character 根挂条目级联到系统分支全部末端（cid 类别按属主分发；数组层 [*] 占位）", () => {
-    const tags = parseVarsTags({ tags: [{ category: "cid", level: 1 }] }, TPL.character);
+    const tags = parseVarsTags({ tags: [[{ category: "cid" }]] }, TPL.character);
     const resolved = resolveAttachTags(tags, TPL.character, {
       categories: new Set(["cid"]),
       ownerCid: "C1001",
     });
-    assert.deepEqual(resolved.get("cid"), [{ name: "C1001", level: 1 }], "cid 系统末端同样可被附加规则瞄准");
-    assert.deepEqual(resolved.get("name"), [{ name: "C1001", level: 1 }]);
-    assert.deepEqual(resolved.get("location.name"), [{ name: "C1001", level: 1 }]);
-    assert.deepEqual(resolved.get("relations[*].impression"), [{ name: "C1001", level: 1 }]);
-    assert.deepEqual(resolved.get("timer"), [{ name: "C1001", level: 1 }]);
-    assert.deepEqual(resolved.get("hp"), [{ name: "C1001", level: 1 }]);
+    assert.deepEqual(resolved.get("cid"), [["C1001"]], "cid 系统末端同样可被附加规则瞄准");
+    assert.deepEqual(resolved.get("name"), [["C1001"]]);
+    assert.deepEqual(resolved.get("location.name"), [["C1001"]]);
+    assert.deepEqual(resolved.get("relations[*].impression"), [["C1001"]]);
+    assert.deepEqual(resolved.get("timer"), [["C1001"]]);
+    assert.deepEqual(resolved.get("hp"), [["C1001"]]);
   });
 });
 
@@ -178,7 +177,6 @@ describe("validateFrameworkValue", () => {
     for (const [rel, value] of [
       ["cid", "C1001"],
       ["name", "林雾"],
-      ["omniscience", 19],
       ["timer", null],
       ["timer", 0],
       ["channel", null],
@@ -203,10 +201,8 @@ describe("validateFrameworkValue", () => {
     }
   });
 
-  it("非法值带路径拒绝（非空文本 / 0-19 整数 / 非负整数 / 有限数 / 地点形状）", () => {
+  it("非法值带路径拒绝（非空文本 / 非负整数 / 有限数 / 地点形状）", () => {
     assert.throws(() => validateFrameworkValue("name", ""), /name.*非空字符串/);
-    assert.throws(() => validateFrameworkValue("omniscience", 20), /0-19 整数/);
-    assert.throws(() => validateFrameworkValue("omniscience", 1.5), /0-19 整数/);
     assert.throws(() => validateFrameworkValue("timer", -1), /非负整数或 null/);
     assert.throws(() => validateFrameworkValue("channel", 1.5), /整数或 null/);
     assert.throws(() => validateFrameworkValue("reaction", Number.NaN), /有限数值/);
@@ -256,8 +252,6 @@ describe("validateFrameworkValue", () => {
   it("整树校验：只校验存在的框架字段；非法值报路径", () => {
     const tree = charTree();
     assert.doesNotThrow(() => validateFrameworkTree(tree));
-    tree["omniscience"] = { value: 20, tags: [] };
-    assert.throws(() => validateFrameworkTree(tree), /omniscience.*0-19 整数/);
     const bare = charTree();
     delete bare["timer"];
     assert.doesNotThrow(() => validateFrameworkTree(bare), "缺失 = 存在性负责，不在此报错");
@@ -296,7 +290,6 @@ describe("角色框架字段策略表（存在性 / 修改权；nullable 在声�
       "level.current",
       "level.upgraded",
       "bonus",
-      "omniscience",
       "location.name",
       "relations",
       "long_term_memory",

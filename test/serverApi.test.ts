@@ -109,7 +109,7 @@ describe("validateLorebookPayload", () => {
     const entries = validateLorebookPayload([
       {
         id: { value: "a", tags: [] },
-        content: { value: "c", tags: [{ name: "白滩镇：常识", level: 1 }] },
+        content: { value: "c", tags: [["白滩镇：常识"]] },
         enabled: { value: true, tags: [] },
       },
     ]);
@@ -303,7 +303,7 @@ describe("角色 manifest API/前端往返契约", () => {
     const base = {
       name: "玩家", gender: "未设定", age: "未设定", personality: "谨慎。", reaction: 0,
       location: { name: "起点", level: 1 }, timer: 0, group: 0, initiative: null, channel: null, acted: false,
-      level: { current: 1, upgraded: 1 }, omniscience: 0, relations: [], initial_memories: [], vars: {},
+      level: { current: 1, upgraded: 1 }, relations: [], initial_memories: [], vars: {},
     };
     fs.writeFileSync(path.join(worldDir, "player.json"), JSON.stringify({ ...base, id: "C0", isPlayer: true }));
     fs.writeFileSync(path.join(worldDir, "characters", "C1001.json"), JSON.stringify({ ...base, id: "C1001", name: "甲", isPlayer: false }));
@@ -315,7 +315,7 @@ describe("角色 manifest API/前端往返契约", () => {
     const player = {
       id: "C0", name: "玩家", gender: "未设定", age: "未设定", personality: "谨慎。", reaction: 0,
       location: { name: "起点", level: 1 }, timer: 0, group: 0, initiative: null, channel: null, acted: false,
-      level: { current: 1, upgraded: 1 }, omniscience: 0, isPlayer: true, relations: [],
+      level: { current: 1, upgraded: 1 }, isPlayer: true, relations: [],
       tools: [{ name: "电话", methods: ["A", "V"], list: ["@C1001"] }],
       initial_memories: [], vars: {},
     };
@@ -329,7 +329,7 @@ describe("角色 manifest API/前端往返契约", () => {
     const manifest = CharacterManifestSchema.parse({
       id: "C1001", name: "林雾", gender: "女", age: "26", personality: "谨慎。", reaction: 5,
       location: { name: "塔顶", level: 2 }, timer: 30, group: 0, initiative: null, channel: null, acted: false, level: { current: 1, upgraded: 1 },
-      omniscience: 0, isPlayer: false, relations: [], initial_memories: ["记忆"],
+      isPlayer: false, relations: [], initial_memories: ["记忆"],
       // 固有 TAG 写在 vars.attachtags（string_list 纯名集合；简写：数组即末端值）
       vars: { attachtags: ["灯塔"] },
     });
@@ -344,7 +344,7 @@ describe("lorebook 读写回环", () => {
     const entries = validateLorebookPayload([
       {
         id: { value: "b", tags: [] },
-        content: { value: "B", tags: [{ name: "白滩镇：常识", level: 1 }] },
+        content: { value: "B", tags: [["白滩镇：常识"]] },
         enabled: { value: false, tags: [] },
       },
       { id: { value: "a", tags: [] }, content: { value: "A", tags: [] } },
@@ -358,7 +358,7 @@ describe("lorebook 读写回环", () => {
     );
     assert.equal(book.getByIds(["b"])[0]!.content.value, "B");
     // TAG 挂载全部落在 content 末端（过滤在引擎，不在本容器）
-    assert.deepEqual(book.getByIds(["b"])[0]!.content.tags, [{ name: "白滩镇：常识", level: 1 }]);
+    assert.deepEqual(book.getByIds(["b"])[0]!.content.tags, [["白滩镇：常识"]]);
   });
 });
 
@@ -433,7 +433,7 @@ describe("GET /api/framework（框架声明下发）", () => {
 
     // character = 框架字段声明（原始 spec；投影节点不进下发；资料字段已降级为作者扩展）
     assert.deepEqual(Object.keys(data["character"]), [
-      "cid", "name", "avatar", "reaction", "level", "bonus", "omniscience",
+      "cid", "name", "avatar", "reaction", "level", "bonus",
       "location", "initiative", "relations", "long_term_memory", "tools",
       "acted", "action_used", "group", "channel", "channel_role", "channel_methods", "timer", "isPlayer", "alive", "travel",
       "unit_tier", "unit_count", "swarm_multiplier",
@@ -1040,7 +1040,6 @@ describe("GET/PUT /api/worlds/:setId/routes 与角色私有 routes 往返校验"
       channel: null,
       acted: false,
       level: { current: 1, upgraded: 1 },
-      omniscience: 0,
       isPlayer: false,
       relations: [],
       tools: [],

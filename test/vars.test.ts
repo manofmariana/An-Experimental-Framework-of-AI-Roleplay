@@ -21,10 +21,9 @@ import {
   validateTagListWrite,
   validateTagNamesWrite,
   type InstanceNode,
-  type TagMount,
 } from "../src/vars/tree.js";
 import { buildDerivedPlan, buildRootDerivedPlan, evalDerived, evalDerivedTarget, evalTagsPool, targetsUseTimeDependencies, unionTerms } from "../src/vars/derived.js";
-import { evaluateTagFilter } from "../src/tags/evaluate.js";
+import { evaluateTagFilter, type TagChains } from "../src/tags/evaluate.js";
 import { CharactersStore, type CharacterTree } from "../src/truth/charactersStore.js";
 import { getByPath } from "../src/truth/varChanges.js";
 import { writeVars, writeWorldClock, type VarWriteDeps, type VarWriteStores } from "../src/truth/varWrite.js";
@@ -471,7 +470,7 @@ describe("parseVarsTags / resolveAttachTags", () => {
     );
     assert.throws(
       () =>
-        parseVarsTags({ children: { inventory: { children: { weapon: { tags: [{ name: "x", level: 1 }] } } } } }, TPL.character),
+        parseVarsTags({ children: { inventory: { children: { weapon: { tags: [["x"]] } } } } }, TPL.character),
       /整型挂载须带 array 键/,
     );
   });
@@ -479,60 +478,57 @@ describe("parseVarsTags / resolveAttachTags", () => {
   it("节点级条目扇出到全部后代末端；末端级只挂本末端", () => {
     const tags = parseVarsTags(
       {
-        tags: [{ name: "暗", level: 2 }],
-        children: { base: { tags: [{ name: "险", level: 3 }] } },
+        tags: [["暗"]],
+        children: { base: { tags: [["险"]] } },
       },
       TPL.world,
     );
     const resolved = resolveAttachTags(tags, TPL.world, { categories: new Set() });
-    // 节点级：全部末端都有 暗
+    // 节点级：全部末端都有 ["暗"]
     for (const p of ["location", "base", "danger"]) {
-      assert.deepEqual(
-        resolved.get(p)?.find((m) => m.name === "暗"),
-        { name: "暗", level: 2 },
+      assert.ok(
+        resolved.get(p)?.some((c) => c.length === 1 && c[0] === "暗"),
+        `${p} 应包含 ["暗"]`,
       );
     }
     // 末端级：险 只挂 base
-    assert.deepEqual(resolved.get("base"), [
-      { name: "暗", level: 2 },
-      { name: "险", level: 3 },
-    ]);
-    assert.equal(resolved.get("location")?.some((m) => m.name === "险"), false);
+    assert.deepEqual(resolved.get("base"), [["暗"], ["险"]]);
+    assert.equal(resolved.get("location")?.some((c) => c.includes("险")), false);
   });
 
   it("数组整型挂载扇出到元素结构全部末端（路径该层以 [*] 占位，元素自身无挂载位）", () => {
     const tags = parseVarsTags(
-      { children: { inventory: { children: { weapon: { tags: [{ name: "利", level: 4 }], array: "item" } } } } },
+      { children: { inventory: { children: { weapon: { tags: [["利"]], array: "item" } } } } },
       TPL.character,
     );
     const resolved = resolveAttachTags(tags, TPL.character, { categories: new Set() });
-    assert.deepEqual(resolved.get("inventory.weapon[*].name"), [{ name: "利", level: 4 }]);
-    assert.deepEqual(resolved.get("inventory.weapon[*].attachtags"), [{ name: "利", level: 4 }]);
+    assert.deepEqual(resolved.get("inventory.weapon[*].name"), [["利"]]);
+    assert.deepEqual(resolved.get("inventory.weapon[*].attachtags"), [["利"]]);
     // 数组节点与元素对象自身没有挂载位
     assert.equal(resolved.get("inventory.weapon"), undefined);
     assert.equal(resolved.get("inventory.weapon[*]"), undefined);
   });
 
   it("cid 类按属主分发；world 根遇 cid = 报错；未知类别 = 拒绝", () => {
-    const charTags = parseVarsTags({ tags: [{ category: "cid", level: 1 }] }, TPL.character);
+    const charTags = parseVarsTags({ tags: [[{ category: "cid" }]] }, TPL.character);
     const resolved = resolveAttachTags(charTags, TPL.character, {
       categories: new Set(["cid"]),
       ownerCid: "c1",
     });
-    assert.deepEqual(resolved.get("hp"), [{ name: "c1", level: 1 }]);
+    assert.deepEqual(resolved.get("hp"), [["c1"]]);
     // 无 ownerCid = 报错
     assert.throws(
       () => resolveAttachTags(charTags, TPL.character, { categories: new Set(["cid"]) }),
       /属主 cid/,
     );
     // world 根：调用方不传 ownerCid，遇 cid 条目报错
-    const worldTags = parseVarsTags({ tags: [{ category: "cid", level: 1 }] }, TPL.world);
+    const worldTags = parseVarsTags({ tags: [[{ category: "cid" }]] }, TPL.world);
     assert.throws(
       () => resolveAttachTags(worldTags, TPL.world, { categories: new Set(["cid"]) }),
       /属主 cid/,
     );
     // 未知类别
-    const bad = parseVarsTags({ tags: [{ category: "nope", level: 1 }] }, TPL.world);
+    const bad = parseVarsTags({ tags: [[{ category: "nope" }]] }, TPL.world);
     assert.throws(
       () => resolveAttachTags(bad, TPL.world, { categories: new Set(["cid"]) }),
       /未知 TAG 类别 "nope"/,
@@ -554,8 +550,8 @@ describe("normalizeInstance", () => {
   });
 
   it("外壳形合法；非法键/缺 value = 拒绝", () => {
-    const inst = normalizeInstance({ hp: { value: 3, tags: [{ name: "重伤", level: 2 }] } }, TPL.characterVars, "c");
-    assert.deepEqual(inst, { hp: { value: 3, tags: [{ name: "重伤", level: 2 }] } });
+    const inst = normalizeInstance({ hp: { value: 3, tags: [["重伤"]] } }, TPL.characterVars, "c");
+    assert.deepEqual(inst, { hp: { value: 3, tags: [["重伤"]] } });
     assert.throws(() => normalizeInstance({ hp: { value: 3, foo: 1 } }, TPL.characterVars, "c"), /非法键 "foo"/);
     assert.throws(() => normalizeInstance({ hp: { tags: [] } }, TPL.characterVars, "c"), /缺 value/);
   });
@@ -573,23 +569,22 @@ describe("normalizeInstance", () => {
     assert.throws(() => normalizeInstance({ hp: Number.NaN }, TPL.characterVars, "c"), /类型错配/);
   });
 
-  it("外壳 tags/detags（内容侧挂载）level 越界 = 拒绝（1-19；20 级系统全知独占）", () => {
+  it("外壳 tags/detags（内容侧挂载）非法形状或空 TAG 名 = 拒绝；自由 TAG 链合法", () => {
     assert.throws(
-      () => normalizeInstance({ hp: { value: 1, tags: [{ name: "a", level: 0 }] } }, TPL.characterVars, "c"),
+      () => normalizeInstance({ hp: { value: 1, tags: [[""]] } }, TPL.characterVars, "c"),
       /形状非法/,
     );
     assert.throws(
-      () => normalizeInstance({ hp: { value: 1, tags: [{ name: "a", level: 20 }] } }, TPL.characterVars, "c"),
+      () => normalizeInstance({ hp: { value: 1, tags: ["a"] } }, TPL.characterVars, "c"),
       /形状非法/,
     );
     assert.throws(
-      () => normalizeInstance({ hp: { value: 1, detags: [{ name: "a", level: 20 }] } }, TPL.characterVars, "c"),
+      () => normalizeInstance({ hp: { value: 1, detags: [""] } }, TPL.characterVars, "c"),
       /形状非法/,
     );
-    // 19 级合法（叙事全知储备上界）
     assert.deepEqual(
-      normalizeInstance({ hp: { value: 1, tags: [{ name: "a", level: 19 }] } }, TPL.characterVars, "c"),
-      { hp: { value: 1, tags: [{ name: "a", level: 19 }] } },
+      normalizeInstance({ hp: { value: 1, tags: [["a", "b"]], detags: ["c"] } }, TPL.characterVars, "c"),
+      { hp: { value: 1, tags: [["a", "b"]], detags: ["c"] } },
     );
   });
 
@@ -626,12 +621,12 @@ describe("normalizeInstance", () => {
     );
     // 元素自身是隐藏挂载位：tags/detags 保留在节点上，不报未声明键
     const inst = normalizeInstance(
-      { inventory: { weapon: [{ name: "x", tags: [{ name: "vis", level: 1 }], detags: [{ name: "cid", level: 1 }] }] } },
+      { inventory: { weapon: [{ name: "x", tags: [["vis"]], detags: ["cid"] }] } },
       TPL.character,
       "c",
     ) as { inventory: { weapon: Array<Record<string, unknown>> } };
-    assert.deepEqual(inst.inventory.weapon[0]?.["tags"], [{ name: "vis", level: 1 }]);
-    assert.deepEqual(inst.inventory.weapon[0]?.["detags"], [{ name: "cid", level: 1 }]);
+    assert.deepEqual(inst.inventory.weapon[0]?.["tags"], [["vis"]]);
+    assert.deepEqual(inst.inventory.weapon[0]?.["detags"], ["cid"]);
     assert.deepEqual(inst.inventory.weapon[0]?.["name"], { value: "x", tags: [] });
     // 空表不落节点（等价缺省）
     const empty = normalizeInstance({ inventory: { weapon: [{ name: "x", tags: [] }] } }, TPL.character, "c") as {
@@ -652,7 +647,7 @@ describe("resolvePath / readTerminal", () => {
   const WORLD_INST = normalizeInstance({ location: "白滩", base: 3 }, TPL.world, "world");
   const CHAR_INST = normalizeInstance(
     {
-      attachtags: { value: ["自身"], tags: [{ name: "挂载", level: 2 }] },
+      attachtags: { value: ["自身"], tags: [["挂载"]] },
       inventory: { weapon: [{ name: "铁剑", attachtags: [] }] },
     },
     TPL.character,
@@ -670,20 +665,18 @@ describe("resolvePath / readTerminal", () => {
     assert.deepEqual(readTerminal(WORLD_INST, TPL.world, "location.tags"), []);
     // string_list 末端：裸路径取 value（纯名集合本体），选择子取外壳 tags 字段
     assert.deepEqual(readTerminal(CHAR_INST, TPL.character, "attachtags"), ["自身"]);
-    assert.deepEqual(readTerminal(CHAR_INST, TPL.character, "attachtags.tags"), [{ name: "挂载", level: 2 }]);
-    assert.deepEqual(readTerminal(CHAR_INST, TPL.character, "attachtags", "tags"), [
-      { name: "挂载", level: 2 },
-    ]);
+    assert.deepEqual(readTerminal(CHAR_INST, TPL.character, "attachtags.tags"), [["挂载"]]);
+    assert.deepEqual(readTerminal(CHAR_INST, TPL.character, "attachtags", "tags"), [["挂载"]]);
   });
 
   it(".detags 选择子镜像 .tags；未挂 detags = 空表（与末端外壳同口径）", () => {
     const inst = normalizeInstance(
-      { hp: { value: 3, tags: [{ name: "vis", level: 1 }], detags: [{ name: "vis", level: 1 }] } },
+      { hp: { value: 3, tags: [["vis"]], detags: ["vis"] } },
       TPL.characterVars,
       "c",
     );
-    assert.deepEqual(readTerminal(inst, TPL.characterVars, "hp.detags"), [{ name: "vis", level: 1 }]);
-    assert.deepEqual(readTerminal(inst, TPL.characterVars, "hp", "detags"), [{ name: "vis", level: 1 }]);
+    assert.deepEqual(readTerminal(inst, TPL.characterVars, "hp.detags"), ["vis"]);
+    assert.deepEqual(readTerminal(inst, TPL.characterVars, "hp", "detags"), ["vis"]);
     assert.deepEqual(readTerminal(normalizeInstance({ hp: 1 }, TPL.characterVars, "c"), TPL.characterVars, "hp.detags"), []);
     assert.throws(() => readTerminal(inst, TPL.characterVars, "hp.tags", "detags"), /冲突/);
   });
@@ -716,10 +709,10 @@ describe("validateTagListWrite", () => {
   });
 
   it("自由 TAG 名无需预登记；空串拒绝", () => {
-    const value: TagMount[] = [{ name: "任意自定义TAG", level: 1 }];
+    const value: TagChains = [["任意自定义TAG"]];
     assert.deepEqual(validateTagListWrite(value), value);
     assert.deepEqual(validateTagListWrite(value, { cidInstances: new Set(["C1001"]) }), value);
-    assert.throws(() => validateTagListWrite([{ name: "", level: 1 }]), /形状非法/);
+    assert.throws(() => validateTagListWrite([[""]]), /形状非法/);
   });
 });
 
@@ -731,21 +724,21 @@ describe("TAG 写值校验（自由名与未知 CID 防手误）", () => {
   const scope = { cidInstances: new Set(["C1001"]) };
 
   it("现存角色 CID 放行；未知 CID 形态名拒绝", () => {
-    const mounts: TagMount[] = [{ name: "C1001", level: 2 }];
-    assert.deepEqual(validateTagListWrite(mounts, scope), mounts);
+    const chains: TagChains = [["C1001"]];
+    assert.deepEqual(validateTagListWrite(chains, scope), chains);
     assert.deepEqual(validateTagNamesWrite(["C1001"], scope), ["C1001"]);
-    assert.throws(() => validateTagListWrite([{ name: "C9999", level: 1 }], scope), /未知角色 CID TAG "C9999"/);
+    assert.throws(() => validateTagListWrite([["C9999"]], scope), /未知角色 CID TAG "C9999"/);
     assert.throws(() => validateTagNamesWrite(["C9999"], scope), /未知角色 CID TAG "C9999"/);
   });
 
   it("非 CID 形态的自由 TAG 名恒放行", () => {
     assert.deepEqual(validateTagNamesWrite(["任意频道", "任意地点", "自定义"], scope), ["任意频道", "任意地点", "自定义"]);
-    assert.deepEqual(validateTagListWrite([{ name: "任意频道", level: 1 }], scope), [{ name: "任意频道", level: 1 }]);
+    assert.deepEqual(validateTagListWrite([["任意频道"]], scope), [["任意频道"]]);
   });
 
   it("省略 cidInstances 时跳过 CID 存在性校验，只验形状", () => {
     assert.deepEqual(validateTagNamesWrite(["C9999"]), ["C9999"]);
-    assert.deepEqual(validateTagListWrite([{ name: "C9999", level: 1 }]), [{ name: "C9999", level: 1 }]);
+    assert.deepEqual(validateTagListWrite([["C9999"]]), [["C9999"]]);
   });
 });
 
@@ -1750,12 +1743,12 @@ describe("map 从动公式（元素内按各动态键独立级联）", () => {
 describe("map TAG 附加（整型挂载扇出到所有动态键末端）", () => {
   it("parseVarsTags：{tags, map} 与模板元素结构对拍（引用名 / 内联 *）", () => {
     const ok = parseVarsTags(
-      { children: { resources: { tags: [{ name: "资源", level: 2 }], map: "resource" } } },
+      { children: { resources: { tags: [["资源"]], map: "resource" } } },
       MAP_TPL.character,
     );
     assert.ok(ok);
     const inlineOk = parseVarsTags(
-      { children: { flags: { tags: [{ name: "旗", level: 1 }], map: "*" } } },
+      { children: { flags: { tags: [["旗"]], map: "*" } } },
       MAP_TPL.world,
     );
     assert.ok(inlineOk);
@@ -1764,13 +1757,13 @@ describe("map TAG 附加（整型挂载扇出到所有动态键末端）", () =>
       /map "other" 与模板元素结构 "resource" 不符/,
     );
     assert.throws(
-      () => parseVarsTags({ children: { resources: { tags: [{ name: "x", level: 1 }] } } }, MAP_TPL.character),
+      () => parseVarsTags({ children: { resources: { tags: [["x"]] } } }, MAP_TPL.character),
       /整型挂载须带 map 键/,
     );
     assert.throws(
       () =>
         parseVarsTags(
-          { children: { resources: { children: { HP: { tags: [{ name: "x", level: 1 }] } } } } },
+          { children: { resources: { children: { HP: { tags: [["x"]] } } } } },
           MAP_TPL.character,
         ),
       /键值映射/,
@@ -1783,13 +1776,13 @@ describe("map TAG 附加（整型挂载扇出到所有动态键末端）", () =>
 
   it("resolveAttachTags：映射节点条目扇出到元素结构全部末端（路径以 [*] 占位）", () => {
     const tags = parseVarsTags(
-      { children: { resources: { tags: [{ name: "资源", level: 2 }], map: "resource" } } },
+      { children: { resources: { tags: [["资源"]], map: "resource" } } },
       MAP_TPL.character,
     );
     const resolved = resolveAttachTags(tags, MAP_TPL.character, { categories: new Set() });
-    assert.deepEqual(resolved.get("resources[*].origin"), [{ name: "资源", level: 2 }]);
-    assert.deepEqual(resolved.get("resources[*].max"), [{ name: "资源", level: 2 }]);
-    assert.deepEqual(resolved.get("resources[*].attachtags"), [{ name: "资源", level: 2 }]);
+    assert.deepEqual(resolved.get("resources[*].origin"), [["资源"]]);
+    assert.deepEqual(resolved.get("resources[*].max"), [["资源"]]);
+    assert.deepEqual(resolved.get("resources[*].attachtags"), [["资源"]]);
     // 映射节点与元素对象自身没有挂载位
     assert.equal(resolved.get("resources"), undefined);
     assert.equal(resolved.get("resources[*]"), undefined);
@@ -1799,7 +1792,7 @@ describe("map TAG 附加（整型挂载扇出到所有动态键末端）", () =>
 
   it("mergeAttachMounts：带上声明根时把 [*] 条目扇入每个动态键（不动入参）", () => {
     const tags = parseVarsTags(
-      { children: { resources: { tags: [{ name: "资源", level: 2 }], map: "resource" } } },
+      { children: { resources: { tags: [["资源"]], map: "resource" } } },
       MAP_TPL.character,
     );
     const attach = resolveAttachTags(tags, MAP_TPL.character, { categories: new Set() });
@@ -1809,24 +1802,24 @@ describe("map TAG 附加（整型挂载扇出到所有动态键末端）", () =>
       "c",
     ) as Record<string, unknown>;
     const merged = mergeAttachMounts(inst, attach, "", MAP_TPL.character) as Record<string, unknown>;
-    const hpOrigin = getByPath(merged, "resources.HP.origin") as { tags: TagMount[] };
-    const mpOrigin = getByPath(merged, "resources.MP.origin") as { tags: TagMount[] };
-    assert.deepEqual(hpOrigin.tags, [{ name: "资源", level: 2 }]);
-    assert.deepEqual(mpOrigin.tags, [{ name: "资源", level: 2 }]);
+    const hpOrigin = getByPath(merged, "resources.HP.origin") as { tags: TagChains };
+    const mpOrigin = getByPath(merged, "resources.MP.origin") as { tags: TagChains };
+    assert.deepEqual(hpOrigin.tags, [["资源"]]);
+    assert.deepEqual(mpOrigin.tags, [["资源"]]);
     // 封闭映射（未挂载）不被扇入
-    assert.deepEqual((getByPath(merged, "traits.HP.origin") as { tags: TagMount[] }).tags, []);
+    assert.deepEqual((getByPath(merged, "traits.HP.origin") as { tags: TagChains }).tags, []);
     // 不物化：入参未被改写
-    assert.deepEqual((getByPath(inst, "resources.HP.origin") as { tags: TagMount[] }).tags, []);
+    assert.deepEqual((getByPath(inst, "resources.HP.origin") as { tags: TagChains }).tags, []);
   });
 
   it("内联映射（*）扇出：世界根每个动态键的元素末端都拿到条目", () => {
     const tags = parseVarsTags(
-      { children: { flags: { tags: [{ name: "旗", level: 1 }], map: "*" } } },
+      { children: { flags: { tags: [["旗"]], map: "*" } } },
       MAP_TPL.world,
     );
     const resolved = resolveAttachTags(tags, MAP_TPL.world, { categories: new Set() });
-    assert.deepEqual(resolved.get("flags[*].on"), [{ name: "旗", level: 1 }]);
-    assert.deepEqual(resolved.get("flags[*].note"), [{ name: "旗", level: 1 }]);
+    assert.deepEqual(resolved.get("flags[*].on"), [["旗"]]);
+    assert.deepEqual(resolved.get("flags[*].note"), [["旗"]]);
   });
 });
 
@@ -2023,25 +2016,25 @@ function mergedOf(attachRaw: unknown, instance: Record<string, unknown>, ownerCi
 }
 
 /** 投影树内末端外壳的有效挂载表（容器层级路径按数字下标 / 动态键下行）。 */
-function mountsAt(tree: Record<string, unknown>, dotted: string): TagMount[] {
+function mountsAt(tree: Record<string, unknown>, dotted: string): TagChains {
   let node: unknown = tree;
   for (const seg of splitVarPath(dotted)) {
     node = (node as Record<string, unknown>)[seg];
   }
-  return (node as { tags: TagMount[] }).tags;
+  return (node as { tags: TagChains }).tags;
 }
 
-describe("vars-tags：tags / detags 分层与 element.children 细粒度附加", () => {
+describe("vars-tags：tags / detags / extend_tags 分层与 element.children 细粒度附加", () => {
   it("解析保留每层 tags 与 detags（不提前打平）；array/map 的 element.children 逐子字段挂载", () => {
     const node = parseVarsTags(
       {
-        tags: [{ category: "cid", level: 1 }],
+        tags: [[{ category: "cid" }]],
         children: {
           inventory: {
             array: "*",
-            tags: [{ name: "辨识", level: 1 }],
-            detags: [{ name: "辨识", level: 1 }],
-            element: { children: { name: { tags: [{ name: "感光", level: 1 }] } } },
+            tags: [["辨识"]],
+            detags: ["辨识"],
+            element: { children: { name: { tags: [["感光"]] } } },
           },
         },
       },
@@ -2051,16 +2044,16 @@ describe("vars-tags：tags / detags 分层与 element.children 细粒度附加",
       categories: LAYER_CATEGORIES,
       ownerCid: "C1001",
     });
-    assert.deepEqual(layers.get("")?.tags, [{ name: "C1001", level: 1 }]);
-    assert.deepEqual(layers.get("inventory")?.tags, [{ name: "辨识", level: 1 }]);
-    assert.deepEqual(layers.get("inventory")?.detags, [{ name: "辨识", level: 1 }]);
-    assert.deepEqual(layers.get("inventory[*].name")?.tags, [{ name: "感光", level: 1 }]);
-    // 打平入口：末端最终表 = 自顶向下合并后扣除
+    assert.deepEqual(layers.get("")?.tags, [["C1001"]]);
+    assert.deepEqual(layers.get("inventory")?.tags, [["辨识"]]);
+    assert.deepEqual(layers.get("inventory")?.detags, ["辨识"]);
+    assert.deepEqual(layers.get("inventory[*].name")?.tags, [["感光"]]);
+    // 打平入口：单元素链 ["辨识"] 被 detags 摘空后保留空链 []（ADR 0029 #5 广播语义）
     const flat = resolveAttachTags(node, LAYER_TPL.character, { categories: LAYER_CATEGORIES, ownerCid: "C1001" });
-    assert.deepEqual(flat.get("inventory[*].name"), [{ name: "C1001", level: 1 }, { name: "感光", level: 1 }]);
+    assert.deepEqual(flat.get("inventory[*].name"), [["C1001"], [], ["感光"]]);
   });
 
-  it("element.children 的子键必须在模板元素结构内（拼错 = 拒装）；等级 20 附加 = 拒装", () => {
+  it("element.children 的子键必须在模板元素结构内（拼错 = 拒装）；extend_tags.when 禁引系统全知", () => {
     assert.throws(
       () =>
         parseVarsTags(
@@ -2070,8 +2063,12 @@ describe("vars-tags：tags / detags 分层与 element.children 细粒度附加",
       /不存在/,
     );
     assert.throws(
-      () => parseVarsTags({ tags: [{ name: "系统全知", level: 20 }] }, LAYER_TPL.character),
-      /Too big|less than or equal|invalid/i,
+      () => parseVarsTags({ extend_tags: { "系统全知": ["x"] } }, LAYER_TPL.character),
+      /系统全知/,
+    );
+    assert.throws(
+      () => parseVarsTags({ extend_tags: [{ when: ["强制全知"], add: ["x"] }] }, LAYER_TPL.character),
+      /系统全知/,
     );
     assert.throws(
       () =>
@@ -2083,51 +2080,101 @@ describe("vars-tags：tags / detags 分层与 element.children 细粒度附加",
     );
   });
 
-  it("典范用例 1（不透明背包 + 发光体）：inventory 的 detags 剥掉辨识，普通物品仅剩自身 cid；魔晶自带感光保留", () => {
+  it("典范用例 1（detags 链内摘除门槛）：单元素链摘空保留 [] 广播；自身 detags 摘除合取链指定门槛", () => {
     const attach = {
-      tags: [{ category: "cid", level: 1 }],
+      tags: [[{ category: "cid" }]],
       children: {
         inventory: {
           array: "*",
-          tags: [{ name: "辨识", level: 1 }],
-          detags: [{ name: "辨识", level: 1 }],
+          tags: [["辨识"]],
+          detags: ["辨识"],
         },
       },
     };
     const tree = mergedOf(attach, {
-      inventory: [{ name: "短袍" }, { name: "魔晶", tags: [{ name: "感光", level: 1 }, { name: "辨识", level: 1 }] }],
+      inventory: [
+        { name: "短袍" },
+        { name: "魔晶", tags: [["感光"], ["loc_A", "辨识"]], detags: ["辨识"] },
+        { name: "封缄信", tags: [["loc_A", "辨识"]] },
+      ],
     });
-    assert.deepEqual(mountsAt(tree, "inventory.0.name"), [{ name: "C1001", level: 1 }], "普通物品仅剩自身 cid");
-    assert.deepEqual(mountsAt(tree, "inventory.1.name"), [
-      { name: "C1001", level: 1 },
-      { name: "感光", level: 1 },
-      { name: "辨识", level: 1 },
-    ]);
-    // 他人（持辨识、不持该角色 cid）：普通物品不可见；魔晶经辨识/感光可见
-    const other = { tags: new Set(["辨识"]) };
+    // 容器层 detags 摘空容器自身单元素链 ["辨识"] → 保留空链 []（ADR 0029 #5 广播语义）
+    assert.deepEqual(mountsAt(tree, "inventory.0.name"), [["C1001"], []]);
+    // 魔晶自身 detags 摘除合取链 ["loc_A", "辨识"] 中的 "辨识" → 放松为 ["loc_A"]
+    assert.deepEqual(mountsAt(tree, "inventory.1.name"), [["C1001"], [], ["感光"], ["loc_A"]]);
+    // 容器层 detags 不剥离兄弟子级后加的 ["loc_A", "辨识"]（区别于向下传播并在末端统一应用的 extend_tags）
+    assert.deepEqual(mountsAt(tree, "inventory.2.name"), [["C1001"], [], ["loc_A", "辨识"]]);
+    const other = { tags: new Set(["loc_A"]) };
     assert.equal(
       evaluateTagFilter({ content: null, tags: mountsAt(tree, "inventory.0.name") }, other).status,
-      "fail",
+      "pass",
     );
     const crystal = evaluateTagFilter(
       { content: null, tags: mountsAt(tree, "inventory.1.name") },
       other,
     );
     assert.equal(crystal.status, "pass");
-    // matched 只记录读者实际命中/持有的记号（读者只持辨识，感光不出现）
-    assert.deepEqual(crystal.matched, ["辨识"]);
+    assert.deepEqual(crystal.matched, ["loc_A"]);
+    assert.deepEqual(crystal.unmatched, ["C1001", "感光"]);
   });
 
-  it("典范用例 2（角色公开经历）：条目自带 detags[cid@1] + tags[公开常识@2] 对知情者可读", () => {
-    const attach = { tags: [{ category: "cid", level: 1 }] };
+  it("extend_tags 容器继承在子级自身 tags 合并之后应用（不透明背包拦截子级自带辨识链）", () => {
+    const attach = {
+      children: {
+        inventory: {
+          array: "*",
+          extend_tags: { "辨识": ["xvis"] },
+        },
+      },
+    };
+    const tree = mergedOf(attach, {
+      inventory: [
+        {
+          name: "暗格信物",
+          tags: [["C1001"], ["loc_A", "辨识"]],
+        },
+      ],
+    });
+    // 容器 extend_tags 在子级 tags 合并后统一执行：["loc_A", "辨识"] 就地扩为 ["loc_A", "辨识", "xvis"]
+    assert.deepEqual(mountsAt(tree, "inventory.0.name"), [
+      ["C1001"],
+      ["loc_A", "辨识", "xvis"],
+    ]);
+    // 仅持 location+辨识 不足以看到暗格信物；需同时持 xvis 才通过
+    assert.equal(
+      evaluateTagFilter({ content: null, tags: mountsAt(tree, "inventory.0.name") }, { tags: new Set(["loc_A", "辨识"]) }).status,
+      "fail",
+    );
+    assert.equal(
+      evaluateTagFilter({ content: null, tags: mountsAt(tree, "inventory.0.name") }, { tags: new Set(["loc_A", "辨识", "xvis"]) }).status,
+      "pass",
+    );
+  });
+
+  it("mergeAttachMounts 启用子集吞并合并（subsetMerge）", () => {
+    const attach = {
+      tags: [["vis"]],
+      children: {
+        bag: { tags: [["vis", "辨识"]] },
+      },
+    };
+    const tree = mergedOf(attach, {
+      bag: { label: "加密囊" },
+    });
+    // 父链 ["vis"] 是子链 ["vis", "辨识"] 的真子集 → 合并期被吞并，仅留更严的 ["vis", "辨识"]
+    assert.deepEqual(mountsAt(tree, "bag.label"), [["vis", "辨识"]]);
+  });
+
+  it("典范用例 2（角色公开经历）：条目自带 detags[cid] 摘空 [[cid]] 为广播 []，并保留自身 [[公开常识]] 链", () => {
+    const attach = { tags: [[{ category: "cid" }]] };
     const tree = mergedOf(attach, {
       background: [
-        { text: "少年时救过一只白鹿", detags: [{ name: "C1001", level: 1 }], tags: [{ name: "公开常识", level: 2 }] },
+        { text: "少年时救过一只白鹿", detags: ["C1001"], tags: [["公开常识"]] },
         { text: "他其实是魔王的转世" },
       ],
     });
-    assert.deepEqual(mountsAt(tree, "background.0.text"), [{ name: "公开常识", level: 2 }], "cid 被剥离");
-    assert.deepEqual(mountsAt(tree, "background.1.text"), [{ name: "C1001", level: 1 }], "未公开条目仍只见自身");
+    assert.deepEqual(mountsAt(tree, "background.0.text"), [[], ["公开常识"]], "单元素 cid 链摘空保留 [] 广播");
+    assert.deepEqual(mountsAt(tree, "background.1.text"), [["C1001"]], "未公开条目仍只见自身");
     const insider = { tags: new Set(["公开常识"]) };
     assert.equal(
       evaluateTagFilter({ content: null, tags: mountsAt(tree, "background.0.text") }, insider).status,
@@ -2145,21 +2192,34 @@ describe("vars-tags：tags / detags 分层与 element.children 细粒度附加",
     );
   });
 
-  it("典范用例 3（隐身角色）：角色根隐藏 detags 剥离整棵树的 vis@1，仅保留自身 cid 可见", () => {
-    const attach = { tags: [{ category: "cid", level: 1 }, { name: "vis", level: 1 }] };
-    const hidden = mergedOf(attach, {
-      name: "隐者",
-      detags: [{ name: "vis", level: 1 }],
+  it("典范用例 3（隐身与整树剥离）：detags 摘空单元素 vis 链保留 [] 广播；收紧隐身走 extend_tags", () => {
+    const attach = { tags: [[{ category: "cid" }], ["vis"]] };
+    const stripped = mergedOf(attach, {
+      name: "解密者",
+      detags: ["vis"],
       hp: 3,
       inventory: [{ name: "斗篷" }],
     });
-    assert.deepEqual(mountsAt(hidden, "name"), [{ name: "C1001", level: 1 }]);
-    assert.deepEqual(mountsAt(hidden, "hp"), [{ name: "C1001", level: 1 }]);
-    assert.deepEqual(mountsAt(hidden, "inventory.0.name"), [{ name: "C1001", level: 1 }], "整棵树都被剥离");
+    assert.deepEqual(mountsAt(stripped, "name"), [["C1001"], []]);
+    assert.deepEqual(mountsAt(stripped, "hp"), [["C1001"], []]);
+    assert.deepEqual(mountsAt(stripped, "inventory.0.name"), [["C1001"], []], "整棵树都摘除 vis 留空链");
+
+    const hidden = mergedOf(attach, {
+      name: "隐者",
+      extend_tags: { vis: ["真视"] },
+      hp: 3,
+      inventory: [{ name: "斗篷" }],
+    });
+    assert.deepEqual(mountsAt(hidden, "name"), [["C1001"], ["vis", "真视"]]);
+    assert.deepEqual(mountsAt(hidden, "inventory.0.name"), [["C1001"], ["vis", "真视"]]);
     const observer = { tags: new Set(["vis"]) };
     assert.equal(
       evaluateTagFilter({ content: null, tags: mountsAt(hidden, "name") }, observer).status,
       "fail",
+    );
+    assert.equal(
+      evaluateTagFilter({ content: null, tags: mountsAt(hidden, "name") }, { tags: new Set(["vis", "真视"]) }).status,
+      "pass",
     );
     const self = { tags: new Set(["C1001"]) };
     assert.equal(
@@ -2168,35 +2228,35 @@ describe("vars-tags：tags / detags 分层与 element.children 细粒度附加",
     );
   });
 
-  it("容器 / 数组元素 / 字典条目 / 末端各自的隐藏槽都参与合并（20 级保护另在求值层单测）", () => {
-    const attach = { tags: [{ name: "vis", level: 1 }] };
+  it("容器 / 数组元素 / 字典条目 / 末端各自的隐藏槽都参与合并（系统全知不可被 detags 剥离）", () => {
+    const attach = { tags: [["vis"]] };
     const tree = mergedOf(attach, {
-      bag: { label: "袋", tags: [{ name: "辨识", level: 1 }], detags: [{ name: "vis", level: 1 }] },
-      skills: { fire: { note: "火焰", tags: [{ name: "魔法工艺", level: 3 }] } },
-      hp: { value: 1, tags: [{ name: "系统全知", level: 19 }], detags: [{ name: "系统全知", level: 19 }] },
+      bag: { label: "袋", tags: [["辨识"]], detags: ["vis"] },
+      skills: { fire: { note: "火焰", tags: [["魔法工艺"]] } },
+      hp: { value: 1, tags: [["系统全知"]], detags: ["系统全知"] },
     });
-    assert.deepEqual(mountsAt(tree, "bag.label"), [{ name: "辨识", level: 1 }], "容器 detags 剥离上级 + 自身 tags 保留");
-    assert.deepEqual(mountsAt(tree, "skills.fire.note"), [{ name: "vis", level: 1 }, { name: "魔法工艺", level: 3 }]);
-    assert.deepEqual(mountsAt(tree, "hp"), [{ name: "vis", level: 1 }], "末端 detags 剥离自身同级挂载");
+    assert.deepEqual(mountsAt(tree, "bag.label"), [[], ["辨识"]], "容器 detags 摘空 vis 保留 [] + 自身 tags");
+    assert.deepEqual(mountsAt(tree, "skills.fire.note"), [["vis"], ["魔法工艺"]]);
+    assert.deepEqual(mountsAt(tree, "hp"), [["vis"], ["系统全知"]], "系统全知记号受保护不可剥离");
   });
 
   it("隐藏槽经 normalize 幂等保留（角色根 / 容器 / 数组元素 / 字典条目）", () => {
     const raw = {
-      tags: [{ name: "公开", level: 2 }],
-      detags: [{ name: "vis", level: 1 }],
-      bag: { label: "袋", tags: [{ name: "辨识", level: 1 }] },
-      inventory: [{ name: "剑", detags: [{ name: "cid", level: 1 }] }],
-      skills: { fire: { note: "火焰", tags: [{ name: "魔法工艺", level: 3 }] } },
+      tags: [["公开"]],
+      detags: ["vis"],
+      bag: { label: "袋", tags: [["辨识"]] },
+      inventory: [{ name: "剑", detags: ["cid"] }],
+      skills: { fire: { note: "火焰", tags: [["魔法工艺"]] } },
     };
     const once = normalizeInstance(raw, LAYER_TPL.character, "c");
     const twice = normalizeInstance(JSON.parse(JSON.stringify(once)), LAYER_TPL.character, "c");
     assert.deepEqual(twice, once);
-    assert.deepEqual((once as Record<string, unknown>)["detags"], [{ name: "vis", level: 1 }]);
+    assert.deepEqual((once as Record<string, unknown>)["detags"], ["vis"]);
   });
 
   it("投影树不保留非末端节点的隐藏槽（防遍历器把容器 tags 当业务子变量）", () => {
-    const attach = { tags: [{ name: "vis", level: 1 }] };
-    const tree = mergedOf(attach, { bag: { label: "袋", tags: [{ name: "辨识", level: 1 }] } });
+    const attach = { tags: [["vis"]] };
+    const tree = mergedOf(attach, { bag: { label: "袋", tags: [["辨识"]] } });
     assert.equal(Object.hasOwn(tree, "tags"), false);
     const bag = tree["bag"] as Record<string, unknown>;
     assert.equal(Object.hasOwn(bag, "tags"), false);
@@ -2312,64 +2372,67 @@ function metaDeps(overrides?: Partial<VarWriteDeps>): VarWriteDeps {
     progression: null,
     varsTags: {
       world: {},
-      character: { tags: [{ name: "辨识", level: 1 }] },
+      character: { tags: [["辨识"]] },
     },
     ...overrides,
   };
 }
 
-describe("内容侧隐藏槽写通道（.tags / .detags）", () => {
+describe("内容侧隐藏槽写通道（.tags / .detags / .extend_tags）", () => {
   it("角色根 / 容器 / 数组元素 / 字典条目 / 末端 / world 根都支持 = / += / -=", () => {
     const { stores, characters, world } = metaStores();
     const deps = metaDeps({ varsTags: undefined });
-    writeVars(stores, [{ path: "characters.C1001.tags", op: "=", value: [{ name: "感光", level: 1 }] }], "generic", deps);
-    writeVars(stores, [{ path: "characters.C1001.tags", op: "+=", value: { name: "辨识", level: 1 } }], "generic", deps);
-    assert.deepEqual(getByPath(characters.tree("C1001"), "tags"), [{ name: "感光", level: 1 }, { name: "辨识", level: 1 }]);
-    writeVars(stores, [{ path: "characters.C1001.tags", op: "-=", value: [{ name: "感光", level: 1 }] }], "generic", deps);
-    assert.deepEqual(getByPath(characters.tree("C1001"), "tags"), [{ name: "辨识", level: 1 }]);
+    writeVars(stores, [{ path: "characters.C1001.tags", op: "=", value: [["感光"]] }], "generic", deps);
+    writeVars(stores, [{ path: "characters.C1001.tags", op: "+=", value: [["辨识"]] }], "generic", deps);
+    assert.deepEqual(getByPath(characters.tree("C1001"), "tags"), [["感光"], ["辨识"]]);
+    // 运行期 += 不做子集吞并：追加 ["感光", "xvis"] 后原 ["感光"] 链保留
+    writeVars(stores, [{ path: "characters.C1001.tags", op: "+=", value: [["感光", "xvis"]] }], "generic", deps);
+    assert.deepEqual(getByPath(characters.tree("C1001"), "tags"), [["感光"], ["辨识"], ["感光", "xvis"]]);
+    writeVars(stores, [{ path: "characters.C1001.tags", op: "-=", value: [["感光"], ["感光", "xvis"]] }], "generic", deps);
+    assert.deepEqual(getByPath(characters.tree("C1001"), "tags"), [["辨识"]]);
 
-    writeVars(stores, [{ path: "characters.C1001.bag.tags", op: "=", value: [{ name: "辨识", level: 1 }] }], "generic", deps);
-    writeVars(stores, [{ path: "characters.C1001.inventory.0.tags", op: "+=", value: { name: "感光", level: 1 } }], "generic", deps);
-    writeVars(stores, [{ path: "characters.C1001.skills.fire.tags", op: "=", value: [{ name: "感光", level: 1 }] }], "generic", deps);
-    writeVars(stores, [{ path: "characters.C1001.hp.tags", op: "=", value: [{ name: "辨识", level: 1 }] }], "generic", deps);
-    writeVars(stores, [{ path: "characters.C1001.hp.detags", op: "=", value: [{ name: "vis", level: 1 }] }], "generic", deps);
-    writeVars(stores, [{ path: "world.tags", op: "=", value: [{ name: "辨识", level: 1 }] }], "generic", deps);
-    writeVars(stores, [{ path: "world.region.tags", op: "=", value: [{ name: "感光", level: 1 }] }], "generic", deps);
+    writeVars(stores, [{ path: "characters.C1001.bag.tags", op: "=", value: [["辨识"]] }], "generic", deps);
+    writeVars(stores, [{ path: "characters.C1001.inventory.0.tags", op: "+=", value: [["感光"]] }], "generic", deps);
+    writeVars(stores, [{ path: "characters.C1001.skills.fire.tags", op: "=", value: [["感光"]] }], "generic", deps);
+    writeVars(stores, [{ path: "characters.C1001.hp.tags", op: "=", value: [["辨识"]] }], "generic", deps);
+    writeVars(stores, [{ path: "characters.C1001.hp.detags", op: "=", value: ["vis"] }], "generic", deps);
+    writeVars(stores, [{ path: "world.tags", op: "=", value: [["辨识"]] }], "generic", deps);
+    writeVars(stores, [{ path: "world.region.tags", op: "=", value: [["感光"]] }], "generic", deps);
 
     const tree = characters.tree("C1001");
-    assert.deepEqual(getByPath(tree, "bag.tags"), [{ name: "辨识", level: 1 }]);
-    assert.deepEqual(getByPath(tree, "inventory.0.tags"), [{ name: "感光", level: 1 }]);
-    assert.deepEqual(getByPath(tree, "skills.fire.tags"), [{ name: "感光", level: 1 }]);
-    assert.deepEqual(getByPath(tree, "hp.tags"), [{ name: "辨识", level: 1 }]);
-    assert.deepEqual(getByPath(tree, "hp.detags"), [{ name: "vis", level: 1 }]);
-    assert.deepEqual(world.world["tags"], [{ name: "辨识", level: 1 }]);
-    assert.deepEqual(getByPath(world.world, "region.tags"), [{ name: "感光", level: 1 }]);
+    assert.deepEqual(getByPath(tree, "bag.tags"), [["辨识"]]);
+    assert.deepEqual(getByPath(tree, "inventory.0.tags"), [["感光"]]);
+    assert.deepEqual(getByPath(tree, "skills.fire.tags"), [["感光"]]);
+    assert.deepEqual(getByPath(tree, "hp.tags"), [["辨识"]]);
+    assert.deepEqual(getByPath(tree, "hp.detags"), ["vis"]);
+    assert.deepEqual(world.world["tags"], [["辨识"]]);
+    assert.deepEqual(getByPath(world.world, "region.tags"), [["感光"]]);
   });
 
   it("写通道产出可回溯 VarChange（= / += / -= 逐条反向恢复）", () => {
     const { stores, characters } = metaStores();
     const deps = metaDeps();
-    const first = writeVars(stores, [{ path: "characters.C1001.tags", op: "=", value: [{ name: "感光", level: 1 }] }], "generic", deps);
+    const first = writeVars(stores, [{ path: "characters.C1001.tags", op: "=", value: [["感光"]] }], "generic", deps);
     assert.equal(first[0]?.path, "characters.C1001.tags");
     for (const change of [...first].reverse()) characters.revertChange(change);
     assert.equal(getByPath(characters.tree("C1001"), "tags"), undefined, "新增路径的反向 = 删除");
 
-    const second = writeVars(stores, [{ path: "characters.C1001.hp.tags", op: "=", value: [{ name: "辨识", level: 1 }] }], "admin", deps);
+    const second = writeVars(stores, [{ path: "characters.C1001.hp.tags", op: "=", value: [["辨识"]] }], "admin", deps);
     assert.equal(second[0]?.path, "characters.C1001.hp.tags");
     for (const change of [...second].reverse()) characters.revertChange(change);
     assert.deepEqual(getByPath(characters.tree("C1001"), "hp"), { value: 5, tags: [] }, "末端外壳恢复原表");
   });
 
-  it("20 级 / 越界等级一律硬拒（所有通道）；admin 未知 CID 报错，generic 静默清洗，自由 TAG 放行", () => {
+  it("非法形状与空 TAG 名一律硬拒（所有通道）；admin 未知 CID 报错，generic 静默清洗，自由 TAG 放行", () => {
     const { stores, characters } = metaStores();
     const deps = metaDeps({ cidInstances: new Set(["C1001"]) });
     for (const channel of ["generic", "admin", "program"] as const) {
       assert.throws(
-        () => writeVars(stores, [{ path: "characters.C1001.tags", op: "=", value: [{ name: "系统全知", level: 20 }] }], channel, deps),
+        () => writeVars(stores, [{ path: "characters.C1001.tags", op: "=", value: [[""]] }], channel, deps),
         /形状非法/,
       );
       assert.throws(
-        () => writeVars(stores, [{ path: "characters.C1001.hp.detags", op: "=", value: [{ name: "vis", level: 0 }] }], channel, deps),
+        () => writeVars(stores, [{ path: "characters.C1001.hp.detags", op: "=", value: [""] }], channel, deps),
         /形状非法/,
       );
     }
@@ -2378,7 +2441,7 @@ describe("内容侧隐藏槽写通道（.tags / .detags）", () => {
       () =>
         writeVars(
           stores,
-          [{ path: "characters.C1001.tags", op: "=", value: [{ name: "C9999", level: 1 }] }],
+          [{ path: "characters.C1001.tags", op: "=", value: [["C9999"]] }],
           "admin",
           deps,
         ),
@@ -2387,10 +2450,10 @@ describe("内容侧隐藏槽写通道（.tags / .detags）", () => {
     // generic：静默吞掉未知 CID，保留自由 TAG 与合法项
     writeVars(
       stores,
-      [{ path: "characters.C1001.bag.tags", op: "=", value: [{ name: "C9999", level: 1 }, { name: "自由TAG", level: 1 }, { name: "感光", level: 1 }] }],
+      [{ path: "characters.C1001.bag.tags", op: "=", value: [["C9999"], ["自由TAG"], ["感光"]] }],
       "generic",
       deps,
     );
-    assert.deepEqual(getByPath(characters.tree("C1001"), "bag.tags"), [{ name: "自由TAG", level: 1 }, { name: "感光", level: 1 }]);
+    assert.deepEqual(getByPath(characters.tree("C1001"), "bag.tags"), [["自由TAG"], ["感光"]]);
   });
 });

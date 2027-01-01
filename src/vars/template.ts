@@ -100,8 +100,23 @@ import {
   type RawValueRouteRule,
   type ValueRouteRule,
 } from "./routing.js";
-import { applyTagDelta } from "../tags/evaluate.js";
-import { resolveTimeUnits, TimeUnitsPatchSchema, type TimeUnitsConfig } from "../types.js";
+import {
+  applyTagDelta,
+  applyTagExtend,
+  mergeTagChainsSubset,
+  normalizeTagChains,
+  normalizeTagExtend,
+  type TagChain,
+  type TagChains,
+  type TagExtendInput,
+  type TagExtendRule,
+} from "../tags/evaluate.js";
+import {
+  resolveTimeUnits,
+  TagExtendInputSchema,
+  TimeUnitsPatchSchema,
+  type TimeUnitsConfig,
+} from "../types.js";
 
 // ---------------------------------------------------------------------------
 // 声明树类型（编译产物）
@@ -111,7 +126,7 @@ import { resolveTimeUnits, TimeUnitsPatchSchema, type TimeUnitsConfig } from "..
  * 末端值类型封闭集：number_list = 有限数数组；string_list = 字符串数组；
  * tag_object_list = 对象侧 TAG 纯名集合（string[]，带注册表名称校验）；
  * ability_list = 能力名集合（string[]，写值按能力注册表校验/清洗）；
- * tag_list / tag_content_list = 内容侧带等级挂载（{name, level 1-19}[]，两者等价）。
+ * tag_list / tag_content_list = 内容侧 DNF 渠道链（string[][]，两者等价）。
  */
 export const VALUE_TYPES = [
   "number",
@@ -136,7 +151,7 @@ export function isAbilityListType(valueType: ValueType): boolean {
   return valueType === "ability_list";
 }
 
-/** 内容侧带等级 TAG 列表（tag_list 为兼容既有声明的同义形态）。 */
+/** 内容侧 DNF 渠道链列表（tag_list 为兼容既有声明的同义形态）。 */
 export function isContentTagListType(valueType: ValueType): boolean {
   return valueType === "tag_content_list" || valueType === "tag_list";
 }
@@ -155,11 +170,7 @@ export function isScalarFormulaValueType(valueType: ValueType): valueType is Sca
   return (SCALAR_FORMULA_VALUE_TYPES as readonly string[]).includes(valueType);
 }
 
-/** 单条内容侧 TAG 挂载：{TAG 名, 等级 1-19}（20 级系统全知独占，作者侧不可写）。 */
-export interface TagMount {
-  name: string;
-  level: number;
-}
+export type { TagChain, TagChains, TagExtendRule, TagExtendInput };
 
 /**
  * union 算子项：attach = 自身正向池 ∪ 各子树路径下全部正向池末端值；sys = 属主角色
@@ -370,8 +381,6 @@ export interface VarsTemplate {
   readonly types: Readonly<Record<string, ContainerDecl>>;
   /** 时间单位换算表（span/时长文案口径；缺省 = 地球参考值）。 */
   readonly timeUnits: TimeUnitsConfig;
-  /** 感知层层数 P（1..5，缺省 1）：1..P 为感知层，普通认知层从 P+1 起步。 */
-  readonly perceptionLevels: number;
   /** 集群衰减配置（缺省 = undefined，即恒返回 1）。 */
   readonly swarmScale?: SwarmScaleConfig | undefined;
   /** 分类数组注册表：分类名（= 数组键名）→ 注册项；world 与 character 各自独立解析。 */
@@ -705,8 +714,6 @@ const TemplateRootSchema = z
     character: NodeSchema,
     types: z.record(z.string(), NodeSchema).optional(),
     timeUnits: TimeUnitsPatchSchema.optional(),
-    /** 感知层层数（1..5）：1..P 为感知层，普通认知层从 P+1 起步；缺省 1。 */
-    perceptionLevels: z.number().int().min(1).max(5).optional(),
     swarm_scale: RawSwarmScaleSchema.optional(),
   })
   .strict();
@@ -714,13 +721,21 @@ const TemplateRootSchema = z
 export const RawVarsTemplateSchema = TemplateRootSchema;
 
 /**
- * 容器子键保留名：value/formula 消除实例简写二义性；tags/detags 是内容侧隐藏挂载槽；
+ * 容器子键保留名：value/formula 消除实例简写二义性；tags/detags/extend_tags 是内容侧隐藏挂载槽；
  * ref/active_when 是实例超链接与条件激活元键（全容器统一保留，不占业务键名）。
  */
-const RESERVED_CHILD_KEYS = new Set(["value", "tags", "detags", "formula", "ref", "active_when"]);
+const RESERVED_CHILD_KEYS = new Set([
+  "value",
+  "tags",
+  "detags",
+  "extend_tags",
+  "formula",
+  "ref",
+  "active_when",
+]);
 
 /**
- * 映射动态键名合法性：非空、非保留名（value/tags/detags/formula/ref/active_when）、不含 `.` / `[` / `]`
+ * 映射动态键名合法性：非空、非保留名（value/tags/detags/extend_tags/formula/ref/active_when）、不含 `.` / `[` / `]`
  * （与路径分段/下标语法冲突）、非纯数字（与数组下标寻址冲突）、非 `*`（与通配冲突）。
  * 声明期（封闭键表）与实例期（动态键）同一口径。
  */
@@ -736,7 +751,7 @@ export function isDynamicKeyName(key: string): boolean {
 export function assertDynamicKeyName(key: string, at: string): void {
   if (isDynamicKeyName(key)) return;
   throw new Error(
-    `字典动态键名 "${key}" 非法（${at}）：不得为空 / 保留名 value、tags、detags、formula、ref、active_when / "*" / 纯数字 / 含 "." "[" "]"`,
+    `字典动态键名 "${key}" 非法（${at}）：不得为空 / 保留名 value、tags、detags、extend_tags、formula、ref、active_when / "*" / 纯数字 / 含 "." "[" "]"`,
   );
 }
 
@@ -959,7 +974,7 @@ export function resolveAbsPath(
       }
       if (!isDynamicKeyName(segment.key)) {
         throw new Error(
-          `路径 "${pathText}" 的映射键名 "${segment.key}" 非法（第 ${at} 段；不得为保留名 value、tags、detags、formula）`,
+          `路径 "${pathText}" 的映射键名 "${segment.key}" 非法（第 ${at} 段；不得为保留名 value、tags、detags、extend_tags、formula）`,
         );
       }
       if (decl.keys !== undefined && !decl.keys.includes(segment.key)) {
@@ -2386,7 +2401,6 @@ export function parseVarsTemplate(
     categories: { world: worldCategories, character: characterCategories },
     routeSlots: { world: worldRouteSlots, character: characterRouteSlots },
     timeUnits: resolveTimeUnits(parsed.timeUnits as Partial<TimeUnitsConfig> | undefined),
-    perceptionLevels: parsed.perceptionLevels ?? 1,
     ...(swarmScale !== undefined ? { swarmScale } : {}),
     resolve: (root, dottedPath) => resolveDeclPath(root === "world" ? world : character, dottedPath),
   };
@@ -2422,15 +2436,12 @@ export function computeSwarmMultiplier(count: number, scale?: SwarmScaleConfig):
 // TAG 附加文件（vars-tags.json）
 // ---------------------------------------------------------------------------
 
-/** 附加条目等级：1-19（20 级系统全知独占，附加文件一律不得挂载）。 */
-const TagLevelSchema = z.number().int().min(1).max(19);
-
-/** 附加条目原始形状：{name, level} | {category, level}（恰居其一，strict 保证）。 */
-export type AttachTagEntry = { name: string; level: number } | { category: string; level: number };
+/** 附加条目原始形状：非空自由 TAG 名字符串，或 `{ category }` 开放类别引用（strict 保证）。 */
+export type AttachTagEntry = string | { category: string };
 
 const AttachTagEntrySchema: z.ZodType<AttachTagEntry> = z.union([
-  z.object({ name: z.string().min(1), level: TagLevelSchema }).strict(),
-  z.object({ category: z.string().min(1), level: TagLevelSchema }).strict(),
+  z.string().min(1),
+  z.object({ category: z.string().min(1) }).strict(),
 ]);
 
 /** 数组/映射元素结构的细粒度附加：子键对应模板元素结构的子键。 */
@@ -2439,15 +2450,17 @@ export interface VarsTagsElement {
 }
 
 /**
- * 附加文件节点：{tags?, detags?, children?} 或 {tags?, detags?, array|map, element?}。
- * tags = 正向附加，detags = 负向剥离（同为内容侧 {name|category, level} 条目，成对存在
- * 于附属文件的每个节点）；array/map = 元素类型名（内联元素为 "*"），element.children
+ * 附加文件节点：{tags?, detags?, extend_tags?, children?} 或 {tags?, detags?, extend_tags?, array|map, element?}。
+ * tags = DNF 渠道链二维数组（元素为自由 TAG 名或 `{ category }`），detags = 链内摘除门槛列表，
+ * extend_tags = 就地扩链规则（简写字典或规则数组，when 禁引系统全知）；
+ * array/map = 元素类型名（内联元素为 "*"），element.children
  * 可按元素结构的子字段细粒度挂载。容器节点无 array/map；数组与映射节点不带 children
  * （动态键/实例键不可在声明期枚举，整型级联由读取期继承完成）。
  */
 export interface VarsTagsNode {
-  tags?: AttachTagEntry[] | undefined;
-  detags?: AttachTagEntry[] | undefined;
+  tags?: AttachTagEntry[][] | undefined;
+  detags?: string[] | undefined;
+  extend_tags?: TagExtendInput | undefined;
   children?: Record<string, VarsTagsNode> | undefined;
   array?: string | undefined;
   map?: string | undefined;
@@ -2458,14 +2471,33 @@ const VarsTagsNodeSchema: z.ZodType<VarsTagsNode> = z.lazy(() => {
   const elementSchema = z
     .object({ children: z.record(z.string(), VarsTagsNodeSchema).optional() })
     .strict();
-  const tagsField = z.array(AttachTagEntrySchema).optional();
+  const tagsField = z.array(z.array(AttachTagEntrySchema)).optional();
+  const detagsField = z.array(z.string().min(1)).optional();
+  const extendField = TagExtendInputSchema.optional();
   return z.union([
-    z.object({ tags: tagsField, detags: tagsField, array: z.string().min(1), element: elementSchema.optional() }).strict(),
-    z.object({ tags: tagsField, detags: tagsField, map: z.string().min(1), element: elementSchema.optional() }).strict(),
     z
       .object({
         tags: tagsField,
-        detags: tagsField,
+        detags: detagsField,
+        extend_tags: extendField,
+        array: z.string().min(1),
+        element: elementSchema.optional(),
+      })
+      .strict(),
+    z
+      .object({
+        tags: tagsField,
+        detags: detagsField,
+        extend_tags: extendField,
+        map: z.string().min(1),
+        element: elementSchema.optional(),
+      })
+      .strict(),
+    z
+      .object({
+        tags: tagsField,
+        detags: detagsField,
+        extend_tags: extendField,
         children: z.record(z.string(), VarsTagsNodeSchema).optional(),
       })
       .strict(),
@@ -2558,16 +2590,17 @@ export interface ResolveAttachTagsOptions {
   ownerCid?: string | undefined;
 }
 
-/** 单层附加解析结果：正向附加与负向剥离成对保留（顺序不在本层打平）。 */
+/** 单层附加解析结果：DNF 渠道链、链内摘除门槛与就地扩链规则分槽保留。 */
 export interface ResolvedAttachLayer {
-  tags: TagMount[];
-  detags: TagMount[];
+  tags: TagChains;
+  detags: string[];
+  extend_tags: TagExtendRule[];
 }
 
 /**
  * 按节点路径解析附加层（根 `""`、容器 `a.b`、数组/映射节点 `a`、元素 `a[*]`、
- * 元素子字段 `a[*].name`）：每层保留自己的 {tags, detags}，不提前打平——读取期
- * 才能自顶向下按层合并与剥离（中间层的 detags 不会因物化而丢失扣减顺序）。
+ * 元素子字段 `a[*].name`）：每层保留自己的 {tags, detags, extend_tags}，不提前打平——读取期
+ * 才能自顶向下按层子集合并、剥离并收集扩链规则。
  * 路径与读取期投影遍历同形：数组/映射整型挂载记在数组/映射节点自身路径上，
  * 元素级细粒度挂载记在 `a[*].子键`。
  */
@@ -2578,8 +2611,8 @@ export function resolveAttachLayers(
 ): Map<string, ResolvedAttachLayer> {
   const result = new Map<string, ResolvedAttachLayer>();
 
-  const entryToMounts = (entry: AttachTagEntry, path: string): TagMount[] => {
-    if ("name" in entry) return [{ name: entry.name, level: entry.level }];
+  const entryToTag = (entry: AttachTagEntry, path: string): string => {
+    if (typeof entry === "string") return entry;
     if (!opts.categories.has(entry.category)) {
       throw new Error(`未知 TAG 类别 "${entry.category}"（路径 "${path === "" ? "<根>" : path}"）`);
     }
@@ -2587,18 +2620,29 @@ export function resolveAttachLayers(
       if (opts.ownerCid === undefined) {
         throw new Error(`cid 类附加条目需要属主 cid（路径 "${path === "" ? "<根>" : path}"）`);
       }
-      return [{ name: opts.ownerCid, level: entry.level }];
+      return opts.ownerCid;
     }
-    return [{ name: entry.category, level: entry.level }];
+    return entry.category;
   };
 
   const put = (path: string, node: VarsTagsNode): void => {
-    const tags = (node.tags ?? []).flatMap((entry) => entryToMounts(entry, path));
-    const detags = (node.detags ?? []).flatMap((entry) => entryToMounts(entry, path));
-    if (tags.length === 0 && detags.length === 0) return;
-    const layer = result.get(path) ?? { tags: [], detags: [] };
-    layer.tags = mergeMounts(layer.tags, tags);
-    layer.detags = mergeMounts(layer.detags, detags);
+    const tags =
+      node.tags !== undefined
+        ? normalizeTagChains(node.tags.map((chain) => chain.map((entry) => entryToTag(entry, path))))
+        : [];
+    const detags = mergeUniqueStrings([], node.detags ?? []);
+    const extendTags = node.extend_tags !== undefined ? normalizeTagExtend(node.extend_tags) : [];
+    if (tags.length === 0 && detags.length === 0 && extendTags.length === 0) return;
+    const layer = result.get(path) ?? { tags: [], detags: [], extend_tags: [] };
+    if (tags.length > 0) {
+      layer.tags = mergeTagChainsSubset(layer.tags, tags);
+    }
+    if (detags.length > 0) {
+      layer.detags = mergeUniqueStrings(layer.detags, detags);
+    }
+    if (extendTags.length > 0) {
+      layer.extend_tags = [...layer.extend_tags, ...extendTags];
+    }
     result.set(path, layer);
   };
 
@@ -2624,47 +2668,56 @@ export function resolveAttachLayers(
   return result;
 }
 
-/** 挂载表合并（按「名称 + 等级」去重保序；同层同名异级 = 两条独立挂载）。 */
-function mergeMounts(base: readonly TagMount[], extra: readonly TagMount[]): TagMount[] {
+/** 字符串列表去重保序合并（拒绝空串）。 */
+function mergeUniqueStrings(base: readonly string[], extra: readonly string[]): string[] {
   if (extra.length === 0) return [...base];
-  const seen = new Set(base.map((mount) => `${mount.name}\u0000${mount.level}`));
+  const seen = new Set(base);
   const out = [...base];
-  for (const mount of extra) {
-    const key = `${mount.name}\u0000${mount.level}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(mount);
+  for (const item of extra) {
+    if (item.length === 0 || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
   }
   return out;
 }
 
 /**
- * 把附加条目解析为 末端路径 → 最终有效挂载表（读取期一次性打平的兼容入口）：
- * 自顶向下按层合并 tags 并扣除 detags（20 级系统全知恒不可被剥离），数组层无实例
- * 可枚举故路径以 `[*]` 占位。
+ * 把附加条目解析为 末端路径 → 最终有效 DNF 渠道链（读取期一次性打平的兼容入口）：
+ * 自顶向下按层启用子集吞并合并 `tags` 并扣除 `detags`（系统全知记号恒不可被剥离），
+ * 沿路径收集 `extend_tags` 并在末端统一应用；数组/映射层路径以 `[*]` 占位。
  */
 export function resolveAttachTags(
   varsTags: VarsTagsNode,
   template: DeclNode,
   opts: ResolveAttachTagsOptions,
-): Map<string, TagMount[]> {
+): Map<string, TagChains> {
   const layers = resolveAttachLayers(varsTags, template, opts);
-  const result = new Map<string, TagMount[]>();
-  const walk = (decl: DeclNode, path: string, inherited: readonly TagMount[]): void => {
+  const result = new Map<string, TagChains>();
+  const walk = (
+    decl: DeclNode,
+    path: string,
+    inheritedChains: TagChains,
+    inheritedExtend: readonly TagExtendRule[],
+  ): void => {
     const layer = layers.get(path);
-    const effective = applyTagDelta(inherited, layer?.tags, layer?.detags);
+    const nextChains = applyTagDelta(inheritedChains, layer?.tags, layer?.detags, undefined, {
+      subsetMerge: true,
+    });
+    const nextExtend =
+      layer?.extend_tags?.length ? [...inheritedExtend, ...layer.extend_tags] : inheritedExtend;
     if (decl.kind === "terminal") {
+      const effective = nextExtend.length > 0 ? applyTagExtend(nextChains, nextExtend) : nextChains;
       if (effective.length > 0) result.set(path, effective);
       return;
     }
     if (decl.kind === "array" || decl.kind === "map") {
-      walk(decl.element, `${path}[*]`, effective);
+      walk(decl.element, `${path}[*]`, nextChains, nextExtend);
       return;
     }
     for (const [key, childDecl] of Object.entries(decl.children)) {
-      walk(childDecl, attachChildPath(path, key), effective);
+      walk(childDecl, attachChildPath(path, key), nextChains, nextExtend);
     }
   };
-  walk(template, "", []);
+  walk(template, "", [], []);
   return result;
 }

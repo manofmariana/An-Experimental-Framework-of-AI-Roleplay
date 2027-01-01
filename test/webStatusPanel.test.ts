@@ -276,7 +276,6 @@ function makeState(overrides: Record<string, unknown> = {}) {
         level: { current: shell(5), upgraded: shell(3) },
         bonus: shell(4),
         reaction: shell(2),
-        omniscience: shell(0),
         group: shell(1),
         timer: shell(null),
         acted: shell(true),
@@ -716,7 +715,7 @@ describe("状态面板：完整详情弹窗", () => {
     assert.equal(system.tag, "details");
     assert.equal(system.open, false, "底层系统区默认收起");
     const systemKeys = findAll(system, "sb-row-name").map((node) => node.textContent);
-    for (const label of ["CID", "持有标签", "附加标签", "移除标签", "计时器", "组", "行动", "动作", "反应", "全知"]) {
+    for (const label of ["CID", "持有标签", "附加标签", "移除标签", "计时器", "组", "行动", "动作", "反应"]) {
       assert.ok(systemKeys.includes(label), `系统区缺少 ${label}`);
     }
     assert.ok(findAll(sheet, "sb-item-card").length > 0, "装备/技能卡片可增殖");

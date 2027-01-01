@@ -5,9 +5,16 @@
  *   严格禁止裸数字下标（如 `skills[0]` / `.0.`）与通配 `[*]`，仅允许 map 键路径或 `[id=...]` 寻址。
  * - 最大引用深度（MAX_REF_DEPTH = 4）与环检测。
  * - Overlay 深合并：非末端普通容器递归合并，末端外壳（含 `value`）或数组直接以实例覆盖，
- *   `active_when` 实例覆盖基底否则继承，`tags`/`detags` 合并溯源且不丢失基底保护挂载。
+ *   `active_when` 实例覆盖基底否则继承，`tags`/`detags`/`extend_tags` 合并溯源且不丢失基底规则。
  * - 纯展示文案 `${path}` 只读插值：不可见或空值替换为空串，数组以顿号连接。
  */
+import {
+  appendTagChainsExact,
+  normalizeTagExtend,
+  type TagChains,
+  type TagExtendInput,
+  type TagExtendRule,
+} from "../tags/evaluate.js";
 
 export const MAX_REF_DEPTH = 4;
 
@@ -28,11 +35,6 @@ export interface RefResolveContext {
 
 export interface DisplayInterpolateOptions {
   resolvePath: (exprPath: string) => { visible: boolean; value: unknown };
-}
-
-interface TagMountLike {
-  name: string;
-  level: number;
 }
 
 const ID_LOOKUP_RE = /^([^[\]]+)\[id=([^\]]+)\]$/;
@@ -173,31 +175,57 @@ export function resolveRefTargetStrict(parsed: ParsedRefPath, ctx: RefResolveCon
   return target;
 }
 
-function parseTagMounts(raw: unknown): TagMountLike[] {
+function parseTagChainsSafe(raw: unknown): TagChains {
   if (!Array.isArray(raw)) return [];
-  const out: TagMountLike[] = [];
+  const out: TagChains = [];
   for (const item of raw) {
-    if (
-      isPlainObject(item) &&
-      typeof item["name"] === "string" &&
-      typeof item["level"] === "number"
-    ) {
-      out.push({ name: item["name"], level: item["level"] });
+    if (!Array.isArray(item)) continue;
+    if (item.every((tag): tag is string => typeof tag === "string" && tag.length > 0)) {
+      out.push([...item]);
     }
   }
   return out;
 }
 
-function mergeTagMounts(baseRaw: unknown, instRaw: unknown): TagMountLike[] {
-  const base = parseTagMounts(baseRaw);
-  const inst = parseTagMounts(instRaw);
-  const out: TagMountLike[] = [];
+function mergeTagChainsOverlay(baseRaw: unknown, instRaw: unknown): TagChains {
+  const base = parseTagChainsSafe(baseRaw);
+  const inst = parseTagChainsSafe(instRaw);
+  return appendTagChainsExact(base, inst);
+}
+
+function parseDetagsSafe(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is string => typeof item === "string" && item.length > 0);
+}
+
+function mergeDetagsOverlay(baseRaw: unknown, instRaw: unknown): string[] {
+  const out: string[] = [];
   const seen = new Set<string>();
-  for (const m of [...base, ...inst]) {
-    const key = `${m.name}\u0000${m.level}`;
+  for (const name of [...parseDetagsSafe(baseRaw), ...parseDetagsSafe(instRaw)]) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+  }
+  return out;
+}
+
+function parseExtendTagsSafe(raw: unknown): TagExtendRule[] {
+  if (raw === undefined || raw === null) return [];
+  try {
+    return normalizeTagExtend(raw as TagExtendInput);
+  } catch {
+    return [];
+  }
+}
+
+function mergeExtendTagsOverlay(baseRaw: unknown, instRaw: unknown): TagExtendRule[] {
+  const out: TagExtendRule[] = [];
+  const seen = new Set<string>();
+  for (const rule of [...parseExtendTagsSafe(baseRaw), ...parseExtendTagsSafe(instRaw)]) {
+    const key = JSON.stringify([rule.when, rule.add]);
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ name: m.name, level: m.level });
+    out.push({ when: [...rule.when], add: [...rule.add] });
   }
   return out;
 }
@@ -211,7 +239,7 @@ function stripRefKey(obj: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-const OVERLAY_META_KEYS = new Set(["tags", "detags", "ref", "active_when"]);
+const OVERLAY_META_KEYS = new Set(["tags", "detags", "extend_tags", "ref", "active_when"]);
 
 function mergeOverlayObjects(
   baseObj: Record<string, unknown>,
@@ -251,14 +279,19 @@ function mergeOverlayObjects(
     out["active_when"] = baseObj["active_when"];
   }
 
-  const mergedTags = mergeTagMounts(baseObj["tags"], instObj["tags"]);
+  const mergedTags = mergeTagChainsOverlay(baseObj["tags"], instObj["tags"]);
   if (mergedTags.length > 0 || (isTerminalShell(out) && Array.isArray(baseObj["tags"]))) {
     out["tags"] = mergedTags;
   }
 
-  const mergedDetags = mergeTagMounts(baseObj["detags"], instObj["detags"]);
+  const mergedDetags = mergeDetagsOverlay(baseObj["detags"], instObj["detags"]);
   if (mergedDetags.length > 0) {
     out["detags"] = mergedDetags;
+  }
+
+  const mergedExtend = mergeExtendTagsOverlay(baseObj["extend_tags"], instObj["extend_tags"]);
+  if (mergedExtend.length > 0) {
+    out["extend_tags"] = mergedExtend;
   }
 
   return out;

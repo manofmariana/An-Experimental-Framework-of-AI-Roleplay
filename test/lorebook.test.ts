@@ -68,7 +68,7 @@ describe("Lorebook（条目容器：ID 唯一 + 确定性排序；TAG 过滤在�
     assert.ok(book.all().length >= 3);
     const entry = book.getByIds(["loc_baitan"])[0]!;
     assert.equal(entry.content.value.startsWith("白滩镇"), true);
-    assert.deepEqual(entry.content.tags, [{ name: "白滩镇：常识", level: 1 }]);
+    assert.deepEqual(entry.content.tags, [["白滩镇：常识"]]);
   });
 
   it("worldRepository 多世界书 CRUD 与旧单文件 lores.json 兼容迁移", () => {

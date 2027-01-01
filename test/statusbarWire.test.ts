@@ -69,14 +69,14 @@ describe("人类用户状态投影下行接线", () => {
     const { coordinator, transitions } = coordinatorWith(() => session);
     await coordinator.execute({ type: "new_session" });
 
-    // 1) 首次提交：lastStatus 无基准 → 必带；vars-tags 给玩家 name 挂 secret@3 → 拟真不可见
+    // 1) 首次提交：lastStatus 无基准 → 必带；vars-tags 给玩家 name 挂 [["角色感知"]] → 拟真不可见
     await coordinator.execute({
       type: "direct_edit",
       payload: {
         sys: {
           varsTags: {
             world: {},
-            character: { children: { name: { tags: [{ name: "角色感知", level: 3 }] } } },
+            character: { children: { name: { tags: [["角色感知"]] } } },
           },
         },
       },

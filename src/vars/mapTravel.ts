@@ -10,7 +10,7 @@
  * - 时钟插值（按已规划路段实时计算当前坐标、所属区域与有效 level）
  * - 精确相遇检测（同图线性轨迹解析求根，跳过同坐标异室内名静止实体）
  */
-import { evaluateTagFilter, type ReaderScope } from "../tags/evaluate.js";
+import { evaluateTagFilter, type ReaderScope, type TagChains } from "../tags/evaluate.js";
 import { hasAllAbilities } from "./abilities.js";
 import {
   DEFAULT_TRAVEL_BASE_SPEED,
@@ -408,7 +408,7 @@ function checkAbilitiesForAll(
 
 function checkTagsForAny(
   label: string,
-  tags: readonly { name: string; level: number }[] | undefined,
+  tags: TagChains | undefined,
   travelers: readonly TravelerEvalContext[],
 ): PassabilityResult {
   if (tags === undefined || tags.length === 0) {

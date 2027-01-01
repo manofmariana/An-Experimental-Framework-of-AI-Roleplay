@@ -20,6 +20,7 @@
  */
 import { z } from "zod";
 import type { CharacterManifest } from "../agents/character.js";
+import type { TagChains, TagExtendRule } from "../tags/evaluate.js";
 import { PLAYER_CID, type RelationUpdate } from "../types.js";
 import { readLocationCoordEntries, type LocationCoordEntry } from "../vars/maps.js";
 import type { CharacterTravelState } from "../vars/mapTravel.js";
@@ -54,7 +55,6 @@ import {
   normalizeInstance,
   validateRequiredNodes,
   type InstanceNode,
-  type TagMount,
   type TerminalInstance,
 } from "../vars/tree.js";
 import { normalizeCid, type RelationEntry } from "./identity.js";
@@ -129,33 +129,35 @@ export interface WorkingSetItemInput {
   readonly actionNoticeKeys?: readonly string[];
 }
 
-/** 构造单条 workingset_item 树节点：按内容侧 TAG 规则为各末端写入外壳与挂载（空/无值字段不写入）。 */
+/** 构造单条 workingset_item 树节点：按内容侧 DNF 渠道链规则为各末端写入外壳与挂载（空/无值字段不写入）。 */
 export function buildWorkingSetItemNode(input: WorkingSetItemInput): Record<string, InstanceNode> {
   const item: Record<string, InstanceNode> = {
     seq: {
       value: input.stepSeq,
       tags: [],
-      detags: [{ name: input.actorCid, level: 1 }],
+      detags: [input.actorCid],
     },
   };
-  const domainTags: TagMount[] =
+  const domainChains: TagChains =
     input.visibility === "A" && input.channel !== null
-      ? [
-          { name: String(input.channel), level: 2 },
-          ...input.channelMethods.map((method) => ({ name: method, level: 3 })),
-        ]
-      : [{ name: input.locationName, level: 2 }];
+      ? input.channelMethods.length > 0
+        ? input.channelMethods.map((method) => [String(input.channel), method])
+        : [[String(input.channel)]]
+      : [[input.locationName]];
 
   if (input.dialogue !== undefined && input.dialogue !== "") {
     item["dialogue"] = {
       value: input.dialogue,
-      tags: [{ name: "aud", level: 1 }, { name: "vis", level: 1 }, ...domainTags],
+      tags: domainChains.flatMap((domain) => [
+        ["aud", ...domain],
+        ["vis", ...domain],
+      ]),
     };
   }
   if (input.action !== undefined && input.action !== "") {
     item["action"] = {
       value: input.action,
-      tags: [{ name: "vis", level: 1 }, ...domainTags],
+      tags: domainChains.map((domain) => ["vis", ...domain]),
     };
   }
   if (input.inner !== undefined && input.inner !== "") {
@@ -167,30 +169,36 @@ export function buildWorkingSetItemNode(input: WorkingSetItemInput): Record<stri
   if (input.gmRequest === true) {
     item["gm_request"] = {
       value: `【系统通知】@${input.actorCid} 请求 GM 裁决`,
-      tags: [{ name: "vis", level: 1 }],
+      tags: [["vis"]],
     };
   }
   if (input.leave === true) {
     item["leave"] = {
       value: `【系统通知】@${input.actorCid} 结束了远程通话`,
-      tags: [{ name: "vis", level: 1 }],
+      tags: [["vis"]],
     };
   }
   if (input.contact !== undefined && input.contact.targets.length > 0) {
+    const methods = input.contact.methods.length > 0 ? input.contact.methods : [null];
+    const contactTags: TagChains = [];
+    for (const target of input.contact.targets) {
+      for (const method of methods) {
+        if (method === null) {
+          contactTags.push(["aud", target], ["vis", target]);
+        } else {
+          contactTags.push(["aud", target, method], ["vis", target, method]);
+        }
+      }
+    }
     item["contact"] = {
       value: `【系统通知】@${input.actorCid} 通过「${input.contact.tool}」联系 ${input.contact.targets.map((t) => `@${t}`).join("、")}`,
-      tags: [
-        { name: "aud", level: 1 },
-        { name: "vis", level: 1 },
-        ...input.contact.targets.map((t) => ({ name: t, level: 2 })),
-        ...input.contact.methods.map((m) => ({ name: m, level: 3 })),
-      ],
+      tags: contactTags,
     };
   }
   if (input.actionNotice !== undefined && input.actionNotice !== "") {
     item["action_notice"] = {
       value: `【行动】${input.actionNotice}`,
-      tags: [{ name: "vis", level: 1 }],
+      tags: [["vis"]],
     };
   }
   if (input.actionNoticeKeys !== undefined && input.actionNoticeKeys.length > 0) {
@@ -226,7 +234,6 @@ export interface CharacterState {
   action_used: boolean;
   level: { current: number; upgraded: number };
   bonus: number;
-  omniscience: number;
   isPlayer: boolean;
   alive: boolean;
   travel: CharacterTravelState | null;
@@ -241,7 +248,7 @@ export interface CharacterState {
   routes: Readonly<Record<string, Record<string, unknown>>>;
   long_term_memory: string[];
   tools: CharacterTool[];
-  systemTags: Record<string, TagMount[]>;
+  systemTags: Record<string, TagChains>;
   vars: Record<string, unknown>;
 }
 
@@ -376,7 +383,7 @@ function applySystemTags(tree: CharacterTree, raw: unknown, at: string): void {
     if (!Array.isArray(tags)) {
       throw new Error(`systemTags 路径 "${path}" 的挂载表必须是数组（${at}）`);
     }
-    node.tags = tags as TagMount[];
+    node.tags = tags as TagChains;
   }
 }
 
@@ -606,7 +613,7 @@ export function toCharacterTree(
     const out: Record<string, InstanceNode> = {
       seq: isTerminalInstance(seqRaw)
         ? (seqRaw as InstanceNode)
-        : { value: (seqRaw ?? 0) as TerminalInstance["value"], tags: [], detags: cidStr !== "" ? [{ name: cidStr, level: 1 }] : [] },
+        : { value: (seqRaw ?? 0) as TerminalInstance["value"], tags: [], detags: cidStr !== "" ? [cidStr] : [] },
     };
     for (const field of ["dialogue", "action", "inner", "leave", "contact", "gm_request", "action_notice"] as const) {
       const val = rec[field];
@@ -651,7 +658,6 @@ export function toCharacterTree(
     reaction: shell(source["reaction"]),
     ...(!isSecondary || source["level"] !== undefined ? { level: levelTree } : {}),
     ...(!isSecondary || source["bonus"] !== undefined ? { bonus: shell(source["bonus"] ?? 0) } : {}),
-    omniscience: shell(source["omniscience"] ?? 0),
     location: locationTree,
     initiative,
     ...(!isSecondary || source["relations"] !== undefined ? { relations: relationEntries } : {}),
@@ -714,20 +720,33 @@ export function toCharacterTree(
   const rootMeta = instanceMetaSlotsOf(source);
   if (rootMeta.tags !== undefined) (tree as Record<string, unknown>)["tags"] = rootMeta.tags;
   if (rootMeta.detags !== undefined) (tree as Record<string, unknown>)["detags"] = rootMeta.detags;
+  if (rootMeta.extend_tags !== undefined) (tree as Record<string, unknown>)["extend_tags"] = rootMeta.extend_tags;
   return tree;
 }
 
 /** 角色根隐藏挂载槽的 typed 源抽取（数组形状非法 = 抛错；空表不收）。 */
 function instanceMetaSlotsOf(source: Readonly<Record<string, unknown>>): {
-  tags?: TagMount[];
-  detags?: TagMount[];
+  tags?: TagChains;
+  detags?: string[];
+  extend_tags?: TagExtendRule[];
 } {
-  const out: { tags?: TagMount[]; detags?: TagMount[] } = {};
-  for (const key of ["tags", "detags"] as const) {
-    const raw = source[key];
-    if (raw === undefined) continue;
-    if (!Array.isArray(raw)) throw new Error(`角色根隐藏挂载槽 "${key}" 必须是挂载表数组`);
-    if (raw.length > 0) out[key] = raw as TagMount[];
+  const out: { tags?: TagChains; detags?: string[]; extend_tags?: TagExtendRule[] } = {};
+  if (source["tags"] !== undefined) {
+    if (!Array.isArray(source["tags"])) throw new Error(`角色根隐藏挂载槽 "tags" 必须是数组`);
+    if (source["tags"].length > 0) out.tags = source["tags"] as TagChains;
+  }
+  if (source["detags"] !== undefined) {
+    if (!Array.isArray(source["detags"])) throw new Error(`角色根隐藏挂载槽 "detags" 必须是数组`);
+    if (source["detags"].length > 0) out.detags = source["detags"] as string[];
+  }
+  if (source["extend_tags"] !== undefined) {
+    const raw = source["extend_tags"];
+    if (!Array.isArray(raw) && !isPlainObject(raw)) {
+      throw new Error(`角色根隐藏挂载槽 "extend_tags" 必须是数组或映射对象`);
+    }
+    if (Array.isArray(raw) ? raw.length > 0 : Object.keys(raw).length > 0) {
+      out.extend_tags = raw as TagExtendRule[];
+    }
   }
   return out;
 }
@@ -839,10 +858,10 @@ function boolOf(tree: Record<string, unknown>, key: string): boolean {
 }
 
 /** 系统末端 tags 视图重建（数组层路径 = `键[下标]`；只收非空挂载表）。 */
-function collectSystemTags(node: unknown, decl: DeclNode, path: string, out: Record<string, TagMount[]>): void {
+function collectSystemTags(node: unknown, decl: DeclNode, path: string, out: Record<string, TagChains>): void {
   // 外壳判定需同时看键集：initiative 等容器的子键名就是 value，不能只凭 value 键判定
   if (isShellInstance(node)) {
-    if (node.tags.length > 0) out[path] = node.tags.map((mount) => ({ ...mount }));
+    if (node.tags.length > 0) out[path] = node.tags.map((chain) => [...chain]);
     return;
   }
   if (decl.kind === "array") {
@@ -866,15 +885,15 @@ function collectSystemTags(node: unknown, decl: DeclNode, path: string, out: Rec
   }
 }
 
-function systemTagsOf(tree: Record<string, unknown>): Record<string, TagMount[]> {
-  const out: Record<string, TagMount[]> = {};
+function systemTagsOf(tree: Record<string, unknown>): Record<string, TagChains> {
+  const out: Record<string, TagChains> = {};
   for (const [key, decl] of Object.entries(SYSTEM_CHAR_CHILDREN)) {
     const value = tree[key];
     if (value === undefined) continue;
     collectSystemTags(value, decl, key, out);
   }
   for (const path of Object.keys(out)) Object.freeze(out[path]!);
-  return Object.freeze(out) as Record<string, TagMount[]>;
+  return Object.freeze(out) as Record<string, TagChains>;
 }
 
 /** 末端外壳 → 字符串数组（非外壳/非数组 = []）。 */
@@ -967,7 +986,6 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
       : null;
   const levelVal = source["level"];
   const rawBonus = shellValue(source["bonus"]);
-  const rawOmniscience = shellValue(source["omniscience"]);
   const rawLtm = shellValue(source["long_term_memory"]);
   const rawUnitCount = shellValue(source["unit_count"]);
   const rawSwarmMult = shellValue(source["swarm_multiplier"]);
@@ -1012,7 +1030,6 @@ function materialize(cid: string, tree: CharacterTree): CharacterState {
       upgraded: levelVal === undefined ? 0 : ((shellValue(level["upgraded"]) as number | undefined) ?? 0),
     }),
     bonus: typeof rawBonus === "number" ? rawBonus : 0,
-    omniscience: typeof rawOmniscience === "number" ? rawOmniscience : 0,
     isPlayer: boolOf(source, "isPlayer"),
     alive: source["alive"] === undefined ? true : boolOf(source, "alive"),
     travel,
@@ -1551,7 +1568,6 @@ function buildManifestTree(
           ? { level: { current: 1, upgraded: 1 } }
           : {}),
       ...(!isSecondary ? { bonus: 0 } : {}),
-      omniscience: manifest.omniscience,
       isPlayer: manifest.isPlayer,
       alive: manifest.alive ?? true,
       ...(isSecondary

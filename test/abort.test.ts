@@ -17,7 +17,7 @@ const FACTORY_PROMPTS = factoryPromptsStore();
 const manifest: CharacterManifest = {
   id: "C1001", name: "林雾", gender: "女", age: "26", personality: "谨慎。",
   initial_memories: ["记忆一"], location: { name: "loc_lighthouse", level: 1 }, reaction: 5,
-  timer: null, group: 0, initiative: null, channel: null, acted: false, level: { current: 1, upgraded: 1 }, omniscience: 0, isPlayer: false,
+  timer: null, group: 0, initiative: null, channel: null, acted: false, level: { current: 1, upgraded: 1 }, isPlayer: false,
   relations: [], tools: [], vars: {},
 };
 
@@ -122,7 +122,7 @@ describe("abort 不触发重试（停止 ≠ 可重试的失败）", () => {
     const llm = {
       chat: async () => {
         state.calls += 1;
-        const tags = state.calls === 1 ? [{ name: "C999", level: 1 }] : [{ name: "C1001", level: 1 }, { name: "自由TAG", level: 2 }];
+        const tags = state.calls === 1 ? [["C999"]] : [["C1001"], ["自由TAG"]];
         const pkg = {
           events: [{ text: "@C1001 行动", tags }],
           narrativity: "skip", deltas: [],
@@ -135,18 +135,18 @@ describe("abort 不触发重试（停止 ≠ 可重试的失败）", () => {
     const scope = { cidInstances: new Set(["C1001"]) };
     const { pkg } = await gm.adjudicate(gmHost(), 1, ["C1001"], scope, new AbortController().signal);
     assert.equal(state.calls, 2, "未知 CID 形态 TAG 名首次拒绝并重试一次");
-    assert.deepEqual(pkg.events[0]!.tags, [{ name: "C1001", level: 1 }, { name: "自由TAG", level: 2 }]);
-    // 等级越界由 schema 机检（不走名称校验）：level 0/21 均拒（1-20 为硬范围）
-    const badLevel = {
+    assert.deepEqual(pkg.events[0]!.tags, [["C1001"], ["自由TAG"]]);
+    // 空 TAG 名由 schema 机检（不走名称校验）：[""] 链拒装
+    const badTag = {
       chat: async () => ({
         text: JSON.stringify({
-          events: [{ text: "x", tags: [{ name: "C1001", level: 21 }] }],
+          events: [{ text: "x", tags: [[""]] }],
           narrativity: "skip", deltas: [], durations: [{ cid: "C1001", span: { min: 1 } }],
         }),
         reasoning: "",
       }),
     };
-    const gm2 = new GmActivation(badLevel as never, FACTORY_PROMPTS);
+    const gm2 = new GmActivation(badTag as never, FACTORY_PROMPTS);
     await assert.rejects(() => gm2.adjudicate(gmHost(), 1, ["C1001"], scope, new AbortController().signal));
   });
 

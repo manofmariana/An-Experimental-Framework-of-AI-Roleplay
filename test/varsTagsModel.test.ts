@@ -3,9 +3,11 @@
  * TAG 附加文件（vars-tags.json）编辑（世界页包级编辑；按声明树投影，无实例列）。覆盖：
  * - 视图模型：tagsTerminal/tagsContainer/tagsArray 投影、已有条目读出、
  *   数组 children 旧形态 hasLegacyChildren 标记；
- * - setNodeTags：沿途物化稀疏节点、嵌套路径、条目形状校验（name/category 恰居其一、
- *   level 1-19）、模板外路径拒绝、数组整型挂载（{tags, array} 形式，array = 元素类型名/
- *   内联为 "*"）、children 旧形态拒绝整型覆盖（不丢数据）；
+ * - setNodeTags / setNodeDetags / setNodeExtendTags：沿途物化稀疏节点、嵌套路径、
+ *   DNF 渠道链二维数组校验（元素为非空自由 TAG 名字符串或 {category} 开放类别引用）、
+ *   detags string[] 校验、extend_tags 简写字典/规则数组规范化、模板外路径拒绝、
+ *   数组/映射整型挂载（{tags, array|map} 形式，值为元素类型名/内联为 "*"）、
+ *   children 旧形态拒绝整型覆盖（不丢数据）；
  * - 稀疏回剪：清空条目摘掉空节点链，有内容祖先保留；
  * - getPayload 返回编辑后的工作副本本体；
  * - 框架声明并入：character 根投影 = 框架声明与作者模板深合并（框架节点可挂附加
@@ -26,7 +28,7 @@ import {
 
 /** 框架声明键序（= character 根投影呈现序前缀；与服务端 GET /api/framework 同形）。 */
 const SYSTEM_KEYS = [
-  "cid", "name", "reaction", "level", "bonus", "omniscience",
+  "cid", "name", "reaction", "level", "bonus",
   "location", "initiative", "relations", "long_term_memory",
   "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance",
 ];
@@ -39,7 +41,6 @@ const FRAMEWORK = {
     reaction: "number",
     level: { children: { current: "number", upgraded: "number" } },
     bonus: "number",
-    omniscience: "number",
     location: { children: { name: "string" } },
     initiative: { children: { value: { valueType: "number", nullable: true }, group: { valueType: "number", nullable: true } } },
     relations: { array: { children: { cid: "string", name: "string", impression: "string" } } },
@@ -98,7 +99,7 @@ function makeVarsTags() {
   return {
     world: {
       children: {
-        loc: { tags: [{ name: "场景", level: 2 }] },
+        loc: { tags: [["场景"]] },
       },
     },
     character: {},
@@ -133,7 +134,7 @@ describe("vars-tags-model：视图模型", () => {
 
     const loc = childAt(view, "loc") as TagsContainerNode;
     assert.equal(loc.kind, "tagsContainer");
-    assert.deepEqual(loc.entries, [{ name: "场景", level: 2 }]);
+    assert.deepEqual(loc.entries, [["场景"]]);
     assert.deepEqual(loc.children.map((n) => n.key), ["name", "items"]);
 
     const bag = childAt(view, "bag") as TagsArrayNode;
@@ -146,26 +147,26 @@ describe("vars-tags-model：视图模型", () => {
     const varsTags = {
       world: {
         children: {
-          bag: { tags: [{ name: "装备", level: 3 }], array: "item" },
+          bag: { tags: [["装备"]], array: "item" },
         },
       },
       character: {
         children: {
-          attachtags: { tags: [{ category: "cid", level: 1 }] },
+          attachtags: { tags: [[{ category: "cid" }]] },
         },
       },
     };
     const m = modelOf(makeTemplate(), varsTags);
     const bag = childAt(m.buildRootView("world"), "bag") as TagsArrayNode;
-    assert.deepEqual(bag.entries, [{ name: "装备", level: 3 }]);
+    assert.deepEqual(bag.entries, [["装备"]]);
     assert.equal(bag.hasLegacyChildren, false);
 
     const attachtags = childAt(m.buildRootView("character"), "attachtags") as TagsTerminalNode;
-    assert.deepEqual(attachtags.entries, [{ category: "cid", level: 1 }]);
+    assert.deepEqual(attachtags.entries, [[{ category: "cid" }]]);
 
     // children 旧形态：不展开、不出条目表、保留不丢
     const legacyVarsTags = {
-      world: { children: { bag: { children: { "0": { tags: [{ name: "名剑", level: 5 }] } } } } },
+      world: { children: { bag: { children: { "0": { tags: [["名剑"]] } } } } },
       character: {},
     };
     const m2 = modelOf(makeTemplate(), legacyVarsTags);
@@ -184,56 +185,58 @@ describe("vars-tags-model：setNodeTags", () => {
     const t = makeTemplate();
     const v = makeVarsTags();
     const m = modelOf(t, v);
-    m.setNodeTags("world", "hp", [{ name: "核心", level: 1 }]);
-    assert.deepEqual((v.world.children as any).hp, { tags: [{ name: "核心", level: 1 }] });
-    m.setNodeTags("world", "loc.name", [{ name: "地名", level: 4 }]);
-    assert.deepEqual((v.world.children as any).loc.children.name, { tags: [{ name: "地名", level: 4 }] });
+    m.setNodeTags("world", "hp", [["核心"]]);
+    assert.deepEqual((v.world.children as any).hp, { tags: [["核心"]] });
+    m.setNodeTags("world", "loc.name", [["地名"]]);
+    assert.deepEqual((v.world.children as any).loc.children.name, { tags: [["地名"]] });
     // 既有条目不被波及
-    assert.deepEqual((v.world.children as any).loc.tags, [{ name: "场景", level: 2 }]);
+    assert.deepEqual((v.world.children as any).loc.tags, [["场景"]]);
 
-    m.setNodeTags("character", "mood", [{ category: "cid", level: 2 }]);
-    assert.deepEqual((v.character as any).children.mood, { tags: [{ category: "cid", level: 2 }] });
+    m.setNodeTags("character", "mood", [[{ category: "cid" }]]);
+    assert.deepEqual((v.character as any).children.mood, { tags: [[{ category: "cid" }]] });
 
     const hp = childAt(m.buildRootView("world"), "hp") as TagsTerminalNode;
-    assert.deepEqual(hp.entries, [{ name: "核心", level: 1 }]);
+    assert.deepEqual(hp.entries, [["核心"]]);
   });
 
-  it("条目形状校验：name/category 恰居其一、level 1-19 整数、非数组拒绝", () => {
+  it("条目形状校验：二维渠道链数组、非空字符串或 {category} 开放类别引用", () => {
     const m = modelOf(makeTemplate(), makeVarsTags());
-    assert.throws(() => m.setNodeTags("world", "hp", [{ name: "x", category: "cid", level: 1 } as never]), /恰居/);
-    assert.throws(() => m.setNodeTags("world", "hp", [{ level: 1 } as never]), /恰居/);
-    assert.throws(() => m.setNodeTags("world", "hp", [{ name: "", level: 1 }]), /恰居/);
-    assert.throws(() => m.setNodeTags("world", "hp", [{ name: "x", level: 0 }]), /1-19/);
-    assert.throws(() => m.setNodeTags("world", "hp", [{ name: "x", level: 20 }]), /1-19/);
-    assert.throws(() => m.setNodeTags("world", "hp", [{ name: "x", level: 1.5 }]), /1-19/);
-    assert.throws(() => m.setNodeTags("world", "hp", "x" as never), /数组/);
-    // 19 级合法（20 级为系统全知强制独占层）
-    m.setNodeTags("world", "hp", [{ name: "x", level: 19 }]);
-    assert.deepEqual(m.entriesAt("world", "hp"), [{ name: "x", level: 19 }]);
+    assert.throws(() => m.setNodeTags("world", "hp", "x" as never), /二维渠道链数组/);
+    assert.throws(() => m.setNodeTags("world", "hp", ["x"] as never), /内层链须为数组/);
+    assert.throws(() => m.setNodeTags("world", "hp", [[""]]), /不能为空字符串/);
+    assert.throws(() => m.setNodeTags("world", "hp", [[{ name: "x" } as never]]), /category/);
+    assert.throws(() => m.setNodeTags("world", "hp", [[{ category: "bogus" } as never]]), /category/);
+    assert.throws(() => m.setNodeTags("world", "hp", [[{ category: "cid", extra: 1 } as never]]), /category/);
+    assert.throws(() => m.setNodeTags("world", "hp", [[123 as never]]), /形状非法/);
+    // 空链（无门槛）与合取多元素链均合法
+    m.setNodeTags("world", "hp", [[]]);
+    assert.deepEqual(m.entriesAt("world", "hp"), [[]]);
+    m.setNodeTags("world", "hp", [["aud", "vis"], ["location", { category: "cid" }]]);
+    assert.deepEqual(m.entriesAt("world", "hp"), [["aud", "vis"], ["location", { category: "cid" }]]);
   });
 
   it("模板外路径拒绝（含穿越末端与数组）", () => {
     const m = modelOf(makeTemplate(), makeVarsTags());
-    assert.throws(() => m.setNodeTags("world", "nosuch", [{ name: "x", level: 1 }]), /不可解析/);
-    assert.throws(() => m.setNodeTags("world", "hp.sub", [{ name: "x", level: 1 }]), /不可解析/);
-    assert.throws(() => m.setNodeTags("world", "bag.count", [{ name: "x", level: 1 }]), /不可解析/, "数组不穿越");
+    assert.throws(() => m.setNodeTags("world", "nosuch", [["x"]]), /不可解析/);
+    assert.throws(() => m.setNodeTags("world", "hp.sub", [["x"]]), /不可解析/);
+    assert.throws(() => m.setNodeTags("world", "bag.count", [["x"]]), /不可解析/, "数组不穿越");
   });
 
   it("数组整型挂载（{tags, array} 形式）；children 旧形态拒绝整型覆盖且不丢数据", () => {
     const t = makeTemplate();
     const v = makeVarsTags();
     const m = modelOf(t, v);
-    m.setNodeTags("world", "bag", [{ name: "装备", level: 3 }]);
-    assert.deepEqual((v.world.children as any).bag, { tags: [{ name: "装备", level: 3 }], array: "item" });
+    m.setNodeTags("world", "bag", [["装备"]]);
+    assert.deepEqual((v.world.children as any).bag, { tags: [["装备"]], array: "item" });
 
     const legacyVarsTags = {
-      world: { children: { bag: { children: { "0": { tags: [{ name: "名剑", level: 5 }] } } } } },
+      world: { children: { bag: { children: { "0": { tags: [["名剑"]] } } } } },
       character: {},
     };
     const m2 = modelOf(makeTemplate(), legacyVarsTags);
-    assert.throws(() => m2.setNodeTags("world", "bag", [{ name: "装备", level: 1 }]), /旧形态/);
+    assert.throws(() => m2.setNodeTags("world", "bag", [["装备"]]), /旧形态/);
     // 旧形态子树原样保留
-    assert.deepEqual((legacyVarsTags.world.children.bag.children as any)["0"], { tags: [{ name: "名剑", level: 5 }] });
+    assert.deepEqual((legacyVarsTags.world.children.bag.children as any)["0"], { tags: [["名剑"]] });
   });
 
   it("内联元素结构数组整型挂载 array = \"*\"", () => {
@@ -241,25 +244,25 @@ describe("vars-tags-model：setNodeTags", () => {
     (t.world.children as any).pack = { array: { children: { n: "number" } } };
     const v = makeVarsTags();
     const m = modelOf(t, v);
-    m.setNodeTags("world", "pack", [{ name: "随行", level: 2 }]);
-    assert.deepEqual((v.world.children as any).pack, { tags: [{ name: "随行", level: 2 }], array: "*" });
+    m.setNodeTags("world", "pack", [["随行"]]);
+    assert.deepEqual((v.world.children as any).pack, { tags: [["随行"]], array: "*" });
     const pack = childAt(m.buildRootView("world"), "pack") as TagsArrayNode;
     assert.equal(pack.elementType, null);
-    assert.deepEqual(pack.entries, [{ name: "随行", level: 2 }]);
+    assert.deepEqual(pack.entries, [["随行"]]);
   });
 
   it("清空条目稀疏回剪：空节点链摘掉，有内容祖先保留；整型节点清空整体摘除", () => {
     const t = makeTemplate();
     const v = makeVarsTags();
     const m = modelOf(t, v);
-    m.setNodeTags("world", "loc.name", [{ name: "地名", level: 4 }]);
+    m.setNodeTags("world", "loc.name", [["地名"]]);
     m.setNodeTags("world", "loc.name", []); // 清空 → name 节点摘除，loc 有 tags 保留
-    assert.deepEqual(v.world.children.loc, { tags: [{ name: "场景", level: 2 }] });
+    assert.deepEqual(v.world.children.loc, { tags: [["场景"]] });
 
     m.setNodeTags("world", "loc", []); // loc 也空 → 整链回剪（空壳 children 键一并摘）
     assert.deepEqual(v.world, {});
 
-    m.setNodeTags("world", "bag", [{ name: "装备", level: 3 }]);
+    m.setNodeTags("world", "bag", [["装备"]]);
     m.setNodeTags("world", "bag", []); // 整型节点清空 → 节点整体摘除
     assert.deepEqual(v.world, {});
   });
@@ -271,27 +274,27 @@ describe("vars-tags-model：setNodeTags", () => {
     assert.deepEqual(m.buildRootView("world").rootEntries, []);
 
     // character 根挂 cid 类别条目（按属主分发到全角色全部末端）
-    m.setNodeTags("character", "", [{ category: "cid", level: 1 }]);
-    assert.deepEqual((v.character as any).tags, [{ category: "cid", level: 1 }]);
-    assert.deepEqual(m.buildRootView("character").rootEntries, [{ category: "cid", level: 1 }]);
+    m.setNodeTags("character", "", [[{ category: "cid" }]]);
+    assert.deepEqual((v.character as any).tags, [[{ category: "cid" }]]);
+    assert.deepEqual(m.buildRootView("character").rootEntries, [[{ category: "cid" }]]);
 
-    m.setNodeTags("world", "", [{ name: "全域", level: 2 }]);
-    assert.deepEqual((v.world as any).tags, [{ name: "全域", level: 2 }]);
-    assert.deepEqual(m.buildRootView("world").rootEntries, [{ name: "全域", level: 2 }]);
+    m.setNodeTags("world", "", [["全域"]]);
+    assert.deepEqual((v.world as any).tags, [["全域"]]);
+    assert.deepEqual(m.buildRootView("world").rootEntries, [["全域"]]);
 
     m.setNodeTags("world", "", []); // 清空根条目（既有子树不动）
     assert.equal(Object.hasOwn(v.world, "tags"), false);
-    assert.deepEqual((v.world.children as any).loc, { tags: [{ name: "场景", level: 2 }] });
+    assert.deepEqual((v.world.children as any).loc, { tags: [["场景"]] });
   });
 
   it("缺根键自动补空对象；getPayload 返回工作副本本体", () => {
     const t = makeTemplate();
     const v = {};
     const m = modelOf(t, v);
-    m.setNodeTags("character", "mood", [{ name: "心境", level: 1 }]);
+    m.setNodeTags("character", "mood", [["心境"]]);
     const payload = m.getPayload();
     assert.equal(payload, v);
-    assert.deepEqual((v as any).character.children.mood, { tags: [{ name: "心境", level: 1 }] });
+    assert.deepEqual((v as any).character.children.mood, { tags: [["心境"]] });
     assert.deepEqual((v as any).world, {});
   });
 });
@@ -327,16 +330,16 @@ describe("vars-tags-model：框架声明并入", () => {
     const t = makeTemplate();
     const v = makeVarsTags();
     const m = modelOf(t, v);
-    m.setNodeTags("character", "name", [{ name: "核心", level: 1 }]);
-    assert.deepEqual((v.character as any).children.name, { tags: [{ name: "核心", level: 1 }] });
-    m.setNodeTags("character", "location.name", [{ name: "地名", level: 2 }]);
-    assert.deepEqual((v.character as any).children.location.children.name, { tags: [{ name: "地名", level: 2 }] });
-    m.setNodeTags("character", "relations", [{ category: "cid", level: 1 }]);
-    assert.deepEqual((v.character as any).children.relations, { tags: [{ category: "cid", level: 1 }], array: "*" });
+    m.setNodeTags("character", "name", [["核心"]]);
+    assert.deepEqual((v.character as any).children.name, { tags: [["核心"]] });
+    m.setNodeTags("character", "location.name", [["地名"]]);
+    assert.deepEqual((v.character as any).children.location.children.name, { tags: [["地名"]] });
+    m.setNodeTags("character", "relations", [[{ category: "cid" }]]);
+    assert.deepEqual((v.character as any).children.relations, { tags: [[{ category: "cid" }]], array: "*" });
 
     // 视图读出既有条目；清空稀疏回剪不受影响
     const name = childAt(m.buildRootView("character"), "name") as TagsTerminalNode;
-    assert.deepEqual(name.entries, [{ name: "核心", level: 1 }]);
+    assert.deepEqual(name.entries, [["核心"]]);
     m.setNodeTags("character", "location.name", []);
     assert.equal(Object.hasOwn((v.character as any).children, "location"), false);
   });
@@ -348,31 +351,31 @@ describe("vars-tags-model：框架声明并入", () => {
     const v: Record<string, any> = { world: {}, character: {} };
     const m = modelOf(t, v);
 
-    m.setNodeTags("character", "location.region", [{ name: "区域", level: 3 }]);
-    assert.deepEqual(v.character.children.location.children.region, { tags: [{ name: "区域", level: 3 }] });
+    m.setNodeTags("character", "location.region", [["区域"]]);
+    assert.deepEqual(v.character.children.location.children.region, { tags: [["区域"]] });
     const location = childAt(m.buildRootView("character"), "location") as TagsContainerNode;
     assert.deepEqual(location.children.map((n) => n.key), ["name", "region"]);
-    assert.deepEqual((location.children[1] as TagsTerminalNode).entries, [{ name: "区域", level: 3 }]);
+    assert.deepEqual((location.children[1] as TagsTerminalNode).entries, [["区域"]]);
 
-    m.setNodeTags("world", "time.season", [{ name: "夏", level: 1 }]);
-    assert.deepEqual(v.world.children.time.children.season, { tags: [{ name: "夏", level: 1 }] });
+    m.setNodeTags("world", "time.season", [["夏"]]);
+    assert.deepEqual(v.world.children.time.children.season, { tags: [["夏"]] });
     const time = childAt(m.buildRootView("world"), "time") as TagsContainerNode;
     assert.deepEqual(time.children.map((n) => n.key), ["y", "m", "d", "h", "min", "periods", "season"]);
-    assert.deepEqual((time.children[6] as TagsTerminalNode).entries, [{ name: "夏", level: 1 }]);
+    assert.deepEqual((time.children[6] as TagsTerminalNode).entries, [["夏"]]);
   });
 
   it("框架声明外的路径仍按模板对拍拒绝", () => {
     const m = modelOf(makeTemplate(), makeVarsTags());
-    assert.throws(() => m.setNodeTags("character", "nosuch", [{ name: "x", level: 1 }]), /不可解析/);
-    assert.throws(() => m.setNodeTags("character", "name.sub", [{ name: "x", level: 1 }]), /不可解析/);
+    assert.throws(() => m.setNodeTags("character", "nosuch", [["x"]]), /不可解析/);
+    assert.throws(() => m.setNodeTags("character", "name.sub", [["x"]]), /不可解析/);
   });
 
   it("removeSubtree：整棵摘除已删变量子树并回剪空祖先，无对应节点静默跳过", () => {
     const t = makeTemplate();
     const v = makeVarsTags();
     const m = modelOf(t, v);
-    m.setNodeTags("character", "level.current", [{ name: "核心", level: 1 }]);
-    m.setNodeTags("character", "level.upgraded", [{ name: "核心", level: 2 }]);
+    m.setNodeTags("character", "level.current", [["核心"]]);
+    m.setNodeTags("character", "level.upgraded", [["核心2"]]);
     m.removeSubtree("character", "level");
     assert.equal(Object.hasOwn((v.character as any).children ?? {}, "level"), false);
     // 路径不存在静默无副作用
@@ -411,8 +414,8 @@ describe("vars-tags-model：map 整型挂载", () => {
     const varsTags = {
       world: {
         children: {
-          traits: { tags: [{ name: "核心", level: 3 }], map: "item" },
-          flags: { tags: [{ name: "旗标", level: 1 }], map: "*" },
+          traits: { tags: [["核心"]], map: "item" },
+          flags: { tags: [["旗标"]], map: "*" },
         },
       },
       character: {},
@@ -423,17 +426,17 @@ describe("vars-tags-model：map 整型挂载", () => {
     assert.equal(traits.kind, "tagsMap");
     assert.equal(traits.elementType, "item");
     assert.deepEqual(traits.keys, ["HP", "MP"]);
-    assert.deepEqual(traits.entries, [{ name: "核心", level: 3 }]);
+    assert.deepEqual(traits.entries, [["核心"]]);
     assert.equal(traits.hasLegacyChildren, false);
 
     const flags = childAt(view, "flags") as TagsMapNode;
     assert.equal(flags.elementType, null);
     assert.equal(flags.keys, null);
-    assert.deepEqual(flags.entries, [{ name: "旗标", level: 1 }]);
+    assert.deepEqual(flags.entries, [["旗标"]]);
 
     // children 旧形态：不展开、不出条目表、保留不丢
     const legacy = {
-      world: { children: { flags: { children: { HP: { tags: [{ name: "旧", level: 2 }] } } } } },
+      world: { children: { flags: { children: { HP: { tags: [["旧"]] } } } } },
       character: {},
     };
     const m2 = modelOf(makeMapTemplate(), legacy);
@@ -446,19 +449,19 @@ describe("vars-tags-model：map 整型挂载", () => {
     const t = makeMapTemplate();
     const v: Record<string, any> = { world: {}, character: {} };
     const m = modelOf(t, v);
-    m.setNodeTags("world", "traits", [{ name: "核心", level: 3 }]);
+    m.setNodeTags("world", "traits", [["核心"]]);
     assert.deepEqual((v.world.children as any).traits, {
-      tags: [{ name: "核心", level: 3 }],
+      tags: [["核心"]],
       map: "item",
     });
-    m.setNodeTags("world", "flags", [{ name: "旗标", level: 2 }]);
+    m.setNodeTags("world", "flags", [["旗标"]]);
     assert.deepEqual((v.world.children as any).flags, {
-      tags: [{ name: "旗标", level: 2 }],
+      tags: [["旗标"]],
       map: "*",
     });
-    m.setNodeTags("character", "vitals", [{ category: "cid", level: 1 }]);
+    m.setNodeTags("character", "vitals", [[{ category: "cid" }]]);
     assert.deepEqual((v.character as any).children.vitals, {
-      tags: [{ category: "cid", level: 1 }],
+      tags: [[{ category: "cid" }]],
       map: "item",
     });
 
@@ -471,47 +474,47 @@ describe("vars-tags-model：map 整型挂载", () => {
 
   it("children 旧形态拒绝整型覆盖且不丢数据", () => {
     const legacy = {
-      world: { children: { flags: { children: { HP: { tags: [{ name: "旧", level: 2 }] } } } } },
+      world: { children: { flags: { children: { HP: { tags: [["旧"]] } } } } },
       character: {},
     };
     const m = modelOf(makeMapTemplate(), legacy);
     assert.throws(
-      () => m.setNodeTags("world", "flags", [{ name: "旗标", level: 1 }]),
+      () => m.setNodeTags("world", "flags", [["旗标"]]),
       /旧形态/,
     );
-    assert.deepEqual((legacy.world.children as any).flags.children.HP, { tags: [{ name: "旧", level: 2 }] });
+    assert.deepEqual((legacy.world.children as any).flags.children.HP, { tags: [["旧"]] });
   });
 
   it("map 路径不可穿越（整型挂载点，模板外子路径拒绝）", () => {
     const m = modelOf(makeMapTemplate(), makeVarsTags());
-    assert.throws(() => m.setNodeTags("world", "traits.HP", [{ name: "x", level: 1 }]), /不可解析/);
-    assert.throws(() => m.setNodeTags("world", "flags.on", [{ name: "x", level: 1 }]), /不可解析/);
+    assert.throws(() => m.setNodeTags("world", "traits.HP", [["x"]]), /不可解析/);
+    assert.throws(() => m.setNodeTags("world", "flags.on", [["x"]]), /不可解析/);
   });
 
   it("renameSubtree：同父改键（键序保留）迁移整型节点与嵌套子树；不存在/冲突静默", () => {
     const t = makeMapTemplate();
     const v: Record<string, any> = { world: {}, character: {} };
     const m = modelOf(t, v);
-    m.setNodeTags("world", "hp", [{ name: "血量", level: 2 }]);
-    m.setNodeTags("world", "traits", [{ name: "核心", level: 1 }]);
+    m.setNodeTags("world", "hp", [["血量"]]);
+    m.setNodeTags("world", "traits", [["核心"]]);
     m.renameSubtree("world", "traits", "attrs");
     assert.deepEqual(Object.keys(v.world.children), ["hp", "attrs"], "键序原地保留");
-    assert.deepEqual((v.world.children as any).attrs, { tags: [{ name: "核心", level: 1 }], map: "item" });
+    assert.deepEqual((v.world.children as any).attrs, { tags: [["核心"]], map: "item" });
     // 模板声明同步改名后，视图按新名读出迁移后的条目（附加文件本身只按路径存）
     (t.world.children as any).attrs = (t.world.children as any).traits;
     delete (t.world.children as any).traits;
     assert.deepEqual((childAt(m.buildRootView("world"), "attrs") as TagsMapNode).entries, [
-      { name: "核心", level: 1 },
+      ["核心"],
     ]);
 
     // 嵌套子树改名
-    m.setNodeTags("world", "loc.name", [{ name: "地名", level: 3 }]);
+    m.setNodeTags("world", "loc.name", [["地名"]]);
     m.renameSubtree("world", "loc.name", "label");
-    assert.deepEqual((v.world.children as any).loc.children.label, { tags: [{ name: "地名", level: 3 }] });
+    assert.deepEqual((v.world.children as any).loc.children.label, { tags: [["地名"]] });
 
     // 目标键已存在 = 静默跳过（不覆盖、不丢原条目）
     m.renameSubtree("world", "hp", "attrs");
-    assert.deepEqual((v.world.children as any).hp, { tags: [{ name: "血量", level: 2 }] });
+    assert.deepEqual((v.world.children as any).hp, { tags: [["血量"]] });
     // 路径不存在 / 根路径 = 静默无副作用
     assert.doesNotThrow(() => m.renameSubtree("world", "nosuch", "x"));
     assert.doesNotThrow(() => m.renameSubtree("world", "", "x"));
@@ -542,47 +545,70 @@ describe("vars-tags-model：负向移除与元素子字段", () => {
   it("setNodeDetags 与 setNodeTags 对称：物化 / 视图投影 / 稀疏回剪", () => {
     const v: any = { world: {}, character: {} };
     const m = modelOf(makeTemplate(), v);
-    m.setNodeDetags("world", "loc.name", [{ name: "vis", level: 1 }]);
-    assert.deepEqual((v.world.children as any).loc.children.name, { detags: [{ name: "vis", level: 1 }] });
+    m.setNodeDetags("world", "loc.name", ["vis"]);
+    assert.deepEqual((v.world.children as any).loc.children.name, { detags: ["vis"] });
     const loc = childAt(m.buildRootView("world"), "loc") as TagsContainerNode;
     assert.deepEqual(loc.detags, []);
-    assert.deepEqual((loc.children.find((n) => n.key === "name") as TagsTerminalNode).detags, [{ name: "vis", level: 1 }]);
+    assert.deepEqual((loc.children.find((n) => n.key === "name") as TagsTerminalNode).detags, ["vis"]);
 
     // 同一节点同时持有 tags 与 detags；清空 detags 后 tags 保留
-    m.setNodeTags("world", "loc.name", [{ name: "地名", level: 2 }]);
+    m.setNodeTags("world", "loc.name", [["地名"]]);
     m.setNodeDetags("world", "loc.name", []);
-    assert.deepEqual((v.world.children as any).loc.children.name, { tags: [{ name: "地名", level: 2 }] });
+    assert.deepEqual((v.world.children as any).loc.children.name, { tags: [["地名"]] });
     assert.deepEqual(m.detagsAt("world", "loc.name"), []);
 
     // 清空 tags 后 detags 仍存在则不回剪；detags 也清空才整链摘除
     m.setNodeTags("world", "loc.name", []);
-    m.setNodeDetags("world", "loc.name", [{ category: "cid", level: 3 }]);
-    assert.deepEqual((v.world.children as any).loc.children.name, { detags: [{ category: "cid", level: 3 }] });
+    m.setNodeDetags("world", "loc.name", ["aud"]);
+    assert.deepEqual((v.world.children as any).loc.children.name, { detags: ["aud"] });
     m.setNodeDetags("world", "loc.name", []);
     assert.deepEqual(v.world, {});
 
-    // 20 级拒收
-    assert.throws(() => m.setNodeDetags("world", "hp", [{ name: "x", level: 20 }]), /1-19/);
+    // 非法 detags 拒收
+    assert.throws(() => m.setNodeDetags("world", "hp", "vis" as never), /字符串数组/);
+    assert.throws(() => m.setNodeDetags("world", "hp", [""]), /非空字符串/);
+    assert.throws(() => m.setNodeDetags("world", "hp", [{ name: "x" } as never]), /非空字符串/);
   });
 
   it("根节点负向条目：rootDetags 读出 / 写 / 清", () => {
     const v: any = { world: {}, character: {} };
     const m = modelOf(makeTemplate(), v);
     assert.deepEqual(m.buildRootView("character").rootDetags, []);
-    m.setNodeDetags("character", "", [{ name: "vis", level: 1 }]);
-    assert.deepEqual((v.character as any).detags, [{ name: "vis", level: 1 }]);
-    assert.deepEqual(m.buildRootView("character").rootDetags, [{ name: "vis", level: 1 }]);
+    m.setNodeDetags("character", "", ["vis"]);
+    assert.deepEqual((v.character as any).detags, ["vis"]);
+    assert.deepEqual(m.buildRootView("character").rootDetags, ["vis"]);
     m.setNodeDetags("character", "", []);
     assert.equal(Object.hasOwn(v.character, "detags"), false);
+  });
+
+  it("setNodeExtendTags：简写字典/规则数组规范化、系统全知拒收、稀疏回剪", () => {
+    const v: any = { world: {}, character: {} };
+    const m = modelOf(makeTemplate(), v);
+    assert.deepEqual(m.buildRootView("character").rootExtendTags, []);
+    m.setNodeExtendTags("character", "", { vis: ["b", "a", "a"] });
+    assert.deepEqual((v.character as any).extend_tags, [{ when: ["vis"], add: ["a", "b"] }]);
+    assert.deepEqual(m.buildRootView("character").rootExtendTags, [{ when: ["vis"], add: ["a", "b"] }]);
+
+    m.setNodeExtendTags("world", "loc.name", [{ when: ["z", "a"], add: ["m"] }]);
+    assert.deepEqual(m.extendTagsAt("world", "loc.name"), [{ when: ["a", "z"], add: ["m"] }]);
+
+    assert.throws(() => m.setNodeExtendTags("world", "hp", { 系统全知: ["a"] }), /系统全知/);
+    assert.throws(() => m.setNodeExtendTags("world", "hp", [{ when: ["强制全知"], add: ["a"] }]), /系统全知/);
+    assert.throws(() => m.setNodeExtendTags("world", "hp", "bad" as never), /简写字典或规则数组/);
+
+    m.setNodeExtendTags("world", "loc.name", []);
+    assert.deepEqual(v.world, {}, "清空 extend_tags 后整链回剪");
+    m.setNodeExtendTags("character", "", []);
+    assert.equal(Object.hasOwn(v.character, "extend_tags"), false);
   });
 
   it("内联数组元素子字段挂载：稀疏物化 element.children，删空自动回剪", () => {
     const v: any = { world: {}, character: {} };
     const m = modelOf(makeElementTemplate(), v);
-    m.setNodeTags("world", "skills[*].effects", [{ name: "aud", level: 1 }]);
+    m.setNodeTags("world", "skills[*].effects", [["aud"]]);
     assert.deepEqual((v.world.children as any).skills, {
       array: "*",
-      element: { children: { effects: { tags: [{ name: "aud", level: 1 }] } } },
+      element: { children: { effects: { tags: [["aud"]] } } },
     });
 
     const skills = childAt(m.buildRootView("world"), "skills") as TagsArrayNode;
@@ -592,17 +618,17 @@ describe("vars-tags-model：负向移除与元素子字段", () => {
       ["note", "skills[*].note"],
       ["bonuses", "skills[*].bonuses"],
     ]);
-    assert.deepEqual((skills.children[0] as TagsTerminalNode).entries, [{ name: "aud", level: 1 }]);
+    assert.deepEqual((skills.children[0] as TagsTerminalNode).entries, [["aud"]]);
 
     // 元素子字段 detags 与 tags 可并存；仅清空一侧不删节点
-    m.setNodeDetags("world", "skills[*].effects", [{ name: "vis", level: 2 }]);
+    m.setNodeDetags("world", "skills[*].effects", ["vis"]);
     assert.deepEqual((v.world.children as any).skills.element.children.effects, {
-      tags: [{ name: "aud", level: 1 }],
-      detags: [{ name: "vis", level: 2 }],
+      tags: [["aud"]],
+      detags: ["vis"],
     });
     m.setNodeTags("world", "skills[*].effects", []);
     assert.deepEqual((v.world.children as any).skills.element.children.effects, {
-      detags: [{ name: "vis", level: 2 }],
+      detags: ["vis"],
     });
     m.setNodeDetags("world", "skills[*].effects", []);
     assert.deepEqual(v.world, {}, "元素子字段清空后整链回剪");
@@ -611,18 +637,18 @@ describe("vars-tags-model：负向移除与元素子字段", () => {
   it("整型挂载与 element.children 并存互不覆盖", () => {
     const v: any = { world: {}, character: {} };
     const m = modelOf(makeElementTemplate(), v);
-    m.setNodeTags("world", "skills", [{ name: "随行", level: 2 }]);
-    m.setNodeTags("world", "skills[*].note", [{ name: "nam", level: 3 }]);
+    m.setNodeTags("world", "skills", [["随行"]]);
+    m.setNodeTags("world", "skills[*].note", [["nam"]]);
     assert.deepEqual((v.world.children as any).skills, {
-      tags: [{ name: "随行", level: 2 }],
+      tags: [["随行"]],
       array: "*",
-      element: { children: { note: { tags: [{ name: "nam", level: 3 }] } } },
+      element: { children: { note: { tags: [["nam"]] } } },
     });
     // 清空整型条目：array 标记与 element 子树都保留（数组节点恒带整型标记）
     m.setNodeTags("world", "skills", []);
     assert.deepEqual((v.world.children as any).skills, {
       array: "*",
-      element: { children: { note: { tags: [{ name: "nam", level: 3 }] } } },
+      element: { children: { note: { tags: [["nam"]] } } },
     });
   });
 
@@ -630,29 +656,29 @@ describe("vars-tags-model：负向移除与元素子字段", () => {
     const v: any = { world: {}, character: {} };
     const m = modelOf(makeElementTemplate(), v);
     // 容器 equipments → 数组 head → 元素字段 lore_note
-    m.setNodeDetags("world", "equipments.head[*].lore_note", [{ name: "vis", level: 1 }]);
+    m.setNodeDetags("world", "equipments.head[*].lore_note", ["vis"]);
     assert.deepEqual((v.world.children as any).equipments, {
-      children: { head: { array: "*", element: { children: { lore_note: { detags: [{ name: "vis", level: 1 }] } } } } },
+      children: { head: { array: "*", element: { children: { lore_note: { detags: ["vis"] } } } } },
     });
-    m.setNodeTags("world", "equipments.head[*].name", [{ name: "魔法工艺", level: 3 }]);
+    m.setNodeTags("world", "equipments.head[*].name", [["魔法工艺"]]);
     const equipments = childAt(m.buildRootView("world"), "equipments") as TagsContainerNode;
     const head = equipments.children.find((n) => n.key === "head") as TagsArrayNode;
     assert.deepEqual(head.children.map((n) => n.key), ["name", "lore_note"]);
     // 映射 stats → `[*]` 条目字段
-    m.setNodeTags("world", "stats[*].label", [{ name: "标识", level: 2 }]);
+    m.setNodeTags("world", "stats[*].label", [["标识"]]);
     assert.deepEqual((v.world.children as any).stats, {
       map: "*",
-      element: { children: { label: { tags: [{ name: "标识", level: 2 }] } } },
+      element: { children: { label: { tags: [["标识"]] } } },
     });
     // 嵌套数组：元素内数组同样物化整型标记
-    m.setNodeTags("world", "skills[*].bonuses[*].tag", [{ name: "嵌套", level: 4 }]);
+    m.setNodeTags("world", "skills[*].bonuses[*].tag", [["嵌套"]]);
     assert.deepEqual((v.world.children as any).skills.element.children.bonuses, {
       array: "*",
-      element: { children: { tag: { tags: [{ name: "嵌套", level: 4 }] } } },
+      element: { children: { tag: { tags: [["嵌套"]] } } },
     });
 
     // 元素层本身不挂载
-    assert.throws(() => m.setNodeTags("world", "equipments.head[*]", [{ name: "x", level: 1 }]), /不可解析/);
-    assert.throws(() => m.setNodeTags("world", "stats[*]", [{ name: "x", level: 1 }]), /不可解析/);
+    assert.throws(() => m.setNodeTags("world", "equipments.head[*]", [["x"]]), /不可解析/);
+    assert.throws(() => m.setNodeTags("world", "stats[*]", [["x"]]), /不可解析/);
   });
 });

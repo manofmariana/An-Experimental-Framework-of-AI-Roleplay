@@ -72,12 +72,6 @@ const LORE_WIDTH_DEFAULT = 300;
 const LORE_WIDTH_MIN = 220;
 const LORE_WIDTH_MAX = 520;
 
-/** TAG 等级候选（1-19；20 级为系统全知强制独占层，不可挂载）。 */
-const TAG_LEVEL_OPTIONS = Array.from({ length: 19 }, (_, index) => {
-  const level = index + 1;
-  return { value: String(level), label: `Lv${level}` };
-});
-
 /** datalist id 序号：同页多条详情复用同一组件也不撞 id。 */
 let datalistSeq = 0;
 
@@ -91,10 +85,16 @@ function cloneJson(value) {
   }
 }
 
-/** TAG 等级归一到 1-19（非法一律 1，与 lorebook 标签文本形态的默认值一致）。 */
-function normalizeTagLevel(value) {
-  const level = typeof value === "number" ? Math.trunc(value) : Number.parseInt(String(value ?? ""), 10);
-  return Number.isInteger(level) && level >= 1 && level <= 19 ? level : 1;
+function formatTagChain(chain) {
+  if (!Array.isArray(chain) || chain.length === 0) return "[]";
+  return chain.join(" ∧ ");
+}
+
+function normalizeTagChains(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((chain) => Array.isArray(chain))
+    .map((chain) => chain.filter((item) => typeof item === "string" && item.trim() !== "").map((item) => item.trim()));
 }
 
 /** 内容首行摘要：折叠空白、跳过空行、超长截断。 */
@@ -226,9 +226,7 @@ function loreDraftsOf(raw) {
       content: typeof entry?.content?.value === "string" ? entry.content.value : "",
       order,
       enabled: entry?.enabled?.value !== false,
-      tags: tagList
-        .filter((tag) => tag !== null && typeof tag === "object" && typeof tag.name === "string" && tag.name.trim() !== "")
-        .map((tag) => ({ name: tag.name, level: normalizeTagLevel(tag.level) })),
+      tags: normalizeTagChains(tagList),
     };
   });
   drafts.sort(compareLoreDrafts);
@@ -243,9 +241,7 @@ function loreSnapshotOf(entries) {
       content: String(entry.content ?? ""),
       order: typeof entry.order === "number" && Number.isFinite(entry.order) ? entry.order : 0,
       enabled: entry.enabled !== false,
-      tags: Array.isArray(entry.tags)
-        ? entry.tags.map((tag) => ({ name: String(tag.name ?? ""), level: normalizeTagLevel(tag.level) }))
-        : [],
+      tags: normalizeTagChains(entry.tags),
     })),
   );
 }
@@ -1023,7 +1019,7 @@ export async function renderWorld(root) {
         if (filterMode === "on" && !entry.enabled) return false;
         if (filterMode === "off" && entry.enabled) return false;
         if (searchText === "") return true;
-        const haystack = `${entry.id}\n${entry.content}\n${entry.tags.map((tag) => tag.name).join(" ")}`.toLowerCase();
+        const haystack = `${entry.id}\n${entry.content}\n${entry.tags.map((chain) => (Array.isArray(chain) ? chain.join(" ") : "")).join(" ")}`.toLowerCase();
         return haystack.includes(searchText);
       });
     }
@@ -1331,12 +1327,12 @@ export async function renderWorld(root) {
 
       // TAG chip 编辑器
       const tagsField = el("div", "world-lore-field");
-      tagsField.appendChild(el("label", "world-lore-field-label", "内容 TAG（决定谁读到这条；等级 1-19）"));
+      tagsField.appendChild(el("label", "world-lore-field-label", "内容 TAG 渠道链（决定谁读到这条；链内用 ∧ / , 分隔）"));
       const tagList = el("div", "world-lore-tag-list");
       const tagFeedback = createFeedback();
       const tagAdd = el("div", "world-lore-tag-add");
       const datalistId = `world-lore-tag-names-${(datalistSeq += 1)}`;
-      const tagNameInput = createInput({ el, placeholder: "TAG 名称", ariaLabel: "新 TAG 名称" });
+      const tagNameInput = createInput({ el, placeholder: "渠道链（如 vis ∧ 中文；[] 为广播）", ariaLabel: "新 TAG 渠道链" });
       tagNameInput.setAttribute("list", datalistId);
       const datalist = el("datalist");
       datalist.id = datalistId;
@@ -1345,21 +1341,14 @@ export async function renderWorld(root) {
         option.value = name;
         datalist.appendChild(option);
       }
-      const tagLevelSelect = createSelect({
-        el,
-        options: TAG_LEVEL_OPTIONS,
-        value: "1",
-        ariaLabel: "新 TAG 等级",
-      });
-      tagLevelSelect.classList.add("world-lore-tag-level-select");
       const tagAddBtn = createButton({
         el,
-        label: "添加 TAG",
+        label: "添加渠道链",
         variant: "secondary",
         size: "sm",
         onClick: () => addTag(),
       });
-      tagAdd.append(tagNameInput, datalist, tagLevelSelect, tagAddBtn);
+      tagAdd.append(tagNameInput, datalist, tagAddBtn);
       tagsField.append(tagList, tagFeedback.root, tagAdd);
 
       function renderTagChips() {
@@ -1368,17 +1357,17 @@ export async function renderWorld(root) {
           tagList.appendChild(el("span", "muted", "（未附加 TAG）"));
           return;
         }
-        entry.tags.forEach((tag, index) => {
+        entry.tags.forEach((chain, index) => {
+          const label = formatTagChain(chain);
           const chip = el("span", "world-lore-tag-chip");
-          chip.appendChild(el("span", "world-lore-tag-name", tag.name));
-          chip.appendChild(el("span", "world-lore-tag-level", `Lv${tag.level}`));
+          chip.appendChild(el("span", "world-lore-tag-name", label));
           const remove = createButton({
             el,
             label: "×",
             variant: "ghost",
             size: "sm",
-            title: `移除 TAG ${tag.name}`,
-            ariaLabel: `移除 TAG ${tag.name}`,
+            title: `移除渠道链 ${label}`,
+            ariaLabel: `移除渠道链 ${label}`,
             onClick: () => {
               entry.tags.splice(index, 1);
               renderTagChips();
@@ -1394,16 +1383,23 @@ export async function renderWorld(root) {
       }
 
       function addTag() {
-        const name = tagNameInput.value.trim();
-        if (name === "") {
+        const raw = tagNameInput.value.trim();
+        if (raw === "") {
           tagFeedback.set("TAG 名称不能为空。", { tone: "error" });
           return;
         }
-        if (entry.tags.some((tag) => tag.name === name)) {
-          tagFeedback.set(`TAG「${name}」已在列表中。`, { tone: "error" });
+        const chain = raw === "[]"
+          ? []
+          : raw
+              .split(/[∧&,，、]+/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+        const sig = [...new Set(chain)].sort().join("\0");
+        if (entry.tags.some((existing) => Array.isArray(existing) && [...new Set(existing)].sort().join("\0") === sig)) {
+          tagFeedback.set(`渠道链「${formatTagChain(chain)}」已在列表中。`, { tone: "error" });
           return;
         }
-        entry.tags.push({ name, level: normalizeTagLevel(tagLevelSelect.value) });
+        entry.tags.push(chain);
         tagFeedback.clear();
         tagNameInput.value = "";
         renderTagChips();
@@ -1468,7 +1464,7 @@ export async function renderWorld(root) {
         }
         payload.push({
           id: { value: id, tags: [] },
-          content: { value: entry.content, tags: entry.tags.map((tag) => ({ name: tag.name, level: tag.level })) },
+          content: { value: entry.content, tags: normalizeTagChains(entry.tags) },
           order: { value: typeof entry.order === "number" && Number.isFinite(entry.order) ? entry.order : 0, tags: [] },
           enabled: { value: entry.enabled, tags: [] },
         });

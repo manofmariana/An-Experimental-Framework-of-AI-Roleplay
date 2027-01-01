@@ -13,17 +13,18 @@
  *   从动末端恒拒写；
  * - 结构化数组：可折叠分支、元素增删（按元素结构物化空元素/按下标摘除）、元素内
  *   字段经 `键[下标]` 路径写值（嵌套数组递归）；
- * - 末端写值：直接落实例树外壳（omniscience 钳制 0-19、level 子字段、initiative 子字段/
+ * - 末端写值：直接落实例树外壳（level 子字段、initiative 子字段/
  *   容器整体写入、relations 元素字段、long_term_memory）；world.time.clock 恒拒写；
- * - 隐藏 TAG 槽：角色根/世界根/容器/数组元素/字典条目/末端全部可编（tags 与 detags，
- *   等级 1-19）——框架末端与作者末端同口径；数组本体不挂载；
+ * - 隐藏 TAG 槽：角色根/世界根/容器/数组元素/字典条目/末端全部可编（tags: string[][]
+ *   与 detags: string[]）——框架末端与作者末端同口径；数组本体不挂载；
  * - 从动判定：声明带 formula / 实例外壳带 formula 均只读且出结构化 formula 只读标注
  *   （含 scan 绑定的公式视图带 hasScan 标记）；
  * - 作者末端写值：外壳改写 / 无实例物化 / 简写物化 / 从动拒写 / valueType 校验；
  * - attachtags/tags 池 = string_list 纯名集合（值编辑走 string[] 校验）；
- * - 附加来源 tags 合并显示（sys.varsTags 读取期合并的只读 attachTags：节点级级联/
- *   末端级单挂/数组整型挂载 `[*]` 通配/cid 类别按属主分发，world 域 cid 跳过）+
- *   零泄漏红线（工作副本/保存载荷与附加前逐字节一致）；
+ * - 附加来源 tags 合并显示（sys.varsTags 读取期合并的只读 attachTags：DNF 渠道链
+ *   子集吞并/detags 剥离/extend_tags 扩链/节点级级联/末端级单挂/数组整型挂载 `[*]`
+ *   通配/cid 类别按属主分发，world 域 cid 跳过）+ 零泄漏红线（工作副本/保存载荷与
+ *   附加前逐字节一致）；
  * - 保存载荷：world/characters = 单树工作副本本体（sys 不经本通道上送）。
  */
 import assert from "node:assert/strict";
@@ -42,7 +43,7 @@ import {
 // 夹具：框架声明（GET /api/framework 同形）+ 作者模板 + 单树实例
 // ---------------------------------------------------------------------------
 
-type Tags = { name: string; level: number }[];
+type Tags = string[][];
 
 const shell = (value: unknown, tags: Tags = []) => ({ value, tags });
 
@@ -56,7 +57,6 @@ const FRAMEWORK = {
     reaction: "number",
     level: { children: { current: "number", upgraded: "number" } },
     bonus: "number",
-    omniscience: "number",
     location: { children: { name: "string" } },
     initiative: {
       children: {
@@ -91,7 +91,6 @@ const FRAMEWORK = {
       "level.current": { presence: "required", write: "free" },
       "level.upgraded": { presence: "required", write: "free" },
       bonus: { presence: "required", write: "free" },
-      omniscience: { presence: "required", write: "free" },
       location: { presence: "required", write: "free" },
       "location.name": { presence: "required", write: "free" },
       initiative: { presence: "required", write: "free" },
@@ -125,7 +124,6 @@ function frameworkTree(overrides: Record<string, unknown> = {}): Record<string, 
     reaction: shell(3),
     level: { current: shell(2), upgraded: shell(1) },
     bonus: shell(4),
-    omniscience: shell(1),
     location: { name: shell("酒馆"), level: shell(2) },
     initiative: { value: shell(null), group: shell(null) },
     relations: [],
@@ -187,7 +185,7 @@ function makeWorking() {
     },
     characters: {
       C1001: frameworkTree({
-        name: shell("甲", [{ name: "闻名", level: 2 }]),
+        name: shell("甲", [["闻名"]]),
         relations: [
           {
             cid: shell("C1002"),
@@ -198,7 +196,7 @@ function makeWorking() {
         // 作者变量并入同一棵树（根级；外壳与简写混合）
         attachtags: shell(["暴怒"]),
         mood: "开心", // 简写末端
-        str: shell(3, [{ name: "冷静", level: 1 }]),
+        str: shell(3, [["冷静"]]),
         double_str: shell(6),
       }),
       C1002: frameworkTree({
@@ -341,7 +339,7 @@ describe("var-tree-model：视图模型", () => {
     const tree = m.buildTree("C1001");
     const keys = tree.children.map((n) => n.key);
     assert.deepEqual(keys, [
-      "cid", "name", "reaction", "level", "bonus", "omniscience",
+      "cid", "name", "reaction", "level", "bonus",
       "location", "initiative", "relations", "long_term_memory", "tools",
       "acted", "action_used", "group", "channel", "timer", "isPlayer", "appearance",
       "attachtags", "has_tag", "mood", "str", "double_str", "gear",
@@ -353,7 +351,7 @@ describe("var-tree-model：视图模型", () => {
     assert.equal(name.valueType, "string");
     assert.equal(name.value, "甲");
     assert.equal(name.system, false);
-    assert.deepEqual(name.tags, [{ name: "闻名", level: 2 }]); // 外壳 tags（唯一 TAG 存储）
+    assert.deepEqual(name.tags, [["闻名"]]); // 外壳 tags（唯一 TAG 存储）
     assert.deepEqual(terminalOf(tree, "long_term_memory").value, ["记忆一", "记忆二"]);
 
     // 仅程序字段（策略表 write=program）：system 徽记（值只读）；timer 有值、channel null 原样
@@ -363,7 +361,7 @@ describe("var-tree-model：视图模型", () => {
     assert.equal(terminalOf(tree, "timer").value, 120);
     assert.equal(terminalOf(tree, "channel").value, null);
     // 自由框架字段末端不带 system 徽记（值本就可编）；容器/数组节点不参与徽记分档
-    for (const key of ["name", "bonus", "omniscience", "long_term_memory"]) {
+    for (const key of ["name", "bonus", "long_term_memory"]) {
       assert.equal(terminalOf(tree, key).system, false, key);
     }
 
@@ -401,7 +399,7 @@ describe("var-tree-model：视图模型", () => {
     assert.equal(attachtags.valueType, "string_list");
     assert.deepEqual(attachtags.value, ["暴怒"]);
     assert.equal(terminalOf(tree, "mood").value, "开心"); // 简写读出
-    assert.deepEqual(terminalOf(tree, "str").tags, [{ name: "冷静", level: 1 }]);
+    assert.deepEqual(terminalOf(tree, "str").tags, [["冷静"]]);
   });
 
   it("实例侧未声明键以 unknown 只读呈现（不静默隐藏）", () => {
@@ -427,20 +425,15 @@ describe("var-tree-model：视图模型", () => {
 // ---------------------------------------------------------------------------
 
 describe("var-tree-model：框架末端写值", () => {
-  it("string/number/string_list 框架末端写值；omniscience 钳制 0-19", () => {
+  it("string/number/string_list 框架末端写值", () => {
     const w = makeWorking();
     const m = modelOf(w);
     m.writeTerminalValue("C1001", "name", "新名");
-    assert.deepEqual(charTree(w)["name"], { value: "新名", tags: [{ name: "闻名", level: 2 }] }, "外壳 value 原位改，tags 不动");
+    assert.deepEqual(charTree(w)["name"], { value: "新名", tags: [["闻名"]] }, "外壳 value 原位改，tags 不动");
     m.writeTerminalValue("C1001", "reaction", 9);
     assert.equal(charTree(w)["reaction"].value, 9);
     m.writeTerminalValue("C1001", "long_term_memory", ["甲一", "乙二"]);
     assert.deepEqual(charTree(w)["long_term_memory"].value, ["甲一", "乙二"]);
-
-    m.writeTerminalValue("C1001", "omniscience", 99);
-    assert.equal(charTree(w)["omniscience"].value, 19); // 上钳（20 级为系统全知独占层）
-    m.writeTerminalValue("C1001", "omniscience", -3);
-    assert.equal(charTree(w)["omniscience"].value, 0); // 下钳
   });
 
   it("location 子字段与 initiative 两末端独立写入；容器整体写入须子字段齐全", () => {
@@ -448,7 +441,7 @@ describe("var-tree-model：框架末端写值", () => {
     const m = modelOf(w);
     m.writeTerminalValue("C1001", "location.level", 5);
     assert.deepEqual(charTree(w)["location"], { name: shell("酒馆"), level: shell(5) });
-    assert.deepEqual(charTree(w)["name"].tags, [{ name: "闻名", level: 2 }], "同容器兄弟末端 tags 不受影响");
+    assert.deepEqual(charTree(w)["name"].tags, [["闻名"]], "同容器兄弟末端 tags 不受影响");
 
     m.writeTerminalValue("C1001", "initiative.value", 3);
     m.writeTerminalValue("C1001", "initiative.group", 1);
@@ -621,7 +614,7 @@ describe("var-tree-model：作者末端写值", () => {
     m.writeTerminalValue("C1001", "mood", "低落"); // 角色域简写物化
     assert.deepEqual(charTree(w)["mood"], { value: "低落", tags: [] });
     m.writeTerminalValue("C1001", "str", 9); // 外壳改写：tags 保留
-    assert.deepEqual(charTree(w)["str"], { value: 9, tags: [{ name: "冷静", level: 1 }] });
+    assert.deepEqual(charTree(w)["str"], { value: 9, tags: [["冷静"]] });
   });
 
   it("从动末端拒写（声明 formula / 实例 formula）", () => {
@@ -668,27 +661,32 @@ describe("var-tree-model：作者末端写值", () => {
 // ---------------------------------------------------------------------------
 
 describe("var-tree-model：外壳 tags 编辑", () => {
-  it("作者末端：合法写入；level 越界即抛；简写物化保留原值", () => {
+  it("作者末端：合法写入；非法渠道链形状即抛；简写物化保留原值", () => {
     const w = makeWorking();
     const m = modelOf(w);
-    m.writeTerminalTags("C1001", "str", [{ name: "暴怒", level: 2 }]);
+    m.writeTerminalTags("C1001", "str", [["暴怒"]]);
     assert.equal(charTree(w)["str"].value, 3); // 原值保留
-    assert.deepEqual(charTree(w)["str"].tags, [{ name: "暴怒", level: 2 }]);
+    assert.deepEqual(charTree(w)["str"].tags, [["暴怒"]]);
 
-    m.writeTerminalTags("C1001", "mood", [{ name: "冷静", level: 19 }]); // 简写物化
-    assert.deepEqual(charTree(w)["mood"], { value: "开心", tags: [{ name: "冷静", level: 19 }] });
+    m.writeTerminalTags("C1001", "mood", [["冷静", "公开"]]); // 简写物化 + 合取链
+    assert.deepEqual(charTree(w)["mood"], { value: "开心", tags: [["冷静", "公开"]] });
 
-    assert.throws(() => m.writeTerminalTags("C1001", "str", [{ name: "x", level: 0 }]), /形状非法/);
-    assert.throws(() => m.writeTerminalTags("C1001", "str", [{ name: "x", level: 20 }]), /形状非法/);
-    assert.throws(() => m.writeTerminalTags("C1001", "str", [{ name: "", level: 1 }]), /形状非法/);
+    // 空链（无门槛）合法
+    m.writeTerminalTags("C1001", "str", [[]]);
+    assert.deepEqual(charTree(w)["str"].tags, [[]]);
+
+    assert.throws(() => m.writeTerminalTags("C1001", "str", "x" as never), /形状非法/);
+    assert.throws(() => m.writeTerminalTags("C1001", "str", ["x"] as never), /形状非法/);
+    assert.throws(() => m.writeTerminalTags("C1001", "str", [[""]]), /形状非法/);
+    assert.throws(() => m.writeTerminalTags("C1001", "str", [[{ name: "x" } as never]]), /形状非法/);
   });
 
   it("数组元素内末端 tags 写外壳（元素自身无 tags 挂载位）", () => {
     const w = makeWorking();
     const m = modelOf(w);
-    m.writeTerminalTags("world", "bag[0].count", [{ name: "暴怒", level: 1 }]);
+    m.writeTerminalTags("world", "bag[0].count", [["暴怒"]]);
     const bag = w.world.bag as Record<string, unknown>[];
-    assert.deepEqual((bag[0]!.count as { tags: unknown }).tags, [{ name: "暴怒", level: 1 }]);
+    assert.deepEqual((bag[0]!.count as { tags: unknown }).tags, [["暴怒"]]);
     // 数组节点/元素对象不是末端：拒绝
     assert.throws(() => m.writeTerminalTags("world", "bag", []), /不是已声明的末端/);
     assert.throws(() => m.writeTerminalTags("world", "bag[0]", []), /不是已声明的末端/);
@@ -697,26 +695,26 @@ describe("var-tree-model：外壳 tags 编辑", () => {
   it("框架末端：tags 直接写外壳（值不动，无侧车）；relations 元素同口径", () => {
     const w = makeWorking();
     const m = modelOf(w);
-    m.writeTerminalTags("C1001", "name", [{ name: "冷静", level: 1 }]);
-    assert.deepEqual(charTree(w)["name"], { value: "甲", tags: [{ name: "冷静", level: 1 }] });
+    m.writeTerminalTags("C1001", "name", [["冷静"]]);
+    assert.deepEqual(charTree(w)["name"], { value: "甲", tags: [["冷静"]] });
     // 视图立刻反映
-    assert.deepEqual(terminalOf(m.buildTree("C1001"), "name").tags, [{ name: "冷静", level: 1 }]);
+    assert.deepEqual(terminalOf(m.buildTree("C1001"), "name").tags, [["冷静"]]);
 
-    m.writeTerminalTags("C1001", "relations[0].name", [{ name: "暴怒", level: 4 }]);
-    assert.deepEqual(charTree(w)["relations"][0].name.tags, [{ name: "暴怒", level: 4 }]);
+    m.writeTerminalTags("C1001", "relations[0].name", [["暴怒"]]);
+    assert.deepEqual(charTree(w)["relations"][0].name.tags, [["暴怒"]]);
     // 调度字段的外壳 tags 同样可编（tags 不是只程序通道的值）
-    m.writeTerminalTags("C1001", "timer", [{ name: "冷静", level: 2 }]);
-    assert.deepEqual(charTree(w)["timer"], { value: 120, tags: [{ name: "冷静", level: 2 }] });
+    m.writeTerminalTags("C1001", "timer", [["冷静"]]);
+    assert.deepEqual(charTree(w)["timer"], { value: 120, tags: [["冷静"]] });
 
     m.writeTerminalTags("C1001", "name", []); // 空表 = 清空外壳 tags
     assert.deepEqual(charTree(w)["name"].tags, []);
     // relations 条目删除只摘元素（无侧车需要重映射）
-    m.writeTerminalTags("C1001", "relations[0].impression", [{ name: "冷静", level: 3 }]);
+    m.writeTerminalTags("C1001", "relations[0].impression", [["冷静"]]);
     m.addRelationEntry("C1001", "C1009");
-    m.writeTerminalTags("C1001", "relations[1].name", [{ name: "闻名", level: 1 }]);
+    m.writeTerminalTags("C1001", "relations[1].name", [["闻名"]]);
     m.removeArrayElement("C1001", "relations", 0);
     assert.equal(charTree(w)["relations"].length, 1);
-    assert.deepEqual(charTree(w)["relations"][0].name.tags, [{ name: "闻名", level: 1 }], "下标前移");
+    assert.deepEqual(charTree(w)["relations"][0].name.tags, [["闻名"]], "下标前移");
   });
 });
 
@@ -805,20 +803,20 @@ function makeWorkingWithAttach() {
   const w = makeWorking();
   (w.sys as any).varsTags = {
     world: {
-      tags: [{ name: "全域", level: 2 }], // 根节点级：级联到 world 全部末端
+      tags: [["全域"]], // 根节点级：级联到 world 全部末端
       children: {
-        loc: { tags: [{ category: "cid", level: 1 }] }, // world 域无属主：cid 条目跳过（loc 子树零附加）
-        bag: { tags: [{ category: "channel", level: 3 }], array: "item" }, // 整型挂载：扇出到 item 全部末端（[*] 占位）
+        loc: { tags: [[{ category: "cid" }]] }, // world 域无属主：cid 条目跳过（loc 子树零新增）
+        bag: { tags: [[{ category: "channel" }]], array: "item" }, // 整型挂载：扇出到 item 全部末端（[*] 占位）
       },
     },
     character: {
       tags: [
-        { category: "cid", level: 1 }, // character 根：cid 按属主分发到全部末端
-        { name: "冷静", level: 5 }, // 与 str 实例持有同名：显示按名去重（实例优先）
+        [{ category: "cid" }], // character 根：cid 按属主分发到全部末端
+        ["冷静"], // 与 str 实例持有同链：显示按链签名去重（实例优先）
       ],
       children: {
-        str: { tags: [{ name: "刚毅", level: 3 }] }, // 末端级单挂
-        gear: { tags: [{ name: "随身", level: 2 }], array: "item" }, // 整型挂载
+        str: { tags: [["刚毅"]] }, // 末端级单挂
+        gear: { tags: [["随身"]], array: "item" }, // 整型挂载
       },
     },
   };
@@ -830,20 +828,20 @@ describe("var-tree-model：附加来源 tags 合并显示（只读）", () => {
     const m = modelOf(makeWorkingWithAttach());
     const world = m.buildTree("world");
     // 根级级联：hp/loc.name 都挂「全域」
-    assert.deepEqual(terminalOf(world, "hp").attachTags, [{ name: "全域", level: 2 }]);
+    assert.deepEqual(terminalOf(world, "hp").attachTags, [["全域"]]);
     const loc = childAt(world, "loc") as ContainerNode;
-    assert.deepEqual(terminalOf(loc, "name").attachTags, [{ name: "全域", level: 2 }]);
+    assert.deepEqual(terminalOf(loc, "name").attachTags, [["全域"]]);
     // world 域无属主：loc 上的 cid 条目跳过（loc.name 只有根级「全域」）
 
     const tree = m.buildTree("C1001");
     // 末端级单挂：str 挂「刚毅」，mood 不挂
     assert.deepEqual(terminalOf(tree, "str").attachTags, [
-      { name: "C1001", level: 1 },
-      { name: "刚毅", level: 3 },
+      ["C1001"],
+      ["刚毅"],
     ]);
     assert.deepEqual(terminalOf(tree, "mood").attachTags, [
-      { name: "C1001", level: 1 },
-      { name: "冷静", level: 5 },
+      ["C1001"],
+      ["冷静"],
     ]);
   });
 
@@ -851,16 +849,16 @@ describe("var-tree-model：附加来源 tags 合并显示（只读）", () => {
     const m = modelOf(makeWorkingWithAttach());
     // C1001/C1002 各自分发自身 CID；框架末端同样覆盖
     assert.deepEqual(terminalOf(m.buildTree("C1001"), "name").attachTags, [
-      { name: "C1001", level: 1 },
-      { name: "冷静", level: 5 },
+      ["C1001"],
+      ["冷静"],
     ]);
     assert.deepEqual(terminalOf(m.buildTree("C1002"), "attachtags").attachTags, [
-      { name: "C1002", level: 1 },
-      { name: "冷静", level: 5 },
+      ["C1002"],
+      ["冷静"],
     ]);
-    // str 实例已持有「冷静」：附加同名条目去重不出现
+    // str 实例已持有 ["冷静"]：附加同链条目去重不出现
     const strAttach = terminalOf(m.buildTree("C1001"), "str").attachTags;
-    assert.ok(strAttach.every((t) => t.name !== "冷静"), "实例持有的同名附加条目应去重");
+    assert.ok(strAttach.every((chain) => !(chain.length === 1 && chain[0] === "冷静")), "实例持有的同链附加条目应去重");
   });
 
   it("整型挂载：数组层 [*] 占位按下标匹配（含嵌套数组）", () => {
@@ -870,15 +868,15 @@ describe("var-tree-model：附加来源 tags 合并显示（只读）", () => {
     const sword = bag.children[0] as ArrayElementNode;
     // bag {tags:[channel], array:item} → bag[*] 全部末端
     assert.deepEqual(terminalOf(sword, "count").attachTags, [
-      { name: "全域", level: 2 },
-      { name: "channel", level: 3 },
+      ["全域"],
+      ["channel"],
     ]);
     // 嵌套数组 parts：bag[*].parts[*].w
     const parts = childAt(sword, "parts") as ArrayNode;
     const blade = parts.children[0] as ArrayElementNode;
     assert.deepEqual(terminalOf(blade, "w").attachTags, [
-      { name: "全域", level: 2 },
-      { name: "channel", level: 3 },
+      ["全域"],
+      ["channel"],
     ]);
   });
 
@@ -892,11 +890,11 @@ describe("var-tree-model：附加来源 tags 合并显示（只读）", () => {
     // 保存载荷与附加前完全一致（getPayload 即工作副本本体）
     assert.equal(JSON.stringify(m.getPayload()), before, "保存载荷不得含附加来源条目");
     // 编辑实例 tags 后仍不混入附加条目
-    m.writeTerminalTags("C1001", "str", [{ name: "暴怒", level: 2 }]);
-    assert.deepEqual(charTree(w)["str"].tags, [{ name: "暴怒", level: 2 }]);
+    m.writeTerminalTags("C1001", "str", [["暴怒"]]);
+    assert.deepEqual(charTree(w)["str"].tags, [["暴怒"]]);
     // 除上述实例 tags 编辑外，其余与附加前一致（外壳 tags 即唯一存储，无侧车可泄漏）
     const after = JSON.parse(JSON.stringify(m.getPayload())) as any;
-    after.characters.C1001.str.tags = [{ name: "冷静", level: 1 }]; // 还原编辑位再整体比对
+    after.characters.C1001.str.tags = [["冷静"]]; // 还原编辑位再整体比对
     assert.deepEqual(after, JSON.parse(before));
   });
 
@@ -915,7 +913,7 @@ describe("var-tree-model：附加来源 tags 合并显示（只读）", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 全类型实例节点隐藏 TAG 槽（tags / detags，1-19 级）
+// 全类型实例节点隐藏 TAG 槽（tags: string[][] / detags: string[]）
 // ---------------------------------------------------------------------------
 
 /** 追加映射声明与实例的夹具（字典条目隐藏槽用）。 */
@@ -931,58 +929,61 @@ describe("var-tree-model：全类型隐藏 TAG 槽", () => {
     const m = modelOf(w);
 
     // 角色根 / 世界根
-    m.setNodeTags("C1001", "", [{ name: "公开", level: 2 }]);
-    m.setNodeDetags("C1001", "", [{ name: "vis", level: 1 }]);
-    assert.deepEqual(charTree(w).tags, [{ name: "公开", level: 2 }]);
-    assert.deepEqual(charTree(w).detags, [{ name: "vis", level: 1 }]);
-    assert.deepEqual(m.buildTree("C1001").tags, [{ name: "公开", level: 2 }]);
-    assert.deepEqual(m.buildTree("C1001").detags, [{ name: "vis", level: 1 }]);
+    m.setNodeTags("C1001", "", [["公开"]]);
+    m.setNodeDetags("C1001", "", ["vis"]);
+    assert.deepEqual(charTree(w).tags, [["公开"]]);
+    assert.deepEqual(charTree(w).detags, ["vis"]);
+    assert.deepEqual(m.buildTree("C1001").tags, [["公开"]]);
+    assert.deepEqual(m.buildTree("C1001").detags, ["vis"]);
     m.setNodeDetags("C1001", "", []);
     assert.equal(Object.hasOwn(charTree(w), "detags"), false, "空 detags 删键");
-    m.setNodeTags("world", "", [{ name: "雾", level: 3 }]);
-    assert.deepEqual((w.world as any).tags, [{ name: "雾", level: 3 }]);
+    m.setNodeTags("world", "", [["雾"]]);
+    assert.deepEqual((w.world as any).tags, [["雾"]]);
 
     // 普通容器
-    m.setNodeTags("world", "loc", [{ name: "室内", level: 4 }]);
-    m.setNodeDetags("world", "loc", [{ name: "aud", level: 2 }]);
-    assert.deepEqual((w.world.loc as any).tags, [{ name: "室内", level: 4 }]);
-    assert.deepEqual((w.world.loc as any).detags, [{ name: "aud", level: 2 }]);
+    m.setNodeTags("world", "loc", [["室内"]]);
+    m.setNodeDetags("world", "loc", ["aud"]);
+    assert.deepEqual((w.world.loc as any).tags, [["室内"]]);
+    assert.deepEqual((w.world.loc as any).detags, ["aud"]);
     const loc = childAt(m.buildTree("world"), "loc") as ContainerNode;
-    assert.deepEqual(loc.tags, [{ name: "室内", level: 4 }]);
-    assert.deepEqual(loc.detags, [{ name: "aud", level: 2 }]);
+    assert.deepEqual(loc.tags, [["室内"]]);
+    assert.deepEqual(loc.detags, ["aud"]);
 
     // 数组元素
-    m.setNodeTags("world", "bag[0]", [{ name: "防火", level: 5 }]);
-    assert.deepEqual((w.world.bag as any)[0].tags, [{ name: "防火", level: 5 }]);
+    m.setNodeTags("world", "bag[0]", [["防火"]]);
+    assert.deepEqual((w.world.bag as any)[0].tags, [["防火"]]);
     const element = (childAt(m.buildTree("world"), "bag") as ArrayNode).children[0] as ArrayElementNode;
-    assert.deepEqual(element.tags, [{ name: "防火", level: 5 }]);
+    assert.deepEqual(element.tags, [["防火"]]);
 
     // 字典条目
-    m.setNodeDetags("world", "stats.HP", [{ name: "辨识", level: 1 }]);
-    assert.deepEqual(((w.world as any).stats as any).HP.detags, [{ name: "辨识", level: 1 }]);
+    m.setNodeDetags("world", "stats.HP", ["辨识"]);
+    assert.deepEqual(((w.world as any).stats as any).HP.detags, ["辨识"]);
     const stats = childAt(m.buildTree("world"), "stats") as ContainerNode;
     const hpEntry = stats.children.find((n) => n.key === "HP") as ContainerNode;
-    assert.deepEqual(hpEntry.detags, [{ name: "辨识", level: 1 }]);
+    assert.deepEqual(hpEntry.detags, ["辨识"]);
 
     // 数组本体不挂载
     assert.throws(() => m.setNodeTags("world", "bag", []), /本体不挂载/);
   });
 
-  it("1-19 级合法，20 级与非法形状拒收", () => {
+  it("DNF 渠道链与 detags 字符串数组校验：合法接受、非法形状拒收", () => {
     const w = makeWorking();
     const m = modelOf(w);
-    m.setNodeTags("C1001", "mood", [{ name: "x", level: 19 }]);
-    assert.deepEqual(charTree(w)["mood"].tags, [{ name: "x", level: 19 }]);
-    assert.throws(() => m.setNodeTags("C1001", "mood", [{ name: "x", level: 20 }]), /1-19/);
-    assert.throws(() => m.setNodeDetags("C1001", "mood", [{ name: "x", level: 0 }]), /1-19/);
-    assert.throws(() => m.setNodeTags("C1001", "mood", [{ name: "", level: 1 }]), /形状非法/);
+    m.setNodeTags("C1001", "mood", [["x", "y"]]);
+    assert.deepEqual(charTree(w)["mood"].tags, [["x", "y"]]);
+    m.setNodeDetags("C1001", "mood", ["vis"]);
+    assert.deepEqual(charTree(w)["mood"].detags, ["vis"]);
+    assert.throws(() => m.setNodeTags("C1001", "mood", ["x"] as never), /形状非法/);
+    assert.throws(() => m.setNodeTags("C1001", "mood", [[""]]), /形状非法/);
+    assert.throws(() => m.setNodeDetags("C1001", "mood", [""]), /形状非法/);
+    assert.throws(() => m.setNodeDetags("C1001", "mood", [{ name: "x" } as never]), /形状非法/);
   });
 
   it("隐藏 tags / detags 不被渲染为未声明业务子节点", () => {
     const w = withMap(makeWorking());
-    (w.world.loc as any).tags = [{ name: "隐藏", level: 1 }];
-    (w.world.loc as any).detags = [{ name: "vis", level: 1 }];
-    (w.world.bag as any)[0].tags = [{ name: "元素隐藏", level: 2 }];
+    (w.world.loc as any).tags = [["隐藏"]];
+    (w.world.loc as any).detags = ["vis"];
+    (w.world.bag as any)[0].tags = [["元素隐藏"]];
     const m = modelOf(w);
     const loc = childAt(m.buildTree("world"), "loc") as ContainerNode;
     assert.deepEqual(loc.children.map((n) => n.key), ["name", "items"]);
@@ -990,53 +991,64 @@ describe("var-tree-model：全类型隐藏 TAG 槽", () => {
     assert.deepEqual(element.children.map((n) => n.key), ["count", "note", "parts"], "元素隐藏槽不出现");
   });
 
-  it("附加来源镜像：detags 扣除继承挂载、element.children 细粒度叠加", () => {
+  it("附加来源镜像：detags 链内剥离、extend_tags 就地扩链、element.children 细粒度叠加", () => {
     const w = withMap(makeWorking());
     const template = w.sys.varsTemplate as any;
     template.world.children.skills = { array: { children: { effects: "string", note: "string" } } };
     (w.world as any).skills = [{ effects: "a", note: "b" }];
     (w.sys as any).varsTags = { world: {}, character: {} };
     (w.sys.varsTags.world as any) = {
-      tags: [{ name: "世界", level: 1 }],
+      tags: [["世界", "aud"]],
       children: {
-        loc: { detags: [{ name: "世界", level: 1 }], tags: [{ name: "场景", level: 2 }] },
+        loc: { detags: ["世界"], tags: [["场景"]] },
         skills: {
           array: "*",
-          element: { children: { effects: { tags: [{ name: "声音", level: 1 }] } } },
+          element: {
+            children: {
+              effects: {
+                tags: [["声音"]],
+                extend_tags: { 声音: ["高频"] },
+              },
+            },
+          },
         },
       },
     };
     const m = modelOf(w);
     const world = m.buildTree("world");
-    // loc 子末端：祖先「世界」被本节点 detags 扣除，本节点 tags 生效
-    assert.deepEqual(terminalOf(childAt(world, "loc") as ContainerNode, "name").attachTags, [{ name: "场景", level: 2 }]);
-    // 数组元素子字段：element.children 只叠加到 effects
+    // loc 子末端：祖先 ["世界", "aud"] 被 detags ["世界"] 剥离为 ["aud"]，本节点 ["场景"] 并入
+    assert.deepEqual(terminalOf(childAt(world, "loc") as ContainerNode, "name").attachTags, [
+      ["aud"],
+      ["场景"],
+    ]);
+    // 数组元素子字段：element.children 只叠加到 effects，extend_tags 仅在 effects 生效
     const skills = childAt(world, "skills") as ArrayNode;
     const element = skills.children[0] as ArrayElementNode;
     assert.deepEqual(terminalOf(element, "effects").attachTags, [
-      { name: "世界", level: 1 },
-      { name: "声音", level: 1 },
+      ["世界", "aud"],
+      ["声音", "高频"],
     ]);
-    assert.deepEqual(terminalOf(element, "note").attachTags, [{ name: "世界", level: 1 }]);
+    assert.deepEqual(terminalOf(element, "note").attachTags, [["世界", "aud"]]);
     // 附加来源零泄漏：实例树元素对象仍是业务字段本体，不含附加挂载
     assert.deepEqual(Object.keys(((w.world as any).skills as any)[0]), ["effects", "note"]);
   });
 });
 
 describe("var-tree-model：双侧 TAG 列表值", () => {
-  it("tag_content_list 收 {name, level 1-19}[]；tag_object_list 收 string[]", () => {
+  it("tag_content_list 收 string[][]；tag_object_list 收 string[]", () => {
     const w = makeWorking();
     (w.sys.varsTemplate.character.children as any).content_tags = "tag_content_list";
     (w.sys.varsTemplate.character.children as any).removetags = "tag_object_list";
     (w.characters.C1001 as any).content_tags = shell([]);
     (w.characters.C1001 as any).removetags = shell([]);
     const m = modelOf(w);
-    m.writeTerminalValue("C1001", "content_tags", [{ name: "公开", level: 19 }]);
-    assert.deepEqual((charTree(w)["content_tags"] as any).value, [{ name: "公开", level: 19 }]);
-    assert.throws(() => m.writeTerminalValue("C1001", "content_tags", [{ name: "x", level: 20 }]), /1-19/);
+    m.writeTerminalValue("C1001", "content_tags", [["公开", "aud"]]);
+    assert.deepEqual((charTree(w)["content_tags"] as any).value, [["公开", "aud"]]);
+    assert.throws(() => m.writeTerminalValue("C1001", "content_tags", ["公开"]), /形状非法/);
+    assert.throws(() => m.writeTerminalValue("C1001", "content_tags", [[""]]), /形状非法/);
     m.writeTerminalValue("C1001", "removetags", ["vis", "aud"]);
     assert.deepEqual((charTree(w)["removetags"] as any).value, ["vis", "aud"]);
-    assert.throws(() => m.writeTerminalValue("C1001", "removetags", [{ name: "x", level: 1 }]), /错配/);
+    assert.throws(() => m.writeTerminalValue("C1001", "removetags", [["vis"]]), /错配/);
   });
 });
 
@@ -1129,7 +1141,7 @@ describe("var-tree-model：角色与世界系统容器仅程序策略判定", ()
     (w.world as any).stats.HP.ref = "world.hp_base";
     (w.world as any).stats.HP.active_when = "true";
     (w.sys.varsTemplate.world.children as any).pair = { children: { a: "number", b: "string" } };
-    (w.world as any).pair = { a: shell(1), b: shell("x"), tags: [{ name: "t", level: 1 }], ref: "world.p0", active_when: "a > 0" };
+    (w.world as any).pair = { a: shell(1), b: shell("x"), tags: [["t"]], ref: "world.p0", active_when: "a > 0" };
 
     const m = modelOf(w);
     const world = m.buildTree("world");
@@ -1151,7 +1163,7 @@ describe("var-tree-model：角色与世界系统容器仅程序策略判定", ()
     m.writeTerminalValue("world", "pair", { a: 9, b: "y" });
     assert.equal((w.world as any).pair.ref, "world.p0");
     assert.equal((w.world as any).pair.active_when, "a > 0");
-    assert.deepEqual((w.world as any).pair.tags, [{ name: "t", level: 1 }]);
+    assert.deepEqual((w.world as any).pair.tags, [["t"]]);
   });
 });
 

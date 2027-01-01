@@ -723,6 +723,7 @@ export function createTriggersEditor({ el, onSave }) {
         break;
       }
       case "content_tag": {
+        const channel = effect.channel ?? "tags";
         selectRow(
           "操作 op",
           "op",
@@ -734,40 +735,59 @@ export function createTriggersEditor({ el, onSave }) {
           effect.op ?? "add",
         );
         textRow("路径 path", "path", effect.path, "如 {actor}.name 或变量路径");
-        textRow("TAG", "tag", effect.tag, "TAG 名称");
         selectRow(
           "通道 channel",
           "channel",
           [
             { value: "tags", label: "正向 tags" },
             { value: "detags", label: "负向 detags" },
+            { value: "extend_tags", label: "扩链 extend_tags" },
           ],
-          effect.channel ?? "tags",
+          channel,
+          (next) => ({
+            channel: next,
+            tag: next === "extend_tags" ? undefined : effect.tag,
+            chain: next === "tags" ? effect.chain : undefined,
+            chains: next === "tags" ? effect.chains : undefined,
+            tags: next === "detags" ? effect.tags : undefined,
+            extend_tags: next === "extend_tags" ? effect.extend_tags : undefined,
+            __render: true,
+          }),
         );
-        const levelInput = createInput({
-          el,
-          type: "number",
-          value: effect.level === undefined ? "1" : String(effect.level),
-          min: 1,
-          max: 19,
-          step: 1,
-          ariaLabel: "TAG 等级 level",
-          onChange: (next) => {
-            const raw = String(next ?? "").trim();
-            if (raw === "") {
-              patch({ level: undefined });
-              return;
-            }
-            const level = Number(raw);
-            if (!Number.isInteger(level) || level < 1 || level > 19) {
-              setFeedback("error", "content_tag.level 须为 1-19 的整数");
-              return;
-            }
-            patch({ level });
-          },
-        });
-        levelInput.classList.add("trigger-effect-level");
-        addRow("等级 level（1-19）", levelInput);
+        if (channel === "tags") {
+          textRow("单 TAG（可选）", "tag", effect.tag, "单 TAG 简写（如 vis）");
+          jsonRow(
+            "单链 chain（JSON，可选）",
+            "chain",
+            effect.chain === undefined ? "" : jsonOf(effect.chain, ""),
+            1,
+            { placeholder: '如 ["vis", "中文"]' },
+          );
+          jsonRow(
+            "多链 chains（JSON，可选）",
+            "chains",
+            effect.chains === undefined ? "" : jsonOf(effect.chains, ""),
+            2,
+            { placeholder: '如 [["vis"], ["aud", "中文"]]' },
+          );
+        } else if (channel === "detags") {
+          textRow("单 TAG（可选）", "tag", effect.tag, "要从链内摘除的 TAG 名");
+          jsonRow(
+            "移除列表 tags（JSON，可选）",
+            "tags",
+            effect.tags === undefined ? "" : jsonOf(effect.tags, ""),
+            2,
+            { placeholder: '如 ["加密", "密文"]' },
+          );
+        } else if (channel === "extend_tags") {
+          jsonRow(
+            "扩链规则 extend_tags（JSON）",
+            "extend_tags",
+            effect.extend_tags === undefined ? "" : jsonOf(effect.extend_tags, ""),
+            3,
+            { placeholder: '如 {"vis":["真视"]} 或 [{"when":["vis"],"add":["真视"]}]' },
+          );
+        }
         lifecycleRow();
         break;
       }

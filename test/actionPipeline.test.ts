@@ -441,7 +441,7 @@ describe("apply_status（免疫 TAG + 豁免检定）与 remove_status 可逆", 
               name: "灼烧",
               immune_tags: ["火"],
               apply_save: { formula: "1", dc: 10, on_pass: "negate" },
-              tags: [{ name: "标记", level: 1 }],
+              tags: [["标记"]],
             },
           },
         ],
@@ -613,12 +613,12 @@ describe("结构化元素 copy（TAG 剥离/保留、as_ref、force-oldest、分
             ...BASE_CHAR_VARS(),
             items: [
               {
-                id: { value: "sword", tags: [{ name: "秘密", level: 1 }] },
+                id: { value: "sword", tags: [["秘密"]] },
                 name: "铁剑",
                 power: 5,
                 category: "slots",
-                tags: [{ name: "秘密", level: 1 }],
-                detags: [{ name: "可见", level: 1 }],
+                tags: [["秘密"]],
+                detags: ["可见"],
               },
             ],
             beliefs: {
@@ -640,7 +640,7 @@ describe("结构化元素 copy（TAG 剥离/保留、as_ref、force-oldest、分
     const first = belt[0] as Record<string, unknown>;
     assert.equal(treeValue(first, "id"), "sword");
     assert.ok(Array.isArray(first["tags"]) && (first["tags"] as unknown[]).length > 0, "保留源实例 TAG 的条目留在首位");
-    assert.deepEqual(first["tags"], [{ name: "秘密", level: 1 }]);
+    assert.deepEqual(first["tags"], [["秘密"]]);
     const second = belt[1] as Record<string, unknown>;
     assert.equal(treeValue(second, "id"), "sword");
     assert.equal(second["tags"], undefined, "默认剥离容器实例 TAG");
@@ -714,26 +714,26 @@ describe("TAG 过滤数据条目选择器", () => {
             attachtags: ["可见"],
             items: [
               {
-                id: { value: "sword", tags: [{ name: "可见", level: 1 }] },
+                id: { value: "sword", tags: [["可见"]] },
                 name: "铁剑",
                 power: 5,
                 category: "slots",
               },
               {
-                id: { value: "secret", tags: [{ name: "秘密", level: 1 }] },
+                id: { value: "secret", tags: [["秘密"]] },
                 name: "密器",
                 power: 5,
                 category: "slots",
               },
               {
-                id: { value: "dormant", tags: [{ name: "可见", level: 1 }] },
+                id: { value: "dormant", tags: [["可见"]] },
                 name: "休眠器",
                 power: 5,
                 category: "slots",
                 active_when: "owner.stats.ATKP.current >= 99",
               },
               {
-                id: { value: "weak", tags: [{ name: "可见", level: 1 }] },
+                id: { value: "weak", tags: [["可见"]] },
                 name: "轻物",
                 power: 1,
                 category: "slots",

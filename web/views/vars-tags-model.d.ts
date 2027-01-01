@@ -12,16 +12,35 @@ export type ValueType =
   | "tag_content_list"
   | "tag_object_list";
 
-/** 附加条目：{name, level} | {category, level}（恰居其一，level 1-19 整数）。 */
-export type AttachEntry = { name: string; level: number } | { category: string; level: number };
+/** 附加条目：非空自由 TAG 名字符串，或 `{ category }` 开放类别引用（无 level）。 */
+export type AttachEntry = string | { category: "cid" | "channel" | "location" | string };
+
+/** 单条 DNF 附加渠道链（链内 TAG 之间取 ∧）。 */
+export type AttachChain = AttachEntry[];
+
+/** DNF 附加渠道链集合（外层链之间取 ∨）。 */
+export type AttachChains = AttachChain[];
+
+/** 单条就地扩链规则：链同时包含 when 中全部 TAG 时，将 add 并入该链。 */
+export interface TagExtendRule {
+  when: string[];
+  add: string[];
+}
+
+/** 扩链规则输入格式：简写字典（单触发 TAG → 追加列表）或显式规则数组。 */
+export type TagExtendInput =
+  | Record<string, string[]>
+  | Array<{ when: string | string[]; add: string[] }>;
 
 interface NodeBase {
   key: string;
   path: string;
-  /** 正向附加条目（模板 tags）。 */
-  entries: AttachEntry[];
-  /** 负向移除条目（模板 detags）。 */
-  detags: AttachEntry[];
+  /** 正向附加渠道链集合（模板 tags，DNF 二维数组）。 */
+  entries: AttachChains;
+  /** 负向移除 TAG 名列表（模板 detags，链内摘除门槛）。 */
+  detags: string[];
+  /** 就地扩链规则（模板 extend_tags，归一化为规则数组）。 */
+  extendTags: TagExtendRule[];
 }
 
 /** 附加编辑末端节点。 */
@@ -65,10 +84,12 @@ export type VarsTagsNodeView = TagsTerminalNode | TagsContainerNode | TagsArrayN
 
 export interface VarsTagsView {
   root?: string;
-  /** 根节点自身正向条目（根挂 = 级联到该根全部末端）。 */
-  rootEntries: AttachEntry[];
-  /** 根节点自身负向条目。 */
-  rootDetags: AttachEntry[];
+  /** 根节点自身正向渠道链（根挂 = 级联到该根全部末端）。 */
+  rootEntries: AttachChains;
+  /** 根节点自身负向移除名列表。 */
+  rootDetags: string[];
+  /** 根节点自身扩链规则。 */
+  rootExtendTags: TagExtendRule[];
   children: VarsTagsNodeView[];
 }
 
@@ -80,14 +101,18 @@ export interface VarsTagsRoot {
 export interface VarsTagsModel {
   listRoots(): VarsTagsRoot[];
   buildRootView(root: string): VarsTagsView;
-  /** 节点已挂正向条目（副本；无 = 空表）。 */
-  entriesAt(root: string, path: string): AttachEntry[];
-  /** 节点已挂负向条目（副本；无 = 空表）。 */
-  detagsAt(root: string, path: string): AttachEntry[];
-  /** 节点正向条目整条目表替换（数组/映射节点 = 整型挂载；空表 = 摘条目并稀疏回剪）。 */
-  setNodeTags(root: string, path: string, entries: AttachEntry[]): void;
-  /** 节点负向条目整条目表替换（与 setNodeTags 对称；空表 = 摘条目并稀疏回剪）。 */
-  setNodeDetags(root: string, path: string, entries: AttachEntry[]): void;
+  /** 节点已挂正向渠道链（副本；无 = 空表）。 */
+  entriesAt(root: string, path: string): AttachChains;
+  /** 节点已挂负向移除名列表（副本；无 = 空表）。 */
+  detagsAt(root: string, path: string): string[];
+  /** 节点已挂扩链规则（归一化副本；无 = 空表）。 */
+  extendTagsAt(root: string, path: string): TagExtendRule[];
+  /** 节点正向渠道链整表替换（数组/映射节点 = 整型挂载；空表 = 摘条目并稀疏回剪）。 */
+  setNodeTags(root: string, path: string, chains: AttachChains): void;
+  /** 节点负向移除名列表整表替换（与 setNodeTags 对称；空表 = 摘 detags 并稀疏回剪）。 */
+  setNodeDetags(root: string, path: string, names: string[]): void;
+  /** 节点扩链规则整表替换（接受简写字典或规则数组，归一化为规则数组落盘；空 = 摘 extend_tags 并稀疏回剪）。 */
+  setNodeExtendTags(root: string, path: string, rules: TagExtendInput): void;
   removeSubtree(root: string, path: string): void;
   /** 变量节点改名时迁移同父下的附加子树（键序保留；路径不存在/目标键冲突 = 静默跳过）。 */
   renameSubtree(root: string, oldPath: string, newKey: string): void;

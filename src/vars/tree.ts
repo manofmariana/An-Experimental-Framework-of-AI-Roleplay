@@ -38,12 +38,26 @@
  * {value, tags: 有效挂载}；非末端节点把有效集合下发全部业务子节点，且不把容器层
  * tags/detags 留在投影树上（防遍历器误当普通子变量）。纯函数出新树，绝不写回实例。
  */
-import { z } from "zod";
-import { applyTagDelta, MAX_AUTHOR_TAG_LEVEL, MAX_TAG_LEVEL } from "../tags/evaluate.js";
-import { SYSTEM_OMNISCIENT_TAG } from "../tags/registry.js";
+import {
+  applyTagDelta,
+  applyTagExtend,
+  chainSignature,
+  normalizeTagChains,
+  normalizeTagExtend,
+  type TagChains,
+  type TagExtendInput,
+  type TagExtendRule,
+} from "../tags/evaluate.js";
+import {
+  DetagsSchema,
+  TagChainSchema,
+  TagChainsSchema,
+  TagExtendInputSchema,
+  TagExtendRuleSchema,
+} from "../types.js";
 import { assertValidActiveWhen, isNodeActive } from "./activeWhen.js";
 import { assertValidRefPath, resolveNodeOverlay } from "./refs.js";
-import { collectStatusHostDetags } from "./statusEffects.js";
+import { collectStatusHostExtendTags } from "./statusEffects.js";
 import {
   CHARACTER_FIELD_POLICY,
   SECONDARY_SYSTEM_CHAR_KEYS,
@@ -59,7 +73,6 @@ import {
   type MapDecl,
   type RawFormula,
   type ResolvedAttachLayer,
-  type TagMount,
   type TerminalDecl,
   type ValueType,
 } from "./template.js";
@@ -68,17 +81,26 @@ import {
 // 实例树类型
 // ---------------------------------------------------------------------------
 
-export type { TagMount } from "./template.js";
+export type { TagChains, TagExtendRule, TagExtendInput } from "../tags/evaluate.js";
+export {
+  TagChainSchema,
+  TagChainsSchema,
+  DetagsSchema,
+  TagExtendRuleSchema,
+  TagExtendInputSchema,
+};
 
 /** 末端值（按声明 valueType 分派；声明 nullable 的末端值可为 null = 无值）。 */
-export type TerminalValue = number | string | boolean | number[] | string[] | TagMount[] | null;
+export type TerminalValue = number | string | boolean | number[] | string[] | TagChains | null;
 
-/** 末端外壳：value + tags + 可选 detags/formula 覆盖。 */
+/** 末端外壳：value + tags + 可选 detags/extend_tags/formula 覆盖。 */
 export interface TerminalInstance {
   value: TerminalValue;
-  tags: TagMount[];
-  /** 内容侧负向挂载（读取期从 inherited + tags 中剥离同名同级项）。 */
-  detags?: TagMount[] | undefined;
+  tags: TagChains;
+  /** 内容侧链内摘除门槛列表（读取期从各条链内剥离同名 TAG，系统全知受保护）。 */
+  detags?: string[] | undefined;
+  /** 就地扩链规则（读取期向下传递并在末端应用）。 */
+  extend_tags?: TagExtendRule[] | undefined;
   /** 实例级公式声明（JSON 纯净的原始形态；编译在从动计划构建时进行）。 */
   formula?: RawFormula | undefined;
 }
@@ -90,39 +112,47 @@ export type InstanceNode = TerminalInstance | { [key: string]: InstanceNode } | 
 // 值形状校验
 // ---------------------------------------------------------------------------
 
-/** 内容侧挂载等级：作者侧 1-19（20 级系统全知独占，严禁写入实例）。 */
-const TagLevelSchema = z.number().int().min(1).max(MAX_AUTHOR_TAG_LEVEL);
-
-/** 单条内容侧 TAG 挂载 schema（{name, level 1-19}；truth 层 zod 契约复用）。 */
-export const TagMountSchema = z.object({ name: z.string().min(1), level: TagLevelSchema }).strict();
-
-const TagListSchema = z.array(TagMountSchema);
-
-const SystemOmniscientMountSchema = z
-  .object({ name: z.literal(SYSTEM_OMNISCIENT_TAG), level: z.literal(MAX_TAG_LEVEL) })
-  .strict();
-
-function normalizeSystemTerminalTags(value: unknown, scope?: TagWriteScope): TagMount[] {
-  if (!Array.isArray(value)) return validateTagListWrite(value, scope);
-  const out: TagMount[] = [];
-  for (const item of value) {
-    if (SystemOmniscientMountSchema.safeParse(item).success) {
-      out.push({ name: SYSTEM_OMNISCIENT_TAG, level: MAX_TAG_LEVEL });
-      continue;
-    }
-    const [valid] = validateTagListWrite([item], scope);
-    out.push(valid!);
+function dedupeStrings(items: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
   }
   return out;
 }
 
-/** 严格解析挂载表形状（等级 1-19 整数；不含名称校验，名称判定见 TagWriteScope）。 */
-export function parseTagMountList(value: unknown, what: string): TagMount[] {
-  const parsed = TagListSchema.safeParse(value);
+function normalizeSystemTerminalTags(value: unknown, scope?: TagWriteScope): TagChains {
+  return validateTagListWrite(value, scope);
+}
+
+/** 严格解析 DNF 渠道链形状（string[][]；不含 CID 存在性校验，判定见 TagWriteScope）。 */
+export function parseTagChains(value: unknown, what: string): TagChains {
+  const parsed = TagChainsSchema.safeParse(value);
   if (!parsed.success) {
-    throw new Error(`${what}形状非法：期望 {name, level 1-${MAX_AUTHOR_TAG_LEVEL} 整数}[]`);
+    throw new Error(`${what}形状非法：期望 string[][]（非空 TAG 名二维数组）`);
   }
-  return parsed.data.map((mount) => ({ name: mount.name, level: mount.level }));
+  return normalizeTagChains(parsed.data);
+}
+
+/** 严格解析链内摘除门槛列表（string[]，去重保序）。 */
+export function parseDetags(value: unknown, what: string): string[] {
+  const parsed = DetagsSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error(`${what}形状非法：期望 string[]（非空 TAG 名数组）`);
+  }
+  return dedupeStrings(parsed.data);
+}
+
+/** 严格解析就地扩链规则（简写字典或规则数组；`when` 禁引系统全知记号）。 */
+export function parseExtendTags(value: unknown, what: string): TagExtendRule[] {
+  const parsed = TagExtendInputSchema.safeParse(value);
+  if (!parsed.success) {
+    const detail = parsed.error.issues[0]?.message;
+    throw new Error(`${what}形状非法：${detail ?? "期望 Record<string, string[]> 或 {when, add}[]"}`);
+  }
+  return normalizeTagExtend(parsed.data);
 }
 
 /** 按声明 valueType 校验末端值（消息带路径与期望类型）。 */
@@ -152,9 +182,9 @@ function validateValue(value: unknown, valueType: ValueType, path: string): Term
     }
     case "tag_list":
     case "tag_content_list": {
-      const parsed = TagListSchema.safeParse(value);
-      if (!parsed.success) fail();
-      return parsed.data as TagMount[];
+      const parsed = TagChainsSchema.safeParse(value);
+      if (!parsed.success) return fail();
+      return normalizeTagChains(parsed.data);
     }
   }
 }
@@ -191,18 +221,44 @@ export function assertTagNameLegal(name: string, scope: TagWriteScope | undefine
   throw new Error(`${what}含未知角色 CID TAG "${name}"`);
 }
 
-/** tag_list / tag_content_list 写值校验：形状合法 + 提供名称上下文时每条 name 必须命中。 */
-export function validateTagListWrite(value: unknown, scope?: TagWriteScope): TagMount[] {
-  const parsed = TagListSchema.safeParse(value);
+/** tag_list / tag_content_list 写值校验：DNF 渠道链形状合法 + 提供名称上下文时每条 TAG 必须合法。 */
+export function validateTagListWrite(value: unknown, scope?: TagWriteScope): TagChains {
+  const parsed = TagChainsSchema.safeParse(value);
   if (!parsed.success) {
-    throw new Error(
-      `tag_list 写值形状非法：期望 {name, level 1-${MAX_AUTHOR_TAG_LEVEL} 整数}[]`,
-    );
+    throw new Error("tag_list 写值形状非法：期望 string[][]（非空 TAG 名二维数组）");
   }
-  for (const item of parsed.data) {
-    assertTagNameLegal(item.name, scope, "tag_list 写值");
+  for (const chain of parsed.data) {
+    for (const tag of chain) {
+      assertTagNameLegal(tag, scope, "tag_list 写值");
+    }
   }
-  return parsed.data.map((mount) => ({ name: mount.name, level: mount.level }));
+  return normalizeTagChains(parsed.data);
+}
+
+/** detags 写值校验：非空字符串数组 + 逐条名称合法性校验 + 去重保序。 */
+export function validateDetagsWrite(value: unknown, scope?: TagWriteScope): string[] {
+  const parsed = DetagsSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error("detags 写值形状非法：期望 string[]（非空 TAG 名数组）");
+  }
+  for (const tag of parsed.data) {
+    assertTagNameLegal(tag, scope, "detags 写值");
+  }
+  return dedupeStrings(parsed.data);
+}
+
+/** extend_tags 写值校验：简写字典或规则数组 + 禁引系统全知于 when + 逐条名称合法性校验。 */
+export function validateExtendTagsWrite(value: unknown, scope?: TagWriteScope): TagExtendRule[] {
+  const rules = parseExtendTags(value, "extend_tags 写值");
+  for (const rule of rules) {
+    for (const tag of rule.when) {
+      assertTagNameLegal(tag, scope, "extend_tags.when 写值");
+    }
+    for (const tag of rule.add) {
+      assertTagNameLegal(tag, scope, "extend_tags.add 写值");
+    }
+  }
+  return rules;
 }
 
 /** 对象侧纯名集合写值校验（attachtags / removetags 等保留名末端）：string[] + 逐条名称校验。 */
@@ -220,43 +276,60 @@ export function validateTagNamesWrite(value: unknown, scope?: TagWriteScope): st
 // 简写展开 + 模板对拍
 // ---------------------------------------------------------------------------
 
-const SHELL_KEYS = new Set(["value", "tags", "detags", "formula"]);
+const SHELL_KEYS = new Set(["value", "tags", "detags", "extend_tags", "formula"]);
 
-/** 内容侧隐藏挂载槽键（tags / detags）。 */
-export const TAG_META_KEYS: ReadonlySet<string> = new Set(["tags", "detags"]);
+/** 内容侧隐藏挂载槽键（tags / detags / extend_tags）。 */
+export const TAG_META_KEYS: ReadonlySet<string> = new Set(["tags", "detags", "extend_tags"]);
 
 /** 节点行为元键（ref / active_when）。 */
 export const NODE_BEHAVIOR_META_KEYS: ReadonlySet<string> = new Set(["ref", "active_when"]);
 
 /** 非末端节点上的全部实例元键（业务遍历一律跳过）。 */
-export const INSTANCE_META_KEYS: ReadonlySet<string> = new Set(["tags", "detags", "ref", "active_when"]);
+export const INSTANCE_META_KEYS: ReadonlySet<string> = new Set([
+  "tags",
+  "detags",
+  "extend_tags",
+  "ref",
+  "active_when",
+]);
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** 末端外壳判定：键集 ⊆ {value, tags, detags, formula} 且含 value（容器子键名可为 value，不能只凭该键判定）。 */
+/** 末端外壳判定：键集 ⊆ {value, tags, detags, extend_tags, formula} 且含 value（容器子键名可为 value，不能只凭该键判定）。 */
 export function isShellInstance(v: unknown): v is TerminalInstance {
   return isPlainObject(v) && Object.hasOwn(v, "value") && Object.keys(v).every((key) => SHELL_KEYS.has(key));
 }
 
 /** 非末端节点上的隐藏挂载槽（缺省 = 空表）。 */
-function metaOf(node: unknown): { tags: TagMount[]; detags: TagMount[] } {
-  if (!isPlainObject(node)) return { tags: [], detags: [] };
+function metaOf(node: unknown): { tags: TagChains; detags: string[]; extend_tags: TagExtendRule[] } {
+  if (!isPlainObject(node)) return { tags: [], detags: [], extend_tags: [] };
+  const rawExtend = node["extend_tags"];
+  let extendTags: TagExtendRule[] = [];
+  if (rawExtend !== undefined) {
+    try {
+      extendTags = normalizeTagExtend(rawExtend as TagExtendInput);
+    } catch {
+      extendTags = [];
+    }
+  }
   return {
-    tags: Array.isArray(node["tags"]) ? (node["tags"] as TagMount[]) : [],
-    detags: Array.isArray(node["detags"]) ? (node["detags"] as TagMount[]) : [],
+    tags: Array.isArray(node["tags"]) ? (node["tags"] as TagChains) : [],
+    detags: Array.isArray(node["detags"]) ? (node["detags"] as string[]) : [],
+    extend_tags: extendTags,
   };
 }
 
 interface NormalizedMetaSlots {
-  tags?: TagMount[];
-  detags?: TagMount[];
+  tags?: TagChains;
+  detags?: string[];
+  extend_tags?: TagExtendRule[];
   ref?: string;
   active_when?: string;
 }
 
-/** 隐藏挂载槽与行为元键校验：tags/detags 按挂载表校验，ref/active_when 校验语法与确定性。 */
+/** 隐藏挂载槽与行为元键校验：tags/detags/extend_tags 按新契约校验，ref/active_when 校验语法与确定性。 */
 function normalizeMetaSlots(
   raw: Record<string, unknown>,
   scope: TagWriteScope | undefined,
@@ -268,8 +341,12 @@ function normalizeMetaSlots(
     if (tags.length > 0) out.tags = tags;
   }
   if (raw["detags"] !== undefined) {
-    const detags = validateTagListWrite(raw["detags"], scope);
+    const detags = validateDetagsWrite(raw["detags"], scope);
     if (detags.length > 0) out.detags = detags;
+  }
+  if (raw["extend_tags"] !== undefined) {
+    const extendTags = validateExtendTagsWrite(raw["extend_tags"], scope);
+    if (extendTags.length > 0) out.extend_tags = extendTags;
   }
   if (raw["ref"] !== undefined) {
     if (typeof raw["ref"] !== "string") {
@@ -292,6 +369,7 @@ function withMeta<T extends Record<string, InstanceNode>>(node: T, meta: Normali
   const holder = node as unknown as Record<string, unknown>;
   if (meta.tags !== undefined) holder["tags"] = meta.tags;
   if (meta.detags !== undefined) holder["detags"] = meta.detags;
+  if (meta.extend_tags !== undefined) holder["extend_tags"] = meta.extend_tags;
   if (meta.ref !== undefined) holder["ref"] = meta.ref;
   if (meta.active_when !== undefined) holder["active_when"] = meta.active_when;
   return node;
@@ -336,8 +414,12 @@ function normalizeTerminal(
         : validateTagListWrite(raw["tags"], scope);
   const instance: TerminalInstance = { value, tags };
   if (raw["detags"] !== undefined) {
-    const detags = validateTagListWrite(raw["detags"], scope);
+    const detags = validateDetagsWrite(raw["detags"], scope);
     if (detags.length > 0) instance.detags = detags;
+  }
+  if (raw["extend_tags"] !== undefined) {
+    const extendTags = validateExtendTagsWrite(raw["extend_tags"], scope);
+    if (extendTags.length > 0) instance.extend_tags = extendTags;
   }
   if (raw["formula"] !== undefined) {
     // 实例级 formula：先按共享 schema 校形，再按同根声明做完整编译与变量闭包校验
@@ -557,11 +639,11 @@ export function isTerminalInstance(v: unknown): v is TerminalInstance {
   return isPlainObject(v) && Object.hasOwn(v, "value");
 }
 
-/** 末端挂载选择子：value（裸路径）/ tags / detags。 */
-export type TerminalSelector = "value" | "tags" | "detags";
+/** 末端挂载选择子：value（裸路径）/ tags / detags / extend_tags。 */
+export type TerminalSelector = "value" | "tags" | "detags" | "extend_tags";
 
 /**
- * 读取末端实例：裸路径默认取 value；.tags / .detags 后缀 = 字段选择子取挂载表；路径
+ * 读取末端实例：裸路径默认取 value；.tags / .detags / .extend_tags 后缀 = 字段选择子；路径
  * 不得穿越末端（末端后还有段 = 抛错，该末端的选择子除外）。路径必须解析到末端声明；
  * 有声明无实例 = 返回 undefined。
  */
@@ -573,7 +655,7 @@ export function readTerminal(
 ): unknown {
   let path = dottedPath;
   let sel: TerminalSelector = selector ?? "value";
-  for (const metaKey of ["tags", "detags"] as const) {
+  for (const metaKey of ["tags", "detags", "extend_tags"] as const) {
     const suffix = `.${metaKey}`;
     if (!dottedPath.endsWith(suffix)) continue;
     if (selector !== undefined && selector !== metaKey) {
@@ -603,6 +685,7 @@ export function readTerminal(
   }
   if (sel === "tags") return inst.tags;
   if (sel === "detags") return inst.detags ?? [];
+  if (sel === "extend_tags") return inst.extend_tags ?? [];
   return inst.value;
 }
 
@@ -610,46 +693,61 @@ export function readTerminal(
 // TAG 附加合并（读取期）
 // ---------------------------------------------------------------------------
 
-/** 附加层输入：新形态 {tags, detags} 或旧的纯挂载表（只加不减）。 */
-export type AttachMountLayer = ResolvedAttachLayer | readonly TagMount[];
+/** 附加层输入：标准层 `{tags, detags, extend_tags}` 或纯渠道链列表（只加不减）。 */
+export type AttachMountLayer = ResolvedAttachLayer | TagChains;
 
-const EMPTY_LAYER: ResolvedAttachLayer = { tags: [], detags: [] };
+const EMPTY_LAYER: ResolvedAttachLayer = { tags: [], detags: [], extend_tags: [] };
 
-/** 取路径上的附加层（旧纯挂载表按只加不减归一）。 */
+/** 取路径上的附加层（纯渠道链列表按只加不减归一）。 */
 function layerAt(
   attach: ReadonlyMap<string, AttachMountLayer>,
   path: string,
 ): ResolvedAttachLayer {
   const layer = attach.get(path);
   if (layer === undefined) return EMPTY_LAYER;
-  return Array.isArray(layer) ? { tags: layer, detags: [] } : (layer as ResolvedAttachLayer);
+  return Array.isArray(layer)
+    ? { tags: layer, detags: [], extend_tags: [] }
+    : (layer as ResolvedAttachLayer);
 }
 
-/** 挂载表等价判定（名称 + 等级，顺序无关的集合比较；重复项按集合语义对齐）。 */
-function sameMounts(a: readonly TagMount[], b: readonly TagMount[]): boolean {
+/** DNF 渠道链集合等价判定（顺序无关，按单链签名比较）。 */
+function sameChains(a: readonly (readonly string[])[], b: readonly (readonly string[])[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
-  const keys = new Set(a.map((mount) => `${mount.name}\u0000${mount.level}`));
-  return b.every((mount) => keys.has(`${mount.name}\u0000${mount.level}`));
+  const keys = new Set(a.map((chain) => chainSignature(chain)));
+  return b.every((chain) => keys.has(chainSignature(chain)));
+}
+
+/** 路径上继承的渠道链与扩链规则状态。 */
+export interface InheritedTagState {
+  chains: TagChains;
+  extend_tags: TagExtendRule[];
 }
 
 /**
- * 实例路径上的「模板附加 + 上级容器下发」有效挂载集合（不含目标自身隐藏槽）：
- * 写通道用它判定冗余挂载（同 name + level 已覆盖即吞掉）。relPath 为树内点分路径
- *（数组下标 = 数字串，映射键 = 动态键名）；目标为根时只计根层附加。
+ * 实例路径上的「模板附加 + 上级容器下发」累计状态（不含目标自身隐藏槽）：
+ * `tags`/`detags` 启用子集吞并合并；`extend_tags` 沿路径与生效容器/宿主状态收集。
  */
-export function inheritedMountsAt(
+export function inheritedTagStateAt(
   instanceRoot: unknown,
   declRoot: DeclNode,
   attach: ReadonlyMap<string, AttachMountLayer>,
   relPath: string,
-): TagMount[] {
+  options?: { ownerRoot?: unknown; worldRoot?: unknown },
+): InheritedTagState {
   const rootLayer = layerAt(attach, "");
-  let inherited = applyTagDelta([], rootLayer.tags, rootLayer.detags);
+  let chains = applyTagDelta([], rootLayer.tags, rootLayer.detags, undefined, { subsetMerge: true });
+  const extendTags: TagExtendRule[] = [...rootLayer.extend_tags];
   const segments = relPath === "" ? [] : splitVarPath(relPath);
-  if (segments.length === 0) return inherited;
+  if (segments.length === 0) return { chains, extend_tags: extendTags };
   const rootMeta = metaOf(instanceRoot);
-  inherited = applyTagDelta(inherited, rootMeta.tags, rootMeta.detags);
+  const rootStatusExtend =
+    isPlainObject(instanceRoot) && Array.isArray(instanceRoot["statuses"])
+      ? collectStatusHostExtendTags(instanceRoot, options?.worldRoot)
+      : [];
+  chains = applyTagDelta(chains, rootMeta.tags, rootMeta.detags, undefined, { subsetMerge: true });
+  if (rootMeta.extend_tags.length > 0) extendTags.push(...rootMeta.extend_tags);
+  if (rootStatusExtend.length > 0) extendTags.push(...rootStatusExtend);
 
   let node: unknown = instanceRoot;
   let decl: DeclNode = declRoot;
@@ -667,38 +765,71 @@ export function inheritedMountsAt(
     }
     node = isPlainObject(node) || Array.isArray(node) ? (node as Record<string, unknown>)[segment] : undefined;
     const layer = layerAt(attach, path);
-    inherited = applyTagDelta(inherited, layer.tags, layer.detags);
+    chains = applyTagDelta(chains, layer.tags, layer.detags, undefined, { subsetMerge: true });
+    if (layer.extend_tags.length > 0) extendTags.push(...layer.extend_tags);
     if (index !== segments.length - 1) {
+      const declActiveWhen =
+        decl.kind === "container" || decl.kind === "array" || decl.kind === "map"
+          ? decl.activeWhen
+          : undefined;
+      const isActive =
+        options?.ownerRoot !== undefined
+          ? isNodeActive(node, { ownerRoot: options.ownerRoot, worldRoot: options.worldRoot }, declActiveWhen)
+          : true;
       const meta = metaOf(node);
-      inherited = applyTagDelta(inherited, meta.tags, meta.detags);
+      const nodeDetags = isActive ? meta.detags : [];
+      chains = applyTagDelta(chains, meta.tags, nodeDetags, undefined, { subsetMerge: true });
+      if (isActive && meta.extend_tags.length > 0) extendTags.push(...meta.extend_tags);
     }
   }
-  return inherited;
+  return { chains, extend_tags: extendTags };
+}
+
+/**
+ * 实例路径上的「模板附加 + 上级容器下发」有效 DNF 渠道链（不含目标自身隐藏槽；
+ * 在累计渠道链上应用全部已收集的扩链规则）。
+ */
+export function inheritedMountsAt(
+  instanceRoot: unknown,
+  declRoot: DeclNode,
+  attach: ReadonlyMap<string, AttachMountLayer>,
+  relPath: string,
+  options?: { ownerRoot?: unknown; worldRoot?: unknown },
+): TagChains {
+  const state = inheritedTagStateAt(instanceRoot, declRoot, attach, relPath, options);
+  return state.extend_tags.length > 0 ? applyTagExtend(state.chains, state.extend_tags) : state.chains;
 }
 
 /**
  * 把附加层并入实例树（读取期合并，不物化）：纯函数，返回新树、不动入参（真相恒冻结）。
- * 自顶向下维护 inherited：每层先按模板附加层叠加/剥离，再按实例自身隐藏槽叠加/剥离
- * （20 级系统全知恒不可剥离）；末端返回 {value, tags: 有效集合}（detags 只在投影树
- * 生效、不保留），非末端把有效集合下发给全部业务子节点且不在投影树保留容器层挂载槽。
- * 附加表路径的数组层与映射层都以 `[*]` 占位（decl 给出声明根时按声明判别；缺省按实例
- * 形状：数组 `[*]`、对象逐键）。
+ * 自顶向下维护 `(inherited, inheritedExtend)`：每层对 `tags`/`detags` 启用子集吞并合并
+ * （系统全知记号恒不可剥离），并将 `extend_tags`（含根部生效状态的 `host_extend_tags`）
+ * 向下累积至末端，在末端自身 `tags`/`detags` 合并后统一应用，确保父层与状态规则能覆盖子级新链。
+ * 投影树剥离非末端隐藏元槽与末端 `detags`/`extend_tags`。
  */
 export function mergeAttachMounts(
   node: unknown,
   attach: ReadonlyMap<string, AttachMountLayer>,
   path = "",
   decl?: DeclNode,
-  inherited: readonly TagMount[] = [],
+  inherited: TagChains = [],
   options?: { ownerRoot?: unknown; worldRoot?: unknown },
+  inheritedExtend: readonly TagExtendRule[] = [],
 ): unknown {
   const layer = layerAt(attach, path);
-  const afterTpl = applyTagDelta(inherited, layer.tags, layer.detags);
+  const afterTpl = applyTagDelta(inherited, layer.tags, layer.detags, undefined, { subsetMerge: true });
+  const afterTplExtend =
+    layer.extend_tags.length === 0 ? inheritedExtend : [...inheritedExtend, ...layer.extend_tags];
   if (isShellInstance(node)) {
     const ownTags = node.tags;
     const ownDetags = node.detags ?? [];
-    const effective = applyTagDelta(afterTpl, ownTags, ownDetags);
-    if (node.detags === undefined && sameMounts(effective, ownTags)) return node;
+    const ownExtend = node.extend_tags ?? [];
+    const afterOwn = applyTagDelta(afterTpl, ownTags, ownDetags, undefined, { subsetMerge: true });
+    const allExtend = ownExtend.length === 0 ? afterTplExtend : [...afterTplExtend, ...ownExtend];
+    const effective = allExtend.length > 0 ? applyTagExtend(afterOwn, allExtend) : afterOwn;
+    if (node.detags === undefined && node.extend_tags === undefined && sameChains(effective, ownTags)) {
+      return node;
+    }
     const projected: Record<string, unknown> = { value: node.value, tags: effective };
     if (node.formula !== undefined) projected["formula"] = node.formula;
     return projected;
@@ -713,16 +844,19 @@ export function mergeAttachMounts(
       : true;
   const ownMeta = metaOf(node);
   const ownDetags = isActive ? ownMeta.detags : [];
-  const statusHostDetags =
+  const ownExtend = isActive ? ownMeta.extend_tags : [];
+  const statusHostExtend =
     path === "" && isPlainObject(node) && Array.isArray(node["statuses"])
-      ? collectStatusHostDetags(node, options?.worldRoot)
+      ? collectStatusHostExtendTags(node, options?.worldRoot)
       : [];
-  const mergedOwnDetags =
-    statusHostDetags.length === 0 ? ownDetags : [...ownDetags, ...statusHostDetags];
+  const effectiveExtend =
+    ownExtend.length === 0 && statusHostExtend.length === 0
+      ? afterTplExtend
+      : [...afterTplExtend, ...ownExtend, ...statusHostExtend];
   const effective =
-    ownMeta.tags.length === 0 && mergedOwnDetags.length === 0
+    ownMeta.tags.length === 0 && ownDetags.length === 0
       ? afterTpl
-      : applyTagDelta(afterTpl, ownMeta.tags, mergedOwnDetags);
+      : applyTagDelta(afterTpl, ownMeta.tags, ownDetags, undefined, { subsetMerge: true });
   const isMapDecl = decl?.kind === "map";
   if (Array.isArray(node)) {
     let changed = false;
@@ -734,6 +868,7 @@ export function mergeAttachMounts(
         decl?.kind === "array" ? decl.element : undefined,
         effective,
         options,
+        effectiveExtend,
       );
       if (next !== el) changed = true;
       return next;
@@ -741,7 +876,10 @@ export function mergeAttachMounts(
     return changed ? out : node;
   }
   if (isPlainObject(node)) {
-    let changed = ownMeta.tags.length > 0 || ownMeta.detags.length > 0;
+    let changed =
+      Object.hasOwn(node, "tags") ||
+      Object.hasOwn(node, "detags") ||
+      Object.hasOwn(node, "extend_tags");
     const out: Record<string, unknown> = {};
     if (typeof node["ref"] === "string") out["ref"] = node["ref"];
     if (typeof node["active_when"] === "string") out["active_when"] = node["active_when"];
@@ -754,7 +892,15 @@ export function mergeAttachMounts(
         : decl?.kind === "container"
           ? decl.children[key]
           : undefined;
-      const next = mergeAttachMounts(value, attach, nextPath, nextDecl, effective, options);
+      const next = mergeAttachMounts(
+        value,
+        attach,
+        nextPath,
+        nextDecl,
+        effective,
+        options,
+        effectiveExtend,
+      );
       if (next !== value) changed = true;
       out[key] = next;
     }

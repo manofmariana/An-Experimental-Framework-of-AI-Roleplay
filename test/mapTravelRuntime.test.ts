@@ -24,7 +24,6 @@ import {
 import { projectMapView, renderMapContextEntries } from "../src/application/mapProjection.js";
 import { applyScheduleSetup } from "../src/application/scheduleEffects.js";
 import type { DicePort } from "../src/ports.js";
-import { MAX_OMNISCIENCE_WEIGHT } from "../src/tags/evaluate.js";
 import { SYSTEM_OMNISCIENT_TAG } from "../src/tags/registry.js";
 import { ArchiveStore } from "../src/truth/archive.js";
 import { actionReaderScope, readActionScope } from "../src/truth/actionCatalog.js";
@@ -219,7 +218,7 @@ const ROAD_MAPS_RAW = {
           bidirectional: true,
           level: 4,
           speedFactor: 1,
-          tags: [{ name: "密道情报", level: 10 }],
+          tags: [["密道情报"]],
           description: "仅知情人晓得的捷径",
         },
       ],
@@ -680,8 +679,8 @@ describe("mapTravelRuntime：持久状态、寻路执行、插值、相遇、平
       { cid: "C1001", name: "向导", locationName: "谷口", mapId: "valley", x: 0, y: 0, timer: 0, tags: ["密道情报"] },
     ]);
     const parsedSys = parseSys(truth.sys.saveData());
-    const playerScope = { tags: new Set(["aud", "vis", "C0", "谷口"]), omniscienceWeight: 0 };
-    const omniScope = { tags: new Set([SYSTEM_OMNISCIENT_TAG]), omniscienceWeight: MAX_OMNISCIENCE_WEIGHT };
+    const playerScope = { tags: new Set(["aud", "vis", "C0", "谷口"]) };
+    const omniScope = { tags: new Set([SYSTEM_OMNISCIENT_TAG]) };
 
     // 拟真视图隐藏密道，全知视图展示密道
     const realView = projectMapView(truth, parsedSys, playerScope, "test", { selfCid: "C0", omniscient: false });
@@ -782,8 +781,8 @@ describe("mapTravelRuntime：持久状态、寻路执行、插值、相遇、平
       { cid: "C1", name: "哨兵", locationName: "哨站", mapId: "city", x: 70, y: 0 },
     ]);
     const parsedSys = parseSys(truth.sys.saveData());
-    const playerScope = { tags: new Set(["aud", "vis", "C0", "城门"]), omniscienceWeight: 0 };
-    const omniScope = { tags: new Set([SYSTEM_OMNISCIENT_TAG]), omniscienceWeight: MAX_OMNISCIENCE_WEIGHT };
+    const playerScope = { tags: new Set(["aud", "vis", "C0", "城门"]) };
+    const omniScope = { tags: new Set([SYSTEM_OMNISCIENT_TAG]) };
 
     const view = projectMapView(truth, parsedSys, omniScope, "test", { omniscient: true });
     assert.deepEqual(view.maps[0]!.scale, { unitsPerPixel: 2.5, unit: "m" });
@@ -909,7 +908,7 @@ describe("mapTravelRuntime：持久状态、寻路执行、插值、相遇、平
       { cid: "C0", name: "旅人", locationName: "地点甲", mapId: "labels", x: 120, y: 120, isPlayer: true },
     ]);
     const parsedSys = parseSys(truth.sys.saveData());
-    const omniScope = { tags: new Set([SYSTEM_OMNISCIENT_TAG]), omniscienceWeight: MAX_OMNISCIENCE_WEIGHT };
+    const omniScope = { tags: new Set([SYSTEM_OMNISCIENT_TAG]) };
     const view = projectMapView(truth, parsedSys, omniScope, "test", { omniscient: true });
     const map = view.maps[0]!;
     const parent = map.regions.find((r) => r.id === "parent")!;
@@ -981,7 +980,7 @@ describe("mapTravelRuntime：持久状态、寻路执行、插值、相遇、平
                 { x: 700, y: 0 },
                 { x: 700, y: 100 },
               ],
-              tags: [{ name: "密道情报", level: 5 }],
+              tags: [["密道情报"]],
             },
             {
               id: "climb_wall",
@@ -1025,8 +1024,8 @@ describe("mapTravelRuntime：持久状态、寻路执行、插值、相遇、平
       },
     ]);
     const parsedSys = parseSys(truth.sys.saveData());
-    const playerScope = { tags: new Set(["aud", "vis", "C0", "西市"]), omniscienceWeight: 0 };
-    const omniScope = { tags: new Set([SYSTEM_OMNISCIENT_TAG]), omniscienceWeight: MAX_OMNISCIENCE_WEIGHT };
+    const playerScope = { tags: new Set(["aud", "vis", "C0", "西市"]) };
+    const omniScope = { tags: new Set([SYSTEM_OMNISCIENT_TAG]) };
 
     // 拟真投影：旅行者自身能力为 climb，可直穿峭壁；带 TAG 的密门对玩家不可见
     const realView = projectMapView(truth, parsedSys, playerScope, "test", { selfCid: "C0", omniscient: false });
@@ -1116,9 +1115,9 @@ describe("mapProjection：多级位置 TAG 经 actionReaderScope 参与区域可
         regions: map.regions.map((region) => ({
           ...region,
           ...(region.id === "reg_campus"
-            ? { tags: [{ name: "王立高等学校", level: 2 }] }
+            ? { tags: [["王立高等学校"]] }
             : region.id === "reg_municipal"
-              ? { tags: [{ name: "市政区", level: 2 }] }
+              ? { tags: [["市政区"]] }
               : {}),
         })),
       })),
@@ -1293,7 +1292,7 @@ describe("location.coords + has_tag 从动公式：Starfall 跨图场景与位�
   it("channel_methods 从动入 has_tag：triggerExpr / actionCatalog / activationContexts / progression.gate.tags 直接命中", () => {
     const world = {
       ...buildWorldTree(0),
-      ...buildWorldActionsTree(["a_channel"], { a_channel: [{ name: "A", level: 1 }] }),
+      ...buildWorldActionsTree(["a_channel"], { a_channel: [["A"]] }),
     };
     const truth = buildLocationTagTruth({ world });
     // 加点门槛直接命中坐标区域链中的高层区域名

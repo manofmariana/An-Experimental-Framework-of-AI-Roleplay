@@ -5,6 +5,7 @@
 import type { CharacterManifest } from "../../src/agents/character.js";
 import { ProjectionBuilder, type ProjectionInput } from "../../src/application/activationContexts.js";
 import type { ReaderRef, RenderHost } from "../../src/compile/render.js";
+import type { TagChains } from "../../src/tags/evaluate.js";
 import { TAG_CATEGORIES, SYSTEM_TAG_NAMES } from "../../src/tags/registry.js";
 import type { ActionDefinition } from "../../src/truth/actionsStore.js";
 import { ArchiveStore } from "../../src/truth/archive.js";
@@ -207,7 +208,7 @@ function minimalActionDefinition(id: string, group: boolean): ActionDefinition {
  */
 export function buildActionElement(
   definition: ActionDefinition,
-  tags: { name: string; level: number }[] = [],
+  tags: TagChains = [],
 ): Record<string, unknown> {
   return { ...definition, id: { value: definition.id, tags } };
 }
@@ -218,7 +219,7 @@ export function buildActionElement(
  */
 export function buildWorldActionsTree(
   ids: readonly string[],
-  tagsById: Record<string, { name: string; level: number }[]> = {},
+  tagsById: Record<string, TagChains> = {},
   groupById: Record<string, boolean> = {},
 ): Record<string, unknown> {
   return {
@@ -328,7 +329,6 @@ export function buildManifest(overrides: Partial<CharacterManifest> & { id: stri
     channel: null,
     acted: false,
     level: { current: 1, upgraded: 1 },
-    omniscience: 0,
     isPlayer: false,
     relations: [],
     tools: [],
@@ -359,7 +359,6 @@ export function buildCharacterState(overrides?: Partial<CharacterState>): Charac
     action_used: false,
     level: { current: 1, upgraded: 1 },
     bonus: 0,
-    omniscience: 0,
     isPlayer: false,
     alive: true,
     travel: null,
@@ -484,7 +483,6 @@ export function characterStateOf(tree: CharacterTree): CharacterState {
       upgraded: shellValueOf(level, "upgraded") as number,
     },
     bonus: shellValueOf(source, "bonus") as number,
-    omniscience: shellValueOf(source, "omniscience") as number,
     isPlayer: shellValueOf(source, "isPlayer") as boolean,
     alive: (shellValueOf(source, "alive") ?? true) as boolean,
     travel: (() => {
@@ -558,8 +556,8 @@ export function buildAdjudication(overrides?: Record<string, unknown>): Record<s
 }
 
 /** 事件（events.json 条目：全字段末端外壳）；id 必填，content 缺省 = `payload-{id}`。 */
-export function buildEvent(overrides: { id: string; t?: number; seq?: number; content?: string; tags?: { name: string; level: number }[] }): Event {
-  const shell = <T extends string | number>(value: T, tags: { name: string; level: number }[] = []): { value: T; tags: { name: string; level: number }[] } => ({ value, tags });
+export function buildEvent(overrides: { id: string; t?: number; seq?: number; content?: string; tags?: TagChains }): Event {
+  const shell = <T extends string | number>(value: T, tags: TagChains = []): { value: T; tags: TagChains } => ({ value, tags });
   return {
     id: shell(overrides.id),
     t: shell(overrides.t ?? 0),
@@ -573,7 +571,7 @@ export function buildEvent(overrides: { id: string; t?: number; seq?: number; co
 export function buildLoreEntry(
   id: string,
   content: string,
-  tags: { name: string; level: number }[] = [],
+  tags: TagChains = [],
   order?: number,
 ): LoreEntry {
   return {
@@ -870,7 +868,6 @@ export function buildLocationCharacterState(overrides: {
   name?: string;
   isPlayer?: boolean;
   appearance?: boolean;
-  omniscience?: number;
   timer?: number | null;
   group?: number;
   vars?: Record<string, unknown>;
@@ -891,7 +888,6 @@ export function buildLocationCharacterState(overrides: {
     name: overrides.name ?? overrides.cid,
     isPlayer: overrides.isPlayer ?? false,
     appearance: overrides.appearance ?? true,
-    omniscience: overrides.omniscience ?? 0,
     timer: overrides.timer === undefined ? 0 : overrides.timer,
     group: overrides.group ?? 0,
     location: location as unknown as CharacterState["location"],

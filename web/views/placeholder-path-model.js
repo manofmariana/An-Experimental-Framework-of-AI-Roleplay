@@ -5,7 +5,7 @@
  * ① buildRefMenu = 「引用」级联菜单数据：顶层两大类——「路径」= 落盘四根
  *    events/lores/characters/world 逐级树（容器逐级展开，数组层经 expandArray 按 [*]/下标
  *    展开，映射层经 expandMap 按 [*]/动态键名展开，characters 根下一段 = cid 字面量或 [*]
- *    轴；带等级 TAG 列表末端（tag_list / tag_content_list）出 值/.tags 两个末端项，
+ *    轴；内容侧 TAG 渠道链列表末端（tag_list / tag_content_list）出 值/.tags 两个末端项，
  *    对象侧纯名列表（tag_object_list）只出值末端，末端止步）；「程序」= 组装源列表 →
  *    content/owner 两末端。characters/world 根并入服务端框架声明并与作者模板深合并
  *    （框架字段由 GET /api/framework 下发，无本地镜像；系统沿途容器/数组下的作者分叉

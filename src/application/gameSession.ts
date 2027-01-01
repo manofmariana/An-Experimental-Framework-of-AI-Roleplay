@@ -61,7 +61,6 @@ import {
 import { groupLocationOf, leafCoordOf, nextStatusDue, sameLocation, type SimChar } from "../scheduler/simulator.js";
 import type { ActionDefinition } from "../truth/actionsStore.js";
 import { actionReaderScope, actorAbilitiesViewOf, readActionScope } from "../truth/actionCatalog.js";
-import { MAX_OMNISCIENCE_WEIGHT } from "../tags/evaluate.js";
 import { SYSTEM_OMNISCIENT_TAG } from "../tags/registry.js";
 import { ArchiveStore, buildArchiveEntry, type ArchiveEntry } from "../truth/archive.js";
 import { CharactersStore, type CharacterState, type CharacterTree } from "../truth/charactersStore.js";
@@ -2604,7 +2603,7 @@ export class GameSession {
       return projectMapView(
         truth,
         parsedSys,
-        { tags: new Set([SYSTEM_OMNISCIENT_TAG]), omniscienceWeight: MAX_OMNISCIENCE_WEIGHT },
+        { tags: new Set([SYSTEM_OMNISCIENT_TAG]) },
         this.worldSetId,
         { omniscient: true },
       );
@@ -2617,7 +2616,7 @@ export class GameSession {
     const scope =
       playerCid !== null
         ? actionReaderScope(truth, playerCid)
-        : { tags: new Set<string>(), omniscienceWeight: 0 };
+        : { tags: new Set<string>() };
     return projectMapView(truth, parsedSys, scope, this.worldSetId, {
       selfCid: playerCid,
       omniscient: false,
@@ -2707,7 +2706,6 @@ export class GameSession {
         : [fromCid];
     const omniscientScope = {
       tags: new Set([SYSTEM_OMNISCIENT_TAG]),
-      omniscienceWeight: MAX_OMNISCIENCE_WEIGHT,
     };
     const travelers = groupCids.map((cid) => {
       const ctx = buildTravelerContext(truth, parsedSys, cid);

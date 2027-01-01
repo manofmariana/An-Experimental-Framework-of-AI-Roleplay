@@ -40,11 +40,11 @@ import {
 const VARS_TAGS_RAW = {
   world: {},
   character: {
-    tags: [{ category: "cid", level: 1 }],
+    tags: [[{ category: "cid" }]],
     children: {
-      cid: { tags: [{ name: "角色感知", level: 1 }, { category: "cid", level: 1 }] },
-      name: { tags: [{ category: "cid", level: 1 }] },
-      location: { tags: [{ category: "cid", level: 1 }] },
+      cid: { tags: [["角色感知"], [{ category: "cid" }]] },
+      name: { tags: [[{ category: "cid" }]] },
+      location: { tags: [[{ category: "cid" }]] },
     },
   },
 };
@@ -200,7 +200,7 @@ describe("全类型实例隐藏槽（投影层全链）", () => {
       });
     const trees = characterTreesOf({ C1: state("C1", "隐者"), C2: state("C2", "路人") });
     // 角色根隐藏 detags：剥离整棵树的 vis@1（隐身）
-    (trees["C1"] as Record<string, unknown>)["detags"] = [{ name: "vis", level: 1 }];
+    (trees["C1"] as Record<string, unknown>)["detags"] = ["vis"];
     const truth = {
       world: new WorldStore(buildWorldTree()),
       sys: new SysStore(
@@ -208,7 +208,7 @@ describe("全类型实例隐藏槽（投影层全链）", () => {
           varsTemplate: MIN_TPL_RAW,
           varsTags: {
             world: {},
-            character: { tags: [{ category: "cid", level: 1 }, { name: "vis", level: 1 }] },
+            character: { tags: [[{ category: "cid" }, "vis"]] },
           },
         }),
       ),
@@ -235,7 +235,7 @@ describe("全类型实例隐藏槽（投影层全链）", () => {
     const host = buildProjectionHost({ kind: "gm" }, hiddenTruth());
     const view = host.vars();
     const tree = view.characters["C1"] as Record<string, unknown>;
-    assert.deepEqual((tree["name"] as { tags: unknown[] }).tags, [{ name: "C1", level: 1 }]);
+    assert.deepEqual((tree["name"] as { tags: unknown[] }).tags, [["C1"]]);
     assert.equal(Object.hasOwn(tree, "detags"), false, "投影树不保留容器层隐藏槽");
   });
 });

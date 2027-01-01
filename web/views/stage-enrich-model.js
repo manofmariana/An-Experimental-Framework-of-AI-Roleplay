@@ -9,7 +9,7 @@
 
 import { sessionAvatarUrl } from "./avatar-cropper.js";
 
-const HIDDEN_TAG_KEYS = new Set(["tags", "detags", "ref", "active_when"]);
+const HIDDEN_TAG_KEYS = new Set(["tags", "detags", "extend_tags", "ref", "active_when"]);
 
 const SAFE_ICON_EXT = /\.(?:png|jpe?g|webp)$/i;
 const UNSAFE_FILENAME_CHARS = /[/\\]|\.\.|[\x00-\x1f\x7f]/;

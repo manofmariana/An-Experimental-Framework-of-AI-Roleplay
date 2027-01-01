@@ -20,9 +20,9 @@
  *   抛错兜底）。
  *
  * createVarsTagsEditor：渲染 vars-tags-model 视图模型——声明树每个节点（含根节点
- * 自身）挂附加条目 chip（名称/类别 + 等级小字 + ×），行尾小型添加（下拉选「名称」
- * （datalist 给出内置系统 TAG 与已有名称建议，允许自由输入）或「cid 类别」（按属主分发）
- * + level 1-19）；结构化数组节点整型挂载（{tags, array} 形式，扇出到元素结构全部
+ * 自身）挂附加渠道链 chip（DNF 链内以 ∧ 连接，字符串原名或「类·类别」+ ×），行尾小型添加
+ * （下拉选「渠道链」（datalist 给出内置系统 TAG 与已有名称建议，允许自由输入）或开放类别）；
+ * 结构化数组节点整型挂载（{tags, array} 形式，扇出到元素结构全部
  * 末端），存在 children 旧形态时只读提示（不在本编辑器管理面）。
  *
  * el/model 注入，import 期零副作用。
@@ -1189,23 +1189,32 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
     return b;
   }
 
-  /** 附加条目 chips：{name} 原名、{category} 显示「类·名」；行尾小型添加（下拉选名称/「cid 类别」）。 */
+  /** 附加渠道链 chips：字符串原名、{category} 显示「类·名」，链内以 ∧ 连接；行尾小型添加。 */
+  function formatAttachChain(chain) {
+    if (!Array.isArray(chain) || chain.length === 0) return "[]";
+    return chain.map((e) => (typeof e === "string" ? e : `类·${e.category}`)).join(" ∧ ");
+  }
   function renderChips(node) {
     const box = el("span", "vte-chips");
-    node.entries.forEach((entry, i) => {
+    node.entries.forEach((chain, i) => {
+      const label = formatAttachChain(chain);
       const chip = el("span", "vte-chip");
-      chip.appendChild(el("span", null, "name" in entry ? entry.name : `类·${entry.category}`));
-      chip.appendChild(el("span", "vte-chip-level", `Lv${entry.level}`));
+      chip.appendChild(el("span", null, label));
       const x = el("button", "vte-chip-x", "×");
       x.title = "移除";
-      x.setAttribute("aria-label", `移除 ${"name" in entry ? entry.name : `类·${entry.category}`}`);
+      x.setAttribute("aria-label", `移除 ${label}`);
       x.onclick = () => runOp(() => model.setNodeTags(root, node.path, node.entries.filter((_, j) => j !== i)));
       chip.appendChild(x);
       box.appendChild(chip);
     });
     const kind = el("select");
     kind.setAttribute("aria-label", "附加条目类别");
-    for (const [value, label] of [["name", "名称"], ["cid", "cid 类别（按属主分发）"]]) {
+    for (const [value, label] of [
+      ["name", "渠道链"],
+      ["cid", "cid 类别（按属主分发）"],
+      ["channel", "channel 类别"],
+      ["location", "location 类别"],
+    ]) {
       const opt = el("option", null, label);
       opt.value = value;
       kind.appendChild(opt);
@@ -1213,31 +1222,28 @@ export function createVarsTagsEditor({ el, model, tagNames }) {
     const name = el("input");
     name.type = "text";
     name.setAttribute("list", datalistId);
-    name.placeholder = "TAG 名";
-    name.setAttribute("aria-label", "TAG 名");
+    name.placeholder = "TAG 名（链内用 ∧ / , 分隔）";
+    name.setAttribute("aria-label", "渠道链 TAG 名");
     kind.onchange = () => {
       name.disabled = kind.value !== "name";
     };
-    const level = el("input");
-    level.type = "number";
-    level.min = "1";
-    level.max = "19";
-    level.value = "1";
-    level.title = "等级 1-19（20 级为系统全知独占层）";
-    level.setAttribute("aria-label", "TAG 等级（1-19）");
-    const add = iconBtn("+", "添加附加条目", () =>
+    const add = iconBtn("+", "添加附加渠道链", () =>
       runOp(() => {
-        const lv = Number(level.value);
-        if (kind.value === "cid") {
-          model.setNodeTags(root, node.path, [...node.entries, { category: "cid", level: lv }]);
+        if (kind.value !== "name") {
+          model.setNodeTags(root, node.path, [...node.entries, [{ category: kind.value }]]);
           return;
         }
-        const nm = name.value.trim();
-        if (nm === "") throw new Error("TAG 名不能为空");
-        model.setNodeTags(root, node.path, [...node.entries, { name: nm, level: lv }]);
+        const raw = name.value.trim();
+        if (raw === "") throw new Error("TAG 名不能为空");
+        const chain = raw
+          .split(/[∧&,，、]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (chain.length === 0) throw new Error("TAG 名不能为空");
+        model.setNodeTags(root, node.path, [...node.entries, chain]);
       }),
     );
-    box.append(kind, name, level, add);
+    box.append(kind, name, add);
     return box;
   }
 

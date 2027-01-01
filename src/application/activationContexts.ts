@@ -10,15 +10,14 @@
  * （仅两处取数范围截取：prose 读者的事件滑窗 = 供给窗口截取，不是过滤；prose 读者的
  * lores = 本轮参与者触发集，保正文 lore 触发制语义），TAG 过滤统一收进引擎逐末端求值。
  * TAG 过滤上下文（四根同一读者口径）：角色读者有效 TAG 集 = 落盘 has_tag 池纯名集
- * （从动公式已并入 cid、多级坐标区域链、地点名、频道编号与 channel_methods）+ 叙事
- * 全知权重（omniscience 系统字段，0–19），开放类别实例 = cid/channel/location 三类
+ * （从动公式已并入 cid、多级坐标区域链、地点名、频道编号与 channel_methods），
+ * 开放类别实例 = cid/channel/location 三类
  *（location = 各角色 location.coords[*].regions ∪ 地点名；命中归一化为类别记号）；
- * GM/正文 = 权重 19 + 持系统全知
- *（穿透 1–20 级）。characters 根全量遍历（一切读者同一取数范围；每角色 = 单棵实例树），
- * world/characters 两根供给前做 vars-tags 附加层的读取期合并（cid 类按属主分发、
- * 不物化进实例值；自顶向下合并 tags 并剥离 detags），对 appearance=false 角色的非
- * workingset 末端虚拟挂载 {fappear, 19 级}（不落盘、不污染 TAG 池），对同非零组同先攻值
- * 他人的 workingset[] 在角色读视图中剥离言行末端。
+ * GM/正文 = 持系统全知（恒穿透任意 DNF 链条）。characters 根全量遍历（一切读者同一取数范围；
+ * 每角色 = 单棵实例树），world/characters 两根供给前做 vars-tags 附加层的读取期合并
+ * （cid 类按属主分发、不物化进实例值；自顶向下合并 tags、剥离 detags 并应用 extend_tags），
+ * 对 appearance=false 角色的非 workingset 末端虚拟对全部既有链并入 fappear（不落盘、
+ * 不污染 TAG 池），对同非零组同先攻值他人的 workingset[] 在角色读视图中剥离言行末端。
  * 身份替换 = 组装后处理统一出口（renderIdentity：角色 =
  * renderForReader/renderRefsForReader；GM = refs 渲染、事件保持 @ID 原文；正文 =
  * renderForGm 演员表渲染、refs 保持原文）；events 根 string 末端由引擎过 cid 模式。
@@ -37,15 +36,13 @@ import type {
 import type { IncidentHit } from "../scheduler/incident.js";
 import {
   BONUS_TAG,
-  FAPPEAR_LEVEL,
   FAPPEAR_TAG,
   SYSTEM_OMNISCIENT_TAG,
   TAG_CATEGORIES,
   UPGRADE_TAG,
-  progressGateLevel,
   type TagCategory,
 } from "../tags/registry.js";
-import { evaluateTagFilter, MAX_OMNISCIENCE_WEIGHT, type ReaderScope } from "../tags/evaluate.js";
+import { evaluateTagFilter, extendAllChains, type ReaderScope } from "../tags/evaluate.js";
 import type { CharacterState } from "../truth/charactersStore.js";
 
 import {
@@ -128,9 +125,9 @@ function e(content: string, extra?: { owner?: string; identity?: IdentityMode })
 
 /**
  * 后台角色变量树的虚拟挂载变换（不落盘、不污染 TAG 池）：
- * appearance=false 角色的非 workingset 末端追加 {fappear, 19 级} 内容侧挂载——系统全知（权重 19
- * + 20 级独占）与最高叙事全知（权重 19）恒见；权重 0-18 的读者须持 fappear 纯名
- * 否则不可见。顶层 workingset 跳过挂载（由各末端自身 TAG 控制可见性）。
+ * appearance=false 角色的非 workingset 末端对全部既有渠道链并入 fappear（空集合化为
+ * [[fappear]]）——系统全知恒见，普通读者须持 fappear 纯名方可放行。
+ * 顶层 workingset 跳过挂载（由各末端自身 TAG 控制可见性）。
  * 调用方对属主 = 读者的子树跳过本变换（自豁免）。
  */
 function withBackgroundMount(node: unknown, skipWorkingset = false): unknown {
@@ -138,8 +135,7 @@ function withBackgroundMount(node: unknown, skipWorkingset = false): unknown {
   if (isShellInstance(node)) {
     return {
       ...node,
-      tags: [...node.tags, { name: FAPPEAR_TAG, level: FAPPEAR_LEVEL }],
-      ...(node.detags !== undefined ? { detags: node.detags } : {}),
+      tags: extendAllChains(node.tags, FAPPEAR_TAG),
     };
   }
   if (Array.isArray(node)) return node.map((item) => withBackgroundMount(item, false));
@@ -191,11 +187,10 @@ function isolateWorkingsetView(raw: unknown): unknown[] {
 }
 
 /**
- * 进度门控挂载（不落盘）：在系统末端常挂对应系统 TAG 于普通认知层最低级
- *（progressGateLevel = 感知层层数 + 1）。池内是否持有该 TAG 由 has_tag 池 union 的 sys
- * 项按条件决定（有未处理等级 / 有可分配点数）；持有 = 该末端放行，不持有 = 判 fail——
- * 升级语法段与余额播报段据此各自门控。感知层与 vars-tags 的 cid 类属主挂载同级取或，
- * 不能单独门控，故用独立等级组。
+ * 进度门控挂载（不落盘）：在系统末端对全部既有渠道链并入对应系统 TAG（空集合化为
+ * [[tag]]）。池内是否持有该 TAG 由 has_tag 池 union 的 sys 项按条件决定
+ * （有未处理等级 / 有可分配点数）；持有 = 该末端放行，不持有 = 判 fail——
+ * 升级语法段与余额播报段据此各自门控。
  */
 /**
  * 进度门控挂载的写前副本：实例树是真相（commit 后恒冻结），门控挂载只改读取期视图。
@@ -204,7 +199,14 @@ function isolateWorkingsetView(raw: unknown): unknown[] {
 function progressGateView(tree: Record<string, unknown>): Record<string, unknown> {
   const copyShell = (node: unknown): unknown =>
     isShellInstance(node)
-      ? { ...node, tags: [...node.tags], ...(node.detags !== undefined ? { detags: [...node.detags] } : {}) }
+      ? {
+          ...node,
+          tags: node.tags.map((chain) => [...chain]),
+          ...(node.detags !== undefined ? { detags: [...node.detags] } : {}),
+          ...(node.extend_tags !== undefined
+            ? { extend_tags: node.extend_tags.map((rule) => ({ when: [...rule.when], add: [...rule.add] })) }
+            : {}),
+        }
       : node;
   const out: Record<string, unknown> = { ...tree };
   out["bonus"] = copyShell(out["bonus"]);
@@ -223,14 +225,13 @@ function mountProgressGate(
   node: Record<string, unknown>,
   key: string,
   tag: string,
-  gateLevel: number,
 ): void {
   const terminal = node[key];
   if (!isTerminalInstance(terminal)) return;
   node[key] = {
+    ...terminal,
     value: terminal.value,
-    tags: [...terminal.tags, { name: tag, level: gateLevel }],
-    ...(terminal.detags !== undefined ? { detags: terminal.detags } : {}),
+    tags: extendAllChains(terminal.tags, tag),
   };
 }
 
@@ -316,22 +317,20 @@ class Projection implements RenderHost {
   /**
    * 角色读者的 TAG 过滤上下文（事件/lore/vars 同一口径）：
    * 有效 TAG 集 = 对象侧有效池（has_tag；自身 cid、多级坐标区域链、地点名、频道号与
-   * channel_methods 均经 union sys 项从动入池）；叙事全知权重 = omniscience 系统字段
-   *（0–19）；开放类别实例集 = cid/channel/location 三类（命中归一化为类别记号）。
+   * channel_methods 均经 union sys 项从动入池）；
+   * 开放类别实例集 = cid/channel/location 三类（命中归一化为类别记号）。
    */
   private characterScope(cid: string): ReaderScope {
-    const state = this.truth.characters.get(cid);
     const tags = new Set(this.truth.characters.tagNames(cid));
     return {
       tags,
-      omniscienceWeight: state.omniscience,
       categoryInstances: this.categoryInstances(),
     };
   }
 
-  /** GM/正文读者的过滤上下文：权重 19 + 持系统全知（1–20 级全集可见）。 */
+  /** GM/正文读者的过滤上下文：持系统全知（恒穿透任意 DNF 链条）。 */
   private omniscientScope(): ReaderScope {
-    return { tags: new Set([SYSTEM_OMNISCIENT_TAG]), omniscienceWeight: MAX_OMNISCIENCE_WEIGHT };
+    return { tags: new Set([SYSTEM_OMNISCIENT_TAG]) };
   }
 
   /** 组装源取数：同一 source 按读者限定取数范围（定义读者无关，取数读者有关）。 */
@@ -524,11 +523,11 @@ class Projection implements RenderHost {
    * 取数范围按读者供给（过滤在引擎逐末端求值）：
    * - events：character/GM = 全量；prose = 正文滑窗截取（取数范围，不是过滤）；
    * - lores：character/GM = 全量；prose = 本轮参与者触发集（参与者有效 TAG 名并集按
-   *   权重 0 对 content.tags 求值——保正文 lore 触发制语义；enabled 是元数据不参与）；
+   *   普通读者口径对 content.tags 求值——保正文 lore 触发制语义；enabled 是元数据不参与）；
    * - characters：全量遍历（一切读者同一取数范围），每角色 = 该角色的单棵实例树
    *   （框架字段与作者变量同树，末端 tags 即内容侧挂载）；对 appearance=false 角色的全部末端
-   *   虚拟挂载 {fappear, 19 级}（见 withBackgroundMount）——系统全知（权重 19 + 20 级独占）
-   *   与最高叙事全知（权重 19）恒见，权重 0-18 读者须持 fappear 纯名方可见后台角色变量。
+   *   虚拟对既有链并入 fappear（见 withBackgroundMount）——系统全知恒见，
+   *   普通读者须持 fappear 纯名方可见后台角色变量。
    *   自豁免：属主 = 读者的子树不挂载（自己的变量自己恒见——邀请应答时受邀者仍在后台，
    *   是后台读者的唯一场景）；
    * - world：整棵变量树（含 time 系统分支）。
@@ -543,7 +542,6 @@ class Projection implements RenderHost {
     const selfCid = selfState?.cid ?? null;
     // vars-tags {category} 条目合法性基准 = 固定开放类别集合
     const categories = new Set<string>(TAG_CATEGORIES);
-    const gateLevel = progressGateLevel(sys.template.perceptionLevels);
     const worldAttach = resolveAttachLayers(sys.varsTags.world, sys.template.world, { categories });
     const worldTree = truth.world.world;
     const characters = Object.fromEntries(
@@ -557,10 +555,10 @@ class Projection implements RenderHost {
           }) as Record<string, unknown>,
         );
         // 两条独立门控：level.upgraded（升级入口/语法段）与 bonus（余额播报）
-        mountProgressGate(tree, "bonus", BONUS_TAG, gateLevel);
+        mountProgressGate(tree, "bonus", BONUS_TAG);
         const level = tree["level"];
         if (typeof level === "object" && level !== null && !Array.isArray(level)) {
-          mountProgressGate(level as Record<string, unknown>, "upgraded", UPGRADE_TAG, gateLevel);
+          mountProgressGate(level as Record<string, unknown>, "upgraded", UPGRADE_TAG);
         }
         if (selfState !== null && shouldIsolateWorkingset(selfState, cid, state)) {
           tree["workingset"] = isolateWorkingsetView(tree["workingset"]);
@@ -584,7 +582,6 @@ class Projection implements RenderHost {
             ]),
           ),
         ),
-        omniscienceWeight: 0,
         categoryInstances: this.categoryInstances(),
       };
       const filtered: Record<string, readonly unknown[]> = {};

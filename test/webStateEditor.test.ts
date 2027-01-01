@@ -619,7 +619,7 @@ describe("状态编辑器：系统沿途容器下作者分叉可直编", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 全类型隐藏 TAG 槽编辑（tags / detags，1-19 级）
+// 全类型隐藏 TAG 槽编辑（DNF tags 渠道链 / detags 剥离名）
 // ---------------------------------------------------------------------------
 
 /** 全层级夹具：普通容器 / 数组元素 / 字典条目 / 末端都带隐藏槽。 */
@@ -642,11 +642,11 @@ function tagHarness() {
       mood: shell("开心"),
       profile: {
         nickname: shell("小王"),
-        tags: [{ name: "公开", level: 2 }],
-        detags: [{ name: "vis", level: 1 }],
+        tags: [["公开"]],
+        detags: ["vis"],
       },
-      bag: [{ name: shell("铁剑"), tags: [{ name: "元素", level: 3 }], detags: [{ name: "辨识", level: 1 }] }],
-      registry: { A: { v: shell(1), tags: [{ name: "条目", level: 2 }] } },
+      bag: [{ name: shell("铁剑"), tags: [["元素"]], detags: ["辨识"] }],
+      registry: { A: { v: shell(1), tags: [["条目"]] } },
     },
   };
   return harness({ runId: "000001", varsTemplate, characters });
@@ -700,7 +700,7 @@ describe("状态编辑器：全类型隐藏 TAG 槽", () => {
     assert.ok(tagsButtonIn(overlay, "mood"));
   });
 
-  it("根级 tags 与 detags 编辑：等级 1-19、20 级原位报错、保存载荷落根隐藏槽", async () => {
+  it("根级 tags 与 detags 编辑：DNF 渠道链、空值原位报错、广播空链、保存载荷落根隐藏槽", async () => {
     const h = tagHarness();
     await openStateEditor(h.deps);
     const overlay = h.mounted[0]!;
@@ -708,35 +708,38 @@ describe("状态编辑器：全类型隐藏 TAG 槽", () => {
     tagsButtonIn(overlay, "角色根").onclick!();
 
     const tagsForm = formWithText(overlay, "内容侧 tags（正向附加）");
-    const detagsForm = formWithText(overlay, "内容侧 detags（负向移除）");
     const levelInputs = walk(tagsForm).filter((n) => n.tag === "input" && n.type === "number");
-    assert.equal(levelInputs[0]!.min, "1");
-    assert.equal(levelInputs[0]!.max, "19");
+    assert.equal(levelInputs.length, 0, "DNF 渠道链编辑器不应渲染等级输入框");
 
-    // 20 级拒收：原位错误行提示
+    // 空输入拒收：原位错误行提示
     const nameInput = walk(tagsForm).find((n) => n.tag === "input" && n.type === "text")!;
-    nameInput.value = "公开";
-    levelInputs[0]!.value = "20";
+    nameInput.value = "   ";
     addButtonIn(tagsForm).onclick!();
-    assert.ok(walk(overlay).some((n) => n.textContent.includes("1-19")), "20 级应原位报错");
+    assert.ok(walk(overlay).some((n) => n.textContent.includes("TAG 名不能为空")), "空 TAG 应原位报错");
 
-    // 19 级合法
+    // 合取渠道链（公开 ∧ vis）
     const form2 = formWithText(overlay, "内容侧 tags（正向附加）");
-    walk(form2).find((n) => n.tag === "input" && n.type === "text")!.value = "公开";
-    walk(form2).filter((n) => n.tag === "input" && n.type === "number")[0]!.value = "19";
+    walk(form2).find((n) => n.tag === "input" && n.type === "text")!.value = "公开 ∧ vis";
     addButtonIn(form2).onclick!();
-    assert.ok(walk(overlay).some((n) => n.textContent === "Lv19"));
+    assert.ok(walk(overlay).some((n) => n.textContent === "公开 ∧ vis"));
+
+    // 显式广播空链（[]）
+    const form3 = formWithText(overlay, "内容侧 tags（正向附加）");
+    walk(form3).find((n) => n.tag === "input" && n.type === "text")!.value = "[]";
+    addButtonIn(form3).onclick!();
+    assert.ok(walk(overlay).some((n) => n.textContent === "[]"));
 
     const negName = walk(formWithText(overlay, "内容侧 detags（负向移除）")).find(
       (n) => n.tag === "input" && n.type === "text",
     )!;
     negName.value = "vis";
     addButtonIn(formWithText(overlay, "内容侧 detags（负向移除）")).onclick!();
+    assert.ok(walk(overlay).some((n) => n.textContent === "−vis"));
 
     await findByText(overlay, "button", "保存").onclick!();
     const saved = h.puts.at(-1)!.body.characters as Record<string, any>;
-    assert.deepEqual(saved.C1001.tags, [{ name: "公开", level: 19 }]);
-    assert.deepEqual(saved.C1001.detags, [{ name: "vis", level: 1 }]);
+    assert.deepEqual(saved.C1001.tags, [["公开", "vis"], []]);
+    assert.deepEqual(saved.C1001.detags, ["vis"]);
   });
 
   it("容器 / 数组元素 / 字典条目的 detags 与 tags 编辑各自落位", async () => {
@@ -754,14 +757,14 @@ describe("状态编辑器：全类型隐藏 TAG 槽", () => {
     addButtonIn(formWithText(overlay, "内容侧 detags（负向移除）")).onclick!();
     tagsButtonIn(overlay, "profile").onclick!();
 
-    // 数组元素：追加 tags 条目
+    // 数组元素：追加 tags 渠道链
     tagsButtonIn(overlay, "0").onclick!();
     const elemTags = formWithText(overlay, "内容侧 tags（正向附加）");
     walk(elemTags).find((n) => n.tag === "input" && n.type === "text")!.value = "防火";
     addButtonIn(elemTags).onclick!();
     tagsButtonIn(overlay, "0").onclick!();
 
-    // 字典条目：追加 tags 条目
+    // 字典条目：追加 tags 渠道链
     tagsButtonIn(overlay, "A").onclick!();
     const mapTags = formWithText(overlay, "内容侧 tags（正向附加）");
     walk(mapTags).find((n) => n.tag === "input" && n.type === "text")!.value = "条目二";
@@ -769,19 +772,10 @@ describe("状态编辑器：全类型隐藏 TAG 槽", () => {
 
     await findByText(overlay, "button", "保存").onclick!();
     const saved = h.puts.at(-1)!.body.characters as Record<string, any>;
-    assert.deepEqual(saved.C1001.profile.detags, [
-      { name: "vis", level: 1 },
-      { name: "aud", level: 1 },
-    ]);
-    assert.deepEqual(saved.C1001.profile.tags, [{ name: "公开", level: 2 }]);
-    assert.deepEqual(saved.C1001.bag[0].tags, [
-      { name: "元素", level: 3 },
-      { name: "防火", level: 1 },
-    ]);
-    assert.deepEqual(saved.C1001.registry.A.tags, [
-      { name: "条目", level: 2 },
-      { name: "条目二", level: 1 },
-    ]);
+    assert.deepEqual(saved.C1001.profile.detags, ["vis", "aud"]);
+    assert.deepEqual(saved.C1001.profile.tags, [["公开"]]);
+    assert.deepEqual(saved.C1001.bag[0].tags, [["元素"], ["防火"]]);
+    assert.deepEqual(saved.C1001.registry.A.tags, [["条目"], ["条目二"]]);
   });
 });
 

@@ -10,7 +10,7 @@
  *   - 持续为真（true → true）：不重复触发一次性副作用（不重复推送 `ui_event`、不重复
  *     顶入数组等）；
  *   - 下降沿（true → false）：倒序撤回 `while_true` 快照并删除激活键；
- * - 效果：对象侧 TAG 增删替换、内容侧 tags/detags（复用 varOps.mutateContentTags）、
+ * - 效果：对象侧 TAG 增删替换、内容侧 tags/detags/extend_tags（复用 varOps.mutateContentTags）、
  *   标量赋值（复用 varOps.setScalarIdempotent，同值幂等静默）、结构化元素拷贝/移除
  *   （varOps.copyVarElement/removeVarElement）、持续状态施加/移除（statusEffects）、
  *   角色死亡态、唤醒 GM（sys.gm_trigger = true）、前端具名事件；
@@ -18,6 +18,13 @@
  * - 单次求值最多循环 `MAX_TRIGGER_PASSES = 8` 轮直至收敛，防级联死循环。
  */
 import { defaultDice, type DicePort } from "../ports.js";
+import {
+  normalizeTagChains,
+  normalizeTagExtend,
+  type TagChains,
+  type TagExtendInput,
+  type TagExtendRule,
+} from "../tags/evaluate.js";
 import { getByPath, type VarChange } from "../truth/varChanges.js";
 import {
   copyVarElement,
@@ -43,7 +50,7 @@ import {
   type TriggerEffectSpec,
   type TriggerLifecycle,
 } from "../vars/triggers.js";
-import { isShellInstance, type TagMount } from "../vars/tree.js";
+import { isShellInstance } from "../vars/tree.js";
 import { reconcileDeadCharacters } from "./scheduleEffects.js";
 import {
   applyStatusEffect,
@@ -87,8 +94,8 @@ type TriggerWithdrawal =
   | {
       kind: "content_tag";
       path: string;
-      channel: "tags" | "detags";
-      before: TagMount[];
+      channel: "tags" | "detags" | "extend_tags";
+      before: TagChains | string[] | TagExtendRule[];
     }
   | {
       kind: "set_var";
@@ -269,28 +276,38 @@ function readCharacterTagPool(truth: TruthStores, cid: string, field: string): s
   return stringList(scalarOfNode((tree as Record<string, unknown>)[field]));
 }
 
-function readContentMounts(
+function readContentMeta(
   truth: TruthStores,
   path: string,
-  channel: "tags" | "detags",
-): TagMount[] {
+  channel: "tags" | "detags" | "extend_tags",
+): TagChains | string[] | TagExtendRule[] {
   const node = readTruthNode(truth, path);
   if (node === undefined) return [];
-  const rawList = isShellInstance(node)
+  const raw = isShellInstance(node)
     ? channel === "tags"
       ? node.tags
-      : (node.detags ?? [])
-    : isPlainObject(node) && Array.isArray(node[channel])
-      ? (node[channel] as unknown[])
-      : [];
-  if (!Array.isArray(rawList)) return [];
-  const out: TagMount[] = [];
-  for (const item of rawList) {
-    if (isPlainObject(item) && typeof item["name"] === "string" && typeof item["level"] === "number") {
-      out.push({ name: item["name"], level: item["level"] });
+      : channel === "detags"
+        ? (node.detags ?? [])
+        : (node.extend_tags ?? [])
+    : isPlainObject(node)
+      ? node[channel]
+      : undefined;
+  if (raw === undefined || raw === null) return [];
+  try {
+    if (channel === "tags") {
+      if (!Array.isArray(raw)) return [];
+      const valid = raw.every(
+        (chain) => Array.isArray(chain) && chain.every((tag) => typeof tag === "string" && tag.length > 0),
+      );
+      return valid ? normalizeTagChains(raw as readonly (readonly string[])[]) : [];
     }
+    if (channel === "detags") {
+      return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+    }
+    return normalizeTagExtend(raw as TagExtendInput);
+  } catch {
+    return [];
   }
-  return out;
 }
 
 function setCharacterTagPools(
@@ -372,16 +389,54 @@ function executeEffect(
     case "content_tag": {
       const path = renderTemplateText(effect.path, scope, primary);
       const channel = effect.channel ?? "tags";
-      const tag = renderTemplateText(effect.tag, scope, primary);
-      if (tag === "") return false;
-      const mounts: TagMount[] = [{ name: tag, level: effect.level ?? 1 }];
+      let value: TagChains | string[] | TagExtendRule[];
+      if (channel === "tags") {
+        const rawChains =
+          effect.chains !== undefined
+            ? effect.chains
+            : effect.chain !== undefined
+              ? [effect.chain]
+              : effect.tag !== undefined
+                ? [[effect.tag]]
+                : [];
+        const renderedChains: TagChains = [];
+        for (const chain of rawChains) {
+          const rendered = chain
+            .map((item) => renderTemplateText(item, scope, primary))
+            .filter((item) => item !== "");
+          if (chain.length > 0 && rendered.length === 0) continue;
+          renderedChains.push(rendered);
+        }
+        if (renderedChains.length === 0 && !(effect.op === "replace" && rawChains.length === 0)) {
+          return false;
+        }
+        value = renderedChains;
+      } else if (channel === "detags") {
+        const rawTags =
+          effect.tags !== undefined
+            ? effect.tags
+            : effect.tag !== undefined
+              ? [effect.tag]
+              : [];
+        const renderedTags = rawTags
+          .map((item) => renderTemplateText(item, scope, primary))
+          .filter((item) => item !== "");
+        if (renderedTags.length === 0 && !(effect.op === "replace" && rawTags.length === 0)) {
+          return false;
+        }
+        value = renderedTags;
+      } else {
+        if (effect.extend_tags === undefined) return false;
+        const renderedExtend = renderPayload(effect.extend_tags, scope, primary) as TagExtendInput;
+        value = normalizeTagExtend(renderedExtend);
+      }
       if (effect.lifecycle === "while_true") {
-        withdrawals.push({ kind: "content_tag", path, channel, before: readContentMounts(truth, path, channel) });
+        withdrawals.push({ kind: "content_tag", path, channel, before: readContentMeta(truth, path, channel) });
       }
       passChanges.push(
         ...mutateContentTags(
           { world: truth.world, characters: truth.characters },
-          { path, op: effect.op, channel, mounts, writeChannel: "program" },
+          { path, op: effect.op, channel, value, writeChannel: "program" },
           deps,
         ),
       );
@@ -588,14 +643,25 @@ function applyWithdrawals(
       } else if (withdrawal.kind === "content_tag") {
         const path = withdrawal.path;
         const channel = withdrawal.channel;
-        if (typeof path !== "string" || (channel !== "tags" && channel !== "detags")) continue;
-        const before = readContentMounts(truth, path, channel);
+        if (
+          typeof path !== "string" ||
+          (channel !== "tags" && channel !== "detags" && channel !== "extend_tags")
+        ) {
+          continue;
+        }
+        const before = readContentMeta(truth, path, channel);
         const target = Array.isArray(withdrawal.before) ? withdrawal.before : [];
         if (sameJson(before, target)) continue;
         changes.push(
           ...mutateContentTags(
             { world: truth.world, characters: truth.characters },
-            { path, op: "replace", channel, mounts: target as TagMount[], writeChannel: "program" },
+            {
+              path,
+              op: "replace",
+              channel,
+              value: target as TagChains | string[] | TagExtendRule[],
+              writeChannel: "program",
+            },
             deps,
           ),
         );

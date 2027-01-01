@@ -1,11 +1,9 @@
-export interface OpeningTagDraft {
-  name: string;
-  level: number;
-}
+export type OpeningTagChain = string[];
+export type OpeningTagChains = OpeningTagChain[];
 
 export interface OpeningEventDraft {
   content: string;
-  tags: OpeningTagDraft[];
+  tags: OpeningTagChains;
 }
 
 export interface OpeningDraft {
@@ -18,7 +16,7 @@ export interface OpeningDraft {
 
 export interface SerializedOpeningEvent {
   content: string;
-  tags?: OpeningTagDraft[];
+  tags?: OpeningTagChains;
 }
 
 export interface SerializedOpeningGreeting {
@@ -29,7 +27,7 @@ export interface SerializedOpeningGreeting {
   events?: SerializedOpeningEvent[];
 }
 
-export function normalizeOpeningTag(raw: unknown): OpeningTagDraft;
+export function normalizeOpeningTag(raw: unknown): OpeningTagChain;
 export function normalizeOpeningEvent(raw: unknown): OpeningEventDraft;
 export function normalizeOpeningDraft(raw: unknown, index?: number): OpeningDraft;
 export function normalizeOpeningsList(raw: unknown): OpeningDraft[];
@@ -63,7 +61,7 @@ export function addOpeningEventTag(
   list: readonly OpeningDraft[],
   openingIndex: number,
   eventIndex: number,
-  tag?: Partial<OpeningTagDraft>,
+  chain?: readonly string[],
 ): OpeningDraft[];
 export function removeOpeningEventTag(
   list: readonly OpeningDraft[],
@@ -76,7 +74,7 @@ export function updateOpeningEventTag(
   openingIndex: number,
   eventIndex: number,
   tagIndex: number,
-  patch: Partial<OpeningTagDraft>,
+  chain: readonly string[],
 ): OpeningDraft[];
 export function validateOpeningsDraft(list: readonly unknown[]): { ok: boolean; errors: string[] };
 export function serializeOpeningsDraft(list: readonly OpeningDraft[]): SerializedOpeningGreeting[];

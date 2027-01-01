@@ -103,7 +103,7 @@ const ATTACK: ActionDefinition = {
   notice: "{actor} 攻击了 {target}",
 };
 
-/** 公共动作：秘技（id 末端挂 1 级 TAG，未持该 TAG 的读者不可见）。 */
+/** 公共动作：秘技（id 末端挂 TAG，未持该 TAG 的读者不可见）。 */
 const SECRET: ActionDefinition = {
   ...ATTACK,
   id: "secret",
@@ -113,7 +113,7 @@ const SECRET: ActionDefinition = {
 
 const PUBLIC_ACTIONS = { actions: { attack: ATTACK, secret: SECRET } };
 const PUBLIC_IDS = ["attack", "secret"];
-const PUBLIC_TAGS = { secret: [{ name: "秘密", level: 1 }] };
+const PUBLIC_TAGS = { secret: [["秘密"]] };
 
 /** 玩家/角色的私有动作：潜袭（双输入、无骰、落 HP）。 */
 const STRIKE: ActionDefinition = {
@@ -294,7 +294,7 @@ describe("readActionScope（公共可见 ∪ 私有，按名称）", () => {
         vars: {
           attachtags: [],
           actions: [
-            { ...buildActionElement(STRIKE), id: { value: "strike", tags: [{ name: "秘密", level: 1 }] } },
+            { ...buildActionElement(STRIKE), id: { value: "strike", tags: [["秘密"]] } },
           ],
         },
       },

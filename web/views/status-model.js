@@ -108,7 +108,7 @@ function safeJson(value) {
   }
 }
 
-/** 末端值显示：null/undefined → —；boolean → 是/否；string[] → 、连接；{name,level}[] → 名称 LvN；对象 → JSON。 */
+/** 末端值显示：null/undefined → —；boolean → 是/否；string[] → 、连接；string[][]（DNF 渠道链）→ A ∧ B / C；对象 → JSON。 */
 export function formatStatusValue(value) {
   if (value === null || value === undefined) return "—";
   if (typeof value === "boolean") return value ? "是" : "否";
@@ -119,10 +119,10 @@ export function formatStatusValue(value) {
     if (value.every((item) => typeof item === "string")) return value.join("、");
     if (
       value.every(
-        (item) => isPlainObject(item) && typeof item.name === "string" && typeof item.level === "number",
+        (chain) => Array.isArray(chain) && chain.every((item) => typeof item === "string"),
       )
     ) {
-      return value.map((item) => `${item.name} Lv${item.level}`).join("、");
+      return value.map((chain) => (chain.length === 0 ? "[]" : chain.join(" ∧ "))).join(" / ");
     }
     return safeJson(value);
   }
@@ -572,7 +572,6 @@ export const SYSTEM_CHAR_KEYS = new Set([
   "reaction",
   "level",
   "bonus",
-  "omniscience",
   "location",
   "initiative",
   "relations",
@@ -606,7 +605,7 @@ export const SYSTEM_META_AUTHOR_KEYS = new Set([
   "removeabilities",
 ]);
 
-/** 实例节点隐藏元槽键（内容侧 tags / detags 与实例行为 ref / active_when；不当作业务子变量呈现）。 */
+/** 实例节点隐藏元槽键（内容侧 tags / detags / extend_tags 与实例行为 ref / active_when；不当作业务子变量呈现）。 */
 const HIDDEN_TAG_KEYS = HIDDEN_META_KEYS;
 
 /**
@@ -652,7 +651,6 @@ const SYSTEM_DETAIL_KEYS = [
   { key: "acted", label: "行动", segments: ["acted"], format: "acted" },
   { key: "action_used", label: "动作", segments: ["action_used"], format: "actionUsed" },
   { key: "reaction", label: "反应", segments: ["reaction"] },
-  { key: "omniscience", label: "全知", segments: ["omniscience"] },
   { key: "initiative", label: "先攻", segments: ["initiative", "value"] },
 ];
 

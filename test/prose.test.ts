@@ -45,8 +45,8 @@ describe("prose 输入", () => {
     const truth = buildTruthStores({
       characters: { C1001: buildCharacterState({ name: "林雾" }) },
       lores: [
-        buildLoreEntry("hit", "命中", [{ name: "C1001", level: 1 }]),
-        buildLoreEntry("miss", "未触发", [{ name: "秘密", level: 1 }]),
+        buildLoreEntry("hit", "命中", [["C1001"]]),
+        buildLoreEntry("miss", "未触发", [["秘密"]]),
       ],
     });
     const host = buildProjectionHost(

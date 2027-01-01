@@ -9,6 +9,7 @@
  *   location.coords；mapIdPath/xPath/yPath/regionPath/levelPath 保留为旧扁平字段兼容读取
  */
 import { z } from "zod";
+import { TagChainsSchema } from "../types.js";
 import {
   IMAGE_ASSET_MIME_BY_EXT,
   isSafeImageAssetFilename,
@@ -70,13 +71,8 @@ export const MapLabelOffsetSchema = z
   .strict();
 export type MapLabelOffset = z.infer<typeof MapLabelOffsetSchema>;
 
-export const MapTagMountSchema = z
-  .object({
-    name: z.string().min(1),
-    level: z.number().int().min(1).max(19),
-  })
-  .strict();
-export type MapTagMount = z.infer<typeof MapTagMountSchema>;
+export type { TagChains } from "../tags/evaluate.js";
+export { TagChainsSchema };
 
 export const MapLevelRuleSchema = z
   .object({
@@ -137,8 +133,8 @@ export const MapRegionSchema = z
     /** 是否隐藏标签（可选；选中或悬停时仍会展示） */
     labelHidden: z.boolean().optional(),
     description: z.string().optional(),
-    /** 内容侧 TAG 挂载（缺省空数组 = 全员可见；用于探索迷雾/秘密区域隔离） */
-    tags: z.array(MapTagMountSchema).optional(),
+    /** 内容侧 DNF 渠道链（缺省空数组 = 全员可见；用于探索迷雾/秘密区域隔离） */
+    tags: TagChainsSchema.optional(),
   })
   .strict();
 export type MapRegion = z.infer<typeof MapRegionSchema>;
@@ -169,8 +165,8 @@ export const MapRoadSchema = z
     passableWhen: z.string().min(1).optional(),
     /** 通行所需能力列表（群体全员须持有全部能力） */
     requiredAbilities: z.array(z.string().min(1)).optional(),
-    /** 内容侧 TAG 挂载（用于密道等：群体至少一人满足即可通行） */
-    tags: z.array(MapTagMountSchema).optional(),
+    /** 内容侧 DNF 渠道链（用于密道等：群体至少一人满足即可通行） */
+    tags: TagChainsSchema.optional(),
     /** 标签显式偏移（可选；缺省由布局自动避让） */
     labelOffset: MapLabelOffsetSchema.optional(),
     /** 是否隐藏标签（可选；选中或悬停时仍会展示） */
@@ -195,7 +191,7 @@ export const MapBarrierSchema = z
     labelOffset: MapLabelOffsetSchema.optional(),
     labelHidden: z.boolean().optional(),
     description: z.string().optional(),
-    tags: z.array(MapTagMountSchema).optional(),
+    tags: TagChainsSchema.optional(),
   })
   .strict();
 export type MapBarrier = z.infer<typeof MapBarrierSchema>;
@@ -227,8 +223,8 @@ export const MapLocationSchema = z
     /** 是否隐藏标签（可选；选中或悬停时仍会展示） */
     labelHidden: z.boolean().optional(),
     description: z.string().optional(),
-    /** 内容侧 TAG 挂载（缺省空数组 = 全员可见；用于未知地点迷雾隔离） */
-    tags: z.array(MapTagMountSchema).optional(),
+    /** 内容侧 DNF 渠道链（缺省空数组 = 全员可见；用于未知地点迷雾隔离） */
+    tags: TagChainsSchema.optional(),
   })
   .strict();
 export type MapLocation = z.infer<typeof MapLocationSchema>;
@@ -1190,7 +1186,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** 按点分路径读取树值；命中单值外壳（value/tags/detags/formula）时解包为 value。 */
+/** 按点分路径读取树值；命中单值外壳（value/tags/detags/extend_tags/formula）时解包为 value。 */
 export function readUnwrappedPath(root: unknown, dottedPath: string): unknown {
   if (!isPlainRecord(root) || dottedPath.trim() === "") return undefined;
   const segments = dottedPath.split(".");
@@ -1201,7 +1197,11 @@ export function readUnwrappedPath(root: unknown, dottedPath: string): unknown {
   }
   if (isPlainRecord(curr) && Object.hasOwn(curr, "value")) {
     const keys = Object.keys(curr);
-    if (keys.every((k) => k === "value" || k === "tags" || k === "detags" || k === "formula")) {
+    if (
+      keys.every(
+        (k) => k === "value" || k === "tags" || k === "detags" || k === "extend_tags" || k === "formula",
+      )
+    ) {
       return curr["value"];
     }
   }
@@ -1216,10 +1216,12 @@ function asNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim() !== "" ? value : null;
 }
 
-/** 末端外壳解包（仅 value/tags/detags/formula 键）；裸值原样返回。 */
+/** 末端外壳解包（仅 value/tags/detags/extend_tags/formula 键）；裸值原样返回。 */
 function unwrapShellScalar(value: unknown): unknown {
   if (!isPlainRecord(value) || !Object.hasOwn(value, "value")) return value;
-  return Object.keys(value).every((key) => key === "value" || key === "tags" || key === "detags" || key === "formula")
+  return Object.keys(value).every(
+    (key) => key === "value" || key === "tags" || key === "detags" || key === "extend_tags" || key === "formula",
+  )
     ? value["value"]
     : value;
 }
