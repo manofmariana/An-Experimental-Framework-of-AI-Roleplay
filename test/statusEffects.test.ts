@@ -367,6 +367,137 @@ describe("statusEffects：应用层生命周期与会话内核集成", () => {
     assert.equal((t2.characters.tree("C0")["hp"] as { value: unknown }).value, 90);
   });
 
+  it("settleTimeStatuses(batch)：长跨度单次合并、零欠账、expires_at 截断、periodic_save(tick) 回退 step 与 tick_interval: null", () => {
+    // 1. 长跨度单次合并（clock 0 -> 480，超越 MAX_TICKS_PER_STATUS = 64）
+    const truth = makeStatusTruth(0);
+    const deps = varWriteDepsOf(parseSys(truth.sys.saveData()), new Set(truth.characters.cids()));
+    writeVars(truth, [{ path: "characters.C0.hp", op: "=", value: 1000 }], "generic", deps);
+
+    const applied = applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "fatigue",
+        name: "长途疲劳",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        tick_mode: "batch",
+        next_tick_at: 1,
+        periodic_effects: [{ path: "hp", op: "-=", expr: "ticks * 1 + elapsed * 0.5" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+    assert.equal(applied.applied, true);
+
+    truth.world.setClock(480);
+    const res480 = settleTimeStatuses(truth, 480, fixedDice(1));
+    const hpWrites480 = res480.changes.filter((c) => c.path === "characters.C0.hp");
+    assert.equal(hpWrites480.length, 1);
+    // 1000 - (480 * 1 + 480 * 0.5) = 1000 - 720 = 280
+    assert.equal((truth.characters.tree("C0")["hp"] as { value: unknown }).value, 280);
+    assert.equal(
+      readCharacterStatuses(truth.characters.tree("C0"), truth.world.world)[0]!.next_tick_at,
+      481,
+    );
+
+    // 零欠账：再推进 1 分钟仅结算 1 次（ticks = 1, elapsed = 1 -> 1.5）
+    truth.world.setClock(481);
+    const res481 = settleTimeStatuses(truth, 481, fixedDice(1));
+    const hpWrites481 = res481.changes.filter((c) => c.path === "characters.C0.hp");
+    assert.equal(hpWrites481.length, 1);
+    assert.equal((truth.characters.tree("C0")["hp"] as { value: unknown }).value, 278.5);
+    assert.equal(
+      readCharacterStatuses(truth.characters.tree("C0"), truth.world.world)[0]!.next_tick_at,
+      482,
+    );
+
+    // 2. 受 expires_at 截断并触发 on_expire
+    const tExpire = makeStatusTruth(0);
+    const depsExpire = varWriteDepsOf(parseSys(tExpire.sys.saveData()), new Set(tExpire.characters.cids()));
+    writeVars(tExpire, [{ path: "characters.C0.hp", op: "=", value: 500 }], "generic", depsExpire);
+    applyStatusEffect(
+      tExpire,
+      "C0",
+      {
+        id: "timed_drain",
+        name: "限时流失",
+        duration_mode: "fixed_time",
+        tick_interval: 1,
+        tick_mode: "batch",
+        next_tick_at: 1,
+        expires_at: 120,
+        on_expire: "trigger_gm",
+        periodic_effects: [{ path: "hp", op: "-=", expr: "ticks" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+    tExpire.world.setClock(480);
+    const expRes = settleTimeStatuses(tExpire, 480, fixedDice(1));
+    assert.equal(expRes.triggeredGm, true);
+    assert.equal(tExpire.sys.saveData().gm_trigger, true);
+    assert.equal((tExpire.characters.tree("C0")["hp"] as { value: unknown }).value, 380);
+    assert.equal((tExpire.characters.tree("C0")["statuses"] as unknown[]).length, 0);
+
+    // 3. 含 periodic_save(interval_mode: "tick") 自动回退 step 逐 tick 执行豁免检定
+    const tSave = makeStatusTruth(0);
+    applyStatusEffect(
+      tSave,
+      "C0",
+      {
+        id: "batch_acid",
+        name: "腐蚀",
+        duration_mode: "fixed_time",
+        tick_interval: 5,
+        tick_mode: "batch",
+        next_tick_at: 5,
+        expires_at: 50,
+        periodic_effects: [{ path: "hp", op: "-=", expr: "ticks * 10" }],
+        periodic_save: { formula: "roll(20) + owner.con_mod", dc: 14, interval_mode: "tick" },
+      },
+      { rollDice: fixedDice(1) },
+    );
+    const rolls: number[] = [1, 1, 12]; // 第 3 次豁免 12+2=14>=14 通过并移除
+    let rollIdx = 0;
+    const seqDice: DicePort = () => rolls[rollIdx++] ?? 1;
+    tSave.world.setClock(25);
+    const saveRes = settleTimeStatuses(tSave, 25, seqDice);
+    assert.equal(rollIdx, 3);
+    assert.equal(saveRes.changes.filter((c) => c.path === "characters.C0.hp").length, 3);
+    assert.equal((tSave.characters.tree("C0")["hp"] as { value: unknown }).value, 70);
+    assert.equal((tSave.characters.tree("C0")["statuses"] as unknown[]).length, 0);
+
+    // 4. batch + tick_interval: null 仅结算 1 次（ticks=1, elapsed=0）并置 next_tick_at = null
+    const tNull = makeStatusTruth(0);
+    applyStatusEffect(
+      tNull,
+      "C0",
+      {
+        id: "once_batch",
+        name: "单次结算",
+        duration_mode: "fixed_time",
+        tick_interval: null,
+        tick_mode: "batch",
+        next_tick_at: 5,
+        expires_at: 100,
+        periodic_effects: [{ path: "hp", op: "-=", expr: "ticks * 7 + elapsed * 100" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+    tNull.world.setClock(20);
+    const nullRes = settleTimeStatuses(tNull, 20, fixedDice(1));
+    assert.equal(nullRes.changes.filter((c) => c.path === "characters.C0.hp").length, 1);
+    assert.equal((tNull.characters.tree("C0")["hp"] as { value: unknown }).value, 93);
+    assert.equal(
+      readCharacterStatuses(tNull.characters.tree("C0"), tNull.world.world)[0]!.next_tick_at,
+      null,
+    );
+    // 后续推进不再重复触发
+    tNull.world.setClock(50);
+    const nullRes2 = settleTimeStatuses(tNull, 50, fixedDice(1));
+    assert.equal(nullRes2.changes.filter((c) => c.path === "characters.C0.hp").length, 0);
+    assert.equal((tNull.characters.tree("C0")["hp"] as { value: unknown }).value, 93);
+  });
+
   it("settleTurnStatuses 与 planGmAdjudication：fixed_turns 每轮扣血、turn 豁免与到期清除", () => {
     const truth = makeStatusTruth(0);
     applyStatusEffect(

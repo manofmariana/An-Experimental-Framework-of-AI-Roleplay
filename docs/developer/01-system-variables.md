@@ -194,7 +194,7 @@
 
 `statuses` 是角色身上**自由可写**的数组，用来承载一切 Buff、Debuff、中毒、护盾、昏迷、诅咒、灵魂链接等持续效果。快捷操作上支持 `+=`（按 `id` upsert）与 `-=`（按 `id` 移除）。它还支持对象超链接 `ref`（指向世界包或同根定义模板，实例只写差异字段）以及条件存续 `active_when`（条件不满足时休眠，不算生效）。
 
-数组里每个元素都是 `status_effect` 系统类型，共有 **26 个子字段**，按职责分为 7 组：
+数组里每个元素都是 `status_effect` 系统类型，共有 **28 个子字段**，按职责分为 7 组：
 
 #### （1）标识与展示
 - **`id`**：必填字符串，状态的唯一标识（同一角色上叠层/刷新/移除都按 `id` 定位）。
@@ -215,6 +215,10 @@
 - **`remaining_turns`**：可空数值，`fixed_turns` 模式下的剩余回合数。
 - **`tick_interval`**：可空数值，`fixed_time` 模式下每隔多少分钟触发一次周期效果（tick）。
 - **`next_tick_at`**：可空数值，`fixed_time` 模式下一次 tick 的绝对分钟时钟。
+- **`tick_mode`**：`fixed_time` 状态的周期结算模式，封闭枚举（缺省 `"step"`）：
+  - `"step"`：现行逐次循环结算（受单次 `64` tick 上限约束，适合需要逐次判定或含 `periodic_save` 的状态）；
+  - `"batch"`：按经过时间合并为**单次**结算——一次性算出完整周期数 `ticks` 与经过时长 `elapsed = ticks * tick_interval`，仅调用 1 次 `periodic_effects` 并直接推进 `next_tick_at`（受 `expires_at` 截断，彻底消除长睡眠/长途赶路下的 64 次上限截断与欠账追补）。公式中可直接读取 `ticks` 与 `elapsed` 两个只读局部变量（`step` 模式下同样提供 `ticks = 1` 与单次 `elapsed`，保证同一公式兼容两种模式）。若状态同时配置了 `periodic_save.interval_mode === "tick"`，会强制回退为 `"step"` 模式逐次掷骰检定。
+- **`wake_scheduler`**：布尔值，控制是否把 `fixed_time` 状态的 `next_tick_at` 上报给调度器作为唤醒事件。未显式指定时跟随实际生效的 `tick_mode`（`step` 默认 `true`，`batch` 默认 `false`），这样 `"batch"` 状态的连续恢复/衰减默认不会每分钟打断调度器；但 **`expires_at` 始终上报**，确保到期清算仍准点执行。
 - **`turns_until_tick`**：可空数值，`fixed_turns` 模式下距离下一次 tick 还剩多少回合。
 - **`on_expire`**：到期时执行的收尾动作，封闭枚举（默认 `"clear"`）：
   - `"clear"`：仅移除状态本身；
