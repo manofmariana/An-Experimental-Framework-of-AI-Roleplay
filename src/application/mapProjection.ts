@@ -60,6 +60,7 @@ export interface ProjectedMapRegion {
   name: string;
   parentId: string | null;
   polygon: MapPoint[];
+  extraPolygons?: MapPoint[][];
   level: number;
   effectiveLevel: number;
   depth: number;
@@ -378,6 +379,13 @@ export function projectMapView(
         name: region.name,
         parentId: parentVisible,
         polygon: region.polygon,
+        ...(region.extraPolygons !== undefined && region.extraPolygons.length > 0
+          ? {
+              extraPolygons: region.extraPolygons.map((poly) =>
+                poly.map((pt) => ({ x: pt.x, y: pt.y })),
+              ),
+            }
+          : {}),
         level: region.level,
         effectiveLevel,
         depth: regionDepth(map, region.id),

@@ -80,6 +80,43 @@ export function validateRegionPolygonGeometry(
   options?: PolygonGeometryValidationOptions,
 ): PolygonGeometryValidation;
 export function projectPointOntoSegment(pt: MapPoint, a: MapPoint, b: MapPoint): SegmentProjection;
+export interface RegionLike {
+  id?: string;
+  name?: string;
+  parentId?: string | null;
+  polygon: readonly MapPoint[];
+  extraPolygons?: readonly (readonly MapPoint[])[] | undefined;
+}
+
+export interface RegionOverlap {
+  regionAId: string;
+  regionAName: string;
+  regionBId: string;
+  regionBName: string;
+  polyIndexA: number;
+  polyIndexB: number;
+  reason: "edge_cross" | "interior_overlap";
+}
+
+export function regionPolygonsOf(
+  region: Pick<RegionLike, "polygon" | "extraPolygons"> | null | undefined,
+): readonly (readonly MapPoint[])[];
+export function regionArea(
+  region: Pick<RegionLike, "polygon" | "extraPolygons"> | null | undefined,
+): number;
+export function isPointInPolygonGeom(
+  point: MapPoint,
+  polygon: readonly MapPoint[],
+  eps?: number,
+): boolean;
+export function isPointInRegion(
+  point: MapPoint,
+  region: Pick<RegionLike, "polygon" | "extraPolygons"> | null | undefined,
+): boolean;
+export function findRegionOverlaps(
+  map: { regions?: readonly RegionLike[] } | null | undefined,
+): RegionOverlap[];
+
 export function snapPointToMapTargets(
   pt: MapPoint,
   targets: SnapTargets | null | undefined,

@@ -6,10 +6,16 @@
  * 脏态快照、防成环查询、客户端校验与严格序列化。
  */
 
-import { polygonArea } from "./map-geometry.js";
+import {
+  findRegionOverlaps,
+  isPointInRegion,
+  polygonArea,
+  regionArea,
+  regionPolygonsOf,
+} from "./map-geometry.js";
 import { computeAutoBindCandidates, resolveRoadPoints } from "./map-topology.js";
 
-export { polygonArea };
+export { findRegionOverlaps, isPointInRegion, polygonArea, regionArea, regionPolygonsOf };
 
 export const DEFAULT_MAP_BINDINGS = Object.freeze({
   coordsPath: "location.coords",
@@ -309,12 +315,12 @@ export function getDescendantMapIds(maps, mapId) {
 /** 返回包含该点的全部区域（深度降序 → 面积升序 → ID 升序）。 */
 export function findContainingRegions(map, point) {
   if (!map || !Array.isArray(map.regions)) return [];
-  const matched = map.regions.filter((region) => isPointInPolygon(point, region.polygon));
+  const matched = map.regions.filter((region) => isPointInRegion(point, region));
   const depthCache = new Map();
   const areaCache = new Map();
   for (const region of matched) {
     depthCache.set(region.id, regionDepth(map, region.id));
-    areaCache.set(region.id, polygonArea(region.polygon));
+    areaCache.set(region.id, regionArea(region));
   }
   return matched.sort((a, b) => {
     const depthDiff = (depthCache.get(b.id) ?? 0) - (depthCache.get(a.id) ?? 0);
@@ -480,6 +486,13 @@ function normalizePolygon(raw) {
     }));
 }
 
+function normalizeExtraPolygons(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((poly) => Array.isArray(poly))
+    .map((poly) => normalizePolygon(poly));
+}
+
 function normalizeSegmentFactors(raw) {
   if (!Array.isArray(raw)) return undefined;
   return raw.map((v) => (typeof v === "number" ? v : Number(v)));
@@ -503,6 +516,7 @@ function normalizeRegion(raw) {
     name: typeof raw?.name === "string" ? raw.name : "",
     parentId: typeof raw?.parentId === "string" && raw.parentId !== "" ? raw.parentId : null,
     polygon: normalizePolygon(raw?.polygon),
+    extraPolygons: normalizeExtraPolygons(raw?.extraPolygons),
     level: typeof raw?.level === "number" ? raw.level : Number(raw?.level ?? 1),
     levelRules: normalizeLevelRules(raw?.levelRules),
     passable: typeof raw?.passable === "boolean" ? raw.passable : undefined,
@@ -751,6 +765,11 @@ function serializeRegistry(bindings, maps, travel, travelConfigured) {
           polygon: region.polygon.map((pt) => ({ x: pt.x, y: pt.y })),
           level: region.level,
         };
+        if (Array.isArray(region.extraPolygons) && region.extraPolygons.length > 0) {
+          outRegion.extraPolygons = region.extraPolygons.map((poly) =>
+            poly.map((pt) => ({ x: pt.x, y: pt.y })),
+          );
+        }
         if (region.parentId !== null && region.parentId !== undefined && region.parentId !== "") {
           outRegion.parentId = region.parentId;
         }
@@ -1612,6 +1631,7 @@ export function createMapsModel(initialRegistry = null) {
         name,
         parentId = null,
         polygon,
+        extraPolygons = [],
         level = 1,
         levelRules = [],
         passable,
@@ -1637,6 +1657,7 @@ export function createMapsModel(initialRegistry = null) {
         name: typeof name === "string" && name.trim() !== "" ? name.trim() : `区域 ${map.regions.length + 1}`,
         parentId: typeof parentId === "string" && parentId !== "" ? parentId : null,
         polygon: normalizePolygon(polygon),
+        extraPolygons: normalizeExtraPolygons(extraPolygons),
         level: typeof level === "number" ? level : Number(level),
         levelRules: normalizeLevelRules(levelRules),
         passable: typeof passable === "boolean" ? passable : undefined,
@@ -1681,6 +1702,9 @@ export function createMapsModel(initialRegistry = null) {
       if (Object.hasOwn(patch, "polygon")) {
         region.polygon = normalizePolygon(patch.polygon);
       }
+      if (Object.hasOwn(patch, "extraPolygons")) {
+        region.extraPolygons = normalizeExtraPolygons(patch.extraPolygons);
+      }
       if (Object.hasOwn(patch, "level")) {
         region.level = typeof patch.level === "number" ? patch.level : Number(patch.level);
       }
@@ -1711,41 +1735,62 @@ export function createMapsModel(initialRegistry = null) {
       }
       return true;
     },
-    moveRegionVertex(mapId, regionId, index, x, y) {
+    moveRegionVertex(mapId, regionId, index, x, y, polygonIndex = 0) {
       const map = findMap(mapId);
       if (!map) return false;
       const region = map.regions.find((r) => r.id === regionId);
-      if (!region || !Number.isInteger(index) || index < 0 || index >= region.polygon.length) return false;
+      if (!region) return false;
+      const targetPoly =
+        polygonIndex === 0
+          ? region.polygon
+          : Array.isArray(region.extraPolygons)
+            ? region.extraPolygons[polygonIndex - 1]
+            : undefined;
+      if (!Array.isArray(targetPoly) || !Number.isInteger(index) || index < 0 || index >= targetPoly.length) return false;
       if (!isFiniteNumber(x) || !isFiniteNumber(y)) return false;
-      region.polygon[index] = {
+      targetPoly[index] = {
         x: roundCoord(Math.max(0, Math.min(map.width, x))),
         y: roundCoord(Math.max(0, Math.min(map.height, y))),
       };
       notify();
       return true;
     },
-    insertRegionVertex(mapId, regionId, index, x, y) {
+    insertRegionVertex(mapId, regionId, index, x, y, polygonIndex = 0) {
       const map = findMap(mapId);
       if (!map) return -1;
       const region = map.regions.find((r) => r.id === regionId);
       if (!region || !isFiniteNumber(x) || !isFiniteNumber(y)) return -1;
-      const rawIndex = isFiniteNumber(index) ? Math.trunc(index) : region.polygon.length;
-      const insertIndex = Math.max(0, Math.min(region.polygon.length, rawIndex));
+      const targetPoly =
+        polygonIndex === 0
+          ? region.polygon
+          : Array.isArray(region.extraPolygons)
+            ? region.extraPolygons[polygonIndex - 1]
+            : undefined;
+      if (!Array.isArray(targetPoly)) return -1;
+      const rawIndex = isFiniteNumber(index) ? Math.trunc(index) : targetPoly.length;
+      const insertIndex = Math.max(0, Math.min(targetPoly.length, rawIndex));
       const point = {
         x: roundCoord(Math.max(0, Math.min(map.width, x))),
         y: roundCoord(Math.max(0, Math.min(map.height, y))),
       };
-      region.polygon.splice(insertIndex, 0, point);
+      targetPoly.splice(insertIndex, 0, point);
       notify();
       return insertIndex;
     },
-    deleteRegionVertex(mapId, regionId, index) {
+    deleteRegionVertex(mapId, regionId, index, polygonIndex = 0) {
       const map = findMap(mapId);
       if (!map) return false;
       const region = map.regions.find((r) => r.id === regionId);
-      if (!region || !Number.isInteger(index) || index < 0 || index >= region.polygon.length) return false;
-      if (region.polygon.length - 1 < 3) return false;
-      region.polygon.splice(index, 1);
+      if (!region) return false;
+      const targetPoly =
+        polygonIndex === 0
+          ? region.polygon
+          : Array.isArray(region.extraPolygons)
+            ? region.extraPolygons[polygonIndex - 1]
+            : undefined;
+      if (!Array.isArray(targetPoly) || !Number.isInteger(index) || index < 0 || index >= targetPoly.length) return false;
+      if (targetPoly.length - 1 < 3) return false;
+      targetPoly.splice(index, 1);
       notify();
       return true;
     },
@@ -1755,16 +1800,19 @@ export function createMapsModel(initialRegistry = null) {
       const region = map.regions.find((r) => r.id === regionId);
       if (!region || region.polygon.length === 0) return false;
       if (!isFiniteNumber(dx) || !isFiniteNumber(dy)) return false;
+      const allPolys = regionPolygonsOf(region);
       let minX = Infinity;
       let maxX = -Infinity;
       let minY = Infinity;
       let maxY = -Infinity;
-      for (const pt of region.polygon) {
-        if (!isFiniteNumber(pt?.x) || !isFiniteNumber(pt?.y)) return false;
-        if (pt.x < minX) minX = pt.x;
-        if (pt.x > maxX) maxX = pt.x;
-        if (pt.y < minY) minY = pt.y;
-        if (pt.y > maxY) maxY = pt.y;
+      for (const poly of allPolys) {
+        for (const pt of poly) {
+          if (!isFiniteNumber(pt?.x) || !isFiniteNumber(pt?.y)) return false;
+          if (pt.x < minX) minX = pt.x;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.y > maxY) maxY = pt.y;
+        }
       }
       const minDx = -minX;
       const maxDx = map.width - maxX;
@@ -1782,12 +1830,112 @@ export function createMapsModel(initialRegistry = null) {
       } else {
         clampedDy = minY < 0 ? -minY : maxY > map.height ? map.height - maxY : 0;
       }
-      region.polygon = region.polygon.map((pt) => ({
+      const shift = (pt) => ({
         x: Math.max(0, Math.min(map.width, roundCoord(pt.x + clampedDx))),
         y: Math.max(0, Math.min(map.height, roundCoord(pt.y + clampedDy))),
-      }));
+      });
+      region.polygon = region.polygon.map(shift);
+      if (Array.isArray(region.extraPolygons) && region.extraPolygons.length > 0) {
+        region.extraPolygons = region.extraPolygons.map((poly) => poly.map(shift));
+      }
       notify();
       return true;
+    },
+    mergeRegions(mapId, regionIds, primaryRegionId) {
+      const map = findMap(mapId);
+      if (!map) return { ok: false, error: "目标地图不存在" };
+      const regionById = new Map(map.regions.map((r) => [r.id, r]));
+      const uniqueIds = [];
+      const seenInput = new Set();
+      for (const rawId of Array.isArray(regionIds) ? regionIds : []) {
+        if (typeof rawId !== "string" || !regionById.has(rawId) || seenInput.has(rawId)) continue;
+        seenInput.add(rawId);
+        uniqueIds.push(rawId);
+      }
+      if (uniqueIds.length < 2) {
+        return { ok: false, error: "至少需要选择 2 个有效区域才能合并" };
+      }
+      const primaryId =
+        typeof primaryRegionId === "string" && seenInput.has(primaryRegionId)
+          ? primaryRegionId
+          : uniqueIds[0];
+      const primaryRegion = regionById.get(primaryId);
+      if (!primaryRegion) return { ok: false, error: "主区域不存在" };
+      const mergedIds = new Set(uniqueIds.filter((id) => id !== primaryId));
+
+      model.pushHistorySnapshot("合并区域");
+
+      const findSurvivingAncestor = (startParentId) => {
+        const visited = new Set([primaryId]);
+        let currId = typeof startParentId === "string" && startParentId !== "" ? startParentId : null;
+        while (currId !== null && mergedIds.has(currId)) {
+          if (visited.has(currId)) return null;
+          visited.add(currId);
+          const anc = regionById.get(currId);
+          currId = typeof anc?.parentId === "string" && anc.parentId !== "" ? anc.parentId : null;
+        }
+        if (currId === primaryId || (currId !== null && !regionById.has(currId))) return null;
+        return currId;
+      };
+
+      // 防止主区域父级指向被合并祖先形成自环
+      primaryRegion.parentId = findSurvivingAncestor(primaryRegion.parentId);
+
+      // 计算主区域当前的存活祖先集合，避免将主区域的存活祖先误挂回主区域下造成成环
+      const primaryAncestors = new Set([primaryId]);
+      let ancCursor = primaryRegion.parentId;
+      while (ancCursor !== null && !primaryAncestors.has(ancCursor)) {
+        primaryAncestors.add(ancCursor);
+        const anc = regionById.get(ancCursor);
+        ancCursor =
+          anc && !mergedIds.has(anc.id) && typeof anc.parentId === "string" && anc.parentId !== ""
+            ? anc.parentId
+            : null;
+      }
+
+      // 将被合并区域的全部地块追加进主区域的 extraPolygons
+      const nextExtras = Array.isArray(primaryRegion.extraPolygons)
+        ? primaryRegion.extraPolygons.map((poly) => poly.map((pt) => ({ x: pt.x, y: pt.y })))
+        : [];
+      for (const id of uniqueIds) {
+        if (id === primaryId) continue;
+        const source = regionById.get(id);
+        if (!source) continue;
+        for (const poly of regionPolygonsOf(source)) {
+          nextExtras.push(poly.map((pt) => ({ x: pt.x, y: pt.y })));
+        }
+      }
+      primaryRegion.extraPolygons = nextExtras;
+
+      // 重定向子区域 parentId（主区域祖先改为绕过被合并节点的存活祖先）
+      for (const other of map.regions) {
+        if (mergedIds.has(other.id) || other.id === primaryId) continue;
+        if (other.parentId !== null && mergedIds.has(other.parentId)) {
+          other.parentId = primaryAncestors.has(other.id)
+            ? findSurvivingAncestor(other.parentId)
+            : primaryId;
+        }
+      }
+
+      // 重定向地点显式归属区域
+      for (const loc of map.locations) {
+        if (loc.regionId !== null && mergedIds.has(loc.regionId)) {
+          loc.regionId = primaryId;
+        }
+      }
+
+      // 删除被合并区域并切回主区域选中态
+      map.regions = map.regions.filter((r) => !mergedIds.has(r.id));
+      if (selectedMapId === map.id) {
+        selectedEntity = { kind: "region", id: primaryId };
+      }
+      notify();
+      return {
+        ok: true,
+        primaryRegionId: primaryId,
+        mergedCount: mergedIds.size,
+        polygonCount: regionPolygonsOf(primaryRegion).length,
+      };
     },
 
     // ---- 道路 CRUD ----
@@ -2673,6 +2821,21 @@ export function createMapsModel(initialRegistry = null) {
               }
             }
           }
+          if (Array.isArray(region.extraPolygons)) {
+            for (let pIdx = 0; pIdx < region.extraPolygons.length; pIdx += 1) {
+              const extra = region.extraPolygons[pIdx];
+              if (!Array.isArray(extra) || extra.length < 3) {
+                errors.push(`${rLabel} 的附加地块 #${pIdx + 1} 至少需要 3 个顶点`);
+              } else {
+                for (let i = 0; i < extra.length; i += 1) {
+                  const pt = extra[i];
+                  if (!isFiniteNumber(pt?.x) || !isFiniteNumber(pt?.y)) {
+                    errors.push(`${rLabel} 的附加地块 #${pIdx + 1} 第 ${i + 1} 个顶点坐标必须为有限数`);
+                  }
+                }
+              }
+            }
+          }
           if (!isFiniteNumber(region.level)) {
             errors.push(`${rLabel} 的 level 必须为有限数`);
           }
@@ -2703,6 +2866,19 @@ export function createMapsModel(initialRegistry = null) {
             curr = curr.parentId ? regionById.get(curr.parentId) : undefined;
           }
           for (const id of visiting) visited.add(id);
+        }
+
+        const overlaps = findRegionOverlaps(map);
+        if (overlaps.length > 0) {
+          const seenPairs = new Set();
+          for (const ov of overlaps) {
+            const pairKey = `${ov.regionAId}\u0000${ov.regionBId}`;
+            if (seenPairs.has(pairKey)) continue;
+            seenPairs.add(pairKey);
+            errors.push(
+              `非父子区域不得交叉：${mapLabel} 中「${ov.regionAName || ov.regionAId}」与「${ov.regionBName || ov.regionBId}」存在重叠/交叉`,
+            );
+          }
         }
 
         const junctionIds = new Set();

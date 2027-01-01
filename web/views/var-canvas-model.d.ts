@@ -10,10 +10,6 @@ export type { AttachEntry, FormulaSpec, FormulaView, ValueRouteRule };
 
 export const CANVAS_VIEWS: readonly { id: string; label: string }[];
 
-export type CanvasLayoutMode = "grid" | "tree";
-
-export const CANVAS_LAYOUTS: readonly { id: CanvasLayoutMode; label: string }[];
-
 export const NODE_TONES: readonly ["root", "container", "array", "map", "number", "string", "boolean"];
 
 /** 节点边框色分类（七类封闭集：数组一律归 array、键值字典归 map）。 */
@@ -139,9 +135,12 @@ export interface CanvasEdge {
   tone: NodeTone;
 }
 
-/** 分区矩阵布局的一级分组容器。 */
+/** 递归分区多列网格布局的分组容器（depth = 0 为顶层分组，>= 1 为展开分支的嵌套分组）。 */
 export interface CanvasGroup {
   id: string;
+  depth: number;
+  parentId: string | null;
+  nodeId: string | null;
   kind: "author" | "system";
   label: string;
   count: number;
@@ -171,7 +170,6 @@ export interface CanvasViewport {
 /** 当前视图完整图谱（showSystem 恒为 true：系统节点始终完整显示，不提供隐藏开关）。 */
 export interface CanvasGraph {
   view: string;
-  layoutMode: CanvasLayoutMode;
   showSystem: boolean;
   nodes: CanvasNode[];
   nodeMap: Map<string, CanvasNode>;
@@ -281,8 +279,6 @@ export interface VarCanvasModel {
 
   toggleCollapse(nodeId: string): void;
   toggleGroupCollapse(groupId: string): void;
-  getLayoutMode(): CanvasLayoutMode;
-  setLayoutMode(next: CanvasLayoutMode): CanvasLayoutMode;
   expandAll(): void;
   collapseSecondLevel(): void;
   expandTo(nodeId: string): void;
@@ -329,7 +325,6 @@ export function createVarCanvasModel(deps: {
   framework?: any;
   storage?: any;
   storageKey?: string;
-  layoutMode?: CanvasLayoutMode;
   /** 打开时是否默认将三视图初始化为二级折叠状态（只展示根与一级节点）。 */
   defaultCollapseSecondLevel?: boolean;
 }): VarCanvasModel;

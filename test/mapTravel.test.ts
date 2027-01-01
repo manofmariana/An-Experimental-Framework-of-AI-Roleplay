@@ -2831,4 +2831,58 @@ describe("buildCharacterLocationCoords：根图 → 当前图的有序坐标与�
       { map_id: "ghost", x: 5, y: 5, regions: ["幽灵区"] },
     ]);
   });
+
+  it("多地块区域（extraPolygons）：straight 寻路按附加地块边界切分且 buildCharacterLocationCoords 两岸均命中", () => {
+    const registry = parseMapsRegistry({
+      maps: [
+        {
+          id: "river_map",
+          name: "河畔地图",
+          width: 300,
+          height: 200,
+          routingMode: "straight",
+          regions: [
+            {
+              id: "bank",
+              name: "双岸区",
+              polygon: rect(0, 0, 80, 100),
+              extraPolygons: [rect(120, 0, 200, 100)],
+              level: 2,
+              speedFactor: 0.5,
+            },
+          ],
+          locations: [],
+        },
+      ],
+    });
+    const map = registry.maps[0]!;
+    assert.deepEqual(buildCharacterLocationCoords(registry, map, 40, 50), [
+      { map_id: "river_map", x: 40, y: 50, regions: ["双岸区"] },
+    ]);
+    assert.deepEqual(buildCharacterLocationCoords(registry, map, 160, 50), [
+      { map_id: "river_map", x: 160, y: 50, regions: ["双岸区"] },
+    ]);
+    assert.deepEqual(buildCharacterLocationCoords(registry, map, 100, 50), [
+      { map_id: "river_map", x: 100, y: 50, regions: [] },
+    ]);
+    const plan = planMapTravel({
+      map,
+      from: { x: 40, y: 50 },
+      to: { x: 160, y: 50 },
+      travelers: [makeTraveler("p1")],
+      roots: emptyRoots(),
+      config: { baseSpeed: 10, groupSpeedMode: "min" },
+    });
+    assert.equal(plan.ok, true);
+    if (plan.ok) {
+      // 西岸 [40..80] (bank, 0.5x) → 河面 [80..120] (null, 1x) → 东岸 [120..160] (bank, 0.5x)
+      assert.deepEqual(
+        plan.segments.map((s) => s.regionId),
+        ["bank", null, "bank"],
+      );
+      assert.ok(Math.abs(plan.segments[0]!.speedFactor - 0.5) < 1e-6);
+      assert.ok(Math.abs(plan.segments[1]!.speedFactor - 1) < 1e-6);
+      assert.ok(Math.abs(plan.segments[2]!.speedFactor - 0.5) < 1e-6);
+    }
+  });
 });

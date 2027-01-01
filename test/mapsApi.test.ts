@@ -772,4 +772,90 @@ describe("编辑端试算寻路：草稿 barriers 与 km/h 速度单位", () => 
     assert.deepEqual(data.maps.maps[0]!.barriers.map((b) => b.id), ["wall"]);
     assert.equal(data.maps.maps[0]!.barriers[0]!.name, "内城墙");
   });
+
+  it("PUT 拓扑校验：共享边界与父子嵌套放行、extraPolygons 往返、非父子交叉 400 零落盘且 GET 兼容存量交叉", async (t) => {
+    const h = await serverHarness(t);
+    const sq = (x: number, y: number, w: number, h2: number) => [
+      { x, y },
+      { x: x + w, y },
+      { x: x + w, y: y + h2 },
+      { x, y: y + h2 },
+    ];
+
+    // 共享边界 + 父子嵌套 + extraPolygons 全部放行
+    const valid = await callJson(h.port, "PUT", "/api/worlds/w/maps", {
+      maps: [
+        {
+          id: "river",
+          name: "河畔城",
+          width: 300,
+          height: 200,
+          regions: [
+            { id: "west", name: "西岸区", polygon: sq(0, 0, 100, 100), extraPolygons: [sq(120, 0, 80, 100)], level: 1 },
+            { id: "east", name: "东邻区", polygon: sq(200, 0, 80, 100), level: 1 },
+            { id: "inner", name: "西岸内街", parentId: "west", polygon: sq(10, 10, 30, 30), level: 2 },
+          ],
+          locations: [],
+        },
+      ],
+    });
+    assert.equal(valid.status, 200);
+    const roundTrip = await callJson(h.port, "GET", "/api/worlds/w/maps");
+    assert.equal(roundTrip.status, 200);
+    const rtData = roundTrip.json.data as {
+      maps: { maps: { regions: { id: string; extraPolygons?: unknown[][] }[] }[] };
+    };
+    assert.equal(rtData.maps.maps[0]!.regions[0]!.extraPolygons?.length, 1);
+
+    // 非父子交叉 → 400 拒绝且零落盘
+    const bad = await callJson(h.port, "PUT", "/api/worlds/w/maps", {
+      maps: [
+        {
+          id: "overlap",
+          name: "冲突城",
+          width: 300,
+          height: 200,
+          regions: [
+            { id: "a", name: "甲区", polygon: sq(0, 0, 100, 100), level: 1 },
+            { id: "b", name: "乙区", polygon: sq(50, 50, 100, 100), level: 1 },
+          ],
+          locations: [],
+        },
+      ],
+    });
+    assert.equal(bad.status, 400);
+    assert.match(bad.json.error?.message ?? "", /甲区/);
+    assert.match(bad.json.error?.message ?? "", /乙区/);
+
+    // 原落盘文件未被覆盖
+    const afterBad = await callJson(h.port, "GET", "/api/worlds/w/maps");
+    const afterBadData = afterBad.json.data as { maps: { maps: { id: string }[] } };
+    assert.equal(afterBadData.maps.maps[0]!.id, "river");
+
+    // 存量磁盘上存在交叉草稿时 GET 仍可 200 读出以便打开编辑器修复
+    const mapsPath = path.join(h.dirs.assetsDir, "w", "maps.json");
+    fs.writeFileSync(
+      mapsPath,
+      JSON.stringify({
+        maps: [
+          {
+            id: "legacy",
+            name: "存量交叉城",
+            width: 300,
+            height: 200,
+            regions: [
+              { id: "a", name: "旧甲", polygon: sq(0, 0, 100, 100), level: 1 },
+              { id: "b", name: "旧乙", polygon: sq(50, 50, 100, 100), level: 1 },
+            ],
+            locations: [],
+          },
+        ],
+      }),
+      "utf-8",
+    );
+    const legacyGet = await callJson(h.port, "GET", "/api/worlds/w/maps");
+    assert.equal(legacyGet.status, 200);
+    const legacyData = legacyGet.json.data as { maps: { maps: { id: string }[] } };
+    assert.equal(legacyData.maps.maps[0]!.id, "legacy");
+  });
 });

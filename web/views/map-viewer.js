@@ -24,6 +24,7 @@ import {
   polygonToSvgPoints,
   polylineToSvgPoints,
 } from "./maps-model.js";
+import { regionPolygonsOf } from "./map-geometry.js";
 import {
   clientPointToMapPoint,
   clampMapViewport,
@@ -187,6 +188,7 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
   let viewport = null;
   let viewportMapId = null;
   let hoveredItem = null;
+  const regionGroupEls = new Map();
   let labelContext = null;
   let panGesture = null;
   let suppressNextClick = false;
@@ -364,6 +366,11 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
       return;
     }
     hoveredItem = item ? { kind: item.kind, id: item.id } : null;
+    const hoveredRegionId = hoveredItem?.kind === "region" ? hoveredItem.id : null;
+    for (const [rid, node] of regionGroupEls) {
+      if (rid === hoveredRegionId) node.classList?.add?.("is-hovered");
+      else node.classList?.remove?.("is-hovered");
+    }
     refreshViewerLabels();
   }
 
@@ -1217,39 +1224,46 @@ export function createMapViewerView({ el, api, initialMode = "realistic", fetchM
       if (hoveredItem) setViewerHover(null);
     });
 
-    // 可见区域（按 depth 升序）
+    // 可见区域（按 depth 升序；多地块区域共享同一 <g> 以同步高亮）
+    regionGroupEls.clear();
     const regionsGroup = createSvgEl(el, "g", { class: "map-viewer__regions" });
     if (layerVisibility.regionBounds === true) {
       for (const region of sortRegionsByDepth(map.regions)) {
         const active = selectedItem?.kind === "region" && selectedItem.id === region.id;
+        const hovered = hoveredItem?.kind === "region" && hoveredItem.id === region.id;
         const g = createSvgEl(el, "g", {
-          class: `map-canvas__region${active ? " is-selected" : ""}`,
+          class: `map-canvas__region${active ? " is-selected" : ""}${hovered ? " is-hovered" : ""}`,
           "data-depth": Math.min(Math.max(0, region.depth ?? 0), 4),
           "data-region-id": region.id,
         });
-        const poly = createSvgEl(el, "polygon", {
-          points: polygonToSvgPoints(region.polygon),
-          class: "map-canvas__region-poly",
-          "stroke-width": active ? strokeW * 1.8 : strokeW,
-        });
-        poly.addEventListener?.("click", (ev) => {
-          if (consumeSuppressedClick()) { ev.stopPropagation?.(); return; }
-          layerMenuOpen = false;
-          if (previewMode) {
-            const pt = clientToSvgPoint(ev, svg, map);
-            if (pt) {
-              ev.stopPropagation?.();
-              void runPreview({ mapId: map.id, targetX: pt.x, targetY: pt.y });
-              return;
+        regionGroupEls.set(region.id, g);
+        const polys = regionPolygonsOf(region);
+        for (let pIdx = 0; pIdx < polys.length; pIdx += 1) {
+          const poly = createSvgEl(el, "polygon", {
+            points: polygonToSvgPoints(polys[pIdx]),
+            class: "map-canvas__region-poly",
+            "data-poly-index": String(pIdx),
+            "stroke-width": active ? strokeW * 1.8 : strokeW,
+          });
+          poly.addEventListener?.("click", (ev) => {
+            if (consumeSuppressedClick()) { ev.stopPropagation?.(); return; }
+            layerMenuOpen = false;
+            if (previewMode) {
+              const pt = clientToSvgPoint(ev, svg, map);
+              if (pt) {
+                ev.stopPropagation?.();
+                void runPreview({ mapId: map.id, targetX: pt.x, targetY: pt.y });
+                return;
+              }
             }
-          }
-          ev.stopPropagation?.();
-          selectedItem = { kind: "region", id: region.id };
-          renderBody();
-        });
-        poly.addEventListener?.("pointerenter", () => setViewerHover({ kind: "region", id: region.id }));
-        poly.addEventListener?.("pointerleave", () => setViewerHover(null));
-        g.appendChild(poly);
+            ev.stopPropagation?.();
+            selectedItem = { kind: "region", id: region.id };
+            renderBody();
+          });
+          poly.addEventListener?.("pointerenter", () => setViewerHover({ kind: "region", id: region.id }));
+          poly.addEventListener?.("pointerleave", () => setViewerHover(null));
+          g.appendChild(poly);
+        }
         regionsGroup.appendChild(g);
       }
     }

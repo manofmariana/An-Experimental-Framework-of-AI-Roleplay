@@ -683,4 +683,29 @@ describe("computeMapLabelLayout 高密度地图", () => {
     assert.equal(parentOff.byKey["region:leaf"]!.hidden, false);
     assert.equal(parentOff.byKey["region:child"]!.hidden, false);
   });
+
+  it("多地块区域（extraPolygons）标签质心取面积最大地块，不落入两岸之间空白河流", () => {
+    const smallWest = [
+      { x: 0, y: 100 },
+      { x: 100, y: 100 },
+      { x: 100, y: 200 },
+      { x: 0, y: 200 },
+    ];
+    const largeEast = [
+      { x: 500, y: 100 },
+      { x: 900, y: 100 },
+      { x: 900, y: 400 },
+      { x: 500, y: 400 },
+    ];
+    const layout = computeMapLabelLayout({
+      mapWidth: 1000,
+      mapHeight: 600,
+      regions: [{ id: "banks", name: "河畔双岸", polygon: smallWest, extraPolygons: [largeEast], level: 1 }],
+      locations: [],
+      roads: [],
+    });
+    const item = layout.byKey["region:banks"]!;
+    assert.ok(item.x >= 500 && item.x <= 900, `期望标签 X 落在最大地块 [500, 900]，实际为 ${item.x}`);
+    assert.ok(item.y >= 100 && item.y <= 400, `期望标签 Y 落在最大地块 [100, 400]，实际为 ${item.y}`);
+  });
 });

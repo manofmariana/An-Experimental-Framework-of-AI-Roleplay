@@ -83,6 +83,7 @@ export interface MapRegionDraft {
   name: string;
   parentId: string | null;
   polygon: MapPoint[];
+  extraPolygons?: MapPoint[][] | undefined;
   level: number;
   levelRules: MapLevelRule[];
   passable?: boolean | undefined;
@@ -224,6 +225,7 @@ export interface MapsRegistryPayload {
       name: string;
       parentId?: string;
       polygon: MapPoint[];
+      extraPolygons?: MapPoint[][];
       level: number;
       levelRules?: MapLevelRule[];
       passable?: boolean;
@@ -279,6 +281,19 @@ export function polygonToSvgPoints(polygon: readonly MapPoint[]): string;
 export function polylineToSvgPoints(points: readonly MapPoint[]): string;
 export function polylineMidpoint(points: readonly MapPoint[]): MapPoint;
 export function polygonArea(polygon: readonly MapPoint[]): number;
+export function regionArea(
+  region: Pick<MapRegionDraft, "polygon" | "extraPolygons"> | null | undefined,
+): number;
+export function regionPolygonsOf(
+  region: Pick<MapRegionDraft, "polygon" | "extraPolygons"> | null | undefined,
+): readonly (readonly MapPoint[])[];
+export function isPointInRegion(
+  point: MapPoint,
+  region: Pick<MapRegionDraft, "polygon" | "extraPolygons"> | null | undefined,
+): boolean;
+export function findRegionOverlaps(
+  map: { regions?: readonly MapRegionDraft[] } | null | undefined,
+): import("./map-geometry.js").RegionOverlap[];
 export function polygonCentroid(polygon: readonly MapPoint[]): MapPoint;
 export function isPointInPolygon(point: MapPoint, polygon: readonly MapPoint[]): boolean;
 export function regionChain(map: { regions: MapRegionDraft[] } | null | undefined, regionId: string | null | undefined): MapRegionDraft[];
@@ -379,10 +394,17 @@ export interface MapsModel {
   addRegion(mapId: string, input?: Partial<MapRegionDraft>): MapRegionDraft | null;
   updateRegion(mapId: string, regionId: string, patch: Partial<MapRegionDraft>): boolean;
   deleteRegion(mapId: string, regionId: string): boolean;
-  moveRegionVertex(mapId: string, regionId: string, index: number, x: number, y: number): boolean;
-  insertRegionVertex(mapId: string, regionId: string, index: number, x: number, y: number): number;
-  deleteRegionVertex(mapId: string, regionId: string, index: number): boolean;
+  moveRegionVertex(mapId: string, regionId: string, index: number, x: number, y: number, polygonIndex?: number): boolean;
+  insertRegionVertex(mapId: string, regionId: string, index: number, x: number, y: number, polygonIndex?: number): number;
+  deleteRegionVertex(mapId: string, regionId: string, index: number, polygonIndex?: number): boolean;
   translateRegionPolygon(mapId: string, regionId: string, dx: number, dy: number): boolean;
+  mergeRegions(
+    mapId: string,
+    regionIds: readonly string[],
+    primaryRegionId?: string,
+  ):
+    | { ok: true; primaryRegionId: string; mergedCount: number; polygonCount: number }
+    | { ok: false; error: string };
   addRoad(init?: Partial<MapRoadDraft>): MapRoadDraft | null;
   addRoad(mapId: string, init?: Partial<MapRoadDraft>): MapRoadDraft | null;
   updateRoad(roadId: string, patch: Partial<MapRoadDraft>): boolean;

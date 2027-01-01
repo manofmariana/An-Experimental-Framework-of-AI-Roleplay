@@ -34,7 +34,6 @@ import {
   previewSwarmMultiplier,
 } from "./var-decl-model.js";
 import {
-  CANVAS_LAYOUTS,
   CANVAS_VIEWS,
   NODE_TONES,
   NODE_TONE_LABELS,
@@ -329,20 +328,8 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     },
   });
   segmented.root.classList.add("vc-views");
-  const layoutSegmented = createSegmented({
-    el,
-    size: "sm",
-    items: CANVAS_LAYOUTS.map((item) => ({ value: item.id, label: item.label })),
-    value: model.getLayoutMode?.() ?? "grid",
-    ariaLabel: "切换变量画布布局（分区 / 树形）",
-    onChange: (value) => {
-      model.setLayoutMode?.(value);
-      fitView();
-    },
-  });
-  layoutSegmented.root.classList.add("vc-layout-seg");
   const modeHintEl = el("span", "vc-mode-hint", modeHint === "" ? DEFAULT_HINT : modeHint);
-  toolbarLeft.append(segmented.root, layoutSegmented.root, modeHintEl);
+  toolbarLeft.append(segmented.root, modeHintEl);
 
   const searchInput = createInput({
     el,
@@ -791,13 +778,24 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
   }
 
   function groupBox(group) {
+    const nested = (group.depth ?? 0) > 0 && typeof group.nodeId === "string" && group.nodeId !== "";
     const classes = ["vc-group", `vc-group--${group.kind}`];
+    if (nested) classes.push("vc-group--nested", `vc-group--depth-${Math.min(group.depth, 4)}`);
     if (group.collapsed) classes.push("is-collapsed");
     const box = el("div", classes.join(" "));
     box.setAttribute("data-group-id", group.id);
+    box.setAttribute("data-group-depth", String(group.depth ?? 0));
+    if (nested) box.setAttribute("data-group-node-id", group.nodeId);
     box.style.transform = `translate(${round1(group.x)}px, ${round1(group.y)}px)`;
     box.style.width = `${round1(group.width)}px`;
     box.style.height = `${round1(group.height)}px`;
+
+    if (nested) {
+      const meta = el("div", "vc-group-nested-meta");
+      meta.appendChild(el("span", "vc-group-count", `${group.count} 项`));
+      box.appendChild(meta);
+      return box;
+    }
 
     const head = el("div", "vc-group-head");
     const titleWrap = el("div", "vc-group-title-wrap");
@@ -2850,7 +2848,6 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
 
   function syncToolbar(graph) {
     segmented.setValue(graph.view, { silent: true });
-    layoutSegmented.setValue(graph.layoutMode ?? "grid", { silent: true });
     zoomLabel.textContent = `${Math.round(graph.viewport.zoom * 100)}%`;
     dirtyBadge.hidden = graph.dirty !== true;
     const isCharView = graph.view === "character";
@@ -2883,7 +2880,8 @@ export function createVarCanvasEditor({ el, model, tagNames = [], modeHint = "",
     edgesRoot.textContent = "";
     for (const edge of graph.edges) edgesRoot.appendChild(edgeNode(edge));
     groupsRoot.textContent = "";
-    for (const group of graph.groups ?? []) groupsRoot.appendChild(groupBox(group));
+    const orderedGroups = [...(graph.groups ?? [])].sort((a, b) => (a.depth ?? 0) - (b.depth ?? 0));
+    for (const group of orderedGroups) groupsRoot.appendChild(groupBox(group));
     nodesRoot.textContent = "";
     for (const node of graph.nodes) nodesRoot.appendChild(nodeCard(node, graph));
   }
