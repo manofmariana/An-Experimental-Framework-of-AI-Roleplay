@@ -188,7 +188,7 @@
 - **角色系统分支 `statuses[]`**：角色根必填自由可写系统数组 `statuses`（元素类型为系统类型 `status_effect`，默认 `[]`），每条实例支持：
   - 元槽：`ref` 指向世界定义（如 `world.status_defs.burn`）、`active_when` 条件开关、隐藏内容侧可见性槽 `tags` / `detags`（机械生效与认知可见性解耦）；
   - 基础参数：`id` / `name` / `describe` / `source_cid` / `stacks` / `enabled`；
-  - 计时形态 `duration_mode`：`fixed_time`（按绝对分钟 `expires_at`）/ `fixed_turns`（按剩余轮次 `remaining_turns`）/ `indefinite`（无限期）；
+  - 计时形态 `duration_mode`：`fixed_time`（按绝对分钟 `expires_at`）/ `fixed_turns`（按角色**自己正常行动**次数 `remaining_turns` 倒数）/ `indefinite`（无限期）；
   - 周期结算：`tick_interval` / `next_tick_at` / `turns_until_tick` / `periodic_effects`；`fixed_time` 状态另支持 `tick_mode`（`"step"` 缺省逐 tick 结算，上限 `64` / `"batch"` 按经过时间合并为单次结算，无上限截断与欠账追补；含 `periodic_save.interval_mode === "tick"` 时强制回退 `"step"`）与 `wake_scheduler`（布尔，控制是否将 `next_tick_at` 上报给调度器，缺省随有效 `tick_mode`：`step` 为 `true`、`batch` 为 `false`；`expires_at` 始终上报）；`periodic_effects` 公式支持只读局部变量 `ticks`（本批结算周期数）与 `elapsed`（本批经过分钟数，`step` 模式下分别为 `1` 与 `tick_interval` 或 `0`）；
   - 免疫与豁免：`immune_tags` / `apply_save`（`negate` / `half`）/ `periodic_save`（`tick` / `turn`）；
   - 对称池通道：`attachtags` / `removetags` / `attachabilities` / `removeabilities` / `host_detags`；
@@ -201,7 +201,7 @@
   - 多状态叠加时须全部移除/到期才恢复，回溯零漂移。
 - **调度器与生命周期结算**：
   - `SimChar` / `SchedulerCharacter` 派生 `actionBlocked` 与 `nextStatusEventAt`——被封锁角色不作为主动行动者弹出且决策规划器硬拒绝其主动决策，而 `nextStatusDue` 驱动时间轴产出 `status_tick` 命令（`DerivedPhase = "await_status"`）。
-  - 经 `settleTimeStatuses` / `settleTurnStatuses` 按确定性 `VarChange[]` 结算周期效果（走 `applyVarDeltas` 享受数值路由）、周期豁免与到期动作（`resume_actor` 恢复 `timer`、`trigger_gm` 置位 `gm_trigger`），并在末尾执行 `reconcileDeadCharacters` 与 `rederiveGroups`。
+  - 经 `settleTimeStatuses`（时钟推进结算 `fixed_time`）与 `settleTurnStatuses`（在 `planActorDecision` 正常行动结束时结算 `fixed_turns`；仅 `ctx.invitation === undefined` 触发，应答邀请与 GM 裁决均不结算，且按 `snapshotActiveTurnStatusCounts` 跳过本步新挂状态）按确定性 `VarChange[]` 结算周期效果（走 `applyVarDeltas` 享受数值路由）与到期动作（`resume_actor` 恢复 `timer`、`trigger_gm` 置位 `gm_trigger` 与立即触发批），并在末尾执行 `reconcileDeadCharacters` 与 `rederiveGroups`。
   - 死亡角色保留尸体上的 `statuses[]`，但不再触发 tick / 豁免 / 行动恢复。
   - 前端状态栏将 `statuses` 隔离出作者变量区，并以尊重拟真 `denied` 遮蔽的持续状态徽章条呈现。
 

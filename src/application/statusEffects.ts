@@ -5,7 +5,7 @@
  *   同 id 叠层/刷新写入 `characters.<cid>.statuses[]` → 一次性 `delay_timer` 推迟宿主 `timer`；
  * - `settleTimeStatuses`：时钟推进时按角色与状态序执行 `fixed_time` 周期效果（走 `applyVarDeltas`
  *   享动态数值路由）、tick 期豁免检定与到期清算（`clear` / `resume_actor` / `trigger_gm`）；
- * - `settleTurnStatuses`：GM 回合结算时对参与存活角色执行 `fixed_turns` 周期效果、turn 期豁免与到期清算；
+ * - `settleTurnStatuses`：角色自己行动结束时对该角色执行 `fixed_turns` 周期效果与到期清算；
  * - 末尾按需调用 `reconcileDeadCharacters` 与 `rederiveGroups`，全变更经标准 `VarChange[]` 保证回溯可逆。
  */
 import {
@@ -766,15 +766,30 @@ export function settleTimeStatuses(
   return { changes, triggeredGm };
 }
 
+/** 捕获角色当前已激活 `fixed_turns` 状态按 `id` 的数量上限，供行动后跳过本步新挂状态。 */
+export function snapshotActiveTurnStatusCounts(
+  charTree: unknown,
+  worldRoot?: unknown,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const st of readCharacterStatuses(charTree, worldRoot)) {
+    if (!st.active || st.duration_mode !== "fixed_turns") continue;
+    counts.set(st.id, (counts.get(st.id) ?? 0) + 1);
+  }
+  return counts;
+}
+
 /**
- * 回合结算时的定长回合状态结算：
- * 对指定存活角色执行 `fixed_turns` 状态的周期效果（按 `turns_until_tick` 或每轮触发）、
- * turn 期豁免检定与 `remaining_turns` 倒数清算，末尾统一死亡收口与组重派生。
+ * 角色自己行动结束时的定长回合状态结算：
+ * 对指定存活角色执行 `fixed_turns` 状态的周期效果（按 `turns_until_tick` 或每轮触发）
+ * 与 `remaining_turns` 倒数清算（可选按 `allowedCountsByCid` 限制各 `id` 结算条数以跳过本步新挂状态），
+ * 末尾统一死亡收口与组重派生。
  */
 export function settleTurnStatuses(
   truth: TruthStores,
   actorCids: readonly string[],
   rollDice: DicePort,
+  options?: { allowedCountsByCid?: ReadonlyMap<string, ReadonlyMap<string, number>> },
 ): { changes: VarChange[]; triggeredGm: boolean } {
   const changes: VarChange[] = [];
   let triggeredGm = false;
@@ -794,9 +809,17 @@ export function settleTurnStatuses(
     );
     if (statuses.length === 0) continue;
 
+    const allowed = options?.allowedCountsByCid?.get(cid);
+    const remainingQuota = allowed !== undefined ? new Map(allowed) : undefined;
+
     let removedCount = 0;
     for (const st of statuses) {
       if (truth.characters.get(cid).alive === false) break;
+      if (remainingQuota !== undefined) {
+        const left = remainingQuota.get(st.id) ?? 0;
+        if (left <= 0) continue;
+        remainingQuota.set(st.id, left - 1);
+      }
       const curIdx = st.index - removedCount;
 
       let nextTurnsUntilTick = st.turns_until_tick;

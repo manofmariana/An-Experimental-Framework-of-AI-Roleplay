@@ -3,24 +3,27 @@
  * - applyStatusEffect：immune_tags 免疫、apply_save（negate / half）、同 ID 叠层与刷新、delay_timer 延后；
  * - settleTimeStatuses（fixed_time）：周期点燃扣血（走护盾路由、致死触发死亡收口）、tick 期豁免提前解除、
  *   到期 resume_actor 唤醒恢复行动、到期 trigger_gm 触发 GM 裁决；
- * - settleTurnStatuses（fixed_turns）与 planGmAdjudication：回合制中毒每轮结算与到期清除；
+ * - settleTurnStatuses（fixed_turns）与 planActorDecision：角色自己行动结算、跳过本步新挂状态、
+ *   add_separate 同 id 配额、邀请应答不结算、到期 trigger_gm 及 GM 裁决不再结算；
  * - indefinite 封锁与 actorProjection / planActorDecision 禁行拦截及解除恢复；
  * - statuses 内容侧 tags 可见性隔离（视觉者可见、致盲者不可见）；
  * - GameSession 全链路 status_tick、致死收口、resume_actor、trigger_gm 与 rollbackTo 精确回溯。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { ActionRuntime } from "../src/application/actionEffects.js";
 import { planActorDecision } from "../src/application/actorEffects.js";
 import { buildActorInjectionProjection } from "../src/application/actorProjection.js";
 import { planGmAdjudication } from "../src/application/gmEffects.js";
 import {
   applyStatusEffect,
   settleTimeStatuses,
-  settleTurnStatuses,
 } from "../src/application/statusEffects.js";
 import { parsePlaceholders } from "../src/compile/placeholders.js";
 import { renderPrompt } from "../src/compile/render.js";
 import type { DicePort } from "../src/ports.js";
+import { readActionScope, readActorAbilities } from "../src/truth/actionCatalog.js";
+import type { ActionDefinition } from "../src/truth/actionsStore.js";
 import { ArchiveStore } from "../src/truth/archive.js";
 import { CharactersStore } from "../src/truth/charactersStore.js";
 import { EventsStore } from "../src/truth/events.js";
@@ -33,6 +36,7 @@ import { readCharacterStatuses } from "../src/vars/statusEffects.js";
 import { defaultWorldTimeInstance } from "../src/vars/systemWorld.js";
 import {
   TEST_VARS_TEMPLATE_RAW,
+  buildActionElement,
   buildAdjudication,
   buildDecision,
   buildLocationTagTruth,
@@ -87,6 +91,33 @@ const PAUSE_EVERY_STEP = { everyStep: true, beforeGm: false, afterGm: false, aft
 
 function fixedDice(value: number): DicePort {
   return () => value;
+}
+
+function makeActionRuntime(truth: TruthStores, cid: string): ActionRuntime {
+  const parsed = parseSys(truth.sys.saveData());
+  const scope = readActionScope(truth, cid, parsed);
+  const abilities = readActorAbilities(truth, cid, parsed);
+  return {
+    definitions: scope.definitions,
+    catalog: scope.publicCatalog,
+    privateNames: scope.privateNames,
+    deps: varWriteDepsOf(parsed, new Set(Object.keys(truth.characters.all()))),
+    abilities: { enabled: abilities.enabled, held: abilities.held },
+  };
+}
+
+function makeSelfApplyStatusAction(id: string, status: Record<string, unknown>): ActionDefinition {
+  return {
+    id,
+    name: id,
+    description: `${id} 动作`,
+    group: false,
+    requires_target: false,
+    consumes_action_slot: false,
+    inputs: [],
+    stages: [{ ops: [{ kind: "apply_status", target: "{actor}", status }] }],
+    notice: `{actor} 触发了 ${id}`,
+  } as unknown as ActionDefinition;
 }
 
 function makeStatusTruth(clock = 0): TruthStores {
@@ -498,7 +529,7 @@ describe("statusEffects：应用层生命周期与会话内核集成", () => {
     assert.equal((tNull.characters.tree("C0")["hp"] as { value: unknown }).value, 93);
   });
 
-  it("settleTurnStatuses 与 planGmAdjudication：fixed_turns 每轮扣血、turn 豁免与到期清除", () => {
+  it("settleTurnStatuses 与 planActorDecision：GM 裁决不再结算 fixed_turns，角色自己行动每次结算并到期清除", () => {
     const truth = makeStatusTruth(0);
     applyStatusEffect(
       truth,
@@ -514,7 +545,7 @@ describe("statusEffects：应用层生命周期与会话内核集成", () => {
       { rollDice: fixedDice(1) },
     );
 
-    // 经 GM 裁决入口自动结算一轮 fixed_turns
+    // GM 裁决不再结算 fixed_turns（HP 与 remaining_turns 保持不变）
     let seq = 1;
     planGmAdjudication(truth, {
       seq: 1,
@@ -523,16 +554,243 @@ describe("statusEffects：应用层生命周期与会话内核集成", () => {
       allocateEventId: () => `e${++seq}`,
       rollDice: fixedDice(1),
     });
+    assert.equal((truth.characters.tree("C0")["hp"] as { value: unknown }).value, 100);
+    assert.equal(
+      readCharacterStatuses(truth.characters.tree("C0"), truth.world.world)[0]!.remaining_turns,
+      2,
+    );
+
+    // 第一次自己行动（invitation === undefined）：扣血至 88，remaining_turns 减为 1
+    planActorDecision(truth, {
+      cid: "C0",
+      pkg: buildDecision() as unknown as Parameters<typeof planActorDecision>[1]["pkg"],
+      rollDice: fixedDice(1),
+    });
     assert.equal((truth.characters.tree("C0")["hp"] as { value: unknown }).value, 88);
     assert.equal(
       readCharacterStatuses(truth.characters.tree("C0"), truth.world.world)[0]!.remaining_turns,
       1,
     );
 
-    // 第二轮直接用 settleTurnStatuses：扣血至 76，remaining_turns 归零到期清除
-    settleTurnStatuses(truth, ["C0"], fixedDice(1));
+    // 第二次自己行动：扣血至 76，remaining_turns 归零到期清除
+    planActorDecision(truth, {
+      cid: "C0",
+      pkg: buildDecision() as unknown as Parameters<typeof planActorDecision>[1]["pkg"],
+      rollDice: fixedDice(1),
+    });
     assert.equal((truth.characters.tree("C0")["hp"] as { value: unknown }).value, 76);
     assert.equal((truth.characters.tree("C0")["statuses"] as unknown[]).length, 0);
+  });
+
+  it("planActorDecision：他人行动不影响自己的 fixed_turns 状态", () => {
+    const truth = makeStatusTruth(0);
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "bleed",
+        name: "流血",
+        duration_mode: "fixed_turns",
+        remaining_turns: 2,
+        on_expire: "clear",
+        periodic_effects: [{ path: "hp", op: "-=", expr: "10" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+
+    planActorDecision(truth, {
+      cid: "C1",
+      pkg: buildDecision() as unknown as Parameters<typeof planActorDecision>[1]["pkg"],
+      rollDice: fixedDice(1),
+    });
+    assert.equal((truth.characters.tree("C0")["hp"] as { value: unknown }).value, 100);
+    assert.equal(
+      readCharacterStatuses(truth.characters.tree("C0"), truth.world.world)[0]!.remaining_turns,
+      2,
+    );
+  });
+
+  it("planActorDecision：行动中新挂的 fixed_turns 状态不当步结算，下次自己行动才倒数并移除", () => {
+    const truth = makeStatusTruth(0);
+    const parsed = parseSys(truth.sys.saveData());
+    const deps = varWriteDepsOf(parsed, new Set(truth.characters.cids()));
+    writeVars(
+      { world: truth.world, characters: truth.characters },
+      [
+        {
+          path: "characters.C0.actions",
+          op: "=",
+          value: [
+            buildActionElement(
+              makeSelfApplyStatusAction("self_hex", {
+                id: "new_hex",
+                name: "新挂厄运",
+                duration_mode: "fixed_turns",
+                remaining_turns: 1,
+                on_expire: "clear",
+                periodic_effects: [{ path: "hp", op: "-=", expr: "15" }],
+              }),
+            ),
+          ],
+        },
+      ],
+      "program",
+      deps,
+    );
+
+    // 本步行动中给自己挂上 remaining_turns=1 的新状态：本步结束后不扣血不倒数
+    planActorDecision(truth, {
+      cid: "C0",
+      pkg: buildDecision({
+        markers: [{ type: "action", action: "self_hex", targetIds: [] }],
+      }) as unknown as Parameters<typeof planActorDecision>[1]["pkg"],
+      actionRuntime: makeActionRuntime(truth, "C0"),
+      rollDice: fixedDice(1),
+    });
+    assert.equal((truth.characters.tree("C0")["hp"] as { value: unknown }).value, 100);
+    const afterFirst = readCharacterStatuses(truth.characters.tree("C0"), truth.world.world);
+    assert.equal(afterFirst.length, 1);
+    assert.equal(afterFirst[0]!.id, "new_hex");
+    assert.equal(afterFirst[0]!.remaining_turns, 1);
+
+    // 下一次自己行动结束：扣血至 85 并到期清除
+    planActorDecision(truth, {
+      cid: "C0",
+      pkg: buildDecision() as unknown as Parameters<typeof planActorDecision>[1]["pkg"],
+      rollDice: fixedDice(1),
+    });
+    assert.equal((truth.characters.tree("C0")["hp"] as { value: unknown }).value, 85);
+    assert.equal((truth.characters.tree("C0")["statuses"] as unknown[]).length, 0);
+  });
+
+  it("planActorDecision：add_separate 同 id 边界只结算行动前已有条目", () => {
+    const truth = makeStatusTruth(0);
+    const parsed = parseSys(truth.sys.saveData());
+    const deps = varWriteDepsOf(parsed, new Set(truth.characters.cids()));
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "stack_x",
+        name: "叠层诅咒",
+        duration_mode: "fixed_turns",
+        remaining_turns: 2,
+        on_expire: "clear",
+        periodic_effects: [{ path: "hp", op: "-=", expr: "7" }],
+        stackMode: "add_separate",
+      },
+      { rollDice: fixedDice(1) },
+    );
+    writeVars(
+      { world: truth.world, characters: truth.characters },
+      [
+        {
+          path: "characters.C0.actions",
+          op: "=",
+          value: [
+            buildActionElement(
+              makeSelfApplyStatusAction("dup_stack", {
+                id: "stack_x",
+                name: "叠层诅咒",
+                duration_mode: "fixed_turns",
+                remaining_turns: 2,
+                on_expire: "clear",
+                periodic_effects: [{ path: "hp", op: "-=", expr: "7" }],
+              }),
+            ),
+          ],
+        },
+      ],
+      "program",
+      deps,
+    );
+    // status_effect 结构化声明未含 stackMode，编译后再在内存态注入以验证 add_separate 同 id 配额边界
+    const runtime = makeActionRuntime(truth, "C0");
+    const compiled = runtime.definitions.get("dup_stack")!;
+    const applyOp = compiled.stages[0]!.ops[0]! as {
+      kind: "apply_status";
+      status: Record<string, unknown>;
+    };
+    applyOp.status["stackMode"] = "add_separate";
+
+    planActorDecision(truth, {
+      cid: "C0",
+      pkg: buildDecision({
+        markers: [{ type: "action", action: "dup_stack", targetIds: [] }],
+      }) as unknown as Parameters<typeof planActorDecision>[1]["pkg"],
+      actionRuntime: runtime,
+      rollDice: fixedDice(1),
+    });
+    assert.equal((truth.characters.tree("C0")["hp"] as { value: unknown }).value, 93);
+    const list = readCharacterStatuses(truth.characters.tree("C0"), truth.world.world);
+    assert.equal(list.length, 2);
+    assert.deepEqual(
+      list.map((s) => s.remaining_turns),
+      [1, 2],
+    );
+  });
+
+  it("planActorDecision：应答邀请（contact / wake）时不结算 fixed_turns 状态", () => {
+    const truth = makeStatusTruth(0);
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "burn_turn",
+        name: "回合灼烧",
+        duration_mode: "fixed_turns",
+        remaining_turns: 2,
+        on_expire: "clear",
+        periodic_effects: [{ path: "hp", op: "-=", expr: "10" }],
+      },
+      { rollDice: fixedDice(1) },
+    );
+
+    planActorDecision(truth, {
+      cid: "C0",
+      pkg: buildDecision() as unknown as Parameters<typeof planActorDecision>[1]["pkg"],
+      invitation: { kind: "contact", contactSeq: 1, inviter: "C1", tool: "通讯器", preInviteTimer: 10 },
+      rollDice: fixedDice(1),
+    });
+    planActorDecision(truth, {
+      cid: "C0",
+      pkg: buildDecision() as unknown as Parameters<typeof planActorDecision>[1]["pkg"],
+      invitation: { kind: "wake", contactSeq: 2, inviter: "C1", tool: "", preInviteTimer: 10 },
+      rollDice: fixedDice(1),
+    });
+
+    assert.equal((truth.characters.tree("C0")["hp"] as { value: unknown }).value, 100);
+    assert.equal(
+      readCharacterStatuses(truth.characters.tree("C0"), truth.world.world)[0]!.remaining_turns,
+      2,
+    );
+  });
+
+  it("planActorDecision：fixed_turns 到期 on_expire=trigger_gm 置位 gm_trigger 与立即触发批", () => {
+    const truth = makeStatusTruth(0);
+    applyStatusEffect(
+      truth,
+      "C0",
+      {
+        id: "doom_mark",
+        name: "裁决印记",
+        duration_mode: "fixed_turns",
+        remaining_turns: 1,
+        on_expire: "trigger_gm",
+      },
+      { rollDice: fixedDice(1) },
+    );
+
+    planActorDecision(truth, {
+      cid: "C0",
+      pkg: buildDecision() as unknown as Parameters<typeof planActorDecision>[1]["pkg"],
+      rollDice: fixedDice(1),
+    });
+
+    assert.equal((truth.characters.tree("C0")["statuses"] as unknown[]).length, 0);
+    assert.equal(truth.sys.counters.gm_trigger, true);
+    assert.equal(truth.sys.counters.gm_trigger_batch, Number.MIN_SAFE_INTEGER);
+    assert.equal(truth.characters.get("C0").workingset.length, 1);
   });
 
   it("indefinite 封锁与内容侧可见性：禁行抛错、actorProjection 标记封锁，vis TAG 隔离状态条目", () => {

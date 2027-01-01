@@ -209,17 +209,17 @@
 #### （3）计时与到期清算
 - **`duration_mode`**：持续时间模式，封闭枚举：
   - `"fixed_time"`：按世界时钟分钟数推进（依赖 `expires_at` / `tick_interval` / `next_tick_at`）；
-  - `"fixed_turns"`：按 GM 结算回合推进（依赖 `remaining_turns` / `turns_until_tick`）；
+  - `"fixed_turns"`：按**角色自己正常行动**的次数推进（依赖 `remaining_turns` / `turns_until_tick`）——每次该角色完成一次普通行动决策（不含单纯应答 `contact`/`wake` 邀请，也不随 GM 裁决结算）时结算行动前已存在的条目，本步新挂状态从下一次自己行动起计；
   - `"indefinite"`：永久/不定期，直到被显式驱散、满足移除条件或豁免脱离。
 - **`expires_at`**：可空数值，`fixed_time` 模式下的到期绝对分钟时钟。
-- **`remaining_turns`**：可空数值，`fixed_turns` 模式下的剩余回合数。
+- **`remaining_turns`**：可空数值，`fixed_turns` 模式下剩余的自身行动次数。
 - **`tick_interval`**：可空数值，`fixed_time` 模式下每隔多少分钟触发一次周期效果（tick）。
 - **`next_tick_at`**：可空数值，`fixed_time` 模式下一次 tick 的绝对分钟时钟。
 - **`tick_mode`**：`fixed_time` 状态的周期结算模式，封闭枚举（缺省 `"step"`）：
   - `"step"`：现行逐次循环结算（受单次 `64` tick 上限约束，适合需要逐次判定或含 `periodic_save` 的状态）；
   - `"batch"`：按经过时间合并为**单次**结算——一次性算出完整周期数 `ticks` 与经过时长 `elapsed = ticks * tick_interval`，仅调用 1 次 `periodic_effects` 并直接推进 `next_tick_at`（受 `expires_at` 截断，彻底消除长睡眠/长途赶路下的 64 次上限截断与欠账追补）。公式中可直接读取 `ticks` 与 `elapsed` 两个只读局部变量（`step` 模式下同样提供 `ticks = 1` 与单次 `elapsed`，保证同一公式兼容两种模式）。若状态同时配置了 `periodic_save.interval_mode === "tick"`，会强制回退为 `"step"` 模式逐次掷骰检定。
 - **`wake_scheduler`**：布尔值，控制是否把 `fixed_time` 状态的 `next_tick_at` 上报给调度器作为唤醒事件。未显式指定时跟随实际生效的 `tick_mode`（`step` 默认 `true`，`batch` 默认 `false`），这样 `"batch"` 状态的连续恢复/衰减默认不会每分钟打断调度器；但 **`expires_at` 始终上报**，确保到期清算仍准点执行。
-- **`turns_until_tick`**：可空数值，`fixed_turns` 模式下距离下一次 tick 还剩多少回合。
+- **`turns_until_tick`**：可空数值，`fixed_turns` 模式下距离下一次 tick 还剩多少次自身行动。
 - **`on_expire`**：到期时执行的收尾动作，封闭枚举（默认 `"clear"`）：
   - `"clear"`：仅移除状态本身；
   - `"resume_actor"`：移除状态后，如果宿主存活、没有被其他状态封锁行动且当前 `timer` 晚于此刻（或为 `null`），把宿主 `timer` 拉回到当前时钟 `clock`，让角色立刻醒来行动；
@@ -256,7 +256,7 @@
 - **`periodic_save`**：状态存在期间的周期豁免配置容器（比如每回合/每次 tick 挣扎摆脱控制）：
   - `formula`（必填字符串）：豁免检定公式；
   - `dc`（必填数值）：豁免难度目标值；
-  - `interval_mode`（字符串，`"tick"` 或 `"turn"`）：决定是在 `fixed_time` 的 tick 时机还是 `fixed_turns` 的回合结算时机触发检定。
+  - `interval_mode`（字符串，`"tick"` 或 `"turn"`）：决定是在 `fixed_time` 的 tick 时机检定（`"tick"` 已接入结算器）还是标注为按行动轮检定（`"turn"` 当前结算器尚未执行周期豁免检定，仅保存配置）。
 
 ---
 
