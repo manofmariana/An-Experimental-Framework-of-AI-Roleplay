@@ -13,6 +13,7 @@ AI 角色扮演的开放框架，骨架是三套自研机制——**异步时序
 | `docs/ROADMAP.md` | 规划 | 未来计划；规划项落地即移入 DESIGN.md 并从此处删除 |
 | `docs/GLOSSARY.md` | 现在 | 领域词汇表：术语定义与冲突消解的唯一口径 |
 | `docs/VARIABLES.md` | 现在 | 作者手册：变量树节点、存在性/修改权/从动、路径语法、配方、装配期报错；由 `scripts/gen-variables-doc.ts` 生成，不手改 |
+| `docs/DEVELOPER_GUIDE.md` | 现在 | 开发者手册（总纲）+ `docs/developer/`：面向人类的语义解读（设计意图、读写方与常见误区）；与 `VARIABLES.md` 速查契约互补 |
 | `docs/CODEINDEX.md` | 现在 | 改动指向地图（总路由）+ `docs/codeindex/`（6 份分层索引）：逐文件职责/IO/依赖方向；新文件必须先登记再写码 |
 | `docs/adr/` | 决策记录 | 难逆且理由不显然的取舍 |
 | `docs/BUGS.md` | 现在 | 未解决、难复现 bug 登记 |
