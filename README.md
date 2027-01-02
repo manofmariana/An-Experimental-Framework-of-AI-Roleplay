@@ -182,4 +182,5 @@ Ofair 严格执行「**现在** vs **规划**」分离与单一出处原则：
 | [docs/GLOSSARY.md](docs/GLOSSARY.md) | 现在 | **领域词汇表**：核心术语定义与概念消解的唯一口径 |
 | [docs/CODEINDEX.md](docs/CODEINDEX.md) | 现在 | **代码地图（总路由）**：`docs/codeindex/`（6 份分层索引）的入口路由表，覆盖逐文件职责、IO 与依赖方向 |
 | [docs/adr/](docs/adr/) | 决策 | **架构决策记录（ADR）**：关键难逆取舍的背景与理由（含 ADR 0029 DNF TAG 重构） |
+| [docs/devlogs/](docs/devlogs/) | 日志 | **开发日志与 Release Notes**：各阶段公开发布更新日志归档 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 规划 | **未来路线图**：仅记录尚未落地的规划项 |

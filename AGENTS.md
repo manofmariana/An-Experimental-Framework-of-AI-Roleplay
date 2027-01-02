@@ -16,6 +16,7 @@ AI 角色扮演的开放框架，骨架是三套自研机制——**异步时序
 | `docs/AUTHOR_GUIDE.md` | 现在 | 世界包作者手册（人类版总纲）+ `docs/author/`：纯自然语言、少术语、配鲜活示例；**低频维护**——平时小改只同步 `DESIGN.md` + `VARIABLES.md`，大版本/大规模更新时再统一刷新 |
 | `docs/CODEINDEX.md` | 现在 | 改动指向地图（总路由）+ `docs/codeindex/`（6 份分层索引）：逐文件职责/IO/依赖方向；新文件必须先登记再写码 |
 | `docs/adr/` | 决策记录 | 难逆且理由不显然的取舍 |
+| `docs/devlogs/` | 日志 | 对外开发日志与 Release Notes 归档（`YYYY-MM-DD-devlog.md` + `README.md` 总索引） |
 | `docs/BUGS.md` | 现在 | 未解决、难复现 bug 登记 |
 
 治理纪律：
