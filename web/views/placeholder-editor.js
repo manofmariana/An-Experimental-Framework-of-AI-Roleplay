@@ -8,7 +8,7 @@
  *
  * source 不设手选控件：保存时由全部路径调用推导（deriveEntrySource——组装类路径
  * 全同一 source 且不混落盘根，违反 = 本地报错不提交；服务端机检同口径）。徽标本体
- * 也按同一推导实时刷新（混用组装源 = 冲突色）。
+ * 也按同一推导实时刷新（仅组装源或来源冲突时显示，默认落盘根隐藏）。
  *
  * 段列 = 静态文本（文本域）| 条目（pass/fail 模板 + 分支动态行（记号集 datalist 候选）+
  * 「关闭身份过滤」勾选 +「空值跳过本段」勾选 + separator/merge + 条目级 sortBy）。
@@ -432,10 +432,13 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
   /** 分支行动态行：tokens / unmatched 记号集输入（各自带空集勾选，datalist 候选）+ 模板字段 + 删除钮。 */
   const branchRow = (branch, register) => {
     const row = el("div", "ph-branch");
+    const conds = el("div", "ph-branch-conds");
+    const tokensGroup = el("div", "ph-branch-cond");
+    tokensGroup.appendChild(el("span", "ph-branch-label", "已匹配"));
     const tokens = document.createElement("input");
     tokens.className = "br-tokens";
     tokens.type = "text";
-    tokens.placeholder = "匹配 tokens（空格/逗号分隔）";
+    tokens.placeholder = "tokens（空格/逗号分隔）";
     tokens.value = (branch?.tokens ?? []).join(" ");
     if (tagNames.length > 0) tokens.setAttribute("list", "ph-tag-candidates");
     const tokensEmptyWrap = el("label", "ph-branch-empty");
@@ -443,12 +446,22 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     tokensEmpty.className = "br-tokens-empty";
     tokensEmpty.type = "checkbox";
     tokensEmpty.checked = Array.isArray(branch?.tokens) && branch.tokens.length === 0;
-    tokensEmptyWrap.title = "启用 tokens 精确空集 [] 约束";
-    tokensEmptyWrap.append(tokensEmpty, el("span", null, "空集"));
+    tokensEmptyWrap.title = "匹配精确空集 tokens: []";
+    tokensEmptyWrap.append(tokensEmpty, el("span", null, "空集 []"));
+    tokens.addEventListener("input", () => {
+      if (tokens.value.trim() !== "") tokensEmpty.checked = false;
+    });
+    tokensEmpty.addEventListener("change", () => {
+      if (tokensEmpty.checked) tokens.value = "";
+    });
+    tokensGroup.append(tokens, tokensEmptyWrap);
+
+    const unmatchedGroup = el("div", "ph-branch-cond");
+    unmatchedGroup.appendChild(el("span", "ph-branch-label", "未匹配"));
     const unmatched = document.createElement("input");
     unmatched.className = "br-unmatched";
     unmatched.type = "text";
-    unmatched.placeholder = "未匹配 unmatched（空格/逗号分隔）";
+    unmatched.placeholder = "unmatched（空格/逗号分隔）";
     unmatched.value = (branch?.unmatched ?? []).join(" ");
     if (tagNames.length > 0) unmatched.setAttribute("list", "ph-tag-candidates");
     const unmatchedEmptyWrap = el("label", "ph-branch-empty");
@@ -456,10 +469,18 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
     unmatchedEmpty.className = "br-unmatched-empty";
     unmatchedEmpty.type = "checkbox";
     unmatchedEmpty.checked = Array.isArray(branch?.unmatched) && branch.unmatched.length === 0;
-    unmatchedEmptyWrap.title = "启用 unmatched 精确空集 [] 约束";
-    unmatchedEmptyWrap.append(unmatchedEmpty, el("span", null, "空集"));
+    unmatchedEmptyWrap.title = "匹配精确空集 unmatched: []";
+    unmatchedEmptyWrap.append(unmatchedEmpty, el("span", null, "空集 []"));
+    unmatched.addEventListener("input", () => {
+      if (unmatched.value.trim() !== "") unmatchedEmpty.checked = false;
+    });
+    unmatchedEmpty.addEventListener("change", () => {
+      if (unmatchedEmpty.checked) unmatched.value = "";
+    });
+    unmatchedGroup.append(unmatched, unmatchedEmptyWrap);
+
     const btpl = tplField(branch?.template ?? "");
-    const del = el("button", "act danger", "×");
+    const del = el("button", "act danger ph-branch-del", "×");
     del.title = "删除分支";
     del.type = "button";
     const reader = {
@@ -479,7 +500,8 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
       row.remove();
     };
     register(reader, null);
-    row.append(tokens, tokensEmptyWrap, unmatched, unmatchedEmptyWrap, btpl.element, del);
+    conds.append(tokensGroup, unmatchedGroup, del);
+    row.append(conds, btpl.element);
     return row;
   };
 
@@ -871,8 +893,9 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
       const label = listScroll.querySelector(".ph-list-item.is-active .ph-list-key");
       if (label !== null) label.textContent = `{{${keyIn.value.trim()}}}`;
     };
-    const sourceBadge = createBadge({ el, text: "[落盘四根]", tone: "neutral" });
+    const sourceBadge = createBadge({ el, text: "", tone: "neutral" });
     sourceBadge.root.classList.add("ph-source-badge");
+    sourceBadge.root.hidden = true;
     const del = createButton({
       el,
       label: "删除占位符",
@@ -916,20 +939,20 @@ export function createPlaceholderEditor({ el, entries, sources, tagNames, varsTe
 
     // source 只读徽标 = 当前段列全部路径调用的推导结果（组装源 = 强调；混用 = 冲突色）
     const refreshSource = () => {
-      let label = "落盘四根";
-      let tone = "neutral";
       let derived;
       try {
         derived = deriveEntrySource(segReaders.map((r) => r.read()), sources);
         if (derived !== undefined) {
-          label = derived;
-          tone = "accent";
+          sourceBadge.set({ text: `[${derived}]`, tone: "accent" });
+          sourceBadge.root.hidden = false;
+        } else {
+          sourceBadge.set({ text: "", tone: "neutral" });
+          sourceBadge.root.hidden = true;
         }
       } catch {
-        label = "来源冲突";
-        tone = "danger";
+        sourceBadge.set({ text: "[来源冲突]", tone: "danger" });
+        sourceBadge.root.hidden = false;
       }
-      sourceBadge.set({ text: `[${label}]`, tone });
       topSort.setAssembledSource(derived);
       for (const r of segReaders) r.setAssembledSource?.(derived);
     };

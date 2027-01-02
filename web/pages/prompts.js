@@ -349,7 +349,7 @@ export async function renderPrompts(root) {
       return (
         String(entry.key ?? "").toLowerCase().includes(query) ||
         String(entry.description ?? "").toLowerCase().includes(query) ||
-        String(entry.source ?? "落盘四根").toLowerCase().includes(query)
+        String(entry.source ?? "").toLowerCase().includes(query)
       );
     });
     if (visible.length === 0) {
@@ -362,7 +362,9 @@ export async function renderPrompts(root) {
       item.type = "button";
       item.title = entry.description ?? "";
       item.appendChild(el("code", "prompts-ref-key", `{{${entry.key}}}`));
-      item.appendChild(el("span", "prompts-ref-source", `[${entry.source ?? "落盘四根"}]`));
+      if (entry.source) {
+        item.appendChild(el("span", "prompts-ref-source", `[${entry.source}]`));
+      }
       item.appendChild(el("span", "prompts-ref-desc", entry.description ?? ""));
       item.onclick = () => insertPlaceholder(entry.key);
       refList.appendChild(item);

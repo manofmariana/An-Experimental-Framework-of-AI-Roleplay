@@ -707,7 +707,7 @@ test("buildPlaceholderCatalog：落盘条目段 activeOnly/expandRef/dedupeRef �
   });
 });
 
-test("createPlaceholderEditor：落盘条目段 activeOnly / expandRef / dedupeRef 勾选与序列化", async () => {
+function createFakeEditorEnv() {
   class FakeClassList {
     constructor(private readonly owner: FakeDomEl) {}
     add(...tokens: string[]): void {
@@ -753,6 +753,7 @@ test("createPlaceholderEditor：落盘条目段 activeOnly / expandRef / dedupeR
     onchange: ((e?: any) => void) | null = null;
     oninput: ((e?: any) => void) | null = null;
     onkeydown: ((e?: any) => void) | null = null;
+    private readonly listeners = new Map<string, Set<(e?: any) => void>>();
     private text = "";
 
     constructor(tag: string) {
@@ -779,8 +780,24 @@ test("createPlaceholderEditor：落盘条目段 activeOnly / expandRef / dedupeR
       this.childNodes.unshift(...cs);
     }
     setAttribute(_k: string, _v: string): void {}
-    addEventListener(_ev: string, _fn: any): void {}
-    removeEventListener(_ev: string, _fn: any): void {}
+    addEventListener(ev: string, fn: (e?: any) => void): void {
+      let set = this.listeners.get(ev);
+      if (set === undefined) {
+        set = new Set();
+        this.listeners.set(ev, set);
+      }
+      set.add(fn);
+    }
+    removeEventListener(ev: string, fn: (e?: any) => void): void {
+      this.listeners.get(ev)?.delete(fn);
+    }
+    dispatchEvent(event: { type: string } | string): void {
+      const ev = typeof event === "string" ? { type: event, target: this } : { target: this, ...event };
+      const set = this.listeners.get(ev.type);
+      if (set !== undefined) {
+        for (const fn of set) fn(ev);
+      }
+    }
     querySelector(sel: string): FakeDomEl | null {
       const cls = sel.startsWith(".") ? sel.slice(1) : sel;
       for (const c of this.children) {
@@ -805,16 +822,31 @@ test("createPlaceholderEditor：落盘条目段 activeOnly / expandRef / dedupeR
     assert.ok(hit, `未找到 .${cls}`);
     return hit;
   };
+  const findAllByCls = (root: FakeDomEl, cls: string) =>
+    walk(root).filter((n) => n.classList.contains(cls));
 
-  const prevDoc = (globalThis as any).document;
-  (globalThis as any).document = {
-    createElement: (tag: string) => new FakeDomEl(tag),
-    createTextNode: (data: string) => ({ nodeType: 3, data }),
-    addEventListener: () => {},
-    removeEventListener: () => {},
+  const run = async (fn: () => Promise<void> | void) => {
+    const prevDoc = (globalThis as any).document;
+    (globalThis as any).document = {
+      createElement: (tag: string) => new FakeDomEl(tag),
+      createTextNode: (data: string) => ({ nodeType: 3, data }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    try {
+      await fn();
+    } finally {
+      if (prevDoc === undefined) delete (globalThis as any).document;
+      else (globalThis as any).document = prevDoc;
+    }
   };
 
-  try {
+  return { FakeDomEl, fakeEl, walk, findByCls, findAllByCls, run };
+}
+
+test("createPlaceholderEditor：落盘条目段 activeOnly / expandRef / dedupeRef 勾选与序列化", async () => {
+  const { FakeDomEl, fakeEl, walk, findByCls, run } = createFakeEditorEnv();
+  await run(async () => {
     let savedCatalog: Record<string, any> | null = null;
     const host = new FakeDomEl("div");
     const editor = createPlaceholderEditor({
@@ -880,8 +912,156 @@ test("createPlaceholderEditor：落盘条目段 activeOnly / expandRef / dedupeR
     assert.equal(findByCls(host, "ph-active-only").disabled, true);
     assert.equal(findByCls(host, "ph-expand-ref").disabled, true);
     assert.equal(findByCls(host, "ph-dedupe-ref").disabled, true);
-  } finally {
-    if (prevDoc === undefined) delete (globalThis as any).document;
-    else (globalThis as any).document = prevDoc;
-  }
+  });
+});
+
+test("createPlaceholderEditor：分支双层布局、unmatched 空集序列化与输入/空集互斥", async () => {
+  const { FakeDomEl, fakeEl, findByCls, findAllByCls, run } = createFakeEditorEnv();
+  await run(async () => {
+    let savedCatalog: Record<string, any> | null = null;
+    const host = new FakeDomEl("div");
+    const editor = createPlaceholderEditor({
+      el: fakeEl,
+      entries: [
+        {
+          key: "branch_demo",
+          description: "分支演示",
+          segments: [
+            {
+              kind: "entry",
+              pass: {
+                template: "{world.note}",
+                branches: [
+                  { tokens: ["战斗"], unmatched: ["逃跑"], template: "A:{world.note}" },
+                  { unmatched: [], template: "B:{world.note}" },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+      sources: SOURCES,
+      tagNames: ["战斗", "逃跑"],
+      varsTemplate: TEMPLATE,
+      framework: FRAMEWORK,
+      save: async (catalog) => {
+        savedCatalog = catalog;
+      },
+    });
+    editor.mount(host);
+
+    const branches = findAllByCls(host, "ph-branch");
+    assert.equal(branches.length, 2);
+
+    // 双层卡片结构：顶层 .ph-branch-conds，底层 .ph-tpl-wrap
+    const first = branches[0]!;
+    assert.equal(first.children.length, 2);
+    assert.ok(first.children[0]!.classList.contains("ph-branch-conds"));
+    assert.ok(first.children[1]!.classList.contains("ph-tpl-wrap"));
+
+    const firstTokens = findByCls(first, "br-tokens");
+    const firstTokensEmpty = findByCls(first, "br-tokens-empty");
+    const firstUnmatched = findByCls(first, "br-unmatched");
+    const firstUnmatchedEmpty = findByCls(first, "br-unmatched-empty");
+    assert.equal(firstTokens.value, "战斗");
+    assert.equal(firstTokensEmpty.checked, false);
+    assert.equal(firstUnmatched.value, "逃跑");
+    assert.equal(firstUnmatchedEmpty.checked, false);
+
+    const second = branches[1]!;
+    const secondTokens = findByCls(second, "br-tokens");
+    const secondTokensEmpty = findByCls(second, "br-tokens-empty");
+    const secondUnmatched = findByCls(second, "br-unmatched");
+    const secondUnmatchedEmpty = findByCls(second, "br-unmatched-empty");
+    assert.equal(secondTokens.value, "");
+    assert.equal(secondTokensEmpty.checked, false);
+    assert.equal(secondUnmatched.value, "");
+    assert.equal(secondUnmatchedEmpty.checked, true);
+
+    // 初始序列化保留 { tokens, unmatched, template } 与 { unmatched: [], template }
+    await editor.saveNow();
+    assert.deepEqual(savedCatalog!.branch_demo.segments[0].pass.branches, [
+      { tokens: ["战斗"], unmatched: ["逃跑"], template: "A:{world.note}" },
+      { unmatched: [], template: "B:{world.note}" },
+    ]);
+
+    // 互斥同步：勾选空集清空输入框
+    firstTokensEmpty.checked = true;
+    firstTokensEmpty.dispatchEvent("change");
+    assert.equal(firstTokens.value, "");
+
+    firstUnmatchedEmpty.checked = true;
+    firstUnmatchedEmpty.dispatchEvent("change");
+    assert.equal(firstUnmatched.value, "");
+
+    // 互斥同步：输入非空文本取消空集勾选
+    secondUnmatched.value = "潜行";
+    secondUnmatched.dispatchEvent("input");
+    assert.equal(secondUnmatchedEmpty.checked, false);
+
+    firstTokens.value = "防御";
+    firstTokens.dispatchEvent("input");
+    assert.equal(firstTokensEmpty.checked, false);
+
+    await editor.saveNow();
+    assert.deepEqual(savedCatalog!.branch_demo.segments[0].pass.branches, [
+      { tokens: ["防御"], unmatched: [], template: "A:{world.note}" },
+      { unmatched: ["潜行"], template: "B:{world.note}" },
+    ]);
+  });
+});
+
+test("createPlaceholderEditor：.ph-source-badge 落盘根隐藏、组装源显示、冲突显示", async () => {
+  const { FakeDomEl, fakeEl, walk, findByCls, run } = createFakeEditorEnv();
+  await run(async () => {
+    const host = new FakeDomEl("div");
+    const editor = createPlaceholderEditor({
+      el: fakeEl,
+      entries: [
+        {
+          key: "disk_only",
+          description: "普通落盘占位符",
+          segments: [{ kind: "entry", pass: { template: "{world.note}" } }],
+        },
+        {
+          key: "cast_entry",
+          description: "cast 组装源占位符",
+          segments: [{ kind: "entry", pass: { template: "{cast.content}" } }],
+        },
+        {
+          key: "conflict_entry",
+          description: "混源冲突占位符",
+          segments: [
+            { kind: "entry", pass: { template: "{cast.content}" } },
+            { kind: "entry", pass: { template: "{world.note}" } },
+          ],
+        },
+      ],
+      sources: SOURCES,
+      tagNames: [],
+      varsTemplate: TEMPLATE,
+      framework: FRAMEWORK,
+      save: async () => {},
+    });
+    editor.mount(host);
+
+    // 1. 普通落盘根：徽标隐藏且不含 [落盘四根]
+    let badge = findByCls(host, "ph-source-badge");
+    assert.equal(badge.hidden, true);
+    assert.equal(badge.textContent.includes("落盘四根"), false);
+
+    // 2. 组装源：徽标可见并显示 [cast]
+    const items = walk(host).filter((n) => n.classList.contains("ph-list-item"));
+    assert.equal(items.length, 3);
+    items[1]!.onclick!();
+    badge = findByCls(host, "ph-source-badge");
+    assert.equal(badge.hidden, false);
+    assert.equal(badge.textContent, "[cast]");
+
+    // 3. 混源冲突：徽标可见并显示 [来源冲突]
+    items[2]!.onclick!();
+    badge = findByCls(host, "ph-source-badge");
+    assert.equal(badge.hidden, false);
+    assert.equal(badge.textContent, "[来源冲突]");
+  });
 });
