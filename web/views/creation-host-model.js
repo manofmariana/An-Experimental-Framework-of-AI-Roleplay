@@ -1,24 +1,31 @@
 /**
  * 开局创角 iframe 桥接纯逻辑模型（零 DOM、零网络、import 期零副作用）。
  *
- * 负责维护世界包 `creation/index.html` 经 postMessage 上报的创角状态，
- * 规范化双向协议载荷，并合成提交给 `new_session` 的 `playerOverrides`。
+ * 复用统一 `ui-event-host-model.js` 协议层，向下兼容旧版 `ofair:creation:*` 页面
+ * 与新版 `ofair:ui:*`（`event: "creation"`）页面，并合成提交给 `new_session` 的 `playerOverrides`。
  */
 
-export const CREATION_PROTOCOL_VERSION = 1;
+import {
+  buildUiInitPayload,
+  clampIframeHeight,
+  DEFAULT_IFRAME_HEIGHT,
+  LEGACY_CREATION_MSG,
+  MAX_IFRAME_HEIGHT,
+  MIN_IFRAME_HEIGHT,
+  normalizeAvatarUpload,
+  UI_PROTOCOL_VERSION,
+} from "./ui-event-host-model.js";
 
-export const CREATION_MSG = Object.freeze({
-  READY: "ofair:creation:ready",
-  INIT: "ofair:creation:init",
-  STATE: "ofair:creation:state",
-  RESIZE: "ofair:creation:resize",
-  PICK_AVATAR: "ofair:creation:pick-avatar",
-  AVATAR_PICKED: "ofair:creation:avatar-picked",
-});
+export {
+  clampIframeHeight,
+  DEFAULT_IFRAME_HEIGHT,
+  MAX_IFRAME_HEIGHT,
+  MIN_IFRAME_HEIGHT,
+  normalizeAvatarUpload,
+};
 
-export const DEFAULT_IFRAME_HEIGHT = 420;
-export const MIN_IFRAME_HEIGHT = 180;
-export const MAX_IFRAME_HEIGHT = 1200;
+export const CREATION_PROTOCOL_VERSION = UI_PROTOCOL_VERSION;
+export const CREATION_MSG = LEGACY_CREATION_MSG;
 
 const UNSAFE_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 
@@ -26,26 +33,7 @@ function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** 将 iframe 高度限制在安全像素区间，非法值回落默认高度。 */
-export function clampIframeHeight(
-  raw,
-  { min = MIN_IFRAME_HEIGHT, max = MAX_IFRAME_HEIGHT, fallback = DEFAULT_IFRAME_HEIGHT } = {},
-) {
-  const num = typeof raw === "number" ? raw : Number(raw);
-  if (!Number.isFinite(num) || num <= 0) return fallback;
-  return Math.max(min, Math.min(max, Math.round(num)));
-}
-
-/** 规范化自定义上传头像载荷；不完整则返回 undefined。 */
-export function normalizeAvatarUpload(raw) {
-  if (!isPlainObject(raw)) return undefined;
-  const filename = typeof raw.filename === "string" ? raw.filename.trim() : "";
-  const dataBase64 = typeof raw.dataBase64 === "string" ? raw.dataBase64.trim() : "";
-  if (filename === "" || dataBase64 === "") return undefined;
-  return { filename, dataBase64 };
-}
-
-/** 规范化创角页上报的 `ofair:creation:state` 消息。 */
+/** 规范化创角页上报的 `state` 消息（兼容 `ofair:creation:state` 与 `ofair:ui:state`）。 */
 export function normalizeCreationStateMessage(msg) {
   const source = isPlainObject(msg) ? msg : {};
   const valid = typeof source.valid === "boolean" ? source.valid : true;
@@ -71,13 +59,26 @@ export function normalizeCreationStateMessage(msg) {
   return { valid, error, vars, avatar, avatarUpload };
 }
 
-/** 构造宿主下发给创角 iframe 的 `ofair:creation:init` 载荷。 */
+/**
+ * 构造宿主下发给创角 iframe 的初始化载荷。
+ * 当 `options.legacy === false` 或未指定且 `info.protocol === "ui"` 时产出 `ofair:ui:init`，
+ * 否则产出兼容旧版的 `ofair:creation:init`。
+ */
 export function buildCreationInitPayload(info, options = {}) {
   const worldSetId = typeof info?.worldSetId === "string" ? info.worldSetId : "";
   const theme = options?.theme === "dark" ? "dark" : "light";
-  return {
-    type: CREATION_MSG.INIT,
-    protocolVersion: CREATION_PROTOCOL_VERSION,
+  const protocol =
+    options?.legacy === true
+      ? "legacy_creation"
+      : options?.legacy === false
+        ? "ui"
+        : info?.protocol === "ui"
+          ? "ui"
+          : "legacy_creation";
+
+  return buildUiInitPayload({
+    protocol,
+    event: "creation",
     worldSetId,
     theme,
     playerDefaults: isPlainObject(info?.playerDefaults) ? info.playerDefaults : null,
@@ -85,7 +86,7 @@ export function buildCreationInitPayload(info, options = {}) {
     avatars: Array.isArray(info?.avatars) ? info.avatars : [],
     maps: isPlainObject(info?.maps) ? info.maps : null,
     apiBase: worldSetId !== "" ? `/api/worlds/${encodeURIComponent(worldSetId)}` : "",
-  };
+  });
 }
 
 /**
@@ -127,6 +128,8 @@ export function createCreationHostModel() {
     info: null,
     hasCustomCreator: false,
     entryUrl: null,
+    protocol: "legacy_creation",
+    title: "",
     ready: false,
     valid: true,
     error: "",
@@ -142,6 +145,8 @@ export function createCreationHostModel() {
       info: null,
       hasCustomCreator: false,
       entryUrl: null,
+      protocol: "legacy_creation",
+      title: "",
       ready: false,
       valid: true,
       error: "",
@@ -154,12 +159,17 @@ export function createCreationHostModel() {
 
   function loadInfo(info) {
     const worldSetId = typeof info?.worldSetId === "string" ? info.worldSetId : "";
-    const hasCustomCreator = info?.hasCustomCreator === true && typeof info?.entryUrl === "string" && info.entryUrl !== "";
+    const hasCustomCreator =
+      info?.hasCustomCreator === true && typeof info?.entryUrl === "string" && info.entryUrl !== "";
+    const protocol = info?.protocol === "ui" ? "ui" : "legacy_creation";
+    const title = typeof info?.title === "string" && info.title.trim() !== "" ? info.title.trim() : "";
     state = {
       worldSetId,
       info: isPlainObject(info) ? info : null,
       hasCustomCreator,
       entryUrl: hasCustomCreator ? info.entryUrl : null,
+      protocol,
+      title,
       ready: false,
       valid: true,
       error: "",
@@ -215,6 +225,8 @@ export function createCreationHostModel() {
       worldSetId: state.worldSetId,
       hasCustomCreator: state.hasCustomCreator,
       entryUrl: state.entryUrl,
+      protocol: state.protocol,
+      title: state.title,
       ready: state.ready,
       valid: state.valid,
       error: state.error,

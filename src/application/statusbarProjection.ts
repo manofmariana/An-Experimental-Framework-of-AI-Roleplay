@@ -33,6 +33,15 @@ export interface StatusProjection {
   denied: string[];
 }
 
+/** 面向前端 UI 事件的玩家可见脱壳上下文（仅含 world 与玩家自身树，不含其他角色或 sys）。 */
+export interface PlayerVisibleContext {
+  playerCid: string | null;
+  world: Record<string, unknown>;
+  player: Record<string, unknown> | null;
+}
+
+const DENIED = Symbol("DENIED");
+
 /** 平面对象判定（容器 = plain object）。 */
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -93,4 +102,65 @@ export function buildStatusProjection(truth: TruthStores, parsed: ParsedSys): St
   }
 
   return { playerCid, denied: [...new Set(denied)].sort() };
+}
+
+/** 递归脱壳过滤：末端外壳通过 TAG 过滤才返回值深拷贝，否则返回哨兵剔除。 */
+function filterVisibleNode(node: unknown, scope: ReturnType<typeof actionReaderScope>): unknown {
+  if (isShell(node)) {
+    return evaluateTagFilter({ content: node.value, tags: node.tags }, scope).status === "pass"
+      ? structuredClone(node.value)
+      : DENIED;
+  }
+  if (Array.isArray(node)) {
+    const out: unknown[] = [];
+    for (const item of node) {
+      const filtered = filterVisibleNode(item, scope);
+      if (filtered !== DENIED) out.push(filtered);
+    }
+    return out;
+  }
+  if (isPlainObject(node)) {
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(node)) {
+      const filtered = filterVisibleNode(value, scope);
+      if (filtered !== DENIED) out[key] = filtered;
+    }
+    return out;
+  }
+  return node;
+}
+
+/**
+ * 构建面向前端界面事件的玩家可见脱壳上下文：
+ * 仅合并并过滤 world 与玩家自身角色树，绝不暴露其他角色私有树或 sys。
+ */
+export function buildPlayerVisibleContext(truth: TruthStores, parsed: ParsedSys): PlayerVisibleContext {
+  const states = truth.characters.all();
+  const cids = Object.keys(states).sort();
+  const playerCid = cids.find((cid) => states[cid]?.isPlayer === true) ?? null;
+  if (playerCid === null) return { playerCid: null, world: {}, player: null };
+
+  const scope = actionReaderScope(truth, playerCid);
+  const categories = new Set<string>(TAG_CATEGORIES);
+
+  const worldAttach = resolveAttachLayers(parsed.varsTags.world, parsed.template.world, { categories });
+  const mergedWorld = mergeAttachMounts(truth.world.world, worldAttach, "", parsed.template.world);
+  const filteredWorld = filterVisibleNode(mergedWorld, scope);
+
+  const playerAttach = resolveAttachLayers(parsed.varsTags.character, parsed.template.character, {
+    categories,
+    ownerCid: playerCid,
+  });
+  const charTree = truth.characters.tree(playerCid);
+  const mergedPlayer = mergeAttachMounts(charTree, playerAttach, "", parsed.template.character, [], {
+    ownerRoot: charTree,
+    worldRoot: truth.world.world,
+  });
+  const filteredPlayer = filterVisibleNode(mergedPlayer, scope);
+
+  return {
+    playerCid,
+    world: isPlainObject(filteredWorld) ? filteredWorld : {},
+    player: isPlainObject(filteredPlayer) ? filteredPlayer : null,
+  };
 }

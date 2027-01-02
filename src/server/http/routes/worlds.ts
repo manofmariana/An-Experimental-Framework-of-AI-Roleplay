@@ -22,7 +22,6 @@ import { CharacterManifestSchema } from "../../../agents/character.js";
 import { DEFAULT_WORLD_SET } from "../../../config.js";
 import { SYSTEM_TAG_NAMES, TAG_CATEGORIES } from "../../../tags/registry.js";
 import {
-  CREATION_ENTRY_FILE,
   DEFAULT_LOREBOOK_ID,
   MAX_AVATAR_ASSET_BYTES,
   MAX_ICON_ASSET_BYTES,
@@ -32,13 +31,13 @@ import {
   deleteMapAsset,
   deleteWorldImageAsset,
   deleteWorldSet,
-  hasWorldCreationEntry,
   isWorldFileName,
   isWorldVarsFileName,
   listLorebookIds,
   listMapAssets,
   listWorldImageAssets,
   listWorldSets,
+  listWorldUiEvents,
   readAbilitiesFile,
   readEffectsFile,
   readIncidentFile,
@@ -51,10 +50,12 @@ import {
   readWorldCreationAsset,
   readWorldImageAsset,
   readWorldInstanceFile,
+  readWorldUiAsset,
   readWorldVarsFile,
   readTriggersFile,
   renameLorebook,
   resolveWorldDir,
+  resolveWorldCreationEntry,
   saveMapAsset,
   saveWorldImageAsset,
   validateLorebookPayload,
@@ -71,6 +72,7 @@ import {
   writeWorldInstanceFile,
   writeWorldVarsFile,
   type ImageAssetBucket,
+  type WorldUiEventEntry,
 } from "../../../resources/worldRepository.js";
 import { compileIncidentConfig } from "../../../scheduler/incident.js";
 import { ActionDefinitionSchema, compileWorldActions } from "../../../truth/actionsStore.js";
@@ -623,9 +625,19 @@ export function worldRoutes(deps: ApiDeps): Route[] {
   const worldDirOfSet = (setId: string): string =>
     resolveWorldDir(deps.dirs.assetsDir, setId, DEFAULT_WORLD_SET);
 
+  const uiEventEntryUrl = (setId: string, entry: WorldUiEventEntry): string => {
+    const setUrl = encodeURIComponent(setId);
+    if (entry.source === "ui") {
+      const encodedPath = entry.entry.split("/").map(encodeURIComponent).join("/");
+      return `/api/worlds/${setUrl}/ui/${encodedPath}`;
+    }
+    return `/api/worlds/${setUrl}/creation/${encodeURIComponent(entry.entry)}`;
+  };
+
   /** 开局创角只读信息（世界包 player.json / vars-template.json 的 character 声明 / avatars / maps / creation 入口）。 */
   const creationInfoOf = (setId: string, worldDir: string): Record<string, unknown> => {
-    const hasCustomCreator = hasWorldCreationEntry(worldDir);
+    const creationEntry = resolveWorldCreationEntry(worldDir);
+    const hasCustomCreator = creationEntry !== null;
     const setUrl = encodeURIComponent(setId);
 
     let playerDefaults: unknown = null;
@@ -669,9 +681,9 @@ export function worldRoutes(deps: ApiDeps): Route[] {
     return {
       worldSetId: setId,
       hasCustomCreator,
-      entryUrl: hasCustomCreator
-        ? `/api/worlds/${setUrl}/creation/${encodeURIComponent(CREATION_ENTRY_FILE)}`
-        : null,
+      entryUrl: creationEntry !== null ? uiEventEntryUrl(setId, creationEntry) : null,
+      protocol: creationEntry === null ? null : creationEntry.source === "ui" ? "ui" : "legacy_creation",
+      title: creationEntry?.title ?? null,
       playerDefaults,
       characterTemplate,
       avatars,
@@ -679,6 +691,37 @@ export function worldRoutes(deps: ApiDeps): Route[] {
     };
   };
   return [
+    {
+      method: "GET",
+      pattern: "/api/worlds/:setId/ui-events",
+      handler: ({ params }) => {
+        const setId = params.setId!;
+        const rawEvents = listWorldUiEvents(worldDirOfSet(setId));
+        const events: Record<string, WorldUiEventEntry & { entryUrl: string }> = {};
+        for (const [name, entry] of Object.entries(rawEvents)) {
+          events[name] = { ...entry, entryUrl: uiEventEntryUrl(setId, entry) };
+        }
+        return { worldSetId: setId, events };
+      },
+    },
+    {
+      method: "GET",
+      pattern: "/api/worlds/:setId/ui/*assetPath",
+      handler: ({ res, params }) => {
+        const worldDir = worldDirOfSet(params.setId!);
+        const assetPath = params.assetPath ?? "";
+        const asset = readWorldUiAsset(worldDir, assetPath);
+        if (asset === null) {
+          throw new ApiError(404, "ASSET_NOT_FOUND", `界面资源不存在: ${assetPath}`);
+        }
+        res.writeHead(200, {
+          "Content-Type": asset.mimeType,
+          "Content-Length": String(asset.buffer.length),
+          "Cache-Control": "no-cache",
+        });
+        res.end(asset.buffer);
+      },
+    },
     {
       method: "GET",
       pattern: "/api/worlds/:setId/creation-info",

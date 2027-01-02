@@ -1,0 +1,610 @@
+/**
+ * 世界包统一前端界面事件（ui/ 与旧 creation/ 兼容）契约与 HTTP 集成测试：
+ * 1. listWorldUiEvents / resolveWorldCreationEntry / readWorldUiAsset：
+ *    - ui/<event>/index.html 与 ui/<event>.html 自动发现（子目录优先于同名 .html，忽略点开头项）；
+ *    - ui/events.json 自定义入口与标题规范化、覆盖自动发现；
+ *    - 非法 JSON / 顶层非对象 / 非法事件名 / 非法 entry / 入口缺失 / 符号链接逃逸 / 路径穿越拒绝；
+ *    - ui/creation/index.html 优先于旧 creation/index.html，缺失时旧 creation/index.html 兜底。
+ * 2. HTTP 路由：
+ *    - GET /api/worlds/:setId/ui/*assetPath（MIME/缓存头/404/路径穿越/符号链接逃逸）；
+ *    - GET /api/worlds/:setId/ui-events（ui 与 legacy_creation 两种 entryUrl）；
+ *    - GET /api/worlds/:setId/creation-info（protocol/title/entryUrl 及旧字段兼容）；
+ *    - GET /api/session/ui-event/context（404 无会话；按玩家 TAG 过滤脱壳、剔除 denied 与其他角色/sys）；
+ *    - POST /api/session/ui-event/submit（404 无会话；写入 player.* 与 world.*、保留末端 tags、
+ *      触发从动公式级联、推进 revision、支持回溯、409 REVISION_CONFLICT、400 拒绝非法写入且零污染）。
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import {
+  WorldRepositoryError,
+  listWorldUiEvents,
+  readWorldUiAsset,
+  resolveWorldCreationEntry,
+} from "../src/resources/worldRepository.js";
+import { buildPlayerVisibleContext } from "../src/application/statusbarProjection.js";
+import { parseSys } from "../src/truth/sysStore.js";
+import { readTerminal } from "../src/vars/tree.js";
+import { parseVarsTemplate } from "../src/vars/template.js";
+import { ACTION_TYPE_CHILDREN } from "./builders/index.js";
+import { serverHarness } from "./harness/server.js";
+import { SessionHarness } from "./harness/session.js";
+
+interface ApiReply {
+  status: number;
+  json: { ok: boolean; data?: unknown; error?: { code: string; message: string } };
+}
+
+async function callJson(
+  port: number,
+  method: string,
+  urlPath: string,
+  body?: unknown,
+): Promise<ApiReply> {
+  const resp = await fetch(`http://127.0.0.1:${port}${urlPath}`, {
+    method,
+    ...(body !== undefined
+      ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+      : {}),
+  });
+  const json = (await resp.json()) as ApiReply["json"];
+  return { status: resp.status, json };
+}
+
+const UI_EVENT_TEMPLATE_RAW = {
+  world: {
+    children: {
+      time: { children: { season: "string" } },
+      gold_rate: "number",
+      tax_amount: {
+        valueType: "number",
+        formula: { expr: "rate * 10", binds: { rate: "gold_rate" } },
+      },
+      world_secret: "string",
+      rumors: { array: { children: { text: "string" } } },
+    },
+  },
+  character: {
+    children: {
+      attachtags: "tag_object_list",
+      removetags: "tag_object_list",
+      has_tag: {
+        valueType: "tag_object_list",
+        formula: {
+          op: "union",
+          terms: [
+            { attach: [] as string[] },
+            { sys: "cid" },
+            { sys: "location" },
+            { sys: "channel" },
+          ],
+        },
+      },
+      base: "number",
+      cap: {
+        valueType: "number",
+        formula: { expr: "base + lv", binds: { base: "base", lv: "level.current" } },
+      },
+      coins: "number",
+      hidden_note: "string",
+      attachabilities: "ability_list",
+      actions: { array: { type: "action" } },
+    },
+  },
+  types: { action: { children: ACTION_TYPE_CHILDREN } },
+};
+const UI_EVENT_TPL = parseVarsTemplate(UI_EVENT_TEMPLATE_RAW);
+
+describe("worldRepository ui events contract", () => {
+  it("自动发现 ui/<event>/index.html 与 ui/<event>.html，子目录优先且忽略点开头条目", (t) => {
+    const hPromise = serverHarness(t, { worldId: "ui-discover" });
+    return hPromise.then((h) => {
+      const worldDir = path.join(h.dirs.assetsDir, "ui-discover");
+      const uiDir = path.join(worldDir, "ui");
+      fs.mkdirSync(path.join(uiDir, "shop"), { recursive: true });
+      fs.mkdirSync(path.join(uiDir, ".hidden"), { recursive: true });
+      fs.writeFileSync(path.join(uiDir, "shop", "index.html"), "<h1>shop dir</h1>\n");
+      fs.writeFileSync(path.join(uiDir, "shop.html"), "<h1>shop file</h1>\n");
+      fs.writeFileSync(path.join(uiDir, "tavern.html"), "<h1>tavern</h1>\n");
+      fs.writeFileSync(path.join(uiDir, ".hidden", "index.html"), "<h1>hidden</h1>\n");
+      fs.writeFileSync(path.join(uiDir, ".secret.html"), "<h1>secret</h1>\n");
+
+      const events = listWorldUiEvents(worldDir);
+      assert.deepEqual(events, {
+        shop: { event: "shop", entry: "shop/index.html", source: "ui" },
+        tavern: { event: "tavern", entry: "tavern.html", source: "ui" },
+      });
+      assert.equal(resolveWorldCreationEntry(worldDir), null);
+    });
+  });
+
+  it("ui/events.json 自定义路径与标题规范化，并覆盖自动发现与旧 creation/", async (t) => {
+    const h = await serverHarness(t, { worldId: "ui-manifest" });
+    const worldDir = path.join(h.dirs.assetsDir, "ui-manifest");
+    const uiDir = path.join(worldDir, "ui");
+    fs.mkdirSync(path.join(uiDir, "pages"), { recursive: true });
+    fs.mkdirSync(path.join(uiDir, "creation"), { recursive: true });
+    fs.mkdirSync(path.join(worldDir, "creation"), { recursive: true });
+
+    fs.writeFileSync(path.join(uiDir, "pages", "custom-shop.html"), "<h1>custom shop</h1>\n");
+    fs.writeFileSync(path.join(uiDir, "pages", "alt-creator.html"), "<h1>alt creator</h1>\n");
+    fs.writeFileSync(path.join(uiDir, "creation", "index.html"), "<h1>auto creator</h1>\n");
+    fs.writeFileSync(path.join(worldDir, "creation", "index.html"), "<h1>legacy creator</h1>\n");
+    fs.writeFileSync(
+      path.join(uiDir, "events.json"),
+      JSON.stringify({
+        shop: "pages/custom-shop.html",
+        creation: { entry: "pages/alt-creator.html", title: "  自定义   创角  " },
+        blank_title: { entry: "creation/index.html", title: "   " },
+      }),
+    );
+
+    const events = listWorldUiEvents(worldDir);
+    assert.deepEqual(events, {
+      shop: { event: "shop", entry: "pages/custom-shop.html", source: "ui" },
+      creation: { event: "creation", entry: "pages/alt-creator.html", source: "ui", title: "自定义 创角" },
+      blank_title: { event: "blank_title", entry: "creation/index.html", source: "ui" },
+    });
+    assert.deepEqual(resolveWorldCreationEntry(worldDir), {
+      event: "creation",
+      entry: "pages/alt-creator.html",
+      source: "ui",
+      title: "自定义 创角",
+    });
+  });
+
+  it("ui/creation/index.html 优先于旧 creation/index.html，不存在时旧 creation/ 兜底", async (t) => {
+    const h = await serverHarness(t, { worldId: "legacy-only" });
+    const legacyDir = path.join(h.dirs.assetsDir, "legacy-only");
+    fs.mkdirSync(path.join(legacyDir, "creation"), { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, "creation", "index.html"), "<h1>legacy</h1>\n");
+
+    assert.deepEqual(listWorldUiEvents(legacyDir), {
+      creation: { event: "creation", entry: "index.html", source: "legacy_creation" },
+    });
+    assert.deepEqual(resolveWorldCreationEntry(legacyDir), {
+      event: "creation",
+      entry: "index.html",
+      source: "legacy_creation",
+    });
+
+    // 新增 ui/creation/index.html 后自动优先
+    fs.mkdirSync(path.join(legacyDir, "ui", "creation"), { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, "ui", "creation", "index.html"), "<h1>ui creation</h1>\n");
+    assert.deepEqual(resolveWorldCreationEntry(legacyDir), {
+      event: "creation",
+      entry: "creation/index.html",
+      source: "ui",
+    });
+  });
+
+  it("拒绝非法 events.json、缺失入口、路径穿越与符号链接逃逸", async (t) => {
+    const h = await serverHarness(t, { worldId: "ui-bad" });
+    const worldDir = path.join(h.dirs.assetsDir, "ui-bad");
+    const uiDir = path.join(worldDir, "ui");
+    fs.mkdirSync(uiDir, { recursive: true });
+    const outsideFile = path.join(worldDir, "outside.html");
+    fs.writeFileSync(outsideFile, "SECRET");
+
+    const expectInvalid = (fn: () => unknown, label: string): void => {
+      assert.throws(
+        fn,
+        (err: unknown) => err instanceof WorldRepositoryError && err.code === "INVALID_WORLD_SET",
+        label,
+      );
+    };
+
+    // 顶层非对象
+    fs.writeFileSync(path.join(uiDir, "events.json"), JSON.stringify(["a.html"]));
+    expectInvalid(() => listWorldUiEvents(worldDir), "顶层数组应拒绝");
+
+    // JSON 损坏
+    fs.writeFileSync(path.join(uiDir, "events.json"), "{broken");
+    expectInvalid(() => listWorldUiEvents(worldDir), "损坏 JSON 应拒绝");
+
+    // 非法事件名
+    fs.writeFileSync(path.join(uiDir, "events.json"), JSON.stringify({ "a/b": "ok.html" }));
+    expectInvalid(() => listWorldUiEvents(worldDir), "含斜杠事件名应拒绝");
+    fs.writeFileSync(path.join(uiDir, "events.json"), JSON.stringify({ "   ": "ok.html" }));
+    expectInvalid(() => listWorldUiEvents(worldDir), "空白事件名应拒绝");
+
+    // 非法值形态
+    fs.writeFileSync(path.join(uiDir, "events.json"), JSON.stringify({ shop: 123 }));
+    expectInvalid(() => listWorldUiEvents(worldDir), "非字符串/对象 spec 应拒绝");
+    fs.writeFileSync(path.join(uiDir, "events.json"), JSON.stringify({ shop: { entry: "ok.html", title: 42 } }));
+    expectInvalid(() => listWorldUiEvents(worldDir), "非字符串 title 应拒绝");
+
+    // 入口不存在
+    fs.writeFileSync(path.join(uiDir, "events.json"), JSON.stringify({ shop: "missing.html" }));
+    expectInvalid(() => listWorldUiEvents(worldDir), "不存在入口应拒绝");
+
+    // 路径穿越
+    fs.writeFileSync(path.join(uiDir, "events.json"), JSON.stringify({ shop: "../outside.html" }));
+    expectInvalid(() => listWorldUiEvents(worldDir), "路径穿越应拒绝");
+    expectInvalid(() => readWorldUiAsset(worldDir, "../outside.html"), "readWorldUiAsset 穿越应拒绝");
+    expectInvalid(() => readWorldUiAsset(worldDir, "a\\b.html"), "readWorldUiAsset 反斜杠应拒绝");
+
+    // 符号链接逃逸（环境允许建 symlink 时校验）
+    const linkPath = path.join(uiDir, "escape.html");
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(outsideFile, linkPath);
+      symlinkCreated = true;
+    } catch {
+      symlinkCreated = false;
+    }
+    if (symlinkCreated) {
+      expectInvalid(() => readWorldUiAsset(worldDir, "escape.html"), "symlink 逃逸应拒绝");
+      fs.writeFileSync(path.join(uiDir, "events.json"), JSON.stringify({ escape: "escape.html" }));
+      expectInvalid(() => listWorldUiEvents(worldDir), "events.json symlink 逃逸应拒绝");
+    }
+  });
+});
+
+describe("world UI events HTTP routes", () => {
+  it("GET /ui/*assetPath, /ui-events, /creation-info 正常服务与兼容回退", async (t) => {
+    const h = await serverHarness(t, { worldId: "ui-http" });
+    const worldDir = path.join(h.dirs.assetsDir, "ui-http");
+    const uiDir = path.join(worldDir, "ui");
+    fs.mkdirSync(path.join(uiDir, "shop"), { recursive: true });
+    fs.mkdirSync(path.join(worldDir, "creation"), { recursive: true });
+
+    fs.writeFileSync(path.join(uiDir, "shop", "index.html"), "<!doctype html><h1>Shop</h1>\n");
+    fs.writeFileSync(path.join(uiDir, "shop", "app.js"), "export const v = 1;\n");
+    fs.writeFileSync(path.join(uiDir, "events.json"), JSON.stringify({ shop: { entry: "shop/index.html", title: "商店" } }));
+    fs.writeFileSync(path.join(worldDir, "creation", "index.html"), "<h1>Legacy Creation</h1>\n");
+
+    const listRes = await callJson(h.port, "GET", "/api/worlds/ui-http/ui-events");
+    assert.equal(listRes.status, 200);
+    assert.deepEqual(listRes.json.data, {
+      worldSetId: "ui-http",
+      events: {
+        shop: {
+          event: "shop",
+          entry: "shop/index.html",
+          source: "ui",
+          title: "商店",
+          entryUrl: "/api/worlds/ui-http/ui/shop/index.html",
+        },
+        creation: {
+          event: "creation",
+          entry: "index.html",
+          source: "legacy_creation",
+          entryUrl: "/api/worlds/ui-http/creation/index.html",
+        },
+      },
+    });
+
+    const creationInfo = await callJson(h.port, "GET", "/api/worlds/ui-http/creation-info");
+    assert.equal(creationInfo.status, 200);
+    const infoData = creationInfo.json.data as Record<string, unknown>;
+    assert.equal(infoData["worldSetId"], "ui-http");
+    assert.equal(infoData["hasCustomCreator"], true);
+    assert.equal(infoData["entryUrl"], "/api/worlds/ui-http/creation/index.html");
+    assert.equal(infoData["protocol"], "legacy_creation");
+    assert.equal(infoData["title"], null);
+
+    // 静态资源读取
+    const assetResp = await fetch(`http://127.0.0.1:${h.port}/api/worlds/ui-http/ui/shop/app.js`);
+    assert.equal(assetResp.status, 200);
+    assert.equal(assetResp.headers.get("content-type"), "text/javascript; charset=utf-8");
+    assert.equal(assetResp.headers.get("cache-control"), "no-cache");
+    assert.equal(await assetResp.text(), "export const v = 1;\n");
+
+    const missingResp = await fetch(`http://127.0.0.1:${h.port}/api/worlds/ui-http/ui/nope.html`);
+    assert.equal(missingResp.status, 404);
+
+    // 加入 ui/creation/index.html 后 creation-info 优先走 ui 协议
+    fs.mkdirSync(path.join(uiDir, "creation"), { recursive: true });
+    fs.writeFileSync(path.join(uiDir, "creation", "index.html"), "<h1>New UI Creation</h1>\n");
+    const creationInfoUi = await callJson(h.port, "GET", "/api/worlds/ui-http/creation-info");
+    assert.equal(creationInfoUi.status, 200);
+    const uiInfoData = creationInfoUi.json.data as Record<string, unknown>;
+    assert.equal(uiInfoData["hasCustomCreator"], true);
+    assert.equal(uiInfoData["entryUrl"], "/api/worlds/ui-http/ui/creation/index.html");
+    assert.equal(uiInfoData["protocol"], "ui");
+    assert.equal(uiInfoData["title"], null);
+
+    // events.json 带 title 覆盖 ui/creation
+    fs.writeFileSync(
+      path.join(uiDir, "events.json"),
+      JSON.stringify({
+        shop: { entry: "shop/index.html", title: "商店" },
+        creation: { entry: "creation/index.html", title: "新版创角" },
+      }),
+    );
+    const creationInfoTitled = await callJson(h.port, "GET", "/api/worlds/ui-http/creation-info");
+    const titledData = creationInfoTitled.json.data as Record<string, unknown>;
+    assert.equal(titledData["entryUrl"], "/api/worlds/ui-http/ui/creation/index.html");
+    assert.equal(titledData["protocol"], "ui");
+    assert.equal(titledData["title"], "新版创角");
+  });
+
+  it("session ui-event context 与 submit：无会话 404、TAG 过滤脱壳、保外壳级联、回溯与冲突/非法拒绝", async (t) => {
+    const h = await serverHarness(t, { worldId: "ui-session" });
+
+    // 无活跃会话时返回 404 NO_ACTIVE_SESSION
+    const noCtx = await callJson(h.port, "GET", "/api/session/ui-event/context");
+    assert.equal(noCtx.status, 404);
+    assert.equal(noCtx.json.error?.code, "NO_ACTIVE_SESSION");
+
+    const noSub = await callJson(h.port, "POST", "/api/session/ui-event/submit", {
+      baseRevision: 0,
+      event: "shop",
+      vars: { "player.coins": 10 },
+    });
+    assert.equal(noSub.status, 404);
+    assert.equal(noSub.json.error?.code, "NO_ACTIVE_SESSION");
+
+    // 准备带 TAG 限制与从动公式的世界包
+    h.sessions.setupWorld(
+      "ui-session",
+      [
+        {
+          id: "C0",
+          name: "主角",
+          isPlayer: true,
+          timer: 0,
+          vars: {
+            attachtags: ["unlocked_tag"],
+            base: 5,
+            coins: { value: 20, tags: [["unlocked_tag"]] },
+            hidden_note: { value: "玩家不可见的秘密", tags: [["secret_lock"]] },
+          },
+        },
+        {
+          id: "C1",
+          name: "旁人",
+          timer: 0,
+          vars: {
+            hidden_note: "旁人私有秘密",
+          },
+        },
+      ],
+      {
+        varsTemplate: UI_EVENT_TEMPLATE_RAW,
+        world: {
+          time: { clock: 0, season: "春" },
+          gold_rate: { value: 2, tags: [["unlocked_tag"]] },
+          world_secret: { value: "世界暗线", tags: [["secret_lock"]] },
+          rumors: [
+            { text: { value: "公开传闻", tags: [["unlocked_tag"]] } },
+            { text: { value: "封锁传闻", tags: [["secret_lock"]] } },
+          ],
+        },
+      },
+    );
+
+    const runId = await h.coordinator.execute({ type: "new_session", worldSetId: "ui-session" });
+    assert.ok(runId);
+    const rev0 = h.coordinator.currentRevision;
+    assert.ok(rev0 !== null);
+
+    // 读取上下文：脱壳、隐藏 secret_lock、不含 C1 或 sys
+    const ctxRes = await callJson(h.port, "GET", "/api/session/ui-event/context");
+    assert.equal(ctxRes.status, 200);
+    const ctx = ctxRes.json.data as {
+      runId: string;
+      revision: number;
+      worldSetId: string;
+      playerCid: string;
+      world: Record<string, unknown>;
+      player: Record<string, unknown>;
+    };
+    assert.equal(ctx.runId, runId);
+    assert.equal(ctx.revision, rev0);
+    assert.equal(ctx.worldSetId, "ui-session");
+    assert.equal(ctx.playerCid, "C0");
+    assert.equal(ctx.world["gold_rate"], 2);
+    assert.equal(ctx.world["tax_amount"], 20);
+    assert.equal(Object.hasOwn(ctx.world, "world_secret"), false);
+    assert.deepEqual(ctx.world["rumors"], [{ text: "公开传闻" }, {}]);
+    assert.equal(ctx.player["coins"], 20);
+    assert.equal(ctx.player["base"], 5);
+    assert.equal(ctx.player["cap"], 6);
+    assert.equal(Object.hasOwn(ctx.player, "hidden_note"), false);
+    assert.equal(Object.hasOwn(ctx, "sys"), false);
+    assert.equal(Object.hasOwn(ctx, "characters"), false);
+
+    // 正常提交：同时修改 player.* 与 world.*（含 world.time.season 作者分叉）
+    const submitRes = await callJson(h.port, "POST", "/api/session/ui-event/submit", {
+      baseRevision: rev0,
+      event: "shop",
+      vars: {
+        "player.coins": 99,
+        "player.base": 10,
+        "world.gold_rate": 5,
+        "world.time.season": "夏",
+      },
+    });
+    assert.equal(submitRes.status, 200);
+    const submitData = submitRes.json.data as {
+      ok: boolean;
+      event: string;
+      revision: number;
+      changedPaths: string[];
+    };
+    assert.equal(submitData.ok, true);
+    assert.equal(submitData.event, "shop");
+    assert.equal(submitData.revision, rev0 + 1);
+    assert.deepEqual(submitData.changedPaths, [
+      "player.coins",
+      "player.base",
+      "world.gold_rate",
+      "world.time.season",
+    ]);
+
+    // 校验真相树：tags 外壳完整保留，从动公式级联更新
+    const state = h.coordinator.query("snapshot").state as {
+      world: Record<string, unknown>;
+      characters: Record<string, Record<string, unknown>>;
+    };
+    const c0 = state.characters["C0"]!;
+    const coinsShell = c0["coins"] as { value: unknown; tags: string[][] };
+    assert.equal(coinsShell.value, 99);
+    assert.deepEqual(coinsShell.tags, [["unlocked_tag"]]);
+    assert.equal(readTerminal(c0, UI_EVENT_TPL.character, "cap"), 11);
+
+    const goldRateShell = state.world["gold_rate"] as { value: unknown; tags: string[][] };
+    assert.equal(goldRateShell.value, 5);
+    assert.deepEqual(goldRateShell.tags, [["unlocked_tag"]]);
+    assert.equal(readTerminal(state.world, UI_EVENT_TPL.world, "tax_amount"), 50);
+    assert.equal(readTerminal(state.world, UI_EVENT_TPL.world, "time.season"), "夏");
+
+    // 409 REVISION_CONFLICT
+    const conflictRes = await callJson(h.port, "POST", "/api/session/ui-event/submit", {
+      baseRevision: rev0,
+      event: "shop",
+      vars: { "player.coins": 1 },
+    });
+    assert.equal(conflictRes.status, 409);
+    assert.equal(conflictRes.json.error?.code, "REVISION_CONFLICT");
+
+    // 400 非法写入拒绝且零污染
+    const rev1 = h.coordinator.currentRevision;
+    assert.ok(rev1 !== null);
+    const rejectedCases: Record<string, unknown>[] = [
+      { "world.time.clock": 10 },
+      { "world.tax_amount": 999 },
+      { "player.cid": "C9" },
+      { "player.cap": 999 },
+      { "sys.schema_version": 1 },
+      { "characters.C1.name": "篡改" },
+      {},
+    ];
+    for (const badVars of rejectedCases) {
+      const badRes = await callJson(h.port, "POST", "/api/session/ui-event/submit", {
+        baseRevision: rev1,
+        event: "shop",
+        vars: badVars,
+      });
+      assert.equal(badRes.status, 400, `应拒绝 ${JSON.stringify(badVars)}`);
+    }
+    assert.equal(h.coordinator.currentRevision, rev1, "拒绝写入后 revision 不得变化");
+
+    // 确认拒绝写入后状态值完好无损
+    const afterState = h.coordinator.query("snapshot").state as {
+      characters: Record<string, Record<string, unknown>>;
+    };
+    assert.equal(readTerminal(afterState.characters["C0"]!, UI_EVENT_TPL.character, "coins"), 99);
+  });
+
+  it("submitUiEventVars 并入当前步 effects 并支持 rollbackTo(1) 完整还原", async (t) => {
+    const sh = new SessionHarness("airp-ui-event-rb-");
+    t.after(() => fs.rmSync(sh.root, { recursive: true, force: true }));
+    sh.setupWorld(
+      "ui-rb",
+      [
+        {
+          id: "C0",
+          name: "主角",
+          isPlayer: true,
+          timer: 0,
+          vars: {
+            attachtags: ["unlocked_tag"],
+            base: 5,
+            coins: { value: 20, tags: [["unlocked_tag"]] },
+          },
+        },
+        { id: "C1", name: "同伴", timer: 0 },
+      ],
+      {
+        varsTemplate: UI_EVENT_TEMPLATE_RAW,
+        world: {
+          time: { clock: 0, season: "春" },
+          gold_rate: { value: 2, tags: [["unlocked_tag"]] },
+          rumors: [{ text: { value: "公开", tags: [["unlocked_tag"]] } }],
+        },
+      },
+    );
+
+    const session = sh.makeSession("run-ui-rb", "ui-rb", {
+      dice: [5, 20, 50, 50, 50, 50],
+    });
+    session.setPauseOptions({ everyStep: false, beforeGm: true, afterGm: false, afterProse: false });
+    await session.continuePipeline(); // seq 1（C1）
+    await session.handlePlayerInput("观察市场"); // seq 2 → GM 前停
+
+    const submitted = session.submitUiEventVars("shop", {
+      "player.coins": 88,
+      "player.base": 12,
+      "world.gold_rate": 7,
+      "world.time.season": "冬",
+    });
+    assert.equal(submitted.event, "shop");
+    const edited = session.getState() as {
+      world: Record<string, unknown>;
+      characters: Record<string, Record<string, unknown>>;
+    };
+    assert.equal(readTerminal(edited.characters["C0"]!, UI_EVENT_TPL.character, "coins"), 88);
+    assert.equal(readTerminal(edited.characters["C0"]!, UI_EVENT_TPL.character, "cap"), 13);
+    assert.equal(readTerminal(edited.world, UI_EVENT_TPL.world, "gold_rate"), 7);
+    assert.equal(readTerminal(edited.world, UI_EVENT_TPL.world, "tax_amount"), 70);
+    assert.equal(readTerminal(edited.world, UI_EVENT_TPL.world, "time.season"), "冬");
+
+    // 回溯到 seq 1：player/world 与从动公式均精确还原，且原 tags 外壳保留
+    session.rollbackTo(1);
+    const rolled = session.getState() as {
+      world: Record<string, unknown>;
+      characters: Record<string, Record<string, unknown>>;
+    };
+    const coinsShell = rolled.characters["C0"]!["coins"] as { value: unknown; tags: string[][] };
+    assert.equal(coinsShell.value, 20);
+    assert.deepEqual(coinsShell.tags, [["unlocked_tag"]]);
+    assert.equal(readTerminal(rolled.characters["C0"]!, UI_EVENT_TPL.character, "cap"), 6);
+    const rateShell = rolled.world["gold_rate"] as { value: unknown; tags: string[][] };
+    assert.equal(rateShell.value, 2);
+    assert.deepEqual(rateShell.tags, [["unlocked_tag"]]);
+    assert.equal(readTerminal(rolled.world, UI_EVENT_TPL.world, "tax_amount"), 20);
+    assert.equal(readTerminal(rolled.world, UI_EVENT_TPL.world, "time.season"), "春");
+  });
+
+  it("buildPlayerVisibleContext 剔除数组中被拒绝的末端外壳，无玩家时返回空上下文", () => {
+    const sh = new SessionHarness("airp-ui-ctx-");
+    try {
+      sh.setupWorld(
+        "ui-ctx-arr",
+        [{ id: "C0", name: "主角", isPlayer: true, timer: 0, vars: { attachtags: ["ok_tag"] } }],
+        { varsTemplate: UI_EVENT_TEMPLATE_RAW },
+      );
+      const session = sh.makeSession("run-ui-ctx-arr", "ui-ctx-arr", { dice: [5, 20] });
+      const snap = session.snapshot();
+      const parsed = parseSys(snap.sys);
+      const truth = {
+        world: {
+          world: {
+            items: [
+              { value: "可见项", tags: [["ok_tag"]] },
+              { value: "隐藏项", tags: [["denied_tag"]] },
+            ],
+          },
+        },
+        characters: {
+          all: () => ({ C0: { isPlayer: true, appearance: true, location: { name: "城镇" }, channel: null } }),
+          tagNames: () => ["ok_tag"],
+          tree: () => snap.characters["C0"]!,
+        },
+      } as unknown as Parameters<typeof buildPlayerVisibleContext>[0];
+
+      const visible = buildPlayerVisibleContext(truth, parsed);
+      assert.equal(visible.playerCid, "C0");
+      assert.deepEqual(visible.world["items"], ["可见项"]);
+
+      const noPlayerTruth = {
+        world: { world: { secret: { value: "x", tags: [] } } },
+        characters: {
+          all: () => ({ C1: { isPlayer: false } }),
+          tree: () => ({}),
+        },
+      } as unknown as Parameters<typeof buildPlayerVisibleContext>[0];
+      assert.deepEqual(buildPlayerVisibleContext(noPlayerTruth, parsed), {
+        playerCid: null,
+        world: {},
+        player: null,
+      });
+    } finally {
+      fs.rmSync(sh.root, { recursive: true, force: true });
+    }
+  });
+});

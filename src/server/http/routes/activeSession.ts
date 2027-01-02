@@ -64,6 +64,14 @@ const MapPreviewRouteBodySchema = z
   })
   .strict();
 
+const UiEventSubmitBodySchema = z
+  .object({
+    baseRevision: z.number().int().min(0),
+    event: z.string().trim().min(1),
+    vars: z.record(z.string(), z.unknown()),
+  })
+  .strict();
+
 /** sys 载荷键白名单闸（形状校验与解析在直编通道内）。 */
 function checkSysKeys(sys: unknown): void {
   if (typeof sys !== "object" || sys === null || Array.isArray(sys)) {
@@ -204,6 +212,46 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
           throw new ApiError(404, "NO_ACTIVE_SESSION", "当前无活跃会话");
         }
         return result;
+      },
+    },
+    {
+      method: "GET",
+      pattern: "/api/session/ui-event/context",
+      handler: () => {
+        const context = deps.coordinator.uiEventContext();
+        if (context === null) {
+          throw new ApiError(404, "NO_ACTIVE_SESSION", "当前无活跃会话");
+        }
+        return context;
+      },
+    },
+    {
+      method: "POST",
+      pattern: "/api/session/ui-event/submit",
+      handler: async ({ req }) => {
+        const parsed = UiEventSubmitBodySchema.parse(parseJsonBody(await readBody(req)));
+        if (deps.coordinator.currentRunId === null) {
+          throw new ApiError(404, "NO_ACTIVE_SESSION", "当前无活跃会话");
+        }
+        if (deps.coordinator.isBusy) {
+          throw new ApiError(409, "SESSION_BUSY", "LLM 运行中：请等待当前操作结束再提交界面事件");
+        }
+        try {
+          const res = await deps.coordinator.submitUiEvent(
+            parsed.baseRevision,
+            parsed.event,
+            parsed.vars,
+          );
+          return {
+            ok: true,
+            event: res.event,
+            revision: res.revision,
+            changedPaths: res.changedPaths,
+          };
+        } catch (err) {
+          const apiErr = toApiError(err);
+          throw apiErr.status === 500 ? new ApiError(400, "VALIDATION_ERROR", apiErr.message) : apiErr;
+        }
       },
     },
     {

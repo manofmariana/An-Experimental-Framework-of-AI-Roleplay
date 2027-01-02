@@ -712,6 +712,18 @@ export function copyWorldImageAssetsToDir(worldDir: string, targetRunDir: string
 
 export const CREATION_DIR = "creation";
 export const CREATION_ENTRY_FILE = "index.html";
+export const UI_DIR = "ui";
+export const UI_EVENTS_FILE = "events.json";
+export const CREATION_EVENT_NAME = "creation";
+
+export interface WorldUiEventEntry {
+  event: string;
+  entry: string; // 相对 ui/ 的正斜杠路径（legacy_creation 时为 "index.html"）
+  source: "ui" | "legacy_creation";
+  title?: string;
+}
+
+const UNSAFE_UI_EVENT_NAMES: ReadonlySet<string> = new Set(["__proto__", "prototype", "constructor"]);
 
 const CREATION_ASSET_MIME_BY_EXT: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
@@ -730,6 +742,84 @@ const CREATION_ASSET_MIME_BY_EXT: Readonly<Record<string, string>> = {
   ".ttf": "font/ttf",
   ".txt": "text/plain; charset=utf-8",
 };
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isValidUiEventName(name: string): boolean {
+  if (name.length === 0 || name.trim() !== name) return false;
+  if (UNSAFE_UI_EVENT_NAMES.has(name)) return false;
+  if (name.includes("/") || name.includes("\\")) return false;
+  if (/[\u0000-\u001f\u007f]/.test(name)) return false;
+  return true;
+}
+
+/**
+ * 校验并定位世界包子目录内的普通文件（含符号链接实路径防逃逸）。
+ * 非法路径或符号链接越界抛 WorldRepositoryError("INVALID_WORLD_SET")；
+ * 不存在或非普通文件返回 null。
+ */
+function resolveWorldSubdirFile(
+  worldDir: string,
+  subdir: string,
+  relPath: string,
+  label: string,
+): { realFile: string; mimeType: string } | null {
+  if (typeof relPath !== "string" || relPath.length === 0) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `${label}路径不能为空`);
+  }
+  if (/[\u0000-\u001f\u007f]/.test(relPath)) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `${label}路径含控制字符: ${JSON.stringify(relPath)}`);
+  }
+  if (relPath.includes("\\")) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `${label}路径不得含反斜杠: ${JSON.stringify(relPath)}`);
+  }
+  if (relPath.startsWith("/") || /^[A-Za-z]:/.test(relPath)) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `${label}路径不得为绝对路径: ${JSON.stringify(relPath)}`);
+  }
+  const segments = relPath.split("/");
+  if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `${label}路径越界或含非法段: ${JSON.stringify(relPath)}`);
+  }
+  if (segments.some((seg) => seg.includes(":"))) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `${label}路径段含非法字符: ${JSON.stringify(relPath)}`);
+  }
+
+  const subdirRoot = path.resolve(worldDir, subdir);
+  const candidate = path.resolve(subdirRoot, ...segments);
+  if (candidate !== subdirRoot && !candidate.startsWith(subdirRoot + path.sep)) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `${label}路径越界: ${JSON.stringify(relPath)}`);
+  }
+  if (!fs.existsSync(candidate)) return null;
+  let realRoot: string;
+  let realCandidate: string;
+  try {
+    realRoot = fs.realpathSync(subdirRoot);
+    realCandidate = fs.realpathSync(candidate);
+  } catch {
+    return null;
+  }
+  if (realCandidate !== realRoot && !realCandidate.startsWith(realRoot + path.sep)) {
+    throw new WorldRepositoryError("INVALID_WORLD_SET", `${label}路径越界（符号链接逃逸）: ${JSON.stringify(relPath)}`);
+  }
+  if (!fs.statSync(realCandidate).isFile()) return null;
+  const ext = path.extname(candidate).toLowerCase();
+  const mimeType = CREATION_ASSET_MIME_BY_EXT[ext] ?? "application/octet-stream";
+  return { realFile: realCandidate, mimeType };
+}
+
+/** 读取世界包子目录内的静态资源，复用路径校验与实路径防逃逸。 */
+function readWorldSubdirAsset(
+  worldDir: string,
+  subdir: string,
+  relPath: string,
+  label: string,
+): { buffer: Buffer; mimeType: string } | null {
+  const resolved = resolveWorldSubdirFile(worldDir, subdir, relPath, label);
+  if (resolved === null) return null;
+  return { buffer: fs.readFileSync(resolved.realFile), mimeType: resolved.mimeType };
+}
 
 /** 世界包是否存在纯前端创角入口（creation/index.html 存在且为普通文件）。 */
 export function hasWorldCreationEntry(worldDir: string): boolean {
@@ -751,47 +841,153 @@ export function readWorldCreationAsset(
   worldDir: string,
   relPath: string,
 ): { buffer: Buffer; mimeType: string } | null {
-  if (typeof relPath !== "string" || relPath.length === 0) {
-    throw new WorldRepositoryError("INVALID_WORLD_SET", "创角资源路径不能为空");
+  return readWorldSubdirAsset(worldDir, CREATION_DIR, relPath, "创角资源");
+}
+
+/**
+ * 读取世界包统一界面目录（ui/）内的静态资源。
+ * 路径校验、符号链接防逃逸与 MIME 映射与 creation/ 相同。
+ */
+export function readWorldUiAsset(
+  worldDir: string,
+  relPath: string,
+): { buffer: Buffer; mimeType: string } | null {
+  return readWorldSubdirAsset(worldDir, UI_DIR, relPath, "界面资源");
+}
+
+function normalizeUiEventTitle(raw: unknown, eventName: string): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string") {
+    throw new WorldRepositoryError(
+      "INVALID_WORLD_SET",
+      `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 的 title 必须是字符串`,
+    );
   }
-  if (/[\u0000-\u001f\u007f]/.test(relPath)) {
-    throw new WorldRepositoryError("INVALID_WORLD_SET", `创角资源路径含控制字符: ${JSON.stringify(relPath)}`);
-  }
-  if (relPath.includes("\\")) {
-    throw new WorldRepositoryError("INVALID_WORLD_SET", `创角资源路径不得含反斜杠: ${JSON.stringify(relPath)}`);
-  }
-  if (relPath.startsWith("/") || /^[A-Za-z]:/.test(relPath)) {
-    throw new WorldRepositoryError("INVALID_WORLD_SET", `创角资源路径不得为绝对路径: ${JSON.stringify(relPath)}`);
-  }
-  const segments = relPath.split("/");
-  if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) {
-    throw new WorldRepositoryError("INVALID_WORLD_SET", `创角资源路径越界或含非法段: ${JSON.stringify(relPath)}`);
-  }
-  if (segments.some((seg) => seg.includes(":"))) {
-    throw new WorldRepositoryError("INVALID_WORLD_SET", `创角资源路径段含非法字符: ${JSON.stringify(relPath)}`);
+  const normalized = raw.trim().replace(/\s+/g, " ");
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+/**
+ * 列出世界包可用的前端界面事件映射（事件名 → 入口描述）：
+ * 1) 显式清单 ui/events.json（优先）；
+ * 2) 自动发现 ui/<name>/index.html（子目录优先）与 ui/<name>.html；
+ * 3) 若未命中保留事件 "creation" 且存在旧 creation/index.html，追加 legacy_creation 兜底。
+ */
+export function listWorldUiEvents(worldDir: string): Record<string, WorldUiEventEntry> {
+  const events: Record<string, WorldUiEventEntry> = {};
+  const uiDir = path.join(worldDir, UI_DIR);
+  const uiExists = fs.existsSync(uiDir) && fs.statSync(uiDir).isDirectory();
+
+  if (uiExists) {
+    // 1) 显式清单 ui/events.json
+    const manifestResolved = resolveWorldSubdirFile(worldDir, UI_DIR, UI_EVENTS_FILE, "界面事件清单");
+    if (manifestResolved !== null) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(fs.readFileSync(manifestResolved.realFile, "utf8")) as unknown;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        throw new WorldRepositoryError("INVALID_WORLD_SET", `ui/${UI_EVENTS_FILE} JSON 解析失败: ${message}`);
+      }
+      if (!isPlainRecord(parsed)) {
+        throw new WorldRepositoryError("INVALID_WORLD_SET", `ui/${UI_EVENTS_FILE} 顶层必须是普通对象`);
+      }
+      for (const [rawName, rawSpec] of Object.entries(parsed)) {
+        const eventName = rawName.trim();
+        if (
+          !isValidUiEventName(eventName) ||
+          rawName.includes("/") ||
+          rawName.includes("\\") ||
+          /[\u0000-\u001f\u007f]/.test(rawName)
+        ) {
+          throw new WorldRepositoryError("INVALID_WORLD_SET", `ui/${UI_EVENTS_FILE} 含非法事件名: ${JSON.stringify(rawName)}`);
+        }
+        if (Object.hasOwn(events, eventName)) {
+          throw new WorldRepositoryError("INVALID_WORLD_SET", `ui/${UI_EVENTS_FILE} 含重复事件名: ${JSON.stringify(eventName)}`);
+        }
+        let entry: string;
+        let title: string | undefined;
+        if (typeof rawSpec === "string") {
+          entry = rawSpec;
+        } else if (isPlainRecord(rawSpec)) {
+          for (const key of Object.keys(rawSpec)) {
+            if (key !== "entry" && key !== "title") {
+              throw new WorldRepositoryError(
+                "INVALID_WORLD_SET",
+                `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 含不支持字段: ${JSON.stringify(key)}`,
+              );
+            }
+          }
+          if (typeof rawSpec["entry"] !== "string") {
+            throw new WorldRepositoryError(
+              "INVALID_WORLD_SET",
+              `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 的 entry 必须是字符串`,
+            );
+          }
+          entry = rawSpec["entry"];
+          title = normalizeUiEventTitle(rawSpec["title"], eventName);
+        } else {
+          throw new WorldRepositoryError(
+            "INVALID_WORLD_SET",
+            `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 定义非法（仅支持字符串或 { entry, title? }）`,
+          );
+        }
+        const entryResolved = resolveWorldSubdirFile(worldDir, UI_DIR, entry, "界面事件入口");
+        if (entryResolved === null) {
+          throw new WorldRepositoryError(
+            "INVALID_WORLD_SET",
+            `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 的入口文件不存在: ${JSON.stringify(entry)}`,
+          );
+        }
+        const record: WorldUiEventEntry = { event: eventName, entry, source: "ui" };
+        if (title !== undefined) record.title = title;
+        events[eventName] = record;
+      }
+    }
+
+    // 2) 自动发现 ui/ 一级内容（子目录 index.html 优先于同名 <name>.html）
+    const dirents = fs
+      .readdirSync(uiDir, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    for (const dirent of dirents) {
+      if (!dirent.isDirectory()) continue;
+      const name = dirent.name;
+      if (name.startsWith(".") || !isValidUiEventName(name) || Object.hasOwn(events, name)) continue;
+      const relEntry = `${name}/${CREATION_ENTRY_FILE}`;
+      const resolved = resolveWorldSubdirFile(worldDir, UI_DIR, relEntry, "界面资源");
+      if (resolved !== null) {
+        events[name] = { event: name, entry: relEntry, source: "ui" };
+      }
+    }
+    for (const dirent of dirents) {
+      if (!dirent.isFile()) continue;
+      const filename = dirent.name;
+      if (filename.startsWith(".") || !filename.endsWith(".html")) continue;
+      const name = filename.slice(0, -".html".length);
+      if (!isValidUiEventName(name) || Object.hasOwn(events, name)) continue;
+      const resolved = resolveWorldSubdirFile(worldDir, UI_DIR, filename, "界面资源");
+      if (resolved !== null) {
+        events[name] = { event: name, entry: filename, source: "ui" };
+      }
+    }
   }
 
-  const creationRoot = path.resolve(worldDir, CREATION_DIR);
-  const candidate = path.resolve(creationRoot, ...segments);
-  if (candidate !== creationRoot && !candidate.startsWith(creationRoot + path.sep)) {
-    throw new WorldRepositoryError("INVALID_WORLD_SET", `创角资源路径越界: ${JSON.stringify(relPath)}`);
+  // 3) 兼容兜底：旧 creation/index.html
+  if (!Object.hasOwn(events, CREATION_EVENT_NAME) && hasWorldCreationEntry(worldDir)) {
+    events[CREATION_EVENT_NAME] = {
+      event: CREATION_EVENT_NAME,
+      entry: CREATION_ENTRY_FILE,
+      source: "legacy_creation",
+    };
   }
-  if (!fs.existsSync(candidate)) return null;
-  let realRoot: string;
-  let realCandidate: string;
-  try {
-    realRoot = fs.realpathSync(creationRoot);
-    realCandidate = fs.realpathSync(candidate);
-  } catch {
-    return null;
-  }
-  if (realCandidate !== realRoot && !realCandidate.startsWith(realRoot + path.sep)) {
-    throw new WorldRepositoryError("INVALID_WORLD_SET", `创角资源路径越界（符号链接逃逸）: ${JSON.stringify(relPath)}`);
-  }
-  if (!fs.statSync(realCandidate).isFile()) return null;
-  const ext = path.extname(candidate).toLowerCase();
-  const mimeType = CREATION_ASSET_MIME_BY_EXT[ext] ?? "application/octet-stream";
-  return { buffer: fs.readFileSync(realCandidate), mimeType };
+
+  return events;
+}
+
+/** 解析保留事件 "creation" 对应的前端入口（ui/ 优先，缺失时兼容兜底旧 creation/index.html）。 */
+export function resolveWorldCreationEntry(worldDir: string): WorldUiEventEntry | null {
+  const events = listWorldUiEvents(worldDir);
+  return Object.hasOwn(events, CREATION_EVENT_NAME) ? (events[CREATION_EVENT_NAME] ?? null) : null;
 }
 
 // ---------------------------------------------------------------------------

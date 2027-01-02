@@ -9488,3 +9488,50 @@ button.act.danger:disabled { opacity: 0.4; }
   font-family: var(--of-font-mono);
   text-align: right;
 }
+
+/* =========================================================================
+   游玩期世界包自定义 UI 事件模态框
+   ========================================================================= */
+.of-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--of-z-modal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--of-space-4);
+  background: var(--of-bg-scrim);
+  backdrop-filter: blur(4px);
+}
+.of-modal.of-ui-event-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(860px, calc(100vw - var(--of-space-8)));
+  max-height: calc(100vh - var(--of-space-8));
+  overflow: hidden;
+  border: 1px solid var(--of-border-panel);
+  border-radius: var(--of-radius-xl);
+  background: var(--of-bg-elevated);
+  box-shadow: var(--of-shadow-lg);
+}
+.of-ui-event-error {
+  padding: var(--of-space-2) var(--of-space-4);
+  border-bottom: 1px solid var(--of-danger-border);
+  background: var(--of-danger-bg);
+  color: var(--of-danger);
+  font-size: var(--of-text-xs);
+  line-height: 1.5;
+}
+.of-ui-event-frame-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--of-bg-panel-subtle);
+}
+.of-ui-event-frame {
+  display: block;
+  width: 100%;
+  min-height: 180px;
+  border: 0;
+  background: transparent;
+}
