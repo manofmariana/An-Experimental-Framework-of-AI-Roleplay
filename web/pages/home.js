@@ -25,7 +25,7 @@ import {
   createSelect,
 } from "../ui/index.js";
 import { openingPreviewText } from "../views/openings-model.js";
-import { createCreationHost } from "../views/creation-host.js";
+import { createCreationHost } from "../views/ui-event-host.js";
 
 /** 下拉框里「显式不使用开场白」的哨兵值（映射为 openingId: null）。 */
 const NONE_OPENING_VALUE = "__none__";

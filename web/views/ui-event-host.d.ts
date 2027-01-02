@@ -2,6 +2,7 @@ import type {
   NormalizedUiMessage,
   NormalizedUiSubmitMessage,
   PartitionUiEventsResult,
+  PlayerOverridesPayload,
   UiEventItemInput,
   UiEventRegistryEntry,
   UiInitPayload,
@@ -18,7 +19,7 @@ export interface MountUiIframeHostOptions {
   title?: string | undefined;
   className?: string | undefined;
   initialHeight?: number | undefined;
-  getInitPayload?: ((options: { theme: "light" | "dark"; legacy?: boolean }) => UiInitPayload | null | undefined) | undefined;
+  getInitPayload?: ((options: { theme: "light" | "dark" }) => UiInitPayload | null | undefined) | undefined;
   getAvatarCharacterName?: (() => string | undefined) | undefined;
   onReady?: ((msg: NormalizedUiMessage) => void) | undefined;
   onState?: ((raw: Record<string, unknown>, msg: NormalizedUiMessage) => void) | undefined;
@@ -30,7 +31,7 @@ export interface MountUiIframeHostOptions {
 export interface UiIframeHostHandle {
   iframe: any;
   postMessage(payload: unknown): void;
-  postInit(options?: { legacy?: boolean }): void;
+  postInit(): void;
   destroy(): void;
 }
 
@@ -59,6 +60,34 @@ export interface UiEventModalHost {
   dispose(): void;
 }
 
+export interface CreationHostChangeEvent {
+  hasCustomCreator: boolean;
+  valid: boolean;
+  error: string;
+}
+
+export interface CreationHostOptions {
+  el: (tag: string, cls?: string | null, text?: string) => any;
+  api?: (path: string, method?: string, body?: unknown) => Promise<any>;
+  win?: any;
+  doc?: any;
+  trackModal?: (overlay: any) => any;
+  openCropper?: (options: any) => any;
+  onChange?: (state: CreationHostChangeEvent) => void;
+}
+
+export interface CreationHostView {
+  root: any;
+  loadForWorld(setId: string): Promise<void>;
+  hasCustomCreator(): boolean;
+  isValid(): boolean;
+  getError(): string;
+  getPlayerOverrides(): PlayerOverridesPayload | undefined;
+  destroy(): void;
+}
+
 export function mountUiIframeHost(options: MountUiIframeHostOptions): UiIframeHostHandle;
 
 export function createUiEventModalHost(options?: UiEventModalHostOptions): UiEventModalHost;
+
+export function createCreationHost(options: CreationHostOptions): CreationHostView;

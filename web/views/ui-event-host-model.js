@@ -1,9 +1,9 @@
 /**
- * 统一世界包前端事件 iframe 协议与队列纯逻辑模型（零 DOM、零网络、import 期零副作用）。
+ * 统一世界包前端事件 iframe 协议与状态模型（零 DOM、零网络、import 期零副作用）。
  *
- * 兼容两套 postMessage 协议：
- * - 新协议 `ofair:ui:*`（统一覆盖开局 `creation` 与游玩期自定义事件）
- * - 旧协议 `ofair:creation:*`（兼容存量世界包 `creation/index.html`）
+ * 唯一 postMessage 协议 `ofair:ui:*` 同时承载：
+ * - 开局创角（内置保留事件 `event: "creation"`，持续上报 `ofair:ui:state` 并合成 `playerOverrides`）
+ * - 游玩期触发器自定义事件（排队弹窗、提交 `ofair:ui:submit` 并接收 `ofair:ui:result`）
  */
 
 export const UI_PROTOCOL_VERSION = 1;
@@ -18,15 +18,6 @@ export const UI_MSG = Object.freeze({
   CLOSE: "ofair:ui:close",
   PICK_AVATAR: "ofair:ui:pick-avatar",
   AVATAR_PICKED: "ofair:ui:avatar-picked",
-});
-
-export const LEGACY_CREATION_MSG = Object.freeze({
-  READY: "ofair:creation:ready",
-  INIT: "ofair:creation:init",
-  STATE: "ofair:creation:state",
-  RESIZE: "ofair:creation:resize",
-  PICK_AVATAR: "ofair:creation:pick-avatar",
-  AVATAR_PICKED: "ofair:creation:avatar-picked",
 });
 
 export const DEFAULT_IFRAME_HEIGHT = 420;
@@ -70,32 +61,24 @@ export function normalizeAvatarUpload(raw) {
 }
 
 /**
- * 识别并标准化 `ofair:ui:*` 与旧 `ofair:creation:*` 上行消息。
+ * 识别并标准化 `ofair:ui:*` 上行消息。
  * 非本协议消息返回 `null`。
  */
 export function normalizeUiMessage(raw) {
   if (!isPlainObject(raw) || typeof raw.type !== "string") return null;
   switch (raw.type) {
     case UI_MSG.READY:
-      return { kind: "ready", legacy: false, raw };
+      return { kind: "ready", raw };
     case UI_MSG.STATE:
-      return { kind: "state", legacy: false, raw };
+      return { kind: "state", raw };
     case UI_MSG.SUBMIT:
-      return { kind: "submit", legacy: false, raw };
+      return { kind: "submit", raw };
     case UI_MSG.RESIZE:
-      return { kind: "resize", legacy: false, raw };
+      return { kind: "resize", raw };
     case UI_MSG.CLOSE:
-      return { kind: "close", legacy: false, raw };
+      return { kind: "close", raw };
     case UI_MSG.PICK_AVATAR:
-      return { kind: "pick_avatar", legacy: false, raw };
-    case LEGACY_CREATION_MSG.READY:
-      return { kind: "ready", legacy: true, raw };
-    case LEGACY_CREATION_MSG.STATE:
-      return { kind: "state", legacy: true, raw };
-    case LEGACY_CREATION_MSG.RESIZE:
-      return { kind: "resize", legacy: true, raw };
-    case LEGACY_CREATION_MSG.PICK_AVATAR:
-      return { kind: "pick_avatar", legacy: true, raw };
+      return { kind: "pick_avatar", raw };
     default:
       return null;
   }
@@ -110,10 +93,53 @@ export function normalizeUiSubmitMessage(msg) {
   return { requestId, vars };
 }
 
+/** 规范化创角页上报的 `ofair:ui:state` 消息。 */
+export function normalizeCreationStateMessage(msg) {
+  const source = isPlainObject(msg) ? msg : {};
+  const valid = typeof source.valid === "boolean" ? source.valid : true;
+  const error = typeof source.error === "string" ? source.error.trim() : "";
+  const vars = sanitizeVars(source.vars);
+
+  let avatar;
+  if (source.avatar === null) {
+    avatar = null;
+  } else if (typeof source.avatar === "string" && source.avatar.trim() !== "") {
+    avatar = source.avatar.trim();
+  }
+
+  const avatarUpload = normalizeAvatarUpload(source.avatarUpload);
+  return { valid, error, vars, avatar, avatarUpload };
+}
+
 /**
- * 构造宿主下发给 iframe 的初始化载荷。
- * - `protocol === "legacy_creation"` 时产出旧版 `ofair:creation:init` 载荷；
- * - 否则产出新版 `ofair:ui:init` 载荷（`event === "creation"` 带创角上下文，游玩期带会话上下文）。
+ * 由规范化创角态构造 `new_session.playerOverrides`；
+ * 没有任何覆写字段时返回 `undefined`（避免发送空对象）。
+ */
+export function buildPlayerOverrides(state) {
+  if (!isPlainObject(state)) return undefined;
+  const out = {};
+
+  const cleanVars = sanitizeVars(state.vars);
+  if (Object.keys(cleanVars).length > 0) {
+    out.vars = cleanVars;
+  }
+
+  const upload = normalizeAvatarUpload(state.avatarUpload);
+  if (upload) {
+    out.avatarUpload = upload;
+  } else if (state.avatar === null) {
+    out.avatar = null;
+  } else if (typeof state.avatar === "string" && state.avatar.trim() !== "") {
+    out.avatar = state.avatar.trim();
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * 构造宿主下发给 iframe 的 `ofair:ui:init` 载荷。
+ * - `event === "creation"` 时携带开局创角上下文（playerDefaults/characterTemplate/avatars/maps）；
+ * - 其余游玩期事件携带当前会话只读上下文（revision/payload/world/player）。
  */
 export function buildUiInitPayload(options = {}) {
   const opts = isPlainObject(options) ? options : {};
@@ -125,21 +151,6 @@ export function buildUiInitPayload(options = {}) {
       : worldSetId !== ""
         ? `/api/worlds/${encodeURIComponent(worldSetId)}`
         : "";
-
-  if (opts.protocol === "legacy_creation") {
-    return {
-      type: LEGACY_CREATION_MSG.INIT,
-      protocolVersion: UI_PROTOCOL_VERSION,
-      worldSetId,
-      theme,
-      playerDefaults: isPlainObject(opts.playerDefaults) ? opts.playerDefaults : null,
-      characterTemplate: isPlainObject(opts.characterTemplate) ? opts.characterTemplate : null,
-      avatars: Array.isArray(opts.avatars) ? opts.avatars : [],
-      maps: isPlainObject(opts.maps) ? opts.maps : null,
-      apiBase,
-    };
-  }
-
   const event = typeof opts.event === "string" ? opts.event : "";
   const base = {
     type: UI_MSG.INIT,
@@ -170,16 +181,15 @@ export function buildUiInitPayload(options = {}) {
   };
 }
 
-/** 构造头像剪裁结果回发载荷；按 `legacy` 切换新旧消息类型。 */
+/** 构造头像剪裁结果回发载荷 `ofair:ui:avatar-picked`。 */
 export function buildUiAvatarPickedPayload(options = {}) {
   const opts = isPlainObject(options) ? options : {};
-  const type = opts.legacy === true ? LEGACY_CREATION_MSG.AVATAR_PICKED : UI_MSG.AVATAR_PICKED;
   const requestId =
     typeof opts.requestId === "string" && opts.requestId !== "" ? opts.requestId : null;
   if (opts.cancelled === true) {
-    return { type, requestId, cancelled: true };
+    return { type: UI_MSG.AVATAR_PICKED, requestId, cancelled: true };
   }
-  const out = { type, requestId, cancelled: false };
+  const out = { type: UI_MSG.AVATAR_PICKED, requestId, cancelled: false };
   if (opts.filename !== undefined) out.filename = opts.filename;
   if (opts.mimeType !== undefined) out.mimeType = opts.mimeType;
   if (opts.dataBase64 !== undefined) out.dataBase64 = opts.dataBase64;
@@ -319,5 +329,140 @@ export function createUiEventQueueModel() {
     activateNext,
     finishCurrent,
     clear,
+  };
+}
+
+/** 创建开局创角（内置 `creation` 事件）状态模型。 */
+export function createCreationHostModel() {
+  let state = {
+    worldSetId: "",
+    info: null,
+    hasCustomCreator: false,
+    entryUrl: null,
+    title: "",
+    ready: false,
+    valid: true,
+    error: "",
+    vars: {},
+    avatar: undefined,
+    avatarUpload: undefined,
+    height: DEFAULT_IFRAME_HEIGHT,
+  };
+
+  function reset(worldSetId = "") {
+    state = {
+      worldSetId: typeof worldSetId === "string" ? worldSetId : "",
+      info: null,
+      hasCustomCreator: false,
+      entryUrl: null,
+      title: "",
+      ready: false,
+      valid: true,
+      error: "",
+      vars: {},
+      avatar: undefined,
+      avatarUpload: undefined,
+      height: DEFAULT_IFRAME_HEIGHT,
+    };
+  }
+
+  function loadInfo(info) {
+    const worldSetId = typeof info?.worldSetId === "string" ? info.worldSetId : "";
+    const hasCustomCreator =
+      info?.hasCustomCreator === true && typeof info?.entryUrl === "string" && info.entryUrl !== "";
+    const title = typeof info?.title === "string" && info.title.trim() !== "" ? info.title.trim() : "";
+    state = {
+      worldSetId,
+      info: isPlainObject(info) ? info : null,
+      hasCustomCreator,
+      entryUrl: hasCustomCreator ? info.entryUrl : null,
+      title,
+      ready: false,
+      valid: true,
+      error: "",
+      vars: {},
+      avatar: undefined,
+      avatarUpload: undefined,
+      height: DEFAULT_IFRAME_HEIGHT,
+    };
+    return getSnapshot();
+  }
+
+  function markReady() {
+    state.ready = true;
+  }
+
+  function applyStateMessage(msg) {
+    const normalized = normalizeCreationStateMessage(msg);
+    state.valid = normalized.valid;
+    state.error = normalized.error;
+    state.vars = normalized.vars;
+    state.avatar = normalized.avatar;
+    state.avatarUpload = normalized.avatarUpload;
+    return getSnapshot();
+  }
+
+  function applyResizeMessage(msg) {
+    const next = clampIframeHeight(msg?.height);
+    state.height = next;
+    return next;
+  }
+
+  function getInitPayload(options = {}) {
+    const worldSetId = typeof state.info?.worldSetId === "string" ? state.info.worldSetId : "";
+    return buildUiInitPayload({
+      event: "creation",
+      worldSetId,
+      theme: options?.theme === "dark" ? "dark" : "light",
+      playerDefaults: isPlainObject(state.info?.playerDefaults) ? state.info.playerDefaults : null,
+      characterTemplate: isPlainObject(state.info?.characterTemplate) ? state.info.characterTemplate : null,
+      avatars: Array.isArray(state.info?.avatars) ? state.info.avatars : [],
+      maps: isPlainObject(state.info?.maps) ? state.info.maps : null,
+      apiBase: worldSetId !== "" ? `/api/worlds/${encodeURIComponent(worldSetId)}` : "",
+    });
+  }
+
+  function getPlayerOverrides() {
+    if (!state.hasCustomCreator) return undefined;
+    return buildPlayerOverrides(state);
+  }
+
+  function isValid() {
+    if (!state.hasCustomCreator) return true;
+    return state.valid;
+  }
+
+  function getError() {
+    if (!state.hasCustomCreator) return "";
+    return state.error;
+  }
+
+  function getSnapshot() {
+    return {
+      worldSetId: state.worldSetId,
+      hasCustomCreator: state.hasCustomCreator,
+      entryUrl: state.entryUrl,
+      title: state.title,
+      ready: state.ready,
+      valid: state.valid,
+      error: state.error,
+      vars: { ...state.vars },
+      avatar: state.avatar,
+      avatarUpload: state.avatarUpload ? { ...state.avatarUpload } : undefined,
+      height: state.height,
+    };
+  }
+
+  return {
+    reset,
+    loadInfo,
+    markReady,
+    applyStateMessage,
+    applyResizeMessage,
+    getInitPayload,
+    getPlayerOverrides,
+    isValid,
+    getError,
+    getSnapshot,
   };
 }

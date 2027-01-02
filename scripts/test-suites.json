@@ -89,7 +89,6 @@
     "test/diceBonus.test.ts",
     "test/actionDiceBonus.test.ts",
     "test/playerOverrides.test.ts",
-    "test/creationHost.test.ts",
     "test/uiEventHost.test.ts"
   ],
   "contract": [

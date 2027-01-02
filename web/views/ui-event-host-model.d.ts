@@ -12,15 +12,6 @@ export const UI_MSG: Readonly<{
   AVATAR_PICKED: "ofair:ui:avatar-picked";
 }>;
 
-export const LEGACY_CREATION_MSG: Readonly<{
-  READY: "ofair:creation:ready";
-  INIT: "ofair:creation:init";
-  STATE: "ofair:creation:state";
-  RESIZE: "ofair:creation:resize";
-  PICK_AVATAR: "ofair:creation:pick-avatar";
-  AVATAR_PICKED: "ofair:creation:avatar-picked";
-}>;
-
 export const DEFAULT_IFRAME_HEIGHT: number;
 export const MIN_IFRAME_HEIGHT: number;
 export const MAX_IFRAME_HEIGHT: number;
@@ -39,7 +30,6 @@ export interface UiAvatarUpload {
 
 export interface NormalizedUiMessage {
   kind: UiMessageKind;
-  legacy: boolean;
   raw: Record<string, unknown>;
 }
 
@@ -48,16 +38,29 @@ export interface NormalizedUiSubmitMessage {
   vars: Record<string, unknown>;
 }
 
-export interface LegacyCreationInitPayload {
-  type: "ofair:creation:init";
-  protocolVersion: 1;
-  worldSetId: string;
-  theme: "light" | "dark";
-  playerDefaults: Record<string, unknown> | null;
-  characterTemplate: Record<string, unknown> | null;
-  avatars: UiAvatarEntry[];
-  maps: Record<string, unknown> | null;
-  apiBase: string;
+export interface NormalizedCreationState {
+  valid: boolean;
+  error: string;
+  vars: Record<string, unknown>;
+  avatar: string | null | undefined;
+  avatarUpload: UiAvatarUpload | undefined;
+}
+
+export interface PlayerOverridesPayload {
+  vars?: Record<string, unknown>;
+  avatar?: string | null;
+  avatarUpload?: UiAvatarUpload;
+}
+
+export interface CreationInfoResponse {
+  worldSetId?: string;
+  hasCustomCreator?: boolean;
+  entryUrl?: string | null;
+  title?: string | null;
+  playerDefaults?: Record<string, unknown> | null;
+  characterTemplate?: Record<string, unknown> | null;
+  avatars?: UiAvatarEntry[];
+  maps?: Record<string, unknown> | null;
 }
 
 export interface UiCreationInitPayload {
@@ -86,13 +89,9 @@ export interface UiEventInitPayload {
   player: Record<string, unknown> | null;
 }
 
-export type UiInitPayload =
-  | LegacyCreationInitPayload
-  | UiCreationInitPayload
-  | UiEventInitPayload;
+export type UiInitPayload = UiCreationInitPayload | UiEventInitPayload;
 
 export interface BuildUiInitPayloadOptions {
-  protocol?: "legacy_creation" | "ui" | undefined;
   event?: string | undefined;
   worldSetId?: string | undefined;
   theme?: string | undefined;
@@ -108,7 +107,7 @@ export interface BuildUiInitPayloadOptions {
 }
 
 export interface UiAvatarPickedPayload {
-  type: "ofair:ui:avatar-picked" | "ofair:creation:avatar-picked";
+  type: "ofair:ui:avatar-picked";
   requestId: string | null;
   cancelled: boolean;
   filename?: string;
@@ -117,7 +116,6 @@ export interface UiAvatarPickedPayload {
 }
 
 export interface BuildUiAvatarPickedOptions {
-  legacy?: boolean | undefined;
   requestId?: string | null | undefined;
   cancelled: boolean;
   filename?: string | undefined;
@@ -182,6 +180,33 @@ export interface UiEventQueueModel {
   clear(): void;
 }
 
+export interface CreationHostSnapshot {
+  worldSetId: string;
+  hasCustomCreator: boolean;
+  entryUrl: string | null;
+  title: string;
+  ready: boolean;
+  valid: boolean;
+  error: string;
+  vars: Record<string, unknown>;
+  avatar: string | null | undefined;
+  avatarUpload: UiAvatarUpload | undefined;
+  height: number;
+}
+
+export interface CreationHostModel {
+  reset(worldSetId?: string): void;
+  loadInfo(info: CreationInfoResponse | null | undefined): CreationHostSnapshot;
+  markReady(): void;
+  applyStateMessage(msg: unknown): CreationHostSnapshot;
+  applyResizeMessage(msg: unknown): number;
+  getInitPayload(options?: { theme?: string }): UiCreationInitPayload;
+  getPlayerOverrides(): PlayerOverridesPayload | undefined;
+  isValid(): boolean;
+  getError(): string;
+  getSnapshot(): CreationHostSnapshot;
+}
+
 export function clampIframeHeight(
   raw: unknown,
   options?: { min?: number; max?: number; fallback?: number },
@@ -193,9 +218,12 @@ export function normalizeUiMessage(raw: unknown): NormalizedUiMessage | null;
 
 export function normalizeUiSubmitMessage(msg: unknown): NormalizedUiSubmitMessage;
 
-export function buildUiInitPayload(
-  options: BuildUiInitPayloadOptions & { protocol: "legacy_creation" },
-): LegacyCreationInitPayload;
+export function normalizeCreationStateMessage(msg: unknown): NormalizedCreationState;
+
+export function buildPlayerOverrides(
+  state: Partial<NormalizedCreationState> | null | undefined,
+): PlayerOverridesPayload | undefined;
+
 export function buildUiInitPayload(
   options: BuildUiInitPayloadOptions & { event: "creation" },
 ): UiCreationInitPayload;
@@ -210,3 +238,5 @@ export function buildUiResultPayload(options: BuildUiResultOptions): UiResultPay
 export function normalizeUiEventMap(raw: unknown): Map<string, UiEventRegistryEntry>;
 
 export function createUiEventQueueModel(): UiEventQueueModel;
+
+export function createCreationHostModel(): CreationHostModel;

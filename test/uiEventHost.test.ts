@@ -1,22 +1,30 @@
 /**
- * 统一世界包前端事件宿主（ui-event-host-model.js / ui-event-host.js / creation-host 新协议）单元测试（unit 层：零 IO 零网络）。
+ * 统一世界包前端事件宿主（ui-event-host-model.js / ui-event-host.js）单元测试（unit 层：零 IO 零网络）。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  buildPlayerOverrides,
   buildUiAvatarPickedPayload,
   buildUiInitPayload,
   buildUiResultPayload,
+  clampIframeHeight,
+  createCreationHostModel,
   createUiEventQueueModel,
-  LEGACY_CREATION_MSG,
+  DEFAULT_IFRAME_HEIGHT,
   MAX_IFRAME_HEIGHT,
+  MIN_IFRAME_HEIGHT,
+  normalizeCreationStateMessage,
   normalizeUiMessage,
   normalizeUiSubmitMessage,
   UI_MSG,
   UI_PROTOCOL_VERSION,
 } from "../web/views/ui-event-host-model.js";
-import { createUiEventModalHost, mountUiIframeHost } from "../web/views/ui-event-host.js";
-import { createCreationHost } from "../web/views/creation-host.js";
+import {
+  createCreationHost,
+  createUiEventModalHost,
+  mountUiIframeHost,
+} from "../web/views/ui-event-host.js";
 
 // ---------------------------------------------------------------------------
 // 极简 fake DOM & fake window/document 桩
@@ -180,25 +188,18 @@ async function flushMicrotasks(ticks = 6): Promise<void> {
 // 1. ui-event-host-model 纯逻辑单测
 // ---------------------------------------------------------------------------
 
-describe("ui-event-host-model: 双协议规范化与队列模型", () => {
-  it("normalizeUiMessage 同时识别 ofair:ui:* 与旧 ofair:creation:*，忽略非本协议消息", () => {
+describe("ui-event-host-model: 统一协议规范化、创角状态机与队列模型", () => {
+  it("normalizeUiMessage 仅识别 ofair:ui:* 上行消息，忽略旧协议或非本协议消息", () => {
     assert.deepEqual(normalizeUiMessage({ type: UI_MSG.READY })?.kind, "ready");
-    assert.equal(normalizeUiMessage({ type: UI_MSG.READY })?.legacy, false);
     assert.equal(normalizeUiMessage({ type: UI_MSG.SUBMIT, vars: { hp: 10 } })?.kind, "submit");
     assert.equal(normalizeUiMessage({ type: UI_MSG.CLOSE })?.kind, "close");
     assert.equal(normalizeUiMessage({ type: UI_MSG.STATE, valid: true })?.kind, "state");
     assert.equal(normalizeUiMessage({ type: UI_MSG.RESIZE, height: 500 })?.kind, "resize");
     assert.equal(normalizeUiMessage({ type: UI_MSG.PICK_AVATAR })?.kind, "pick_avatar");
 
-    assert.equal(normalizeUiMessage({ type: LEGACY_CREATION_MSG.READY })?.kind, "ready");
-    assert.equal(normalizeUiMessage({ type: LEGACY_CREATION_MSG.READY })?.legacy, true);
-    assert.equal(normalizeUiMessage({ type: LEGACY_CREATION_MSG.STATE })?.kind, "state");
-    assert.equal(normalizeUiMessage({ type: LEGACY_CREATION_MSG.STATE })?.legacy, true);
-    assert.equal(normalizeUiMessage({ type: LEGACY_CREATION_MSG.RESIZE })?.kind, "resize");
-    assert.equal(normalizeUiMessage({ type: LEGACY_CREATION_MSG.PICK_AVATAR })?.kind, "pick_avatar");
-
     assert.equal(normalizeUiMessage(null), null);
     assert.equal(normalizeUiMessage({ type: "other:event" }), null);
+    assert.equal(normalizeUiMessage({ type: "ofair:creation:ready" }), null);
     assert.equal(normalizeUiMessage({ type: UI_MSG.INIT }), null);
     assert.equal(normalizeUiMessage({ type: UI_MSG.RESULT }), null);
   });
@@ -217,21 +218,54 @@ describe("ui-event-host-model: 双协议规范化与队列模型", () => {
     assert.deepEqual(normalizeUiSubmitMessage({}), { requestId: null, vars: {} });
   });
 
-  it("buildUiInitPayload 覆盖 legacy_creation、新版 creation 与游玩期事件", () => {
-    const legacy = buildUiInitPayload({
-      protocol: "legacy_creation",
-      worldSetId: "demo world",
-      theme: "dark",
+  it("clampIframeHeight / normalizeCreationStateMessage / buildPlayerOverrides 与 createCreationHostModel 状态机", () => {
+    assert.equal(clampIframeHeight(50), MIN_IFRAME_HEIGHT);
+    assert.equal(clampIframeHeight(5000), MAX_IFRAME_HEIGHT);
+    assert.equal(clampIframeHeight(NaN), DEFAULT_IFRAME_HEIGHT);
+    assert.equal(clampIframeHeight(640.4), 640);
+
+    const parsedState = normalizeCreationStateMessage({
+      valid: false,
+      error: "  属性点未分配完  ",
+      vars: { name: "亚瑟", "stats.str.origin": 15, ignored: undefined },
+      avatar: "  hero.png  ",
+      avatarUpload: { filename: "custom.webp", dataBase64: "AAAA" },
+    });
+    assert.equal(parsedState.valid, false);
+    assert.equal(parsedState.error, "属性点未分配完");
+    assert.deepEqual(parsedState.vars, { name: "亚瑟", "stats.str.origin": 15 });
+    assert.equal(parsedState.avatar, "hero.png");
+    assert.deepEqual(parsedState.avatarUpload, { filename: "custom.webp", dataBase64: "AAAA" });
+
+    assert.deepEqual(buildPlayerOverrides(parsedState), {
+      vars: { name: "亚瑟", "stats.str.origin": 15 },
+      avatarUpload: { filename: "custom.webp", dataBase64: "AAAA" },
+    });
+    assert.deepEqual(buildPlayerOverrides({ avatar: null }), { avatar: null });
+    assert.equal(buildPlayerOverrides({ vars: {} }), undefined);
+
+    const model = createCreationHostModel();
+    model.loadInfo({
+      worldSetId: "starfall demo",
+      hasCustomCreator: true,
+      entryUrl: "/api/worlds/starfall%20demo/ui/creation/index.html",
+      title: "星坠创角",
       playerDefaults: { name: "旅人" },
       characterTemplate: { stats: {} },
-      avatars: [{ filename: "a.png", url: "/api/worlds/demo%20world/avatars/a.png" }],
+      avatars: [{ filename: "a.png", url: "/api/worlds/starfall%20demo/avatars/a.png" }],
       maps: { maps: [] },
     });
-    assert.equal(legacy.type, LEGACY_CREATION_MSG.INIT);
-    assert.equal(legacy.protocolVersion, UI_PROTOCOL_VERSION);
-    assert.equal(legacy.apiBase, "/api/worlds/demo%20world");
-    assert.equal("event" in legacy, false);
+    assert.equal(model.getSnapshot().title, "星坠创角");
+    const init = model.getInitPayload({ theme: "dark" });
+    assert.equal(init.type, UI_MSG.INIT);
+    assert.equal(init.event, "creation");
+    assert.equal(init.apiBase, "/api/worlds/starfall%20demo");
+    assert.equal(init.theme, "dark");
+    model.applyStateMessage({ valid: true, vars: { name: "艾琳" } });
+    assert.deepEqual(model.getPlayerOverrides(), { vars: { name: "艾琳" } });
+  });
 
+  it("buildUiInitPayload 覆盖 creation 与游玩期事件", () => {
     const newCreation = buildUiInitPayload({
       event: "creation",
       worldSetId: "rpg",
@@ -239,6 +273,7 @@ describe("ui-event-host-model: 双协议规范化与队列模型", () => {
       playerDefaults: { name: "艾琳" },
     });
     assert.equal(newCreation.type, UI_MSG.INIT);
+    assert.equal(newCreation.protocolVersion, UI_PROTOCOL_VERSION);
     assert.equal(newCreation.event, "creation");
     assert.deepEqual(newCreation.playerDefaults, { name: "艾琳" });
     assert.deepEqual(newCreation.avatars, []);
@@ -262,12 +297,11 @@ describe("ui-event-host-model: 双协议规范化与队列模型", () => {
 
   it("buildUiAvatarPickedPayload 与 buildUiResultPayload 正确构造回发载荷", () => {
     assert.deepEqual(
-      buildUiAvatarPickedPayload({ legacy: true, requestId: "r1", cancelled: true }),
-      { type: LEGACY_CREATION_MSG.AVATAR_PICKED, requestId: "r1", cancelled: true },
+      buildUiAvatarPickedPayload({ requestId: "r1", cancelled: true }),
+      { type: UI_MSG.AVATAR_PICKED, requestId: "r1", cancelled: true },
     );
     assert.deepEqual(
       buildUiAvatarPickedPayload({
-        legacy: false,
         requestId: "r2",
         cancelled: false,
         filename: "p.webp",
@@ -574,21 +608,28 @@ describe("ui-event-host: 游玩期弹窗完整闭环与头像剪裁桥接", () =
 });
 
 // ---------------------------------------------------------------------------
-// 3. creation-host 新协议 protocol: "ui" 与标题透传单测
+// 3. createCreationHost（保留事件 creation 嵌入宿主）单测
 // ---------------------------------------------------------------------------
 
-describe("creation-host: 新协议 protocol=\"ui\" 与自定义标题", () => {
-  it("info.protocol === \"ui\" 时下发 ofair:ui:init(event=\"creation\") 并接收 ofair:ui:state", async () => {
+describe("createCreationHost: 统一 ofair:ui:* 创角宿主、剪裁与切包竞态隔离", () => {
+  it("下发 ofair:ui:init(event=\"creation\")、接收 state/resize/pick-avatar 并忽略异源消息", async () => {
     const win = createFakeWindow();
+    const changes: Array<{ hasCustomCreator: boolean; valid: boolean; error: string }> = [];
+    let cropperOpts: any = null;
+
     const host = createCreationHost({
       el: createFakeEl,
       win,
       doc: createFakeDoc("light"),
+      openCropper: (opts: any) => {
+        cropperOpts = opts;
+        return { close: () => {} };
+      },
+      onChange: (st) => changes.push(st),
       api: async () => ({
         worldSetId: "nova",
         hasCustomCreator: true,
         entryUrl: "/api/worlds/nova/ui/creation.html",
-        protocol: "ui",
         title: "创建你的星舰船长",
         playerDefaults: { name: "船长" },
         characterTemplate: { stats: {} },
@@ -599,10 +640,19 @@ describe("creation-host: 新协议 protocol=\"ui\" 与自定义标题", () => {
 
     await host.loadForWorld("nova");
     assert.equal(host.root.hidden, false);
+    assert.equal(host.hasCustomCreator(), true);
     const titleEl = findFirst(host.root, (n) => n.className.includes("ns-section-head"));
     assert.equal(titleEl?.textContent, "创建你的星舰船长");
 
     const iframe = findFirst(host.root, (n) => n.tag === "iframe")!;
+    assert.equal(iframe.src, "/api/worlds/nova/ui/creation.html");
+    assert.equal(iframe.attrs.sandbox, "allow-scripts allow-forms allow-same-origin");
+
+    // 异源消息与旧协议消息一律忽略
+    win.dispatchMessage({ postMessage() {} }, { type: UI_MSG.STATE, valid: false, error: "伪造" });
+    win.dispatchMessage(iframe.contentWindow, { type: "ofair:creation:state", valid: false, error: "旧协议" });
+    assert.equal(host.isValid(), true);
+
     win.dispatchMessage(iframe.contentWindow, { type: UI_MSG.READY });
     const initMsg = iframe.postedMessages.at(-1)?.msg as Record<string, unknown>;
     assert.equal(initMsg.type, UI_MSG.INIT);
@@ -611,17 +661,71 @@ describe("creation-host: 新协议 protocol=\"ui\" 与自定义标题", () => {
 
     win.dispatchMessage(iframe.contentWindow, {
       type: UI_MSG.STATE,
+      valid: false,
+      error: "请填写姓名",
+    });
+    assert.equal(host.isValid(), false);
+    assert.equal(host.getError(), "请填写姓名");
+
+    win.dispatchMessage(iframe.contentWindow, {
+      type: UI_MSG.STATE,
       valid: true,
       vars: { name: "维拉" },
     });
+    assert.equal(host.isValid(), true);
     assert.deepEqual(host.getPlayerOverrides(), { vars: { name: "维拉" } });
 
-    // 若旧页面在 protocol="ui" 宿主内发送旧 ready，自动按旧协议回发 init
-    win.dispatchMessage(iframe.contentWindow, { type: LEGACY_CREATION_MSG.READY });
-    const legacyInit = iframe.postedMessages.at(-1)?.msg as Record<string, unknown>;
-    assert.equal(legacyInit.type, LEGACY_CREATION_MSG.INIT);
+    win.dispatchMessage(iframe.contentWindow, { type: UI_MSG.RESIZE, height: 680 });
+    assert.equal(iframe.style.height, "680px");
+
+    // 头像剪裁取消与确认
+    win.dispatchMessage(iframe.contentWindow, { type: UI_MSG.PICK_AVATAR, requestId: "c1" });
+    assert.equal(cropperOpts.characterName, "维拉");
+    cropperOpts.onClose();
+    assert.deepEqual(iframe.postedMessages.at(-1)?.msg, {
+      type: UI_MSG.AVATAR_PICKED,
+      requestId: "c1",
+      cancelled: true,
+    });
 
     host.destroy();
     assert.equal(win.listenerCount("message"), 0);
+    assert.ok(changes.length >= 2);
+  });
+
+  it("快速切换世界包时丢弃晚到的旧请求结果", async () => {
+    const win = createFakeWindow();
+    let resolveSlow: ((v: any) => void) | null = null;
+    const host = createCreationHost({
+      el: createFakeEl,
+      win,
+      doc: createFakeDoc("light"),
+      api: async (path: string) => {
+        if (path.includes("slow")) {
+          return new Promise((resolve) => {
+            resolveSlow = resolve;
+          });
+        }
+        return {
+          worldSetId: "fast",
+          hasCustomCreator: false,
+          entryUrl: null,
+          title: null,
+        };
+      },
+    });
+
+    const pSlow = host.loadForWorld("slow");
+    await host.loadForWorld("fast");
+    resolveSlow!({
+      worldSetId: "slow",
+      hasCustomCreator: true,
+      entryUrl: "/api/worlds/slow/ui/creation/index.html",
+    });
+    await pSlow;
+
+    assert.equal(host.hasCustomCreator(), false);
+    assert.equal(host.root.hidden, true);
+    host.destroy();
   });
 });

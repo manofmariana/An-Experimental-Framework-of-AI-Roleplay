@@ -1,8 +1,9 @@
 /**
- * 统一世界包前端事件 iframe 宿主与游玩期弹窗控制器（零 innerHTML，import 期零副作用）。
+ * 统一世界包前端事件 iframe 宿主（零 innerHTML，import 期零副作用）。
  *
- * - `mountUiIframeHost`：创建隔离 `<iframe>`，统一处理 `ofair:ui:*` 与旧 `ofair:creation:*`
- *   双向 postMessage（init / ready / state / submit / resize / close / pick-avatar / avatar-picked）。
+ * - `mountUiIframeHost`：创建隔离 `<iframe>`，统一处理 `ofair:ui:*` 双向 postMessage
+ *   （init / ready / state / submit / resize / close / pick-avatar / avatar-picked）。
+ * - `createCreationHost`：新建会话弹窗的开局创角宿主（保留事件 `creation`，嵌入态持续上报 `state`）。
  * - `createUiEventModalHost`：按世界包事件表将游玩期 `ui_event` 分流为排队模态框或 Toast 降级，
  *   并在提交时调用 `POST /api/session/ui-event/submit` 回发 `result`。
  */
@@ -13,12 +14,15 @@ import {
   buildUiInitPayload,
   buildUiResultPayload,
   clampIframeHeight,
+  createCreationHostModel,
   createUiEventQueueModel,
   DEFAULT_IFRAME_HEIGHT,
   normalizeUiEventMap,
   normalizeUiMessage,
   normalizeUiSubmitMessage,
 } from "./ui-event-host-model.js";
+
+const DEFAULT_CREATION_TITLE = "开局角色定制";
 
 function detectTheme(docScope) {
   const html = docScope?.documentElement;
@@ -66,7 +70,6 @@ export function mountUiIframeHost({
 
   let destroyed = false;
   let activeCropperModal = null;
-  let seenReadyLegacy = null;
   let listenerAttached = false;
   let loadListenerAttached = false;
 
@@ -85,15 +88,10 @@ export function mountUiIframeHost({
     }
   }
 
-  function postInit(options = {}) {
+  function postInit() {
     if (destroyed || typeof getInitPayload !== "function") return;
-    const legacy =
-      typeof options?.legacy === "boolean"
-        ? options.legacy
-        : seenReadyLegacy;
     const payload = getInitPayload({
       theme: detectTheme(docScope),
-      ...(legacy !== null ? { legacy } : {}),
     });
     postMessage(payload);
   }
@@ -132,7 +130,6 @@ export function mountUiIframeHost({
         if (!destroyed) {
           postMessage(
             buildUiAvatarPickedPayload({
-              legacy: normalized.legacy,
               requestId,
               cancelled: false,
               filename: result?.filename,
@@ -147,7 +144,6 @@ export function mountUiIframeHost({
         if (!confirmed && !destroyed) {
           postMessage(
             buildUiAvatarPickedPayload({
-              legacy: normalized.legacy,
               requestId,
               cancelled: true,
             }),
@@ -165,9 +161,8 @@ export function mountUiIframeHost({
 
     switch (normalized.kind) {
       case "ready":
-        seenReadyLegacy = normalized.legacy;
         onReady?.(normalized);
-        postInit({ legacy: normalized.legacy });
+        postInit();
         break;
       case "resize": {
         const nextHeight = clampIframeHeight(normalized.raw.height);
@@ -592,5 +587,154 @@ export function createUiEventModalHost({
     handleUiEvents,
     reset,
     dispose,
+  };
+}
+
+/**
+ * 创建开局创角宿主视图实例（内置保留事件 `creation`，嵌入新建会话弹窗）。
+ */
+export function createCreationHost({
+  el,
+  api,
+  win,
+  doc,
+  trackModal,
+  openCropper,
+  onChange,
+} = {}) {
+  const model = createCreationHostModel();
+  let loadSeq = 0;
+  let destroyed = false;
+  let activeHost = null;
+
+  const root = el("div", "ns-section ns-creation-section");
+  root.hidden = true;
+
+  const head = el("div", "ns-creation-head");
+  const title = el("div", "ns-section-head", DEFAULT_CREATION_TITLE);
+  const badge = el("span", "ns-creation-badge", "世界包自定义界面");
+  appendAll(head, title, badge);
+
+  const frameWrap = el("div", "ns-creation-frame-wrap");
+
+  const errorBox = el("div", "ns-creation-error");
+  errorBox.setAttribute?.("role", "alert");
+  errorBox.hidden = true;
+
+  appendAll(root, head, frameWrap, errorBox);
+
+  function syncErrorBox() {
+    const msg = model.getError();
+    const show = model.getSnapshot().hasCustomCreator && !model.isValid() && msg !== "";
+    errorBox.textContent = show ? msg : "";
+    errorBox.hidden = !show;
+  }
+
+  function notify() {
+    syncErrorBox();
+    if (typeof onChange === "function") {
+      onChange({
+        hasCustomCreator: model.getSnapshot().hasCustomCreator,
+        valid: model.isValid(),
+        error: model.getError(),
+      });
+    }
+  }
+
+  function detachHost() {
+    if (activeHost) {
+      activeHost.destroy();
+      activeHost = null;
+    } else {
+      frameWrap.textContent = "";
+    }
+  }
+
+  async function loadForWorld(setId) {
+    const seq = ++loadSeq;
+    detachHost();
+    model.reset(setId);
+    title.textContent = DEFAULT_CREATION_TITLE;
+    root.hidden = true;
+    notify();
+
+    if (destroyed || typeof api !== "function" || !setId) return;
+    try {
+      const info = await api(`/api/worlds/${encodeURIComponent(setId)}/creation-info`);
+      if (destroyed || seq !== loadSeq) return;
+      const snap = model.loadInfo(info);
+      if (!snap.hasCustomCreator || !snap.entryUrl) {
+        root.hidden = true;
+        notify();
+        return;
+      }
+
+      const displayTitle = snap.title || DEFAULT_CREATION_TITLE;
+      title.textContent = displayTitle;
+      root.hidden = false;
+
+      activeHost = mountUiIframeHost({
+        el,
+        win,
+        doc,
+        trackModal,
+        openCropper,
+        container: frameWrap,
+        entryUrl: snap.entryUrl,
+        title: `${snap.worldSetId} ${displayTitle}`,
+        className: "ns-creation-frame",
+        initialHeight: snap.height,
+        getInitPayload: (opts) => model.getInitPayload(opts),
+        getAvatarCharacterName: () => {
+          const current = model.getSnapshot();
+          if (typeof current.vars?.name === "string" && current.vars.name.trim() !== "") {
+            return current.vars.name.trim();
+          }
+          const defaultName = model.getInitPayload().playerDefaults?.name;
+          if (typeof defaultName === "string" && defaultName.trim() !== "") {
+            return defaultName.trim();
+          }
+          return "主角";
+        },
+        onReady: () => {
+          model.markReady();
+        },
+        onState: (data) => {
+          model.applyStateMessage(data);
+          notify();
+        },
+        onResize: (height) => {
+          model.applyResizeMessage({ height });
+        },
+      });
+
+      notify();
+    } catch {
+      if (destroyed || seq !== loadSeq) return;
+      model.reset(setId);
+      title.textContent = DEFAULT_CREATION_TITLE;
+      root.hidden = true;
+      notify();
+    }
+  }
+
+  function destroy() {
+    if (destroyed) return;
+    destroyed = true;
+    loadSeq += 1;
+    detachHost();
+    model.reset("");
+    title.textContent = DEFAULT_CREATION_TITLE;
+    root.hidden = true;
+  }
+
+  return {
+    root,
+    loadForWorld,
+    hasCustomCreator: () => model.getSnapshot().hasCustomCreator,
+    isValid: () => model.isValid(),
+    getError: () => model.getError(),
+    getPlayerOverrides: () => model.getPlayerOverrides(),
+    destroy,
   };
 }
