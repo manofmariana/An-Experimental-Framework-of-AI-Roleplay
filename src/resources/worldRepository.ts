@@ -707,25 +707,23 @@ export function copyWorldImageAssetsToDir(worldDir: string, targetRunDir: string
 }
 
 // ---------------------------------------------------------------------------
-// 世界包纯前端创角目录（creation/index.html 及同目录任意静态资源）
+// 世界包纯前端界面目录（ui/ 及可选 ui/events.json；保留事件 creation 承载开局创角）
 // ---------------------------------------------------------------------------
 
-export const CREATION_DIR = "creation";
-export const CREATION_ENTRY_FILE = "index.html";
 export const UI_DIR = "ui";
+export const UI_ENTRY_FILE = "index.html";
 export const UI_EVENTS_FILE = "events.json";
 export const CREATION_EVENT_NAME = "creation";
 
 export interface WorldUiEventEntry {
   event: string;
-  entry: string; // 相对 ui/ 的正斜杠路径（legacy_creation 时为 "index.html"）
-  source: "ui" | "legacy_creation";
+  entry: string; // 相对 ui/ 的正斜杠路径
   title?: string;
 }
 
 const UNSAFE_UI_EVENT_NAMES: ReadonlySet<string> = new Set(["__proto__", "prototype", "constructor"]);
 
-const CREATION_ASSET_MIME_BY_EXT: Readonly<Record<string, string>> = {
+const UI_ASSET_MIME_BY_EXT: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
   ".htm": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -805,54 +803,23 @@ function resolveWorldSubdirFile(
   }
   if (!fs.statSync(realCandidate).isFile()) return null;
   const ext = path.extname(candidate).toLowerCase();
-  const mimeType = CREATION_ASSET_MIME_BY_EXT[ext] ?? "application/octet-stream";
+  const mimeType = UI_ASSET_MIME_BY_EXT[ext] ?? "application/octet-stream";
   return { realFile: realCandidate, mimeType };
 }
 
-/** 读取世界包子目录内的静态资源，复用路径校验与实路径防逃逸。 */
-function readWorldSubdirAsset(
-  worldDir: string,
-  subdir: string,
-  relPath: string,
-  label: string,
-): { buffer: Buffer; mimeType: string } | null {
-  const resolved = resolveWorldSubdirFile(worldDir, subdir, relPath, label);
-  if (resolved === null) return null;
-  return { buffer: fs.readFileSync(resolved.realFile), mimeType: resolved.mimeType };
-}
-
-/** 世界包是否存在纯前端创角入口（creation/index.html 存在且为普通文件）。 */
-export function hasWorldCreationEntry(worldDir: string): boolean {
-  try {
-    const entry = path.join(worldDir, CREATION_DIR, CREATION_ENTRY_FILE);
-    return fs.existsSync(entry) && fs.statSync(entry).isFile();
-  } catch {
-    return false;
-  }
-}
-
 /**
- * 读取世界包创角目录内的静态资源（相对 creation/ 的路径，支持多级子目录）。
- * 路径必须严格位于 creation/ 内：拒绝空路径、控制字符、反斜杠、绝对路径、`.`/`..`/空段与
+ * 读取世界包统一界面目录（ui/）内的静态资源（支持多级子目录）。
+ * 路径必须严格位于 ui/ 内：拒绝空路径、控制字符、反斜杠、绝对路径、`.`/`..`/空段与
  * 符号链接逃逸（越界抛 INVALID_WORLD_SET）；不存在或非普通文件返回 null。
  * MIME 按扩展名映射，未知扩展名回落 application/octet-stream。
- */
-export function readWorldCreationAsset(
-  worldDir: string,
-  relPath: string,
-): { buffer: Buffer; mimeType: string } | null {
-  return readWorldSubdirAsset(worldDir, CREATION_DIR, relPath, "创角资源");
-}
-
-/**
- * 读取世界包统一界面目录（ui/）内的静态资源。
- * 路径校验、符号链接防逃逸与 MIME 映射与 creation/ 相同。
  */
 export function readWorldUiAsset(
   worldDir: string,
   relPath: string,
 ): { buffer: Buffer; mimeType: string } | null {
-  return readWorldSubdirAsset(worldDir, UI_DIR, relPath, "界面资源");
+  const resolved = resolveWorldSubdirFile(worldDir, UI_DIR, relPath, "界面资源");
+  if (resolved === null) return null;
+  return { buffer: fs.readFileSync(resolved.realFile), mimeType: resolved.mimeType };
 }
 
 function normalizeUiEventTitle(raw: unknown, eventName: string): string | undefined {
@@ -870,8 +837,7 @@ function normalizeUiEventTitle(raw: unknown, eventName: string): string | undefi
 /**
  * 列出世界包可用的前端界面事件映射（事件名 → 入口描述）：
  * 1) 显式清单 ui/events.json（优先）；
- * 2) 自动发现 ui/<name>/index.html（子目录优先）与 ui/<name>.html；
- * 3) 若未命中保留事件 "creation" 且存在旧 creation/index.html，追加 legacy_creation 兜底。
+ * 2) 自动发现 ui/<name>/index.html（子目录优先）与 ui/<name>.html。
  */
 export function listWorldUiEvents(worldDir: string): Record<string, WorldUiEventEntry> {
   const events: Record<string, WorldUiEventEntry> = {};
@@ -939,7 +905,7 @@ export function listWorldUiEvents(worldDir: string): Record<string, WorldUiEvent
             `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 的入口文件不存在: ${JSON.stringify(entry)}`,
           );
         }
-        const record: WorldUiEventEntry = { event: eventName, entry, source: "ui" };
+        const record: WorldUiEventEntry = { event: eventName, entry };
         if (title !== undefined) record.title = title;
         events[eventName] = record;
       }
@@ -953,10 +919,10 @@ export function listWorldUiEvents(worldDir: string): Record<string, WorldUiEvent
       if (!dirent.isDirectory()) continue;
       const name = dirent.name;
       if (name.startsWith(".") || !isValidUiEventName(name) || Object.hasOwn(events, name)) continue;
-      const relEntry = `${name}/${CREATION_ENTRY_FILE}`;
+      const relEntry = `${name}/${UI_ENTRY_FILE}`;
       const resolved = resolveWorldSubdirFile(worldDir, UI_DIR, relEntry, "界面资源");
       if (resolved !== null) {
-        events[name] = { event: name, entry: relEntry, source: "ui" };
+        events[name] = { event: name, entry: relEntry };
       }
     }
     for (const dirent of dirents) {
@@ -967,24 +933,15 @@ export function listWorldUiEvents(worldDir: string): Record<string, WorldUiEvent
       if (!isValidUiEventName(name) || Object.hasOwn(events, name)) continue;
       const resolved = resolveWorldSubdirFile(worldDir, UI_DIR, filename, "界面资源");
       if (resolved !== null) {
-        events[name] = { event: name, entry: filename, source: "ui" };
+        events[name] = { event: name, entry: filename };
       }
     }
-  }
-
-  // 3) 兼容兜底：旧 creation/index.html
-  if (!Object.hasOwn(events, CREATION_EVENT_NAME) && hasWorldCreationEntry(worldDir)) {
-    events[CREATION_EVENT_NAME] = {
-      event: CREATION_EVENT_NAME,
-      entry: CREATION_ENTRY_FILE,
-      source: "legacy_creation",
-    };
   }
 
   return events;
 }
 
-/** 解析保留事件 "creation" 对应的前端入口（ui/ 优先，缺失时兼容兜底旧 creation/index.html）。 */
+/** 解析保留事件 "creation" 对应的前端入口（来自 ui/）。 */
 export function resolveWorldCreationEntry(worldDir: string): WorldUiEventEntry | null {
   const events = listWorldUiEvents(worldDir);
   return Object.hasOwn(events, CREATION_EVENT_NAME) ? (events[CREATION_EVENT_NAME] ?? null) : null;

@@ -112,25 +112,23 @@ describe("worldRepository ui events contract", () => {
 
       const events = listWorldUiEvents(worldDir);
       assert.deepEqual(events, {
-        shop: { event: "shop", entry: "shop/index.html", source: "ui" },
-        tavern: { event: "tavern", entry: "tavern.html", source: "ui" },
+        shop: { event: "shop", entry: "shop/index.html" },
+        tavern: { event: "tavern", entry: "tavern.html" },
       });
       assert.equal(resolveWorldCreationEntry(worldDir), null);
     });
   });
 
-  it("ui/events.json 自定义路径与标题规范化，并覆盖自动发现与旧 creation/", async (t) => {
+  it("ui/events.json 自定义路径与标题规范化，并覆盖自动发现", async (t) => {
     const h = await serverHarness(t, { worldId: "ui-manifest" });
     const worldDir = path.join(h.dirs.assetsDir, "ui-manifest");
     const uiDir = path.join(worldDir, "ui");
     fs.mkdirSync(path.join(uiDir, "pages"), { recursive: true });
     fs.mkdirSync(path.join(uiDir, "creation"), { recursive: true });
-    fs.mkdirSync(path.join(worldDir, "creation"), { recursive: true });
 
     fs.writeFileSync(path.join(uiDir, "pages", "custom-shop.html"), "<h1>custom shop</h1>\n");
     fs.writeFileSync(path.join(uiDir, "pages", "alt-creator.html"), "<h1>alt creator</h1>\n");
     fs.writeFileSync(path.join(uiDir, "creation", "index.html"), "<h1>auto creator</h1>\n");
-    fs.writeFileSync(path.join(worldDir, "creation", "index.html"), "<h1>legacy creator</h1>\n");
     fs.writeFileSync(
       path.join(uiDir, "events.json"),
       JSON.stringify({
@@ -142,40 +140,31 @@ describe("worldRepository ui events contract", () => {
 
     const events = listWorldUiEvents(worldDir);
     assert.deepEqual(events, {
-      shop: { event: "shop", entry: "pages/custom-shop.html", source: "ui" },
-      creation: { event: "creation", entry: "pages/alt-creator.html", source: "ui", title: "自定义 创角" },
-      blank_title: { event: "blank_title", entry: "creation/index.html", source: "ui" },
+      shop: { event: "shop", entry: "pages/custom-shop.html" },
+      creation: { event: "creation", entry: "pages/alt-creator.html", title: "自定义 创角" },
+      blank_title: { event: "blank_title", entry: "creation/index.html" },
     });
     assert.deepEqual(resolveWorldCreationEntry(worldDir), {
       event: "creation",
       entry: "pages/alt-creator.html",
-      source: "ui",
       title: "自定义 创角",
     });
   });
 
-  it("ui/creation/index.html 优先于旧 creation/index.html，不存在时旧 creation/ 兜底", async (t) => {
-    const h = await serverHarness(t, { worldId: "legacy-only" });
-    const legacyDir = path.join(h.dirs.assetsDir, "legacy-only");
-    fs.mkdirSync(path.join(legacyDir, "creation"), { recursive: true });
-    fs.writeFileSync(path.join(legacyDir, "creation", "index.html"), "<h1>legacy</h1>\n");
+  it("仅从 ui/ 解析 creation，不识别世界包根目录旧 creation/", async (t) => {
+    const h = await serverHarness(t, { worldId: "ui-only-creation" });
+    const worldDir = path.join(h.dirs.assetsDir, "ui-only-creation");
+    fs.mkdirSync(path.join(worldDir, "creation"), { recursive: true });
+    fs.writeFileSync(path.join(worldDir, "creation", "index.html"), "<h1>ignored</h1>\n");
 
-    assert.deepEqual(listWorldUiEvents(legacyDir), {
-      creation: { event: "creation", entry: "index.html", source: "legacy_creation" },
-    });
-    assert.deepEqual(resolveWorldCreationEntry(legacyDir), {
-      event: "creation",
-      entry: "index.html",
-      source: "legacy_creation",
-    });
+    assert.deepEqual(listWorldUiEvents(worldDir), {});
+    assert.equal(resolveWorldCreationEntry(worldDir), null);
 
-    // 新增 ui/creation/index.html 后自动优先
-    fs.mkdirSync(path.join(legacyDir, "ui", "creation"), { recursive: true });
-    fs.writeFileSync(path.join(legacyDir, "ui", "creation", "index.html"), "<h1>ui creation</h1>\n");
-    assert.deepEqual(resolveWorldCreationEntry(legacyDir), {
+    fs.mkdirSync(path.join(worldDir, "ui", "creation"), { recursive: true });
+    fs.writeFileSync(path.join(worldDir, "ui", "creation", "index.html"), "<h1>ui creation</h1>\n");
+    assert.deepEqual(resolveWorldCreationEntry(worldDir), {
       event: "creation",
       entry: "creation/index.html",
-      source: "ui",
     });
   });
 
@@ -243,17 +232,15 @@ describe("worldRepository ui events contract", () => {
 });
 
 describe("world UI events HTTP routes", () => {
-  it("GET /ui/*assetPath, /ui-events, /creation-info 正常服务与兼容回退", async (t) => {
+  it("GET /ui/*assetPath, /ui-events, /creation-info 统一服务", async (t) => {
     const h = await serverHarness(t, { worldId: "ui-http" });
     const worldDir = path.join(h.dirs.assetsDir, "ui-http");
     const uiDir = path.join(worldDir, "ui");
     fs.mkdirSync(path.join(uiDir, "shop"), { recursive: true });
-    fs.mkdirSync(path.join(worldDir, "creation"), { recursive: true });
 
     fs.writeFileSync(path.join(uiDir, "shop", "index.html"), "<!doctype html><h1>Shop</h1>\n");
     fs.writeFileSync(path.join(uiDir, "shop", "app.js"), "export const v = 1;\n");
     fs.writeFileSync(path.join(uiDir, "events.json"), JSON.stringify({ shop: { entry: "shop/index.html", title: "商店" } }));
-    fs.writeFileSync(path.join(worldDir, "creation", "index.html"), "<h1>Legacy Creation</h1>\n");
 
     const listRes = await callJson(h.port, "GET", "/api/worlds/ui-http/ui-events");
     assert.equal(listRes.status, 200);
@@ -263,27 +250,19 @@ describe("world UI events HTTP routes", () => {
         shop: {
           event: "shop",
           entry: "shop/index.html",
-          source: "ui",
           title: "商店",
           entryUrl: "/api/worlds/ui-http/ui/shop/index.html",
-        },
-        creation: {
-          event: "creation",
-          entry: "index.html",
-          source: "legacy_creation",
-          entryUrl: "/api/worlds/ui-http/creation/index.html",
         },
       },
     });
 
-    const creationInfo = await callJson(h.port, "GET", "/api/worlds/ui-http/creation-info");
-    assert.equal(creationInfo.status, 200);
-    const infoData = creationInfo.json.data as Record<string, unknown>;
-    assert.equal(infoData["worldSetId"], "ui-http");
-    assert.equal(infoData["hasCustomCreator"], true);
-    assert.equal(infoData["entryUrl"], "/api/worlds/ui-http/creation/index.html");
-    assert.equal(infoData["protocol"], "legacy_creation");
-    assert.equal(infoData["title"], null);
+    const creationInfoEmpty = await callJson(h.port, "GET", "/api/worlds/ui-http/creation-info");
+    assert.equal(creationInfoEmpty.status, 200);
+    const emptyData = creationInfoEmpty.json.data as Record<string, unknown>;
+    assert.equal(emptyData["worldSetId"], "ui-http");
+    assert.equal(emptyData["hasCustomCreator"], false);
+    assert.equal(emptyData["entryUrl"], null);
+    assert.equal(emptyData["title"], null);
 
     // 静态资源读取
     const assetResp = await fetch(`http://127.0.0.1:${h.port}/api/worlds/ui-http/ui/shop/app.js`);
@@ -295,7 +274,7 @@ describe("world UI events HTTP routes", () => {
     const missingResp = await fetch(`http://127.0.0.1:${h.port}/api/worlds/ui-http/ui/nope.html`);
     assert.equal(missingResp.status, 404);
 
-    // 加入 ui/creation/index.html 后 creation-info 优先走 ui 协议
+    // 加入 ui/creation/index.html 后 creation-info 与 ui-events 自动发现
     fs.mkdirSync(path.join(uiDir, "creation"), { recursive: true });
     fs.writeFileSync(path.join(uiDir, "creation", "index.html"), "<h1>New UI Creation</h1>\n");
     const creationInfoUi = await callJson(h.port, "GET", "/api/worlds/ui-http/creation-info");
@@ -303,7 +282,6 @@ describe("world UI events HTTP routes", () => {
     const uiInfoData = creationInfoUi.json.data as Record<string, unknown>;
     assert.equal(uiInfoData["hasCustomCreator"], true);
     assert.equal(uiInfoData["entryUrl"], "/api/worlds/ui-http/ui/creation/index.html");
-    assert.equal(uiInfoData["protocol"], "ui");
     assert.equal(uiInfoData["title"], null);
 
     // events.json 带 title 覆盖 ui/creation
@@ -317,7 +295,6 @@ describe("world UI events HTTP routes", () => {
     const creationInfoTitled = await callJson(h.port, "GET", "/api/worlds/ui-http/creation-info");
     const titledData = creationInfoTitled.json.data as Record<string, unknown>;
     assert.equal(titledData["entryUrl"], "/api/worlds/ui-http/ui/creation/index.html");
-    assert.equal(titledData["protocol"], "ui");
     assert.equal(titledData["title"], "新版创角");
   });
 

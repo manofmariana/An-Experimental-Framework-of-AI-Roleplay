@@ -87,20 +87,22 @@
   - 因 `seq: 0`，任意回滚均保留开场白与初始事件，后续事件 ID 由 `scanEventWatermark` 从 `evt_{n+1}` 接续零冲突。
 - **HTTP 端点**：`GET/PUT /api/worlds/:setId/openings`（校验失败 400 零落盘，成功 `markStale()` 新会话生效）。
 
-#### 开局主角覆写与世界包纯前端创角（`playerOverrides` + 可选目录 `creation/`）
+#### 开局主角覆写与世界包纯前端界面目录（`playerOverrides` + 可选目录 `ui/`）
 
-- **设计定位**：框架只提供「开局主角写入口子」与「隔离前端宿主」，不替世界包固化加点/出身/选图规则；任意世界包可按需放置 `data/assets/{setId}/creation/index.html`（及同目录静态资源），由纯前端自定义界面自由计算属性、背景、预设/自定义头像乃至读取地图后写入坐标变量，最终统一汇入 `new_session.playerOverrides`。
+- **设计定位**：框架只提供「变量写入口子」与「隔离前端宿主」，不替世界包固化创角或事件界面规则；任意世界包可按需在 `data/assets/{setId}/ui/` 下放置前端页面（零配置自动发现 `ui/<event>/index.html` 或 `ui/<event>.html`，及可选 `ui/events.json` 映射），其中保留事件 `creation` 承载开局创角并汇入 `new_session.playerOverrides`，其余事件名由游玩期触发器 `ui_event` 激活并经 `POST /api/session/ui-event/submit` 受控写回变量。
 - **覆写契约与安全校验（`src/vars/playerOverrides.ts`）**：
   - `PlayerOverridesSchema`：`{ vars?: Record<string, unknown>, avatar?: string | null, avatarUpload?: { filename: string, dataBase64: string } }`（`.strict()`）。
-  - `validatePlayerOverridePath` 按合并后的 `character` 声明根解析路径并复用 `CHARACTER_FIELD_POLICY`：禁止程序维护字段（`program`，如 `cid`/`isPlayer`/`group`/`channel`/`timer`/`travel`/`workingset` 等）、经 `vars` 写 `avatar`、从动公式末端（`formula !== undefined`）、未声明路径、绝对根前缀（`world.`/`characters.`/`sys.`）、通配段 `[*]` 与越界/封闭 `map` 键。数组与无受限子字段的容器/映射可整体覆写并由 `normalizeInstance` 校验元素结构与容量。
+  - `validatePlayerOverridePath` / `validateWorldOverridePath` / `validateUiEventVarPatch` 按合并后的 `character` / `world` 声明根解析路径并复用 `CHARACTER_FIELD_POLICY` / `WORLD_FIELD_POLICY`：禁止程序维护字段（`program`，如 `cid`/`isPlayer`/`group`/`channel`/`timer`/`travel`/`workingset`/`world.time.clock` 等）、经 `vars` 写 `avatar`、从动公式末端（`formula !== undefined`）、未声明路径、非法根前缀、通配段 `[*]` 与越界/封闭 `map` 键。数组与无受限子字段的容器/映射可整体覆写并由 `normalizeInstance` 校验元素结构与容量。
   - `applyPlayerOverridesToManifest` 在 `player.json` 深拷贝上合并覆写：框架顶层键（`name`/`reaction`/`alive`/`unit_count`/`location.name`/`level.*`/`initiative.*`/`long_term_memory`/`relations`/`tools`/`statuses`/`routes`）映射到 manifest 对应字段，作者路径（含 `location.map_id`/`location.x`/`location.y` 等地图绑定变量、嵌套属性与对象侧 `attachtags`/`attachabilities`）深度写入 `manifest.vars` 且保留同级未覆盖字段；`bonus` 记为延迟写字段。
 - **会话装配落盘（`src/application/sessionFactory.ts`）**：
   - WS `new_session`、控制器与 `SessionOptions` 透传可选 `playerOverrides`（无此字段时 100% 保持原行为，`SAVE_SCHEMA_VERSION` 保持 `47`）。
   - `avatarUpload` 在装配期解码 Base64、校验体积（≤ `MAX_AVATAR_ASSET_BYTES`）与 PNG/JPEG/WebP 魔数和扩展名后，经 `saveImageAssetInDir` **隔离落盘到 `save/{runId}/avatars/`**（绝不污染世界包目录）；`avatar` 为字符串时校验该预设文件存在于世界包 `avatars/`；`avatar: null` 清除默认头像。任意校验失败在落盘 Generation 1 前拒装。
   - 装配顺序：`applyPlayerOverridesToManifest` → `characters.ensurePlayer(...)` → 如有延迟写 `bonus` 则 `characters.setVars(PLAYER_CID, { bonus })` → `settleInitialProgress` → `cascadeAllRoots`（所有从动上限/衍生数值按覆写结果自动重算）→ `validateFrameworkTree` → 落盘 Generation 1。
-- **只读 HTTP 路由（`src/server/http/routes/worlds.ts` + `src/resources/worldRepository.ts`）**：
-  - `GET /api/worlds/:setId/creation-info`（兼容别名 `/api/worlds/:setId/creation/info`）：返回 `{ worldSetId, hasCustomCreator, entryUrl, playerDefaults, characterTemplate, avatars, maps }`（`maps` 含各图 `backgroundUrl`，供作者创角页按需读取地图并自写坐标变量）。
-  - `GET /api/worlds/:setId/creation/*assetPath`：依托 `router.ts` 末尾通配参数 `*name` 托管 `creation/` 下多级静态资源（HTML/JS/CSS/JSON/图片/字体），严格限制在 `creation/` 实路径内并防目录穿越与符号链接逃逸。
+- **HTTP 路由（`src/server/http/routes/worlds.ts` + `src/server/http/routes/activeSession.ts` + `src/resources/worldRepository.ts`）**：
+  - `GET /api/worlds/:setId/ui-events`：返回该世界包 `ui/` 下已发现/声明的全部事件入口映射（含 `creation`）。
+  - `GET /api/worlds/:setId/ui/*assetPath`：依托 `router.ts` 末尾通配参数 `*name` 托管 `ui/` 下多级静态资源（HTML/JS/CSS/JSON/图片/字体），严格限制在 `ui/` 实路径内并防目录穿越与符号链接逃逸。
+  - `GET /api/worlds/:setId/creation-info`：返回 `{ worldSetId, hasCustomCreator, entryUrl, title, playerDefaults, characterTemplate, avatars, maps }`（`entryUrl` 指向 `/api/worlds/:setId/ui/...`，`maps` 含各图 `backgroundUrl`）。
+  - `GET /api/session/ui-event/context` / `POST /api/session/ui-event/submit`：游玩期玩家可见脱壳上下文读取与 `player.*`/`world.*` 受控变量事务写回（走 `SessionCoordinator` 串行队列 + `baseRevision` 乐观并发闸 + 跨根从动级联 + `CommitExecutor` 落盘，支持回溯）。
 
 #### 坐标地图系统（可选世界包文件 `maps.json` + 底图资产目录 `maps/`）
 

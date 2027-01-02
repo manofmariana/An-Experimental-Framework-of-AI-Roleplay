@@ -357,8 +357,8 @@ describe("世界包创角只读信息与静态资源 HTTP API", () => {
     assert.deepEqual(info0["avatars"], []);
     assert.equal(info0["maps"], null);
 
-    // 补齐 creation 静态文件 + 嵌套目录 + 世界包 avatars + maps.json
-    const creationDir = path.join(worldDir, "creation");
+    // 补齐 ui/creation 静态文件 + 嵌套目录 + 世界包 avatars + maps.json
+    const creationDir = path.join(worldDir, "ui", "creation");
     fs.mkdirSync(path.join(creationDir, "styles", "deep"), { recursive: true });
     fs.mkdirSync(path.join(creationDir, "assets"), { recursive: true });
     fs.mkdirSync(path.join(worldDir, "avatars"), { recursive: true });
@@ -402,7 +402,7 @@ describe("世界包创角只读信息与静态资源 HTTP API", () => {
       } | null;
     };
     assert.equal(info.hasCustomCreator, true);
-    assert.equal(info.entryUrl, "/api/worlds/creator/creation/index.html");
+    assert.equal(info.entryUrl, "/api/worlds/creator/ui/creation/index.html");
     assert.equal(info.playerDefaults.name, "玩家");
     assert.deepEqual(info.characterTemplate, rawTemplate.character);
     assert.deepEqual(info.avatars, [
@@ -417,11 +417,6 @@ describe("世界包创角只读信息与静态资源 HTTP API", () => {
     assert.equal(info.maps!.maps[0]!.backgroundUrl, "/api/worlds/creator/map-assets/harbor.png");
     assert.equal(info.maps!.maps[1]!.id, "cave");
     assert.equal(info.maps!.maps[1]!.backgroundUrl, null);
-
-    // 文档兼容别名 /creation/info 返回同形载荷
-    const alias = await callJson(h.port, "GET", "/api/worlds/creator/creation/info");
-    assert.equal(alias.status, 200);
-    assert.deepEqual(alias.json.data, after.json.data);
 
     // 空 maps 数组 → maps 回落 null；缺失文件的独立世界包：playerDefaults / characterTemplate 均 null
     fs.writeFileSync(path.join(worldDir, "maps.json"), JSON.stringify({ maps: [] }));
@@ -447,10 +442,10 @@ describe("世界包创角只读信息与静态资源 HTTP API", () => {
     assert.equal((broken.json.data as { hasCustomCreator: boolean }).hasCustomCreator, true);
   });
 
-  it("creation/*assetPath：返回正确 MIME/缓存头/内容、支持嵌套子目录；404 与目录穿越/反斜杠拦截", async (t) => {
+  it("ui/*assetPath：返回正确 MIME/缓存头/内容、支持嵌套子目录；404 与目录穿越/反斜杠拦截", async (t) => {
     const h = await serverHarness(t, { worldId: "creator-assets" });
     const worldDir = path.join(h.dirs.assetsDir, "creator-assets");
-    const creationDir = path.join(worldDir, "creation");
+    const creationDir = path.join(worldDir, "ui", "creation");
     fs.mkdirSync(path.join(creationDir, "styles", "deep"), { recursive: true });
     fs.mkdirSync(path.join(creationDir, "assets"), { recursive: true });
     const files: Record<string, string> = {
@@ -481,22 +476,22 @@ describe("世界包创角只读信息与静态资源 HTTP API", () => {
       assert.equal(await resp.text(), text);
     };
 
-    await expectAsset("/api/worlds/creator-assets/creation/index.html", "index.html", "text/html; charset=utf-8");
-    await expectAsset("/api/worlds/creator-assets/creation/app.js", "app.js", "text/javascript; charset=utf-8");
-    await expectAsset("/api/worlds/creator-assets/creation/styles/main.css", "styles/main.css", "text/css; charset=utf-8");
+    await expectAsset("/api/worlds/creator-assets/ui/creation/index.html", "index.html", "text/html; charset=utf-8");
+    await expectAsset("/api/worlds/creator-assets/ui/creation/app.js", "app.js", "text/javascript; charset=utf-8");
+    await expectAsset("/api/worlds/creator-assets/ui/creation/styles/main.css", "styles/main.css", "text/css; charset=utf-8");
     await expectAsset(
-      "/api/worlds/creator-assets/creation/styles/deep/data.json",
+      "/api/worlds/creator-assets/ui/creation/styles/deep/data.json",
       "styles/deep/data.json",
       "application/json; charset=utf-8",
     );
-    await expectAsset("/api/worlds/creator-assets/creation/assets/logo.svg", "assets/logo.svg", "image/svg+xml");
-    await expectAsset("/api/worlds/creator-assets/creation/assets/font.woff2", "assets/font.woff2", "font/woff2");
-    await expectAsset("/api/worlds/creator-assets/creation/assets/note.txt", "assets/note.txt", "text/plain; charset=utf-8");
+    await expectAsset("/api/worlds/creator-assets/ui/creation/assets/logo.svg", "assets/logo.svg", "image/svg+xml");
+    await expectAsset("/api/worlds/creator-assets/ui/creation/assets/font.woff2", "assets/font.woff2", "font/woff2");
+    await expectAsset("/api/worlds/creator-assets/ui/creation/assets/note.txt", "assets/note.txt", "text/plain; charset=utf-8");
 
     // 不存在 / 目录 → 404 ASSET_NOT_FOUND
     for (const missing of [
-      "/api/worlds/creator-assets/creation/nope.js",
-      "/api/worlds/creator-assets/creation/styles",
+      "/api/worlds/creator-assets/ui/creation/nope.js",
+      "/api/worlds/creator-assets/ui/creation/styles",
     ]) {
       const resp = await fetch(`http://127.0.0.1:${h.port}${missing}`);
       assert.equal(resp.status, 404, `${missing} 应返回 404`);
@@ -504,25 +499,25 @@ describe("世界包创角只读信息与静态资源 HTTP API", () => {
       assert.equal(body.ok, false);
       assert.equal(body.error?.code, "ASSET_NOT_FOUND");
     }
-    // 缺资源段的 /creation/ 不命中通配路由（404）
-    const noAssetPath = await fetch(`http://127.0.0.1:${h.port}/api/worlds/creator-assets/creation/`);
+    // 缺资源段的 /ui/ 不命中通配路由（404）
+    const noAssetPath = await fetch(`http://127.0.0.1:${h.port}/api/worlds/creator-assets/ui/`);
     assert.equal(noAssetPath.status, 404);
 
-    // 目录穿越 / 反斜杠 / 绝对路径：400 且不泄漏 creation/ 外文件
+    // 目录穿越 / 反斜杠 / 绝对路径：400 且不泄漏 ui/ 外文件
     for (const bad of [
-      "/api/worlds/creator-assets/creation/..%2fsecret.txt",
-      "/api/worlds/creator-assets/creation/styles/..%2f..%2fsecret.txt",
-      "/api/worlds/creator-assets/creation/%2e%2e%2fsecret.txt",
-      "/api/worlds/creator-assets/creation/styles%5cmain.css",
-      "/api/worlds/creator-assets/creation/%2fetc%2fpasswd",
+      "/api/worlds/creator-assets/ui/..%2fsecret.txt",
+      "/api/worlds/creator-assets/ui/creation/..%2f..%2fsecret.txt",
+      "/api/worlds/creator-assets/ui/%2e%2e%2fsecret.txt",
+      "/api/worlds/creator-assets/ui/creation%5cstyles%5cmain.css",
+      "/api/worlds/creator-assets/ui/%2fetc%2fpasswd",
     ]) {
       const resp = await fetch(`http://127.0.0.1:${h.port}${bad}`);
       const text = await resp.text();
       assert.ok(resp.status >= 400 && resp.status < 500, `${bad} 应返回 4xx（实际 ${resp.status}）`);
-      assert.equal(text.includes("TOP-SECRET"), false, `${bad} 不得泄漏创角目录外文件`);
+      assert.equal(text.includes("TOP-SECRET"), false, `${bad} 不得泄漏界面目录外文件`);
     }
 
-    // 符号链接逃逸：creation/link.txt → 世界包外的 secret（无权限/不支持符号链接则跳过）
+    // 符号链接逃逸：ui/creation/escape.txt → 世界包外的 secret（无权限/不支持符号链接则跳过）
     const outside = path.join(h.sessions.root, "outside-secret.txt");
     fs.writeFileSync(outside, "TOP-SECRET-LINK\n");
     let linked = false;
@@ -533,7 +528,7 @@ describe("世界包创角只读信息与静态资源 HTTP API", () => {
       linked = false;
     }
     if (linked) {
-      const resp = await fetch(`http://127.0.0.1:${h.port}/api/worlds/creator-assets/creation/escape.txt`);
+      const resp = await fetch(`http://127.0.0.1:${h.port}/api/worlds/creator-assets/ui/creation/escape.txt`);
       const text = await resp.text();
       assert.ok(resp.status >= 400 && resp.status < 500, `符号链接逃逸应被拒绝（实际 ${resp.status}）`);
       assert.equal(text.includes("TOP-SECRET-LINK"), false);

@@ -62,8 +62,7 @@ import { openStateEditor } from "../views/state-editor.js";
 import { openUpgradePanel } from "../views/upgrade-panel.js";
 import { createUiToastStack, dispatchUiEvents } from "../views/play-ui-events.js";
 import { openingPreviewText } from "../views/openings-model.js";
-import { createCreationHost } from "../views/creation-host.js";
-import { createUiEventModalHost } from "../views/ui-event-host.js";
+import { createCreationHost, createUiEventModalHost } from "../views/ui-event-host.js";
 
 /** 下拉框里「显式不使用开场白」的哨兵值（映射为 openingId: null）。 */
 const NONE_OPENING_VALUE = "__none__";

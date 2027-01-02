@@ -47,7 +47,6 @@ import {
   readMapsFile,
   readOpeningsFile,
   readProgressionFile,
-  readWorldCreationAsset,
   readWorldImageAsset,
   readWorldInstanceFile,
   readWorldUiAsset,
@@ -627,11 +626,8 @@ export function worldRoutes(deps: ApiDeps): Route[] {
 
   const uiEventEntryUrl = (setId: string, entry: WorldUiEventEntry): string => {
     const setUrl = encodeURIComponent(setId);
-    if (entry.source === "ui") {
-      const encodedPath = entry.entry.split("/").map(encodeURIComponent).join("/");
-      return `/api/worlds/${setUrl}/ui/${encodedPath}`;
-    }
-    return `/api/worlds/${setUrl}/creation/${encodeURIComponent(entry.entry)}`;
+    const encodedPath = entry.entry.split("/").map(encodeURIComponent).join("/");
+    return `/api/worlds/${setUrl}/ui/${encodedPath}`;
   };
 
   /** 开局创角只读信息（世界包 player.json / vars-template.json 的 character 声明 / avatars / maps / creation 入口）。 */
@@ -682,7 +678,6 @@ export function worldRoutes(deps: ApiDeps): Route[] {
       worldSetId: setId,
       hasCustomCreator,
       entryUrl: creationEntry !== null ? uiEventEntryUrl(setId, creationEntry) : null,
-      protocol: creationEntry === null ? null : creationEntry.source === "ui" ? "ui" : "legacy_creation",
       title: creationEntry?.title ?? null,
       playerDefaults,
       characterTemplate,
@@ -728,32 +723,6 @@ export function worldRoutes(deps: ApiDeps): Route[] {
       handler: ({ params }) => {
         const setId = params.setId!;
         return creationInfoOf(setId, worldDirOfSet(setId));
-      },
-    },
-    {
-      method: "GET",
-      pattern: "/api/worlds/:setId/creation/info",
-      handler: ({ params }) => {
-        const setId = params.setId!;
-        return creationInfoOf(setId, worldDirOfSet(setId));
-      },
-    },
-    {
-      method: "GET",
-      pattern: "/api/worlds/:setId/creation/*assetPath",
-      handler: ({ res, params }) => {
-        const worldDir = worldDirOfSet(params.setId!);
-        const assetPath = params.assetPath ?? "";
-        const asset = readWorldCreationAsset(worldDir, assetPath);
-        if (asset === null) {
-          throw new ApiError(404, "ASSET_NOT_FOUND", `创角资源不存在: ${assetPath}`);
-        }
-        res.writeHead(200, {
-          "Content-Type": asset.mimeType,
-          "Content-Length": String(asset.buffer.length),
-          "Cache-Control": "no-cache",
-        });
-        res.end(asset.buffer);
       },
     },
     {
