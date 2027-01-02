@@ -80,11 +80,6 @@ function readJsonIfExists(file: string): unknown {
   return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
 }
 
-/** 世界包进度配置原始形状（可选文件；缺文件 = null = 无升级机制）。 */
-function readProgressionFile(worldDir: string): unknown {
-  return readJsonIfExists(path.join(worldDir, "progression.json"));
-}
-
 /** 状态栏模板（缺文件 = 空 zones 模板；解析失败抛出，由调用方兜错）。 */
 function readStatusBarTemplate(dir: string): unknown {
   const raw = readStatusBarFile(dir);
@@ -107,15 +102,14 @@ function sortLoreEntries(entries: unknown[]): unknown[] {
   });
 }
 
-/** sys 域：档内结构件 vs 世界包变量体系文件（含可选数值规则/能力注册表/进度配置）。 */
+/** sys 域：档内结构件 vs 世界包变量体系文件（含可选数值规则/能力注册表）。 */
 function sysMatchesPack(worldDir: string, sys: Record<string, unknown>): boolean {
   try {
     return (
       sameJson(sys["varsTemplate"], readWorldVarsFile(worldDir, "vars-template")) &&
       sameJson(sys["varsTags"], readWorldVarsFile(worldDir, "vars-tags")) &&
       sameJson(sys["effectsRegistry"], readEffectsFile(worldDir) ?? { patterns: {} }) &&
-      sameJson(sys["abilitiesRegistry"], readAbilitiesFile(worldDir) ?? { abilities: {}, channels: {} }) &&
-      sameJson(sys["progression"], readProgressionFile(worldDir))
+      sameJson(sys["abilitiesRegistry"], readAbilitiesFile(worldDir) ?? { abilities: {}, channels: {} })
     );
   } catch {
     return false;

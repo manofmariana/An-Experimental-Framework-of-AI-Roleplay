@@ -295,39 +295,6 @@
       }
     ]
   },
-  "upgrade_notice": {
-    "description": "升级语法（level.upgraded 末端带 upgrade TAG：仅当角色有未处理等级时整段可见；文案不引用余额；target 取加点目标 id，每点按目标模式的换算生效，未启用属性不可加点）",
-    "segments": [
-      {
-        "kind": "entry",
-        "pass": {
-          "template": "# 升级（你有待处理的等级）\n等级 {characters[*].level.current}（已处理 {characters[*].level.upgraded}）\n要加点，就在本轮 markers 里追加一条：{\"type\":\"upgrade\",\"allocations\":[{\"target\":\"<属性 id>\",\"points\":<正整数>}]}。target 取加点面板里的属性 id（如 HP、ATKP），每点按面板标注的换算生效（如 HP 每点 1d8）。一次处理全部待处理等级：程序先结算加点，再在同一子对话内按等级差连续处理若干轮技能选择，然后才进入动作。未启用的属性不能加点。\n"
-        }
-      }
-    ]
-  },
-  "bonus_notice": {
-    "description": "余额播报（bonus 末端带 bonus TAG：有余额显示点数，无余额显示固定文案；角色决策模板每回合都注入。fail 侧默认空、仅 cid 记号分支出无余额文案——[ * ] 遍历下只由自身实例落出，他人实例整条丢弃）",
-    "segments": [
-      {
-        "kind": "entry",
-        "pass": {
-          "template": "你有未使用的 {characters[*].bonus} 点属性点数，可以在下次升级时使用"
-        },
-        "fail": {
-          "template": "",
-          "branches": [
-            {
-              "tokens": [
-                "cid"
-              ],
-              "template": "你没有多余的属性点"
-            }
-          ]
-        }
-      }
-    ]
-  },
   "character_panel": {
     "description": "角色面板（文本）：身份/地点/等级/反应/资源（基础/上限/当前）/属性（基础/当前）/固有 TAG；角色读者 = 自身（角色决策、技能生成、升级）",
     "segments": [

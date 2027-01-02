@@ -20,10 +20,10 @@ import { PromptTemplateSchema, type PromptTemplate } from "../compile/template.j
 /**
  * 对象×功能提示词矩阵（唯一出处）：对象轴 = activation 种类；功能轴 = 每对象封闭功能集。
  * 值 = 模板键（{object}.{function}），同名亦为世界包模板文件名主体（{object}.{function}.prompt.json）。
- * 同一身份 × 不同功能 = 不同提示词组：角色·决策/升级、技能·生成、GM·裁决/突发、正文·渲染。
+ * 同一身份 × 不同功能 = 不同提示词组：角色·决策、技能·生成、GM·裁决/突发、正文·渲染。
  */
 export const PROMPT_MATRIX = {
-  character: { decision: "character.decision", upgrade: "character.upgrade" },
+  character: { decision: "character.decision" },
   secondary: { decision: "secondary.decision" },
   skill: { generate: "skill.generate" },
   gm: {
@@ -37,7 +37,6 @@ export const PROMPT_MATRIX = {
 /** 矩阵派生的模板键封闭集。 */
 export const PROMPT_TEMPLATE_IDS = [
   PROMPT_MATRIX.character.decision,
-  PROMPT_MATRIX.character.upgrade,
   PROMPT_MATRIX.secondary.decision,
   PROMPT_MATRIX.skill.generate,
   PROMPT_MATRIX.gm.adjudication,
@@ -61,7 +60,6 @@ export const PromptsFileSchema = z
     templates: z
       .object({
         "character.decision": PromptTemplateSchema,
-        "character.upgrade": PromptTemplateSchema,
         "secondary.decision": PromptTemplateSchema,
         "skill.generate": PromptTemplateSchema,
         "gm.adjudication": PromptTemplateSchema,

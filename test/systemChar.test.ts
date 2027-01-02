@@ -402,5 +402,20 @@ describe("系统末端路径契约与递归深合并", () => {
     assert.equal(isSystemTerminalPath(SYSTEM_CHAR_CHILDREN, "location"), false);
     assert.equal(isSystemTerminalPath(SYSTEM_CHAR_CHILDREN, "relations"), false);
     assert.equal(isSystemTerminalPath(SYSTEM_CHAR_CHILDREN, "unknown.path"), false);
+    assert.equal(isSystemTerminalPath(SYSTEM_CHAR_CHILDREN, "workingset[0].ui_markers"), true);
+  });
+
+  it("workingset.ui_markers 为可选系统 string_list，缺省旧条目仍正常校验", () => {
+    assert.deepEqual(characterFieldPolicy("workingset.ui_markers"), {
+      presence: "optional",
+      write: "program",
+    });
+    const tree = charTree();
+    tree["workingset"] = [{ seq: { value: 1, tags: [] } }];
+    assert.doesNotThrow(() => validateFrameworkTree(tree));
+    tree["workingset"] = [
+      { seq: { value: 2, tags: [] }, ui_markers: { value: ["shop:bought"], tags: [] } },
+    ];
+    assert.doesNotThrow(() => validateFrameworkTree(tree));
   });
 });

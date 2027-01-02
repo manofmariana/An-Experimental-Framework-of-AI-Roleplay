@@ -1,17 +1,15 @@
 /**
- * 世界包 4 类核心基线文件编辑纯逻辑（零 DOM 零网络）。
+ * 世界包 3 类核心基线文件编辑纯逻辑（零 DOM 零网络）。
  *
- * 封装四类世界包作者配置草稿、序列化、客户端预检与脏态快照：
+ * 封装三类世界包作者配置草稿、序列化、客户端预检与脏态快照：
  * 1. world.json（初始世界树 / 时钟 time.clock / 公共动作 actions / 保留 routes 与兄弟字段）；
  * 2. effects.json（数值规则注册表 patterns 与保留 groups）；
- * 3. progression.json（启用/禁用开关、默认模板、经验曲线与加点目标表）；
- * 4. incident.json（突发事件错位算法、7 段公式 expr/consts 与注释字段零丢失保留）。
+ * 3. incident.json（突发事件错位算法、7 段公式 expr/consts 与注释字段零丢失保留）。
  */
 import { createEmptyActionDraft, normalizeActionDraft, validateAndSerializeActions } from "./char-author-model.js";
 
 const WORLD_MANAGED_KEYS = new Set(["time", "actions", "routes"]);
 const EFFECT_REQUIRED_GROUPS = ["stat", "op", "value"];
-const VALID_DOWNGRADE_MODES = new Set(["keep", "regrant"]);
 const VALID_INCIDENT_METHODS = new Set(["log_ratio", "absolute_diff"]);
 
 export const INCIDENT_FORMULA_SPECS = [
@@ -23,22 +21,6 @@ export const INCIDENT_FORMULA_SPECS = [
   { key: "p_malign", label: "恶性概率 p_malign", varsHint: "可用变量：D" },
   { key: "severity", label: "严重度 severity", varsHint: "可用变量：f, D（可含骰子项）" },
 ];
-
-export const DEFAULT_PROGRESSION_CONFIG = {
-  expPath: "characters.{cid}.exp",
-  curve: [
-    { untilLevel: 3, perLevel: 10 },
-    { untilLevel: 6, perLevel: 30 },
-    { untilLevel: null, perLevel: 100 },
-  ],
-  pointsPerLevel: 3,
-  downgrade: "keep",
-  skillOptions: 2,
-  skillChoices: 1,
-  allocate: {
-    targets: [],
-  },
-};
 
 export const DEFAULT_INCIDENT_CONFIG = {
   d: {
@@ -397,221 +379,7 @@ export function snapshotEffectsDraft(draft) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. 进度与升级配置（progression.json）
-// ---------------------------------------------------------------------------
-
-function targetDraftOf(raw) {
-  const src = isPlainObject(raw) ? raw : {};
-  const mode = isPlainObject(src.mode) ? src.mode : { kind: "fixed", value: 1 };
-  const isDice = mode.kind === "dice";
-  const target = {
-    id: typeof src.id === "string" ? src.id : "",
-    label: typeof src.label === "string" ? src.label : "",
-    path: typeof src.path === "string" ? src.path : "",
-    modeKind: isDice ? "dice" : "fixed",
-    modeValueText: isDice
-      ? typeof mode.expr === "string"
-        ? mode.expr
-        : "1d6"
-      : typeof mode.value === "number" && Number.isFinite(mode.value)
-        ? String(mode.value)
-        : "1",
-  };
-  if (isPlainObject(src.gate)) {
-    target.gate = cloneJson(src.gate);
-  }
-  return target;
-}
-
-/** 从 progression.json 原始内容构建编辑草稿（null = 禁用升级机制）。 */
-export function createProgressionDraft(rawProgression) {
-  const enabled = isPlainObject(rawProgression);
-  const src = enabled ? rawProgression : DEFAULT_PROGRESSION_CONFIG;
-  const curveRaw = Array.isArray(src.curve) ? src.curve : DEFAULT_PROGRESSION_CONFIG.curve;
-  const targetsRaw = Array.isArray(src.allocate?.targets) ? src.allocate.targets : [];
-  return {
-    enabled,
-    expPath: typeof src.expPath === "string" ? src.expPath : "",
-    pointsPerLevelText:
-      typeof src.pointsPerLevel === "number" && Number.isFinite(src.pointsPerLevel)
-        ? String(src.pointsPerLevel)
-        : "3",
-    downgrade: VALID_DOWNGRADE_MODES.has(src.downgrade) ? src.downgrade : "keep",
-    skillOptionsText:
-      typeof src.skillOptions === "number" && Number.isInteger(src.skillOptions)
-        ? String(src.skillOptions)
-        : "3",
-    skillChoicesText:
-      typeof src.skillChoices === "number" && Number.isInteger(src.skillChoices)
-        ? String(src.skillChoices)
-        : "1",
-    curve: curveRaw.map((seg) => ({
-      untilLevelText:
-        isPlainObject(seg) && typeof seg.untilLevel === "number" && Number.isInteger(seg.untilLevel)
-          ? String(seg.untilLevel)
-          : "",
-      perLevelText:
-        isPlainObject(seg) && typeof seg.perLevel === "number" && Number.isFinite(seg.perLevel)
-          ? String(seg.perLevel)
-          : "10",
-    })),
-    targets: targetsRaw.map((t) => targetDraftOf(t)),
-  };
-}
-
-/** 返回启用状态下的默认升级配置草稿。 */
-export function createDefaultProgressionDraft() {
-  return createProgressionDraft(DEFAULT_PROGRESSION_CONFIG);
-}
-
-/** 校验并组装 progression.json 载荷（未启用时返回 null 表示移除文件）。 */
-export function serializeProgressionDraft(draft) {
-  if (!draft?.enabled) {
-    return { ok: true, progression: null };
-  }
-
-  const expPath = String(draft.expPath ?? "").trim();
-  const pointsNum = Number(String(draft.pointsPerLevelText ?? "").trim());
-  if (!Number.isFinite(pointsNum) || pointsNum < 0) {
-    return { ok: false, error: "每级可分配点数（pointsPerLevel）必须是非负有限数字" };
-  }
-  const downgrade = VALID_DOWNGRADE_MODES.has(draft.downgrade) ? draft.downgrade : "";
-  if (downgrade === "") {
-    return { ok: false, error: "降级策略（downgrade）只允许 keep 或 regrant" };
-  }
-  const skillOptionsText = String(draft.skillOptionsText ?? "").trim();
-  const skillOptions = Number(skillOptionsText);
-  if (!/^\d+$/.test(skillOptionsText) || !Number.isSafeInteger(skillOptions) || skillOptions < 0) {
-    return { ok: false, error: "技能候选数（skillOptions）必须是非负整数" };
-  }
-  const skillChoicesText = String(draft.skillChoicesText ?? "").trim();
-  const skillChoices = Number(skillChoicesText);
-  if (!/^\d+$/.test(skillChoicesText) || skillChoices !== 1) {
-    return { ok: false, error: "技能选择数（skillChoices）当前只支持 1" };
-  }
-
-  const curveDraft = Array.isArray(draft.curve) ? draft.curve : [];
-  const hasExp = expPath !== "";
-  const hasCurve = curveDraft.length > 0;
-  if (hasExp !== hasCurve) {
-    return { ok: false, error: "expPath 与经验曲线 curve 必须同时填写（或同时留空表示纯事件式等级）" };
-  }
-
-  let curveOut;
-  if (hasExp) {
-    if (!/^characters\.\{cid\}\..+$/.test(expPath)) {
-      return { ok: false, error: `expPath 必须形如 characters.{cid}.<路径>（收到「${expPath}」）` };
-    }
-    curveOut = [];
-    let prevUntil = 0;
-    for (let i = 0; i < curveDraft.length; i += 1) {
-      const seg = curveDraft[i] ?? {};
-      const label = `经验曲线分段 #${i + 1}`;
-      const untilText = String(seg.untilLevelText ?? "").trim();
-      const perText = String(seg.perLevelText ?? "").trim();
-      const perLevel = Number(perText);
-      if (perText === "" || !Number.isFinite(perLevel) || perLevel <= 0) {
-        return { ok: false, error: `${label}：每级所需经验（perLevel）必须是正数` };
-      }
-      if (untilText === "") {
-        if (i !== curveDraft.length - 1) {
-          return { ok: false, error: `${label}：只有最后一段允许留空 untilLevel（表示无上限）` };
-        }
-        curveOut.push({ untilLevel: null, perLevel });
-      } else {
-        const untilLevel = Number(untilText);
-        if (!/^\d+$/.test(untilText) || !Number.isSafeInteger(untilLevel) || untilLevel <= 0) {
-          return { ok: false, error: `${label}：untilLevel 必须是正整数（或末段留空）` };
-        }
-        if (untilLevel <= prevUntil) {
-          return { ok: false, error: `${label}：untilLevel（${untilLevel}）必须大于前一段（${prevUntil}）` };
-        }
-        prevUntil = untilLevel;
-        curveOut.push({ untilLevel, perLevel });
-      }
-    }
-  }
-
-  const targetsDraft = Array.isArray(draft.targets) ? draft.targets : [];
-  const seenIds = new Set();
-  const seenPaths = new Set();
-  const targetsOut = [];
-  for (let i = 0; i < targetsDraft.length; i += 1) {
-    const t = targetsDraft[i] ?? {};
-    const labelIdx = `加点目标 #${i + 1}`;
-    const id = String(t.id ?? "").trim();
-    const path = String(t.path ?? "").trim();
-    const label = String(t.label ?? "").trim();
-    if (id === "") return { ok: false, error: `${labelIdx}：id 不能为空` };
-    if (seenIds.has(id)) return { ok: false, error: `${labelIdx}：id「${id}」重复` };
-    seenIds.add(id);
-
-    if (path === "" || !/^characters\.\{cid\}\..+$/.test(path)) {
-      return { ok: false, error: `${labelIdx}（「${id}」）：path 必须形如 characters.{cid}.<路径>` };
-    }
-    if (seenPaths.has(path)) return { ok: false, error: `${labelIdx}（「${id}」）：path「${path}」重复` };
-    seenPaths.add(path);
-
-    const valText = String(t.modeValueText ?? "").trim();
-    let mode;
-    if (t.modeKind === "dice") {
-      if (valText === "") return { ok: false, error: `${labelIdx}（「${id}」）：掷骰表达式不能为空` };
-      mode = { kind: "dice", expr: valText };
-    } else {
-      const value = Number(valText);
-      if (valText === "" || !Number.isFinite(value)) {
-        return { ok: false, error: `${labelIdx}（「${id}」）：固定增量必须是有限数字` };
-      }
-      mode = { kind: "fixed", value };
-    }
-
-    const entry = {
-      id,
-      ...(label !== "" ? { label } : {}),
-      path,
-      mode,
-      ...(isPlainObject(t.gate) ? { gate: cloneJson(t.gate) } : {}),
-    };
-    targetsOut.push(entry);
-  }
-
-  const progression = {
-    ...(hasExp ? { expPath, curve: curveOut } : {}),
-    pointsPerLevel: pointsNum,
-    downgrade,
-    skillOptions,
-    skillChoices,
-    ...(targetsOut.length > 0 ? { allocate: { targets: targetsOut } } : {}),
-  };
-  return { ok: true, progression };
-}
-
-/** progression.json 草稿脏态比对快照。 */
-export function snapshotProgressionDraft(draft) {
-  return JSON.stringify({
-    enabled: draft?.enabled === true,
-    expPath: String(draft?.expPath ?? ""),
-    pointsPerLevelText: String(draft?.pointsPerLevelText ?? ""),
-    downgrade: String(draft?.downgrade ?? "keep"),
-    skillOptionsText: String(draft?.skillOptionsText ?? ""),
-    skillChoicesText: String(draft?.skillChoicesText ?? ""),
-    curve: (draft?.curve ?? []).map((seg) => ({
-      untilLevelText: String(seg?.untilLevelText ?? ""),
-      perLevelText: String(seg?.perLevelText ?? ""),
-    })),
-    targets: (draft?.targets ?? []).map((t) => ({
-      id: String(t?.id ?? ""),
-      label: String(t?.label ?? ""),
-      path: String(t?.path ?? ""),
-      modeKind: t?.modeKind === "dice" ? "dice" : "fixed",
-      modeValueText: String(t?.modeValueText ?? ""),
-      gate: t?.gate ?? null,
-    })),
-  });
-}
-
-// ---------------------------------------------------------------------------
-// 4. 突发公式配置（incident.json）
+// 3. 突发公式配置（incident.json）
 // ---------------------------------------------------------------------------
 
 function readIncidentSection(raw, key) {

@@ -46,7 +46,6 @@ import {
   readMapAsset,
   readMapsFile,
   readOpeningsFile,
-  readProgressionFile,
   readWorldImageAsset,
   readWorldInstanceFile,
   readWorldUiAsset,
@@ -65,7 +64,6 @@ import {
   writeLorebook,
   writeMapsFile,
   writeOpeningsFile,
-  writeProgressionFile,
   writeTriggersFile,
   writeWorldFile,
   writeWorldInstanceFile,
@@ -91,7 +89,6 @@ import {
   type MapEvalRoots,
   type TravelerEvalContext,
 } from "../../../vars/mapTravel.js";
-import { compileProgression } from "../../../vars/progression.js";
 import {
   materializeRoutesDictionary,
   parseRoutesPutPayload,
@@ -188,7 +185,6 @@ const BLANK_PLAYER_MANIFEST = {
 
 const BLANK_PROMPT_LABELS: Record<PromptTemplateId, string> = {
   "character.decision": "你是角色扮演世界中的正式角色，请根据当前情境做出合理决策并返回 JSON。",
-  "character.upgrade": "你是角色扮演世界中的正式角色，请在给定候选中选择升级技能并返回 JSON。",
   "secondary.decision": "你是角色扮演世界中的次级单位，请根据当前情境做出简明决策并返回 JSON。",
   "skill.generate": "你是角色扮演世界中的技能生成器，请生成符合世界设定的候选技能并返回 JSON。",
   "gm.adjudication": "你是角色扮演世界的裁判（GM），请裁决当前行动的结果并返回 JSON。",
@@ -347,7 +343,7 @@ function policyOf(policies: Readonly<Record<string, FieldPolicy>>): Record<strin
 }
 
 // ---------------------------------------------------------------------------
-// 包基线核心文件校验助手（world.json / effects.json / progression.json / incident.json）
+// 包基线核心文件校验助手（world.json / effects.json / incident.json）
 // ---------------------------------------------------------------------------
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -847,35 +843,6 @@ export function worldRoutes(deps: ApiDeps): Route[] {
         writeEffectsFile(worldDir, effectsRaw);
         deps.coordinator.markStale();
         return { ok: true, effects: effectsRaw, note: "已保存，修改在新会话生效" };
-      },
-    },
-    {
-      method: "GET",
-      pattern: "/api/worlds/:setId/progression",
-      handler: ({ params }) => {
-        const worldDir = worldDirOfSet(params.setId!);
-        const raw = readProgressionFile(worldDir);
-        return { exists: raw !== null, progression: raw };
-      },
-    },
-    {
-      method: "PUT",
-      pattern: "/api/worlds/:setId/progression",
-      handler: async ({ req, params }) => {
-        const worldDir = worldDirOfSet(params.setId!);
-        const rawBody = await readBody(req);
-        const body = parseJsonBody(rawBody);
-        const progressionRaw = unwrapEnvelope(body, "progression");
-        if (progressionRaw === null) {
-          writeProgressionFile(worldDir, null);
-          deps.coordinator.markStale();
-          return { ok: true, progression: null, note: "已保存，已移除 progression.json（修改在新会话生效）" };
-        }
-        const template = loadPackTemplateOrEmpty(worldDir);
-        validate(() => compileProgression(progressionRaw, template));
-        writeProgressionFile(worldDir, progressionRaw);
-        deps.coordinator.markStale();
-        return { ok: true, progression: progressionRaw, note: "已保存，修改在新会话生效" };
       },
     },
     {

@@ -36,7 +36,6 @@ import { bindCascade, cascadeAllRoots, varWriteDepsOf, writeVars } from "../src/
 import { WorldStore } from "../src/truth/worldStore.js";
 import { resolveCharacterMapPosition } from "../src/vars/maps.js";
 import { buildCharacterLocationCoords, type CharacterTravelState } from "../src/vars/mapTravel.js";
-import { gateState } from "../src/vars/progression.js";
 import { compileTriggerExpr } from "../src/vars/triggerExpr.js";
 import {
   TEST_VARS_TEMPLATE_RAW,
@@ -1289,18 +1288,12 @@ describe("location.coords + has_tag 从动公式：Starfall 跨图场景与位�
     assert.deepEqual(truth.characters.tagNames("C0"), ["C0", "东北外街与东桥通道", "某酒馆"]);
   });
 
-  it("channel_methods 从动入 has_tag：triggerExpr / actionCatalog / activationContexts / progression.gate.tags 直接命中", () => {
+  it("channel_methods 从动入 has_tag：triggerExpr / actionCatalog / activationContexts 直接命中", () => {
     const world = {
       ...buildWorldTree(0),
       ...buildWorldActionsTree(["a_channel"], { a_channel: [["A"]] }),
     };
     const truth = buildLocationTagTruth({ world });
-    // 加点门槛直接命中坐标区域链中的高层区域名
-    assert.equal(
-      gateState({ tags: ["西北郊区与学府大道", "学府核心区"] }, truth.characters.tree("C0"), { current: 1 }).open,
-      true,
-    );
-    assert.equal(gateState({ tags: ["市政区"] }, truth.characters.tree("C0"), { current: 1 }).open, false);
 
     truth.characters.setVars("C0", { channel: 1, channel_methods: ["A", "V"] });
     const tags = truth.characters.tagNames("C0");
@@ -1329,7 +1322,6 @@ describe("location.coords + has_tag 从动公式：Starfall 跨图场景与位�
     });
     assert.equal(compileTriggerExpr('has_tag(c, "A")').evaluateBoolean(roots()), true);
     assert.equal(compileTriggerExpr('has_tag(c, "V")').evaluateBoolean(roots()), true);
-    assert.equal(gateState({ tags: ["A"] }, truth.characters.tree("C0"), { current: 1 }).open, true);
 
     // 退频道 + 清空方法：has_tag 自动移出编号与 A/V，动作与门槛同步失效
     truth.characters.setVars("C0", { channel: null, channel_methods: [] });
@@ -1339,7 +1331,6 @@ describe("location.coords + has_tag 从动公式：Starfall 跨图场景与位�
     }
     assert.deepEqual(readActionScope(truth, "C0").list, []);
     assert.equal(compileTriggerExpr('has_tag(c, "A")').evaluateBoolean(roots()), false);
-    assert.equal(gateState({ tags: ["A"] }, truth.characters.tree("C0"), { current: 1 }).open, false);
     const afterScope = new ProjectionBuilder()
       .for({ kind: "character", cid: "C0" }, { truth, proseWindowTurns: 5 })
       .vars().filter.scope;

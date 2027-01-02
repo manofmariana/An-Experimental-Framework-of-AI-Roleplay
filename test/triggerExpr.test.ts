@@ -254,3 +254,83 @@ describe("等值连接键提取与键路径求值", () => {
     assert.equal((evaluateKeyPath(scope.world, ["quests"], scope) as unknown[]).length, 1);
   });
 });
+
+describe("确定性扩展内建函数（math / if / contains / last）", () => {
+  it("floor / ceil / round / abs 对有限数值求值，非数值或非有限返回 NaN", () => {
+    const { scope } = buildRoots();
+    const ev = (expr: string) => compileTriggerExpr(expr).evaluate(scope);
+    assert.equal(ev("floor(3.9)"), 3);
+    assert.equal(ev("floor(-1.2)"), -2);
+    assert.equal(ev("ceil(3.1)"), 4);
+    assert.equal(ev("ceil(-1.9)"), -1);
+    assert.equal(ev("round(3.5)"), 4);
+    assert.equal(ev("round(3.4)"), 3);
+    assert.equal(ev("abs(-7.5)"), 7.5);
+    assert.equal(ev("abs(7.5)"), 7.5);
+    assert.ok(Number.isNaN(ev('floor("abc")')));
+    assert.ok(Number.isNaN(ev("ceil(null)")));
+    assert.ok(Number.isNaN(ev("round(1 / 0)")));
+    assert.ok(Number.isNaN(ev("abs(1 / 0)")));
+  });
+
+  it("min / max 支持 2+ 参数，任一非数值或非有限返回 NaN", () => {
+    const { scope } = buildRoots();
+    const ev = (expr: string) => compileTriggerExpr(expr).evaluate(scope);
+    assert.equal(ev("min(5, 2)"), 2);
+    assert.equal(ev("min(5, 2, -3, 9)"), -3);
+    assert.equal(ev("max(5, 2)"), 5);
+    assert.equal(ev("max(5, 12, -3, 9)"), 12);
+    assert.ok(Number.isNaN(ev('min(1, "bad")')));
+    assert.ok(Number.isNaN(ev("max(1, 1 / 0)")));
+  });
+
+  it("if 惰性求值：仅执行被选中的分支", () => {
+    const scope: TriggerEvalScope = {
+      world: { flag: sh(true), zero: sh(0), items: sh(["a", "b"]) },
+    };
+    assert.equal(compileTriggerExpr('if(world.flag, "yes", 1 / 0)').evaluate(scope), "yes");
+    assert.equal(compileTriggerExpr('if(!world.flag, 1 / 0, "no")').evaluate(scope), "no");
+    assert.equal(compileTriggerExpr("if(world.zero, 10, 20)").evaluate(scope), 20);
+    assert.equal(compileTriggerExpr("if(len(world.items) > 1, 1, 0)").evaluateBoolean(scope), true);
+    assert.equal(compileTriggerExpr("if(false, 1, 0)").evaluateBoolean(scope), false);
+  });
+
+  it("contains / last 正确展开外壳并处理非数组与空数组", () => {
+    const { scope } = buildRoots();
+    const ev = (expr: string) => compileTriggerExpr(expr).evaluate(scope);
+    assert.equal(ev('contains(characters.C0.has_tag, "常识")'), true);
+    assert.equal(ev('contains(characters.C0.has_tag, "未知")'), false);
+    assert.equal(ev('contains(characters.C0.inventory[*].name, "铁剑")'), true);
+    assert.equal(ev('contains(world.count, 4)'), false);
+    assert.equal(ev("last(characters.C0.has_tag)"), "角色感知");
+    assert.equal(ev("last(characters.C0.inventory[*].name)"), "铁剑");
+    assert.equal(ev("last(world.count)"), null);
+    const emptyScope: TriggerEvalScope = {
+      world: { empty: sh([]), shelled: sh([sh("x"), sh("y")]) },
+    };
+    assert.equal(compileTriggerExpr("last(world.empty)").evaluate(emptyScope), null);
+    assert.equal(compileTriggerExpr('contains(world.shelled, "y")').evaluate(emptyScope), true);
+    assert.equal(compileTriggerExpr("last(world.shelled)").evaluate(emptyScope), "y");
+  });
+
+  it("编译期参数个数校验给出中文错误", () => {
+    for (const [bad, pattern] of [
+      ["floor()", /需要恰好 1 个参数/],
+      ["floor(1, 2)", /需要恰好 1 个参数/],
+      ["ceil(1, 2)", /需要恰好 1 个参数/],
+      ["round()", /需要恰好 1 个参数/],
+      ["abs(1, 2)", /需要恰好 1 个参数/],
+      ["last()", /需要恰好 1 个参数/],
+      ["last(1, 2)", /需要恰好 1 个参数/],
+      ["min(1)", /需要至少 2 个参数/],
+      ["max()", /需要至少 2 个参数/],
+      ["contains(world.flag)", /需要恰好 2 个参数/],
+      ["if(true, 1)", /需要恰好 3 个参数/],
+      ["if(true, 1, 2, 3)", /需要恰好 3 个参数/],
+      ["len(1, 2)", /需要恰好 1 个参数/],
+      ["has_tag(world.flag)", /需要恰好 2 个参数/],
+    ] as const) {
+      assert.throws(() => compileTriggerExpr(bad), pattern, `应拒绝 ${bad}`);
+    }
+  });
+});

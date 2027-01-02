@@ -173,7 +173,7 @@ describe("角色 avatar 数据契约与 CharactersStore 落树", () => {
     assert.deepEqual(nullTree["avatar"], { value: null, tags: [] });
 
     // writeVars 支持写入合法文件名与 null，拒绝非法文件名
-    const deps = { template: tpl, cidInstances: new Set(["C0", "C1001"]), progression: null };
+    const deps = { template: tpl, cidInstances: new Set(["C0", "C1001"]) };
     writeVars(
       { characters: store },
       [{ path: "characters.C1001.avatar", op: "=", value: "npc.jpg" }],

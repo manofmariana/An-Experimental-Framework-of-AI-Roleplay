@@ -18,6 +18,13 @@ import { evaluateTriggers } from "../src/application/triggerEffects.js";
 import type { TruthStores } from "../src/truth/stores.js";
 import { parseSys } from "../src/truth/sysStore.js";
 import {
+  PendingUiEventSchema,
+  makePendingUiEventId,
+  parseUiEventGeneratorConfig,
+  parseUiEventNpcConfig,
+  parseUiEventsRegistry,
+} from "../src/vars/uiEvents.js";
+import {
   buildCharacterState,
   buildTagsPool,
   buildTruthStores,
@@ -594,5 +601,101 @@ describe("validateActorUiEventResponses 响应校验", () => {
       });
       assert.equal(after, before, `拒绝后零脏写：${JSON.stringify(vars)}`);
     }
+  });
+
+  it("uiEvents 契约：mode/scope、generators、npc.maxRounds、PendingUiEvent targetCid 规则", () => {
+    const gen = parseUiEventGeneratorConfig(
+      {
+        typeName: "item",
+        targetPath: "world.shop.items",
+        mode: "append",
+        defaultCount: 2,
+        maxCount: 5,
+        withAction: true,
+        allowedNestedTypes: ["affix"],
+        needsGmOnComplete: false,
+        specHint: "生成武器",
+        autoRun: true,
+        maxCalls: 10,
+        npcMaxCalls: 4,
+      },
+      "gen_items",
+      "shop",
+    );
+    assert.equal(gen.id, "gen_items");
+    assert.equal(gen.defaultCount, 2);
+    assert.throws(() =>
+      parseUiEventGeneratorConfig({ typeName: "item", targetPath: "world.shop.items", id: "other" }, "gen_items"),
+      /不一致/,
+    );
+    assert.throws(() =>
+      parseUiEventGeneratorConfig({ typeName: "item", targetPath: "world.__proto__.x" }, "gen_items"),
+      /危险键/,
+    );
+    assert.throws(() =>
+      parseUiEventGeneratorConfig({ typeName: "item", targetPath: "world.a", defaultCount: 5, maxCount: 3 }, "gen_items"),
+      /defaultCount/,
+    );
+    assert.throws(() =>
+      parseUiEventGeneratorConfig({ typeName: "item", targetPath: "characters.C1" }, "gen_items"),
+      /characters/,
+    );
+
+    const npcCfg = parseUiEventNpcConfig({ prompt: "交易", maxRounds: 5 }, "shop");
+    assert.equal(npcCfg.maxRounds, 5);
+    assert.throws(() => parseUiEventNpcConfig({ prompt: "交易", maxRounds: 21 }, "shop"), /maxRounds/);
+
+    const reg = parseUiEventsRegistry({
+      shop: {
+        event: "shop",
+        entry: "shop/index.html",
+        mode: "persistent",
+        scope: "location",
+        npc: { prompt: "买卖", maxRounds: 3 },
+        generators: {
+          stock: { typeName: "item", targetPath: "world.stock" },
+        },
+      },
+    });
+    assert.equal(reg["shop"]?.mode, "persistent");
+    assert.equal(reg["shop"]?.scope, "location");
+    assert.equal(reg["shop"]?.generators?.["stock"]?.id, "stock");
+
+    assert.equal(makePendingUiEventId("C1", "shop", "t1", "b1"), "C1::shop::t1::b1");
+    assert.equal(makePendingUiEventId(undefined, "shop", "t1", "b1"), "*::shop::t1::b1");
+    assert.ok(
+      PendingUiEventSchema.safeParse({
+        id: "*::shop::t1::",
+        event: "shop",
+        payload: {},
+        triggerId: "t1",
+        mode: "persistent",
+        scope: "location",
+        locationName: "集市",
+        generateCalls: { stock: 1 },
+      }).success,
+    );
+    assert.equal(
+      PendingUiEventSchema.safeParse({
+        id: "*::shop::t1::",
+        event: "shop",
+        payload: {},
+        triggerId: "t1",
+        mode: "on_turn",
+        scope: "location",
+      }).success,
+      false,
+    );
+    assert.equal(
+      PendingUiEventSchema.safeParse({
+        id: "*::shop::t1::",
+        event: "shop",
+        payload: {},
+        triggerId: "t1",
+        mode: "persistent",
+        scope: "actor",
+      }).success,
+      false,
+    );
   });
 });

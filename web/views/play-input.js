@@ -63,7 +63,6 @@ const ABILITY_CHANNELS = [
   "leave",
   "confirm",
   "gm_request",
-  "upgrade",
 ];
 
 /**

@@ -16,7 +16,6 @@ function sampleFile(): PromptsFile {
   return {
     templates: {
       "character.decision": t("character.decision"),
-      "character.upgrade": t("character.upgrade"),
       "secondary.decision": t("secondary.decision"),
       "skill.generate": t("skill.generate"),
       "gm.adjudication": t("gm.adjudication"),

@@ -802,16 +802,14 @@ describe("unionTerms", () => {
     );
   });
 
-  it("sys 项：cid/location/channel/upgradable/has_bonus 从投影实例取值（channel null = 空集）", () => {
+  it("sys 项：cid/location/channel 从投影实例取值（channel null = 空集）", () => {
     const terms = [
       { kind: "attach", paths: [] },
       { kind: "sys", sys: "cid" },
       { kind: "sys", sys: "location" },
       { kind: "sys", sys: "channel" },
-      { kind: "sys", sys: "upgradable" },
-      { kind: "sys", sys: "has_bonus" },
     ] as const;
-    assert.deepEqual(unionTerms(SYS_INST, TPL.character, terms), ["自身", "共", "C7", "白滩", "3", "upgrade", "bonus"]);
+    assert.deepEqual(unionTerms(SYS_INST, TPL.character, terms), ["自身", "共", "C7", "白滩", "3"]);
     const nullChannel = withSysFields(DERIVED_CHAR_INST, { cid: "C7", locationName: "白滩", channel: null });
     assert.deepEqual(
       unionTerms(nullChannel, TPL.character, terms),
@@ -1293,7 +1291,7 @@ describe("world.time 递归深合并：作者分叉保留、系统锚仍仅程�
       has_tag: { value: [], tags: [] },
     } as unknown as CharacterTree;
     const characters = new CharactersStore({ C0: tree }, tpl.characterVars);
-    const deps: VarWriteDeps = { template: tpl, progression: null };
+    const deps: VarWriteDeps = { template: tpl };
     writeWorldClock(world, 90, { characters, deps });
     const after = world.world["time"] as Record<string, Record<string, unknown>>;
     assert.equal(after["clock"]!["value"], 90);
@@ -1436,7 +1434,7 @@ describe("number_list 末端", () => {
       character: VALID_CHARACTER,
     });
     const world = new WorldStore({});
-    const deps: VarWriteDeps = { template: tpl, progression: null };
+    const deps: VarWriteDeps = { template: tpl };
     const stores: VarWriteStores = { world };
     writeVars(stores, [{ path: "world.nums", op: "=", value: [4, 5] }], "generic", deps);
     assert.deepEqual(normalizeInstance(world.world, tpl.world, "w"), {
@@ -1500,7 +1498,7 @@ function mapStores(template: VarsTemplate = MAP_TPL): { stores: VarWriteStores; 
     has_tag: { value: [], tags: [] },
   } as unknown as CharacterTree;
   const characters = new CharactersStore({ C0: tree }, template.characterVars);
-  const deps: VarWriteDeps = { template, progression: null };
+  const deps: VarWriteDeps = { template };
   return { stores: { world, characters }, characters, deps };
 }
 
@@ -2411,7 +2409,6 @@ function metaDeps(overrides?: Partial<VarWriteDeps>): VarWriteDeps {
   return {
     template: META_TPL,
     cidInstances: new Set(["C1001"]),
-    progression: null,
     varsTags: {
       world: {},
       character: { tags: [["辨识"]] },

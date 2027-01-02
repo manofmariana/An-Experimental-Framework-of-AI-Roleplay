@@ -5,7 +5,9 @@ import {
   expectedGmDurationCids,
   phaseOf,
   selectFront,
+  selectImmediateUiEvent,
   type NextCommand,
+  type PendingImmediateUiEvent,
   type PendingInvitationView,
   type ScheduleSetup,
   type SchedulerCharacter,
@@ -403,5 +405,69 @@ describe("phaseOf / expectedGmDurationCids", () => {
     );
     assert.equal(deadInviter.type, "character");
     if (deadInviter.type === "character") assert.equal(deadInviter.invitation, undefined);
+  });
+
+  it("selectImmediateUiEvent 按存活→玩家优先→先攻降序→cid→id 确定性排序", () => {
+    const chars: Record<string, SchedulerCharacter> = {
+      P1: ch({ isPlayer: true, initiative: { value: 1, group: null } }),
+      N1: ch({ initiative: { value: 10, group: null } }),
+      N2: ch({ initiative: { value: 10, group: null } }),
+      N3: ch({ initiative: null }),
+      DEAD: ch({ isPlayer: true, alive: false, initiative: { value: 99, group: null } }),
+    };
+    const events: PendingImmediateUiEvent[] = [
+      { id: "e_dead", event: "ev", targetCid: "DEAD" },
+      { id: "e_missing", event: "ev", targetCid: "NOPE" },
+      { id: "e_n3", event: "ev", targetCid: "N3" },
+      { id: "e_n2", event: "ev", targetCid: "N2" },
+      { id: "e_n1_b", event: "ev", targetCid: "N1" },
+      { id: "e_n1_a", event: "ev", targetCid: "N1" },
+    ];
+    assert.equal(selectImmediateUiEvent(events, chars)?.id, "e_n1_a");
+    assert.equal(
+      selectImmediateUiEvent([...events, { id: "e_p1", event: "ev", targetCid: "P1" }], chars)?.id,
+      "e_p1",
+    );
+    assert.equal(selectImmediateUiEvent([{ id: "e_dead", event: "ev", targetCid: "DEAD" }], chars), null);
+  });
+
+  it("deriveNext 在 prose 之后、常规调度之前响应 pendingImmediateUiEvent", () => {
+    const chars: Record<string, SchedulerCharacter> = {
+      P1: ch({ isPlayer: true, timer: 5 }),
+      N1: ch({ timer: 1 }),
+    };
+    const proseFirst = deriveNext(
+      snap(chars, {
+        lastStepKind: "gm",
+        lastGmNarrativity: "normal",
+        pendingImmediateUiEvent: { id: "u1", event: "popup", targetCid: "P1" },
+      }),
+    );
+    assert.equal(proseFirst.type, "prose");
+
+    const playerUi = deriveNext(
+      snap(chars, {
+        lastStepKind: "gm",
+        lastGmNarrativity: "skip",
+        pendingImmediateUiEvent: { id: "u1", event: "popup", targetCid: "P1" },
+      }),
+    );
+    assert.deepEqual(playerUi, {
+      type: "ui_event",
+      cid: "P1",
+      pendingId: "u1",
+      event: "popup",
+      isPlayer: true,
+      setup: { actedClears: [], cycleIncrement: false, foreground: [] },
+    });
+    assert.equal(phaseOf(playerUi), "await_ui_event_player");
+
+    const npcUi = deriveNext(
+      snap(chars, {
+        pendingImmediateUiEvent: { id: "u2", event: "npc_popup", targetCid: "N1" },
+      }),
+    );
+    assert.equal(npcUi.type, "ui_event");
+    assert.equal(phaseOf(npcUi), "await_ui_event_npc");
   });
 });

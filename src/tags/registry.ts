@@ -18,16 +18,8 @@ export const SYSTEM_TAG_NAMES = [
   "fappear",
   "系统全知",
   "强制全知",
-  "upgrade",
-  "bonus",
   ...TAG_CATEGORIES,
 ] as const;
-
-/** 升级入口 TAG：角色有未处理等级时由对象侧池 union 的 upgradable 项并入（只门控升级入口/升级语法段）。 */
-export const UPGRADE_TAG = "upgrade";
-
-/** 余额播报 TAG：角色有可分配点数时由对象侧池 union 的 has_bonus 项并入（只门控余额播报）。 */
-export const BONUS_TAG = "bonus";
 
 /** 系统全知 TAG：恒穿透任意 DNF 链条且不可被 detags/extend 干扰（GM / 正文渲染 / 状态栏全知模式）。 */
 export const SYSTEM_OMNISCIENT_TAG = "系统全知";

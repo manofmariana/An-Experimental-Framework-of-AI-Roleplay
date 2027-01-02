@@ -25,7 +25,6 @@ export interface ActorAbilitiesView {
     leave: ActorChannelGate;
     confirm: ActorChannelGate;
     gm_request: ActorChannelGate;
-    upgrade: ActorChannelGate;
   };
   allowInnerOnly: boolean;
   allowEmpty: boolean;

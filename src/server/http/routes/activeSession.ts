@@ -9,13 +9,13 @@
  * 与当前 revision 不符 → 409 REVISION_CONFLICT（Coordinator checkRevision）。
  * 成功应答附 revision（保存后的新 revision，前端保存不关窗时刷新闸值）。
  *
- * body 可带可选 sys {varsTemplate?, varsTags?, progression?}（世界页结构编辑档内模式）：
+ * body 可带可选 sys {varsTemplate?, varsTags?}（世界页结构编辑档内模式）：
  * 原样并入直编载荷走同一通道（GameSession 侧并入 draft sys 根 → parseSys 严格解析 + normalize +
  * 从动级联 + baseRevision 乐观闸全部沿用；结构不合法 = 400 零落盘）；sys 与 world 可
  * 同携（两个独立域）；无活跃会话 → 404 NO_ACTIVE_SESSION（无会话时 sys 无落点）。
  *
  * GET /api/session/state/sys：活跃会话的结构编辑源——sys 根的
- * varsTemplate/varsTags/progression + baseRevision；无活跃会话 → 404 NO_ACTIVE_SESSION
+ * varsTemplate/varsTags + baseRevision；无活跃会话 → 404 NO_ACTIVE_SESSION
  * （前端据此判双模式：有 = 档内模式，无 = 世界包基线模式）。
  */
 import path from "node:path";
@@ -31,13 +31,10 @@ import {
   type ImageAssetBucket,
 } from "../../../resources/worldRepository.js";
 import { safeSegment } from "../../../shared/safeSegment.js";
-import { parseSys } from "../../../truth/sysStore.js";
 import { CharOpRequestSchema, GenerateOpRequestSchema } from "../../../types.js";
 import { ApiError, toApiError } from "../errors.js";
 import { parseJsonBody, readBody } from "../response.js";
 import type { ApiDeps, Route } from "../router.js";
-
-export type { AttributeView } from "../../../application/actorProjection.js";
 
 const CharOpBodySchema = z
   .object({
@@ -71,6 +68,8 @@ const UiEventSubmitBodySchema = z
     vars: z.record(z.string(), z.unknown()).optional(),
     dismiss: z.literal(true).optional(),
     pendingId: z.string().trim().min(1).optional(),
+    done: z.boolean().optional(),
+    summary: z.string().min(1).optional(),
   })
   .strict()
   .superRefine((body, ctx) => {
@@ -81,8 +80,27 @@ const UiEventSubmitBodySchema = z
         code: z.ZodIssueCode.custom,
         message: "必须且只能提供 vars（提交）或 dismiss: true（放弃）之一",
       });
+    } else if (hasDismiss && body.done !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["done"],
+        message: "使用 dismiss: true 时不能同时指定 done",
+      });
     }
   });
+
+const UiEventGenerateBodySchema = z
+  .object({
+    baseRevision: z.number().int().min(0),
+    event: z.string().trim().min(1),
+    generator: z.string().trim().min(1),
+    pendingId: z.string().trim().min(1).optional(),
+    spec: z.string().min(1).optional(),
+    count: z.number().int().min(1).max(10).optional(),
+    excludeNames: z.array(z.string().min(1)).optional(),
+    previewVars: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
 
 /** sys 载荷键白名单闸（形状校验与解析在直编通道内）。 */
 function checkSysKeys(sys: unknown): void {
@@ -91,12 +109,12 @@ function checkSysKeys(sys: unknown): void {
   }
   const keys = Object.keys(sys);
   for (const k of keys) {
-    if (k !== "varsTemplate" && k !== "varsTags" && k !== "progression") {
+    if (k !== "varsTemplate" && k !== "varsTags") {
       throw new ApiError(400, "VALIDATION_ERROR", `sys 不支持字段: ${k}`);
     }
   }
   if (keys.length === 0) {
-    throw new ApiError(400, "VALIDATION_ERROR", "sys 至少携带 varsTemplate/varsTags/progression 之一");
+    throw new ApiError(400, "VALIDATION_ERROR", "sys 至少携带 varsTemplate/varsTags 之一");
   }
 }
 
@@ -186,7 +204,6 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
         return {
           varsTemplate: sys.varsTemplate,
           varsTags: sys.varsTags,
-          progression: sys.progression,
           baseRevision: deps.coordinator.currentRevision,
         };
       },
@@ -256,6 +273,8 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
             {
               ...(parsed.dismiss !== undefined ? { dismiss: parsed.dismiss } : {}),
               ...(parsed.pendingId !== undefined ? { pendingId: parsed.pendingId } : {}),
+              ...(parsed.done !== undefined ? { done: parsed.done } : {}),
+              ...(parsed.summary !== undefined ? { summary: parsed.summary } : {}),
             },
           );
           return {
@@ -264,6 +283,41 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
             revision: res.revision,
             changedPaths: res.changedPaths,
             ...(res.dismissed ? { dismissed: true } : {}),
+            done: res.done,
+          };
+        } catch (err) {
+          const apiErr = toApiError(err);
+          throw apiErr.status === 500 ? new ApiError(400, "VALIDATION_ERROR", apiErr.message) : apiErr;
+        }
+      },
+    },
+    {
+      method: "POST",
+      pattern: "/api/session/ui-event/generate",
+      handler: async ({ req }) => {
+        const parsed = UiEventGenerateBodySchema.parse(parseJsonBody(await readBody(req)));
+        if (deps.coordinator.currentRunId === null) {
+          throw new ApiError(404, "NO_ACTIVE_SESSION", "当前无活跃会话");
+        }
+        if (deps.coordinator.isBusy) {
+          throw new ApiError(409, "SESSION_BUSY", "LLM 运行中：请等待当前操作结束再调用界面事件生成器");
+        }
+        try {
+          const res = await deps.coordinator.previewUiEventGenerate(parsed.baseRevision, {
+            event: parsed.event,
+            generator: parsed.generator,
+            ...(parsed.pendingId !== undefined ? { pendingId: parsed.pendingId } : {}),
+            ...(parsed.spec !== undefined ? { spec: parsed.spec } : {}),
+            ...(parsed.count !== undefined ? { count: parsed.count } : {}),
+            ...(parsed.excludeNames !== undefined ? { excludeNames: parsed.excludeNames } : {}),
+            ...(parsed.previewVars !== undefined ? { previewVars: parsed.previewVars } : {}),
+          });
+          return {
+            ok: true,
+            event: res.event,
+            generator: res.generator,
+            items: res.items,
+            remainingCalls: res.remainingCalls,
           };
         } catch (err) {
           const apiErr = toApiError(err);
@@ -332,39 +386,6 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
         return {
           books: Object.keys(lore.books).sort((a, b) => a.localeCompare(b)),
           lorebooks: lore.books,
-          baseRevision: deps.coordinator.currentRevision,
-        };
-      },
-    },
-    {
-      method: "GET",
-      pattern: "/api/progression",
-      handler: () => {
-        const sys = deps.coordinator.activeSys();
-        if (sys === null) throw new ApiError(404, "NO_ACTIVE_SESSION", "当前无活跃会话");
-        const parsed = parseSys(sys);
-        // 玩家定位与加点面板行都取统一角色注入投影（与 NPC 注入/下行快照同源）
-        const { actorView } = deps.coordinator.query("snapshot");
-        if (parsed.progression === null) {
-          return { enabled: false, player: null, baseRevision: deps.coordinator.currentRevision };
-        }
-        const cfg = parsed.progression;
-        return {
-          enabled: true,
-          pointsPerLevel: cfg.pointsPerLevel,
-          downgrade: cfg.downgrade,
-          skillOptions: cfg.skillOptions,
-          skillChoices: cfg.skillChoices,
-          player:
-            actorView === null
-              ? null
-              : {
-                  cid: actorView.cid,
-                  level: actorView.upgrade.level,
-                  bonus: actorView.upgrade.bonus,
-                  canUpgrade: actorView.upgrade.canUpgrade,
-                  attributes: actorView.upgrade.attributes,
-                },
           baseRevision: deps.coordinator.currentRevision,
         };
       },

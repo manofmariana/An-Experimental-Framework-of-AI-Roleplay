@@ -98,16 +98,19 @@
 - **三块输入与上弹大输入框**：
   - 主控模式三块输入（台词 / 行动 / 内心含意图）桌面紧凑三列并排、窄屏自动转单列。
   - 点击任意输入框（台词/行动/内心或上帝指令）在 Composer 正上方以 `opacity`/`transform`/`visibility` 双向平滑动画展开与收回等宽多行大输入框（双向实时同步、`Enter` 换行、滚轮浏览、`Ctrl/Cmd+Enter` 发送）；点击右下圆形向下箭头按钮（或 `Escape`）平滑收回；展开时直接点击下方其他输入框原地无缝切换编辑字段并高亮对应预览框。
-- **邀请与摘要行**：待答邀请在卡片顶部以独立应答横条呈现「接受 / 拒绝」；所有已附加动作、标记与待发升级汇入统一胶囊摘要行（空时隐藏）。
+- **邀请与摘要行**：待答邀请在卡片顶部以独立应答横条呈现「接受 / 拒绝」；所有已附加动作与标记汇入统一胶囊摘要行（空时隐藏）。
 - **底行工具栏 Popover 群**：动作选择（`embedded: true`，支持 `consumes_action_slot: false` 独立开放、`requires_target: false` 免选目标与 `selectors` 数据条目下拉选择器及 `selections` 标记构造）、标记表单（GM 请求/联系/唤醒/确认/挂断）、关系记录、写作指令槽与 5 项暂停 Toggle Switch 均收拢在底行工具栏并经 `createPopoverGroup` 互斥向上弹出。
-- **主操作与升级弹窗**：右侧只保留唯一高对比主操作区（发送 / 停止 / 继续）；升级加点弹窗基于 `createModal` 与 `trackModal` 统一生命周期。
+- **主操作与观察者忙碌卡**：右侧只保留唯一高对比主操作区（发送 / 停止 / 继续）；NPC 处于 `await_ui_event_npc` 独占界面事件子阶段时，主舞台显示观察者忙碌卡（`.play-ui-busy-card`）与停止按钮，同步展示当前角色与事件处理进度（来自 `ui_event_busy` WS 广播）。
 
-### 2.4 统一前端 UI 事件通道、自定义事件弹窗与 Toast 通知（`views/play-ui-events.js` + `views/ui-event-host.js`）
+### 2.4 统一前端 UI 事件通道、双生命周期事件宿主与 Toast 通知（`views/play-ui-events.js` + `views/ui-event-host.js`）
 
-- 世界包可在 `data/assets/{setId}/ui/` 下放置前端事件页面（零配置自动发现 `ui/<eventName>/index.html` 或 `ui/<eventName>.html`，亦可用可选 `ui/events.json` 映射自定义入口、标题及可选的 `npc` 提示词注入配置；`creation` 为保留事件名，供开局创角共用），由 `GET /api/worlds/:setId/ui/*assetPath` 与 `GET /api/worlds/:setId/ui-events` 托管与发现。
-- 收到 `transition.changed.uiEvents` 时，先按序向 `window` 派发可取消的 `CustomEvent("ofair:ui-event", { detail: item, cancelable: true })` 供自定义前端脚本拦截；此外在进入或恢复到玩家常规 `await_player` 轮次（无突发挂起、无待答邀请）时，游玩页通过 `uiEventModalHost.syncPendingEvents()` 拉取未消费的玩家绑定事件自动入队弹窗。
+- 世界包可在 `data/assets/{setId}/ui/` 下放置前端事件页面（零配置自动发现 `ui/<eventName>/index.html` 或 `ui/<eventName>.html`，亦可用可选 `ui/events.json` 映射自定义入口、标题、`mode`（`"on_turn" | "immediate" | "persistent"`）、`scope`（`"actor" | "location" | "global"`）、`generators` 白名单及可选 `npc` 多轮配置；`creation` 为保留事件名，供开局创角共用），由 `GET /api/worlds/:setId/ui/*assetPath` 与 `GET /api/worlds/:setId/ui-events` 托管与发现。
+- 收到 `transition.changed.uiEvents` 时，先按序向 `window` 派发可取消的 `CustomEvent("ofair:ui-event", { detail: item, cancelable: true })` 供自定义前端脚本拦截；进入 `await_ui_event_player`（`immediate` 独占）或恢复到玩家常规 `await_player` 轮次（无突发挂起、无待答邀请）时，游玩页通过 `uiEventModalHost.syncPendingEvents()` 拉取未消费事件自动入队弹窗。
+- **持续挂载面板筹码栏（`persistent`）**：`mountedEvents` 在主界面以筹码栏常驻展示（不阻塞主循环）；点击筹码调用 `openMountedEvent` 随时打开/重新打开对应事件窗，关闭窗口仅收起而不发送 `dismiss`。
 - 未被 `preventDefault()` 取消的条目经 `createUiEventModalHost` 按当前世界包事件表分流（带 `pendingId` 的绑定事件按 `pendingId` 去重，防止重复弹窗）：
-  - **命中世界包 `ui/` 事件**：按序入队弹出 `.of-modal.of-ui-event-modal` 隔离 `<iframe>` 弹窗；弹窗打开前拉取 `GET /api/session/ui-event/context`（严格按玩家读者视野经 TAG 过滤并脱壳的 `{ runId, revision, worldSetId, playerCid, world, player, pendingUiEvents }`，绝不暴露其他角色私有树或 `sys`）并经 `ofair:ui:init` 下发（含 `event`/`payload`/`revision`/`worldSetId`/`theme`/`apiBase`/`world`/`player`）；页面通过 `ofair:ui:submit` 提交 `{ requestId?, vars }`（`player.<路径>`/`self.<路径>` 与 `world.<路径>`）后，宿主调用 `POST /api/session/ui-event/submit`（带 `pendingId` 时透传消费对应待办；校验路径与类型、阻断 `program`/`formula`/`sys.*`/未声明路径、保留既有末端 `tags` 外壳并走 `draft` → 级联重算 → `CommitExecutor` 落盘，支持回溯与 `baseRevision` 乐观并发闸），将回执经 `ofair:ui:result` 返回给页面；若带 `pendingId` 的绑定事件在未提交时关闭弹窗（关闭钮/遮罩/Escape/`ofair:ui:close`），宿主自动发 `{ baseRevision, event, dismiss: true, pendingId }` 显式放弃并消费该待办（遇 409 自动拉最新 revision 重试一次），全局无 `pendingId` 事件则本地关闭；关闭后自动弹出下一条，切换会话自动清理。
+  - **命中世界包 `ui/` 事件**：按序入队弹出 `.of-modal.of-ui-event-modal` 隔离 `<iframe>` 弹窗；弹窗打开前拉取 `GET /api/session/ui-event/context`（严格按玩家读者视野经 TAG 过滤并脱壳的 `{ runId, revision, worldSetId, playerCid, world, player, pendingEvents, activeImmediate, mountedEvents, uiBusy }`，绝不暴露其他角色私有树或 `sys`）并经 `ofair:ui:init` 下发；
+  - **受控预览生成（`ofair:ui:generate` ↔ `ofair:ui:generate-result`）**：宿主维护单事件串行生成锁，顶栏展示「AI 生成中…」与「停止」取消条，经 `POST /api/session/ui-event/generate` 执行零副作用干跑预览生成（支持克隆副本 `previewVars`、配额计数与 `AbortSignal` 取消）并将结果回传页面；
+  - **多轮与最终提交（`ofair:ui:submit`）**：页面提交 `{ requestId?, vars, done?, summary? }`，宿主调用 `POST /api/session/ui-event/submit`（校验路径、类型与 `actions` 编译/作用域唯一性、阻断 `program`/`formula`/`sys.*`/未声明路径、保留既有末端 `tags` 外壳并走 `draft` → 级联重算 → `CommitExecutor` 落盘，支持回溯与 `baseRevision` 乐观并发闸）；`done: false` 时独立提交新 revision、保留事件并回发最新 `ofair:ui:context` 供页面继续下一轮；回执经 `ofair:ui:result` 返回；带 `pendingId` 的非 `persistent` 事件在未提交时关闭弹窗，宿主自动发 `{ baseRevision, event, dismiss: true, pendingId }` 显式放弃并消费该待办（遇 409 自动拉最新 revision 重试一次）；切换会话自动清理。
   - **未命中任何自定义页面**（或事件表加载失败）：退化推入页面右下角堆叠 Toast（`.of-toast-stack`，上限 5 条、可关闭、`4500ms` 自动消失，会话切换时自动清空）。
 
 ### 2.5 右侧检视栏（`views/side-panel.js` + `views/status-panel.js`）
@@ -250,12 +253,11 @@
 - 区域多边形画布顶点编辑：`选择` 模式选中区域后渲染全部顶点手柄 `.map-canvas__region-vertex`（旁附紧凑序号 `.map-canvas__region-vertex-index`）与边中点加点手柄 `.map-canvas__region-midpoint`，半径按 `viewZoom` 逆缩放保持屏幕视觉大小；拖拽顶点实时重绘多边形轮廓、边中点、质心标签并同步右下角坐标读数与右侧顶点表（轻量同步输入框，拖拽结束重建完整面板并校验），画布顶点与右侧顶点表行 `.maps-vertex-row.is-hovered` 双向悬停高亮。按下边中点即 `edgeIndex + 1` 插点并直接进入新顶点拖拽；选中区域边线上双击在投影点插点；顶点上 `Alt`/`Shift` + 点击或右键直接删点，仅剩 3 个顶点时拒绝并提示「多边形至少保留 3 个顶点」；`Shift` + 在选中区域内部拖拽整体平移多边形，按包围盒整体钳制保证贴边不变形。画布顶部「吸附」开关默认开启：拖拽顶点与绘制多边形（点击/移动预览）时收集其他区域的顶点与边线调用 `snapPointToMapTargets`（顶点优先于边线，阈值随显示缩放自适应，`Ctrl`/`Meta` 临时绕过），命中时在顶层渲染 `.map-canvas__snap-indicator` 圆环、十字与目标提示。顶栏提供「撤销」「重做」按钮（禁用态实时反映 `canUndo()`/`canRedo()`）并监听 `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`（焦点在 `input`/`textarea`/`select`/`contenteditable` 时不拦截）；模型以 50 步深拷贝历史栈保存地图数据、路径绑定、旅途配置与当前选中状态，拖拽前/按钮与绘制操作前压入一次快照，保证一次拖拽或一次操作对应一次干净的撤销。选中区域（及实时拖拽中）经 `validateRegionPolygonGeometry` 校验自交与退化面积，异常时给多边形附加 `.is-invalid-geometry` 暖色虚线描边，并在右侧顶点区顶部与底部反馈栏显示非阻塞中文告警。
 - 右侧属性面板：底图上传/选择/删除、地图层级与寻路设置（`kind`/`parentMapId`/`parentLocationId`/`routingMode`/`scale`/`encounterDistance`）、比例尺配置（每像素现实距离 `unitsPerPixel` + 单位 `m`/`km`，留空表示不启用比例尺）、「两点标定」工具（进入标定模式后依次点击画布两个已知距离参考点，展示参考点/参考线与提示，弹窗输入两点间实际距离与单位后经 `calibrateScaleFromTwoPoints` 反算写入 `map.scale`，支持 `Esc` 或取消按钮退出）、有比例尺时 `encounterDistance` 标签显示当前地图单位（如「遭遇判定距离（m）」）、防成环父区域下拉、区域/道路/地点属性（含 `passable`/`passableWhen`/`requiredAbilities`/`speedFactor`/`segmentFactors`/`levelRules`/`speedFactorRules` 与内容侧 TAG 挂载，以及「标签微调」分组：隐藏标签复选框、偏移 X / 偏移 Y 数字输入与「重置自动」清除偏移）、顶点坐标表（区域行提供「+」在此点后插入边中点与「×」删点、悬停与画布顶点双向联动；顶部展示几何告警与画布快捷操作提示）、地点自动推导与继承 `level` 预览，以及层级缩进区域/道路/地点快捷列表。`views/maps-model` 同时导出零 DOM 的 `computeScaleBarSpec`、`calibrateScaleFromTwoPoints`、`formatMapDistanceValue` 与 `formatMapSpeedValue` 供编辑端、游玩端与单测复用；`views/map-geometry.js` 集中提供零 DOM 纯几何与校验/吸附函数 `polygonSignedArea`、`polygonArea`、`segmentsProperlyIntersect`、`isPolygonSelfIntersecting`、`validateRegionPolygonGeometry`、`projectPointOntoSegment`、`snapPointToMapTargets`。
 
-#### ⑦ 核心设定（4 类包基线核心文件编辑卡片）
-挂载 `views/world-core-editor`，并行读写以下 4 套端点（校验失败均 400 零落盘且成功调用 `markStale()`，新会话生效）：
+#### ⑦ 核心设定（3 类包基线核心文件编辑卡片）
+挂载 `views/world-core-editor`，并行读写以下 3 套端点（校验失败均 400 零落盘且成功调用 `markStale()`，新会话生效）：
 1. `GET/PUT /api/worlds/:setId/world-instance`：`world.json` 初始时钟 `time.clock`、公共 `actions` 与扩展初值 JSON，保留 `routes`/`time` 兄弟字段与动作末端外壳，并与数值路由页签互通不互相覆盖；同包存在合法 `vars-template.json` 时按 `sessionFactory` 同口径校验；
 2. `GET/PUT /api/worlds/:setId/effects`：`effects.json` 扫描规则 `patterns` 增删改与正则/命名捕获组校验；
-3. `GET/PUT /api/worlds/:setId/progression`：`progression.json` 启用/禁用开关、传 `null` 删除文件禁用升级、默认模板、`expPath`/`pointsPerLevel`/`downgrade`（`keep`/`regrant`）/`skillOptions`/`skillChoices`/`curve[]`/`allocate.targets[]` 对拍同包模板校验；
-4. `GET/PUT /api/worlds/:setId/incident`：`incident.json` 错位度算法与 7 段公式 `expr`/`consts`，保留 `_说明`/`_` 注释并提供恢复默认标定。
+3. `GET/PUT /api/worlds/:setId/incident`：`incident.json` 错位度算法与 7 段公式 `expr`/`consts`，保留 `_说明`/`_` 注释并提供恢复默认标定。
 
 #### 跨页联动与状态栏模板约定
 - **新建会话弹窗**（游玩页 / 主页 / 会话页共用）：选中世界包时异步拉取开场白——有 `1..N` 套时展示下拉（默认首套，附「不使用开场白」映射 `openingId: null`）与摘要/首段预览，无开场白则隐藏。

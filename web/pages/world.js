@@ -17,7 +17,7 @@
  * 触发器页签并预填该变量的触发草稿。
  *
  * 核心设定子工作区挂 views/world-core-editor：并行读写 world-instance / effects /
- * progression / incident 四套包基线端点；与数值路由页签互通同步 routes，互不覆盖。
+ * incident 三套包基线端点；与数值路由页签互通同步 routes，互不覆盖。
  *
  * 生命周期：会话状态订阅在页面被卸载（root.isConnected === false）后自动退订，画布与各
  * 编辑器一并 dispose；任一子工作区有未保存修改时，页内跳转经离开守卫确认、关闭/刷新浏览器经
@@ -1596,7 +1596,7 @@ export async function renderWorld(root) {
   }
 
   // -------------------------------------------------------------------------
-  // 子工作区 5：核心设定（world.json / effects.json / progression.json / incident.json）
+  // 子工作区 5：核心设定（world.json / effects.json / incident.json）
   // -------------------------------------------------------------------------
 
   function mountCorePane(pane, payloads) {
@@ -1620,7 +1620,6 @@ export async function renderWorld(root) {
       el,
       onSaveWorld: (world) => saveCore("world-instance", { world }, "world"),
       onSaveEffects: (effects) => saveCore("effects", { effects }, "effects"),
-      onSaveProgression: (progression) => saveCore("progression", { progression }, "progression"),
       onSaveIncident: (incident) => saveCore("incident", { incident }, "incident"),
     });
     state.coreEditor = editor;
@@ -1707,7 +1706,7 @@ export async function renderWorld(root) {
     noticeSlot.appendChild(createLoadingState({ el, text: `正在加载世界包「${ctx.worldSetId}」…` }));
 
     try {
-      const [worldData, source, routesPayload, triggersPayload, worldInstance, effects, progression, incident, openingsPayload, mapsPayload] =
+      const [worldData, source, routesPayload, triggersPayload, worldInstance, effects, incident, openingsPayload, mapsPayload] =
         await Promise.all([
           api(ctx.worldUrl()),
           probeStructSource(ctx),
@@ -1715,7 +1714,6 @@ export async function renderWorld(root) {
           api(triggersUrlOf(ctx)),
           api(coreFileUrlOf(ctx, "world-instance")),
           api(coreFileUrlOf(ctx, "effects")),
-          api(coreFileUrlOf(ctx, "progression")),
           api(coreFileUrlOf(ctx, "incident")),
           api(openingsUrlOf(ctx)),
           api(mapsUrlOf(ctx)),
@@ -1730,7 +1728,7 @@ export async function renderWorld(root) {
       mountRoutesPane(panes.get("routes"), routesPayload);
       mountTriggersPane(panes.get("triggers"), triggersPayload);
       mountMapsPane(panes.get("maps"), mapsPayload);
-      mountCorePane(panes.get("core"), { worldInstance, effects, progression, incident });
+      mountCorePane(panes.get("core"), { worldInstance, effects, incident });
 
       refreshScopeBadge(snapshot);
       noticeSlot.textContent = "";

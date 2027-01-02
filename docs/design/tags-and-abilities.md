@@ -53,7 +53,7 @@ TAG 是内容可见性的判定通货。内容侧统一采用两层数组构成�
 - **内置协议常量**（`src/tags/registry.ts`）：
   - `TAG_CATEGORIES`：固定 `["cid", "channel", "location"]`；
   - `SYSTEM_TAG_NAMES`：`["aud", "vis", "A", "V", "fappear", "系统全知", "强制全知", "upgrade", "bonus", "cid", "channel", "location"]`；
-  - 独立常量：`UPGRADE_TAG = "upgrade"`、`BONUS_TAG = "bonus"`、`FAPPEAR_TAG = "fappear"`、`SYSTEM_OMNISCIENT_TAG = "系统全知"`、`FORCE_OMNISCIENT_TAG = "强制全知"` 与判定函数 `isSystemOmniscientTag`；
+  - 独立常量：`FAPPEAR_TAG = "fappear"`、`SYSTEM_OMNISCIENT_TAG = "系统全知"`、`FORCE_OMNISCIENT_TAG = "强制全知"` 与判定函数 `isSystemOmniscientTag`；
   - 经 `GET /api/framework` 下发 `systemTags` 与 `tagCategories` 供前端补全建议（纯 UI 提示，不限制自由输入）。
 - **唯一特权记号 `系统全知`**（`强制全知` 保留兼容别名）：
   - 对象侧写通道硬禁写；
@@ -100,7 +100,7 @@ TAG 是内容可见性的判定通货。内容侧统一采用两层数组构成�
 
 - 世界包可选文件 `abilities.json`（档内副本 = `sys.abilitiesRegistry`），结构：
   `{ abilities: { <id>: { description? } }, channels?: { <channelId>: { description?, required_abilities } } }`。
-- 覆盖核心输出通道与系统标记：`dialogue` / `action` / `inner` / `contact` / `wake` / `leave` / `confirm` / `gm_request` / `upgrade`。
+- 覆盖核心输出通道与系统标记：`dialogue` / `action` / `inner` / `contact` / `wake` / `leave` / `confirm` / `gm_request`。
 - 缺文件 = 空注册表（对不含能力配置的世界包零影响）。
 - 配置了非空 `channels.*.required_abilities` 时，装配期 `parseSys` 要求模板声明 `character.has_abilities`。
 - `abilities.json` 同时作为附加骰聚合算子 `dice_sum`（`abilities` / `ability_field`）与动作期 `matched.<relPath>` 按能力动态分流的标准能力词表（`parseVarsTemplate` 接收非空能力注册表时校验 `dice_sum.abilities` 已注册）。
@@ -122,7 +122,7 @@ TAG 是内容可见性的判定通货。内容侧统一采用两层数组构成�
 ### 2.4 统一注入与返回侧硬校验
 
 - **注入与前端联动**：
-  - `ActorInjectionProjection` 包含 `abilities` 分区，并与 `contact` / `leave` / `wake` / `upgrade` 同源联动；
+  - `ActorInjectionProjection` 包含 `abilities` 分区，并与 `contact` / `leave` / `wake` 同源联动；
   - 程序组装源提供 `available_outputs`（供 NPC 提示词注入当前开放/禁用通道）；
   - 玩家前端 `play-input.js` 纯消费 `actorView.abilities`，置灰受限输入块与标记钮。
 - **结构与能力分离校验**：

@@ -10,7 +10,7 @@
 
 1. **文档同步且保留探针溯源（硬纪律）**：
    - 每完成一个 GAP，必须将落地的机制与契约同步更新到 `docs/DESIGN.md` 与 `docs/design/`（6 份专题子文档；按需同步 `docs/CODEINDEX.md`、`docs/codeindex/`、`docs/GLOSSARY.md`、`docs/VARIABLES.md`）；
-   - **绝不删除或移除 `docs/p2-7c/` 中原有的任何问题文件与内容**，仅在对应 `GAP-NNN` 文件顶部将状态更新为 `fixed`、补填底部「改动方案与迁移记录」，并在 `docs/p2-7c/README.md` 同步状态。全部 22 份 `fixed` GAP 文件已无损归档至 `docs/p2-7c/archive/`（零删除），`docs/p2-7c/` 顶层仅保留活跃 `open` 项（`GAP-016`、`GAP-019`）与索引/规划文档。
+   - **绝不删除或移除 `docs/p2-7c/` 中原有的任何问题文件与内容**，仅在对应 `GAP-NNN` 文件顶部将状态更新为 `fixed`、补填底部「改动方案与迁移记录」，并在 `docs/p2-7c/README.md` 同步状态。全部 23 份 `fixed` GAP 文件已无损归档至 `docs/p2-7c/archive/`（零删除；含 `GAP-025`），`docs/p2-7c/` 顶层仅保留活跃 `open` 项（`GAP-016`、`GAP-019`）与索引/规划文档。
 2. **先汇报后动手 & 新文件先登记**：
    - 每个波次/子任务编码前先完成接口设计与改动范围汇报，确认后再动手；
    - 新增源码文件须先登记 `docs/CODEINDEX.md` 再写码。

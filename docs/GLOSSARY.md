@@ -21,7 +21,7 @@ _Avoid_: 倒计时、剩余时间（注入层派生渲染，非变量）；"GM �
 _Avoid_: duration、偏移量、倒计时
 
 **Character（角色）**:
-主控角色（isPlayer=true，缺省 C0）与 NPC 的统称；所有角色状态完全同构 = 一棵角色树（`characters.{cid}`），系统末端路径与作者变量同根，末端 = `{value, tags, formula?}` 外壳；无 `vars` 层、无 `systemTags` 键（TAG 只在末端外壳）。系统末端路径契约：`cid`（= manifest.id，仅程序写）、`name/reaction`（自由）、`level{current,upgraded}`（自由；upgraded 是机制水位）、`bonus`（自由账本，开局 0）、`location{name}`（自由；沿途容器可由作者自由扩展 `level`/`region`/坐标等）、`initiative{value,group}`（自由，两末端可 null）、`relations{cid,name?,impression?}[]`（自由，元素按 cid 匹配，元素内可自由扩展如 `favor`）、`long_term_memory`（自由）、`tools`（自由；结构化数组，元素 = `{name, methods, list}`——name 工具名全数组唯一、methods = A/V 子集且非空无重复、list = 可达 CID 集合，元素内可自由扩展）、`acted/action_used/group/channel/channel_role/channel_methods/timer/appearance`（仅程序；channel/timer 可 null，channel_role = principal/guest/null，channel_methods = A/V 子集）、`attachtags`/`removetags`/`has_tag`（作者模板对象侧保留名；`attachtags` = 正向纯名集合、`removetags` = 负向移除集合、`has_tag` = union 从动池）；`gender`/`age`/`personality`/`location.level` 均为作者可选扩展字段（由世界包按需在 `vars-template.json` 中声明）。存在性分两层：**系统必备（必须存在，框架静态契约层）** vs **必须启用 / 可选启用（作者实例约束层，`required: true` 仅约束实例是否启用）**。角色决策包：`inner` 必填（内心活动与意图），`action` 与 `dialogue` 至少其一，关系实际变化时追加 `relations`，调度指令追加 `markers`（`contact` = `{tool, targets, mode?, publicCids?}`，tool = 角色树 tools 中的工具名、目标须在该工具 list 内，mode/publicCids 只控制邀请者一侧；`confirm` = `{mode?, publicCids?}`，只控制被邀请者一侧，缺省 private），`visibility` 声明可见域（A = 只对同频道 / B = 只对同地；缺省 = B，A 无频道时按 B；条目级 TAG 挂载由程序按焊死映射派生，见 Working Set 词条）；角色决策不含时长，Span 仅供 GM 裁决包 `durations` 字段。
+主控角色（isPlayer=true，缺省 C0）与 NPC 的统称；所有角色状态完全同构 = 一棵角色树（`characters.{cid}`），系统末端路径与作者变量同根，末端 = `{value, tags, formula?}` 外壳；无 `vars` 层、无 `systemTags` 键（TAG 只在末端外壳）。系统末端路径契约：`cid`（= manifest.id，仅程序写）、`name/reaction`（自由）、`level{current,upgraded}`（自由数值容器，框架不内置升级管线）、`bonus`（自由数值字段，开局 0）、`location{name}`（自由；沿途容器可由作者自由扩展 `level`/`region`/坐标等）、`initiative{value,group}`（自由，两末端可 null）、`relations{cid,name?,impression?}[]`（自由，元素按 cid 匹配，元素内可自由扩展如 `favor`）、`long_term_memory`（自由）、`tools`（自由；结构化数组，元素 = `{name, methods, list}`——name 工具名全数组唯一、methods = A/V 子集且非空无重复、list = 可达 CID 集合，元素内可自由扩展）、`acted/action_used/group/channel/channel_role/channel_methods/timer/appearance`（仅程序；channel/timer 可 null，channel_role = principal/guest/null，channel_methods = A/V 子集）、`attachtags`/`removetags`/`has_tag`（作者模板对象侧保留名；`attachtags` = 正向纯名集合、`removetags` = 负向移除集合、`has_tag` = union 从动池）；`gender`/`age`/`personality`/`location.level` 均为作者可选扩展字段（由世界包按需在 `vars-template.json` 中声明）。存在性分两层：**系统必备（必须存在，框架静态契约层）** vs **必须启用 / 可选启用（作者实例约束层，`required: true` 仅约束实例是否启用）**。角色决策包：`inner` 必填（内心活动与意图），`action` 与 `dialogue` 至少其一，关系实际变化时追加 `relations`，调度指令追加 `markers`（`contact` = `{tool, targets, mode?, publicCids?}`，tool = 角色树 tools 中的工具名、目标须在该工具 list 内，mode/publicCids 只控制邀请者一侧；`confirm` = `{mode?, publicCids?}`，只控制被邀请者一侧，缺省 private），`visibility` 声明可见域（A = 只对同频道 / B = 只对同地；缺省 = B，A 无频道时按 B；条目级 TAG 挂载由程序按焊死映射派生，见 Working Set 词条）；角色决策不含时长，Span 仅供 GM 裁决包 `durations` 字段。
 
 **isPlayer**:
 角色变量，标记该角色当前由玩家操控；`await_player` 一律按 isPlayer 判定，不硬编码 CID——为切换扮演对象、多人操控角色预留。
@@ -39,29 +39,16 @@ _Avoid_: 群体加成、人数倍率硬乘
 _Avoid_: 自由捏人、文本口述刷怪
 
 **Character Level（角色等级）**:
-角色必备变量容器 `{current, upgraded}`——`current` 是当前等级（number，无上限，取决于世界观设计；事实字段，可经 delta 写）；`upgraded` 是"已处理升级事件的等级"水位（机制唯一写，开局 = current；一次升级事件全部处理完后才推进到 current）。与地点等级（Location Level）的错位（对数比，见 Incident）是突发事件命中评估与良恶/程度判定的自变量。与 TAG 的挂载等级（TAG Level，1-7）无关，是两条独立轴。**升级入口只看等级差**：`current > upgraded` 时 tags 池 union 的 `upgradable` 项把系统 TAG `upgrade` 并入池（门控升级语法段与面板入口），与 bonus 余额无关——余额不为零但等级已处理完不可进入升级。
+角色必备自由数值系统容器 `{current, upgraded}`——框架不内置升级曲线或进度管线；`current` 供突发事件（Incident）错位度读取，世界包可通过 `triggers.json` 与自定义 `ui/` 前端事件自由读写 `level` 与 `bonus`。与地点等级（Location Level）的错位（对数比，见 Incident）是突发事件命中评估与良恶/程度判定的自变量；与 TAG 的挂载等级（TAG Level，1-7）无关，是两条独立轴。
 _Avoid_: 裸"等级"——三义词必须区分：角色等级 / 地点等级 / 挂载等级
 
 **Experience（经验）**:
-作者变量（世界包模板声明，路径由进度配置的 `expPath` 指向），非框架字段；GM 经普通 deltas 授予。数值是**当前等级内已积累的经验**（每级从 0 起，不是累计总经验）：写 exp 时（GM delta；新档装配算一次种子）按曲线逐级结算溢出——`exp -= 升下一级所需`、等级 +1、余数结转，可一次升多级并触发事件式发点；直编等级/经验不结算。无进度配置 = 经验不被消费。
-_Avoid_: 把经验当系统字段；把经验当等级；把经验当累计总经验（旧口径）
+作者变量（世界包模板声明，非框架字段）；经验曲线、溢升级别与发点规则全部由世界包通过 `triggers.json` 纯变量数学表达式（如 `floor`/`ceil`/`round`/`abs`/`min`/`max`/`if`）及自定义 `ui/` 事件自行表达（示例见 `data/assets/baitan/triggers.json` 与 `ui/level_up/`）。
+_Avoid_: 把经验当系统字段；把经验当等级
 
 **Bonus（可分配点数）**:
-角色系统字段（number，已发未花，开局 0），**唯一点数账本**。只在 `level.current` 被程序写入且增加时发放：`credit = floor(newLevel − max(oldLevel, upgraded)) × pointsPerLevel`，`credit > 0` 才累加；升级标记结算时从 bonus 扣除花费。不在 manifest 中，状态直编不自动发点。1 点的增量由加点目标表的 `mode` 决定（缺 `allocate` = 无目标，见 DESIGN §3.6）。**bonus 不是升级入口条件**（入口只看 `current > upgraded`，加点额度才受 bonus 约束）：`bonus > 0` 时 tags 池 union 的 `has_bonus` 项把系统 TAG `bonus` 并入池，只门控余额播报段。
-_Avoid_: 经验（经验是作者变量，见 Experience）；属性点（点数是预算，属性增量由加点目标表换算）；把 bonus 当从动值（它是存储账本）
-
-**Allocation Target（加点目标）**:
-`progression.json` 的 `allocate.targets` 条目 `{id, path, label?, mode, gate?}`：`id` 是升级标记与面板的寻址键，`path` = `characters.{cid}.<路径>` 绝对路径（可落在任意 number 末端，从动变量不可作目标；`id` 与 `path` 均表内唯一）。缺 `allocate` = 无目标（升级只发点不加点）。结算与面板见 `DESIGN.md` §3.6。
-_Avoid_: 把 target 当路径（target 是 id）；把可加点范围硬编码为 stats/origin
-
-**Allocation Mode（加点模式）**:
-每个目标按点的换算：`fixed` = 1 点固定加 `value`；`dice` = 1 点掷一次 `expr`，增量 = 各次总和。同一个升级步内骰子只掷一次（预览副本算出、live 复用）。见 `DESIGN.md` §3.6。
-
-**Allocation Gate（加点门控）**:
-`gate = {tags?, minLevel?}`（AND）：`tags` 所列每个名称都出现在角色 `tags` 池里（池 = 模板 union 的从动结果，来源由 union 项决定：自身 attachtags / 指定子树 / 系统项；技能、物品、装备的 attachtags 只有被 union 纳入才算）；`minLevel` 要求当前等级达到门槛。锁定目标面板置灰，带该目标的升级标记整步拒绝。见 `DESIGN.md` §3.6。
-
-**Numeric Shape（数值形态：资源型/成长型）**:
-作者按用途声明的数值形态——资源型 = `origin`（加点落位）/`max`（从动）/`current`（运行值）；不可加成长型 = `origin`（开局值）/`current`（从动）；可加成长型 = `origin`（原始值）/`theory`（从动）/`real`（加点落位与生效值）。框架不校验形状，加点只落 `origin` 或 `real`，GM 直调只应写 `current`。见 `DESIGN.md` §3.6。
+角色自由数值系统字段（number，开局 0），供世界包触发器与 `ui/` 事件自行读写（如升级点数、天赋点或任意自定义余额）；框架不再内置发点钩子或专用升级账本语义。
+_Avoid_: 经验（经验是作者变量，见 Experience）
 
 **Location（地点）**:
 结构化变量 `{name, level}`——name 是 GM 裁决时经 deltas 写入的自由文本（`characters.{cid}.location` 整体 `=` 替换，name 非空、level 非负；以世界包为参考、提示词管理），level 是地点等级（Location Level）。同步组的"同地"判定按 name；写入后 tags 池随 location 重算。
@@ -240,22 +227,21 @@ _Avoid_: 把动作当独立命令/独立步；动作与 leave/contact 等标记�
 _Avoid_: 把目录当机械定义（公式/效果就在元素内）；在提示词里原样 dump 未过滤目录；让私有条目跨角色可见
 
 **Skill（技能）**:
-角色的技能数据，住在角色变量树 `characters.{cid}.skills`（结构化数组，元素 = `{name, describe, effects, attachtags, category?}`：describe/effects 为 string，attachtags 为 string_list 纯名集合，category 为世界包预置分类、可选，需在模板 skill 元素类型中声明为 string 末端；name 在角色内唯一）。随角色树落账与回溯；装配/续档/整代提交按档内变量模板解码并校验（有实例无声明 = 拒装）。**主动技能对应一条私有 Action 定义，按名字一一对应**（动作名 = 技能名；被动技能无动作）。生成 = 第四 activation 对象 `skill` 的 `skill.generate` 功能组（输入面板/等级/属性/可分配点数 + 全部动作参考 + 候选数 + 前几轮已选摘要），框架校验后**玩家由界面选择、NPC 由 `character.upgrade` 功能组输出选择契约**（每轮单选、可放弃）。**一次升级事件内连续 n 轮**（n = 升级处理前的 `current − upgraded`，≥0）：后续轮次的生成与选择显式携带前几轮候选与最终选择；所有轮结束后完整子对话写入该步 result（`upgrade.dialogue`），选中的技能/同名动作与加点、`upgraded = current` 在该步内**一次提交**。回滚到该步后可重开子对话、重新生成/选择或直接编辑；「应用」走 step-edit（反向该步旧技能段 → 按新对话重放 → 一次提交，不新增 seq）。见 Skill Dialogue 词条。
-_Avoid_: 把技能当公共数据（技能随人 = 认知隔离）；把技能生成当确定性代码；让技能与动作名不一致；逐轮落盘
+角色的技能数据，住在角色变量树 `characters.{cid}.skills`（结构化数组，元素 = `{name, describe, effects, attachtags, category?}`：describe/effects 为 string，attachtags 为 string_list 纯名集合，category 为世界包预置分类、可选，需在模板 skill 元素类型中声明为 string 末端；name 在角色内唯一）。随角色树落账与回溯；装配/续档/整代提交按档内变量模板解码并校验（有实例无声明 = 拒装）。**主动技能可对应一条私有 Action 定义，按名字一一对应**（动作名 = 技能名；被动技能无动作）。技能生成与选取通过通用实例生成器（`skill.generate`）与世界包自定义 `ui/` 界面事件（如 `data/assets/baitan/ui/level_up/`）配合完成，玩家与 NPC 均同构走受控 `ui_event` 事务。
+_Avoid_: 把技能当公共数据（技能随人 = 认知隔离）；让技能与动作名不一致
 
-**Skill Dialogue（技能子对话）**:
-一次升级事件内跨若干轮的「生成候选 → 选择」对话，**不占 seq**。数据形状 = `result.upgrade.dialogue = {cid, rounds: [{options（完整 skill/action 定义）, chosen, note?, generationRaw?, choiceRaw?}]}`：每轮候选与选择/放弃/失败原因都留档，`skills.rounds` 只是其展示摘要。**选择与写入同属升级步**：选中技能/同名动作在该步内追加，与加点、`upgraded` 及该步其它 changes 一次提交；回滚该步即整体撤销。升级步成为当前步后（回滚到该步），面板可逐轮重新生成、编辑候选、用下拉直接改写本轮选择（含放弃）、让 NPC 重新输出契约；「应用」= step-edit：反向该步原有技能/动作段 → 按新对话校验并重放 → `commitTruth` 一次提交（revision+1、不新增 seq），加点/upgraded/动作等其它 changes 原样保留。生成/选择的 LLM 调用复用 `skill.generate` / `character.upgrade`，重开时记在升级步的 seq 下（不影响流水线）。
-_Avoid_: 把子对话当独立步（会占 seq、暴露半升级）；把技能写入推迟到下一步（同一升级事件横跨两个 StepChanges，回滚口径断裂）；把重生成结果直接写 live
+**UI Event（双生命周期界面事件）**:
+世界包 `data/assets/{setId}/ui/` 声明并由触发器 `ui_event` 激活的隔离 `<iframe>` 交互事件，支持三种模式：`on_turn`（缺省，常规活动轮强制处理）、`immediate`（阻塞独占子阶段，紧跟 `prose` 后先于时钟推进与下一行动者选择，对应 `await_ui_event_player` / `await_ui_event_npc`）与 `persistent`（非阻塞持续挂载筹码栏，支持 `scope: "actor" | "location" | "global"` 与 `while_true` 下降沿自动撤回）。支持 `generators` 白名单受控干跑预览生成（`ofair:ui:generate` / `POST /api/session/ui-event/generate`）、`done: false` 多轮提交、`summary` 回流 `"world"` 事件，以及由 `executeNpcUiEventFlow` 驱动的同构 NPC 多轮执行（伴随 `ui_event_busy` 进度广播）。
 
-**Skill Choice（技能选择请求/应答）**:
-玩家升级时的一次界面交互：服务端在升级步内发 `skill_choice_request`（第 k/n 轮 + 候选摘要 + 前几轮摘要），前端以 `skill_choice` 命令回 `{round, choice}`（`null` = 放弃）；玩家角色的选择**不再调用 `character.upgrade`**（NPC 仍调用并输出 `{choice}` 契约）。无交互端口（CLI/headless）时回落 AI 选择。
+**UI Markers（工作集通用界面标记）**:
+角色决策包可选字段 `ui_markers?: string[]` 写入 `workingset` 条目的可选仅程序末端 `ui_markers: string_list`（`CHARACTER_FIELD_POLICY["workingset.ui_markers"]`），供 `triggers.json` 使用 `contains(last(c.workingset).ui_markers, "<marker>")` 等表达式声明式开启主动升级、商店、任务板等界面事件，避免为新业务硬编码封闭枚举标记。
 
 **Schema-Driven Instance Generator（通用实例生成器 / `skill.generate`）**:
-保持既有内部对象键 `skill`（`agentPresets.skill`，前端展示「通用生成」）与提示词功能键 `skill.generate` 不变、向外泛化的模板类型驱动结构化实例生成 Activation。除服务升级技能候选生成（`{"options":[...]}`）外，还可按 `GenerateOpRequest` 接收**三源注入**（目标类型及嵌套类型 Schema 摘要 `summarizeTypeSchema` + 按读者 TAG 与多世界书定向注入的当前情境/基准参考书 + 主 GM 或受控接口 `POST /api/session/generate-ops` 传入的 `spec`/`allowed_nested_types`/`with_action`/`needs_gm_on_complete`）产出结构化实例 `{"items":[{"instance","action"?,"key"?}]}`；框架在重试环内执行零副作用全量校验（嵌套类型递归 `normalizeInstance` + `validateRequiredNodes`、白名单与动作编译/重名校验）后经 `writeVars` `"program"` 通道原子落盘，与同根级联及 `rollbackToSeq` 天然对齐。
+保持既有内部对象键 `skill`（`agentPresets.skill`，前端展示「通用生成」）与提示词功能键 `skill.generate` 不变、向外泛化的模板类型驱动结构化实例生成 Activation。按 `GenerateOpRequest` 接收**三源注入**（目标类型及嵌套类型 Schema 摘要 `summarizeTypeSchema` + 按读者 TAG 与多世界书定向注入的当前情境/基准参考书 + 调用方传入的 `spec`/`allowed_nested_types`/`with_action`/`needs_gm_on_complete`）产出结构化实例 `{"items":[{"instance","action"?,"key"?}]}`；既服务 GM / `POST /api/session/generate-ops` 校验落盘，也服务 `ui/` 界面事件 `POST /api/session/ui-event/generate` 与 `executeNpcUiEventFlow` 的零副作用干跑预览生成（`previewGeneratedItems`）。
 _Avoid_: 为每种自定义资产类型（物品/任务/功法等）硬编码独立 Activation 对象与专用落盘通道；跳过 `normalizeInstance` 或动作作用域校验直接写变量树
 
 **Status Bar（状态栏）**:
-人类用户视角的变量渲染层（不是提示词注入，不是真相）。服务端随 snapshot/transition 下发 `status = {playerCid, denied[]}`：**拟真模式**以 isPlayer 角色的有效 TAG 集（`has_tag` 池 ∪ 持频道者按 `channel_methods` 临时挂载的 A/V + 开放类别实例，与注入侧同口径）逐末端求值，失败末端的绝对路径进 `denied`；**全知模式**恒空（持 `系统全知`）。`appearance=false` 且非玩家自身的子树经 `extendAllChains` 追加 `fappear`；vars-tags 读取期合并；不套用 upgrade/bonus 进度门控。denied 数据照发——前端遍历实时变量树（容器 = 多级菜单、末端 = 卡片），denied 渲染为模糊条 + 点击揭示；**模糊是体验机制，不是安全边界**，服务端不做硬遮蔽。变量增删自动反映。
+人类用户视角的变量渲染层（不是提示词注入，不是真相）。服务端随 snapshot/transition 下发 `status = {playerCid, denied[]}`：**拟真模式**以 isPlayer 角色的有效 TAG 集（`has_tag` 池 ∪ 持频道者按 `channel_methods` 临时挂载的 A/V + 开放类别实例，与注入侧同口径）逐末端求值，失败末端的绝对路径进 `denied`；**全知模式**恒空（持 `系统全知`）。`appearance=false` 且非玩家自身的子树经 `extendAllChains` 追加 `fappear`；vars-tags 读取期合并。denied 数据照发——前端遍历实时变量树（容器 = 多级菜单、末端 = 卡片），denied 渲染为模糊条 + 点击揭示；**模糊是体验机制，不是安全边界**，服务端不做硬遮蔽。变量增删自动反映。
 _Avoid_: 把模糊条当安全边界；把状态栏当提示词注入通道
 
 **Customizable Zone（可定制区）**:
@@ -263,7 +249,7 @@ _Avoid_: 把模糊条当安全边界；把状态栏当提示词注入通道
 _Avoid_: 模板内嵌脚本/HTML；按画面坐标划区；把模板当真相写入通道
 
 **Derived Variable（从动变量）**:
-带 formula 的末端：任何通道都不接收手写值，由整根级联维护。求值作用域 = 该根投影后的整棵树——角色根 = 角色树 + 只读 `time` 注入（`{y,m,d,h,min}`，来自 `world.time`，不落盘、不可写、不在占位符路径空间）；世界根 = world 树自身。公式 binds 按合并后的声明根解析，可绑 `level.current`、`location.name`、`time.h`；`union` 的 `cid/location/channel/upgradable/has_bonus` 项从投影实例直读。**任何写入**（含程序写与 `setClock`）后按依赖图拓扑序整根重算（值变才写回并追加 VarChange），不设「程序写不触发级联」的第二语义；`setClock` 另对声明 `time.*` 依赖的角色根级联。计划 = 模板声明 formula ∪ 实例携带 formula；数组按 `*` 展开、按元素下标枚举；依赖须同根、可解析、无环；从动末端无实例时跳过重算（保持现值）。直编写入的从动值不落账，级联重算覆盖。
+带 formula 的末端：任何通道都不接收手写值，由整根级联维护。求值作用域 = 该根投影后的整棵树——角色根 = 角色树 + 只读 `time` 注入（`{y,m,d,h,min}`，来自 `world.time`，不落盘、不可写、不在占位符路径空间）；世界根 = world 树自身。公式 binds 按合并后的声明根解析，可绑 `level.current`、`location.name`、`time.h`；`union` 的 `cid/location/channel` 项从投影实例直读。**任何写入**（含程序写与 `setClock`）后按依赖图拓扑序整根重算（值变才写回并追加 VarChange），不设「程序写不触发级联」的第二语义；`setClock` 另对声明 `time.*` 依赖的角色根级联。计划 = 模板声明 formula ∪ 实例携带 formula；数组按 `*` 展开、按元素下标枚举；依赖须同根、可解析、无环；从动末端无实例时跳过重算（保持现值）。直编写入的从动值不落账，级联重算覆盖。
 _Avoid_: 把从动当"只读存储"（它是计算值）；程序写绕开级联
 
 **Scan Bind（扫描绑定）**:

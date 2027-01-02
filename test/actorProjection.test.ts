@@ -3,7 +3,6 @@
  * - 玩家/NPC 同源：同一份真相对同一 CID，投影字段与角色读者注入源逐条一致；
  * - 扩员候选面：contact 要求同时钟、confirm 不比时钟，均与 eligibleGuestCids 同口径；
  * - 动作可见性：公共按 TAG 过滤、私有恒可见；
- * - 升级面板：等级差（pendingLevels）决定入口，bonus 只供显示，加点目标逐项门控；
  * - 玩家定位：isPlayer 末端字典序最小，无玩家角色 = null。
  */
 import assert from "node:assert/strict";
@@ -454,133 +453,6 @@ describe("actorProjection：动作视图", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 升级视图
-// ---------------------------------------------------------------------------
-
-const PROGRESS_TEMPLATE_RAW = {
-  world: { children: {} },
-  character: {
-    children: {
-      attachtags: "string_list",
-      has_tag: {
-        valueType: "tag_object_list",
-        formula: {
-          op: "union",
-          terms: [{ attach: [] as string[] }, { sys: "cid" }, { sys: "location" }, { sys: "channel" }],
-        },
-      },
-      stats: {
-        children: { HP: { children: { origin: "number", max: "number", current: "number" } } },
-      },
-    },
-  },
-};
-
-const ALLOC_PROGRESSION = {
-  pointsPerLevel: 3,
-  allocate: {
-    targets: [
-      { id: "HP", label: "体力", path: "characters.{cid}.stats.HP.origin", mode: { kind: "fixed", value: 1 } },
-      {
-        id: "LATE",
-        label: "后手",
-        path: "characters.{cid}.stats.HP.current",
-        mode: { kind: "dice", expr: "1d4" },
-        gate: { minLevel: 5 },
-      },
-    ],
-  },
-};
-
-/** 升级真相：模板带 stats 声明，玩家带等级差与余额。 */
-function progressTruth(overrides?: {
-  level?: { current: number; upgraded: number };
-  bonus?: number;
-  progression?: unknown;
-}): TruthStores {
-  const player = buildCharacterState({
-    cid: "C0",
-    name: "玩家",
-    isPlayer: true,
-    level: overrides?.level ?? { current: 4, upgraded: 2 },
-    bonus: overrides?.bonus ?? 6,
-    vars: {
-      attachtags: { value: [], tags: [] },
-      has_tag: { value: [], tags: [] },
-      stats: {
-        HP: {
-          origin: { value: 10, tags: [] },
-          max: { value: 20, tags: [] },
-          current: { value: 15, tags: [] },
-        },
-      },
-    },
-  });
-  return {
-    world: new WorldStore({ time: defaultWorldTimeInstance() }),
-    sys: new SysStore(
-      buildSysFile({
-        varsTemplate: PROGRESS_TEMPLATE_RAW,
-        ...(overrides?.progression !== undefined ? { progression: overrides.progression } : {}),
-      }),
-    ),
-    characters: new CharactersStore(characterTreesOf({ C0: player })),
-    events: new EventsStore(),
-    archive: new ArchiveStore(),
-    loreStore: LoreStore.initFrom({}),
-    promptsStore: buildPromptsStore(),
-  };
-}
-
-describe("actorProjection：升级视图", () => {
-  it("等级差 = 可进入加点面板；bonus 只供显示；加点目标逐项门控", () => {
-    const truth = progressTruth({ progression: ALLOC_PROGRESSION });
-    const parsed = parseSys(truth.sys.saveData());
-    const upgrade = buildActorInjectionProjection(truth, parsed, "C0").upgrade;
-
-    assert.equal(upgrade.enabled, true);
-    assert.equal(upgrade.pendingLevels, 2);
-    assert.equal(upgrade.bonus, 6);
-    assert.equal(upgrade.canUpgrade, true, "等级差 > 0 即可进入");
-    assert.deepEqual(upgrade.level, { current: 4, upgraded: 2 });
-
-    const hp = upgrade.attributes.find((attribute) => attribute.target === "HP");
-    assert.ok(hp);
-    assert.equal(hp.enabled, true);
-    assert.equal(hp.path, "characters.C0.stats.HP.origin");
-    assert.equal(hp.value, 10);
-    assert.equal(hp.detail, "上限 20 / 当前 15");
-    assert.equal(hp.modeText, "1 点 = +1");
-
-    const late = upgrade.attributes.find((attribute) => attribute.target === "LATE");
-    assert.ok(late);
-    assert.equal(late.enabled, false);
-    assert.equal(late.lockedReason, "需要等级 5");
-    assert.equal(late.modeText, "1 点 = 1d4");
-  });
-
-  it("等级已处理完但 bonus > 0：canUpgrade = false（余额不构成入口）", () => {
-    const truth = progressTruth({ level: { current: 3, upgraded: 3 }, bonus: 9, progression: ALLOC_PROGRESSION });
-    const parsed = parseSys(truth.sys.saveData());
-    const upgrade = buildActorInjectionProjection(truth, parsed, "C0").upgrade;
-    assert.equal(upgrade.pendingLevels, 0);
-    assert.equal(upgrade.bonus, 9);
-    assert.equal(upgrade.canUpgrade, false);
-  });
-
-  it("无进度配置：enabled = false，不进入面板，无加点目标行", () => {
-    const truth = progressTruth();
-    const parsed = parseSys(truth.sys.saveData());
-    const upgrade = buildActorInjectionProjection(truth, parsed, "C0").upgrade;
-    assert.equal(upgrade.enabled, false);
-    assert.equal(upgrade.canUpgrade, false);
-    assert.deepEqual(upgrade.attributes, []);
-    assert.equal(upgrade.pendingLevels, 2);
-    assert.equal(upgrade.bonus, 6);
-  });
-});
-
-// ---------------------------------------------------------------------------
 // 玩家定位
 // ---------------------------------------------------------------------------
 
@@ -622,7 +494,6 @@ describe("actorProjection：玩家定位", () => {
             },
           },
         },
-        progression: ALLOC_PROGRESSION,
       },
       world: {
         actions: [buildActionElement(ATTACK)],
@@ -696,6 +567,5 @@ describe("actorProjection：玩家定位", () => {
     assert.deepEqual(deadView.wake.candidates, []);
     assert.equal(deadView.channel.canLeave, false);
     assert.deepEqual(deadView.actions.available, []);
-    assert.equal(deadView.upgrade.canUpgrade, false);
   });
 });

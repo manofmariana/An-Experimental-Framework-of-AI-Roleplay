@@ -73,8 +73,8 @@
   - `contact{tool, targets[], mode?, publicCids?}`（`tool` = 角色树 `tools` 中的工具名，目标须在该工具的 `list` 内；`mode`/`publicCids` 只控制邀请者一侧）；
   - `wake{target}`；
   - `confirm{mode?, publicCids?}`（只控制被邀请者一侧，被唤醒时忽略）；
-  - `action{action, targetIds[]}`（每步至多一个且只能与 `gm_request` 共存）；
-  - `upgrade`。
+  - `action{action, targetIds[]}`（每步至多一个且只能与 `gm_request` 共存）。
+  - 可选 `ui_markers?: string[]` 写入该步 `workingset` 条目的 `ui_markers` 系统末端，供 `triggers.json` 声明式开启 `immediate` 或 `persistent` 界面事件（不作为封闭标记枚举）。
   - 程序只读结构化字段、不做行内文本解析。标记本身即抛、不直入工作集——解析后只有即时程序作用；**注入镜像 = 程序在消费点生成的系统通知条目**（`gm_request`/`leave`/`contact`；`confirm` 是应答本身、`wake` 是即时调度作用，二者均不生成），随工作集清算消亡（条目结构/挂载见 `DESIGN.md` §6.1，取舍见 [adr/0013](../adr/0013-marker-notice-entries.md)）。
 - **离开标记（`leave`）**：
   - 只对**频道持有者**可用（普通同地点组不输出 `leave`，离组只由 GM 结算；非持有者输出 `leave` = 整步拒绝）。
@@ -171,6 +171,10 @@
 - **旅途接近相遇（`encounter_tick`）与平和唤醒（`peacefulWake`）**：
   - **`encounter_tick`**：`deriveNext` 在比较 `statusDue` 与 `selectFront` 时一并纳入 `snapshot.nextEncounter`；当 `nextEncounter.time` 最早时优先派发 `encounter_tick`（`phaseOf` 归入 `await_status`）。`stepEncounterTick` 推进时钟、执行旅途插值与到期 `fixed_time` 状态结算，将相遇双方中断于相遇坐标、共享 `locationName` 并对齐 `timer = clock`，随后经 `rederiveGroups` 合并编组与求值触发器。
   - **`peacefulWake`**：当常规突发未命中且 `mapsRegistry.travel.peacefulWake` 开启时，对存在在途成员且 `travel.peacefulWakeCount < maxWakesPerTrip` 的沉睡组按配置概率投骰，命中则执行非恶性旅途唤醒步（归档 `kind="incident"`、`peaceful: true`、无恶性/程度判定，递增 `peacefulWakeCount`）。
+- **`immediate` 界面事件独占子阶段（`ui_event`）**：
+  - 调度器新增 `PendingImmediateUiEvent` 与纯函数 `selectImmediateUiEvent`（确定性排序：仅存活角色 → 玩家优先 → `initiative` 降序 → `targetCid` 升序 → `id` 升序），产出 `NextCommand.type = "ui_event"`，对应 `DerivedPhase` 新增 `"await_ui_event_player" | "await_ui_event_npc"`。
+  - 插入优先级：紧跟 `prose`（Branch 1）之后，先于 `encounter_tick` / `status_tick` / `selectFront`（Branch 2）执行——保证例如“击杀获得经验达标”等触发结果在攻击步提交并完成正文衔接后、下一名角色行动前立即进入独占界面事件。
+  - 玩家侧阻塞普通行动输入并由前端自动弹出独占事件窗；NPC 侧由 `executeNpcUiEventFlow` 驱动多轮预览生成与校验落盘，完成后自动返回常规调度。
 
 ---
 

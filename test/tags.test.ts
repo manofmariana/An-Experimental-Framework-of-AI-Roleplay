@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  BONUS_TAG,
   FAPPEAR_TAG,
   FORCE_OMNISCIENT_TAG,
   SYSTEM_OMNISCIENT_TAG,
   SYSTEM_TAG_NAMES,
   TAG_CATEGORIES,
-  UPGRADE_TAG,
   isSystemOmniscientTag,
 } from "../src/tags/registry.js";
 import {
@@ -52,10 +50,10 @@ describe("TAG_CATEGORIES / SYSTEM_TAG_NAMES", () => {
     const names = new Set<string>(SYSTEM_TAG_NAMES);
     assert.ok(names.has(SYSTEM_OMNISCIENT_TAG));
     assert.ok(names.has(FORCE_OMNISCIENT_TAG));
-    assert.ok(names.has(UPGRADE_TAG));
-    assert.ok(names.has(BONUS_TAG));
     assert.ok(names.has(FAPPEAR_TAG));
     assert.ok(!names.has("全知"));
+    assert.ok(!names.has("upgrade"));
+    assert.ok(!names.has("bonus"));
     assert.equal(isSystemOmniscientTag(SYSTEM_OMNISCIENT_TAG), true);
     assert.equal(isSystemOmniscientTag(FORCE_OMNISCIENT_TAG), true);
     assert.equal(isSystemOmniscientTag("全知"), false);
@@ -435,7 +433,7 @@ describe("applyTagDetags / extendAllChains / applyTagDelta", () => {
 
   it("extendAllChains：空集返回 [[tag]]，非空集追加到每条链", () => {
     assert.deepEqual(extendAllChains([], FAPPEAR_TAG), [[FAPPEAR_TAG]]);
-    assert.deepEqual(extendAllChains([["cid"]], UPGRADE_TAG), [["cid", UPGRADE_TAG]]);
+    assert.deepEqual(extendAllChains([["cid"]], "custom"), [["cid", "custom"]]);
   });
 
   it("applyTagDelta 按 add → detag → extend 顺序组合变换", () => {

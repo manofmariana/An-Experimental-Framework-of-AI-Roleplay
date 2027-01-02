@@ -414,7 +414,7 @@ describe("数值规则扫描级联：scan 绑定经 items[*].effects 重算", ()
 // 从动求值作用域：系统字段与只读 time（公式 binds 走合并后的声明根）
 // max = origin + level.current；clock2 = time.clock * 2 与 season_copy = time.season 后缀
 // （time 依赖模板公式：角色根读 world 级联后的 world.time 分叉）。
-// tags 池 union terms 含 upgradable/has_bonus sys 项（池由级联维护，无专用刷新通道）。
+// tags 池 union terms 含 cid/location/channel sys 项（池由级联维护，无专用刷新通道）。
 // ---------------------------------------------------------------------------
 
 const SCOPE_WORLD_ID = `w-cascade-scope-${process.pid}`;
@@ -448,8 +448,6 @@ const SCOPE_TEMPLATE_RAW = {
             { sys: "cid" },
             { sys: "location" },
             { sys: "channel" },
-            { sys: "upgradable" },
-            { sys: "has_bonus" },
           ],
         },
       },
@@ -539,23 +537,22 @@ describe("从动级联：求值作用域 = 投影树 + 只读 time（系统字�
     assert.equal(valueOf(varsOf(session, "C0")["max"]), 11, "origin 10 + level.current 1");
     assert.equal(valueOf(varsOf(session, "C1001")["clock2"]), 0, "time.clock = 0");
     assert.equal(valueOf(varsOf(session, "C1001")["plain"]), 11);
-    assert.deepEqual(tagNamesOf(session, "C1001"), ["C1001", "loc_A"], "level 已兑现、bonus 0 = 无派生项");
+    assert.deepEqual(tagNamesOf(session, "C1001"), ["C1001", "loc_A"], "初始无额外派生项");
   });
 
-  it("GM delta 写 level.current / location / bonus → max 与 tags 池同 commit 重算", async () => {
+  it("GM delta 写 level.current / location → max 与 tags 池同 commit 重算", async () => {
     const { session, runId } = makeScopeSession("gm-delta", [
       gmSkip([
         { path: "characters.C1001.level.current", op: "=", value: 4 },
         { path: "characters.C1001.location", op: "=", value: { name: "loc_C" } },
-        { path: "characters.C1001.bonus", op: "=", value: 3 },
       ]),
     ]);
     await runGmStep(session);
     assert.equal(valueOf(varsOf(session, "C1001")["max"]), 14, "程序/通用写后按新 level.current 重算");
     assert.deepEqual(
       tagNamesOf(session, "C1001"),
-      ["C1001", "loc_C", "upgrade", "bonus"],
-      "地点更名入池；level.current > upgraded 与 bonus > 0 派生项由级联维护（无 refreshTagsPool）",
+      ["C1001", "loc_C"],
+      "地点更名入池由级联维护（无 refreshTagsPool）",
     );
     assert.ok(!tagNamesOf(session, "C1001").includes("loc_A"), "旧地点名出池");
     const effects = currentEffects(runId);
@@ -568,15 +565,14 @@ describe("从动级联：求值作用域 = 投影树 + 只读 time（系统字�
   it("程序写（setVars：升级账本/发点）→ max 重算；级联写回不产生二次级联", () => {
     const { session } = makeScopeSession("program");
     const internals = scopeInternals(session);
-    const changes = internals.characters.setVars("C1001", { level: { current: 5, upgraded: 1 }, bonus: 2 });
+    const changes = internals.characters.setVars("C1001", { level: { current: 5, upgraded: 1 }, location: { name: "loc_D" } });
     assert.equal(valueOf(varsOf(session, "C1001")["max"]), 15, "level.current 5 → 10 + 5");
-    assert.deepEqual(tagNamesOf(session, "C1001"), ["C1001", "loc_A", "upgrade", "bonus"]);
+    assert.deepEqual(tagNamesOf(session, "C1001"), ["C1001", "loc_D"]);
     assert.equal(changes.filter((c) => c.path === "characters.C1001.max").length, 1, "派生值写回只出现一次");
     assert.equal(changes.filter((c) => c.path === "characters.C1001.has_tag").length, 1, "池写回只出现一次（无递归级联）");
 
-    // 处理完等级、花光点数 → 两个派生项都出池（同一级联维护进/出）
-    const cleared = internals.characters.setVars("C1001", { level: { current: 5, upgraded: 5 }, bonus: 0 });
-    assert.deepEqual(tagNamesOf(session, "C1001"), ["C1001", "loc_A"], "upgrade / bonus TAG 出池");
+    const cleared = internals.characters.setVars("C1001", { location: { name: "loc_A" } });
+    assert.deepEqual(tagNamesOf(session, "C1001"), ["C1001", "loc_A"], "loc_D 出池、loc_A 回池");
     assert.ok(cleared.some((c) => c.path === "characters.C1001.has_tag"), "出池同样追加池 VarChange");
   });
 

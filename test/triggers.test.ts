@@ -433,4 +433,42 @@ describe("跨轴等值键剪枝的绑定元组枚举", () => {
     );
     assert.ok(tuples.every((tuple) => tuple.bindingOwners["c"] === tuple.bindings["c"]));
   });
+
+  it("ui_event 效果保留 mode / scope / lifecycle 字段", () => {
+    const registry = parseTriggersRegistry([
+      custom({
+        id: "t_ui_mode",
+        bindings: [{ var: "c", source: "characters[*]" }],
+        effects: [
+          {
+            type: "ui_event",
+            event: "shop",
+            target: "c",
+            mode: "persistent",
+            scope: "location",
+            lifecycle: "while_true",
+            payload: { actor: "${c.cid}" },
+          },
+        ],
+      }),
+    ]);
+    const trigger = registry.triggers.find((item) => item.id === "t_ui_mode")!;
+    assert.deepEqual(trigger.effects[0], {
+      type: "ui_event",
+      event: "shop",
+      target: "c",
+      mode: "persistent",
+      scope: "location",
+      lifecycle: "while_true",
+      payload: { actor: "${c.cid}" },
+    });
+    assert.throws(() =>
+      parseTriggersRegistry([
+        custom({
+          id: "t_ui_bad_mode",
+          effects: [{ type: "ui_event", event: "shop", mode: "bad" } as never],
+        }),
+      ]),
+    );
+  });
 });

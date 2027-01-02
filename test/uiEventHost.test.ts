@@ -6,6 +6,8 @@ import { describe, it } from "node:test";
 import {
   buildPlayerOverrides,
   buildUiAvatarPickedPayload,
+  buildUiContextPayload,
+  buildUiGenerateResultPayload,
   buildUiInitPayload,
   buildUiResultPayload,
   clampIframeHeight,
@@ -15,6 +17,8 @@ import {
   MAX_IFRAME_HEIGHT,
   MIN_IFRAME_HEIGHT,
   normalizeCreationStateMessage,
+  normalizeUiEventMap,
+  normalizeUiGenerateMessage,
   normalizeUiMessage,
   normalizeUiSubmitMessage,
   UI_MSG,
@@ -25,6 +29,9 @@ import {
   createUiEventModalHost,
   mountUiIframeHost,
 } from "../web/views/ui-event-host.js";
+import { createProtocol } from "../web/protocol.js";
+import { createSessionStore, selectBusy } from "../web/session-store.js";
+import { derivePlayBanner } from "../web/views/play-status-model.js";
 
 // ---------------------------------------------------------------------------
 // 极简 fake DOM & fake window/document 桩
@@ -215,7 +222,12 @@ describe("ui-event-host-model: 统一协议规范化、创角状态机与队列�
     assert.equal(Object.prototype.hasOwnProperty.call(out.vars, "__proto__"), false);
     assert.equal(Object.prototype.hasOwnProperty.call(out.vars, "constructor"), false);
 
-    assert.deepEqual(normalizeUiSubmitMessage({}), { requestId: null, vars: {} });
+    assert.deepEqual(normalizeUiSubmitMessage({}), {
+      requestId: null,
+      vars: {},
+      done: true,
+      dismiss: false,
+    });
   });
 
   it("clampIframeHeight / normalizeCreationStateMessage / buildPlayerOverrides 与 createCreationHostModel 状态机", () => {
@@ -964,5 +976,662 @@ describe("createCreationHost: 统一 ofair:ui:* 创角宿主、剪裁与切包�
     assert.equal(host.hasCustomCreator(), false);
     assert.equal(host.root.hidden, true);
     host.destroy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4. GAP-025 Batch A3: ofair:ui:generate / 多轮 done: false / 驻留事件 / ui_event_busy
+// ---------------------------------------------------------------------------
+
+describe("Batch A3: model 规范化与载荷构造", () => {
+  it("normalizeUiMessage 识别 ofair:ui:generate；normalizeUiGenerateMessage 过滤字段", () => {
+    assert.equal(normalizeUiMessage({ type: UI_MSG.GENERATE, generator: "skill" })?.kind, "generate");
+    const parsed = normalizeUiGenerateMessage({
+      requestId: "g-1",
+      generator: "  skill_pool  ",
+      spec: { tier: 2 },
+      count: 3,
+      excludeNames: ["  火球 ", "", 123, "冰锥"],
+      previewVars: { level: 5, __proto__: { bad: 1 }, empty: undefined },
+    });
+    assert.deepEqual(parsed, {
+      requestId: "g-1",
+      generator: "skill_pool",
+      spec: { tier: 2 },
+      count: 3,
+      excludeNames: ["火球", "冰锥"],
+      previewVars: { level: 5 },
+    });
+    assert.deepEqual(normalizeUiGenerateMessage({ count: -1, generator: "x" }), {
+      requestId: null,
+      generator: "x",
+    });
+  });
+
+  it("normalizeUiSubmitMessage 提取 done / summary / dismiss", () => {
+    assert.deepEqual(normalizeUiSubmitMessage({ requestId: "s1", vars: { a: 1 } }), {
+      requestId: "s1",
+      vars: { a: 1 },
+      done: true,
+      dismiss: false,
+    });
+    assert.deepEqual(
+      normalizeUiSubmitMessage({
+        requestId: "s2",
+        vars: { a: 2 },
+        done: false,
+        summary: "  选择了第 1 轮技能  ",
+      }),
+      {
+        requestId: "s2",
+        vars: { a: 2 },
+        done: false,
+        summary: "选择了第 1 轮技能",
+        dismiss: false,
+      },
+    );
+    assert.deepEqual(normalizeUiSubmitMessage({ requestId: "s3", dismiss: true }), {
+      requestId: "s3",
+      vars: {},
+      done: true,
+      dismiss: true,
+    });
+  });
+
+  it("buildUiGenerateResultPayload / buildUiContextPayload / buildUiResultPayload(done) / buildUiInitPayload / normalizeUiEventMap", () => {
+    assert.deepEqual(
+      buildUiGenerateResultPayload({
+        requestId: "g1",
+        ok: true,
+        items: [{ instance: { name: "烈焰斩" }, action: "add" }],
+        remainingCalls: 2,
+      }),
+      {
+        type: UI_MSG.GENERATE_RESULT,
+        requestId: "g1",
+        ok: true,
+        items: [{ instance: { name: "烈焰斩" }, action: "add" }],
+        remainingCalls: 2,
+      },
+    );
+    assert.deepEqual(
+      buildUiContextPayload({
+        revision: 42,
+        world: { turn: 3 },
+        player: { level: 2 },
+        payload: { round: 2 },
+        pendingId: "p-1",
+      }),
+      {
+        type: UI_MSG.CONTEXT,
+        revision: 42,
+        world: { turn: 3 },
+        player: { level: 2 },
+        payload: { round: 2 },
+        pendingId: "p-1",
+      },
+    );
+    assert.deepEqual(
+      buildUiResultPayload({ requestId: "r1", ok: true, revision: 12, changedPaths: ["x"], done: false }),
+      {
+        type: UI_MSG.RESULT,
+        requestId: "r1",
+        ok: true,
+        revision: 12,
+        changedPaths: ["x"],
+        done: false,
+      },
+    );
+    const init = buildUiInitPayload({
+      event: "level_up",
+      worldSetId: "rpg",
+      revision: 8,
+      mode: "immediate",
+      pendingId: "imm-1",
+      generators: ["skill"],
+    });
+    assert.equal(init.event, "level_up");
+    if ("mode" in init) {
+      assert.equal(init.mode, "immediate");
+      assert.equal(init.pendingId, "imm-1");
+      assert.deepEqual(init.generators, ["skill"]);
+    } else {
+      assert.fail("expected non-creation init payload");
+    }
+
+    const map = normalizeUiEventMap({
+      events: [
+        {
+          event: "shop",
+          entryUrl: "/api/worlds/rpg/ui/shop.html",
+          title: " 铁匠铺 ",
+          mode: " persistent ",
+          scope: " location ",
+          generators: ["loot"],
+        },
+      ],
+    });
+    const entry = map.get("shop")!;
+    assert.equal(entry.title, "铁匠铺");
+    assert.equal(entry.mode, "persistent");
+    assert.equal(entry.scope, "location");
+    assert.deepEqual(entry.generators, ["loot"]);
+  });
+});
+
+describe("Batch A3: createUiEventModalHost generate 串行锁与中止 / 多轮 / 驻留", () => {
+  it("ofair:ui:generate 支持串行锁、状态栏显示、Abort 中止与正常回传", async () => {
+    const win = createFakeWindow();
+    const doc = createFakeDoc("light");
+    const mounted: FakeEl[] = [];
+    const genCalls: Array<{ body: Record<string, unknown>; signal?: AbortSignal }> = [];
+    let pendingResolve: ((val: unknown) => void) | null = null;
+    const setPendingResolve = (fn: (val: unknown) => void) => {
+      pendingResolve = fn;
+    };
+
+    const host = createUiEventModalHost({
+      el: createFakeEl,
+      win,
+      doc,
+      getRunId: () => "run-gen",
+      mountModal: (overlay: FakeEl) => {
+        mounted.push(overlay);
+      },
+      trackModal: (overlay: FakeEl) => () => overlay.remove(),
+      api: async (path: string, method = "GET", body?: unknown, options?: { signal?: AbortSignal }) => {
+        if (path === "/api/session/ui-event/context") {
+          return {
+            worldSetId: "rpg",
+            revision: 7,
+            world: {},
+            player: { name: "主角" },
+            pendingEvents: [],
+          };
+        }
+        if (path === "/api/worlds/rpg/ui-events") {
+          return {
+            events: [
+              {
+                event: "level_up",
+                title: "升级",
+                mode: "immediate",
+                generators: ["skill"],
+                entryUrl: "/api/worlds/rpg/ui/level.html",
+              },
+            ],
+          };
+        }
+        if (path === "/api/session/ui-event/generate" && method === "POST") {
+          const signal = options?.signal;
+          genCalls.push({ body: body as Record<string, unknown>, ...(signal ? { signal } : {}) });
+          return new Promise((resolve, reject) => {
+            setPendingResolve(resolve);
+            signal?.addEventListener("abort", () => {
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+          });
+        }
+        throw new Error(`unexpected ${method} ${path}`);
+      },
+    });
+
+    await host.handleUiEvents([{ event: "level_up", pendingId: "imm-1", payload: { round: 1 } }]);
+    assert.equal(mounted.length, 1);
+    const modal = mounted[0]!;
+    const iframe = findFirst(modal, (n) => n.tag === "iframe")!;
+    const genBar = findFirst(modal, (n) => n.className.includes("of-ui-event-gen-bar"))!;
+    const stopBtn = findFirst(modal, (n) => n.className.includes("of-ui-event-gen-stop"))!;
+    assert.equal(genBar.hidden, true);
+
+    // 1) 发起生成 → genBar 显示 + 并发请求被串行锁拒绝
+    win.dispatchMessage(iframe.contentWindow, {
+      type: UI_MSG.GENERATE,
+      requestId: "g1",
+      generator: "skill",
+      count: 3,
+      excludeNames: ["火球"],
+    });
+    assert.equal(genBar.hidden, false);
+    assert.equal(genCalls.length, 1);
+    assert.deepEqual(genCalls[0]!.body, {
+      baseRevision: 7,
+      event: "level_up",
+      generator: "skill",
+      pendingId: "imm-1",
+      count: 3,
+      excludeNames: ["火球"],
+    });
+
+    win.dispatchMessage(iframe.contentWindow, {
+      type: UI_MSG.GENERATE,
+      requestId: "g2",
+      generator: "skill",
+    });
+    assert.deepEqual(iframe.postedMessages.at(-1)?.msg, {
+      type: UI_MSG.GENERATE_RESULT,
+      requestId: "g2",
+      ok: false,
+      error: "已有 AI 生成正在进行中",
+    });
+
+    // 2) 点击停止按钮中止 → 回传已取消生成并隐藏 genBar
+    stopBtn.onclick?.();
+    await flushMicrotasks();
+    assert.equal(genCalls[0]!.signal?.aborted, true);
+    assert.equal(genBar.hidden, true);
+    assert.deepEqual(iframe.postedMessages.at(-1)?.msg, {
+      type: UI_MSG.GENERATE_RESULT,
+      requestId: "g1",
+      ok: false,
+      error: "已取消生成",
+    });
+
+    // 3) 再次生成并成功返回
+    win.dispatchMessage(iframe.contentWindow, {
+      type: UI_MSG.GENERATE,
+      requestId: "g3",
+      generator: "skill",
+    });
+    assert.equal(genBar.hidden, false);
+    if (pendingResolve !== null) {
+      (pendingResolve as (val: unknown) => void)({
+        ok: true,
+        event: "level_up",
+        generator: "skill",
+        items: [{ instance: { name: "风刃" }, action: "add" }],
+        remainingCalls: 1,
+      });
+    }
+    await flushMicrotasks();
+    assert.equal(genBar.hidden, true);
+    assert.deepEqual(iframe.postedMessages.at(-1)?.msg, {
+      type: UI_MSG.GENERATE_RESULT,
+      requestId: "g3",
+      ok: true,
+      items: [{ instance: { name: "风刃" }, action: "add" }],
+      remainingCalls: 1,
+    });
+
+    host.dispose();
+  });
+
+  it("ofair:ui:submit done: false 保持弹窗开启并刷新回发 ofair:ui:context，done: true 后关闭并推进队列", async () => {
+    const win = createFakeWindow();
+    const doc = createFakeDoc("light");
+    const mounted: FakeEl[] = [];
+    const submitBodies: Array<Record<string, unknown>> = [];
+    let rev = 10;
+    let playerLevel = 1;
+
+    const host = createUiEventModalHost({
+      el: createFakeEl,
+      win,
+      doc,
+      getRunId: () => "run-multi",
+      mountModal: (overlay: FakeEl) => {
+        mounted.push(overlay);
+      },
+      trackModal: (overlay: FakeEl) => () => overlay.remove(),
+      api: async (path: string, method = "GET", body?: unknown) => {
+        if (path === "/api/session/ui-event/context") {
+          return {
+            worldSetId: "rpg",
+            revision: rev,
+            world: { turn: 2 },
+            player: { name: "主角", level: playerLevel },
+            pendingEvents: [],
+          };
+        }
+        if (path === "/api/worlds/rpg/ui-events") {
+          return {
+            events: [
+              { event: "level_up", title: "连升", entryUrl: "/api/worlds/rpg/ui/level.html" },
+              { event: "after", title: "后续", entryUrl: "/api/worlds/rpg/ui/after.html" },
+            ],
+          };
+        }
+        if (path === "/api/session/ui-event/submit" && method === "POST") {
+          const rec = body as Record<string, unknown>;
+          submitBodies.push(rec);
+          rev += 1;
+          playerLevel += 1;
+          return { ok: true, revision: rev, changedPaths: ["player.level"], done: rec.done };
+        }
+        throw new Error(`unexpected ${method} ${path}`);
+      },
+    });
+
+    await host.handleUiEvents([
+      { event: "level_up", pendingId: "p-multi", payload: { pendingLevels: 2 } },
+      { event: "after", pendingId: "p-after", payload: {} },
+    ]);
+    assert.equal(mounted.length, 1);
+    const iframe1 = findFirst(mounted[0]!, (n) => n.tag === "iframe")!;
+
+    // 第 1 轮提交：done: false
+    win.dispatchMessage(iframe1.contentWindow, {
+      type: UI_MSG.SUBMIT,
+      requestId: "r1",
+      vars: { "player.level": 2 },
+      done: false,
+      summary: "升到 2 级",
+    });
+    await flushMicrotasks();
+
+    assert.equal(mounted.length, 1, "done: false 不得关闭或推进到下一条");
+    assert.deepEqual(submitBodies[0], {
+      baseRevision: 10,
+      event: "level_up",
+      vars: { "player.level": 2 },
+      pendingId: "p-multi",
+      done: false,
+      summary: "升到 2 级",
+    });
+    const lastTwo = iframe1.postedMessages.slice(-2).map((m) => m.msg);
+    assert.deepEqual(lastTwo[0], {
+      type: UI_MSG.RESULT,
+      requestId: "r1",
+      ok: true,
+      done: false,
+      revision: 11,
+      changedPaths: ["player.level"],
+    });
+    assert.deepEqual(lastTwo[1], {
+      type: UI_MSG.CONTEXT,
+      revision: 11,
+      world: { turn: 2 },
+      player: { name: "主角", level: 2 },
+      payload: { pendingLevels: 2 },
+      pendingId: "p-multi",
+    });
+
+    // 第 2 轮提交：done: true → 关闭并推进到 after
+    win.dispatchMessage(iframe1.contentWindow, {
+      type: UI_MSG.SUBMIT,
+      requestId: "r2",
+      vars: { "player.level": 3 },
+      done: true,
+      summary: "升到 3 级",
+    });
+    await flushMicrotasks();
+
+    assert.deepEqual(submitBodies[1], {
+      baseRevision: 11,
+      event: "level_up",
+      vars: { "player.level": 3 },
+      pendingId: "p-multi",
+      done: true,
+      summary: "升到 3 级",
+    });
+    assert.equal(mounted.length, 2, "done: true 关闭当前并自动弹出后续事件");
+    const title2 = findFirst(mounted[1]!, (n) => n.className.includes("of-ui-event-title"));
+    assert.equal(title2?.textContent, "后续");
+
+    host.dispose();
+  });
+
+  it("openMountedEvent 关闭不发 dismiss；显式 submit({ dismiss: true }) 才发送 dismiss；syncPendingEvents 优先 activeImmediate 并回调 mounted/uiBusy", async () => {
+    const win = createFakeWindow();
+    const doc = createFakeDoc("light");
+    const mounted: FakeEl[] = [];
+    const submitBodies: Array<Record<string, unknown>> = [];
+    const mountedHistory: Array<Array<Record<string, unknown>>> = [];
+    const busyHistory: Array<Record<string, unknown> | null> = [];
+    let activeImmediate: Record<string, unknown> | null = null;
+    let mountedList: Array<{ id: string; event: string; title: string; mode: string; locationName: string }> = [
+      { id: "m-shop", event: "shop", title: "杂货铺", mode: "persistent", locationName: "集市" },
+    ];
+    let uiBusy: Record<string, unknown> | null = {
+      cid: "C2",
+      name: "阿青",
+      event: "level_up",
+      title: "突破",
+      round: 1,
+      maxRounds: 2,
+      phase: "generating",
+    };
+
+    const host = createUiEventModalHost({
+      el: createFakeEl,
+      win,
+      doc,
+      getRunId: () => "run-mounted",
+      mountModal: (overlay: FakeEl) => {
+        mounted.push(overlay);
+      },
+      trackModal: (overlay: FakeEl) => () => overlay.remove(),
+      onMountedChange: (list) => mountedHistory.push(list as Array<Record<string, unknown>>),
+      onUiBusyChange: (busy) => busyHistory.push(busy as Record<string, unknown> | null),
+      api: async (path: string, method = "GET", body?: unknown) => {
+        if (path === "/api/session/ui-event/context") {
+          return {
+            worldSetId: "rpg",
+            revision: 30,
+            world: {},
+            player: { name: "主角" },
+            activeImmediate,
+            pendingEvents: [],
+            mountedEvents: mountedList,
+            uiBusy,
+          };
+        }
+        if (path === "/api/worlds/rpg/ui-events") {
+          return {
+            events: [
+              { event: "shop", title: "杂货铺", mode: "persistent", entryUrl: "/api/worlds/rpg/ui/shop.html" },
+              { event: "duel", title: "决斗", mode: "immediate", entryUrl: "/api/worlds/rpg/ui/duel.html" },
+            ],
+          };
+        }
+        if (path === "/api/session/ui-event/submit" && method === "POST") {
+          submitBodies.push(body as Record<string, unknown>);
+          mountedList = [];
+          return { ok: true, revision: 31, changedPaths: [], dismissed: true };
+        }
+        throw new Error(`unexpected ${method} ${path}`);
+      },
+    });
+
+    const syncRes = await host.syncPendingEvents({ autoOpen: false });
+    assert.equal(syncRes.mountedEvents.length, 1);
+    assert.equal(mountedHistory.at(-1)?.length, 1);
+    assert.equal(busyHistory.at(-1)?.name, "阿青");
+
+    // 1) 打开驻留事件 → 点击关闭钮 → 不发 dismiss
+    const opened = await host.openMountedEvent(mountedList[0]!);
+    assert.equal(opened, true);
+    assert.equal(mounted.length, 1);
+    const closeBtn1 = findFirst(mounted[0]!, (n) => n.className.includes("of-ui-event-close"))!;
+    closeBtn1.onclick?.();
+    await flushMicrotasks();
+    assert.equal(submitBodies.length, 0, "关闭驻留事件不得自动发 dismiss");
+
+    // 2) 再次打开 → 显式发送 submit({ dismiss: true }) → 发 dismiss 并刷新 mountedEvents
+    await host.openMountedEvent(mountedList[0]!);
+    assert.equal(mounted.length, 2);
+    const iframe2 = findFirst(mounted[1]!, (n) => n.tag === "iframe")!;
+    win.dispatchMessage(iframe2.contentWindow, {
+      type: UI_MSG.SUBMIT,
+      requestId: "d1",
+      dismiss: true,
+    });
+    await flushMicrotasks();
+    assert.equal(submitBodies.length, 1);
+    assert.deepEqual(submitBodies[0], {
+      baseRevision: 30,
+      event: "shop",
+      dismiss: true,
+      pendingId: "m-shop",
+    });
+    assert.equal(mountedHistory.at(-1)?.length, 0, "显式 dismiss 后重新拉取刷新驻留栏");
+
+    // 3) activeImmediate 优先级最高
+    activeImmediate = { id: "imm-duel", event: "duel", mode: "immediate", payload: {} };
+    uiBusy = null;
+    const immRes = await host.syncPendingEvents();
+    assert.equal(immRes.queuedCount, 1);
+    assert.equal(mounted.length, 3);
+    const title3 = findFirst(mounted[2]!, (n) => n.className.includes("of-ui-event-title"));
+    assert.equal(title3?.textContent, "决斗");
+    assert.equal(busyHistory.at(-1), null);
+
+    host.dispose();
+  });
+});
+
+describe("Batch A3: session-store / protocol / derivePlayBanner 对 ui_event_busy 与新相位的支持", () => {
+  it("protocol 将 ui_event_busy 路由进 session-store，快照/换档清空，selectBusy 同步置位", () => {
+    const store = createSessionStore();
+    const protocol = createProtocol({
+      transport: { send: () => true },
+      store,
+    });
+    store.dispatch({
+      type: "snapshot",
+      runId: "r-1",
+      revision: 1,
+      state: { world: {}, characters: {} },
+      events: [],
+      history: { mode: "full", turns: [] },
+      pipeline: { seq: 1, phase: "await_player", interrupted: false, kind: null, pending_incident: false, pendingInvitation: null },
+    });
+    assert.equal(store.getState().uiEventBusy, null);
+    assert.equal(selectBusy(store.getState()), false);
+
+    protocol.handleMessage({
+      type: "ui_event_busy",
+      runId: "r-1",
+      active: true,
+      cid: "C2",
+      name: "阿青",
+      event: "level_up",
+      title: "突破",
+      round: 2,
+      maxRounds: 3,
+      phase: "generating",
+    });
+    assert.deepEqual(store.getState().uiEventBusy, {
+      cid: "C2",
+      name: "阿青",
+      event: "level_up",
+      title: "突破",
+      round: 2,
+      maxRounds: 3,
+      phase: "generating",
+    });
+    assert.equal(selectBusy(store.getState()), true);
+
+    // 异 run 消息被忽略
+    protocol.handleMessage({
+      type: "ui_event_busy",
+      runId: "other-run",
+      active: false,
+      cid: "C2",
+      event: "level_up",
+    });
+    assert.notEqual(store.getState().uiEventBusy, null);
+
+    // active: false 清空
+    protocol.handleMessage({
+      type: "ui_event_busy",
+      runId: "r-1",
+      active: false,
+      cid: "C2",
+      event: "level_up",
+    });
+    assert.equal(store.getState().uiEventBusy, null);
+    assert.equal(selectBusy(store.getState()), false);
+
+    // 切档快照自动清空
+    protocol.handleMessage({
+      type: "ui_event_busy",
+      runId: "r-1",
+      active: true,
+      cid: "C2",
+      name: "阿青",
+      event: "level_up",
+    });
+    store.dispatch({
+      type: "snapshot",
+      runId: "r-2",
+      revision: 0,
+      state: { world: {}, characters: {} },
+      events: [],
+      history: { mode: "full", turns: [] },
+      pipeline: { seq: 0, phase: "await_player", interrupted: false, kind: null, pending_incident: false, pendingInvitation: null },
+    });
+    assert.equal(store.getState().uiEventBusy, null);
+  });
+
+  it("derivePlayBanner 渲染 ui_event_busy、await_ui_event_player 与 await_ui_event_npc", () => {
+    const busyBanner = derivePlayBanner({
+      connection: "open",
+      runId: "r-1",
+      streaming: null,
+      uiEventBusy: {
+        cid: "C2",
+        name: "阿青",
+        event: "level_up",
+        title: "突破",
+        round: 1,
+        maxRounds: 2,
+        phase: "generating",
+      },
+      pipeline: { phase: "await_ui_event_npc" },
+    });
+    assert.deepEqual(busyBanner, {
+      kind: "ui_event_busy",
+      tone: "info",
+      message: "阿青 正在处理 突破（第 1/2 轮 · 生成候选中）…",
+    });
+
+    const decidingBanner = derivePlayBanner({
+      connection: "open",
+      runId: "r-1",
+      streaming: null,
+      uiEventBusy: {
+        cid: "C2",
+        name: "阿青",
+        event: "shop",
+        round: 2,
+        phase: "deciding",
+      },
+      pipeline: { phase: "await_ui_event_npc" },
+    });
+    assert.equal(decidingBanner?.kind, "ui_event_busy");
+    assert.equal(decidingBanner?.message, "阿青 正在处理 shop（第 2 轮 · 决策中）…");
+
+    assert.deepEqual(
+      derivePlayBanner({
+        connection: "open",
+        runId: "r-1",
+        streaming: null,
+        uiEventBusy: null,
+        pipeline: { phase: "await_ui_event_player" },
+      }),
+      {
+        kind: "await_ui_event_player",
+        tone: "warning",
+        message: "请先完成当前独占界面事件",
+      },
+    );
+
+    assert.deepEqual(
+      derivePlayBanner({
+        connection: "open",
+        runId: "r-1",
+        streaming: null,
+        uiEventBusy: null,
+        pipeline: { phase: "await_ui_event_npc" },
+      }),
+      {
+        kind: "await_ui_event_npc",
+        tone: "info",
+        message: "等待角色处理界面事件…",
+      },
+    );
   });
 });

@@ -10,7 +10,6 @@ export interface IncidentFormulaSpecMeta {
 }
 
 export const INCIDENT_FORMULA_SPECS: readonly IncidentFormulaSpecMeta[];
-export const DEFAULT_PROGRESSION_CONFIG: Record<string, unknown>;
 export const DEFAULT_INCIDENT_CONFIG: Record<string, unknown>;
 
 export interface WorldActionDraft extends ActionDraft {
@@ -45,31 +44,6 @@ export interface EffectsDraft {
   groups: Record<string, unknown>;
 }
 
-export interface ProgressionCurveSegmentDraft {
-  untilLevelText: string;
-  perLevelText: string;
-}
-
-export interface ProgressionTargetDraft {
-  id: string;
-  label: string;
-  path: string;
-  modeKind: "fixed" | "dice";
-  modeValueText: string;
-  gate?: Record<string, unknown>;
-}
-
-export interface ProgressionDraft {
-  enabled: boolean;
-  expPath: string;
-  pointsPerLevelText: string;
-  downgrade: "keep" | "regrant";
-  skillOptionsText: string;
-  skillChoicesText: string;
-  curve: ProgressionCurveSegmentDraft[];
-  targets: ProgressionTargetDraft[];
-}
-
 export interface IncidentSectionDraft {
   expr: string;
   constsText: string;
@@ -101,13 +75,6 @@ export function serializeEffectsDraft(
   draft: EffectsDraft,
 ): { ok: true; effects: Record<string, unknown> } | { ok: false; error: string };
 export function snapshotEffectsDraft(draft: EffectsDraft): string;
-
-export function createProgressionDraft(rawProgression: unknown): ProgressionDraft;
-export function createDefaultProgressionDraft(): ProgressionDraft;
-export function serializeProgressionDraft(
-  draft: ProgressionDraft,
-): { ok: true; progression: Record<string, unknown> | null } | { ok: false; error: string };
-export function snapshotProgressionDraft(draft: ProgressionDraft): string;
 
 export function createIncidentDraft(rawIncident: unknown): IncidentDraft;
 export function createDefaultIncidentDraft(existingDraft?: IncidentDraft): IncidentDraft;

@@ -42,12 +42,12 @@ function coordinatorWith(next: () => GameSession): {
   return { coordinator, transitions };
 }
 
-/** 直编角色表：只改玩家 bonus（free 写权），其余原样回写。 */
-function charactersWithBonus(session: GameSession, bonus: number): Record<string, unknown> {
+/** 直编角色表：只改可联系 NPC 甲的名字（free 写权），其余原样回写。 */
+function charactersWithContactName(session: GameSession, name: string): Record<string, unknown> {
   const characters = structuredClone(session.getState().characters) as Record<string, Record<string, unknown>>;
-  const player = characters["C0"];
-  if (player === undefined) throw new Error("缺少玩家角色 C0");
-  player["bonus"] = { value: bonus, tags: [] };
+  const npc = characters["C1001"];
+  if (npc === undefined) throw new Error("缺少角色 C1001");
+  npc["name"] = { value: name, tags: [] };
   return characters;
 }
 
@@ -65,7 +65,6 @@ describe("玩家角色注入投影下行接线", () => {
       ["C1001", "C1002"],
     );
     assert.deepEqual(actorView.actions.available, [], "测试世界包无动作定义 = 空可见集");
-    assert.equal(actorView.upgrade.enabled, false, "无进度配置 = 不进升级面板");
   });
 
   it("提交改变玩家投影 → 携带 changed.actorView；无变化的提交不携带", async () => {
@@ -76,7 +75,7 @@ describe("玩家角色注入投影下行接线", () => {
     // 1) 首次提交：无基准 → 必带
     await coordinator.execute({
       type: "direct_edit",
-      payload: { characters: charactersWithBonus(session, 5) },
+      payload: { characters: charactersWithContactName(session, "甲改名") },
     });
     // 2) 无关提交（world 加末端）→ 投影未变 → 不携带
     await coordinator.execute({
@@ -88,7 +87,7 @@ describe("玩家角色注入投影下行接线", () => {
     const carried = transitions[0]!.changed.actorView;
     assert.ok(carried !== undefined && carried !== null);
     assert.equal(carried.cid, "C0");
-    assert.equal(carried.upgrade.bonus, 5);
+    assert.equal(carried.contact.reachableCids.find((candidate) => candidate.cid === "C1001")?.name, "甲改名");
     assert.equal(transitions[1]!.changed.actorView, undefined);
   });
 
@@ -101,9 +100,9 @@ describe("玩家角色注入投影下行接线", () => {
     });
 
     await coordinator.execute({ type: "new_session" });
-    await coordinator.execute({ type: "direct_edit", payload: { characters: charactersWithBonus(coordinator.ensure(), 1) } });
+    await coordinator.execute({ type: "direct_edit", payload: { characters: charactersWithContactName(coordinator.ensure(), "甲乙") } });
     await coordinator.execute({ type: "new_session" });
-    await coordinator.execute({ type: "direct_edit", payload: { characters: charactersWithBonus(coordinator.ensure(), 1) } });
+    await coordinator.execute({ type: "direct_edit", payload: { characters: charactersWithContactName(coordinator.ensure(), "甲乙") } });
 
     assert.equal(transitions.length, 2);
     // 两代会话的投影相同：若基准未重置，第二代不会携带 actorView

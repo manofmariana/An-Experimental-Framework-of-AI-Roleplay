@@ -1,5 +1,8 @@
 # 升级在行动者步内完成：事件式发点、bonus 单账本、多轮技能子对话
 
+> **状态：已废弃 / 被取代（Superseded by GAP-025）**
+> 本决策所定义的 `progression.json`、步内 `upgrade` 标记、`display.skill_choice` 挂起、`character.upgrade` 提示词与专用升级管线已在 `SAVE_SCHEMA_VERSION = 49`（`GAP-025`）中整体移除，迁移为通用 `triggers.json` + 双生命周期 `ui/` 前端事件（含受控干跑预览生成 `ofair:ui:generate` 与同构多轮 NPC 执行 `uiEventNpcFlow`）。以下内容仅作为历史决策记录保留。
+
 **决定**：
 
 - **等级是容器** `level: {current, upgraded}`：`current` 是当前等级（事实，可 delta 写、可由经验曲线物化）；`upgraded` 是「已处理升级事件的等级」水位（机制唯一写，开局 = current）。`upgraded` 只在一个升级事件全部处理完后推进到 `current`，处理期间保持旧值（技能轮数 = `current − upgraded` 的依据）。

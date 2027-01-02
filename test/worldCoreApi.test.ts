@@ -1,9 +1,8 @@
 /**
- * 世界包 4 类核心基线文件 HTTP 集成测试（integration 层：真实 HTTP + 磁盘落盘校验）。
+ * 世界包 3 类核心基线文件 HTTP 集成测试（integration 层：真实 HTTP + 磁盘落盘校验）。
  * 覆盖：
  * - GET/PUT /api/worlds/:setId/world-instance（含 200、baitan 外壳动作兼容、400 零落盘、与 routes 互通不覆盖）
  * - GET/PUT /api/worlds/:setId/effects（200、非法正则/缺命名捕获组 400 零落盘）
- * - GET/PUT /api/worlds/:setId/progression（200、坏路径 400 零落盘、null 删除文件禁用升级）
  * - GET/PUT /api/worlds/:setId/incident（200、保留注释、非法公式 400 零落盘）
  * - 不存在世界包 → 404 WORLD_SET_NOT_FOUND
  */
@@ -164,49 +163,10 @@ describe("世界包 4 类核心基线文件 HTTP API", () => {
     assert.deepEqual(afterBad.effects, valid);
   });
 
-  it("progression：200 落盘、坏路径 400 零落盘、null 删除文件禁用升级", async (t) => {
-    const h = await serverHarness(t);
-    seedBaitan(h.dirs.assetsDir);
-    okData(await callApi(h.port, "POST", "/api/worlds", { id: "prog_pack", cloneFrom: "baitan" }));
-
-    // 坏 expPath → 400 零落盘
-    const bad = await callApi(h.port, "PUT", "/api/worlds/prog_pack/progression", {
-      progression: {
-        expPath: "characters.{cid}.not_declared_exp",
-        curve: [{ untilLevel: null, perLevel: 10 }],
-        pointsPerLevel: 3,
-      },
-    });
-    assert.equal(bad.status, 400);
-    assert.equal(bad.json.error?.code, "VALIDATION_ERROR");
-
-    // 合法更新 → 200
-    const initial = okData<{ exists: boolean; progression: Record<string, unknown> }>(
-      await callApi(h.port, "GET", "/api/worlds/prog_pack/progression"),
-    );
-    assert.equal(initial.exists, true);
-    const nextProg = { ...initial.progression, pointsPerLevel: 5 };
-    okData(await callApi(h.port, "PUT", "/api/worlds/prog_pack/progression", { progression: nextProg }));
-    const fetched = okData<{ progression: Record<string, unknown> }>(
-      await callApi(h.port, "GET", "/api/worlds/prog_pack/progression"),
-    );
-    assert.equal(fetched.progression["pointsPerLevel"], 5);
-
-    // 传入 null → 删除 progression.json
-    okData(await callApi(h.port, "PUT", "/api/worlds/prog_pack/progression", { progression: null }));
-    assert.equal(fs.existsSync(path.join(h.dirs.assetsDir, "prog_pack", "progression.json")), false);
-    const afterDel = okData<{ exists: boolean; progression: unknown }>(
-      await callApi(h.port, "GET", "/api/worlds/prog_pack/progression"),
-    );
-    assert.equal(afterDel.exists, false);
-    assert.equal(afterDel.progression, null);
-  });
-
   it("incident：200 落盘、保留注释、非法公式 400 零落盘，404 包不存在", async (t) => {
     const h = await serverHarness(t);
     assert.equal((await callApi(h.port, "GET", "/api/worlds/missing/incident")).status, 404);
     assert.equal((await callApi(h.port, "GET", "/api/worlds/missing/effects")).status, 404);
-    assert.equal((await callApi(h.port, "GET", "/api/worlds/missing/progression")).status, 404);
 
     seedBaitan(h.dirs.assetsDir);
     okData(await callApi(h.port, "POST", "/api/worlds", { id: "inc_pack", cloneFrom: "baitan" }));

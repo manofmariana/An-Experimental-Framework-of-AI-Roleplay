@@ -150,7 +150,7 @@ describe("createGameSession 玩家覆写装配", () => {
   const playerJsonBefore = fs.readFileSync(path.join(worldDir, "player.json"), "utf8");
 
   it("变量覆写 + 地图坐标 + 从动上限重算 + 延迟 bonus 级联 + 自定义上传头像隔离落盘", () => {
-    assert.equal(SAVE_SCHEMA_VERSION, 48);
+    assert.equal(SAVE_SCHEMA_VERSION, 49);
     const runId = `run-creation-${process.pid}`;
     const session = h.makeSession(runId, worldId, {
       options: {

@@ -4,8 +4,8 @@
  * 暂停 Toggle/指令槽；模式「主控/上帝」：主控 = 三块 + 写作槽，上帝 = 上帝指令槽 + 写作槽；
  * 写作指令无独立发送——主控随主发送捆绑、上帝随上帝指令绑定，本层 doSend/onDirective 接线）归
  * views/play-input.js，流式卡片/panels/历史回显归 views/play-stream.js，动作面板归
- * views/actions-panel.js，直编 modal 归 views/state-editor.js，技能子对话与分类数组溢出
- * 选择归 views/skill-dialogue.js / views/overflow-panel.js。
+ * views/actions-panel.js，直编 modal 归 views/state-editor.js，分类数组溢出
+ * 选择归 views/overflow-panel.js。
  * 游玩页不自绘第二层工具栏：正在游玩的世界包品牌位（LOGO/标题/副标）与阅读密度经
  * setPlayTopbarSlot 注入全局单层顶栏；开局新建会话走页内弹窗，悬浮工作台在主舞台底部
  * 25% 区域内可拖动，正文流铺满到屏幕最底。
@@ -56,10 +56,8 @@ import { createSidePanel } from "../views/side-panel.js";
 import { openMapViewer } from "../views/map-viewer.js";
 import { derivePlayBanner, derivePlayerDeathState, isPlayEmpty } from "../views/play-status-model.js";
 import { createStatusMode, createStatusPanel } from "../views/status-panel.js";
-import { createSkillDialogue } from "../views/skill-dialogue.js";
 import { createOverflowPanel } from "../views/overflow-panel.js";
 import { openStateEditor } from "../views/state-editor.js";
-import { openUpgradePanel } from "../views/upgrade-panel.js";
 import { createUiToastStack, dispatchUiEvents } from "../views/play-ui-events.js";
 import { openingPreviewText } from "../views/openings-model.js";
 import { createCreationHost, createUiEventModalHost } from "../views/ui-event-host.js";
@@ -141,12 +139,19 @@ let dockDragging = false;
 const sessionStore = createSessionStore();
 /** store 只读快捷方式（本页一切服务端权威状态的唯一读取口）。 */
 const S = () => sessionStore.getState();
-/** 升级子对话窗口（renderPlay 建立；下行 skill_choice_* 消息经此转交）。 */
-let skillDialogueView = null;
 /** 分类数组溢出选择面板（模块初始化建 DOM；下行 overflow_choice_* 消息经此转交）。 */
 let overflowPanelView = null;
 /** 触发器 UI 事件的默认 Toast 堆叠容器（renderPlay 建立；事件未取消时推入）。 */
 let toastStack = null;
+/** 驻留 UI 事件列表（由 uiEventModalHost.syncPendingEvents 同步）。 */
+let mountedEvents = [];
+/** 驻留事件快捷入口条（renderPlay 建立）。 */
+let mountedEventsBar = null;
+/** NPC/远端独占界面事件忙碌观察者卡片（renderPlay 建立）。 */
+let uiBusyCard = null;
+let uiBusyTitleEl = null;
+let uiBusyMetaEl = null;
+let uiBusyStopBtn = null;
 /** 游玩期自定义 UI 事件模态框宿主（命中世界包 ui/ 映射时弹窗，未命中退化 Toast）。 */
 const uiEventModalHost = createUiEventModalHost({
   el,
@@ -154,6 +159,18 @@ const uiEventModalHost = createUiEventModalHost({
   mountModal: (overlay) => document.body.appendChild(overlay),
   trackModal,
   getRunId: () => S().runId,
+  onMountedChange: (events) => {
+    mountedEvents = Array.isArray(events) ? events : [];
+    renderMountedEventsBar();
+  },
+  onUiBusyChange: (busy) => {
+    if (S().runId === null) return;
+    if (busy !== null && busy !== undefined) {
+      sessionStore.dispatch({ type: "ui_event_busy", active: true, ...busy });
+    } else if (S().uiEventBusy !== null) {
+      sessionStore.dispatch({ type: "ui_event_busy", active: false });
+    }
+  },
 });
 /** 状态栏视角（拟真/全知）持久化偏好：游玩页常驻，跨会话/切页保持。 */
 const statusMode = createStatusMode();
@@ -205,7 +222,6 @@ const protocol = createProtocol({
   transport,
   store: sessionStore,
   onStreaming: (msg) => streamView.onStreaming(msg),
-  onSkillChoice: (msg) => skillDialogueView?.onMessage(msg),
   onOverflowChoice: (msg) => overflowPanelView?.handleEvent(msg),
   onSessionUnloaded: (msg) => handleSessionUnloaded(msg),
   onUncorrelated: (msg) => {
@@ -245,13 +261,11 @@ function closeSessionModals() {
 function handleSessionUnloaded(msg) {
   sessionStore.dispatch(msg);
   overflowPanelView?.reset();
-  skillDialogueView?.reset();
   if (!streamView.isMounted()) return;
   streamView.clearStream();
   streamView.showEmpty();
   inputView.resetTransient();
   closeSessionModals();
-  queuedUpgrade = null;
   activeSessionAlias = "";
   refreshWorldBrand();
   updatePermission();
@@ -670,13 +684,6 @@ const actionsView = createActionsPanel({
   },
 });
 
-// 升级子对话窗口（在途选择面板）：<details> 固定区，busy 期间可点（不随输入闸禁用）
-skillDialogueView = createSkillDialogue({
-  el,
-  sendCommand: (type, fields) => protocol.sendCommand(type, fields),
-  onChange: () => updatePermission(),
-});
-
 // 分类数组溢出选择面板：同一固定区，busy 期间同样可点；reset 由会话切换/卸载驱动
 overflowPanelView = createOverflowPanel({
   el,
@@ -696,7 +703,7 @@ let worldLogoEl = null;
 let worldTitleEl = null;
 let worldSloganEl = null;
 let dockEl = null;
-/** 工作台高度变化观察者（状态区/技能对话显隐后回底按钮跟随上移）。 */
+/** 工作台高度变化观察者（状态区/弹窗显隐后回底按钮跟随上移）。 */
 let dockObserver = null;
 /** 窗口 resize 监听是否已注册（游玩页常驻，只注册一次）。 */
 let dockResizeBound = false;
@@ -723,10 +730,6 @@ let canInputNow = true;
 let editStateBtn = null;
 /** 动作定义已同步的 runId（snapshot 换档时清空动作选中；同 run 快照保留选择） */
 let actionsRunId = null;
-/** 待发送的 upgrade marker（加点面板数据直接取 store 的 actorView.upgrade） */
-let queuedUpgrade = null;
-let upgradeBtn = null;
-let upgradeLabel = null;
 /** 动作浮层触发钮（选中动作时高亮）。 */
 let actionsTrigger = null;
 /** 邀请应答条与文案（待答邀请且玩家回合时显示；updatePermission 维护可见/禁用） */
@@ -776,37 +779,75 @@ function refreshBanner() {
   playBanner.setMessage(banner.message);
 }
 
+/** 驻留界面事件快捷入口条（零 innerHTML；无事件或无会话时隐藏）。 */
+function renderMountedEventsBar() {
+  if (mountedEventsBar === null) return;
+  mountedEventsBar.textContent = "";
+  if (S().runId === null || mountedEvents.length === 0) {
+    mountedEventsBar.hidden = true;
+    return;
+  }
+  mountedEventsBar.hidden = false;
+  for (const item of mountedEvents) {
+    const labelText =
+      (typeof item?.title === "string" && item.title.trim() !== "" ? item.title.trim() : "") ||
+      (typeof item?.payload?.title === "string" && item.payload.title.trim() !== ""
+        ? item.payload.title.trim()
+        : "") ||
+      (typeof item?.event === "string" && item.event.trim() !== "" ? item.event.trim() : "界面事件");
+    const chip = el("button", "play-mounted-event-chip");
+    chip.type = "button";
+    chip.title = item?.locationName ? `${labelText}（${item.locationName}）` : labelText;
+    chip.appendChild(el("span", "play-mounted-event-title", labelText));
+    if (typeof item?.locationName === "string" && item.locationName.trim() !== "") {
+      chip.appendChild(el("span", "play-mounted-event-loc", item.locationName.trim()));
+    }
+    chip.onclick = () => {
+      void uiEventModalHost.openMountedEvent(item, {
+        onFallbackToast: (it) => ensureToastStack().pushUiEvent(it),
+      });
+    };
+    mountedEventsBar.appendChild(chip);
+  }
+}
+
+/** NPC/远端独占界面事件忙碌观察者卡片（展示角色/事件/轮次/阶段与停止按钮）。 */
+function refreshUiBusyCard() {
+  if (uiBusyCard === null || uiBusyTitleEl === null || uiBusyMetaEl === null) return;
+  const state = S();
+  const busy = state.uiEventBusy;
+  if (busy === null || busy === undefined || state.runId === null) {
+    uiBusyCard.hidden = true;
+    return;
+  }
+  const actorName =
+    (typeof busy.name === "string" && busy.name.trim() !== "" ? busy.name.trim() : "") ||
+    (typeof busy.cid === "string" && busy.cid.trim() !== "" ? busy.cid.trim() : "角色");
+  const eventTitle =
+    (typeof busy.title === "string" && busy.title.trim() !== "" ? busy.title.trim() : "") ||
+    (typeof busy.event === "string" && busy.event.trim() !== "" ? busy.event.trim() : "界面事件");
+  uiBusyTitleEl.textContent = `${actorName} 正在处理 ${eventTitle}…`;
+  const parts = [];
+  if (typeof busy.round === "number" && Number.isFinite(busy.round) && busy.round > 0) {
+    const maxPart =
+      typeof busy.maxRounds === "number" && Number.isFinite(busy.maxRounds) && busy.maxRounds > 0
+        ? `/${busy.maxRounds}`
+        : "";
+    parts.push(`第 ${busy.round}${maxPart} 轮`);
+  }
+  if (busy.phase === "generating") parts.push("生成候选中");
+  else if (busy.phase === "deciding") parts.push("决策中");
+  uiBusyMetaEl.textContent = parts.join(" · ");
+  uiBusyMetaEl.hidden = parts.length === 0;
+  uiBusyCard.hidden = false;
+}
+
 /** 动作面板数据同步：可见动作与目标候选都来自 store 的角色注入投影（无异步取数竞态）。 */
 function syncActionsFromStore(state) {
   actionsView.setActions(state?.actorView?.actions?.available ?? []);
 }
 
-/** 当前玩家升级视图（store 的 actorView.upgrade；无玩家角色/无进度配置 = null）。 */
-function currentUpgrade() {
-  const upgrade = S().actorView?.upgrade;
-  return upgrade !== null && typeof upgrade === "object" ? upgrade : null;
-}
-
-/** 升级按钮：只在玩家回合（输入权限内）且有未处理等级时显示；余额只作预算显示。 */
-function refreshUpgradeButton() {
-  if (upgradeBtn === null) return;
-  const upgrade = currentUpgrade();
-  const available = upgrade?.bonus ?? 0;
-  const planned = queuedUpgrade === null ? 0 : queuedUpgrade.allocations.reduce((sum, item) => sum + item.points, 0);
-  if (queuedUpgrade !== null && available < planned) queuedUpgrade = null; // 余额已变：待发加点作废
-  const canUpgrade = upgrade?.enabled === true && upgrade.canUpgrade === true;
-  if (!canUpgrade) queuedUpgrade = null; // 没有待处理等级：入口关闭，待发加点作废
-  // 非玩家回合 / 流式在途 / interrupted：入口不可用（避免把升级标记塞进别人的轮次）
-  const ready = canInputNow && S().pipeline.interrupted !== true;
-  if (!canUpgrade || !ready) {
-    upgradeBtn.style.display = "none";
-    return;
-  }
-  upgradeBtn.style.display = "";
-  upgradeLabel.textContent = queuedUpgrade === null ? `升级（${available} 点）` : `待发送升级：${planned} 点（修改）`;
-}
-
-/** Composer 摘要 chips：动作选中摘要 + 待发升级；两者都空时整行自动隐藏。 */
+/** Composer 摘要 chips：动作选中摘要；为空时整行自动隐藏。 */
 function refreshComposerChips() {
   if (!inputView.extraChipsSlot) return;
   const host = inputView.extraChipsSlot;
@@ -821,47 +862,7 @@ function refreshComposerChips() {
     chip.appendChild(x);
     host.appendChild(chip);
   }
-  if (queuedUpgrade !== null) {
-    const planned = queuedUpgrade.allocations.reduce((sum, item) => sum + item.points, 0);
-    const chip = el("span", "composer-chip composer-chip--upgrade", `升级：${planned} 点`);
-    const x = el("button", "composer-chip-x", "×");
-    x.type = "button";
-    x.title = "取消待发送升级";
-    x.onclick = () => {
-      queuedUpgrade = null;
-      refreshUpgradeButton();
-      refreshComposerChips();
-    };
-    chip.appendChild(x);
-    host.appendChild(chip);
-  }
   inputView.syncChipsVisibility();
-}
-
-/** 打开加点 modal；确认后把 marker 挂到下一次发送。 */
-function openUpgradeDialog() {
-  if (!canInputNow) return;
-  const actorView = S().actorView;
-  const upgrade = actorView?.upgrade;
-  if (actorView === null || upgrade?.enabled !== true || upgrade.canUpgrade !== true) return;
-  openUpgradePanel({
-    el,
-    data: {
-      cid: actorView.cid,
-      level: upgrade.level,
-      pendingLevels: upgrade.pendingLevels,
-      bonus: upgrade.bonus,
-      canUpgrade: upgrade.canUpgrade,
-      attributes: upgrade.attributes,
-    },
-    mountModal: (overlay) => document.body.appendChild(overlay),
-    trackModal,
-    onConfirm: (allocations) => {
-      queuedUpgrade = { type: "upgrade", allocations };
-      refreshUpgradeButton();
-      refreshComposerChips();
-    },
-  });
 }
 
 /** 状态栏模板取数：runId 变化先清空旧模板；晚到应答 / 失败都静默回退（不打扰玩家）。 */
@@ -949,13 +950,17 @@ function onStoreChange(state, meta) {
   if (!streamView.isMounted()) return; // 模块加载早于 renderPlay 的极端时序：DOM 未建，等下次变化
   const syncPendingUiEvents = () => {
     const pipeline = state.pipeline;
-    if (!pipeline || pipeline.phase !== "await_player") return;
-    if (pipeline.pending_incident === true) return;
-    if (pipeline.pendingInvitation != null) return;
-    if (state.actorView?.confirm?.pending != null) return;
+    if (!pipeline) return;
     if (state.streaming !== null) return;
     if (state.runId === null) return;
+    const isImmediatePlayer = pipeline.phase === "await_ui_event_player";
+    const isPlayerReady =
+      pipeline.phase === "await_player" &&
+      pipeline.pending_incident !== true &&
+      pipeline.pendingInvitation == null &&
+      state.actorView?.confirm?.pending == null;
     void uiEventModalHost.syncPendingEvents({
+      autoOpen: isImmediatePlayer || isPlayerReady,
       onFallbackToast: (item) => ensureToastStack().pushUiEvent(item),
     });
   };
@@ -964,9 +969,10 @@ function onStoreChange(state, meta) {
       // runId 变化信号 → transient 统一 reset + 会话 modal 统一关闭（保留 pauseState）
       inputView.resetTransient();
       uiEventModalHost.reset();
+      mountedEvents = [];
+      renderMountedEventsBar();
+      refreshUiBusyCard();
       closeSessionModals();
-      queuedUpgrade = null;
-      skillDialogueView?.reset();
       overflowPanelView?.reset();
       toastStack?.clear();
     }
@@ -1004,11 +1010,9 @@ function onStoreChange(state, meta) {
       streamView.renderHistory(changed.historyPatch.history);
     }
     if (changed.editedResult) streamView.onEditedResult(changed.editedResult);
-    // 步已提交：升级子对话窗口收口（若无下一轮请求，面板随之隐藏）
-    skillDialogueView?.reset();
     updatePermission();
     inputView.refreshChannelActions(); // 提交通话状态变化后刷新挂断按钮可见性
-    // 动作目录 / action_used / 升级面板全部随 actorView 同步（无异步取数）
+    // 动作目录 / action_used 全部随 actorView 同步（无异步取数）
     syncActionsFromStore(state);
     refreshBanner();
     if (Array.isArray(changed.uiEvents) && changed.uiEvents.length > 0) {
@@ -1027,6 +1031,12 @@ function onStoreChange(state, meta) {
     updatePermission(); // 流式槽置位/清空 → 输入闸与按钮闸跟随
     actionsView.refresh();
     refreshBanner(); // 生成中提示随流式槽显隐
+    return;
+  }
+  if (meta.type === "ui_event_busy") {
+    updatePermission();
+    refreshBanner();
+    refreshUiBusyCard();
     return;
   }
   if (meta.type === "connection") {
@@ -1107,18 +1117,21 @@ function updatePermission() {
   const death = derivePlayerDeathState(state);
   canInputNow = !busy && !death.dead;
   inputView.setEnabled(canInputNow);
-  refreshUpgradeButton(); // 玩家回合闸：非玩家轮次不显示升级入口
   refreshComposerChips();
   refreshInvitationButtons(); // 邀请应答条：仅待答邀请 + 玩家回合时显示
   refreshDeadBar(state, death, streaming);
+  refreshUiBusyCard();
   refreshSend();
   if (continueBtn) {
-    // 突发评估挂起时 phase 是盲的（await_player 为假相位）：同样显示「继续」先结算；主控阵亡停机态隐藏
+    // 突发评估挂起时 phase 是盲的（await_player 为假相位）：同样显示「继续」先结算；
+    // 本地玩家独占界面事件期间隐藏「继续」；NPC 界面事件期间非流式允许继续；主控阵亡停机态隐藏
+    const phase = state.pipeline.phase;
     continueBtn.style.display =
       !streaming &&
       !death.halted &&
       !state.pipeline.interrupted &&
-      (state.pipeline.phase !== "await_player" || state.pipeline.pending_incident === true)
+      phase !== "await_ui_event_player" &&
+      (phase !== "await_player" || phase === "await_ui_event_npc" || state.pipeline.pending_incident === true)
         ? ""
         : "none";
   }
@@ -1129,7 +1142,10 @@ function updatePermission() {
   if (mapViewerBtn) {
     mapViewerBtn.disabled = state.runId === null;
   }
-  if (stopBtn) stopBtn.style.display = streaming || skillDialogueView?.isOpen() === true ? "" : "none";
+  if (stopBtn) {
+    stopBtn.style.display =
+      streaming || state.uiEventBusy != null ? "" : "none";
+  }
 }
 
 /** 下发当前暂停选项（auto 勾选 = 全 false = 自动继续；camelCase 直发，协议权威 = contracts/protocol.ts）。 */
@@ -1157,18 +1173,17 @@ const doSend = (options = {}) => {
   const marker = actionsView.getMarker();
   let payloadText = text;
   if (invitation !== null) {
-    // 重组决策包：清 action/upgrade/confirm；接受写入唯一 confirm，拒绝不立标记（其它标记保留）
+    // 重组决策包：清 action/confirm；接受写入唯一 confirm，拒绝不立标记（其它标记保留）
     payloadText = buildInvitationAnswerPayload(text, invitation === "accept");
-  } else if (marker !== null || queuedUpgrade !== null) {
-    // 并入决策包 markers（action/upgrade 各至多一个；输入区互斥保证无 leave/contact/confirm）
+  } else if (marker !== null) {
+    // 并入决策包 markers（action 至多一个；输入区互斥保证无 leave/contact/confirm）
     const pkg = JSON.parse(text);
     const kept = Array.isArray(pkg.markers)
-      ? pkg.markers.filter((m) => m?.type !== "action" && m?.type !== "upgrade")
+      ? pkg.markers.filter((m) => m?.type !== "action")
       : [];
     pkg.markers = [
       ...kept,
-      ...(marker !== null ? [marker] : []),
-      ...(queuedUpgrade !== null ? [queuedUpgrade] : []),
+      marker,
     ];
     payloadText = JSON.stringify(pkg);
   }
@@ -1183,8 +1198,6 @@ const doSend = (options = {}) => {
   sent
     .then(() => {
       actionsView.resetAfterSend();
-      queuedUpgrade = null;
-      refreshUpgradeButton();
       refreshComposerChips();
       refreshSend();
     })
@@ -1532,17 +1545,6 @@ export function renderPlay() {
   inputView.extraToolsSlot.appendChild(actionsPopover.root);
   inputView.popoverGroup.add(actionsPopover);
 
-  // 升级胶囊：有待处理等级时才显示
-  upgradeBtn = el("button", "composer-tool-btn composer-upgrade-pill");
-  upgradeBtn.type = "button";
-  upgradeBtn.title = "有待处理等级时可用：加点会并入下一次发送";
-  upgradeBtn.appendChild(createIcon({ el, name: "sparkles" }));
-  upgradeLabel = el("span", "composer-tool-label", "升级");
-  upgradeBtn.appendChild(upgradeLabel);
-  upgradeBtn.style.display = "none";
-  upgradeBtn.onclick = openUpgradeDialog;
-  inputView.extraToolsSlot.appendChild(upgradeBtn);
-
   // 待答邀请应答条：Composer 顶部浅强调条（接受 / 拒绝）
   inviteBar = el("div", "composer-invite-bar");
   inviteBar.hidden = true;
@@ -1622,11 +1624,36 @@ export function renderPlay() {
   dockGrip.addEventListener("pointerdown", beginDockDrag);
   dockGrip.addEventListener("dblclick", () => resetDockOffset());
 
+  // 驻留事件快捷入口条（如商店/任务板；无驻留事件时隐藏）
+  mountedEventsBar = el("div", "play-mounted-events-bar");
+  mountedEventsBar.setAttribute("role", "toolbar");
+  mountedEventsBar.setAttribute("aria-label", "常驻界面事件");
+  mountedEventsBar.hidden = true;
+
+  // NPC/远端独占界面事件忙碌观察者卡片（默认隐藏，uiEventBusy 激活时显示）
+  uiBusyCard = el("div", "play-ui-busy-card");
+  uiBusyCard.setAttribute("role", "status");
+  uiBusyCard.setAttribute("aria-live", "polite");
+  uiBusyCard.hidden = true;
+  const uiBusySpinner = el("span", "play-ui-busy-spinner");
+  uiBusySpinner.setAttribute("aria-hidden", "true");
+  const uiBusyContent = el("div", "play-ui-busy-content");
+  uiBusyTitleEl = el("div", "play-ui-busy-title", "");
+  uiBusyMetaEl = el("div", "play-ui-busy-meta", "");
+  uiBusyMetaEl.hidden = true;
+  uiBusyContent.append(uiBusyTitleEl, uiBusyMetaEl);
+  uiBusyStopBtn = el("button", "act of-btn of-btn--danger of-btn--sm play-ui-busy-stop", "停止");
+  uiBusyStopBtn.type = "button";
+  uiBusyStopBtn.onclick = () =>
+    sendCmd("stop", S().streaming !== null ? { activationId: S().streaming.activationId } : {});
+  uiBusyCard.append(uiBusySpinner, uiBusyContent, uiBusyStopBtn);
+
   dockInner.append(
     dockGrip,
-    skillDialogueView.mount(),
     overflowPanelView.root,
     bottomStatusView.root,
+    uiBusyCard,
+    mountedEventsBar,
     deadBar,
     inputArea,
   );
@@ -1634,7 +1661,7 @@ export function renderPlay() {
   // 工作台是主舞台内的悬浮层：正文流与主舞台一起向下铺满到屏幕最底
   stage.appendChild(dock);
 
-  // 工作台高度随状态区/技能对话显隐变化：回底按钮始终跟随到工作台上方
+  // 工作台高度随状态区/面板显隐变化：回底按钮始终跟随到工作台上方
   dockObserver?.disconnect?.();
   if (typeof globalThis.ResizeObserver === "function") {
     dockObserver = new globalThis.ResizeObserver(() => syncScrollBottomOffset());
@@ -1671,6 +1698,8 @@ export function renderPlay() {
     });
   }
   refreshBanner();
+  renderMountedEventsBar();
+  refreshUiBusyCard();
   updatePermission();
   refreshSend();
   refreshComposerChips();

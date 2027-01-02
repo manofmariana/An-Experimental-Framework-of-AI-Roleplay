@@ -22,6 +22,7 @@ import {
   type TriggerEqualityJoin,
   type TriggerRoots,
 } from "./triggerExpr.js";
+import { UI_EVENT_MODES, UI_EVENT_SCOPES } from "./uiEvents.js";
 
 // ---------------------------------------------------------------------------
 // 契约 schema
@@ -160,6 +161,9 @@ export const UiEventEffectSchema = z
     event: z.string().min(1),
     target: z.string().min(1).optional(),
     payload: z.record(z.string(), z.unknown()).optional(),
+    mode: z.enum(UI_EVENT_MODES).optional(),
+    scope: z.enum(UI_EVENT_SCOPES).optional(),
+    lifecycle: TriggerLifecycleSchema.optional(),
   })
   .strict();
 
@@ -418,6 +422,15 @@ const RESERVED_BINDING_NAMES: ReadonlySet<string> = new Set([
   "len",
   "has_tag",
   "has_ability",
+  "floor",
+  "ceil",
+  "round",
+  "abs",
+  "min",
+  "max",
+  "if",
+  "contains",
+  "last",
 ]);
 
 const IDENTIFIER_PATTERN = /^[A-Za-z_$\u4e00-\u9fff][A-Za-z0-9_$\u4e00-\u9fff]*$/;

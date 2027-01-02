@@ -35,14 +35,6 @@ function minimalActorView(): ActorInjectionProjection {
     confirm: { pending: null, publicCandidates: [] },
     wake: { candidates: [] },
     actions: { used: false, available: [], targetCandidates: [], selectorCandidates: {} },
-    upgrade: {
-      enabled: false,
-      canUpgrade: false,
-      pendingLevels: 0,
-      bonus: 0,
-      level: { current: 1, upgraded: 1 },
-      attributes: [],
-    },
   };
 }
 

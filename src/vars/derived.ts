@@ -11,8 +11,7 @@
  * 容器/数组/映射子树递归收集负向池末端值）；sys 项 = 属主角色
  * 系统字段，直接从求值作用域的投影实例取值：cid → [cid]、location → 多级坐标
  * location.coords[*].regions 区域名链（按序去重）∪ [location.name]、channel → 无频道时 []
- * 否则 [频道号字符串] ∪ channel_methods、upgradable → level.current >
- * level.upgraded 时并入升级入口 TAG、has_bonus → bonus > 0 时并入余额播报 TAG）；
+ * 否则 [频道号字符串] ∪ channel_methods）；
  * get_buffs = 数值聚合算子（按效果规则
  * 扫描 sources 词条，复用 scan 求值：base + Σflat 后按普通/独立乘区聚合；target 省略
  * 时取最近外层 map 的键名，sources 始终相对属主根）。
@@ -46,7 +45,6 @@
  */
 import { normalizeDiceExpr } from "../shared/dice.js";
 import { compileFormula, type CompiledFormula, type FormulaValue } from "../shared/formula.js";
-import { BONUS_TAG, UPGRADE_TAG } from "../tags/registry.js";
 import { isNodeActive } from "./activeWhen.js";
 import { resolveNodeOverlay, type RefResolveContext } from "./refs.js";
 import {
@@ -239,27 +237,6 @@ function sysTermItems(instanceRoot: InstanceNode, sys: UnionTermDecl & { kind: "
         }
       }
       return out;
-    }
-    case "upgradable": {
-      const current = isSecondary
-        ? instanceTerminalValue(instanceRoot, "level.current")
-        : requireInstanceValue(instanceRoot, "level.current", sys.sys);
-      const upgraded = isSecondary
-        ? instanceTerminalValue(instanceRoot, "level.upgraded")
-        : requireInstanceValue(instanceRoot, "level.upgraded", sys.sys);
-      if (isSecondary && (current === undefined || upgraded === undefined)) return [];
-      if (typeof current !== "number" || typeof upgraded !== "number") {
-        throw new Error(`union sys 项 "upgradable" 需要投影实例的 level.current / level.upgraded 数值`);
-      }
-      return current > upgraded ? [UPGRADE_TAG] : [];
-    }
-    case "has_bonus": {
-      const bonus = isSecondary
-        ? instanceTerminalValue(instanceRoot, "bonus")
-        : requireInstanceValue(instanceRoot, "bonus", sys.sys);
-      if (isSecondary && bonus === undefined) return [];
-      if (typeof bonus !== "number") throw new Error(`union sys 项 "has_bonus" 需要投影实例的 bonus 数值`);
-      return bonus > 0 ? [BONUS_TAG] : [];
     }
   }
 }

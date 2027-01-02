@@ -4,7 +4,7 @@
  * data/assets/{setId}/ 世界包：lores/{bookId}.json 多世界书（向后兼容旧单文件 lores.json）、
  * 突发公式配置（incident.json）、变量体系文件（vars-template.json / vars-tags.json 可写，
  * 缺文件读 → null 由路由层给缺省空结构）、数值规则注册表（effects.json，可选，缺文件 =
- * 空注册表）、进度与升级配置（progression.json，可选，缺文件 = 无升级机制）、能力注册表
+ * 空注册表）、能力注册表
  * （abilities.json，可选，缺文件 = 空注册表）、触发器定义
  * （triggers.json，可选，缺文件 = 仅内置只读核心触发器）、角色 manifest
  * （player.json + characters/*.json）、包内提示词模板（prompts/{object}.{function}.prompt.json，每包
@@ -35,7 +35,16 @@ import {
   type LoreEntry,
   type OpeningGreeting,
 } from "../types.js";
-import { parseUiEventNpcConfig, type UiEventNpcConfig } from "../vars/uiEvents.js";
+import {
+  UI_EVENT_MODES,
+  UI_EVENT_SCOPES,
+  parseUiEventGenerators,
+  parseUiEventNpcConfig,
+  type UiEventGeneratorConfig,
+  type UiEventMode,
+  type UiEventNpcConfig,
+  type UiEventScope,
+} from "../vars/uiEvents.js";
 
 export { assertLorebookId, isValidLorebookId, validateOpeningsPayload };
 
@@ -391,26 +400,6 @@ export function writeEffectsFile(worldDir: string, raw: unknown): void {
   fs.writeFileSync(path.join(worldDir, EFFECTS_FILE), JSON.stringify(raw, null, 2) + "\n", "utf8");
 }
 
-/** 进度与升级配置文件名（世界包可选文件；缺文件 = 无升级机制）。 */
-export const PROGRESSION_FILE = "progression.json";
-
-/** 读进度与升级配置原始形状（缺文件 → null；JSON 损坏 → 原生解析错误，HTTP 层 500）。 */
-export function readProgressionFile(worldDir: string): unknown | null {
-  const file = path.join(worldDir, PROGRESSION_FILE);
-  if (!fs.existsSync(file)) return null;
-  return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
-}
-
-/** 写或删除进度与升级配置（raw === null 时删除已存在文件以禁用升级机制）。 */
-export function writeProgressionFile(worldDir: string, raw: unknown | null): void {
-  const file = path.join(worldDir, PROGRESSION_FILE);
-  if (raw === null) {
-    if (fs.existsSync(file)) fs.rmSync(file);
-    return;
-  }
-  fs.writeFileSync(file, JSON.stringify(raw, null, 2) + "\n", "utf8");
-}
-
 /** 突发公式配置文件名（世界包核心配置）。 */
 export const INCIDENT_FILE = "incident.json";
 
@@ -720,7 +709,10 @@ export interface WorldUiEventEntry {
   event: string;
   entry: string; // 相对 ui/ 的正斜杠路径
   title?: string;
+  mode?: UiEventMode;
+  scope?: UiEventScope;
   npc?: UiEventNpcConfig;
+  generators?: Record<string, UiEventGeneratorConfig>;
 }
 
 const UNSAFE_UI_EVENT_NAMES: ReadonlySet<string> = new Set(["__proto__", "prototype", "constructor"]);
@@ -875,11 +867,21 @@ export function listWorldUiEvents(worldDir: string): Record<string, WorldUiEvent
         }
         let entry: string;
         let title: string | undefined;
+        let mode: UiEventMode | undefined;
+        let scope: UiEventScope | undefined;
+        let generators: Record<string, UiEventGeneratorConfig> | undefined;
         if (typeof rawSpec === "string") {
           entry = rawSpec;
         } else if (isPlainRecord(rawSpec)) {
           for (const key of Object.keys(rawSpec)) {
-            if (key !== "entry" && key !== "title" && key !== "npc") {
+            if (
+              key !== "entry" &&
+              key !== "title" &&
+              key !== "npc" &&
+              key !== "mode" &&
+              key !== "scope" &&
+              key !== "generators"
+            ) {
               throw new WorldRepositoryError(
                 "INVALID_WORLD_SET",
                 `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 含不支持字段: ${JSON.stringify(key)}`,
@@ -894,10 +896,42 @@ export function listWorldUiEvents(worldDir: string): Record<string, WorldUiEvent
           }
           entry = rawSpec["entry"];
           title = normalizeUiEventTitle(rawSpec["title"], eventName);
+          if (rawSpec["mode"] !== undefined) {
+            const rawMode = rawSpec["mode"];
+            if (typeof rawMode !== "string" || !(UI_EVENT_MODES as readonly string[]).includes(rawMode)) {
+              throw new WorldRepositoryError(
+                "INVALID_WORLD_SET",
+                `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 的 mode 必须是 ${UI_EVENT_MODES.join(" / ")} 之一`,
+              );
+            }
+            mode = rawMode as UiEventMode;
+          }
+          if (rawSpec["scope"] !== undefined) {
+            const rawScope = rawSpec["scope"];
+            if (typeof rawScope !== "string" || !(UI_EVENT_SCOPES as readonly string[]).includes(rawScope)) {
+              throw new WorldRepositoryError(
+                "INVALID_WORLD_SET",
+                `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 的 scope 必须是 ${UI_EVENT_SCOPES.join(" / ")} 之一`,
+              );
+            }
+            scope = rawScope as UiEventScope;
+          }
+          if (rawSpec["generators"] !== undefined) {
+            try {
+              generators = parseUiEventGenerators(rawSpec["generators"], eventName);
+            } catch (err) {
+              throw new WorldRepositoryError(
+                "INVALID_WORLD_SET",
+                `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 的 generators 配置非法: ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+              );
+            }
+          }
         } else {
           throw new WorldRepositoryError(
             "INVALID_WORLD_SET",
-            `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 定义非法（仅支持字符串或 { entry, title?, npc? }）`,
+            `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 定义非法（仅支持字符串或 { entry, title?, mode?, scope?, npc?, generators? }）`,
           );
         }
         let npc: UiEventNpcConfig | undefined;
@@ -922,7 +956,10 @@ export function listWorldUiEvents(worldDir: string): Record<string, WorldUiEvent
         }
         const record: WorldUiEventEntry = { event: eventName, entry };
         if (title !== undefined) record.title = title;
+        if (mode !== undefined) record.mode = mode;
+        if (scope !== undefined) record.scope = scope;
         if (npc !== undefined) record.npc = npc;
+        if (generators !== undefined) record.generators = generators;
         events[eventName] = record;
       }
     }

@@ -23,7 +23,6 @@ import { isModalLive } from "../async-guards.js";
 import { createHoverCard } from "../ui/index.js";
 import { wireNativeDialog } from "../ui/overlays.js";
 import { applyAvatarContent, sessionAvatarUrl } from "./avatar-cropper.js";
-import { renderSkillDialoguePanel } from "./skill-dialogue.js";
 import {
   buildVisibleEntityIndex,
   formatRollDetail,
@@ -501,28 +500,19 @@ export function createPlayStream({
   }
 
   /** 决策包 → 玩家卡内容（分节 + 标记 chips）——即时渲染与 editedResult 原地重渲共用。 */
-  function playerPkgContent(pkg, action, upgrade, seq = 0, entityIndex) {
+  function playerPkgContent(pkg, action, _seq = 0, entityIndex) {
     const body = el("div", "player-card-blocks");
     for (const sec of decisionSections(pkg, entityIndex)) body.appendChild(sec);
     const actionSection = actionSummarySection(action);
     if (actionSection !== null) body.appendChild(actionSection);
-    const upgradeSection = upgradeSummarySection(upgrade);
-    if (upgradeSection !== null) body.appendChild(upgradeSection);
-    const dialoguePanel = renderSkillDialoguePanel(el, upgrade, {
-      seq,
-      sendCommand,
-      getState,
-      npc: false,
-    });
-    if (dialoguePanel !== null) body.appendChild(dialoguePanel);
     for (const m of pkg.markers ?? []) body.appendChild(el("span", "marker-chip", markerLabel(m)));
     return body;
   }
 
   /** 玩家卡内容：结构化输入（DecisionPackage JSON）分节渲染，纯文本原样显示。 */
-  function playerCardContent(text, action, upgrade, seq = 0, entityIndex) {
+  function playerCardContent(text, action, seq = 0, entityIndex) {
     const pkg = tryParsePlayerPkg(text);
-    if (pkg) return playerPkgContent(pkg, action, upgrade, seq, entityIndex);
+    if (pkg) return playerPkgContent(pkg, action, seq, entityIndex);
     const span = el("span", "player-card-text");
     renderEnrichedText(span, text, entityIndex);
     return span;
@@ -536,9 +526,9 @@ export function createPlayStream({
 
   /** 玩家输入卡（标签"你"区分身份；seq > 0 时带 data-kind/seq 寻址与 "..." 菜单——
    *  原始返回/编辑与 NPC 卡同一入口（edit_result），另有回滚；历史卡显示 #N 徽标）。 */
-  function playerCard(text, seq, action, upgrade, rolls, entityIndex) {
+  function playerCard(text, seq, action, rolls, entityIndex) {
     const card = el("div", "player-card");
-    const state = { kind: "player", text, action, upgrade, contentEl: null };
+    const state = { kind: "player", text, action, contentEl: null };
     card._cardState = state;
     const head = el("div", "player-card-head");
     const identity = el("span", "player-card-identity");
@@ -569,7 +559,7 @@ export function createPlayStream({
       head.appendChild(wrap);
     }
     card.appendChild(head);
-    state.contentEl = playerCardContent(text, action, upgrade, seq, entityIndex);
+    state.contentEl = playerCardContent(text, action, seq, entityIndex);
     card.appendChild(state.contentEl);
     if (seq > 0) card.appendChild(el("span", "seq-badge", `#${seq}`));
     return card;
@@ -593,39 +583,6 @@ export function createPlayStream({
     const targets = Array.isArray(action.targets) ? action.targets.join("、") : "";
     const text = `${action.actionName}${targets === "" ? "" : ` → ${targets}`} · ${action.noticeText}`;
     return cardSection("动作", el("div", "card-action", text));
-  }
-
-  /** 升级摘要分节（逐条加点结果 + 耗费/余额/等级 + 逐轮技能结果；无升级返回 null）。 */
-  function upgradeSummarySection(upgrade) {
-    if (upgrade === null || typeof upgrade !== "object") return null;
-    if (typeof upgrade.spent !== "number" || typeof upgrade.remaining !== "number") return null;
-    const parts = [];
-    // 加点结果：target +delta（骰子模式附投骰面值）；旧 result 无 allocations 时保持原格式
-    const allocations = Array.isArray(upgrade.allocations) ? upgrade.allocations : [];
-    for (const item of allocations) {
-      if (item === null || typeof item !== "object") continue;
-      if (typeof item.target !== "string" || typeof item.delta !== "number") continue;
-      const rolls =
-        Array.isArray(item.rolls) && item.rolls.length > 0 && item.rolls.every((n) => typeof n === "number")
-          ? `（${item.rolls.join("/")}）`
-          : "";
-      parts.push(`${item.target} ${item.delta >= 0 ? "+" : ""}${item.delta}${rolls}`);
-    }
-    parts.push(`耗费 ${upgrade.spent} 点`, `剩余 ${upgrade.remaining} 点`);
-    if (typeof upgrade.level === "number") parts.push(`等级 ${upgrade.level}`);
-    const skills = upgrade.skills;
-    const rounds = skills !== null && typeof skills === "object" && Array.isArray(skills.rounds) ? skills.rounds : [];
-    rounds.forEach((round, index) => {
-      const label = `技能 第 ${index + 1} 轮`;
-      if (round !== null && typeof round === "object" && typeof round.chosen === "string") {
-        parts.push(`${label}：选中 ${round.chosen}`);
-      } else if (round !== null && typeof round === "object" && typeof round.note === "string" && round.note !== "") {
-        parts.push(`${label}：未获得（${round.note}）`);
-      } else {
-        parts.push(`${label}：放弃`);
-      }
-    });
-    return cardSection("升级", el("div", "card-action", parts.join(" · ")));
   }
 
   /** 决策包分节（行动/台词/内心想法/人际关系更新；缺省节不显示）——NPC 决策卡与玩家卡共用。 */
@@ -657,20 +614,11 @@ export function createPlayStream({
     return sections;
   }
 
-  function renderDecisionCard(pkg, action, upgrade, seq = 0, npc = true, entityIndex) {
+  function renderDecisionCard(pkg, action, entityIndex) {
     const card = el("div", "agent-card");
     for (const sec of decisionSections(pkg, entityIndex)) card.appendChild(sec);
     const actionSection = actionSummarySection(action);
     if (actionSection !== null) card.appendChild(actionSection);
-    const upgradeSection = upgradeSummarySection(upgrade);
-    if (upgradeSection !== null) card.appendChild(upgradeSection);
-    const dialoguePanel = renderSkillDialoguePanel(el, upgrade, {
-      seq,
-      sendCommand,
-      getState,
-      npc,
-    });
-    if (dialoguePanel !== null) card.appendChild(dialoguePanel);
     return card;
   }
 
@@ -1161,9 +1109,7 @@ export function createPlayStream({
     switch (msg.type) {
       case "agent_start": {
         const kind = agentKind(msg.agent);
-        // 技能选择复用角色通道（agent 名带 :upgrade）：用服务端标题，不覆盖成"决策"
-        const title =
-          kind === "character" && !msg.agent.endsWith(":upgrade") ? characterTitle(msg.agent) : msg.title;
+        const title = kind === "character" ? characterTitle(msg.agent) : msg.title;
         const state = makeAgentCard(kind, title, msg.agent, msg.turn);
         clearEmpty();
         streamEl.appendChild(state.root);
@@ -1259,11 +1205,10 @@ export function createPlayStream({
       if (!state) return;
       const r = edited.result ?? {};
       if (r.decision) {
-        const body = playerPkgContent(r.decision, r.action, r.upgrade, edited.seq);
+        const body = playerPkgContent(r.decision, r.action, edited.seq);
         state.contentEl.replaceWith(body);
         state.contentEl = body;
         state.action = r.action;
-        state.upgrade = r.upgrade;
       }
       if (r.raw !== undefined) state.text = r.raw;
       scrollToBottom();
@@ -1287,7 +1232,7 @@ export function createPlayStream({
     const r = edited.result ?? {};
     if (kind === "character" && r.decision) {
       resetCardBody(state); // 保留思考链胶囊，只换结构化正文
-      state.body.appendChild(renderDecisionCard(r.decision, r.action, r.upgrade, edited.seq));
+      state.body.appendChild(renderDecisionCard(r.decision, r.action));
       setCardSummary(state, summarizeDecision(r.decision));
     } else if (kind === "gm" && r.adjudication) {
       resetCardBody(state);
@@ -1354,7 +1299,7 @@ export function createPlayStream({
       if (t.playerInput) {
         items.push({
           seq: t.seqs.player ?? t.turn,
-          node: playerCard(t.playerInput, t.seqs.player, t.playerAction, t.playerUpgrade, t.playerRolls, entityIndex),
+          node: playerCard(t.playerInput, t.seqs.player, t.playerAction, t.playerRolls, entityIndex),
         });
       } else {
         items.push({ seq: t.turn, node: el("div", "line-info npc-round", `── NPC 世界推进 · 轮首 #${t.turn} ──`) });
@@ -1372,7 +1317,7 @@ export function createPlayStream({
         );
         if (character.decision) {
           charState.body.appendChild(
-            renderDecisionCard(character.decision, character.action, character.upgrade, character.seq, true, entityIndex),
+            renderDecisionCard(character.decision, character.action, entityIndex),
           );
           setCardSummary(charState, summarizeDecision(character.decision));
         } else {

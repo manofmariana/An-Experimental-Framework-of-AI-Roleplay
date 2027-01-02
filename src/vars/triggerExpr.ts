@@ -6,7 +6,8 @@
  * - 路径访问：点号、`[*]`、`[索引/键]`，逐节点解析 `ref` 覆盖并尊重 `active_when` 门控
  *   （不可见节点读取为缺省，通配遍历跳过不可见元素）；
  * - 集合量词与内建函数：`all` / `any` / `count_where` / `sum_where` / `len` /
- *   `has_tag` / `has_ability`；量词可嵌套，最大嵌套深度 `MAX_QUANTIFIER_DEPTH = 3`，
+ *   `has_tag` / `has_ability` / `floor` / `ceil` / `round` / `abs` / `min` / `max` /
+ *   `if` / `contains` / `last`；量词可嵌套，最大嵌套深度 `MAX_QUANTIFIER_DEPTH = 3`，
  *   超限在编译期报错；
  * - 编译期做语法校验并拒绝骰子表达式（`roll(...)` / `NdM` / `dN` 记号）；
  * - 模板插值：`${expr}` 任意表达式求值结果；`%` 主值简写（提供默认主值或绑定主值时
@@ -67,7 +68,23 @@ type PathSegment = KeySegment | IndexSegment | WildcardSegment;
 
 type BinaryOp = "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/" | "%" | "&&" | "||";
 
-type BuiltinName = "all" | "any" | "count_where" | "sum_where" | "len" | "has_tag" | "has_ability";
+type BuiltinName =
+  | "all"
+  | "any"
+  | "count_where"
+  | "sum_where"
+  | "len"
+  | "has_tag"
+  | "has_ability"
+  | "floor"
+  | "ceil"
+  | "round"
+  | "abs"
+  | "min"
+  | "max"
+  | "if"
+  | "contains"
+  | "last";
 
 interface LiteralNode {
   kind: "literal";
@@ -104,7 +121,13 @@ interface CallNode {
   value?: TriggerExprNode;
 }
 
-type TriggerExprNode = LiteralNode | PathNode | UnaryNode | BinaryNode | CallNode;
+interface PostfixNode {
+  kind: "postfix";
+  base: TriggerExprNode;
+  segments: PathSegment[];
+}
+
+type TriggerExprNode = LiteralNode | PathNode | PostfixNode | UnaryNode | BinaryNode | CallNode;
 
 /** 编译产物 → AST（供等值连接键提取；不对外暴露结构）。 */
 const AST_OF = new WeakMap<CompiledTriggerExpr, TriggerExprNode>();
@@ -231,6 +254,15 @@ const BUILTIN_NAMES: ReadonlySet<string> = new Set([
   "len",
   "has_tag",
   "has_ability",
+  "floor",
+  "ceil",
+  "round",
+  "abs",
+  "min",
+  "max",
+  "if",
+  "contains",
+  "last",
 ]);
 
 class ExprParser {
@@ -356,8 +388,7 @@ class ExprParser {
 
   private parsePostfix(): TriggerExprNode {
     const node = this.parsePrimary();
-    if (node.kind !== "path") return node;
-    const segments = [...node.segments];
+    const segments: PathSegment[] = node.kind === "path" ? [...node.segments] : [];
     let changed = false;
     for (;;) {
       const tok = this.peek();
@@ -388,7 +419,9 @@ class ExprParser {
       }
       break;
     }
-    return changed ? { ...node, segments } : node;
+    if (!changed) return node;
+    if (node.kind === "path") return { ...node, segments };
+    return { kind: "postfix", base: node, segments };
   }
 
   private matchPunct(value: string): boolean {
@@ -440,6 +473,16 @@ class ExprParser {
     fail(`无法解析的记号 "${tok.value || "表达式结束"}"`, this.expr, this.options);
   }
 
+  private parseArgList(): TriggerExprNode[] {
+    const args: TriggerExprNode[] = [];
+    if (this.matchPunct(")")) return args;
+    for (;;) {
+      args.push(this.parseOr());
+      if (this.matchPunct(")")) return args;
+      this.expectPunct(",");
+    }
+  }
+
   private parseCall(): CallNode {
     const nameTok = this.next();
     const name = nameTok.value;
@@ -457,17 +500,40 @@ class ExprParser {
     }
     this.expectPunct("(");
     try {
-      if (builtin === "len") {
-        const arg = this.parseOr();
-        this.expectPunct(")");
-        return { kind: "call", name: builtin, args: [arg] };
+      if (
+        builtin === "len" ||
+        builtin === "floor" ||
+        builtin === "ceil" ||
+        builtin === "round" ||
+        builtin === "abs" ||
+        builtin === "last"
+      ) {
+        const args = this.parseArgList();
+        if (args.length !== 1) {
+          fail(`${builtin} 需要恰好 1 个参数，实际提供了 ${args.length} 个`, this.expr, this.options);
+        }
+        return { kind: "call", name: builtin, args };
       }
-      if (builtin === "has_tag" || builtin === "has_ability") {
-        const target = this.parseOr();
-        this.expectPunct(",");
-        const tag = this.parseOr();
-        this.expectPunct(")");
-        return { kind: "call", name: builtin, args: [target, tag] };
+      if (builtin === "has_tag" || builtin === "has_ability" || builtin === "contains") {
+        const args = this.parseArgList();
+        if (args.length !== 2) {
+          fail(`${builtin} 需要恰好 2 个参数，实际提供了 ${args.length} 个`, this.expr, this.options);
+        }
+        return { kind: "call", name: builtin, args };
+      }
+      if (builtin === "if") {
+        const args = this.parseArgList();
+        if (args.length !== 3) {
+          fail(`if 需要恰好 3 个参数，实际提供了 ${args.length} 个`, this.expr, this.options);
+        }
+        return { kind: "call", name: builtin, args };
+      }
+      if (builtin === "min" || builtin === "max") {
+        const args = this.parseArgList();
+        if (args.length < 2) {
+          fail(`${builtin} 需要至少 2 个参数，实际提供了 ${args.length} 个`, this.expr, this.options);
+        }
+        return { kind: "call", name: builtin, args };
       }
       const collection = this.parseOr();
       this.expectPunct(",");
@@ -757,23 +823,10 @@ function targetItems(result: EvalResult, scope: InternalScope): unknown[] {
   return value === undefined ? [] : [value];
 }
 
-function evalPathNode(node: PathNode, scope: InternalScope): EvalResult {
-  let item: EvalItem;
-  const bound = scope.bindings.get(node.head);
-  if (bound !== undefined) {
-    item = bound;
-  } else if (node.head === "world") {
-    item = { value: scope.world, ownerRoot: scope.world };
-  } else if (node.head === "characters") {
-    item = { value: scope.characters, ownerRoot: scope.world };
-  } else if (node.head === "sys") {
-    item = { value: scope.sys, ownerRoot: scope.world };
-  } else {
-    item = { value: undefined, ownerRoot: scope.world };
-  }
-  let stream = false;
-  let items: EvalItem[] = [item];
-  for (const segment of node.segments) {
+function evalSegments(initial: EvalResult, segments: readonly PathSegment[], scope: InternalScope): EvalResult {
+  let stream = initial.stream;
+  let items = initial.items;
+  for (const segment of segments) {
     if (segment.kind === "key") {
       if (!stream) {
         const one = items[0]!;
@@ -835,12 +888,31 @@ function evalPathNode(node: PathNode, scope: InternalScope): EvalResult {
   return { stream, items };
 }
 
+function evalPathNode(node: PathNode, scope: InternalScope): EvalResult {
+  let item: EvalItem;
+  const bound = scope.bindings.get(node.head);
+  if (bound !== undefined) {
+    item = bound;
+  } else if (node.head === "world") {
+    item = { value: scope.world, ownerRoot: scope.world };
+  } else if (node.head === "characters") {
+    item = { value: scope.characters, ownerRoot: scope.world };
+  } else if (node.head === "sys") {
+    item = { value: scope.sys, ownerRoot: scope.world };
+  } else {
+    item = { value: undefined, ownerRoot: scope.world };
+  }
+  return evalSegments({ stream: false, items: [item] }, node.segments, scope);
+}
+
 function evalNode(node: TriggerExprNode, scope: InternalScope): EvalResult {
   switch (node.kind) {
     case "literal":
       return { stream: false, items: [{ value: node.value, ownerRoot: scope.world }] };
     case "path":
       return evalPathNode(node, scope);
+    case "postfix":
+      return evalSegments(evalNode(node.base, scope), node.segments, scope);
     case "unary": {
       const value = finalizeScalar(evalNode(node.operand, scope), scope);
       if (node.op === "!") {
@@ -920,6 +992,56 @@ function evalCall(node: CallNode, scope: InternalScope): EvalResult {
       const arg = node.args[0]!;
       const result = evalNode(arg, scope);
       return valueOut(collectionLength(result, scope));
+    }
+    case "floor":
+    case "ceil":
+    case "round":
+    case "abs": {
+      const num = toNumber(finalizeScalar(evalNode(node.args[0]!, scope), scope));
+      if (!Number.isFinite(num)) return valueOut(Number.NaN);
+      if (node.name === "floor") return valueOut(Math.floor(num));
+      if (node.name === "ceil") return valueOut(Math.ceil(num));
+      if (node.name === "round") return valueOut(Math.round(num));
+      return valueOut(Math.abs(num));
+    }
+    case "min":
+    case "max": {
+      const nums: number[] = [];
+      for (const arg of node.args) {
+        const num = toNumber(finalizeScalar(evalNode(arg, scope), scope));
+        if (!Number.isFinite(num)) return valueOut(Number.NaN);
+        nums.push(num);
+      }
+      return valueOut(node.name === "min" ? Math.min(...nums) : Math.max(...nums));
+    }
+    case "if": {
+      const cond = truthy(finalizeScalar(evalNode(node.args[0]!, scope), scope));
+      return evalNode(cond ? node.args[1]! : node.args[2]!, scope);
+    }
+    case "contains": {
+      const list = finalizeScalar(evalNode(node.args[0]!, scope), scope);
+      if (!Array.isArray(list)) return valueOut(false);
+      const target = finalizeScalar(evalNode(node.args[1]!, scope), scope);
+      const matched = list.some((entry) => {
+        const scalar = isShellInstance(entry) ? entry.value : entry;
+        return scalar === target;
+      });
+      return valueOut(matched);
+    }
+    case "last": {
+      const result = evalNode(node.args[0]!, scope);
+      if (result.stream) {
+        if (result.items.length === 0) return valueOut(null);
+        return { stream: false, items: [result.items[result.items.length - 1]!] };
+      }
+      const item = result.items[0];
+      if (item === undefined) return valueOut(null);
+      const prepared = prepareValue(item.value, item.ownerRoot, scope);
+      if (!Array.isArray(prepared.value) || prepared.value.length === 0) return valueOut(null);
+      return {
+        stream: false,
+        items: [{ value: prepared.value[prepared.value.length - 1], ownerRoot: prepared.ownerRoot }],
+      };
     }
     case "has_tag":
     case "has_ability": {

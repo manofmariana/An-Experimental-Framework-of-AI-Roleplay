@@ -1,7 +1,7 @@
 /**
  * world-core-model.js 纯逻辑单测（unit 层：零 IO 零网络）。
  * 覆盖：world.json 时钟/公共动作/外壳/routes/time 兄弟字段保留、
- * effects.json 正则与命名捕获组校验、progression.json 启用/禁用/默认模板/曲线校验、
+ * effects.json 正则与命名捕获组校验、
  * incident.json 7 段公式与注释字段保留及恢复默认标定。
  */
 import assert from "node:assert/strict";
@@ -9,20 +9,16 @@ import { describe, it } from "node:test";
 import {
   DEFAULT_INCIDENT_CONFIG,
   createDefaultIncidentDraft,
-  createDefaultProgressionDraft,
   createEffectsDraft,
   createEmptyEffectPatternDraft,
   createEmptyWorldActionDraft,
   createIncidentDraft,
-  createProgressionDraft,
   createWorldInstanceDraft,
   serializeEffectsDraft,
   serializeIncidentDraft,
-  serializeProgressionDraft,
   serializeWorldInstanceDraft,
   snapshotEffectsDraft,
   snapshotIncidentDraft,
-  snapshotProgressionDraft,
   snapshotWorldInstanceDraft,
   syncWorldDraftRoutes,
 } from "../web/views/world-core-model.js";
@@ -117,44 +113,6 @@ describe("world-core-model: effects.json", () => {
       groups: {},
     });
     assert.equal(badRegex.ok, false);
-  });
-});
-
-describe("world-core-model: progression.json", () => {
-  it("支持禁用返回 null、填充默认模板、脏态检测与校验", () => {
-    const disabled = createProgressionDraft(null);
-    assert.equal(disabled.enabled, false);
-    const disRes = serializeProgressionDraft(disabled);
-    assert.deepEqual(disRes, { ok: true, progression: null });
-
-    const defDraft = createDefaultProgressionDraft();
-    assert.equal(defDraft.enabled, true);
-    const snap0 = snapshotProgressionDraft(defDraft);
-    defDraft.pointsPerLevelText = "5";
-    assert.notEqual(snapshotProgressionDraft(defDraft), snap0);
-    defDraft.targets.push({
-      id: "ATKP",
-      label: "物攻",
-      path: "characters.{cid}.stats.ATKP.origin",
-      modeKind: "dice",
-      modeValueText: "1d4",
-    });
-    const ok = serializeProgressionDraft(defDraft);
-    assert.equal(ok.ok, true);
-    if (!ok.ok || ok.progression === null) return;
-    assert.equal(ok.progression["downgrade"], "keep");
-    assert.equal(ok.progression["pointsPerLevel"], 5);
-
-    const badCurve = createDefaultProgressionDraft();
-    badCurve.curve = [
-      { untilLevelText: "", perLevelText: "10" },
-      { untilLevelText: "", perLevelText: "20" },
-    ];
-    assert.equal(serializeProgressionDraft(badCurve).ok, false);
-
-    const badExp = createDefaultProgressionDraft();
-    badExp.expPath = "stats.exp";
-    assert.equal(serializeProgressionDraft(badExp).ok, false);
   });
 });
 

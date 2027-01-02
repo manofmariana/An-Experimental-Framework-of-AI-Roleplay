@@ -127,6 +127,8 @@ export interface WorkingSetItemInput {
   readonly actionNotice?: string;
   /** 动作 notice 的幂等键（防重复写入工作集通知）。 */
   readonly actionNoticeKeys?: readonly string[];
+  /** 界面事件标记列表（供触发器条件检测）。 */
+  readonly uiMarkers?: readonly string[];
 }
 
 /** 构造单条 workingset_item 树节点：按内容侧 DNF 渠道链规则为各末端写入外壳与挂载（空/无值字段不写入）。 */
@@ -203,6 +205,9 @@ export function buildWorkingSetItemNode(input: WorkingSetItemInput): Record<stri
   }
   if (input.actionNoticeKeys !== undefined && input.actionNoticeKeys.length > 0) {
     item["action_notice_keys"] = { value: [...input.actionNoticeKeys], tags: [] };
+  }
+  if (input.uiMarkers !== undefined && input.uiMarkers.length > 0) {
+    item["ui_markers"] = { value: [...input.uiMarkers], tags: [] };
   }
   return item;
 }

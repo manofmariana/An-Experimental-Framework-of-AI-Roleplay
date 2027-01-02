@@ -105,7 +105,6 @@ interface AbilityTruthOptions {
   registry?: unknown;
   manifests: ReturnType<typeof buildManifest>[];
   world?: Record<string, unknown>;
-  progression?: unknown;
 }
 
 /** 装配一份能力测试真相：sys 结构件 → 严格解析 → 角色 normalize → 级联接线 + 初始全量级联。 */
@@ -115,7 +114,6 @@ function abilityTruth(options: AbilityTruthOptions): { truth: TruthStores; parse
     buildSysFile({
       varsTemplate: templateRaw,
       abilitiesRegistry: options.registry ?? ABILITY_REGISTRY_RAW,
-      ...(options.progression !== undefined ? { progression: options.progression } : {}),
     }),
   );
   const parsed = parseSys(sys.saveData());
@@ -570,7 +568,6 @@ describe("sys.json 的 abilitiesRegistry", () => {
       varsTags: { world: {}, character: {} },
       effectsRegistry: { patterns: {} },
       abilitiesRegistry: ABILITY_REGISTRY_RAW,
-      progression: null,
       triggers: [],
     });
     const parsed = parseSys(store.saveData());
@@ -855,21 +852,19 @@ describe("动作 required_abilities", () => {
 
 describe("actorProjection.abilities 与分区联动", () => {
   const REGISTRY = {
-    abilities: { voice: {}, mind: {}, reach: {}, wake: {}, leave: {}, upgrade: {} },
+    abilities: { voice: {}, mind: {}, reach: {}, wake: {}, leave: {} },
     channels: {
       dialogue: { required_abilities: ["voice"] },
       inner: { required_abilities: ["mind"] },
       contact: { required_abilities: ["reach"] },
       wake: { required_abilities: ["wake"] },
       leave: { required_abilities: ["leave"] },
-      upgrade: { required_abilities: ["upgrade"] },
     },
   };
 
-  it("全通道门控：contact/leave/wake/upgrade 分区随门控收敛", () => {
+  it("全通道门控：contact/leave/wake 分区随门控收敛", () => {
     const { truth, parsed } = abilityTruth({
       registry: REGISTRY,
-      progression: { pointsPerLevel: 1 },
       manifests: [
         buildManifest({
           id: "C0",
@@ -919,8 +914,6 @@ describe("actorProjection.abilities 与分区联动", () => {
     assert.equal(bound.channel.active, true);
     assert.equal(bound.channel.canLeave, false, "缺 leave 能力不能挂断");
     assert.equal(bound.contact.available, false, "持频道本就不可联系");
-    assert.equal(bound.upgrade.canUpgrade, false, "缺 upgrade 能力不能加点");
-    assert.equal(bound.upgrade.pendingLevels, 2);
     assert.deepEqual(bound.wake.candidates, []);
 
     const reachable = buildActorInjectionProjection(truth, parsed, "C1002");

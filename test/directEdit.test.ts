@@ -659,9 +659,9 @@ describe("直编系统变量值：池重算与身份字段闸", () => {
     assert.equal(readLeaf(got, "bonus"), 3);
     assert.deepEqual(got["level"], { current: { value: 3, tags: [] }, upgraded: { value: 1, tags: [] } });
     assert.deepEqual(got["location"], { name: { value: "loc_B", tags: [] }, level: { value: 2, tags: [] } });
-    // 池 = attachtags ∪ cid ∪ 新地点 ∪ upgrade（等级差）∪ bonus（余额）
+    // 池 = attachtags ∪ cid ∪ 新地点
     const pool = readLeaf(got, "has_tag") as string[];
-    for (const name of ["loc_B", "C1001", "upgrade", "bonus"]) assert.ok(pool.includes(name), `池缺 ${name}：${pool.join(",")}`);
+    for (const name of ["loc_B", "C1001"]) assert.ok(pool.includes(name), `池缺 ${name}：${pool.join(",")}`);
     assert.ok(!pool.includes("loc_A"), "旧地点应离开池");
 
     // 仅程序字段：直编拒绝（树末端值通道）
@@ -727,35 +727,6 @@ describe("直编系统变量值：池重算与身份字段闸", () => {
     session.applyDirectEdit({ characters: levelEdit.characters });
     const after = session.getState() as unknown as { characters: Record<string, Tree> };
     assert.equal(readLeaf(after.characters["C1001"]!, "location.level"), 2);
-  });
-
-  it("有进度配置时直编 level/bonus 不发点（事件式发点只走机制写通道）", () => {
-    const worldId = `w-edit-no-points-${process.pid}`;
-    h.setupWorld(
-      worldId,
-      [
-        { id: "C0", name: "玩家", location: "loc_A", timer: 0, isPlayer: true },
-        { id: "C1001", name: "甲", location: "loc_A", timer: 0 },
-      ],
-      { progression: { pointsPerLevel: 3 } },
-    );
-    const { session } = makeSession("no-points", { worldId });
-    const { characters } = stateClone(session);
-    const c0 = characters["C0"]!;
-    writeLeaf(c0, "level.current", 4);
-    writeLeaf(c0, "level.upgraded", 1);
-    writeLeaf(c0, "bonus", 2);
-
-    session.applyDirectEdit({ characters });
-
-    const after = session.getState() as unknown as { characters: Record<string, Tree> };
-    assert.deepEqual(after.characters["C0"]!["level"], {
-      current: { value: 4, tags: [] },
-      upgraded: { value: 1, tags: [] },
-    });
-    assert.equal(readLeaf(after.characters["C0"]!, "bonus"), 2, "直编升级不按曲线发点（只写账本原值）");
-    const pool = readLeaf(after.characters["C0"]!, "has_tag") as string[];
-    assert.ok(pool.includes("upgrade"), `level.current > upgraded 应并入 upgrade TAG：${pool.join(",")}`);
   });
 });
 

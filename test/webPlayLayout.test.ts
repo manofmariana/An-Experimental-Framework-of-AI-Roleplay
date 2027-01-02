@@ -7,7 +7,6 @@
  * - 只读侧栏默认状态页、页签 active 与 aria-selected 联动、抽屉关闭钮；
  * - 游玩页侧栏状态工具条：右下角拟真/全知分段胶囊，不渲染来源徽记与模板入口；
  * - 动作面板折叠摘要随动作数与选中名变化；
- * - 升级加点 modal 的统一弹窗骨架、Esc/取消/确认幂等关闭与会话注册注销。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -18,8 +17,6 @@ import { createStatusMode, createStatusPanel } from "../web/views/status-panel.j
 // 这两个视图模块只随本测试首次被消费，运行时行为以 .js 为准
 // @ts-expect-error 视图模块无类型声明文件（浏览器 JS 模块）
 import { createActionsPanel } from "../web/views/actions-panel.js";
-// @ts-expect-error 视图模块无类型声明文件（浏览器 JS 模块）
-import { openUpgradePanel } from "../web/views/upgrade-panel.js";
 import { createPlayInput } from "../web/views/play-input.js";
 
 // ---------------------------------------------------------------------------
@@ -762,14 +759,6 @@ const ACTIONS_STATE = {
         { cid: "C1", name: "林雾", isPlayer: false },
       ],
     },
-    upgrade: {
-      enabled: false,
-      canUpgrade: false,
-      pendingLevels: 0,
-      bonus: 0,
-      level: { current: 1, upgraded: 1 },
-      attributes: [],
-    },
   },
   pipeline: { phase: "await_player", interrupted: false },
 };
@@ -1212,96 +1201,6 @@ describe("createActionsPanel：数据条目选择器", () => {
 // ---------------------------------------------------------------------------
 // 升级加点 modal：统一弹窗骨架与幂等关闭
 // ---------------------------------------------------------------------------
-
-const UPGRADE_DATA = {
-  bonus: 3,
-  level: { current: 2, upgraded: 1 },
-  attributes: [
-    { target: "hp", label: "HP", value: 10, enabled: true },
-    { target: "sta", label: "STA", value: 5, enabled: false, lockedReason: "条件未满足" },
-  ],
-};
-
-interface UpgradeHarness {
-  doc: FakeDoc;
-  handle: any;
-  body: FakeEl;
-  state: { tracked: number; confirmed: { target: string; points: number }[][] };
-}
-
-function makeUpgradePanel(): UpgradeHarness {
-  const doc = new FakeDoc();
-  (globalThis as any).document = doc;
-  const body = doc.body;
-  const state = { tracked: 0, confirmed: [] as { target: string; points: number }[][] };
-  const handle = openUpgradePanel({
-    el: fakeEl,
-    data: UPGRADE_DATA,
-    mountModal: (overlay: any) => body.appendChild(overlay),
-    trackModal: () => () => {
-      state.tracked += 1;
-    },
-    onConfirm: (allocations: { target: string; points: number }[]) => {
-      state.confirmed.push(allocations);
-    },
-  });
-  return { doc, handle, body, state };
-}
-
-function buttonByText(root: FakeEl, text: string): FakeEl {
-  const hit = walk(root).find((node) => node.tag === "button" && node.textContent === text);
-  assert.ok(hit, `未找到按钮「${text}」`);
-  return hit!;
-}
-
-describe("openUpgradePanel：弹窗骨架与幂等关闭", () => {
-  it("走 createModal：role=dialog、upgrade-panel 类、挂载到注入容器", () => {
-    const { handle, body } = makeUpgradePanel();
-    const box = handle.overlay.children[0]!;
-    assert.equal(box.getAttribute("role"), "dialog");
-    assert.equal(box.getAttribute("aria-modal"), "true");
-    assert.equal(hasClass(box, "upgrade-panel"), true);
-    assert.equal(handle.overlay.parent, body);
-  });
-
-  it("Esc 关闭：摘遮罩、注销会话注册且移除文档监听", () => {
-    const { doc, handle, body, state } = makeUpgradePanel();
-    assert.equal(doc.listenerCount("keydown"), 1);
-
-    doc.dispatch("keydown", { key: "Escape", preventDefault: () => {}, stopPropagation: () => {} });
-    assert.equal(body.children.includes(handle.overlay), false, "遮罩已摘除");
-    assert.equal(state.tracked, 1, "会话注册已注销");
-    assert.equal(doc.listenerCount("keydown"), 0, "无残留键盘监听");
-  });
-
-  it("取消关闭幂等：重复关闭只注销一次，监听不残留", () => {
-    const { doc, handle, state } = makeUpgradePanel();
-    const cancel = buttonByText(handle.overlay, "取消");
-    cancel.onclick!();
-    handle.close();
-    cancel.onclick!();
-    assert.equal(state.tracked, 1);
-    assert.equal(doc.listenerCount("keydown"), 0);
-    assert.equal(state.confirmed.length, 0);
-  });
-
-  it("确认关闭：回调分配结果、遮罩摘除、注册只注销一次", () => {
-    const { doc, handle, body, state } = makeUpgradePanel();
-    const inputs = walk(handle.overlay).filter((node) => node.tag === "input" && node.disabled === false);
-    assert.ok(inputs.length >= 1);
-    inputs[0]!.value = "2";
-    inputs[0]!.oninput!();
-
-    const confirm = buttonByText(handle.overlay, "确认加点");
-    assert.equal(confirm.disabled, false, "合法点数应放开确认");
-    confirm.onclick!();
-
-    assert.deepEqual(state.confirmed, [[{ target: "hp", points: 2 }]]);
-    assert.equal(body.children.includes(handle.overlay), false);
-    assert.equal(state.tracked, 1);
-    assert.equal(doc.listenerCount("keydown"), 0);
-  });
-});
 
 describe("createPlayInput：IME 组合态 Enter 防护", () => {
   function mountPlayInput() {

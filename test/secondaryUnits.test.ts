@@ -34,8 +34,6 @@ const SWARM_TEMPLATE_RAW = {
             { sys: "cid" },
             { sys: "location" },
             { sys: "channel" },
-            { sys: "upgradable" },
-            { sys: "has_bonus" },
           ],
         },
       },
@@ -178,7 +176,6 @@ describe("unit_count 写后级联重算 swarm_multiplier 与派生数值", () =>
     const deps: VarWriteDeps = {
       template: TPL,
       cidInstances: new Set(["C2"]),
-      progression: null,
     };
 
     assert.throws(
@@ -235,7 +232,6 @@ describe("次级单位决策硬校验与 secondary 配置回落", () => {
 
     for (const marker of [
       { type: "contact", tool: "电台", targets: ["C0"] },
-      { type: "upgrade", allocations: [] },
       { type: "leave" },
       { type: "wake", target: "C0" },
     ] as const) {

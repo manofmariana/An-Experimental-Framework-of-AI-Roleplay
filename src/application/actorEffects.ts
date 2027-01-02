@@ -12,7 +12,7 @@
  * 统一处理：acted/邀请应答、action 标记结算、其它标记（gm_request/leave/contact/wake，写入
  * pending_invitation 或立即生效）、relations 与角色根 workingset[] 条目追加。
  * 游离 confirm 忽略；leave 仅频道持有者可用，否则拒绝该步；wake 不生成通知、不触发 GM。
- * 处理顺序 = relations → acted/邀请应答 → upgrade → action → 其它标记 → workingset 追加。
+ * 处理顺序 = relations → acted/邀请应答 → action → 其它标记 → workingset 追加。
  *
  * 规划器只变异传入的 draft（或 live）视图并返回常规 VarChange[]（StepChanges.effects
  * 段）+ 可选动作/升级/唤醒摘要；永不持久化；提交由调用方负责。
@@ -27,6 +27,11 @@ import {
 import { NO_INITIATIVE_BATCH } from "../scheduler/derive.js";
 import { groupLocationOf, sameLocation } from "../scheduler/simulator.js";
 import { actorAbilitiesViewOf } from "../truth/actionCatalog.js";
+import {
+  assertActionScopeNameUnique,
+  compileCharacterActions,
+  compileWorldActions,
+} from "../truth/actionsStore.js";
 import {
   buildWorkingSetItemNode,
   type CharacterTree,
@@ -57,15 +62,6 @@ import {
   type ActionSummary,
 } from "./actionEffects.js";
 import { resolveContact, type ResolvedContact } from "./contactEffects.js";
-import {
-  appendSkillVars,
-  executeUpgradeMarker,
-  skillWritesOfDialogue,
-  type UpgradeAllocationResult,
-  type UpgradeRuntime,
-  type UpgradeSummary,
-} from "./upgradeEffects.js";
-import type { UpgradeSkillFlowResult } from "./upgradeFlow.js";
 import {
   cleanupChannels,
   eligibleGuestCids,
@@ -121,12 +117,6 @@ export interface ActorDecisionContext {
   invitation?: ActorInvitationContext;
   /** 动作结算依赖（pkg 含 action 标记时必填；由 GameSession 按当前真相现建）。 */
   actionRuntime?: ActionRuntime;
-  /** 升级结算依赖（pkg 含 upgrade 标记时必填）。 */
-  upgradeRuntime?: UpgradeRuntime;
-  /** 技能线结果（升级流程编排产物：候选摘要 + 选中的待写入技能；无技能流程时省略）。 */
-  skillFlow?: UpgradeSkillFlowResult;
-  /** 编辑重放沿用的原加点结果（加点请求未变；技能线结果优先）。 */
-  upgradeResolved?: UpgradeAllocationResult[];
   rollDice: DicePort;
 }
 
@@ -135,12 +125,12 @@ export interface StepEffects {
   changes: VarChange[];
   /** 动作摘要（step result.action 的数据源；无 action 标记时省略）。 */
   action?: ActionSummary;
-  /** 升级摘要（step result.upgrade 的数据源；无 upgrade 标记时省略）。 */
-  upgrade?: UpgradeSummary;
   /** 唤醒摘要（step result.wake 的数据源；无 wake 标记时省略）。 */
   wake?: WakeOutcome[];
   /** 本轮提交产生的触发器前端事件（随提交挂到 Transition.changed.uiEvents）。 */
   uiEvents?: UiEventItem[];
+  /** 本轮界面事件回应携带的简洁摘要（供事件流水记录）。 */
+  uiEventSummaries?: string[];
 }
 
 /**
@@ -547,6 +537,36 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(value ?? null);
 }
 
+/**
+ * 判定某个持续挂载界面事件（mode === "persistent"）对指定角色是否可见：
+ * - global：全员可见；
+ * - location：与角色同地可见（优先比对 item.locationName，缺省回落 item.targetCid 当前地点）；
+ * - actor（缺省）：仅 targetCid 本人可见。
+ */
+export function isPersistentUiEventVisibleTo(
+  truth: TruthStores,
+  item: PendingUiEvent,
+  cid: string,
+): boolean {
+  if (item.mode !== "persistent") return false;
+  const scope = item.scope ?? "actor";
+  if (scope === "global") return true;
+  if (scope === "location") {
+    const actor = truth.characters.all()[cid];
+    if (actor === undefined) return false;
+    const actorLoc = actor.location.name.trim();
+    if (actorLoc === "") return false;
+    const expectedLoc =
+      item.locationName !== undefined && item.locationName.trim() !== ""
+        ? item.locationName.trim()
+        : item.targetCid !== undefined
+          ? truth.characters.all()[item.targetCid]?.location.name.trim() ?? ""
+          : "";
+    return expectedLoc !== "" && actorLoc === expectedLoc;
+  }
+  return item.targetCid === cid;
+}
+
 /** 界面事件受控变量写入选项（共享内核：NPC 响应落账与玩家提交共用）。 */
 export interface ControlledUiEventVarPatchOptions {
   parsedSys: ParsedSys;
@@ -577,6 +597,7 @@ export function applyControlledUiEventVarPatch(
     { actorPrefix, ...(allowedPaths !== undefined ? { allowedPaths } : {}) },
   );
 
+  let nextWorld: Record<string, unknown> = previousWorld;
   if (patched.worldTouched) {
     const normalizedWorld = normalizeInstance(
       patched.world,
@@ -594,9 +615,10 @@ export function applyControlledUiEventVarPatch(
         throw new Error(`仅程序字段（world.${fieldPath}）界面事件拒绝写入`);
       }
     }
-    truth.world.replaceWorld(normalizedWorld);
+    nextWorld = normalizedWorld;
   }
 
+  let nextCharTree: CharacterTree = previousCharTree;
   if (patched.playerTouched) {
     const at = `characters.${actorCid}`;
     const tree = normalizeInstance(
@@ -627,8 +649,51 @@ export function applyControlledUiEventVarPatch(
         throw new Error(`仅程序字段（characters.${actorCid}.${fieldPath}）界面事件拒绝写入`);
       }
     }
+    nextCharTree = tree;
+  }
+
+  const touchesActions = (prefix: string): boolean =>
+    patched.changedPaths.some(
+      (p) => p === prefix || p.startsWith(`${prefix}.`) || p.startsWith(`${prefix}[`),
+    );
+  const worldActionsTouched = touchesActions("world.actions");
+  const actorActionsTouched =
+    touchesActions("self.actions") ||
+    touchesActions("player.actions") ||
+    touchesActions(`characters.${actorCid}.actions`);
+  if (worldActionsTouched || actorActionsTouched) {
+    const publicSet = compileWorldActions(nextWorld, parsedSys.template, parsedSys.abilitiesRegistry);
+    if (worldActionsTouched) {
+      for (const [cid, state] of Object.entries(truth.characters.all())) {
+        const charTree = cid === actorCid ? nextCharTree : state.vars;
+        const privateSet = compileCharacterActions(
+          charTree,
+          parsedSys.template,
+          `characters.${cid}.actions`,
+          parsedSys.abilitiesRegistry,
+          nextWorld,
+        );
+        assertActionScopeNameUnique(publicSet, privateSet, `characters.${cid}.actions`);
+      }
+    }
+    if (actorActionsTouched) {
+      const privateSet = compileCharacterActions(
+        nextCharTree,
+        parsedSys.template,
+        `characters.${actorCid}.actions`,
+        parsedSys.abilitiesRegistry,
+        nextWorld,
+      );
+      assertActionScopeNameUnique(publicSet, privateSet, `characters.${actorCid}.actions`);
+    }
+  }
+
+  if (patched.worldTouched) {
+    truth.world.replaceWorld(nextWorld);
+  }
+  if (patched.playerTouched) {
     const nextTrees: Record<string, CharacterTree> = { ...truth.characters.trees() };
-    nextTrees[actorCid] = tree;
+    nextTrees[actorCid] = nextCharTree;
     truth.characters.restoreSnapshot(nextTrees);
   }
 
@@ -665,18 +730,27 @@ export function validateActorUiEventResponses(
     }
     return [];
   }
-  const expected = truth.sys.pendingUiEvents.filter((item) => item.targetCid === actorCid);
-  if (expected.length === 0) {
+  const mandatory = truth.sys.pendingUiEvents.filter(
+    (item) => item.targetCid === actorCid && (item.mode ?? "on_turn") === "on_turn",
+  );
+  const optionalPersistent = truth.sys.pendingUiEvents.filter((item) =>
+    isPersistentUiEventVisibleTo(truth, item, actorCid),
+  );
+  const eligible = [...mandatory, ...optionalPersistent];
+  if (eligible.length === 0) {
     if (responses !== undefined && responses.length > 0) {
       throw new Error("当前没有待处理的界面事件，不得输出 ui_event_responses");
     }
     return [];
   }
   if (responses === undefined || responses.length === 0) {
-    const names = [...new Set(expected.map((item) => item.event))].join("、");
-    throw new Error(
-      `存在未处理的待办界面事件（${names}）：必须在 ui_event_responses 中逐一提交 vars 或使用 dismiss: true 放弃，不允许漏答`,
-    );
+    if (mandatory.length > 0) {
+      const names = [...new Set(mandatory.map((item) => item.event))].join("、");
+      throw new Error(
+        `存在未处理的待办界面事件（${names}）：必须在 ui_event_responses 中逐一提交 vars 或使用 dismiss: true 放弃，不允许漏答`,
+      );
+    }
+    return [];
   }
 
   const consumed = new Set<number>();
@@ -687,16 +761,16 @@ export function validateActorUiEventResponses(
   for (const response of responses) {
     let matchIndex: number;
     if (response.pendingId !== undefined) {
-      matchIndex = expected.findIndex(
+      matchIndex = eligible.findIndex(
         (item, index) => !consumed.has(index) && item.id === response.pendingId,
       );
-      if (matchIndex !== -1 && expected[matchIndex]!.event !== response.event) {
+      if (matchIndex !== -1 && eligible[matchIndex]!.event !== response.event) {
         throw new Error(
           `ui_event_responses 中的 pendingId "${response.pendingId}" 与事件名 "${response.event}" 不一致`,
         );
       }
     } else {
-      matchIndex = expected.findIndex(
+      matchIndex = eligible.findIndex(
         (item, index) => !consumed.has(index) && item.event === response.event,
       );
     }
@@ -709,7 +783,7 @@ export function validateActorUiEventResponses(
         `ui_event_responses 中的回复无法匹配待处理界面事件（${label}）：未知事件、事件不匹配或重复回复`,
       );
     }
-    const pending = expected[matchIndex]!;
+    const pending = eligible[matchIndex]!;
     consumed.add(matchIndex);
     const npc = parsedSys.uiEventsRegistry[pending.event]?.npc;
     if (response.vars !== undefined) {
@@ -729,8 +803,9 @@ export function validateActorUiEventResponses(
       ...(npc?.allowedPaths !== undefined ? { allowedPaths: npc.allowedPaths } : {}),
     });
   }
-  if (consumed.size < expected.length) {
-    const missing = expected.filter((_, index) => !consumed.has(index)).map((item) => item.event);
+  const missingMandatory = mandatory.filter((_, index) => !consumed.has(index));
+  if (missingMandatory.length > 0) {
+    const missing = missingMandatory.map((item) => item.event);
     throw new Error(
       `存在未回应的待办界面事件（${missing.join("、")}）：ui_event_responses 必须逐一回应每个待处理事件，不允许漏答`,
     );
@@ -758,7 +833,6 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
     for (const marker of ctx.pkg.markers ?? []) {
       if (
         marker.type === "contact" ||
-        marker.type === "upgrade" ||
         marker.type === "leave" ||
         marker.type === "wake"
       ) {
@@ -782,9 +856,13 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
   }
   const parsedSys = parseSys(draft.sys.saveData());
   const editDeps = varWriteDepsOf(parsedSys, new Set(draft.characters.cids()));
-  const hasOwnPendingUiEvents = draft.sys.pendingUiEvents.some((item) => item.targetCid === ctx.cid);
+  const hasUiEventOpportunity = draft.sys.pendingUiEvents.some(
+    (item) =>
+      (item.targetCid === ctx.cid && (item.mode ?? "on_turn") === "on_turn") ||
+      isPersistentUiEventVisibleTo(draft, item, ctx.cid),
+  );
   const matchedUiResponses =
-    ctx.invitation === undefined && (ctx.pkg.ui_event_responses !== undefined || hasOwnPendingUiEvents)
+    ctx.invitation === undefined && (ctx.pkg.ui_event_responses !== undefined || hasUiEventOpportunity)
       ? validateActorUiEventResponses(draft, ctx.cid, ctx.pkg.ui_event_responses, parsedSys)
       : [];
   const stepSeq = ctx.stepSeq ?? draft.sys.pipeline.seq + 1;
@@ -793,28 +871,37 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
       ? snapshotActiveTurnStatusCounts(draft.characters.tree(ctx.cid), draft.world.world)
       : undefined;
   const changes: VarChange[] = [];
+  const uiEventSummaries: string[] = [];
   let appliedUiVars = false;
   if (matchedUiResponses.length > 0) {
+    const removeIds = new Set<string>();
     for (const matched of matchedUiResponses) {
-      if (matched.response.vars === undefined) continue;
-      const result = applyControlledUiEventVarPatch(draft, ctx.cid, matched.response.vars, {
-        parsedSys,
-        editDeps,
-        actorPrefix: "self",
-        ...(matched.allowedPaths !== undefined ? { allowedPaths: matched.allowedPaths } : {}),
-      });
-      changes.push(...result.changes);
-      appliedUiVars = true;
+      if (matched.response.vars !== undefined) {
+        const result = applyControlledUiEventVarPatch(draft, ctx.cid, matched.response.vars, {
+          parsedSys,
+          editDeps,
+          actorPrefix: "self",
+          ...(matched.allowedPaths !== undefined ? { allowedPaths: matched.allowedPaths } : {}),
+        });
+        changes.push(...result.changes);
+        appliedUiVars = true;
+      }
+      if (matched.response.summary !== undefined && matched.response.summary.trim() !== "") {
+        uiEventSummaries.push(matched.response.summary.trim());
+      }
+      if (matched.response.dismiss === true || matched.response.done !== false) {
+        removeIds.add(matched.pending.id);
+      }
     }
-    const handledIds = new Set(matchedUiResponses.map((matched) => matched.pending.id));
-    const remaining = draft.sys.pendingUiEvents
-      .filter((item) => !handledIds.has(item.id))
-      .map((item) => ({ ...item }));
-    changes.push(draft.sys.writeRaw("pending_ui_events", remaining));
+    if (removeIds.size > 0) {
+      const remaining = draft.sys.pendingUiEvents
+        .filter((item) => !removeIds.has(item.id))
+        .map((item) => ({ ...item }));
+      changes.push(draft.sys.writeRaw("pending_ui_events", remaining));
+    }
   }
   if (ctx.pkg.relations?.length) changes.push(...draft.characters.updateRelations(ctx.cid, ctx.pkg.relations));
-  const upgradeMarker = markers.find((marker) => marker.type === "upgrade");
-  const otherMarkers = markers.filter((marker) => marker.type !== "action" && marker.type !== "upgrade");
+  const otherMarkers = markers.filter((marker) => marker.type !== "action");
   // contact/wake 校验/解析必须先于任何状态写入：非法联系/唤醒在此抛错，整步拒绝
   const resolvedContacts = new Map<ContactMarker, ResolvedContact>();
   let contactNotice: WorkingSetContactNotice | undefined;
@@ -830,37 +917,6 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
   }
   if (ctx.invitation === undefined) changes.push(...draft.characters.setVars(ctx.cid, { acted: true }));
   else changes.push(...applyInvitationAnswer(draft, ctx.cid, ctx.pkg, ctx.invitation, ctx.rollDice));
-  // 先加点后动作：升级结算在动作与其它标记之前
-  let upgrade: UpgradeSummary | undefined;
-  if (upgradeMarker !== undefined) {
-    if (ctx.upgradeRuntime === undefined) throw new Error("升级标记缺少结算依赖（upgradeRuntime）：拒绝该步");
-    const resolved = ctx.skillFlow?.allocations ?? ctx.upgradeResolved;
-    const result = executeUpgradeMarker(draft, {
-      cid: ctx.cid,
-      marker: upgradeMarker,
-      runtime: ctx.upgradeRuntime,
-      ...(resolved !== undefined ? { resolved } : {}),
-    });
-    changes.push(...result.changes);
-    upgrade = result.upgrade;
-    // 技能线（加点之后）：选中技能/动作整组追加，与该步其它 changes 一次提交；
-    // 完整子对话同时留存 result（重开编辑的底稿）
-    if (ctx.skillFlow !== undefined) {
-      if (ctx.skillFlow.dialogue !== undefined) {
-        for (const write of skillWritesOfDialogue(ctx.skillFlow.dialogue)) {
-          changes.push(...appendSkillVars(draft, ctx.cid, write, ctx.upgradeRuntime.writeDeps));
-        }
-      }
-      upgrade = {
-        ...upgrade,
-        skills: ctx.skillFlow.summary,
-        ...(ctx.skillFlow.dialogue !== undefined ? { dialogue: ctx.skillFlow.dialogue } : {}),
-      };
-    }
-    // 升级事件处理完成：推进已兑现水位（此前 upgraded 不动，供技能轮数计算）
-    const level = draft.characters.get(ctx.cid).level;
-    changes.push(...draft.characters.setVars(ctx.cid, { level: { current: level.current, upgraded: level.current } }));
-  }
   let action: ActionSummary | undefined;
   let actionNoticeKeys: readonly string[] | undefined;
   if (actionMarker !== undefined) {
@@ -908,6 +964,9 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
     ...(contactNotice !== undefined ? { contact: contactNotice } : {}),
     ...(action?.noticeText !== undefined ? { actionNotice: action.noticeText } : {}),
     ...(actionNoticeKeys !== undefined ? { actionNoticeKeys } : {}),
+    ...(ctx.pkg.ui_markers !== undefined && ctx.pkg.ui_markers.length > 0
+      ? { uiMarkers: ctx.pkg.ui_markers }
+      : {}),
   });
   changes.push(draft.characters.appendWorkingSetItem(ctx.cid, itemNode));
   // 正常行动结束时结算本步开始前已存在的定长回合状态（新挂状态从下一次行动起计；on_expire=trigger_gm 已由 handleExpireAction 写入 gm_trigger 与 gm_trigger_batch）
@@ -934,8 +993,8 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
   return {
     changes,
     ...(action === undefined ? {} : { action }),
-    ...(upgrade === undefined ? {} : { upgrade }),
     ...(wake.length === 0 ? {} : { wake }),
     ...(triggered.uiEvents.length === 0 ? {} : { uiEvents: triggered.uiEvents }),
+    ...(uiEventSummaries.length === 0 ? {} : { uiEventSummaries }),
   };
 }

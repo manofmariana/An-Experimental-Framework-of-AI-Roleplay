@@ -188,7 +188,7 @@ export type {
  */
 export type UnionTermDecl =
   | { kind: "attach"; paths: readonly string[] }
-  | { kind: "sys"; sys: "cid" | "location" | "channel" | "upgradable" | "has_bonus" }
+  | { kind: "sys"; sys: "cid" | "location" | "channel" }
   | { kind: "ban"; paths: readonly string[] };
 
 /** 编译后的扫描来源：path 已校验为同根相对路径；group 缺省 other，groupBy 相对 owner。 */
@@ -472,8 +472,8 @@ export const EMPTY_VARS_TAGS: unknown = { world: {}, character: {} };
 
 const ValueTypeSchema = z.enum(VALUE_TYPES);
 
-/** union sys 项名封闭集（属主角色系统字段：cid / 当前地点名 / 当前频道号 / 有未处理等级 / 有可分配点数）。 */
-export const SYS_TERM_NAMES = ["cid", "location", "channel", "upgradable", "has_bonus"] as const;
+/** union sys 项名封闭集（属主角色系统字段：cid / 当前地点名 / 当前频道号）。 */
+export const SYS_TERM_NAMES = ["cid", "location", "channel"] as const;
 export type SysTermName = (typeof SYS_TERM_NAMES)[number];
 
 /** union 算子原始项：{attach: 子树路径数组} | {sys: 系统字段名} | {ban: 负向源路径数组}。 */

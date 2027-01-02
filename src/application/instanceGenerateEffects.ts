@@ -797,6 +797,19 @@ export function validateGeneratedInstances(
 }
 
 /**
+ * 纯函数预览投影：把已校验的生成条目映射为零副作用的预览返回形状（不落盘、不改真相）。
+ */
+export function previewGeneratedItems(
+  validated: readonly ValidatedGeneratedItem[],
+): Array<{ instance: Record<string, unknown>; action?: ActionDefinition; key?: string }> {
+  return validated.map((item) => ({
+    instance: structuredClone(item.normalized),
+    ...(item.action !== undefined ? { action: structuredClone(item.action) } : {}),
+    ...(item.key !== undefined ? { key: item.key } : {}),
+  }));
+}
+
+/**
  * 确定性落盘已校验实例（及可选附带动作）：
  * 全部走 writeVars（program 通道），保证产出标准可逆 VarChange[] 并触发同根从动级联。
  */
