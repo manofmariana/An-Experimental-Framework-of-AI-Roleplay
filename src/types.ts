@@ -33,16 +33,17 @@ export type TagChainsRef = z.infer<typeof TagChainsSchema>;
 export const DetagsSchema = z.array(z.string().min(1));
 
 /**
- * 单条就地扩链规则 schema：链同时包含 `when` 全部 TAG 时并入 `add`；`when` 禁引系统全知记号。
+ * 单条就地扩链规则 schema：链同时包含 `when` 全部 TAG 时并入 `add`；`when` 为 `""` 或 `[]` 表示全渠道锁定；`when` 禁引系统全知记号。
  */
 export const TagExtendRuleSchema = z
   .object({
-    when: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
+    when: z.union([z.string(), z.array(z.string().min(1))]),
     add: z.array(z.string().min(1)).min(1),
   })
   .strict()
   .superRefine((rule, ctx) => {
-    const whenList = typeof rule.when === "string" ? [rule.when] : rule.when;
+    const whenList =
+      typeof rule.when === "string" ? (rule.when === "" ? [] : [rule.when]) : rule.when;
     for (const tag of whenList) {
       if (isSystemOmniscientTag(tag)) {
         ctx.addIssue({
@@ -55,10 +56,10 @@ export const TagExtendRuleSchema = z
   });
 
 /**
- * 扩链规则输入 schema：简写字典（单触发 TAG → 追加列表）或显式规则数组；`when` 禁引系统全知记号。
+ * 扩链规则输入 schema：简写字典（单触发 TAG 或空键 `""` → 追加列表）或显式规则数组；`when` 禁引系统全知记号。
  */
 export const TagExtendInputSchema = z.union([
-  z.record(z.string().min(1), z.array(z.string().min(1)).min(1)).superRefine((record, ctx) => {
+  z.record(z.string(), z.array(z.string().min(1)).min(1)).superRefine((record, ctx) => {
     for (const key of Object.keys(record)) {
       if (isSystemOmniscientTag(key)) {
         ctx.addIssue({
@@ -70,6 +71,55 @@ export const TagExtendInputSchema = z.union([
     }
   }),
   z.array(TagExtendRuleSchema),
+]);
+
+/**
+ * 单条带相对路径的宿主扩链规则 schema；拒绝非空纯空白 `path` 与 `when` 中的系统全知记号。
+ */
+export const HostTagExtendRuleSchema = z
+  .object({
+    path: z.string(),
+    when: z.union([z.string(), z.array(z.string().min(1))]),
+    add: z.array(z.string().min(1)).min(1),
+  })
+  .strict()
+  .superRefine((rule, ctx) => {
+    if (rule.path.length > 0 && rule.path.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["path"],
+        message: "host_extend_tags.path 不能为空白字符串",
+      });
+    }
+    const whenList =
+      typeof rule.when === "string" ? (rule.when === "" ? [] : [rule.when]) : rule.when;
+    for (const tag of whenList) {
+      if (isSystemOmniscientTag(tag)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["when"],
+          message: `extend_tags.when 禁止引用系统全知 TAG："${tag}"`,
+        });
+      }
+    }
+  });
+
+/**
+ * 宿主扩链规则输入 schema：路径字典或带 `path` 的显式规则数组；拒绝非空纯空白路径键。
+ */
+export const HostTagExtendInputSchema = z.union([
+  z.record(z.string(), TagExtendInputSchema).superRefine((record, ctx) => {
+    for (const key of Object.keys(record)) {
+      if (key.length > 0 && key.trim().length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [key],
+          message: "host_extend_tags 路径键不能为空白字符串",
+        });
+      }
+    }
+  }),
+  z.array(HostTagExtendRuleSchema),
 ]);
 
 /**

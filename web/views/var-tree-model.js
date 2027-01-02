@@ -178,33 +178,48 @@ function applyTagDetagsMirror(chains, detags) {
 function normalizeExtendRulesMirror(raw) {
   if (raw === undefined || raw === null) return [];
   const rawRules = Array.isArray(raw)
-    ? raw.map((item) => ({
-        when: typeof item?.when === "string" ? [item.when] : Array.isArray(item?.when) ? item.when : [],
-        add: Array.isArray(item?.add) ? item.add : [],
-      }))
+    ? raw
+        .filter((item) => isPlainObject(item) && (typeof item.when === "string" || Array.isArray(item.when)))
+        .map((item) => ({
+          when: typeof item.when === "string" ? (item.when === "" ? [] : [item.when]) : item.when,
+          add: Array.isArray(item.add) ? item.add : [],
+        }))
     : isPlainObject(raw)
       ? Object.entries(raw).map(([k, v]) => ({
-          when: [k],
+          when: k === "" ? [] : [k],
           add: Array.isArray(v) ? v : [],
         }))
       : [];
   return rawRules
+    .filter((r) => !(r.when.length > 0 && r.when.some((t) => typeof t !== "string" || t.length === 0)))
     .map((r) => ({
       when: normalizeChainMirror(r.when).sort(),
       add: normalizeChainMirror(r.add).sort(),
     }))
-    .filter((r) => r.when.length > 0 && r.add.length > 0 && !r.when.some(isSystemOmniscientTag));
+    .filter((r) => r.add.length > 0 && !r.when.some(isSystemOmniscientTag));
 }
 
 function applyTagExtendMirror(chains, rules) {
   const normalized = normalizeChainsMirror(chains);
   if (rules.length === 0) return normalized;
+  const activeRules = rules.filter((r) => !r.when.some(isSystemOmniscientTag));
+  if (activeRules.length === 0) return normalized;
+  const universalAdds = [];
+  for (const rule of activeRules) {
+    if (rule.when.length === 0) universalAdds.push(...rule.add);
+  }
+  if (normalized.length === 0) {
+    return universalAdds.length > 0 ? [normalizeChainMirror(universalAdds)] : normalized;
+  }
   return normalizeChainsMirror(
     normalized.map((chain) => {
       const set = new Set(chain);
+      const isOmni = chain.some(isSystemOmniscientTag);
       const add = [];
-      for (const rule of rules) {
-        if (rule.when.length > 0 && rule.when.every((t) => set.has(t))) {
+      for (const rule of activeRules) {
+        if (rule.when.length === 0) {
+          if (!isOmni) add.push(...rule.add);
+        } else if (rule.when.every((t) => set.has(t))) {
           add.push(...rule.add);
         }
       }

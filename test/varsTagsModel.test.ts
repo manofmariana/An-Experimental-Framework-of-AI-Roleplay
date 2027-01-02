@@ -17,6 +17,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  collectTagNameCandidates,
   createVarsTagsModel,
   type TagsArrayNode,
   type TagsContainerNode,
@@ -596,6 +597,39 @@ describe("vars-tags-model：负向移除与元素子字段", () => {
     assert.throws(() => m.setNodeExtendTags("world", "hp", [{ when: ["强制全知"], add: ["a"] }]), /系统全知/);
     assert.throws(() => m.setNodeExtendTags("world", "hp", "bad" as never), /简写字典或规则数组/);
 
+    // 全局锁定语法：空键字典 / when: "" / when: [] 均规范化为 { when: [], add }
+    m.setNodeExtendTags("world", "hp", { "": ["真视"] });
+    assert.deepEqual((v.world.children as any).hp.extend_tags, [{ when: [], add: ["真视"] }]);
+    assert.deepEqual(m.extendTagsAt("world", "hp"), [{ when: [], add: ["真视"] }]);
+    m.setNodeExtendTags("world", "hp", [{ when: "", add: ["真视"] }]);
+    assert.deepEqual((v.world.children as any).hp.extend_tags, [{ when: [], add: ["真视"] }]);
+    m.setNodeExtendTags("world", "hp", [{ when: [], add: ["真视"] }]);
+    assert.deepEqual((v.world.children as any).hp.extend_tags, [{ when: [], add: ["真视"] }]);
+
+    // 仍拒绝非空 when 数组含空串或空 add
+    assert.throws(() => m.setNodeExtendTags("world", "hp", [{ when: ["", "vis"], add: ["真视"] }]), /非空字符串/);
+    assert.throws(() => m.setNodeExtendTags("world", "hp", [{ when: [""], add: ["真视"] }]), /非空字符串/);
+    assert.throws(() => m.setNodeExtendTags("world", "hp", { "": [] }), /非空字符串数组/);
+    assert.throws(() => m.setNodeExtendTags("world", "hp", [{ when: [], add: [] }]), /非空字符串数组/);
+
+    // 原始字典/规则对象读取时 "" 归一为 []，候选收集跳过空串 ""
+    const rawLock = {
+      world: {
+        children: {
+          hp: { extend_tags: { "": ["真视"] } },
+          pool: { extend_tags: [{ when: "", add: ["透视"] }] },
+        },
+      },
+      character: {},
+    };
+    const mRaw = modelOf(makeTemplate(), rawLock);
+    assert.deepEqual(mRaw.extendTagsAt("world", "hp"), [{ when: [], add: ["真视"] }]);
+    assert.deepEqual(mRaw.extendTagsAt("world", "pool"), [{ when: [], add: ["透视"] }]);
+    const candidates = collectTagNameCandidates({ systemTags: ["aud", ""] }, rawLock);
+    assert.equal(candidates.includes(""), false);
+    assert.deepEqual(candidates, ["aud", "真视", "透视"]);
+
+    m.setNodeExtendTags("world", "hp", []);
     m.setNodeExtendTags("world", "loc.name", []);
     assert.deepEqual(v.world, {}, "清空 extend_tags 后整链回剪");
     m.setNodeExtendTags("character", "", []);

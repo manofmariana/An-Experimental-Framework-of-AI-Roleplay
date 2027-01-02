@@ -44,6 +44,7 @@ import {
   chainSignature,
   normalizeTagChains,
   normalizeTagExtend,
+  type HostTagExtendRule,
   type TagChains,
   type TagExtendInput,
   type TagExtendRule,
@@ -81,7 +82,13 @@ import {
 // 实例树类型
 // ---------------------------------------------------------------------------
 
-export type { TagChains, TagExtendRule, TagExtendInput } from "../tags/evaluate.js";
+export type {
+  TagChains,
+  TagExtendRule,
+  TagExtendInput,
+  HostTagExtendRule,
+  HostTagExtendInput,
+} from "../tags/evaluate.js";
 export {
   TagChainSchema,
   TagChainsSchema,
@@ -724,9 +731,25 @@ export interface InheritedTagState {
   extend_tags: TagExtendRule[];
 }
 
+/** 按目标相对路径分组宿主状态扩链规则。 */
+function groupHostExtendByPath(
+  rules: readonly HostTagExtendRule[],
+): Map<string, TagExtendRule[]> {
+  const map = new Map<string, TagExtendRule[]>();
+  for (const rule of rules) {
+    let bucket = map.get(rule.path);
+    if (bucket === undefined) {
+      bucket = [];
+      map.set(rule.path, bucket);
+    }
+    bucket.push({ when: rule.when, add: rule.add });
+  }
+  return map;
+}
+
 /**
  * 实例路径上的「模板附加 + 上级容器下发」累计状态（不含目标自身隐藏槽）：
- * `tags`/`detags` 启用子集吞并合并；`extend_tags` 沿路径与生效容器/宿主状态收集。
+ * `tags`/`detags` 启用子集吞并合并；`extend_tags` 沿路径与生效容器/宿主状态按路径收集。
  */
 export function inheritedTagStateAt(
   instanceRoot: unknown,
@@ -741,10 +764,11 @@ export function inheritedTagStateAt(
   const segments = relPath === "" ? [] : splitVarPath(relPath);
   if (segments.length === 0) return { chains, extend_tags: extendTags };
   const rootMeta = metaOf(instanceRoot);
-  const rootStatusExtend =
+  const hostExtendByPath =
     isPlainObject(instanceRoot) && Array.isArray(instanceRoot["statuses"])
-      ? collectStatusHostExtendTags(instanceRoot, options?.worldRoot)
-      : [];
+      ? groupHostExtendByPath(collectStatusHostExtendTags(instanceRoot, options?.worldRoot))
+      : undefined;
+  const rootStatusExtend = hostExtendByPath?.get("") ?? [];
   chains = applyTagDelta(chains, rootMeta.tags, rootMeta.detags, undefined, { subsetMerge: true });
   if (rootMeta.extend_tags.length > 0) extendTags.push(...rootMeta.extend_tags);
   if (rootStatusExtend.length > 0) extendTags.push(...rootStatusExtend);
@@ -767,6 +791,8 @@ export function inheritedTagStateAt(
     const layer = layerAt(attach, path);
     chains = applyTagDelta(chains, layer.tags, layer.detags, undefined, { subsetMerge: true });
     if (layer.extend_tags.length > 0) extendTags.push(...layer.extend_tags);
+    const pathHostExtend = hostExtendByPath?.get(path) ?? [];
+    if (pathHostExtend.length > 0) extendTags.push(...pathHostExtend);
     if (index !== segments.length - 1) {
       const declActiveWhen =
         decl.kind === "container" || decl.kind === "array" || decl.kind === "map"
@@ -803,7 +829,7 @@ export function inheritedMountsAt(
 /**
  * 把附加层并入实例树（读取期合并，不物化）：纯函数，返回新树、不动入参（真相恒冻结）。
  * 自顶向下维护 `(inherited, inheritedExtend)`：每层对 `tags`/`detags` 启用子集吞并合并
- * （系统全知记号恒不可剥离），并将 `extend_tags`（含根部生效状态的 `host_extend_tags`）
+ * （系统全知记号恒不可剥离），并将 `extend_tags`（含按相对路径命中的生效状态 `host_extend_tags`）
  * 向下累积至末端，在末端自身 `tags`/`detags` 合并后统一应用，确保父层与状态规则能覆盖子级新链。
  * 投影树剥离非末端隐藏元槽与末端 `detags`/`extend_tags`。
  */
@@ -815,11 +841,19 @@ export function mergeAttachMounts(
   inherited: TagChains = [],
   options?: { ownerRoot?: unknown; worldRoot?: unknown },
   inheritedExtend: readonly TagExtendRule[] = [],
+  hostExtendByPath?: ReadonlyMap<string, TagExtendRule[]>,
 ): unknown {
+  const activeHostExtendMap =
+    path === "" && hostExtendByPath === undefined && isPlainObject(node) && Array.isArray(node["statuses"])
+      ? groupHostExtendByPath(collectStatusHostExtendTags(node, options?.worldRoot))
+      : hostExtendByPath;
   const layer = layerAt(attach, path);
+  const pathHostExtend = activeHostExtendMap?.get(path) ?? [];
   const afterTpl = applyTagDelta(inherited, layer.tags, layer.detags, undefined, { subsetMerge: true });
   const afterTplExtend =
-    layer.extend_tags.length === 0 ? inheritedExtend : [...inheritedExtend, ...layer.extend_tags];
+    layer.extend_tags.length === 0 && pathHostExtend.length === 0
+      ? inheritedExtend
+      : [...inheritedExtend, ...layer.extend_tags, ...pathHostExtend];
   if (isShellInstance(node)) {
     const ownTags = node.tags;
     const ownDetags = node.detags ?? [];
@@ -845,14 +879,8 @@ export function mergeAttachMounts(
   const ownMeta = metaOf(node);
   const ownDetags = isActive ? ownMeta.detags : [];
   const ownExtend = isActive ? ownMeta.extend_tags : [];
-  const statusHostExtend =
-    path === "" && isPlainObject(node) && Array.isArray(node["statuses"])
-      ? collectStatusHostExtendTags(node, options?.worldRoot)
-      : [];
   const effectiveExtend =
-    ownExtend.length === 0 && statusHostExtend.length === 0
-      ? afterTplExtend
-      : [...afterTplExtend, ...ownExtend, ...statusHostExtend];
+    ownExtend.length === 0 ? afterTplExtend : [...afterTplExtend, ...ownExtend];
   const effective =
     ownMeta.tags.length === 0 && ownDetags.length === 0
       ? afterTpl
@@ -869,6 +897,7 @@ export function mergeAttachMounts(
         effective,
         options,
         effectiveExtend,
+        activeHostExtendMap,
       );
       if (next !== el) changed = true;
       return next;
@@ -900,6 +929,7 @@ export function mergeAttachMounts(
         effective,
         options,
         effectiveExtend,
+        activeHostExtendMap,
       );
       if (next !== value) changed = true;
       out[key] = next;

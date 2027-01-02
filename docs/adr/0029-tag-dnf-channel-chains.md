@@ -22,10 +22,12 @@
    - 运行期显式追加（`.tags +=`）**不做**子集合并，确保后加的泄密捷径（如在 `[A, B, C]` 上显式新增 `[A, B]`）不会被吃掉。
    - `vars-tags.json` 链元素允许 `string | { category: "cid" | "channel" | "location" }`，解析到角色/世界实例后展开为纯 `string[][]`。
 
-4. **条件收紧原语 `extend_tags` / `host_extend_tags`（不新增渠道）**
-   - 载体：任意容器/节点（`extend_tags`，向下传递至子树末端）与状态/装备/技能（`host_extend_tags`，作用宿主角色树）。
-   - 输入支持极简映射 `Record<string, string[]>`（GM 默认，如 `{ "vis": ["真视"] }`、`{ "辨识": ["xvis"] }`、`{ "ide": ["pide"] }`）与精细规则数组 `Array<{ when: string | string[]; add: string[] }>`。
-   - 语义：仅向**已存在**且包含 `when` 全部 TAG 的渠道链单调追加 `add`（链内去重，满足交换律与结合律，顺序无关），绝不凭空新开渠道（不会污染 `dialogue` 的 `aud` 或私物的 `[cid]`）。
+4. **条件收紧原语 `extend_tags` / `host_extend_tags`（含路径限定与全渠道上锁）**
+   - 载体与路径范围：
+     - 任意容器/节点（`vars-tags.json` 节点、实例隐藏槽、`<path>.extend_tags` 写通道与 Trigger）：以所挂载/写入的目标路径为生效范围，向下传递至该路径及其子树末端；
+     - 持续状态（`host_extend_tags`）：每条规则**必须显式指明相对宿主根的 `path`**（`""` 为宿主全树，`"items"` / `"long_term_memory"` / `"workingset[*].inner"` 等仅作用于对应路径及其子树；支持规则数组 `[{ path, when, add }]` 与路径字典 `Record<path, TagExtendInput>`）。
+   - 条件与全渠道上锁语法：支持极简映射 `Record<string, string[]>`（如 `{ "vis": ["真视"] }`、`{ "辨识": ["xvis"] }`、`{ "ide": ["pide"] }`）与精细规则数组 `Array<{ when: string | string[]; add: string[] }>`；**允许空键 `{"": ["真视"]}` 或 `when: ""` / `when: []` 表示对目标路径下全部渠道上锁**（同时将空数组广播 `[]` 收紧为 `[add]`；含 `系统全知` / `强制全知` 的特权链豁免锁定）。
+   - 语义：非空 `when` 仅向**已存在**且包含 `when` 全部 TAG 的渠道链单调追加 `add`（链内去重，满足交换律与结合律，顺序无关），绝不凭空新开渠道（不会污染 `dialogue` 的 `aud` 或私物的 `[cid]`）；空 `when` 对路径下全渠道（含空广播）追加 `add`。
    - 规则随载体保存并在投影期动态应用，卸下状态或移出容器立即复原，无需批量改写子树；`when` 禁配 `系统全知`。
 
 5. **统一 `detags: string[]` 唯一语义 = 链内摘除门槛**

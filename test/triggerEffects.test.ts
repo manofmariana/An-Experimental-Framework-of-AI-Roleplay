@@ -348,6 +348,48 @@ describe("evaluateTriggers：各类效果", () => {
     assert.deepEqual(reverted.extend_tags ?? [], []);
   });
 
+  it("content_tag：extend_tags 全渠道锁 {\"\": [\"真视\"]} 与 { when: [], add: [\"真视\"] } 经 renderPayload 正常落盘与回退", () => {
+    const truth = makeTruth([
+      trigger(
+        "t_universal_lock",
+        [{ conditions: ["world.hp == 10"] }],
+        [
+          {
+            type: "content_tag",
+            op: "add",
+            path: "world.region",
+            channel: "extend_tags",
+            extend_tags: { "": ["真视"] },
+            lifecycle: "while_true",
+          },
+          {
+            type: "content_tag",
+            op: "add",
+            path: "world.region",
+            channel: "extend_tags",
+            extend_tags: [{ when: [], add: ["解封"] }],
+            lifecycle: "while_true",
+          },
+        ],
+      ),
+    ]);
+    evaluateTriggers(truth);
+    const region = (truth.world.world as Record<string, unknown>)["region"] as {
+      extend_tags?: Array<{ when: string[]; add: string[] }>;
+    };
+    assert.deepEqual(region.extend_tags, [
+      { when: [], add: ["真视"] },
+      { when: [], add: ["解封"] },
+    ]);
+
+    truth.world.writeRaw("hp", sh(11));
+    evaluateTriggers(truth);
+    const reverted = (truth.world.world as Record<string, unknown>)["region"] as {
+      extend_tags?: unknown;
+    };
+    assert.deepEqual(reverted.extend_tags ?? [], []);
+  });
+
   it("copy_item / remove_item：结构化元素复制与移除（复用 varOps）", () => {
     const truth = makeTruth([
       trigger(

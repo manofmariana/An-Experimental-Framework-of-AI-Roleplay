@@ -20,6 +20,7 @@ import {
   extendAllChains,
   isProperSubsetChain,
   mergeTagChainsSubset,
+  normalizeHostTagExtend,
   normalizeTagChain,
   normalizeTagChains,
   normalizeTagExtend,
@@ -321,12 +322,76 @@ describe("normalizeTagExtend / applyTagExtend", () => {
     );
   });
 
-  it("拒绝空 when/add、空 TAG 名以及在 when 中引用系统全知", () => {
-    assert.throws(() => normalizeTagExtend([{ when: [], add: ["xvis"] }]), RangeError);
+  it("支持全渠道锁（\"\" 与 when: []），并拒绝空 add、含空串的非空 when 及系统全知", () => {
+    assert.deepEqual(normalizeTagExtend({ "": ["真视", "真视"] }), [{ when: [], add: ["真视"] }]);
+    assert.deepEqual(normalizeTagExtend([{ when: "", add: ["真视"] }]), [{ when: [], add: ["真视"] }]);
+    assert.deepEqual(normalizeTagExtend([{ when: [], add: ["真视"] }]), [{ when: [], add: ["真视"] }]);
+    assert.throws(() => normalizeTagExtend([{ when: ["", "vis"], add: ["xvis"] }]), RangeError);
     assert.throws(() => normalizeTagExtend([{ when: ["vis"], add: [] }]), RangeError);
     assert.throws(() => normalizeTagExtend([{ when: [""], add: ["xvis"] }]), RangeError);
     assert.throws(() => normalizeTagExtend({ [SYSTEM_OMNISCIENT_TAG]: ["xvis"] }), Error);
     assert.throws(() => normalizeTagExtend([{ when: [FORCE_OMNISCIENT_TAG], add: ["xvis"] }]), Error);
+  });
+
+  it("全渠道锁：锁定全部既有链、显式空链 [[]] 与广播 []，且豁免系统全知链", () => {
+    const lockRules = normalizeTagExtend({ "": ["真视"] });
+    assert.deepEqual(
+      applyTagExtend([["C01"], ["loc_A", "vis"]], lockRules),
+      [["C01", "真视"], ["loc_A", "vis", "真视"]],
+    );
+    assert.deepEqual(applyTagExtend([[]], lockRules), [["真视"]]);
+    assert.deepEqual(applyTagExtend([], lockRules), [["真视"]]);
+    assert.deepEqual(
+      applyTagExtend(
+        [["C01"], [SYSTEM_OMNISCIENT_TAG], [FORCE_OMNISCIENT_TAG], [SYSTEM_OMNISCIENT_TAG, "vis"]],
+        lockRules,
+      ),
+      [["C01", "真视"], [SYSTEM_OMNISCIENT_TAG], [FORCE_OMNISCIENT_TAG], [SYSTEM_OMNISCIENT_TAG, "vis"]],
+    );
+    assert.deepEqual(
+      applyTagExtend(
+        [["C01"], ["loc_A", "vis"]],
+        normalizeTagExtend([
+          { when: [], add: ["真视"] },
+          { when: ["vis"], add: ["感光"] },
+        ]),
+      ),
+      [["C01", "真视"], ["loc_A", "vis", "真视", "感光"]],
+    );
+  });
+
+  it("normalizeHostTagExtend 支持路径字典与规则数组，并拒绝非空纯空白 path", () => {
+    assert.deepEqual(
+      normalizeHostTagExtend({
+        "": { "": ["真视"] },
+        items: [{ when: "vis", add: ["透视"] }, { when: [], add: ["解封"] }],
+        "workingset[*].inner": { aud: ["静默"] },
+      }),
+      [
+        { path: "", when: [], add: ["真视"] },
+        { path: "items", when: ["vis"], add: ["透视"] },
+        { path: "items", when: [], add: ["解封"] },
+        { path: "workingset[*].inner", when: ["aud"], add: ["静默"] },
+      ],
+    );
+    assert.deepEqual(
+      normalizeHostTagExtend([
+        { path: "", when: ["vis"], add: ["真视"] },
+        { path: "long_term_memory", when: [], add: ["解封"] },
+      ]),
+      [
+        { path: "", when: ["vis"], add: ["真视"] },
+        { path: "long_term_memory", when: [], add: ["解封"] },
+      ],
+    );
+    assert.throws(() => normalizeHostTagExtend([{ path: "   ", when: [], add: ["真视"] }]), RangeError);
+    assert.throws(() => normalizeHostTagExtend({ "  \t ": { vis: ["真视"] } }), RangeError);
+    assert.throws(() => normalizeHostTagExtend([{ path: "items", when: ["", "vis"], add: ["真视"] }]), RangeError);
+    assert.throws(() => normalizeHostTagExtend([{ path: "items", when: [], add: [] }]), RangeError);
+    assert.throws(
+      () => normalizeHostTagExtend([{ path: "items", when: [SYSTEM_OMNISCIENT_TAG], add: ["真视"] }]),
+      Error,
+    );
   });
 
   it("不透明包裹与潜行规则：仅就地扩充命中链，不碰其他链且不新建链", () => {

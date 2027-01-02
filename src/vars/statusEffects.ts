@@ -3,14 +3,18 @@
  *
  * - 支持参数化模板（经 `ref` 展开并合并实例覆写）、条件激活（`active_when`）与显式开关（`enabled`）；
  * - 统一解码外壳 `{ value, tags }` 与原始简写；
- * - 提取生效状态的动态数值路由（`collectStatusRoutes`）、向宿主根注入的内容侧 `host_extend_tags`
+ * - 提取生效状态的动态数值路由（`collectStatusRoutes`）、按相对路径向宿主注入的内容侧 `host_extend_tags`
  *   （`collectStatusHostExtendTags`）、主动行动封锁判定（`isActorActionBlockedByStatus`）与
  *   定长分钟事件最近时刻（`nextStatusEventTimeOf`）；
  * - 支持含骰子公式求值（`evalStatusFormula`）与豁免检定求值（`evalStatusSaveCheck`）。
  */
 import { defaultDice, type DicePort } from "../shared/dice.js";
 import type { FormulaValue } from "../shared/formula.js";
-import { normalizeTagExtend, type TagExtendInput, type TagExtendRule } from "../tags/evaluate.js";
+import {
+  normalizeHostTagExtend,
+  type HostTagExtendInput,
+  type HostTagExtendRule,
+} from "../tags/evaluate.js";
 import { compileScopedFormula, isNodeActive, readScopedVariable } from "./activeWhen.js";
 import { resolveNodeOverlay } from "./refs.js";
 import {
@@ -93,7 +97,7 @@ export interface ResolvedStatusEffect {
   removetags: string[];
   attachabilities: string[];
   removeabilities: string[];
-  host_extend_tags: TagExtendRule[];
+  host_extend_tags: HostTagExtendRule[];
   immune_tags: string[];
   modifiers: string[];
   periodic_effects: StatusPeriodicEffect[];
@@ -159,38 +163,47 @@ function asStringList(v: unknown): string[] {
   return raw.filter((item): item is string => typeof item === "string");
 }
 
-function asTagExtendRules(v: unknown): TagExtendRule[] {
+function asHostTagExtendRules(v: unknown): HostTagExtendRule[] {
   const raw = unwrapTerminal(v);
   if (raw === undefined || raw === null) return [];
   if (Array.isArray(raw)) {
-    const valid = raw.every((item) => {
-      if (!isPlainObject(item)) return false;
-      const when = item["when"];
-      const add = item["add"];
+    const out: HostTagExtendRule[] = [];
+    for (const item of raw) {
+      if (!isPlainObject(item)) continue;
+      const path = unwrapTerminal(item["path"]);
+      if (typeof path !== "string" || (path.length > 0 && path.trim().length === 0)) continue;
+      const whenRaw = unwrapTerminal(item["when"]);
+      const addRaw = unwrapTerminal(item["add"]);
       const whenOk =
-        (typeof when === "string" && when.length > 0) ||
-        (Array.isArray(when) && when.length > 0 && when.every((t) => typeof t === "string" && t.length > 0));
-      const addOk = Array.isArray(add) && add.length > 0 && add.every((t) => typeof t === "string" && t.length > 0);
-      return whenOk && addOk;
-    });
-    if (!valid) return [];
-  } else if (isPlainObject(raw)) {
-    const valid = Object.entries(raw).every(
-      ([k, val]) =>
-        k.length > 0 &&
-        Array.isArray(val) &&
-        val.length > 0 &&
-        val.every((t) => typeof t === "string" && t.length > 0),
-    );
-    if (!valid) return [];
-  } else {
-    return [];
+        typeof whenRaw === "string" ||
+        (Array.isArray(whenRaw) && whenRaw.every((t) => typeof t === "string" && t.length > 0));
+      const addOk =
+        Array.isArray(addRaw) && addRaw.length > 0 && addRaw.every((t) => typeof t === "string" && t.length > 0);
+      if (!whenOk || !addOk) continue;
+      try {
+        out.push(
+          ...normalizeHostTagExtend([
+            {
+              path,
+              when: whenRaw as string | readonly string[],
+              add: addRaw as readonly string[],
+            },
+          ]),
+        );
+      } catch {
+        continue;
+      }
+    }
+    return out;
   }
-  try {
-    return normalizeTagExtend(raw as TagExtendInput);
-  } catch {
-    return [];
+  if (isPlainObject(raw)) {
+    try {
+      return normalizeHostTagExtend(raw as HostTagExtendInput);
+    } catch {
+      return [];
+    }
   }
+  return [];
 }
 
 function asEnum<T extends string>(v: unknown, allowed: readonly T[], fallback: T): T {
@@ -326,7 +339,7 @@ export function resolveStatusEffectNode(
     removetags: asStringList(overlayed["removetags"]),
     attachabilities: asStringList(overlayed["attachabilities"]),
     removeabilities: asStringList(overlayed["removeabilities"]),
-    host_extend_tags: asTagExtendRules(overlayed["host_extend_tags"]),
+    host_extend_tags: asHostTagExtendRules(overlayed["host_extend_tags"]),
     immune_tags: asStringList(overlayed["immune_tags"]),
     modifiers: asStringList(overlayed["modifiers"]),
     periodic_effects: decodePeriodicEffects(overlayed["periodic_effects"]),
@@ -407,17 +420,17 @@ export function collectStatusAbsRoutes(
   return out;
 }
 
-/** 汇总所有生效状态向宿主角色根注入的内容侧 `host_extend_tags`（按归一化规则签名去重保序）。 */
-export function collectStatusHostExtendTags(charTree: unknown, worldRoot?: unknown): TagExtendRule[] {
-  const out: TagExtendRule[] = [];
+/** 汇总所有生效状态按目标相对路径作用域注入的内容侧 `host_extend_tags`（按归一化规则签名去重保序）。 */
+export function collectStatusHostExtendTags(charTree: unknown, worldRoot?: unknown): HostTagExtendRule[] {
+  const out: HostTagExtendRule[] = [];
   const seen = new Set<string>();
   for (const status of readCharacterStatuses(charTree, worldRoot)) {
     if (!status.active) continue;
     for (const rule of status.host_extend_tags) {
-      const key = JSON.stringify([rule.when, rule.add]);
+      const key = JSON.stringify([rule.path, rule.when, rule.add]);
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ when: [...rule.when], add: [...rule.add] });
+      out.push({ path: rule.path, when: [...rule.when], add: [...rule.add] });
     }
   }
   return out;

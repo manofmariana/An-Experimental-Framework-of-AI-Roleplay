@@ -35,7 +35,7 @@ import {
   readCharacterStatuses,
 } from "../src/vars/statusEffects.js";
 import { parseVarsTemplate, type ContainerDecl } from "../src/vars/template.js";
-import { mergeAttachMounts, normalizeInstance, type AttachMountLayer, type InstanceNode } from "../src/vars/tree.js";
+import { mergeAttachMounts, inheritedMountsAt, normalizeInstance, type AttachMountLayer, type InstanceNode } from "../src/vars/tree.js";
 import {
   TEST_VARS_TEMPLATE_RAW,
   buildCharacterState,
@@ -278,12 +278,12 @@ describe("statusEffectsUnit：抽象持续效果纯逻辑（零 IO）", () => {
           id: "stealth",
           name: "潜行隐身",
           enabled: true,
-          host_extend_tags: [{ when: ["vis"], add: ["真视"] }],
+          host_extend_tags: [{ path: "", when: ["vis"], add: ["真视"] }],
         },
       ],
     };
 
-    assert.deepEqual(collectStatusHostExtendTags(charTree), [{ when: ["vis"], add: ["真视"] }]);
+    assert.deepEqual(collectStatusHostExtendTags(charTree), [{ path: "", when: ["vis"], add: ["真视"] }]);
     const projectedInvisible = mergeAttachMounts(
       charTree,
       emptyAttach,
@@ -318,6 +318,100 @@ describe("statusEffectsUnit：抽象持续效果纯逻辑（零 IO）", () => {
     ) as Record<string, unknown>;
     const hpVisibleTags = (projectedVisible["hp"] as { tags: string[][] }).tags;
     assert.ok(hpVisibleTags.some((chain) => chain.length === 1 && chain[0] === "vis"));
+  });
+
+  it("路径级 host_extend_tags：仅锁定目标路径及子孙（含通配 [*] 与全渠道锁），不波及兄弟路径", () => {
+    const emptyAttach = new Map<string, AttachMountLayer>();
+    const charTree: Record<string, unknown> = {
+      ...characterTreeOf(buildCharacterState()),
+      name: { value: "旅人", tags: [["vis"]] },
+      items: [{ name: { value: "秘籍", tags: [["vis"]] } }],
+      long_term_memory: [
+        { value: "尘封往事", tags: [] },
+        { value: "绝密", tags: [["C0"], [SYSTEM_OMNISCIENT_TAG]] },
+      ],
+      notes: [
+        {
+          outer: { value: "外层", tags: [["vis"]] },
+          inner: { value: "内层", tags: [] },
+        },
+      ],
+      statuses: [
+        {
+          id: "seal_subpaths",
+          name: "局部封印",
+          enabled: true,
+          host_extend_tags: [
+            { path: "items", when: ["vis"], add: ["透视"] },
+            { path: "items", when: ["vis"], add: ["透视"] },
+            { path: { value: "long_term_memory", tags: [] }, when: { value: [], tags: [] }, add: { value: ["解封"], tags: [] } },
+            { path: "notes[*].inner", when: [], add: ["锁链"] },
+            { when: [], add: ["缺失path应被跳过"] },
+          ],
+        },
+        {
+          id: "record_shorthand",
+          name: "字典简写",
+          enabled: true,
+          host_extend_tags: {
+            items: { "": ["鉴定"] },
+          },
+        },
+      ],
+    };
+
+    assert.deepEqual(collectStatusHostExtendTags(charTree), [
+      { path: "items", when: ["vis"], add: ["透视"] },
+      { path: "long_term_memory", when: [], add: ["解封"] },
+      { path: "notes[*].inner", when: [], add: ["锁链"] },
+      { path: "items", when: [], add: ["鉴定"] },
+    ]);
+
+    const projected = mergeAttachMounts(
+      charTree,
+      emptyAttach,
+      "",
+      undefined,
+      [],
+      { ownerRoot: charTree },
+    ) as Record<string, unknown>;
+
+    // 兄弟字段 name 不受影响
+    assert.deepEqual((projected["name"] as { tags: string[][] }).tags, [["vis"]]);
+
+    // items 命中两条规则：["vis"] → ["vis", "透视", "鉴定"]
+    const itemNameTags = ((projected["items"] as Array<{ name: { tags: string[][] } }>)[0]?.name.tags) ?? [];
+    assert.deepEqual(itemNameTags, [["vis", "透视", "鉴定"]]);
+
+    // long_term_memory 全渠道锁定：广播 [] → [["解封"]]；普通链追加，系统全知豁免
+    const ltm = projected["long_term_memory"] as Array<{ tags: string[][] }>;
+    assert.deepEqual(ltm[0]?.tags, [["解封"]]);
+    assert.deepEqual(ltm[1]?.tags, [["C0", "解封"], [SYSTEM_OMNISCIENT_TAG]]);
+
+    // notes[*].inner 被锁定，同级 outer 不受影响
+    const notes = projected["notes"] as Array<{ outer: { tags: string[][] }; inner: { tags: string[][] } }>;
+    assert.deepEqual(notes[0]?.outer.tags, [["vis"]]);
+    assert.deepEqual(notes[0]?.inner.tags, [["锁链"]]);
+
+    // inheritedMountsAt 同样按路径收集 host_extend_tags（含命中终点路径自身）
+    const decl = parseVarsTemplate({
+      world: { children: {} },
+      character: {
+        children: {
+          attachtags: "tag_object_list",
+          has_tag: { valueType: "tag_object_list", formula: { op: "union", terms: [{ attach: [] as string[] }] } },
+          items: { array: { children: { name: "string" } } },
+          notes: { array: { children: { outer: "string", inner: "string" } } },
+        },
+      },
+    }).character;
+    assert.deepEqual(inheritedMountsAt(charTree, decl, emptyAttach, "long_term_memory", { ownerRoot: charTree }), [
+      ["解封"],
+    ]);
+    assert.deepEqual(inheritedMountsAt(charTree, decl, emptyAttach, "notes.0.inner", { ownerRoot: charTree }), [
+      ["锁链"],
+    ]);
+    assert.deepEqual(inheritedMountsAt(charTree, decl, emptyAttach, "notes.0.outer", { ownerRoot: charTree }), []);
   });
 
   it("动态数值路由：护盾状态拦截 HP 扣减并支持溢出穿透，撤除状态后直接扣 HP", () => {

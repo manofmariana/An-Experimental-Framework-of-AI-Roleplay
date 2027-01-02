@@ -121,6 +121,7 @@ export const SYSTEM_CHAR_TYPES: Readonly<Record<string, ContainerDecl>> = {
     host_extend_tags: {
       kind: "array",
       element: container({
+        path: terminal("string", { required: true }),
         when: terminal("string_list", { required: true }),
         add: terminal("string_list", { required: true }),
       }),

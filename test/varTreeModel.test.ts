@@ -1032,6 +1032,56 @@ describe("var-tree-model：全类型隐藏 TAG 槽", () => {
     // 附加来源零泄漏：实例树元素对象仍是业务字段本体，不含附加挂载
     assert.deepEqual(Object.keys(((w.world as any).skills as any)[0]), ["effects", "note"]);
   });
+
+  it("附加来源镜像：extend_tags 全局锁定（when: []）覆盖空广播与既有链，不影响兄弟路径与系统全知链", () => {
+    const w = makeWorking();
+    (w.sys as any).varsTags = {
+      world: {
+        children: {
+          hp: {
+            extend_tags: [{ when: [], add: ["真视"] }],
+          },
+          luck: {
+            tags: [[]],
+            extend_tags: { "": ["真视"] },
+          },
+          pool: {
+            tags: [["系统全知"], ["aud"]],
+            extend_tags: [{ when: [], add: ["真视"] }],
+          },
+          loc: {
+            tags: [["场景"]],
+            extend_tags: { "": ["真视"] },
+            children: {
+              name: {
+                tags: [["强制全知"], ["vis"]],
+              },
+            },
+          },
+        },
+      },
+      character: {},
+    };
+    const m = modelOf(w);
+    const world = m.buildTree("world");
+    // 无 tags（[]）→ 锁定为 [["真视"]]
+    assert.deepEqual(terminalOf(world, "hp").attachTags, [["真视"]]);
+    // 显式空链（[[]]）→ 锁定为 [["真视"]]
+    assert.deepEqual(terminalOf(world, "luck").attachTags, [["真视"]]);
+    // 系统全知链不受影响，同节点普通链追加真视
+    assert.deepEqual(terminalOf(world, "pool").attachTags, [["系统全知"], ["aud", "真视"]]);
+    // 容器级全局锁定下传：强制全知链保持不变，普通链追加真视
+    const loc = childAt(world, "loc") as ContainerNode;
+    assert.deepEqual(terminalOf(loc, "name").attachTags, [
+      ["场景", "真视"],
+      ["强制全知"],
+      ["vis", "真视"],
+    ]);
+    assert.deepEqual(terminalOf(loc, "items").attachTags, [["场景", "真视"]]);
+    // 未挂载的兄弟路径不受影响
+    const bagFirst = (childAt(world, "bag") as ArrayNode).children[0] as ArrayElementNode;
+    assert.deepEqual(terminalOf(bagFirst, "count").attachTags, []);
+  });
 });
 
 describe("var-tree-model：双侧 TAG 列表值", () => {

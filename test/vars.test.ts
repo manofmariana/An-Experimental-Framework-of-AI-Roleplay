@@ -24,6 +24,7 @@ import {
 } from "../src/vars/tree.js";
 import { buildDerivedPlan, buildRootDerivedPlan, evalDerived, evalDerivedTarget, evalTagsPool, targetsUseTimeDependencies, unionTerms } from "../src/vars/derived.js";
 import { evaluateTagFilter, type TagChains } from "../src/tags/evaluate.js";
+import { HostTagExtendInputSchema, HostTagExtendRuleSchema } from "../src/types.js";
 import { CharactersStore, type CharacterTree } from "../src/truth/charactersStore.js";
 import { getByPath } from "../src/truth/varChanges.js";
 import { writeVars, writeWorldClock, type VarWriteDeps, type VarWriteStores } from "../src/truth/varWrite.js";
@@ -2151,6 +2152,47 @@ describe("vars-tags：tags / detags / extend_tags 分层与 element.children 细
     );
   });
 
+  it("容器 extend_tags 全渠道锁（{\"\": [\"透视\"]} / { when: [], add: [\"透视\"] }）锁定容器内广播与有标签子级，豁免系统全知且不影响兄弟", () => {
+    const attach = {
+      children: {
+        bag: {
+          extend_tags: { "": ["透视"] },
+        },
+        inventory: {
+          array: "*",
+          extend_tags: [{ when: [], add: ["解封"] }],
+        },
+      },
+    };
+    const tree = mergedOf(attach, {
+      hp: 10,
+      bag: { label: { value: "暗袋", tags: [] } },
+      inventory: [
+        { name: { value: "广播物", tags: [] } },
+        { name: { value: "标记物", tags: [["loc_A", "辨识"]] } },
+        { name: { value: "全知物", tags: [["系统全知"]] } },
+      ],
+    });
+    assert.deepEqual(mountsAt(tree, "hp"), [], "容器外兄弟 hp 不受影响");
+    assert.deepEqual(mountsAt(tree, "bag.label"), [["透视"]]);
+    assert.deepEqual(mountsAt(tree, "inventory.0.name"), [["解封"]]);
+    assert.deepEqual(mountsAt(tree, "inventory.1.name"), [["loc_A", "辨识", "解封"]]);
+    assert.deepEqual(mountsAt(tree, "inventory.2.name"), [["系统全知"]]);
+  });
+
+  it("HostTagExtendRuleSchema / HostTagExtendInputSchema 校验空串路径与非空纯空白路径", () => {
+    assert.equal(HostTagExtendRuleSchema.safeParse({ path: "", when: [], add: ["真视"] }).success, true);
+    assert.equal(HostTagExtendRuleSchema.safeParse({ path: "items", when: "", add: ["真视"] }).success, true);
+    assert.equal(HostTagExtendRuleSchema.safeParse({ path: "   ", when: [], add: ["真视"] }).success, false);
+    assert.equal(HostTagExtendRuleSchema.safeParse({ path: "items", when: ["", "vis"], add: ["真视"] }).success, false);
+    assert.equal(HostTagExtendRuleSchema.safeParse({ path: "items", when: [], add: [] }).success, false);
+    assert.equal(
+      HostTagExtendInputSchema.safeParse({ "": { "": ["真视"] }, items: [{ when: [], add: ["解封"] }] }).success,
+      true,
+    );
+    assert.equal(HostTagExtendInputSchema.safeParse({ "  ": { vis: ["真视"] } }).success, false);
+  });
+
   it("mergeAttachMounts 启用子集吞并合并（subsetMerge）", () => {
     const attach = {
       tags: [["vis"]],
@@ -2455,5 +2497,23 @@ describe("内容侧隐藏槽写通道（.tags / .detags / .extend_tags）", () =
       deps,
     );
     assert.deepEqual(getByPath(characters.tree("C1001"), "bag.tags"), [["自由TAG"], ["感光"]]);
+
+    // .extend_tags 写通道接受全渠道锁 {"": ["真视"]} 与 { when: [], add: ["解封"] }，拒绝 ["", "vis"] / add: []
+    writeVars(stores, [{ path: "characters.C1001.bag.extend_tags", op: "=", value: { "": ["真视"] } }], "generic", deps);
+    writeVars(stores, [{ path: "characters.C1001.bag.extend_tags", op: "+=", value: [{ when: [], add: ["解封"] }] }], "generic", deps);
+    assert.deepEqual(getByPath(characters.tree("C1001"), "bag.extend_tags"), [
+      { when: [], add: ["真视"] },
+      { when: [], add: ["解封"] },
+    ]);
+    writeVars(stores, [{ path: "characters.C1001.bag.extend_tags", op: "-=", value: [{ when: [], add: ["真视"] }] }], "generic", deps);
+    assert.deepEqual(getByPath(characters.tree("C1001"), "bag.extend_tags"), [{ when: [], add: ["解封"] }]);
+    assert.throws(
+      () => writeVars(stores, [{ path: "characters.C1001.bag.extend_tags", op: "=", value: [{ when: ["", "vis"], add: ["真视"] }] }], "generic", deps),
+      /形状非法/,
+    );
+    assert.throws(
+      () => writeVars(stores, [{ path: "characters.C1001.bag.extend_tags", op: "=", value: [{ when: [], add: [] }] }], "generic", deps),
+      /形状非法/,
+    );
   });
 });

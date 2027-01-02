@@ -106,6 +106,8 @@ import {
   mergeTagChainsSubset,
   normalizeTagChains,
   normalizeTagExtend,
+  type HostTagExtendInput,
+  type HostTagExtendRule,
   type TagChain,
   type TagChains,
   type TagExtendInput,
@@ -170,7 +172,14 @@ export function isScalarFormulaValueType(valueType: ValueType): valueType is Sca
   return (SCALAR_FORMULA_VALUE_TYPES as readonly string[]).includes(valueType);
 }
 
-export type { TagChain, TagChains, TagExtendRule, TagExtendInput };
+export type {
+  TagChain,
+  TagChains,
+  TagExtendRule,
+  TagExtendInput,
+  HostTagExtendRule,
+  HostTagExtendInput,
+};
 
 /**
  * union 算子项：attach = 自身正向池 ∪ 各子树路径下全部正向池末端值；sys = 属主角色
