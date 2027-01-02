@@ -26,8 +26,11 @@ TAG 是内容可见性的判定通货。内容侧统一采用两层数组构成�
 - **内容侧**：
   - 正向 `tags: TagChains`（值类型 `tag_content_list` / `tag_list`，`string[][]`）；
   - 负向摘除门槛 `detags: string[]`：统一唯一语义 = 从每条既有渠道链内部剔除指定 TAG（如 `[[A, B, C], [E, B, C]]` 摘除 `B` → `[[A, C], [E, C]]`）；若单元素链 `[B]` 被摘空，**保留空链 `[]`（广播放行）**；`系统全知` / `强制全知` 恒不可剥离。需将渠道替换为全新集合时走直接覆写 `tags`。
-  - 条件收紧原语 `extend_tags`：支持极简映射 `Record<string, string[]>`（如 `{ "vis": ["真视"] }`、`{ "辨识": ["xvis"] }`）与显式规则数组 `Array<{ when: string | string[]; add: string[] }>`。仅向**已存在**且包含 `when` 全部 TAG 的渠道链单调追加 `add`（链内去重，满足交换律与结合律，顺序无关），绝不凭空新开渠道；`when` 禁配 `系统全知` / `强制全知`。
-  - 宿主扩链 `host_extend_tags`：持续状态 / 装备 / 技能等载体声明后作用于宿主角色树（如 `collectStatusHostExtendTags` 汇总生效状态的 `host_extend_tags`）。
+  - 条件收紧原语 `extend_tags`：挂在目标路径节点（`vars-tags.json` 节点、实例隐藏槽、`<path>.extend_tags` 写通道与 Trigger），生效范围为该路径及其子树下全部符合条件的内容。支持极简映射 `Record<string, string[]>`（如 `{ "vis": ["真视"] }`、`{ "辨识": ["xvis"] }`）与显式规则数组 `Array<{ when: string | string[]; add: string[] }>`：
+    - 非空 `when`：仅向**已存在**且包含 `when` 全部 TAG 的渠道链单调追加 `add`（链内去重，满足交换律与结合律，顺序无关），绝不凭空新开渠道；
+    - 全渠道上锁 `{"": ["真视"]}` / `when: ""` / `when: []`：对该路径下全部既有渠道链（含显式空链 `[]`）追加 `add`，并将空数组广播 `[]` 收紧为 `[add]`；含 `系统全知` / `强制全知` 的系统特权链豁免锁定；
+    - `when` 禁配 `系统全知` / `强制全知`，非空 `when` 数组内禁含空串。
+  - 宿主定向扩链 `host_extend_tags`：持续状态等载体声明后按必填 `path`（相对宿主根路径，`""` = 宿主全树，`"items"` / `"long_term_memory"` / `"workingset[*].inner"` 等 = 对应路径及其子树；支持规则数组 `[{ path, when, add }]` 与路径字典 `Record<path, TagExtendInput>`）注入宿主树，`mergeAttachMounts` 与 `inheritedTagStateAt` 遍历至对应 `path` 时压入向下继承。
   - **全类型实例节点**（角色根、世界根、容器、数组元素、字典条目、末端外壳）均支持不占业务键名的隐藏内容侧 `tags` / `detags` / `extend_tags` 槽。
 - **保留键与实例元槽**：
   - `RESERVED_CHILD_KEYS` = `{"value", "tags", "detags", "extend_tags", "formula", "ref", "active_when"}`（全容器统一生效）；

@@ -29,7 +29,9 @@ import { compileScopedFormula } from "../vars/activeWhen.js";
 import { buildDerivedPlan } from "../vars/derived.js";
 import { resolveNodeOverlay } from "../vars/refs.js";
 import {
+  normalizeHostTagExtend,
   normalizeTagExtend,
+  type HostTagExtendInput,
   type TagChains,
   type TagExtendInput,
 } from "../tags/evaluate.js";
@@ -117,7 +119,7 @@ export interface ApplyStatusInput {
   removetags?: string[];
   attachabilities?: string[];
   removeabilities?: string[];
-  host_extend_tags?: TagExtendInput;
+  host_extend_tags?: HostTagExtendInput;
   immune_tags?: string[];
   modifiers?: string[];
   periodic_effects?: StatusPeriodicEffect[];
@@ -236,7 +238,7 @@ function buildStatusRawEntry(
   if (spec.attachabilities !== undefined) entry["attachabilities"] = spec.attachabilities;
   if (spec.removeabilities !== undefined) entry["removeabilities"] = spec.removeabilities;
   if (spec.host_extend_tags !== undefined) {
-    entry["host_extend_tags"] = normalizeTagExtend(spec.host_extend_tags);
+    entry["host_extend_tags"] = normalizeHostTagExtend(spec.host_extend_tags);
   }
   if (spec.immune_tags !== undefined) entry["immune_tags"] = spec.immune_tags;
   if (spec.modifiers !== undefined) entry["modifiers"] = spec.modifiers;

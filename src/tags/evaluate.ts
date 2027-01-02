@@ -21,16 +21,26 @@ export type TagChain = string[];
 /** DNF 渠道链集合（外层链之间取 ∨）。 */
 export type TagChains = TagChain[];
 
-/** 单条就地扩链规则：链同时包含 `when` 中全部 TAG 时，将 `add` 并入该链。 */
+/** 单条就地扩链规则：链同时包含 `when` 中全部 TAG 时，将 `add` 并入该链；`when: []` 表示锁定目标路径下全部渠道（豁免系统全知链）。 */
 export interface TagExtendRule {
   when: string[];
   add: string[];
 }
 
-/** 扩链规则输入格式：简写字典（单触发 TAG → 追加列表）或显式规则数组。 */
+/** 扩链规则输入格式：简写字典（单触发 TAG 或空键 `""` → 追加列表）或显式规则数组。 */
 export type TagExtendInput =
   | Readonly<Record<string, readonly string[]>>
   | readonly { when: string | readonly string[]; add: readonly string[] }[];
+
+/** 带目标相对路径的宿主扩链规则。 */
+export interface HostTagExtendRule extends TagExtendRule {
+  path: string;
+}
+
+/** 宿主扩链规则输入格式：按相对路径分组的字典或带 `path` 的显式规则数组。 */
+export type HostTagExtendInput =
+  | Readonly<Record<string, TagExtendInput>>
+  | readonly { path: string; when: string | readonly string[]; add: readonly string[] }[];
 
 /** 读者侧求值 scope（全部由调用方注入）。 */
 export interface ReaderScope {
@@ -132,29 +142,32 @@ export function appendTagChainsExact(
 }
 
 /**
- * 归一化扩链规则表。拒绝空 `when`、空 `add`、空 TAG 名以及在 `when` 中引用系统全知。
+ * 归一化扩链规则表。`when: []`（或空字符串 `""` / 字典空键 `""`）表示全渠道锁定。
+ * 拒绝空 `add`、非空 `when` 数组中的空 TAG 名，以及在 `when` 中引用系统全知。
  * 每条规则内的 `when` 与 `add` 均去重并按字典序排序。
  */
 export function normalizeTagExtend(input: TagExtendInput): TagExtendRule[] {
   const rawRules: Array<{ when: readonly string[]; add: readonly string[] }> = Array.isArray(input)
     ? input.map((item) => ({
-        when: typeof item.when === "string" ? [item.when] : item.when,
+        when:
+          typeof item.when === "string"
+            ? item.when === ""
+              ? []
+              : [item.when]
+            : item.when,
         add: item.add,
       }))
     : Object.entries(input as Readonly<Record<string, readonly string[]>>).map(([key, value]) => ({
-        when: [key],
+        when: key === "" ? [] : [key],
         add: value,
       }));
 
   const out: TagExtendRule[] = [];
   for (const rule of rawRules) {
-    if (rule.when.length === 0) {
-      throw new RangeError("TagExtendRule.when 不能为空数组");
-    }
     if (rule.add.length === 0) {
       throw new RangeError("TagExtendRule.add 不能为空数组");
     }
-    const when = normalizeTagChain(rule.when).sort();
+    const when = rule.when.length === 0 ? [] : normalizeTagChain(rule.when).sort();
     for (const tag of when) {
       if (isSystemOmniscientTag(tag)) {
         throw new Error(`TagExtendRule.when 禁止引用系统全知 TAG："${tag}"`);
@@ -166,9 +179,46 @@ export function normalizeTagExtend(input: TagExtendInput): TagExtendRule[] {
   return out;
 }
 
+/** 校验宿主扩链规则目标路径：允许空串 `""` 表示宿主根，拒绝非空纯空白路径。 */
+function assertHostExtendPath(path: unknown): asserts path is string {
+  if (typeof path !== "string") {
+    throw new TypeError("HostTagExtendRule.path 必须是字符串");
+  }
+  if (path.length > 0 && path.trim().length === 0) {
+    throw new RangeError("HostTagExtendRule.path 不能为空白字符串");
+  }
+}
+
 /**
- * 对每条既有链就地应用扩链规则（单遍收集、绝不新建链条）。
- * 跳过 `when` 含系统全知的规则；空链 `[]` 永不被扩展；结果对外层链去重保序。
+ * 归一化带目标相对路径的宿主扩链规则表（支持路径字典或显式规则数组）。
+ */
+export function normalizeHostTagExtend(input: HostTagExtendInput): HostTagExtendRule[] {
+  const out: HostTagExtendRule[] = [];
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      assertHostExtendPath(item.path);
+      const normalized = normalizeTagExtend([{ when: item.when, add: item.add }]);
+      for (const rule of normalized) {
+        out.push({ path: item.path, when: rule.when, add: rule.add });
+      }
+    }
+    return out;
+  }
+  for (const [path, subInput] of Object.entries(input as Readonly<Record<string, TagExtendInput>>)) {
+    assertHostExtendPath(path);
+    const normalized = normalizeTagExtend(subInput);
+    for (const rule of normalized) {
+      out.push({ path, when: rule.when, add: rule.add });
+    }
+  }
+  return out;
+}
+
+/**
+ * 对每条既有链就地应用扩链规则（单遍收集、绝不新建额外渠道链）。
+ * 跳过 `when` 含系统全知的规则，且系统全知链豁免扩链锁定。
+ * 存在 `when: []` 全渠道锁规则时，无约束广播 `[]` 收紧为 `[[...universalAdds]]`；
+ * 显式空链 `[[]]` 与其他非全知链均会并入 `add`。结果对外层链去重保序。
  */
 export function applyTagExtend(
   chains: readonly (readonly string[])[],
@@ -180,11 +230,19 @@ export function applyTagExtend(
   const activeRules = rules.filter((rule) => !rule.when.some(isSystemOmniscientTag));
   if (activeRules.length === 0) return normalized;
 
+  const universalAdds = activeRules
+    .filter((rule) => rule.when.length === 0)
+    .flatMap((rule) => rule.add);
+  if (normalized.length === 0) {
+    return universalAdds.length > 0 ? [normalizeTagChain(universalAdds)] : [];
+  }
+
   const extended = normalized.map((chain) => {
+    if (chain.some(isSystemOmniscientTag)) return chain;
     const chainSet = new Set(chain);
     const additions: string[] = [];
     for (const rule of activeRules) {
-      if (rule.when.length > 0 && rule.when.every((tag) => chainSet.has(tag))) {
+      if (rule.when.length === 0 || rule.when.every((tag) => chainSet.has(tag))) {
         additions.push(...rule.add);
       }
     }

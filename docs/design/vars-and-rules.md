@@ -196,7 +196,7 @@
   - 调度与到期：`block_action` / `delay_timer`、`on_expire`（`clear` / `resume_actor` / `trigger_gm`）。
 - **正负对称与自动联动**（绝不直写从动变量）：
   - `unionTerms`（`attach` 通道）自动汇总生效 `statuses[]` 的 `attachtags`/`removetags`（致盲/失聪）与 `attachabilities`/`removeabilities`（沉默/禁魔）；
-  - `mergeAttachMounts` 自动汇总生效状态的 `host_extend_tags` 注入宿主角色根（对既有渠道链就地条件扩链、不新开渠道，实现可逆隐身/反读心等；`系统全知` 不可被 `detags` 剥离且禁配为 `when`）；
+  - `mergeAttachMounts` 自动汇总生效状态的 `host_extend_tags`，按每条规则必填的 `path`（`""` 为宿主全树，子路径如 `"items"` / `"long_term_memory"` / `"workingset[*].inner"` 仅作用于对应子树）定向注入宿主角色树（支持非空 `when` 条件扩链与 `when: []` / `""` 路径全渠道上锁，实现可逆隐身、记忆封印、反读心等；`系统全知` 链豁免锁定、不可被 `detags` 剥离且禁配为 `when`）；
   - `varWrite` 自动并入生效状态的 `routes`（实现可逆护盾/过载拦截）。
   - 多状态叠加时须全部移除/到期才恢复，回溯零漂移。
 - **调度器与生命周期结算**：

@@ -108,22 +108,25 @@ function normalizeUniqueStrings(list, label, at) {
   return out.sort();
 }
 
-/** 扩链规则校验与规范化：接受 Record<string, string[]> 或 Array<{when, add}>，输出 {when, add}[]。 */
+/** 扩链规则校验与规范化：接受 Record<string, string[]> 或 Array<{when, add}>，输出 {when, add}[]；空键 "" / when: "" / when: [] 表示全局锁定（when: []）。 */
 function normalizeExtendRules(input, at) {
   let rawRules;
   if (Array.isArray(input)) {
     rawRules = input.map((item) => {
       if (!isPlainObject(item)) throw new Error(`extend_tags 规则须为对象（${at}）`);
-      const whenRaw = typeof item.when === "string" ? [item.when] : item.when;
+      const whenRaw = typeof item.when === "string" ? (item.when === "" ? [] : [item.when]) : item.when;
       return { when: whenRaw, add: item.add };
     });
   } else if (isPlainObject(input)) {
-    rawRules = Object.entries(input).map(([k, v]) => ({ when: [k], add: v }));
+    rawRules = Object.entries(input).map(([k, v]) => ({ when: k === "" ? [] : [k], add: v }));
   } else {
     throw new Error(`extend_tags 须为简写字典或规则数组（${at}）`);
   }
   return rawRules.map((rule) => {
-    const when = normalizeUniqueStrings(rule.when, "extend_tags.when", at);
+    const when =
+      Array.isArray(rule.when) && rule.when.length === 0
+        ? []
+        : normalizeUniqueStrings(rule.when, "extend_tags.when", at);
     for (const tag of when) {
       if (isSystemOmniscientTag(tag)) {
         throw new Error(`extend_tags.when 禁止引用系统全知 TAG："${tag}"（${at}）`);
@@ -148,13 +151,13 @@ function cloneExtendRulesLoose(raw) {
     return raw
       .filter((r) => isPlainObject(r))
       .map((r) => ({
-        when: Array.isArray(r.when) ? [...r.when] : typeof r.when === "string" ? [r.when] : [],
+        when: Array.isArray(r.when) ? [...r.when] : typeof r.when === "string" ? (r.when === "" ? [] : [r.when]) : [],
         add: Array.isArray(r.add) ? [...r.add] : [],
       }));
   }
   if (isPlainObject(raw)) {
     return Object.entries(raw).map(([k, v]) => ({
-      when: [k],
+      when: k === "" ? [] : [k],
       add: Array.isArray(v) ? [...v] : [],
     }));
   }
@@ -630,8 +633,10 @@ export function collectTagNameCandidates(framework, varsTags) {
         if (Array.isArray(v)) for (const t of v) add(t);
       }
     }
-    if (node.children !== null && typeof node.children === "object") walk(node.children);
-    if (node.element !== null && typeof node.element === "object") walk(node.element);
+    if (isPlainObject(node.children)) {
+      for (const child of Object.values(node.children)) walk(child);
+    }
+    if (isPlainObject(node.element)) walk(node.element);
   };
   if (varsTags !== null && typeof varsTags === "object") {
     walk(varsTags.world);

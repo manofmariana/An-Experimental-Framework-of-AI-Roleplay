@@ -21,13 +21,13 @@ export type AttachChain = AttachEntry[];
 /** DNF 附加渠道链集合（外层链之间取 ∨）。 */
 export type AttachChains = AttachChain[];
 
-/** 单条就地扩链规则：链同时包含 when 中全部 TAG 时，将 add 并入该链。 */
+/** 单条就地扩链规则：链同时包含 when 中全部 TAG 时（when 为空数组 = 全局锁定所有非系统全知渠道），将 add 并入该链。 */
 export interface TagExtendRule {
   when: string[];
   add: string[];
 }
 
-/** 扩链规则输入格式：简写字典（单触发 TAG → 追加列表）或显式规则数组。 */
+/** 扩链规则输入格式：简写字典（单触发 TAG 或空键 "" 全局锁定 → 追加列表）或显式规则数组（when 可为 "" 或 []）。 */
 export type TagExtendInput =
   | Record<string, string[]>
   | Array<{ when: string | string[]; add: string[] }>;

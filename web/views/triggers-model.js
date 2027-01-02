@@ -95,6 +95,10 @@ function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function isSystemOmniscientTag(name) {
+  return name === "系统全知" || name === "强制全知";
+}
+
 function cloneJson(value) {
   if (value === undefined) return undefined;
   return structuredClone(value);
@@ -339,22 +343,31 @@ function cleanEffect(effect, triggerId, index) {
           const ok = effect.extend_tags.every((rule) => {
             if (!isPlainObject(rule)) return false;
             const whenOk =
-              (typeof rule.when === "string" && rule.when !== "") ||
-              (Array.isArray(rule.when) && rule.when.length > 0 && rule.when.every((t) => typeof t === "string" && t !== ""));
+              typeof rule.when === "string"
+                ? !isSystemOmniscientTag(rule.when)
+                : Array.isArray(rule.when) &&
+                  rule.when.every((t) => typeof t === "string" && t !== "" && !isSystemOmniscientTag(t));
             const addOk = Array.isArray(rule.add) && rule.add.length > 0 && rule.add.every((t) => typeof t === "string" && t !== "");
             return whenOk && addOk;
           });
           if (!ok) throw new Error(`${at}：content_tag.extend_tags 规则数组格式非法`);
           out.extend_tags = effect.extend_tags.map((r) => ({
-            when: typeof r.when === "string" ? [r.when] : [...r.when],
+            when: typeof r.when === "string" ? (r.when === "" ? [] : [r.when]) : [...r.when],
             add: [...r.add],
           }));
         } else if (isPlainObject(effect.extend_tags)) {
           const ok = Object.entries(effect.extend_tags).every(
-            ([k, v]) => k !== "" && Array.isArray(v) && v.length > 0 && v.every((t) => typeof t === "string" && t !== ""),
+            ([k, v]) =>
+              !isSystemOmniscientTag(k) &&
+              Array.isArray(v) &&
+              v.length > 0 &&
+              v.every((t) => typeof t === "string" && t !== ""),
           );
           if (!ok) throw new Error(`${at}：content_tag.extend_tags 简写字典格式非法`);
-          out.extend_tags = Object.entries(effect.extend_tags).map(([k, v]) => ({ when: [k], add: [...v] }));
+          out.extend_tags = Object.entries(effect.extend_tags).map(([k, v]) => ({
+            when: k === "" ? [] : [k],
+            add: [...v],
+          }));
         } else {
           throw new Error(`${at}：content_tag.extend_tags 须为简写字典或规则数组`);
         }
