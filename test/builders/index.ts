@@ -256,6 +256,7 @@ export function buildSysStructsRaw(overrides?: Record<string, unknown>): Record<
     progression: null,
     triggers: [],
     mapsRegistry: structuredClone(EMPTY_MAPS_REGISTRY),
+    uiEventsRegistry: {},
     ...overrides,
   };
 }
@@ -269,6 +270,7 @@ export function buildSysFile(overrides?: Record<string, unknown>): SysFile {
     gm_trigger: false,
     gm_trigger_batch: null,
     trigger_active: {},
+    pending_ui_events: [],
     pipeline: { seq: 0, current: null },
     ...overrides,
   } as unknown as SysFile;

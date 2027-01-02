@@ -379,6 +379,9 @@ export function createUiEventModalHost({
       epoch: myEpoch,
       closed: false,
       submitting: false,
+      closing: false,
+      resolved: false,
+      pendingId: nonEmptyString(item.pendingId) || null,
       worldSetId: nonEmptyString(ctx?.worldSetId) || cachedWorldSetId,
       revision:
         typeof ctx?.revision === "number" && Number.isFinite(ctx.revision)
@@ -398,20 +401,68 @@ export function createUiEventModalHost({
       onKeydown: null,
     };
 
-    const closeCurrent = () => {
-      if (activeSession === session) {
-        closeActiveSession({ advance: true });
+    async function submitDismiss() {
+      const body = {
+        baseRevision: session.revision,
+        event: item.event,
+        dismiss: true,
+        pendingId: session.pendingId,
+      };
+      try {
+        return await api("/api/session/ui-event/submit", "POST", body);
+      } catch (err) {
+        if (err?.code !== "REVISION_CONFLICT") throw err;
+        const latest = await fetchContext();
+        if (typeof latest?.revision !== "number" || !Number.isFinite(latest.revision)) {
+          throw err;
+        }
+        session.revision = latest.revision;
+        return await api("/api/session/ui-event/submit", "POST", {
+          ...body,
+          baseRevision: session.revision,
+        });
       }
+    }
+
+    const closeCurrent = async () => {
+      if (activeSession !== session || session.closed) return;
+      if (session.closing) return;
+      if (session.pendingId !== null && !session.resolved) {
+        session.closing = true;
+        clearError();
+        try {
+          const res = await submitDismiss();
+          if (disposed || session.epoch !== epoch) return;
+          if (typeof res?.revision === "number" && Number.isFinite(res.revision)) {
+            session.revision = res.revision;
+          }
+          session.resolved = true;
+          session.closing = false;
+          closeActiveSession({ advance: true });
+        } catch (err) {
+          session.closing = false;
+          if (disposed || session.epoch !== epoch) return;
+          const msg =
+            err instanceof Error && err.message
+              ? err.message
+              : String(err ?? "放弃界面事件失败");
+          setError(msg);
+        }
+        return;
+      }
+      closeActiveSession({ advance: true });
     };
 
-    closeBtn.onclick = () => closeCurrent();
+    closeBtn.onclick = () => {
+      void closeCurrent();
+    };
     backdrop.onclick = (event) => {
-      if (event?.target === backdrop) closeCurrent();
+      if (event?.target === backdrop) void closeCurrent();
     };
     session.onKeydown = (event) => {
       if (event?.key === "Escape") {
         event.preventDefault?.();
-        closeCurrent();
+        void closeCurrent();
       }
     };
 
@@ -479,7 +530,9 @@ export function createUiEventModalHost({
             baseRevision: session.revision,
             event: item.event,
             vars,
+            ...(session.pendingId !== null ? { pendingId: session.pendingId } : {}),
           });
+          session.resolved = true;
           if (session.closed || disposed || session.epoch !== epoch) return;
           if (typeof res?.revision === "number" && Number.isFinite(res.revision)) {
             session.revision = res.revision;
@@ -507,7 +560,9 @@ export function createUiEventModalHost({
           session.submitting = false;
         }
       },
-      onClose: () => closeCurrent(),
+      onClose: () => {
+        void closeCurrent();
+      },
     });
   }
 
@@ -550,7 +605,9 @@ export function createUiEventModalHost({
       const eventMap = setId ? await fetchEventMap(setId) : new Map();
       if (disposed || myEpoch !== epoch) return { queuedCount: 0, fallbackItems: [] };
 
-      const { queuedCount, fallbackItems } = queue.partitionAndEnqueue(list, eventMap);
+      const { queuedCount, fallbackItems } = queue.partitionAndEnqueue(list, eventMap, {
+        activePendingId: activeSession?.pendingId ?? null,
+      });
       for (const item of fallbackItems) {
         fallback?.(item);
       }
@@ -565,6 +622,26 @@ export function createUiEventModalHost({
       }
       return { queuedCount: 0, fallbackItems: [...list] };
     }
+  }
+
+  async function syncPendingEvents({ onFallbackToast } = {}) {
+    if (disposed) return { queuedCount: 0, fallbackItems: [] };
+    const myEpoch = epoch;
+    let ctx;
+    try {
+      ctx = await fetchContext();
+    } catch {
+      return { queuedCount: 0, fallbackItems: [] };
+    }
+    if (disposed || myEpoch !== epoch) return { queuedCount: 0, fallbackItems: [] };
+    if (ctx && typeof ctx.worldSetId === "string" && ctx.worldSetId !== "") {
+      cachedWorldSetId = ctx.worldSetId;
+    }
+    const pendingItems = Array.isArray(ctx?.pendingUiEvents) ? ctx.pendingUiEvents : [];
+    if (pendingItems.length === 0) return { queuedCount: 0, fallbackItems: [] };
+    return handleUiEvents(pendingItems, {
+      ...(typeof onFallbackToast === "function" ? { onFallbackToast } : {}),
+    });
   }
 
   function reset() {
@@ -585,6 +662,7 @@ export function createUiEventModalHost({
   return {
     prefetch,
     handleUiEvents,
+    syncPendingEvents,
     reset,
     dispose,
   };

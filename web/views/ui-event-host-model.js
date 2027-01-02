@@ -30,6 +30,10 @@ function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function nonEmptyTrimString(value) {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
 function sanitizeVars(rawVars) {
   const vars = {};
   if (!isPlainObject(rawVars)) return vars;
@@ -277,25 +281,38 @@ export function createUiEventQueueModel() {
   const pending = [];
   let active = null;
 
-  function partitionAndEnqueue(items, eventMap) {
+  function partitionAndEnqueue(items, eventMap, options = {}) {
     const list = Array.isArray(items) ? items : [];
     const fallbackItems = [];
     let queuedCount = 0;
+    const activePendingId = nonEmptyTrimString(options?.activePendingId);
 
     for (const item of list) {
       if (!isPlainObject(item)) continue;
       const eventName = typeof item.event === "string" ? item.event.trim() : "";
+      const pendingId = nonEmptyTrimString(item.pendingId);
+      const targetCid = nonEmptyTrimString(item.targetCid);
+      if (pendingId !== null) {
+        if (activePendingId !== null && activePendingId === pendingId) continue;
+        if (pending.some((queued) => nonEmptyTrimString(queued.item?.pendingId) === pendingId)) continue;
+        if (nonEmptyTrimString(active?.item?.pendingId) === pendingId) continue;
+      }
+      const normalizedItem = {
+        ...item,
+        ...(pendingId !== null ? { pendingId } : {}),
+        ...(targetCid !== null ? { targetCid } : {}),
+      };
       const entry = eventName !== "" && eventName !== "creation" ? lookupEventEntry(eventMap, eventName) : null;
       const entryUrl = isPlainObject(entry) && typeof entry.entryUrl === "string" ? entry.entryUrl.trim() : "";
 
       if (entryUrl !== "") {
         pending.push({
-          item,
+          item: normalizedItem,
           entry: { ...entry, event: eventName, entryUrl },
         });
         queuedCount += 1;
       } else {
-        fallbackItems.push(item);
+        fallbackItems.push(normalizedItem);
       }
     }
 

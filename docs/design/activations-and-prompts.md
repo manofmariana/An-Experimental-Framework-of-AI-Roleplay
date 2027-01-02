@@ -155,7 +155,7 @@
 - 出厂基线 = 世界包 `prompts/placeholders.json`（缺文件/校验失败拒装）。
 - 条目结构：`{description, source?, traversal?, sortBy?, segments[]}`。
 - **`source` 二分类**：
-  - **程序组装类**（`source` 在场，封闭枚举 `ASSEMBLED_SOURCES` 18 值：`prose_window` / `last_prose` / `cast` / `contacts` / `channel_actions` / `incoming_contact` / `incoming_wake` / `wake_candidates` / `timers` / `fortune` / `gm_event` / `incident_target` / `group_members` / `long_term_memory` / `character_tools` / `available_outputs` / `action_options` / `map_context`）：每个组装源暴露 `content`/`owner` 两个固定可调用末端，命名路径 `{<source>.content}` / `{<source>.owner}`。
+  - **程序组装类**（`source` 在场，封闭枚举 `ASSEMBLED_SOURCES` 19 值：`prose_window` / `last_prose` / `cast` / `contacts` / `channel_actions` / `incoming_contact` / `incoming_wake` / `wake_candidates` / `timers` / `fortune` / `gm_event` / `incident_target` / `group_members` / `long_term_memory` / `character_tools` / `available_outputs` / `action_options` / `map_context` / `pending_ui_events`）：每个组装源暴露 `content`/`owner` 两个固定可调用末端，命名路径 `{<source>.content}` / `{<source>.owner}`。其中 `pending_ui_events` 仅在角色常规活动轮次（非邀请应答）为当前角色渲染其名下待处理绑定界面事件（含 `npc.prompt`、`payload`、按自身 TAG 读者视野过滤脱壳的 `contextPaths` 切片、`allowedPaths` 白名单、`returnSyntax` 提示与 `ui_event_responses` 必答指令）。
   - **本地落盘四根**（`source` 缺省，路径首段即根——`events` / `lores` / `characters` / `world`）：模板直接写全路由链路径，如 `{events[*].content}`、`{characters[*].workingset[*].dialogue}`、`{world.directives.god}`、`{world.incident.text}`。
 - **段（`segments[]`）**：
   - **静态文本**：原样输出。

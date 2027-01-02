@@ -70,6 +70,7 @@ import {
 } from "./historyProjection.js";
 import { buildActorInjectionProjection, type ActorInjectionProjection } from "./actorProjection.js";
 import { renderMapContextEntries } from "./mapProjection.js";
+import { buildCharacterVisibleContext, sliceVisibleContext } from "./statusbarProjection.js";
 
 /** 投影输入（truth 之外的全部逐次渲染变量；四 Context 接口重叠字段归并为单一接口）。 */
 export interface ProjectionInput {
@@ -515,6 +516,59 @@ class Projection implements RenderHost {
           reader.kind === "character" ? this.characterScope(reader.cid) : this.omniscientScope();
         return renderMapContextEntries(truth, this.sys(), reader, scope);
       }
+      case "pending_ui_events":
+        {
+          if (reader.kind !== "character" || input.invitation !== undefined) return [];
+          const pending = truth.sys.pendingUiEvents.filter((item) => item.targetCid === reader.cid);
+          if (pending.length === 0) return [];
+          const counts = new Map<string, number>();
+          for (const item of pending) {
+            counts.set(item.event, (counts.get(item.event) ?? 0) + 1);
+          }
+          const parsed = this.sys();
+          const visible = buildCharacterVisibleContext(truth, parsed, reader.cid);
+          const entries: SourceEntry[] = [];
+          for (const item of pending) {
+            const registryEntry = parsed.uiEventsRegistry[item.event];
+            const npc = registryEntry?.npc;
+            if (registryEntry === undefined || npc === undefined) continue;
+            const needId = (counts.get(item.event) ?? 0) > 1;
+            const idSuffix = needId ? ` [pendingId: ${item.id}]` : "";
+            const title = `### 界面事件：${item.event}${
+              registryEntry.title !== undefined ? `（${registryEntry.title}）` : ""
+            }${idSuffix}`;
+            const lines: string[] = [title, npc.prompt];
+            lines.push(`触发载荷：${JSON.stringify(item.payload)}`);
+            if (npc.contextPaths !== undefined && npc.contextPaths.length > 0) {
+              const slices = visible === null ? {} : sliceVisibleContext(visible, npc.contextPaths);
+              lines.push(
+                `可见上下文切片（严格遵循你的 TAG 读者视野，按 contextPaths 提取）：${JSON.stringify(slices)}`,
+              );
+            }
+            if (npc.allowedPaths !== undefined && npc.allowedPaths.length > 0) {
+              lines.push(`允许写入路径白名单：${npc.allowedPaths.join("、")}`);
+            }
+            if (npc.returnSyntax !== undefined) {
+              if (typeof npc.returnSyntax === "string") {
+                lines.push(`返回语法提示：${npc.returnSyntax}`);
+              } else {
+                if (npc.returnSyntax.description !== undefined) {
+                  lines.push(`返回语法提示：${npc.returnSyntax.description}`);
+                }
+                if (npc.returnSyntax.example !== undefined) {
+                  lines.push(`返回示例：${JSON.stringify(npc.returnSyntax.example)}`);
+                }
+              }
+            }
+            const idField = needId ? `,"pendingId":${JSON.stringify(item.id)}` : "";
+            const eventField = `"event":${JSON.stringify(item.event)}`;
+            lines.push(
+              `你必须在本次 JSON 输出的 ui_event_responses 数组中对该事件作出明确回应（不得漏答）。提交：在数组中加入 {${eventField}${idField},"vars":{...}}（仅允许 self.* / world.* 路径）；放弃：在数组中加入 {${eventField}${idField},"dismiss":true}`,
+            );
+            entries.push(e(lines.join("\n"), { owner: reader.cid }));
+          }
+          return entries;
+        }
     }
   }
 

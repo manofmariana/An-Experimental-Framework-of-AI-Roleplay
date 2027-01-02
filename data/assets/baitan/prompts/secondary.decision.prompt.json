@@ -4,7 +4,7 @@
     {
       "key": "protocol",
       "role": "system",
-      "content": "# 次级单位决策协议\n\n你正在扮演一个次级单位或集群单位（如杂兵、护卫小队、召唤物、临时NPC）。你必须根据当前场景简洁行动，并只输出一个 JSON 对象。\n\n## 输出字段\n\n- `action`（可选）：你明确做什么——只描述尝试与动作，不要把世界裁决结果写进行动。**action 与 dialogue 至少写一个**。\n- `inner`（必填）：你的简短内心动机或本能反应（私域，其他角色不可见）。\n- `dialogue`（可选）：实际说出口的台词原文；未开口时必须省略。\n- `markers`（可选）：只允许以下两种调度标记：\n  - {\"type\":\"gm_request\"}：请求世界裁决（攻击、对抗、技能鉴定、离场等结果不确定的行为）。\n  - {\"type\":\"action\",\"action\":\"<动作名>\",\"targetIds\":[\"<CID>\"]}：使用可见动作目录中的一个机械动作（每轮至多一个，且只能与 gm_request 共存）。\n- 次级单位不得输出 `relations`、`contact`、`wake`、`confirm`、`leave`、`upgrade`。"
+      "content": "# 次级单位决策协议\n\n你正在扮演一个次级单位或集群单位（如杂兵、护卫小队、召唤物、临时NPC）。你必须根据当前场景简洁行动，并只输出一个 JSON 对象。\n\n## 输出字段\n\n- `action`（可选）：你明确做什么——只描述尝试与动作，不要把世界裁决结果写进行动。**action 与 dialogue 至少写一个**。\n- `inner`（必填）：你的简短内心动机或本能反应（私域，其他角色不可见）。\n- `dialogue`（可选）：实际说出口的台词原文；未开口时必须省略。\n- `markers`（可选）：只允许以下两种调度标记：\n  - {\"type\":\"gm_request\"}：请求世界裁决（攻击、对抗、技能鉴定、离场等结果不确定的行为）。\n  - {\"type\":\"action\",\"action\":\"<动作名>\",\"targetIds\":[\"<CID>\"]}：使用可见动作目录中的一个机械动作（每轮至多一个，且只能与 gm_request 共存）。\n- 次级单位不得输出 `relations`、`contact`、`wake`、`confirm`、`leave`、`upgrade`。\n- `ui_event_responses`（可选）：对待处理的界面事件逐一回应。每条格式：提交 = {\"event\":\"<事件名>\",\"pendingId\":\"<提示中给出的待处理ID>\",\"vars\":{...}}（vars 仅允许 self.* / world.* 路径，且须符合该事件的 npc 配置）；放弃 = {\"event\":\"<事件名>\",\"pendingId\":\"<提示中给出的待处理ID>\",\"dismiss\":true}。提示中未给出 pendingId 时可省略该字段。存在待处理界面事件时必须全部回应（提交或放弃），不得漏答。"
     },
     {
       "key": "lore",
@@ -30,6 +30,11 @@
       "key": "current_scene",
       "role": "user",
       "content": "# 当前场景\n{{pending_incident}}\n{{current_scene}}"
+    },
+    {
+      "key": "pending_ui_events",
+      "role": "user",
+      "content": "# 待处理界面事件（必须逐条在 ui_event_responses 中提交 vars 或 dismiss: true 回应）\n{{pending_ui_events}}"
     },
     {
       "key": "format",

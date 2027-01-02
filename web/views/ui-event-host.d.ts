@@ -56,6 +56,7 @@ export interface UiEventModalHost {
     items: readonly UiEventItemInput[] | null | undefined,
     options?: HandleUiEventsOptions,
   ): Promise<PartitionUiEventsResult>;
+  syncPendingEvents(options?: HandleUiEventsOptions): Promise<PartitionUiEventsResult>;
   reset(): void;
   dispose(): void;
 }

@@ -947,6 +947,18 @@ window.addEventListener("ofair:page", (event) => {
 /** store 变化 → 侧栏/权限/runId 行重渲；snapshot 整段重渲历史 + transient reset（规则表见头注）。 */
 function onStoreChange(state, meta) {
   if (!streamView.isMounted()) return; // 模块加载早于 renderPlay 的极端时序：DOM 未建，等下次变化
+  const syncPendingUiEvents = () => {
+    const pipeline = state.pipeline;
+    if (!pipeline || pipeline.phase !== "await_player") return;
+    if (pipeline.pending_incident === true) return;
+    if (pipeline.pendingInvitation != null) return;
+    if (state.actorView?.confirm?.pending != null) return;
+    if (state.streaming !== null) return;
+    if (state.runId === null) return;
+    void uiEventModalHost.syncPendingEvents({
+      onFallbackToast: (item) => ensureToastStack().pushUiEvent(item),
+    });
+  };
   if (meta.type === "snapshot") {
     if (meta.runIdChanged) {
       // runId 变化信号 → transient 统一 reset + 会话 modal 统一关闭（保留 pauseState）
@@ -979,6 +991,7 @@ function onStoreChange(state, meta) {
     syncActionsFromStore(state);
     refreshBanner();
     void refreshSessionAlias(); // 顶栏品牌副标：当前 run 的存档别名
+    syncPendingUiEvents();
     return;
   }
   if (meta.type === "transition") {
@@ -1007,6 +1020,7 @@ function onStoreChange(state, meta) {
         });
       }
     }
+    syncPendingUiEvents();
     return;
   }
   if (meta.type === "streaming") {

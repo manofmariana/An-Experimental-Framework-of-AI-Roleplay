@@ -35,6 +35,7 @@ import {
   type LoreEntry,
   type OpeningGreeting,
 } from "../types.js";
+import { parseUiEventNpcConfig, type UiEventNpcConfig } from "../vars/uiEvents.js";
 
 export { assertLorebookId, isValidLorebookId, validateOpeningsPayload };
 
@@ -719,6 +720,7 @@ export interface WorldUiEventEntry {
   event: string;
   entry: string; // 相对 ui/ 的正斜杠路径
   title?: string;
+  npc?: UiEventNpcConfig;
 }
 
 const UNSAFE_UI_EVENT_NAMES: ReadonlySet<string> = new Set(["__proto__", "prototype", "constructor"]);
@@ -877,7 +879,7 @@ export function listWorldUiEvents(worldDir: string): Record<string, WorldUiEvent
           entry = rawSpec;
         } else if (isPlainRecord(rawSpec)) {
           for (const key of Object.keys(rawSpec)) {
-            if (key !== "entry" && key !== "title") {
+            if (key !== "entry" && key !== "title" && key !== "npc") {
               throw new WorldRepositoryError(
                 "INVALID_WORLD_SET",
                 `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 含不支持字段: ${JSON.stringify(key)}`,
@@ -895,8 +897,21 @@ export function listWorldUiEvents(worldDir: string): Record<string, WorldUiEvent
         } else {
           throw new WorldRepositoryError(
             "INVALID_WORLD_SET",
-            `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 定义非法（仅支持字符串或 { entry, title? }）`,
+            `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 定义非法（仅支持字符串或 { entry, title?, npc? }）`,
           );
+        }
+        let npc: UiEventNpcConfig | undefined;
+        if (isPlainRecord(rawSpec) && rawSpec["npc"] !== undefined) {
+          try {
+            npc = parseUiEventNpcConfig(rawSpec["npc"], eventName);
+          } catch (err) {
+            throw new WorldRepositoryError(
+              "INVALID_WORLD_SET",
+              `ui/${UI_EVENTS_FILE} 中事件 ${JSON.stringify(eventName)} 的 npc 配置非法: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
+          }
         }
         const entryResolved = resolveWorldSubdirFile(worldDir, UI_DIR, entry, "界面事件入口");
         if (entryResolved === null) {
@@ -907,6 +922,7 @@ export function listWorldUiEvents(worldDir: string): Record<string, WorldUiEvent
         }
         const record: WorldUiEventEntry = { event: eventName, entry };
         if (title !== undefined) record.title = title;
+        if (npc !== undefined) record.npc = npc;
         events[eventName] = record;
       }
     }

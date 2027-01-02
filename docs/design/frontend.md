@@ -104,10 +104,10 @@
 
 ### 2.4 统一前端 UI 事件通道、自定义事件弹窗与 Toast 通知（`views/play-ui-events.js` + `views/ui-event-host.js`）
 
-- 世界包可在 `data/assets/{setId}/ui/` 下放置前端事件页面（零配置自动发现 `ui/<eventName>/index.html` 或 `ui/<eventName>.html`，亦可用可选 `ui/events.json` 映射自定义入口与标题；`creation` 为保留事件名，供开局创角共用），由 `GET /api/worlds/:setId/ui/*assetPath` 与 `GET /api/worlds/:setId/ui-events` 托管与发现。
-- 收到 `transition.changed.uiEvents` 时，先按序向 `window` 派发可取消的 `CustomEvent("ofair:ui-event", { detail: item, cancelable: true })` 供自定义前端脚本拦截。
-- 未被 `preventDefault()` 取消的条目经 `createUiEventModalHost` 按当前世界包事件表分流：
-  - **命中世界包 `ui/` 事件**：按序入队弹出 `.of-modal.of-ui-event-modal` 隔离 `<iframe>` 弹窗；弹窗打开前拉取 `GET /api/session/ui-event/context`（严格按玩家读者视野经 TAG 过滤并脱壳的 `{ runId, revision, worldSetId, playerCid, world, player }`，绝不暴露其他角色私有树或 `sys`）并经 `ofair:ui:init` 下发（含 `event`/`payload`/`revision`/`worldSetId`/`theme`/`apiBase`/`world`/`player`）；页面通过 `ofair:ui:submit` 提交 `{ requestId?, vars }`（`player.<路径>` 与 `world.<路径>`）后，宿主调用 `POST /api/session/ui-event/submit`（校验路径与类型、阻断 `program`/`formula`/`sys.*`/未声明路径、保留既有末端 `tags` 外壳并走 `draft` → 级联重算 → `CommitExecutor` 落盘，支持回溯与 `baseRevision` 乐观并发闸），将回执经 `ofair:ui:result` 返回给页面；收到 `ofair:ui:close` 或关闭弹窗后自动弹出下一条，切换会话自动清理。
+- 世界包可在 `data/assets/{setId}/ui/` 下放置前端事件页面（零配置自动发现 `ui/<eventName>/index.html` 或 `ui/<eventName>.html`，亦可用可选 `ui/events.json` 映射自定义入口、标题及可选的 `npc` 提示词注入配置；`creation` 为保留事件名，供开局创角共用），由 `GET /api/worlds/:setId/ui/*assetPath` 与 `GET /api/worlds/:setId/ui-events` 托管与发现。
+- 收到 `transition.changed.uiEvents` 时，先按序向 `window` 派发可取消的 `CustomEvent("ofair:ui-event", { detail: item, cancelable: true })` 供自定义前端脚本拦截；此外在进入或恢复到玩家常规 `await_player` 轮次（无突发挂起、无待答邀请）时，游玩页通过 `uiEventModalHost.syncPendingEvents()` 拉取未消费的玩家绑定事件自动入队弹窗。
+- 未被 `preventDefault()` 取消的条目经 `createUiEventModalHost` 按当前世界包事件表分流（带 `pendingId` 的绑定事件按 `pendingId` 去重，防止重复弹窗）：
+  - **命中世界包 `ui/` 事件**：按序入队弹出 `.of-modal.of-ui-event-modal` 隔离 `<iframe>` 弹窗；弹窗打开前拉取 `GET /api/session/ui-event/context`（严格按玩家读者视野经 TAG 过滤并脱壳的 `{ runId, revision, worldSetId, playerCid, world, player, pendingUiEvents }`，绝不暴露其他角色私有树或 `sys`）并经 `ofair:ui:init` 下发（含 `event`/`payload`/`revision`/`worldSetId`/`theme`/`apiBase`/`world`/`player`）；页面通过 `ofair:ui:submit` 提交 `{ requestId?, vars }`（`player.<路径>`/`self.<路径>` 与 `world.<路径>`）后，宿主调用 `POST /api/session/ui-event/submit`（带 `pendingId` 时透传消费对应待办；校验路径与类型、阻断 `program`/`formula`/`sys.*`/未声明路径、保留既有末端 `tags` 外壳并走 `draft` → 级联重算 → `CommitExecutor` 落盘，支持回溯与 `baseRevision` 乐观并发闸），将回执经 `ofair:ui:result` 返回给页面；若带 `pendingId` 的绑定事件在未提交时关闭弹窗（关闭钮/遮罩/Escape/`ofair:ui:close`），宿主自动发 `{ baseRevision, event, dismiss: true, pendingId }` 显式放弃并消费该待办（遇 409 自动拉最新 revision 重试一次），全局无 `pendingId` 事件则本地关闭；关闭后自动弹出下一条，切换会话自动清理。
   - **未命中任何自定义页面**（或事件表加载失败）：退化推入页面右下角堆叠 Toast（`.of-toast-stack`，上限 5 条、可关闭、`4500ms` 自动消失，会话切换时自动清空）。
 
 ### 2.5 右侧检视栏（`views/side-panel.js` + `views/status-panel.js`）

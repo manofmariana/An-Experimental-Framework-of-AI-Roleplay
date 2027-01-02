@@ -54,6 +54,7 @@ import {
 import { resolveUserDirectories } from "../resources/userDirectories.js";
 import {
   copyWorldImageAssetsToDir,
+  listWorldUiEvents,
   MAX_AVATAR_ASSET_BYTES,
   packPromptsDir,
   readAbilitiesFile,
@@ -206,6 +207,7 @@ function loadVarsPackFiles(worldDir: string): SysStructs {
     progression: readProgressionFile(worldDir),
     triggers: readTriggersFile(worldDir) ?? [],
     mapsRegistry: readMapsFile(worldDir) ?? EMPTY_MAPS_REGISTRY,
+    uiEventsRegistry: listWorldUiEvents(worldDir),
   };
 }
 

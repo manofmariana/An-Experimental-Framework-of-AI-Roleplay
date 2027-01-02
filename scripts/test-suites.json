@@ -89,7 +89,8 @@
     "test/diceBonus.test.ts",
     "test/actionDiceBonus.test.ts",
     "test/playerOverrides.test.ts",
-    "test/uiEventHost.test.ts"
+    "test/uiEventHost.test.ts",
+    "test/npcUiEvents.test.ts"
   ],
   "contract": [
     "test/template.test.ts",
@@ -157,7 +158,8 @@
     "test/triggerEffects.test.ts",
     "test/charCreateFlow.test.ts",
     "test/instanceGenerateFlow.test.ts",
-    "test/mapTravelRuntime.test.ts"
+    "test/mapTravelRuntime.test.ts",
+    "test/npcUiEventsFlow.test.ts"
   ],
   "integration": [
     "test/serverApi.test.ts",
