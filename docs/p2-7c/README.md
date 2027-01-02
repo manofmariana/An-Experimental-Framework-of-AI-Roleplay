@@ -91,12 +91,13 @@
 
 ## 5. 问题总索引
 
-### 活跃未闭环项（2 项 `open`）
+### 活跃未闭环项（3 项 `open`）
 
 | ID | 状态 | 类型/分类 | 严重度 | 标题 | 文件 | 备注 |
 |---|---|---|---|---|---|---|
 | GAP-016 | `open` | ⑥/①/③ | P1 | 纯程序驱动的机制化战斗舞台（零 LLM 遭遇战与战报回流） | [GAP-016-mechanical-combat-stage.md](GAP-016-mechanical-combat-stage.md) | 复用次级单位/多阶段动作/效果/路由 + 声明式纯程序策略 + `.play-stage` 舞台切换 + 战报回流叙事 |
 | GAP-019 | `open` | ⑥/①/④ | P1 | 可选语义路由 Activation（轻量决策模型与功能小 GM 分派） | [GAP-019-semantic-router-and-specialized-gms.md](GAP-019-semantic-router-and-specialized-gms.md) | 可开关决策路由 + 声明式场景路由表 + 最高置信度达标分派小 GM + 独立小模型槽位 |
+| GAP-025 | `open` | ⑥/①/④ | P1 | 通用前端事件事务化重构升级系统、前端受控 AI 生成与双生命周期挂载 | [GAP-025-ui-event-transactions-ai-generation-and-upgrade-refactor.md](GAP-025-ui-event-transactions-ai-generation-and-upgrade-refactor.md) | 工作集通用标记 + Trigger 统一激活 + 强制即时独占/持续挂载双模式 + `ofair:ui:generate` 纯预览生成 + 玩家/NPC/联机同构多轮事务 + 拆除旧升级专线 |
 
 ### 已归档完成项（22 项 `fixed`，位于 `archive/`）
 
