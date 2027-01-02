@@ -4360,10 +4360,15 @@ dialog.modal-overlay::backdrop {
   flex-wrap: wrap;
 }
 #prompts .ph-side { margin: 6px 0; }
-#prompts .ph-branch { display: flex; align-items: flex-start; gap: 6px; margin: var(--of-space-1) 0; }
-#prompts .ph-branch .br-tokens { width: 220px; flex: none; margin-top: 22px; }
-#prompts .ph-branch .ph-tpl-wrap { flex: 1; min-width: 0; }
-#prompts .ph-branch button { flex: none; margin-top: 22px; }
+#prompts .ph-branches { display: flex; flex-direction: column; gap: var(--of-space-2); margin: var(--of-space-2) 0; }
+#prompts .ph-branch { display: flex; flex-direction: column; gap: var(--of-space-2); padding: var(--of-space-2) var(--of-space-3); border: 1px solid var(--of-border-subtle); border-radius: var(--of-radius-md); background: var(--of-bg-panel-subtle); }
+#prompts .ph-branch-conds { display: flex; align-items: center; gap: var(--of-space-2); flex-wrap: wrap; }
+#prompts .ph-branch-cond { display: flex; align-items: center; gap: 6px; flex: 1 1 240px; min-width: 0; }
+#prompts .ph-branch-label { flex: none; font-size: var(--of-text-xs); color: var(--of-text-secondary); white-space: nowrap; }
+#prompts .ph-branch .br-tokens, #prompts .ph-branch .br-unmatched { flex: 1 1 120px; min-width: 0; }
+#prompts .ph-branch-empty { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: var(--of-text-xs); color: var(--of-text-secondary); white-space: nowrap; cursor: pointer; user-select: none; }
+#prompts .ph-branch-del { flex: none; margin-left: auto; }
+#prompts .ph-branch .ph-tpl-wrap { width: 100%; min-width: 0; }
 #prompts .ph-tpl-wrap { display: flex; flex-direction: column; }
 #prompts .ph-tpl-bar { display: flex; justify-content: flex-end; margin-bottom: 2px; }
 #prompts .ph-tpl-bar .ph-ref { padding: 1px var(--of-space-2); font-size: var(--of-text-xs); }
@@ -5019,9 +5024,6 @@ button.act.danger:disabled { opacity: 0.4; }
   .prompts-template-head,
   .prompts-module-list,
   .ph-detail-pane { padding: var(--of-space-3); }
-  #prompts .ph-branch { flex-wrap: wrap; }
-  #prompts .ph-branch .br-tokens { width: 100%; margin-top: 0; }
-  #prompts .ph-branch button { margin-top: 0; }
   .ph-sort-row { flex-wrap: wrap; }
   .ph-sort-path { flex: 1 1 100%; }
 }
