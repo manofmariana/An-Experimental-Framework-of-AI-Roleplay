@@ -1,3 +1,10 @@
+import type {
+  LegacyCreationInitPayload,
+  UiAvatarEntry,
+  UiAvatarUpload,
+  UiCreationInitPayload,
+} from "./ui-event-host-model.js";
+
 export const CREATION_PROTOCOL_VERSION: 1;
 
 export const CREATION_MSG: Readonly<{
@@ -13,15 +20,8 @@ export const DEFAULT_IFRAME_HEIGHT: number;
 export const MIN_IFRAME_HEIGHT: number;
 export const MAX_IFRAME_HEIGHT: number;
 
-export interface CreationAvatarEntry {
-  filename: string;
-  url: string;
-}
-
-export interface CreationAvatarUpload {
-  filename: string;
-  dataBase64: string;
-}
+export type CreationAvatarEntry = UiAvatarEntry;
+export type CreationAvatarUpload = UiAvatarUpload;
 
 export interface CreationInfoPayload {
   worldSetId: string;
@@ -31,6 +31,8 @@ export interface CreationInfoPayload {
   characterTemplate: Record<string, unknown> | null;
   avatars: CreationAvatarEntry[];
   maps: Record<string, unknown> | null;
+  protocol?: "legacy_creation" | "ui" | string | undefined;
+  title?: string | undefined;
 }
 
 export interface NormalizedCreationState {
@@ -41,17 +43,7 @@ export interface NormalizedCreationState {
   avatarUpload: CreationAvatarUpload | undefined;
 }
 
-export interface CreationInitPayload {
-  type: "ofair:creation:init";
-  protocolVersion: 1;
-  worldSetId: string;
-  theme: "light" | "dark";
-  playerDefaults: Record<string, unknown> | null;
-  characterTemplate: Record<string, unknown> | null;
-  avatars: CreationAvatarEntry[];
-  maps: Record<string, unknown> | null;
-  apiBase: string;
-}
+export type CreationInitPayload = LegacyCreationInitPayload | UiCreationInitPayload;
 
 export interface PlayerOverridesPayload {
   vars?: Record<string, unknown>;
@@ -63,6 +55,8 @@ export interface CreationHostSnapshot {
   worldSetId: string;
   hasCustomCreator: boolean;
   entryUrl: string | null;
+  protocol: "legacy_creation" | "ui";
+  title: string;
   ready: boolean;
   valid: boolean;
   error: string;
@@ -78,7 +72,7 @@ export interface CreationHostModel {
   markReady(): void;
   applyStateMessage(msg: unknown): CreationHostSnapshot;
   applyResizeMessage(msg: unknown): number;
-  getInitPayload(options?: { theme?: string }): CreationInitPayload;
+  getInitPayload(options?: { theme?: string; legacy?: boolean }): CreationInitPayload;
   getPlayerOverrides(): PlayerOverridesPayload | undefined;
   isValid(): boolean;
   getError(): string;
@@ -96,7 +90,7 @@ export function normalizeCreationStateMessage(msg: unknown): NormalizedCreationS
 
 export function buildCreationInitPayload(
   info: CreationInfoPayload | null | undefined,
-  options?: { theme?: string },
+  options?: { theme?: string; legacy?: boolean },
 ): CreationInitPayload;
 
 export function buildPlayerOverrides(

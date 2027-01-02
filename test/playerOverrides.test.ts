@@ -12,7 +12,10 @@ import {
   PlayerAvatarUploadSchema,
   PlayerOverridesSchema,
   applyPlayerOverridesToManifest,
+  applyUiEventVarPatchesToTrees,
   validatePlayerOverridePath,
+  validateUiEventVarPatch,
+  validateWorldOverridePath,
   type PlayerOverrides,
 } from "../src/vars/playerOverrides.js";
 import { parseVarsTemplate } from "../src/vars/template.js";
@@ -532,5 +535,198 @@ describe("applyPlayerOverridesToManifest 安全拦截与类型校验", () => {
     assert.deepEqual(manifest["initiative"], { value: null, group: null });
     assert.throws(() => apply({ vars: { gender: null } }), /gender/);
     assert.throws(() => apply({ vars: { nums: null } }), /nums/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// validateWorldOverridePath / validateUiEventVarPatch / applyUiEventVarPatchesToTrees
+// ---------------------------------------------------------------------------
+
+const UI_EVENT_TPL = parseVarsTemplate({
+  world: {
+    children: {
+      time: { children: { season: "string" } },
+      mood: "string",
+      rate: "number",
+      derived_tax: {
+        valueType: "number",
+        formula: { expr: "r * 2", binds: { r: "rate" } },
+      },
+      climate: { children: { weather: "string", temp: "number" } },
+      mixed_box: {
+        children: {
+          note: "string",
+          calc: {
+            valueType: "number",
+            formula: { expr: "r + 1", binds: { r: "rate" } },
+          },
+        },
+      },
+      rumors: { array: { children: { title: "string", weight: "number" } } },
+      closed_map: { map: { children: { flag: "boolean" }, keys: ["north", "south"] } },
+    },
+  },
+  character: TEMPLATE_RAW.character,
+  types: {},
+});
+const WORLD_WITH_PROJ = {
+  ...UI_EVENT_TPL.world,
+  children: {
+    ...UI_EVENT_TPL.world.children,
+    ro_proj: { kind: "terminal" as const, valueType: "string" as const, projectionOnly: true },
+  },
+};
+
+describe("validateWorldOverridePath", () => {
+  it("放行合法作者字段、time 作者分叉、数组下标、封闭映射键", () => {
+    assert.equal(validateWorldOverridePath(UI_EVENT_TPL.world, "mood").kind, "terminal");
+    assert.equal(validateWorldOverridePath(UI_EVENT_TPL.world, "time.season").kind, "terminal");
+    assert.equal(validateWorldOverridePath(UI_EVENT_TPL.world, "climate").kind, "container");
+    assert.equal(validateWorldOverridePath(UI_EVENT_TPL.world, "rumors[0].title").kind, "terminal");
+    assert.equal(validateWorldOverridePath(UI_EVENT_TPL.world, "closed_map.north.flag").kind, "terminal");
+  });
+
+  it("拦截 program / formula / projectionOnly / 含从动容器 / 非法前缀与语法", () => {
+    const cases: [string, RegExp][] = [
+      ["", /不能为空/],
+      [" mood", /空白/],
+      ["a..b", /\.\./],
+      ["rumors[*].title", /通配/],
+      ["__proto__", /不允许的字段名/],
+      ["world.mood", /根前缀/],
+      ["characters.C0.name", /根前缀/],
+      ["sys.schema_version", /根前缀/],
+      ["player.name", /根前缀/],
+      ["unknown", /未声明/],
+      ["time", /program|程序维护/],
+      ["time.clock", /program|程序维护/],
+      ["directives", /program|程序维护/],
+      ["directives.god", /program|程序维护/],
+      ["incident", /program|程序维护/],
+      ["incident.text", /program|程序维护/],
+      ["derived_tax", /从动/],
+      ["mixed_box", /从动|程序维护/],
+      ["ro_proj", /只读投影/],
+      ["closed_map.east.flag", /未声明键/],
+      ["rumors.bad.title", /数字下标/],
+    ];
+    for (const [p, re] of cases) {
+      assert.throws(() => validateWorldOverridePath(WORLD_WITH_PROJ, p), re, `应拒绝 world 路径 "${p}"`);
+    }
+  });
+});
+
+describe("validateUiEventVarPatch / applyUiEventVarPatchesToTrees", () => {
+  it("validateUiEventVarPatch 校验前缀、非空、类型与主角 name/location 规则", () => {
+    const valid = validateUiEventVarPatch(UI_EVENT_TPL, {
+      "player.name": "新主角",
+      "player.stats": { str: 8 },
+      "world.mood": "晴朗",
+      "world.time.season": "秋",
+    });
+    assert.equal(valid.length, 4);
+
+    assert.throws(() => validateUiEventVarPatch(UI_EVENT_TPL, {}), /至少包含 1 个键/);
+    assert.throws(() => validateUiEventVarPatch(UI_EVENT_TPL, { name: "x" }), /player\." 或 "world\./);
+    assert.throws(() => validateUiEventVarPatch(UI_EVENT_TPL, { "sys.x": 1 }), /player\." 或 "world\./);
+    assert.throws(() => validateUiEventVarPatch(UI_EVENT_TPL, { "characters.C0.name": "x" }), /player\." 或 "world\./);
+    assert.throws(() => validateUiEventVarPatch(UI_EVENT_TPL, { "player.name": "" }), /非空字符串/);
+    assert.throws(() => validateUiEventVarPatch(UI_EVENT_TPL, { "player.location.name": "" }), /非空字符串/);
+    assert.throws(() => validateUiEventVarPatch(UI_EVENT_TPL, { "player.location": { coords: [] } }), /location\.coords/);
+    assert.throws(() => validateUiEventVarPatch(UI_EVENT_TPL, { "world.rate": "bad" }), /number/);
+    assert.throws(() => validateUiEventVarPatch(UI_EVENT_TPL, { "world.time.clock": 5 }), /program|程序维护/);
+    assert.throws(() => validateUiEventVarPatch(UI_EVENT_TPL, { "world.derived_tax": 5 }), /从动/);
+  });
+
+  it("applyUiEventVarPatchesToTrees 保留末端 tags 外壳、深合并容器、不修改入参", () => {
+    const worldTree: Record<string, unknown> = {
+      time: {
+        clock: { value: 0, tags: [] },
+        season: { value: "春", tags: [["season_tag"]] },
+      },
+      mood: { value: "阴", tags: [["mood_tag"]], detags: ["old"], extend_tags: [["ext"]] },
+      climate: {
+        weather: { value: "雨", tags: [["w_tag"]] },
+        temp: { value: 15, tags: [["t_tag"]] },
+      },
+      rumors: [],
+    };
+    const playerTree: Record<string, unknown> = {
+      stats: {
+        str: { value: 3, tags: [["str_tag"]] },
+        dex: { value: 4, tags: [["dex_tag"]] },
+      },
+      gender: { value: "未知", tags: [["g_tag"]] },
+      skills: [],
+    };
+    const worldSnap = structuredClone(worldTree);
+    const playerSnap = structuredClone(playerTree);
+
+    const res = applyUiEventVarPatchesToTrees(
+      { world: worldTree, player: playerTree },
+      UI_EVENT_TPL,
+      {
+        "world.mood": "晴",
+        "world.climate": { weather: "多云" },
+        "world.time.season": "夏",
+        "world.rumors": [{ title: "传言一", weight: 2 }],
+        "player.stats": { str: 9 },
+        "player.gender": "女",
+        "player.title": "行者",
+      },
+    );
+
+    assert.equal(res.worldTouched, true);
+    assert.equal(res.playerTouched, true);
+    assert.deepEqual(res.changedPaths, [
+      "world.mood",
+      "world.climate",
+      "world.time.season",
+      "world.rumors",
+      "player.stats",
+      "player.gender",
+      "player.title",
+    ]);
+
+    // 保留已有末端外壳元数据
+    assert.deepEqual(res.world["mood"], {
+      value: "晴",
+      tags: [["mood_tag"]],
+      detags: ["old"],
+      extend_tags: [["ext"]],
+    });
+    assert.deepEqual(res.world["climate"], {
+      weather: { value: "多云", tags: [["w_tag"]] },
+      temp: { value: 15, tags: [["t_tag"]] },
+    });
+    assert.deepEqual((res.world["time"] as Record<string, unknown>)["season"], {
+      value: "夏",
+      tags: [["season_tag"]],
+    });
+    assert.deepEqual(res.world["rumors"], [{ title: "传言一", weight: 2 }]);
+    assert.deepEqual(res.player["stats"], {
+      str: { value: 9, tags: [["str_tag"]] },
+      dex: { value: 4, tags: [["dex_tag"]] },
+    });
+    assert.deepEqual(res.player["gender"], { value: "女", tags: [["g_tag"]] });
+    assert.equal(res.player["title"], "行者");
+
+    // 入参零修改
+    assert.deepEqual(worldTree, worldSnap);
+    assert.deepEqual(playerTree, playerSnap);
+
+    // 任一路径非法则整体抛错且不改动入参
+    assert.throws(() =>
+      applyUiEventVarPatchesToTrees(
+        { world: worldTree, player: playerTree },
+        UI_EVENT_TPL,
+        {
+          "world.mood": "暴风",
+          "world.time.clock": 999,
+        },
+      ),
+    );
+    assert.deepEqual(worldTree, worldSnap);
+    assert.deepEqual(playerTree, playerSnap);
   });
 });

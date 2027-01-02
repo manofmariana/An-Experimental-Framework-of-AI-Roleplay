@@ -69,13 +69,13 @@
 - **排印与欢迎舞台**：
   - `#stream` 内容居中限宽 `820px`（滚动条贴主舞台右缘）。
   - 空会话/空历史（含零事件旧存档）经 `isPlayEmpty` 呈现放大居中的 Hero 欢迎舞台（大号标题与主次按钮占据视觉重心），点击「开始新会话」弹出开局弹窗（`.new-session-modal`：世界包卡片选择 + 可选开场白选择 + 可选世界包自定义创角区 + 可选存档命名并经 `/api/sessions/:id/rename` 落盘）。
-- **开局自定义创角宿主（`views/creation-host.js` + `views/creation-host-model.js`）**：
-  - 游玩页与主页/会话页的「新建会话」弹窗共用 `createCreationHost`：切换世界包时拉取 `GET /api/worlds/:setId/creation-info`，若世界包无 `creation/index.html` 则宿主区保持隐藏；若存在则自动扩宽弹窗（`.is-wide-creation`）并挂载隔离 `<iframe>`（`sandbox="allow-scripts allow-forms allow-same-origin"`，严格核验 `event.source === iframe.contentWindow`）。
-  - 双向 `postMessage` 协议（`ofair:creation:*`，`protocolVersion: 1`）：
-    - **宿主 → 创角页 `ofair:creation:init`**（iframe `onload` 及收到 `ofair:creation:ready` 时下发）：含 `worldSetId`、`theme`（`"light" | "dark"`）、`playerDefaults`、`characterTemplate`、`avatars`、`maps`（含 `bindings` 与 `backgroundUrl`，作者可自行读取地图并写入坐标变量）、`apiBase`。
-    - **创角页 → 宿主 `ofair:creation:state`**：`{ valid?, error?, vars?, avatar?, avatarUpload? }`；`valid: false` 时宿主禁用「开始冒险」并展示内联 `error`，提交时由 `buildPlayerOverrides` 合成 `new_session.playerOverrides`（`avatarUpload` 优先于 `avatar`，空覆写自动省略）。
-    - **创角页 → 宿主 `ofair:creation:resize`**：`{ height }` 经 `[180, 1200]` px 钳制后动态调整 iframe 高度。
-    - **创角页 ↔ 宿主头像剪裁桥接**：创角页发送 `ofair:creation:pick-avatar`（`{ requestId?, characterName? }`）即可呼起框架内置 `openAvatarCropperModal` 1:1 剪裁弹窗，用户确认或取消后宿主回发 `ofair:creation:avatar-picked`（`{ requestId, cancelled, filename?, mimeType?, dataBase64? }`）。
+- **开局自定义创角宿主（`views/creation-host.js` + `views/creation-host-model.js`，底层复用 `views/ui-event-host.js`）**：
+  - 开局创角是统一世界包前端事件机制中的内置保留事件 `creation`：游玩页与主页/会话页的「新建会话」弹窗共用 `createCreationHost`，切换世界包时拉取 `GET /api/worlds/:setId/creation-info`（优先解析 `ui/` 目录中的 `creation` 事件，缺失时兜底旧 `creation/index.html`），无入口则保持隐藏；有入口则自动扩宽弹窗（`.is-wide-creation`）并经 `mountUiIframeHost` 挂载隔离 `<iframe>`（`sandbox="allow-scripts allow-forms allow-same-origin"`，严格核验 `event.source === iframe.contentWindow`）。
+  - 统一双向 `postMessage` 协议（`ofair:ui:*`，`protocolVersion: 1`，同时向下兼容旧 `ofair:creation:*`）：
+    - **宿主 → 页面 `ofair:ui:init`**（旧 `creation/` 兜底页面发 `ofair:creation:init`；iframe `load` 及收到 `ofair:ui:ready` / `ofair:creation:ready` 时下发）：含 `event: "creation"`、`worldSetId`、`theme`（`"light" | "dark"`）、`playerDefaults`、`characterTemplate`、`avatars`、`maps`（含 `bindings` 与 `backgroundUrl`）、`apiBase`。
+    - **页面 → 宿主 `ofair:ui:state`**（兼 `ofair:creation:state`）：`{ valid?, error?, vars?, avatar?, avatarUpload? }`；`valid: false` 时宿主禁用「开始冒险」并展示内联 `error`，提交时由 `buildPlayerOverrides` 合成 `new_session.playerOverrides`（`avatarUpload` 优先于 `avatar`，空覆写自动省略）。
+    - **页面 → 宿主 `ofair:ui:resize`**（兼 `ofair:creation:resize`）：`{ height }` 经 `[180, 1200]` px 钳制后动态调整 iframe 高度。
+    - **页面 ↔ 宿主头像剪裁桥接**：页面发送 `ofair:ui:pick-avatar`（兼 `ofair:creation:pick-avatar`，`{ requestId?, characterName? }`）呼起框架内置 `openAvatarCropperModal` 1:1 剪裁弹窗，确认或取消后宿主按来源协议回发 `ofair:ui:avatar-picked` / `ofair:creation:avatar-picked`（`{ requestId, cancelled, filename?, mimeType?, dataBase64? }`）。
 - **卡片与头像渲染**：
   - 正文卡无重外框精装排印、操作头常态弱化悬停清晰。
   - 玩家卡与角色/次级单位卡头均通过统一渲染器展示角色头像（`GET /api/session/assets/avatars/:filename`，拟真模式下尊重 `status.denied`，未设置或加载失败平滑回退首字圆标）。
@@ -102,10 +102,13 @@
 - **底行工具栏 Popover 群**：动作选择（`embedded: true`，支持 `consumes_action_slot: false` 独立开放、`requires_target: false` 免选目标与 `selectors` 数据条目下拉选择器及 `selections` 标记构造）、标记表单（GM 请求/联系/唤醒/确认/挂断）、关系记录、写作指令槽与 5 项暂停 Toggle Switch 均收拢在底行工具栏并经 `createPopoverGroup` 互斥向上弹出。
 - **主操作与升级弹窗**：右侧只保留唯一高对比主操作区（发送 / 停止 / 继续）；升级加点弹窗基于 `createModal` 与 `trackModal` 统一生命周期。
 
-### 2.4 前端 UI 事件通道与 Toast 通知（`views/play-ui-events.js`）
+### 2.4 统一前端 UI 事件通道、自定义事件弹窗与 Toast 通知（`views/play-ui-events.js` + `views/ui-event-host.js`）
 
-- 收到 `transition.changed.uiEvents` 时，按序向 `window` 派发可取消的 `CustomEvent("ofair:ui-event", { detail: item, cancelable: true })` 供自定义前端脚本拦截或扩展。
-- 未被 `preventDefault()` 取消的条目自动推入页面右下角堆叠 Toast（`.of-toast-stack`，上限 5 条、可关闭、`4500ms` 自动消失，会话切换时自动清空）。
+- 世界包可在 `data/assets/{setId}/ui/` 下放置前端事件页面（零配置自动发现 `ui/<eventName>/index.html` 或 `ui/<eventName>.html`，亦可用可选 `ui/events.json` 映射自定义入口与标题；`creation` 为保留事件名，供开局创角共用，并向旧 `creation/index.html` 兜底兼容），由 `GET /api/worlds/:setId/ui/*assetPath` 与 `GET /api/worlds/:setId/ui-events` 托管与发现。
+- 收到 `transition.changed.uiEvents` 时，先按序向 `window` 派发可取消的 `CustomEvent("ofair:ui-event", { detail: item, cancelable: true })` 供自定义前端脚本拦截。
+- 未被 `preventDefault()` 取消的条目经 `createUiEventModalHost` 按当前世界包事件表分流：
+  - **命中世界包 `ui/` 事件**：按序入队弹出 `.of-modal.of-ui-event-modal` 隔离 `<iframe>` 弹窗；弹窗打开前拉取 `GET /api/session/ui-event/context`（严格按玩家读者视野经 TAG 过滤并脱壳的 `{ runId, revision, worldSetId, playerCid, world, player }`，绝不暴露其他角色私有树或 `sys`）并经 `ofair:ui:init` 下发（含 `event`/`payload`/`revision`/`worldSetId`/`theme`/`apiBase`/`world`/`player`）；页面通过 `ofair:ui:submit` 提交 `{ requestId?, vars }`（`player.<路径>` 与 `world.<路径>`）后，宿主调用 `POST /api/session/ui-event/submit`（校验路径与类型、阻断 `program`/`formula`/`sys.*`/未声明路径、保留既有末端 `tags` 外壳并走 `draft` → 级联重算 → `CommitExecutor` 落盘，支持回溯与 `baseRevision` 乐观并发闸），将回执经 `ofair:ui:result` 返回给页面；收到 `ofair:ui:close` 或关闭弹窗后自动弹出下一条，切换会话自动清理。
+  - **未命中任何自定义页面**（或事件表加载失败）：退化推入页面右下角堆叠 Toast（`.of-toast-stack`，上限 5 条、可关闭、`4500ms` 自动消失，会话切换时自动清空）。
 
 ### 2.5 右侧检视栏（`views/side-panel.js` + `views/status-panel.js`）
 

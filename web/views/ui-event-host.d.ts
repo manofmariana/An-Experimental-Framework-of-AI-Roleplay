@@ -1,0 +1,64 @@
+import type {
+  NormalizedUiMessage,
+  NormalizedUiSubmitMessage,
+  PartitionUiEventsResult,
+  UiEventItemInput,
+  UiEventRegistryEntry,
+  UiInitPayload,
+} from "./ui-event-host-model.js";
+
+export interface MountUiIframeHostOptions {
+  el: (tag: string, cls?: string | null, text?: string) => any;
+  win?: any;
+  doc?: any;
+  trackModal?: ((overlay: any) => any) | undefined;
+  openCropper?: ((options: any) => any) | undefined;
+  container?: any;
+  entryUrl: string;
+  title?: string | undefined;
+  className?: string | undefined;
+  initialHeight?: number | undefined;
+  getInitPayload?: ((options: { theme: "light" | "dark"; legacy?: boolean }) => UiInitPayload | null | undefined) | undefined;
+  getAvatarCharacterName?: (() => string | undefined) | undefined;
+  onReady?: ((msg: NormalizedUiMessage) => void) | undefined;
+  onState?: ((raw: Record<string, unknown>, msg: NormalizedUiMessage) => void) | undefined;
+  onSubmit?: ((payload: NormalizedUiSubmitMessage, msg: NormalizedUiMessage) => void | Promise<void>) | undefined;
+  onClose?: ((raw: Record<string, unknown>, msg: NormalizedUiMessage) => void) | undefined;
+  onResize?: ((height: number, msg: NormalizedUiMessage) => void) | undefined;
+}
+
+export interface UiIframeHostHandle {
+  iframe: any;
+  postMessage(payload: unknown): void;
+  postInit(options?: { legacy?: boolean }): void;
+  destroy(): void;
+}
+
+export interface UiEventModalHostOptions {
+  el: (tag: string, cls?: string | null, text?: string) => any;
+  api?: ((path: string, method?: string, body?: unknown) => Promise<any>) | undefined;
+  mountModal?: ((overlay: any) => void) | undefined;
+  trackModal?: ((overlay: any) => (() => void) | void) | undefined;
+  getRunId?: (() => string | null) | undefined;
+  win?: any;
+  doc?: any;
+  openCropper?: ((options: any) => any) | undefined;
+}
+
+export interface HandleUiEventsOptions {
+  onFallbackToast?: ((item: UiEventItemInput) => void) | undefined;
+}
+
+export interface UiEventModalHost {
+  prefetch(worldSetId?: string): Promise<Map<string, UiEventRegistryEntry>>;
+  handleUiEvents(
+    items: readonly UiEventItemInput[] | null | undefined,
+    options?: HandleUiEventsOptions,
+  ): Promise<PartitionUiEventsResult>;
+  reset(): void;
+  dispose(): void;
+}
+
+export function mountUiIframeHost(options: MountUiIframeHostOptions): UiIframeHostHandle;
+
+export function createUiEventModalHost(options?: UiEventModalHostOptions): UiEventModalHost;

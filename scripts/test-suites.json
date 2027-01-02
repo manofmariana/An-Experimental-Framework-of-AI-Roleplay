@@ -89,7 +89,8 @@
     "test/diceBonus.test.ts",
     "test/actionDiceBonus.test.ts",
     "test/playerOverrides.test.ts",
-    "test/creationHost.test.ts"
+    "test/creationHost.test.ts",
+    "test/uiEventHost.test.ts"
   ],
   "contract": [
     "test/template.test.ts",
@@ -173,6 +174,7 @@
     "test/openingsFlow.test.ts",
     "test/mapsApi.test.ts",
     "test/avatarAssetsApi.test.ts",
-    "test/playerCreation.integration.test.ts"
+    "test/playerCreation.integration.test.ts",
+    "test/uiEventServer.test.ts"
   ]
 }

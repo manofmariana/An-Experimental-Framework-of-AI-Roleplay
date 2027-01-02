@@ -63,6 +63,7 @@ import { openUpgradePanel } from "../views/upgrade-panel.js";
 import { createUiToastStack, dispatchUiEvents } from "../views/play-ui-events.js";
 import { openingPreviewText } from "../views/openings-model.js";
 import { createCreationHost } from "../views/creation-host.js";
+import { createUiEventModalHost } from "../views/ui-event-host.js";
 
 /** 下拉框里「显式不使用开场白」的哨兵值（映射为 openingId: null）。 */
 const NONE_OPENING_VALUE = "__none__";
@@ -147,6 +148,14 @@ let skillDialogueView = null;
 let overflowPanelView = null;
 /** 触发器 UI 事件的默认 Toast 堆叠容器（renderPlay 建立；事件未取消时推入）。 */
 let toastStack = null;
+/** 游玩期自定义 UI 事件模态框宿主（命中世界包 ui/ 映射时弹窗，未命中退化 Toast）。 */
+const uiEventModalHost = createUiEventModalHost({
+  el,
+  api,
+  mountModal: (overlay) => document.body.appendChild(overlay),
+  trackModal,
+  getRunId: () => S().runId,
+});
 /** 状态栏视角（拟真/全知）持久化偏好：游玩页常驻，跨会话/切页保持。 */
 const statusMode = createStatusMode();
 /** 当前会话的 statusbar.json 模板（runId 变化清空；取数失败静默回退 null = 兜底树）。 */
@@ -943,6 +952,7 @@ function onStoreChange(state, meta) {
     if (meta.runIdChanged) {
       // runId 变化信号 → transient 统一 reset + 会话 modal 统一关闭（保留 pauseState）
       inputView.resetTransient();
+      uiEventModalHost.reset();
       closeSessionModals();
       queuedUpgrade = null;
       skillDialogueView?.reset();
@@ -990,10 +1000,13 @@ function onStoreChange(state, meta) {
     syncActionsFromStore(state);
     refreshBanner();
     if (Array.isArray(changed.uiEvents) && changed.uiEvents.length > 0) {
-      const stack = ensureToastStack();
-      dispatchUiEvents(changed.uiEvents, {
-        onToast: (item) => stack.pushUiEvent(item),
-      });
+      const results = dispatchUiEvents(changed.uiEvents);
+      const unhandled = results.filter((entry) => !entry.cancelled).map((entry) => entry.item);
+      if (unhandled.length > 0) {
+        void uiEventModalHost.handleUiEvents(unhandled, {
+          onFallbackToast: (item) => ensureToastStack().pushUiEvent(item),
+        });
+      }
     }
     return;
   }

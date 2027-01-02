@@ -78,6 +78,7 @@ import { diffStateTrees } from "../truth/varDiff.js";
 import { applyVarDeltas, bindCascade, cascadeAllRoots, varWriteDepsOf, writeVars } from "../truth/varWrite.js";
 import { CHARACTER_FIELD_POLICY, unitTierOfTree, validateFrameworkTree } from "../vars/systemChar.js";
 import { WORLD_FIELD_POLICY } from "../vars/systemWorld.js";
+import { applyUiEventVarPatchesToTrees } from "../vars/playerOverrides.js";
 import { normalizeInstance, validateRequiredNodes } from "../vars/tree.js";
 import { validateDecisionAbilities, type ActorAbilitiesView } from "../vars/abilities.js";
 import { DisposedSessionError } from "../truth/validation/errors.js";
@@ -133,7 +134,12 @@ import { ProjectionBuilder } from "./activationContexts.js";
 import { planGmAdjudication } from "./gmEffects.js";
 import { type ArchivedProseResult } from "./historyProjection.js";
 import type { CommitNotice, TruthRoots } from "./transitionProjection.js";
-import { buildStatusProjection, type StatusProjection } from "./statusbarProjection.js";
+import {
+  buildPlayerVisibleContext,
+  buildStatusProjection,
+  type PlayerVisibleContext,
+  type StatusProjection,
+} from "./statusbarProjection.js";
 import { projectMapView, type MapViewProjection } from "./mapProjection.js";
 import {
   advanceTravelsToClock,
@@ -2593,6 +2599,23 @@ export class GameSession {
   }
 
   /**
+   * 面向前端界面事件的玩家可见脱壳上下文（仅含 world 与玩家自身树，严格按玩家 TAG 过滤）。
+   */
+  getUiEventContext(): {
+    runId: string;
+    revision: number;
+    worldSetId: string;
+  } & PlayerVisibleContext {
+    const visible = buildPlayerVisibleContext(this.liveTruth(), parseSys(this.sys.saveData()));
+    return {
+      runId: this.runId,
+      revision: this.revision,
+      worldSetId: this.worldSetId,
+      ...visible,
+    };
+  }
+
+  /**
    * 游玩侧坐标地图投影（默认拟真模式：按主控角色 scope 过滤区域、地点与角色位置；
    * 全知模式：系统全知 scope 全量可见）。每次调用现算、不缓存。
    */
@@ -3017,6 +3040,119 @@ export class GameSession {
     this.armPendingIncidentEval();
     // commit 后立即经统一入口刷新派生态（直编改 initiative/timer 后旧 await_player 不得放行）
     this.prepareNextCommand();
+  }
+
+  /**
+   * 界面事件受控变量写入入口：
+   * 在 draft 上校验并合入 player.* / world.* 补丁（保留已有末端 tags 外壳），
+   * 走与直编相同的 normalize / required / program 复核 / 级联 / 死活与组重派生 / 触发器 / commit 收尾。
+   */
+  submitUiEventVars(
+    event: string,
+    vars: Record<string, unknown>,
+  ): { event: string; changedPaths: string[] } {
+    this.assertAlive();
+    if (this.llmBusy) throw new Error("LLM 运行中：请等待当前生成结束后再提交界面事件");
+    const trimmedEvent = typeof event === "string" ? event.trim() : "";
+    if (trimmedEvent === "") {
+      throw new Error("界面事件名不能为空");
+    }
+    if (typeof vars !== "object" || vars === null || Array.isArray(vars) || Object.keys(vars).length === 0) {
+      throw new Error("界面事件 vars 必须是非空对象");
+    }
+    const playerCid = playerCidOf(this.liveTruth());
+    if (playerCid === null) {
+      throw new Error("当前会话缺少玩家角色，无法提交界面事件变量");
+    }
+
+    const draft = cloneTruth(this.liveTruth());
+    const parsedSys = parseSys(draft.sys.saveData());
+    const editDeps = varWriteDepsOf(parsedSys, new Set(this.characters.cids()));
+    const patched = applyUiEventVarPatchesToTrees(
+      {
+        world: draft.world.world,
+        player: draft.characters.tree(playerCid),
+      },
+      {
+        world: parsedSys.template.world,
+        character: parsedSys.template.character,
+      },
+      vars,
+    );
+
+    if (patched.worldTouched) {
+      const normalizedWorld = normalizeInstance(
+        patched.world,
+        parsedSys.template.world,
+        "world",
+        editDeps,
+      ) as Record<string, unknown>;
+      validateRequiredNodes("world", parsedSys.template.world, normalizedWorld);
+      for (const [fieldPath, policy] of Object.entries(WORLD_FIELD_POLICY)) {
+        if (policy.write !== "program" || !fieldPath.includes(".")) continue;
+        if (
+          canonicalJson(getByPath(this.world.world, fieldPath)) !==
+          canonicalJson(getByPath(normalizedWorld, fieldPath))
+        ) {
+          throw new Error(`仅程序字段（world.${fieldPath}）界面事件拒绝写入`);
+        }
+      }
+      draft.world.replaceWorld(normalizedWorld);
+    }
+
+    if (patched.playerTouched) {
+      const previousTree = this.characters.tree(playerCid);
+      const at = `characters.${playerCid}`;
+      const tree = normalizeInstance(
+        patched.player,
+        parsedSys.template.character,
+        at,
+        editDeps,
+        true,
+        parsedSys.template.character,
+      ) as CharacterTree;
+      const tier = unitTierOfTree(tree as Record<string, unknown>);
+      validateRequiredNodes(at, parsedSys.template.character, tree, { tier });
+      validateFrameworkTree(tree as Record<string, unknown>, { tier });
+      if (terminalValueOf(tree, "cid") !== playerCid) {
+        throw new Error(`界面事件不可修改角色 "${playerCid}" 的 cid`);
+      }
+      if (
+        terminalValueOf(tree, "isPlayer") !==
+        terminalValueOf(previousTree as Record<string, unknown>, "isPlayer")
+      ) {
+        throw new Error(`界面事件不可修改角色 "${playerCid}" 的 isPlayer`);
+      }
+      for (const [fieldPath, policy] of Object.entries(CHARACTER_FIELD_POLICY)) {
+        if (policy.write !== "program") continue;
+        const beforeValue = terminalValueOf(previousTree as Record<string, unknown>, fieldPath);
+        const afterValue = terminalValueOf(tree as Record<string, unknown>, fieldPath);
+        if (canonicalJson(beforeValue) !== canonicalJson(afterValue)) {
+          throw new Error(`仅程序字段（characters.${playerCid}.${fieldPath}）界面事件拒绝写入`);
+        }
+      }
+      const nextTrees: Record<string, CharacterTree> = { ...draft.characters.trees() };
+      nextTrees[playerCid] = tree;
+      draft.characters.restoreSnapshot(nextTrees);
+    }
+
+    cascadeAllRoots(draft, editDeps);
+    // 跨根从动公式可能因改 world 而重算角色末端，或因改 player 而重算 world 末端，双树统一 diff
+    const editChanges: VarChange[] = [
+      ...diffStateTrees(this.world.world, draft.world.world, "world"),
+      ...diffStateTrees(this.characters.trees(), draft.characters.trees(), "characters"),
+    ];
+    bindCascade({ world: draft.world, characters: draft.characters }, editDeps);
+    editChanges.push(...reconcileDeadCharacters(draft));
+    editChanges.push(...rederiveGroups(draft, this.rollDice));
+    const triggered = evaluateTriggers(draft, { rollDice: this.rollDice });
+    editChanges.push(...triggered.changes);
+    this.recordUiEvents(triggered.uiEvents);
+    this.mergeDirectEditChanges(draft, editChanges);
+    this.commitTruth(draft, "admin_edit", editChanges);
+    this.armPendingIncidentEval();
+    this.prepareNextCommand();
+    return { event: trimmedEvent, changedPaths: patched.changedPaths };
   }
 
   /**

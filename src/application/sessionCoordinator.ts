@@ -212,6 +212,11 @@ export class SessionCoordinator {
     return this.session?.previewMapRoute(req) ?? null;
   }
 
+  /** 活跃会话界面事件玩家可见上下文（GET /api/session/ui-event/context）。无会话 = null。 */
+  uiEventContext(): ReturnType<GameSession["getUiEventContext"]> | null {
+    return this.session?.getUiEventContext() ?? null;
+  }
+
   /** 是否有待生效的资源修改（前端提示用）。 */
   get needsReset(): boolean {
     return this.stale && this.session !== null;
@@ -415,6 +420,32 @@ export class SessionCoordinator {
       }
       const snapshot = this.query("snapshot");
       return { targetPath, items, revision: snapshot.revision, snapshot };
+    });
+  }
+
+  /**
+   * 界面事件受控变量写入入口（POST /api/session/ui-event/submit）：
+   * 拒绝无活跃会话与忙碌状态；入串行队列校验 baseRevision 后调用 session.submitUiEventVars。
+   */
+  async submitUiEvent(
+    baseRevision: number,
+    event: string,
+    vars: Record<string, unknown>,
+  ): Promise<{ event: string; revision: number; changedPaths: string[] }> {
+    if (this.session === null) {
+      throw new Error("当前无活跃会话：无法提交界面事件");
+    }
+    if (this.isBusy) {
+      throw new Error("LLM 运行中：请等待当前操作结束再提交界面事件");
+    }
+    return this.enqueue(() => {
+      const session = this.session;
+      if (session === null) {
+        throw new Error("当前无活跃会话：无法提交界面事件");
+      }
+      this.checkRevision(session, baseRevision);
+      const res = session.submitUiEventVars(event, vars);
+      return { event: res.event, revision: session.revision, changedPaths: res.changedPaths };
     });
   }
 
