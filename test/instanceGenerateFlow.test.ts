@@ -364,7 +364,7 @@ describe("通用结构化实例生成端到端流程", () => {
     assert.equal(snap.characters["C0"]!["items"], undefined);
   });
 
-  it("executeGenerateOp 独立生成入口与升级技能流 100% 回归兼容", async () => {
+  it("executeGenerateOp 独立生成入口：写入实例、派生重算并立即可见私有动作", async () => {
     h.setupWorld(
       "w-gen-exec",
       [
@@ -384,7 +384,7 @@ describe("通用结构化实例生成端到端流程", () => {
         },
         { id: "C1001", name: "甲", timer: 0, location: "loc_A" },
       ],
-      { varsTemplate: GEN_FLOW_TEMPLATE, effects: EFFECTS_RAW, progression: PROGRESSION },
+      { varsTemplate: GEN_FLOW_TEMPLATE, effects: EFFECTS_RAW },
     );
 
     const session = h.makeSession("r-gen-exec", "w-gen-exec", {
@@ -416,17 +416,8 @@ describe("通用结构化实例生成端到端流程", () => {
             },
           ],
         },
-        // 2. 升级技能流回归（仍产出 options）
-        {
-          options: [
-            {
-              skill: { name: "疾风步", describe: "身法", effects: "身法提升", attachtags: [] },
-            },
-          ],
-        },
       ],
     };
-    h.llm.upgradeQueue = [{ choice: "疾风步" }];
     session.setPauseOptions({ everyStep: true, beforeGm: false, afterGm: false, afterProse: false });
 
     const execRes = await session.executeGenerateOp({
@@ -440,17 +431,5 @@ describe("通用结构化实例生成端到端流程", () => {
     assert.equal(execRes.items[0]?.actionId, "gauntlet_bash");
     assert.equal((session.snapshot() as { characters: Record<string, any> }).characters["C0"]["stats"]["ATKP"]["current"]["value"], 12);
     assert.ok(session.actionsView().actions.some((a) => a.id === "gauntlet_bash"), "actionsView 应立即可见新生成的私有动作");
-
-    // 紧接升级技能流应完全正常工作
-    await session.handlePlayerInput(
-      JSON.stringify({
-        inner: "突破",
-        dialogue: "我准备好了。",
-        markers: [{ type: "upgrade", allocations: [{ target: "HP", points: 1 }] }],
-      }),
-    );
-    const afterUpgrade = session.snapshot() as { characters: Record<string, any> };
-    assert.equal(afterUpgrade.characters["C0"]["skills"].length, 1);
-    assert.equal(afterUpgrade.characters["C0"]["skills"][0]["name"]["value"], "疾风步");
   });
 });

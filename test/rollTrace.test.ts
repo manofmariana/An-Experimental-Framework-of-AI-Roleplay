@@ -3,7 +3,6 @@ import { describe, it } from "node:test";
 import { executeActionMarker } from "../src/application/actionEffects.js";
 import { buildHistory } from "../src/application/historyProjection.js";
 import { applyStatusEffect, settleTimeStatuses } from "../src/application/statusEffects.js";
-import { executeUpgradeMarker } from "../src/application/upgradeEffects.js";
 import {
   annotateRollsSince,
   markRollCollectorIndex,
@@ -24,7 +23,6 @@ import type { TruthStores } from "../src/truth/stores.js";
 import { parseSys, SysStore } from "../src/truth/sysStore.js";
 import { bindCascade, varWriteDepsOf } from "../src/truth/varWrite.js";
 import { WorldStore } from "../src/truth/worldStore.js";
-import { compileProgression } from "../src/vars/progression.js";
 import {
   buildActionElement,
   buildManifest,
@@ -91,14 +89,12 @@ const TRACE_TEMPLATE_RAW = {
 
 function makeTruth(opts?: {
   worldExtra?: Record<string, unknown>;
-  progression?: unknown;
   c0Vars?: Record<string, unknown>;
   c1Vars?: Record<string, unknown>;
 }): TruthStores {
   const sysFile = buildSysFile(
     buildSysStructsRaw({
       varsTemplate: TRACE_TEMPLATE_RAW,
-      ...(opts?.progression !== undefined ? { progression: opts.progression } : {}),
     }),
   );
   const sys = new SysStore(sysFile);
@@ -470,50 +466,6 @@ describe("rollTrace 各调用点语义采集", () => {
     assert.equal(collector[1]!.total, 9);
     assert.equal(collector[2]!.label, "先攻 · C2");
     assert.equal(collector[2]!.total, 17);
-  });
-
-  it("升级加点：dice 模式产出 source=upgrade 与 total=delta，fixed 模式不产生记录", () => {
-    const truth = makeTruth({
-      progression: {
-        expPath: "characters.{cid}.mp",
-        curve: [{ untilLevel: null, perLevel: 100 }],
-        allocate: {
-          targets: [
-            { id: "hp_roll", path: "characters.{cid}.hp", label: "生命骰", mode: { kind: "dice", expr: "1d6 + 1" } },
-            { id: "atk_fix", path: "characters.{cid}.atk", label: "攻击", mode: { kind: "fixed", value: 2 } },
-          ],
-        },
-      },
-    });
-    truth.characters.setVars("C0", { level: { current: 2, upgraded: 1 }, bonus: 3 });
-    const parsed = parseSys(truth.sys.saveData());
-    const progression = parsed.progression ?? compileProgression({}, parsed.template);
-    const collector: RollRecord[] = [];
-    const traced = wrapDicePort(queueDice([4, 6]).port, collector);
-
-    const res = executeUpgradeMarker(truth, {
-      cid: "C0",
-      marker: {
-        type: "upgrade",
-        allocations: [
-          { target: "hp_roll", points: 2 },
-          { target: "atk_fix", points: 1 },
-        ],
-      },
-      runtime: {
-        progression,
-        writeDeps: varWriteDepsOf(parsed, new Set(Object.keys(truth.characters.all()))),
-        rollDice: traced,
-      },
-    });
-
-    assert.equal(res.upgrade.allocations[0]!.delta, 12);
-    assert.equal(collector.length, 2);
-    assert.equal(collector[0]!.source, "upgrade");
-    assert.equal(collector[0]!.label, "升级加点 · 生命骰");
-    assert.equal(collector[0]!.formula, "1d6 + 1");
-    assert.equal(collector[0]!.actorCid, "C0");
-    assert.equal(collector[1]!.total, 12);
   });
 });
 

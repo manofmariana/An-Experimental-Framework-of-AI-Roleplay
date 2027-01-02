@@ -46,7 +46,6 @@ export class WsController {
     if (this.coordinator.currentRunId !== null) {
       this.transport.send(ws, this.snapshotMessage());
       // 在途玩家交互：重连后补发请求（否则该步会一直等一个没人看见的问题）
-      this.coordinator.resendSkillChoice();
       this.overflowBridge.resendOverflowChoice?.();
     }
   }
@@ -206,14 +205,8 @@ export class WsController {
         coordinator.stop({ ...(cmd.runId !== undefined ? { runId: cmd.runId } : {}), ...(cmd.activationId !== undefined ? { activationId: cmd.activationId } : {}) });
         this.sendResult(ws, cmd);
         return;
-      case "skill_choice":
-        // 队列外应答（与 stop 同层）：步在跑时队列被占，直接交给在途请求
-        this.checkRunIdentity(cmd.runId);
-        coordinator.resolveSkillChoice(cmd.round, cmd.choice);
-        this.sendResult(ws, cmd);
-        return;
       case "overflow_choice": {
-        // 队列外应答（同 skill_choice）：choiceId 是溢出选择请求 ID，requestId 仍属命令追踪
+        // 队列外应答（与 stop 同层）：choiceId 是溢出选择请求 ID，requestId 仍属命令追踪
         this.checkRunIdentity(cmd.runId);
         const bridge = this.overflowBridge;
         if (bridge.resolveOverflowChoice === undefined) {
@@ -221,24 +214,6 @@ export class WsController {
         }
         bridge.resolveOverflowChoice(cmd.choiceId, cmd.resolution);
         this.sendResult(ws, cmd);
-        return;
-      }
-      case "upgrade_generate": {
-        this.checkRunIdentity(cmd.runId);
-        const data = await coordinator.execute({ type: "upgrade_generate", seq: cmd.seq, round: cmd.round, rounds: cmd.rounds, ...base });
-        this.sendResult(ws, cmd, data);
-        return;
-      }
-      case "upgrade_choose": {
-        this.checkRunIdentity(cmd.runId);
-        const data = await coordinator.execute({ type: "upgrade_choose", seq: cmd.seq, round: cmd.round, rounds: cmd.rounds, ...base });
-        this.sendResult(ws, cmd, data);
-        return;
-      }
-      case "upgrade_apply": {
-        this.checkRunIdentity(cmd.runId);
-        const data = await coordinator.execute({ type: "upgrade_apply", seq: cmd.seq, dialogue: cmd.dialogue, ...base });
-        this.sendResult(ws, cmd, data);
         return;
       }
       case "query":

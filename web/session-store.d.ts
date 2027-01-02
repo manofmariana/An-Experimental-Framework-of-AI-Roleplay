@@ -29,6 +29,16 @@ export interface StreamingSlot {
   title: string;
 }
 
+export interface UiEventBusyState {
+  cid: string;
+  name?: string;
+  event: string;
+  title?: string;
+  round?: number;
+  maxRounds?: number;
+  phase?: "deciding" | "generating";
+}
+
 /** 角色候选（CID + 展示名）。 */
 export interface ActorCandidateState {
   cid: string;
@@ -78,30 +88,7 @@ export interface ActorActionsViewState {
   selectorCandidates?: Record<string, Record<string, Array<{ key: string; label: string }>>>;
 }
 
-/** 加点面板的一行（按配置目标逐项求值）。 */
-export interface ActorAttributeViewState {
-  target: string;
-  label: string;
-  path: string;
-  value: number | null;
-  detail: string | null;
-  mode: unknown;
-  modeText: string;
-  enabled: boolean;
-  lockedReason?: string;
-}
-
-/** 升级视图：加点面板的数据面。 */
-export interface ActorUpgradeViewState {
-  enabled: boolean;
-  canUpgrade: boolean;
-  pendingLevels: number;
-  bonus: number;
-  level: { current: number; upgraded: number };
-  attributes: ActorAttributeViewState[];
-}
-
-/** 玩家角色的统一注入投影（频道/联系/确认/唤醒/动作/升级）。 */
+/** 玩家角色的统一注入投影（频道/联系/确认/唤醒/动作）。 */
 export interface ActorViewState {
   cid: string;
   channel: ActorChannelViewState;
@@ -109,7 +96,6 @@ export interface ActorViewState {
   confirm: ActorConfirmViewState;
   wake: ActorWakeViewState;
   actions: ActorActionsViewState;
-  upgrade: ActorUpgradeViewState;
 }
 
 /** 人类用户状态投影（服务端 statusbarProjection 的投影结果）。 */
@@ -134,6 +120,8 @@ export interface SessionState {
   /** 玩家角色注入投影；null = 无玩家角色/尚未收到（transition 无变化时沿用上次） */
   actorView: ActorViewState | null;
   streaming: StreamingSlot | null;
+  /** NPC/远端独占界面事件忙碌态；null = 空闲 */
+  uiEventBusy: UiEventBusyState | null;
   needsResync: boolean;
 }
 

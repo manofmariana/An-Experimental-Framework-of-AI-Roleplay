@@ -4,7 +4,7 @@
  * 玩家作为待答邀请目标时的应答语义：
  * - 接受 = 视同 NPC 输出 confirm 标记（唯一），随玩家当前输入一起提交；
  * - 拒绝 = 不立任何标记，只提交玩家当前输入（作为理由）；
- * - 两类应答都不并入 action/upgrade 标记，输入区已有的 confirm 一并清理。
+ * - 两类应答都不并入 action 标记，输入区已有的 confirm 一并清理。
  * 其它普通标记（gm_request/leave/contact/wake 等）原样保留。
  */
 
@@ -18,7 +18,7 @@
 export function buildInvitationAnswerPayload(text, accept) {
   const pkg = JSON.parse(text);
   const kept = Array.isArray(pkg.markers)
-    ? pkg.markers.filter((m) => m?.type !== "action" && m?.type !== "upgrade" && m?.type !== "confirm")
+    ? pkg.markers.filter((m) => m?.type !== "action" && m?.type !== "confirm")
     : [];
   if (accept) kept.push({ type: "confirm" });
   if (kept.length > 0) pkg.markers = kept;

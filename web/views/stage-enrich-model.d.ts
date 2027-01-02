@@ -39,7 +39,7 @@ export interface EnrichedTextToken {
 }
 
 export interface RollRecordInput {
-  source?: "action" | "initiative" | "incident" | "status_save" | "status_periodic" | "upgrade" | "other" | string;
+  source?: "action" | "initiative" | "incident" | "status_save" | "status_periodic" | "other" | string;
   label?: string;
   formula?: string;
   face?: number;

@@ -506,6 +506,7 @@ describe("玩家绑定界面事件：下发时机、未处理拒行与提交/放
       event: "player_evt",
       changedPaths: ["player.grade", "world.hp"],
       dismissed: false,
+      done: true,
     });
     assert.ok(session.revision > before);
     assert.deepEqual(pendingOf(h, session), []);
@@ -544,7 +545,7 @@ describe("玩家绑定界面事件：下发时机、未处理拒行与提交/放
       dismiss: true,
       pendingId,
     });
-    assert.deepEqual(res, { event: "player_evt", changedPaths: [], dismissed: true });
+    assert.deepEqual(res, { event: "player_evt", changedPaths: [], dismissed: true, done: true });
     assert.ok(session.revision > before);
     assert.deepEqual(pendingOf(h, session), []);
     assert.equal(val(charTree(session, "C0")["grade"]), "C");

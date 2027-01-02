@@ -6,6 +6,9 @@ export const UI_MSG: Readonly<{
   STATE: "ofair:ui:state";
   SUBMIT: "ofair:ui:submit";
   RESULT: "ofair:ui:result";
+  GENERATE: "ofair:ui:generate";
+  GENERATE_RESULT: "ofair:ui:generate-result";
+  CONTEXT: "ofair:ui:context";
   RESIZE: "ofair:ui:resize";
   CLOSE: "ofair:ui:close";
   PICK_AVATAR: "ofair:ui:pick-avatar";
@@ -16,7 +19,14 @@ export const DEFAULT_IFRAME_HEIGHT: number;
 export const MIN_IFRAME_HEIGHT: number;
 export const MAX_IFRAME_HEIGHT: number;
 
-export type UiMessageKind = "ready" | "state" | "submit" | "resize" | "close" | "pick_avatar";
+export type UiMessageKind =
+  | "ready"
+  | "state"
+  | "submit"
+  | "generate"
+  | "resize"
+  | "close"
+  | "pick_avatar";
 
 export interface UiAvatarEntry {
   filename: string;
@@ -36,6 +46,18 @@ export interface NormalizedUiMessage {
 export interface NormalizedUiSubmitMessage {
   requestId: string | null;
   vars: Record<string, unknown>;
+  done: boolean;
+  summary?: string;
+  dismiss: boolean;
+}
+
+export interface NormalizedUiGenerateMessage {
+  requestId: string | null;
+  generator: string;
+  spec?: unknown;
+  count?: number;
+  excludeNames?: string[];
+  previewVars?: Record<string, unknown>;
 }
 
 export interface NormalizedCreationState {
@@ -87,6 +109,9 @@ export interface UiEventInitPayload {
   payload: unknown;
   world: Record<string, unknown> | null;
   player: Record<string, unknown> | null;
+  mode?: string;
+  pendingId?: string;
+  generators?: unknown[] | Record<string, unknown>;
 }
 
 export type UiInitPayload = UiCreationInitPayload | UiEventInitPayload;
@@ -104,6 +129,9 @@ export interface BuildUiInitPayloadOptions {
   payload?: unknown;
   world?: Record<string, unknown> | null | undefined;
   player?: Record<string, unknown> | null | undefined;
+  mode?: string | undefined;
+  pendingId?: string | null | undefined;
+  generators?: unknown[] | Record<string, unknown> | undefined;
 }
 
 export interface UiAvatarPickedPayload {
@@ -129,6 +157,7 @@ export interface UiResultPayload {
   ok: boolean;
   revision?: number | null;
   changedPaths?: string[];
+  done?: boolean;
   error?: string;
 }
 
@@ -137,23 +166,66 @@ export interface BuildUiResultOptions {
   ok: boolean;
   revision?: number | null | undefined;
   changedPaths?: string[] | undefined;
+  done?: boolean | undefined;
   error?: string | undefined;
+}
+
+export interface UiGenerateResultPayload {
+  type: "ofair:ui:generate-result";
+  requestId: string | null;
+  ok: boolean;
+  items?: Array<{ instance: unknown; action?: unknown; key?: unknown } & Record<string, unknown>>;
+  remainingCalls?: number;
+  error?: string;
+}
+
+export interface BuildUiGenerateResultOptions {
+  requestId?: string | null | undefined;
+  ok: boolean;
+  items?: Array<Record<string, unknown>> | undefined;
+  remainingCalls?: number | undefined;
+  error?: string | undefined;
+}
+
+export interface UiContextPayload {
+  type: "ofair:ui:context";
+  revision: number | null;
+  world: Record<string, unknown> | null;
+  player: Record<string, unknown> | null;
+  payload: unknown;
+  pendingId?: string;
+}
+
+export interface BuildUiContextOptions {
+  revision?: number | null | undefined;
+  world?: Record<string, unknown> | null | undefined;
+  player?: Record<string, unknown> | null | undefined;
+  payload?: unknown;
+  pendingId?: string | null | undefined;
 }
 
 export interface UiEventRegistryEntry {
   event: string;
   entryUrl: string;
   title?: string;
+  mode?: string;
+  scope?: string;
+  generators?: unknown[] | Record<string, unknown>;
   [key: string]: unknown;
 }
 
 export interface UiEventItemInput {
+  id?: string;
   event: string;
   payload?: Record<string, unknown> | null;
   triggerId?: string;
   bindingKey?: string;
   pendingId?: string;
   targetCid?: string;
+  mode?: string;
+  scope?: string;
+  locationName?: string;
+  title?: string;
   [key: string]: unknown;
 }
 
@@ -225,6 +297,8 @@ export function normalizeUiMessage(raw: unknown): NormalizedUiMessage | null;
 
 export function normalizeUiSubmitMessage(msg: unknown): NormalizedUiSubmitMessage;
 
+export function normalizeUiGenerateMessage(msg: unknown): NormalizedUiGenerateMessage;
+
 export function normalizeCreationStateMessage(msg: unknown): NormalizedCreationState;
 
 export function buildPlayerOverrides(
@@ -241,6 +315,12 @@ export function buildUiAvatarPickedPayload(
 ): UiAvatarPickedPayload;
 
 export function buildUiResultPayload(options: BuildUiResultOptions): UiResultPayload;
+
+export function buildUiGenerateResultPayload(
+  options: BuildUiGenerateResultOptions,
+): UiGenerateResultPayload;
+
+export function buildUiContextPayload(options: BuildUiContextOptions): UiContextPayload;
 
 export function normalizeUiEventMap(raw: unknown): Map<string, UiEventRegistryEntry>;
 

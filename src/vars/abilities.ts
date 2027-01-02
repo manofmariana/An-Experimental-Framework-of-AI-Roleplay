@@ -16,7 +16,7 @@
 import { z } from "zod";
 import type { DecisionPackage } from "../types.js";
 
-/** 输出通道封闭集：决策包可产出的全部输出面（对话/行动/内心/联系/唤醒/挂断/确认/GM 请求/升级）。 */
+/** 输出通道封闭集：决策包可产出的全部输出面（对话/行动/内心/联系/唤醒/挂断/确认/GM 请求）。 */
 export const OUTPUT_CHANNEL_IDS = [
   "dialogue",
   "action",
@@ -26,7 +26,6 @@ export const OUTPUT_CHANNEL_IDS = [
   "leave",
   "confirm",
   "gm_request",
-  "upgrade",
 ] as const;
 export type OutputChannelId = (typeof OUTPUT_CHANNEL_IDS)[number];
 
@@ -40,7 +39,6 @@ export const OUTPUT_CHANNEL_LABELS: Readonly<Record<OutputChannelId, string>> = 
   leave: "挂断",
   confirm: "确认",
   gm_request: "GM 请求",
-  upgrade: "升级",
 };
 
 /** 单条能力声明（id = abilities 记录的键）。 */

@@ -17,6 +17,10 @@ const CONNECTION_CONNECTING = "connecting";
 const PHASE_AWAIT_PLAYER = "await_player";
 /** 持续状态计时器/周期结算过渡相位。 */
 const PHASE_AWAIT_STATUS = "await_status";
+/** 本地玩家独占界面事件相位。 */
+const PHASE_AWAIT_UI_EVENT_PLAYER = "await_ui_event_player";
+/** NPC/远端角色独占界面事件相位。 */
+const PHASE_AWAIT_UI_EVENT_NPC = "await_ui_event_npc";
 /** 全员无可用角色且主控已死亡的流水线终态相位。 */
 const PHASE_PLAYER_DEAD = "player_dead";
 
@@ -63,6 +67,38 @@ export function derivePlayBanner(state) {
     };
   }
 
+  const uiBusy = state.uiEventBusy;
+  if (uiBusy !== null && uiBusy !== undefined && typeof uiBusy === "object" && uiBusy.active !== false) {
+    const actorName =
+      typeof uiBusy.name === "string" && uiBusy.name.trim() !== ""
+        ? uiBusy.name.trim()
+        : typeof uiBusy.cid === "string" && uiBusy.cid.trim() !== ""
+          ? uiBusy.cid.trim()
+          : "角色";
+    const eventTitle =
+      typeof uiBusy.title === "string" && uiBusy.title.trim() !== ""
+        ? uiBusy.title.trim()
+        : typeof uiBusy.event === "string" && uiBusy.event.trim() !== ""
+          ? uiBusy.event.trim()
+          : "界面事件";
+    const details = [];
+    if (typeof uiBusy.round === "number" && Number.isFinite(uiBusy.round) && uiBusy.round > 0) {
+      const maxPart =
+        typeof uiBusy.maxRounds === "number" && Number.isFinite(uiBusy.maxRounds) && uiBusy.maxRounds > 0
+          ? `/${uiBusy.maxRounds}`
+          : "";
+      details.push(`第 ${uiBusy.round}${maxPart} 轮`);
+    }
+    if (uiBusy.phase === "generating") details.push("生成候选中");
+    else if (uiBusy.phase === "deciding") details.push("决策中");
+    const suffix = details.length > 0 ? `（${details.join(" · ")}）` : "";
+    return {
+      kind: "ui_event_busy",
+      tone: "info",
+      message: `${actorName} 正在处理 ${eventTitle}${suffix}…`,
+    };
+  }
+
   const pipeline = state.pipeline ?? {};
   if (pipeline.interrupted === true) {
     return { kind: "interrupted", tone: "warning", message: "当前步已停止：可编辑补全或回滚后继续" };
@@ -86,6 +122,12 @@ export function derivePlayBanner(state) {
   }
   if (pipeline.phase === PHASE_AWAIT_STATUS) {
     return { kind: "await_status", tone: "info", message: "正在结算持续状态…" };
+  }
+  if (pipeline.phase === PHASE_AWAIT_UI_EVENT_PLAYER) {
+    return { kind: "await_ui_event_player", tone: "warning", message: "请先完成当前独占界面事件" };
+  }
+  if (pipeline.phase === PHASE_AWAIT_UI_EVENT_NPC) {
+    return { kind: "await_ui_event_npc", tone: "info", message: "等待角色处理界面事件…" };
   }
   if (typeof pipeline.phase === "string" && pipeline.phase !== PHASE_AWAIT_PLAYER) {
     return { kind: "pending", tone: "info", message: "世界推进暂停中，可点击「继续」或回滚" };

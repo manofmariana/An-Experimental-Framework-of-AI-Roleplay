@@ -1,7 +1,7 @@
 /**
  * 变量单一写入口（truth 层；纯内存变异）：`writeVars(stores, requests, channel, deps)`。
  *
- * 三通道：`generic` = GM deltas / 动作 effects / 加点；`program` = 调度 / 升级账本 /
+ * 三通道：`generic` = GM deltas / 动作 effects；`program` = 调度 /
  * 技能线 / 建角 / 迁移；`admin` = 状态直编。逐条 `parseAbsPath` + `resolveAbsPath`
  * （写路径拒 `[*]` 通配）→ 取策略（框架字段表 / 作者声明）→ 从动拒写 → 修改权
  * （`仅程序` 字段在 generic/admin 拒）→ 值校验（框架字段值语义 + normalizeInstance；
@@ -14,9 +14,7 @@
  * （求值作用域）不落盘、写路径一律拒绝。
  *
  * 拒写：从动末端（带 formula）一律拒；`仅程序` 字段在 generic/admin 拒；路径不存在 /
- * 目录数组寻址不符 / 写路径含通配由解析层拒。`level.current` 的 generic 写保留事件式
- * 发点/降级结算；`location` 保留整体 `=` 与非空/非负校验；作者经验末端的 generic 写
- * 保留逐级溢出结算（系统不变量不走本入口）。
+ * 目录数组寻址不符 / 写路径含通配由解析层拒。`location` 保留整体 `=` 与非空/非负校验。
  */
 import {
   appendTagChainsExact,
@@ -40,8 +38,6 @@ import {
 } from "../vars/derived.js";
 import { assertValidRefPath } from "../vars/refs.js";
 import { collectStatusAbsRoutes } from "../vars/statusEffects.js";
-import type { CompiledProgression } from "../vars/progression.js";
-import { consumeExp, settleLevelChange } from "../vars/progression.js";
 import type { AbilitiesRegistry } from "../vars/abilities.js";
 import {
   characterEvalScope,
@@ -93,7 +89,7 @@ import {
   type TerminalInstance,
 } from "../vars/tree.js";
 import { getByPath, setByPath, type VarChange } from "./varChanges.js";
-import type { CharacterState, CharactersStore } from "./charactersStore.js";
+import type { CharactersStore } from "./charactersStore.js";
 import type { ParsedSys } from "./sysStore.js";
 import type { WorldStore } from "./worldStore.js";
 
@@ -107,15 +103,13 @@ export interface VarWriteRequest {
   value: unknown;
 }
 
-/** deltas 应用所需依赖：档内模板 + 可选现存角色 CID 集（未知 CID 防手误校验）+ 能力注册表 + 进度配置。 */
+/** deltas 应用所需依赖：档内模板 + 可选现存角色 CID 集（未知 CID 防手误校验）+ 能力注册表。 */
 export interface VarWriteDeps {
   template: VarsTemplate;
   /** 现存角色 CID 集合（省略则跳过 CID 存在性防手误校验；自由 TAG 名恒合法）。 */
   cidInstances?: ReadonlySet<string> | undefined;
   /** 能力注册表（ability_list 写值校验/清洗；缺省 = 不做能力名校验）。 */
   abilitiesRegistry?: AbilitiesRegistry | undefined;
-  /** 档内进度配置（level.current 写入的事件式发点；无配置 = null）。 */
-  progression: CompiledProgression | null;
   /**
    * 档内 TAG 附加文件（内容侧隐藏挂载槽写入的冗余判定基准：模板附加与上级容器已下发的
    * 有效挂载集合；缺省 = 不做模板冗余清洗，只按实例祖先判定）。
@@ -131,14 +125,13 @@ export interface VarWriteDeps {
 
 /**
  * 从 sys 根解析产物构建写值依赖：透传现存角色 CID 集供未知 CID 防手误校验；
- * 开放类别固定为 TAG_CATEGORIES；progression = 档内进度配置。
+ * 开放类别固定为 TAG_CATEGORIES。
  */
 export function varWriteDepsOf(sys: ParsedSys, cidInstances?: ReadonlySet<string>): VarWriteDeps {
   return {
     template: sys.template,
     ...(cidInstances !== undefined ? { cidInstances } : {}),
     abilitiesRegistry: sys.abilitiesRegistry,
-    progression: sys.progression,
     varsTags: sys.varsTags,
   };
 }
@@ -1559,10 +1552,6 @@ function writeCharacterRequest(
   assertNotDerived(decl, request.path);
   assertWriteAuthority(policy, channel, request.path);
 
-  // 事实类系统字段：等级（generic 同批结算事件式发点/降级）
-  if (rel === "level.current" && channel === "generic") {
-    return applyLevelCurrentDelta(stores, cid, request, deps);
-  }
   if (rel === "location" && request.op !== "=") {
     throw new Error(`location 只支持整体 = 替换：${request.path}`);
   }
@@ -1588,10 +1577,7 @@ function writeCharacterRequest(
   if (rel === "statuses" && (request.op === "+=" || request.op === "-=")) {
     return writeStatusesPatch({ cid, decl, before, request, deps, tree, rest, characters });
   }
-  const progression = deps?.progression ?? null;
-  const isExpOverflowTerminal =
-    progression !== null && progression.expVarsPath === rel && progression.curve !== undefined;
-  if (deps !== undefined && !isExpOverflowTerminal) {
+  if (deps !== undefined) {
     const routed = tryRoutedNumericWrite({
       root: { kind: "character", cid },
       rel,
@@ -1659,82 +1645,7 @@ function writeCharacterRequest(
       request.path,
     );
   }
-  // 经验末端：等级内相对经验，写入时结算溢出（升级 + 余数结转 + 事件式发点）
-  if (isExpOverflowTerminal) {
-    return applyExpDelta(stores, cid, written, rel, deps!, progression!);
-  }
   return [characters.writeRaw(cid, rel, written)];
-}
-
-/**
- * 经验写入：`exp` 为当前等级内经验，溢出部分逐级结转（consumeExp），
- * 升级级数与 exp 余数、事件式发点同批落账；写后整根级联。
- */
-function applyExpDelta(
-  stores: VarWriteStores,
-  cid: string,
-  written: unknown,
-  rel: string,
-  deps: VarWriteDeps,
-  progression: CompiledProgression,
-): VarChange[] {
-  const characters = stores.characters!;
-  const shell = written as TerminalInstance;
-  if (typeof shell.value !== "number" || !Number.isFinite(shell.value)) {
-    throw new Error(`经验末端必须是有限数值：characters.${cid}.${rel}`);
-  }
-  const state = characters.get(cid);
-  const consumed = consumeExp(progression.curve!, state.level.current, shell.value);
-  const changes: VarChange[] = [characters.writeRaw(cid, rel, { ...shell, value: consumed.exp })];
-  if (consumed.gained > 0) {
-    const settlement = settleLevelChange(progression, { level: state.level, bonus: state.bonus }, consumed.level);
-    changes.push(
-      ...characters.setVars(cid, {
-        level: settlement.level,
-        ...(settlement.bonus !== state.bonus ? { bonus: settlement.bonus } : {}),
-      }),
-    );
-  }
-  return changes;
-}
-
-/**
- * level.current 写入（generic）：数值 =/+=/-= 校验后与账本一次落账。
- * 有进度配置时同批结算事件式发点（`credit = floor(new − max(old, upgraded)) × pointsPerLevel`，
- * 仅在等级增加时加进 bonus）与降级语义（`downgrade=regrant` 且降级 → upgraded 下调）；
- * 无配置 = 只写等级。level 容器整体写（回溯按 before 容器还原），has_tag 池随级联重算。
- */
-function applyLevelCurrentDelta(
-  stores: VarWriteStores,
-  cid: string,
-  request: VarWriteRequest,
-  deps: VarWriteDeps | undefined,
-): VarChange[] {
-  const characters = stores.characters!;
-  const state: CharacterState = characters.get(cid);
-  const next = computeLevelCurrent(state.level.current, request);
-  const progression = deps?.progression ?? null;
-  if (progression === null) {
-    return characters.setVars(cid, {
-      level: { current: next, upgraded: state.level.upgraded },
-    });
-  }
-  const settlement = settleLevelChange(progression, { level: state.level, bonus: state.bonus }, next);
-  return characters.setVars(cid, {
-    level: settlement.level,
-    ...(settlement.bonus !== state.bonus ? { bonus: settlement.bonus } : {}),
-  });
-}
-
-/** level.current 数值运算。 */
-function computeLevelCurrent(current: number, request: VarWriteRequest): number {
-  if (typeof request.value !== "number" || !Number.isFinite(request.value)) {
-    throw new Error(`level.current 写入需要有限数值：${request.path}`);
-  }
-  if (request.op === "=") return request.value;
-  const next = request.op === "+=" ? current + request.value : current - request.value;
-  if (!Number.isFinite(next)) throw new Error(`level.current 写入结果非有限数值：${request.path}`);
-  return next;
 }
 
 // ---------------------------------------------------------------------------

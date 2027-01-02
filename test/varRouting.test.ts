@@ -63,7 +63,6 @@ function makeStores(
   const deps: VarWriteDeps = {
     template,
     cidInstances: new Set(),
-    progression: null,
   };
   return { stores: { world, characters }, world, characters, deps };
 }

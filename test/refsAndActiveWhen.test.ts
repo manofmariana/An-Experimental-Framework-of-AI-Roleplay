@@ -777,7 +777,6 @@ describe("全系统联动（derived / routing / varWrite / actionCatalog）", ()
     const characters = new CharactersStore({ C0: charTree }, tpl.characterVars);
     const deps: VarWriteDeps = {
       template: tpl,
-      progression: null,
     };
     const stores: VarWriteStores = { world, characters };
 
@@ -971,7 +970,6 @@ describe("全系统联动（derived / routing / varWrite / actionCatalog）", ()
       privateNames: scopeC0.privateNames,
       deps: {
         template,
-        progression: null,
       },
     };
     assert.throws(
@@ -1090,7 +1088,6 @@ describe("全系统联动（derived / routing / varWrite / actionCatalog）", ()
     const stores: VarWriteStores = { world, characters };
     const deps: VarWriteDeps = {
       template: tpl,
-      progression: null,
     };
 
     // shield_on = false: 护盾元素休眠，hp_routed -= 20 直接扣 hp_routed，不消耗护盾

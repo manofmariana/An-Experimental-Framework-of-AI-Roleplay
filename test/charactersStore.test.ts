@@ -58,41 +58,16 @@ describe("setVars 系统字段级联 tags 池", () => {
     assert.deepEqual(store.get("C1001").location, { name: "灯塔", level: 1 }, "程序写容器保留作者扩展键");
   });
 
-  it("level 有未处理等级 → 池并入 upgrade TAG；处理完移除；回溯恢复", () => {
+  it("level / bonus 变更回溯恢复；不向 has_tag 并入已移除的 upgrade / bonus TAG", () => {
     const store = CharactersStore.fromManifests([manifest()], 1000, DECL);
-    assert.ok(!store.tagNames("C1001").includes("upgrade"), "开局 upgraded = current");
-    const changes = store.setVars("C1001", { level: { current: 3, upgraded: 1 } });
-    assert.ok(store.tagNames("C1001").includes("upgrade"), "有未处理等级 → upgrade TAG 入池");
-    assert.ok(changes.some((c) => c.path === "characters.C1001.has_tag"), "池变更随 level 写入追加");
-    const settled = store.setVars("C1001", { level: { current: 3, upgraded: 3 } });
-    assert.ok(!store.tagNames("C1001").includes("upgrade"), "处理完移除");
-    for (const change of [...settled].reverse()) store.revertChange(change);
-    assert.ok(store.tagNames("C1001").includes("upgrade"), "回溯恢复");
-    for (const change of [...changes].reverse()) store.revertChange(change);
-    assert.deepEqual(store.get("C1001").level, { current: 2, upgraded: 2 });
-  });
-
-  it("双 TAG 独立：等级差只并入 upgrade；bonus > 0 只并入 bonus；两者同时成立都含，都为假都不含", () => {
-    const store = CharactersStore.fromManifests([manifest()], 1000, DECL);
-    // 仅等级差：有 upgrade、无 bonus
-    const pending = store.setVars("C1001", { level: { current: 3, upgraded: 1 } });
-    assert.ok(store.tagNames("C1001").includes("upgrade"));
-    assert.ok(!store.tagNames("C1001").includes("bonus"), "bonus = 0 不并入余额 TAG");
-    assert.ok(pending.some((c) => c.path === "characters.C1001.has_tag"));
-    // 仅余额：无等级差、有 bonus
-    const bonusOnly = store.setVars("C1001", { level: { current: 3, upgraded: 3 }, bonus: 2 });
-    assert.ok(store.tagNames("C1001").includes("bonus"), "bonus > 0 → bonus TAG 入池");
-    assert.ok(!store.tagNames("C1001").includes("upgrade"), "等级已处理完 → upgrade TAG 不入池");
-    assert.ok(bonusOnly.some((c) => c.path === "characters.C1001.has_tag"));
-    // 两者同时成立
-    store.setVars("C1001", { level: { current: 4, upgraded: 3 } });
-    assert.ok(store.tagNames("C1001").includes("upgrade"));
-    assert.ok(store.tagNames("C1001").includes("bonus"));
-    // 都为假
-    const none = store.setVars("C1001", { level: { current: 4, upgraded: 4 }, bonus: 0 });
+    const changes = store.setVars("C1001", { level: { current: 3, upgraded: 1 }, bonus: 2 });
+    assert.deepEqual(store.get("C1001").level, { current: 3, upgraded: 1 });
+    assert.equal(store.get("C1001").bonus, 2);
     assert.ok(!store.tagNames("C1001").includes("upgrade"));
     assert.ok(!store.tagNames("C1001").includes("bonus"));
-    assert.ok(none.some((c) => c.path === "characters.C1001.has_tag"));
+    for (const change of [...changes].reverse()) store.revertChange(change);
+    assert.deepEqual(store.get("C1001").level, { current: 2, upgraded: 2 });
+    assert.equal(store.get("C1001").bonus, 0);
   });
 
   it("channel 建立/挂断 → 池增减频道号；location 同名（仅 level 变）→ 池不变不追加", () => {

@@ -20,9 +20,10 @@ import { compileWorldActions } from "../src/truth/actionsStore.js";
 import { SYSTEM_TAG_NAMES } from "../src/tags/registry.js";
 import { parseEffectsRegistry, type EffectsRegistry } from "../src/vars/effects.js";
 import { parseVarsTemplate, type TerminalDecl, type VarsTemplate } from "../src/vars/template.js";
-import { compileProgression } from "../src/vars/progression.js";
 import { normalizeInstance, type InstanceNode } from "../src/vars/tree.js";
 import { buildRootDerivedPlan, evalDerivedTarget } from "../src/vars/derived.js";
+import { parseTriggersRegistry } from "../src/vars/triggers.js";
+import { listWorldUiEvents } from "../src/resources/worldRepository.js";
 import {
   parsePlaceholders,
   validatePlaceholders,
@@ -30,6 +31,7 @@ import {
 } from "../src/compile/placeholders.js";
 import { defaultWorldTimeInstance, readWorldClock } from "../src/vars/systemWorld.js";
 import { buildPromptsStore } from "./builders/index.js";
+import { SessionHarness } from "./harness/session.js";
 
 /** 真实白滩镇模板 = 包内 vars-template + effects 数值规则注册表。 */
 function loadBaitan(): { dir: string; effects: EffectsRegistry; template: VarsTemplate } {
@@ -98,28 +100,46 @@ describe("白滩镇统一角色数据", () => {
     const entries = JSON.parse(fs.readFileSync(path.join(resolveWorldDir("baitan"), "lores", "default.json"), "utf8")) as { id: { value: string } }[];
     assert.equal(entries.some((entry) => entry.id.value === "npc_laozhou"), false);
   });
-  it("baitan 世界包不含 tags.json；内置系统 TAG 常量含 upgrade/bonus 且无旧名「升级」", () => {
+  it("baitan 世界包不含 tags.json；内置系统 TAG 常量不含已移除的 upgrade/bonus/「升级」", () => {
     assert.equal(fs.existsSync(path.join(resolveWorldDir("baitan"), "tags.json")), false, "baitan 不应再携带 tags.json");
-    assert.ok(SYSTEM_TAG_NAMES.includes("upgrade"));
-    assert.ok(SYSTEM_TAG_NAMES.includes("bonus"));
+    assert.equal((SYSTEM_TAG_NAMES as readonly string[]).includes("upgrade"), false, "upgrade 不再是内置系统 TAG");
+    assert.equal((SYSTEM_TAG_NAMES as readonly string[]).includes("bonus"), false, "bonus 不再是内置系统 TAG");
     assert.equal((SYSTEM_TAG_NAMES as readonly string[]).includes("升级"), false, "旧系统 TAG 名不得残留");
 
     const template = JSON.parse(
       fs.readFileSync(path.join(resolveWorldDir("baitan"), "vars-template.json"), "utf8"),
     ) as { character: { children: { has_tag: { formula: { terms: { sys?: string }[] } } } } };
     const sysTerms = template.character.children.has_tag.formula.terms.flatMap((term) => (term.sys === undefined ? [] : [term.sys]));
-    assert.ok(sysTerms.includes("upgradable"), "upgrade TAG 由 upgradable 系统项并入");
-    assert.ok(sysTerms.includes("has_bonus"), "bonus TAG 由 has_bonus 系统项并入");
+    assert.equal(sysTerms.includes("upgradable"), false, "upgradable 系统项已移除");
+    assert.equal(sysTerms.includes("has_bonus"), false, "has_bonus 系统项已移除");
   });
-  it("进度配置最小可用：progression.json 编译通过，角色 exp 已声明且初值 0", () => {
+  it("升级迁移校验：无 progression.json / character.upgrade.prompt.json，triggers.json 与 ui/level_up 有效", () => {
     const { dir, template } = loadBaitan();
-    const config = compileProgression(
-      JSON.parse(fs.readFileSync(path.join(dir, "progression.json"), "utf8")),
-      template,
+    assert.equal(fs.existsSync(path.join(dir, "progression.json")), false, "baitan 不再携带 progression.json");
+    assert.equal(
+      fs.existsSync(path.join(dir, "prompts", "character.upgrade.prompt.json")),
+      false,
+      "baitan 不再携带 character.upgrade.prompt.json",
     );
-    assert.equal(config.expVarsPath, "exp");
-    assert.equal(config.pointsPerLevel, 3);
-    assert.equal(config.skillOptions, 2);
+    const triggers = parseTriggersRegistry(JSON.parse(fs.readFileSync(path.join(dir, "triggers.json"), "utf8")));
+    const triggerIds = triggers.triggers.map((item) => item.id);
+    assert.ok(triggerIds.includes("baitan_exp_level_up"), "应含 baitan_exp_level_up 触发器");
+    assert.ok(triggerIds.includes("baitan_level_up_ui"), "应含 baitan_level_up_ui 触发器");
+    assert.ok(template.character.children && "exp" in template.character.children, "character 应声明 exp");
+
+    const events = listWorldUiEvents(dir);
+    const levelUp = events["level_up"];
+    assert.ok(levelUp !== undefined, "应发现 ui/level_up 事件");
+    assert.equal(levelUp.mode, "immediate");
+    assert.equal(levelUp.scope, "actor");
+    assert.ok(levelUp.generators && "skill_choices" in levelUp.generators, "应声明 generators.skill_choices");
+    assert.ok(levelUp.npc !== undefined, "应声明 npc 配置");
+    for (const asset of ["index.html", "app.js", "style.css"]) {
+      const assetPath = path.join(dir, "ui", "level_up", asset);
+      assert.ok(fs.existsSync(assetPath), `缺少 ui/level_up/${asset}`);
+      assert.ok(fs.readFileSync(assetPath, "utf8").trim().length > 0, `ui/level_up/${asset} 不应为空`);
+    }
+
     const files = [
       path.join(dir, "player.json"),
       ...fs.readdirSync(path.join(dir, "characters")).filter((file) => file.endsWith(".json")).map((file) => path.join(dir, "characters", file)),
@@ -429,7 +449,6 @@ function assembleBaitanWorld(): {
     varsTemplate: read("vars-template.json"),
     varsTags: read("vars-tags.json"),
     effectsRegistry: read("effects.json"),
-    progression: null,
   });
   const instance = normalizeInstance(
     { ...(read("world.json") as Record<string, unknown>), time: defaultWorldTimeInstance() },
@@ -470,7 +489,6 @@ describe("世界包端到端（历法与占位符）", () => {
         varsTags: read("vars-tags.json") as { world?: unknown; character?: unknown },
         effectsRegistry: read("effects.json"),
         abilitiesRegistry: { abilities: {}, channels: {} },
-        progression: null,
         triggers: [],
       }),
       characters,
@@ -483,5 +501,34 @@ describe("世界包端到端（历法与占位符）", () => {
       .map((message) => message.content)
       .join("\n");
     assert.equal(text, "时间：0年1月1日·白天");
+  });
+
+  it("端到端升级触发器：C0 exp 0 → 25 推进 level.current 1→3、bonus 0→6，并立即进入 await_ui_event_player", () => {
+    const baitanDir = resolveWorldDir("baitan");
+    const h = new SessionHarness("airp-baitan-e2e-");
+    const session = h.makeSession("run-baitan-level-up", "baitan", {
+      dice: [10, 10, 10, 10],
+      options: { assetsDir: path.dirname(baitanDir) },
+    });
+
+    const characters = JSON.parse(JSON.stringify(session.getState().characters)) as Record<
+      string,
+      Record<string, any>
+    >;
+    assert.equal(characters["C0"]!["exp"]["value"], 0);
+    assert.equal(characters["C0"]!["level"]["current"]["value"], 1);
+    assert.equal(characters["C0"]!["bonus"]["value"], 0);
+
+    characters["C0"]!["exp"]["value"] = 25;
+    session.applyDirectEdit({ characters });
+
+    const after = session.getState().characters as Record<string, Record<string, any>>;
+    assert.equal(after["C0"]!["level"]["current"]["value"], 3, "exp=25 应连升两级到 Lv3");
+    assert.equal(after["C0"]!["bonus"]["value"], 6, "连升两级应补发 2×3=6 点 bonus");
+    assert.equal(session.pipelineInfo.phase, "await_ui_event_player", "应立即排入 immediate level_up 事件");
+    const imm = session.getUiEventContext().activeImmediate;
+    assert.ok(imm !== null);
+    assert.equal(imm.event, "level_up");
+    assert.equal(imm.mode, "immediate");
   });
 });

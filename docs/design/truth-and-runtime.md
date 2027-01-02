@@ -27,9 +27,9 @@
   - `TerminalInstance.formula` 存纯净 `RawFormula` 保证落盘/直编/回溯 100% 无损。
   - GM `deltas` 与直编拒写 `world.time.clock`（调度经 `setClock` 专用通道），放行 `world.time` 下作者分叉与 `world.calendars`。
 - **`sys.json`（第五根）**：
-  - 结构：`{schema_version, varsTemplate, varsTags, effectsRegistry, abilitiesRegistry, progression, triggers, trigger_active, mapsRegistry, cycles_since_gm, gm_trigger, gm_trigger_batch, pipeline:{seq, current}}`。
-  - 包含：档内结构两件套 + 数值规则注册表 + 行动能力注册表 + 进度配置 + 通用触发器注册表 + 触发器激活表（`trigger_active`，记录当前激活绑定与 `while_true` 撤回快照）+ 坐标地图注册表（`mapsRegistry`）+ 程序计数键（均经 `sys.*` `VarChange` 通道落账、回溯可逆）+ 步边界 `pipeline`。
-  - `schema_version` 是全档唯一盖章点（当前 **47**）。**版本闸只认当前值**：`schema_version` 不符（含旧档与平铺档）一律 `version` 类拒载、不部分加载、无旧格式回退与迁移；首次提交只写 v47。`pipeline` 永不进入 activation 的 `world` 快照。
+  - 结构：`{schema_version, varsTemplate, varsTags, effectsRegistry, abilitiesRegistry, triggers, mapsRegistry, uiEventsRegistry, pending_ui_events, trigger_active, cycles_since_gm, gm_trigger, gm_trigger_batch, pipeline:{seq, current}}`。
+  - 包含：档内结构两件套 + 数值规则注册表 + 行动能力注册表 + 通用触发器注册表 + 坐标地图注册表（`mapsRegistry`）+ 界面事件注册表（`uiEventsRegistry`）+ 待处理界面事件数组（`pending_ui_events`）+ 触发器激活表（`trigger_active`，记录当前激活绑定与 `while_true` 撤回快照）+ 程序计数键（均经 `sys.*` `VarChange` 通道落账、回溯可逆）+ 步边界 `pipeline`。
+  - `schema_version` 是全档唯一盖章点（当前 **49**）。**版本闸只认当前值**：`schema_version` 不符（含旧档与平铺档）一律 `version` 类拒载、不部分加载、无旧格式回退与迁移；首次提交只写 v49。`pipeline` 永不进入 activation 的 `world` 快照。
 - **`characters.json`**：`{characters:{cid: tree}}` 单文件，`C0` 与 NPC 同构——角色树 = 框架字段 + 作者变量，节点 = 容器/数组/末端，末端 = `{value, tags, formula?}` 外壳；无 `vars` 层、无 `systemTags` 键（TAG 只在末端外壳）。
   - **框架字段**：
     - `cid`（= `manifest.id`，建角时物化，仅程序写）；
@@ -53,7 +53,7 @@
   - `CURRENT`（文本 = 6 位零填充 `revision`）；
   - `generations/{revision}/` 七真相文件 = `world` / `characters` / `events` / `lores` / `archive` / `sys` / `prompts`（四大内容根 + `sys` 第五根 + 独立的 `archive`/`prompts`）。
   - **`schema_version` 单点化**：只在 `sys.json` 盖章，版本闸只读 `sys` 一处（缺 `sys.json` 或字面量不符 = 拒绝加载且不迁移），其余文件 codec 不携版本字面量。
-- **`prompts.json`**：档内提示词模板副本。新会话把世界包 `prompts/` 矩阵全量模板（`{object}.{function}.prompt.json` = `character.decision` / `character.upgrade` / `secondary.decision` / `skill.generate` / `gm.adjudication` / `gm.incident` / `gm.create_character` / `prose.render`）校验后拷入存档（缺文件/校验失败即拒装），运行期编辑只动副本。
+- **`prompts.json`**：档内提示词模板副本。新会话把世界包 `prompts/` 矩阵全量 7 份模板（`{object}.{function}.prompt.json` = `character.decision` / `secondary.decision` / `skill.generate` / `gm.adjudication` / `gm.incident` / `gm.create_character` / `prose.render`）校验后拷入存档（缺文件/校验失败即拒装），运行期编辑只动副本。
 - **步边界整代提交**：各 Store 是纯内存容器，唯一写盘出口 = `generationRepository.ts`，唯一提交入口 = `commitExecutor.ts`（`CommitPlan` = `transactionId`/`baseRevision`/`reason`/`changes`，`plan` 不落盘）。原子提交：临时目录 → 重读校验 → `rename` → `CURRENT` 切换；保留 `current`+`previous`，加载遇损坏回退上一代（灾备）。
 - **步变化分段**：`changes = {setup, effects}`（轮首 `setup` 段 + 本步 `effects` 段）。
 - **恒冻结**：`loadGeneration` 返回前 + 每次 commit/adopt 后递归 `deepFreeze`，查询出口只读，越界写入测试期立刻爆炸。
@@ -89,7 +89,7 @@
 
 #### 开局主角覆写与世界包纯前端界面目录（`playerOverrides` + 可选目录 `ui/`）
 
-- **设计定位**：框架只提供「变量写入口子」「隔离前端宿主」与「对称 NPC 占位符注入通道」，不替世界包固化创角或事件界面规则；任意世界包可按需在 `data/assets/{setId}/ui/` 下放置前端页面（零配置自动发现 `ui/<event>/index.html` 或 `ui/<event>.html`，及可选 `ui/events.json` 映射与可选 `npc` 块），其中保留事件 `creation` 承载开局创角并汇入 `new_session.playerOverrides`，其余事件名由游玩期触发器 `ui_event` 激活：未指定 `target` 的全局事件即时广播前端；指定 `target` 的绑定角色事件落盘写入 `sys.pending_ui_events` 且**仅在对应角色常规活动轮次触发**（玩家侧经前端模态框提交或显式放弃，未处理完前拒行玩家行动步；NPC 侧通过声明式占位符 `pending_ui_events` 注入常规决策并在 `DecisionPackage.ui_event_responses` 中逐条提交 `vars` 或 `dismiss: true`，允许放弃、不允许漏答，未配置 `npc` 块的事件对 NPC 静默忽略）。
+- **设计定位**：框架只提供「变量写入口子」「隔离前端宿主」「受控干跑 AI 预览生成」与「对称 NPC 占位符注入/多轮执行通道」，不替世界包固化创角、升级、商店或任务板等业务界面规则；任意世界包可按需在 `data/assets/{setId}/ui/` 下放置前端页面（零配置自动发现 `ui/<event>/index.html` 或 `ui/<event>.html`，及可选 `ui/events.json` 映射与可选 `mode` / `scope` / `generators` / `npc` 块），其中保留事件 `creation` 承载开局创角并汇入 `new_session.playerOverrides`，其余事件名由游玩期触发器 `ui_event` 激活（支持 `on_turn` 常规活动轮 / `immediate` 阻塞独占子阶段 / `persistent` 非阻塞持续挂载面板三种模式，见 [vars-and-rules.md](./vars-and-rules.md) §2）。
 - **覆写与事件注册表契约（`src/vars/playerOverrides.ts` + `src/vars/uiEvents.ts`）**：
   - `PlayerOverridesSchema`：`{ vars?: Record<string, unknown>, avatar?: string | null, avatarUpload?: { filename: string, dataBase64: string } }`（`.strict()`）。
   - `UiEventNpcConfig`（`ui/events.json` 可选 `npc` 块，装配期随事件表拷入 `sys.uiEventsRegistry` 档内副本）：`{ prompt, contextPaths?, allowedPaths?, returnSyntax? }`——`contextPaths` 按该 NPC 读者视野经 TAG 过滤脱壳切片（`buildCharacterVisibleContext` + `sliceVisibleContext`，绝不泄露他人树与 `sys`），`allowedPaths` 支持 `self.*`/`world.*` 段级 `*` 通配白名单，`returnSyntax` 为纯字符串或 `{ description?, example? }` 提示文案（玩家侧约束由前端页面负责，NPC 侧业务约束由提示词注入负责，后端不建 JSON Schema 引擎，仅守模板/策略/`allowedPaths` 安全底线）。
@@ -97,14 +97,16 @@
   - `applyControlledUiEventVarPatch`（`src/application/actorEffects.ts`）：玩家 `submitUiEventVars` 与 NPC `planActorDecision` 共用的受控变量落账内核，保留已有末端 `tags` 外壳、执行 `normalize` / `required` / `program` 复核 / 整根级联重算并 diff 出可回溯 `VarChange[]`；NPC 在 `validateDecision` 阶段于只读草稿上预检，校验失败整包拒绝并把精确原因喂回 LLM 重试，零脏写。
   - `applyPlayerOverridesToManifest` 在 `player.json` 深拷贝上合并覆写：框架顶层键（`name`/`reaction`/`alive`/`unit_count`/`location.name`/`level.*`/`initiative.*`/`long_term_memory`/`relations`/`tools`/`statuses`/`routes`）映射到 manifest 对应字段，作者路径（含 `location.map_id`/`location.x`/`location.y` 等地图绑定变量、嵌套属性与对象侧 `attachtags`/`attachabilities`）深度写入 `manifest.vars` 且保留同级未覆盖字段；`bonus` 记为延迟写字段。
 - **会话装配落盘（`src/application/sessionFactory.ts`）**：
-  - WS `new_session`、控制器与 `SessionOptions` 透传可选 `playerOverrides`；`sys.json`（`SAVE_SCHEMA_VERSION = 48`）纳入 `uiEventsRegistry` 档内副本与 `pending_ui_events` 可回溯待处理事件表。
+  - WS `new_session`、控制器与 `SessionOptions` 透传可选 `playerOverrides`；`sys.json`（`SAVE_SCHEMA_VERSION = 49`）纳入 `uiEventsRegistry` 档内副本与 `pending_ui_events` 可回溯待处理事件表（支持可选 `mode` / `scope` / `locationName` / `generateCalls`，非 `actor` 的 `persistent` 事件可省略 `targetCid`）。
   - `avatarUpload` 在装配期解码 Base64、校验体积（≤ `MAX_AVATAR_ASSET_BYTES`）与 PNG/JPEG/WebP 魔数和扩展名后，经 `saveImageAssetInDir` **隔离落盘到 `save/{runId}/avatars/`**（绝不污染世界包目录）；`avatar` 为字符串时校验该预设文件存在于世界包 `avatars/`；`avatar: null` 清除默认头像。任意校验失败在落盘 Generation 1 前拒装。
-  - 装配顺序：`applyPlayerOverridesToManifest` → `characters.ensurePlayer(...)` → 如有延迟写 `bonus` 则 `characters.setVars(PLAYER_CID, { bonus })` → `settleInitialProgress` → `cascadeAllRoots`（所有从动上限/衍生数值按覆写结果自动重算）→ `validateFrameworkTree` → 落盘 Generation 1。
+  - 装配顺序：`applyPlayerOverridesToManifest` → `characters.ensurePlayer(...)` → 如有延迟写 `bonus` 则 `characters.setVars(PLAYER_CID, { bonus })` → `cascadeAllRoots`（所有从动上限/衍生数值按覆写结果自动重算）→ `validateFrameworkTree` → 落盘 Generation 1。
 - **HTTP 路由（`src/server/http/routes/worlds.ts` + `src/server/http/routes/activeSession.ts` + `src/resources/worldRepository.ts`）**：
-  - `GET /api/worlds/:setId/ui-events`：返回该世界包 `ui/` 下已发现/声明的全部事件入口映射（含 `creation` 及可选 `npc` 配置）。
+  - `GET /api/worlds/:setId/ui-events`：返回该世界包 `ui/` 下已发现/声明的全部事件入口映射（含 `creation`、`mode`、`scope`、`generators` 及可选 `npc` 配置）。
   - `GET /api/worlds/:setId/ui/*assetPath`：依托 `router.ts` 末尾通配参数 `*name` 托管 `ui/` 下多级静态资源（HTML/JS/CSS/JSON/图片/字体），严格限制在 `ui/` 实路径内并防目录穿越与符号链接逃逸。
   - `GET /api/worlds/:setId/creation-info`：返回 `{ worldSetId, hasCustomCreator, entryUrl, title, playerDefaults, characterTemplate, avatars, maps }`（`entryUrl` 指向 `/api/worlds/:setId/ui/...`，`maps` 含各图 `backgroundUrl`）。
-  - `GET /api/session/ui-event/context` / `POST /api/session/ui-event/submit`：游玩期玩家可见脱壳上下文读取（含玩家常规 `await_player` 轮次的 `pendingUiEvents`，非玩家轮为空）与 `{ baseRevision, event, vars | dismiss: true, pendingId? }` 受控提交/显式放弃（走 `SessionCoordinator` 串行队列 + `baseRevision` 乐观并发闸 + 跨根从动级联 + `CommitExecutor` 落盘，支持回溯）。
+  - `GET /api/session/ui-event/context`：返回玩家读者视野经 TAG 过滤脱壳的 `{ runId, revision, worldSetId, playerCid, world, player, pendingEvents, activeImmediate, mountedEvents, uiBusy, ... }`（绝不暴露其他角色私有树或 `sys`）。
+  - `POST /api/session/ui-event/generate`（`UiEventGenerateBodySchema`）：按 `ui/events.json` 中 `generators` 白名单调用 `SkillActivation.generateInstances` + `validateGeneratedInstances` + `previewGeneratedItems` 执行**零副作用干跑预览生成**（不改 live 真相与 `revision`，支持克隆副本 `previewVars`、校验 `maxCalls`/`npcMaxCalls` 配额、可经 `AbortSignal`/`stop()` 中止）。
+  - `POST /api/session/ui-event/submit`：`{ baseRevision, event, vars | dismiss: true, pendingId?, done?, summary? }` 受控提交或显式放弃（走 `SessionCoordinator` 串行队列 + `baseRevision` 乐观并发闸 + `compileCharacterActions`/`compileWorldActions` 与 `assertActionScopeNameUnique` 严格校验 + 跨根从动级联 + `CommitExecutor` 落盘；`done: false` 独立提交新 revision 并保留该事件活跃；可选 `summary` 追加简洁 `"world"` 事件到 `EventsStore` 供后续 GM 与正文衔接叙事，支持回溯）。
 
 #### 坐标地图系统（可选世界包文件 `maps.json` + 底图资产目录 `maps/`）
 
@@ -129,7 +131,7 @@
   - **精确接近相遇（`encounter_tick`）**：`detectNextTravelEncounter` 先将各图 `encounterDistance` 经 `encounterDistanceToPixels` 换算为画布像素半径，再由 `findEarliestEncounter` 在时间窗内解析求根探测同图移动/静止实体的最早接近相遇点（跳过同坐标异室内名静止实体），触发 `encounter_tick` 中断双方旅途并合组唤醒（见 [scheduler-and-lifecycle.md](./scheduler-and-lifecycle.md#8-突发事件incident原-48)）。
   - **平和唤醒（`peacefulWake`）**：常规突发未命中且满足 `travel.peacefulWake` 配置与 `maxWakesPerTrip` 上限时，触发非恶性途中唤醒（`peaceful: true`）。
 - **存档与投影**：
-  - 新会话将 `maps.json` 拷入存档 `sys.json` 副本（`schema_version = 47`）。
+  - 新会话将 `maps.json` 拷入存档 `sys.json` 副本（`schema_version = 49`）。
   - `src/application/mapProjection.ts` 提供 `projectMapView`（按拟真/全知 scope 过 TAG 迷雾过滤可见区域、秘密道路、地点与角色位置，隐藏父区域与不可见角色绝不泄露，输出实时插值后的在途位置与折线轨迹 `travel.segments`、地点 `childMapId`、区域/道路/地点的 `labelOffset` 拷贝与 `labelHidden`（仅 `true` 保留）、透传 `junctions` 与道路 `pointRefs` 并对道路顶点使用 `resolveMapRoadPoints` 对齐坐标、`travelConfig`、每图 `scale` 与 `travelDistanceUnit`）与占位符组装源 `entries("map_context")`（未启用地图返回 `[]`；向 GM 注入全图概览、层级/寻路模式、比例尺、道路、角色坐标/区域层级链/`level` 参考基准、带单位邻近地点距离、在途进度与 `travels` 指令提示；向角色仅注入经 TAG 过滤后的自身在途信息、比例尺与可见区域/道路/地点及带单位距离）。
 - **底图资产**：存于 `data/assets/{setId}/maps/`，文件名禁止路径分隔符/`..`/控制字符，仅限 `.png`/`.jpg`/`.jpeg`/`.webp`、大小上限 10MB 且经文件头魔数校验与扩展名一致。
 - **HTTP 端点**：
@@ -171,16 +173,15 @@
 打开时探 `GET /api/session/state/sys`，模式指示行常显，编辑器本体两模式复用：
 
 - **档内模式**（有活跃会话）：
-  - 数据源 = 会话 `sys` 根的 `varsTemplate`/`varsTags`/`progression` + `baseRevision`；
-  - 保存 = `PUT /api/session/state` 带 `sys: {varsTemplate, varsTags}`（进度配置为单键 `sys: {progression}`）+ `baseRevision` 乐观闸；`sys` 原样并入直编载荷走同一通道——`parseSys` 严格解析 + `normalize` + 从动级联沿用，结构不合法 400 零落盘，409 提示重取；保存后立即生效；
+  - 数据源 = 会话 `sys` 根的 `varsTemplate`/`varsTags` + `baseRevision`；
+  - 保存 = `PUT /api/session/state` 带 `sys: {varsTemplate, varsTags}` + `baseRevision` 乐观闸；`sys` 原样并入直编载荷走同一通道——`parseSys` 严格解析 + `normalize` + 从动级联沿用，结构不合法 400 零落盘，409 提示重取；保存后立即生效；
   - TAG 名称补全建议来自 `/api/framework` 的 `systemTags` 与当前 `varsTags` 已用名。
 - **包基线模式**（无活跃会话，404 `NO_ACTIVE_SESSION`）：
   - 数据源 = `vars-template.json` / `vars-tags.json`；
   - PUT 经 `parseVarsTemplate` / `parseVarsTags` 对拍校验、失败 400 零落盘、`markStale` 新会话生效；缺文件 GET 回缺省空结构、PUT 创建。
-- **编辑器本体三子区**：
+- **编辑器本体两子区**：
   1. **变量模板子区** = 声明树结构编辑：扁平末端五 `valueType`/结构体/结构化数组（引用类型或内联元素结构）新增、声明删除、类型新建/逐字段定义/删除（被数组元素 `{type}` 引用类型拒删）、末端 `formula` 声明编辑/清空（`expr` + `binds` / `union` `terms` = `attach` 子树路径项 + `sys` 系统字段项三勾选）；`character` 域 = 全体角色共享模板、根保留名 `attachtags`/`tags` 保护；**`character`/`world` 根显示并入框架声明分支**（来自 `GET /api/framework`：系统节点带徽记、全部结构操作禁用——只是显示注入，绝不写回保存载荷；与系统键同名的新增拒绝；`formula` 校验按并入后根解析，可绑系统 `number` 末端与只读 `time`）。
   2. **TAG 附加子区** = 声明树节点挂附加条目（`{name/category, level}`，名称下拉给内置系统 TAG 与已有名称建议、自由输入不受限；`character` 根投影同样并入框架声明分支，系统节点可挂附加条目——与服务端 `parseVarsTags` 按并入后根校验口径一致；结构化数组整型 `{tags, array}` 挂载，扇出到元素结构全部末端）。
-  3. **进度配置子区** = `progression.json` 原文编辑（档内单键提交，包基线/本档无配置只提示不写文件）。
 
 ### 1.5 认知层（原 §5.5）
 
@@ -195,10 +196,10 @@
 - **无状态 activation**：构造只持 `ChatPort` + 档内 `PromptsStore`（每轮激活读档内模板副本）；全量上下文逐调用传入，实例零跨调用缓存。
 - **统一角色注入参考面与双黑箱隔离**（`src/application/actorProjection.ts`）：
   - 玩家与 NPC 共享同一套注入与返回参考面：参考面之前（真相、调度、TAG 过滤、可用标记/动作/候选投影）与参考面之后（玩家黑箱 = 前端展示与输入翻译；NPC 黑箱 = 提示词渲染与 LLM 输出）完全零耦合。
-  - `buildActorInjectionProjection(truth, parsed, cid, invitation)` 为任意角色产出单源结构化 `ActorInjectionProjection`（`channel` / `contact` / `confirm` / `wake` / `actions` / `upgrade` / `abilities`）：
+  - `buildActorInjectionProjection(truth, parsed, cid, invitation)` 为任意角色产出单源结构化 `ActorInjectionProjection`（`channel` / `contact` / `confirm` / `wake` / `actions` / `abilities`）：
     - NPC 侧由 `activationContexts.ts` 角色组装源（含 `available_outputs`）直接消费；
     - 玩家侧随 `snapshot` / `transition` 下行 `actorView`（`web/session-store.js` 持有，`play-input.js` / `actions-panel*` / `play.js` 纯消费，前端不重算可见性、时钟、能力门控或候选集）；
-    - HTTP `/api/progression` 与 `/api/actions` 复用同一单源出口。
+    - HTTP `/api/actions` 复用同一单源出口。
 - **统一效果规划器**（`src/application/`）：正常输出与编辑重放同一入口——`planActorDecision`（玩家/NPC/编辑统一：工作集/`relations`/`acted`/邀请应答/全部标记）/ `planGmAdjudication`（`deltas`/`durations`/`location`/复位/组派生/事件 commit/工作集清算）/ `applyScheduleSetup`（轮首 `setup` 段落账）。只变异 `draft` 并返回 `changes`，永不直接持久化。
 - **`SessionCoordinator` = 单一命令协调器**：唯一串行 mutation 入口（含 new/load）——`SessionCommand` 分发 + 串行队列 + `busy` 闸 + `baseRevision` 乐观并发校验（409）+ `rollback_and_continue` 复合命令 + `stop` 队列外中止 + 配置热应用转发；会话切换 = `dispose` 旧会话 + `epoch` 递增，旧会话晚到结果丢弃。
 - **状态同步**：`onCommit` → `transition` 单条增量广播（引用比较求差）；`snapshot` 用于重连单播/会话切换广播。WS 入站协议唯一权威 = `src/contracts/protocol.ts`，前端唯一适配器 = `web/protocol.js`（契约测试对拍）。

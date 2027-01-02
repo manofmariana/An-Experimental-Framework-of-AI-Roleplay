@@ -19,6 +19,7 @@
  *   actorView: null | ActorInjectionProjection  玩家角色的统一注入投影（频道/联系/确认/唤醒/动作/升级）
  *               （snapshot 整体替换；transition 无变化时保留）
  *   streaming: null | {activationId, agent, turn, title}  当前接受的流式槽
+ *   uiEventBusy: null | {cid, name?, event, title?, round?, maxRounds?, phase?}  NPC/远端独占界面事件忙碌态
  *   needsResync: boolean        跳号置位（protocol 据此自动补发 snapshot query；快照到达清）
  *
  * dispatch 身份纪律：
@@ -44,7 +45,8 @@ export function selectBusy(state) {
   return (
     state.streaming !== null ||
     state.pipeline.phase !== "await_player" ||
-    state.pipeline.pending_incident === true
+    state.pipeline.pending_incident === true ||
+    state.uiEventBusy != null
   );
 }
 
@@ -78,6 +80,7 @@ function initialState() {
     status: null,
     actorView: null,
     streaming: null,
+    uiEventBusy: null,
     needsResync: false,
   };
 }
@@ -198,6 +201,28 @@ export function createSessionStore() {
         state = { ...state, connection: msg.status };
         emit({ type: "connection" });
         break;
+      case "ui_event_busy": {
+        if (state.runId === null) break;
+        if (msg.runId !== undefined && msg.runId !== state.runId) break;
+        if (msg.active === true) {
+          const busy = {
+            cid: typeof msg.cid === "string" ? msg.cid : "",
+            ...(typeof msg.name === "string" && msg.name !== "" ? { name: msg.name } : {}),
+            event: typeof msg.event === "string" ? msg.event : "",
+            ...(typeof msg.title === "string" && msg.title !== "" ? { title: msg.title } : {}),
+            ...(typeof msg.round === "number" && Number.isFinite(msg.round) ? { round: msg.round } : {}),
+            ...(typeof msg.maxRounds === "number" && Number.isFinite(msg.maxRounds)
+              ? { maxRounds: msg.maxRounds }
+              : {}),
+            ...(msg.phase === "deciding" || msg.phase === "generating" ? { phase: msg.phase } : {}),
+          };
+          state = { ...state, uiEventBusy: busy };
+        } else {
+          state = { ...state, uiEventBusy: null };
+        }
+        emit({ type: "ui_event_busy" });
+        break;
+      }
       default:
         if (STREAMING_TYPES.has(msg.type)) applyStreaming(msg);
         break;

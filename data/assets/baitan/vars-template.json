@@ -33,12 +33,6 @@
             },
             {
               "sys": "channel"
-            },
-            {
-              "sys": "upgradable"
-            },
-            {
-              "sys": "has_bonus"
             }
           ]
         }

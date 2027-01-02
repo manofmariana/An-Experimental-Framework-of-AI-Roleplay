@@ -1,5 +1,8 @@
 # 加点目标表：世界包声明、任意 number 末端、fixed/dice 与门控
 
+> **状态：已废弃 / 被取代（Superseded by GAP-025）**
+> 本决策所定义的 `progression.json` `allocate.targets` 加点目标表、固定/骰子加点结算与门控已在 `SAVE_SCHEMA_VERSION = 49`（`GAP-025`）中整体移除，属性点换算与加点规则改由世界包 `triggers.json` + 自定义 `ui/` 前端事件自主实现。以下内容仅作为历史决策记录保留。
+
 **决定**：
 
 - 加点目标由世界包 `progression.json` 的 `allocate.targets` 声明，每项 `{id, path, label?, mode, gate?}`（id 与 path 均表内唯一）：`id` 是升级标记与面板的寻址键，`label` 只作展示，`path` 是 `characters.{cid}.<路径>` 绝对路径（单树模型见 ADR 0023）。

@@ -7,11 +7,14 @@ export type PlayBannerKind =
   | "disconnected"
   | "connecting"
   | "streaming"
+  | "ui_event_busy"
   | "interrupted"
   | "incident"
   | "player_dead"
   | "player_dead_spectate"
   | "await_status"
+  | "await_ui_event_player"
+  | "await_ui_event_npc"
   | "pending"
   | "invitation";
 

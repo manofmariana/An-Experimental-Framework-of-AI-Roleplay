@@ -35,11 +35,9 @@ import type {
 } from "../compile/render.js";
 import type { IncidentHit } from "../scheduler/incident.js";
 import {
-  BONUS_TAG,
   FAPPEAR_TAG,
   SYSTEM_OMNISCIENT_TAG,
   TAG_CATEGORIES,
-  UPGRADE_TAG,
   type TagCategory,
 } from "../tags/registry.js";
 import { evaluateTagFilter, extendAllChains, type ReaderScope } from "../tags/evaluate.js";
@@ -60,7 +58,7 @@ import { minutesToText, type AdjudicationPackage, type InvitationMode, type Time
 import { OUTPUT_CHANNEL_IDS, OUTPUT_CHANNEL_LABELS } from "../vars/abilities.js";
 import { characterEvalScope } from "../vars/systemChar.js";
 import { resolveAttachLayers } from "../vars/template.js";
-import { isShellInstance, isTerminalInstance, mergeAttachMounts, readTerminal } from "../vars/tree.js";
+import { isShellInstance, mergeAttachMounts, readTerminal } from "../vars/tree.js";
 import {
   lastProse,
   participantTags,
@@ -68,6 +66,7 @@ import {
   proseWindowFor,
   proseWindowForRound,
 } from "./historyProjection.js";
+import { isPersistentUiEventVisibleTo } from "./actorEffects.js";
 import { buildActorInjectionProjection, type ActorInjectionProjection } from "./actorProjection.js";
 import { renderMapContextEntries } from "./mapProjection.js";
 import { buildCharacterVisibleContext, sliceVisibleContext } from "./statusbarProjection.js";
@@ -193,49 +192,6 @@ function isolateWorkingsetView(raw: unknown): unknown[] {
  * （有未处理等级 / 有可分配点数）；持有 = 该末端放行，不持有 = 判 fail——
  * 升级语法段与余额播报段据此各自门控。
  */
-/**
- * 进度门控挂载的写前副本：实例树是真相（commit 后恒冻结），门控挂载只改读取期视图。
- * 只复制被 mountProgressGate 触及的顶层末端与 level 容器（浅拷贝到 needed 深度）。
- */
-function progressGateView(tree: Record<string, unknown>): Record<string, unknown> {
-  const copyShell = (node: unknown): unknown =>
-    isShellInstance(node)
-      ? {
-          ...node,
-          tags: node.tags.map((chain) => [...chain]),
-          ...(node.detags !== undefined ? { detags: [...node.detags] } : {}),
-          ...(node.extend_tags !== undefined
-            ? { extend_tags: node.extend_tags.map((rule) => ({ when: [...rule.when], add: [...rule.add] })) }
-            : {}),
-        }
-      : node;
-  const out: Record<string, unknown> = { ...tree };
-  out["bonus"] = copyShell(out["bonus"]);
-  const level = out["level"];
-  if (Array.isArray(level) || typeof level !== "object" || level === null) {
-    out["level"] = copyShell(level);
-  } else {
-    const next: Record<string, unknown> = { ...(level as Record<string, unknown>) };
-    for (const [key, value] of Object.entries(next)) next[key] = copyShell(value);
-    out["level"] = next;
-  }
-  return out;
-}
-
-function mountProgressGate(
-  node: Record<string, unknown>,
-  key: string,
-  tag: string,
-): void {
-  const terminal = node[key];
-  if (!isTerminalInstance(terminal)) return;
-  node[key] = {
-    ...terminal,
-    value: terminal.value,
-    tags: extendAllChains(terminal.tags, tag),
-  };
-}
-
 /**
  * 内容源投影（RenderHost 实现）：reader 限定取数范围，input/statics 逐次渲染现算。
  * 方法均为纯读取组装（不写真相、不做 IO）。
@@ -519,36 +475,47 @@ class Projection implements RenderHost {
       case "pending_ui_events":
         {
           if (reader.kind !== "character" || input.invitation !== undefined) return [];
-          const pending = truth.sys.pendingUiEvents.filter((item) => item.targetCid === reader.cid);
-          if (pending.length === 0) return [];
+          const mandatory = truth.sys.pendingUiEvents.filter(
+            (item) => item.targetCid === reader.cid && (item.mode ?? "on_turn") === "on_turn",
+          );
+          const mounted = truth.sys.pendingUiEvents.filter((item) =>
+            isPersistentUiEventVisibleTo(truth, item, reader.cid),
+          );
+          if (mandatory.length === 0 && mounted.length === 0) return [];
           const counts = new Map<string, number>();
-          for (const item of pending) {
+          for (const item of [...mandatory, ...mounted]) {
             counts.set(item.event, (counts.get(item.event) ?? 0) + 1);
           }
           const parsed = this.sys();
           const visible = buildCharacterVisibleContext(truth, parsed, reader.cid);
           const entries: SourceEntry[] = [];
-          for (const item of pending) {
+          const renderItem = (item: (typeof mandatory)[number], isPersistent: boolean): void => {
             const registryEntry = parsed.uiEventsRegistry[item.event];
             const npc = registryEntry?.npc;
-            if (registryEntry === undefined || npc === undefined) continue;
+            if (!isPersistent && (registryEntry === undefined || npc === undefined)) return;
             const needId = (counts.get(item.event) ?? 0) > 1;
             const idSuffix = needId ? ` [pendingId: ${item.id}]` : "";
             const title = `### 界面事件：${item.event}${
-              registryEntry.title !== undefined ? `（${registryEntry.title}）` : ""
+              registryEntry?.title !== undefined ? `（${registryEntry.title}）` : ""
             }${idSuffix}`;
-            const lines: string[] = [title, npc.prompt];
+            const lines: string[] = [
+              title,
+              npc?.prompt ??
+                (isPersistent
+                  ? `当前场景挂载了持续界面事件「${registryEntry?.title ?? item.event}」。`
+                  : ""),
+            ];
             lines.push(`触发载荷：${JSON.stringify(item.payload)}`);
-            if (npc.contextPaths !== undefined && npc.contextPaths.length > 0) {
+            if (npc?.contextPaths !== undefined && npc.contextPaths.length > 0) {
               const slices = visible === null ? {} : sliceVisibleContext(visible, npc.contextPaths);
               lines.push(
                 `可见上下文切片（严格遵循你的 TAG 读者视野，按 contextPaths 提取）：${JSON.stringify(slices)}`,
               );
             }
-            if (npc.allowedPaths !== undefined && npc.allowedPaths.length > 0) {
+            if (npc?.allowedPaths !== undefined && npc.allowedPaths.length > 0) {
               lines.push(`允许写入路径白名单：${npc.allowedPaths.join("、")}`);
             }
-            if (npc.returnSyntax !== undefined) {
+            if (npc?.returnSyntax !== undefined) {
               if (typeof npc.returnSyntax === "string") {
                 lines.push(`返回语法提示：${npc.returnSyntax}`);
               } else {
@@ -562,11 +529,19 @@ class Projection implements RenderHost {
             }
             const idField = needId ? `,"pendingId":${JSON.stringify(item.id)}` : "";
             const eventField = `"event":${JSON.stringify(item.event)}`;
-            lines.push(
-              `你必须在本次 JSON 输出的 ui_event_responses 数组中对该事件作出明确回应（不得漏答）。提交：在数组中加入 {${eventField}${idField},"vars":{...}}（仅允许 self.* / world.* 路径）；放弃：在数组中加入 {${eventField}${idField},"dismiss":true}`,
-            );
+            if (isPersistent) {
+              lines.push(
+                `持续挂载事件（可选回应：可先与其他角色商讨，就绪后再在 ui_event_responses 提交或关闭；提交时设 "done":false 可保留挂载继续操作）。提交：{${eventField}${idField},"vars":{...},"done":true}；关闭：{${eventField}${idField},"dismiss":true}`,
+              );
+            } else {
+              lines.push(
+                `你必须在本次 JSON 输出的 ui_event_responses 数组中对该事件作出明确回应（不得漏答）。提交：在数组中加入 {${eventField}${idField},"vars":{...}}（仅允许 self.* / world.* 路径）；放弃：在数组中加入 {${eventField}${idField},"dismiss":true}`,
+              );
+            }
             entries.push(e(lines.join("\n"), { owner: reader.cid }));
-          }
+          };
+          for (const item of mandatory) renderItem(item, false);
+          for (const item of mounted) renderItem(item, true);
           return entries;
         }
     }
@@ -602,18 +577,10 @@ class Projection implements RenderHost {
       this.sortedStates().map(([cid, state]) => {
         const attach = resolveAttachLayers(sys.varsTags.character, sys.template.character, { categories, ownerCid: cid });
         const charTree = this.truth.characters.tree(cid);
-        const tree = progressGateView(
-          mergeAttachMounts(charTree, attach, "", sys.template.character, [], {
-            ownerRoot: charTree,
-            worldRoot: worldTree,
-          }) as Record<string, unknown>,
-        );
-        // 两条独立门控：level.upgraded（升级入口/语法段）与 bonus（余额播报）
-        mountProgressGate(tree, "bonus", BONUS_TAG);
-        const level = tree["level"];
-        if (typeof level === "object" && level !== null && !Array.isArray(level)) {
-          mountProgressGate(level as Record<string, unknown>, "upgraded", UPGRADE_TAG);
-        }
+        const tree = mergeAttachMounts(charTree, attach, "", sys.template.character, [], {
+          ownerRoot: charTree,
+          worldRoot: worldTree,
+        }) as Record<string, unknown>;
         if (selfState !== null && shouldIsolateWorkingset(selfState, cid, state)) {
           tree["workingset"] = isolateWorkingsetView(tree["workingset"]);
         }

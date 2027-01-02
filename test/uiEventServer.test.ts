@@ -681,6 +681,7 @@ describe("world UI events HTTP routes", () => {
       revision: playerCtx.revision + 1,
       changedPaths: [],
       dismissed: true,
+      done: true,
     });
     assert.equal(h.coordinator.currentRevision, playerCtx.revision + 1);
 
@@ -689,6 +690,197 @@ describe("world UI events HTTP routes", () => {
     assert.deepEqual(
       (afterCtxRes.json.data as { pendingUiEvents: unknown[] }).pendingUiEvents,
       [],
+    );
+    assert.deepEqual(
+      (afterCtxRes.json.data as { pendingEvents: unknown[] }).pendingEvents,
+      [],
+    );
+    assert.equal((afterCtxRes.json.data as { activeImmediate: unknown }).activeImmediate, null);
+    assert.deepEqual(
+      (afterCtxRes.json.data as { mountedEvents: unknown[] }).mountedEvents,
+      [],
+    );
+    assert.equal((afterCtxRes.json.data as { uiBusy: unknown }).uiBusy, null);
+  });
+
+  it("GET /context 新契约字段 + POST /submit done:false/summary + POST /generate 预览生成", async (t) => {
+    const h = await serverHarness(t, { worldId: "ui-gen-http", dice: [5, 20] });
+    const genTemplate = {
+      ...UI_EVENT_TEMPLATE_RAW,
+      character: {
+        children: {
+          ...UI_EVENT_TEMPLATE_RAW.character.children,
+          items: { array: { type: "item" } },
+        },
+      },
+      types: {
+        ...UI_EVENT_TEMPLATE_RAW.types,
+        item: {
+          children: {
+            name: { valueType: "string", required: true },
+            desc: "string",
+          },
+        },
+      },
+    };
+    h.sessions.setupWorld(
+      "ui-gen-http",
+      [{ id: "C0", name: "主角", isPlayer: true, timer: 0, vars: { coins: 30, base: 5, items: [] } }],
+      { varsTemplate: genTemplate },
+    );
+    const worldDir = path.join(h.dirs.assetsDir, "ui-gen-http");
+    fs.mkdirSync(path.join(worldDir, "ui"), { recursive: true });
+    fs.writeFileSync(path.join(worldDir, "ui", "forge.html"), "<h1>forge</h1>\n");
+    fs.writeFileSync(
+      path.join(worldDir, "ui", "events.json"),
+      JSON.stringify(
+        {
+          forge: {
+            entry: "forge.html",
+            title: "铁匠铺",
+            mode: "persistent",
+            scope: "location",
+            generators: {
+              draft_item: {
+                id: "draft_item",
+                typeName: "item",
+                targetPath: "self.items",
+                defaultCount: 1,
+                maxCount: 2,
+                maxCalls: 2,
+              },
+            },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    fs.writeFileSync(
+      path.join(worldDir, "triggers.json"),
+      JSON.stringify(
+        [
+          {
+            id: "t_forge",
+            name: "t_forge",
+            branches: [{ conditions: ["world.time.clock >= 0"] }],
+            effects: [
+              {
+                type: "ui_event",
+                event: "forge",
+                target: "characters.C0",
+                mode: "persistent",
+                scope: "location",
+                lifecycle: "while_true",
+                payload: { stall: "铁匠铺" },
+              },
+            ],
+          },
+        ],
+        null,
+        2,
+      ) + "\n",
+    );
+
+    const noGen = await callJson(h.port, "POST", "/api/session/ui-event/generate", {
+      baseRevision: 0,
+      event: "forge",
+      generator: "draft_item",
+    });
+    assert.equal(noGen.status, 404);
+
+    await h.coordinator.execute({ type: "new_session", worldSetId: "ui-gen-http" });
+    const initRev = h.coordinator.currentRevision!;
+    const editRes = await callJson(h.port, "PUT", "/api/session/state", {
+      baseRevision: initRev,
+      world: {
+        ...h.coordinator.query("snapshot").state.world,
+        gold_rate: { value: 2, tags: [] },
+      },
+    });
+    assert.equal(editRes.status, 200);
+    const rev0 = h.coordinator.currentRevision!;
+    const ctxRes = await callJson(h.port, "GET", "/api/session/ui-event/context");
+    assert.equal(ctxRes.status, 200);
+    const ctx = ctxRes.json.data as {
+      revision: number;
+      mountedEvents: Array<Record<string, unknown>>;
+      activeImmediate: unknown;
+      uiBusy: unknown;
+    };
+    assert.equal(ctx.mountedEvents.length, 1);
+    assert.equal(ctx.mountedEvents[0]?.["event"], "forge");
+    assert.equal(ctx.mountedEvents[0]?.["mode"], "persistent");
+    assert.equal(ctx.mountedEvents[0]?.["title"], "铁匠铺");
+    assert.equal(ctx.activeImmediate, null);
+    assert.equal(ctx.uiBusy, null);
+
+    const pendingId = ctx.mountedEvents[0]?.["id"] as string;
+    h.deferred.auto = () =>
+      textResult(
+        JSON.stringify({
+          items: [{ instance: { name: "精铁短剑", desc: "锋利" } }],
+        }),
+      );
+    const genRes = await callJson(h.port, "POST", "/api/session/ui-event/generate", {
+      baseRevision: rev0,
+      event: "forge",
+      generator: "draft_item",
+      pendingId,
+      spec: "打造短剑",
+      previewVars: { "player.base": 12 },
+    });
+    assert.equal(genRes.status, 200);
+    const genData = genRes.json.data as {
+      ok: boolean;
+      event: string;
+      generator: string;
+      items: Array<{ instance: Record<string, unknown> }>;
+      remainingCalls: number;
+    };
+    assert.equal(genData.ok, true);
+    assert.equal(genData.event, "forge");
+    assert.equal(genData.generator, "draft_item");
+    assert.equal(genData.items.length, 1);
+    assert.deepEqual(genData.items[0]?.instance["name"], { value: "精铁短剑", tags: [] });
+    assert.equal(genData.remainingCalls, 1);
+    // 零副作用：revision 未推进
+    assert.equal(h.coordinator.currentRevision, rev0);
+
+    // done: false 保留挂载并写入摘要
+    const step1 = await callJson(h.port, "POST", "/api/session/ui-event/submit", {
+      baseRevision: rev0,
+      event: "forge",
+      pendingId,
+      vars: { "player.coins": 20 },
+      done: false,
+      summary: "付了定金",
+    });
+    assert.equal(step1.status, 200);
+    const step1Data = step1.json.data as { ok: boolean; done: boolean; revision: number };
+    assert.equal(step1Data.ok, true);
+    assert.equal(step1Data.done, false);
+    const afterStep1 = await callJson(h.port, "GET", "/api/session/ui-event/context");
+    assert.equal(
+      (afterStep1.json.data as { mountedEvents: unknown[] }).mountedEvents.length,
+      1,
+    );
+
+    // done: true 结束并移除挂载
+    const step2 = await callJson(h.port, "POST", "/api/session/ui-event/submit", {
+      baseRevision: step1Data.revision,
+      event: "forge",
+      pendingId,
+      vars: { "player.coins": 10 },
+      done: true,
+      summary: "取货完成",
+    });
+    assert.equal(step2.status, 200);
+    assert.equal((step2.json.data as { done: boolean }).done, true);
+    const afterStep2 = await callJson(h.port, "GET", "/api/session/ui-event/context");
+    assert.equal(
+      (afterStep2.json.data as { mountedEvents: unknown[] }).mountedEvents.length,
+      0,
     );
   });
 });

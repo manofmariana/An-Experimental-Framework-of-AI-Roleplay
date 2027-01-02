@@ -1,4 +1,5 @@
 import type {
+  NormalizedUiGenerateMessage,
   NormalizedUiMessage,
   NormalizedUiSubmitMessage,
   PartitionUiEventsResult,
@@ -24,6 +25,7 @@ export interface MountUiIframeHostOptions {
   onReady?: ((msg: NormalizedUiMessage) => void) | undefined;
   onState?: ((raw: Record<string, unknown>, msg: NormalizedUiMessage) => void) | undefined;
   onSubmit?: ((payload: NormalizedUiSubmitMessage, msg: NormalizedUiMessage) => void | Promise<void>) | undefined;
+  onGenerate?: ((payload: NormalizedUiGenerateMessage, msg: NormalizedUiMessage) => void | Promise<void>) | undefined;
   onClose?: ((raw: Record<string, unknown>, msg: NormalizedUiMessage) => void) | undefined;
   onResize?: ((height: number, msg: NormalizedUiMessage) => void) | undefined;
 }
@@ -35,19 +37,42 @@ export interface UiIframeHostHandle {
   destroy(): void;
 }
 
+export interface UiEventBusyState {
+  cid: string;
+  name?: string;
+  event: string;
+  title?: string;
+  round?: number;
+  maxRounds?: number;
+  phase?: "deciding" | "generating" | string;
+}
+
 export interface UiEventModalHostOptions {
   el: (tag: string, cls?: string | null, text?: string) => any;
-  api?: ((path: string, method?: string, body?: unknown) => Promise<any>) | undefined;
+  api?: ((path: string, method?: string, body?: unknown, options?: { signal?: AbortSignal }) => Promise<any>) | undefined;
+  fetchGenerate?: ((body: Record<string, unknown>, signal?: AbortSignal) => Promise<any>) | undefined;
   mountModal?: ((overlay: any) => void) | undefined;
   trackModal?: ((overlay: any) => (() => void) | void) | undefined;
   getRunId?: (() => string | null) | undefined;
   win?: any;
   doc?: any;
   openCropper?: ((options: any) => any) | undefined;
+  onMountedChange?: ((mountedEvents: UiEventItemInput[]) => void) | undefined;
+  onUiBusyChange?: ((uiBusy: UiEventBusyState | null) => void) | undefined;
 }
 
 export interface HandleUiEventsOptions {
   onFallbackToast?: ((item: UiEventItemInput) => void) | undefined;
+}
+
+export interface SyncPendingEventsOptions extends HandleUiEventsOptions {
+  autoOpen?: boolean | undefined;
+}
+
+export interface SyncPendingEventsResult extends PartitionUiEventsResult {
+  mountedEvents: UiEventItemInput[];
+  uiBusy: UiEventBusyState | null;
+  activeImmediate: UiEventItemInput | null;
 }
 
 export interface UiEventModalHost {
@@ -56,7 +81,11 @@ export interface UiEventModalHost {
     items: readonly UiEventItemInput[] | null | undefined,
     options?: HandleUiEventsOptions,
   ): Promise<PartitionUiEventsResult>;
-  syncPendingEvents(options?: HandleUiEventsOptions): Promise<PartitionUiEventsResult>;
+  syncPendingEvents(options?: SyncPendingEventsOptions): Promise<SyncPendingEventsResult>;
+  openMountedEvent(
+    mountedItem: UiEventItemInput,
+    options?: HandleUiEventsOptions,
+  ): Promise<boolean>;
   reset(): void;
   dispose(): void;
 }

@@ -327,61 +327,6 @@ export const GmActionCallSchema = z
   .strict();
 export type GmActionCall = z.infer<typeof GmActionCallSchema>;
 
-/**
- * 升级标记：把已兑现等级对应的可分配点数花到档内配置的加点目标上。
- * 结算在决策规划器内（与台词/动作同批、先于动作），不产生独立步骤；
- * 目标名 = progression 加点目标表的 id（解析到该目标配置的 vars 相对路径与每点增量模式）。
- * 至多一个；可与任何其它标记共存。
- */
-export const UpgradeAllocationSchema = z
-  .object({
-    target: z.string().min(1),
-    points: z.number().int().positive(),
-  })
-  .strict();
-export type UpgradeAllocation = z.infer<typeof UpgradeAllocationSchema>;
-export const UpgradeMarkerSchema = z
-  .object({
-    type: z.literal("upgrade"),
-    allocations: z.array(UpgradeAllocationSchema).min(1),
-  })
-  .strict();
-export type UpgradeMarker = z.infer<typeof UpgradeMarkerSchema>;
-
-/**
- * 技能候选摘要（升级流程 result/历史卡/前端展示面）：name 唯一标识一个候选，
- * describe/effects 为注入与人读文本，action = 对应主动技能的动作名（被动技能省略）。
- */
-export interface SkillOptionSummary {
-  name: string;
-  describe: string;
-  effects: string;
-  /** 世界包预置分类（可选；缺省 = other） */
-  category?: string;
-  action?: string;
-}
-
-/** 升级技能子对话的单轮记录（一次升级事件可连续多轮；每轮单选或放弃）。 */
-export interface SkillRoundSummary {
-  /** 本轮候选面（生成失败 = 空数组） */
-  options: SkillOptionSummary[];
-  /** 本轮选中技能名；null = 放弃、生成/选择失败（note 记原因） */
-  chosen: string | null;
-  /** 本轮未获得技能的原因（放弃不记） */
-  note?: string;
-}
-
-/**
- * 前几轮摘要（同一升级事件内，作为后续轮次 skill.generate / character.upgrade 的显式输入）：
- * 候选名清单 + 该轮最终选择/放弃/失败原因。
- */
-export interface PreviousSkillRound {
-  round: number;
-  candidates: readonly string[];
-  chosen: string | null;
-  note?: string;
-}
-
 /** 邀请扩员模式（contact 管邀请者侧、confirm 管被邀请者侧，各自独立；缺省 private）。 */
 export const InvitationModeSchema = z.enum(["private", "public"]);
 export type InvitationMode = z.infer<typeof InvitationModeSchema>;
@@ -447,7 +392,6 @@ export const MarkerSchema = z.discriminatedUnion("type", [
   WakeMarkerSchema,
   ConfirmMarkerSchema,
   ActionMarkerSchema,
-  UpgradeMarkerSchema,
 ]);
 export type Marker = z.infer<typeof MarkerSchema>;
 
@@ -473,6 +417,8 @@ export const UiEventResponseSchema = z
     pendingId: z.string().min(1).optional(),
     vars: z.record(z.string(), z.unknown()).optional(),
     dismiss: z.literal(true).optional(),
+    done: z.boolean().optional(),
+    summary: z.string().min(1).optional(),
   })
   .strict()
   .superRefine((item, ctx) => {
@@ -488,9 +434,49 @@ export const UiEventResponseSchema = z
         code: z.ZodIssueCode.custom,
         message: "ui_event_responses 的 vars 不能为空对象；若放弃请使用 dismiss: true",
       });
+    } else if (hasDismiss && item.done !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["done"],
+        message: "ui_event_responses 使用 dismiss: true 时不能同时指定 done",
+      });
     }
   });
 export type UiEventResponse = z.infer<typeof UiEventResponseSchema>;
+
+/** NPC 即时界面事件多步交互动作：调用生成器 / 提交变量 / 放弃退出。 */
+export const NpcUiEventActionSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("call_generator"),
+    generator: z.string().min(1),
+    spec: z.string().min(1).optional(),
+    count: z.number().int().min(1).max(10).optional(),
+    excludeNames: z.array(z.string().min(1)).optional(),
+  }).strict(),
+  z.object({
+    action: z.literal("submit"),
+    vars: z.record(z.string(), z.unknown()),
+    done: z.boolean().optional(),
+    summary: z.string().min(1).optional(),
+  }).strict(),
+  z.object({
+    action: z.literal("dismiss"),
+    summary: z.string().min(1).optional(),
+  }).strict(),
+]);
+export type NpcUiEventAction = z.infer<typeof NpcUiEventActionSchema>;
+
+/** 界面事件按需生成器调用请求。 */
+export const UiEventGenerateRequestSchema = z.object({
+  event: z.string().min(1),
+  generator: z.string().min(1),
+  pendingId: z.string().min(1).optional(),
+  spec: z.string().min(1).optional(),
+  count: z.number().int().min(1).max(10).optional(),
+  excludeNames: z.array(z.string().min(1)).optional(),
+  previewVars: z.record(z.string(), z.unknown()).optional(),
+}).strict();
+export type UiEventGenerateRequest = z.infer<typeof UiEventGenerateRequestSchema>;
 
 /**
  * 角色决策包 = 纯结构（action/dialogue/inner 均可省略，字段非空；标记互斥等结构 refine）。
@@ -517,6 +503,8 @@ export const DecisionPackageSchema = z.object({
   visibility: z.enum(["A", "B"]).optional(),
   /** 界面事件响应：提交受控变量写入或放弃待处理界面事件 */
   ui_event_responses: z.array(UiEventResponseSchema).min(1).optional(),
+  /** 界面事件摘要标记（供角色或事件流水记录） */
+  ui_markers: z.array(z.string().min(1)).optional(),
 }).strict().refine((pkg) => {
   const types = new Set((pkg.markers ?? []).map((m) => m.type));
   return !(types.has("gm_request") && types.has("leave"));
@@ -525,11 +513,6 @@ export const DecisionPackageSchema = z.object({
 }, { message: "action 标记至多一个" }).refine((pkg) => {
   return (pkg.markers ?? []).filter((m) => m.type === "wake").length <= 1;
 }, { message: "wake 标记至多一个" }).refine((pkg) => {
-  const upgrades = (pkg.markers ?? []).filter((m) => m.type === "upgrade");
-  if (upgrades.length > 1) return false;
-  const targets = upgrades.flatMap((m) => m.allocations.map((a) => a.target));
-  return new Set(targets).size === targets.length;
-}, { message: "upgrade 标记至多一个且同一属性不得重复加点" }).refine((pkg) => {
   const markers = pkg.markers ?? [];
   if (!markers.some((m) => m.type === "action")) return true;
   return markers.every((m) => m.type === "action" || m.type === "gm_request");

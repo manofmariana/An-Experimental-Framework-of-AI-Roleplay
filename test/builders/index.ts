@@ -90,8 +90,6 @@ export const TEST_VARS_TEMPLATE_RAW = {
             { sys: "cid" },
             { sys: "location" },
             { sys: "channel" },
-            { sys: "upgradable" },
-            { sys: "has_bonus" },
           ],
         },
       },
@@ -253,7 +251,6 @@ export function buildSysStructsRaw(overrides?: Record<string, unknown>): Record<
     varsTags: { world: {}, character: {} },
     effectsRegistry: { patterns: {} },
     abilitiesRegistry: { abilities: {}, channels: {} },
-    progression: null,
     triggers: [],
     mapsRegistry: structuredClone(EMPTY_MAPS_REGISTRY),
     uiEventsRegistry: {},
@@ -638,7 +635,6 @@ export function buildPromptsFile(): PromptsFile {
   return {
     templates: {
       "character.decision": { id: "character.decision", modules: [] },
-      "character.upgrade": { id: "character.upgrade", modules: [] },
       "secondary.decision": { id: "secondary.decision", modules: [] },
       "skill.generate": { id: "skill.generate", modules: [] },
       "gm.adjudication": { id: "gm.adjudication", modules: [] },

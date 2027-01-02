@@ -1,5 +1,5 @@
 /**
- * 分类数组溢出选择面板（游玩页固定区，与技能升级子对话同构）。
+ * 分类数组溢出选择面板（游玩页固定区）。
  *
  * 服务端在分类数组满容量且策略要求玩家决策时下发 overflow_choice_request（三种交互
  * 策略），本面板把 existing / incoming 渲染成可读候选，并把玩家决策经 protocol 的
@@ -10,7 +10,7 @@
  *                  新元素追加）
  * - ask-choose   → 候选剔除面板（允许跳过）：{ kind: "evict", index } 或 { kind: "skip" }
  *
- * 与 skill-dialogue 一致：面板不随游玩页输入闸禁用（busy 期间仍可点）；提交中靠
+ * 面板不随游玩页输入闸禁用（busy 期间仍可点）；提交中靠
  * pending 标志防连点，失败原地显示原因。overflow_choice_settled 携带同一 choiceId
  * 到达时清空隐藏；会话切换/卸载由编排层 reset。
  *

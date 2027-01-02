@@ -107,6 +107,10 @@ type TriggerWithdrawal =
       path: string;
       before: unknown;
       before_exists: boolean;
+    }
+  | {
+      kind: "ui_event";
+      pendingId: string;
     };
 
 interface TriggerActiveEntry {
@@ -550,8 +554,30 @@ function executeEffect(
     }
     case "ui_event": {
       const event = renderTemplateText(effect.event, scope, primary);
-      const payload = effect.payload === undefined ? {} : (renderPayload(effect.payload, scope, primary) as Record<string, unknown>);
-      if (effect.target === undefined) {
+      const payload =
+        effect.payload === undefined
+          ? {}
+          : (renderPayload(effect.payload, scope, primary) as Record<string, unknown>);
+      const parsedSys = parseSys(truth.sys.saveData());
+      const registryEntry = parsedSys.uiEventsRegistry[event];
+      const explicitMode = effect.mode ?? registryEntry?.mode;
+      const mode = explicitMode ?? "on_turn";
+      const explicitScope = effect.scope ?? registryEntry?.scope;
+      const effectiveScope = explicitScope ?? "actor";
+      const resolveLocationNameFromBindings = (): string | undefined => {
+        for (const value of Object.values(tuple.bindings)) {
+          if (isPlainObject(value) && isPlainObject(value["location"])) {
+            const locName = scalarOfNode(value["location"]["name"]);
+            if (typeof locName === "string" && locName.trim() !== "") return locName.trim();
+          }
+        }
+        const rawPayloadLoc = payload["locationName"];
+        if (typeof rawPayloadLoc === "string" && rawPayloadLoc.trim() !== "") {
+          return rawPayloadLoc.trim();
+        }
+        return undefined;
+      };
+      if (effect.target === undefined && mode !== "persistent") {
         uiEventsOut.push({
           event,
           payload,
@@ -560,14 +586,47 @@ function executeEffect(
         });
         return false;
       }
-      const targetCid = resolveCid(truth, evaluateTarget(effect.target, scope, primary));
+      if (effect.target === undefined && mode === "persistent") {
+        if (effectiveScope === "actor") return false;
+        const pendingId = makePendingUiEventId(
+          undefined,
+          event,
+          trigger.id,
+          tuple.bindingKey !== "" ? tuple.bindingKey : undefined,
+        );
+        const locationName =
+          effectiveScope === "location" ? resolveLocationNameFromBindings() : undefined;
+        const current = truth.sys.pendingUiEvents;
+        const existing = current.find((item) => item.id === pendingId);
+        const entry: PendingUiEvent = {
+          id: pendingId,
+          event,
+          payload,
+          triggerId: trigger.id,
+          ...(tuple.bindingKey !== "" ? { bindingKey: tuple.bindingKey } : {}),
+          mode: "persistent",
+          scope: effectiveScope,
+          ...(locationName !== undefined ? { locationName } : {}),
+          ...(existing?.generateCalls !== undefined ? { generateCalls: existing.generateCalls } : {}),
+        };
+        if (effect.lifecycle === "while_true") {
+          withdrawals.push({ kind: "ui_event", pendingId });
+        }
+        if (existing !== undefined && sameJson(existing, entry)) return false;
+        const next =
+          existing !== undefined
+            ? current.map((item) => (item.id === pendingId ? entry : item))
+            : [...current, entry];
+        passChanges.push(truth.sys.writeRaw("pending_ui_events", next));
+        return false;
+      }
+      const targetCid = resolveCid(truth, evaluateTarget(effect.target!, scope, primary));
       if (targetCid === undefined) return false;
       const targetState = truth.characters.get(targetCid);
       if (targetState === undefined || targetState.alive === false) return false;
       const isPlayer = targetState.isPlayer === true;
-      if (!isPlayer) {
-        const parsedSys = parseSys(truth.sys.saveData());
-        if (parsedSys.uiEventsRegistry[event]?.npc === undefined) return false;
+      if (!isPlayer && registryEntry?.npc === undefined && !(mode === "persistent" && effectiveScope !== "actor")) {
+        return false;
       }
       const pendingId = makePendingUiEventId(
         targetCid,
@@ -575,6 +634,14 @@ function executeEffect(
         trigger.id,
         tuple.bindingKey !== "" ? tuple.bindingKey : undefined,
       );
+      const locationName =
+        effectiveScope === "location"
+          ? targetState.location.name.trim() !== ""
+            ? targetState.location.name.trim()
+            : resolveLocationNameFromBindings()
+          : undefined;
+      const current = truth.sys.pendingUiEvents;
+      const existing = current.find((item) => item.id === pendingId);
       const entry: PendingUiEvent = {
         id: pendingId,
         event,
@@ -582,9 +649,14 @@ function executeEffect(
         payload,
         triggerId: trigger.id,
         ...(tuple.bindingKey !== "" ? { bindingKey: tuple.bindingKey } : {}),
+        ...(explicitMode !== undefined ? { mode } : {}),
+        ...(explicitScope !== undefined ? { scope: effectiveScope } : {}),
+        ...(locationName !== undefined ? { locationName } : {}),
+        ...(existing?.generateCalls !== undefined ? { generateCalls: existing.generateCalls } : {}),
       };
-      const current = truth.sys.pendingUiEvents;
-      const existing = current.find((item) => item.id === pendingId);
+      if (effect.lifecycle === "while_true") {
+        withdrawals.push({ kind: "ui_event", pendingId });
+      }
       if (existing !== undefined && sameJson(existing, entry)) return false;
       const next =
         existing !== undefined
@@ -640,7 +712,10 @@ function withdrawalsOf(raw: unknown): TriggerWithdrawal[] {
     (item): item is TriggerWithdrawal =>
       isPlainObject(item) &&
       typeof item["kind"] === "string" &&
-      (item["kind"] === "object_tag" || item["kind"] === "content_tag" || item["kind"] === "set_var"),
+      (item["kind"] === "object_tag" ||
+        item["kind"] === "content_tag" ||
+        item["kind"] === "set_var" ||
+        item["kind"] === "ui_event"),
   );
 }
 
@@ -704,6 +779,13 @@ function applyWithdrawals(
             deps,
           ),
         );
+      } else if (withdrawal.kind === "ui_event") {
+        const pendingId = withdrawal.pendingId;
+        if (typeof pendingId !== "string") continue;
+        const current = truth.sys.pendingUiEvents;
+        const remaining = current.filter((item) => item.id !== pendingId).map((item) => ({ ...item }));
+        if (remaining.length === current.length) continue;
+        changes.push(truth.sys.writeRaw("pending_ui_events", remaining));
       } else {
         const path = withdrawal.path;
         if (typeof path !== "string") continue;

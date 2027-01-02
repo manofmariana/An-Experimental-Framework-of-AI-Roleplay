@@ -14,6 +14,9 @@ export const UI_MSG = Object.freeze({
   STATE: "ofair:ui:state",
   SUBMIT: "ofair:ui:submit",
   RESULT: "ofair:ui:result",
+  GENERATE: "ofair:ui:generate",
+  GENERATE_RESULT: "ofair:ui:generate-result",
+  CONTEXT: "ofair:ui:context",
   RESIZE: "ofair:ui:resize",
   CLOSE: "ofair:ui:close",
   PICK_AVATAR: "ofair:ui:pick-avatar",
@@ -77,6 +80,8 @@ export function normalizeUiMessage(raw) {
       return { kind: "state", raw };
     case UI_MSG.SUBMIT:
       return { kind: "submit", raw };
+    case UI_MSG.GENERATE:
+      return { kind: "generate", raw };
     case UI_MSG.RESIZE:
       return { kind: "resize", raw };
     case UI_MSG.CLOSE:
@@ -94,7 +99,38 @@ export function normalizeUiSubmitMessage(msg) {
   const requestId =
     typeof source.requestId === "string" && source.requestId !== "" ? source.requestId : null;
   const vars = sanitizeVars(source.vars);
-  return { requestId, vars };
+  const done = typeof source.done === "boolean" ? source.done : true;
+  const summary = nonEmptyTrimString(source.summary) ?? undefined;
+  const dismiss = source.dismiss === true;
+  return {
+    requestId,
+    vars,
+    done,
+    ...(summary !== undefined ? { summary } : {}),
+    dismiss,
+  };
+}
+
+/** 规范化游玩期 AI 生成请求消息 `ofair:ui:generate`。 */
+export function normalizeUiGenerateMessage(msg) {
+  const source = isPlainObject(msg) ? msg : {};
+  const requestId =
+    typeof source.requestId === "string" && source.requestId !== "" ? source.requestId : null;
+  const generator = typeof source.generator === "string" ? source.generator.trim() : "";
+  const out = { requestId, generator };
+  if (source.spec !== undefined) out.spec = source.spec;
+  if (typeof source.count === "number" && Number.isInteger(source.count) && source.count > 0) {
+    out.count = source.count;
+  }
+  if (Array.isArray(source.excludeNames)) {
+    out.excludeNames = source.excludeNames
+      .filter((entry) => typeof entry === "string" && entry.trim() !== "")
+      .map((entry) => entry.trim());
+  }
+  if (isPlainObject(source.previewVars)) {
+    out.previewVars = sanitizeVars(source.previewVars);
+  }
+  return out;
 }
 
 /** 规范化创角页上报的 `ofair:ui:state` 消息。 */
@@ -175,7 +211,7 @@ export function buildUiInitPayload(options = {}) {
     };
   }
 
-  return {
+  const out = {
     ...base,
     revision:
       typeof opts.revision === "number" && Number.isFinite(opts.revision) ? opts.revision : null,
@@ -183,6 +219,14 @@ export function buildUiInitPayload(options = {}) {
     world: isPlainObject(opts.world) ? opts.world : null,
     player: isPlainObject(opts.player) ? opts.player : null,
   };
+  const mode = nonEmptyTrimString(opts.mode);
+  if (mode !== null) out.mode = mode;
+  const pendingId = nonEmptyTrimString(opts.pendingId);
+  if (pendingId !== null) out.pendingId = pendingId;
+  if (Array.isArray(opts.generators) || isPlainObject(opts.generators)) {
+    out.generators = opts.generators;
+  }
+  return out;
 }
 
 /** 构造头像剪裁结果回发载荷 `ofair:ui:avatar-picked`。 */
@@ -212,7 +256,42 @@ export function buildUiResultPayload(options = {}) {
   };
   if (opts.revision !== undefined) out.revision = opts.revision;
   if (opts.changedPaths !== undefined) out.changedPaths = opts.changedPaths;
+  if (typeof opts.done === "boolean") out.done = opts.done;
   if (typeof opts.error === "string" && opts.error !== "") out.error = opts.error;
+  return out;
+}
+
+/** 构造游玩期 AI 生成结果回发载荷 `ofair:ui:generate-result`。 */
+export function buildUiGenerateResultPayload(options = {}) {
+  const opts = isPlainObject(options) ? options : {};
+  const requestId =
+    typeof opts.requestId === "string" && opts.requestId !== "" ? opts.requestId : null;
+  const out = {
+    type: UI_MSG.GENERATE_RESULT,
+    requestId,
+    ok: opts.ok === true,
+  };
+  if (Array.isArray(opts.items)) out.items = opts.items;
+  if (typeof opts.remainingCalls === "number" && Number.isFinite(opts.remainingCalls)) {
+    out.remainingCalls = opts.remainingCalls;
+  }
+  if (typeof opts.error === "string" && opts.error !== "") out.error = opts.error;
+  return out;
+}
+
+/** 构造游玩期多轮上下文刷新载荷 `ofair:ui:context`。 */
+export function buildUiContextPayload(options = {}) {
+  const opts = isPlainObject(options) ? options : {};
+  const out = {
+    type: UI_MSG.CONTEXT,
+    revision:
+      typeof opts.revision === "number" && Number.isFinite(opts.revision) ? opts.revision : null,
+    world: isPlainObject(opts.world) ? opts.world : null,
+    player: isPlainObject(opts.player) ? opts.player : null,
+    payload: opts.payload !== undefined ? opts.payload : null,
+  };
+  const pendingId = nonEmptyTrimString(opts.pendingId);
+  if (pendingId !== null) out.pendingId = pendingId;
   return out;
 }
 
@@ -243,6 +322,18 @@ export function normalizeUiEventMap(raw) {
         ? raw.items
         : null;
 
+  function normalizeEntryMeta(entry) {
+    const mode = nonEmptyTrimString(entry.mode);
+    const scope = nonEmptyTrimString(entry.scope);
+    const hasGenerators = Array.isArray(entry.generators) || isPlainObject(entry.generators);
+    return {
+      ...(typeof entry.title === "string" ? { title: entry.title.trim() } : {}),
+      ...(mode !== null ? { mode } : {}),
+      ...(scope !== null ? { scope } : {}),
+      ...(hasGenerators ? { generators: entry.generators } : {}),
+    };
+  }
+
   if (list !== null) {
     for (const entry of list) {
       if (!isPlainObject(entry)) continue;
@@ -253,7 +344,7 @@ export function normalizeUiEventMap(raw) {
         ...entry,
         event,
         entryUrl,
-        ...(typeof entry.title === "string" ? { title: entry.title.trim() } : {}),
+        ...normalizeEntryMeta(entry),
       });
     }
     return map;
@@ -269,7 +360,7 @@ export function normalizeUiEventMap(raw) {
         ...entry,
         event,
         entryUrl,
-        ...(typeof entry.title === "string" ? { title: entry.title.trim() } : {}),
+        ...normalizeEntryMeta(entry),
       });
     }
   }

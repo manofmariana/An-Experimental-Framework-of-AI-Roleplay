@@ -59,7 +59,6 @@
     "test/categoryArrays.test.ts",
     "test/effectsScan.test.ts",
     "test/systemChar.test.ts",
-    "test/progression.test.ts",
     "test/statusBarTemplate.test.ts",
     "test/webUiComponents.test.ts",
     "test/webShell.test.ts",
@@ -149,9 +148,6 @@
     "test/configService.test.ts",
     "test/incidentFlow.test.ts",
     "test/derivedCascade.test.ts",
-    "test/progressionFlow.test.ts",
-    "test/skillFlow.test.ts",
-    "test/skillDialogue.test.ts",
     "test/statusBarFlow.test.ts",
     "test/deathLifecycle.test.ts",
     "test/statusEffects.test.ts",
@@ -159,7 +155,8 @@
     "test/charCreateFlow.test.ts",
     "test/instanceGenerateFlow.test.ts",
     "test/mapTravelRuntime.test.ts",
-    "test/npcUiEventsFlow.test.ts"
+    "test/npcUiEventsFlow.test.ts",
+    "test/uiEventTransactions.test.ts"
   ],
   "integration": [
     "test/serverApi.test.ts",

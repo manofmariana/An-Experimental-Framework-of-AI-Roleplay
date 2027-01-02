@@ -93,14 +93,14 @@
   - `expr`：支持 `number` / `string` / `boolean` 三类标量末端（`binds` 可绑同根三类标量末端或 `scan`；装配期拒绝对从动公式使用含骰子表达式；`boolean` 末端自动将数值比较/逻辑结果归真，`string` 末端严格要求字符串结果）；
   - `get_buffs`：限 `number` 末端（见 §1.6）；
   - `dice_sum`：限 `string` 末端，汇总装备/状态等来源的受限骰子加值表达式为归一化字符串（见 §1.6）；
-  - `union`：限 `string_list` / 对象侧集合末端（`cid` / `location` 读取 `location.coords[*].regions ∪ location.name` / `channel` 持频道时并入 `channel_methods` / `upgradable` / `has_bonus` 项从投影实例直读）。
+  - `union`：限 `string_list` / 对象侧集合末端（`cid` / `location` 读取 `location.coords[*].regions ∪ location.name` / `channel` 持频道时并入 `channel_methods` 项从投影实例直读）。
 - **公式求值器（`src/shared/formula.ts`）**：
   - 多态求值：`evaluateValue`（`number | string | boolean`）与向后兼容数值入口 `evaluate`；
   - 支持字符串字面量与 `+` 拼接、布尔字面量、欧几里得非负余数 `%` / `mod(a, b)`；
   - 惰性短路分支：`if(cond, then, else)` / `match(c1, v1, ..., default)` / `switch(target, k1, v1, ..., default)`（未命中分支不求值、不消费骰子）；
   - 一等动态掷骰函数：`roll(face, dice?, times?, keep?)`（`NdM` 为语法糖）与受限骰子串动态投掷函数 `roll_expr(expr, diceMult?)`（1–2 参数，`diceMult` 缺省 `1` 且仅倍增骰数不倍增常数项；静态置 `hasDice = true`，从动/`active_when`/触发器均拒绝，短路分支未命中时不掷骰）。
 - **统一骰子底座（`src/shared/dice.ts`）**：
-  - 全仓全部随机投掷（调度先攻、动作公式、突发结算、状态豁免与周期效果、升级加点）100% 收口至 `rollDice(port, face, dice=1, times=1, keep="high")`（`src/ports.ts` 原样 re-export，全仓零裸调 `DicePort`）。
+  - 全仓全部随机投掷（调度先攻、动作公式、突发结算、状态豁免与周期效果）100% 收口至 `rollDice(port, face, dice=1, times=1, keep="high")`（`src/ports.ts` 原样 re-export，全仓零裸调 `DicePort`）。
   - 受限骰子表达式纯原语：`ParsedDiceExpr`、`parseDiceExpr`、`formatDiceExpr`、`normalizeDiceExpr`、`rollDiceExpr(port, expr, diceMultiplier=1)`（经 `src/ports.ts` re-export）。语法仅允许空串或由 `+`/`-` 连接的 `NdM`/`dM` 骰子项（大小写不敏感，`1 <= N <= 1000`、`1 <= M <= 10000`）与整数常数项（`0 <= C <= 1_000_000`），合并同面并按面数升序归一，单面乘后骰数上限 `10000`；`rollDiceExpr` 仅倍增骰数、不倍增常数项，空串或 `diceMultiplier = 0` 不触发 `rollDice` 且零 `RollRecord`；非零骰项全部经 `rollDice` 落入 `RollRecord` 追踪。
   - 零侵入只读追踪器：`wrapDicePort` / `withRollContext` / `annotateRollsSince`——仅在追踪包裹态下采集轻量 `RollRecord[]`（`source` / `label` / `formula` / `face` / `dice` / `times` / `keep` / `rolls: number[][]` / `kept` / `total` / `gate` / `actorCid` / `targetCid`），不改变底层 `DicePort` 调用序列与确定性。
   - 步骤归档：`GameSession` 将非空 `rolls` 作为纯展示旁路元数据随步骤归档于 `result.rolls`（绝不进入 LLM 提示词、`EventsStore` 或 `workingset`），经 `historyProjection.ts` 透传至前端供主舞台骰子角标展示，并天然随回滚同步。
@@ -217,7 +217,7 @@
 
 - **纯变量 DNF 范式与多轴嵌套量词**：
   - 每条触发器声明 `0..N` 个外层绑定轴 `bindings: [{var, source}]`、`1..N` 条析取分支 `branches`（分支间 `∨`，分支内纯变量条件合取 `∧`）与共享效果链 `effects`。
-  - 条件求值无骰子、确定性、`ref` overlay 与 `active_when` 感知，支持 `all` / `any` / `count_where` / `sum_where` / `len` / `has_tag` / `has_ability`（嵌套深度上限 `MAX_QUANTIFIER_DEPTH = 3`）、`${expr}` 与 `%` 模板插值，以及跨轴顶层合取等值键哈希索引剪枝 `evaluateBindingTuples`。
+  - 条件求值无骰子、确定性、`ref` overlay 与 `active_when` 感知，支持量词与内建 `all` / `any` / `count_where` / `sum_where` / `len` / `floor` / `ceil` / `round` / `abs` / `min` / `max` / `if`（惰性求值）/ `contains` / `last` / `has_tag` / `has_ability`（嵌套深度上限 `MAX_QUANTIFIER_DEPTH = 3`，支持函数调用结果后缀成员/下标访问如 `last(c.workingset).ui_markers`）、`${expr}` 与 `%` 模板插值，以及跨轴顶层合取等值键哈希索引剪枝 `evaluateBindingTuples`。
 - **4 条内置只读核心触发器与防篡改**：
   - `parseTriggersRegistry` 始终合并并守护 `sys_gm_interval`、`sys_upgrade_ready`、`sys_death_cleanup`、`sys_contact_channel` 的全部 `readonly: true` 核心分支、绑定轴与内置效果前缀（不允许删改或禁用；允许作者追加平行非只读 `∨` 分支与尾部额外效果）。
   - 自定义触发器不得占用 `sys_` 前缀或把分支标为 `readonly: true`。
@@ -228,9 +228,10 @@
   - 10 类效果：`object_tag` / `content_tag` / `set_var` / `copy_item` / `remove_item` / `apply_status` / `remove_status` / `set_dead` / `trigger_gm` / `ui_event`（复用 `src/truth/varOps.ts` 与 `src/application/statusEffects.ts`）。
 - **世界包与通信通道**：
   - 世界包可选文件 `triggers.json`（缺文件 = 仅内置触发器）经 `GET/PUT /api/worlds/:setId/triggers` 读写校验，并在新会话拷入 `sys.json`。
-  - 触发器产出的 `ui_event` 按是否声明可选 `target` 分流：
-    - 省略 `target`（全局事件）：随 `CommitNotice` → `SessionTransition.changed.uiEvents` 即时广播至前端 WS 客户端（含 `rollback_and_continue` 合并窗口，提交失败自动丢弃）。
-    - 指定 `target`（绑定角色事件）：仅在对应角色的常规活动轮次触发——目标角色阵亡或为未配置 `npc` 块的 NPC 时静默忽略；玩家与配置了 `npc` 块的 NPC 均落盘写入 `sys.pending_ui_events`（稳定键 `${targetCid}::${event}::${triggerId}::${bindingKey ?? ""}`，经 `sys.writeRaw` 产出可回溯 `VarChange`，同键幂等更新不重复入队）。
+  - 触发器产出的 `ui_event` 按生命周期模式（`mode`：`on_turn` 缺省 / `immediate` / `persistent`）与作用域（`scope`：`actor` / `location` / `global`）分流：
+    - 省略 `target` 的即时广播（全局瞬态）：随 `CommitNotice` → `SessionTransition.changed.uiEvents` 即时广播至前端 WS 客户端（含 `rollback_and_continue` 合并窗口，提交失败自动丢弃）；
+    - 声明 `mode: "persistent"`（非阻塞持续挂载面板，支持 `scope: "actor" | "location" | "global"` 与 `lifecycle: "while_true"` 下降沿自动撤回，`non-actor` 可省略 `targetCid`）：落盘写入 `sys.pending_ui_events` 并经 `locationName` / `scope` 投影为同域角色可见的挂载事件筹码；
+    - `on_turn`（缺省，常规活动轮强制处理）与 `immediate`（阻塞独占子阶段，紧跟 `prose` 之后、先于时钟推进与下一行动者选择）：目标角色阵亡或（非 `persistent` 时）未配置 `npc` 块的 NPC 静默忽略；符合条件者落盘写入 `sys.pending_ui_events`（稳定键 `${targetCid}::${event}::${triggerId}::${bindingKey ?? ""}`，经 `sys.writeRaw` 产出可回溯 `VarChange`，同键幂等更新不重复入队）。
 
 ### 1.12 次级单位与创角 GM
 
@@ -252,109 +253,47 @@
 
 - WS snapshot/transition 与 `PUT /api/session/state` 的 `characters` 一律单树。
 - `GET /api/framework` 下发框架声明 raw + 策略表（及内置 TAG 常量 `systemTags` / `tagCategories`）。
-- `GET/PUT /api/session/state/sys` 含 `progression` 单键。
-- 当前 `schema_version = 48`；版本闸只认当前值，不匹配的存档一律拒载、无迁移。
+- 当前 `schema_version = 49`；版本闸只认当前值，不匹配的存档一律拒载、无迁移。
 
 ---
 
-## 2. 进度：经验、等级与点数（原 §3.6）
+## 2. 双生命周期界面事件、工作集标记与自由等级字段
 
-### 2.1 等级容器（`level`）
+### 2.1 自由数值系统字段（`level` / `bonus`）
 
-- 角色 `level = {current, upgraded}`（系统字段）：
-  - `current`：当前等级（事实，可经 delta 写）；
-  - `upgraded`：「已处理升级事件的等级」水位（机制唯一写，开局 = `current`；只在一次升级事件全部处理完后置为 `current`）。
-- Incident 错位度读 `level.current`；世界包角色文件写完整容器。
+- 角色 `level = {current, upgraded}` 与 `bonus` 均为**普通自由数值系统字段**；框架不内置经验曲线、发点钩子、加点目标表或专用升级管线。
+- Incident 错位度仍读取 `level.current`；世界包可按需通过 `triggers.json` 的纯变量数学表达式（如 `floor`/`ceil`/`round`/`abs`/`min`/`max`/`if`）与自定义 `ui/` 前端事件自由读写 `level`、`bonus` 与任意作者数值（参见 `data/assets/baitan/triggers.json` 与 `data/assets/baitan/ui/level_up/` 参考实现）。
 
-### 2.2 经验与分段曲线（`progression.json`）
+### 2.2 工作集通用界面标记（`workingset.ui_markers`）
 
-- 经验是作者变量（模板声明），表示**当前等级内已积累的经验**（每级从 `0` 起，不是累计总经验）。
-- 世界包 `progression.json`（可选，档内副本 = `sys.progression`）声明：
-  - `expPath`：`characters.{cid}.<路径>`（装配期解析到合并声明树的 `number` 末端）；
-  - 分段曲线 `[{untilLevel, perLevel}]`（`perLevel` = 从当前级升到下一级所需；`untilLevel` 严格递增、`null` 只能末段；一级一阈值 = 每段一级）。
-- **结算时机**：**只有写 exp 时**结算溢出（GM delta；新档装配时对种子 exp 结算一次）：`while (exp >= 需要) { exp -= 需要; level += 1 }`，余数结转下一级、可一次升多级；升级与 exp 余数、事件式发点同批落账。
-- **直编与降级口径**：直编等级/经验不触发结算（人工调试），无每步反查物化；`downgrade=regrant` 时降级把 `upgraded` 一并下调。无配置 = 经验不被消费。
+- `workingset_item` 新增可选系统末端 `ui_markers: string_list`（`CHARACTER_FIELD_POLICY["workingset.ui_markers"] = { presence: "optional", write: "program" }`）；
+- 角色决策包支持可选 `ui_markers?: string[]`（与玩家/NPC 完全同构），由程序写入当步 `workingset` 条目；
+- `triggers.json` 可用 `contains(last(c.workingset).ui_markers, "<marker>")` 等声明式表达式统一开启主动升级、商店、任务板等 `immediate` 或 `persistent` 界面事件，不再为新业务增加封闭枚举标记。
 
-### 2.3 事件式发点（`bonus` 单账本）
+### 2.3 双生命周期与生成器白名单（`ui/events.json`）
 
-- 角色 `bonus`（系统字段，已发未花，开局 `0`）是唯一账本。
-- 发点只在 `level.current` 被程序写入且增加时发生：`credit = floor(newLevel − max(oldLevel, upgraded)) × pointsPerLevel`，`credit > 0` 时 `bonus += credit`（等级不增加绝不发点，无需额外水位字段；`upgraded` 只在升级事件处理完成后推进）。
-- **两条写路径**：
-  1. 行动者步开始的曲线物化（`syncProgressLevels`）；
-  2. GM deltas 写 `characters.{cid}.level.current`（事件式升级）。
-- **直编与回档**：状态直编（整体替换）视为人工调试，不自动发点。回档/重放时 `bonus` 与等级变化在同一批 `VarChange` 中，反向自然还原。
+- 每个事件入口可声明：
+  - `mode`：`"on_turn"`（缺省，常规活动轮强制处理）| `"immediate"`（阻塞独占子阶段，紧跟 `prose` 之后、先于时钟推进与下一行动者选择）| `"persistent"`（非阻塞持续挂载面板筹码，支持 `scope: "actor" | "location" | "global"` 与 `lifecycle: "while_true"` 下降沿撤回）；
+  - `generators: Record<string, UiEventGeneratorConfig>`：显式白名单，字段含 `id` / `typeName` / `targetPath` / `mode`（`"append" | "set"`）/ `defaultCount` / `maxCount` / `withAction` / `allowedNestedTypes` / `needsGmOnComplete` / `specHint` / `autoRun` / `maxCalls` / `npcMaxCalls`；
+  - `npc`：`{ prompt?, contextPaths?, allowedPaths?, returnSyntax?, maxRounds? }`（`maxRounds` 为 `1..20` 整数）。
+- `PendingUiEvent` 支持可选 `mode` / `scope` / `locationName` / `generateCalls`，非 `actor` 的 `persistent` 事件可省略 `targetCid`。
 
-### 2.4 升级标记与面板（`allocate.targets`）
+### 2.4 干跑预览生成、多轮提交与同构 NPC 执行
 
-- **加点目标表**（`progression.json` 的 `allocate.targets`）：每项 `{id, path, label?, mode, gate?}`（`id` 与 `path` 均表内唯一）：
-  - `path`：`characters.{cid}.<路径>` 绝对路径（可落在任意 `number` 末端，从动变量拒作目标）；
-  - `mode`：`{kind:"fixed", value}`（1 点 = `+value`）或 `{kind:"dice", expr}`（1 点掷一次，增量 = 各次总和）；
-  - `gate`：`{tags?, minLevel?}`（各项满足才可加点：`tags` 所列每个名称都出现在角色有效标签池里——池的来源 = 模板 `union` 项：自身 `attachtags` / 指定子树 / 系统项，技能、物品、装备的 `attachtags` 只有被 `union` 纳入才算；`minLevel` 要求 `level.current` 达到门槛）。
-- **`upgrade` 标记结算**（`DecisionPackage` 的 `{allocations:[{target, points}]}`，`target` = 目标表 `id`、正整数点数，至多一个、可与任何其它标记共存，在 planner 内**先于动作**结算）：
-  1. 要求存在未处理等级（`current > upgraded`，否则整步拒绝「没有待处理的等级」）；
-  2. 校验总额 ≤ `bonus`；
-  3. 逐目标解析 `path` 并校验门控（任一目标锁定 = 整步拒绝）；
-  4. `fixed` 按点加 `value`；`dice` 每点掷一次、整步只投一次（预览副本算出结果，live 复用同一结果，不重掷；编辑重放时若加点请求未变也复用原投掷，改变点数/目标才重掷）；
-  5. 同一 `target` 的条目先合并点数；逐目标读实例现值（未初始化按 `0`），以 `=` 写入「现值 + 增量」（落成显式值）；
-  6. `bonus -= spent`。
-  - **结算不推进 `upgraded`**（技能线多轮结束后由 planner 一次性置为 `current`）；非法整步拒绝。
-  - `result.upgrade.allocations` 逐条记录 `{target, points, delta, rolls?}`（`dice` 模式带各次投掷值）。
-- **游玩页面板接口 `GET /api/progression`**：
-  - 返回配置（`enabled` / `pointsPerLevel` / `downgrade` / `skillOptions` / `skillChoices`）+ 玩家视图（`level` / `bonus` / `canUpgrade`）+ 逐目标 `attributes`（`target=id` / `label` / `path` / `mode` / `modeText` / `value`（`null` = 未初始化）/ `detail`（同层上限与当前）/ `enabled` / `lockedReason?`）+ 技能流程参数；目标集 = 档内 `allocate`，缺省 = 无目标。
-  - 玩家视图的 `canUpgrade = level.current > level.upgraded` 是**唯一入口条件**（`bonus` 仍返回供显示/预算——余额不为零但等级已处理完不可进入）；锁定目标在面板置灰，确认后把标记并入下一次发送（不另发命令）。
-- **兼容与门控边界**：
-  - 缺 `allocate` 的档 = 无加点目标（`allocate: []`），升级只发点不加点。
-  - 门控只作用于**加点结算与玩家面板**；AI 决策面板仍列出全部属性，因此对 NPC 可达目标设门控时，AI 误选未启用目标 = 整步拒绝（与其它非法标记同口径）——作者应避免对 NPC 目标设门控，或在提示词里说明。
+- **干跑预览生成（`POST /api/session/ui-event/generate`）**：按 `generators` 白名单调用 `SkillActivation.generateInstances` + `validateGeneratedInstances` + `previewGeneratedItems`，在克隆预览副本（含可选 `previewVars`）上完成校验并零副作用返回，强制单次串行互斥、`maxCalls` / `npcMaxCalls` 配额与 `AbortSignal` 中止。
+- **多轮与独立提交（`POST /api/session/ui-event/submit`）**：
+  - `done?: boolean`（缺省 `true`）：`done: false` 独立提交新 `revision` 并保留该事件活跃，回发最新 `ofair:ui:context`；
+  - `summary?: string`：提交后向 `EventsStore` 追加一条简洁 `"world"` 事件供后续 GM 与正文自然衔接叙事；
+  - `actions` 写入经 `compileCharacterActions` / `compileWorldActions` 与 `assertActionScopeNameUnique` 二次权威校验。
+- **NPC 同构多轮执行器（`src/application/uiEventNpcFlow.ts`）**：`executeNpcUiEventFlow` 在 `immediate` 独占子阶段驱动 `CharacterActivation.handleUiEvent`（`NpcUiEventActionSchema`：`call_generator` | `submit({ vars, done, summary })` | `dismiss`），支持 `autoRun` 首轮自动预览生成、逐轮按自身 TAG 视野切片 `contextPaths`、干跑重试校验、`maxRounds` 硬上限与 `ui_event_busy` WS 进度广播（`finally` 恒广播 `active: false`）。
 
-### 2.5 数值形态约定（作者按形态声明，框架不校验）
-
-加点只落 `origin` 或 `real`，数值按用途分三种形态：
-
-- **资源型**（HP/MP）：`origin` 是加点落位、`max` 从动（由 `origin` + buff 结算）、`current` 是运行值；GM 直调只应作用于 `current`（`max` 从动后引擎天然拒写；`origin` 不进 GM 视图，靠注入/提示词约束，不做引擎硬约束）。
-- **不可加成长型**（如年龄）：`origin` = 开局值、`current` 从动 = `origin + (世界时钟 − 开局时钟)`。
-- **可加成长型**：`origin` 原始值、`theory` 从动（同 `current` 算法）、`real` 是加点落位且游戏里真正生效的变量。
-- 目标表只按 `path` 写值，框架不校验三种形态是否配齐。
-
-### 2.6 两个系统 TAG 与两段提示词
-
-- 升级入口与余额播报各由一个独立系统 TAG 门控：
-  - **`upgrade`**：标签池 `union` 的 `upgradable` 系统项在 `level.current > level.upgraded` 时并入池，投影层在 `level.upgraded` 末端**常挂**该 TAG（不随条件增删，条件只决定池内是否持有），只门控**升级入口/升级语法段**。
-  - **`bonus`**：`has_bonus` 系统项在 `bonus > 0` 时并入池，投影层在 `bonus` 末端**常挂**该 TAG，只门控**余额播报**。
-- 两个门控统一复用 `extendAllChains`（向对应末端全部既有渠道链追加 `upgrade` / `bonus`，空集合 `[]` → `[[tag]]`，见 [`./tags-and-abilities.md`](./tags-and-abilities.md) §1.4）——池内持有该 TAG = 放行，不持有 = fail。
-- **提示词模块**：
-  - `upgrade_notice`：以 `{characters[*].level.upgraded}` 为门控路径，文案只讲升级（`target` 取加点目标 `id`、每点按目标模式的换算生效、可追加 `{"type":"upgrade","allocations":[...]}`、一次处理全部待处理等级、先加点后动作、未启用属性不可加点），**不引用 `bonus` 路径**；
-  - `bonus_notice`：以 `{characters[*].bonus}` 为门控路径，有余额 = 「你有未使用的 N 点属性点数，可以在下次升级时使用」、无余额 = 「你没有多余的属性点」，**每回合都注入**；
-  - 角色决策模板并列挂 `{{upgrade_notice}}` 与 `{{bonus_notice}}` 两个模块（空模块丢弃）。
-
-### 2.7 技能线（多轮子对话，步内一次提交）
-
-- **配置**：`progression.json` 的 `skillOptions`（缺省 `3`；`0` = 不做技能流程）与 `skillChoices`（缺省 `1`，当前只支持 `1`）。
-- **步内顺序**（升级标记存在时）：
-  1. 加点（不推进 `upgraded`）；
-  2. `rounds = max(0, current − upgraded)`（升级处理前的差值）；
-  3. 同一子对话内连续跑 `n` 轮：
-     - 每轮 `skill.generate` 生成候选（输入 = 该角色面板/等级/属性/可分配点数 + 全部动作（公共 ∪ 该角色私有）+ 候选数 + **前几轮候选与最终选择摘要**）；
-     - 框架校验；
-     - 单选或放弃（**玩家** = 界面选择：`Display.skill_choice` 请求/应答，WebUI 实现；CLI/headless 无实现时回落 AI；**NPC** = `character.upgrade` 契约，同样显式携带前几轮摘要）；
-     - 记录本轮。
-  4. 所有轮结束后把**完整子对话**写进 `result.upgrade.dialogue`（每轮完整 skill/action 定义 + `chosen` + 生成/选择原文），选中的技能/同名动作在该步内整组追加到 `skills` / `actions`，与加点、`upgraded = current` 及该步其它 changes **一次提交**（选择不逐轮落盘；不新增 `seq`，回档/重 roll 天然重跑整步）。
-- **重开编辑（step-edit）**：回滚到该升级步后（它成为当前步），折叠面板可逐轮重新生成（预览副本上跑，不写 live）、编辑候选 JSON、用下拉直接改写本轮选择（含「放弃」）、让 NPC 重新输出选择契约；「应用」= 在 `draft` 上反向该步原有技能/动作段 → 按新对话校验并重放 → 替换 `effects` 里的技能段、更新 `result.upgrade` → `commitTruth` 一次提交（`reason=admin_edit`，`revision+1`、不新增 `seq`）；加点/`upgraded`/动作等非技能 `changes` 原样保留。非当前步的面板只读。
-- **框架校验**：技能四必需键（`effects` 支持 `string` 或键值映射 `{<效果名>: {effect, group?}}`）+ 可选 `category` schema、技能名角色内唯一（与既有 `skills` 及前几轮已选不重名）、动作定义/公式可编译/路径口径与既有动作一致、动作名 = 技能名、动作名在角色可见作用域内唯一；违规 = 本次生成/应用失败。
-- **失败语义**：
-  - 单轮生成（含校验）重试一次仍失败 = 该轮记 `note`、无技能，继续下一轮；
-  - 选择失败 = 该轮 `chosen: null` + `note`；
-  - 放弃 = `chosen: null` 无 `note`；
-  - `skillOptions=0` / 无 `progression` / `rounds = 0` 时只加点并直接 `upgraded = current`（不发技能）；
-  - 中断走既有停止通道。
-- **归档与展示**：`result.upgrade` = `{allocations, spent, remaining, skills?: {rounds:[{options, chosen, note?}]}, dialogue?: {cid, rounds:[{options, chosen, note?, generationRaw?, choiceRaw?}]}}`（无技能流程省略）；历史玩家/角色卡按轮展示升级摘要 + 可折叠子对话面板（当前步可编辑）。
-
-### 2.8 私有动作的提示词注入
+### 2.5 私有动作的提示词注入
 
 - 占位符目录 `private_action_catalog`（落盘路径 `characters[*].actions[*]…`）——`characters` 根的 `cid` 类 TAG 附加使角色只见自己的私有定义。
-- `character.decision` 与 `skill.generate` / `character.upgrade` 模板在公共动作目录之外并列注入它；GM 不注入私有（GM 不用动作标记）。
+- `character.decision` 与 `skill.generate` 模板在公共动作目录之外并列注入它；GM 不注入私有（GM 不用动作标记）。
 
-### 2.9 进度相关写权汇总
+### 2.6 字段写权汇总
 
-- **`自由` 字段**：作者变量、`name` / `reaction`、`level.current` / `upgraded`、`bonus`、`location`、`initiative`、`relations`、`long_term_memory`、`tools`、`skills` / `actions`、`world.actions` 及挂载在系统沿途节点下的作者分叉——可经 `generic`（GM deltas / 动作 / 加点）与 `admin`（直编）写。
-- **`仅程序` 字段**：`cid`、`isPlayer`、`acted`、`action_used`、`group`、`channel`、`channel_role`、`channel_methods`、`timer`、`appearance`、`world.time` 系统末端及整容器写——只有 `program` 通道可写。
-- **特殊写语义**：`level.current` 写入同批结算事件式发点与降级语义；`location` 整体 `=` 校验 `location.name` 非空，其余扩展子字段按模板声明校验。
+- **`自由` 字段**：作者变量、`name` / `reaction`、`level.current` / `upgraded`、`bonus`、`location`、`initiative`、`relations`、`long_term_memory`、`tools`、`skills` / `actions`、`world.actions` 及挂载在系统沿途节点下的作者分叉——可经 `generic`（GM deltas / 动作 / `ui/` 事件受控提交）与 `admin`（直编）写。
+- **`仅程序` 字段**：`cid`、`isPlayer`、`acted`、`action_used`、`group`、`channel`、`channel_role`、`channel_methods`、`timer`、`appearance`、`workingset.ui_markers`、`world.time` 系统末端及整容器写——只有 `program` 通道可写。
+- **容器整体写校验**：`location` 整体 `=` 校验 `location.name` 非空，其余扩展子字段按模板声明校验。

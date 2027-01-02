@@ -15,12 +15,13 @@
 - **决策包契约**：
   - 基础字段：`inner`（内心活动与意图）、`action`、`dialogue`；常规世界（能力未禁用时）要求 `inner` 必填且 `action` 与 `dialogue` 至少其一（出向行动能力池门控下的动态最低完整性判据详见 [`./tags-and-abilities.md`](./tags-and-abilities.md) §2.4）。
   - 关系变化：关系实际变化时追加 `relations`。
-  - 调度指令：追加 `markers`（七标记结构化数组：`gm_request` / `leave` / `contact` / `wake` / `confirm` / `action` / `upgrade`）：
+  - 调度指令：追加 `markers`（六标记结构化数组：`gm_request` / `leave` / `contact` / `wake` / `confirm` / `action`）：
     - `contact`：`{tool, targets, mode?, publicCids?}`（`tool` = 角色树 `tools` 中的工具名，目标须在该工具的 `list` 内；`mode` = `private` / `public`，缺省 `private`，只控制邀请者一侧的扩员；`publicCids` 可选，缺省该侧全员）。
     - `wake`：`{target}`（同地、后台、无频道、不在自身当前组的目标，至多一个）。
     - `confirm`：`{mode?, publicCids?}`（只控制被邀请者一侧的扩员，缺省 `private`；被唤醒时忽略）。
     - `action`：`{action: 动作名, targetIds[]}`，每步至多一个且只能与 `gm_request` 共存。
-    - `upgrade`：`{allocations:[{target, points}]}`（`target` = 加点目标表 id），每步至多一个、可与任意其它标记共存（详见 [`./vars-and-rules.md`](./vars-and-rules.md) §2 及 [`../DESIGN.md`](../DESIGN.md) §4.4 / §5.3）。
+  - **通用工作集界面标记**：决策包支持可选 `ui_markers?: string[]`，写入该步 `workingset` 条目的 `ui_markers` 系统末端（`workingset.ui_markers`，仅程序写），供 `triggers.json` 以 `contains(last(c.workingset).ui_markers, "<marker>")` 等条件声明式开启 `immediate` 或 `persistent` 界面事件（详见 [`./vars-and-rules.md`](./vars-and-rules.md) §2）。
+  - **同构独占界面事件处理（`CharacterActivation.handleUiEvent`）**：在 `immediate` 界面事件子阶段内，由 `executeNpcUiEventFlow` 复用角色 activation 输出 `NpcUiEventActionSchema`（`call_generator` / `submit({ vars, done, summary })` / `dismiss`），驱动 NPC 与玩家同构的多轮预览生成与校验落盘。
   - `visibility`：声明可见域（`A` = 只对同频道 / `B` = 只对同地；缺省 = `B`，`A` 在无频道时按 `B`；条目级 TAG 挂载由程序按固定映射派生，见 §2.1）。
   - 角色不得输出 `span`——`Span`（**时长**，相对量）仅属于 GM 裁决包的 `durations` 字段。
 - **联系方式工具注入**：角色决策模板经 `character_tools` 占位符注入自身 `characters.{cid}.tools`（每工具 `name`/`methods`/`list`；仅角色读者，`list` 空 = 无可联系对象），`contact` 标记的 `tool` 名与 `targets` 由此有据可查。
@@ -73,9 +74,9 @@
 
 ### 1.4 通用生成 activation（`skill` / `skill.generate`）（原 §3.3a）
 
-- **单槽泛化定位**：保持配置键 `agentPresets.skill`（未指定跟随 `gm`）与模板键 `PROMPT_MATRIX.skill.generate`，前端展示为「通用生成」，同时承担两类任务：
-  1. **升级技能候选生成**（`SkillActivation.generate`，输出 `{"options":[...]}`，服务升级子对话流）；
-  2. **模板类型驱动的通用结构化实例生成**（`SkillActivation.generateInstances`，输出 `{"items":[{"instance":{...},"action"?:{...},"key"?:string}]}`），供主 GM 裁决包 `generate_ops` 逐条编排或受控端点 `POST /api/session/generate-ops` 独立调用。
+- **单槽泛化定位**：保持配置键 `agentPresets.skill`（未指定跟随 `gm`）与模板键 `PROMPT_MATRIX.skill.generate`，前端展示为「通用生成」，承担模板类型驱动的通用结构化实例生成（`SkillActivation.generateInstances`，输出 `{"items":[{"instance":{...},"action"?,"key"?}]}`）：
+  1. **GM / 受控直写**：供主 GM 裁决包 `generate_ops` 逐条编排，或受控端点 `POST /api/session/generate-ops` 独立调用落盘；
+  2. **界面事件零副作用预览生成**：供 `POST /api/session/ui-event/generate` 与 `executeNpcUiEventFlow` 按 `ui/events.json` 中 `generators` 白名单调用，复用 `validateGeneratedInstances` + `previewGeneratedItems` 在克隆预览副本（含 `previewVars`）上干跑校验，零 live 真相变更，受 `maxCalls` / `npcMaxCalls` 配额与 `AbortSignal` 约束。
 - **三源注入协议**：兼容 `character`（`agentName = "skill:<cid>"`）与 `gm`（`agentName = "skill:world"`）双读者投影，向模板附带结构化定向请求消息实现三源汇聚：
   1. **模板类型 Schema 摘要**：`summarizeTypeSchema` 从 `vars-template.json` 递归展开目标自定义类型 `typeName` 及嵌套自定义类型，标注 `required`、`derived` 只读派生字段、`active_when` 与防环护栏；
   2. **当前情境与基准参考**：`skill.generate` 占位符按读者 TAG 注入角色面板、动作目录，以及经多世界书按书本/条目 TAG 筛选注入的基准参考书与强度/型表参考；
@@ -141,8 +142,8 @@
 #### 模板（`prompts.json` 的 `templates` 键）
 
 - 出厂基线 = 世界包 `data/assets/{setId}/prompts/{object}.{function}.prompt.json`，新会话拷入存档，此后只动档内副本。
-- **对象×功能矩阵全量**（单一代码常量 `PROMPT_MATRIX`，定义于 `src/truth/promptsStore.ts`，无兜底）：
-  - `character`：`decision`、`upgrade`
+- **对象×功能矩阵全量**（单一代码常量 `PROMPT_MATRIX`，定义于 `src/truth/promptsStore.ts`，无兜底，共 7 份）：
+  - `character`：`decision`
   - `secondary`：`decision`
   - `skill`：`generate`
   - `gm`：`adjudication`、`incident`、`create_character`

@@ -192,7 +192,6 @@ export class SessionHarness {
       actions?: unknown;
       /** 初始世界树（world.actions 元素可只带 id/name/description/group 与 id tags） */
       world?: unknown;
-      progression?: unknown;
       /** TAG 附加文件原始形状（缺省空双根；cid 类作用域测试可传 character 根 {tags:[{category:"cid"}]}） */
       varsTags?: unknown;
     },
@@ -227,10 +226,6 @@ export class SessionHarness {
     // 能力注册表（可选世界包文件；缺省不写 = 空注册表 = 未启用能力体系）
     if (opts?.abilities !== undefined) {
       fs.writeFileSync(path.join(dir, "abilities.json"), JSON.stringify(opts.abilities, null, 2) + "\n");
-    }
-    // 进度配置（可选世界包文件，缺省 = 无升级机制）
-    if (opts?.progression !== undefined) {
-      fs.writeFileSync(path.join(dir, "progression.json"), JSON.stringify(opts.progression, null, 2) + "\n");
     }
     // 初始 world 变量树（可选世界包文件；缺省 = 仅代码缺省 time 分支）。
     // 动作定义随世界树落账：opts.actions 的定义表按 id 并入世界 actions 元素（保留目录顺序与 id TAG）。
@@ -297,7 +292,6 @@ export class SessionHarness {
     this.llm.abortAt = null;
     this.llm.characterQueues = {};
     this.llm.skillQueues = {};
-    this.llm.upgradeQueue = [];
     return createGameSession(
       this.configs,
       runId,

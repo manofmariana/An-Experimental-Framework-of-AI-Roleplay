@@ -90,11 +90,9 @@ import {
   defaultWorldSystemInstance,
   readWorldClock,
 } from "../vars/systemWorld.js";
-import { normalizeInstance, isTerminalInstance, readTerminal, validateRequiredNodes } from "../vars/tree.js";
+import { normalizeInstance, validateRequiredNodes } from "../vars/tree.js";
 import { unitTierOfTree, validateFrameworkTree } from "../vars/systemChar.js";
 import { EMPTY_MAPS_REGISTRY } from "../vars/maps.js";
-import { consumeExp, settleLevelChange } from "../vars/progression.js";
-import { getByPath } from "../truth/varChanges.js";
 import { GameSession } from "./gameSession.js";
 import { loadConfigState, type ConfigServiceDeps } from "./configService.js";
 import { PLAYER_CID, type OpeningGreeting } from "../types.js";
@@ -204,48 +202,10 @@ function loadVarsPackFiles(worldDir: string): SysStructs {
     varsTags: read("vars-tags.json") as { world: unknown; character: unknown },
     effectsRegistry: readEffectsFile(worldDir) ?? { patterns: {} },
     abilitiesRegistry: readAbilitiesFile(worldDir) ?? { abilities: {}, channels: {} },
-    progression: readProgressionFile(worldDir),
     triggers: readTriggersFile(worldDir) ?? [],
     mapsRegistry: readMapsFile(worldDir) ?? EMPTY_MAPS_REGISTRY,
     uiEventsRegistry: listWorldUiEvents(worldDir),
   };
-}
-
-/** 进度配置（世界包 progression.json；可选，缺文件 = null = 无升级机制）。 */
-function readProgressionFile(worldDir: string): unknown {
-  const file = path.join(worldDir, "progression.json");
-  if (!fs.existsSync(file)) return null;
-  return JSON.parse(readText(file));
-}
-
-/**
- * 新档初始经验结算：种子 `exp` 是等级内相对经验，装配时按曲线溢出一次
- * （写回余数、推进等级、事件式发点）；写后由 setVars 与装配尾的全量级联物化
- * has_tag 池与其他从动末端。
- */
-function settleInitialProgress(characters: CharactersStore, parsed: ParsedSys): void {
-  const progression = parsed.progression;
-  if (progression === null || progression.expVarsPath === undefined || progression.curve === undefined) return;
-  const rel = progression.expVarsPath;
-  for (const cid of characters.cids()) {
-    const state = characters.get(cid);
-    const tree = characters.tree(cid) as Record<string, unknown>;
-    const exp = readTerminal(tree, parsed.template.character, rel);
-    if (typeof exp !== "number" || !Number.isFinite(exp)) continue;
-    const consumed = consumeExp(progression.curve, state.level.current, exp);
-    if (consumed.gained === 0 && consumed.exp === exp) continue;
-    // 先写经验余数再写等级/发点：setVars 的整根级联看到的是两项都落账后的状态
-    if (consumed.exp !== exp) {
-      const existing = getByPath(tree, rel);
-      const shell = isTerminalInstance(existing) ? { ...existing, value: consumed.exp } : consumed.exp;
-      characters.writeRaw(cid, rel, shell);
-    }
-    const settlement = settleLevelChange(progression, { level: state.level, bonus: state.bonus }, consumed.level);
-    characters.setVars(cid, {
-      level: settlement.level,
-      ...(settlement.bonus !== state.bonus ? { bonus: settlement.bonus } : {}),
-    });
-  }
 }
 
 /**
@@ -594,9 +554,6 @@ export function createGameSession(
     }
     characters.setVars(PLAYER_CID, { bonus });
   }
-  // 新档初始经验结算（世界包种子 exp 可能已够升级）：按等级内相对经验溢出一次，
-  // 余数与升级/发点写入初始状态；续档的中途状态由同一提交保证已结算，不重跑。
-  if (!repo.exists()) settleInitialProgress(characters, parsedSys);
   // 装配/续档初始化整根级联：world 根 + 全部角色根（初始从动末端物化、迁移后回归计算值）
   cascadeAllRoots({ world, characters }, startupDeps);
   // 装配末尾框架字段语义校验（整树一次；迁移终态同一口径）

@@ -32,7 +32,7 @@ import {
   type LLMConfig,
 } from "../config.js";
 import type { UserSettings } from "../contracts/config.js";
-import type { Display, OverflowChoiceRequest, SkillChoiceRequest } from "../display.js";
+import type { Display, OverflowChoiceRequest } from "../display.js";
 import type { OverflowResolution } from "../truth/varCategory.js";
 import { readCacheStats } from "../llm/cacheStats.js";
 import { LLMAbortedError, type ConfigurableChatPort } from "../llm/chatPort.js";
@@ -42,9 +42,11 @@ import {
   expectedGmDurationCids,
   phaseOf,
   selectFront,
+  selectImmediateUiEvent,
   selectPendingInvitation,
   type DerivedPhase,
   type NextCommand,
+  type PendingImmediateUiEvent,
   type PendingInvitationView,
   type SchedulerCharacter,
   type SchedulerSnapshot,
@@ -79,7 +81,7 @@ import { applyVarDeltas, bindCascade, cascadeAllRoots, varWriteDepsOf, writeVars
 import { CHARACTER_FIELD_POLICY, unitTierOfTree, validateFrameworkTree } from "../vars/systemChar.js";
 import { WORLD_FIELD_POLICY } from "../vars/systemWorld.js";
 import { normalizeInstance, validateRequiredNodes } from "../vars/tree.js";
-import type { PendingUiEvent } from "../vars/uiEvents.js";
+import type { PendingUiEvent, UiEventMode, UiEventScope } from "../vars/uiEvents.js";
 import { validateDecisionAbilities, type ActorAbilitiesView } from "../vars/abilities.js";
 import { DisposedSessionError } from "../truth/validation/errors.js";
 import {
@@ -100,11 +102,11 @@ import {
   type DirectiveMode,
   type Event,
   type GenerateOpRequest,
-  type PreviousSkillRound,
-  type SkillOptionSummary,
+  type UiEventGenerateRequest,
 } from "../types.js";
 import {
   applyControlledUiEventVarPatch,
+  isPersistentUiEventVisibleTo,
   planActorDecision,
   validateActorUiEventResponses,
   type ActorInvitationContext,
@@ -113,28 +115,12 @@ import { assertActionUsable, type ActionRuntime } from "./actionEffects.js";
 import { applyCharCreateOp, validateCharCreateOp } from "./charCreateEffects.js";
 import {
   applyGeneratedInstances,
+  previewGeneratedItems,
   resolveGenerateTarget,
   summarizeTypeSchema,
   validateGeneratedInstances,
   type AppliedGeneratedItemMeta,
 } from "./instanceGenerateEffects.js";
-import {
-  appendSkillVars,
-  applySkillDialogue,
-  mergeUpgradeAllocations,
-  SkillDialogueRoundSchema,
-  SkillDialogueSchema,
-  skillWritesOfDialogue,
-  type SkillDialogue,
-  type SkillDialogueRound,
-  type UpgradeAllocationResult,
-  type UpgradeRuntime,
-  type UpgradeSummary,
-} from "./upgradeEffects.js";
-import { executeUpgradeFlow, type UpgradeSkillFlowResult } from "./upgradeFlow.js";
-import { skillOptionSummary, validateSkillCandidates } from "./skillValidation.js";
-import { compileCharacterSkills } from "../truth/skillsStore.js";
-import { openAllocTargets } from "../vars/progression.js";
 import { ProjectionBuilder } from "./activationContexts.js";
 import { planGmAdjudication } from "./gmEffects.js";
 import { type ArchivedProseResult } from "./historyProjection.js";
@@ -183,6 +169,18 @@ import {
 } from "./scheduleEffects.js";
 import { settleTimeStatuses } from "./statusEffects.js";
 import { evaluateTriggers, type UiEventItem } from "./triggerEffects.js";
+import { executeNpcUiEventFlow } from "./uiEventNpcFlow.js";
+
+/** NPC 独占界面事件进行态（供 GET /api/session/ui-event/context 返回）。 */
+export interface UiEventBusyState {
+  cid: string;
+  name: string;
+  event: string;
+  title?: string;
+  round: number;
+  maxRounds: number;
+  phase: "deciding" | "generating";
+}
 
 // ---------------------------------------------------------------------------
 // 调度派生：时间轴与轮状态全派生，无独立存储
@@ -380,6 +378,10 @@ export class GameSession {
   private committedRoots: TruthRoots;
   /** 本次提交待携带的触发器前端事件（提交成功后随 CommitNotice 下发并清空）。 */
   private pendingUiEvents: UiEventItem[] = [];
+  /** NPC 独占界面事件进行态（finally 恒清空）。 */
+  private activeUiBusy: UiEventBusyState | null = null;
+  /** 零副作用预览生成器调用计数（按 pendingId 跟踪，随提交并入 pending_ui_events，回溯清空）。 */
+  private previewGenerateCalls = new Map<string, Record<string, number>>();
   /** activationId 会话内单调计数器（`${runId}:act:${n}`，确定性，不扩 IdPorts）。 */
   private activationSeq = 0;
   /** 当前在途 activation 的 ID（stop 的定向中止核对用；无在途为 null）。 */
@@ -637,9 +639,46 @@ export class GameSession {
     return null;
   }
 
-  /** 指定角色的待处理界面事件（按写入顺序）。 */
+  /** 指定角色的待处理界面事件（仅 on_turn，按写入顺序）。 */
   private pendingUiEventsFor(truth: TruthStores, cid: string): PendingUiEvent[] {
-    return truth.sys.pendingUiEvents.filter((item) => item.targetCid === cid);
+    return truth.sys.pendingUiEvents.filter(
+      (item) => item.targetCid === cid && (item.mode ?? "on_turn") === "on_turn",
+    );
+  }
+
+  /** 将界面事件摘要写入 events 日志（seq ≥ 1，满足 saveSet 约束）；返回新水位供 commit 后提交。 */
+  private appendUiEventSummaries(
+    truth: TruthStores,
+    actorCid: string,
+    event: string,
+    summaries: readonly string[],
+  ): number {
+    if (summaries.length === 0) return this.eventSeq;
+    const allocator = this.eventIdAllocator(this.eventSeq);
+    const locName = truth.characters.all()[actorCid]?.location.name.trim() ?? "";
+    const seq = Math.max(1, truth.sys.pipeline.seq);
+    const clock = truth.world.clock;
+    for (const summary of summaries) {
+      const trimmed = summary.trim();
+      if (trimmed === "") continue;
+      truth.events.append({
+        id: { value: allocator.allocate(), tags: [] },
+        t: { value: clock, tags: [] },
+        seq: { value: seq, tags: [] },
+        kind: { value: "world", tags: [] },
+        ...(locName !== "" ? { location: { value: locName, tags: [] } } : {}),
+        content: { value: `[界面事件·${event}] ${trimmed}`, tags: [] },
+      });
+    }
+    return allocator.watermark();
+  }
+
+  /** 合并某个待处理事件的持久化与内存预览生成调用计数。 */
+  private effectiveGenerateCallCount(pending: PendingUiEvent | undefined, generatorId: string): number {
+    const persisted = pending?.generateCalls?.[generatorId] ?? 0;
+    const inMemory =
+      pending !== undefined ? (this.previewGenerateCalls.get(pending.id)?.[generatorId] ?? 0) : 0;
+    return Math.max(persisted, inMemory);
   }
 
   /** 当前是否玩家常规行动轮次（非突发评估挂起、派生命令为 await_player 且无待答邀请）。 */
@@ -655,7 +694,7 @@ export class GameSession {
       event: item.event,
       payload: item.payload,
       triggerId: item.triggerId,
-      targetCid: item.targetCid,
+      ...(item.targetCid !== undefined ? { targetCid: item.targetCid } : {}),
       pendingId: item.id,
       ...(item.bindingKey !== undefined ? { bindingKey: item.bindingKey } : {}),
     }));
@@ -721,6 +760,15 @@ export class GameSession {
         }
       }
     }
+    const immediateCandidates: PendingImmediateUiEvent[] = truth.sys.pendingUiEvents
+      .filter((item): item is PendingUiEvent & { targetCid: string } =>
+        item.mode === "immediate" && item.targetCid !== undefined,
+      )
+      .map((item) => ({
+        id: item.id,
+        event: item.event,
+        targetCid: item.targetCid,
+      }));
     return {
       chars,
       clock,
@@ -732,6 +780,7 @@ export class GameSession {
       lastGmNarrativity: lastGmPkg?.narrativity ?? null,
       pendingInvitation: sel === null ? null : selectPendingInvitation(sel.front, chars, clock),
       nextEncounter,
+      pendingImmediateUiEvent: selectImmediateUiEvent(immediateCandidates, chars),
     };
   }
 
@@ -835,13 +884,10 @@ export class GameSession {
     pkg: DecisionPackage,
     stepSeq: number,
     invitation: ActorInvitationContext | undefined,
-    skillFlow?: UpgradeSkillFlowResult,
-    upgradeResolved?: UpgradeAllocationResult[],
     dicePort: DicePort = this.rollDice,
   ): ReturnType<typeof planActorDecision> {
     const markers = pkg.markers ?? [];
     const hasAction = markers.some((marker) => marker.type === "action");
-    const hasUpgrade = markers.some((marker) => marker.type === "upgrade");
     const parsed = parseSys(truth.sys.saveData());
     const abilitiesView = actorAbilitiesViewOf(truth, cid, parsed);
     return planActorDecision(truth, {
@@ -851,294 +897,8 @@ export class GameSession {
       abilitiesView,
       ...(invitation !== undefined ? { invitation } : {}),
       ...(hasAction ? { actionRuntime: this.actionRuntime(truth, cid, parsed) } : {}),
-      ...(hasUpgrade ? { upgradeRuntime: this.upgradeRuntime(truth, dicePort) } : {}),
-      ...(hasUpgrade && skillFlow !== undefined ? { skillFlow } : {}),
-      ...(upgradeResolved !== undefined ? { upgradeResolved } : {}),
       rollDice: dicePort,
     });
-  }
-
-  /**
-   * 编辑重放沿用的加点结果：编辑后 marker 的合并 (target, points) 序列与原 result 完全一致，
-   * 且原记录带可复用 delta 时返回原 allocations；改变点数/目标 = 新请求，返回 undefined 重掷。
-   */
-  private upgradeResolvedForEdit(
-    pkg: DecisionPackage,
-    prior: UpgradeSummary | undefined,
-  ): UpgradeAllocationResult[] | undefined {
-    if (prior === undefined) return undefined;
-    const marker = (pkg.markers ?? []).find((item) => item.type === "upgrade");
-    if (marker === undefined) return undefined;
-    const merged = mergeUpgradeAllocations(marker.allocations);
-    const allocations = prior.allocations;
-    if (merged.length !== allocations.length) return undefined;
-    for (let i = 0; i < merged.length; i += 1) {
-      const item = merged[i]!;
-      const before = allocations[i]!;
-      if (before.target !== item.target || before.points !== item.points) return undefined;
-    }
-    // 旧存档的 allocations 只有 target/points（无 delta）：无法复用，退回重掷
-    if (allocations.some((entry) => typeof entry.delta !== "number")) return undefined;
-    return allocations;
-  }
-
-  /**
-   * 技能线编排（升级标记 + 进度配置 skillOptions>0 时才进入）：
-   * 加点预览/候选生成/校验/二次选择在 upgradeFlow 内完成；无技能流程或非升级标记 = undefined。
-   */
-  private async runUpgradeSkillFlow(
-    truth: TruthStores,
-    cid: string,
-    pkg: DecisionPackage,
-    seq: number,
-    signal: AbortSignal,
-    activationId: string,
-    dicePort: DicePort = this.rollDice,
-  ): Promise<UpgradeSkillFlowResult | undefined> {
-    const marker = (pkg.markers ?? []).find((item) => item.type === "upgrade");
-    if (marker === undefined) return undefined;
-    const parsed = parseSys(truth.sys.saveData());
-    return executeUpgradeFlow({
-      truth,
-      parsed,
-      cid,
-      marker,
-      seq,
-      signal,
-      skill: this.skill,
-      character: this.character,
-      buildHost: (hostTruth) =>
-        this.contexts.for({ kind: "character", cid }, { truth: hostTruth, proseWindowTurns: this.proseWindowTurns }),
-      display: this.display,
-      activationId,
-      rollDice: dicePort,
-    });
-  }
-
-  /** 升级结算依赖（含进度配置的严格解析；无配置 = 拒绝该步）。 */
-  private upgradeRuntime(truth: TruthStores, dicePort: DicePort = this.rollDice): UpgradeRuntime {
-    const parsed = parseSys(truth.sys.saveData());
-    if (parsed.progression === null) throw new Error("本档没有进度配置（progression.json）：拒绝升级");
-    return {
-      progression: parsed.progression,
-      writeDeps: varWriteDepsOf(parsed, new Set(Object.keys(truth.characters.all()))),
-      rollDice: dicePort,
-    };
-  }
-
-  // -------------------------------------------------------------------------
-  // 升级子对话重开编辑（当前步必须尚未被后续步超越；所有操作在预览副本上校验，
-  // 应用 = 该步 step-edit（反向旧技能段 → 按新对话重放 → commitTruth；不新增 seq））
-  // -------------------------------------------------------------------------
-
-  /** 当前步必须就是目标升级步，且 result.upgrade.dialogue 存在。 */
-  private upgradeDialogueContext(seq: number): {
-    current: NonNullable<ReturnType<GameSession["getPipelineCurrent"]>>;
-    cid: string;
-    upgrade: UpgradeSummary;
-    dialogue: SkillDialogue;
-  } {
-    const current = this.sys.pipeline.current;
-    if (current === null || current.seq !== seq) {
-      throw new Error(`请先回滚到第 ${seq} 步再编辑该升级子对话（当前 ${current?.seq ?? "无"}）`);
-    }
-    if (current.kind !== "player" && !current.kind.startsWith("character:")) {
-      throw new Error(`第 ${seq} 步不是行动者步，没有升级子对话`);
-    }
-    const cid = current.kind === "player" ? this.playerCid(this.liveTruth()) : current.kind.slice("character:".length);
-    const result = current.result as { upgrade?: UpgradeSummary } | null;
-    const upgrade = result?.upgrade;
-    if (upgrade?.dialogue === undefined) throw new Error(`第 ${seq} 步没有可编辑的技能子对话`);
-    return { current, cid, upgrade, dialogue: upgrade.dialogue };
-  }
-
-  /** 解析客户端提交的对话轮数组（空数组 = 第 1 轮之前）。 */
-  private parseDialogueRounds(raw: unknown): SkillDialogueRound[] {
-    if (!Array.isArray(raw)) throw new Error("rounds 必须是数组");
-    if (raw.length === 0) return [];
-    return SkillDialogueSchema.parse({ cid: "__prefix", rounds: raw }).rounds;
-  }
-
-  /** 预览副本：live 上叠加保留的前几轮已选（用于生成/选择/校验，不落账）。 */
-  private upgradeDialoguePreview(
-    cid: string,
-    prefix: readonly SkillDialogueRound[],
-  ): { preview: TruthStores; parsed: ParsedSys } {
-    const preview = cloneTruth(this.liveTruth());
-    const parsed = parseSys(preview.sys.saveData());
-    if (parsed.progression === null) throw new Error("本档没有进度配置（progression.json）");
-    const deps = varWriteDepsOf(parsed, new Set(Object.keys(preview.characters.all())));
-    if (prefix.length > 0) applySkillDialogue(preview, { cid, rounds: [...prefix] }, parsed, deps);
-    return { preview, parsed };
-  }
-
-  /** 前几轮摘要（后续轮生成/选择的显式输入）。 */
-  private previousSkillRounds(rounds: readonly SkillDialogueRound[]): PreviousSkillRound[] {
-    return rounds.map((round, index) => ({
-      round: index + 1,
-      candidates: round.options.map((option) => option.skill.name),
-      chosen: round.chosen,
-      ...(round.note !== undefined ? { note: round.note } : {}),
-    }));
-  }
-
-  /** 重新生成第 round 轮候选（预览副本；不写 live、不占 seq）。 */
-  async generateUpgradeRound(
-    seq: number,
-    round: number,
-    rawRounds: unknown,
-  ): Promise<{ round: number; options: unknown[]; raw: string }> {
-    const ctx = this.upgradeDialogueContext(seq);
-    const prefix = this.parseDialogueRounds(rawRounds);
-    if (prefix.length !== round - 1) {
-      throw new Error(`重新生成第 ${round} 轮需要前 ${round - 1} 轮对话，收到 ${prefix.length} 轮`);
-    }
-    if (round > ctx.dialogue.rounds.length) throw new Error(`第 ${round} 轮超出本次升级的轮数`);
-    const { preview, parsed } = this.upgradeDialoguePreview(ctx.cid, prefix);
-    const progression = parsed.progression!;
-    const state = preview.characters.get(ctx.cid);
-    const existingSkills = compileCharacterSkills(
-      state.vars,
-      parsed.template,
-      `characters.${ctx.cid}.skills`,
-    ).map((skill) => skill.name);
-    const host = this.contexts.for(
-      { kind: "character", cid: ctx.cid },
-      { truth: preview, proseWindowTurns: this.proseWindowTurns },
-    );
-    const controller = new AbortController();
-    const previousController = this.activationController;
-    this.activationController = controller;
-    try {
-      const generated = await this.skill.generate(
-        host,
-        {
-          count: progression.skillOptions,
-          existingSkills,
-          availablePoints: state.bonus,
-          allocatable: openAllocTargets(progression.allocate, state.vars, state.level).map(
-            (target) => target.label,
-          ),
-          previousRounds: this.previousSkillRounds(prefix),
-          validate: (candidate) =>
-            validateSkillCandidates(preview, ctx.cid, parsed, candidate, progression.skillOptions),
-        },
-        seq,
-        controller.signal,
-        undefined,
-      );
-      return { round, options: generated.pkg.options, raw: generated.raw };
-    } finally {
-      this.activationController = previousController;
-    }
-  }
-
-  /** 让 NPC 对第 round 轮候选重新输出选择契约（rounds 含当前轮候选；不写 live）。 */
-  async chooseUpgradeRound(
-    seq: number,
-    round: number,
-    rawRounds: unknown,
-  ): Promise<{ choice: string | null; raw: string }> {
-    const ctx = this.upgradeDialogueContext(seq);
-    const rounds = this.parseDialogueRounds(rawRounds);
-    if (rounds.length !== round) throw new Error(`第 ${round} 轮选择需要包含当前轮的 ${round} 轮对话`);
-    const prefix = rounds.slice(0, -1);
-    const target = rounds[round - 1]!;
-    const { preview, parsed } = this.upgradeDialoguePreview(ctx.cid, prefix);
-    const progression = parsed.progression!;
-    const state = preview.characters.get(ctx.cid);
-    if (state.isPlayer) throw new Error("玩家角色的技能由界面直接选择，不调用角色选择契约");
-    if (target.options.length === 0) throw new Error("本轮没有候选，无法让角色选择");
-    const validated = validateSkillCandidates(
-      preview,
-      ctx.cid,
-      parsed,
-      { options: target.options },
-      progression.skillOptions,
-    );
-    const summaries: SkillOptionSummary[] = validated.options.map(skillOptionSummary);
-    const host = this.contexts.for(
-      { kind: "character", cid: ctx.cid },
-      { truth: preview, proseWindowTurns: this.proseWindowTurns },
-    );
-    const controller = new AbortController();
-    const previousController = this.activationController;
-    this.activationController = controller;
-    try {
-      const result = await this.character.upgrade(
-        host,
-        summaries,
-        seq,
-        controller.signal,
-        undefined,
-        this.previousSkillRounds(prefix),
-      );
-      return { choice: result.choice, raw: result.raw };
-    } finally {
-      this.activationController = previousController;
-    }
-  }
-
-  /**
-   * 应用编辑后的整份子对话（当前步的 step-edit，一次提交）：
-   * 在 draft 上反向该步原有的技能/动作 changes → 按新 dialogue 校验并重放 →
-   * 替换 effects 里的技能段、更新 result.upgrade（skills 摘要 + dialogue）→
-   * commitTruth（reason=admin_edit，revision+1，不新增 seq）。
-   * 加点/upgraded/动作等非技能 changes 原样保留；校验失败 draft 丢弃、live 零变化。
-   */
-  async applyUpgradeDialogue(seq: number, rawDialogue: unknown): Promise<{ summary: unknown }> {
-    const ctx = this.upgradeDialogueContext(seq);
-    const rawRounds = (rawDialogue as { rounds?: unknown } | null)?.rounds;
-    if (!Array.isArray(rawRounds) || rawRounds.length !== ctx.dialogue.rounds.length) {
-      const got = Array.isArray(rawRounds) ? rawRounds.length : "非数组";
-      throw new Error(`子对话轮数必须保持 ${ctx.dialogue.rounds.length} 轮（收到 ${got} 轮）`);
-    }
-    const edited = SkillDialogueSchema.parse(rawDialogue);
-    if (edited.cid !== ctx.cid) throw new Error(`子对话 cid 不符：${edited.cid} ≠ ${ctx.cid}`);
-    const draft = cloneTruth(this.liveTruth());
-    const parsed = parseSys(draft.sys.saveData());
-    if (parsed.progression === null) throw new Error("本档没有进度配置（progression.json）");
-    const deps = varWriteDepsOf(parsed, new Set(Object.keys(draft.characters.all())));
-    const skillPaths = new Set([
-      `characters.${ctx.cid}.skills`,
-      `characters.${ctx.cid}.actions`,
-    ]);
-    const oldEffects = [...(ctx.current.changes?.effects ?? [])];
-    const oldSkillChanges = oldEffects.filter((change) => skillPaths.has(change.path));
-    // 先回到「本步技能写入前」的状态，再按新对话校验/追加
-    this.revertVarChanges(draft, oldSkillChanges);
-    const applied = applySkillDialogue(draft, edited, parsed, deps);
-    // 技能段放回原位置（第一个旧技能 change 的位置）；其余 changes 原样保留
-    const firstSkillAt = oldEffects.findIndex((change) => skillPaths.has(change.path));
-    const before =
-      firstSkillAt < 0
-        ? oldEffects
-        : oldEffects.slice(0, firstSkillAt).filter((change) => !skillPaths.has(change.path));
-    const after =
-      firstSkillAt < 0
-        ? []
-        : oldEffects.slice(firstSkillAt + 1).filter((change) => !skillPaths.has(change.path));
-    const nextEffects = [...before, ...applied.changes, ...after];
-    const nextChanges = {
-      setup: [...(ctx.current.changes?.setup ?? [])],
-      effects: nextEffects,
-    };
-    const result = ctx.current.result as { upgrade: UpgradeSummary } & Record<string, unknown>;
-    const nextResult = {
-      ...result,
-      upgrade: { ...result.upgrade, skills: applied.summary, dialogue: edited },
-    };
-    const nextCurrent: PipelineCurrent = {
-      seq: ctx.current.seq,
-      kind: ctx.current.kind,
-      result: nextResult,
-      changes: nextChanges,
-      ...(ctx.current.interrupted === true ? { interrupted: true } : {}),
-      edited: true,
-    };
-    draft.sys.setPipeline({ current: nextCurrent });
-    this.commitTruth(draft, "admin_edit", flatChanges(nextChanges));
-    return { summary: applied.summary };
   }
 
   /** 邀请上下文（应答步激活）：planner 输入与 result 留存（编辑重放输入）共用同一份。 */
@@ -1195,9 +955,11 @@ export class GameSession {
       // 邀请应答激活：timer 置当前时钟弹出（立即到期；setup 段 before = 邀请前值，拒绝时据此还原）
       if (invitation !== undefined) setup.push(...truth.characters.setVars(cid, { timer: truth.world.clock }));
       const pkg = this.parsePlayerInput(input) ?? { inner: input, dialogue: input };
-      // 升级标记 → 技能线（加点 → 生成候选 → 二次选择）；普通玩家步不占用 activation 身份
-      const skillFlow = await this.playerSkillFlow(truth, cid, pkg, seq, tracedDice);
-      const effects = this.planDecision(truth, cid, pkg, seq, invitation, skillFlow, undefined, tracedDice);
+      const effects = this.planDecision(truth, cid, pkg, seq, invitation, tracedDice);
+      const nextEventSeq =
+        effects.uiEventSummaries !== undefined && effects.uiEventSummaries.length > 0
+          ? this.appendUiEventSummaries(truth, cid, "ui_event", effects.uiEventSummaries)
+          : this.eventSeq;
       this.recordUiEvents(effects.uiEvents);
       // 邀请应答步记邀请上下文（与角色步同形）：邀请投影增量/重建的应答判据（显式 contactSeq + accepted）
       this.finishStep(
@@ -1208,39 +970,15 @@ export class GameSession {
           decision: pkg,
           ...(invitation !== undefined ? { invitation } : {}),
           ...(effects.action !== undefined ? { action: effects.action } : {}),
-          ...(effects.upgrade !== undefined ? { upgrade: effects.upgrade } : {}),
           ...(effects.wake !== undefined ? { wake: effects.wake } : {}),
           ...(stepRolls.length > 0 ? { rolls: stepRolls } : {}),
         },
         { setup, effects: effects.changes },
       );
+      this.eventSeq = nextEventSeq;
     } catch (err) {
       // 决策解析/动作结算失败：回磁盘态（撤销 startStep 的归档位移与 setup 落账），该步拒绝/可重试
       this.handleStepError(seq, "player", err, { changes: { setup: [], effects: [] } });
-    }
-  }
-
-  /**
-   * 玩家步的技能线（仅升级标记时建立 activation 身份与中止通道）：
-   * 普通玩家步不建 AbortController、不消耗 activationId（WS 消息身份与热路径零成本）。
-   */
-  private async playerSkillFlow(
-    truth: TruthStores,
-    cid: string,
-    pkg: DecisionPackage,
-    seq: number,
-    dicePort: DicePort = this.rollDice,
-  ): Promise<UpgradeSkillFlowResult | undefined> {
-    if (!(pkg.markers ?? []).some((marker) => marker.type === "upgrade")) return undefined;
-    const activationId = `${this.runId}:act:${++this.activationSeq}`;
-    const controller = new AbortController();
-    this.activationController = controller;
-    this.activeActivationId = activationId;
-    try {
-      return await this.runUpgradeSkillFlow(truth, cid, pkg, seq, controller.signal, activationId, dicePort);
-    } finally {
-      this.activationController = null;
-      this.activeActivationId = null;
     }
   }
 
@@ -1328,7 +1066,6 @@ export class GameSession {
           for (const item of pkg.markers ?? []) {
             if (
               item.type === "contact" ||
-              item.type === "upgrade" ||
               item.type === "leave" ||
               item.type === "wake"
             ) {
@@ -1356,20 +1093,12 @@ export class GameSession {
         validateDecision,
         templateId,
       );
-      // 升级标记 → 技能线（次级单位无升级流程）
-      const skillFlow = isSecondary
-        ? undefined
-        : await this.runUpgradeSkillFlow(
-            truth,
-            cid,
-            pkg,
-            seq,
-            controller.signal,
-            activationId,
-            tracedDice,
-          );
       // 统一效果规划器（与玩家步/编辑重放同一入口）：relations + 工作集 + acted/邀请应答 + action + 标记
-      const effects = this.planDecision(truth, cid, pkg, seq, invitation, skillFlow, undefined, tracedDice);
+      const effects = this.planDecision(truth, cid, pkg, seq, invitation, tracedDice);
+      const nextEventSeq =
+        effects.uiEventSummaries !== undefined && effects.uiEventSummaries.length > 0
+          ? this.appendUiEventSummaries(truth, cid, "ui_event", effects.uiEventSummaries)
+          : this.eventSeq;
       this.recordUiEvents(effects.uiEvents);
       // 邀请应答步另记邀请上下文（contactSeq/inviter/tool/preInviteTimer）——编辑重放的应答输入
       this.finishStep(
@@ -1380,12 +1109,12 @@ export class GameSession {
           decision: pkg,
           ...(invitation !== undefined ? { invitation } : {}),
           ...(effects.action !== undefined ? { action: effects.action } : {}),
-          ...(effects.upgrade !== undefined ? { upgrade: effects.upgrade } : {}),
           ...(effects.wake !== undefined ? { wake: effects.wake } : {}),
           ...(stepRolls.length > 0 ? { rolls: stepRolls } : {}),
         },
         { setup, effects: effects.changes },
       );
+      this.eventSeq = nextEventSeq;
       this.display?.decision?.(kind, pkg, seq);
       this.display?.summary(
         kind,
@@ -2007,6 +1736,90 @@ export class GameSession {
     this.commitTruth(draft, "step", flatChanges(current.changes));
   }
 
+  /** 执行单个 NPC 独占界面事件（immediate）：同构驱动多轮预览/提交/放弃，finally 清理 busy。 */
+  private async stepNpcUiEvent(cmd: Extract<NextCommand, { type: "ui_event" }>): Promise<void> {
+    const initialTruth = this.liveTruth();
+    const pending = initialTruth.sys.pendingUiEvents.find((item) => item.id === cmd.pendingId);
+    if (pending === undefined) return;
+    const actorState = initialTruth.characters.all()[cmd.cid];
+    if (actorState === undefined || actorState.alive === false) return;
+    const name = actorState.name;
+    const seq = Math.max(1, initialTruth.sys.pipeline.seq);
+    const controller = new AbortController();
+    const prevController = this.activationController;
+    this.activationController = controller;
+    try {
+      const parsedSys = parseSys(initialTruth.sys.saveData());
+      const allowedPaths = parsedSys.uiEventsRegistry[pending.event]?.npc?.allowedPaths;
+      await executeNpcUiEventFlow({
+        pending,
+        cid: cmd.cid,
+        name,
+        seq,
+        character: this.character,
+        getTruth: () => this.liveTruth(),
+        buildHost: (truth) =>
+          this.contexts.for({ kind: "character", cid: cmd.cid }, { truth, proseWindowTurns: this.proseWindowTurns }),
+        previewGenerate: async (generatorId, options) => {
+          const genRes = await this.previewUiEventGenerate(
+            {
+              event: pending.event,
+              generator: generatorId,
+              pendingId: pending.id,
+              ...(options?.spec !== undefined ? { spec: options.spec } : {}),
+              ...(options?.count !== undefined ? { count: options.count } : {}),
+              ...(options?.excludeNames !== undefined ? { excludeNames: options.excludeNames } : {}),
+            },
+            controller.signal,
+            { forNpcCid: cmd.cid, skipBusyCheck: true },
+          );
+          return genRes;
+        },
+        commitSubmit: (vars, options) => {
+          this.submitUiEventVars(pending.event, vars, {
+            pendingId: pending.id,
+            done: options.done,
+            ...(options.summary !== undefined ? { summary: options.summary } : {}),
+            actorCid: cmd.cid,
+            actorPrefix: "self",
+            ...(allowedPaths !== undefined ? { allowedPaths } : {}),
+            skipBusyCheck: true,
+          });
+        },
+        commitDismiss: (options) => {
+          this.submitUiEventVars(pending.event, undefined, {
+            dismiss: true,
+            pendingId: pending.id,
+            ...(options.summary !== undefined ? { summary: options.summary } : {}),
+            actorCid: cmd.cid,
+            skipBusyCheck: true,
+          });
+        },
+        onProgress: (notice) => {
+          if (notice.active) {
+            this.activeUiBusy = {
+              cid: notice.cid,
+              name: notice.name ?? name,
+              event: notice.event,
+              ...(notice.title !== undefined ? { title: notice.title } : {}),
+              round: notice.round ?? 1,
+              maxRounds: notice.maxRounds ?? 1,
+              phase: notice.phase ?? "deciding",
+            };
+          } else {
+            this.activeUiBusy = null;
+          }
+          if (!this.disposedFlag) this.display?.uiEventBusy?.(notice);
+        },
+        signal: controller.signal,
+        ...(this.display !== undefined ? { display: this.display } : {}),
+      });
+    } finally {
+      this.activeUiBusy = null;
+      this.activationController = prevController;
+    }
+  }
+
   /**
    * 按派生状态续跑直到 await_player、撞上 interrupted 步或命中暂停选项（内部；
    * 入口校验见 continuePipeline）。暂停 = 一次性闸门：只在本次续跑已执行过步后生效
@@ -2020,6 +1833,12 @@ export class GameSession {
       if (this.sys.pipeline.current?.interrupted === true) return prose; // 冻结在暂停态
       const cmd = this.prepareNextCommand().command;
       if (cmd.type === "player_dead") return prose;
+      if (cmd.type === "ui_event") {
+        if (cmd.isPlayer) return prose;
+        await this.stepNpcUiEvent(cmd);
+        lastKind = "ui_event";
+        continue;
+      }
       if (cmd.type === "player") {
         if (cmd.reason === "deadlock") {
           console.warn("调度死锁防御：全员无计时器，停等玩家输入（请检查 GM 是否漏设 timer）");
@@ -2064,6 +1883,9 @@ export class GameSession {
     if (cmd.type === "player_dead" || !this.isPlayerAlive(this.liveTruth())) {
       throw new Error("主控角色已阵亡，无法继续行动：请回溯或结束本局");
     }
+    if (cmd.type === "ui_event" && cmd.isPlayer) {
+      throw new Error("当前有独占界面事件待完成，请先在弹窗中处理");
+    }
     if (cmd.type !== "player") {
       // 指明当前在等谁（直编调度变量后 phase 可能刚变，模糊措辞会误导玩家反复输入）
       const waiting =
@@ -2075,7 +1897,9 @@ export class GameSession {
               ? "状态计时结算"
               : cmd.type === "encounter_tick"
                 ? "旅途相遇结算"
-                : "正文渲染";
+                : cmd.type === "ui_event"
+                  ? `界面事件 ${cmd.event}（${cmd.cid}）处理`
+                  : "正文渲染";
       throw new Error(`现在不是玩家回合：正在等待${waiting}。请先继续、回溯或编辑`);
     }
     await this.stepPlayer(input, cmd);
@@ -2162,6 +1986,7 @@ export class GameSession {
 
     // 5. 一次提交（回滚结果 = 新 Generation）→ adopt；commit 成功后才推进水位
     this.commitTruth(draft, "rollback", []);
+    this.previewGenerateCalls.clear();
     this.eventSeq = scanEventWatermark(this.events.readAll());
     // 回溯落点是结算轮终点（skip GM 步/正文步）时重挂命中评估：执行钩子只随步运行触发，
     // 已完成的落点步不会重跑——续跑/玩家输入前必须按回溯后的变量重投（变量消费重算纪律）
@@ -2355,36 +2180,15 @@ export class GameSession {
       const cid = current.kind === "player" ? this.playerCid(draft) : current.kind.slice("character:".length);
       const prior = current.result as {
         invitation?: ActorInvitationContext;
-        upgrade?: UpgradeSummary;
       } | null;
       // setup 段原样保留；旧 effects 段整段倒序反向（revertVarChanges 内部倒序，传正序；
       // interrupted 步 effects 为空段，反向为无操作）
       const setup = [...(current.changes?.setup ?? [])];
       this.revertVarChanges(draft, current.changes?.effects ?? []);
-      // 编辑决策包不重跑技能子对话，但保留已有 dialogue/摘要与选中技能（仍带 upgrade 标记时）；
-      // 编辑后去掉 upgrade 标记则一并丢弃（旧 effects 已随上方整段反向）。
-      const keepsUpgrade = (pkg.markers ?? []).some((marker) => marker.type === "upgrade");
-      // 加点请求未变时复用原投掷（改变点数/目标 = 新请求，重新掷骰）
-      const upgradeResolved = keepsUpgrade ? this.upgradeResolvedForEdit(pkg, prior?.upgrade) : undefined;
       const stepRolls: RollRecord[] = [];
       const tracedDice = wrapDicePort(this.rollDice, stepRolls);
-      const effects = this.planDecision(draft, cid, pkg, current.seq, prior?.invitation, undefined, upgradeResolved, tracedDice);
+      const effects = this.planDecision(draft, cid, pkg, current.seq, prior?.invitation, tracedDice);
       this.recordUiEvents(effects.uiEvents);
-      const priorDialogue = prior?.upgrade?.dialogue;
-      if (keepsUpgrade && effects.upgrade !== undefined && priorDialogue !== undefined) {
-        const writeDeps = this.upgradeRuntime(draft).writeDeps;
-        for (const write of skillWritesOfDialogue(priorDialogue)) {
-          effects.changes.push(...appendSkillVars(draft, cid, write, writeDeps));
-        }
-      }
-      const keptUpgrade =
-        effects.upgrade !== undefined && prior?.upgrade !== undefined && keepsUpgrade
-          ? {
-              ...effects.upgrade,
-              ...(prior.upgrade.skills !== undefined ? { skills: prior.upgrade.skills } : {}),
-              ...(priorDialogue !== undefined ? { dialogue: priorDialogue } : {}),
-            }
-          : effects.upgrade;
       edited.result = {
         raw: text,
         decision: pkg,
@@ -2394,8 +2198,6 @@ export class GameSession {
         ...(prior?.invitation !== undefined ? { invitation: prior.invitation } : {}),
         // 动作标记（若有）随重投重新结算，摘要同样留存（历史/工作集重建）
         ...(effects.action !== undefined ? { action: effects.action } : {}),
-        // 升级标记（若有）随重投重新结算；已有子对话与选中技能原样保留（不重跑）
-        ...(keptUpgrade !== undefined ? { upgrade: keptUpgrade } : {}),
         // 唤醒标记（若有）随重投重新结算；preWakeTimer 随新 effects 一并留存
         ...(effects.wake !== undefined ? { wake: effects.wake } : {}),
         ...(stepRolls.length > 0 ? { rolls: stepRolls } : {}),
@@ -2556,22 +2358,6 @@ export class GameSession {
     this.activationController?.abort();
   }
 
-  /** 玩家技能选择应答（controller 队列外调用；交给 Display 的在途请求收口）。 */
-  resolveSkillChoice(round: number, choice: string | null): void {
-    if (this.display?.resolveSkillChoice === undefined) {
-      throw new Error("当前界面不支持技能选择应答");
-    }
-    this.display.resolveSkillChoice(round, choice);
-  }
-
-  /** 重连重发用：当前在途玩家技能选择（无 = null）。 */
-  pendingSkillChoice(): { round: number; request: SkillChoiceRequest } | null {
-    if (this.display === undefined || !("pendingSkillChoice" in this.display)) return null;
-    return (
-      this.display as unknown as { pendingSkillChoice(): { round: number; request: SkillChoiceRequest } | null }
-    ).pendingSkillChoice();
-  }
-
   /**
    * 销毁会话（会话切换与强制结束）：置旗标 + 中止在途 activation。
    * 其后 commit 闸（commitGeneration/commitTruth）与 runPipeline 开步一律抛
@@ -2596,12 +2382,6 @@ export class GameSession {
   /** 当前会话所属世界包 ID。 */
   get currentWorldSetId(): string {
     return this.worldSetId;
-  }
-
-  /** 重连重发：把在途玩家技能选择请求再广播一次（无在途 = no-op）。 */
-  resendSkillChoice(): void {
-    if (this.display === undefined || !("resendSkillChoice" in this.display)) return;
-    (this.display as unknown as { resendSkillChoice(): void }).resendSkillChoice();
   }
 
   /** 玩家溢出选择应答（controller 队列外调用；交给 Display 的在途请求收口）。 */
@@ -2660,20 +2440,107 @@ export class GameSession {
   }
 
   /**
-   * 面向前端界面事件的玩家可见脱壳上下文（仅含 world 与玩家自身树，严格按玩家 TAG 过滤）。
+   * 面向前端界面事件的玩家可见脱壳上下文（仅含 world 与玩家自身树，严格按玩家 TAG 过滤），
+   * 同时返回 pendingEvents / activeImmediate / mountedEvents / uiBusy（并保留旧字段 pendingUiEvents / runId / worldSetId / playerCid）。
    */
   getUiEventContext(): {
     runId: string;
     revision: number;
     worldSetId: string;
     pendingUiEvents: UiEventItem[];
+    pendingEvents: Array<{
+      id: string;
+      event: string;
+      payload: Record<string, unknown>;
+      triggerId: string;
+      mode: UiEventMode;
+      scope: UiEventScope;
+      bindingKey?: string;
+    }>;
+    activeImmediate: {
+      id: string;
+      event: string;
+      payload: Record<string, unknown>;
+      triggerId: string;
+      mode: "immediate";
+      scope: UiEventScope;
+      bindingKey?: string;
+    } | null;
+    mountedEvents: Array<{
+      id: string;
+      event: string;
+      payload: Record<string, unknown>;
+      triggerId: string;
+      mode: "persistent";
+      scope: UiEventScope;
+      locationName?: string;
+      title?: string;
+      bindingKey?: string;
+    }>;
+    uiBusy: UiEventBusyState | null;
   } & PlayerVisibleContext {
     const truth = this.liveTruth();
-    const visible = buildPlayerVisibleContext(truth, parseSys(truth.sys.saveData()));
+    const parsedSys = parseSys(truth.sys.saveData());
+    const visible = buildPlayerVisibleContext(truth, parsedSys);
     const playerCid = this.playerCidOrNull(truth);
-    const pendingUiEvents =
+    const onTurnItems =
       this.isPlayerRegularTurn(truth) && playerCid !== null
-        ? this.pendingUiEventItems(truth, playerCid)
+        ? this.pendingUiEventsFor(truth, playerCid)
+        : [];
+    const pendingUiEvents: UiEventItem[] = onTurnItems.map((item) => ({
+      event: item.event,
+      payload: item.payload,
+      triggerId: item.triggerId,
+      ...(item.targetCid !== undefined ? { targetCid: item.targetCid } : {}),
+      pendingId: item.id,
+      ...(item.bindingKey !== undefined ? { bindingKey: item.bindingKey } : {}),
+    }));
+    const pendingEvents = onTurnItems.map((item) => ({
+      id: item.id,
+      event: item.event,
+      payload: item.payload,
+      triggerId: item.triggerId,
+      mode: (item.mode ?? "on_turn") as UiEventMode,
+      scope: (item.scope ?? "actor") as UiEventScope,
+      ...(item.bindingKey !== undefined ? { bindingKey: item.bindingKey } : {}),
+    }));
+    const cmd = this.deriveCommand(truth);
+    const activeImmediateItem =
+      cmd.type === "ui_event" && cmd.isPlayer
+        ? truth.sys.pendingUiEvents.find((item) => item.id === cmd.pendingId && item.mode === "immediate")
+        : undefined;
+    const activeImmediate =
+      activeImmediateItem !== undefined
+        ? {
+            id: activeImmediateItem.id,
+            event: activeImmediateItem.event,
+            payload: activeImmediateItem.payload,
+            triggerId: activeImmediateItem.triggerId,
+            mode: "immediate" as const,
+            scope: (activeImmediateItem.scope ?? "actor") as UiEventScope,
+            ...(activeImmediateItem.bindingKey !== undefined
+              ? { bindingKey: activeImmediateItem.bindingKey }
+              : {}),
+          }
+        : null;
+    const mountedEvents =
+      playerCid !== null
+        ? truth.sys.pendingUiEvents
+            .filter((item) => isPersistentUiEventVisibleTo(truth, item, playerCid))
+            .map((item) => {
+              const title = parsedSys.uiEventsRegistry[item.event]?.title;
+              return {
+                id: item.id,
+                event: item.event,
+                payload: item.payload,
+                triggerId: item.triggerId,
+                mode: "persistent" as const,
+                scope: (item.scope ?? "actor") as UiEventScope,
+                ...(item.locationName !== undefined ? { locationName: item.locationName } : {}),
+                ...(title !== undefined ? { title } : {}),
+                ...(item.bindingKey !== undefined ? { bindingKey: item.bindingKey } : {}),
+              };
+            })
         : [];
     return {
       runId: this.runId,
@@ -2681,6 +2548,10 @@ export class GameSession {
       worldSetId: this.worldSetId,
       ...visible,
       pendingUiEvents,
+      pendingEvents,
+      activeImmediate,
+      mountedEvents,
+      uiBusy: this.activeUiBusy,
     };
   }
 
@@ -2970,7 +2841,7 @@ export class GameSession {
     events?: unknown;
     prompts?: unknown;
     placeholders?: unknown;
-    sys?: { varsTemplate?: unknown; varsTags?: unknown; progression?: unknown };
+    sys?: { varsTemplate?: unknown; varsTags?: unknown };
   }): void {
     if (this.llmBusy) throw new Error("LLM 运行中：请等待当前生成结束后再直接编辑");
     if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
@@ -2991,14 +2862,14 @@ export class GameSession {
 
     // draft 上整体替换（各 store 先校验后落地；任一失败 draft 丢弃，live 零变化）
     const draft = cloneTruth(this.liveTruth());
-    // sys 域：结构编辑档内通道（payload.sys = {varsTemplate?, varsTags?, progression?} 部分键）——
-    // 先并入 draft sys 根再严格解析；解析产物（新模板/注册表/进度配置）是两份 normalize 的统一基准
+    // sys 域：结构编辑档内通道（payload.sys = {varsTemplate?, varsTags?} 部分键）——
+    // 先并入 draft sys 根再严格解析；解析产物（新模板/注册表）是两份 normalize 的统一基准
     if (payload.sys !== undefined) {
       if (typeof payload.sys !== "object" || payload.sys === null || Array.isArray(payload.sys)) {
-        throw new Error("sys 必须是对象（{varsTemplate?, varsTags?, progression?}）");
+        throw new Error("sys 必须是对象（{varsTemplate?, varsTags?}）");
       }
       draft.sys.replaceStructs(
-        payload.sys as { varsTemplate?: unknown; varsTags?: unknown; progression?: unknown },
+        payload.sys as { varsTemplate?: unknown; varsTags?: unknown },
       );
     }
     const parsedSys = parseSys(draft.sys.saveData());
@@ -3112,22 +2983,196 @@ export class GameSession {
   }
 
   /**
+   * 界面事件受控零副作用预览生成入口（POST /api/session/ui-event/generate 及 NPC call_generator）：
+   * 仅在克隆草稿上应用可选 previewVars 并调用 skill.generateInstances + validateGeneratedInstances，
+   * 不修改 live truth、不递增 revision；严格校验生成器白名单与 maxCalls/npcMaxCalls 配额。
+   */
+  async previewUiEventGenerate(
+    request: UiEventGenerateRequest,
+    signal?: AbortSignal,
+    options?: { forNpcCid?: string; skipBusyCheck?: boolean },
+  ): Promise<{
+    event: string;
+    generator: string;
+    items: Array<{ instance: Record<string, unknown>; action?: ActionDefinition; key?: string }>;
+    remainingCalls: number;
+  }> {
+    this.assertAlive();
+    if (options?.skipBusyCheck !== true && this.llmBusy) {
+      throw new Error("LLM 运行中：请等待当前生成结束后再调用界面事件生成器");
+    }
+    const truth = this.liveTruth();
+    const parsedSys = parseSys(truth.sys.saveData());
+    const entry = parsedSys.uiEventsRegistry[request.event];
+    if (entry === undefined) {
+      throw new Error(`界面事件 "${request.event}" 未在当前会话注册`);
+    }
+    const gen = entry.generators?.[request.generator];
+    if (gen === undefined) {
+      const available =
+        entry.generators !== undefined ? Object.keys(entry.generators).join("、") || "（无）" : "（无）";
+      throw new Error(
+        `界面事件 "${request.event}" 未配置生成器 "${request.generator}"（可用：${available}）`,
+      );
+    }
+    const actorCid = options?.forNpcCid ?? this.playerCidOrNull(truth);
+    if (actorCid === null) {
+      throw new Error("当前会话缺少目标角色，无法执行界面事件预览生成");
+    }
+    if (truth.characters.all()[actorCid] === undefined) {
+      throw new Error(`目标角色 "${actorCid}" 不存在`);
+    }
+
+    const pendingItem =
+      request.pendingId !== undefined
+        ? truth.sys.pendingUiEvents.find(
+            (item) => item.id === request.pendingId && item.event === request.event,
+          )
+        : truth.sys.pendingUiEvents.find(
+            (item) =>
+              item.event === request.event &&
+              (item.targetCid === actorCid || isPersistentUiEventVisibleTo(truth, item, actorCid)),
+          );
+    if (request.pendingId !== undefined) {
+      if (pendingItem === undefined) {
+        throw new Error(`待处理的界面事件不存在或已处理（pendingId: ${request.pendingId}）`);
+      }
+      const allowed =
+        pendingItem.mode === "persistent"
+          ? isPersistentUiEventVisibleTo(truth, pendingItem, actorCid)
+          : pendingItem.targetCid === actorCid;
+      if (!allowed) {
+        throw new Error(`角色 "${actorCid}" 无权访问待处理界面事件 "${request.pendingId}"`);
+      }
+    }
+
+    const maxCalls =
+      options?.forNpcCid !== undefined
+        ? (gen.npcMaxCalls ?? Math.min(gen.maxCalls ?? 5, 3))
+        : (gen.maxCalls ?? 5);
+    const usedCalls = this.effectiveGenerateCallCount(pendingItem, gen.id);
+    if (usedCalls >= maxCalls) {
+      throw new Error(`生成器 "${gen.id}" 调用次数已达上限（${maxCalls}）`);
+    }
+    const maxCount = gen.maxCount ?? 10;
+    const count = request.count ?? gen.defaultCount ?? 1;
+    if (!Number.isInteger(count) || count < 1 || count > maxCount) {
+      throw new Error(`生成器 "${gen.id}" 请求数量 ${count} 越界（允许 1..${maxCount}）`);
+    }
+
+    const dryDraft = cloneTruth(truth);
+    const editDeps = varWriteDepsOf(parsedSys, new Set(dryDraft.characters.cids()));
+    if (request.previewVars !== undefined && Object.keys(request.previewVars).length > 0) {
+      applyControlledUiEventVarPatch(dryDraft, actorCid, request.previewVars, {
+        parsedSys,
+        editDeps,
+        actorPrefix: options?.forNpcCid !== undefined ? "self" : "both",
+        ...(options?.forNpcCid !== undefined && entry.npc?.allowedPaths !== undefined
+          ? { allowedPaths: entry.npc.allowedPaths }
+          : {}),
+      });
+    }
+
+    let targetPath = gen.targetPath.replaceAll("{cid}", actorCid);
+    if (targetPath.startsWith("self.")) {
+      targetPath = `characters.${actorCid}.${targetPath.slice("self.".length)}`;
+    } else if (targetPath.startsWith("player.")) {
+      targetPath = `characters.${actorCid}.${targetPath.slice("player.".length)}`;
+    }
+
+    const op: GenerateOpRequest = {
+      type_name: gen.typeName,
+      target_path: targetPath,
+      spec: request.spec ?? gen.specHint ?? `为界面事件 ${request.event} 生成 ${gen.typeName}`,
+      mode: gen.mode ?? "append",
+      count,
+      with_action: gen.withAction === true,
+      ...(gen.allowedNestedTypes !== undefined ? { allowed_nested_types: gen.allowedNestedTypes } : {}),
+      ...(gen.needsGmOnComplete !== undefined ? { needs_gm_on_complete: gen.needsGmOnComplete } : {}),
+    };
+
+    const resolved = resolveGenerateTarget(dryDraft, op, parsedSys);
+    const existingNames = [...new Set([...resolved.existingNames, ...(request.excludeNames ?? [])])];
+    const schemaSummary = summarizeTypeSchema(op.type_name, parsedSys.template, op.allowed_nested_types);
+    const host =
+      resolved.ownerCid !== undefined
+        ? this.contexts.for(
+            { kind: "character", cid: resolved.ownerCid },
+            { truth: dryDraft, proseWindowTurns: this.proseWindowTurns },
+          )
+        : this.contexts.for({ kind: "gm" }, { truth: dryDraft, proseWindowTurns: this.proseWindowTurns });
+    const seq = Math.max(1, dryDraft.sys.pipeline.seq);
+
+    const ownController = signal === undefined ? new AbortController() : null;
+    const prevController = this.activationController;
+    if (ownController !== null) this.activationController = ownController;
+    const effectiveSignal = signal ?? ownController!.signal;
+    try {
+      const { pkg: validated } = await this.skill.generateInstances(
+        host,
+        {
+          typeName: op.type_name,
+          targetPath: resolved.targetPath,
+          mode: resolved.mode,
+          count: resolved.expectedCount,
+          spec: op.spec,
+          schemaSummary,
+          ...(op.allowed_nested_types !== undefined ? { allowedNestedTypes: op.allowed_nested_types } : {}),
+          withAction: op.with_action === true,
+          ...(op.needs_gm_on_complete !== undefined ? { needsGmOnComplete: op.needs_gm_on_complete } : {}),
+          existingNames,
+          validate: (candidate) => validateGeneratedInstances(dryDraft, op, candidate, parsedSys),
+        },
+        seq,
+        effectiveSignal,
+        this.display,
+      );
+      const nextUsed = usedCalls + 1;
+      if (pendingItem !== undefined) {
+        const currentMap = this.previewGenerateCalls.get(pendingItem.id) ?? {};
+        this.previewGenerateCalls.set(pendingItem.id, { ...currentMap, [gen.id]: nextUsed });
+      }
+      return {
+        event: request.event,
+        generator: gen.id,
+        items: previewGeneratedItems(validated),
+        remainingCalls: Math.max(0, maxCalls - nextUsed),
+      };
+    } finally {
+      if (ownController !== null) this.activationController = prevController;
+    }
+  }
+
+  /**
    * 界面事件受控变量写入 / 放弃入口：
    * 在 draft 上校验并合入 player.* / self.* / world.* 补丁（保留已有末端 tags 外壳），或仅放弃待处理事件；
+   * 支持 done: false 保留挂载继续操作、persistent 共享作用域匹配与 summary 事件日志记录；
    * 走与直编相同的 normalize / required / program 复核 / 级联 / 死活与组重派生 / 触发器 / commit 收尾。
    */
   submitUiEventVars(
     event: string,
     vars?: Record<string, unknown>,
-    options?: { dismiss?: boolean; pendingId?: string },
-  ): { event: string; changedPaths: string[]; dismissed: boolean } {
+    options?: {
+      dismiss?: boolean;
+      pendingId?: string;
+      done?: boolean;
+      summary?: string;
+      actorCid?: string;
+      actorPrefix?: "player" | "self" | "both";
+      allowedPaths?: readonly string[];
+      skipBusyCheck?: boolean;
+    },
+  ): { event: string; changedPaths: string[]; dismissed: boolean; done: boolean } {
     this.assertAlive();
-    if (this.llmBusy) throw new Error("LLM 运行中：请等待当前生成结束后再提交界面事件");
+    if (options?.skipBusyCheck !== true && this.llmBusy) {
+      throw new Error("LLM 运行中：请等待当前生成结束后再提交界面事件");
+    }
     const trimmedEvent = typeof event === "string" ? event.trim() : "";
     if (trimmedEvent === "") {
       throw new Error("界面事件名不能为空");
     }
     const dismiss = options?.dismiss === true;
+    const done = dismiss ? true : (options?.done ?? true);
     const hasVars = vars !== undefined;
     if (dismiss === hasVars) {
       throw new Error("必须且只能提供 vars（提交）或 dismiss: true（放弃）之一");
@@ -3147,8 +3192,8 @@ export class GameSession {
     if (options?.pendingId !== undefined && (pendingId === undefined || pendingId === "")) {
       throw new Error("界面事件 pendingId 不能为空");
     }
-    const playerCid = this.playerCidOrNull(this.liveTruth());
-    if (playerCid === null) {
+    const actorCid = options?.actorCid ?? this.playerCidOrNull(this.liveTruth());
+    if (actorCid === null) {
       throw new Error("当前会话缺少玩家角色，无法提交界面事件变量");
     }
 
@@ -3156,19 +3201,21 @@ export class GameSession {
     const parsedSys = parseSys(draft.sys.saveData());
     const editDeps = varWriteDepsOf(parsedSys, new Set(this.characters.cids()));
     const pendingList = draft.sys.pendingUiEvents;
-    let removeIndex = -1;
+    const matchesActor = (item: PendingUiEvent): boolean =>
+      item.targetCid === actorCid || isPersistentUiEventVisibleTo(draft, item, actorCid);
+    let matchIndex = -1;
     if (pendingId !== undefined) {
-      removeIndex = pendingList.findIndex(
-        (item) => item.targetCid === playerCid && item.id === pendingId && item.event === trimmedEvent,
+      matchIndex = pendingList.findIndex(
+        (item) => matchesActor(item) && item.id === pendingId && item.event === trimmedEvent,
       );
-      if (removeIndex === -1) {
+      if (matchIndex === -1) {
         throw new Error(`待处理的界面事件不存在或已处理（pendingId: ${pendingId}）`);
       }
     } else {
-      removeIndex = pendingList.findIndex(
-        (item) => item.targetCid === playerCid && item.event === trimmedEvent,
+      matchIndex = pendingList.findIndex(
+        (item) => matchesActor(item) && item.event === trimmedEvent,
       );
-      if (dismiss && removeIndex === -1) {
+      if (dismiss && matchIndex === -1) {
         throw new Error("未找到可放弃的待处理界面事件");
       }
     }
@@ -3176,19 +3223,42 @@ export class GameSession {
     const editChanges: VarChange[] = [];
     let changedPaths: string[] = [];
     if (!dismiss) {
-      const patched = applyControlledUiEventVarPatch(draft, playerCid, vars as Record<string, unknown>, {
+      const patched = applyControlledUiEventVarPatch(draft, actorCid, vars as Record<string, unknown>, {
         parsedSys,
         editDeps,
-        actorPrefix: "both",
+        actorPrefix: options?.actorPrefix ?? "both",
+        ...(options?.allowedPaths !== undefined ? { allowedPaths: options.allowedPaths } : {}),
       });
       editChanges.push(...patched.changes);
       changedPaths = patched.changedPaths;
     }
-    if (removeIndex >= 0) {
-      const remaining = pendingList
-        .filter((_, index) => index !== removeIndex)
-        .map((item) => ({ ...item }));
-      editChanges.push(draft.sys.writeRaw("pending_ui_events", remaining));
+    let clearedPendingId: string | undefined;
+    if (matchIndex >= 0) {
+      const matchedItem = pendingList[matchIndex]!;
+      if (dismiss || done) {
+        const remaining = pendingList
+          .filter((_, index) => index !== matchIndex)
+          .map((item) => ({ ...item }));
+        editChanges.push(draft.sys.writeRaw("pending_ui_events", remaining));
+        clearedPendingId = matchedItem.id;
+      } else {
+        const inMemoryCalls = this.previewGenerateCalls.get(matchedItem.id);
+        if (inMemoryCalls !== undefined) {
+          const mergedCalls: Record<string, number> = { ...(matchedItem.generateCalls ?? {}) };
+          for (const [genId, count] of Object.entries(inMemoryCalls)) {
+            mergedCalls[genId] = Math.max(mergedCalls[genId] ?? 0, count);
+          }
+          const updated = pendingList.map((item, index) =>
+            index === matchIndex ? { ...item, generateCalls: mergedCalls } : { ...item },
+          );
+          editChanges.push(draft.sys.writeRaw("pending_ui_events", updated));
+        }
+      }
+    }
+
+    let nextEventSeq = this.eventSeq;
+    if (options?.summary !== undefined && options.summary.trim() !== "") {
+      nextEventSeq = this.appendUiEventSummaries(draft, actorCid, trimmedEvent, [options.summary]);
     }
 
     bindCascade({ world: draft.world, characters: draft.characters }, editDeps);
@@ -3199,9 +3269,11 @@ export class GameSession {
     this.recordUiEvents(triggered.uiEvents);
     this.mergeDirectEditChanges(draft, editChanges);
     this.commitTruth(draft, "admin_edit", editChanges);
+    if (clearedPendingId !== undefined) this.previewGenerateCalls.delete(clearedPendingId);
+    this.eventSeq = nextEventSeq;
     // 不调用 armPendingIncidentEval：游玩期界面事件提交/放弃发生在玩家活动轮次内，不应误复活上一轮已评估完的突发事件
     this.prepareNextCommand();
-    return { event: trimmedEvent, changedPaths, dismissed: dismiss };
+    return { event: trimmedEvent, changedPaths, dismissed: dismiss, done };
   }
 
   /**

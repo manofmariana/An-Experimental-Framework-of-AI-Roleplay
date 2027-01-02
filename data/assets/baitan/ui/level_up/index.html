@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>角色升级</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="shell" id="app" aria-live="polite">
+      <header class="hero">
+        <div class="hero-main">
+          <div class="hero-eyebrow">
+            <span class="eyebrow-badge">LEVEL UP</span>
+            <span class="char-name" id="charName">角色</span>
+          </div>
+          <h1 class="hero-title" id="levelHeadline">等待升级数据…</h1>
+          <p class="hero-subtitle" id="levelSubtitle">正在与游戏会话建立连接</p>
+        </div>
+        <div class="hero-stats" aria-label="升级进度概览">
+          <div class="stat-pill stat-pill-accent">
+            <span class="stat-pill-label">待兑现等级</span>
+            <strong class="stat-pill-value" id="pendingLevelsValue">0</strong>
+          </div>
+          <div class="stat-pill">
+            <span class="stat-pill-label">可用属性点</span>
+            <strong class="stat-pill-value" id="remainingBonusValue">0</strong>
+          </div>
+        </div>
+      </header>
+
+      <div class="banner banner-error" id="errorBanner" role="alert" hidden>
+        <span class="banner-text" id="errorText"></span>
+        <button type="button" class="banner-dismiss" id="errorDismissBtn" aria-label="关闭错误提示">×</button>
+      </div>
+
+      <div class="banner banner-info" id="noticeBanner" role="status" hidden>
+        <span class="banner-text" id="noticeText"></span>
+      </div>
+
+      <section class="panel" id="noPendingPanel" hidden>
+        <p class="empty-state">当前没有待处理的升级等级，你可以直接关闭此窗口。</p>
+      </section>
+
+      <section class="panel" id="allocSection" aria-labelledby="allocHeading">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title" id="allocHeading">属性加点</h2>
+            <p class="panel-desc">分配剩余属性点；HP 每点即时掷出 1d8（已掷点数会锁定以防刷骰），其余属性固定换算。未用点数可保留至下次升级。</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="resetAllocBtn" disabled>重置本级加点</button>
+        </div>
+        <div class="alloc-grid" id="allocGrid"></div>
+      </section>
+
+      <section class="panel" id="skillSection" aria-labelledby="skillHeading">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title" id="skillHeading">技能学习</h2>
+            <p class="panel-desc">由 AI 结合当前属性与加点预览生成候选技能，每级可选学 1 个或暂不学习。</p>
+          </div>
+          <span class="calls-badge" id="remainingCallsBadge" hidden>剩余生成次数：—</span>
+        </div>
+
+        <div class="gen-controls">
+          <label class="sr-only" for="specInput">技能偏好</label>
+          <input
+            type="text"
+            id="specInput"
+            class="text-input"
+            maxlength="200"
+            placeholder="可选偏好：例如“偏向近战爆发或防御反击”"
+          />
+          <button type="button" class="btn btn-secondary" id="generateBtn">生成技能候选</button>
+        </div>
+
+        <div class="skill-status" id="skillStatus" hidden></div>
+
+        <fieldset class="skill-fieldset" id="skillFieldset">
+          <legend class="sr-only">选择本级要学习的技能</legend>
+          <div class="skill-grid" id="skillGrid"></div>
+          <label class="skip-card" id="skipCard">
+            <input type="radio" name="skillChoice" value="-1" class="sr-only" id="skipRadio" checked />
+            <span class="skip-radio-dot" aria-hidden="true"></span>
+            <span class="skip-card-text">
+              <strong>本级不学习新技能</strong>
+              <span class="skip-card-sub">仅结算属性加点与等级进度</span>
+            </span>
+          </label>
+        </fieldset>
+      </section>
+
+      <footer class="action-bar">
+        <div class="summary-preview" id="summaryPreview">尚未做出任何变更</div>
+        <div class="action-buttons">
+          <button type="button" class="btn btn-ghost" id="closeBtn">稍后处理</button>
+          <button type="button" class="btn btn-primary" id="submitBtn" disabled>确认完成升级</button>
+        </div>
+      </footer>
+    </main>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

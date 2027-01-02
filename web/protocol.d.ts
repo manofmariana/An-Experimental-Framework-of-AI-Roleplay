@@ -19,15 +19,11 @@ export type ClientCommandPayload =
   | { type: "load_session"; runId: string }
   | { type: "pause_options"; options: PauseOptionsPayload }
   | { type: "stop" }
-  | { type: "skill_choice"; round: number; choice: string | null }
   | {
       type: "overflow_choice";
       choiceId: string;
       resolution: { kind: "confirm" } | { kind: "evict"; index: number } | { kind: "skip" };
     }
-  | { type: "upgrade_generate"; seq: number; round: number; rounds: unknown }
-  | { type: "upgrade_choose"; seq: number; round: number; rounds: unknown }
-  | { type: "upgrade_apply"; seq: number; dialogue: unknown }
   | { type: "query"; query: "snapshot" | "stats" };
 export function buildCommand(type: string, fields?: Record<string, unknown>): { type: string } & Record<string, unknown>;
 export function serialize(cmd: unknown): string;
@@ -50,7 +46,6 @@ export interface ProtocolDeps {
   transport: { send(text: string): boolean };
   store: ProtocolStoreLike;
   onStreaming?: (msg: Record<string, unknown>) => void;
-  onSkillChoice?: (msg: Record<string, unknown>) => void;
   onOverflowChoice?: (msg: Record<string, unknown>) => void;
   onSessionUnloaded?: (msg: Record<string, unknown>) => void;
   onUncorrelated?: (msg: Record<string, unknown>) => void;

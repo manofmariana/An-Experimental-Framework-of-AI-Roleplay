@@ -23,7 +23,13 @@ import type { Display } from "../display.js";
 import type { OverflowResolution } from "../truth/varCategory.js";
 import { systemIds, type IdPorts } from "../ports.js";
 import { RevisionConflictError, SessionSwitchedError } from "../truth/validation/errors.js";
-import type { CacheStat, CharOpRequest, DirectiveMode, GenerateOpRequest } from "../types.js";
+import type {
+  CacheStat,
+  CharOpRequest,
+  DirectiveMode,
+  GenerateOpRequest,
+  UiEventGenerateRequest,
+} from "../types.js";
 import type { GameSession, PauseOptions } from "./gameSession.js";
 import type { AppliedGeneratedItemMeta } from "./instanceGenerateEffects.js";
 import { buildHistory, type HistoryPayload } from "./historyProjection.js";
@@ -47,11 +53,10 @@ export interface DirectEditPayload {
   events?: unknown;
   /** 提示词编辑通道（PUT /api/prompts/:agent 档内模式）：单份 PromptTemplate，按 id 整体替换 */
   prompts?: unknown;
-  /** sys 结构编辑档内通道（PUT /api/session/state 带 sys 键）：{varsTemplate?, varsTags?, progression?} 部分替换 */
+  /** sys 结构编辑档内通道（PUT /api/session/state 带 sys 键）：{varsTemplate?, varsTags?} 部分替换 */
   sys?: {
     varsTemplate?: unknown;
     varsTags?: unknown;
-    progression?: unknown;
   };
   /** 占位符目录编辑通道（PUT /api/prompts/placeholders 档内模式）：整份目录替换 */
   placeholders?: unknown;
@@ -70,9 +75,6 @@ export type SessionCommand =
   | { type: "rollback"; targetSeq: number; baseRevision?: number }
   | { type: "rollback_and_continue"; targetSeq: number; baseRevision?: number }
   | { type: "edit_result"; text: string; baseRevision?: number }
-  | { type: "upgrade_generate"; seq: number; round: number; rounds: unknown; baseRevision?: number }
-  | { type: "upgrade_choose"; seq: number; round: number; rounds: unknown; baseRevision?: number }
-  | { type: "upgrade_apply"; seq: number; dialogue: unknown; baseRevision?: number }
   | { type: "direct_edit"; payload: DirectEditPayload; baseRevision?: number }
   | {
       type: "new_session";
@@ -88,10 +90,7 @@ export type SessionCommandResult<C extends SessionCommand> =
   C extends { type: "player_input" } ? string
     : C extends { type: "new_session" } ? string
       : C extends { type: "load_session" } ? { runId: string; history: HistoryPayload }
-        : C extends { type: "upgrade_generate" } ? { round: number; options: unknown[]; raw: string }
-          : C extends { type: "upgrade_choose" } ? { choice: string | null; raw: string }
-            : C extends { type: "upgrade_apply" } ? { summary: unknown }
-              : void;
+        : void;
 
 /** 一致 query 返回映射（snapshot = 单 revision 一致快照）。 */
 export interface QueryResultMap {
@@ -297,27 +296,7 @@ export class SessionCoordinator {
     return oldId;
   }
 
-  /**
-   * 玩家技能选择应答（队列外，与 stop 同层）：步在跑时队列被占，应答直接交给
-   * 会话的 Display 在途请求；无活跃会话/无在途 = 抛错（controller 映射 command_error）。
-   */
-  resolveSkillChoice(round: number, choice: string | null): void {
-    const session = this.session;
-    if (session === null) throw new Error("没有活跃会话：技能选择无落点");
-    session.resolveSkillChoice(round, choice);
-  }
-
-  /** 重连重发用：当前在途玩家技能选择（无 = null）。 */
-  pendingSkillChoice(): ReturnType<GameSession["pendingSkillChoice"]> {
-    return this.session?.pendingSkillChoice() ?? null;
-  }
-
-  /** 重连重发：把在途技能选择请求再广播一次（无在途 = no-op）。 */
-  resendSkillChoice(): void {
-    this.session?.resendSkillChoice();
-  }
-
-  /** 玩家溢出选择应答（队列外，与 skill_choice 同层）。 */
+  /** 玩家溢出选择应答（队列外，与 stop 同层）。 */
   resolveOverflowChoice(choiceId: string, resolution: OverflowResolution): void {
     const session = this.session;
     if (session === null) throw new Error("没有活跃会话：溢出选择无落点");
@@ -424,6 +403,31 @@ export class SessionCoordinator {
   }
 
   /**
+   * 界面事件受控零副作用预览生成入口（POST /api/session/ui-event/generate）：
+   * 拒绝无活跃会话与忙碌状态；入串行队列校验 baseRevision 后调用 session.previewUiEventGenerate，
+   * stop() 可中止在途生成。
+   */
+  async previewUiEventGenerate(
+    baseRevision: number,
+    request: UiEventGenerateRequest,
+  ): ReturnType<GameSession["previewUiEventGenerate"]> {
+    if (this.session === null) {
+      throw new Error("当前无活跃会话：无法调用界面事件生成器");
+    }
+    if (this.isBusy) {
+      throw new Error("LLM 运行中：请等待当前操作结束再调用界面事件生成器");
+    }
+    return this.enqueue(async () => {
+      const session = this.session;
+      if (session === null) {
+        throw new Error("当前无活跃会话：无法调用界面事件生成器");
+      }
+      this.checkRevision(session, baseRevision);
+      return session.previewUiEventGenerate(request);
+    });
+  }
+
+  /**
    * 界面事件受控变量写入入口（POST /api/session/ui-event/submit）：
    * 拒绝无活跃会话与忙碌状态；入串行队列校验 baseRevision 后调用 session.submitUiEventVars。
    */
@@ -431,8 +435,14 @@ export class SessionCoordinator {
     baseRevision: number,
     event: string,
     vars?: Record<string, unknown>,
-    options?: { dismiss?: boolean; pendingId?: string },
-  ): Promise<{ event: string; revision: number; changedPaths: string[]; dismissed: boolean }> {
+    options?: { dismiss?: boolean; pendingId?: string; done?: boolean; summary?: string },
+  ): Promise<{
+    event: string;
+    revision: number;
+    changedPaths: string[];
+    dismissed: boolean;
+    done: boolean;
+  }> {
     if (this.session === null) {
       throw new Error("当前无活跃会话：无法提交界面事件");
     }
@@ -451,6 +461,7 @@ export class SessionCoordinator {
         revision: session.revision,
         changedPaths: res.changedPaths,
         dismissed: res.dismissed,
+        done: res.done,
       };
     });
   }
@@ -560,12 +571,6 @@ export class SessionCoordinator {
             this.editingResult = false;
           }
         }) as Promise<R>;
-      case "upgrade_generate":
-        return this.runOnSession(cmd, (s) => s.generateUpgradeRound(cmd.seq, cmd.round, cmd.rounds)) as Promise<R>;
-      case "upgrade_choose":
-        return this.runOnSession(cmd, (s) => s.chooseUpgradeRound(cmd.seq, cmd.round, cmd.rounds)) as Promise<R>;
-      case "upgrade_apply":
-        return this.runOnSession(cmd, (s) => s.applyUpgradeDialogue(cmd.seq, cmd.dialogue)) as Promise<R>;
       case "direct_edit":
         // 直编不调 LLM：串行队列本身即是空闲闸（轮到本任务时前序任务已排空，必无 LLM 在途），
         // 不得走 runOnSession 的 setBusy 包装——GameSession.applyDirectEdit 见 llmBusy 即拒，

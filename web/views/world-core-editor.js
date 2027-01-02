@@ -1,11 +1,10 @@
 /**
  * 世界页核心设定编辑器 DOM 层（el 注入，import 期零副作用，零 innerHTML）。
  *
- * 承载 4 张独立包基线配置卡片：
+ * 承载 3 张独立包基线配置卡片：
  * 1. 初始世界与公共动作（world.json）：时钟、公共动作列表、扩展初值 JSON，自动保留 routes 与 time 兄弟字段；
  * 2. 数值规则（effects.json）：patterns 键值对增删改与命名捕获组/正则预检；
- * 3. 进度与升级（progression.json）：启用/禁用开关、默认模板、经验曲线与加点目标表；
- * 4. 突发公式（incident.json）：d.method 与 7 段 expr/consts 编辑、恢复默认标定并保留注释字段。
+ * 3. 突发公式（incident.json）：d.method 与 7 段 expr/consts 编辑、恢复默认标定并保留注释字段。
  *
  * 每卡独立「保存」「还原」与原位校验反馈条；暴露 { root, load, syncRoutesFromWorld, isDirty, dispose }。
  */
@@ -13,20 +12,16 @@ import { createButton, createInput, createSelect, createSwitch } from "../ui/ind
 import {
   INCIDENT_FORMULA_SPECS,
   createDefaultIncidentDraft,
-  createDefaultProgressionDraft,
   createEffectsDraft,
   createEmptyEffectPatternDraft,
   createEmptyWorldActionDraft,
   createIncidentDraft,
-  createProgressionDraft,
   createWorldInstanceDraft,
   serializeEffectsDraft,
   serializeIncidentDraft,
-  serializeProgressionDraft,
   serializeWorldInstanceDraft,
   snapshotEffectsDraft,
   snapshotIncidentDraft,
-  snapshotProgressionDraft,
   snapshotWorldInstanceDraft,
   syncWorldDraftRoutes,
 } from "./world-core-model.js";
@@ -41,16 +36,6 @@ const TARGET_ALIVE_OPTIONS = [
 const EFFECT_FLAGS_OPTIONS = [
   { value: "", label: "默认（区分大小写）" },
   { value: "i", label: "忽略大小写（i）" },
-];
-
-const DOWNGRADE_OPTIONS = [
-  { value: "keep", label: "keep（保留已升级等级，不重发）" },
-  { value: "regrant", label: "regrant（随等级下降，重修可重发）" },
-];
-
-const ALLOC_MODE_OPTIONS = [
-  { value: "fixed", label: "fixed（固定增量）" },
-  { value: "dice", label: "dice（掷骰公式）" },
 ];
 
 const INCIDENT_METHOD_OPTIONS = [
@@ -160,10 +145,9 @@ function makeCardShell(el, { title, subtitle, extraActions = [], onSave, onReset
  * @param {(tag: string, className?: string|null, text?: string) => any} deps.el
  * @param {(world: Record<string, unknown>) => Promise<{ok: boolean, world?: Record<string, unknown>, note?: string, error?: string}>} deps.onSaveWorld
  * @param {(effects: Record<string, unknown>) => Promise<{ok: boolean, effects?: Record<string, unknown>, note?: string, error?: string}>} deps.onSaveEffects
- * @param {(progression: Record<string, unknown> | null) => Promise<{ok: boolean, progression?: Record<string, unknown> | null, note?: string, error?: string}>} deps.onSaveProgression
  * @param {(incident: Record<string, unknown>) => Promise<{ok: boolean, incident?: Record<string, unknown>, note?: string, error?: string}>} deps.onSaveIncident
  */
-export function createWorldCoreEditor({ el, onSaveWorld, onSaveEffects, onSaveProgression, onSaveIncident }) {
+export function createWorldCoreEditor({ el, onSaveWorld, onSaveEffects, onSaveIncident }) {
   const root = el("div", "world-core-editor");
   root.setAttribute("role", "group");
   root.setAttribute("aria-label", "世界包核心设定");
@@ -178,23 +162,17 @@ export function createWorldCoreEditor({ el, onSaveWorld, onSaveEffects, onSavePr
   let effectsDraft = cloneJson(effectsBase);
   let effectsSnap = snapshotEffectsDraft(effectsBase);
 
-  let progBase = createProgressionDraft(null);
-  let progDraft = cloneJson(progBase);
-  let progSnap = snapshotProgressionDraft(progBase);
-
   let incidentBase = createIncidentDraft(null);
   let incidentDraft = cloneJson(incidentBase);
   let incidentSnap = snapshotIncidentDraft(incidentBase);
 
   const isWorldDirty = () => snapshotWorldInstanceDraft(worldDraft) !== worldSnap;
   const isEffectsDirty = () => snapshotEffectsDraft(effectsDraft) !== effectsSnap;
-  const isProgDirty = () => snapshotProgressionDraft(progDraft) !== progSnap;
   const isIncidentDirty = () => snapshotIncidentDraft(incidentDraft) !== incidentSnap;
 
   function refreshAllDirty() {
     worldCard.setDirty(isWorldDirty(), worldSaving);
     effectsCard.setDirty(isEffectsDirty(), effectsSaving);
-    progCard.setDirty(isProgDirty(), progSaving);
     incidentCard.setDirty(isIncidentDirty(), incidentSaving);
   }
 
@@ -670,356 +648,7 @@ export function createWorldCoreEditor({ el, onSaveWorld, onSaveEffects, onSavePr
   }
 
   // -------------------------------------------------------------------------
-  // Card 3: 进度与升级（progression.json）
-  // -------------------------------------------------------------------------
-
-  let progSaving = false;
-  const progCard = makeCardShell(el, {
-    title: "进度与升级（progression.json）",
-    subtitle: "启用后按经验曲线与加点目标结算升级；关闭并保存将删除 progression.json 禁用升级机制。",
-    extraActions: [
-      createButton({
-        el,
-        label: "填充默认模板",
-        variant: "secondary",
-        size: "sm",
-        onClick: () => {
-          progDraft = createDefaultProgressionDraft();
-          progCard.feedback.info("已填充默认升级模板，请按世界变量路径调整后保存。");
-          renderProgBody();
-          progCard.setDirty(isProgDirty(), progSaving);
-        },
-      }),
-    ],
-    onReset: () => {
-      progDraft = cloneJson(progBase);
-      progCard.feedback.clear();
-      renderProgBody();
-      refreshAllDirty();
-    },
-    onSave: async () => {
-      if (progSaving) return;
-      const serialized = serializeProgressionDraft(progDraft);
-      if (!serialized.ok) {
-        progCard.feedback.error(serialized.error);
-        return;
-      }
-      progSaving = true;
-      progCard.setDirty(isProgDirty(), true);
-      try {
-        const res = await onSaveProgression(serialized.progression);
-        if (disposed) return;
-        if (!res?.ok) {
-          progCard.feedback.error(res?.error ?? "保存失败");
-          return;
-        }
-        progBase = createProgressionDraft(res.progression ?? serialized.progression);
-        progDraft = cloneJson(progBase);
-        progSnap = snapshotProgressionDraft(progBase);
-        progCard.feedback.ok(res.note ?? "已保存，修改在新会话生效");
-        renderProgBody();
-      } catch (err) {
-        if (!disposed) progCard.feedback.error(`保存失败：${err?.message ?? String(err)}`);
-      } finally {
-        progSaving = false;
-        if (!disposed) refreshAllDirty();
-      }
-    },
-  });
-
-  function renderProgBody() {
-    const body = progCard.body;
-    body.textContent = "";
-
-    const toggle = createSwitch({
-      el,
-      label: progDraft.enabled ? "已启用升级与进度配置" : "未启用（保存将删除 progression.json）",
-      checked: progDraft.enabled === true,
-      onChange: (checked) => {
-        progDraft.enabled = checked;
-        progCard.feedback.clear();
-        renderProgBody();
-        progCard.setDirty(isProgDirty(), progSaving);
-      },
-    });
-    body.appendChild(toggle.root);
-
-    if (!progDraft.enabled) {
-      body.appendChild(
-        el("div", "world-core-empty", "升级机制当前已关闭。开启开关或点击「填充默认模板」即可配置经验曲线与加点目标。"),
-      );
-      return;
-    }
-
-    const grid = el("div", "world-core-grid");
-    grid.append(
-      makeField(
-        el,
-        "经验路径 expPath",
-        createInput({
-          el,
-          value: progDraft.expPath,
-          placeholder: "characters.{cid}.exp",
-          onInput: (val) => {
-            progDraft.expPath = val;
-            progCard.setDirty(isProgDirty(), progSaving);
-          },
-        }),
-        "留空（并清空曲线）表示纯事件式等级。",
-      ),
-      makeField(
-        el,
-        "每级点数 pointsPerLevel",
-        createInput({
-          el,
-          value: progDraft.pointsPerLevelText,
-          type: "number",
-          min: "0",
-          onInput: (val) => {
-            progDraft.pointsPerLevelText = val;
-            progCard.setDirty(isProgDirty(), progSaving);
-          },
-        }),
-      ),
-      makeField(
-        el,
-        "降级策略 downgrade",
-        createSelect({
-          el,
-          options: DOWNGRADE_OPTIONS,
-          value: progDraft.downgrade,
-          onChange: (val) => {
-            progDraft.downgrade = val === "regrant" ? "regrant" : "keep";
-            progCard.setDirty(isProgDirty(), progSaving);
-          },
-        }),
-      ),
-      makeField(
-        el,
-        "技能候选数 skillOptions",
-        createInput({
-          el,
-          value: progDraft.skillOptionsText,
-          type: "number",
-          min: "0",
-          step: "1",
-          onInput: (val) => {
-            progDraft.skillOptionsText = val;
-            progCard.setDirty(isProgDirty(), progSaving);
-          },
-        }),
-        "设为 0 关闭升级技能选择流程。",
-      ),
-      makeField(
-        el,
-        "技能选择数 skillChoices",
-        createInput({
-          el,
-          value: progDraft.skillChoicesText,
-          type: "number",
-          min: "1",
-          step: "1",
-          onInput: (val) => {
-            progDraft.skillChoicesText = val;
-            progCard.setDirty(isProgDirty(), progSaving);
-          },
-        }),
-        "当前后端仅支持 1。",
-      ),
-    );
-    body.appendChild(grid);
-
-    // 经验曲线
-    const curveSection = el("div", "world-core-subsection");
-    const curveHead = el("div", "world-core-subsection-head");
-    curveHead.appendChild(el("strong", "world-core-subsection-title", `经验曲线 curve（${progDraft.curve.length}）`));
-    curveHead.appendChild(
-      createButton({
-        el,
-        label: "+ 新增分段",
-        variant: "secondary",
-        size: "sm",
-        onClick: () => {
-          progDraft.curve.push({ untilLevelText: "", perLevelText: "50" });
-          renderProgBody();
-          progCard.setDirty(isProgDirty(), progSaving);
-        },
-      }),
-    );
-    curveSection.appendChild(curveHead);
-    const curveList = el("div", "world-core-list");
-    progDraft.curve.forEach((seg, idx) => {
-      const row = el("div", "world-core-inline-row");
-      row.append(
-        makeField(
-          el,
-          `分段 #${idx + 1} 截至等级（untilLevel）`,
-          createInput({
-            el,
-            value: seg.untilLevelText,
-            placeholder: "留空 = 无上限（仅末段）",
-            onInput: (val) => {
-              seg.untilLevelText = val;
-              progCard.setDirty(isProgDirty(), progSaving);
-            },
-          }),
-        ),
-        makeField(
-          el,
-          "每级所需经验（perLevel）",
-          createInput({
-            el,
-            value: seg.perLevelText,
-            type: "number",
-            min: "1",
-            onInput: (val) => {
-              seg.perLevelText = val;
-              progCard.setDirty(isProgDirty(), progSaving);
-            },
-          }),
-        ),
-        createButton({
-          el,
-          label: "删除",
-          variant: "ghost",
-          size: "sm",
-          onClick: () => {
-            progDraft.curve.splice(idx, 1);
-            renderProgBody();
-            progCard.setDirty(isProgDirty(), progSaving);
-          },
-        }),
-      );
-      curveList.appendChild(row);
-    });
-    curveSection.appendChild(curveList);
-    body.appendChild(curveSection);
-
-    // 加点目标表
-    const targetSection = el("div", "world-core-subsection");
-    const targetHead = el("div", "world-core-subsection-head");
-    targetHead.appendChild(
-      el("strong", "world-core-subsection-title", `加点目标 allocate.targets（${progDraft.targets.length}）`),
-    );
-    targetHead.appendChild(
-      createButton({
-        el,
-        label: "+ 新增加点目标",
-        variant: "secondary",
-        size: "sm",
-        onClick: () => {
-          progDraft.targets.push({
-            id: `STAT_${progDraft.targets.length + 1}`,
-            label: "新属性",
-            path: "characters.{cid}.stats.NEW.origin",
-            modeKind: "fixed",
-            modeValueText: "1",
-          });
-          renderProgBody();
-          progCard.setDirty(isProgDirty(), progSaving);
-        },
-      }),
-    );
-    targetSection.appendChild(targetHead);
-    if (progDraft.targets.length === 0) {
-      targetSection.appendChild(el("div", "world-core-empty", "暂无加点目标（仅发点不绑定属性）。"));
-    } else {
-      const targetList = el("div", "world-core-list");
-      progDraft.targets.forEach((t, idx) => {
-        const sub = el("div", "world-core-subcard");
-        const subHead = el("div", "world-core-subcard-head");
-        subHead.appendChild(el("span", "world-core-subcard-title", `目标 #${idx + 1}：${t.label || t.id}`));
-        subHead.appendChild(
-          createButton({
-            el,
-            label: "删除",
-            variant: "ghost",
-            size: "sm",
-            onClick: () => {
-              progDraft.targets.splice(idx, 1);
-              renderProgBody();
-              progCard.setDirty(isProgDirty(), progSaving);
-            },
-          }),
-        );
-        const tGrid = el("div", "world-core-grid");
-        tGrid.append(
-          makeField(
-            el,
-            "ID",
-            createInput({
-              el,
-              value: t.id,
-              onInput: (val) => {
-                t.id = val;
-                progCard.setDirty(isProgDirty(), progSaving);
-              },
-            }),
-          ),
-          makeField(
-            el,
-            "显示名 label",
-            createInput({
-              el,
-              value: t.label,
-              onInput: (val) => {
-                t.label = val;
-                progCard.setDirty(isProgDirty(), progSaving);
-              },
-            }),
-          ),
-          makeField(
-            el,
-            "路径 path",
-            createInput({
-              el,
-              value: t.path,
-              placeholder: "characters.{cid}.stats.ATKP.origin",
-              onInput: (val) => {
-                t.path = val;
-                progCard.setDirty(isProgDirty(), progSaving);
-              },
-            }),
-          ),
-          makeField(
-            el,
-            "模式 mode",
-            createSelect({
-              el,
-              options: ALLOC_MODE_OPTIONS,
-              value: t.modeKind,
-              onChange: (val) => {
-                t.modeKind = val === "dice" ? "dice" : "fixed";
-                t.modeValueText = t.modeKind === "dice" ? "1d6" : "1";
-                renderProgBody();
-                progCard.setDirty(isProgDirty(), progSaving);
-              },
-            }),
-          ),
-          makeField(
-            el,
-            t.modeKind === "dice" ? "掷骰表达式 expr" : "每点增量 value",
-            createInput({
-              el,
-              value: t.modeValueText,
-              placeholder: t.modeKind === "dice" ? "1d8" : "1",
-              onInput: (val) => {
-                t.modeValueText = val;
-                progCard.setDirty(isProgDirty(), progSaving);
-              },
-            }),
-          ),
-        );
-        sub.append(subHead, tGrid);
-        targetList.appendChild(sub);
-      });
-      targetSection.appendChild(targetList);
-    }
-    body.appendChild(targetSection);
-  }
-
-  // -------------------------------------------------------------------------
-  // Card 4: 突发公式（incident.json）
+  // Card 3: 突发公式（incident.json）
   // -------------------------------------------------------------------------
 
   let incidentSaving = false;
@@ -1142,11 +771,11 @@ export function createWorldCoreEditor({ el, onSaveWorld, onSaveEffects, onSavePr
     body.appendChild(list);
   }
 
-  root.append(worldCard.section, effectsCard.section, progCard.section, incidentCard.section);
+  root.append(worldCard.section, effectsCard.section, incidentCard.section);
 
   return {
     root,
-    load({ worldInstance, effects, progression, incident }) {
+    load({ worldInstance, effects, incident }) {
       worldExists = worldInstance?.exists === true;
       worldBase = createWorldInstanceDraft(worldInstance?.world ?? worldInstance ?? {});
       worldDraft = cloneJson(worldBase);
@@ -1156,25 +785,16 @@ export function createWorldCoreEditor({ el, onSaveWorld, onSaveEffects, onSavePr
       effectsDraft = cloneJson(effectsBase);
       effectsSnap = snapshotEffectsDraft(effectsBase);
 
-      const progRaw = progression && typeof progression === "object" && Object.hasOwn(progression, "progression")
-        ? progression.progression
-        : progression;
-      progBase = createProgressionDraft(progRaw ?? null);
-      progDraft = cloneJson(progBase);
-      progSnap = snapshotProgressionDraft(progBase);
-
       incidentBase = createIncidentDraft(incident?.incident ?? incident ?? null);
       incidentDraft = cloneJson(incidentBase);
       incidentSnap = snapshotIncidentDraft(incidentBase);
 
       worldCard.feedback.clear();
       effectsCard.feedback.clear();
-      progCard.feedback.clear();
       incidentCard.feedback.clear();
 
       renderWorldBody();
       renderEffectsBody();
-      renderProgBody();
       renderIncidentBody();
       refreshAllDirty();
     },
@@ -1190,7 +810,7 @@ export function createWorldCoreEditor({ el, onSaveWorld, onSaveEffects, onSavePr
       }
     },
     isDirty() {
-      return isWorldDirty() || isEffectsDirty() || isProgDirty() || isIncidentDirty();
+      return isWorldDirty() || isEffectsDirty() || isIncidentDirty();
     },
     dispose() {
       disposed = true;

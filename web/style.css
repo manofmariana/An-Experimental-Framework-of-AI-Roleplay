@@ -1070,11 +1070,6 @@ th { color: var(--of-text-secondary); font-weight: 500; }
   background: var(--of-bg-accent-subtle);
   color: var(--of-accent-soft);
 }
-.composer-chip--upgrade {
-  border-color: var(--of-warning-border);
-  background: var(--of-warning-bg);
-  color: var(--of-warning);
-}
 .composer-chip-x {
   padding: 0;
   border: none;
@@ -1149,8 +1144,6 @@ th { color: var(--of-text-secondary); font-weight: 500; }
   background: var(--of-bg-elevated);
   color: var(--of-accent-soft);
 }
-.composer-upgrade-pill { color: var(--of-warning); }
-.composer-upgrade-pill:hover { background: var(--of-warning-bg); color: var(--of-warning); }
 
 /* Composer 内的浮层：面板去内边距，滚动体自限宽高 */
 .composer-popover .of-popover__panel {
@@ -4606,63 +4599,6 @@ button.act.danger:disabled { opacity: 0.4; }
 .action-editor .action-path-field input { min-width: 320px; }
 .action-editor .action-path-hint { font-size: var(--of-text-sm); }
 
-/* ---- 升级子对话（在途选择窗口 + 历史只读面板） ---- */
-.skill-dialogue,
-.upgrade-dialogue {
-  margin: 0;
-  padding: var(--of-space-1) var(--of-space-3);
-  border: 1px solid var(--of-border-subtle);
-  border-left: 3px solid var(--of-role-gm);
-  border-radius: var(--of-radius-lg);
-  background: var(--of-bg-panel-subtle);
-}
-.skill-dialogue summary,
-.upgrade-dialogue summary {
-  padding: 2px 0;
-  color: var(--of-role-gm-text);
-  font-size: var(--of-text-sm);
-  cursor: pointer;
-}
-.skill-dialogue-body,
-.upgrade-dialogue-body { padding: 6px 2px; }
-.skill-options { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
-.skill-option {
-  padding: 6px var(--of-space-2);
-  border: 1px solid var(--of-border-panel);
-  border-radius: var(--of-radius-sm);
-  background: var(--of-bg-panel-deep);
-}
-.skill-option.chosen { border-color: var(--of-warning); background: var(--of-bg-selected); }
-.skill-option-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--of-space-2); }
-.skill-option-name { color: var(--of-text-warm); font-weight: 600; }
-.skill-option-action { color: var(--of-role-prose); font-size: var(--of-text-sm); }
-.skill-option-desc { margin-top: 2px; color: var(--of-text-body); font-size: var(--of-text-sm); }
-.skill-option-effects { margin-top: 2px; color: var(--of-accent-soft); font-size: var(--of-text-sm); }
-.skill-option .skill-pick { margin-top: var(--of-space-1); }
-.skill-dialogue-actions { display: flex; align-items: center; gap: var(--of-space-2); margin-top: var(--of-space-1); }
-.skill-previous { margin-bottom: var(--of-space-1); }
-.upgrade-round {
-  margin-top: var(--of-space-1);
-  padding-top: var(--of-space-1);
-  border-top: 1px dashed var(--of-border-panel);
-}
-.upgrade-round:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
-.upgrade-round-title { margin-bottom: var(--of-space-1); color: var(--of-text-body); font-size: var(--of-text-sm); }
-.upgrade-round-tools { display: flex; gap: 6px; flex-wrap: wrap; margin-top: var(--of-space-1); }
-.upgrade-choice-line { display: flex; align-items: center; gap: 6px; margin-top: var(--of-space-1); }
-.upgrade-choice-select { max-width: 240px; }
-.upgrade-round-editor { margin-top: var(--of-space-1); }
-.upgrade-json {
-  width: 100%;
-  min-height: 120px;
-  border: 1px solid var(--of-border-panel);
-  border-radius: var(--of-radius-xs);
-  background: var(--of-bg-code);
-  color: var(--of-text-body);
-  font-family: var(--of-font-mono);
-  font-size: var(--of-text-sm);
-}
-
 /* ---- 悬浮工作台：绝对定位在主舞台内，外圈透明、事件穿透到下方白板 ---- */
 .play-dock {
   position: absolute;
@@ -4691,9 +4627,7 @@ button.act.danger:disabled { opacity: 0.4; }
   margin: 0 auto;
   pointer-events: auto;
 }
-.play-dock-inner .skill-dialogue,
 .play-dock-inner .overflow-panel,
-.play-dock-inner .upgrade-dialogue,
 .play-dock-inner .status-zone-bottom { margin: 0; max-width: 100%; }
 
 /* 主控阵亡出口条：悬浮在 Composer 上方，提供回溯 / 旁观继续 / 返回会话列表入口 */
@@ -9514,6 +9448,33 @@ button.act.danger:disabled { opacity: 0.4; }
   background: var(--of-bg-elevated);
   box-shadow: var(--of-shadow-lg);
 }
+.of-ui-event-gen-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--of-space-2);
+  padding: var(--of-space-2) var(--of-space-4);
+  border-bottom: 1px solid var(--of-accent-border);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-accent-soft);
+  font-size: var(--of-text-xs);
+}
+.of-ui-event-gen-spinner {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--of-accent-border);
+  border-top-color: var(--of-accent-soft);
+  border-radius: 50%;
+  animation: of-ui-spin 0.8s linear infinite;
+}
+.of-ui-event-gen-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 500;
+}
+.of-ui-event-gen-stop {
+  flex: none;
+}
 .of-ui-event-error {
   padding: var(--of-space-2) var(--of-space-4);
   border-bottom: 1px solid var(--of-danger-border);
@@ -9534,4 +9495,94 @@ button.act.danger:disabled { opacity: 0.4; }
   min-height: 180px;
   border: 0;
   background: transparent;
+}
+
+/* 驻留界面事件快捷入口条（商店/任务板等） */
+.play-mounted-events-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--of-space-2);
+  padding: var(--of-space-1) var(--of-space-2);
+}
+.play-mounted-event-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--of-space-1);
+  padding: var(--of-space-1) var(--of-space-3);
+  border: 1px solid var(--of-border-chip);
+  border-radius: var(--of-radius-pill);
+  background: var(--of-bg-elevated);
+  color: var(--of-text-primary);
+  font-size: var(--of-text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: var(--of-shadow-sm);
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.play-mounted-event-chip:hover {
+  border-color: var(--of-accent-border);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-accent-soft);
+}
+.play-mounted-event-loc {
+  color: var(--of-text-muted);
+  font-size: var(--of-text-2xs);
+  font-weight: 400;
+}
+
+/* NPC/远端独占界面事件忙碌观察者卡片 */
+.play-ui-busy-card {
+  display: flex;
+  align-items: center;
+  gap: var(--of-space-3);
+  padding: var(--of-space-2) var(--of-space-3);
+  border: 1px solid var(--of-accent-border);
+  border-radius: var(--of-radius-lg);
+  background: var(--of-bg-accent-subtle);
+  color: var(--of-text-primary);
+  box-shadow: var(--of-shadow-sm);
+}
+.play-ui-busy-spinner {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--of-accent-border);
+  border-top-color: var(--of-accent-soft);
+  border-radius: 50%;
+  animation: of-ui-spin 0.8s linear infinite;
+}
+.play-ui-busy-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.play-ui-busy-title {
+  color: var(--of-text-strong);
+  font-size: var(--of-text-sm);
+  font-weight: 500;
+  line-height: var(--of-leading-tight);
+}
+.play-ui-busy-meta {
+  color: var(--of-text-secondary);
+  font-size: var(--of-text-xs);
+  line-height: 1.4;
+}
+.play-ui-busy-stop {
+  flex: none;
+}
+
+@keyframes of-ui-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .of-ui-event-gen-spinner,
+  .play-ui-busy-spinner {
+    animation: none;
+  }
 }

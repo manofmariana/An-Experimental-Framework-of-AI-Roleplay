@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { AdjudicationPackageSchema, DecisionPackageSchema, MarkerSchema, spanToMinutes } from "../src/types.js";
+import {
+  AdjudicationPackageSchema,
+  DecisionPackageSchema,
+  MarkerSchema,
+  NpcUiEventActionSchema,
+  UiEventGenerateRequestSchema,
+  UiEventResponseSchema,
+  spanToMinutes,
+} from "../src/types.js";
 import {
   EMPTY_ABILITIES_REGISTRY,
   evaluateChannelGates,
@@ -302,5 +310,56 @@ describe("ActionMarker（动作标记）", () => {
         /action 标记只能与 gm_request 共存/,
       );
     }
+  });
+
+  it("DecisionPackage.ui_markers 与 UI-Event 新协议 schema 严格校验", () => {
+    assert.deepEqual(DecisionPackageSchema.parse({ ui_markers: ["shop:bought"] }).ui_markers, ["shop:bought"]);
+    assert.throws(() => DecisionPackageSchema.parse({ ui_markers: [""] }));
+
+    assert.equal(
+      UiEventResponseSchema.safeParse({ event: "shop", vars: { "world.gold": 1 }, done: true, summary: "买了剑" }).success,
+      true,
+    );
+    assert.equal(
+      UiEventResponseSchema.safeParse({ event: "shop", dismiss: true, summary: "离开" }).success,
+      true,
+    );
+    assert.equal(
+      UiEventResponseSchema.safeParse({ event: "shop", dismiss: true, done: false }).success,
+      false,
+    );
+
+    assert.equal(
+      NpcUiEventActionSchema.safeParse({ action: "call_generator", generator: "stock", count: 2 }).success,
+      true,
+    );
+    assert.equal(
+      NpcUiEventActionSchema.safeParse({ action: "submit", vars: { "self.hp": 10 }, done: false, summary: "继续" }).success,
+      true,
+    );
+    assert.equal(
+      NpcUiEventActionSchema.safeParse({ action: "dismiss", summary: "取消" }).success,
+      true,
+    );
+    assert.equal(
+      NpcUiEventActionSchema.safeParse({ action: "call_generator", generator: "stock", count: 11 }).success,
+      false,
+    );
+
+    assert.equal(
+      UiEventGenerateRequestSchema.safeParse({
+        event: "shop",
+        generator: "stock",
+        pendingId: "p1",
+        count: 3,
+        excludeNames: ["旧剑"],
+        previewVars: { "world.gold": 5 },
+      }).success,
+      true,
+    );
+    assert.equal(
+      UiEventGenerateRequestSchema.safeParse({ event: "shop", generator: "stock", extra: 1 }).success,
+      false,
+    );
   });
 });

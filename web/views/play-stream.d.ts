@@ -35,7 +35,7 @@ export interface PlayStreamView {
   showEmpty: (title?: string, description?: string) => any;
   /** 重 roll 乐观清卡：移除 data-seq ≥ seq 的卡片（复合命令合并 Transition 到达前防双卡并存）。 */
   dropCardsFrom: (seq: number) => void;
-  playerCard: (text: string, seq?: number, action?: any, upgrade?: any, rolls?: any) => any;
+  playerCard: (text: string, seq?: number, action?: any, rolls?: any) => any;
   renderHistory: (history: any) => void;
   onStreaming: (msg: any) => void;
   onEditedResult: (edited: any) => void;

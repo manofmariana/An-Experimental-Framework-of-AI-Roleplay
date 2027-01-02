@@ -71,6 +71,13 @@ export interface PendingEncounter {
   readonly locationName: string;
 }
 
+/** 立即执行的界面事件快照（纯数据接口，由 application 层筛选后填入）。 */
+export interface PendingImmediateUiEvent {
+  readonly id: string;
+  readonly event: string;
+  readonly targetCid: string;
+}
+
 /**
  * 最小调度快照（deriveNext 的输入面，不多不少）：
  * 角色调度变量 + 时钟 + 周期计数/GM 触发变量 + 末步 kind/narrativity + 邀请 pending 视图。
@@ -88,6 +95,8 @@ export interface SchedulerSnapshot {
   pendingInvitation: PendingInvitationView | null;
   /** 当前时间窗内最早的同图旅途接近相遇事件（null/undefined = 无） */
   nextEncounter?: PendingEncounter | null;
+  /** 当前待立即执行的界面事件（null/undefined = 无） */
+  pendingImmediateUiEvent?: PendingImmediateUiEvent | null;
 }
 
 /**
@@ -119,6 +128,14 @@ export type NextCommand =
       cids: string[];
       locationName: string;
       setup: ScheduleSetup;
+    }
+  | {
+      type: "ui_event";
+      cid: string;
+      pendingId: string;
+      event: string;
+      isPlayer: boolean;
+      setup: ScheduleSetup;
     };
 
 export type DerivedPhase =
@@ -127,6 +144,8 @@ export type DerivedPhase =
   | "await_gm"
   | "await_prose"
   | "await_status"
+  | "await_ui_event_player"
+  | "await_ui_event_npc"
   | "player_dead";
 
 /** 命令 → 流水线 phase（pipeline.phase 落盘值的唯一来源；phase 是派生缓存非权威）。 */
@@ -146,7 +165,38 @@ export function phaseOf(cmd: NextCommand): DerivedPhase {
       return "await_status";
     case "encounter_tick":
       return "await_status";
+    case "ui_event":
+      return cmd.isPlayer ? "await_ui_event_player" : "await_ui_event_npc";
   }
+}
+
+/**
+ * 从立即界面事件候选中确定性选取首条（目标存在且存活）：
+ * 玩家优先 → 先攻降序（null 视 -Infinity）→ targetCid 升序 → id 升序。
+ */
+export function selectImmediateUiEvent(
+  events: readonly PendingImmediateUiEvent[],
+  chars: Record<string, SchedulerCharacter>,
+): PendingImmediateUiEvent | null {
+  const candidates = events.filter((ev) => {
+    const ch = chars[ev.targetCid];
+    return ch !== undefined && ch.alive !== false;
+  });
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => {
+    const ca = chars[a.targetCid]!;
+    const cb = chars[b.targetCid]!;
+    const pa = ca.isPlayer === true ? 0 : 1;
+    const pb = cb.isPlayer === true ? 0 : 1;
+    if (pa !== pb) return pa - pb;
+    const ia = ca.initiative?.value ?? Number.NEGATIVE_INFINITY;
+    const ib = cb.initiative?.value ?? Number.NEGATIVE_INFINITY;
+    if (ia !== ib) return ib - ia;
+    const byCid = a.targetCid.localeCompare(b.targetCid);
+    if (byCid !== 0) return byCid;
+    return a.id.localeCompare(b.id);
+  });
+  return candidates[0]!;
 }
 
 /** 前台组选择结果（两阶段快照构建用：先 selectFront 取 front，再交邀请投影求 pending）。 */
@@ -264,6 +314,22 @@ export function deriveNext(snapshot: SchedulerSnapshot): NextCommand {
   // 1. GM 步刚闭合：narrativity≠skip → 正文（lastGmNarrativity=null 视为包缺失，此分支只作展示态）
   if (snapshot.lastStepKind === "gm" && snapshot.lastGmNarrativity !== "skip") {
     return { type: "prose", setup: { actedClears: [], cycleIncrement: false, foreground: [] } };
+  }
+
+  // 1.5 立即界面事件：目标存在且存活时优先打断常规调度（不推进时钟/周期）
+  const imm = snapshot.pendingImmediateUiEvent ?? null;
+  if (imm !== null) {
+    const ch = chars[imm.targetCid];
+    if (ch !== undefined && ch.alive !== false) {
+      return {
+        type: "ui_event",
+        cid: imm.targetCid,
+        pendingId: imm.id,
+        event: imm.event,
+        isPlayer: ch.isPlayer === true,
+        setup: { actedClears: [], cycleIncrement: false, foreground: [] },
+      };
+    }
   }
 
   // 2. 状态时钟与行动调度：定长状态事件先于/等于当前时钟或早于最近行动者时触发 status_tick；

@@ -92,6 +92,8 @@ export const SYSTEM_CHAR_TYPES: Readonly<Record<string, ContainerDecl>> = {
     action_notice: terminal("string", { system: true }),
     /** 动作 notice 的幂等键（防重复写入工作集通知） */
     action_notice_keys: terminal("string_list", { system: true }),
+    /** 界面事件摘要标记（由界面事件提交或放弃时写入） */
+    ui_markers: terminal("string_list", { system: true }),
   }),
   /** 数值路由条目：源路径、模式、方向、目标路径、阈值与可选倍率/优先级/描述。 */
   value_route: VALUE_ROUTE_TYPE_DECL,
@@ -362,6 +364,7 @@ export const CHARACTER_FIELD_POLICY: Readonly<Record<string, FieldPolicy>> = {
   "workingset.gm_request": { presence: "optional", write: "program" },
   "workingset.action_notice": { presence: "optional", write: "program" },
   "workingset.action_notice_keys": { presence: "optional", write: "program" },
+  "workingset.ui_markers": { presence: "optional", write: "program" },
   pending_invitation: { presence: "required", write: "program" },
   "pending_invitation.kind": { presence: "required", write: "program" },
   "pending_invitation.contact_seq": { presence: "required", write: "program" },

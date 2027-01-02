@@ -36,7 +36,7 @@
 
 | 划分 | 范围 | 规则 |
 |---|---|---|
-| **Assets 内创作**（允许） | 读写 `data/assets/Starfall/` 下全部世界包资产：<br>- **必选**：`vars-template.json`、`vars-tags.json`、`lores/{bookId}.json`（多世界书目录，兼容旧单文件 `lores.json`）、`incident.json`、`player.json`、`characters/*.json`、`prompts/placeholders.json`、`prompts/*.prompt.json`（8 份提示词全矩阵：`character.decision` / `character.upgrade` / `secondary.decision` / `skill.generate` / `gm.adjudication` / `gm.incident` / `gm.create_character` / `prose.render`）<br>- **可选**：`world.json`（含初始世界树与公共 `world.actions`）、`effects.json`、`progression.json`、`statusbar.json`、`abilities.json`、`triggers.json`、`openings.json`、`maps.json` 及受控图片资产目录（`maps/`、`avatars/`、`icons/`）<br>（注：自由 TAG 名天然可用，无需预登记。）<br>通过 WebUI 作者页或直接编辑上述文件进行创作，并经 WebUI 新建会话、配置模型、游玩与直编状态验证；参考公开文档（`DESIGN.md` / `design/` / `VARIABLES.md` / `GLOSSARY.md`）与 `baitan` 示例。 | 正常创作行为。 |
+| **Assets 内创作**（允许） | 读写 `data/assets/Starfall/` 下全部世界包资产：<br>- **必选**：`vars-template.json`、`vars-tags.json`、`lores/{bookId}.json`（多世界书目录，兼容旧单文件 `lores.json`）、`incident.json`、`player.json`、`characters/*.json`、`prompts/placeholders.json`、`prompts/*.prompt.json`（7 份提示词全矩阵：`character.decision` / `secondary.decision` / `skill.generate` / `gm.adjudication` / `gm.incident` / `gm.create_character` / `prose.render`）<br>- **可选**：`world.json`（含初始世界树与公共 `world.actions`）、`effects.json`、`statusbar.json`、`abilities.json`、`triggers.json`、`openings.json`、`maps.json`、`ui/` 及受控图片资产目录（`maps/`、`avatars/`、`icons/`）<br>（注：自由 TAG 名天然可用，无需预登记。）<br>通过 WebUI 作者页或直接编辑上述文件进行创作，并经 WebUI 新建会话、配置模型、游玩与直编状态验证；参考公开文档（`DESIGN.md` / `design/` / `VARIABLES.md` / `GLOSSARY.md`）与 `baitan` 示例。 | 正常创作行为。 |
 | **触线即建问题文件** | ① 必须修改 `src/`、`web/`、`test/` 才能表达某个玩法或界面；<br>② 必须翻 `src/` 源码才知道未写入公开文档的隐含约定；<br>③ 装配期或运行期报错看不出错在哪个文件/字段；<br>④ WebUI 缺对应入口或支持不足，被迫反复手改复杂 JSON 才能继续（可手改 JSON 作为“临时绕法”继续，仍单开 `GAP-NNN` 文件）。 | 新建 `GAP-NNN-<slug>.md` 并登记索引。 |
 | **疑似框架 Bug** | 运行行为与现有设计/文档相矛盾的异常。 | 新建 `BUG-NNN-<slug>.md`，由人类决定绕过或修复。 |
 
@@ -91,15 +91,14 @@
 
 ## 5. 问题总索引
 
-### 活跃未闭环项（3 项 `open`）
+### 活跃未闭环项（2 项 `open`）
 
 | ID | 状态 | 类型/分类 | 严重度 | 标题 | 文件 | 备注 |
 |---|---|---|---|---|---|---|
 | GAP-016 | `open` | ⑥/①/③ | P1 | 纯程序驱动的机制化战斗舞台（零 LLM 遭遇战与战报回流） | [GAP-016-mechanical-combat-stage.md](GAP-016-mechanical-combat-stage.md) | 复用次级单位/多阶段动作/效果/路由 + 声明式纯程序策略 + `.play-stage` 舞台切换 + 战报回流叙事 |
 | GAP-019 | `open` | ⑥/①/④ | P1 | 可选语义路由 Activation（轻量决策模型与功能小 GM 分派） | [GAP-019-semantic-router-and-specialized-gms.md](GAP-019-semantic-router-and-specialized-gms.md) | 可开关决策路由 + 声明式场景路由表 + 最高置信度达标分派小 GM + 独立小模型槽位 |
-| GAP-025 | `open` | ⑥/①/④ | P1 | 通用前端事件事务化重构升级系统、前端受控 AI 生成与双生命周期挂载 | [GAP-025-ui-event-transactions-ai-generation-and-upgrade-refactor.md](GAP-025-ui-event-transactions-ai-generation-and-upgrade-refactor.md) | 工作集通用标记 + Trigger 统一激活 + 强制即时独占/持续挂载双模式 + `ofair:ui:generate` 纯预览生成 + 玩家/NPC/联机同构多轮事务 + 拆除旧升级专线 |
 
-### 已归档完成项（22 项 `fixed`，位于 `archive/`）
+### 已归档完成项（23 项 `fixed`，位于 `archive/`）
 
 | ID | 严重度 | 标题 | 文件 | 迁移目标（`docs/design/`，含原章节映射） |
 |---|---|---|---|---|
@@ -125,6 +124,7 @@
 | GAP-022 | P1 | 统一骰子入口收口、结构化超链接（`ref`）与条目条件激活（`active_when` / 非数值分段从动） | [archive/GAP-022-unified-dice-refs-and-conditional-activation.md](archive/GAP-022-unified-dice-refs-and-conditional-activation.md) | `docs/design/vars-and-rules.md`（原 §3.4） |
 | GAP-023 | P0 | 系统变量末端级路径契约（取消系统容器封锁）与「系统必备 / 作者必须启用」双层口径正本清源 | [archive/GAP-023-system-terminal-path-contract-and-presence-clarity.md](archive/GAP-023-system-terminal-path-contract-and-presence-clarity.md) | `docs/design/vars-and-rules.md`（原 §3.4）+ `docs/design/scheduler-and-lifecycle.md`（原 §4.2）+ `docs/design/frontend.md`（原 §10.4） |
 | GAP-024 | P2 | 主舞台掷骰溯源角标、文本实体悬浮介绍卡与内联图标渲染 | [archive/GAP-024-stage-roll-badges-entity-tooltips-and-inline-icons.md](archive/GAP-024-stage-roll-badges-entity-tooltips-and-inline-icons.md) | `docs/design/vars-and-rules.md`（原 §3.4）+ `docs/design/frontend.md`（原 §10.1/§10.2） |
+| GAP-025 | P1 | 通用前端事件事务化重构升级系统、前端受控 AI 生成与双生命周期挂载 | [archive/GAP-025-ui-event-transactions-ai-generation-and-upgrade-refactor.md](archive/GAP-025-ui-event-transactions-ai-generation-and-upgrade-refactor.md) | `docs/design/vars-and-rules.md`（§2）+ `docs/design/scheduler-and-lifecycle.md` + `docs/design/truth-and-runtime.md` + `docs/design/frontend.md` + `docs/design/activations-and-prompts.md` + `docs/design/tags-and-abilities.md`（v49，拆除旧升级专线） |
 
 > 附：作者手册典范案例储备见 [NOTE-author-handbook-cases.md](NOTE-author-handbook-cases.md)。
 

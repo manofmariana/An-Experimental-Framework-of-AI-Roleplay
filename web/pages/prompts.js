@@ -33,7 +33,6 @@ import { collectTagNameCandidates } from "../views/vars-tags-model.js";
 const OBJECT_LABELS = { character: "角色", secondary: "次级单位", skill: "通用生成", gm: "GM", prose: "正文" };
 const FUNCTION_LABELS = {
   decision: "决策",
-  upgrade: "升级",
   generate: "生成",
   adjudication: "裁决",
   incident: "突发",

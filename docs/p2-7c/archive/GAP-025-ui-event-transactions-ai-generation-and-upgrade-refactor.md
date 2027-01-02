@@ -1,6 +1,6 @@
 # GAP-025｜通用前端事件事务化重构升级系统、前端受控 AI 生成与双生命周期挂载
 
-- **状态**：`open`
+- **状态**：`fixed`
 - **类型**：GAP（⑥ 机制语义 / ① 数据契约缺失 / ④ 提示词与占位符表达力）
 - **严重度**：P1
 - **发现阶段**：阶段 3（Starfall 建包演进与升级/商店/任务板架构收敛讨论）
@@ -101,5 +101,19 @@
 
 ## 改动方案与迁移记录（状态变为 fixed 时填写）
 - **改动摘要**：
-- **已迁移至 DESIGN.md**：
-- **关联提交**：
+  - **Batch A（通用 UI-Event 双生命周期、工作集标记、受控预览生成与同构 NPC 多轮执行，`SAVE_SCHEMA_VERSION = 49`）**：
+    1. `src/vars/triggerExpr.ts`：新增内建 `floor`/`ceil`/`round`/`abs`/`min`/`max`/`if`（惰性）/`contains`/`last`，并支持函数调用结果后缀成员/下标访问（如 `last(c.workingset).ui_markers`）。
+    2. `src/vars/systemChar.ts`、`src/types.ts`、`src/truth/charactersStore.ts`、`src/application/actorEffects.ts`：`workingset_item` 新增可选仅程序末端 `ui_markers: string_list`（`CHARACTER_FIELD_POLICY["workingset.ui_markers"]`），`DecisionPackage` 新增可选 `ui_markers?: string[]`。
+    3. `src/vars/uiEvents.ts`、`src/vars/triggers.ts`、`src/resources/worldRepository.ts`、`src/application/triggerEffects.ts`、`src/application/activationContexts.ts`：支持 `mode`（`"on_turn" | "immediate" | "persistent"`）、`scope`（`"actor" | "location" | "global"`）、`lifecycle: "while_true"` 下降沿撤回、`generators: Record<string, UiEventGeneratorConfig>` 白名单与 `UiEventNpcConfig.maxRounds`（`1..20`）；`PendingUiEvent` 扩展可选 `mode`/`scope`/`locationName`/`generateCalls`（非 `actor` 持续挂载事件可省略 `targetCid`）。
+    4. `src/scheduler/derive.ts`、`src/application/gameSession.ts`：新增 `PendingImmediateUiEvent`、`selectImmediateUiEvent`（存活 → 玩家优先 → `initiative` 降序 → `targetCid` 升序 → `id` 升序）、`NextCommand.ui_event` 与 `DerivedPhase` 的 `"await_ui_event_player" | "await_ui_event_npc"`（紧跟 `prose` 后、先于 `encounter_tick`/`status_tick`/`selectFront`）。
+    5. `src/application/instanceGenerateEffects.ts`、`src/application/sessionCoordinator.ts`、`src/server/http/routes/activeSession.ts`：新增 `POST /api/session/ui-event/generate` 干跑预览生成（`previewGeneratedItems`，零 live 副作用，支持克隆副本 `previewVars`、`generators` 白名单、`maxCalls`/`npcMaxCalls` 配额与 `AbortSignal` 中止）；`POST /api/session/ui-event/submit` 支持 `done: false` 多轮独立提交、`summary` 追加 `"world"` 事件与 `actions` 严格编译/作用域唯一校验；`GET /api/session/ui-event/context` 返回 `{ revision, world, player, pendingEvents, activeImmediate, mountedEvents, uiBusy, ... }`。
+    6. `src/application/uiEventNpcFlow.ts`、`src/agents/character.ts`、`src/display.ts`、`src/server/display.ts`、`src/server/ws-protocol.ts`：新增 `CharacterActivation.handleUiEvent`（`NpcUiEventActionSchema`）、`executeNpcUiEventFlow` 同构多轮执行器（`autoRun`、逐轮 TAG 切片、干跑重试、`maxRounds` 硬上限）与 `ui_event_busy` WS 进度广播。
+    7. `web/views/ui-event-host{,-model}.js`、`web/session-store.js`、`web/protocol.js`、`web/views/play-status-model.js`、`web/pages/play.js`、`web/style.css`：支持 `ofair:ui:generate` / `ofair:ui:generate-result` / `ofair:ui:context`、串行生成锁与「AI 生成中… + 停止」栏、`done: false` 多轮、`persistent` 挂载筹码栏（`openMountedEvent` 关闭不 `dismiss`）及观察者忙碌卡（`.play-ui-busy-card`）。
+  - **Batch B（完整拆除旧 `progression` / `upgrade` 专线与 `baitan` 迁移）**：
+    - 经用户定标：彻底移除 `progression.json`，经验曲线、等级推进、发点与属性换算全部交由 `triggers.json` 纯变量数学函数与前端 `ui/` 事件自主实现（提示词矩阵收敛为 7 份）。
+    - 删除 `src/vars/progression.ts`、`src/application/upgradeEffects.ts`、`src/application/upgradeFlow.ts`、`src/application/skillValidation.ts`、`web/views/upgrade-panel.js`、`web/views/skill-dialogue.js`、`data/assets/baitan/progression.json`、`data/assets/baitan/prompts/character.upgrade.prompt.json`。
+    - 移除 `UPGRADE_TAG`/`BONUS_TAG`、`upgradable`/`has_bonus`、`"upgrade"` 输出通道、`"character.upgrade"` 模板、`sys.progression`、`varWrite` 发点/经验结算钩子、`upgrade_generate`/`upgrade_choose`/`upgrade_apply`/`skill_choice` WS 命令、`GET/PUT /api/worlds/:setId/progression`、`GET /api/progression`、`ActorInjectionProjection.upgrade` 与世界核心设置 `progression.json` 卡片（收敛为 `world.json`/`effects.json`/`incident.json` 3 类）。
+    - 保留 `level: { current, upgraded }` 与 `bonus` 为普通自由数值系统字段（`incident` 错位度仍读 `level.current`）。
+    - 将 `data/assets/baitan/` 迁移至 `triggers.json`（`baitan_exp_level_up` 分段经验函数 + `baitan_level_up_ui` `immediate` 事件）+ `ui/events.json`（`level_up` 含 `generators.skill_choices` 与 `npc` 配置）+ `ui/level_up/{index.html,app.js,style.css}`（前端点数换算与 `1d8` HP 掷骰 + AI 技能预览 + 多级 `done: false`/`true`）。
+- **已迁移至 DESIGN.md**：`docs/DESIGN.md`、`docs/design/vars-and-rules.md`（§2）、`docs/design/scheduler-and-lifecycle.md`（§4/§8）、`docs/design/truth-and-runtime.md`（§1.2/§1.3/§1.4/§2）、`docs/design/frontend.md`（§2.3/§2.4/§4.3.7）、`docs/design/activations-and-prompts.md`（§1.1/§1.4/§3.1）、`docs/design/tags-and-abilities.md`（§1.4/§2.1/§2.4）；并同步 `docs/CODEINDEX.md`/`docs/codeindex/*.md`、`docs/GLOSSARY.md`、`docs/AUTHOR_GUIDE.md`、`docs/author/*.md` 与 ADR `0021`/`0022`（标注 Superseded by GAP-025）。
+- **关联提交**：分支 `feat/gap-025-ui-event-transactions`（`SAVE_SCHEMA_VERSION = 49`）

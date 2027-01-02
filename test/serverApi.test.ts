@@ -224,7 +224,6 @@ describe("prompts API（提示词模板端点的纯逻辑）", () => {
       templates.map((t) => t.id),
       [
         "character.decision",
-        "character.upgrade",
         "secondary.decision",
         "skill.generate",
         "gm.adjudication",
@@ -567,7 +566,6 @@ describe("PUT /api/session/state（直接编辑端点，envelope）", () => {
 const STUB_SYS = {
   varsTemplate: { world: { children: { hp: "number" } }, character: { children: {} } },
   varsTags: { world: {}, character: {} },
-  progression: null,
   cycles_since_gm: 0,
   gm_trigger: false,
   gm_trigger_batch: null,
@@ -575,7 +573,7 @@ const STUB_SYS = {
 };
 
 describe("GET /api/session/state/sys（结构编辑档内模式取数）", () => {
-  it("有活跃会话：返回 sys 根的 varsTemplate/varsTags/progression + baseRevision（不含 tagRegistry）", async () => {
+  it("有活跃会话：返回 sys 根的 varsTemplate/varsTags + baseRevision（不含 tagRegistry）", async () => {
     const handleApi = createApiHandler(stubDeps(() => {}, { activeSys: STUB_SYS, revision: 12 }));
     const { res, out } = mockRes();
     assert.equal(await handleApi(mockReq("GET", "/api/session/state/sys"), res), true);
@@ -585,7 +583,6 @@ describe("GET /api/session/state/sys（结构编辑档内模式取数）", () =>
       data: {
         varsTemplate: unknown;
         varsTags: unknown;
-        progression: unknown;
         baseRevision: number;
       };
     };
@@ -593,7 +590,6 @@ describe("GET /api/session/state/sys（结构编辑档内模式取数）", () =>
     assert.deepEqual(body.data.varsTemplate, STUB_SYS.varsTemplate);
     assert.deepEqual(body.data.varsTags, STUB_SYS.varsTags);
     assert.equal("tagRegistry" in body.data, false);
-    assert.equal(body.data.progression, null);
     assert.equal(body.data.baseRevision, 12);
   });
 
@@ -620,13 +616,12 @@ describe("PUT /api/session/state sys 载荷（结构编辑档内副本）", () =
       ),
     );
     const newTemplate = { world: { children: { hp: "number", mana: "number" } }, character: { children: {} } };
-    const newProgression = { pointsPerLevel: 4 };
     const { res, out } = mockRes();
-    const reqBody = { sys: { varsTemplate: newTemplate, progression: newProgression }, baseRevision: 12 };
+    const reqBody = { sys: { varsTemplate: newTemplate }, baseRevision: 12 };
     await handleApi(mockReq("PUT", "/api/session/state", reqBody), res);
     assert.equal(out.status, 200);
     // sys 原样转发（合并/解析/级联归 GameSession 直编通道）
-    assert.deepEqual(captured.sys, { varsTemplate: newTemplate, progression: newProgression });
+    assert.deepEqual(captured.sys, { varsTemplate: newTemplate });
     assert.equal(captured.world, undefined, "sys 不再拼进 world 载荷");
     // 应答附保存后 revision（前端保存不关窗时刷新闸值）
     assert.equal((JSON.parse(out.text) as { data: { revision: number } }).data.revision, 13);
@@ -686,165 +681,6 @@ describe("PUT /api/session/state sys 载荷（结构编辑档内副本）", () =
     const body = JSON.parse(out.text) as { error: { code: string; details: { baseRevision: number; currentRevision: number } } };
     assert.equal(body.error.code, "REVISION_CONFLICT");
     assert.deepEqual(body.error.details, { baseRevision: 12, currentRevision: 15 });
-  });
-});
-
-// ---------------------------------------------------------------------------
-// GET /api/progression：升级入口只看等级差（canUpgrade = current > upgraded），
-// bonus 照常返回供面板显示/预算——余额不为零但等级已处理完 = 不可进入升级。
-// ---------------------------------------------------------------------------
-
-describe("GET /api/progression（加点目标表与升级入口）", () => {
-  const SYS_WITH_PROGRESSION = buildSysFile({ progression: { pointsPerLevel: 3 } });
-
-  /** 显式目标表专用模板：stats.HP / stats.MP 的 origin/max/current 都声明。 */
-  const ALLOC_TEMPLATE = {
-    world: { children: {} },
-    character: {
-      children: {
-        attachtags: "string_list",
-        has_tag: {
-          valueType: "tag_object_list",
-          formula: {
-            op: "union",
-            terms: [
-              { attach: [] as string[] },
-              { sys: "cid" },
-              { sys: "location" },
-              { sys: "channel" },
-              { sys: "upgradable" },
-              { sys: "has_bonus" },
-            ],
-          },
-        },
-        stats: {
-          children: {
-            HP: { children: { origin: "number", max: "number", current: "number" } },
-            MP: { children: { origin: "number", max: "number", current: "number" } },
-          },
-        },
-      },
-    },
-  };
-
-  const ALLOC_PROGRESSION = {
-    pointsPerLevel: 3,
-    allocate: {
-      targets: [
-        { id: "HP", label: "生命", path: "characters.{cid}.stats.HP.origin", mode: { kind: "fixed", value: 2 } },
-        {
-          id: "MP",
-          label: "法力",
-          path: "characters.{cid}.stats.MP.origin",
-          mode: { kind: "fixed", value: 1 },
-          gate: { minLevel: 10 },
-        },
-        { id: "PEN", path: "characters.{cid}.stats.HP.current", mode: { kind: "dice", expr: "1d4" } },
-      ],
-    },
-  };
-
-  async function progressionOf(
-    player: CharacterState,
-    sys?: Record<string, unknown>,
-  ): Promise<{ enabled: boolean; player: Record<string, unknown>; [key: string]: unknown }> {
-    // 档内模式下玩家视图取自统一角色注入投影（与 NPC 注入/下行快照同源）
-    const activeSys = sys ?? (SYS_WITH_PROGRESSION as unknown as Record<string, unknown>);
-    const truth = buildTruthStores({ characters: { C0: player } });
-    const actorView = buildPlayerActorProjection(truth, parseSys(activeSys as unknown as SysFile));
-    // wire = 单树：快照 characters 是实例树目录
-    const handleApi = createApiHandler(
-      stubDeps(() => {}, {
-        activeSys,
-        revision: 5,
-        snapshot: { state: { characters: { C0: characterTreeOf(player) } }, actorView },
-      }),
-    );
-    const { res, out } = mockRes();
-    assert.equal(await handleApi(mockReq("GET", "/api/progression"), res), true);
-    assert.equal(out.status, 200);
-    const body = JSON.parse(out.text) as {
-      ok: true;
-      data: { enabled: boolean; player: Record<string, unknown>; [key: string]: unknown };
-    };
-    return body.data;
-  }
-
-  it("有未处理等级：canUpgrade = true，bonus 照常返回", async () => {
-    const data = await progressionOf(
-      buildCharacterState({ cid: "C0", isPlayer: true, level: { current: 3, upgraded: 1 }, bonus: 7 }),
-    );
-    assert.equal(data.enabled, true);
-    assert.equal(data.player["canUpgrade"], true);
-    assert.equal(data.player["bonus"], 7);
-  });
-
-  it("等级已处理完但 bonus > 0：canUpgrade = false（余额不构成入口），bonus 仍返回", async () => {
-    const data = await progressionOf(
-      buildCharacterState({ cid: "C0", isPlayer: true, level: { current: 3, upgraded: 3 }, bonus: 7 }),
-    );
-    assert.equal(data.enabled, true);
-    assert.equal(data.player["canUpgrade"], false);
-    assert.equal(data.player["bonus"], 7);
-  });
-
-  it("显式目标表：逐目标属性视图（含锁定原因与 origin 详情）", async () => {
-    const sys = buildSysFile({
-      varsTemplate: ALLOC_TEMPLATE,
-      progression: ALLOC_PROGRESSION,
-    }) as unknown as Record<string, unknown>;
-    const data = await progressionOf(
-      buildCharacterState({
-        cid: "C0",
-        isPlayer: true,
-        level: { current: 5, upgraded: 5 },
-        bonus: 3,
-        vars: {
-          attachtags: { value: [], tags: [] },
-          has_tag: { value: [], tags: [] },
-          stats: {
-            HP: {
-              origin: { value: 10, tags: [] },
-              max: { value: 20, tags: [] },
-              current: { value: 15, tags: [] },
-            },
-            MP: { origin: { value: 3, tags: [] } },
-          },
-        },
-      }),
-      sys,
-    );
-
-    assert.equal(data.enabled, true);
-    const attributes = data.player["attributes"] as Array<Record<string, unknown>>;
-    assert.equal(attributes.length, 3);
-    for (const attr of attributes) {
-      for (const key of ["target", "label", "path", "value", "mode", "modeText", "enabled"] as const) {
-        assert.ok(key in attr, `attribute 缺字段 ${key}`);
-      }
-    }
-
-    const hp = attributes.find((attr) => attr["target"] === "HP");
-    assert.ok(hp);
-    assert.equal(hp["label"], "生命");
-    assert.equal(hp["path"], "characters.C0.stats.HP.origin");
-    assert.equal(hp["value"], 10);
-    assert.deepEqual(hp["mode"], { kind: "fixed", value: 2 });
-    assert.equal(hp["modeText"], "1 点 = +2");
-    assert.equal(hp["enabled"], true);
-    assert.equal(hp["detail"], "上限 20 / 当前 15");
-
-    const mp = attributes.find((attr) => attr["target"] === "MP");
-    assert.ok(mp);
-    assert.equal(mp["enabled"], false);
-    assert.equal(mp["lockedReason"], "需要等级 10");
-    assert.equal(mp["modeText"], "1 点 = +1");
-
-    const pen = attributes.find((attr) => attr["target"] === "PEN");
-    assert.ok(pen);
-    assert.equal(pen["label"], "PEN", "label 缺省 = id");
-    assert.equal(pen["modeText"], "1 点 = 1d4");
-    assert.equal(pen["detail"], null, "非 .origin 路径无同层详情");
   });
 });
 

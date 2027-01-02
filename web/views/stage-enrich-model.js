@@ -94,7 +94,6 @@ const ROLL_SOURCE_LABELS = {
   incident: "突发",
   status_save: "状态豁免",
   status_periodic: "持续效果",
-  upgrade: "升级加点",
   other: "检定",
 };
 

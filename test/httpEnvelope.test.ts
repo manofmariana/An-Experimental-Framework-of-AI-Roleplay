@@ -567,7 +567,6 @@ describe("prompts 域", () => {
     );
     assert.deepEqual(listed.templates.map((tpl) => tpl.id), [
       "character.decision",
-      "character.upgrade",
       "secondary.decision",
       "skill.generate",
       "gm.adjudication",
@@ -576,7 +575,7 @@ describe("prompts 域", () => {
       "prose.render",
     ]);
     assert.deepEqual(listed.matrix, {
-      character: ["decision", "upgrade"],
+      character: ["decision"],
       secondary: ["decision"],
       skill: ["generate"],
       gm: ["adjudication", "incident", "create_character"],
@@ -602,7 +601,6 @@ describe("prompts 域", () => {
     ).templates;
     assert.deepEqual(before.map((tpl) => tpl.id), [
       "character.decision",
-      "character.upgrade",
       "secondary.decision",
       "skill.generate",
       "gm.adjudication",

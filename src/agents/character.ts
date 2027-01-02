@@ -5,14 +5,45 @@ import type { Display } from "../display.js";
 import type { ChatMessage, ChatPort } from "../llm/chatPort.js";
 import { isSafeImageAssetFilename } from "../shared/imageAsset.js";
 import { PROMPT_MATRIX, type PromptTemplateId, type PromptsStore } from "../truth/promptsStore.js";
-import { DecisionPackageSchema, InitiativeSchema, LevelSchema, LocationSchema, type DecisionPackage, type PreviousSkillRound, type SkillOptionSummary } from "../types.js";
+import {
+  DecisionPackageSchema,
+  InitiativeSchema,
+  LevelSchema,
+  LocationSchema,
+  NpcUiEventActionSchema,
+  type DecisionPackage,
+  type NpcUiEventAction,
+} from "../types.js";
 import { TOOL_METHODS, UNIT_TIERS } from "../vars/systemChar.js";
 import { extractJson } from "./json.js";
 import { runStructuredActivation } from "./structuredActivation.js";
 
-/** 技能二次选择输出：候选名或 null（放弃）。框架侧另校验名字必须命中候选集。 */
-export const UpgradeChoiceSchema = z.object({ choice: z.string().min(1).nullable() }).strict();
-export type UpgradeChoice = z.infer<typeof UpgradeChoiceSchema>;
+/** NPC 独占界面事件可用生成器摘要。 */
+export interface NpcUiEventGeneratorSummary {
+  id: string;
+  typeName: string;
+  specHint?: string;
+  defaultCount: number;
+  maxCount: number;
+  withAction: boolean;
+  remainingCalls: number;
+}
+
+/** NPC 独占界面事件单轮决策请求。 */
+export interface NpcUiEventRequest {
+  event: string;
+  title?: string;
+  prompt: string;
+  payload: Record<string, unknown>;
+  contextSlices?: Record<string, unknown>;
+  allowedPaths?: readonly string[];
+  returnSyntax?: string | { description?: string; example?: unknown };
+  generators?: ReadonlyArray<NpcUiEventGeneratorSummary>;
+  round: number;
+  maxRounds: number;
+  history: ReadonlyArray<string>;
+  validate?: (action: NpcUiEventAction) => void;
+}
 
 /** 联系方式工具（作者内容）：name 唯一、methods = A/V 非空子集、list = 可达 CID（可带 @）；
  *  额外键 = 作者在模板里声明的工具扩展字段。 */
@@ -114,73 +145,96 @@ export class CharacterActivation {
   }
 
   /**
-   * 技能二次选择（角色·升级功能组）：从技能生成给出的候选里选一个或放弃。
-   * 同一 ChatPort/prompts，输出结构化 `{choice: 候选名 | null}`；候选列表与前几轮摘要
-   * = 逐调用数据（渲染模板后追加一条 user 消息），提示词模板只管身份/面板/动作参考与输出格式。
+   * 独占界面事件单轮决策（NPC 同构多轮 UI 事件子对话）：
+   * 输出严格收敛为 NpcUiEventActionSchema（call_generator / submit / dismiss），
+   * 传入 validate 时校验失败会喂回 LLM 重试。
    */
-  async upgrade(
+  async handleUiEvent(
     host: RenderHost,
-    options: readonly SkillOptionSummary[],
+    request: NpcUiEventRequest,
     turn: number,
     signal: AbortSignal,
     display?: Display,
-    previousRounds: readonly PreviousSkillRound[] = [],
-  ): Promise<{ raw: string; choice: string | null }> {
+  ): Promise<{ raw: string; action: NpcUiEventAction }> {
     if (host.reader.kind !== "character") throw new Error("角色 activation 需要 character 读者投影");
-    const catalog = this.prompts.placeholders();
-    const template = validateTemplate(this.prompts.template(PROMPT_MATRIX.character.upgrade), Object.keys(catalog));
     const messages: ChatMessage[] = [
-      ...renderPrompt(template, catalog, host),
-      { role: "user", content: renderUpgradeOptions(options, previousRounds) },
+      {
+        role: "system",
+        content: [
+          `你正在扮演角色「${host.readerLabel}」（${host.reader.cid}），当前需要完成界面事件「${request.title ?? request.event}」（${request.event}）。`,
+          "请严格根据事件说明、可见上下文切片、可用生成器与历史记录，仅输出一个合法的 JSON 对象，不要包含 Markdown 代码块外的多余解释。",
+          "严禁输出普通回合的 DecisionPackage 字段（如 dialogue / markers / ui_event_responses）。",
+        ].join("\n"),
+      },
+      { role: "user", content: renderNpcUiEventPrompt(request) },
     ];
-    const result = await runStructuredActivation<UpgradeChoice>({
+    const result = await runStructuredActivation<NpcUiEventAction>({
       port: this.llm,
-      agentName: `character:${host.reader.cid}:upgrade`,
+      agentName: `character:${host.reader.cid}:ui_event:${request.event}`,
       seq: turn,
       messages,
       signal,
       ...(display !== undefined ? { display } : {}),
       parse: (text) => {
-        const pkg = UpgradeChoiceSchema.parse(extractJson(text));
-        if (pkg.choice !== null && !options.some((option) => option.name === pkg.choice)) {
-          throw new Error(`选择的技能不在候选列表内：${pkg.choice}`);
-        }
-        return pkg;
+        const act = NpcUiEventActionSchema.parse(extractJson(text));
+        request.validate?.(act);
+        return act;
       },
-      failureLabel: `角色 ${host.readerLabel} 技能选择解析失败`,
+      failureLabel: `角色 ${host.readerLabel} 界面事件（${request.event}）动作解析失败`,
     });
-    return { raw: result.raw, choice: result.pkg.choice };
+    return { raw: result.raw, action: result.pkg };
   }
 }
 
-/** 候选列表与前几轮摘要的逐调用注入文本（名字/描述/效果/对应动作 + 历史轮次）。 */
-function renderUpgradeOptions(
-  options: readonly SkillOptionSummary[],
-  previousRounds: readonly PreviousSkillRound[],
-): string {
-  const lines: string[] = [];
-  if (previousRounds.length > 0) {
-    lines.push("# 前几轮（同一次升级事件内已完成）");
-    for (const round of previousRounds) {
-      const candidates = round.candidates.length === 0 ? "（无候选）" : round.candidates.join("、");
-      const outcome =
-        round.chosen !== null
-          ? `选择：${round.chosen}`
-          : round.note !== undefined
-            ? `未获得：${round.note}`
-            : "放弃";
-      lines.push(`第 ${round.round} 轮：候选 [${candidates}] → ${outcome}`);
-    }
-    lines.push("");
+/** 渲染 NPC 独占界面事件单轮 user 提示词（含载荷、切片、白名单、生成器、历史与 JSON 契约）。 */
+function renderNpcUiEventPrompt(request: NpcUiEventRequest): string {
+  const lines: string[] = [
+    `# 界面事件：${request.event}${request.title !== undefined ? `（${request.title}）` : ""}`,
+    `当前轮次：第 ${request.round} / ${request.maxRounds} 轮`,
+    "",
+    request.prompt,
+    "",
+    `触发载荷：${JSON.stringify(request.payload)}`,
+  ];
+  if (request.contextSlices !== undefined && Object.keys(request.contextSlices).length > 0) {
+    lines.push("", `可见上下文切片：${JSON.stringify(request.contextSlices)}`);
   }
-  lines.push("# 升级候选（从中选择一个，或放弃）");
-  options.forEach((option, index) => {
-    lines.push(`${index + 1}. 名称：${option.name}`);
-    lines.push(`   描述：${option.describe}`);
-    lines.push(`   效果：${option.effects}`);
-    lines.push(`   对应动作：${option.action ?? "（被动技能，无动作）"}`);
-  });
-  lines.push("");
-  lines.push('只输出 JSON：{"choice":"<候选名称>"}，或 {"choice":null} 表示放弃本次技能。');
+  if (request.allowedPaths !== undefined && request.allowedPaths.length > 0) {
+    lines.push("", `允许写入路径白名单：${request.allowedPaths.join("、")}`);
+  }
+  if (request.returnSyntax !== undefined) {
+    if (typeof request.returnSyntax === "string") {
+      lines.push("", `返回语法提示：${request.returnSyntax}`);
+    } else {
+      if (request.returnSyntax.description !== undefined) {
+        lines.push("", `返回语法提示：${request.returnSyntax.description}`);
+      }
+      if (request.returnSyntax.example !== undefined) {
+        lines.push(`返回示例：${JSON.stringify(request.returnSyntax.example)}`);
+      }
+    }
+  }
+  if (request.generators !== undefined && request.generators.length > 0) {
+    lines.push("", "# 可用预览生成器");
+    for (const gen of request.generators) {
+      const hint = gen.specHint !== undefined ? `，说明：${gen.specHint}` : "";
+      lines.push(
+        `- id: "${gen.id}"，类型: ${gen.typeName}，默认数量: ${gen.defaultCount}（上限 ${gen.maxCount}），附带动作: ${gen.withAction ? "是" : "否"}，剩余次数: ${gen.remainingCalls}${hint}`,
+      );
+    }
+  }
+  if (request.history.length > 0) {
+    lines.push("", "# 本事件历史记录");
+    for (const entry of request.history) {
+      lines.push(`- ${entry}`);
+    }
+  }
+  lines.push(
+    "",
+    "# 输出 JSON 契约（三选一）",
+    '1. 调用生成器预览（不落盘）：{"action":"call_generator","generator":"<id>","spec":"<可选要求>","count":1,"excludeNames":["<可选排除名>"]}',
+    '2. 提交变量变更：{"action":"submit","vars":{"self.xxx":...},"done":true,"summary":"<可选简洁摘要>"}（设 "done":false 可保留当前事件并进入下一轮继续操作）',
+    '3. 放弃并结束事件：{"action":"dismiss","summary":"<可选简洁摘要>"}',
+  );
   return lines.join("\n");
 }

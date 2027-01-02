@@ -1,0 +1,46 @@
+{
+  "level_up": {
+    "title": "角色升级",
+    "entry": "level_up/index.html",
+    "mode": "immediate",
+    "scope": "actor",
+    "generators": {
+      "skill_choices": {
+        "typeName": "skill",
+        "targetPath": "self.skills",
+        "mode": "append",
+        "defaultCount": 2,
+        "maxCount": 3,
+        "withAction": true,
+        "specHint": "结合角色当前等级、属性、已有技能与近期经历，生成 2 个风格鲜明、定位互补的新技能候选（主动技能需附带合法 action 定义，被动技能可省略 action）",
+        "autoRun": true,
+        "maxCalls": 5,
+        "npcMaxCalls": 2
+      }
+    },
+    "npc": {
+      "prompt": "你当前存在未兑现的升级等级（self.level.current > self.level.upgraded），请完成本次升级加点与技能学习。\n1. 属性点折算规则（消耗 self.bonus）：HP（生命，self.resources.HP.origin）每点 +1d8（可自行取 1..8 之间的合理数值，推荐每点 4~6）；MP（法力，self.resources.MP.origin）每点 +5；ATKP / ATKM / DEFP / DEFM / PENP / PENM（self.stats.*.origin）每点 +1。可以保留未使用的 bonus 点数留到下次升级。\n2. 第 1 轮会自动运行 skill_choices 生成器给出新技能候选；若对候选不满意，可通过 call_generator 再次调用 skill_choices（可附带偏好 spec）。\n3. 通过 submit 提交本次升级变更：更新后的 self.bonus（剩余点数）、self.level.upgraded（可逐级 +1 或一次推进至 self.level.current）、被修改的 self.resources.*.origin 与 self.stats.*.origin，以及追加了所选新技能（保留原有全部技能！）的 self.skills（若所选技能附带主动 action，同时将其追加到 self.actions，保留原有全部动作！）。\n4. 若仍有未处理等级，可设 done: false 分步继续；全部等级处理完成后设 done: true 并附上简短 summary。",
+      "contextPaths": [
+        "self.level",
+        "self.bonus",
+        "self.exp",
+        "self.resources",
+        "self.stats",
+        "self.skills",
+        "self.actions"
+      ],
+      "allowedPaths": [
+        "self.level.upgraded",
+        "self.bonus",
+        "self.resources.*.origin",
+        "self.stats.*.origin",
+        "self.skills",
+        "self.actions"
+      ],
+      "returnSyntax": {
+        "description": "通过 call_generator 请求新技能候选，或通过 submit 提交加点后的属性、更新后的 bonus/level.upgraded 与追加了新技能的 skills/actions 数组；多级升级可设 done:false 分步提交，全部完成后设 done:true 并附 summary。"
+      },
+      "maxRounds": 6
+    }
+  }
+}
