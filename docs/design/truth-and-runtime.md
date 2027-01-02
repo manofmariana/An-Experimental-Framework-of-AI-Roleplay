@@ -89,20 +89,22 @@
 
 #### 开局主角覆写与世界包纯前端界面目录（`playerOverrides` + 可选目录 `ui/`）
 
-- **设计定位**：框架只提供「变量写入口子」与「隔离前端宿主」，不替世界包固化创角或事件界面规则；任意世界包可按需在 `data/assets/{setId}/ui/` 下放置前端页面（零配置自动发现 `ui/<event>/index.html` 或 `ui/<event>.html`，及可选 `ui/events.json` 映射），其中保留事件 `creation` 承载开局创角并汇入 `new_session.playerOverrides`，其余事件名由游玩期触发器 `ui_event` 激活并经 `POST /api/session/ui-event/submit` 受控写回变量。
-- **覆写契约与安全校验（`src/vars/playerOverrides.ts`）**：
+- **设计定位**：框架只提供「变量写入口子」「隔离前端宿主」与「对称 NPC 占位符注入通道」，不替世界包固化创角或事件界面规则；任意世界包可按需在 `data/assets/{setId}/ui/` 下放置前端页面（零配置自动发现 `ui/<event>/index.html` 或 `ui/<event>.html`，及可选 `ui/events.json` 映射与可选 `npc` 块），其中保留事件 `creation` 承载开局创角并汇入 `new_session.playerOverrides`，其余事件名由游玩期触发器 `ui_event` 激活：未指定 `target` 的全局事件即时广播前端；指定 `target` 的绑定角色事件落盘写入 `sys.pending_ui_events` 且**仅在对应角色常规活动轮次触发**（玩家侧经前端模态框提交或显式放弃，未处理完前拒行玩家行动步；NPC 侧通过声明式占位符 `pending_ui_events` 注入常规决策并在 `DecisionPackage.ui_event_responses` 中逐条提交 `vars` 或 `dismiss: true`，允许放弃、不允许漏答，未配置 `npc` 块的事件对 NPC 静默忽略）。
+- **覆写与事件注册表契约（`src/vars/playerOverrides.ts` + `src/vars/uiEvents.ts`）**：
   - `PlayerOverridesSchema`：`{ vars?: Record<string, unknown>, avatar?: string | null, avatarUpload?: { filename: string, dataBase64: string } }`（`.strict()`）。
-  - `validatePlayerOverridePath` / `validateWorldOverridePath` / `validateUiEventVarPatch` 按合并后的 `character` / `world` 声明根解析路径并复用 `CHARACTER_FIELD_POLICY` / `WORLD_FIELD_POLICY`：禁止程序维护字段（`program`，如 `cid`/`isPlayer`/`group`/`channel`/`timer`/`travel`/`workingset`/`world.time.clock` 等）、经 `vars` 写 `avatar`、从动公式末端（`formula !== undefined`）、未声明路径、非法根前缀、通配段 `[*]` 与越界/封闭 `map` 键。数组与无受限子字段的容器/映射可整体覆写并由 `normalizeInstance` 校验元素结构与容量。
+  - `UiEventNpcConfig`（`ui/events.json` 可选 `npc` 块，装配期随事件表拷入 `sys.uiEventsRegistry` 档内副本）：`{ prompt, contextPaths?, allowedPaths?, returnSyntax? }`——`contextPaths` 按该 NPC 读者视野经 TAG 过滤脱壳切片（`buildCharacterVisibleContext` + `sliceVisibleContext`，绝不泄露他人树与 `sys`），`allowedPaths` 支持 `self.*`/`world.*` 段级 `*` 通配白名单，`returnSyntax` 为纯字符串或 `{ description?, example? }` 提示文案（玩家侧约束由前端页面负责，NPC 侧业务约束由提示词注入负责，后端不建 JSON Schema 引擎，仅守模板/策略/`allowedPaths` 安全底线）。
+  - `validatePlayerOverridePath` / `validateWorldOverridePath` / `validateUiEventVarPatch` 按合并后的 `character` / `world` 声明根解析路径并复用 `CHARACTER_FIELD_POLICY` / `WORLD_FIELD_POLICY`：支持 `player.*`（玩家）/ `self.*`（NPC 及玩家）/ `world.*` 前缀与可选 `allowedPaths` 白名单；禁止程序维护字段（`program`，如 `cid`/`isPlayer`/`group`/`channel`/`timer`/`travel`/`workingset`/`world.time.clock` 等）、经 `vars` 写 `avatar`、从动公式末端（`formula !== undefined`）、未声明路径、非法根前缀（含跨角色 `characters.*`）、通配段 `[*]` 与越界/封闭 `map` 键。数组与无受限子字段的容器/映射可整体覆写并由 `normalizeInstance` 校验元素结构与容量。
+  - `applyControlledUiEventVarPatch`（`src/application/actorEffects.ts`）：玩家 `submitUiEventVars` 与 NPC `planActorDecision` 共用的受控变量落账内核，保留已有末端 `tags` 外壳、执行 `normalize` / `required` / `program` 复核 / 整根级联重算并 diff 出可回溯 `VarChange[]`；NPC 在 `validateDecision` 阶段于只读草稿上预检，校验失败整包拒绝并把精确原因喂回 LLM 重试，零脏写。
   - `applyPlayerOverridesToManifest` 在 `player.json` 深拷贝上合并覆写：框架顶层键（`name`/`reaction`/`alive`/`unit_count`/`location.name`/`level.*`/`initiative.*`/`long_term_memory`/`relations`/`tools`/`statuses`/`routes`）映射到 manifest 对应字段，作者路径（含 `location.map_id`/`location.x`/`location.y` 等地图绑定变量、嵌套属性与对象侧 `attachtags`/`attachabilities`）深度写入 `manifest.vars` 且保留同级未覆盖字段；`bonus` 记为延迟写字段。
 - **会话装配落盘（`src/application/sessionFactory.ts`）**：
-  - WS `new_session`、控制器与 `SessionOptions` 透传可选 `playerOverrides`（无此字段时 100% 保持原行为，`SAVE_SCHEMA_VERSION` 保持 `47`）。
+  - WS `new_session`、控制器与 `SessionOptions` 透传可选 `playerOverrides`；`sys.json`（`SAVE_SCHEMA_VERSION = 48`）纳入 `uiEventsRegistry` 档内副本与 `pending_ui_events` 可回溯待处理事件表。
   - `avatarUpload` 在装配期解码 Base64、校验体积（≤ `MAX_AVATAR_ASSET_BYTES`）与 PNG/JPEG/WebP 魔数和扩展名后，经 `saveImageAssetInDir` **隔离落盘到 `save/{runId}/avatars/`**（绝不污染世界包目录）；`avatar` 为字符串时校验该预设文件存在于世界包 `avatars/`；`avatar: null` 清除默认头像。任意校验失败在落盘 Generation 1 前拒装。
   - 装配顺序：`applyPlayerOverridesToManifest` → `characters.ensurePlayer(...)` → 如有延迟写 `bonus` 则 `characters.setVars(PLAYER_CID, { bonus })` → `settleInitialProgress` → `cascadeAllRoots`（所有从动上限/衍生数值按覆写结果自动重算）→ `validateFrameworkTree` → 落盘 Generation 1。
 - **HTTP 路由（`src/server/http/routes/worlds.ts` + `src/server/http/routes/activeSession.ts` + `src/resources/worldRepository.ts`）**：
-  - `GET /api/worlds/:setId/ui-events`：返回该世界包 `ui/` 下已发现/声明的全部事件入口映射（含 `creation`）。
+  - `GET /api/worlds/:setId/ui-events`：返回该世界包 `ui/` 下已发现/声明的全部事件入口映射（含 `creation` 及可选 `npc` 配置）。
   - `GET /api/worlds/:setId/ui/*assetPath`：依托 `router.ts` 末尾通配参数 `*name` 托管 `ui/` 下多级静态资源（HTML/JS/CSS/JSON/图片/字体），严格限制在 `ui/` 实路径内并防目录穿越与符号链接逃逸。
   - `GET /api/worlds/:setId/creation-info`：返回 `{ worldSetId, hasCustomCreator, entryUrl, title, playerDefaults, characterTemplate, avatars, maps }`（`entryUrl` 指向 `/api/worlds/:setId/ui/...`，`maps` 含各图 `backgroundUrl`）。
-  - `GET /api/session/ui-event/context` / `POST /api/session/ui-event/submit`：游玩期玩家可见脱壳上下文读取与 `player.*`/`world.*` 受控变量事务写回（走 `SessionCoordinator` 串行队列 + `baseRevision` 乐观并发闸 + 跨根从动级联 + `CommitExecutor` 落盘，支持回溯）。
+  - `GET /api/session/ui-event/context` / `POST /api/session/ui-event/submit`：游玩期玩家可见脱壳上下文读取（含玩家常规 `await_player` 轮次的 `pendingUiEvents`，非玩家轮为空）与 `{ baseRevision, event, vars | dismiss: true, pendingId? }` 受控提交/显式放弃（走 `SessionCoordinator` 串行队列 + `baseRevision` 乐观并发闸 + 跨根从动级联 + `CommitExecutor` 落盘，支持回溯）。
 
 #### 坐标地图系统（可选世界包文件 `maps.json` + 底图资产目录 `maps/`）
 

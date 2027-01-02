@@ -51,6 +51,7 @@ import {
   type TriggerLifecycle,
 } from "../vars/triggers.js";
 import { isShellInstance } from "../vars/tree.js";
+import { makePendingUiEventId, type PendingUiEvent } from "../vars/uiEvents.js";
 import { reconcileDeadCharacters } from "./scheduleEffects.js";
 import {
   applyStatusEffect,
@@ -69,6 +70,10 @@ export interface UiEventItem {
   triggerId: string;
   /** 触发绑定的稳定键（无绑定触发器省略）。 */
   bindingKey?: string;
+  /** 绑定角色的待处理事件目标 CID（瞬时广播事件省略）。 */
+  targetCid?: string;
+  /** 待处理界面事件稳定键（绑定角色的事件携带）。 */
+  pendingId?: string;
 }
 
 export interface EvaluateTriggersOptions {
@@ -546,12 +551,46 @@ function executeEffect(
     case "ui_event": {
       const event = renderTemplateText(effect.event, scope, primary);
       const payload = effect.payload === undefined ? {} : (renderPayload(effect.payload, scope, primary) as Record<string, unknown>);
-      uiEventsOut.push({
+      if (effect.target === undefined) {
+        uiEventsOut.push({
+          event,
+          payload,
+          triggerId: trigger.id,
+          ...(tuple.bindingKey !== "" ? { bindingKey: tuple.bindingKey } : {}),
+        });
+        return false;
+      }
+      const targetCid = resolveCid(truth, evaluateTarget(effect.target, scope, primary));
+      if (targetCid === undefined) return false;
+      const targetState = truth.characters.get(targetCid);
+      if (targetState === undefined || targetState.alive === false) return false;
+      const isPlayer = targetState.isPlayer === true;
+      if (!isPlayer) {
+        const parsedSys = parseSys(truth.sys.saveData());
+        if (parsedSys.uiEventsRegistry[event]?.npc === undefined) return false;
+      }
+      const pendingId = makePendingUiEventId(
+        targetCid,
         event,
+        trigger.id,
+        tuple.bindingKey !== "" ? tuple.bindingKey : undefined,
+      );
+      const entry: PendingUiEvent = {
+        id: pendingId,
+        event,
+        targetCid,
         payload,
         triggerId: trigger.id,
         ...(tuple.bindingKey !== "" ? { bindingKey: tuple.bindingKey } : {}),
-      });
+      };
+      const current = truth.sys.pendingUiEvents;
+      const existing = current.find((item) => item.id === pendingId);
+      if (existing !== undefined && sameJson(existing, entry)) return false;
+      const next =
+        existing !== undefined
+          ? current.map((item) => (item.id === pendingId ? entry : item))
+          : [...current, entry];
+      passChanges.push(truth.sys.writeRaw("pending_ui_events", next));
       return false;
     }
   }

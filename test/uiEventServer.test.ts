@@ -28,6 +28,8 @@ import { parseSys } from "../src/truth/sysStore.js";
 import { readTerminal } from "../src/vars/tree.js";
 import { parseVarsTemplate } from "../src/vars/template.js";
 import { ACTION_TYPE_CHILDREN } from "./builders/index.js";
+import { buildDecision } from "./builders/index.js";
+import { textResult } from "./fakes/deferredChatPort.js";
 import { serverHarness } from "./harness/server.js";
 import { SessionHarness } from "./harness/session.js";
 
@@ -583,5 +585,110 @@ describe("world UI events HTTP routes", () => {
     } finally {
       fs.rmSync(sh.root, { recursive: true, force: true });
     }
+  });
+
+  it("GET /context 返回 pendingUiEvents；POST /submit 支持 dismiss: true 且拒绝 vars+dismiss 或两者皆缺", async (t) => {
+    const h = await serverHarness(t, { worldId: "ui-pending-http", dice: [5, 20] });
+    h.sessions.setupWorld(
+      "ui-pending-http",
+      [
+        { id: "C0", name: "主角", isPlayer: true, timer: 0, vars: { coins: 20 } },
+        { id: "C1", name: "同伴", timer: 0 },
+      ],
+      { varsTemplate: UI_EVENT_TEMPLATE_RAW },
+    );
+    const worldDir = path.join(h.dirs.assetsDir, "ui-pending-http");
+    fs.writeFileSync(
+      path.join(worldDir, "triggers.json"),
+      JSON.stringify(
+        [
+          {
+            id: "t_shop",
+            name: "t_shop",
+            branches: [{ conditions: ["characters.C1.acted == true"] }],
+            effects: [
+              {
+                type: "ui_event",
+                event: "shop",
+                target: "characters.C0",
+                payload: { note: "请处理" },
+              },
+            ],
+          },
+        ],
+        null,
+        2,
+      ) + "\n",
+    );
+
+    await h.coordinator.execute({ type: "new_session", worldSetId: "ui-pending-http" });
+    assert.equal(h.coordinator.pipelineInfo?.phase, "await_character");
+
+    // 非玩家轮：pendingUiEvents 必为空数组
+    const nonPlayerCtx = await callJson(h.port, "GET", "/api/session/ui-event/context");
+    assert.equal(nonPlayerCtx.status, 200);
+    assert.deepEqual(
+      (nonPlayerCtx.json.data as { pendingUiEvents: unknown[] }).pendingUiEvents,
+      [],
+    );
+
+    // 推进同伴行动 → 触发玩家绑定事件并进入玩家常规轮 await_player
+    h.deferred.auto = () => textResult(JSON.stringify(buildDecision({ action: "等待", inner: "观察" })));
+    await h.coordinator.execute({ type: "continue" });
+    assert.equal(h.coordinator.pipelineInfo?.phase, "await_player");
+
+    const playerCtxRes = await callJson(h.port, "GET", "/api/session/ui-event/context");
+    assert.equal(playerCtxRes.status, 200);
+    const playerCtx = playerCtxRes.json.data as {
+      revision: number;
+      pendingUiEvents: Array<Record<string, unknown>>;
+    };
+    assert.equal(playerCtx.pendingUiEvents.length, 1);
+    const pending = playerCtx.pendingUiEvents[0]!;
+    assert.equal(pending["event"], "shop");
+    assert.equal(pending["pendingId"], "C0::shop::t_shop::");
+    assert.equal(pending["targetCid"], "C0");
+    assert.deepEqual(pending["payload"], { note: "请处理" });
+
+    // 同时提供 vars 与 dismiss: true，或两者皆缺 -> 400 且 revision 不变
+    const bothRes = await callJson(h.port, "POST", "/api/session/ui-event/submit", {
+      baseRevision: playerCtx.revision,
+      event: "shop",
+      vars: { "player.coins": 50 },
+      dismiss: true,
+      pendingId: "C0::shop::t_shop::",
+    });
+    assert.equal(bothRes.status, 400);
+    const neitherRes = await callJson(h.port, "POST", "/api/session/ui-event/submit", {
+      baseRevision: playerCtx.revision,
+      event: "shop",
+      pendingId: "C0::shop::t_shop::",
+    });
+    assert.equal(neitherRes.status, 400);
+    assert.equal(h.coordinator.currentRevision, playerCtx.revision);
+
+    // 合法 dismiss: true -> 200, dismissed: true, revision 递增并清空 pendingUiEvents
+    const dismissRes = await callJson(h.port, "POST", "/api/session/ui-event/submit", {
+      baseRevision: playerCtx.revision,
+      event: "shop",
+      dismiss: true,
+      pendingId: "C0::shop::t_shop::",
+    });
+    assert.equal(dismissRes.status, 200);
+    assert.deepEqual(dismissRes.json.data, {
+      ok: true,
+      event: "shop",
+      revision: playerCtx.revision + 1,
+      changedPaths: [],
+      dismissed: true,
+    });
+    assert.equal(h.coordinator.currentRevision, playerCtx.revision + 1);
+
+    const afterCtxRes = await callJson(h.port, "GET", "/api/session/ui-event/context");
+    assert.equal(afterCtxRes.status, 200);
+    assert.deepEqual(
+      (afterCtxRes.json.data as { pendingUiEvents: unknown[] }).pendingUiEvents,
+      [],
+    );
   });
 });

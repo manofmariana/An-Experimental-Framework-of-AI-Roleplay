@@ -23,6 +23,7 @@ import {
   type TerminalDecl,
 } from "./template.js";
 import { isShellInstance, validateTagListWrite } from "./tree.js";
+import { matchesUiEventAllowedPath } from "./uiEvents.js";
 
 /** 自定义头像上传载荷：安全图片文件名 + 非空 Base64 文本（可携带 data URI 前缀，由装配层解码校验）。 */
 export const PlayerAvatarUploadSchema = z
@@ -377,13 +378,22 @@ export interface ValidatedUiEventVarPatch {
   value: unknown;
 }
 
+export interface UiEventVarPatchOptions {
+  /** 角色侧允许的路径前缀：默认 "player"；"self" 用于 NPC；"both" 同时允许 player. 与 self.。 */
+  actorPrefix?: "player" | "self" | "both";
+  /** 可选路径白名单（仅允许匹配 allowedPaths 之一的路径；空数组表示不允许写任何变量）。 */
+  allowedPaths?: readonly string[];
+}
+
 /**
- * 校验界面事件提交的变量补丁表（至少 1 个键，键必须以 player. 或 world. 开头）。
+ * 校验界面事件提交的变量补丁表（至少 1 个键；按键前缀选项允许 player. / self. / world.）。
+ * 提供 allowedPaths 时，路径还须命中段级通配白名单。
  * 失败直接抛带路径的中文 Error，不产生副作用。
  */
 export function validateUiEventVarPatch(
   template: { world: ContainerDecl; character: ContainerDecl },
   vars: Record<string, unknown>,
+  options?: UiEventVarPatchOptions,
 ): ValidatedUiEventVarPatch[] {
   if (!isPlainObject(vars)) {
     throw new Error("界面事件 vars 必须是对象");
@@ -392,25 +402,48 @@ export function validateUiEventVarPatch(
   if (entries.length === 0) {
     throw new Error("界面事件 vars 至少包含 1 个键");
   }
+  const actorPrefix = options?.actorPrefix ?? "player";
+  const allowPlayer = actorPrefix === "player" || actorPrefix === "both";
+  const allowSelf = actorPrefix === "self" || actorPrefix === "both";
+  const allowedPrefixText =
+    actorPrefix === "player"
+      ? '"player." 或 "world."'
+      : actorPrefix === "self"
+        ? '"self." 或 "world."'
+        : '"player."、"self." 或 "world."';
   const validated: ValidatedUiEventVarPatch[] = [];
   for (const [rawPath, rawValue] of entries) {
     let domain: "player" | "world";
     let relPath: string;
-    let decl: DeclNode;
     let label: string;
-    if (rawPath.startsWith("player.")) {
+    let actorBase: "player" | "self" | "world";
+    if (allowPlayer && rawPath.startsWith("player.")) {
       domain = "player";
       relPath = rawPath.slice("player.".length);
       label = "界面事件主角覆写";
-      decl = validatePlayerOverridePath(template.character, relPath);
+      actorBase = "player";
+    } else if (allowSelf && rawPath.startsWith("self.")) {
+      domain = "player";
+      relPath = rawPath.slice("self.".length);
+      label = "界面事件主角覆写";
+      actorBase = "self";
     } else if (rawPath.startsWith("world.")) {
       domain = "world";
       relPath = rawPath.slice("world.".length);
       label = "界面事件世界覆写";
-      decl = validateWorldOverridePath(template.world, relPath);
+      actorBase = "world";
     } else {
-      throw new Error(`界面事件变量路径非法（"${rawPath}"）：必须以 "player." 或 "world." 开头`);
+      throw new Error(`界面事件变量路径非法（"${rawPath}"）：必须以 ${allowedPrefixText} 开头`);
     }
+
+    if (options?.allowedPaths !== undefined && !matchesUiEventAllowedPath(rawPath, options.allowedPaths)) {
+      throw new Error(`界面事件变量路径非法（"${rawPath}"）：不在 allowedPaths 白名单允许范围内`);
+    }
+
+    const decl =
+      domain === "world"
+        ? validateWorldOverridePath(template.world, relPath)
+        : validatePlayerOverridePath(template.character, relPath);
 
     validateOverrideNode(rawPath, decl, rawValue, label);
 
@@ -423,12 +456,12 @@ export function validateUiEventVarPatch(
       }
       if (relPath === "location" && isPlainObject(rawValue)) {
         if (Object.hasOwn(rawValue, "coords")) {
-          invalidValue("player.location.coords", "程序维护字段", "多级坐标由程序写入，禁止直写", label);
+          invalidValue(`${actorBase}.location.coords`, "程序维护字段", "多级坐标由程序写入，禁止直写", label);
         }
         if (Object.hasOwn(rawValue, "name")) {
           const name = rawValue["name"];
           if (typeof name !== "string" || name.length === 0) {
-            invalidValue("player.location.name", "非空字符串", "地点名不能为空", label);
+            invalidValue(`${actorBase}.location.name`, "非空字符串", "地点名不能为空", label);
           }
         }
       }
@@ -509,6 +542,7 @@ export function applyUiEventVarPatchesToTrees(
   trees: { world: Record<string, unknown>; player: Record<string, unknown> },
   template: { world: ContainerDecl; character: ContainerDecl },
   vars: Record<string, unknown>,
+  options?: UiEventVarPatchOptions,
 ): {
   worldTouched: boolean;
   playerTouched: boolean;
@@ -516,7 +550,7 @@ export function applyUiEventVarPatchesToTrees(
   player: Record<string, unknown>;
   changedPaths: string[];
 } {
-  const patches = validateUiEventVarPatch(template, vars);
+  const patches = validateUiEventVarPatch(template, vars, options);
   const world = structuredClone(trees.world);
   const player = structuredClone(trees.player);
   let worldTouched = false;

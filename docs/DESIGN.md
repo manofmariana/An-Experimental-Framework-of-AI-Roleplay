@@ -16,7 +16,7 @@
 | [design/vars-and-rules.md](./design/vars-and-rules.md) | `§3.4`、`§3.6` | 一根一树变量体系、系统末端路径契约、公式与统一掷骰/追踪旁路、数值流路由（`intercept`/`overflow`）、`ref` 与 `active_when`、抽象持续状态、多阶段动作管线、纯变量 DNF Trigger、次级单位与创角 GM、升级与进度系统 |
 | [design/tags-and-abilities.md](./design/tags-and-abilities.md) | `§3.5` | DNF 渠道链双侧解耦 TAG（`tags`/`detags`/`extend_tags`/`host_extend_tags` vs `attachtags`/`removetags`/`has_tag`）、自由开放词表、`系统全知`、子集合并/精确追加、双侧 `unmatched` 分支、实例隐藏槽与清洗、行动能力池（`abilities.json`）与返回硬校验 |
 | [design/scheduler-and-lifecycle.md](./design/scheduler-and-lifecycle.md) | `§4`（`§4.1–4.9`） | 连续分钟时间轴 DES 与声明式多历法、同步组派生与保稳、行动周期与先攻、无判定轮与标记、邀请与频道、防脱同步、玩家同构、突发事件（Incident）、角色与主控死亡生命周期 |
-| [design/truth-and-runtime.md](./design/truth-and-runtime.md) | `§5`（`§5.1–5.5`）、`§9` | 七真相 Store 与 Generation 原子存档（`SAVE_SCHEMA_VERSION = 47`）、动作/开场白/坐标地图与受控图片资产、回溯/编辑/直编、统一角色投影接口、会话内核与并发协调器运行时 |
+| [design/truth-and-runtime.md](./design/truth-and-runtime.md) | `§5`（`§5.1–5.5`）、`§9` | 七真相 Store 与 Generation 原子存档（`SAVE_SCHEMA_VERSION = 48`）、动作/开场白/坐标地图与受控图片资产、回溯/编辑/直编、统一角色投影接口、会话内核与并发协调器运行时 |
 | [design/frontend.md](./design/frontend.md) | `§10`（`§10.1–10.5`） | 零构建 Vanilla 单页壳、三层样式与无 `innerHTML` 通用组件、游玩页与主舞台增强（骰子角标/实体悬浮卡/内联图标/头像剪裁/地图查看）、两级状态栏、作者页主从工作台、主页/会话页/多原生协议配置工作台 |
 
 ---

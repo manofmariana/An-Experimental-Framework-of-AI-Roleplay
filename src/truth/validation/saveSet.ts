@@ -29,6 +29,7 @@ import { isValidLorebookId } from "../../types.js";
 import { compileActionScopes } from "../actionsStore.js";
 import { compileAllCharacterSkills } from "../skillsStore.js";
 import { parseTriggersRegistry } from "../../vars/triggers.js";
+import { parsePendingUiEvents, parseUiEventsRegistry } from "../../vars/uiEvents.js";
 import { SaveLoadError } from "./errors.js";
 
 /** 角色表键：C0 或 C+非零编号（去 @ 归一化后的落盘形态）。 */
@@ -195,6 +196,16 @@ function checkTriggers(save: SaveSet): void {
   }
 }
 
+/** ⑫ 界面事件：档内界面事件注册表与待处理界面事件严格解析，违规即拒绝提交/加载。 */
+function checkUiEvents(save: SaveSet): void {
+  try {
+    parseUiEventsRegistry(save.sys.uiEventsRegistry);
+    parsePendingUiEvents(save.sys.pending_ui_events ?? []);
+  } catch (error) {
+    invariant(`uiEvents 语义校验失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 /**
  * ⑩ 角色框架字段：必须有节点存在性 + 类型之外的语义不变量（tools 名称唯一 /
  * methods A/V 非空无重复 / list CID、channel_role 枚举等）——装配/续档/直编与提交
@@ -263,4 +274,5 @@ export function validateSaveSet(save: SaveSet): void {
   checkSkills(save, template);
   checkFrameworkFields(save, template);
   checkTriggers(save);
+  checkUiEvents(save);
 }

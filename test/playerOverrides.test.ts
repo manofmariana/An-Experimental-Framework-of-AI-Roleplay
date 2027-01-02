@@ -19,6 +19,14 @@ import {
   type PlayerOverrides,
 } from "../src/vars/playerOverrides.js";
 import { parseVarsTemplate } from "../src/vars/template.js";
+import {
+  EMPTY_UI_EVENTS_REGISTRY,
+  makePendingUiEventId,
+  matchesUiEventAllowedPath,
+  parsePendingUiEvents,
+  parseUiEventNpcConfig,
+  parseUiEventsRegistry,
+} from "../src/vars/uiEvents.js";
 
 const TEMPLATE_RAW = {
   world: { children: {} },
@@ -728,5 +736,339 @@ describe("validateUiEventVarPatch / applyUiEventVarPatchesToTrees", () => {
     );
     assert.deepEqual(worldTree, worldSnap);
     assert.deepEqual(playerTree, playerSnap);
+  });
+});
+
+describe("validateUiEventVarPatch self 前缀与 allowedPaths 白名单", () => {
+  it("actorPrefix=self 允许 self./world.，拒绝 player./characters./sys.，默认仍只认 player.", () => {
+    const valid = validateUiEventVarPatch(
+      UI_EVENT_TPL,
+      {
+        "self.name": "新主角",
+        "self.stats": { str: 8 },
+        "self.location.name": "港口",
+        "world.mood": "晴",
+      },
+      { actorPrefix: "self" },
+    );
+    assert.equal(valid.length, 4);
+    assert.equal(valid[0]!.domain, "player");
+    assert.equal(valid[0]!.relPath, "name");
+
+    const selfPrefixError = /self\." 或 "world\./;
+    assert.throws(
+      () => validateUiEventVarPatch(UI_EVENT_TPL, { "player.name": "x" }, { actorPrefix: "self" }),
+      selfPrefixError,
+    );
+    assert.throws(
+      () => validateUiEventVarPatch(UI_EVENT_TPL, { "characters.C0.name": "x" }, { actorPrefix: "self" }),
+      selfPrefixError,
+    );
+    assert.throws(
+      () => validateUiEventVarPatch(UI_EVENT_TPL, { "sys.x": 1 }, { actorPrefix: "self" }),
+      selfPrefixError,
+    );
+    assert.throws(
+      () => validateUiEventVarPatch(UI_EVENT_TPL, { "self.name": "" }, { actorPrefix: "self" }),
+      /非空字符串/,
+    );
+    assert.throws(
+      () => validateUiEventVarPatch(UI_EVENT_TPL, { "self.location": { coords: [] } }, { actorPrefix: "self" }),
+      /self\.location\.coords/,
+    );
+    assert.throws(
+      () => validateUiEventVarPatch(UI_EVENT_TPL, { "self.name": "x" }),
+      /player\." 或 "world\./,
+    );
+
+    const both = validateUiEventVarPatch(
+      UI_EVENT_TPL,
+      {
+        "player.name": "甲",
+        "self.gender": "女",
+        "world.mood": "雨",
+      },
+      { actorPrefix: "both" },
+    );
+    assert.equal(both.length, 3);
+    assert.throws(
+      () => validateUiEventVarPatch(UI_EVENT_TPL, { "sys.x": 1 }, { actorPrefix: "both" }),
+      /player\."、"self\." 或 "world\./,
+    );
+  });
+
+  it("allowedPaths 白名单按 player→self 归一匹配，允许子字段，空数组拒绝全部路径", () => {
+    const ok = validateUiEventVarPatch(
+      UI_EVENT_TPL,
+      {
+        "player.name": "甲",
+        "self.gender": "女",
+        "world.mood": "晴",
+        "world.climate.weather": "雨",
+      },
+      {
+        actorPrefix: "both",
+        allowedPaths: ["self.name", "self.gender", "world.mood", "world.climate.*"],
+      },
+    );
+    assert.equal(ok.length, 4);
+
+    assert.throws(
+      () =>
+        validateUiEventVarPatch(
+          UI_EVENT_TPL,
+          { "player.stats": { str: 1 } },
+          { allowedPaths: ["self.stats.str"] },
+        ),
+      /allowedPaths/,
+    );
+    assert.throws(
+      () =>
+        validateUiEventVarPatch(
+          UI_EVENT_TPL,
+          { "world.climate.temp": 1 },
+          { allowedPaths: ["world.climate.weather"] },
+        ),
+      /allowedPaths/,
+    );
+    assert.throws(
+      () => validateUiEventVarPatch(UI_EVENT_TPL, { "world.mood": "晴" }, { allowedPaths: [] }),
+      /allowedPaths/,
+    );
+  });
+
+  it("applyUiEventVarPatchesToTrees 透传 self 前缀与 allowedPaths", () => {
+    const trees = {
+      world: {
+        time: {
+          clock: { value: 0, tags: [] },
+          season: { value: "春", tags: [] },
+        },
+        mood: { value: "阴", tags: [["mood_tag"]] },
+        climate: {
+          weather: { value: "雨", tags: [] },
+          temp: { value: 15, tags: [] },
+        },
+      },
+      player: {
+        stats: {
+          str: { value: 3, tags: [] },
+          dex: { value: 4, tags: [] },
+        },
+        gender: { value: "未知", tags: [["g_tag"]] },
+        skills: [],
+      },
+    };
+    const snapshot = structuredClone(trees);
+    const res = applyUiEventVarPatchesToTrees(
+      trees,
+      UI_EVENT_TPL,
+      {
+        "self.gender": "女",
+        "self.stats.str": 9,
+        "world.mood": "晴",
+      },
+      {
+        actorPrefix: "self",
+        allowedPaths: ["self.gender", "self.stats", "world.mood"],
+      },
+    );
+    assert.equal(res.playerTouched, true);
+    assert.equal(res.worldTouched, true);
+    assert.deepEqual(res.changedPaths, ["self.gender", "self.stats.str", "world.mood"]);
+    assert.deepEqual(res.player["gender"], { value: "女", tags: [["g_tag"]] });
+    assert.deepEqual(res.player["stats"], {
+      str: { value: 9, tags: [] },
+      dex: { value: 4, tags: [] },
+    });
+    assert.deepEqual(res.world["mood"], { value: "晴", tags: [["mood_tag"]] });
+    assert.deepEqual(trees, snapshot);
+
+    assert.throws(
+      () =>
+        applyUiEventVarPatchesToTrees(
+          trees,
+          UI_EVENT_TPL,
+          { "self.stats": { str: 9 } },
+          { actorPrefix: "self", allowedPaths: ["self.gender"] },
+        ),
+      /allowedPaths/,
+    );
+    assert.deepEqual(trees, snapshot);
+  });
+});
+
+describe("uiEvents.ts 契约解析与白名单匹配", () => {
+  it("parseUiEventNpcConfig 接受合法配置并保留字段", () => {
+    const config = parseUiEventNpcConfig(
+      {
+        prompt: " 与商人交易 ",
+        contextPaths: ["world", "self.stats", "world.tasks.q1"],
+        allowedPaths: ["world.tasks.*", "world.tasks.*.status", "self.items", "self.*.flag"],
+        returnSyntax: { description: "返回 JSON", example: { price: 10 } },
+      },
+      "shop",
+    );
+    assert.deepEqual(config, {
+      prompt: " 与商人交易 ",
+      contextPaths: ["world", "self.stats", "world.tasks.q1"],
+      allowedPaths: ["world.tasks.*", "world.tasks.*.status", "self.items", "self.*.flag"],
+      returnSyntax: { description: "返回 JSON", example: { price: 10 } },
+    });
+    assert.equal(
+      parseUiEventNpcConfig({ prompt: "x", returnSyntax: "任意文本" }).returnSyntax,
+      "任意文本",
+    );
+    assert.deepEqual(
+      parseUiEventNpcConfig({ prompt: "x", returnSyntax: { example: null } }).returnSyntax,
+      { example: null },
+    );
+    assert.deepEqual(
+      parseUiEventNpcConfig({ prompt: "x", returnSyntax: { description: "仅描述" } }).returnSyntax,
+      { description: "仅描述" },
+    );
+  });
+
+  it("parseUiEventNpcConfig 拒绝未知字段、空 prompt、非法路径与非法 returnSyntax", () => {
+    const badConfigs: [unknown, RegExp][] = [
+      [null, /必须是普通对象/],
+      [[], /必须是普通对象/],
+      [{}, /prompt/],
+      [{ prompt: "   " }, /prompt/],
+      [{ prompt: 1 }, /prompt/],
+      [{ prompt: "x", extra: 1 }, /未知字段/],
+      [{ prompt: "x", contextPaths: [] }, /contextPaths/],
+      [{ prompt: "x", contextPaths: "world" }, /contextPaths/],
+      [{ prompt: "x", contextPaths: [1] }, /contextPaths.*必须是字符串/],
+      [{ prompt: "x", contextPaths: [""] }, /contextPaths.*不能为空/],
+      [{ prompt: "x", contextPaths: [" self.stats"] }, /contextPaths.*空白/],
+      [{ prompt: "x", contextPaths: ["a.b"] }, /contextPaths.*开头/],
+      [{ prompt: "x", contextPaths: ["world."] }, /contextPaths.*空路径段/],
+      [{ prompt: "x", contextPaths: ["world.a..b"] }, /contextPaths.*\.\./],
+      [{ prompt: "x", contextPaths: ["world.a.*"] }, /contextPaths.*通配符/],
+      [{ prompt: "x", contextPaths: ["world.__proto__"] }, /contextPaths.*危险键/],
+      [{ prompt: "x", contextPaths: ["self.constructor"] }, /contextPaths.*危险键/],
+      [{ prompt: "x", allowedPaths: [] }, /allowedPaths/],
+      [{ prompt: "x", allowedPaths: ["world"] }, /allowedPaths.*开头/],
+      [{ prompt: "x", allowedPaths: ["player.items"] }, /allowedPaths.*开头/],
+      [{ prompt: "x", allowedPaths: ["world.a..b"] }, /allowedPaths.*\.\./],
+      [{ prompt: "x", allowedPaths: ["world.a*"] }, /allowedPaths.*通配符/],
+      [{ prompt: "x", allowedPaths: ["world.prototype"] }, /allowedPaths.*危险键/],
+      [{ prompt: "x", returnSyntax: 123 }, /returnSyntax/],
+      [{ prompt: "x", returnSyntax: "   " }, /returnSyntax/],
+      [{ prompt: "x", returnSyntax: {} }, /至少需要提供/],
+      [{ prompt: "x", returnSyntax: { description: "   " } }, /description/],
+      [{ prompt: "x", returnSyntax: { description: "x", extra: 1 } }, /未知字段/],
+    ];
+    for (const [raw, pattern] of badConfigs) {
+      assert.throws(() => parseUiEventNpcConfig(raw, "shop"), pattern, `应拒绝 ${JSON.stringify(raw)}`);
+    }
+    assert.doesNotThrow(() => parseUiEventNpcConfig({ prompt: "x", allowedPaths: ["world.*", "self.items"] }));
+    assert.doesNotThrow(() => parseUiEventNpcConfig({ prompt: "x", contextPaths: ["world", "self"] }));
+  });
+
+  it("parseUiEventsRegistry 容忍 undefined/null，严格校验条目与 npc", () => {
+    assert.deepEqual(parseUiEventsRegistry(undefined), {});
+    assert.deepEqual(parseUiEventsRegistry(null), {});
+    assert.deepEqual(EMPTY_UI_EVENTS_REGISTRY, {});
+    assert.equal(Object.isFrozen(EMPTY_UI_EVENTS_REGISTRY), true);
+
+    const registry = parseUiEventsRegistry({
+      shop: {
+        event: "shop",
+        entry: "shop/index.html",
+        title: "商店",
+        npc: { prompt: "卖货", allowedPaths: ["self.items"], contextPaths: ["world.mood"] },
+      },
+      tavern: { event: "tavern", entry: "tavern.html" },
+    });
+    assert.deepEqual(registry, {
+      shop: {
+        event: "shop",
+        entry: "shop/index.html",
+        title: "商店",
+        npc: { prompt: "卖货", allowedPaths: ["self.items"], contextPaths: ["world.mood"] },
+      },
+      tavern: { event: "tavern", entry: "tavern.html" },
+    });
+
+    const badRegistries: [unknown, RegExp][] = [
+      [[], /普通对象/],
+      ["x", /普通对象/],
+      [{ shop: "x" }, /普通对象/],
+      [{ "  ": { event: "x", entry: "a.html" } }, /空事件名/],
+      [{ shop: { event: "", entry: "a.html" } }, /event/],
+      [{ shop: { event: "shop" } }, /entry/],
+      [{ shop: { event: "shop", entry: "a.html", extra: 1 } }, /未知字段/],
+      [{ shop: { event: "shop", entry: "a.html", title: 1 } }, /title/],
+      [{ shop: { event: "shop", entry: "a.html", title: "  " } }, /title/],
+      [{ shop: { event: "shop", entry: "a.html", npc: { prompt: " " } } }, /prompt/],
+      [{ shop: { event: "shop", entry: "a.html", npc: { prompt: "x", extra: 1 } } }, /未知字段/],
+    ];
+    for (const [raw, pattern] of badRegistries) {
+      assert.throws(() => parseUiEventsRegistry(raw), pattern, `应拒绝 ${JSON.stringify(raw)}`);
+    }
+  });
+
+  it("parsePendingUiEvents 严格校验数组每项与 id 唯一，makePendingUiEventId 生成稳定键", () => {
+    const pending = [
+      {
+        id: "C0::shop::t1::",
+        event: "shop",
+        targetCid: "C0",
+        payload: { npc: "铁匠" },
+        triggerId: "t1",
+      },
+      {
+        id: "C1::quest::t2::b1",
+        event: "quest",
+        targetCid: "C1",
+        payload: {},
+        triggerId: "t2",
+        bindingKey: "b1",
+      },
+    ];
+    assert.deepEqual(parsePendingUiEvents(pending), pending);
+    assert.equal(makePendingUiEventId("C0", "shop", "t1"), "C0::shop::t1::");
+    assert.equal(makePendingUiEventId("C1", "quest", "t2", "b1"), "C1::quest::t2::b1");
+
+    const badPending: [unknown, RegExp][] = [
+      [{}, /数组/],
+      [null, /数组/],
+      [[null], /非法/],
+      [[{ ...pending[0]!, id: " " }], /id/],
+      [[{ ...pending[0]!, event: "" }], /event/],
+      [[{ ...pending[0]!, targetCid: "" }], /targetCid/],
+      [[{ ...pending[0]!, payload: [] }], /payload/],
+      [[{ ...pending[0]!, triggerId: 1 }], /triggerId/],
+      [[{ ...pending[0]!, bindingKey: 1 }], /bindingKey/],
+      [[{ ...pending[0]!, extra: 1 }], /Unrecognized|非法/],
+      [[pending[0], pending[0]], /重复/],
+    ];
+    for (const [raw, pattern] of badPending) {
+      assert.throws(() => parsePendingUiEvents(raw), pattern, `应拒绝 ${JSON.stringify(raw)}`);
+    }
+  });
+
+  it("matchesUiEventAllowedPath 归一 player→self 并支持末段/中段段级通配", () => {
+    assert.equal(matchesUiEventAllowedPath("world.tasks.q1", ["world.tasks.*"]), true);
+    assert.equal(matchesUiEventAllowedPath("world.tasks.q1.status", ["world.tasks.*"]), true);
+    assert.equal(matchesUiEventAllowedPath("world.tasks", ["world.tasks.*"]), false);
+    assert.equal(matchesUiEventAllowedPath("world.tasks.q1.title", ["world.tasks.*.status"]), false);
+    assert.equal(matchesUiEventAllowedPath("world.tasks.q1.status", ["world.tasks.*.status"]), true);
+    assert.equal(
+      matchesUiEventAllowedPath("world.tasks.q1.status.extra", ["world.tasks.*.status"]),
+      true,
+    );
+    assert.equal(matchesUiEventAllowedPath("self.items", ["self.items"]), true);
+    assert.equal(matchesUiEventAllowedPath("self.items.0.count", ["self.items"]), true);
+    assert.equal(matchesUiEventAllowedPath("player.items.0.count", ["self.items"]), true);
+    assert.equal(matchesUiEventAllowedPath("player.stats.str", ["self.*"]), true);
+    assert.equal(matchesUiEventAllowedPath("world.anything.deep", ["world.*"]), true);
+    assert.equal(matchesUiEventAllowedPath("world.stats.str", ["self.*"]), false);
+    assert.equal(matchesUiEventAllowedPath("characters.C0.name", ["self.items"]), false);
+    assert.equal(matchesUiEventAllowedPath("sys.schema_version", ["world.*"]), false);
+    assert.equal(matchesUiEventAllowedPath("self.items", []), false);
+    assert.equal(matchesUiEventAllowedPath("self.items", ["world.mood", "self.gender"]), false);
   });
 });

@@ -465,6 +465,34 @@ export const RelationUpdateSchema = z.object({
 export type RelationUpdate = z.infer<typeof RelationUpdateSchema>;
 
 /**
+ * 界面事件响应条目：对某个待处理界面事件提交 vars（非空对象）或 dismiss: true（放弃）二选一。
+ */
+export const UiEventResponseSchema = z
+  .object({
+    event: z.string().min(1),
+    pendingId: z.string().min(1).optional(),
+    vars: z.record(z.string(), z.unknown()).optional(),
+    dismiss: z.literal(true).optional(),
+  })
+  .strict()
+  .superRefine((item, ctx) => {
+    const hasVars = item.vars !== undefined;
+    const hasDismiss = item.dismiss === true;
+    if (hasVars === hasDismiss) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "ui_event_responses 每条必须且只能提供 vars（提交）或 dismiss: true（放弃）之一",
+      });
+    } else if (hasVars && Object.keys(item.vars!).length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "ui_event_responses 的 vars 不能为空对象；若放弃请使用 dismiss: true",
+      });
+    }
+  });
+export type UiEventResponse = z.infer<typeof UiEventResponseSchema>;
+
+/**
  * 角色决策包 = 纯结构（action/dialogue/inner 均可省略，字段非空；标记互斥等结构 refine）。
  * 最低内容完整性不在此静态约束：由能力通道视图动态判定（内心通道开放则 inner 必填；
  * 台词或行动通道开放则 dialogue/action 至少其一；沉默+定身放行纯内心，全禁放行空包）。
@@ -487,6 +515,8 @@ export const DecisionPackageSchema = z.object({
    * 条目级 TAG 挂载由程序按焊死映射安插（渲染时派生），本字段只是 LLM 的域声明。
    */
   visibility: z.enum(["A", "B"]).optional(),
+  /** 界面事件响应：提交受控变量写入或放弃待处理界面事件 */
+  ui_event_responses: z.array(UiEventResponseSchema).min(1).optional(),
 }).strict().refine((pkg) => {
   const types = new Set((pkg.markers ?? []).map((m) => m.type));
   return !(types.has("gm_request") && types.has("leave"));

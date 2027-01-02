@@ -40,6 +40,13 @@ export interface PlayerVisibleContext {
   player: Record<string, unknown> | null;
 }
 
+/** 通用角色可见上下文（world 与角色自身树，已按该角色 TAG 读者视野过滤脱壳）。 */
+export interface CharacterVisibleContext {
+  cid: string;
+  world: Record<string, unknown>;
+  self: Record<string, unknown>;
+}
+
 const DENIED = Symbol("DENIED");
 
 /** 平面对象判定（容器 = plain object）。 */
@@ -131,36 +138,89 @@ function filterVisibleNode(node: unknown, scope: ReturnType<typeof actionReaderS
 }
 
 /**
- * 构建面向前端界面事件的玩家可见脱壳上下文：
- * 仅合并并过滤 world 与玩家自身角色树，绝不暴露其他角色私有树或 sys。
+ * 构建通用角色可见脱壳上下文：
+ * 仅合并并过滤 world 与该角色自身树，绝不暴露其他角色私有树或 sys。
  */
-export function buildPlayerVisibleContext(truth: TruthStores, parsed: ParsedSys): PlayerVisibleContext {
-  const states = truth.characters.all();
-  const cids = Object.keys(states).sort();
-  const playerCid = cids.find((cid) => states[cid]?.isPlayer === true) ?? null;
-  if (playerCid === null) return { playerCid: null, world: {}, player: null };
+export function buildCharacterVisibleContext(
+  truth: TruthStores,
+  parsed: ParsedSys,
+  cid: string,
+): CharacterVisibleContext | null {
+  if (truth.characters.all()[cid] === undefined) return null;
 
-  const scope = actionReaderScope(truth, playerCid);
+  const scope = actionReaderScope(truth, cid);
   const categories = new Set<string>(TAG_CATEGORIES);
 
   const worldAttach = resolveAttachLayers(parsed.varsTags.world, parsed.template.world, { categories });
   const mergedWorld = mergeAttachMounts(truth.world.world, worldAttach, "", parsed.template.world);
   const filteredWorld = filterVisibleNode(mergedWorld, scope);
 
-  const playerAttach = resolveAttachLayers(parsed.varsTags.character, parsed.template.character, {
+  const selfAttach = resolveAttachLayers(parsed.varsTags.character, parsed.template.character, {
     categories,
-    ownerCid: playerCid,
+    ownerCid: cid,
   });
-  const charTree = truth.characters.tree(playerCid);
-  const mergedPlayer = mergeAttachMounts(charTree, playerAttach, "", parsed.template.character, [], {
+  const charTree = truth.characters.tree(cid);
+  const mergedSelf = mergeAttachMounts(charTree, selfAttach, "", parsed.template.character, [], {
     ownerRoot: charTree,
     worldRoot: truth.world.world,
   });
-  const filteredPlayer = filterVisibleNode(mergedPlayer, scope);
+  const filteredSelf = filterVisibleNode(mergedSelf, scope);
 
   return {
-    playerCid,
+    cid,
     world: isPlainObject(filteredWorld) ? filteredWorld : {},
-    player: isPlainObject(filteredPlayer) ? filteredPlayer : null,
+    self: isPlainObject(filteredSelf) ? filteredSelf : {},
+  };
+}
+
+/**
+ * 按 contextPaths（"world" / "self" / "world.tasks" / "self.items" 等）从可见上下文中
+ * 精确提取深拷贝切片，按原路径键返回对象；路径不存在或已被 TAG 过滤剔除则省略该键。
+ */
+export function sliceVisibleContext(
+  ctx: CharacterVisibleContext,
+  contextPaths: readonly string[],
+): Record<string, unknown> {
+  const slices: Record<string, unknown> = {};
+  for (const rawPath of contextPaths) {
+    if (typeof rawPath !== "string" || rawPath === "") continue;
+    const segments = rawPath.split(".");
+    const root = segments[0];
+    if (root !== "world" && root !== "self") continue;
+    let cursor: unknown = root === "world" ? ctx.world : ctx.self;
+    let found = true;
+    for (let index = 1; index < segments.length; index += 1) {
+      const segment = segments[index]!;
+      if (
+        segment === "" ||
+        typeof cursor !== "object" ||
+        cursor === null ||
+        !Object.prototype.hasOwnProperty.call(cursor, segment)
+      ) {
+        found = false;
+        break;
+      }
+      cursor = (cursor as Record<string, unknown>)[segment];
+    }
+    if (!found || cursor === undefined) continue;
+    slices[rawPath] = structuredClone(cursor);
+  }
+  return slices;
+}
+
+/**
+ * 构建面向前端界面事件的玩家可见脱壳上下文：
+ * 委托通用角色可见上下文，仅合并并过滤 world 与玩家自身角色树，绝不暴露其他角色私有树或 sys。
+ */
+export function buildPlayerVisibleContext(truth: TruthStores, parsed: ParsedSys): PlayerVisibleContext {
+  const states = truth.characters.all();
+  const cids = Object.keys(states).sort();
+  const playerCid = cids.find((cid) => states[cid]?.isPlayer === true) ?? null;
+  if (playerCid === null) return { playerCid: null, world: {}, player: null };
+  const visible = buildCharacterVisibleContext(truth, parsed, playerCid);
+  return {
+    playerCid,
+    world: visible?.world ?? {},
+    player: visible?.self ?? null,
   };
 }

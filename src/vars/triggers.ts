@@ -158,6 +158,7 @@ export const UiEventEffectSchema = z
   .object({
     type: z.literal("ui_event"),
     event: z.string().min(1),
+    target: z.string().min(1).optional(),
     payload: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
@@ -523,6 +524,7 @@ function validateEffectExpressions(effect: TriggerEffectSpec, atPath: string): v
       return;
     case "ui_event":
       validateTemplateField(effect.event, "ui_event.event", atPath);
+      if (effect.target !== undefined) validateTargetField(effect.target, "ui_event.target", atPath);
       if (effect.payload !== undefined) validatePayloadTemplates(effect.payload, `${atPath}.payload`);
       return;
   }

@@ -228,7 +228,9 @@
   - 10 类效果：`object_tag` / `content_tag` / `set_var` / `copy_item` / `remove_item` / `apply_status` / `remove_status` / `set_dead` / `trigger_gm` / `ui_event`（复用 `src/truth/varOps.ts` 与 `src/application/statusEffects.ts`）。
 - **世界包与通信通道**：
   - 世界包可选文件 `triggers.json`（缺文件 = 仅内置触发器）经 `GET/PUT /api/worlds/:setId/triggers` 读写校验，并在新会话拷入 `sys.json`。
-  - 触发器产出的 `ui_event` 随 `CommitNotice` → `SessionTransition.changed.uiEvents` 广播至前端 WS 客户端（含 `rollback_and_continue` 合并窗口，提交失败自动丢弃）。
+  - 触发器产出的 `ui_event` 按是否声明可选 `target` 分流：
+    - 省略 `target`（全局事件）：随 `CommitNotice` → `SessionTransition.changed.uiEvents` 即时广播至前端 WS 客户端（含 `rollback_and_continue` 合并窗口，提交失败自动丢弃）。
+    - 指定 `target`（绑定角色事件）：仅在对应角色的常规活动轮次触发——目标角色阵亡或为未配置 `npc` 块的 NPC 时静默忽略；玩家与配置了 `npc` 块的 NPC 均落盘写入 `sys.pending_ui_events`（稳定键 `${targetCid}::${event}::${triggerId}::${bindingKey ?? ""}`，经 `sys.writeRaw` 产出可回溯 `VarChange`，同键幂等更新不重复入队）。
 
 ### 1.12 次级单位与创角 GM
 
@@ -251,7 +253,7 @@
 - WS snapshot/transition 与 `PUT /api/session/state` 的 `characters` 一律单树。
 - `GET /api/framework` 下发框架声明 raw + 策略表（及内置 TAG 常量 `systemTags` / `tagCategories`）。
 - `GET/PUT /api/session/state/sys` 含 `progression` 单键。
-- 当前 `schema_version = 47`；版本闸只认当前值，不匹配的存档一律拒载、无迁移。
+- 当前 `schema_version = 48`；版本闸只认当前值，不匹配的存档一律拒载、无迁移。
 
 ---
 

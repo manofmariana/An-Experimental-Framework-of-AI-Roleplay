@@ -207,6 +207,20 @@
       }
     ]
   },
+  "pending_ui_events": {
+    "description": "待处理的界面事件（仅目标角色在常规行动轮次注入）",
+    "source": "pending_ui_events",
+    "segments": [
+      {
+        "kind": "entry",
+        "identity": false,
+        "pass": {
+          "template": "{pending_ui_events.content}"
+        },
+        "separator": "\n\n"
+      }
+    ]
+  },
   "incoming_wake": {
     "description": "待答唤醒通知（唤醒者 + 接受进组/拒绝保持原组原 timer 的方式；仅 wake 应答步注入）",
     "source": "incoming_wake",

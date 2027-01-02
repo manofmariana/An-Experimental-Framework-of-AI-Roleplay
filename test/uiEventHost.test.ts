@@ -363,6 +363,53 @@ describe("ui-event-host-model: 统一协议规范化、创角状态机与队列�
     assert.equal(q.finishCurrent()?.item.event, "level_up");
     assert.equal(q.finishCurrent(), null);
   });
+
+  it("createUiEventQueueModel 对带 pendingId 的事件去重；无 pendingId 全局事件保持原行为", () => {
+    const q = createUiEventQueueModel();
+    const eventMap = {
+      task: { event: "task", title: "待办", entryUrl: "/api/worlds/rpg/ui/task.html" },
+      notice: { event: "notice", title: "通知", entryUrl: "/api/worlds/rpg/ui/notice.html" },
+    };
+
+    const first = q.partitionAndEnqueue(
+      [
+        { event: "task", pendingId: "C0::task::t1::", payload: { n: 1 } },
+        { event: "task", pendingId: "C0::task::t1::", payload: { n: 2 } },
+        { event: "task", pendingId: "C0::task::t2::", payload: { n: 3 } },
+        { event: "notice", payload: { msg: "a" } },
+        { event: "notice", payload: { msg: "b" } },
+      ],
+      eventMap,
+    );
+    assert.equal(first.queuedCount, 4);
+
+    // activePendingId 与队列内已有 pendingId 均不重复入队
+    const second = q.partitionAndEnqueue(
+      [
+        { event: "task", pendingId: "C0::task::active::" },
+        { event: "task", pendingId: "C0::task::t2::" },
+        { event: "notice", payload: { msg: "c" } },
+      ],
+      eventMap,
+      { activePendingId: "C0::task::active::" },
+    );
+    assert.equal(second.queuedCount, 1);
+
+    // 激活 t1 后再入队同 pendingId 被过滤
+    const active = q.activateNext();
+    assert.equal(active?.item.pendingId, "C0::task::t1::");
+    const third = q.partitionAndEnqueue(
+      [{ event: "task", pendingId: "C0::task::t1::" }],
+      eventMap,
+    );
+    assert.equal(third.queuedCount, 0);
+
+    assert.equal(q.finishCurrent()?.item.pendingId, "C0::task::t2::");
+    assert.equal(q.finishCurrent()?.item.event, "notice");
+    assert.equal(q.finishCurrent()?.item.event, "notice");
+    assert.equal(q.finishCurrent()?.item.event, "notice");
+    assert.equal(q.finishCurrent(), null);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -562,6 +609,196 @@ describe("ui-event-host: 游玩期弹窗完整闭环与头像剪裁桥接", () =
     );
     assert.equal(out.queuedCount, 0);
     assert.equal(toasts.length, 2);
+    host.dispose();
+  });
+
+  it("带 pendingId 的事件透传 submit pendingId、关闭时自动 dismiss（防重入 + 409 重试）且全局事件关闭不发 dismiss", async () => {
+    const win = createFakeWindow();
+    const doc = createFakeDoc("light");
+    const mounted: FakeEl[] = [];
+    const submitBodies: Array<Record<string, unknown>> = [];
+    let serverRevision = 20;
+    let failConflictOnce = false;
+    const dismissGate: { resolve: ((value?: unknown) => void) | null } = { resolve: null };
+    let contextCalls = 0;
+
+    const host = createUiEventModalHost({
+      el: createFakeEl,
+      win,
+      doc,
+      getRunId: () => "run-pending",
+      mountModal: (overlay: FakeEl) => {
+        mounted.push(overlay);
+      },
+      trackModal: (overlay: FakeEl) => () => overlay.remove(),
+      api: async (path: string, method = "GET", body?: unknown) => {
+        if (path === "/api/session/ui-event/context") {
+          contextCalls += 1;
+          return {
+            worldSetId: "rpg",
+            revision: serverRevision,
+            world: {},
+            player: { name: "主角" },
+            pendingUiEvents: [],
+          };
+        }
+        if (path === "/api/worlds/rpg/ui-events") {
+          return {
+            events: [
+              { event: "bound_a", title: "绑定A", entryUrl: "/api/worlds/rpg/ui/a.html" },
+              { event: "bound_b", title: "绑定B", entryUrl: "/api/worlds/rpg/ui/b.html" },
+              { event: "plain_c", title: "全局C", entryUrl: "/api/worlds/rpg/ui/c.html" },
+            ],
+          };
+        }
+        if (path === "/api/session/ui-event/submit" && method === "POST") {
+          const record = body as Record<string, unknown>;
+          submitBodies.push(record);
+          if (record.dismiss === true) {
+            if (failConflictOnce) {
+              failConflictOnce = false;
+              serverRevision += 1;
+              const err = new Error("revision conflict") as Error & { code?: string };
+              err.code = "REVISION_CONFLICT";
+              throw err;
+            }
+            if (dismissGate.resolve === null) {
+              return new Promise((resolve) => {
+                dismissGate.resolve = (val) => {
+                  serverRevision += 1;
+                  resolve(val ?? { revision: serverRevision, changedPaths: [], dismissed: true });
+                };
+              });
+            }
+            serverRevision += 1;
+            return { revision: serverRevision, changedPaths: [], dismissed: true };
+          }
+          serverRevision += 1;
+          return { revision: serverRevision, changedPaths: ["player.gold"], dismissed: false };
+        }
+        throw new Error(`unexpected ${method} ${path}`);
+      },
+    });
+
+    await host.handleUiEvents([
+      { event: "bound_a", pendingId: "C0::bound_a::t1::", payload: { step: 1 } },
+      { event: "bound_b", pendingId: "C0::bound_b::t2::", payload: { step: 2 } },
+      { event: "plain_c", payload: { step: 3 } },
+    ]);
+    assert.equal(mounted.length, 1);
+
+    // 1) 正常 submit 透传 pendingId，之后关闭不再发 dismiss
+    const iframeA = findFirst(mounted[0]!, (n) => n.tag === "iframe")!;
+    win.dispatchMessage(iframeA.contentWindow, {
+      type: UI_MSG.SUBMIT,
+      requestId: "s-pending-1",
+      vars: { "player.gold": 55 },
+    });
+    await flushMicrotasks();
+    assert.deepEqual(submitBodies[0], {
+      baseRevision: 20,
+      event: "bound_a",
+      vars: { "player.gold": 55 },
+      pendingId: "C0::bound_a::t1::",
+    });
+    win.dispatchMessage(iframeA.contentWindow, { type: UI_MSG.CLOSE });
+    await flushMicrotasks();
+    assert.equal(submitBodies.length, 1, "已提交的绑定事件关闭不得再发 dismiss");
+    assert.equal(mounted.length, 2, "关闭后推进到 bound_b");
+
+    // 2) bound_b 未提交即关闭：先模拟 409 重试一次 + 连点防重入
+    const modalB = mounted[1]!;
+    const closeBtnB = findFirst(modalB, (n) => n.className.includes("of-ui-event-close"))!;
+    const iframeB = findFirst(modalB, (n) => n.tag === "iframe")!;
+    const ctxBeforeConflict = contextCalls;
+    failConflictOnce = true;
+    closeBtnB.onclick?.();
+    // 同步再触发关闭 / backdrop / Escape：防重入不得发第二次请求
+    closeBtnB.onclick?.();
+    modalB.onclick?.({ target: modalB });
+    doc.dispatchKeydown("Escape");
+    win.dispatchMessage(iframeB.contentWindow, { type: UI_MSG.CLOSE });
+    await flushMicrotasks();
+    assert.equal(contextCalls, ctxBeforeConflict + 1, "遇到 409 自动重拉 context 获取最新 revision");
+    assert.equal(submitBodies.length, 3, "仅一次初始 dismiss + 一次 409 重试，无防重入泄漏");
+    assert.deepEqual(submitBodies[1], {
+      baseRevision: 21,
+      event: "bound_b",
+      dismiss: true,
+      pendingId: "C0::bound_b::t2::",
+    });
+    assert.deepEqual(submitBodies[2], {
+      baseRevision: 22,
+      event: "bound_b",
+      dismiss: true,
+      pendingId: "C0::bound_b::t2::",
+    });
+    assert.equal(mounted.length, 2, "dismiss 在途期间不得提前关闭推进下一条");
+
+    // dismiss 完成后再关闭并推进到全局事件 plain_c
+    dismissGate.resolve?.(undefined);
+    await flushMicrotasks();
+    assert.equal(mounted.length, 3, "dismiss 成功后推进到 plain_c");
+
+    // 3) 无 pendingId 的全局事件关闭时不发 dismiss
+    const iframeC = findFirst(mounted[2]!, (n) => n.tag === "iframe")!;
+    win.dispatchMessage(iframeC.contentWindow, { type: UI_MSG.CLOSE });
+    await flushMicrotasks();
+    assert.equal(submitBodies.length, 3, "全局事件关闭不得发送 dismiss");
+
+    host.dispose();
+  });
+
+  it("syncPendingEvents 拉取 context 并在存在 pendingUiEvents 时自动入队弹出且不重复入队", async () => {
+    const win = createFakeWindow();
+    const doc = createFakeDoc("light");
+    const mounted: FakeEl[] = [];
+    let pendingItems: Array<Record<string, unknown>> = [];
+
+    const host = createUiEventModalHost({
+      el: createFakeEl,
+      win,
+      doc,
+      getRunId: () => "run-sync",
+      mountModal: (overlay: FakeEl) => {
+        mounted.push(overlay);
+      },
+      trackModal: (overlay: FakeEl) => () => overlay.remove(),
+      api: async (path: string) => {
+        if (path === "/api/session/ui-event/context") {
+          return {
+            worldSetId: "rpg",
+            revision: 5,
+            world: {},
+            player: { name: "主角" },
+            pendingUiEvents: pendingItems,
+          };
+        }
+        if (path === "/api/worlds/rpg/ui-events") {
+          return {
+            events: [{ event: "quest", title: "任务弹窗", entryUrl: "/api/worlds/rpg/ui/quest.html" }],
+          };
+        }
+        throw new Error(`unexpected ${path}`);
+      },
+    });
+
+    const emptyRes = await host.syncPendingEvents();
+    assert.equal(emptyRes.queuedCount, 0);
+    assert.equal(mounted.length, 0);
+
+    pendingItems = [{ event: "quest", pendingId: "C0::quest::t1::", payload: { id: "q1" } }];
+    const firstRes = await host.syncPendingEvents();
+    assert.equal(firstRes.queuedCount, 1);
+    assert.equal(mounted.length, 1);
+    const title = findFirst(mounted[0]!, (n) => n.className.includes("of-ui-event-title"));
+    assert.equal(title?.textContent, "任务弹窗");
+
+    // 再次 sync 同一 pendingId 不重复入队、不重复弹窗
+    const dupRes = await host.syncPendingEvents();
+    assert.equal(dupRes.queuedCount, 0);
+    assert.equal(mounted.length, 1);
+
     host.dispose();
   });
 

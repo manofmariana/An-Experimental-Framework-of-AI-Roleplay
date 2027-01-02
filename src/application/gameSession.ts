@@ -78,8 +78,8 @@ import { diffStateTrees } from "../truth/varDiff.js";
 import { applyVarDeltas, bindCascade, cascadeAllRoots, varWriteDepsOf, writeVars } from "../truth/varWrite.js";
 import { CHARACTER_FIELD_POLICY, unitTierOfTree, validateFrameworkTree } from "../vars/systemChar.js";
 import { WORLD_FIELD_POLICY } from "../vars/systemWorld.js";
-import { applyUiEventVarPatchesToTrees } from "../vars/playerOverrides.js";
 import { normalizeInstance, validateRequiredNodes } from "../vars/tree.js";
+import type { PendingUiEvent } from "../vars/uiEvents.js";
 import { validateDecisionAbilities, type ActorAbilitiesView } from "../vars/abilities.js";
 import { DisposedSessionError } from "../truth/validation/errors.js";
 import {
@@ -103,7 +103,12 @@ import {
   type PreviousSkillRound,
   type SkillOptionSummary,
 } from "../types.js";
-import { planActorDecision, type ActorInvitationContext } from "./actorEffects.js";
+import {
+  applyControlledUiEventVarPatch,
+  planActorDecision,
+  validateActorUiEventResponses,
+  type ActorInvitationContext,
+} from "./actorEffects.js";
 import { assertActionUsable, type ActionRuntime } from "./actionEffects.js";
 import { applyCharCreateOp, validateCharCreateOp } from "./charCreateEffects.js";
 import {
@@ -452,7 +457,21 @@ export class GameSession {
     const prev = this.committedRoots;
     const next = this.currentRoots();
     this.committedRoots = next;
-    const uiEvents = this.consumePendingUiEvents();
+    const immediateEvents = this.consumePendingUiEvents();
+    const live = this.liveTruth();
+    const playerCid = this.playerCidOrNull(live);
+    if (this.isPlayerRegularTurn(live) && playerCid !== null) {
+      const seen = new Set(
+        immediateEvents
+          .map((item) => item.pendingId)
+          .filter((id): id is string => id !== undefined),
+      );
+      for (const item of this.pendingUiEventItems(live, playerCid)) {
+        if (item.pendingId !== undefined && seen.has(item.pendingId)) continue;
+        immediateEvents.push(item);
+      }
+    }
+    const uiEvents = immediateEvents;
     if (this.onCommit === null) return;
     try {
       this.onCommit({
@@ -608,6 +627,38 @@ export class GameSession {
   /** 玩家操控角色 cid（await_player 一律按 isPlayer 判定，不硬编码 C0；缺省回落 C0）。 */
   private playerCid(truth: TruthStores): string {
     return playerCidOf(truth);
+  }
+
+  /** 玩家操控角色 cid；无玩家角色时返回 null（界面事件待办/上下文用）。 */
+  private playerCidOrNull(truth: TruthStores): string | null {
+    for (const [cid, state] of Object.entries(truth.characters.all())) {
+      if (state.isPlayer === true) return cid;
+    }
+    return null;
+  }
+
+  /** 指定角色的待处理界面事件（按写入顺序）。 */
+  private pendingUiEventsFor(truth: TruthStores, cid: string): PendingUiEvent[] {
+    return truth.sys.pendingUiEvents.filter((item) => item.targetCid === cid);
+  }
+
+  /** 当前是否玩家常规行动轮次（非突发评估挂起、派生命令为 await_player 且无待答邀请）。 */
+  private isPlayerRegularTurn(truth: TruthStores): boolean {
+    if (this.pendingIncidentEval !== null) return false;
+    const cmd = this.deriveCommand(truth);
+    return cmd.type === "player" && cmd.invitation === undefined;
+  }
+
+  /** 待处理界面事件 → 前端下发条目（携带 targetCid 与 pendingId）。 */
+  private pendingUiEventItems(truth: TruthStores, cid: string): UiEventItem[] {
+    return this.pendingUiEventsFor(truth, cid).map((item) => ({
+      event: item.event,
+      payload: item.payload,
+      triggerId: item.triggerId,
+      targetCid: item.targetCid,
+      pendingId: item.id,
+      ...(item.bindingKey !== undefined ? { bindingKey: item.bindingKey } : {}),
+    }));
   }
 
   /** 是否存在至少一名存活的玩家角色（全灭为 false）。 */
@@ -1128,8 +1179,15 @@ export class GameSession {
   private async stepPlayer(input: string, cmd: PlayerCommand): Promise<void> {
     const truth = this.liveTruth();
     const cid = this.playerCid(truth);
-    const seq = this.startStep();
     const invitation = this.invitationCtx(truth, cid, cmd.invitation);
+    if (invitation === undefined) {
+      const pending = this.pendingUiEventsFor(truth, cid);
+      if (pending.length > 0) {
+        const names = [...new Set(pending.map((item) => item.event))].join("、");
+        throw new Error(`当前有未处理的待办界面事件（${names}），请先提交或放弃后再继续行动`);
+      }
+    }
+    const seq = this.startStep();
     const stepRolls: RollRecord[] = [];
     const tracedDice = wrapDicePort(this.rollDice, stepRolls);
     try {
@@ -1279,6 +1337,9 @@ export class GameSession {
           }
         }
         validateDecisionAbilities(pkg, gateView);
+        validateActorUiEventResponses(truth, cid, pkg.ui_event_responses, gateParsed, {
+          isInvitation: invitation !== undefined,
+        });
         const marker = (pkg.markers ?? []).find(
           (item): item is ActionMarker => item.type === "action",
         );
@@ -2605,13 +2666,21 @@ export class GameSession {
     runId: string;
     revision: number;
     worldSetId: string;
+    pendingUiEvents: UiEventItem[];
   } & PlayerVisibleContext {
-    const visible = buildPlayerVisibleContext(this.liveTruth(), parseSys(this.sys.saveData()));
+    const truth = this.liveTruth();
+    const visible = buildPlayerVisibleContext(truth, parseSys(truth.sys.saveData()));
+    const playerCid = this.playerCidOrNull(truth);
+    const pendingUiEvents =
+      this.isPlayerRegularTurn(truth) && playerCid !== null
+        ? this.pendingUiEventItems(truth, playerCid)
+        : [];
     return {
       runId: this.runId,
       revision: this.revision,
       worldSetId: this.worldSetId,
       ...visible,
+      pendingUiEvents,
     };
   }
 
@@ -3043,24 +3112,42 @@ export class GameSession {
   }
 
   /**
-   * 界面事件受控变量写入入口：
-   * 在 draft 上校验并合入 player.* / world.* 补丁（保留已有末端 tags 外壳），
+   * 界面事件受控变量写入 / 放弃入口：
+   * 在 draft 上校验并合入 player.* / self.* / world.* 补丁（保留已有末端 tags 外壳），或仅放弃待处理事件；
    * 走与直编相同的 normalize / required / program 复核 / 级联 / 死活与组重派生 / 触发器 / commit 收尾。
    */
   submitUiEventVars(
     event: string,
-    vars: Record<string, unknown>,
-  ): { event: string; changedPaths: string[] } {
+    vars?: Record<string, unknown>,
+    options?: { dismiss?: boolean; pendingId?: string },
+  ): { event: string; changedPaths: string[]; dismissed: boolean } {
     this.assertAlive();
     if (this.llmBusy) throw new Error("LLM 运行中：请等待当前生成结束后再提交界面事件");
     const trimmedEvent = typeof event === "string" ? event.trim() : "";
     if (trimmedEvent === "") {
       throw new Error("界面事件名不能为空");
     }
-    if (typeof vars !== "object" || vars === null || Array.isArray(vars) || Object.keys(vars).length === 0) {
-      throw new Error("界面事件 vars 必须是非空对象");
+    const dismiss = options?.dismiss === true;
+    const hasVars = vars !== undefined;
+    if (dismiss === hasVars) {
+      throw new Error("必须且只能提供 vars（提交）或 dismiss: true（放弃）之一");
     }
-    const playerCid = playerCidOf(this.liveTruth());
+    if (!dismiss) {
+      if (
+        typeof vars !== "object" ||
+        vars === null ||
+        Array.isArray(vars) ||
+        Object.keys(vars).length === 0
+      ) {
+        throw new Error("界面事件 vars 必须是非空对象");
+      }
+    }
+    const pendingId =
+      options?.pendingId !== undefined ? options.pendingId.trim() : undefined;
+    if (options?.pendingId !== undefined && (pendingId === undefined || pendingId === "")) {
+      throw new Error("界面事件 pendingId 不能为空");
+    }
+    const playerCid = this.playerCidOrNull(this.liveTruth());
     if (playerCid === null) {
       throw new Error("当前会话缺少玩家角色，无法提交界面事件变量");
     }
@@ -3068,80 +3155,42 @@ export class GameSession {
     const draft = cloneTruth(this.liveTruth());
     const parsedSys = parseSys(draft.sys.saveData());
     const editDeps = varWriteDepsOf(parsedSys, new Set(this.characters.cids()));
-    const patched = applyUiEventVarPatchesToTrees(
-      {
-        world: draft.world.world,
-        player: draft.characters.tree(playerCid),
-      },
-      {
-        world: parsedSys.template.world,
-        character: parsedSys.template.character,
-      },
-      vars,
-    );
-
-    if (patched.worldTouched) {
-      const normalizedWorld = normalizeInstance(
-        patched.world,
-        parsedSys.template.world,
-        "world",
-        editDeps,
-      ) as Record<string, unknown>;
-      validateRequiredNodes("world", parsedSys.template.world, normalizedWorld);
-      for (const [fieldPath, policy] of Object.entries(WORLD_FIELD_POLICY)) {
-        if (policy.write !== "program" || !fieldPath.includes(".")) continue;
-        if (
-          canonicalJson(getByPath(this.world.world, fieldPath)) !==
-          canonicalJson(getByPath(normalizedWorld, fieldPath))
-        ) {
-          throw new Error(`仅程序字段（world.${fieldPath}）界面事件拒绝写入`);
-        }
+    const pendingList = draft.sys.pendingUiEvents;
+    let removeIndex = -1;
+    if (pendingId !== undefined) {
+      removeIndex = pendingList.findIndex(
+        (item) => item.targetCid === playerCid && item.id === pendingId && item.event === trimmedEvent,
+      );
+      if (removeIndex === -1) {
+        throw new Error(`待处理的界面事件不存在或已处理（pendingId: ${pendingId}）`);
       }
-      draft.world.replaceWorld(normalizedWorld);
+    } else {
+      removeIndex = pendingList.findIndex(
+        (item) => item.targetCid === playerCid && item.event === trimmedEvent,
+      );
+      if (dismiss && removeIndex === -1) {
+        throw new Error("未找到可放弃的待处理界面事件");
+      }
     }
 
-    if (patched.playerTouched) {
-      const previousTree = this.characters.tree(playerCid);
-      const at = `characters.${playerCid}`;
-      const tree = normalizeInstance(
-        patched.player,
-        parsedSys.template.character,
-        at,
+    const editChanges: VarChange[] = [];
+    let changedPaths: string[] = [];
+    if (!dismiss) {
+      const patched = applyControlledUiEventVarPatch(draft, playerCid, vars as Record<string, unknown>, {
+        parsedSys,
         editDeps,
-        true,
-        parsedSys.template.character,
-      ) as CharacterTree;
-      const tier = unitTierOfTree(tree as Record<string, unknown>);
-      validateRequiredNodes(at, parsedSys.template.character, tree, { tier });
-      validateFrameworkTree(tree as Record<string, unknown>, { tier });
-      if (terminalValueOf(tree, "cid") !== playerCid) {
-        throw new Error(`界面事件不可修改角色 "${playerCid}" 的 cid`);
-      }
-      if (
-        terminalValueOf(tree, "isPlayer") !==
-        terminalValueOf(previousTree as Record<string, unknown>, "isPlayer")
-      ) {
-        throw new Error(`界面事件不可修改角色 "${playerCid}" 的 isPlayer`);
-      }
-      for (const [fieldPath, policy] of Object.entries(CHARACTER_FIELD_POLICY)) {
-        if (policy.write !== "program") continue;
-        const beforeValue = terminalValueOf(previousTree as Record<string, unknown>, fieldPath);
-        const afterValue = terminalValueOf(tree as Record<string, unknown>, fieldPath);
-        if (canonicalJson(beforeValue) !== canonicalJson(afterValue)) {
-          throw new Error(`仅程序字段（characters.${playerCid}.${fieldPath}）界面事件拒绝写入`);
-        }
-      }
-      const nextTrees: Record<string, CharacterTree> = { ...draft.characters.trees() };
-      nextTrees[playerCid] = tree;
-      draft.characters.restoreSnapshot(nextTrees);
+        actorPrefix: "both",
+      });
+      editChanges.push(...patched.changes);
+      changedPaths = patched.changedPaths;
+    }
+    if (removeIndex >= 0) {
+      const remaining = pendingList
+        .filter((_, index) => index !== removeIndex)
+        .map((item) => ({ ...item }));
+      editChanges.push(draft.sys.writeRaw("pending_ui_events", remaining));
     }
 
-    cascadeAllRoots(draft, editDeps);
-    // 跨根从动公式可能因改 world 而重算角色末端，或因改 player 而重算 world 末端，双树统一 diff
-    const editChanges: VarChange[] = [
-      ...diffStateTrees(this.world.world, draft.world.world, "world"),
-      ...diffStateTrees(this.characters.trees(), draft.characters.trees(), "characters"),
-    ];
     bindCascade({ world: draft.world, characters: draft.characters }, editDeps);
     editChanges.push(...reconcileDeadCharacters(draft));
     editChanges.push(...rederiveGroups(draft, this.rollDice));
@@ -3150,9 +3199,9 @@ export class GameSession {
     this.recordUiEvents(triggered.uiEvents);
     this.mergeDirectEditChanges(draft, editChanges);
     this.commitTruth(draft, "admin_edit", editChanges);
-    this.armPendingIncidentEval();
+    // 不调用 armPendingIncidentEval：游玩期界面事件提交/放弃发生在玩家活动轮次内，不应误复活上一轮已评估完的突发事件
     this.prepareNextCommand();
-    return { event: trimmedEvent, changedPaths: patched.changedPaths };
+    return { event: trimmedEvent, changedPaths, dismissed: dismiss };
   }
 
   /**

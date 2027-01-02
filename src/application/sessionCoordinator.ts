@@ -430,8 +430,9 @@ export class SessionCoordinator {
   async submitUiEvent(
     baseRevision: number,
     event: string,
-    vars: Record<string, unknown>,
-  ): Promise<{ event: string; revision: number; changedPaths: string[] }> {
+    vars?: Record<string, unknown>,
+    options?: { dismiss?: boolean; pendingId?: string },
+  ): Promise<{ event: string; revision: number; changedPaths: string[]; dismissed: boolean }> {
     if (this.session === null) {
       throw new Error("当前无活跃会话：无法提交界面事件");
     }
@@ -444,8 +445,13 @@ export class SessionCoordinator {
         throw new Error("当前无活跃会话：无法提交界面事件");
       }
       this.checkRevision(session, baseRevision);
-      const res = session.submitUiEventVars(event, vars);
-      return { event: res.event, revision: session.revision, changedPaths: res.changedPaths };
+      const res = session.submitUiEventVars(event, vars, options);
+      return {
+        event: res.event,
+        revision: session.revision,
+        changedPaths: res.changedPaths,
+        dismissed: res.dismissed,
+      };
     });
   }
 

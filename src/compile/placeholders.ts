@@ -74,6 +74,7 @@ export const ASSEMBLED_SOURCES = [
   "available_outputs",
   "action_options",
   "map_context",
+  "pending_ui_events",
 ] as const;
 export type AssembledSource = (typeof ASSEMBLED_SOURCES)[number];
 

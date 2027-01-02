@@ -27,10 +27,16 @@ import {
 import { NO_INITIATIVE_BATCH } from "../scheduler/derive.js";
 import { groupLocationOf, sameLocation } from "../scheduler/simulator.js";
 import { actorAbilitiesViewOf } from "../truth/actionCatalog.js";
-import { buildWorkingSetItemNode, type WorkingSetContactNotice } from "../truth/charactersStore.js";
-import type { TruthStores } from "../truth/stores.js";
-import { parseSys } from "../truth/sysStore.js";
-import type { VarChange } from "../truth/varChanges.js";
+import {
+  buildWorkingSetItemNode,
+  type CharacterTree,
+  type WorkingSetContactNotice,
+} from "../truth/charactersStore.js";
+import { cloneTruth, type TruthStores } from "../truth/stores.js";
+import { parseSys, type ParsedSys } from "../truth/sysStore.js";
+import { getByPath, type VarChange } from "../truth/varChanges.js";
+import { diffStateTrees } from "../truth/varDiff.js";
+import { bindCascade, cascadeAllRoots, varWriteDepsOf, type VarWriteDeps } from "../truth/varWrite.js";
 import { normalizeCid } from "../truth/identity.js";
 import type {
   ActionMarker,
@@ -39,6 +45,7 @@ import type {
   DecisionPackage,
   InvitationMode,
   Marker,
+  UiEventResponse,
   WakeMarker,
 } from "../types.js";
 import { validateDecisionAbilities, type ActorAbilitiesView } from "../vars/abilities.js";
@@ -63,12 +70,18 @@ import {
   cleanupChannels,
   eligibleGuestCids,
   playableCharacters,
+  reconcileDeadCharacters,
   rederiveGroups,
   setAppearance,
   simCharsOf,
 } from "./scheduleEffects.js";
 import { settleTurnStatuses, snapshotActiveTurnStatusCounts } from "./statusEffects.js";
 import { evaluateTriggers, type UiEventItem } from "./triggerEffects.js";
+import { applyUiEventVarPatchesToTrees } from "../vars/playerOverrides.js";
+import { isShellInstance, normalizeInstance, validateRequiredNodes } from "../vars/tree.js";
+import { CHARACTER_FIELD_POLICY, unitTierOfTree, validateFrameworkTree } from "../vars/systemChar.js";
+import { WORLD_FIELD_POLICY } from "../vars/systemWorld.js";
+import type { PendingUiEvent } from "../vars/uiEvents.js";
 
 /** 邀请应答上下文（重放输入：正常步来自调度派生，编辑重放来自 result 里保留的 invitation 记录）。 */
 export interface ActorInvitationContext {
@@ -509,6 +522,222 @@ function applyConfirm(
   return changes;
 }
 
+// ---------------------------------------------------------------------------
+// 界面事件受控变量落账与响应校验
+// ---------------------------------------------------------------------------
+
+function terminalValueOf(tree: Record<string, unknown>, rel: string): unknown {
+  let node: unknown = tree;
+  for (const segment of rel.split(".")) {
+    if (typeof node !== "object" || node === null) return undefined;
+    node = (node as Record<string, unknown>)[segment];
+  }
+  return isShellInstance(node) ? node.value : node;
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+/** 界面事件受控变量写入选项（共享内核：NPC 响应落账与玩家提交共用）。 */
+export interface ControlledUiEventVarPatchOptions {
+  parsedSys: ParsedSys;
+  editDeps: VarWriteDeps;
+  actorPrefix: "player" | "self" | "both";
+  allowedPaths?: readonly string[];
+}
+
+/**
+ * 共享界面事件受控变量落账内核：在传入 truth（live/draft）上校验并合并 world 与 actor 树补丁，
+ * 执行 normalize / required / program 复核 / 整根级联，并 diff 出精确 VarChange[] 与 changedPaths。
+ * 校验失败在任何 Store 替换前抛错，零副作用。
+ */
+export function applyControlledUiEventVarPatch(
+  truth: TruthStores,
+  actorCid: string,
+  vars: Record<string, unknown>,
+  options: ControlledUiEventVarPatchOptions,
+): { changes: VarChange[]; changedPaths: string[] } {
+  const { parsedSys, editDeps, actorPrefix, allowedPaths } = options;
+  const previousWorld = truth.world.world;
+  const previousCharTree = truth.characters.tree(actorCid);
+  const previousTrees = truth.characters.trees();
+  const patched = applyUiEventVarPatchesToTrees(
+    { world: previousWorld, player: previousCharTree },
+    { world: parsedSys.template.world, character: parsedSys.template.character },
+    vars,
+    { actorPrefix, ...(allowedPaths !== undefined ? { allowedPaths } : {}) },
+  );
+
+  if (patched.worldTouched) {
+    const normalizedWorld = normalizeInstance(
+      patched.world,
+      parsedSys.template.world,
+      "world",
+      editDeps,
+    ) as Record<string, unknown>;
+    validateRequiredNodes("world", parsedSys.template.world, normalizedWorld);
+    for (const [fieldPath, policy] of Object.entries(WORLD_FIELD_POLICY)) {
+      if (policy.write !== "program" || !fieldPath.includes(".")) continue;
+      if (
+        canonicalJson(getByPath(previousWorld, fieldPath)) !==
+        canonicalJson(getByPath(normalizedWorld, fieldPath))
+      ) {
+        throw new Error(`仅程序字段（world.${fieldPath}）界面事件拒绝写入`);
+      }
+    }
+    truth.world.replaceWorld(normalizedWorld);
+  }
+
+  if (patched.playerTouched) {
+    const at = `characters.${actorCid}`;
+    const tree = normalizeInstance(
+      patched.player,
+      parsedSys.template.character,
+      at,
+      editDeps,
+      true,
+      parsedSys.template.character,
+    ) as CharacterTree;
+    const tier = unitTierOfTree(tree as Record<string, unknown>);
+    validateRequiredNodes(at, parsedSys.template.character, tree, { tier });
+    validateFrameworkTree(tree as Record<string, unknown>, { tier });
+    if (terminalValueOf(tree as Record<string, unknown>, "cid") !== actorCid) {
+      throw new Error(`界面事件不可修改角色 "${actorCid}" 的 cid`);
+    }
+    if (
+      terminalValueOf(tree as Record<string, unknown>, "isPlayer") !==
+      terminalValueOf(previousCharTree as Record<string, unknown>, "isPlayer")
+    ) {
+      throw new Error(`界面事件不可修改角色 "${actorCid}" 的 isPlayer`);
+    }
+    for (const [fieldPath, policy] of Object.entries(CHARACTER_FIELD_POLICY)) {
+      if (policy.write !== "program") continue;
+      const beforeValue = terminalValueOf(previousCharTree as Record<string, unknown>, fieldPath);
+      const afterValue = terminalValueOf(tree as Record<string, unknown>, fieldPath);
+      if (canonicalJson(beforeValue) !== canonicalJson(afterValue)) {
+        throw new Error(`仅程序字段（characters.${actorCid}.${fieldPath}）界面事件拒绝写入`);
+      }
+    }
+    const nextTrees: Record<string, CharacterTree> = { ...truth.characters.trees() };
+    nextTrees[actorCid] = tree;
+    truth.characters.restoreSnapshot(nextTrees);
+  }
+
+  cascadeAllRoots(truth, editDeps);
+  const changes: VarChange[] = [
+    ...diffStateTrees(previousWorld, truth.world.world, "world"),
+    ...diffStateTrees(previousTrees, truth.characters.trees(), "characters"),
+  ];
+  return { changes, changedPaths: patched.changedPaths };
+}
+
+/** 已配对的界面事件响应。 */
+export interface MatchedUiEventResponse {
+  pending: PendingUiEvent;
+  response: UiEventResponse;
+  allowedPaths?: readonly string[];
+}
+
+/**
+ * 校验角色（玩家/NPC）的 ui_event_responses：邀请应答轮与无待办轮拒绝多余响应；
+ * 有待办时必须逐一回应、按 pendingId 优先或 event 首条未消费项配对，禁止未知/重复/漏答；
+ * 带 vars 的响应在临时草稿上顺次试跑受控写入，提前拦截路径/类型/白名单/程序字段错误。
+ */
+export function validateActorUiEventResponses(
+  truth: TruthStores,
+  actorCid: string,
+  responses: readonly UiEventResponse[] | undefined,
+  parsedSys: ParsedSys,
+  options?: { isInvitation?: boolean },
+): MatchedUiEventResponse[] {
+  if (options?.isInvitation === true) {
+    if (responses !== undefined && responses.length > 0) {
+      throw new Error("邀请应答轮不处理界面事件，不得输出 ui_event_responses");
+    }
+    return [];
+  }
+  const expected = truth.sys.pendingUiEvents.filter((item) => item.targetCid === actorCid);
+  if (expected.length === 0) {
+    if (responses !== undefined && responses.length > 0) {
+      throw new Error("当前没有待处理的界面事件，不得输出 ui_event_responses");
+    }
+    return [];
+  }
+  if (responses === undefined || responses.length === 0) {
+    const names = [...new Set(expected.map((item) => item.event))].join("、");
+    throw new Error(
+      `存在未处理的待办界面事件（${names}）：必须在 ui_event_responses 中逐一提交 vars 或使用 dismiss: true 放弃，不允许漏答`,
+    );
+  }
+
+  const consumed = new Set<number>();
+  const matched: MatchedUiEventResponse[] = [];
+  const draft = cloneTruth(truth);
+  const editDeps = varWriteDepsOf(parsedSys, new Set(draft.characters.cids()));
+
+  for (const response of responses) {
+    let matchIndex: number;
+    if (response.pendingId !== undefined) {
+      matchIndex = expected.findIndex(
+        (item, index) => !consumed.has(index) && item.id === response.pendingId,
+      );
+      if (matchIndex !== -1 && expected[matchIndex]!.event !== response.event) {
+        throw new Error(
+          `ui_event_responses 中的 pendingId "${response.pendingId}" 与事件名 "${response.event}" 不一致`,
+        );
+      }
+    } else {
+      matchIndex = expected.findIndex(
+        (item, index) => !consumed.has(index) && item.event === response.event,
+      );
+    }
+    if (matchIndex === -1) {
+      const label =
+        response.pendingId !== undefined
+          ? `pendingId "${response.pendingId}"`
+          : `事件 "${response.event}"`;
+      throw new Error(
+        `ui_event_responses 中的回复无法匹配待处理界面事件（${label}）：未知事件、事件不匹配或重复回复`,
+      );
+    }
+    const pending = expected[matchIndex]!;
+    consumed.add(matchIndex);
+    const npc = parsedSys.uiEventsRegistry[pending.event]?.npc;
+    if (response.vars !== undefined) {
+      if (npc === undefined) {
+        throw new Error(`待处理界面事件 "${pending.event}" 未配置 npc 交互定义，无法提交 vars`);
+      }
+      applyControlledUiEventVarPatch(draft, actorCid, response.vars, {
+        parsedSys,
+        editDeps,
+        actorPrefix: "self",
+        ...(npc.allowedPaths !== undefined ? { allowedPaths: npc.allowedPaths } : {}),
+      });
+    }
+    matched.push({
+      pending,
+      response,
+      ...(npc?.allowedPaths !== undefined ? { allowedPaths: npc.allowedPaths } : {}),
+    });
+  }
+  if (consumed.size < expected.length) {
+    const missing = expected.filter((_, index) => !consumed.has(index)).map((item) => item.event);
+    throw new Error(
+      `存在未回应的待办界面事件（${missing.join("、")}）：ui_event_responses 必须逐一回应每个待处理事件，不允许漏答`,
+    );
+  }
+  return matched;
+}
+
 /**
  * 角色决策完成效应（玩家/NPC/编辑重放统一入口）：relations 落账 → 决策入工作集 →
  * acted 置位（行动顺序表；邀请应答步不置位——接受由 confirm 效应置位、拒绝不计入已行动）
@@ -551,12 +780,38 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
     }
     assertActionUsable(draft, ctx.cid, ctx.actionRuntime, actionMarker);
   }
+  const parsedSys = parseSys(draft.sys.saveData());
+  const editDeps = varWriteDepsOf(parsedSys, new Set(draft.characters.cids()));
+  const hasOwnPendingUiEvents = draft.sys.pendingUiEvents.some((item) => item.targetCid === ctx.cid);
+  const matchedUiResponses =
+    ctx.invitation === undefined && (ctx.pkg.ui_event_responses !== undefined || hasOwnPendingUiEvents)
+      ? validateActorUiEventResponses(draft, ctx.cid, ctx.pkg.ui_event_responses, parsedSys)
+      : [];
   const stepSeq = ctx.stepSeq ?? draft.sys.pipeline.seq + 1;
   const preTurnStatusCounts =
     ctx.invitation === undefined
       ? snapshotActiveTurnStatusCounts(draft.characters.tree(ctx.cid), draft.world.world)
       : undefined;
   const changes: VarChange[] = [];
+  let appliedUiVars = false;
+  if (matchedUiResponses.length > 0) {
+    for (const matched of matchedUiResponses) {
+      if (matched.response.vars === undefined) continue;
+      const result = applyControlledUiEventVarPatch(draft, ctx.cid, matched.response.vars, {
+        parsedSys,
+        editDeps,
+        actorPrefix: "self",
+        ...(matched.allowedPaths !== undefined ? { allowedPaths: matched.allowedPaths } : {}),
+      });
+      changes.push(...result.changes);
+      appliedUiVars = true;
+    }
+    const handledIds = new Set(matchedUiResponses.map((matched) => matched.pending.id));
+    const remaining = draft.sys.pendingUiEvents
+      .filter((item) => !handledIds.has(item.id))
+      .map((item) => ({ ...item }));
+    changes.push(draft.sys.writeRaw("pending_ui_events", remaining));
+  }
   if (ctx.pkg.relations?.length) changes.push(...draft.characters.updateRelations(ctx.cid, ctx.pkg.relations));
   const upgradeMarker = markers.find((marker) => marker.type === "upgrade");
   const otherMarkers = markers.filter((marker) => marker.type !== "action" && marker.type !== "upgrade");
@@ -666,6 +921,11 @@ export function planActorDecision(draft: TruthStores, ctx: ActorDecisionContext)
       allowedCountsByCid: new Map([[ctx.cid, preTurnStatusCounts]]),
     });
     changes.push(...turnSettled.changes);
+  }
+  if (appliedUiVars) {
+    bindCascade({ world: draft.world, characters: draft.characters }, editDeps);
+    changes.push(...reconcileDeadCharacters(draft));
+    changes.push(...rederiveGroups(draft, ctx.rollDice));
   }
   // 通用触发器：在决策步全部效应落定后求值（边沿检测 + while_true 生命周期 + 级联收敛）
   const triggered = evaluateTriggers(draft, { rollDice: ctx.rollDice });

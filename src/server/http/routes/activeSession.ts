@@ -68,9 +68,21 @@ const UiEventSubmitBodySchema = z
   .object({
     baseRevision: z.number().int().min(0),
     event: z.string().trim().min(1),
-    vars: z.record(z.string(), z.unknown()),
+    vars: z.record(z.string(), z.unknown()).optional(),
+    dismiss: z.literal(true).optional(),
+    pendingId: z.string().trim().min(1).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((body, ctx) => {
+    const hasVars = body.vars !== undefined;
+    const hasDismiss = body.dismiss === true;
+    if (hasVars === hasDismiss) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "必须且只能提供 vars（提交）或 dismiss: true（放弃）之一",
+      });
+    }
+  });
 
 /** sys 载荷键白名单闸（形状校验与解析在直编通道内）。 */
 function checkSysKeys(sys: unknown): void {
@@ -241,12 +253,17 @@ export function activeSessionRoutes(deps: ApiDeps): Route[] {
             parsed.baseRevision,
             parsed.event,
             parsed.vars,
+            {
+              ...(parsed.dismiss !== undefined ? { dismiss: parsed.dismiss } : {}),
+              ...(parsed.pendingId !== undefined ? { pendingId: parsed.pendingId } : {}),
+            },
           );
           return {
             ok: true,
             event: res.event,
             revision: res.revision,
             changedPaths: res.changedPaths,
+            ...(res.dismissed ? { dismissed: true } : {}),
           };
         } catch (err) {
           const apiErr = toApiError(err);

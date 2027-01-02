@@ -152,6 +152,8 @@ export interface UiEventItemInput {
   payload?: Record<string, unknown> | null;
   triggerId?: string;
   bindingKey?: string;
+  pendingId?: string;
+  targetCid?: string;
   [key: string]: unknown;
 }
 
@@ -169,10 +171,15 @@ export interface PartitionUiEventsResult {
   fallbackItems: UiEventItemInput[];
 }
 
+export interface PartitionUiEventsOptions {
+  activePendingId?: string | null | undefined;
+}
+
 export interface UiEventQueueModel {
   partitionAndEnqueue(
     items: readonly UiEventItemInput[] | null | undefined,
     eventMap: UiEventRegistryMap | null | undefined,
+    options?: PartitionUiEventsOptions | undefined,
   ): PartitionUiEventsResult;
   current(): QueuedUiEvent | null;
   activateNext(): QueuedUiEvent | null;
